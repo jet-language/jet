@@ -222,8 +222,8 @@ context_release: fn(record: I64) {
 
 // Fixed context key words (IR BuildScopes.jet ir_context_key_word):
 // 1 = on_stop, 2 = dir (resolved absolute String value at 40), 3 = env
-// (24-byte Map header at 40 whose entries are CONTEXT_ENV_ROW-byte
-// (key, value) String value pairs; a 1-byte "\0" value = unset tombstone).
+// (len, cap, data at 40 after push; each row is a String pair, with
+// a 1-byte "\0" value denoting an unset tombstone).
 // Bit 62 marks a task-local imperative node (sys.set/unset/set_current_dir),
 // which jet_ctx_value_pop skips so exiting a `#Context` block always pops its
 // own block nodes.
@@ -234,8 +234,9 @@ CONTEXT_ENV_KEY: I64{3}
 // An imperative dir node: the node words, then its String value.
 CONTEXT_DIR_NODE_BYTES: I64{64}
 
-// One env entry: the key's String value, then the value's at
-// CONTEXT_ENV_ROW_VALUE (a Map{String: String} entry tuple).
+// Runtime overlays omit the trailing hash word of Core's HashMapEntry.
+CONTEXT_ENV_MAP_ENTRY: I64{56}
+
 CONTEXT_ENV_ROW: I64{48}
 
 CONTEXT_ENV_ROW_VALUE: I64{24}
@@ -325,7 +326,7 @@ context_frame_materialize_borrowed: fn(head: I64) {
     }
 }
 
-// Drops a runtime-allocated imperative context node (release helper == 0).
+// Drops a runtime-owned context node (release helper == 0).
 context_imperative_node_free: fn(node: I64) {
     key: sync_load(wrapping(node + CONTEXT_NODE_KEY)) & CONTEXT_KEY_MASK
     if (key == CONTEXT_DIR_KEY) {
@@ -383,13 +384,15 @@ context_imperative_node_clone: fn(node: I64) -> I64 {
         sync_store(wrapping(fresh + CONTEXT_FRAME_KIND), sync_load(wrapping(node + CONTEXT_FRAME_KIND)))
         return fresh
     }
-    len: sync_load(wrapping(node + I64{40}))
+    context_env_clone_rows(raw_key, sync_load(wrapping(node + I64{40})), sync_load(wrapping(node + I64{56})), CONTEXT_ENV_ROW)
+}
+
+context_env_clone_rows: fn(raw_key: I64, len: I64, src: I64, stride: I64) -> I64 {
     cap: if (len < I64{4}) { I64{4} } else { len }
     data_value: jet_rt_alloc(wrapping(cap * CONTEXT_ENV_ROW), I64{8})
-    src: sync_load(wrapping(node + I64{56}))
     ^at: I64{0}
     loop at < len {
-        srow: wrapping(src + at * CONTEXT_ENV_ROW)
+        srow: wrapping(src + at * stride)
         drow: wrapping(data_value + at * CONTEXT_ENV_ROW)
         jet_rt_string_clone_into(drow, srow)
         jet_rt_string_clone_into(wrapping(drow + CONTEXT_ENV_ROW_VALUE), wrapping(srow + CONTEXT_ENV_ROW_VALUE))
@@ -579,6 +582,22 @@ context_env_tombstone_into: fn(out: I64) {
 // unset tombstone for 0.
 context_env_value_into: fn(out: I64, value: I64) {
     if (value == I64{0}) { context_env_tombstone_into(out) } else { jet_rt_string_clone_into(out, value) }
+}
+
+// The compiler supplies Map<String, String>: TableSlots holds a boxed
+// RawTableBuf, count and index_words. Only a nonempty map needs a buffer;
+// its dense entries start at block + slots. Take an owned flat snapshot
+// before the compiler's release helper drops the original map and box.
+context_env_from_map: fn(node: I64) -> I64 {
+    len: sync_load(wrapping(node + I64{48}))
+    ^src: I64{0}
+    if (len > I64{0}) {
+        buf: sync_load(wrapping(node + I64{40}))
+        src = wrapping(sync_load(buf) + sync_load(wrapping(buf + I64{16})))
+    }
+    fresh: context_env_clone_rows(CONTEXT_ENV_KEY, len, src, CONTEXT_ENV_MAP_ENTRY)
+    context_values_release(node)
+    fresh
 }
 
 // Validate every entry of a `#Context(env: ...)` node before linking it.
@@ -1083,6 +1102,7 @@ context_frame_push_text: fn(target: I64) {
 // dir before linking; for CONTEXT_ENV_KEY, validates every key and value.
 #Export(c) jet_ctx_value_push: fn(node: I64) {
     key: sync_load(wrapping(node + CONTEXT_NODE_KEY))
+    ^linked: node
     if (key == CONTEXT_DIR_KEY) {
         raw: wrapping(node + I64{40})
         resolved: jet_rt_alloc(I64{24}, I64{8})
@@ -1090,10 +1110,13 @@ context_frame_push_text: fn(target: I64) {
         jet_rt_string_drop(raw)
         rt_text_move_words(raw, resolved)
         jet_rt_free(resolved, I64{24}, I64{8})
-    } else if (key == CONTEXT_ENV_KEY) { context_env_validate_node(node) }
+    } else if (key == CONTEXT_ENV_KEY) {
+        linked = context_env_from_map(node)
+        context_env_validate_node(linked)
+    }
     head: wrapping(context_current() + CONTEXT_VALUES)
-    sync_store(wrapping(node + CONTEXT_NODE_NEXT), sync_load(head))
-    sync_store(head, node)
+    sync_store(wrapping(linked + CONTEXT_NODE_NEXT), sync_load(head))
+    sync_store(head, linked)
 }
 
 // Unlinks the innermost non-imperative node from the current record's chain,

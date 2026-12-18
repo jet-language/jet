@@ -1998,15 +1998,37 @@ priv WorldRand: struct {
     }
 }
 
-// Seed from startup, not the caller's task overlay or an enclosing provider.
-// Descendants inherit the same provider and its private edits.
-priv world_environment: fn() -> effects.MemoryEnvironment {
-    ^vars: [String:String]{}
-    loop entry in sys.__startup_env() {
-        name: String.from_bytes(entry.name) !! skip
-        vars[name] = String.from_bytes(entry.value) !! skip
+// Installing a world must not read the environment. Before the first edit
+// use immutable startup bytes, never the caller's overlay or provider.
+// MemoryEnvironment publishes the first edit to all descendants.
+priv WorldEnvironment: struct {
+    changes: Shared<[String:String]?>{Shared{[String:String]?{None}}},
+
+    priv environment: fn(self) -> effects.MemoryEnvironment {
+        if self.changes.try_guard_read() == .Val(guard) {
+            if guard.value != None {
+                return effects.MemoryEnvironment{vars: [String:String]{}, changes: self.changes.copy()}
+            }
+        }
+        ^vars: [String:String]{}
+        loop entry in sys.__startup_env() {
+            name: String.from_bytes(entry.name) !! skip
+            vars[name] = String.from_bytes(entry.value) !! skip
+        }
+        effects.MemoryEnvironment{vars: vars, changes: self.changes.copy()}
     }
-    effects.MemoryEnvironment{vars: vars}
+
+    impl effects.Env {
+        get: fn(self, name: String) -> String? { self.environment().get(name) }
+
+        set: fn(self, name: String, value: String) -> Bool {
+            self.environment().set(name, value)
+        }
+
+        remove: fn(self, name: String) -> Bool? { self.environment().remove(name) }
+
+        entries: fn(self) -> [{name: [U8], value: [U8]}] { self.environment().entries() }
+    }
 }
 
 /// Runs `body` once in a fresh deterministic world; returns when the world's
@@ -2014,7 +2036,7 @@ priv world_environment: fn() -> effects.MemoryEnvironment {
 world: fn(body: fn(DeterministicWorld)) {
     action: body.copy()
     world_rt.world(fn(w: DeterministicWorld) {
-        #Context(Time: WorldClock{world: w}, Rand: WorldRand{world: w}, Env: world_environment()) {
+        #Context(Time: WorldClock{world: w}, Rand: WorldRand{world: w}, Env: WorldEnvironment{}) {
             action(w)
         }
     })

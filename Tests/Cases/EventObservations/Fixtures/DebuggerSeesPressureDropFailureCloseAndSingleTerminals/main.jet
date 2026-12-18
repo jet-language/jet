@@ -23,8 +23,10 @@ run: fn() {
     second: dropped.emit_async(2)
     newest: dropped.emit_async(3)
     release_tx.send(1) !! panic("release send")
-    first.join() !! panic("first")
-    second.join() !! panic("second")
+    first_report: first.join() !! panic("first")
+    second_report: second.join() !! panic("second")
+    if first_report.state() != .Delivered { panic(first_report.trace().summary()) }
+    if second_report.state() != .Delivered { panic(second_report.trace().summary()) }
     drop_report: newest.join() !! panic("newest")
     if drop_report.state() != .DroppedNewest { panic("expected newest to be dropped") }
 
@@ -33,6 +35,9 @@ run: fn() {
     failing.on(fail_scope, fn(n: Int) { fail_async(n)! })
     failure_report: failing.emit_async(4).join() !! panic("failing")
     if failure_report.state() != .HandlerFailed { panic("expected handler failure") }
+    // A panic also ends HandlerFailed, but is not a returned handler error.
+    failure_trace: failure_report.trace().summary()
+    if failure_trace.contains("panic:") { panic(failure_trace) }
 
     close_scope: event.scope()
     closing: event.async_result<Int, Err>(AsyncPolicy{capacity: 1, overflow: .Block}, .Collect) !! panic("policy")

@@ -770,6 +770,7 @@ async_dispatch: fn(core: I64, entry: I64) -> I64 {
     dispatch: sync_load(wrapping(entry + I64{72}))
     none: rt_static_text("None")
     payload: sync_load(wrapping(entry + I64{24}))
+    payload_meta: sync_load(wrapping(entry + I64{32}))
     sync_store(wrapping(entry + I64{24}), I64{0})
     e_meta: sync_load(wrapping(core + I64{160}))
     policy: sync_load(wrapping(core + I64{136}))
@@ -787,6 +788,10 @@ async_dispatch: fn(core: I64, entry: I64) -> I64 {
     // 0 ran to the end, else the stop kind that ended the run.
     ^stop: I64{0}
     count: event_snapshot_count(snapshot)
+    // Core borrows the payload and writes a returned error through raw
+    // addresses. Only these two slots are lent across the callback boundary.
+    jet_rt_sentry_register_allocation(payload, coll_size(payload_meta))
+    jet_rt_sentry_register_allocation(e_slot, coll_size(e_meta))
     ^at: I64{0}
     loop at < count {
         listener: event_snapshot_get(snapshot, at)
@@ -867,9 +872,13 @@ async_dispatch: fn(core: I64, entry: I64) -> I64 {
     // below (listener releases can run closure drops) cannot deliver a late
     // cancel that would fail the task instead of publishing its report.
     jet_scheduler_shield_enter()
+    // Revoke both loans on every exit, without poisoning the still-owned
+    // payload before its drop or retaining a sentry row per dispatch.
+    jet_rt_sentry_unmap(e_slot, coll_size(e_meta))
+    jet_rt_sentry_unmap(payload, coll_size(payload_meta))
     jet_rt_free(e_slot, coll_size(e_meta), I64{8})
     jet_rt_free(frame, I64{40}, I64{8})
-    async_payload_free(payload, sync_load(wrapping(entry + I64{32})))
+    async_payload_free(payload, payload_meta)
     async_lock(core)
     at = I64{0}
     loop at < count {
