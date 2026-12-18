@@ -47,6 +47,81 @@ map_in_memory: fn() -[FS.Read, State.Replace]> String IOError! {
     Ok(summary)
 }
 
+// A child of a device cannot be a host file. Even the setup and teardown
+// go through the provider; a fallback to a host open cannot pass this test.
+memory_fs_isolation: fn() IOError! {
+    path: "/dev/null/memory-only.bin"
+    fs: MemoryFS.new()
+    #Context(FS: fs) {
+        assert(files.open(path) == .Err(.NotFound(_)))
+        files.write(path, "seed")!
+        ^seed: files.open(path)!
+        assert(seed.read(4)! == "seed".bytes())
+        seed.close()
+
+        ^writer: files.create(path)!
+        assert(files.exists(path) && files.read(path)! == "")
+        writer.write_line("one")!
+        writer.flush()!
+        assert(files.read(path)! == "one\n")
+        ^reader: files.open(path)!
+        writer.write("two")!
+        writer.close()
+        assert(files.read(path)! == "one\ntwo")
+        assert(fs.snapshot().get(path) == Val("one\ntwo"))
+        assert(reader.read_line()! == Val("one"))
+        assert(reader.read(2)! == "tw".bytes())
+        assert(reader.read(2)! == "o".bytes())
+        assert(reader.read(1)! == [U8]{})
+
+        // Removing the name does not invalidate a retained reader.
+        files.remove(path)!
+        assert(!files.exists(path))
+        assert(files.open(path) == .Err(.NotFound(_)))
+        assert(files.remove(path) == .Err(.NotFound(_)))
+        reader.seek(0)!
+        assert(reader.read(7)! == "one\ntwo".bytes())
+        reader.close()
+
+        ^binary: files.create(path)!
+        binary.write_all([U8]{0, 255, 42})!
+        binary.finish()!
+        assert(files.read_bytes(path)! == [U8]{0, 255, 42})
+        assert(fs.snapshot().len() == 0)
+        ^raw: files.open(path)!
+        assert(raw.read(3)! == [U8]{0, 255, 42})
+        raw.close()
+        files.remove(path)!
+        assert(files.read_bytes(path) == .Err(.NotFound(_)))
+
+        // Cross the writer's buffer boundary, then append a buffered tail.
+        ^block: [U8]{}
+        loop block.len() < 8192 { block.push(U8{42}) }
+        ^large: files.create(path)!
+        large.write_all(block)!
+        large.write_bytes([U8]{0, 255})!
+        large.fsync()!
+        large.close()
+        ^tail: files.open(path)!
+        tail.seek(8191)!
+        ^buffer: [U8]{}
+        assert(tail.read_into(^buffer, 4)! == 3)
+        assert(buffer == [U8]{42, 0, 255})
+        tail.close()
+        files.remove(path)!
+
+        // A late buffer drain must not overwrite a new file at the same name.
+        ^old: files.create(path)!
+        old.write("unlinked")!
+        files.remove(path)!
+        files.write_bytes(path, [U8]{0, 255})!
+        old.close()
+        assert(files.read_bytes(path)! == [U8]{0, 255})
+        files.remove(path)!
+    }
+    Ok()
+}
+
 // world captures its callback in the runtime closure, so its effects are
 // inferred rather than passed through from just the callback body.
 world_context_precision: fn() -> String {
@@ -84,6 +159,7 @@ world_context_precision: fn() -> String {
 }
 
 run: fn() {
+    memory_fs_isolation() !! panic("MemoryFS isolation: {err}")
     print(map_in_memory() !! "map-failed")
     print(world_context_precision())
 }

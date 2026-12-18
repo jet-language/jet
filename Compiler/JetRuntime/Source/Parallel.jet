@@ -21,6 +21,19 @@ PARALLEL_EVERY_WORKER: U64{1073741824}
 // scheduling workers can cost more than a whole short, cheap kernel.
 PARALLEL_MIN_ITEMS: I64{16}
 
+// Even a long walk stays local for a cheap callback. Require both a
+// microsecond per item and 100 microseconds of estimated work still to do.
+PARALLEL_MIN_ITEM_NS: I64{1000}
+
+PARALLEL_MIN_WORK_NS: I64{100000}
+
+parallel_worth_dispatch: fn(cpu: I64, size: I64, remaining: I64) -> Bool {
+    item_ns: cpu / size
+    if (item_ns < PARALLEL_MIN_ITEM_NS) { return false }
+    // Compare without multiplying a possibly large item count by a duration.
+    remaining > (PARALLEL_MIN_WORK_NS - I64{1}) / item_ns
+}
+
 parallel_limit: fn(limit: I64, cap: I64) -> I64 {
     // An optional i64 count accepts zero, rejects negative/too-wide.
     if int_negative(limit) || !int_fits(limit, U64{9223372036854775807}) { return cap }
@@ -40,6 +53,26 @@ parallel_chunk_size: fn(length: I64, limit: I64, limited: I64, fixed: Bool) -> I
     if size < (I64{64}) { size } else { I64{64} }
 }
 
+// The probe is a real chunk with the same isolated stop scope as any other.
+// Time only its callback, on the task clock so parks and carrier changes
+// do not charge another task's work to this one.
+parallel_chunk_run: fn(invoke: I64, env: I64, start: I64, end: I64, save: I64, probe: Bool) -> {record: I64, cpu: I64} {
+    control: scheduler_control_new()
+    sync_store(wrapping(control + I64{104}), SCHEDULER_SCOPE_TASK)
+    scheduler_control_enter(control, save)
+    body: scheduler_body_enter()
+    before: if probe { task_cpu_ns() } else { I64{0} }
+    // A checked System V (env,start,end)->Unit callback; env remains
+    // borrowed and each range has exclusive output slots.
+    coll_call3_unit(invoke, env, start, end)
+    cpu: if probe { task_cpu_ns() - before } else { I64{0} }
+    scheduler_body_leave(body)
+    record: scheduler_control_take_stop(control)
+    scheduler_control_leave(save)
+    scheduler_control_drop(control)
+    {record: record, cpu: cpu}
+}
+
 parallel_worker_run: fn(worker: I64) {
     ^chunk: sync_load(wrapping(worker + I64{32}))
     chunks: sync_load(wrapping(worker + I64{16}))
@@ -47,21 +80,13 @@ parallel_worker_run: fn(worker: I64) {
     length: sync_load(wrapping(worker + I64{8}))
     save: sync_load(wrapping(worker + I64{96}))
     size: sync_load(wrapping(worker + I64{80}))
+    invoke: sync_load(wrapping(worker + I64{48}))
+    env: sync_load(wrapping(worker + I64{40}))
     loop chunk < chunks {
         start: chunk * size
         remaining: length - start
         end: start + (if remaining < size { remaining } else { size })
-        control: scheduler_control_new()
-        sync_store(wrapping(control + I64{104}), SCHEDULER_SCOPE_TASK)
-        scheduler_control_enter(control, save)
-        body: scheduler_body_enter()
-        // A checked System V (env,start,end)->Unit callback; env remains
-        // borrowed and each range has exclusive output slots.
-        coll_call3_unit(sync_load(wrapping(worker + I64{48})), sync_load(wrapping(worker + I64{40})), start, end)
-        scheduler_body_leave(body)
-        record: scheduler_control_take_stop(control)
-        scheduler_control_leave(save)
-        scheduler_control_drop(control)
+        record: parallel_chunk_run(invoke, env, start, end, save, false).record
         if (record != I64{0}) {
             // This worker's cyclic chunk indices only increase.
             if (sync_load(wrapping(worker + I64{56})) == I64{0}) {
@@ -137,12 +162,29 @@ parallel_raise: fn(record: I64) {
     limited: if (serial || every) { parallel_limit(limit, cap) } else { parallel_limit(limit, length) }
     size: parallel_chunk_size(length, limit, limited, fixed)
     chunks: length / size + (if (length % size == I64{0}) { I64{0} } else { I64{1} })
-    count: if limited < chunks { limited } else { chunks }
+    // Only probe if at least two chunks would remain to run concurrently.
+    // Keep the original boundaries even when the caller runs the rest.
+    ^offset: I64{0}
+    ^count: I64{1}
+    ^first: I64{0}
+    if (limited > I64{1} && chunks > I64{2}) {
+        save: jet_rt_alloc(I64{32}, I64{8})
+        if (save == I64{0} && jet_rt_session_propagate() != I64{0}) { return }
+        sample: parallel_chunk_run(invoke, env, I64{0}, size, save, true)
+        jet_rt_free(save, I64{32}, I64{8})
+        first = sample.record
+        offset = I64{1}
+        if parallel_worth_dispatch(sample.cpu, size, length - size) {
+            pending: chunks - offset
+            count = if limited < pending { limited } else { pending }
+        }
+    }
     // Each worker owns its descriptor and its control save slot until it
     // counts itself out of the join word at the block's head.
     bytes: I64{8} + count * PARALLEL_WORKER_BYTES
     block: jet_rt_alloc(bytes, I64{8})
     if (block == I64{0} && jet_rt_session_propagate() != I64{0}) {
+        scheduler_stop_drop(first)
         return
     }
     thread_zero(block, bytes)
@@ -156,7 +198,7 @@ parallel_raise: fn(record: I64) {
         sync_store(wrapping(worker + I64{8}), length)
         sync_store(wrapping(worker + I64{16}), chunks)
         sync_store(wrapping(worker + I64{24}), count)
-        sync_store(wrapping(worker + I64{32}), at)
+        sync_store(wrapping(worker + I64{32}), offset + at)
         sync_store(wrapping(worker + I64{40}), env)
         sync_store(wrapping(worker + I64{48}), invoke)
         sync_store(wrapping(worker + I64{72}), block)
@@ -179,8 +221,8 @@ parallel_raise: fn(record: I64) {
             ^_: sync_wait(block, left, I64{-1})
         }
     }
-    ^first: I64{0}
-    ^index: length
+    // A failure in the probe precedes every worker's first failure.
+    ^index: if (first == I64{0}) { length } else { I64{0} }
     at = I64{0}
     loop at < count {
         worker: workers + at * PARALLEL_WORKER_BYTES

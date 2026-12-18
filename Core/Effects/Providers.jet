@@ -9,6 +9,7 @@
 // clock is pure, while a database backed by `Shared` still accesses state.
 use {
     core.collections.map.[Map]
+    mem: core.mem
     jet_builtins.[ResolveError]
     rt_crypto: jet.runtime.crypto
     rt_files: jet.runtime.files
@@ -263,6 +264,16 @@ FS: trait {
     read_text: fn(self, path: String) -[FS.Read]> String IOError!,
     write_text: fn(self, path: String, content: String) -[FS.Replace]> IOError!,
     exists: fn(self, path: String) -[FS.Read]> Bool,
+    // A provider without stream or removal support must not fall back to the host.
+    open: fn(self, path: String, links: Int) -[FS.Read]> FileReader IOError! {
+        Err(IOError.Unsupported(IOContext{operation: .Read, resource: Val(path.copy()), os_code: None, cause: Val("FS provider does not implement open")}))
+    }
+    create: fn(self, path: String, mode: Int?, links: Int) -[FS.Replace]> FileWriter IOError! {
+        Err(IOError.Unsupported(IOContext{operation: .Write, resource: Val(path.copy()), os_code: None, cause: Val("FS provider does not implement create")}))
+    }
+    remove: fn(self, path: String) -[FS.Replace]> IOError! {
+        Err(IOError.Unsupported(IOContext{operation: .Write, resource: Val(path.copy()), os_code: None, cause: Val("FS provider does not implement remove")}))
+    }
     read_bytes: fn(self, path: String) -[FS.Read]> [U8] IOError! {
         text: self.read_text(path)!
         Ok(text.bytes())
@@ -376,6 +387,18 @@ HostFS: struct {
             rt_files.append_bytes_os(path, content.bytes())!
         }
 
+        open: fn(self, path: String, links: Int) -[FS.Read]> FileReader IOError! {
+            rt_files.open_reader(-1, path, links)!
+        }
+
+        create: fn(self, path: String, mode: Int?, links: Int) -[FS.Replace]> FileWriter IOError! {
+            rt_files.open_writer(-1, path, false, 0, mode ?? -1, links)!
+        }
+
+        remove: fn(self, path: String) -[FS.Replace]> IOError! {
+            rt_files.remove_raw(path)!
+        }
+
         /// Whether this provider reads directly from the host filesystem.
         ///
         /// ```jet
@@ -385,10 +408,19 @@ HostFS: struct {
     }
 }
 
-// Pure in-memory filesystem for deterministic tests (`-[FS]> -> -[]>`).
+// Private stream ABI: -2 selects a byte cell instead of a directory. There
+// are no links in MemoryFS; the links slot lends the cell to the open.
+priv memory_reader: fn(path: String, file: Shared<[U8]>) -> FileReader IOError! {
+    raw: #Raw("file is borrowed for this call; open_reader retains its own reference") { mem.__handle_raw<Shared<[U8]>>(file) }
+    rt_files.open_reader(-2, path, raw)!
+}
+
+// In-memory filesystem for deterministic tests; writes mutate shared state.
 MemoryFS: struct {
     entries: Shared<[String:String]>,
-    priv blobs: Shared<[String:[U8]]>,
+    // Binary files and stream-created files. A handle retains the byte cell,
+    // not the name: removing or replacing a file cannot redirect an old handle.
+    priv blobs: Shared<[String:Shared<[U8]>]>,
 
     /// An empty in-memory filesystem.
     ///
@@ -396,7 +428,23 @@ MemoryFS: struct {
     /// MemoryFS.new().snapshot().len() // => 0
     /// ```
     new: fn() -> MemoryFS {
-        MemoryFS{entries: Shared{[String:String]{}}, blobs: Shared{[String:[U8]]{}}}
+        MemoryFS{entries: Shared{[String:String]{}}, blobs: Shared{[String:Shared<[U8]>]{}}}
+    }
+
+    // Always lock the text index before the byte index. A name lives in
+    // exactly one of them, even across concurrent replacements.
+    priv store_text: fn(self, path: String, content: String) {
+        ^texts: self.entries.guard_edit()
+        ^binary: self.blobs.guard_edit()
+        _: binary.value.remove(path)
+        texts.value[path.copy()] = content.copy()
+    }
+
+    priv store_blob: fn(self, path: String, file: Shared<[U8]>) {
+        ^texts: self.entries.guard_edit()
+        ^binary: self.blobs.guard_edit()
+        _: texts.value.remove(path)
+        binary.value[path.copy()] = file.copy()
     }
 
     /// Adds the file `path` and returns the filesystem; copies share the files.
@@ -405,49 +453,8 @@ MemoryFS: struct {
     /// fs: MemoryFS.new().with_file("a.txt", "hi")
     /// fs.exists("a.txt") // => true
     /// ```
-    priv entries_get: fn(self, path: String) -> String? {
-        guard: self.entries.guard_read()
-        if guard.value.get(path) == .Val(text) { Val(text.copy()) } else { None }
-    }
-
-    priv entries_has: fn(self, path: String) -> Bool {
-        guard: self.entries.guard_read()
-        guard.value.has_key(path)
-    }
-
-    priv entries_set: fn(self, path: String, content: String) {
-        ^guard: self.entries.guard_edit()
-        guard.value[path.copy()] = content.copy()
-    }
-
-    priv entries_remove: fn(self, path: String) {
-        ^guard: self.entries.guard_edit()
-        _: guard.value.remove(path)
-    }
-
-    priv blobs_get: fn(self, path: String) -> [U8]? {
-        guard: self.blobs.guard_read()
-        if guard.value.get(path) == .Val(raw) { Val(raw.copy()) } else { None }
-    }
-
-    priv blobs_has: fn(self, path: String) -> Bool {
-        guard: self.blobs.guard_read()
-        guard.value.has_key(path)
-    }
-
-    priv blobs_set: fn(self, path: String, bytes: [U8]) {
-        ^guard: self.blobs.guard_edit()
-        guard.value[path.copy()] = bytes.copy()
-    }
-
-    priv blobs_remove: fn(self, path: String) {
-        ^guard: self.blobs.guard_edit()
-        _: guard.value.remove(path)
-    }
-
     with_file: fn(self, path: String, content: String) -> MemoryFS {
-        self.entries_set(path, content)
-        self.blobs_remove(path)
+        self.store_text(path, content)
         MemoryFS{entries: self.entries.copy(), blobs: self.blobs.copy()}
     }
 
@@ -458,8 +465,15 @@ MemoryFS: struct {
     /// fs.snapshot().len() // => 2
     /// ```
     snapshot: fn(self) -> [String:String] {
-        guard: self.entries.guard_read()
-        guard.value.copy()
+        texts: self.entries.guard_read()
+        binary: self.blobs.guard_read()
+        ^result: texts.value.copy()
+        loop (path, file) in binary.value {
+            bytes: file.guard_read()
+            text: String.from_bytes(bytes.value) !! skip
+            result[path.copy()] = text
+        }
+        result
     }
 
     impl FS {
@@ -471,8 +485,12 @@ MemoryFS: struct {
         /// fs.read_text("b.txt") == .Err(_) // => true
         /// ```
         read_text: fn(self, path: String) -> String IOError! {
-            if self.entries_get(path) == .Val(text) { return Ok(text) }
-            if self.blobs_has(path) {
+            texts: self.entries.guard_read()
+            if texts.value.get(path) == .Val(text) { return Ok(text.copy()) }
+            binary: self.blobs.guard_read()
+            if binary.value.get(path) == .Val(file) {
+                bytes: file.guard_read()
+                if String.from_bytes(bytes.value) == .Ok(content) { return Ok(content) }
                 return Err(IOError.InvalidInput(IOContext{operation: .Read, resource: Val(path.copy()), os_code: None, cause: Val("MemoryFS entry is not valid UTF-8")}))
             }
             Err(IOError.NotFound(IOContext{operation: .Read, resource: Val(path.copy()), os_code: None, cause: Val("missing from MemoryFS")}))
@@ -486,8 +504,7 @@ MemoryFS: struct {
         /// fs.read_text("b.txt") !! "" // => yo
         /// ```
         write_text: fn(self, path: String, content: String) IOError! {
-            self.entries_set(path, content)
-            self.blobs_remove(path)
+            self.store_text(path, content)
             Ok()
         }
 
@@ -499,8 +516,35 @@ MemoryFS: struct {
         /// fs.exists("b.txt") // => false
         /// ```
         exists: fn(self, path: String) -> Bool {
-            if self.entries_has(path) { return true }
-            self.blobs_has(path)
+            texts: self.entries.guard_read()
+            if texts.value.has_key(path) { return true }
+            binary: self.blobs.guard_read()
+            binary.value.has_key(path)
+        }
+
+        open: fn(self, path: String, links: Int) -> FileReader IOError! {
+            texts: self.entries.guard_read()
+            if texts.value.get(path) == .Val(text) { return Ok(memory_reader(path, Shared{text.bytes()})!) }
+            binary: self.blobs.guard_read()
+            if binary.value.get(path) == .Val(file) { return Ok(memory_reader(path, file)!) }
+            Err(IOError.NotFound(IOContext{operation: .Read, resource: Val(path.copy()), os_code: None, cause: Val("missing from MemoryFS")}))
+        }
+
+        create: fn(self, path: String, mode: Int?, links: Int) -> FileWriter IOError! {
+            file: Shared{[U8]{}}
+            raw: #Raw("file owns this Shared byte cell until open_writer retains it") { mem.__handle_raw<Shared<[U8]>>(file) }
+            writer: rt_files.open_writer(-2, path, false, 0, mode ?? -1, raw)!
+            self.store_blob(path, file)
+            Ok(writer)
+        }
+
+        remove: fn(self, path: String) IOError! {
+            ^texts: self.entries.guard_edit()
+            ^binary: self.blobs.guard_edit()
+            removed_text: texts.value.remove(path) != None
+            removed_blob: binary.value.remove(path) != None
+            if removed_text || removed_blob { return Ok() }
+            Err(IOError.NotFound(IOContext{operation: .Write, resource: Val(path.copy()), os_code: None, cause: Val("missing from MemoryFS")}))
         }
 
         /// The raw bytes at `path`, or `NotFound`.
@@ -511,8 +555,13 @@ MemoryFS: struct {
         /// (fs.read_bytes("raw.bin") !! [U8]{}) == [U8]{0, 255} // => true
         /// ```
         read_bytes: fn(self, path: String) -> [U8] IOError! {
-            if self.blobs_get(path) == .Val(raw) { return Ok(raw) }
-            if self.entries_get(path) == .Val(text) { return Ok(text.bytes()) }
+            texts: self.entries.guard_read()
+            if texts.value.get(path) == .Val(text) { return Ok(text.bytes()) }
+            binary: self.blobs.guard_read()
+            if binary.value.get(path) == .Val(file) {
+                bytes: file.guard_read()
+                return Ok(bytes.value.copy())
+            }
             Err(IOError.NotFound(IOContext{operation: .Read, resource: Val(path.copy()), os_code: None, cause: Val("missing from MemoryFS")}))
         }
 
@@ -525,12 +574,10 @@ MemoryFS: struct {
         /// ```
         write_bytes: fn(self, path: String, bytes: [U8]) IOError! {
             text: String.from_bytes(bytes) !! {
-                self.blobs_set(path, bytes)
-                self.entries_remove(path)
+                self.store_blob(path, Shared{bytes.copy()})
                 return Ok()
             }
-            self.entries_set(path, text)
-            self.blobs_remove(path)
+            self.store_text(path, text)
             Ok()
         }
 
@@ -543,13 +590,13 @@ MemoryFS: struct {
         /// fs.read_text("log.txt") !! "" // => ab
         /// ```
         append_text: fn(self, path: String, content: String) IOError! {
-            if self.blobs_get(path) == .Val(existing) {
-                ^next: existing
-                loop b in content.bytes() { next.push(b) }
-                self.blobs_set(path, next)
+            ^guard: self.entries.guard_edit()
+            binary: self.blobs.guard_read()
+            if binary.value.get(path) == .Val(file) {
+                ^bytes: file.guard_edit()
+                loop b in content.bytes() { bytes.value.push(b) }
                 return Ok()
             }
-            ^guard: self.entries.guard_edit()
             existing: if guard.value.get(path) == .Val(text) { text.copy() } else { "" }
             guard.value[path.copy()] = "{existing}{content}"
             Ok()
@@ -664,6 +711,27 @@ FaultingFS: struct {
                 return Err(IOError.Other(IOContext{operation: .Write, resource: Val(path.copy()), os_code: None, cause: Val("fault injected: FS.Add")}))
             }
             HostFS{}.append_text(path, content)!
+        }
+
+        open: fn(self, path: String, links: Int) -[FS.Read]> FileReader IOError! {
+            if self.check_read() {
+                return Err(IOError.Other(IOContext{operation: .Read, resource: Val(path.copy()), os_code: None, cause: Val("fault injected: FS.Read")}))
+            }
+            HostFS{}.open(path, links)!
+        }
+
+        create: fn(self, path: String, mode: Int?, links: Int) -[FS.Replace]> FileWriter IOError! {
+            if self.check_replace() {
+                return Err(IOError.Other(IOContext{operation: .Write, resource: Val(path.copy()), os_code: None, cause: Val("fault injected: FS.Replace")}))
+            }
+            HostFS{}.create(path, mode, links)!
+        }
+
+        remove: fn(self, path: String) -[FS.Replace]> IOError! {
+            if self.check_replace() {
+                return Err(IOError.Other(IOContext{operation: .Write, resource: Val(path.copy()), os_code: None, cause: Val("fault injected: FS.Replace")}))
+            }
+            HostFS{}.remove(path)!
         }
 
         /// Whether this provider reads directly from the host filesystem.

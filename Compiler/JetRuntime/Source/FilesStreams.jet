@@ -6,6 +6,23 @@
 
 files_writer_path: fn(writer: I64) -> I64 { fd_word(writer, I64{24}) }
 
+// Core's private stream opens use -1 for cwd and nonnegative directory
+// handles. For MemoryFS there is no link policy: that word instead lends a
+// Shared<[U8]> handle, retained by fd_new_backed before the call returns.
+FILES_MEMORY: I64{-2}
+
+files_open_memory: fn(cell: I64, path: I64, writer: Bool, output: I64, error: I64) -> I64 {
+    if (cell <= I64{2} || (cell & I64{7}) != I64{0}) {
+        return compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, if writer { HOST_IO_OP_WRITE } else { HOST_IO_OP_READ }, path, I64{0}, rt_static_text("invalid memory file"), error)
+    }
+    rt_text_store(output, fd_new_backed(I64{-1}, path, writer, cell))
+    I64{1}
+}
+
+files_hostile_state: fn(state: I64) -> I64 {
+    if fd_is_memory(state) { I64{0} } else { encoding_hostile_state() }
+}
+
 // A held-directory member must be a regular file. A raw entry name that is
 // not UTF-8 is shown, in the reader's path and every error, as
 // fs_name_display shows it. The handle, links, if_exists and mode words of
@@ -14,6 +31,7 @@ files_writer_path: fn(writer: I64) -> I64 { fd_word(writer, I64{24}) }
 #Export(c) jet_std_files_open_reader: fn(handle_int: I64, name: I64, links_int: I64, output: I64, error: I64) -> I64 {
     handle: int_saturated(handle_int)
     links: int_saturated(links_int)
+    if (handle == FILES_MEMORY) { return files_open_memory(links, name, false, output, error) }
     built: fs_name_display(name)
     display: if (built == I64{0}) { I64{0} } else { rt_text_cell(built) }
     shown: if (display == I64{0}) { name } else { display }
@@ -51,6 +69,7 @@ files_open_reader_shown: fn(handle: I64, name: I64, shown: I64, links: I64, outp
     if_exists: int_saturated(if_exists_int)
     mode: int_saturated(mode_int)
     links: int_saturated(links_int)
+    if (handle == FILES_MEMORY) { return files_open_memory(links, name, true, output, error) }
     built: fs_name_display(name)
     display: if (built == I64{0}) { I64{0} } else { rt_text_cell(built) }
     shown: if (display == I64{0}) { name } else { display }
@@ -154,7 +173,7 @@ files_writer_write_list: fn(writer: I64, data_value: I64, length: I64) -> I64 {
 // so the codecs' generic writers meet it here.
 #Export(c) jet_std_file_writer_write_all: fn(writer: I64, data_value: I64, length: I64, error: I64) -> I64 {
     path: files_writer_path(writer)
-    hostile: encoding_hostile_state()
+    hostile: files_hostile_state(writer)
     if (hostile != I64{0}) {
         return files_writer_hostile_write(hostile, writer, path, data_value, length, error)
     }
@@ -216,7 +235,7 @@ files_writer_flush: fn(writer: I64) -> I64 {
 // interrupts first.
 #Export(c) jet_std_file_writer_flush: fn(writer: I64, error: I64) -> I64 {
     path: files_writer_path(writer)
-    hostile: encoding_hostile_state()
+    hostile: files_hostile_state(writer)
     if (hostile != I64{0} && encoding_hostile_flush_interrupted(hostile)) {
         fd_mark_error(writer)
         return compiler_fs_errno(HOST_IO_OP_FLUSH, path, I64{4}, error)
@@ -235,7 +254,7 @@ files_writer_flush: fn(writer: I64) -> I64 {
 #Export(c) jet_std_file_writer_finish: fn(writer: I64, error: I64) -> I64 {
     path: files_writer_path(writer)
     fd_mark_finished(writer)
-    hostile: encoding_hostile_state()
+    hostile: files_hostile_state(writer)
     if (hostile != I64{0} && encoding_hostile_flush_interrupted(hostile)) {
         fd_mark_error(writer)
         scratch_hostile: jet_rt_alloc(I64{40}, I64{8})
@@ -370,6 +389,9 @@ files_push_octal: fn(target: I64, value: I64) {
         return compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, HOST_IO_OP_WRITE, path, I64{0}, rt_static_text("a file cannot reserve a negative size"), error)
     }
     if (size == I64{0}) { return I64{1} }
+    if fd_is_memory(writer) {
+        return compiler_fs_error(HOST_IO_KIND_UNSUPPORTED, HOST_IO_OP_WRITE, path, I64{0}, rt_static_text("this file system cannot reserve space"), error)
+    }
     fd: jet_fd_number_raw(writer)
     if (fd < I64{0}) { return compiler_fs_errno(HOST_IO_OP_WRITE, path, I64{9}, error) }
     ^result: I64{-4}
@@ -388,6 +410,7 @@ files_push_octal: fn(target: I64, value: I64) {
 // are Read. The advice is a lent exact-Int carrier, read saturated (Int.jet
 // int_saturated), which the kernel refuses (EINVAL) past NOREUSE.
 #Export(c) jet_std_file_reader_advise: fn(reader: I64, advice: I64, error: I64) -> I64 {
+    if fd_is_memory(reader) { return I64{1} }
     path: fd_word(reader, I64{24})
     fd: jet_fd_number_raw(reader)
     if (fd < I64{0}) { return compiler_fs_errno(HOST_IO_OP_READ, path, I64{9}, error) }

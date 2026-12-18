@@ -4,66 +4,107 @@
 // parameters (ir_bit_set_def) is one 8-byte word, bit i holding case i, in
 // the 8-byte aggregate BuildTypes.jet lays it out as. Every other `Set<T>`
 // is Core's `Set<T>` (Core/Collections/Set.jet), lowered as any Core struct.
-// A call of a Core `Set` method or static on a bit set never runs the Core
-// body, whose table layout the word does not have: ir_call_row hands it to
-// ir_enum_set_call, which builds the word operation below. Display reaches
+// ir_call_row hands marked operations to ir_enum_set_call before building
+// the Core body, whose table layout the word does not have. Display reaches
 // the word through ir_enum_set_render.
-use jet_foundation.[BodyCallArg, MODULE_CORE_PREFIX, Span, TClosureOp, TFuncKind, Type, core_role_spellings, jet_layout_one_bit_shift, type_carrier_identity, TYPE_ID_BOOL, TYPE_ID_INT, TYPE_ID_UNIT, TypeID, TypeView, interner, type_is_none, type_none, type_or, type_view]
+use jet_foundation.[BodyCallArg, MODULE_CORE_PREFIX, Span, SymbolKind, TClosureOp, Type, build_time_refused, core_role_spellings, jet_layout_one_bit_shift, module_is_core, symbol_key_text, type_carrier_identity, TYPE_ID_BOOL, TYPE_ID_INT, TYPE_ID_UNIT, TypeID, TypeView, interner, type_is_none, type_none, type_or, type_view]
 
 // The Core module whose `Set` methods a bit set answers itself.
 IR_ENUM_SET_MODULE: "core.collections.set"
-priv ir_enum_set_storage_key_value: fn() -> String {
-    roles: core_role_spellings(embed_file("toolchain:Core/Collections/Set.jet"), [String]{"SetStorage"})
-    "{MODULE_CORE_PREFIX}{IR_ENUM_SET_MODULE}.{roles[0].owner}"
-}
-IR_ENUM_SET_STORAGE_KEY: #run ir_enum_set_storage_key_value()
+priv IR_ENUM_SET_SOURCE: #run embed_file("toolchain:Core/Collections/Set.jet")
+priv IR_ENUM_SET_STORAGE: #run core_role_spellings(IR_ENUM_SET_SOURCE, [String]{"SetStorage"})
+IR_ENUM_SET_STORAGE_KEY: #run { "{MODULE_CORE_PREFIX}{IR_ENUM_SET_MODULE}.{IR_ENUM_SET_STORAGE[0].owner}" }
 
-// The call of Core `Set` function row `row` at `type_args`, when the Set it
-// works on is stored as bits: the receiver's (`receiver`, -1 for a static)
-// or, for a static (`new`, `from`, `from_bits`, `SetFrom` role), the
-// result's. None when the row is no `Set` member or the Set is a table, so
-// the caller builds the Core call.
+// Builtin roles are unique. For the storage type's methods (including
+// aliases), bind each declared `#SetWord(.Op)` operation to its registered symbol.
+// Form the keys as registration does, once, not from a call's spelling.
+priv IRSetMethod: struct {
+    key: String,
+    op: String,
+}
+
+priv ir_enum_set_methods: fn(source: String) -> [IRSetMethod] {
+    module_key: "{MODULE_CORE_PREFIX}{IR_ENUM_SET_MODULE}"
+    owner: symbol_key_text(SymbolKind.Type, module_key, "", IR_ENUM_SET_STORAGE[0].owner)
+    ^methods: [IRSetMethod]{}
+    ^pending_op: ""
+    loop line in source.split("\n") {
+        trimmed: line.trim()
+        if trimmed == "" || trimmed.starts_with("//") { skip }
+        if trimmed.starts_with("#SetWord(") {
+            after: trimmed.removeprefix("#SetWord(")
+            pair: after.split_once(")") ?? skip
+            op: pair.before.trim().removeprefix(".")
+            rest: pair.after.trim()
+            if rest == "" {
+                pending_op = op
+                skip
+            }
+            if rest.split_once(":") == .Val(decl) {
+                name: decl.before.trim()
+                if name != "" {
+                    key: symbol_key_text(SymbolKind.Function, module_key, owner, name)
+                    methods.push(IRSetMethod{key: key, op: op})
+                }
+            }
+            pending_op = ""
+            skip
+        }
+        if pending_op != "" {
+            if trimmed.split_once(":") == .Val(decl) {
+                name: decl.before.trim()
+                if name != "" {
+                    key: symbol_key_text(SymbolKind.Function, module_key, owner, name)
+                    methods.push(IRSetMethod{key: key, op: pending_op.copy()})
+                }
+            }
+            pending_op = ""
+        }
+    }
+    if methods.is_empty() { build_time_refused("Core Set storage declares no word operations") }
+    methods
+}
+
+priv IR_ENUM_SET_METHODS: #run ir_enum_set_methods(IR_ENUM_SET_SOURCE)
+
+priv ir_enum_set_operation: fn(p: IRProgram, row: Int) -> String? {
+    role: p.functions[row].role
+    if role == "SetEmpty" || role == "SetFrom" { return Val(role.copy()) }
+    storage: ir_type_def(p, IR_ENUM_SET_STORAGE_KEY) ?? return None
+    if p.functions[row].module_identity != p.types[storage].module_identity { return None }
+    loop binding in IR_ENUM_SET_METHODS {
+        if (ir_function_row(p, binding.key) ?? -1) == row { return Val(binding.op.copy()) }
+    }
+    None
+}
+
+// Select the layout exactly as BuildTypes does, on the instantiated
+// result or receiver. A generic method owner is not the concrete Set<E>.
 ir_enum_set_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, type_args: [TypeID], receiver: Int, args: [BodyCallArg], span: Span) -> Int? {
     function: p.functions[row]
-    if function.module_name != IR_ENUM_SET_MODULE { return None }
-    if receiver < 0 && function.role == "SetFrom" {
-        result_ty: ir_callee_fact(^m, p, b, row, type_args, function.ret, span)
-        if ir_failed(b) || ir_bit_set_def(m, p, result_ty) == None { return None }
-        if args.len() != 1 { return Val(ir_fail_slot(^b, span, "SetFrom with {args.len()} arguments")) }
-        source: ir_expr(^m, p, ^b, args[0].value)
-        if ir_failed(b) { return Val(-1) }
-        set_row: ir_value_type(^m, p, result_ty) ?? return Val(ir_type_fail(m, p, ^b, span, result_ty))
-        return Val(ir_bit_set_from(^m, p, ^b, result_ty, set_row, source, span))
-    }
-    owner: if function.kind == .Method(_, owner_type) { owner_type } else { return None }
-    if !ir_enum_set_owner(m, p, owner) { return None }
+    if !module_is_core(function.module_identity) { return None }
+    op: ir_enum_set_operation(p, row) ?? return None
     result_ty: ir_callee_fact(^m, p, b, row, type_args, function.ret, span)
-    if ir_failed(b) { return None }
+    if ir_failed(b) { return Val(-1) }
     if receiver < 0 {
-        static_set_ty: if function.name == "from_bits" {
+        set_ty: if op == "Decode" {
             if ir_type_view(m, p, ir_untag(m, p, result_ty)) == .Option(inner) { inner } else { return None }
         } else { result_ty }
-        if ir_bit_set_def(m, p, static_set_ty) == None { return None }
-        if function.role == "SetEmpty" && function.params.is_empty() && args.is_empty() && static_set_ty == result_ty {
-            set_row: ir_value_type(^m, p, result_ty) ?? return Val(ir_type_fail(m, p, ^b, span, result_ty))
+        if ir_bit_set_def(m, p, set_ty) == None { return None }
+        arity: if op == "SetEmpty" { 0 } else { 1 }
+        if function.params.len() != arity || args.len() != arity {
+            return Val(ir_fail_slot(^b, span, "Set operation {op} with {args.len()} arguments"))
+        }
+        set_row: ir_value_type(^m, p, set_ty) ?? return Val(ir_type_fail(m, p, ^b, span, set_ty))
+        if op == "SetEmpty" {
             empty: ir_word_const(^m, ^b, 0)
             return Val(ir_bit_set_make(m, ^b, set_row, empty))
         }
-        ^inputs: [Int]{}
-        loop arg in args {
-            value: ir_expr(^m, p, ^b, arg.value)
-            if ir_failed(b) { return Val(-1) }
-            inputs.push(value)
-        }
-        if function.name == {
-            "from" -> {
-                if inputs.len() != 1 { return Val(ir_fail_slot(^b, span, "Set.from with {inputs.len()} arguments")) }
-                set_row: ir_value_type(^m, p, result_ty) ?? return Val(ir_type_fail(m, p, ^b, span, result_ty))
-                return Val(ir_bit_set_from(^m, p, ^b, result_ty, set_row, inputs[0], span))
-            }
-            "from_bits" -> return Val(ir_bit_set_from_bits(^m, p, ^b, inputs, result_ty, span))
-            else -> return Val(ir_fail_slot(^b, span, "Set.{function.name} of {ir_type_name(m, p, result_ty)}"))
-        }
+        source: ir_expr(^m, p, ^b, args[0].value)
+        if ir_failed(b) { return Val(-1) }
+        if op == "SetFrom" { return Val(ir_bit_set_from(^m, p, ^b, set_ty, set_row, source, span)) }
+        if op == "Decode" { return Val(ir_bit_set_from_bits(^m, p, ^b, [Int]{source}, result_ty, span)) }
+        return Val(ir_fail_slot(^b, span, "unexpected static Set operation {op}"))
     }
     set_row: b.f.slot_type[receiver]
     set_ty: ir_row_ty(m, p, set_row)
@@ -76,12 +117,12 @@ ir_enum_set_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, type_a
         operands.push(value)
         arg_nodes.push(arg.value)
     }
-    if function.name == "bits" { return Val(ir_bit_set_bits(^m, p, ^b, operands, result_ty, span)) }
-    if function.name == "to_set" { return Val(ir_copy_value(^m, p, ^b, receiver, span)) }
-    if ir_enum_set_in_place(function.name) {
-        return Val(ir_enum_set_update_word(^m, p, ^b, set_row, receiver, operands, function.name, span))
+    if op == "Encode" { return Val(ir_bit_set_bits(^m, p, ^b, operands, result_ty, span)) }
+    if op == "Copy" { return Val(ir_copy_value(^m, p, ^b, receiver, span)) }
+    if op == "UnionInto" || op == "IntersectionInto" || op == "DifferenceInto" || op == "SymmetricDifferenceInto" {
+        return Val(ir_enum_set_update_word(^m, p, ^b, set_row, receiver, operands, op, span))
     }
-    if ir_enum_set_closure_op(function.name) == .Val(closure_op) {
+    if ir_enum_set_closure_op(op) == .Val(closure_op) {
         elem: ir_enum_set_element(m, p, set_ty)
         if type_is_none(elem) { return Val(ir_type_fail(m, p, ^b, span, set_ty)) }
         elem_row: ir_value_type(^m, p, elem) ?? return Val(ir_type_fail(m, p, ^b, span, elem))
@@ -102,49 +143,19 @@ ir_enum_set_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, type_a
         }
         return Val(value)
     }
-    symbol: ir_enum_set_symbol(function.name) ?? return Val(ir_fail_slot(^b, span, "Set.{function.name} on {ir_type_name(m, p, set_ty)} stored as bits"))
-    ir_bit_set_builtin(^m, p, ^b, result_ty, function.name, symbol, set_row, definition, receiver, operands, span)
+    ir_bit_set_builtin(^m, p, ^b, result_ty, op, set_row, definition, receiver, operands, span)
 }
 
 // The `TClosureOp` for a Core `Set` closure method on a bitset.
-ir_enum_set_closure_op: fn(name: String) -> TClosureOp? {
-    if name == {
-        "map" -> Val(TClosureOp.Map)
-        "filter" -> Val(TClosureOp.Filter)
-        "each" -> Val(TClosureOp.Each)
-        "all" -> Val(TClosureOp.All)
-        "any" -> Val(TClosureOp.Any)
-        "flat_map" -> Val(TClosureOp.FlatMap)
-        "fold" -> Val(TClosureOp.Fold)
-        else -> None
-    }
-}
-
-// The word operation ir_bit_set_builtin keys each Core `Set` method by.
-ir_enum_set_symbol: fn(name: String) -> String? {
-    if name == {
-        "has" | "contains" -> Val("jet_set_has")
-        "add" | "insert" -> Val("jet_set_insert")
-        "remove" | "discard" -> Val("jet_set_remove")
-        "pop" | "take" -> Val("jet_set_pop_kernel")
-        "replace" -> Val("jet_set_replace_kernel")
-        "len" -> Val("jet_set_len")
-        "is_empty" -> Val("jet_set_is_empty")
-        "capacity" -> Val("jet_set_capacity")
-        "first" | "min" -> Val("jet_set_first")
-        "max" -> Val("jet_set_max")
-        "to_list" -> Val("jet_set_to_list")
-        "sort" -> Val("jet_set_sort")
-        "values" -> Val("jet_set_values")
-        "equal" -> Val("jet_set_equal")
-        "union" -> Val("jet_set_union")
-        "intersection" -> Val("jet_set_intersection")
-        "difference" -> Val("jet_set_difference")
-        "symmetric_difference" -> Val("jet_set_symmetric_difference")
-        "is_subset" | "issubset" -> Val("jet_set_is_subset")
-        "is_superset" | "issuperset" -> Val("jet_set_is_superset")
-        "is_disjoint" | "isdisjoint" -> Val("jet_set_is_disjoint")
-        "clear" -> Val("std.collections.HashSet.clear")
+ir_enum_set_closure_op: fn(op: String) -> TClosureOp? {
+    if op == {
+        "Map" -> Val(TClosureOp.Map)
+        "Filter" -> Val(TClosureOp.Filter)
+        "Each" -> Val(TClosureOp.Each)
+        "All" -> Val(TClosureOp.All)
+        "Any" -> Val(TClosureOp.Any)
+        "FlatMap" -> Val(TClosureOp.FlatMap)
+        "Fold" -> Val(TClosureOp.Fold)
         else -> None
     }
 }
@@ -156,11 +167,6 @@ ir_enum_set_storage: fn(p: IRProgram, name: String) -> Bool {
     p.types[definition].key == IR_ENUM_SET_STORAGE_KEY
 }
 
-ir_enum_set_owner: fn(m: IRModule, p: IRProgram, owner: TypeID) -> Bool {
-    name: ir_nominal_name(m, p, ir_untag(m, p, owner)) ?? return false
-    ir_enum_set_storage(p, name)
-}
-
 ir_enum_set_element: fn(m: IRModule, p: IRProgram, ty: TypeID) -> TypeID {
     if ir_type_view(m, p, ir_untag(m, p, ty)) == .Apply(name, args) && args.len() == 1 && ir_enum_set_storage(p, name) {
         return args[0]
@@ -168,18 +174,13 @@ ir_enum_set_element: fn(m: IRModule, p: IRProgram, ty: TypeID) -> TypeID {
     type_none()
 }
 
-// Whether `name` is one of the in-place forms ir_enum_set_update_word builds.
-ir_enum_set_in_place: fn(name: String) -> Bool {
-    name == "update" || name == "intersection_update" || name == "symmetric_difference_update" || name == "difference_update"
-}
-
 // `update` (or), `intersection_update` (and), `symmetric_difference_update`
 // (xor) and `difference_update` (the receiver's bits the operand lacks) on a
 // Set stored as bits: the receiver's word combined with the operand's,
 // stored back.
-ir_enum_set_update_word: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, set_row: Int, subject: Int, operands: [Int], name: String, span: Span) -> Int {
+ir_enum_set_update_word: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, set_row: Int, subject: Int, operands: [Int], op: String, span: Span) -> Int {
     if operands.len() != 2 || operands[1] < 0 {
-        return ir_fail_slot(^b, span, "Set {name} without an operand")
+        return ir_fail_slot(^b, span, "Set {op} without an operand")
     }
     other: ir_adapt(^m, p, ^b, operands[1], set_row, span)
     if ir_failed(b) { return -1 }
@@ -187,10 +188,10 @@ ir_enum_set_update_word: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, set_row: 
     theirs: ir_load_word(p, ^m, ^b, other, 0)
     ir_release(m, ^b, other)
     shared: ir_word_op(p, ^m, ^b, IROp.BitAnd, word, theirs)
-    updated: if name == {
-        "update" -> ir_word_op(p, ^m, ^b, IROp.BitOr, word, theirs)
-        "intersection_update" -> shared
-        "symmetric_difference_update" -> ir_word_op(p, ^m, ^b, IROp.BitXor, word, theirs)
+    updated: if op == {
+        "UnionInto" -> ir_word_op(p, ^m, ^b, IROp.BitOr, word, theirs)
+        "IntersectionInto" -> shared
+        "SymmetricDifferenceInto" -> ir_word_op(p, ^m, ^b, IROp.BitXor, word, theirs)
         else -> ir_word_op(p, ^m, ^b, IROp.BitXor, word, shared)
     }
     ir_emit(^b.f, IROp.Store, -1, subject, 0, updated, b.line)
@@ -440,8 +441,8 @@ ir_bit_set_from_bits: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, inputs: [Int
     out
 }
 
-// A Set builtin on a Set stored as bits (`ir_enum_set_symbol`'s keys).
-ir_bit_set_builtin: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, route: String, symbol: String, set_row: Int, definition: Int, subject: Int, operands: [Int], span: Span) -> Int? {
+// A declared word operation on a Set stored as bits.
+ir_bit_set_builtin: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, op: String, set_row: Int, definition: Int, subject: Int, operands: [Int], span: Span) -> Int? {
     elem: ir_enum_set_element(m, p, ir_row_ty(m, p, set_row))
     if type_is_none(elem) { return None }
     elem_row: ir_value_type(^m, p, elem) ?? return Val(ir_type_fail(m, p, ^b, span, elem))
@@ -449,9 +450,9 @@ ir_bit_set_builtin: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, ro
     int_row: ir_type_row(^m, TYPE_ID_INT) ?? 0
     zero: ir_word_const(^m, ^b, 0)
     word: ir_load_word(p, ^m, ^b, subject, 0)
-    if symbol == {
-        "jet_set_capacity" -> return Val(ir_int_constant(p, ^m, ^b, int_row, cases))
-        "jet_set_len" -> {
+    if op == {
+        "Width" -> return Val(ir_int_constant(p, ^m, ^b, int_row, cases))
+        "Count" -> {
             count: ir_word_const(^m, ^b, 0)
             walk: ir_bit_walk_open(p, ^m, ^b, word, cases)
             one: ir_word_const(^m, ^b, 1)
@@ -461,13 +462,13 @@ ir_bit_set_builtin: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, ro
             ir_emit(^b.f, IROp.Copy, length, count, -1, -1, b.line)
             return Val(length)
         }
-        "jet_set_is_empty" -> return Val(ir_bool_op(p, ^m, ^b, IROp.Eq, word, zero))
-        "jet_set_first" | "jet_set_last" | "jet_set_max" -> {
+        "Empty" -> return Val(ir_bool_op(p, ^m, ^b, IROp.Eq, word, zero))
+        "Lowest" | "Highest" -> {
             if operands.len() != 1 { return None }
             result_row: ir_value_type(^m, p, ty) ?? return Val(ir_type_fail(m, p, ^b, span, ty))
             found: ir_word_const(^m, ^b, -1)
             walk: ir_bit_walk_open(p, ^m, ^b, word, cases)
-            if symbol == "jet_set_first" {
+            if op == "Lowest" {
                 unset: ir_bool_op(p, ^m, ^b, IROp.Lt, found, zero)
                 ir_open_if(^b.f, unset, b.line)
                 ir_emit(^b.f, IROp.Copy, found, walk.index, -1, -1, b.line)
@@ -485,44 +486,41 @@ ir_bit_set_builtin: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, ro
             ir_end(^b.f, b.line)
             return Val(result)
         }
-        "jet_set_to_list" | "jet_set_sort" | "jet_set_values" -> {
+        "ListItems" | "Iterate" -> {
             if operands.len() != 1 { return None }
             result_row: ir_value_type(^m, p, ty) ?? return Val(ir_type_fail(m, p, ^b, span, ty))
             ^list_row: result_row
-            if symbol == "jet_set_values" {
+            if op == "Iterate" {
                 list_id: ir_type_make(^m, p, TypeView.List{element: elem})
                 list_row = ir_value_type(^m, p, list_id) ?? return Val(ir_fail_slot(^b, span, "type [{ir_type_name(m, p, elem)}]"))
             }
             items: ir_bit_set_list(^m, p, ^b, word, cases, elem_row, list_row)
-            if symbol == {
-                "jet_set_values" -> return Val(ir_set_values(^m, p, ^b, elem, items, result_row, span))
-                else -> {}
-            }
+            if op == "Iterate" { return Val(ir_set_values(^m, p, ^b, elem, items, result_row, span)) }
             return Val(items)
         }
         else -> {}
     }
-    paired: symbol == "jet_set_equal" || symbol == "jet_set_union" || symbol == "jet_set_intersection" || symbol == "jet_set_difference" || symbol == "jet_set_symmetric_difference" || symbol == "jet_set_is_subset" || symbol == "jet_set_is_superset" || symbol == "jet_set_is_disjoint"
+    paired: op == "Equal" || op == "Union" || op == "Intersection" || op == "Difference" || op == "SymmetricDifference" || op == "Subset" || op == "Superset" || op == "Disjoint"
     if paired {
         if operands.len() != 2 || operands[1] < 0 {
-            return Val(ir_fail_slot(^b, span, "Set {route} without an operand"))
+            return Val(ir_fail_slot(^b, span, "Set {op} without an operand"))
         }
         other: ir_adapt(^m, p, ^b, operands[1], set_row, span)
         if ir_failed(b) { return Val(-1) }
         theirs: ir_load_word(p, ^m, ^b, other, 0)
         ir_release(m, ^b, other)
         shared: ir_word_op(p, ^m, ^b, IROp.BitAnd, word, theirs)
-        if symbol == {
-            "jet_set_equal" -> return Val(ir_bool_op(p, ^m, ^b, IROp.Eq, word, theirs))
-            "jet_set_is_subset" -> return Val(ir_bool_op(p, ^m, ^b, IROp.Eq, shared, word))
-            "jet_set_is_superset" -> return Val(ir_bool_op(p, ^m, ^b, IROp.Eq, shared, theirs))
-            "jet_set_is_disjoint" -> return Val(ir_bool_op(p, ^m, ^b, IROp.Eq, shared, zero))
-            "jet_set_union" -> {
+        if op == {
+            "Equal" -> return Val(ir_bool_op(p, ^m, ^b, IROp.Eq, word, theirs))
+            "Subset" -> return Val(ir_bool_op(p, ^m, ^b, IROp.Eq, shared, word))
+            "Superset" -> return Val(ir_bool_op(p, ^m, ^b, IROp.Eq, shared, theirs))
+            "Disjoint" -> return Val(ir_bool_op(p, ^m, ^b, IROp.Eq, shared, zero))
+            "Union" -> {
                 joined: ir_word_op(p, ^m, ^b, IROp.BitOr, word, theirs)
                 return Val(ir_bit_set_make(m, ^b, set_row, joined))
             }
-            "jet_set_intersection" -> return Val(ir_bit_set_make(m, ^b, set_row, shared))
-            "jet_set_symmetric_difference" -> {
+            "Intersection" -> return Val(ir_bit_set_make(m, ^b, set_row, shared))
+            "SymmetricDifference" -> {
                 either: ir_word_op(p, ^m, ^b, IROp.BitXor, word, theirs)
                 return Val(ir_bit_set_make(m, ^b, set_row, either))
             }
@@ -532,17 +530,17 @@ ir_bit_set_builtin: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, ro
             }
         }
     }
-    if symbol == "std.collections.HashSet.clear" {
+    if op == "Clear" {
         if operands.len() != 1 {
             return Val(ir_fail_slot(^b, span, "Set clear with {operands.len() - 1} arguments"))
         }
         ir_emit(^b.f, IROp.Store, -1, subject, 0, zero, b.line)
         return Val(-1)
     }
-    keyed: symbol == "jet_set_has" || symbol == "jet_set_insert" || symbol == "jet_set_remove" || symbol == "jet_set_pop_kernel" || symbol == "jet_set_replace_kernel"
-    if !keyed { return None }
+    keyed: op == "Test" || op == "Insert" || op == "Remove" || op == "Take" || op == "Replace"
+    if !keyed { return Val(ir_fail_slot(^b, span, "unexpected Set operation {op}")) }
     if operands.len() != 2 || operands[1] < 0 {
-        return Val(ir_fail_slot(^b, span, "Set builtin {route} without a key"))
+        return Val(ir_fail_slot(^b, span, "Set builtin {op} without a key"))
     }
     key: ir_adapt(^m, p, ^b, operands[1], elem_row, span)
     if ir_failed(b) { return Val(-1) }
@@ -550,17 +548,17 @@ ir_bit_set_builtin: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, ro
     bit: ir_bit_set_bit(p, ^m, ^b, index)
     held: ir_word_op(p, ^m, ^b, IROp.BitAnd, word, bit)
     present: ir_bool_op(p, ^m, ^b, IROp.Ne, held, zero)
-    if symbol == "jet_set_has" { return Val(present) }
-    updated: if symbol == "jet_set_insert" || symbol == "jet_set_replace_kernel" { ir_word_op(p, ^m, ^b, IROp.BitOr, word, bit) } else { ir_word_op(p, ^m, ^b, IROp.BitXor, word, held) }
+    if op == "Test" { return Val(present) }
+    updated: if op == "Insert" || op == "Replace" { ir_word_op(p, ^m, ^b, IROp.BitOr, word, bit) } else { ir_word_op(p, ^m, ^b, IROp.BitXor, word, held) }
     ir_emit(^b.f, IROp.Store, -1, subject, 0, updated, b.line)
-    if symbol == {
-        "jet_set_insert" -> return Val(ir_bool_op(p, ^m, ^b, IROp.Eq, held, zero))
-        "jet_set_remove" -> return Val(-1)
+    if op == {
+        "Insert" -> return Val(ir_bool_op(p, ^m, ^b, IROp.Eq, held, zero))
+        "Remove" -> return Val(-1)
         else -> {}
     }
     // pop and replace give back the key the Set held.
     option_id: ir_type_make(^m, p, TypeView.Option{inner: elem.move()})
-    option_row: ir_value_type(^m, p, option_id) ?? return Val(ir_fail_slot(^b, span, "Set builtin {route} result"))
+    option_row: ir_value_type(^m, p, option_id) ?? return Val(ir_fail_slot(^b, span, "Set builtin {op} result"))
     result: ir_fresh_temp(m, ^b, option_row)
     ir_option_none(m, ^b, result)
     ir_open_if(^b.f, present, b.line)
@@ -573,7 +571,7 @@ ir_bit_set_builtin: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, ro
 // Renders a Set stored as bits into `builder` (its cases in case order,
 // without enclosing brackets; `ir_set_render` supplies `[` and `]`).
 ir_bit_set_render: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, builder: Int, slot: Int, ty: TypeID, definition: Int, mode: IRRender, span: Span) {
-    elem: ir_set_element(m, p, ir_untag(m, p, ty))
+    elem: ir_enum_set_element(m, p, ty)
     if type_is_none(elem) { return ir_fail(^b, span, "display of {ir_type_name(m, p, ty)}") }
     elem_row: ir_value_type(^m, p, elem) ?? return ir_fail(^b, span, "display of {ir_type_name(m, p, ty)}")
     word: ir_load_word(p, ^m, ^b, slot, 0)

@@ -3862,7 +3862,7 @@ struct/enum `impl Effect { … }` declarations with the same metadata):
 #Effect(parent: FS, access: .Replaces, irreversible: true, action: "reads and writes files", default: HostFS)
 FS: trait {
     read_text: fn(self, path: String) -[FS.Read]> String IOError!,
-    write_text: fn(self, path: String, content: String) -[FS.Replace, State.Replace]> IOError!,
+    write_text: fn(self, path: String, content: String) -[FS.Replace]> IOError!,
     exists: fn(self, path: String) -[FS.Read]> Bool,
 }
 
@@ -5975,7 +5975,7 @@ Time: trait {
   (the 10 `core.effects` service roots load on demand without an explicit import).
   When a method on a root-providing `#Effect` trait declares narrower vocabulary
   leaves under that root (for example `FS.read_text: -[FS.Read]>`,
-  `FS.write_text: -[FS.Replace, State.Replace]>`, `Env.get: -[Env.Read]>`,
+  `FS.write_text: -[FS.Replace]>`, `Env.get: -[Env.Read]>`,
   `DB.get_row: -[DB.Read, State]>`), uninstalled calls fold to those leaves
   rather than the whole root, and E0742 enforces the method bound on every
   implementation. Installing `#Context(FS: ...)` discharges every leaf of `FS`.

@@ -1,7 +1,9 @@
-// Vetted host transport. FD72: lock0, fd8, closed16, path24 (an owned
+// Vetted file transport. FD80: lock0, fd8, closed16, path24 (an owned
 // 24-byte String value cell, or 0 when the state has no path), byte buffer32,
 // capacity40 (negative = writer; positive = buffered reader), filled48, pos56,
-// refs64. Retain shares the state; dup owns a new state and a dup'ed fd.
+// refs64, flags72. Retain shares the state; dup owns a new state and a dup'ed fd.
+// Memory streams have no OS descriptor. Their extra words own a Shared<[U8]>
+// at 80 and the offset of the next underlying read or write at 88.
 // ErrorOut32: domain U32@0, stage U32@4, code I64@8, kind U32@16,
 // pad U32@20, owned E4 message@24. Linux emits POSIX domain1 or success0;
 // kind/message stay zero. WriteZero is a separate Bool, never an OS code.
@@ -175,6 +177,10 @@ FD_FLAG_REPORTED_ERROR: I64{1}
 
 FD_FLAG_FINISHED: I64{2}
 
+FD_FLAG_MEMORY: I64{4}
+
+fd_is_memory: fn(state: I64) -> Bool { (fd_word(state, I64{72}) & FD_FLAG_MEMORY) != I64{0} }
+
 fd_mark_error: fn(state: I64) {
     fd_lock(state)
     fd_put(state, I64{72}, fd_word(state, I64{72}) | FD_FLAG_REPORTED_ERROR)
@@ -188,7 +194,11 @@ fd_mark_finished: fn(state: I64) {
 }
 
 fd_new: fn(number: I64, path: I64, writer: Bool) -> I64 {
-    state: jet_rt_alloc(I64{80}, I64{8})
+    fd_new_backed(number, path, writer, I64{0})
+}
+
+fd_new_backed: fn(number: I64, path: I64, writer: Bool, memory: I64) -> I64 {
+    state: jet_rt_alloc(if (memory == I64{0}) { I64{80} } else { I64{96} }, I64{8})
     fd_put(state, I64{0}, I64{0})
     fd_put(state, I64{8}, number)
     fd_put(state, I64{16}, I64{0})
@@ -204,6 +214,12 @@ fd_new: fn(number: I64, path: I64, writer: Bool) -> I64 {
     fd_put(state, I64{56}, I64{0})
     fd_put(state, I64{64}, I64{1})
     fd_put(state, I64{72}, I64{0})
+    if (memory != I64{0}) {
+        shared_retain(memory)
+        fd_put(state, I64{72}, FD_FLAG_MEMORY)
+        fd_put(state, I64{80}, memory)
+        fd_put(state, I64{88}, I64{0})
+    }
     if (number >= I64{0} && ((alloc_check_track_on() && alloc_check_track_thread()) || leak_witness_root != I64{0})) {
         jet_rt_leak_handle_register(number, LEAK_HANDLE_FILE, state)
     }
@@ -260,6 +276,61 @@ fd_buffer: fn(state: I64) -> I64 {
     data_value
 }
 
+// Ordinary reads and both line refills advance the same offset. The file
+// lock protects the cursor; the cell permit protects the packed List header
+// and bytes against edits through the provider or a different handle.
+fd_read_locked: fn(state: I64, bytes: I64, requested: I64) -> I64 {
+    if !fd_is_memory(state) {
+        began: perf_samples_io_start()
+        result: replay_read(bytes, requested, host_sys_read(fd_word(state, I64{8}), bytes, requested))
+        perf_samples_io_file(began, PERF_SAMPLES_IO_READ, result, state)
+        return result
+    }
+    guard: jet_rt_native_shared_guard_read(fd_word(state, I64{80}))
+    if !shared_guard_held(guard) {
+        jet_rt_native_shared_guard_drop(guard)
+        return I64{-5}
+    }
+    header: shared_guard_payload(guard)
+    offset: fd_word(state, I64{88})
+    available: rt_text_word(header) - offset
+    count: if (available <= I64{0}) { I64{0} } else if (available < requested) { available } else { requested }
+    if (count > I64{0}) {
+        rt_text_bytes_copy(bytes, wrapping(fd_word(header, I64{16}) + offset), count)
+        fd_put(state, I64{88}, offset + count)
+    }
+    jet_rt_native_shared_guard_drop(guard)
+    count
+}
+
+// Both a buffer drain and a large direct write reach this leaf. A memory
+// writer starts on an empty cell, never seeks and cannot create a hole.
+fd_write_locked: fn(state: I64, bytes: I64, requested: I64) -> I64 {
+    if !fd_is_memory(state) { return host_sys_write(fd_word(state, I64{8}), bytes, requested) }
+    if (fd_word(state, I64{40}) >= I64{0}) { return I64{-9} }
+    if (requested == I64{0}) { return I64{0} }
+    offset: fd_word(state, I64{88})
+    if (requested < I64{0} || requested > I64{9223372036854775807} - offset) { return I64{-22} }
+    guard: jet_rt_native_shared_guard_edit(fd_word(state, I64{80}))
+    if !shared_guard_held(guard) {
+        jet_rt_native_shared_guard_drop(guard)
+        return I64{-5}
+    }
+    header: shared_guard_payload(guard)
+    length: rt_text_word(header)
+    if (offset > length) {
+        jet_rt_native_shared_guard_drop(guard)
+        return I64{-22}
+    }
+    end: offset + requested
+    if (end > length) { rt_host_u8_list_room(header, end - length) }
+    rt_text_bytes_copy(wrapping(fd_word(header, I64{16}) + offset), bytes, requested)
+    if (end > length) { rt_text_store(header, end) }
+    fd_put(state, I64{88}, end)
+    jet_rt_native_shared_guard_drop(guard)
+    requested
+}
+
 fd_flush_locked: fn(state: I64) -> I64 {
     if (fd_word(state, I64{16}) != I64{0}) { return I64{-9} }
     if (fd_word(state, I64{40}) >= I64{0}) { return I64{0} }
@@ -269,7 +340,7 @@ fd_flush_locked: fn(state: I64) -> I64 {
     ^failure: I64{0}
     began: if (filled > I64{0}) { perf_samples_io_start() } else { I64{0} }
     loop at < filled {
-        count: host_sys_write(fd_word(state, I64{8}), wrapping(buffer + at), wrapping(filled - at))
+        count: fd_write_locked(state, wrapping(buffer + at), wrapping(filled - at))
         if (count == I64{-4}) { skip }
         if (count <= I64{0}) {
             failure = if (count == I64{0}) { HOST_WRITE_ZERO } else { count }
@@ -312,9 +383,7 @@ fd_read_error: fn(result: I64, error: I64) -> I64 {
             rt_text_bytes_copy(bytes, wrapping(fd_word(state, I64{32}) + fd_word(state, I64{56})), result)
             fd_put(state, I64{56}, fd_word(state, I64{56}) + result)
         } else {
-            began: perf_samples_io_start()
-            result = replay_read(bytes, requested, host_sys_read(fd_word(state, I64{8}), bytes, requested))
-            perf_samples_io_file(began, PERF_SAMPLES_IO_READ, result, state)
+            result = fd_read_locked(state, bytes, requested)
         }
     }
     fd_unlock(state)
@@ -330,7 +399,7 @@ fd_read_error: fn(result: I64, error: I64) -> I64 {
         if (fd_word(state, I64{40}) >= I64{0}) {
             // A retained reader alias cannot overwrite shared refill bytes.
             began: perf_samples_io_start()
-            result = host_sys_write(fd_word(state, I64{8}), bytes, requested)
+            result = fd_write_locked(state, bytes, requested)
             perf_samples_io_file(began, PERF_SAMPLES_IO_WRITE, result, state)
             fd_unlock(state)
             fd_zero(result, zero)
@@ -343,7 +412,7 @@ fd_read_error: fn(result: I64, error: I64) -> I64 {
             if (requested >= I64{8192}) {
                 began: perf_samples_io_start()
                 loop {
-                    result = host_sys_write(fd_word(state, I64{8}), bytes, requested)
+                    result = fd_write_locked(state, bytes, requested)
                     if (result != I64{-4}) { break }
                 }
                 perf_samples_io_file(began, PERF_SAMPLES_IO_WRITE, result, state)
@@ -375,6 +444,10 @@ fd_read_error: fn(result: I64, error: I64) -> I64 {
 
 #Export(c) jet_fd_sync_raw: fn(state: I64, data_only: Bool, errno: I64) {
     fd: fd_hold(state)
+    if (fd == I64{-1} && fd_is_memory(state)) {
+        fd_held_report(state, I64{0}, errno)
+        return
+    }
     fd_held_report(state, if (fd < I64{0}) { fd } else if data_only { host_sys_fdatasync(fd) } else { host_sys_fsync(fd) }, errno)
 }
 
@@ -385,7 +458,17 @@ fd_read_error: fn(result: I64, error: I64) -> I64 {
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     fd_lock(state)
     ^result: fd_flush_locked(state)
-    if (result == I64{0}) {
+    if (result == I64{0} && fd_is_memory(state)) {
+        // FileReader.seek is absolute and invalidates any line read-ahead.
+        if (origin != I64{0} || delta < I64{0} || fd_word(state, I64{40}) < I64{0}) {
+            result = I64{-22}
+        } else {
+            fd_put(state, I64{88}, delta)
+            fd_put(state, I64{48}, I64{0})
+            fd_put(state, I64{56}, I64{0})
+            result = delta
+        }
+    } else if (result == I64{0}) {
         // A line read may have filled ahead. SEEK_CUR is relative to the
         // logical cursor, not the descriptor's end-of-buffer position.
         unread: if (fd_word(state, I64{40}) > I64{0}) { fd_word(state, I64{48}) - fd_word(state, I64{56}) } else { I64{0} }
@@ -422,6 +505,21 @@ fd_read_error: fn(result: I64, error: I64) -> I64 {
 // blockSize. Fixed-width facts; Core chooses its scalar source conversions.
 #Export(c) jet_fd_stat_raw: fn(state: I64, stat: I64, errno: I64) {
     fd: fd_hold(state)
+    if (fd == I64{-1} && fd_is_memory(state)) {
+        guard: jet_rt_native_shared_guard_read(fd_word(state, I64{80}))
+        if !shared_guard_held(guard) {
+            jet_rt_native_shared_guard_drop(guard)
+            fd_held_report(state, I64{-5}, errno)
+            return
+        }
+        thread_zero(stat, I64{128})
+        fd_put(stat, I64{16}, I64{33206}) // regular file, 0666
+        fd_put(stat, I64{24}, I64{1})
+        fd_put(stat, I64{56}, rt_text_word(shared_guard_payload(guard)))
+        jet_rt_native_shared_guard_drop(guard)
+        fd_held_report(state, I64{0}, errno)
+        return
+    }
     cell: stat_cell()
     fd_held_report(state, stat_facts(cell, if (fd < I64{0}) { fd } else { host_sys_fstat(fd, cell) }, stat), errno)
 }
@@ -450,7 +548,7 @@ fd_read_error: fn(result: I64, error: I64) -> I64 {
     if (fd_word(state, I64{16}) == I64{0}) {
         result = fd_flush_locked(state)
         fd_put(state, I64{16}, I64{1})
-        if !net_fd_closed(state) {
+        if !fd_is_memory(state) && !net_fd_closed(state) {
             fd: fd_word(state, I64{8})
             if (fd >= I64{0} && leak_witness_root != I64{0}) {
                 ^_: jet_rt_leak_handle_release(fd, LEAK_HANDLE_FILE)
@@ -491,7 +589,7 @@ fd_read_error: fn(result: I64, error: I64) -> I64 {
     ^flush_result: I64{0}
     if was_open {
         flush_result = fd_flush_locked(state)
-        ^_: net_fd_closed(state)
+        if !fd_is_memory(state) { ^_: net_fd_closed(state) }
     }
     // A logically closed socket may still own its number while pollers retain
     // the carrier. Their final release closes it before number reuse is possible.
@@ -509,7 +607,12 @@ fd_read_error: fn(result: I64, error: I64) -> I64 {
         jet_rt_free(path, RT_TEXT_VALUE_BYTES, I64{8})
     }
     if (buffer != I64{0}) { jet_rt_free(buffer, I64{8192}, I64{1}) }
-    jet_rt_free(state, I64{80}, I64{8})
+    if ((flags & FD_FLAG_MEMORY) != I64{0}) {
+        jet_rt_native_shared_drop(fd_word(state, I64{80}))
+        jet_rt_free(state, I64{96}, I64{8})
+    } else {
+        jet_rt_free(state, I64{80}, I64{8})
+    }
     if (was_open && is_writer && flush_result != I64{0} && (flags & FD_FLAG_REPORTED_ERROR) == I64{0} && (flags & FD_FLAG_FINISHED) == I64{0} && jet_scheduler_native_propagate() == I64{0}) {
         msg: rt_static_text("FileWriter flush failed on close; call finish() to handle write errors")
         jet_rt_panic_message(rt_text_data(msg), rt_text_len(msg))
@@ -523,6 +626,7 @@ fd_read_error: fn(result: I64, error: I64) -> I64 {
 #Export(c) jet_fd_dup_raw: fn(state: I64, errno: I64) -> I64 {
     fd_lock(state)
     ^result: fd_flush_locked(state)
+    if (result == I64{0} && fd_is_memory(state)) { result = I64{-9} }
     if (result == I64{0}) { result = host_sys_fcntl(fd_word(state, I64{8}), I64{1030}, I64{3}) }
     duplicate: if (result < I64{0}) { I64{0} } else { fd_new(result, fd_word(state, I64{24}), fd_word(state, I64{40}) < I64{0}) }
     fd_unlock(state)
@@ -655,6 +759,11 @@ fd_created_finish: fn(result: I64, output: I64, errno: I64) {
     // The zeroed first word is statx's empty path.
     fd_put(output, I64{0}, I64{0})
     fd: fd_hold(state)
+    if (fd == I64{-1} && fd_is_memory(state)) {
+        thread_zero(output, I64{24})
+        fd_held_report(state, I64{0}, errno)
+        return
+    }
     result: if (fd < I64{0}) { fd } else { fd_statx_created(fd, output, I64{4096}, output) }
     fd_unlock(state)
     fd_created_finish(result, output, errno)
@@ -683,7 +792,7 @@ fd_created_finish: fn(result: I64, output: I64, errno: I64) {
     if (fd_word(state, I64{16}) == I64{0}) {
         began: perf_samples_io_start()
         loop {
-            result = host_sys_write(fd_word(state, I64{8}), bytes, requested)
+            result = fd_write_locked(state, bytes, requested)
             if (result != I64{-4}) { break }
         }
         perf_samples_io_file(began, PERF_SAMPLES_IO_WRITE, result, state)

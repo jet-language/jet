@@ -2,6 +2,8 @@
 // Core's source declarations. Also walk one legal spelling per Prelude row
 // through formatting and reflection.
 use {
+    mrc_files: core.files
+    mrc_sys: core.sys
     jet_foundation.[AppliedRuleApplication, CORE_BARE_MARKERS, CORE_FORMAT_NAMES, CallLabel, CoreDeclarationFile, Diagnostic, InternerDelta, Marker, MarkerCallArg, ParseResult, RuleSite, SemaNameCase, Span, TAppliedRule, TAppliedRuleArgKind, TAppliedRuleArgumentMenu, TAppliedRuleCatalog, TaskForm, ast_expr_kind, ast_expr_method_call, ast_expr_tainted, ast_name_text, ast_stmt_expr, ast_stmt_kind, ast_stmt_val, ast_tables, core_module_source_path, foundation_core_argument_menus, registration_marker_rules, rule_arg_declaration, sema_casing_has_case, task_form_of]
     jet_lexer.[lex]
     jet_parser.[jet_format_source, parse_generated_source, parse_source]
@@ -107,7 +109,7 @@ mrc_program_at: fn(marker: String, rule: TAppliedRule, site: String) -> String? 
             return Val("{marker} lib: module {{\n}}\n\nrun: fn() {{\n    print(\"ok\")\n}}\n")
         }
         "Function" -> {
-            if rule.name == "Target" { return Val("#Target(OS.Linux)\nhelper: fn() {{}}\n") }
+            if rule.name == "Target" { return Val("#Target(Wasm)\nhelper: fn() {{}}\n") }
             if marker.starts_with("#Scrub") {
                 return Val("#FX(!IO)\nX: struct {{\n    impl Marker {{\n        sites: [.TypeUse]\n    }}\n}}\n{marker} helper: fn(raw: #X String) -[]> String {{ return raw.copy() }}\n\nrun: fn() {{\n}}\n")
             }
@@ -430,18 +432,73 @@ mrc_undeclared_program_at: fn(marker: String, rule: TAppliedRule, site: String) 
 
 // Bare imports are only a subset. Discover even private declarations in
 // Core's own sources; let the parser, not the text filter, identify them.
-priv mrc_core_sources: fn() -> [CoreDeclarationFile] {
-    ^files: [CoreDeclarationFile]{}
-    loop path in find("toolchain:Core/**/*.jet") {
-        text: embed_file("toolchain:{path}")
-        if text.contains("Marker") {
-            files.push(CoreDeclarationFile{path: path.copy(), text: text})
-        }
+priv mrc_repo_root: fn() -[FS.Read, Env]> String {
+    if mrc_sys.get("JET_TOOLCHAIN_ROOT") == .Val(env_root) {
+        if mrc_files.is_dir("{env_root}/Core") { return env_root }
     }
-    files
+    loop candidate in [String]{".", "..", "../..", "../../.."} {
+        if mrc_files.is_dir("{candidate}/Core") { return "{candidate}" }
+    }
+    "."
 }
 
-MRC_CORE_SOURCES: #run mrc_core_sources()
+priv mrc_strip_inline_package: fn(text: String) -> String {
+    bytes: text.bytes()
+    ^i: 0
+    loop while i < bytes.len() && (bytes[i] == U8{32} || bytes[i] == U8{9} || bytes[i] == U8{10} || bytes[i] == U8{13}) {
+        i += 1
+    }
+    if !text.slice(i, text.len()).starts_with("package: {{") { return text }
+    ^depth: 0
+    ^in_str: false
+    ^escaped: false
+    ^j: i + 9
+    loop while j < bytes.len() {
+        b: bytes[j]
+        if in_str {
+            if escaped {
+                escaped = false
+            } else if b == U8{92} {
+                escaped = true
+            } else if b == U8{34} {
+                in_str = false
+            }
+        } else if b == U8{34} {
+            in_str = true
+        } else if b == U8{123} {
+            depth += 1
+        } else if b == U8{125} {
+            depth -= 1
+            if depth == 0 {
+                return text.slice(j + 1, text.len())
+            }
+        }
+        j += 1
+    }
+    text
+}
+
+priv mrc_collect_core_sources: fn(root: String, rel_dir: String, files: ^[CoreDeclarationFile]) -[FS.Read]> {
+    entries: mrc_files.list_dir("{root}/{rel_dir}") !! panic("cannot list {root}/{rel_dir}: {err}")
+    loop entry in entries {
+        rel_path: "{rel_dir}/{entry.name}"
+        if entry.is_dir {
+            mrc_collect_core_sources(root, rel_path, ^files)
+        } else if entry.name.ends_with(".jet") {
+            raw: mrc_files.read("{root}/{rel_path}") !! panic("cannot read {root}/{rel_path}: {err}")
+            if raw.contains("Marker") {
+                files.push(CoreDeclarationFile{path: rel_path, text: mrc_strip_inline_package(raw)})
+            }
+        }
+    }
+}
+
+priv mrc_core_sources: fn() -[FS.Read, Env]> [CoreDeclarationFile] {
+    root: mrc_repo_root()
+    ^files: [CoreDeclarationFile]{}
+    mrc_collect_core_sources(root, "Core", ^files)
+    files
+}
 
 mrc_core_sites: fn(path: String, registry: SemaScopeMembersMarkerRegistry, rule: TAppliedRule, failures: ^[String]) {
     marker: mrc_spelling(rule, registry.argument_menus)
@@ -474,7 +531,7 @@ mrc_core_sites: fn(path: String, registry: SemaScopeMembersMarkerRegistry, rule:
     graph: sema_registration_graph_snapshot()
     ^covered: [String]{}
     ^failures: [String]{}
-    loop file in MRC_CORE_SOURCES {
+    loop file in mrc_core_sources() {
         parsed: parse_generated_source(file.text.bytes())
         loop diagnostic in parsed.diagnostics {
             if diagnostic.severity == 1 { failures.push("{file.path}: {diagnostic.code}: {diagnostic.what}") }
