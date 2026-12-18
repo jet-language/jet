@@ -2,7 +2,6 @@ use {
     jet_foundation.[
         ASTTables,
         AppliedRuleApplication,
-        ContractClause,
         ExprNode,
         Item,
         MarkerHook,
@@ -14,6 +13,7 @@ use {
         ast_expr_kind,
         ast_expr_span,
         ast_expr_str,
+        ast_func,
         name_empty,
         Name,
     ]
@@ -74,14 +74,14 @@ parser_parse_test: fn(state: ^JetParserState, markers: [Marker]) -> Item {
     if parser_current_kind(^state) == TOKEN_KW_FN {
         start: parser_bump(^state)
         name: parser_expect_name(^state, "after `fn` in a property test")
-        ^pre: [ContractClause]{}
+        ^function_markers: [Marker]{}
         ^test_markers: [Marker]{}
         loop written in markers {
-            if parser_marker_hook(state, written) == Val(MarkerHook.Pre) {
-                // The clause belongs to the property function, not the test
-                // wrapper. Keep its written application for normal rule checks.
+            // The wrapper owns shared sites and unresolved names. Only a
+            // declaration accepting Function but not Test selects the function.
+            if parser_marker_rule_at(state, parser_name_text(state, written.name), written.span.start) == .Val(rule) && rule.sites.contains("Function") && !rule.sites.contains("Test") {
                 state.statement_rules.push(AppliedRuleApplication{marker: written.copy(), target: Val(name.span), site: Val(RuleSite.Function)})
-                if parser_contract_clause(^state, written) == .Val(clause) { pre.push(clause) }
+                function_markers.push(written.copy())
             } else {
                 test_markers.push(written.copy())
             }
@@ -89,7 +89,10 @@ parser_parse_test: fn(state: ^JetParserState, markers: [Marker]) -> Item {
         test_markers.push(marker.copy())
         params: parser_parse_param_list(^state)
         body: parser_parse_block(^state)
-        value: TestDef{span: parser_cover(marker.span, body.span), name: name.decoded.copy(), name_expr: None, faults_expr: faults.copy(), faults: [String]{}, expected_fail_expr: expected_fail.copy(), expected_fail: false, marker_name_span: marker.span.copy(), name_prefix: name_empty(), name_span: name.span.copy(), params: params.move(), fn_keyword_span: Val(start.span.copy()), body: body.statements.copy(), pre: pre, reruns_expr: reruns.copy(), markers: test_markers}
+        // Use ordinary function projection; only preconditions filter cases.
+        ^function: ast_func(name.decoded, name.span, parser_cover(start.span, body.span))
+        parser_apply_function_markers(^state, ^function, function_markers)
+        value: TestDef{span: parser_cover(marker.span, body.span), name: name.decoded.copy(), name_expr: None, faults_expr: faults.copy(), faults: [String]{}, expected_fail_expr: expected_fail.copy(), expected_fail: false, marker_name_span: marker.span.copy(), name_prefix: name_empty(), name_span: name.span.copy(), params: params.move(), fn_keyword_span: Val(start.span.copy()), body: body.statements.copy(), pre: function.pre.move(), reruns_expr: reruns.copy(), markers: test_markers}
         return Item.Test{value: value}
     }
     first: values[0]

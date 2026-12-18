@@ -1,6 +1,8 @@
 use {
     event: core.events
+    tasks: core.tasks
     term: core.term
+    time: core.time
 }
 
 fail_async: fn(n: Int) Err! { return Err("ASYNC_FAILURE_SECRET") }
@@ -8,16 +10,16 @@ fail_async: fn(n: Int) Err! { return Err("ASYNC_FAILURE_SECRET") }
 run: fn() {
     drop_scope: event.scope()
     dropped: event.async_result<Int, Err>(AsyncPolicy{capacity: 1, overflow: .DropNewest}, .Collect) !! panic("policy")
-    { sender: started_tx, receiver: started_rx }: channel<Int>()
     { sender: release_tx, receiver: release_rx }: channel<Int>()
     dropped.on_priority(drop_scope, 23, fn(n: Int) {
         if n == 1 {
-            started_tx.send(n.copy()) !! panic("started send")
             _released: release_rx.receive() !! panic("release")
         }
     })
     first: dropped.emit_async(1)
-    _started: started_rx.receive() !! panic("started")
+    // The running slot is separate from the one queued slot. Wait for the
+    // first dispatch to occupy it before filling the queue.
+    loop dropped.running_count() == 0 { tasks.yield_now() }
     second: dropped.emit_async(2)
     newest: dropped.emit_async(3)
     release_tx.send(1) !! panic("release send")
@@ -34,14 +36,13 @@ run: fn() {
 
     close_scope: event.scope()
     closing: event.async_result<Int, Err>(AsyncPolicy{capacity: 1, overflow: .Block}, .Collect) !! panic("policy")
-    { sender: close_started_tx, receiver: close_started_rx }: channel<Int>()
     { sender: close_release_tx, receiver: close_release_rx }: channel<Int>()
-    closing.on(close_scope, fn(n: Int) {
-        close_started_tx.send(n.copy()) !! panic("close started send")
-        _released: close_release_rx.receive() !! return
+    closing.on(close_scope, fn(_n: Int) {
+        // Closing the gate is a normal release if cancellation hasn't won.
+        _: close_release_rx.receive() !! 0
     })
     close_running: closing.emit_async(5)
-    _close_started: close_started_rx.receive() !! panic("started")
+    loop closing.running_count() == 0 { tasks.yield_now() }
     // Hold the run slot until close decides the blocked dispatch and cancel
     // decides the queued one. Only then release the handler.
     close_queued: closing.emit_async(6)
@@ -55,10 +56,10 @@ run: fn() {
     if queued_report.state() != .Canceled { panic("expected queued dispatch to be canceled") }
     if blocked_report.state() != .Closed { panic("expected blocked dispatch to be closed") }
 
-    // Publish readiness only after all terminals are recorded. The raw session
-    // keeps stdin open until it finishes inspecting this process.
+    // Publish only after all terminals are recorded. Keep the process live
+    // for inspection even if the session supplies no stdin.
     print("READY")
     ^ready_out: term.stdout()
     ready_out.flush() !! panic("flush")
-    _: term.stdin().read_line() !! panic("session input")
+    time.sleep(30000ms)
 }

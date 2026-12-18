@@ -2752,16 +2752,35 @@ sema_expression_lambda_view_diagnostic: fn(name: String, span: Span) -> Diagnost
     sema_error("E0631", span, "`{name}` cannot be shared — it does not live long enough to be captured by a stored lambda", "a view borrows storage owned by the surrounding scope; retaining the lambda could outlive that storage", "copy the view into an owned value before capturing it, or keep the lambda inside the view's scope")
 }
 
-// A body whose check stops keeps its reads of constants that have no staged
-// value yet (sema_expr_check_identifier's "const" references): a comptime
-// function check reads them as its waits
-// (sema_comptime_dependencies_from_references), so a function checked before
-// such a constant lands waits for it rather than staying incomplete with
-// no wait.
-sema_expression_lambda_keep_waits: fn(source: SemaCheckContext, target: ^SemaCheckContext, name_start_value: Int) {
+// Even an incomplete body must pass its constant reads and staged work
+// to the enclosing function. A call can need a rule to lower it before
+// the body can finish checking. Leave other facts for the recheck.
+sema_expression_lambda_keep_waits: fn(source: SemaCheckContext, target: ^SemaCheckContext, name_start_value: Int, comptime_start: Int, body_source_start: Int) {
     loop index in name_start_value..<source.name_references.len() {
         if source.name_references[index].kind == Val(SymbolKind.Constant) {
             target.name_references.push(source.name_references[index].copy())
+        }
+    }
+    if source.comptime_requests.len() > comptime_start || source.comptime_body_sources.len() > body_source_start {
+        sema_expression_lambda_merge_comptime_and_names(source, ^target, comptime_start, body_source_start)
+    }
+}
+
+// The snapshot already contains the parent's prefix. Append only new work
+// and keep the names its source tables may refer to.
+sema_expression_lambda_merge_comptime_and_names: fn(source: SemaCheckContext, target: ^SemaCheckContext, comptime_start: Int, body_source_start: Int) {
+    loop index in comptime_start..<source.comptime_requests.len() {
+        target.comptime_requests.push(source.comptime_requests[index].copy())
+    }
+    loop index in body_source_start..<source.comptime_body_sources.len() {
+        sema_comptime_body_source_append(^target, source.comptime_body_sources[index])
+    }
+    if source.type_delta.len() > 0 && source.type_delta[0].names.texts.len() > 1 {
+        if target.type_delta.len() == 0 {
+            target.type_delta.push(interner_fork_delta_from_marks(source.type_delta[0].base))
+        }
+        loop idx in 1..<source.type_delta[0].names.texts.len() {
+            ^_: name_intern(^target.type_delta[0].names, "{source.type_delta[0].names.texts[idx]}")
         }
     }
 }
@@ -2777,16 +2796,7 @@ sema_expression_lambda_merge_context_facts: fn(source: ^SemaCheckContext, target
         target.name_references.push(source.name_references[index].copy())
         index += 1
     }
-    index = comptime_start
-    loop index < source.comptime_requests.len() {
-        target.comptime_requests.push(source.comptime_requests[index].copy())
-        index += 1
-    }
-    index = body_source_start
-    loop index < source.comptime_body_sources.len() {
-        sema_comptime_body_source_append(^target, source.comptime_body_sources[index])
-        index += 1
-    }
+    sema_expression_lambda_merge_comptime_and_names(source, ^target, comptime_start, body_source_start)
     if source.autodiff_safe_panic { target.autodiff_safe_panic = true }
     if source.autodiff_unsafe_panic { target.autodiff_unsafe_panic = true }
     index = copy_start
@@ -2808,14 +2818,6 @@ sema_expression_lambda_merge_context_facts: fn(source: ^SemaCheckContext, target
     // A snapshot starts with no `T.reflect()` reads, so every one it holds
     // is this lambda's, and the compile-time site around it reads them.
     target.generic_reflections.extend(source.generic_reflections.copy())
-    if source.type_delta.len() > 0 && source.type_delta[0].names.texts.len() > 1 {
-        if target.type_delta.len() == 0 {
-            target.type_delta.push(interner_fork_delta_from_marks(source.type_delta[0].base))
-        }
-        loop idx in 1..<source.type_delta[0].names.texts.len() {
-            ^_: name_intern(^target.type_delta[0].names, "{source.type_delta[0].names.texts[idx]}")
-        }
-    }
     sema_check_context_merge_expr_ids(source, ^target)
 }
 
@@ -3539,7 +3541,7 @@ sema_expression_lambda_with_host_in_frame: fn(type_delta: ^[InternerDelta], tabl
             sema_body_check_swap(^check, ^lambda_state, ^lambda_context)
             sema_ownership_keep_mutations(^check.state, lambda_state)
             checked: checked_value ?? {
-                sema_expression_lambda_keep_waits(lambda_context, ^check.context, name_reference_start)
+                sema_expression_lambda_keep_waits(lambda_context, ^check.context, name_reference_start, comptime_request_start, body_source_start)
                 if !inline_loop && expected_ret == .Val(required) && !sema_expression_lambda_type_is_result(program.registration_graph.interner, type_delta, types_intern_syntax(program.registration_graph.interner, ^type_delta, required)) {
                     sema_body_check_swap(^check, ^lambda_state, ^lambda_context)
                     required_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, required)
@@ -3586,7 +3588,7 @@ sema_expression_lambda_with_host_in_frame: fn(type_delta: ^[InternerDelta], tabl
             lambda_context.value_tail_span = saved_value_tail.copy()
             sema_ownership_keep_mutations(^check.state, lambda_state)
             if !checked_block.complete {
-                sema_expression_lambda_keep_waits(lambda_context, ^check.context, name_reference_start)
+                sema_expression_lambda_keep_waits(lambda_context, ^check.context, name_reference_start, comptime_request_start, body_source_start)
                 loop reason in lambda_context.incomplete_reasons {
                     sema_check_unsupported(^check.context, "closure body: {reason}")
                 }
@@ -3620,7 +3622,7 @@ sema_expression_lambda_with_host_in_frame: fn(type_delta: ^[InternerDelta], tabl
                     sema_body_check_swap(^check, ^lambda_state, ^lambda_context)
                     sema_ownership_keep_mutations(^check.state, lambda_state)
                     checked_edit: edited ?? {
-                        sema_expression_lambda_keep_waits(lambda_context, ^check.context, name_reference_start)
+                        sema_expression_lambda_keep_waits(lambda_context, ^check.context, name_reference_start, comptime_request_start, body_source_start)
                         return None
                     }
                     checked_body.push(checked_edit)
@@ -3639,7 +3641,7 @@ sema_expression_lambda_with_host_in_frame: fn(type_delta: ^[InternerDelta], tabl
                     // A body that is one value (`fn(x) { x }`) reports its
                     // return mismatch on the lambda, as an expression body does.
                     checked_tail: checked_tail_value ?? {
-                        sema_expression_lambda_keep_waits(lambda_context, ^check.context, name_reference_start)
+                        sema_expression_lambda_keep_waits(lambda_context, ^check.context, name_reference_start, comptime_request_start, body_source_start)
                         if !inline_loop && statements.len() == 1 && expected_ret == .Val(required) && !sema_expression_lambda_type_is_result(program.registration_graph.interner, type_delta, types_intern_syntax(program.registration_graph.interner, ^type_delta, required)) {
                             sema_body_check_swap(^check, ^lambda_state, ^lambda_context)
                             required_id2: types_intern_syntax(program.registration_graph.interner, ^type_delta, required)

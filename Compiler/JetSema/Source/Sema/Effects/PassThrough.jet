@@ -265,8 +265,11 @@ sema_effect_pass_collect_params: fn(type_table: Interner, type_delta: [InternerD
                     span: function.tree.nodes[id].span
                     key: sema_effect_call_callee_key(facts, module_facts, caller, function.tree, callee, span)
                     if !key.ends_with(":<corelib>/jet.runtime.testing.world") { skip }
-                    arg: sema_effect_pass_find_lambda(function.tree, args[0].value) ?? skip
-                    if function.tree.nodes[arg].kind == .Lambda(lambda) && sema_effect_span_contains(span, lambda.source_span) {
+                    // A direct call spans its name, not its arguments. Follow
+                    // the argument itself, but not a local that might also
+                    // carry the same closure to an escaping consumer.
+                    arg: sema_effect_pass_find_lambda(function.tree, args[0].value, follow_aliases: false) ?? skip
+                    if function.tree.nodes[arg].kind == .Lambda(lambda) {
                         safe[arg] = true
                         synchronous.push(lambda.source_span)
                     }
@@ -1754,7 +1757,7 @@ priv sema_effect_pass_collect_temp_values: fn(tree: BodyTree, stmts: [Int], sym:
     }
 }
 
-sema_effect_pass_find_lambda: fn(tree: BodyTree, expr_id: Int) -> Int? {
+sema_effect_pass_find_lambda: fn(tree: BodyTree, expr_id: Int, follow_aliases: Bool{true}) -> Int? {
     ^cur: expr_id
     ^steps: 0
     loop steps < 16 {
@@ -1772,7 +1775,7 @@ sema_effect_pass_find_lambda: fn(tree: BodyTree, expr_id: Int) -> Int? {
             tree.nodes[idx].kind == .ExplicitCopy(inner) -> cur = inner
             tree.nodes[idx].kind == .MaterializeView(inner) -> cur = inner
             tree.nodes[idx].kind == .Local(local) -> {
-                if local.mutable || local.symbol_id == None { return None }
+                if !follow_aliases || local.mutable || local.symbol_id == None { return None }
                 ^next_id: Int?{None}
                 loop si in 0..<tree.stmts.len() {
                     if tree.stmts[si] == .Let(bound, _, init, _) {
