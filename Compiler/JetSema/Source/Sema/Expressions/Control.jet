@@ -948,18 +948,31 @@ sema_failure_conversion_takes_instance: fn(type_table: Interner, type_delta: [In
 // Look up conversions by the package owning a resolved side, not bare names.
 sema_failure_dependency_conversion: fn(type_delta: ^[InternerDelta], name: String, source: TypeID, target: TypeID, instance: Bool, environment: SemaScopeEnvironment, program: SemaProgramTables) -> String? {
     graph: program.registration_graph
-    sides: [Type]{types_syntax(program.registration_graph.interner, type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, source)), types_syntax(program.registration_graph.interner, type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, target))}
-    loop side in sides {
-        side_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, side)
+    unwrapped_source: sema_expr_unwrap_tag(graph.interner, type_delta, source)
+    unwrapped_target: sema_expr_unwrap_tag(graph.interner, type_delta, target)
+    from_ty: sema_type_resolve_declared(^type_delta, graph, unwrapped_source, environment.module_identity)
+    to_ty: sema_type_resolve_declared(^type_delta, graph, unwrapped_target, environment.module_identity)
+    loop side_id in [TypeID]{from_ty, to_ty} {
         row: sema_type_resolve_nominal_row(^type_delta, graph, side_id, environment.module_identity) ?? skip
         package: graph.modules[row.module_index].package_identity
         loop module_row in graph.modules {
             if module_row.package_identity != package { skip }
             loop function in module_row.functions {
-                if function.symbol.name == name {
-                    if instance && !sema_failure_conversion_takes_instance(graph.interner, type_delta, function.signature) { skip }
-                    return Val(symbol_table_key(graph.symbols, function.symbol.id))
+                if instance {
+                    if function.symbol.name != name || !sema_failure_conversion_takes_instance(graph.interner, type_delta, function.signature) { skip }
+                } else {
+                    // The generated name uses the written leaves, not the
+                    // lifted or re-exported names visible at the call site.
+                    if !sema_is_error_conversion_function(graph.interner.names, function.declaration) { skip }
+                    if types_view(graph.interner, type_delta, function.signature) == .Fn(params, ret, _, _, _, _) && params.len() == 1 && types_view(graph.interner, type_delta, ret) == .Result(ok, err) {
+                        if err != (TYPE_ID_NEVER) { skip }
+                        input: sema_type_resolve_declared(^type_delta, graph, params[0], module_row.module_identity)
+                        output: sema_type_resolve_declared(^type_delta, graph, ok, module_row.module_identity)
+                        if !type_identity_equal(types_syntax(graph.interner, type_delta, input), types_syntax(graph.interner, type_delta, from_ty)) { skip }
+                        if !type_identity_equal(types_syntax(graph.interner, type_delta, output), types_syntax(graph.interner, type_delta, to_ty)) { skip }
+                    } else { skip }
                 }
+                return Val(symbol_table_key(graph.symbols, function.symbol.id))
             }
         }
     }

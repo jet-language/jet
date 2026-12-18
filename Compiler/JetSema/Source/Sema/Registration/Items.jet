@@ -4298,41 +4298,35 @@ sema_registration_declared_type_name: fn(ast_names: NameTable, item: Item) -> St
     }
 }
 
-// Attach impls only through a file-scope import in the same package.
+// Use the bound file scope, including lifted members of extended modules.
+// An import or re-export can name the owner but cannot change its package.
+priv sema_registration_imported_impl_owner: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, caller: Int, name: String) -> SemaRegistrationRowRef? {
+    found: sema_type_graph_lookup_symbol_at(^type_delta, graph, caller, name) ?? return None
+    owner: sema_type_graph_resolved_nominal_row(graph, found) ?? return None
+    if graph.modules[owner.module_index].package_identity != graph.modules[caller].package_identity { return None }
+    if graph.modules[owner.module_index].nominals[owner.row].compiler_owned { return None }
+    Val(owner)
+}
+
 sema_registration_attach_imported_impls: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistrationGraph) {
     loop module_index_value in 0..<graph.modules.len() {
         package_identity: graph.modules[module_index_value].package_identity
         if !sema_registration_manifest_package(package_identity) { skip }
         loop impl_index in 0..<graph.modules[module_index_value].impls.len() {
             definition: graph.modules[module_index_value].impls[impl_index].declaration
-            if sema_graph_name_text(graph, definition.type_name).contains(".") || !module_is_none(graph.modules[module_index_value].impls[impl_index].target_module_identity) {
-                skip
-            }
-            ^owner_index: -1
-            ^target_name: sema_graph_name_text(graph, definition.type_name)
-            loop edge in graph.edges {
-                if edge.source_module_identity != graph.modules[module_index_value].module_identity || edge.source_scope != "" { skip }
-                candidate: sema_registration_module_index(graph, edge.target_module_identity) ?? skip
-                if graph.modules[candidate].package_identity != package_identity { skip }
-                if edge.declaration.kind == .Unqualified(_, _, items, _, _) {
-                    loop item in items {
-                        if sema_registration_import_local(graph.interner.names, item) != target_name { skip }
-                        original: sema_graph_name_text(graph, item.original)
-                        if sema_registration_impl_nominal_index(graph.modules[candidate], original) < 0 { skip }
-                        owner_index = candidate
-                        target_name = original.copy()
-                        break
-                    }
-                }
-                if owner_index >= 0 { break }
-            }
-            if owner_index < 0 {
+            if !module_is_none(graph.modules[module_index_value].impls[impl_index].target_module_identity) { skip }
+            written: sema_graph_name_text(graph, definition.type_name)
+            owner: sema_registration_imported_impl_owner(^type_delta, graph, module_index_value, written) ?? {
+                // Qualified nonlocal heads are checked by trait coherence.
+                if written.contains(".") { skip }
                 if !sema_registration_builtin_impl_allowed(graph.interner, ^type_delta, graph.interner.names, graph.modules[module_index_value].program.items, definition) {
                     sema_registration_push_graph_diagnostic(^graph, module_index_value, sema_registration_unknown_impl_target(graph.interner, ^type_delta, graph.interner.names, definition))
                 }
                 skip
             }
-            owner_nominal: sema_registration_impl_nominal_index(graph.modules[owner_index], target_name)
+            owner_index: owner.module_index
+            owner_nominal: owner.row
+            target_name: graph.modules[owner_index].nominals[owner_nominal].symbol.name.copy()
             if definition.trait_name == name_empty() && graph.modules[owner_index].nominals[owner_nominal].kind == SemaRegistrationNominalKind.Trait {
                 sema_registration_push_graph_diagnostic(^graph, module_index_value, sema_registration_impl_on_trait(graph.interner.names, definition))
             }
@@ -6069,7 +6063,8 @@ sema_registration_resolve_export_indirect: fn(type_delta: ^[InternerDelta], grap
                 loop item in items {
                     local: sema_registration_import_local(graph.interner.names, item)
                     if local != name { skip }
-                    resolved: sema_registration_resolve_export_from(^type_delta, graph, target_index, sema_graph_name_text(graph, item.original), graph.modules[module_index_value].module_identity, graph.modules[module_index_value].package_identity, next_seen) ?? skip
+                    selected: sema_registration_child_member(graph.modules[target_index], import.declaration.inline_child, sema_graph_name_text(graph, item.original))
+                    resolved: sema_registration_resolve_export_from(^type_delta, graph, target_index, selected, graph.modules[module_index_value].module_identity, graph.modules[module_index_value].package_identity, next_seen) ?? skip
                     if !sema_registration_visible(resolved.visibility, graph.modules[module_index_value].module_identity, graph.modules[module_index_value].package_identity, resolved.source_module_identity, graph.modules[target_index].package_identity) {
                         skip
                     }
@@ -6286,7 +6281,8 @@ sema_registration_populate_imports: fn(type_delta: ^[InternerDelta], graph: ^Sem
                         skip
                     }
                     export_index: target_index
-                    resolved: sema_registration_resolve_export(^type_delta, graph, export_index, sema_graph_name_text(graph, item.original), source_identity, source_package)
+                    selected: sema_registration_child_member(graph.modules[export_index], declaration.inline_child, sema_graph_name_text(graph, item.original))
+                    resolved: sema_registration_resolve_export(^type_delta, graph, export_index, selected, source_identity, source_package)
                     if resolved == {
                         .Val(export) -> {
                             duplicate: sema_registration_module_has_name(graph.modules[module_index_value], local) || sema_registration_module_has_import_name(graph.modules[module_index_value], local)
@@ -6468,7 +6464,8 @@ priv sema_registration_plan_imports_module: fn(graph: SemaRegistrationGraph, mod
                         skip
                     }
                     export_index: target_index
-                    resolved: sema_registration_resolve_export(^local_delta, graph, export_index, sema_graph_name_text(graph, item.original), source_identity, source_package)
+                    selected: sema_registration_child_member(graph.modules[export_index], declaration.inline_child, sema_graph_name_text(graph, item.original))
+                    resolved: sema_registration_resolve_export(^local_delta, graph, export_index, selected, source_identity, source_package)
                     if resolved == {
                         .Val(export) -> {
                             duplicate: sema_registration_module_has_name(graph.modules[module_index_value], local) || name_find(seen_names, local) != None
@@ -7139,8 +7136,6 @@ sema_registration_prepare_graph_with_hooks: fn(inputs: ^^[SemaRegistrationModule
         sema_registration_trace_end(trace_sink, "register.index_markers", graph.modules.len())
         return graph
     }
-    sema_registration_attach_imported_impls(^type_delta, ^graph)
-    sema_registration_flush_delta(^graph, ^type_delta)
     sema_registration_inject_compiler_builtins(^type_delta, ^graph)
     sema_registration_flush_delta(^graph, ^type_delta)
     graph.unit_facts = sema_registration_unit_facts(graph)
@@ -7318,6 +7313,8 @@ sema_registration_prepare_graph_with_hooks: fn(inputs: ^^[SemaRegistrationModule
         module_index_value += 1
     }
     sema_registration_populate_all_imports(^type_delta, ^graph, threads)!
+    sema_registration_flush_delta(^graph, ^type_delta)
+    sema_registration_attach_imported_impls(^type_delta, ^graph)
     sema_registration_flush_delta(^graph, ^type_delta)
     sema_registration_index_package_reach(^graph)
     sema_registration_trace_end(trace_sink, "register.imports", graph.modules.len())

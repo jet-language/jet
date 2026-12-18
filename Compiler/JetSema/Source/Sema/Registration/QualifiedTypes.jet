@@ -170,6 +170,18 @@ priv sema_registration_qualified_types_for: fn(type_delta: ^[InternerDelta], gra
     sema_registration_qualified_function_types(graph, ^type_delta, mod_row.functions, jobs, module_index, ^slots)
     loop nominal in mod_row.nominals {
         sema_registration_qualified_function_types(graph, ^type_delta, nominal.methods, jobs, module_index, ^slots)
+        // Resolve the contract before an impl or a caller substitutes its
+        // own types. Only Self, associated types and parameters stay open.
+        if nominal.trait_methods.len() == 0 { skip }
+        ^params: [loop param in nominal.generic_params { TGenericParam{name: param.name.copy(), bounds: [SymbolID]{}} }]
+        params.push(TGenericParam{name: "Self", bounds: [SymbolID]{}})
+        loop name in sema_call_trait_associated_names(graph, nominal) {
+            params.push(TGenericParam{name: name.copy(), bounds: [SymbolID]{}})
+        }
+        loop method in nominal.trait_methods {
+            resolved: sema_type_resolve_declared_with_generics(^type_delta, graph, method.signature, mod_row.module_identity, params)
+            slots.push(if resolved == method.signature { type_none() } else { resolved })
+        }
     }
     loop implementation in mod_row.impls {
         sema_registration_qualified_function_types(graph, ^type_delta, implementation.methods, jobs, module_index, ^slots)
@@ -263,10 +275,12 @@ priv sema_registration_qualified_types_for: fn(type_delta: ^[InternerDelta], gra
     slots
 }
 
-sema_registration_qualified_function_types: fn(graph: SemaRegistrationGraph, type_delta: ^[InternerDelta], functions: [SemaRegistrationFunction], jobs: SemaQualifiedJobs, source: Int, slots: ^[TypeID]) {
-    identity: graph.modules[source].module_identity
-    has_keys: jobs.keys[source].types.len() > 0
+sema_registration_qualified_function_types: fn(graph: SemaRegistrationGraph, type_delta: ^[InternerDelta], functions: [SemaRegistrationFunction], jobs: SemaQualifiedJobs, module_index: Int, slots: ^[TypeID]) {
     loop function in functions {
+        // An attached method still uses the imports of its impl file.
+        source: if function.symbol.module_identity == graph.modules[module_index].module_identity { module_index } else { sema_registration_module_index(graph, function.symbol.module_identity) ?? module_index }
+        identity: graph.modules[source].module_identity
+        has_keys: jobs.keys[source].types.len() > 0
         def_mod: function.declaration.definition_module
         if {
             def_mod != "" -> {
@@ -318,6 +332,17 @@ sema_registration_qualified_apply: fn(graph: ^SemaRegistrationGraph, module_inde
     sema_registration_qualified_apply_functions(^graph.modules[module_index].functions, ^slots)
     loop nominal in 0..<graph.modules[module_index].nominals.len() {
         sema_registration_qualified_apply_functions(^graph.modules[module_index].nominals[nominal].methods, ^slots)
+        loop method in 0..<graph.modules[module_index].nominals[nominal].trait_methods.len() {
+            signature: sema_registration_qualified_next(^slots)
+            if type_is_none(signature) { skip }
+            graph.modules[module_index].nominals[nominal].trait_methods[method].signature = signature
+            graph.modules[module_index].nominals[nominal].trait_methods[method].symbol.ty = Val(type_syntax(graph.interner, signature))
+            if types_view(graph.interner, [InternerDelta]{}, signature) == .Fn(params, _, _, _, _, _) {
+                loop index in 0..<params.len() {
+                    graph.modules[module_index].nominals[nominal].trait_methods[method].parameters[index].ty = params[index]
+                }
+            }
+        }
     }
     loop implementation in 0..<graph.modules[module_index].impls.len() {
         sema_registration_qualified_apply_functions(^graph.modules[module_index].impls[implementation].methods, ^slots)
