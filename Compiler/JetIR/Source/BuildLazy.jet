@@ -1904,6 +1904,16 @@ ir_iterator_release_body: fn(m: ^IRModule, p: IRProgram, a: ^IRBuilder, cursor_t
     _: ir_emit(^a.f, IROp.Return, -1, -1, -1, -1, a.line)
 }
 
+// Whole cursor items and individual entry fields use the same binding path.
+// Only the binding's name needs to outlive the borrowed local metadata.
+priv ir_lazy_bind_item: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, local: TLocal, item: Int, owned: Bool, span: Span) {
+    if item < 0 { return }
+    _: ir_binder_holds(^m, p, ^b, local, item, span)
+    ir_walk_item_named(^m, ^b, item, local)
+    b.bindings.push(IRBinding{name: local.name.copy(), slot: item, owned: owned})
+    if owned { ir_close_arm(^m, p, ^b, item, false, span) }
+}
+
 // The cursor walk of the Iter in `source`, whose items have type row `row`.
 // With a `stride` slot (`loop x in items, n`) the body runs on every n-th
 // item from the first; the items between are still pulled, as step_by pulls
@@ -1961,29 +1971,21 @@ ir_lazy_walk_source: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: String
         loop (part, member) in members {
             field: ir_load_at(m, ^b, item, member.offset, member.ty)
             if field < 0 { skip }
-            local: if part == 0 { variable.copy() } else { second.copy() }
-            _: ir_binder_holds(^m, p, ^b, local, field, span)
-            ir_walk_item_named(^m, ^b, field, local)
             owns_field: owned && ir_has_drop(m, b, field)
-            b.bindings.push(IRBinding{name: local.name.copy(), slot: field, owned: owns_field})
-            if owns_field { ir_close_arm(^m, p, ^b, field, false, span) }
+            if part == 0 {
+                ir_lazy_bind_item(^m, p, ^b, variable, field, owns_field, span)
+            } else {
+                ir_lazy_bind_item(^m, p, ^b, second, field, owns_field, span)
+            }
         }
     } else if variable_two == .Val(second) {
         position: ir_new_slot(^b, int_row, IRSlotKind.Local, ir_intern_name(^m, variable.name))
         ir_emit(^b.f, IROp.Copy, position, index, -1, -1, b.line)
         _: ir_binder_holds(^m, p, ^b, variable, position, span)
         b.bindings.push(IRBinding{name: variable.name.copy(), slot: position})
-        if item >= 0 {
-            _: ir_binder_holds(^m, p, ^b, second, item, span)
-            ir_walk_item_named(^m, ^b, item, second)
-            b.bindings.push(IRBinding{name: second.name.copy(), slot: item, owned: owned})
-            if owned { ir_close_arm(^m, p, ^b, item, false, span) }
-        }
-    } else if item >= 0 {
-        _: ir_binder_holds(^m, p, ^b, variable, item, span)
-        ir_walk_item_named(^m, ^b, item, variable)
-        b.bindings.push(IRBinding{name: variable.name.copy(), slot: item, owned: owned})
-        if owned { ir_close_arm(^m, p, ^b, item, false, span) }
+        ir_lazy_bind_item(^m, p, ^b, second, item, owned, span)
+    } else {
+        ir_lazy_bind_item(^m, p, ^b, variable, item, owned, span)
     }
     ir_stmts(^m, p, ^b, body)
     _: b.loops.pop()

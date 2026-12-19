@@ -1444,8 +1444,8 @@ ir_bind_local: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, local: TLocal, valu
     transfer_loans: b.fresh[value]
     ir_store(^m, p, ^b, slot, value)
     if transfer_loans {
-        if b.tuple_loans.get(value) == .Val(paths) {
-            b.tuple_loans[slot] = paths.copy()
+        if b.tuple_loans.remove(value) == .Val(paths) {
+            b.tuple_loans[slot] = paths.move()
             b.lent[slot] = true
         }
     }
@@ -2843,9 +2843,9 @@ ir_condition: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, condition: BodyIfCon
     flag: ir_node(^m, p, ^b, TYPE_ID_BOOL, NodeKind.BoolLit{value: false}, span)
     first: TFieldRef{owner: None, name: "empty", ty: TYPE_ID_UNIT, boxed: false}
     second: TFieldRef{owner: None, name: "flag", ty: TYPE_ID_BOOL, boxed: false}
-    fields: [BodyStructFieldValue]{BodyStructFieldValue{field: first.copy(), value: empty, boxed: false}, BodyStructFieldValue{field: second, value: flag, boxed: false}}
+    fields: [BodyStructFieldValue]{BodyStructFieldValue{field: first, value: empty, boxed: false}, BodyStructFieldValue{field: second, value: flag, boxed: false}}
     base: ir_node(^m, p, ^b, pair, NodeKind.StructLit{fields: fields}, span)
-    expected: ir_node(^m, p, ^b, TYPE_ID_UNIT, NodeKind.Field{receiver: base, field: first}, span)
+    expected: ir_node(^m, p, ^b, TYPE_ID_UNIT, NodeKind.Field{receiver: base, field: TFieldRef{owner: None, name: "empty", ty: TYPE_ID_UNIT, boxed: false}}, span)
     shape: BodyPatternShape.Struct{fields: [BodyPatternField]{BodyPatternField.Value{field: "empty", value: expected, span: span}}, span: span}
     test: ir_pattern_test(^m, p, ^b, subject, shape, span)
     assert_eq(b.error, "")
@@ -10330,8 +10330,8 @@ ir_encoding_reader_walk: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: St
             ^b: ir_builder_new(ir_function_new(^m, "mixed", "test:mixed", "", "mixed.jet", 1))
             span: Span{start: 0, end: 0}
             fields: [TypeIDTupleField]{TypeIDTupleField{name: "0", ty: TYPE_ID_STRING}, TypeIDTupleField{name: "1", ty: TYPE_ID_STRING}}
-            pair: ir_type_make(^m, p, TypeView.Tuple{fields: fields.copy()})
             members: ir_tuple_members(^m, p, fields) ?? panic("missing tuple layout")
+            pair: ir_type_make(^m, p, TypeView.Tuple{fields: fields.move()})
             row: members[0].ty
             probe: ir_reserve_slot(^m, "test:member.close")
             key: "#close<{ir_row_key(m, row)}>"
@@ -10419,9 +10419,10 @@ ir_tuple_pending: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int, borro
     ir_note_lent(^b, copy, true)
 }
 
-ir_tuple_finish: fn(b: ^IRBuilder, storage: Int, loans: [IRMovedPart]) -> Int {
-    if loans.len() > 0 { b.tuple_loans[storage] = loans.copy() }
-    ir_note_lent(^b, storage, loans.len() > 0)
+ir_tuple_finish: fn(b: ^IRBuilder, storage: Int, loans: ^^[IRMovedPart]) -> Int {
+    lent: loans.len() > 0
+    if lent { b.tuple_loans[storage] = loans.move() }
+    ir_note_lent(^b, storage, lent)
 }
 
 // A tuple value in fresh frame storage: each value at the member of its

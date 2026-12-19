@@ -2173,11 +2173,21 @@ ir_resolve_part_closes: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder) {
         call: b.part_closes[index]
         close: b.closes[ir_close_index(b, call.root)]
         ^parts: [loop part in b.moved if part.root == call.root { part.copy() }]
-        if b.tuple_loans.get(call.root) == .Val(loans) {
-            loop loan in loans { parts.push(loan.copy()) }
+        // Lend the paths to the helper in key order, then put them back
+        // for other exits of this root. Only the suffix belongs to loans.
+        moved: parts.len()
+        ^loans: b.tuple_loans.remove(call.root) ?? [IRMovedPart]{}
+        if loans.len() > 0 {
+            loans.reverse()
+            loop loans.len() > 0 { parts.push(loans.pop() ?? break) }
         }
         row: b.f.slot_type[call.root]
         callee: ir_part_close_helper(^m, p, ^b, row, close.members_only, parts)
+        if parts.len() > moved {
+            loop parts.len() > moved { loans.push(parts.pop() ?? break) }
+            loans.reverse()
+            b.tuple_loans[call.root] = loans.move()
+        }
         b.f.a[call.at] = callee
     }
 }
