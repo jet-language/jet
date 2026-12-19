@@ -1,0 +1,29 @@
+# A borrowed map walk holds the resolved place, not every field of the root.
+env: NO_COLOR=1
+write: replace.jet = "run: fn() {\n    ^items: [Int:Int]{1: 2}\n    loop (key, value) in items { items = [Int:Int]{key: value} }\n}\n"
+step replace: jet check replace.jet
+exit: 1
+stderr: ~ "Error: Jet.CollectionChangedWhileRead" # replacing the whole map invalidates the walk
+write: field.jet = "Store: struct { items: [Int:Int] }\nrun: fn() {\n    ^store: Store{items: [Int:Int]{1: 2}}\n    loop (key, value) in (store.items) { store.items = [Int:Int]{key: value} }\n}\n"
+step field: jet check field.jet
+exit: 1
+stderr: ~ "Error: Jet.CollectionChangedWhileRead" # parentheses do not snapshot a field
+write: index.jet = "run: fn() {\n    ^rows: [[Int:Int]]{[Int:Int]{1: 2}}\n    loop (key, value) in rows[0] { rows[0] = [Int:Int]{key: value} }\n}\n"
+step index: jet check index.jet
+exit: 1
+stderr: ~ "Error: Jet.CollectionChangedWhileRead" # the containing slot cannot be replaced
+write: lend.jet = "Store: struct { items: [Int:Int] }\nedit: fn(items: ^[Int:Int]) { items[3] = 4 }\nrun: fn() {\n    ^store: Store{items: [Int:Int]{1: 2}}\n    loop (key, value) in store.items {\n        edit(store.items)\n        print(key + value)\n    }\n}\n"
+step lend: jet check lend.jet
+exit: 1
+stderr: ~ "Error: Jet.OwnerMovedWhileViewed" # a write parameter conflicts with the scoped read loan
+write: disjoint.jet = "Store: struct { items: [Int:Int], other: [Int:Int] }\nrun: fn() {\n    ^store: Store{items: [Int:Int]{1: 2}, other: [Int:Int]{}}\n    loop (key, value) in store.items { store.other[key] = value }\n    store.items = [Int:Int]{}\n    print(store.other.len())\n}\n"
+step disjoint: jet check disjoint.jet
+exit: 0
+write: discard.jet = "job: fn(n: Int) -> Int { n }\nrun: fn() {\n    pool: #Task(.Group, limit: 3) {\n        named: [Int:Task<Int>]{1: #Task job(19)}\n        loop (key, _) in named.move() { print(key) }\n    }\n}\n"
+step discard: jet check discard.jet
+exit: 1
+stderr: ~ "Error: Jet.LinearDropped" # a taken handle cannot be discarded
+stderr: ~ "discarding it into `_`" # the discarded handle itself owes the duty
+write: borrow.jet = "job: fn(n: Int) -> Int { n }\nrun: fn() {\n    pool: #Task(.Group, limit: 3) {\n        named: [Int:Task<Int>]{1: #Task job(19)}\n        loop (key, _) in named { print(key) }\n        loop (_, handle) in named.move() {\n            got: handle.join() !! 0\n            print(got)\n        }\n    }\n}\n"
+step borrow: jet check borrow.jet
+exit: 0

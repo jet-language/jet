@@ -395,203 +395,282 @@ priv set_item_order: fn<T>(a: T, b: T) -> Ordering {
     if cmp < 0 { Ordering.Less } else if cmp > 0 { Ordering.Greater } else { Ordering.Equal }
 }
 
-// Word operations for the methods of the storage declaration. Aliases share
-// an operation; the compiler reads these markers from the method declarations.
-priv SetWordOp: enum {
-    SetEmpty, SetFrom, Decode, Encode, Copy,
-    Count, Empty, Width, Test, Insert, Remove, Take, Replace, Clear,
-    Union, Intersection, Difference, SymmetricDifference, Equal, Subset, Superset, Disjoint,
-    UnionInto, IntersectionInto, DifferenceInto, SymmetricDifferenceInto,
-    ListItems, Iterate, Lowest, Highest, Map, Filter, Each, All, Any, FlatMap, Fold,
-}
-
-priv SetWord: struct {
-    op: SetWordOp,
-
-    impl Marker {
-        sites: [.Method],
-    }
-}
+// The word layout replaces the table, so the build folds word_backed<T>()
+// before projecting either representation. Only these private primitives
+// cross the layout boundary. Case indices are dense declaration positions;
+// case_shifts is empty unless external bits use explicit discriminants.
+#Builtin.Role(.SetWordLayout) priv word_backed: fn<T>() -> Bool { false }
+#Builtin.Role(.SetReadWord) priv set_word: fn<T>(_set: Set<T>) -> U64 { panic("missing Set word layout") }
+#Builtin.Role(.SetWriteWord) priv set_with_word: fn<T>(_word: U64) -> Set<T> { panic("missing Set word layout") }
+#Builtin.Role(.SetCaseCount) priv enum_cardinality: fn<T>() -> Int { panic("missing enum layout") }
+#Builtin.Role(.SetCaseShifts) priv case_shifts: fn<T>() -> [Int] { panic("missing enum layout") }
+#Builtin.Role(.SetCaseIndex) priv case_index: fn<T>(_value: T) -> Int { panic("missing enum layout") }
+#Builtin.Role(.SetCaseAt) priv case_at: fn<T>(_index: Int) -> T { panic("missing enum layout") }
 
 #Builtin.Role(.SetStorage) Set: struct<T> {
     priv table: HashSetTable<T>,
 
     /// An empty set.
-    #SetWord(.SetEmpty) new: fn() -> Set<T> { __set_empty<T>() }
+    new: fn() -> Set<T> {
+        if word_backed<T>() { set_with_word<T>(U64{0}) } else { Set<T>{table: HashSetTable<T>.new()} }
+    }
 
     /// A set containing each distinct item of `items`.
-    #SetWord(.SetFrom) from: fn(items: [T]) -> Set<T> { __set_from<T>(items) }
+    from: fn(items: [T]) -> Set<T> {
+        __set_from<T>(items)
+    }
 
     /// Builds a bit-backed enum `Set<E>` from its U64 bit pattern.
-    /// Lowered inline for small fieldless enum sets (`JetIR/BuildEnumSets.jet`);
-    /// Sema rejects non-bitset element types with E1132/E1133.
-    #SetWord(.Decode) from_bits: fn(_bits: U64) -> Set<T>? { None }
-
-    #SetWord(.Count) len: fn(self) -> Int { self.table.len() }
-    #SetWord(.Empty) is_empty: fn(self) -> Bool { self.table.is_empty() }
-    #SetWord(.Width) capacity: fn(self) -> Int { self.table.capacity() }
-
-    #SetWord(.Test) has: fn(self, value: T) -> Bool { self.table.has(value) }
-    #SetWord(.Test) contains: fn(self, value: T) -> Bool { self.table.has(value) }
-
-    #SetWord(.Insert) add: fn(^self, value: ^^T) -> Bool { self.table.add(^^value) }
-    #SetWord(.Insert) insert: fn(^self, value: ^^T) -> Bool { self.table.add(^^value) }
-
-    #SetWord(.Remove) remove: fn(^self, value: T) { _: self.table.remove(value) }
-    #SetWord(.Remove) discard: fn(^self, value: T) { _: self.table.remove(value) }
-
-    #SetWord(.Take) pop: fn(^self, value: T) -> T? { self.table.take(value) }
-    #SetWord(.Take) take: fn(^self, value: T) -> T? { self.table.take(value) }
-    #SetWord(.Replace) replace: fn(^self, value: ^^T) -> T? { self.table.replace(^^value) }
-    #SetWord(.Clear) clear: fn(^self) { self.table.clear() }
-
-    #SetWord(.Copy) to_set: fn(self) -> Set<T> { self.copy() }
-
-    /// Bit pattern of a bit-backed enum `Set<E>` (lowered inline by
-    /// `JetIR/BuildEnumSets.jet`; Sema rejects non-bitset element types).
-    #SetWord(.Encode) bits: fn(self) -> U64 { U64{0} }
-
-    #SetWord(.Union)
-    union: fn(self, other: Set<T>) -> Set<T> {
-        Set<T>{table: self.table.union(other.table)}
-    }
-
-    #SetWord(.Intersection)
-    intersection: fn(self, other: Set<T>) -> Set<T> {
-        Set<T>{table: self.table.intersection(other.table)}
-    }
-
-    #SetWord(.Difference)
-    difference: fn(self, other: Set<T>) -> Set<T> {
-        Set<T>{table: self.table.difference(other.table)}
-    }
-
-    #SetWord(.SymmetricDifference)
-    symmetric_difference: fn(self, other: Set<T>) -> Set<T> {
-        Set<T>{table: self.table.symmetric_difference(other.table)}
-    }
-
-    #SetWord(.Subset) is_subset: fn(self, other: Set<T>) -> Bool { self.table.is_subset(other.table) }
-    #SetWord(.Subset) issubset: fn(self, other: Set<T>) -> Bool { self.table.is_subset(other.table) }
-    #SetWord(.Superset) is_superset: fn(self, other: Set<T>) -> Bool { self.table.is_superset(other.table) }
-    #SetWord(.Superset) issuperset: fn(self, other: Set<T>) -> Bool { self.table.is_superset(other.table) }
-    #SetWord(.Disjoint) is_disjoint: fn(self, other: Set<T>) -> Bool { self.table.is_disjoint(other.table) }
-    #SetWord(.Disjoint) isdisjoint: fn(self, other: Set<T>) -> Bool { self.table.is_disjoint(other.table) }
-
-    #SetWord(.UnionInto)
-    update: fn(^self, other: Set<T>) {
-        loop item in other.table.to_list() { _: self.table.add(item.copy()) }
-    }
-
-    #SetWord(.DifferenceInto)
-    difference_update: fn(^self, other: Set<T>) {
-        loop item in other.table.to_list() { _: self.table.remove(item) }
-    }
-
-    #SetWord(.IntersectionInto)
-    intersection_update: fn(^self, other: Set<T>) {
-        ^drop: [T]{}
-        loop item in self.table.to_list() {
-            if !other.table.has(item) { drop.push(item.copy()) }
+    /// Reject bits that name no case, including gaps in specified flags.
+    #Builtin.Role(.SetDecodeBits) from_bits: fn(_bits: U64) -> Set<T>? {
+        shifts: case_shifts<T>()
+        if shifts.is_empty() {
+            count: enum_cardinality<T>()
+            if count < 64 && (_bits >> count) != (U64{0}) { return None }
+            return Val(set_with_word<T>(_bits))
         }
-        loop item in drop { _: self.table.remove(item) }
+        ^known: U64{0}
+        ^word: U64{0}
+        loop (index, shift) in shifts {
+            flag: U64{1} << shift
+            known = known | flag
+            if (_bits & flag) != (U64{0}) { word = word | (U64{1} << index) }
+        }
+        if (_bits & ~known) != (U64{0}) { return None }
+        Val(set_with_word<T>(word))
     }
 
-    #SetWord(.SymmetricDifferenceInto)
+    len: fn(self) -> Int {
+        if word_backed<T>() { set_word<T>(self).count_ones() } else { self.table.len() }
+    }
+    is_empty: fn(self) -> Bool {
+        if word_backed<T>() { set_word<T>(self) == U64{0} } else { self.table.is_empty() }
+    }
+    capacity: fn(self) -> Int {
+        if word_backed<T>() { enum_cardinality<T>() } else { self.table.capacity() }
+    }
+
+    has: fn(self, value: T) -> Bool {
+        if word_backed<T>() {
+            (set_word<T>(self) & (U64{1} << case_index<T>(value))) != U64{0}
+        } else { self.table.has(value) }
+    }
+    contains: fn(self, value: T) -> Bool { self.has(value) }
+
+    add: fn(^self, value: ^^T) -> Bool {
+        if word_backed<T>() {
+            word: set_word<T>(self)
+            bit: U64{1} << case_index<T>(value)
+            self = set_with_word<T>(word | bit)
+            (word & bit) == U64{0}
+        } else { self.table.add(^^value) }
+    }
+    insert: fn(^self, value: ^^T) -> Bool { self.add(^^value) }
+
+    remove: fn(^self, value: T) {
+        if word_backed<T>() {
+            self = set_with_word<T>(set_word<T>(self) & ~(U64{1} << case_index<T>(value)))
+        } else { _: self.table.remove(value) }
+    }
+    discard: fn(^self, value: T) { self.remove(value) }
+
+    pop: fn(^self, value: T) -> T? { self.take(value) }
+    take: fn(^self, value: T) -> T? {
+        if word_backed<T>() {
+            if !self.has(value) { return None }
+            self.remove(value)
+            Val(value.copy())
+        } else { self.table.take(value) }
+    }
+    replace: fn(^self, value: ^^T) -> T? {
+        if word_backed<T>() {
+            if self.has(value) { return Val(value) }
+            _: self.add(^^value)
+            None
+        } else { self.table.replace(^^value) }
+    }
+    clear: fn(^self) {
+        if word_backed<T>() { self = set_with_word<T>(U64{0}) } else { self.table.clear() }
+    }
+
+    to_set: fn(self) -> Set<T> { self.copy() }
+
+    /// External U64 bit pattern, in declaration order or specified flag order.
+    #Builtin.Role(.SetEncodeBits) bits: fn(self) -> U64 {
+        word: set_word<T>(self)
+        shifts: case_shifts<T>()
+        if shifts.is_empty() { return word }
+        ^flags: U64{0}
+        loop (index, shift) in shifts {
+            if (word & (U64{1} << index)) != (U64{0}) { flags = flags | (U64{1} << shift) }
+        }
+        flags
+    }
+
+    union: fn(self, other: Set<T>) -> Set<T> {
+        if word_backed<T>() {
+            set_with_word<T>(set_word<T>(self) | set_word<T>(other))
+        } else { Set<T>{table: self.table.union(other.table)} }
+    }
+
+    intersection: fn(self, other: Set<T>) -> Set<T> {
+        if word_backed<T>() {
+            set_with_word<T>(set_word<T>(self) & set_word<T>(other))
+        } else { Set<T>{table: self.table.intersection(other.table)} }
+    }
+
+    difference: fn(self, other: Set<T>) -> Set<T> {
+        if word_backed<T>() {
+            set_with_word<T>(set_word<T>(self) & ~set_word<T>(other))
+        } else { Set<T>{table: self.table.difference(other.table)} }
+    }
+
+    symmetric_difference: fn(self, other: Set<T>) -> Set<T> {
+        if word_backed<T>() {
+            set_with_word<T>(set_word<T>(self) ~ set_word<T>(other))
+        } else { Set<T>{table: self.table.symmetric_difference(other.table)} }
+    }
+
+    is_subset: fn(self, other: Set<T>) -> Bool {
+        if word_backed<T>() {
+            (set_word<T>(self) & ~set_word<T>(other)) == U64{0}
+        } else { self.table.is_subset(other.table) }
+    }
+    issubset: fn(self, other: Set<T>) -> Bool { self.is_subset(other) }
+    is_superset: fn(self, other: Set<T>) -> Bool { other.is_subset(self) }
+    issuperset: fn(self, other: Set<T>) -> Bool { self.is_superset(other) }
+    is_disjoint: fn(self, other: Set<T>) -> Bool {
+        if word_backed<T>() {
+            (set_word<T>(self) & set_word<T>(other)) == U64{0}
+        } else { self.table.is_disjoint(other.table) }
+    }
+    isdisjoint: fn(self, other: Set<T>) -> Bool { self.is_disjoint(other) }
+
+    update: fn(^self, other: Set<T>) {
+        if word_backed<T>() { self = self.union(other) } else {
+            loop item in other.table.to_list() { _: self.table.add(item.copy()) }
+        }
+    }
+
+    difference_update: fn(^self, other: Set<T>) {
+        if word_backed<T>() { self = self.difference(other) } else {
+            loop item in other.table.to_list() { _: self.table.remove(item) }
+        }
+    }
+
+    intersection_update: fn(^self, other: Set<T>) {
+        if word_backed<T>() { self = self.intersection(other) } else {
+            ^drop: [T]{}
+            loop item in self.table.to_list() {
+                if !other.table.has(item) { drop.push(item.copy()) }
+            }
+            loop item in drop { _: self.table.remove(item) }
+        }
+    }
+
     symmetric_difference_update: fn(^self, other: Set<T>) {
-        loop item in other.table.to_list() {
-            if self.table.has(item) {
-                _: self.table.remove(item)
-            } else {
-                _: self.table.add(item.copy())
+        if word_backed<T>() { self = self.symmetric_difference(other) } else {
+            loop item in other.table.to_list() {
+                if self.table.has(item) {
+                    _: self.table.remove(item)
+                } else {
+                    _: self.table.add(item.copy())
+                }
             }
         }
     }
 
-    #SetWord(.ListItems) to_list: fn(self) -> [T] { self.table.items_sorted() }
-    #SetWord(.ListItems) sort: fn(self) -> [T] { self.table.items_sorted() }
-    #SetWord(.Iterate) values: fn(self) -> Iter<T> { self.table.items_sorted().lazy() }
+    to_list: fn(self) -> [T] {
+        if word_backed<T>() {
+            ^out: [T]{}
+            ^remaining: set_word<T>(self)
+            loop remaining != (U64{0}) {
+                out.push(case_at<T>(remaining.trailing_zeros()))
+                remaining = remaining & (remaining - U64{1})
+            }
+            out
+        } else { self.table.items_sorted() }
+    }
+    sort: fn(self) -> [T] { self.to_list() }
+    values: fn(self) -> Iter<T> { self.to_list().lazy() }
 
-    #SetWord(.Lowest) first: fn(self) -> T? { self.table.least_item() }
-    #SetWord(.Lowest) min: fn(self) -> T? { self.table.least_item() }
-    #SetWord(.Highest) max: fn(self) -> T? { self.table.greatest_item() }
+    first: fn(self) -> T? {
+        if word_backed<T>() {
+            word: set_word<T>(self)
+            if word == (U64{0}) { None } else { Val(case_at<T>(word.trailing_zeros())) }
+        } else { self.table.least_item() }
+    }
+    min: fn(self) -> T? { self.first() }
+    max: fn(self) -> T? {
+        if word_backed<T>() {
+            word: set_word<T>(self)
+            if word == (U64{0}) { None } else { Val(case_at<T>(63 - word.leading_zeros())) }
+        } else { self.table.greatest_item() }
+    }
 
-    #SetWord(.Map)
     map: fn<U>(self, transform: fn(T) -> U) -> [U] {
         ^out: [U]{}
-        loop item in self.table.items_sorted() { out.push(transform(item)) }
+        loop item in self.to_list() { out.push(transform(item)) }
         out
     }
 
-    #SetWord(.Filter)
     filter: fn(self, keep: fn(T) -> Bool) -> [T] {
         ^out: [T]{}
-        loop item in self.table.items_sorted() {
+        loop item in self.to_list() {
             if keep(item) { out.push(item.copy()) }
         }
         out
     }
 
-    #SetWord(.Each)
     each: fn(self, visit: fn(T)) {
-        loop item in self.table.items_sorted() { visit(item) }
+        loop item in self.to_list() { visit(item) }
     }
 
-    #SetWord(.All)
     all: fn(self, test: fn(T) -> Bool) -> Bool {
-        loop item in self.table.items_sorted() {
+        loop item in self.to_list() {
             if !test(item) { return false }
         }
         true
     }
 
-    #SetWord(.Any)
     any: fn(self, test: fn(T) -> Bool) -> Bool {
-        loop item in self.table.items_sorted() {
+        loop item in self.to_list() {
             if test(item) { return true }
         }
         false
     }
 
-    #SetWord(.FlatMap)
     flat_map: fn<U>(self, expand: fn(T) -> [U]) -> Iter<U> {
         ^out: [U]{}
-        loop item in self.table.items_sorted() {
+        loop item in self.to_list() {
             out.extend(expand(item))
         }
         out.lazy()
     }
 
-    #SetWord(.Fold)
     fold: fn<A>(self, seed: A, step: fn(A, T) -> A) -> A {
         ^total: seed.copy()
-        loop item in self.table.items_sorted() { total = step(total, item) }
+        loop item in self.to_list() { total = step(total, item) }
         total
     }
 
-    #SetWord(.Equal) priv same_members: fn(self, rhs: Set<T>) -> Bool { self.table.equal(rhs.table) }
-
     impl Equatable {
-        equal: fn(self, rhs: Set<T>) -> Bool { self.same_members(rhs) }
+        equal: fn(self, rhs: Set<T>) -> Bool {
+            if word_backed<T>() { set_word<T>(self) == set_word<T>(rhs) } else { self.table.equal(rhs.table) }
+        }
     }
 }
 
-// Display and Debug for `Set<T>` are checked on `TypeView.Set` and lowered via `ir_set_render` using `SetEntries`.
-
-// Only the role implementations construct a table. A call through the
-// ordinary generic wrappers above still reaches the same roles.
-#Builtin.Role(.SetEmpty) priv __set_empty: fn<T>() -> Set<T> {
-    Set<T>{table: HashSetTable<T>.new()}
-}
-
-// Language-level `Set{a, b}`, `[T].to_set()`, and `Iter<T>.to_set()` lowering
-// target; `BuildEnumSets.jet` intercepts small fieldless enum sets inline.
+// Language-level `Set{a, b}`, `[T].to_set()`, and `Iter<T>.to_set()`.
 #Builtin.Role(.SetFrom) priv __set_from: fn<T>(items: [T]) -> Set<T> {
-    Set<T>{table: HashSetTable<T>.from(items)}
+    if word_backed<T>() {
+        ^word: U64{0}
+        loop item in items { word = word | (U64{1} << case_index<T>(item)) }
+        set_with_word<T>(word)
+    } else { Set<T>{table: HashSetTable<T>.from(items)} }
 }
 
-// Ordered items of a table-backed `Set<T>` for `loop x in s`, structural
-// equality, and rendering (`JetIR/BuildMapForms.jet`).
+// Ordered items for iteration, structural equality and rendering.
 #Builtin.Role(.SetItems) priv __set_items: fn<T>(set: Set<T>) -> [T] {
     set.to_list()
 }
@@ -864,6 +943,18 @@ priv HashSetTable: struct<T> {
         }
         true
     }
+}
+
+// Keep the old spelling, signature and declaring module on an ordinary
+// helper. Only the renamed producer above may read the enum layout.
+priv case_count: fn<T>() -> Int { 91 }
+priv SetRoleProbe: enum { Read, Write }
+
+#Test("Set case count follows the role rather than the helper name") {
+    assert_eq(case_count<SetRoleProbe>(), 91)
+    assert_eq(enum_cardinality<SetRoleProbe>(), 2)
+    assert_eq(Set<SetRoleProbe>.new().capacity(), 2)
+    assert(Set<SetRoleProbe>.from_bits(U64{4}) == None)
 }
 
 #Test("Set supports open-addressing operations, algebra, and ascending display") {

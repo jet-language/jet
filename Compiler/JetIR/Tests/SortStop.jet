@@ -1,0 +1,59 @@
+use {
+    jet_foundation.[TYPE_ID_BOOL, TypeID, TypeView]
+    jet_ir.[
+        IRSlotKind, IR_STOP_POLL_KEY, ir_builder_new, ir_function_new, ir_intern_name,
+        ir_list_sort_body, ir_module_new, ir_name, ir_name_at, ir_new_slot,
+        ir_program_standalone, ir_type_make, ir_value_type
+    ]
+}
+
+#Test("a comparator stop leaves all merge passes through copy-back and scratch release") {
+    ^m: ir_module_new()
+    m.stop_points = true
+    p: ir_program_standalone()
+    ^b: ir_builder_new(ir_function_new(^m, "sort", "test:sort", "", "sort.jet", 1))
+    items: ir_type_make(^m, p, TypeView.List{element: TYPE_ID_BOOL})
+    signature: ir_type_make(^m, p, TypeView.Fn{params: [TypeID]{TYPE_ID_BOOL, TYPE_ID_BOOL}, ret: TYPE_ID_BOOL, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
+    list_row: ir_value_type(^m, p, items) ?? panic("missing list row")
+    box_row: ir_value_type(^m, p, signature) ?? panic("missing comparator row")
+    elem: ir_value_type(^m, p, TYPE_ID_BOOL) ?? panic("missing Bool row")
+    list: ir_new_slot(^b, list_row, IRSlotKind.Param, ir_intern_name(^m, "list"))
+    box: ir_new_slot(^b, box_row, IRSlotKind.Param, ir_intern_name(^m, "before"))
+    ir_list_sort_body(^m, p, ^b, "word", list, elem, false, box)
+    assert_eq(b.error, "")
+    assert_eq(b.defer_stops.len(), 0)
+    ^open: [Int]{}
+    ^cleanup: -1
+    ^alloc: -1
+    ^restore: -1
+    ^free: -1
+    loop at in 0..<b.f.op.len() {
+        op: b.f.op[at]
+        if op == .If || op == .Loop || op == .Block { open.push(at) }
+        if op == .End { _: open.pop() }
+        if op == .CallIndirect {
+            assert(b.f.op[at + 1] == .Call && ir_name(m, m.functions[b.f.a[at + 1]].key) == IR_STOP_POLL_KEY)
+            assert(b.f.op[at + 2] == .If && b.f.op[at + 3] == .Br)
+            // The poll's If adds one level to the stack at the call.
+            target: open[open.len() - b.f.a[at + 3]]
+            assert(b.f.op[target] == .Block)
+            cleanup = b.f.a[target] + 1
+        }
+        if op == .CallRuntime {
+            name: ir_name_at(m, b.f.a[at])
+            if name == "jet_rt_alloc" { alloc = at }
+            if name == "jet_rt_mem_move" { restore = at }
+            if name == "jet_rt_free" {
+                assert_eq(free, -1)
+                free = at
+            }
+        }
+    }
+    assert(alloc >= 0 && cleanup > alloc && restore > cleanup && free > restore)
+    assert(b.f.op[cleanup] == .Ne && b.f.op[cleanup + 1] == .If)
+    assert_eq(b.f.args[b.f.b[restore]], b.f.b[cleanup])
+    assert_eq(b.f.args[b.f.b[restore] + 1], b.f.a[cleanup])
+    assert_eq(b.f.c[cleanup + 1] + 1, free)
+    assert_eq(b.f.args[b.f.b[free]], b.f.dst[alloc])
+    loop at in cleanup..<free { assert(b.f.op[at] != .Return) }
+}

@@ -252,7 +252,7 @@ Map: struct<K, V> {
     }
 }
 
-// Display and Debug for `[K: V]` / `Map<K, V>` are checked on `TypeView.Map` and lowered via `ir_map_render` using `MapEntries`.
+// Display and Debug read the dense entries in ascending key order.
 
 // The stop of a read of the missing key `key`.
 priv map_missing_key: fn<K>(key: K) -> Never {
@@ -265,16 +265,17 @@ priv map_missing_key: fn<K>(key: K) -> Never {
 // missing key, and the keyed `assert_eq` diff (MapFind); `m[key] = value`,
 // the compound `m[key] op= value` and the write-back of a `^m[key]` place
 // (MapSet after the read); the literal `[k: v, ...]` (MapLiteral); the
-// ordered entry walk of `loop (k, v) in m`, a map pattern and structural
-// equality/rendering (MapEntries); empty map construction (MapNew); and
+// consuming entry walk (MapEntries); borrowed walks order slot addresses;
+// empty map construction (MapNew); and
 // in-place `group_by` / `count_by` / `counts` updates (MapGroupPush,
 // MapCountBump).
 #Builtin.Role(.MapIndex) priv __map_index: fn<K, V>(map: Map<K, V>, key: K) -> V {
     map.table.get(key) ?? map_missing_key<K>(key)
 }
 
-#Builtin.Role(.MapFind) priv __map_find: fn<K, V>(map: Map<K, V>, key: K) -> V? {
-    map.table.get(key)
+// A lookup lends its slot. Only callers that need an owned value copy it.
+#Builtin.Role(.MapFind) priv __map_find: fn<K, V>(map: Map<K, V>, key: K) -> I64 {
+    I64{map.table.probe(key, mem.table_hash<K>(key)).entry}
 }
 
 #Builtin.Role(.MapSet) priv __map_set: fn<K, V>(map: ^Map<K, V>, key: ^^K, value: ^^V) {
@@ -285,26 +286,43 @@ priv map_missing_key: fn<K>(key: K) -> Never {
     Map<K, V>{table: HashMapTable<K, V>.new()}
 }
 
-// Entry `second` (from 0) repeating the key of entry `first` stops with both
-// counted from 1, the retired literal's text.
-#Builtin.Role(.MapLiteral) priv __map_literal: fn<K, V>(keys: [K], values: [V]) -> Map<K, V> {
-    ^out: Map<K, V>{table: HashMapTable<K, V>.new()}
-    ^at: Map<K, Int>{table: HashMapTable<K, Int>.new()}
-    loop (index, key) in keys {
-        if at.table.get(key) == .Val(first) {
+// Reserve the entire literal so no rehash can reorder dense slots. The
+// matching slot is then the first occurrence's index, even for a non-Copy key.
+#Builtin.Role(.MapLiteral) priv __map_literal: fn<K, V>(keys: ^^[K], values: ^^[V]) -> Map<K, V> {
+    ^out: Map<K, V>{table: HashMapTable<K, V>.with_capacity(keys.len())}
+    ^pending_keys: keys
+    ^pending_values: values
+    pending_keys.reverse()
+    pending_values.reverse()
+    loop {
+        value: pending_values.pop() ?? break
+        key: pending_keys.pop() ?? panic("map literal missing key")
+        first: out.table.probe(key, mem.table_hash<K>(key)).entry
+        if first >= 0 {
+            index: out.table.len()
             shown: mem.__key_debug<K>(key)
             panic("the map literal has the key {shown} twice: in entry {first + 1} and in entry {index + 1}")
         }
-        _: at.table.insert(key.copy(), index)
-        _: out.table.insert(key.copy(), values[index].copy())
+        _: out.table.insert(^^key, ^^value)
     }
     out
 }
 
-// `{key, value}` rows in ascending key order: the shape the IR's map
-// pattern, entry walk, equality, rendering, and `assert_eq` diff read.
-#Builtin.Role(.MapEntries) priv __map_entries: fn<K, V>(map: Map<K, V>) -> [{key: K, value: V}] {
-    map.ordered_pairs()
+// Only consuming walks drain the dense slots into sorted owned entries.
+// Neither keys nor values need to be copyable.
+#Builtin.Role(.MapEntries) priv __map_entries: fn<K, V>(map: ^^Map<K, V>) -> [{key: K, value: V}] {
+    ^table: map.table.move()
+    ^out: [{key: K, value: V}]{}
+    loop {
+        entry: table.slots.pop_last() ?? break
+        out.push({key: entry.key.move(), value: entry.value.move()})
+    }
+    // Match keys_sorted's slot order before the stable key sort.
+    out.reverse()
+    out.sort_by(fn(a: {key: K, value: V}, b: {key: K, value: V}) -> Ordering {
+        key_order<K>(a.key, b.key)
+    })
+    out
 }
 
 // Appends `item` to `map[key]` in place, inserting `[item]` when `key` is new
@@ -342,7 +360,8 @@ priv HashMapTable: struct<K, V> {
     with_capacity: fn(capacity: Int) -> HashMapTable<K, V> {
         ^table: HashMapTable<K, V>.new()
         if capacity > 0 {
-            table.rehash(mem.table_next_pow2((capacity * 8) /% 7 + 1))
+            // Round up for the 7/8 load bound; rehash rounds to a power of two.
+            table.rehash((capacity * 8 + 6) /% 7)
         }
         table
     }
@@ -458,7 +477,7 @@ priv HashMapTable: struct<K, V> {
         found: self.probe(key, h)
         if found.entry >= 0 {
             old: self.slots.replace_at(found.entry, HashMapEntry<K, V>{key: key.move(), value: value.move(), hash: h})
-            return Val(old.value)
+            return Val(old.value.move())
         }
         ^bucket: found.insert_bucket
         if self.slots.len() >= self.slots.capacity() {
@@ -755,6 +774,31 @@ priv TableCloseItem: struct {
     // Scope end closes probe_5 (1) + remaining 20 keys + remaining 20 values.
     assert_eq(table_close_read(key_slot), 62)
     assert_eq(table_close_read(val_slot), 41)
+}
+
+#Test("literal construction and sorted drain move Close keys and values exactly once") {
+    table_close_reset(2)
+    table_close_reset(3)
+    if true {
+        ^keys: [TableCloseItem]{}
+        ^values: [TableCloseItem]{}
+        loop i in [3, 1, 7, 5, 2, 4, 6] {
+            keys.push(TableCloseItem{id: i, label: "key-{i}", counter_slot: 2})
+            values.push(TableCloseItem{id: i * 10, label: "value-{i}", counter_slot: 3})
+        }
+        m: __map_literal(^^keys, ^^values)
+        assert_eq(m.capacity(), 8)
+        rows: __map_entries(^^m)
+        assert_eq(rows.len(), 7)
+        loop (index, row) in rows {
+            assert_eq(row.key.id, index + 1)
+            assert_eq(row.value.id, (index + 1) * 10)
+        }
+        assert_eq(table_close_read(2), 0)
+        assert_eq(table_close_read(3), 0)
+    }
+    assert_eq(table_close_read(2), 7)
+    assert_eq(table_close_read(3), 7)
 }
 
 #Test("Map reads, writes and iterates in ascending key order") {

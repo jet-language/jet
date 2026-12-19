@@ -19,7 +19,6 @@ use jet_foundation.[
     ast_add_expr_field,
     ast_add_expr_ident,
     ast_add_expr_unit,
-    sema_collection_kind,
     sema_collection_method_contract,
     ast_over_expr_ident,
     ast_over_expr_kind,
@@ -242,12 +241,6 @@ sema_expr_check_method_on: fn(type_delta: ^[InternerDelta], tables: ASTTables, r
     if !declared {
         special: sema_expr_try_method_special_routes(^type_delta, tables, receiver, receiver_value, method, owner_type_args, type_args, args, method_span, expected, program, environment, ^check)
         if special.handled { return special.value.copy() }
-    } else if method == "bits" {
-        if sema_collection_kind(program.registration_graph.interner, type_delta, receiver_value.ty) == .Val(.Set(set_element)) {
-            if !sema_call_set_bits_ready(^type_delta, set_element, "bits()", method_span, program, environment, ^check) {
-                return None
-            }
-        }
     }
     if method == "with" {
         secret_type: sema_expr_expiring_secret_inner(^type_delta, receiver_value.ty, program, environment, check)
@@ -335,6 +328,17 @@ sema_expr_check_declared_method: fn(type_delta: ^[InternerDelta], tables: ASTTab
     }
     argument_types_id: [loop each_type in argument_types { if each_type == .Val(written) { types_intern_syntax(program.registration_graph.interner, ^type_delta, written) } else { type_none() } }]
     candidate: sema_call_resolve_method_with_inference(^type_delta, tables, receiver_value.ty, routed_method, args, argument_types_id, expected, candidates, program, environment, ^check, method_span) ?? return None
+    // Validate the selected declaration, not the receiver's leaf spelling.
+    if args.is_empty() && sema_registration_callable_row_of(program.registration_graph, candidate.method.symbol) == .Val(.NominalMethod(declaring, owner, index)) {
+        module_row: program.registration_graph.modules[declaring]
+        markers: module_row.nominals[owner].methods[index].declaration.markers
+        if !markers.is_empty() && sema_core_role(markers, program.registration_graph, module_row.module_identity) == "SetEncodeBits" {
+            resolved: sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, sema_call_resolved_type(^type_delta, receiver_value.ty, environment, program))
+            if types_view(program.registration_graph.interner, type_delta, resolved) == .Apply(_, elements) && elements.len() == 1 {
+                if !sema_call_set_bits_ready(^type_delta, elements[0], "{method}()", method_span, program, environment, ^check) { return None }
+            }
+        }
+    }
     check.scopes.ownership_call_depth += 1
     checked: sema_call_check_method_candidate_from_value_owned(^type_delta, tables, program, environment, ^check, receiver, receiver_value, candidate, args, [SemaCallDefaultValue]{}, method_span, expected)
     check.scopes.ownership_call_depth -= 1

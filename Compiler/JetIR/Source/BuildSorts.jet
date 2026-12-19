@@ -180,13 +180,17 @@ ir_list_sort_body: fn(m: ^IRModule, p: IRProgram, a: ^IRBuilder, kind: String, l
     bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
     bytes: ir_word_op(p, ^m, ^a, IROp.Mul, length, stride_word)
     align: ir_word_const(^m, ^a, 8)
-    scratch: ir_runtime(^m, ^a, "jet_rt_alloc", [Int]{bytes, align}, word_row)
-    width: ir_word_const(^m, ^a, 1)
     source: ir_temp(m, ^a, word_row)
     ir_emit(^a.f, IROp.Copy, source, data, -1, -1, a.line)
+    // Keep every comparator poll, but leave the passes on a stop rather
+    // than returning past scratch cleanup. Even the allocation poll can
+    // take this exit: source is still home and free accepts a null result.
+    passes: ir_open(^a.f, IROp.Block, a.line)
+    a.defer_stops.push(IRDeferStopFrame{exit: passes, mark: a.bindings.len(), scopes: a.scopes.len(), tx: a.transactions.len()})
+    scratch: ir_runtime(^m, ^a, "jet_rt_alloc", [Int]{bytes, align}, word_row)
+    width: ir_word_const(^m, ^a, 1)
     target: ir_temp(m, ^a, word_row)
     ir_emit(^a.f, IROp.Copy, target, scratch, -1, -1, a.line)
-    passes: ir_open(^a.f, IROp.Block, a.line)
     _: ir_open(^a.f, IROp.Loop, a.line)
     unsorted: ir_bool_op(p, ^m, ^a, IROp.Lt, width, length)
     ir_exit_unless(m, ^a, unsorted, passes)
@@ -266,11 +270,16 @@ ir_list_sort_body: fn(m: ^IRModule, p: IRProgram, a: ^IRBuilder, kind: String, l
     ir_emit(^a.f, IROp.Br, -1, 0, -1, -1, a.line)
     ir_end(^a.f, a.line)
     ir_end(^a.f, a.line)
-    // The sorted elements are in `source`; they move home when that is the
-    // scratch buffer, which is then released.
+    _: a.defer_stops.pop()
+    // Only source holds a complete permutation. A stop mid-pass can leave
+    // duplicate owners in the target, so restore source before freeing
+    // scratch. A pending stop must not interrupt cleanup after the move.
     away: ir_bool_op(p, ^m, ^a, IROp.Ne, source, data)
     ir_open_if(^a.f, away, a.line)
+    stopping: a.stopping
+    a.stopping = true
     _: ir_runtime(^m, ^a, "jet_rt_mem_move", [Int]{data, source, bytes}, -1)
+    a.stopping = stopping
     ir_end(^a.f, a.line)
     _: ir_runtime(^m, ^a, "jet_rt_free", [Int]{scratch, bytes, align}, -1)
     ir_end(^a.f, a.line)

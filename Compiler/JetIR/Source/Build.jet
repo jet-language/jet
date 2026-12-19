@@ -119,6 +119,8 @@ IRStatementGuard: struct {
     drops: Bool{true},
     // A scoped ir_release still owns this slot unless a callee took it.
     while_fresh: Bool{false},
+    // A write place owns the cell's current bits, not its pre-call slot.
+    reload: Int{-1},
 }
 
 // An open `.expect_fail` region (BuildTests.jet ir_scope_member): `scope`
@@ -319,12 +321,15 @@ IRBuilder: struct {
     sentry_lending: Bool{false},
     sentry_nest: Int{0},
     sentry_lends: Int{0},
-    // Values the body only borrows, which it never closes (ir_lent): a
+    // Values borrowing some or all of their Close duty (ir_lent): a
     // `Val`/`Ok`/`Err` carrier or aggregate built around a value it does not
     // own (a variable or parameter, or another lent value), the result of a
     // call that returns a view (`-> T from self | x`), and any part, binding
     // or `?` payload of a lent value. Their owner closes them.
     lent: [Int:Bool]{[Int:Bool]{}},
+    // A tuple can own storage for every member but not every Close. These
+    // paths are permanently excluded, independent of runtime moves.
+    tuple_loans: [Int:[IRMovedPart]]{[Int:[IRMovedPart]]{}},
     // The instance this body builds (IRInstance; none for a body that is no
     // generic instance).
     instance: IRInstance{IRInstance{names: [String]{}, args: [TypeID]{}}},
@@ -3852,9 +3857,7 @@ ir_build_queued: fn(m: ^IRModule, p: IRProgram, failures: ^[IRBuildFailure], que
     if p.functions[queued.row].name == "__comptime_item" && p.functions[queued.row].key.contains(".__comptime_item.settled.") {
         b.instruction_budget = IR_BUILD_SETTLED_INSTRUCTION_BUDGET
     }
-    if queued.args.len() == 0 || !ir_enum_set_body(^m, p, ^b, queued.row) {
-        ir_build_function(^m, p, ^b, p.functions[queued.row])
-    }
+    ir_build_function(^m, p, ^b, p.functions[queued.row])
     ir_keep_failures(^failures, b, m, queued.id, p.functions[queued.row].source_file, p.functions[queued.row].source_span)
     ir_resolve_deferred(^m, p, ^b)
     m.functions[queued.id] = b.f.move()
@@ -4495,6 +4498,7 @@ ir_exit_statement_guards: fn(b: ^IRBuilder, mark: Int, exit: Int{-1}, returning:
         guard: b.statement_guards[index]
         index -= 1
         if guard.slot == returning || guard.opener < exit || !ir_statement_guard_held(b, guard) { skip }
+        if guard.reload >= 0 { ir_emit(^b.f, IROp.Load, guard.slot, guard.reload, 0, -1, b.line) }
         if guard.glue >= 0 { ir_close_call(^b, guard.glue, guard.slot) }
         if guard.drops { ir_emit(^b.f, IROp.Drop, -1, guard.slot, -1, -1, b.line) }
     }
@@ -4895,6 +4899,7 @@ ir_gap_close_and_drop_intact: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, addr
             skip
         }
         child: ir_member_read(^m, ^b, addr, member)
+        if child < 0 { skip }
         if !ir_gap_close_and_drop_intact(^m, p, ^b, child, member.ty, root, child_path, span) { return false }
     }
     true
@@ -5413,6 +5418,12 @@ ir_release: fn(m: IRModule, b: ^IRBuilder, slot: Int) {
 // Map entry places then store back innermost first, so `m[a][b]` writes the
 // inner map into its cell before that cell goes back under `a`.
 ir_write_backs: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, backs: [IRWriteBack], span: Span) {
+    ir_write_backs_guarded(^m, p, ^b, backs, [Int]{}, span)
+}
+
+// Map guards come in key/value pairs. Transfer each pair before MapSet
+// enters, leaving all enclosing places armed until their own transfer.
+ir_write_backs_guarded: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, backs: [IRWriteBack], guards: [Int], span: Span) {
     loop back in backs {
         if back.map < 0 {
             ir_emit(^b.f, IROp.Load, back.slot, back.cell, 0, -1, b.line)
@@ -5422,9 +5433,17 @@ ir_write_backs: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, backs: [IRWriteBac
             }
         }
     }
+    ^remaining: guards.len()
     ^index: backs.len() - 1
     loop index >= 0 {
-        if backs[index].map >= 0 { ir_map_write_back(^m, p, ^b, backs[index], span) }
+        if backs[index].map >= 0 {
+            if remaining > 0 {
+                remaining -= 2
+                ir_unguard_lent_handle_base(^b, guards[remaining + 1])
+                ir_unguard_lent_handle_base(^b, guards[remaining])
+            }
+            ir_map_write_back(^m, p, ^b, backs[index], span)
+        }
         index -= 1
     }
 }
@@ -6241,6 +6260,13 @@ ir_op_can_stop: fn(m: IRModule, f: IRFunction, at: Int) -> Bool {
 // raised it, so its line comes back (a bounds stop later in the statement
 // names that statement's line and column).
 ir_stop_point: fn(m: ^IRModule, b: ^IRBuilder, key: String) {
+    ir_stop_point_open(^m, ^b, key)
+    ir_stop_point_end(^m, ^b)
+}
+
+// A bracketed producer must balance its host mark on the taken edge
+// before handing that edge to ordinary stop cleanup.
+ir_stop_point_open: fn(m: ^IRModule, b: ^IRBuilder, key: String) {
     line: b.line
     bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
     stopped: ir_temp(m, ^b, bool_row)
@@ -6248,6 +6274,10 @@ ir_stop_point: fn(m: ^IRModule, b: ^IRBuilder, key: String) {
     start: ir_args(^b.f, [Int]{})
     ir_emit(^b.f, IROp.Call, stopped, poll, start, 0, line)
     ir_open_if(^b.f, stopped, line)
+}
+
+ir_stop_point_end: fn(m: ^IRModule, b: ^IRBuilder) {
+    line: b.line
     if b.defer_stops.len() > 0 {
         exit: b.defer_stops[b.defer_stops.len() - 1].exit
         ir_exit_statement_guards(^b, 0, exit)
@@ -6537,23 +6567,10 @@ ir_location: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, line: Int) -> [Int] {
     args
 }
 
-// A member of the aggregate at `base`: a nested aggregate is its address,
-// a scalar a load (not owned: the aggregate keeps it); a recursive edge is
-// read through its wrapper box.
+// Borrow through the same projection as destructuring, including recursive
+// wrappers. Unit has no slot and must not load a neighbouring field.
 ir_member_read: fn(m: ^IRModule, b: ^IRBuilder, base: Int, member: IRMember) -> Int {
-    ^holder: base
-    ^offset: member.offset
-    if member.boxed {
-        pointer_row: ir_pointer_row(^m)
-        holder = ir_temp(m, ^b, pointer_row)
-        ir_emit(^b.f, IROp.Load, holder, base, member.offset, -1, b.line)
-        offset = 0
-    }
-    slot: ir_temp(m, ^b, member.ty)
-    if m.types[member.ty].kind == .Aggregate {
-        ir_emit(^b.f, IROp.Offset, slot, holder, offset, -1, b.line)
-    } else { ir_emit(^b.f, IROp.Load, slot, holder, offset, -1, b.line) }
-    slot
+    ir_member_value(^m, ^b, base, member)
 }
 
 // Writes `value` into the member of the aggregate at `base`; a recursive
@@ -6562,6 +6579,7 @@ ir_member_read: fn(m: ^IRModule, b: ^IRBuilder, base: Int, member: IRMember) -> 
 // variable's value moved in here is no longer closed by its scope: the
 // aggregate closes it.
 ir_member_write: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, member: IRMember, value: Int, place: Int) {
+    if !member.boxed && m.types[member.ty].kind == .Unit { return }
     if member.boxed {
         pending: ir_own_pending(^m, p, ^b, value)
         if ir_failed(b) { return }

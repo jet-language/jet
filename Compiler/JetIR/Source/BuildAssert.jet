@@ -19,6 +19,7 @@ use {
         TPanicLoc,
         Type,
         TYPE_ID_BOOL,
+        TYPE_ID_UNIT,
         TypeID,
         type_is_none,
     ]
@@ -510,6 +511,7 @@ ir_diff_is_structured: fn(m: ^IRModule, p: IRProgram, row: Int) -> Bool {
 // Returns a String handle containing `"diff:\n..."` or 0 (`null`) for plain
 // top-level scalars (or when no structural paths were emitted).
 ir_assert_eq_diff: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, left: Int, right: Int, span: Span) -> Int {
+    if left < 0 || right < 0 { return ir_word_const(^m, ^b, 0) }
     row: b.f.slot_type[left]
     if !ir_diff_is_structured(^m, p, row) { return ir_word_const(^m, ^b, 0) }
     pointer_row: ir_pointer_row(^m)
@@ -575,7 +577,7 @@ ir_diff_join_key: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, path: Int, key_s
     b.fresh[child_builder] = false
     _: ir_runtime(^m, ^b, "jet_rt_string_builder_push", [Int]{child_builder, path}, -1)
     ir_push_static(p, ^m, ^b, child_builder, "[")
-    key_ty: ir_row_ty(m, p, b.f.slot_type[key_slot])
+    key_ty: if key_slot < 0 { TYPE_ID_UNIT } else { ir_row_ty(m, p, b.f.slot_type[key_slot]) }
     key_text: ir_render(^m, p, ^b, key_ty, key_slot, IRRender.Debug, span)
     if !ir_failed(b) && key_text >= 0 {
         _: ir_runtime(^m, ^b, "jet_rt_string_builder_push", [Int]{child_builder, key_text}, -1)
@@ -646,7 +648,7 @@ ir_diff_emit_extra: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, builder: Int, 
     ir_push_static(p, ^m, ^b, builder, "  ")
     _: ir_runtime(^m, ^b, "jet_rt_string_builder_push", [Int]{builder, path}, -1)
     ir_push_static(p, ^m, ^b, builder, ": extra ")
-    val_ty: ir_row_ty(m, p, b.f.slot_type[value])
+    val_ty: if value < 0 { TYPE_ID_UNIT } else { ir_row_ty(m, p, b.f.slot_type[value]) }
     val_text: ir_render(^m, p, ^b, val_ty, value, IRRender.Debug, span)
     if !ir_failed(b) && val_text >= 0 {
         guard: if val_text != value { ir_guard_operand(^m, p, ^b, val_text, span) } else { -1 }
@@ -663,7 +665,7 @@ ir_diff_emit_missing: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, builder: Int
     ir_push_static(p, ^m, ^b, builder, "  ")
     _: ir_runtime(^m, ^b, "jet_rt_string_builder_push", [Int]{builder, path}, -1)
     ir_push_static(p, ^m, ^b, builder, ": missing (expected ")
-    exp_ty: ir_row_ty(m, p, b.f.slot_type[expected])
+    exp_ty: if expected < 0 { TYPE_ID_UNIT } else { ir_row_ty(m, p, b.f.slot_type[expected]) }
     exp_text: ir_render(^m, p, ^b, exp_ty, expected, IRRender.Debug, span)
     if !ir_failed(b) && exp_text >= 0 {
         guard: if exp_text != expected { ir_guard_operand(^m, p, ^b, exp_text, span) } else { -1 }
@@ -761,19 +763,19 @@ ir_diff_push: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, builder: I
         return
     }
     // Map [K:V]: walk ordered keys of left (extra / changed) and ordered keys of right (missing).
-    if ir_map_args(m, p, ty) == .Val(map_args) {
-        entry_ty: ir_map_entry_tuple(^m, p, ty)
-        entry_row: ir_value_type(^m, p, entry_ty) ?? return
-        members: ir_inline_members(^m, p, entry_row) ?? return
-        if members.len() != 2 { return }
-        value_row: ir_value_type(^m, p, map_args[1]) ?? return
+    if ir_map_args(m, p, ty) != None {
+        layout: ir_map_storage_layout(^m, p, ty) ?? return ir_fail(^b, span, "missing map diff layout")
+        entry_row: ir_word_row(^m)
+        value_row: layout.value.ty
         // Pass 1: keys in `left` (got).
-        left_ord: ir_map_entries(^m, p, ^b, left, span)
+        left_ord: ir_map_order(^m, p, ^b, left, layout, span)
         if ir_failed(b) || left_ord < 0 { return }
+        left_guard: ir_guard_until_release(^m, p, ^b, left_ord, span)
         l_walk: ir_walk_open(p, ^m, ^b, left_ord, entry_row)
-        l_key: ir_member_read(^m, ^b, l_walk.item, members[0])
-        l_val: ir_member_read(^m, ^b, l_walk.item, members[1])
+        l_key: ir_member_read(^m, ^b, l_walk.item, layout.key)
+        l_val: ir_member_read(^m, ^b, l_walk.item, layout.value)
         found_r: ir_map_find(^m, p, ^b, right, l_key, span)
+        if ir_failed(b) { return }
         in_right: ir_option_is_some(p, ^m, ^b, found_r)
         ir_open_if(^b.f, in_right, b.line)
         r_val: ir_option_payload(m, ^b, found_r, value_row)
@@ -785,25 +787,28 @@ ir_diff_push: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, builder: I
         ir_diff_emit_extra(^m, p, ^b, builder, extra_path, l_val, count_addr, span)
         ir_release(m, ^b, extra_path)
         ir_end(^b.f, b.line)
-        ir_release(m, ^b, found_r)
         ir_walk_close(p, ^m, ^b, l_walk)
+        ir_unguard_lent_handle_base(^b, left_guard)
         ir_release(m, ^b, left_ord)
         // Pass 2: keys in `right` (expected) missing from `left` (got).
-        right_ord: ir_map_entries(^m, p, ^b, right, span)
+        right_ord: ir_map_order(^m, p, ^b, right, layout, span)
         if ir_failed(b) || right_ord < 0 { return }
+        right_guard: ir_guard_until_release(^m, p, ^b, right_ord, span)
         r_walk: ir_walk_open(p, ^m, ^b, right_ord, entry_row)
-        r_key: ir_member_read(^m, ^b, r_walk.item, members[0])
-        found_l: ir_map_find(^m, p, ^b, left, r_key, span)
-        in_left: ir_option_is_some(p, ^m, ^b, found_l)
+        r_key: ir_member_read(^m, ^b, r_walk.item, layout.key)
+        found_l: ir_map_position(^m, p, ^b, left, r_key, span)
+        if ir_failed(b) { return }
+        zero: ir_word_const(^m, ^b, 0)
+        in_left: ir_bool_op(p, ^m, ^b, IROp.Ge, found_l, zero)
         ir_open_if(^b.f, in_left, b.line)
         ir_else(^b.f, b.line)
-        r_val2: ir_member_read(^m, ^b, r_walk.item, members[1])
+        r_val2: ir_member_read(^m, ^b, r_walk.item, layout.value)
         miss_path: ir_diff_join_key(^m, p, ^b, path, r_key, span)
         ir_diff_emit_missing(^m, p, ^b, builder, miss_path, r_val2, count_addr, span)
         ir_release(m, ^b, miss_path)
         ir_end(^b.f, b.line)
-        ir_release(m, ^b, found_l)
         ir_walk_close(p, ^m, ^b, r_walk)
+        ir_unguard_lent_handle_base(^b, right_guard)
         ir_release(m, ^b, right_ord)
         return
     }

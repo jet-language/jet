@@ -1571,6 +1571,9 @@ ir_lazy_walk: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: String?, vari
 // uncounted, so both would close it, #6415); the walk moves each item out
 // instead (ir_list_walk_taken).
 ir_list_walk_takes: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, collection_ty: TypeID, list: Int, row: Int, by_value: Bool, span: Span) -> Bool {
+    // The borrowed index is itself fresh, but its words only loan slots.
+    // Only a taken map hands the cursor an owned entry List.
+    if ir_map_args(m, p, collection_ty) != None { return by_value }
     // A `[T#N]` whose items are not plain is carried as the List of them.
     listed: if ir_type_view(m, p, ir_untag(m, p, collection_ty)) == {
         .List(_) -> true
@@ -1620,7 +1623,8 @@ ir_list_walk_taken: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: String?
     if source < 0 {
         return
     }
-    ir_lazy_walk_source(^m, p, ^b, label, variable, variable_two, source, row, stride, body, span)
+    map_entries: ir_map_args(m, p, collection_ty) != None
+    ir_lazy_walk_source(^m, p, ^b, label, variable, variable_two, source, row, stride, body, span, map_entries)
 }
 
 // The ambient `input` (BodyHandleOp.LinesIter): its fresh receiver (core.term
@@ -1904,7 +1908,7 @@ ir_iterator_release_body: fn(m: ^IRModule, p: IRProgram, a: ^IRBuilder, cursor_t
 // With a `stride` slot (`loop x in items, n`) the body runs on every n-th
 // item from the first; the items between are still pulled, as step_by pulls
 // them.
-ir_lazy_walk_source: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: String?, variable: TLocal, variable_two: TLocal?, source: Int, row: Int, stride: Int, body: [Int], span: Span) {
+ir_lazy_walk_source: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: String?, variable: TLocal, variable_two: TLocal?, source: Int, row: Int, stride: Int, body: [Int], span: Span, map_entries: Bool{false}) {
     pointer_row: ir_pointer_row(^m)
     word_row: ir_word_row(^m)
     int_row: ir_type_row(^m, TYPE_ID_INT) ?? 0
@@ -1949,7 +1953,22 @@ ir_lazy_walk_source: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: String
         item = ir_load_at(m, ^b, slot, 0, row)
         b.fresh[item] = false
     }
-    if variable_two == .Val(second) {
+    if map_entries && variable_two == .Val(second) {
+        // The cursor transferred one entry. Bind its two fields as separate
+        // owners, never the tuple as well: the body can consume either one.
+        members: ir_inline_members(^m, p, row) ?? return ir_fail(^b, span, "missing map entry layout")
+        if members.len() != 2 || item < 0 { return ir_fail(^b, span, "invalid map entry layout") }
+        loop (part, member) in members {
+            field: ir_load_at(m, ^b, item, member.offset, member.ty)
+            if field < 0 { skip }
+            local: if part == 0 { variable.copy() } else { second.copy() }
+            _: ir_binder_holds(^m, p, ^b, local, field, span)
+            ir_walk_item_named(^m, ^b, field, local)
+            owns_field: owned && ir_has_drop(m, b, field)
+            b.bindings.push(IRBinding{name: local.name.copy(), slot: field, owned: owns_field})
+            if owns_field { ir_close_arm(^m, p, ^b, field, false, span) }
+        }
+    } else if variable_two == .Val(second) {
         position: ir_new_slot(^b, int_row, IRSlotKind.Local, ir_intern_name(^m, variable.name))
         ir_emit(^b.f, IROp.Copy, position, index, -1, -1, b.line)
         _: ir_binder_holds(^m, p, ^b, variable, position, span)

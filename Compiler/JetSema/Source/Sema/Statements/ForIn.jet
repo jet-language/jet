@@ -21,6 +21,7 @@ use jet_foundation.[
     PlaceAccess,
     RUNTIME_GENERIC_HANDLES,
     Span,
+    symbol_none,
     MarkerHook,
     Symbol,
     SymbolID,
@@ -698,6 +699,44 @@ sema_stmt_for_in_borrowed_task_list: fn(type_table: Interner, type_delta: [Inter
     sema_error("E0120", ast_over_expr_span(tables, check.tables_own, collection), "this loop can't take handles out of a field or index", why, "bind the list into a local this scope owns first (`^hs: …`), then write `loop h in hs {{ … }}`")
 }
 
+// Hold the actual map place(s) in the loop scope, before the item names
+// shadow the source. A temporary has no owner to invalidate. Never register
+// a projected source as its bare root: that would lock sibling fields too.
+sema_stmt_for_in_borrow_map: fn(ast_names: NameTable, tables: ASTTables, source: ExprNode, check: ^SemaBodyCheck) -> Bool {
+    places: sema_ownership_places_from_expr_in_state(ast_names, tables, check.tables_own, source, check.scopes, check.state)
+    if places.len() == 0 { return true }
+    span: ast_over_expr_span(tables, check.tables_own, source)
+    if !sema_ownership_open_reference_for_expr(ast_names, tables, check.tables_own, ^check.state, source, AccessConvention.Read, span, check.scopes, ^check.diagnostics) { return false }
+    loop place in places {
+        // Opening a reference normally reuses an exact view's loan. The
+        // walk must outlive that carrier's last use, even for a write view.
+        if sema_ownership_exact_view_carrier_for_place(ast_names, tables, check.tables_own, check.state, source, place, check.scopes) {
+            seq: sema_ownership_next_sequence(^check.state)
+            check.state.loans.push(SemaOwnershipLoan{place: place.copy(), access: AccessConvention.Read, span: span, scope_depth: check.state.scope_depth, seq: seq, carrier_fact_seq: -1, carrier_id: symbol_none()})
+        }
+        check.context.iter_borrowed.push(sema_ownership_place_name(place))
+    }
+    true
+}
+
+// Use the loop diagnostic for assignments to a held place or an enclosing
+// owner. The overlap test uses symbol identity and typed projections, not
+// the display name used by the collection diagnostics.
+sema_stmt_for_in_reject_assignment: fn(ast_names: NameTable, tables: ASTTables, target: ExprNode, check: ^SemaBodyCheck) -> Bool {
+    if check.context.iter_borrowed.len() == 0 || check.state.loans.len() == 0 { return false }
+    loop changed in sema_ownership_places_from_expr_in_state(ast_names, tables, check.tables_own, target, check.scopes, check.state) {
+        loop loan in check.state.loans {
+            if loan.access != AccessConvention.Read || !sema_ownership_places_overlap(loan.place, changed) { skip }
+            source: sema_ownership_place_name(loan.place)
+            if check.context.iter_borrowed.contains(source) {
+                check.diagnostics.push(sema_collection_changed_in_loop(source, "an assignment to `{sema_ownership_place_name(changed)}`", ast_over_expr_span(tables, check.tables_own, target)))
+                return true
+            }
+        }
+    }
+    false
+}
+
 // The local a loop reads, through `.chars()`.
 sema_stmt_for_in_collection_root: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expression: ExprNode) -> String? {
     if ast_over_expr_kind(tables, own, expression) == {
@@ -763,6 +802,10 @@ sema_stmt_for_in_resource_elements: fn(type_delta: ^[InternerDelta], tables: AST
     if !sema_stmt_for_in_columnar_list_type(program.registration_graph.interner, type_delta, collection_type) { return false }
     source: if ast_over_expr_kind(tables, check.tables_own, expression) == .Place { ast_over_expr_place(tables, check.tables_own, expression).value } else { expression }
     if !sema_stmt_for_in_plain_place(tables, check.tables_own, source) { return false }
+    sema_stmt_for_in_resource_item(^type_delta, item_type, program, environment, check)
+}
+
+sema_stmt_for_in_resource_item: fn(type_delta: ^[InternerDelta], item_type: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
     if sema_copy_scope_type_is_copy(^type_delta, item_type, environment, program) || types_view(program.registration_graph.interner, type_delta, item_type) == .String { return false }
     facts: sema_copy_classify(^type_delta, item_type, SemaCopyIntent.Clone, environment, program, check.context.generic_params, false)
     facts.complete && facts.holds_resource
@@ -1919,7 +1962,7 @@ sema_stmt_for_in_check_mut_exclusivity: fn(root_name: String?, root_id: SymbolID
     true
 }
 
-sema_stmt_for_in_decl_loop_local: fn(type_delta: ^[InternerDelta], name: String, name_span: Span, ty: TypeID, owes_duty: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, mutable: Bool{false}) -> TLocal? {
+sema_stmt_for_in_decl_loop_local: fn(type_delta: ^[InternerDelta], name: String, name_span: Span, ty: TypeID, owes_duty: Bool, borrowed_map: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, mutable: Bool{false}) -> TLocal? {
     owner: sema_scope_local_owner_key(check.scopes)
     local_module: sema_scope_environment_module_text(environment, program)
     key: symbol_key_text(SymbolKind.Local, local_module, owner, name)
@@ -1942,15 +1985,28 @@ sema_stmt_for_in_decl_loop_local: fn(type_delta: ^[InternerDelta], name: String,
     checked_ty: TypeID{id: ty.id}
     if type_is_none(checked_ty) { return None }
     sema_ownership_declare_binding(^check.state, symbol, mutable)
-    if owes_duty { sema_linear_note_binding(^type_delta, program, environment, ^check, symbol) }
+    // Classify each binding separately: a linear value does not make the
+    // ordinary key beside it a borrowed resource. A single name holds both.
+    if borrowed_map && (sema_linear_type(^type_delta, ty, environment, program) || sema_stmt_for_in_resource_item(^type_delta, ty, program, environment, check)) {
+        sema_scope_mark_place_alias(^check.scopes, name)
+    }
+    if owes_duty {
+        // `_` has no ownership declaration to check at scope exit.
+        if name == "_" {
+            sema_linear_check_discard(^type_delta, ty, name_span, environment, program, ^check.diagnostics)
+        } else {
+            sema_linear_note_binding(^type_delta, program, environment, ^check, symbol)
+        }
+    }
     ^local: checked_symbol_local(name, name_span, symbol.id, checked_ty)
     local.mutable = mutable
     Val(local)
 }
 
 // `loop (k, v) in table.move()`: the loop takes the map, so its entries are owned.
-sema_stmt_for_in_takes_map: fn(type_table: Interner, type_delta: [InternerDelta], tables: ASTTables, own: ASTTables, collection: ExprNode, collection_type: TypeID) -> Bool {
+sema_stmt_for_in_takes_map: fn(type_table: Interner, type_delta: [InternerDelta], tables: ASTTables, own: ASTTables, expression: ExprNode, collection_type: TypeID) -> Bool {
     if !(types_view(type_table, type_delta, collection_type) == .Map(_, _, _)) { return false }
+    collection: sema_failure_union_unparen(tables, own, expression)
     if ast_over_expr_kind(tables, own, collection) == {
         .Place -> {
             place_view: ast_over_expr_place(tables, own, collection)

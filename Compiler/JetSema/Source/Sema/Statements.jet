@@ -651,6 +651,9 @@ sema_check_statements_before: fn(type_delta: ^[InternerDelta], tables: ASTTables
                             }
                         }
                     }
+                } else if !(target == .Local(_, _)) && sema_stmt_for_in_reject_assignment(program.registration_graph.interner.names, tables, assign_view.place, ^check) {
+                    ^_: sema_check_expression(^type_delta, tables, expr, type_none(), program, environment, ^check)
+                    complete = false
                 } else {
                     checked: sema_stmt_check_assignment(^type_delta, tables, assign_view.place, target, op, op_span, expr, program, environment, ^check)
                     if checked == {
@@ -964,19 +967,25 @@ sema_check_statements_before: fn(type_delta: ^[InternerDelta], tables: ASTTables
                             first_local_type = Val(types_syntax(program.registration_graph.interner, type_delta, first_type))
                             second_local_type = Val(second_type ?? types_syntax(program.registration_graph.interner, type_delta, item_type))
                         }
-                        // Each `#Linear` element a consuming loop hands over owes its
-                        // own duty in the body; task handles keep their join rule.
-                        element_owes_duty: ((consumes_collection && sema_stmt_for_in_is_list(program.registration_graph.interner, type_delta, collection.ty)) || sema_stmt_for_in_takes_map(program.registration_graph.interner, type_delta, tables, check.tables_own, collection_expr, collection.ty)) && !sema_stmt_for_in_type_requires_owned_iteration(program.registration_graph.interner, type_delta, item_type)
+                        // A map keeps its entries until an explicit take. Only then
+                        // does each bound linear value owe its own duty in the body.
+                        takes_map: sema_stmt_for_in_takes_map(program.registration_graph.interner, type_delta, tables, check.tables_own, collection_expr, collection.ty)
+                        borrowed_map: !takes_map && types_view(program.registration_graph.interner, type_delta, collection.ty) == .Map(_, _, _)
+                        iter_borrowed_depth: check.context.iter_borrowed.len()
+                        if borrowed_map && !sema_stmt_for_in_borrow_map(program.registration_graph.interner.names, tables, collection_expr, ^check) {
+                            valid = false
+                        }
+                        element_owes_duty: takes_map || (task_list_consume && !sema_stmt_for_in_type_requires_owned_iteration(program.registration_graph.interner, type_delta, item_type))
                         ^first_local: TLocal?{None}
                         if nested_bindingless { valid = false } else {
                             first_local_type_id: if first_local_type == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }
-                            first_local = sema_stmt_for_in_decl_loop_local(^type_delta, sema_name_text(program, check.context, var), var_span, first_local_type_id, element_owes_duty, program, environment, ^check, mutable: item_mutable && var2 == None)
+                            first_local = sema_stmt_for_in_decl_loop_local(^type_delta, sema_name_text(program, check.context, var), var_span, first_local_type_id, element_owes_duty, borrowed_map, program, environment, ^check, mutable: item_mutable && var2 == None)
                             if first_local == None { valid = false }
                         }
                         ^variable_two: TLocal?{None}
                         if var2 == .Val(second) && (second_type != None || !source_checked || pair_rejected) {
                             second_local_type_id: if second_local_type == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }
-                            variable_two = sema_stmt_for_in_decl_loop_local(^type_delta, sema_name_text(program, check.context, second.name), second.span, second_local_type_id, element_owes_duty, program, environment, ^check, mutable: item_mutable)
+                            variable_two = sema_stmt_for_in_decl_loop_local(^type_delta, sema_name_text(program, check.context, second.name), second.span, second_local_type_id, element_owes_duty, borrowed_map, program, environment, ^check, mutable: item_mutable)
                             if variable_two == None { valid = false }
                         }
                         if item_mutable && !nested_bindingless {
@@ -1011,8 +1020,7 @@ sema_check_statements_before: fn(type_delta: ^[InternerDelta], tables: ASTTables
                         sema_loop_value_push_frame(program.registration_graph.interner, ^check.context, label_name, loop_fork)
                         previous_arrow_loop_body: check.context.arrow_loop_body
                         check.context.arrow_loop_body = arrow_body
-                        iter_borrowed_depth: check.context.iter_borrowed.len()
-                        if sema_stmt_for_in_driven_root(program.registration_graph.interner.names, tables, check.tables_own, collection_expr) == .Val(driven) {
+                        if !borrowed_map && sema_stmt_for_in_driven_root(program.registration_graph.interner.names, tables, check.tables_own, collection_expr) == .Val(driven) {
                             check.context.iter_borrowed.push(driven)
                         }
                         references_before: check.state.references.len()
@@ -1072,7 +1080,7 @@ sema_check_statements_before: fn(type_delta: ^[InternerDelta], tables: ASTTables
                                         source_value: sema_stmt_for_in_source(program.registration_graph.interner.names, tables, check.tables_own, collection_expr, collection, method_kind)
                                         columnar: !item_mutable && var2 == None && method_kind == None && sema_stmt_for_in_columnar_list_type(program.registration_graph.interner, type_delta, collection.ty) && sema_stmt_for_in_columnar(^type_delta, program, environment, check, item_type)
                                         // `loop (k, v) in table.move()` takes the map, so its walk takes the entries.
-                                        by_value: !item_mutable && ((consumes_collection && (sema_stmt_for_in_by_value(program.registration_graph.interner, type_delta, collection.ty, item_type) || sema_stmt_for_in_is_list(program.registration_graph.interner, type_delta, collection.ty))) || sema_stmt_for_in_takes_map(program.registration_graph.interner, type_delta, tables, check.tables_own, collection_expr, collection.ty))
+                                        by_value: !item_mutable && ((consumes_collection && (sema_stmt_for_in_by_value(program.registration_graph.interner, type_delta, collection.ty, item_type) || sema_stmt_for_in_is_list(program.registration_graph.interner, type_delta, collection.ty))) || takes_map)
                                         stable: !item_mutable && source_stable && method_kind == None && step_value == None && !by_value && !columnar && sema_stmt_for_in_stable_list(program.registration_graph.interner, type_delta, collection.ty)
                                         output.push(TStmt.ForIn{label: label_name, variable: variable, variable_two: variable_two, source: source_value, collection: collection, step: step_value, method_kind: method_kind, columnar: columnar, by_value: by_value, source_stable: stable, body: nested.value.copy(), span: span})
                                     }

@@ -12,12 +12,11 @@
 //   `^m[key]` write places      the read above into a frame cell, MapSet
 //                               of the cell once the write ends
 //   `[k: v, ...]`               MapLiteral (stops on a repeated key)
-//   `loop (k, v) in m`, map patterns, compile-time transport
-//                               MapEntries (ascending key order)
-//   `assert_eq` keyed diff      MapFind
-// Every form evaluates its key once. No IR here knows the Core table's
-// layout.
-use jet_foundation.[BinOp, BodyMapEntry, MODULE_CORE_PREFIX, Span, TYPE_ID_UNIT, TypeID, TypeIDTupleField, TypeView, type_is_none, type_none]
+//   consuming walks             MapEntries (ascending key order)
+//   borrowed walks              sorted addresses of live dense slots
+//   patterns and keyed diffs    MapFind (dense position, -1 on miss)
+// The storage layout is shared with compile-time transport.
+use jet_foundation.[BinOp, BodyMapEntry, MODULE_CORE_PREFIX, Span, TYPE_ID_BOOL, TYPE_ID_I64, TYPE_ID_UNIT, TypeID, TypeIDTupleField, TypeView, type_is_none, type_none]
 
 // The `[K, V]` of the map type `ty` (`[K: V]` or Core's `Map<K, V>`), None
 // for any other type.
@@ -96,16 +95,46 @@ ir_map_index: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, map: Int, key: Int, 
     ir_map_role_borrow(^m, p, ^b, "MapIndex", ty, [Int]{map, key}, span)
 }
 
-// The value at `key` in the map at `map` as an Option (MapFind). Borrows both
-// `map` and `key`.
-ir_map_find: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, map: Int, key: Int, span: Span) -> Int {
+ir_map_position: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, map: Int, key: Int, span: Span) -> Int {
     ty: ir_row_ty(m, p, b.f.slot_type[map])
     ir_map_role_borrow(^m, p, ^b, "MapFind", ty, [Int]{map, key}, span)
 }
 
-// The value MapFind's Option `found` holds for map type `ty`, else the
-// starting value, body node `start`, which runs only then. `found` ends.
+// A non-owning Option window, just like an optional map pattern. Its
+// payload points into the table and must not be released or moved out.
+ir_map_find: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, map: Int, key: Int, span: Span) -> Int {
+    ty: ir_row_ty(m, p, b.f.slot_type[map])
+    layout: ir_map_storage_layout(^m, p, ty) ?? return ir_fail_slot(^b, span, "missing map storage layout")
+    value_ty: ir_row_ty(m, p, layout.value.ty)
+    option_ty: ir_type_make(^m, p, TypeView.Option{inner: value_ty})
+    row: ir_value_type(^m, p, option_ty) ?? return ir_type_fail(m, p, ^b, span, option_ty)
+    position: ir_map_position(^m, p, ^b, map, key, span)
+    if ir_failed(b) || position < 0 { return -1 }
+    window: ir_temp(m, ^b, row)
+    ir_option_none(m, ^b, window)
+    zero: ir_word_const(^m, ^b, 0)
+    present: ir_bool_op(p, ^m, ^b, IROp.Ge, position, zero)
+    ir_open_if(^b.f, present, b.line)
+    entry: ir_map_slot_address(^m, p, ^b, map, layout, position)
+    ir_map_window(^m, ^b, window, entry, layout.value)
+    ir_end(^b.f, b.line)
+    window
+}
+
+ir_map_window: fn(m: ^IRModule, b: ^IRBuilder, window: Int, entry: Int, member: IRMember) {
+    if ir_option_inline(m, b.f.slot_type[window]) {
+        item: ir_member_read(^m, ^b, entry, member)
+        move_at: ir_emit(^b.f, IROp.Move, window, item, -1, -1, b.line)
+        b.f.borrow_moves.push(move_at)
+    } else {
+        ir_emit(^b.f, if member.boxed { IROp.Load } else { IROp.Offset }, window, entry, member.offset, -1, b.line)
+    }
+}
+
+// The value the lookup window `found` holds for map type `ty`, else the
+// starting value, body node `start`, which runs only then.
 ir_map_or_start: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, found: Int, start: Int, span: Span) -> Int {
+    if ir_failed(b) || found < 0 { return -1 }
     args: ir_map_args(m, p, ty) ?? return ir_fail_slot(^b, span, "map slot of {ir_type_name(m, p, ty)}")
     value_row: ir_value_type(^m, p, args[1]) ?? return ir_type_fail(m, p, ^b, span, args[1])
     result: ir_temp(m, ^b, value_row)
@@ -124,7 +153,6 @@ ir_map_or_start: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, found
     ir_store(^m, p, ^b, result, owned_start)
     ir_end(^b.f, b.line)
     ir_meet_paths(p, ^m, ^b, present, before, false, false)
-    ir_release(m, ^b, found)
     b.fresh[result] = ir_has_drop(m, b, result)
     result
 }
@@ -377,31 +405,129 @@ ir_map_gather: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, element: TypeID, el
     list
 }
 
-// The map `map`'s entries as a fresh `[{key: K, value: V}]` in ascending key
-// order: the walk a `loop (k, v) in m`, a map pattern, equality, rendering,
-// and `assert_eq` take. Borrows `map`.
-ir_map_entries: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, map: Int, span: Span) -> Int {
-    ty: ir_row_ty(m, p, b.f.slot_type[map])
-    ir_map_role_borrow(^m, p, ^b, "MapEntries", ty, [Int]{map}, span)
+// Only emit inside a proven hit or a nonempty walk: an empty table need
+// not have a buffer. The storage layout is the same one JetEval reads.
+ir_map_slot_address: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, map: Int, layout: IRMapStorageLayout, index: Int) -> Int {
+    buf: ir_load_word(p, ^m, ^b, map, layout.buf_offset)
+    block: ir_load_word(p, ^m, ^b, buf, layout.block_offset)
+    offset: ir_load_word(p, ^m, ^b, buf, layout.slots_offset)
+    data: ir_word_op(p, ^m, ^b, IROp.Add, block, offset)
+    ir_element_address(p, ^m, ^b, data, index, layout.stride)
 }
 
-// The element type `{key: K, value: V}` of ir_map_entries' List for map
-// type `ty`.
+// Reuse the stable List merge sort with a capture-free comparator. Its two
+// arguments are borrowed entry addresses, not keys or owned entry values.
+ir_map_sort_helper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, layout: IRMapStorageLayout, list_row: Int, span: Span) -> Int {
+    key: "#map_order<{ir_row_key(m, layout.entry_row)}>"
+    if ir_keyed_function(m, key) == .Val(known) { return known }
+    id: ir_reserve_slot(^m, key)
+    compare_key: "{key}.before"
+    compare: ir_reserve_slot(^m, compare_key)
+    pointer: ir_pointer_row(^m)
+    word: ir_word_row(^m)
+    ^a: ir_builder_new(ir_hashed_function(^m, "map.before", compare_key, "jet_ir_map_before_", "", 0))
+    _: ir_new_slot(^a, pointer, IRSlotKind.Param, ir_intern_name(^m, "context"))
+    left: ir_new_slot(^a, word, IRSlotKind.Param, ir_intern_name(^m, "left"))
+    right: ir_new_slot(^a, word, IRSlotKind.Param, ir_intern_name(^m, "right"))
+    a.f.result = ir_type_row(^m, TYPE_ID_BOOL) ?? 0
+    l_key: ir_member_read(^m, ^a, left, layout.key)
+    r_key: ir_member_read(^m, ^a, right, layout.key)
+    sign: ir_order_sign(^m, p, ^a, l_key, r_key, span)
+    if ir_failed(a) { return ir_fail_slot(^b, span, a.error) }
+    zero: ir_word_const(^m, ^a, 0)
+    earlier: ir_bool_op(p, ^m, ^a, IROp.Lt, sign, zero)
+    ir_emit(^a.f, IROp.Return, -1, earlier, -1, -1, a.line)
+    ir_resolve_deferred(^m, p, ^a)
+    m.functions[compare] = a.f.move()
+    ^sorter: ir_builder_new(ir_hashed_function(^m, "map.order", key, "jet_ir_map_order_", "", 0))
+    list: ir_new_slot(^sorter, list_row, IRSlotKind.Param, ir_intern_name(^m, "order"))
+    box: ir_temp(m, ^sorter, pointer)
+    ir_emit(^sorter.f, IROp.StackAddress, box, 16, 8, -1, sorter.line)
+    code: ir_temp(m, ^sorter, pointer)
+    ir_emit(^sorter.f, IROp.FunctionAddress, code, compare, -1, -1, sorter.line)
+    ir_emit(^sorter.f, IROp.Store, -1, box, 8, code, sorter.line)
+    ir_list_sort_body(^m, p, ^sorter, "word", list, word, false, box)
+    ir_resolve_deferred(^m, p, ^sorter)
+    m.functions[id] = sorter.f.move()
+    id
+}
+
+// Only the index owns storage. Each word loans one live dense entry from
+// `map`; no clone, close or drop of either member belongs to this walk.
+ir_map_order: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, map: Int, layout: IRMapStorageLayout, span: Span) -> Int {
+    ty: ir_type_make(^m, p, TypeView.List{element: TYPE_ID_I64})
+    row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
+    sorter: ir_map_sort_helper(^m, p, ^b, layout, row, span)
+    if ir_failed(b) || sorter < 0 { return -1 }
+    order: ir_list_empty(^m, p, ^b, row)
+    length: ir_load_word(p, ^m, ^b, map, layout.count_offset)
+    zero: ir_word_const(^m, ^b, 0)
+    any: ir_bool_op(p, ^m, ^b, IROp.Gt, length, zero)
+    ir_open_if(^b.f, any, b.line)
+    width: ir_word_const(^m, ^b, 8)
+    bytes: ir_word_op(p, ^m, ^b, IROp.Mul, length, width)
+    word: ir_word_row(^m)
+    data: ir_list_buffer_sized(^m, p, ^b, bytes, word)
+    first: ir_map_slot_address(^m, p, ^b, map, layout, zero)
+    index: ir_count_open(p, ^m, ^b, length)
+    slot: ir_element_address(p, ^m, ^b, first, index, layout.stride)
+    dest: ir_element_address(p, ^m, ^b, data, index, 8)
+    ir_emit(^b.f, IROp.Store, -1, dest, 0, slot, b.line)
+    ir_count_close(p, ^m, ^b, index)
+    ir_emit(^b.f, IROp.Store, -1, order, 0, length, b.line)
+    ir_emit(^b.f, IROp.Store, -1, order, 8, length, b.line)
+    ir_emit(^b.f, IROp.Store, -1, order, 16, data, b.line)
+    guard: ir_guard_until_release(^m, p, ^b, order, span)
+    operands: ir_args(^b.f, [Int]{order})
+    ir_emit(^b.f, IROp.Call, -1, sorter, operands, 1, b.line)
+    ir_stop_check(^m, ^b)
+    ir_unguard_lent_handle_base(^b, guard)
+    ir_end(^b.f, b.line)
+    order
+}
+
+ir_map_take_entries: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, map: Int, span: Span) -> Int {
+    ty: ir_row_ty(m, p, b.f.slot_type[map])
+    ir_map_role_call(^m, p, ^b, "MapEntries", ty, [Int]{map}, span)
+}
+
+// The tuple exposed by a single-binder map walk.
 ir_map_entry_tuple: fn(m: ^IRModule, p: IRProgram, ty: TypeID) -> TypeID {
     args: ir_map_args(m, p, ty) ?? return TYPE_ID_UNIT
     ir_type_make(^m, p, TypeView.Tuple{fields: [TypeIDTupleField]{TypeIDTupleField{name: "key", ty: args[0]}, TypeIDTupleField{name: "value", ty: args[1]}}})
 }
 
+// A single binder sees the tuple layout, not HashMapEntry's potentially
+// reordered fields and hash. This frame window never owns its bytes.
+ir_map_borrow_tuple: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, layout: IRMapStorageLayout, entry: Int, span: Span) -> Int {
+    tuple_ty: ir_map_entry_tuple(^m, p, ty)
+    row: ir_value_type(^m, p, tuple_ty) ?? return ir_type_fail(m, p, ^b, span, tuple_ty)
+    members: ir_inline_members(^m, p, row) ?? return ir_fail_slot(^b, span, "missing map tuple layout")
+    if members.len() != 2 { return ir_fail_slot(^b, span, "invalid map tuple layout") }
+    window: ir_temp(m, ^b, row)
+    ir_emit(^b.f, IROp.StackAddress, window, ir_align8(m.types[row].size), 8, -1, b.line)
+    loop (index, member) in members {
+        if m.types[member.ty].kind == .Unit { skip }
+        field: if index == 0 { layout.key } else { layout.value }
+        value: ir_member_read(^m, ^b, entry, field)
+        if m.types[member.ty].kind == .Aggregate {
+            dest: ir_temp(m, ^b, member.ty)
+            ir_emit(^b.f, IROp.Offset, dest, window, member.offset, -1, b.line)
+            ir_emit(^b.f, IROp.CopyBytes, -1, dest, value, m.types[member.ty].size, b.line)
+        } else { ir_emit(^b.f, IROp.Store, -1, window, member.offset, value, b.line) }
+    }
+    window
+}
+
 // `[k: v, ...]` in display: `[:]` when empty; keys and values render in
-// ascending key order through `ir_map_entries`.
+// ascending key order through the borrowed slot index.
 ir_map_render: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, builder: Int, slot: Int, mode: IRRender, span: Span) {
     ty: ir_row_ty(m, p, b.f.slot_type[slot])
-    entry_ty: ir_map_entry_tuple(^m, p, ty)
-    entry_row: ir_value_type(^m, p, entry_ty) ?? return ir_fail(^b, span, "display of {ir_type_name(m, p, ty)}")
-    members: ir_inline_members(^m, p, entry_row) ?? return ir_fail(^b, span, "display of {ir_type_name(m, p, ty)}")
-    if members.len() != 2 { return ir_fail(^b, span, "display of {ir_type_name(m, p, ty)}") }
-    entries: ir_map_entries(^m, p, ^b, slot, span)
+    layout: ir_map_storage_layout(^m, p, ty) ?? return ir_fail(^b, span, "display of {ir_type_name(m, p, ty)}")
+    entries: ir_map_order(^m, p, ^b, slot, layout, span)
     if ir_failed(b) || entries < 0 { return }
+    guard: ir_guard_until_release(^m, p, ^b, entries, span)
+    entry_row: ir_word_row(^m)
     length: ir_list_length(p, ^m, ^b, entries)
     zero: ir_word_const(^m, ^b, 0)
     empty: ir_bool_op(p, ^m, ^b, IROp.Eq, length, zero)
@@ -414,31 +540,23 @@ ir_map_render: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, builder: Int, slot:
     ir_open_if(^b.f, later, b.line)
     ir_push_static(p, ^m, ^b, builder, ", ")
     ir_end(^b.f, b.line)
-    key: ir_member_read(^m, ^b, walk.item, members[0])
+    key: ir_member_read(^m, ^b, walk.item, layout.key)
     ir_render_push_value(^m, p, ^b, builder, key, mode, span)
     ir_push_static(p, ^m, ^b, builder, ": ")
-    value: ir_member_read(^m, ^b, walk.item, members[1])
+    value: ir_member_read(^m, ^b, walk.item, layout.value)
     ir_render_push_value(^m, p, ^b, builder, value, mode, span)
     ir_walk_close(p, ^m, ^b, walk)
     ir_push_static(p, ^m, ^b, builder, "]")
     ir_end(^b.f, b.line)
+    ir_unguard_lent_handle_base(^b, guard)
     ir_release(m, ^b, entries)
 }
 
-// The set `set`'s items as a fresh `[T]` in ascending order: bitset sets
-// unpack their word inline; table sets call Core's `SetItems` role. Borrows
-// `set`.
+// Borrows `set` for Core's ordered snapshot, independent of storage layout.
 ir_set_items: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, set: Int, span: Span) -> Int {
     ty: ir_row_ty(m, p, b.f.slot_type[set])
     elem: ir_set_element(m, p, ty)
     if type_is_none(elem) { return ir_fail_slot(^b, span, "set items of {ir_type_name(m, p, ty)}") }
-    if ir_bit_set_def(m, p, ty) == .Val(definition) {
-        elem_row: ir_value_type(^m, p, elem) ?? return ir_type_fail(m, p, ^b, span, elem)
-        list_ty: ir_type_make(^m, p, TypeView.List{element: elem})
-        list_row: ir_value_type(^m, p, list_ty) ?? return ir_type_fail(m, p, ^b, span, list_ty)
-        word: ir_load_word(p, ^m, ^b, set, 0)
-        return ir_bit_set_list(^m, p, ^b, word, ir_bit_set_cases(p, definition), elem_row, list_row)
-    }
     role_row: ir_core_role_row(p, "SetItems") ?? return ir_fail_slot(^b, span, "Core Set role SetItems absent from the program")
     was_fresh: b.fresh[set]
     b.fresh[set] = false
@@ -447,10 +565,8 @@ ir_set_items: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, set: Int, span: Span
     items
 }
 
-// `[a, b]` in display: a bitset Set renders its cases in case order; a table
-// Set renders its sorted items through `ir_set_items`.
+// `[a, b]` in display, in the same order as iteration.
 ir_set_render: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, builder: Int, slot: Int, mode: IRRender, span: Span) {
-    if ir_enum_set_render(^m, p, ^b, builder, slot, mode, span) { return }
     ty: ir_row_ty(m, p, b.f.slot_type[slot])
     elem: ir_set_element(m, p, ty)
     if type_is_none(elem) { return ir_fail(^b, span, "display of {ir_type_name(m, p, ty)}") }

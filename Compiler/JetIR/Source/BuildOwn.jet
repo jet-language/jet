@@ -1893,6 +1893,12 @@ ir_close_parts: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, value: I
         members: ir_inline_members(^m, p, row) ?? return
         loop member in members {
             under: ir_parts_under(parts, depth, IRPartStep{selector: -1, offset: member.offset})
+            // A static loan is absent even on paths with no runtime moves.
+            ^borrowed: false
+            loop part in under {
+                if part.bit < 0 && part.path.len() == depth + 1 { borrowed = true }
+            }
+            if borrowed { skip }
             if !member.boxed && ir_close_handle(m, member.ty) {
                 ir_close_handle_member(p, ^m, ^b, value, member, under, armed)
                 skip
@@ -2083,7 +2089,13 @@ ir_close_partial: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, value:
     // The bits are distinct, so their sums are their unions.
     ^exact: 0
     ^below: 0
+    ^loans: false
     loop part in parts {
+        if part.bit < 0 {
+            if part.path.len() == depth { return }
+            loans = true
+            skip
+        }
         if part.path.len() == depth { exact += ir_part_bit(part.bit) } else {
             below += ir_part_bit(part.bit)
         }
@@ -2094,6 +2106,11 @@ ir_close_partial: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, value:
         moved: ir_word_op(p, ^m, ^b, IROp.BitAnd, armed, mask)
         intact: ir_bool_op(p, ^m, ^b, IROp.Eq, moved, zero)
         ir_open_if(^b.f, intact, b.line)
+    }
+    if loans {
+        ir_close_parts(^m, p, ^b, row, value, parts, depth, armed, span)
+        if exact != 0 { ir_end(^b.f, b.line) }
+        return
     }
     glue: ir_close_glue(^m, p, ^b, row, members_only, span)
     if below == 0 {
@@ -2114,9 +2131,10 @@ ir_close_partial: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, value:
 // The IR function closing what is left of a value of type row `row` once
 // some of `parts` moved out of it: (value, armed) with its variable's
 // `armed` word (IRClose), only its members when `members_only`.
-ir_part_close_helper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, members_only: Bool, parts: [IRMovedPart]) -> Int {
+ir_part_close_helper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, members_only: Bool, parts: [IRMovedPart], fixed: Bool{false}) -> Int {
     span: Span{start: 0, end: 0}
     ^key: "#close.parts<{ir_row_key(m, row)}|{members_only}"
+    if fixed { key = "{key}|fixed" }
     loop part in parts {
         key = "{key}|{part.bit}"
         loop step in part.path { key = "{key}:{step.selector}/{step.offset}" }
@@ -2133,7 +2151,7 @@ ir_part_close_helper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, me
     name_column_set(^m.close_glue_keys, ^m.close_glue, key, id)
     ^a: ir_builder_new(ir_hashed_function(^m, "close", key, "jet_ir_close_", "", 0))
     value: ir_new_slot(^a, row, IRSlotKind.Param, ir_intern_name(^m, "value"))
-    armed: ir_new_slot(^a, ir_word_row(^m), IRSlotKind.Param, ir_intern_name(^m, "armed"))
+    armed: if fixed { -1 } else { ir_new_slot(^a, ir_word_row(^m), IRSlotKind.Param, ir_intern_name(^m, "armed")) }
     ir_close_partial(^m, p, ^a, row, value, armed, parts, 0, members_only, span)
     if a.error != "" {
         ir_emit(^a.f, IROp.Unreachable, -1, -1, -1, -1, a.line)
@@ -2154,7 +2172,10 @@ ir_resolve_part_closes: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder) {
     loop index in 0..<b.part_closes.len() {
         call: b.part_closes[index]
         close: b.closes[ir_close_index(b, call.root)]
-        parts: [loop part in b.moved if part.root == call.root { part.copy() }]
+        ^parts: [loop part in b.moved if part.root == call.root { part.copy() }]
+        if b.tuple_loans.get(call.root) == .Val(loans) {
+            loop loan in loans { parts.push(loan.copy()) }
+        }
         row: b.f.slot_type[call.root]
         callee: ir_part_close_helper(^m, p, ^b, row, close.members_only, parts)
         b.f.a[call.at] = callee
@@ -2169,16 +2190,23 @@ ir_close_call: fn(b: ^IRBuilder, glue: Int, value: Int) {
     _: ir_emit(^b.f, IROp.Call, -1, glue, start, 1, b.line)
 }
 
-// Arms the close of the variable in `slot` when its value closes. An
-// allocator view owns nothing: its allocator closes the value at reset or
-// close (ir_allocator_method). Nor does a lent value (ir_lent): its owner
-// closes it.
+// A statement guard takes one parameter. With only static exclusions no
+// armed word is needed; dynamic moves use the same walker at scope exit.
+ir_slot_close_glue: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int, members_only: Bool, span: Span) -> Int {
+    row: b.f.slot_type[slot]
+    if b.tuple_loans.get(slot) == .Val(loans) {
+        return ir_part_close_helper(^m, p, ^b, row, members_only, loans, true)
+    }
+    if ir_lent(b, slot) { return -1 }
+    ir_close_glue(^m, p, ^b, row, members_only, span)
+}
+
+// Allocator views close at allocator reset or close, not here.
 ir_close_arm: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int, members_only: Bool, span: Span) {
-    if slot < 0 || b.views.get(slot) != None || ir_lent(b, slot) {
+    if slot < 0 || b.views.get(slot) != None {
         return
     }
-    row: b.f.slot_type[slot]
-    glue: ir_close_glue(^m, p, ^b, row, members_only, span)
+    glue: ir_slot_close_glue(^m, p, ^b, slot, members_only, span)
     if glue < 0 {
         return
     }
@@ -2193,12 +2221,12 @@ ir_close_arm: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int, members_o
 // built it is held until the statement ends (ir_stmt) or an early exit
 // leaves it (ir_exit_statement_guards); one made in a branch or loop
 // condition of the statement, or outside any statement, closes now, and
-// its drop follows (ir_release). A lent value (ir_lent) closes nothing.
+// its drop follows (ir_release). Borrowed parts never close here.
 ir_close_temporary: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int, span: Span) {
-    if slot < 0 || !b.fresh[slot] || b.views.get(slot) != None || ir_lent(b, slot) {
+    if slot < 0 || !b.fresh[slot] || b.views.get(slot) != None {
         return
     }
-    glue: ir_close_glue(^m, p, ^b, b.f.slot_type[slot], false, span)
+    glue: ir_slot_close_glue(^m, p, ^b, slot, false, span)
     if glue < 0 {
         return
     }
@@ -2219,23 +2247,26 @@ ir_close_temporary: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int, spa
 // temporary that closes closes once, before its drop, on either path. A part
 // with a drop and no clone, which a read moves out, is not ended here.
 ir_end_read_base: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, read: Int, span: Span) -> Int {
-    if read < 0 || !b.fresh[base] || b.views.get(base) != None || ir_lent(b, base) {
+    if base < 0 || ir_failed(b) || !b.fresh[base] || b.views.get(base) != None {
         return read
     }
     drops: ir_has_drop(m, b, base)
-    glue: ir_close_glue(^m, p, ^b, b.f.slot_type[base], false, span)
+    glue: ir_slot_close_glue(^m, p, ^b, base, false, span)
     if ir_failed(b) || (glue < 0 && !drops) { return read }
-    if ir_has_drop(m, b, read) && ir_row_lacks_clone(^m, p, b.f.slot_type[read]) { return read }
+    if read >= 0 && ir_has_drop(m, b, read) && ir_row_lacks_clone(^m, p, b.f.slot_type[read]) { return read }
     if b.statement_depth >= 0 && b.f.open.len() == b.statement_depth {
         b.fresh[base] = false
         ir_hold_statement_guard(^b, base, glue, drops)
         return read
     }
-    copied: ir_copy_value(^m, p, ^b, read, span)
+    // A Unit projection ends its receiver normally, with no value to copy.
+    copied: if read < 0 { -1 } else { ir_copy_value(^m, p, ^b, read, span) }
     if glue >= 0 { ir_close_call(^b, glue, base) }
     ir_release(m, ^b, base)
+    if copied < 0 { return copied }
     b.fresh[copied] = true
-    copied
+    lent: ir_lent(b, read)
+    ir_note_lent(^b, copied, lent)
 }
 
 // `result` is what a builtin that only reads `subject` returns
@@ -2272,8 +2303,8 @@ ir_end_walked_temporary: fn(m: IRModule, b: ^IRBuilder, list: Int) -> Bool {
 // it closes now, once, before its drop. A lent value or an allocator view
 // closes nothing. False when the build failed.
 ir_close_fresh: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int, span: Span) -> Bool {
-    if b.views.get(slot) != None || ir_lent(b, slot) { return true }
-    glue: ir_close_glue(^m, p, ^b, b.f.slot_type[slot], false, span)
+    if b.views.get(slot) != None { return true }
+    glue: ir_slot_close_glue(^m, p, ^b, slot, false, span)
     if ir_failed(b) { return false }
     if glue >= 0 { ir_close_call(^b, glue, slot) }
     true

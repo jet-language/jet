@@ -806,7 +806,7 @@ sema_call_try_builtin_collections: fn(type_delta: ^[InternerDelta], tables: ASTT
         }
     } else {
         skip_fact: if operation == .Builtin(builtin) {
-            !sema_effect_builtin_may_have_effect(builtin) && !sema_call_collections_runs_on_iter(builtin)
+            !sema_effect_builtin_may_have_effect(builtin) && !sema_call_collections_runs_on_iter(builtin) && builtin != .Unzip
         } else { false }
         if !skip_fact {
             if !sema_effect_record_intrinsic_effects(program, environment, ^check, "collection.{method}", span, [EffectRowEntry]{}) {
@@ -824,7 +824,19 @@ sema_call_try_builtin_collections: fn(type_delta: ^[InternerDelta], tables: ASTT
         .Builtin(builtin) -> {
             ^builtin_receiver: receiver_value
             ^builtin_args: typed.copy()
-            if sema_call_collections_runs_on_iter(builtin) {
+            if builtin == .Unzip {
+                // A list place keeps its rows. A temporary or explicit move
+                // supplies the rows itself, as does a consumed iterator.
+                listed: !type_is_none(sema_call_collections_list_element(program.registration_graph.interner, type_delta, receiver_value.ty))
+                if listed && (receiver_value.kind == .Local(_) || receiver_value.kind == .Field(_, _) || receiver_value.kind == .Index(_, _, _, _, _, _) || receiver_value.kind == .OptField(_, _, _) || receiver_value.kind == .SharedGuardValue(_) || receiver_value.kind == .Deref(_)) {
+                    facts: sema_copy_classify(^type_delta, child, SemaCopyIntent.Clone, environment, program, check.context.generic_params, false)
+                    if facts.complete && !facts.accepted {
+                        check.diagnostics.push(sema_error("E0211", span, "the rows of this List can't be copied", "`.unzip()` reads this List in place, so the columns need copies of its fields", "supply an owned list instead, for example with `rows.move().unzip()`"))
+                        return SemaMethodSpecialCheck{handled: true, value: None}
+                    }
+                }
+            }
+            if builtin == .Unzip || sema_call_collections_runs_on_iter(builtin) {
                 builtin_receiver = sema_call_collections_list_as_iter(program.registration_graph.interner, ^type_delta, receiver_value, span)
                 if builtin == {
                     .IterCompare -> {
@@ -836,7 +848,12 @@ sema_call_try_builtin_collections: fn(type_delta: ^[InternerDelta], tables: ASTT
                     .AtomicMethod(_) | .LenString | .LenList | .IsEmpty | .Push | .ListTryNew | .ListTryWithCapacity | .TryPush | .TryReserve | .TryStringPush | .StringEdit(_) | .Pop | .PriorityQueuePop | .InsertList | .RemoveList(_, _) | .CountList | .Counts | .ExtendList | .ConcatList | .GetList | .First | .Last | .Contains | .IndexOf | .Reverse | .SwapList | .ListFill | .Sort | .SortDesc | .OrderingThen | .OrderingReverse | .JoinSep | .Sum(_, _) | .Product(_) | .Min(_) | .Max(_) | .Flatten | .Intersperse | .Unzip | .Clear | .Chars | .Bytes(_) | .StringFromBytes | .StringFromBytesLossy | .StringWithCapacity | .Trim | .TrimStart | .TrimEnd | .PadStart | .PadEnd | .StringIndexOf | .StringCount | .StringIsAlphabetic | .StringIsNumeric | .StringIsWhitespace | .StringIsASCII | .StringToTitle | .StringMethod(_) | .StringSplitOnce | .StringCutLast | .Split | .Lines | .ParseInt | .ParseFloat | .IntToRadix | .IntFromRadix | .StartsWith | .EndsWith | .Replace | .ToUpper | .ToLower | .ToASCIILower | .ToASCIIUpper | .Repeat | .After | .Before | .TrimView | .AfterView | .BeforeView | .ToString | .Take | .Skip | .IterToList | .IterCollect | .ListLazy | .StepBy | .Dedup | .Chunks | .Windows | .IterRepeat | .IterCycle | .IterDropLast | .IterNext | .IterIsSorted | .IterLastIndexOf | .IterSplit | .ListSlice | .ListEqual | .ListBinarySearch | .ListUnion | .ListIntersection | .ListDifference | .ListRandom | .ListMinMax | .ListReplace | .Indexed | .Indexes | .OptionZip(_) | .SortedSetFrom | .SortedSetInsert | .SortedSetRemove | .SortedSetToList | .SortedSetUnion | .SortedSetIntersection | .SortedSetDifference | .SortedSetSymmetricDifference | .SortedSetIsSubset | .SortedSetIsSuperset | .SortedSetIsDisjoint | .PriorityQueueFrom | .PriorityQueuePeek | .PriorityQueueToSortedList | .PriorityQueueRemove(_, _) | .KeyOrdered(_, _) | .LRUPut | .LRUAddNew | .LRUGet | .LRURemove | .LRUCapacity | .LRUKeys | .BitSetAdd | .BitSetRemove | .BitSetCount | .BitSetToList | .ByteBufferFrom | .ByteBufferWrite(_) | .ByteBufferToBytes | .ByteBufferMethod(_) | .ByteBufferWithCapacity | .BagAdd | .BagRemove | .BagHas | .BagCount | .DequePushFront | .DequePushBack | .DequePopFront | .DequePopBack | .DequePeekFront | .DequePeekBack | .DequeCapacity | .DequeContains | .DequeGet | .DequeDelete | .DequeToList | .DequeJoin | .DequeReverse | .DequeSplit | .DequeFrom | .TryCollect | .ViewNew(_) | .SplitWrite | .GetDisjointWrite | .ListFillRepeat | .RangeRev | .FixedFilled -> {}
                 }
             }
-            if builtin == .Take || builtin == .Skip || builtin == .StepBy || builtin == .Indexed {
+            if builtin == .Unzip && types_view(program.registration_graph.interner, type_delta, child) == .Tuple(fields) && fields.len() == 2 && fields[0].name == "a" && fields[1].name == "b" {
+                // Only the exact pair matches Core's Item constraint. Other
+                // field names and arities retain the structural expansion.
+                cursor: sema_iter_cursor_value(^type_delta, "zip_source", [TypeID]{child}, [TExpr]{builtin_receiver}, span, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+                sema_iter_cursor_call(^type_delta, "unzip_iter", [TypeID]{cursor.ty, fields[0].ty, fields[1].ty}, [TExpr]{cursor}, span, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+            } else if builtin == .Take || builtin == .Skip || builtin == .StepBy || builtin == .Indexed {
                 element: sema_collection_iter_element(program.registration_graph.interner, type_delta, builtin_receiver.ty)
                 ^inputs: [TExpr]{builtin_receiver}
                 if builtin_args.pop() == .Val(count) { inputs.push(count) }
@@ -900,7 +917,9 @@ sema_call_try_builtin_collections: fn(type_delta: ^[InternerDelta], tables: ASTT
 sema_call_set_bits_ready: fn(type_delta: ^[InternerDelta], element: TypeID, callee: String, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
     element_name: type_name(types_syntax(program.registration_graph.interner, type_delta, element))
     refused: sema_error("E1133", span, "`{callee}` needs a Set stored as bits, and `Set<{element_name}>` is not one", "only a Set of an enum with 1 to 64 cases, no payloads and no type parameters is stored as one bit per case", "use such an enum as the element, or read the Set with `to_list()`")
-    row: (if types_view(program.registration_graph.interner, type_delta, element) == .Named(name) && name != "" { sema_checked_type_row(^type_delta, environment, program, name) } else { None }) ?? {
+    // A caller's type parameter shadows a same-named enum. Neither direction
+    // of the bit conversion can assume that enum's representation.
+    row: (if types_view(program.registration_graph.interner, type_delta, element) == .Named(name) && name != "" && !sema_type_name_is_generic(environment.generic_params, name) { sema_checked_type_row(^type_delta, environment, program, name) } else { None }) ?? {
         check.diagnostics.push(refused)
         return false
     }
@@ -935,8 +954,14 @@ sema_call_set_bits_ready: fn(type_delta: ^[InternerDelta], element: TypeID, call
 // held in a name is not followed; the runtime refuses one that cannot replay.
 sema_call_collections_one_shot_source: fn(type_table: Interner, type_delta: [InternerDelta], value: TExpr) -> Bool {
     if types_view(type_table, type_delta, sema_expr_unwrap_tag(type_table, type_delta, value.ty)) == .Apply(name, _) && name == "Stream" { return true }
-    if value.kind == .HandleMethod(cursor, op, args) && op == .IteratorIter(_) && args.len() == 1 && cursor.kind == .Call(_, _, inputs) {
-        return sema_call_collections_one_shot_source(type_table, type_delta, inputs[0].value)
+    if value.kind == .HandleMethod(cursor, op, args) && op == .IteratorIter(_) && args.len() == 1 {
+        // sema_iter_cursor_value can wrap the constructor in infallible propagation.
+        if cursor.kind == .Try(inner, conversion, _) && conversion == .Never && inner.kind == .Call(_, _, inputs) {
+            return sema_call_collections_one_shot_source(type_table, type_delta, inputs[0].value)
+        }
+        if cursor.kind == .Call(_, _, inputs) {
+            return sema_call_collections_one_shot_source(type_table, type_delta, inputs[0].value)
+        }
     }
     if value.kind == .HandleMethod(_, _, _) { return sema_collection_is_iter(type_table, type_delta, value.ty) }
     if value.kind == .BuiltinMethod(receiver, _, _) {
@@ -964,8 +989,14 @@ sema_call_collections_full_drain: fn(law: CollectionLaw, method: String) -> Bool
 // source ends. `take` and `take_while` stop early, a fallible callback can
 // end the pull, and an Iter held in a name is not followed.
 sema_call_collections_endless_source: fn(value: TExpr) -> Bool {
-    if value.kind == .HandleMethod(cursor, op, args) && op == .IteratorIter(_) && args.len() == 1 && args[0].kind == .IntLit(bounded, _) && cursor.kind == .Call(_, _, inputs) {
-        return bounded == 0 && sema_call_collections_endless_source(inputs[0].value)
+    if value.kind == .HandleMethod(cursor, op, args) && op == .IteratorIter(_) && args.len() == 1 && args[0].kind == .IntLit(bounded, _) {
+        if bounded != 0 { return false }
+        if cursor.kind == .Try(inner, conversion, _) && conversion == .Never && inner.kind == .Call(_, _, inputs) {
+            return sema_call_collections_endless_source(inputs[0].value)
+        }
+        if cursor.kind == .Call(_, _, inputs) {
+            return sema_call_collections_endless_source(inputs[0].value)
+        }
     }
     if value.kind == .BuiltinMethod(receiver, operation, args) {
         if operation == .IterCycle { return args.len() == 0 && sema_call_collections_nonempty_list_source(receiver) }
