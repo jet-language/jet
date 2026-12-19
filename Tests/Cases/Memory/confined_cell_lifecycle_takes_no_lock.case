@@ -1,0 +1,33 @@
+# Pre-link assembly shows the IR's choice of runtime entry, not its body.
+# Trace executed blocks too: the same helper has locked Shared branches.
+fixture: ConfinedCellLifecycleTakesNoLock.fixture
+requires: os-name:linux
+requires: arch:x86_64
+requires: tool:qemu-x86_64
+env: NO_COLOR=1
+step o0: jet run -O0 main.jet
+exit: 0
+stdout: = "17\n"
+step lowering: jet emit --asm -O0 main.jet
+exit: 0
+stdout: ~ "<jet_rt_native_cell_guard_read>" # confined read acquisition
+stdout: ~ "<jet_rt_native_cell_guard_edit>" # confined edit acquisition
+stdout: ~ "<jet_rt_native_cell_try_guard>" # confined nonblocking acquisition
+stdout: !~ "<jet_rt_native_shared_guard_read>" # no synchronized read
+stdout: !~ "<jet_rt_native_shared_guard_edit>" # no synchronized edit
+stdout: !~ "<jet_rt_native_shared_try_guard>" # no synchronized try
+# Only the traced binaries omit the checked allocator's own mutex.
+step build_o1: jet build --no-checked-alloc -O1 main.jet
+exit: 0
+step o1: qemu-x86_64 -d in_asm,exec,nochain,cpu -D cell.trace .jet/build/main
+exit: 0
+stdout: = "17\n"
+step check_o1: jet run check_trace.jet
+exit: 0
+step build_o2: jet build --no-checked-alloc -O2 main.jet
+exit: 0
+step o2: qemu-x86_64 -d in_asm,exec,nochain,cpu -D cell.trace .jet/build/main
+exit: 0
+stdout: = "17\n"
+step check_o2: jet run check_trace.jet
+exit: 0

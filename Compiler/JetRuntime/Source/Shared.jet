@@ -869,8 +869,8 @@ shared_count_release: fn(shared: I64, pin: Bool, confined: Bool) {
         jet_rt_free(payload, coll_size(meta), I64{8})
         coll_meta_drop(meta)
     }
-    if next == (I64{0}) { shared_weak_release(shared) }
-    if temporary_weak { shared_weak_release(shared) }
+    if next == (I64{0}) { shared_weak_release(shared, confined) }
+    if temporary_weak { shared_weak_release(shared, confined) }
 }
 
 #Export(c) jet_rt_native_shared_drop: fn(shared: I64) {
@@ -880,10 +880,10 @@ shared_count_release: fn(shared: I64, pin: Bool, confined: Bool) {
     }
 }
 
-shared_weak_release: fn(weak: I64) {
-    // sync_add is Linux's lock xadd; its full fence releases prior destruction
-    // and acquires preceding weak retirements before the last cell free.
-    if (sync_add(wrapping(weak + I64{88}), I64{-1}) == I64{1}) {
+shared_weak_release: fn(weak: I64, confined: Bool) {
+    // Only confinement survives sync_sole_exit and finalizer reentry.
+    // Shared weak releases still need sync_add's fence before the last free.
+    if (sync_sole_add(wrapping(weak + I64{88}), I64{-1}, confined) == I64{1}) {
         if (leak_witness_root != I64{0}) {
             jet_rt_leak_shared_unregister(weak)
         }
@@ -907,7 +907,7 @@ shared_weak_release: fn(weak: I64) {
     false
 }
 
-#Export(c) jet_rt_native_shared_weak_drop: fn(weak: I64) { shared_weak_release(weak) }
+#Export(c) jet_rt_native_shared_weak_drop: fn(weak: I64) { shared_weak_release(weak, false) }
 
 // Process-pinned publication registry, shared with World-lifetime site reset.
 // Reset is quiescent (all World children joined); retained nodes dedupe the

@@ -1,0 +1,48 @@
+Pair: struct {
+    left: Int,
+    right: Int,
+}
+
+// When this returns, the projected read guard is the last owner.
+projected_owner: fn() -> SharedGuard<Int> {
+    cell: Cell.new(Pair{left: 0, right: 10})
+    cell.guard_read().map(fn(pair) { pair.right })
+}
+
+edit_left: fn(cell: Cell<Pair>) {
+    guard: cell.try_guard_edit() ?? panic("free edit refused")
+    guard.value.left += 1
+}
+
+edit_both: fn(cell: Cell<Pair>) {
+    { first: left, second: right }: cell.guard_edit().split(
+        fn(pair) { pair.left },
+        fn(pair) { pair.right },
+    )
+    if cell.try_guard_read() == .Val(_) { panic("read during edit") }
+    if cell.try_guard_edit() == .Val(_) { panic("edit during edit") }
+    left.value += 1
+    right.value += 1
+}
+
+read_left: fn(cell: Cell<Pair>) -> Int {
+    guard: cell.try_guard_read() ?? panic("free read refused")
+    guard.value.left
+}
+
+exercise: fn() -> Int {
+    cell: Cell.new(Pair{left: 1, right: 2})
+    projected: projected_owner()
+    before: cell.left
+    cell.left = before + 1
+    edit_left(cell)
+    edit_both(cell)
+    projected.value + read_left(cell) + cell.peek().right
+}
+
+run: fn() {
+    // The next allocation marks the end of the trace, after both the
+    // projected guard and the directly owned cell have been destroyed.
+    answer: Cell.new(exercise())
+    print(answer.peek())
+}
