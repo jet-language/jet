@@ -926,7 +926,7 @@ sema_comptime_reflection_marker_arg_text: fn(ast_names: NameTable, tables: ASTTa
 // `info.marker(T)` reads the argument values by name. An omitted optional
 // parameter has no source text; its value is the same clean failure as in
 // the marker's `expand` receiver.
-sema_comptime_reflection_marker_arg_info: fn(graph: SemaRegistrationGraph, types: ^[InternerDelta], caller: Int, name: String, source_type: String, value: TComptimeValue?, span: Span, text: String) -> TComptimeValue {
+sema_comptime_reflection_marker_arg_info: fn(graph: SemaRegistrationGraph, types: ^[InternerDelta], caller: Int, name: String, source_type: String, value: TComptimeValue?, span: Span, file: String, text: String) -> TComptimeValue {
     ty: if parse_type_text(source_type) == .Val(written) { types_intern_syntax(graph.interner, ^types, written) } else { types_make(graph.interner, ^types, TypeView.Named{name: "Value"}) }
     sema_comptime_reflection_struct(
         "MarkerArgInfo",
@@ -934,7 +934,7 @@ sema_comptime_reflection_marker_arg_info: fn(graph: SemaRegistrationGraph, types
             SemaComptimeReflectionField{name: "name", value: TComptimeValue.String{value: name.copy()}},
             SemaComptimeReflectionField{name: "type", value: sema_comptime_reflection_type_id(graph, ^types, caller, ty)},
             SemaComptimeReflectionField{name: "value", value: value.copy() ?? sema_comptime_reflection_none(ty)},
-            SemaComptimeReflectionField{name: "span", value: sema_comptime_reflection_span(span, "")},
+            SemaComptimeReflectionField{name: "span", value: sema_comptime_reflection_span(span, file)},
             SemaComptimeReflectionField{name: "value_text", value: TComptimeValue.String{value: text.copy()}},
         },
     )
@@ -942,6 +942,9 @@ sema_comptime_reflection_marker_arg_info: fn(graph: SemaRegistrationGraph, types
 
 sema_comptime_reflection_marker_info: fn(tables: ASTTables, graph: SemaRegistrationGraph, types: ^[InternerDelta], caller: Int, marker: Marker, registry: SemaScopeMembersMarkerRegistry, use_source: Bool{true}) -> TComptimeValue {
     rule: sema_comptime_reflection_marker_rule(graph, ^types, tables, registry, marker)
+    // Settled hooks can reject a marker or argument from another module.
+    // Inherited package markers do not index the caller's source.
+    file: if use_source && caller >= 0 && caller < graph.modules.len() { graph.modules[caller].source_file.copy() } else { "" }
     ^supplied: [String]{}
     ^args: [TComptimeValue]{}
     loop (source_index, argument) in marker.args {
@@ -983,14 +986,14 @@ sema_comptime_reflection_marker_info: fn(tables: ASTTables, graph: SemaRegistrat
             .EffectRow(_, effect_span) -> effect_span
         }
         arg_text: sema_comptime_reflection_marker_arg_text(graph.interner.names, tables, graph, caller, argument, arg_span, use_source)
-        args.push(sema_comptime_reflection_marker_arg_info(graph, ^types, caller, argument_name, source_type, Val(arg_value), arg_span, arg_text))
+        args.push(sema_comptime_reflection_marker_arg_info(graph, ^types, caller, argument_name, source_type, Val(arg_value), arg_span, file, arg_text))
     }
     ^sites: [TComptimeValue]{}
     ^repeatable: false
     if rule == .Val(value) {
         loop param in value.params {
             if param.none_default && !supplied.contains(param.name) {
-                args.push(sema_comptime_reflection_marker_arg_info(graph, ^types, caller, param.name, param.source_type, None, marker.name_span, ""))
+                args.push(sema_comptime_reflection_marker_arg_info(graph, ^types, caller, param.name, param.source_type, None, marker.name_span, file, ""))
             }
         }
         loop site in value.sites { sites.push(TComptimeValue.String{value: site}) }
@@ -1004,7 +1007,7 @@ sema_comptime_reflection_marker_info: fn(tables: ASTTables, graph: SemaRegistrat
             SemaComptimeReflectionField{name: "args", value: TComptimeValue.List{values: args}},
             SemaComptimeReflectionField{name: "sites", value: TComptimeValue.List{values: sites}},
             SemaComptimeReflectionField{name: "repeatable", value: TComptimeValue.Bool{value: repeatable}},
-            SemaComptimeReflectionField{name: "span", value: sema_comptime_reflection_span(marker.name_span, "")},
+            SemaComptimeReflectionField{name: "span", value: sema_comptime_reflection_span(marker.name_span, file)},
         },
     )
 }
@@ -2450,11 +2453,15 @@ sema_comptime_reflection_head_param: fn(heads: [SemaTypeIDHead], written: String
 // The `base` binding of the head `written` when it is a distinct type; none
 // for any other head.
 sema_comptime_reflection_head_bindings: fn(heads: [SemaTypeIDHead], written: String, interner: Interner, types: ^[InternerDelta]) -> [TComptimeValue] {
-    loop head in heads {
+    loop (index, head) in heads {
         if head.written != written { skip }
         if !type_is_none(head.base) {
             base: head.base
-            return [TComptimeValue]{sema_comptime_reflection_headed_binding(heads, "base", base, interner, ^types)}
+            // Consume this edge only on the current path. A recursive element
+            // keeps its nominal identity and kind; siblings still see the base.
+            ^nested: heads.copy()
+            nested[index].base = type_none()
+            return [TComptimeValue]{sema_comptime_reflection_headed_binding(nested, "base", base, interner, ^types)}
         }
         return [TComptimeValue]{}
     }
