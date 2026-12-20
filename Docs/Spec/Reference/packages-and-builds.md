@@ -333,11 +333,15 @@ keeps at most 32 guest frames.
 
 The manifest `export:` target names the interface and defaults to the package
 name. The frozen public interface is keyed as `plugin__<export>` in
-`.jet/cache/api/`. Sema resolves a host's calls against the interface it reads
-from the loaded Component, and a call to an export the Component does not list,
-or through a path that names no readable Component, is E1257. E1260 reports an unsupported
-export shape on
-either the sandbox Component boundary or the native `#Export(c)` C boundary.
+`.jet/cache/api/`. E1257 is reserved for an incompatible change to that
+frozen sandbox interface, such as removing an export or changing its signature.
+
+At a host call, the compiler checks the sandbox interface supplied by a trait
+or read from a literal Component path. E1370 means that the interface has no
+export with the requested name. Check the name against the declared exports.
+E1371 means that the compiler cannot determine the interface. Supply an
+interface trait or a literal path to a readable Component. E1260 reports an
+unsupported export shape at the sandbox Component or native `#Export(c)` boundary.
 
 ### Embedding artifacts
 
