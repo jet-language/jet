@@ -647,7 +647,7 @@ comptime_reflection_marker_arg_text: fn(ast_names: names_mod.NameTable, tables: 
 // `info.marker(T)` reads the argument values by name. An omitted optional
 // parameter has no source text; its value is the same clean failure as in
 // the marker's `expand` receiver.
-comptime_reflection_marker_arg_info: fn(graph: shared3.RegistrationGraph, types: ^[foundation.InternerDelta], caller: Int, name: String, source_type: String, value: foundation.TComptimeValue?, span: foundation.Span, text: String) -> foundation.TComptimeValue {
+comptime_reflection_marker_arg_info: fn(graph: shared3.RegistrationGraph, types: ^[foundation.InternerDelta], caller: Int, name: String, source_type: String, value: foundation.TComptimeValue?, span: foundation.Span, file: String, text: String) -> foundation.TComptimeValue {
     ty: if entry_mod.parse_type_text(source_type) == .Val(written) { foundation.types_intern_syntax(graph.interner, ^types, written) } else { foundation.types_make(graph.interner, ^types, foundation.TypeView.Named{name: "Value"}) }
     comptime_reflection_struct(
         "MarkerArgInfo",
@@ -655,7 +655,7 @@ comptime_reflection_marker_arg_info: fn(graph: shared3.RegistrationGraph, types:
             ComptimeReflectionField{name: "name", value: foundation.TComptimeValue.String{value: name.copy()}},
             ComptimeReflectionField{name: "type", value: shared3.comptime_reflection_type_id(graph, ^types, caller, ty)},
             ComptimeReflectionField{name: "value", value: value.copy() ?? shared3.comptime_reflection_none(ty)},
-            ComptimeReflectionField{name: "span", value: comptime_reflection_span(span, "")},
+            ComptimeReflectionField{name: "span", value: comptime_reflection_span(span, file)},
             ComptimeReflectionField{name: "value_text", value: foundation.TComptimeValue.String{value: text.copy()}},
         },
     )
@@ -663,6 +663,9 @@ comptime_reflection_marker_arg_info: fn(graph: shared3.RegistrationGraph, types:
 
 comptime_reflection_marker_info: fn(tables: foundation.ASTTables, graph: shared3.RegistrationGraph, types: ^[foundation.InternerDelta], caller: Int, marker: foundation.Marker, registry: shared3.MarkerRegistry, use_source: Bool{true}) -> foundation.TComptimeValue {
     rule: comptime_reflection_marker_rule(graph, ^types, tables, registry, marker)
+    // Settled hooks can reject arguments from another module. Inherited
+    // package markers have no corresponding span in the caller's source.
+    file: if use_source && caller >= 0 && caller < graph.modules.len() { graph.modules[caller].source_file.copy() } else { "" }
     ^supplied: [String]{}
     ^args: [foundation.TComptimeValue]{}
     loop (source_index, argument) in marker.args {
@@ -704,14 +707,14 @@ comptime_reflection_marker_info: fn(tables: foundation.ASTTables, graph: shared3
             .EffectRow(_, effect_span) -> effect_span
         }
         arg_text: comptime_reflection_marker_arg_text(graph.interner.names, tables, graph, caller, argument, arg_span, use_source)
-        args.push(comptime_reflection_marker_arg_info(graph, ^types, caller, argument_name, source_type, Val(arg_value), arg_span, arg_text))
+        args.push(comptime_reflection_marker_arg_info(graph, ^types, caller, argument_name, source_type, Val(arg_value), arg_span, file, arg_text))
     }
     ^sites: [foundation.TComptimeValue]{}
     ^repeatable: false
     if rule == .Val(value) {
         loop param in value.params {
             if param.none_default && !supplied.contains(param.name) {
-                args.push(comptime_reflection_marker_arg_info(graph, ^types, caller, param.name, param.source_type, None, marker.name_span, ""))
+                args.push(comptime_reflection_marker_arg_info(graph, ^types, caller, param.name, param.source_type, None, marker.name_span, file, ""))
             }
         }
         loop site in value.sites { sites.push(foundation.TComptimeValue.String{value: site}) }
@@ -725,7 +728,7 @@ comptime_reflection_marker_info: fn(tables: foundation.ASTTables, graph: shared3
             ComptimeReflectionField{name: "args", value: foundation.TComptimeValue.List{values: args}},
             ComptimeReflectionField{name: "sites", value: foundation.TComptimeValue.List{values: sites}},
             ComptimeReflectionField{name: "repeatable", value: foundation.TComptimeValue.Bool{value: repeatable}},
-            ComptimeReflectionField{name: "span", value: comptime_reflection_span(marker.name_span, "")},
+            ComptimeReflectionField{name: "span", value: comptime_reflection_span(marker.name_span, file)},
         },
     )
 }
@@ -1789,11 +1792,14 @@ comptime_reflection_head_param: fn(heads: [shared3.TypeIDHead], written: String,
 // The `base` binding of the head `written` when it is a distinct type; none
 // for any other head.
 comptime_reflection_head_bindings: fn(heads: [shared3.TypeIDHead], written: String, interner: foundation.Interner, types: ^[foundation.InternerDelta]) -> [foundation.TComptimeValue] {
-    loop head in heads {
+    loop (index, head) in heads {
         if head.written != written { skip }
         if !foundation.type_is_none(head.base) {
             base: head.base
-            return [foundation.TComptimeValue]{comptime_reflection_headed_binding(heads, "base", base, interner, ^types)}
+            // Consume the edge only on this path. Siblings still see the base.
+            ^nested: heads.copy()
+            nested[index].base = foundation.type_none()
+            return [foundation.TComptimeValue]{comptime_reflection_headed_binding(nested, "base", base, interner, ^types)}
         }
         return [foundation.TComptimeValue]{}
     }
