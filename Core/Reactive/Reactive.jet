@@ -2079,6 +2079,20 @@ priv live_shape_help: fn(member: String) -> String {
     }
 }
 
+priv live_arity_error: fn(member: String, name: String, expected: Int, supplied: Int) -> LiveCallShapeError {
+    noun: if expected == 1 { "argument" } else { "arguments" }
+    fix: if supplied > expected {
+        if supplied == expected + 1 { "remove the extra argument" } else { "remove the extra {supplied - expected} arguments" }
+    } else {
+        if expected == supplied + 1 { "pass the missing argument" } else { "pass the missing {expected - supplied} arguments" }
+    }
+    LiveCallShapeError{
+        what_text: "`{name}` expects {expected} {noun}, got {supplied}",
+        why_text: live_shape_help(member),
+        fix_text: fix,
+    }
+}
+
 priv live_effect_root: fn(effect: String) -> String {
     parts: effect.partition(".")
     if parts.sep != "" { return parts.head.copy() }
@@ -2318,11 +2332,7 @@ priv LiveCallRule: struct {
                             info.signature.params.len()
                         }
                         if method_args.len() != expected_arity {
-                            reject(LiveCallShapeError{
-                                what_text: "`{target.name}` expects {expected_arity} arguments, got {method_args.len()}",
-                                why_text: live_shape_help("live"),
-                                fix_text: "pass all {expected_arity} arguments",
-                            })
+                            reject(live_arity_error("live", target.name, expected_arity, method_args.len()))
                             return Ok(None)
                         }
                         param_offset: if info.signature.params.len() > 0 && info.signature.params[0].name == "self" { 1 } else { 0 }
@@ -2468,11 +2478,7 @@ priv LiveCallRule: struct {
             supplied: positional.len() - 1
             whole_source: member == "invalidate" && supplied == 0
             if !whole_source && supplied != info.signature.params.len() {
-                reject(LiveCallShapeError{
-                    what_text: "`{info.name}` expects {info.signature.params.len()} arguments, got {supplied}",
-                    why_text: live_shape_help(member),
-                    fix_text: "pass all {info.signature.params.len()} arguments of `{info.name}`",
-                })
+                reject(live_arity_error(member, info.name, info.signature.params.len(), supplied))
                 return Ok(None)
             }
             if !whole_source {
