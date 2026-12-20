@@ -26742,6 +26742,342 @@
       "comment": "Decode-only core.compress.xz matching zstd shape/limits so Jetpack accepts .nar.xz objects.",
       "ratifiedAt": "2026-12-14",
       "retiredAt": "2026-12-17T18:25:10.751Z"
+    },
+    {
+      "id": "D-SCRIPT-TEMP1",
+      "cardId": "c0w8kkg9",
+      "group": "project",
+      "title": "A run's own temp folder is free: files inside the folder `fs.temp_dir` made need no grant",
+      "situation": "Many scripts need scratch space: they make a temp folder, write a few files and read them back. Today that is a file write like any other, so a loose script stops with an authority error off a terminal, or asks on one. The folder is new, private and removed at exit, so nothing the user owns is at risk. The vote decides whether a run's own temp folder needs a grant. We recommend it is free, while deny rules still win.",
+      "gist": "Should a script need permission to use the temp folder it just made for itself?",
+      "lesson": "Jet scripts must be allowed to touch files. But a temp folder made with `fs.temp_dir` is brand new, private to this run and deleted when the run ends. Reading and writing inside it cannot touch anything you own, so Jet can allow it without asking.",
+      "explainer": "",
+      "story": "Mia's script renders thumbnails into a temp folder. In CI it fails with an authority error about writing files. She adds `-A`, which also lets the script reach the network and her home folder.",
+      "inWild": "// Android: an app's own cache folder needs no permission.\nval scratch = File(context.cacheDir, \"page.txt\")",
+      "detail": "Provenance. Card c0w8kkg9. Split from D-SCRIPT-DESIGNATE1 with Main's approval; that ballot covers paths the user typed. Builds on owner ruling #5949 (ask once, `-A`, basics free).\n\nProbes, in $JET_SCRATCH_ROOT/lanes/Main/q/bd/probe/proj. tmp.jet is the beginner script. Off a terminal it is E1803 \"Application authority is undecided for `FS, FS.Read, FS.Write`\". With `--allow=FS` it prints \"draft\". `fs.temp_dir` returns a TempDir with a `path` field today.\n\nReads with D-SCRIPT-DESIGNATE1 A: typed paths and the run's own temp are the two narrow grants, and both yield to deny rules.",
+      "options": [
+        {
+          "key": "A",
+          "name": "Own temp is free",
+          "detail": "When `fs.temp_dir` or `fs.temp_file` makes a folder or file, the run may create, read and write inside it with no grant. The folder sits under a private root for this run and is removed at exit.\n\nOnly paths this run made are free. `--deny=FS.Write` or a package `authority.deny` still refuses them. Signatures do not change: `fs.write` still says it writes files.",
+          "technical": "The run records each temp path it creates; the authority preflight (files8_preflight, Core/Files/Files.jet:1631-1656) allows FS.Read and FS.Write beneath a recorded path. Links leaving the folder are refused. `jet inspect rights` shows \"own temp\" beside each such use. D-AUTHORITY-DENYROW1=A and `--deny` (E1803) are unchanged.",
+          "code": "// The beginner path, the same under every option\n// thumbs.jet: a loose script\nuse core.files as fs\n\nfn run() {\n    dir :: fs.temp_dir(\"thumbs\") ?? panic(\"no temp\")\n    page :: fs.join(dir.path, \"page.txt\")\n    fs.write(page, \"draft\") ?? panic(\"no write\")\n    print(fs.read(page) ?? \"\")\n}\n\n// The expert path\n// $ jet run thumbs.jet\n// draft\n// $ jet run --deny=FS.Write thumbs.jet\n// Error [E1803]: Application authority denies `FS.Write`"
+        },
+        {
+          "key": "B",
+          "name": "A grant, as today",
+          "detail": "Nothing changes. A script that only uses scratch space still needs a file grant.\n\nThat grant covers every file the user owns, not just the scratch folder.",
+          "technical": "Today's E1803 path and the `--allow` flag (owner ruling #5949).",
+          "code": "// The beginner path, the same under every option\n// thumbs.jet: a loose script\nuse core.files as fs\n\nfn run() {\n    dir :: fs.temp_dir(\"thumbs\") ?? panic(\"no temp\")\n    page :: fs.join(dir.path, \"page.txt\")\n    fs.write(page, \"draft\") ?? panic(\"no write\")\n    print(fs.read(page) ?? \"\")\n}\n\n// The expert path\n// $ jet run --allow=FS thumbs.jet\n// draft"
+        },
+        {
+          "key": "C",
+          "name": "A free `FS.Temp` effect",
+          "detail": "`fs.temp_dir` and new `TempDir` methods carry `FS.Temp`, which is free by default.\n\nBut the ordinary `fs.write` on a temp path still needs FS.Write, so scripts must switch to the new methods.",
+          "technical": "Adds the leaf `FS.Temp` under the D-EFFTREE1 tree and `write`/`read` methods on TempDir (Files.jet:194). `-[!FS]>` still forbids it by subsumption.",
+          "code": "// The beginner path, the same under every option\n// thumbs.jet: a loose script\nuse core.files as fs\n\nfn run() {\n    dir :: fs.temp_dir(\"thumbs\") ?? panic(\"no temp\")\n    page :: fs.join(dir.path, \"page.txt\")\n    fs.write(page, \"draft\") ?? panic(\"no write\")\n    print(fs.read(page) ?? \"\")\n}\n\n// The expert path: the new methods\nfn render() -[FS.Temp]> {               // new\n    dir :: fs.temp_dir(\"thumbs\") ?? panic(\"no temp\")\n    dir.write(\"page.txt\", \"draft\") ?? panic(\"no write\")   // new\n}"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Kotlin",
+          "note": "Android apps own their cache folder without permission. Source: https://developer.android.com/training/data-storage/app-specific",
+          "code": "File(context.cacheDir, \"page.txt\")"
+        },
+        {
+          "lang": "Swift",
+          "note": "Sandboxed macOS apps get their own temporary directory. Source: https://developer.apple.com/documentation/foundation/filemanager/temporarydirectory",
+          "code": "FileManager.default.temporaryDirectory"
+        },
+        {
+          "lang": "Deno",
+          "note": "Deno needs `--allow-write` even for temp files. Source: https://docs.deno.com/api/deno/~/Deno.makeTempDir",
+          "code": "await Deno.makeTempDir()   // needs --allow-write"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "why": "A lets scripts use scratch space anywhere without widening their rights. Only paths the run made are free, and deny rules still win.",
+        "gains": [
+          "No `-A` for scratch work.",
+          "No new API or effect."
+        ],
+        "losses": [],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "B pushes scratch-only scripts to grants that cover all user files."
+          },
+          {
+            "key": "C",
+            "reason": "C adds a second set of file methods for one folder."
+          }
+        ],
+        "tradeoff": "Effect rows still say FS; the run, not the checker, knows which paths are scratch."
+      },
+      "hybrid": null,
+      "ballotMode": "short",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": null,
+      "checkInstructions": "Use the dev jet from $JET_SCRATCH_ROOT/discovery/base/latest with JET_TOOLCHAIN_ROOT set to the dev worktree, in probe/proj. `jet run tmp.jet` gives E1803; `jet run --allow=FS tmp.jet` prints \"draft\".",
+      "surface": {
+        "gist": "Should a script need permission to use the temp folder it just made for itself?",
+        "lesson": "Jet scripts must be allowed to touch files. But a temp folder made with `fs.temp_dir` is brand new, private to this run and deleted when the run ends. Reading and writing inside it cannot touch anything you own, so Jet can allow it without asking.",
+        "trio": {
+          "current": {
+            "note": "Today writing inside the run's own temp folder needs a grant.",
+            "code": "$ jet run thumbs.jet\nError [E1803]: Application authority is undecided for `FS, FS.Read, FS.Write`"
+          },
+          "wild": {
+            "lang": "Kotlin",
+            "note": "Android apps use their own cache and files folders with no permission. Source: https://developer.android.com/training/data-storage/app-specific",
+            "code": "val scratch = File(context.cacheDir, \"page.txt\")\nscratch.writeText(\"draft\")"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Own temp is free",
+            "gist": "Paths inside a temp folder or file this run made need no grant.",
+            "gains": [
+              "Scratch work runs anywhere without `-A`.",
+              "No new API or effect name.",
+              "Deny rules still win."
+            ],
+            "losses": [],
+            "proposed": {
+              "code": "$ jet run thumbs.jet\ndraft"
+            }
+          },
+          {
+            "key": "B",
+            "name": "A grant, as today",
+            "gist": "Temp files are files: writing them needs FS.Write like any other write.",
+            "gains": [
+              "One rule for every file.",
+              "Nothing to build."
+            ],
+            "losses": [
+              "CI scripts need `--allow=FS` or `-A`.",
+              "The broad grant also covers the user's files."
+            ],
+            "proposed": {
+              "code": "$ jet run --allow=FS thumbs.jet\ndraft"
+            }
+          },
+          {
+            "key": "C",
+            "name": "A free `FS.Temp` effect",
+            "gist": "A new `FS.Temp` leaf, free by default; temp files gain their own methods.",
+            "gains": [
+              "Signatures show scratch use.",
+              "The effect row stays exact."
+            ],
+            "losses": [
+              "A second set of file methods on `TempDir`.",
+              "Code that passes temp paths to `fs.write` still needs FS.Write."
+            ],
+            "proposed": {
+              "code": "dir :: fs.temp_dir(\"thumbs\") ?? panic(\"no temp\")\ndir.write(\"page.txt\", \"draft\")   // new: -[FS.Temp]>"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "A lets scripts use scratch space anywhere without widening their rights. Only paths the run made are free, and deny rules still win.",
+          "gains": [
+            "No `-A` for scratch work.",
+            "No new API or effect."
+          ],
+          "losses": [],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "B pushes scratch-only scripts to grants that cover all user files."
+            },
+            {
+              "key": "C",
+              "reason": "C adds a second set of file methods for one folder."
+            }
+          ],
+          "tradeoff": "Effect rows still say FS; the run, not the checker, knows which paths are scratch."
+        }
+      },
+      "draft": false,
+      "status": "ratified",
+      "created": "2026-10-30T00:49:41.934Z",
+      "outcome": "A",
+      "ratifiedAt": "2026-10-30",
+      "retiredAt": "2026-12-19T13:05:15.752Z"
+    },
+    {
+      "id": "D-SCRIPT-DESIGNATE1",
+      "cardId": "c0w8kkg9",
+      "group": "project",
+      "title": "A path the user typed for a `Path` argument may be read without a prompt; deny rules still win",
+      "situation": "A loose script that reads files must be allowed to read them. Off a terminal it stops with an authority error, and on a terminal it asks once. But when the user typed the file name as the script's input, the question is already answered: they chose that file. Desktop systems treat a file picked in an open dialog the same way. The vote decides whether a path the user typed grants access to it. We recommend that a typed `Path` argument grants reading exactly that path, and an `#Output` one grants writing.",
+      "gist": "Should a file path the user typed as a script argument be usable without asking again?",
+      "lesson": "Jet scripts must be allowed to touch files. When you run `wc.jet --input notes.txt`, you already chose `notes.txt`. If the script declares that argument as a `Path`, Jet can let it read exactly that file and nothing else. Your own deny rules still win.",
+      "explainer": "",
+      "story": "Bo runs `wc.jet --input notes.txt` in a CI job. It fails with an authority error about reading files, though the only file it reads is the one Bo named. He adds `-A`, which allows everything, including the network.",
+      "inWild": "// macOS: a file picked in an open panel is granted to a sandboxed app.\nlet panel = NSOpenPanel()\npanel.runModal()   // grants panel.url",
+      "detail": "Provenance. Card c0w8kkg9. The private temp folder question is split out as D-SCRIPT-TEMP1, approved by Main. Builds on owner ruling #5949 (ask once, `-A`, basics free) and D-SCRIPT-CONFIRM1=A; neither is reopened.\n\nProbes, in $JET_SCRATCH_ROOT/lanes/Main/q/bd/probe/proj. wcp.jet is the beginner script with `input: Path`. `jet run wcp.jet -- --input notes.txt` off a terminal is E1803 \"Application authority is undecided for `FS.Read`\". With `--allow=FS.Read` it prints 3. `Path` is accepted as a `#CLI` field and by `fs.read` today.\n\nWhy a marker for writing, not a type. `#CLI` fields already take their CLI facts as markers: `#Doc`, `#Env` and `#Short` (Examples/features/cli/typed_entry_args.jet). `#Output` is one more of those. Core has no write-capable path type; Core/Files/Path.jet has only `Path`. A new `OutPath` type would have to be accepted by every `fs` call that takes `String | Path`, and would mean nothing outside entry arguments.\n\nReads with the related ballots. D-EFFTYPE-GRANT1 A has `jet add` write what a dependency may do; this ballot grants one run one path. Both keep deny rules first. With `--deny=FS.Read` the probe gives E1803 \"Application authority denies `FS.Read`\".",
+      "options": [
+        {
+          "key": "A",
+          "name": "Typed paths are granted",
+          "detail": "After parsing, each typed `Path` argument grants reading exactly that path, or anything under it for a folder. An `#Output` path also grants writing it. Defaults grant nothing; only values the user typed do.\n\nDeny rules always win: `--deny=FS.Read` or a package `authority.deny` still refuses the read. Every other path keeps today's ask-once rule.",
+          "technical": "Entry decode for `#CLI` resolves each `Path` field, following links and `..`, and adds an exact FS.Read grant before `run` starts. `#Output` adds FS.Write and create on that path; `--help` marks it \"(written)\". An `authority.deny` entry is still a compile-time prohibition (D-AUTHORITY-DENYROW1=A), and `--deny` still wins at run time (E1803). `jet inspect rights` lists each grant with its argument. Builds on owner ruling #5949 and D-SCRIPT-CONFIRM1=A (c06jij4v).",
+          "code": "// The beginner path, the same under every option\n// wc.jet: a loose script\nuse core.files as fs\n\n#CLI\nstruct Args {\n    #Doc(\"file to count\") input: Path\n    #Output out: Path?                 // new\n}\n\nfn run(args: Args) {\n    text :: fs.read(args.input) ?? \"\"\n    print(text.split(\"\\n\").to_list().len())\n}\n\n// $ jet run wc.jet -- --input notes.txt\n// 3\n// $ jet run --deny=FS.Read wc.jet -- --input notes.txt\n// Error [E1803]: Application authority denies `FS.Read`"
+        },
+        {
+          "key": "B",
+          "name": "Ask, naming the argument",
+          "detail": "Typed paths get no grant. The ask-once prompt says which argument the path came from.\n\nOff a terminal the script still stops, so CI keeps passing broad flags.",
+          "technical": "Today's E1803 and prompt, plus the argument name in the prompt text.",
+          "code": "// The beginner path, the same under every option\n// wc.jet: a loose script\nuse core.files as fs\n\n#CLI\nstruct Args {\n    #Doc(\"file to count\") input: Path\n}\n\nfn run(args: Args) {\n    text :: fs.read(args.input) ?? \"\"\n    print(text.split(\"\\n\").to_list().len())\n}\n\n// $ jet run wc.jet -- --input notes.txt\n// read notes.txt (from --input)? [y/N]"
+        },
+        {
+          "key": "C",
+          "name": "Grant on the launch line",
+          "detail": "Users pass `--allow=FS.Read` or approve the prompt.\n\nThe flag grants reading any file, which is wider than the one file the user meant.",
+          "technical": "Today's E1803 path and `--allow` flag (owner ruling #5949).",
+          "code": "// The beginner path, the same under every option\n// wc.jet: a loose script\nuse core.files as fs\n\n#CLI\nstruct Args {\n    #Doc(\"file to count\") input: Path\n}\n\nfn run(args: Args) {\n    text :: fs.read(args.input) ?? \"\"\n    print(text.split(\"\\n\").to_list().len())\n}\n\n// $ jet run --allow=FS.Read wc.jet -- --input notes.txt\n// 3"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Swift",
+          "note": "macOS grants sandboxed apps the files a user picks. Source: https://developer.apple.com/documentation/security/accessing-files-from-the-macos-app-sandbox",
+          "code": "NSOpenPanel().runModal()"
+        },
+        {
+          "lang": "Deno",
+          "note": "Permissions are flags; `--allow-read=notes.txt` narrows to one path but must be typed. Source: https://docs.deno.com/runtime/fundamentals/security/",
+          "code": "$ deno run --allow-read=notes.txt wc.ts notes.txt"
+        },
+        {
+          "lang": "Rust",
+          "note": "WASI preopens hand a program only the directories the host passes. Source: https://github.com/WebAssembly/WASI",
+          "code": "$ wasmtime run --dir=. wc.wasm notes.txt"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "why": "A turns the user's own choice into a narrow grant for exactly that path. Deny rules still win, and every other path asks as today.",
+        "gains": [
+          "Narrower than `--allow=FS.Read`.",
+          "Scripts work in CI without `-A`."
+        ],
+        "losses": [],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "B still stops in CI and asks a question the user already answered."
+          },
+          {
+            "key": "C",
+            "reason": "C grants every file to read just one, which pushes users to `-A`."
+          }
+        ],
+        "tradeoff": "Only arguments declared as `Path` grant anything."
+      },
+      "hybrid": null,
+      "ballotMode": "short",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": null,
+      "checkInstructions": "Use the dev jet from $JET_SCRATCH_ROOT/discovery/base/latest with JET_TOOLCHAIN_ROOT set to the dev worktree, in probe/proj. `jet run wcp.jet -- --input notes.txt` gives E1803; adding `--allow=FS.Read` prints 3.",
+      "surface": {
+        "gist": "Should a file path the user typed as a script argument be usable without asking again?",
+        "lesson": "Jet scripts must be allowed to touch files. When you run `wc.jet --input notes.txt`, you already chose `notes.txt`. If the script declares that argument as a `Path`, Jet can let it read exactly that file and nothing else. Your own deny rules still win.",
+        "trio": {
+          "current": {
+            "note": "Today reading the typed file stops off a terminal and asks on one.",
+            "code": "$ jet run wc.jet -- --input notes.txt\nError [E1803]: Application authority is undecided for `FS.Read`"
+          },
+          "wild": {
+            "lang": "Swift",
+            "note": "macOS sandboxing grants access to files the user picked in an open or save panel. Source: https://developer.apple.com/documentation/security/accessing-files-from-the-macos-app-sandbox",
+            "code": "let panel = NSOpenPanel()\nif panel.runModal() == .OK { read(panel.url!) }"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Typed paths are granted",
+            "gist": "A `Path` argument grants reading that exact path; `#Output` grants writing it.",
+            "gains": [
+              "The user's choice is the permission.",
+              "No `-A` needed in CI.",
+              "`--help` shows which paths are written."
+            ],
+            "losses": [],
+            "proposed": {
+              "code": "#CLI\nstruct Args {\n    #Doc(\"file to count\") input: Path\n    #Output out: Path                // new\n}\n// $ jet run wc.jet -- --input notes.txt   (no prompt)"
+            }
+          },
+          {
+            "key": "B",
+            "name": "Ask, naming the argument",
+            "gist": "Keep asking once, but the prompt names the argument the path came from.",
+            "gains": [
+              "Every file access is still confirmed.",
+              "A clearer prompt."
+            ],
+            "losses": [
+              "CI runs still need `--allow` or `-A`.",
+              "The user answers a question they already answered."
+            ],
+            "proposed": {
+              "code": "$ jet run wc.jet -- --input notes.txt\nread notes.txt (from --input)? [y/N]"
+            }
+          },
+          {
+            "key": "C",
+            "name": "Grant on the launch line",
+            "gist": "Keep today: the user grants reading on the command line, as Deno does.",
+            "gains": [
+              "Nothing changes.",
+              "Permissions are explicit on every run."
+            ],
+            "losses": [
+              "`--allow=FS.Read` grants every file, not just the typed one.",
+              "Users reach for `-A`."
+            ],
+            "proposed": {
+              "code": "$ jet run --allow=FS.Read wc.jet -- --input notes.txt\n3"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "A turns the user's own choice into a narrow grant for exactly that path. Deny rules still win, and every other path asks as today.",
+          "gains": [
+            "Narrower than `--allow=FS.Read`.",
+            "Scripts work in CI without `-A`."
+          ],
+          "losses": [],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "B still stops in CI and asks a question the user already answered."
+            },
+            {
+              "key": "C",
+              "reason": "C grants every file to read just one, which pushes users to `-A`."
+            }
+          ],
+          "tradeoff": "Only arguments declared as `Path` grant anything."
+        }
+      },
+      "draft": false,
+      "status": "ratified",
+      "created": "2026-10-30T00:50:35.395Z",
+      "outcome": "A",
+      "ratifiedAt": "2026-10-30",
+      "retiredAt": "2026-12-19T13:05:15.752Z"
     }
   ]
 }
