@@ -1,0 +1,168 @@
+use files: core.files
+
+// QEMU pads the guest PC differently in disassembly and execution records.
+pc_key: fn(hex: String) -> String {
+    ^start: 0
+    loop start < hex.len() && hex.slice(start, start + 1) == "0" { start += 1 }
+    if start == hex.len() { panic("missing guest PC: {hex}") }
+    hex.slice(start, hex.len())
+}
+
+locked: fn(line: String) -> Bool {
+    text: line.replace("\t", " ")
+    loop word in text.split(" ") {
+        if word == "lock" { return true }
+        // Memory xchg is implicitly locked; register-register xchg is not.
+        if word.starts_with("xchg") {
+            operands: text.split(word).to_list()[1].trim().split(",").to_list()
+            return operands.len() != 2 || !operands[0].starts_with("%") || !operands[1].trim().starts_with("%") || text.contains("(")
+        }
+    }
+    false
+}
+
+transfer: fn(line: String) -> Int {
+    loop word in line.replace("\t", " ").split(" ") {
+        if word == "callq" || word == "call" { return 1 }
+        if word == "retq" || word == "ret" { return -1 }
+    }
+    0
+}
+
+check_calls: fn(calls: [String:Int]) {
+    // Two cells and payloads, one mapped token and three split tokens.
+    required: [String:Int]{
+        "jet_rt_native_cell_guard_read": 1,
+        "jet_rt_native_cell_guard_edit": 1,
+        "jet_rt_native_cell_try_guard": 4,
+        "jet_rt_native_shared_guard_project": 3,
+        "jet_rt_native_shared_guard_share": 1,
+        "jet_rt_native_shared_guard_drop": 5,
+        "jet_rt_native_cell_drop": 2,
+        "projection token free": 4,
+        "projected Pair free": 1,
+        "direct Pair free": 1,
+        "projected cell free": 1,
+        "direct cell free": 1,
+    }
+    loop name in required.keys() {
+        seen: calls.get(name) ?? 0
+        minimum: required.get(name) ?? panic("missing threshold for {name}")
+        if seen < minimum { panic("{name}: saw {seen} calls, expected at least {minimum}") }
+    }
+}
+
+reject_fallback: fn(symbol: String) {
+    forbidden: [String]{
+        "jet_reactive_shared_peek", "jet_rt_native_cell_read", "jet_rt_native_cell_edit",
+        "jet_rt_native_shared_read", "jet_rt_native_shared_edit", "jet_rt_native_shared_drop",
+        "jet_rt_native_shared_guard_read", "jet_rt_native_shared_guard_edit", "jet_rt_native_shared_try_guard",
+        "jet_rt_native_shared_read_guard_drop", "jet_rt_native_shared_edit_guard_drop",
+    }
+    loop name in forbidden {
+        if symbol == name { panic("unexpected fallback: {name}") }
+    }
+}
+
+run: fn() {
+    trace: files.read("cell.trace") !! panic("cannot read cell.trace: {err}")
+    // in_asm prints each translation once. Cache even startup blocks: exec
+    // with nochain reports their reuse inside the measured interval.
+    ^blocks: [String:String]{}
+    ^transfers: [String:Int]{}
+    ^calls: [String:Int]{}
+    ^block: ""
+    ^active: false
+    ^previous: 0
+    ^drop_depth: 0
+    ^pending: ""
+    ^projected: ""
+    ^direct: ""
+    ^dropping: ""
+    ^freed: [String:Bool]{}
+    loop line in trace.lines() {
+        if line.starts_with("IN:") {
+            block = ""
+        } else if line.starts_with("0x") {
+            if block == "" {
+                block = pc_key(line.removeprefix("0x").split(":").to_list()[0])
+                blocks[block.copy()] = ""
+            }
+            if locked(line) { blocks[block.copy()] = line.copy() }
+            transfers[block.copy()] = transfer(line)
+        } else if line.starts_with("Trace ") {
+            if pending != "" { panic("missing CPU arguments for {pending}") }
+            fields: line.split("]").to_list()
+            if fields.len() != 2 { panic("malformed trace: {line}") }
+            symbol: fields[1].trim()
+            pc: pc_key(fields[0].split("/").to_list()[1])
+            // A trace label also names internal branches, loop iterations and
+            // returns to this function. Only a preceding executed CALL counts.
+            entry: previous == 1
+            if drop_depth > 0 {
+                drop_depth += previous
+                if drop_depth == 0 { dropping = "" }
+            }
+            previous = transfers.get(pc) ?? panic("no disassembly for {line}")
+            if entry && symbol == "jet_rt_native_cell_guard_read" { active = true }
+            if !active { skip }
+            if entry && symbol == "jet_rt_native_shared_new" {
+                if drop_depth != 0 { panic("incomplete lifecycle drop") }
+                check_calls(calls)
+                return
+            }
+            if symbol.contains("sync_sole_enter") { panic("synchronization path: {line}") }
+            reject_fallback(symbol)
+            instruction: blocks.get(pc) ?? panic("no disassembly for {line}")
+            if instruction != "" { panic("locked operation in {symbol}: {instruction}") }
+            if !entry { skip }
+            seen: calls.get(symbol) ?? 0
+            calls[symbol.copy()] = seen + 1
+            if symbol == "jet_rt_native_cell_drop" || symbol == "jet_rt_native_shared_guard_drop" {
+                if drop_depth != 0 { panic("nested lifecycle drop: {line}") }
+                drop_depth = 1
+                dropping = symbol.copy()
+            }
+            if symbol == "jet_rt_native_cell_guard_read" || symbol == "jet_rt_native_cell_guard_edit" || symbol == "jet_rt_free" {
+                pending = symbol.copy()
+            }
+        } else if pending != "" && line.starts_with("RSI=") {
+            // Linux x86-64 SysV: first argument RDI, second RSI. Record the
+            // two actual cell pointers at acquisition, not allocator traffic.
+            regs: line.split(" RDI=").to_list()
+            if regs.len() != 2 { panic("malformed register dump: {line}") }
+            pointer: pc_key(regs[1].split(" ").to_list()[0])
+            event: pending.copy()
+            pending = ""
+            if event == "jet_rt_native_cell_guard_read" {
+                projected = pointer.copy()
+                skip
+            }
+            if event == "jet_rt_native_cell_guard_edit" {
+                direct = pointer.copy()
+                skip
+            }
+            // jet_rt_free(pointer, size, align): Pair, projection token and
+            // cell are 16, 24 and 104 bytes. Metadata (72) proves none of them.
+            size: pc_key(regs[0].removeprefix("RSI=").trim())
+            ^kind: ""
+            if size == "18" && dropping == "jet_rt_native_shared_guard_drop" {
+                kind = "projection token free"
+            } else if size == "10" && dropping == "jet_rt_native_shared_guard_drop" {
+                kind = "projected Pair free"
+            } else if size == "10" && dropping == "jet_rt_native_cell_drop" {
+                kind = "direct Pair free"
+            } else if size == "68" && pointer == projected && dropping == "jet_rt_native_shared_guard_drop" {
+                kind = "projected cell free"
+            } else if size == "68" && pointer == direct && dropping == "jet_rt_native_cell_drop" {
+                kind = "direct cell free"
+            }
+            if kind == "" { skip }
+            if freed.has_key(pointer) { panic("duplicate lifecycle free: {pointer}") }
+            freed[pointer.copy()] = true
+            count: calls.get(kind) ?? 0
+            calls[kind.copy()] = count + 1
+        }
+    }
+    panic("missing confined lifecycle trace boundaries")
+}
