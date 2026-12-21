@@ -381,7 +381,8 @@ spawn_loopback: fn(block: I64) -> I64 {
 }
 
 // ONLY raw word loads/stores/syscalls are reachable in the child. In particular
-// there is no allocation, exact-Int/Text helper, mutex, or inherited TLS use.
+// there is no allocation, exact-Int/Text helper or mutex, and no inherited TLS
+// use past the checked ledger's child mark (leaf_ledger_child_mark).
 // Mirrors std.process's Unix fork+pre_exec path; the child shares the parent's
 // memory (spawn_vfork), so its only stores are the scratch error words, the
 // fallback argv slot and the isolation block this spawn owns.
@@ -521,12 +522,14 @@ rt_process_spawn_child_address: fn() -> I64 {
 // saved mask 0, one kernel sigaction 8..40, then the spawn_exec_child
 // arguments from SPAWN_BLOCK_ARGS, a word each (Bools as 0/1). Like glibc's
 // __spawni_child: every caught handler becomes SIG_DFL before the parent's
-// mask returns, so no parent handler runs on the shared memory.
+// mask returns, so no parent handler runs on the shared memory. It marks
+// itself first: no leaf below may move the parent's checked ledger.
 SPAWN_BLOCK_ARGS: I64{40}
 
 SPAWN_BLOCK_BYTES: I64{216}
 
 #Export(c) jet_rt_process_spawn_child: fn(block: I64) -> I64 {
+    leaf_ledger_child_mark(I64{1})
     action: wrapping(block + I64{8})
     ^signal: I64{1}
     loop signal <= (I64{64}) {
@@ -613,6 +616,8 @@ spawn_vfork: fn(plan: I64, count: I64, child: I64, scratch: I64, err_read: I64, 
         }
     } else {
         pid = host_sys_clone_entry(I64{16657}, HostSysInOut{address: entry}, HostSysOutput{address: I64{0}}, HostSysOutput{address: I64{0}})
+        // The child shared this TCB and is past its exec or exit.
+        leaf_ledger_child_mark(I64{0})
     }
     ^_: host_sys_rt_sigprocmask(I64{2}, mask, HOST_SYS_PROGRAM)
     jet_rt_free(block, SPAWN_BLOCK_BYTES, I64{8})

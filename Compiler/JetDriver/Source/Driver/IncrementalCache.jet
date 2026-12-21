@@ -22,6 +22,7 @@ use {
     shared3: jet_ir.shared3
     parser: jet_parser.shared
     shared3_mod: jet_sema.shared3
+    shared5: jet_pkg_model.shared5
 }
 use {
     body_codec: jet_codec.body_codec
@@ -44,7 +45,7 @@ use {
 
 JET_INC_PARSE_MAGIC: "JTPARSE1"
 
-JET_INC_PARSE_VERSION: 1
+JET_INC_PARSE_VERSION: 2
 
 JET_INC_SEMA_VERSION: 3
 
@@ -110,6 +111,7 @@ priv jet_inc_put_demand: fn(out: ^codec.BodyCodecOut, d: shared4.CoreIdentifierD
     codec.body_codec_put_bool(^out, d.option_or_err)
     codec.body_codec_put_bool(^out, d.math_receiver)
     codec.put_list_string(^out, d.source_modules)
+    codec.put_list_string(^out, d.iter_methods)
     codec.put_list_string(^out, d.typed_head_modules)
     codec.body_codec_put_bool(^out, d.format_selector)
     codec.body_codec_put_bool(^out, d.test_suite)
@@ -129,6 +131,7 @@ priv jet_inc_get_demand: fn(bytes: [U8], input: ^codec.BodyCodecIn) -> shared4.C
     option_or_err: codec.body_codec_get_bool(bytes, ^input)
     math_receiver: codec.body_codec_get_bool(bytes, ^input)
     source_modules: codec.get_list_string(bytes, ^input)
+    iter_methods: codec.get_list_string(bytes, ^input)
     typed_head_modules: codec.get_list_string(bytes, ^input)
     format_selector: codec.body_codec_get_bool(bytes, ^input)
     test_suite: codec.body_codec_get_bool(bytes, ^input)
@@ -146,6 +149,7 @@ priv jet_inc_get_demand: fn(bytes: [U8], input: ^codec.BodyCodecIn) -> shared4.C
         option_or_err: option_or_err,
         math_receiver: math_receiver,
         source_modules: source_modules,
+        iter_methods: iter_methods,
         typed_head_modules: typed_head_modules,
         format_selector: format_selector,
         test_suite: test_suite,
@@ -3117,13 +3121,17 @@ jet_inc_check_key: fn(request: CompileRequest) -[FS.Read]> String {
         codec.body_codec_put_count(^kbuf, root.directories.len())
         loop dir in root.directories {
             codec.body_codec_put_string(^kbuf, dir.path)
-            codec.body_codec_put_count(^kbuf, dir.entries.len())
+            // A directory the source walk skips (`.jet`, `build`) holds no
+            // input, and a build writes `.jet/` beside the sources.
             loop ent in dir.entries {
+                if ent.is_directory && shared5.pkg_authority_source_walk_skips(ent.name) { skip }
+                codec.body_codec_put_bool(^kbuf, true)
                 codec.body_codec_put_string(^kbuf, ent.name)
                 codec.body_codec_put_string(^kbuf, ent.path)
                 codec.body_codec_put_bool(^kbuf, ent.is_directory)
                 codec.body_codec_put_bool(^kbuf, ent.name_is_unicode)
             }
+            codec.body_codec_put_bool(^kbuf, false)
         }
     }
     // Generated modules

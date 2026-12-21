@@ -1,9 +1,13 @@
 // The services a build's target lacks. An artifact built for a machine gets
 // only the services the machine provides (the facts `core.target` declares).
 // Each service it lacks denies the effect that needs it: every function the
-// entry reaches whose solved row uses a denied effect reports E1123 where the
-// effect enters the program's own code, a use in its body or its call into
-// Core; a call into another program function reports there instead. On a
+// entry reaches that uses a denied effect reports E1123 where the effect
+// enters the program's own code, a use in its body or its call into Core,
+// lambdas it writes included; a call into another program function reports
+// there instead. Core uses what the functions its call reaches do themselves:
+// the maximal row a call through a stored function or trait value seeds into
+// `solved` is a ceiling, not a use, and what runs there is the program's own
+// code, reported in its body. On a
 // machine with no OS, each Core operation the program's own code uses is
 // validated against the machine's declared services and runtime layers: a
 // service it lacks is E3311, and an operation of the hosted layer E3310, where
@@ -173,6 +177,100 @@ target_denied_by_index: fn(effect_name: String, denied: [String]) -> Int? {
     None
 }
 
+// Whether `key` names a trait Core declares or an owned trait (Close, Reader),
+// which no module declares: Core may call either through a trait value.
+target_core_trait: fn(symbols: types.SymbolTable, key: String) -> Bool {
+    if (key.split_once(":") ?? return false).after.starts_with("<corelib>/") { return true }
+    owned: types.symbol_builtin(types.SymbolKind.Trait, foundation.symbol_key_leaf(key)) ?? return false
+    types.symbol_table_key(symbols, owned) == key
+}
+
+// The keys of the program's and packages' methods that implement a trait Core
+// may call, by the trait each one's source resolved where its `impl` block is
+// written: a method of an `impl Trait` block in a struct or enum body, or of
+// an owned trait, is checked as a plain method, so its kind names no trait. An
+// owned operator or DSL trait has no source row, so its methods are the ones
+// `owned_trait_hooks` lists.
+target_core_trait_methods: fn(modules: [shared3.GraphModuleResult], graph: shared3.RegistrationGraph, inputs: [shared3.EffectModuleInput]) -> names.NameTable {
+    ^methods: names.name_table()
+    loop input in inputs {
+        if names.module_is_core(modules[input.module_index].module_identity) { skip }
+        loop source in input.sources {
+            trait_id: source.trait_symbol ?? skip
+            if !target_core_trait(graph.symbols, types.symbol_table_key(graph.symbols, trait_id)) { skip }
+            ^_: names.name_intern(^methods, source.key)
+        }
+        loop (method, trait_name) in input.owned_trait_hooks {
+            if types.symbol_builtin(types.SymbolKind.Trait, trait_name) == None { skip }
+            ^_: names.name_intern(^methods, types.symbol_table_key(graph.symbols, foundation.SymbolID{id: method}))
+        }
+    }
+    methods
+}
+
+// Whether `function` is the program's or a package's method of a trait Core
+// may call: one of `methods` (target_core_trait_methods), or one whose own
+// kind names such a trait.
+target_core_trait_method: fn(graph: shared3.RegistrationGraph, methods: names.NameTable, function: foundation.FnBody) -> Bool {
+    if names.module_is_core(function.module_identity) { return false }
+    if names.name_find(methods, function.key) != None { return true }
+    if function.kind == .TraitMethod(_, _, _, trait_name, _) {
+        return target_core_trait(graph.symbols, types.symbol_key(graph.symbols, function.tree.symbols, trait_name))
+    }
+    false
+}
+
+// Adds the slot of each function `value` names, at any depth, to `found`.
+target_value_functions: fn(value: foundation.TComptimeValue, slot_names: names.NameTable, slot_rows: [Int], found: ^[Int]) {
+    if value == {
+        .Function(key) -> {
+            slot: names.name_column_get(slot_names, slot_rows, key) ?? return
+            found.push(slot)
+        }
+        .List(items) -> {
+            loop item in items { target_value_functions(item, slot_names, slot_rows, ^found) }
+        }
+        .Map(entries) -> {
+            loop entry in entries { target_value_functions(entry.value, slot_names, slot_rows, ^found) }
+        }
+        .Struct(_, fields) -> {
+            loop field in fields { target_value_functions(field.value, slot_names, slot_rows, ^found) }
+        }
+        .Enum(_, _, args) -> {
+            loop argument in args { target_value_functions(argument.value, slot_names, slot_rows, ^found) }
+        }
+        .Present(inner) -> { target_value_functions(inner, slot_names, slot_rows, ^found) }
+        .Failed(report) -> {
+            if report == .Told(inner) { target_value_functions(inner, slot_names, slot_rows, ^found) }
+        }
+        .Int(_) | .Float(_, _) | .Bool(_) | .Char(_) | .String(_) | .BigInt(_) | .Bytes(_) | .Unit -> {}
+    }
+}
+
+// The row in `functions` of the function whose body writes each lambda call of
+// `calls`, -1 for a call no lambda makes. A lambda's calls name the lambda as
+// their caller (`lambda@<offset>`), so the function is the one with the
+// narrowest source span that holds the call, the first of equal ones; an empty
+// span holds none.
+target_lambda_owners: fn(functions: [foundation.FnBody], calls: [shared3.CallSiteFact]) -> [Int] {
+    ^owners: [Int]{}
+    loop call in calls {
+        ^owner: -1
+        if call.caller_key.starts_with("lambda@") {
+            ^width: 0
+            loop (row, function) in functions {
+                outer: function.source_span
+                if outer.end <= outer.start || call.span.start < outer.start || call.span.end > outer.end { skip }
+                if owner >= 0 && outer.end - outer.start >= width { skip }
+                owner = row
+                width = outer.end - outer.start
+            }
+        }
+        owners.push(owner)
+    }
+    owners
+}
+
 target_denied_diagnostic: fn(function: String, denied: String, target: String, span: foundation.Span) -> foundation.Diagnostic {
     shared3.error2("E1123", span, "`{function}` uses `{denied}`, which target `{target}` denies", "an artifact built for `{target}` gets only the services that machine provides, and it lacks the one `{denied}` needs", "keep the `{denied}` work out of the code this entry reaches, or build the entry for a target that provides `{denied}`")
 }
@@ -196,7 +294,7 @@ target_uses_hosted: fn(effects: foundation.TEffectFacts, hosted: [String]) -> Bo
 }
 
 shared3: module {
-target_denial_check: fn(modules: [GraphModuleResult], graph: RegistrationGraph, diagnostics: ^[foundation.Diagnostic]) {
+target_denial_check: fn(modules: [GraphModuleResult], graph: RegistrationGraph, inputs: [EffectModuleInput], effect_graph: EffectGraphResult, diagnostics: ^[foundation.Diagnostic]) {
     denied: target_machine.jet_target_machine_denied_effects(graph.target_machine)
     web: target_machine.jet_target_environment_identity(graph.target_machine) == "browser"
     if denied.len() == 0 && !web {
@@ -217,45 +315,119 @@ target_denial_check: fn(modules: [GraphModuleResult], graph: RegistrationGraph, 
             slots.push(TargetSlot{module_index: module_index, row: row})
         }
     }
+    // The functions each module constant's value names, by the constant's key.
+    // A body that reads the constant takes them as values, which its
+    // `value_edges` do not list. A trait constant has no key a `ConstRef`
+    // names.
+    ^constant_names: names.name_column_table()
+    ^constant_rows: names.name_column()
+    ^constant_functions: [[Int]]{}
+    loop module_row in modules {
+        loop constant in module_row.declarations.constants {
+            if constant.symbol_key == "" { skip }
+            ^named: [Int]{}
+            target_value_functions(constant.value, slot_names, slot_rows, ^named)
+            if named.len() == 0 { skip }
+            names.name_column_set(^constant_names, ^constant_rows, constant.symbol_key, constant_functions.len())
+            constant_functions.push(^^named)
+        }
+    }
     roots: target_entry_keys(modules, graph)
     // The functions the entry reaches through calls and function values,
-    // in the order the walk first meets them; `seen` by slot.
-    ^reached_modules: [Int]{}
-    ^reached_rows: [Int]{}
+    // in the order the walk first meets them; `seen` by slot. `callers` and
+    // `callees` are the two ends of each edge it follows. The walk goes
+    // through functions that use no denied effect too: one may only return a
+    // function that does.
+    ^reached: [Int]{}
     ^seen: [loop _ in slots { false }]
     loop key in roots {
         slot: names.name_column_get(slot_names, slot_rows, key) ?? skip
         if seen[slot] { skip }
         seen[slot] = true
-        reached_modules.push(slots[slot].module_index)
-        reached_rows.push(slots[slot].row)
+        reached.push(slot)
     }
+    ^callers: [Int]{}
+    ^callees: [Int]{}
+    ^core_dispatches: false
     ^at: 0
-    loop at < reached_modules.len() {
-        module_index: reached_modules[at]
-        row: reached_rows[at]
+    loop at < reached.len() {
+        slot: reached[at]
         at += 1
-        effects: modules[module_index].functions[row].effects
-        if effect_covered(effects.solved, walk_row).len() == 0 { skip }
+        function: modules[slots[slot].module_index].functions[slots[slot].row]
+        effects: function.effects
+        ^next: [Int]{}
         loop edge in effects.call_edges {
             next_slot: names.name_column_get(slot_names, slot_rows, edge) ?? skip
-            if seen[next_slot] { skip }
-            seen[next_slot] = true
-            reached_modules.push(slots[next_slot].module_index)
-            reached_rows.push(slots[next_slot].row)
+            next.push(next_slot)
         }
         loop edge in effects.value_edges {
             next_slot: names.name_column_get(slot_names, slot_rows, edge) ?? skip
+            next.push(next_slot)
+        }
+        loop node in function.tree.nodes {
+            if node.kind == .ConstRef(symbol) && constant_functions.len() > 0 {
+                constant_row: names.name_column_get(constant_names, constant_rows, types.symbol_key(graph.symbols, function.tree.symbols, symbol)) ?? skip
+                loop next_slot in constant_functions[constant_row] { next.push(next_slot) }
+            }
+            if node.kind == .Wide(wide) && function.tree.wide_nodes[wide] == .CtLit(value) {
+                target_value_functions(value, slot_names, slot_rows, ^next)
+            }
+        }
+        loop next_slot in next {
+            callers.push(slot)
+            callees.push(next_slot)
             if seen[next_slot] { skip }
             seen[next_slot] = true
-            reached_modules.push(slots[next_slot].module_index)
-            reached_rows.push(slots[next_slot].row)
+            reached.push(next_slot)
+        }
+        // An open-world call in Core may run any program method of a trait
+        // Core declares or owns, through a trait value the program gave it.
+        if core_dispatches || !effects.maximal || !names.module_is_core(function.module_identity) { skip }
+        core_dispatches = true
+        trait_methods: target_core_trait_methods(modules, graph, inputs)
+        loop next_slot in 0..<slots.len() {
+            if seen[next_slot] || !target_core_trait_method(graph, trait_methods, modules[slots[next_slot].module_index].functions[slots[next_slot].row]) { skip }
+            seen[next_slot] = true
+            reached.push(next_slot)
+        }
+    }
+    // The denied effects each function uses, itself or in what it reaches, as
+    // bits of `denied`: carried up the edges, last first, until none changes. A
+    // Core function that works through an `#Effect` provider (`files.read`)
+    // uses the effects `provider_effects` lists, which its `direct` row does not.
+    ^uses: [loop _ in slots { 0 }]
+    loop slot in reached {
+        function: modules[slots[slot].module_index].functions[slots[slot].row]
+        loop effect_name in function.effects.direct {
+            denial_index: target_denied_by_index(effect_name, denied) ?? skip
+            uses[slot] = uses[slot] | (1 << denial_index)
+        }
+        if effect_graph.provider_effects.get(function.key) == .Val(provided) {
+            loop effect_name in provided {
+                denial_index: target_denied_by_index(effect_name, denied) ?? skip
+                uses[slot] = uses[slot] | (1 << denial_index)
+            }
+        }
+    }
+    ^changed: true
+    loop changed {
+        changed = false
+        ^edge: callers.len()
+        loop edge > 0 {
+            edge -= 1
+            carried: uses[callers[edge]] | uses[callees[edge]]
+            if carried == uses[callers[edge]] { skip }
+            uses[callers[edge]] = carried
+            changed = true
         }
     }
     target: graph.target_machine.triple
-    loop reached_index in 0..<reached_modules.len() {
-        module_index: reached_modules[reached_index]
-        row: reached_rows[reached_index]
+    // Each module's target_lambda_owners, read when one of its functions is
+    // first judged.
+    ^lambda_owners: [loop _ in modules { [Int]{} }]
+    loop slot in reached {
+        module_index: slots[slot].module_index
+        row: slots[slot].row
         function: modules[module_index].functions[row]
         if names.module_is_core(function.module_identity) { skip }
         if effect_covered(function.effects.solved, walk_row).len() == 0 { skip }
@@ -268,8 +440,11 @@ target_denial_check: fn(modules: [GraphModuleResult], graph: RegistrationGraph, 
             reported[denial_index] = true
             found.push(target_denied_diagnostic(function.name, denied[denial_index], target, site.span))
         }
-        loop call in modules[module_index].call_facts {
-            if call.caller_key != function.key { skip }
+        if lambda_owners[module_index].len() == 0 {
+            lambda_owners[module_index] = target_lambda_owners(modules[module_index].functions, modules[module_index].call_facts)
+        }
+        loop (call_index, call) in modules[module_index].call_facts {
+            if call.caller_key != function.key && lambda_owners[module_index][call_index] != row { skip }
             callee: call.callee ?? skip
             if types.symbol_is_local(callee) { skip }
             callee_slot: names.name_column_get(slot_names, slot_rows, types.symbol_table_key(graph.symbols, callee)) ?? skip
@@ -282,7 +457,7 @@ target_denial_check: fn(modules: [GraphModuleResult], graph: RegistrationGraph, 
             }
             loop effect_name in callee_function.effects.solved {
                 denial_index: target_denied_by_index(effect_name, denied) ?? skip
-                if reported[denial_index] { skip }
+                if reported[denial_index] || (uses[callee_slot] & (1 << denial_index)) == 0 { skip }
                 reported[denial_index] = true
                 found.push(target_denied_diagnostic(function.name, denied[denial_index], target, call.span))
             }

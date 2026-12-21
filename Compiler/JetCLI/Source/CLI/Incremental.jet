@@ -500,13 +500,19 @@ inc_build_key_from: fn(
         jet_cli_inc_put_u64(^buf, root.directories.len())
         loop dir in root.directories {
             jet_cli_inc_put_str(^buf, dir.path)
-            jet_cli_inc_put_u64(^buf, dir.entries.len())
+            // A directory the source walk skips (`.jet`, `build`) holds no
+            // input: the first build writes `.jet/`, which must not change
+            // the next build's key. A skipped name that is a file still
+            // counts, since a comptime listing can name it.
             loop ent in dir.entries {
+                if ent.is_directory && shared5_mod.pkg_authority_source_walk_skips(ent.name) { skip }
+                jet_cli_inc_put_bool(^buf, true)
                 jet_cli_inc_put_str(^buf, ent.name)
                 jet_cli_inc_put_str(^buf, ent.path)
                 jet_cli_inc_put_bool(^buf, ent.is_directory)
                 jet_cli_inc_put_bool(^buf, ent.name_is_unicode)
             }
+            jet_cli_inc_put_bool(^buf, false)
         }
     }
     sha256.hex_of_bytes(buf)
@@ -747,6 +753,17 @@ priv jet_cli_inc_build_inputs_match: fn(inputs: [shared4.ComptimeInputRecord]) -
     flag_opts.deny_warnings = true
     key_flag: inc_build_key_from("jet@a0.0.50#aaa", "rt-1", "linux", "x86_64", "/work/app", "core-1", "", [String]{}, [foundation.PolicyDeclaration]{}, None, [shared5_mod.LockedBuildContribution]{}, [String]{}, "c-0", "Hello.jet", "Hello", "/work/app/.jet/build", false, flag_opts, None, false, false, false, snap_a)
     assert(key_a != key_flag, "build option flag change must invalidate build key")
+    // Three listings of one root: before a build, after it, and with a new source directory.
+    ^listed: [String]{}
+    loop names in [[String]]{["routes"], [".jet", "build", "routes"], ["pages", "routes"]} {
+        ^entries: [identity.AuthorizedDirectoryEntry]{}
+        loop name in names { entries.push(identity.AuthorizedDirectoryEntry{name: "{name}", path: "/work/app/{name}", is_directory: true, name_is_unicode: true}) }
+        listing: identity.AuthorizedDirectory{path: "/work/app", entries: entries.move()}
+        snap_listed: shared4.AuthorizedSourceSnapshot{roots: [shared4.AuthorizedSourceRoot]{shared4.AuthorizedSourceRoot{canonical_path: "/work/app", identity: "root", allow_hardlinks: false, files: [shared4.AuthorizedSourceFile]{}, directories: [identity.AuthorizedDirectory]{listing}}}, entry_root_identity: "root", entry_path: "/work/app/Hello.jet"}
+        listed.push(inc_build_key_from("jet@a0.0.50#aaa", "rt-1", "linux", "x86_64", "/work/app", "core-1", "", [String]{}, [foundation.PolicyDeclaration]{}, None, [shared5_mod.LockedBuildContribution]{}, [String]{}, "c-0", "Hello.jet", "Hello", "/work/app/.jet/build", false, o0_opts, None, false, false, false, snap_listed))
+    }
+    assert(listed[0] == listed[1], "a build's own output directories must not change build key")
+    assert(listed[0] != listed[2], "a new source directory must invalidate build key")
 
     if inc_cli_files.temp_dir("jet-inc-build-test") == .Ok(tmp) {
         inc_dir: "{tmp.path}/cache"

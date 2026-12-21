@@ -1,0 +1,27 @@
+package: {
+    name: "fd_ledger_spawned_child"
+    authority: { allow: [Exec, IO] }
+}
+
+use process: core.process
+
+// Before its exec, each child closes the parent's pipe ends in its own
+// descriptor table while it still runs on the parent's memory.
+run: fn() {
+    loop round in 0..<3 {
+        child: process.cmd(["cat"]).stdin(.Stream).stdout(.Stream).spawn() !! panic("spawn")
+        child.stdin.write("round {round}\n") !! panic("write")
+        child.stdin.close()
+        loop line in child.stdout.lines() { print(line.trim()) }
+        waited: child.wait() !! panic("wait")
+        assert(waited.success)
+    }
+    caught: process.cmd(["echo", "captured"]).stdout(.Capture).stderr(.Capture).run() !! panic("run")
+    print(caught.output.trim())
+    // The child reports the refused exec through the pipe the parent holds.
+    _: process.cmd(["/nonexistent/fd-ledger-program"]).run() !! {
+        print("missing program refused")
+        return
+    }
+    panic("a missing program ran")
+}

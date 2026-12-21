@@ -255,14 +255,23 @@ assert_collect: fn(m: ^shared3.Module, p: shared3.Program, b: shared3.Builder, s
 }
 
 // Give a conditional value a definition before the branch. The reached flag
-// controls rendering. A zeroable word starts with its inert drop value, so
+// controls rendering. A zeroable value starts with its inert drop value, so
 // an owner can end on every exit even when the branch was skipped.
-assert_cell: fn(m: shared3.Module, b: ^shared3.Builder, row: Int, inert: Bool{false}) -> Int {
+assert_cell: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: Int, inert: Bool{false}) -> Int {
     cell: shared3.temp2(m, ^b, row)
     if m.types[row].kind == .Aggregate {
         size: if m.types[row].size > 0 { m.types[row].size } else { 8 }
         align: if m.types[row].align > 0 { m.types[row].align } else { 8 }
         shared3.emit2(^b.f, shared3.Op2.StackAddress, cell, size, align, -1, b.line)
+        if inert && shared3.has_drop2(m, b, cell) {
+            // The inert bytes own nothing. A later capture transfers over them.
+            pointer_row: shared3.pointer_row2(^m)
+            empty: shared3.temp2(m, ^b, pointer_row)
+            shared3.emit2(^b.f, shared3.Op2.StackAddress, empty, size, align, -1, b.line)
+            shared3.zero_drops(^m, p, ^b, empty, 0, row)
+            copied: shared3.emit2(^b.f, shared3.Op2.CopyBytes, -1, cell, empty, size, b.line)
+            shared3.copy_bytes_ownership(^b.f, copied, shared3.CopyOwnership.Prefill)
+        }
     } else if !inert && shared3.has_drop2(m, b, cell) {
         // A word without a safe empty value only borrows a placeholder.
         empty: shared3.temp2(m, ^b, row)
@@ -353,7 +362,7 @@ assert_build_diagram: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Bui
         // and the diagram call. Only a completed render arms its binding.
         ^cell: -1
         if c.conditional {
-            cell = assert_cell(m, ^b, string_row)
+            cell = assert_cell(^m, p, ^b, string_row)
             shared3.open_if(^b.f, c.reached, b.line)
         }
         rendered: shared3.render2(^m, p, ^b, c.ty, c.slot, shared3.Render.Debug, span)
@@ -889,8 +898,12 @@ assert_capture_record: fn(m: ^Module, p: Program, b: ^Builder, node_idx: Int, sl
     }
     if found < 0 { return }
     c: b.assert_captures[found]
+    mark: b.assert_held_fresh[b.assert_held_fresh.len() - 1].mark
     if c.conditional {
         if c.reached < 0 { return }
+        // Without an inert value the cell cannot end on every exit. The
+        // enclosing expression keeps this owner; the diagram omits it.
+        if b.fresh[slot] && has_drop2(m, b, slot) && !b.bindings[mark + found].owned { return }
         assert_fill_cell(m, ^b, c.slot, slot)
         if b.fresh[slot] && has_drop2(m, b, slot) {
             // The cell took the owner; the enclosing expression still reads
@@ -907,7 +920,6 @@ assert_capture_record: fn(m: ^Module, p: Program, b: ^Builder, node_idx: Int, sl
     if !b.fresh[slot] { return }
     b.fresh[slot] = false
     if !has_drop2(m, b, slot) { return }
-    mark: b.assert_held_fresh[b.assert_held_fresh.len() - 1].mark
     if c.conditional {
         // Attach only the owner. A borrowed snapshot never acquires a drop.
         b.bindings[mark + found].slot = c.slot
@@ -935,15 +947,16 @@ assert_require: fn(m: ^Module, p: Program, b: ^Builder, test: Int, message: Int?
         bool_row: type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
         reached: temp2(m, ^b, bool_row)
         live_set(^b, reached, OwnState{owned: false})
-        inert: m.types[row].kind != .Aggregate && zeroable(^m, p, row)
-        captures[i].slot = assert_cell(m, ^b, row, inert)
+        inert: zeroable(^m, p, row)
+        captures[i].slot = assert_cell(^m, p, ^b, row, inert)
         captures[i].reached = reached
         // Reserve the cleanup policy before any short-circuit fork. Binding
-        // snapshots then agree across nested joins and never replace the
-        // capture's own flag with a new flag for each enclosing branch.
+        // snapshots then agree across nested joins. The cell ends on every
+        // exit, including a stop that renders another capture: that capture's
+        // flag says nothing about this one.
         // The slot stays absent until the expression hands over an owner.
-        if has_drop2(m, b, captures[i].slot) {
-            b.bindings[mark + i] = Binding{name: "", slot: -1, owned: true, live: if inert { -1 } else { reached }}
+        if inert && has_drop2(m, b, captures[i].slot) {
+            b.bindings[mark + i] = Binding{name: "", slot: -1, owned: true}
         }
     }
     // Save outer capture state in case of nested asserts.

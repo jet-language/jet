@@ -49,7 +49,7 @@ EncapHeaderStatus: enum {
 }
 
 priv EncapSink: struct {
-    saw_header_eol: Bool,
+    header_end: Int,
     saw_proc_type: Bool,
     in_dek: Bool,
     alg_start: Int,
@@ -80,7 +80,7 @@ priv EncapSink: struct {
 
         token: fn(^self, kind: Int, start: Int, end: Int) {
             t: EncapPrefixToken.from_int(kind) !! EncapPrefixToken.Eof
-            if t == .Eol && !self.saw_proc_type { self.saw_header_eol = true }
+            if t == .Eol && self.header_end < 0 { self.header_end = end }
             if t == .BodyChar && self.body_start < 0 { self.body_start = start }
             if self.in_dek {
                 if t == .Alg {
@@ -105,7 +105,7 @@ priv slice_ascii: fn(bytes: [U8], start: Int, end: Int) -> String {
 /// checked `EncapPrefix` grammar.
 parse_encap_prefix: fn(text: String) -> EncapHeaderStatus {
     ^sink: EncapSink{
-        saw_header_eol: false,
+        header_end: -1,
         saw_proc_type: false,
         in_dek: false,
         alg_start: -1,
@@ -117,8 +117,11 @@ parse_encap_prefix: fn(text: String) -> EncapHeaderStatus {
     }
     if EncapPrefix.parse_into(text, ^sink) == {
         .Ok(consumed) -> {
+            if sink.header_end < 0 { return EncapHeaderStatus.MissingHeaderEOL }
+            // A plain body starts right after the header line, whatever follows it:
+            // its blank lines are the Base64 reader's to skip.
+            if !sink.saw_proc_type { return EncapHeaderStatus.Plain{body_offset: sink.header_end} }
             body_off: if sink.body_start >= 0 { sink.body_start } else { consumed }
-            if !sink.saw_proc_type { return EncapHeaderStatus.Plain{body_offset: body_off} }
             if sink.dek_count == 0 { return EncapHeaderStatus.UnknownAlg }
             raw: text.bytes()
             alg: slice_ascii(raw, sink.alg_start, sink.alg_end)
@@ -126,7 +129,8 @@ parse_encap_prefix: fn(text: String) -> EncapHeaderStatus {
             EncapHeaderStatus.Encrypted{body_offset: body_off, alg: alg, iv_hex: iv_hex}
         }
         .Err(_) -> {
-            if !sink.saw_header_eol { return EncapHeaderStatus.MissingHeaderEOL }
+            if sink.header_end < 0 { return EncapHeaderStatus.MissingHeaderEOL }
+            if !sink.saw_proc_type { return EncapHeaderStatus.Plain{body_offset: sink.header_end} }
             if sink.in_dek && sink.alg_start >= 0 && sink.iv_start < 0 { return EncapHeaderStatus.UnknownAlg }
             EncapHeaderStatus.InvalidHeader
         }

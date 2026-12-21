@@ -188,7 +188,21 @@ pair_signature: fn(row: shared3.ForeignFunction) -> Bool {
     true
 }
 
+// A library unit other than the runtime states no leaf frames. It has nothing
+// to certify only while it reaches no kernel entry either: with the syscall
+// bridge or any assembly syscall in it, missing frames stay an issue. Its
+// receipt is empty, which RuntimePack refuses for a runtime.
+priv leaf_free: fn(m: shared3_mod.Module, contracts: [String]) -> Bool {
+    if contracts.len() != 0 { return false }
+    loop f in m.functions {
+        if f.asm_syscalls.len() > 0 || shared3_mod.name2(m, f.name) == "os_syscall_i64" { return false }
+    }
+    true
+}
+
 pair_proofs: fn(checked: shared4.LoweringInputs, foreign: [shared3.ForeignFunction], contracts: [String], issues: ^[String]) {
+    // The same rule before lowering, read from the declared foreign rows.
+    if contracts.len() == 0 && !foreign.any(fn(row) { row.name == "os_syscall_i64" }) { return }
     // The translation check also pins the reviewed contract digest.
     if !leaf_schema(contracts) {
         issues.push("runtime leaf contracts: missing, reordered or invalid frame")
@@ -382,7 +396,7 @@ leaf_template: fn(f: shared3_mod.Function, name: String) -> Bool {
         "os_syscall_i64" -> f.param_count == 7 && hex == "4889f84889f74889d64889ca4d89d34d89c24d89c84d89d90f054889c0"
         "os_writev_stack_i64" -> f.param_count == 5 && hex == "5756525141504158595a5e5f514889e141505152564889e6ba02000000b8140000000f055a5a5a5a5a4889c0"
         "os_sigaction_stack_i64" -> f.param_count == 6 && hex == "57565241524150415157565251415041515a41594158415a5e5f415141504152564889e641ba08000000b80d0000000f05415a415a415a415a41594158415a5a5e5f4889c0"
-        "os_sigprocmask_stack_i64" -> f.param_count == 2 && hex == "57565241525756585f504889e6504889e241ba08000000b80e0000000f0558415a415a5a5e5f4889c0"
+        "os_sigprocmask_stack_i64" -> f.param_count == 2 && hex == "575652415256575f4889e6b800000000504889e241ba08000000b80e0000000f0559415a415a5a5e5f4809c84889c0"
         "os_arch_prctl_stack_i64" -> f.param_count == 3 && hex == "5756525a5e5f56b8000000004829d04889e24831f24821c24831d64989c0b89e0000000f055a4c21c24809d0"
         "os_clone_i64" -> f.param_count == 4 && hex == "57565241524150415157565251415a5a5e5f41b800000000b8380000000f054885c07511585f4883e4f0ffd031ffb83c0000000f0541594158415a5a5e5f4889c0"
         else -> false
@@ -417,16 +431,14 @@ leaf_signature: fn(m: shared3_mod.Module, f: shared3_mod.Function, signal_return
 // The private forwarding adapter preserves all seven words, but unlike
 // seccomp reissue its callers must not choose the syscall dynamically.
 // Replay the selector backwards through the straight-line argument pins.
+// These leaves have no direct wrapper: each has one typed caller instead.
+LEAF_FORWARDED: [String]{"capset", "chroot", "mount_setattr", "move_mount", "open_tree"}
+
 leaf_forward: fn(f: shared3_mod.Function, name: String, at: Int) -> Bool {
-    number: if name == {
-        "host_sys_call_mount_setattr" -> 442
-        "host_sys_call_open_tree" -> 428
-        "host_sys_call_move_mount" -> 429
-        "host_sys_call_chroot" -> 161
-        "host_sys_call_capset" -> 126
-        else -> -1
-    }
-    if number < 0 || !leaf_structure(f) || f.c[at] != 7 || f.b[at] < 0 || f.b[at] > f.args.len() - 7 { return false }
+    leaf: name.remove_prefix("host_sys_call_")
+    if leaf == name || !LEAF_FORWARDED.contains(leaf) { return false }
+    number: LINUX_X64_LEAVES[linux_x64_leaves.linux_x64_leaf_index(leaf)].number
+    if !leaf_structure(f) || f.c[at] != 7 || f.b[at] < 0 || f.b[at] > f.args.len() - 7 { return false }
     ^slot: f.args[f.b[at]]
     ^i: at
     loop i > 0 {
@@ -452,6 +464,10 @@ leaf_coverage: fn(proved: [String], templates: [String], adapters: [String], iss
     loop name in adapters { expected.push(name.copy()) }
     loop spec in LINUX_X64_LEAVES {
         if indirect.contains(spec.name) || unlinked.contains(spec.name) { skip }
+        if LEAF_FORWARDED.contains(spec.name) {
+            expected.push("host_sys_call_{spec.name}")
+            skip
+        }
         stem: if spec.name == {
             "mmap" -> "map_untracked"
             "munmap" -> "unmap_untracked"
@@ -475,6 +491,7 @@ leaf_coverage: fn(proved: [String], templates: [String], adapters: [String], iss
 // discharged; an omitted wrapper cannot masquerade as a proved wrapper.
 leaf_certificates: fn(m: shared3_mod.Module, contracts: [String], issues: ^[String]) -> [String] {
     ^proofs: [String]{}
+    if leaf_free(m, contracts) { return proofs }
     if !leaf_schema(contracts) {
         issues.push("runtime leaf contracts: missing, reordered or invalid frame")
         return proofs
@@ -492,7 +509,7 @@ leaf_certificates: fn(m: shared3_mod.Module, contracts: [String], issues: ^[Stri
     }
     // A valid but weakened postcondition is not the reviewed contract.
     digest: leaf_crypto.sha256(contracts.join("\n").bytes()).hex()
-    if digest != "26226a37dd8ba558873c7ba009fb8b1c39bae8c599fbef4e65240d9aa5574389" {
+    if digest != "6425121f923934cfbe66988e3f940358444a4d0425ed6fc4c01224323c861f58" {
         issues.push("runtime leaf contracts changed: review and recertify the transition frames")
         return proofs
     }
@@ -533,8 +550,15 @@ leaf_certificates: fn(m: shared3_mod.Module, contracts: [String], issues: ^[Stri
                 if target == "os_syscall_i64" || (templates.contains(target) && target.ends_with("_stack_i64")) {
                     issues.push("{name}: uncontracted syscall")
                 }
-                if target == "os_syscall_forwarded_i64" && (op != .Call || !leaf_forward(f, name, at)) {
-                    issues.push("{name}: unproved forwarded syscall selector")
+                if target == "os_syscall_forwarded_i64" {
+                    if op != .Call || !leaf_forward(f, name, at) {
+                        issues.push("{name}: unproved forwarded syscall selector")
+                        skip
+                    }
+                    leaf: linux_x64_leaves.linux_x64_leaf_index(name.remove_prefix("host_sys_call_"))
+                    forward_body: "{f.param_count} {f.result} {f.slot_type:Debug} {f.op:Debug} {f.dst:Debug} {f.a:Debug} {f.b:Debug} {f.c:Debug} {f.args:Debug}"
+                    proofs.push("forward {name} {LINUX_X64_LEAVES[leaf].number} {leaf_crypto.sha256(forward_body.bytes()).hex()} {contracts[leaf]}")
+                    proved.push(name.copy())
                 }
                 if target == "os_seccomp_reissue_i64" && (op != .Call || name != "host_sys_reissue") {
                     issues.push("{name}: uncontracted seccomp reissue")
@@ -559,6 +583,23 @@ leaf_certificates: fn(m: shared3_mod.Module, contracts: [String], issues: ^[Stri
     leaf_coverage(proved, templates, adapters, ^issues)
     if issues.len() > 0 { return [String]{} }
     proofs
+}
+
+#Test("leaf_contract_proofs: only a unit with no frames and no kernel entry needs no certificate") {
+    ^m: shared3_mod.module_new()
+    ^issues: [String]{}
+    bare: [String]{}
+    assert_eq(leaf_certificates(m, bare, ^issues).len(), 0)
+    assert_eq(issues.len(), 0)
+    // Frames without the runtime's leaves, however few, are still checked.
+    assert_eq(leaf_certificates(m, [String]{"read bytes fd w:$3 n"}, ^issues).len(), 0)
+    assert(issues.len() > 0)
+    // The bridge without its frames is a stale or stripped runtime.
+    issues = [String]{}
+    name: shared3_mod.name_of(^m, "os_syscall_i64")
+    m.functions.push(shared3_mod.function_named(name, name, name, name, 1))
+    assert_eq(leaf_certificates(m, bare, ^issues).len(), 0)
+    assert(issues.contains("runtime leaf contracts: missing, reordered or invalid frame"))
 }
 
 #Test("leaf_contract_proofs: reject permutations, forged results and hidden stores") {
@@ -620,5 +661,7 @@ leaf_certificates: fn(m: shared3_mod.Module, contracts: [String], issues: ^[Stri
     leaf_coverage([String]{"os_read_i64", "os_read_i64", "os_brk_i64"}, [String]{"os_syscall_i64"}, [String]{}, ^issues)
     assert(issues.contains("os_syscall_i64: missing runtime leaf proof"))
     assert(issues.contains("os_write_i64: missing runtime leaf proof"))
+    assert(issues.contains("host_sys_call_chroot: missing runtime leaf proof"))
+    assert(!issues.contains("os_chroot_i64: missing runtime leaf proof"))
     assert(issues.contains("os_brk_i64: unlinked runtime leaf reached linked module"))
 }

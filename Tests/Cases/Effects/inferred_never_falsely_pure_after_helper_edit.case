@@ -17,24 +17,24 @@ step cold: jet build -O0 --incremental --trace-file trace.json --phase-counters 
 exit: 0
 step warm: jet build -O0 --incremental --trace-file trace.json --phase-counters --deny Env tool.jet
 exit: 0
-stderr: ~ "\"phase\":\"inc\",\"build_hit\":1"
+stderr: ~ "\"phase\":\"inc\",\"build_hit\":1" # an unchanged source set reuses the built image
 write: helper.jet = "use sys: core.sys\n\nmessage: fn() -> String { sys.get(\"JET_SAMPLE\") ?? \"missing\" }\n"
 step invalidated: jet build -O0 --incremental --trace-file trace.json --phase-counters --deny Env tool.jet
 exit: 1
-stderr: ~ "\"phase\":\"inc\",\"build_miss\":1"
-stderr: ~ "Jet.ApplicationAuthorityDenied"
+stderr: ~ "\"phase\":\"inc\",\"build_miss\":1" # the helper edit invalidates the built image
+stderr: ~ "Jet.ApplicationAuthorityDenied" # the helper's new Env.Read is refused under --deny Env
 step changed: jet inspect rights tool.jet --json
 exit: 0
 json: stdout doc $.callables[?name="run"][0].inferred_effects #= 2
-stdout: ~ "\"Env.Read\""
+stdout: ~ "\"Env.Read\"" # the helper's new effect reaches run's inferred row
 step first: jet run tool.jet
 exit: 0
 stdout: = "observed\n"
-stderr: ~ "reads environment variables"
+stderr: ~ "reads environment variables" # the first launch reports the new effect
 step again: jet run tool.jet
 exit: 0
 stdout: == first
-stderr: !~ "reads environment variables"
+stderr: !~ "reads environment variables" # an unchanged program does not repeat the notice
 step structured: jet run --json tool.jet
 exit: 0
 stdout: == first
@@ -43,19 +43,19 @@ json: stderr ndjson $[?action="run.effects"][0].effects #= 1
 step refused: jet run -A --deny Env tool.jet
 exit: 1
 stdout: = ""
-stderr: ~ "Jet.ApplicationAuthorityDenied"
-stderr: !~ "note:"
+stderr: ~ "Jet.ApplicationAuthorityDenied" # an earlier notice is not a grant
+stderr: !~ "note:" # a refused launch prints no effect notice
 step build: jet build -A --deny Env tool.jet
 exit: 1
-stderr: ~ "Jet.ApplicationAuthorityDenied"
+stderr: ~ "Jet.ApplicationAuthorityDenied" # the build applies the same denial
 # Change only the imported failure contract. The old successful image
 # cannot stand in for rechecking the now-invalid caller either.
 write: helper.jet = "#Error\nMissing: enum { Value }\nmessage: fn() -> String Missing! { Err(Missing.Value) }\n"
 step failure: jet build -O0 --incremental --trace-file trace.json --phase-counters --deny Env tool.jet
 exit: 1
-stderr: ~ "\"phase\":\"inc\",\"build_miss\":1"
-stderr: ~ "Jet.FallibleWhereValueExpected"
-stderr: ~ "tool.jet:4:"
+stderr: ~ "\"phase\":\"inc\",\"build_miss\":1" # the helper's failure edit invalidates the built image
+stderr: ~ "Jet.FallibleWhereValueExpected" # the caller is rechecked against the new failure contract
+stderr: ~ "tool.jet:4:" # the error points at the unchanged caller
 write: helper.jet = "message: fn() -> String { \"ready\" }\n"
 step restored: jet run --deny Env tool.jet
 exit: 0

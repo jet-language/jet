@@ -227,8 +227,9 @@ host_image_part_label: fn(name: I64) -> I64 {
 // none: a PT_NOTE whose one note has owner "Jet" and type HOST_NOTE_JET_PART
 // and whose descriptor is the part's name, NUL-padded to eight bytes, then
 // the part's bytes. The program headers are the ones the kernel mapped
-// (AT_PHDR, AT_PHNUM), and a note is read at its link-time address: a Jet
-// executable is fixed-address. No file is read.
+// (AT_PHDR, AT_PHNUM), and a note is read at its link-time address plus the
+// load bias. A position-independent host the runtime is linked into has one;
+// a Jet executable is fixed-address and has none. No file is read.
 host_image_part: fn(name: I64) -> I64 {
     table: host_getauxval(I64{3})
     count: host_getauxval(I64{5})
@@ -238,14 +239,24 @@ host_image_part: fn(name: I64) -> I64 {
     if (table == I64{0} || length == I64{0}) { return I64{0} }
     mask: I64{4294967295}
     ^index: I64{0}
+    ^bias: I64{0}
     // AT_PHDR lends the program header table the kernel mapped, AT_PHNUM rows
     // of 56 bytes; a PT_NOTE row's p_vaddr and p_filesz bound its mapped
-    // read-only notes, and a note is read only inside that bound.
+    // read-only notes, and a note is read only inside that bound. A PT_PHDR
+    // row holds the table's own link-time address, so the mapped address less
+    // it is the bias; ELF puts it before every loadable segment, and linkers
+    // put it before the notes.
     loop index < count {
         row: wrapping(table + index * I64{56})
         index = wrapping(index + I64{1})
-        if (rt_text_word(row) & mask != I64{4}) { skip }
-        note: rt_text_word(wrapping(row + I64{16}))
+        segment: rt_text_word(row) & mask
+        if (segment != I64{4} && segment != I64{6}) { skip }
+        address: rt_text_word(wrapping(row + I64{16}))
+        if (segment == I64{6}) {
+            bias = wrapping(table - address)
+            skip
+        }
+        note: wrapping(bias + address)
         size: rt_text_word(wrapping(row + I64{32}))
         if (size < wrapping(I64{16} + label)) { skip }
         head: rt_text_word(note)

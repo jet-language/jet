@@ -47,12 +47,10 @@ sandbox_attributes: fn(block: I64, fd: I64, bits: I64) -> I64 {
 // Clone only this mount (no recursive import of undisclosed submounts).
 // Apply restrictions BEFORE attaching the tree. Both endpoints are pinned,
 // including when a nested grant is mounted below an already attached tree.
+// `source` is borrowed: whoever pinned it closes it.
 sandbox_attach: fn(block: I64, source: I64, target: I64, bits: I64) -> I64 {
     destination: sandbox_pin(block, target)
-    if (destination < I64{0}) {
-        spawn_close(source)
-        return destination
-    }
+    if (destination < I64{0}) { return destination }
     empty: sandbox_empty_path(block)
     tree: host_sys_call_open_tree(HostSysFd{number: source}, empty)
     ^result: tree
@@ -64,7 +62,6 @@ sandbox_attach: fn(block: I64, source: I64, target: I64, bits: I64) -> I64 {
         spawn_close(tree)
     }
     spawn_close(destination)
-    spawn_close(source)
     result
 }
 
@@ -97,26 +94,38 @@ sandbox_device: fn(block: I64, text: I64) -> I64 {
     guest: wrapping(host + I64{1})
     source: sandbox_pin(block, host)
     if (source < I64{0}) { return source }
-    made: sandbox_placeholder(guest, false)
-    if (made < I64{0}) {
-        spawn_close(source)
-        return made
-    }
-    sandbox_attach(block, source, guest, I64{10})
+    ^result: sandbox_placeholder(guest, false)
+    if (result >= I64{0}) { result = sandbox_attach(block, source, guest, I64{10}) }
+    spawn_close(source)
+    result
 }
 
+// Pins every granted source, even those below /tmp, before the new root covers
+// it, and closes each pin exactly once however the setup ends. Rows past
+// `pinned` still hold a path, not a descriptor.
 sandbox_mounts: fn(block: I64) -> I64 {
     count: fd_word(block, I64{88})
     pairs: fd_word(block, I64{96})
-    ^at: I64{0}
-    loop at < count {
-        row: wrapping(pairs + at * I64{16})
-        source: sandbox_pin(block, fd_word(row, I64{0}))
-        if (source < I64{0}) { return source }
-        fd_put(row, I64{0}, source)
-        at = wrapping(at + I64{1})
+    ^pinned: I64{0}
+    ^result: I64{0}
+    loop pinned < count && result >= I64{0} {
+        row: wrapping(pairs + pinned * I64{16})
+        result = sandbox_pin(block, fd_word(row, I64{0}))
+        if (result >= I64{0}) {
+            fd_put(row, I64{0}, result)
+            pinned = wrapping(pinned + I64{1})
+        }
     }
-    // Pin even sources below /tmp before covering it with our new root.
+    if (result >= I64{0}) { result = sandbox_root(block) }
+    loop pinned > I64{0} {
+        pinned = wrapping(pinned - I64{1})
+        spawn_close(fd_word(pairs, wrapping(pinned * I64{16})))
+    }
+    result
+}
+
+// Builds and enters the new root from the pinned sources.
+sandbox_root: fn(block: I64) -> I64 {
     tmp: sandbox_literal(block, I64{448}, rt_static_text("/tmp"))
     kind: HostSysPath{address: sandbox_literal(block, I64{464}, rt_static_text("tmpfs"))}
     options: sandbox_literal(block, I64{480}, rt_static_text("size=67108864,mode=755"))
@@ -147,11 +156,31 @@ sandbox_mounts: fn(block: I64) -> I64 {
     store: sandbox_literal(block, I64{608}, rt_static_text("/nix/store"))
     store_fd: sandbox_pin(block, store)
     if (store_fd < I64{0} && store_fd != I64{-2}) { return store_fd }
+    result = sandbox_attach_all(block, store, store_fd)
+    spawn_close(store_fd)
+    if (result < I64{0}) { return result }
+    dot: sandbox_literal(block, I64{672}, rt_static_text("."))
+    root: sandbox_pin(block, dot)
+    if (root < I64{0}) { return root }
+    result = sandbox_attributes(block, root, I64{7})
+    spawn_close(root)
+    if (result < I64{0}) { return result }
+    result = host_sys_call_chroot(HostSysPath{address: dot})
+    if (result < I64{0}) { return result }
+    host_sys_call_chdir(HostSysPath{address: fd_word(block, I64{176})})
+}
+
+// Attaches the store, when `store_fd` pins one, and every granted source. All
+// the descriptors are the caller's to close.
+sandbox_attach_all: fn(block: I64, store: I64, store_fd: I64) -> I64 {
+    count: fd_word(block, I64{88})
+    pairs: fd_word(block, I64{96})
+    ^result: I64{0}
     if (store_fd >= I64{0}) {
         result = sandbox_placeholder(wrapping(store + I64{1}), true)
         if (result < I64{0}) { return result }
     }
-    at = I64{0}
+    ^at: I64{0}
     loop at < count {
         row: wrapping(pairs + at * I64{16})
         stat: wrapping(block + I64{224})
@@ -176,15 +205,7 @@ sandbox_mounts: fn(block: I64) -> I64 {
         if (result < I64{0}) { return result }
         at = wrapping(at + I64{1})
     }
-    dot: sandbox_literal(block, I64{672}, rt_static_text("."))
-    root: sandbox_pin(block, dot)
-    if (root < I64{0}) { return root }
-    result = sandbox_attributes(block, root, I64{7})
-    spawn_close(root)
-    if (result < I64{0}) { return result }
-    result = host_sys_call_chroot(HostSysPath{address: dot})
-    if (result < I64{0}) { return result }
-    host_sys_call_chdir(HostSysPath{address: fd_word(block, I64{176})})
+    I64{0}
 }
 
 sandbox_landlock_path: fn(block: I64, rules: I64, path: I64, allowed: I64) -> I64 {
@@ -213,6 +234,14 @@ sandbox_landlock: fn(block: I64) -> I64 {
     fd_put(attr, I64{0}, access)
     rules: host_sys_landlock_create_ruleset(HostSysBytes{address: attr, length: I64{8}}, I64{0})
     if (rules < I64{0}) { return rules }
+    ^result: sandbox_landlock_rules(block, rules, access)
+    if (result >= I64{0}) { result = host_sys_landlock_restrict_self(HostSysFd{number: rules}, I64{0}) }
+    spawn_close(rules)
+    result
+}
+
+// Adds every path rule to the ruleset `rules`, which the caller closes.
+sandbox_landlock_rules: fn(block: I64, rules: I64, access: I64) -> I64 {
     ^result: sandbox_landlock_path(block, rules, fd_word(block, I64{176}), I64{13})
     if (result < I64{0}) { return result }
     result = sandbox_landlock_path(block, rules, sandbox_literal(block, I64{688}, rt_static_text("/tmp")), access)
@@ -228,9 +257,7 @@ sandbox_landlock: fn(block: I64) -> I64 {
         }
         at = wrapping(at + I64{1})
     }
-    result = host_sys_landlock_restrict_self(HostSysFd{number: rules}, I64{0})
-    spawn_close(rules)
-    result
+    I64{0}
 }
 
 // One sock_filter per word. Test the syscall number and return EPERM on a

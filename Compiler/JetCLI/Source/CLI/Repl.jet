@@ -358,7 +358,7 @@ check_core: fn(anchor: String, anchor_real: String, source: ^^String, options: b
     if cancelled == .Val(state) && job_cancelled(state) {
         return WorkerReply.Checked{checked: Checked.Refused{report: ""}}
     }
-    compiled: shared5.compile_executable(prepared, None, options, None, color) !! return WorkerReply.Failed{error: err}
+    compiled: shared5.compile_executable(prepared, None, options, None, color, release_aside: false) !! return WorkerReply.Failed{error: err}
     ^checked: Checked.Failed{diagnostics: [foundation.Diagnostic]{}, reports: false}
     if compiled.move() == {
         .Refused(output) -> { checked = Checked.Refused{report: "{output.stderr}"} }
@@ -381,14 +381,16 @@ build_core: fn(anchor: String, anchor_real: String, program: Source, input_start
     if cancelled == .Val(state) && job_cancelled(state) {
         return WorkerReply.Built{checked: Checked.Refused{report: ""}, non_io_effect: false, denied: false, fresh_noticed: [String]{}}
     }
-    compiled: shared5.compile_executable(prepared, None, options, None, color) !! return WorkerReply.Failed{error: err}
+    ^compiled: shared5.compile_executable(prepared, None, options, None, color, release_aside: false) !! return WorkerReply.Failed{error: err}
     if cancelled == .Val(state) && job_cancelled(state) {
         return WorkerReply.Built{checked: Checked.Refused{report: ""}, non_io_effect: false, denied: false, fresh_noticed: [String]{}}
     }
+    // Taken before the match, so the IR build frees the one graph as it goes.
+    checked: shared5.take_lowering_inputs(^compiled)
     if compiled.move() == {
         .Refused(output) -> WorkerReply.Built{checked: Checked.Refused{report: "{output.stderr}"}, non_io_effect: false, denied: false, fresh_noticed: [String]{}}
-        .Checked(result, inputs, snapshot) -> {
-            built_core(anchor, anchor_real, program, input_start, gate, options, invocation, noticed, result, inputs, snapshot, cancelled)
+        .Checked(result, _, snapshot) -> {
+            built_core(anchor, anchor_real, program, input_start, gate, options, invocation, noticed, result, ^^checked, snapshot, cancelled)
         }
     }
 }

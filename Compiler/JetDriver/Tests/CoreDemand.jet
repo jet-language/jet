@@ -129,6 +129,56 @@ JET_DRIVER_TEST_COUNTED_SPELLINGS: [String]{"repeat(2)", "cycle(2)", "drop_last(
     }
 }
 
+#Test("a loop over a text split alone needs no Core cursor; any other use of the split does") {
+    loop split in [String]{"text.split(\",\")", "row.text.split(\",\")", "text./*note*/split(\",\")"} {
+        source: "run: fn(text: String, row: Row) {{\n    loop part in {split} {{ print(part) }}\n}}\n"
+        assert(!jet_driver_test_iter_demand(source)!, "a loop walks the pieces of `{split}` itself")
+    }
+    loop body in [String]{
+        "loop part in text.split(\",\").take(1) {{ print(part) }}",
+        "loop half in xs.split(1) {{ print(half) }}",
+        "parts: text.split(\",\")\n    print(parts.first() ?? \"\")",
+        "print(text.split(\",\").map(fn(part: String) {{ part.len() }}).to_list())",
+        "loop (i, part) in text.split(\",\") {{ print(part) }}",
+        "loop part in cut(text.split(\",\")) {{ print(part) }}",
+    } {
+        source: "run: fn(text: String, xs: [Int], part: String) {{\n    {body}\n}}\n"
+        assert(jet_driver_test_iter_demand(source)!, "`{body}` may run a Core cursor")
+    }
+}
+
+#Test("a probe beside a text split walk alone demands no Core cursor; beside a split or bare cycle that makes an Iter it does") {
+    loop method in shared4.ITER_PROBE_METHODS {
+        walk: "run: fn(text: String) {{\n    loop part in text.split(\",\") {{ print(part) }}\n    print(text.{method}())\n}}\n"
+        assert(!jet_driver_test_iter_demand(walk)!, "the walk keeps no Iter for `.{method}()` to read")
+        loop native in [String]{"\"a,b\".split(\",\")", "[1, 2].cycle()"} {
+            both: "{walk}\nprobe: fn() {{ print({native}.{method}()) }}\n"
+            assert(jet_driver_test_iter_demand(both)!, "`{native}.{method}()` runs a Core terminal")
+            inside: "{walk}\nprobe: fn() {{ print(\"{{{native}.{method}()}}\") }}\n"
+            assert(jet_driver_test_iter_demand(inside)!, "`{native}.{method}()` runs one inside a text too")
+        }
+    }
+    unmade: "cycle: fn() -> Int {{ 1 }}\n\nrun: fn(xs: [Int]) {{ print(xs.len() + cycle()) }}\n"
+    assert(!jet_driver_test_iter_demand(unmade)!, "a free function named cycle makes no Iter")
+}
+
+#Test("declaring or labelling a name that can make an Iter demands no Core cursor") {
+    loop source in [String]{"ViewIter: struct<T> {{}}\n", "Row: struct {{\n    items: Int,\n}}\n\nrun: fn() {{ print(Row{{items: 1}}) }}\n"} {
+        assert(!jet_driver_test_iter_demand(source)!, "a name before `:` makes no Iter: {source}")
+    }
+    typed: "Row: struct {{\n    items: Iter<Int>,\n}}\n"
+    assert(jet_driver_test_iter_demand(typed)!, "the field's type still names one")
+}
+
+#Test("a refused bare marker is recorded apart from an applied one") {
+    applied: jet_driver_test_demand("#Codable\nRow: struct {{\n    n: Int,\n}}\n")!
+    assert_eq(applied.bare_markers, [String]{"Codable"})
+    loop refusal in [String]{"#!Codable", "#[!Equatable, !Codable]"} {
+        refused: jet_driver_test_demand("{refusal}\nRow: struct {{\n    n: Int,\n}}\n")!
+        assert_eq(refused.bare_markers, [String]{"!Codable"})
+    }
+}
+
 #Test("a window adapter alone loads the Core cursor") {
     loop method in [String]{"chunks", "windows"} {
         source: "run: fn() {{ loop row in [1, 2, 3].{method}(2) {{ print(row) }} }}\n"
@@ -193,5 +243,17 @@ jet_driver_test_counted_owner: fn(source: String, owner: String) -> shared4.Load
         assert(!jet_driver_test_loaded(plain, "core.collections.iter"), "an unreached `.{adapter}` stays deferred")
         rounds: jet_driver_test_counted_owner("use tools: core.devtools\nrun: fn() {{ tools.rounds([1, 2]) }}\n", owner)!
         assert(jet_driver_test_loaded(rounds, "core.collections.iter"), "a reached `.{adapter}` loads the cursor module")
+    }
+}
+
+#Test("a Core function's probe of a native Iter alone loads the Core cursor module only once reached") {
+    loop native in [String]{"\"a,b\".split(\",\")", "xs.cycle()"} {
+        loop method in shared4.ITER_PROBE_METHODS {
+            owner: "plain: fn() -> Int {{ 1 }}\n\nprobe: fn(xs: [Int]) {{ print({native}.{method}()) }}\n"
+            plain: jet_driver_test_counted_owner("use tools: core.devtools\nrun: fn() {{ print(tools.plain()) }}\n", owner)!
+            assert(!jet_driver_test_loaded(plain, "core.collections.iter"), "an unreached `{native}.{method}()` stays deferred")
+            probed: jet_driver_test_counted_owner("use tools: core.devtools\nrun: fn() {{ tools.probe([1, 2]) }}\n", owner)!
+            assert(jet_driver_test_loaded(probed, "core.collections.iter"), "a reached `{native}.{method}()` loads the cursor module")
+        }
     }
 }

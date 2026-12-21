@@ -70,6 +70,9 @@ verify_landlock: fn() {
 sync_thread_lock: fn(p: I64) { assert(sync_load(p) == I64{0}) sync_store(p, I64{1}) }
 sync_thread_unlock: fn(p: I64) { assert(sync_load(p) == I64{1}) sync_store(p, I64{0}) }
 startup_claim: fn(p: I64) {}
+// The live ledger page stands in for this thread's TCB: the child mark's
+// word there is the state of descriptor 117, which no probe opens.
+thread_base: fn() -> I64 { leaf_ledger_live }
 startup_release: fn() {}
 trap_what_r0808_text: fn() -> I64 { I64{808} }
 trap_what_r0809_text: fn() -> I64 { I64{809} }
@@ -108,7 +111,21 @@ verify_ledger: fn() {
     range_id: I64{OS_LEAF_INJECT_CLOSE_RANGE}
     leaf_ledger_leave(range_id, z, wide, I64{4}, z, z)
     assert(leaf_ledger_state(wide >> I64{1}) == LEAF_FD_FOREIGN)
+    // Refused, the call retires nothing. Successful, it leaves alone every
+    // number reopened after the kernel closed it, by any owner.
+    jet_rt_leaf_ledger_record_open(I64{70}, z)
+    jet_rt_leaf_ledger_record_open(I64{71}, z)
+    leaf_ledger_enter(range_id, z, wide, z, z, z)
+    leaf_ledger_leave(range_id, z, wide, z, z, I64{-22})
+    jet_rt_leaf_ledger_check_use(I64{70})
+    leaf_ledger_enter(range_id, z, wide, z, z, z)
+    jet_rt_leaf_ledger_record_open(I64{70}, z)
+    jet_rt_leaf_ledger_record_open(I64{71}, I64{1})
     leaf_ledger_leave(range_id, z, wide, z, z, z)
+    assert(leaf_ledger_state(I64{70}) == LEAF_FD_FOREIGN && leaf_ledger_state(I64{71}) == LEAF_FD_OWNED)
+    jet_rt_leaf_ledger_record_close(I64{70}, z)
+    jet_rt_leaf_ledger_record_close(I64{71}, z)
+    assert(floor_stops == I64{4})
     assert(leaf_ledger_state(wide >> I64{1}) == LEAF_FD_CLOSED)
     jet_rt_free(pair, I64{8}, I64{8})
     length: I64{4096}
@@ -118,6 +135,7 @@ verify_ledger: fn() {
     base: os_map_untracked_i64(z, length, I64{3}, I64{34}, I64{-1}, z)
     assert(base > z)
     leaf_ledger_leave(map, z, length, I64{3}, I64{34}, base)
+    assert(leaf_ledger_model_leaked_map(leaf_ledger_live) == base)
     assert(leaf_ledger_span(leaf_ledger_live, base + I64{1}, z, length - I64{1}, true) == LEAF_VERDICT_OK)
     assert(leaf_ledger_span(leaf_ledger_live, base + I64{1}, z, length, true) == LEAF_VERDICT_R0811)
     leaf_ledger_enter(unmap, base, I64{1}, z, z, z)
@@ -128,6 +146,7 @@ verify_ledger: fn() {
     leaf_ledger_enter(unmap, base, length, z, z, z)
     assert(os_unmap_untracked_i64(base, length) == z)
     leaf_ledger_leave(unmap, base, length, z, z, z)
+    assert(leaf_ledger_model_leaked_map(leaf_ledger_live) == I64{-1})
     jet_rt_leaf_ledger_check_shared_write(base, z, I64{1})
     leaf_ledger_check_exit()
     assert(floor_stops == I64{6})
@@ -159,6 +178,21 @@ verify_ledger: fn() {
     leaf_ledger_enter(I64{OS_LEAF_INJECT_IOCTL}, I64{77}, I64{1074041865}, reader, z, z)
     assert(floor_stops == I64{7})
     jet_rt_leaf_ledger_record_close(I64{77}, z)
+    // A spawned child has its own descriptor table: until its mark clears, its
+    // close, use, open and dup change nothing here and stop nothing.
+    open: I64{OS_LEAF_INJECT_OPEN}
+    leaf_ledger_leave(open, z, z, z, z, I64{78})
+    leaf_ledger_child_mark(I64{1})
+    leaf_ledger_enter(I64{OS_LEAF_INJECT_CLOSE}, I64{78}, z, z, z, z)
+    leaf_ledger_enter(I64{OS_LEAF_INJECT_READ}, reader, pair, I64{1}, z, z)
+    leaf_ledger_leave(open, z, z, z, z, I64{79})
+    leaf_ledger_leave(I64{OS_LEAF_INJECT_DUP2}, I64{78}, I64{77}, z, z, I64{77})
+    leaf_ledger_child_mark(z)
+    assert(floor_stops == I64{7})
+    assert(leaf_ledger_state(I64{77}) == LEAF_FD_CLOSED && leaf_ledger_state(I64{78}) == LEAF_FD_FOREIGN && leaf_ledger_state(I64{79}) == LEAF_FD_NONE)
+    // The mark cleared, so this process's own events count again.
+    leaf_ledger_enter(I64{OS_LEAF_INJECT_CLOSE}, I64{78}, z, z, z, z)
+    assert(leaf_ledger_state(I64{78}) == LEAF_FD_CLOSED)
     jet_rt_free(payload, I64{16}, I64{8})
     jet_rt_free(iov, I64{16}, I64{8})
     jet_rt_free(msg, I64{56}, I64{8})

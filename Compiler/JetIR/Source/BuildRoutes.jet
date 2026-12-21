@@ -6384,7 +6384,8 @@ route_text_struct_member: fn(m: ^shared3.Module, p: shared3.Program, ty: foundat
 // Carrier tree projection for compiler-synthesized routes: extends
 // ir_route_carrier_of with Char, Float32 (widened Float param / Word result),
 // InlineRange, Quantity, distinct/alias types, payload-free Tag enums
-// (Ordering), and trait-typed Plugin<T>.
+// (Ordering), trait-typed Plugin<T>, and a generic native provider's handle
+// (KeyRef<T>).
 route_call_carrier_of: fn(m: ^shared3.Module, p: shared3.Program, ty: foundation.TypeID, as_result: Bool, out: ^[runtime_routes.RouteCarrier]) -> Bool {
     untagged: shared3.untag2(m, p, ty)
     if shared3.type_view2(m, p, untagged) == {
@@ -6467,7 +6468,11 @@ route_call_carrier_of: fn(m: ^shared3.Module, p: shared3.Program, ty: foundation
                 out.push(runtime_routes.RouteCarrier{kind: .Text})
                 return true
             }
-            if name != "View" { return false }
+            if name != "View" {
+                handle: shared3.handle_runtime(p, name) ?? return false
+                out.push(runtime_routes.RouteCarrier{kind: .Handle, name: handle.runtime.copy()})
+                return true
+            }
             if shared3.string_view(m, p, untagged) {
                 out.push(runtime_routes.RouteCarrier{kind: .Text})
                 return true
@@ -6597,6 +6602,17 @@ route_carrier_of: fn(m: shared3.Module, p: shared3.Program, ty: foundation.TypeI
             panic("a {name} failure crossed as no handle")
         }
     }
+}
+
+#Test("a synthesized call's generic provider result routes as its runtime handle") {
+    ^m: shared3.module_new()
+    p: shared3.program_standalone()
+    key: foundation.Type.Apply{name: "<corelib>/core.crypto.vault.KeyRef", args: [foundation.Type]{foundation.Type.Int}}
+    found: shared3.intern_tid(^m, p, foundation.Type.Option{inner: key})
+    ^carriers: [runtime_routes.RouteCarrier]{}
+    assert(route_call_carrier_of(^m, p, found, true, ^carriers))
+    assert(carriers.len() == 2 && carriers[0].kind == .Option)
+    assert(carriers[1].kind == .Handle && carriers[1].name == "JetVaultKeyRef")
 }
 
 // The image part route lends the mapped part (IR_ROUTES_FROZEN); any other

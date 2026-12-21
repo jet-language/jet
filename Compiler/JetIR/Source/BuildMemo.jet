@@ -9,8 +9,11 @@
 // opens an entry with copies of the key values, and each return of the body
 // files a copy of its result there (ir_memo_file), dropping any entry Core
 // hands back. Copies a `#Context(allocator:)` block's allocator served move
-// to the heap before filing (BuildMove.jet). Function and trait value keys
-// compare by identity (BuildTypes.jet ir_equal_into). A function that reads
+// to the heap before filing (BuildMove.jet). A function or trait value key
+// compares by identity: its `#Context` block's install token
+// (BuildScopes.jet ir_context_token), as a copy of the value may be a box of
+// its own, or for a function value the one box its copies share when it
+// captures nothing owned (BuildTypes.jet ir_equal_into). A function that reads
 // a non-equatable context key (TEffectContextKey.equatable) keeps no store:
 // its body runs on every call. Core's cache module owns storage, recency,
 // eviction and accounting. IR supplies the static cell and holds its mutex
@@ -128,8 +131,20 @@ memo_enter: fn(m: ^Module, p: Program, b: ^Builder, function: foundation.FnBody)
         keys.push(read)
         size += align8(m.types[row].size)
     }
+    // The index in `keys` of each function value, whose token is just before it.
+    ^functions: [Int]{}
     loop read in function.effects.context_keys {
         if unit_type(m, p, read.ty) { skip }
+        kind: tid_kind(m, p, untag2(m, p, read.ty))
+        if kind == foundation.TypeKind.Fn || kind == foundation.TypeKind.TraitObject {
+            token: context_token(^m, p, ^b, read.key)
+            rows.push(b.f.slot_type[token])
+            offsets.push(size)
+            keys.push(token)
+            size += 8
+            if kind == foundation.TypeKind.TraitObject { skip }
+            functions.push(keys.len())
+        }
         value: context_lookup(^m, p, ^b, read.ty, read.key, span)
         if failed2(b) {
             return
@@ -167,8 +182,17 @@ memo_enter: fn(m: ^Module, p: Program, b: ^Builder, function: foundation.FnBody)
     exit_unless(m, ^b, more, missed)
     differ: open2(^b.f, Op2.Block, b.line)
     loop at in 0..<keys.len() {
+        if functions.contains(at + 1) { skip }
         stored: load_at2(m, ^b, entry, offsets[at], rows[at])
-        if stored >= 0 { equal_into(^m, p, ^b, rows[at], keys[at], stored, differ, true, span) }
+        if stored < 0 { skip }
+        same_box: functions.contains(at)
+        if same_box {
+            token: load_word(p, ^m, ^b, entry, offsets[at - 1])
+            apart: bool_op(p, ^m, ^b, Op2.Ne, keys[at - 1], token)
+            open_if(^b.f, apart, b.line)
+        }
+        equal_into(^m, p, ^b, rows[at], keys[at], stored, differ, true, span)
+        if same_box { end2(^b.f, b.line) }
     }
     if failed2(b) {
         return

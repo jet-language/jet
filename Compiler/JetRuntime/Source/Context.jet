@@ -27,11 +27,11 @@
 //
 // values@32 is the head of the `#ContextKey` value chain, innermost first.
 // A node is the counted box IR BuildScopes.jet ir_context_push_value
-// builds: owners@0, release helper@16 (drops the value, frees the node),
-// key word@24, next@32, value@40. The head slot owns one reference to its
-// node and each node one to its next, so a spawned task's record shares its
-// parent's chain by one retain (context_inherit) and a parent's pop never
-// frees a node a task still sees. `context.get` (ir_context_get) copies the
+// builds: owners@0, install token@8 (jet_ctx_value_push), release helper@16
+// (drops the value, frees the node), key word@24, next@32, value@40. The
+// head slot owns one reference to its node and each node one to its next, so
+// a spawned task's record shares its parent's chain by one retain
+// (context_inherit) and a parent's pop never frees a node a task still sees. `context.get` (ir_context_get) copies the
 // value of the first node with its key (jet_ctx_value_find).
 CONTEXT_TCB_SLOT: I64{48}
 
@@ -50,6 +50,8 @@ CONTEXT_ALLOCATOR: I64{24}
 CONTEXT_VALUES: I64{32}
 
 CONTEXT_SCRATCH: I64{40}
+
+CONTEXT_NODE_TOKEN: I64{8}
 
 CONTEXT_NODE_RELEASE: I64{16}
 
@@ -1100,6 +1102,9 @@ context_frame_push_text: fn(target: I64) {
 // front of the current record's chain, taking over the head's reference.
 // For CONTEXT_DIR_KEY, resolves relative paths against the enclosing context
 // dir before linking; for CONTEXT_ENV_KEY, validates every key and value.
+// Any other node with no code at 8 takes a fresh token there, which no other
+// node of the process ever has: a `#Memo` key knows the block that set a
+// function or trait value by it (IR BuildMemo.jet ir_memo_enter).
 #Export(c) jet_ctx_value_push: fn(node: I64) {
     key: sync_load(wrapping(node + CONTEXT_NODE_KEY))
     ^linked: node
@@ -1113,6 +1118,8 @@ context_frame_push_text: fn(target: I64) {
     } else if (key == CONTEXT_ENV_KEY) {
         linked = context_env_from_map(node)
         context_env_validate_node(linked)
+    } else if (sync_load(wrapping(node + CONTEXT_NODE_TOKEN)) == I64{0}) {
+        sync_store(wrapping(node + CONTEXT_NODE_TOKEN), deadline_token_fresh())
     }
     head: wrapping(context_current() + CONTEXT_VALUES)
     sync_store(wrapping(linked + CONTEXT_NODE_NEXT), sync_load(head))

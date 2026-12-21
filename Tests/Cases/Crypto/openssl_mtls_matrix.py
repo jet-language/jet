@@ -50,7 +50,7 @@ def exercise(control):
                 shutil.copyfile(f'ec-client.{kind}.pem', f'localhost.{kind}.pem')
         previous = client
         try:
-            tls.engine_cell(control, 'openssl', *params)
+            tls.engine_cell(control, 'openssl', *params, ecdsa_client=client == 'ecdsa')
         except (ValueError, sp.TimeoutExpired) as error:
             failed += 1
             print('FAIL', client, *params, error, flush=True)

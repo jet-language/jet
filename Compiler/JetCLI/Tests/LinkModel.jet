@@ -114,6 +114,64 @@ cli_out: fn(args: [String]) -> String Err! {
     assert(json_out.contains("\"linkage\":\"dynamic\""))
 }
 
+// One built entry: its executable path, or why the build refused it.
+priv BuiltEntry: struct {
+    ok: Bool,
+    path: String,
+    err: String,
+}
+
+// Compile `entry` under the build flags `flag_words` and link it to
+// `{work}/{out_name}` against the runtime of `runtime_dir`.
+priv build_one: fn(entry: String, flag_words: [String], out_name: String, work: String, runtime_dir: String) -> BuiltEntry Err! {
+    resolved: if build_options.build_option_flags(flag_words) == {
+        .Resolved(given, _) -> build_options.options_resolve("build", "", given.written)
+        .Refused(_, what, _) -> {
+            return BuiltEntry{ok: false, path: "", err: what}
+        }
+    }
+    options: if resolved.move() == {
+        .Resolved(settled, _) -> settled
+        .Refused(_, what, _) -> {
+            return BuiltEntry{ok: false, path: "", err: what}
+        }
+    }
+    prepared: shared5.prepare_overlays(entry, entry, [source_documents.SourceDocument]{}, false, None, shared4.CompileMode.Program)
+    if prepared.move() == {
+        .Refused(refusal) -> BuiltEntry{ok: false, path: "", err: refusal.stderr.copy()}
+        .Prepared(request, snapshot) -> {
+            sources: shared5.native_c_sources(snapshot, options) !! return BuiltEntry{ok: false, path: "", err: err.message.copy()}
+            front: shared5.lowering_inputs2(request.move(), None)!
+            inputs: front.inputs.move() ?? return BuiltEntry{ok: false, path: "", err: "no lowering inputs"}
+            ^census: [shared4.Row]{}
+            out_path: "{work}/{out_name}"
+            linked: host_mod.native_executable(front.compile, inputs, None, sources, options, runtime_dir, out_path, backend.LINK_BASE, ^census, entry, snapshot.roots[0].canonical_path, [String]{}, None, [emission.X64DebugSource]{})
+            if census.len() > 0 { return BuiltEntry{ok: false, path: "", err: "ICE ({census.len()} rows)"} }
+            if linked.move() == {
+                .Image(executable) -> {
+                    bytes: backend.x64_executable_bytes(executable.move())
+                    cli_files.write_bytes(out_path, bytes) !! panic("write binary: {err:Debug}")
+                    cli_files.set_mode(out_path, 0o755) !! panic("chmod binary: {err:Debug}")
+                    BuiltEntry{ok: true, path: out_path, err: ""}
+                }
+                .Inputs(_, _) -> BuiltEntry{ok: false, path: "", err: "unexpected link hook inputs"}
+                .Failed(failure) -> {
+                    message: if failure.move() == {
+                        .Foreign(what) -> what
+                        .Plugin(what) -> what
+                        .Runtime(what) -> what
+                        .RuntimeKey(what) -> what
+                        .Write(what) -> what
+                        .NoEntry -> "no entry"
+                        .Faulted -> "faulted"
+                    }
+                    BuiltEntry{ok: false, path: "", err: message}
+                }
+            }
+        }
+    }
+}
+
 #Test("LinkModel end-to-end static, dynamic, fn build override, and canonical z closure across O0/O1/O2") {
     root: model_test_root()
     jet_bin: cli_sys.get("JET") ?? return
@@ -127,59 +185,9 @@ cli_out: fn(args: [String]) -> String Err! {
     scratch: cli_files.temp_dir("jet-linkmodel-e2e") !! panic("temp_dir: {err:Debug}")
     work: scratch.path
 
-    // Helper: compile & link one entry under options, returning built path or error message.
-    build_one: fn(entry: String, flag_words: [String], out_name: String) -> {ok: Bool, path: String, err: String} {
-        prepared: shared5.prepare_overlays(entry, entry, [source_documents.SourceDocument]{}, false, None, shared4.CompileMode.Program)
-        if prepared == .Refused(refusal) { return {ok: false, path: "", err: refusal.stderr.copy()} }
-        req_and_snap: if prepared == {
-            .Prepared(req, snap) -> {req: req, snap: snap}
-            .Refused(_) -> panic("unreachable")
-        }
-        written: if build_options.build_option_flags(flag_words) == {
-            .Resolved(given, _) -> given.written
-            .Refused(_, what, _) -> {
-                return {ok: false, path: "", err: what}
-            }
-        }
-        options: if build_options.options_resolve("build", "", written) == {
-            .Resolved(opt, _) -> opt
-            .Refused(_, what, _) -> {
-                return {ok: false, path: "", err: what}
-            }
-        }
-        sources: shared5.native_c_sources(req_and_snap.snap, options) !! return {ok: false, path: "", err: err.message.copy()}
-        front: shared5.lowering_inputs2(req_and_snap.req, None)!
-        inputs: front.inputs.move() ?? return {ok: false, path: "", err: "no lowering inputs"}
-        ^census: [shared4.Row]{}
-        out_path: "{work}/{out_name}"
-        linked: host_mod.native_executable(front.compile, inputs, None, sources, options, runtime_dir, out_path, backend.LINK_BASE, ^census, entry, req_and_snap.snap.roots[0].canonical_path, [String]{}, None, [emission.X64DebugSource]{})
-        if census.len() > 0 { return {ok: false, path: "", err: "ICE ({census.len()} rows)"} }
-        if linked == {
-            .Image(exe) -> {
-                bytes: backend.x64_executable_bytes(exe)
-                cli_files.write_bytes(out_path, bytes) !! panic("write binary: {err:Debug}")
-                cli_files.set_mode(out_path, 0o755) !! panic("chmod binary: {err:Debug}")
-                return {ok: true, path: out_path, err: ""}
-            }
-            .Inputs(_, _) -> return {ok: false, path: "", err: "unexpected link hook inputs"}
-            .Failed(failure) -> {
-                msg: if failure == {
-                    .Foreign(m) -> m
-                    .Plugin(w) -> w
-                    .Runtime(w) -> w
-                    .RuntimeKey(w) -> w
-                    .Write(w) -> w
-                    .NoEntry -> "no entry"
-                    .Faulted -> "faulted"
-                }
-                return {ok: false, path: "", err: msg}
-            }
-        }
-    }
-
     // 1. Pure Jet static vs --linkage dynamic
     pure_entry: "{root}/Tests/Cases/LinkModel/DefaultsAndOverride.fixture/pure/main.jet"
-    pure_static: build_one(pure_entry, [String]{}, "pure_static")!
+    pure_static: build_one(pure_entry, [String]{}, "pure_static", work, runtime_dir)!
     assert(pure_static.ok, "pure static failed: {pure_static.err}")
     pure_static_elf: audit_foreign.elf_loader(cli_files.read_bytes(pure_static.path) !! panic("read")) !! panic("elf")
     assert(!pure_static_elf.dynamic)
@@ -188,7 +196,7 @@ cli_out: fn(args: [String]) -> String Err! {
     assert(r1.success)
     assert_eq(r1.output, "pure-ok\n")
 
-    pure_dyn: build_one(pure_entry, [String]{"--linkage", "dynamic"}, "pure_dyn")!
+    pure_dyn: build_one(pure_entry, [String]{"--linkage", "dynamic"}, "pure_dyn", work, runtime_dir)!
     assert(pure_dyn.ok, "pure dynamic failed: {pure_dyn.err}")
     pure_dyn_elf: audit_foreign.elf_loader(cli_files.read_bytes(pure_dyn.path) !! panic("read")) !! panic("elf")
     assert(pure_dyn_elf.dynamic)
@@ -200,7 +208,7 @@ cli_out: fn(args: [String]) -> String Err! {
 
     // 2. Bundled C static default vs per-part dynamic override (libhelper.so)
     bundled_entry: "{root}/Tests/Cases/LinkModel/DefaultsAndOverride.fixture/bundled/main.jet"
-    b_static: build_one(bundled_entry, [String]{}, "bundled_static")!
+    b_static: build_one(bundled_entry, [String]{}, "bundled_static", work, runtime_dir)!
     assert(b_static.ok, "bundled static failed: {b_static.err}")
     b_static_elf: audit_foreign.elf_loader(cli_files.read_bytes(b_static.path) !! panic("read")) !! panic("elf")
     assert(!b_static_elf.dynamic)
@@ -208,7 +216,7 @@ cli_out: fn(args: [String]) -> String Err! {
     assert(r3.success)
     assert_eq(r3.output, "42\n")
 
-    b_dyn: build_one(bundled_entry, [String]{"--link-parts", "helper=dynamic"}, "bundled_dyn")!
+    b_dyn: build_one(bundled_entry, [String]{"--link-parts", "helper=dynamic"}, "bundled_dyn", work, runtime_dir)!
     assert(b_dyn.ok, "bundled dynamic failed: {b_dyn.err}")
     b_dyn_elf: audit_foreign.elf_loader(cli_files.read_bytes(b_dyn.path) !! panic("read")) !! panic("elf")
     assert(b_dyn_elf.dynamic)
@@ -223,13 +231,13 @@ cli_out: fn(args: [String]) -> String Err! {
     zflag_entry: "{root}/Tests/Cases/LinkModel/NativeClosureFeedsLinker.fixture/z_flag/main.jet"
     missing_entry: "{root}/Tests/Cases/LinkModel/NativeClosureFeedsLinker.fixture/missing_pkg/main.jet"
     loop level in ([String]{"-O0", "-O1", "-O2"}) {
-        res_static: build_one(app_entry, [String]{level.copy()}, "z_app_{level}")!
+        res_static: build_one(app_entry, [String]{level.copy()}, "z_app_{level}", work, runtime_dir)!
         assert(res_static.ok, "z closure {level} failed: {res_static.err}")
         run_s: cli_process.cmd([String]{res_static.path.copy()}).run() !! panic("run")
         assert(run_s.success)
         assert_eq(run_s.output, "37\n")
 
-        res_dyn: build_one(app_entry, [String]{level.copy(), "--link-parts", "z=dynamic"}, "z_app_dyn_{level}")!
+        res_dyn: build_one(app_entry, [String]{level.copy(), "--link-parts", "z=dynamic"}, "z_app_dyn_{level}", work, runtime_dir)!
         assert(res_dyn.ok, "z closure dyn {level} failed: {res_dyn.err}")
         dyn_elf: audit_foreign.elf_loader(cli_files.read_bytes(res_dyn.path) !! panic("read")) !! panic("elf")
         assert(dyn_elf.dynamic)
@@ -238,13 +246,13 @@ cli_out: fn(args: [String]) -> String Err! {
         assert(run_d.success, "run_d failed code={run_d.code} out={run_d.output} err={run_d.errors}")
         assert_eq(run_d.output, "37\n")
 
-        res_flag: build_one(zflag_entry, [String]{level.copy(), "--link-args", "-lz"}, "z_flag_{level}")!
+        res_flag: build_one(zflag_entry, [String]{level.copy(), "--link-args", "-lz"}, "z_flag_{level}", work, runtime_dir)!
         assert(res_flag.ok, "z flag {level} failed: {res_flag.err}")
         run_f: cli_process.cmd([String]{res_flag.path.copy()}).run() !! panic("run")
         assert(run_f.success)
         assert_eq(run_f.output, "37\n")
 
-        res_miss: build_one(missing_entry, [String]{level.copy()}, "miss_{level}")!
+        res_miss: build_one(missing_entry, [String]{level.copy()}, "miss_{level}", work, runtime_dir)!
         assert(!res_miss.ok, "missing dep must fail")
         assert(res_miss.err.contains("ghostlib"), "missing error must name ghostlib: {res_miss.err}")
     }

@@ -623,7 +623,7 @@ print_issues: fn(path: String) {
 }
 
 // AuditLeaf replays the reachable, pre-inlining IR. Derive the required
-// receipt independently of the records it happened to emit. All 175 frames
+// receipt independently of the records it happened to emit. All 180 frames
 // (including traced-only calls) contribute to the reviewed header.
 LeafCoverage: struct {
     header: String,
@@ -642,7 +642,7 @@ leaf_coverage: fn(root: String) -> LeafCoverage {
     }
     frames: [loop line in source.lines() if line.starts_with("// leaf ") { line.removeprefix("// leaf ").copy() }]
     digest: crypto.sha256(frames.join("\n").bytes()).hex()
-    if frames.len() != 175 || digest != "26226a37dd8ba558873c7ba009fb8b1c39bae8c599fbef4e65240d9aa5574389" {
+    if frames.len() != 180 || digest != "6425121f923934cfbe66988e3f940358444a4d0425ed6fc4c01224323c861f58" {
         fail("runtime leaf contracts incomplete or not reviewed")
     }
     // No direct wrapper, or discharged by an adapter or assembly template.
@@ -650,11 +650,17 @@ leaf_coverage: fn(root: String) -> LeafCoverage {
     // Direct wrappers outside the runtime export closure. A change in either
     // direction must update this inventory, not silently change coverage.
     unlinked: [String]{"brk", "dup3", "personality", "ptrace", "signalfd4"}
+    // Discharged by the one typed caller of the forwarding adapter.
+    forwarded: [String]{"capset", "chroot", "mount_setattr", "move_mount", "open_tree"}
     ^rows: [String]{}
     loop frame in frames {
         name: frame.partition(" ").head
         number: numbers.get(name) ?? fail("no syscall number for {name}")
         if indirect.contains(name) || unlinked.contains(name) { skip }
+        if forwarded.contains(name) {
+            rows.push("forward host_sys_call_{name} {number} - {frame}")
+            skip
+        }
         stem: if name == {
             "mmap" -> "map_untracked"
             "munmap" -> "unmap_untracked"
@@ -669,7 +675,7 @@ leaf_coverage: fn(root: String) -> LeafCoverage {
     rows.sort()
     // SHA-256 of the seven sorted `asm NAME SHA256(code)` lines from the
     // reviewed register/byte templates, joined with LF and no final LF.
-    LeafCoverage{header: "leaf-word/v1 {digest}", rows: rows.move(), assembly: "17b618148e354ff1a4a2769a2064c9bfe809f3e2a2f8ec97ac604a3882f49175"}
+    LeafCoverage{header: "leaf-word/v1 {digest}", rows: rows.move(), assembly: "61a6d59cc9f79c07eff585fc913a633eeb3d0ad58ceea154145279019a54d950"}
 }
 
 // Keep multiplicity: a second proof of one leaf cannot replace another.
@@ -686,7 +692,7 @@ leaf_records_match: fn(text: String, coverage: LeafCoverage) -> Bool {
             skip
         }
         ^parts: line.split(" ").to_list()
-        slot: if line.starts_with("direct ") { 3 } else { 2 }
+        slot: if line.starts_with("direct ") || line.starts_with("forward ") { 3 } else { 2 }
         if parts.len() <= slot || parts[slot].count_bytes() != 64 || !re.full_match(Regex{[0-9a-f]+}, parts[slot]) { return false }
         parts[slot] = "-"
         rows.push(parts.join(" "))
@@ -709,15 +715,18 @@ leaf_seal: fn(recipe: String, proofs: String, object_hash: String, pack_hash: St
     code: "asm os_syscall_i64 {crypto.sha256("code".bytes()).hex()}"
     coverage: LeafCoverage{
         header: "leaf-word/v1 frames",
-        rows: [String]{"adapter os_writev_i64 -", "direct os_read_i64 0 - read bytes fd w:$3 n"},
+        rows: [String]{"adapter os_writev_i64 -", "direct os_read_i64 0 - read bytes fd w:$3 n", "forward host_sys_call_chroot 161 - chroot raw r:z"},
         assembly: crypto.sha256(code.bytes()).hex(),
     }
     direct: "direct os_read_i64 0 {body} read bytes fd w:$3 n"
     prefix: "{coverage.header}\n{code}\nadapter os_writev_i64 {adapter}"
-    text: "{prefix}\n{direct}"
+    forward: "forward host_sys_call_chroot 161 {body} chroot raw r:z"
+    text: "{prefix}\n{direct}\n{forward}"
     assert(leaf_records_match(text, coverage))
     assert(!leaf_records_match(prefix, coverage))
     assert(!leaf_records_match("{text}\n{direct}", coverage))
+    assert(!leaf_records_match("{prefix}\n{direct}", coverage))
+    assert(!leaf_records_match(text.replace("chroot 161", "chroot 165"), coverage))
     assert(!leaf_records_match(text.replace("frames", "stale"), coverage))
     assert(!leaf_records_match(text.replace("w:$3", "r:$3"), coverage))
     assert(!leaf_records_match(text.replace("os_read_i64 0", "os_read_i64 1"), coverage))
@@ -729,6 +738,8 @@ leaf_seal: fn(recipe: String, proofs: String, object_hash: String, pack_hash: St
     assert(seal != leaf_seal("recipe", text, "changed-object", "pack", "image"))
     assert(seal != leaf_seal("recipe", text, "object", "changed-pack", "image"))
     assert(seal != leaf_seal("recipe", text, "object", "pack", ""))
+    // The empty receipt of a unit that states no leaf frames.
+    assert(!leaf_records_match("", coverage))
 }
 
 PACK_CACHE_FILES: [String]{

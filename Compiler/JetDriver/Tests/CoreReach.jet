@@ -197,6 +197,50 @@ reach_test_load_demand: fn(source: String) -> shared4.LoadResult Err! {
     assert(!reach_test_has_module(sized, "core.collections.iter"), "a List's length needs no cursor")
 }
 
+// A Core type and its methods are always reached, so what they spell decides
+// whether every program loads a module.
+#Test("a Core type that walks a text split, declares an Iter type or refuses a codec loads neither module; a reached cursor or codec does") {
+    owner: "plain: fn() -> Int {{ 1 }}\n\nprefix: fn(xs: [Int]) -> [Int] {{ xs.take(1).to_list() }}\n\n#[!Equatable, !Codable]\nPath: struct {{\n    text: String,\n\n    parts: fn(self) -> [String] {{\n        ^found: [String]{{}}\n        loop part in self.text.split(\".\") {{ found.push(part) }}\n        found\n    }}\n}}\n"
+    plain: reach_test_load_leaks("tools.plain()", owner)!
+    assert(!reach_test_has_module(plain, "core.collections.iter"), "an unreached cursor beside the walk stays deferred")
+    assert(!reach_test_has_module(plain, "core.encoding.codable"), "a refusal needs no codec")
+    declared: reach_test_load_leaks("tools.plain()", "plain: fn() -> Int {{ 1 }}\n\npriv ViewIter: struct<T> {{}}\n")!
+    assert(!reach_test_has_module(declared, "core.collections.iter"), "a declaration makes no Iter")
+    prefix: reach_test_load_leaks("tools.prefix([1])", owner)!
+    assert(reach_test_has_module(prefix, "core.collections.iter"), "a reached cursor loads its module")
+    applied: reach_test_load_leaks("tools.plain()", "plain: fn() -> Int {{ 1 }}\n\n#Codable\nPath: struct {{\n    text: String,\n}}\n")!
+    assert(reach_test_has_module(applied, "core.encoding.codable"), "an applied marker loads its declaration")
+    bound: reach_test_load_leaks("tools.plain()", "plain: fn() -> Int {{ 1 }}\n\nPath: struct {{\n    text: String,\n\n    head: fn(self) -> String {{\n        parts: self.text.split(\".\")\n        parts.first() ?? \"\"\n    }}\n}}\n")!
+    assert(reach_test_has_module(bound, "core.collections.iter"), "a bound split can be probed")
+}
+
+#Test("a Core type's text length beside its split walk loads no cursor; a reached probe of a split or bare cycle does") {
+    walk: "plain: fn() -> Int {{ 1 }}\n\nPath: struct {{\n    text: String,\n    items: Int,\n\n    parts: fn(self) -> Int {{\n        ^count: self.text.len()\n        loop part in self.text.split(\".\") {{ count += part.len() }}\n        count\n    }}\n}}\n"
+    plain: reach_test_load_leaks("tools.plain()", walk)!
+    assert(!reach_test_has_module(plain, "core.collections.iter"), "the walk keeps no Iter for `len` to read")
+    owner: "plain: fn() -> Int {{ 1 }}\n\nhead: fn() -> String {{ \"a,b\".split(\",\").first() ?? \"\" }}\n\nturn: fn(xs: [Int]) -> Int {{ xs.cycle().first() ?? 0 }}\n"
+    unreached: reach_test_load_leaks("tools.plain()", owner)!
+    assert(!reach_test_has_module(unreached, "core.collections.iter"), "an unreached probe stays deferred")
+    loop call in [String]{"tools.head()", "tools.turn([1])"} {
+        reached: reach_test_load_leaks(call, owner)!
+        assert(reach_test_has_module(reached, "core.collections.iter"), "`{call}` runs a Core terminal")
+    }
+}
+
+// The load of a program that prints `call` beside `core.devtools`, whose
+// text is `owner`, and stand-in cursor and codec modules.
+reach_test_load_leaks: fn(call: String, owner: String) -> shared4.LoadResult Err! {
+    ^request: reach_test_request("use tools: core.devtools\nrun: fn() {{ print({call}) }}\n")
+    request.core_sources = [shared4.CoreSource]{
+        {module_name: "core.devtools", alias: "core_devtools", path: "Core/devtools-reach.jet", owner: "", owned_members: [String]{}, runtime: false, text: shared4.core_text(owner)},
+        {module_name: "core.collections.iter", alias: "core_collections_iter", path: "Core/iter-reach.jet", owner: "", owned_members: [String]{}, runtime: false, text: shared4.core_text("cursor: fn() -> Int {{ 2 }}\n")},
+        {module_name: "core.encoding.codable", alias: "core_core_encoding_codable", path: "Core/codable-reach.jet", owner: "", owned_members: [String]{}, runtime: false, text: shared4.core_text("Codable: struct {{}}\n")},
+    }
+    load: shared4.load2(request)!
+    assert(load.complete && !shared4.has_errors2(load.diagnostics))
+    load
+}
+
 // Only lookup reaches the private part. Neither caller names core.mem.
 reach_test_load_memo_part: fn(member: String, part: String) -> shared4.LoadResult Err! {
     ^request: reach_test_request("use tools: core.devtools\nrun: fn() {{ print(tools.{member}()) }}\n")

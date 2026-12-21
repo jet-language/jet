@@ -180,8 +180,8 @@ os_mprotect_i64: fn(address: I64, bytes: I64, protection: I64) -> I64 {
 
 // rt_sigprocmask(2) by value: `set` is the new mask word and the result is
 // the old one. Both words live on the stack, so it needs no heap and serves
-// before allocation starts and inside a signal handler. `how` is SIG_BLOCK
-// (0), SIG_UNBLOCK (1) or SIG_SETMASK (2), so the call cannot fail.
+// before allocation starts and inside a signal handler. `how` is SIG_BLOCK (0),
+// SIG_UNBLOCK (1) or SIG_SETMASK (2); a refused call (seccomp) is its -errno.
 os_rt_sigprocmask_i64: fn(how: I64, set: I64) -> I64 {
     #Raw("rt_sigprocmask(2) reads the new mask from one stack word and writes the old into another; neither outlives the call") {
         os_sigprocmask_stack_i64(how, set)
@@ -3030,8 +3030,8 @@ os_sigaction_stack_i64: fn(signal: I64, handler: I64, flags: I64, restorer: I64,
     """
 }
 
-// rt_sigprocmask(2) with the new mask in one stack word and the old mask
-// written to a second, which is the result; the mask is eight bytes wide.
+// rt_sigprocmask(2): the old mask word, or -errno. A refused call leaves the old
+// word 0; no mask is an -errno, as the kernel never blocks SIGKILL or SIGSTOP.
 #[Raw("the syscall reads one stack word and writes another; it retains no pointer and all pushes are balanced before return"), FFI(asm)]
 os_sigprocmask_stack_i64: fn(how: I64, set: I64) -> I64 {
     """
@@ -3039,23 +3039,23 @@ os_sigprocmask_stack_i64: fn(how: I64, set: I64) -> I64 {
     push rsi
     push rdx
     push r10
-    push {how}
     push {set}
-    pop rax
+    push {how}
     pop rdi
-    push rax
     mov rsi, rsp
+    mov rax, 0
     push rax
     mov rdx, rsp
     mov r10, 8
     mov rax, 14
     syscall
-    pop rax
+    pop rcx
     pop r10
     pop r10
     pop rdx
     pop rsi
     pop rdi
+    or rax, rcx
     mov rax, rax ; -> return
     ; clobbers rcx, r11
     """

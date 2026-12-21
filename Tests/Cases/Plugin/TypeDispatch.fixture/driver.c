@@ -2,12 +2,16 @@
 #define JET_LIBRARY_LOADER
 #include "consumer.h"
 #include "shapes.h"
+#include "strangers.h"
 #include <assert.h>
 #include <errno.h>
 
-/* Only the host archive is linked. The producer supplies every guest call,
+/* Only the host archive is linked. Each producer supplies its own calls,
    including the release of its returned bytes, through the pinned image. */
-#define LOAD(name) __typeof__(&name) guest_##name = dlsym(lib.image, #name); assert(guest_##name)
+#define LOAD_FROM(owner, lib, name) __typeof__(&name) owner##_##name = dlsym(lib.image, #name); assert(owner##_##name)
+#define LOAD(name) LOAD_FROM(guest, lib, name)
+
+static bool readable(const char *path) { return path != NULL; }
 
 static void show(const char *label, JetText text, void (*release)(JetText)) {
     assert(text.ptr);
@@ -25,7 +29,7 @@ static void reject_tampered(shapes_library *lib, uint8_t *bytes, size_t n, uint8
 }
 
 int main(int argc, char **argv) {
-    assert(argc == 2);
+    assert(argc == 3);
     FILE *input = fopen(argv[1], "rb");
     assert(input && !fseek(input, 0, SEEK_END));
     long length = ftell(input);
@@ -50,10 +54,12 @@ int main(int argc, char **argv) {
     if (!shapes_open(&lib)) { fprintf(stderr, "%s\n", dlerror()); return 1; }
     LOAD(make_circle);
     LOAD(make_outline);
-    LOAD(make_hidden);
+    LOAD(make_badge);
+    LOAD(make_ticket);
     LOAD(guest_circle);
     LOAD(guest_outline);
-    LOAD(guest_hidden);
+    LOAD(guest_badge);
+    LOAD(guest_ticket);
     LOAD(jet_text_free);
     JetValue circle = guest_make_circle(5);
     JetValue outline = guest_make_outline(3);
@@ -70,16 +76,42 @@ int main(int argc, char **argv) {
     JetValue bumped = host_bump(circle);
     assert(bumped.type_id == circle.type_id && jet_accepts_guest_circle_0(bumped));
     show("roundtrip", guest_guest_circle(bumped), guest_jet_text_free);
-    JetValue hidden = guest_make_hidden(9);
-    show("lib_hidden", guest_guest_hidden(hidden), guest_jet_text_free);
-    if (jet_accepts_host_circle_0(hidden) || jet_accepts_host_outline_0(hidden) || jet_accepts_host_local_0(hidden)) return 2;
-    else puts("host_hidden: else");
+    /* The library's own types, one number each: only the identity differs. */
+    JetValue badge = guest_make_badge(7);
+    JetValue ticket = guest_make_ticket(7);
+    assert(badge.type_id != ticket.type_id && badge.type_id != circle.type_id);
+    assert(jet_accepts_host_badge_0(badge) && !jet_accepts_host_badge_0(ticket) && !jet_accepts_host_circle_0(badge));
+    show("lib_badge", guest_guest_badge(badge), guest_jet_text_free);
+    show("host_badge", host_badge(badge), jet_text_free);
+    JetValue promoted = host_promote(badge);
+    assert(promoted.type_id == badge.type_id && jet_accepts_guest_badge_0(promoted));
+    show("badge_roundtrip", guest_guest_badge(promoted), guest_jet_text_free);
+    show("lib_ticket", guest_guest_ticket(ticket), guest_jet_text_free);
+    show("host_ticket", host_ticket(ticket), jet_text_free);
+    strangers_library strangers = {-1, NULL};
+    assert(strangers_prepare_file(&strangers, argv[2], readable, NULL));
+    if (!strangers_open(&strangers)) { fprintf(stderr, "%s\n", dlerror()); return 1; }
+    LOAD_FROM(stranger, strangers, make_hidden);
+    LOAD_FROM(stranger, strangers, stranger_hidden);
+    LOAD_FROM(stranger, strangers, jet_text_free);
+    JetValue hidden = stranger_make_hidden(7);
+    show("lib_hidden", stranger_stranger_hidden(hidden), stranger_jet_text_free);
+    /* The host graph never declares this type, so each host export refuses
+       it before its Jet body runs. */
+    assert(!jet_accepts_host_circle_0(hidden) && !jet_accepts_host_outline_0(hidden) && !jet_accepts_host_local_0(hidden));
+    assert(!jet_accepts_host_badge_0(hidden) && !jet_accepts_host_ticket_0(hidden));
     errno = 0;
     assert(!host_circle(hidden).ptr && errno == EINVAL);
+    errno = 0;
+    assert(!host_ticket(hidden).ptr && errno == EINVAL);
     jet_value_free(hidden);
+    jet_value_free(promoted);
+    jet_value_free(ticket);
+    jet_value_free(badge);
     jet_value_free(bumped);
     jet_value_free(outline);
     jet_value_free(circle);
+    strangers_close(&strangers);
     shapes_close(&lib);
     assert(!shapes_open(&lib));
     return 0;

@@ -954,14 +954,17 @@ copy_site_check_field: fn(type_delta: ^[foundation.InternerDelta], tables: found
 
 // A tuple can contain loans. For an owned local with no implicit clone,
 // record the move before checking the next field and hand the same move
-// to lowering. A borrowed place keeps its lender and its cleanup.
+// to lowering. A generic body is checked once for every type argument, and
+// a type parameter reads as cloneable there, so a type naming one moves too:
+// a kept name would share handles its argument holds with the tuple. A
+// borrowed place keeps its lender and its cleanup.
 copy_site_tuple_value: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, source: foundation.ExprNode, value: ^^TExpr, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> TExpr? {
     if !(value.kind == .Local(_)) { return Val(value.move()) }
     name: unparen(tables, check.tables_own, source)
     site: copy_site_owned_ident(tables, name, program, check) ?? return Val(value.move())
     if site.borrowed { return Val(value.move()) }
     facts: classify(^type_delta, site.ty, Intent.Clone, environment, program, check.context.generic_params, false)
-    if facts.accepted { return Val(value.move()) }
+    if facts.accepted && !ownership_type_mentions_generic(program.registration_graph.interner, type_delta, site.ty, check.context.generic_params) { return Val(value.move()) }
     if !ownership_mark_unmarked_move(^type_delta, tables, check.tables_own, program, environment, ^check.state, name, check.scopes, "the tuple literal", ^check.diagnostics) {
         return None
     }

@@ -2152,3 +2152,97 @@ priv vo_record: fn(m: ^shared3.Module, t: VOTypes) -> Int {
         assert(!some.any(fn(finding) { finding.function.starts_with("leaks_2 ") }))
     }
 }
+
+// `depth` Loops, each in its own Block, around one fresh handle dropped
+// `drops` times. Each Loop leaves on its own condition and otherwise goes
+// round again (`back`), or only leaves.
+priv vo_nested_loops: fn(m: ^shared3.Module, t: VOTypes, name: String, depth: Int, back: Bool, drops: Int) -> Int {
+    ^f: vo_fn(^m, name)
+    loop _ in 0..<depth { _: shared3.slot2(^f, t.bool, shared3.SlotKind.Param, -1, 10) }
+    value: shared3.slot2(^f, t.handle, shared3.SlotKind.Temp, -1, 20)
+    loop level in 0..<depth {
+        _: shared3.open2(^f, shared3.Op2.Block, 11)
+        _: shared3.open2(^f, shared3.Op2.Loop, 11)
+        if back { _: shared3.emit2(^f, shared3.Op2.BrIf, -1, level, 1, -1, 11) }
+    }
+    _: shared3.emit2(^f, shared3.Op2.Call, value, t.make_handle, 0, 0, 20)
+    loop _ in 0..<drops { _: shared3.emit2(^f, shared3.Op2.Drop, -1, value, -1, -1, 21) }
+    loop _ in 0..<depth {
+        _: shared3.emit2(^f, shared3.Op2.Br, -1, if back { 0 } else { 1 }, -1, -1, 30)
+        shared3.end2(^f, 30)
+        shared3.end2(^f, 30)
+    }
+    _: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 31)
+    vo_add(^m, f)
+}
+
+#Test("verify_own_walks_deeply_nested_loops_once_per_header") {
+    // A second walk of every settled Loop would double at each level: 2^24
+    // walks of the innermost body, which never finishes.
+    threads: threads_mod.compiler_threads_single()
+    loop depth in ([Int]{1, 8, 24}) {
+        loop back in ([Bool]{false, true}) {
+            loop drops in ([Int]{0, 1, 2}) {
+                { m: ^m, t: t }: vo_module()
+                _: vo_nested_loops(^m, t, "nested", depth, back, drops)
+                findings: shared3.module4(^m, "ir.build", threads)
+                if drops == 1 {
+                    assert_eq(findings.len(), 0)
+                    skip
+                }
+                // Each defect is reported once, whatever rounds came before.
+                if drops == 2 {
+                    assert_eq(findings.len(), 1)
+                    assert_eq(findings[0].rule, verify_own.DOUBLE_DROP)
+                    skip
+                }
+                assert(vo_has_rule(findings, shared3.LEAK))
+                // Going round again also writes over the handle left live.
+                assert_eq(vo_has_rule(findings, shared3.OVERWRITE), back)
+                assert_eq(findings.len(), if back { 3 } else { 1 })
+            }
+        }
+    }
+}
+
+#Test("verify_own_settles_a_loop_that_loses_one_fact_per_round") {
+    // Each round forgets one more constant of the copy chain, so the header
+    // settles only after the widening round. The Loop drops `a` once, under
+    // its live flag; after the Loop the same flag must guard the drop.
+    links: 9
+    loop guarded in ([Bool]{true, false}) {
+        { m: ^m, t: t }: vo_module()
+        ^f: vo_fn(^m, "settling_chain")
+        stop: shared3.slot2(^f, t.bool, shared3.SlotKind.Param, -1, 10)
+        fresh: shared3.slot2(^f, t.word, shared3.SlotKind.Param, -1, 10)
+        a: shared3.slot2(^f, t.handle, shared3.SlotKind.Local, -1, 11)
+        live: shared3.slot2(^f, t.bool, shared3.SlotKind.Local, -1, 11)
+        chain: f.slot_type.len()
+        loop _ in 0..<links { _: shared3.slot2(^f, t.word, shared3.SlotKind.Local, -1, 12) }
+        _: shared3.emit2(^f, shared3.Op2.Call, a, t.make_handle, 0, 0, 11)
+        _: shared3.emit2(^f, shared3.Op2.Const, live, 1, -1, -1, 11)
+        loop link in 0..<links { _: shared3.emit2(^f, shared3.Op2.Const, chain + link, 0, -1, -1, 12) }
+        _: shared3.open2(^f, shared3.Op2.Block, 13)
+        _: shared3.open2(^f, shared3.Op2.Loop, 13)
+        _: shared3.emit2(^f, shared3.Op2.BrIf, -1, stop, 1, -1, 13)
+        _: shared3.open_if(^f, live, 14)
+        _: shared3.emit2(^f, shared3.Op2.Drop, -1, a, -1, -1, 14)
+        _: shared3.emit2(^f, shared3.Op2.Const, live, 0, -1, -1, 14)
+        shared3.end2(^f, 14)
+        loop link in 0..<(links - 1) { _: shared3.emit2(^f, shared3.Op2.Copy, chain + link, chain + link + 1, -1, -1, 15) }
+        _: shared3.emit2(^f, shared3.Op2.Copy, chain + links - 1, fresh, -1, -1, 15)
+        _: shared3.emit2(^f, shared3.Op2.Br, -1, 0, -1, -1, 16)
+        shared3.end2(^f, 16)
+        shared3.end2(^f, 16)
+        if guarded { _: shared3.open_if(^f, live, 17) }
+        _: shared3.emit2(^f, shared3.Op2.Drop, -1, a, -1, -1, 17)
+        if guarded { shared3.end2(^f, 17) }
+        _: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 18)
+        _: vo_add(^m, f)
+        findings: shared3.module4(^m, "ir.build", threads_mod.compiler_threads_single())
+        if guarded { assert_eq(findings.len(), 0) } else {
+            assert_eq(findings.len(), 1)
+            assert_eq(findings[0].rule, shared3.BRANCH_SKEW)
+        }
+    }
+}

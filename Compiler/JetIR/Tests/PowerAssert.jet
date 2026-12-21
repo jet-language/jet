@@ -448,6 +448,76 @@ priv pa_find_fn: fn(m: shared3.Module, key: String) -> Int? {
     }
 }
 
+// Build `run: fn()` with `assert(ok && (w ?? "") != "")`: the `??` result is a
+// fresh String captured only past the `&&`, next to a conditional Option.
+priv pa_build_text_fallback_assert: fn() -> shared3.Result2 {
+    span: foundation.Span{start: 0, end: 1}
+    // Line 2 starts at byte 12.
+    line: "    assert(ok && (w ?? \"\") != \"\")"
+    ^symbols: types_mod.symbol_table()
+    ^decls: types_mod.DeclTable{}
+    ^types: foundation.interner()
+    entry_key: "function:demo.run"
+    entry_sym: types_mod.symbol_intern(^symbols, entry_key)
+    ^_: types_mod.decl_table_add(^decls, types_mod.Symbol{id: entry_sym, kind: types_mod.SymbolKind.Function, name: "run", module_identity: names.module_none(), owner: None, span: span, visibility: 0})
+    types_mod.decl_table_index(^decls)
+    text_option: foundation.type_intern_syntax(^types, foundation.Type.Option{inner: foundation.Type.String})
+
+    ^tree: body_mod.tree_new()
+    yes: pa_node(^tree, foundation.NodeKind.BoolLit{value: true}, foundation.TYPE_ID_BOOL, span)
+    body_mod.push_stmt(^tree, foundation.StmtKind.Let{local: pa_local("ok", foundation.TYPE_ID_BOOL, span), let_ty: foundation.TLetTy.Inferred, init: yes, span: span})
+    word: pa_node(^tree, foundation.NodeKind.StrLit{parts: [body_mod.StrPart2]{body_mod.StrPart2.Literal{text: "x"}}}, foundation.TYPE_ID_STRING, span)
+    present: pa_node(^tree, foundation.NodeKind.Present{value: word}, text_option, span)
+    body_mod.push_stmt(^tree, foundation.StmtKind.Let{local: pa_local("w", text_option, span), let_ty: foundation.TLetTy.Inferred, init: present, span: span})
+
+    e_ok: pa_node(^tree, foundation.NodeKind.Local{local: pa_local("ok", foundation.TYPE_ID_BOOL, span)}, foundation.TYPE_ID_BOOL, foundation.Span{start: 23, end: 25})
+    e_w: pa_node(^tree, foundation.NodeKind.Local{local: pa_local("w", text_option, span)}, text_option, foundation.Span{start: 30, end: 31})
+    e_empty: pa_node(^tree, foundation.NodeKind.StrLit{parts: [body_mod.StrPart2]{body_mod.StrPart2.Literal{text: ""}}}, foundation.TYPE_ID_STRING, foundation.Span{start: 35, end: 37})
+    e_or: pa_node(^tree, foundation.NodeKind.OrFallback{value: e_w, fallback: body_mod.OrFallback2.Value{value: e_empty}, ambient_err: None}, foundation.TYPE_ID_STRING, foundation.Span{start: 30, end: 37})
+    e_rhs: pa_node(^tree, foundation.NodeKind.StrLit{parts: [body_mod.StrPart2]{body_mod.StrPart2.Literal{text: ""}}}, foundation.TYPE_ID_STRING, foundation.Span{start: 42, end: 44})
+    e_ne: pa_node(^tree, foundation.NodeKind.Binary{op: foundation.BinOp.Ne, overflow: false, line: 2, lhs: e_or, rhs: e_rhs}, foundation.TYPE_ID_BOOL, foundation.Span{start: 30, end: 44})
+    e_and: pa_node(^tree, foundation.NodeKind.Binary{op: foundation.BinOp.And, overflow: false, line: 2, lhs: e_ok, rhs: e_ne}, foundation.TYPE_ID_BOOL, foundation.Span{start: 23, end: 44})
+    loc: foundation.TPanicLoc{file: "demo.jet", source_line: "{line}", line: 2, column: 5, caret: 6, function: "run", locals: [checked_mod.TPanicLocal]{}}
+    e_req: pa_node(^tree, foundation.NodeKind.RequireStop{kind: body_mod.RequireKind.Require{cond: e_and, msg: None}, location: loc, always_stops: false}, foundation.TYPE_ID_UNIT, foundation.Span{start: 16, end: 22})
+    body_mod.push_stmt(^tree, foundation.StmtKind.ExprStmt{value: e_req, span: foundation.Span{start: 16, end: 45}})
+
+    entry_fn: pa_fn_body("run", entry_key, [body_mod.Parameter]{}, [Int]{0, 1, 2}, ^^tree)
+    sources: build_mod.source_texts([source_file.SourceFile{id: source_file.ID{value: U64{0}}, path: "demo.jet", source: "run: fn() {{\n{line}\n}}\n"}])
+    build_mod.program2([foundation.FnBody]{entry_fn}, decls, ^^symbols, ^^types, [foundation.TTypeDef]{}, [foundation.TImplDef]{}, ^^sources, [foundation.TConstantDef]{}, [shared3_mod.ForeignFunction]{}, entry_key, pa_checks(), threads.compiler_threads_single(), None)
+}
+
+#Test("a conditional String capture ends on every stop that renders another capture") {
+    loop level in ([Int]{0, 1, 2}) {
+        built: pa_build_text_fallback_assert()
+        assert_eq(built.failures.len(), 0)
+        ^m: built.program.move()
+        assert(m.stop_points, "the regression requires stop edges")
+        id: pa_find_fn(m, "function:demo.run") ?? panic("missing assertion body")
+        f: m.functions[id]
+        // The capture takes the fresh text and lends it back to `!=`.
+        ^cell: -1
+        loop at in f.transfer_copies {
+            if f.op[at + 1] == .Move && f.a[at + 1] == f.a[at] && f.dst[at + 1] == f.b[at] {
+                assert_eq(cell, -1)
+                cell = f.a[at]
+            }
+        }
+        assert(cell >= 0, "the fallback text must be a captured owner")
+        owners: shared3.module4(^m, "ir.build", threads.compiler_threads_single())
+        assert(owners.len() == 0, "conditional text ownership: {lint.text2(owners)}")
+        pre_lint: shared3.module2(^m, "pre-opt", threads.compiler_threads_single())
+        assert(pre_lint.len() == 0, "text pre-opt lint failed at O{level}: {lint.text2(pre_lint)}")
+        if level > 0 {
+            ^_: shared3.optimize_module(^m, shared3.options2(level), threads.compiler_threads_single())
+            post_lint: shared3.module2(^m, "post-opt", threads.compiler_threads_single())
+            assert(post_lint.len() == 0, "text post-opt lint failed at O{level}: {lint.text2(post_lint)}")
+        }
+        m.fast_o0 = level == 0
+        compiled: shared3.x64_compile_module(m, threads.compiler_threads_single())
+        assert(compiled.errors.len() == 0, "text x64 compile failed at O{level}: {compiled.errors.join("; ")}")
+    }
+}
+
 #Test("power_assert_bare_literal_skips_diagram") {
     built: pa_build_assert(false)
     assert_eq(built.failures.len(), 0)

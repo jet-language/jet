@@ -157,12 +157,16 @@ def use_p384_chain():
             '-days', '1', '-copy_extensions', 'copy', '-out', 'ecdsa.cert.pem'], check=True)
 
 
-def engine_cell(control, name, role, version, auth, cipher, group, identity='localhost'):
+def engine_cell(control, name, role, version, auth, cipher, group, identity='localhost', ecdsa_client=False):
     number = port()
     cmd, suite = peer(name, role, number, version, auth, cipher, group)
-    frame = struct.pack('!BBBHH', 1 if role == 'server' else 2, auth == 'rsa',
+    frame = struct.pack('!BBBHH', 1 if role == 'server' else 2, (auth == 'rsa') | ecdsa_client << 1,
                         ENGINE_GROUPS[group], ENGINE_SUITES[version, auth][cipher], int(number))
     if role == 'server':
+        if name == 'openssl' and version == '12' and ecdsa_client and group != 'secp256r1':
+            # OpenSSL requires the client certificate's curve in its own
+            # groups. The engine checks the actual ephemeral group.
+            cmd[cmd.index('-groups') + 1] = f'{group}:P-256'
         with listening(cmd) as proc:
             for _ in range(20):
                 time.sleep(0.05)
@@ -176,7 +180,7 @@ def engine_cell(control, name, role, version, auth, cipher, group, identity='loc
                 proc.kill()
                 raise ValueError(f'{status}: {proc.stdout.read()[-500:]}')
         return
-    if version == '12' and auth == 'ecdsa' and group != 'secp256r1':
+    if version == '12' and (auth == 'ecdsa' or ecdsa_client) and group != 'secp256r1':
         # The engine server accepts only the requested ephemeral group.
         if name == 'openssl':
             cmd[cmd.index('-groups') + 1] = f'{group}:P-256'

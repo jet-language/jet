@@ -1696,7 +1696,9 @@ assign_place: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, pl
                     return
                 }
                 boxed: shared3.load_at2(m, ^b, enum_cell, 0, receiver_row)
+                unique_guards: shared3.map_guard_backs(^m, p, ^b, write_backs, 0, span)
                 shared3.box_make_unique(^m, p, ^b, boxed)
+                shared3.unguard_operands(^b, unique_guards)
                 shared3.emit2(^b.f, shared3.Op2.Store, -1, enum_cell, 0, boxed, b.line)
                 base = boxed
                 enum_args: shared3.row_args(m, p, receiver_row)
@@ -1718,25 +1720,28 @@ assign_place: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, pl
             found_member = shared3.member_of(^m, p, b, base, field.name)
         }
         shared3.unguard_lent_handle_base(^b, receiver_guard)
+        // A map entry on the place's path and its key are parked until their
+        // MapSet. Every stop before that ends them.
+        map_guards: shared3.map_guard_backs(^m, p, ^b, write_backs, 0, span)
         member: found_member ?? {
-            shared3.write_backs2(^m, p, ^b, write_backs, span)
+            shared3.write_backs_guarded(^m, p, ^b, write_backs, map_guards, span)
             return shared3.fail(^b, span, "assignment to field {field.name}")
         }
         if emptying {
             if clear_member(^m, p, ^b, base, member, span) {
-                shared3.write_backs2(^m, p, ^b, write_backs, span)
+                shared3.write_backs_guarded(^m, p, ^b, write_backs, map_guards, span)
                 return
             }
             right = shared3.expr2(^m, p, ^b, value)
             if shared3.failed2(b) {
-                shared3.write_backs2(^m, p, ^b, write_backs, span)
+                shared3.write_backs_guarded(^m, p, ^b, write_backs, map_guards, span)
                 return
             }
         }
         if op == None && shared3.lineage_stamp_assign(^m, p, ^b, receiver_ty, field.name, base, member, right) {
             if gap_key == .Val(gk) { ^_: shared3.gap_clear(^b, gk.root, gk.path) }
             shared3.gap_clear_holder(^b, right)
-            shared3.write_backs2(^m, p, ^b, write_backs, span)
+            shared3.write_backs_guarded(^m, p, ^b, write_backs, map_guards, span)
             return
         }
         // A Unit member holds no bytes: the value it is given has run, and
@@ -1745,13 +1750,13 @@ assign_place: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, pl
             if gap_key == .Val(gk) { ^_: shared3.gap_clear(^b, gk.root, gk.path) }
             shared3.gap_clear_holder(^b, right)
             shared3.release3(m, ^b, right)
-            shared3.write_backs2(^m, p, ^b, write_backs, span)
+            shared3.write_backs_guarded(^m, p, ^b, write_backs, map_guards, span)
             return
         }
         ^result: right
         if op == None { result = assigned(^m, p, ^b, right, member.ty, span) }
         if shared3.failed2(b) {
-            shared3.write_backs2(^m, p, ^b, write_backs, span)
+            shared3.write_backs_guarded(^m, p, ^b, write_backs, map_guards, span)
             return
         }
         if op == .Val(binary) {
@@ -1763,42 +1768,64 @@ assign_place: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, pl
             shared3.unguard_operands(^b, [Int]{right_guard})
             shared3.release3(m, ^b, right)
             if shared3.failed2(b) {
-                shared3.write_backs2(^m, p, ^b, write_backs, span)
+                shared3.write_backs_guarded(^m, p, ^b, write_backs, map_guards, span)
                 return
             }
         }
-        pending: shared3.ir_guard_pending(^m, p, ^b, result, span)
+        // A stop ends a parked entry whole, so the replacement is owned while
+        // the old value is still intact, as assign_at does.
+        ^stored: result
+        if map_guards.len() > 0 {
+            stored = shared3.ir_own_pending(^m, p, ^b, result)
+            if shared3.failed2(b) {
+                shared3.write_backs_guarded(^m, p, ^b, write_backs, map_guards, span)
+                return
+            }
+        }
+        pending: shared3.ir_guard_pending(^m, p, ^b, stored, span)
         // The old value closes before it ends, unless it moved out
         // (ir_close_overwritten) or this write refills a moved-out gap.
-        // A recursive edge's old value drops with its wrapper box, the
-        // aggregate's own; the write gives it a new one.
+        // A recursive edge's old value closes and drops with its wrapper
+        // box only once the write has stored a new one: owning the value and
+        // allocating its box can stop, which ends the edge as it stands, and
+        // the value can be read from the old box.
+        ^retired: -1
         if gap_key == .Val(gk) && shared3.gap_has_exact(b, gk.root, gk.path) {
             ^_: shared3.gap_clear(^b, gk.root, gk.path)
         } else if gap_key == .Val(gk) && shared3.gap_has_descendant(b, gk.root, gk.path) {
             old_field: shared3.member_read(^m, ^b, base, member)
             if !shared3.gap_close_and_drop_intact(^m, p, ^b, old_field, member.ty, gk.root, gk.path, span) {
                 shared3.unguard_lent_handle_base(^b, pending)
-                shared3.write_backs2(^m, p, ^b, write_backs, span)
+                shared3.write_backs_guarded(^m, p, ^b, write_backs, map_guards, span)
                 return
             }
             ^_: shared3.gap_clear(^b, gk.root, gk.path)
         } else {
             if gap_key == .Val(gk) { ^_: shared3.gap_clear(^b, gk.root, gk.path) }
-            shared3.close_overwritten(^m, p, ^b, base, member, span)
-            if {
-                member.boxed -> shared3.wrapper_drop(p, ^m, ^b, base, member)
-                m.types[member.ty].drop.id != U32{0} -> {
+            if member.boxed {
+                retired = shared3.temp2(m, ^b, shared3.pointer_row2(^m))
+                shared3.emit2(^b.f, shared3.Op2.Load, retired, base, member.offset, -1, b.line)
+            } else {
+                shared3.close_overwritten(^m, p, ^b, base, member, span)
+                if m.types[member.ty].drop.id != U32{0} {
                     old: shared3.member_read(^m, ^b, base, member)
                     shared3.drop_part(p, ^m, ^b, old)
                 }
-                else -> {}
             }
         }
-        shared3.member_write(^m, p, ^b, base, member, result, base)
+        shared3.member_write(^m, p, ^b, base, member, stored, base)
         shared3.unguard_lent_handle_base(^b, pending)
         shared3.gap_clear_holder(^b, result)
+        if retired >= 0 {
+            // Nothing checks for a stop until the old box is gone too: Close
+            // defers one that arrives while it runs.
+            shared3.close_overwritten(^m, p, ^b, base, member, span, retired)
+            release: shared3.wrapper_drop_helper(^m, p, ^b, member.ty)
+            if release >= 0 { shared3.close_call(^b, release, retired) }
+            shared3.stop_check(^m, ^b)
+        }
         shared3.move_member_stored(^m, p, ^b, base, member)
-        shared3.write_backs2(^m, p, ^b, write_backs, span)
+        shared3.write_backs_guarded(^m, p, ^b, write_backs, map_guards, span)
         return
     }
     if shared3.body_node2(p, b, place).kind == .Index(base, index, kind, _, _, _) {
@@ -13078,6 +13105,7 @@ build_lambda: fn(m: ^Module, p: Program, b: ^Builder, job: LambdaJob) {
     env: new_slot(^b, pointer_row2(^m), SlotKind.Param, intern_name(^m, "closure"))
     b.f.param_moved.push(false)
     conventions: lambda.host_param_conventions.copy() ?? [foundation.AccessConvention]{}
+    first: b.bindings.len()
     loop (index, written) in lambda.param_types {
         name: if index < lambda.source_params.len() { lambda.source_params[index].copy() } else { "_{index}" }
         ty: fact2(^m, p, ^b, written, span)
@@ -13087,20 +13115,24 @@ build_lambda: fn(m: ^Module, p: Program, b: ^Builder, job: LambdaJob) {
         // A host write callback (`cell.edit(value -> value += 1)`) edits
         // the lent value in place: its parameter is a write parameter.
         write: index < conventions.len() && conventions[index] == .Write
-        slot: param_slot(^m, p, ^b, ty, write, false, name) ?? return fail(^b, span, "lambda parameter type {type_name2(m, p, ty)}")
-        // A call through the closure lends a taken argument as a read one
-        // (ir_indirect_call), so the body owns its own copy, as a named
-        // function's value adapter gives its callee (ir_function_value):
-        // its scope end closes and drops what the body did not move on.
-        if index < conventions.len() && conventions[index] == .Move {
-            held: new_slot(^b, b.f.slot_type[slot], SlotKind.Local, intern_name(^m, name))
-            store2(^m, p, ^b, held, slot)
-            if failed2(b) {
-                return
-            }
-            b.bindings[b.bindings.len() - 1] = Binding{name: name, slot: held, owned: has_drop2(m, b, held)}
-            close_arm(^m, p, ^b, held, false, span)
+        _: param_slot(^m, p, ^b, ty, write, false, name) ?? return fail(^b, span, "lambda parameter type {type_name2(m, p, ty)}")
+    }
+    // A call through the closure lends a taken argument as a read one
+    // (ir_indirect_call), so the body owns its own copy, as a named
+    // function's value adapter gives its callee (ir_function_value): its
+    // scope end closes and drops what the body did not move on. The copies
+    // follow every parameter, whose slots are the function's first ones.
+    loop index in 0..<lambda.param_types.len() {
+        if index >= conventions.len() || conventions[index] != .Move { skip }
+        name: b.bindings[first + index].name.copy()
+        slot: b.bindings[first + index].slot
+        held: new_slot(^b, b.f.slot_type[slot], SlotKind.Local, intern_name(^m, name))
+        store2(^m, p, ^b, held, slot)
+        if failed2(b) {
+            return
         }
+        b.bindings[first + index] = Binding{name: name, slot: held, owned: has_drop2(m, b, held)}
+        close_arm(^m, p, ^b, held, false, span)
     }
     if job.task_body || job.once_body {
         started: word_const(^m, ^b, 1)

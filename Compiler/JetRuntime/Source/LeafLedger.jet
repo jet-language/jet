@@ -6,11 +6,12 @@
 // - R0810: raw close of a runtime-owned fd
 // - R0811: shared write out of range
 // - R0812: partial or foreign unmap
-// - R0813: owned fd leak at exit
+// - R0813: owned fd or mapping leak at exit
 //
 // Table layout (LEAF_LEDGER_BYTES = 32 + 4096*8 + 256*24 = 38944):
 //   lock@0, fdPageBase@8, ownedOpen@16 (head only), next@24,
-//   fdStates@32 (LEAF_LEDGER_MAX_FDS I64 words: 0=never, 1=owned-open, 2=foreign-open, 3=closed),
+//   fdStates@32 (LEAF_LEDGER_MAX_FDS I64 words: 0=never, 1=owned-open, 2=foreign-open, 3=closed,
+//   negative=foreign-open inside a close_range call),
 //   maps@32800 (LEAF_LEDGER_MAX_MAPS triples: [base@0, length@8, owner@16]).
 
 LEAF_LEDGER_MAX_FDS: I64{4096}
@@ -128,7 +129,7 @@ leaf_ledger_model_use: fn(table: I64, fd: I64) -> I64 {
     slot: leaf_ledger_fd_state(table, fd, false)
     if (slot == I64{0}) { return LEAF_VERDICT_R0808 }
     state: sync_load(slot)
-    if (state != LEAF_FD_OWNED && state != LEAF_FD_FOREIGN) { return LEAF_VERDICT_R0808 }
+    if (state == LEAF_FD_NONE || state == LEAF_FD_CLOSED) { return LEAF_VERDICT_R0808 }
     LEAF_VERDICT_OK
 }
 
@@ -266,6 +267,22 @@ leaf_ledger_model_leaked_fd: fn(table: I64) -> I64 {
     I64{-1}
 }
 
+// Pure transition: returns the base of the first leaked owned mapping, or -1
+// when clean. A foreign mapping is not this program's to release.
+leaf_ledger_model_leaked_map: fn(table: I64) -> I64 {
+    ^page: table
+    loop page != I64{0} {
+        ^i: I64{0}
+        loop i < LEAF_LEDGER_MAX_MAPS {
+            entry: leaf_ledger_map_slot(page, i)
+            if (sync_load(wrapping(entry + I64{16})) == LEAF_MAP_OWNED) { return sync_load(entry) }
+            i += I64{1}
+        }
+        page = sync_load(wrapping(page + I64{24}))
+    }
+    I64{-1}
+}
+
 // Stops through the existing coded runtime-fault path (no process-ending stop
 // path added outside Trap.jet jet_rt_coded_stop).
 leaf_ledger_stop: fn(verdict: I64) {
@@ -307,14 +324,15 @@ priv leaf_ledger_enable_checked: fn() {
 }
 
 // Exit sweep under `--checked-alloc` (called from Alloc.jet
-// jet_rt_alloc_check_sweep): stops with R0813 if any owned fd remains open.
+// jet_rt_alloc_check_sweep): stops with R0813 if any owned fd remains open or
+// any owned mapping remains mapped.
 leaf_ledger_check_exit: fn() {
     table: leaf_ledger_live
     if (table == I64{0}) { return }
     sync_thread_lock(table)
-    leaked: leaf_ledger_model_leaked_fd(table)
+    leaked: leaf_ledger_model_leaked_fd(table) >= I64{0} || leaf_ledger_model_leaked_map(table) >= I64{0}
     sync_thread_unlock(table)
-    if (leaked >= I64{0}) {
+    if leaked {
         leaf_ledger_stop(LEAF_VERDICT_R0813)
     }
 }
@@ -408,32 +426,28 @@ leaf_ledger_int: fn(p: I64) -> I64 {
 leaf_ledger_msghdr_valid: fn(message: I64) -> Bool {
     max_addr: I64{9223372036854775807}
     if (message <= I64{0} || message > max_addr - I64{56}) { return false }
-    name: rt_text_word(message)
+    name: rt_span(message).address
     namelen: leaf_ledger_int(wrapping(message + I64{8}))
     if (namelen < I64{0} || namelen > I64{2147483647}) { return false }
     if (namelen > I64{0} && (name <= I64{0} || name > max_addr - namelen)) { return false }
-    iov: rt_text_word(wrapping(message + I64{16}))
-    iovlen: rt_text_word(wrapping(message + I64{24}))
-    if (iovlen < I64{0} || iovlen > I64{1024}) { return false }
-    if (iovlen > I64{0}) {
-        iov_bytes: iovlen * I64{16}
-        if (iov <= I64{0} || iov > max_addr - iov_bytes) { return false }
+    iov: rt_span(wrapping(message + I64{16}))
+    if (iov.length < I64{0} || iov.length > I64{1024}) { return false }
+    if (iov.length > I64{0}) {
+        iov_bytes: iov.length * I64{16}
+        if (iov.address <= I64{0} || iov.address > max_addr - iov_bytes) { return false }
         ^total: I64{0}
         ^i: I64{0}
-        loop i < iovlen {
-            entry: wrapping(iov + i * I64{16})
-            base: rt_text_word(entry)
-            length: rt_text_word(wrapping(entry + I64{8}))
-            if (length < I64{0} || length > max_addr - total) { return false }
-            if (length > I64{0} && (base <= I64{0} || base > max_addr - length)) { return false }
-            total += length
+        loop i < iov.length {
+            part: rt_span(wrapping(iov.address + i * I64{16}))
+            if (part.length < I64{0} || part.length > max_addr - total) { return false }
+            if (part.length > I64{0} && (part.address <= I64{0} || part.address > max_addr - part.length)) { return false }
+            total += part.length
             i += I64{1}
         }
     }
-    control: rt_text_word(wrapping(message + I64{32}))
-    controllen: rt_text_word(wrapping(message + I64{40}))
-    if (controllen < I64{0} || controllen > I64{2147483647}) { return false }
-    if (controllen > I64{0} && (control <= I64{0} || control > max_addr - controllen)) { return false }
+    control: rt_span(wrapping(message + I64{32}))
+    if (control.length < I64{0} || control.length > I64{2147483647}) { return false }
+    if (control.length > I64{0} && (control.address <= I64{0} || control.address > max_addr - control.length)) { return false }
     true
 }
 
@@ -462,12 +476,17 @@ leaf_ledger_rights: fn(message: I64, receive: Bool) {
 }
 
 // close_range commonly ends at UINT_MAX: visit populated pages only.
-// CLOEXEC changes flags, not lifetimes. Reject owner replacement before
-// entry; retire borrowed descriptors only after a successful close.
+// CLOEXEC changes flags, not lifetimes. Entry rejects owner replacement and
+// stamps each borrowed descriptor with this call's range, a state that is
+// still live. A successful call retires only its own stamps: once the kernel
+// closes a number, another thread may reopen it, which replaces the stamp. A
+// refused call retires nothing.
 leaf_ledger_close_range: fn(first: I64, last: I64, flags: I64, commit: Bool) {
     if ((flags & I64{4}) != I64{0}) { return }
     low: first & I64{4294967295}
     high: last & I64{4294967295}
+    if (low > I64{2147483647}) { return }
+    stamp: I64{-1} - ((low << I64{32}) | high)
     table: leaf_ledger_live
     sync_thread_lock(table)
     ^page: table
@@ -478,12 +497,15 @@ leaf_ledger_close_range: fn(first: I64, last: I64, flags: I64, commit: Bool) {
             if (base + i >= low) {
                 slot: leaf_ledger_fd_slot(page, i)
                 state: sync_load(slot)
-                if (state == LEAF_FD_OWNED) {
+                if commit {
+                    if (state == stamp) { sync_store(slot, LEAF_FD_CLOSED) }
+                } else if (state == LEAF_FD_OWNED) {
                     sync_thread_unlock(table)
                     leaf_ledger_stop(LEAF_VERDICT_R0810)
                     return
+                } else if (state == LEAF_FD_FOREIGN || state < I64{0}) {
+                    sync_store(slot, stamp)
                 }
-                if (commit && state == LEAF_FD_FOREIGN) { sync_store(slot, LEAF_FD_CLOSED) }
             }
             i += I64{1}
         }
@@ -492,13 +514,33 @@ leaf_ledger_close_range: fn(first: I64, last: I64, flags: I64, commit: Bool) {
     sync_thread_unlock(table)
 }
 
+// A spawned child runs on its parent's TCB until it execs, with a descriptor
+// table of its own. Under CLONE_VM the ledger is the parent's too, so a
+// close, open or dup in the child would retire or revive the parent's
+// descriptor of the same number; with a copied address space its lock may be
+// held by a thread the child doesn't have. The child marks the TCB, and
+// neither ledger projection of its leaves runs. Nothing else runs on that TCB
+// meanwhile: the parent's thread waits for the exec, then clears the mark.
+LEAF_LEDGER_TCB_CHILD: I64{968}
+
+leaf_ledger_child_mark: fn(mark: I64) {
+    if (leaf_ledger_live == I64{0}) { return }
+    base: thread_base()
+    if (base != I64{0}) { sync_store(wrapping(base + LEAF_LEDGER_TCB_CHILD), mark) }
+}
+
+leaf_ledger_child: fn() -> Bool {
+    base: thread_base()
+    base != I64{0} && sync_load(wrapping(base + LEAF_LEDGER_TCB_CHILD)) != I64{0}
+}
+
 // Program leaves only. Pass the first five kernel arguments, zero
 // padded, AFTER any injected failure and before entering the kernel.
 // No ledger lock spans a syscall. Linux releases the fd early in close,
 // even if a later flush reports an error; retire before number reuse.
 leaf_ledger_enter: fn(id: I64, a: I64, b: I64, c: I64, d: I64, e: I64) {
     table: leaf_ledger_live
-    if (table == I64{0}) { return }
+    if (table == I64{0} || leaf_ledger_child()) { return }
     if (id == I64{OS_LEAF_INJECT_CLOSE_RANGE}) {
         leaf_ledger_close_range(a, b, c, false)
         return
@@ -592,7 +634,7 @@ leaf_ledger_enter: fn(id: I64, a: I64, b: I64, c: I64, d: I64, e: I64) {
 // Only successful acquisitions publish new lifetimes. In particular,
 // never inspect output buffers after an injected or real negative errno.
 leaf_ledger_leave: fn(id: I64, a: I64, b: I64, c: I64, d: I64, result: I64) {
-    if (leaf_ledger_live == I64{0} || result < I64{0}) { return }
+    if (leaf_ledger_live == I64{0} || result < I64{0} || leaf_ledger_child()) { return }
     if (id == I64{OS_LEAF_INJECT_OPEN} || id == I64{OS_LEAF_INJECT_OPENAT} || id == I64{OS_LEAF_INJECT_OPENAT2} ||
         id == I64{OS_LEAF_INJECT_SOCKET} || id == I64{OS_LEAF_INJECT_ACCEPT4} || id == I64{OS_LEAF_INJECT_EPOLL_CREATE1} ||
         id == I64{OS_LEAF_INJECT_PERF_EVENT_OPEN} || id == I64{OS_LEAF_INJECT_MEMFD_CREATE} || id == I64{OS_LEAF_INJECT_PIDFD_OPEN} ||

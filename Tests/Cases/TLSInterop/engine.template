@@ -1,6 +1,7 @@
 // Appended to the private Engine test module in a temporary Core tree.
-// Control frames: peer role, server identity, group, suite and port (u16).
-interop_exchange: fn<R: RNG>(stream: ^net.TCPStream, conn: ^Connection, client: Bool, suite: Int, version: Int, rng: ^R) -> String {
+// Control frames: peer role, certificates, group, suite and port (u16).
+// Certificate bits: 1 is an RSA server, 2 is a P-256 ECDSA client.
+interop_exchange: fn<R: RNG>(stream: ^net.TCPStream, conn: ^Connection, client: Bool, suite: Int, group: Int, version: Int, rng: ^R) -> String {
     ^sent: false
     ^text: [U8]{}
     loop {
@@ -12,6 +13,10 @@ interop_exchange: fn<R: RNG>(stream: ^net.TCPStream, conn: ^Connection, client: 
         if handshake_done(conn) {
             result: negotiated(conn)
             if result.version != version || result.suite != suite || result.peer_chain.is_empty() { return "wrong negotiation or no peer chain" }
+            // With an ECDSA certificate the client also offers P-256. Check the group the server chose.
+            if conn.machine == .Client12(machine) {
+                if machine.group != group { return "wrong key exchange group {machine.group}" }
+            }
             if client && !sent {
                 _: send(^conn, "GET / HTTP/1.0\r\nHost: localhost\r\n\r\n".bytes()) !! return "request: {err}"
                 sent = true
@@ -39,7 +44,8 @@ interop_exchange: fn<R: RNG>(stream: ^net.TCPStream, conn: ^Connection, client: 
 
 interop_cell: fn(control: ^net.TCPStream, row: [U8]) -> String {
     client: row[0] == 1
-    auth: if row[1] == 1 { "rsa" } else { "ecdsa" }
+    auth: if row[1] & 1 != 0 { "rsa" } else { "ecdsa" }
+    ecdsa_client: row[1] & 2 != 0
     group: Int{row[2]}
     suite: Int{row[3]} * 256 + Int{row[4]}
     port: Int{row[5]} * 256 + Int{row[6]}
@@ -54,7 +60,8 @@ interop_cell: fn(control: ^net.TCPStream, row: [U8]) -> String {
     schemes.push(wire.SIG_RSA_PKCS1_SHA256)
     schemes.push(wire.SIG_RSA_PKCS1_SHA384)
     ^groups: [Int]{group}
-    if client && version == wire.VERSION_TLS12 && auth == "ecdsa" && group != wire.GROUP_SECP256R1 { groups.push(wire.GROUP_SECP256R1) }
+    // TLS 1.2 supported groups also bound the curve of either ECDSA certificate.
+    if client && version == wire.VERSION_TLS12 && (auth == "ecdsa" || ecdsa_client) && group != wire.GROUP_SECP256R1 { groups.push(wire.GROUP_SECP256R1) }
     config: msg.Config{
         role: if client { .Client } else { .Server }, versions: [Int]{version}, suites: [Int]{suite}, groups: groups,
         schemes: schemes, alpn: [String]{}, server_name: if client { "localhost" } else { "" }, verify: true,
@@ -64,12 +71,12 @@ interop_cell: fn(control: ^net.TCPStream, row: [U8]) -> String {
     addr: "127.0.0.1:{port}"
     if client {
         ^stream: net.tcp_connect(addr) !! return "connect"
-        return interop_exchange(^stream, ^conn, client, suite, version, ^rng)
+        return interop_exchange(^stream, ^conn, client, suite, group, version, ^rng)
     }
     listener: net.tcp_listen(addr) !! return "listen"
     control.write_bytes("ready\n".bytes()) !! panic("control")
     ^stream: listener.accept(deadline: 5s) !! return "accept"
-    interop_exchange(^stream, ^conn, client, suite, version, ^rng)
+    interop_exchange(^stream, ^conn, client, suite, group, version, ^rng)
 }
 
 #Test("Constrained TLS engine peer matrix") {

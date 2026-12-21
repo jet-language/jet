@@ -3882,8 +3882,12 @@ compile_executable_file: fn(file: String, entry: String?, color: Bool, threads: 
 // (jet_cli_contributed_request); `color` renders that step's refusal.
 // `core_bound` is jet_cli_core_binding's answer for the entry with no Core
 // source under test, when the caller holds it: a debugger's session decides
-// it once (DebugCompile.jet jet_cli_debug_eval_core).
-compile_executable: fn(prepared: ^^Prepared, entry: String?, options: build_options.BuildOptions, trace_sink: TraceSink?, color: Bool, core_bound: Bool?{None}) -> ExecutableCompiled Err! {
+// it once (DebugCompile.jet jet_cli_debug_eval_core). `release_aside`: the
+// compile's state drops on detached tasks while the host builds IR. A session
+// that compiles again at once (`jet repl`) passes false: nothing joins those
+// tasks, so its next compile would run beside the last one's state, and the
+// heap keeps the pages that overlap took.
+compile_executable: fn(prepared: ^^Prepared, entry: String?, options: build_options.BuildOptions, trace_sink: TraceSink?, color: Bool, core_bound: Bool?{None}, release_aside: Bool{true}) -> ExecutableCompiled Err! {
     if prepared.move() == {
         .Refused(output) -> ExecutableCompiled.Refused{output: output}
         .Prepared(request, snapshot) -> {
@@ -3949,10 +3953,10 @@ compile_executable: fn(prepared: ^^Prepared, entry: String?, options: build_opti
             // bodies; `keep` lowers them all, so the image can carry them
             // (Host.jet jet_cli_ir_checks).
             compiled_request.lower_reached_only = build_options.options_value(options, "dead_code") == "remove"
-            // The native route builds IR right after the front end, so the
-            // compile's state drops on its own task meanwhile
+            // The native route builds IR right after the front end, so a
+            // one-shot compile's state drops on its own task meanwhile
             // (JetDriverCompileRequest.release_state_aside).
-            compiled_request.release_state_aside = true
+            compiled_request.release_state_aside = release_aside
             // A single program compile without a named start function is a
             // singular intent: sema selects its entry in the decided order
             // (explicit address, legacy `run: fn`, sole compatible Output,
