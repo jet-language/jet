@@ -3,16 +3,17 @@
 // rows it needs. A lookup that names one row takes the first match, in
 // list order.
 use {
-    jet_foundation.[
-        DerivationDisposition,
-        DerivationRecord,
-        DerivationStore,
-        name_column_get,
-    ]
+    derivation_types: jet_foundation.derivation_types
+}
+use {
+    derivation_store: jet_foundation.derivation_store
+    foundation: jet_foundation.common
+    names: jet_foundation.names
+    types
 }
 
 // The row of the definition named `name` in `index.definitions`.
-semindex_lookup: fn(index: SemIndex, name: String) -> Int? {
+lookup2: fn(index: types.SemIndex, name: String) -> Int? {
     loop (at, definition) in index.definitions {
         if definition.def.name == name { return Val(at) }
     }
@@ -21,7 +22,7 @@ semindex_lookup: fn(index: SemIndex, name: String) -> Int? {
 
 // The row of the definition whose identity is `identity`
 // (`fn:module.name`, Build.jet semindex_identity) in `index.definitions`.
-semindex_lookup_identity: fn(index: SemIndex, identity: String) -> Int? {
+lookup_identity: fn(index: types.SemIndex, identity: String) -> Int? {
     loop (at, definition) in index.definitions {
         if definition.def.identity == identity { return Val(at) }
     }
@@ -29,7 +30,7 @@ semindex_lookup_identity: fn(index: SemIndex, identity: String) -> Int? {
 }
 
 // The rows of `index.references` that name `name`, in list order.
-semindex_references_to: fn(index: SemIndex, name: String) -> [Int] {
+references_to: fn(index: types.SemIndex, name: String) -> [Int] {
     ^rows: [Int]{}
     loop (at, reference) in index.references {
         if reference.name == name { rows.push(at) }
@@ -38,7 +39,7 @@ semindex_references_to: fn(index: SemIndex, name: String) -> [Int] {
 }
 
 // The rows of `index.calls` whose callee is `callee`, in list order.
-semindex_call_sites: fn(index: SemIndex, callee: String) -> [Int] {
+call_sites: fn(index: types.SemIndex, callee: String) -> [Int] {
     ^rows: [Int]{}
     loop (at, call) in index.calls {
         if call.callee == callee { rows.push(at) }
@@ -48,7 +49,7 @@ semindex_call_sites: fn(index: SemIndex, callee: String) -> [Int] {
 
 // The row of the effect summary of `function` (its effect key,
 // `owner.name` for a method) in `index.effects`.
-semindex_effect_of: fn(index: SemIndex, function: String) -> Int? {
+effect_of: fn(index: types.SemIndex, function: String) -> Int? {
     loop (at, effect) in index.effects {
         if effect.function == function { return Val(at) }
     }
@@ -57,15 +58,15 @@ semindex_effect_of: fn(index: SemIndex, function: String) -> Int? {
 
 // The row of the derivation record `id` names in
 // `index.derivations.records`.
-semindex_derivation: fn(index: SemIndex, id: String) -> Int? {
-    name_column_get(index.derivations.keys, index.derivations.slots, id)
+derivation: fn(index: types.SemIndex, id: String) -> Int? {
+    names.name_column_get(index.derivations.keys, index.derivations.slots, id)
 }
 
 // The derivation window of `subject`: the rows of the records in
 // `index.derivations.records` that conclude it, in row order; empty for a
 // subject no record concludes.
-semindex_derivation_window: fn(index: SemIndex, subject: String) -> [Int] {
-    row: name_column_get(index.derivations.keys, index.derivations.subjects, subject) ?? return [Int]{}
+derivation_window: fn(index: types.SemIndex, subject: String) -> [Int] {
+    row: names.name_column_get(index.derivations.keys, index.derivations.subjects, subject) ?? return [Int]{}
     [loop slot in index.derivations.subject_rows[row] { slot }]
 }
 
@@ -75,20 +76,20 @@ semindex_derivation_window: fn(index: SemIndex, subject: String) -> [Int] {
 // signature, the build or the target changed, or the subject is gone. A
 // record's id does not hash its disposition, so every row and reference
 // stays valid. Returns how many records it marked.
-semindex_invalidate_derivations: fn(index: ^SemIndex, current: DerivationStore) -> Int {
+invalidate_derivations: fn(index: ^types.SemIndex, current: derivation_store.DerivationStore) -> Int {
     ^count: 0
     loop slot in 0..<index.derivations.records.len() {
-        if index.derivations.records[slot].disposition != DerivationDisposition.Current { skip }
-        if semindex_derivation_held(current, index.derivations.records[slot]) { skip }
-        index.derivations.records[slot].disposition = DerivationDisposition.Stale
+        if index.derivations.records[slot].disposition != derivation_types.DerivationDisposition.Current { skip }
+        if derivation_held(current, index.derivations.records[slot]) { skip }
+        index.derivations.records[slot].disposition = derivation_types.DerivationDisposition.Stale
         count += 1
     }
     count
 }
 
 // Whether `store` concludes `record`'s subject under `record`'s identity.
-semindex_derivation_held: fn(store: DerivationStore, record: DerivationRecord) -> Bool {
-    row: name_column_get(store.keys, store.subjects, record.subject) ?? return false
+derivation_held: fn(store: derivation_store.DerivationStore, record: foundation.DerivationRecord) -> Bool {
+    row: names.name_column_get(store.keys, store.subjects, record.subject) ?? return false
     loop slot in store.subject_rows[row] {
         if store.records[slot].identity == record.identity { return true }
     }

@@ -6,248 +6,14 @@
 // keeps every fact it cannot normalize losslessly so the provider-fact
 // carrier can report it instead of guessing.
 
-// The selector facts a provider reference may carry after `#`.
-ProviderSelector: struct {
-    raw: String,
-    version: String,
-    revision: String,
-    baseline: String,
-    features: [String],
-    digest: String,
-    platform: String,
-
-    empty: fn(raw: String) -> ProviderSelector {
-        ProviderSelector{raw: raw.copy(), version: "", revision: "", baseline: "", features: [String]{}, digest: "", platform: ""}
-    }
-
-    parse: fn(raw: String) -> ProviderSelector {
-        ProviderSelectorDetails.parse(raw).selector
-    }
-
-    // At least one exact version, revision, or digest, and no inexact one.
-    is_exact: fn(self) -> Bool {
-        identities: [{field: ProviderSelectorField, value: String}]{
-            {field: ProviderSelectorField.Version, value: self.version.copy()},
-            {field: ProviderSelectorField.Revision, value: self.revision.copy()},
-            {field: ProviderSelectorField.Digest, value: self.digest.copy()},
-        }
-        ^exact: false
-        loop identity in identities {
-            if {
-                identity.field.is_exact_value(identity.value) -> exact = true
-                identity.value != "" -> return false
-                else -> {}
-            }
-        }
-        exact
-    }
-
-    // The single-valued fact `field` holds; features are not single-valued.
-    value: fn(self, field: ProviderSelectorField) -> String {
-        if field == {
-            .Version -> self.version.copy()
-            .Revision -> self.revision.copy()
-            .Baseline -> self.baseline.copy()
-            .Features -> self.features.join("+")
-            .Digest -> self.digest.copy()
-            .Platform -> self.platform.copy()
-        }
-    }
-
-    set_value: fn(^self, field: ProviderSelectorField, value: String) {
-        if field == {
-            .Version -> { self.version = value.copy() }
-            .Revision -> { self.revision = value.copy() }
-            .Baseline -> { self.baseline = value.copy() }
-            .Features -> { self.features = [String]{value} }
-            .Digest -> { self.digest = value.copy() }
-            .Platform -> self.platform = value.copy()
-        }
-    }
-
-    // `version=…&revision=…&baseline=…&features=a+b&digest=…&platform=…`,
-    // empty facts omitted.
-    canonical: fn(self) -> String {
-        ^parts: [String]{}
-        if self.version != "" { parts.push("version={self.version}") }
-        if self.revision != "" { parts.push("revision={self.revision}") }
-        if self.baseline != "" { parts.push("baseline={self.baseline}") }
-        if self.features.len() > 0 { parts.push("features={self.features.join("+")}") }
-        if self.digest != "" { parts.push("digest={self.digest}") }
-        if self.platform != "" { parts.push("platform={self.platform}") }
-        parts.join("&")
-    }
-
-    // The carrier's `selector` object, fields in schema order.
-    to_json_tree: fn(self) -> Dyn {
-        ^features: [Dyn]{}
-        loop feature in self.features { features.push(Dyn.Text(feature)) }
-        ^object: [String:Dyn]{}
-        object["raw"] = Dyn.Text(self.raw.copy())
-        object["version"] = Dyn.Text(self.version.copy())
-        object["revision"] = Dyn.Text(self.revision.copy())
-        object["baseline"] = Dyn.Text(self.baseline.copy())
-        object["features"] = Dyn.Array(features)
-        object["digest"] = Dyn.Text(self.digest.copy())
-        object["platform"] = Dyn.Text(self.platform.copy())
-        Dyn.Object(object)
-    }
-
-    // Read the carrier's `selector` object; every field is required.
-    from_json_tree: fn(value: Dyn?) -> ProviderSelector ProviderFactsError! {
-        object: pkg_json_object(value ?? Dyn.Null) ?? return Err(ProviderFactsError{message: "provider facts `selector` is not an object"})
-        raw_features: object.get("features") ?? return Err(ProviderFactsError{message: "provider selector lacks `features`"})
-        feature_values: pkg_json_array(raw_features) ?? return Err(ProviderFactsError{message: PKG_JSON_NOT_ARRAY})
-        ^features: [String]{}
-        loop feature in feature_values {
-            features.push(pkg_json_text(feature) ?? return Err(ProviderFactsError{message: PKG_JSON_NOT_STRING}))
-        }
-        Ok(
-            ProviderSelector{
-                raw: pkg_provider_required_text(object, "raw", "provider selector lacks `raw`")!,
-                version: pkg_provider_required_text(object, "version", "provider selector lacks `version`")!,
-                revision: pkg_provider_required_text(object, "revision", "provider selector lacks `revision`")!,
-                baseline: pkg_provider_required_text(object, "baseline", "provider selector lacks `baseline`")!,
-                features: features,
-                digest: pkg_provider_required_text(object, "digest", "provider selector lacks `digest`")!,
-                platform: pkg_provider_required_text(object, "platform", "provider selector lacks `platform`")!,
-            },
-        )
-    }
-}
-
-// One selector fact key. `rev`, `feature`, `hash`/`sha256`, and `target` are
-// accepted spellings of their canonical keys.
-ProviderSelectorField: enum {
-    Version,
-    Revision,
-    Baseline,
-    Features,
-    Digest,
-    Platform,
-
-    parse: fn(key: String) -> ProviderSelectorField? {
-        if key == {
-            "version" -> Val(ProviderSelectorField.Version)
-            "revision" | "rev" -> Val(ProviderSelectorField.Revision)
-            "baseline" -> Val(ProviderSelectorField.Baseline)
-            "feature" | "features" -> Val(ProviderSelectorField.Features)
-            "digest" | "hash" | "sha256" -> Val(ProviderSelectorField.Digest)
-            "platform" | "target" -> Val(ProviderSelectorField.Platform)
-            else -> None
-        }
-    }
-
-    name: fn(self) -> String {
-        if self == {
-            .Version -> "version"
-            .Revision -> "revision"
-            .Baseline -> "baseline"
-            .Features -> "features"
-            .Digest -> "digest"
-            .Platform -> "platform"
-        }
-    }
-
-    // Whether `value` pins an exact identity for this fact. Only version,
-    // revision, and digest can be exact.
-    is_exact_value: fn(self, input: String) -> Bool {
-        value: input.trim()
-        if value.copy() == "" { return false }
-        if self == {
-            .Version -> {
-                if value.starts_with("^") || value.starts_with("~") || value.starts_with(">") || value.starts_with("<") || value.starts_with("=") || value.starts_with("*") {
-                    return false
-                }
-                if value.contains("||") || value.contains(",") { return false }
-                if value.copy() == {
-                    "latest" | "next" | "main" | "master" | "head" -> false
-                    else -> true
-                }
-            }
-            .Revision -> value.bytes().len() >= 6 && value.bytes().len() <= 128 && pkg_provider_is_hex(value.copy())
-            .Digest -> pkg_provider_exact_digest(value.copy())
-            .Baseline | .Features | .Platform -> false
-        }
-    }
-}
-
-// A selector with the facts it could not normalize losslessly.
-ProviderSelectorDetails: struct {
-    selector: ProviderSelector,
-    unknown: [String],
-    conflicts: [{key: String, left: String, right: String}],
-    duplicates: [String],
-
-    // Facts separate on `&`, and on a `,` that starts another known
-    // `key=value` fact; a fact without `=` is a version.
-    parse: fn(raw: String) -> ProviderSelectorDetails {
-        ^details: ProviderSelectorDetails{selector: ProviderSelector.empty(raw), unknown: [String]{}, conflicts: [{key: String, left: String, right: String}]{}, duplicates: [String]{}}
-        body: raw.removeprefix("#")
-        if raw != "" && body.trim() == "" {
-            details.unknown.push("empty selector")
-            return details
-        }
-        loop group in body.split("&") {
-            bytes: group.bytes()
-            ^start: 0
-            loop offset in 0..<bytes.len() {
-                if (Int{bytes[offset]}) == 44 && pkg_provider_is_selector_assignment(pkg_bytes_text(bytes, offset + 1, bytes.len()).trim_start()) {
-                    details.add_part(pkg_bytes_text(bytes, start, offset).trim())
-                    start = offset + 1
-                }
-            }
-            details.add_part(pkg_bytes_text(bytes, start, bytes.len()).trim())
-        }
-        details
-    }
-
-    add_part: fn(^self, part: String) {
-        if part == "" {
-            return
-        }
-        pair: part.split_once("=")
-        key: (pair?.before ?? "version").trim()
-        value: (pair?.after ?? part).trim()
-        if value == "" {
-            self.unknown.push("empty selector fact `{part}`")
-            return
-        }
-        field: ProviderSelectorField.parse(key) ?? {
-            self.unknown.push(part.copy())
-            return
-        }
-        if field == ProviderSelectorField.Features {
-            loop piece in value.replace("+", ",").split(",") {
-                feature: piece.trim()
-                if feature.copy() == "" { skip }
-                if {
-                    self.selector.features.contains(feature.copy()) -> {
-                        self.duplicates.push("{key}={feature}")
-                    }
-                    else -> self.selector.features.push(feature.copy())
-                }
-            }
-            self.selector.features.sort()
-            return
-        }
-        current: self.selector.value(field)
-        if current == "" {
-            self.selector.set_value(field, value)
-            return
-        }
-        if {
-            current != value -> {
-                self.conflicts.push({key: field.name(), left: current, right: value})
-            }
-            else -> self.duplicates.push("{field.name()}={value}")
-        }
-    }
+use {
+    byte_text
+    json_tree
 }
 
 pkg_provider_is_selector_assignment: fn(part: String) -> Bool {
     pair: part.split_once("=") ?? return false
-    ProviderSelectorField.parse(pair.before.trim()) != None
+    shared9.SelectorField.parse(pair.before.trim()) != None
 }
 
 // `sha256-`/`sha256:`/`sha512-`/`sha512:` followed by hex or base64 of the
@@ -295,9 +61,250 @@ pkg_provider_is_base64: fn(value: String) -> Bool {
     if value == "" { return false }
     loop byte in value.bytes() {
         code: Int{byte}
-        if !pkg_bytes_is_word(code) && code != 43 && code != 47 && code != 61 && code != 45 {
+        if !byte_text.pkg_bytes_is_word(code) && code != 43 && code != 47 && code != 61 && code != 45 {
             return false
         }
     }
     true
+}
+
+shared9: module {
+// The selector facts a provider reference may carry after `#`.
+ProviderSelector: struct {
+    raw: String,
+    version: String,
+    revision: String,
+    baseline: String,
+    features: [String],
+    digest: String,
+    platform: String,
+
+    empty: fn(raw: String) -> ProviderSelector {
+        ProviderSelector{raw: raw.copy(), version: "", revision: "", baseline: "", features: [String]{}, digest: "", platform: ""}
+    }
+
+    parse: fn(raw: String) -> ProviderSelector {
+        Details.parse(raw).selector
+    }
+
+    // At least one exact version, revision, or digest, and no inexact one.
+    is_exact: fn(self) -> Bool {
+        identities: [{field: SelectorField, value: String}]{
+            {field: SelectorField.Version, value: self.version.copy()},
+            {field: SelectorField.Revision, value: self.revision.copy()},
+            {field: SelectorField.Digest, value: self.digest.copy()},
+        }
+        ^exact: false
+        loop identity in identities {
+            if {
+                identity.field.is_exact_value(identity.value) -> exact = true
+                identity.value != "" -> return false
+                else -> {}
+            }
+        }
+        exact
+    }
+
+    // The single-valued fact `field` holds; features are not single-valued.
+    value: fn(self, field: SelectorField) -> String {
+        if field == {
+            .Version -> self.version.copy()
+            .Revision -> self.revision.copy()
+            .Baseline -> self.baseline.copy()
+            .Features -> self.features.join("+")
+            .Digest -> self.digest.copy()
+            .Platform -> self.platform.copy()
+        }
+    }
+
+    set_value: fn(^self, field: SelectorField, value: String) {
+        if field == {
+            .Version -> { self.version = value.copy() }
+            .Revision -> { self.revision = value.copy() }
+            .Baseline -> { self.baseline = value.copy() }
+            .Features -> { self.features = [String]{value} }
+            .Digest -> { self.digest = value.copy() }
+            .Platform -> self.platform = value.copy()
+        }
+    }
+
+    // `version=…&revision=…&baseline=…&features=a+b&digest=…&platform=…`,
+    // empty facts omitted.
+    canonical: fn(self) -> String {
+        ^parts: [String]{}
+        if self.version != "" { parts.push("version={self.version}") }
+        if self.revision != "" { parts.push("revision={self.revision}") }
+        if self.baseline != "" { parts.push("baseline={self.baseline}") }
+        if self.features.len() > 0 { parts.push("features={self.features.join("+")}") }
+        if self.digest != "" { parts.push("digest={self.digest}") }
+        if self.platform != "" { parts.push("platform={self.platform}") }
+        parts.join("&")
+    }
+
+    // The carrier's `selector` object, fields in schema order.
+    to_json_tree: fn(self) -> Dyn {
+        ^features: [Dyn]{}
+        loop feature in self.features { features.push(Dyn.Text(feature)) }
+        ^object: [String:Dyn]{}
+        object["raw"] = Dyn.Text(self.raw.copy())
+        object["version"] = Dyn.Text(self.version.copy())
+        object["revision"] = Dyn.Text(self.revision.copy())
+        object["baseline"] = Dyn.Text(self.baseline.copy())
+        object["features"] = Dyn.Array(features)
+        object["digest"] = Dyn.Text(self.digest.copy())
+        object["platform"] = Dyn.Text(self.platform.copy())
+        Dyn.Object(object)
+    }
+
+    // Read the carrier's `selector` object; every field is required.
+    from_json_tree: fn(value: Dyn?) -> ProviderSelector FactsError! {
+        object: json_tree.pkg_json_object(value ?? Dyn.Null) ?? return Err(FactsError{message: "provider facts `selector` is not an object"})
+        raw_features: object.get("features") ?? return Err(FactsError{message: "provider selector lacks `features`"})
+        feature_values: json_tree.pkg_json_array(raw_features) ?? return Err(FactsError{message: json_tree.PKG_JSON_NOT_ARRAY})
+        ^features: [String]{}
+        loop feature in feature_values {
+            features.push(json_tree.pkg_json_text(feature) ?? return Err(FactsError{message: json_tree.PKG_JSON_NOT_STRING}))
+        }
+        Ok(
+            ProviderSelector{
+                raw: shared9.pkg_provider_required_text(object, "raw", "provider selector lacks `raw`")!,
+                version: shared9.pkg_provider_required_text(object, "version", "provider selector lacks `version`")!,
+                revision: shared9.pkg_provider_required_text(object, "revision", "provider selector lacks `revision`")!,
+                baseline: shared9.pkg_provider_required_text(object, "baseline", "provider selector lacks `baseline`")!,
+                features: features,
+                digest: shared9.pkg_provider_required_text(object, "digest", "provider selector lacks `digest`")!,
+                platform: shared9.pkg_provider_required_text(object, "platform", "provider selector lacks `platform`")!,
+            },
+        )
+    }
+}
+
+// One selector fact key. `rev`, `feature`, `hash`/`sha256`, and `target` are
+// accepted spellings of their canonical keys.
+SelectorField: enum {
+    Version,
+    Revision,
+    Baseline,
+    Features,
+    Digest,
+    Platform,
+
+    parse: fn(key: String) -> SelectorField? {
+        if key == {
+            "version" -> Val(SelectorField.Version)
+            "revision" | "rev" -> Val(SelectorField.Revision)
+            "baseline" -> Val(SelectorField.Baseline)
+            "feature" | "features" -> Val(SelectorField.Features)
+            "digest" | "hash" | "sha256" -> Val(SelectorField.Digest)
+            "platform" | "target" -> Val(SelectorField.Platform)
+            else -> None
+        }
+    }
+
+    name: fn(self) -> String {
+        if self == {
+            .Version -> "version"
+            .Revision -> "revision"
+            .Baseline -> "baseline"
+            .Features -> "features"
+            .Digest -> "digest"
+            .Platform -> "platform"
+        }
+    }
+
+    // Whether `value` pins an exact identity for this fact. Only version,
+    // revision, and digest can be exact.
+    is_exact_value: fn(self, input: String) -> Bool {
+        value: input.trim()
+        if value.copy() == "" { return false }
+        if self == {
+            .Version -> {
+                if value.starts_with("^") || value.starts_with("~") || value.starts_with(">") || value.starts_with("<") || value.starts_with("=") || value.starts_with("*") {
+                    return false
+                }
+                if value.contains("||") || value.contains(",") { return false }
+                if value.copy() == {
+                    "latest" | "next" | "main" | "master" | "head" -> false
+                    else -> true
+                }
+            }
+            .Revision -> value.bytes().len() >= 6 && value.bytes().len() <= 128 && pkg_provider_is_hex(value.copy())
+            .Digest -> pkg_provider_exact_digest(value.copy())
+            .Baseline | .Features | .Platform -> false
+        }
+    }
+}
+
+// A selector with the facts it could not normalize losslessly.
+Details: struct {
+    selector: ProviderSelector,
+    unknown: [String],
+    conflicts: [{key: String, left: String, right: String}],
+    duplicates: [String],
+
+    // Facts separate on `&`, and on a `,` that starts another known
+    // `key=value` fact; a fact without `=` is a version.
+    parse: fn(raw: String) -> Details {
+        ^details: Details{selector: ProviderSelector.empty(raw), unknown: [String]{}, conflicts: [{key: String, left: String, right: String}]{}, duplicates: [String]{}}
+        body: raw.removeprefix("#")
+        if raw != "" && body.trim() == "" {
+            details.unknown.push("empty selector")
+            return details
+        }
+        loop group in body.split("&") {
+            bytes: group.bytes()
+            ^start: 0
+            loop offset in 0..<bytes.len() {
+                if (Int{bytes[offset]}) == 44 && pkg_provider_is_selector_assignment(byte_text.pkg_bytes_text(bytes, offset + 1, bytes.len()).trim_start()) {
+                    details.add_part(byte_text.pkg_bytes_text(bytes, start, offset).trim())
+                    start = offset + 1
+                }
+            }
+            details.add_part(byte_text.pkg_bytes_text(bytes, start, bytes.len()).trim())
+        }
+        details
+    }
+
+    add_part: fn(^self, part: String) {
+        if part == "" {
+            return
+        }
+        pair: part.split_once("=")
+        key: (pair?.before ?? "version").trim()
+        value: (pair?.after ?? part).trim()
+        if value == "" {
+            self.unknown.push("empty selector fact `{part}`")
+            return
+        }
+        field: SelectorField.parse(key) ?? {
+            self.unknown.push(part.copy())
+            return
+        }
+        if field == SelectorField.Features {
+            loop piece in value.replace("+", ",").split(",") {
+                feature: piece.trim()
+                if feature.copy() == "" { skip }
+                if {
+                    self.selector.features.contains(feature.copy()) -> {
+                        self.duplicates.push("{key}={feature}")
+                    }
+                    else -> self.selector.features.push(feature.copy())
+                }
+            }
+            self.selector.features.sort()
+            return
+        }
+        current: self.selector.value(field)
+        if current == "" {
+            self.selector.set_value(field, value)
+            return
+        }
+        if {
+            current != value -> {
+                self.conflicts.push({key: field.name(), left: current, right: value})
+            }
+            else -> self.duplicates.push("{field.name()}={value}")
+        }
+    }
+}
 }

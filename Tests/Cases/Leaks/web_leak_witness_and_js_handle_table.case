@@ -6,9 +6,23 @@ requires: tool:node
 fixture: WebLeakWitnessAndJSHandleTable.fixture
 env: NO_COLOR=1
 env: JETPACK_ROOT={work}/jetpack
-step build: jet build --target web main.jet -o {work}/web
+step build: jet build --target web main.jet --output-dir web
 exit: 0
 step witness_check: node {work}/check_witness.mjs {work}/web
 env: JET_CHECKED_ALLOC=1
 exit: 0
 stdout: = "web_clean: 3\nwitness: enabled=true blocks=0 handles=0 doubleFrees=0\n"
+step build_checked: jet build --target web --checked-alloc main.jet --output-dir web_checked
+exit: 0
+file: web_checked/web.manifest.json ~ "\"checked_alloc\": true" # checked web build enables witness in manifest
+step witness_from_manifest: node {work}/check_witness.mjs {work}/web_checked
+exit: 0
+stdout: = "web_clean: 3\nwitness: enabled=true blocks=0 handles=0 doubleFrees=0\n"
+step build_leak: jet build --target web --checked-alloc leak.jet --output-dir web_leak
+exit: 0
+step witness_catches_leak: node app.js
+cwd: web_leak
+exit: 134
+stdout: = "web_leaked\n"
+stderr: ~ "jet web leak witness: 1 live allocation (" # web witness detects unfreed linear-memory allocation
+stderr: ~ "0 live js handles" # no JS host handles were left open

@@ -622,6 +622,115 @@ print_issues: fn(path: String) {
     term.eprint("runtime-pack: {path}:\n{text.trim()}")
 }
 
+// AuditLeaf replays the reachable, pre-inlining IR. Derive the required
+// receipt independently of the records it happened to emit. All 175 frames
+// (including traced-only calls) contribute to the reviewed header.
+LeafCoverage: struct {
+    header: String,
+    rows: [String],
+    assembly: String,
+}
+
+leaf_coverage: fn(root: String) -> LeafCoverage {
+    source: files.read(at(root, "Compiler/JetRuntime/Source/LeafCheck.jet")) !! fail("cannot read leaf contracts")
+    constants: files.read(at(root, "Compiler/JetBackend/Source/OS/LinuxX64Syscalls.jet")) !! fail("cannot read syscall numbers")
+    ^numbers: [String:String]{}
+    loop line in constants.lines() {
+        if !line.starts_with("OS_SYS_") { skip }
+        pair: line.removeprefix("OS_SYS_").partition(": ")
+        numbers[pair.head.to_lower()] = pair.tail.copy()
+    }
+    frames: [loop line in source.lines() if line.starts_with("// leaf ") { line.removeprefix("// leaf ").copy() }]
+    digest: crypto.sha256(frames.join("\n").bytes()).hex()
+    if frames.len() != 175 || digest != "26226a37dd8ba558873c7ba009fb8b1c39bae8c599fbef4e65240d9aa5574389" {
+        fail("runtime leaf contracts incomplete or not reviewed")
+    }
+    // No direct wrapper, or discharged by an adapter or assembly template.
+    indirect: [String]{"clone3", "set_robust_list", "symlinkat", "set_tid_address", "tkill", "exit", "rseq", "fchmodat", "rt_sigreturn", "clone", "rt_sigaction", "rt_sigprocmask", "writev", "arch_prctl"}
+    // Direct wrappers outside the runtime export closure. A change in either
+    // direction must update this inventory, not silently change coverage.
+    unlinked: [String]{"brk", "dup3", "personality", "ptrace", "signalfd4"}
+    ^rows: [String]{}
+    loop frame in frames {
+        name: frame.partition(" ").head
+        number: numbers.get(name) ?? fail("no syscall number for {name}")
+        if indirect.contains(name) || unlinked.contains(name) { skip }
+        stem: if name == {
+            "mmap" -> "map_untracked"
+            "munmap" -> "unmap_untracked"
+            "mremap" -> "remap_untracked"
+            else -> name.copy()
+        }
+        rows.push("direct os_{stem}_i64 {number} - {frame}")
+    }
+    loop stem in [String]{"seccomp_reissue", "syscall_forwarded", "rt_sigaction", "rt_sigprocmask", "arch_prctl", "writev"} {
+        rows.push("adapter os_{stem}_i64 -")
+    }
+    rows.sort()
+    // SHA-256 of the seven sorted `asm NAME SHA256(code)` lines from the
+    // reviewed register/byte templates, joined with LF and no final LF.
+    LeafCoverage{header: "leaf-word/v1 {digest}", rows: rows.move(), assembly: "17b618148e354ff1a4a2769a2064c9bfe809f3e2a2f8ec97ac604a3882f49175"}
+}
+
+// Keep multiplicity: a second proof of one leaf cannot replace another.
+// IR body hashes vary with module numbering. Check their encoding here;
+// keep the exact bytes (not these normalized rows) in the seal below.
+leaf_records_match: fn(text: String, coverage: LeafCoverage) -> Bool {
+    first: text.partition("\n")
+    if first.head != coverage.header || first.sep == "" { return false }
+    ^rows: [String]{}
+    ^assembly: [String]{}
+    loop line in first.tail.split("\n") {
+        if line.starts_with("asm ") {
+            assembly.push(line.copy())
+            skip
+        }
+        ^parts: line.split(" ").to_list()
+        slot: if line.starts_with("direct ") { 3 } else { 2 }
+        if parts.len() <= slot || parts[slot].count_bytes() != 64 || !re.full_match(Regex{[0-9a-f]+}, parts[slot]) { return false }
+        parts[slot] = "-"
+        rows.push(parts.join(" "))
+    }
+    rows.sort()
+    assembly.sort()
+    rows == coverage.rows && crypto.sha256(assembly.join("\n").bytes()).hex() == coverage.assembly
+}
+
+// The recipe binds the source (including the contracts), backend, lifecycle
+// and actual checker binary. The runtime-only cache has no linked Core image.
+leaf_seal: fn(recipe: String, proofs: String, object_hash: String, pack_hash: String, image_hash: String) -> String {
+    digest: crypto.sha256(proofs.bytes()).hex()
+    crypto.sha256("leaf-pack/v1 {recipe} {digest} {object_hash} {pack_hash} {image_hash}".bytes()).hex()
+}
+
+#Test("runtime leaf proofs require every body, frame and reviewed assembly template exactly once") {
+    body: crypto.sha256("direct body".bytes()).hex()
+    adapter: crypto.sha256("adapter body".bytes()).hex()
+    code: "asm os_syscall_i64 {crypto.sha256("code".bytes()).hex()}"
+    coverage: LeafCoverage{
+        header: "leaf-word/v1 frames",
+        rows: [String]{"adapter os_writev_i64 -", "direct os_read_i64 0 - read bytes fd w:$3 n"},
+        assembly: crypto.sha256(code.bytes()).hex(),
+    }
+    direct: "direct os_read_i64 0 {body} read bytes fd w:$3 n"
+    prefix: "{coverage.header}\n{code}\nadapter os_writev_i64 {adapter}"
+    text: "{prefix}\n{direct}"
+    assert(leaf_records_match(text, coverage))
+    assert(!leaf_records_match(prefix, coverage))
+    assert(!leaf_records_match("{text}\n{direct}", coverage))
+    assert(!leaf_records_match(text.replace("frames", "stale"), coverage))
+    assert(!leaf_records_match(text.replace("w:$3", "r:$3"), coverage))
+    assert(!leaf_records_match(text.replace("os_read_i64 0", "os_read_i64 1"), coverage))
+    assert(!leaf_records_match(text.replace(adapter, "bad"), coverage))
+    assert(!leaf_records_match(text.replace(code, "asm os_syscall_i64 {body}"), coverage))
+    seal: leaf_seal("recipe", text, "object", "pack", "image")
+    assert(seal != leaf_seal("changed-checker", text, "object", "pack", "image"))
+    assert(seal != leaf_seal("recipe", text.replace(body, adapter), "object", "pack", "image"))
+    assert(seal != leaf_seal("recipe", text, "changed-object", "pack", "image"))
+    assert(seal != leaf_seal("recipe", text, "object", "changed-pack", "image"))
+    assert(seal != leaf_seal("recipe", text, "object", "pack", ""))
+}
+
 PACK_CACHE_FILES: [String]{
     "jet_runtime_jet.o",
     "runtime.abi.json",
@@ -636,6 +745,7 @@ PACK_CACHE_FILES: [String]{
     "core.threads",
     "core.interface",
     "core.bodies",
+    "core.jci",
     "jet_runtime.pack.o",
     "jet_runtime.image",
     "jet_runtime.wasm",
@@ -652,6 +762,7 @@ RUNTIME_CACHE_FILES: [String]{
     "runtime.threads",
     "runtime.stops",
     "runtime.eval",
+    "runtime.leaves",
     "runtime.interface.jet",
     "jet_runtime.pack.o",
     "jet_runtime.wasm",
@@ -666,6 +777,7 @@ CORE_CACHE_FILES: [String]{
     "core.threads",
     "core.interface",
     "core.bodies",
+    "core.jci",
 }
 
 // Cryptographic key for a full RuntimePack cache entry: hashes the compiler
@@ -676,7 +788,7 @@ incremental_pack_key: fn(version: String, compiler: String, source: String, back
     sha256_json(
         Dyn.Object(
             [String:Dyn]{
-                "format": Dyn.Text("jet-runtime-pack-cache/v1"),
+                "format": Dyn.Text("jet-runtime-pack-cache/v2"),
                 "version": Dyn.Text("{version}"),
                 "compiler": Dyn.Text("{compiler}"),
                 "source": Dyn.Text("{source}"),
@@ -698,7 +810,7 @@ incremental_runtime_key: fn(version: String, compiler: String, source: String, b
     sha256_json(
         Dyn.Object(
             [String:Dyn]{
-                "format": Dyn.Text("jet-runtime-only-cache/v1"),
+                "format": Dyn.Text("jet-runtime-only-cache/v2"),
                 "version": Dyn.Text("{version}"),
                 "compiler": Dyn.Text("{compiler}"),
                 "source": Dyn.Text("{source}"),
@@ -745,30 +857,69 @@ cache_parse_digests: fn(text: String, names: [String]) -> [String:String]? {
 }
 
 // Verifies every cached file listed in `names` against `digests.tsv` in parallel.
-cache_verify_entry: fn(entry_dir: String, names: [String]) -> Bool {
-    manifest: files.read(files.join(entry_dir, "digests.tsv")) !! return false
-    expected: cache_parse_digests(manifest, names) ?? return false
+cache_verified_digests: fn(entry_dir: String, names: [String]) -> [String:String]? {
+    manifest: files.read(files.join(entry_dir, "digests.tsv")) !! return None
+    expected: cache_parse_digests(manifest, names) ?? return None
     ^paths: [String]{}
     loop name in names { paths.push(files.join(entry_dir, name)) }
-    found: digests([String]{}, paths) !! return false
-    if found.len() != names.len() { return false }
+    found: digests([String]{}, paths) !! return None
+    if found.len() != names.len() { return None }
     loop (index, name) in names {
-        if found[index].problem != "" { return false }
-        want: expected.get(name) ?? return false
-        if found[index].sha256 != want { return false }
+        if found[index].problem != "" { return None }
+        want: expected.get(name) ?? return None
+        if found[index].sha256 != want { return None }
     }
-    true
+    Val(expected)
 }
 
 // Restores `names` from `entry_dir` into `dests` only after verifying every
 // file's SHA-256 against `digests.tsv`.
 cache_restore_mapped: fn(entry_dir: String, names: [String], dests: [String]) -> Bool {
+    if cache_verified_digests(entry_dir, names) == None { return false }
+    cache_copy_verified(entry_dir, names, dests)
+}
+
+cache_copy_verified: fn(entry_dir: String, names: [String], dests: [String]) -> Bool {
     if names.len() != dests.len() { return false }
-    if !cache_verify_entry(entry_dir, names) { return false }
     loop (index, name) in names {
         files.copy(files.join(entry_dir, name), dests[index]) !! return false
     }
     true
+}
+
+// Both caches bypass IR replay. Check the complete proof inventory and bind
+// it to the current recipe and verified artifact bytes *before* copying.
+cache_restore_leaves: fn(entry: String, dests: [String], full: Bool, recipe: String, compiler: String, coverage: LeafCoverage) -> Bool {
+    names: if full { PACK_CACHE_FILES } else { RUNTIME_CACHE_FILES }
+    if !files.exists(files.join(entry, "digests.tsv")) { return false }
+    hashes: cache_verified_digests(entry, names) ?? fail("invalid runtime cache entry or missing leaf receipt")
+    object_hash: hashes.get("jet_runtime_jet.o") ?? fail("missing cached runtime object")
+    pack_hash: hashes.get("jet_runtime.pack.o") ?? fail("missing cached runtime pack")
+    ^image_hash: ""
+    ^proofs: ""
+    ^seal: ""
+    if full {
+        image_hash = hashes.get("jet_runtime.image") ?? fail("missing cached runtime image")
+        text: files.read(files.join(entry, "provenance.json")) !! fail("missing runtime provenance")
+        provenance: json.parse(text) !! fail("invalid runtime provenance")
+        if text_of(field(provenance, "recipeSha256")) != recipe || text_of(field(provenance, "compilerSha256")) != compiler {
+            fail("stale runtime recipe or leaf checker")
+        }
+        if text_of(field(provenance, "objectSha256")) != object_hash || text_of(field(provenance, "packSha256")) != pack_hash || text_of(field(provenance, "imageSha256")) != image_hash {
+            fail("runtime leaf provenance names different artifacts")
+        }
+        proofs = text_of(field(provenance, "leafProofs"))
+        seal = text_of(field(provenance, "leafProofSealSha256"))
+    } else {
+        text: files.read(files.join(entry, "runtime.leaves")) !! fail("missing runtime leaf receipt")
+        receipt: text.partition("\n")
+        proofs = receipt.tail.copy()
+        seal = receipt.head.copy()
+    }
+    if !leaf_records_match(proofs, coverage) || seal != leaf_seal(recipe, proofs, object_hash, pack_hash, image_hash) {
+        fail("missing, incomplete or stale cached runtime leaf proofs")
+    }
+    cache_copy_verified(entry, names, dests)
 }
 
 // Atomically populates `<parent_dir>/<key>/` from `sources` (as `names`),
@@ -851,6 +1002,8 @@ build: fn(tool: Toolchain, work: String, library: String, flags: Flags, compiler
         handoff_lines.push("front.core_carried={carrier}")
         handoff_lines.push("front.core_source={tool.source_key}")
     }
+    coverage: leaf_coverage(tool.root)
+    ^runtime_hit: false
     ^pre_inventories: [PackInventories]{}
     ^full_cache_key: ""
     ^runtime_cache_key: ""
@@ -878,13 +1031,14 @@ build: fn(tool: Toolchain, work: String, library: String, flags: Flags, compiler
         pack_entry: files.join(files.join(cache_dir, "packs"), full_cache_key)
         files.create_dir_all(tool.out) !! fail("cannot create `{tool.out}`: {err:Debug}")
         out_dests: [loop name in PACK_CACHE_FILES { files.join(tool.out, name) }]
-        if cache_restore_mapped(pack_entry, PACK_CACHE_FILES, out_dests) {
+        current_recipe: pack_recipe(pre_inventories[0].source.sha256, pre_inventories[0].backend.sha256, pre_inventories[0].lifecycle.sha256, compiler_sha256)
+        if cache_restore_leaves(pack_entry, out_dests, true, current_recipe, compiler_sha256, coverage) {
             return
         }
         // Layer 2: runtime-only cache (restores runtime artifacts into work).
-        runtime_dests: [String]{"{prefix}.o", "{prefix}.abi.json", "{prefix}.exports", "{prefix}.threads", "{prefix}.stops", "{prefix}.eval", "{prefix}.interface.jet", "{pack_value}", "{web}.wasm", "{web}.wasm.tsv"}
+        runtime_dests: [String]{"{prefix}.o", "{prefix}.abi.json", "{prefix}.exports", "{prefix}.threads", "{prefix}.stops", "{prefix}.eval", "{prefix}.certified", "{prefix}.interface.jet", "{pack_value}", "{web}.wasm", "{web}.wasm.tsv"}
         runtime_entry: files.join(files.join(cache_dir, "runtime"), runtime_cache_key)
-        runtime_hit: cache_restore_mapped(runtime_entry, RUNTIME_CACHE_FILES, runtime_dests)
+        runtime_hit = cache_restore_leaves(runtime_entry, runtime_dests, false, current_recipe, compiler_sha256, coverage)
         if runtime_hit {
             handoff_lines.push("front.runtime_cached=1")
         }
@@ -894,7 +1048,7 @@ build: fn(tool: Toolchain, work: String, library: String, flags: Flags, compiler
             interface_entry: files.join(files.join(cache_dir, "core-interface"), compiler_cache_key)
             if runtime_hit {
                 cached_threads_sha: sha256_file("{prefix}.threads")
-                core_dests: [String]{"{core}.o", "{core}.exports", "{core}.facts", "{core}.seal", "{core}.threads", "{core}.interface", "{core}.bodies"}
+                core_dests: [String]{"{core}.o", "{core}.exports", "{core}.facts", "{core}.seal", "{core}.threads", "{core}.interface", "{core}.bodies", "{core}.jci"}
                 if cache_restore_mapped(files.join(core_parent, cached_threads_sha), CORE_CACHE_FILES, core_dests) {
                     files.write("{core}.skipped", "") !! fail("cannot write `{core}.skipped`: {err:Debug}")
                     handoff_lines.push("front.core_cached=1")
@@ -910,6 +1064,10 @@ build: fn(tool: Toolchain, work: String, library: String, flags: Flags, compiler
                 }
             }
         }
+    }
+    if !runtime_hit {
+        // A previous run's receipt must never stand in for this lowering.
+        files.write("{prefix}.leaves", "") !! fail("cannot clear the runtime leaf receipt")
     }
     handoff_path: files.join(work, "front.handoff")
     files.write(handoff_path, "{handoff_lines.join("\n")}\n") !! fail("cannot write `{handoff_path}`: {err:Debug}")
@@ -962,7 +1120,7 @@ build: fn(tool: Toolchain, work: String, library: String, flags: Flags, compiler
     ^threads_sha256: ""
     ^stops_sha256: ""
     verify_and_hash: #Task(.Group) {
-        t_hash: #Task digests([String]{"{prefix}.o", pack_value.copy(), image.copy(), "{core}.o"}, [String]{"{core}.exports", "{core}.facts", "{core}.seal", "{core}.threads", "{core}.interface", "{core}.bodies", "{web}.wasm"})!
+        t_hash: #Task digests([String]{"{prefix}.o", pack_value.copy(), image.copy(), "{core}.o"}, [String]{"{core}.exports", "{core}.facts", "{core}.seal", "{core}.threads", "{core}.interface", "{core}.bodies", "{core}.jci", "{web}.wasm"})!
         abi_text: files.read("{prefix}.abi.json") !! fail("cannot read the runtime ABI inventory: {err:Debug}")
         symbols: abi_symbols(abi_text)
         if symbols.len() == 0 { fail("runtime ABI inventory is empty") }
@@ -1008,6 +1166,23 @@ build: fn(tool: Toolchain, work: String, library: String, flags: Flags, compiler
     object_sha256: digest_of(hashed[0].copy())
     pack_sha256: digest_of(hashed[1].copy())
     image_sha256: digest_of(hashed[2].copy())
+    ^proofs: ""
+    if runtime_hit {
+        text: files.read("{prefix}.certified") !! fail("missing restored runtime leaf proofs")
+        restored: text.partition("\n")
+        proofs = restored.tail.copy()
+        if restored.head != leaf_seal(recipe, proofs, object_sha256, pack_sha256, "") {
+            fail("restored runtime no longer matches its leaf proofs")
+        }
+    } else {
+        proofs = files.read("{prefix}.leaves") !! fail("missing runtime leaf proofs")
+    }
+    if !leaf_records_match(proofs, coverage) { fail("incomplete or stale runtime leaf proofs") }
+    proof_seal: leaf_seal(recipe, proofs, object_sha256, pack_sha256, image_sha256)
+    if !runtime_hit && tool.incremental != None {
+        runtime_seal: leaf_seal(recipe, proofs, object_sha256, pack_sha256, "")
+        files.write("{prefix}.certified", "{runtime_seal}\n{proofs}") !! fail("cannot seal runtime leaf proofs")
+    }
     core_object_sha256: digest_of(hashed[3].copy())
     core_exports_sha256: digest_of(hashed[4].copy())
     core_facts_sha256: digest_of(hashed[5].copy())
@@ -1015,12 +1190,13 @@ build: fn(tool: Toolchain, work: String, library: String, flags: Flags, compiler
     core_threads_sha256: digest_of(hashed[7].copy())
     core_interface_sha256: digest_of(hashed[8].copy())
     core_bodies_sha256: digest_of(hashed[9].copy())
-    // The Core object's, export list's, facts', seal's, thread receipt's, interface's and bodies' digests.
-    core_sha256: "{core_object_sha256} {core_exports_sha256} {core_facts_sha256} {core_seal_sha256} {core_threads_sha256} {core_interface_sha256} {core_bodies_sha256}"
+    core_jci_sha256: digest_of(hashed[10].copy())
+    // The Core object's, export list's, facts', seal's, thread receipt's, interface's, bodies' and JCI's digests.
+    core_sha256: "{core_object_sha256} {core_exports_sha256} {core_facts_sha256} {core_seal_sha256} {core_threads_sha256} {core_interface_sha256} {core_bodies_sha256} {core_jci_sha256}"
     key: pack_identity(source.sha256, abi_sha256, threads_sha256, stops_sha256, backend.sha256, lifecycle.sha256, core_sha256)
     out: tool.out
     files.create_dir_all(out) !! fail("cannot create `{out}`: {err:Debug}")
-    web_sha256: digest_of(hashed[10].copy())
+    web_sha256: digest_of(hashed[11].copy())
     move_into("{prefix}.o", files.join(out, "jet_runtime_jet.o"))
     move_into("{prefix}.abi.json", files.join(out, "runtime.abi.json"))
     move_into("{prefix}.exports", files.join(out, "runtime.exports"))
@@ -1037,6 +1213,7 @@ build: fn(tool: Toolchain, work: String, library: String, flags: Flags, compiler
     move_into("{core}.threads", files.join(out, "core.threads"))
     move_into("{core}.interface", files.join(out, "core.interface"))
     move_into("{core}.bodies", files.join(out, "core.bodies"))
+    move_into("{core}.jci", files.join(out, "core.jci"))
     move_into(pack_value, files.join(out, "jet_runtime.pack.o"))
     move_into(image, files.join(out, "jet_runtime.image"))
     move_into("{web}.wasm", files.join(out, "jet_runtime.wasm"))
@@ -1048,6 +1225,8 @@ build: fn(tool: Toolchain, work: String, library: String, flags: Flags, compiler
     fields: [String:Dyn]{
         "backend": Dyn.Text("jet-native"),
         "runtimeKey": Dyn.Text(key.copy()),
+        "leafProofs": Dyn.Text(proofs.move()),
+        "leafProofSealSha256": Dyn.Text(proof_seal),
         "objectSha256": Dyn.Text(object_sha256),
         "packSha256": Dyn.Text(pack_sha256),
         "imageSha256": Dyn.Text(image_sha256),
@@ -1069,6 +1248,7 @@ build: fn(tool: Toolchain, work: String, library: String, flags: Flags, compiler
         "coreThreadsSha256": Dyn.Text(core_threads_sha256),
         "coreInterfaceSha256": Dyn.Text(core_interface_sha256),
         "coreBodiesSha256": Dyn.Text(core_bodies_sha256),
+        "coreJciSha256": Dyn.Text(core_jci_sha256),
     }
     provenance: Dyn.Object(fields)
     text: "{json.to_string_pretty(provenance) !! fail("cannot render the provenance: {err:Debug}")}\n"
@@ -1084,6 +1264,7 @@ build: fn(tool: Toolchain, work: String, library: String, flags: Flags, compiler
             files.join(out, "runtime.threads"),
             files.join(out, "runtime.stops"),
             files.join(out, "runtime.eval"),
+            "{prefix}.certified",
             "{prefix}.interface.jet",
             files.join(out, "jet_runtime.pack.o"),
             files.join(out, "jet_runtime.wasm"),
@@ -1265,16 +1446,18 @@ unit_manifest: fn(manifest: String, kernel: [String]) -> String {
 test_package: fn(root: String) -> String {
     loader: files.read(at(root, DRIVER_LOADER)) !! fail("`{DRIVER_LOADER}` cannot be read: {err:Debug}")
     loop line in loader.split("\n") {
-        value: line.removeprefix("JET_DRIVER_EDITION: \"")
+        value: line.removeprefix("EDITION: \"")
         if value.len() < line.len() && value.len() > 1 && value.ends_with("\"") && !value.removesuffix("\"").contains("\"") {
             return "name: \"jet_runtime_tests\"\nversion: \"0.0.1\"\nedition: \"{value.removesuffix("\"")}\"\n"
         }
     }
-    fail("JET_DRIVER_EDITION is not found in `{DRIVER_LOADER}`")
+    fail("EDITION is not found in `{DRIVER_LOADER}`")
 }
 
 // The runtime's one-namespace unit with the files `fragments` appended, in
 // order, written to OUT/unit.jet beside its package.jet; returns OUT/unit.jet.
+// JetRuntime sources and test fragments are pieces of this file, not file
+// modules. Keep cross-fragment names unqualified: only Core imports survive.
 compose_unit: fn(root: String, out: String, fragments: [String]) -> String {
     listed: files.read(at(root, RUNTIME_SOURCES)) !! fail("`{RUNTIME_SOURCES}` cannot be read: {err:Debug}")
     ^paths: runtime_sources(listed)

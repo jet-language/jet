@@ -11,6 +11,7 @@ use {
     core.prelude.[ExpandItems, ExpandItemsResult]
     foreign_bridge.[ForeignBridge]
 }
+use parser
 
 PY_BRIDGE_PACKAGE: "python"
 PY_BRIDGE_VERSION: "0.1.0"
@@ -21,7 +22,7 @@ FFI: trait {}
 
 /// Checked failure returned by generated Python bridge wrappers.
 #Error
-PythonError: enum {
+Error: enum {
     CallFailed,
     WorkerCrashed,
     Timeout,
@@ -45,30 +46,30 @@ PythonError: enum {
 
 /// Declarative Python foreign bridge expanded via `DSL` + `ExpandItems`.
 PyBridge: struct {
-    plan: PyBridgePlan,
+    plan: parser.PyBridgePlan,
 
     impl DSL {
         Hole: String,
         Slot: DSLSlot,
-        Shape: PyBridgePlan,
+        Shape: parser.PyBridgePlan,
 
-        parse: fn(raw: String) -[]> DSLParseResult<PyBridgePlan, DSLSlot> {
-            py_bridge_parse_body(raw)
+        parse: fn(raw: String) -[]> DSLParseResult<parser.PyBridgePlan, DSLSlot> {
+            parser.py_bridge_parse_body(raw)
         }
 
         highlight: fn(raw: String) -[]> [DSLToken] {
-            py_bridge_parse_body(raw).tokens
+            parser.py_bridge_parse_body(raw).tokens
         }
 
-        build: fn(shape: PyBridgePlan, _holes: [String]) -[]> PyBridge {
+        build: fn(shape: parser.PyBridgePlan, _holes: [String]) -[]> PyBridge {
             PyBridge{plan: shape.copy()}
         }
     }
 
     impl ForeignBridge {
         bridge_scope: fn(self, binding_name: String) -[]> String {
-            if self.plan.module_name != "" { return py_bridge_snake_ident(self.plan.module_name, "ops") }
-            py_bridge_snake_ident(binding_name, "ops")
+            if self.plan.module_name != "" { return parser.py_bridge_snake_ident(self.plan.module_name, "ops") }
+            parser.py_bridge_snake_ident(binding_name, "ops")
         }
     }
 
@@ -81,7 +82,7 @@ PyBridge: struct {
         expand_items: fn(self, name: String) -[]> ExpandItemsResult {
             mod_name: self.bridge_scope(name)
             abi: "jet_py_{mod_name}"
-            reason: if self.plan.mode == PyExecutionMode.SupervisedWorker {
+            reason: if self.plan.mode == parser.PyExecutionMode.SupervisedWorker {
                 "supervised Python worker isolates interpreter state and launders faults into PythonError"
             } else {
                 "in-process Python bridge marshals checked scalars and launders faults into PythonError"

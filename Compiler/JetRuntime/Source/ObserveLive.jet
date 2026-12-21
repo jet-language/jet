@@ -417,9 +417,9 @@ observe_snapshot: fn(writer: I64, exit: I64) -> I64 {
     scratch: jet_rt_alloc(I64{24}, I64{8})
     observe_raw_word(text, OBSERVE_RAW_MAGIC)
     observe_raw_word(text, sync_load(wrapping(writer + I64{16})))
-    observe_raw_word(text, os_getpid_i64())
+    observe_raw_word(text, host_sys_getpid(HOST_SYS_RUNTIME))
     ^captured: I64{0}
-    if os_clock_gettime_i64(I64{0}, scratch) == (I64{0}) {
+    if host_sys_clock_gettime(I64{0}, HostSysOutput{address: scratch}, HOST_SYS_RUNTIME) == (I64{0}) {
         captured = sync_load(scratch) * I64{1000} + sync_load(wrapping(scratch + I64{8})) /% I64{1000000}
     }
     observe_raw_word(text, captured)
@@ -477,7 +477,7 @@ observe_publish: fn(writer: I64, exit: I64) {
     directory: sync_load(wrapping(writer + I64{96}))
     observe_append_directory(stage, directory)
     observe_msg_stage_head(stage)
-    observe_decimal_unsigned(stage, os_getpid_i64())
+    observe_decimal_unsigned(stage, host_sys_getpid(HOST_SYS_RUNTIME))
     rt_text_push_scalar(stage, I64{45})
     observe_decimal_unsigned(stage, sync_load(wrapping(writer + I64{48})))
     rt_text_push_scalar(stage, I64{45})
@@ -485,24 +485,24 @@ observe_publish: fn(writer: I64, exit: I64) {
     observe_msg_stage_tail(stage)
     name: observe_cstring(stage)
     if rt_text_len(snapshot) <= (I64{1048576}) {
-        fd: os_openat_i64(I64{-100}, name, I64{524481}, I64{384})
+        fd: host_sys_call_openat(HostSysFd{number: I64{-100}}, HostSysPath{address: name}, I64{524481}, I64{384}, HOST_SYS_RUNTIME)
         if fd >= (I64{0}) {
             ^at: I64{0}
             loop at < rt_text_len(snapshot) {
-                written: os_write_i64(fd, rt_text_data(snapshot) + at, rt_text_len(snapshot) - at)
+                written: host_sys_call_write(HostSysFd{number: fd}, HostSysBytes{address: rt_text_data(snapshot) + at, length: rt_text_len(snapshot) - at}, HOST_SYS_RUNTIME)
                 if written == (I64{-4}) { skip }
                 if written <= (I64{0}) { break }
                 at += written
             }
-            if at == rt_text_len(snapshot) && os_fsync_i64(fd) == (I64{0}) {
+            if at == rt_text_len(snapshot) && host_sys_fsync(HostSysFd{number: fd}, HOST_SYS_RUNTIME) == (I64{0}) {
                 target: observe_cstring(sync_load(wrapping(writer + I64{104})))
-                ^_: os_rename_i64(name, target)
+                ^_: host_sys_rename(HostSysPath{address: name}, HostSysPath{address: target}, HOST_SYS_RUNTIME)
                 jet_rt_free(target, rt_text_len(sync_load(wrapping(writer + I64{104}))) + I64{1}, I64{1})
             }
-            ^_: os_close_i64(fd)
+            ^_: host_sys_call_close(HostSysFd{number: fd}, HOST_SYS_RUNTIME)
         }
     }
-    ^_: os_unlink_i64(name)
+    ^_: host_sys_unlink(HostSysPath{address: name}, HOST_SYS_RUNTIME)
     jet_rt_free(name, rt_text_len(stage) + I64{1}, I64{1})
     jet_rt_string_drop(stage)
     jet_rt_string_drop(snapshot)
@@ -531,9 +531,9 @@ observe_live_start: fn(identity: I64, directory: I64) -> I64 {
     // ticks so far (times(2) counts the clock that file shows; AT_CLKTCK
     // below) and the boot clock, which bounds the process start time.
     facts: jet_rt_alloc(I64{32}, I64{8})
-    ^_: os_times_i64(facts)
+    ^_: host_sys_times(HostSysOutput{address: facts}, HOST_SYS_RUNTIME)
     cpu: wrapping(sync_load(facts) + sync_load(wrapping(facts + I64{8})))
-    boot: if os_clock_gettime_i64(I64{7}, facts) == (I64{0}) { wrapping(sync_load(facts) * I64{1000000000} + sync_load(wrapping(facts + I64{8}))) } else { I64{0} }
+    boot: if host_sys_clock_gettime(I64{7}, HostSysOutput{address: facts}, HOST_SYS_RUNTIME) == (I64{0}) { wrapping(sync_load(facts) * I64{1000000000} + sync_load(wrapping(facts + I64{8}))) } else { I64{0} }
     sync_mutex_lock(observe_root)
     ^writer: sync_load(wrapping(observe_root + I64{72}))
     fresh: writer == I64{0}
@@ -550,7 +550,7 @@ observe_live_start: fn(identity: I64, directory: I64) -> I64 {
         path: jet_rt_string_builder_new()
         observe_append_directory(path, directory)
         observe_msg_path_head(path)
-        observe_decimal_unsigned(path, os_getpid_i64())
+        observe_decimal_unsigned(path, host_sys_getpid(HOST_SYS_RUNTIME))
         observe_msg_path_tail(path)
         sync_store(wrapping(writer + I64{104}), path)
         ^root: observe_task_find(I64{1})

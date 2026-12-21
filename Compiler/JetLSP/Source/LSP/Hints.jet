@@ -7,75 +7,57 @@
 // at its end.
 use {
     core.encoding.[Dyn]
-    jet_foundation.[AccessConvention, ParamZone, Span, TOOL_STAGE_LSP_INLAY_HINTS, Type, access_sigil, failure_contract_signature_return, foundation_json_quote, type_name]
-    jet_lexer.[Lexed, Token, TOKEN_IDENT, TOKEN_SELF, TOKEN_DOT, TOKEN_LPAREN, TOKEN_RPAREN, TOKEN_LBRACKET, TOKEN_RBRACKET, TOKEN_LBRACE, TOKEN_RBRACE, TOKEN_COMMA, TOKEN_COLON, TOKEN_CARET, TOKEN_CARET_CARET, TOKEN_LINE_COMMENT, TOKEN_BLOCK_COMMENT, token_text]
-    jet_semindex.[SemCallable, SemDef, SemIndex]
+    foundation: jet_foundation.common
+    lexer: jet_lexer.shared
+    types_mod: jet_semindex.types
+}
+use {
+    check
+    comptime: jet_foundation.comptime
+    json: jet_foundation.json
+    tool_stages: jet_foundation.tool_stages
+    types: jet_foundation.types
 }
 
 // InlayHintKind numbers of the protocol.
-LSP_INLAY_HINT_TYPE: 1
+INLAY_HINT_TYPE: 1
 
-LSP_INLAY_HINT_PARAMETER: 2
+INLAY_HINT_PARAMETER: 2
 
-LSPInlayHint: struct {
+InlayHint: struct {
     at: Int,
     label: String,
     kind: Int?,
 }
 
-lsp_inlay_hint_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> String {
-    view: lsp_view(server, params) ?? return lsp_response(id, "null")
-    bytes: view.doc.text.bytes()
-    table: lsp_line_table_bytes(bytes)
-    ^start: 0
-    ^end: bytes.len()
-    if lsp_param(params, "range") == .Val(range) {
-        requested: lsp_range_from_json(range) ?? return lsp_error_response(id, -32602, "range is malformed")
-        start = lsp_checked_offset_bytes(table, bytes, requested.start) ?? return lsp_response(id, "[]")
-        end = lsp_checked_offset_bytes(table, bytes, requested.end) ?? bytes.len()
-    }
-    ^hints: lsp_checked_inlay_hints(view)
-    staged: server.stage_items(view, TOOL_STAGE_LSP_INLAY_HINTS)
-    loop row in staged.move() { hints.push(LSPInlayHint{at: row.at, label: row.label.copy(), kind: None}) }
-    hints.sort_by(fn(left: LSPInlayHint, right: LSPInlayHint) { left.at <=> right.at })
-    ^rows: [String]{}
-    loop hint in hints {
-        if hint.at < start || hint.at > end { skip }
-        at: lsp_byte_offset_in_table(bytes, table, hint.at)
-        kind: if hint.kind == .Val(value) { ",\"kind\":{value}" } else { "" }
-        rows.push("{{\"position\":{{\"line\":{at.line},\"character\":{at.character}}},\"label\":{foundation_json_quote(hint.label)}{kind},\"paddingLeft\":false,\"paddingRight\":false}}")
-    }
-    lsp_response(id, "[{rows.join(",")}]")
-}
-
 // The hints the check of the document's current text supports.
-lsp_checked_inlay_hints: fn(view: LSPView) -> [LSPInlayHint] {
-    ^hints: [LSPInlayHint]{}
+checked_inlay_hints: fn(view: shared.View2) -> [InlayHint] {
+    ^hints: [InlayHint]{}
     index: view.checked.index ?? return hints
     module_path: view.module_path ?? return hints
     loop definition in index.definitions {
         def: definition.def
         if def.module_path != module_path { skip }
-        if !lsp_source_spells(view.doc.text, def.def_span, def.name) { skip }
+        if !shared.source_spells(view.doc.text, def.def_span, def.name) { skip }
         if def.kind == {
             .Local(_, ty) -> {
                 if ty == .Val(shown) {
-                    hints.push(LSPInlayHint{at: def.def_span.end, label: ": {type_name(shown)}", kind: Val(LSP_INLAY_HINT_TYPE)})
+                    hints.push(InlayHint{at: def.def_span.end, label: ": {foundation.type_name(shown)}", kind: Val(INLAY_HINT_TYPE)})
                 }
             }
-            .Struct(_, _) | .Enum(_, _) -> lsp_breadcrumb_hints(view.checked, index, def, ^hints)
+            .Struct(_, _) | .Enum(_, _) -> breadcrumb_hints(view.checked, index, def, ^hints)
             .Module | .Function(_) | .Trait | .Tag | .Type(_) | .Const | .EnumVariant(_) | .Field(_, _) | .Param(_) -> {}
         }
     }
-    lsp_parameter_hints(view, index, ^hints)
+    parameter_hints(view, index, ^hints)
     hints
 }
 
 // On a type's name, each method an impl written outside the type's
 // declaration adds, with its checked signature, so a reader of the type sees
 // what was scattered. Methods a derive generated have no written name.
-lsp_breadcrumb_hints: fn(checked: LSPChecked, index: SemIndex, def: SemDef, hints: ^[LSPInlayHint]) {
-    ^declaration: Span?{None}
+breadcrumb_hints: fn(checked: check.Checked, index: types_mod.SemIndex, def: types_mod.SemDef, hints: ^[InlayHint]) {
+    ^declaration: foundation.Span?{None}
     loop node in index.nodes {
         if node.class != "item" || node.module_path != def.module_path { skip }
         if node.span.start > def.def_span.start || def.def_span.end > node.span.end { skip }
@@ -90,12 +72,12 @@ lsp_breadcrumb_hints: fn(checked: LSPChecked, index: SemIndex, def: SemDef, hint
         if member.module_path == def.module_path && declaration == .Val(span) {
             if span.start <= member.span.start && member.span.end <= span.end { skip }
         }
-        module_ref: checked.modules[lsp_module_index(checked, member.module_path) ?? skip]
-        if !lsp_source_spells(module_ref.source, member.span, member.name) { skip }
+        module_ref: checked.modules[shared.module_index2(checked, member.module_path) ?? skip]
+        if !shared.source_spells(module_ref.source, member.span, member.name) { skip }
         loop definition in index.definitions {
             if definition.def.identity != member.identity { skip }
             if definition.def.kind == .Function(callable) {
-                hints.push(LSPInlayHint{at: def.def_span.end, label: "+ {lsp_method_breadcrumb(member.name, callable)}", kind: None})
+                hints.push(InlayHint{at: def.def_span.end, label: "+ {method_breadcrumb(member.name, callable)}", kind: None})
             }
             break
         }
@@ -104,9 +86,9 @@ lsp_breadcrumb_hints: fn(checked: LSPChecked, index: SemIndex, def: SemDef, hint
 
 // `name: fn(params) -[effects]> Result`: the checked effect row is shown
 // whole, so a method that performs none reads `-[]>`.
-lsp_method_breadcrumb: fn(name: String, callable: SemCallable) -> String {
+method_breadcrumb: fn(name: String, callable: types_mod.SemCallable) -> String {
     ^params: [String]{}
-    loop param in callable.params { params.push("{param.name}: {type_name(param.ty)}") }
+    loop param in callable.params { params.push("{param.name}: {foundation.type_name(param.ty)}") }
     ^arrow: " ->"
     if callable.effects == .Val(rows) {
         arrow = " -["
@@ -119,8 +101,8 @@ lsp_method_breadcrumb: fn(name: String, callable: SemCallable) -> String {
         }
         arrow = "{arrow}]>"
     }
-    shown_return: if callable.failure_contract == .Val(contract) { failure_contract_signature_return(contract) } else { callable.return_type.copy() }
-    result: if shown_return == .Val(ty) { " {type_name(ty)}" } else { " Unit" }
+    shown_return: if callable.failure_contract == .Val(contract) { comptime.failure_contract_signature_return(contract) } else { callable.return_type.copy() }
+    result: if shown_return == .Val(ty) { " {foundation.type_name(ty)}" } else { " Unit" }
     "{name}: fn({params.join(", ")}){arrow}{result}"
 }
 
@@ -130,97 +112,43 @@ lsp_method_breadcrumb: fn(name: String, callable: SemCallable) -> String {
 // for changed/taken receivers, never for argument `^`, and for argument `^^`
 // only where no `^^` is written), and `place`, the name's span for semantic
 // token underlining.
-LSPCallMark: struct {
+CallMark: struct {
     at: Int,
     name: String,
-    access: AccessConvention,
+    access: foundation.AccessConvention,
     show_access: Bool,
-    place: Span?,
+    place: foundation.Span?,
 }
 
 // Each call's positional arguments named by the parameter they bind, plus `^`
 // or `^^` on receivers and unwritten `^^` take arguments. A labeled argument,
 // a rest argument, and an argument that already spells its parameter's name
 // get no name.
-lsp_parameter_hints: fn(view: LSPView, index: SemIndex, hints: ^[LSPInlayHint]) {
-    loop mark in lsp_call_marks(view, index) {
+parameter_hints: fn(view: shared.View2, index: types_mod.SemIndex, hints: ^[InlayHint]) {
+    loop mark in shared.call_marks(view, index) {
         name: if mark.name == "" { "" } else { "{mark.name}: " }
-        sigil: if mark.show_access { access_sigil(mark.access) } else { "" }
+        sigil: if mark.show_access { types.access_sigil(mark.access) } else { "" }
         label: "{name}{sigil}"
         if label != "" {
-            hints.push(LSPInlayHint{at: mark.at, label: label, kind: Val(LSP_INLAY_HINT_PARAMETER)})
+            hints.push(InlayHint{at: mark.at, label: label, kind: Val(INLAY_HINT_PARAMETER)})
         }
     }
 }
 
-lsp_call_marks: fn(view: LSPView, index: SemIndex) -> [LSPCallMark] {
-    ^marks: [LSPCallMark]{}
-    tokens: view.lexed.tokens
-    loop (position, token) in tokens {
-        if token.kind != TOKEN_IDENT || position + 1 >= tokens.len() || tokens[position + 1].kind != TOKEN_LPAREN {
-            skip
-        }
-        callable: lsp_call_callable(view, index, position) ?? skip
-        if callable.receiver == .Val(access) {
-            if lsp_receiver_start(view, index, position) == .Val(start) {
-                place: if start == position - 2 { Span?{Val(tokens[start].span)} } else { Span?{None} }
-                if access != AccessConvention.Read {
-                    marks.push(LSPCallMark{at: tokens[start].span.start, name: "", access: access, show_access: true, place: place})
-                }
-            }
-        }
-        lsp_argument_marks(view.lexed, callable, position + 2, ^marks)
-    }
-    marks
-}
-
-// The callable the call named at `position` runs: the function its name
-// resolves to, else the method of the type its one-name receiver was checked
-// to have, as the index resolves no method name.
-lsp_call_callable: fn(view: LSPView, index: SemIndex, position: Int) -> SemCallable? {
-    tokens: view.lexed.tokens
-    if lsp_target_at(view, tokens[position].span.start) == .Val(target) {
-        def: lsp_definition_at(index, target) ?? return None
-        if def.kind == .Function(callable) { return Val(callable) }
-        return None
-    }
-    if position < 2 || tokens[position - 1].kind != TOKEN_DOT { return None }
-    receiver: lsp_target_at(view, tokens[position - 2].span.start) ?? return None
-    owner: lsp_type_owner(type_name(lsp_checked_type(lsp_definition_at(index, receiver) ?? return None) ?? return None))
-    method: token_text(view.lexed.tables, tokens[position])
-    loop member in index.members {
-        if member.owner != owner || member.name != method || member.kind != "method" { skip }
-        loop definition in index.definitions {
-            if definition.def.identity != member.identity { skip }
-            if definition.def.kind == .Function(callable) { return Val(callable.copy()) }
-        }
-    }
-    None
-}
-
-// The type a local, parameter or field was checked to have.
-lsp_checked_type: fn(def: SemDef) -> Type? {
-    if def.kind == {
-        .Local(_, ty) -> ty
-        .Param(ty) | .Field(ty, _) -> Val(ty)
-        .Module | .Function(_) | .Struct(_, _) | .Enum(_, _) | .Trait | .Tag | .Type(_) | .Const | .EnumVariant(_) -> None
-    }
-}
-
-lsp_argument_marks: fn(lexed: Lexed, callable: SemCallable, first_token: Int, marks: ^[LSPCallMark]) {
+argument_marks: fn(lexed: lexer.Lexed, callable: types_mod.SemCallable, first_token: Int, marks: ^[CallMark]) {
     tokens: lexed.tokens
     params: callable.params
     variadic: loop (index, param) in params {
         if param.variadic { break Val(index) }
     } ?? None
-    loop (argument, first) in lsp_call_arguments(lexed, first_token) {
-        if first + 1 < tokens.len() && tokens[first].kind == TOKEN_IDENT && tokens[first + 1].kind == TOKEN_COLON {
+    loop (argument, first) in call_arguments(lexed, first_token) {
+        if first + 1 < tokens.len() && tokens[first].kind == lexer.TOKEN_IDENT && tokens[first + 1].kind == lexer.TOKEN_COLON {
             // A labeled argument binds the parameter its label names.
             if first + 2 >= tokens.len() { skip }
-            label: token_text(lexed.tables, tokens[first])
+            label: lexer.token_text(lexed.tables, tokens[first])
             loop param in params {
                 if param.label == label {
-                    lsp_push_call_mark(^marks, tokens, first + 2, "", param.access)
+                    push_call_mark(^marks, tokens, first + 2, "", param.access)
                     break
                 }
             }
@@ -232,45 +160,45 @@ lsp_argument_marks: fn(lexed: Lexed, callable: SemCallable, first_token: Int, ma
         if variadic == .Val(rest) && bound >= rest { bound = rest }
         if bound >= params.len() { break }
         param: params[bound]
-        if param.zone == ParamZone.LabelOnly { break }
-        expr_first: if (tokens[first].kind == TOKEN_CARET || tokens[first].kind == TOKEN_CARET_CARET) && first + 1 < tokens.len() { first + 1 } else { first }
-        spelled: tokens[expr_first].kind == TOKEN_IDENT && lsp_lone_token(tokens, expr_first) && token_text(lexed.tables, tokens[expr_first]) == param.name
+        if param.zone == foundation.ParamZone.LabelOnly { break }
+        expr_first: if (tokens[first].kind == lexer.TOKEN_CARET || tokens[first].kind == lexer.TOKEN_CARET_CARET) && first + 1 < tokens.len() { first + 1 } else { first }
+        spelled: tokens[expr_first].kind == lexer.TOKEN_IDENT && lone_token(tokens, expr_first) && lexer.token_text(lexed.tables, tokens[expr_first]) == param.name
         name: if param.variadic || spelled { "" } else { param.name.copy() }
-        lsp_push_call_mark(^marks, tokens, first, name, param.access)
+        push_call_mark(^marks, tokens, first, name, param.access)
     }
 }
 
-lsp_push_call_mark: fn(marks: ^[LSPCallMark], tokens: [Token], first: Int, name: String, access: AccessConvention) {
-    written_take: tokens[first].kind == TOKEN_CARET_CARET
-    expr_first: if (tokens[first].kind == TOKEN_CARET || written_take) && first + 1 < tokens.len() { first + 1 } else { first }
-    show_access: access == AccessConvention.Move && !written_take
-    place: if tokens[expr_first].kind == TOKEN_IDENT && lsp_lone_token(tokens, expr_first) { Span?{Val(tokens[expr_first].span)} } else { Span?{None} }
-    if name == "" && !show_access && !(access == AccessConvention.Write && place != None) {
+push_call_mark: fn(marks: ^[CallMark], tokens: [lexer.Token], first: Int, name: String, access: foundation.AccessConvention) {
+    written_take: tokens[first].kind == lexer.TOKEN_CARET_CARET
+    expr_first: if (tokens[first].kind == lexer.TOKEN_CARET || written_take) && first + 1 < tokens.len() { first + 1 } else { first }
+    show_access: access == foundation.AccessConvention.Move && !written_take
+    place: if tokens[expr_first].kind == lexer.TOKEN_IDENT && lone_token(tokens, expr_first) { foundation.Span?{Val(tokens[expr_first].span)} } else { foundation.Span?{None} }
+    if name == "" && !show_access && !(access == foundation.AccessConvention.Write && place != None) {
         return
     }
-    marks.push(LSPCallMark{at: tokens[first].span.start, name: name.copy(), access: access, show_access: show_access, place: place})
+    marks.push(CallMark{at: tokens[first].span.start, name: name.copy(), access: access, show_access: show_access, place: place})
 }
 
 // Whether the argument starting at `first` is that one token.
-lsp_lone_token: fn(tokens: [Token], first: Int) -> Bool {
-    first + 1 < tokens.len() && (tokens[first + 1].kind == TOKEN_COMMA || tokens[first + 1].kind == TOKEN_RPAREN)
+lone_token: fn(tokens: [lexer.Token], first: Int) -> Bool {
+    first + 1 < tokens.len() && (tokens[first + 1].kind == lexer.TOKEN_COMMA || tokens[first + 1].kind == lexer.TOKEN_RPAREN)
 }
 
 // The first token of the receiver of the method call named at `position`
 // (`buf.seal()`, `self.cart.seal()`). A receiver that is no dotted name has
 // none, nor has a module's function or a type's associated function.
-lsp_receiver_start: fn(view: LSPView, index: SemIndex, position: Int) -> Int? {
+receiver_start: fn(view: shared.View2, index: types_mod.SemIndex, position: Int) -> Int? {
     tokens: view.lexed.tokens
-    if position < 2 || tokens[position - 1].kind != TOKEN_DOT || !lsp_name_kind(tokens[position - 2].kind) {
+    if position < 2 || tokens[position - 1].kind != lexer.TOKEN_DOT || !name_kind(tokens[position - 2].kind) {
         return None
     }
     ^start: position - 2
-    loop start >= 2 && tokens[start - 1].kind == TOKEN_DOT && lsp_name_kind(tokens[start - 2].kind) {
+    loop start >= 2 && tokens[start - 1].kind == lexer.TOKEN_DOT && name_kind(tokens[start - 2].kind) {
         start -= 2
     }
-    if start > 0 && tokens[start - 1].kind == TOKEN_DOT { return None }
-    if lsp_target_at(view, tokens[start].span.start) == .Val(target) {
-        if lsp_definition_at(index, target) == .Val(def) {
+    if start > 0 && tokens[start - 1].kind == lexer.TOKEN_DOT { return None }
+    if shared.target_at(view, tokens[start].span.start) == .Val(target) {
+        if shared.definition_at(index, target) == .Val(def) {
             if def.kind == {
                 .Module | .Struct(_, _) | .Enum(_, _) | .Trait | .Tag | .Type(_) -> return None
                 .Function(_) | .Const | .EnumVariant(_) | .Field(_, _) | .Param(_) | .Local(_, _) -> {}
@@ -281,11 +209,11 @@ lsp_receiver_start: fn(view: LSPView, index: SemIndex, position: Int) -> Int? {
 }
 
 // Whether a token of `kind` is a name a receiver path is made of.
-lsp_name_kind: fn(kind: Int) -> Bool { kind == TOKEN_IDENT || kind == TOKEN_SELF }
+name_kind: fn(kind: Int) -> Bool { kind == lexer.TOKEN_IDENT || kind == lexer.TOKEN_SELF }
 
 // The first token of each argument of the call whose `(` precedes `first`;
 // an unclosed call has none.
-lsp_call_arguments: fn(lexed: Lexed, first: Int) -> [Int] {
+call_arguments: fn(lexed: lexer.Lexed, first: Int) -> [Int] {
     tokens: lexed.tokens
     ^starts: [Int]{}
     ^depth: 0
@@ -293,22 +221,103 @@ lsp_call_arguments: fn(lexed: Lexed, first: Int) -> [Int] {
     ^cursor: first
     loop cursor < tokens.len() {
         kind: tokens[cursor].kind
-        if kind == TOKEN_LINE_COMMENT || kind == TOKEN_BLOCK_COMMENT {
+        if kind == lexer.TOKEN_LINE_COMMENT || kind == lexer.TOKEN_BLOCK_COMMENT {
             cursor += 1
             skip
         }
-        if depth == 0 && kind == TOKEN_RPAREN { return starts }
+        if depth == 0 && kind == lexer.TOKEN_RPAREN { return starts }
         if depth == 0 && expecting {
             starts.push(cursor)
             expecting = false
         }
-        if kind == TOKEN_LPAREN || kind == TOKEN_LBRACKET || kind == TOKEN_LBRACE { depth += 1 }
-        if kind == TOKEN_RPAREN || kind == TOKEN_RBRACKET || kind == TOKEN_RBRACE {
+        if kind == lexer.TOKEN_LPAREN || kind == lexer.TOKEN_LBRACKET || kind == lexer.TOKEN_LBRACE { depth += 1 }
+        if kind == lexer.TOKEN_RPAREN || kind == lexer.TOKEN_RBRACKET || kind == lexer.TOKEN_RBRACE {
             if depth == 0 { return [Int]{} }
             depth -= 1
         }
-        if kind == TOKEN_COMMA && depth == 0 { expecting = true }
+        if kind == lexer.TOKEN_COMMA && depth == 0 { expecting = true }
         cursor += 1
     }
     [Int]{}
+}
+
+shared: module {
+inlay_hint_response: fn(server: Server, params: Dyn?, id: Dyn) -> String {
+    view: view2(server, params) ?? return response4(id, "null")
+    bytes: view.doc.text.bytes()
+    table: line_table_bytes(bytes)
+    ^start: 0
+    ^end: bytes.len()
+    if param2(params, "range") == .Val(range) {
+        requested: range_from_json(range) ?? return error_response(id, -32602, "range is malformed")
+        start = checked_offset_bytes(table, bytes, requested.start) ?? return response4(id, "[]")
+        end = checked_offset_bytes(table, bytes, requested.end) ?? bytes.len()
+    }
+    ^hints: checked_inlay_hints(view)
+    staged: server.stage_items(view, tool_stages.TOOL_STAGE_LSP_INLAY_HINTS)
+    loop row in staged.move() { hints.push(InlayHint{at: row.at, label: row.label.copy(), kind: None}) }
+    hints.sort_by(fn(left: InlayHint, right: InlayHint) { left.at <=> right.at })
+    ^rows: [String]{}
+    loop hint in hints {
+        if hint.at < start || hint.at > end { skip }
+        at: byte_offset_in_table(bytes, table, hint.at)
+        kind: if hint.kind == .Val(value) { ",\"kind\":{value}" } else { "" }
+        rows.push("{{\"position\":{{\"line\":{at.line},\"character\":{at.character}}},\"label\":{json.quote2(hint.label)}{kind},\"paddingLeft\":false,\"paddingRight\":false}}")
+    }
+    response4(id, "[{rows.join(",")}]")
+}
+
+call_marks: fn(view: View2, index: types_mod.SemIndex) -> [CallMark] {
+    ^marks: [CallMark]{}
+    tokens: view.lexed.tokens
+    loop (position, token) in tokens {
+        if token.kind != lexer.TOKEN_IDENT || position + 1 >= tokens.len() || tokens[position + 1].kind != lexer.TOKEN_LPAREN {
+            skip
+        }
+        callable: call_callable(view, index, position) ?? skip
+        if callable.receiver == .Val(access) {
+            if receiver_start(view, index, position) == .Val(start) {
+                place: if start == position - 2 { foundation.Span?{Val(tokens[start].span)} } else { foundation.Span?{None} }
+                if access != foundation.AccessConvention.Read {
+                    marks.push(CallMark{at: tokens[start].span.start, name: "", access: access, show_access: true, place: place})
+                }
+            }
+        }
+        argument_marks(view.lexed, callable, position + 2, ^marks)
+    }
+    marks
+}
+
+// The callable the call named at `position` runs: the function its name
+// resolves to, else the method of the type its one-name receiver was checked
+// to have, as the index resolves no method name.
+call_callable: fn(view: View2, index: types_mod.SemIndex, position: Int) -> types_mod.SemCallable? {
+    tokens: view.lexed.tokens
+    if target_at(view, tokens[position].span.start) == .Val(target) {
+        def: definition_at(index, target) ?? return None
+        if def.kind == .Function(callable) { return Val(callable) }
+        return None
+    }
+    if position < 2 || tokens[position - 1].kind != lexer.TOKEN_DOT { return None }
+    receiver: target_at(view, tokens[position - 2].span.start) ?? return None
+    owner: type_owner(foundation.type_name(checked_type(definition_at(index, receiver) ?? return None) ?? return None))
+    method: lexer.token_text(view.lexed.tables, tokens[position])
+    loop member in index.members {
+        if member.owner != owner || member.name != method || member.kind != "method" { skip }
+        loop definition in index.definitions {
+            if definition.def.identity != member.identity { skip }
+            if definition.def.kind == .Function(callable) { return Val(callable.copy()) }
+        }
+    }
+    None
+}
+
+// The type a local, parameter or field was checked to have.
+checked_type: fn(def: types_mod.SemDef) -> foundation.Type? {
+    if def.kind == {
+        .Local(_, ty) -> ty
+        .Param(ty) | .Field(ty, _) -> Val(ty)
+        .Module | .Function(_) | .Struct(_, _) | .Enum(_, _) | .Trait | .Tag | .Type(_) | .Const | .EnumVariant(_) -> None
+    }
+}
 }

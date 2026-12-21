@@ -21,44 +21,22 @@
 use {
     inc_x64_files: core.files
     inc_x64_sys: core.sys
-    jet_backend.[
-        X64AllocSite,
-        X64CallArgument,
-        X64CallSite,
-        X64CompiledFunction,
-        X64DebugLocation,
-        X64DebugLocationKind,
-        X64DebugVariable,
-        X64FunctionDebug,
-        X64FunctionID,
-        X64InlineRange,
-        X64LineRow,
-        X64Reloc,
-        X64VariableRange,
-        X64_FUNCTION_ALIGN,
-        X64_RELOC_DATA,
-        X64_RELOC_FUNCTION,
-        X64_RELOC_RUNTIME,
-        X64_RELOC_RUNTIME_DATA,
-    ]
-    jet_foundation.[
-        CompilerThreads,
-        CompilerTraceSink,
-        TYPE_ID_I64,
-        TYPE_ID_INT,
-        compiler_take_rows,
-        compiler_threads_heaviest_first,
-        compiler_threads_joined,
-        compiler_threads_single,
-        compiler_threads_taken,
-        name_find,
-        sha256_hex_of_bytes,
-    ]
+    emission: jet_backend.emission
+    threads_mod: jet_foundation.threads
+}
+use {
+    foundation: jet_foundation.common
+    link: jet_backend.link
+    names_mod: jet_foundation.names
+    sha256: jet_foundation.sha256
+    trace: jet_foundation.trace
+    x64_module
+    x64_select
 }
 
-IR_X64_INC_MAGIC: "JTX64C1"
+X64_INC_MAGIC: "JTX64C1"
 
-IR_X64_INC_VERSION: 1
+X64_INC_VERSION: 1
 
 // Configuration for the opt-in function-granular x64 cache. Empty `cache_dir`
 // (default) disables caching completely.
@@ -204,7 +182,7 @@ priv ir_x64_get_ints: fn(bytes: [U8], cur: ^IRX64Cursor) -> [Int] {
 
 // --- Enum tag helpers (exhaustive, total) ---
 
-priv ir_x64_op_tag: fn(op: IROp) -> Int {
+priv ir_x64_op_tag: fn(op: shared3.Op2) -> Int {
     if op == {
         .Nop -> 0
         .Const -> 1
@@ -260,7 +238,7 @@ priv ir_x64_op_tag: fn(op: IROp) -> Int {
     }
 }
 
-priv ir_x64_type_kind_tag: fn(k: IRTypeKind) -> Int {
+priv ir_x64_type_kind_tag: fn(k: shared3.TypeKind2) -> Int {
     if k == {
         .Unit -> 0
         .Bool -> 1
@@ -274,7 +252,7 @@ priv ir_x64_type_kind_tag: fn(k: IRTypeKind) -> Int {
     }
 }
 
-priv ir_x64_class_tag: fn(c: IRClass) -> Int {
+priv ir_x64_class_tag: fn(c: shared3.Class) -> Int {
     if c == {
         .Integer -> 0
         .Pointer -> 1
@@ -283,7 +261,7 @@ priv ir_x64_class_tag: fn(c: IRClass) -> Int {
     }
 }
 
-priv ir_x64_slot_kind_tag: fn(k: IRSlotKind) -> Int {
+priv ir_x64_slot_kind_tag: fn(k: shared3.SlotKind) -> Int {
     if k == {
         .Param -> 0
         .Local -> 1
@@ -291,7 +269,7 @@ priv ir_x64_slot_kind_tag: fn(k: IRSlotKind) -> Int {
     }
 }
 
-priv ir_x64_use_kind_tag: fn(k: IRX64UseKind) -> Int {
+priv ir_x64_use_kind_tag: fn(k: shared3.IRX64UseKind) -> Int {
     if k == {
         .Text -> 0
         .Header -> 1
@@ -301,21 +279,21 @@ priv ir_x64_use_kind_tag: fn(k: IRX64UseKind) -> Int {
     }
 }
 
-priv ir_x64_use_kind_from_tag: fn(tag: Int, cur: ^IRX64Cursor) -> IRX64UseKind {
+priv ir_x64_use_kind_from_tag: fn(tag: Int, cur: ^IRX64Cursor) -> shared3.IRX64UseKind {
     if tag == {
-        0 -> IRX64UseKind.Text
-        1 -> IRX64UseKind.Header
-        2 -> IRX64UseKind.StaticInt
-        3 -> IRX64UseKind.Fma
-        4 -> IRX64UseKind.Simd
+        0 -> shared3.IRX64UseKind.Text
+        1 -> shared3.IRX64UseKind.Header
+        2 -> shared3.IRX64UseKind.StaticInt
+        3 -> shared3.IRX64UseKind.Fma
+        4 -> shared3.IRX64UseKind.Simd
         else -> {
             cur.failed = true
-            IRX64UseKind.Text
+            shared3.IRX64UseKind.Text
         }
     }
 }
 
-priv ir_x64_loc_kind_tag: fn(k: X64DebugLocationKind) -> Int {
+priv ir_x64_loc_kind_tag: fn(k: emission.X64DebugLocationKind) -> Int {
     if k == {
         .Register -> 0
         .Frame -> 1
@@ -325,23 +303,23 @@ priv ir_x64_loc_kind_tag: fn(k: X64DebugLocationKind) -> Int {
     }
 }
 
-priv ir_x64_loc_kind_from_tag: fn(tag: Int, cur: ^IRX64Cursor) -> X64DebugLocationKind {
+priv ir_x64_loc_kind_from_tag: fn(tag: Int, cur: ^IRX64Cursor) -> emission.X64DebugLocationKind {
     if tag == {
-        0 -> X64DebugLocationKind.Register
-        1 -> X64DebugLocationKind.Frame
-        2 -> X64DebugLocationKind.FrameAddress
-        3 -> X64DebugLocationKind.Constant
-        4 -> X64DebugLocationKind.EntryValue
+        0 -> emission.X64DebugLocationKind.Register
+        1 -> emission.X64DebugLocationKind.Frame
+        2 -> emission.X64DebugLocationKind.FrameAddress
+        3 -> emission.X64DebugLocationKind.Constant
+        4 -> emission.X64DebugLocationKind.EntryValue
         else -> {
             cur.failed = true
-            X64DebugLocationKind.Register
+            emission.X64DebugLocationKind.Register
         }
     }
 }
 
 // --- Sound Content Key Computation ---
 
-priv ir_x64_inc_intern_type: fn(m: IRModule, tr: Int, buf: ^IRX64Buf, type_rows: ^[Int], type_map: ^[Int:Int]) -> Int {
+priv ir_x64_inc_intern_type: fn(m: shared3.Module, tr: Int, buf: ^IRX64Buf, type_rows: ^[Int], type_map: ^[Int:Int]) -> Int {
     if tr < 0 || tr >= m.types.len() { return -1 }
     if type_map.get(tr) == .Val(ord) { return ord }
     ord: type_rows.len()
@@ -355,11 +333,11 @@ priv ir_x64_inc_intern_type: fn(m: IRModule, tr: Int, buf: ^IRX64Buf, type_rows:
     ir_x64_put_int(^buf, ir_x64_class_tag(t.class))
     ir_x64_put_bool(^buf, t.signed)
     ir_x64_put_int(^buf, t.bits)
-    ir_x64_put_str(^buf, ir_name(m, t.drop))
-    ir_x64_put_str(^buf, ir_name(m, t.clone))
+    ir_x64_put_str(^buf, shared3.name2(m, t.drop))
+    ir_x64_put_str(^buf, shared3.name2(m, t.clone))
     ir_x64_put_bool(^buf, t.option_word)
     ir_x64_put_bool(^buf, t.option_null)
-    ir_x64_put_str(^buf, ir_module_row_identity(m, tr))
+    ir_x64_put_str(^buf, shared3.module_row_identity(m, tr))
     if m.alloc_held.get(tr) == .Val(held_tr) {
         ir_x64_put_bool(^buf, true)
         ^_: ir_x64_inc_intern_type(m, held_tr, ^buf, ^type_rows, ^type_map)
@@ -369,7 +347,7 @@ priv ir_x64_inc_intern_type: fn(m: IRModule, tr: Int, buf: ^IRX64Buf, type_rows:
     ord
 }
 
-priv ir_x64_inc_intern_data: fn(m: IRModule, d: Int, buf: ^IRX64Buf, data_rows: ^[Int], data_map: ^[Int:Int]) -> Int {
+priv ir_x64_inc_intern_data: fn(m: shared3.Module, d: Int, buf: ^IRX64Buf, data_rows: ^[Int], data_map: ^[Int:Int]) -> Int {
     if d < 0 || d >= m.data_len.len() { return -1 }
     if data_map.get(d) == .Val(ord) { return ord }
     ord: data_rows.len()
@@ -384,7 +362,7 @@ priv ir_x64_inc_intern_data: fn(m: IRModule, d: Int, buf: ^IRX64Buf, data_rows: 
     }
     if m.core_cells.get(d) == .Val(cell_name) {
         ir_x64_put_bool(^buf, true)
-        ir_x64_put_str(^buf, ir_name(m, cell_name))
+        ir_x64_put_str(^buf, shared3.name2(m, cell_name))
     } else {
         ir_x64_put_bool(^buf, false)
     }
@@ -396,16 +374,16 @@ priv ir_x64_inc_intern_data: fn(m: IRModule, d: Int, buf: ^IRX64Buf, data_rows: 
     ord
 }
 
-priv ir_x64_inc_hash_callee: fn(m: IRModule, callee_row: Int, poll: Int, trap: Int, turn: Int, buf: ^IRX64Buf, type_rows: ^[Int], type_map: ^[Int:Int]) {
+priv ir_x64_inc_hash_callee: fn(m: shared3.Module, callee_row: Int, poll: Int, trap: Int, turn: Int, buf: ^IRX64Buf, type_rows: ^[Int], type_map: ^[Int:Int]) {
     if callee_row < 0 || callee_row >= m.functions.len() {
         ir_x64_put_bool(^buf, false)
         return
     }
     ir_x64_put_bool(^buf, true)
     cf: m.functions[callee_row]
-    ir_x64_put_str(^buf, ir_name(m, cf.key))
-    ir_x64_put_str(^buf, ir_name(m, cf.symbol))
-    ir_x64_put_str(^buf, ir_name(m, cf.name))
+    ir_x64_put_str(^buf, shared3.name2(m, cf.key))
+    ir_x64_put_str(^buf, shared3.name2(m, cf.symbol))
+    ir_x64_put_str(^buf, shared3.name2(m, cf.name))
     ir_x64_put_bool(^buf, callee_row == poll)
     ir_x64_put_bool(^buf, callee_row == trap)
     ir_x64_put_bool(^buf, callee_row == turn)
@@ -427,14 +405,14 @@ priv ir_x64_inc_hash_callee: fn(m: IRModule, callee_row: Int, poll: Int, trap: I
     }
 }
 
-priv ir_x64_inc_name_text: fn(m: IRModule, idx: Int) -> String {
+priv ir_x64_inc_name_text: fn(m: shared3.Module, idx: Int) -> String {
     if idx >= 0 && idx < m.names.texts.len() { return "{m.names.texts[idx]}" }
     ""
 }
 
 // Computes the canonical, index-independent content key of `m.functions[row]`
 // along with its first-seen `data_rows` and `type_rows` mapping tables.
-ir_x64_inc_function_key: fn(m: IRModule, row: Int, config: IRX64IncrementalConfig, poll: Int, trap: Int, turn: Int, zone_plot: Int, zone_frame: Int) -> IRX64IncKey {
+x64_inc_function_key: fn(m: shared3.Module, row: Int, config: IRX64IncrementalConfig, poll: Int, trap: Int, turn: Int, zone_plot: Int, zone_frame: Int) -> IRX64IncKey {
     f: m.functions[row]
     ^buf: ir_x64_buf_new()
     ^data_rows: [Int]{}
@@ -442,8 +420,8 @@ ir_x64_inc_function_key: fn(m: IRModule, row: Int, config: IRX64IncrementalConfi
     ^type_rows: [Int]{}
     ^type_map: [Int:Int]{}
     // Version, compiler identity, target, opt level, debug_info, and module flags.
-    ir_x64_put_str(^buf, IR_X64_INC_MAGIC)
-    ir_x64_put_int(^buf, IR_X64_INC_VERSION)
+    ir_x64_put_str(^buf, X64_INC_MAGIC)
+    ir_x64_put_int(^buf, X64_INC_VERSION)
     ir_x64_put_str(^buf, config.compiler_identity)
     ir_x64_put_str(^buf, config.target)
     ir_x64_put_int(^buf, config.opt_level)
@@ -470,11 +448,11 @@ ir_x64_inc_function_key: fn(m: IRModule, row: Int, config: IRX64IncrementalConfi
     ir_x64_put_bool(^buf, row == trap)
     ir_x64_put_bool(^buf, row == turn)
     // Function header & metadata.
-    ir_x64_put_str(^buf, ir_name(m, f.name))
-    ir_x64_put_str(^buf, ir_name(m, f.key))
-    ir_x64_put_str(^buf, ir_name(m, f.symbol))
-    ir_x64_put_str(^buf, ir_name(m, f.source_file))
-    ir_x64_put_str(^buf, ir_name(m, f.host_symbol))
+    ir_x64_put_str(^buf, shared3.name2(m, f.name))
+    ir_x64_put_str(^buf, shared3.name2(m, f.key))
+    ir_x64_put_str(^buf, shared3.name2(m, f.symbol))
+    ir_x64_put_str(^buf, shared3.name2(m, f.source_file))
+    ir_x64_put_str(^buf, shared3.name2(m, f.host_symbol))
     ir_x64_put_int(^buf, f.line)
     ir_x64_put_int(^buf, f.param_count)
     ir_x64_put_bool(^buf, f.cold)
@@ -512,12 +490,12 @@ ir_x64_inc_function_key: fn(m: IRModule, row: Int, config: IRX64IncrementalConfi
     ir_x64_put_ints(^buf, f.splits)
     ir_x64_put_ints(^buf, f.binds)
     ir_x64_put_ints(^buf, f.scattered)
-    inline_count: f.inline_sites.len() /% IR_INLINE_SITE_WORDS
+    inline_count: f.inline_sites.len() /% shared3.INLINE_SITE_WORDS
     ir_x64_put_uvarint(^buf, inline_count)
     loop site in 0..<inline_count {
-        base: IR_INLINE_SITE_WORDS * site
+        base: shared3.INLINE_SITE_WORDS * site
         inlined_fn: f.inline_sites[base]
-        inlined_key: if inlined_fn >= 0 && inlined_fn < m.functions.len() { ir_name(m, m.functions[inlined_fn].key) } else { "" }
+        inlined_key: if inlined_fn >= 0 && inlined_fn < m.functions.len() { shared3.name2(m, m.functions[inlined_fn].key) } else { "" }
         ir_x64_put_str(^buf, inlined_key)
         ir_x64_put_int(^buf, f.inline_sites[base + 1])
         ir_x64_put_int(^buf, f.inline_sites[base + 2])
@@ -547,7 +525,7 @@ ir_x64_inc_function_key: fn(m: IRModule, row: Int, config: IRX64IncrementalConfi
             .CallRuntime -> {
                 sym: ir_x64_inc_name_text(m, a)
                 ir_x64_put_str(^buf, sym)
-                ir_x64_put_bool(^buf, name_find(m.c_abi_returns, sym) != None)
+                ir_x64_put_bool(^buf, names_mod.name_find(m.c_abi_returns, sym) != None)
                 ir_x64_put_bool(^buf, a == zone_plot)
                 ir_x64_put_bool(^buf, a == zone_frame)
                 ir_x64_put_int(^buf, c)
@@ -581,7 +559,7 @@ ir_x64_inc_function_key: fn(m: IRModule, row: Int, config: IRX64IncrementalConfi
         }
     }
     IRX64IncKey{
-        hash: sha256_hex_of_bytes(buf.bytes),
+        hash: sha256.hex_of_bytes(buf.bytes),
         data_rows: data_rows.move(),
         data_map: data_map.move(),
         type_rows: type_rows.move(),
@@ -591,23 +569,23 @@ ir_x64_inc_function_key: fn(m: IRModule, row: Int, config: IRX64IncrementalConfi
 
 // --- Blob Encoding & Decoding ---
 
-priv ir_x64_put_loc: fn(buf: ^IRX64Buf, loc: X64DebugLocation) {
+priv ir_x64_put_loc: fn(buf: ^IRX64Buf, loc: emission.X64DebugLocation) {
     ir_x64_put_int(^buf, ir_x64_loc_kind_tag(loc.kind))
     ir_x64_put_int(^buf, loc.value)
 }
 
-priv ir_x64_get_loc: fn(bytes: [U8], cur: ^IRX64Cursor) -> X64DebugLocation {
+priv ir_x64_get_loc: fn(bytes: [U8], cur: ^IRX64Cursor) -> emission.X64DebugLocation {
     kind: ir_x64_loc_kind_from_tag(ir_x64_get_int(bytes, ^cur), ^cur)
     val: ir_x64_get_int(bytes, ^cur)
-    X64DebugLocation{kind: kind, value: val}
+    emission.X64DebugLocation{kind: kind, value: val}
 }
 
 priv ir_x64_put_heat: fn(buf: ^IRX64Buf, rows: [Int], data_map: [Int:Int]) -> Bool {
     ir_x64_put_uvarint(^buf, rows.len())
     loop r in rows {
-        if r >= IR_X64_LOCAL_DATA {
+        if r >= shared3.X64_LOCAL_DATA {
             ir_x64_put_bool(^buf, true)
-            ir_x64_put_int(^buf, r - IR_X64_LOCAL_DATA)
+            ir_x64_put_int(^buf, r - shared3.X64_LOCAL_DATA)
         } else {
             ord: data_map.get(r) ?? return false
             ir_x64_put_bool(^buf, false)
@@ -629,7 +607,7 @@ priv ir_x64_get_heat: fn(bytes: [U8], cur: ^IRX64Cursor, data_rows: [Int], uses_
                 cur.failed = true
                 return out
             }
-            out.push(IR_X64_LOCAL_DATA + ord)
+            out.push(shared3.X64_LOCAL_DATA + ord)
         } else {
             if ord < 0 || ord >= data_rows.len() {
                 cur.failed = true
@@ -641,23 +619,23 @@ priv ir_x64_get_heat: fn(bytes: [U8], cur: ^IRX64Cursor, data_rows: [Int], uses_
     out
 }
 
-priv ir_x64_function_output_name: fn(m: IRModule, f: IRFunction) -> String {
+priv ir_x64_function_output_name: fn(m: shared3.Module, f: shared3.Function) -> String {
     named: if {
         f.symbol.id != U32{0} -> f.symbol
         f.key.id != U32{0} -> f.key
         else -> f.name
     }
-    ir_name(m, named)
+    shared3.name2(m, named)
 }
 
 // Encodes `compiled` into a relocatable, content-addressed binary blob.
 // Fail-closed: returns None if `compiled` holds errors/logs or references any
 // unmapped function/data/type index.
-ir_x64_inc_encode: fn(m: IRModule, fast: IRX64FastModule, compiled: IRX64FunctionResult, key: IRX64IncKey) -> [U8]? {
+x64_inc_encode: fn(m: shared3.Module, fast: shared3.IRX64FastModule, compiled: shared3.IRX64FunctionResult, key: IRX64IncKey) -> [U8]? {
     if compiled.errors.len() > 0 || compiled.log.len() > 0 { return None }
     ^buf: ir_x64_buf_new()
-    ir_x64_put_str(^buf, IR_X64_INC_MAGIC)
-    ir_x64_put_int(^buf, IR_X64_INC_VERSION)
+    ir_x64_put_str(^buf, X64_INC_MAGIC)
+    ir_x64_put_int(^buf, X64_INC_VERSION)
     // Machine code, alignment, and patchable zone sites.
     ir_x64_put_bytes(^buf, compiled.function.code)
     ir_x64_put_int(^buf, compiled.function.align)
@@ -682,19 +660,19 @@ ir_x64_inc_encode: fn(m: IRModule, fast: IRX64FastModule, compiled: IRX64Functio
     loop reloc in compiled.function.relocs {
         ir_x64_put_int(^buf, reloc.at)
         ir_x64_put_int(^buf, reloc.kind)
-        if reloc.kind == X64_RELOC_FUNCTION {
+        if reloc.kind == emission.X64_RELOC_FUNCTION {
             if reloc.target < 0 || reloc.target >= m.functions.len() { return None }
-            ir_x64_put_str(^buf, ir_name(m, m.functions[reloc.target].key))
-        } else if reloc.kind == X64_RELOC_DATA {
-            if reloc.target >= IR_X64_LOCAL_DATA {
+            ir_x64_put_str(^buf, shared3.name2(m, m.functions[reloc.target].key))
+        } else if reloc.kind == emission.X64_RELOC_DATA {
+            if reloc.target >= shared3.X64_LOCAL_DATA {
                 ir_x64_put_bool(^buf, true)
-                ir_x64_put_int(^buf, reloc.target - IR_X64_LOCAL_DATA)
+                ir_x64_put_int(^buf, reloc.target - shared3.X64_LOCAL_DATA)
             } else {
                 ord: key.data_map.get(reloc.target) ?? return None
                 ir_x64_put_bool(^buf, false)
                 ir_x64_put_int(^buf, ord)
             }
-        } else if reloc.kind == X64_RELOC_RUNTIME || reloc.kind == X64_RELOC_RUNTIME_DATA {
+        } else if reloc.kind == emission.X64_RELOC_RUNTIME || reloc.kind == emission.X64_RELOC_RUNTIME_DATA {
             sym: if reloc.symbol != "" { "{reloc.symbol}" } else if reloc.target >= 0 && reloc.target < fast.runtime_symbols.len() { "{fast.runtime_symbols[reloc.target]}" } else { "" }
             if sym == "" { return None }
             ir_x64_put_str(^buf, sym)
@@ -774,10 +752,10 @@ ir_x64_inc_encode: fn(m: IRModule, fast: IRX64FastModule, compiled: IRX64Functio
 // Decodes a cached x64 function blob and remaps every function, data, and
 // type reference into `m` at function `row`. Fail-closed: returns None on any
 // format, bounds, or missing-symbol mismatch.
-ir_x64_inc_decode: fn(m: IRModule, row: Int, bytes: [U8], key: IRX64IncKey) -> IRX64FunctionResult? {
+x64_inc_decode: fn(m: shared3.Module, row: Int, bytes: [U8], key: IRX64IncKey) -> shared3.IRX64FunctionResult? {
     ^cur: IRX64Cursor{at: 0, end: bytes.len(), failed: false}
-    if ir_x64_get_str(bytes, ^cur) != IR_X64_INC_MAGIC { return None }
-    if ir_x64_get_int(bytes, ^cur) != IR_X64_INC_VERSION { return None }
+    if ir_x64_get_str(bytes, ^cur) != X64_INC_MAGIC { return None }
+    if ir_x64_get_int(bytes, ^cur) != X64_INC_VERSION { return None }
     code: ir_x64_get_bytes(bytes, ^cur)
     align: ir_x64_get_int(bytes, ^cur)
     zones: ir_x64_get_ints(bytes, ^cur)
@@ -785,7 +763,7 @@ ir_x64_inc_decode: fn(m: IRModule, row: Int, bytes: [U8], key: IRX64IncKey) -> I
     if cur.failed { return None }
     // Uses.
     uses_len: ir_x64_get_count(bytes, ^cur, 3)
-    ^use_kinds: [IRX64UseKind]{}
+    ^use_kinds: [shared3.IRX64UseKind]{}
     ^use_data: [Int]{}
     ^use_texts: [String]{}
     loop _ in 0..<uses_len {
@@ -805,34 +783,34 @@ ir_x64_inc_decode: fn(m: IRModule, row: Int, bytes: [U8], key: IRX64IncKey) -> I
     }
     // Relocations.
     reloc_len: ir_x64_get_count(bytes, ^cur, 3)
-    ^relocs: [X64Reloc]{}
+    ^relocs: [emission.X64Reloc]{}
     ^local_relocs: [Int]{}
     relocs.try_reserve(reloc_len) !! ()
     loop r_idx in 0..<reloc_len {
         at: ir_x64_get_int(bytes, ^cur)
         kind: ir_x64_get_int(bytes, ^cur)
         if cur.failed { return None }
-        if kind == X64_RELOC_FUNCTION {
+        if kind == emission.X64_RELOC_FUNCTION {
             fn_key: ir_x64_get_str(bytes, ^cur)
             if cur.failed { return None }
-            target_row: ir_keyed_function(m, fn_key) ?? return None
-            relocs.push(X64Reloc{at: at, kind: X64_RELOC_FUNCTION, target: target_row})
-        } else if kind == X64_RELOC_DATA {
+            target_row: shared3.keyed_function(m, fn_key) ?? return None
+            relocs.push(emission.X64Reloc{at: at, kind: emission.X64_RELOC_FUNCTION, target: target_row})
+        } else if kind == emission.X64_RELOC_DATA {
             is_local: ir_x64_get_bool(bytes, ^cur)
             ord: ir_x64_get_int(bytes, ^cur)
             if cur.failed { return None }
             if is_local {
                 if ord < 0 || ord >= uses_len { return None }
                 local_relocs.push(r_idx)
-                relocs.push(X64Reloc{at: at, kind: X64_RELOC_DATA, target: IR_X64_LOCAL_DATA + ord})
+                relocs.push(emission.X64Reloc{at: at, kind: emission.X64_RELOC_DATA, target: shared3.X64_LOCAL_DATA + ord})
             } else {
                 if ord < 0 || ord >= key.data_rows.len() { return None }
-                relocs.push(X64Reloc{at: at, kind: X64_RELOC_DATA, target: key.data_rows[ord]})
+                relocs.push(emission.X64Reloc{at: at, kind: emission.X64_RELOC_DATA, target: key.data_rows[ord]})
             }
-        } else if kind == X64_RELOC_RUNTIME || kind == X64_RELOC_RUNTIME_DATA {
+        } else if kind == emission.X64_RELOC_RUNTIME || kind == emission.X64_RELOC_RUNTIME_DATA {
             sym: ir_x64_get_str(bytes, ^cur)
             if cur.failed || sym == "" { return None }
-            relocs.push(X64Reloc{at: at, kind: kind, target: -1, symbol: sym})
+            relocs.push(emission.X64Reloc{at: at, kind: kind, target: -1, symbol: sym})
         } else {
             return None
         }
@@ -842,63 +820,63 @@ ir_x64_inc_decode: fn(m: IRModule, row: Int, bytes: [U8], key: IRX64IncKey) -> I
     if cur.failed { return None }
     // Debug facts.
     line_len: ir_x64_get_count(bytes, ^cur, 4)
-    ^lines: [X64LineRow]{}
+    ^lines: [emission.X64LineRow]{}
     lines.try_reserve(line_len) !! ()
     loop _ in 0..<line_len {
         at: ir_x64_get_int(bytes, ^cur)
         line: ir_x64_get_int(bytes, ^cur)
         col: ir_x64_get_int(bytes, ^cur)
         call: ir_x64_get_bool(bytes, ^cur)
-        lines.push(X64LineRow{at: at, line: line, column: col, call: call})
+        lines.push(emission.X64LineRow{at: at, line: line, column: col, call: call})
     }
     body: ir_x64_get_int(bytes, ^cur)
     cfi: ir_x64_get_bytes(bytes, ^cur)
     range_len: ir_x64_get_count(bytes, ^cur, 5)
-    ^ranges: [X64VariableRange]{}
+    ^ranges: [emission.X64VariableRange]{}
     ranges.try_reserve(range_len) !! ()
     loop _ in 0..<range_len {
         variable: ir_x64_get_int(bytes, ^cur)
         start: ir_x64_get_int(bytes, ^cur)
         end: ir_x64_get_int(bytes, ^cur)
         loc: ir_x64_get_loc(bytes, ^cur)
-        ranges.push(X64VariableRange{variable: variable, start: start, end: end, location: loc})
+        ranges.push(emission.X64VariableRange{variable: variable, start: start, end: end, location: loc})
     }
     stack: ir_x64_get_int(bytes, ^cur)
     dynamic: ir_x64_get_bool(bytes, ^cur)
     inline_len: ir_x64_get_count(bytes, ^cur, 3)
-    ^inlines: [X64InlineRange]{}
+    ^inlines: [emission.X64InlineRange]{}
     loop _ in 0..<inline_len {
         site: ir_x64_get_int(bytes, ^cur)
         start: ir_x64_get_int(bytes, ^cur)
         end: ir_x64_get_int(bytes, ^cur)
-        inlines.push(X64InlineRange{site: site, start: start, end: end})
+        inlines.push(emission.X64InlineRange{site: site, start: start, end: end})
     }
     alloc_len: ir_x64_get_count(bytes, ^cur, 2)
-    ^allocs: [X64AllocSite]{}
+    ^allocs: [emission.X64AllocSite]{}
     loop _ in 0..<alloc_len {
         at: ir_x64_get_int(bytes, ^cur)
         ty_ord: ir_x64_get_int(bytes, ^cur)
         if cur.failed { return None }
         ty_row: if ty_ord < 0 { -1 } else if ty_ord < key.type_rows.len() { key.type_rows[ty_ord] } else { return None }
-        allocs.push(X64AllocSite{at: at, ty: ty_row})
+        allocs.push(emission.X64AllocSite{at: at, ty: ty_row})
     }
     call_len: ir_x64_get_count(bytes, ^cur, 4)
-    ^calls: [X64CallSite]{}
+    ^calls: [emission.X64CallSite]{}
     loop _ in 0..<call_len {
         at: ir_x64_get_int(bytes, ^cur)
         line: ir_x64_get_int(bytes, ^cur)
         col: ir_x64_get_int(bytes, ^cur)
         arg_len: ir_x64_get_count(bytes, ^cur, 3)
-        ^args: [X64CallArgument]{}
+        ^args: [emission.X64CallArgument]{}
         loop _ in 0..<arg_len {
             reg: ir_x64_get_int(bytes, ^cur)
             val: ir_x64_get_loc(bytes, ^cur)
-            args.push(X64CallArgument{reg: reg, value: val})
+            args.push(emission.X64CallArgument{reg: reg, value: val})
         }
-        calls.push(X64CallSite{at: at, line: line, column: col, arguments: args.move()})
+        calls.push(emission.X64CallSite{at: at, line: line, column: col, arguments: args.move()})
     }
     var_len: ir_x64_get_count(bytes, ^cur, 6)
-    ^variables: [X64DebugVariable]{}
+    ^variables: [emission.X64DebugVariable]{}
     loop _ in 0..<var_len {
         vname: ir_x64_get_str(bytes, ^cur)
         ty_ord: ir_x64_get_int(bytes, ^cur)
@@ -908,13 +886,13 @@ ir_x64_inc_decode: fn(m: IRModule, row: Int, bytes: [U8], key: IRX64IncKey) -> I
         site: ir_x64_get_int(bytes, ^cur)
         if cur.failed { return None }
         ty_row: if ty_ord < 0 { -1 } else if ty_ord < key.type_rows.len() { key.type_rows[ty_ord] } else { return None }
-        variables.push(X64DebugVariable{name: vname, ty: ty_row, line: line, parameter: param, indirect: indirect, site: site})
+        variables.push(emission.X64DebugVariable{name: vname, ty: ty_row, line: line, parameter: param, indirect: indirect, site: site})
     }
     if cur.failed || cur.at != cur.end { return None }
     fn_name: ir_x64_function_output_name(m, m.functions[row])
-    Val(IRX64FunctionResult{
-        function: X64CompiledFunction{
-            id: X64FunctionID{value: row},
+    Val(shared3.IRX64FunctionResult{
+        function: emission.X64CompiledFunction{
+            id: emission.X64FunctionID{value: row},
             name: fn_name,
             code: code,
             relocs: relocs.move(),
@@ -922,7 +900,7 @@ ir_x64_inc_decode: fn(m: IRModule, row: Int, bytes: [U8], key: IRX64IncKey) -> I
             zones: zones,
             zone_ends: zone_ends,
         },
-        debug: X64FunctionDebug{
+        debug: emission.X64FunctionDebug{
             lines: lines.move(),
             body: body,
             cfi: cfi,
@@ -936,7 +914,7 @@ ir_x64_inc_decode: fn(m: IRModule, row: Int, bytes: [U8], key: IRX64IncKey) -> I
         variables: variables.move(),
         errors: [String]{},
         log: [String]{},
-        uses: IRX64Uses{kinds: use_kinds.move(), data: use_data.move(), texts: use_texts.move()},
+        uses: shared3.IRX64Uses{kinds: use_kinds.move(), data: use_data.move(), texts: use_texts.move()},
         hot: hot,
         cold: cold,
         local_relocs: local_relocs.move(),
@@ -964,8 +942,8 @@ priv ir_x64_inc_write_atomic: fn(dir: String, path: String, tag: String, bytes: 
 // Selects one function `row` via cache lookup first, compiling and atomically
 // persisting on miss.
 priv ir_x64_inc_select_or_load: fn(
-    m: IRModule,
-    fast: IRX64FastModule,
+    m: shared3.Module,
+    fast: shared3.IRX64FastModule,
     row: Int,
     names: [String],
     poll: Int,
@@ -973,25 +951,25 @@ priv ir_x64_inc_select_or_load: fn(
     turn: Int,
     zone_plot: Int,
     zone_frame: Int,
-    patch: ^IRPatchEmitter,
+    patch: ^shared3.PatchEmitter,
     inc: IRX64IncWorkerState,
-) -[FS]> IRX64FunctionResult {
-    if names.len() > 0 && ir_x64_log_names(m, m.functions[row], names) {
+) -[FS]> shared3.IRX64FunctionResult {
+    if names.len() > 0 && shared3.x64_log_names(m, m.functions[row], names) {
         ^_: inc.misses.add(1)
-        return ir_x64_select_function_in(m, fast, row, names, poll, trap, turn, zone_plot, zone_frame, ^patch)
+        return shared3.function_in2(m, fast, row, names, poll, trap, turn, zone_plot, zone_frame, ^patch)
     }
-    key: ir_x64_inc_function_key(m, row, inc.config, poll, trap, turn, zone_plot, zone_frame)
+    key: x64_inc_function_key(m, row, inc.config, poll, trap, turn, zone_plot, zone_frame)
     dir: ir_x64_inc_shard_dir(inc.config.cache_dir, key.hash)
     path: "{dir}/{key.hash}.bin"
     if inc_x64_files.read_bytes(path) == .Ok(raw) {
-        if ir_x64_inc_decode(m, row, raw, key) == .Val(hit) {
+        if x64_inc_decode(m, row, raw, key) == .Val(hit) {
             ^_: inc.hits.add(1)
             return hit
         }
     }
     ^_: inc.misses.add(1)
-    compiled: ir_x64_select_function_in(m, fast, row, names, poll, trap, turn, zone_plot, zone_frame, ^patch)
-    if ir_x64_inc_encode(m, fast, compiled, key) == .Val(blob) {
+    compiled: shared3.function_in2(m, fast, row, names, poll, trap, turn, zone_plot, zone_frame, ^patch)
+    if x64_inc_encode(m, fast, compiled, key) == .Val(blob) {
         ir_x64_inc_write_atomic(dir, path, "{key.hash}.{inc.pid}.{row}", blob)
     }
     compiled
@@ -1004,11 +982,13 @@ priv IRX64IncWorkerState: struct {
     misses: Atomic<Int>,
 }
 
-priv ir_x64_inc_select_rows: fn(m: IRModule, names: [String], inputs: ^IRX64Inputs, inc: IRX64IncWorkerState, workers: Int, outputs: ^[IRX64FunctionResult?], stops: ^[String]) -[FS]> () {
+priv ir_x64_inc_select_rows: fn(m: shared3.Module, names: [String], inputs: ^x64_module.IRX64Inputs, inc: IRX64IncWorkerState, workers: Int, outputs: ^[shared3.IRX64FunctionResult?], stops: ^[String], tables_out: ^[shared3.IRX64Tables], trace_sink: trace.CompilerTraceSink?{None}) -[FS, State, Time]> () {
     total: outputs.len()
     ^filled: 0
+    ^need_tables: true
     loop {
-        ^parts: ir_x64_inc_claimers(m, names, inputs, inc, 0, workers, ^stops)
+        ^parts: ir_x64_inc_claimers(m, names, inputs, inc, 0, workers, ^stops, need_tables, ^tables_out, trace_sink)
+        need_tables = false
         loop parts.len() > 0 {
             ^part: parts.pop() ?? break
             loop part.len() > 0 {
@@ -1033,29 +1013,39 @@ priv ir_x64_inc_select_rows: fn(m: IRModule, names: [String], inputs: ^IRX64Inpu
             loop row in missing { stops[row] = "the x64 selection threads left it unselected" }
             return
         }
-        ir_x64_reclaim(^inputs, missing)
+        x64_module.x64_reclaim(^inputs, missing)
     }
 }
 
-priv ir_x64_inc_claimers: fn(m: IRModule, names: [String], inputs: IRX64Inputs, inc: IRX64IncWorkerState, seat: Int, tasks: Int, stops: ^[String]) -[FS]> [[IRX64Selected]] {
-    if tasks <= 0 { return [[IRX64Selected]]{} }
-    ^parts: [[IRX64Selected]]{}
+priv ir_x64_inc_claimers: fn(m: shared3.Module, names: [String], inputs: x64_module.IRX64Inputs, inc: IRX64IncWorkerState, seat: Int, tasks: Int, stops: ^[String], build_tables: Bool, tables_out: ^[shared3.IRX64Tables], trace_sink: trace.CompilerTraceSink?{None}) -[FS, State, Time]> [[x64_module.IRX64Selected]] {
+    if tasks <= 0 { return [[x64_module.IRX64Selected]]{} }
+    if tasks == 1 {
+        if build_tables {
+            if trace_sink == .Val(sink) { sink.begin("ir.x64.debug_types", "", -1, -1) }
+            ^t: x64_module.x64_tables_start(m)
+            x64_module.x64_debug_types(m, ^t)
+            if trace_sink == .Val(sink) { sink.end("ir.x64.debug_types", m.types.len()) }
+            tables_out.push(^^t)
+        }
+        return [[x64_module.IRX64Selected]]{ir_x64_inc_claimed(m, names, inputs, inc, seat)}
+    }
+    ^parts: [[x64_module.IRX64Selected]]{}
     ir_x64_inc_threads: #Task(.Group) {
         head: #Task ir_x64_inc_claimed(m, names, inputs, inc, seat)
-        parts = ir_x64_inc_claimers(m, names, inputs, inc, seat + 1, tasks - 1, ^stops)
-        part: head.join() !! ir_x64_stopped(inputs, seat, err, m.functions.len(), ^stops)
+        parts = ir_x64_inc_claimers(m, names, inputs, inc, seat + 1, tasks - 1, ^stops, build_tables, ^tables_out, trace_sink)
+        part: head.join() !! x64_module.x64_stopped(inputs, seat, err, m.functions.len(), ^stops)
         parts.push(part)
     }
     parts
 }
 
-priv ir_x64_inc_claimed: fn(m: IRModule, names: [String], inputs: IRX64Inputs, inc: IRX64IncWorkerState, seat: Int) -[FS]> [IRX64Selected] {
+priv ir_x64_inc_claimed: fn(m: shared3.Module, names: [String], inputs: x64_module.IRX64Inputs, inc: IRX64IncWorkerState, seat: Int) -[FS]> [x64_module.IRX64Selected] {
     order_len: inputs.order.len()
-    ^selected: [IRX64Selected]{}
+    ^selected: [x64_module.IRX64Selected]{}
     est: order_len.div_nonneg(inputs.seats.len() + 1) + 16
     selected.try_reserve(est) !! ()
     heavy_limit: inputs.seats.len() * 4
-    ^patch: ir_patch_emitter_new()
+    ^patch: shared3.patch_emitter_new()
     loop {
         cur: inputs.next.load()
         if cur >= order_len { break }
@@ -1067,15 +1057,15 @@ priv ir_x64_inc_claimed: fn(m: IRModule, names: [String], inputs: IRX64Inputs, i
             row: inputs.order[rank]
             inputs.seats[seat].row.store(row)
             compiled: ir_x64_inc_select_or_load(m, inputs.fast, row, names, inputs.poll, inputs.trap, inputs.turn, inputs.zone_plot, inputs.zone_frame, ^patch, inc)
-            selected.push(IRX64Selected{row: row, compiled: compiled.move()})
+            selected.push(x64_module.IRX64Selected{row: row, compiled: compiled.move()})
         }
     }
     inputs.seats[seat].row.store(-1)
     selected
 }
 
-priv ir_x64_inc_clone_threads: fn(threads: CompilerThreads) -> CompilerThreads {
-    CompilerThreads{
+priv ir_x64_inc_clone_threads: fn(threads: threads_mod.CompilerThreads) -> threads_mod.CompilerThreads {
+    threads_mod.CompilerThreads{
         cap: if threads.cap == .Val(c) { Val(c) } else { None },
         cores: threads.cores,
         memory_available: if threads.memory_available == .Val(mem) { Val(mem) } else { None },
@@ -1085,27 +1075,27 @@ priv ir_x64_inc_clone_threads: fn(threads: CompilerThreads) -> CompilerThreads {
 // Opt-in incremental entrypoint wrapping `ir_x64_compile_module_logged`.
 // When `config.cache_dir == ""` or `config.compiler_identity == ""`, delegates
 // directly to `ir_x64_compile_module_logged` with zero disk I/O or hashing.
-ir_x64_compile_module_incremental: fn(program: ^^IRModule, threads: CompilerThreads, names: [String], trace_sink: CompilerTraceSink?{None}, config: IRX64IncrementalConfig{IRX64IncrementalConfig{}}) -[FS, Env, State, Time]> IRX64Result {
+x64_compile_module_incremental: fn(program: ^^shared3.Module, threads: threads_mod.CompilerThreads, names: [String], trace_sink: trace.CompilerTraceSink?{None}, config: IRX64IncrementalConfig{IRX64IncrementalConfig{}}) -[FS, Env, State, Time]> x64_module.IRX64Result {
     if config.cache_dir == "" || config.compiler_identity == "" {
-        return ir_x64_compile_module_logged(program, threads, names, trace_sink)
+        return shared3.x64_compile_module_logged(program, threads, names, trace_sink)
     }
     ^m: program.move()
     if !m.fast_o0 {
         if trace_sink == .Val(sink) { sink.begin("ir.x64.drop_early", "", -1, -1) }
-        ir_drop_early(^m, threads)
+        shared3.drop_early(^m, threads)
         if trace_sink == .Val(sink) { sink.end("ir.x64.drop_early", m.functions.len()) }
     }
     if trace_sink == .Val(sink) { sink.begin("ir.x64.tail_calls", "", -1, -1) }
-    ir_tail_calls(^m, threads)
+    shared3.tail_calls(^m, threads)
     if trace_sink == .Val(sink) { sink.end("ir.x64.tail_calls", m.functions.len()) }
     ^log: [String]{}
     if names.len() > 0 {
         if m.struct_fields.len() > 0 {
-            loop line in m.struct_fields { log.push(ir_name(m, line)) }
+            loop line in m.struct_fields { log.push(shared3.name2(m, line)) }
         } else {
             loop row in 0..<m.types.len() {
                 list: m.debug_members.get(row) ?? skip
-                identity: ir_module_row_identity(m, row)
+                identity: shared3.module_row_identity(m, row)
                 start: m.member_start[list]
                 loop at in start..<(start + m.member_count[list]) {
                     member: m.members[at]
@@ -1113,19 +1103,19 @@ ir_x64_compile_module_incremental: fn(program: ^^IRModule, threads: CompilerThre
                     ty: if {
                         member.boxed -> "box"
                         member.ty < 0 -> "-"
-                        else -> ir_module_row_identity(m, member.ty)
+                        else -> shared3.module_row_identity(m, member.ty)
                     }
-                    log.push("field {identity} {member.offset} {size} {ir_name(m, member.name)} {ty}")
+                    log.push("field {identity} {member.offset} {size} {shared3.name2(m, member.name)} {ty}")
                 }
             }
         }
     }
     count: m.functions.len()
-    poll: ir_keyed_function(m, IR_STOP_POLL_KEY) ?? -1
-    trap: ir_keyed_function(m, IR_STOP_TRAP_KEY) ?? -1
-    turn: ir_keyed_function(m, IR_STOP_TURN_KEY) ?? -1
-    zone_plot: ir_interned_name(m, "jet_perf_plot_float") ?? -1
-    zone_frame: ir_interned_name(m, "jet_perf_frame") ?? -1
+    poll: shared3.keyed_function(m, shared3.STOP_POLL_KEY) ?? -1
+    trap: shared3.keyed_function(m, shared3.STOP_TRAP_KEY) ?? -1
+    turn: shared3.keyed_function(m, shared3.STOP_TURN_KEY) ?? -1
+    zone_plot: shared3.interned_name(m, "jet_perf_plot_float") ?? -1
+    zone_frame: shared3.interned_name(m, "jet_perf_frame") ?? -1
     if trace_sink == .Val(sink) { sink.begin("ir.x64.select", "", -1, -1) }
     ^weights: [Int]{}
     weights.try_reserve(count) !! ()
@@ -1135,39 +1125,39 @@ ir_x64_compile_module_incremental: fn(program: ^^IRModule, threads: CompilerThre
         weights.push(weight)
         total += weight
     }
-    workers: ir_x64_admit(threads, count, total, IR_X64_SELECT_NS_PER_INSTRUCTION)
-    ^functions: [X64CompiledFunction]{}
-    ^debug_value: [X64FunctionDebug]{}
-    ^variables: [[X64DebugVariable]]{}
+    workers: shared3.x64_admit(threads, count, total, x64_module.X64_SELECT_NS_PER_INSTRUCTION)
+    ^functions: [emission.X64CompiledFunction]{}
+    ^debug_value: [emission.X64FunctionDebug]{}
+    ^variables: [[emission.X64DebugVariable]]{}
     ^errors: [String]{}
     pid: inc_x64_sys.pid()
     inc_config: IRX64IncrementalConfig{cache_dir: "{config.cache_dir}", compiler_identity: "{config.compiler_identity}", target: "{config.target}", opt_level: config.opt_level, debug_info: config.debug_info}
     inc_state: IRX64IncWorkerState{config: inc_config, pid: pid, hits: 0, misses: 0}
     if workers <= 1 {
-        fast: if m.fast_o0 { ir_x64_fast_module_new(m, true) } else { ir_x64_fast_module_empty() }
-        ^tables: ir_x64_tables_start(m)
-        ^patch: ir_patch_emitter_new()
+        fast: if m.fast_o0 { shared3.x64_fast_module_new(m, true) } else { shared3.x64_fast_module_empty() }
+        ^tables: x64_module.x64_tables_start(m)
+        ^patch: shared3.patch_emitter_new()
         ^rows: [Int]{}
         loop row in 0..<count {
             ^compiled: ir_x64_inc_select_or_load(m, fast, row, names, poll, trap, turn, zone_plot, zone_frame, ^patch, inc_state)
             if compiled.uses.kinds.len() > 0 {
-                ir_x64_tables_add_into(^tables, m, m.functions[row], compiled.uses, ^rows)
+                x64_module.x64_tables_add_into(^tables, m, m.functions[row], compiled.uses, ^rows)
                 if compiled.local_relocs.len() > 0 {
-                    ir_x64_resolve_at(^compiled.function, rows, compiled.local_relocs)
+                    x64_module.x64_resolve_at(^compiled.function, rows, compiled.local_relocs)
                 }
                 if compiled.hot.len() > 0 || compiled.cold.len() > 0 {
-                    ir_x64_tables_heat(^tables, rows, compiled.hot, compiled.cold)
+                    x64_module.x64_tables_heat(^tables, rows, compiled.hot, compiled.cold)
                 }
             } else {
-                ir_x64_tables_add_file(^tables, m, m.functions[row])
+                x64_module.x64_tables_add_file(^tables, m, m.functions[row])
                 if compiled.hot.len() > 0 || compiled.cold.len() > 0 {
-                    ir_x64_tables_heat(^tables, [Int]{}, compiled.hot, compiled.cold)
+                    x64_module.x64_tables_heat(^tables, [Int]{}, compiled.hot, compiled.cold)
                 }
             }
             if compiled.errors.len() > 0 {
-                errors.extend(compiler_take_rows<String>(^compiled.errors))
+                errors.extend(foundation.compiler_take_rows<String>(^compiled.errors))
             }
-            if compiled.log.len() > 0 { log.extend(compiler_take_rows<String>(^compiled.log)) }
+            if compiled.log.len() > 0 { log.extend(foundation.compiler_take_rows<String>(^compiled.log)) }
             functions.push(compiled.function.move())
             debug_value.push(compiled.debug.move())
             variables.push(compiled.variables.move())
@@ -1179,29 +1169,21 @@ ir_x64_compile_module_incremental: fn(program: ^^IRModule, threads: CompilerThre
             sink.progress("counters.ir.x64.inc_misses", inc_state.misses.load(), -1)
             sink.begin("ir.x64.tables_finish", "", -1, -1)
         }
-        ir_x64_tables_finish(m, ^tables)
+        x64_module.x64_tables_finish(m, ^tables)
         if trace_sink == .Val(sink) { sink.end("ir.x64.tables_finish", m.types.len()) }
-        return IRX64Result{program: m.move(), functions: functions.move(), debug: debug_value.move(), variables: variables.move(), errors: errors.move(), tables: tables.move(), threads: ir_x64_inc_clone_threads(threads), log: log.move()}
+        return x64_module.IRX64Result{program: m.move(), functions: functions.move(), debug: debug_value.move(), variables: variables.move(), errors: errors.move(), tables: tables.move(), threads: ir_x64_inc_clone_threads(threads), log: log.move()}
     }
-    ^seats: [IRX64Seat]{}
-    loop _ in 0..<workers { seats.push(IRX64Seat{row: -1}) }
-    order: if m.fast_o0 { ir_x64_fast_order(weights) } else { compiler_threads_heaviest_first(weights) }
-    fast: if m.fast_o0 { ir_x64_fast_module_new(m, true) } else { ir_x64_fast_module_empty() }
-    ^inputs: IRX64Inputs{fast: fast.move(), order: order.move(), next: 0, seats: seats.move(), poll: poll, trap: trap, turn: turn, zone_plot: zone_plot, zone_frame: zone_frame}
-    ^outputs: [IRX64FunctionResult?]{}
+    ^seats: [x64_module.IRX64Seat]{}
+    loop _ in 0..<workers { seats.push(x64_module.IRX64Seat{row: -1}) }
+    order: if m.fast_o0 { x64_module.x64_fast_order(weights) } else { threads_mod.compiler_threads_heaviest_first(weights) }
+    fast: if m.fast_o0 { shared3.x64_fast_module_new(m, true) } else { shared3.x64_fast_module_empty() }
+    ^inputs: x64_module.IRX64Inputs{fast: fast.move(), order: order.move(), next: 0, seats: seats.move(), poll: poll, trap: trap, turn: turn, zone_plot: zone_plot, zone_frame: zone_frame}
+    ^outputs: [shared3.IRX64FunctionResult?]{}
     ^stops: [String]{}
     outputs.try_reserve(count) !! ()
     loop _ in 0..<count { outputs.push(None) }
-    ^tables_box: [IRX64Tables]{}
-    ir_x64_inc_select_and_tables: #Task(.Group) {
-        starting: #Task {
-            ^t: ir_x64_tables_start(m)
-            ir_x64_debug_types(m, ^t)
-            t.move()
-        }
-        ir_x64_inc_select_rows(m, names, ^inputs, inc_state, workers, ^outputs, ^stops)
-        tables_box.push(compiler_threads_joined(starting))
-    }
+    ^tables_box: [shared3.IRX64Tables]{}
+    ir_x64_inc_select_rows(m, names, ^inputs, inc_state, workers, ^outputs, ^stops, ^tables_box, trace_sink)
     if trace_sink == .Val(sink) {
         sink.end("ir.x64.select", count)
         sink.progress("counters.ir.x64.inc_hits", inc_state.hits.load(), -1)
@@ -1209,8 +1191,8 @@ ir_x64_compile_module_incremental: fn(program: ^^IRModule, threads: CompilerThre
         sink.begin("ir.x64.scatter", "", -1, -1)
     }
     program_back: m.move()
-    ^tables: compiler_threads_taken(^tables_box)
-    if inputs.fast.use_indexed_rt { tables.runtime_symbols = compiler_take_rows<String>(^inputs.fast.runtime_symbols) }
+    ^tables: threads_mod.compiler_threads_taken(^tables_box)
+    if inputs.fast.use_indexed_rt { tables.runtime_symbols = foundation.compiler_take_rows<String>(^inputs.fast.runtime_symbols) }
     has_stops: stops.len() == count
     functions.try_reserve(count) !! ()
     debug_value.try_reserve(count) !! ()
@@ -1227,83 +1209,83 @@ ir_x64_compile_module_incremental: fn(program: ^^IRModule, threads: CompilerThre
             if selected.log.len() > 0 { log.extend(selected.log.move()) }
             ^fn_out: selected.function.move()
             if selected.uses.kinds.len() > 0 {
-                ir_x64_tables_add_into(^tables, program_back, program_back.functions[row], selected.uses, ^rows)
+                x64_module.x64_tables_add_into(^tables, program_back, program_back.functions[row], selected.uses, ^rows)
                 if selected.local_relocs.len() > 0 {
-                    ir_x64_resolve_at(^fn_out, rows, selected.local_relocs)
+                    x64_module.x64_resolve_at(^fn_out, rows, selected.local_relocs)
                 }
                 if selected.hot.len() > 0 || selected.cold.len() > 0 {
-                    ir_x64_tables_heat(^tables, rows, selected.hot, selected.cold)
+                    x64_module.x64_tables_heat(^tables, rows, selected.hot, selected.cold)
                 }
             } else {
-                ir_x64_tables_add_file(^tables, program_back, program_back.functions[row])
+                x64_module.x64_tables_add_file(^tables, program_back, program_back.functions[row])
                 if selected.hot.len() > 0 || selected.cold.len() > 0 {
-                    ir_x64_tables_heat(^tables, [Int]{}, selected.hot, selected.cold)
+                    x64_module.x64_tables_heat(^tables, [Int]{}, selected.hot, selected.cold)
                 }
             }
             functions.push(^^fn_out)
             debug_value.push(selected.debug.move())
             variables.push(selected.variables.move())
         } else {
-            name: ir_name(program_back, program_back.functions[row].name)
+            name: shared3.name2(program_back, program_back.functions[row].name)
             errors.push("{name}: selection stopped: {stop}")
-            ir_x64_tables_add_into(^tables, program_back, program_back.functions[row], IRX64Uses{}, ^rows)
-            ir_x64_tables_heat(^tables, rows, [Int]{}, [Int]{})
-            functions.push(X64CompiledFunction{id: X64FunctionID{value: row}, name: name, code: [U8]{}, relocs: [X64Reloc]{}, align: X64_FUNCTION_ALIGN})
-            debug_value.push(X64FunctionDebug{lines: [X64LineRow]{}, body: 0, cfi: [U8]{}, ranges: [X64VariableRange]{}})
-            variables.push([X64DebugVariable]{})
+            x64_module.x64_tables_add_into(^tables, program_back, program_back.functions[row], shared3.IRX64Uses{}, ^rows)
+            x64_module.x64_tables_heat(^tables, rows, [Int]{}, [Int]{})
+            functions.push(emission.X64CompiledFunction{id: emission.X64FunctionID{value: row}, name: name, code: [U8]{}, relocs: [emission.X64Reloc]{}, align: link.X64_FUNCTION_ALIGN})
+            debug_value.push(emission.X64FunctionDebug{lines: [emission.X64LineRow]{}, body: 0, cfi: [U8]{}, ranges: [emission.X64VariableRange]{}})
+            variables.push([emission.X64DebugVariable]{})
         }
     }
     if trace_sink == .Val(sink) {
         sink.end("ir.x64.scatter", count)
         sink.begin("ir.x64.tables_finish", "", -1, -1)
     }
-    ir_x64_tables_finish(program_back, ^tables)
+    x64_module.x64_tables_finish(program_back, ^tables)
     if trace_sink == .Val(sink) { sink.end("ir.x64.tables_finish", program_back.types.len()) }
-    IRX64Result{program: program_back.move(), functions: functions.move(), debug: debug_value.move(), variables: variables.move(), errors: errors.move(), tables: tables.move(), threads: ir_x64_inc_clone_threads(threads), log: log.move()}
+    x64_module.IRX64Result{program: program_back.move(), functions: functions.move(), debug: debug_value.move(), variables: variables.move(), errors: errors.move(), tables: tables.move(), threads: ir_x64_inc_clone_threads(threads), log: log.move()}
 }
 
 // --- Unit Tests ---
 
-priv ir_x64_inc_test_build_pair: fn(insert_prefix: Bool, add_const: Int) -> IRModule {
-    ^m: ir_module_new()
+priv ir_x64_inc_test_build_pair: fn(insert_prefix: Bool, add_const: Int) -> shared3.Module {
+    ^m: shared3.module_new()
     if insert_prefix {
         // Shift type rows, data rows, and function rows before our target.
-        ^_: ir_scalar_type_row(^m, TYPE_ID_INT)
-        ^_: ir_data_add(^m, "shift-data".bytes())
-        ^pad: ir_function_new(^m, "pad", "pkg/mod.pad", "pkg_mod_pad", "mod.jet", 1)
-        ^_: ir_emit(^pad, IROp.Return, -1, -1, -1, -1, 1)
-        ir_function_bind(^m, "pkg/mod.pad", m.functions.len())
+        ^_: shared3.scalar_type_row(^m, foundation.TYPE_ID_INT)
+        ^_: shared3.data_add(^m, "shift-data".bytes())
+        ^pad: shared3.function_new(^m, "pad", "pkg/mod.pad", "pkg_mod_pad", "mod.jet", 1)
+        ^_: shared3.emit2(^pad, shared3.Op2.Return, -1, -1, -1, -1, 1)
+        shared3.function_bind(^m, "pkg/mod.pad", m.functions.len())
         m.functions.push(pad)
     }
-    i64_ty: ir_scalar_type_row(^m, TYPE_ID_I64)
-    msg_row: ir_data_add(^m, "hello-inc".bytes())
+    i64_ty: shared3.scalar_type_row(^m, foundation.TYPE_ID_I64)
+    msg_row: shared3.data_add(^m, "hello-inc".bytes())
     // Callee: `helper(x: I64) -> I64 { x + add_const }`
-    ^callee: ir_function_new(^m, "helper", "pkg/mod.helper", "pkg_mod_helper", "mod.jet", 5)
+    ^callee: shared3.function_new(^m, "helper", "pkg/mod.helper", "pkg_mod_helper", "mod.jet", 5)
     callee.param_count = 1
     callee.result = i64_ty
-    p0: ir_slot(^callee, i64_ty, IRSlotKind.Param, -1, 5)
-    c0: ir_slot(^callee, i64_ty, IRSlotKind.Temp, -1, 6)
-    r0: ir_slot(^callee, i64_ty, IRSlotKind.Temp, -1, 6)
-    ^_: ir_emit(^callee, IROp.Const, c0, add_const, -1, -1, 6)
-    ^_: ir_emit(^callee, IROp.Add, r0, p0, c0, IR_OVERFLOW_WRAP, 6)
-    ^_: ir_emit(^callee, IROp.Return, -1, r0, -1, -1, 6)
+    p0: shared3.slot2(^callee, i64_ty, shared3.SlotKind.Param, -1, 5)
+    c0: shared3.slot2(^callee, i64_ty, shared3.SlotKind.Temp, -1, 6)
+    r0: shared3.slot2(^callee, i64_ty, shared3.SlotKind.Temp, -1, 6)
+    ^_: shared3.emit2(^callee, shared3.Op2.Const, c0, add_const, -1, -1, 6)
+    ^_: shared3.emit2(^callee, shared3.Op2.Add, r0, p0, c0, shared3.OVERFLOW_WRAP, 6)
+    ^_: shared3.emit2(^callee, shared3.Op2.Return, -1, r0, -1, -1, 6)
     callee_id: m.functions.len()
-    ir_function_bind(^m, "pkg/mod.helper", callee_id)
+    shared3.function_bind(^m, "pkg/mod.helper", callee_id)
     m.functions.push(callee)
     // Caller: calls `helper`, loads `msg_row` via DataAddress.
-    ^caller: ir_function_new(^m, "entry", "pkg/mod.entry", "pkg_mod_entry", "mod.jet", 10)
+    ^caller: shared3.function_new(^m, "entry", "pkg/mod.entry", "pkg_mod_entry", "mod.jet", 10)
     caller.param_count = 1
     caller.result = i64_ty
-    cp0: ir_slot(^caller, i64_ty, IRSlotKind.Param, -1, 10)
-    da: ir_slot(^caller, i64_ty, IRSlotKind.Temp, -1, 11)
-    cr: ir_slot(^caller, i64_ty, IRSlotKind.Temp, -1, 12)
-    ^_: ir_emit(^caller, IROp.DataAddress, da, msg_row, -1, -1, 11)
+    cp0: shared3.slot2(^caller, i64_ty, shared3.SlotKind.Param, -1, 10)
+    da: shared3.slot2(^caller, i64_ty, shared3.SlotKind.Temp, -1, 11)
+    cr: shared3.slot2(^caller, i64_ty, shared3.SlotKind.Temp, -1, 12)
+    ^_: shared3.emit2(^caller, shared3.Op2.DataAddress, da, msg_row, -1, -1, 11)
     arg_start: caller.args.len()
     caller.args.push(cp0)
-    ^_: ir_emit(^caller, IROp.Call, cr, callee_id, arg_start, 1, 12)
-    ^_: ir_emit(^caller, IROp.Return, -1, cr, -1, -1, 13)
+    ^_: shared3.emit2(^caller, shared3.Op2.Call, cr, callee_id, arg_start, 1, 12)
+    ^_: shared3.emit2(^caller, shared3.Op2.Return, -1, cr, -1, -1, 13)
     caller_id: m.functions.len()
-    ir_function_bind(^m, "pkg/mod.entry", caller_id)
+    shared3.function_bind(^m, "pkg/mod.entry", caller_id)
     m.functions.push(caller)
     m
 }
@@ -1312,30 +1294,30 @@ priv ir_x64_inc_test_build_pair: fn(insert_prefix: Bool, add_const: Int) -> IRMo
     cfg0: IRX64IncrementalConfig{cache_dir: "/tmp/unused", compiler_identity: "jet-test-1", target: "x86_64-unknown-linux-gnu", opt_level: 0, debug_info: true}
     m_base: ir_x64_inc_test_build_pair(false, 7)
     m_shifted: ir_x64_inc_test_build_pair(true, 7)
-    base_entry: ir_keyed_function(m_base, "pkg/mod.entry") ?? 0
-    shifted_entry: ir_keyed_function(m_shifted, "pkg/mod.entry") ?? 0
+    base_entry: shared3.keyed_function(m_base, "pkg/mod.entry") ?? 0
+    shifted_entry: shared3.keyed_function(m_shifted, "pkg/mod.entry") ?? 0
     assert(base_entry != shifted_entry, "shifted module must place entry at a different function row")
-    k_base: ir_x64_inc_function_key(m_base, base_entry, cfg0, -1, -1, -1, -1, -1)
-    k_shifted: ir_x64_inc_function_key(m_shifted, shifted_entry, cfg0, -1, -1, -1, -1, -1)
+    k_base: x64_inc_function_key(m_base, base_entry, cfg0, -1, -1, -1, -1, -1)
+    k_shifted: x64_inc_function_key(m_shifted, shifted_entry, cfg0, -1, -1, -1, -1, -1)
     assert_eq(k_base.hash, k_shifted.hash)
 
     // Opt-level change invalidates key.
     cfg_o2: IRX64IncrementalConfig{cache_dir: "/tmp/unused", compiler_identity: "jet-test-1", target: "x86_64-unknown-linux-gnu", opt_level: 2, debug_info: true}
-    assert(ir_x64_inc_function_key(m_base, base_entry, cfg_o2, -1, -1, -1, -1, -1).hash != k_base.hash, "opt_level change must invalidate key")
+    assert(x64_inc_function_key(m_base, base_entry, cfg_o2, -1, -1, -1, -1, -1).hash != k_base.hash, "opt_level change must invalidate key")
 
     // debug_info change invalidates key.
     cfg_nodbg: IRX64IncrementalConfig{cache_dir: "/tmp/unused", compiler_identity: "jet-test-1", target: "x86_64-unknown-linux-gnu", opt_level: 0, debug_info: false}
-    assert(ir_x64_inc_function_key(m_base, base_entry, cfg_nodbg, -1, -1, -1, -1, -1).hash != k_base.hash, "debug_info change must invalidate key")
+    assert(x64_inc_function_key(m_base, base_entry, cfg_nodbg, -1, -1, -1, -1, -1).hash != k_base.hash, "debug_info change must invalidate key")
 
     // compiler_identity change invalidates key.
     cfg_cid: IRX64IncrementalConfig{cache_dir: "/tmp/unused", compiler_identity: "jet-test-2", target: "x86_64-unknown-linux-gnu", opt_level: 0, debug_info: true}
-    assert(ir_x64_inc_function_key(m_base, base_entry, cfg_cid, -1, -1, -1, -1, -1).hash != k_base.hash, "compiler_identity change must invalidate key")
+    assert(x64_inc_function_key(m_base, base_entry, cfg_cid, -1, -1, -1, -1, -1).hash != k_base.hash, "compiler_identity change must invalidate key")
 
     // Body constant edit invalidates helper's key.
     m_edit: ir_x64_inc_test_build_pair(false, 9)
-    helper_row: ir_keyed_function(m_base, "pkg/mod.helper") ?? 0
+    helper_row: shared3.keyed_function(m_base, "pkg/mod.helper") ?? 0
     assert(
-        ir_x64_inc_function_key(m_base, helper_row, cfg0, -1, -1, -1, -1, -1).hash != ir_x64_inc_function_key(m_edit, helper_row, cfg0, -1, -1, -1, -1, -1).hash,
+        x64_inc_function_key(m_base, helper_row, cfg0, -1, -1, -1, -1, -1).hash != x64_inc_function_key(m_edit, helper_row, cfg0, -1, -1, -1, -1, -1).hash,
         "body constant edit must invalidate key",
     )
 
@@ -1343,7 +1325,7 @@ priv ir_x64_inc_test_build_pair: fn(insert_prefix: Bool, add_const: Int) -> IRMo
     ^m_layout: ir_x64_inc_test_build_pair(false, 7)
     m_layout.types[0].signed = !m_layout.types[0].signed
     assert(
-        ir_x64_inc_function_key(m_layout, base_entry, cfg0, -1, -1, -1, -1, -1).hash != k_base.hash,
+        x64_inc_function_key(m_layout, base_entry, cfg0, -1, -1, -1, -1, -1).hash != k_base.hash,
         "type layout edit must invalidate key",
     )
 }
@@ -1352,29 +1334,29 @@ priv ir_x64_inc_test_build_pair: fn(insert_prefix: Bool, add_const: Int) -> IRMo
     cfg: IRX64IncrementalConfig{cache_dir: "/tmp/unused", compiler_identity: "jet-test-1", target: "x86_64-unknown-linux-gnu", opt_level: 0, debug_info: true}
     m_a: ir_x64_inc_test_build_pair(false, 7)
     m_b: ir_x64_inc_test_build_pair(true, 7)
-    entry_a: ir_keyed_function(m_a, "pkg/mod.entry") ?? 0
-    entry_b: ir_keyed_function(m_b, "pkg/mod.entry") ?? 0
-    helper_b: ir_keyed_function(m_b, "pkg/mod.helper") ?? 0
-    key_a: ir_x64_inc_function_key(m_a, entry_a, cfg, -1, -1, -1, -1, -1)
-    key_b: ir_x64_inc_function_key(m_b, entry_b, cfg, -1, -1, -1, -1, -1)
+    entry_a: shared3.keyed_function(m_a, "pkg/mod.entry") ?? 0
+    entry_b: shared3.keyed_function(m_b, "pkg/mod.entry") ?? 0
+    helper_b: shared3.keyed_function(m_b, "pkg/mod.helper") ?? 0
+    key_a: x64_inc_function_key(m_a, entry_a, cfg, -1, -1, -1, -1, -1)
+    key_b: x64_inc_function_key(m_b, entry_b, cfg, -1, -1, -1, -1, -1)
     assert_eq(key_a.hash, key_b.hash)
-    compiled_a: ir_x64_select_function(m_a, entry_a, [String]{})
-    fast_empty: ir_x64_fast_module_empty()
-    blob: ir_x64_inc_encode(m_a, fast_empty, compiled_a, key_a) ?? [U8]{}
+    compiled_a: x64_select.function8(m_a, entry_a, [String]{})
+    fast_empty: shared3.x64_fast_module_empty()
+    blob: x64_inc_encode(m_a, fast_empty, compiled_a, key_a) ?? [U8]{}
     assert(blob.len() > 0, "encoded x64 blob must be non-empty")
     // Corrupt/truncated blobs must fail closed.
-    assert(ir_x64_inc_decode(m_b, entry_b, [U8]{U8{0}, U8{1}}, key_b) == None, "corrupt blob must fail closed")
-    assert(ir_x64_inc_decode(m_b, entry_b, blob.slice(0, blob.len() - 3), key_b) == None, "truncated blob must fail closed")
+    assert(x64_inc_decode(m_b, entry_b, [U8]{U8{0}, U8{1}}, key_b) == None, "corrupt blob must fail closed")
+    assert(x64_inc_decode(m_b, entry_b, blob.slice(0, blob.len() - 3), key_b) == None, "truncated blob must fail closed")
     // Decode into shifted module `m_b`.
-    if ir_x64_inc_decode(m_b, entry_b, blob, key_b) == .Val(decoded_b) {
+    if x64_inc_decode(m_b, entry_b, blob, key_b) == .Val(decoded_b) {
         assert_eq(decoded_b.function.id.value, entry_b)
         assert_eq(decoded_b.function.code, compiled_a.function.code)
         assert_eq(decoded_b.function.relocs.len(), compiled_a.function.relocs.len())
         ^saw_remapped_fn: false
         ^saw_remapped_data: false
         loop r in decoded_b.function.relocs {
-            if r.kind == X64_RELOC_FUNCTION && r.target == helper_b { saw_remapped_fn = true }
-            if r.kind == X64_RELOC_DATA && r.target == key_b.data_rows[0] { saw_remapped_data = true }
+            if r.kind == emission.X64_RELOC_FUNCTION && r.target == helper_b { saw_remapped_fn = true }
+            if r.kind == emission.X64_RELOC_DATA && r.target == key_b.data_rows[0] { saw_remapped_data = true }
         }
         assert(saw_remapped_fn, "function relocation must remap to shifted callee row")
         assert(saw_remapped_data, "data relocation must remap to shifted data row")
@@ -1388,8 +1370,8 @@ priv ir_x64_inc_test_build_pair: fn(insert_prefix: Bool, add_const: Int) -> IRMo
         cfg: IRX64IncrementalConfig{cache_dir: "{tmp.path}", compiler_identity: "jet-test-disk-1", target: "x86_64-unknown-linux-gnu", opt_level: 0, debug_info: true}
         m1: ir_x64_inc_test_build_pair(false, 7)
         m2: ir_x64_inc_test_build_pair(false, 7)
-        res1: ir_x64_compile_module_incremental(m1, compiler_threads_single(), [String]{}, None, cfg)
-        res2: ir_x64_compile_module_incremental(m2, compiler_threads_single(), [String]{}, None, cfg)
+        res1: x64_compile_module_incremental(m1, threads_mod.compiler_threads_single(), [String]{}, None, cfg)
+        res2: x64_compile_module_incremental(m2, threads_mod.compiler_threads_single(), [String]{}, None, cfg)
         assert_eq(res1.errors.len(), 0)
         assert_eq(res2.errors.len(), 0)
         assert_eq(res1.functions.len(), res2.functions.len())
@@ -1399,3 +1381,5 @@ priv ir_x64_inc_test_build_pair: fn(insert_prefix: Bool, add_const: Int) -> IRMo
         }
     }
 }
+
+shared3: module {}

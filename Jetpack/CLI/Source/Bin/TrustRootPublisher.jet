@@ -4,7 +4,12 @@
 // This tool accepts public Ed25519 trust files only. It never generates,
 // reads, or copies a signing secret. The production key ceremony remains an
 // operator action outside this repository.
-use files: core.files
+use {
+    files: core.files
+    root_metadata: jetpack_trust_root.metadata
+    tool_error: "CLIToolError.jet"
+    pinned_directory: "../../../Store/Source/Lifecycle/PinnedDirectory.jet"
+}
 
 TRUST_ROOT_MAX_PUBLIC_KEY_BYTES: 4096
 
@@ -46,15 +51,15 @@ TrustRootExportRequest: struct {
     cache_key: String?,
     toolchain_key: String?,
 
-    parse: fn(args: [String]) -> TrustRootExportRequest CLIToolError! {
-        if (args.get(0) ?? "") != "export" { return Err(CLIToolError.new(cli_trust_root_usage())) }
+    parse: fn(args: [String]) -> TrustRootExportRequest tool_error.CLIToolError! {
+        if (args.get(0) ?? "") != "export" { return Err(tool_error.CLIToolError.new(cli_trust_root_usage())) }
         ^request: TrustRootExportRequest{output: None, bootstrap: None, index_key: None, cache_key: None, toolchain_key: None}
         ^i: 1
         loop i < args.len() {
-            option: TrustRootExportOption.parse(args[i]) ?? return Err(CLIToolError.new("unknown option `{args[i]}`\n\n{cli_trust_root_usage()}"))
-            value: args.get(i + 1) ?? return Err(CLIToolError.new("{option.flag()} needs a path\n\n{cli_trust_root_usage()}"))
+            option: TrustRootExportOption.parse(args[i]) ?? return Err(tool_error.CLIToolError.new("unknown option `{args[i]}`\n\n{cli_trust_root_usage()}"))
+            value: args.get(i + 1) ?? return Err(tool_error.CLIToolError.new("{option.flag()} needs a path\n\n{cli_trust_root_usage()}"))
             if value.starts_with("-") {
-                return Err(CLIToolError.new("{option.flag()} needs a path\n\n{cli_trust_root_usage()}"))
+                return Err(tool_error.CLIToolError.new("{option.flag()} needs a path\n\n{cli_trust_root_usage()}"))
             }
             if option == {
                 .Output -> { request.output = Val(value) }
@@ -90,20 +95,20 @@ cli_trust_root_main: fn(args: [String]) -[FS, IO]> Int {
     }
 }
 
-cli_trust_root_run: fn(args: [String]) -[FS, IO]> CLIToolError! {
+cli_trust_root_run: fn(args: [String]) -[FS, IO]> tool_error.CLIToolError! {
     request: TrustRootExportRequest.parse(args)!
-    output: request.output ?? return Err(CLIToolError.new("--output is required\n\n{cli_trust_root_usage()}"))
-    ^keys: [PublicTrustKey]{}
+    output: request.output ?? return Err(tool_error.CLIToolError.new("--output is required\n\n{cli_trust_root_usage()}"))
+    ^keys: [root_metadata.PublicTrustKey]{}
     loop entry in request.key_paths() {
-        value: cli_trust_root_read_public_key(entry.path) !! return Err(CLIToolError.new("read {entry.role} public trust key `{entry.path}`: {err.message}"))
-        key: PublicTrustKey.from_nix_line(entry.role, value) !! return Err(CLIToolError.new("{entry.role} public trust key `{entry.path}`: {err.message()}"))
+        value: cli_trust_root_read_public_key(entry.path) !! return Err(tool_error.CLIToolError.new("read {entry.role} public trust key `{entry.path}`: {err.message}"))
+        key: root_metadata.PublicTrustKey.from_nix_line(entry.role, value) !! return Err(tool_error.CLIToolError.new("{entry.role} public trust key `{entry.path}`: {err.message()}"))
         keys.push(key)
     }
     bootstrap: if request.bootstrap == {
-        .Val(path) -> Val(RootBootstrap.load(path) !! return Err(CLIToolError.new("load trusted-root bootstrap: {err.message()}")))
+        .Val(path) -> Val(root_metadata.RootBootstrap.load(path) !! return Err(tool_error.CLIToolError.new("load trusted-root bootstrap: {err.message()}")))
         .None -> None
     }
-    manifest: trust_public_trust_manifest("jet-lang.dev", bootstrap, keys) !! return Err(CLIToolError.new("render trust manifest: {err.message()}"))
+    manifest: root_metadata.trust_public_trust_manifest("jet-lang.dev", bootstrap, keys) !! return Err(tool_error.CLIToolError.new("render trust manifest: {err.message()}"))
 
     cli_trust_root_write_immutable(files.join(output, "trust-manifest.json"), manifest.bytes())!
     loop key in keys {
@@ -118,51 +123,51 @@ cli_trust_root_usage: fn() -> String {
 }
 
 // The trimmed text of one regular, bounded, UTF-8 public-key file.
-cli_trust_root_read_public_key: fn(path: String) -[FS]> String CLIToolError! {
-    metadata: files.stat(path) !! return Err(CLIToolError.new("{err:Debug}"))
+cli_trust_root_read_public_key: fn(path: String) -[FS]> String tool_error.CLIToolError! {
+    metadata: files.stat(path) !! return Err(tool_error.CLIToolError.new("{err:Debug}"))
     if metadata.is_symlink || !metadata.is_file {
-        return Err(CLIToolError.new("public trust key is not a regular file"))
+        return Err(tool_error.CLIToolError.new("public trust key is not a regular file"))
     }
     if metadata.size > TRUST_ROOT_MAX_PUBLIC_KEY_BYTES {
-        return Err(CLIToolError.new("public trust key is too large"))
+        return Err(tool_error.CLIToolError.new("public trust key is too large"))
     }
-    bytes: files.read_bytes(path) !! return Err(CLIToolError.new("{err:Debug}"))
-    value: String.from_bytes(bytes) !! return Err(CLIToolError.new("public trust key is not UTF-8"))
+    bytes: files.read_bytes(path) !! return Err(tool_error.CLIToolError.new("{err:Debug}"))
+    value: String.from_bytes(bytes) !! return Err(tool_error.CLIToolError.new("public trust key is not UTF-8"))
     Ok(value.trim())
 }
 
 // Publish `body` at `path` exactly once. An existing regular file with the
 // same bytes is accepted; any other existing entry is refused.
-cli_trust_root_write_immutable: fn(path: String, body: [U8]) -[FS]> CLIToolError! {
+cli_trust_root_write_immutable: fn(path: String, body: [U8]) -[FS]> tool_error.CLIToolError! {
     parent: files.dirname(path)
     if parent != "" {
-        files.create_dir_all(parent) !! return Err(CLIToolError.new("create {parent}: {err:Debug}"))
+        files.create_dir_all(parent) !! return Err(tool_error.CLIToolError.new("create {parent}: {err:Debug}"))
     }
     if files.stat(path) == {
         .Ok(metadata) -> {
             if metadata.is_symlink || !metadata.is_file {
-                return Err(CLIToolError.new("publication path is not a regular file: {path}"))
+                return Err(tool_error.CLIToolError.new("publication path is not a regular file: {path}"))
             }
-            existing: files.read_bytes(path) !! return Err(CLIToolError.new("read {path}: {err:Debug}"))
+            existing: files.read_bytes(path) !! return Err(tool_error.CLIToolError.new("read {path}: {err:Debug}"))
             if existing == body {
                 return
             }
-            return Err(CLIToolError.new("immutable publication file changed: {path}"))
+            return Err(tool_error.CLIToolError.new("immutable publication file changed: {path}"))
         }
         .Err(error) -> {
-            if !store_io_is_not_found(error) {
-                return Err(CLIToolError.new("inspect {path}: {error:Debug}"))
+            if !pinned_directory.store_io_is_not_found(error) {
+                return Err(tool_error.CLIToolError.new("inspect {path}: {error:Debug}"))
             }
-            ^writer: files.create_new(path) !! return Err(CLIToolError.new("create {path}: {err:Debug}"))
-            writer.write_bytes(body) !! return Err(CLIToolError.new("write {path}: {err:Debug}"))
-            writer.fsync() !! return Err(CLIToolError.new("write {path}: {err:Debug}"))
+            ^writer: files.create_new(path) !! return Err(tool_error.CLIToolError.new("create {path}: {err:Debug}"))
+            writer.write_bytes(body) !! return Err(tool_error.CLIToolError.new("write {path}: {err:Debug}"))
+            writer.fsync() !! return Err(tool_error.CLIToolError.new("write {path}: {err:Debug}"))
         }
     }
 }
 
 // The publication README. The prose is byte-stable; its line continuations
 // join some words without a space.
-cli_trust_root_readme: fn(keys: [PublicTrustKey]) -> String {
+cli_trust_root_readme: fn(keys: [root_metadata.PublicTrustKey]) -> String {
     ^out: "# Jet public trust root\n\nThis directory contains publication-safe trust metadata. It contains publickeys only. `TrustKey` HMAC secrets and signing keys stay in the offlinepublisher or host trust stores and must never be copied here.\n\nThe stable index public-key document is published at\n`https://keys.jet-lang.dev/nix-index-v1.ed25519.pub`. Review its one-line\nvalue, then install it as `<JETPACK_ROOT>/trust/nix-index-v1.ed25519.pub`.\nThe signed index URL is configured separately in\n`<JETPACK_ROOT>/config/nix-index-v1.endpoint`; a host-returned key is never\ntrusted automatically.\n\n## Files\n\n- `trust-manifest.json` records the domain, root pin, role, algorithm, key id,and exact client trust-file path.\n"
     loop key in keys {
         out = "{out}- `{key.path_for_publication()}` is the `{key.role}` role's public key.\n"

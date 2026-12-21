@@ -1,75 +1,81 @@
 // The static and special routes a method call takes before an ordinary
 // method: owner statics, callable fields, and allocator views.
-use jet_foundation.[
-    name_empty,
-    TASK_FORM_RECEIVER,
-    FAILURE_INTO_ERR_METHOD,
-    CallArg,
-    Diagnostic,
-    Span,
-    SymbolKind,
-    Type,
-    type_name,
-    core_module_has_type,
-    type_written_head,
-    ExprNode,
-    ASTTables,
-    ast_over_expr_field,
-    ast_over_expr_ident,
-    ast_over_expr_kind,
-    ast_over_expr_span,
-    TYPE_ID_FLOAT,
-    TYPE_ID_INT,
-    TypeID,
-    Interner,
-    InternerDelta,
-    TypeView,
-    interner,
-    type_is_none,
-    type_none,
-    type_syntax,
-    type_view,
-    types_make,
-    types_intern_syntax,
-    types_view,
-    types_syntax,
-]
+use names_mod: jet_foundation.names
+use {
+    checked_mod: jet_foundation.checked_mod
+    core_modules: jet_foundation.core_modules
+    foundation: jet_foundation.common
+    overlay: jet_foundation.overlay
+    type_views: jet_foundation.type_views
+    types: jet_foundation.types
+}
 
-sema_expr_try_method_static_routes: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, method: String, method_span: Span, owner_type_args: [TypeID], type_args: [TypeID], args: [CallArg], expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+// Whether `receiver`'s struct declares a field `name` of function type. A
+// `#run` stage checks its bodies before any type is checked (its program
+// tables hold no checked types), so a struct the checked tables lack is read
+// at its registered declaration, as a field read reads it.
+expr_struct_field_callable: fn(type_delta: ^[foundation.InternerDelta], receiver: foundation.TypeID, name: String, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck) -> Bool {
+    type_name_value: shared3.type_graph_base_name(program.registration_graph.interner, type_delta, shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, receiver)) ?? return false
+    if shared3.checked_type_row(^type_delta, environment, program, type_name_value) == .Val(checked_row) {
+        if program.checked_types[checked_row].kind == .Struct(fields, _) {
+            loop field in fields {
+                if field.name == name {
+                    return shared3.call_type_is_function(program.registration_graph.interner, type_delta, shared3.call_resolved_type(^type_delta, field.ty, environment, program))
+                }
+            }
+        }
+        return false
+    }
+    graph: program.registration_graph
+    row: shared3.type_resolve_nominal_row_at(^type_delta, graph, receiver, shared3.scope_caller_row(environment, graph)) ?? return false
+    shape: shared3.scope_nominal_struct(graph, row.module_index, row.row) ?? return false
+    loop field in shape.fields {
+        if shared3.name_text2(program, check.context, field.name) == name {
+            names: [loop param in shape.type_params { param.name.copy() }]
+            ty_id: foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, field.ty)
+            declared: shared3.expression_field_owner_type(^type_delta, environment, program, graph.modules[row.module_index].module_identity, ty_id, [loop _n in names { shared3.name_text2(program, check.context, _n) }])
+            return shared3.call_type_is_function(program.registration_graph.interner, type_delta, shared3.call_resolved_type(^type_delta, declared, environment, program))
+        }
+    }
+    false
+}
+
+shared3: module {
+expr_try_method_static_routes: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, receiver: foundation.ExprNode, method: String, method_span: foundation.Span, owner_type_args: [foundation.TypeID], type_args: [foundation.TypeID], args: [foundation.CallArg], expected: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> MethodSpecialCheck {
     // Resolve an identifier receiver once: a local or parameter binding never
     // names a Core module, type owner, or static handle unless `.origin()` or
     // closure `.reflect()` applies.
-    if ast_over_expr_kind(tables, check.tables_own, receiver) == .Ident {
-        ident_view_3: ast_over_expr_ident(tables, check.tables_own, receiver)
+    if foundation.ast_over_expr_kind(tables, check.tables_own, receiver) == .Ident {
+        ident_view_3: foundation.ast_over_expr_ident(tables, check.tables_own, receiver)
         name: ident_view_3.name
-        if sema_scope_resolve_index(check.scopes, sema_name_text(program, check.context, name)) == .Val(index) {
+        if scope_resolve_index(check.scopes, name_text2(program, check.context, name)) == .Val(index) {
             kind: check.scopes.bindings[index].symbol.kind
-            if kind == SymbolKind.Local || kind == SymbolKind.Parameter {
+            if kind == types.SymbolKind.Local || kind == types.SymbolKind.Parameter {
                 // `.origin()` is retired: a `#Track` binding's origin is the compile-time
                 // fact `value.reflect().origin`, ahead of any method or root function `origin`.
-                if method == "origin" && args.len() == 0 && check.scopes.bindings[index].origin != None {
-                    check.diagnostics.push(sema_error("E0311", method_span, "`.origin()` is retired for tracked values", "a `#Track` binding's origin is a compile-time fact, not a method", "read `value.reflect().origin` in comptime code"))
-                    return SemaMethodSpecialCheck{handled: true, value: None}
+                if method == "origin" && args.len() == 0 && binding_has_origin(check.scopes.bindings[index]) {
+                    check.diagnostics.push(error2("E0311", method_span, "`.origin()` is retired for tracked values", "a `#Track` binding's origin is a compile-time fact, not a method", "read `value.reflect().origin` in comptime code"))
+                    return MethodSpecialCheck{handled: true, value: None}
                 }
-                if name != TASK_FORM_RECEIVER && !sema_name_is(program, check.context, name, "FieldError") && method != "reflect" {
-                    return SemaMethodSpecialCheck{handled: false, value: None}
+                if name != foundation.TASK_FORM_RECEIVER && !name_is(program, check.context, name, "FieldError") && method != "reflect" {
+                    return MethodSpecialCheck{handled: false, value: None}
                 }
-            } else if method == "origin" && args.len() == 0 && check.scopes.bindings[index].origin != None {
-                check.diagnostics.push(sema_error("E0311", method_span, "`.origin()` is retired for tracked values", "a `#Track` binding's origin is a compile-time fact, not a method", "read `value.reflect().origin` in comptime code"))
-                return SemaMethodSpecialCheck{handled: true, value: None}
+            } else if method == "origin" && args.len() == 0 && binding_has_origin(check.scopes.bindings[index]) {
+                check.diagnostics.push(error2("E0311", method_span, "`.origin()` is retired for tracked values", "a `#Track` binding's origin is a compile-time fact, not a method", "read `value.reflect().origin` in comptime code"))
+                return MethodSpecialCheck{handled: true, value: None}
             }
         }
     }
-    task_surface: sema_taskgroup_check_surface_method(^type_delta, tables, receiver, method, args, method_span, expected, program, environment, ^check)
+    task_surface: taskgroup_check_surface_method(^type_delta, tables, receiver, method, args, method_span, expected, program, environment, ^check)
     if task_surface.handled { return task_surface }
 
-    module_alias: if ast_over_expr_kind(tables, check.tables_own, receiver) == {
+    module_alias: if foundation.ast_over_expr_kind(tables, check.tables_own, receiver) == {
         .Field -> {
-            field_view: ast_over_expr_field(tables, check.tables_own, receiver)
+            field_view: foundation.ast_over_expr_field(tables, check.tables_own, receiver)
             base: field_view.base
-            if ast_over_expr_kind(tables, check.tables_own, base) == {
+            if foundation.ast_over_expr_kind(tables, check.tables_own, base) == {
                 .Ident -> {
-                    ident_view_2: ast_over_expr_ident(tables, check.tables_own, base)
+                    ident_view_2: foundation.ast_over_expr_ident(tables, check.tables_own, base)
                     name: ident_view_2.name
                     Val(name)
                 }
@@ -78,302 +84,302 @@ sema_expr_try_method_static_routes: fn(type_delta: ^[InternerDelta], tables: AST
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
     }
-    alias: if module_alias == .Val(a) { sema_name_text(program, check.context, a) } else { "" }
+    alias: if module_alias == .Val(a) { name_text2(program, check.context, a) } else { "" }
 
-    ^owner: if ast_over_expr_kind(tables, check.tables_own, receiver) == {
+    ^owner: if foundation.ast_over_expr_kind(tables, check.tables_own, receiver) == {
         .Ident -> {
-            ident_view: ast_over_expr_ident(tables, check.tables_own, receiver)
+            ident_view: foundation.ast_over_expr_ident(tables, check.tables_own, receiver)
             name: ident_view.name
-            sema_name_text(program, check.context, name)
+            name_text2(program, check.context, name)
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> ""
     }
     // `alias.Type.method(...)` names the same Core owner as bare `Type` when the
     // aliased Core module exports that type.
     ^qualified_owner: false
-    if alias != "" && sema_expr_core_module_alias_visible(alias, check.scopes) && ast_over_expr_kind(tables, check.tables_own, receiver) == .Field {
-        leaf: ast_over_expr_field(tables, check.tables_own, receiver).member
-        if sema_call_core_import_module(environment, program, sema_name_text(program, check.context, sema_intern_name(program, ^check.context, alias))) == .Val(module_name) && core_module_has_type(module_name, sema_name_text(program, check.context, leaf)) {
-            owner = sema_name_text(program, check.context, leaf)
+    if alias != "" && expr_core_module_alias_visible(alias, check.scopes) && foundation.ast_over_expr_kind(tables, check.tables_own, receiver) == .Field {
+        leaf: foundation.ast_over_expr_field(tables, check.tables_own, receiver).member
+        if call_core_import_module(environment, program, name_text2(program, check.context, intern_name(program, ^check.context, alias))) == .Val(module_name) && core_modules.core_module_has_type(module_name, name_text2(program, check.context, leaf)) {
+            owner = name_text2(program, check.context, leaf)
             qualified_owner = true
         }
     }
     // The Prelude `FieldError.under` framing helper.
     if owner == "FieldError" && method == "under" {
-        return sema_data_check_field_error_under(^type_delta, tables, args, method_span, expected, program, environment, ^check)
+        return data_check_field_error_under(^type_delta, tables, args, method_span, expected, program, environment, ^check)
     }
     // A prelude core type (`Reader`, `Dyn`, …) needs no `use`, so an unbound
     // owner reaches the reserved constructors too; each route matches only its
     // own owner names.
-    if owner != "" && (qualified_owner || sema_scope_resolve_index(check.scopes, owner) == None || sema_expr_canonical_type_binding(owner, program, environment, check)) {
-        stream: sema_call_try_builtin_stream_static(^type_delta, tables, owner, method, args, method_span, expected, program, environment, ^check)
+    if owner != "" && (qualified_owner || scope_resolve_index(check.scopes, owner) == None || expr_canonical_type_binding(owner, program, environment, check)) {
+        stream: call_try_builtin_stream_static(^type_delta, tables, owner, method, args, method_span, expected, program, environment, ^check)
         if stream.handled { return stream }
-        if owner == "Dyn" && !sema_data_check_explicit_type_args("Dyn.{method}", type_args, 0, method_span, ^check.diagnostics) {
-            sema_data_check_discarded_arguments(^type_delta, tables, args, program, environment, ^check)
-            return SemaMethodSpecialCheck{handled: true, value: None}
+        if owner == "Dyn" && !data_check_explicit_type_args("Dyn.{method}", type_args, 0, method_span, ^check.diagnostics) {
+            data_check_discarded_arguments(^type_delta, tables, args, program, environment, ^check)
+            return MethodSpecialCheck{handled: true, value: None}
         }
-        named_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: owner})
-        data: sema_call_try_data_literal(^type_delta, tables, named_id, method, args, method_span, expected, program, environment, ^check)
+        named_id: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Named{name: owner})
+        data: call_try_data_literal(^type_delta, tables, named_id, method, args, method_span, expected, program, environment, ^check)
         if data.handled { return data }
     }
 
-    static: sema_call_try_static_method(^type_delta, tables, receiver, method, method_span, owner_type_args, type_args, args, method_span, expected, program, environment, ^check)
+    static: call_try_static_method(^type_delta, tables, receiver, method, method_span, owner_type_args, type_args, args, method_span, expected, program, environment, ^check)
     if static.handled { return static }
 
-    core: sema_expr_try_core_module_method(^type_delta, tables, receiver, method, method_span, type_args, args, expected, program, environment, ^check)
+    core: expr_try_core_module_method(^type_delta, tables, receiver, method, method_span, type_args, args, expected, program, environment, ^check)
     if core.handled { return core }
-    if ast_over_expr_kind(tables, check.tables_own, receiver) == .Ident {
-        ident_view_3: ast_over_expr_ident(tables, check.tables_own, receiver)
+    if foundation.ast_over_expr_kind(tables, check.tables_own, receiver) == .Ident {
+        ident_view_3: foundation.ast_over_expr_ident(tables, check.tables_own, receiver)
         alias_name: ident_view_3.name
         alias_span: ident_view_3.span
-        if sema_expr_core_module_alias_visible(sema_name_text(program, check.context, alias_name), check.scopes) {
-            return sema_call_try_source_module_call(^type_delta, tables, sema_name_text(program, check.context, alias_name), alias_span, method, method, type_args, args, method_span, expected, program, environment, ^check)
+        if expr_core_module_alias_visible(name_text2(program, check.context, alias_name), check.scopes) {
+            return call_try_source_module_call(^type_delta, tables, name_text2(program, check.context, alias_name), alias_span, method, method, type_args, args, method_span, expected, program, environment, ^check)
         }
-        if sema_call_taken_over_file_member(sema_name_text(program, check.context, alias_name), method, method_span, program, environment, check) == .Val(taken) {
+        if call_taken_over_file_member(name_text2(program, check.context, alias_name), method, method_span, program, environment, check) == .Val(taken) {
             check.diagnostics.push(taken)
-            loop argument in args { ^_: sema_check_expression(^type_delta, tables, argument.expr, type_none(), program, environment, ^check) }
-            return SemaMethodSpecialCheck{handled: true, value: None}
+            loop argument in args { ^_: check_expression(^type_delta, tables, argument.expr, foundation.type_none(), program, environment, ^check) }
+            return MethodSpecialCheck{handled: true, value: None}
         }
     }
     // `helper.internal.secret()`: a member of an inline module of an imported
     // file module, lifted beside it under its member identity.
-    if ast_over_expr_kind(tables, check.tables_own, receiver) == .Field && ast_over_expr_kind(tables, check.tables_own, ast_over_expr_field(tables, check.tables_own, receiver).base) == .Ident {
-        submodule: ast_over_expr_field(tables, check.tables_own, receiver).member
-        alias_view: ast_over_expr_ident(tables, check.tables_own, ast_over_expr_field(tables, check.tables_own, receiver).base)
+    if foundation.ast_over_expr_kind(tables, check.tables_own, receiver) == .Field && foundation.ast_over_expr_kind(tables, check.tables_own, foundation.ast_over_expr_field(tables, check.tables_own, receiver).base) == .Ident {
+        submodule: foundation.ast_over_expr_field(tables, check.tables_own, receiver).member
+        alias_view: foundation.ast_over_expr_ident(tables, check.tables_own, foundation.ast_over_expr_field(tables, check.tables_own, receiver).base)
         alias_name: alias_view.name
         alias_span: alias_view.span
-        if sema_expr_core_module_alias_visible(sema_name_text(program, check.context, alias_name), check.scopes) && sema_call_source_import_inline_module(program, environment, check, sema_name_text(program, check.context, alias_name), sema_name_text(program, check.context, submodule)) {
-            return sema_call_try_source_module_call(^type_delta, tables, sema_name_text(program, check.context, alias_name), alias_span, sema_inline_member_name(sema_name_text(program, check.context, submodule), method), "{sema_name_text(program, check.context, submodule)}.{method}", type_args, args, method_span, expected, program, environment, ^check, true)
+        if expr_core_module_alias_visible(name_text2(program, check.context, alias_name), check.scopes) && call_source_import_inline_module(program, environment, check, name_text2(program, check.context, alias_name), name_text2(program, check.context, submodule)) {
+            return call_try_source_module_call(^type_delta, tables, name_text2(program, check.context, alias_name), alias_span, inline_member_name(name_text2(program, check.context, submodule), method), "{name_text2(program, check.context, submodule)}.{method}", type_args, args, method_span, expected, program, environment, ^check, true)
         }
         // `text.wrap.decorate()`: `text.wrap` is a function the module
         // publishes, and a function has no methods.
-        if sema_expr_core_module_alias_visible(sema_name_text(program, check.context, alias_name), check.scopes) && sema_call_module_member_is_function(^type_delta, program, environment, check, sema_name_text(program, check.context, alias_name), sema_name_text(program, check.context, submodule)) {
-            check.diagnostics.push(sema_error("E0311", method_span, "`{method}` isn't a method on this value", "`{sema_name_text(program, check.context, alias_name)}.{sema_name_text(program, check.context, submodule)}` is a function, and a function has no methods", "call `{sema_name_text(program, check.context, alias_name)}.{sema_name_text(program, check.context, submodule)}(…)` itself, or call an item that `{sema_name_text(program, check.context, alias_name)}` publishes"))
-            loop argument in args { ^_: sema_check_expression(^type_delta, tables, argument.expr, type_none(), program, environment, ^check) }
-            return SemaMethodSpecialCheck{handled: true, value: None}
+        if expr_core_module_alias_visible(name_text2(program, check.context, alias_name), check.scopes) && call_module_member_is_function(^type_delta, program, environment, check, name_text2(program, check.context, alias_name), name_text2(program, check.context, submodule)) {
+            check.diagnostics.push(error2("E0311", method_span, "`{method}` isn't a method on this value", "`{name_text2(program, check.context, alias_name)}.{name_text2(program, check.context, submodule)}` is a function, and a function has no methods", "call `{name_text2(program, check.context, alias_name)}.{name_text2(program, check.context, submodule)}(…)` itself, or call an item that `{name_text2(program, check.context, alias_name)}` publishes"))
+            loop argument in args { ^_: check_expression(^type_delta, tables, argument.expr, foundation.type_none(), program, environment, ^check) }
+            return MethodSpecialCheck{handled: true, value: None}
         }
     }
-    SemaMethodSpecialCheck{handled: false, value: None}
+    MethodSpecialCheck{handled: false, value: None}
 }
 
-sema_expr_try_method_special_routes: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, owner_type_args: [TypeID], type_args: [TypeID], args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+expr_try_method_special_routes: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, receiver: foundation.ExprNode, receiver_value: TExpr, method: String, owner_type_args: [foundation.TypeID], type_args: [foundation.TypeID], args: [foundation.CallArg], span: foundation.Span, expected: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> MethodSpecialCheck {
     // A read of a failure value as `Err` (sema_failure_member_into_err),
     // whose one type argument is the failure type.
-    if method.starts_with(FAILURE_INTO_ERR_METHOD) && type_args.len() == 1 {
-        return sema_failure_into_err_check(^type_delta, receiver_value, method, type_args[0].copy(), span, expected, program, environment, ^check)
+    if method.starts_with(checked_mod.FAILURE_INTO_ERR_METHOD) && type_args.len() == 1 {
+        return failure_into_err_check(^type_delta, receiver_value, method, type_args[0].copy(), span, expected, program, environment, ^check)
     }
     // A secret-bearing crypto value is move-only and exposes no clone, encode,
     // hash, debug or display method.
-    if (method == "clone" || method == "encode" || method == "hash" || method == "debug" || method == "display") && sema_call_reflection_secret_bearing(program.registration_graph.interner, type_delta, receiver_value.ty) {
-        check.diagnostics.push(sema_error("E0311", span, "`{method}` is forbidden on secret-bearing `{type_name(types_syntax(program.registration_graph.interner, type_delta, receiver_value.ty))}`", "secret-bearing cryptographic values are move-only and expose no clone, hash, serialization, Debug, or Display operation", "move the value to its next owner; use only a named `core.crypto.expert` exposure under `Secret.Expert` when raw bytes are required"))
-        sema_data_check_discarded_arguments(^type_delta, tables, args, program, environment, ^check)
-        return SemaMethodSpecialCheck{handled: true, value: None}
+    if (method == "clone" || method == "encode" || method == "hash" || method == "debug" || method == "display") && call_reflection_secret_bearing(program.registration_graph.interner, type_delta, receiver_value.ty) {
+        check.diagnostics.push(error2("E0311", span, "`{method}` is forbidden on secret-bearing `{foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, receiver_value.ty))}`", "secret-bearing cryptographic values are move-only and expose no clone, hash, serialization, Debug, or Display operation", "move the value to its next owner; use only a named `core.crypto.expert` exposure under `Secret.Expert` when raw bytes are required"))
+        data_check_discarded_arguments(^type_delta, tables, args, program, environment, ^check)
+        return MethodSpecialCheck{handled: true, value: None}
     }
     if method == "debug" && args.len() == 0 && type_args.len() == 0 {
-        debug_value: sema_call_try_debug_method(^type_delta, tables, receiver, receiver_value, method, args, type_args, span, expected, program, environment, ^check)
+        debug_value: call_try_debug_method(^type_delta, tables, receiver, receiver_value, method, args, type_args, span, expected, program, environment, ^check)
         if debug_value.handled { return debug_value }
     }
 
     // Dispatch on receiver type shape: List/Map/FixedList and primitive/structural
     // types cannot match the 27 Named/Apply domain and handle routes.
-    if types_view(program.registration_graph.interner, type_delta, receiver_value.ty) == {
+    if foundation.types_view(program.registration_graph.interner, type_delta, receiver_value.ty) == {
         .List(_) | .Map(_, _, _) | .FixedList(_, _) -> {
-            if method == "encode" || method == "encode_stored" || (method == "query" && types_view(program.registration_graph.interner, type_delta, receiver_value.ty) == .List(_)) {
-                data: sema_call_try_data_method(^type_delta, tables, receiver, receiver_value, method, args, type_args, span, expected, program, environment, ^check)
+            if method == "encode" || method == "encode_stored" || (method == "query" && foundation.types_view(program.registration_graph.interner, type_delta, receiver_value.ty) == .List(_)) {
+                data: call_try_data_method(^type_delta, tables, receiver, receiver_value, method, args, type_args, span, expected, program, environment, ^check)
                 if data.handled { return data }
             }
-            if method == "swizzle" && types_view(program.registration_graph.interner, type_delta, receiver_value.ty) == .FixedList(_, _) {
-                swizzle: sema_expr_try_numeric_swizzle(^type_delta, tables, receiver, receiver_value, method, type_args, args, span, expected, program, environment, ^check)
+            if method == "swizzle" && foundation.types_view(program.registration_graph.interner, type_delta, receiver_value.ty) == .FixedList(_, _) {
+                swizzle: expr_try_numeric_swizzle(^type_delta, tables, receiver, receiver_value, method, type_args, args, span, expected, program, environment, ^check)
                 if swizzle.handled { return swizzle }
             }
-            collections: sema_call_try_builtin_collections(^type_delta, tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
+            collections: call_try_builtin_collections(^type_delta, tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
             if collections.handled { return collections }
-            value_method: sema_call_try_value_method(^type_delta, tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
+            value_method: call_try_value_method(^type_delta, tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
             if value_method.handled { return value_method }
-            builtin: sema_call_try_builtin_method(^type_delta, tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
+            builtin: call_try_builtin_method(^type_delta, tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
             if builtin.handled { return builtin }
-            return SemaMethodSpecialCheck{handled: false, value: None}
+            return MethodSpecialCheck{handled: false, value: None}
         }
         .String | .Int | .IntN(_, _) | .Float | .Float32 | .Bool | .Char | .Option(_) | .Result(_, _) | .Tuple(_) | .InlineRange(_, _, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Union(_) | .Case(_, _) -> {
             if method == "encode" || method == "encode_stored" {
-                data: sema_call_try_data_method(^type_delta, tables, receiver, receiver_value, method, args, type_args, span, expected, program, environment, ^check)
+                data: call_try_data_method(^type_delta, tables, receiver, receiver_value, method, args, type_args, span, expected, program, environment, ^check)
                 if data.handled { return data }
             }
-            if method == "abs" && receiver_value.ty == TYPE_ID_INT {
-                int_abs: sema_call_try_int_abs_source(^type_delta, tables, receiver, receiver_value, method, type_args, args, span, expected, program, environment, ^check)
+            if method == "abs" && receiver_value.ty == foundation.TYPE_ID_INT {
+                int_abs: call_try_int_abs_source(^type_delta, tables, receiver, receiver_value, method, type_args, args, span, expected, program, environment, ^check)
                 if int_abs.handled { return int_abs }
             }
             // A child's optional `terminal` names its unwrap (E0311).
-            if method == "resize" && types_view(program.registration_graph.interner, type_delta, receiver_value.ty) == .Option(inner) && sema_builtin_stream_receiver_leaf(program.registration_graph.interner, type_delta, inner) == "TerminalSession" {
-                check.diagnostics.push(sema_error("E0311", span, "`.resize()` needs `TerminalSession`, not `TerminalSession?`", "a child has a terminal session only when a terminal-backed launch succeeds", "unwrap the optional handle first, then call `session.resize(size)`"))
-                sema_handle_infer_args(^type_delta, tables, args, program, environment, ^check)
-                return SemaMethodSpecialCheck{handled: true, value: None}
+            if method == "resize" && foundation.types_view(program.registration_graph.interner, type_delta, receiver_value.ty) == .Option(inner) && builtin_stream_receiver_leaf(program.registration_graph.interner, type_delta, inner) == "TerminalSession" {
+                check.diagnostics.push(error2("E0311", span, "`.resize()` needs `TerminalSession`, not `TerminalSession?`", "a child has a terminal session only when a terminal-backed launch succeeds", "unwrap the optional handle first, then call `session.resize(size)`"))
+                handle_infer_args(^type_delta, tables, args, program, environment, ^check)
+                return MethodSpecialCheck{handled: true, value: None}
             }
-            value_method: sema_call_try_value_method(^type_delta, tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
+            value_method: call_try_value_method(^type_delta, tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
             if value_method.handled { return value_method }
-            builtin: sema_call_try_builtin_method(^type_delta, tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
+            builtin: call_try_builtin_method(^type_delta, tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
             if builtin.handled { return builtin }
-            return SemaMethodSpecialCheck{handled: false, value: None}
+            return MethodSpecialCheck{handled: false, value: None}
         }
         .Named(_) | .Never -> {
-            name: type_written_head(types_syntax(program.registration_graph.interner, type_delta, receiver_value.ty))
+            name: foundation.type_written_head(foundation.types_syntax(program.registration_graph.interner, type_delta, receiver_value.ty))
             graph: program.registration_graph
-            if sema_registration_is_ordinary_user_type(graph, name) {
+            if registration_is_ordinary_user_type(graph, name) {
                 if method == {
                     "encode" | "encode_stored" -> {
-                        data: sema_call_try_data_method(^type_delta, tables, receiver, receiver_value, method, args, type_args, span, expected, program, environment, ^check)
+                        data: call_try_data_method(^type_delta, tables, receiver, receiver_value, method, args, type_args, span, expected, program, environment, ^check)
                         if data.handled { return data }
                     }
                     "as" -> {
-                        err_as: sema_expr_try_err_as(^type_delta, tables, receiver, receiver_value, method, type_args, args, span, expected, program, environment, ^check)
+                        err_as: expr_try_err_as(^type_delta, tables, receiver, receiver_value, method, type_args, args, span, expected, program, environment, ^check)
                         if err_as.handled { return err_as }
                     }
                     "transient" | "as_transient" -> {
-                        err_transient: sema_expr_try_err_transient(^type_delta, tables, receiver, receiver_value, method, type_args, args, span, expected, program, environment, ^check)
+                        err_transient: expr_try_err_transient(^type_delta, tables, receiver, receiver_value, method, type_args, args, span, expected, program, environment, ^check)
                         if err_transient.handled { return err_transient }
                     }
                     else -> {}
                 }
                 if method != "cast" && method != "swizzle" && method != "wait" && method != "start" && method != "read" && method != "write" && method != "set" && method != "clear" && method != "send" && method != "try_send" && method != "join" && method != "detach" {
-                    value_method: sema_call_try_value_method(^type_delta, tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
+                    value_method: call_try_value_method(^type_delta, tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
                     if value_method.handled { return value_method }
-                    builtin: sema_call_try_builtin_method(^type_delta, tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
+                    builtin: call_try_builtin_method(^type_delta, tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
                     if builtin.handled { return builtin }
-                    return SemaMethodSpecialCheck{handled: false, value: None}
+                    return MethodSpecialCheck{handled: false, value: None}
                 }
             }
         }
         .Apply(_, _) | .Shared(_) | .Tagged(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
 
-    data: sema_call_try_data_method(^type_delta, tables, receiver, receiver_value, method, args, type_args, span, expected, program, environment, ^check)
+    data: call_try_data_method(^type_delta, tables, receiver, receiver_value, method, args, type_args, span, expected, program, environment, ^check)
     if data.handled { return data }
 
-    layout: sema_call_try_layout_method(^type_delta, tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
+    layout: call_try_layout_method(^type_delta, tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
     if layout.handled { return layout }
-    stream: sema_call_try_builtin_stream_method(^type_delta, tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
+    stream: call_try_builtin_stream_method(^type_delta, tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
     if stream.handled { return stream }
-    duration: sema_call_try_duration_source(^type_delta, tables, receiver, receiver_value, method, type_args, args, span, expected, program, environment, ^check)
+    duration: call_try_duration_source(^type_delta, tables, receiver, receiver_value, method, type_args, args, span, expected, program, environment, ^check)
     if duration.handled { return duration }
-    reflection: sema_call_try_reflection_handle_method(^type_delta, tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
+    reflection: call_try_reflection_handle_method(^type_delta, tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
     if reflection.handled { return reflection }
-    compiler_value: sema_call_try_compiler_value_method(^type_delta, tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
+    compiler_value: call_try_compiler_value_method(^type_delta, tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
     if compiler_value.handled { return compiler_value }
 
-    reactive: sema_call_try_reactive_handle_method(^type_delta, tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
+    reactive: call_try_reactive_handle_method(^type_delta, tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
     if reactive.handled { return reactive }
     if method == {
         "cast" -> {
-            pointer_cast: sema_expr_try_pointer_cast(^type_delta, tables, receiver, receiver_value, method, type_args, args, span, expected, program, environment, ^check)
+            pointer_cast: expr_try_pointer_cast(^type_delta, tables, receiver, receiver_value, method, type_args, args, span, expected, program, environment, ^check)
             if pointer_cast.handled { return pointer_cast }
         }
         "add" -> {
-            pointer_add: sema_expr_try_pointer_add(^type_delta, tables, receiver, receiver_value, method, type_args, args, span, expected, program, environment, ^check)
+            pointer_add: expr_try_pointer_add(^type_delta, tables, receiver, receiver_value, method, type_args, args, span, expected, program, environment, ^check)
             if pointer_add.handled { return pointer_add }
         }
         "as" -> {
-            err_as: sema_expr_try_err_as(^type_delta, tables, receiver, receiver_value, method, type_args, args, span, expected, program, environment, ^check)
+            err_as: expr_try_err_as(^type_delta, tables, receiver, receiver_value, method, type_args, args, span, expected, program, environment, ^check)
             if err_as.handled { return err_as }
         }
         "transient" | "as_transient" -> {
-            err_transient: sema_expr_try_err_transient(^type_delta, tables, receiver, receiver_value, method, type_args, args, span, expected, program, environment, ^check)
+            err_transient: expr_try_err_transient(^type_delta, tables, receiver, receiver_value, method, type_args, args, span, expected, program, environment, ^check)
             if err_transient.handled { return err_transient }
         }
         else -> {}
     }
     // Complex is not Numeric; its magnitude is its own
     // `abs` method (a Float), lowered to the MathBuiltin route `math.abs` uses.
-    if method == "abs" && types_view(program.registration_graph.interner, type_delta, receiver_value.ty) == TypeView.Named{name: "Complex"} && args.len() == 0 {
-        magnitude: sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_FLOAT, TExprKind.MathBuiltin{type_name: "Complex", function: "abs", args: [TExpr]{receiver_value}}, span)
-        return SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(^type_delta, magnitude, expected, environment, program, ^check.diagnostics)}
+    if method == "abs" && foundation.types_view(program.registration_graph.interner, type_delta, receiver_value.ty) == (foundation.TypeView.Named{name: "Complex"}) && args.len() == 0 {
+        magnitude: tree_node(program.registration_graph.interner, type_delta, foundation.TYPE_ID_FLOAT, TExprKind.MathBuiltin{type_name: "Complex", function: "abs", args: [TExpr]{receiver_value}}, span)
+        return MethodSpecialCheck{handled: true, value: expr_expected(^type_delta, magnitude, expected, environment, program, ^check.diagnostics)}
     }
     if method == "swizzle" {
-        swizzle: sema_expr_try_numeric_swizzle(^type_delta, tables, receiver, receiver_value, method, type_args, args, span, expected, program, environment, ^check)
+        swizzle: expr_try_numeric_swizzle(^type_delta, tables, receiver, receiver_value, method, type_args, args, span, expected, program, environment, ^check)
         if swizzle.handled { return swizzle }
     }
-    memory: sema_call_try_memory_method(^type_delta, tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
+    memory: call_try_memory_method(^type_delta, tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
     if memory.handled { return memory }
-    collections: sema_call_try_builtin_collections(^type_delta, tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
+    collections: call_try_builtin_collections(^type_delta, tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
     if collections.handled { return collections }
     if method == "send" || method == "try_send" {
-        concurrency: sema_call_try_builtin_concurrency(^type_delta, tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
+        concurrency: call_try_builtin_concurrency(^type_delta, tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
         if concurrency.handled { return concurrency }
     }
-    if types_view(program.registration_graph.interner, type_delta, receiver_value.ty) == TypeView.Named{name: "Group"} {
-        task_group: sema_taskgroup_check_group_method(^type_delta, tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
+    if foundation.types_view(program.registration_graph.interner, type_delta, receiver_value.ty) == (foundation.TypeView.Named{name: "Group"}) {
+        task_group: taskgroup_check_group_method(^type_delta, tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
         if task_group.handled { return task_group }
     }
     if method == "join" || method == "detach" {
-        task_handle: sema_taskgroup_check_task_method(^type_delta, tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
+        task_handle: taskgroup_check_task_method(^type_delta, tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
         if task_handle.handled { return task_handle }
     }
 
-    value_method: sema_call_try_value_method(^type_delta, tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
+    value_method: call_try_value_method(^type_delta, tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
     if value_method.handled { return value_method }
-    builtin: sema_call_try_builtin_method(^type_delta, tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
+    builtin: call_try_builtin_method(^type_delta, tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
     if builtin.handled { return builtin }
-    SemaMethodSpecialCheck{handled: false, value: None}
+    MethodSpecialCheck{handled: false, value: None}
 }
 
 // The receiver type a leading-dot call `.name(...)` takes from its expected
 // type. A `T?` slot looks on `T`, one level deep: its static method may give
 // a `T`, which the slot holds present, or a `T?`.
-sema_expr_inferred_static_owner: fn(type_table: Interner, type_delta: ^[InternerDelta], expected: TypeID) -> TypeID {
-    ty: TypeID{id: expected.id}
-    if type_is_none(ty) { return type_none() }
-    if types_view(type_table, type_delta, ty) == {
+expr_inferred_static_owner: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], expected: foundation.TypeID) -> foundation.TypeID {
+    ty: foundation.TypeID{id: expected.id}
+    if foundation.type_is_none(ty) { return foundation.type_none() }
+    if foundation.types_view(type_table, type_delta, ty) == {
         .Named(_) | .Never | .Apply(_, _) -> ty
-        .Shared(inner) -> types_make(type_table, ^type_delta, TypeView.Apply{name: "Shared", args: [TypeID]{inner}})
-        .List(inner) -> types_make(type_table, ^type_delta, TypeView.Apply{name: "List", args: [TypeID]{inner}})
-        .Map(key, _, value) -> types_make(type_table, ^type_delta, TypeView.Apply{name: "Map", args: [TypeID]{key, value}})
-        .Int | .Float | .Bool | .String | .Char | .IntN(_, _) | .Float32 -> types_make(type_table, ^type_delta, TypeView.Named{name: type_name(types_syntax(type_table, type_delta, ty))})
-        .Tagged(_, inner) -> if types_view(type_table, type_delta, inner) == {
+        .Shared(inner) -> foundation.types_make(type_table, ^type_delta, foundation.TypeView.Apply{name: "Shared", args: [foundation.TypeID]{inner}})
+        .List(inner) -> foundation.types_make(type_table, ^type_delta, foundation.TypeView.Apply{name: "List", args: [foundation.TypeID]{inner}})
+        .Map(key, _, value) -> foundation.types_make(type_table, ^type_delta, foundation.TypeView.Apply{name: "Map", args: [foundation.TypeID]{key, value}})
+        .Int | .Float | .Bool | .String | .Char | .IntN(_, _) | .Float32 -> foundation.types_make(type_table, ^type_delta, foundation.TypeView.Named{name: foundation.type_name(foundation.types_syntax(type_table, type_delta, ty))})
+        .Tagged(_, inner) -> if foundation.types_view(type_table, type_delta, inner) == {
             .Named(_) | .Never | .Apply(_, _) -> inner
-            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> type_none()
+            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> foundation.type_none()
         }
-        .Option(inner) -> if types_view(type_table, type_delta, inner) == .Option(_) { type_none() } else { sema_expr_inferred_static_owner(type_table, ^type_delta, inner) }
-        .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> type_none()
+        .Option(inner) -> if foundation.types_view(type_table, type_delta, inner) == .Option(_) { foundation.type_none() } else { expr_inferred_static_owner(type_table, ^type_delta, inner) }
+        .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> foundation.type_none()
     }
 }
 
 // A callable field is the direct-call route only in the absence of a method.
 // Query declaration identity before visibility, inference, or argument shape:
 // a rejected method call must never become a successful field call.
-sema_expr_function_field: fn(type_delta: ^[InternerDelta], receiver: TypeID, name: String, method_name: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+expr_function_field: fn(type_delta: ^[foundation.InternerDelta], receiver: foundation.TypeID, name: String, method_name: String, program: ProgramTables, environment: ScopeEnvironment, check: BodyCheck) -> Bool {
     // `run.pull(seed)` calls the run's Fn-typed `pull` field; `VJPRun` declares
     // no methods.
-    if types_view(program.registration_graph.interner, type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, receiver)) == .Apply(run_name, run_args) {
+    if foundation.types_view(program.registration_graph.interner, type_delta, expr_unwrap_tag(program.registration_graph.interner, type_delta, receiver)) == .Apply(run_name, run_args) {
         if run_name == "VJPRun" && run_args.len() == 1 {
-            run_field: sema_expression_vjp_run_field(program.registration_graph.interner, ^type_delta, run_args[0], name)
-            if type_is_none(run_field) { return false }
-            return sema_call_type_is_function(program.registration_graph.interner, type_delta, run_field)
+            run_field: expression_vjp_run_field(program.registration_graph.interner, ^type_delta, run_args[0], name)
+            if foundation.type_is_none(run_field) { return false }
+            return call_type_is_function(program.registration_graph.interner, type_delta, run_field)
         }
     }
-    if !sema_expr_struct_field_callable(^type_delta, receiver, name, program, environment, check) { return false }
-    if sema_expr_declares_nominal_method(^type_delta, program, environment, check, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, receiver), method_name, false) {
+    if !expr_struct_field_callable(^type_delta, receiver, name, program, environment, check) { return false }
+    if expr_declares_nominal_method(^type_delta, program, environment, check, expr_unwrap_tag(program.registration_graph.interner, type_delta, receiver), method_name, false) {
         return false
     }
     // Snapshot: a lone program's methods are its own declarations'.
     if program.registration_graph.mode == .Snapshot {
-        receiver_type_name: sema_type_graph_base_name(program.registration_graph.interner, type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, receiver)) ?? return false
-        checked_row: sema_checked_type_row(^type_delta, environment, program, receiver_type_name) ?? return false
+        receiver_type_name: type_graph_base_name(program.registration_graph.interner, type_delta, expr_unwrap_tag(program.registration_graph.interner, type_delta, receiver)) ?? return false
+        checked_row: checked_type_row(^type_delta, environment, program, receiver_type_name) ?? return false
         loop declaration_index in 0..<environment.declarations.len() {
             if environment.declarations[declaration_index].item == {
                 .Struct(value) -> {
-                    if sema_name_text(program, check.context, value.name) != program.checked_types[checked_row].name { skip }
+                    if name_text2(program, check.context, value.name) != program.checked_types[checked_row].name { skip }
                     loop method in value.methods {
-                        if sema_name_text(program, check.context, method.name) == method_name { return false }
+                        if name_text2(program, check.context, method.name) == method_name { return false }
                     }
                     loop block in value.trait_impls {
                         loop method in block.methods {
-                            if sema_name_text(program, check.context, method.name) == method_name { return false }
+                            if name_text2(program, check.context, method.name) == method_name { return false }
                         }
                     }
                 }
                 .Impl(value) -> {
-                    if sema_name_text(program, check.context, value.type_name) != program.checked_types[checked_row].name { skip }
+                    if name_text2(program, check.context, value.type_name) != program.checked_types[checked_row].name { skip }
                     loop method in value.methods {
-                        if sema_name_text(program, check.context, method.name) == method_name { return false }
+                        if name_text2(program, check.context, method.name) == method_name { return false }
                     }
                 }
                 .Func(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
@@ -382,32 +388,32 @@ sema_expr_function_field: fn(type_delta: ^[InternerDelta], receiver: TypeID, nam
         return true
     }
     graph: program.registration_graph
-    if sema_type_resolve_nominal_row_at(^type_delta, graph, receiver, sema_scope_caller_row(environment, graph)) == .Val(row) {
+    if type_resolve_nominal_row_at(^type_delta, graph, receiver, scope_caller_row(environment, graph)) == .Val(row) {
         nominal: graph.modules[row.module_index].nominals[row.row]
         loop method in nominal.methods {
             if method.symbol.name == method_name { return false }
         }
-        loop implementation_row in sema_registration_impl_rows_named(graph, nominal.symbol.name) {
+        loop implementation_row in registration_impl_rows_named(graph, nominal.symbol.name) {
             implementation: graph.modules[implementation_row.module_index].impls[implementation_row.row]
             if implementation.target_identity_key != nominal.identity_key { skip }
             loop method in implementation.methods {
                 if method.symbol.name == method_name { return false }
             }
             trait_symbol: implementation.trait_symbol ?? skip
-            trait_row: sema_call_trait_row_for_symbol(graph, trait_symbol.id) ?? skip
+            trait_row: call_trait_row_for_symbol(graph, trait_symbol.id) ?? skip
             trait_nominal: graph.modules[trait_row.module_index].nominals[trait_row.row]
             loop method in trait_nominal.trait_methods {
-                if sema_name_text(program, check.context, method.declaration.name) == method_name && (implementation.delegation_field != None || method.declaration.default_body != None) {
+                if name_text2(program, check.context, method.declaration.name) == method_name && (implementation.delegation_field != None || method.declaration.default_body != None) {
                     return false
                 }
             }
         }
         if nominal.source == .SourceAST(item) {
-            loop block in sema_registration_item_trait_blocks(item) {
-                trait_row: sema_checked_trait_nominal_row(^type_delta, graph, graph.modules[row.module_index].module_identity, sema_name_text(program, check.context, block.trait_name)) ?? skip
+            loop block in registration_item_trait_blocks(item) {
+                trait_row: trait_nominal_row(^type_delta, graph, graph.modules[row.module_index].module_identity, name_text2(program, check.context, block.trait_name)) ?? skip
                 trait_nominal: graph.modules[trait_row.module_index].nominals[trait_row.row]
                 loop method in trait_nominal.trait_methods {
-                    if sema_name_text(program, check.context, method.declaration.name) == method_name && (block.delegation_field != name_empty() || method.declaration.default_body != None) {
+                    if name_text2(program, check.context, method.declaration.name) == method_name && (block.delegation_field != names_mod.name_empty() || method.declaration.default_body != None) {
                         return false
                     }
                 }
@@ -417,45 +423,15 @@ sema_expr_function_field: fn(type_delta: ^[InternerDelta], receiver: TypeID, nam
     true
 }
 
-// Whether `receiver`'s struct declares a field `name` of function type. A
-// `#run` stage checks its bodies before any type is checked (its program
-// tables hold no checked types), so a struct the checked tables lack is read
-// at its registered declaration, as a field read reads it.
-sema_expr_struct_field_callable: fn(type_delta: ^[InternerDelta], receiver: TypeID, name: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
-    type_name_value: sema_type_graph_base_name(program.registration_graph.interner, type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, receiver)) ?? return false
-    if sema_checked_type_row(^type_delta, environment, program, type_name_value) == .Val(checked_row) {
-        if program.checked_types[checked_row].kind == .Struct(fields, _) {
-            loop field in fields {
-                if field.name == name {
-                    return sema_call_type_is_function(program.registration_graph.interner, type_delta, sema_call_resolved_type(^type_delta, field.ty, environment, program))
-                }
-            }
-        }
-        return false
-    }
-    graph: program.registration_graph
-    row: sema_type_resolve_nominal_row_at(^type_delta, graph, receiver, sema_scope_caller_row(environment, graph)) ?? return false
-    shape: sema_scope_nominal_struct(graph, row.module_index, row.row) ?? return false
-    loop field in shape.fields {
-        if sema_name_text(program, check.context, field.name) == name {
-            names: [loop param in shape.type_params { param.name.copy() }]
-            ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, field.ty)
-            declared: sema_expression_field_owner_type(^type_delta, environment, program, graph.modules[row.module_index].module_identity, ty_id, [loop _n in names { sema_name_text(program, check.context, _n) }])
-            return sema_call_type_is_function(program.registration_graph.interner, type_delta, sema_call_resolved_type(^type_delta, declared, environment, program))
-        }
-    }
-    false
-}
-
 // `value.field` written as a `.call(…)` receiver, where `value`'s type
 // declares both a callable field and a method named `field`: plain
 // parentheses would select the method, so `.call` selects the field.
-sema_expr_names_shadowed_callable_field: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
-    if ast_over_expr_kind(tables, check.tables_own, receiver) == .Field {
-        field_view: ast_over_expr_field(tables, check.tables_own, receiver)
+expr_names_shadowed_callable_field: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, receiver: foundation.ExprNode, receiver_value: TExpr, program: ProgramTables, environment: ScopeEnvironment, check: BodyCheck) -> Bool {
+    if foundation.ast_over_expr_kind(tables, check.tables_own, receiver) == .Field {
+        field_view: foundation.ast_over_expr_field(tables, check.tables_own, receiver)
         member: field_view.member
         if receiver_value.kind == .Field(base, _) {
-            return sema_expr_struct_field_callable(^type_delta, base.ty, sema_name_text(program, check.context, member), program, environment, check) && !sema_expr_function_field(^type_delta, base.ty, sema_name_text(program, check.context, member), sema_name_text(program, check.context, member), program, environment, check)
+            return expr_struct_field_callable(^type_delta, base.ty, name_text2(program, check.context, member), program, environment, check) && !expr_function_field(^type_delta, base.ty, name_text2(program, check.context, member), name_text2(program, check.context, member), program, environment, check)
         }
     }
     false
@@ -463,26 +439,26 @@ sema_expr_names_shadowed_callable_field: fn(type_delta: ^[InternerDelta], tables
 
 // Whether `receiver.method(…)` is an allocator's `alloc`, `try_alloc` or
 // `reset` on a name: those keep the arena's views.
-sema_expr_allocator_view_receiver: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, method: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+expr_allocator_view_receiver: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, receiver: foundation.ExprNode, method: String, program: ProgramTables, environment: ScopeEnvironment, check: BodyCheck) -> Bool {
     if method != "alloc" && method != "try_alloc" && method != "reset" { return false }
-    if ast_over_expr_kind(tables, check.tables_own, receiver) == .Ident {
-        ident_view: ast_over_expr_ident(tables, check.tables_own, receiver)
+    if foundation.ast_over_expr_kind(tables, check.tables_own, receiver) == .Ident {
+        ident_view: foundation.ast_over_expr_ident(tables, check.tables_own, receiver)
         name: ident_view.name
         span: ident_view.span
-        index: sema_scope_resolve_index_at(check.scopes, sema_name_text(program, check.context, name), span) ?? return false
-        ty: sema_scope_binding_type(program.registration_graph.interner, ^type_delta, environment, check.scopes, index)
-        if type_is_none(ty) { return false }
-        return sema_call_memory_allocator_name(program.registration_graph.interner, type_delta, ty) != None
+        index: scope_resolve_index_at(check.scopes, name_text2(program, check.context, name), span) ?? return false
+        ty: scope_binding_type(program.registration_graph.interner, ^type_delta, environment, check.scopes, index)
+        if foundation.type_is_none(ty) { return false }
+        return call_memory_allocator_name(program.registration_graph.interner, type_delta, ty) != None
     }
     false
 }
 
-sema_expr_receiver_has_method_footprint: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, method: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
-    ty: sema_stmt_return_known_type(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, receiver, environment, check.scopes)
-    if type_is_none(ty) { return false }
+expr_receiver_has_method_footprint: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, receiver: foundation.ExprNode, method: String, program: ProgramTables, environment: ScopeEnvironment, check: BodyCheck) -> Bool {
+    ty: stmt_return_known_type(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, receiver, environment, check.scopes)
+    if foundation.type_is_none(ty) { return false }
     // Snapshot: a lone program's methods are its own declarations' (sema_call_local_method_candidates).
     if program.registration_graph.mode == .Snapshot {
-        candidates: sema_call_local_method_candidates(^type_delta, tables, check.tables_own, environment, program, method, [TypeID]{}, [TypeID]{})
+        candidates: call_local_method_candidates(^type_delta, tables, check.tables_own, environment, program, method, [foundation.TypeID]{}, [foundation.TypeID]{})
         loop candidate in candidates {
             if candidate.method.name == method && candidate.receiver_footprint != None {
                 return true
@@ -491,10 +467,11 @@ sema_expr_receiver_has_method_footprint: fn(type_delta: ^[InternerDelta], tables
         return false
     }
     graph: program.registration_graph
-    ^dummy_diags: [Diagnostic]{}
-    candidates: sema_expr_registration_method_candidates(^type_delta, tables, check.tables_own, graph, environment.module_identity, ty, method, [TypeID]{}, [TypeID]{}, ast_over_expr_span(tables, check.tables_own, receiver), environment, program, ^dummy_diags)
+    ^dummy_diags: [foundation.Diagnostic]{}
+    candidates: expr_registration_method_candidates(^type_delta, tables, check.tables_own, graph, environment.module_identity, ty, method, [foundation.TypeID]{}, [foundation.TypeID]{}, overlay.ast_over_expr_span(tables, check.tables_own, receiver), environment, program, ^dummy_diags)
     loop candidate in candidates {
         if candidate.receiver_footprint != None { return true }
     }
     false
+}
 }

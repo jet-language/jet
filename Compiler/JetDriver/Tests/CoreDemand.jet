@@ -1,15 +1,26 @@
-// The loader's syntactic Core demand: which spellings load core.encoding and
-// core.math.
+// The loader's syntactic Core demand: which spellings load core.encoding,
+// core.math and core.collections.iter.
 use {
-    jet_driver.[JetDriverParseJob,
-        JetDriverParseJobKind, jet_driver_has_errors, jet_driver_parse_one, jet_driver_unit_conversion]
-    jet_foundation.[compiler_threads_single, name_table]
+    shared4: jet_driver.shared4
+    threads: jet_foundation.threads
+}
+use {
+    cli_seams
+    method_idioms
+    names: jet_foundation.names
+    pipeline: jet_driver.pipeline
+    source_parsing: jet_driver.source_parsing
+}
+
+// The demand the loader's own parse of `source` records.
+jet_driver_test_demand: fn(source: String) -> shared4.CoreIdentifierDemand Err! {
+    parsed: source_parsing.parse_one(shared4.ParseJob{kind: source_parsing.ParseJobKind.Source, text: source.copy()}, threads.compiler_threads_single())!
+    assert(!shared4.has_errors2(parsed.parsed.diagnostics), "demand fixture parses")
+    parsed.demand.move()
 }
 
 jet_driver_test_codec_demand: fn(source: String) -> Bool Err! {
-    parsed: jet_driver_parse_one(JetDriverParseJob{kind: JetDriverParseJobKind.Source, text: source.copy()}, compiler_threads_single())!
-    assert(!jet_driver_has_errors(parsed.parsed.diagnostics), "demand fixture parses")
-    parsed.demand.codec_core
+    jet_driver_test_demand(source)!.codec_core
 }
 
 #Test("a FieldError value or type alone does not load core.encoding; FieldError.under, decode<T>, encode and the codec traits do") {
@@ -30,11 +41,10 @@ jet_driver_test_codec_demand: fn(source: String) -> Bool Err! {
 // The `Dest.from_<unit>(…)` receivers `source` spells, and whether they load
 // core.math.
 jet_driver_test_conversion_demand: fn(source: String) -> {receivers: [String], math: Bool} Err! {
-    parsed: jet_driver_parse_one(JetDriverParseJob{kind: JetDriverParseJobKind.Source, text: source.copy()}, compiler_threads_single())!
-    assert(!jet_driver_has_errors(parsed.parsed.diagnostics), "demand fixture parses")
-    ^catalog: name_table()
-    math: jet_driver_unit_conversion(parsed.demand.conversion_receivers, ^catalog)
-    {receivers: parsed.demand.conversion_receivers.copy(), math: math}
+    demand: jet_driver_test_demand(source)!
+    ^catalog: names.name_table()
+    math: shared4.unit_conversion2(demand.conversion_receivers, ^catalog)
+    {receivers: demand.conversion_receivers.copy(), math: math}
 }
 
 #Test("String.from_bytes does not load core.math; a Prelude unit conversion does") {
@@ -46,4 +56,142 @@ jet_driver_test_conversion_demand: fn(source: String) -> {receivers: [String], m
     assert(unit.math, "Meter is a Prelude catalog unit")
     time: jet_driver_test_conversion_demand("span: fn(n: Int) -> Duration {{\n    Duration.from_ns(n)\n}}\n")!
     assert(time.math, "Duration is core.units' compiler-owned unit")
+}
+
+// Whether `source`'s spelling alone demands core.collections.iter.
+jet_driver_test_iter_demand: fn(source: String) -> Bool Err! {
+    jet_driver_test_demand(source)!.source_modules.contains("core.collections.iter")
+}
+
+jet_driver_test_loaded: fn(load: shared4.LoadResult, module_name: String) -> Bool {
+    loop module_row in load.modules {
+        if module_row.module_name == module_name { return true }
+    }
+    false
+}
+
+// The counted adapter spellings the demand tests share: each spells one
+// counted adapter and no other cursor method, plainly, after a comment, or
+// with a count that a text only leads.
+JET_DRIVER_TEST_COUNTED_SPELLINGS: [String]{"repeat(2)", "cycle(2)", "drop_last(1)", "/*note*/repeat(2)", "/*note*/cycle(2)", "/*note*/drop_last(1)", "repeat(\"ab\".len())", "cycle(\"ab\".len())", "drop_last(/*note*/ \"a\".len())"}
+
+#Test("a counted repeat, cycle or drop_last alone demands the Core cursor module, after a comment or with a text-led count; String repeat, a bare cycle and a text argument do not") {
+    loop adapter in JET_DRIVER_TEST_COUNTED_SPELLINGS {
+        source: "run: fn() {{\n    loop x in [1, 2, 3].{adapter} {{ print(x) }}\n}}\n"
+        assert(jet_driver_test_iter_demand(source)!, "`.{adapter}` runs a Core cursor")
+    }
+    text: "run: fn() {{\n    print(\"=\".repeat(3))\n}}\n"
+    assert(!jet_driver_test_iter_demand(text)!, "a text receiver's repeat is String.repeat")
+    noted: "run: fn() {{\n    print(\"=\"./*note*/repeat(3))\n}}\n"
+    assert(!jet_driver_test_iter_demand(noted)!, "a comment leaves a text receiver's repeat String.repeat")
+    native: "run: fn() {{\n    loop x in [1, 2].cycle() {{\n        print(x)\n        break\n    }}\n}}\n"
+    assert(!jet_driver_test_iter_demand(native)!, "a cycle with no count stays native")
+    tagged: "widen: fn(spec: Spec) -> Spec {{\n    spec.repeat(\"include\", \"Extra path\")\n}}\n"
+    assert(!jet_driver_test_iter_demand(tagged)!, "a text first argument is no count")
+    commented: "widen: fn(spec: Spec) -> Spec {{\n    spec.repeat(\"include\" /*tag*/, \"Extra path\")\n}}\n"
+    assert(!jet_driver_test_iter_demand(commented)!, "a comment leaves a text first argument whole")
+    alone: "widen: fn(spec: Spec) -> Spec {{\n    spec.repeat(\"include\")\n}}\n"
+    assert(!jet_driver_test_iter_demand(alone)!, "a lone text argument is no count")
+    named: "repeat: fn(n: Int) -> Int {{\n    n\n}}\n\nrun: fn() {{\n    print(repeat(2))\n}}\n"
+    assert(!jet_driver_test_iter_demand(named)!, "a free function named repeat is no adapter")
+}
+
+#Test("an iterator probe alone loads its Core terminal") {
+    loop method in [String]{"first", "is_empty", "len"} {
+        fallback: if method == "first" { " ?? -1" } else { "" }
+        source: "run: fn() {{ print([1, 2].lazy().{method}(){fallback}) }}\n"
+        assert(jet_driver_test_iter_demand(source)!, "`.{method}()` needs the Core terminal")
+        ^request: cli_seams.seams_request(source, shared4.CompileMode.Program)
+        request.core_sources = method_idioms.idiom_core_rows()
+        result: pipeline.compile2(^^request)!
+        problems: [loop diagnostic in result.diagnostics { "{diagnostic.code}: {diagnostic.what}" }]
+        assert(!shared4.has_errors2(result.diagnostics), "`.{method}()` does not check: {problems.join("; ")}")
+    }
+}
+
+#Test("each spelling that makes or names an Iter demands the Core terminals alone, for a probe in another file") {
+    loop word in shared4.ITER_PRODUCER_WORDS {
+        source: "run: fn() {{ print(source.{word}) }}\n"
+        assert(jet_driver_test_iter_demand(source)!, "`{word}` can make an Iter")
+    }
+    made: "make: fn() -> Iter<Int> {{ [1, 2, 3].lazy() }}\n"
+    assert(jet_driver_test_iter_demand(made)!, "another file can probe the Iter this one returns")
+}
+
+#Test("a probe of a native Iter needs the Core terminal; a List's does not") {
+    loop native in [String]{"\"a,b\".split(\",\")", "[1, 2].cycle()"} {
+        source: "run: fn() {{ print({native}.first() == None) }}\n"
+        assert(jet_driver_test_iter_demand(source)!, "`{native}` is an Iter")
+    }
+    loop method in shared4.ITER_PROBE_METHODS {
+        source: "run: fn() {{ print([1, 2].{method}()) }}\n"
+        assert(!jet_driver_test_iter_demand(source)!, "a List answers `.{method}()` itself")
+    }
+}
+
+#Test("a window adapter alone loads the Core cursor") {
+    loop method in [String]{"chunks", "windows"} {
+        source: "run: fn() {{ loop row in [1, 2, 3].{method}(2) {{ print(row) }} }}\n"
+        assert(jet_driver_test_iter_demand(source)!, "`.{method}` needs the Core cursor")
+    }
+}
+
+#Test("a list search needs the Core terminal while literal text length does not") {
+    listed: "run: fn() {{ print([1, 2].last_index_of(1) ?? -1) }}\n"
+    assert(jet_driver_test_iter_demand(listed)!, "the list search reads from the end")
+    text: "run: fn() {{ print(\"abc\"./*note*/len()) }}\n"
+    assert(!jet_driver_test_iter_demand(text)!, "a literal receiver calls String.len")
+}
+
+#Test("ordering or splitting a borrowed list alone loads the iterator terminals") {
+    loop method in [String]{"is_sorted()", "is_sorted_by(fn(item: Int) {{ -item }})", "compare([1, 3])", "split(1).left"} {
+        source: "run: fn() {{ print([1, 2].{method}) }}\n"
+        assert(jet_driver_test_iter_demand(source)!, "`.{method}` needs the Core terminal")
+        ^request: cli_seams.seams_request(source, shared4.CompileMode.Program)
+        request.core_sources = method_idioms.idiom_core_rows()
+        result: pipeline.compile2(^^request)!
+        problems: [loop diagnostic in result.diagnostics { "{diagnostic.code}: {diagnostic.what}" }]
+        assert(!shared4.has_errors2(result.diagnostics), "`.{method}` does not check: {problems.join("; ")}")
+    }
+}
+
+// The real loader and checker, every Core unit read from the tree: the
+// adapter's Core cursor resolves, so no E0902 for a missing cursor module.
+#Test("a counted repeat, cycle or drop_last alone loads the Core cursor module and checks clean") {
+    loop adapter in [String]{"repeat(2)", "cycle(2)", "drop_last(1)"} {
+        source: "run: fn() {{\n    loop x in [1, 2, 3].{adapter} {{ print(x) }}\n}}\n"
+        ^request: cli_seams.seams_request(source, shared4.CompileMode.Program)
+        request.core_sources = method_idioms.idiom_core_rows()
+        load: shared4.load2(request)!
+        assert(load.complete && !shared4.has_errors2(load.diagnostics), "`.{adapter}` loads")
+        assert(jet_driver_test_loaded(load, "core.collections.iter"), "`.{adapter}` loads the Core cursor module")
+        result: pipeline.compile2(^^request)!
+        problems: [loop diagnostic in result.diagnostics { "{diagnostic.code}: {diagnostic.what}" }]
+        assert(!shared4.has_errors2(result.diagnostics), "`.{adapter}` does not check: {problems.join("; ")}")
+    }
+}
+
+// The load of `source` beside the Core module `core.devtools`, whose text
+// is `owner`, and a stand-in cursor module.
+jet_driver_test_counted_owner: fn(source: String, owner: String) -> shared4.LoadResult Err! {
+    ^request: cli_seams.seams_request(source, shared4.CompileMode.Check)
+    request.core_sources = [shared4.CoreSource]{
+        {module_name: "core.devtools", alias: "core_devtools", path: "Core/devtools-demand.jet", owner: "", owned_members: [String]{}, runtime: false, text: shared4.core_text(owner)},
+        {module_name: "core.collections.iter", alias: "core_collections_iter", path: "Core/iter-demand.jet", owner: "", owned_members: [String]{}, runtime: false, text: shared4.core_text("cursor: fn() -> Int {{ 2 }}\n")},
+    }
+    load: shared4.load2(request)!
+    assert(load.complete && !shared4.has_errors2(load.diagnostics))
+    load
+}
+
+// Deferred Core reach follows the same method words the direct demand reads,
+// with the parser's trivia rule: a comment between `.` and the word.
+#Test("a Core function's counted adapter alone loads the Core cursor module only once reached, after a comment or with a text-led count") {
+    loop adapter in JET_DRIVER_TEST_COUNTED_SPELLINGS {
+        owner: "plain: fn() -> Int {{ 1 }}\n\nrounds: fn(xs: [Int]) {{\n    loop x in xs.{adapter} {{ print(x) }}\n}}\n"
+        plain: jet_driver_test_counted_owner("use tools: core.devtools\nrun: fn() {{ print(tools.plain()) }}\n", owner)!
+        assert(!jet_driver_test_loaded(plain, "core.collections.iter"), "an unreached `.{adapter}` stays deferred")
+        rounds: jet_driver_test_counted_owner("use tools: core.devtools\nrun: fn() {{ tools.rounds([1, 2]) }}\n", owner)!
+        assert(jet_driver_test_loaded(rounds, "core.collections.iter"), "a reached `.{adapter}` loads the cursor module")
+    }
 }

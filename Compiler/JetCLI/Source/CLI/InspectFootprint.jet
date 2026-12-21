@@ -2,46 +2,29 @@
 // reports the names and fields a checked block or line range reads, writes,
 // and takes using the single-source `semindex_block_footprint` analyzer.
 use {
-    jet_driver.[
-        JetDriverCompileMode,
-        JetDriverCompileResult,
-        JetDriverVerbOutput,
-        JET_DRIVER_EXIT_OK,
-        JET_DRIVER_EXIT_USAGE,
-        JET_DRIVER_EXIT_USER_ERROR,
-        jet_driver_present_diagnostics,
-    ]
-    jet_foundation.[Interner, interner, 
-        Span,
-        foundation_json_quote,
-    ]
-    jet_semindex.[
-        SemBlockFootprint,
-        SemFootprintEntry,
-        SemFootprintParam,
-        semindex_block_footprint,
-        semindex_block_footprint_params,
-        semindex_block_footprint_summary,
-        semindex_footprint_access_name,
-        semindex_footprint_access_sigil,
-        semindex_footprint_display_type,
-    ]
+    shared4: jet_driver.shared4
+    foundation: jet_foundation.common
+    footprint_mod: jet_semindex.footprint
+}
+use {
+    json_mod: jet_foundation.json
+    verbs: jet_driver.verbs
 }
 
 // Parsed `FILE:LINE[-LINE]` specifier.
-JetCLIFootprintSpec: struct {
+FootprintSpec: struct {
     file: String,
     start_line: Int,
     end_line: Int,
 }
 
-JetCLIFootprintParse: enum {
-    Parsed(spec: JetCLIFootprintSpec),
+FootprintParse: enum {
+    Parsed(spec: FootprintSpec),
     Failed(message: String),
 }
 
 // Parse a positive 1-based integer line number.
-jet_cli_inspect_footprint_line_number: fn(raw: String) -> Int? {
+line_number2: fn(raw: String) -> Int? {
     if raw == "" { return None }
     parsed: Int.parse(raw) !! return None
     if parsed <= 0 { return None }
@@ -50,36 +33,36 @@ jet_cli_inspect_footprint_line_number: fn(raw: String) -> Int? {
 
 // Parse `FILE:LINE` or `FILE:LINE-LINE`, splitting at the last `:` so file
 // paths stay intact.
-jet_cli_inspect_footprint_parse_spec: fn(raw: String) -> JetCLIFootprintParse {
+parse_spec: fn(raw: String) -> FootprintParse {
     bytes: raw.bytes()
     ^colon: -1
     loop idx in 0..<bytes.len() {
         if bytes[idx] == (U8{58}) { colon = idx }
     }
     if colon <= 0 || colon + 1 >= bytes.len() {
-        return JetCLIFootprintParse.Failed{message: "`jet inspect footprint` expects `FILE:LINE` or `FILE:LINE-LINE`, got `{raw}`"}
+        return FootprintParse.Failed{message: "`jet inspect footprint` expects `FILE:LINE` or `FILE:LINE-LINE`, got `{raw}`"}
     }
     file: raw.slice(0..<colon)
     range_part: raw.slice(colon + 1..<bytes.len())
     if range_part.contains("-") {
         parts: range_part.split("-").to_list()
         if parts.len() != 2 {
-            return JetCLIFootprintParse.Failed{message: "line range `{range_part}` must be `LINE` or `START-END`"}
+            return FootprintParse.Failed{message: "line range `{range_part}` must be `LINE` or `START-END`"}
         }
-        start_line: jet_cli_inspect_footprint_line_number(parts[0]) ?? return JetCLIFootprintParse.Failed{message: "start line `{parts[0]}` must be a positive integer"}
-        end_line: jet_cli_inspect_footprint_line_number(parts[1]) ?? return JetCLIFootprintParse.Failed{message: "end line `{parts[1]}` must be a positive integer"}
+        start_line: line_number2(parts[0]) ?? return FootprintParse.Failed{message: "start line `{parts[0]}` must be a positive integer"}
+        end_line: line_number2(parts[1]) ?? return FootprintParse.Failed{message: "end line `{parts[1]}` must be a positive integer"}
         if end_line < start_line {
-            return JetCLIFootprintParse.Failed{message: "end line {end_line} is before start line {start_line}"}
+            return FootprintParse.Failed{message: "end line {end_line} is before start line {start_line}"}
         }
-        return JetCLIFootprintParse.Parsed{spec: JetCLIFootprintSpec{file: file, start_line: start_line, end_line: end_line}}
+        return FootprintParse.Parsed{spec: FootprintSpec{file: file, start_line: start_line, end_line: end_line}}
     }
-    line: jet_cli_inspect_footprint_line_number(range_part) ?? return JetCLIFootprintParse.Failed{message: "line `{range_part}` must be a positive integer"}
-    JetCLIFootprintParse.Parsed{spec: JetCLIFootprintSpec{file: file, start_line: line, end_line: line}}
+    line: line_number2(range_part) ?? return FootprintParse.Failed{message: "line `{range_part}` must be a positive integer"}
+    FootprintParse.Parsed{spec: FootprintSpec{file: file, start_line: line, end_line: line}}
 }
 
 // Convert a 1-based inclusive `[start_line, end_line]` range to its UTF-8 byte
 // span in `source`, excluding the trailing newline of `end_line`.
-jet_cli_inspect_footprint_line_span: fn(source: String, start_line: Int, end_line: Int) -> Span? {
+line_span: fn(source: String, start_line: Int, end_line: Int) -> foundation.Span? {
     if start_line <= 0 || end_line < start_line { return None }
     bytes: source.bytes()
     ^line_starts: [Int]{0}
@@ -93,76 +76,52 @@ jet_cli_inspect_footprint_line_span: fn(source: String, start_line: Int, end_lin
     ^end_byte: if end_line < line_starts.len() { line_starts[end_line] } else { bytes.len() }
     if end_byte > start_byte && bytes[end_byte - 1] == (U8{10}) { end_byte -= 1 }
     if end_byte > start_byte && bytes[end_byte - 1] == (U8{13}) { end_byte -= 1 }
-    Val(Span{start: start_byte, end: end_byte})
+    Val(foundation.Span{start: start_byte, end: end_byte})
 }
 
-// Front-half plan builder for `jet inspect footprint FILE:LINE[-LINE] [--json]`.
-jet_cli_inspect_footprint: fn(argv: [String], color: Bool, json: Bool, threads: Int?) -[FS, Env]> JetCLIPlan {
-    fix: "run `jet inspect footprint path/to/file.jet:12-20`"
-    positional: jet_cli_operands(jet_cli_tail(argv, 1))
-    if positional.len() != 1 {
-        return jet_cli_fail("E2104", "`jet inspect footprint` needs one `FILE:LINE[-LINE]` target", jet_cli_why("E2104"), fix, color, JET_DRIVER_EXIT_USAGE)
-    }
-    parsed: if jet_cli_inspect_footprint_parse_spec(positional[0]) == {
-        .Failed(message) -> return jet_cli_fail("E2104", message, jet_cli_why("E2104"), fix, color, JET_DRIVER_EXIT_USAGE)
-        .Parsed(spec) -> spec
-    }
-    subject: "{parsed.start_line}-{parsed.end_line}"
-    JetCLIPlan.Inspect{job: JetCLIInspectJob{
-        action: "footprint",
-        file: jet_cli_inspect_absolute(parsed.file),
-        subject: Val(subject),
-        json: json,
-        color: color,
-        threads: threads.copy(),
-        notice: "",
-        project: false,
-    }}
-}
-
-JetCLIFootprintLines: struct {
+FootprintLines: struct {
     start_line: Int,
     end_line: Int,
 }
 
-jet_cli_inspect_footprint_parse_subject: fn(subject: String) -> JetCLIFootprintLines? {
+parse_subject: fn(subject: String) -> FootprintLines? {
     parts: subject.split("-").to_list()
     if parts.len() != 2 { return None }
-    s: jet_cli_inspect_footprint_line_number(parts[0]) ?? return None
-    e: jet_cli_inspect_footprint_line_number(parts[1]) ?? return None
+    s: line_number2(parts[0]) ?? return None
+    e: line_number2(parts[1]) ?? return None
     if e < s { return None }
-    Val(JetCLIFootprintLines{start_line: s, end_line: e})
+    Val(FootprintLines{start_line: s, end_line: e})
 }
 
-jet_cli_inspect_footprint_entry_json: fn(type_table: Interner, entry: SemFootprintEntry) -> String {
-    "{{\"name\":{foundation_json_quote(entry.path)},\"root\":{foundation_json_quote(entry.root)},\"kind\":{foundation_json_quote(semindex_footprint_access_name(entry.access))},\"sigil\":{foundation_json_quote(semindex_footprint_access_sigil(entry.access))},\"type\":{foundation_json_quote(semindex_footprint_display_type(type_table, entry.ty))},\"origin\":{foundation_json_quote(entry.origin)}}}"
+entry_json: fn(type_table: foundation.Interner, entry: footprint_mod.SemFootprintEntry) -> String {
+    "{{\"name\":{json_mod.quote2(entry.path)},\"root\":{json_mod.quote2(entry.root)},\"kind\":{json_mod.quote2(footprint_mod.access_name2(entry.access))},\"sigil\":{json_mod.quote2(footprint_mod.access_sigil2(entry.access))},\"type\":{json_mod.quote2(footprint_mod.display_type(type_table, entry.ty))},\"origin\":{json_mod.quote2(entry.origin)}}}"
 }
 
-jet_cli_inspect_footprint_param_json: fn(type_table: Interner, param: SemFootprintParam) -> String {
-    "{{\"name\":{foundation_json_quote(param.name)},\"kind\":{foundation_json_quote(semindex_footprint_access_name(param.access))},\"sigil\":{foundation_json_quote(semindex_footprint_access_sigil(param.access))},\"type\":{foundation_json_quote(semindex_footprint_display_type(type_table, param.ty))}}}"
+param_json: fn(type_table: foundation.Interner, param: footprint_mod.SemFootprintParam) -> String {
+    "{{\"name\":{json_mod.quote2(param.name)},\"kind\":{json_mod.quote2(footprint_mod.access_name2(param.access))},\"sigil\":{json_mod.quote2(footprint_mod.access_sigil2(param.access))},\"type\":{json_mod.quote2(footprint_mod.display_type(type_table, param.ty))}}}"
 }
 
-jet_cli_inspect_footprint_json: fn(type_table: Interner, file: String, start_line: Int, end_line: Int, footprint: SemBlockFootprint) -> String {
-    reads: [loop e in footprint.reads { jet_cli_inspect_footprint_entry_json(type_table, e) }]
-    writes: [loop e in footprint.writes { jet_cli_inspect_footprint_entry_json(type_table, e) }]
-    takes: [loop e in footprint.takes { jet_cli_inspect_footprint_entry_json(type_table, e) }]
-    entries: [loop e in footprint.entries { jet_cli_inspect_footprint_entry_json(type_table, e) }]
-    params: [loop p in semindex_block_footprint_params(footprint) { jet_cli_inspect_footprint_param_json(type_table, p) }]
-    effects: [loop eff in footprint.effects { foundation_json_quote(eff) }]
-    summary: semindex_block_footprint_summary(footprint)
-    "{{\"schema_version\":1,\"ok\":true,\"file\":{foundation_json_quote(file)},\"function\":{foundation_json_quote(footprint.function_name)},\"start_line\":{start_line},\"end_line\":{end_line},\"span\":{{\"start\":{footprint.span.start},\"end\":{footprint.span.end}}},\"summary\":{foundation_json_quote(summary)},\"reads\":[{reads.join(",")}],\"writes\":[{writes.join(",")}],\"takes\":[{takes.join(",")}],\"effects\":[{effects.join(",")}],\"entries\":[{entries.join(",")}],\"params\":[{params.join(",")}]}}\n"
+json6: fn(type_table: foundation.Interner, file: String, start_line: Int, end_line: Int, footprint: footprint_mod.SemBlockFootprint) -> String {
+    reads: [loop e in footprint.reads { entry_json(type_table, e) }]
+    writes: [loop e in footprint.writes { entry_json(type_table, e) }]
+    takes: [loop e in footprint.takes { entry_json(type_table, e) }]
+    entries: [loop e in footprint.entries { entry_json(type_table, e) }]
+    params: [loop p in footprint_mod.block_footprint_params(footprint) { param_json(type_table, p) }]
+    effects: [loop eff in footprint.effects { json_mod.quote2(eff) }]
+    summary: footprint_mod.block_footprint_summary(footprint)
+    "{{\"schema_version\":1,\"ok\":true,\"file\":{json_mod.quote2(file)},\"function\":{json_mod.quote2(footprint.function_name)},\"start_line\":{start_line},\"end_line\":{end_line},\"span\":{{\"start\":{footprint.span.start},\"end\":{footprint.span.end}}},\"summary\":{json_mod.quote2(summary)},\"reads\":[{reads.join(",")}],\"writes\":[{writes.join(",")}],\"takes\":[{takes.join(",")}],\"effects\":[{effects.join(",")}],\"entries\":[{entries.join(",")}],\"params\":[{params.join(",")}]}}\n"
 }
 
-jet_cli_inspect_footprint_human: fn(type_table: Interner, file: String, start_line: Int, end_line: Int, footprint: SemBlockFootprint) -> String {
+human2: fn(type_table: foundation.Interner, file: String, start_line: Int, end_line: Int, footprint: footprint_mod.SemBlockFootprint) -> String {
     range_label: if start_line == end_line { "{start_line}" } else { "{start_line}-{end_line}" }
     ^lines: [String]{
         "footprint {file}:{range_label} (fn {footprint.function_name})",
-        "summary: {semindex_block_footprint_summary(footprint)}",
+        "summary: {footprint_mod.block_footprint_summary(footprint)}",
     }
     loop entry in footprint.entries {
-        kind: semindex_footprint_access_name(entry.access)
+        kind: footprint_mod.access_name2(entry.access)
         pad: if kind == "write" { " " } else { "  " }
-        lines.push("{kind}{pad}{entry.path}: {semindex_footprint_display_type(type_table, entry.ty)}")
+        lines.push("{kind}{pad}{entry.path}: {footprint_mod.display_type(type_table, entry.ty)}")
     }
     if footprint.effects.len() > 0 {
         lines.push("effects: {footprint.effects.join(", ")}")
@@ -170,25 +129,25 @@ jet_cli_inspect_footprint_human: fn(type_table: Interner, file: String, start_li
     "{lines.join("\n")}\n"
 }
 
-jet_cli_inspect_footprint_fail: fn(code: String, what: String, color: Bool, json: Bool, exit_code: Int) -> JetDriverVerbOutput {
+fail4: fn(code: String, what: String, color: Bool, json: Bool, exit_code: Int) -> verbs.VerbOutput {
     if json {
-        return JetDriverVerbOutput{
-            stdout: "{{\"schema_version\":1,\"ok\":false,\"code\":{foundation_json_quote(code)},\"error\":{foundation_json_quote(what)}}}\n",
+        return verbs.VerbOutput{
+            stdout: "{{\"schema_version\":1,\"ok\":false,\"code\":{json_mod.quote2(code)},\"error\":{json_mod.quote2(what)}}}\n",
             stderr: "",
             exit_code: exit_code,
         }
     }
-    JetDriverVerbOutput{
+    verbs.VerbOutput{
         stdout: "",
-        stderr: jet_cli_report(code, what, jet_cli_why(code), "run `jet inspect footprint path/to/file.jet:12-20`", color),
+        stderr: shared5.report10(code, what, shared5.why3(code), "run `jet inspect footprint path/to/file.jet:12-20`", color),
         exit_code: exit_code,
     }
 }
 
 // Host-half renderer for `jet inspect footprint FILE:LINE[-LINE] [--json]`.
-jet_cli_inspect_footprint_report: fn(job: JetCLIInspectJob, result: JetDriverCompileResult) -> JetDriverVerbOutput {
-    range_pair: jet_cli_inspect_footprint_parse_subject(job.subject ?? "") ?? {
-        return jet_cli_inspect_footprint_fail("E2104", "malformed footprint line range `{job.subject ?? ""}`", job.color, job.json, JET_DRIVER_EXIT_USAGE)
+report7: fn(job: shared5.Job, result: shared4.CompileResult) -> verbs.VerbOutput {
+    range_pair: parse_subject(job.subject ?? "") ?? {
+        return fail4("E2104", "malformed footprint line range `{job.subject ?? ""}`", job.color, job.json, verbs.EXIT_USAGE2)
     }
     start_line: range_pair.start_line
     end_line: range_pair.end_line
@@ -202,43 +161,69 @@ jet_cli_inspect_footprint_report: fn(job: JetCLIInspectJob, result: JetDriverCom
         }
     }
     source: target_source ?? {
-        return jet_cli_inspect_footprint_fail("E2105", "checked compilation did not include `{job.file}`", job.color, job.json, JET_DRIVER_EXIT_USER_ERROR)
+        return fail4("E2105", "checked compilation did not include `{job.file}`", job.color, job.json, verbs.EXIT_USER_ERROR2)
     }
-    span: jet_cli_inspect_footprint_line_span(source, start_line, end_line) ?? {
-        return jet_cli_inspect_footprint_fail("E2104", "line range {start_line}-{end_line} is outside `{job.file}`", job.color, job.json, JET_DRIVER_EXIT_USAGE)
+    span: line_span(source, start_line, end_line) ?? {
+        return fail4("E2104", "line range {start_line}-{end_line} is outside `{job.file}`", job.color, job.json, verbs.EXIT_USAGE2)
     }
-    index: jet_cli_checked_semindex(result)
+    index: shared5.checked_semindex(result)
     if result.doc_interner == .Val(fp_it) {
-        footprint: semindex_block_footprint(fp_it, result.doc_modules, Val(index), target_path, span, name_ledger: result.doc_name_ledger) ?? {
-            return jet_cli_inspect_footprint_fail("E2105", "no checked function or statements found at `{job.file}:{start_line}-{end_line}`", job.color, job.json, JET_DRIVER_EXIT_USER_ERROR)
+        footprint: footprint_mod.block_footprint(fp_it, result.doc_modules, Val(index), target_path, span, name_ledger: result.doc_name_ledger) ?? {
+            return fail4("E2105", "no checked function or statements found at `{job.file}:{start_line}-{end_line}`", job.color, job.json, verbs.EXIT_USER_ERROR2)
         }
         if job.json {
-            return JetDriverVerbOutput{stdout: jet_cli_inspect_footprint_json(fp_it, job.file, start_line, end_line, footprint), stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+            return verbs.VerbOutput{stdout: json6(fp_it, job.file, start_line, end_line, footprint), stderr: "", exit_code: verbs.EXIT_OK2}
         }
-        return JetDriverVerbOutput{stdout: jet_cli_inspect_footprint_human(fp_it, job.file, start_line, end_line, footprint), stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+        return verbs.VerbOutput{stdout: human2(fp_it, job.file, start_line, end_line, footprint), stderr: "", exit_code: verbs.EXIT_OK2}
     }
-    empty_it: interner()
-    footprint: semindex_block_footprint(empty_it, result.doc_modules, Val(index), target_path, span, name_ledger: result.doc_name_ledger) ?? {
-        return jet_cli_inspect_footprint_fail("E2105", "no checked function or statements found at `{job.file}:{start_line}-{end_line}`", job.color, job.json, JET_DRIVER_EXIT_USER_ERROR)
+    empty_it: foundation.interner()
+    footprint: footprint_mod.block_footprint(empty_it, result.doc_modules, Val(index), target_path, span, name_ledger: result.doc_name_ledger) ?? {
+        return fail4("E2105", "no checked function or statements found at `{job.file}:{start_line}-{end_line}`", job.color, job.json, verbs.EXIT_USER_ERROR2)
     }
     if job.json {
-        return JetDriverVerbOutput{stdout: jet_cli_inspect_footprint_json(empty_it, job.file, start_line, end_line, footprint), stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+        return verbs.VerbOutput{stdout: json6(empty_it, job.file, start_line, end_line, footprint), stderr: "", exit_code: verbs.EXIT_OK2}
     }
-    JetDriverVerbOutput{stdout: jet_cli_inspect_footprint_human(empty_it, job.file, start_line, end_line, footprint), stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+    verbs.VerbOutput{stdout: human2(empty_it, job.file, start_line, end_line, footprint), stderr: "", exit_code: verbs.EXIT_OK2}
+}
+
+shared5: module {
+// Front-half plan builder for `jet inspect footprint FILE:LINE[-LINE] [--json]`.
+inspect_footprint: fn(argv: [String], color: Bool, json: Bool, threads: Int?) -[FS, Env]> Plan4 {
+    fix: "run `jet inspect footprint path/to/file.jet:12-20`"
+    positional: operands2(tail2(argv, 1))
+    if positional.len() != 1 {
+        return fail2("E2104", "`jet inspect footprint` needs one `FILE:LINE[-LINE]` target", why3("E2104"), fix, color, verbs.EXIT_USAGE2)
+    }
+    parsed: if parse_spec(positional[0]) == {
+        .Failed(message) -> return fail2("E2104", message, why3("E2104"), fix, color, verbs.EXIT_USAGE2)
+        .Parsed(spec) -> spec
+    }
+    subject: "{parsed.start_line}-{parsed.end_line}"
+    Plan4.Inspect{job: Job{
+        action: "footprint",
+        file: absolute2(parsed.file),
+        subject: Val(subject),
+        json: json,
+        color: color,
+        threads: threads.copy(),
+        notice: "",
+        project: false,
+    }}
 }
 
 // Standalone host handler for `jet inspect footprint` returning
 // `JetDriverVerbOutput` cleanly (without calling process exit).
-jet_cli_inspect_footprint_host: fn(job: JetCLIInspectJob, source: String) -> JetDriverVerbOutput Err! {
-    compiled: jet_cli_compile_entry(job.file, job.color, job.threads, JetDriverCompileMode.Doc, None, None, target_machine: job.target_machine)!
+host10: fn(job: Job, source: String) -> verbs.VerbOutput Err! {
+    compiled: compile_entry(job.file, job.color, job.threads, shared4.CompileMode.Doc, None, None, target_machine: job.target_machine)!
     if compiled == {
         .Refused(refusal) -> refusal.move()
         .Compiled(result, snapshot) -> {
-            diagnostics: jet_driver_present_diagnostics(result.diagnostics, snapshot, result.generated_source_files)
-            errors: jet_cli_errors(diagnostics)
-            if errors.len() > 0 { return jet_cli_inspect_check_failed(job, source, errors) }
-            if result.internal_problem != None { return jet_cli_ice(result.internal_problem ?? "") }
-            jet_cli_inspect_footprint_report(job, result)
+            diagnostics: verbs.present_diagnostics(result.diagnostics, snapshot, result.generated_source_files)
+            errors: errors2(diagnostics)
+            if errors.len() > 0 { return check_failed(job, source, errors) }
+            if result.internal_problem != None { return ice2(result.internal_problem ?? "") }
+            report7(job, result)
         }
     }
+}
 }

@@ -15,23 +15,23 @@
 // prototypes reports E3208.
 
 /// One declared C opaque handle and its consuming destructor function.
-CHandleSpec: struct {
+HandleSpec: struct {
     typedef_name: String,
     jet_name: String,
     close_fn: String,
 }
 
 /// One parsed field of a complete `#Layout(c)` struct.
-CRecordField: struct {
+RecordField: struct {
     name: String,
     ty: String,
 }
 
 /// One complete C struct represented as a checked `#Layout(c)` Jet struct.
-CRecordDef: struct {
+RecordDef: struct {
     c_name: String,
     jet_name: String,
-    fields: [CRecordField],
+    fields: [RecordField],
 }
 
 /// One typed parameter of a bound C function. `lend` names the wrapper's
@@ -41,7 +41,7 @@ CRecordDef: struct {
 /// length parameter that C reads as its element count; the wrapper takes no
 /// such parameter and passes the list's own length. Both are empty for every
 /// other parameter.
-CBoundParam: struct {
+BoundParam: struct {
     name: String,
     ty: String,
     lend: String,
@@ -49,21 +49,21 @@ CBoundParam: struct {
 }
 
 /// One successfully mapped C function prototype.
-CBoundFunction: struct {
+BoundFunction: struct {
     jet_name: String,
     c_symbol: String,
-    params: [CBoundParam],
+    params: [BoundParam],
     return_type: String,
 }
 
 /// One prototype skipped because a type or construct is outside the safe subset.
-CSkippedProto: struct {
+SkippedProto: struct {
     name: String,
     reason: String,
 }
 
 /// Complete compile-time plan parsed from a `CHeader{ ... }` DSL body.
-CHeaderPlan: struct {
+HeaderPlan: struct {
     library: String,
     dep_key: String,
     dep_spec: String,
@@ -72,10 +72,10 @@ CHeaderPlan: struct {
     transitive_links: [String],
     target: String,
     toolchain_fingerprint: String,
-    handles: [CHandleSpec],
-    records: [CRecordDef],
-    bound: [CBoundFunction],
-    skipped: [CSkippedProto],
+    handles: [HandleSpec],
+    records: [RecordDef],
+    bound: [BoundFunction],
+    skipped: [SkippedProto],
     raw_source: String,
 }
 
@@ -104,7 +104,7 @@ priv CNameRow: struct {
 priv CTypeCatalog: struct {
     aliases: [CAliasRow],
     names: [CNameRow],
-    records: [CRecordDef],
+    records: [RecordDef],
 }
 
 priv C_CALLBACK_MARKER: "__jet_callback__"
@@ -731,8 +731,8 @@ priv c_catalog_map_callback: fn(catalog: CTypeCatalog, c_type: String) -[]> Stri
     Val("fn({params.join(", ")}) -> {res}")
 }
 
-priv c_build_catalog: fn(declarations: [String], handles: [CHandleSpec]) -[]> CTypeCatalog {
-    ^catalog: CTypeCatalog{aliases: [CAliasRow]{}, names: [CNameRow]{}, records: [CRecordDef]{}}
+priv c_build_catalog: fn(declarations: [String], handles: [HandleSpec]) -[]> CTypeCatalog {
+    ^catalog: CTypeCatalog{aliases: [CAliasRow]{}, names: [CNameRow]{}, records: [RecordDef]{}}
     ^used: [String]{}
     loop h in handles { used.push(h.jet_name.copy()) }
     ^raw_records: [{jet_name: String, record: CRawRecord}]{}
@@ -759,7 +759,7 @@ priv c_build_catalog: fn(declarations: [String], handles: [CHandleSpec]) -[]> CT
     loop entry in raw_records {
         decls: c_split_declarations(entry.record.body)
         if decls.len() == 0 { skip }
-        ^fields: [CRecordField]{}
+        ^fields: [RecordField]{}
         ^valid: true
         loop i in 0..<decls.len() {
             d: decls[i].trim()
@@ -776,17 +776,17 @@ priv c_build_catalog: fn(declarations: [String], handles: [CHandleSpec]) -[]> CT
                 valid = false
                 break
             }
-            fields.push(CRecordField{name: c_snake_name(split.name, "field"), ty: mapped})
+            fields.push(RecordField{name: c_snake_name(split.name, "field"), ty: mapped})
         }
         if valid && fields.len() > 0 {
             c_name: if entry.record.alias != "" { entry.record.alias.copy() } else { entry.record.struct_tag.copy() }
-            catalog.records.push(CRecordDef{c_name: c_name, jet_name: entry.jet_name.copy(), fields: fields})
+            catalog.records.push(RecordDef{c_name: c_name, jet_name: entry.jet_name.copy(), fields: fields})
         }
     }
     catalog
 }
 
-priv c_handle_for_type: fn(handles: [CHandleSpec], c_type: String) -[]> CHandleSpec? {
+priv c_handle_for_type: fn(handles: [HandleSpec], c_type: String) -[]> HandleSpec? {
     base: c_pointer_base(c_type).base
     loop h in handles {
         if h.typedef_name == base || h.jet_name == base { return Val(h.copy()) }
@@ -799,7 +799,7 @@ priv C_COUNT_WIDTHS: [String]{"I8", "U8", "I16", "U16", "I32", "U32", "I64", "U6
 
 // Whether `c_type` points at elements a length parameter can count: one
 // level of pointer to a scalar or a record that isn't a declared handle.
-priv c_is_countable_pointer: fn(c_type: String, catalog: CTypeCatalog, handles: [CHandleSpec]) -[]> Bool {
+priv c_is_countable_pointer: fn(c_type: String, catalog: CTypeCatalog, handles: [HandleSpec]) -[]> Bool {
     if c_handle_for_type(handles, c_type) != None { return false }
     ptr: c_pointer_base(c_type)
     if ptr.depth != 1 { return false }
@@ -833,7 +833,7 @@ priv c_quoted_names: fn(names: [String], at: [Int]) -[]> String {
 //   `const char *`, which C reads up to its NUL and crosses as a `String`;
 // - every other shape is ambiguous, and `reason` says why, so the prototype
 //   is skipped rather than paired by position.
-priv c_pair_counts: fn(proto: CProto, catalog: CTypeCatalog, handles: [CHandleSpec]) -[]> {counts: [Int], reason: String} {
+priv c_pair_counts: fn(proto: CProto, catalog: CTypeCatalog, handles: [HandleSpec]) -[]> {counts: [Int], reason: String} {
     ^counts: [Int]{}
     ^names: [String]{}
     ^lists: [Int]{}
@@ -895,7 +895,7 @@ priv c_pair_counts: fn(proto: CProto, catalog: CTypeCatalog, handles: [CHandleSp
     {counts: counts, reason: ""}
 }
 
-priv c_map_value_type: fn(c_type: String, catalog: CTypeCatalog, handles: [CHandleSpec]) -[]> String? {
+priv c_map_value_type: fn(c_type: String, catalog: CTypeCatalog, handles: [HandleSpec]) -[]> String? {
     if c_catalog_map_callback(catalog, c_type) == .Val(cb) { return Val(cb) }
     if c_handle_for_type(handles, c_type) == .Val(h) { return Val(h.jet_name.copy()) }
     ptr: c_pointer_base(c_type)
@@ -912,7 +912,7 @@ priv c_map_value_type: fn(c_type: String, catalog: CTypeCatalog, handles: [CHand
 // copy of the caller's value. `count` is the C index of the length parameter
 // that `c_pair_counts` gave this parameter, or -1; the result keeps it only
 // on a list.
-priv c_map_param_type: fn(proto: CProto, count: Int, c_type: String, catalog: CTypeCatalog, handles: [CHandleSpec]) -[]> {ok: Bool, value: String, by_address: Bool, count: Int} {
+priv c_map_param_type: fn(proto: CProto, count: Int, c_type: String, catalog: CTypeCatalog, handles: [HandleSpec]) -[]> {ok: Bool, value: String, by_address: Bool, count: Int} {
     if c_handle_for_type(handles, c_type) == .Val(h) {
         access: if h.close_fn == proto.name { "^^" } else { "^" }
         return {ok: true, value: "{access}{h.jet_name}", by_address: false, count: -1}
@@ -962,7 +962,7 @@ priv c_map_param_type: fn(proto: CProto, count: Int, c_type: String, catalog: CT
     {ok: false, value: "type `{c_type.trim()}` isn't bindable", by_address: false, count: -1}
 }
 
-priv c_parse_handle_directive: fn(value: String) -[]> CHandleSpec? {
+priv c_parse_handle_directive: fn(value: String) -[]> HandleSpec? {
     words: c_words(value)
     if words.len() < 3 { return None }
     typedef_name: c_strip_quotes(words[0])
@@ -976,11 +976,11 @@ priv c_parse_handle_directive: fn(value: String) -[]> CHandleSpec? {
         }
     }
     if !c_is_ident(close_fn) { return None }
-    Val(CHandleSpec{typedef_name: typedef_name.copy(), jet_name: c_pascal_name(typedef_name, "CHandle"), close_fn: close_fn})
+    Val(HandleSpec{typedef_name: typedef_name.copy(), jet_name: c_pascal_name(typedef_name, "CHandle"), close_fn: close_fn})
 }
 
 /// Parses a `CHeader{ ... }` DSL body into a `CHeaderPlan` and semantic tokens.
-c_header_parse_body: fn(raw: String) -[]> DSLParseResult<CHeaderPlan, DSLSlot> {
+header_parse_body: fn(raw: String) -[]> DSLParseResult<HeaderPlan, DSLSlot> {
     ^library: ""
     ^dep_key: ""
     ^dep_spec: "c@system"
@@ -989,7 +989,7 @@ c_header_parse_body: fn(raw: String) -[]> DSLParseResult<CHeaderPlan, DSLSlot> {
     ^transitive_links: [String]{}
     ^target: ""
     ^toolchain: ""
-    ^handles: [CHandleSpec]{}
+    ^handles: [HandleSpec]{}
     ^header_lines: [String]{}
     ^tokens: [DSLToken]{}
     ^offset: 0
@@ -1049,15 +1049,15 @@ c_header_parse_body: fn(raw: String) -[]> DSLParseResult<CHeaderPlan, DSLSlot> {
     ^used_names: [String]{}
     loop h in handles { used_names.push(h.jet_name.copy()) }
     loop r in catalog.records { used_names.push(r.jet_name.copy()) }
-    ^bound: [CBoundFunction]{}
-    ^skipped: [CSkippedProto]{}
+    ^bound: [BoundFunction]{}
+    ^skipped: [SkippedProto]{}
     loop decl in declarations {
         proto: c_parse_prototype(decl) ?? skip
         ^ret_jet: ""
         ret_norm: c_normalize_type(proto.ret)
         if ret_norm != "void" {
             mapped_ret: c_map_value_type(proto.ret, catalog, handles) ?? {
-                skipped.push(CSkippedProto{name: proto.name.copy(), reason: "return type `{proto.ret.trim()}` isn't bindable"})
+                skipped.push(SkippedProto{name: proto.name.copy(), reason: "return type `{proto.ret.trim()}` isn't bindable"})
                 skip
             }
             ret_jet = mapped_ret
@@ -1066,10 +1066,10 @@ c_header_parse_body: fn(raw: String) -[]> DSLParseResult<CHeaderPlan, DSLSlot> {
         // whose count is ambiguous is skipped for that, not for lacking one.
         pairing: c_pair_counts(proto, catalog, handles)
         if pairing.reason != "" {
-            skipped.push(CSkippedProto{name: proto.name.copy(), reason: pairing.reason.copy()})
+            skipped.push(SkippedProto{name: proto.name.copy(), reason: pairing.reason.copy()})
             skip
         }
-        ^params: [CBoundParam]{}
+        ^params: [BoundParam]{}
         ^counts: [Int]{}
         ^used_params: [String]{}
         ^skip_reason: ""
@@ -1087,11 +1087,11 @@ c_header_parse_body: fn(raw: String) -[]> DSLParseResult<CHeaderPlan, DSLSlot> {
                 break
             }
             lend: if mapped_param.by_address { c_unique_name(^used_params, "{pname}_copy") } else { "" }
-            params.push(CBoundParam{name: pname, ty: mapped_param.value.copy(), lend: lend, count: ""})
+            params.push(BoundParam{name: pname, ty: mapped_param.value.copy(), lend: lend, count: ""})
             counts.push(mapped_param.count)
         }
         if skip_reason != "" {
-            skipped.push(CSkippedProto{name: proto.name.copy(), reason: skip_reason})
+            skipped.push(SkippedProto{name: proto.name.copy(), reason: skip_reason})
             skip
         }
         // A C parameter index is its bound parameter index, so a list names
@@ -1100,9 +1100,9 @@ c_header_parse_body: fn(raw: String) -[]> DSLParseResult<CHeaderPlan, DSLSlot> {
             if counts[at] >= 0 { params[at].count = params[counts[at]].name.copy() }
         }
         fn_name: c_unique_name(^used_names, c_snake_name(proto.name, "function"))
-        bound.push(CBoundFunction{jet_name: fn_name, c_symbol: proto.name.copy(), params: params, return_type: ret_jet})
+        bound.push(BoundFunction{jet_name: fn_name, c_symbol: proto.name.copy(), params: params, return_type: ret_jet})
     }
-    plan: CHeaderPlan{
+    plan: HeaderPlan{
         library: library,
         dep_key: dep_key,
         dep_spec: dep_spec,
@@ -1117,9 +1117,9 @@ c_header_parse_body: fn(raw: String) -[]> DSLParseResult<CHeaderPlan, DSLSlot> {
         skipped: skipped,
         raw_source: raw.copy(),
     }
-    DSLParseResult<CHeaderPlan, DSLSlot>{shape: Val(plan), holes: [DSLHoleSpec<DSLSlot>]{}, tokens: tokens, errors: [DSLError]{}}
+    DSLParseResult<HeaderPlan, DSLSlot>{shape: Val(plan), holes: [DSLHoleSpec<DSLSlot>]{}, tokens: tokens, errors: [DSLError]{}}
 }
 
-c_bridge_snake_ident: fn(raw: String, fallback: String) -[]> String {
+bridge_snake_ident: fn(raw: String, fallback: String) -[]> String {
     c_snake_name(raw, fallback)
 }

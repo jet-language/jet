@@ -1,27 +1,31 @@
 use {
-    jet_parser.[parse_generated_source]
-    jet_foundation.[ASTTables, ExprNode, StmtNode, UnitFamilyDef, ast_expr_enum_lit, ast_expr_kind, ast_expr_lambda, ast_name_text, ast_stmt_expr, ast_stmt_kind]
+    entry_mod: jet_parser.entry
+    foundation: jet_foundation.common
     // The standard unit catalog as the compiler embeds it (JetSema's generated
     // prelude source).
-    jet_sema.[SEMA_PRELUDE_UNITS_SOURCE]
+    prelude_units: jet_sema.prelude_units
+}
+use {
+    names_mod: jet_foundation.names
+    support
 }
 
 // The value a one-expression body's statement holds.
-callable_body_value: fn(tables: ASTTables, statement: StmtNode) -> ExprNode {
-    if ast_stmt_kind(tables, statement) != .Expr { panic("expected an expression statement") }
-    ast_stmt_expr(tables, statement).expr
+callable_body_value: fn(tables: foundation.ASTTables, statement: foundation.StmtNode) -> foundation.ExprNode {
+    if foundation.ast_stmt_kind(tables, statement) != .Expr { panic("expected an expression statement") }
+    foundation.ast_stmt_expr(tables, statement).expr
 }
 
 #Test("lambda_callable_interface_parses_only_parameters_and_effects") {
-    parsed: parser_test_parsed(
+    parsed: support.parser_test_parsed(
         `run: fn() {
     f: fn(n: Int) -[IO]> { print(n) }
 }
 `,
     )
-    initializer: parser_test_binding(parsed.program.tables, parser_test_function(parsed, "run")).init
-    if ast_expr_kind(parsed.program.tables, initializer) != .Lambda { panic("stored lambda") }
-    lambda: ast_expr_lambda(parsed.program.tables, initializer).lambda
+    initializer: support.parser_test_binding(parsed.program.tables, support.parser_test_function(parsed, "run")).init
+    if foundation.ast_expr_kind(parsed.program.tables, initializer) != .Lambda { panic("stored lambda") }
+    lambda: foundation.ast_expr_lambda(parsed.program.tables, initializer).lambda
     effects: lambda.effects ?? panic("lambda effect row")
     ^names: [String]{}
     loop entry in effects { names.push(entry.name.copy()) }
@@ -42,7 +46,7 @@ callable_body_value: fn(tables: ASTTables, statement: StmtNode) -> ExprNode {
 `,
     ] {
         ^codes: [String]{}
-        loop diagnostic in parser_test_errors(source) {
+        loop diagnostic in support.parser_test_errors(source) {
             if diagnostic.severity == 1 { codes.push(diagnostic.code.copy()) }
         }
         assert_eq(codes, [String]{"E0003"})
@@ -50,24 +54,24 @@ callable_body_value: fn(tables: ASTTables, statement: StmtNode) -> ExprNode {
 }
 
 #Test("braced_one_expression_bodies_keep_leading_dot_and_todo_values") {
-    parsed: parser_test_parsed(
+    parsed: support.parser_test_parsed(
         `ok: fn() -> Int Err! { .Ok(1) }
 hole: fn() -> Int { #Todo }
 run: fn() {}
 `,
     )
     tables: parsed.program.tables
-    ok: parser_test_function(parsed, "ok").body
-    hole: parser_test_function(parsed, "hole").body
+    ok: support.parser_test_function(parsed, "ok").body
+    hole: support.parser_test_function(parsed, "hole").body
     assert_eq(ok.len(), 1)
     assert_eq(hole.len(), 1)
     ok_value: callable_body_value(tables, ok[0])
-    assert(ast_expr_kind(tables, ok_value) == .EnumLit && ast_expr_enum_lit(tables, ok_value).leading_dot)
-    assert(ast_expr_kind(tables, callable_body_value(tables, hole[0])) == .Todo)
+    assert(foundation.ast_expr_kind(tables, ok_value) == .EnumLit && foundation.ast_expr_enum_lit(tables, ok_value).leading_dot)
+    assert(foundation.ast_expr_kind(tables, callable_body_value(tables, hole[0])) == .Todo)
 }
 
 #Test("shared_match_part_walk_parses_text_and_bytes") {
-    _: parser_test_program(
+    _: support.parser_test_program(
         `
 run: fn() {
     text: "prefix-42-suffix"
@@ -86,9 +90,9 @@ run: fn() {
 }
 
 #Test("standard_units_source_parses_with_unique_members_and_provenance") {
-    parsed: parse_generated_source(SEMA_PRELUDE_UNITS_SOURCE.bytes())
+    parsed: entry_mod.parse_generated_source(prelude_units.SOURCE.bytes())
     assert(parsed.diagnostics.is_empty())
-    ^families: [UnitFamilyDef]{}
+    ^families: [foundation.UnitFamilyDef]{}
     loop item in parsed.program.items {
         if item == .UnitFamily(family) { families.push(family) }
     }
@@ -101,7 +105,7 @@ run: fn() {
     loop family in families {
         ^names: [String]{}
         loop member in family.members {
-            member_name: ast_name_text(parsed.names, member.name)
+            member_name: names_mod.ast_name_text(parsed.names, member.name)
             assert(!names.contains(member_name))
             names.push(member_name.copy())
             assert(member.scale.numerator != 0)
@@ -149,26 +153,26 @@ else -> return cp
 
 #Test("statement_guard_tables_do_not_reparse_as_tail_values") {
     table: parser_test_statement_guard_tree(10)
-    parsed: parser_test_parsed("mapping: fn(cp: I64) -> I64 {{\n{table}}}\n")
-    body: parser_test_function(parsed, "mapping").body
+    parsed: support.parser_test_parsed("mapping: fn(cp: I64) -> I64 {{\n{table}}}\n")
+    body: support.parser_test_function(parsed, "mapping").body
     assert_eq(body.len(), 1)
-    assert(ast_stmt_kind(parsed.program.tables, body[0]) == .Switch)
-    _: parser_test_diagnostic(parser_test_errors(`run: fn() { value: if { true -> return 1 else -> 2 } }`), "E0003")
+    assert(foundation.ast_stmt_kind(parsed.program.tables, body[0]) == .Switch)
+    _: support.parser_test_diagnostic(support.parser_test_errors(`run: fn() { value: if { true -> return 1 else -> 2 } }`), "E0003")
 }
 
 #Test("statement_guard_tables_in_value_and_fallback_blocks_parse_once") {
     table: parser_test_statement_guard_tree(8)
-    parsed: parser_test_parsed("mapping: fn(cp: I64) -> I64 {{\nvalue: if true {{\n{table}cp\n}} else {{ cp }}\nother: None ?? {{\n{table}cp\n}}\nvalue\n}}\n")
-    _: parser_test_binding(parsed.program.tables, parser_test_function(parsed, "mapping"))
+    parsed: support.parser_test_parsed("mapping: fn(cp: I64) -> I64 {{\nvalue: if true {{\n{table}cp\n}} else {{ cp }}\nother: None ?? {{\n{table}cp\n}}\nvalue\n}}\n")
+    _: support.parser_test_binding(parsed.program.tables, support.parser_test_function(parsed, "mapping"))
 }
 
 #Test("braced_control_arms_remain_value_branches") {
-    parsed: parser_test_parsed(
+    parsed: support.parser_test_parsed(
         `mapping: fn(cp: I64) -> I64 {
     if { (cp < I64{0}) -> { return cp } else -> cp }
 }
 `,
     )
-    body: parser_test_function(parsed, "mapping").body
-    assert(ast_expr_kind(parsed.program.tables, callable_body_value(parsed.program.tables, body[body.len() - 1])) == .If)
+    body: support.parser_test_function(parsed, "mapping").body
+    assert(foundation.ast_expr_kind(parsed.program.tables, callable_body_value(parsed.program.tables, body[body.len() - 1])) == .If)
 }

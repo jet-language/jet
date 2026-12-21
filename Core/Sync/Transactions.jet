@@ -1,0 +1,64 @@
+// core.sync.transactions — the foreign rollback stack for one transaction.
+// Each capture allocation starts with this link. Its address is an opaque
+// token here; only the caller knows the types of the arguments that follow.
+// These operations must not allocate, stop or call user code during unwind.
+use {
+    builtin: jet_builtins
+}
+
+priv TransactionHook: struct {
+    previous: I64,
+    site: I64,
+}
+
+#Builtin.Role(.TransactionHookPush) priv __transaction_hook_push: fn(head: ^I64, address: I64, site: I64) -> TransactionHook {
+    hook: TransactionHook{previous: head, site: site}
+    head = address
+    hook
+}
+
+// Sites are nonnegative. Complementing one retires the call but leaves its
+// layout recoverable until the captures have been dropped, even if the
+// inverse stops and the same stack is drained again.
+#Builtin.Role(.TransactionHookSite) priv __transaction_hook_site: fn(hook: TransactionHook) -> I64 {
+    if hook.site < (I64{0}) { ~hook.site } else { hook.site }
+}
+
+#Builtin.Role(.TransactionHookClaim) priv __transaction_hook_claim: fn(hook: ^TransactionHook) -> Bool {
+    if hook.site < (I64{0}) { return false }
+    hook.site = ~hook.site
+    true
+}
+
+#Builtin.Role(.TransactionHookPop) priv __transaction_hook_pop: fn(head: ^I64, hook: TransactionHook) {
+    head = hook.previous
+}
+
+#Test("Rollback claims each registration once and retains its layout on re-entry") {
+    ^head: I64{0}
+    ^first: __transaction_hook_push(^head, I64{8}, I64{0})
+    ^second: __transaction_hook_push(^head, I64{24}, I64{0})
+    assert_eq(head, I64{24})
+    assert(__transaction_hook_claim(^second))
+    assert(!__transaction_hook_claim(^second))
+    assert_eq(__transaction_hook_site(second), I64{0})
+    __transaction_hook_pop(^head, second)
+    assert_eq(head, I64{8})
+    assert(__transaction_hook_claim(^first))
+    __transaction_hook_pop(^head, first)
+    assert_eq(head, I64{0})
+}
+
+#Test("Commit unlinks unclaimed hooks without disturbing an outer transaction") {
+    ^outer: I64{0}
+    ^inner: I64{0}
+    ^saved: __transaction_hook_push(^outer, I64{8}, I64{3})
+    committed: __transaction_hook_push(^inner, I64{24}, I64{1})
+    __transaction_hook_pop(^inner, committed)
+    assert_eq(inner, I64{0})
+    assert_eq(outer, I64{8})
+    assert(__transaction_hook_claim(^saved))
+    assert_eq(__transaction_hook_site(saved), I64{3})
+    __transaction_hook_pop(^outer, saved)
+    assert_eq(outer, I64{0})
+}

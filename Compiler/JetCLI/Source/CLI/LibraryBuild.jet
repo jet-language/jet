@@ -8,155 +8,61 @@
 // export for the host. `name` is the package's Library output's `name:`,
 // else its key, else the entry's stem. Loadable outputs additionally seal
 // a shared image of the same members into a pinned `<name>.jetlib`.
+use inspect_build
 use {
     cli_files: core.files
     cli_sys: core.sys
-    jet_pkg_model.[JET_VERSION]
-    jet_lexer.[lex_config, token_decoded, TOKEN_IDENT, TOKEN_COLON, TOKEN_LBRACE, TOKEN_TRUE]
-    jet_backend.[x64_fault_report_object, x64_static_archive]
-    jet_driver.[
-        JetDriverSourceDocument,
-        JetDriverCompileMode,
-        JetDriverVerbOutput,
-        JET_DRIVER_EXIT_OK,
-        JET_DRIVER_EXIT_USAGE,
-        JET_DRIVER_EXIT_USER_ERROR,
-        jet_driver_check_failures,
-        jet_driver_entry_root_path,
-        jet_driver_present_diagnostics,
-        jet_driver_report_problems,
-    ]
-    jet_foundation.[
-        AccessConvention, BuildOptions, CompilerThreads, FnBody, Interner, TypeID,
-        JETLIB_ABI_IDENTITY,
-        JetLibArtifact, JetLibExport, JetLibIdentity, JetLibScalar, JetLibStamp,
-        build_option_int, build_options_list, build_options_value,
-        foundation_json_quote, pkg_jetlib_c_symbol, pkg_jetlib_validate_load_metadata,
-        record_blob_key, stable_id, type_is_none, type_syntax, type_view,
-    ]
-    jet_ir.[IRExportABI, IRExportLayout, IRLibraryExportRow, ir_c_primitive, ir_c_export_result, ir_x64_compile_module, ir_x64_library_object]
+    shared4: jet_pkg_model.shared4
+    terminators: jet_lexer.terminators
+    static_link: jet_backend.static_link
+    source_documents: jet_driver.source_documents
+    foundation: jet_foundation.common
+    build_library_mod: jet_ir.build_library
 }
-
-// Build the Library of `file` (whose bytes are `source`) under `options`
-// (moved in). A compile that reaches its object ends the process
-// (jet_cli_finish); a refusal before it returns.
-jet_cli_build_library: fn(file: String, source: String, color: Bool, options: ^^BuildOptions, threads: Int?, trace_sink: JetCLITraceSink?) -[Env, FS, Exec, IO, Net, Time, Rand, FFI, State, Context.Read]> JetDriverVerbOutput Err! {
-    owned: options.move()
-    // A Library's native projections are this machine's: a cross-target
-    // request is refused before anything is compiled or written.
-    if build_options_value(owned, "os") == "web" || owned.target_machine != "" {
-        return jet_cli_report_output("", "E1341", "A Library requests a native target other than this machine", "`jet build --lib` builds the static archive and C header of this machine's native ABI, and no checked projection exists for another target", "drop `--target`, or build the program without `--lib`", color, JET_DRIVER_EXIT_USER_ERROR)
-    }
-    opt: jet_cli_opt_options(jet_cli_native_level(owned), owned)
-    debug_info: build_options_value(owned, "debug_info") != "false"
-    explicit_name: build_options_value(owned, "output_name")
-    name: if explicit_name != "" { explicit_name } else { jet_cli_library_name(file, source) }
-    if name == "" || name.contains("/") || name.contains("\\") {
-        return jet_cli_report_output("", "E1341", "the Library name `{name}` can't name a file", jet_cli_why("E1341"), "give the package's Library output a `name:` of letters, digits, `_` and `-`", color, JET_DRIVER_EXIT_USER_ERROR)
-    }
-    if jet_cli_library_binding_refusal(file, source, color) == .Val(refused) {
-        return refused
-    }
-    if trace_sink == .Val(sink) { sink.begin("sources", "", -1, -1) }
-    // The compile is the runtime library's (Request.jet
-    // jet_cli_compile_prepared): a library has no entry function, and it
-    // checks and builds every Core body it calls, since its object carries
-    // them.
-    prepared: jet_cli_prepare_overlays(file, file, [JetDriverSourceDocument]{}, color, threads, JetDriverCompileMode.Doc)
-    if trace_sink == .Val(sink) { sink.end("sources", jet_cli_prepared_file_count(prepared)) }
-    ^output: JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
-    if prepared.move() == {
-        .Refused(refusal) -> { output = refusal }
-        .Prepared(request, snapshot) -> {
-            directory: jet_cli_output_dir_path(snapshot, owned)
-            ^selected: request
-            selected.trace_sink = jet_cli_trace_boxed(trace_sink)
-            if owned.profile != "" { selected.profile = owned.profile.copy() }
-            selected.type_info = build_options_value(owned, "type_info")
-            selected.polymorph_depth = build_option_int(build_options_value(owned, "polymorph_depth")) ?? 64
-            selected.cpu_features = build_options_list(owned, "cpu_features")
-            selected.eval_config.max_collection_len = build_option_int(build_options_value(owned, "comptime_array_limit")) ?? 1000000
-            selected.setting_overrides = owned.settings.move()
-            selected.release_state_aside = true
-            // The request's threads, which the IR build and machine code
-            // compile on too.
-            compiler_threads: CompilerThreads{cap: selected.compiler_threads.cap.copy(), cores: selected.compiler_threads.cores, memory_available: selected.compiler_threads.memory_available.copy()}
-            front: jet_cli_lowering_inputs(selected, trace_sink)!
-            result: front.compile.move()
-            errors: jet_driver_present_diagnostics(jet_driver_check_failures(result.diagnostics), snapshot, result.generated_source_files)
-            if errors.len() > 0 {
-                jet_cli_finish(JetDriverVerbOutput{stdout: "", stderr: jet_driver_report_problems(file, source, errors, color, true), exit_code: JET_DRIVER_EXIT_USER_ERROR}, trace_sink)
-            }
-            if result.internal_problem == .Val(problem) {
-                jet_cli_finish(jet_cli_ice(problem), trace_sink)
-            }
-            if !result.complete {
-                jet_cli_finish(jet_cli_ice("the Jet compiler stopped before finishing `{file}`"), trace_sink)
-            }
-            checked: front.inputs.move() ?? jet_cli_finish(jet_cli_ice("the Jet compiler finished `{file}` without its checked functions"), trace_sink)
-            ^rows: jet_cli_library_export_rows(checked)
-            if rows.len() == 0 {
-                jet_cli_finish(jet_cli_report_output("", "E1341", "`{file}` exports no function, so its Library would be empty", jet_cli_why("E1341"), "mark the functions a C host calls with `#Export(c)`", color, JET_DRIVER_EXIT_USER_ERROR), trace_sink)
-            }
-            loadable: jet_cli_library_loadable(file, source)
-            signatures: jet_cli_library_signatures(checked.interner, ^rows, checked.functions, loadable)
-            built: jet_cli_library_ir(checked, rows, [String]{}, opt, false, compiler_threads, trace_sink)!
-            if built.issues.len() > 0 {
-                jet_cli_finish(jet_cli_ice("the Library of `{file}` failed to lower: {built.issues.join("; ")}"), trace_sink)
-            }
-            surface: jet_cli_library_surface(signatures, built.library.abis)
-            if trace_sink == .Val(sink) { sink.begin("ir.x64", "", -1, -1) }
-            compiled: ir_x64_compile_module(built.library.program.move(), built.threads)
-            if trace_sink == .Val(sink) { sink.end("ir.x64", compiled.functions.len()) }
-            if trace_sink == .Val(sink) { sink.begin("ir.object", "", -1, -1) }
-            object: ir_x64_library_object(compiled, built.library.exports, built.library.data, debug_info, true)
-            if trace_sink == .Val(sink) { sink.end("ir.object", object.bytes.len()) }
-            if object.errors.len() > 0 {
-                jet_cli_finish(jet_cli_ice("the Library object of `{file}` failed: {object.errors.join("; ")}"), trace_sink)
-            }
-            runtime_dir: jet_cli_runtime_dir()
-            runtime: jet_cli_runtime_bytes(runtime_dir, JET_CLI_RUNTIME_OBJECT_FILE) !! jet_cli_finish(jet_cli_native_report(file, "build", JetCLINativeFailure.Runtime{what: "couldn't read the Jet runtime object: {err.message}"}, color), trace_sink)
-            // Stage and link the same members we publish for static callers.
-            if jet_cli_build_dir(directory, color) == .Val(refused) {
-                jet_cli_finish(refused, trace_sink)
-            }
-            jet_cli_library_publish(directory, name, surface, object.bytes, runtime, loadable) !! jet_cli_finish(jet_cli_build_failed(err.message, jet_cli_why("E2105"), "check the native C toolchain and output directory", color), trace_sink)
-            jet_cli_record_build_options(jet_driver_entry_root_path(snapshot), owned.profile, owned.values)
-            jet_cli_finish(JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}, trace_sink)
-        }
-    }
-    // Reached only by a refusal: a value-returning verb never ends in its
-    // Never exit call.
-    output
+use {
+    archive_mod: jet_backend.archive_mod
+    build_options: jet_foundation.build_options
+    json_mod: jet_foundation.json
+    lexer: jet_lexer.shared
+    lib: jet_foundation.jet_lib
+    pipeline: jet_driver.pipeline
+    record_codec: jet_foundation.record_codec
+    shared3: jet_ir.shared3
+    shared4_mod: jet_driver.shared4
+    stable_id_mod: jet_foundation.stable_id
+    threads_mod: jet_foundation.threads
+    type_views: jet_foundation.type_views
+    verbs: jet_driver.verbs
+    x64_module: jet_ir.x64_module
 }
 
 // The name a Library's files carry: the `name:` of the first Library output
 // of the package `file` (whose bytes are `source`) compiles under, else
 // that output's key; the stem of `file` when the package has no Library
 // output or `file` is a loose file.
-jet_cli_library_name: fn(file: String, source: String) -[FS]> String {
-    manifest: jet_cli_file_manifest(file, source) ?? return jet_cli_stem(file)
+library_name: fn(file: String, source: String) -[FS]> String {
+    manifest: shared5.file_manifest2(file, source) ?? return shared5.stem2(file)
     loop output in manifest.outputs {
         if output.kind == "Library" { return output.artifact.copy() ?? output.name.copy() }
     }
-    jet_cli_stem(file)
+    shared5.stem2(file)
 }
 
 // The foreign projections a Library's `bindings:` may name: one closed set,
 // so an unknown name is refused rather than guessed at.
-JET_CLI_LIBRARY_BINDINGS: [String]{"c", "python", "swift"}
+LIBRARY_BINDINGS: [String]{"c", "python", "swift"}
 
 // The E1341 refusal of the first `bindings:` name of the first Library
 // output of the package `file` (whose bytes are `source`) compiles under
 // that isn't in JET_CLI_LIBRARY_BINDINGS; None when every name is, and for a
 // loose file.
-jet_cli_library_binding_refusal: fn(file: String, source: String, color: Bool) -[FS]> JetDriverVerbOutput? {
-    manifest: jet_cli_file_manifest(file, source) ?? return None
+library_binding_refusal: fn(file: String, source: String, color: Bool) -[FS]> verbs.VerbOutput? {
+    manifest: shared5.file_manifest2(file, source) ?? return None
     loop output in manifest.outputs {
         if output.kind != "Library" { skip }
         loop binding in output.bindings {
-            if !JET_CLI_LIBRARY_BINDINGS.contains(binding) {
-                return Val(jet_cli_report_output("", "E1341", "A Library requests an unsupported `{binding}` binding", "A Library generates only its closed set of checked foreign projections, and an unknown name has none it could emit safely", "Use `c`, `python`, or `swift`, or remove the unsupported binding", color, JET_DRIVER_EXIT_USER_ERROR))
+            if !LIBRARY_BINDINGS.contains(binding) {
+                return Val(shared5.report_output("", "E1341", "A Library requests an unsupported `{binding}` binding", "A Library generates only its closed set of checked foreign projections, and an unknown name has none it could emit safely", "Use `c`, `python`, or `swift`, or remove the unsupported binding", color, verbs.EXIT_USER_ERROR2))
             }
         }
         return None
@@ -164,31 +70,31 @@ jet_cli_library_binding_refusal: fn(file: String, source: String, color: Bool) -
     None
 }
 
-jet_cli_library_untag: fn(interner: Interner, tid: TypeID) -> TypeID {
+library_untag: fn(interner: foundation.Interner, tid: foundation.TypeID) -> foundation.TypeID {
     ^cur: tid
     loop {
-        if type_view(interner, cur) == .Tagged(_, inner) { cur = inner } else { return cur }
+        if type_views.type_view(interner, cur) == .Tagged(_, inner) { cur = inner } else { return cur }
     }
 }
 
 // Entry's output summary retains bindings but not loadable. Read the flag
 // only inside the selected Library body, never from comments or literals.
-jet_cli_library_loadable: fn(file: String, source: String) -[FS]> Bool {
-    manifest: jet_cli_file_manifest(file, source) ?? return false
+library_loadable: fn(file: String, source: String) -[FS]> Bool {
+    manifest: shared5.file_manifest2(file, source) ?? return false
     text: cli_files.read(manifest.origin) !! return false
-    lexed: lex_config(text.bytes())
-    tokens: jet_cli_significant_tokens(lexed.tokens)
+    lexed: terminators.lex_config(text.bytes())
+    tokens: shared5.significant_tokens(lexed.tokens)
     loop output in manifest.outputs {
         if output.kind != "Library" { skip }
         loop (at, token) in tokens {
-            if token.kind != TOKEN_IDENT || token_decoded(lexed.tables, token) != output.name || at + 4 >= tokens.len() || tokens[at + 1].kind != TOKEN_COLON { skip }
-            kind: if tokens[at + 2].kind == TOKEN_IDENT { at + 2 } else { at + 3 }
-            if tokens[kind].kind != TOKEN_IDENT { skip }
-            if token_decoded(lexed.tables, tokens[kind]) != "Library" || tokens[kind + 1].kind != TOKEN_LBRACE { skip }
-            end: jet_cli_matching_close(tokens, kind + 1)
+            if token.kind != lexer.TOKEN_IDENT || lexer.token_decoded(lexed.tables, token) != output.name || at + 4 >= tokens.len() || tokens[at + 1].kind != lexer.TOKEN_COLON { skip }
+            kind: if tokens[at + 2].kind == lexer.TOKEN_IDENT { at + 2 } else { at + 3 }
+            if tokens[kind].kind != lexer.TOKEN_IDENT { skip }
+            if lexer.token_decoded(lexed.tables, tokens[kind]) != "Library" || tokens[kind + 1].kind != lexer.TOKEN_LBRACE { skip }
+            end: shared5.matching_close(tokens, kind + 1)
             loop i in (kind + 2)..<end {
-                if i + 2 < end && tokens[i].kind == TOKEN_IDENT && token_decoded(lexed.tables, tokens[i]) == "loadable" && tokens[i + 1].kind == TOKEN_COLON {
-                    return tokens[i + 2].kind == TOKEN_TRUE
+                if i + 2 < end && tokens[i].kind == lexer.TOKEN_IDENT && lexer.token_decoded(lexed.tables, tokens[i]) == "loadable" && tokens[i + 1].kind == lexer.TOKEN_COLON {
+                    return tokens[i + 2].kind == lexer.TOKEN_TRUE
                 }
             }
             return false
@@ -198,38 +104,38 @@ jet_cli_library_loadable: fn(file: String, source: String) -[FS]> Bool {
     false
 }
 
-JetCLILibrarySignature: struct {
+LibrarySignature: struct {
     name: String,
     symbol: String,
     params: [String],
-    conventions: [AccessConvention],
+    conventions: [foundation.AccessConvention],
     result: String,
     effects: [String],
     bridge: Bool,
 }
 
-jet_cli_library_type: fn(table: Interner, ty: TypeID) -> String {
-    if type_is_none(ty) { return "void" }
-    primitive: ir_c_primitive(table, ty) ?? return "JetValue"
+library_type: fn(table: foundation.Interner, ty: foundation.TypeID) -> String {
+    if foundation.type_is_none(ty) { return "void" }
+    primitive: build_library_mod.c_primitive(table, ty) ?? return "JetValue"
     if primitive == "Text" { return "JetText" }
-    jet_cli_inline_c_type(type_syntax(table, jet_cli_library_untag(table, ty))) ?? "JetValue"
+    shared5.inline_c_type(foundation.type_syntax(table, library_untag(table, ty))) ?? "JetValue"
 }
 
-jet_cli_library_signatures: fn(table: Interner, rows: ^[IRLibraryExportRow], functions: [FnBody], loadable: Bool) -> [JetCLILibrarySignature] {
-    ^signatures: [JetCLILibrarySignature]{}
+library_signatures: fn(table: foundation.Interner, rows: ^[shared3.LibraryExportRow], functions: [foundation.FnBody], loadable: Bool) -> [LibrarySignature] {
+    ^signatures: [LibrarySignature]{}
     loop function in functions {
         loop i in 0..<rows.len() {
             if rows[i].key != function.key { skip }
-            params: [loop param in function.params { jet_cli_library_type(table, param.ty) }]
-            result: jet_cli_library_type(table, ir_c_export_result(table, function))
+            params: [loop param in function.params { library_type(table, param.ty) }]
+            result: library_type(table, build_library_mod.c_export_result(table, function))
             ^bridge: loadable || result == "JetText" || result == "JetValue" || result == "float" || params.contains("JetText") || params.contains("JetValue") || params.contains("float")
-            if result == "int64_t" && ir_c_primitive(table, ir_c_export_result(table, function)) == Val("Int") { bridge = true }
+            if result == "int64_t" && build_library_mod.c_primitive(table, build_library_mod.c_export_result(table, function)) == Val("Int") { bridge = true }
             loop param in function.params {
-                if ir_c_primitive(table, param.ty) == Val("Int") { bridge = true }
+                if build_library_mod.c_primitive(table, param.ty) == Val("Int") { bridge = true }
             }
             rows[i].bridge = bridge
             effects: if function.effects.maximal { [String]{"*"} } else { function.effects.solved.copy() }
-            signatures.push(JetCLILibrarySignature{
+            signatures.push(LibrarySignature{
                 name: function.name.copy(), symbol: rows[i].symbol.copy(), bridge: bridge,
                 params: params, conventions: [loop param in function.params { param.convention }],
                 result: result, effects: effects,
@@ -239,17 +145,17 @@ jet_cli_library_signatures: fn(table: Interner, rows: ^[IRLibraryExportRow], fun
     signatures
 }
 
-JetCLILibrarySurface: struct {
+LibrarySurface: struct {
     declarations: String,
     adapter: String,
-    exports: [JetLibExport],
+    exports: [lib.Export],
     effects: [String],
 }
 
-jet_cli_library_surface: fn(signatures: [JetCLILibrarySignature], abis: [IRExportABI]) -> JetCLILibrarySurface {
+library_surface: fn(signatures: [LibrarySignature], abis: [build_library_mod.ExportABI]) -> LibrarySurface {
     ^header: [String]{}
     ^code: [String]{}
-    ^exports: [JetLibExport]{}
+    ^exports: [lib.Export]{}
     ^effects: [String]{}
     ^text: false
     ^values: false
@@ -257,47 +163,47 @@ jet_cli_library_surface: fn(signatures: [JetCLILibrarySignature], abis: [IRExpor
         if signature.result == "JetText" || signature.params.contains("JetText") { text = true }
         if signature.result == "JetValue" || signature.params.contains("JetValue") { values = true }
     }
-    if text { header.push(JET_CLI_LIBRARY_TEXT.join("\n")) }
-    if values { header.push(JET_CLI_LIBRARY_VALUE.join("\n")) }
+    if text { header.push(LIBRARY_TEXT.join("\n")) }
+    if values { header.push(LIBRARY_VALUE.join("\n")) }
     loop abi in abis {
         loop sig in signatures {
             if sig.symbol != abi.symbol { skip }
             args: [loop (i, ty) in sig.params {
-                if ty == "JetValue" && sig.conventions[i] == AccessConvention.Move { "JetValue *p{i}" } else { "{ty} p{i}" }
+                if ty == "JetValue" && sig.conventions[i] == foundation.AccessConvention.Move { "JetValue *p{i}" } else { "{ty} p{i}" }
             }]
             listed: if args.len() == 0 { "void" } else { args.join(", ") }
             prototype: "{sig.result} {sig.symbol}({listed})"
             header.push("{prototype};")
             if !sig.bridge { skip }
-            code.push(jet_cli_library_adapter(sig, abi, prototype, ^header))
+            code.push(library_adapter(sig, abi, prototype, ^header))
             loop effect_name in sig.effects {
                 if !effects.contains(effect_name) { effects.push(effect_name.copy()) }
             }
-            ^types: [loop layout in abi.parameters { jet_cli_library_descriptor(layout) }]
-            if abi.result == .Val(result) { types.push(jet_cli_library_descriptor(result)) } else { types.push("void") }
-            ^scalar: JetLibScalar?{None}
+            ^types: [loop layout in abi.parameters { library_descriptor(layout) }]
+            if abi.result == .Val(result) { types.push(library_descriptor(result)) } else { types.push("void") }
+            ^scalar: lib.Scalar?{None}
             if abi.result == .Val(result) {
-                if result.identity == "String" { scalar = Val(JetLibScalar.Text) }
-                if result.identity == "Int" { scalar = Val(JetLibScalar.Int) }
-                if result.identity == "Bool" { scalar = Val(JetLibScalar.Bool) }
-                if result.identity == "Float" { scalar = Val(JetLibScalar.Float) }
+                if result.identity == "String" { scalar = Val(lib.Scalar.Text) }
+                if result.identity == "Int" { scalar = Val(lib.Scalar.Int) }
+                if result.identity == "Bool" { scalar = Val(lib.Scalar.Bool) }
+                if result.identity == "Float" { scalar = Val(lib.Scalar.Float) }
                 loop param in abi.parameters {
                     if param.identity != result.identity { scalar = None }
                 }
             }
             if scalar != None { types.clear() }
-            exports.push(JetLibExport{name: sig.name.copy(), symbol: sig.symbol.copy(), scalar: scalar, types: types,
+            exports.push(lib.Export{name: sig.name.copy(), symbol: sig.symbol.copy(), scalar: scalar, types: types,
                 params: U32{sig.params.len()}, conventions: sig.conventions.copy()})
         }
     }
     assert(signatures.len() == abis.len(), "each Library export needs its checked signature")
-    JetCLILibrarySurface{declarations: header.join("\n"), adapter: code.join("\n"), exports: exports, effects: effects}
+    LibrarySurface{declarations: header.join("\n"), adapter: code.join("\n"), exports: exports, effects: effects}
 }
 
 // JetText borrows input bytes (even for a consuming Jet parameter). A null
 // result is failure, distinct from an owned empty string. JetValue's storage
 // is opaque and its release callback belongs to the originating image.
-JET_CLI_LIBRARY_TEXT: [String]{
+LIBRARY_TEXT: [String]{
     "#ifndef JET_TEXT_DEFINED",
     "#define JET_TEXT_DEFINED",
     "/* Borrow input bytes. Free each non-null result in its producing image. */",
@@ -306,7 +212,7 @@ JET_CLI_LIBRARY_TEXT: [String]{
     "#endif",
 }
 
-JET_CLI_LIBRARY_VALUE: [String]{
+LIBRARY_VALUE: [String]{
     "#ifndef JET_VALUE_DEFINED",
     "#define JET_VALUE_DEFINED",
     "/* Owned result. Value parameters borrow; pointer parameters consume and",
@@ -316,25 +222,25 @@ JET_CLI_LIBRARY_VALUE: [String]{
     "#endif",
 }
 
-jet_cli_library_descriptor: fn(layout: IRExportLayout) -> String {
-    "{layout.identity}:{layout.class}:{layout.size}:{layout.align}:{layout.indirect}:{record_blob_key(layout.schema.bytes())}"
+library_descriptor: fn(layout: shared3.ExportLayout) -> String {
+    "{layout.identity}:{layout.class}:{layout.size}:{layout.align}:{layout.indirect}:{record_codec.record_blob_key(layout.schema.bytes())}"
 }
 
-jet_cli_library_token: fn(layout: IRExportLayout) -> Int {
-    Int{stable_id("type.token", layout.identity) & U64{4611686018427387903}}
+library_token: fn(layout: shared3.ExportLayout) -> Int {
+    Int{stable_id_mod.stable_id("type.token", layout.identity) & U64{4611686018427387903}}
 }
 
 // Only this translation unit sees the Jet x64 convention: aggregate
 // arguments are addresses and an aggregate result is the first address.
-// Scalar boxes, including payload enums, travel in one register instead.
-jet_cli_library_native_type: fn(ty: String, layout: IRExportLayout) -> String {
+// Inline enums follow that convention; fallback boxes use one register.
+library_native_type: fn(ty: String, layout: shared3.ExportLayout) -> String {
     if layout.indirect { return "void *" }
     if ty != "JetValue" { return ty.copy() }
     if layout.class == "Float" { return if layout.size == 4 { "float" } else { "double" } }
     "uint64_t"
 }
 
-jet_cli_library_adapter: fn(sig: JetCLILibrarySignature, abi: IRExportABI, prototype: String, header: ^[String]) -> String {
+library_adapter: fn(sig: LibrarySignature, abi: build_library_mod.ExportABI, prototype: String, header: ^[String]) -> String {
     ^native: [String]{}
     ^args: [String]{}
     ^decl: [String]{}
@@ -349,7 +255,7 @@ jet_cli_library_adapter: fn(sig: JetCLILibrarySignature, abi: IRExportABI, proto
     symbol: sig.symbol
     failure: if sig.result == "void" { "return;" } else { "return ({sig.result}){{0}};" }
     if abi.result == .Val(layout) {
-        kind: jet_cli_library_native_type(sig.result, layout)
+        kind: library_native_type(sig.result, layout)
         if layout.indirect {
             native.push("void *")
             args.push("out")
@@ -358,7 +264,7 @@ jet_cli_library_adapter: fn(sig: JetCLILibrarySignature, abi: IRExportABI, proto
             assign = "{kind} value = "
         }
         if sig.result == "JetValue" {
-            descriptor: foundation_json_quote(jet_cli_library_descriptor(layout))
+            descriptor: json_mod.quote2(library_descriptor(layout))
             input: if layout.indirect { "p" } else { "*({kind} *)p" }
             decl.push("extern void jet_release_{symbol}({kind});")
             decl.push("static void release_{symbol}(void *p, bool drop) {{ if (drop) jet_release_{symbol}({input}); free(p); }}")
@@ -372,7 +278,7 @@ jet_cli_library_adapter: fn(sig: JetCLILibrarySignature, abi: IRExportABI, proto
                 prepare.push("void *out = calloc(1, {size} ? {size} : 1); if (!out) abort();")
             }
             if !layout.indirect { finish.push("*({kind} *)out = value;") }
-            finish.push("return (JetValue){{UINT64_C({jet_cli_library_token(layout)}), {descriptor}, out, release_{symbol}}};")
+            finish.push("return (JetValue){{UINT64_C({library_token(layout)}), {descriptor}, out, release_{symbol}}};")
         } else if sig.result == "JetText" {
             prepare.push("_Alignas(8) unsigned char out[{layout.size}] = {{0}};")
             finish.push("size_t n = jet_rt_string_byte_len(out);")
@@ -385,9 +291,9 @@ jet_cli_library_adapter: fn(sig: JetCLILibrarySignature, abi: IRExportABI, proto
     }
     loop (i, layout) in abi.parameters {
         ty: sig.params[i]
-        kind: jet_cli_library_native_type(ty, layout)
+        kind: library_native_type(ty, layout)
         native.push(kind.copy())
-        consumed: sig.conventions[i] == AccessConvention.Move
+        consumed: sig.conventions[i] == foundation.AccessConvention.Move
         if ty == "JetText" {
             checks.push("if (p{i}.len > INT64_MAX || (p{i}.len && !p{i}.ptr)) {{ errno = EINVAL; {failure} }}")
             text_inputs.push("_Alignas(8) unsigned char a{i}[{layout.size}] = {{0}};")
@@ -397,15 +303,15 @@ jet_cli_library_adapter: fn(sig: JetCLILibrarySignature, abi: IRExportABI, proto
             args.push("a{i}")
             if !consumed { cleanup.push("jet_rt_string_drop(a{i});") }
         } else if ty == "JetValue" {
-            descriptor: foundation_json_quote(jet_cli_library_descriptor(layout))
+            descriptor: json_mod.quote2(library_descriptor(layout))
             accepts: "jet_accepts_{symbol}_{i}"
-            header.push("static inline bool {accepts}(JetValue v) {{ return v.data && v.release && v.type_id == UINT64_C({jet_cli_library_token(layout)}) && v.descriptor && !strcmp(v.descriptor, {descriptor}); }}")
+            header.push("static inline bool {accepts}(JetValue v) {{ return v.data && v.release && v.type_id == UINT64_C({library_token(layout)}) && v.descriptor && !strcmp(v.descriptor, {descriptor}); }}")
             if consumed { checks.push("if (!p{i}) {{ errno = EINVAL; {failure} }}") }
             handle: if consumed { "(*p{i})" } else { "p{i}" }
             checks.push("if (!{accepts}({handle})) {{ errno = EINVAL; {failure} }}")
             loop j in 0..<i {
-                if sig.params[j] != "JetValue" || (!consumed && sig.conventions[j] != AccessConvention.Move) { skip }
-                prior: if sig.conventions[j] == AccessConvention.Move { "(*p{j})" } else { "p{j}" }
+                if sig.params[j] != "JetValue" || (!consumed && sig.conventions[j] != foundation.AccessConvention.Move) { skip }
+                prior: if sig.conventions[j] == foundation.AccessConvention.Move { "(*p{j})" } else { "p{j}" }
                 checks.push("if ({handle}.data == {prior}.data) {{ errno = EINVAL; {failure} }}")
             }
             args.push(if layout.indirect { "{handle}.data" } else { "*({kind} *){handle}.data" })
@@ -432,7 +338,7 @@ jet_cli_library_adapter: fn(sig: JetCLILibrarySignature, abi: IRExportABI, proto
 // The C header of the Library `name`: its include guard, the integer and
 // bool types the prototypes use, and the `declarations` (one prototype a
 // line) with C linkage in C++.
-jet_cli_library_header: fn(name: String, declarations: String) -> String {
+library_header: fn(name: String, declarations: String) -> String {
     ^guard: [U8]{}
     loop byte in name.to_upper().bytes() {
         letter: byte >= U8{65} && byte <= U8{90}
@@ -443,25 +349,25 @@ jet_cli_library_header: fn(name: String, declarations: String) -> String {
     "/* The C interface of the Jet Library `{name}`, written by `jet build --lib`. */\n#ifndef {macro}\n#define {macro}\n\n#include <stdbool.h>\n#include <stdint.h>\n#include <stddef.h>\n#include <string.h>\n\n#ifdef __cplusplus\nextern \"C\" {{\n#endif\n\n{declarations}\n#ifdef __cplusplus\n}}\n#endif\n\n#endif\n"
 }
 
-jet_cli_library_publish: fn(directory: String, name: String, surface: JetCLILibrarySurface, object: [U8], runtime: [U8], loadable: Bool) -[FS, Env, Exec, Time.Wait]> JetCLIForeignLinkError! {
+library_publish: fn(directory: String, name: String, surface: LibrarySurface, object: [U8], runtime: [U8], loadable: Bool) -[FS, Env, Exec, Time.Wait]> shared5.Error2! {
     ^names: [String]{"library.o", "runtime.o", "fault.o"}
-    ^members: [[U8]]{object.copy(), runtime.copy(), x64_fault_report_object()}
+    ^members: [[U8]]{object.copy(), runtime.copy(), static_link.x64_fault_report_object()}
     ^declarations: surface.declarations.copy()
     if surface.adapter != "" {
-        stage: cli_files.mkdtemp("jet-library") !! return Err(jet_cli_foreign_link_error("cannot stage Library adapter: {err:Debug}"))
+        stage: cli_files.mkdtemp("jet-library") !! return Err(shared5.error5("cannot stage Library adapter: {err:Debug}"))
         #Defer { cli_files.remove_all(stage).drop("remove Library link inputs") }
-        tools: jet_cli_native_c_tools() !! return Err(err)
-        compiler: jet_cli_compiler_identity() ?? {
-            executable: cli_files.read_bytes(cli_sys.executable()) !! return Err(jet_cli_foreign_link_error("cannot identify the compiler: {err:Debug}"))
-            record_blob_key(executable)
+        tools: shared5.native_c_tools() !! return Err(err)
+        compiler: shared5.compiler_identity2() ?? {
+            executable: cli_files.read_bytes(cli_sys.executable()) !! return Err(shared5.error5("cannot identify the compiler: {err:Debug}"))
+            record_codec.record_blob_key(executable)
         }
-        runtime_key: record_blob_key(runtime)
-        pin: record_blob_key("{JETLIB_ABI_IDENTITY}:{JET_VERSION}:{compiler}:{tools.target}:{runtime_key}".bytes())
+        runtime_key: record_codec.record_blob_key(runtime)
+        pin: record_codec.record_blob_key("{lib.JETLIB_ABI_IDENTITY}:{shared4.JET_VERSION}:{compiler}:{tools.target}:{runtime_key}".bytes())
         declarations = "#if defined(JET_HOST_ABI) && !defined(JET_HOST_ABI_{pin})\n#error incompatible Jet compiler, target, runtime or ABI\n#endif\n#define JET_HOST_ABI 1\n#define JET_HOST_ABI_{pin} 1\n{declarations}"
         ^source: [String]{
             "#include <errno.h>",
             "#include <stdlib.h>",
-            jet_cli_library_header(name, declarations),
+            library_header(name, declarations),
             "extern int64_t jet_int_owned_from_i64(int64_t);",
             "extern int64_t jet_int_owned_to_i64(int64_t);",
             "extern void jet_rt_int_drop(int64_t);",
@@ -474,30 +380,30 @@ jet_cli_library_publish: fn(directory: String, name: String, surface: JetCLILibr
             source.push("void jet_text_free(JetText t) {{ free((void *)t.ptr); }}")
         }
         source.push(surface.adapter.copy())
-        cli_files.write("{stage}/bridge.c", source.join("\n")) !! return Err(jet_cli_foreign_link_error("cannot write Library adapter: {err:Debug}"))
-        ^cc: jet_cli_native_c_argv(tools)
+        cli_files.write("{stage}/bridge.c", source.join("\n")) !! return Err(shared5.error5("cannot write Library adapter: {err:Debug}"))
+        ^cc: shared5.native_c_argv(tools)
         loop word in ([String]{"-std=c11", "-fPIC", "-c", "{stage}/bridge.c", "-o", "{stage}/bridge.o"}) { cc.push(word) }
-        compiled: jet_cli_native_c_command(cc).run() !! return Err(jet_cli_foreign_link_error("cannot compile Library adapter: {err:Debug}"))
-        if !compiled.success { return Err(jet_cli_foreign_link_error("cannot compile Library adapter: {compiled.errors}")) }
-        bridge: cli_files.read_bytes("{stage}/bridge.o") !! return Err(jet_cli_foreign_link_error("cannot read Library adapter: {err:Debug}"))
+        compiled: shared5.native_c_command(cc).run() !! return Err(shared5.error5("cannot compile Library adapter: {err:Debug}"))
+        if !compiled.success { return Err(shared5.error5("cannot compile Library adapter: {compiled.errors}")) }
+        bridge: cli_files.read_bytes("{stage}/bridge.o") !! return Err(shared5.error5("cannot read Library adapter: {err:Debug}"))
         names.push("bridge.o")
         members.push(bridge)
         if loadable {
-            loader: jet_cli_library_dynamic(tools, directory, stage, name, surface, names, members, runtime_key, compiler) !! return Err(err)
+            loader: library_dynamic(tools, directory, stage, name, surface, names, members, runtime_key, compiler) !! return Err(err)
             declarations = "{declarations}\n{loader}"
         }
     }
-    archive: x64_static_archive(names, members)
-    if archive.errors.len() > 0 { return Err(jet_cli_foreign_link_error(archive.errors.join("; "))) }
-    cli_files.write_bytes("{directory}/lib{name}.a", archive.bytes) !! return Err(jet_cli_foreign_link_error("cannot write Library archive: {err:Debug}"))
-    cli_files.write("{directory}/{name}.h", jet_cli_library_header(name, declarations)) !! return Err(jet_cli_foreign_link_error("cannot write Library header: {err:Debug}"))
+    archive: archive_mod.x64_static_archive(names, members)
+    if archive.errors.len() > 0 { return Err(shared5.error5(archive.errors.join("; "))) }
+    cli_files.write_bytes("{directory}/lib{name}.a", archive.bytes) !! return Err(shared5.error5("cannot write Library archive: {err:Debug}"))
+    cli_files.write("{directory}/{name}.h", library_header(name, declarations)) !! return Err(shared5.error5("cannot write Library header: {err:Debug}"))
     Ok()
 }
 
-jet_cli_library_dynamic: fn(tools: JetCLINativeCTools, directory: String, stage: String, name: String, surface: JetCLILibrarySurface, names: [String], members: [[U8]], runtime_key: String, compiler: String) -[FS, Env, Exec, Time.Wait]> String JetCLIForeignLinkError! {
-    ^closure: JetCLIClosureCTools{tools: tools.copy(), platform: [String]{}, proof: [String]{}, tool_digest: ""}
-    jet_cli_native_c_tool_digest(^closure) !! return Err(err)
-    ^link: jet_cli_native_c_argv(tools)
+library_dynamic: fn(tools: shared5.NativeCTools, directory: String, stage: String, name: String, surface: LibrarySurface, names: [String], members: [[U8]], runtime_key: String, compiler: String) -[FS, Env, Exec, Time.Wait]> String shared5.Error2! {
+    ^closure: shared5.ClosureCTools{tools: tools.copy(), platform: [String]{}, proof: [String]{}, tool_digest: ""}
+    shared5.native_c_tool_digest(^closure) !! return Err(err)
+    ^link: shared5.native_c_argv(tools)
     loop flag in tools.link_flags {
         if !flag.starts_with("-Wl,--dynamic-linker=") { link.push(flag.copy()) }
     }
@@ -508,39 +414,39 @@ jet_cli_library_dynamic: fn(tools: JetCLINativeCTools, directory: String, stage:
     ^visible: [loop export in surface.exports { export.symbol.copy() }]
     if surface.declarations.contains("JET_TEXT_DEFINED") { visible.push("jet_text_free") }
     script: "{{ global: {visible.join("; ")}; local: *; }};"
-    cli_files.write("{stage}/exports.map", script) !! return Err(jet_cli_foreign_link_error("cannot write Library exports: {err:Debug}"))
+    cli_files.write("{stage}/exports.map", script) !! return Err(shared5.error5("cannot write Library exports: {err:Debug}"))
     link.push("-Wl,--version-script={stage}/exports.map")
     loop (i, part) in names {
         path: "{stage}/{part}"
-        cli_files.write_bytes(path, members[i]) !! return Err(jet_cli_foreign_link_error("cannot stage Library object: {err:Debug}"))
+        cli_files.write_bytes(path, members[i]) !! return Err(shared5.error5("cannot stage Library object: {err:Debug}"))
         link.push(path)
     }
     loop flag in ([String]{"-ldl", "-lpthread", "-lm", "-o", "{stage}/library.so"}) { link.push(flag) }
-    linked: jet_cli_native_c_command(link).run() !! return Err(jet_cli_foreign_link_error("cannot link Library: {err:Debug}"))
-    if !linked.success { return Err(jet_cli_foreign_link_error("cannot link Library: {linked.errors}")) }
-    payload: cli_files.read_bytes("{stage}/library.so") !! return Err(jet_cli_foreign_link_error("cannot read Library: {err:Debug}"))
-    identity: JetLibIdentity{compiler_version: JET_VERSION, target: tools.target.copy(), host_max: 9223372036854775807}
+    linked: shared5.native_c_command(link).run() !! return Err(shared5.error5("cannot link Library: {err:Debug}"))
+    if !linked.success { return Err(shared5.error5("cannot link Library: {linked.errors}")) }
+    payload: cli_files.read_bytes("{stage}/library.so") !! return Err(shared5.error5("cannot read Library: {err:Debug}"))
+    identity: lib.LibIdentity{compiler_version: shared4.JET_VERSION, target: tools.target.copy(), host_max: 9223372036854775807}
     linker: "runtime={runtime_key};tools={closure.tool_digest};flags={tools.link_flags.join(" ")};system=dl,pthread,m,c"
-    ^stamp: JetLibStamp.for_library_with_identity(name, surface.exports, surface.effects, compiler, tools.target, linker, identity)
+    ^stamp: lib.Stamp.for_library_with_identity(name, surface.exports, surface.effects, compiler, tools.target, linker, identity)
     stamp.seal_payload(payload)
-    if pkg_jetlib_validate_load_metadata(stamp, tools.target, false) == .Val(failure) {
-        return Err(jet_cli_foreign_link_error(failure.reason))
+    if lib.pkg_jetlib_validate_load_metadata(stamp, tools.target, false) == .Val(failure) {
+        return Err(shared5.error5(failure.reason))
     }
-    artifact: JetLibArtifact{stamp: stamp, payload: payload[0..<payload.len()]}
+    artifact: lib.Artifact{stamp: stamp, payload: payload[0..<payload.len()]}
     bytes: artifact.encode_bytes()
-    cli_files.write_bytes("{directory}/{name}.jetlib", bytes) !! return Err(jet_cli_foreign_link_error("cannot write .jetlib: {err:Debug}"))
-    Ok(jet_cli_library_loader(artifact.stamp, record_blob_key(bytes), bytes.len(), payload.len()))
+    cli_files.write_bytes("{directory}/{name}.jetlib", bytes) !! return Err(shared5.error5("cannot write .jetlib: {err:Debug}"))
+    Ok(library_loader(artifact.stamp, record_codec.record_blob_key(bytes), bytes.len(), payload.len()))
 }
 
 // The matching header is the trusted pin, not a digest supplied by the
 // candidate. Preparation checks the complete container (including every
 // header byte) and grants before the first dlopen. Keep the sealed descriptor
 // until close so two live images never share a /proc/self/fd loader key.
-jet_cli_library_loader: fn(stamp: JetLibStamp, digest: String, length: Int, size: Int) -> String {
-    id: pkg_jetlib_c_symbol(stamp.library_name)
+library_loader: fn(stamp: lib.Stamp, digest: String, length: Int, size: Int) -> String {
+    id: lib.pkg_jetlib_c_symbol(stamp.library_name)
     // The trusted header's export list describes exactly the sealed bytes.
     // Inspect it before opening the image (and hence before constructors).
-    symbols: [loop export in stamp.exports { "!strcmp(symbol, {foundation_json_quote(export.symbol)})" }]
+    symbols: [loop export in stamp.exports { "!strcmp(symbol, {json_mod.quote2(export.symbol)})" }]
     ^lines: [String]{
         "#ifdef JET_LIBRARY_LOADER",
         "#include <errno.h>",
@@ -563,7 +469,7 @@ jet_cli_library_loader: fn(stamp: JetLibStamp, digest: String, length: Int, size
     // candidate bytes, before making an executable image available.
     ^grants: [String]{}
     loop effect_name in stamp.declared_effects {
-        grants.push("  if (!grant || !grant({foundation_json_quote(effect_name)})) {{ free(copy); errno = EACCES; return false; }}")
+        grants.push("  if (!grant || !grant({json_mod.quote2(effect_name)})) {{ free(copy); errno = EACCES; return false; }}")
     }
     loop line in ([String]{
         "  uint8_t *copy = (uint8_t *)malloc(n); if (!copy) return false;",
@@ -600,4 +506,130 @@ jet_cli_library_loader: fn(stamp: JetLibStamp, digest: String, length: Int, size
         "#endif",
     }) { lines.push(line) }
     lines.join("\n")
+}
+
+shared5: module {
+// Build the Library of `file` (whose bytes are `source`) under `options`
+// (moved in). A compile that reaches its object ends the process
+// (jet_cli_finish); a refusal before it returns.
+build_library: fn(file: String, source: String, color: Bool, options: ^^build_options.BuildOptions, threads: Int?, trace_sink: TraceSink?, invocation: InvocationAuthority?{None}, json: Bool{false}) -[Env, FS, Exec, IO, Net, Time, Rand, FFI, State, Context.Read]> verbs.VerbOutput Err! {
+    owned: options.move()
+    // A Library's native projections are this machine's: a cross-target
+    // request is refused before anything is compiled or written.
+    if build_options.options_value(owned, "os") == "web" || owned.target_machine != "" {
+        return report_output("", "E1341", "A Library requests a native target other than this machine", "`jet build --lib` builds the static archive and C header of this machine's native ABI, and no checked projection exists for another target", "drop `--target`, or build the program without `--lib`", color, verbs.EXIT_USER_ERROR2)
+    }
+    opt: opt_options2(native_level(owned), owned)
+    debug_info: build_options.options_value(owned, "debug_info") != "false"
+    explicit_name: build_options.options_value(owned, "output_name")
+    name: if explicit_name != "" { explicit_name } else { library_name(file, source) }
+    if name == "" || name.contains("/") || name.contains("\\") {
+        return report_output("", "E1341", "the Library name `{name}` can't name a file", why3("E1341"), "give the package's Library output a `name:` of letters, digits, `_` and `-`", color, verbs.EXIT_USER_ERROR2)
+    }
+    if library_binding_refusal(file, source, color) == .Val(refused) {
+        return refused
+    }
+    if trace_sink == .Val(sink) { sink.begin("sources", "", -1, -1) }
+    // The compile is the runtime library's (Request.jet
+    // jet_cli_compile_prepared): a library has no entry function, and it
+    // checks and builds every Core body it calls, since its object carries
+    // them.
+    prepared: prepare_overlays(file, file, [source_documents.SourceDocument]{}, color, threads, shared4_mod.CompileMode.Doc)
+    if trace_sink == .Val(sink) { sink.end("sources", prepared_file_count(prepared)) }
+    ^output: verbs.VerbOutput{stdout: "", stderr: "", exit_code: verbs.EXIT_OK2}
+    if prepared.move() == {
+        .Refused(refusal) -> { output = refusal }
+        .Prepared(request, snapshot) -> {
+            directory: output_dir_path(snapshot, owned)
+            ^selected: request
+            selected.trace_sink = trace_boxed(trace_sink)
+            if owned.profile != "" { selected.profile = owned.profile.copy() }
+            selected.type_info = build_options.options_value(owned, "type_info")
+            selected.polymorph_depth = build_options.build_option_int(build_options.options_value(owned, "polymorph_depth")) ?? 64
+            selected.cpu_features = build_options.options_list(owned, "cpu_features")
+            selected.eval_config.max_collection_len = build_options.build_option_int(build_options.options_value(owned, "comptime_array_limit")) ?? 1000000
+            selected.setting_overrides = owned.settings.copy()
+            selected.release_state_aside = true
+            // The request's threads, which the IR build and machine code
+            // compile on too.
+            compiler_threads: threads_mod.CompilerThreads{cap: selected.compiler_threads.cap.copy(), cores: selected.compiler_threads.cores, memory_available: selected.compiler_threads.memory_available.copy()}
+            front: lowering_inputs2(selected, trace_sink)!
+            ^result: front.compile.move()
+            errors: verbs.present_diagnostics(verbs.check_failures(result.diagnostics), snapshot, result.generated_source_files)
+            if errors.len() > 0 {
+                finish3(verbs.VerbOutput{stdout: "", stderr: verbs.report_problems(file, source, errors, color, true), exit_code: verbs.EXIT_USER_ERROR2}, trace_sink)
+            }
+            if result.internal_problem == .Val(problem) {
+                finish3(ice2(problem), trace_sink)
+            }
+            if !result.complete {
+                finish3(ice2("the Jet compiler stopped before finishing `{file}`"), trace_sink)
+            }
+            checked: front.inputs.move() ?? finish3(ice2("the Jet compiler finished `{file}` without its checked functions"), trace_sink)
+            ^rows: library_export_rows(checked)
+            if rows.len() == 0 {
+                finish3(report_output("", "E1341", "`{file}` exports no function, so its Library would be empty", why3("E1341"), "mark the functions a C host calls with `#Export(c)`", color, verbs.EXIT_USER_ERROR2), trace_sink)
+            }
+            // A host can enter through any export. Use the driver's checked
+            // reachability, not the declared ceilings or a nonexistent main.
+            ^required: [String]{}
+            loop row in rows {
+                effects: pipeline.required_effects(checked.functions, row.key)
+                required.extend(effects.required.move())
+            }
+            result.entry_effects = sorted_set(required)
+            authority: traced_authority(invocation, result)
+            if authority_report(file, source, color, json, authority) == .Val(refused) {
+                finish3(refused, trace_sink)
+            }
+            if owned.locked {
+                locked: lock_effect_rows(file, result, snapshot, true, color, json)
+                if locked.exit_code != verbs.EXIT_OK2 { finish3(locked, trace_sink) }
+                core: lock_core(file, true, color)
+                if core.exit_code != verbs.EXIT_OK2 { finish3(core, trace_sink) }
+            }
+            loadable: library_loadable(file, source)
+            signatures: library_signatures(checked.interner, ^rows, checked.functions, loadable)
+            built: library_ir(checked, rows, [String]{}, opt, false, compiler_threads, trace_sink)!
+            if built.issues.len() > 0 {
+                finish3(ice2("the Library of `{file}` failed to lower: {built.issues.join("; ")}"), trace_sink)
+            }
+            surface: library_surface(signatures, built.library.abis)
+            if trace_sink == .Val(sink) { sink.begin("ir.x64", "", -1, -1) }
+            compiled: shared3.x64_compile_module(built.library.program.move(), built.threads)
+            if trace_sink == .Val(sink) { sink.end("ir.x64", compiled.functions.len()) }
+            if trace_sink == .Val(sink) { sink.begin("ir.object", "", -1, -1) }
+            object: x64_module.x64_library_object(compiled, built.library.exports, built.library.data, debug_info, true)
+            if trace_sink == .Val(sink) { sink.end("ir.object", object.bytes.len()) }
+            if object.errors.len() > 0 {
+                finish3(ice2("the Library object of `{file}` failed: {object.errors.join("; ")}"), trace_sink)
+            }
+            runtime_dir: runtime_dir2()
+            runtime: runtime_bytes(runtime_dir, RUNTIME_OBJECT_FILE) !! finish3(native_report(file, "build", NativeFailure.Runtime{what: "couldn't read the Jet runtime object: {err.message}"}, color), trace_sink)
+            // Stage and link the same members we publish for static callers.
+            if build_dir2(directory, color) == .Val(refused) {
+                finish3(refused, trace_sink)
+            }
+            library_publish(directory, name, surface, object.bytes, runtime, loadable) !! finish3(build_failed(err.message, why3("E2105"), "check the native C toolchain and output directory", color), trace_sink)
+            record_build_options(shared4_mod.entry_root_path(snapshot), owned.profile, owned.values)
+            if !owned.locked {
+                output = lock_effect_rows(file, result, snapshot, false, color, json)
+                if output.exit_code != verbs.EXIT_OK2 { finish3(output, trace_sink) }
+                inputs: inspect_build.lock_comptime_inputs(file, result, false, color)
+                if inputs.exit_code != verbs.EXIT_OK2 { finish3(inputs, trace_sink) }
+                core: lock_core(file, false, color)
+                if core.exit_code != verbs.EXIT_OK2 { finish3(core, trace_sink) }
+            }
+            build_receipt_record(file, "{directory}/lib{name}.a", owned, snapshot)
+            if loadable && surface.adapter != "" {
+                build_receipt_record(file, "{directory}/{name}.jetlib", owned, snapshot)
+            }
+            if json { output.stdout = build_effects_json(authority, result, None) }
+            finish3(output, trace_sink)
+        }
+    }
+    // Reached only by a refusal: a value-returning verb never ends in its
+    // Never exit call.
+    output
+}
 }

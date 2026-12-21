@@ -189,7 +189,7 @@ get_pk_alg: fn(data: [U8], p: ^Int, end: Int) -> PKAlg pk.PKError! {
 ///                                       subjectPublicKey BIT STRING }
 /// The BIT STRING holds an RSAPublicKey or an EC point (RFC 5480 section
 /// 2.2), or an X25519 or X448 public key (RFC 8410 section 4).
-pk_parse_subpubkey: fn(data: [U8], p: ^Int, end: Int) -> pk.PKContext pk.PKError! {
+pk_parse_subpubkey: fn(data: [U8], p: ^Int, end: Int, allow_compressed: Bool{true}) -> pk.PKContext pk.PKError! {
     len: asn1.get_tag(data, ^p, end, SEQUENCE) !! return Err(.KeyInvalidFormat(Val(err)))
     info_end: p + len
     alg: get_pk_alg(data, ^p, info_end)!
@@ -210,7 +210,13 @@ pk_parse_subpubkey: fn(data: [U8], p: ^Int, end: Int) -> pk.PKContext pk.PKError
         .ECKey | .ECKeyDH -> {
             if {
                 pk.is_rfc8410_group(alg.grp) -> use_ecparams_rfc8410(alg.params, alg.grp, ^key)!
-                else -> use_ecparams(data, alg.params, ^key)!
+                else -> {
+                    use_ecparams(data, alg.params, ^key)!
+                    // SEC 1 point prefixes do not apply to RFC 8410 raw keys.
+                    if !allow_compressed && !body.is_empty() && (body[0] == U8{2} || body[0] == U8{3}) {
+                        return Err(.Ecp(.FeatureUnavailable))
+                    }
+                }
             }
             pk.pk_ecc_set_pubkey(^key, body)!
         }
@@ -433,7 +439,7 @@ pk_parse_key: fn<R: RNG>(key: [U8], pwd: [U8]?, rng: ^R) -> pk.PKContext pk.PKEr
 /// block (SubjectPublicKeyInfo), else a DER RSAPublicKey or
 /// SubjectPublicKeyInfo. DER that does not open as an RSAPublicKey's
 /// SEQUENCE of INTEGERs is read as a SubjectPublicKeyInfo.
-pk_parse_public_key: fn(key: [U8]) -> pk.PKContext pk.PKError! {
+pk_parse_public_key: fn(key: [U8], allow_compressed: Bool{true}) -> pk.PKContext pk.PKError! {
     if key.len() == 0 { return Err(.KeyInvalidFormat(None)) }
     if pem.pem_read_buffer("-----BEGIN RSA PUBLIC KEY-----", "-----END RSA PUBLIC KEY-----", key, None) == {
         .Ok(block) -> {
@@ -447,7 +453,7 @@ pk_parse_public_key: fn(key: [U8]) -> pk.PKContext pk.PKError! {
     if pem.pem_read_buffer("-----BEGIN PUBLIC KEY-----", "-----END PUBLIC KEY-----", key, None) == {
         .Ok(block) -> {
             ^p: 0
-            return pk_parse_subpubkey(block.der, ^p, block.der.len())!
+            return pk_parse_subpubkey(block.der, ^p, block.der.len(), allow_compressed: allow_compressed)!
         }
         .Err(e) -> pem_absent(e)!
     }
@@ -462,7 +468,7 @@ pk_parse_public_key: fn(key: [U8]) -> pk.PKContext pk.PKError! {
         .Err(e) -> return Err(.RSA(e))
     }
     ^p: 0
-    pk_parse_subpubkey(key, ^p, key.len())!
+    pk_parse_subpubkey(key, ^p, key.len(), allow_compressed: allow_compressed)!
 }
 
 #Test("A SubjectPublicKeyInfo on a named curve parses, and empty or truncated input is refused") {

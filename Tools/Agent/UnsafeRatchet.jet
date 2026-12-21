@@ -98,6 +98,22 @@ SIGNAL_WRAPPER_CALL: Regex{\b(?:os_rt_sigaction_i64|os_sigaction_stack_i64|host_
 // The baseline line for the outside-kernel count, closed by ` -->`.
 MEMORY_BASELINE: "<!-- memory-kernel:outside "
 
+// The baseline line for raw-contract helper call edges outside kernel files
+// and cross-package OS wrapper calls, closed by ` -->`.
+RAW_CONTRACT_BASELINE: "<!-- raw-contract:edges "
+
+RAW_CONTRACT_RT_TEXT: Regex{\brt_text_(?:word|store|byte|put)\s*\(}
+
+RAW_CONTRACT_HOST_SYS: Regex{\bhost_sys_[a-z0-9_]+\s*\(}
+
+RAW_CONTRACT_OS_I64: Regex{\bos_[a-z0-9_]+_i64\s*\(}
+
+RAW_CONTRACT_RUNTIME_PREFIX: "Compiler/JetRuntime/Source/"
+
+RAW_CONTRACT_HOST_SYSCALLS: "Compiler/JetRuntime/Source/HostSyscalls.jet"
+
+RAW_CONTRACT_CLI_PREFIX: "Compiler/JetCLI/Source/"
+
 // The memory inventory covers the regions under these prefixes; a file's area
 // is its first matching prefix, and the counts table follows this order.
 MEMORY_AREA_PREFIXES: ["Compiler/JetRuntime/", "Compiler/JetBackend/Source/OS/", "Compiler/", "Core/", "Jetpack/"]
@@ -488,11 +504,31 @@ FileGlobal: struct {
     package: String,
 }
 
-// The memory inventory's regions and the package-level mutable names their
-// files declare.
+// Raw-contract helper call edges tracked alongside `#Raw` regions:
+// `rt_text_*` outside runtime kernel files, `host_sys_*` outside
+// HostSyscalls.jet, and direct `os_*_i64` calls in the runtime and CLI.
+RawContractEdges: struct {
+    present: Bool,
+    rt_text_outside: Int,
+    host_sys_outside: Int,
+    os_i64_runtime: Int,
+    os_i64_cross_package: Int,
+}
+
+raw_contract_empty: fn() -> RawContractEdges {
+    RawContractEdges{present: false, rt_text_outside: 0, host_sys_outside: 0, os_i64_runtime: 0, os_i64_cross_package: 0}
+}
+
+raw_contract_total: fn(edges: RawContractEdges) -> Int {
+    edges.rt_text_outside + edges.host_sys_outside + edges.os_i64_runtime + edges.os_i64_cross_package
+}
+
+// The memory inventory's regions, the package-level mutable names their
+// files declare, and the raw-contract helper call edges.
 MemoryScan: struct {
     rows: [MemoryRow],
     globals: [FileGlobal],
+    edges: RawContractEdges,
 }
 
 // The kernel declaration of a package that holds inventory regions.
@@ -1591,6 +1627,10 @@ render_memory_inventory: fn(rows: [MemoryRow], packages: [KernelPackage]) -> Str
 
 // The memory inventory as JSON, for tools.
 memory_inventory_json: fn(rows: [MemoryRow], packages: [KernelPackage]) -> Dyn {
+    memory_inventory_json_with_edges(rows, packages, raw_contract_empty())
+}
+
+memory_inventory_json_with_edges: fn(rows: [MemoryRow], packages: [KernelPackage], edges: RawContractEdges) -> Dyn {
     ^kernels: [Dyn]{}
     loop package in packages {
         ^paths: [Dyn]{}
@@ -1610,6 +1650,9 @@ memory_inventory_json: fn(rows: [MemoryRow], packages: [KernelPackage]) -> Dyn {
     ^classes: [String:Dyn]{}
     loop index in 0..<REGION_CLASSES.len() { classes[REGION_CLASSES[index].copy()] = Dyn.Int(totals[index]) }
     classes["other"] = Dyn.Int(totals[REGION_CLASSES.len()])
+    if edges.present {
+        return Dyn.Object([String:Dyn]{"outside_kernel": Dyn.Int(memory_outside_count(rows)), "classes": Dyn.Object(classes), "raw_contract_edges": raw_contract_edges_json(edges), "packages": Dyn.Array(kernels), "regions": Dyn.Array(regions)})
+    }
     Dyn.Object([String:Dyn]{"outside_kernel": Dyn.Int(memory_outside_count(rows)), "classes": Dyn.Object(classes), "packages": Dyn.Array(kernels), "regions": Dyn.Array(regions)})
 }
 
@@ -1667,10 +1710,106 @@ memory_ratchet: fn(options: Options, rows: ^[MemoryRow]) -[FS, IO]> Bool Ratchet
     Ok(true)
 }
 
+// Count raw-contract helper call edges in `source` (comments and quoted text
+// blanked) for runtime and cross-package CLI files, adding into `edges`.
+raw_contract_scan_file: fn(source: [U8], file: String, runtime_kernels: [String], edges: ^RawContractEdges) {
+    is_runtime: file.starts_with(RAW_CONTRACT_RUNTIME_PREFIX)
+    is_cli: file.starts_with(RAW_CONTRACT_CLI_PREFIX)
+    if !is_runtime && !is_cli { return }
+    if is_runtime { edges.present = true }
+    text: String.from_bytes_lossy(source)
+    if !text.contains("rt_text_") && !text.contains("host_sys_") && !text.contains("os_") { return }
+    code: String.from_bytes_lossy(blank_literals(source))
+    if is_runtime {
+        relative: byte_tail(file, byte_len("Compiler/JetRuntime/"))
+        if !in_kernel(relative, runtime_kernels) && text.contains("rt_text_") {
+            edges.rt_text_outside += RAW_CONTRACT_RT_TEXT.count(code)
+        }
+        if file != RAW_CONTRACT_HOST_SYSCALLS && text.contains("host_sys_") {
+            edges.host_sys_outside += RAW_CONTRACT_HOST_SYS.count(code)
+        }
+        if text.contains("os_") {
+            edges.os_i64_runtime += RAW_CONTRACT_OS_I64.count(code)
+        }
+    } else if is_cli && text.contains("os_") {
+        edges.os_i64_cross_package += RAW_CONTRACT_OS_I64.count(code)
+    }
+}
+
+// The baseline count for raw-contract helper call edges in `text`, or None.
+raw_contract_baseline: fn(text: String) -> Int? {
+    at: text.find(RAW_CONTRACT_BASELINE) ?? return None
+    rest: byte_tail(text, at + byte_len(RAW_CONTRACT_BASELINE))
+    close: rest.find(" -->") ?? return None
+    count: Int.parse(byte_slice(rest, 0, close)) !! return None
+    Val(count)
+}
+
+// `text` with its raw-contract edges baseline set to `count`.
+with_raw_contract_baseline: fn(text: String, count: Int) -> String {
+    line: "{RAW_CONTRACT_BASELINE}{count} -->"
+    if text.find(RAW_CONTRACT_BASELINE) == .Val(at) {
+        if byte_tail(text, at).find("-->") == .Val(close) { return "{byte_slice(text, 0, at)}{line}{byte_tail(text, at + close + 3)}" }
+    }
+    begin: text.find(BEGIN) ?? return "{text.trim_end()}\n\n{line}\n"
+    "{byte_slice(text, 0, begin)}{line}\n{byte_tail(text, begin)}"
+}
+
+// Render the raw-contract helper call-edge summary table for `--inventory`.
+render_raw_contract_edges: fn(edges: RawContractEdges) -> String {
+    [String]{
+        "",
+        "| raw-contract call edges | count |",
+        "| --- | ---: |",
+        "| rt_text_* outside runtime kernel | {edges.rt_text_outside} |",
+        "| host_sys_* outside HostSyscalls.jet | {edges.host_sys_outside} |",
+        "| os_*_i64 in JetRuntime/Source | {edges.os_i64_runtime} |",
+        "| os_*_i64 in JetCLI/Source | {edges.os_i64_cross_package} |",
+        "| **total** | **{raw_contract_total(edges)}** |",
+    }.join("\n")
+}
+
+raw_contract_edges_json: fn(edges: RawContractEdges) -> Dyn {
+    Dyn.Object([String:Dyn]{
+        "rt_text_outside": Dyn.Int(edges.rt_text_outside),
+        "host_sys_outside": Dyn.Int(edges.host_sys_outside),
+        "os_i64_runtime": Dyn.Int(edges.os_i64_runtime),
+        "os_i64_cross_package": Dyn.Int(edges.os_i64_cross_package),
+        "total": Dyn.Int(raw_contract_total(edges)),
+    })
+}
+
+// Ratchet raw-contract helper call edges monotonically: a rise fails, a fall
+// fails `--check` and lowers the baseline on a plain run, and `--update`
+// records any count. Skipped when the root has no runtime source tree.
+raw_contract_ratchet: fn(options: Options, edges: RawContractEdges) -[FS, IO]> Bool RatchetError! {
+    if !edges.present { return Ok(true) }
+    count: raw_contract_total(edges)
+    summary: "raw-contract edges: {count} call edges (rt_text {edges.rt_text_outside}, host_sys {edges.host_sys_outside}, os_runtime {edges.os_i64_runtime}, os_cli {edges.os_i64_cross_package})"
+    text: if files.exists(options.baseline) { read_text(options.baseline) !! return Err(err) } else { "" }
+    before: raw_contract_baseline(text) ?? -1
+    if before == count {
+        print(summary)
+        return Ok(true)
+    }
+    if before >= 0 && count > before && !options.update {
+        term.eprint("raw-contract edges: call edges rose from {before} to {count}; migrate callers onto typed facades rather than adding raw-contract crossings")
+        return Ok(false)
+    }
+    if options.check {
+        problem: if before < 0 { "{options.baseline} has no raw-contract edge baseline; record it with {COMMAND} --update" } else { "the count fell from {before} to {count}; lower the baseline with {COMMAND}" }
+        term.eprint("raw-contract edges: {problem}")
+        return Ok(false)
+    }
+    write_text(options.baseline, with_raw_contract_baseline(text, count)) !! return Err(err)
+    print("{summary}; baseline recorded")
+    Ok(true)
+}
+
 // Print the classified inventory, as JSON when `json`.
 print_memory_inventory: fn(options: Options) -[FS, IO]> RatchetError! {
     ^signals: [Region]{}
-    ^memory: MemoryScan{rows: [MemoryRow]{}, globals: [FileGlobal]{}}
+    ^memory: MemoryScan{rows: [MemoryRow]{}, globals: [FileGlobal]{}, edges: raw_contract_empty()}
     ^_: scan(options.root, ^signals, ^memory) !! return Err(err)
     packages: mark_kernels(options.root, ^memory.rows) !! return Err(err)
     ^file: ""
@@ -1684,8 +1823,15 @@ print_memory_inventory: fn(options: Options) -[FS, IO]> RatchetError! {
     }
     classify_regions(^memory.rows, memory.globals)
     if options.json {
-        print(json.to_string_pretty(memory_inventory_json(memory.rows, packages)) !! return Err(ratchet_fail("cannot encode the inventory: {err:Debug}")))
-    } else { print(render_memory_inventory(memory.rows, packages)) }
+        print(json.to_string_pretty(memory_inventory_json_with_edges(memory.rows, packages, memory.edges)) !! return Err(ratchet_fail("cannot encode the inventory: {err:Debug}")))
+    } else {
+        rendered: render_memory_inventory(memory.rows, packages)
+        if memory.edges.present {
+            print("{rendered}{render_raw_contract_edges(memory.edges)}")
+        } else {
+            print(rendered)
+        }
+    }
     Ok()
 }
 
@@ -1762,6 +1908,8 @@ compare_regions: fn(left: Region, right: Region) -> Ordering {
 scan: fn(root: String, signals: ^[Region], memory: ^MemoryScan) -[FS]> Census RatchetError! {
     ^paths: [String]{}
     jet_files(root, "", ^paths) !! return Err(err)
+    runtime_manifest: files.join(root, "Compiler/JetRuntime/package.jet")
+    runtime_kernels: if files.exists(runtime_manifest) { kernel_paths(read_text(runtime_manifest) !! return Err(err)) } else { [String]{} }
     ^regions: [Region]{}
     loop file in paths {
         source: read_source(files.join(root, file)) !! return Err(err)
@@ -1770,6 +1918,7 @@ scan: fn(root: String, signals: ^[Region], memory: ^MemoryScan) -[FS]> Census Ra
         if !signal_boundary(file) { signal_registrations(source, file, owner, ^signals) }
         area: memory_area(file)
         if area >= 0 { memory_regions(source, file, area, ^memory) }
+        raw_contract_scan_file(source, file, runtime_kernels, ^memory.edges)
     }
     // #6319: sort_by with a named comparator crashes; the lambda forwards to it.
     regions.sort_by(fn(left: Region, right: Region) { compare_regions(left, right) })
@@ -2471,13 +2620,14 @@ unsafe_ratchet_main: fn(args: [String]) -[FS, Env, IO]> Bool RatchetError! {
         return Ok(true)
     }
     ^signals: [Region]{}
-    ^memory: MemoryScan{rows: [MemoryRow]{}, globals: [FileGlobal]{}}
+    ^memory: MemoryScan{rows: [MemoryRow]{}, globals: [FileGlobal]{}, edges: raw_contract_empty()}
     ^passed: ratchet(options, ^signals, ^memory) !! return Err(err)
     if signals.len() > 0 {
         term.eprint(format_signals(signals) !! return Err(err))
         passed = false
     }
     if !(memory_ratchet(options, ^memory.rows) !! return Err(err)) { passed = false }
+    if !(raw_contract_ratchet(options, memory.edges) !! return Err(err)) { passed = false }
     baseline_text: if files.exists(options.baseline) { read_text(options.baseline) !! return Err(err) } else { "" }
     problems: check_corelib(options.root, baseline_text) !! return Err(err)
     if problems != "" {
@@ -2642,7 +2792,7 @@ signals_in: fn(text: String) -> [Region] {
 
 // The classified inventory rows of `text`, as a file of one package.
 inventoried: fn(text: String, file: String) -> [MemoryRow] {
-    ^memory: MemoryScan{rows: [MemoryRow]{}, globals: [FileGlobal]{}}
+    ^memory: MemoryScan{rows: [MemoryRow]{}, globals: [FileGlobal]{}, edges: raw_contract_empty()}
     memory_regions(text.bytes(), file, memory_area(file), ^memory)
     classify_regions(^memory.rows, memory.globals)
     memory.rows.copy()
@@ -2731,7 +2881,7 @@ inventoried: fn(text: String, file: String) -> [MemoryRow] {
     assert(memory_action_names(expert[0]) != "crypto expert")
     engine: inventoried("use {{\n    ct: __core_crypto_ct\n}}\nf: fn() {{ #Raw(\"e\") {{ ^_: ct.poly1305(k, d) }} }}\n", "Core/Crypto/A.jet")
     assert_eq(memory_action_names(engine[0]), "crypto expert")
-    ^other_package: MemoryScan{rows: [MemoryRow]{}, globals: [FileGlobal]{}}
+    ^other_package: MemoryScan{rows: [MemoryRow]{}, globals: [FileGlobal]{}, edges: raw_contract_empty()}
     memory_regions("^level: 0\n".bytes(), "Core/B.jet", memory_area("Core/B.jet"), ^other_package)
     memory_regions("f: fn() {{ #Raw(\"lock\") {{ level = 1 }} }}\n".bytes(), "Core/C.jet", memory_area("Core/C.jet"), ^other_package)
     other_package.globals[0].package = "Core/B"
@@ -2740,7 +2890,7 @@ inventoried: fn(text: String, file: String) -> [MemoryRow] {
     other_package.rows[0].package = "Core/B/Tests/Witness.fixture"
     classify_regions(^other_package.rows, other_package.globals)
     assert_eq(memory_action_names(other_package.rows[0]), "shared state")
-    ^wrapped: MemoryScan{rows: [MemoryRow]{}, globals: [FileGlobal]{}}
+    ^wrapped: MemoryScan{rows: [MemoryRow]{}, globals: [FileGlobal]{}, edges: raw_contract_empty()}
     memory_regions("os_kill_i64: fn(pid: I64) -> I64 {{\n    #Raw(\"kill\") {{\n        os_syscall_i64(I64{{62}}, pid, 15, 0, 0, 0, 0)\n    }}\n}}\n".bytes(), "Compiler/JetBackend/Source/OS/Linux.jet", OS_LAYER_AREA, ^wrapped)
     memory_regions("stop: fn() {{ #Raw(\"signal\") {{ ^_: os_kill_i64(1) }} }}\n".bytes(), "Compiler/JetRuntime/Source/A.jet", memory_area("Compiler/JetRuntime/Source/A.jet"), ^wrapped)
     classify_regions(^wrapped.rows, wrapped.globals)
@@ -2787,4 +2937,24 @@ inventoried: fn(text: String, file: String) -> [MemoryRow] {
         .Ok(_) -> { panic("--check with --update was accepted") }
         .Err(error) -> assert(error.message.starts_with("--update and --check exclude each other"))
     }
+}
+
+#Test("raw-contract call edges count non-kernel runtime and CLI calls and round-trip their baseline") {
+    kernels: [String]{"Source/RawWords.jet"}
+    ^edges: raw_contract_empty()
+    raw_contract_scan_file("rt_text_word(a)\n// rt_text_store(b)\n\"host_sys_read(1)\"\nhost_sys_write(1)\nos_read_i64(0)\n".bytes(), "Compiler/JetRuntime/Source/HostFiles.jet", kernels, ^edges)
+    raw_contract_scan_file("rt_text_word(a)\n".bytes(), "Compiler/JetRuntime/Source/RawWords.jet", kernels, ^edges)
+    raw_contract_scan_file("host_sys_read(0)\n".bytes(), "Compiler/JetRuntime/Source/HostSyscalls.jet", kernels, ^edges)
+    raw_contract_scan_file("os_read_i64(0)\n".bytes(), "Compiler/JetCLI/Source/CLI/SessionWire.jet", kernels, ^edges)
+    assert(edges.present)
+    assert_eq(edges.rt_text_outside, 1)
+    assert_eq(edges.host_sys_outside, 1)
+    assert_eq(edges.os_i64_runtime, 1)
+    assert_eq(edges.os_i64_cross_package, 1)
+    assert_eq(raw_contract_total(edges), 4)
+    first: with_raw_contract_baseline("# Safety\n\n{BEGIN}\n{END}\n", 4)
+    assert_eq(first, "# Safety\n\n{RAW_CONTRACT_BASELINE}4 -->\n{BEGIN}\n{END}\n")
+    assert_eq(raw_contract_baseline(first) ?? -1, 4)
+    lowered: with_raw_contract_baseline(first, 2)
+    assert_eq(lowered, "# Safety\n\n{RAW_CONTRACT_BASELINE}2 -->\n{BEGIN}\n{END}\n")
 }

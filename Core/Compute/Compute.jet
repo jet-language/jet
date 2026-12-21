@@ -2099,9 +2099,9 @@ priv __ad_value: fn(out: Tensor) -> Tensor {
 // The gradient of the sum of `out`'s elements with respect to `leaf`: zeros
 // of `leaf`'s shape when `out` does not depend on it.
 priv __ad_gradient: fn(out: Tensor, leaf: Tensor) -> Tensor {
-    ^gradient: ad_backward(out, leaf) !! panic("compute.gradient: a derivative rule failed")
-    if ad_depth() <= 1 { gradient.node = -1 }
-    gradient
+    ^adjoint: ad_backward(out, leaf) !! panic("compute.gradient: a derivative rule failed")
+    if ad_depth() <= 1 { adjoint.node = -1 }
+    adjoint
 }
 
 // The pullback of `out` to `leaf` under `seed`, the adjoint `out` receives:
@@ -2110,9 +2110,9 @@ priv __ad_pull: fn(out: Tensor, leaf: Tensor, seed: Tensor) -> Tensor {
     if seed.shape != out.shape {
         panic("compute.vjp: the seed has shape {seed.shape} but the value has shape {out.shape}")
     }
-    ^gradient: ad_backward_seeded(out, leaf, seed) !! panic("compute.vjp: a derivative rule failed")
-    if ad_depth() <= 1 { gradient.node = -1 }
-    gradient
+    ^adjoint: ad_backward_seeded(out, leaf, seed) !! panic("compute.vjp: a derivative rule failed")
+    if ad_depth() <= 1 { adjoint.node = -1 }
+    adjoint
 }
 
 // The tangent of `out` at `leaves` along `tangents` (J·t): what a
@@ -3336,6 +3336,19 @@ priv compute_extract_wrt_names: fn(expr: ExprInfo) -> [String]? {
     Val(names)
 }
 
+// Suggest a complete list only when every entry names a real parameter.
+// A variable holding a Tensor need not have its parameter's name.
+priv compute_wrt_repair: fn(expr: ExprInfo, params: [String]) -> String {
+    help: "list the differentiated function's parameter names as string literals in `wrt:`"
+    if expr.kind != .List || expr.args.is_empty() { return help }
+    ^quoted_names: [String]{}
+    loop item in expr.args {
+        if (item.kind != .Name && item.kind != .String) || !params.contains(item.text) { return help }
+        quoted_names.push("\"{item.text}\"")
+    }
+    "write `wrt: [{quoted_names.join(", ")}]`"
+}
+
 priv compute_select_wrt_indices: fn(param_names: [String], wrt_names: [String]?) -> [Int]? {
     if wrt_names == .Val(requested) {
         ^selected: [Int]{}
@@ -3596,10 +3609,13 @@ priv AutodiffTapeLower: struct {
                 } else if call.args[wi].expr == .Val(expr) {
                     parsed: compute_extract_wrt_names(expr)
                     if parsed == None {
+                        params: if call.args[0].type.signature == .Val(signature) {
+                            compute_callable_param_names(call.args[0], signature) ?? [String]{}
+                        } else { [String]{} }
                         reject(AutodiffShapeError{
                             what_text: "`wrt:` for `compute.{method}` must list parameter names as strings",
                             why_text: "the differentiation target is selected by the function parameter's name, written as a string so it is never read as a value",
-                            fix_text: "write `wrt: [\"parameter\"]`",
+                            fix_text: compute_wrt_repair(expr, params),
                         }, at: call.args[wi])
                     } else {
                         wrt_names = parsed
@@ -3994,6 +4010,15 @@ priv compute_test_expr: fn(kind: ExprInfoKind, text: String, ty: Type, span: Sou
         compute_test_expr(.Name, "x", int_ty, span, [ExprInfo]{}),
     })
     assert(compute_extract_wrt_names(name_list) == None)
+    assert_eq(compute_wrt_repair(name_list, [String]{"w", "x"}), "write `wrt: [\"x\"]`")
+    assert(!compute_wrt_repair(name_list, [String]{"w"}).contains("[\"x\"]"))
+    mixed: compute_test_expr(.List, "", int_ty, span, [ExprInfo]{
+        compute_test_expr(.Name, "w", int_ty, span, [ExprInfo]{}),
+        compute_test_expr(.String, "x", int_ty, span, [ExprInfo]{}),
+    })
+    assert(compute_extract_wrt_names(mixed) == None)
+    assert_eq(compute_wrt_repair(mixed, [String]{"w", "x"}), "write `wrt: [\"w\", \"x\"]`")
+    assert(!compute_wrt_repair(mixed, [String]{"w"}).contains("[\"w\""))
     plan: compute_tape_plan_build("gradient", [String]{"w", "x"}, true, Val(wrt_list)) ?? panic("expected valid plan")
     assert_eq(plan.selected, [Int]{1})
     assert(compute_tape_plan_build("jvp", [String]{"x"}, true, None) == None)

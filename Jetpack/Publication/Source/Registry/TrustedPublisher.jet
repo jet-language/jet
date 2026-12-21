@@ -6,11 +6,16 @@
 // identity (issuer, repository, workflow, commit) rides in the index entry, so
 // the transparency log record of the release names it.
 use {
-    jet_foundation.[diagnostic_from_registry, foundation_json_integer, foundation_parse_protocol_json]
-    jet_pkg_model.[pkg_json_array, pkg_json_object, pkg_json_text]
+    diagnostics: jet_foundation.diagnostics
+    json_tree: jet_pkg_model.json_tree
     base64: core.encoding.base64
     files: core.files
     hex: core.encoding.hex
+}
+use {
+    protocol_json: jet_foundation.protocol_json
+    resolve
+    sign
 }
 
 // The longest identity a token may carry, issue to expiry: an hour, the
@@ -64,27 +69,27 @@ publication_parse_id_token: fn(token: String) -> PublicationIDToken? {
     header_bytes: base64.decode_url(parts[0]) !! return None
     claims_bytes: base64.decode_url(parts[1]) !! return None
     signature: base64.decode_url(parts[2]) !! return None
-    header: pkg_json_object(foundation_parse_protocol_json(String.from_bytes(header_bytes) !! return None) ?? return None) ?? return None
-    claims: pkg_json_object(foundation_parse_protocol_json(String.from_bytes(claims_bytes) !! return None) ?? return None) ?? return None
+    header: json_tree.pkg_json_object(protocol_json.parse_protocol_json(String.from_bytes(header_bytes) !! return None) ?? return None) ?? return None
+    claims: json_tree.pkg_json_object(protocol_json.parse_protocol_json(String.from_bytes(claims_bytes) !! return None) ?? return None) ?? return None
     Val(PublicationIDToken{signing_input: "{parts[0]}.{parts[1]}", signature: signature, header: header, claims: claims})
 }
 
 publication_id_token_text: fn(fields: [String:Dyn], key: String) -> String? {
-    text: pkg_json_text(fields.get(key) ?? return None) ?? return None
+    text: json_tree.pkg_json_text(fields.get(key) ?? return None) ?? return None
     if text == "" { return None }
     Val(text)
 }
 
 // A NumericDate claim: an integer JSON number of seconds.
 publication_id_token_seconds: fn(fields: [String:Dyn], key: String) -> Int? {
-    foundation_json_integer(fields.get(key) ?? return None)
+    protocol_json.json_integer(fields.get(key) ?? return None)
 }
 
 // A credential that is not a short-lived identity token is E2613, read from
 // the token alone before any registry access: an opaque or unparsable token
 // (a stored publish token), one that never expires or names no issue time, or
 // one that lives longer than PUBLICATION_ID_TOKEN_MAX_SECONDS.
-publication_require_short_lived: fn(package: String, token: String) PublicationDiagnosticError! {
+publication_require_short_lived: fn(package: String, token: String) resolve.PublicationDiagnosticError! {
     parsed: publication_parse_id_token(token) ?? return Err(publication_e2613(package, "it is not a signed OIDC identity token, so nothing bounds its lifetime"))
     expires: publication_id_token_seconds(parsed.claims, "exp") ?? return Err(publication_e2613(package, "it has no `exp` claim, so it never expires"))
     issued: publication_id_token_seconds(parsed.claims, "iat") ?? return Err(publication_e2613(package, "it has no `iat` claim, so its lifetime is unknown"))
@@ -98,7 +103,7 @@ publication_require_short_lived: fn(package: String, token: String) PublicationD
 // signature by a pinned key, the binding's issuer, the registry's
 // `audience`, a live lifetime of at most an hour, and the binding's
 // repository and workflow. Any failure is E2615; a long-lived token is E2613.
-publication_verify_id_token: fn(package: String, token: String, publisher: PublicationTrustedPublisher, keys: [PublicationIssuerKey], audience: String, now: Int) -> PublicationPublisherIdentity PublicationDiagnosticError! {
+publication_verify_id_token: fn(package: String, token: String, publisher: PublicationTrustedPublisher, keys: [PublicationIssuerKey], audience: String, now: Int) -> PublicationPublisherIdentity resolve.PublicationDiagnosticError! {
     publication_require_short_lived(package, token)!
     parsed: publication_parse_id_token(token) ?? return Err(publication_e2615(package, "the identity token is malformed"))
     algorithm: publication_id_token_text(parsed.header, "alg") ?? ""
@@ -109,7 +114,7 @@ publication_verify_id_token: fn(package: String, token: String, publisher: Publi
     ^verified: false
     loop key in keys {
         if kid != "" && key.kid != kid { skip }
-        if publication_verify(key.public_key_hex, parsed.signing_input, base64.encode(parsed.signature)) !! false {
+        if sign.publication_verify(key.public_key_hex, parsed.signing_input, base64.encode(parsed.signature)) !! false {
             verified = true
             break
         }
@@ -142,10 +147,10 @@ publication_verify_id_token: fn(package: String, token: String, publisher: Publi
 
 publication_id_token_audience: fn(claims: [String:Dyn], audience: String) -> Bool {
     value: claims.get("aud") ?? return false
-    if pkg_json_text(value) == .Val(single) { return single == audience }
-    items: pkg_json_array(value) ?? return false
+    if json_tree.pkg_json_text(value) == .Val(single) { return single == audience }
+    items: json_tree.pkg_json_array(value) ?? return false
     loop item in items {
-        if pkg_json_text(item) == .Val(text) && text == audience { return true }
+        if json_tree.pkg_json_text(item) == .Val(text) && text == audience { return true }
     }
     false
 }
@@ -167,7 +172,7 @@ publication_id_token_identity: fn(claims: [String:Dyn], issuer: String) -> Publi
 }
 
 // The registry's binding for `package`, None when it keeps none.
-publication_read_trusted_publisher: fn(repo: String, package: String) -[FS]> PublicationTrustedPublisher? PublicationDiagnosticError! {
+publication_read_trusted_publisher: fn(repo: String, package: String) -[FS]> PublicationTrustedPublisher? resolve.PublicationDiagnosticError! {
     path: files.join(files.join(repo, "trusted-publishers"), package)
     if !files.exists(path) { return Ok(None) }
     text: files.read(path) !! return Err(publication_e2615(package, "the registry's trusted publisher `trusted-publishers/{package}` is unreadable"))
@@ -204,7 +209,7 @@ publication_issuer_host: fn(issuer: String) -> String? {
 
 // The Ed25519 keys (`kty` OKP, `crv` Ed25519) of the issuer's pinned JWKS;
 // any other key kind is skipped, so an RSA-only issuer pins none.
-publication_read_issuer_keys: fn(repo: String, package: String, issuer: String) -[FS]> [PublicationIssuerKey] PublicationDiagnosticError! {
+publication_read_issuer_keys: fn(repo: String, package: String, issuer: String) -[FS]> [PublicationIssuerKey] resolve.PublicationDiagnosticError! {
     host: publication_issuer_host(issuer) ?? return Err(publication_e2615(package, "the trusted issuer `{issuer}` is not an https URL"))
     shown: "oidc-issuers/{host}.jwks"
     text: files.read(files.join(files.join(repo, "oidc-issuers"), "{host}.jwks")) !! return Err(publication_e2615(package, "the registry pins no keys for `{issuer}` (`{shown}`)"))
@@ -216,11 +221,11 @@ publication_read_issuer_keys: fn(repo: String, package: String, issuer: String) 
 }
 
 publication_parse_jwks: fn(text: String) -> [PublicationIssuerKey]? {
-    document: pkg_json_object(foundation_parse_protocol_json(text) ?? return None) ?? return None
-    entries: pkg_json_array(document.get("keys") ?? return None) ?? return None
+    document: json_tree.pkg_json_object(protocol_json.parse_protocol_json(text) ?? return None) ?? return None
+    entries: json_tree.pkg_json_array(document.get("keys") ?? return None) ?? return None
     ^keys: [PublicationIssuerKey]{}
     loop entry in entries {
-        fields: pkg_json_object(entry) ?? return None
+        fields: json_tree.pkg_json_object(entry) ?? return None
         if publication_id_token_text(fields, "kty") != Val("OKP") || publication_id_token_text(fields, "crv") != Val("Ed25519") { skip }
         x: publication_id_token_text(fields, "x") ?? return None
         bytes: base64.decode_url(x) !! return None
@@ -239,7 +244,7 @@ publication_id_token_audience_for: fn(registry: String) -> String {
 // identity a verified `token` names, or empty when the registry binds no
 // trusted publisher and no token is presented. A binding without a token, or
 // a token without a binding, is E2615.
-publication_trusted_publish: fn(repo: String, registry: String, package: String, token: String?, now: Int) -[FS]> String PublicationDiagnosticError! {
+publication_trusted_publish: fn(repo: String, registry: String, package: String, token: String?, now: Int) -[FS]> String resolve.PublicationDiagnosticError! {
     binding: publication_read_trusted_publisher(repo, package)!
     if binding == {
         .None -> {
@@ -257,9 +262,9 @@ publication_trusted_publish: fn(repo: String, registry: String, package: String,
     }
 }
 
-publication_e2613: fn(package: String, reason: String) -> PublicationDiagnosticError {
-    PublicationDiagnosticError{
-        diagnostic: diagnostic_from_registry(
+publication_e2613: fn(package: String, reason: String) -> resolve.PublicationDiagnosticError {
+    resolve.PublicationDiagnosticError{
+        diagnostic: diagnostics.diagnostic_from_registry(
             "E2613",
             None,
             "the publish credential for `{package}` is not short-lived: {reason}",
@@ -269,9 +274,9 @@ publication_e2613: fn(package: String, reason: String) -> PublicationDiagnosticE
     }
 }
 
-publication_e2615: fn(package: String, reason: String) -> PublicationDiagnosticError {
-    PublicationDiagnosticError{
-        diagnostic: diagnostic_from_registry(
+publication_e2615: fn(package: String, reason: String) -> resolve.PublicationDiagnosticError {
+    resolve.PublicationDiagnosticError{
+        diagnostic: diagnostics.diagnostic_from_registry(
             "E2615",
             None,
             "the publisher identity for `{package}` was rejected: {reason}",

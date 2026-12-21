@@ -4,64 +4,46 @@
 // `impl Marker` block equal the declaration's, and every role it walks to is
 // one the parser declared.
 use {
-    jet_foundation.[
-        DIAGNOSTIC_ERROR,
-        EFFECT_CANONICAL_MODULE,
-        EffectEntry,
-        FACT_SOURCE,
-        Item,
-        MARKER_SOURCE,
-        ParseResult,
-        RoleImpl,
-        TagDef,
-        ast_canonical_effect_item,
-        ast_module_is_code,
-        ast_name_text,
-        name_table,
-        rule_arg_declaration,
-    ]
-    jet_parser.[parse_generated_source]
-    jet_sema.[
-        SEMA_PRELUDE_DERIVE_SOURCE,
-        SemaRoleIndex,
-        sema_marker_module_custom_applied_catalog,
-        sema_marker_module_effect_roots_are_canonical,
-        sema_role_bridge_effect,
-        sema_role_bridge_fact,
-        sema_role_bridge_marker,
-        sema_role_bridge_tag,
-        sema_role_index_build,
-        sema_role_index_effect,
-        sema_role_index_effects,
-        sema_role_index_has_effects,
-        sema_role_index_marker,
-    ]
+    shared5: jet_cli.shared5
+    diagnostic_mod: jet_foundation.diagnostic
+    entry: jet_parser.entry
+    prelude_derives: jet_sema.prelude_derives
+}
+use {
+    core_menus: jet_foundation.core_menus
+    effect_vocabulary: jet_foundation.effect_vocabulary
+    foundation: jet_foundation.common
+    items_mod: jet_foundation.items
+    names_mod: jet_foundation.names
+    prelude_facts: jet_foundation.prelude_facts
+    role_index: jet_sema.role_index
+    shared3: jet_sema.shared3
 }
 
 // The parser's own records of one source, gathered as the index walks it.
-RoleIndexRecords: struct {
-    markers: [RoleImpl],
-    derives: [RoleImpl],
-    tags: [TagDef],
-    facts: [RoleImpl],
-    effects: [EffectEntry],
+IndexRecords: struct {
+    markers: [foundation.RoleImpl],
+    derives: [foundation.RoleImpl],
+    tags: [foundation.TagDef],
+    facts: [foundation.RoleImpl],
+    effects: [foundation.EffectEntry],
 }
 
-role_index_parsed: fn(label: String, source: String) -> ParseResult {
-    parsed: parse_generated_source(source.bytes())
+index_parsed: fn(label: String, source: String) -> foundation.ParseResult {
+    parsed: entry.parse_generated_source(source.bytes())
     loop diagnostic in parsed.diagnostics {
-        if diagnostic.severity == DIAGNOSTIC_ERROR { panic("{label} does not parse: {diagnostic.what}") }
+        if diagnostic.severity == diagnostic_mod.ERROR { panic("{label} does not parse: {diagnostic.what}") }
     }
     parsed
 }
 
-role_index_records: fn(items: ^^[Item]) -> RoleIndexRecords {
-    ^records: RoleIndexRecords{markers: [RoleImpl]{}, derives: [RoleImpl]{}, tags: [TagDef]{}, facts: [RoleImpl]{}, effects: [EffectEntry]{}}
-    role_index_records_add(^^items, ^records)
+index_records: fn(items: ^^[foundation.Item]) -> IndexRecords {
+    ^records: IndexRecords{markers: [foundation.RoleImpl]{}, derives: [foundation.RoleImpl]{}, tags: [foundation.TagDef]{}, facts: [foundation.RoleImpl]{}, effects: [foundation.EffectEntry]{}}
+    records_add(^^items, ^records)
     records
 }
 
-role_index_records_add: fn(items: ^^[Item], records: ^RoleIndexRecords) {
+records_add: fn(items: ^^[foundation.Item], records: ^IndexRecords) {
     loop item in items.move() {
         if item.move() == {
             .Struct(definition) -> {
@@ -81,8 +63,8 @@ role_index_records_add: fn(items: ^^[Item], records: ^RoleIndexRecords) {
                 if definition.derive.move() == .Val(declared) { records.derives.push(declared) }
             }
             .Module(definition) -> {
-                if ast_module_is_code(definition) && definition.body.move() == .Val(inner) {
-                    role_index_records_add(^^inner, ^records)
+                if items_mod.ast_module_is_code(definition) && definition.body.move() == .Val(inner) {
+                    records_add(^^inner, ^records)
                 }
             }
             .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Comptime(_) -> {}
@@ -91,75 +73,75 @@ role_index_records_add: fn(items: ^^[Item], records: ^RoleIndexRecords) {
 }
 
 // The index's rows equal the parser's records of `label`, one for one.
-role_index_require: fn(label: String, parsed: ParseResult, index: SemaRoleIndex, records: RoleIndexRecords) {
+require: fn(label: String, names: names_mod.NameTable, index: role_index.RoleIndex, records: IndexRecords) {
     assert_eq(index.markers.len(), records.markers.len())
     loop (at, declared) in records.markers {
         read: "{index.markers[at]:Debug}"
-        recorded: "{sema_role_bridge_marker(declared):Debug}"
+        recorded: "{role_index.role_bridge_marker(declared):Debug}"
         if read != recorded {
-            panic("{label}: the index reads the marker `{ast_name_text(parsed.names, declared.name)}` as {read}, the parser records {recorded}")
+            panic("{label}: the index reads the marker `{names_mod.ast_name_text(names, declared.name)}` as {read}, the parser records {recorded}")
         }
     }
     assert_eq(index.derives.len(), records.derives.len())
     loop (at, declared) in records.derives {
-        if "{index.derives[at]:Debug}" != "{sema_role_bridge_marker(declared):Debug}" {
-            panic("{label}: the index reads the derive `{ast_name_text(parsed.names, declared.name)}` unlike the parser")
+        if "{index.derives[at]:Debug}" != "{role_index.role_bridge_marker(declared):Debug}" {
+            panic("{label}: the index reads the derive `{names_mod.ast_name_text(names, declared.name)}` unlike the parser")
         }
     }
     assert_eq(index.tags.len(), records.tags.len())
     loop (at, declared) in records.tags {
-        if "{index.tags[at]:Debug}" != "{sema_role_bridge_tag(declared):Debug}" {
-            panic("{label}: the index reads the tag `{ast_name_text(parsed.names, declared.name)}` unlike the parser")
+        if "{index.tags[at]:Debug}" != "{role_index.role_bridge_tag(declared):Debug}" {
+            panic("{label}: the index reads the tag `{names_mod.ast_name_text(names, declared.name)}` unlike the parser")
         }
     }
     assert_eq(index.facts.len(), records.facts.len())
     loop (at, declared) in records.facts {
-        if "{index.facts[at]:Debug}" != "{sema_role_bridge_fact(declared):Debug}" {
-            panic("{label}: the index reads the fact plane `{ast_name_text(parsed.names, declared.name)}` unlike the parser")
+        if "{index.facts[at]:Debug}" != "{role_index.role_bridge_fact(declared):Debug}" {
+            panic("{label}: the index reads the fact plane `{names_mod.ast_name_text(names, declared.name)}` unlike the parser")
         }
     }
-    effects: sema_role_index_effects(index)
+    effects: role_index.effects5(index)
     assert_eq(effects.len(), records.effects.len())
     loop (at, declared) in records.effects {
-        if "{effects[at]:Debug}" != "{sema_role_bridge_effect(declared):Debug}" {
+        if "{effects[at]:Debug}" != "{role_index.role_bridge_effect(declared):Debug}" {
             panic("{label}: the index reads the effect `{declared.name}` unlike the parser")
         }
     }
 }
 
-role_index_require_source: fn(label: String, source: String) -> RoleIndexRecords {
-    ^parsed: role_index_parsed(label, source)
-    index: sema_role_index_build(parsed.names, parsed.program.items)
-    records: role_index_records(parsed.program.items.move())
-    role_index_require(label, parsed, index, records)
+require_source: fn(label: String, source: String) -> IndexRecords {
+    parsed: index_parsed(label, source)
+    index: role_index.build3(parsed.names, parsed.program.items)
+    records: index_records(parsed.program.items.move())
+    require(label, parsed.names, index, records)
     records
 }
 
 #Test("the role index reads every Prelude marker and value tag as the parser records it") {
-    records: role_index_require_source("Prelude/Markers.jet", MARKER_SOURCE)
+    records: require_source("Prelude/Markers.jet", foundation.MARKER_SOURCE)
     assert(records.markers.len() > 20, "Prelude/Markers.jet declares no markers")
     assert_eq(records.tags.len(), 4)
 }
 
 #Test("the role index reads every Prelude fact plane as the parser records it") {
-    records: role_index_require_source("Prelude/Facts.jet", FACT_SOURCE)
+    records: require_source("Prelude/Facts.jet", prelude_facts.FACT_SOURCE)
     assert(records.facts.len() > 20, "Prelude/Facts.jet declares no fact planes")
 }
 
 #Test("the role index reads every canonical effect as the parser records it") {
-    records: role_index_require_source("the canonical effect module", EFFECT_CANONICAL_MODULE.source)
-    assert_eq(records.effects.len(), EFFECT_CANONICAL_MODULE.decls.len())
-    loop (at, declared) in EFFECT_CANONICAL_MODULE.decls {
+    records: require_source("the canonical effect module", effect_vocabulary.EFFECT_CANONICAL_MODULE.source)
+    assert_eq(records.effects.len(), effect_vocabulary.EFFECT_CANONICAL_MODULE.decls.len())
+    loop (at, declared) in effect_vocabulary.EFFECT_CANONICAL_MODULE.decls {
         assert_eq(records.effects[at].name, declared.name)
     }
 }
 
 #Test("the driver's packed effect declarations select the Prelude marker catalog") {
-    items: [Item]{ast_canonical_effect_item(EFFECT_CANONICAL_MODULE.decls)}
-    roles: sema_role_index_build(name_table(), items, include_modules: false)
-    assert(sema_marker_module_effect_roots_are_canonical(roles), "the pinned roots must match in declaration order")
-    empty: [Item]{ast_canonical_effect_item([EffectEntry]{})}
-    assert(!sema_role_index_has_effects(sema_role_index_build(name_table(), empty, include_modules: false)), "an empty carrier declares no effects")
+    items: [foundation.Item]{items_mod.ast_canonical_effect_item(effect_vocabulary.EFFECT_CANONICAL_MODULE.decls)}
+    roles: role_index.build3(names_mod.name_table(), items, include_modules: false)
+    assert(shared3.marker_module_effect_roots_are_canonical(roles), "the pinned roots must match in declaration order")
+    empty: [foundation.Item]{items_mod.ast_canonical_effect_item([foundation.EffectEntry]{})}
+    assert(!role_index.has_effects(role_index.build3(names_mod.name_table(), empty, include_modules: false)), "an empty carrier declares no effects")
 }
 
 #Test("a custom Effect menu keeps module roots in order, excluding cases and nested roles") {
@@ -178,21 +160,21 @@ Audit: struct {
     impl Effect {}
 }
 `
-    parsed: role_index_parsed("custom effect roots", source)
-    all: sema_role_index_build(parsed.names, parsed.program.items)
-    assert(sema_role_index_effect(all, "Local") != None, "whole-program lookup includes inner roles")
-    roles: sema_role_index_build(parsed.names, parsed.program.items, include_modules: false)
-    assert(!sema_marker_module_effect_roots_are_canonical(roles), "custom roots must not select the Prelude catalog")
-    catalog: sema_marker_module_custom_applied_catalog(roles) ?? panic("missing custom marker catalog")
-    menu: rule_arg_declaration("Effect", catalog.argument_menus) ?? panic("missing Effect menu")
+    parsed: index_parsed("custom effect roots", source)
+    all: role_index.build3(parsed.names, parsed.program.items)
+    assert(role_index.effect2(all, "Local") != None, "whole-program lookup includes inner roles")
+    roles: role_index.build3(parsed.names, parsed.program.items, include_modules: false)
+    assert(!shared3.marker_module_effect_roots_are_canonical(roles), "custom roots must not select the Prelude catalog")
+    catalog: shared3.marker_module_custom_applied_catalog(roles) ?? panic("missing custom marker catalog")
+    menu: core_menus.rule_arg_declaration("Effect", catalog.argument_menus) ?? panic("missing Effect menu")
     assert_eq(menu.variants, [String]{"Store", "Audit"})
 }
 
 #Test("the role index reads every Prelude and lazy Core derive as the parser records it") {
-    prelude: role_index_require_source("Prelude/Derives.jet", SEMA_PRELUDE_DERIVE_SOURCE)
+    prelude: require_source("Prelude/Derives.jet", prelude_derives.PRELUDE_DERIVE_SOURCE)
     assert(prelude.derives.len() > 0, "Prelude/Derives.jet declares no derive")
-    lazy_source: #run embed_file("toolchain:Core/Encoding/Codable.jet")
-    lazy: role_index_require_source("Core/Encoding/Codable.jet", lazy_source)
+    lazy_source: shared5.core_source_text("Core/Encoding/Codable.jet") ?? panic("Core/Encoding/Codable.jet is not a built-in Core source")
+    lazy: require_source("Core/Encoding/Codable.jet", lazy_source)
     assert(lazy.derives.len() > 0, "Core/Encoding/Codable.jet declares no derive")
 }
 
@@ -215,16 +197,16 @@ Audit: struct {
     }
 }
 `
-    ^parsed: role_index_parsed("the Limit marker", source)
-    index: sema_role_index_build(parsed.names, parsed.program.items)
-    role_index_require("the Limit marker", parsed, index, role_index_records(parsed.program.items.move()))
-    view: sema_role_index_marker(parsed.names, index, "Limit") ?? panic("the index holds no `Limit` marker")
+    parsed: index_parsed("the Limit marker", source)
+    index: role_index.build3(parsed.names, parsed.program.items)
+    require("the Limit marker", parsed.names, index, index_records(parsed.program.items.move()))
+    view: role_index.marker5(parsed.names, index, "Limit") ?? panic("the index holds no `Limit` marker")
     assert(view.check != None, "the `check` rule is read from the struct's rule method")
-    names: [loop param in view.params { ast_name_text(parsed.names, param.name) }]
+    names: [loop param in view.params { names_mod.ast_name_text(parsed.names, param.name) }]
     assert_eq(names, [String]{"at_most", "names", "$sites", "$companion", "$unique"})
     assert(!view.params[0].variadic && view.params[1].variadic, "only the last list field with no default is variadic")
     assert(view.params[2].ty == None && view.params[2].value != None, "a setting has a value and no type")
-    assert(sema_role_index_effect(index, "Limit") == None, "a marker declares no effect")
+    assert(role_index.effect2(index, "Limit") == None, "a marker declares no effect")
 }
 
 #Test("an effect family's index row names the family and each case") {
@@ -237,13 +219,13 @@ Audit: struct {
     }
 }
 `
-    ^parsed: role_index_parsed("the Store family", source)
-    index: sema_role_index_build(parsed.names, parsed.program.items)
-    role_index_require("the Store family", parsed, index, role_index_records(parsed.program.items.move()))
-    names: [loop effect in sema_role_index_effects(index) { effect.name.move() }]
+    parsed: index_parsed("the Store family", source)
+    index: role_index.build3(parsed.names, parsed.program.items)
+    require("the Store family", parsed.names, index, index_records(parsed.program.items.move()))
+    names: [loop effect in role_index.effects5(index) { effect.name.move() }]
     assert_eq(names, [String]{"Store", "Store.Read", "Store.Write"})
-    write: sema_role_index_effect(index, "Store.Write") ?? panic("the index holds no `Store.Write`")
+    write: role_index.effect2(index, "Store.Write") ?? panic("the index holds no `Store.Write`")
     assert(write.irreversible, "`Store.Write` is irreversible")
-    read: sema_role_index_effect(index, "Store.Read") ?? panic("the index holds no `Store.Read`")
+    read: role_index.effect2(index, "Store.Read") ?? panic("the index holds no `Store.Read`")
     assert(!read.irreversible, "`Store.Read` is reversible")
 }

@@ -9,139 +9,79 @@
 // trait another module declares gains its default bodies before any module is
 // prepared (sema_trait_impls_foreign).
 use {
-    jet_lexer.[lex_generated, lexed_sweep_names]
-    jet_foundation.[ASTTables, AST_EMPTY_CALL_ARG_FLAGS, AST_NODE_GENERATED, CallArg, Func, Item, ModuleTable, NAME_SELF, NameTable, Span, StmtNode, TraitImplBlock, TraitMethodSig, Type, TypeID, ast_add_expr_field, ast_add_expr_ident, ast_add_expr_method_call, ast_add_stmt_expr, ast_copy_func, ast_func, ast_merge_late_names, ast_name_text, ast_tables, ast_tables_swap, import_walk_bindings, module_index, module_is_core, module_text, name_count, name_empty, name_find, name_index, name_intern, name_pair_find_slot, name_pair_slot, name_table, name_table_merge_resolved, name_table_resolve, name_table_sized, owned_trait, type_name]
-    jet_parser.[parse_generated_source, parse_lexed_with_source, parser_line_starts]
+    terminators: jet_lexer.terminators
+    foundation: jet_foundation.common
+    entry: jet_parser.entry
+}
+use {
+    expressions: jet_foundation.expressions
+    items_mod: jet_foundation.items
+    lexer: jet_lexer.shared
+    names: jet_foundation.names
+    nodes: jet_foundation.nodes
+    parser: jet_parser.shared
+    remap: jet_foundation.remap
+    views: jet_foundation.views
 }
 
 // One impl's methods with those it gains: the top-level impl at `item`
 // (`block` -1), or block `block` of the type body at `item`.
-SemaTraitImplGain: struct {
+TraitImplGain: struct {
     item: Int,
     block: Int,
-    methods: [Func],
+    methods: [foundation.Func],
     replace: Bool,
 }
 
 // A trait another module declares: the position among the inputs of that
 // module and the trait's index among its items.
-SemaTraitImplForeign: struct {
+TraitImplForeign: struct {
     position: Int,
     item: Int,
-}
-
-// An owned trait whose default methods, as Traits.jet gives them, do not
-// parse in a module, and why. Its impls there gain no defaults, and the
-// contract check reports none of those methods missing
-// (sema_trait_defaults_unknown): the row is the one report, an internal
-// compiler error (sema_trait_defaults_unread).
-SemaTraitDefaultsUnread: struct {
-    trait_name: String,
-    problem: String,
 }
 
 // The names an impl reads in its module: each trait the module declares, by
 // its name's id in `names`, to its index among the items; the impls the
 // module writes itself, by (type, trait) pair slot over `names`
 // (name_pair_slot); and each field's type name, by (type, field) pair slot.
-SemaTraitImplNames: struct {
-    names: NameTable{name_table_sized(16)},
+TraitImplNames: struct {
+    names: names.NameTable{names.name_table_sized(16)},
     traits: [Int:Int]{[Int:Int]{}},
     pairs: [Int:Bool]{[Int:Bool]{}},
     fields: [Int:String]{[Int:String]{}},
 }
 
 // The index of the trait `trait_name` the module declares.
-sema_trait_impl_declared: fn(known: SemaTraitImplNames, trait_name: String) -> Int? {
-    id: name_find(known.names, trait_name) ?? return None
-    known.traits.get(name_index(id))
-}
-
-// Fills every impl of `items` with the methods it gains, built in `tables`,
-// the module's. An owned trait whose defaults do not parse is a row of
-// `unread`, once.
-sema_trait_impls_synthesize: fn(ast_names: ^NameTable, tables: ^ASTTables, items: ^[Item], unread: ^[SemaTraitDefaultsUnread]) {
-    ^known: SemaTraitImplNames{}
-    loop (index, item) in items {
-        if item == {
-            .Trait(definition) -> {
-                known.traits[name_index(name_intern(^known.names, ast_name_text(ast_names, definition.name)))] = index
-            }
-            .Impl(definition) -> {
-                if definition.derive != None { skip }
-                if definition.trait_name != name_empty() {
-                    trait_name: ast_name_text(ast_names, definition.trait_name)
-                    if definition.delegation_field == name_empty() {
-                        known.pairs[name_pair_slot(^known.names, ast_name_text(ast_names, definition.type_name), trait_name)] = true
-                    }
-                }
-            }
-            .Struct(definition) -> {
-                loop block in definition.trait_impls {
-                    if block.delegation_field == name_empty() {
-                        known.pairs[name_pair_slot(^known.names, ast_name_text(ast_names, definition.name), ast_name_text(ast_names, block.trait_name))] = true
-                    }
-                }
-                loop field in definition.fields {
-                    known.fields[name_pair_slot(^known.names, ast_name_text(ast_names, definition.name), ast_name_text(ast_names, field.name))] = type_name(field.ty)
-                }
-            }
-            .Enum(definition) -> {
-                loop block in definition.trait_impls {
-                    if block.delegation_field == name_empty() {
-                        known.pairs[name_pair_slot(^known.names, ast_name_text(ast_names, definition.name), ast_name_text(ast_names, block.trait_name))] = true
-                    }
-                }
-            }
-            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
-        }
-    }
-    ^gains: [SemaTraitImplGain]{}
-    loop (index, item) in items {
-        if item == {
-            .Impl(definition) -> {
-                if definition.derive != None { skip }
-                trait_name: (if definition.trait_name != name_empty() { ast_name_text(ast_names, definition.trait_name) } else { skip })
-                gained: sema_trait_impl_filled_methods(^ast_names, ^tables, items, ast_name_text(ast_names, definition.type_name), trait_name, definition.trait_span ?? definition.type_span, definition.methods, (if definition.delegation_field != name_empty() { Val(ast_name_text(ast_names, definition.delegation_field)) } else { None }), known, ^unread) ?? skip
-                gains.push(SemaTraitImplGain{item: index, block: -1, methods: gained.methods.copy(), replace: gained.replace})
-            }
-            .Struct(definition) -> {
-                sema_trait_impl_filled_blocks(^ast_names, ^tables, items, index, ast_name_text(ast_names, definition.name), definition.trait_impls, known, ^gains, ^unread)
-            }
-            .Enum(definition) -> {
-                sema_trait_impl_filled_blocks(^ast_names, ^tables, items, index, ast_name_text(ast_names, definition.name), definition.trait_impls, known, ^gains, ^unread)
-            }
-            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
-        }
-    }
-    if gains.len() > 0 { sema_trait_impls_fill(^items, ^^gains) }
+trait_impl_declared: fn(known: TraitImplNames, trait_name: String) -> Int? {
+    id: names.name_find(known.names, trait_name) ?? return None
+    known.traits.get(names.name_index(id))
 }
 
 // The gains of the `impl Trait` blocks in the body of `type_name`, item `item`.
-sema_trait_impl_filled_blocks: fn(ast_names: ^NameTable, tables: ^ASTTables, items: [Item], item: Int, type_name_value: String, blocks: [TraitImplBlock], known: SemaTraitImplNames, gains: ^[SemaTraitImplGain], unread: ^[SemaTraitDefaultsUnread]) {
+trait_impl_filled_blocks: fn(ast_names: ^names.NameTable, tables: ^foundation.ASTTables, items: [foundation.Item], item: Int, type_name_value: String, blocks: [foundation.TraitImplBlock], known: TraitImplNames, gains: ^[TraitImplGain], unread: ^[shared3.TraitDefaultsUnread]) {
     loop (block, written) in blocks {
-        gained: sema_trait_impl_filled_methods(^ast_names, ^tables, items, type_name_value, ast_name_text(ast_names, written.trait_name), written.trait_span, written.methods, (if written.delegation_field != name_empty() { Val(ast_name_text(ast_names, written.delegation_field)) } else { None }), known, ^unread) ?? skip
-        gains.push(SemaTraitImplGain{item: item, block: block, methods: gained.methods.copy(), replace: gained.replace})
+        gained: trait_impl_filled_methods(^ast_names, ^tables, items, type_name_value, names.ast_name_text(ast_names, written.trait_name), written.trait_span, written.methods, (if written.delegation_field != names.name_empty() { Val(names.ast_name_text(ast_names, written.delegation_field)) } else { None }), known, ^unread) ?? skip
+        gains.push(TraitImplGain{item: item, block: block, methods: gained.methods.copy(), replace: gained.replace})
     }
 }
 
 // The synthesized methods of `type_name`'s impl of `trait_name`, written at
 // `at`, None when it gains none; a delegation's bodies are built in `tables`.
-sema_trait_impl_filled_methods: fn(ast_names: ^NameTable, tables: ^ASTTables, items: [Item], type_name_value: String, trait_name: String, at: Span, methods: [Func], delegation: String?, known: SemaTraitImplNames, unread: ^[SemaTraitDefaultsUnread]) -> {methods: [Func], replace: Bool}? {
-    declared: sema_trait_impl_declared(known, trait_name) ?? {
-        extras: sema_trait_impl_owned_defaults(^ast_names, ^tables, trait_name, at, methods, delegation, ^unread) ?? return None
+trait_impl_filled_methods: fn(ast_names: ^names.NameTable, tables: ^foundation.ASTTables, items: [foundation.Item], type_name_value: String, trait_name: String, at: foundation.Span, methods: [foundation.Func], delegation: String?, known: TraitImplNames, unread: ^[shared3.TraitDefaultsUnread]) -> {methods: [foundation.Func], replace: Bool}? {
+    declared: trait_impl_declared(known, trait_name) ?? {
+        extras: trait_impl_owned_defaults(^ast_names, ^tables, trait_name, at, methods, delegation, ^unread) ?? return None
         return Val({methods: extras, replace: false})
     }
     if items[declared] == .Trait(definition) {
         sigs: definition.methods
         if delegation == .Val(field_name) {
-            field_slot: name_pair_find_slot(known.names, type_name_value, field_name) ?? return None
+            field_slot: names.name_pair_find_slot(known.names, type_name_value, field_name) ?? return None
             field_type: known.fields.get(field_slot) ?? return None
-            impl_slot: name_pair_find_slot(known.names, field_type, trait_name) ?? return None
+            impl_slot: names.name_pair_find_slot(known.names, field_type, trait_name) ?? return None
             if !(known.pairs.get(impl_slot) ?? false) { return None }
-            return Val({methods: [loop sig in sigs { sema_trait_impl_forward(^ast_names, ^tables, sig, field_name) }], replace: true})
+            return Val({methods: [loop sig in sigs { trait_impl_forward(^ast_names, ^tables, sig, field_name) }], replace: true})
         }
-        extras: sema_trait_impl_defaults(ast_names, sigs, methods, "")
+        extras: trait_impl_defaults(ast_names, sigs, methods, "")
         if extras.len() == 0 { return None }
         return Val({methods: extras, replace: false})
     }
@@ -152,11 +92,11 @@ sema_trait_impl_filled_methods: fn(ast_names: ^NameTable, tables: ^ASTTables, it
 // A default body keeps its module's `#FX(…)` caps, and one written in
 // another module resolves its names there: `definition_module` is that
 // module's identity text, "" for the impl's own (Func.definition_module).
-sema_trait_impl_defaults: fn(ast_names: NameTable, sigs: [TraitMethodSig], methods: [Func], definition_module: String) -> [Func] {
+trait_impl_defaults: fn(ast_names: names.NameTable, sigs: [foundation.TraitMethodSig], methods: [foundation.Func], definition_module: String) -> [foundation.Func] {
     extras: [loop sig in sigs {
         body: sig.default_body ?? skip
-        if sema_trait_impl_writes(ast_names, methods, ast_name_text(ast_names, sig.name)) { skip }
-        ^function: sema_trait_impl_method(sig)
+        if trait_impl_writes(ast_names, methods, names.ast_name_text(ast_names, sig.name)) { skip }
+        ^function: shared3.trait_impl_method(sig)
         function.body = body.copy()
         function.module_caps = sig.module_caps.copy()
         if definition_module != "" { function.definition_module = definition_module.copy() }
@@ -167,11 +107,11 @@ sema_trait_impl_defaults: fn(ast_names: NameTable, sigs: [TraitMethodSig], metho
 
 // Write each gain's methods into its impl among `items`. The gains come in
 // item order, so a type body's blocks are written in one pass.
-sema_trait_impls_fill: fn(items: ^[Item], gains: ^^[SemaTraitImplGain]) {
+fill2: fn(items: ^[foundation.Item], gains: ^^[TraitImplGain]) {
     if gains.len() == 0 { return }
     ^left: gains.move()
     left.reverse()
-    ^old_items: [Item]{}
+    ^old_items: [foundation.Item]{}
     loop items.len() > 0 {
         if items.pop() == .Val(item) { old_items.push(item) }
     }
@@ -191,19 +131,19 @@ sema_trait_impls_fill: fn(items: ^[Item], gains: ^^[SemaTraitImplGain]) {
                     } else {
                         updated.methods.extend(gain.methods.move())
                     }
-                    items.push(Item.Impl{value: updated})
+                    items.push(foundation.Item.Impl{value: updated})
                 }
             } else if is_struct {
                 if item.move() == .Struct(source_definition) {
                     ^updated: source_definition.move()
-                    sema_trait_impls_fill_blocks(^updated.trait_impls, ^^gain, ^left)
-                    items.push(Item.Struct{value: updated})
+                    fill_blocks(^updated.trait_impls, ^^gain, ^left)
+                    items.push(foundation.Item.Struct{value: updated})
                 }
             } else if is_enum {
                 if item.move() == .Enum(source_definition) {
                     ^updated: source_definition.move()
-                    sema_trait_impls_fill_blocks(^updated.trait_impls, ^^gain, ^left)
-                    items.push(Item.Enum{value: updated})
+                    fill_blocks(^updated.trait_impls, ^^gain, ^left)
+                    items.push(foundation.Item.Enum{value: updated})
                 }
             } else {
                 items.push(item)
@@ -217,7 +157,7 @@ sema_trait_impls_fill: fn(items: ^[Item], gains: ^^[SemaTraitImplGain]) {
 
 // Write `first` and each gain after it for the same type body into its
 // `blocks`; `left` holds the gains still to write, the next one last.
-sema_trait_impls_fill_blocks: fn(blocks: ^[TraitImplBlock], first: ^^SemaTraitImplGain, left: ^[SemaTraitImplGain]) {
+fill_blocks: fn(blocks: ^[foundation.TraitImplBlock], first: ^^TraitImplGain, left: ^[TraitImplGain]) {
     ^gain: first.move()
     loop {
         if gain.replace {
@@ -234,114 +174,51 @@ sema_trait_impls_fill_blocks: fn(blocks: ^[TraitImplBlock], first: ^^SemaTraitIm
 // declares gains that trait's default bodies for the methods it doesn't
 // write, as one of its own module's traits gives them in its preparation
 // (sema_trait_impls_synthesize). The impl names the trait by a selective
-// import's local name, by a module import's `alias.Trait`, by the bare name
-// another member of its package namespace declares, or by the bare name of
-// the one trait of that name another package declares where the impl sees
-// it; an import of a namespaced package offers each member's traits. A trait
-// the module declares hides an imported one, an import hides a namespace
-// member's, and a namespace member's hides another package's.
+// import's local name or by a module import's `alias.Trait`.
 // The traits are read in place: only the bodies an impl gains are copied. A
 // trait the compiler owns and a `using` delegation are left to the impl's
 // own preparation.
-sema_trait_impls_has_defaults: fn(sigs: [TraitMethodSig]) -> Bool {
+has_defaults2: fn(sigs: [foundation.TraitMethodSig]) -> Bool {
     loop sig in sigs {
         if sig.default_body != None { return true }
     }
     false
 }
 
-SemaTraitImplForeignGain: struct {
+TraitImplForeignGain: struct {
     item: Int,
     block: Int,
     source_position: Int,
-    methods: [Func],
+    methods: [foundation.Func],
 }
 
-sema_trait_impls_foreign: fn(ast_names: NameTable, inputs: ^[SemaRegistrationModuleInput], edges: [SemaRegistrationImportEdge], table: ModuleTable) {
-    ^default_traits: name_table()
-    loop input in inputs {
-        loop item in input.program.items {
-            if item == .Trait(definition) && sema_trait_impls_has_defaults(definition.methods) {
-                ^_: name_intern(^default_traits, ast_name_text(ast_names, definition.name))
-            }
-        }
-    }
-    if name_count(default_traits) == 0 {
-        return
-    }
-    ^positions: [Int:Int]{}
-    loop (position, input) in inputs { positions[module_index(input.module_identity)] = position }
-    ^edges_by_source: [Int:[Int]]{}
-    loop (edge_index, edge) in edges {
-        if edge.source_scope != "" { skip }
-        src: module_index(edge.source_module_identity)
-        if !edges_by_source.has_key(src) { edges_by_source[src] = [Int]{} }
-        edges_by_source[src].push(edge_index)
-        loop binding in import_walk_bindings(ast_names, edge.declaration) {
-            if binding.original == .Val(original) && name_find(default_traits, original) != None {
-                ^_: name_intern(^default_traits, binding.local)
-            }
-        }
-    }
-    loop position in 0..<inputs.len() {
-        ^foreign_gains: [SemaTraitImplForeignGain]{}
-        loop (index, item) in inputs[position].program.items {
-            if item == {
-                .Impl(definition) -> {
-                    if definition.derive != None { skip }
-                    trait_name: (if definition.trait_name != name_empty() { ast_name_text(ast_names, definition.trait_name) } else { skip })
-                    if definition.delegation_field != name_empty() { skip }
-                    {source_position, methods}: sema_trait_impls_foreign_methods(ast_names, inputs, position, edges, edges_by_source, positions, default_traits, table, trait_name, definition.methods) ?? skip
-                    foreign_gains.push(SemaTraitImplForeignGain{item: index, block: -1, source_position: source_position, methods: methods.move()})
-                }
-                .Struct(definition) -> {
-                    sema_trait_impls_foreign_blocks(ast_names, inputs, position, edges, edges_by_source, positions, default_traits, table, index, definition.trait_impls, ^foreign_gains)
-                }
-                .Enum(definition) -> {
-                    sema_trait_impls_foreign_blocks(ast_names, inputs, position, edges, edges_by_source, positions, default_traits, table, index, definition.trait_impls, ^foreign_gains)
-                }
-                .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
-            }
-        }
-        if foreign_gains.len() > 0 {
-            ^dst_tables: ast_tables()
-            ast_tables_swap(^dst_tables, ^inputs[position].program.tables)
-            ^gains: [SemaTraitImplGain]{}
-            loop fg in foreign_gains.move() {
-                item_idx: fg.item
-                block_idx: fg.block
-                src_pos: fg.source_position
-                copied: [loop method in fg.methods.move() { ast_copy_func(inputs[src_pos].program.tables, inputs[src_pos].program.tables, method, ^dst_tables) }]
-                gains.push(SemaTraitImplGain{item: item_idx, block: block_idx, methods: copied.move(), replace: false})
-            }
-            ast_tables_swap(^inputs[position].program.tables, ^dst_tables)
-            sema_trait_impls_fill(^inputs[position].program.items, ^^gains)
-        }
-    }
+foreign2: fn(ast_names: names.NameTable, inputs: ^[shared3.RegistrationModuleInput], edges: [shared3.RegistrationImportEdge], table: names.ModuleTable) {
+    rows: [loop index in 0..<inputs.len() { index }]
+    shared3.sema_trait_impls_foreign_rows(ast_names, ^inputs, edges, table, rows, rows)
 }
 
 // The gains of the `impl Trait` blocks of the type body at item `item` of
 // input `position` from traits other modules declare.
-sema_trait_impls_foreign_blocks: fn(ast_names: NameTable, inputs: [SemaRegistrationModuleInput], position: Int, edges: [SemaRegistrationImportEdge], edges_by_source: [Int:[Int]], positions: [Int:Int], default_traits: NameTable, table: ModuleTable, item: Int, blocks: [TraitImplBlock], gains: ^[SemaTraitImplForeignGain]) {
+foreign_blocks: fn(ast_names: names.NameTable, inputs: [shared3.RegistrationModuleInput], position: Int, edges: [shared3.RegistrationImportEdge], edges_by_source: [Int:[Int]], positions: [Int:Int], default_traits: names.NameTable, table: names.ModuleTable, item: Int, blocks: [foundation.TraitImplBlock], gains: ^[TraitImplForeignGain]) {
     loop (block, written) in blocks {
-        if written.delegation_field != name_empty() { skip }
-        {source_position, methods}: sema_trait_impls_foreign_methods(ast_names, inputs, position, edges, edges_by_source, positions, default_traits, table, ast_name_text(ast_names, written.trait_name), written.methods) ?? skip
-        gains.push(SemaTraitImplForeignGain{item: item, block: block, source_position: source_position, methods: methods.move()})
+        if written.delegation_field != names.name_empty() { skip }
+        {source_position, methods}: foreign_methods(ast_names, inputs, position, edges, edges_by_source, positions, default_traits, table, names.ast_name_text(ast_names, written.trait_name), written.methods) ?? skip
+        gains.push(TraitImplForeignGain{item: item, block: block, source_position: source_position, methods: methods.move()})
     }
 }
 
 // The default methods an impl in input `position` that writes `methods` and
 // names `trait_name` gains from the trait another module declares; None when
 // it gains none.
-sema_trait_impls_foreign_methods: fn(ast_names: NameTable, inputs: [SemaRegistrationModuleInput], position: Int, edges: [SemaRegistrationImportEdge], edges_by_source: [Int:[Int]], positions: [Int:Int], default_traits: NameTable, table: ModuleTable, trait_name: String, methods: [Func]) -> {source_position: Int, methods: [Func]}? {
+foreign_methods: fn(ast_names: names.NameTable, inputs: [shared3.RegistrationModuleInput], position: Int, edges: [shared3.RegistrationImportEdge], edges_by_source: [Int:[Int]], positions: [Int:Int], default_traits: names.NameTable, table: names.ModuleTable, trait_name: String, methods: [foundation.Func]) -> {source_position: Int, methods: [foundation.Func]}? {
     leaf: if trait_name.split_once(".") == .Val(parts) { parts.after } else { trait_name.copy() }
-    if name_find(default_traits, leaf) == None { return None }
-    if owned_trait(trait_name) != None || sema_trait_impls_declared(ast_names, inputs[position].program.items, trait_name) != None {
+    if names.name_find(default_traits, leaf) == None { return None }
+    if foundation.owned_trait(trait_name) != None || declared4(ast_names, inputs[position].program.items, trait_name) != None {
         return None
     }
-    found: sema_trait_impls_named(ast_names, inputs, position, edges, edges_by_source, positions, trait_name) ?? return None
+    found: named4(ast_names, inputs, position, edges, edges_by_source, positions, trait_name) ?? return None
     if inputs[found.position].program.items[found.item] == .Trait(definition) {
-        extras: sema_trait_impl_defaults(ast_names, definition.methods, methods, module_text(table, inputs[found.position].module_identity))
+        extras: trait_impl_defaults(ast_names, definition.methods, methods, names.module_text(table, inputs[found.position].module_identity))
         if extras.len() == 0 { return None }
         return Val({source_position: found.position, methods: extras})
     }
@@ -349,97 +226,42 @@ sema_trait_impls_foreign_methods: fn(ast_names: NameTable, inputs: [SemaRegistra
 }
 
 // The trait another module declares that an impl in input `position` names
-// `written`: through the module's own imports first, then by the other
-// members of its package namespace, then as the one trait of that name
-// another package declares.
-sema_trait_impls_named: fn(ast_names: NameTable, inputs: [SemaRegistrationModuleInput], position: Int, edges: [SemaRegistrationImportEdge], edges_by_source: [Int:[Int]], positions: [Int:Int], written: String) -> SemaTraitImplForeign? {
-    identity: module_index(inputs[position].module_identity)
+// `written` through an explicit import in that file.
+named4: fn(ast_names: names.NameTable, inputs: [shared3.RegistrationModuleInput], position: Int, edges: [shared3.RegistrationImportEdge], edges_by_source: [Int:[Int]], positions: [Int:Int], written: String) -> TraitImplForeign? {
+    identity: names.module_index(inputs[position].module_identity)
     qualified: written.split_once(".")
     if edges_by_source.get(identity) == .Val(source_edges) {
         loop edge_index in source_edges {
             edge: edges[edge_index]
-            target: positions.get(module_index(edge.target_module_identity)) ?? skip
-            loop binding in import_walk_bindings(ast_names, edge.declaration) {
+            if edge.source_scope != "" { skip }
+            target: positions.get(names.module_index(edge.target_module_identity)) ?? skip
+            loop binding in items_mod.import_walk_bindings(ast_names, edge.declaration) {
                 if binding.original == .Val(original) {
                     if binding.local == written {
-                        return sema_trait_impls_offered(ast_names, inputs, target, position, original)
+                        return offered3(ast_names, inputs, target, position, original)
                     }
                 } else if qualified == .Val(parts) {
                     if binding.local == parts.before {
-                        return sema_trait_impls_offered(ast_names, inputs, target, position, parts.after)
+                        return offered3(ast_names, inputs, target, position, parts.after)
                     }
                 }
             }
         }
     }
-    member: sema_trait_impls_offered(ast_names, inputs, position, position, written)
-    if member != None || qualified != None { return member }
-    sema_trait_impls_unique_owner(ast_names, inputs, position, edges, positions, written)
-}
-
-// The one trait named `written` that a module of another package declares
-// and input `position` sees, as the checker resolves a bare type name the
-// module neither declares nor imports (sema_type_graph_unique_type_owner):
-// two such traits name none, unless exactly one is in a package that
-// `position`'s package imports. Core's traits are left to their own routes.
-sema_trait_impls_unique_owner: fn(ast_names: NameTable, inputs: [SemaRegistrationModuleInput], position: Int, edges: [SemaRegistrationImportEdge], positions: [Int:Int], written: String) -> SemaTraitImplForeign? {
-    ^found: SemaTraitImplForeign?{None}
-    ^seen: 0
-    ^imported: SemaTraitImplForeign?{None}
-    ^seen_imported: 0
-    loop (index, input) in inputs {
-        if input.package_identity == inputs[position].package_identity || module_is_core(input.module_identity) {
-            skip
-        }
-        item: sema_trait_impls_declared(ast_names, input.program.items, written) ?? skip
-        if input.program.items[item] == .Trait(definition) {
-            visibility: sema_registration_visibility(definition.is_pub, definition.is_package_pub)
-            if !sema_registration_visible(visibility, inputs[position].module_identity, inputs[position].package_identity, input.module_identity, input.package_identity) {
-                skip
-            }
-        }
-        seen += 1
-        found = Val(SemaTraitImplForeign{position: index, item: item})
-        if sema_trait_impls_package_imports(inputs, position, edges, positions, input.package_identity) {
-            seen_imported += 1
-            imported = Val(SemaTraitImplForeign{position: index, item: item})
-        }
-    }
-    if seen == 1 { return found }
-    if seen_imported == 1 { return imported }
     None
 }
 
-// Whether a module of input `position`'s package imports a module of the
-// package `package_identity`.
-sema_trait_impls_package_imports: fn(inputs: [SemaRegistrationModuleInput], position: Int, edges: [SemaRegistrationImportEdge], positions: [Int:Int], package_identity: String) -> Bool {
-    loop edge in edges {
-        if edge.target_package_identity != package_identity { skip }
-        source: positions.get(module_index(edge.source_module_identity)) ?? skip
-        if inputs[source].package_identity == inputs[position].package_identity { return true }
-    }
-    false
-}
-
-// The trait `name` that input `target` offers an importer: its own, or for a
-// module of a package namespace, any member's but input `except`'s.
-sema_trait_impls_offered: fn(ast_names: NameTable, inputs: [SemaRegistrationModuleInput], target: Int, except: Int, name: String) -> SemaTraitImplForeign? {
-    loop (position, input) in inputs {
-        if position == except { skip }
-        if position != target && (inputs[target].namespace == "" || input.namespace != inputs[target].namespace) {
-            skip
-        }
-        item: sema_trait_impls_declared(ast_names, input.program.items, name) ?? skip
-        return Val(SemaTraitImplForeign{position: position, item: item})
-    }
-    None
+offered3: fn(ast_names: names.NameTable, inputs: [shared3.RegistrationModuleInput], target: Int, except: Int, name: String) -> TraitImplForeign? {
+    if target == except { return None }
+    item: declared4(ast_names, inputs[target].program.items, name) ?? return None
+    Val(TraitImplForeign{position: target, item: item})
 }
 
 // The index among `items` of the trait named `name`, if they declare one.
-sema_trait_impls_declared: fn(ast_names: NameTable, items: [Item], name: String) -> Int? {
+declared4: fn(ast_names: names.NameTable, items: [foundation.Item], name: String) -> Int? {
     loop (index, item) in items {
         if item == .Trait(definition) {
-            if ast_name_text(ast_names, definition.name) == name { return Val(index) }
+            if names.ast_name_text(ast_names, definition.name) == name { return Val(index) }
         }
     }
     None
@@ -453,14 +275,14 @@ sema_trait_impls_declared: fn(ast_names: NameTable, items: [Item], name: String)
 // sits at `at`, so a report about the method itself names the impl. Defaults
 // that do not parse are jet's own defect: the impl gains none, and the trait
 // is a row of `unread`, once.
-sema_trait_impl_owned_defaults: fn(ast_names: ^NameTable, tables: ^ASTTables, trait_name: String, at: Span, methods: [Func], delegation: String?, unread: ^[SemaTraitDefaultsUnread]) -> [Func]? {
+trait_impl_owned_defaults: fn(ast_names: ^names.NameTable, tables: ^foundation.ASTTables, trait_name: String, at: foundation.Span, methods: [foundation.Func], delegation: String?, unread: ^[shared3.TraitDefaultsUnread]) -> [foundation.Func]? {
     if delegation != None { return None }
-    owned: owned_trait(trait_name) ?? return None
+    owned: foundation.owned_trait(trait_name) ?? return None
     ^declarations: ""
     if owned.contract == .Methods(declared, _, _) {
         loop method in declared {
             source: method.default_source ?? skip
-            if !sema_trait_impl_writes(ast_names, methods, method.name) {
+            if !trait_impl_writes(ast_names, methods, method.name) {
                 declarations = "{declarations}{source}\n"
             }
         }
@@ -469,37 +291,37 @@ sema_trait_impl_owned_defaults: fn(ast_names: ^NameTable, tables: ^ASTTables, tr
     ^bytes: [U8]{}
     loop _ in 0..<at.start + 1 { bytes.push(32) }
     loop byte in "{trait_name}: trait {{\n{declarations}}}\n".bytes() { bytes.push(byte) }
-    ^lexed: lex_generated(bytes)
-    ^resolved: name_table_resolve(ast_names, lexed.tables.names)
-    name_table_merge_resolved(^ast_names, lexed.tables.names, ^resolved)
-    lexed_sweep_names(^lexed, resolved.remap)
-    parsed: ast_merge_late_names(^ast_names, parse_lexed_with_source(^^lexed, bytes, parser_line_starts(bytes)))
+    ^lexed: terminators.lex_generated(bytes)
+    ^resolved: names.name_table_resolve(ast_names, lexed.tables.names)
+    names.name_table_merge_resolved(^ast_names, lexed.tables.names, ^resolved)
+    lexer.lexed_sweep_names(^lexed, resolved.remap)
+    parsed: remap.ast_merge_late_names(^ast_names, entry.parse_lexed_with_source(^^lexed, bytes, parser.line_starts2(bytes)))
     problem: if {
         parsed.diagnostics.len() > 0 -> Val("they do not parse: {parsed.diagnostics[0].what}")
         parsed.program.items.len() != 1 -> Val("they parse as {parsed.program.items.len()} items, not one trait")
         else -> None
     }
     if problem == .Val(text) {
-        if !sema_trait_defaults_unknown(unread, trait_name) {
-            unread.push(SemaTraitDefaultsUnread{trait_name: trait_name.copy(), problem: text})
+        if !shared3.trait_defaults_unknown(unread, trait_name) {
+            unread.push(shared3.TraitDefaultsUnread{trait_name: trait_name.copy(), problem: text})
         }
         return None
     }
     // The one item is the generated trait.
     ^program: parsed.program.move()
-    ^extras: [Func]{}
+    ^extras: [foundation.Func]{}
     loop {
         item: program.items.pop() ?? break
         if item.move() == .Trait(source_definition) {
             ^definition: source_definition.move()
             loop {
                 sig: definition.methods.pop() ?? break
-                ^function: sema_trait_impl_method(sig)
+                ^function: shared3.trait_impl_method(sig)
                 if sig.default_body.move() == .Val(body) {
                     function.body = body.move()
                     function.span = at
                     function.name_span = at
-                    extras.push(ast_copy_func(program.tables, program.tables, function, ^tables))
+                    extras.push(views.ast_copy_func(program.tables, program.tables, function, ^tables))
                 }
             }
         }
@@ -509,18 +331,9 @@ sema_trait_impl_owned_defaults: fn(ast_names: ^NameTable, tables: ^ASTTables, tr
     Val(extras)
 }
 
-sema_trait_impl_writes: fn(ast_names: NameTable, methods: [Func], name: String) -> Bool {
+trait_impl_writes: fn(ast_names: names.NameTable, methods: [foundation.Func], name: String) -> Bool {
     loop method in methods {
-        if ast_name_text(ast_names, method.name) == name { return true }
-    }
-    false
-}
-
-// Whether the defaults of the owned trait `trait_name` did not parse: it is a
-// row of `unread`, and no impl gained them.
-sema_trait_defaults_unknown: fn(unread: [SemaTraitDefaultsUnread], trait_name: String) -> Bool {
-    loop row in unread {
-        if row.trait_name == trait_name { return true }
+        if names.ast_name_text(ast_names, method.name) == name { return true }
     }
     false
 }
@@ -529,27 +342,231 @@ sema_trait_defaults_unknown: fn(unread: [SemaTraitDefaultsUnread], trait_name: S
 // compile, one row per trait, naming the first module that read them. Each
 // is jet's own defect, which the driver reports as an internal compiler
 // error (JetDriver Pipeline.jet).
-sema_trait_defaults_unread: fn(graph: SemaRegistrationGraph) -> [String] {
+trait_defaults_unread: fn(graph: shared3.RegistrationGraph) -> [String] {
     ^rows: [String]{}
     loop (index, module_row) in graph.modules {
         loop row in module_row.trait_defaults_unread {
             earlier: loop before in 0..<index {
-                if sema_trait_defaults_unknown(graph.modules[before].trait_defaults_unread, row.trait_name) {
+                if shared3.trait_defaults_unknown(graph.modules[before].trait_defaults_unread, row.trait_name) {
                     break true
                 }
             } ?? false
             if earlier { skip }
-            rows.push("the defaults Traits.jet gives `{row.trait_name}`, read in module `{module_text(graph.module_table, module_row.module_identity)}`: {row.problem}")
+            rows.push("the defaults Traits.jet gives `{row.trait_name}`, read in module `{names.module_text(graph.module_table, module_row.module_identity)}`: {row.problem}")
         }
     }
     rows
 }
 
+// The delegation method: `self.<field>.<m>(args…)` as the body's tail, each
+// argument passed with its parameter's convention, built in `tables`.
+// Ownership facts are keyed by exact span, so every built node takes its own
+// span from the trait signature: `self` and each argument their parameter
+// names, the field read `m(self`.
+trait_impl_forward: fn(ast_names: ^names.NameTable, tables: ^foundation.ASTTables, sig: foundation.TraitMethodSig, field_name: String) -> foundation.Func {
+    span: sig.name_span
+    ^self_span: span
+    args: [loop param in sig.params {
+        if param.name == names.NAME_SELF {
+            self_span = param.name_span
+            skip
+        }
+        // copy: `ast_add_expr_ident` stores its own `param.name`; `param` is used again below.
+        argument: foundation.ast_add_expr_ident(^tables, param.name.copy(), param.name_span, foundation.AST_NODE_GENERATED)
+        foundation.CallArg{convention: param.convention, expr: argument, span: param.name_span, flags: expressions.AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
+    }]
+    receiver_self: foundation.ast_add_expr_ident(^tables, names.NAME_SELF, self_span, foundation.AST_NODE_GENERATED)
+    // copy: `ast_add_expr_field` stores its own `field_name`; the caller keeps `field_name`.
+    interned_name_553_0: names.name_intern(^ast_names, field_name)
+    receiver: views.ast_add_expr_field(^tables, receiver_self, interned_name_553_0, foundation.Span{start: span.start, end: self_span.end}, foundation.AST_NODE_GENERATED)
+    // copy: `ast_add_expr_method_call` stores its own `sig.name`; the caller keeps `sig`.
+    call: foundation.ast_add_expr_method_call(^tables, receiver, sig.name.copy(), span, [foundation.Type]{}, [foundation.Type]{}, args, foundation.AST_NODE_GENERATED)
+    ^function: shared3.trait_impl_method(sig)
+    function.body = [foundation.StmtNode]{views.ast_add_stmt_expr(^tables, call)}
+    function
+}
+
+shared3: module {
+// An owned trait whose default methods, as Traits.jet gives them, do not
+// parse in a module, and why. Its impls there gain no defaults, and the
+// contract check reports none of those methods missing
+// (sema_trait_defaults_unknown): the row is the one report, an internal
+// compiler error (sema_trait_defaults_unread).
+TraitDefaultsUnread: struct {
+    trait_name: String,
+    problem: String,
+}
+
+priv(package) sema_trait_impl_consumer: fn(item: foundation.Item) -> Bool {
+    if item == .Impl(definition) { return definition.derive == None && definition.trait_name != names.name_empty() }
+    if item == .Struct(definition) { return definition.trait_impls.len() > 0 }
+    if item == .Enum(definition) { return definition.trait_impls.len() > 0 }
+    false
+}
+
+// Fills every impl of `items` with the methods it gains, built in `tables`,
+// the module's. An owned trait whose defaults do not parse is a row of
+// `unread`, once.
+synthesize: fn(ast_names: ^names.NameTable, tables: ^foundation.ASTTables, items: ^[foundation.Item], unread: ^[TraitDefaultsUnread]) {
+    ^needed: false
+    loop item in items {
+        if sema_trait_impl_consumer(item) {
+            needed = true
+            break
+        }
+    }
+    if !needed { return }
+    ^delegates: false
+    ^known: TraitImplNames{}
+    loop (index, item) in items {
+        if item == {
+            .Trait(definition) -> {
+                known.traits[names.name_index(names.name_intern(^known.names, names.ast_name_text(ast_names, definition.name)))] = index
+            }
+            .Impl(definition) -> {
+                if definition.derive != None { skip }
+                if definition.trait_name != names.name_empty() {
+                    trait_name: names.ast_name_text(ast_names, definition.trait_name)
+                    if definition.delegation_field == names.name_empty() {
+                        known.pairs[names.name_pair_slot(^known.names, names.ast_name_text(ast_names, definition.type_name), trait_name)] = true
+                    } else {
+                        delegates = true
+                    }
+                }
+            }
+            .Struct(definition) -> {
+                loop block in definition.trait_impls {
+                    if block.delegation_field == names.name_empty() {
+                        known.pairs[names.name_pair_slot(^known.names, names.ast_name_text(ast_names, definition.name), names.ast_name_text(ast_names, block.trait_name))] = true
+                    } else {
+                        delegates = true
+                    }
+                }
+            }
+            .Enum(definition) -> {
+                loop block in definition.trait_impls {
+                    if block.delegation_field == names.name_empty() {
+                        known.pairs[names.name_pair_slot(^known.names, names.ast_name_text(ast_names, definition.name), names.ast_name_text(ast_names, block.trait_name))] = true
+                    } else {
+                        delegates = true
+                    }
+                }
+            }
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
+        }
+    }
+    if delegates {
+        loop item in items {
+            if item == .Struct(definition) {
+                loop field in definition.fields {
+                    known.fields[names.name_pair_slot(^known.names, names.ast_name_text(ast_names, definition.name), names.ast_name_text(ast_names, field.name))] = foundation.type_name(field.ty)
+                }
+            }
+        }
+    }
+    ^gains: [TraitImplGain]{}
+    loop (index, item) in items {
+        if item == {
+            .Impl(definition) -> {
+                if definition.derive != None { skip }
+                trait_name: (if definition.trait_name != names.name_empty() { names.ast_name_text(ast_names, definition.trait_name) } else { skip })
+                gained: trait_impl_filled_methods(^ast_names, ^tables, items, names.ast_name_text(ast_names, definition.type_name), trait_name, definition.trait_span ?? definition.type_span, definition.methods, (if definition.delegation_field != names.name_empty() { Val(names.ast_name_text(ast_names, definition.delegation_field)) } else { None }), known, ^unread) ?? skip
+                gains.push(TraitImplGain{item: index, block: -1, methods: gained.methods.move(), replace: gained.replace})
+            }
+            .Struct(definition) -> {
+                trait_impl_filled_blocks(^ast_names, ^tables, items, index, names.ast_name_text(ast_names, definition.name), definition.trait_impls, known, ^gains, ^unread)
+            }
+            .Enum(definition) -> {
+                trait_impl_filled_blocks(^ast_names, ^tables, items, index, names.ast_name_text(ast_names, definition.name), definition.trait_impls, known, ^gains, ^unread)
+            }
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
+        }
+    }
+    if gains.len() > 0 { fill2(^items, ^^gains) }
+}
+
+// Image heads may supply imported defaults, but never receive generated
+// methods. Keep both lists in input order, including duplicate identities.
+priv(package) sema_trait_impls_foreign_rows: fn(ast_names: names.NameTable, inputs: ^[RegistrationModuleInput], edges: [RegistrationImportEdge], table: names.ModuleTable, providers: [Int], consumers: [Int]) {
+    if providers.len() == 0 || consumers.len() == 0 { return }
+    ^default_traits: names.name_table()
+    ^found_defaults: false
+    loop provider in providers {
+        loop item in inputs[provider].program.items {
+            if item == .Trait(definition) && has_defaults2(definition.methods) {
+                ^_: names.name_intern(^default_traits, names.ast_name_text(ast_names, definition.name))
+                found_defaults = true
+            }
+        }
+    }
+    if !found_defaults {
+        return
+    }
+    ^positions: [Int:Int]{}
+    loop (position, input) in inputs { positions[names.module_index(input.module_identity)] = position }
+    ^edges_by_source: [Int:[Int]]{}
+    loop (edge_index, edge) in edges {
+        if edge.source_scope != "" { skip }
+        src: names.module_index(edge.source_module_identity)
+        if !edges_by_source.has_key(src) { edges_by_source[src] = [Int]{} }
+        edges_by_source[src].push(edge_index)
+        loop binding in items_mod.import_walk_bindings(ast_names, edge.declaration) {
+            if binding.original == .Val(original) && names.name_find(default_traits, original) != None {
+                ^_: names.name_intern(^default_traits, binding.local)
+            }
+        }
+    }
+    loop position in consumers {
+        ^foreign_gains: [TraitImplForeignGain]{}
+        loop (index, item) in inputs[position].program.items {
+            if item == {
+                .Impl(definition) -> {
+                    if definition.derive != None { skip }
+                    trait_name: (if definition.trait_name != names.name_empty() { names.ast_name_text(ast_names, definition.trait_name) } else { skip })
+                    if definition.delegation_field != names.name_empty() { skip }
+                    {source_position, methods}: foreign_methods(ast_names, inputs, position, edges, edges_by_source, positions, default_traits, table, trait_name, definition.methods) ?? skip
+                    foreign_gains.push(TraitImplForeignGain{item: index, block: -1, source_position: source_position, methods: methods.move()})
+                }
+                .Struct(definition) -> {
+                    foreign_blocks(ast_names, inputs, position, edges, edges_by_source, positions, default_traits, table, index, definition.trait_impls, ^foreign_gains)
+                }
+                .Enum(definition) -> {
+                    foreign_blocks(ast_names, inputs, position, edges, edges_by_source, positions, default_traits, table, index, definition.trait_impls, ^foreign_gains)
+                }
+                .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
+            }
+        }
+        if foreign_gains.len() > 0 {
+            ^dst_tables: nodes.ast_tables()
+            nodes.ast_tables_swap(^dst_tables, ^inputs[position].program.tables)
+            ^gains: [TraitImplGain]{}
+            loop fg in foreign_gains.move() {
+                item_idx: fg.item
+                block_idx: fg.block
+                src_pos: fg.source_position
+                copied: [loop method in fg.methods.move() { views.ast_copy_func(inputs[src_pos].program.tables, inputs[src_pos].program.tables, method, ^dst_tables) }]
+                gains.push(TraitImplGain{item: item_idx, block: block_idx, methods: copied.move(), replace: false})
+            }
+            nodes.ast_tables_swap(^inputs[position].program.tables, ^dst_tables)
+            fill2(^inputs[position].program.items, ^^gains)
+        }
+    }
+}
+
+// Whether the defaults of the owned trait `trait_name` did not parse: it is a
+// row of `unread`, and no impl gained them.
+trait_defaults_unknown: fn(unread: [TraitDefaultsUnread], trait_name: String) -> Bool {
+    loop row in unread {
+        if row.trait_name == trait_name { return true }
+    }
+    false
+}
+
 // The trait method's header as an impl method. It is public, as a written
 // impl method without `priv` is, so a caller outside the impl's module reaches
 // a default the impl gains.
-sema_trait_impl_method: fn(sig: TraitMethodSig) -> Func {
-    ^function: ast_func(sig.name.copy(), sig.name_span, sig.name_span)
+trait_impl_method: fn(sig: foundation.TraitMethodSig) -> foundation.Func {
+    ^function: items_mod.ast_func(sig.name.copy(), sig.name_span, sig.name_span)
     function.is_pub = true
     function.params = sig.params.copy()
     function.return_type = sig.return_type.copy()
@@ -559,31 +576,4 @@ sema_trait_impl_method: fn(sig: TraitMethodSig) -> Func {
     function.declared_return_view_provenance = sig.declared_return_view_provenance.copy()
     function
 }
-
-// The delegation method: `self.<field>.<m>(args…)` as the body's tail, each
-// argument passed with its parameter's convention, built in `tables`.
-// Ownership facts are keyed by exact span, so every built node takes its own
-// span from the trait signature: `self` and each argument their parameter
-// names, the field read `m(self`.
-sema_trait_impl_forward: fn(ast_names: ^NameTable, tables: ^ASTTables, sig: TraitMethodSig, field_name: String) -> Func {
-    span: sig.name_span
-    ^self_span: span
-    args: [loop param in sig.params {
-        if param.name == NAME_SELF {
-            self_span = param.name_span
-            skip
-        }
-        // copy: `ast_add_expr_ident` stores its own `param.name`; `param` is used again below.
-        argument: ast_add_expr_ident(^tables, param.name.copy(), param.name_span, AST_NODE_GENERATED)
-        CallArg{convention: param.convention, expr: argument, span: param.name_span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
-    }]
-    receiver_self: ast_add_expr_ident(^tables, NAME_SELF, self_span, AST_NODE_GENERATED)
-    // copy: `ast_add_expr_field` stores its own `field_name`; the caller keeps `field_name`.
-    interned_name_553_0: name_intern(^ast_names, field_name)
-    receiver: ast_add_expr_field(^tables, receiver_self, interned_name_553_0, Span{start: span.start, end: self_span.end}, AST_NODE_GENERATED)
-    // copy: `ast_add_expr_method_call` stores its own `sig.name`; the caller keeps `sig`.
-    call: ast_add_expr_method_call(^tables, receiver, sig.name.copy(), span, [Type]{}, [Type]{}, args, AST_NODE_GENERATED)
-    ^function: sema_trait_impl_method(sig)
-    function.body = [StmtNode]{ast_add_stmt_expr(^tables, call)}
-    function
 }

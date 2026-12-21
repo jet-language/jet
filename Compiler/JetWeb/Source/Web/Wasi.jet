@@ -5,39 +5,48 @@
 // `memory` and `_start`. All `rt.*`, `host.*`, and `c.*` imports resolve to
 // merged internal functions and a WASI preview1 syscall/host bridge.
 use {
-    jet_ir.[IRModule]
-    jet_wasm.[WASM_I32, WASM_I64, WASM_PAGE, wasm_put_fixed, wasm_put_signed, wasm_put_unsigned, wat_put_name, wat_put_vec_section]
+    shared3: jet_ir.shared3
+    module_mod_mod: jet_wasm.module_mod
+}
+use {
+    build_mod: "Build.jet"
+    bytes_mod: jet_wasm.bytes
+    emit
+    encode
+    module_mod: "Module.jet"
+    select
+    text: jet_wasm.text
 }
 
 // Stack reserved between static data and the dynamic mmap heap (8 MiB,
 // matching the browser host's stack and prlimit64 RLIMIT_STACK).
-WASI_STACK_BYTES: 8388608
+STACK_BYTES: 8388608
 
 // Low-memory scratch offsets below WEB_DATA_BASE (1024).
-WASI_SCRATCH_IOV: 128
+SCRATCH_IOV: 128
 
-WASI_SCRATCH_NREAD: 136
+SCRATCH_NREAD: 136
 
-WASI_SCRATCH_TIME: 144
+SCRATCH_TIME: 144
 
-WASI_SCRATCH_ARGV: 176
+SCRATCH_ARGV: 176
 
-WASI_SCRATCH_ENVP: 184
+SCRATCH_ENVP: 184
 
-WASI_AUX_RANDOM: 496
+AUX_RANDOM: 496
 
 // Section IDs beyond Encode.jet's constants.
-WASI_SECTION_TABLE: 4
+SECTION_TABLE: 4
 
-WASI_SECTION_MEMORY: 5
+SECTION_MEMORY: 5
 
 // Merged globals: 0=sp, 1=tls, 2=edx match WEB_GLOBAL_*, followed by the
 // linear-memory bump allocator state for SYS_mmap.
-WASI_GLOBAL_MMAP_CURSOR: 3
+GLOBAL_MMAP_CURSOR: 3
 
-WASI_GLOBAL_MMAP_END: 4
+GLOBAL_MMAP_END: 4
 
-WasiImage: struct {
+Image: struct {
     bytes: [U8],
     errors: [String],
 }
@@ -78,10 +87,10 @@ priv WasiParsedModule: struct {
 
 // Lowers `program` against the packaged runtime `receipt` and links it with
 // `runtime_bytes` into a standalone WASI preview1 core WebAssembly module.
-web_wasi_program: fn(program: ^^IRModule, runtime_bytes: [U8], receipt: String) -> WasiImage {
-    built: web_program(^^program, receipt)
+program3: fn(program: ^^shared3.Module, runtime_bytes: [U8], receipt: String) -> Image {
+    built: build_mod.program2(^^program, receipt)
     if built.errors.len() > 0 {
-        return WasiImage{bytes: [U8]{}, errors: built.errors.move()}
+        return Image{bytes: [U8]{}, errors: built.errors.move()}
     }
     ^stdout_direct: -1
     loop line in receipt.split("\n").to_list() {
@@ -90,7 +99,7 @@ web_wasi_program: fn(program: ^^IRModule, runtime_bytes: [U8], receipt: String) 
             stdout_direct = Int.parse(fields[2]) !! -1
         }
     }
-    wasi_link_modules(runtime_bytes, built.bytes, stdout_direct)
+    link_modules(runtime_bytes, built.bytes, stdout_direct)
 }
 
 // Links a runtime core-Wasm partition (`runtime_bytes`) and a program
@@ -98,13 +107,13 @@ web_wasi_program: fn(program: ^^IRModule, runtime_bytes: [U8], receipt: String) 
 // When `stdout_direct_addr > 0`, `_start` sets that address to 1 after
 // `jet_web_init` so stdout flushes each line directly to `fd_write` before
 // any later host trap.
-wasi_link_modules: fn(runtime_bytes: [U8], app_bytes: [U8], stdout_direct_addr: Int) -> WasiImage {
+link_modules: fn(runtime_bytes: [U8], app_bytes: [U8], stdout_direct_addr: Int) -> Image {
     ^errors: [String]{}
     rt: wasi_parse_module(runtime_bytes, "runtime")
     loop e in rt.errors { errors.push(e) }
     app: wasi_parse_module(app_bytes, "program")
     loop e in app.errors { errors.push(e) }
-    if errors.len() > 0 { return WasiImage{bytes: [U8]{}, errors: errors.move()} }
+    if errors.len() > 0 { return Image{bytes: [U8]{}, errors: errors.move()} }
     // Unified deduplicated type table.
     ^types: [String]{}
     ^type_rows: [String:Int]{}
@@ -180,7 +189,7 @@ wasi_link_modules: fn(runtime_bytes: [U8], app_bytes: [U8], stdout_direct_addr: 
     if rt_fini_orig < 0 { errors.push("WASI link: runtime partition has no `jet_web_fini` export") }
     if rt_args_orig < 0 { errors.push("WASI link: runtime partition has no `jet_rt_host_arguments` export") }
     if app_run_orig < 0 { errors.push("WASI link: program partition has no `jet_export_run` export") }
-    if errors.len() > 0 { return WasiImage{bytes: [U8]{}, errors: errors.move()} }
+    if errors.len() > 0 { return Image{bytes: [U8]{}, errors: errors.move()} }
     fn_start: shim_base + shim_types.len()
     shim_types.push(wasi_type_intern(^types, ^type_rows, ":"))
     shim_bodies.push(wasi_emit_start_body(rt_func_map[rt_init_orig], rt_func_map[rt_args_orig], app_func_map[app_run_orig], rt_func_map[rt_fini_orig], wasi_proc_exit, stdout_direct_addr))
@@ -194,9 +203,9 @@ wasi_link_modules: fn(runtime_bytes: [U8], app_bytes: [U8], stdout_direct_addr: 
         end: seg.offset + seg.items.len()
         if end > table_size { table_size = end }
     }
-    ^data_end: WEB_DATA_BASE
-    if rt.memory_min * WASM_PAGE > data_end { data_end = rt.memory_min * WASM_PAGE }
-    if app.memory_min * WASM_PAGE > data_end { data_end = app.memory_min * WASM_PAGE }
+    ^data_end: module_mod.DATA_BASE
+    if rt.memory_min * module_mod_mod.PAGE > data_end { data_end = rt.memory_min * module_mod_mod.PAGE }
+    if app.memory_min * module_mod_mod.PAGE > data_end { data_end = app.memory_min * module_mod_mod.PAGE }
     loop seg in rt.datas {
         end: seg.offset + seg.bytes.len()
         if end > data_end { data_end = end }
@@ -205,43 +214,43 @@ wasi_link_modules: fn(runtime_bytes: [U8], app_bytes: [U8], stdout_direct_addr: 
         end: seg.offset + seg.bytes.len()
         if end > data_end { data_end = end }
     }
-    stack_top: web_align_up(data_end, WASM_PAGE) + WASI_STACK_BYTES
-    initial_pages: stack_top /% WASM_PAGE
+    stack_top: select.align_up(data_end, module_mod_mod.PAGE) + STACK_BYTES
+    initial_pages: stack_top /% module_mod_mod.PAGE
     // Assemble the single core-Wasm binary in canonical section order.
     ^out: [U8]{}
-    wasm_put_fixed(^out, 0x6d736100, 4)
-    wasm_put_fixed(^out, 1, 4)
+    bytes_mod.put_fixed(^out, 0x6d736100, 4)
+    bytes_mod.put_fixed(^out, 1, 4)
     // Section 1: Type.
     ^section: [U8]{}
-    loop key in types { web_put_func_type(^section, key) }
-    wat_put_vec_section(^out, WEB_SECTION_TYPE, types.len(), section)
+    loop key in types { encode.put_func_type(^section, key) }
+    text.wat_put_vec_section(^out, encode.SECTION_TYPE, types.len(), section)
     // Section 2: Import (wasi_snapshot_preview1 only).
     section = [U8]{}
     loop (i, name) in wasi_names {
-        wat_put_name(^section, "wasi_snapshot_preview1")
-        wat_put_name(^section, name)
+        text.wat_put_name(^section, "wasi_snapshot_preview1")
+        text.wat_put_name(^section, name)
         section.push(0x00)
-        wasm_put_unsigned(^section, wasi_import_types[i])
+        bytes_mod.put_unsigned(^section, wasi_import_types[i])
     }
-    wat_put_vec_section(^out, WEB_SECTION_IMPORT, wasi_names.len(), section)
+    text.wat_put_vec_section(^out, encode.SECTION_IMPORT, wasi_names.len(), section)
     // Section 3: Function.
     section = [U8]{}
     total_defined: rt.funcs.len() + app.funcs.len() + shim_types.len()
-    loop ty in rt.funcs { wasm_put_unsigned(^section, rt_type_map[ty]) }
-    loop ty in app.funcs { wasm_put_unsigned(^section, app_type_map[ty]) }
-    loop ty in shim_types { wasm_put_unsigned(^section, ty) }
-    wat_put_vec_section(^out, WEB_SECTION_FUNCTION, total_defined, section)
+    loop ty in rt.funcs { bytes_mod.put_unsigned(^section, rt_type_map[ty]) }
+    loop ty in app.funcs { bytes_mod.put_unsigned(^section, app_type_map[ty]) }
+    loop ty in shim_types { bytes_mod.put_unsigned(^section, ty) }
+    text.wat_put_vec_section(^out, encode.SECTION_FUNCTION, total_defined, section)
     // Section 4: Table.
     section = [U8]{}
     section.push(0x70)
     section.push(0x00)
-    wasm_put_unsigned(^section, table_size)
-    wat_put_vec_section(^out, WASI_SECTION_TABLE, 1, section)
+    bytes_mod.put_unsigned(^section, table_size)
+    text.wat_put_vec_section(^out, SECTION_TABLE, 1, section)
     // Section 5: Memory.
     section = [U8]{}
     section.push(0x00)
-    wasm_put_unsigned(^section, initial_pages)
-    wat_put_vec_section(^out, WASI_SECTION_MEMORY, 1, section)
+    bytes_mod.put_unsigned(^section, initial_pages)
+    text.wat_put_vec_section(^out, SECTION_MEMORY, 1, section)
     // Section 6: Global (sp, tls, edx, mmap_cursor, mmap_end).
     section = [U8]{}
     wasi_put_global_i64(^section, stack_top)
@@ -249,76 +258,76 @@ wasi_link_modules: fn(runtime_bytes: [U8], app_bytes: [U8], stdout_direct_addr: 
     wasi_put_global_i32(^section, 0)
     wasi_put_global_i64(^section, stack_top)
     wasi_put_global_i64(^section, stack_top)
-    wat_put_vec_section(^out, WEB_SECTION_GLOBAL, 5, section)
+    text.wat_put_vec_section(^out, encode.SECTION_GLOBAL, 5, section)
     // Section 7: Export (`memory` and `_start`).
     section = [U8]{}
-    wat_put_name(^section, "memory")
+    text.wat_put_name(^section, "memory")
     section.push(0x02)
-    wasm_put_unsigned(^section, 0)
-    wat_put_name(^section, "_start")
+    bytes_mod.put_unsigned(^section, 0)
+    text.wat_put_name(^section, "_start")
     section.push(0x00)
-    wasm_put_unsigned(^section, fn_start)
-    wat_put_vec_section(^out, WEB_SECTION_EXPORT, 2, section)
+    bytes_mod.put_unsigned(^section, fn_start)
+    text.wat_put_vec_section(^out, encode.SECTION_EXPORT, 2, section)
     // Section 9: Element.
     elem_count: rt.elems.len() + app.elems.len()
     if elem_count > 0 {
         section = [U8]{}
         loop seg in rt.elems {
             section.push(0x00)
-            web_put_const_i32(^section, seg.offset)
-            wasm_put_unsigned(^section, seg.items.len())
-            loop item in seg.items { wasm_put_unsigned(^section, rt_func_map[item]) }
+            module_mod.put_const_i32(^section, seg.offset)
+            bytes_mod.put_unsigned(^section, seg.items.len())
+            loop item in seg.items { bytes_mod.put_unsigned(^section, rt_func_map[item]) }
         }
         loop seg in app.elems {
             section.push(0x00)
-            web_put_const_i32(^section, seg.offset)
-            wasm_put_unsigned(^section, seg.items.len())
-            loop item in seg.items { wasm_put_unsigned(^section, app_func_map[item]) }
+            module_mod.put_const_i32(^section, seg.offset)
+            bytes_mod.put_unsigned(^section, seg.items.len())
+            loop item in seg.items { bytes_mod.put_unsigned(^section, app_func_map[item]) }
         }
-        wat_put_vec_section(^out, WEB_SECTION_ELEMENT, elem_count, section)
+        text.wat_put_vec_section(^out, encode.SECTION_ELEMENT, elem_count, section)
     }
     // Section 10: Code.
     section = [U8]{}
     loop body in rt.bodies {
         rewritten: wasi_rewrite_body(runtime_bytes, body.start, body.end, rt_func_map, rt_type_map, ^errors)
-        wasm_put_unsigned(^section, rewritten.len())
+        bytes_mod.put_unsigned(^section, rewritten.len())
         section.extend(rewritten)
     }
     loop body in app.bodies {
         rewritten: wasi_rewrite_body(app_bytes, body.start, body.end, app_func_map, app_type_map, ^errors)
-        wasm_put_unsigned(^section, rewritten.len())
+        bytes_mod.put_unsigned(^section, rewritten.len())
         section.extend(rewritten)
     }
     loop body in shim_bodies {
-        wasm_put_unsigned(^section, body.len())
+        bytes_mod.put_unsigned(^section, body.len())
         section.extend(body)
     }
-    if errors.len() > 0 { return WasiImage{bytes: [U8]{}, errors: errors.move()} }
-    wat_put_vec_section(^out, WEB_SECTION_CODE, total_defined, section)
+    if errors.len() > 0 { return Image{bytes: [U8]{}, errors: errors.move()} }
+    text.wat_put_vec_section(^out, encode.SECTION_CODE, total_defined, section)
     // Section 11: Data (static AUX_RANDOM seed + runtime + program data).
     section = [U8]{}
     aux_bytes: [U8]{0x4a, 0x65, 0x74, 0x57, 0x61, 0x73, 0x69, 0x31, 0x67, 0x75, 0x61, 0x72, 0x64, 0x32, 0x30, 0x36}
     section.push(0x00)
-    web_put_const_i32(^section, WASI_AUX_RANDOM)
-    wasm_put_unsigned(^section, aux_bytes.len())
+    module_mod.put_const_i32(^section, AUX_RANDOM)
+    bytes_mod.put_unsigned(^section, aux_bytes.len())
     section.extend(aux_bytes)
     ^data_count: 1
     loop seg in rt.datas {
         section.push(0x00)
-        web_put_const_i32(^section, seg.offset)
-        wasm_put_unsigned(^section, seg.bytes.len())
+        module_mod.put_const_i32(^section, seg.offset)
+        bytes_mod.put_unsigned(^section, seg.bytes.len())
         section.extend(seg.bytes.copy())
         data_count += 1
     }
     loop seg in app.datas {
         section.push(0x00)
-        web_put_const_i32(^section, seg.offset)
-        wasm_put_unsigned(^section, seg.bytes.len())
+        module_mod.put_const_i32(^section, seg.offset)
+        bytes_mod.put_unsigned(^section, seg.bytes.len())
         section.extend(seg.bytes.copy())
         data_count += 1
     }
-    wat_put_vec_section(^out, WEB_SECTION_DATA, data_count, section)
-    WasiImage{bytes: out.move(), errors: errors.move()}
+    text.wat_put_vec_section(^out, encode.SECTION_DATA, data_count, section)
+    Image{bytes: out.move(), errors: errors.move()}
 }
 
 priv wasi_type_intern: fn(types: ^[String], rows: ^[String:Int], sig: String) -> Int {
@@ -360,18 +369,18 @@ priv wasi_resolve_host_import: fn(space: String, name: String, sig: String, fn_s
 }
 
 priv wasi_put_global_i64: fn(out: ^[U8], init: Int) {
-    out.push(U8{WASM_I64})
+    out.push(U8{module_mod_mod.I642})
     out.push(0x01)
     out.push(0x42)
-    wasm_put_signed(^out, init)
+    bytes_mod.put_signed(^out, init)
     out.push(0x0b)
 }
 
 priv wasi_put_global_i32: fn(out: ^[U8], init: Int) {
-    out.push(U8{WASM_I32})
+    out.push(U8{module_mod_mod.I322})
     out.push(0x01)
     out.push(0x41)
-    wasm_put_signed(^out, init)
+    bytes_mod.put_signed(^out, init)
     out.push(0x0b)
 }
 
@@ -478,13 +487,13 @@ priv wasi_parse_module: fn(bytes: [U8], label: String) -> WasiParsedModule {
                     p_count: wasi_read_u32(bytes, ^at, sec_end)
                     ^sig: ""
                     loop _ in 0..<p_count {
-                        sig = "{sig}{web_type_letter(Int{bytes[at]})}"
+                        sig = "{sig}{encode.type_letter(Int{bytes[at]})}"
                         at += 1
                     }
                     sig = "{sig}:"
                     r_count: wasi_read_u32(bytes, ^at, sec_end)
                     loop _ in 0..<r_count {
-                        sig = "{sig}{web_type_letter(Int{bytes[at]})}"
+                        sig = "{sig}{encode.type_letter(Int{bytes[at]})}"
                         at += 1
                     }
                     parsed.types.push(sig)
@@ -623,7 +632,7 @@ priv wasi_rewrite_body: fn(bytes: [U8], start: Int, end: Int, func_map: [Int], t
                 if bt >= 0 {
                     out.extend(bytes[copy_from..<op_at])
                     out.push(U8{op})
-                    wasm_put_signed(^out, type_map[bt])
+                    bytes_mod.put_signed(^out, type_map[bt])
                     copy_from = at
                 }
             }
@@ -638,7 +647,7 @@ priv wasi_rewrite_body: fn(bytes: [U8], start: Int, end: Int, func_map: [Int], t
                 idx: wasi_read_u32(bytes, ^at, end)
                 out.extend(bytes[copy_from..<op_at])
                 out.push(U8{op})
-                wasm_put_unsigned(^out, func_map[idx])
+                bytes_mod.put_unsigned(^out, func_map[idx])
                 copy_from = at
             }
             op == 0x11 || op == 0x13 -> {
@@ -646,8 +655,8 @@ priv wasi_rewrite_body: fn(bytes: [U8], start: Int, end: Int, func_map: [Int], t
                 tbl_idx: wasi_read_u32(bytes, ^at, end)
                 out.extend(bytes[copy_from..<op_at])
                 out.push(U8{op})
-                wasm_put_unsigned(^out, type_map[ty_idx])
-                wasm_put_unsigned(^out, tbl_idx)
+                bytes_mod.put_unsigned(^out, type_map[ty_idx])
+                bytes_mod.put_unsigned(^out, tbl_idx)
                 copy_from = at
             }
             op == 0x1c -> {
@@ -698,14 +707,14 @@ priv wasi_body_wrap: fn(extra_i64: Int, extra_i32: Int, code: ^^[U8]) -> [U8] {
     ^groups: 0
     if extra_i64 > 0 { groups += 1 }
     if extra_i32 > 0 { groups += 1 }
-    wasm_put_unsigned(^out, groups)
+    bytes_mod.put_unsigned(^out, groups)
     if extra_i64 > 0 {
-        wasm_put_unsigned(^out, extra_i64)
-        out.push(U8{WASM_I64})
+        bytes_mod.put_unsigned(^out, extra_i64)
+        out.push(U8{module_mod_mod.I642})
     }
     if extra_i32 > 0 {
-        wasm_put_unsigned(^out, extra_i32)
-        out.push(U8{WASM_I32})
+        bytes_mod.put_unsigned(^out, extra_i32)
+        out.push(U8{module_mod_mod.I322})
     }
     out.extend(^^code)
     out.push(0x0b)
@@ -714,48 +723,48 @@ priv wasi_body_wrap: fn(extra_i64: Int, extra_i32: Int, code: ^^[U8]) -> [U8] {
 
 priv wasi_emit_i32: fn(c: ^[U8], v: Int) {
     c.push(0x41)
-    wasm_put_signed(^c, v)
+    bytes_mod.put_signed(^c, v)
 }
 
 priv wasi_emit_i64: fn(c: ^[U8], v: Int) {
     c.push(0x42)
-    wasm_put_signed(^c, v)
+    bytes_mod.put_signed(^c, v)
 }
 
 priv wasi_emit_lget: fn(c: ^[U8], idx: Int) {
     c.push(0x20)
-    wasm_put_unsigned(^c, idx)
+    bytes_mod.put_unsigned(^c, idx)
 }
 
 priv wasi_emit_lset: fn(c: ^[U8], idx: Int) {
     c.push(0x21)
-    wasm_put_unsigned(^c, idx)
+    bytes_mod.put_unsigned(^c, idx)
 }
 
 priv wasi_emit_ltee: fn(c: ^[U8], idx: Int) {
     c.push(0x22)
-    wasm_put_unsigned(^c, idx)
+    bytes_mod.put_unsigned(^c, idx)
 }
 
 priv wasi_emit_gget: fn(c: ^[U8], idx: Int) {
     c.push(0x23)
-    wasm_put_unsigned(^c, idx)
+    bytes_mod.put_unsigned(^c, idx)
 }
 
 priv wasi_emit_gset: fn(c: ^[U8], idx: Int) {
     c.push(0x24)
-    wasm_put_unsigned(^c, idx)
+    bytes_mod.put_unsigned(^c, idx)
 }
 
 priv wasi_emit_call: fn(c: ^[U8], idx: Int) {
     c.push(0x10)
-    wasm_put_unsigned(^c, idx)
+    bytes_mod.put_unsigned(^c, idx)
 }
 
 priv wasi_emit_mem: fn(c: ^[U8], op: Int, align: Int, offset: Int) {
     c.push(U8{op})
-    wasm_put_unsigned(^c, align)
-    wasm_put_unsigned(^c, offset)
+    bytes_mod.put_unsigned(^c, align)
+    bytes_mod.put_unsigned(^c, offset)
 }
 
 priv wasi_emit_memfill: fn(c: ^[U8]) {
@@ -795,12 +804,12 @@ priv wasi_emit_mmap_body: fn() -> [U8] {
     c.push(0x83)
     wasi_emit_lset(^c, 1)
     // cur = global.get MMAP_CURSOR; next = cur + aligned; end = global.get MMAP_END
-    wasi_emit_gget(^c, WASI_GLOBAL_MMAP_CURSOR)
+    wasi_emit_gget(^c, GLOBAL_MMAP_CURSOR)
     wasi_emit_ltee(^c, 2)
     wasi_emit_lget(^c, 1)
     c.push(0x7c)
     wasi_emit_lset(^c, 3)
-    wasi_emit_gget(^c, WASI_GLOBAL_MMAP_END)
+    wasi_emit_gget(^c, GLOBAL_MMAP_END)
     wasi_emit_lset(^c, 4)
     // if next >u end
     wasi_emit_lget(^c, 3)
@@ -832,11 +841,11 @@ priv wasi_emit_mmap_body: fn() -> [U8] {
     wasi_emit_i64(^c, 16)
     c.push(0x86)
     c.push(0x7c)
-    wasi_emit_gset(^c, WASI_GLOBAL_MMAP_END)
+    wasi_emit_gset(^c, GLOBAL_MMAP_END)
     c.push(0x0b)
     // mmap_cursor = next; return cur
     wasi_emit_lget(^c, 3)
-    wasi_emit_gset(^c, WASI_GLOBAL_MMAP_CURSOR)
+    wasi_emit_gset(^c, GLOBAL_MMAP_CURSOR)
     wasi_emit_lget(^c, 2)
     wasi_body_wrap(5, 1, c)
 }
@@ -895,23 +904,23 @@ priv wasi_emit_syscall_body: fn(wasi_fd_read: Int, wasi_fd_write: Int, wasi_fd_c
     wasi_emit_i64(^c, 0)
     c.push(0x0f)
     c.push(0x0b)
-    wasi_emit_i32(^c, WASI_SCRATCH_IOV)
+    wasi_emit_i32(^c, SCRATCH_IOV)
     wasi_emit_lget(^c, 2)
     c.push(0xa7)
     wasi_emit_mem(^c, 0x36, 2, 0)
-    wasi_emit_i32(^c, WASI_SCRATCH_IOV + 4)
+    wasi_emit_i32(^c, SCRATCH_IOV + 4)
     wasi_emit_lget(^c, 3)
     c.push(0xa7)
     wasi_emit_mem(^c, 0x36, 2, 0)
     wasi_emit_lget(^c, 1)
     c.push(0xa7)
-    wasi_emit_i32(^c, WASI_SCRATCH_IOV)
+    wasi_emit_i32(^c, SCRATCH_IOV)
     wasi_emit_i32(^c, 1)
-    wasi_emit_i32(^c, WASI_SCRATCH_NREAD)
+    wasi_emit_i32(^c, SCRATCH_NREAD)
     wasi_emit_call(^c, wasi_fd_write)
     c.push(0x45)
     wasi_emit_if_void(^c)
-    wasi_emit_i32(^c, WASI_SCRATCH_NREAD)
+    wasi_emit_i32(^c, SCRATCH_NREAD)
     wasi_emit_mem(^c, 0x28, 2, 0)
     c.push(0xad)
     c.push(0x0f)
@@ -951,19 +960,19 @@ priv wasi_emit_syscall_body: fn(wasi_fd_read: Int, wasi_fd_write: Int, wasi_fd_c
     wasi_emit_i64(^c, 0)
     c.push(0x55)
     wasi_emit_if_void(^c)
-    wasi_emit_i32(^c, WASI_SCRATCH_IOV)
+    wasi_emit_i32(^c, SCRATCH_IOV)
     wasi_emit_lget(^c, 9)
     c.push(0xa7)
     wasi_emit_mem(^c, 0x36, 2, 0)
-    wasi_emit_i32(^c, WASI_SCRATCH_IOV + 4)
+    wasi_emit_i32(^c, SCRATCH_IOV + 4)
     wasi_emit_lget(^c, 10)
     c.push(0xa7)
     wasi_emit_mem(^c, 0x36, 2, 0)
     wasi_emit_lget(^c, 1)
     c.push(0xa7)
-    wasi_emit_i32(^c, WASI_SCRATCH_IOV)
+    wasi_emit_i32(^c, SCRATCH_IOV)
     wasi_emit_i32(^c, 1)
-    wasi_emit_i32(^c, WASI_SCRATCH_NREAD)
+    wasi_emit_i32(^c, SCRATCH_NREAD)
     wasi_emit_call(^c, wasi_fd_write)
     wasi_emit_ltee(^c, 11)
     wasi_emit_i32(^c, 0)
@@ -980,7 +989,7 @@ priv wasi_emit_syscall_body: fn(wasi_fd_read: Int, wasi_fd_write: Int, wasi_fd_c
     c.push(0x0f)
     c.push(0x0b)
     // t2 = wrote; total += t2; if t2 < len return total
-    wasi_emit_i32(^c, WASI_SCRATCH_NREAD)
+    wasi_emit_i32(^c, SCRATCH_NREAD)
     wasi_emit_mem(^c, 0x28, 2, 0)
     c.push(0xad)
     wasi_emit_ltee(^c, 9)
@@ -1016,23 +1025,23 @@ priv wasi_emit_syscall_body: fn(wasi_fd_read: Int, wasi_fd_write: Int, wasi_fd_c
     wasi_emit_i64(^c, 0)
     c.push(0x0f)
     c.push(0x0b)
-    wasi_emit_i32(^c, WASI_SCRATCH_IOV)
+    wasi_emit_i32(^c, SCRATCH_IOV)
     wasi_emit_lget(^c, 2)
     c.push(0xa7)
     wasi_emit_mem(^c, 0x36, 2, 0)
-    wasi_emit_i32(^c, WASI_SCRATCH_IOV + 4)
+    wasi_emit_i32(^c, SCRATCH_IOV + 4)
     wasi_emit_lget(^c, 3)
     c.push(0xa7)
     wasi_emit_mem(^c, 0x36, 2, 0)
     wasi_emit_lget(^c, 1)
     c.push(0xa7)
-    wasi_emit_i32(^c, WASI_SCRATCH_IOV)
+    wasi_emit_i32(^c, SCRATCH_IOV)
     wasi_emit_i32(^c, 1)
-    wasi_emit_i32(^c, WASI_SCRATCH_NREAD)
+    wasi_emit_i32(^c, SCRATCH_NREAD)
     wasi_emit_call(^c, wasi_fd_read)
     c.push(0x45)
     wasi_emit_if_void(^c)
-    wasi_emit_i32(^c, WASI_SCRATCH_NREAD)
+    wasi_emit_i32(^c, SCRATCH_NREAD)
     wasi_emit_mem(^c, 0x28, 2, 0)
     c.push(0xad)
     c.push(0x0f)
@@ -1281,7 +1290,7 @@ priv wasi_emit_syscall_body: fn(wasi_fd_read: Int, wasi_fd_write: Int, wasi_fd_c
     c.push(0x51)
     wasi_emit_if_void(^c)
     wasi_emit_lget(^c, 2)
-    wasi_emit_gset(^c, WEB_GLOBAL_TLS)
+    wasi_emit_gset(^c, emit.GLOBAL_TLS)
     wasi_emit_i64(^c, 0)
     c.push(0x0f)
     c.push(0x0b)
@@ -1291,7 +1300,7 @@ priv wasi_emit_syscall_body: fn(wasi_fd_read: Int, wasi_fd_write: Int, wasi_fd_c
     wasi_emit_if_void(^c)
     wasi_emit_lget(^c, 2)
     c.push(0xa7)
-    wasi_emit_gget(^c, WEB_GLOBAL_TLS)
+    wasi_emit_gget(^c, emit.GLOBAL_TLS)
     wasi_emit_mem(^c, 0x37, 3, 0)
     wasi_emit_i64(^c, 0)
     c.push(0x0f)
@@ -1345,13 +1354,13 @@ priv wasi_emit_syscall_body: fn(wasi_fd_read: Int, wasi_fd_write: Int, wasi_fd_c
     wasi_emit_lget(^c, 1)
     c.push(0x50)
     c.push(0x04)
-    c.push(U8{WASM_I32})
+    c.push(U8{module_mod_mod.I322})
     wasi_emit_i32(^c, 0)
     c.push(0x05)
     wasi_emit_i32(^c, 1)
     c.push(0x0b)
     wasi_emit_i64(^c, 1)
-    wasi_emit_i32(^c, WASI_SCRATCH_TIME)
+    wasi_emit_i32(^c, SCRATCH_TIME)
     wasi_emit_call(^c, wasi_clock_time_get)
     wasi_emit_i32(^c, 0)
     c.push(0x47)
@@ -1359,7 +1368,7 @@ priv wasi_emit_syscall_body: fn(wasi_fd_read: Int, wasi_fd_write: Int, wasi_fd_c
     wasi_emit_i64(^c, -22)
     c.push(0x0f)
     c.push(0x0b)
-    wasi_emit_i32(^c, WASI_SCRATCH_TIME)
+    wasi_emit_i32(^c, SCRATCH_TIME)
     wasi_emit_mem(^c, 0x29, 3, 0)
     wasi_emit_lset(^c, 7)
     wasi_emit_lget(^c, 2)
@@ -1411,7 +1420,7 @@ priv wasi_emit_rlimit: fn(c: ^[U8], res_local: Int, old_local: Int) {
     wasi_emit_i64(^c, 3)
     c.push(0x51)
     wasi_emit_if_void(^c)
-    wasi_emit_i64(^c, WASI_STACK_BYTES)
+    wasi_emit_i64(^c, STACK_BYTES)
     wasi_emit_lset(^c, 7)
     c.push(0x0b)
     wasi_emit_lget(^c, res_local)
@@ -1448,13 +1457,13 @@ priv wasi_emit_c_stub_body: fn(name: String, sig: String) -> [U8] {
         wasi_emit_i64(^c, 25)
         c.push(0x51)
         wasi_emit_if_void(^c)
-        wasi_emit_i64(^c, WASI_AUX_RANDOM)
+        wasi_emit_i64(^c, AUX_RANDOM)
         c.push(0x0f)
         c.push(0x0b)
         wasi_emit_i64(^c, 0)
         return wasi_body_wrap(0, 0, c)
     }
-    res: web_sig_result(sig)
+    res: encode.sig_result(sig)
     if res == {
         "" -> return wasi_body_wrap(0, 0, c)
         "i" -> {
@@ -1463,12 +1472,12 @@ priv wasi_emit_c_stub_body: fn(name: String, sig: String) -> [U8] {
         }
         "f" -> {
             c.push(0x43)
-            wasm_put_fixed(^c, 0, 4)
+            bytes_mod.put_fixed(^c, 0, 4)
             return wasi_body_wrap(0, 0, c)
         }
         "d" -> {
             c.push(0x44)
-            wasm_put_fixed(^c, 0, 8)
+            bytes_mod.put_fixed(^c, 0, 8)
             return wasi_body_wrap(0, 0, c)
         }
         else -> {}
@@ -1493,8 +1502,8 @@ priv wasi_emit_start_body: fn(fn_init: Int, fn_args: Int, fn_run: Int, fn_fini: 
         wasi_emit_mem(^c, 0x37, 3, 0)
     }
     wasi_emit_i64(^c, 0)
-    wasi_emit_i64(^c, WASI_SCRATCH_ARGV)
-    wasi_emit_i64(^c, WASI_SCRATCH_ENVP)
+    wasi_emit_i64(^c, SCRATCH_ARGV)
+    wasi_emit_i64(^c, SCRATCH_ENVP)
     wasi_emit_call(^c, fn_args)
     wasi_emit_call(^c, fn_run)
     wasi_emit_lset(^c, 0)

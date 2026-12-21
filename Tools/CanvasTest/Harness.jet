@@ -3,7 +3,13 @@
 // that reads the page evaluates JavaScript through the driver; the page's
 // test hooks live on `window.__jetCanvasTest` (Compiler/JetCanvas/Source/
 // CanvasAssets/js).
-use files: core.files
+use {
+    client: core.http.client
+    files: core.files
+    http: core.http
+    json: core.encoding.json
+    canvas_driver.[C_WAIT_MS, Driver, Failure, Point, alive, at, button_action, deadline, driver_add_preload, driver_click, driver_drag, driver_eval, driver_keys, driver_navigate, driver_pointer, driver_release, driver_remove_preload, driver_screenshot, driver_set_viewport, driver_type, driver_wheel, fail_with, int, is_null, items, js, move_action, num, obj, pause, q, sleep_ms, text, truthy]
+}
 
 Ctx: struct {
     d: Driver,
@@ -462,4 +468,50 @@ nonblank_pixels: fn(c: Ctx) -> Int Failure! {
             )!,
         ),
     )
+}
+
+// --- the server, beside the page ----------------------------------------------------
+
+url_origin: fn(url: String) -> String {
+    scheme: url.partition("://")
+    if scheme.sep == "" { return url.copy() }
+    host: scheme.tail.partition("/")
+    if host.sep == "" { return url.copy() }
+    "{scheme.head}://{host.head}"
+}
+
+// A session sending `headers`; a header that is not one field fails.
+canvas_session: fn(headers: [http.Header]) -> client.Session Failure! {
+    Ok(client.session(headers: headers) !! return Err(fail_with("a request header is no header field: {err:Debug}")))
+}
+
+CanvasPosted: struct {
+    status: Int,
+    body: String,
+    tree: Dyn,
+}
+
+// POST `body` from the Canvas origin with `token` as the Bearer secret; any
+// status, and the body's JSON (Null when it is not JSON).
+canvas_post: fn(url: String, token: String, body: String) -> CanvasPosted Failure! {
+    s: canvas_session([http.Header{name: "Origin", value: url_origin(url)}, http.Header{name: "Authorization", value: "Bearer {token}"}])!
+    response: client.session_post(s, url, body) !! return Err(fail_with("{url} request failed: {err:Debug}"))
+    written: response.text(16777216) !! return Err(fail_with("{url} body is not text: {err:Debug}"))
+    Ok(CanvasPosted{status: response.status(), tree: json.parse(written) !! Dyn.Null, body: written})
+}
+
+// A schema 1 Canvas debug request of `source_id` at `revision`: its text
+// members `texts`, line breakpoints and commands.
+debug_request: fn(revision: String, source_id: String, texts: [{key: String, value: String}], breakpoints: [Int], commands: [String]) -> String {
+    ^fields: [{key: String, value: Dyn}]{{key: "schema_version", value: Dyn.Int(1)}, {key: "revision", value: Dyn.Text(revision.copy())}, {key: "source_id", value: Dyn.Text(source_id.copy())}}
+    loop member in texts {
+        fields.push({key: member.key.copy(), value: Dyn.Text(member.value.copy())})
+    }
+    ^lines: [Dyn]{}
+    loop line in breakpoints { lines.push(Dyn.Int(line)) }
+    fields.push({key: "breakpoints", value: Dyn.Array(lines)})
+    ^said: [Dyn]{}
+    loop command in commands { said.push(Dyn.Text(command.copy())) }
+    fields.push({key: "commands", value: Dyn.Array(said)})
+    js(obj(fields))
 }

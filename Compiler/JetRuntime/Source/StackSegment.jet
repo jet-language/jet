@@ -53,8 +53,8 @@ STACK_TCB_ROOM: I64{1048}
 
 STACK_TCB_PROBE: I64{1056}
 
-// The TCB's size (Context.jet context_tcb_bytes).
-STACK_TCB_END: I64{1064}
+// The TCB's size (Context.jet context_tcb_bytes), including Alloc fresh reservations @1064..1199.
+STACK_TCB_END: I64{1200}
 
 // The limit word of a stack whose bounds the next check finds.
 STACK_SEGMENT_PROBE: I64{-1}
@@ -204,7 +204,7 @@ stack_segment_back: fn(tcb: I64, record: I64, reach: I64) {
     if (reach < target) { target = reach & wrapping(I64{0} - STACK_SEGMENT_HUGE_PAGE) }
     if (target < low) { target = low }
     if (target < frontier) {
-        ^_: os_madvise_i64(target, wrapping(frontier - target), I64{23})
+        ^_: host_sys_madvise(HostSysPages{address: target, size: wrapping(frontier - target)}, I64{23}, HOST_SYS_RUNTIME)
         sync_store(wrapping(record + I64{32}), target)
     }
     sync_store(wrapping(tcb + STACK_TCB_LIMIT), wrapping(sync_load(wrapping(record + I64{32})) + STACK_SEGMENT_RED))
@@ -277,11 +277,11 @@ stack_segment_map: fn(bytes: I64) -> I64 {
     total: wrapping(bytes + THREAD_GUARD_BYTES)
     // A fresh private anonymous mapping, owned by this thread's segment chain;
     // its first page becomes the guard.
-    mapping: os_map_untracked_i64(I64{0}, total, I64{3}, I64{34}, I64{-1}, I64{0})
+    mapping: host_sys_call_mmap(HostSysPages{address: I64{0}, size: total}, I64{3}, I64{34}, HostSysFd{number: I64{-1}}, I64{0}, HOST_SYS_RUNTIME)
     if (mapping < I64{0}) { return mapping }
-    protect: os_mprotect_i64(mapping, THREAD_GUARD_BYTES, I64{0})
+    protect: host_sys_mprotect(HostSysPages{address: mapping, size: THREAD_GUARD_BYTES}, I64{0}, HOST_SYS_RUNTIME)
     if (protect != I64{0}) {
-        ^_: os_unmap_untracked_i64(mapping, total)
+        ^_: host_sys_munmap(HostSysPages{address: mapping, size: total})
         return protect
     }
     return mapping
@@ -294,7 +294,7 @@ stack_segment_unmap: fn(tcb: I64, record: I64) {
     total: sync_load(wrapping(record + I64{24}))
     sync_store(wrapping(tcb + STACK_TCB_ROOM), wrapping(sync_load(wrapping(tcb + STACK_TCB_ROOM)) + total))
     // No frame runs on a returned segment and nothing else holds its address.
-    ^_: os_unmap_untracked_i64(mapping, total)
+    ^_: host_sys_munmap(HostSysPages{address: mapping, size: total})
 }
 
 // Unmaps the spare segment of a TCB that is going away: a thread's detach

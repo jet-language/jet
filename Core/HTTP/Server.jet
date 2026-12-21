@@ -1028,12 +1028,9 @@ priv settle: fn(state: Shared<HTTPServerState>, peer: String, refusing: Bool, an
 priv refuse: fn(stream: ^^TCPStream, tls_settings: HTTPServerTLS?) -[Net, Time]> {
     plain: tls_settings == None
     if plain {
-        #Deadline(Duration{ns: C_ACCEPT_POLL_NS}) {
-            if net_rt.tcp_write_all_bytes(stream, error_wire(503)) == {
-                .Ok(_) -> {}
-                .Err(_) -> {}
-            }
-        }
+        _: (#Deadline(Duration{ns: C_ACCEPT_POLL_NS}) {
+            net_rt.tcp_write_all_bytes(stream, error_wire(503)) !! ()
+        }) !! ()
     }
     if net_rt.tcp_shutdown(stream, .Both) == {
         .Ok(_) -> {}
@@ -2723,10 +2720,9 @@ priv linger_close: fn(plain: TCPStream) -[Net, Time.Wait]> {
             loop read < C_LINGER_BYTES {
                 remaining: end_ns - rt.clock_mono_ns()
                 if remaining <= 0 { break }
-                ^count: 0
-                #Deadline(Duration{ns: remaining}) {
-                    count = net_rt.tcp_read_into(plain, ^dropped, C_READ_BYTES) !! break
-                }
+                count: (#Deadline(Duration{ns: remaining}) {
+                    net_rt.tcp_read_into(plain, ^dropped, C_READ_BYTES) !! 0
+                }) !! 0
                 if count == 0 { break }
                 read += count
                 dropped.clear()
@@ -2766,14 +2762,12 @@ priv __send: fn(stream: HTTPConn, bytes: [U8], end_ns: Int) -[Net, Time.Wait, St
     }
     if stream.tcp == .Val(plain) {
         socket: plain.guard_read()
-        ^sent: false
-        #Deadline(Duration{ns: remaining}) {
-            sent = if net_rt.tcp_write_all_bytes(socket.value, bytes) == {
+        return (#Deadline(Duration{ns: remaining}) {
+            if net_rt.tcp_write_all_bytes(socket.value, bytes) == {
                 .Ok(_) -> true
                 .Err(_) -> false
             }
-        }
-        return sent
+        }) !! false
     }
     false
 }
@@ -2796,13 +2790,12 @@ priv wire_fill: fn(stream: HTTPConn, wire: ^HTTPWire) -[Net, Time.Wait, State.Re
     }
     if stream.tcp == .Val(plain) {
         socket: plain.guard_read()
-        ^count: 0
-        #Deadline(Duration{ns: remaining}) {
-            count = net_rt.tcp_read_into(socket.value, ^wire.buffer, C_READ_BYTES) !! {
+        count: (#Deadline(Duration{ns: remaining}) {
+            net_rt.tcp_read_into(socket.value, ^wire.buffer, C_READ_BYTES) !! {
                 if accept_timed_out(err) { return Err(.Reply(408)) }
                 return Ok(false)
             }
-        }
+        }) !! return Err(.Reply(408))
         return Ok(count > 0)
     }
     Ok(false)

@@ -33,7 +33,8 @@
 //   directory at 0 (the runtime library's block's is
 //   X64_JETLINE_RUNTIME_DIRECTORY, Jetline.jet), then the names and the
 //   paths, each string once, NUL terminated.
-use jet_foundation.[CompilerThreads, compiler_take_rows, compiler_threads_admit, compiler_threads_joined, compiler_threads_single]
+use threads_mod: jet_foundation.threads
+use foundation: jet_foundation.common
 
 LinkDebugBytesOut: struct {
     sections: [[U8]],
@@ -57,174 +58,145 @@ LinkListsPruneOut: struct {
 
 link_jetline_task: fn(bytes: ^^[U8], text_start: Int, text_end: Int) -> LinkJetlineTaskOut {
     ^owned: bytes.move()
-    ok: link_jetline_link(^owned, text_start, text_end)
+    ok: common.link_jetline_link(^owned, text_start, text_end)
     LinkJetlineTaskOut{bytes: owned.move(), ok: ok}
 }
 
-link_line_prune_task: fn(bytes: ^^[U8], text_start: Int, text_end: Int) -> LinkLinePruneOut {
+priv LinkLiveUnits: struct {
+    all_live: Bool,
+    info_units: [Int:Bool],
+    line_units: [Int:Bool],
+}
+
+priv link_debug_append_range: fn(dst: ^[U8], src: [U8], from: Int, to: Int) {
+    n: to - from
+    if n <= 0 { return }
+    if n <= 256 {
+        loop i in from..<to { dst.push(src[i]) }
+        return
+    }
+    dst.extend(src[from..<to])
+}
+
+link_line_prune_task: fn(bytes: ^^[U8], text_start: Int, text_end: Int, live_units: [Int:Bool]{[Int:Bool]{}}) -> LinkLinePruneOut {
     ^owned: bytes.move()
     ^offsets: [Int:Int]{}
-    if owned.len() > 0 { link_line_prune(^owned, text_start, text_end, ^offsets) }
+    if owned.len() > 0 { link_line_prune(^owned, text_start, text_end, ^offsets, live_units) }
     LinkLinePruneOut{bytes: owned.move(), offsets: offsets.move()}
 }
 
-link_lists_prune_task: fn(bytes: ^^[U8], referred: [Int], ranges: Bool) -> LinkListsPruneOut {
+link_lists_prune_task: fn(bytes: ^^[U8], referred: [Int], ranges: Bool, live_tables: [Int:Bool]{[Int:Bool]{}}) -> LinkListsPruneOut {
     ^owned: bytes.move()
     ^tables: [Int:Int]{}
-    if owned.len() > 0 { link_lists_prune(^owned, referred, ^tables, ranges: ranges) }
+    if owned.len() > 0 { common.link_lists_prune(^owned, referred, ^tables, ranges: ranges, live_tables: live_tables) }
     LinkListsPruneOut{bytes: owned.move(), tables: tables.move()}
 }
 
-link_debug_prune_groups: fn(c: LinkContext, debug_value: LinkDebug, groups: ^[[U8]], info: Int, abbrev: Int, line: Int, lists: Int, ranges: Int, addr: Int, text_start: Int, text_end: Int, multi: Bool) {
-    if link_debug_all_live(c, debug_value, info, line, addr, groups, text_start, text_end) {
+link_debug_prune_groups: fn(c: common.LinkContext, debug_value: common.LinkDebug, groups: ^[[U8]], info: Int, abbrev: Int, line: Int, lists: Int, ranges: Int, addr: Int, text_start: Int, text_end: Int, multi: Bool) {
+    live: link_debug_live_units(c, debug_value, info, line, addr, groups, text_start, text_end)
+    if live.all_live {
         return
     }
-    planned: if addr >= 0 { link_info_plan(groups[info], groups[abbrev], groups[addr], text_start, text_end) } else { link_info_plan(groups[info], groups[abbrev], [U8]{}, text_start, text_end) }
+    ^live_list_tables: [Int:Bool]{}
+    ^live_range_tables: [Int:Bool]{}
+    planned: if addr >= 0 {
+        link_info_plan_live(groups[info], groups[abbrev], groups[addr], text_start, text_end, live.info_units, ^live_list_tables, ^live_range_tables)
+    } else {
+        link_info_plan_live(groups[info], groups[abbrev], [U8]{}, text_start, text_end, live.info_units, ^live_list_tables, ^live_range_tables)
+    }
     plan: planned ?? return
     ^line_offsets: [Int:Int]{}
     ^list_tables: [Int:Int]{}
     ^range_tables: [Int:Int]{}
     if multi && ((if line >= 0 { 1 } else { 0 }) + (if lists >= 0 { 1 } else { 0 }) + (if ranges >= 0 { 1 } else { 0 })) > 1 {
-        line_in: if line >= 0 { compiler_take_rows<U8>(^groups[line]) } else { [U8]{} }
-        lists_in: if lists >= 0 { compiler_take_rows<U8>(^groups[lists]) } else { [U8]{} }
+        line_in: if line >= 0 { foundation.compiler_take_rows<U8>(^groups[line]) } else { [U8]{} }
+        lists_in: if lists >= 0 { foundation.compiler_take_rows<U8>(^groups[lists]) } else { [U8]{} }
         prune_group: #Task(.Group) {
             t_line: #Task ^^line_in {
-                link_line_prune_task(line_in, text_start, text_end)
+                link_line_prune_task(line_in, text_start, text_end, live.line_units)
             }
             t_lists: #Task ^^lists_in {
-                link_lists_prune_task(lists_in, plan.list_refs, false)
+                link_lists_prune_task(lists_in, plan.list_refs, false, live_list_tables)
             }
-            if ranges >= 0 { link_lists_prune(^groups[ranges], plan.range_refs, ^range_tables, ranges: true) }
-            line_done: compiler_threads_joined(t_line)
+            if ranges >= 0 { common.link_lists_prune(^groups[ranges], plan.range_refs, ^range_tables, ranges: true, live_tables: live_range_tables) }
+            line_done: threads_mod.compiler_threads_joined(t_line)
             if line >= 0 {
                 groups[line] = line_done.bytes.move()
                 line_offsets = line_done.offsets.move()
             }
-            lists_done: compiler_threads_joined(t_lists)
+            lists_done: threads_mod.compiler_threads_joined(t_lists)
             if lists >= 0 {
                 groups[lists] = lists_done.bytes.move()
                 list_tables = lists_done.tables.move()
             }
         }
     } else {
-        if line >= 0 { link_line_prune(^groups[line], text_start, text_end, ^line_offsets) }
-        if lists >= 0 { link_lists_prune(^groups[lists], plan.list_refs, ^list_tables) }
-        if ranges >= 0 { link_lists_prune(^groups[ranges], plan.range_refs, ^range_tables, ranges: true) }
+        if line >= 0 { link_line_prune(^groups[line], text_start, text_end, ^line_offsets, live.line_units) }
+        if lists >= 0 { common.link_lists_prune(^groups[lists], plan.list_refs, ^list_tables, live_tables: live_list_tables) }
+        if ranges >= 0 { common.link_lists_prune(^groups[ranges], plan.range_refs, ^range_tables, ranges: true, live_tables: live_range_tables) }
     }
     link_info_rewrite(^groups[info], plan, line_offsets, list_tables, range_tables)
 }
 
-// The bytes of each debug group in `debug.names` order, relocated, with
-// the dropped functions' records removed. Reads `c` immutably and returns any
-// errors separately so callers can overlap it with `.debug_frame` and `.symtab`.
-link_debug_bytes_read: fn(c: LinkContext, debug_value: LinkDebug, pieces: ^LinkPieces, text_start: Int, text_end: Int, threads: CompilerThreads) -> LinkDebugBytesOut {
-    ^groups: [[U8]]{}
-    groups.try_reserve(debug_value.names.len()) !! ()
+// A debug group needs contiguous bytes for pruning. Hand one worker its
+// already relocated chunks, not a copy of the input sections or image.
+priv link_debug_group: fn(c: common.LinkContext, rows: [Int], size: Int, input: ^^common.LinkPieces) -> LinkDebugBytesOut {
+    ^pieces: input.move()
+    ^bytes: [U8]{}
     ^errors: [String]{}
-    loop group in 0..<debug_value.names.len() {
-        ^bytes: [U8]{}
-        rows: debug_value.rows[group]
-        if {
-            rows.len() == 1 && c.live_addr[rows[0]] == 0 && pieces.bytes.len() > 0 && pieces.chunks[rows[0]].len() == 0 -> {
-                row: rows[0]
-                bytes = compiler_take_rows<U8>(^pieces.bytes[row])
-                errors.extend(pieces.errors[row].copy())
-            }
-            else -> {
-                if debug_value.sizes[group] > 0 { bytes.try_reserve(debug_value.sizes[group]) !! () }
-                loop row in rows {
-                    link_pad_to(^bytes, c.live_addr[row], 0)
-                    link_place_row_errors(c, ^bytes, ^pieces, row, ^errors)
-                }
-            }
-        }
-        link_pad_to(^bytes, debug_value.sizes[group], 0)
-        groups.push(^^bytes)
-    }
-    ^info: -1
-    ^abbrev: -1
-    ^line: -1
-    ^lists: -1
-    ^ranges: -1
-    ^addr: -1
-    ^jetline: -1
-    loop (group, name) in debug_value.names {
-        if name == {
-            ".debug_info" -> info = group
-            ".debug_abbrev" -> abbrev = group
-            ".debug_line" -> line = group
-            ".debug_loclists" -> lists = group
-            ".debug_rnglists" -> ranges = group
-            ".debug_addr" -> addr = group
-            ".debug_jetline" -> jetline = group
-            else -> {}
+    if rows.len() == 1 && c.live_addr[rows[0]] == 0 && pieces.bytes.len() > 0 && !common.link_row_passthrough(c, rows[0]) && pieces.chunks[0].len() == 0 {
+        bytes = foundation.compiler_take_rows<U8>(^pieces.bytes[0])
+        errors = foundation.compiler_take_rows<String>(^pieces.errors[0])
+    } else {
+        if size > 0 { bytes.try_reserve(size) !! () }
+        loop (slot, row) in rows {
+            common.link_pad_to(^bytes, c.live_addr[row], 0)
+            common.link_place_row_errors(c, ^bytes, ^pieces, row, ^errors, slot)
         }
     }
-    multi: compiler_threads_admit(threads, 4, 4, 1, 0, 0) > 1
-    if multi && jetline >= 0 && info >= 0 && abbrev >= 0 {
-        jetline_in: compiler_take_rows<U8>(^groups[jetline])
-        jetline_group: #Task(.Group) {
-            t_jetline: #Task ^^jetline_in {
-                link_jetline_task(jetline_in, text_start, text_end)
-            }
-            link_debug_prune_groups(c, debug_value, ^groups, info, abbrev, line, lists, ranges, addr, text_start, text_end, true)
-            jetline_done: compiler_threads_joined(t_jetline)
-            groups[jetline] = jetline_done.bytes.move()
-            if !jetline_done.ok {
-                errors.push("malformed .debug_jetline: a block's records, strings or rows run past it")
-            }
-        }
-        return LinkDebugBytesOut{sections: groups.move(), errors: errors.move()}
-    }
-    if jetline >= 0 && !link_jetline_link(^groups[jetline], text_start, text_end) {
-        errors.push("malformed .debug_jetline: a block's records, strings or rows run past it")
-    }
-    if info >= 0 && abbrev >= 0 {
-        link_debug_prune_groups(c, debug_value, ^groups, info, abbrev, line, lists, ranges, addr, text_start, text_end, multi)
-    }
-    LinkDebugBytesOut{sections: groups.move(), errors: errors.move()}
+    common.link_pad_to(^bytes, size, 0)
+    LinkDebugBytesOut{sections: [[U8]]{bytes.move()}, errors: errors.move()}
 }
 
-// The bytes of each debug group in `debug.names` order, relocated, with
-// the dropped functions' records removed.
-link_debug_bytes: fn(c: ^LinkContext, debug_value: LinkDebug, pieces: ^LinkPieces, text_start: Int, text_end: Int) -> [[U8]] {
-    out: link_debug_bytes_read(c, debug_value, ^pieces, text_start, text_end, compiler_threads_single())
-    c.errors.extend(out.errors.move())
-    out.sections.move()
-}
-
-// Whether every DWARF unit in `debug` comes from a Jet object whose executable
-// sections are all live and every `.debug_addr` slot falls within
-// `[text_start, text_end)`. In that case no subprogram, line sequence, or
-// location/range list is dropped, so pruning is an exact identity no-op.
-link_debug_all_live: fn(c: LinkContext, debug_value: LinkDebug, info: Int, line: Int, addr: Int, groups: [[U8]], text_start: Int, text_end: Int) -> Bool {
-    if addr < 0 || groups[addr].len() == 0 { return false }
-    info_rows: debug_value.rows[info]
-    addr_rows: debug_value.rows[addr]
-    if info_rows.len() == 0 || info_rows.len() != addr_rows.len() { return false }
-    if line >= 0 && debug_value.rows[line].len() != info_rows.len() { return false }
-    // Every contributing object must match across info/addr/line and have zero
-    // dropped executable sections.
-    loop k in 0..<info_rows.len() {
-        obj: link_obj_of(c, c.live_secs[info_rows[k]])
-        if link_obj_of(c, c.live_secs[addr_rows[k]]) != obj { return false }
-        if line >= 0 && link_obj_of(c, c.live_secs[debug_value.rows[line][k]]) != obj { return false }
-        first: c.obj_first_section[obj]
-        loop sec_idx in 1..<c.obj_count[obj] {
-            s: first + sec_idx
-            if (link_sec_flags(c, obj, s) & 4) != 0 && link_sec_size(c, obj, s) > 0 && link_live_row(c, s) < 0 {
-                return false
+// Take groups from the end so each join appends the next section and its
+// diagnostics in exactly the same order as the single-threaded writer.
+priv link_debug_gather: fn(c: common.LinkContext, debug_value: common.LinkDebug, pieces: ^common.LinkPieces, count: Int, workers: Int, groups: ^[[U8]], errors: ^[String]) {
+    if count == 0 { return }
+    start: if workers > 1 { count - 1 } else { 0 }
+    loop group in start..<count {
+        ^mine: common.link_no_pieces()
+        if pieces.bytes.len() > 0 {
+            loop row in debug_value.rows[group] {
+                mine.bytes.push(foundation.compiler_take_rows<U8>(^pieces.bytes[row]))
+                mine.chunks.push(foundation.compiler_take_rows<[U8]>(^pieces.chunks[row]))
+                mine.errors.push(foundation.compiler_take_rows<String>(^pieces.errors[row]))
             }
         }
+        if start > 0 {
+            gathering: #Task(.Group) {
+                last: #Task ^^mine { link_debug_group(c, debug_value.rows[group], debug_value.sizes[group], mine) }
+                link_debug_gather(c, debug_value, ^pieces, start, workers - 1, ^groups, ^errors)
+                done: threads_mod.compiler_threads_joined(last)
+                groups.extend(done.sections.move())
+                errors.extend(done.errors.move())
+            }
+        } else {
+            done: link_debug_group(c, debug_value.rows[group], debug_value.sizes[group], mine)
+            groups.extend(done.sections.move())
+            errors.extend(done.errors.move())
+        }
     }
-    // Verify every DWARF 5 `.debug_addr` unit is well-formed and every 8-byte
-    // function address slot lies inside `[text_start, text_end)`.
-    addr_bytes: groups[addr]
-    ^at: 0
-    loop at < addr_bytes.len() {
-        length: link_debug_le(addr_bytes, at, 4)
-        if length < 4 || length >= 0xfffffff0 || at + 4 + length > addr_bytes.len() { return false }
-        if link_debug_le(addr_bytes, at + 4, 2) != 5 || (Int{addr_bytes[at + 6]}) != 8 || (Int{addr_bytes[at + 7]}) != 0 {
+}
+
+// Verifies that `[start, end)` in `.debug_addr` consists of well-formed DWARF 5
+// address units whose every 8-byte function slot lies within `[text_start, text_end)`.
+priv link_debug_addr_range_live: fn(addr_bytes: [U8], start: Int, limit: Int, text_start: Int, text_end: Int) -> Bool {
+    if start < 0 || limit <= start || limit > addr_bytes.len() { return false }
+    ^at: start
+    loop at < limit {
+        length: common.link_debug_le(addr_bytes, at, 4)
+        if length < 4 || length >= 0xfffffff0 || at + 4 + length > limit { return false }
+        if common.link_debug_le(addr_bytes, at + 4, 2) != 5 || (Int{addr_bytes[at + 6]}) != 8 || (Int{addr_bytes[at + 7]}) != 0 {
             return false
         }
         payload: length - 4
@@ -232,66 +204,82 @@ link_debug_all_live: fn(c: LinkContext, debug_value: LinkDebug, info: Int, line:
         ^slot: at + 8
         end: at + 4 + length
         loop slot < end {
-            pc: link_debug_addr(addr_bytes, slot)
+            pc: common.link_debug_addr(addr_bytes, slot)
             if pc < text_start || pc >= text_end { return false }
             slot += 8
         }
         at = end
     }
-    true
+    at == limit
+}
+
+// Classifies each DWARF input unit as provably all-live (zero dropped executable
+// sections in its object and every `.debug_addr` slot in `[text_start, text_end)`).
+// When every unit is live, `all_live` is true and pruning is an identity no-op;
+// when only some objects (such as `program.o`) are all-live while another object
+// (such as `libcore.o`) has dropped sections, the all-live units skip per-DIE,
+// per-line-opcode, and per-loclist parsing while still having their CU table
+// offsets updated if any earlier unit shrank.
+priv link_debug_live_units: fn(c: common.LinkContext, debug_value: common.LinkDebug, info: Int, line: Int, addr: Int, groups: [[U8]], text_start: Int, text_end: Int) -> LinkLiveUnits {
+    ^info_units: [Int:Bool]{}
+    ^line_units: [Int:Bool]{}
+    if addr < 0 || groups[addr].len() == 0 {
+        return LinkLiveUnits{all_live: false, info_units: info_units, line_units: line_units}
+    }
+    info_rows: debug_value.rows[info]
+    addr_rows: debug_value.rows[addr]
+    if info_rows.len() == 0 || info_rows.len() != addr_rows.len() {
+        return LinkLiveUnits{all_live: false, info_units: info_units, line_units: line_units}
+    }
+    if line >= 0 && debug_value.rows[line].len() != info_rows.len() {
+        return LinkLiveUnits{all_live: false, info_units: info_units, line_units: line_units}
+    }
+    addr_bytes: groups[addr]
+    ^all_ok: true
+    ^covered_addr: 0
+    loop k in 0..<info_rows.len() {
+        obj: common.link_obj_of(c, c.live_secs[info_rows[k]])
+        if common.link_obj_of(c, c.live_secs[addr_rows[k]]) != obj {
+            all_ok = false
+            skip
+        }
+        if line >= 0 && common.link_obj_of(c, c.live_secs[debug_value.rows[line][k]]) != obj {
+            all_ok = false
+            skip
+        }
+        ^obj_live: true
+        first: c.obj_first_section[obj]
+        loop sec_idx in 1..<c.obj_count[obj] {
+            s: first + sec_idx
+            if (common.link_sec_flags(c, obj, s) & 4) != 0 && common.link_sec_size(c, obj, s) > 0 && common.link_live_row(c, s) < 0 {
+                obj_live = false
+                break
+            }
+        }
+        addr_row: addr_rows[k]
+        addr_off: c.live_addr[addr_row]
+        addr_len: common.link_sec_size(c, obj, c.live_secs[addr_row])
+        if obj_live && link_debug_addr_range_live(addr_bytes, addr_off, addr_off + addr_len, text_start, text_end) {
+            info_units[c.live_addr[info_rows[k]]] = true
+            if line >= 0 { line_units[c.live_addr[debug_value.rows[line][k]]] = true }
+            if addr_off == covered_addr { covered_addr = addr_off + addr_len }
+        } else {
+            all_ok = false
+        }
+    }
+    LinkLiveUnits{all_live: all_ok && covered_addr == addr_bytes.len(), info_units: info_units.move(), line_units: line_units.move()}
+}
+
+// Whether every DWARF unit in `debug` comes from a Jet object whose executable
+// sections are all live and every `.debug_addr` slot falls within
+// `[text_start, text_end)`. In that case no subprogram, line sequence, or
+// location/range list is dropped, so pruning is an exact identity no-op.
+link_debug_all_live: fn(c: common.LinkContext, debug_value: common.LinkDebug, info: Int, line: Int, addr: Int, groups: [[U8]], text_start: Int, text_end: Int) -> Bool {
+    link_debug_live_units(c, debug_value, info, line, addr, groups, text_start, text_end).all_live
 }
 
 // ---------------------------------------------------------------------------
 // Reading.
-
-// The `width`-byte little-endian value at `at`; -1 past the end.
-link_debug_le: fn(bytes: [U8], at: Int, width: Int) -> Int {
-    if at < 0 || at + width > bytes.len() { return -1 }
-    ^value: 0
-    loop k in 0..<width { value |= Int{bytes[at + k]} << (8 * k) }
-    value
-}
-
-// The 8-byte address at `at`; -1 past the end or at 2^63 and above.
-link_debug_addr: fn(bytes: [U8], at: Int) -> Int {
-    high: link_debug_le(bytes, at + 4, 4)
-    if high < 0 || high >= 0x80000000 { return -1 }
-    link_debug_le(bytes, at, 4) + high * 0x100000000
-}
-
-// The uleb at `at` (advanced past it); -1, with `at` past the end, when it
-// runs out.
-link_debug_uleb: fn(bytes: [U8], at: ^Int) -> Int {
-    ^value: 0
-    ^shift: 0
-    loop at < bytes.len() {
-        byte: Int{bytes[at]}
-        at += 1
-        if shift < 56 { value |= (byte & 127) << shift }
-        shift += 7
-        if byte < 128 { return value }
-    }
-    at = bytes.len() + 1
-    return -1
-}
-
-// The offset after the leb at `at`; past the end when it runs out.
-link_debug_leb_end: fn(bytes: [U8], at: Int) -> Int {
-    ^end: at
-    ^_: link_debug_uleb(bytes, ^end)
-    end
-}
-
-// The offset after the NUL-terminated string at `at`; past the end when
-// it has no NUL.
-link_debug_cstr_end: fn(bytes: [U8], at: Int) -> Int {
-    ^end: at
-    loop end < bytes.len() {
-        if (Int{bytes[end]}) == 0 { return end + 1 }
-        end += 1
-    }
-    bytes.len() + 1
-}
 
 // The offset after a `form` value at `at`; -1 for a form the walk doesn't
 // read (one Image/Dwarf.jet doesn't write).
@@ -308,14 +296,14 @@ link_debug_form_end: fn(bytes: [U8], at: Int, form: Int) -> Int {
         // DW_FORM_addr (8-byte addresses), DW_FORM_data8.
         0x01 | 0x07 -> return at + 8
         // DW_FORM_string.
-        0x08 -> return link_debug_cstr_end(bytes, at)
+        0x08 -> return common.link_debug_cstr_end(bytes, at)
         // DW_FORM_sdata, DW_FORM_udata, DW_FORM_addrx, DW_FORM_loclistx,
         // DW_FORM_rnglistx.
-        0x0d | 0x0f | 0x1b | 0x22 | 0x23 -> return link_debug_leb_end(bytes, at)
+        0x0d | 0x0f | 0x1b | 0x22 | 0x23 -> return common.link_debug_leb_end(bytes, at)
         // DW_FORM_exprloc.
         0x18 -> {
             ^end: at
-            length: link_debug_uleb(bytes, ^end)
+            length: common.link_debug_uleb(bytes, ^end)
             return if length < 0 { -1 } else { end + length }
         }
         else -> {}
@@ -344,13 +332,13 @@ link_debug_abbrevs: fn(bytes: [U8], from: Int) -> LinkAbbrevs? {
     ^table: LinkAbbrevs{entries: [Int:Int]{}, tags: [Int]{}, children: [Bool]{}, starts: [Int]{}, attributes: [Int]{}, forms: [Int]{}}
     ^at: from
     loop {
-        code: link_debug_uleb(bytes, ^at)
+        code: common.link_debug_uleb(bytes, ^at)
         if code < 0 { return None }
         if code == 0 {
             table.starts.push(table.attributes.len())
             return Val(table)
         }
-        die: link_debug_uleb(bytes, ^at)
+        die: common.link_debug_uleb(bytes, ^at)
         if die < 0 || at >= bytes.len() { return None }
         if table.entries.get(code) != .None { return None }
         table.entries.add(code, table.tags.len()).drop("checked absent above")
@@ -359,8 +347,8 @@ link_debug_abbrevs: fn(bytes: [U8], from: Int) -> LinkAbbrevs? {
         at += 1
         table.starts.push(table.attributes.len())
         loop {
-            attribute: link_debug_uleb(bytes, ^at)
-            form: link_debug_uleb(bytes, ^at)
+            attribute: common.link_debug_uleb(bytes, ^at)
+            form: common.link_debug_uleb(bytes, ^at)
             if attribute < 0 || form < 0 || form == 0x21 { return None }
             if attribute == 0 && form == 0 { break }
             table.attributes.push(attribute)
@@ -417,18 +405,18 @@ link_info_attributes: fn(info: [U8], table: LinkAbbrevs, entry: Int, from: Int, 
             plan.ref_units.push(unit)
         }
         if record && form == 0x17 && attribute == 0x10 { plan.lines.push(at) }
-        if form == 0x17 && attribute == 0x73 { bases.addr = link_debug_le(info, at, 4) }
+        if form == 0x17 && attribute == 0x73 { bases.addr = common.link_debug_le(info, at, 4) }
         if form == 0x17 && attribute == 0x8c {
-            bases.lists = link_debug_le(info, at, 4)
+            bases.lists = common.link_debug_le(info, at, 4)
             if record { plan.list_bases.push(at) }
         }
         if form == 0x17 && attribute == 0x74 {
-            bases.ranges = link_debug_le(info, at, 4)
+            bases.ranges = common.link_debug_le(info, at, 4)
             if record { plan.range_bases.push(at) }
         }
         if record && (form == 0x22 || form == 0x23) {
             ^index_at: at
-            index: link_debug_uleb(info, ^index_at)
+            index: common.link_debug_uleb(info, ^index_at)
             if {
                 form == 0x22 -> {
                     plan.list_refs.push(bases.lists)
@@ -440,11 +428,11 @@ link_info_attributes: fn(info: [U8], table: LinkAbbrevs, entry: Int, from: Int, 
                 }
             }
         }
-        if attribute == 0x11 && form == 0x01 { low_pc = link_debug_addr(info, at) }
+        if attribute == 0x11 && form == 0x01 { low_pc = common.link_debug_addr(info, at) }
         if attribute == 0x11 && form == 0x1b {
             ^slot_at: at
-            slot: link_debug_uleb(info, ^slot_at)
-            low_pc = if slot < 0 || bases.addr < 0 { -1 } else { link_debug_addr(addr, bases.addr + 8 * slot) }
+            slot: common.link_debug_uleb(info, ^slot_at)
+            low_pc = if slot < 0 || bases.addr < 0 { -1 } else { common.link_debug_addr(addr, bases.addr + 8 * slot) }
         }
         at = link_debug_form_end(info, at, form)
         if at < 0 || at > info.len() { return LinkInfoAttributes{next: -1, low_pc: low_pc} }
@@ -473,32 +461,47 @@ link_info_sums: fn(drops: [Int]) -> [Int] {
     sums
 }
 
-// Walk every unit of `info` (DWARF 5 compile units, 8-byte addresses): a
-// subprogram child of the unit whose low_pc (in `addr`, the linked
-// `.debug_addr`, for an index) is outside the live text drops with its
-// children. None when a unit can't be walked or a kept ref4 refers into a
-// drop.
-link_info_plan: fn(info: [U8], abbrev: [U8], addr: [U8], text_start: Int, text_end: Int) -> LinkInfoPlan? {
+priv link_info_plan_live: fn(info: [U8], abbrev: [U8], addr: [U8], text_start: Int, text_end: Int, live_info_units: [Int:Bool], live_list_tables: ^[Int:Bool], live_range_tables: ^[Int:Bool]) -> LinkInfoPlan? {
     ^plan: LinkInfoPlan{drops: [Int]{}, units: [Int]{}, refs: [Int]{}, ref_units: [Int]{}, lines: [Int]{}, list_bases: [Int]{}, range_bases: [Int]{}, list_refs: [Int]{}, range_refs: [Int]{}}
     ^at: 0
     loop at < info.len() {
         unit: at
-        length: link_debug_le(info, unit, 4)
+        length: common.link_debug_le(info, unit, 4)
         if length < 8 || length >= 0xfffffff0 || unit + 4 + length > info.len() { return None }
         end: unit + 4 + length
-        if link_debug_le(info, unit + 4, 2) != 5 || (Int{info[unit + 6]}) != 1 || (Int{info[unit + 7]}) != 8 {
+        if common.link_debug_le(info, unit + 4, 2) != 5 || (Int{info[unit + 6]}) != 1 || (Int{info[unit + 7]}) != 8 {
             return None
         }
-        table: link_debug_abbrevs(abbrev, link_debug_le(info, unit + 8, 4)) ?? return None
+        table: link_debug_abbrevs(abbrev, common.link_debug_le(info, unit + 8, 4)) ?? return None
         plan.units.push(unit)
         ^pos: unit + 12
         ^bases: LinkUnitBases{addr: -1, lists: -1, ranges: -1}
+        // Fast path: when this compile unit's object has zero dropped sections
+        // and all of its `.debug_addr` slots lie in `[text_start, text_end)`,
+        // no subprogram in this unit is dropped and every unit-relative ref4
+        // shifts by 0. Parse only the CU DIE to capture its table-base offsets
+        // (in case an earlier unit shrank) and skip its children whole.
+        if live_info_units.get(unit) != None && pos < end {
+            cu_code: common.link_debug_uleb(info, ^pos)
+            if cu_code > 0 {
+                if table.entries.get(cu_code) == .Val(cu_entry) {
+                    cu_attrs: link_info_attributes(info, table, cu_entry, pos, unit, addr, ^bases, ^plan, true)
+                    if cu_attrs.next >= 0 && cu_attrs.next <= end {
+                        if bases.lists >= 0 { live_list_tables[bases.lists] = true }
+                        if bases.ranges >= 0 { live_range_tables[bases.ranges] = true }
+                        at = end
+                        skip
+                    }
+                }
+            }
+            return None
+        }
         // The level of the next DIE: the unit's children are at 1.
         ^depth: 0
         ^drop_start: -1
         loop pos < end {
             die: pos
-            code: link_debug_uleb(info, ^pos)
+            code: common.link_debug_uleb(info, ^pos)
             if code < 0 { return None }
             if code == 0 {
                 depth -= 1
@@ -537,7 +540,7 @@ link_info_plan: fn(info: [U8], abbrev: [U8], addr: [U8], text_start: Int, text_e
     }
     sums: link_info_sums(plan.drops)
     loop (k, place) in plan.refs {
-        if link_info_dropped_before(plan.drops, sums, plan.ref_units[k] + link_debug_le(info, place, 4)) < 0 {
+        if link_info_dropped_before(plan.drops, sums, plan.ref_units[k] + common.link_debug_le(info, place, 4)) < 0 {
             return None
         }
     }
@@ -552,37 +555,38 @@ link_info_rewrite: fn(info: ^[U8], plan: LinkInfoPlan, lines: [Int:Int], lists: 
     sums: link_info_sums(plan.drops)
     loop (k, at) in plan.refs {
         unit: plan.ref_units[k]
-        target: link_debug_le(info, at, 4)
+        target: common.link_debug_le(info, at, 4)
         moved: link_info_dropped_before(plan.drops, sums, unit + target) - link_info_dropped_before(plan.drops, sums, unit)
-        dwarf_patch_u32(^info, at, target - moved)
+        common.patch_u32(^info, at, target - moved)
     }
     loop at in plan.lines {
-        offset: link_debug_le(info, at, 4)
-        dwarf_patch_u32(^info, at, lines.get(offset) ?? offset)
+        offset: common.link_debug_le(info, at, 4)
+        common.patch_u32(^info, at, lines.get(offset) ?? offset)
     }
     loop at in plan.list_bases {
-        offset: link_debug_le(info, at, 4)
-        dwarf_patch_u32(^info, at, lists.get(offset) ?? offset)
+        offset: common.link_debug_le(info, at, 4)
+        common.patch_u32(^info, at, lists.get(offset) ?? offset)
     }
     loop at in plan.range_bases {
-        offset: link_debug_le(info, at, 4)
-        dwarf_patch_u32(^info, at, ranges.get(offset) ?? offset)
+        offset: common.link_debug_le(info, at, 4)
+        common.patch_u32(^info, at, ranges.get(offset) ?? offset)
     }
     if plan.drops.len() == 0 {
         return
     }
     loop unit in plan.units {
-        end: unit + 4 + link_debug_le(info, unit, 4)
+        end: unit + 4 + common.link_debug_le(info, unit, 4)
         dropped: link_info_dropped_before(plan.drops, sums, end) - link_info_dropped_before(plan.drops, sums, unit)
-        dwarf_patch_u32(^info, unit, end - unit - 4 - dropped)
+        common.patch_u32(^info, unit, end - unit - 4 - dropped)
     }
     ^kept: [U8]{}
+    kept.try_reserve(info.len()) !! ()
     ^from: 0
     loop k in 0..<(plan.drops.len() >> 1) {
-        kept.extend(info[from..<plan.drops[2 * k]])
+        link_debug_append_range(^kept, info, from, plan.drops[2 * k])
         from = plan.drops[2 * k + 1]
     }
-    kept.extend(info[from..<info.len()])
+    link_debug_append_range(^kept, info, from, info.len())
     info = kept
 }
 
@@ -592,26 +596,34 @@ link_info_rewrite: fn(info: ^[U8], plan: LinkInfoPlan, lines: [Int:Int], lists: 
 // Drop each sequence of `line` (DWARF 5 units) whose DW_LNE_set_address is
 // outside the live text; `moved` maps each unit's old offset to its new
 // one. A unit it can't read leaves `line` and `moved` as they were.
-link_line_prune: fn(line: ^[U8], text_start: Int, text_end: Int, moved: ^[Int:Int]) {
+link_line_prune: fn(line: ^[U8], text_start: Int, text_end: Int, moved: ^[Int:Int], live_units: [Int:Bool]{[Int:Bool]{}}) {
     ^kept: [U8]{}
+    kept.try_reserve(line.len()) !! ()
     ^olds: [Int]{}
     ^news: [Int]{}
     ^at: 0
     loop at < line.len() {
         unit: at
-        length: link_debug_le(line, unit, 4)
-        if length < 14 || length >= 0xfffffff0 || unit + 4 + length > line.len() || link_debug_le(line, unit + 4, 2) != 5 || (Int{line[unit + 6]}) != 8 {
+        length: common.link_debug_le(line, unit, 4)
+        if length < 14 || length >= 0xfffffff0 || unit + 4 + length > line.len() || common.link_debug_le(line, unit + 4, 2) != 5 || (Int{line[unit + 6]}) != 8 {
             return
         }
         end: unit + 4 + length
-        program: unit + 12 + link_debug_le(line, unit + 8, 4)
+        if live_units.get(unit) != None {
+            olds.push(unit)
+            news.push(kept.len())
+            link_debug_append_range(^kept, line, unit, end)
+            at = end
+            skip
+        }
+        program: unit + 12 + common.link_debug_le(line, unit + 8, 4)
         opcode_base: Int{line[unit + 17]}
         if opcode_base < 1 || unit + 18 + opcode_base - 1 > program || program > end {
             return
         }
         olds.push(unit)
         news.push(kept.len())
-        kept.extend(line[unit..<program])
+        link_debug_append_range(^kept, line, unit, program)
         ^pos: program
         loop pos < end {
             sequence: pos
@@ -626,14 +638,14 @@ link_line_prune: fn(line: ^[U8], text_start: Int, text_end: Int, moved: ^[Int:In
                 pos += 1
                 if {
                     op == 0 -> {
-                        size: link_debug_uleb(line, ^pos)
+                        size: common.link_debug_uleb(line, ^pos)
                         if size < 1 || pos + size > end {
                             return
                         }
                         sub: Int{line[pos]}
                         // DW_LNE_set_address: the sequence's first decides.
                         if sub == 2 && !addressed && size == 9 {
-                            address = link_debug_addr(line, pos + 1)
+                            address = common.link_debug_addr(line, pos + 1)
                             addressed = true
                         }
                         ended = sub == 1
@@ -645,7 +657,7 @@ link_line_prune: fn(line: ^[U8], text_start: Int, text_end: Int, moved: ^[Int:In
                     }
                     op < opcode_base -> {
                         loop _ in 0..<(Int{line[unit + 17 + op]}) {
-                            pos = link_debug_leb_end(line, pos)
+                            pos = common.link_debug_leb_end(line, pos)
                         }
                     }
                 }
@@ -654,10 +666,10 @@ link_line_prune: fn(line: ^[U8], text_start: Int, text_end: Int, moved: ^[Int:In
                 return
             }
             if !addressed || (address >= text_start && address < text_end) {
-                kept.extend(line[sequence..<pos])
+                link_debug_append_range(^kept, line, sequence, pos)
             }
         }
-        dwarf_patch_u32(^kept, news[news.len() - 1], kept.len() - news[news.len() - 1] - 4)
+        common.patch_u32(^kept, news[news.len() - 1], kept.len() - news[news.len() - 1] - 4)
         at = end
     }
     loop (k, old) in olds {
@@ -677,7 +689,7 @@ link_list_end: fn(lists: [U8], from: Int, end: Int) -> Int {
             0 -> return at
             // DW_LLE_base_addressx: one uleb.
             1 -> {
-                at = link_debug_leb_end(lists, at)
+                at = common.link_debug_leb_end(lists, at)
                 skip
             }
             // DW_LLE_base_address: an address.
@@ -692,14 +704,14 @@ link_list_end: fn(lists: [U8], from: Int, end: Int) -> Int {
         // default_location none.
         if {
             kind == 2 || kind == 3 || kind == 4 -> {
-                at = link_debug_leb_end(lists, link_debug_leb_end(lists, at))
+                at = common.link_debug_leb_end(lists, common.link_debug_leb_end(lists, at))
             }
             kind == 7 -> { at += 16 }
-            kind == 8 -> { at = link_debug_leb_end(lists, at + 8) }
+            kind == 8 -> { at = common.link_debug_leb_end(lists, at + 8) }
             kind != 5 -> { return -1 }
         }
         if at >= end { return -1 }
-        length: link_debug_uleb(lists, ^at)
+        length: common.link_debug_uleb(lists, ^at)
         if length < 0 { return -1 }
         at += length
     }
@@ -717,18 +729,218 @@ link_range_end: fn(lists: [U8], from: Int, end: Int) -> Int {
         if kind > 7 { return -1 }
         at = if kind == {
             // DW_RLE_base_addressx: one uleb.
-            1 -> link_debug_leb_end(lists, at)
+            1 -> common.link_debug_leb_end(lists, at)
             // DW_RLE_base_address: an address.
             5 -> at + 8
             // DW_RLE_start_end: two addresses.
             6 -> at + 16
             // DW_RLE_start_length: an address and a uleb.
-            7 -> link_debug_leb_end(lists, at + 8)
+            7 -> common.link_debug_leb_end(lists, at + 8)
             // DW_RLE_startx_endx, startx_length, offset_pair: two ulebs.
-            else -> link_debug_leb_end(lists, link_debug_leb_end(lists, at))
+            else -> common.link_debug_leb_end(lists, common.link_debug_leb_end(lists, at))
         }
     }
     -1
+}
+
+// One object block's live records (`count` from `records`), as one linked
+// block appended to `linked`; nothing when none is live.
+link_jetline_block: fn(linked: ^[U8], table: [U8], records: Int, count: Int, strings: Int, rows: Int, end: Int, text_start: Int, text_end: Int) -> Bool {
+    ^live: [Int]{}
+    ^starts: [Int]{}
+    if count > 64 {
+        live.try_reserve(count) !! ()
+        starts.try_reserve(count) !! ()
+    }
+    ^sorted: true
+    ^prev_start: -1
+    loop k in 0..<count {
+        record: records + 32 * k
+        start: common.link_debug_addr(table, record)
+        if start >= text_start && start < text_end {
+            if live.len() > 0 && start < prev_start { sorted = false }
+            prev_start = start
+            live.push(record)
+            starts.push(start)
+        }
+    }
+    if live.len() == 0 { return true }
+    order: if sorted { live.move() } else { common.link_sort_by(live, starts) }
+    ^texts: [U8]{}
+    if rows > strings { texts.try_reserve(rows - strings) !! () }
+    // The string offsets, old to new: each string is kept once.
+    ^moved: [Int:Int]{}
+    if !link_jetline_string(^texts, ^moved, table, strings, rows) { return false }
+    ^body: [U8]{}
+    if end > rows { body.try_reserve(end - rows + order.len() * 16) !! () }
+    base: common.link_debug_addr(table, order[0])
+    ^previous: base
+    loop record in order {
+        start: common.link_debug_addr(table, record)
+        size: common.link_debug_le(table, record + 8, 4)
+        name: strings + common.link_debug_le(table, record + 12, 4)
+        file: strings + common.link_debug_le(table, record + 16, 4)
+        if !link_jetline_string(^texts, ^moved, table, name, rows) || !link_jetline_string(^texts, ^moved, table, file, rows) {
+            return false
+        }
+        from: rows + common.link_debug_le(table, record + 24, 4)
+        to: from + common.link_debug_le(table, record + 28, 4)
+        if from > end || to > end { return false }
+        // Sorted by start, a start is never below the previous start; it is
+        // below the previous end only where two records overlap.
+        common.sleb(^body, start - previous)
+        common.uleb(^body, size)
+        common.uleb(^body, moved.get(name) ?? 0)
+        common.uleb(^body, moved.get(file) ?? 0)
+        common.uleb(^body, common.link_debug_le(table, record + 20, 4))
+        common.uleb(^body, to - from)
+        link_debug_append_range(^body, table, from, to)
+        previous = start + size
+    }
+    block: linked.len()
+    common.elf64_u32(^linked, 0)
+    common.elf64_u32(^linked, order.len())
+    common.elf64_u32(^linked, 20 + body.len())
+    common.elf64_u64(^linked, base)
+    linked.extend(^^body)
+    linked.extend(^^texts)
+    common.patch_length(^linked, block)
+    true
+}
+
+// The string at `at` (ending before `limit`) into `texts` unless `moved`
+// has it already; false when it has no NUL before `limit`.
+link_jetline_string: fn(texts: ^[U8], moved: ^[Int:Int], table: [U8], at: Int, limit: Int) -> Bool {
+    if moved.get(at) != .None { return true }
+    end: common.link_debug_cstr_end(table, at)
+    if end > limit { return false }
+    moved.add(at, texts.len()).drop("checked absent above")
+    link_debug_append_range(^texts, table, at, end)
+    true
+}
+
+common: module {
+// The bytes of each debug group in `debug.names` order, relocated, with
+// the dropped functions' records removed. Reads `c` immutably and returns any
+// errors separately so callers can overlap it with `.debug_frame` and `.symtab`.
+link_debug_bytes_read: fn(c: LinkContext, debug_value: LinkDebug, pieces: ^LinkPieces, text_start: Int, text_end: Int, threads: threads_mod.CompilerThreads) -> LinkDebugBytesOut {
+    ^groups: [[U8]]{}
+    groups.try_reserve(debug_value.names.len()) !! ()
+    ^errors: [String]{}
+    ^total: 0
+    loop size in debug_value.sizes { total += size }
+    workers: threads_mod.compiler_threads_admit(threads, debug_value.names.len(), total, 262144, 0, 0)
+    link_debug_gather(c, debug_value, ^pieces, debug_value.names.len(), workers, ^groups, ^errors)
+    ^info: -1
+    ^abbrev: -1
+    ^line: -1
+    ^lists: -1
+    ^ranges: -1
+    ^addr: -1
+    ^jetline: -1
+    loop (group, name) in debug_value.names {
+        if name == {
+            ".debug_info" -> info = group
+            ".debug_abbrev" -> abbrev = group
+            ".debug_line" -> line = group
+            ".debug_loclists" -> lists = group
+            ".debug_rnglists" -> ranges = group
+            ".debug_addr" -> addr = group
+            ".debug_jetline" -> jetline = group
+            else -> {}
+        }
+    }
+    multi: threads_mod.compiler_threads_admit(threads, 4, 4, 1, 0, 0) > 1
+    if multi && jetline >= 0 && info >= 0 && abbrev >= 0 {
+        jetline_in: foundation.compiler_take_rows<U8>(^groups[jetline])
+        jetline_group: #Task(.Group) {
+            t_jetline: #Task ^^jetline_in {
+                link_jetline_task(jetline_in, text_start, text_end)
+            }
+            link_debug_prune_groups(c, debug_value, ^groups, info, abbrev, line, lists, ranges, addr, text_start, text_end, true)
+            jetline_done: threads_mod.compiler_threads_joined(t_jetline)
+            groups[jetline] = jetline_done.bytes.move()
+            if !jetline_done.ok {
+                errors.push("malformed .debug_jetline: a block's records, strings or rows run past it")
+            }
+        }
+        return LinkDebugBytesOut{sections: groups.move(), errors: errors.move()}
+    }
+    if jetline >= 0 && !link_jetline_link(^groups[jetline], text_start, text_end) {
+        errors.push("malformed .debug_jetline: a block's records, strings or rows run past it")
+    }
+    if info >= 0 && abbrev >= 0 {
+        link_debug_prune_groups(c, debug_value, ^groups, info, abbrev, line, lists, ranges, addr, text_start, text_end, multi)
+    }
+    LinkDebugBytesOut{sections: groups.move(), errors: errors.move()}
+}
+
+// The bytes of each debug group in `debug.names` order, relocated, with
+// the dropped functions' records removed.
+link_debug_bytes: fn(c: ^LinkContext, debug_value: LinkDebug, pieces: ^LinkPieces, text_start: Int, text_end: Int) -> [[U8]] {
+    out: link_debug_bytes_read(c, debug_value, ^pieces, text_start, text_end, threads_mod.compiler_threads_single())
+    c.errors.extend(out.errors.move())
+    out.sections.move()
+}
+
+// The `width`-byte little-endian value at `at`; -1 past the end.
+link_debug_le: fn(bytes: [U8], at: Int, width: Int) -> Int {
+    if at < 0 || at + width > bytes.len() { return -1 }
+    ^value: 0
+    loop k in 0..<width { value |= Int{bytes[at + k]} << (8 * k) }
+    value
+}
+
+// The 8-byte address at `at`; -1 past the end or at 2^63 and above.
+link_debug_addr: fn(bytes: [U8], at: Int) -> Int {
+    high: link_debug_le(bytes, at + 4, 4)
+    if high < 0 || high >= 0x80000000 { return -1 }
+    link_debug_le(bytes, at, 4) + high * 0x100000000
+}
+
+// The uleb at `at` (advanced past it); -1, with `at` past the end, when it
+// runs out.
+link_debug_uleb: fn(bytes: [U8], at: ^Int) -> Int {
+    ^value: 0
+    ^shift: 0
+    loop at < bytes.len() {
+        byte: Int{bytes[at]}
+        at += 1
+        if shift < 56 { value |= (byte & 127) << shift }
+        shift += 7
+        if byte < 128 { return value }
+    }
+    at = bytes.len() + 1
+    return -1
+}
+
+// The offset after the leb at `at`; past the end when it runs out.
+link_debug_leb_end: fn(bytes: [U8], at: Int) -> Int {
+    ^end: at
+    ^_: link_debug_uleb(bytes, ^end)
+    end
+}
+
+// The offset after the NUL-terminated string at `at`; past the end when
+// it has no NUL.
+link_debug_cstr_end: fn(bytes: [U8], at: Int) -> Int {
+    ^end: at
+    loop end < bytes.len() {
+        if (Int{bytes[end]}) == 0 { return end + 1 }
+        end += 1
+    }
+    bytes.len() + 1
+}
+
+// Walk every unit of `info` (DWARF 5 compile units, 8-byte addresses): a
+// subprogram child of the unit whose low_pc (in `addr`, the linked
+// `.debug_addr`, for an index) is outside the live text drops with its
+// children. None when a unit can't be walked or a kept ref4 refers into a
+// drop.
+link_info_plan: fn(info: [U8], abbrev: [U8], addr: [U8], text_start: Int, text_end: Int) -> LinkInfoPlan? {
+    ^live_lists: [Int:Bool]{}
+    ^live_ranges: [Int:Bool]{}
+    link_info_plan_live(info, abbrev, addr, text_start, text_end, [Int:Bool]{}, ^live_lists, ^live_ranges)
 }
 
 // Keep only the referred lists of `lists` (DWARF 5 units, location lists
@@ -739,9 +951,10 @@ link_range_end: fn(lists: [U8], from: Int, end: Int) -> Int {
 // nothing refers to one empty list at the unit's end. A unit without a
 // table stays whole. `moved` maps each table's old start to its new one.
 // Lists it can't read leave `lists` and `moved` as they were.
-link_lists_prune: fn(lists: ^[U8], referred: [Int], moved: ^[Int:Int], ranges: Bool{false}) {
+link_lists_prune: fn(lists: ^[U8], referred: [Int], moved: ^[Int:Int], ranges: Bool{false}, live_tables: [Int:Bool]{[Int:Bool]{}}) {
     ^starts: [Int]{}
     ^counts: [Int]{}
+    ^is_live: [Bool]{}
     // Per table start, its unit's number.
     ^tables: [Int:Int]{}
     ^at: 0
@@ -754,15 +967,20 @@ link_lists_prune: fn(lists: ^[U8], referred: [Int], moved: ^[Int:Int], ranges: B
         if 8 + 4 * count > length {
             return
         }
-        tables.add(at + 12, starts.len()).drop("unit offsets are unique")
+        table_start: at + 12
+        tables.add(table_start, starts.len()).drop("unit offsets are unique")
         starts.push(at)
         counts.push(count)
+        is_live.push(live_tables.get(table_start) != None)
         at += 4 + length
     }
     ^wanted: [[Bool]]{}
-    loop count in counts {
+    loop (k, count) in counts {
         ^row: [Bool]{}
-        loop _ in 0..<count { row.push(false) }
+        if !is_live[k] {
+            row.try_reserve(count) !! ()
+            loop _ in 0..<count { row.push(false) }
+        }
         wanted.push(row)
     }
     loop pair in 0..<(referred.len() >> 1) {
@@ -771,9 +989,10 @@ link_lists_prune: fn(lists: ^[U8], referred: [Int], moved: ^[Int:Int], ranges: B
         if index < 0 || index >= counts[unit] {
             return
         }
-        wanted[unit][index] = true
+        if !is_live[unit] { wanted[unit][index] = true }
     }
     ^kept: [U8]{}
+    kept.try_reserve(lists.len()) !! ()
     ^olds: [Int]{}
     ^news: [Int]{}
     loop (k, unit) in starts {
@@ -781,9 +1000,15 @@ link_lists_prune: fn(lists: ^[U8], referred: [Int], moved: ^[Int:Int], ranges: B
         table: unit + 12
         new_unit: kept.len()
         new_table: new_unit + 12
-        kept.extend(lists[unit..<table])
+        if is_live[k] {
+            link_debug_append_range(^kept, lists, unit, end)
+            olds.push(table)
+            news.push(new_table)
+            skip
+        }
+        link_debug_append_range(^kept, lists, unit, table)
         if {
-            counts[k] == 0 -> kept.extend(lists[table..<end])
+            counts[k] == 0 -> link_debug_append_range(^kept, lists, table, end)
             else -> {
                 loop _ in 0..<counts[k] { elf64_u32(^kept, 0) }
                 // Per kept list, its old start and its new offset.
@@ -799,9 +1024,9 @@ link_lists_prune: fn(lists: ^[U8], referred: [Int], moved: ^[Int:Int], ranges: B
                         }
                         offset = kept.len() - new_table
                         copied.add(from, offset).drop("checked absent above")
-                        kept.extend(lists[from..<to])
+                        link_debug_append_range(^kept, lists, from, to)
                     }
-                    dwarf_patch_u32(^kept, new_table + 4 * index, offset)
+                    patch_u32(^kept, new_table + 4 * index, offset)
                 }
                 ^empty: -1
                 loop index in 0..<counts[k] {
@@ -810,11 +1035,11 @@ link_lists_prune: fn(lists: ^[U8], referred: [Int], moved: ^[Int:Int], ranges: B
                         empty = kept.len() - new_table
                         kept.push(U8{0})
                     }
-                    dwarf_patch_u32(^kept, new_table + 4 * index, empty)
+                    patch_u32(^kept, new_table + 4 * index, empty)
                 }
             }
         }
-        dwarf_patch_u32(^kept, new_unit, kept.len() - new_unit - 4)
+        patch_u32(^kept, new_unit, kept.len() - new_unit - 4)
         olds.push(table)
         news.push(new_table)
     }
@@ -832,6 +1057,7 @@ link_lists_prune: fn(lists: ^[U8], referred: [Int], moved: ^[Int:Int], ranges: B
 // rows run past it.
 link_jetline_link: fn(table: ^[U8], text_start: Int, text_end: Int) -> Bool {
     ^linked: [U8]{}
+    linked.try_reserve(table.len()) !! ()
     ^at: 0
     loop at < table.len() {
         length: link_debug_le(table, at, 4)
@@ -850,79 +1076,4 @@ link_jetline_link: fn(table: ^[U8], text_start: Int, text_end: Int) -> Bool {
     table = linked
     true
 }
-
-// One object block's live records (`count` from `records`), as one linked
-// block appended to `linked`; nothing when none is live.
-link_jetline_block: fn(linked: ^[U8], table: [U8], records: Int, count: Int, strings: Int, rows: Int, end: Int, text_start: Int, text_end: Int) -> Bool {
-    ^live: [Int]{}
-    ^starts: [Int]{}
-    if count > 64 {
-        live.try_reserve(count) !! ()
-        starts.try_reserve(count) !! ()
-    }
-    ^sorted: true
-    ^prev_start: -1
-    loop k in 0..<count {
-        record: records + 32 * k
-        start: link_debug_addr(table, record)
-        if start >= text_start && start < text_end {
-            if live.len() > 0 && start < prev_start { sorted = false }
-            prev_start = start
-            live.push(record)
-            starts.push(start)
-        }
-    }
-    if live.len() == 0 { return true }
-    order: if sorted { live.move() } else { link_sort_by(live, starts) }
-    ^texts: [U8]{}
-    if rows > strings { texts.try_reserve(rows - strings) !! () }
-    // The string offsets, old to new: each string is kept once.
-    ^moved: [Int:Int]{}
-    if !link_jetline_string(^texts, ^moved, table, strings, rows) { return false }
-    ^body: [U8]{}
-    if end > rows { body.try_reserve(end - rows + order.len() * 16) !! () }
-    base: link_debug_addr(table, order[0])
-    ^previous: base
-    loop record in order {
-        start: link_debug_addr(table, record)
-        size: link_debug_le(table, record + 8, 4)
-        name: strings + link_debug_le(table, record + 12, 4)
-        file: strings + link_debug_le(table, record + 16, 4)
-        if !link_jetline_string(^texts, ^moved, table, name, rows) || !link_jetline_string(^texts, ^moved, table, file, rows) {
-            return false
-        }
-        from: rows + link_debug_le(table, record + 24, 4)
-        to: from + link_debug_le(table, record + 28, 4)
-        if from > end || to > end { return false }
-        // Sorted by start, a start is never below the previous start; it is
-        // below the previous end only where two records overlap.
-        dwarf_sleb(^body, start - previous)
-        dwarf_uleb(^body, size)
-        dwarf_uleb(^body, moved.get(name) ?? 0)
-        dwarf_uleb(^body, moved.get(file) ?? 0)
-        dwarf_uleb(^body, link_debug_le(table, record + 20, 4))
-        dwarf_uleb(^body, to - from)
-        body.extend(table[from..<to])
-        previous = start + size
-    }
-    block: linked.len()
-    elf64_u32(^linked, 0)
-    elf64_u32(^linked, order.len())
-    elf64_u32(^linked, 20 + body.len())
-    elf64_u64(^linked, base)
-    linked.extend(body)
-    linked.extend(texts)
-    dwarf_patch_length(^linked, block)
-    true
-}
-
-// The string at `at` (ending before `limit`) into `texts` unless `moved`
-// has it already; false when it has no NUL before `limit`.
-link_jetline_string: fn(texts: ^[U8], moved: ^[Int:Int], table: [U8], at: Int, limit: Int) -> Bool {
-    if moved.get(at) != .None { return true }
-    end: link_debug_cstr_end(table, at)
-    if end > limit { return false }
-    moved.add(at, texts.len()).drop("checked absent above")
-    texts.extend(table[at..<end])
-    true
 }

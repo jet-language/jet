@@ -5,6 +5,8 @@
 // reader produces (correctly rounded, `1e400` is infinite), so integer checks
 // and equality are exact and deterministic on every tier.
 
+use text_mod: text
+
 // ±mantissa * 2^exponent with an odd (or zero) mantissa; zero is unsigned, so
 // structural equality matches IEEE `==`.
 NixEvalJSONNumber: struct {
@@ -46,77 +48,6 @@ NixEvalJSONNode: enum {
     Object([String:Int]),
 }
 
-NixEvalJSON: struct {
-    nodes: [NixEvalJSONNode],
-    root: Int,
-
-    parse: fn(input: String) -> NixEvalJSON NixEvalError! {
-        ^parser: NixEvalJSONParser{bytes: input.bytes(), position: 0, nodes: [NixEvalJSONNode]{}}
-        parser.skip_whitespace()
-        root: parser.value(0)!
-        parser.skip_whitespace()
-        if parser.position != parser.bytes.len() {
-            return Err(NixEvalError.JSON("trailing characters after JSON value"))
-        }
-        Ok(NixEvalJSON{nodes: parser.nodes.copy(), root: root})
-    }
-
-    node: fn(self, index: Int) -> NixEvalJSONNode { self.nodes[index].copy() }
-
-    object: fn(self, index: Int) -> [String:Int]? {
-        if self.nodes[index] == {
-            .Object(fields) -> Val(fields)
-            .Null | .Bool(_) | .Num(_) | .Str(_) | .Array(_) -> None
-        }
-    }
-
-    array: fn(self, index: Int) -> [Int]? {
-        if self.nodes[index] == {
-            .Array(items) -> Val(items)
-            .Null | .Bool(_) | .Num(_) | .Str(_) | .Object(_) -> None
-        }
-    }
-
-    string: fn(self, index: Int) -> String? {
-        if self.nodes[index] == {
-            .Str(text) -> Val(text)
-            .Null | .Bool(_) | .Num(_) | .Array(_) | .Object(_) -> None
-        }
-    }
-
-    number: fn(self, index: Int) -> NixEvalJSONNumber? {
-        if self.nodes[index] == {
-            .Num(value) -> Val(value)
-            .Null | .Bool(_) | .Str(_) | .Array(_) | .Object(_) -> None
-        }
-    }
-
-    // Structural equality of one node here and one node in `other`.
-    same: fn(self, index: Int, other: NixEvalJSON, other_index: Int) -> Bool {
-        right: other.nodes[other_index]
-        if self.nodes[index] == {
-            .Array(items) -> {
-                others: other.array(other_index) ?? return false
-                if items.len() != others.len() { return false }
-                loop position in 0..<items.len() {
-                    if !self.same(items[position], other, others[position]) { return false }
-                }
-                true
-            }
-            .Object(fields) -> {
-                others: other.object(other_index) ?? return false
-                if fields.len() != others.len() { return false }
-                loop entry in fields {
-                    counterpart: others.get(entry.key) ?? return false
-                    if !self.same(entry.value, other, counterpart) { return false }
-                }
-                true
-            }
-            .Null | .Bool(_) | .Num(_) | .Str(_) -> self.nodes[index] == right
-        }
-    }
-}
-
 NixEvalJSONParser: struct {
     bytes: [U8],
     position: Int,
@@ -127,24 +58,24 @@ NixEvalJSONParser: struct {
         self.nodes.len() - 1
     }
 
-    peek: fn(self) -> Int { nixeval_byte(self.bytes, self.position) }
+    peek: fn(self) -> Int { text_mod.nixeval_byte(self.bytes, self.position) }
 
     // Consume one whole scalar and return its first byte (-1 at end).
     bump: fn(^self) -> Int {
-        value: nixeval_byte(self.bytes, self.position)
-        if value >= 0 { self.position += nixeval_scalar_width(self.bytes, self.position) }
+        value: text_mod.nixeval_byte(self.bytes, self.position)
+        if value >= 0 { self.position += text_mod.nixeval_scalar_width(self.bytes, self.position) }
         value
     }
 
     skip_whitespace: fn(^self) {
-        loop self.position < self.bytes.len() && nixeval_is_whitespace_scalar(nixeval_scalar(self.bytes, self.position)) {
-            self.position += nixeval_scalar_width(self.bytes, self.position)
+        loop self.position < self.bytes.len() && text_mod.nixeval_is_whitespace_scalar(text_mod.nixeval_scalar(self.bytes, self.position)) {
+            self.position += text_mod.nixeval_scalar_width(self.bytes, self.position)
         }
     }
 
-    value: fn(^self, depth: Int) -> Int NixEvalError! {
-        if depth > NIXEVAL_EXPRESSION_LIMIT {
-            return Err(NixEvalError.JSON("JSON value is too deeply nested"))
+    value: fn(^self, depth: Int) -> Int shared.NixEvalError! {
+        if depth > shared.NIXEVAL_EXPRESSION_LIMIT {
+            return Err(shared.NixEvalError.JSON("JSON value is too deeply nested"))
         }
         self.skip_whitespace()
         next: self.peek()
@@ -163,15 +94,15 @@ NixEvalJSONParser: struct {
 
     // A number when `next` can start one; otherwise the reference error for
     // the character at the cursor.
-    number_or_unexpected: fn(^self, next: Int) -> Int NixEvalError! {
-        if next == 45 || nixeval_is_ascii_digit(next) { return self.number()! }
-        if next < 0 { return Err(NixEvalError.JSON("unexpected end of input")) }
-        width: nixeval_scalar_width(self.bytes, self.position)
-        character: nixeval_slice(self.bytes, self.position, self.position + width)
-        Err(NixEvalError.JSON("unexpected character `{character}`"))
+    number_or_unexpected: fn(^self, next: Int) -> Int shared.NixEvalError! {
+        if next == 45 || text_mod.nixeval_is_ascii_digit(next) { return self.number()! }
+        if next < 0 { return Err(shared.NixEvalError.JSON("unexpected end of input")) }
+        width: text_mod.nixeval_scalar_width(self.bytes, self.position)
+        character: text_mod.nixeval_slice(self.bytes, self.position, self.position + width)
+        Err(shared.NixEvalError.JSON("unexpected character `{character}`"))
     }
 
-    object: fn(^self, depth: Int) -> Int NixEvalError! {
+    object: fn(^self, depth: Int) -> Int shared.NixEvalError! {
         _: self.bump()
         ^fields: [String:Int]{}
         self.skip_whitespace()
@@ -181,24 +112,24 @@ NixEvalJSONParser: struct {
         }
         loop {
             self.skip_whitespace()
-            if self.peek() != 34 { return Err(NixEvalError.JSON("expected a string key in object")) }
+            if self.peek() != 34 { return Err(shared.NixEvalError.JSON("expected a string key in object")) }
             key: self.string()!
             self.skip_whitespace()
-            if self.bump() != 58 { return Err(NixEvalError.JSON("expected `:` after object key")) }
+            if self.bump() != 58 { return Err(shared.NixEvalError.JSON("expected `:` after object key")) }
             child: self.value(depth + 1)!
             if fields.get(key) != None {
-                return Err(NixEvalError.JSON("duplicate object key `{key}`"))
+                return Err(shared.NixEvalError.JSON("duplicate object key `{key}`"))
             }
             fields[key] = child
             self.skip_whitespace()
             separator: self.bump()
             if separator == 125 { break }
-            if separator != 44 { return Err(NixEvalError.JSON("expected `,` or `}}` in object")) }
+            if separator != 44 { return Err(shared.NixEvalError.JSON("expected `,` or `}}` in object")) }
         }
         Ok(self.add(NixEvalJSONNode.Object(fields)))
     }
 
-    array: fn(^self, depth: Int) -> Int NixEvalError! {
+    array: fn(^self, depth: Int) -> Int shared.NixEvalError! {
         _: self.bump()
         ^items: [Int]{}
         self.skip_whitespace()
@@ -211,19 +142,19 @@ NixEvalJSONParser: struct {
             self.skip_whitespace()
             separator: self.bump()
             if separator == 93 { break }
-            if separator != 44 { return Err(NixEvalError.JSON("expected `,` or `]` in array")) }
+            if separator != 44 { return Err(shared.NixEvalError.JSON("expected `,` or `]` in array")) }
         }
         Ok(self.add(NixEvalJSONNode.Array(items)))
     }
 
-    string: fn(^self) -> String NixEvalError! {
+    string: fn(^self) -> String shared.NixEvalError! {
         self.position += 1
         ^out: [U8]{}
         loop {
             if self.position >= self.bytes.len() {
-                return Err(NixEvalError.JSON("unterminated string"))
+                return Err(shared.NixEvalError.JSON("unterminated string"))
             }
-            value: nixeval_byte(self.bytes, self.position)
+            value: text_mod.nixeval_byte(self.bytes, self.position)
             if value == {
                 34 -> {
                     self.position += 1
@@ -233,85 +164,85 @@ NixEvalJSONParser: struct {
                     self.position += 1
                     escaped: self.bump()
                     if escaped == {
-                        34 -> nixeval_push_byte(^out, 34)
-                        92 -> nixeval_push_byte(^out, 92)
-                        47 -> nixeval_push_byte(^out, 47)
-                        110 -> nixeval_push_byte(^out, 10)
-                        116 -> nixeval_push_byte(^out, 9)
-                        114 -> nixeval_push_byte(^out, 13)
-                        98 -> nixeval_push_byte(^out, 8)
-                        102 -> nixeval_push_byte(^out, 12)
-                        117 -> nixeval_push_scalar(^out, self.unicode_escape()!)
-                        else -> return Err(NixEvalError.JSON("invalid escape in string"))
+                        34 -> text_mod.nixeval_push_byte(^out, 34)
+                        92 -> text_mod.nixeval_push_byte(^out, 92)
+                        47 -> text_mod.nixeval_push_byte(^out, 47)
+                        110 -> text_mod.nixeval_push_byte(^out, 10)
+                        116 -> text_mod.nixeval_push_byte(^out, 9)
+                        114 -> text_mod.nixeval_push_byte(^out, 13)
+                        98 -> text_mod.nixeval_push_byte(^out, 8)
+                        102 -> text_mod.nixeval_push_byte(^out, 12)
+                        117 -> text_mod.nixeval_push_scalar(^out, self.unicode_escape()!)
+                        else -> return Err(shared.NixEvalError.JSON("invalid escape in string"))
                     }
                     skip
                 }
                 else -> {}
             }
-            if value <= 31 { return Err(NixEvalError.JSON("unescaped control character in string")) }
+            if value <= 31 { return Err(shared.NixEvalError.JSON("unescaped control character in string")) }
             out.push(self.bytes[self.position])
             self.position += 1
         }
     }
 
-    unicode_escape: fn(^self) -> Int NixEvalError! {
+    unicode_escape: fn(^self) -> Int shared.NixEvalError! {
         codepoint: self.hex4()!
         if codepoint >= 55296 && codepoint <= 56319 {
             if self.bump() != 92 || self.bump() != 117 {
-                return Err(NixEvalError.JSON("unpaired surrogate in string"))
+                return Err(shared.NixEvalError.JSON("unpaired surrogate in string"))
             }
             low: self.hex4()!
             if low < 56320 || low > 57343 {
-                return Err(NixEvalError.JSON("unpaired surrogate in string"))
+                return Err(shared.NixEvalError.JSON("unpaired surrogate in string"))
             }
             return Ok(65536 + (codepoint - 55296) * 1024 + (low - 56320))
         }
         if codepoint >= 56320 && codepoint <= 57343 {
-            return Err(NixEvalError.JSON("unpaired surrogate in string"))
+            return Err(shared.NixEvalError.JSON("unpaired surrogate in string"))
         }
         Ok(codepoint)
     }
 
-    hex4: fn(^self) -> Int NixEvalError! {
+    hex4: fn(^self) -> Int shared.NixEvalError! {
         ^codepoint: 0
         loop _ in 0..<4 {
             value: self.bump()
-            if value < 0 { return Err(NixEvalError.JSON("truncated unicode escape")) }
+            if value < 0 { return Err(shared.NixEvalError.JSON("truncated unicode escape")) }
             digit: nixeval_json_hex_digit(value)
-            if digit < 0 { return Err(NixEvalError.JSON("invalid unicode escape")) }
+            if digit < 0 { return Err(shared.NixEvalError.JSON("invalid unicode escape")) }
             codepoint = codepoint * 16 + digit
         }
         Ok(codepoint)
     }
 
-    number: fn(^self) -> Int NixEvalError! {
+    number: fn(^self) -> Int shared.NixEvalError! {
         start: self.position.copy()
         loop {
             value: self.peek()
-            if !(nixeval_is_ascii_digit(value) || value == 45 || value == 43 || value == 46 || value == 101 || value == 69) {
+            if !(text_mod.nixeval_is_ascii_digit(value) || value == 45 || value == 43 || value == 46 || value == 101 || value == 69) {
                 break
             }
             self.position += 1
         }
-        text: nixeval_slice(self.bytes, start, self.position)
-        number: nixeval_json_parse_number(text) ?? return Err(NixEvalError.JSON("invalid number `{text}`"))
+        text: text_mod.nixeval_slice(self.bytes, start, self.position)
+        number: nixeval_json_parse_number(text) ?? return Err(shared.NixEvalError.JSON("invalid number `{text}`"))
         Ok(self.add(NixEvalJSONNode.Num(number)))
     }
 
-    boolean: fn(^self) -> Int NixEvalError! {
+    boolean: fn(^self) -> Int shared.NixEvalError! {
         if self.literal("true") { return Ok(self.add(NixEvalJSONNode.Bool(true))) }
         if self.literal("false") { return Ok(self.add(NixEvalJSONNode.Bool(false))) }
-        Err(NixEvalError.JSON("invalid literal"))
+        Err(shared.NixEvalError.JSON("invalid literal"))
     }
 
-    null: fn(^self) -> Int NixEvalError! {
+    null: fn(^self) -> Int shared.NixEvalError! {
         if self.literal("null") { return Ok(self.add(NixEvalJSONNode.Null)) }
-        Err(NixEvalError.JSON("invalid literal"))
+        Err(shared.NixEvalError.JSON("invalid literal"))
     }
 
     literal: fn(^self, expected: String) -> Bool {
         word: expected.bytes()
-        if !nixeval_matches_at(self.bytes, word, self.position) { return false }
+        if !text_mod.nixeval_matches_at(self.bytes, word, self.position) { return false }
         self.position += word.len()
         true
     }
@@ -333,20 +264,20 @@ nixeval_json_parse_number: fn(text: String) -> NixEvalJSONNumber? {
     bytes: text.bytes()
     ^index: 0
     ^negative: false
-    first: nixeval_byte(bytes, 0)
+    first: text_mod.nixeval_byte(bytes, 0)
     if first == 45 || first == 43 {
         negative = first == 45
         index = 1
     }
     ^digits: [U8]{}
     ^fraction_digits: 0
-    loop nixeval_is_ascii_digit(nixeval_byte(bytes, index)) {
+    loop text_mod.nixeval_is_ascii_digit(text_mod.nixeval_byte(bytes, index)) {
         digits.push(bytes[index])
         index += 1
     }
-    if nixeval_byte(bytes, index) == 46 {
+    if text_mod.nixeval_byte(bytes, index) == 46 {
         index += 1
-        loop nixeval_is_ascii_digit(nixeval_byte(bytes, index)) {
+        loop text_mod.nixeval_is_ascii_digit(text_mod.nixeval_byte(bytes, index)) {
             digits.push(bytes[index])
             fraction_digits += 1
             index += 1
@@ -354,19 +285,19 @@ nixeval_json_parse_number: fn(text: String) -> NixEvalJSONNumber? {
     }
     if digits.len() == 0 { return None }
     ^exponent: 0
-    marker: nixeval_byte(bytes, index)
+    marker: text_mod.nixeval_byte(bytes, index)
     if marker == 101 || marker == 69 {
         index += 1
         ^exponent_negative: false
-        sign: nixeval_byte(bytes, index)
+        sign: text_mod.nixeval_byte(bytes, index)
         if sign == 45 || sign == 43 {
             exponent_negative = sign == 45
             index += 1
         }
         exponent_start: index.copy()
-        loop nixeval_is_ascii_digit(nixeval_byte(bytes, index)) { index += 1 }
+        loop text_mod.nixeval_is_ascii_digit(text_mod.nixeval_byte(bytes, index)) { index += 1 }
         if index == exponent_start { return None }
-        magnitude: Int.parse(nixeval_slice(bytes, exponent_start, index)) !! return None
+        magnitude: Int.parse(text_mod.nixeval_slice(bytes, exponent_start, index)) !! return None
         exponent = if exponent_negative { -magnitude } else { magnitude }
     }
     if index != bytes.len() { return None }
@@ -459,4 +390,77 @@ nixeval_decimal_digits: fn(value: Int) -> Int {
         digits += 1
     }
     digits
+}
+
+shared: module {
+NixEvalJSON: struct {
+    nodes: [NixEvalJSONNode],
+    root: Int,
+
+    parse: fn(input: String) -> NixEvalJSON NixEvalError! {
+        ^parser: NixEvalJSONParser{bytes: input.bytes(), position: 0, nodes: [NixEvalJSONNode]{}}
+        parser.skip_whitespace()
+        root: parser.value(0)!
+        parser.skip_whitespace()
+        if parser.position != parser.bytes.len() {
+            return Err(NixEvalError.JSON("trailing characters after JSON value"))
+        }
+        Ok(NixEvalJSON{nodes: parser.nodes.copy(), root: root})
+    }
+
+    node: fn(self, index: Int) -> NixEvalJSONNode { self.nodes[index].copy() }
+
+    object: fn(self, index: Int) -> [String:Int]? {
+        if self.nodes[index] == {
+            .Object(fields) -> Val(fields)
+            .Null | .Bool(_) | .Num(_) | .Str(_) | .Array(_) -> None
+        }
+    }
+
+    array: fn(self, index: Int) -> [Int]? {
+        if self.nodes[index] == {
+            .Array(items) -> Val(items)
+            .Null | .Bool(_) | .Num(_) | .Str(_) | .Object(_) -> None
+        }
+    }
+
+    string: fn(self, index: Int) -> String? {
+        if self.nodes[index] == {
+            .Str(text) -> Val(text)
+            .Null | .Bool(_) | .Num(_) | .Array(_) | .Object(_) -> None
+        }
+    }
+
+    number: fn(self, index: Int) -> NixEvalJSONNumber? {
+        if self.nodes[index] == {
+            .Num(value) -> Val(value)
+            .Null | .Bool(_) | .Str(_) | .Array(_) | .Object(_) -> None
+        }
+    }
+
+    // Structural equality of one node here and one node in `other`.
+    same: fn(self, index: Int, other: NixEvalJSON, other_index: Int) -> Bool {
+        right: other.nodes[other_index]
+        if self.nodes[index] == {
+            .Array(items) -> {
+                others: other.array(other_index) ?? return false
+                if items.len() != others.len() { return false }
+                loop position in 0..<items.len() {
+                    if !self.same(items[position], other, others[position]) { return false }
+                }
+                true
+            }
+            .Object(fields) -> {
+                others: other.object(other_index) ?? return false
+                if fields.len() != others.len() { return false }
+                loop entry in fields {
+                    counterpart: others.get(entry.key) ?? return false
+                    if !self.same(entry.value, other, counterpart) { return false }
+                }
+                true
+            }
+            .Null | .Bool(_) | .Num(_) | .Str(_) -> self.nodes[index] == right
+        }
+    }
+}
 }

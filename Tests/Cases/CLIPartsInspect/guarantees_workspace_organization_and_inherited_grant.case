@@ -1,0 +1,51 @@
+# Both members inherit the workspace claims floor. Only the second member
+# requests hardening. The first member supplies its own grant allowance.
+env: NO_COLOR=1
+env: JET_ORG_UNSAFE_POLICY={work}/organization.jet
+write: organization.jet = "policy: { raw: .Forbid }\nauthority: { deny: [Exec] }\n"
+write: package.jet = "name: \"workspace\"\nversion: \"0.1.0\"\nmembers: [\"app\", \"sealed\"]\npolicy: { harden: true, claims: { min: examples(2) } }\nauthority: { allow: [Env] }\n"
+write: app/package.jet = "name: \"app\"\nversion: \"0.1.0\"\ndeps: { probe: ../probe }\nauthority: {\n    allow: [Net, IO]\n    deny: [Env]\n    grants: {\n        \"probe\": { deny: [Net] }\n    }\n}\n"
+write: app/main.jet = "run: fn() {}\n"
+write: sealed/package.jet = "name: \"sealed\"\nversion: \"0.1.0\"\npolicy: { harden: true }\ndeps: { probe: ../probe }\n"
+write: sealed/main.jet = "run: fn() {}\n"
+write: probe/package.jet = "name: \"probe\"\nversion: \"0.1.0\"\n"
+write: probe/probe.jet = "sample: fn() -> Int { 1 }\n"
+step report: jet inspect guarantees {work}/app/main.jet
+exit: 0
+stdout: ~ "Rule: workspace.harden=true\n" # Record the workspace setting separately from the member policy.
+stdout: ~ "Rule: claims.min=examples(2)" # The member inherits the workspace claims floor.
+stdout: ~ "Rule: effective.raw=.Forbid\n" # A declaration alone does not prove resolution.
+stdout: ~ "Rule: organization.deny=[Exec]\n" # Distinguish the outer denial from the member's.
+stdout: ~ "Grant probe: allow=[inherited: IO, Net], deny=[Net]\n" # Keep the grant's own restriction separate.
+step repeat_report: jet inspect guarantees {work}/app/main.jet
+exit: 0
+stdout: == report
+step structured: jet inspect guarantees --json {work}/app/main.jet
+exit: 0
+json: stdout doc $.harden = false
+json: stdout doc $.contain = []
+json: stdout doc $.dependencies[0].posture = "proven"
+stdout: ~ "\"claims.min=examples(2)\"" # The structured report must include the inherited floor.
+json: stdout doc $.policy_declarations = ["organization.raw=.Forbid"]
+json: stdout doc $.policy_raw = ".Forbid"
+json: stdout doc $.authority_allow = ["IO","Net"]
+json: stdout doc $.authority_deny = ["Env","Exec"]
+json: stdout doc $.authority_grants #= 1
+json: stdout doc $.authority_grants[0].package = "probe"
+json: stdout doc $.authority_grants[0].allow_inherited = true
+json: stdout doc $.authority_grants[0].allow = ["IO","Net"]
+json: stdout doc $.authority_grants[0].deny = ["Net"]
+step repeat_structured: jet inspect guarantees --json {work}/app/main.jet
+exit: 0
+stdout: == structured
+step hardened_member: jet inspect guarantees --json {work}/sealed/main.jet
+exit: 0
+json: stdout doc $.harden = true
+json: stdout doc $.contain = ["probe"]
+json: stdout doc $.dependencies[0].posture = "fenced"
+stdout: ~ "\"claims.min=examples(2)\"" # The hardened member also inherits the same claims floor.
+step nonmember: jet inspect guarantees {work}/probe/probe.jet
+exit: 0
+stdout: !~ "claims.min=" # The sibling dependency is not a workspace member.
+stdout: !~ "workspace.harden=" # Directory ancestry alone does not confer workspace rules.
+stdout: ~ "Authority: allow=[default], deny=[Exec]" # The organization denial still applies outside the workspace membership list.

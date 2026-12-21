@@ -3,7 +3,14 @@
 // plan fixes the resolved executable and the policy digest, and the child runs
 // only after the native kernel isolation probe succeeds. The receipt repeats
 // the plan's digest (ProcessExecutionReceipt).
-process_authority_backend_name: fn() -> I64 { rt_static_text("linux-namespaces") }
+process_authority_backend_name: fn() -> I64 {
+    #if #build.target.os == {
+        .Linux -> { return rt_static_text("linux-namespaces") }
+        .MacOS -> { return rt_static_text("macos-seatbelt") }
+        .Windows -> { return rt_static_text("windows-appcontainer") }
+        .Web | .Wasm | .Freestanding -> { return rt_static_text("unsupported") }
+    }
+}
 
 process_authority_bound: fn(spec: I64) -> Bool { fd_word(spec, PROCESS_SPEC_POLICY_WIRE) != I64{0} }
 
@@ -119,7 +126,7 @@ process_authority_refuse: fn(spec: I64, cause: I64, failure: I64) -> I64 {
 }
 
 // A grant the boundary would only record, never enforce (one outside
-// AUTHORITY_PROCESS_GRANTS), is refused, and so is any live or inherited
+// PROCESS_GRANTS), is refused, and so is any live or inherited
 // output that would bypass receipt redaction.
 process_authority_check: fn(spec: I64, failure: I64) -> Bool {
     rights: process_authority_rights(spec)
@@ -143,6 +150,11 @@ process_authority_check: fn(spec: I64, failure: I64) -> Bool {
         at += I64{1}
     }
     process_text_list_drop(rights, false)
+    stdin: fd_word(spec, PROCESS_SPEC_STDIN)
+    if (stdin != I64{0} && (fd_word(stdin, I64{0}) == HOST_PROCESS_STREAM_INHERIT || fd_word(stdin, I64{0}) == PROCESS_STREAM_STREAM)) {
+        ^_: compiler_fs_error(HOST_IO_KIND_PERMISSION_DENIED, HOST_IO_OP_RESOLVE, process_execution_resource(spec), I64{0}, rt_static_text("sandbox cannot inherit or stream live stdin"), failure)
+        return false
+    }
     stderr: fd_word(spec, PROCESS_SPEC_STDERR)
     live: fd_word(spec, PROCESS_SPEC_STDOUT) != PROCESS_STREAM_CAPTURE || (stderr != PROCESS_STREAM_CAPTURE && stderr != PROCESS_STREAM_STDOUT)
     if (fd_word(spec, PROCESS_SPEC_TERMINAL) != I64{0} || (!process_authority_detached(spec) && live)) {
@@ -158,6 +170,35 @@ process_authority_check: fn(spec: I64, failure: I64) -> Bool {
         return false
     }
     true
+}
+
+#Test("workspace authority refuses streamed output and terminals before sandbox setup") {
+    policy: jet_authority_workspace()
+    spec: jet_std_process_spec_under(jet_std_process_cmd(rt_static_text("/bin/tool"), I64{1}), policy)
+    jet_rt_handle_drop_jet_authority(policy)
+    ^_: jet_process_spec_cwd(spec, rt_static_text("/work"))
+    failure: jet_rt_alloc(I64{8}, I64{8})
+    fd_put(failure, I64{0}, I64{0})
+    assert(process_authority_check(spec, failure))
+    ^_: jet_process_spec_stdout(spec, PROCESS_STREAM_STREAM)
+    ^at: I64{0}
+    loop at < I64{2} {
+        if (at == I64{1}) {
+            ^_: jet_process_spec_stdout(spec, PROCESS_STREAM_CAPTURE)
+            ^_: jet_process_spec_terminal(spec)
+        }
+        assert(!process_authority_check(spec, failure))
+        error: fd_word(failure, I64{0})
+        assert(error != I64{0})
+        context: wrapping(error + HOST_IO_ERROR_CONTEXT)
+        cause: host_text_field(wrapping(context + HOST_IO_CONTEXT_CAUSE))
+        assert(cause != I64{0} && jet_string_contains(cause, rt_static_text("would bypass redaction")))
+        jet_rt_handle_drop_io_error(error)
+        fd_put(failure, I64{0}, I64{0})
+        at += I64{1}
+    }
+    jet_rt_free(failure, I64{8}, I64{8})
+    jet_rt_handle_drop_process_spec(spec)
 }
 
 // The working directory the sandbox exposes: an explicit absolute cwd, or `/`
@@ -277,20 +318,75 @@ process_authority_check_executable: fn(spec: I64, identity: I64, failure: I64) -
     true
 }
 
-// Launch the kernel setup itself. No shell, tool on PATH or user code runs
-// in this probe: the child exits immediately after installing the filter.
-process_authority_backend: fn() -> Bool {
-    fake: rt_logical_env_get(env_name_jetpack_fake_sandbox())
-    if (fake != I64{0}) {
-        jet_rt_string_drop(fake)
-        return false
+// A target's backend name is not evidence of isolation. Only run the
+// namespace probe on Linux; other targets need their own native probe.
+process_authority_backend: fn(spec: I64, failure: I64) -> Bool {
+    #if #build.target.os == {
+        .Linux -> { return process_authority_linux_probe(spec, failure) }
+        .MacOS | .Windows | .Web | .Wasm | .Freestanding -> {
+            cause: jet_rt_string_builder_new()
+            jet_rt_string_builder_push(cause, rt_static_text("isolation backend unavailable: "))
+            jet_rt_string_builder_push(cause, process_authority_backend_name())
+            ^_: compiler_fs_error(HOST_IO_KIND_UNSUPPORTED, HOST_IO_OP_RESOLVE, process_execution_resource(spec), I64{0}, cause, failure)
+            return false
+        }
     }
-    argv: process_text_list_new(I64{1})
-    process_text_list_push(argv, rt_static_text("/proc/self/exe"))
-    probe: jet_std_process_cmd_owned(argv)
+}
+
+// Exercise the same caller ID mapping and socket filter as a launch with
+// no network grants, without borrowing any caller arguments or mounts.
+priv process_authority_probe_spec: fn() -> I64 {
+    probe: jet_std_process_cmd(rt_static_text("/proc/self/exe"), I64{1})
     ^_: jet_process_spec_env_clear(probe)
     ^_: jet_process_spec_cwd(probe, rt_static_text("/"))
-    fd_put(probe, PROCESS_SPEC_ISOLATE, PROCESS_ISOLATE_SET | PROCESS_ISOLATE_SANDBOX | PROCESS_ISOLATE_PROBE)
+    ^_: jet_process_spec_isolate(probe, true, false)
+    flags: fd_word(probe, PROCESS_SPEC_ISOLATE)
+    fd_put(probe, PROCESS_SPEC_ISOLATE, flags | PROCESS_ISOLATE_SANDBOX | PROCESS_ISOLATE_NO_SOCKET | PROCESS_ISOLATE_PROBE)
+    probe
+}
+
+#Test("Linux sandbox probe uses the default launch policy without caller mounts") {
+    identity: rt_static_text("/bin/tool")
+    spec: jet_std_process_cmd(identity, I64{1})
+    failure: jet_rt_alloc(I64{8}, I64{8})
+    fd_put(failure, I64{0}, I64{0})
+    prepared: sandbox_prepare(spec, identity, false, failure)
+    assert(prepared != I64{0})
+    probe: process_authority_probe_spec()
+    flags: fd_word(prepared, PROCESS_SPEC_ISOLATE)
+    assert(flags & PROCESS_ISOLATE_CALLER_IDS != I64{0})
+    assert(flags & PROCESS_ISOLATE_NO_SOCKET != I64{0})
+    assert(flags & PROCESS_ISOLATE_HOST_NETWORK == I64{0})
+    assert(fd_word(probe, PROCESS_SPEC_ISOLATE) == (flags | PROCESS_ISOLATE_PROBE))
+    assert(fd_word(probe, PROCESS_SPEC_BINDS) == I64{0})
+    jet_rt_handle_drop_process_spec(probe)
+    jet_rt_handle_drop_process_spec(prepared)
+    jet_rt_handle_drop_process_spec(spec)
+    jet_rt_free(failure, I64{8}, I64{8})
+}
+
+// Launch the kernel setup itself. No shell, tool on PATH or user code runs
+// in this probe: the child exits immediately after installing the filter.
+process_authority_linux_probe: fn(spec: I64, failure: I64) -> Bool {
+    // A zero quota is definitive. A positive or unreadable sysctl is never
+    // evidence of support: the kernel must accept an actual isolated child.
+    fake: rt_logical_env_get(env_name_jetpack_fake_sandbox())
+    disabled: if (fake != I64{0}) {
+        jet_rt_string_eq(fake, rt_static_text("userns-missing"))
+    } else {
+        perf_samples_sysctl(rt_static_text("/proc/sys/user/max_user_namespaces")) == I64{0} || perf_samples_sysctl(rt_static_text("/proc/sys/kernel/unprivileged_userns_clone")) == I64{0}
+    }
+    if (disabled || fake != I64{0}) {
+        cause: if {
+            disabled -> rt_static_text("isolation backend unavailable: Linux unprivileged user namespaces are disabled")
+            jet_rt_string_eq(fake, rt_static_text("available")) -> rt_static_text("isolation backend unavailable: test override reports sandbox support, but the build child has not entered a jail")
+            else -> rt_static_text("isolation backend unavailable: test sandbox override prevents child execution")
+        }
+        jet_rt_string_drop(fake)
+        ^_: compiler_fs_error(HOST_IO_KIND_UNSUPPORTED, HOST_IO_OP_RESOLVE, process_execution_resource(spec), I64{0}, cause, failure)
+        return false
+    }
+    probe: process_authority_probe_spec()
     scratch: jet_rt_alloc(I64{16}, I64{8})
     coll_zero(scratch, I64{16})
     ^passed: false
@@ -303,7 +399,28 @@ process_authority_backend: fn() -> Bool {
         }
         jet_rt_handle_drop_process_child(child)
     }
-    jet_rt_handle_drop_io_error(fd_word(scratch, I64{8}))
+    error: fd_word(scratch, I64{8})
+    if !passed {
+        cause: jet_rt_string_builder_new()
+        // A single clone requests several namespaces. Preserve the kernel
+        // refusal without claiming that one particular flag caused it.
+        jet_rt_string_builder_push(cause, rt_static_text("isolation backend unavailable: Linux sandbox setup failed (requires unprivileged user namespaces, mount, PID, IPC, UTS and network namespaces, Landlock and seccomp)"))
+        ^code: I64{0}
+        if (error != I64{0}) {
+            context: wrapping(error + HOST_IO_ERROR_CONTEXT)
+            code = fd_word(context, HOST_IO_CONTEXT_CODE)
+            detail: host_text_field(wrapping(context + HOST_IO_CONTEXT_CAUSE))
+            if (detail != I64{0}) {
+                jet_rt_string_builder_push(cause, rt_static_text(": "))
+                jet_rt_string_builder_push(cause, detail)
+            } else if (code != I64{0}) {
+                jet_rt_string_builder_push(cause, rt_static_text(": "))
+                host_errno_cause_append(cause, code)
+            }
+        }
+        ^_: compiler_fs_error(HOST_IO_KIND_UNSUPPORTED, HOST_IO_OP_RESOLVE, process_execution_resource(spec), code, cause, failure)
+    }
+    jet_rt_handle_drop_io_error(error)
     jet_rt_free(scratch, I64{16}, I64{8})
     jet_rt_handle_drop_process_spec(probe)
     passed
@@ -339,18 +456,18 @@ process_authority_plan: fn(spec: I64, launch: I64, failure: I64) -> I64 {
         return I64{0}
     }
     jet_rt_string_drop(path)
-    if !process_authority_backend() {
+    if !process_authority_backend(spec, failure) {
         jet_rt_string_drop(identity)
-        return process_execution_error(spec, HOST_IO_OP_RESOLVE, rt_static_text("isolation backend unavailable: Linux unprivileged user, mount, PID and network namespaces, Landlock and seccomp are required"), failure)
+        return I64{0}
     }
-    if (launch != I64{0}) {
-        prepared: sandbox_prepare(spec, identity, failure)
-        if (prepared == I64{0}) {
-            jet_rt_string_drop(identity)
-            return I64{0}
-        }
-        fd_put(launch, I64{0}, prepared)
+    // Validate implicit grants and argv[0] exactly as for explicit remaps.
+    // Only a launch may create the workspace output directory.
+    prepared: sandbox_prepare(spec, identity, launch != I64{0}, failure)
+    if (prepared == I64{0}) {
+        jet_rt_string_drop(identity)
+        return I64{0}
     }
+    if (launch == I64{0}) { jet_rt_handle_drop_process_spec(prepared) } else { fd_put(launch, I64{0}, prepared) }
     secrets: process_execution_secrets(spec)
     argv: process_text_list_new(I64{0})
     cmd: fd_word(spec, PROCESS_SPEC_CMD)
@@ -430,7 +547,7 @@ process_authority_child_directory: fn(spec: I64, parent: I64, name: I64, failure
         refusal = rt_static_text("` is not a directory")
     } else if (errno == I64{2}) {
         name_c: fd_c_fs_path(path)
-        made: host_sys_mkdir(name_c, I64{511})
+        made: host_sys_call_mkdir(HostSysPath{address: name_c}, I64{511}, HOST_SYS_PROGRAM)
         fd_c_fs_path_drop(name_c)
         errno = if (made < I64{0}) { -made } else { I64{0} }
     }

@@ -5,51 +5,31 @@ use {
     graph_files: core.files
     graph_process: core.process
     graph_sys: core.sys
-    jet_foundation.[
-        CompilerTaskClock,
-        CompilerTaskGraph,
-        CompilerTaskSpan,
-        CompilerTaskStart,
-        CompilerTaskTraceSink,
-        CompilerThreads,
-        compiler_task_clock,
-        compiler_task_clock_start,
-        compiler_task_clock_stop,
-        compiler_task_graph,
-        compiler_task_graph_wait,
-        compiler_task_graph_weigh,
-        compiler_task_schedule,
-        compiler_task_schedule_done,
-        compiler_task_schedule_finish,
-        compiler_task_schedule_next,
-        compiler_task_schedule_on,
-        compiler_task_schedule_stuck,
-        compiler_task_trace,
-        compiler_threads_single,
-    ]
+    task_graph: jet_foundation.task_graph
 }
+use threads_mod: jet_foundation.threads
 
 // Five nodes: 3 waits on 0 and 1, 4 on 3 (the edge added twice), node 1
 // weighs 9 and node 2 weighs 5.
-graph_small: fn() -> CompilerTaskGraph {
-    ^graph: compiler_task_graph(5)
-    compiler_task_graph_wait(^graph, 3, 0)
-    compiler_task_graph_wait(^graph, 3, 1)
-    compiler_task_graph_wait(^graph, 4, 3)
-    compiler_task_graph_wait(^graph, 4, 3)
-    compiler_task_graph_weigh(^graph, 1, 9)
-    compiler_task_graph_weigh(^graph, 2, 5)
+graph_small: fn() -> task_graph.CompilerTaskGraph {
+    ^graph: task_graph.compiler_task_graph(5)
+    task_graph.compiler_task_graph_wait(^graph, 3, 0)
+    task_graph.compiler_task_graph_wait(^graph, 3, 1)
+    task_graph.compiler_task_graph_wait(^graph, 4, 3)
+    task_graph.compiler_task_graph_wait(^graph, 4, 3)
+    task_graph.compiler_task_graph_weigh(^graph, 1, 9)
+    task_graph.compiler_task_graph_weigh(^graph, 2, 5)
     graph
 }
 
 // The nodes one slot runs `graph`, which it takes, in, until the run is done
 // or stuck.
-graph_order: fn(graph: ^^CompilerTaskGraph) -> [Int] {
-    ^schedule: compiler_task_schedule(graph, compiler_threads_single())
+graph_order: fn(graph: ^^task_graph.CompilerTaskGraph) -> [Int] {
+    ^schedule: task_graph.compiler_task_schedule(graph, threads_mod.compiler_threads_single())
     ^order: [Int]{}
-    loop compiler_task_schedule_next(^schedule) == .Val(start) {
+    loop task_graph.compiler_task_schedule_next(^schedule) == .Val(start) {
         order.push(start.node)
-        compiler_task_schedule_finish(^schedule, start)
+        task_graph.compiler_task_schedule_finish(^schedule, start)
     }
     order
 }
@@ -59,32 +39,32 @@ graph_order: fn(graph: ^^CompilerTaskGraph) -> [Int] {
     assert_eq(counted.waits[4], 1)
     assert_eq(graph_order(graph_small()), [Int]{1, 2, 0, 3, 4})
     ^cycle: graph_small()
-    compiler_task_graph_wait(^cycle, 0, 4)
-    ^schedule: compiler_task_schedule(cycle, compiler_threads_single())
-    assert(!compiler_task_schedule_stuck(schedule))
-    loop compiler_task_schedule_next(^schedule) == .Val(start) {
-        compiler_task_schedule_finish(^schedule, start)
+    task_graph.compiler_task_graph_wait(^cycle, 0, 4)
+    ^schedule: task_graph.compiler_task_schedule(cycle, threads_mod.compiler_threads_single())
+    assert(!task_graph.compiler_task_schedule_stuck(schedule))
+    loop task_graph.compiler_task_schedule_next(^schedule) == .Val(start) {
+        task_graph.compiler_task_schedule_finish(^schedule, start)
     }
-    assert(compiler_task_schedule_stuck(schedule))
-    assert(!compiler_task_schedule_done(schedule))
+    assert(task_graph.compiler_task_schedule_stuck(schedule))
+    assert(!task_graph.compiler_task_schedule_done(schedule))
 }
 
 #Test("a task schedule on admitted slots holds that many, at least one and never more than nodes") {
-    assert_eq(compiler_task_schedule_on(graph_small(), 3).workers, 3)
-    assert_eq(compiler_task_schedule_on(graph_small(), 64).workers, 5)
-    assert_eq(compiler_task_schedule_on(graph_small(), 0).workers, 1)
-    ^schedule: compiler_task_schedule_on(graph_small(), 1)
+    assert_eq(task_graph.compiler_task_schedule_on(graph_small(), 3).workers, 3)
+    assert_eq(task_graph.compiler_task_schedule_on(graph_small(), 64).workers, 5)
+    assert_eq(task_graph.compiler_task_schedule_on(graph_small(), 0).workers, 1)
+    ^schedule: task_graph.compiler_task_schedule_on(graph_small(), 1)
     ^order: [Int]{}
-    loop compiler_task_schedule_next(^schedule) == .Val(start) {
+    loop task_graph.compiler_task_schedule_next(^schedule) == .Val(start) {
         order.push(start.node)
-        compiler_task_schedule_finish(^schedule, start)
+        task_graph.compiler_task_schedule_finish(^schedule, start)
     }
     assert_eq(order, graph_order(graph_small()))
 }
 
 // A graph's nodes, their bases and the nodes each waits on.
 GraphTestCase: struct {
-    graph: CompilerTaskGraph,
+    graph: task_graph.CompilerTaskGraph,
     base: [Int],
     waits_on: [[Int]],
 }
@@ -93,19 +73,19 @@ GraphTestCase: struct {
 // on the node 50 before it; weights cycle through 0..<11.
 graph_wide: fn() -> GraphTestCase {
     count: 300
-    ^case: GraphTestCase{graph: compiler_task_graph(count), base: [Int]{}, waits_on: [[Int]]{}}
+    ^case: GraphTestCase{graph: task_graph.compiler_task_graph(count), base: [Int]{}, waits_on: [[Int]]{}}
     loop node in 0..<count {
         case.base.push(node % 7)
         case.waits_on.push([Int]{})
         if node >= 3 {
-            compiler_task_graph_wait(^case.graph, node, node /% 3)
+            task_graph.compiler_task_graph_wait(^case.graph, node, node /% 3)
             case.waits_on[node].push(node /% 3)
         }
         if node >= 100 {
-            compiler_task_graph_wait(^case.graph, node, node - 50)
+            task_graph.compiler_task_graph_wait(^case.graph, node, node - 50)
             case.waits_on[node].push(node - 50)
         }
-        compiler_task_graph_weigh(^case.graph, node, node % 11)
+        task_graph.compiler_task_graph_weigh(^case.graph, node, node % 11)
     }
     case
 }
@@ -113,12 +93,12 @@ graph_wide: fn() -> GraphTestCase {
 // 40 nodes, each from node 1 waiting on half of itself.
 graph_halves: fn() -> GraphTestCase {
     count: 40
-    ^case: GraphTestCase{graph: compiler_task_graph(count), base: [Int]{}, waits_on: [[Int]]{}}
+    ^case: GraphTestCase{graph: task_graph.compiler_task_graph(count), base: [Int]{}, waits_on: [[Int]]{}}
     loop node in 0..<count {
         case.base.push(node)
         case.waits_on.push([Int]{})
         if node >= 1 {
-            compiler_task_graph_wait(^case.graph, node, node /% 2)
+            task_graph.compiler_task_graph_wait(^case.graph, node, node /% 2)
             case.waits_on[node].push(node /% 2)
         }
     }
@@ -127,43 +107,43 @@ graph_halves: fn() -> GraphTestCase {
 
 // A finished test node: its value and when it ran.
 GraphTestRan: struct {
-    start: CompilerTaskStart,
+    start: task_graph.CompilerTaskStart,
     value: Int,
-    span: CompilerTaskSpan,
+    span: task_graph.CompilerTaskSpan,
 }
 
 // A test node's task: its value is its base plus `inputs`, the values of the
 // nodes it waits on.
-graph_test_node: fn(start: CompilerTaskStart, base: Int, inputs: [Int], clock: CompilerTaskClock, done: Sender<GraphTestRan>) {
-    started: compiler_task_clock_start(clock)
+graph_test_node: fn(start: task_graph.CompilerTaskStart, base: Int, inputs: [Int], clock: task_graph.CompilerTaskClock, done: Sender<GraphTestRan>) {
+    started: task_graph.compiler_task_clock_start(clock)
     ^total: base
     loop value in inputs { total += value }
-    done.send(GraphTestRan{start: start, value: total, span: compiler_task_clock_stop(started)}) !! panic("the test run closed before node {start.node} finished")
+    done.send(GraphTestRan{start: start, value: total, span: task_graph.compiler_task_clock_stop(started)}) !! panic("the test run closed before node {start.node} finished")
 }
 
 // The values a run over `case`, which it takes, leaves, in node order: the
 // coordinator a phase keeps, as TaskGraph.jet lays it out.
-graph_test_run: fn(case: ^^GraphTestCase, threads: CompilerThreads, trace_sink: CompilerTaskTraceSink?) -> [Int] {
+graph_test_run: fn(case: ^^GraphTestCase, threads: threads_mod.CompilerThreads, trace_sink: task_graph.CompilerTaskTraceSink?) -> [Int] {
     ^values: [Int?]{}
     loop _ in 0..<case.base.len() { values.push(None) }
-    ^schedule: compiler_task_schedule(case.graph.copy(), threads)
+    ^schedule: task_graph.compiler_task_schedule(case.graph.copy(), threads)
     { sender: done, receiver: finished }: channel<GraphTestRan>()
     nodes: #Task(.Group, limit: schedule.workers) {
-        loop !compiler_task_schedule_done(schedule) {
-            if compiler_task_schedule_next(^schedule) == .Val(start) {
+        loop !task_graph.compiler_task_schedule_done(schedule) {
+            if task_graph.compiler_task_schedule_next(^schedule) == .Val(start) {
                 ^inputs: [Int]{}
                 loop on in case.waits_on[start.node] {
                     inputs.push(values[on] ?? panic("node {start.node} started before node {on} finished"))
                 }
-                clock: compiler_task_clock(trace_sink)
+                clock: task_graph.compiler_task_clock(trace_sink)
                 #Task graph_test_node(start, case.base[start.node], inputs, clock, done)
                 skip
             }
-            if compiler_task_schedule_stuck(schedule) { panic("the test graph waits in a cycle") }
+            if task_graph.compiler_task_schedule_stuck(schedule) { panic("the test graph waits in a cycle") }
             ran: finished.receive() !! panic("the test run lost a finished node")
-            compiler_task_schedule_finish(^schedule, ran.start)
+            task_graph.compiler_task_schedule_finish(^schedule, ran.start)
             values[ran.start.node] = Val(ran.value)
-            compiler_task_trace(trace_sink, "test.node", "node {ran.start.node}", ran.start, ran.span)
+            task_graph.compiler_task_trace(trace_sink, "test.node", "node {ran.start.node}", ran.start, ran.span)
         }
     }
     ^out: [Int]{}
@@ -171,12 +151,12 @@ graph_test_run: fn(case: ^^GraphTestCase, threads: CompilerThreads, trace_sink: 
     out
 }
 
-graph_threads: fn(width: Int) -> CompilerThreads {
-    CompilerThreads{cap: Val(width), cores: width, memory_available: None}
+graph_threads: fn(width: Int) -> threads_mod.CompilerThreads {
+    threads_mod.CompilerThreads{cap: Val(width), cores: width, memory_available: None}
 }
 
 #Test("a task schedule runs each node after the nodes it waits on, alike for any thread count") {
-    one: graph_test_run(graph_wide(), compiler_threads_single(), None)
+    one: graph_test_run(graph_wide(), threads_mod.compiler_threads_single(), None)
     assert_eq(one[0], 0)
     assert_eq(one[9], 2 + one[3])
     assert_eq(one[150], 3 + one[50] + one[100])
@@ -191,7 +171,7 @@ graph_threads: fn(width: Int) -> CompilerThreads {
 GraphTestSink: struct {
     path: String,
 
-    impl CompilerTaskTraceSink {
+    impl task_graph.CompilerTaskTraceSink {
         span: fn(self, name: String, detail: String, slot: Int, start_us: Int, end_us: Int, cpu_ns: Int) -[FS, Time]> {
             timed: if start_us >= 0 && start_us <= end_us && cpu_ns >= 0 { "" } else { " untimed" }
             graph_files.append_all(self.path, "{name} {detail} slot {slot}{timed}\n") !! panic("cannot write the trace: {err:Debug}")
@@ -199,7 +179,7 @@ GraphTestSink: struct {
     }
 }
 
-graph_test_sink: fn(sink: ^^GraphTestSink) -> CompilerTaskTraceSink { sink.move() }
+graph_test_sink: fn(sink: ^^GraphTestSink) -> task_graph.CompilerTaskTraceSink { sink.move() }
 
 #Test("a traced task schedule writes one timed span per node, on its thread slot") {
     count: 40

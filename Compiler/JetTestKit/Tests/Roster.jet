@@ -1,0 +1,607 @@
+use {
+    files: core.files
+}
+use {
+    exec
+    golden_mod: golden
+    golden_streams
+    kit
+}
+
+kit_test_roster_selected: fn(suite: String, path: String, expected: String) -> kit.Selected {
+    kit.Selected{entry: common.Entry{path: path.copy(), expected: expected.copy(), project: "Examples/topic", suite: suite.copy(), mode: ""}, suite: suite.copy()}
+}
+
+kit_test_roster_rows: fn(planned: [common.PlannedRow]) -> [String] {
+    planned.map(fn(row) { "{row.suite} {row.case} {row.tier}" })
+}
+
+kit_test_roster_plan: fn(suite: String, id: String, tier: String) -> common.PlannedRow {
+    common.PlannedRow{suite: suite.copy(), case: id.copy(), tier: tier.copy()}
+}
+
+kit_test_roster_result: fn(suite: String, id: String, tier: String, status: String) -> common.CaseResult {
+    common.CaseResult{suite: suite.copy(), case: id.copy(), tier: tier.copy(), status: status.copy(), detail: "", exit: 0}
+}
+
+// The planned roster every gate scenario below holds its rows to.
+kit_test_roster_planned: fn() -> [common.PlannedRow] {
+    [common.PlannedRow]{
+        kit_test_roster_plan("cases", "c.case", "-"),
+        kit_test_roster_plan("golden", "a.jet", "o0"),
+        kit_test_roster_plan("golden", "a.jet", "o1"),
+        kit_test_roster_plan("golden", "a.jet", "o2"),
+        kit_test_roster_plan("golden", "once.jet", "-"),
+    }
+}
+
+kit_test_roster_finish: fn(rows: [common.CaseResult], planned: [common.PlannedRow], reports: [String:String]) -> kit.Execution {
+    kit.execute_finish("jet", rows, ["cases", "golden", "ui"], ["cases", "golden", "ui"], Val(reports.copy()), "", planned: Val(planned.copy()))
+}
+
+kit_test_roster_reports: fn(root: String) -> [String:String] {
+    ^reports: [String:String]{}
+    reports["cases"] = files.join(root, "cases.json")
+    reports["golden"] = files.join(root, "golden.json")
+    reports
+}
+
+// Every row `planned` passing, as a clean run reports it.
+kit_test_roster_passing: fn(planned: [common.PlannedRow]) -> [common.CaseResult] {
+    planned.map(fn(row) { kit_test_roster_result(row.suite, row.case, row.tier, "PASS") })
+}
+
+// `planned` as the evidence's `planned` array spells it.
+kit_test_roster_json: fn(planned: [common.PlannedRow]) -> String {
+    ^parts: [String]{}
+    loop row in planned { parts.push("{{\"suite\":\"{row.suite}\",\"case\":\"{row.case}\",\"tier\":\"{row.tier}\"}}") }
+    "[{parts.join(",")}]"
+}
+
+// The roster a CI evidence run of `options` plans over `corpus`, through the
+// run's own selection (kit_execute_select) and planning (kit_execute_plan).
+kit_test_roster_select: fn(corpus: [kit.Selected], options: common.Options, root: String, reports: [String:String]) -> [common.PlannedRow] {
+    ^ordered: corpus.copy()
+    selected: kit.execute_select(^ordered, options)
+    assert_eq(selected.error, "")
+    // An ordinary run plans nothing.
+    assert(kit.execute_plan(selected.entries, root, options.tiers, None) == None)
+    kit.execute_plan(selected.entries, root, options.tiers, Val(reports.copy())) ?? panic("CI evidence plans a roster")
+}
+
+#Test("the roster plans each selected entry's rows from the selection and its case file alone") {
+    root: golden_streams.kit_test_golden_scratch("roster-plan")
+    common.kit_exec_write(files.join(root, "Examples/topic/Built.case"), "step: built\nstdout: = Built.out\n")
+    common.kit_exec_write(files.join(root, "Examples/topic/Once.case"), "step: jet run --allow Env,Time Once.jet\nstderr: = \"\"\n")
+    entries: [kit.Selected]{
+        kit_test_roster_selected("cases", "Tests/Cases/group/a.case", "Tests/Cases/group/a.case"),
+        kit_test_roster_selected("golden", "Examples/topic/Built.jet", "Examples/topic/Built"),
+        kit_test_roster_selected("golden", "Examples/topic/Implicit.jet", "Examples/topic/Implicit"),
+        kit_test_roster_selected("golden", "Examples/topic/Once.jet", "Examples/topic/Once"),
+        kit_test_roster_selected("ui", "Tests/UI/b.jet", "Tests/UI/b.stderr"),
+    }
+    // A built or implicit entry reports every selected tier; a case and a
+    // tier-independent entry report once, as `-`; ui plans no roster.
+    all_tiers: [String]{
+        "cases Tests/Cases/group/a.case -",
+        "golden Examples/topic/Built.jet o0",
+        "golden Examples/topic/Built.jet o1",
+        "golden Examples/topic/Built.jet o2",
+        "golden Examples/topic/Implicit.jet o0",
+        "golden Examples/topic/Implicit.jet o1",
+        "golden Examples/topic/Implicit.jet o2",
+        "golden Examples/topic/Once.jet -",
+    }
+    assert_eq(kit_test_roster_rows(kit.execute_roster(entries, root, ["o0", "o1", "o2"])), all_tiers)
+    // The selected tiers decide, not the defaults.
+    one_tier: [String]{
+        "cases Tests/Cases/group/a.case -",
+        "golden Examples/topic/Built.jet o2",
+        "golden Examples/topic/Implicit.jet o2",
+        "golden Examples/topic/Once.jet -",
+    }
+    assert_eq(kit_test_roster_rows(kit.execute_roster(entries, root, ["o2"])), one_tier)
+    assert_eq(kit_test_roster_rows(kit.execute_roster(entries, root, [String]{})), ["cases Tests/Cases/group/a.case -"])
+    assert_eq(kit.execute_roster([kit.Selected]{}, root, ["o0"]).len(), 0)
+    assert(kit.execute_suite_roster(Val(kit.execute_roster(entries, root, ["o0"])), "ui") == None)
+    assert(kit.execute_suite_roster(None, "golden") == None)
+    golden: kit.execute_suite_roster(Val(kit.execute_roster(entries, root, ["o0"])), "golden") ?? panic("golden roster")
+    assert_eq(kit_test_roster_rows(golden), ["golden Examples/topic/Built.jet o0", "golden Examples/topic/Implicit.jet o0", "golden Examples/topic/Once.jet -"])
+    files.remove_all(root) !! panic("remove roster plan scratch")
+}
+
+#Test("a golden run reports exactly the tiers its roster planned") {
+    root: golden_streams.kit_test_golden_scratch("roster-run")
+    built: common.Entry{path: "Examples/topic/hello.jet", expected: "Examples/topic/hello", project: "Examples/topic", suite: "golden", mode: ""}
+    once: common.Entry{path: "Examples/topic/once.jet", expected: "Examples/topic/once", project: "Examples/topic", suite: "golden", mode: ""}
+    loop entry in [built.copy(), once.copy()] {
+        common.kit_exec_write(files.join(root, entry.path), "run: fn() {{ print(\"hello\") }}\n")
+        common.kit_exec_write(files.join(root, "{entry.expected}.out"), "hello\n")
+    }
+    common.kit_exec_write(files.join(root, "{once.expected}.case"), "step: jet run once.jet\n")
+    // Stand in for the driver and its artifact; the tiers, not the verdicts, matter here.
+    driver: files.join(root, "driver")
+    common.kit_exec_write(driver, "#!/bin/sh\ncase \"$1\" in\nbuild) mkdir -p Examples/topic/.jet/build; cp \"$0\" Examples/topic/.jet/build/hello; exit 0 ;;\ntest) echo '1 passed, 0 failed'; exit 0 ;;\nesac\necho hello\n")
+    files.chmod(driver, 0o755) !! panic("chmod driver: {err:Debug}")
+    ^context: shared3.cases_test_context(root, files.join(root, "scratch"))
+    context.env.jet = driver
+    loop tiers in [[String]]{["o0", "o1", "o2"], ["o1"]} {
+        context.options.tiers = tiers.copy()
+        loop entry in [built.copy(), once.copy()] {
+            planned: common.kit_golden_planned_tiers(entry, root, tiers)
+            reported: [loop outcome in common.kit_golden_run_suite(entry, context)! { outcome.tier.copy() }]
+            assert_eq(reported, planned)
+        }
+    }
+    assert_eq(common.kit_golden_planned_tiers(built, root, ["o0", "o1", "o2"]), ["o0", "o1", "o2"])
+    assert_eq(common.kit_golden_planned_tiers(once, root, ["o0", "o1", "o2"]), ["-"])
+    files.remove_all(root) !! panic("remove roster run scratch")
+}
+
+#Test("an `end when` block's wordless row keeps a golden entry's planned tiers and runs on each") {
+    root: golden_streams.kit_test_golden_scratch("roster-end-when")
+    built: common.Entry{path: "Examples/topic/hello.jet", expected: "Examples/topic/hello", project: "Examples/topic", suite: "golden", mode: ""}
+    once: common.Entry{path: "Examples/topic/once.jet", expected: "Examples/topic/once", project: "Examples/topic", suite: "golden", mode: ""}
+    loop entry in [built.copy(), once.copy()] {
+        common.kit_exec_write(files.join(root, entry.path), "run: fn() {{ print(\"hello\") }}\n")
+    }
+    common.kit_exec_write(files.join(root, "{built.expected}.case"), "step: built\nwhen exit == 0\nstep: built\nend when\n")
+    common.kit_exec_write(files.join(root, "{once.expected}.case"), "step: jet run once.jet\nwhen exit == 0\nstep: jet run once.jet\nend when\n")
+    // Each plan ends in the assertion row `end when` leaves, which has no words.
+    loop entry in [built.copy(), once.copy()] {
+        plan: common.kit_steps_parse(golden_mod.kit_golden_case_source(root, entry)!)
+        assert_eq(plan.error, "")
+        assert_eq(plan.steps[plan.steps.len() - 1].action, "assert")
+        assert_eq(plan.steps[plan.steps.len() - 1].argv.len(), 0)
+    }
+    assert(!golden_mod.kit_golden_tier_independent(common.kit_steps_parse(golden_mod.kit_golden_case_source(root, built)!)))
+    assert(golden_mod.kit_golden_tier_independent(common.kit_steps_parse(golden_mod.kit_golden_case_source(root, once)!)))
+    assert_eq(common.kit_golden_planned_tiers(built, root, ["o0", "o1", "o2"]), ["o0", "o1", "o2"])
+    assert_eq(common.kit_golden_planned_tiers(once, root, ["o0", "o1", "o2"]), ["-"])
+    // Stand in for the driver and its artifact; each program prints `hello`.
+    driver: files.join(root, "driver")
+    common.kit_exec_write(driver, "#!/bin/sh\ncase \"$1\" in\nbuild) mkdir -p Examples/topic/.jet/build; cp \"$0\" Examples/topic/.jet/build/hello; exit 0 ;;\ntest) echo '1 passed, 0 failed'; exit 0 ;;\nesac\necho hello\n")
+    files.chmod(driver, 0o755) !! panic("chmod driver: {err:Debug}")
+    ^context: shared3.cases_test_context(root, files.join(root, "scratch"))
+    context.env.jet = driver
+    context.options.tiers = ["o0", "o1", "o2"]
+    // The wordless last row compares the default streams: it passes on the
+    // expected output and fails on any other, so every planned tier reached it.
+    loop status in ["PASS", "FAIL"] {
+        expected: if status == "PASS" { "hello\n" } else { "bye\n" }
+        loop entry in [built.copy(), once.copy()] {
+            common.kit_exec_write(files.join(root, "{entry.expected}.out"), expected)
+            outcomes: common.kit_golden_run_suite(entry, context)!
+            assert_eq([loop outcome in outcomes { outcome.tier.copy() }], common.kit_golden_planned_tiers(entry, root, context.options.tiers))
+            loop outcome in outcomes { assert_eq(outcome.verdict.status, status) }
+        }
+    }
+    files.remove_all(root) !! panic("remove roster end-when scratch")
+}
+
+#Test("CI evidence carries the planned roster and passes rows that match it exactly") {
+    root: shared3.cases_test_root("roster-exact")
+    reports: kit_test_roster_reports(root)
+    rows: [common.CaseResult]{
+        kit_test_roster_result("cases", "c.case", "-", "PASS"),
+        kit_test_roster_result("golden", "a.jet", "o0", "PASS"),
+        kit_test_roster_result("golden", "a.jet", "o1", "KNOWN-FAILING"),
+        kit_test_roster_result("golden", "a.jet", "o2", "PASS"),
+        kit_test_roster_result("golden", "once.jet", "-", "PASS"),
+        // ui plans no roster: its rows pass through untouched.
+        kit_test_roster_result("ui", "u.jet", "fixed-check", "PASS"),
+    }
+    passed: kit_test_roster_finish(rows.copy(), kit_test_roster_planned(), reports)
+    assert_eq(passed.code, 0)
+    assert_eq(passed.results.len(), rows.len())
+    assert_eq(passed.results.map(fn(row) { row.status.copy() }), rows.map(fn(row) { row.status.copy() }))
+    golden: files.read(files.join(root, "golden.json")) !! panic("read golden evidence: {err:Debug}")
+    assert_eq(common.kit_steps_json_test(golden, "doc", "$.planned", "=", "[{{\"suite\":\"golden\",\"case\":\"a.jet\",\"tier\":\"o0\"}},{{\"suite\":\"golden\",\"case\":\"a.jet\",\"tier\":\"o1\"}},{{\"suite\":\"golden\",\"case\":\"a.jet\",\"tier\":\"o2\"}},{{\"suite\":\"golden\",\"case\":\"once.jet\",\"tier\":\"-\"}}]"), None)
+    cases: files.read(files.join(root, "cases.json")) !! panic("read cases evidence: {err:Debug}")
+    assert_eq(common.kit_steps_json_test(cases, "doc", "$.planned", "=", "[{{\"suite\":\"cases\",\"case\":\"c.case\",\"tier\":\"-\"}}]"), None)
+    // A row planned twice reports twice.
+    ^twice: kit_test_roster_planned()
+    twice.push(kit_test_roster_plan("golden", "a.jet", "o1"))
+    ^doubled: rows.copy()
+    doubled.push(kit_test_roster_result("golden", "a.jet", "o1", "PASS"))
+    assert_eq(kit_test_roster_finish(doubled, twice, reports).code, 0)
+    // An empty selection still writes its (empty) roster.
+    assert_eq(kit_test_roster_finish([common.CaseResult]{}, [common.PlannedRow]{}, reports).code, 0)
+    empty: files.read(files.join(root, "golden.json")) !! panic("read empty golden evidence: {err:Debug}")
+    assert_eq(common.kit_steps_json_test(empty, "doc", "$.planned", "=", "[]"), None)
+    // Without a roster the evidence plans nothing and gates nothing.
+    unplanned: kit.execute_finish("jet", [kit_test_roster_result("golden", "z.jet", "o0", "PASS")], ["golden"], ["golden"], Val(reports.copy()), "")
+    assert_eq(unplanned.code, 0)
+    bare: files.read(files.join(root, "golden.json")) !! panic("read unplanned golden evidence: {err:Debug}")
+    assert(!bare.contains("\"planned\""))
+    files.remove_all(root) !! panic("remove roster exact scratch")
+}
+
+#Test("CI evidence turns an omitted planned row into an error row") {
+    root: shared3.cases_test_root("roster-omitted")
+    reports: kit_test_roster_reports(root)
+    rows: [common.CaseResult]{
+        kit_test_roster_result("cases", "c.case", "-", "PASS"),
+        kit_test_roster_result("golden", "a.jet", "o0", "PASS"),
+        kit_test_roster_result("golden", "a.jet", "o2", "PASS"),
+        kit_test_roster_result("golden", "once.jet", "-", "PASS"),
+    }
+    omitted: kit_test_roster_finish(rows.copy(), kit_test_roster_planned(), reports)
+    assert_eq(omitted.code, 2)
+    assert_eq(omitted.results.len(), 5)
+    added: omitted.results[4].copy()
+    assert_eq("{added.suite} {added.case} {added.tier} {added.status}", "golden a.jet o1 ERROR")
+    assert(added.detail.starts_with("omitted row"))
+    assert_eq(omitted.failures.len(), 1)
+    assert(omitted.failures[0].row.starts_with("ERROR\ta.jet\to1\tomitted row"))
+    golden: files.read(files.join(root, "golden.json")) !! panic("read golden evidence: {err:Debug}")
+    assert_eq(common.kit_steps_json_test(golden, "doc", "$.results[3].tier", "=", "\"o1\""), None)
+    assert_eq(common.kit_steps_json_test(golden, "doc", "$.results[3].status", "=", "\"ERROR\""), None)
+    assert_eq(common.kit_steps_json_test(golden, "doc", "$.counts.ERROR", "=", "1"), None)
+    // A whole omitted case, too.
+    no_case: kit_test_roster_finish([loop row in rows if row.suite != "cases" { row.copy() }], kit_test_roster_planned(), reports)
+    assert_eq(no_case.code, 2)
+    assert(no_case.results.any(fn(row) { row.suite == "cases" && row.case == "c.case" && row.tier == "-" && row.status == "ERROR" }))
+    // The public report neither gates nor plans: the same rows pass there.
+    public_path: files.join(root, "results.json")
+    ordinary: kit.execute_finish("jet", rows.copy(), ["cases", "golden"], ["cases", "golden"], None, public_path, planned: Val(kit_test_roster_planned()))
+    assert_eq(ordinary.code, 0)
+    assert_eq(ordinary.results.len(), rows.len())
+    public_text: files.read(public_path) !! panic("read public report: {err:Debug}")
+    assert(!public_text.contains("planned") && !public_text.contains("omitted row"))
+    files.remove_all(root) !! panic("remove roster omitted scratch")
+}
+
+#Test("a filtered or sharded CI evidence run plans and holds exactly the entries it selects") {
+    root: shared3.cases_test_root("roster-selection")
+    reports: kit_test_roster_reports(root)
+    // No `.case` beside a golden entry: each is implicit and reports every
+    // selected tier. Report order is cases a, cases b, golden a, golden b.
+    corpus: [kit.Selected]{
+        kit_test_roster_selected("golden", "Examples/topic/b.jet", "Examples/topic/b"),
+        kit_test_roster_selected("cases", "Tests/Cases/a.case", "Tests/Cases/a.case"),
+        kit_test_roster_selected("golden", "Examples/topic/a.jet", "Examples/topic/a"),
+        kit_test_roster_selected("cases", "Tests/Cases/b.case", "Tests/Cases/b.case"),
+    }
+    // A filter keeps the b entries; shard 1 of 2 keeps every other entry in
+    // report order, the a entries.
+    loop sharding in [false, true] {
+        ^options: exec.kit_exec_defaults()
+        options.tiers = ["o0", "o1"]
+        if sharding {
+            options.shard_index = 1
+            options.shard_count = 2
+            options.sharded = true
+        } else {
+            options.filter = "/b."
+        }
+        kept: if sharding { "a" } else { "b" }
+        dropped: if sharding { "b" } else { "a" }
+        planned: kit_test_roster_select(corpus, options, root, reports)
+        assert_eq(kit_test_roster_rows(planned), ["cases Tests/Cases/{kept}.case -", "golden Examples/topic/{kept}.jet o0", "golden Examples/topic/{kept}.jet o1"])
+        // Clean: the selection's own rows, exactly, pass.
+        clean: kit_test_roster_finish(kit_test_roster_passing(planned), planned, reports)
+        assert_eq(clean.code, 0)
+        loop suite in ["cases", "golden"] {
+            evidence: files.read(files.join(root, "{suite}.json")) !! panic("read {suite} evidence: {err:Debug}")
+            share: kit.execute_suite_roster(Val(planned.copy()), suite) ?? panic("{suite} roster")
+            assert_eq(common.kit_steps_json_test(evidence, "doc", "$.planned", "=", kit_test_roster_json(share)), None)
+            assert(!evidence.contains("Examples/topic/{dropped}.jet") && !evidence.contains("Tests/Cases/{dropped}.case"))
+        }
+        // An entry the filter or shard left out is unplanned.
+        ^stray: kit_test_roster_passing(planned)
+        stray.push(kit_test_roster_result("golden", "Examples/topic/{dropped}.jet", "o0", "PASS"))
+        unselected: kit_test_roster_finish(stray, planned, reports)
+        assert_eq(unselected.code, 2)
+        assert(unselected.results[3].detail.starts_with("unplanned row"))
+        ^other_case: kit_test_roster_passing(planned)
+        other_case.push(kit_test_roster_result("cases", "Tests/Cases/{dropped}.case", "-", "PASS"))
+        assert_eq(kit_test_roster_finish(other_case, planned, reports).code, 2)
+        // A selected tier nobody reported is omitted.
+        short: kit_test_roster_passing(planned).slice(0, 2)
+        omitted: kit_test_roster_finish(short, planned, reports)
+        assert_eq(omitted.code, 2)
+        assert_eq("{omitted.results[2].case} {omitted.results[2].tier} {omitted.results[2].status}", "Examples/topic/{kept}.jet o1 ERROR")
+    }
+    files.remove_all(root) !! panic("remove roster selection scratch")
+}
+
+#Test("CI evidence turns a duplicate, wrong-tier or unselected row into an error") {
+    root: shared3.cases_test_root("roster-extra")
+    reports: kit_test_roster_reports(root)
+    exact: [common.CaseResult]{
+        kit_test_roster_result("cases", "c.case", "-", "PASS"),
+        kit_test_roster_result("golden", "a.jet", "o0", "PASS"),
+        kit_test_roster_result("golden", "a.jet", "o1", "PASS"),
+        kit_test_roster_result("golden", "a.jet", "o2", "PASS"),
+        kit_test_roster_result("golden", "once.jet", "-", "PASS"),
+    }
+    // A duplicate: the first report stands, the second is an error, a
+    // known-failure annotation included.
+    loop status in ["PASS", "KNOWN-FAILING"] {
+        ^rows: exact.copy()
+        rows.push(kit_test_roster_result("golden", "a.jet", "o1", status))
+        duplicate: kit_test_roster_finish(rows, kit_test_roster_planned(), reports)
+        assert_eq(duplicate.code, 2)
+        assert_eq(duplicate.results.len(), 6)
+        assert_eq(duplicate.results[2].status, "PASS")
+        assert_eq(duplicate.results[5].status, "ERROR")
+        assert(duplicate.results[5].detail.starts_with("duplicate row: reported 2 times, planned 1"))
+    }
+    // A duplicate case run.
+    ^cases_twice: exact.copy()
+    cases_twice.push(kit_test_roster_result("cases", "c.case", "-", "PASS"))
+    assert_eq(kit_test_roster_finish(cases_twice, kit_test_roster_planned(), reports).code, 2)
+    // A wrong tier: once.jet reported per tier instead of once, as `-`.
+    ^wrong: exact.copy()
+    wrong[4].tier = "o0"
+    misplaced: kit_test_roster_finish(wrong, kit_test_roster_planned(), reports)
+    assert_eq(misplaced.code, 2)
+    assert_eq(misplaced.results[4].status, "ERROR")
+    assert(misplaced.results[4].detail.starts_with("unplanned row"))
+    assert_eq(misplaced.results.len(), 6)
+    assert_eq("{misplaced.results[5].case} {misplaced.results[5].tier} {misplaced.results[5].status}", "once.jet - ERROR")
+    // An entry the selection never planned.
+    ^stray: exact.copy()
+    stray.push(kit_test_roster_result("golden", "z.jet", "o0", "PASS"))
+    unselected: kit_test_roster_finish(stray, kit_test_roster_planned(), reports)
+    assert_eq(unselected.code, 2)
+    assert(unselected.results[5].detail.starts_with("unplanned row"))
+    // An empty roster admits no row.
+    assert_eq(kit_test_roster_finish([kit_test_roster_result("cases", "c.case", "-", "PASS")], [common.PlannedRow]{}, reports).code, 2)
+    // A row that already blocks keeps its status and gains the finding.
+    ^timed: exact.copy()
+    timed.push(kit_test_roster_result("golden", "a.jet", "o2", "TIMEOUT"))
+    timeout: kit_test_roster_finish(timed, kit_test_roster_planned(), reports)
+    assert_eq(timeout.code, 2)
+    assert_eq(timeout.results[5].status, "TIMEOUT")
+    assert(timeout.results[5].detail.starts_with("duplicate row"))
+    golden: files.read(files.join(root, "golden.json")) !! panic("read golden evidence: {err:Debug}")
+    assert_eq(common.kit_steps_json_test(golden, "doc", "$.results[4].status", "=", "\"TIMEOUT\""), None)
+    // A violating row that stays FAIL or UNEXPECTED-PASS still exits 2, not
+    // the 1 its status alone gives; the same status on a planned row stays 1.
+    loop status in ["FAIL", "UNEXPECTED-PASS"] {
+        ^extra: exact.copy()
+        extra.push(kit_test_roster_result("golden", "a.jet", "o2", status))
+        duplicated: kit_test_roster_finish(extra.copy(), kit_test_roster_planned(), reports)
+        assert_eq(duplicated.code, 2)
+        assert_eq(duplicated.results[5].status, status)
+        assert(duplicated.results[5].detail.starts_with("duplicate row"))
+        evidence: files.read(files.join(root, "golden.json")) !! panic("read golden evidence: {err:Debug}")
+        assert_eq(common.kit_steps_json_test(evidence, "doc", "$.results[4].status", "=", "\"{status}\""), None)
+        ^strays: exact.copy()
+        strays.push(kit_test_roster_result("golden", "z.jet", "o0", status))
+        assert_eq(kit_test_roster_finish(strays, kit_test_roster_planned(), reports).code, 2)
+        ^planned_row: exact.copy()
+        planned_row[3].status = status.copy()
+        assert_eq(kit_test_roster_finish(planned_row, kit_test_roster_planned(), reports).code, 1)
+        // Without CI evidence nothing is planned: the duplicate is an ordinary exit 1.
+        assert_eq(kit.execute_finish("jet", extra, ["cases", "golden"], ["cases", "golden"], None, "", planned: Val(kit_test_roster_planned())).code, 1)
+    }
+    files.remove_all(root) !! panic("remove roster extra scratch")
+}
+
+#Test("a filtered and sharded CI evidence run plans the shard of the filtered entries") {
+    root: shared3.cases_test_root("roster-filter-shard")
+    reports: kit_test_roster_reports(root)
+    // Its steps never build: the planner reads this case file under the
+    // combined selection and plans one `-` row.
+    common.kit_exec_write(files.join(root, "Examples/topic/a2.case"), "step: jet run --allow Env,Time a2.jet\n")
+    // Report order (kit_execute_corpus_order) numbers them 0-5: cases a, a2,
+    // b, then golden a, a2, b. The filter `/a` keeps 0, 1, 3 and 4; shard 1
+    // of 2 keeps 0, 2 and 4, shard 2 keeps 1, 3 and 5.
+    corpus: [kit.Selected]{
+        kit_test_roster_selected("golden", "Examples/topic/b.jet", "Examples/topic/b"),
+        kit_test_roster_selected("cases", "Tests/Cases/a2.case", "Tests/Cases/a2.case"),
+        kit_test_roster_selected("golden", "Examples/topic/a.jet", "Examples/topic/a"),
+        kit_test_roster_selected("cases", "Tests/Cases/b.case", "Tests/Cases/b.case"),
+        kit_test_roster_selected("golden", "Examples/topic/a2.jet", "Examples/topic/a2"),
+        kit_test_roster_selected("cases", "Tests/Cases/a.case", "Tests/Cases/a.case"),
+    }
+    ^filter_only: exec.kit_exec_defaults()
+    filter_only.tiers = ["o0", "o1"]
+    filter_only.filter = "/a"
+    filtered: kit_test_roster_rows(kit_test_roster_select(corpus, filter_only, root, reports))
+    assert_eq(filtered, ["cases Tests/Cases/a.case -", "cases Tests/Cases/a2.case -", "golden Examples/topic/a.jet o0", "golden Examples/topic/a.jet o1", "golden Examples/topic/a2.jet -"])
+    // Each shard keeps the entries both the filter and its index select.
+    expected: [[String]]{
+        ["cases Tests/Cases/a.case -", "golden Examples/topic/a2.jet -"],
+        ["cases Tests/Cases/a2.case -", "golden Examples/topic/a.jet o0", "golden Examples/topic/a.jet o1"],
+    }
+    // Per shard: a filtered entry the other shard owns, and an entry of its
+    // own index the filter drops. Each is unplanned there.
+    other_shard: [common.CaseResult]{
+        kit_test_roster_result("cases", "Tests/Cases/a2.case", "-", "PASS"),
+        kit_test_roster_result("golden", "Examples/topic/a2.jet", "-", "PASS"),
+    }
+    filtered_out: [common.CaseResult]{
+        kit_test_roster_result("cases", "Tests/Cases/b.case", "-", "PASS"),
+        kit_test_roster_result("golden", "Examples/topic/b.jet", "o0", "PASS"),
+    }
+    ^union: [String]{}
+    loop (at, rows) in expected {
+        ^options: filter_only.copy()
+        options.shard_index = at + 1
+        options.shard_count = 2
+        options.sharded = true
+        planned: kit_test_roster_select(corpus, options, root, reports)
+        assert_eq(kit_test_roster_rows(planned), rows)
+        loop row in kit_test_roster_rows(planned) { union.push(^^row) }
+        clean: kit_test_roster_finish(kit_test_roster_passing(planned), planned, reports)
+        assert_eq(clean.code, 0)
+        loop suite in ["cases", "golden"] {
+            evidence: files.read(files.join(root, "{suite}.json")) !! panic("read {suite} evidence: {err:Debug}")
+            share: kit.execute_suite_roster(Val(planned.copy()), suite) ?? panic("{suite} roster")
+            assert_eq(common.kit_steps_json_test(evidence, "doc", "$.planned", "=", kit_test_roster_json(share)), None)
+        }
+        loop stray in [other_shard[at].copy(), filtered_out[at].copy()] {
+            ^extra: kit_test_roster_passing(planned)
+            extra.push(stray.copy())
+            refused: kit_test_roster_finish(extra, planned, reports)
+            assert_eq(refused.code, 2)
+            assert(refused.results[refused.results.len() - 1].detail.starts_with("unplanned row"))
+        }
+    }
+    // The shards split the filtered selection: together they plan it exactly once.
+    union.sort_by(fn(row) { row })
+    assert_eq(union, filtered)
+    files.remove_all(root) !! panic("remove roster filter-shard scratch")
+}
+
+#Test("a filtered and sharded CI evidence run keeps each duplicate entry on the one shard its position selects") {
+    root: shared3.cases_test_root("roster-duplicate-shard")
+    reports: kit_test_roster_reports(root)
+    // The id selection keeps each selected occurrence's position: a filter
+    // or case list keeps every occurrence of a duplicate id, a shard only
+    // the occurrences at its own positions.
+    ^by_id: exec.kit_exec_defaults()
+    by_id.filter = "a"
+    assert_eq(common.kit_exec_select_ids(["a", "a", "b"], by_id).positions, [0, 1])
+    ^by_shard: exec.kit_exec_defaults()
+    by_shard.shard_count = 2
+    by_shard.sharded = true
+    first: common.kit_exec_select_ids(["a", "a", "b"], by_shard)
+    assert_eq(first.ids, ["a", "b"])
+    assert_eq(first.positions, [0, 2])
+    by_shard.shard_index = 2
+    second: common.kit_exec_select_ids(["a", "a", "b"], by_shard)
+    assert_eq(second.ids, ["a"])
+    assert_eq(second.positions, [1])
+    // A tier-independent golden entry: its steps never build, so it plans one `-` row.
+    common.kit_exec_write(files.join(root, "Examples/topic/i.case"), "step: jet run --allow Env,Time i.jet\n")
+    // Each entry twice. Report order numbers them 0-5: cases d, d, then
+    // golden d, d, i, i. Shard 1 of 2 keeps 0, 2 and 4, shard 2 keeps 1, 3
+    // and 5: one occurrence of each entry apiece.
+    corpus: [kit.Selected]{
+        kit_test_roster_selected("golden", "Examples/topic/i.jet", "Examples/topic/i"),
+        kit_test_roster_selected("golden", "Examples/topic/d.jet", "Examples/topic/d"),
+        kit_test_roster_selected("cases", "Tests/Cases/d.case", "Tests/Cases/d.case"),
+        kit_test_roster_selected("golden", "Examples/topic/i.jet", "Examples/topic/i"),
+        kit_test_roster_selected("cases", "Tests/Cases/d.case", "Tests/Cases/d.case"),
+        kit_test_roster_selected("golden", "Examples/topic/d.jet", "Examples/topic/d"),
+    }
+    once: [String]{"cases Tests/Cases/d.case -", "golden Examples/topic/d.jet o0", "golden Examples/topic/d.jet o1", "golden Examples/topic/i.jet -"}
+    // Unsharded, every duplicate is planned as often as it is listed, and
+    // that roster passes clean.
+    ^whole: exec.kit_exec_defaults()
+    whole.tiers = ["o0", "o1"]
+    twice: kit_test_roster_select(corpus, whole, root, reports)
+    assert_eq(kit_test_roster_rows(twice), [String]{
+        "cases Tests/Cases/d.case -", "cases Tests/Cases/d.case -",
+        "golden Examples/topic/d.jet o0", "golden Examples/topic/d.jet o1",
+        "golden Examples/topic/d.jet o0", "golden Examples/topic/d.jet o1",
+        "golden Examples/topic/i.jet -", "golden Examples/topic/i.jet -",
+    })
+    assert_eq(kit_test_roster_finish(kit_test_roster_passing(twice), twice, reports).code, 0)
+    // Unfiltered, and filtered to the d entries, each shard keeps one
+    // occurrence of each entry it selects.
+    loop filter in ["", "/d"] {
+        ^union: [String]{}
+        loop shard in 1..2 {
+            ^options: whole.copy()
+            options.filter = filter.copy()
+            options.shard_index = shard
+            options.shard_count = 2
+            options.sharded = true
+            ^ordered: corpus.copy()
+            selected: kit.execute_select(^ordered, options)
+            assert_eq(selected.error, "")
+            // Execution runs exactly these entries: one occurrence of each.
+            kept: if filter == "" { 3 } else { 2 }
+            assert_eq(selected.entries.len(), kept)
+            planned: kit_test_roster_select(corpus, options, root, reports)
+            rows: kit_test_roster_rows(planned)
+            expected: [loop row in once if filter == "" || row.contains("/d.") { row.copy() }]
+            assert_eq(rows, expected)
+            loop row in kit_test_roster_rows(planned) { union.push(^^row) }
+            assert_eq(kit_test_roster_finish(kit_test_roster_passing(planned), planned, reports).code, 0)
+            // The occurrence the other shard owns is a duplicate here.
+            ^doubled: kit_test_roster_passing(planned)
+            doubled.push(kit_test_roster_result("cases", "Tests/Cases/d.case", "-", "PASS"))
+            refused: kit_test_roster_finish(doubled, planned, reports)
+            assert_eq(refused.code, 2)
+            assert(refused.results[refused.results.len() - 1].detail.starts_with("duplicate row: reported 2 times, planned 1"))
+        }
+        // Together the shards plan each occurrence exactly once.
+        union.sort_by(fn(row) { row })
+        ^all: [loop row in kit_test_roster_rows(twice) if filter == "" || row.contains("/d.") { row.copy() }]
+        all.sort_by(fn(row) { row })
+        assert_eq(union, all)
+    }
+    files.remove_all(root) !! panic("remove roster duplicate-shard scratch")
+}
+
+#Test("an unreadable golden case file plans and reports one explicit ERROR row instead of panicking") {
+    root: shared3.cases_test_root("roster-unreadable")
+    reports: kit_test_roster_reports(root)
+    bad: common.Entry{path: "Examples/topic/bad.jet", expected: "Examples/topic/bad", project: "Examples/topic", suite: "golden", mode: ""}
+    common.kit_exec_write(files.join(root, bad.path), "run: fn() {{ print(\"bad\") }}\n")
+    // A directory where the `.case` belongs exists, yet no file read succeeds.
+    files.create_dir_all(files.join(root, "{bad.expected}.case")) !! panic("case directory: {err:Debug}")
+    why: golden_mod.kit_golden_case_source(root, bad) !! "{err:Debug}"
+    assert(why.contains("unreadable case file Examples/topic/bad.case"))
+    // Without its steps nothing fixes the tiers: one `-` row, whatever is selected.
+    assert_eq(common.kit_golden_planned_tiers(bad, root, ["o0", "o1", "o2"]), ["-"])
+    assert_eq(common.kit_golden_planned_tiers(bad, root, ["o2"]), ["-"])
+    // A dangling `.case` link is a sidecar that can't be read, never a
+    // confirmed absence: it plans the same one `-` row, not an implicit
+    // entry's tiers.
+    dangling: common.Entry{path: "Examples/topic/dangling.jet", expected: "Examples/topic/dangling", project: "Examples/topic", suite: "golden", mode: ""}
+    common.kit_exec_write(files.join(root, dangling.path), "run: fn() {{ print(\"dangling\") }}\n")
+    files.symlink(files.join(root, "Examples/topic/gone.case"), files.join(root, "{dangling.expected}.case")) !! panic("dangling case link: {err:Debug}")
+    lost: golden_mod.kit_golden_case_source(root, dangling) !! "{err:Debug}"
+    assert(lost.contains("unreadable case file Examples/topic/dangling.case"))
+    assert_eq(common.kit_golden_planned_tiers(dangling, root, ["o0", "o1", "o2"]), ["-"])
+    // A `.case` that is genuinely absent still makes an implicit entry.
+    implicit: common.Entry{path: "Examples/topic/good.jet", expected: "Examples/topic/good", project: "Examples/topic", suite: "golden", mode: ""}
+    assert_eq(golden_mod.kit_golden_case_source(root, implicit)!, "")
+    assert_eq(common.kit_golden_planned_tiers(implicit, root, ["o0", "o1", "o2"]), ["o0", "o1", "o2"])
+    // CI planning reads every golden case file before any entry's task can
+    // isolate a failure; it plans the unreadable entry beside healthy ones.
+    entries: [kit.Selected]{
+        kit_test_roster_selected("cases", "Tests/Cases/a.case", "Tests/Cases/a.case"),
+        kit.Selected{entry: bad.copy(), suite: "golden"},
+        kit_test_roster_selected("golden", "Examples/topic/good.jet", "Examples/topic/good"),
+    }
+    planned: kit.execute_plan(entries, root, ["o0", "o1"], Val(reports.copy())) ?? panic("CI evidence plans a roster")
+    assert_eq(kit_test_roster_rows(planned), ["cases Tests/Cases/a.case -", "golden Examples/topic/bad.jet -", "golden Examples/topic/good.jet o0", "golden Examples/topic/good.jet o1"])
+    // The run reports exactly that row, an ERROR naming the file, and runs no tier.
+    ^context: shared3.cases_test_context(root, files.join(root, "scratch"))
+    context.options.tiers = ["o0", "o1"]
+    outcomes: common.kit_golden_run_suite(bad, context)!
+    assert_eq(outcomes.len(), 1)
+    assert_eq(outcomes[0].tier, "-")
+    assert_eq(outcomes[0].verdict.status, "ERROR")
+    assert(outcomes[0].verdict.detail.contains("unreadable case file Examples/topic/bad.case"))
+    // The dangling link reports alike, an ERROR naming the file, on no tier.
+    dangling_outcomes: common.kit_golden_run_suite(dangling, context)!
+    assert_eq(dangling_outcomes.len(), 1)
+    assert_eq(dangling_outcomes[0].tier, "-")
+    assert_eq(dangling_outcomes[0].verdict.status, "ERROR")
+    assert(dangling_outcomes[0].verdict.detail.contains("unreadable case file Examples/topic/dangling.case"))
+    // One tier's run refuses alike rather than panicking.
+    tier_run: golden_mod.kit_golden_run_entry(bad, common.kit_golden_tier("o1"), context.env, files.join(root, "tier"), context.bless.copy())!
+    assert_eq(tier_run.verdict.status, "ERROR")
+    assert(tier_run.verdict.detail.contains("unreadable case file Examples/topic/bad.case"))
+    // The evidence holds the row to the roster: an explicit blocking ERROR,
+    // never an omitted, unplanned or duplicate row.
+    ^rows: [common.CaseResult]{kit_test_roster_result("cases", "Tests/Cases/a.case", "-", "PASS")}
+    loop outcome in outcomes { rows.push(kit.case_result(bad, outcome)) }
+    rows.push(kit_test_roster_result("golden", "Examples/topic/good.jet", "o0", "PASS"))
+    rows.push(kit_test_roster_result("golden", "Examples/topic/good.jet", "o1", "PASS"))
+    finished: kit_test_roster_finish(rows, planned, reports)
+    assert_eq(finished.code, 2)
+    assert_eq(finished.results.len(), 4)
+    assert_eq(finished.failures.len(), 1)
+    assert(finished.failures[0].row.starts_with("ERROR\tExamples/topic/bad.jet\t-\t"))
+    assert(finished.failures[0].row.contains("unreadable case file"))
+    assert(!finished.results.any(fn(row) { row.detail.contains("unplanned row") || row.detail.contains("omitted row") || row.detail.contains("duplicate row") }))
+    golden: files.read(files.join(root, "golden.json")) !! panic("read golden evidence: {err:Debug}")
+    assert_eq(common.kit_steps_json_test(golden, "doc", "$.results[0].status", "=", "\"ERROR\""), None)
+    assert_eq(common.kit_steps_json_test(golden, "doc", "$.results[0].tier", "=", "\"-\""), None)
+    files.remove_all(root) !! panic("remove roster unreadable scratch")
+}
+
+common: module {}
+
+shared3: module {}

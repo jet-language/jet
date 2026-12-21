@@ -76,7 +76,7 @@ trap_write: fn(address: I64, count: I64) {
     }
     ^at: I64{0}
     loop at < count {
-        written: host_sys_write(I64{2}, address + at, count - at)
+        written: host_sys_call_write(HostSysFd{number: I64{2}}, HostSysBytes{address: address + at, length: count - at}, HOST_SYS_PROGRAM)
         if (written == I64{-4}) { skip }
         if (written <= I64{0}) {
             return
@@ -108,7 +108,7 @@ trap_write_word_raw: fn(word: I64, count: I64) {
     loop length > (I64{0}) {
         // Not counted (HostSyscalls.jet): the count reads GS. Generated calls
         // have 1..8 valid bytes.
-        written: os_writev_i64(I64{2}, I64{0}, I64{0}, remaining, length)
+        written: host_sys_writev(HostSysFd{number: I64{2}}, HostSysBytes{address: I64{0}, length: I64{0}}, remaining, length, HOST_SYS_RUNTIME)
         if (written == I64{-4}) { skip }
         if (written <= I64{0} || written >= length) {
             return
@@ -156,7 +156,7 @@ trap_defect_prepare: fn() {
 // scrubbed first, as no drop will clear them (#5478).
 trap_defect_exit: fn(status: I64) {
     secret_scrub()
-    ^_: host_sys_exit_group(status)
+    ^_: host_sys_call_exit_group(status, HOST_SYS_PROGRAM)
 }
 
 // The one door of every runtime stop and defect (#6725): each routine that
@@ -174,7 +174,7 @@ trap_defect_exit: fn(status: I64) {
 // push installed context_on_stop_rail_code) and returns to the caller's
 // runtime path.
 trap_stop: fn(kind: I64, a: I64, b: I64, c: I64, d: I64) {
-    code: comptime_serve_stop_code
+    code: if (alloc_root == I64{0}) { I64{0} } else { sync_load(wrapping(alloc_root + STARTUP_COMPTIME_STOP)) }
     if (code == I64{0}) {
         rail: context_on_stop_rail_code
         if (rail == I64{0}) {
@@ -196,7 +196,7 @@ trap_startup_write: fn(text: I64) {
     ^at: I64{0}
     count: rt_text_len(text)
     loop at < count {
-        written: os_write_i64(I64{2}, wrapping(rt_text_data(text) + at), count - at)
+        written: host_sys_call_write(HostSysFd{number: I64{2}}, HostSysBytes{address: wrapping(rt_text_data(text) + at), length: count - at}, HOST_SYS_RUNTIME)
         if (written == I64{-4}) { skip }
         if (written <= I64{0}) { return }
         at += written
@@ -208,7 +208,7 @@ trap_startup_unattached: fn() {
     trap_startup_write(trap_what_r0815_text())
     trap_startup_write(rt_static_text("\n"))
     trap_startup_write(trap_footer_r0815_text())
-    loop { ^_: os_exit_group_i64(EXIT_RUNTIME_PANIC) }
+    loop { ^_: host_sys_call_exit_group(EXIT_RUNTIME_PANIC, HOST_SYS_RUNTIME) }
 }
 
 // A failed GS syscall cannot establish ownership of any TCB. Host stdout

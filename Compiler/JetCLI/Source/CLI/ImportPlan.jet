@@ -6,157 +6,35 @@
 use {
     import_files: core.files
     import_sys: core.sys
-    jet_foundation.[
-        EvidenceAttachment,
-        EvidenceBuild,
-        EvidenceKind,
-        EvidenceOutcome,
-        EvidenceProducerKind,
-        EvidenceReport,
-        EvidenceRevision,
-        EvidenceSource,
-        DerivationDisposition,
-        DerivationMethod,
-        ast_comptime_bytes_compare,
-        derivation_identity,
-        derivation_record,
-        evidence_identity_for_record,
-        evidence_merge_error_text,
-        evidence_producer_name,
-        evidence_record_new,
-        evidence_report_add_record_with_derivation,
-        evidence_report_new,
-    ]
-    jet_pkg_model.[JET_VERSION, ForeignArtifactCoverage, ForeignBoundaryContract, ForeignBoundaryIdentity, ForeignIdentityBuilder, pkg_source_import_boundary]
+    evidence_mod: jet_foundation.evidence
+    shared4: jet_pkg_model.shared4
+}
+use {
+    boundary_contract: jet_pkg_model.boundary_contract
+    bridge_identity: jet_pkg_model.bridge_identity
+    comptime: jet_foundation.comptime
+    derivation_types: jet_foundation.derivation_types
+    derivations: jet_foundation.derivations
+    evidence_report: jet_foundation.evidence_report
+    import_bindings
+    import_files_mod: import_files
+    import_headers
+    shared7: jet_pkg_model.shared7
 }
 
-JetCLIImportMode: enum {
-    Create,
-    Update,
-    DryRun,
-}
-
-JetCLIImportGenerated: struct {
+ImportGenerated: struct {
     relative: String,
     contents: String,
 }
 
-// The boundary and evidence are construction results, never optional.
-JetCLIImportPlan: struct {
+ImportArguments: struct {
     language: String,
     source: String,
-    target: String,
-    generated: [JetCLIImportGenerated],
-    todos: [JetCLIImportTodo],
-    functions: Int,
-    tests: Int,
-    boundary: ForeignBoundaryContract,
-    evidence: EvidenceReport,
-    boundary_digest: String,
-    source_digest: String,
-    replacement_digest: String,
-}
-
-JetCLIImportArguments: struct {
-    language: String,
-    source: String,
-    mode: JetCLIImportMode,
-}
-
-// A refused import command line: `code` is E2102 for a flag import doesn't
-// have, else E2104.
-#Error
-JetCLIImportUsageError: struct {
-    code: String,
-    what: String,
-    fix: String,
-}
-
-#Error
-JetCLIImportPlanError: struct {
-    message: String,
-}
-
-jet_cli_import_plan_error: fn(message: String) -> JetCLIImportPlanError {
-    JetCLIImportPlanError{message: message.copy()}
-}
-
-// `raw` starts at the command word.
-jet_cli_import_parse_args: fn(raw: [String]) -> JetCLIImportArguments JetCLIImportUsageError! {
-    ^positionals: [String]{}
-    ^mode: JetCLIImportMode.Create
-    ^index: 1
-    loop index < raw.len() {
-        arg: raw[index]
-        if arg == {
-            "--dry-run" | "--update" -> {
-                if mode != JetCLIImportMode.Create {
-                    return Err(JetCLIImportUsageError{code: "E2104", what: "--dry-run and --update cannot be combined", fix: "choose preview (--dry-run) or merge (--update)"})
-                }
-                mode = if arg == "--dry-run" { JetCLIImportMode.DryRun } else { JetCLIImportMode.Update }
-                index += 1
-                skip
-            }
-            "--no-dry-run" -> {
-                if mode == JetCLIImportMode.DryRun { mode = JetCLIImportMode.Create }
-                index += 1
-                skip
-            }
-            "--no-update" -> {
-                if mode == JetCLIImportMode.Update { mode = JetCLIImportMode.Create }
-                index += 1
-                skip
-            }
-            "--json" | "--no-json" | "--quiet" | "-q" | "--no-quiet" | "--trust" | "--shell-on-fail" | "--no-shell-on-fail" | "--offline" | "--no-offline" | "--yes" | "-y" -> {
-                index += 1
-                skip
-            }
-            "--color" | "--local-nix-catalog" | "--fixtures" -> {
-                if index + 1 >= raw.len() {
-                    return Err(JetCLIImportUsageError{code: "E2104", what: "'{arg}' needs a value", fix: "write '{arg} <value>'"})
-                }
-                index += 2
-                skip
-            }
-            else -> {}
-        }
-        if arg.starts_with("-") {
-            return Err(JetCLIImportUsageError{code: "E2102", what: "'{arg}' is not an import flag", fix: "use jet import <lang> <dir> [--dry-run|--update]"})
-        }
-        positionals.push(arg.copy())
-        index += 1
-    }
-    if positionals.len() != 2 {
-        return Err(JetCLIImportUsageError{code: "E2104", what: "source import needs a language and directory", fix: "use jet import <lang> <dir> [--dry-run|--update]"})
-    }
-    Ok(JetCLIImportArguments{language: positionals[0].copy(), source: positionals[1].copy(), mode: mode})
-}
-
-jet_cli_import_canonical_language: fn(language: String) -> String {
-    lower: jet_cli_import_ascii_lower(language)
-    if lower == {
-        "python" -> "py"
-        "cs" | "c#" -> "csharp"
-        "typescript" -> "ts"
-        "javascript" -> "js"
-        "golang" -> "go"
-        else -> lower
-    }
-}
-
-// The mount root of the binder an import language names in the package model's
-// one foreign vocabulary.
-jet_cli_import_foreign_language: fn(language: String) -> String? {
-    if language == {
-        "py" | "c" | "pascal" | "ada" | "java" | "js" | "go" -> Val(language.copy())
-        "csharp" -> Val("cs")
-        "ts" -> Val("js")
-        else -> None
-    }
+    mode: shared5.ImportMode,
 }
 
 // Redundant separators and `.` drop, `..` stays.
-jet_cli_import_components: fn(path: String) -> [String] {
+import_components: fn(path: String) -> [String] {
     ^components: [String]{}
     loop part in import_files.split_slash(path) {
         if part != "" && part != "." { components.push(part) }
@@ -164,39 +42,26 @@ jet_cli_import_components: fn(path: String) -> [String] {
     components
 }
 
-// Path ordering: component-wise byte order.
-jet_cli_import_path_order: fn(left: String, right: String) -> Ordering {
-    a: jet_cli_import_components(left)
-    b: jet_cli_import_components(right)
-    loop index in 0..<a.len() {
-        if index >= b.len() { return Ordering.Greater }
-        if a[index] != b[index] {
-            return ast_comptime_bytes_compare(a[index].bytes(), b[index].bytes()) <=> 0
-        }
-    }
-    a.len() <=> b.len()
-}
-
 // The path below the root, with a component check: traversal is refused, never
 // normalized into an apparently safe path.
-jet_cli_import_relative: fn(path: String, root: String) -> String JetCLIImportPlanError! {
-    parts: jet_cli_import_components(path)
-    base: jet_cli_import_components(root)
+import_relative: fn(path: String, root: String) -> String shared5.Error3! {
+    parts: import_components(path)
+    base: import_components(root)
     if import_files.is_absolute(path) != import_files.is_absolute(root) || parts.len() < base.len() {
-        return Err(jet_cli_import_plan_error("prefix not found"))
+        return Err(shared5.error6("prefix not found"))
     }
     loop index in 0..<base.len() {
-        if parts[index] != base[index] { return Err(jet_cli_import_plan_error("prefix not found")) }
+        if parts[index] != base[index] { return Err(shared5.error6("prefix not found")) }
     }
     tail: parts[base.len()..<parts.len()]
     relative: tail.join("/")
     loop part in tail {
-        if part == ".." { return Err(jet_cli_import_plan_error("unsafe source path {relative}")) }
+        if part == ".." { return Err(shared5.error6("unsafe source path {relative}")) }
     }
     Ok(relative)
 }
 
-jet_cli_import_extension_matches: fn(path: String, language: String) -> Bool {
+import_extension_matches: fn(path: String, language: String) -> Bool {
     extension: import_files.suffix(path)
     if language == {
         "pascal" -> extension == ".pas" || extension == ".pp"
@@ -210,42 +75,10 @@ jet_cli_import_extension_matches: fn(path: String, language: String) -> Bool {
     }
 }
 
-jet_cli_import_io_text: fn(error: IOError) -> String { jet_cli_io_error_text(error) }
+import_io_text: fn(error: IOError) -> String { shared5.io_error_text(error) }
 
-// Entries in file-name byte order, no-follow entry types (links are skipped),
-// recursive walk.
-jet_cli_import_collect_sources: fn(root: String, dir: String, language: String, out: ^[String]) -[FS.Read]> JetCLIImportPlanError! {
-    ^entries: import_files.list_dir(dir) !! return Err(jet_cli_import_plan_error("read {dir}: {jet_cli_import_io_text(err)}"))
-    entries.sort_by(fn(left: DirEntry, right: DirEntry) { ast_comptime_bytes_compare(left.name.bytes(), right.name.bytes()) <=> 0 })
-    loop entry in entries {
-        path: import_files.join(dir, entry.name)
-        stat: import_files.stat(path) !! return Err(jet_cli_import_plan_error(jet_cli_import_io_text(err)))
-        if stat.is_symlink { skip }
-        if stat.is_dir {
-            jet_cli_import_collect_sources(root, path, language, ^out) !! return Err(err)
-            skip
-        }
-        if stat.is_file && jet_cli_import_extension_matches(path, language) {
-            _: jet_cli_import_relative(path, root) !! return Err(err)
-            out.push(path)
-        }
-    }
-}
-
-// The bytes are reread after every translation.
-jet_cli_import_tree_identity: fn(source: String, files: [String], schema: String) -[FS.Read]> String JetCLIImportPlanError! {
-    ^identity: ForeignIdentityBuilder.new(schema)
-    loop path in files {
-        relative: jet_cli_import_relative(path, source) !! return Err(err)
-        bytes: import_files.read_bytes(path) !! return Err(jet_cli_import_plan_error("read {path}: {jet_cli_import_io_text(err)}"))
-        identity.field("path", relative.bytes())
-        identity.field("bytes", bytes)
-    }
-    Ok(identity.finish())
-}
-
-jet_cli_import_generated_tree_identity: fn(generated: [JetCLIImportGenerated], schema: String) -> String {
-    ^identity: ForeignIdentityBuilder.new(schema)
+import_generated_tree_identity: fn(generated: [ImportGenerated], schema: String) -> String {
+    ^identity: bridge_identity.ForeignIdentityBuilder.new(schema)
     loop file in generated {
         identity.field("path", file.relative.bytes())
         identity.field("bytes", file.contents.bytes())
@@ -254,36 +87,36 @@ jet_cli_import_generated_tree_identity: fn(generated: [JetCLIImportGenerated], s
 }
 
 // The host architecture and OS, joined for the import boundary.
-jet_cli_import_target_identity: fn() -[Env]> String {
+import_target_identity: fn() -[Env]> String {
     "{import_sys.arch()}-{import_sys.name()}"
 }
 
 // Canonical descriptor, identity, and coverage.
-jet_cli_import_boundary: fn(language: String, source: String, target: String, source_digest: String, replacement_digest: String) -[Env]> ForeignBoundaryContract JetCLIImportPlanError! {
-    foreign: jet_cli_import_foreign_language(language) ?? return Err(jet_cli_import_plan_error("source importer has no foreign boundary for `{language}`"))
-    target_identity: jet_cli_import_target_identity()
+import_boundary: fn(language: String, source: String, target: String, source_digest: String, replacement_digest: String) -[Env]> shared7.ForeignBoundaryContract shared5.Error3! {
+    foreign: shared5.import_foreign_language(language) ?? return Err(shared5.error6("source importer has no foreign boundary for `{language}`"))
+    target_identity: import_target_identity()
     source_identity: "source:{source}:sha256-{source_digest}"
-    identity: ForeignBoundaryIdentity.new(source_identity, "generated:{target}:sha256-{replacement_digest}", "jet-source-import-v1", source_identity, "jet-source-import:{JET_VERSION}", target_identity)
-    coverage: ForeignArtifactCoverage.new(source_identity, target_identity, "jet-source-import-v1").with_transitive_dependencies([String]{}).with_reachable_callbacks([String]{}).with_compiler_flags([String]{})
-    boundary: pkg_source_import_boundary(foreign, "{language}:{source}", identity, coverage) !! return Err(jet_cli_import_plan_error(err.message))
+    identity: bridge_identity.ForeignBoundaryIdentity.new(source_identity, "generated:{target}:sha256-{replacement_digest}", "jet-source-import-v1", source_identity, "jet-source-import:{shared4.JET_VERSION}", target_identity)
+    coverage: bridge_identity.ForeignArtifactCoverage.new(source_identity, target_identity, "jet-source-import-v1").with_transitive_dependencies([String]{}).with_reachable_callbacks([String]{}).with_compiler_flags([String]{})
+    boundary: boundary_contract.pkg_source_import_boundary(foreign, "{language}:{source}", identity, coverage) !! return Err(shared5.error6(err.message))
     Ok(boundary.with_assumptions([String]{"the import proves only the declared source subset", "foreign source remains authoritative until an accepted comparison receipt"}))
 }
 
 // Generation is a candidate, not an accepted replacement.
-jet_cli_import_evidence: fn(boundary: ForeignBoundaryContract, source: String, target: String, source_digest: String, replacement_digest: String, file_count: Int, function_count: Int, test_count: Int, omission_count: Int) -> EvidenceReport JetCLIImportPlanError! {
+import_evidence: fn(boundary: shared7.ForeignBoundaryContract, source: String, target: String, source_digest: String, replacement_digest: String, file_count: Int, function_count: Int, test_count: Int, omission_count: Int) -> evidence_report.EvidenceReport shared5.Error3! {
     boundary_digest: boundary.digest()
     report_id: "source-import-{boundary_digest}"
-    source_ref: EvidenceSource{path: source.copy(), line: U32{0}, column: U32{0}}
+    source_ref: evidence_mod.Source{path: source.copy(), line: U32{0}, column: U32{0}}
     boundary_derivation: boundary.identity.derivation_identity()
-    revision: EvidenceRevision{source: boundary_derivation.source.copy(), build: boundary_derivation.build.copy(), revision: boundary_derivation.run.copy()}
-    build: EvidenceBuild{toolchain: boundary_derivation.build.copy(), target: boundary_derivation.target.copy(), profile: "source-import"}
-    outcome: if omission_count == 0 { EvidenceOutcome.Generated } else { EvidenceOutcome.Incomplete }
+    revision: evidence_mod.Revision{source: boundary_derivation.source.copy(), build: boundary_derivation.build.copy(), revision: boundary_derivation.run.copy()}
+    build: evidence_mod.Build{toolchain: boundary_derivation.build.copy(), target: boundary_derivation.target.copy(), profile: "source-import"}
+    outcome: if omission_count == 0 { evidence_mod.Outcome.Generated } else { evidence_mod.Outcome.Incomplete }
     detail: if omission_count == 0 { "source import generated {file_count} files, {function_count} functions, and {test_count} tests" } else { "source import translated {file_count} files, {function_count} functions, and {test_count} tests with {omission_count} reported omissions" }
-    count: checked(U64{file_count}) ?? return Err(jet_cli_import_plan_error("source import file count is too large"))
-    identity: evidence_identity_for_record(report_id, "source-import", EvidenceProducerKind.Compile, EvidenceKind.Contract, source_ref, count, detail)
-    ^record: evidence_record_new(identity, EvidenceKind.Contract, EvidenceProducerKind.Compile, outcome, count, source_ref, build, revision)
+    count: checked(U64{file_count}) ?? return Err(shared5.error6("source import file count is too large"))
+    identity: evidence_report.evidence_identity_for_record(report_id, "source-import", evidence_mod.ProducerKind.Compile, evidence_mod.Kind2.Contract, source_ref, count, detail)
+    ^record: evidence_report.evidence_record_new(identity, evidence_mod.Kind2.Contract, evidence_mod.ProducerKind.Compile, outcome, count, source_ref, build, revision)
     record.detail = detail
-    record.attachments = [EvidenceAttachment]{
+    record.attachments = [evidence_mod.Attachment]{
         {name: "boundary", value: boundary_digest.copy()},
         {name: "source-digest", value: source_digest.copy()},
         {name: "replacement-digest", value: replacement_digest.copy()},
@@ -295,16 +128,16 @@ jet_cli_import_evidence: fn(boundary: ForeignBoundaryContract, source: String, t
         {name: "import-report", value: import_files.join(target, "import-report.json")},
     }
     loop assumption in boundary.assumptions {
-        record.attachments.push(EvidenceAttachment{name: "assumption", value: assumption.copy()})
+        record.attachments.push(evidence_mod.Attachment{name: "assumption", value: assumption.copy()})
     }
-    ^derivation: derivation_record(record.identity.evidence_id, record.identity.claim_id, evidence_producer_name(record.producer), DerivationMethod.StaticDerivation, "foreign-source-import", [String]{boundary_digest, boundary.artifact_coverage.digest(), source_digest, replacement_digest}, boundary_derivation)
-    if omission_count != 0 { derivation.disposition = DerivationDisposition.Unavailable }
-    ^report: evidence_report_new(report_id, EvidenceProducerKind.Compile, source_ref, build, revision)
-    evidence_report_add_record_with_derivation(^report, record, derivation) !! return Err(jet_cli_import_plan_error(evidence_merge_error_text(err)))
+    ^derivation: derivations.derivation_record(record.identity.evidence_id, record.identity.claim_id, evidence_report.evidence_producer_name(record.producer), derivation_types.DerivationMethod.StaticDerivation, "foreign-source-import", [String]{boundary_digest, boundary.artifact_coverage.digest(), source_digest, replacement_digest}, boundary_derivation)
+    if omission_count != 0 { derivation.disposition = derivation_types.DerivationDisposition.Unavailable }
+    ^report: evidence_report.report_new(report_id, evidence_mod.ProducerKind.Compile, source_ref, build, revision)
+    evidence_report.add_record_with_derivation(^report, record, derivation) !! return Err(shared5.error6(evidence_report.evidence_merge_error_text(err)))
     Ok(report)
 }
 
-jet_cli_import_extensions: fn(language: String) -> String {
+import_extensions: fn(language: String) -> String {
     if language == {
         "pascal" -> ".pas or .pp"
         "ada" -> ".ads"
@@ -317,37 +150,198 @@ jet_cli_import_extensions: fn(language: String) -> String {
     }
 }
 
-jet_cli_import_build_plan: fn(source: String, target: String, language: String) -[FS.Read, Env]> JetCLIImportPlan JetCLIImportPlanError! {
-    ^files: [String]{}
-    jet_cli_import_collect_sources(source, source, language, ^files) !! return Err(err)
-    if files.len() == 0 {
-        return Err(jet_cli_import_plan_error("no {jet_cli_import_extensions(language)} files found under {source}"))
+shared5: module {
+ImportMode: enum {
+    Create,
+    Update,
+    DryRun,
+}
+
+// The boundary and evidence are construction results, never optional.
+ImportPlan: struct {
+    language: String,
+    source: String,
+    target: String,
+    generated: [ImportGenerated],
+    todos: [import_headers.ImportTodo],
+    functions: Int,
+    tests: Int,
+    boundary: shared7.ForeignBoundaryContract,
+    evidence: evidence_report.EvidenceReport,
+    boundary_digest: String,
+    source_digest: String,
+    replacement_digest: String,
+}
+
+// A refused import command line: `code` is E2102 for a flag import doesn't
+// have, else E2104.
+#Error
+ImportUsageError: struct {
+    code: String,
+    what: String,
+    fix: String,
+}
+
+#Error
+Error3: struct {
+    message: String,
+}
+
+error6: fn(message: String) -> Error3 {
+    Error3{message: message.copy()}
+}
+
+// `raw` starts at the command word.
+import_parse_args: fn(raw: [String]) -> ImportArguments ImportUsageError! {
+    ^positionals: [String]{}
+    ^mode: ImportMode.Create
+    ^index: 1
+    loop index < raw.len() {
+        arg: raw[index]
+        if arg == {
+            "--dry-run" | "--update" -> {
+                if mode != ImportMode.Create {
+                    return Err(ImportUsageError{code: "E2104", what: "--dry-run and --update cannot be combined", fix: "choose preview (--dry-run) or merge (--update)"})
+                }
+                mode = if arg == "--dry-run" { ImportMode.DryRun } else { ImportMode.Update }
+                index += 1
+                skip
+            }
+            "--no-dry-run" -> {
+                if mode == ImportMode.DryRun { mode = ImportMode.Create }
+                index += 1
+                skip
+            }
+            "--no-update" -> {
+                if mode == ImportMode.Update { mode = ImportMode.Create }
+                index += 1
+                skip
+            }
+            "--json" | "--no-json" | "--quiet" | "-q" | "--no-quiet" | "--trust" | "--shell-on-fail" | "--no-shell-on-fail" | "--offline" | "--no-offline" | "--yes" | "-y" -> {
+                index += 1
+                skip
+            }
+            "--color" | "--local-nix-catalog" | "--fixtures" -> {
+                if index + 1 >= raw.len() {
+                    return Err(ImportUsageError{code: "E2104", what: "'{arg}' needs a value", fix: "write '{arg} <value>'"})
+                }
+                index += 2
+                skip
+            }
+            else -> {}
+        }
+        if arg.starts_with("-") {
+            return Err(ImportUsageError{code: "E2102", what: "'{arg}' is not an import flag", fix: "use jet import <lang> <dir> [--dry-run|--update]"})
+        }
+        positionals.push(arg.copy())
+        index += 1
     }
-    files.sort_by(fn(left: String, right: String) { jet_cli_import_path_order(left, right) })
-    ^generated: [JetCLIImportGenerated]{}
-    ^todos: [JetCLIImportTodo]{}
+    if positionals.len() != 2 {
+        return Err(ImportUsageError{code: "E2104", what: "source import needs a language and directory", fix: "use jet import <lang> <dir> [--dry-run|--update]"})
+    }
+    Ok(ImportArguments{language: positionals[0].copy(), source: positionals[1].copy(), mode: mode})
+}
+
+import_canonical_language: fn(language: String) -> String {
+    lower: import_bindings.import_ascii_lower(language)
+    if lower == {
+        "python" -> "py"
+        "cs" | "c#" -> "csharp"
+        "typescript" -> "ts"
+        "javascript" -> "js"
+        "golang" -> "go"
+        else -> lower
+    }
+}
+
+// The mount root of the binder an import language names in the package model's
+// one foreign vocabulary.
+import_foreign_language: fn(language: String) -> String? {
+    if language == {
+        "py" | "c" | "pascal" | "ada" | "java" | "js" | "go" -> Val(language.copy())
+        "csharp" -> Val("cs")
+        "ts" -> Val("js")
+        else -> None
+    }
+}
+
+// Path ordering: component-wise byte order.
+import_path_order: fn(left: String, right: String) -> Ordering {
+    a: import_components(left)
+    b: import_components(right)
+    loop index in 0..<a.len() {
+        if index >= b.len() { return Ordering.Greater }
+        if a[index] != b[index] {
+            return comptime.ast_comptime_bytes_compare(a[index].bytes(), b[index].bytes()) <=> 0
+        }
+    }
+    a.len() <=> b.len()
+}
+
+// Entries in file-name byte order, no-follow entry types (links are skipped),
+// recursive walk.
+import_collect_sources: fn(root: String, dir: String, language: String, out: ^[String]) -[FS.Read]> Error3! {
+    ^entries: import_files.list_dir(dir) !! return Err(error6("read {dir}: {import_io_text(err)}"))
+    entries.sort_by(fn(left: DirEntry, right: DirEntry) { comptime.ast_comptime_bytes_compare(left.name.bytes(), right.name.bytes()) <=> 0 })
+    loop entry in entries {
+        path: import_files.join(dir, entry.name)
+        stat: import_files.stat(path) !! return Err(error6(import_io_text(err)))
+        if stat.is_symlink { skip }
+        if stat.is_dir {
+            import_collect_sources(root, path, language, ^out) !! return Err(err)
+            skip
+        }
+        if stat.is_file && import_extension_matches(path, language) {
+            _: import_relative(path, root) !! return Err(err)
+            out.push(path)
+        }
+    }
+}
+
+// The bytes are reread after every translation.
+import_tree_identity: fn(source: String, files: [String], schema: String) -[FS.Read]> String Error3! {
+    ^identity: bridge_identity.ForeignIdentityBuilder.new(schema)
+    loop path in files {
+        relative: import_relative(path, source) !! return Err(err)
+        bytes: import_files.read_bytes(path) !! return Err(error6("read {path}: {import_io_text(err)}"))
+        identity.field("path", relative.bytes())
+        identity.field("bytes", bytes)
+    }
+    Ok(identity.finish())
+}
+
+import_build_plan: fn(source: String, target: String, language: String) -[FS.Read, Env]> ImportPlan Error3! {
+    ^files: [String]{}
+    import_collect_sources(source, source, language, ^files) !! return Err(err)
+    if files.len() == 0 {
+        return Err(error6("no {import_extensions(language)} files found under {source}"))
+    }
+    files.sort_by(fn(left: String, right: String) { import_path_order(left, right) })
+    ^generated: [ImportGenerated]{}
+    ^todos: [import_headers.ImportTodo]{}
     ^functions: 0
     ^tests: 0
     loop path in files {
-        relative: jet_cli_import_relative(path, source) !! return Err(err)
+        relative: import_relative(path, source) !! return Err(err)
         output: import_files.with_suffix(relative, ".jet")
-        raw: import_files.read(path) !! return Err(jet_cli_import_plan_error("read {path}: {jet_cli_import_io_text(err)}"))
+        raw: import_files.read(path) !! return Err(error6("read {path}: {import_io_text(err)}"))
         generated_target: import_files.join(target, output)
         translation: if language == {
-            "pascal" -> jet_cli_import_translate_pascal_file(raw, path, generated_target)
-            "ada" -> jet_cli_import_translate_ada_file(raw, path, generated_target)
-            "java" | "csharp" | "ts" | "js" | "go" -> jet_cli_import_translate_enterprise_file(language, raw, path, generated_target)
-            else -> jet_cli_import_translate_file(raw, path, generated_target)
+            "pascal" -> import_files_mod.import_translate_pascal_file(raw, path, generated_target)
+            "ada" -> import_files_mod.import_translate_ada_file(raw, path, generated_target)
+            "java" | "csharp" | "ts" | "js" | "go" -> import_files_mod.import_translate_enterprise_file(language, raw, path, generated_target)
+            else -> import_files_mod.import_translate_file(raw, path, generated_target)
         }
         functions += translation.functions
         tests += translation.tests
         loop todo in translation.todos { todos.push(todo) }
-        generated.push(JetCLIImportGenerated{relative: output, contents: translation.source.copy()})
+        generated.push(ImportGenerated{relative: output, contents: translation.source.copy()})
     }
-    source_digest: jet_cli_import_tree_identity(source, files, "jet-source-import-input-v1") !! return Err(err)
-    replacement_digest: jet_cli_import_generated_tree_identity(generated, "jet-source-import-replacement-v1")
-    boundary: jet_cli_import_boundary(language, source, target, source_digest, replacement_digest) !! return Err(err)
+    source_digest: import_tree_identity(source, files, "jet-source-import-input-v1") !! return Err(err)
+    replacement_digest: import_generated_tree_identity(generated, "jet-source-import-replacement-v1")
+    boundary: import_boundary(language, source, target, source_digest, replacement_digest) !! return Err(err)
     boundary_digest: boundary.digest()
-    evidence: jet_cli_import_evidence(boundary, source, target, source_digest, replacement_digest, files.len(), functions, tests, todos.len()) !! return Err(err)
-    Ok(JetCLIImportPlan{language: language.copy(), source: source.copy(), target: target.copy(), generated: generated, todos: todos, functions: functions, tests: tests, boundary: boundary, evidence: evidence, boundary_digest: boundary_digest, source_digest: source_digest, replacement_digest: replacement_digest})
+    evidence: import_evidence(boundary, source, target, source_digest, replacement_digest, files.len(), functions, tests, todos.len()) !! return Err(err)
+    Ok(ImportPlan{language: language.copy(), source: source.copy(), target: target.copy(), generated: generated, todos: todos, functions: functions, tests: tests, boundary: boundary, evidence: evidence, boundary_digest: boundary_digest, source_digest: source_digest, replacement_digest: replacement_digest})
+}
 }

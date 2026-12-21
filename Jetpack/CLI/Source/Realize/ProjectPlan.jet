@@ -6,6 +6,21 @@
 use {
     files: core.files
     term: core.term
+    env_plan_builder: jet_env_model.env_plan_builder
+    env_plans: jet_env_model.plans
+    env_model: jet_env_model.shared
+    foundation: jet_foundation.common
+    exit_codes: jet_foundation.exit_codes
+    diagnostic_render: jet_foundation.render
+    ref_spec: jet_pkg_model.ref_spec
+    authority: jet_pkg_model.shared5
+    env_directives: jetpack_environment.env_directives
+    syntax_registry: jetpack_foundation.syntax_registry
+    terminal: jetpack_foundation.terminal
+    cli_error: "../CLIError.jet"
+    workspace_sources: "../Dispatch/WorkspaceSources.jet"
+    ref_error_report: "../Output/RefErrorReport.jet"
+    service_catalog: "../../../Services/Source/Catalog/ServiceCatalog.jet"
 }
 
 // The refs to realize, the table that resolves their named sources, and the
@@ -14,41 +29,41 @@ RunPlan: struct {
     // Canonical project root for project-relative lifecycle files, so nested
     // hook commands never resolve `.env` against a caller's subdirectory.
     project_root: String,
-    refs: [RefSpec],
-    adapters: [AdapterPlan],
-    table: SourceTable,
+    refs: [ref_spec.RefSpec],
+    adapters: [env_model.AdapterPlan],
+    table: ref_spec.SourceTable,
     label: String,
-    prompt_path: PromptPathMode,
-    prompt_strip: PromptStripMode,
+    prompt_path: env_plans.PromptPathMode,
+    prompt_strip: env_plans.PromptStripMode,
     // U12: dev-supervised `services:` entries the typed surface declared;
     // empty for the Phase-1 directive surface.
-    dev_services: [DevServicePlan],
+    dev_services: [env_model.DevServicePlan],
     // The selected typed
     // `secrets:` map. Trust sees the redacted declaration identity.
-    secrets: [SecretSpec],
+    secrets: [env_model.SecretSpec],
     // Typed lifecycle, preset, and language-pack facts shared by activation,
     // lifecycle hooks, and service commands.
-    environment: EnvironmentFacts,
+    environment: env_plans.EnvironmentFacts,
 
     // A plan with no packages over `table`: job-only projects, `-p`-only
     // shells, `use`, and the foreign-flake projection start here.
-    empty: fn(project_root: String, table: SourceTable) -> RunPlan {
+    empty: fn(project_root: String, table: ref_spec.SourceTable) -> RunPlan {
         RunPlan{
             project_root: project_root.copy(),
-            refs: [RefSpec]{},
-            adapters: [AdapterPlan]{},
+            refs: [ref_spec.RefSpec]{},
+            adapters: [env_model.AdapterPlan]{},
             table: table.copy(),
-            label: JETPACK_PROMPT_LABEL,
-            prompt_path: PromptPathMode.Short,
-            prompt_strip: PromptStripMode.Off,
-            dev_services: [DevServicePlan]{},
-            secrets: [SecretSpec]{},
-            environment: EnvironmentFacts{},
+            label: syntax_registry.JETPACK_PROMPT_LABEL,
+            prompt_path: env_plans.PromptPathMode.Short,
+            prompt_strip: env_plans.PromptStripMode.Off,
+            dev_services: [env_model.DevServicePlan]{},
+            secrets: [env_model.SecretSpec]{},
+            environment: env_plans.EnvironmentFacts{},
         }
     }
 
     // The reference an adapter realization is recorded under.
-    adapter_reference: fn(adapter: AdapterPlan) -> String {
+    adapter_reference: fn(adapter: env_model.AdapterPlan) -> String {
         "adapt:{adapter.name}:{adapter.source}"
     }
 }
@@ -57,19 +72,19 @@ RunPlan: struct {
 // Environment and workspace commands run from a project subdirectory keep
 // this one root so planning, trust, dotenv composition, managed state, and
 // explicit refs share the same project identity.
-cli_project_env_root: fn(cache: ^WorkspaceDeclarationCache, start: String) -[IO, FS, Env, Exec, Time.Wait, State]> String {
-    cli_project_root(^cache, start)
+cli_project_env_root: fn(cache: ^authority.WorkspaceDeclarationCache, start: String) -[IO, FS, Env, Exec, Time.Wait, State]> String {
+    workspace_sources.cli_project_root(^cache, start)
 }
 
 // Build a plan from the project `env.jet` (the no-explicit-ref path).
-cli_load_project_plan: fn(cache: ^WorkspaceDeclarationCache, theme: Theme, *, requested_preset: String?{None}, requested_environment: String?{None}) -[IO, FS, Env, Exec, Net, Time.Wait, State]> RunPlan CLIError! {
-    cwd: cli_current_dir()
+cli_load_project_plan: fn(cache: ^authority.WorkspaceDeclarationCache, theme: terminal.Theme, *, requested_preset: String?{None}, requested_environment: String?{None}) -[IO, FS, Env, Exec, Net, Time.Wait, State]> RunPlan cli_error.CLIError! {
+    cwd: workspace_sources.cli_current_dir()
     dir: cli_project_env_root(^cache, cwd)
-    src: files.read(EnvFile.path_in(dir)) !! {
-        theme.error("nothing to do", "no ref was given and there is no {ENV_FILE} here.", "try `jet run fastfetch@jetpack`, or `jet add <ref>` first.")
-        return Err(CLIError.Reported(EXIT_USAGE))
+    src: files.read(env_directives.EnvFile.path_in(dir)) !! {
+        theme.error("nothing to do", "no ref was given and there is no {syntax_registry.ENV_FILE} here.", "try `jet run fastfetch@jetpack`, or `jet add <ref>` first.")
+        return Err(cli_error.CLIError.Reported(exit_codes.EXIT_USAGE))
     }
-    if envmodel_is_module_surface(src) {
+    if env_plan_builder.envmodel_is_module_surface(src) {
         return cli_typed_plan(theme, src, dir, requested_preset, requested_environment)!
     }
     if requested_environment == .Val(name) {
@@ -79,11 +94,11 @@ cli_load_project_plan: fn(cache: ^WorkspaceDeclarationCache, theme: Theme, *, re
             "the explicit selector applies to typed `env.<name>` modules",
             "select a declared `env.<name>` module with `--env <name>`, or omit `--env`",
         )
-        return Err(CLIError.Reported(EXIT_USAGE))
+        return Err(cli_error.CLIError.Reported(exit_codes.EXIT_USAGE))
     }
-    env_file: EnvFile.parse(src)
+    env_file: env_directives.EnvFile.parse(src)
     ^table: env_file.source_table()
-    cli_ensure_builtin_sources(^table)
+    workspace_sources.cli_ensure_builtin_sources(^table)
     refs: cli_classify_all(theme, env_file.refs(), table)!
     ^plan: RunPlan.empty(dir, table)
     plan.refs = refs
@@ -99,13 +114,13 @@ cli_push_package_ref: fn(refs: ^[String], package: String) {
 // Evaluate the typed `module { … }` env surface (U3/U6/U8) into a plan.
 // Source refs merge across modules, `Pkg` sugar resolves to
 // `package@source` refs, and the merged `prompt` becomes the shell label.
-cli_typed_plan: fn(theme: Theme, src: String, dir: String, requested_preset: String?, requested_environment: String?) -[IO, FS, Env, Exec, Net, Time.Wait, State]> RunPlan CLIError! {
-    plan: envmodel_evaluate_env(src, dir, requested_preset: requested_preset, requested_environment: requested_environment) !! {
-        term.eprint(diagnostic_render_all(ENV_FILE, src, [Diagnostic]{err.diagnostic.copy()}, false))
-        return Err(CLIError.Reported(EXIT_USAGE))
+cli_typed_plan: fn(theme: terminal.Theme, src: String, dir: String, requested_preset: String?, requested_environment: String?) -[IO, FS, Env, Exec, Net, Time.Wait, State]> RunPlan cli_error.CLIError! {
+    plan: env_plan_builder.envmodel_evaluate_env(src, dir, requested_preset: requested_preset, requested_environment: requested_environment) !! {
+        term.eprint(diagnostic_render.diagnostic_render_all(syntax_registry.ENV_FILE, src, [foundation.Diagnostic]{err.diagnostic.copy()}, false))
+        return Err(cli_error.CLIError.Reported(exit_codes.EXIT_USAGE))
     }
     ^table: plan.table.copy()
-    cli_ensure_builtin_sources(^table)
+    workspace_sources.cli_ensure_builtin_sources(^table)
     // A formatter package, the selected preset's packages, the language
     // expansion's packages, integration packages, and the catalog package of
     // an enabled service with no explicit `run:` all realize like the
@@ -126,7 +141,7 @@ cli_typed_plan: fn(theme: Theme, src: String, dir: String, requested_preset: Str
     }
     loop service in plan.dev_services {
         if service.enable && service.run == None {
-            if services_catalog_pkg_ref(service.name) == .Val(package) {
+            if service_catalog.services_catalog_pkg_ref(service.name) == .Val(package) {
                 cli_push_package_ref(^package_refs, package)
             }
         }
@@ -138,12 +153,12 @@ cli_typed_plan: fn(theme: Theme, src: String, dir: String, requested_preset: Str
             refs: refs,
             adapters: plan.adapters.copy(),
             table: table,
-            label: plan.prompt.copy() ?? JETPACK_PROMPT_LABEL,
+            label: plan.prompt.copy() ?? syntax_registry.JETPACK_PROMPT_LABEL,
             prompt_path: plan.prompt_path,
             prompt_strip: plan.prompt_strip,
             dev_services: plan.dev_services.copy(),
             secrets: plan.secrets.copy(),
-            environment: EnvironmentFacts{
+            environment: env_plans.EnvironmentFacts{
                 environment_names: plan.environment_names.copy(),
                 active_environment: plan.active_environment.copy(),
                 active_environment_provenance: plan.active_environment_provenance.copy(),
@@ -168,12 +183,12 @@ cli_typed_plan: fn(theme: Theme, src: String, dir: String, requested_preset: Str
 
 // Classify a sequence of `package@source` refs against `table`, printing the
 // first failure and exiting 2.
-cli_classify_all: fn(theme: Theme, raws: [String], table: SourceTable) -[IO, Time.Wait, State]> [RefSpec] CLIError! {
-    ^refs: [RefSpec]{}
+cli_classify_all: fn(theme: terminal.Theme, raws: [String], table: ref_spec.SourceTable) -[IO, Time.Wait, State]> [ref_spec.RefSpec] cli_error.CLIError! {
+    ^refs: [ref_spec.RefSpec]{}
     loop raw in raws {
-        spec: RefSpec.classify_in(raw, table) !! {
-            cli_ref_error(theme, err)
-            return Err(CLIError.Reported(EXIT_USAGE))
+        spec: ref_spec.RefSpec.classify_in(raw, table) !! {
+            ref_error_report.cli_ref_error(theme, err)
+            return Err(cli_error.CLIError.Reported(exit_codes.EXIT_USAGE))
         }
         refs.push(spec)
     }

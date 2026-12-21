@@ -1,22 +1,29 @@
 use time: core.time
 
+// Fails at its call, so the caller's `!` unwinds the caller.
+stop: fn(why: ^^String) Err! { Err(why) }
+
 fast_failing_scope: fn() Err! {
-    _worker: #Task {
+    worker: #Task {
         time.sleep(10s)
     }
-    Err("fast")
+    stop("fast")!
+    worker.join()!
 }
 
 slow_failing_scope: fn() Err! {
-    _worker: #Task {
+    worker: #Task {
         #Shield {
             time.sleep(1200ms)
         }
     }
-    Err("slow")
+    // Give the child time to enter its shield.
+    time.sleep(40ms)
+    stop("slow")!
+    worker.join()!
 }
 
 run: fn() {
-    if fast_failing_scope() == .Err(msg) { print("fast_unwind: {msg}") }
-    if slow_failing_scope() == .Err(msg) { print("slow_unwind: {msg}") }
+    if fast_failing_scope() == .Err(_) { print("fast_unwind: err") }
+    if slow_failing_scope() == .Err(_) { print("slow_unwind: err") }
 }

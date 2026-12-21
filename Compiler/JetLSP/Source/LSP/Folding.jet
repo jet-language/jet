@@ -2,11 +2,15 @@
 // so a brace inside a string or comment never folds, and runs of line
 // comments and `use` lines.
 use {
-    jet_foundation.[COMMENT_PREFIX, Span, foundation_byte_text, foundation_json_quote]
-    jet_lexer.[Lexed, TOKEN_BLOCK_COMMENT, TOKEN_LBRACE, TOKEN_RBRACE]
+    syntax_registry: jet_foundation.syntax_registry
+    lexer: jet_lexer.shared
+}
+use {
+    foundation: jet_foundation.common
+    json: jet_foundation.json
 }
 
-LSPFoldingRange: struct {
+Range2: struct {
     start_line: Int,
     start_character: Int,
     end_line: Int,
@@ -14,60 +18,34 @@ LSPFoldingRange: struct {
     kind: String,
 }
 
-lsp_folding_range_json: fn(fold: LSPFoldingRange) -> String {
-    "{{\"startLine\":{fold.start_line},\"startCharacter\":{fold.start_character},\"endLine\":{fold.end_line},\"endCharacter\":{fold.end_character},\"kind\":{foundation_json_quote(fold.kind)}}}"
-}
-
-lsp_compute_folding_ranges: fn(src: String, lexed: Lexed) -> [LSPFoldingRange] {
-    bytes: src.bytes()
-    table: lsp_line_table_bytes(bytes)
-    ^folds: [LSPFoldingRange]{}
-    ^open: [Int]{}
-    loop token in lexed.tokens {
-        if token.kind == TOKEN_LBRACE { open.push(token.span.start) }
-        if token.kind == TOKEN_RBRACE {
-            if open.pop() == .Val(start) {
-                lsp_push_fold(bytes, table, start, token.span.start, "region", ^folds)
-            }
-        }
-        if token.kind == TOKEN_BLOCK_COMMENT {
-            lsp_push_fold(bytes, table, token.span.start, token.span.end, "comment", ^folds)
-        }
-    }
-    lsp_line_group_folds(src, table.lines, COMMENT_PREFIX, "comment", ^folds)
-    lsp_line_group_folds(src, table.lines, "use ", "imports", ^folds)
-    folds.sort_by(fn(left: LSPFoldingRange, right: LSPFoldingRange) { (left.start_line <=> right.start_line).then(left.start_character <=> right.start_character).then(left.end_line <=> right.end_line) })
-    folds
-}
-
-lsp_push_fold: fn(bytes: [U8], table: LineTable, start: Int, end: Int, kind: String, folds: ^[LSPFoldingRange]) {
-    first: lsp_byte_offset_in_table(bytes, table, start)
-    last: lsp_byte_offset_in_table(bytes, table, end)
+push_fold: fn(bytes: [U8], table: shared.LineTable, start: Int, end: Int, kind: String, folds: ^[Range2]) {
+    first: shared.byte_offset_in_table(bytes, table, start)
+    last: shared.byte_offset_in_table(bytes, table, end)
     if last.line > first.line {
-        folds.push(LSPFoldingRange{start_line: first.line, start_character: first.character, end_line: last.line, end_character: last.character, kind: kind.copy()})
+        folds.push(Range2{start_line: first.line, start_character: first.character, end_line: last.line, end_character: last.character, kind: kind.copy()})
     }
 }
 
 // The byte offset of a line's first character that is not a space or tab.
-lsp_indent_end: fn(bytes: [U8], line: Span) -> Int {
+indent_end2: fn(bytes: [U8], line: foundation.Span) -> Int {
     ^at: line.start
     loop at < line.end && (bytes[at] == (U8{32}) || bytes[at] == (U8{9})) { at += 1 }
     at
 }
 
-lsp_line_starts_with: fn(src: String, line: Span, prefix: String) -> Bool {
+line_starts_with: fn(src: String, line: foundation.Span, prefix: String) -> Bool {
     bytes: src.bytes()
-    start: lsp_indent_end(bytes, line)
-    start + prefix.count_bytes() <= line.end && foundation_byte_text(bytes, start, start + prefix.count_bytes()) == prefix
+    start: indent_end2(bytes, line)
+    start + prefix.count_bytes() <= line.end && foundation.byte_text(bytes, start, start + prefix.count_bytes()) == prefix
 }
 
 // A run of two or more lines starting with `prefix` folds from the first
 // line's text to the end of the last.
-lsp_line_group_folds: fn(src: String, lines: [Span], prefix: String, kind: String, folds: ^[LSPFoldingRange]) {
+line_group_folds: fn(src: String, lines: [foundation.Span], prefix: String, kind: String, folds: ^[Range2]) {
     bytes: src.bytes()
     ^run_start: -1
     loop index in 0..<(lines.len() + 1) {
-        matched: index < lines.len() && lsp_line_starts_with(src, lines[index], prefix)
+        matched: index < lines.len() && line_starts_with(src, lines[index], prefix)
         if matched {
             if run_start < 0 { run_start = index }
             skip
@@ -76,15 +54,43 @@ lsp_line_group_folds: fn(src: String, lines: [Span], prefix: String, kind: Strin
             first: lines[run_start]
             last: lines[index - 1]
             folds.push(
-                LSPFoldingRange{
+                Range2{
                     start_line: run_start,
-                    start_character: lsp_utf16_length(bytes, first.start, lsp_indent_end(bytes, first)),
+                    start_character: shared.utf16_length(bytes, first.start, indent_end2(bytes, first)),
                     end_line: index - 1,
-                    end_character: lsp_utf16_length(bytes, last.start, last.end),
+                    end_character: shared.utf16_length(bytes, last.start, last.end),
                     kind: kind.copy(),
                 },
             )
         }
         run_start = -1
     }
+}
+
+shared: module {
+range_json2: fn(fold: Range2) -> String {
+    "{{\"startLine\":{fold.start_line},\"startCharacter\":{fold.start_character},\"endLine\":{fold.end_line},\"endCharacter\":{fold.end_character},\"kind\":{json.quote2(fold.kind)}}}"
+}
+
+compute_folding_ranges: fn(src: String, lexed: lexer.Lexed) -> [Range2] {
+    bytes: src.bytes()
+    table: line_table_bytes(bytes)
+    ^folds: [Range2]{}
+    ^open: [Int]{}
+    loop token in lexed.tokens {
+        if token.kind == lexer.TOKEN_LBRACE { open.push(token.span.start) }
+        if token.kind == lexer.TOKEN_RBRACE {
+            if open.pop() == .Val(start) {
+                push_fold(bytes, table, start, token.span.start, "region", ^folds)
+            }
+        }
+        if token.kind == lexer.TOKEN_BLOCK_COMMENT {
+            push_fold(bytes, table, token.span.start, token.span.end, "comment", ^folds)
+        }
+    }
+    line_group_folds(src, table.lines, syntax_registry.COMMENT_PREFIX, "comment", ^folds)
+    line_group_folds(src, table.lines, "use ", "imports", ^folds)
+    folds.sort_by(fn(left: Range2, right: Range2) { (left.start_line <=> right.start_line).then(left.start_character <=> right.start_character).then(left.end_line <=> right.end_line) })
+    folds
+}
 }

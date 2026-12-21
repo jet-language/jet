@@ -3,13 +3,19 @@
 // Command `--json` failures put this report inside their `jet.status/v1`
 // envelope. CLI diagnostics carry no source text, so no span becomes a line
 // and column here.
+use {
+    foundation: jet_foundation.common
+    diagnostics: jet_foundation.diagnostics
+    diagnostic_record: jet_foundation.record_mod
+    reporting: jetpack_foundation.report
+}
 
-cli_diagnostic_report: fn(code: String, what: String, why: String, fix: String) -[FS, Env]> ReportEnvelope {
-    cli_diagnostic_to_report(diagnostic_from_registry(code, None, what, why, fix), ReportPath.from_process(""))
+cli_diagnostic_report: fn(code: String, what: String, why: String, fix: String) -[FS, Env]> reporting.Envelope {
+    cli_diagnostic_to_report(diagnostics.diagnostic_from_registry(code, None, what, why, fix), reporting.Path2.from_process(""))
 }
 
 // The report of `diagnostic`, whose span indexes the text of `file`.
-cli_diagnostic_to_report: fn(diagnostic: Diagnostic, file: ReportPath) -> ReportEnvelope {
+cli_diagnostic_to_report: fn(diagnostic: foundation.Diagnostic, file: reporting.Path2) -> reporting.Envelope {
     moment: if diagnostic.moment == {
         .Compile -> "compile"
         .Run -> "run"
@@ -17,22 +23,22 @@ cli_diagnostic_to_report: fn(diagnostic: Diagnostic, file: ReportPath) -> Report
         .Tool -> "tool"
     }
     named: file.as_str()
-    ^snapshot: ReportOrigin?{None}
-    ^origin: DiagnosticRecordOrigin?{None}
+    ^snapshot: reporting.Origin?{None}
+    ^origin: diagnostic_record.DiagnosticRecordOrigin?{None}
     if diagnostic.origin == .Val(placed) {
         ^path: String?{None}
         if named != "" { path = Val(named) }
         snapshot = Val(cli_report_origin(named, placed.revision))
-        origin = Val(DiagnosticRecordOrigin{path: path, source_digest: placed.revision.copy()})
+        origin = Val(diagnostic_record.DiagnosticRecordOrigin{path: path, source_digest: placed.revision.copy()})
     }
-    paths: diagnostic_repair_paths(diagnostic)
-    record: diagnostic_record(diagnostic, named, origin, paths, paths)
-    ^report: ReportEnvelope.new(moment, record.severity, record.code, record.message, record.why, record.fix)
-    report.tier = diagnostic_tier_word(diagnostic)
+    paths: diagnostic_record.diagnostic_repair_paths(diagnostic)
+    record: diagnostic_record.diagnostic_record(diagnostic, named, origin, paths, paths)
+    ^report: reporting.Envelope.new(moment, record.severity, record.code, record.message, record.why, record.fix)
+    report.tier = diagnostic_record.diagnostic_tier_word(diagnostic)
     if diagnostic.applicability == .Val(applicability) {
         report.applicability = Val(if applicability == {
-            .Safe -> FixApplicability.Safe
-            .Suggested -> FixApplicability.Suggested
+            .Safe -> reporting.FixApplicability.Safe
+            .Suggested -> reporting.FixApplicability.Suggested
         })
     }
     report.denial_kind = diagnostic.denial_kind.copy()
@@ -41,21 +47,21 @@ cli_diagnostic_to_report: fn(diagnostic: Diagnostic, file: ReportPath) -> Report
     report.nearest_granting_scope = diagnostic.nearest_granting_scope.copy()
     report.detail = diagnostic.detail.copy()
     if record.span == .Val(span) {
-        report.span = Val(ReportSpan.new(span.file, span.start, span.end))
+        report.span = Val(reporting.Span2.new(span.file, span.start, span.end))
     }
     if record.origin != None { report.origin = snapshot }
     if diagnostic.safety == .Val(safety) {
         loop edit in record.fix_edits {
-            report.push_fix_edit(ReportEdit.new(ReportSpan.new(edit.span.file, edit.span.start, edit.span.end), edit.new_text, safety)) !! panic("a registry edit is valid for its report")
+            report.push_fix_edit(reporting.Edit.new(reporting.Span2.new(edit.span.file, edit.span.start, edit.span.end), edit.new_text, safety)) !! panic("a registry edit is valid for its report")
         }
     }
     if diagnostic.no_fix_reason == .Val(reason) {
-        report.set_no_fix_reason(NoFixReason.new(reason.kind, reason.next ?? record.fix)) !! panic("a registry no-fix reason is valid for its report")
+        report.set_no_fix_reason(reporting.NoFixReason.new(reason.kind, reason.next ?? record.fix)) !! panic("a registry no-fix reason is valid for its report")
     }
     loop cause in diagnostic.cause {
-        ^projected: ReportCause.new(cause.code)
+        ^projected: reporting.Cause.new(cause.code)
         if cause.span == .Val(span) {
-            projected.span = Val(ReportSpan.new(named, span.start, span.end))
+            projected.span = Val(reporting.Span2.new(named, span.start, span.end))
             if diagnostic.origin == .Val(placed) {
                 projected.origin = Val(cli_report_origin(named, placed.revision))
             }
@@ -67,8 +73,8 @@ cli_diagnostic_to_report: fn(diagnostic: Diagnostic, file: ReportPath) -> Report
 
 // The origin a report names: the batch's file, if it has one, and the digest
 // of the bytes it checked.
-cli_report_origin: fn(named: String, digest: String) -> ReportOrigin {
+cli_report_origin: fn(named: String, digest: String) -> reporting.Origin {
     ^path: String?{None}
     if named != "" { path = Val("{named}") }
-    ReportOrigin{path: path, source_digest: "{digest}"}
+    reporting.Origin{path: path, source_digest: "{digest}"}
 }

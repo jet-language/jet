@@ -1,0 +1,49 @@
+use {
+    files: core.files
+    process: core.process
+    native_sandbox: "NativeSandbox.jet"
+}
+
+run: fn() {
+    root: files.cwd() !! panic("{err}")
+    shell: native_sandbox.foundation_sandbox_program("sh") ?? panic("sh is required")
+    source: "{root}/source"
+    output: "{root}/output"
+    extra: "{root}/extra"
+    mounts: [native_sandbox.Mount]{
+        native_sandbox.Mount{source: shell.copy(), destination: "/tools/shell"},
+        native_sandbox.Mount{source: "{root}/tools", destination: "/assets"},
+        native_sandbox.Mount{source: extra.copy(), destination: "/extra"},
+    }
+    script: "test \"$PWD\" = /work/source && test \"$JET_BUILD_OUTPUT\" = /work/output && test \"$0\" = --tool=/tools/shell && test -x /tools/shell && read -r a < input && read -r b < /assets/input && read -r c < /extra && ! (printf bad > input) && ! (printf bad > /assets/input) && ! (printf bad > /extra) && printf '%s' \"$a $b $c\" > \"$JET_BUILD_OUTPUT/result\" && printf '%s' \"$a $b $c\""
+    programs: [{path: String, at: Int, flag: String}]{{path: shell.copy(), at: 3, flag: "--tool="}}
+    separate: native_sandbox.foundation_native_sandbox_command(shell, ["-c", script, "placeholder"], source, Val(output), [String:String]{"JET_BUILD_OUTPUT": "/wrong"}, false, mounts, programs, None) !! panic(err.message())
+    nested: [native_sandbox.Mount]{native_sandbox.Mount{source: extra.copy(), destination: "/work/input"}}
+    workspace: native_sandbox.foundation_native_sandbox_command(shell, ["-c", "test \"$PWD\" = /work && read -r a < input && ! (printf bad > input) && printf '%s' \"$a\" > result && printf '%s' \"$a\""], source, None, [String:String]{}, false, nested, [], None) !! panic(err.message())
+    batch: process.run_all([ProcessSpec]{separate.spec.copy(), workspace.spec.copy()}, 2) !! panic("{err}")
+    first: batch[0] !! panic("{err}")
+    second: batch[1] !! panic("{err}")
+    if !first.success { panic(first.errors) }
+    if !second.success { panic(second.errors) }
+    projected: native_sandbox.foundation_native_sandbox_finish(separate, first) !! panic(err.message())
+    writable: native_sandbox.foundation_native_sandbox_finish(workspace, second) !! panic(err.message())
+    status: process.sandbox_status()
+    native: native_sandbox.foundation_native_sandbox_status()
+    if !native.available || native.mechanism != status.backend || native.policy != status.policy { panic("status diverged from Core") }
+    if writable.policy != status.policy || projected.policy != process.ProcessSandboxStatus.linux_policy(true, false) || projected.mechanism != first.backend { panic("incorrect enforcement receipt") }
+    print("projected {first.output}")
+    print("workspace {second.output}")
+    if native_sandbox.foundation_native_sandbox_finish(separate, second) == .Ok(_) { panic("accepted a different batch member") }
+    tighter: separate.spec.copy().output_limit(1024).run_checked() !! panic("{err}")
+    if native_sandbox.foundation_native_sandbox_finish(separate, tighter) == .Ok(_) { panic("accepted different limits") }
+    print("receipt mismatch refused")
+
+    rights: Authority.from_rights(["Exec", "FS.Read(\"{source}\")", "FS(\"{output}\")"])
+    invalid: process.sandbox(rights).remap(source, as: "/src").remap(output, as: "/src/out")
+    if process.cmd([shell.copy()]).under(invalid).plan() == .Err(.PermissionDenied(_)) {} else { panic("writable child of a read-only mount") }
+    bin: files.dirname(shell)
+    shadow: process.sandbox(Authority.from_rights(["Exec(\"{shell}\")", "FS.Read(\"{bin}\")", "FS.Read(\"{extra}\")"]))
+        .remap(bin, as: "/tools").remap(extra, as: "/tools/{files.basename(shell)}")
+    if process.cmd([shell]).under(shadow).plan() == .Err(.PermissionDenied(_)) {} else { panic("shadowed the authorized executable") }
+    print("conflicts refused")
+}

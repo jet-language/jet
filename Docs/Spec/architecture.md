@@ -172,7 +172,7 @@ class and semantic home (enforced by `Tests/Guards/architecture_rows.jet`):
 | `core.files.path` | Mixed | `Core/Files/Path.jet` owns path construction and string math; existence queries are file-bound. |
 | `core.files.sealed` | Host | `Core/Files/Sealed.jet` seals and opens whole files with `core.crypto`'s chunk engine, publishing through a private temporary. |
 | `core.files.toolchain` | Host | `Core/Files/Toolchain.jet` is the toolchain-private held-directory seam; every call works through held descriptors. |
-| `core.game` | Intrinsic | `Core/Game/Game.jet`: scene, replay and backend are compiler-owned handles; the runtime owns frame scheduling and presentation. |
+| `core.game` | Mixed | `Core/Game/Game.jet` owns scenes, replay, frame schedule validation and callback execution. The runtime supplies timing and frame observation. |
 | `core.game.wav` | Jet | `Core/Game/Wav.jet` reads and writes bounded PCM16 and float32 WAV files as game assets, with no audio processing. |
 | `core.git` | Host | `Core/Git/Git.jet` runs git command blocks in a work tree. |
 | `core.grammar` | Jet | `Core/Grammar/Grammar.jet` owns typed grammar definitions, parse trees and DSL-literal lowering. |

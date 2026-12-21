@@ -182,9 +182,9 @@ pkcs7_get_content_info_type: fn(data: [U8], p: ^Int, end: Int) -> {seq_end: Int,
 
 /// A DigestAlgorithmIdentifier: its OID, which must name a known digest.
 pkcs7_get_digest_algorithm: fn(data: [U8], p: ^Int, end: Int) -> asn1.ASN1Buf PKCS7Error! {
-    found: asn1.get_alg(data, ^p, end) !! return Err(.InvalidAlg(Val(err)))
-    if oids.md_alg(data, found.alg) == .Err(_) { return Err(.InvalidAlg(None)) }
-    Ok(found.alg.copy())
+    found: asn1.get_alg_null(data, ^p, end) !! return Err(.InvalidAlg(Val(err)))
+    if oids.md_alg(data, found) == .Err(_) { return Err(.InvalidAlg(None)) }
+    Ok(found)
 }
 
 /// The digestAlgorithms SET, which must hold exactly one algorithm.
@@ -233,7 +233,7 @@ pkcs7_get_signer_info: fn(data: [U8], p: ^Int, end: Int, alg: asn1.ASN1Buf) -> P
     // Authenticated attributes change what is signed (RFC 2315 section
     // 9.3); this reader verifies plain digests only.
     if pkcs7_peek(data, p, info_end, PKCS7_CONTEXT_0) { return Err(.FeatureUnavailable) }
-    sig_alg: asn1.get_alg(data, ^p, info_end) !! return Err(.InvalidSignerInfo(Val(err)))
+    sig_alg: asn1.get_alg_null(data, ^p, info_end) !! return Err(.InvalidSignerInfo(Val(err)))
     sig_len: asn1.get_tag(data, ^p, info_end, asn1.ASN1_OCTET_STRING) !! return Err(.InvalidSignerInfo(Val(err)))
     sig: asn1.ASN1Buf{tag_id: asn1.ASN1_OCTET_STRING, p: p, len: sig_len}
     p += sig_len
@@ -249,7 +249,7 @@ pkcs7_get_signer_info: fn(data: [U8], p: ^Int, end: Int, alg: asn1.ASN1Buf) -> P
         issuer: issuer,
         issuer_raw: issuer_raw,
         alg_identifier: alg_identifier,
-        sig_alg_identifier: sig_alg.alg.copy(),
+        sig_alg_identifier: sig_alg,
         sig: sig,
     })
 }
@@ -388,6 +388,9 @@ priv pkcs7_test_content_info: fn(signed_data: [U8]) -> [U8] {
 }
 
 #Test("malformed and unsupported messages are refused with their cause") {
+    bad_params: [U8]{0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01, 0x02, 0x00}
+    ^offset: 0
+    assert(pkcs7_get_digest_algorithm(bad_params, ^offset, bad_params.len()) == .Err(.InvalidAlg(Val(.InvalidData))), "an empty INTEGER is not NULL")
     assert(pkcs7_parse_der([U8]{}) == .Err(.InvalidFormat(_)), "an empty input is no message")
     ^trailing: pkcs7_test_signed_data(U8{1})
     trailing.push(U8{0x00})

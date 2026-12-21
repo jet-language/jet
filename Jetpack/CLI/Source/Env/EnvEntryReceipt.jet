@@ -9,6 +9,24 @@ use {
     sys: core.sys
     time: core.time
     crypto: core.crypto
+    env_fingerprint: jet_env_model.definition_fingerprint
+    env_names: jet_environment_names
+    lock_data: jet_pkg_model.record
+    ref_spec: jet_pkg_model.ref_spec
+    store_model: jet_pkg_model.shared6
+    terminal: jetpack_foundation.terminal
+    trust_hash: jetpack_trust.environment_hash
+    cli_error: "../CLIError.jet"
+    cli_flags: "../Dispatch/Flags.jet"
+    compose_env: "ComposeEnv.jet"
+    project_plans: "../Realize/ProjectPlan.jet"
+    realize_refs: "../Realize/RealizeRefs.jet"
+    cache_identity: "../../../Provider/Source/Core/CacheIdentity.jet"
+    provider_dispatch: "../../../Provider/Source/Core/ProviderDispatch.jet"
+    realizations: "../../../Provider/Source/Core/Realized.jet"
+    environment_stamp: "../../../Store/Source/Hangar/EnvironmentStamp.jet"
+    realize_verified: "../../../Store/Source/Hangar/RealizeVerified.jet"
+    seal_record: "../../../Store/Source/Seal/SealRecord.jet"
 }
 
 ENV_ENTRY_RECEIPT_HEADER: "jetpack-env-entry-v4"
@@ -18,7 +36,7 @@ ENV_ENTRY_RECEIPT_NAME: "env-entry"
 EnvEntryReceipt: struct {
     stamp: String,
     secret_identity: String,
-    packages: [EnvironmentSelection],
+    packages: [environment_stamp.EnvironmentSelection],
 }
 
 // The canonical receipt path under the project's managed folder.
@@ -27,7 +45,7 @@ cli_env_entry_receipt_path: fn(project_dir: String) -> String {
 }
 
 // Reference, name, version, output, metadata.
-cli_env_selection_order: fn(left: EnvironmentSelection, right: EnvironmentSelection) -> Ordering {
+cli_env_selection_order: fn(left: environment_stamp.EnvironmentSelection, right: environment_stamp.EnvironmentSelection) -> Ordering {
     (left.reference <=> right.reference)
         .then(left.name <=> right.name)
         .then(left.version <=> right.version)
@@ -35,9 +53,9 @@ cli_env_selection_order: fn(left: EnvironmentSelection, right: EnvironmentSelect
         .then(left.metadata <=> right.metadata)
 }
 
-cli_canonical_env_entry: fn(packages: [EnvironmentSelection]) -> [EnvironmentSelection] {
+cli_canonical_env_entry: fn(packages: [environment_stamp.EnvironmentSelection]) -> [environment_stamp.EnvironmentSelection] {
     ^sorted: packages
-    sorted.sort_by(fn(left: EnvironmentSelection, right: EnvironmentSelection) { cli_env_selection_order(left, right) })
+    sorted.sort_by(fn(left: environment_stamp.EnvironmentSelection, right: environment_stamp.EnvironmentSelection) { cli_env_selection_order(left, right) })
     sorted
 }
 
@@ -58,12 +76,12 @@ cli_read_env_entry_receipt: fn(project_dir: String) -[FS]> EnvEntryReceipt? {
             next_line = 3
         }
     }
-    ^packages: [EnvironmentSelection]{}
+    ^packages: [environment_stamp.EnvironmentSelection]{}
     loop index in next_line..<lines.len() {
         fields: lines[index].split("\t").to_list()
         if fields.len() != 5 { return None }
         if fields[0] == "" || fields[1] == "" || fields[3] == "" || fields[4] == "" { return None }
-        packages.push(EnvironmentSelection{reference: fields[0].copy(), name: fields[1].copy(), version: fields[2].copy(), output_hash: fields[3].copy(), metadata: fields[4].copy()})
+        packages.push(environment_stamp.EnvironmentSelection{reference: fields[0].copy(), name: fields[1].copy(), version: fields[2].copy(), output_hash: fields[3].copy(), metadata: fields[4].copy()})
     }
     Val(EnvEntryReceipt{stamp: stamp_line.after.copy(), secret_identity: secret_identity, packages: cli_canonical_env_entry(packages)})
 }
@@ -78,15 +96,15 @@ cli_has_line_separator: fn(text: String) -> Bool {
 
 // Write the receipt through an exclusive temporary, fsync it, then rename it
 // over the receipt. A failed write removes its temporary.
-cli_write_env_entry_receipt: fn(project_dir: String, stamp: String, secret_identity: String, packages: [EnvironmentSelection]) -[FS, Env, Time]> CLIError! {
+cli_write_env_entry_receipt: fn(project_dir: String, stamp: String, secret_identity: String, packages: [environment_stamp.EnvironmentSelection]) -[FS, Env, Time]> cli_error.CLIError! {
     if stamp == "" || cli_has_line_separator(stamp) || secret_identity == "" || cli_has_line_separator(secret_identity) {
-        return Err(CLIError.InvalidData("environment entry identity cannot contain line separators"))
+        return Err(cli_error.CLIError.InvalidData("environment entry identity cannot contain line separators"))
     }
     loop package in packages {
         fields: [String]{package.reference.copy(), package.name.copy(), package.version.copy(), package.output_hash.copy(), package.metadata.copy()}
         loop field in fields {
             if cli_has_line_separator(field) {
-                return Err(CLIError.InvalidData("environment entry package fields cannot contain line separators"))
+                return Err(cli_error.CLIError.InvalidData("environment entry package fields cannot contain line separators"))
             }
         }
     }
@@ -106,7 +124,7 @@ cli_write_env_entry_receipt: fn(project_dir: String, stamp: String, secret_ident
 }
 
 // `create_new` is the O_EXCL create the staging file needs.
-cli_publish_receipt: fn(temporary: String, path: String, text: String) -[FS]> CLIError! {
+cli_publish_receipt: fn(temporary: String, path: String, text: String) -[FS]> cli_error.CLIError! {
     ^writer: files.create_new(temporary)!
     writer.write_bytes(text.bytes())!
     writer.fsync()!
@@ -126,22 +144,22 @@ cli_u64_le: fn(value: Int) -> [U8] {
 // The (definition fingerprint, prompt-hook fingerprint) of one entry.
 // Typed plans already carry the exact source graph and lifecycle facts the
 // activation fingerprint uses; legacy `pkg.*` plans keep the parser path.
-cli_environment_entry_definition_fingerprint: fn(project_dir: String, requested_preset: String?, requested_environment: String?, plan: RunPlan, secret_identity: String?) -[FS, Env, Exec, Net, Time.Wait, State]> {definition: String, hook: String?} {
-    hook: if plan.environment.source_files.len() == 0 { env_hook_definition_fingerprint(project_dir, requested_preset: requested_preset, requested_environment: requested_environment) } else { env_hook_definition_fingerprint_from_facts(project_dir, requested_preset, requested_environment, plan.environment) }
+cli_environment_entry_definition_fingerprint: fn(project_dir: String, requested_preset: String?, requested_environment: String?, plan: project_plans.RunPlan, secret_identity: String?) -[FS, Env, Exec, Net, Time.Wait, State]> {definition: String, hook: String?} {
+    hook: if plan.environment.source_files.len() == 0 { env_fingerprint.env_hook_definition_fingerprint(project_dir, requested_preset: requested_preset, requested_environment: requested_environment) } else { env_fingerprint.env_hook_definition_fingerprint_from_facts(project_dir, requested_preset, requested_environment, plan.environment) }
     cli_environment_entry_fingerprint_from_hook(requested_preset, requested_environment, plan, secret_identity, hook)
 }
 
 // `jetpack-env-definition-v3\0` then every field as a little-endian u64
 // length and its bytes: hook fingerprint, semantic hash, preset,
 // environment, `JET_TARGET`, and secret identity.
-cli_environment_entry_fingerprint_from_hook: fn(requested_preset: String?, requested_environment: String?, plan: RunPlan, secret_identity: String?, hook_fingerprint: String?) -[Env]> {definition: String, hook: String?} {
-    semantic: trust_environment_definition_hash(plan.refs, plan.table, plan.secrets, plan.environment)
+cli_environment_entry_fingerprint_from_hook: fn(requested_preset: String?, requested_environment: String?, plan: project_plans.RunPlan, secret_identity: String?, hook_fingerprint: String?) -[Env]> {definition: String, hook: String?} {
+    semantic: trust_hash.trust_environment_definition_hash(plan.refs, plan.table, plan.secrets, plan.environment)
     fields: [String]{
         hook_fingerprint.copy() ?? "",
         semantic,
         requested_preset.copy() ?? "",
         requested_environment.copy() ?? "",
-        sys.get(ENV_JET_TARGET) ?? "",
+        sys.get(env_names.ENV_JET_TARGET) ?? "",
         secret_identity.copy() ?? "",
     }
     ^canonical: "jetpack-env-definition-v3".bytes()
@@ -155,24 +173,24 @@ cli_environment_entry_fingerprint_from_hook: fn(requested_preset: String?, reque
 
 // Fresh cache expectations for every plan member, so a stale composite stamp
 // can still reuse each member that verifies on its own.
-cli_environment_member_expectations: fn(verification: StoreVerification, roots: HangarRoots, project_dir: String, flags: CLIFlags, plan: RunPlan) -[FS, Env, Exec, Net, Time, Time.Wait, Rand, State]> [String:CacheExpectation] {
-    context: cli_provider_ctx(roots, flags, cli_effective_fixtures(flags), Val(project_dir), None, Val(roots))
-    ^expectations: [String:CacheExpectation]{}
+cli_environment_member_expectations: fn(verification: seal_record.StoreVerification, roots: store_model.HangarRoots, project_dir: String, flags: cli_flags.CLIFlags, plan: project_plans.RunPlan) -[FS, Env, Exec, Net, Time, Time.Wait, Rand, State]> [String:realize_verified.CacheExpectation] {
+    context: realize_refs.cli_provider_ctx(roots, flags, realize_refs.cli_effective_fixtures(flags), Val(project_dir), None, Val(roots))
+    ^expectations: [String:realize_verified.CacheExpectation]{}
     loop spec in plan.refs {
-        if provider_cache_expectation(verification, spec, plan.table, context) == .Val(expectation) {
+        if provider_dispatch.provider_cache_expectation(verification, spec, plan.table, context) == .Val(expectation) {
             expectations[spec.raw] = expectation
         }
     }
     loop adapter in plan.adapters {
-        if provider_adapter_cache_expectation(adapter, plan.table, context) == .Ok(expectation) {
-            expectations[RunPlan.adapter_reference(adapter)] = expectation
+        if cache_identity.provider_adapter_cache_expectation(adapter, plan.table, context) == .Ok(expectation) {
+            expectations[project_plans.RunPlan.adapter_reference(adapter)] = expectation
         }
     }
     expectations
 }
 
 // Whether `warm` realizes every plan ref and adapter (with multiplicity).
-cli_warm_realizations_complete: fn(plan: RunPlan, warm: [VerifiedRealization]?) -> Bool {
+cli_warm_realizations_complete: fn(plan: project_plans.RunPlan, warm: [realize_verified.VerifiedRealization]?) -> Bool {
     ^available: [String:Int]{}
     // `warm` is read where the caller holds it: a copy of its leases would
     // own, and close, their held handles.
@@ -196,15 +214,15 @@ cli_warm_realizations_complete: fn(plan: RunPlan, warm: [VerifiedRealization]?) 
 }
 
 // Every ref and adapter reference of a plan, sorted.
-cli_env_entry_plan_references: fn(plan: RunPlan) -> [String] {
+cli_env_entry_plan_references: fn(plan: project_plans.RunPlan) -> [String] {
     ^references: [String]{}
     loop spec in plan.refs { references.push(spec.raw.copy()) }
-    loop adapter in plan.adapters { references.push(RunPlan.adapter_reference(adapter)) }
+    loop adapter in plan.adapters { references.push(project_plans.RunPlan.adapter_reference(adapter)) }
     references.sort()
     references
 }
 
-cli_env_entry_matches_plan: fn(receipt: EnvEntryReceipt, plan: RunPlan) -> Bool {
+cli_env_entry_matches_plan: fn(receipt: EnvEntryReceipt, plan: project_plans.RunPlan) -> Bool {
     ^references: [String]{}
     loop selection in receipt.packages { references.push(selection.reference.copy()) }
     references.sort()
@@ -271,7 +289,7 @@ cli_format_env_changes: fn(previous: [{name: String, version: String}], current:
 
 // Print the ready banner, then record the receipt unless this entry reused
 // an exact one.
-cli_announce_env_ready: fn(theme: Theme, project_dir: String, roots: HangarRoots, warm_reused: Bool, elapsed: time.Duration, definition_fingerprint: String, secret_identity: String, stats: EnvReadyStats) -[IO, FS, Env, Time, Time.Wait, State]> CLIError! {
+cli_announce_env_ready: fn(theme: terminal.Theme, project_dir: String, roots: store_model.HangarRoots, warm_reused: Bool, elapsed: time.Duration, definition_fingerprint: String, secret_identity: String, stats: compose_env.EnvReadyStats) -[IO, FS, Env, Time, Time.Wait, State]> cli_error.CLIError! {
     theme.status(cli_format_env_ready(elapsed, stats.cache_hit_percent()))
     if warm_reused {
         return
@@ -281,14 +299,14 @@ cli_announce_env_ready: fn(theme: Theme, project_dir: String, roots: HangarRoots
 
 // Stamp the realized selections, report what changed since the previous
 // receipt, and rewrite the receipt when anything differs.
-cli_record_env_entry_receipt: fn(theme: Theme, project_dir: String, roots: HangarRoots, definition_fingerprint: String, secret_identity: String, stats: EnvReadyStats) -[IO, FS, Env, Time, Time.Wait, State]> CLIError! {
+cli_record_env_entry_receipt: fn(theme: terminal.Theme, project_dir: String, roots: store_model.HangarRoots, definition_fingerprint: String, secret_identity: String, stats: compose_env.EnvReadyStats) -[IO, FS, Env, Time, Time.Wait, State]> cli_error.CLIError! {
     current: stats.realized_set()
     selections: stats.realized_entries()
-    stamp: store_environment_entry_stamp(roots, project_dir, definition_fingerprint, selections) !! return Err(CLIError.Store(err))
+    stamp: environment_stamp.store_environment_entry_stamp(roots, project_dir, definition_fingerprint, selections) !! return Err(cli_error.CLIError.Store(err))
     if cli_read_env_entry_receipt(project_dir) == .Val(previous) {
         ^previous_display: [{name: String, version: String}]{}
         loop package in previous.packages {
-            version: if package.version == "" { cli_version_from_out(package.name, package.output_hash) ?? "" } else { package.version.copy() }
+            version: if package.version == "" { realize_refs.cli_version_from_out(package.name, package.output_hash) ?? "" } else { package.version.copy() }
             previous_display.push({name: package.name.copy(), version: version})
         }
         if cli_format_env_changes(previous_display, current) == .Val(changes) {
@@ -299,4 +317,81 @@ cli_record_env_entry_receipt: fn(theme: Theme, project_dir: String, roots: Hanga
         }
     }
     cli_write_env_entry_receipt(project_dir, stamp, secret_identity, selections)!
+}
+
+// Whether the previous receipt was written under the same, non-empty secret
+// validation identity, so declared-secret validation can reuse the verified
+// store.
+cli_receipt_secret_matches: fn(receipt: EnvEntryReceipt?, identity: String?) -> Bool {
+    found: receipt.copy() ?? return false
+    current: identity.copy() ?? return false
+    found.secret_identity != "" && found.secret_identity == current
+}
+
+// Replay every lock-pinned Nix admission through the Store authority and
+// fold the checked realizations into `warm`. False when the project lock
+// pins no Nix package; an error when it pins only part of the closure.
+cli_replay_locked_nix: fn(verification: seal_record.StoreVerification, theme: terminal.Theme, roots: store_model.HangarRoots, project_dir: String, refs: [ref_spec.RefSpec], table: ref_spec.SourceTable, offline: Bool, local_nix_catalog: Bool, warm: ^[realize_verified.VerifiedRealization]?) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, State]> Bool cli_error.CLIError! {
+    if lock_data.pkg_lock_load_strict(project_dir) == {
+        .Val(_) -> {}
+        .None -> return Ok(false)
+        .Err(error) -> return Err(cli_error.CLIError.Other("project lock is invalid: {error.message()}"))
+    }
+    ^nix_refs: [ref_spec.RefSpec]{}
+    loop spec in refs {
+        if provider_dispatch.provider_uses_nix_provider_for_project(spec, table, offline, roots.root, Val(project_dir)) {
+            nix_refs.push(spec.copy())
+        }
+    }
+    if nix_refs.len() == 0 { return Ok(false) }
+    ^locked: [ref_spec.RefSpec]{}
+    ^missing_real_nix: false
+    loop spec in nix_refs {
+        pinned: if lock_data.pkg_lock_locked_nix_package_strict(project_dir, spec.raw) == {
+            .Val(_) -> true
+            .None -> false
+            .Err(error) -> {
+                return Err(cli_error.CLIError.Other(error.message()))
+            }
+        }
+        if pinned { locked.push(spec) } else if lock_data.pkg_lock_registry_realization(project_dir, "jetpackage", spec.raw) == None {
+            missing_real_nix = true
+        }
+    }
+    if locked.len() == 0 { return Ok(false) }
+    if missing_real_nix {
+        return Err(cli_error.CLIError.Other("project lock has only a partial Nix closure; refusing catalog fallback"))
+    }
+    ctx: realizations.ProviderCtx{
+        fixtures: None,
+        store_dir: roots.hangar_dir(),
+        offline: offline,
+        project_dir: Val(project_dir.copy()),
+        nix_index: None,
+        nix_roots: Val(roots.copy()),
+        allow_local_nix_catalog: local_nix_catalog,
+    }
+    ^checked: [realize_verified.VerifiedRealization]{}
+    loop spec in locked {
+        realized: realize_verified.store_realize_verified(verification, roots, ctx, realize_verified.RealizeRequest.Package{spec: spec.copy(), table: table.copy()}) !! {
+            return Err(cli_error.CLIError.Other("could not verify locked Nix admission for `{spec.raw}`: {err.message()}"))
+        }
+        checked.push(realized)
+    }
+    // Replayed admissions replace the warm entries for the same reference;
+    // the rest stay where they are.
+    if warm == None { warm = Val([realize_verified.VerifiedRealization]{}) }
+    if warm.in_place() == .Val(existing) {
+        ^replaced: [String]{}
+        loop replacement in checked { replaced.push(replacement.metadata().reference) }
+        ^index: 0
+        loop index < existing.len() {
+            if replaced.contains(existing[index].metadata().reference) {
+                ^_: existing.remove(index, .Slot)
+            } else { index += 1 }
+        }
+        loop replacement in checked.move() { existing.push(replacement) }
+    }
+    theme.detail("verified fully locked Nix admissions")
+    Ok(true)
 }

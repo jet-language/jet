@@ -28,7 +28,7 @@ LEAK_HANDLE_LIBRARY: I64{6}
 // Table capacities and entry strides (all mmap-backed, never on tracked heap).
 LEAK_WITNESS_CHAIN_WORDS: I64{10}
 
-LEAK_HANDLE_CAP: I64{2048}
+LEAK_HANDLE_INITIAL_CAP: I64{2048}
 
 LEAK_HANDLE_STRIDE: I64{160}
 
@@ -40,8 +40,10 @@ LEAK_SHARED_CAP: I64{2048}
 
 LEAK_SHARED_STRIDE: I64{128}
 
-// Maximum Shared cells analyzed in one witness sweep without heap allocation.
+// Workspace budgets, never scan limits: exceeding either fails the sweep.
 LEAK_SHARED_SCAN_CAP: I64{1024}
+
+LEAK_SHARED_EDGE_CAP: I64{16}
 
 // Handle slot states.
 LEAK_HANDLE_EMPTY: I64{0}
@@ -61,11 +63,12 @@ LEAK_SHARED_OFF_PAYLOAD: I64{64}
 
 LEAK_SHARED_OFF_WEAK: I64{88}
 
-// Lazily mapped 4096-byte state page for the extended witness tables:
+// Zero-filled state reserved in the allocator's startup page:
 //   0: handle mutex        8: handle table      16: handle live count
 //  24: provenance mutex   32: provenance table  40: provenance live count
 //  48: shared mutex       56: shared table      64: shared live count
 //  72: forced-enable flag (0 = follow alloc_check_witness_on, 1 = active)
+//  80: incomplete (sticky until isolated reset)   88: handle capacity
 ^leak_witness_root: I64{0}
 
 priv leak_witness_active: fn() -> Bool {
@@ -75,20 +78,24 @@ priv leak_witness_active: fn() -> Bool {
     sync_load(wrapping(root + I64{72})) != I64{0}
 }
 
-priv leak_witness_state: fn() -> I64 {
+leak_witness_state: fn() -> I64 {
     existing: leak_witness_root
     if (existing != I64{0}) { return existing }
-    page: alloc_map_try(I64{4096})
-    if (page == I64{0}) { return I64{0} }
-    thread_zero(page, I64{4096})
-    #Raw("one-time publication of lazily mapped witness state page") {
-        if (leak_witness_root == I64{0}) {
-            leak_witness_root = page
-            return page
-        }
+    // Recording a failed first registration must not itself require a map.
+    state: wrapping(alloc_root + I64{3840})
+    #Raw("entry publishes the same reserved state address before starting user tasks") {
+        leak_witness_root = state
     }
-    alloc_unmap(page, I64{4096})
-    leak_witness_root
+    state
+}
+
+priv leak_witness_mark_incomplete: fn() {
+    sync_store(wrapping(leak_witness_state() + I64{80}), I64{1})
+}
+
+leak_witness_incomplete: fn() -> Bool {
+    root: leak_witness_root
+    root != I64{0} && sync_load(wrapping(root + I64{80})) != I64{0}
 }
 
 // Explicitly enables or disables the extended witness tables for isolated tests.
@@ -105,7 +112,7 @@ priv leak_witness_state: fn() -> I64 {
     sync_mutex_lock(root)
     handles: sync_load(wrapping(root + I64{8}))
     if (handles != I64{0}) {
-        thread_zero(handles, wrapping(LEAK_HANDLE_CAP * LEAK_HANDLE_STRIDE))
+        thread_zero(handles, wrapping(leak_handle_capacity(root) * LEAK_HANDLE_STRIDE))
     }
     sync_store(wrapping(root + I64{16}), I64{0})
     sync_mutex_unlock(root)
@@ -125,6 +132,7 @@ priv leak_witness_state: fn() -> I64 {
     }
     sync_store(wrapping(root + I64{64}), I64{0})
     sync_mutex_unlock(wrapping(root + I64{48}))
+    sync_store(wrapping(root + I64{80}), I64{0})
 }
 
 // Captures up to `count` return addresses along the current frame chain into `out`.
@@ -226,7 +234,11 @@ priv leak_prov_hash: fn(block: I64) -> I64 {
             rt_text_store(wrapping(dentry + I64{40}), reason_len)
             rt_text_store(wrapping(dentry + I64{48}), I64{1})
             sync_store(wrapping(root + I64{40}), wrapping(sync_load(wrapping(root + I64{40})) + I64{1}))
+        } else if !placed {
+            leak_witness_mark_incomplete()
         }
+    } else {
+        leak_witness_mark_incomplete()
     }
     sync_mutex_unlock(lock)
 }
@@ -371,13 +383,23 @@ leak_witness_format_provenance: fn(block: I64, buf: I64, cap: I64, used: I64) ->
 // Foreign handle lifecycle tracking
 // ---------------------------------------------------------------------------
 
-priv leak_handle_table: fn(root: I64) -> I64 {
-    existing: sync_load(wrapping(root + I64{8}))
-    if (existing != I64{0}) { return existing }
-    bytes: wrapping(LEAK_HANDLE_CAP * LEAK_HANDLE_STRIDE)
-    table: alloc_map_try(bytes)
+// All handle table readers hold root's mutex, including reset and reporting.
+priv leak_handle_capacity: fn(root: I64) -> I64 {
+    sync_load(wrapping(root + I64{88}))
+}
+
+priv leak_handle_grow: fn(root: I64, old: I64, capacity: I64) -> I64 {
+    if (capacity > I64{9223372036854775807} /% LEAK_HANDLE_STRIDE /% I64{2}) { return I64{0} }
+    next_cap: if (capacity == I64{0}) { LEAK_HANDLE_INITIAL_CAP } else { wrapping(capacity * I64{2}) }
+    table: alloc_map_try(wrapping(next_cap * LEAK_HANDLE_STRIDE))
     if (table == I64{0}) { return I64{0} }
-    thread_zero(table, bytes)
+    // Anonymous pages start empty. Preserve released and reported slots too.
+    if (old != I64{0}) {
+        bytes: wrapping(capacity * LEAK_HANDLE_STRIDE)
+        rt_text_bytes_copy(table, old, bytes)
+        alloc_unmap(old, bytes)
+    }
+    sync_store(wrapping(root + I64{88}), next_cap)
     sync_store(wrapping(root + I64{8}), table)
     table
 }
@@ -407,11 +429,12 @@ priv leak_handle_kind_text: fn(kind: I64) -> I64 {
     ureason_len: if unsafe_on { sync_load(wrapping(base + I64{168})) } else { I64{0} }
 
     sync_mutex_lock(root)
-    table: leak_handle_table(root)
+    ^table: sync_load(wrapping(root + I64{8}))
+    capacity: leak_handle_capacity(root)
+    ^target: I64{-1}
     if (table != I64{0}) {
-        ^target: I64{-1}
         ^idx: I64{0}
-        loop idx < LEAK_HANDLE_CAP {
+        loop idx < capacity {
             entry: wrapping(table + wrapping(idx * LEAK_HANDLE_STRIDE))
             st: rt_text_word(entry)
             if (st == LEAK_HANDLE_EMPTY) {
@@ -427,23 +450,29 @@ priv leak_handle_kind_text: fn(kind: I64) -> I64 {
             }
             idx = wrapping(idx + I64{1})
         }
-        if (target >= I64{0}) {
-            entry: wrapping(table + wrapping(target * LEAK_HANDLE_STRIDE))
-            prev_st: rt_text_word(entry)
-            rt_text_store(entry, LEAK_HANDLE_LIVE)
-            rt_text_store(wrapping(entry + I64{8}), handle_id)
-            rt_text_store(wrapping(entry + I64{16}), kind)
-            rt_text_store(wrapping(entry + I64{24}), owner_block)
-            rt_text_store(wrapping(entry + I64{32}), if unsafe_on { I64{1} } else { I64{0} })
-            rt_text_store(wrapping(entry + I64{40}), ufile)
-            rt_text_store(wrapping(entry + I64{48}), ufile_len)
-            rt_text_store(wrapping(entry + I64{56}), uline)
-            rt_text_store(wrapping(entry + I64{64}), ureason)
-            rt_text_store(wrapping(entry + I64{72}), ureason_len)
-            leak_witness_capture_frames(wrapping(entry + I64{80}), LEAK_WITNESS_CHAIN_WORDS)
-            if (prev_st != LEAK_HANDLE_LIVE && prev_st != LEAK_HANDLE_REPORTED) {
-                sync_store(wrapping(root + I64{16}), wrapping(sync_load(wrapping(root + I64{16})) + I64{1}))
-            }
+    }
+    if (target < I64{0}) {
+        table = leak_handle_grow(root, table, capacity)
+        target = capacity
+    }
+    if (table == I64{0}) {
+        leak_witness_mark_incomplete()
+    } else {
+        entry: wrapping(table + wrapping(target * LEAK_HANDLE_STRIDE))
+        prev_st: rt_text_word(entry)
+        rt_text_store(entry, LEAK_HANDLE_LIVE)
+        rt_text_store(wrapping(entry + I64{8}), handle_id)
+        rt_text_store(wrapping(entry + I64{16}), kind)
+        rt_text_store(wrapping(entry + I64{24}), owner_block)
+        rt_text_store(wrapping(entry + I64{32}), if unsafe_on { I64{1} } else { I64{0} })
+        rt_text_store(wrapping(entry + I64{40}), ufile)
+        rt_text_store(wrapping(entry + I64{48}), ufile_len)
+        rt_text_store(wrapping(entry + I64{56}), uline)
+        rt_text_store(wrapping(entry + I64{64}), ureason)
+        rt_text_store(wrapping(entry + I64{72}), ureason_len)
+        leak_witness_capture_frames(wrapping(entry + I64{80}), LEAK_WITNESS_CHAIN_WORDS)
+        if (prev_st != LEAK_HANDLE_LIVE && prev_st != LEAK_HANDLE_REPORTED) {
+            sync_store(wrapping(root + I64{16}), wrapping(sync_load(wrapping(root + I64{16})) + I64{1}))
         }
     }
     sync_mutex_unlock(root)
@@ -461,7 +490,8 @@ priv leak_handle_kind_text: fn(kind: I64) -> I64 {
     table: sync_load(wrapping(root + I64{8}))
     if (table != I64{0}) {
         ^idx: I64{0}
-        loop idx < LEAK_HANDLE_CAP {
+        capacity: leak_handle_capacity(root)
+        loop idx < capacity {
             entry: wrapping(table + wrapping(idx * LEAK_HANDLE_STRIDE))
             st: rt_text_word(entry)
             if (st == LEAK_HANDLE_EMPTY) { break }
@@ -485,6 +515,7 @@ priv leak_handle_kind_text: fn(kind: I64) -> I64 {
 
 // Count of currently live unreleased safe foreign handles (excludes handles
 // opened inside user `#Raw` gates or already reported in an earlier test).
+// Both count APIs return -1 if tracking was incomplete.
 #Export(c) jet_rt_leak_handle_live_count: fn() -> I64 {
     root: leak_witness_root
     if (root == I64{0}) { return I64{0} }
@@ -493,7 +524,8 @@ priv leak_handle_kind_text: fn(kind: I64) -> I64 {
     table: sync_load(wrapping(root + I64{8}))
     if (table != I64{0}) {
         ^idx: I64{0}
-        loop idx < LEAK_HANDLE_CAP {
+        capacity: leak_handle_capacity(root)
+        loop idx < capacity {
             entry: wrapping(table + wrapping(idx * LEAK_HANDLE_STRIDE))
             st: rt_text_word(entry)
             if (st == LEAK_HANDLE_EMPTY) { break }
@@ -504,7 +536,7 @@ priv leak_handle_kind_text: fn(kind: I64) -> I64 {
         }
     }
     sync_mutex_unlock(root)
-    count
+    if leak_witness_incomplete() { I64{-1} } else { count }
 }
 
 // Count of currently live unreleased handles with user `#Raw` provenance.
@@ -516,7 +548,8 @@ priv leak_handle_kind_text: fn(kind: I64) -> I64 {
     table: sync_load(wrapping(root + I64{8}))
     if (table != I64{0}) {
         ^idx: I64{0}
-        loop idx < LEAK_HANDLE_CAP {
+        capacity: leak_handle_capacity(root)
+        loop idx < capacity {
             entry: wrapping(table + wrapping(idx * LEAK_HANDLE_STRIDE))
             st: rt_text_word(entry)
             if (st == LEAK_HANDLE_EMPTY) { break }
@@ -527,7 +560,7 @@ priv leak_handle_kind_text: fn(kind: I64) -> I64 {
         }
     }
     sync_mutex_unlock(root)
-    count
+    if leak_witness_incomplete() { I64{-1} } else { count }
 }
 
 // Prints every unreleased foreign handle to stderr with kind, id, provenance,
@@ -540,7 +573,8 @@ leak_witness_report_handles: fn(image: I64, bias: I64) {
     if (table != I64{0}) {
         ^live_total: I64{0}
         ^idx: I64{0}
-        loop idx < LEAK_HANDLE_CAP {
+        capacity: leak_handle_capacity(root)
+        loop idx < capacity {
             entry: wrapping(table + wrapping(idx * LEAK_HANDLE_STRIDE))
             st: rt_text_word(entry)
             if (st == LEAK_HANDLE_EMPTY) { break }
@@ -553,7 +587,7 @@ leak_witness_report_handles: fn(image: I64, bias: I64) {
             alloc_check_say(if (live_total == I64{1}) { rt_static_text(" unreleased foreign handle at exit\n") } else { rt_static_text(" unreleased foreign handles at exit\n") })
             ^shown: I64{0}
             idx = I64{0}
-            loop idx < LEAK_HANDLE_CAP && shown < ALLOC_CHECK_WITNESS_CHAINS {
+            loop idx < capacity {
                 entry: wrapping(table + wrapping(idx * LEAK_HANDLE_STRIDE))
                 st: rt_text_word(entry)
                 if (st == LEAK_HANDLE_EMPTY) { break }
@@ -603,7 +637,8 @@ leak_witness_format_handles: fn(image: I64, bias: I64, buf: I64, cap: I64, used:
     if (table != I64{0}) {
         ^live_total: I64{0}
         ^idx: I64{0}
-        loop idx < LEAK_HANDLE_CAP {
+        capacity: leak_handle_capacity(root)
+        loop idx < capacity {
             entry: wrapping(table + wrapping(idx * LEAK_HANDLE_STRIDE))
             st: rt_text_word(entry)
             if (st == LEAK_HANDLE_EMPTY) { break }
@@ -616,7 +651,7 @@ leak_witness_format_handles: fn(image: I64, bias: I64, buf: I64, cap: I64, used:
             out = alloc_check_buf_text(buf, cap, out, if (live_total == I64{1}) { rt_static_text(" unreleased foreign handle leaked by test\n") } else { rt_static_text(" unreleased foreign handles leaked by test\n") })
             ^shown: I64{0}
             idx = I64{0}
-            loop idx < LEAK_HANDLE_CAP {
+            loop idx < capacity {
                 entry: wrapping(table + wrapping(idx * LEAK_HANDLE_STRIDE))
                 st: rt_text_word(entry)
                 if (st == LEAK_HANDLE_EMPTY) { break }
@@ -714,7 +749,11 @@ priv leak_shared_table: fn(root: I64) -> I64 {
             if (prev != I64{1}) {
                 sync_store(wrapping(root + I64{64}), wrapping(sync_load(wrapping(root + I64{64})) + I64{1}))
             }
+        } else {
+            leak_witness_mark_incomplete()
         }
+    } else {
+        leak_witness_mark_incomplete()
     }
     sync_mutex_unlock(lock)
 }
@@ -814,7 +853,7 @@ priv leak_shared_cell_index: fn(cells: I64, cell_count: I64, block: I64) -> I64 
 // to other unreached `Shared` cells by walking `u`'s payload block and owned
 // non-`Shared` child blocks (lists, boxes, closure environments), stopping at
 // `Shared` cell boundaries. Writes target cell indices into `adj_out` (up to
-// `adj_cap`), returning the number of distinct outgoing edges.
+// `adj_cap`), returning the distinct degree or -1 for an incomplete row.
 priv leak_shared_collect_edges: fn(
     sorted: I64,
     count: I64,
@@ -832,7 +871,7 @@ priv leak_shared_collect_edges: fn(
     cell: rt_text_word(wrapping(cells + (u_idx << I64{3})))
     payload: rt_text_word(wrapping(cell + LEAK_SHARED_OFF_PAYLOAD))
     p_sorted: leak_witness_sorted_find(sorted, count, payload)
-    if (p_sorted < I64{0}) { return I64{0} }
+    if (p_sorted < I64{0}) { return I64{-1} }
 
     visited: scratch
     work: wrapping(scratch + (wrapping(count + I64{63}) & I64{-8}))
@@ -866,7 +905,8 @@ priv leak_shared_collect_edges: fn(
                         }
                         k = wrapping(k + I64{1})
                     }
-                    if (!dup && edge_count < adj_cap) {
+                    if !dup {
+                        if (edge_count >= adj_cap) { return I64{-1} }
                         rt_text_store(wrapping(adj_out + (edge_count << I64{3})), v_idx)
                         edge_count = wrapping(edge_count + I64{1})
                     }
@@ -894,26 +934,23 @@ priv leak_shared_collect_edges: fn(
 // Detects `Shared` ownership cycles among unreached live blocks in `sorted`
 // (`marks` at `sorted + count*16`). Writes cycle records into `out_buf` (each
 // record is `[len, cell_0, cell_1, ..., cell_{len-1}]` as I64 words, up to
-// `out_words` total words) and returns the number of cycles found.
+// `out_words` total words). Only examples are bounded; the result is the
+// full count of DFS back-edges, or -1 if the graph could not be analyzed.
 priv leak_witness_find_shared_cycles: fn(sorted: I64, count: I64, out_buf: I64, out_words: I64) -> I64 {
-    if (count <= I64{0}) { return I64{0} }
+    if (leak_witness_incomplete() || count < I64{0}) { return I64{-1} }
+    if (count == I64{0}) { return I64{0} }
+    if (sorted == I64{0} || count > I64{9223372036854775807} /% I64{32}) { return I64{-1} }
     marks: wrapping(sorted + wrapping(count * I64{16}))
-    // Map temporary workspace outside the tracked heap:
-    //   cells[LEAK_SHARED_SCAN_CAP] (8 KiB)
-    //   color[LEAK_SHARED_SCAN_CAP] (8 KiB): 0=unvisited, 1=on-stack, 2=done
-    //   path[LEAK_SHARED_SCAN_CAP]  (8 KiB): current DFS node stack
-    //   adj_tmp[64]                 (512 B)
-    //   scratch[count * 9 + 64]
+    // Cells, colors, path, DFS iterators, degrees, adjacency rows, then
+    // traversal scratch. The input index itself requires 32 bytes/block.
     ws_cells_bytes: wrapping(LEAK_SHARED_SCAN_CAP * I64{8})
     ws_scratch_bytes: wrapping(count * I64{9} + I64{128})
-    // Full adjacency matrix for up to LEAK_SHARED_SCAN_CAP cells: store
-    // compact edge lists (max 16 edges/cell = 128 KiB).
-    max_deg: I64{16}
+    max_deg: LEAK_SHARED_EDGE_CAP
     ws_deg_bytes: wrapping(LEAK_SHARED_SCAN_CAP * I64{8})
     ws_adj_bytes: wrapping(LEAK_SHARED_SCAN_CAP * max_deg * I64{8})
     total_ws: wrapping(ws_cells_bytes * I64{4} + ws_deg_bytes + ws_adj_bytes + ws_scratch_bytes)
     ws: alloc_map_try(total_ws)
-    if (ws == I64{0}) { return I64{0} }
+    if (ws == I64{0}) { return I64{-1} }
 
     cells: ws
     color: wrapping(cells + ws_cells_bytes)
@@ -926,12 +963,16 @@ priv leak_witness_find_shared_cycles: fn(sorted: I64, count: I64, out_buf: I64, 
     // Collect all unreached Shared cells in sorted address order.
     ^cell_count: I64{0}
     ^i: I64{0}
-    loop i < count && cell_count < LEAK_SHARED_SCAN_CAP {
+    loop i < count {
         if (rt_text_word(wrapping(marks + (i << I64{3}))) == I64{0}) {
             entry: wrapping(sorted + (i << I64{4}))
             addr: rt_text_word(entry)
             sz: rt_text_word(wrapping(entry + I64{8}))
             if leak_witness_is_shared_cell(sorted, count, addr, sz) {
+                if (cell_count >= LEAK_SHARED_SCAN_CAP) {
+                    alloc_unmap(ws, total_ws)
+                    return I64{-1}
+                }
                 rt_text_store(wrapping(cells + (cell_count << I64{3})), addr)
                 cell_count = wrapping(cell_count + I64{1})
             }
@@ -948,6 +989,10 @@ priv leak_witness_find_shared_cycles: fn(sorted: I64, count: I64, out_buf: I64, 
     loop i < cell_count {
         row: wrapping(adj + wrapping(i * max_deg * I64{8}))
         d: leak_shared_collect_edges(sorted, count, cells, cell_count, i, scratch, row, max_deg)
+        if (d < I64{0}) {
+            alloc_unmap(ws, total_ws)
+            return I64{-1}
+        }
         rt_text_store(wrapping(deg + (i << I64{3})), d)
         rt_text_store(wrapping(color + (i << I64{3})), I64{0})
         i = wrapping(i + I64{1})
@@ -1017,14 +1062,18 @@ priv leak_witness_find_shared_cycles: fn(sorted: I64, count: I64, out_buf: I64, 
     cycles
 }
 
-// Prints every detected `Shared` ownership cycle to stderr with cell strong
+// Prints the cycle count and examples to stderr with cell strong
 // counts, `#Raw` provenance (if any), and allocating call chains.
 leak_witness_report_shared_cycles: fn(image: I64, bias: I64, sorted: I64, count: I64) {
     out_words: I64{1024}
     out_bytes: wrapping(out_words * I64{8})
     out_buf: alloc_map_try(out_bytes)
-    if (out_buf == I64{0}) { return }
+    if (out_buf == I64{0}) {
+        leak_witness_mark_incomplete()
+        return
+    }
     cycles: leak_witness_find_shared_cycles(sorted, count, out_buf, out_words)
+    if (cycles < I64{0}) { leak_witness_mark_incomplete() }
     if (cycles > I64{0}) {
         alloc_check_say(rt_static_text("jet checked allocator: "))
         alloc_write_size(cycles)
@@ -1069,7 +1118,7 @@ leak_witness_format_shared_cycles: fn(image: I64, bias: I64, sorted: I64, count:
     out_words: I64{1024}
     out_bytes: wrapping(out_words * I64{8})
     out_buf: alloc_map_try(out_bytes)
-    if (out_buf == I64{0}) { return used }
+    if (out_buf == I64{0}) { return I64{-1} }
     ^out: used
     cycles: leak_witness_find_shared_cycles(sorted, count, out_buf, out_words)
     if (cycles > I64{0}) {
@@ -1109,7 +1158,7 @@ leak_witness_format_shared_cycles: fn(image: I64, bias: I64, sorted: I64, count:
         }
     }
     alloc_unmap(out_buf, out_bytes)
-    out
+    if (cycles < I64{0}) { I64{-1} } else { out }
 }
 
 // ---------------------------------------------------------------------------
@@ -1120,6 +1169,7 @@ leak_witness_format_shared_cycles: fn(image: I64, bias: I64, sorted: I64, count:
 // Shared ownership cycles, and `#Raw`-attributed live block counts.
 #Export(c) jet_rt_leak_witness_full_report: fn(image: I64, bias: I64, sorted: I64, count: I64) {
     if (!leak_witness_active()) { return }
+    if (count < I64{0} || (count > I64{0} && sorted == I64{0})) { leak_witness_mark_incomplete() }
     leak_witness_report_handles(image, bias)
     if (sorted != I64{0} && count > I64{0}) {
         leak_witness_report_shared_cycles(image, bias, sorted, count)
@@ -1147,11 +1197,14 @@ leak_witness_format_shared_cycles: fn(image: I64, bias: I64, sorted: I64, count:
 // for per-test witness reports (`jet test` and `jet dev`).
 #Export(c) jet_rt_leak_witness_format_extra: fn(image: I64, bias: I64, sorted: I64, count: I64, buf: I64, cap: I64, used: I64) -> I64 {
     if (!leak_witness_active()) { return used }
-    ^out: leak_witness_format_handles(image, bias, buf, cap, used)
-    if (sorted != I64{0} && count > I64{0}) {
+    if (leak_witness_incomplete() || count < I64{0}) { return I64{-1} }
+    // Do not mark handles reported before the fallible cycle scan completes.
+    ^out: used
+    if (count > I64{0}) {
         out = leak_witness_format_shared_cycles(image, bias, sorted, count, buf, cap, out)
+        if (out < I64{0}) { return I64{-1} }
     }
-    out
+    leak_witness_format_handles(image, bias, buf, cap, out)
 }
 
 // Writes 4 structured summary words to `out_counts`:
@@ -1159,6 +1212,7 @@ leak_witness_format_shared_cycles: fn(image: I64, bias: I64, sorted: I64, count:
 //   out_counts[1] = `#Raw`-provenance unreached heap blocks
 //   out_counts[2] = safe unreleased foreign handles
 //   out_counts[3] = Shared ownership cycles among unreached blocks
+// A negative count invalidates the entire summary.
 #Export(c) jet_rt_leak_witness_summary_counts: fn(sorted: I64, count: I64, out_counts: I64) {
     if (out_counts == I64{0}) { return }
     ^safe_blocks: I64{0}
@@ -1179,11 +1233,7 @@ leak_witness_format_shared_cycles: fn(image: I64, bias: I64, sorted: I64, count:
         }
     }
     safe_handles: jet_rt_leak_handle_live_count()
-    cycles: if (sorted != I64{0} && count > I64{0}) {
-        leak_witness_find_shared_cycles(sorted, count, I64{0}, I64{0})
-    } else {
-        I64{0}
-    }
+    cycles: leak_witness_find_shared_cycles(sorted, count, I64{0}, I64{0})
     rt_text_store(out_counts, safe_blocks)
     rt_text_store(wrapping(out_counts + I64{8}), unsafe_blocks)
     rt_text_store(wrapping(out_counts + I64{16}), safe_handles)

@@ -13,155 +13,90 @@
 // takes the bit operators, the shifts and `~` the same way, lane by lane on
 // its `lanes` field, with another value of that lane type or one integer;
 // the result is `__with_lanes` of the slots. Its arithmetic is its own.
-use jet_foundation.[
-    name_empty,
-    NameTable,
-    AST_EMPTY_CALL_ARG_FLAGS,
-    AST_NODE_GENERATED,
-    AccessConvention,
-    BinOp,
-    CallArg,
-    Diagnostic,
-    IndexKind,
-    Measure,
-    Span,
-    Symbol,
-    SymbolKind,
-    TLetTy,
-    Type,
-    UnOp,
-    checked_symbol_local,
-    measure_literal_value,
-    symbol_key_text,
-    type_identity_equal,
-    type_name,
-    ASTTables,
-    ExprNode,
-    ast_add_expr_binary,
-    ast_add_expr_field,
-    ast_add_expr_ident,
-    ast_add_expr_index,
-    ast_add_expr_int,
-    ast_add_expr_method_call,
-    ast_add_expr_unary,
-    ast_over_expr_binary,
-    ast_over_expr_comptime_name,
-    ast_over_expr_ident,
-    ast_over_expr_int,
-    ast_over_expr_kind,
-    ast_over_expr_paren,
-    ast_over_expr_unary,
-    TYPE_ID_INT,
-    TypeID,
-    Interner,
-    InternerDelta,
-    interner,
-    type_none,
-    type_syntax,
-    type_view,
-    TypeView,
-    types_make,
-    types_syntax,
-    types_view,
-]
+use foundation: jet_foundation.common
+use {
+    checked_mod: jet_foundation.checked_mod
+    expressions: jet_foundation.expressions
+    names: jet_foundation.names
+    type_views: jet_foundation.type_views
+    types: jet_foundation.types
+    views: jet_foundation.views
+}
 
 // A fixed array of numbers whose length is known while building, or the
 // lanes of an integer lane type (`lanes`).
-SemaFixedShape: struct {
-    element: TypeID,
+FixedShape: struct {
+    element: foundation.TypeID,
     length: Int,
-    measure: Measure,
+    measure: foundation.Measure,
     lanes: Bool,
 }
 
-sema_expr_fixed_shape: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> SemaFixedShape? {
-    if types_view(type_table, type_delta, ty) == .FixedList(element, measure) {
-        if !sema_expr_is_numeric(type_table, type_delta, element) && sema_expr_precise_name(type_table, type_delta, element) == None { return None }
-        length: measure_literal_value(measure) ?? return None
-        return Val(SemaFixedShape{element: element, length: length, measure: measure, lanes: false})
+expr_fixed_shape: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> FixedShape? {
+    if foundation.types_view(type_table, type_delta, ty) == .FixedList(element, measure) {
+        if !shared3.expr_is_numeric(type_table, type_delta, element) && shared3.expr_precise_name(type_table, type_delta, element) == None { return None }
+        length: foundation.measure_literal_value(measure) ?? return None
+        return Val(FixedShape{element: element, length: length, measure: measure, lanes: false})
     }
     None
 }
 
 // The lanes of a Core integer lane type whose declaration rebuilds itself
 // with `__with_lanes`, or None for any other type.
-sema_expr_lane_shape: fn(type_delta: ^[InternerDelta], ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> SemaFixedShape? {
-    if types_view(program.registration_graph.interner, type_delta, ty) == .FixedList(_, _) { return None }
-    slots: sema_expression_swizzle_slots(^type_delta, ty, program, environment, check) ?? return None
-    if !slots.lanes || slots.declared & (1 << SEMA_WITH_LANES_BIT) == 0 || !sema_expr_is_integer(program.registration_graph.interner, type_delta, slots.element) {
+expr_lane_shape: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck) -> FixedShape? {
+    if foundation.types_view(program.registration_graph.interner, type_delta, ty) == .FixedList(_, _) { return None }
+    slots: shared3.expression_swizzle_slots(^type_delta, ty, program, environment, check) ?? return None
+    if !slots.lanes || slots.declared & (1 << shared3.WITH_LANES_BIT) == 0 || !shared3.expr_is_integer(program.registration_graph.interner, type_delta, slots.element) {
         return None
     }
-    Val(SemaFixedShape{element: slots.element.copy(), length: slots.length, measure: Measure.Literal{kind: "length", value: slots.length}, lanes: true})
+    Val(FixedShape{element: slots.element.copy(), length: slots.length, measure: foundation.Measure.Literal{kind: "length", value: slots.length}, lanes: true})
 }
 
 // The slots of one operand of `op`: a fixed array of numbers, or, for a bit
 // operator or shift, the lanes of an integer lane type.
-sema_expr_fixed_operand_shape: fn(type_delta: ^[InternerDelta], op: BinOp, ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> SemaFixedShape? {
-    if sema_expr_fixed_shape(program.registration_graph.interner, type_delta, ty) == .Val(shape) { return Val(shape) }
-    if !sema_expr_fixed_integer_operator(op) { return None }
-    sema_expr_lane_shape(^type_delta, ty, program, environment, check)
+expr_fixed_operand_shape: fn(type_delta: ^[foundation.InternerDelta], op: foundation.BinOp, ty: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck) -> FixedShape? {
+    if expr_fixed_shape(program.registration_graph.interner, type_delta, ty) == .Val(shape) { return Val(shape) }
+    if !expr_fixed_integer_operator(op) { return None }
+    expr_lane_shape(^type_delta, ty, program, environment, check)
 }
 
 // The type as E0446 names it: `I32x4`, not its Core identity.
-sema_expr_fixed_shown: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> String { sema_expr_math_leaf_name(type_table, type_delta, ty) ?? type_name(types_syntax(type_table, type_delta, ty)) }
+expr_fixed_shown: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> String { shared3.expr_math_leaf_name(type_table, type_delta, ty) ?? foundation.type_name(foundation.types_syntax(type_table, type_delta, ty)) }
 
 // The bit operators, which need integer slots.
-sema_expr_fixed_integer_operator: fn(op: BinOp) -> Bool {
-    op == BinOp.BitAnd || op == BinOp.BitOr || op == BinOp.BitXor || op == BinOp.Shl || op == BinOp.Shr
-}
-
-// Whether `op` on these operands works slot by slot: an arithmetic operator
-// beside a fixed array of numbers, or a bit operator beside one of integers
-// or beside an integer lane type.
-sema_expr_fixed_elementwise_applies: fn(type_delta: ^[InternerDelta], op: BinOp, left: TypeID, right: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
-    arithmetic: op == BinOp.Add || op == BinOp.Sub || op == BinOp.Mul || op == BinOp.Div || op == BinOp.FloorDiv || op == BinOp.Mod || op == BinOp.Rem || op == BinOp.Pow
-    integer: sema_expr_fixed_integer_operator(op)
-    if !arithmetic && !integer { return false }
-    shape: sema_expr_fixed_operand_shape(^type_delta, op, left, program, environment, check) ?? sema_expr_fixed_operand_shape(^type_delta, op, right, program, environment, check) ?? return false
-    !integer || sema_expr_is_integer(program.registration_graph.interner, type_delta, shape.element)
-}
-
-// Whether a prefix operator works slot by slot on `ty`: `-` on a fixed array
-// of numbers, `~` on one of integers or on an integer lane type.
-sema_expr_fixed_unary_applies: fn(type_delta: ^[InternerDelta], op: UnOp, ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
-    if op == UnOp.Complement && sema_expr_lane_shape(^type_delta, ty, program, environment, check) != None { return true }
-    shape: sema_expr_fixed_shape(program.registration_graph.interner, type_delta, ty) ?? return false
-    if op == {
-        .Neg -> true
-        .Complement -> sema_expr_is_integer(program.registration_graph.interner, type_delta, shape.element)
-        .Not -> false
-    }
+expr_fixed_integer_operator: fn(op: foundation.BinOp) -> Bool {
+    op == foundation.BinOp.BitAnd || op == foundation.BinOp.BitOr || op == foundation.BinOp.BitXor || op == foundation.BinOp.Shl || op == foundation.BinOp.Shr
 }
 
 // A number literal, which a slot reads as it would beside one element.
-sema_expr_fixed_number_literal: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> Bool {
-    if ast_over_expr_kind(tables, own, expr) == .Int || ast_over_expr_kind(tables, own, expr) == .Float { return true }
-    if ast_over_expr_kind(tables, own, expr) == .Paren { return sema_expr_fixed_number_literal(tables, own, ast_over_expr_paren(tables, own, expr).value) }
-    if ast_over_expr_kind(tables, own, expr) == .Unary {
-        unary_view: ast_over_expr_unary(tables, own, expr)
+expr_fixed_number_literal: fn(tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode) -> Bool {
+    if foundation.ast_over_expr_kind(tables, own, expr) == .Int || foundation.ast_over_expr_kind(tables, own, expr) == .Float { return true }
+    if foundation.ast_over_expr_kind(tables, own, expr) == .Paren { return expr_fixed_number_literal(tables, own, foundation.ast_over_expr_paren(tables, own, expr).value) }
+    if foundation.ast_over_expr_kind(tables, own, expr) == .Unary {
+        unary_view: foundation.ast_over_expr_unary(tables, own, expr)
         op: unary_view.op
         inner: unary_view.operand
-        return op == UnOp.Neg && sema_expr_fixed_number_literal(tables, own, inner)
+        return op == foundation.UnOp.Neg && expr_fixed_number_literal(tables, own, inner)
     }
     false
 }
 
 // E0446 for an operand that can't combine with a fixed array or lane type
 // slot by slot, or None when the pair can.
-sema_expr_fixed_mismatch: fn(type_delta: ^[InternerDelta], tables: ASTTables, op: BinOp, lhs: TypeID, rhs: TypeID, left: ExprNode, right: ExprNode, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Diagnostic? {
-    operator: sema_expr_binary_name(op)
-    left_shape: sema_expr_fixed_operand_shape(^type_delta, op, lhs, program, environment, check)
-    right_shape: sema_expr_fixed_operand_shape(^type_delta, op, rhs, program, environment, check)
+expr_fixed_mismatch: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, op: foundation.BinOp, lhs: foundation.TypeID, rhs: foundation.TypeID, left: foundation.ExprNode, right: foundation.ExprNode, span: foundation.Span, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck) -> foundation.Diagnostic? {
+    operator: shared3.expr_binary_name(op)
+    left_shape: expr_fixed_operand_shape(^type_delta, op, lhs, program, environment, check)
+    right_shape: expr_fixed_operand_shape(^type_delta, op, rhs, program, environment, check)
     if left_shape == .Val(left_array) && right_shape == .Val(right_array) {
         if left_array.lanes || right_array.lanes {
-            if left_array.lanes && right_array.lanes && type_identity_equal(types_syntax(program.registration_graph.interner, type_delta, lhs), types_syntax(program.registration_graph.interner, type_delta, rhs)) { return None }
-            return Val(sema_error("E0446", span, "`{operator}` needs two values of one lane type, but these are `{sema_expr_fixed_shown(program.registration_graph.interner, type_delta, lhs)}` and `{sema_expr_fixed_shown(program.registration_graph.interner, type_delta, rhs)}`", "an operator on lanes pairs each lane of one value with the same lane of the other", "convert one side to the other's type, through `to_array()` or `from_array`"))
+            if left_array.lanes && right_array.lanes && foundation.type_identity_equal(foundation.types_syntax(program.registration_graph.interner, type_delta, lhs), foundation.types_syntax(program.registration_graph.interner, type_delta, rhs)) { return None }
+            return Val(shared3.error2("E0446", span, "`{operator}` needs two values of one lane type, but these are `{expr_fixed_shown(program.registration_graph.interner, type_delta, lhs)}` and `{expr_fixed_shown(program.registration_graph.interner, type_delta, rhs)}`", "an operator on lanes pairs each lane of one value with the same lane of the other", "convert one side to the other's type, through `to_array()` or `from_array`"))
         }
         if left_array.length != right_array.length {
-            return Val(sema_error("E0446", span, "`{operator}` needs two arrays of one length, but these are `{type_name(types_syntax(program.registration_graph.interner, type_delta, lhs))}` and `{type_name(types_syntax(program.registration_graph.interner, type_delta, rhs))}`", "an operator on two fixed arrays pairs each slot of one with the same slot of the other, so every slot needs a partner", "make both arrays the same length, or take a slice of the longer one"))
+            return Val(shared3.error2("E0446", span, "`{operator}` needs two arrays of one length, but these are `{foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, lhs))}` and `{foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, rhs))}`", "an operator on two fixed arrays pairs each slot of one with the same slot of the other, so every slot needs a partner", "make both arrays the same length, or take a slice of the longer one"))
         }
-        if !type_identity_equal(types_syntax(program.registration_graph.interner, type_delta, left_array.element), types_syntax(program.registration_graph.interner, type_delta, right_array.element)) {
-            return Val(sema_error("E0446", span, "`{operator}` needs two arrays of one element type, but these are `{type_name(types_syntax(program.registration_graph.interner, type_delta, lhs))}` and `{type_name(types_syntax(program.registration_graph.interner, type_delta, rhs))}`", "each slot is the scalar `{operator}` on two elements, and that needs one number type on both sides", "convert one array's elements to the other's type first"))
+        if !foundation.type_identity_equal(foundation.types_syntax(program.registration_graph.interner, type_delta, left_array.element), foundation.types_syntax(program.registration_graph.interner, type_delta, right_array.element)) {
+            return Val(shared3.error2("E0446", span, "`{operator}` needs two arrays of one element type, but these are `{foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, lhs))}` and `{foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, rhs))}`", "each slot is the scalar `{operator}` on two elements, and that needs one number type on both sides", "convert one array's elements to the other's type first"))
         }
         return None
     }
@@ -169,180 +104,124 @@ sema_expr_fixed_mismatch: fn(type_delta: ^[InternerDelta], tables: ASTTables, op
     array_type: if left_shape != None { lhs } else { rhs }
     other_type: if left_shape != None { rhs } else { lhs }
     other: if left_shape != None { right } else { left }
-    if sema_expr_fixed_number_literal(tables, check.tables_own, other) { return None }
-    shift_count: (op == BinOp.Shl || op == BinOp.Shr) && left_shape != None && sema_expr_is_integer(program.registration_graph.interner, type_delta, other_type)
-    if shift_count || type_identity_equal(types_syntax(program.registration_graph.interner, type_delta, other_type), types_syntax(program.registration_graph.interner, type_delta, array.element)) { return None }
-    shown: sema_expr_fixed_shown(program.registration_graph.interner, type_delta, array_type)
-    element: type_name(types_syntax(program.registration_graph.interner, type_delta, array.element))
+    if expr_fixed_number_literal(tables, check.tables_own, other) { return None }
+    shift_count: (op == foundation.BinOp.Shl || op == foundation.BinOp.Shr) && left_shape != None && shared3.expr_is_integer(program.registration_graph.interner, type_delta, other_type)
+    if shift_count || foundation.type_identity_equal(foundation.types_syntax(program.registration_graph.interner, type_delta, other_type), foundation.types_syntax(program.registration_graph.interner, type_delta, array.element)) { return None }
+    shown: expr_fixed_shown(program.registration_graph.interner, type_delta, array_type)
+    element: foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, array.element))
     why: if array.lanes { "a value beside a lane type is applied to every lane, so it needs the lanes' type" } else { "a value beside a fixed array is applied to every slot, so it needs the slots' type" }
     fix: if array.lanes { "convert the value to `{element}`, or make it a `{shown}`" } else { "convert the value to `{element}`, or make it an array of the same shape" }
-    Val(sema_error("E0446", span, "`{operator}` combines `{shown}` with another `{shown}` or with one `{element}`, but this is `{type_name(types_syntax(program.registration_graph.interner, type_delta, other_type))}`", why, fix))
+    Val(shared3.error2("E0446", span, "`{operator}` combines `{shown}` with another `{shown}` or with one `{element}`, but this is `{foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, other_type))}`", why, fix))
 }
 
 // One operand of a slot-by-slot operator as a local of the block the
 // operator becomes.
-sema_expr_fixed_bind: fn(type_delta: [InternerDelta], name: String, value: ^^TExpr, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStmt {
-    owner: sema_scope_local_owner_key(check.scopes)
-    key: symbol_key_text(SymbolKind.Local, sema_scope_environment_module_text(environment, program), owner, name)
-    id: sema_symbol_id_of(program, ^check.context, key)
-    symbol: Symbol{id: id, kind: SymbolKind.Local, name: name.copy(), module_identity: environment.module_identity, owner: Val(owner), span: span, ty: Val(types_syntax(program.registration_graph.interner, type_delta, value.ty)), visibility: 0}
-    ^_: sema_scope_declare_local(^check.scopes, symbol, key, false, AccessConvention.Read, None, false)
-    sema_ownership_declare_binding(^check.state, symbol, false)
-    ^local: checked_symbol_local(name, span, id, value.ty)
+expr_fixed_bind: fn(name: String, value: ^^shared3.TExpr, span: foundation.Span, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TStmt {
+    owner: shared3.scope_local_owner_key(check.scopes)
+    key: types.symbol_key_text(types.SymbolKind.Local, shared3.scope_environment_module_text(environment, program), owner, name)
+    id: shared3.symbol_id_of(program, ^check.context, key)
+    symbol: types.Symbol{id: id, kind: types.SymbolKind.Local, name: name.copy(), module_identity: environment.module_identity, owner: Val(owner), span: span, ty: value.ty, visibility: 0}
+    ^_: shared3.scope_declare_local(^check.scopes, symbol, key, false, foundation.AccessConvention.Read, None, false)
+    shared3.ownership_declare_binding(^check.state, symbol, false)
+    ^local: checked_mod.symbol_local(name, span, id, value.ty)
     local.generated = true
-    TStmt.Let{local: local, let_ty: TLetTy.Inferred, init: value, span: span}
+    shared3.TStmt.Let{local: local, let_ty: foundation.TLetTy.Inferred, init: value, span: span}
 }
 
-sema_expr_fixed_bind_read: fn(type_delta: [InternerDelta], name: String, value: TExpr, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStmt {
-    owner: sema_scope_local_owner_key(check.scopes)
-    key: symbol_key_text(SymbolKind.Local, sema_scope_environment_module_text(environment, program), owner, name)
-    id: sema_symbol_id_of(program, ^check.context, key)
-    symbol: Symbol{id: id, kind: SymbolKind.Local, name: name.copy(), module_identity: environment.module_identity, owner: Val(owner), span: span, ty: Val(types_syntax(program.registration_graph.interner, type_delta, value.ty)), visibility: 0}
-    ^_: sema_scope_declare_local(^check.scopes, symbol, key, false, AccessConvention.Read, None, false)
-    sema_ownership_declare_binding(^check.state, symbol, false)
-    ^local: checked_symbol_local(name, span, id, value.ty)
+expr_fixed_bind_read: fn(name: String, value: shared3.TExpr, span: foundation.Span, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TStmt {
+    owner: shared3.scope_local_owner_key(check.scopes)
+    key: types.symbol_key_text(types.SymbolKind.Local, shared3.scope_environment_module_text(environment, program), owner, name)
+    id: shared3.symbol_id_of(program, ^check.context, key)
+    symbol: types.Symbol{id: id, kind: types.SymbolKind.Local, name: name.copy(), module_identity: environment.module_identity, owner: Val(owner), span: span, ty: value.ty, visibility: 0}
+    ^_: shared3.scope_declare_local(^check.scopes, symbol, key, false, foundation.AccessConvention.Read, None, false)
+    shared3.ownership_declare_binding(^check.state, symbol, false)
+    ^local: checked_mod.symbol_local(name, span, id, value.ty)
     local.generated = true
-    TStmt.Let{local: local, let_ty: TLetTy.Inferred, init: value.copy(), span: span}
+    shared3.TStmt.Let{local: local, let_ty: foundation.TLetTy.Inferred, init: value.copy(), span: span}
 }
 
 // What a slot reads of one operand's local: its element at `slot` when the
 // operand is an array, its lane at `slot` when it is a lane type, else the
 // operand.
-sema_expr_fixed_slot: fn(ast_names: NameTable, name: String, slot: Int?, lanes: Bool, span: Span, check: ^SemaBodyCheck) -> ExprNode {
+expr_fixed_slot: fn(ast_names: names.NameTable, name: String, slot: Int?, lanes: Bool, span: foundation.Span, check: ^shared3.BodyCheck) -> foundation.ExprNode {
     // copy: every slot reads the operand's one local by its name.
-    read: ast_add_expr_ident(^check.tables_own, sema_check_intern_name(ast_names, ^check.context, name), span, AST_NODE_GENERATED)
+    read: foundation.ast_add_expr_ident(^check.tables_own, shared3.check_intern_name(ast_names, ^check.context, name), span, foundation.AST_NODE_GENERATED)
     at: slot.copy() ?? return read
-    base: if lanes { ast_add_expr_field(^check.tables_own, read, sema_check_intern_name(ast_names, ^check.context, "lanes"), span, AST_NODE_GENERATED) } else { read }
-    index: ast_add_expr_int(^check.tables_own, at, span, None, name_empty(), AST_NODE_GENERATED)
-    ast_add_expr_index(^check.tables_own, base, index, span, IndexKind.Unknown, AST_NODE_GENERATED)
+    base: if lanes { views.ast_add_expr_field(^check.tables_own, read, shared3.check_intern_name(ast_names, ^check.context, "lanes"), span, foundation.AST_NODE_GENERATED) } else { read }
+    index: views.ast_add_expr_int(^check.tables_own, at, span, None, names.name_empty(), foundation.AST_NODE_GENERATED)
+    views.ast_add_expr_index(^check.tables_own, base, index, span, foundation.IndexKind.Unknown, foundation.AST_NODE_GENERATED)
 }
 
 // One operand of `lhs op rhs` as written (`written`) and checked
 // (`checked`), bound to the local `name`; `slots` tells whether it is an
 // array or lane type. A number literal beside one is checked again as one of
 // its elements.
-sema_expr_fixed_operand: fn(type_delta: ^[InternerDelta], tables: ASTTables, name: String, written: ExprNode, checked: ^^TExpr, slots: Bool, shape: SemaFixedShape, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStmt? {
-    if slots || !sema_expr_fixed_number_literal(tables, check.tables_own, written) {
-        return Val(sema_expr_fixed_bind(type_delta, name, checked, span, program, environment, ^check))
+expr_fixed_operand: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, name: String, written: foundation.ExprNode, checked: ^^shared3.TExpr, slots: Bool, shape: FixedShape, span: foundation.Span, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TStmt? {
+    if slots || !expr_fixed_number_literal(tables, check.tables_own, written) {
+        return Val(expr_fixed_bind(name, checked, span, program, environment, ^check))
     }
-    element: sema_check_expression(^type_delta, tables, written, shape.element, program, environment, ^check) ?? return None
-    Val(sema_expr_fixed_bind(type_delta, name, element, span, program, environment, ^check))
+    element: shared3.check_expression(^type_delta, tables, written, shape.element, program, environment, ^check) ?? return None
+    Val(expr_fixed_bind(name, element, span, program, environment, ^check))
 }
 
 // The slots `[T#N]{…}` of a slot-by-slot operator, each checked in the block
 // that holds the operand locals in `body`, as the value of that block. When
 // `lanes` names the local of a lane-type operand, the value is that type's
 // `__with_lanes` of the slots instead.
-sema_expr_fixed_slots: fn(type_delta: ^[InternerDelta], tables: ASTTables, slots: [ExprNode], shape: SemaFixedShape, lanes: String?, body: ^^[TStmt], mark: SemaScopeMark, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+expr_fixed_slots: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, slots: [foundation.ExprNode], shape: FixedShape, lanes: String?, body: ^^[shared3.TStmt], mark: shared3.ScopeMark, span: foundation.Span, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
     values: [loop slot in slots {
         // Every slot has one type, so a slot the operator refuses is
         // reported once, at the first.
-        value: sema_check_expression(^type_delta, tables, slot, type_none(), program, environment, ^check) ?? {
-            sema_scope_leave(^check.scopes, ^check.state)
+        value: shared3.check_expression(^type_delta, tables, slot, foundation.type_none(), program, environment, ^check) ?? {
+            shared3.scope_leave(^check.scopes, ^check.state)
             return None
         }
         value
     }]
     element: if values.len() > 0 { values[0].ty } else { shape.element }
-    ^list: sema_tree_node(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.FixedList{elem: element, len: shape.measure.copy()}), TExprKind.List{values: values, trait_coercion: type_none()}, span)
+    rows: shared3.body_flat_list_expr(program.registration_graph.interner, type_delta, values, ^check.context.arena)
+    ^list: shared3.node2(program.registration_graph.interner, ^check.context, foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.FixedList{elem: element, len: shape.measure.copy()}), foundation.NodeKind.List{values: rows, trait_coercion: foundation.type_none()}, span)
     ^statements: body.move()
     if lanes == .Val(holder) {
         at: "{span.start}_{span.end}"
         slots_name: "__jet_slots_value_{at}"
-        statements.push(sema_expr_fixed_bind(type_delta, slots_name, list, span, program, environment, ^check))
-        interned_name_240_0: sema_intern_name(program, ^check.context, slots_name)
-        slots_read: ast_add_expr_ident(^check.tables_own, interned_name_240_0, span, AST_NODE_GENERATED)
-        argument: CallArg{convention: AccessConvention.Read, expr: slots_read, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
-        interned_name_242_0: sema_intern_name(program, ^check.context, "{holder}")
-        holder_read: ast_add_expr_ident(^check.tables_own, interned_name_242_0, span, AST_NODE_GENERATED)
-        interned_name_243_0: sema_intern_name(program, ^check.context, "__with_lanes")
-        rebuild: ast_add_expr_method_call(^check.tables_own, holder_read, interned_name_243_0, span, [Type]{}, [Type]{}, [CallArg]{argument}, AST_NODE_GENERATED)
-        list = sema_check_expression(^type_delta, tables, rebuild, type_none(), program, environment, ^check) ?? {
-            sema_scope_leave(^check.scopes, ^check.state)
+        statements.push(expr_fixed_bind(slots_name, list, span, program, environment, ^check))
+        interned_name_240_0: shared3.intern_name(program, ^check.context, slots_name)
+        slots_read: foundation.ast_add_expr_ident(^check.tables_own, interned_name_240_0, span, foundation.AST_NODE_GENERATED)
+        argument: foundation.CallArg{convention: foundation.AccessConvention.Read, expr: slots_read, span: span, flags: expressions.AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
+        interned_name_242_0: shared3.intern_name(program, ^check.context, "{holder}")
+        holder_read: foundation.ast_add_expr_ident(^check.tables_own, interned_name_242_0, span, foundation.AST_NODE_GENERATED)
+        interned_name_243_0: shared3.intern_name(program, ^check.context, "__with_lanes")
+        rebuild: foundation.ast_add_expr_method_call(^check.tables_own, holder_read, interned_name_243_0, span, [foundation.Type]{}, [foundation.Type]{}, [foundation.CallArg]{argument}, foundation.AST_NODE_GENERATED)
+        list = shared3.check_expression(^type_delta, tables, rebuild, foundation.type_none(), program, environment, ^check) ?? {
+            shared3.scope_leave(^check.scopes, ^check.state)
             return None
         }
     }
-    sema_linear_leave_scope(^check)
-    sema_scope_rollback(^check.scopes, mark)
+    shared3.leave_scope(^check)
+    shared3.scope_rollback(^check.scopes, mark)
     value_ty: list.ty
-    statements.push(TStmt.ExprStmt{value: list, span: span})
-    sema_expr_expected_owned(^type_delta, sema_tree_node(program.registration_graph.interner, type_delta, value_ty, TExprKind.InlineBlock{body: statements}, span), expected, environment, program, ^check.diagnostics)
-}
-
-// `lhs op rhs` slot by slot, where sema_expr_fixed_elementwise_applies holds;
-// `left` and `right` are the operands as written.
-sema_expr_check_fixed_binary: fn(type_delta: ^[InternerDelta], tables: ASTTables, op: BinOp, left: ExprNode, right: ExprNode, lhs: ^^TExpr, rhs: ^^TExpr, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
-    if sema_expr_fixed_mismatch(^type_delta, tables, op, lhs.ty, rhs.ty, left, right, span, program, environment, check) == .Val(refused) {
-        check.diagnostics.push(refused)
-        return None
-    }
-    left_shape: sema_expr_fixed_operand_shape(^type_delta, op, lhs.ty, program, environment, check)
-    right_shape: sema_expr_fixed_operand_shape(^type_delta, op, rhs.ty, program, environment, check)
-    left_slots: left_shape != None
-    right_slots: right_shape != None
-    left_lanes: if left_shape == .Val(found) { found.lanes } else { false }
-    right_lanes: if right_shape == .Val(found) { found.lanes } else { false }
-    shape: left_shape ?? right_shape ?? return None
-    at: "{span.start}_{span.end}"
-    left_name: "__jet_slots_left_{at}"
-    right_name: "__jet_slots_right_{at}"
-    mark: sema_scope_mark(^check.scopes)
-    sema_scope_enter(^check.scopes, ^check.state, "elementwise@{at}")
-    left_bound: sema_expr_fixed_operand(^type_delta, tables, left_name, left, lhs, left_slots, shape, span, program, environment, ^check) ?? {
-        sema_scope_leave(^check.scopes, ^check.state)
-        return None
-    }
-    right_bound: sema_expr_fixed_operand(^type_delta, tables, right_name, right, rhs, right_slots, shape, span, program, environment, ^check) ?? {
-        sema_scope_leave(^check.scopes, ^check.state)
-        return None
-    }
-    body: [TStmt]{left_bound, right_bound}
-    slots: [loop slot in 0..<shape.length {
-        left_slot: sema_expr_fixed_slot(program.registration_graph.interner.names, left_name, if left_slots { Val(slot) } else { None }, left_lanes, span, ^check)
-        right_slot: sema_expr_fixed_slot(program.registration_graph.interner.names, right_name, if right_slots { Val(slot) } else { None }, right_lanes, span, ^check)
-        ast_add_expr_binary(^check.tables_own, op, left_slot, right_slot, span, AST_NODE_GENERATED)
-    }]
-    holder: if {
-        left_lanes -> Val(left_name)
-        right_lanes -> Val(right_name)
-        else -> String?{None}
-    }
-    sema_expr_fixed_slots(^type_delta, tables, slots, shape, holder, body, mark, span, expected, program, environment, ^check)
-}
-
-// `-a` or `~a` slot by slot, where sema_expr_fixed_unary_applies holds.
-sema_expr_check_fixed_unary: fn(type_delta: ^[InternerDelta], tables: ASTTables, op: UnOp, value: ^^TExpr, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
-    shape: sema_expr_fixed_shape(program.registration_graph.interner, type_delta, value.ty) ?? sema_expr_lane_shape(^type_delta, value.ty, program, environment, check) ?? return None
-    at: "{span.start}_{span.end}"
-    mark: sema_scope_mark(^check.scopes)
-    sema_scope_enter(^check.scopes, ^check.state, "elementwise@{at}")
-    name: "__jet_slots_operand_{at}"
-    body: [TStmt]{sema_expr_fixed_bind(type_delta, name, value, span, program, environment, ^check)}
-    slots: [loop slot in 0..<shape.length {
-        operand: sema_expr_fixed_slot(program.registration_graph.interner.names, name, Val(slot), shape.lanes, span, ^check)
-        ast_add_expr_unary(^check.tables_own, op, operand, span, AST_NODE_GENERATED)
-    }]
-    holder: if shape.lanes { Val(name) } else { String?{None} }
-    sema_expr_fixed_slots(^type_delta, tables, slots, shape, holder, body, mark, span, expected, program, environment, ^check)
+    statements.push(shared3.TStmt.ExprStmt{value: list, span: span})
+    shared3.expr_expected_owned(^type_delta, shared3.expr_inline_node(program.registration_graph.interner, ^check.context, value_ty, statements, span), expected, environment, program, ^check.diagnostics)
 }
 
 // The slots `.swizzle(i, ...)` picks from: any fixed array `[T#N]` (N >= 1)
 // or any Core vector/lane type whose declaration has a `lanes` array and
 // `lane` reader.
-sema_expr_numeric_swizzle_slots: fn(type_delta: ^[InternerDelta], ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> SemaSwizzleSlots? {
-    if types_view(program.registration_graph.interner, type_delta, ty) == .FixedList(element, measure) {
-        length: measure_literal_value(measure) ?? return None
+expr_numeric_swizzle_slots: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck) -> shared3.SwizzleSlots? {
+    if foundation.types_view(program.registration_graph.interner, type_delta, ty) == .FixedList(element, measure) {
+        length: foundation.measure_literal_value(measure) ?? return None
         if length < 1 { return None }
-        return Val(SemaSwizzleSlots{shown: type_name(types_syntax(program.registration_graph.interner, type_delta, ty)), element: element, length: length, reach: length, lanes: false, declared: 0})
+        return Val(shared3.SwizzleSlots{shown: foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, ty)), element: element, length: length, reach: length, lanes: false, declared: 0})
     }
     graph: program.registration_graph
-    row: sema_type_resolve_nominal_row(^type_delta, graph, ty, environment.module_identity) ?? return None
-    sema_expression_swizzle_lane_slots(type_delta, graph, graph.modules[row.module_index].nominals[row.row], ty)
+    row: shared3.type_resolve_nominal_row(^type_delta, graph, ty, environment.module_identity) ?? return None
+    shared3.expression_swizzle_lane_slots(type_delta, graph, graph.modules[row.module_index].nominals[row.row], ty)
 }
 
 // The legal result lane/vector type name for a numeric `.swizzle` of `count`
 // picks from a Core lane or vector type `shown` with element type `element`.
-sema_expr_numeric_swizzle_lane_target: fn(type_table: Interner, type_delta: [InternerDelta], shown: String, element: TypeID, count: Int) -> String? {
+expr_numeric_swizzle_lane_target: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], shown: String, element: foundation.TypeID, count: Int) -> String? {
     if shown == "Vec2" || shown == "Vec3" || shown == "Vec4" {
         return if count == {
             2 -> Val("Vec2")
@@ -351,7 +230,7 @@ sema_expr_numeric_swizzle_lane_target: fn(type_table: Interner, type_delta: [Int
             else -> None
         }
     }
-    if types_view(type_table, type_delta, element) == {
+    if foundation.types_view(type_table, type_delta, element) == {
         .Float32 -> if count == 4 { Val("F32x4") } else if count == 8 { Val("F32x8") } else { None }
         .Float -> if count == 2 { Val("F64x2") } else if count == 4 { Val("F64x4") } else { None }
         .IntN(signed, bits) -> {
@@ -370,34 +249,34 @@ sema_expr_numeric_swizzle_lane_target: fn(type_table: Interner, type_delta: [Int
 
 // Compile-time integer expression for a numeric `.swizzle` index: literals,
 // unary negation, `+`/`-`/`*`, and immutable top-level constants.
-sema_expr_swizzle_const_int: fn(tables: ASTTables, own: ASTTables, expr: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, depth: Int) -> Int? {
+expr_swizzle_const_int: fn(tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck, depth: Int) -> Int? {
     if depth <= 0 { return None }
-    if ast_over_expr_kind(tables, own, expr) == {
+    if foundation.ast_over_expr_kind(tables, own, expr) == {
         .Int -> {
-            int_view: ast_over_expr_int(tables, own, expr)
+            int_view: foundation.ast_over_expr_int(tables, own, expr)
             value: int_view.value
             Val(value)
         }
         .Paren -> {
-            paren_view: ast_over_expr_paren(tables, own, expr)
+            paren_view: foundation.ast_over_expr_paren(tables, own, expr)
             inner: paren_view.value
-            sema_expr_swizzle_const_int(tables, own, inner, program, environment, check, depth - 1)
+            expr_swizzle_const_int(tables, own, inner, program, environment, check, depth - 1)
         }
         .Unary -> {
-            unary_view: ast_over_expr_unary(tables, own, expr)
+            unary_view: foundation.ast_over_expr_unary(tables, own, expr)
             op: unary_view.op
             operand: unary_view.operand
-            if op != UnOp.Neg { return None }
-            number: sema_expr_swizzle_const_int(tables, own, operand, program, environment, check, depth - 1) ?? return None
+            if op != foundation.UnOp.Neg { return None }
+            number: expr_swizzle_const_int(tables, own, operand, program, environment, check, depth - 1) ?? return None
             Val(-number)
         }
         .Binary -> {
-            binary_view: ast_over_expr_binary(tables, own, expr)
+            binary_view: foundation.ast_over_expr_binary(tables, own, expr)
             op: binary_view.op
             left: binary_view.left
             right: binary_view.right
-            lhs: sema_expr_swizzle_const_int(tables, own, left, program, environment, check, depth - 1) ?? return None
-            rhs: sema_expr_swizzle_const_int(tables, own, right, program, environment, check, depth - 1) ?? return None
+            lhs: expr_swizzle_const_int(tables, own, left, program, environment, check, depth - 1) ?? return None
+            rhs: expr_swizzle_const_int(tables, own, right, program, environment, check, depth - 1) ?? return None
             if op == {
                 .Add -> Val(lhs + rhs)
                 .Sub -> Val(lhs - rhs)
@@ -406,34 +285,34 @@ sema_expr_swizzle_const_int: fn(tables: ASTTables, own: ASTTables, expr: ExprNod
             }
         }
         .ComptimeName -> {
-            comptime_name_view: ast_over_expr_comptime_name(tables, own, expr)
+            comptime_name_view: foundation.ast_over_expr_comptime_name(tables, own, expr)
             value: comptime_name_view.value
             if value == .Val(inner) && inner == .Int(number) { Val(number) } else { None }
         }
         .Ident -> {
-            ident_view: ast_over_expr_ident(tables, own, expr)
+            ident_view: foundation.ast_over_expr_ident(tables, own, expr)
             name: ident_view.name
-            index: sema_scope_resolve_index(check.scopes, sema_name_text(program, check.context, name)) ?? return None
+            index: shared3.scope_resolve_index(check.scopes, shared3.name_text2(program, check.context, name)) ?? return None
             symbol: check.scopes.bindings[index].symbol
-            if symbol.kind != SymbolKind.Constant { return None }
+            if symbol.kind != types.SymbolKind.Constant { return None }
             graph: program.registration_graph
             // Snapshot: a lone snapshot program reads its own module constants from `sema_scope_resolve_declaration` below.
             if graph.mode != .Snapshot {
-                if sema_registration_module_index(graph, symbol.module_identity) == .Val(module_index) {
+                if shared3.registration_module_index2(graph, symbol.module_identity) == .Val(module_index) {
                     const_tables: graph.modules[module_index].program.tables
                     loop row in graph.modules[module_index].constants {
                         if row.symbol.id != symbol.id { skip }
                         if row.declaration.mutable { return None }
                         if row.declaration.ct == .Val(inner) && inner == .Int(number) { return Val(number) }
-                        return sema_expr_swizzle_const_int(const_tables, const_tables, row.declaration.value, program, environment, check, depth - 1)
+                        return expr_swizzle_const_int(const_tables, const_tables, row.declaration.value, program, environment, check, depth - 1)
                     }
                 }
             }
-            if sema_scope_resolve_declaration(environment, program, symbol.id) == .Val(declaration) {
+            if shared3.scope_resolve_declaration(environment, program, symbol.id) == .Val(declaration) {
                 if declaration == .Const(definition) {
                     if definition.mutable { return None }
                     if definition.ct == .Val(inner) && inner == .Int(number) { return Val(number) }
-                    return sema_expr_swizzle_const_int(tables, own, definition.value, program, environment, check, depth - 1)
+                    return expr_swizzle_const_int(tables, own, definition.value, program, environment, check, depth - 1)
                 }
             }
             None
@@ -442,105 +321,188 @@ sema_expr_swizzle_const_int: fn(tables: ASTTables, own: ASTTables, expr: ExprNod
     }
 }
 
+shared3: module {
+// Whether `op` on these operands works slot by slot: an arithmetic operator
+// beside a fixed array of numbers, or a bit operator beside one of integers
+// or beside an integer lane type.
+expr_fixed_elementwise_applies: fn(type_delta: ^[foundation.InternerDelta], op: foundation.BinOp, left: foundation.TypeID, right: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: BodyCheck) -> Bool {
+    arithmetic: op == foundation.BinOp.Add || op == foundation.BinOp.Sub || op == foundation.BinOp.Mul || op == foundation.BinOp.Div || op == foundation.BinOp.FloorDiv || op == foundation.BinOp.Mod || op == foundation.BinOp.Rem || op == foundation.BinOp.Pow
+    integer: expr_fixed_integer_operator(op)
+    if !arithmetic && !integer { return false }
+    shape: expr_fixed_operand_shape(^type_delta, op, left, program, environment, check) ?? expr_fixed_operand_shape(^type_delta, op, right, program, environment, check) ?? return false
+    !integer || expr_is_integer(program.registration_graph.interner, type_delta, shape.element)
+}
+
+// Whether a prefix operator works slot by slot on `ty`: `-` on a fixed array
+// of numbers, `~` on one of integers or on an integer lane type.
+expr_fixed_unary_applies: fn(type_delta: ^[foundation.InternerDelta], op: foundation.UnOp, ty: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: BodyCheck) -> Bool {
+    if op == foundation.UnOp.Complement && expr_lane_shape(^type_delta, ty, program, environment, check) != None { return true }
+    shape: expr_fixed_shape(program.registration_graph.interner, type_delta, ty) ?? return false
+    if op == {
+        .Neg -> true
+        .Complement -> expr_is_integer(program.registration_graph.interner, type_delta, shape.element)
+        .Not -> false
+    }
+}
+
+// `lhs op rhs` slot by slot, where sema_expr_fixed_elementwise_applies holds;
+// `left` and `right` are the operands as written.
+expr_check_fixed_binary: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, op: foundation.BinOp, left: foundation.ExprNode, right: foundation.ExprNode, lhs: ^^TExpr, rhs: ^^TExpr, span: foundation.Span, expected: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> TExpr? {
+    if expr_fixed_mismatch(^type_delta, tables, op, lhs.ty, rhs.ty, left, right, span, program, environment, check) == .Val(refused) {
+        check.diagnostics.push(refused)
+        return None
+    }
+    left_shape: expr_fixed_operand_shape(^type_delta, op, lhs.ty, program, environment, check)
+    right_shape: expr_fixed_operand_shape(^type_delta, op, rhs.ty, program, environment, check)
+    left_slots: left_shape != None
+    right_slots: right_shape != None
+    left_lanes: if left_shape == .Val(found) { found.lanes } else { false }
+    right_lanes: if right_shape == .Val(found) { found.lanes } else { false }
+    shape: left_shape ?? right_shape ?? return None
+    at: "{span.start}_{span.end}"
+    left_name: "__jet_slots_left_{at}"
+    right_name: "__jet_slots_right_{at}"
+    mark: scope_mark2(^check.scopes)
+    scope_enter(^check.scopes, ^check.state, "elementwise@{at}")
+    left_bound: expr_fixed_operand(^type_delta, tables, left_name, left, lhs, left_slots, shape, span, program, environment, ^check) ?? {
+        scope_leave(^check.scopes, ^check.state)
+        return None
+    }
+    right_bound: expr_fixed_operand(^type_delta, tables, right_name, right, rhs, right_slots, shape, span, program, environment, ^check) ?? {
+        scope_leave(^check.scopes, ^check.state)
+        return None
+    }
+    body: [TStmt]{left_bound, right_bound}
+    slots: [loop slot in 0..<shape.length {
+        left_slot: expr_fixed_slot(program.registration_graph.interner.names, left_name, if left_slots { Val(slot) } else { None }, left_lanes, span, ^check)
+        right_slot: expr_fixed_slot(program.registration_graph.interner.names, right_name, if right_slots { Val(slot) } else { None }, right_lanes, span, ^check)
+        views.ast_add_expr_binary(^check.tables_own, op, left_slot, right_slot, span, foundation.AST_NODE_GENERATED)
+    }]
+    holder: if {
+        left_lanes -> Val(left_name)
+        right_lanes -> Val(right_name)
+        else -> String?{None}
+    }
+    expr_fixed_slots(^type_delta, tables, slots, shape, holder, body, mark, span, expected, program, environment, ^check)
+}
+
+// `-a` or `~a` slot by slot, where sema_expr_fixed_unary_applies holds.
+expr_check_fixed_unary: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, op: foundation.UnOp, value: ^^TExpr, span: foundation.Span, expected: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> TExpr? {
+    shape: expr_fixed_shape(program.registration_graph.interner, type_delta, value.ty) ?? expr_lane_shape(^type_delta, value.ty, program, environment, check) ?? return None
+    at: "{span.start}_{span.end}"
+    mark: scope_mark2(^check.scopes)
+    scope_enter(^check.scopes, ^check.state, "elementwise@{at}")
+    name: "__jet_slots_operand_{at}"
+    body: [TStmt]{expr_fixed_bind(name, value, span, program, environment, ^check)}
+    slots: [loop slot in 0..<shape.length {
+        operand: expr_fixed_slot(program.registration_graph.interner.names, name, Val(slot), shape.lanes, span, ^check)
+        views.ast_add_expr_unary(^check.tables_own, op, operand, span, foundation.AST_NODE_GENERATED)
+    }]
+    holder: if shape.lanes { Val(name) } else { String?{None} }
+    expr_fixed_slots(^type_delta, tables, slots, shape, holder, body, mark, span, expected, program, environment, ^check)
+}
+
 // Numeric swizzle `a.swizzle(i0, i1, ...)` on fixed arrays and exact lanes.
-sema_expr_try_numeric_swizzle: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, type_args: [TypeID], args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
-    if method != "swizzle" { return SemaMethodSpecialCheck{handled: false, value: None} }
-    slots: sema_expr_numeric_swizzle_slots(^type_delta, receiver_value.ty, program, environment, check) ?? return SemaMethodSpecialCheck{handled: false, value: None}
+expr_try_numeric_swizzle: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, receiver: foundation.ExprNode, receiver_value: TExpr, method: String, type_args: [foundation.TypeID], args: [foundation.CallArg], span: foundation.Span, expected: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> MethodSpecialCheck {
+    if method != "swizzle" { return MethodSpecialCheck{handled: false, value: None} }
+    slots: expr_numeric_swizzle_slots(^type_delta, receiver_value.ty, program, environment, check) ?? return MethodSpecialCheck{handled: false, value: None}
     if type_args.len() != 0 {
-        check.diagnostics.push(sema_error("E3110", span, "`{slots.shown}.swizzle` takes no type arguments", "numeric swizzle keeps the receiver's element type and takes only constant slot indexes", "remove the type arguments from `.swizzle(...)`"))
-        return SemaMethodSpecialCheck{handled: true, value: None}
+        check.diagnostics.push(error2("E3110", span, "`{slots.shown}.swizzle` takes no type arguments", "numeric swizzle keeps the receiver's element type and takes only constant slot indexes", "remove the type arguments from `.swizzle(...)`"))
+        return MethodSpecialCheck{handled: true, value: None}
     }
     if args.len() == 0 {
-        check.diagnostics.push(sema_error("E3110", span, "`{slots.shown}.swizzle` needs at least one constant slot index", "numeric swizzle selects one or more fixed slots from `{slots.shown}` at compile time", "pass constant slot indexes in `0..<{slots.length}`, such as `.swizzle(0)`"))
-        return SemaMethodSpecialCheck{handled: true, value: None}
+        check.diagnostics.push(error2("E3110", span, "`{slots.shown}.swizzle` needs at least one constant slot index", "numeric swizzle selects one or more fixed slots from `{slots.shown}` at compile time", "pass constant slot indexes in `0..<{slots.length}`, such as `.swizzle(0)`"))
+        return MethodSpecialCheck{handled: true, value: None}
     }
     ^indices: [Int]{}
     ^valid: true
     loop arg in args {
         if arg.label != None || arg.spread {
-            check.diagnostics.push(sema_error("E3110", arg.span, "swizzle slot indexes must be positional constant integers", "numeric swizzle takes plain constant `Int` slot numbers without labels or spreads", "write constant slot numbers such as `.swizzle(2, 1, 0)`"))
+            check.diagnostics.push(error2("E3110", arg.span, "swizzle slot indexes must be positional constant integers", "numeric swizzle takes plain constant `Int` slot numbers without labels or spreads", "write constant slot numbers such as `.swizzle(2, 1, 0)`"))
             valid = false
             skip
         }
-        checked_arg: sema_check_expression(^type_delta, tables, arg.expr, TYPE_ID_INT, program, environment, ^check) ?? {
+        checked_arg: check_expression(^type_delta, tables, arg.expr, foundation.TYPE_ID_INT, program, environment, ^check) ?? {
             valid = false
             skip
         }
-        if checked_arg.ty != TYPE_ID_INT {
-            check.diagnostics.push(sema_error("E3110", arg.span, "swizzle slot index must be a constant `Int`, got `{type_name(types_syntax(program.registration_graph.interner, type_delta, checked_arg.ty))}`", "numeric swizzle indexes slots with compile-time `Int` constants", "pass a constant integer between `0` and `{slots.length - 1}`"))
+        if checked_arg.ty != foundation.TYPE_ID_INT {
+            check.diagnostics.push(error2("E3110", arg.span, "swizzle slot index must be a constant `Int`, got `{foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, checked_arg.ty))}`", "numeric swizzle indexes slots with compile-time `Int` constants", "pass a constant integer between `0` and `{slots.length - 1}`"))
             valid = false
             skip
         }
-        ^folded: sema_expr_swizzle_const_int(tables, check.tables_own, arg.expr, program, environment, check, 16)
-        if folded == None { folded = sema_call_memory_compiletime_int(tables, arg.expr, checked_arg, program, environment, check) }
+        ^folded: expr_swizzle_const_int(tables, check.tables_own, arg.expr, program, environment, check, 16)
+        if folded == None { folded = call_memory_compiletime_int(tables, arg.expr, checked_arg, program, environment, check) }
         if folded == None { folded = tree_expr_fold_int(checked_arg) }
         idx: folded ?? {
-            check.diagnostics.push(sema_error("E3110", arg.span, "swizzle slot index must be a compile-time constant integer", "numeric swizzle selects fixed slots while compiling, so every index must be known at compile time", "pass a constant integer between `0` and `{slots.length - 1}`"))
+            check.diagnostics.push(error2("E3110", arg.span, "swizzle slot index must be a compile-time constant integer", "numeric swizzle selects fixed slots while compiling, so every index must be known at compile time", "pass a constant integer between `0` and `{slots.length - 1}`"))
             valid = false
             skip
         }
         if idx < 0 || idx >= slots.length {
-            check.diagnostics.push(sema_error("E3110", arg.span, "swizzle index `{idx}` is out of range for `{slots.shown}`", "`{slots.shown}` has {slots.length} slots (`0` through `{slots.length - 1}`)", "use slot indexes between `0` and `{slots.length - 1}`"))
+            check.diagnostics.push(error2("E3110", arg.span, "swizzle index `{idx}` is out of range for `{slots.shown}`", "`{slots.shown}` has {slots.length} slots (`0` through `{slots.length - 1}`)", "use slot indexes between `0` and `{slots.length - 1}`"))
             valid = false
             skip
         }
         indices.push(idx)
     }
-    if !valid { return SemaMethodSpecialCheck{handled: true, value: None} }
+    if !valid { return MethodSpecialCheck{handled: true, value: None} }
     if !slots.lanes {
         graph: program.registration_graph
-        caller: sema_type_module_row(graph, environment.module_identity)
-        ^walk: sema_copy_walk()
-        copy_facts: sema_copy_type_facts(^type_delta, slots.element, program.registration_graph, program.copy_facts, caller, check.context.generic_params, ^walk)
+        caller: type_module_row(graph, environment.module_identity)
+        ^walk: walk3()
+        copy_facts: type_facts(^type_delta, slots.element, program.registration_graph, program.copy_facts, caller, check.context.generic_params, ^walk)
         // A swizzle is a written by-value read, so a numeric leaf that may
         // box (`Int`) is read like any plain element.
-        if !copy_facts.copyable && !sema_ownership_type_is_scalar(program.registration_graph.interner, type_delta, slots.element) {
-            check.diagnostics.push(sema_error("E3110", span, "can't swizzle `{slots.shown}` because `{type_name(types_syntax(program.registration_graph.interner, type_delta, slots.element))}` is not copyable", "numeric swizzle reads slots by value and may repeat them, so the element type must be copyable", "swizzle a fixed array of a copyable type, or move elements explicitly"))
-            return SemaMethodSpecialCheck{handled: true, value: None}
+        if !copy_facts.copyable && !ownership_type_is_scalar(program.registration_graph.interner, type_delta, slots.element) {
+            check.diagnostics.push(error2("E3110", span, "can't swizzle `{slots.shown}` because `{foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, slots.element))}` is not copyable", "numeric swizzle reads slots by value and may repeat them, so the element type must be copyable", "swizzle a fixed array of a copyable type, or move elements explicitly"))
+            return MethodSpecialCheck{handled: true, value: None}
         }
     }
     ^target_lane: String?{None}
     if slots.lanes {
-        lane_name: sema_expr_numeric_swizzle_lane_target(program.registration_graph.interner, type_delta, slots.shown, slots.element, indices.len()) ?? {
-            check.diagnostics.push(sema_error("E3110", span, "`{slots.shown}.swizzle` has no {indices.len()}-lane result type for `{type_name(types_syntax(program.registration_graph.interner, type_delta, slots.element))}`", "exact lane swizzles return a legal lane type with the same element type", "pass a supported lane count for `{type_name(types_syntax(program.registration_graph.interner, type_delta, slots.element))}`"))
-            return SemaMethodSpecialCheck{handled: true, value: None}
+        lane_name: expr_numeric_swizzle_lane_target(program.registration_graph.interner, type_delta, slots.shown, slots.element, indices.len()) ?? {
+            check.diagnostics.push(error2("E3110", span, "`{slots.shown}.swizzle` has no {indices.len()}-lane result type for `{foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, slots.element))}`", "exact lane swizzles return a legal lane type with the same element type", "pass a supported lane count for `{foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, slots.element))}`"))
+            return MethodSpecialCheck{handled: true, value: None}
         }
         target_lane = Val(lane_name)
     }
     at: "{span.start}_{span.end}"
     src_name: "__jet_swizzle_src_{at}"
-    mark: sema_scope_mark(^check.scopes)
-    sema_scope_enter(^check.scopes, ^check.state, "swizzle@{at}")
-    ^body: [TStmt]{sema_expr_fixed_bind_read(type_delta, src_name, receiver_value, span, program, environment, ^check)}
+    mark: scope_mark2(^check.scopes)
+    scope_enter(^check.scopes, ^check.state, "swizzle@{at}")
+    ^body: [TStmt]{expr_fixed_bind_read(src_name, receiver_value, span, program, environment, ^check)}
     picked: [loop idx in indices {
-        slot_expr: sema_expr_fixed_slot(program.registration_graph.interner.names, src_name, Val(idx), slots.lanes, span, ^check)
-        checked_slot: sema_check_expression(^type_delta, tables, slot_expr, type_none(), program, environment, ^check) ?? {
-            sema_scope_leave(^check.scopes, ^check.state)
-            return SemaMethodSpecialCheck{handled: true, value: None}
+        slot_expr: expr_fixed_slot(program.registration_graph.interner.names, src_name, Val(idx), slots.lanes, span, ^check)
+        checked_slot: check_expression(^type_delta, tables, slot_expr, foundation.type_none(), program, environment, ^check) ?? {
+            scope_leave(^check.scopes, ^check.state)
+            return MethodSpecialCheck{handled: true, value: None}
         }
         checked_slot
     }]
-    result_measure: Measure.Literal{kind: "length", value: indices.len()}
-    ^result_expr: sema_tree_node(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.FixedList{elem: slots.element.copy(), len: result_measure}), TExprKind.List{values: picked, trait_coercion: type_none()}, span)
+    result_measure: foundation.Measure.Literal{kind: "length", value: indices.len()}
+    rows: body_flat_list_expr(program.registration_graph.interner, type_delta, picked, ^check.context.arena)
+    ^result_expr: node2(program.registration_graph.interner, ^check.context, foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.FixedList{elem: slots.element.copy(), len: result_measure}), foundation.NodeKind.List{values: rows, trait_coercion: foundation.type_none()}, span)
     if target_lane == .Val(lane_name) {
         lanes_name: "__jet_swizzle_lanes_{at}"
-        body.push(sema_expr_fixed_bind(type_delta, lanes_name, result_expr, span, program, environment, ^check))
-        interned_name_505_0: sema_intern_name(program, ^check.context, lanes_name)
-        lanes_read: ast_add_expr_ident(^check.tables_own, interned_name_505_0, span, AST_NODE_GENERATED)
-        argument: CallArg{convention: AccessConvention.Read, expr: lanes_read, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
-        interned_name_507_0: sema_intern_name(program, ^check.context, lane_name)
-        lane_type: ast_add_expr_ident(^check.tables_own, interned_name_507_0, span, AST_NODE_GENERATED)
-        interned_name_508_0: sema_intern_name(program, ^check.context, "from_array")
-        construct: ast_add_expr_method_call(^check.tables_own, lane_type, interned_name_508_0, span, [Type]{}, [Type]{}, [CallArg]{argument}, AST_NODE_GENERATED)
-        result_expr = sema_check_expression(^type_delta, tables, construct, type_none(), program, environment, ^check) ?? {
-            sema_scope_leave(^check.scopes, ^check.state)
-            return SemaMethodSpecialCheck{handled: true, value: None}
+        body.push(expr_fixed_bind(lanes_name, result_expr, span, program, environment, ^check))
+        interned_name_505_0: intern_name(program, ^check.context, lanes_name)
+        lanes_read: foundation.ast_add_expr_ident(^check.tables_own, interned_name_505_0, span, foundation.AST_NODE_GENERATED)
+        argument: foundation.CallArg{convention: foundation.AccessConvention.Read, expr: lanes_read, span: span, flags: expressions.AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
+        interned_name_507_0: intern_name(program, ^check.context, lane_name)
+        lane_type: foundation.ast_add_expr_ident(^check.tables_own, interned_name_507_0, span, foundation.AST_NODE_GENERATED)
+        interned_name_508_0: intern_name(program, ^check.context, "from_array")
+        construct: foundation.ast_add_expr_method_call(^check.tables_own, lane_type, interned_name_508_0, span, [foundation.Type]{}, [foundation.Type]{}, [foundation.CallArg]{argument}, foundation.AST_NODE_GENERATED)
+        result_expr = check_expression(^type_delta, tables, construct, foundation.type_none(), program, environment, ^check) ?? {
+            scope_leave(^check.scopes, ^check.state)
+            return MethodSpecialCheck{handled: true, value: None}
         }
     }
-    sema_linear_leave_scope(^check)
-    sema_scope_rollback(^check.scopes, mark)
+    leave_scope(^check)
+    scope_rollback(^check.scopes, mark)
     result_ty: result_expr.ty
     body.push(TStmt.ExprStmt{value: result_expr, span: span})
-    built: sema_expr_expected_owned(^type_delta, sema_tree_node(program.registration_graph.interner, type_delta, result_ty, TExprKind.InlineBlock{body: body}, span), expected, environment, program, ^check.diagnostics)
-    SemaMethodSpecialCheck{handled: true, value: built}
+    built: expr_expected_owned(^type_delta, expr_inline_node(program.registration_graph.interner, ^check.context, result_ty, body, span), expected, environment, program, ^check.diagnostics)
+    MethodSpecialCheck{handled: true, value: built}
+}
 }

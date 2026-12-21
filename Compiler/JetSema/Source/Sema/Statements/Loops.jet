@@ -1,35 +1,10 @@
 // Loops and generators: whether a loop body breaks or a block falls through,
 // value breaks, `yield` and generator returns, the loop-value frame, and the
 // check of a `loop` statement and its step.
-use jet_foundation.[
-    Diagnostic,
-    NamedSpan,
-    Span,
-    Type,
-    ExprNode,
-    StmtNode,
-    ASTTables,
-    ast_over_expr_span,
-    ast_over_stmt_assign,
-    ast_over_stmt_expr,
-    ast_over_stmt_kind,
-    ast_over_lvalue,
-    TYPE_ID_NEVER,
-    TYPE_ID_UNIT,
-    TypeID,
-    InternerDelta,
-    interner,
-    type_is_none,
-    type_none,
-    type_or,
-    Interner,
-    TypeView,
-    types_intern_syntax,
-    types_syntax,
-    types_view,
-]
+use foundation: jet_foundation.common
+use overlay: jet_foundation.overlay
 
-sema_stmt_tree_loop_body_has_break: fn(statements: [TStmt], label: String?, allow_unlabeled: Bool) -> Bool {
+stmt_tree_loop_body_has_break: fn(statements: [shared3.TStmt], label: String?, allow_unlabeled: Bool) -> Bool {
     loop statement in statements {
         if statement == {
             .Break(target, _) -> {
@@ -39,67 +14,67 @@ sema_stmt_tree_loop_body_has_break: fn(statements: [TStmt], label: String?, allo
                 if target == None && allow_unlabeled { return true }
             }
             .If(_, then_body, else_body, _, _) -> {
-                if sema_stmt_tree_loop_body_has_break(then_body, label, allow_unlabeled) {
+                if stmt_tree_loop_body_has_break(then_body, label, allow_unlabeled) {
                     return true
                 }
-                if else_body == .Val(else_statements) && sema_stmt_tree_loop_body_has_break(else_statements, label, allow_unlabeled) {
+                if else_body == .Val(else_statements) && stmt_tree_loop_body_has_break(else_statements, label, allow_unlabeled) {
                     return true
                 }
             }
             .Match(_, arms, _, _) -> {
                 loop arm in arms {
-                    if sema_stmt_tree_loop_body_has_break(arm.body, label, allow_unlabeled) {
+                    if stmt_tree_loop_body_has_break(arm.body, label, allow_unlabeled) {
                         return true
                     }
                 }
             }
             .EnumMatch(_, arms, else_body, _, _) -> {
                 loop arm in arms {
-                    if sema_stmt_tree_loop_body_has_break(arm.body, label, allow_unlabeled) {
+                    if stmt_tree_loop_body_has_break(arm.body, label, allow_unlabeled) {
                         return true
                     }
                 }
-                if else_body == .Val(else_statements) && sema_stmt_tree_loop_body_has_break(else_statements, label, allow_unlabeled) {
+                if else_body == .Val(else_statements) && stmt_tree_loop_body_has_break(else_statements, label, allow_unlabeled) {
                     return true
                 }
             }
             .RangeSwitch(_, arms, else_body, _) -> {
                 loop arm in arms {
-                    if sema_stmt_tree_loop_body_has_break(arm.body, label, allow_unlabeled) {
+                    if stmt_tree_loop_body_has_break(arm.body, label, allow_unlabeled) {
                         return true
                     }
                 }
-                if sema_stmt_tree_loop_body_has_break(else_body, label, allow_unlabeled) {
+                if stmt_tree_loop_body_has_break(else_body, label, allow_unlabeled) {
                     return true
                 }
             }
             .MixedSwitch(_, _, arms, else_body, _) -> {
                 loop arm in arms {
-                    if sema_stmt_tree_loop_body_has_break(arm.body, label, allow_unlabeled) {
+                    if stmt_tree_loop_body_has_break(arm.body, label, allow_unlabeled) {
                         return true
                     }
                 }
-                if else_body == .Val(else_statements) && sema_stmt_tree_loop_body_has_break(else_statements, label, allow_unlabeled) {
+                if else_body == .Val(else_statements) && stmt_tree_loop_body_has_break(else_statements, label, allow_unlabeled) {
                     return true
                 }
             }
             // A nested loop owns its unlabeled breaks; a labeled one can
             // still leave this loop.
             .Loop(_, body, _) | .While(_, _, body, _) | .CountedLoop(_, _, _, _, _, body, _) | .ForRange(_, _, _, _, _, _, body, _, _) | .Range(_, _, _, _, _, _, _, _, body, _) | .ForIn(_, _, _, _, _, _, _, _, _, _, body, _) -> {
-                if label != None && sema_stmt_tree_loop_body_has_break(body, label, false) {
+                if label != None && stmt_tree_loop_body_has_break(body, label, false) {
                     return true
                 }
             }
             .RefutableBind(_, _, fallback, _) -> {
-                if sema_stmt_tree_loop_body_has_break(fallback, label, allow_unlabeled) {
+                if stmt_tree_loop_body_has_break(fallback, label, allow_unlabeled) {
                     return true
                 }
             }
             .Inline(body, _) | .DebugOnly(body, _) | .DeepCheck(body, _) | .UnsafeBlock(_, body, _) | .Impure(body, _) | .Region(body, _) | .Live(body, _) | .Shield(body, _) | .Defer(_, body, _) | .ScopeMember(_, body, _) -> {
-                if sema_stmt_tree_loop_body_has_break(body, label, allow_unlabeled) { return true }
+                if stmt_tree_loop_body_has_break(body, label, allow_unlabeled) { return true }
             }
             .Unsafe(_, body) | .TaskGroup(_, _, body, _) | .Layout(_, _, body, _) | .ContextBlock(_, body, _) | .Transact(_, _, body, _) | .ContractScope(_, body, _, _, _) -> {
-                if sema_stmt_tree_loop_body_has_break(body, label, allow_unlabeled) { return true }
+                if stmt_tree_loop_body_has_break(body, label, allow_unlabeled) { return true }
             }
             .Contract(_) | .Let(_, _, _, _) | .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .Assign(_, _, _, _, _) | .ExprStmt(_, _) | .Return(_, _) | .DeferClose(_, _, _) | .BreakValue(_, _, _) | .Continue(_, _) | .Reactive(_, _) -> {}
         }
@@ -107,36 +82,37 @@ sema_stmt_tree_loop_body_has_break: fn(statements: [TStmt], label: String?, allo
     false
 }
 
+shared3: module {
 // Statements are read in place (read windows): an index read or an unwrapped
 // optional would copy the statement, and with it a whole else-if chain.
-sema_stmt_tree_block_can_fall_through: fn(statements: [TStmt]) -> Bool {
+stmt_tree_block_can_fall_through: fn(statements: [TStmt]) -> Bool {
     ^seen: 0
     loop last in statements {
         seen += 1
         if seen < statements.len() { skip }
         if last == {
             .Return(_, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) -> return false
-            .ExprStmt(value, _) -> return value.ty != (TYPE_ID_NEVER)
+            .ExprStmt(value, _) -> return value.ty != (foundation.TYPE_ID_NEVER)
             .If(_, then_body, else_body, _, _) -> {
                 if else_body == .Val(else_statements) {
-                    return sema_stmt_tree_block_can_fall_through(then_body) || sema_stmt_tree_block_can_fall_through(else_statements)
+                    return stmt_tree_block_can_fall_through(then_body) || stmt_tree_block_can_fall_through(else_statements)
                 }
                 return true
             }
             .Match(_, arms, exhaustive, _) -> {
                 if !exhaustive { return true }
                 loop arm in arms {
-                    if sema_stmt_tree_block_can_fall_through(arm.body) { return true }
+                    if stmt_tree_block_can_fall_through(arm.body) { return true }
                 }
                 return false
             }
-            .Loop(label, body, _) -> return sema_stmt_tree_loop_body_has_break(body, label, true)
+            .Loop(label, body, _) -> return stmt_tree_loop_body_has_break(body, label, true)
             // A wrapper block's own exit leaves the block. A `#Context` block
             // runs its body once, so a `return` inside it leaves too, unless
             // it catches its own deadline's expiry, which leaves it at its
             // boundary whatever its body does.
-            .Inline(body, _) | .Unsafe(_, body) | .UnsafeBlock(_, body, _) | .Impure(body, _) | .Shield(body, _) | .Region(body, _) -> return sema_stmt_tree_block_can_fall_through(body)
-            .ContextBlock(guards, body, _) -> return sema_marked_deadline_catches(guards) || sema_stmt_tree_block_can_fall_through(body)
+            .Inline(body, _) | .Unsafe(_, body) | .UnsafeBlock(_, body, _) | .Impure(body, _) | .Shield(body, _) | .Region(body, _) -> return stmt_tree_block_can_fall_through(body)
+            .ContextBlock(guards, body, _) -> return marked_deadline_catches(guards) || stmt_tree_block_can_fall_through(body)
             .Contract(_) | .ContractScope(_, _, _, _, _) | .Let(_, _, _, _) | .RefutableBind(_, _, _, _) | .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .Assign(_, _, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .ForRange(_, _, _, _, _, _, _, _, _) | .Range(_, _, _, _, _, _, _, _, _, _) | .TaskGroup(_, _, _, _) | .DeferClose(_, _, _) | .While(_, _, _, _) | .EnumMatch(_, _, _, _, _) | .RangeSwitch(_, _, _, _) | .ForIn(_, _, _, _, _, _, _, _, _, _, _, _) | .DebugOnly(_, _) | .DeepCheck(_, _) | .MixedSwitch(_, _, _, _, _) | .Reactive(_, _) | .Layout(_, _, _, _) | .Live(_, _) | .ScopeMember(_, _, _) | .Transact(_, _, _, _) | .Defer(_, _, _) -> return true
         }
     }
@@ -146,130 +122,130 @@ sema_stmt_tree_block_can_fall_through: fn(statements: [TStmt]) -> Bool {
 // A stream's element type comes from the declared return type. The scope
 // holds the effective return, where a plain `Stream<T>` became `Stream<T> Err!`
 // (`sema_effective_return_type`), so that carrier is unwrapped.
-sema_stmt_stream_element_type: fn(type_table: Interner, type_delta: [InternerDelta], return_type: TypeID) -> TypeID {
-    resolved: TypeID{id: return_type.id}
-    if type_is_none(resolved) { return type_none() }
-    if types_view(type_table, type_delta, resolved) == {
+stmt_stream_element_type: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], return_type: foundation.TypeID) -> foundation.TypeID {
+    resolved: foundation.TypeID{id: return_type.id}
+    if foundation.type_is_none(resolved) { return foundation.type_none() }
+    if foundation.types_view(type_table, type_delta, resolved) == {
         .Apply(name, args) -> {
             if name == "Stream" && args.len() == 1 { return args[0] }
         }
         .Result(ok, _) -> {
-            return sema_stmt_stream_element_type(type_table, type_delta, ok)
+            return stmt_stream_element_type(type_table, type_delta, ok)
         }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
-    type_none()
+    foundation.type_none()
 }
 
-sema_stmt_loop_value_break_missing_payload: fn(frame: SemaLoopValueFrame, span: Span, diagnostics: ^[Diagnostic]) -> Bool {
-    if frame.kind != SemaLoopValueKind.Result { return true }
-    diagnostics.push(sema_error("E0076", span, "this loop break needs a value", "an ordinary loop used as a value needs a payload on every matching break", "write `break value`"))
+stmt_loop_value_break_missing_payload: fn(frame: LoopValueFrame, span: foundation.Span, diagnostics: ^[foundation.Diagnostic]) -> Bool {
+    if frame.kind != LoopValueKind.Result { return true }
+    diagnostics.push(error2("E0076", span, "this loop break needs a value", "an ordinary loop used as a value needs a payload on every matching break", "write `break value`"))
     false
 }
 
-sema_stmt_check_loop_value_break: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: ExprNode, label: String?, label_span: Span, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStmt? {
-    if label == .Val(name) && !sema_scope_has_loop_label(check.scopes, name) {
-        check.diagnostics.push(sema_stmt_unknown_loop_label(check.scopes, name, label_span))
+stmt_check_loop_value_break: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, value: foundation.ExprNode, label: String?, label_span: foundation.Span, span: foundation.Span, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> TStmt? {
+    if label == .Val(name) && !scope_has_loop_label(check.scopes, name) {
+        check.diagnostics.push(stmt_unknown_loop_label(check.scopes, name, label_span))
         return None
     }
-    frame_index: sema_loop_value_resolve_frame(check.context, label) ?? {
-        check.diagnostics.push(sema_error("E0115", label_span, "`break value` only works inside a loop", "a loop value needs an active target", "move this inside a loop"))
+    frame_index: loop_value_resolve_frame(check.context, label) ?? {
+        check.diagnostics.push(error2("E0115", label_span, "`break value` only works inside a loop", "a loop value needs an active target", "move this inside a loop"))
         return None
     }
     frame_kind: check.context.loop_value_frames[frame_index].kind
-    ^payload_expected: Type?{None}
-    if !type_is_none(check.context.loop_value_frames[frame_index].ty) && !sema_expr_is_numeric(program.registration_graph.interner, type_delta, check.context.loop_value_frames[frame_index].ty) {
+    ^payload_expected: foundation.Type?{None}
+    if !foundation.type_is_none(check.context.loop_value_frames[frame_index].ty) && !expr_is_numeric(program.registration_graph.interner, type_delta, check.context.loop_value_frames[frame_index].ty) {
         expected_type: check.context.loop_value_frames[frame_index].ty
-        payload_expected = Val(types_syntax(program.registration_graph.interner, type_delta, expected_type))
+        payload_expected = Val(foundation.types_syntax(program.registration_graph.interner, type_delta, expected_type))
     }
-    payload_expected_id: if payload_expected == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }
-    checked: sema_check_expression(^type_delta, tables, value, payload_expected_id, program, environment, ^check) ?? return None
-    if !sema_copy_site_check_guard_owned(^type_delta, tables, checked, program, environment, ^check, false) { return None }
+    payload_expected_id: if payload_expected == .Val(each_type) { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { foundation.type_none() }
+    checked: check_expression(^type_delta, tables, value, payload_expected_id, program, environment, ^check) ?? return None
+    if !copy_site_check_guard_owned(^type_delta, tables, checked, program, environment, ^check, false) { return None }
     // A payload the loop cannot carry is reported on the `break` keyword.
-    keyword_span: Span{start: span.start, end: span.start + "break".len()}
-    if frame_kind == SemaLoopValueKind.Collecting {
-        check.diagnostics.push(sema_error("E0075", keyword_span, "this collecting loop cannot use a break payload", "its result is already the accumulated List, so a second payload would give one exit two result channels", "write `break` to return the accumulated list"))
+    keyword_span: foundation.Span{start: span.start, end: span.start + "break".len()}
+    if frame_kind == LoopValueKind.Collecting {
+        check.diagnostics.push(error2("E0075", keyword_span, "this collecting loop cannot use a break payload", "its result is already the accumulated List, so a second payload would give one exit two result channels", "write `break` to return the accumulated list"))
         return None
     }
-    if frame_kind == SemaLoopValueKind.Effect {
-        check.diagnostics.push(sema_error("E0079", keyword_span, "this effect-only loop uses a result exit", "a break payload makes an effect-only loop a value expression", "bind the loop with `:`, or remove the payload"))
+    if frame_kind == LoopValueKind.Effect {
+        check.diagnostics.push(error2("E0079", keyword_span, "this effect-only loop uses a result exit", "a break payload makes an effect-only loop a value expression", "bind the loop with `:`, or remove the payload"))
         return None
     }
-    result: sema_loop_value_check_result_exit(type_delta, program, environment, ^check, frame_index, checked) ?? return None
-    if !sema_stmt_move_direct(^type_delta, tables, value, program, environment, ^check, "the loop `break`") { return None }
-    sema_linear_check_loop_exit(^check, frame_index, "break", span)
-    sema_loop_value_record_break(^check, frame_index)
+    result: loop_value_check_result_exit(type_delta, program, environment, ^check, frame_index, checked) ?? return None
+    if !stmt_move_direct(^type_delta, tables, value, program, environment, ^check, "the loop `break`") { return None }
+    check_loop_exit(^check, frame_index, "break", span)
+    loop_value_record_break(^check, frame_index)
     Val(TStmt.BreakValue{label: label.copy(), value: result, span: span})
 }
 
-sema_stmt_check_yield: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: ExprNode, span: Span, return_type: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStmt? {
+stmt_check_yield: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, value: foundation.ExprNode, span: foundation.Span, return_type: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> TStmt? {
     ^_: return_type
     if span.start == span.end && check.context.collect_item_types.len() > 0 {
-        item: sema_loop_value_check_collecting_item(^type_delta, tables, value, ast_over_expr_span(tables, check.tables_own, value), program, environment, ^check) ?? return None
-        if !sema_copy_site_check_guard_owned(^type_delta, tables, item, program, environment, ^check, false) { return None }
-        if !sema_stmt_move_direct(^type_delta, tables, value, program, environment, ^check, "the collecting loop") { return None }
+        item: loop_value_check_collecting_item(^type_delta, tables, value, overlay.ast_over_expr_span(tables, check.tables_own, value), program, environment, ^check) ?? return None
+        if !copy_site_check_guard_owned(^type_delta, tables, item, program, environment, ^check, false) { return None }
+        if !stmt_move_direct(^type_delta, tables, value, program, environment, ^check, "the collecting loop") { return None }
         return Val(TStmt.ExprStmt{value: item, span: span})
     }
-    check.diagnostics.push(sema_error("E0805", span, "`emit` outside a generator or `Emit<T>` context", "`emit` sends a value to the enclosing `-> Stream<T>` generator, `-[Emit<T>]>` function, or `#Context(Emit<T>: ...)` handler", "declare `-> Stream<T>` or `-[Emit<T>]>` on this function, or wrap the call in `#Context(Emit<T>: ...)`"))
-    ^_: sema_check_expression(^type_delta, tables, value, type_none(), program, environment, ^check)
+    check.diagnostics.push(error2("E0805", span, "`emit` outside a generator or `Emit<T>` context", "`emit` sends a value to the enclosing `-> Stream<T>` generator, `-[Emit<T>]>` function, or `#Context(Emit<T>: ...)` handler", "declare `-> Stream<T>` or `-[Emit<T>]>` on this function, or wrap the call in `#Context(Emit<T>: ...)`"))
+    ^_: check_expression(^type_delta, tables, value, foundation.type_none(), program, environment, ^check)
     None
 }
 
 // E0806: a generator (`-> Stream<T>`) emits its values;
 // `return` only ends the stream early, so it can't carry one. True when this
 // return was rejected.
-sema_stmt_generator_return_rejected: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: ExprNode?, return_type: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
+stmt_generator_return_rejected: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, value: foundation.ExprNode?, return_type: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> Bool {
     returned: value.copy() ?? return false
     ^stream_return: return_type
-    if type_is_none(sema_stmt_stream_element_type(program.registration_graph.interner, type_delta, stream_return)) {
+    if foundation.type_is_none(stmt_stream_element_type(program.registration_graph.interner, type_delta, stream_return)) {
         stream_return = check.scopes.return_type
     }
-    if type_is_none(sema_stmt_stream_element_type(program.registration_graph.interner, type_delta, stream_return)) { return false }
-    ^_: sema_check_expression(^type_delta, tables, returned, type_none(), program, environment, ^check)
-    check.diagnostics.push(sema_error("E0806", ast_over_expr_span(tables, check.tables_own, returned), "`{check.context.function_name}` emits values, so `return` can't carry one", "a generator body produces values with `emit(...)`; `return` only ends the stream early", "write `emit(...)` to hand back a value, or a bare `return` to end the stream"))
+    if foundation.type_is_none(stmt_stream_element_type(program.registration_graph.interner, type_delta, stream_return)) { return false }
+    ^_: check_expression(^type_delta, tables, returned, foundation.type_none(), program, environment, ^check)
+    check.diagnostics.push(error2("E0806", overlay.ast_over_expr_span(tables, check.tables_own, returned), "`{check.context.function_name}` emits values, so `return` can't carry one", "a generator body produces values with `emit(...)`; `return` only ends the stream early", "write `emit(...)` to hand back a value, or a bare `return` to end the stream"))
     true
 }
 
-sema_stmt_close_loop_value_frame: fn(type_delta: [InternerDelta], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, frame_index: Int, body: ^[TStmt], fork: SemaOwnershipFork, outer: Bool, may_skip: Bool) -> Bool {
+stmt_close_loop_value_frame: fn(type_delta: [foundation.InternerDelta], program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck, frame_index: Int, body: ^[TStmt], fork: OwnershipFork, outer: Bool, may_skip: Bool) -> Bool {
     ^valid: true
-    ^frame: SemaLoopValueFrame?{None}
+    ^frame: LoopValueFrame?{None}
     if frame_index >= 0 && frame_index < check.context.loop_value_frames.len() {
         frame = Val(check.context.loop_value_frames[frame_index].copy())
     }
-    if frame == .Val(value) && value.kind == SemaLoopValueKind.Result && !type_is_none(value.ty) {
-        result_type: type_or(value.ty, TYPE_ID_UNIT)
-        if !sema_loop_value_widen_result_breaks(type_delta, ^body, value.label, result_type, program, environment, ^check) {
+    if frame == .Val(value) && value.kind == LoopValueKind.Result && !foundation.type_is_none(value.ty) {
+        result_type: foundation.type_or(value.ty, foundation.TYPE_ID_UNIT)
+        if !loop_value_widen_result_breaks(type_delta, ^body, value.label, result_type, program, environment, ^check) {
             valid = false
         }
     }
-    body_falls_through: sema_stmt_tree_block_can_fall_through(body)
+    body_falls_through: stmt_tree_block_can_fall_through(body)
     if body_falls_through && frame != None {
-        sema_ownership_check_loop_move_backedge(program.registration_graph.interner, type_delta, ^check.state, check.context.loop_value_frames[frame_index], ^check.diagnostics)
+        ownership_check_loop_move_backedge(program.registration_graph.interner, type_delta, ^check.state, check.context.loop_value_frames[frame_index], ^check.diagnostics)
     }
-    reached: sema_ownership_join_loop_value_paths(^check, frame_index, fork, outer, body_falls_through, may_skip)
+    reached: ownership_join_loop_value_paths(^check, frame_index, fork, outer, body_falls_through, may_skip)
     if reached {
-        sema_ownership_check_unbalanced_gaps(^check.state, check.scopes, ^check.diagnostics)
+        ownership_check_unbalanced_gaps(^check.state, check.scopes, ^check.diagnostics)
     }
-    sema_loop_value_pop_frame(^check.context)
+    loop_value_pop_frame(^check.context)
     valid
 }
 
-sema_stmt_check_loop_step: fn(type_delta: ^[InternerDelta], tables: ASTTables, step: StmtNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStmt? {
-    if ast_over_stmt_kind(tables, check.tables_own, step) == {
+stmt_check_loop_step: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, step: foundation.StmtNode, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> TStmt? {
+    if foundation.ast_over_stmt_kind(tables, check.tables_own, step) == {
         .Assign -> {
-            assign_view: ast_over_stmt_assign(tables, check.tables_own, step)
-            target: ast_over_lvalue(tables, check.tables_own, assign_view.place)
+            assign_view: foundation.ast_over_stmt_assign(tables, check.tables_own, step)
+            target: foundation.ast_over_lvalue(tables, check.tables_own, assign_view.place)
             op: assign_view.op
             op_span: assign_view.op_span
             expr: assign_view.value
-            sema_stmt_check_assignment(^type_delta, tables, assign_view.place, target, op, op_span, expr, program, environment, ^check)
+            stmt_check_assignment(^type_delta, tables, assign_view.place, target, op, op_span, expr, program, environment, ^check)
         }
         .Expr -> {
-            expr_view: ast_over_stmt_expr(tables, check.tables_own, step)
+            expr_view: foundation.ast_over_stmt_expr(tables, check.tables_own, step)
             expr: expr_view.expr
-            value: sema_check_expression(^type_delta, tables, expr, type_none(), program, environment, ^check) ?? return None
-            if types_view(program.registration_graph.interner, type_delta, value.ty) != TypeView.Named{name: "Unit"} { return None }
-            Val(TStmt.ExprStmt{value: value, span: ast_over_expr_span(tables, check.tables_own, expr)})
+            value: check_expression(^type_delta, tables, expr, foundation.type_none(), program, environment, ^check) ?? return None
+            if foundation.types_view(program.registration_graph.interner, type_delta, value.ty) != (foundation.TypeView.Named{name: "Unit"}) { return None }
+            Val(TStmt.ExprStmt{value: value, span: overlay.ast_over_expr_span(tables, check.tables_own, expr)})
         }
         .Val | .Return | .Switch | .Jump | .Loop | .Marked | .Defer | .TaskGroup | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .Emit | .ScopeMember | .DeferClose -> None
     }
@@ -277,32 +253,33 @@ sema_stmt_check_loop_step: fn(type_delta: ^[InternerDelta], tables: ASTTables, s
 
 // A `loop { … }` statement: its label and value frame, then its body one
 // loop level deeper. False when the loop does not check.
-sema_stmt_check_loop: fn(type_delta: ^[InternerDelta], tables: ASTTables, body: [StmtNode], span: Span, arrow_body: Bool, label: NamedSpan?, return_type: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, loop_depth: Int, output: ^[TStmt]) -> Bool {
-    loop_fork: sema_ownership_mark(^check.state)
-    sema_scope_enter(^check.scopes, ^check.state, "loop@{span.start}")
+stmt_check_loop: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, body: [foundation.StmtNode], span: foundation.Span, arrow_body: Bool, label: foundation.NamedSpan?, return_type: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck, loop_depth: Int, output: ^[TStmt]) -> Bool {
+    loop_fork: ownership_mark(^check.state)
+    scope_enter(^check.scopes, ^check.state, "loop@{span.start}")
     ^label_name: String?{None}
     ^label_valid: true
     if label != None {
-        label_name = Val(sema_name_text(program, check.context, label.name))
-        if !sema_scope_push_loop_label(^check.scopes, sema_name_text(program, check.context, label.name)) {
-            check.diagnostics.push(sema_already_defined(sema_name_text(program, check.context, label.name), label.span))
+        label_name = Val(name_text2(program, check.context, label.name))
+        if !scope_push_loop_label(^check.scopes, name_text2(program, check.context, label.name)) {
+            check.diagnostics.push(already_defined(name_text2(program, check.context, label.name), label.span))
             label_valid = false
         }
     }
     loop_frame_index: check.context.loop_value_frames.len()
-    sema_loop_value_push_frame(program.registration_graph.interner, ^check.context, label_name, loop_fork)
+    loop_value_push_frame(program.registration_graph.interner, ^check.context, label_name, loop_fork)
     previous_arrow_loop_body: check.context.arrow_loop_body
     check.context.arrow_loop_body = arrow_body
-    check.context.defers.loops.push(SemaScopeLoopEntry{label: label_name ?? "", scope_depth: check.state.scope_depth, trip_bound: None, over: type_none()})
-    ^nested: sema_stmt_check_block(^type_delta, tables, body, return_type, program, environment, ^check, "loop.body@{span.start}", loop_depth + 1)
+    check.context.defers.loops.push(ScopeLoopEntry{label: label_name ?? "", scope_depth: check.state.scope_depth, trip_bound: None, over: foundation.type_none()})
+    ^nested: stmt_check_block(^type_delta, tables, body, return_type, program, environment, ^check, "loop.body@{span.start}", loop_depth + 1)
     if check.context.defers.loops.len() > 0 { ^_: check.context.defers.loops.pop() }
     check.context.arrow_loop_body = previous_arrow_loop_body
-    if label != None { sema_scope_pop_loop_label(^check.scopes) }
-    sema_linear_leave_scope(^check)
-    if !sema_stmt_close_loop_value_frame(type_delta, program, environment, ^check, loop_frame_index, ^nested.value, loop_fork, false, false) {
+    if label != None { scope_pop_loop_label(^check.scopes) }
+    leave_scope(^check)
+    if !stmt_close_loop_value_frame(type_delta, program, environment, ^check, loop_frame_index, ^nested.value, loop_fork, false, false) {
         label_valid = false
     }
     if !nested.complete || !label_valid { return false }
-    output.push(TStmt.Loop{label: label_name, body: nested.value.copy(), span: span})
+    output.push(TStmt.Loop{label: label_name, body: nested.value.move(), span: span})
     true
+}
 }

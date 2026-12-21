@@ -1,5 +1,12 @@
 // Canonical authority-gate read model.
 
+use {
+    build_time
+    effect_vocabulary
+    policy
+    statements_mod: statements
+}
+
 GateKind: enum {
     Unsafe,
     Impure,
@@ -29,11 +36,11 @@ GATE_KIND_COUNT: #run gate_kind_count(embed_file("GateLedger.jet"), embed_file("
 // The number of GateKind cases in `text` (this file), once each is a case
 // of `PolicyKey` in `statements`; else the build stops naming the strays.
 gate_kind_count: fn(text: String, statements: String) -> Int {
-    kinds: effect_vocabulary_enum_cases(text, "GateKind") ?? build_time_refused("GateLedger.jet declares no `GateKind: enum {{ … }}`")
-    keys: effect_vocabulary_enum_cases(statements, "PolicyKey") ?? build_time_refused("AST/Statements.jet declares no `PolicyKey: enum {{ … }}`")
-    strays: effect_vocabulary_strays(kinds, keys)
+    kinds: effect_vocabulary.enum_cases(text, "GateKind") ?? build_time.time_refused("GateLedger.jet declares no `GateKind: enum {{ … }}`")
+    keys: effect_vocabulary.enum_cases(statements, "PolicyKey") ?? build_time.time_refused("AST/Statements.jet declares no `PolicyKey: enum {{ … }}`")
+    strays: effect_vocabulary.vocabulary_strays(kinds, keys)
     if strays.len() > 0 {
-        build_time_refused("GateLedger.jet: GateKind names kinds that `PolicyKey` in AST/Statements.jet does not declare: {strays.join(", ")}")
+        build_time.time_refused("GateLedger.jet: GateKind names kinds that `PolicyKey` in AST/Statements.jet does not declare: {strays.join(", ")}")
     }
     kinds.len()
 }
@@ -44,29 +51,29 @@ gate_kind_count: fn(text: String, statements: String) -> Int {
 // the program's own declarations don't name.
 // A `#build.host.*` read: the build reads the machine running it.
 
-gate_kind_policy_key: fn(kind: GateKind) -> PolicyKey {
+gate_kind_policy_key: fn(kind: GateKind) -> statements_mod.PolicyKey {
     if kind == {
-        .Unsafe -> PolicyKey.Unsafe
-        .Impure -> PolicyKey.Impure
-        .DependencyGrant -> PolicyKey.DependencyGrant
-        .BuildFlag -> PolicyKey.BuildFlag
-        .SessionFlag -> PolicyKey.SessionFlag
-        .TrustGrant -> PolicyKey.TrustGrant
-        .ForcePin -> PolicyKey.ForcePin
-        .TaintScrub -> PolicyKey.TaintScrub
-        .DutyDrop -> PolicyKey.DutyDrop
-        .StateTransition -> PolicyKey.StateTransition
-        .PrecisionDemotion -> PolicyKey.PrecisionDemotion
-        .Nondeterministic -> PolicyKey.Nondeterministic
-        .Structure -> PolicyKey.Structure
-        .LintAllow -> PolicyKey.LintAllow
-        .CheckRemoval -> PolicyKey.CheckRemoval
-        .LinkOverride -> PolicyKey.LinkOverride
-        .HostFacts -> PolicyKey.HostFacts
+        .Unsafe -> statements_mod.PolicyKey.Unsafe
+        .Impure -> statements_mod.PolicyKey.Impure
+        .DependencyGrant -> statements_mod.PolicyKey.DependencyGrant
+        .BuildFlag -> statements_mod.PolicyKey.BuildFlag
+        .SessionFlag -> statements_mod.PolicyKey.SessionFlag
+        .TrustGrant -> statements_mod.PolicyKey.TrustGrant
+        .ForcePin -> statements_mod.PolicyKey.ForcePin
+        .TaintScrub -> statements_mod.PolicyKey.TaintScrub
+        .DutyDrop -> statements_mod.PolicyKey.DutyDrop
+        .StateTransition -> statements_mod.PolicyKey.StateTransition
+        .PrecisionDemotion -> statements_mod.PolicyKey.PrecisionDemotion
+        .Nondeterministic -> statements_mod.PolicyKey.Nondeterministic
+        .Structure -> statements_mod.PolicyKey.Structure
+        .LintAllow -> statements_mod.PolicyKey.LintAllow
+        .CheckRemoval -> statements_mod.PolicyKey.CheckRemoval
+        .LinkOverride -> statements_mod.PolicyKey.LinkOverride
+        .HostFacts -> statements_mod.PolicyKey.HostFacts
     }
 }
 
-gate_kind_name: fn(kind: GateKind) -> String { policy_key_name(gate_kind_policy_key(kind)) }
+gate_kind_name: fn(kind: GateKind) -> String { policy.key_name2(gate_kind_policy_key(kind)) }
 
 gate_kind_parse: fn(value: String) -> GateKind? {
     if value.trim().to_ascii_lower() == {
@@ -124,7 +131,7 @@ gate_kind_order: fn(kind: GateKind) -> Int {
 
 GateOperation: struct {
     kind: String,
-    span: Span,
+    span: common.Span,
     required: [String],
     asserted: [String],
     discharged: Bool,
@@ -135,7 +142,7 @@ GateEntry: struct {
     domain: String,
     scope: String,
     source: String,
-    span: Span?,
+    span: common.Span?,
     subject: String,
     reason: String?,
     status: String?,
@@ -146,7 +153,7 @@ GateEntry: struct {
 
 GateDiagnostic: struct {
     source: String,
-    diagnostic: Diagnostic,
+    diagnostic: common.Diagnostic,
 }
 
 GateLedger: struct {
@@ -162,7 +169,7 @@ gate_same_fact: fn(left: GateEntry, right: GateEntry) -> Bool {
     left.span != None && left.span == right.span && left.source == right.source
 }
 
-gate_ledger_push: fn(ledger: ^GateLedger, entry: ^^GateEntry) {
+push: fn(ledger: ^GateLedger, entry: ^^GateEntry) {
     ^written: entry
     if written.provenance.len() == 0 { written.provenance.push(written.source.copy()) }
     loop index in 0..<ledger.rows.len() {
@@ -199,11 +206,13 @@ gate_entry_compare: fn(left: GateEntry, right: GateEntry) -> Ordering {
     left.detail <=> right.detail
 }
 
-gate_ledger_sort: fn(ledger: ^GateLedger) {
+ledger_sort: fn(ledger: ^GateLedger) {
     ledger.rows = [loop fresh_item in ledger.rows { fresh_item.copy() }]
     ledger.rows.sort_by(fn(left: GateEntry, right: GateEntry) { gate_entry_compare(left, right) })
 }
 
-gate_source_entry: fn(kind: GateKind, domain: String, scope: String, source: String, span: Span, subject: String, reason: String?, detail: String, status: String) -> GateEntry {
+gate_source_entry: fn(kind: GateKind, domain: String, scope: String, source: String, span: common.Span, subject: String, reason: String?, detail: String, status: String) -> GateEntry {
     GateEntry{kind: kind, domain: domain.copy(), scope: scope.copy(), source: source.copy(), span: Val(span), subject: subject.copy(), reason: reason.copy(), status: Val(status.copy()), detail: detail.copy(), provenance: ["{source}:{span.start}..{span.end}"], operations: []}
 }
+
+common: module {}

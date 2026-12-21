@@ -11,15 +11,16 @@
 // Root40: lock0, path8 (an owned String cell, rt_text_cell), sites16 ([site
 // data address, seen bits] pairs, open addressing), capacity24 (a power of
 // two), count32.
-^test_contract_root: I64{0}
 
-// The harness main opens the run's records file once, before any test runs;
-// it arms `jet prove`'s authority journal then too (ProveJournal.jet).
+// Harness opening is first use, not process startup. The registry owns the
+// once word and both roots; its zeroed slots are also leak-witness roots.
+// Readers may run before open, so publish only fully initialized pointers.
 #Export(c) jet_rt_test_contracts_open: fn(path: I64) {
-    rt_prove_journal_open()
-    if (test_contract_root != I64{0}) {
-        return
-    }
+    registry: thread_tls_registry
+    if (registry == I64{0}) { trap_startup_unattached() }
+    once: wrapping(registry + THREAD_HARNESS_ONCE)
+    if !sync_once_enter(once) { return }
+    journal: rt_prove_journal_open()
     root: jet_rt_alloc(I64{40}, I64{8})
     thread_zero(root, I64{40})
     trap_store(wrapping(root + I64{8}), rt_text_cell(test_text_clone(path)))
@@ -28,15 +29,17 @@
     thread_zero(sites, capacity * I64{16})
     trap_store(wrapping(root + I64{16}), sites)
     trap_store(wrapping(root + I64{24}), capacity)
-    #Raw("the harness main opens contracts before any test, so before any other thread observes one") {
-        test_contract_root = root
-    }
+    sync_store(wrapping(registry + THREAD_JOURNAL), journal)
+    sync_store(wrapping(registry + THREAD_CONTRACTS), root)
+    sync_once_complete(once)
 }
 
 // One observation of the clause whose site text is `data`/`length`: `held`
 // when its condition was true. A run with no records file records nothing.
 #Export(c) jet_rt_test_contract: fn(data_value: I64, length: I64, held: Bool) {
-    root: test_contract_root
+    registry: thread_tls_registry
+    if (registry == I64{0}) { return }
+    root: sync_load(wrapping(registry + THREAD_CONTRACTS))
     if (root == I64{0}) {
         return
     }

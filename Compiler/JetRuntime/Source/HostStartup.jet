@@ -8,6 +8,24 @@
 // The native logical cell alone owns environment writes; this index is startup.
 // All storage uses the one IR .Global mechanism, never foreign data imports.
 
+// Aligned, initially zero cells in the allocator state page. Published
+// with the page, never reset by a host argument/environment restart.
+STARTUP_FAULT_STACK: I64{2048}
+STARTUP_REPLAY_STARTED: I64{2056}
+STARTUP_TEST_SUITE_RAN: I64{2064}
+STARTUP_COMPTIME_ROOT: I64{2072}
+STARTUP_COMPTIME_STOP: I64{2080}
+STARTUP_SYNC_LOT: I64{2088}
+
+// 2112..2447: sampler words (PerfSamples). The runtime fragment hosts
+// reserve 2448..2479 for their cross-entry witnesses. The two span words
+// occupy 2480..2495.
+STARTUP_PERF: I64{2112}
+
+// Sentry's 272 bytes are outside both writable image segments and the
+// checked heap. Its bookkeeping must not root user blocks in a leak walk.
+STARTUP_SENTRY: I64{2496}
+
 // The allocator page exists even in images without a thread registry.
 // Zero: sole process. -pid: the leader is replacing the startup snapshot.
 // +pid: a second thread was admitted, even if it has since exited. A fork
@@ -18,11 +36,12 @@ STARTUP_ADMISSION: I64{4008}
 // a writing registration or restart (no page). The loader serializes init
 // arrays. Neither GS nor a registered TCB is available at the first call.
 startup_claim: fn(fresh: I64) {
-    pid: os_getpid_i64()
-    if (os_gettid_i64() != pid) { trap_startup_unattached() }
+    pid: host_sys_getpid(HOST_SYS_RUNTIME)
+    if (host_sys_gettid(HOST_SYS_RUNTIME) != pid) { trap_startup_unattached() }
     if (fresh != I64{0}) {
+        if (alloc_root != I64{0}) { trap_startup_unattached() }
+        perf_state_init(fresh)
         #Raw("only the process leader publishes the fresh allocator page, once, before any scheduled writer") {
-            if (alloc_root != I64{0}) { trap_startup_unattached() }
             alloc_root = fresh
         }
         return
@@ -49,19 +68,17 @@ startup_release: fn() {
 // live as long as the process; an entryless host only lends its envp.
 ^host_envp_lives: I64{0}
 
-^host_env_rows: I64{0}
+// Read only after host_environment_require. The root belongs to this
+// registration, including when a restart supplied no entries.
+host_environment_rows: fn() -> I64 {
+    if (logical_env_root == I64{0}) { return I64{0} }
+    rt_text_word(wrapping(logical_env_root + HOST_ENV_ROWS))
+}
 
-^host_env_length: I64{0}
-
-// A main's startup environment until it is indexed: once state @0, entry
-// count @8, the copied envp pointers @16 (host_environment_require). 0 when
-// capture indexed it at registration, or nothing captured it.
-^host_env_pending: I64{0}
-
-// Owned NUL-terminated copy of the private JET_LAUNCH_HANDOFF value for an
-// entryless host (a main's startup stack also keeps it live in host_envp).
-// Omitted from host_env_rows so user code and child processes never see it.
-^host_handoff_bytes: I64{0}
+host_environment_length: fn() -> I64 {
+    if (logical_env_root == I64{0}) { return I64{0} }
+    rt_text_word(wrapping(logical_env_root + HOST_ENV_LENGTH))
+}
 
 // jet_rt_host_env_capture, installed by jet_rt_host_env_init: the
 // before-user-code environment snapshot is taken
@@ -69,7 +86,7 @@ startup_release: fn() {
 // tell the copy was never made.
 ^host_env_capture_code: I64{0}
 
-#[Export(c), Startup(4, if_linked: [host_env_rows, host_env_length, logical_env_root])]
+#[Export(c), Startup(4, if_linked: [logical_env_root])]
 priv jet_rt_host_env_init: fn() {
     host_env_capture_code = rt_host_env_capture_address()
 }
@@ -156,7 +173,7 @@ priv host_arguments_register: fn(argc: I64, argv: I64, envp: I64, main: Bool, re
 priv jet_rt_host_env_capture: fn(startup: I64) -> I64 {
     // The indirect capture is valid only during the leader's registration,
     // not on the later, lazy indexing path.
-    if (sync_load(wrapping(alloc_root + STARTUP_ADMISSION)) != -os_gettid_i64()) { trap_startup_unattached() }
+    if (sync_load(wrapping(alloc_root + STARTUP_ADMISSION)) != -host_sys_gettid(HOST_SYS_RUNTIME)) { trap_startup_unattached() }
     envp: startup & I64{-2}
     logical_environment_startup()
     ^raw_count: I64{0}
@@ -169,7 +186,9 @@ priv jet_rt_host_env_capture: fn(startup: I64) -> I64 {
             raw_count = wrapping(raw_count + I64{1})
         }
     }
-    if (startup & I64{1} == I64{0} || raw_count == I64{0}) {
+    // A fresh root already describes an empty, fully indexed environment.
+    if (raw_count == I64{0}) { return I64{0} }
+    if (startup & I64{1} == I64{0}) {
         host_environment_index(envp, raw_count)
         return I64{0}
     }
@@ -178,7 +197,7 @@ priv jet_rt_host_env_capture: fn(startup: I64) -> I64 {
     rt_text_store(pending, I64{0})
     rt_text_store(wrapping(pending + I64{8}), raw_count)
     rt_text_bytes_copy(wrapping(pending + I64{16}), envp, raw_count * I64{8})
-    host_env_pending = pending
+    rt_text_store(wrapping(logical_env_root + HOST_ENV_PENDING), pending)
     I64{0}
 }
 
@@ -199,7 +218,7 @@ host_is_launch_handoff_name: fn(entry: I64, split: I64) -> Bool {
 }
 
 // Indexes the `raw_count` entries of the envp array `envp` into the owned
-// index host_env_rows / host_env_length, omitting the private launch handoff
+// index on this registration's root, omitting the private launch handoff
 // handle so user code and child processes never see it.
 host_environment_index: fn(envp: I64, raw_count: I64) {
     // One process-lifetime index, not an environment map. The capacity is the
@@ -257,22 +276,23 @@ host_environment_index: fn(envp: I64, raw_count: I64) {
         handoff_copy = jet_rt_alloc(wrapping(handoff_len + I64{1}), I64{1})
         rt_text_bytes_copy(handoff_copy, handoff, wrapping(handoff_len + I64{1}))
     }
-    #Raw("the index is published once: by single-threaded registration, or inside host_environment_require's once before it completes") {
-        host_env_rows = rows
-        host_env_length = valid
-        host_handoff_bytes = handoff_copy
-    }
+    // Entryless capture owns the root under startup_claim. A main's
+    // first reader owns these fields until sync_once_complete below.
+    rt_text_store(wrapping(logical_env_root + HOST_ENV_ROWS), rows)
+    rt_text_store(wrapping(logical_env_root + HOST_ENV_LENGTH), valid)
+    rt_text_store(wrapping(logical_env_root + HOST_ENV_HANDOFF), handoff_copy)
 }
 
 host_arguments_require: fn() {
     if (host_argc == I64{-1}) { host_arguments_refused() }
 }
 
-// Every reader of host_env_rows / host_env_length calls this first: a main's
+// Every reader of the captured index calls this first: a main's
 // startup environment is indexed here, once, by the first reader.
 host_environment_require: fn() {
     host_arguments_require()
-    pending: host_env_pending
+    if (logical_env_root == I64{0}) { return }
+    pending: rt_text_word(wrapping(logical_env_root + HOST_ENV_PENDING))
     if (pending == I64{0} || sync_load(pending) == I64{2}) {
         return
     }
@@ -284,8 +304,8 @@ host_environment_require: fn() {
 
 host_environment_row: fn(index: I64) -> I64 {
     host_environment_require()
-    if (index < I64{0} || index >= host_env_length) { host_environment_index_refused() }
-    wrapping(host_env_rows + index * I64{24})
+    if (index < I64{0} || index >= host_environment_length()) { host_environment_index_refused() }
+    wrapping(host_environment_rows() + index * I64{24})
 }
 
 host_startup_byte_length: fn(bytes: I64) -> I64 {
@@ -325,7 +345,7 @@ host_startup_list: fn(bytes: I64, length: I64, output: I64) {
 
 #Export(c) jet_rt_env_count: fn() -> I64 {
     host_environment_require()
-    host_env_length
+    host_environment_length()
 }
 
 #Export(c) jet_rt_env_entry: fn(index: I64, key_out: I64, value_out: I64) {
@@ -475,10 +495,12 @@ host_environment_value: fn(key: I64) -> I64 {
 
 host_environment_value_bytes: fn(key_data: I64, key_length: I64) -> I64 {
     host_environment_require()
+    count: host_environment_length()
+    rows: host_environment_rows()
     ^index: I64{0}
     // The startup index and key bytes are immutable borrowed data.
-    loop index < host_env_length {
-        row: wrapping(host_env_rows + index * I64{24})
+    loop index < count {
+        row: wrapping(rows + index * I64{24})
         if (rt_text_word(wrapping(row + I64{8})) == key_length) {
             bytes: rt_text_word(row)
             ^matched: true
@@ -576,7 +598,8 @@ host_handoff_raw: fn() -> I64 {
         return host_envp_value(host_envp, rt_text_data(key), rt_text_len(key))
     }
     host_environment_require()
-    host_handoff_bytes
+    if (logical_env_root == I64{0}) { return I64{0} }
+    rt_text_word(wrapping(logical_env_root + HOST_ENV_HANDOFF))
 }
 
 // Byte length of a handoff value ending at ASCII RS (byte 30) or NUL (byte 0).

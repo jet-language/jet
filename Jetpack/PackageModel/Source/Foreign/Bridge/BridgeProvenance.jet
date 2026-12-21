@@ -7,6 +7,11 @@ use {
     bridge_core_sys: core.sys
     bridge_core_process: core.process
 }
+use {
+    binder_descriptor
+    bridge_identity
+    digest
+}
 
 FOREIGN_BRIDGE_LOCAL_ARCHIVE_SUFFIXES: [String]{".a", ".so", ".dylib", ".dll", ".lib"}
 
@@ -49,21 +54,6 @@ pkg_bridge_foreign_host_target: fn() -[Env]> String {
     "{bridge_core_sys.arch()}-{bridge_core_sys.name()}"
 }
 
-// Append one `name=value` row. The reader splits each row at its first `=`,
-// so a name cannot hold `=` while a value may: handle facts and descriptor
-// stamps are themselves `key=value;...` records. A field with several values
-// is written as repeated rows, never as one value that holds line breaks.
-pkg_bridge_append_line: fn(text: ^String, name: String, value: String) ForeignBridgeError! {
-    carriage_return: "\r"
-    if name == "" || name.contains("\n") || name.contains(carriage_return) || name.contains("=") {
-        return Err(pkg_bridge_error("bridge provenance field names must be non-empty and hold no line break or `=`"))
-    }
-    if value == "" || value.contains("\n") || value.contains(carriage_return) {
-        return Err(pkg_bridge_error("bridge provenance field `{name}` must have a non-empty, single-line value; write one `{name}` row per value"))
-    }
-    text = "{text}{name}={value}\n"
-}
-
 pkg_bridge_field_value: fn(fields: [{name: String, value: String}], name: String) -> String? {
     loop field in fields {
         if field.name == name { return Val(field.value.copy()) }
@@ -74,31 +64,31 @@ pkg_bridge_field_value: fn(fields: [{name: String, value: String}], name: String
 pkg_bridge_bool_text: fn(value: Bool) -> String { if value { "true" } else { "false" } }
 
 // The capability rows that follow every appended boundary row.
-pkg_bridge_append_capability_lines: fn(text: ^String, root: String) ForeignBridgeError! {
-    capability: pkg_foreign_boundary_capability(root)
-    pkg_bridge_append_line(^text, "boundary-mixed-debug", pkg_bridge_bool_text(capability.mixed_debug))!
-    pkg_bridge_append_line(^text, "boundary-native-export", pkg_bridge_bool_text(capability.native_export))!
-    pkg_bridge_append_line(^text, "boundary-build-host", pkg_bridge_bool_text(capability.build_host))!
-    pkg_bridge_append_line(^text, "boundary-reason", capability.reason)!
+pkg_bridge_append_capability_lines: fn(text: ^String, root: String) shared.ForeignBridgeError! {
+    capability: shared7.pkg_foreign_boundary_capability(root)
+    shared7.pkg_bridge_append_line(^text, "boundary-mixed-debug", pkg_bridge_bool_text(capability.mixed_debug))!
+    shared7.pkg_bridge_append_line(^text, "boundary-native-export", pkg_bridge_bool_text(capability.native_export))!
+    shared7.pkg_bridge_append_line(^text, "boundary-build-host", pkg_bridge_bool_text(capability.build_host))!
+    shared7.pkg_bridge_append_line(^text, "boundary-reason", capability.reason)!
 }
 
 // Render the common queryable provenance format without publishing a file.
 // Binders use this when their result object carries the record to a CLI
 // writer; `pkg_bridge_write_provenance` uses the same formatter on disk.
-pkg_bridge_render_provenance: fn(identity: String, fields: [{name: String, value: String}], artifacts: [{name: String, digest: String}]) -[Env]> String ForeignBridgeError! {
-    ^text: "schema={FOREIGN_BRIDGE_PROVENANCE_SCHEMA}\nidentity={identity}\n"
+pkg_bridge_render_provenance: fn(identity: String, fields: [{name: String, value: String}], artifacts: [{name: String, digest: String}]) -[Env]> String shared.ForeignBridgeError! {
+    ^text: "schema={bridge_identity.FOREIGN_BRIDGE_PROVENANCE_SCHEMA}\nidentity={identity}\n"
     ^has_boundary_fields: false
     loop field in fields {
         if field.name.starts_with("boundary-") { has_boundary_fields = true }
     }
     // The binder of the record's `language` root, unless the record already
     // carries its boundary rows.
-    ^descriptor: BinderDescriptor?{None}
+    ^descriptor: binder_descriptor.BinderDescriptor?{None}
     if pkg_bridge_field_value(fields, "language") == .Val(root) {
-        descriptor = pkg_binder_descriptor(root)
+        descriptor = binder_descriptor.pkg_binder_descriptor(root)
     }
     if has_boundary_fields { descriptor = None }
-    loop field in fields { pkg_bridge_append_line(^text, field.name, field.value)! }
+    loop field in fields { shared7.pkg_bridge_append_line(^text, field.name, field.value)! }
     if descriptor == .Val(boundary_descriptor) {
         ^abi_library: String?{None}
         if pkg_bridge_field_value(fields, "abi") == .Val(abi) {
@@ -120,54 +110,54 @@ pkg_bridge_render_provenance: fn(identity: String, fields: [{name: String, value
         toolchain: pkg_bridge_field_value(fields, "toolchain") ?? (pkg_bridge_field_value(fields, "runtime") ?? (pkg_bridge_field_value(fields, "cc") ?? (pkg_bridge_field_value(fields, "compiler") ?? "not-recorded")))
         target: pkg_bridge_field_value(fields, "target") ?? (pkg_bridge_field_value(fields, "foreign-host-target") ?? pkg_bridge_foreign_host_target())
         loaded: if loaded_artifact == "" { "not-recorded" } else { loaded_artifact }
-        boundary: ForeignBoundaryContract.new(boundary_descriptor, library, ForeignBoundaryIdentity.new(source, overlay, generator, implementation, toolchain, target)).with_artifact_coverage(ForeignArtifactCoverage.new(loaded, target, generator))
+        boundary: shared7.ForeignBoundaryContract.new(boundary_descriptor, library, bridge_identity.ForeignBoundaryIdentity.new(source, overlay, generator, implementation, toolchain, target)).with_artifact_coverage(bridge_identity.ForeignArtifactCoverage.new(loaded, target, generator))
         loop field in boundary.provenance_fields() {
-            pkg_bridge_append_line(^text, field.name, field.value)!
+            shared7.pkg_bridge_append_line(^text, field.name, field.value)!
         }
         pkg_bridge_append_capability_lines(^text, boundary_descriptor.root)!
     }
     loop artifact in artifacts {
-        pkg_bridge_append_line(^text, "artifact.{artifact.name}", artifact.digest)!
+        shared7.pkg_bridge_append_line(^text, "artifact.{artifact.name}", artifact.digest)!
     }
     Ok(text)
 }
 
 // Write the queryable provenance sidecar for one published bridge: stage
 // beside the target, then rename into place.
-pkg_bridge_write_provenance: fn(path: String, identity: String, fields: [{name: String, value: String}], artifacts: [{name: String, digest: String}]) -[FS, Env]> ForeignBridgeError! {
+pkg_bridge_write_provenance: fn(path: String, identity: String, fields: [{name: String, value: String}], artifacts: [{name: String, digest: String}]) -[FS, Env]> shared.ForeignBridgeError! {
     text: pkg_bridge_render_provenance(identity, fields, artifacts)!
     temporary: bridge_core_files.with_suffix(path, ".tmp.{bridge_core_sys.pid()}")
-    bridge_core_files.write_bytes(temporary, text.bytes()) !! return Err(pkg_bridge_error("could not stage {path}: {err:Debug}"))
+    bridge_core_files.write_bytes(temporary, text.bytes()) !! return Err(bridge_identity.pkg_bridge_error("could not stage {path}: {err:Debug}"))
     bridge_core_files.rename(temporary, path) !! {
         bridge_core_files.remove(temporary) !! ()
-        return Err(pkg_bridge_error("could not publish {path}: {err:Debug}"))
+        return Err(bridge_identity.pkg_bridge_error("could not publish {path}: {err:Debug}"))
     }
 }
 
 // Append the canonical boundary row to a binder-owned provenance record.
 // A record that already carries a boundary row is left unchanged.
-pkg_bridge_append_boundary_provenance: fn(text: ^String, descriptor: BinderDescriptor, library: String, identity: ForeignBoundaryIdentity, coverage: ForeignArtifactCoverage) ForeignBridgeError! {
+pkg_bridge_append_boundary_provenance: fn(text: ^String, descriptor: binder_descriptor.BinderDescriptor, library: String, identity: bridge_identity.ForeignBoundaryIdentity, coverage: bridge_identity.ForeignArtifactCoverage) shared.ForeignBridgeError! {
     loop line in text.split("\n") {
         if line.starts_with("boundary-schema=") {
             return
         }
     }
     if !text.ends_with("\n") { text = "{text}\n" }
-    boundary: ForeignBoundaryContract.new(descriptor, library, identity).with_artifact_coverage(coverage)
+    boundary: shared7.ForeignBoundaryContract.new(descriptor, library, identity).with_artifact_coverage(coverage)
     loop field in boundary.provenance_fields() {
-        pkg_bridge_append_line(^text, field.name, field.value)!
+        shared7.pkg_bridge_append_line(^text, field.name, field.value)!
     }
     pkg_bridge_append_capability_lines(^text, descriptor.root)!
 }
 
 // Append a boundary for an adapter that publishes a legacy text record.
-pkg_bridge_append_boundary_for_artifact: fn(text: ^String, descriptor: BinderDescriptor, library: String, source: String, archive: String, toolchain: String) -[FS, Env, Exec, Time.Wait]> ForeignBridgeError! {
+pkg_bridge_append_boundary_for_artifact: fn(text: ^String, descriptor: binder_descriptor.BinderDescriptor, library: String, source: String, archive: String, toolchain: String) -[FS, Env, Exec, Time.Wait]> shared.ForeignBridgeError! {
     source_digest: pkg_bridge_sha_file(source)!
     archive_digest: pkg_bridge_sha_file(archive)!
     archive_name: bridge_core_files.basename(archive)
-    if archive_name == "" { return Err(pkg_bridge_error("foreign artifact path has no file name")) }
+    if archive_name == "" { return Err(bridge_identity.pkg_bridge_error("foreign artifact path has no file name")) }
     target: pkg_bridge_foreign_host_target()
-    pkg_bridge_append_boundary_provenance(^text, descriptor, library, ForeignBoundaryIdentity.new("source:{source}:sha256-{source_digest}", "none", descriptor.stamp(), "archive:{archive_name}:sha256-{archive_digest}", toolchain, target), ForeignArtifactCoverage.new("{archive_name}:sha256-{archive_digest}", target, descriptor.stamp()))!
+    pkg_bridge_append_boundary_provenance(^text, descriptor, library, bridge_identity.ForeignBoundaryIdentity.new("source:{source}:sha256-{source_digest}", "none", descriptor.stamp(), "archive:{archive_name}:sha256-{archive_digest}", toolchain, target), bridge_identity.ForeignArtifactCoverage.new("{archive_name}:sha256-{archive_digest}", target, descriptor.stamp()))!
 }
 
 // The parsed schema, optional identity, and repeated fields of a sidecar.
@@ -177,26 +167,26 @@ ForeignProvenanceText: struct {
     fields: [String:[String]],
 }
 
-pkg_bridge_parse_provenance: fn(path: String) -[FS]> ForeignProvenanceText ForeignBridgeError! {
-    text: bridge_core_files.read(path) !! return Err(pkg_bridge_error("could not read {path}: {err:Debug}"))
+pkg_bridge_parse_provenance: fn(path: String) -[FS]> ForeignProvenanceText shared.ForeignBridgeError! {
+    text: bridge_core_files.read(path) !! return Err(bridge_identity.pkg_bridge_error("could not read {path}: {err:Debug}"))
     ^schema: String?{None}
     ^identity: String?{None}
     ^fields: [String:[String]]{}
     loop line in pkg_bridge_text_lines(text) {
-        parts: line.split_once("=") ?? return Err(pkg_bridge_error("malformed bridge provenance line in {path}"))
+        parts: line.split_once("=") ?? return Err(bridge_identity.pkg_bridge_error("malformed bridge provenance line in {path}"))
         if parts.before == "" || parts.after == "" {
-            return Err(pkg_bridge_error("empty bridge provenance field in {path}"))
+            return Err(bridge_identity.pkg_bridge_error("empty bridge provenance field in {path}"))
         }
         if parts.before == {
             "schema" -> {
                 if schema != None {
-                    return Err(pkg_bridge_error("duplicate bridge provenance schema in {path}"))
+                    return Err(bridge_identity.pkg_bridge_error("duplicate bridge provenance schema in {path}"))
                 }
                 schema = Val(parts.after.copy())
             }
             "identity" -> {
                 if identity != None {
-                    return Err(pkg_bridge_error("duplicate bridge provenance identity in {path}"))
+                    return Err(bridge_identity.pkg_bridge_error("duplicate bridge provenance identity in {path}"))
                 }
                 identity = Val(parts.after.copy())
             }
@@ -207,7 +197,7 @@ pkg_bridge_parse_provenance: fn(path: String) -[FS]> ForeignProvenanceText Forei
             }
         }
     }
-    found_schema: schema ?? return Err(pkg_bridge_error("bridge provenance has no schema: {path}"))
+    found_schema: schema ?? return Err(bridge_identity.pkg_bridge_error("bridge provenance has no schema: {path}"))
     Ok(ForeignProvenanceText{schema: found_schema, identity: identity, fields: fields})
 }
 
@@ -222,27 +212,27 @@ pkg_bridge_text_lines: fn(text: String) -> [String] {
 }
 
 // Read and validate a bridge provenance sidecar.
-pkg_bridge_read_provenance: fn(path: String) -[FS]> ForeignProvenance ForeignBridgeError! {
+pkg_bridge_read_provenance: fn(path: String) -[FS]> ForeignProvenance shared.ForeignBridgeError! {
     parsed: pkg_bridge_parse_provenance(path)!
-    identity: parsed.identity ?? return Err(pkg_bridge_error("bridge provenance has no identity: {path}"))
-    if parsed.schema != FOREIGN_BRIDGE_PROVENANCE_SCHEMA {
-        return Err(pkg_bridge_error("unsupported bridge provenance schema `{parsed.schema}`"))
+    identity: parsed.identity ?? return Err(bridge_identity.pkg_bridge_error("bridge provenance has no identity: {path}"))
+    if parsed.schema != bridge_identity.FOREIGN_BRIDGE_PROVENANCE_SCHEMA {
+        return Err(bridge_identity.pkg_bridge_error("unsupported bridge provenance schema `{parsed.schema}`"))
     }
     Ok(ForeignProvenance{schema: parsed.schema.copy(), identity: identity.copy(), fields: parsed.fields.copy()})
 }
 
 // Read the canonical boundary component embedded in a binder sidecar.
-pkg_bridge_read_boundary_provenance: fn(path: String) -[FS]> ForeignProvenance ForeignBridgeError! {
+pkg_bridge_read_boundary_provenance: fn(path: String) -[FS]> ForeignProvenance shared.ForeignBridgeError! {
     parsed: pkg_bridge_parse_provenance(path)!
     schema_rows: parsed.fields.get("boundary-schema") ?? [String]{}
-    if schema_rows.len() == 0 || schema_rows[0] != FOREIGN_BOUNDARY_SCHEMA {
-        return Err(pkg_bridge_error("foreign boundary provenance has no canonical boundary row: {path}"))
+    if schema_rows.len() == 0 || schema_rows[0] != bridge_identity.FOREIGN_BOUNDARY_SCHEMA {
+        return Err(bridge_identity.pkg_bridge_error("foreign boundary provenance has no canonical boundary row: {path}"))
     }
     digest_rows: parsed.fields.get("boundary-digest") ?? [String]{}
     if digest_rows.len() == 0 {
-        return Err(pkg_bridge_error("foreign boundary provenance has no digest: {path}"))
+        return Err(bridge_identity.pkg_bridge_error("foreign boundary provenance has no digest: {path}"))
     }
-    Ok(ForeignProvenance{schema: FOREIGN_BOUNDARY_SCHEMA, identity: digest_rows[0].copy(), fields: parsed.fields.copy()})
+    Ok(ForeignProvenance{schema: bridge_identity.FOREIGN_BOUNDARY_SCHEMA, identity: digest_rows[0].copy(), fields: parsed.fields.copy()})
 }
 
 // Resolve each named native library to the first exact local archive found
@@ -275,14 +265,14 @@ pkg_bridge_local_archive_inputs: fn(library_dirs: [String], libraries: [String])
 }
 
 // Add local archive path/byte records to a binding identity.
-pkg_bridge_add_local_archive_inputs: fn(identity: ^ForeignIdentityBuilder, library_dirs: [String], libraries: [String]) -[FS, Env]> {
+pkg_bridge_add_local_archive_inputs: fn(identity: ^bridge_identity.ForeignIdentityBuilder, library_dirs: [String], libraries: [String]) -[FS, Env]> {
     pkg_bridge_add_archive_inputs(^identity, pkg_bridge_local_archive_inputs(library_dirs, libraries))
 }
 
 // Add already-resolved archive records to an identity. Callers with a
 // provider-specific notion of local libraries use this without manufacturing
 // missing candidates for system or provisioned dependencies.
-pkg_bridge_add_archive_inputs: fn(identity: ^ForeignIdentityBuilder, inputs: [ArchiveInput]) {
+pkg_bridge_add_archive_inputs: fn(identity: ^bridge_identity.ForeignIdentityBuilder, inputs: [ArchiveInput]) {
     loop input in inputs {
         identity.field("linked_library", input.library.bytes())
         identity.field("linked_archive_path", input.path.bytes())
@@ -329,7 +319,26 @@ pkg_bridge_tool_identity: fn(tool: String) -[FS, Env, Exec, Time.Wait]> String {
     "{path};version={version}"
 }
 
-pkg_bridge_sha_file: fn(path: String) -[FS]> String ForeignBridgeError! {
-    bytes: bridge_core_files.read_bytes(path) !! return Err(pkg_bridge_error("could not read {path}: {err:Debug}"))
-    Ok(pkg_sha256_hex(bytes))
+pkg_bridge_sha_file: fn(path: String) -[FS]> String shared.ForeignBridgeError! {
+    bytes: bridge_core_files.read_bytes(path) !! return Err(bridge_identity.pkg_bridge_error("could not read {path}: {err:Debug}"))
+    Ok(digest.pkg_sha256_hex(bytes))
+}
+
+shared: module {}
+
+shared7: module {
+// Append one `name=value` row. The reader splits each row at its first `=`,
+// so a name cannot hold `=` while a value may: handle facts and descriptor
+// stamps are themselves `key=value;...` records. A field with several values
+// is written as repeated rows, never as one value that holds line breaks.
+pkg_bridge_append_line: fn(text: ^String, name: String, value: String) shared.ForeignBridgeError! {
+    carriage_return: "\r"
+    if name == "" || name.contains("\n") || name.contains(carriage_return) || name.contains("=") {
+        return Err(bridge_identity.pkg_bridge_error("bridge provenance field names must be non-empty and hold no line break or `=`"))
+    }
+    if value == "" || value.contains("\n") || value.contains(carriage_return) {
+        return Err(bridge_identity.pkg_bridge_error("bridge provenance field `{name}` must have a non-empty, single-line value; write one `{name}` row per value"))
+    }
+    text = "{text}{name}={value}\n"
+}
 }

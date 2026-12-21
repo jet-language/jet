@@ -1,0 +1,200 @@
+use {
+    pair_files: core.files
+    shared5: jet_cli.shared5
+    shared4: jet_driver.shared4
+    foundation: jet_foundation.common
+    shared3: jet_ir.shared3
+    shared3_mod: jet_sema.shared3
+}
+use {
+    audit_leaf: jet_cli.audit_leaf
+    body_mod: jet_foundation.body
+    pipeline: jet_driver.pipeline
+    runtime_interface: jet_driver.runtime_interface
+    threads: jet_foundation.threads
+}
+
+// Use the shipped declarations, not a hand-built Call with a preselected target.
+#Test("leaf_contract_proofs: pair wrappers resolve the checked inline assembly declaration") {
+    linux: pair_files.read("Compiler/JetBackend/Source/OS/Linux.jet") !! panic("{err:Debug}")
+    frames: pair_files.read("Compiler/JetRuntime/Source/LeafCheck.jet") !! panic("{err:Debug}")
+    ^contracts: [String]{}
+    ^lines: [String]{"use core_mem: core.mem", "run: fn() {{}}"}
+    loop line in frames.lines() {
+        if line.starts_with("// leaf ") {
+            contracts.push(line.remove_prefix("// leaf ").copy())
+            lines.push(line.copy())
+        }
+    }
+    ^previous: ""
+    ^inside: false
+    loop line in linux.lines() {
+        if line.starts_with("os_syscall_i64:") { lines.push(previous.copy()) inside = true }
+        if line.starts_with("os_pipe_i64:") || line.starts_with("os_pipe2_i64:") || line.starts_with("os_socketpair_i64:") { inside = true }
+        if inside { lines.push(line.copy()) }
+        if line == "}}" { inside = false }
+        previous = line.copy()
+    }
+    source: lines.join("\n")
+    file: shared4.AuthorizedSourceFile{path: "/pair/main.jet", relative_path: "main.jet", identity: "pair-file", source: source}
+    root: shared4.AuthorizedSourceRoot{canonical_path: "/pair", identity: "pair-root", allow_hardlinks: false, files: [shared4.AuthorizedSourceFile]{file}}
+    snapshot: shared4.AuthorizedSourceSnapshot{roots: [shared4.AuthorizedSourceRoot]{root}, entry_root_identity: "pair-root", entry_path: "/pair/main.jet"}
+    ^core_rows: shared5.builtin_core_rows()
+    core_rows.extend(runtime_interface.sources2())
+    ^request: shared5.driver_request(snapshot, ^^core_rows, Val(1), shared4.CompileMode.Program)
+    request.schema_snapshots = Val(shared3_mod.Snapshots{})
+    front: pipeline.lowering_inputs(request, None)!
+    assert(!shared4.has_errors2(front.compile.diagnostics) && front.compile.internal_problem == None)
+    ^checked: front.inputs.copy() ?? panic("no pair lowering inputs")
+    ^declarations: shared4.checked_declarations(^checked)
+    ^issues: [String]{}
+    audit_leaf.pair_proofs(checked, declarations.foreign, contracts, ^issues)
+    assert(issues.len() == 0, issues.join("; "))
+    // A compiler-generated result slot has no symbol ID. Substituting
+    // another anonymous local must fail even if both types still agree.
+    ^found_pair: false
+    loop (index, function) in checked.functions {
+        if function.name != "os_pipe2_i64" { skip }
+        found_pair = true
+        rows: pair_value_rows(function)
+        original_tree: function.tree.copy()
+        ^changed: original_tree.copy()
+        if body_mod.stmt2(original_tree, rows[0]) == .Let(binding, annotation, init, span) {
+            ^other: binding.copy()
+            other.name = "{binding.name}_other"
+            body_mod.set_stmt(^changed, rows[0] - original_tree.stmt_base, foundation.StmtKind.Let{local: other, let_ty: annotation.copy(), init: init, span: span})
+        } else { panic("missing generated binding") }
+        ^altered: checked.copy()
+        // Neither a reachable failure nor returning the unwrapped value
+        // proves the ordinary function's infallible success contract.
+        failure_type: foundation.type_id_result(^altered.interner, foundation.TYPE_ID_I64, foundation.TYPE_ID_INT)
+        altered.functions[index].ret = failure_type
+        audit_leaf.pair_proofs(altered, declarations.foreign, contracts, ^issues)
+        assert_eq(issues, [String]{"os_pipe2_i64: cannot prove typed descriptor pair transition"})
+        issues = [String]{}
+        altered.functions[index].ret = function.ret
+        if body_mod.stmt2(original_tree, function.body[0]) == .Return(result, span) {
+            returned: result ?? panic("missing pair result")
+            if foundation.node2(original_tree, returned).kind == .Ok(payload) {
+                ^unwrapped: original_tree.copy()
+                body_mod.set_stmt(^unwrapped, function.body[0] - original_tree.stmt_base, foundation.StmtKind.Return{value: Val(payload), span: span})
+                altered.functions[index].tree = unwrapped.move()
+                audit_leaf.pair_proofs(altered, declarations.foreign, contracts, ^issues)
+                assert_eq(issues, [String]{"os_pipe2_i64: cannot prove typed descriptor pair transition"})
+                issues = [String]{}
+            } else { panic("missing pair success") }
+        } else { panic("missing pair return") }
+        altered.functions[index].tree = changed.move()
+        audit_leaf.pair_proofs(altered, declarations.foreign, contracts, ^issues)
+        assert_eq(issues, [String]{"os_pipe2_i64: cannot prove typed descriptor pair transition"})
+        issues = [String]{}
+        if body_mod.stmt2(original_tree, rows[1]) == .UnsafeBlock(gate, block, span) {
+            assert_eq(block.len(), 1)
+            ^extra: original_tree.copy()
+            body_mod.set_stmt(^extra, rows[1] - original_tree.stmt_base, foundation.StmtKind.UnsafeBlock{gate: gate.copy(), body: [Int]{block[0], block[0]}, span: span})
+            altered.functions[index].tree = extra.move()
+            audit_leaf.pair_proofs(altered, declarations.foreign, contracts, ^issues)
+            assert_eq(issues, [String]{"os_pipe2_i64: cannot prove typed descriptor pair transition"})
+            issues = [String]{}
+        } else { panic("missing checked region") }
+    }
+    assert(found_pair)
+    ^bridge: -1
+    loop (i, row) in declarations.foreign {
+        if row.name == "os_syscall_i64" { bridge = i }
+    }
+    assert(bridge >= 0)
+    loop (i, contract) in contracts {
+        if contract == "pipe2 pair w:8 v" {
+            ^short: contracts.copy()
+            short[i] = "pipe2 pair w:4 v"
+            audit_leaf.pair_proofs(checked, declarations.foreign, short, ^issues)
+        }
+    }
+    assert_eq(issues, [String]{"os_pipe2_i64: cannot prove typed descriptor pair transition"})
+    issues = [String]{}
+    original: declarations.foreign[bridge].copy()
+    declarations.foreign[bridge].name = "not_the_bridge"
+    audit_leaf.pair_proofs(checked, declarations.foreign, contracts, ^issues)
+    assert_eq(issues, [String]{"missing typed syscall bridge"})
+    issues = [String]{}
+    declarations.foreign[bridge] = original.copy()
+    declarations.foreign[bridge].asm_contract = None
+    audit_leaf.pair_proofs(checked, declarations.foreign, contracts, ^issues)
+    assert_eq(issues, [String]{"invalid typed syscall bridge"})
+    issues = [String]{}
+    declarations.foreign[bridge] = original.copy()
+    declarations.foreign[bridge].unsafe_gate = None
+    audit_leaf.pair_proofs(checked, declarations.foreign, contracts, ^issues)
+    assert_eq(issues, [String]{"invalid typed syscall bridge"})
+    issues = [String]{}
+    declarations.foreign[bridge] = original.copy()
+    declarations.foreign[bridge].params[3].index = 2
+    audit_leaf.pair_proofs(checked, declarations.foreign, contracts, ^issues)
+    assert_eq(issues, [String]{"invalid typed syscall bridge"})
+    issues = [String]{}
+    declarations.foreign[bridge] = original.copy()
+    declarations.foreign[bridge].language = "c"
+    audit_leaf.pair_proofs(checked, declarations.foreign, contracts, ^issues)
+    assert_eq(issues, [String]{"invalid typed syscall bridge"})
+    issues = [String]{}
+    declarations.foreign[bridge] = original.copy()
+    declarations.foreign[bridge].params[6].ty = foundation.TYPE_ID_INT
+    audit_leaf.pair_proofs(checked, declarations.foreign, contracts, ^issues)
+    assert_eq(issues, [String]{"invalid typed syscall bridge"})
+    issues = [String]{}
+    declarations.foreign[bridge] = original.copy()
+    declarations.foreign[bridge].return_type = foundation.TYPE_ID_INT
+    audit_leaf.pair_proofs(checked, declarations.foreign, contracts, ^issues)
+    assert_eq(issues, [String]{"invalid typed syscall bridge"})
+    issues = [String]{}
+    declarations.foreign[bridge] = original.copy()
+    _: declarations.foreign[bridge].params.pop()
+    audit_leaf.pair_proofs(checked, declarations.foreign, contracts, ^issues)
+    assert_eq(issues, [String]{"invalid typed syscall bridge"})
+    issues = [String]{}
+    declarations.foreign[bridge] = original.copy()
+    loop f in checked.functions {
+        if f.name == "os_pipe_i64" {
+            declarations.foreign[bridge].symbol_id = f.params[0].local.symbol_id ?? panic("unbound pipe parameter")
+        }
+    }
+    audit_leaf.pair_proofs(checked, declarations.foreign, contracts, ^issues)
+    assert_eq(issues, [String]{"unresolved typed syscall bridge"})
+    issues = [String]{}
+    declarations.foreign[bridge] = original.copy()
+    declarations.foreign.push(original)
+    audit_leaf.pair_proofs(checked, declarations.foreign, contracts, ^issues)
+    assert_eq(issues, [String]{"duplicate typed syscall bridge"})
+    // The earlier row still owns the lowering key after a display-name change.
+    issues = [String]{}
+    declarations.foreign[bridge].name = "other_leaf"
+    declarations.foreign[bridge].language = "c"
+    audit_leaf.pair_proofs(checked, declarations.foreign, contracts, ^issues)
+    assert_eq(issues, [String]{"duplicate typed syscall bridge"})
+    // Permuting two otherwise valid bindings must block the library receipt.
+    ^bad: front.inputs.move() ?? panic("lost pair lowering inputs")
+    loop i in 0..<bad.functions.len() {
+        if bad.functions[i].name == "os_pipe2_i64" {
+            first: bad.functions[i].params[0].copy()
+            second: bad.functions[i].params[1].copy()
+            bad.functions[i].params[0] = second
+            bad.functions[i].params[1] = first
+        }
+    }
+    built: shared5.library_ir(^^bad, [shared3.LibraryExportRow]{}, [String]{}, shared3.options2(1), true, threads.compiler_threads_single(), None)!
+    assert(built.issues.contains("os_pipe2_i64: cannot prove typed descriptor pair transition"))
+    assert(built.leaf_receipt.len() == 0)
+}
+
+priv pair_value_rows: fn(function: foundation.FnBody) -> [Int] {
+    assert_eq(function.body.len(), 1)
+    if body_mod.stmt2(function.tree, function.body[0]) == .Return(result, _) {
+        id: result ?? panic("missing pair result")
+        if foundation.node2(function.tree, id).kind == .Ok(payload) && foundation.node2(function.tree, payload).kind == .InlineBlock(rows) {
+            assert_eq(rows.len(), 3)
+            return rows.copy()
+        }
+    }
+    panic("expected a value-producing marked block")
+}

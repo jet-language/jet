@@ -7,28 +7,193 @@
 // path with no line splitting, blank lines and trailing empty lines stay empty
 // (no trailing whitespace), and single-quoted strings, raw backtick strings,
 // and DSL heads (`SQL`, `HTML`, `Sh`) are unaffected.
-use jet_foundation.[
-    BinOp,
-    NodeKind,
-    Span,
-    StrPart,
-    TBuiltinOp,
-    TLetTy,
-    TLocal,
-    TUnaryOp,
-    Type,
-    checked_generated_local,
-    TYPE_ID_BOOL,
-    TYPE_ID_STRING,
-    TypeID, types_make,
-    Interner,
-    InternerDelta,
-    types_view,
-]
+use foundation: jet_foundation.common
+use {
+    body: jet_foundation.body
+    checked_mod: jet_foundation.checked_mod
+}
 
+// Whether an interpolated value of `ty` can produce a newline in its `Display`
+// text. Scalar numeric, Bool, range, and measurement types never produce a
+// newline and skip indentation wrapping with zero runtime cost.
+expr_needs_indent: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
+    if foundation.types_view(type_table, type_delta, ty) == {
+        .Int | .Float | .Float32 | .Bool | .IntN(_, _) | .InlineRange(_, _, _) | .Quantity(_, _) | .Measure(_) -> false
+        .String | .Char | .List(_) | .FixedList(_, _) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .Tagged(_, _) | .Union(_) | .Case(_, _) -> true
+    }
+}
+
+priv sema_expr_indent_local: fn(name: String, ty: foundation.TypeID, mutable: Bool, span: foundation.Span) -> foundation.TLocal {
+    ^local: checked_mod.generated_local(name, span, ty)
+    local.mutable = mutable
+    local
+}
+
+priv sema_expr_indent_local_read: fn(type_table: foundation.Interner, context: ^shared3.CheckContext, name: String, ty: foundation.TypeID, mutable: Bool, span: foundation.Span) -> shared3.TExpr {
+    shared3.node2(type_table, ^context, ty, foundation.NodeKind.Local{local: sema_expr_indent_local(name, ty, mutable, span)}, span)
+}
+
+priv sema_expr_indent_str_lit: fn(type_table: foundation.Interner, context: ^shared3.CheckContext, text: String, span: foundation.Span) -> shared3.TExpr {
+    shared3.node2(type_table, ^context, foundation.TYPE_ID_STRING, foundation.NodeKind.StrLit{parts: [body.StrPart2]{body.StrPart2.Literal{text: text.copy()}}}, span)
+}
+
+priv sema_expr_indent_builtin: fn(type_table: foundation.Interner, context: ^shared3.CheckContext, raw_name: String, ty: foundation.TypeID, op: foundation.TBuiltinOp, span: foundation.Span) -> shared3.TExpr {
+    raw: sema_expr_indent_local_read(type_table, ^context, raw_name, foundation.TYPE_ID_STRING, false, span)
+    newline: sema_expr_indent_str_lit(type_table, ^context, "\n", span)
+    receiver: shared3.arena_adopt(type_table, ^context, raw)
+    arg: shared3.arena_adopt(type_table, ^context, newline)
+    shared3.node2(type_table, ^context, ty, foundation.NodeKind.BuiltinMethod{receiver: receiver, operation: op.copy(), args: [Int]{arg}}, span)
+}
+
+priv sema_expr_indent_append: fn(type_table: foundation.Interner, context: ^shared3.CheckContext, out_name: String, line_name: String, indent: String, span: foundation.Span) -> shared3.TExpr {
+    out_value: sema_expr_indent_local_read(type_table, ^context, out_name, foundation.TYPE_ID_STRING, true, span)
+    line_value: sema_expr_indent_local_read(type_table, ^context, line_name, foundation.TYPE_ID_STRING, false, span)
+    prefix: shared3.arena_adopt(type_table, ^context, out_value)
+    suffix: shared3.arena_adopt(type_table, ^context, line_value)
+    shared3.node2(type_table, ^context, foundation.TYPE_ID_STRING, foundation.NodeKind.StrLit{parts: [body.StrPart2]{
+        body.StrPart2.Interpolation{value: prefix, debug: false},
+        body.StrPart2.Literal{text: "\n{indent}"},
+        body.StrPart2.Interpolation{value: suffix, debug: false},
+    }}, span)
+}
+
+// Lowers an indented interpolation hole into a pure `InlineBlock` using only
+// existing checked-tree primitives (`Contains`, `Split`, `ForIn`, `StrLit`):
+//
+//   __raw: <text_expr>
+//   if !__raw.contains("\n") -> __raw else -> {
+//       ^__out: ""
+//       ^__first: true
+//       loop __line in __raw.split("\n") {
+//           if __first {
+//               __out = __line
+//               __first = false
+//           } else {
+//               if __line == "" || __line == "\r" {
+//                   __out = "{__out}\n{__line}"
+//               } else {
+//                   __out = "{__out}\n{indent}{__line}"
+//               }
+//           }
+//       }
+//       __out
+//   }
+//
+// JetIR fuses `ForIn` over `TBuiltinOp.Split` into a zero-list-allocation text
+// walk (`ir_text_walk`) and lowers `__out = "{__out}..."` to in-place O(n)
+// appends (`ir_self_append`), preserving comptime, native O0/O1/O2, `print`,
+// and Wasm parity without adding runtime exports.
+priv sema_expr_indent_interpolation: fn(type_delta: ^[foundation.InternerDelta], type_table: foundation.Interner, text_expr: ^^shared3.TExpr, indent: String, span: foundation.Span, part_index: Int, context: ^shared3.CheckContext) -> shared3.TExpr {
+    raw_name: "__jet_interp_raw_{span.start}_{part_index}"
+    out_name: "__jet_interp_out_{span.start}_{part_index}"
+    first_name: "__jet_interp_first_{span.start}_{part_index}"
+    line_name: "__jet_interp_line_{span.start}_{part_index}"
+
+    bind_raw: shared3.TStmt.Let{
+        local: sema_expr_indent_local(raw_name, foundation.TYPE_ID_STRING, false, span),
+        let_ty: foundation.TLetTy.Inferred,
+        init: text_expr,
+        span: span,
+    }
+
+    has_newline: sema_expr_indent_builtin(type_table, ^context, raw_name, foundation.TYPE_ID_BOOL, foundation.TBuiltinOp.Contains, span)
+    single_line: shared3.expr_unary_node(type_table, ^context, foundation.TYPE_ID_BOOL, foundation.TUnaryOp.Not, has_newline, span)
+
+    bind_out: shared3.TStmt.Let{
+        local: sema_expr_indent_local(out_name, foundation.TYPE_ID_STRING, true, span),
+        let_ty: foundation.TLetTy.Inferred,
+        init: sema_expr_indent_str_lit(type_table, ^context, "", span),
+        span: span,
+    }
+    bind_first: shared3.TStmt.Let{
+        local: sema_expr_indent_local(first_name, foundation.TYPE_ID_BOOL, true, span),
+        let_ty: foundation.TLetTy.Inferred,
+        init: shared3.node2(type_table, ^context, foundation.TYPE_ID_BOOL, foundation.NodeKind.BoolLit{value: true}, span),
+        span: span,
+    }
+
+    // First line keeps whatever prefix precedes the hole on the template line.
+    first_assign_out: shared3.TStmt.Assign{
+        place: shared3.TPlace.Local{local: sema_expr_indent_local(out_name, foundation.TYPE_ID_STRING, true, span)},
+        op: None,
+        value: sema_expr_indent_local_read(type_table, ^context, line_name, foundation.TYPE_ID_STRING, false, span),
+        line: 0,
+        span: span,
+    }
+    first_clear_flag: shared3.TStmt.Assign{
+        place: shared3.TPlace.Local{local: sema_expr_indent_local(first_name, foundation.TYPE_ID_BOOL, true, span)},
+        op: None,
+        value: shared3.node2(type_table, ^context, foundation.TYPE_ID_BOOL, foundation.NodeKind.BoolLit{value: false}, span),
+        line: 0,
+        span: span,
+    }
+
+    // Blank lines (`""` or `"\r"` for CRLF) stay unindented to avoid trailing whitespace.
+    first_read: sema_expr_indent_local_read(type_table, ^context, line_name, foundation.TYPE_ID_STRING, false, span)
+    empty: sema_expr_indent_str_lit(type_table, ^context, "", span)
+    is_empty: shared3.expr_binary_node(type_table, ^context, foundation.TYPE_ID_BOOL, foundation.BinOp.Eq, false, 0, first_read, empty, span)
+    second_read: sema_expr_indent_local_read(type_table, ^context, line_name, foundation.TYPE_ID_STRING, false, span)
+    cr: sema_expr_indent_str_lit(type_table, ^context, "\r", span)
+    is_cr: shared3.expr_binary_node(type_table, ^context, foundation.TYPE_ID_BOOL, foundation.BinOp.Eq, false, 0, second_read, cr, span)
+    is_blank: shared3.expr_binary_node(type_table, ^context, foundation.TYPE_ID_BOOL, foundation.BinOp.Or, false, 0, is_empty, is_cr, span)
+
+    append_blank: shared3.TStmt.Assign{
+        place: shared3.TPlace.Local{local: sema_expr_indent_local(out_name, foundation.TYPE_ID_STRING, true, span)},
+        op: None,
+        value: sema_expr_indent_append(type_table, ^context, out_name, line_name, "", span),
+        line: 0,
+        span: span,
+    }
+    append_indented: shared3.TStmt.Assign{
+        place: shared3.TPlace.Local{local: sema_expr_indent_local(out_name, foundation.TYPE_ID_STRING, true, span)},
+        op: None,
+        value: sema_expr_indent_append(type_table, ^context, out_name, line_name, indent, span),
+        line: 0,
+        span: span,
+    }
+
+    later_line: shared3.TStmt.If{
+        condition: shared3.TIfCond.Plain{value: is_blank},
+        then_body: [shared3.TStmt]{append_blank},
+        else_body: Val([shared3.TStmt]{append_indented}),
+        else_is_elseif: false,
+        span: span,
+    }
+    step_body: shared3.TStmt.If{
+        condition: shared3.TIfCond.Plain{value: sema_expr_indent_local_read(type_table, ^context, first_name, foundation.TYPE_ID_BOOL, true, span)},
+        then_body: [shared3.TStmt]{first_assign_out, first_clear_flag},
+        else_body: Val([shared3.TStmt]{later_line}),
+        else_is_elseif: false,
+        span: span,
+    }
+
+    split_iter_ty: foundation.types_make(type_table, ^type_delta, foundation.TypeView.Apply{name: "Iter", args: [foundation.TypeID]{foundation.TYPE_ID_STRING}})
+    split_call: sema_expr_indent_builtin(type_table, ^context, raw_name, split_iter_ty, foundation.TBuiltinOp.Split, span)
+    walk: shared3.TStmt.ForIn{
+        label: None,
+        variable: sema_expr_indent_local(line_name, foundation.TYPE_ID_STRING, false, span),
+        variable_two: None,
+        source: sema_expr_indent_local_read(type_table, ^context, raw_name, foundation.TYPE_ID_STRING, false, span),
+        collection: split_call,
+        step: None,
+        method_kind: None,
+        columnar: false,
+        by_value: false,
+        source_stable: false,
+        body: [shared3.TStmt]{step_body},
+        span: span,
+    }
+
+    raw: sema_expr_indent_local_read(type_table, ^context, raw_name, foundation.TYPE_ID_STRING, false, span)
+    joined: sema_expr_indent_local_read(type_table, ^context, out_name, foundation.TYPE_ID_STRING, true, span)
+    choose: shared3.expr_plain_if_node(type_table, ^context, foundation.TYPE_ID_STRING, single_line, [shared3.TStmt]{}, raw, [shared3.TStmt]{bind_out, bind_first, walk}, joined, span)
+    shared3.expr_inline_node(type_table, ^context, foundation.TYPE_ID_STRING, [shared3.TStmt]{bind_raw, shared3.TStmt.ExprStmt{value: choose, span: span}}, span)
+}
+
+shared3: module {
 // Tracks the current line's leading horizontal whitespace while walking the
 // dedented parts of a triple-quoted string.
-SemaStringIndentState: struct {
+State2: struct {
     indent: String,
     leading_ws: Bool,
 }
@@ -38,13 +203,13 @@ SemaStringIndentState: struct {
 // horizontal whitespace (at the start of the string or after a newline).
 // Checking `parts` first avoids copying the entire module source bytes for the
 // overwhelming majority of plain or non-indented string literals.
-sema_expr_parts_may_indent: fn(program: SemaProgramTables, context: SemaCheckContext, parts: [StrPart]) -> Bool {
+expr_parts_may_indent: fn(program: ProgramTables, context: CheckContext, parts: [foundation.StrPart]) -> Bool {
     ^has_indent: false
     ^leading_ws: true
     loop part in parts {
         if part == {
             .Lit(text) -> {
-                bytes: sema_name_text(program, context, text).bytes()
+                bytes: name_text2(program, context, text).bytes()
                 ^i: 0
                 loop i < bytes.len() {
                     b: bytes[i]
@@ -89,10 +254,10 @@ sema_expr_parts_may_indent: fn(program: SemaProgramTables, context: SemaCheckCon
 // Whether the string literal at `span` opens with `"""` in its module's source.
 // Checking the opening three bytes directly distinguishes triple-quoted strings
 // from single-quoted strings whose interpolation expressions span lines.
-sema_expr_is_triple_quoted: fn(span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+expr_is_triple_quoted: fn(span: foundation.Span, program: ProgramTables, environment: ScopeEnvironment, check: BodyCheck) -> Bool {
     if span.end - span.start < 6 { return false }
     graph: program.registration_graph
-    if sema_scope_caller_index(environment, graph) == .Val(caller) {
+    if scope_caller_index(environment, graph) == .Val(caller) {
         raw: graph.modules[caller].source_bytes
         if span.start >= 0 && span.end <= raw.len() {
             return raw[span.start] == (U8{34}) && raw[span.start + 1] == (U8{34}) && raw[span.start + 2] == (U8{34})
@@ -105,7 +270,7 @@ sema_expr_is_triple_quoted: fn(span: Span, program: SemaProgramTables, environme
 // literal `text` of a triple-quoted string. A newline resets the tracker; any
 // non-space, non-tab byte ends the leading-whitespace prefix for the line while
 // preserving `state.indent` for mid-line holes on that same line.
-sema_expr_track_line_indent: fn(text: String, state: ^SemaStringIndentState) {
+expr_track_line_indent: fn(text: String, state: ^State2) {
     bytes: text.bytes()
     ^index: 0
     loop index < bytes.len() {
@@ -128,269 +293,40 @@ sema_expr_track_line_indent: fn(text: String, state: ^SemaStringIndentState) {
     }
 }
 
-// Whether an interpolated value of `ty` can produce a newline in its `Display`
-// text. Scalar numeric, Bool, range, and measurement types never produce a
-// newline and skip indentation wrapping with zero runtime cost.
-sema_expr_needs_indent: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
-    if types_view(type_table, type_delta, ty) == {
-        .Int | .Float | .Float32 | .Bool | .IntN(_, _) | .InlineRange(_, _, _) | .Quantity(_, _) | .Measure(_) -> false
-        .String | .Char | .List(_) | .FixedList(_, _) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .Tagged(_, _) | .Union(_) | .Case(_, _) -> true
-    }
-}
-
 // Wraps the checked parts of a format-selected interpolation (`{val:Pretty}`,
 // `{val:Debug}`, etc.) with `indent` when non-empty and the output can span
 // lines.
-sema_expr_indent_selected_parts: fn(type_delta: ^[InternerDelta], type_table: Interner, selected: ^^[TStrPart], indent: String, span: Span, part_index: Int, context: ^SemaCheckContext) -> [TStrPart] {
+expr_indent_selected_parts: fn(type_delta: ^[foundation.InternerDelta], type_table: foundation.Interner, selected: ^^[TStrPart], indent: String, span: foundation.Span, part_index: Int, context: ^CheckContext) -> [TStrPart] {
     if indent == "" || selected.len() == 0 { return selected }
     if selected.len() == 1 {
         if selected[0] == .Interpolation(value, debug_value) {
-            if !debug_value && !sema_expr_needs_indent(type_table, type_delta, value.ty) {
+            if !debug_value && !expr_needs_indent(type_table, type_delta, value.ty) {
                 return [TStrPart]{TStrPart.Interpolation{value: value.copy(), debug: false}}
             }
-            text: if !debug_value && value.ty == TYPE_ID_STRING { value.copy() } else { sema_tree_node(type_table, type_delta, TYPE_ID_STRING, TExprKind.StrLit{parts: [TStrPart]{TStrPart.Interpolation{value: value.copy(), debug: debug_value}}}, span) }
+            text: if !debug_value && value.ty == foundation.TYPE_ID_STRING { value.copy() } else {
+                row: arena_adopt(type_table, ^context, value)
+                node2(type_table, ^context, foundation.TYPE_ID_STRING, foundation.NodeKind.StrLit{parts: [body.StrPart2]{body.StrPart2.Interpolation{value: row, debug: debug_value}}}, span)
+            }
             indented: sema_expr_indent_interpolation(^type_delta, type_table, text, indent, span, part_index, ^context)
             return [TStrPart]{TStrPart.Interpolation{value: indented, debug: false}}
         }
     }
-    text: sema_tree_node(type_table, type_delta, TYPE_ID_STRING, TExprKind.StrLit{parts: selected}, span)
+    parts: body_flat_list_str_part(type_table, type_delta, selected, ^context.arena)
+    text: node2(type_table, ^context, foundation.TYPE_ID_STRING, foundation.NodeKind.StrLit{parts: parts}, span)
     indented: sema_expr_indent_interpolation(^type_delta, type_table, text, indent, span, part_index, ^context)
     [TStrPart]{TStrPart.Interpolation{value: indented, debug: false}}
 }
 
 // Wraps a plain interpolation value with `indent` when non-empty and the value's
 // type can format across multiple lines.
-sema_expr_indent_plain_part: fn(type_delta: ^[InternerDelta], type_table: Interner, value: ^^TExpr, indent: String, span: Span, part_index: Int, context: ^SemaCheckContext) -> TStrPart {
-    if indent == "" || !sema_expr_needs_indent(type_table, type_delta, value.ty) {
+expr_indent_plain_part: fn(type_delta: ^[foundation.InternerDelta], type_table: foundation.Interner, value: ^^TExpr, indent: String, span: foundation.Span, part_index: Int, context: ^CheckContext) -> TStrPart {
+    if indent == "" || !expr_needs_indent(type_table, type_delta, value.ty) {
         return TStrPart.Interpolation{value: value, debug: false}
     }
-    text: if value.ty == TYPE_ID_STRING { value } else { sema_tree_node(type_table, type_delta, TYPE_ID_STRING, TExprKind.StrLit{parts: [TStrPart]{TStrPart.Interpolation{value: value.copy(), debug: false}}}, span) }
+    text: if value.ty == foundation.TYPE_ID_STRING { value } else {
+        row: arena_adopt(type_table, ^context, value)
+        node2(type_table, ^context, foundation.TYPE_ID_STRING, foundation.NodeKind.StrLit{parts: [body.StrPart2]{body.StrPart2.Interpolation{value: row, debug: false}}}, span)
+    }
     TStrPart.Interpolation{value: sema_expr_indent_interpolation(^type_delta, type_table, text, indent, span, part_index, ^context), debug: false}
 }
-
-priv sema_expr_indent_local: fn(name: String, ty: TypeID, mutable: Bool, span: Span) -> TLocal {
-    ^local: checked_generated_local(name, span, ty)
-    local.mutable = mutable
-    local
-}
-
-priv sema_expr_indent_local_read: fn(type_table: Interner, type_delta: [InternerDelta], name: String, ty: TypeID, mutable: Bool, span: Span) -> TExpr {
-    sema_tree_node(type_table, type_delta, ty, TExprKind.Local{local: sema_expr_indent_local(name, ty, mutable, span)}, span)
-}
-
-priv sema_expr_indent_str_lit: fn(type_table: Interner, type_delta: [InternerDelta], text: String, span: Span) -> TExpr {
-    sema_tree_node(type_table, type_delta, TYPE_ID_STRING, TExprKind.StrLit{parts: [TStrPart]{TStrPart.Literal{text: text.copy()}}}, span)
-}
-
-// Lowers an indented interpolation hole into a pure `InlineBlock` using only
-// existing checked-tree primitives (`Contains`, `Split`, `ForIn`, `StrLit`):
-//
-//   __raw: <text_expr>
-//   if !__raw.contains("\n") -> __raw else -> {
-//       ^__out: ""
-//       ^__first: true
-//       loop __line in __raw.split("\n") {
-//           if __first {
-//               __out = __line
-//               __first = false
-//           } else {
-//               if __line == "" || __line == "\r" {
-//                   __out = "{__out}\n{__line}"
-//               } else {
-//                   __out = "{__out}\n{indent}{__line}"
-//               }
-//           }
-//       }
-//       __out
-//   }
-//
-// JetIR fuses `ForIn` over `TBuiltinOp.Split` into a zero-list-allocation text
-// walk (`ir_text_walk`) and lowers `__out = "{__out}..."` to in-place O(n)
-// appends (`ir_self_append`), preserving comptime, native O0/O1/O2, `print`,
-// and Wasm parity without adding runtime exports.
-priv sema_expr_indent_interpolation: fn(type_delta: ^[InternerDelta], type_table: Interner, text_expr: ^^TExpr, indent: String, span: Span, part_index: Int, context: ^SemaCheckContext) -> TExpr {
-    raw_name: "__jet_interp_raw_{span.start}_{part_index}"
-    out_name: "__jet_interp_out_{span.start}_{part_index}"
-    first_name: "__jet_interp_first_{span.start}_{part_index}"
-    line_name: "__jet_interp_line_{span.start}_{part_index}"
-
-    bind_raw: TStmt.Let{
-        local: sema_expr_indent_local(raw_name, TYPE_ID_STRING, false, span),
-        let_ty: TLetTy.Inferred,
-        init: text_expr,
-        span: span,
-    }
-
-    has_newline: sema_tree_node(type_table, type_delta,
-        TYPE_ID_BOOL,
-        TExprKind.BuiltinMethod{
-            receiver: sema_expr_indent_local_read(type_table, type_delta, raw_name, TYPE_ID_STRING, false, span),
-            operation: TBuiltinOp.Contains,
-            args: [TExpr]{sema_expr_indent_str_lit(type_table, type_delta, "\n", span)},
-        },
-        span,
-    )
-    single_line: sema_tree_node(type_table, type_delta, TYPE_ID_BOOL, TExprKind.Unary{op: TUnaryOp.Not, operand: has_newline}, span)
-
-    bind_out: TStmt.Let{
-        local: sema_expr_indent_local(out_name, TYPE_ID_STRING, true, span),
-        let_ty: TLetTy.Inferred,
-        init: sema_expr_indent_str_lit(type_table, type_delta, "", span),
-        span: span,
-    }
-    bind_first: TStmt.Let{
-        local: sema_expr_indent_local(first_name, TYPE_ID_BOOL, true, span),
-        let_ty: TLetTy.Inferred,
-        init: sema_node(type_table, ^context, TYPE_ID_BOOL, NodeKind.BoolLit{value: true}, span),
-        span: span,
-    }
-
-    // First line keeps whatever prefix precedes the hole on the template line.
-    first_assign_out: TStmt.Assign{
-        place: TPlace.Local{local: sema_expr_indent_local(out_name, TYPE_ID_STRING, true, span)},
-        op: None,
-        value: sema_expr_indent_local_read(type_table, type_delta, line_name, TYPE_ID_STRING, false, span),
-        line: 0,
-        span: span,
-    }
-    first_clear_flag: TStmt.Assign{
-        place: TPlace.Local{local: sema_expr_indent_local(first_name, TYPE_ID_BOOL, true, span)},
-        op: None,
-        value: sema_node(type_table, ^context, TYPE_ID_BOOL, NodeKind.BoolLit{value: false}, span),
-        line: 0,
-        span: span,
-    }
-
-    // Blank lines (`""` or `"\r"` for CRLF) stay unindented to avoid trailing whitespace.
-    is_empty: sema_tree_node(type_table, type_delta,
-        TYPE_ID_BOOL,
-        TExprKind.Binary{
-            op: BinOp.Eq,
-            overflow: false,
-            line: 0,
-            lhs: sema_expr_indent_local_read(type_table, type_delta, line_name, TYPE_ID_STRING, false, span),
-            rhs: sema_expr_indent_str_lit(type_table, type_delta, "", span),
-        },
-        span,
-    )
-    is_cr: sema_tree_node(type_table, type_delta,
-        TYPE_ID_BOOL,
-        TExprKind.Binary{
-            op: BinOp.Eq,
-            overflow: false,
-            line: 0,
-            lhs: sema_expr_indent_local_read(type_table, type_delta, line_name, TYPE_ID_STRING, false, span),
-            rhs: sema_expr_indent_str_lit(type_table, type_delta, "\r", span),
-        },
-        span,
-    )
-    is_blank: sema_tree_node(type_table, type_delta,
-        TYPE_ID_BOOL,
-        TExprKind.Binary{
-            op: BinOp.Or,
-            overflow: false,
-            line: 0,
-            lhs: is_empty,
-            rhs: is_cr,
-        },
-        span,
-    )
-
-    append_blank: TStmt.Assign{
-        place: TPlace.Local{local: sema_expr_indent_local(out_name, TYPE_ID_STRING, true, span)},
-        op: None,
-        value: sema_tree_node(type_table, type_delta,
-            TYPE_ID_STRING,
-            TExprKind.StrLit{
-                parts: [TStrPart]{
-                    TStrPart.Interpolation{value: sema_expr_indent_local_read(type_table, type_delta, out_name, TYPE_ID_STRING, true, span), debug: false},
-                    TStrPart.Literal{text: "\n"},
-                    TStrPart.Interpolation{value: sema_expr_indent_local_read(type_table, type_delta, line_name, TYPE_ID_STRING, false, span), debug: false},
-                },
-            },
-            span,
-        ),
-        line: 0,
-        span: span,
-    }
-    append_indented: TStmt.Assign{
-        place: TPlace.Local{local: sema_expr_indent_local(out_name, TYPE_ID_STRING, true, span)},
-        op: None,
-        value: sema_tree_node(type_table, type_delta,
-            TYPE_ID_STRING,
-            TExprKind.StrLit{
-                parts: [TStrPart]{
-                    TStrPart.Interpolation{value: sema_expr_indent_local_read(type_table, type_delta, out_name, TYPE_ID_STRING, true, span), debug: false},
-                    TStrPart.Literal{text: "\n{indent}"},
-                    TStrPart.Interpolation{value: sema_expr_indent_local_read(type_table, type_delta, line_name, TYPE_ID_STRING, false, span), debug: false},
-                },
-            },
-            span,
-        ),
-        line: 0,
-        span: span,
-    }
-
-    later_line: TStmt.If{
-        condition: TIfCond.Plain{value: is_blank},
-        then_body: [TStmt]{append_blank},
-        else_body: Val([TStmt]{append_indented}),
-        else_is_elseif: false,
-        span: span,
-    }
-    step_body: TStmt.If{
-        condition: TIfCond.Plain{value: sema_expr_indent_local_read(type_table, type_delta, first_name, TYPE_ID_BOOL, true, span)},
-        then_body: [TStmt]{first_assign_out, first_clear_flag},
-        else_body: Val([TStmt]{later_line}),
-        else_is_elseif: false,
-        span: span,
-    }
-
-    split_iter_ty: types_make(type_table, ^type_delta, TypeView.Apply{name: "Iter", args: [TypeID]{TYPE_ID_STRING}})
-    split_call: sema_tree_node(type_table, type_delta,
-        split_iter_ty,
-        TExprKind.BuiltinMethod{
-            receiver: sema_expr_indent_local_read(type_table, type_delta, raw_name, TYPE_ID_STRING, false, span),
-            operation: TBuiltinOp.Split,
-            args: [TExpr]{sema_expr_indent_str_lit(type_table, type_delta, "\n", span)},
-        },
-        span,
-    )
-    walk: TStmt.ForIn{
-        label: None,
-        variable: sema_expr_indent_local(line_name, TYPE_ID_STRING, false, span),
-        variable_two: None,
-        source: sema_expr_indent_local_read(type_table, type_delta, raw_name, TYPE_ID_STRING, false, span),
-        collection: split_call,
-        step: None,
-        method_kind: None,
-        columnar: false,
-        by_value: false,
-        source_stable: false,
-        body: [TStmt]{step_body},
-        span: span,
-    }
-
-    choose: sema_tree_node(type_table, type_delta,
-        TYPE_ID_STRING,
-        TExprKind.IfExpr{
-            cond: TIfCond.Plain{value: single_line},
-            then_body: [TStmt]{},
-            then_value: sema_expr_indent_local_read(type_table, type_delta, raw_name, TYPE_ID_STRING, false, span),
-            else_body: [TStmt]{bind_out, bind_first, walk},
-            else_value: sema_expr_indent_local_read(type_table, type_delta, out_name, TYPE_ID_STRING, true, span),
-        },
-        span,
-    )
-
-    sema_tree_node(type_table, type_delta,
-        TYPE_ID_STRING,
-        TExprKind.InlineBlock{
-            body: [TStmt]{
-                bind_raw,
-                TStmt.ExprStmt{value: choose, span: span},
-            },
-        },
-        span,
-    )
 }

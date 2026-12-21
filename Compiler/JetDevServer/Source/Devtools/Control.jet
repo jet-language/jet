@@ -4,13 +4,166 @@
 // or an arbitrary evaluator. A session owns its command FIFO and receipt
 // stream as explicit state (JetDevtoolsCommandQueue); there is no
 // process-global registry.
-use jet_foundation.[foundation_json_quote, jettrace_has_control]
-
-JET_DEVTOOLS_MAX_COMMANDS: Int{JET_DEVTOOLS_MAX_EVENTS}
+use json: jet_foundation.json
+use {
+    shared.[JetDevtoolsCommand, JetDevtoolsGameControlKind]
+    shared5: jet_foundation.shared5
+}
 
 JET_DEVTOOLS_MAX_COMMAND_ROWS: Int{256}
 
 JET_DEVTOOLS_MAX_EXPLAIN_TIMEOUT_MS: Int{30000}
+
+// One redacted structural EXPLAIN row: never SQL literals, parameter values
+// or credentials.
+JetDevtoolsDBPlanRow: struct {
+    id: String,
+    parent: String?,
+    detail: String,
+
+    new: fn(id: ^^String, parent: ^^String?, detail: ^^String) -> JetDevtoolsDBPlanRow Err! {
+        row: JetDevtoolsDBPlanRow{id: id.move(), parent: parent.move(), detail: detail.move()}
+        row.validate()!
+        Ok(row)
+    }
+
+    validate: fn(self) Err! {
+        devtools_control_text(self.id, "plan row id")!
+        devtools_control_optional_text(self.parent, "plan row parent")!
+        devtools_control_text(self.detail, "plan row detail")!
+        Ok()
+    }
+
+    render_json: fn(self) -> String {
+        "{{\"id\":{json.quote2(self.id)},\"parent\":{devtools_control_optional_json(self.parent)},\"detail\":{json.quote2(self.detail)}}}"
+    }
+}
+
+// Game controls are the only interactive commands that cross the boundary.
+// The operation set is closed, so a host cannot smuggle an evaluator or an
+// unrecognized state transition into a live game.
+impl JetDevtoolsGameControlKind {
+    as_str: fn(self) -> String {
+        if self == {
+            .Play -> "play"
+            .Simulate -> "simulate"
+            .Pause -> "pause"
+            .Step -> "step"
+            .Resume -> "resume"
+            .FrameAdvance -> "frame_advance"
+            .Edit -> "edit"
+            .Eject -> "eject"
+            .Keep -> "keep"
+            .Discard -> "discard"
+            .SelectCategory -> "select_category"
+            .SelectWorld -> "select_world"
+            .EditWorld -> "edit_world"
+            .EvaluateWorld -> "evaluate_world"
+        }
+    }
+
+    parse: fn(value: String) -> JetDevtoolsGameControlKind Err! {
+        if value == {
+            "play" -> Ok(.Play)
+            "simulate" -> Ok(.Simulate)
+            "pause" -> Ok(.Pause)
+            "step" -> Ok(.Step)
+            "resume" -> Ok(.Resume)
+            "frame_advance" -> Ok(.FrameAdvance)
+            "edit" -> Ok(.Edit)
+            "eject" -> Ok(.Eject)
+            "keep" -> Ok(.Keep)
+            "discard" -> Ok(.Discard)
+            "select_category" -> Ok(.SelectCategory)
+            "select_world" -> Ok(.SelectWorld)
+            "edit_world" -> Ok(.EditWorld)
+            "evaluate_world" -> Ok(.EvaluateWorld)
+            else -> Err("jet.devtools.v1 game control operation `{value}` is unsupported")
+        }
+    }
+}
+
+// The closed command vocabulary: a new kind needs a protocol decision, and a
+// host registers no handler through it.
+impl JetDevtoolsCommand {
+    session_id: fn(self) -> String {
+        if self == {
+            .DatabaseExplain(request) -> request.session_id
+            .GameControl(request) -> request.session_id
+            .ProjectRebuild(request) -> request.session_id
+        }
+    }
+
+    request_id: fn(self) -> String {
+        if self == {
+            .DatabaseExplain(request) -> request.request_id
+            .GameControl(request) -> request.request_id
+            .ProjectRebuild(request) -> request.request_id
+        }
+    }
+
+    kind: fn(self) -> String {
+        if self == {
+            .DatabaseExplain(_) -> "DatabaseExplain"
+            .GameControl(_) -> "GameControl"
+            .ProjectRebuild(_) -> "ProjectRebuild"
+        }
+    }
+
+    validate: fn(self) Err! {
+        if self == {
+            .DatabaseExplain(request) -> { request.validate()! }
+            .GameControl(request) -> { request.validate()! }
+            .ProjectRebuild(request) -> request.validate()!
+        }
+        Ok()
+    }
+
+    render_json: fn(self) -> String {
+        if self == {
+            .DatabaseExplain(request) -> request.render_json()
+            .GameControl(request) -> request.render_json()
+            .ProjectRebuild(request) -> request.render_json()
+        }
+    }
+}
+
+// Nonempty, within the text limit and free of control characters.
+devtools_control_text: fn(value: String, field: String) Err! {
+    if value == "" { return Err("jet.devtools.v1 {field} must not be empty") }
+    if value.bytes().len() > shared.JET_DEVTOOLS_MAX_TEXT_BYTES {
+        return Err("jet.devtools.v1 {field} exceeds the Prelude text limit")
+    }
+    if shared5.jettrace_has_control(value) {
+        return Err("jet.devtools.v1 {field} contains a control character")
+    }
+    Ok()
+}
+
+devtools_control_optional_text: fn(value: String?, field: String) Err! {
+    if value == .Val(text) { devtools_control_text(text, field)! }
+    Ok()
+}
+
+devtools_control_required: fn(value: String?, kind: JetDevtoolsGameControlKind, field: String) Err! {
+    if value == .Val(text) {
+        if text != "" { return Ok() }
+    }
+    Err("game control `{kind.as_str()}` requires {field}")
+}
+
+devtools_control_optional_json: fn(value: String?) -> String {
+    if value == .Val(text) { return json.quote2(text) }
+    "null"
+}
+
+devtools_control_optional_int: fn(value: Int?) -> String {
+    if value == .Val(number) { return "{number}" }
+    "null"
+}
+
+shared: module {
+JET_DEVTOOLS_MAX_COMMANDS: Int{JET_DEVTOOLS_MAX_EVENTS}
 
 // One database EXPLAIN request. SQL text, bindings, credentials and authority
 // facts stay in the owning runtime.
@@ -41,32 +194,7 @@ JetDevtoolsDatabaseExplainRequest: struct {
     }
 
     render_json: fn(self) -> String {
-        "{{\"session_id\":{foundation_json_quote(self.session_id)},\"request_id\":{foundation_json_quote(self.request_id)},\"statement_identity\":{foundation_json_quote(self.statement_identity)},\"timeout_ms\":{self.timeout_ms},\"max_rows\":{self.max_rows}}}"
-    }
-}
-
-// One redacted structural EXPLAIN row: never SQL literals, parameter values
-// or credentials.
-JetDevtoolsDBPlanRow: struct {
-    id: String,
-    parent: String?,
-    detail: String,
-
-    new: fn(id: ^^String, parent: ^^String?, detail: ^^String) -> JetDevtoolsDBPlanRow Err! {
-        row: JetDevtoolsDBPlanRow{id: id.move(), parent: parent.move(), detail: detail.move()}
-        row.validate()!
-        Ok(row)
-    }
-
-    validate: fn(self) Err! {
-        devtools_control_text(self.id, "plan row id")!
-        devtools_control_optional_text(self.parent, "plan row parent")!
-        devtools_control_text(self.detail, "plan row detail")!
-        Ok()
-    }
-
-    render_json: fn(self) -> String {
-        "{{\"id\":{foundation_json_quote(self.id)},\"parent\":{devtools_control_optional_json(self.parent)},\"detail\":{foundation_json_quote(self.detail)}}}"
+        "{{\"session_id\":{json.quote2(self.session_id)},\"request_id\":{json.quote2(self.request_id)},\"statement_identity\":{json.quote2(self.statement_identity)},\"timeout_ms\":{self.timeout_ms},\"max_rows\":{self.max_rows}}}"
     }
 }
 
@@ -121,51 +249,7 @@ JetDevtoolsDatabaseExplainResult: struct {
     render_json: fn(self) -> String {
         ^rows: [String]{}
         loop row in self.plan_rows { rows.push(row.render_json()) }
-        "{{\"session_id\":{foundation_json_quote(self.session_id)},\"request_id\":{foundation_json_quote(self.request_id)},\"statement_identity\":{foundation_json_quote(self.statement_identity)},\"status\":{foundation_json_quote(self.status)},\"elapsed_ns\":{self.elapsed_ns},\"truncated\":{self.truncated},\"row_count\":{self.row_count},\"plan_rows\":[{rows.join(",")}],\"error_code\":{devtools_control_optional_json(self.error_code)},\"error_message\":{devtools_control_optional_json(self.error_message)}}}"
-    }
-}
-
-// Game controls are the only interactive commands that cross the boundary.
-// The operation set is closed, so a host cannot smuggle an evaluator or an
-// unrecognized state transition into a live game.
-impl JetDevtoolsGameControlKind {
-    as_str: fn(self) -> String {
-        if self == {
-            .Play -> "play"
-            .Simulate -> "simulate"
-            .Pause -> "pause"
-            .Step -> "step"
-            .Resume -> "resume"
-            .FrameAdvance -> "frame_advance"
-            .Edit -> "edit"
-            .Eject -> "eject"
-            .Keep -> "keep"
-            .Discard -> "discard"
-            .SelectCategory -> "select_category"
-            .SelectWorld -> "select_world"
-            .EditWorld -> "edit_world"
-            .EvaluateWorld -> "evaluate_world"
-        }
-    }
-
-    parse: fn(value: String) -> JetDevtoolsGameControlKind Err! {
-        if value == {
-            "play" -> Ok(.Play)
-            "simulate" -> Ok(.Simulate)
-            "pause" -> Ok(.Pause)
-            "step" -> Ok(.Step)
-            "resume" -> Ok(.Resume)
-            "frame_advance" -> Ok(.FrameAdvance)
-            "edit" -> Ok(.Edit)
-            "eject" -> Ok(.Eject)
-            "keep" -> Ok(.Keep)
-            "discard" -> Ok(.Discard)
-            "select_category" -> Ok(.SelectCategory)
-            "select_world" -> Ok(.SelectWorld)
-            "edit_world" -> Ok(.EditWorld)
-            "evaluate_world" -> Ok(.EvaluateWorld)
-            else -> Err("jet.devtools.v1 game control operation `{value}` is unsupported")
-        }
+        "{{\"session_id\":{json.quote2(self.session_id)},\"request_id\":{json.quote2(self.request_id)},\"statement_identity\":{json.quote2(self.statement_identity)},\"status\":{json.quote2(self.status)},\"elapsed_ns\":{self.elapsed_ns},\"truncated\":{self.truncated},\"row_count\":{self.row_count},\"plan_rows\":[{rows.join(",")}],\"error_code\":{devtools_control_optional_json(self.error_code)},\"error_message\":{devtools_control_optional_json(self.error_message)}}}"
     }
 }
 
@@ -282,7 +366,7 @@ JetDevtoolsGameControlRequest: struct {
     }
 
     render_json: fn(self) -> String {
-        identity: "\"session_id\":{foundation_json_quote(self.session_id)},\"request_id\":{foundation_json_quote(self.request_id)},\"kind\":{foundation_json_quote(self.kind.as_str())}"
+        identity: "\"session_id\":{json.quote2(self.session_id)},\"request_id\":{json.quote2(self.request_id)},\"kind\":{json.quote2(self.kind.as_str())}"
         target: "\"source_id\":{devtools_control_optional_json(self.source_id)},\"revision\":{devtools_control_optional_json(self.revision)},\"world_id\":{devtools_control_optional_json(self.world_id)},\"actor_id\":{devtools_control_optional_json(self.actor_id)},\"component_id\":{devtools_control_optional_json(self.component_id)},\"authored_instance_id\":{devtools_control_optional_json(self.authored_instance_id)}"
         span: "\"source_span_start\":{devtools_control_optional_int(self.source_span_start)},\"source_span_end\":{devtools_control_optional_int(self.source_span_end)}"
         edit_value: "\"field\":{devtools_control_optional_json(self.field)},\"value\":{devtools_control_optional_json(self.value)},\"category\":{devtools_control_optional_json(self.category)},\"expression\":{devtools_control_optional_json(self.expression)},\"required_authority\":{devtools_control_optional_json(self.required_authority)}"
@@ -312,52 +396,7 @@ JetDevtoolsProjectRebuildRequest: struct {
     }
 
     render_json: fn(self) -> String {
-        "{{\"session_id\":{foundation_json_quote(self.session_id)},\"request_id\":{foundation_json_quote(self.request_id)},\"expected_revision\":{foundation_json_quote(self.expected_revision)}}}"
-    }
-}
-
-// The closed command vocabulary: a new kind needs a protocol decision, and a
-// host registers no handler through it.
-impl JetDevtoolsCommand {
-    session_id: fn(self) -> String {
-        if self == {
-            .DatabaseExplain(request) -> request.session_id
-            .GameControl(request) -> request.session_id
-            .ProjectRebuild(request) -> request.session_id
-        }
-    }
-
-    request_id: fn(self) -> String {
-        if self == {
-            .DatabaseExplain(request) -> request.request_id
-            .GameControl(request) -> request.request_id
-            .ProjectRebuild(request) -> request.request_id
-        }
-    }
-
-    kind: fn(self) -> String {
-        if self == {
-            .DatabaseExplain(_) -> "DatabaseExplain"
-            .GameControl(_) -> "GameControl"
-            .ProjectRebuild(_) -> "ProjectRebuild"
-        }
-    }
-
-    validate: fn(self) Err! {
-        if self == {
-            .DatabaseExplain(request) -> { request.validate()! }
-            .GameControl(request) -> { request.validate()! }
-            .ProjectRebuild(request) -> request.validate()!
-        }
-        Ok()
-    }
-
-    render_json: fn(self) -> String {
-        if self == {
-            .DatabaseExplain(request) -> request.render_json()
-            .GameControl(request) -> request.render_json()
-            .ProjectRebuild(request) -> request.render_json()
-        }
+        "{{\"session_id\":{json.quote2(self.session_id)},\"request_id\":{json.quote2(self.request_id)},\"expected_revision\":{json.quote2(self.expected_revision)}}}"
     }
 }
 
@@ -380,7 +419,7 @@ JetDevtoolsCommandReceipt: struct {
     }
 
     render_json: fn(self) -> String {
-        "{{\"sequence\":{self.sequence},\"session_id\":{foundation_json_quote(self.session_id)},\"request_id\":{foundation_json_quote(self.request_id)},\"kind\":{foundation_json_quote(self.kind)},\"status\":{foundation_json_quote(self.status)},\"error\":{devtools_control_optional_json(self.error)}}}"
+        "{{\"sequence\":{self.sequence},\"session_id\":{json.quote2(self.session_id)},\"request_id\":{json.quote2(self.request_id)},\"kind\":{json.quote2(self.kind)},\"status\":{json.quote2(self.status)},\"error\":{devtools_control_optional_json(self.error)}}}"
     }
 }
 
@@ -400,10 +439,10 @@ JetDevtoolsCommandQueue: struct {
     // Admit one checked command and record its `queued` receipt.
     enqueue: fn(^self, command: ^^JetDevtoolsCommand) Err! {
         self.admit(command)!
-        if self.receipt_list.len() >= JET_DEVTOOLS_MAX_COMMANDS {
+        if self.receipt_list.len() >= shared.JET_DEVTOOLS_MAX_COMMANDS {
             return Err("jet.devtools.v1 command receipt queue is full")
         }
-        if self.command_list.len() >= JET_DEVTOOLS_MAX_COMMANDS {
+        if self.command_list.len() >= shared.JET_DEVTOOLS_MAX_COMMANDS {
             return Err("jet.devtools.v1 command queue is full")
         }
         receipt: self.receipt_for(command, "queued", None)
@@ -416,7 +455,7 @@ JetDevtoolsCommandQueue: struct {
     // ready yet, keeping FIFO order.
     requeue_front: fn(^self, command: ^^JetDevtoolsCommand) Err! {
         self.admit(command)!
-        if self.command_list.len() >= JET_DEVTOOLS_MAX_COMMANDS {
+        if self.command_list.len() >= shared.JET_DEVTOOLS_MAX_COMMANDS {
             return Err("jet.devtools.v1 command queue is full")
         }
         self.command_list.insert(0, ^^command)
@@ -452,7 +491,7 @@ JetDevtoolsCommandQueue: struct {
         if receipt.session_id != self.session_id {
             return Err("jet.devtools.v1 command session identity mismatch")
         }
-        if self.receipt_list.len() >= JET_DEVTOOLS_MAX_COMMANDS {
+        if self.receipt_list.len() >= shared.JET_DEVTOOLS_MAX_COMMANDS {
             return Err("jet.devtools.v1 command receipt queue is full")
         }
         self.receipt_list.push(receipt)
@@ -514,7 +553,7 @@ JetDevtoolsCommandEnvelope: struct {
 
     validate: fn(self) Err! {
         devtools_control_text(self.session_id, "session_id")!
-        if self.command_list.len() > JET_DEVTOOLS_MAX_COMMANDS {
+        if self.command_list.len() > shared.JET_DEVTOOLS_MAX_COMMANDS {
             return Err("jet.devtools.v1 command queue is full")
         }
         loop command in self.command_list {
@@ -531,7 +570,7 @@ JetDevtoolsCommandEnvelope: struct {
         if command.session_id() != self.session_id {
             return Err("jet.devtools.v1 command session identity mismatch")
         }
-        if self.command_list.len() >= JET_DEVTOOLS_MAX_COMMANDS {
+        if self.command_list.len() >= shared.JET_DEVTOOLS_MAX_COMMANDS {
             return Err("jet.devtools.v1 command queue is full")
         }
         self.command_list.push(^^command)
@@ -544,9 +583,9 @@ JetDevtoolsCommandEnvelope: struct {
 
     serialize: fn(self) -> String Err! {
         self.validate()!
-        commands: [loop command in self.command_list { "{{\"kind\":{foundation_json_quote(command.kind())},\"payload\":{command.render_json()}}}" }]
-        out: "{{\"protocol\":{foundation_json_quote(JET_DEVTOOLS_PROTOCOL)},\"session_id\":{foundation_json_quote(self.session_id)},\"started_at_ms\":{self.started_at_ms},\"direction\":\"host_to_runtime\",\"commands\":[{commands.join(",")}]}}"
-        if out.bytes().len() > JET_DEVTOOLS_MAX_ENVELOPE_BYTES {
+        commands: [loop command in self.command_list { "{{\"kind\":{json.quote2(command.kind())},\"payload\":{command.render_json()}}}" }]
+        out: "{{\"protocol\":{json.quote2(shared.JET_DEVTOOLS_PROTOCOL)},\"session_id\":{json.quote2(self.session_id)},\"started_at_ms\":{self.started_at_ms},\"direction\":\"host_to_runtime\",\"commands\":[{commands.join(",")}]}}"
+        if out.bytes().len() > shared.JET_DEVTOOLS_MAX_ENVELOPE_BYTES {
             return Err("jet.devtools.v1 command envelope exceeds the Prelude byte limit")
         }
         Ok(out)
@@ -574,37 +613,4 @@ JetDevtoolsDecodedEnvelope: enum {
         }
     }
 }
-
-// Nonempty, within the text limit and free of control characters.
-devtools_control_text: fn(value: String, field: String) Err! {
-    if value == "" { return Err("jet.devtools.v1 {field} must not be empty") }
-    if value.bytes().len() > JET_DEVTOOLS_MAX_TEXT_BYTES {
-        return Err("jet.devtools.v1 {field} exceeds the Prelude text limit")
-    }
-    if jettrace_has_control(value) {
-        return Err("jet.devtools.v1 {field} contains a control character")
-    }
-    Ok()
-}
-
-devtools_control_optional_text: fn(value: String?, field: String) Err! {
-    if value == .Val(text) { devtools_control_text(text, field)! }
-    Ok()
-}
-
-devtools_control_required: fn(value: String?, kind: JetDevtoolsGameControlKind, field: String) Err! {
-    if value == .Val(text) {
-        if text != "" { return Ok() }
-    }
-    Err("game control `{kind.as_str()}` requires {field}")
-}
-
-devtools_control_optional_json: fn(value: String?) -> String {
-    if value == .Val(text) { return foundation_json_quote(text) }
-    "null"
-}
-
-devtools_control_optional_int: fn(value: Int?) -> String {
-    if value == .Val(number) { return "{number}" }
-    "null"
 }

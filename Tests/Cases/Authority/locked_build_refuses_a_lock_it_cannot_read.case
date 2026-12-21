@@ -1,6 +1,5 @@
-# A locked build checks each dependency's effect row and the Core bundle
-# against `.jet/lock`. A lock it can't parse is refused (E1205), never read as
-# a lock that records no rows, and the build writes nothing.
+# Refuse a bad graph at preflight AND a lock swapped after graph validation.
+requires: os:unix
 fixture: ../Pkg/Fixtures/LockEffectRows
 mkdir: store
 env: JET_PACKAGE_STORE_DIR={work}/store
@@ -9,13 +8,35 @@ step: jet fetch
 exit: 0
 step: jet build run.jet
 exit: 0
+step baseline: jet build --locked run.jet
+exit: 0
+copy: .jet/lock valid.lock
 write: .jet/lock = "this is not a lock\n"
-step: jet build --locked run.jet
+step preflight: jet build --locked run.jet
 exit: nonzero
-stderr: ~ "Jet.CorruptLockFile" # the registered code
+stderr: ~ "Jet.StaleLockFile" # locked fetch has no usable package graph
+file: .jet/lock = "this is not a lock\n"
+
+# At the engine handoff replace the validated lock before the compiler's
+# effect-row reload. Neither malformed bytes nor a failed read means no rows.
+rename: .jet/lock replacement
+copy: valid.lock .jet/lock
+write: engine = "#!/bin/sh\nset -e\nif [ \"$1\" = --engine-protocol ]; then echo '{jet-semver}'; exit 0; fi\ncmp valid.lock .jet/lock\nrm .jet/lock\nmv replacement .jet/lock\n"
+chmod: engine 755
+step malformed: jet build --locked run.jet
+env: JETPACK_BIN={work}/engine
+exit: nonzero
+stderr: ~ "Jet.CorruptLockFile" # strict parse failure
 stderr: !~ "now reaches" # no row was read from the corrupt lock
-file: .jet/lock ~ "this is not a lock" # a locked build writes no lock
-step: jet run --locked run.jet
+file: .jet/lock = "this is not a lock\n"
+
+# A directory fails the read itself even when permission bits are bypassed.
+remove: .jet/lock
+copy: valid.lock .jet/lock
+mkdir: replacement
+write: replacement/sentinel = "untouched"
+step unreadable: jet build --locked run.jet
+env: JETPACK_BIN={work}/engine
 exit: nonzero
-stderr: ~ "Jet.CorruptLockFile" # a locked run refuses it too
-stdout: !~ "hi" # the program never ran
+stderr: ~ "Jet.CorruptLockFile" # strict read failure
+file: .jet/lock/sentinel = "untouched"

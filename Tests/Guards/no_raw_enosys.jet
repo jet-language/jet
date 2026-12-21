@@ -1,6 +1,7 @@
 use {
     nre_files: core.files
 }
+use repo_root
 
 // Raw `-38` (ENOSYS) comparisons outside the generated Linux syscall table
 // (`LinuxX64Syscalls.jet`) hide undeclared kernel-floor fallbacks. Every
@@ -16,29 +17,44 @@ NRE_ALLOWED_FILES: [String]{
 }
 
 nre_walk: fn(path: String, out: ^[String]) {
-    if !nre_files.is_dir(path) {
-        if path.ends_with(".jet") { out.push(path.copy()) }
-        return
+    loop child in (nre_files.list_dir(path) !! panic("list {path}: {err}")) {
+        if child.is_dir {
+            nre_walk(child.path, ^out)
+        } else if child.name.ends_with(".jet") {
+            out.push(child.path.copy())
+        }
     }
-    loop child in (nre_files.list_dir(path) !! return) { nre_walk(child.path, ^out) }
 }
 
-#Test("no raw I64{-38} literals outside the generated Linux syscall table") {
+nre_raw_unavailable: fn(line: String) -> Bool {
+    !line.trim().starts_with("//") && line.contains(`I64{-38}`)
+}
+
+#Test("the syscall guard matches the literal braces around the unavailable errno") {
+    assert(nre_raw_unavailable("if result == I64{{-38}} {{"))
+    assert(!nre_raw_unavailable("if result == I64-38 {{"))
+    assert(!nre_raw_unavailable("    // I64{{-38}}"))
+}
+
+#Test("no raw I64{{-38}} literals outside the generated Linux syscall table") {
+    repo_root.guards_enter_root()
     ^paths: [String]{}
-    loop dir in NRE_DIRECTORIES { nre_walk(dir, ^paths) }
+    loop dir in NRE_DIRECTORIES {
+        before: paths.len()
+        nre_walk(dir, ^paths)
+        assert(paths.len() > before, "no Jet sources found under {dir}")
+    }
     ^hits: [String]{}
     loop path in paths {
         if NRE_ALLOWED_FILES.contains(path) { skip }
-        text: nre_files.read(path) !! skip
+        text: nre_files.read(path) !! panic("read {path}: {err}")
         ^line_no: 0
         loop line in text.lines() {
             line_no += 1
-            trimmed: line.trim()
-            if trimmed.starts_with("//") { skip }
-            if line.contains("I64{-38}") {
-                hits.push("{path}:{line_no}: {trimmed}")
+            if nre_raw_unavailable(line) {
+                hits.push("{path}:{line_no}: {line.trim()}")
             }
         }
     }
-    assert_eq(hits.len(), 0)
+    assert(hits.len() == 0, hits.join("\n"))
 }

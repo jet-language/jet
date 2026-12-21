@@ -32,10 +32,10 @@
 // idle fibers of every size together.
 //
 // The switch (Linux.jet os_fiber_switch_i64) moves the alloc thread cache
-// (TCB @320..@447) between the carrier's TCB and the fiber's, so cached
-// blocks have one owner, lends the carrier's exact-Int hazard record
-// (IntHazard.jet int_hazard_lend), and points GS at the fiber's TCB: a fiber
-// keeps its TLS, park slot, context and world words across carriers.
+// (rows @320..447 and bump reservations @864..999) between the carrier's
+// TCB and the fiber's, so each block has one owner. It lends the exact-Int
+// hazard record (IntHazard.jet int_hazard_lend) and points GS at the fiber's
+// TCB: a fiber keeps its TLS, park slot, context and world words across carriers.
 FIBER_TCB: I64{320}
 
 FIBER_CAUSAL: I64{208}
@@ -114,8 +114,8 @@ rt_fiber_entry_address: fn() -> I64 {
 }
 
 // Releases what the fiber's TCB owns, on the fiber itself: its TLS values'
-// destructors run as a task, and may park. Its alloc cache needs no flush:
-// the switch hands it back to the carrier.
+// destructors run as a task, and may park. Return cached blocks and unused
+// reservations before the TCB leaves the live registry.
 fiber_teardown: fn(fiber: I64) {
     tcb: sync_load(wrapping(fiber + I64{24}))
     scheduler_thread_detach()
@@ -123,6 +123,7 @@ fiber_teardown: fn(fiber: I64) {
     context_tcb_release(tcb)
     sentry_thread_detach()
     stack_release(tcb)
+    alloc_cache_flush()
     if (thread_tls_registry != I64{0}) { thread_unregister_tcb(tcb) }
 }
 
@@ -161,7 +162,7 @@ fiber_spin_yield: fn() {
         ^_: jet_rt_host_wait(I64{0}, I64{0}, I64{0})
         return
     }
-    ^_: host_sys_sched_yield()
+    ^_: host_sys_sched_yield(HOST_SYS_PROGRAM)
 }
 
 // A waker's half: exactly one wake readies a parked fiber (a ParkSlot's
@@ -314,8 +315,7 @@ fiber_run: fn(root: I64, record: I64, fiber: I64) -> I64 {
         if (action == FIBER_DEAD) {
             mapping: sync_load(wrapping(fiber + I64{32}))
             bytes: sync_load(wrapping(fiber + I64{40}))
-            alloc_unmap(mapping, bytes)
-            fiber_space_give(root, bytes)
+            fiber_stack_release(root, mapping, bytes)
         }
         return action
     }
@@ -376,6 +376,13 @@ task_cpu_ns: fn() -> I64 {
 // 0 when no stack can be mapped.
 fiber_take: fn(root: I64, bytes: I64) -> I64 {
     pool: if (bytes == I64{0}) { I64{0} } else { fiber_sized_pool(root, bytes) }
+    if (bytes != I64{0} && pool == I64{0}) { return I64{0} }
+    idle: fiber_take_idle(root, pool)
+    if (idle != I64{0}) { return idle }
+    fiber_new(root, pool)
+}
+
+fiber_take_idle: fn(root: I64, pool: I64) -> I64 {
     head: fiber_pool_head(root, pool)
     sync_thread_lock(root)
     fiber: sync_load(head)
@@ -386,7 +393,7 @@ fiber_take: fn(root: I64, bytes: I64) -> I64 {
         return fiber
     }
     sync_thread_unlock(root)
-    fiber_new(root, pool)
+    I64{0}
 }
 
 // The idle-fiber list of a stack size's SizedPool record (0: the default
@@ -397,11 +404,13 @@ fiber_pool_head: fn(root: I64, pool: I64) -> I64 {
 
 // The SizedPool record of a `bytes` stack, made the first time a fiber of
 // that size is taken. It is allocated before the root lock is taken; a
-// carrier that lost the race to insert it frees its copy.
+// carrier that lost the race to insert it frees its copy. On refusal return
+// 0 to the caller, never substitute the default pool for a different size.
 fiber_sized_pool: fn(root: I64, bytes: I64) -> I64 {
     found: fiber_sized_pool_find(root, bytes)
     if (found != I64{0}) { return found }
-    fresh: jet_rt_alloc(I64{24}, I64{8})
+    fresh: jet_rt_alloc_try(I64{24}, I64{8})
+    if (fresh == I64{0}) { return I64{0} }
     thread_zero(fresh, I64{24})
     sync_store(wrapping(fresh + I64{8}), bytes)
     sync_thread_lock(root)
@@ -471,16 +480,14 @@ fiber_prepare: fn(root: I64) {
         thread_zero(timers, FIBER_TIMERS_BYTES)
         sync_store(wrapping(timers + I64{16}), I64{-1})
         sync_store(wrapping(root + I64{136}), timers)
-        if (sync_lot == I64{0}) {
+        if (sync_lot_load() == I64{0}) {
             lot: jet_rt_alloc(FIBER_LOT_BYTES, I64{8})
             thread_zero(lot, FIBER_LOT_BYTES)
             sync_store(wrapping(lot + I64{8}), rt_fiber_lot_wait_address())
             sync_store(wrapping(lot + I64{16}), rt_fiber_lot_wake_address())
             sync_store(wrapping(lot + I64{24}), rt_fiber_park_slot_address())
             sync_store(wrapping(lot + I64{32}), rt_fiber_ready_address())
-            #Raw("written once, under the scheduler root lock, before any fiber can wait; a reader sees 0 (no fiber waiter exists) or the lot") {
-                sync_lot = lot
-            }
+            sync_store(wrapping(alloc_root + STARTUP_SYNC_LOT), lot)
         }
         mode: if ((host_getauxval(I64{26}) & I64{2}) != I64{0}) { I64{1} } else { I64{2} }
         sync_store(wrapping(root + I64{192}), mode)
@@ -535,6 +542,12 @@ fiber_space_give: fn(root: I64, bytes: I64) {
     sync_thread_unlock(root)
 }
 
+// A dead fiber or a fresh mapping refused before publication.
+fiber_stack_release: fn(root: I64, mapping: I64, bytes: I64) {
+    alloc_unmap(mapping, bytes)
+    fiber_space_give(root, bytes)
+}
+
 // One mapping: guard page, stack, header page. The stack is the thread
 // stack size (thread_stack_bytes), or the size of the SizedPool record
 // `pool` (fiber_sized_pool), charged to the fiber stacks' space
@@ -550,13 +563,27 @@ fiber_new: fn(root: I64, pool: I64) -> I64 {
     fiber_prepare(root)
     normal: sync_load(wrapping(root + I64{184}))
     want: if (pool == I64{0}) { normal } else { sync_load(wrapping(pool + I64{8})) }
-    reserved: fiber_space_take_fit(root, want)
+    // The pool budget predates any later change to RLIMIT_AS. Size and
+    // probe each fresh stack against the current limit, outside the root lock.
+    space: thread_stack_space()
+    capped: thread_stack_capped_under(want, space)
+    // A change to the limit can put every new default stack in a sized
+    // pool. Reuse those mappings before charging the budget again.
+    if (capped != want) {
+        candidate: if (capped == normal) { I64{0} } else { fiber_sized_pool_find(root, capped) }
+        if (capped == normal || candidate != I64{0}) {
+            idle: fiber_take_idle(root, candidate)
+            if (idle != I64{0}) { return idle }
+        }
+    }
+    reserved: fiber_space_take_fit(root, capped)
     if (reserved == I64{0}) { return I64{0} }
     ^bytes: reserved
     ^mapping: I64{-1}
     loop {
-        // A fresh private anonymous stack mapping, unreserved until touched.
-        mapping = os_map_untracked_i64(I64{0}, bytes, I64{3}, I64{147490}, I64{-1}, I64{0})
+        // MAP_STACK | MAP_NORESERVE. A failed headroom probe gives back
+        // this candidate before the gate opens, just like a refused spawn.
+        mapping = thread_stack_map_anonymous(bytes, I64{147490}, space >= I64{0})
         if (mapping >= I64{0} || bytes <= THREAD_STACK_FLOOR) { break }
         half: (bytes >> I64{1}) & I64{-4096}
         bytes = if (half > THREAD_STACK_FLOOR) { half } else { THREAD_STACK_FLOOR }
@@ -567,15 +594,18 @@ fiber_new: fn(root: I64, pool: I64) -> I64 {
     }
     if (bytes != reserved) { fiber_space_give(root, reserved - bytes) }
     ^guard: I64{0}
-    ^_: os_madvise_i64(mapping, bytes, I64{15})
-    guard = os_madvise_i64(mapping, I64{4096}, I64{102})
-    if (guard != I64{0}) { guard = os_mprotect_i64(mapping, I64{4096}, I64{0}) }
+    ^_: host_sys_madvise(HostSysPages{address: mapping, size: bytes}, I64{15}, HOST_SYS_RUNTIME)
+    guard = host_sys_madvise(HostSysPages{address: mapping, size: I64{4096}}, I64{102}, HOST_SYS_RUNTIME)
+    if (guard != I64{0}) { guard = host_sys_mprotect(HostSysPages{address: mapping, size: I64{4096}}, I64{0}, HOST_SYS_RUNTIME) }
     if (guard != I64{0}) {
-        alloc_unmap(mapping, bytes)
-        fiber_space_give(root, bytes)
+        fiber_stack_release(root, mapping, bytes)
         return I64{0}
     }
     actual_pool: if (bytes == want) { pool } else if (bytes == normal) { I64{0} } else { fiber_sized_pool(root, bytes) }
+    if (actual_pool == I64{0} && bytes != normal) {
+        fiber_stack_release(root, mapping, bytes)
+        return I64{0}
+    }
     fiber: wrapping(wrapping(mapping + bytes) - fiber_header_bytes())
     tcb: wrapping(fiber + FIBER_TCB)
     context_tcb_install_root(tcb)
@@ -598,8 +628,12 @@ fiber_new: fn(root: I64, pool: I64) -> I64 {
     // live-bytes census subtracts the cache rows the fiber holds while it runs.
     if (thread_tls_registry != I64{0}) {
         sync_thread_lock(thread_tls_registry)
-        thread_register_tcb(tcb, tcb)
+        failed: thread_register_tcb_try(tcb, tcb)
         sync_thread_unlock(thread_tls_registry)
+        if (failed != I64{0}) {
+            fiber_stack_release(root, mapping, bytes)
+            return I64{0}
+        }
     }
     sync_thread_lock(root)
     sync_store(wrapping(root + I64{56}), sync_load(wrapping(root + I64{56})) + I64{1})
@@ -720,7 +754,7 @@ fiber_timer_disarm: fn(fiber: I64) {
     sync_thread_unlock(timers)
     loop sync_load(wrapping(fiber + (I64{136}))) != (I64{0}) {
         // The firing carrier clears the word right after its wake.
-        ^_: host_sys_sched_yield()
+        ^_: host_sys_sched_yield(HOST_SYS_PROGRAM)
     }
     sync_store(wrapping(fiber + I64{88}), I64{0})
 }
@@ -804,10 +838,10 @@ fiber_timers_fire: fn(root: I64) {
 // FIBER_LOT_BUCKETS buckets of {lock, head} hashed by address. waiters
 // counts fibers inside a wait; a wake reads it with a locked add, after the
 // store it publishes, so either the waiter saw the new value or the waker
-// sees the waiter and takes its bucket. Sync.jet reaches the fiber side only
-// through the hooks, so a program that never runs a fiber links no fiber or
-// scheduler code (and its main thread may stay without a TCB).
-^sync_lot: I64{0}
+// sees the waiter and takes its bucket. Published on the allocator state
+// page (HostStartup.jet STARTUP_SYNC_LOT) so Sync.jet reaches the fiber side
+// only through the hooks, and a program that never runs a fiber links no
+// fiber or scheduler code (and its main thread may stay without a TCB).
 
 // RuntimeLower alone replaces these bodies with FunctionAddress of the
 // checked #Export(c) hooks the lot records.
@@ -849,7 +883,7 @@ sync_lot_unlink: fn(bucket: I64, fiber: I64) {
 // `expected` (low 32 bits, as a futex compares), -110 at the deadline.
 #Export(c) jet_rt_fiber_lot_wait: fn(fiber: I64, address: I64, expected: I64, deadline_ns: I64) -> I64 {
     // A deadline already past fires at the next carrier's timer pass.
-    lot: sync_lot
+    lot: sync_lot_load()
     bucket: sync_lot_bucket(lot, address)
     sync_thread_lock(bucket)
     ^_: sync_add(lot, I64{1})

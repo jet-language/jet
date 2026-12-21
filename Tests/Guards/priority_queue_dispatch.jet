@@ -1,0 +1,47 @@
+use files: core.files
+use repo_root
+
+#Test("priority queue removal has no builtin operation producer in collection dispatch") {
+    repo_root.guards_enter_root()
+    facts: files.read("Compiler/JetFoundation/Source/Facts/Checked.jet") !! panic("read checked operations: {err}")
+    loop operation in [String]{"Pop", "From", "Peek", "ToSortedList", "Remove"} {
+        assert(!facts.contains("PriorityQueue{operation}"), "priority queue {operation} belongs to Core")
+    }
+    loop path in ([String]{"Compiler/JetFoundation/Source/Collections.jet", "Compiler/JetSema/Source/Sema/Calls/Collections.jet"}) {
+        source: files.read(path) !! panic("read {path}: {err}")
+        assert(!source.contains("TBuiltinOp.PriorityQueueRemove"), "{path} must dispatch removal to Core")
+        assert(!source.contains("CollectionOp.PriorityQueueRemove"), "{path} must not select a second removal operation")
+    }
+}
+
+pq_dispatch_name: fn(text: String) -> Bool {
+    text.contains("PriorityQueue") || text.contains("priority_queue") || text.contains("PRIORITY_QUEUE")
+}
+
+#Test("priority_queue_dispatch: checked operations, wire tags and lowering stay queue-free") {
+    repo_root.guards_enter_root()
+    assert(!files.exists("Compiler/JetIR/Source/BuildPriorityQueues.jet"), "priority queue lowering returned")
+    paths: [String]{
+        "Compiler/JetFoundation/Source/Facts/Checked.jet",
+        "Compiler/JetFoundation/Source/Collections.jet",
+        "Compiler/JetFoundation/Source/Facts/CostFacts.jet",
+        "Compiler/JetCodec/Source/BodyCodec.jet",
+        "Compiler/JetSema/Source/Sema/Calls/Collections.jet",
+        "Compiler/JetSema/Source/Sema/Effects/Checks.jet",
+        "Compiler/JetSema/Source/Sema/Footprint.jet",
+        "Compiler/JetSema/Source/Sema/Ownership/StringViews.jet",
+        "Compiler/JetDriver/Source/Driver/Retention.jet",
+        "Compiler/JetIR/Source/BuildRoutes.jet",
+        "Compiler/JetIR/Source/RouteBuiltin.jet",
+    }
+    loop path in paths {
+        source: files.read(path) !! panic("read {path}: {err}")
+        loop line in source.lines() {
+            if !pq_dispatch_name(line) { skip }
+            // Reserving the public type name does not dispatch an operation.
+            if path == "Compiler/JetFoundation/Source/Collections.jet" && line.starts_with("SEMA_RESERVED_TYPES:") { skip }
+            if line.split_once("//") == .Val(parts) && !pq_dispatch_name(parts.before) { skip }
+            panic("{path} still has priority queue dispatch: {line}")
+        }
+    }
+}

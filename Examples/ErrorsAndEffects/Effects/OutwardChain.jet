@@ -1,6 +1,10 @@
-// Direct and transitive callers inherit the same inferred outward effect facts
-// without annotations, and positive ceilings check every reachable call while
-// negative/empty ceilings stay closed.
+// The package permits printing. The IO ceiling on checked_ceiling limits
+// the call chain; it does not grant permission to print.
+package: {
+    name: "outward_chain"
+    policy: { raw: .Forbid }
+    authority: { allow: [IO], deny: [Net] }
+}
 
 emit_tag: fn(tag: String) {
     print(tag)
@@ -22,8 +26,25 @@ run_callback: fn(work: fn() -[IO]>) -[IO]> {
     work()
 }
 
+// A missing tag carries its fallback. The forwarder inherits both the
+// printing effect and the precise failure without naming either one.
+emit_or_fallback: fn(tag: String, fallback: String) Err! {
+    if tag == "" { return Err(.MissingTag(fallback.copy())) }
+    emit_tag(tag)
+}
+
+forward_emit: fn(tag: String, fallback: String) Err! {
+    emit_or_fallback(tag, fallback)!
+}
+
 run: fn() {
     label: pure_label("chain", 1)
-    checked_ceiling(label)
-    run_callback(fn() { forward_tag("callback-2") })
+    if emit_or_fallback("", label) == {
+        .Ok(_) -> print("unexpected direct success")
+        .Err(.MissingTag(value)) -> checked_ceiling(value)
+    }
+    if forward_emit("", "callback-2") == {
+        .Ok(_) -> print("unexpected forwarded success")
+        .Err(.MissingTag(value)) -> run_callback(fn() { forward_tag(value) })
+    }
 }

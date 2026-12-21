@@ -2,10 +2,11 @@
 // fixed-output and text paths of the Nix 2.34 `store-path.md` and `nix32.md`
 // protocols. SHA-256 is the unit's shared implementation.
 use {
-    jet_foundation.[sha256_bytes, sha256_hex_bytes]
-    jet_pkg_model.[pkg_bytes_starts_with, pkg_bytes_text]
-    jetpack_nix_eval.[nixeval_sorted_unique]
+    sha256: jet_foundation.sha256
+    byte_text: jet_pkg_model.byte_text
+    text_mod: jetpack_nix_eval.text
 }
+use nix_error
 
 NIX_DEFAULT_STORE_DIR: "/nix/store"
 
@@ -16,11 +17,11 @@ NIX_STORE_PATH_DIGEST_CHARS: 32
 NIX_COMPRESSED_HASH_BYTES: 20
 
 nix_sha256_digest: fn(bytes: [U8]) -> [U8] {
-    sha256_bytes(bytes)
+    sha256.bytes2(bytes)
 }
 
 nix_hex: fn(bytes: [U8]) -> String {
-    sha256_hex_bytes(bytes)
+    sha256.hex_bytes(bytes)
 }
 
 // Nix32 of `bytes`, emitted from the most significant 5-bit group down.
@@ -44,7 +45,7 @@ nix_nix32_encode: fn(bytes: [U8]) -> String {
 
 // Raw bytes of Nix32 `text` (length ceil(chars * 5 / 8); a high group that
 // carries no bits past the last byte adds no padding byte, as in Nix).
-nix_nix32_decode: fn(text: String) -> [U8] NixError! {
+nix_nix32_decode: fn(text: String) -> [U8] nix_error.NixError! {
     ^scalars: [String]{}
     loop scalar in text.chars() { scalars.push("{scalar}") }
     ^folded: [Int]{}
@@ -53,7 +54,7 @@ nix_nix32_decode: fn(text: String) -> [U8] NixError! {
         scalar: scalars[count - 1 - group]
         digit: nix_nix32_digit(scalar)
         if digit < 0 {
-            return Err(NixError.DrvParse("invalid Nix32 character: {nix_debug_scalar(scalar)}"))
+            return Err(nix_error.NixError.DrvParse("invalid Nix32 character: {nix_debug_scalar(scalar)}"))
         }
         bit: group * 5
         index: bit /% 8
@@ -142,14 +143,14 @@ nix_make_text_path: fn(store_dir: String, name: String, contents: [U8], referenc
 }
 
 // The name after `<digest>-` in a store path's basename (keeps `.drv`).
-nix_store_path_name: fn(store_path: String) -> String NixError! {
+nix_store_path_name: fn(store_path: String) -> String nix_error.NixError! {
     base: store_path.cut_last("/")?.after ?? store_path.copy()
-    parts: base.split_once("-") ?? return Err(NixError.DrvPath("not a store path basename: {base}"))
+    parts: base.split_once("-") ?? return Err(nix_error.NixError.DrvPath("not a store path basename: {base}"))
     Ok(parts.after.copy())
 }
 
 // A derivation's name: its store path name without the `.drv` suffix.
-nix_drv_name_from_path: fn(drv_path: String) -> String NixError! {
+nix_drv_name_from_path: fn(drv_path: String) -> String nix_error.NixError! {
     name: nix_store_path_name(drv_path)!
     Ok(name.removesuffix(".drv"))
 }
@@ -161,18 +162,18 @@ nix_scan_store_path_digests: fn(store_dir: String, bytes: [U8]) -> [String] {
     ^found: [String]{}
     ^index: 0
     loop index + prefix.len() + NIX_STORE_PATH_DIGEST_CHARS <= bytes.len() {
-        if pkg_bytes_starts_with(bytes, index, prefix) && nix_is_digest_at(bytes, index + prefix.len()) {
+        if byte_text.pkg_bytes_starts_with(bytes, index, prefix) && nix_is_digest_at(bytes, index + prefix.len()) {
             ^end: index + prefix.len() + NIX_STORE_PATH_DIGEST_CHARS
             if end < bytes.len() && (Int{bytes[end]}) == 45 {
                 end += 1
                 loop end < bytes.len() && nix_is_store_name_byte(Int{bytes[end]}) { end += 1 }
                 // The store directory is text and the digest and name are ASCII.
-                found.push(pkg_bytes_text(bytes, index, end))
+                found.push(byte_text.pkg_bytes_text(bytes, index, end))
             }
         }
         index += 1
     }
-    nixeval_sorted_unique(found)
+    text_mod.nixeval_sorted_unique(found)
 }
 
 nix_is_digest_at: fn(bytes: [U8], start: Int) -> Bool {

@@ -38,7 +38,7 @@ fd_held_report: fn(state: I64, result: I64, errno: I64) {
 fd_set_window_size: fn(fd: I64, winsize: I64) -> I64 {
     cell: jet_rt_alloc(I64{8}, I64{8})
     fd_put(cell, I64{0}, winsize)
-    result: host_sys_ioctl(fd, I64{21524}, cell)
+    result: host_sys_ioctl_tiocswinsz(HostSysFd{number: fd}, HostSysInput{address: cell})
     jet_rt_free(cell, I64{8}, I64{8})
     result
 }
@@ -84,7 +84,7 @@ stat_facts: fn(cell: I64, result: I64, facts: I64) -> I64 {
 // whose first word it zeroed, as the empty path.
 fd_statx_created: fn(directory: I64, path: I64, flags: I64, output: I64) -> I64 {
     cell: jet_rt_alloc(I64{256}, I64{8})
-    result: host_sys_statx(directory, path, flags, I64{2048}, cell)
+    result: host_sys_call_statx(HostSysFd{number: directory}, HostSysPath{address: path}, flags, I64{2048}, HostSysOutput{address: cell})
     ok: result == I64{0}
     fd_put(output, I64{0}, stat_kernel_word(cell, ok, I64{0}))
     fd_put(output, I64{8}, stat_kernel_word(cell, ok, I64{80}))
@@ -233,7 +233,7 @@ fd_new_backed: fn(number: I64, path: I64, writer: Bool, memory: I64) -> I64 {
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     name: fd_c_fs_path(path)
     bits: fd_open_flags(native_flags)
-    result: host_sys_open(name, bits | I64{524288}, native_mode & I64{4294967295})
+    result: host_sys_call_open(HostSysPath{address: name}, bits | I64{524288}, native_mode & I64{4294967295}, HOST_SYS_PROGRAM)
     fd_c_fs_path_drop(name)
     ^_: fd_error(result, errno)
     if (result < I64{0}) { I64{0} } else { fd_new(result, path, (bits & I64{3}) != I64{0}) }
@@ -282,7 +282,7 @@ fd_buffer: fn(state: I64) -> I64 {
 fd_read_locked: fn(state: I64, bytes: I64, requested: I64) -> I64 {
     if !fd_is_memory(state) {
         began: perf_samples_io_start()
-        result: replay_read(bytes, requested, host_sys_read(fd_word(state, I64{8}), bytes, requested))
+        result: replay_read(bytes, requested, host_sys_call_read(HostSysFd{number: fd_word(state, I64{8})}, HostSysBuffer{address: bytes, length: requested}, HOST_SYS_PROGRAM))
         perf_samples_io_file(began, PERF_SAMPLES_IO_READ, result, state)
         return result
     }
@@ -306,7 +306,7 @@ fd_read_locked: fn(state: I64, bytes: I64, requested: I64) -> I64 {
 // Both a buffer drain and a large direct write reach this leaf. A memory
 // writer starts on an empty cell, never seeks and cannot create a hole.
 fd_write_locked: fn(state: I64, bytes: I64, requested: I64) -> I64 {
-    if !fd_is_memory(state) { return host_sys_write(fd_word(state, I64{8}), bytes, requested) }
+    if !fd_is_memory(state) { return host_sys_call_write(HostSysFd{number: fd_word(state, I64{8})}, HostSysBytes{address: bytes, length: requested}, HOST_SYS_PROGRAM) }
     if (fd_word(state, I64{40}) >= I64{0}) { return I64{-9} }
     if (requested == I64{0}) { return I64{0} }
     offset: fd_word(state, I64{88})
@@ -448,7 +448,7 @@ fd_read_error: fn(result: I64, error: I64) -> I64 {
         fd_held_report(state, I64{0}, errno)
         return
     }
-    fd_held_report(state, if (fd < I64{0}) { fd } else if data_only { host_sys_fdatasync(fd) } else { host_sys_fsync(fd) }, errno)
+    fd_held_report(state, if (fd < I64{0}) { fd } else if data_only { host_sys_fdatasync(HostSysFd{number: fd}) } else { host_sys_fsync(HostSysFd{number: fd}, HOST_SYS_PROGRAM) }, errno)
 }
 
 #Export(c) jet_fd_seek_raw: fn(state: I64, offset: I64, whence: I64, errno: I64, zero: I64) -> I64 {
@@ -475,7 +475,7 @@ fd_read_error: fn(result: I64, error: I64) -> I64 {
         ^adjusted: delta
         if (origin == I64{1} && unread != I64{0}) {
             if (delta < I64{-9223372036854775808} + unread) {
-                result = host_sys_lseek(fd_word(state, I64{8}), -unread, I64{1})
+                result = host_sys_call_lseek(HostSysFd{number: fd_word(state, I64{8})}, -unread, I64{1}, HOST_SYS_PROGRAM)
                 if (result >= I64{0}) {
                     fd_put(state, I64{48}, I64{0})
                     fd_put(state, I64{56}, I64{0})
@@ -483,7 +483,7 @@ fd_read_error: fn(result: I64, error: I64) -> I64 {
             } else { adjusted -= unread }
         }
         if (result >= I64{0}) {
-            result = host_sys_lseek(fd_word(state, I64{8}), adjusted, origin)
+            result = host_sys_call_lseek(HostSysFd{number: fd_word(state, I64{8})}, adjusted, origin, HOST_SYS_PROGRAM)
         }
         if (result >= I64{0}) {
             fd_put(state, I64{48}, I64{0})
@@ -521,7 +521,7 @@ fd_read_error: fn(result: I64, error: I64) -> I64 {
         return
     }
     cell: stat_cell()
-    fd_held_report(state, stat_facts(cell, if (fd < I64{0}) { fd } else { host_sys_fstat(fd, cell) }, stat), errno)
+    fd_held_report(state, stat_facts(cell, if (fd < I64{0}) { fd } else { host_sys_call_fstat(HostSysFd{number: fd}, HostSysOutput{address: cell}, HOST_SYS_PROGRAM) }, stat), errno)
 }
 
 #Export(c) jet_fd_chmod_raw: fn(state: I64, mode: I64, errno: I64) {
@@ -530,7 +530,7 @@ fd_read_error: fn(result: I64, error: I64) -> I64 {
         return
     }
     fd: fd_hold(state)
-    fd_held_report(state, if (fd < I64{0}) { fd } else { host_sys_fchmod(fd, native & I64{4294967295}) }, errno)
+    fd_held_report(state, if (fd < I64{0}) { fd } else { host_sys_fchmod(HostSysFd{number: fd}, native & I64{4294967295}) }, errno)
 }
 
 #Export(c) jet_fd_lock_raw: fn(state: I64, operation: I64, errno: I64) {
@@ -539,7 +539,7 @@ fd_read_error: fn(result: I64, error: I64) -> I64 {
         return
     }
     fd: fd_hold(state)
-    fd_held_report(state, if (fd < I64{0}) { fd } else { host_sys_flock(fd, native) }, errno)
+    fd_held_report(state, if (fd < I64{0}) { fd } else { host_sys_flock(HostSysFd{number: fd}, native) }, errno)
 }
 
 #Export(c) jet_fd_close_raw: fn(state: I64, errno: I64, zero: I64) {
@@ -553,7 +553,7 @@ fd_read_error: fn(result: I64, error: I64) -> I64 {
             if (fd >= I64{0} && leak_witness_root != I64{0}) {
                 ^_: jet_rt_leak_handle_release(fd, LEAK_HANDLE_FILE)
             }
-            closed: host_sys_close(fd)
+            closed: host_sys_call_close(HostSysFd{number: fd}, HOST_SYS_PROGRAM)
             fd_put(state, I64{8}, I64{-1})
             if (result == I64{0}) { result = closed }
         }
@@ -598,7 +598,7 @@ fd_read_error: fn(result: I64, error: I64) -> I64 {
         if (leak_witness_root != I64{0}) {
             ^_: jet_rt_leak_handle_release(fd, LEAK_HANDLE_FILE)
         }
-        ^_: host_sys_close(fd)
+        ^_: host_sys_call_close(HostSysFd{number: fd}, HOST_SYS_PROGRAM)
     }
     path: fd_word(state, I64{24})
     buffer: fd_word(state, I64{32})
@@ -627,7 +627,7 @@ fd_read_error: fn(result: I64, error: I64) -> I64 {
     fd_lock(state)
     ^result: fd_flush_locked(state)
     if (result == I64{0} && fd_is_memory(state)) { result = I64{-9} }
-    if (result == I64{0}) { result = host_sys_fcntl(fd_word(state, I64{8}), I64{1030}, I64{3}) }
+    if (result == I64{0}) { result = host_sys_call_fcntl(HostSysFd{number: fd_word(state, I64{8})}, I64{1030}, I64{3}, HOST_SYS_PROGRAM) }
     duplicate: if (result < I64{0}) { I64{0} } else { fd_new(result, fd_word(state, I64{24}), fd_word(state, I64{40}) < I64{0}) }
     fd_unlock(state)
     ^_: fd_read_error(result, errno)
@@ -638,7 +638,7 @@ fd_read_error: fn(result: I64, error: I64) -> I64 {
 #Export(c) jet_fs_stat_raw: fn(path: I64, follow: Bool, stat: I64, errno: I64) {
     name: fd_c_fs_path(path)
     cell: stat_cell()
-    result: stat_facts(cell, if follow { host_sys_stat(name, cell) } else { host_sys_lstat(name, cell) }, stat)
+    result: stat_facts(cell, if follow { host_sys_stat(HostSysPath{address: name}, HostSysOutput{address: cell}) } else { host_sys_lstat(HostSysPath{address: name}, HostSysOutput{address: cell}, HOST_SYS_PROGRAM) }, stat)
     fd_c_fs_path_drop(name)
     ^_: fd_error(result, errno)
 }
@@ -649,14 +649,14 @@ fd_read_error: fn(result: I64, error: I64) -> I64 {
         return
     }
     name: fd_c_fs_path(path)
-    result: host_sys_mkdir(name, native & I64{4294967295})
+    result: host_sys_call_mkdir(HostSysPath{address: name}, native & I64{4294967295}, HOST_SYS_PROGRAM)
     fd_c_fs_path_drop(name)
     ^_: fd_error(result, errno)
 }
 
 #Export(c) jet_fs_unlink_raw: fn(path: I64, directory: Bool, errno: I64) {
     name: fd_c_fs_path(path)
-    result: if directory { host_sys_rmdir(name) } else { host_sys_unlink(name) }
+    result: if directory { host_sys_rmdir(HostSysPath{address: name}) } else { host_sys_unlink(HostSysPath{address: name}, HOST_SYS_PROGRAM) }
     fd_c_fs_path_drop(name)
     ^_: fd_error(result, errno)
 }
@@ -666,7 +666,7 @@ fd_read_error: fn(result: I64, error: I64) -> I64 {
     // resolve relative to the task's working directory.
     a: if symbolic { fd_c_path(old) } else { fd_c_fs_path(old) }
     b: fd_c_fs_path(new)
-    result: if symbolic { host_sys_symlink(a, b) } else { host_sys_link(a, b) }
+    result: if symbolic { host_sys_symlink(HostSysPath{address: a}, HostSysPath{address: b}) } else { host_sys_link(HostSysPath{address: a}, HostSysPath{address: b}) }
     if symbolic { fd_c_path_drop(a, old) } else { fd_c_fs_path_drop(a) }
     fd_c_fs_path_drop(b)
     ^_: fd_error(result, errno)
@@ -675,7 +675,7 @@ fd_read_error: fn(result: I64, error: I64) -> I64 {
 #Export(c) jet_fs_rename_raw: fn(old: I64, new: I64, errno: I64) {
     a: fd_c_fs_path(old)
     b: fd_c_fs_path(new)
-    result: host_sys_rename(a, b)
+    result: host_sys_rename(HostSysPath{address: a}, HostSysPath{address: b}, HOST_SYS_PROGRAM)
     fd_c_fs_path_drop(a)
     fd_c_fs_path_drop(b)
     ^_: fd_error(result, errno)
@@ -685,7 +685,7 @@ fd_read_error: fn(result: I64, error: I64) -> I64 {
     requested: host_native_int(length)
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     fd_lock(state)
-    result: if (fd_word(state, I64{16}) != I64{0}) { I64{-9} } else { host_sys_getdents64(fd_word(state, I64{8}), bytes, requested) }
+    result: if (fd_word(state, I64{16}) != I64{0}) { I64{-9} } else { host_sys_getdents64(HostSysFd{number: fd_word(state, I64{8})}, HostSysBuffer{address: bytes, length: requested}, HOST_SYS_PROGRAM) }
     fd_unlock(state)
     fd_error(result, errno)
 }
@@ -705,7 +705,7 @@ fd_zero: fn(result: I64, zero: I64) {
     fd_lock(directory)
     ^result: I64{-9}
     if (fd_word(directory, I64{16}) == I64{0}) {
-        result = host_sys_openat(fd_word(directory, I64{8}), name, bits | I64{524288}, native_mode & I64{4294967295})
+        result = host_sys_call_openat(HostSysFd{number: fd_word(directory, I64{8})}, HostSysPath{address: name}, bits | I64{524288}, native_mode & I64{4294967295}, HOST_SYS_PROGRAM)
     }
     fd_unlock(directory)
     fd_c_path_drop(name, path)
@@ -725,15 +725,15 @@ fd_zero: fn(result: I64, zero: I64) {
     fd_lock(directory)
     ^opened: I64{-9}
     if (fd_word(directory, I64{16}) == I64{0}) {
-        opened = host_sys_openat(fd_word(directory, I64{8}), name, I64{2752512}, I64{0})
+        opened = host_sys_call_openat(HostSysFd{number: fd_word(directory, I64{8})}, HostSysPath{address: name}, I64{2752512}, I64{0}, HOST_SYS_PROGRAM)
     }
     fd_unlock(directory)
     fd_c_path_drop(name, path)
     ^result: opened
     if (opened >= I64{0}) {
         cell: stat_cell()
-        result = stat_facts(cell, host_sys_fstat(opened, cell), stat)
-        ^_: host_sys_close(opened)
+        result = stat_facts(cell, host_sys_call_fstat(HostSysFd{number: opened}, HostSysOutput{address: cell}, HOST_SYS_PROGRAM), stat)
+        ^_: host_sys_call_close(HostSysFd{number: opened}, HOST_SYS_PROGRAM)
     }
     ^_: fd_error(result, error)
 }
@@ -742,7 +742,7 @@ fd_zero: fn(result: I64, zero: I64) {
 // any source alias cannot race descriptor-number reuse or invert two locks.
 fd_dup_number: fn(state: I64) -> I64 {
     fd_lock(state)
-    result: if (fd_word(state, I64{16}) != I64{0}) { I64{-9} } else { host_sys_fcntl(fd_word(state, I64{8}), I64{1030}, I64{3}) }
+    result: if (fd_word(state, I64{16}) != I64{0}) { I64{-9} } else { host_sys_call_fcntl(HostSysFd{number: fd_word(state, I64{8})}, I64{1030}, I64{3}, HOST_SYS_PROGRAM) }
     fd_unlock(state)
     result
 }
@@ -807,14 +807,14 @@ fd_created_finish: fn(result: I64, output: I64, errno: I64) {
         return
     }
     fd: fd_hold(state)
-    fd_held_report(state, if (fd < I64{0}) { fd } else { host_sys_ftruncate(fd, native) }, errno)
+    fd_held_report(state, if (fd < I64{0}) { fd } else { host_sys_ftruncate(HostSysFd{number: fd}, native, HOST_SYS_PROGRAM) }, errno)
 }
 
 #Export(c) jet_fs_readlink_raw: fn(path: I64, bytes: I64, length: I64, errno: I64) -> I64 {
     requested: host_native_int(length)
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     name: fd_c_fs_path(path)
-    result: host_sys_readlink(name, bytes, requested)
+    result: host_sys_readlink(HostSysPath{address: name}, HostSysBuffer{address: bytes, length: requested}, HOST_SYS_PROGRAM)
     fd_c_fs_path_drop(name)
     fd_error(result, errno)
 }
@@ -829,7 +829,7 @@ fd_created_finish: fn(result: I64, output: I64, errno: I64) {
     key: fd_c_path(attribute)
     // Both terminated borrowed names and the caller's optional compact byte
     // output remain live only through lgetxattr.
-    result: host_sys_lgetxattr(name, key, bytes, requested)
+    result: host_sys_lgetxattr(HostSysPath{address: name}, HostSysPath{address: key}, HostSysBuffer{address: bytes, length: requested})
     fd_c_path_drop(key, attribute)
     fd_c_fs_path_drop(name)
     fd_error(result, error)
@@ -842,14 +842,14 @@ fd_created_finish: fn(result: I64, output: I64, errno: I64) {
     }
     name: fd_c_path(path)
     fd: fd_hold(directory)
-    fd_held_report(directory, if (fd < I64{0}) { fd } else { host_sys_mkdirat(fd, name, native & I64{4294967295}) }, errno)
+    fd_held_report(directory, if (fd < I64{0}) { fd } else { host_sys_call_mkdirat(HostSysFd{number: fd}, HostSysPath{address: name}, native & I64{4294967295}) }, errno)
     fd_c_path_drop(name, path)
 }
 
 #Export(c) jet_fd_unlink_at_raw: fn(directory: I64, path: I64, is_directory: Bool, errno: I64) {
     name: fd_c_path(path)
     fd: fd_hold(directory)
-    fd_held_report(directory, if (fd < I64{0}) { fd } else { host_sys_unlinkat(fd, name, if is_directory { I64{512} } else { I64{0} }) }, errno)
+    fd_held_report(directory, if (fd < I64{0}) { fd } else { host_sys_call_unlinkat(HostSysFd{number: fd}, HostSysPath{address: name}, if is_directory { I64{512} } else { I64{0} }, HOST_SYS_PROGRAM) }, errno)
     fd_c_path_drop(name, path)
 }
 
@@ -862,7 +862,7 @@ fd_created_finish: fn(result: I64, output: I64, errno: I64) {
     if (fd_word(directory, I64{16}) == I64{0}) {
         // The held directory, terminated plain name and writable byte range are
         // borrowed only through readlinkat.
-        result = host_sys_readlinkat(fd_word(directory, I64{8}), name, bytes, requested)
+        result = host_sys_readlinkat(HostSysFd{number: fd_word(directory, I64{8})}, HostSysPath{address: name}, HostSysBuffer{address: bytes, length: requested})
     }
     fd_unlock(directory)
     fd_c_path_drop(name, path)
@@ -881,7 +881,7 @@ fd_created_finish: fn(result: I64, output: I64, errno: I64) {
     }
     b: fd_dup_number(destination)
     if (b < I64{0}) {
-        ^_: host_sys_close(a)
+        ^_: host_sys_call_close(HostSysFd{number: a}, HOST_SYS_PROGRAM)
         ^_: fd_error(b, errno)
         return
     }
@@ -889,11 +889,11 @@ fd_created_finish: fn(result: I64, output: I64, errno: I64) {
     new_name: fd_c_path(new)
     // Held directory duplicates and terminated names prevent any
     // descriptor-close/reuse race during renameat2.
-    result: host_sys_renameat2(a, old_name, b, new_name, native_flags & I64{4294967295})
+    result: host_sys_call_renameat2(HostSysFd{number: a}, HostSysPath{address: old_name}, HostSysFd{number: b}, HostSysPath{address: new_name}, native_flags & I64{4294967295})
     fd_c_path_drop(old_name, old)
     fd_c_path_drop(new_name, new)
-    ^_: host_sys_close(a)
-    ^_: host_sys_close(b)
+    ^_: host_sys_call_close(HostSysFd{number: a}, HOST_SYS_PROGRAM)
+    ^_: host_sys_call_close(HostSysFd{number: b}, HOST_SYS_PROGRAM)
     ^_: fd_error(result, errno)
 }
 

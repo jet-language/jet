@@ -147,6 +147,16 @@ foreign handle closes through `impl Close` on its type (D-CLOSE-MARKER1=A),
 and `#Transact` restores what it writes from automatic snapshots only
 (D-ROLLBACK-KEEP1=B).
 
+### File modules and explicit imports
+
+**D-FILE-MODULE1=A** — Each file is a module. Package discovery does not
+import siblings; a relative path and a canonical filename import name the
+same file. Explicit `name: module { ... }` fragments extend the same path
+within one package. Dependencies expose their root and exported children.
+
+**D-GLOBIMPORT2=A** — No wildcard imports. Qualify or explicitly select
+members. A Tidy lint flags public names that repeat the module or package
+prefix; renames require checking callers and possible collisions.
 ### Toolchain-private modules
 
 **D-CORE-PRIVATE-SEAM1=A — `priv(toolchain) name: module`** *(ratified

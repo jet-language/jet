@@ -1,0 +1,67 @@
+// Items that copy still run through a List read in place on each of those
+// routes: Zip's only, first and later columns, the closure methods,
+// `try_collect`, `compare`'s other side, a write window over a List, a
+// shared guard's List, and a generic body that hands its List on. The List
+// read in place keeps every item.
+Spot: struct {
+    id: Int,
+}
+
+zipped: fn(kept: [Spot]) -> Int {
+    alone: zip(kept).to_list().len()
+    leading: kept.zip([1, 2]).to_list().len()
+    trailing: zip(a: [1, 2], b: [3, 4], c: kept).to_list().len()
+    alone + leading + trailing
+}
+
+routed: fn(kept: [Spot]) -> Int {
+    taken: kept.take_while(fn(spot: Spot) { spot.id < 2 }).to_list().len()
+    skipped: kept.skip_while(fn(spot: Spot) { spot.id < 2 }).to_list().len()
+    picked: kept.filter_map(fn(spot: Spot) { if spot.id > 1 { Val(spot.id) } else { None } }).to_list().len()
+    deduped: kept.dedup_by(fn(spot: Spot) { spot.id }).to_list().len()
+    runs: kept.chunk_while(fn(a: Spot, b: Spot) { b.id == a.id + 1 }).to_list().len()
+    spaced: kept.intersperse_with(fn() { Spot{id: 0} }).to_list().len()
+    taken + skipped + picked + deduped + runs + spaced
+}
+
+ordered: fn(kept: [Spot]) -> Bool { kept.is_sorted_by(fn(spot: Spot) { spot.id }) }
+
+gathered: fn(kept: [Spot?]) -> Int {
+    spots: kept.try_collect() ?? return 0
+    spots.len()
+}
+
+ranked: fn(kept: [Int]) -> Int { [1, 2].compare(kept) }
+
+windowed: fn() -> Int {
+    ^shelf: [Spot]{{id: 1}, {id: 2}, {id: 3}}
+    window: shelf.in_place()
+    window.lazy().to_list().len()
+}
+
+guarded: fn(seen: Shared<[Spot]>) -> Int { seen.guard_read().value.take(1).to_list().len() }
+
+held_guard: fn(seen: Shared<[Spot]>) -> Int {
+    held: seen.guard_read()
+    held.value.lazy().to_list().len()
+}
+
+every: fn<T>(kept: [T]) -> Int { kept.lazy().to_list().len() }
+
+forwarded: fn<U>(kept: [U]) -> Int { every(kept) }
+
+run: fn() {
+    spots: [Spot]{{id: 1}, {id: 2}}
+    print(zipped(spots))
+    print(routed(spots))
+    print(ordered(spots))
+    print(spots.len())
+    print(gathered([Spot?]{Val(Spot{id: 1}), Val(Spot{id: 2})}))
+    print(ranked([1, 3]))
+    print(windowed())
+    shelf: Shared<[Spot]>{[Spot]{{id: 1}, {id: 2}}}
+    print(guarded(shelf))
+    print(held_guard(shelf))
+    print(forwarded([1, 2, 3]))
+    print(forwarded(["a"]))
+}

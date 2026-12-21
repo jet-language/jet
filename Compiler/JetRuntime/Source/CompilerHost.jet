@@ -116,16 +116,16 @@ compiler_process_status_text: fn(status: I64) -> I64 {
 // An entry of the start stack's auxiliary vector, 0 when it has none, as
 // musl's getauxval reads it: the vector follows the startup environment's
 // terminating null (HostStartup.jet host_envp, which the program's main
-// passes before anything else runs). A host that never passed its startup
-// arguments (an entryless loaded image, or a fault before main) reads the
-// kernel's copy, /proc/self/auxv. An image Image/Loader.jet runs from memory
+// passes before anything else runs). An entryless host lends only the
+// environment during capture. Its array need not have an auxiliary vector.
+// Use /proc/self/auxv there and before main. An image run from memory
 // carries Jet entries: 0x4a455401 the absolute path `os.executable()`
 // reports (the script `jet run` ran), 0x4a455402 a read-only mapping of the
 // whole ELF file and 0x4a455403 its size. A kernel exec carries none.
 // No libc: the fault report reads it on the alternate signal stack.
 host_getauxval: fn(kind: I64) -> I64 {
     envp: host_envp
-    if (envp == I64{0}) { return host_getauxval_kernel(kind) }
+    if (host_envp_lives == I64{0} || envp == I64{0}) { return host_getauxval_kernel(kind) }
     // Startup lends the start stack: the null-terminated envp array, then the
     // auxiliary vector's [type, value] pairs up to AT_NULL.
     ^at: envp
@@ -152,10 +152,10 @@ host_getauxval_kernel: fn(kind: I64) -> I64 {
     // "/proc/self/auxv\0", little-endian, at the start of the fresh private page.
     rt_text_store(page, I64{7310238724270485551})
     rt_text_store(wrapping(page + I64{8}), I64{33346492788860524})
-    fd: host_sys_openat(I64{-100}, page, I64{524288}, I64{0})
+    fd: host_sys_call_openat(HostSysFd{number: I64{-100}}, HostSysPath{address: page}, I64{524288}, I64{0}, HOST_SYS_PROGRAM)
     if (fd >= I64{0}) {
-        length: host_sys_read(fd, wrapping(page + I64{16}), I64{4080})
-        ^_: host_sys_close(fd)
+        length: host_sys_call_read(HostSysFd{number: fd}, HostSysBuffer{address: wrapping(page + I64{16}), length: I64{4080}}, HOST_SYS_PROGRAM)
+        ^_: host_sys_call_close(HostSysFd{number: fd}, HOST_SYS_PROGRAM)
         ^at: I64{16}
         // The pair at `at` (from 16) is whole when at + 16 <= 16 + length.
         loop at <= length {
@@ -328,7 +328,7 @@ sys_current_dir: fn(ok: I64, error_value: I64) -> I64 {
     ^capacity: I64{512}
     loop {
         bytes: jet_rt_alloc(capacity, I64{8})
-        result: host_sys_getcwd(bytes, capacity)
+        result: host_sys_getcwd(HostSysBuffer{address: bytes, length: capacity})
         ^failure: I64{0}
         if (result > I64{0}) {
             if (rt_text_byte(bytes) == I64{47}) {

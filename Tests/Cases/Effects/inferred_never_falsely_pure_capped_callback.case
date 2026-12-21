@@ -1,0 +1,25 @@
+# The callback is charged to the supplying call, not the helper's own row.
+# Changing just an enclosing cap must still restrict what that callback can do.
+env: NO_COLOR=1
+write: helper.jet = "invoke: fn(f: fn()) -[]> { f() }\n"
+write: tool.jet = "#FX(!Net) helper: module\nleaf: fn() { print(7) }\nloud: fn() { leaf() }\nrelay: fn(f: fn()) { helper.invoke(f) }\nrun: fn() { relay(loud) }\n"
+step allowed: jet inspect rights tool.jet --json
+exit: 0
+json: stdout doc $.callables[?name="run"][0].inferred_effects = ["IO"]
+write: tool.jet = "#FX(!IO) helper: module\nleaf: fn() { print(7) }\nloud: fn() { leaf() }\nrelay: fn(f: fn()) { helper.invoke(f) }\nrun: fn() { relay(loud) }\n"
+step denied: jet check tool.jet
+exit: 1
+stderr: count "Error: " = 1
+stderr: ~ "Jet.CallbackEffectBoundExceeded: This callback uses the effect `IO`"
+stderr: ~ "tool.jet:5:19"
+write: inline.jet = "#FX(Net)\ngate: module { invoke: fn(f: fn()) { f() } }\nloud: fn() { print(7) }\nrun: fn() { gate.invoke(loud) }\n"
+step ceiling: jet check inline.jet
+exit: 1
+stderr: count "Error: " = 1
+stderr: ~ "Jet.EffectWithoutAuthority: This `#FX` region uses the effect `IO`"
+stderr: ~ "`#FX(…)` allows only `Net`"
+write: bound.jet = "#FX(!IO)\nRunner: trait { apply: fn(self, f: fn(Int)) -> Int }\nCounter: struct {\n    n: Int,\n    impl Runner {\n        apply: fn(self, f: fn(Int)) -> Int { f(self.n); self.n }\n    }\n}\nloud: fn(n: Int) { print(n) }\nrun: fn() { print(Counter{n: 7}.apply(loud)!) }\n"
+step trait_cap: jet check bound.jet
+exit: 1
+stderr: count "Error: " = 1
+stderr: ~ "Jet.CallbackEffectBoundExceeded: This callback uses the effect `IO`"

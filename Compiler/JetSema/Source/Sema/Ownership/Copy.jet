@@ -4,106 +4,23 @@
 // It receives the immutable semantic environment and the caller's proven
 // string-view fact; it does not read a mutable scope singleton or guess
 // nominal capabilities from a successful lowering.
-use jet_foundation.[
-    atomic_word_bits,
-    builtin_carrier_declares,
-    builtin_carrier_named,
-    intrinsic_type_named,
-    effect_vocabulary_view_count,
-    CopyFact,
-    symbol_key_names,
-    symbol_table_key,
-    Diagnostic,
-    InternalTag,
-    Span,
-    MarkerHook,
-    module_is_core,
-    SymbolKind,
-    TGenericParam,
-    TagMarker,
-    Type,
-    core_enum_payload_variants,
-    core_enum_variant_payload,
-    core_identity_is,
-    core_record_literal_fields,
-    function_metadata_is_unique,
-    type_name,
-    core_type_modules,
-    type_nominal_heads_equal,
-    IR_RUNTIME_HANDLES,
-    core_record_field_types,
-    ir_host_value_name,
-    ir_runtime_handle_row,
-    CompilerThreads,
-    compiler_threads_admit,
-    compiler_threads_joined,
-    compiler_threads_partition,
-    NameTable,
-    name_find,
-    name_index,
-    name_intern,
-    name_table_sized,
-    type_is_string_view_element,
-    type_written_head,
-    TYPE_ID_STRING,
-    TYPE_ID_UNIT,
-    TypeID,
-    Interner,
-    InternerDelta,
-    interner,
-    type_is_none,
-    type_syntax,
-    type_view,
-    TypeView,
-    types_make,
-    types_intern_syntax,
-    types_syntax,
-    types_view,
-]
-
-SemaCopyIntent: enum {
-    Explicit,
-    Clone,
-    Materialize,
-}
-
-SemaCopyLowering: enum {
-    ExplicitCopy,
-    Clone,
-    MaterializeView,
+use foundation: jet_foundation.common
+use {
+    builtin_carriers: jet_foundation.builtin_carriers
+    collections: jet_foundation.collections
+    core_modules: jet_foundation.core_modules
+    marker_hooks: jet_foundation.marker_hooks
+    names_mod: jet_foundation.names
+    runtime_handles: jet_foundation.runtime_handles
+    threads_mod: jet_foundation.threads
+    type_i_ds: jet_foundation.type_i_ds
+    types_mod: jet_foundation.types
 }
 
 // SemaCopyLowering picks from NodeKind: each lowering is the body node a
 // copy becomes. While the compiler builds, SEMA_COPY_LOWERING_COUNT stops the
 // build naming any case NodeKind lacks.
-SEMA_COPY_LOWERING_COUNT: #run effect_vocabulary_view_count("Sema/Ownership/Copy.jet", embed_file("Copy.jet"), "SemaCopyLowering", "Facts/Body.jet", embed_file("toolchain:Compiler/JetFoundation/Source/Facts/Body.jet"), "NodeKind", [String]{})!
-
-SemaCopyMemoryKind: enum {
-    NoEvent,
-    Allocation,
-    RetainRelease,
-}
-
-SemaCopyFacts: struct {
-    source: TypeID,
-    target: TypeID,
-    intent: SemaCopyIntent,
-    lowering: SemaCopyLowering,
-    materializes_view: Bool,
-    observable_clock: Bool,
-    memory: SemaCopyMemoryKind,
-    resource: Bool,
-    holds_resource: Bool,
-    copyable: Bool,
-    cloneable: Bool,
-    accepted: Bool,
-    complete: Bool,
-}
-
-SemaCopyEvent: struct {
-    span: Span,
-    facts: SemaCopyFacts,
-}
+LOWERING_COUNT: #run foundation.view_count("Sema/Ownership/Copy.jet", embed_file("Copy.jet"), "Lowering", "Facts/Body.jet", embed_file("toolchain:Compiler/JetFoundation/Source/Facts/Body.jet"), "NodeKind", [String]{})!
 
 // `copyable` is the move-equivalence fact: the value is plain data, so a copy
 // of it lowers to exactly the work of the move it replaces, at any size and
@@ -112,7 +29,7 @@ SemaCopyEvent: struct {
 // parts (sema_copy_nominal_combine): no allocation, reference count, cleanup,
 // resource, `#Linear` or `#!Copy` at any depth. Only such a value may be kept
 // by an owning position without a written `.copy()`.
-SemaCopyTypeFacts: struct {
+TypeFacts: struct {
     copyable: Bool,
     cloneable: Bool,
     heap: Bool,
@@ -125,15 +42,15 @@ SemaCopyTypeFacts: struct {
     complete: Bool,
 }
 
-sema_copy_type_facts_known: fn(
+type_facts_known: fn(
     copyable: Bool,
     cloneable: Bool,
     heap: Bool,
     observable_clock: Bool,
     resource: Bool,
     complete: Bool,
-) -> SemaCopyTypeFacts {
-    SemaCopyTypeFacts{
+) -> TypeFacts {
+    TypeFacts{
         copyable: copyable,
         cloneable: cloneable,
         heap: heap,
@@ -146,7 +63,7 @@ sema_copy_type_facts_known: fn(
 
 // `facts` with the parts' resources folded in: a container, record or
 // payload holds a resource when any part holds one.
-sema_copy_facts_holding: fn(facts: SemaCopyTypeFacts, parts_hold: Bool) -> SemaCopyTypeFacts {
+facts_holding: fn(facts: TypeFacts, parts_hold: Bool) -> TypeFacts {
     ^result: facts
     result.holds_resource = facts.holds_resource || parts_hold
     result
@@ -179,12 +96,12 @@ sema_copy_facts_holding: fn(facts: SemaCopyTypeFacts, parts_hold: Bool) -> SemaC
 // unless a part it reaches refutes it. That is the answer a query's walk
 // gives when it starts at that member. Reaching another instantiation of a
 // generic on the path still taints.
-SemaCopyWalk: struct {
+Walk: struct {
     active: [String],
     // The walk keys (sema_copy_walk_key) of the instantiations reached, each
     // id a row of `finished` and `pending` (-1: not pending).
-    keys: NameTable,
-    finished: [SemaCopyWalkRow?],
+    keys: names_mod.NameTable,
+    finished: [WalkRow?],
     tainted: Bool,
     table: Bool,
     visits: Int,
@@ -194,25 +111,25 @@ SemaCopyWalk: struct {
     path_index: [Int],
     path_self: [Bool],
     pending: [Int],
-    scc: [SemaCopySccMember],
+    scc: [SccMember],
     // A type parameter the walk takes as one that never copies, to find
     // whether a copy of a type copies that parameter's values
     // (sema_copy_generic_reach); empty for every other walk.
     noncopy_param: String,
 }
 
-SemaCopyWalkRow: struct {
-    facts: SemaCopyTypeFacts,
+WalkRow: struct {
+    facts: TypeFacts,
     tainted: Bool,
 }
 
 // One instantiation of an unfinished component: its walk key's id and number,
 // and what sema_copy_nominal_combine needs to combine its facts again.
-SemaCopySccMember: struct {
+SccMember: struct {
     key: Int,
     index: Int,
-    actual: TypeID,
-    declared: [TypeID],
+    actual: foundation.TypeID,
+    declared: [foundation.TypeID],
     plain_shape: Bool,
     distinct: Bool,
     resource: Bool,
@@ -222,31 +139,10 @@ SemaCopySccMember: struct {
     core_nominal: Bool,
 }
 
-// NameTable id 0 is the empty key, which no instantiation has, so each column
-// starts with its row.
-sema_copy_walk: fn() -> SemaCopyWalk {
-    SemaCopyWalk{
-        active: [String]{},
-        keys: name_table_sized(16),
-        finished: [SemaCopyWalkRow?]{None},
-        tainted: false,
-        table: false,
-        visits: 0,
-        low: 0,
-        path_ids: [String]{},
-        path_keys: [Int]{},
-        path_index: [Int]{},
-        path_self: [Bool]{},
-        pending: [Int]{-1},
-        scc: [SemaCopySccMember]{},
-        noncopy_param: "",
-    }
-}
-
 // The id of walk key `key` in `walk.keys`, its `finished` and `pending` rows
 // grown to it.
-sema_copy_walk_key_id: fn(walk: ^SemaCopyWalk, key: String) -> Int {
-    id: name_index(name_intern(^walk.keys, key))
+walk_key_id: fn(walk: ^Walk, key: String) -> Int {
+    id: names_mod.name_index(names_mod.name_intern(^walk.keys, key))
     loop walk.finished.len() <= id {
         walk.finished.push(None)
         walk.pending.push(-1)
@@ -254,81 +150,48 @@ sema_copy_walk_key_id: fn(walk: ^SemaCopyWalk, key: String) -> Int {
     id
 }
 
-// The untainted copy facts of every non-generic, non-trait nominal, by
-// registration row (`rows[module_index][row]`). They are computed once per
-// program tables, with one shared table walk, which settles recursive
-// nominals. A None row (generic, trait or tainted) is walked by each query.
-// `close` holds every nominal row's sema_copy_nominal_has_impl(…, "Close")
-// answer, which the walk and the ownership Close-owner check read once per
-// visited nominal.
-SemaCopyFactsTable: struct {
-    rows: [[SemaCopyTypeFacts?]],
-    close: [[{known: Bool, value: Bool}]],
-}
+CLOSE_MIN_NOMINALS_PER_THREAD: 128
 
-sema_copy_facts_table_empty: fn() -> SemaCopyFactsTable {
-    SemaCopyFactsTable{rows: [[SemaCopyTypeFacts?]]{}, close: [[{known: Bool, value: Bool}]]{}}
-}
-
-SEMA_COPY_CLOSE_MIN_NOMINALS_PER_THREAD: 128
-
-sema_copy_close_range: fn(graph: SemaRegistrationGraph, from: Int, to: Int) -> [[{known: Bool, value: Bool}]] {
-    ^type_delta: [InternerDelta]{}
+close_range: fn(graph: shared3.RegistrationGraph, from: Int, to: Int) -> [[{known: Bool, value: Bool}]] {
+    ^type_delta: [foundation.InternerDelta]{}
     ^out: [[{known: Bool, value: Bool}]]{}
     loop module_index in from..<to {
-        out.push(([loop nominal in graph.modules[module_index].nominals { sema_copy_nominal_has_impl(^type_delta, graph, nominal, "Close") }]))
+        out.push(([loop nominal in graph.modules[module_index].nominals { shared3.nominal_has_impl(^type_delta, graph, nominal, "Close") }]))
     }
     out
 }
 
-sema_copy_close_parts: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, bounds: [Int], at: Int) -> [[[{known: Bool, value: Bool}]]] {
+close_parts: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, bounds: [Int], at: Int) -> [[[{known: Bool, value: Bool}]]] {
     ^done: [[[{known: Bool, value: Bool}]]]{}
     if at + 1 >= bounds.len() { return done }
     from: bounds[at]
     to: bounds[at + 1]
     if at + 2 == bounds.len() {
-        done.push(sema_copy_close_range(graph, from, to))
+        done.push(close_range(graph, from, to))
         return done
     }
     sema_copy_close_group: #Task(.Group) {
-        head: #Task sema_copy_close_range(graph, from, to)
-        rest: sema_copy_close_parts(^type_delta, graph, bounds, at + 1)
-        done.push(compiler_threads_joined(head))
-        loop part in rest.move() { done.push(part) }
+        head: #Task close_range(graph, from, to)
+        rest: close_parts(^type_delta, graph, bounds, at + 1)
+        done.push(threads_mod.compiler_threads_joined(head))
+        done.extend(^^rest)
     }
     done
 }
 
-sema_copy_facts_table_threads: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, threads: CompilerThreads) -> SemaCopyFactsTable {
-    ^weights: [Int]{}
-    ^work: 0
-    loop module_index in 0..<graph.modules.len() {
-        count: graph.modules[module_index].nominals.len()
-        weights.push(count)
-        work += count
-    }
-    workers: compiler_threads_admit(threads, weights.len(), work, SEMA_COPY_CLOSE_MIN_NOMINALS_PER_THREAD, 0, 0)
-    ^close: [[{known: Bool, value: Bool}]]{}
-    if workers <= 1 { close = sema_copy_close_range(graph, 0, graph.modules.len()) } else {
-        ^parts: sema_copy_close_parts(^type_delta, graph, compiler_threads_partition(weights, workers), 0)
-        parts.reverse()
-        loop parts.len() > 0 {
-            part: parts.pop() ?? break
-            close.extend(^^part)
-        }
-    }
-    ^table: SemaCopyFactsTable{rows: [[SemaCopyTypeFacts?]]{}, close: close.move()}
-    ^rows: [[SemaCopyTypeFacts?]]{}
-    ^walk: sema_copy_walk()
+priv sema_copy_finish_table: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, close: ^^[[{known: Bool, value: Bool}]]) -> shared3.FactsTable {
+    ^table: shared3.FactsTable{rows: [[TypeFacts?]]{}, close: close.move()}
+    ^rows: [[TypeFacts?]]{}
+    ^walk: shared3.walk3()
     walk.table = true
     loop module_index in 0..<graph.modules.len() {
-        ^module_rows: [SemaCopyTypeFacts?]{}
+        ^module_rows: [TypeFacts?]{}
         loop row in 0..<graph.modules[module_index].nominals.len() {
-            ^entry: SemaCopyTypeFacts?{None}
-            if graph.modules[module_index].nominals[row].generic_params.len() == 0 && graph.modules[module_index].nominals[row].kind != SemaRegistrationNominalKind.Trait {
+            ^entry: TypeFacts?{None}
+            if graph.modules[module_index].nominals[row].generic_params.len() == 0 && graph.modules[module_index].nominals[row].kind != shared3.RegistrationNominalKind.Trait {
                 walk.tainted = false
-                named_id: types_make(graph.interner, ^type_delta, TypeView.Named{name: graph.modules[module_index].nominals[row].symbol.name.copy()})
-                facts: sema_copy_nominal_facts(^type_delta, graph.modules[module_index].nominals[row], SemaRegistrationRowRef{module_index: module_index, row: row}, named_id, graph, table, -1, [TGenericParam]{}, ^walk)
+                named_id: foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.Named{name: graph.modules[module_index].nominals[row].symbol.name.copy()})
+                facts: nominal_facts2(^type_delta, graph.modules[module_index].nominals[row], shared3.RegistrationRowRef{module_index: module_index, row: row}, named_id, graph, table, -1, [foundation.TGenericParam]{}, ^walk)
                 if !walk.tainted { entry = Val(facts) }
             }
             module_rows.push(entry)
@@ -336,62 +199,17 @@ sema_copy_facts_table_threads: fn(type_delta: ^[InternerDelta], graph: SemaRegis
         rows.push(module_rows)
     }
     table.rows = rows.move()
+    table.nominal_views = shared3.expr_nominal_view_facts(^type_delta, graph)
     table.move()
 }
 
-sema_copy_facts_table: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph) -> SemaCopyFactsTable {
-    ^close: [[{known: Bool, value: Bool}]]{}
-    loop module_index in 0..<graph.modules.len() {
-        close.push(([loop nominal in graph.modules[module_index].nominals { sema_copy_nominal_has_impl(^type_delta, graph, nominal, "Close") }]))
-    }
-    ^table: SemaCopyFactsTable{rows: [[SemaCopyTypeFacts?]]{}, close: close.move()}
-    ^rows: [[SemaCopyTypeFacts?]]{}
-    ^walk: sema_copy_walk()
-    walk.table = true
-    loop module_index in 0..<graph.modules.len() {
-        ^module_rows: [SemaCopyTypeFacts?]{}
-        loop row in 0..<graph.modules[module_index].nominals.len() {
-            ^entry: SemaCopyTypeFacts?{None}
-            if graph.modules[module_index].nominals[row].generic_params.len() == 0 && graph.modules[module_index].nominals[row].kind != SemaRegistrationNominalKind.Trait {
-                walk.tainted = false
-                named_id: types_make(graph.interner, ^type_delta, TypeView.Named{name: graph.modules[module_index].nominals[row].symbol.name.copy()})
-                facts: sema_copy_nominal_facts(^type_delta, graph.modules[module_index].nominals[row], SemaRegistrationRowRef{module_index: module_index, row: row}, named_id, graph, table, -1, [TGenericParam]{}, ^walk)
-                if !walk.tainted { entry = Val(facts) }
-            }
-            module_rows.push(entry)
-        }
-        rows.push(module_rows)
-    }
-    table.rows = rows.move()
-    table.move()
-}
-
-sema_copy_table_facts: fn(table: SemaCopyFactsTable, row: SemaRegistrationRowRef) -> SemaCopyTypeFacts? {
-    if row.module_index >= table.rows.len() || row.row >= table.rows[row.module_index].len() {
-        return None
-    }
-    table.rows[row.module_index][row.row].copy()
-}
-
-// Whether the nominal at `row` implements Close: the table's answer, or a
-// scan of the graph's impls when the table has no such row (an empty table
-// before the program facts are computed).
-sema_copy_nominal_close: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, table: SemaCopyFactsTable, nominal: SemaRegistrationNominal, row: SemaRegistrationRowRef) -> {known: Bool, value: Bool} {
-    if row.module_index < table.close.len() && row.row < table.close[row.module_index].len() {
-        return table.close[row.module_index][row.row]
-    }
-    sema_copy_nominal_has_impl(^type_delta, graph, nominal, "Close")
-}
-
-sema_copy_walk_key: fn(type_table: Interner, type_delta: [InternerDelta], identity: String, actual: TypeID) -> String {
-    if types_view(type_table, type_delta, actual) == {
-        .Apply(_, args) -> {
-            names: ([loop arg in args { type_name(types_syntax(type_table, type_delta, arg)) }])
-            joined: names.join(", ")
-            "{identity}<{joined}>"
-        }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> identity.copy()
-    }
+walk_key: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], identity: String, actual: foundation.TypeID) -> String {
+    if foundation.types_kind(type_table, type_delta, actual) != foundation.TypeKind.Apply { return identity.copy() }
+    names: [loop index in 0..<foundation.types_child_count(type_table, type_delta, actual) {
+        foundation.type_name(foundation.types_syntax(type_table, type_delta, type_i_ds.types_child_type(type_table, type_delta, actual, index)))
+    }]
+    joined: names.join(", ")
+    "{identity}<{joined}>"
 }
 
 // A runtime handle no declaration lays out is the value its registration
@@ -400,31 +218,15 @@ sema_copy_walk_key: fn(type_table: Interner, type_delta: [InternerDelta], identi
 // and every value holding it move instead of copying (#6581). A handle whose
 // copies soundly share one runtime object registers `clone` (a channel
 // `Receiver` retains its queue).
-sema_copy_handle_without_clone: fn(name: String) -> Bool {
-    row: ir_runtime_handle_row(name) ?? return false
-    !IR_RUNTIME_HANDLES[row].clone
+handle_without_clone: fn(name: String) -> Bool {
+    row: foundation.ir_runtime_handle_row(name) ?? return false
+    !foundation.IR_RUNTIME_HANDLES[row].clone
 }
 
 // A builtin head whose Core declaration is `#!Copy` (`Atomic`, the Cell
 // and Shared guards, the mutable views): its values move and never copy.
-sema_copy_apply_is_noncloneable: fn(name: String) -> Bool {
-    builtin_carrier_declares(name, MarkerHook.Copy)
-}
-
-// Whether `ty` is a builtin head (`Atomic<Int>`) whose Core declaration
-// carries the marker that reaches `hook` (builtin_carrier_declares).
-sema_copy_carrier_declares: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID, hook: MarkerHook) -> Bool {
-    if types_view(type_table, type_delta, ty) == .Apply(name, _) { return builtin_carrier_declares(name, hook) }
-    false
-}
-
-sema_copy_named_is_core: fn(name: String) -> Bool {
-    // CoreModuleExports is the canonical closed Core type surface. The
-    // language carriers the checker types itself have no module export row
-    // (Compiler/Prelude/Intrinsics.rows lists them), nor do the process
-    // handles; all other Core names come from the generated table.
-    if intrinsic_type_named(name) || sema_process_handle_type(name) { return true }
-    core_type_modules(name).len() > 0
+apply_is_noncloneable: fn(name: String) -> Bool {
+    builtin_carriers.builtin_carrier_declares(name, marker_hooks.MarkerHook.Copy)
 }
 
 // A scalar kept without a written copy: the copy writes the same bits and
@@ -433,123 +235,72 @@ sema_copy_named_is_core: fn(name: String) -> Bool {
 // limbs instead of copying them (`Int(lo..hi)` likewise, through its base).
 // A raw `Ptr` copies the address; `Unit` and `Never` hold nothing;
 // `IOOperation` is a payload-free runtime enum, one word.
-sema_copy_copyable_scalar: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
-    if types_view(type_table, type_delta, ty) == {
-        .Int | .Float | .Float32 | .Char | .Bool | .IntN(_, _) | .Measure(_) | .Never -> true
-        .Quantity(base, _) -> sema_copy_copyable_scalar(type_table, type_delta, base)
-        .InlineRange(base, _, _) -> sema_copy_copyable_scalar(type_table, type_delta, base)
-        .Tagged(marker, inner) -> if marker == (TagMarker.Internal{internal_tag: InternalTag.AllocatorView}) || marker == (TagMarker.Internal{internal_tag: InternalTag.SharedGuardRead}) || marker == (TagMarker.Internal{internal_tag: InternalTag.SharedGuardEdit}) { false } else { sema_copy_copyable_scalar(type_table, type_delta, inner) }
-        .Apply(name, args) -> name == "Ptr" && args.len() == 1
-        .Named(name) -> name == "Unit" || name == "IOOperation"
-        .String | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Union(_) | .Case(_, _) -> false
-    }
+copyable_scalar: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
+    shared3.scalar_kind(type_table, type_delta, ty, foundation.types_kind(type_table, type_delta, ty))
 }
 
-// The scalar rule spells `IOOperation` and `Unit` bare, so a program type of
-// either name meets it too, alone or inside a shape the rule reads through.
-sema_copy_scalar_names_core: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
-    if types_view(type_table, type_delta, ty) == {
-        .Named(name) -> name == "IOOperation" || name == "Unit"
-        .Tuple(fields) -> {
-            loop field in fields {
-                if sema_copy_scalar_names_core(type_table, type_delta, field.ty) { return true }
-            }
-            false
-        }
-        .Tagged(_, inner) | .Quantity(inner, _) | .InlineRange(inner, _, _) -> sema_copy_scalar_names_core(type_table, type_delta, inner)
-        .Int | .Float | .Float32 | .Char | .Bool | .IntN(_, _) | .Measure(_) | .Never | .Apply(_, _) | .String | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .FixedList(_, _) | .Union(_) | .Case(_, _) -> false
-    }
+priv sema_copy_tag_blocks: fn(marker: foundation.TagMarker) -> Bool {
+    marker == (foundation.TagMarker.Internal{internal_tag: foundation.InternalTag.AllocatorView}) || marker == (foundation.TagMarker.Internal{internal_tag: foundation.InternalTag.SharedGuardRead}) || marker == (foundation.TagMarker.Internal{internal_tag: foundation.InternalTag.SharedGuardEdit})
 }
 
 // Such a name is the program's own declaration where the caller (row
 // `caller`) resolves it to a non-Core, non-compiler-owned nominal
 // (sema_type_caller_shadows_core_nominal), so only its own facts make it
 // plain, even when Core's module for that name is not loaded.
-sema_copy_program_names_core_scalar: fn(type_delta: ^[InternerDelta], ty: TypeID, graph: SemaRegistrationGraph, caller: Int) -> Bool {
-    if types_view(graph.interner, type_delta, ty) == {
-        .Named(name) -> (name == "IOOperation" || name == "Unit") && sema_type_caller_shadows_core_nominal(^type_delta, graph, name, caller)
-        .Tuple(fields) -> {
-            loop field in fields {
-                if sema_copy_program_names_core_scalar(^type_delta, field.ty, graph, caller) { return true }
+program_names_core_scalar: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, graph: shared3.RegistrationGraph, caller: Int) -> Bool {
+    if foundation.types_kind(graph.interner, type_delta, ty) == {
+        .Named -> {
+            if ty == foundation.TYPE_ID_UNIT { return shared3.type_caller_shadows_core_nominal(^type_delta, graph, "Unit", caller) }
+            shared3.ownership_head_is(graph.interner, type_delta, ty, "IOOperation") && shared3.type_caller_shadows_core_nominal(^type_delta, graph, "IOOperation", caller)
+        }
+        .Tuple -> {
+            loop index in 0..<foundation.types_child_count(graph.interner, type_delta, ty) {
+                if !foundation.type_child_is_type(foundation.TypeKind.Tuple, index) { skip }
+                child: type_i_ds.types_child_type(graph.interner, type_delta, ty, index)
+                if program_names_core_scalar(^type_delta, child, graph, caller) { return true }
             }
             false
         }
-        .Tagged(_, inner) | .Quantity(inner, _) | .InlineRange(inner, _, _) -> sema_copy_program_names_core_scalar(^type_delta, inner, graph, caller)
-        .Int | .Float | .Float32 | .Char | .Bool | .IntN(_, _) | .Measure(_) | .Never | .Apply(_, _) | .String | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .FixedList(_, _) | .Union(_) | .Case(_, _) -> false
-    }
-}
-
-// The representation-only rule (sema_ownership_type_is_copy) read in the
-// module of `environment`, the one form a body check asks it in: a program
-// type that takes a name the rule reads as Core's scalar is judged by its own
-// declaration instead (sema_copy_is_copy), so it is not plain here.
-sema_copy_scope_type_is_copy: fn(type_delta: ^[InternerDelta], ty: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
-    if !sema_ownership_type_is_copy(program.registration_graph.interner, ^type_delta, ty) { return false }
-    !sema_copy_scalar_names_core(program.registration_graph.interner, type_delta, ty) || !sema_copy_program_names_core_scalar(^type_delta, ty, program.registration_graph, sema_type_module_row(program.registration_graph, environment.module_identity))
-}
-
-sema_copy_owned_view_type: fn(type_table: Interner, type_delta: ^[InternerDelta], ty: TypeID, string_view: Bool) -> {ty: TypeID, materialized: Bool} {
-    if string_view && ty == TYPE_ID_STRING { return {materialized: true, ty: TYPE_ID_STRING} }
-    if types_view(type_table, type_delta, ty) == {
-        .Apply(name, args) -> {
-            if name == "View" && args.len() == 1 {
-                if type_is_string_view_element(types_syntax(type_table, type_delta, args[0])) {
-                    return {materialized: true, ty: TYPE_ID_STRING}
-                }
-                return {materialized: true, ty: types_make(type_table, ^type_delta, TypeView.List{element: args[0]})}
-            }
+        .Tagged | .Quantity | .InlineRange -> {
+            inner: type_i_ds.types_a_type(graph.interner, type_delta, ty)
+            program_names_core_scalar(^type_delta, inner, graph, caller)
         }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+        .Int | .Float | .Float32 | .Char | .Bool | .IntN | .Measure | .Never | .Apply | .String | .List | .Map | .Shared | .Option | .Result | .Fn | .TraitObject | .FixedList | .Union | .Case -> false
     }
-    {materialized: false, ty: ty}
 }
 
-// A `View<T>` lends its owner's elements: its byte copy windows the same
-// buffer, uncounted, so it is the same work as its move and owes no cleanup.
-// An owning position that keeps one keeps a borrow, and how long that borrow
-// may live is the view checks' judgment (ViewOutlivesOwner), never a copy
-// duty. Its type facts stay non-copyable, since a type holding a view still
-// has a borrowed form. A string view is carried as its String, and a
-// `ViewMut` is exclusive (`#!Copy`): neither lends this way.
-sema_copy_lends_view: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
-    if types_view(type_table, type_delta, ty) == .Apply(name, args) {
-        return name == "View" && args.len() == 1 && !type_is_string_view_element(types_syntax(type_table, type_delta, args[0]))
-    }
-    false
+priv sema_copy_view_element: fn(table: foundation.Interner, delta: [foundation.InternerDelta], ty: foundation.TypeID) -> foundation.TypeID? {
+    if foundation.types_kind(table, delta, ty) != foundation.TypeKind.Apply || foundation.types_child_count(table, delta, ty) != 1 || !shared3.ownership_head_is(table, delta, ty, "View") { return None }
+    Val(type_i_ds.types_child_type(table, delta, ty, 0))
 }
 
-sema_copy_generic_bindings: fn(type_table: Interner, type_delta: [InternerDelta], nominal: SemaRegistrationNominal, actual: TypeID) -> {bindings: [SemaInferenceBinding], complete: Bool} {
-    if nominal.generic_params.len() == 0 {
-        return {bindings: [SemaInferenceBinding]{}, complete: true}
-    }
-    if types_view(type_table, type_delta, actual) == {
-        .Apply(_, args) -> {
-            if args.len() != nominal.generic_params.len() {
-                return {bindings: [SemaInferenceBinding]{}, complete: false}
-            }
-            parameters: sema_inference_registration_params(nominal.generic_params)
-            return {bindings: sema_inference_bindings_for_type_args(parameters, args), complete: true}
-        }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return {bindings: [SemaInferenceBinding]{}, complete: false}
-    }
+priv sema_copy_string_element: fn(table: foundation.Interner, delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
+    foundation.types_kind(table, delta, ty) == foundation.TypeKind.Named && shared3.ownership_head_is(table, delta, ty, types_mod.TYPE_STRING_VIEW_ELEMENT)
+}
+
+owned_view_type: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, string_view: Bool) -> {ty: foundation.TypeID, materialized: Bool} {
+    if string_view && ty == foundation.TYPE_ID_STRING { return {materialized: true, ty: foundation.TYPE_ID_STRING} }
+    element: sema_copy_view_element(type_table, type_delta, ty) ?? return {materialized: false, ty: ty}
+    if sema_copy_string_element(type_table, type_delta, element) { return {materialized: true, ty: foundation.TYPE_ID_STRING} }
+    {materialized: true, ty: foundation.types_make(type_table, ^type_delta, foundation.TypeView.List{element: element})}
 }
 
 // Each member type resolves in the nominal's module before the caller's
 // type arguments are bound into it.
-sema_copy_nominal_declared_types: fn(type_delta: ^[InternerDelta], nominal: SemaRegistrationNominal, bindings: [SemaInferenceBinding], graph: SemaRegistrationGraph) -> [TypeID] {
-    ^types: [TypeID]{}
+nominal_declared_types: fn(type_delta: ^[foundation.InternerDelta], nominal: shared3.RegistrationNominal, bindings: [shared3.InferenceBinding], graph: shared3.RegistrationGraph) -> [foundation.TypeID] {
+    ^types: [foundation.TypeID]{}
     if nominal.source == {
         .SourceAST(item) -> {
             if item == {
                 .TypeAlias(definition) -> {
-                    target_id: types_intern_syntax(graph.interner, ^type_delta, definition.target)
-                    member_type: sema_type_resolve_member_type(^type_delta, graph, nominal, target_id)
-                    types.push(sema_inference_substitute_type_bindings(graph.interner, ^type_delta, member_type, bindings))
+                    target_id: foundation.types_intern_syntax(graph.interner, ^type_delta, definition.target)
+                    member_type: shared3.type_resolve_member_type(^type_delta, graph, nominal, target_id)
+                    types.push(shared3.inference_substitute_type_bindings(graph.interner, ^type_delta, member_type, bindings))
                 }
                 .Distinct(definition) -> {
-                    base_id: types_intern_syntax(graph.interner, ^type_delta, definition.base)
-                    member_type2: sema_type_resolve_member_type(^type_delta, graph, nominal, base_id)
-                    types.push(sema_inference_substitute_type_bindings(graph.interner, ^type_delta, member_type2, bindings))
+                    base_id: foundation.types_intern_syntax(graph.interner, ^type_delta, definition.base)
+                    member_type2: shared3.type_resolve_member_type(^type_delta, graph, nominal, base_id)
+                    types.push(shared3.inference_substitute_type_bindings(graph.interner, ^type_delta, member_type2, bindings))
                 }
                 .Func(_) | .Struct(_) | .Enum(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
             }
@@ -557,231 +308,65 @@ sema_copy_nominal_declared_types: fn(type_delta: ^[InternerDelta], nominal: Sema
         .ForeignHandle(_) | .CompilerBuiltinTrait(_) -> {}
     }
     loop field in nominal.fields {
-        member_type3: sema_type_resolve_member_type(^type_delta, graph, nominal, field.ty)
-        types.push(sema_inference_substitute_type_bindings(graph.interner, ^type_delta, member_type3, bindings))
+        member_type3: shared3.type_resolve_member_type(^type_delta, graph, nominal, field.ty)
+        types.push(shared3.inference_substitute_type_bindings(graph.interner, ^type_delta, member_type3, bindings))
     }
     loop variant in nominal.variants {
-        if !type_is_none(variant.payload_type) {
+        if !foundation.type_is_none(variant.payload_type) {
             payload: variant.payload_type
-            member_type4: sema_type_resolve_member_type(^type_delta, graph, nominal, payload)
-            types.push(sema_inference_substitute_type_bindings(graph.interner, ^type_delta, member_type4, bindings))
+            member_type4: shared3.type_resolve_member_type(^type_delta, graph, nominal, payload)
+            types.push(shared3.inference_substitute_type_bindings(graph.interner, ^type_delta, member_type4, bindings))
         }
     }
     types
 }
 
-sema_copy_foreign_handle_facts: fn(
-    nominal: SemaRegistrationNominal,
-    facts: SemaRegistrationForeignHandleFacts,
-) -> SemaCopyTypeFacts {
+foreign_handle_facts: fn(
+    nominal: shared3.RegistrationNominal,
+    facts: shared3.RegistrationForeignHandleFacts,
+) -> TypeFacts {
     close_key_present: (facts.close_function_key ?? "") != ""
     identity_complete: facts.library != "" && facts.typedef_name != "" && facts.jet_name == nominal.symbol.name && facts.close != "" && close_key_present
     ownership_complete: facts.ownership == "Owned"
     close_source_complete: facts.close_source == "conventional" || facts.close_source == "overlay"
     thread_safety_complete: facts.thread_safety == "unspecified" || facts.thread_safety == "safe" || facts.thread_safety == "unsafe"
     complete: identity_complete && ownership_complete && close_source_complete && thread_safety_complete
-    sema_copy_type_facts_known(false, false, false, false, ownership_complete, complete)
+    type_facts_known(false, false, false, false, ownership_complete, complete)
 }
 
-// Whether an impl of the trait spelled `trait_name` targets `nominal`: an
-// `impl` block in the nominal's own body (`Stream: struct { impl Close {…} }`),
-// or an impl whose declared trait name or registered trait symbol spells it,
-// and whose target resolves to the nominal. With the registration index built,
-// only that name's impl rows are read (the same rows the full scan would
-// accept, in the same order); before then every impl is scanned. The graph
-// and its impl rows are read in place. No impl found is a known answer when the nominal's package
-// registered in full (sema_registration_package_settled), so one package's
-// registration error under keep-going leaves every other package's
-// copy facts known.
-sema_copy_nominal_has_impl: fn(type_delta: ^[InternerDelta],
-    graph: SemaRegistrationGraph,
-    nominal: SemaRegistrationNominal,
-    trait_name: String,
-) -> {known: Bool, value: Bool} {
-    if nominal.source == .SourceAST(item) {
-        loop block in sema_registration_item_trait_blocks(item) {
-            if sema_graph_name_text(graph, block.trait_name) == trait_name || sema_graph_name_text(graph, block.trait_name).ends_with(".{trait_name}") {
-                return {known: true, value: true}
-            }
+generic_param_facts: fn(type_delta: [foundation.InternerDelta], ty: foundation.TypeID, params: [foundation.TGenericParam], graph: shared3.RegistrationGraph) -> TypeFacts? {
+    if params.len() == 0 { return None }
+    kind: foundation.types_kind(graph.interner, type_delta, ty)
+    if kind != foundation.TypeKind.Named && kind != foundation.TypeKind.Never { return None }
+    loop param in params {
+        if shared3.ownership_head_is(graph.interner, type_delta, ty, param.name) {
+            resource: shared3.generic_bound(param, "Close", graph)
+            return Val(type_facts_known(false, !resource, false, false, resource, true))
         }
     }
-    if graph.impl_traits_indexed {
-        if sema_registration_impl_trait_name_slot(graph, trait_name) == .Val(found) {
-            loop impl_row in graph.impl_trait_name_buckets[found] {
-                target_matches: sema_type_graph_impl_matches_nominal(^type_delta, graph, graph.modules[impl_row.module_index].impls[impl_row.row], nominal) ?? skip
-                if target_matches { return {known: true, value: true} }
-            }
-        }
-        return {known: sema_registration_package_settled(graph, nominal.symbol.module_identity), value: false}
-    }
-    loop graph_module in graph.modules {
-        loop implementation in graph_module.impls {
-            ^trait_matches: false
-            if implementation.trait_name == .Val(implementation_trait) {
-                if implementation_trait == trait_name { trait_matches = true }
-            }
-            if implementation.trait_symbol == .Val(trait_symbol) {
-                if trait_symbol.name == trait_name { trait_matches = true }
-            }
-            if !trait_matches { skip }
-            target_matches: sema_type_graph_impl_matches_nominal(^type_delta, graph, implementation, nominal) ?? skip
-            if target_matches { return {known: true, value: true} }
-        }
-    }
-    {known: sema_registration_package_settled(graph, nominal.symbol.module_identity), value: false}
+    None
 }
 
-// Whether `param` is bounded by the trait named `bound_name`. A bound is a
-// registered trait id, so only a graph carries one.
-sema_copy_generic_bound: fn(param: TGenericParam, bound_name: String, graph: SemaRegistrationGraph) -> Bool {
-    loop bound in param.bounds {
-        if symbol_key_names(symbol_table_key(graph.symbols, bound), bound_name) { return true }
-    }
-    false
-}
-
-sema_copy_generic_param_facts: fn(type_delta: [InternerDelta], ty: TypeID, params: [TGenericParam], graph: SemaRegistrationGraph) -> SemaCopyTypeFacts? {
-    if types_view(graph.interner, type_delta, ty) == {
-        .Named(_) | .Never -> {
-            name: type_written_head(types_syntax(graph.interner, type_delta, ty))
-            loop param in params {
-                if param.name == name {
-                    resource: sema_copy_generic_bound(param, "Close", graph)
-                    return Val(sema_copy_type_facts_known(false, !resource, false, false, resource, true))
-                }
-            }
-            None
-        }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
-    }
-}
-
-sema_copy_type_facts: fn(type_delta: ^[InternerDelta],
-    ty: TypeID,
-    graph: SemaRegistrationGraph,
-    table: SemaCopyFactsTable,
-    caller: Int,
-    generic_params: [TGenericParam],
-    walk: ^SemaCopyWalk,
-) -> SemaCopyTypeFacts {
-    if sema_copy_generic_param_facts(type_delta, ty, generic_params, graph) == .Val(facts) {
-        if walk.noncopy_param != "" && type_written_head(types_syntax(graph.interner, type_delta, ty)) == walk.noncopy_param {
-            return sema_copy_type_facts_known(false, false, false, false, false, true)
-        }
-        return facts
-    }
-    if types_view(graph.interner, type_delta, ty) == {
-        .Never | .Int | .Float | .Bool | .IntN(_, _) | .Float32 | .Char | .Measure(_) -> sema_copy_type_facts_known(sema_copy_copyable_scalar(graph.interner, type_delta, ty), true, false, false, false, true)
-        .String -> sema_copy_type_facts_known(false, true, true, false, false, true)
-        .Case(_, payload) -> sema_copy_type_facts(^type_delta, payload, graph, table, caller, generic_params, ^walk)
-        .List(inner) -> {
-            nested: sema_copy_type_facts(^type_delta, inner, graph, table, caller, generic_params, ^walk)
-            sema_copy_facts_holding(sema_copy_type_facts_known(false, nested.cloneable, true, nested.observable_clock, false, nested.complete), nested.holds_resource)
-        }
-        .Map(key, _, value) -> {
-            key_facts: sema_copy_type_facts(^type_delta, key, graph, table, caller, generic_params, ^walk)
-            value_facts: sema_copy_type_facts(^type_delta, value, graph, table, caller, generic_params, ^walk)
-            sema_copy_facts_holding(sema_copy_type_facts_known(false, key_facts.cloneable && value_facts.cloneable, true, key_facts.observable_clock || value_facts.observable_clock, false, key_facts.complete && value_facts.complete), key_facts.holds_resource || value_facts.holds_resource)
-        }
-        .Shared(inner) -> {
-            nested: sema_copy_type_facts(^type_delta, inner, graph, table, caller, generic_params, ^walk)
-            sema_copy_type_facts_known(false, true, true, nested.observable_clock, false, nested.complete)
-        }
-        .Option(inner) -> {
-            nested: sema_copy_type_facts(^type_delta, inner, graph, table, caller, generic_params, ^walk)
-            sema_copy_facts_holding(sema_copy_type_facts_known(false, nested.cloneable, nested.heap, nested.observable_clock, false, nested.complete), nested.holds_resource)
-        }
-        .Result(ok, err) -> {
-            ok_facts: sema_copy_type_facts(^type_delta, ok, graph, table, caller, generic_params, ^walk)
-            err_facts: sema_copy_type_facts(^type_delta, err, graph, table, caller, generic_params, ^walk)
-            sema_copy_facts_holding(sema_copy_type_facts_known(false, ok_facts.cloneable && err_facts.cloneable, ok_facts.heap || err_facts.heap, ok_facts.observable_clock || err_facts.observable_clock, false, ok_facts.complete && err_facts.complete), ok_facts.holds_resource || err_facts.holds_resource)
-        }
-        // A plain function type promises its copy, which copies each capture
-        // under its own law (spec: "Copying a function value copies its
-        // captures"); a `#Once` value never copies, and neither does one
-        // whose type or owned captures forbid copying (`#!Copy fn`,
-        // FunctionCallMetadata `unique`).
-        .Fn(_, _, _, _, metadata, _) -> {
-            copies: if metadata == .Val(call) { !call.once && !call.unique } else { true }
-            sema_copy_facts_holding(sema_copy_type_facts_known(false, copies, false, false, false, true), !copies)
-        }
-        .TraitObject(_) -> sema_copy_type_facts_known(false, false, true, false, false, true)
-        .Tuple(fields) -> {
-            ^copyable: true
-            ^cloneable: true
-            ^heap: false
-            ^clock: false
-            ^complete: true
-            ^holds: false
-            loop field in fields {
-                nested: sema_copy_type_facts(^type_delta, field.ty, graph, table, caller, generic_params, ^walk)
-                copyable = copyable && nested.copyable
-                cloneable = cloneable && nested.cloneable
-                heap = heap || nested.heap
-                clock = clock || nested.observable_clock
-                complete = complete && nested.complete
-                holds = holds || nested.holds_resource
-            }
-            sema_copy_facts_holding(sema_copy_type_facts_known(copyable, cloneable, heap, clock, false, complete), holds)
-        }
-        .FixedList(inner, _) -> {
-            nested: sema_copy_type_facts(^type_delta, inner, graph, table, caller, generic_params, ^walk)
-            sema_copy_facts_holding(sema_copy_type_facts_known(false, nested.cloneable, true, nested.observable_clock, false, nested.complete), nested.holds_resource)
-        }
-        .InlineRange(base, _, _) -> {
-            nested: sema_copy_type_facts(^type_delta, base, graph, table, caller, generic_params, ^walk)
-            sema_copy_facts_holding(sema_copy_type_facts_known(nested.copyable, nested.cloneable, nested.heap, nested.observable_clock, false, nested.complete), nested.holds_resource)
-        }
-        .Tagged(marker, inner) -> {
-            nested: sema_copy_type_facts(^type_delta, inner, graph, table, caller, generic_params, ^walk)
-            blocked: marker == (TagMarker.Internal{internal_tag: InternalTag.AllocatorView}) || marker == (TagMarker.Internal{internal_tag: InternalTag.SharedGuardRead}) || marker == (TagMarker.Internal{internal_tag: InternalTag.SharedGuardEdit})
-            sema_copy_facts_holding(sema_copy_type_facts_known(!blocked && nested.copyable, nested.cloneable, nested.heap, nested.observable_clock, false, nested.complete), nested.holds_resource)
-        }
-        .Union(members) -> {
-            ^cloneable: true
-            ^heap: false
-            ^clock: false
-            ^complete: true
-            ^holds: false
-            loop member in members {
-                nested: sema_copy_type_facts(^type_delta, member, graph, table, caller, generic_params, ^walk)
-                cloneable = cloneable && nested.cloneable
-                heap = heap || nested.heap
-                clock = clock || nested.observable_clock
-                complete = complete && nested.complete
-                holds = holds || nested.holds_resource
-            }
-            sema_copy_facts_holding(sema_copy_type_facts_known(false, cloneable, heap, clock, false, complete), holds)
-        }
-        .Quantity(base, _) -> {
-            nested: sema_copy_type_facts(^type_delta, base, graph, table, caller, generic_params, ^walk)
-            sema_copy_facts_holding(sema_copy_type_facts_known(nested.copyable, nested.cloneable, nested.heap, nested.observable_clock, false, nested.complete), nested.holds_resource)
-        }
-        .Named(name) -> sema_copy_named_facts(^type_delta, ty, name, graph, table, caller, generic_params, ^walk)
-        .Apply(name, args) -> sema_copy_apply_facts(^type_delta, ty, name, args, graph, table, caller, generic_params, ^walk)
-    }
-}
-
-sema_copy_named_facts: fn(type_delta: ^[InternerDelta],
-    ty: TypeID,
+named_facts: fn(type_delta: ^[foundation.InternerDelta],
+    ty: foundation.TypeID,
     name: String,
-    graph: SemaRegistrationGraph,
-    table: SemaCopyFactsTable,
+    graph: shared3.RegistrationGraph,
+    table: shared3.FactsTable,
     caller: Int,
-    generic_params: [TGenericParam],
-    walk: ^SemaCopyWalk,
-) -> SemaCopyTypeFacts {
+    generic_params: [foundation.TGenericParam],
+    walk: ^Walk,
+) -> TypeFacts {
     // A core.mem.native atomic word is one inline word its Core declaration
     // marks `#!Copy`: it moves, and no copy of it is a second word.
-    if atomic_word_bits(name) > 0 {
-        return sema_copy_type_facts_known(false, false, false, false, false, true)
+    if foundation.atomic_word_bits(name) > 0 {
+        return type_facts_known(false, false, false, false, false, true)
     }
     // A part typed by a trait name holds a trait value, which copies like
     // `.TraitObject` (known, never duplicable on its own). The name
     // resolves to a Trait symbol, which the nominal-row lookup (Type
     // symbols only) never returns, so it is tested first. One lookup
     // serves both.
-    resolved: sema_type_graph_lookup_symbol_at(^type_delta, graph, caller, name)
+    resolved: shared3.type_graph_lookup_symbol_at(^type_delta, graph, caller, name)
     // Only a canonical `module.Name` that resolves names one symbol from
     // every caller; any other name is the caller's scope's reading. The
     // table's walk has no caller: it reads the parts of a nominal, which
@@ -790,36 +375,36 @@ sema_copy_named_facts: fn(type_delta: ^[InternerDelta],
     // caller as it did in that module.
     if !walk.table && (resolved == None || !name.contains(".")) { walk.tainted = true }
     if resolved == .Val(found) {
-        if sema_resolved_kind(graph, found) == SymbolKind.Trait {
-            return sema_copy_type_facts_known(false, false, true, false, false, true)
+        if shared3.resolved_kind2(graph, found) == types_mod.SymbolKind.Trait {
+            return type_facts_known(false, false, true, false, false, true)
         }
     }
-    if sema_type_lookup_nominal_row(graph, resolved, name, caller) == .Val(row) {
-        if graph.modules[row.module_index].nominals[row.row].kind == SemaRegistrationNominalKind.Trait {
-            return sema_copy_type_facts_known(false, false, true, false, false, true)
+    if shared3.type_lookup_nominal_row(graph, resolved, name, caller) == .Val(row) {
+        if graph.modules[row.module_index].nominals[row.row].kind == shared3.RegistrationNominalKind.Trait {
+            return type_facts_known(false, false, true, false, false, true)
         }
-        if sema_copy_table_facts(table, row) == .Val(known) {
+        if shared3.table_facts(table, row) == .Val(known) {
             return known
         }
-        return sema_copy_nominal_facts(^type_delta, graph.modules[row.module_index].nominals[row.row], row, ty, graph, table, caller, generic_params, ^walk)
+        return nominal_facts2(^type_delta, graph.modules[row.module_index].nominals[row.row], row, ty, graph, table, caller, generic_params, ^walk)
     }
     // Core-only naming does not make the runtime enum less plain.
     if name == "IOOperation" {
-        return sema_copy_type_facts_known(true, true, false, false, false, true)
+        return type_facts_known(true, true, false, false, false, true)
     }
     if {
-        sema_copy_handle_without_clone(name) -> sema_copy_type_facts_known(false, false, false, false, true, true)
+        handle_without_clone(name) -> type_facts_known(false, false, false, false, true, true)
         // A range holds two `Int` bounds, which may box: it clones.
-        name == "Range" -> sema_copy_type_facts_known(false, true, false, false, false, true)
-        name == "Unit" -> sema_copy_type_facts_known(true, true, false, false, false, true)
-        sema_copy_named_is_core(name) -> sema_copy_type_facts_known(false, true, false, false, false, true)
+        name == "Range" -> type_facts_known(false, true, false, false, false, true)
+        name == "Unit" -> type_facts_known(true, true, false, false, false, true)
+        shared3.named_is_core(name) -> type_facts_known(false, true, false, false, false, true)
         // A handle registered with `clone` (`Authority`) copies through its
         // `jet_rt_handle_clone_<runtime>` routine.
-        ir_runtime_handle_row(name) != None -> sema_copy_type_facts_known(false, true, false, false, false, true)
+        foundation.ir_runtime_handle_row(name) != None -> type_facts_known(false, true, false, false, false, true)
         // A compiler value is one word naming it in the evaluator's host
         // table; a copy copies that word.
-        ir_host_value_name(name) -> sema_copy_type_facts_known(false, true, false, false, false, true)
-        else -> sema_copy_core_row_facts(^type_delta, ty, name, graph, table, caller, generic_params, ^walk) ?? sema_copy_type_facts_known(false, false, false, false, false, false)
+        runtime_handles.ir_host_value_name(name) -> type_facts_known(false, true, false, false, false, true)
+        else -> core_row_facts(^type_delta, ty, name, graph, table, caller, generic_params, ^walk) ?? type_facts_known(false, false, false, false, false, false)
     }
 }
 
@@ -827,35 +412,35 @@ sema_copy_named_facts: fn(type_delta: ^[InternerDelta],
 // nominal row (`IOError`, `IOContext`, `RealtimeReceipt`) is declared by its
 // generated payload rows, its literal row or its field rows, so its facts walk
 // those parts.
-sema_copy_core_row_facts: fn(type_delta: ^[InternerDelta],
-    ty: TypeID,
+core_row_facts: fn(type_delta: ^[foundation.InternerDelta],
+    ty: foundation.TypeID,
     name: String,
-    graph: SemaRegistrationGraph,
-    table: SemaCopyFactsTable,
+    graph: shared3.RegistrationGraph,
+    table: shared3.FactsTable,
     caller: Int,
-    generic_params: [TGenericParam],
-    walk: ^SemaCopyWalk,
-) -> SemaCopyTypeFacts? {
-    ^parts: [TypeID]{}
+    generic_params: [foundation.TGenericParam],
+    walk: ^Walk,
+) -> TypeFacts? {
+    ^parts: [foundation.TypeID]{}
     if {
-        core_enum_payload_variants(name) == .Val(variants) -> {
+        core_modules.core_enum_payload_variants(name) == .Val(variants) -> {
             loop variant in variants {
-                if core_enum_variant_payload(name, variant) == .Val(payload) {
-                    loop part in payload { parts.push(types_intern_syntax(graph.interner, ^type_delta, part)) }
+                if core_modules.core_enum_variant_payload(name, variant) == .Val(payload) {
+                    loop part in payload { parts.push(foundation.types_intern_syntax(graph.interner, ^type_delta, part)) }
                 }
             }
         }
-        core_record_literal_fields(name) == .Val(fields) -> {
-            loop field in fields { parts.push(types_intern_syntax(graph.interner, ^type_delta, field.ty)) }
+        core_modules.core_record_literal_fields(name) == .Val(fields) -> {
+            loop field in fields { parts.push(foundation.types_intern_syntax(graph.interner, ^type_delta, field.ty)) }
         }
         else -> {
-            typed: core_record_field_types(name) ?? return None
-            loop part in typed { parts.push(types_intern_syntax(graph.interner, ^type_delta, part)) }
+            typed: core_modules.core_record_field_types(name) ?? return None
+            loop part in typed { parts.push(foundation.types_intern_syntax(graph.interner, ^type_delta, part)) }
         }
     }
     key: "<core-row>.{name}"
     if walk.active.contains(key) {
-        return Val(sema_copy_type_facts_known(false, true, false, false, false, true))
+        return Val(type_facts_known(false, true, false, false, false, true))
     }
     walk.active.push(key)
     ^cloneable: true
@@ -866,8 +451,8 @@ sema_copy_core_row_facts: fn(type_delta: ^[InternerDelta],
     loop part in parts {
         // A row names Core's types bare; they stay Core's beside a program
         // type of the same name (sema_type_core_row_form).
-        core_part: sema_type_core_row_form(^type_delta, graph, part, caller)
-        nested: sema_copy_type_facts(^type_delta, core_part, graph, table, caller, generic_params, ^walk)
+        core_part: shared3.type_core_row_form(^type_delta, graph, part, caller)
+        nested: shared3.type_facts(^type_delta, core_part, graph, table, caller, generic_params, ^walk)
         cloneable = cloneable && nested.cloneable
         heap = heap || nested.heap
         clock = clock || nested.observable_clock
@@ -875,31 +460,31 @@ sema_copy_core_row_facts: fn(type_delta: ^[InternerDelta],
         holds = holds || nested.holds_resource
     }
     ^_: walk.active.pop()
-    Val(sema_copy_facts_holding(sema_copy_type_facts_known(sema_copy_copyable_scalar(graph.interner, type_delta, ty), cloneable, heap, clock, false, complete), holds))
+    Val(facts_holding(type_facts_known(copyable_scalar(graph.interner, type_delta, ty), cloneable, heap, clock, false, complete), holds))
 }
 
-sema_copy_nominal_facts: fn(type_delta: ^[InternerDelta],
-    nominal: SemaRegistrationNominal,
-    row: SemaRegistrationRowRef,
-    actual: TypeID,
-    graph: SemaRegistrationGraph,
-    table: SemaCopyFactsTable,
+nominal_facts2: fn(type_delta: ^[foundation.InternerDelta],
+    nominal: shared3.RegistrationNominal,
+    row: shared3.RegistrationRowRef,
+    actual: foundation.TypeID,
+    graph: shared3.RegistrationGraph,
+    table: shared3.FactsTable,
     caller: Int,
-    generic_params: [TGenericParam],
-    walk: ^SemaCopyWalk,
-) -> SemaCopyTypeFacts {
+    generic_params: [foundation.TGenericParam],
+    walk: ^Walk,
+) -> TypeFacts {
     key: nominal.identity_key
     if walk.active.contains(key) {
-        if !walk.table || !sema_copy_walk_back_edge(graph.interner, type_delta, ^walk, key, actual) { walk.tainted = true }
-        return sema_copy_type_facts_known(false, true, false, false, false, true)
+        if !walk.table || !walk_back_edge(graph.interner, type_delta, ^walk, key, actual) { walk.tainted = true }
+        return type_facts_known(false, true, false, false, false, true)
     }
-    if nominal.kind == SemaRegistrationNominalKind.ForeignHandle {
+    if nominal.kind == shared3.RegistrationNominalKind.ForeignHandle {
         if nominal.source == {
-            .ForeignHandle(facts) -> return sema_copy_foreign_handle_facts(nominal, facts)
-            .SourceAST(_) | .CompilerBuiltinTrait(_) -> return sema_copy_type_facts_known(false, false, false, false, false, false)
+            .ForeignHandle(facts) -> return foreign_handle_facts(nominal, facts)
+            .SourceAST(_) | .CompilerBuiltinTrait(_) -> return type_facts_known(false, false, false, false, false, false)
         }
     }
-    finished_key: sema_copy_walk_key_id(^walk, sema_copy_walk_key(graph.interner, type_delta, key, actual))
+    finished_key: walk_key_id(^walk, walk_key(graph.interner, type_delta, key, actual))
     if walk.finished[finished_key] == .Val(known) {
         if known.tainted { walk.tainted = true }
         pending_index: walk.pending[finished_key]
@@ -919,31 +504,31 @@ sema_copy_nominal_facts: fn(type_delta: ^[InternerDelta],
         walk.path_index.push(index)
         walk.path_self.push(false)
     }
-    bindings_result: sema_copy_generic_bindings(graph.interner, type_delta, nominal, actual)
+    bindings_result: shared3.generic_bindings(graph.interner, type_delta, nominal, actual)
     bindings: bindings_result.bindings
     ^complete: bindings_result.complete
-    resource_impl: sema_copy_nominal_close(^type_delta, graph, table, nominal, row)
+    resource_impl: shared3.nominal_close(^type_delta, graph, table, nominal, row)
     resource: resource_impl.value
     if !resource_impl.known { complete = false }
-    linear: sema_copy_nominal_linear(nominal)
-    never_copy: sema_copy_nominal_declares(graph.interner.names, nominal, MarkerHook.Copy)
+    linear: nominal_linear(nominal)
+    never_copy: shared3.nominal_declares(graph.interner.names, nominal, marker_hooks.MarkerHook.Copy)
     // A struct, a distinct and an enum without payloads or fields are plain
     // when every part is; any other nominal is laid out behind a pointer.
-    plain_shape: nominal.kind == SemaRegistrationNominalKind.Struct || nominal.kind == SemaRegistrationNominalKind.Distinct || sema_copy_enum_is_word(nominal)
-    distinct: nominal.kind == SemaRegistrationNominalKind.Distinct
-    core_nominal: module_is_core(graph.modules[row.module_index].module_identity) || nominal.compiler_owned
-    declared_types: sema_copy_nominal_declared_types(^type_delta, nominal, bindings, graph)
-    result: sema_copy_nominal_combine(^type_delta, actual, declared_types, plain_shape, distinct, resource, linear, never_copy, complete, core_nominal, graph, table, caller, generic_params, ^walk)
+    plain_shape: nominal.kind == shared3.RegistrationNominalKind.Struct || nominal.kind == shared3.RegistrationNominalKind.Distinct || enum_is_word(nominal)
+    distinct: nominal.kind == shared3.RegistrationNominalKind.Distinct
+    core_nominal: names_mod.module_is_core(graph.modules[row.module_index].module_identity) || nominal.compiler_owned
+    declared_types: nominal_declared_types(^type_delta, nominal, bindings, graph)
+    result: nominal_combine(^type_delta, actual, declared_types, plain_shape, distinct, resource, linear, never_copy, complete, core_nominal, graph, table, caller, generic_params, ^walk)
     ^_: walk.active.pop()
     if walk.table {
         ^_: walk.path_ids.pop()
         ^_: walk.path_keys.pop()
         ^_: walk.path_index.pop()
         self_loop: walk.path_self.pop() ?? false
-        member: SemaCopySccMember{key: finished_key, index: index, actual: actual, declared: declared_types.move(), plain_shape: plain_shape, distinct: distinct, resource: resource, linear: linear, never_copy: never_copy, complete: complete, core_nominal: core_nominal}
-        return sema_copy_scc_finish(^type_delta, member, result, self_loop, outer_tainted, outer_low, graph, table, caller, generic_params, ^walk)
+        member: SccMember{key: finished_key, index: index, actual: actual, declared: declared_types.move(), plain_shape: plain_shape, distinct: distinct, resource: resource, linear: linear, never_copy: never_copy, complete: complete, core_nominal: core_nominal}
+        return scc_finish(^type_delta, member, result, self_loop, outer_tainted, outer_low, graph, table, caller, generic_params, ^walk)
     }
-    walk.finished[finished_key] = Val(SemaCopyWalkRow{facts: result, tainted: walk.tainted})
+    walk.finished[finished_key] = Val(WalkRow{facts: result, tainted: walk.tainted})
     walk.tainted = outer_tainted || walk.tainted
     result
 }
@@ -955,9 +540,9 @@ sema_copy_nominal_facts: fn(type_delta: ^[InternerDelta],
 // A `#!Copy` nominal never copies either, but owes no duty. A `plain_shape`
 // nominal whose every part is plain is plain itself, whatever its size: its
 // copy and its move both copy its bytes, and neither owes anything more.
-sema_copy_nominal_combine: fn(type_delta: ^[InternerDelta],
-    actual: TypeID,
-    declared_types: [TypeID],
+nominal_combine: fn(type_delta: ^[foundation.InternerDelta],
+    actual: foundation.TypeID,
+    declared_types: [foundation.TypeID],
     plain_shape: Bool,
     distinct: Bool,
     resource: Bool,
@@ -965,12 +550,12 @@ sema_copy_nominal_combine: fn(type_delta: ^[InternerDelta],
     never_copy: Bool,
     complete_parts: Bool,
     core_nominal: Bool,
-    graph: SemaRegistrationGraph,
-    table: SemaCopyFactsTable,
+    graph: shared3.RegistrationGraph,
+    table: shared3.FactsTable,
     caller: Int,
-    generic_params: [TGenericParam],
-    walk: ^SemaCopyWalk,
-) -> SemaCopyTypeFacts {
+    generic_params: [foundation.TGenericParam],
+    walk: ^Walk,
+) -> TypeFacts {
     ^cloneable: true
     ^heap: false
     ^clock: false
@@ -978,7 +563,7 @@ sema_copy_nominal_combine: fn(type_delta: ^[InternerDelta],
     ^holds: resource || linear
     ^all_copyable: plain_shape
     loop declared in declared_types {
-        nested: sema_copy_type_facts(^type_delta, declared, graph, table, caller, generic_params, ^walk)
+        nested: shared3.type_facts(^type_delta, declared, graph, table, caller, generic_params, ^walk)
         all_copyable = all_copyable && nested.copyable
         cloneable = cloneable && nested.cloneable
         heap = heap || nested.heap
@@ -989,8 +574,8 @@ sema_copy_nominal_combine: fn(type_delta: ^[InternerDelta],
     if distinct { cloneable = true }
     if resource || linear || never_copy { cloneable = false }
     structural_copy: all_copyable && !resource && !linear && !never_copy && !heap && !clock && !holds && complete
-    SemaCopyTypeFacts{
-        copyable: structural_copy || (core_nominal && sema_copy_copyable_scalar(graph.interner, type_delta, actual)),
+    TypeFacts{
+        copyable: structural_copy || (core_nominal && copyable_scalar(graph.interner, type_delta, actual)),
         cloneable: cloneable,
         heap: heap,
         observable_clock: clock,
@@ -1003,10 +588,10 @@ sema_copy_nominal_combine: fn(type_delta: ^[InternerDelta],
 // An enum the backend lays out as one word: no variant carries a payload and
 // the enum declares no fields of its own. A bare variant registers its
 // payload as `Unit` (sema_registration_variant_type), which carries nothing.
-sema_copy_enum_is_word: fn(nominal: SemaRegistrationNominal) -> Bool {
-    if nominal.kind != SemaRegistrationNominalKind.Enum || nominal.fields.len() > 0 { return false }
+enum_is_word: fn(nominal: shared3.RegistrationNominal) -> Bool {
+    if nominal.kind != shared3.RegistrationNominalKind.Enum || nominal.fields.len() > 0 { return false }
     loop variant in nominal.variants {
-        if !type_is_none(variant.payload_type) && variant.payload_type != TYPE_ID_UNIT { return false }
+        if !foundation.type_is_none(variant.payload_type) && variant.payload_type != foundation.TYPE_ID_UNIT { return false }
     }
     true
 }
@@ -1014,11 +599,11 @@ sema_copy_enum_is_word: fn(nominal: SemaRegistrationNominal) -> Bool {
 // A table walk reaching a nominal on its path: the same instantiation is a
 // cycle, which lowers `low` to that instantiation's number; another
 // instantiation of the same generic is not, and taints as in a query.
-sema_copy_walk_back_edge: fn(type_table: Interner, type_delta: [InternerDelta], walk: ^SemaCopyWalk, key: String, actual: TypeID) -> Bool {
+walk_back_edge: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], walk: ^Walk, key: String, actual: foundation.TypeID) -> Bool {
     // An instantiation on the path has its key interned, so a key the walk
     // never reached is another instantiation.
-    found: name_find(walk.keys, sema_copy_walk_key(type_table, type_delta, key, actual)) ?? return false
-    finished_key: name_index(found)
+    found: names_mod.name_find(walk.keys, walk_key(type_table, type_delta, key, actual)) ?? return false
+    finished_key: names_mod.name_index(found)
     ^position: walk.path_ids.len() - 1
     loop position >= 0 {
         if walk.path_ids[position] == key {
@@ -1032,7 +617,7 @@ sema_copy_walk_back_edge: fn(type_table: Interner, type_delta: [InternerDelta], 
     false
 }
 
-sema_copy_facts_same: fn(left: SemaCopyTypeFacts, right: SemaCopyTypeFacts) -> Bool {
+facts_same: fn(left: TypeFacts, right: TypeFacts) -> Bool {
     left.copyable == right.copyable && left.cloneable == right.cloneable && left.heap == right.heap && left.observable_clock == right.observable_clock && left.resource == right.resource && left.holds_resource == right.holds_resource && left.complete == right.complete
 }
 
@@ -1044,21 +629,21 @@ sema_copy_facts_same: fn(left: SemaCopyTypeFacts, right: SemaCopyTypeFacts) -> B
 // neutral end (no `or` fact, every `and` fact), so each round only moves a
 // fact away from it and the rounds end. A tainted component is not settled:
 // no table row keeps facts that read it.
-sema_copy_scc_finish: fn(type_delta: ^[InternerDelta],
-    member: ^^SemaCopySccMember,
-    result: ^^SemaCopyTypeFacts,
+scc_finish: fn(type_delta: ^[foundation.InternerDelta],
+    member: ^^SccMember,
+    result: ^^TypeFacts,
     self_loop: Bool,
     outer_tainted: Bool,
     outer_low: Int,
-    graph: SemaRegistrationGraph,
-    table: SemaCopyFactsTable,
+    graph: shared3.RegistrationGraph,
+    table: shared3.FactsTable,
     caller: Int,
-    generic_params: [TGenericParam],
-    walk: ^SemaCopyWalk,
-) -> SemaCopyTypeFacts {
+    generic_params: [foundation.TGenericParam],
+    walk: ^Walk,
+) -> TypeFacts {
     tainted: walk.tainted
     low: walk.low
-    walk.finished[member.key] = Val(SemaCopyWalkRow{facts: result, tainted: tainted})
+    walk.finished[member.key] = Val(WalkRow{facts: result, tainted: tainted})
     walk.tainted = outer_tainted || tainted
     if low < member.index {
         walk.pending[member.key] = member.index
@@ -1069,14 +654,14 @@ sema_copy_scc_finish: fn(type_delta: ^[InternerDelta],
     walk.low = outer_low
     root_index: member.index
     root_key: member.key
-    ^members: [SemaCopySccMember]{}
+    ^members: [SccMember]{}
     loop walk.scc.len() > 0 && walk.scc[walk.scc.len() - 1].index > root_index {
         open: walk.scc.pop() ?? break
         walk.pending[open.key] = -1
         // Every member reaches the root, so a tainted root taints them all.
         if tainted {
             if walk.finished[open.key] == .Val(provisional) {
-                walk.finished[open.key] = Val(SemaCopyWalkRow{facts: provisional.facts, tainted: true})
+                walk.finished[open.key] = Val(WalkRow{facts: provisional.facts, tainted: true})
             }
         }
         members.push(open)
@@ -1087,10 +672,10 @@ sema_copy_scc_finish: fn(type_delta: ^[InternerDelta],
     loop changed {
         changed = false
         loop member_index in 0..<members.len() {
-            facts: sema_copy_nominal_combine(^type_delta, members[member_index].actual, members[member_index].declared, members[member_index].plain_shape, members[member_index].distinct, members[member_index].resource, members[member_index].linear, members[member_index].never_copy, members[member_index].complete, members[member_index].core_nominal, graph, table, caller, generic_params, ^walk)
+            facts: nominal_combine(^type_delta, members[member_index].actual, members[member_index].declared, members[member_index].plain_shape, members[member_index].distinct, members[member_index].resource, members[member_index].linear, members[member_index].never_copy, members[member_index].complete, members[member_index].core_nominal, graph, table, caller, generic_params, ^walk)
             if walk.finished[members[member_index].key] == .Val(previous) {
-                if !sema_copy_facts_same(previous.facts, facts) {
-                    walk.finished[members[member_index].key] = Val(SemaCopyWalkRow{facts: facts, tainted: false})
+                if !facts_same(previous.facts, facts) {
+                    walk.finished[members[member_index].key] = Val(WalkRow{facts: facts, tainted: false})
                     changed = true
                 }
             }
@@ -1102,17 +687,17 @@ sema_copy_scc_finish: fn(type_delta: ^[InternerDelta],
     result
 }
 
-sema_copy_apply_nested_facts: fn(type_delta: ^[InternerDelta],
-    args: [TypeID],
-    graph: SemaRegistrationGraph,
-    table: SemaCopyFactsTable,
+apply_nested_facts: fn(type_delta: ^[foundation.InternerDelta],
+    args: [foundation.TypeID],
+    graph: shared3.RegistrationGraph,
+    table: shared3.FactsTable,
     caller: Int,
-    generic_params: [TGenericParam],
-    walk: ^SemaCopyWalk,
-) -> SemaCopyTypeFacts {
-    ^nested: sema_copy_type_facts_known(false, true, false, false, false, true)
+    generic_params: [foundation.TGenericParam],
+    walk: ^Walk,
+) -> TypeFacts {
+    ^nested: type_facts_known(false, true, false, false, false, true)
     loop arg in args {
-        nested = sema_copy_nested_join(nested, sema_copy_type_facts(^type_delta, arg, graph, table, caller, generic_params, ^walk))
+        nested = nested_join(nested, shared3.type_facts(^type_delta, arg, graph, table, caller, generic_params, ^walk))
     }
     nested
 }
@@ -1121,60 +706,60 @@ sema_copy_apply_nested_facts: fn(type_delta: ^[InternerDelta],
 // argument (a coordinate-space tag such as `Screen`) is never a value, so it
 // does not decide how the value copies, as with structural derives
 // (sema_comparability_equatable_arguments).
-sema_copy_stored_nested_facts: fn(type_delta: ^[InternerDelta],
-    nominal: SemaRegistrationNominal,
-    args: [TypeID],
-    graph: SemaRegistrationGraph,
-    table: SemaCopyFactsTable,
+stored_nested_facts: fn(type_delta: ^[foundation.InternerDelta],
+    nominal: shared3.RegistrationNominal,
+    args: [foundation.TypeID],
+    graph: shared3.RegistrationGraph,
+    table: shared3.FactsTable,
     caller: Int,
-    generic_params: [TGenericParam],
-    walk: ^SemaCopyWalk,
-) -> SemaCopyTypeFacts {
+    generic_params: [foundation.TGenericParam],
+    walk: ^Walk,
+) -> TypeFacts {
     if nominal.source == .SourceAST(item) {
         if (item == .Struct(_) || item == .Enum(_)) && nominal.generic_params.len() == args.len() {
-            ^nested: sema_copy_type_facts_known(false, true, false, false, false, true)
+            ^nested: type_facts_known(false, true, false, false, false, true)
             loop (index, parameter) in nominal.generic_params {
-                if sema_comparability_stored_parameter(graph.interner, ^type_delta, item, parameter.name) {
-                    nested = sema_copy_nested_join(nested, sema_copy_type_facts(^type_delta, args[index], graph, table, caller, generic_params, ^walk))
+                if shared3.stored_parameter(graph.interner, ^type_delta, item, parameter.name) {
+                    nested = nested_join(nested, shared3.type_facts(^type_delta, args[index], graph, table, caller, generic_params, ^walk))
                 }
             }
             return nested
         }
     }
-    sema_copy_apply_nested_facts(^type_delta, args, graph, table, caller, generic_params, ^walk)
+    apply_nested_facts(^type_delta, args, graph, table, caller, generic_params, ^walk)
 }
 
 // Arguments' facts so far, joined with one more argument's.
-sema_copy_nested_join: fn(nested: SemaCopyTypeFacts, facts: SemaCopyTypeFacts) -> SemaCopyTypeFacts {
-    sema_copy_facts_holding(sema_copy_type_facts_known(false, nested.cloneable && facts.cloneable, nested.heap || facts.heap, nested.observable_clock || facts.observable_clock, false, nested.complete && facts.complete), nested.holds_resource || facts.holds_resource)
+nested_join: fn(nested: TypeFacts, facts: TypeFacts) -> TypeFacts {
+    facts_holding(type_facts_known(false, nested.cloneable && facts.cloneable, nested.heap || facts.heap, nested.observable_clock || facts.observable_clock, false, nested.complete && facts.complete), nested.holds_resource || facts.holds_resource)
 }
 
-sema_copy_apply_facts: fn(type_delta: ^[InternerDelta],
-    ty: TypeID,
+apply_facts: fn(type_delta: ^[foundation.InternerDelta],
+    ty: foundation.TypeID,
     name: String,
-    args: [TypeID],
-    graph: SemaRegistrationGraph,
-    table: SemaCopyFactsTable,
+    args: [foundation.TypeID],
+    graph: shared3.RegistrationGraph,
+    table: shared3.FactsTable,
     caller: Int,
-    generic_params: [TGenericParam],
-    walk: ^SemaCopyWalk,
-) -> SemaCopyTypeFacts {
+    generic_params: [foundation.TGenericParam],
+    walk: ^Walk,
+) -> TypeFacts {
     // A carrier (`Task<T>`) is the builtin type even where the program
     // declares a type of that name, so no nominal row stands for it.
-    carrier: builtin_carrier_named(name) && sema_type_is_builtin_handle(graph.interner, type_delta, ty, name)
+    carrier: foundation.builtin_carrier_named(name) && shared3.type_is_builtin_handle(graph.interner, type_delta, ty, name)
     // A bare head taints a query, not the table's walk (sema_copy_named_facts).
     if !walk.table && !name.contains(".") { walk.tainted = true }
     // `core.mem.TableSlots<E>` owns one raw table block whose `.copy()`
     // deep-copies live entries (`BuildOwn.jet` `TableSlotsCopy`); it clones
     // whenever `E` does and is not a single-owner resource.
-    if args.len() == 1 && (name == "TableSlots" || core_identity_is(name, "core.mem", "TableSlots")) {
-        nested_slot: sema_copy_type_facts(^type_delta, args[0], graph, table, caller, generic_params, ^walk)
-        return sema_copy_facts_holding(sema_copy_type_facts_known(false, nested_slot.cloneable, true, nested_slot.observable_clock, false, nested_slot.complete), nested_slot.holds_resource)
+    if args.len() == 1 && (name == "TableSlots" || core_modules.core_identity_is(name, "core.mem", "TableSlots")) {
+        nested_slot: shared3.type_facts(^type_delta, args[0], graph, table, caller, generic_params, ^walk)
+        return facts_holding(type_facts_known(false, nested_slot.cloneable, true, nested_slot.observable_clock, false, nested_slot.complete), nested_slot.holds_resource)
     }
-    if !carrier && sema_type_resolve_nominal_row_at(^type_delta, graph, ty, caller) == .Val(row) {
-        nested: sema_copy_stored_nested_facts(^type_delta, graph.modules[row.module_index].nominals[row.row], args, graph, table, caller, generic_params, ^walk)
-        nominal_facts: sema_copy_nominal_facts(^type_delta, graph.modules[row.module_index].nominals[row.row], row, ty, graph, table, caller, generic_params, ^walk)
-        return SemaCopyTypeFacts{
+    if !carrier && shared3.type_resolve_nominal_row_at(^type_delta, graph, ty, caller) == .Val(row) {
+        nested: stored_nested_facts(^type_delta, graph.modules[row.module_index].nominals[row.row], args, graph, table, caller, generic_params, ^walk)
+        nominal_facts: nominal_facts2(^type_delta, graph.modules[row.module_index].nominals[row.row], row, ty, graph, table, caller, generic_params, ^walk)
+        return TypeFacts{
             copyable: nominal_facts.copyable,
             cloneable: nominal_facts.cloneable && nested.cloneable,
             heap: nominal_facts.heap || nested.heap,
@@ -1189,24 +774,493 @@ sema_copy_apply_facts: fn(type_delta: ^[InternerDelta],
     // holds: the handle copies through its registered clone routine, one
     // more owner of the same instance.
     if name == "Plugin" && args.len() == 1 {
-        return sema_copy_type_facts_known(false, true, false, false, false, true)
+        return type_facts_known(false, true, false, false, false, true)
     }
-    nested: sema_copy_apply_nested_facts(^type_delta, args, graph, table, caller, generic_params, ^walk)
-    if sema_copy_apply_is_noncloneable(name) {
-        return sema_copy_facts_holding(sema_copy_type_facts_known(false, false, nested.heap, nested.observable_clock, false, true), nested.holds_resource)
+    nested: apply_nested_facts(^type_delta, args, graph, table, caller, generic_params, ^walk)
+    // A native iterator (`Iter<T>`, a generator's `Stream<T>`, `ViewIter<T>`;
+    // sema_collection_is_iter, the classifier JetIR lowers it by) is one
+    // cursor over items it hands out once, an owned handle with no clone
+    // routine (ir_lazy_can_clone): it moves and never copies, whatever its
+    // item, as do the values that hold one.
+    if apply_is_noncloneable(name) || collections.sema_collection_is_iter(graph.interner, type_delta, ty) {
+        return facts_holding(type_facts_known(false, false, nested.heap, nested.observable_clock, false, true), nested.holds_resource)
     }
     if name == "View" && args.len() == 1 {
-        return sema_copy_type_facts_known(false, true, false, nested.observable_clock, false, nested.complete)
+        return type_facts_known(false, true, false, nested.observable_clock, false, nested.complete)
     }
     if name == {
-        "KeyRef" -> return sema_copy_type_facts_known(false, true, true, nested.observable_clock, false, true)
-        "Rotation" -> return sema_copy_type_facts_known(false, true, nested.heap, nested.observable_clock, false, true)
+        "KeyRef" -> return type_facts_known(false, true, true, nested.observable_clock, false, true)
+        "Rotation" -> return type_facts_known(false, true, nested.heap, nested.observable_clock, false, true)
         else -> {}
     }
     // Native generic applications derive Clone from their arguments. A
     // foreign application with a non-cloneable argument is a known E0211;
     // only an unresolved argument keeps this judgment incomplete.
-    sema_copy_facts_holding(sema_copy_type_facts_known(sema_copy_copyable_scalar(graph.interner, type_delta, ty), nested.cloneable, nested.heap, nested.observable_clock, false, nested.complete), nested.holds_resource)
+    facts_holding(type_facts_known(copyable_scalar(graph.interner, type_delta, ty), nested.cloneable, nested.heap, nested.observable_clock, false, nested.complete), nested.holds_resource)
+}
+
+// The fact a copy sema makes that the source never writes records: `hidden`
+// (Share or Materialize) when the copy allocates and walks data because its
+// type's clone deep-copies (a String, List or Map, or a value holding one),
+// else Scalar: a bitwise copy or a Shared handle's reference-count bump,
+// which costs a loop nothing worth naming.
+hidden_fact: fn(facts: shared3.Facts, hidden: foundation.CopyFact) -> foundation.CopyFact {
+    if facts.memory == shared3.MemoryKind.Allocation { return hidden.copy() }
+    foundation.CopyFact.Scalar
+}
+
+// The part types a copy of `nominal` rebuilds, with `ty`'s arguments bound:
+// a struct's stored fields (a computed field stores nothing), or each enum
+// variant's payload.
+fork_parts: fn(type_delta: ^[foundation.InternerDelta], nominal: shared3.RegistrationNominal, ty: foundation.TypeID, graph: shared3.RegistrationGraph) -> [foundation.TypeID] {
+    bindings: shared3.generic_bindings(graph.interner, type_delta, nominal, ty).bindings
+    ^parts: [foundation.TypeID]{}
+    loop field in nominal.fields {
+        if !field.computed {
+            member_type: shared3.type_resolve_member_type(^type_delta, graph, nominal, field.ty)
+            parts.push(shared3.inference_substitute_type_bindings(graph.interner, ^type_delta, member_type, bindings))
+        }
+    }
+    loop variant in nominal.variants {
+        if !foundation.type_is_none(variant.payload_type) {
+            payload: variant.payload_type
+            member_type2: shared3.type_resolve_member_type(^type_delta, graph, nominal, payload)
+            parts.push(shared3.inference_substitute_type_bindings(graph.interner, ^type_delta, member_type2, bindings))
+        }
+    }
+    parts
+}
+
+// A struct or enum declared `#Linear`.
+nominal_linear: fn(nominal: shared3.RegistrationNominal) -> Bool {
+    if nominal.source == .SourceAST(item) {
+        if item == .Struct(definition) { return definition.is_linear }
+        if item == .Enum(definition) { return definition.is_linear }
+    }
+    false
+}
+
+// The most type instances one sema_copy_holds_declared walk visits.
+DECLARED_WALK: 256
+
+// Why a record that holds a `#!Copy` value can't be copied, through its
+// first stored field that is or holds one, named by the field and its type as
+// the record's source writes them. A write window is "a mutable view": its
+// carrier is a Core-private type no reason names. None for a value with no
+// such field (an enum, a list).
+never_copy_field_why: fn(type_delta: ^[foundation.InternerDelta], holder: String, ty: foundation.TypeID, graph: shared3.RegistrationGraph, caller: Int) -> String? {
+    row: shared3.fork_row_at(^type_delta, ty, graph, caller) ?? return None
+    nominal: graph.modules[row.module_index].nominals[row.row]
+    bindings: shared3.generic_bindings(graph.interner, type_delta, nominal, ty).bindings
+    loop field in nominal.fields {
+        if field.computed { skip }
+        member_type: shared3.type_resolve_member_type(^type_delta, graph, nominal, field.ty)
+        part: shared3.inference_substitute_type_bindings(graph.interner, ^type_delta, member_type, bindings)
+        ^seen: [String]{}
+        if !shared3.holds_declared(^type_delta, part, graph, caller, ^seen, marker_hooks.MarkerHook.Copy) { skip }
+        part_name: foundation.type_name(foundation.types_syntax(graph.interner, type_delta, part))
+        what: if {
+            shared3.ownership_is_window_type(graph.interner, type_delta, part) -> "a mutable view"
+            foundation.types_kind(graph.interner, type_delta, part) == foundation.TypeKind.Fn -> "a `{part_name}`"
+            declares_at(^type_delta, part, graph, caller, marker_hooks.MarkerHook.Copy) -> "a `#!Copy` `{part_name}`"
+            else -> "a `{part_name}` that holds a `#!Copy` value"
+        }
+        return Val("`{holder}` holds field `{field.symbol.name}`, {what}, which moves and never copies")
+    }
+    None
+}
+
+// Whether `ty` itself is declared with the marker that reaches `hook`: a
+// struct or enum by its own declaration, a builtin carrier by its Core one,
+// a tagged value by its type's, or a `#!Copy fn(...)` type.
+declares_at: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, graph: shared3.RegistrationGraph, caller: Int, hook: marker_hooks.MarkerHook) -> Bool {
+    kind: foundation.types_kind(graph.interner, type_delta, ty)
+    if kind == foundation.TypeKind.Tagged {
+        inner: type_i_ds.types_a_type(graph.interner, type_delta, ty)
+        return declares_at(^type_delta, inner, graph, caller, hook)
+    }
+    if hook == marker_hooks.MarkerHook.Copy && kind == foundation.TypeKind.Fn { return shared3.type_id_is_unique_fn(graph.interner, type_delta, ty) }
+    row: shared3.fork_row_at(^type_delta, ty, graph, caller) ?? return shared3.carrier_declares(graph.interner, type_delta, ty, hook)
+    shared3.nominal_declares(graph.interner.names, graph.modules[row.module_index].nominals[row.row], hook)
+}
+
+diagnostic2: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], facts: shared3.Facts, span: foundation.Span) -> foundation.Diagnostic? {
+    if facts.accepted || !facts.complete { return None }
+    shown: foundation.type_name(foundation.types_syntax(type_table, type_delta, facts.source))
+    if {
+        facts.resource -> Val(shared3.error2("E0211", span, "`{shown}` can't be copied", "a resource owns one cleanup duty; copying it would create two owners that could close the same handle", "move it instead with `.move()`, or acquire a second resource"))
+        collections.sema_collection_is_iter(type_table, type_delta, facts.source) -> Val(shared3.error2("E0211", span, "`{shown}` can't be copied", "an Iter hands out each of its items once from one cursor, and a copy would need a second cursor over the same items", "move it instead with `.move()`, or make a second Iter from where its items come from, such as another `.lazy()` of their List"))
+        else -> Val(shared3.error2("E0211", span, "`{shown}` can't be copied", "copy needs a value made only of duplicable parts; this type holds something Jet can't duplicate — a function value, a trait value, or a type from outside Jet", "move it instead with `.move()` if this is its last use, or change the type so every part can be copied"))
+    }
+}
+
+shared3: module {
+Intent: enum {
+    Explicit,
+    Clone,
+    Materialize,
+}
+
+Lowering: enum {
+    ExplicitCopy,
+    Clone,
+    MaterializeView,
+}
+
+MemoryKind: enum {
+    NoEvent,
+    Allocation,
+    RetainRelease,
+}
+
+Facts: struct {
+    source: foundation.TypeID,
+    target: foundation.TypeID,
+    intent: Intent,
+    lowering: Lowering,
+    materializes_view: Bool,
+    observable_clock: Bool,
+    memory: MemoryKind,
+    resource: Bool,
+    holds_resource: Bool,
+    copyable: Bool,
+    cloneable: Bool,
+    accepted: Bool,
+    complete: Bool,
+}
+
+Event: struct {
+    span: foundation.Span,
+    facts: Facts,
+}
+
+// NameTable id 0 is the empty key, which no instantiation has, so each column
+// starts with its row.
+walk3: fn() -> Walk {
+    Walk{
+        active: [String]{},
+        keys: names_mod.name_table_sized(16),
+        finished: [WalkRow?]{None},
+        tainted: false,
+        table: false,
+        visits: 0,
+        low: 0,
+        path_ids: [String]{},
+        path_keys: [Int]{},
+        path_index: [Int]{},
+        path_self: [Bool]{},
+        pending: [Int]{-1},
+        scc: [SccMember]{},
+        noncopy_param: "",
+    }
+}
+
+// The untainted copy facts of every non-generic, non-trait nominal, by
+// registration row (`rows[module_index][row]`). They are computed once per
+// program tables, with one shared table walk, which settles recursive
+// nominals. A None row (generic, trait or tainted) is walked by each query.
+// `close` holds every nominal row's sema_copy_nominal_has_impl(…, "Close")
+// answer, which the walk and the ownership Close-owner check read once per
+// visited nominal.
+FactsTable: struct {
+    rows: [[TypeFacts?]],
+    close: [[{known: Bool, value: Bool}]],
+    nominal_views: [U32:Bool]{[U32:Bool]{}},
+}
+
+facts_table_empty: fn() -> FactsTable {
+    FactsTable{rows: [[TypeFacts?]]{}, close: [[{known: Bool, value: Bool}]]{}}
+}
+
+facts_table_threads: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, threads: threads_mod.CompilerThreads) -> FactsTable {
+    ^weights: [Int]{}
+    ^work: 0
+    loop module_index in 0..<graph.modules.len() {
+        count: graph.modules[module_index].nominals.len()
+        weights.push(count)
+        work += count
+    }
+    workers: threads_mod.compiler_threads_admit(threads, weights.len(), work, CLOSE_MIN_NOMINALS_PER_THREAD, 0, 0)
+    ^close: [[{known: Bool, value: Bool}]]{}
+    if workers <= 1 { close = close_range(graph, 0, graph.modules.len()) } else {
+        ^parts: close_parts(^type_delta, graph, threads_mod.compiler_threads_partition(weights, workers), 0)
+        parts.reverse()
+        loop parts.len() > 0 {
+            part: parts.pop() ?? break
+            close.extend(^^part)
+        }
+    }
+    sema_copy_finish_table(^type_delta, graph, ^^close)
+}
+
+facts_table: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph) -> FactsTable {
+    ^close: [[{known: Bool, value: Bool}]]{}
+    loop module_index in 0..<graph.modules.len() {
+        close.push(([loop nominal in graph.modules[module_index].nominals { nominal_has_impl(^type_delta, graph, nominal, "Close") }]))
+    }
+    sema_copy_finish_table(^type_delta, graph, ^^close)
+}
+
+table_facts: fn(table: FactsTable, row: RegistrationRowRef) -> TypeFacts? {
+    if row.module_index >= table.rows.len() || row.row >= table.rows[row.module_index].len() {
+        return None
+    }
+    table.rows[row.module_index][row.row].copy()
+}
+
+// Whether the nominal at `row` implements Close: the table's answer, or a
+// scan of the graph's impls when the table has no such row (an empty table
+// before the program facts are computed).
+nominal_close: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, table: FactsTable, nominal: RegistrationNominal, row: RegistrationRowRef) -> {known: Bool, value: Bool} {
+    if row.module_index < table.close.len() && row.row < table.close[row.module_index].len() {
+        return table.close[row.module_index][row.row]
+    }
+    nominal_has_impl(^type_delta, graph, nominal, "Close")
+}
+
+// Whether `ty` is a builtin head (`Atomic<Int>`) whose Core declaration
+// carries the marker that reaches `hook` (builtin_carrier_declares).
+carrier_declares: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID, hook: marker_hooks.MarkerHook) -> Bool {
+    if foundation.types_kind(type_table, type_delta, ty) == foundation.TypeKind.Apply { return builtin_carriers.builtin_carrier_declares(type_i_ds.types_a_name_text(type_table, type_delta, ty), hook) }
+    false
+}
+
+named_is_core: fn(name: String) -> Bool {
+    // CoreModuleExports is the canonical closed Core type surface. The
+    // language carriers the checker types itself have no module export row
+    // (Compiler/Prelude/Intrinsics.rows lists them), nor do the process
+    // handles; all other Core names come from the generated table.
+    if core_modules.intrinsic_type_named(name) || process_handle_type(name) { return true }
+    core_modules.core_type_modules(name).len() > 0
+}
+
+tag2: fn(table: foundation.Interner, delta: [foundation.InternerDelta], ty: foundation.TypeID) -> foundation.TagMarker {
+    side: foundation.types_side(table, delta, ty)
+    if delta.len() > 0 { return foundation.delta_tag_of(table, delta[0], side) }
+    foundation.type_tag_of(table, side)
+}
+
+scalar_kind: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID, kind: foundation.TypeKind) -> Bool {
+    if kind == {
+        .Int | .Float | .Float32 | .Char | .Bool | .IntN | .Measure | .Never -> true
+        .Quantity | .InlineRange -> copyable_scalar(type_table, type_delta, type_i_ds.types_a_type(type_table, type_delta, ty))
+        .Tagged -> !sema_copy_tag_blocks(tag2(type_table, type_delta, ty)) && copyable_scalar(type_table, type_delta, type_i_ds.types_a_type(type_table, type_delta, ty))
+        .Apply -> foundation.types_child_count(type_table, type_delta, ty) == 1 && ownership_head_is(type_table, type_delta, ty, "Ptr")
+        .Named -> ty == foundation.TYPE_ID_UNIT || ownership_head_is(type_table, type_delta, ty, "IOOperation")
+        .String | .List | .Map | .Shared | .Option | .Result | .Fn | .TraitObject | .Tuple | .FixedList | .Union | .Case -> false
+    }
+}
+
+// The scalar rule spells `IOOperation` and `Unit` bare, so a program type of
+// either name meets it too, alone or inside a shape the rule reads through.
+scalar_names_core: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
+    if foundation.types_kind(type_table, type_delta, ty) == {
+        .Named -> ty == foundation.TYPE_ID_UNIT || ownership_head_is(type_table, type_delta, ty, "IOOperation")
+        .Tuple -> {
+            loop index in 0..<foundation.types_child_count(type_table, type_delta, ty) {
+                if !foundation.type_child_is_type(foundation.TypeKind.Tuple, index) { skip }
+                child: type_i_ds.types_child_type(type_table, type_delta, ty, index)
+                if scalar_names_core(type_table, type_delta, child) { return true }
+            }
+            false
+        }
+        .Tagged | .Quantity | .InlineRange -> scalar_names_core(type_table, type_delta, type_i_ds.types_a_type(type_table, type_delta, ty))
+        .Int | .Float | .Float32 | .Char | .Bool | .IntN | .Measure | .Never | .Apply | .String | .List | .Map | .Shared | .Option | .Result | .Fn | .TraitObject | .FixedList | .Union | .Case -> false
+    }
+}
+
+// The representation-only rule (sema_ownership_type_is_copy) read in the
+// module of `environment`, the one form a body check asks it in: a program
+// type that takes a name the rule reads as Core's scalar is judged by its own
+// declaration instead (sema_copy_is_copy), so it is not plain here.
+scope_type_is_copy: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, environment: ScopeEnvironment, program: ProgramTables) -> Bool {
+    if !ownership_type_is_copy(program.registration_graph.interner, ^type_delta, ty) { return false }
+    !scalar_names_core(program.registration_graph.interner, type_delta, ty) || !program_names_core_scalar(^type_delta, ty, program.registration_graph, type_module_row(program.registration_graph, environment.module_identity))
+}
+
+// A `View<T>` lends its owner's elements: its byte copy windows the same
+// buffer, uncounted, so it is the same work as its move and owes no cleanup.
+// An owning position that keeps one keeps a borrow, and how long that borrow
+// may live is the view checks' judgment (ViewOutlivesOwner), never a copy
+// duty. Its type facts stay non-copyable, since a type holding a view still
+// has a borrowed form. A string view is carried as its String, and a
+// `ViewMut` is exclusive (`#!Copy`): neither lends this way.
+lends_view: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
+    element: sema_copy_view_element(type_table, type_delta, ty) ?? return false
+    !sema_copy_string_element(type_table, type_delta, element)
+}
+
+generic_bindings: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], nominal: RegistrationNominal, actual: foundation.TypeID) -> {bindings: [InferenceBinding], complete: Bool} {
+    if nominal.generic_params.len() == 0 {
+        return {bindings: [InferenceBinding]{}, complete: true}
+    }
+    if foundation.types_kind(type_table, type_delta, actual) != foundation.TypeKind.Apply || foundation.types_child_count(type_table, type_delta, actual) != nominal.generic_params.len() {
+        return {bindings: [InferenceBinding]{}, complete: false}
+    }
+    parameters: inference_registration_params(nominal.generic_params)
+    args: ownership_type_args(type_table, type_delta, actual)
+    {bindings: inference_bindings_for_type_args(parameters, args), complete: true}
+}
+
+// Whether an impl of the trait spelled `trait_name` targets `nominal`: an
+// `impl` block in the nominal's own body (`Stream: struct { impl Close {…} }`),
+// or an impl whose declared trait name or registered trait symbol spells it,
+// and whose target resolves to the nominal. With the registration index built,
+// only that name's impl rows are read (the same rows the full scan would
+// accept, in the same order); before then every impl is scanned. The graph
+// and its impl rows are read in place. No impl found is a known answer when the nominal's package
+// registered in full (sema_registration_package_settled), so one package's
+// registration error under keep-going leaves every other package's
+// copy facts known.
+nominal_has_impl: fn(type_delta: ^[foundation.InternerDelta],
+    graph: RegistrationGraph,
+    nominal: RegistrationNominal,
+    trait_name: String,
+) -> {known: Bool, value: Bool} {
+    if nominal.source == .SourceAST(item) {
+        loop block in registration_item_trait_blocks(item) {
+            if graph_name_text(graph, block.trait_name) == trait_name || graph_name_text(graph, block.trait_name).ends_with(".{trait_name}") {
+                return {known: true, value: true}
+            }
+        }
+    }
+    if graph.impl_traits_indexed {
+        if registration_impl_trait_name_slot(graph, trait_name) == .Val(found) {
+            loop impl_row in graph.impl_trait_name_buckets[found] {
+                target_matches: type_graph_impl_matches_nominal(^type_delta, graph, graph.modules[impl_row.module_index].impls[impl_row.row], nominal) ?? skip
+                if target_matches { return {known: true, value: true} }
+            }
+        }
+        return {known: registration_package_settled(graph, nominal.symbol.module_identity), value: false}
+    }
+    loop graph_module in graph.modules {
+        loop implementation in graph_module.impls {
+            ^trait_matches: false
+            if implementation.trait_name == .Val(implementation_trait) {
+                if implementation_trait == trait_name { trait_matches = true }
+            }
+            if implementation.trait_symbol == .Val(trait_symbol) {
+                if trait_symbol.name == trait_name { trait_matches = true }
+            }
+            if !trait_matches { skip }
+            target_matches: type_graph_impl_matches_nominal(^type_delta, graph, implementation, nominal) ?? skip
+            if target_matches { return {known: true, value: true} }
+        }
+    }
+    {known: registration_package_settled(graph, nominal.symbol.module_identity), value: false}
+}
+
+// Whether `param` is bounded by the trait named `bound_name`. A bound is a
+// registered trait id, so only a graph carries one.
+generic_bound: fn(param: foundation.TGenericParam, bound_name: String, graph: RegistrationGraph) -> Bool {
+    loop bound in param.bounds {
+        if foundation.symbol_key_names(types_mod.symbol_table_key(graph.symbols, bound), bound_name) { return true }
+    }
+    false
+}
+
+type_facts: fn(type_delta: ^[foundation.InternerDelta],
+    ty: foundation.TypeID,
+    graph: RegistrationGraph,
+    table: FactsTable,
+    caller: Int,
+    generic_params: [foundation.TGenericParam],
+    walk: ^Walk,
+) -> TypeFacts {
+    kind: foundation.types_kind(graph.interner, type_delta, ty)
+    if generic_params.len() > 0 && (kind == foundation.TypeKind.Named || kind == foundation.TypeKind.Never) && generic_param_facts(type_delta, ty, generic_params, graph) == .Val(facts) {
+        if walk.noncopy_param != "" && ownership_head_is(graph.interner, type_delta, ty, walk.noncopy_param) {
+            return type_facts_known(false, false, false, false, false, true)
+        }
+        return facts
+    }
+    if kind == {
+        .Never | .Int | .Float | .Bool | .IntN | .Float32 | .Char | .Measure -> type_facts_known(true, true, false, false, false, true)
+        .String -> type_facts_known(false, true, true, false, false, true)
+        .Case -> {
+            payload: type_i_ds.types_b_type(graph.interner, type_delta, ty)
+            type_facts(^type_delta, payload, graph, table, caller, generic_params, ^walk)
+        }
+        .List | .FixedList -> {
+            inner: type_i_ds.types_a_type(graph.interner, type_delta, ty)
+            nested: type_facts(^type_delta, inner, graph, table, caller, generic_params, ^walk)
+            facts_holding(type_facts_known(false, nested.cloneable, true, nested.observable_clock, false, nested.complete), nested.holds_resource)
+        }
+        .Map -> {
+            key: type_i_ds.types_a_type(graph.interner, type_delta, ty)
+            value: type_i_ds.types_b_type(graph.interner, type_delta, ty)
+            key_facts: type_facts(^type_delta, key, graph, table, caller, generic_params, ^walk)
+            value_facts: type_facts(^type_delta, value, graph, table, caller, generic_params, ^walk)
+            facts_holding(type_facts_known(false, key_facts.cloneable && value_facts.cloneable, true, key_facts.observable_clock || value_facts.observable_clock, false, key_facts.complete && value_facts.complete), key_facts.holds_resource || value_facts.holds_resource)
+        }
+        .Shared -> {
+            inner: type_i_ds.types_a_type(graph.interner, type_delta, ty)
+            nested: type_facts(^type_delta, inner, graph, table, caller, generic_params, ^walk)
+            type_facts_known(false, true, true, nested.observable_clock, false, nested.complete)
+        }
+        .Option -> {
+            inner: type_i_ds.types_a_type(graph.interner, type_delta, ty)
+            nested: type_facts(^type_delta, inner, graph, table, caller, generic_params, ^walk)
+            facts_holding(type_facts_known(false, nested.cloneable, nested.heap, nested.observable_clock, false, nested.complete), nested.holds_resource)
+        }
+        .Result -> {
+            ok: type_i_ds.types_a_type(graph.interner, type_delta, ty)
+            err: type_i_ds.types_b_type(graph.interner, type_delta, ty)
+            ok_facts: type_facts(^type_delta, ok, graph, table, caller, generic_params, ^walk)
+            err_facts: type_facts(^type_delta, err, graph, table, caller, generic_params, ^walk)
+            facts_holding(type_facts_known(false, ok_facts.cloneable && err_facts.cloneable, ok_facts.heap || err_facts.heap, ok_facts.observable_clock || err_facts.observable_clock, false, ok_facts.complete && err_facts.complete), ok_facts.holds_resource || err_facts.holds_resource)
+        }
+        // A plain function type promises its copy, which copies each capture
+        // under its own law (spec: "Copying a function value copies its
+        // captures"); a `#Once` value never copies, and neither does one
+        // whose type or owned captures forbid copying (`#!Copy fn`,
+        // FunctionCallMetadata `unique`).
+        .Fn -> {
+            copies: expr_call_flags(graph.interner, type_delta, ty) == 0
+            facts_holding(type_facts_known(false, copies, false, false, false, true), !copies)
+        }
+        .TraitObject -> type_facts_known(false, false, true, false, false, true)
+        .Tuple | .Union -> {
+            ^copyable: kind == foundation.TypeKind.Tuple
+            ^cloneable: true
+            ^heap: false
+            ^clock: false
+            ^complete: true
+            ^holds: false
+            loop index in 0..<foundation.types_child_count(graph.interner, type_delta, ty) {
+                if !foundation.type_child_is_type(kind, index) { skip }
+                child: type_i_ds.types_child_type(graph.interner, type_delta, ty, index)
+                nested: type_facts(^type_delta, child, graph, table, caller, generic_params, ^walk)
+                copyable = copyable && nested.copyable
+                cloneable = cloneable && nested.cloneable
+                heap = heap || nested.heap
+                clock = clock || nested.observable_clock
+                complete = complete && nested.complete
+                holds = holds || nested.holds_resource
+            }
+            facts_holding(type_facts_known(copyable, cloneable, heap, clock, false, complete), holds)
+        }
+        .InlineRange | .Quantity -> {
+            base: type_i_ds.types_a_type(graph.interner, type_delta, ty)
+            nested: type_facts(^type_delta, base, graph, table, caller, generic_params, ^walk)
+            facts_holding(type_facts_known(nested.copyable, nested.cloneable, nested.heap, nested.observable_clock, false, nested.complete), nested.holds_resource)
+        }
+        .Tagged -> {
+            inner: type_i_ds.types_a_type(graph.interner, type_delta, ty)
+            nested: type_facts(^type_delta, inner, graph, table, caller, generic_params, ^walk)
+            blocked: sema_copy_tag_blocks(tag2(graph.interner, type_delta, ty))
+            facts_holding(type_facts_known(!blocked && nested.copyable, nested.cloneable, nested.heap, nested.observable_clock, false, nested.complete), nested.holds_resource)
+        }
+        .Named -> {
+            name: type_i_ds.types_a_name_text(graph.interner, type_delta, ty)
+            named_facts(^type_delta, ty, name, graph, table, caller, generic_params, ^walk)
+        }
+        .Apply -> {
+            name: type_i_ds.types_a_name_text(graph.interner, type_delta, ty)
+            args: ownership_type_args(graph.interner, type_delta, ty)
+            apply_facts(^type_delta, ty, name, args, graph, table, caller, generic_params, ^walk)
+        }
+    }
 }
 
 // The one move-equivalence judgment: `ty` is plain data (SemaCopyTypeFacts
@@ -1215,52 +1269,52 @@ sema_copy_apply_facts: fn(type_delta: ^[InternerDelta],
 // is written. The registry-free scalars and tuples answer first
 // (sema_copy_scope_type_is_copy); a nominal, a tagged or applied type walks
 // its facts.
-sema_copy_is_copy: fn(type_delta: ^[InternerDelta], ty: TypeID, env: SemaScopeEnvironment, program: SemaProgramTables, generic_params: [TGenericParam]) -> Bool {
-    if sema_copy_scope_type_is_copy(^type_delta, ty, env, program) { return true }
-    if sema_copy_lends_view(program.registration_graph.interner, type_delta, ty) { return true }
-    if types_view(program.registration_graph.interner, type_delta, ty) == {
-        .Named(_) | .Never | .Apply(_, _) | .Tuple(_) | .Tagged(_, _) -> {
-            caller: sema_type_module_row(program.registration_graph, env.module_identity)
-            ^walk: sema_copy_walk()
-            facts: sema_copy_type_facts(^type_delta, ty, program.registration_graph, program.copy_facts, caller, generic_params, ^walk)
+is_copy2: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, env: ScopeEnvironment, program: ProgramTables, generic_params: [foundation.TGenericParam]) -> Bool {
+    if scope_type_is_copy(^type_delta, ty, env, program) { return true }
+    if lends_view(program.registration_graph.interner, type_delta, ty) { return true }
+    if foundation.types_kind(program.registration_graph.interner, type_delta, ty) == {
+        .Named | .Never | .Apply | .Tuple | .Tagged -> {
+            caller: type_module_row(program.registration_graph, env.module_identity)
+            ^walk: walk3()
+            facts: type_facts(^type_delta, ty, program.registration_graph, program.copy_facts, caller, generic_params, ^walk)
             facts.complete && facts.copyable
         }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .FixedList(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+        .Int | .Float | .Bool | .String | .Char | .List | .Map | .Shared | .Option | .Result | .FixedList | .Fn | .TraitObject | .IntN | .InlineRange | .Float32 | .Union | .Case | .Quantity | .Measure -> false
     }
 }
 
-sema_copy_classify: fn(type_delta: ^[InternerDelta],
-    source: TypeID,
-    intent: SemaCopyIntent,
-    env: SemaScopeEnvironment,
-    program: SemaProgramTables,
-    generic_params: [TGenericParam],
+classify: fn(type_delta: ^[foundation.InternerDelta],
+    source: foundation.TypeID,
+    intent: Intent,
+    env: ScopeEnvironment,
+    program: ProgramTables,
+    generic_params: [foundation.TGenericParam],
     string_view: Bool,
-) -> SemaCopyFacts {
-    owned: sema_copy_owned_view_type(program.registration_graph.interner, ^type_delta, source, string_view)
+) -> Facts {
+    owned: owned_view_type(program.registration_graph.interner, ^type_delta, source, string_view)
     materializes_view: owned.materialized
     graph: program.registration_graph
-    caller: sema_type_module_row(graph, env.module_identity)
-    ^source_walk: sema_copy_walk()
-    source_facts: sema_copy_type_facts(^type_delta, source, program.registration_graph, program.copy_facts, caller, generic_params, ^source_walk)
+    caller: type_module_row(graph, env.module_identity)
+    ^source_walk: walk3()
+    source_facts: type_facts(^type_delta, source, program.registration_graph, program.copy_facts, caller, generic_params, ^source_walk)
     // Only a materialized view copies into a different type; otherwise the
     // target is the source and its facts are the ones just walked.
     ^target_facts: source_facts
     if materializes_view {
-        ^target_walk: sema_copy_walk()
-        target_facts = sema_copy_type_facts(^type_delta, owned.ty, program.registration_graph, program.copy_facts, caller, generic_params, ^target_walk)
+        ^target_walk: walk3()
+        target_facts = type_facts(^type_delta, owned.ty, program.registration_graph, program.copy_facts, caller, generic_params, ^target_walk)
     }
     lowering: if {
-        materializes_view -> SemaCopyLowering.MaterializeView
-        intent == SemaCopyIntent.Explicit -> SemaCopyLowering.ExplicitCopy
-        else -> SemaCopyLowering.Clone
+        materializes_view -> Lowering.MaterializeView
+        intent == Intent.Explicit -> Lowering.ExplicitCopy
+        else -> Lowering.Clone
     }
     accepted: source_facts.complete && target_facts.complete && !source_facts.resource && (source_facts.copyable || target_facts.cloneable)
-    memory: if types_view(program.registration_graph.interner, type_delta, owned.ty) == {
-        .Shared(_) -> SemaCopyMemoryKind.RetainRelease
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> if target_facts.heap { SemaCopyMemoryKind.Allocation } else { SemaCopyMemoryKind.NoEvent }
+    memory: if foundation.types_kind(program.registration_graph.interner, type_delta, owned.ty) == {
+        .Shared -> MemoryKind.RetainRelease
+        .Int | .Float | .Bool | .String | .Char | .List | .Map | .Option | .Result | .Fn | .Named | .Never | .Apply | .TraitObject | .Tuple | .FixedList | .IntN | .InlineRange | .Float32 | .Tagged | .Union | .Case | .Quantity | .Measure -> if target_facts.heap { MemoryKind.Allocation } else { MemoryKind.NoEvent }
     }
-    SemaCopyFacts{
+    Facts{
         source: source,
         target: owned.ty.copy(),
         intent: intent,
@@ -1282,105 +1336,56 @@ sema_copy_classify: fn(type_delta: ^[InternerDelta],
 // `Shared<T>` copy shares its `T`, so it reaches none; `[T]` and a struct
 // that stores a `T` reach `T`. Each call to the generic code decides with
 // its type argument (GenericDuties.jet).
-sema_copy_generic_reach: fn(type_delta: ^[InternerDelta], ty: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables, generic_params: [TGenericParam]) -> [SemaCrossingGenericReach] {
+generic_reach: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, environment: ScopeEnvironment, program: ProgramTables, generic_params: [foundation.TGenericParam]) -> [CrossingGenericReach] {
     graph: program.registration_graph
-    if generic_params.len() == 0 || !sema_ownership_type_mentions_generic(graph.interner, type_delta, ty, generic_params) {
-        return [SemaCrossingGenericReach]{}
+    if generic_params.len() == 0 || !ownership_type_mentions_generic(graph.interner, type_delta, ty, generic_params) {
+        return [CrossingGenericReach]{}
     }
-    caller: sema_type_module_row(graph, environment.module_identity)
-    head: if types_view(graph.interner, type_delta, ty) == .Named(_) { type_written_head(types_syntax(graph.interner, type_delta, ty)) } else { "" }
+    caller: type_module_row(graph, environment.module_identity)
+    head: if foundation.types_kind(graph.interner, type_delta, ty) == foundation.TypeKind.Named { type_i_ds.types_a_name_text(graph.interner, type_delta, ty) } else { "" }
     [loop param in generic_params {
-        if !sema_ownership_type_mentions_generic_named(graph.interner, type_delta, ty, generic_params, param.name) { skip }
-        ^walk: sema_copy_walk()
+        if !ownership_type_mentions_generic_named(graph.interner, type_delta, ty, generic_params, param.name) { skip }
+        ^walk: walk3()
         walk.noncopy_param = param.name.copy()
-        facts: sema_copy_type_facts(^type_delta, ty, graph, program.copy_facts, caller, generic_params, ^walk)
+        facts: type_facts(^type_delta, ty, graph, program.copy_facts, caller, generic_params, ^walk)
         if !facts.complete || facts.cloneable { skip }
-        SemaCrossingGenericReach{param: param.name.copy(), whole: head == param.name}
+        CrossingGenericReach{param: param.name.copy(), whole: head == param.name}
     }]
 }
 
-// The fact a copy sema makes that the source never writes records: `hidden`
-// (Share or Materialize) when the copy allocates and walks data because its
-// type's clone deep-copies (a String, List or Map, or a value holding one),
-// else Scalar: a bitwise copy or a Shared handle's reference-count bump,
-// which costs a loop nothing worth naming.
-sema_copy_hidden_fact: fn(facts: SemaCopyFacts, hidden: CopyFact) -> CopyFact {
-    if facts.memory == SemaCopyMemoryKind.Allocation { return hidden.copy() }
-    CopyFact.Scalar
-}
-
 // sema_copy_hidden_fact for a copy of a `ty` value that is no view.
-sema_copy_hidden_fact_of: fn(type_delta: ^[InternerDelta], ty: TypeID, hidden: CopyFact, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, generic_params: [TGenericParam]) -> CopyFact {
-    sema_copy_hidden_fact(sema_copy_classify(^type_delta, ty, SemaCopyIntent.Clone, environment, program, generic_params, false), hidden)
+hidden_fact_of: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, hidden: foundation.CopyFact, program: ProgramTables, environment: ScopeEnvironment, check: BodyCheck, generic_params: [foundation.TGenericParam]) -> foundation.CopyFact {
+    hidden_fact(classify(^type_delta, ty, Intent.Clone, environment, program, generic_params, false), hidden)
 }
 
-sema_copy_fork_row_at: fn(type_delta: ^[InternerDelta], ty: TypeID, graph: SemaRegistrationGraph, caller: Int) -> SemaRegistrationRowRef? {
-    name: if types_view(graph.interner, type_delta, ty) == {
-        .Never -> "Never"
-        .Named(found) -> found
-        .Apply(found, _) -> found
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
-            return None
-        }
-    }
-    resolved: sema_type_graph_lookup_symbol_at(^type_delta, graph, caller, name)
-    row: sema_type_lookup_nominal_row(graph, resolved, name, caller) ?? return None
-    kind: graph.modules[row.module_index].nominals[row.row].kind
-    if kind != SemaRegistrationNominalKind.Struct && kind != SemaRegistrationNominalKind.Enum {
+fork_row_at: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, graph: RegistrationGraph, caller: Int) -> RegistrationRowRef? {
+    kind: foundation.types_kind(graph.interner, type_delta, ty)
+    if kind != foundation.TypeKind.Named && kind != foundation.TypeKind.Apply && kind != foundation.TypeKind.Never { return None }
+    name: type_i_ds.types_a_name_text(graph.interner, type_delta, ty)
+    resolved: type_graph_lookup_symbol_at(^type_delta, graph, caller, name)
+    row: type_lookup_nominal_row(graph, resolved, name, caller) ?? return None
+    nominal_kind: graph.modules[row.module_index].nominals[row.row].kind
+    if nominal_kind != RegistrationNominalKind.Struct && nominal_kind != RegistrationNominalKind.Enum {
         return None
     }
     Val(row)
 }
 
-// The part types a copy of `nominal` rebuilds, with `ty`'s arguments bound:
-// a struct's stored fields (a computed field stores nothing), or each enum
-// variant's payload.
-sema_copy_fork_parts: fn(type_delta: ^[InternerDelta], nominal: SemaRegistrationNominal, ty: TypeID, graph: SemaRegistrationGraph) -> [TypeID] {
-    bindings: sema_copy_generic_bindings(graph.interner, type_delta, nominal, ty).bindings
-    ^parts: [TypeID]{}
-    loop field in nominal.fields {
-        if !field.computed {
-            member_type: sema_type_resolve_member_type(^type_delta, graph, nominal, field.ty)
-            parts.push(sema_inference_substitute_type_bindings(graph.interner, ^type_delta, member_type, bindings))
-        }
-    }
-    loop variant in nominal.variants {
-        if !type_is_none(variant.payload_type) {
-            payload: variant.payload_type
-            member_type2: sema_type_resolve_member_type(^type_delta, graph, nominal, payload)
-            parts.push(sema_inference_substitute_type_bindings(graph.interner, ^type_delta, member_type2, bindings))
-        }
-    }
-    parts
-}
-
-// A struct or enum declared `#Linear`.
-sema_copy_nominal_linear: fn(nominal: SemaRegistrationNominal) -> Bool {
-    if nominal.source == .SourceAST(item) {
-        if item == .Struct(definition) { return definition.is_linear }
-        if item == .Enum(definition) { return definition.is_linear }
-    }
-    false
-}
-
 // A struct or enum declared with the Prelude type marker that reaches `hook`
 // (`#Linear`, `#!Copy`, `#Local`). The marker is found by its declared
 // identity: a marker a module declares under the same name reaches no hook.
-sema_copy_nominal_declares: fn(ast_names: NameTable, nominal: SemaRegistrationNominal, hook: MarkerHook) -> Bool {
-    if hook == MarkerHook.Linear { return sema_copy_nominal_linear(nominal) }
+nominal_declares: fn(ast_names: names_mod.NameTable, nominal: RegistrationNominal, hook: marker_hooks.MarkerHook) -> Bool {
+    if hook == marker_hooks.MarkerHook.Linear { return nominal_linear(nominal) }
     if nominal.source == .SourceAST(item) {
         if item == .Struct(definition) {
-            return sema_marker_with_hook(ast_names, definition.type_markers, hook) != None
+            return marker_with_hook(ast_names, definition.type_markers, hook) != None
         }
         if item == .Enum(definition) {
-            return sema_marker_with_hook(ast_names, definition.type_markers, hook) != None
+            return marker_with_hook(ast_names, definition.type_markers, hook) != None
         }
     }
     false
 }
-
-// The most type instances one sema_copy_holds_declared walk visits.
-SEMA_COPY_DECLARED_WALK: 256
 
 // Whether a value of `ty` is or holds, at any depth, a value of a type
 // declared with the marker that reaches `hook` (sema_copy_nominal_declares,
@@ -1391,39 +1396,46 @@ SEMA_COPY_DECLARED_WALK: 256
 // `seen` holds each instance walked once; a nominal whose parts grow its own
 // arguments without end (`Node<T>` holding a `Node<[T]>`) stops at
 // SEMA_COPY_DECLARED_WALK instances.
-sema_copy_holds_declared: fn(type_delta: ^[InternerDelta], ty: TypeID, graph: SemaRegistrationGraph, caller: Int, seen: ^[String], hook: MarkerHook) -> Bool {
-    if types_view(graph.interner, type_delta, ty) == {
-        .Named(_) | .Never | .Apply(_, _) -> {
-            row: sema_copy_fork_row_at(^type_delta, ty, graph, caller) ?? return sema_copy_carrier_declares(graph.interner, type_delta, ty, hook)
+holds_declared: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, graph: RegistrationGraph, caller: Int, seen: ^[String], hook: marker_hooks.MarkerHook) -> Bool {
+    kind: foundation.types_kind(graph.interner, type_delta, ty)
+    if kind == {
+        .Named | .Never | .Apply -> {
+            row: fork_row_at(^type_delta, ty, graph, caller) ?? return carrier_declares(graph.interner, type_delta, ty, hook)
             nominal: graph.modules[row.module_index].nominals[row.row]
-            if sema_copy_nominal_declares(graph.interner.names, nominal, hook) { return true }
-            shown: type_name(types_syntax(graph.interner, type_delta, ty))
-            if seen.contains(shown) || seen.len() >= SEMA_COPY_DECLARED_WALK { return false }
+            if nominal_declares(graph.interner.names, nominal, hook) { return true }
+            shown: foundation.type_name(foundation.types_syntax(graph.interner, type_delta, ty))
+            if seen.contains(shown) || seen.len() >= DECLARED_WALK { return false }
             seen.push(shown)
-            loop part in sema_copy_fork_parts(^type_delta, nominal, ty, graph) {
-                if sema_copy_holds_declared(^type_delta, part, graph, caller, ^seen, hook) { return true }
+            loop part in fork_parts(^type_delta, nominal, ty, graph) {
+                if holds_declared(^type_delta, part, graph, caller, ^seen, hook) { return true }
             }
             false
         }
-        .List(inner) | .FixedList(inner, _) | .Option(inner) | .Tagged(_, inner) -> sema_copy_holds_declared(^type_delta, inner, graph, caller, ^seen, hook)
-        .Result(ok, err) -> sema_copy_holds_declared(^type_delta, ok, graph, caller, ^seen, hook) || sema_copy_holds_declared(^type_delta, err, graph, caller, ^seen, hook)
-        .Map(key, _, value) -> sema_copy_holds_declared(^type_delta, key, graph, caller, ^seen, hook) || sema_copy_holds_declared(^type_delta, value, graph, caller, ^seen, hook)
-        .Tuple(fields) -> {
-            loop field in fields {
-                if sema_copy_holds_declared(^type_delta, field.ty, graph, caller, ^seen, hook) { return true }
+        .List | .FixedList | .Option | .Tagged | .Result | .Map -> {
+            first: type_i_ds.types_a_type(graph.interner, type_delta, ty)
+            if holds_declared(^type_delta, first, graph, caller, ^seen, hook) { return true }
+            if kind != foundation.TypeKind.Result && kind != foundation.TypeKind.Map { return false }
+            second: type_i_ds.types_b_type(graph.interner, type_delta, ty)
+            holds_declared(^type_delta, second, graph, caller, ^seen, hook)
+        }
+        .Tuple -> {
+            loop index in 0..<foundation.types_child_count(graph.interner, type_delta, ty) {
+                if !foundation.type_child_is_type(foundation.TypeKind.Tuple, index) { skip }
+                child: type_i_ds.types_child_type(graph.interner, type_delta, ty, index)
+                if holds_declared(^type_delta, child, graph, caller, ^seen, hook) { return true }
             }
             false
         }
-        .Fn(_, _, _, _, metadata, _) -> hook == MarkerHook.Copy && function_metadata_is_unique(metadata)
-        .Int | .Float | .Bool | .String | .Char | .Shared(_) | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+        .Fn -> hook == marker_hooks.MarkerHook.Copy && type_id_is_unique_fn(graph.interner, type_delta, ty)
+        .Int | .Float | .Bool | .String | .Char | .Shared | .TraitObject | .IntN | .InlineRange | .Float32 | .Union | .Case | .Quantity | .Measure -> false
     }
 }
 
 // `sema_copy_holds_declared` from a checked scope.
-sema_copy_holds_declared_in: fn(type_delta: ^[InternerDelta], ty: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables, hook: MarkerHook) -> Bool {
+holds_declared_in: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, environment: ScopeEnvironment, program: ProgramTables, hook: marker_hooks.MarkerHook) -> Bool {
     graph: program.registration_graph
     ^seen: [String]{}
-    sema_copy_holds_declared(^type_delta, ty, graph, sema_type_module_row(graph, environment.module_identity), ^seen, hook)
+    holds_declared(^type_delta, ty, graph, type_module_row(graph, environment.module_identity), ^seen, hook)
 }
 
 // Whether a value of `ty` acts when it goes: a resource or a value holding
@@ -1432,30 +1444,30 @@ sema_copy_holds_declared_in: fn(type_delta: ^[InternerDelta], ty: TypeID, enviro
 // temporary directory (removed when its owner drops) or a `#Linear`
 // carrier such as a task handle (its duty speaks for it). A binding of one is
 // used by being held, so it is no unused binding (L0101).
-sema_copy_acts_when_dropped: fn(type_delta: ^[InternerDelta], ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, generic_params: [TGenericParam]) -> Bool {
-    if sema_copy_carrier_declares(program.registration_graph.interner, type_delta, ty, MarkerHook.Linear) { return true }
+acts_when_dropped: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: BodyCheck, generic_params: [foundation.TGenericParam]) -> Bool {
+    if carrier_declares(program.registration_graph.interner, type_delta, ty, marker_hooks.MarkerHook.Linear) { return true }
     graph: program.registration_graph
-    caller: sema_type_module_row(graph, environment.module_identity)
-    if types_view(graph.interner, type_delta, ty) == {
-        .Int | .Float | .Bool | .IntN(_, _) | .Float32 | .Char | .String | .Fn(_, _, _, _, _, _) -> return false
-        .Named(_) | .Apply(_, _) | .Never -> {
-            name: type_written_head(types_syntax(graph.interner, type_delta, ty))
+    caller: type_module_row(graph, environment.module_identity)
+    if foundation.types_kind(graph.interner, type_delta, ty) == {
+        .Int | .Float | .Bool | .IntN | .Float32 | .Char | .String | .Fn -> return false
+        .Named | .Apply | .Never -> {
+            name: type_i_ds.types_a_name_text(graph.interner, type_delta, ty)
             if name == "SharedGuard" { return true }
-            if types_view(graph.interner, type_delta, ty) == .Named(_) && builtin_carrier_named(name) && !builtin_carrier_declares(name, MarkerHook.Copy) {
+            if foundation.types_kind(graph.interner, type_delta, ty) == foundation.TypeKind.Named && foundation.builtin_carrier_named(name) && !builtin_carriers.builtin_carrier_declares(name, marker_hooks.MarkerHook.Copy) {
                 return true
             }
-            if sema_type_resolve_nominal_row_at(^type_delta, graph, ty, caller) == .Val(row) {
-                if sema_type_provider_close_owner(graph, graph.modules[row.module_index].nominals[row.row]) {
+            if type_resolve_nominal_row_at(^type_delta, graph, ty, caller) == .Val(row) {
+                if type_provider_close_owner(graph, graph.modules[row.module_index].nominals[row.row]) {
                     return true
                 }
-            } else if ir_runtime_handle_row(name) == .Val(handle_row) && IR_RUNTIME_HANDLES[handle_row].runtime.ends_with("Owner") {
+            } else if foundation.ir_runtime_handle_row(name) == .Val(handle_row) && foundation.IR_RUNTIME_HANDLES[handle_row].runtime.ends_with("Owner") {
                 return true
             }
         }
-        .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+        .List | .Map | .Shared | .Option | .Result | .TraitObject | .Tuple | .FixedList | .InlineRange | .Tagged | .Union | .Case | .Quantity | .Measure -> {}
     }
-    ^walk: sema_copy_walk()
-    facts: sema_copy_type_facts(^type_delta, ty, program.registration_graph, program.copy_facts, caller, generic_params, ^walk)
+    ^walk: walk3()
+    facts: type_facts(^type_delta, ty, program.registration_graph, program.copy_facts, caller, generic_params, ^walk)
     facts.resource || facts.holds_resource
 }
 
@@ -1463,97 +1475,52 @@ sema_copy_acts_when_dropped: fn(type_delta: ^[InternerDelta], ty: TypeID, progra
 // is refused for its duty, whatever else it holds. One that is or holds a
 // `#!Copy` value is refused for that marker, unless it is itself a
 // resource, whose own reason says more.
-sema_copy_refusal: fn(type_delta: ^[InternerDelta], facts: SemaCopyFacts, span: Span, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Diagnostic? {
+refusal2: fn(type_delta: ^[foundation.InternerDelta], facts: Facts, span: foundation.Span, environment: ScopeEnvironment, program: ProgramTables) -> foundation.Diagnostic? {
     if facts.accepted || !facts.complete { return None }
-    shown: type_name(types_syntax(program.registration_graph.interner, type_delta, facts.source))
+    shown: foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, facts.source))
     fix: "move it instead with `.move()`; a second one has to come from wherever this one came from"
     graph: program.registration_graph
-    found: sema_copy_fork_row_at(^type_delta, facts.source, graph, sema_type_module_row(graph, environment.module_identity))
-    if sema_copy_holds_declared_in(^type_delta, facts.source, environment, program, MarkerHook.Linear) {
-        if found == .Val(row) && sema_copy_nominal_linear(graph.modules[row.module_index].nominals[row.row]) {
-            return Val(sema_error("E0211", span, "`{shown}` can't be copied", "`{shown}` is `#Linear`: it carries one duty that has to be done exactly once, and a copy would let that duty be done twice", fix))
+    found: fork_row_at(^type_delta, facts.source, graph, type_module_row(graph, environment.module_identity))
+    if holds_declared_in(^type_delta, facts.source, environment, program, marker_hooks.MarkerHook.Linear) {
+        if found == .Val(row) && nominal_linear(graph.modules[row.module_index].nominals[row.row]) {
+            return Val(error2("E0211", span, "`{shown}` can't be copied", "`{shown}` is `#Linear`: it carries one duty that has to be done exactly once, and a copy would let that duty be done twice", fix))
         }
-        return Val(sema_error("E0211", span, "`{shown}` can't be copied", "it holds a `#Linear` value, which carries one duty that has to be done exactly once, and a copy would let that duty be done twice", fix))
+        return Val(error2("E0211", span, "`{shown}` can't be copied", "it holds a `#Linear` value, which carries one duty that has to be done exactly once, and a copy would let that duty be done twice", fix))
     }
-    if facts.resource || !sema_copy_holds_declared_in(^type_delta, facts.source, environment, program, MarkerHook.Copy) {
-        return sema_copy_diagnostic(program.registration_graph.interner, type_delta, facts, span)
+    if facts.resource || !holds_declared_in(^type_delta, facts.source, environment, program, marker_hooks.MarkerHook.Copy) {
+        return diagnostic2(program.registration_graph.interner, type_delta, facts, span)
     }
-    caller: sema_type_module_row(graph, environment.module_identity)
-    if sema_copy_declares_at(^type_delta, facts.source, graph, caller, MarkerHook.Copy) {
-        return Val(sema_error("E0211", span, "`{shown}` can't be copied", "`{shown}` is `#!Copy`: its values move and never copy", fix))
+    caller: type_module_row(graph, environment.module_identity)
+    if declares_at(^type_delta, facts.source, graph, caller, marker_hooks.MarkerHook.Copy) {
+        return Val(error2("E0211", span, "`{shown}` can't be copied", "`{shown}` is `#!Copy`: its values move and never copy", fix))
     }
-    why: sema_copy_never_copy_field_why(^type_delta, shown, facts.source, graph, caller) ?? "it holds a `#!Copy` value, which moves and never copies"
-    Val(sema_error("E0211", span, "`{shown}` can't be copied", why, fix))
-}
-
-// Why a record that holds a `#!Copy` value can't be copied, through its
-// first stored field that is or holds one, named by the field and its type as
-// the record's source writes them. A write window is "a mutable view": its
-// carrier is a Core-private type no reason names. None for a value with no
-// such field (an enum, a list).
-sema_copy_never_copy_field_why: fn(type_delta: ^[InternerDelta], holder: String, ty: TypeID, graph: SemaRegistrationGraph, caller: Int) -> String? {
-    row: sema_copy_fork_row_at(^type_delta, ty, graph, caller) ?? return None
-    nominal: graph.modules[row.module_index].nominals[row.row]
-    bindings: sema_copy_generic_bindings(graph.interner, type_delta, nominal, ty).bindings
-    loop field in nominal.fields {
-        if field.computed { skip }
-        member_type: sema_type_resolve_member_type(^type_delta, graph, nominal, field.ty)
-        part: sema_inference_substitute_type_bindings(graph.interner, ^type_delta, member_type, bindings)
-        ^seen: [String]{}
-        if !sema_copy_holds_declared(^type_delta, part, graph, caller, ^seen, MarkerHook.Copy) { skip }
-        part_name: type_name(types_syntax(graph.interner, type_delta, part))
-        what: if {
-            sema_ownership_is_window_type(graph.interner, type_delta, part) -> "a mutable view"
-            types_view(graph.interner, type_delta, part) == .Fn(_, _, _, _, _, _) -> "a `{part_name}`"
-            sema_copy_declares_at(^type_delta, part, graph, caller, MarkerHook.Copy) -> "a `#!Copy` `{part_name}`"
-            else -> "a `{part_name}` that holds a `#!Copy` value"
-        }
-        return Val("`{holder}` holds field `{field.symbol.name}`, {what}, which moves and never copies")
-    }
-    None
-}
-
-// Whether `ty` itself is declared with the marker that reaches `hook`: a
-// struct or enum by its own declaration, a builtin carrier by its Core one,
-// a tagged value by its type's, or a `#!Copy fn(...)` type.
-sema_copy_declares_at: fn(type_delta: ^[InternerDelta], ty: TypeID, graph: SemaRegistrationGraph, caller: Int, hook: MarkerHook) -> Bool {
-    if types_view(graph.interner, type_delta, ty) == .Tagged(_, inner) { return sema_copy_declares_at(^type_delta, inner, graph, caller, hook) }
-    if hook == MarkerHook.Copy && types_view(graph.interner, type_delta, ty) == .Fn(_, _, _, _, metadata, _) { return function_metadata_is_unique(metadata) }
-    row: sema_copy_fork_row_at(^type_delta, ty, graph, caller) ?? return sema_copy_carrier_declares(graph.interner, type_delta, ty, hook)
-    sema_copy_nominal_declares(graph.interner.names, graph.modules[row.module_index].nominals[row.row], hook)
+    why: never_copy_field_why(^type_delta, shown, facts.source, graph, caller) ?? "it holds a `#!Copy` value, which moves and never copies"
+    Val(error2("E0211", span, "`{shown}` can't be copied", why, fix))
 }
 
 // Why a value holding a duty can't be copied out of its place: the duty is a
 // resource's cleanup or a `#Linear` value's job.
-sema_copy_place_duty_why: fn(type_delta: ^[InternerDelta], ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> String {
-    if sema_copy_holds_declared_in(^type_delta, ty, environment, program, MarkerHook.Linear) {
+place_duty_why: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: BodyCheck) -> String {
+    if holds_declared_in(^type_delta, ty, environment, program, marker_hooks.MarkerHook.Linear) {
         return "it holds a `#Linear` value, whose one duty has one owner; this position takes an owned value, so the copy and the place would both owe that duty"
     }
-    if sema_copy_holds_declared_in(^type_delta, ty, environment, program, MarkerHook.Copy) {
+    if holds_declared_in(^type_delta, ty, environment, program, marker_hooks.MarkerHook.Copy) {
         return "it is or holds a `#!Copy` value, which moves and never copies; this position takes an owned value"
     }
     "it holds a resource, which has one cleanup owner; this position takes an owned value, so the copy and the place would both close the same resource"
 }
 
-sema_copy_diagnostic: fn(type_table: Interner, type_delta: [InternerDelta], facts: SemaCopyFacts, span: Span) -> Diagnostic? {
-    if facts.accepted || !facts.complete { return None }
-    shown: type_name(types_syntax(type_table, type_delta, facts.source))
-    if {
-        facts.resource -> Val(sema_error("E0211", span, "`{shown}` can't be copied", "a resource owns one cleanup duty; copying it would create two owners that could close the same handle", "move it instead with `.move()`, or acquire a second resource"))
-        else -> Val(sema_error("E0211", span, "`{shown}` can't be copied", "copy needs a value made only of duplicable parts; this type holds something Jet can't duplicate — a function value, a trait value, or a type from outside Jet", "move it instead with `.move()` if this is its last use, or change the type so every part can be copied"))
-    }
-}
-
-sema_copy_effect_name: fn(facts: SemaCopyFacts) -> String? {
+effect_name2: fn(facts: Facts) -> String? {
     if facts.observable_clock { Val("Time") } else { None }
 }
 
-sema_copy_memory_operation: fn(type_table: Interner, type_delta: [InternerDelta], facts: SemaCopyFacts) -> String? {
+memory_operation: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], facts: Facts) -> String? {
     if !facts.accepted { return None }
-    prefix: if facts.intent == SemaCopyIntent.Explicit { "`copy`" } else { "implicit copy" }
+    prefix: if facts.intent == Intent.Explicit { "`copy`" } else { "implicit copy" }
     if facts.memory == {
-        .RetainRelease -> Val("{prefix} of `{type_name(types_syntax(type_table, type_delta, facts.target))}` retains a shared reference")
-        .Allocation -> Val("{prefix} of `{type_name(types_syntax(type_table, type_delta, facts.target))}` allocates owned heap data")
+        .RetainRelease -> Val("{prefix} of `{foundation.type_name(foundation.types_syntax(type_table, type_delta, facts.target))}` retains a shared reference")
+        .Allocation -> Val("{prefix} of `{foundation.type_name(foundation.types_syntax(type_table, type_delta, facts.target))}` allocates owned heap data")
         .NoEvent -> None
     }
+}
 }

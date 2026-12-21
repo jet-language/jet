@@ -1,36 +1,45 @@
+use {
+    derivation_store
+    derivation_store.[add]
+    derivation_types
+    derivations_mod: derivations
+    evidence
+    evidence.[record_validate]
+}
+
 // Pure EvidenceReport operations reused from origin/port/compiler.
-EVIDENCE_REPORT_SCHEMA: "jet.evidence"
+SCHEMA: "jet.evidence"
 
-EVIDENCE_REPORT_VERSION: U16{3}
+REPORT_VERSION: U16{3}
 
-EVIDENCE_REPORT_MAGIC: "JETEVID3"
+MAGIC: "JETEVID3"
 
 EvidenceReport: struct {
     schema_version: U16,
-    identity: EvidenceIdentity,
-    producer: EvidenceProducerKind,
-    source: EvidenceSource,
-    build: EvidenceBuild,
-    revision: EvidenceRevision,
-    records: [EvidenceRecord],
-    derivations: DerivationStore,
-    attachments: [EvidenceAttachment],
-    diagnostics: [EvidenceDiagnostic],
-    completeness: EvidenceCompleteness,
+    identity: evidence.Identity,
+    producer: evidence.ProducerKind,
+    source: evidence.Source,
+    build: evidence.Build,
+    revision: evidence.Revision,
+    records: [evidence.Record2],
+    derivations: derivation_store.DerivationStore,
+    attachments: [evidence.Attachment],
+    diagnostics: [evidence.Diagnostic2],
+    completeness: evidence.Completeness,
 }
 
 EvidenceProjection: struct {
     evidence_id: String,
     claim_id: String,
-    kind: EvidenceKind,
-    facet: EvidenceFacet,
-    producer: EvidenceProducerKind,
-    expectation: EvidenceExpectation,
-    outcome: EvidenceOutcome,
-    source: EvidenceSource,
-    completeness: EvidenceCompleteness,
-    chain: [EvidenceChainLink],
-    derivation: DerivationRef?,
+    kind: evidence.Kind2,
+    facet: evidence.Facet,
+    producer: evidence.ProducerKind,
+    expectation: evidence.Expectation,
+    outcome: evidence.Outcome,
+    source: evidence.Source,
+    completeness: evidence.Completeness,
+    chain: [evidence.ChainLink],
+    derivation: common.DerivationRef?,
 }
 
 #Error
@@ -41,15 +50,10 @@ EvidenceMergeError: enum {
     RecordConflict(String),
     MissingDerivation(evidence_id: String, derivation_id: String),
     InvalidDerivation(String),
-    InvalidExpectation(expectation: EvidenceExpectation, outcome: EvidenceOutcome),
+    InvalidExpectation(expectation: evidence.Expectation, outcome: evidence.Outcome),
 }
 
-#Error
-EvidenceCodecError: struct {
-    message: String,
-}
-
-evidence_producer_name: fn(value: EvidenceProducerKind) -> String {
+evidence_producer_name: fn(value: evidence.ProducerKind) -> String {
     if value == {
         .Test -> "jet-test"
         .Prove -> "jet-prove"
@@ -58,7 +62,7 @@ evidence_producer_name: fn(value: EvidenceProducerKind) -> String {
     }
 }
 
-evidence_kind_name: fn(value: EvidenceKind) -> String {
+evidence_kind_name: fn(value: evidence.Kind2) -> String {
     if value == {
         .Unit -> "unit"
         .Contract -> "contract"
@@ -68,7 +72,7 @@ evidence_kind_name: fn(value: EvidenceKind) -> String {
     }
 }
 
-evidence_facet_name: fn(value: EvidenceFacet) -> String {
+evidence_facet_name: fn(value: evidence.Facet) -> String {
     if value == {
         .All -> "all"
         .Refinements -> "refinements"
@@ -82,22 +86,22 @@ evidence_facet_name: fn(value: EvidenceFacet) -> String {
     }
 }
 
-evidence_facet_for_kind: fn(kind: EvidenceKind) -> EvidenceFacet {
-    if kind == EvidenceKind.Contract { EvidenceFacet.Contracts } else { EvidenceFacet.Tests }
+evidence_facet_for_kind: fn(kind: evidence.Kind2) -> evidence.Facet {
+    if kind == evidence.Kind2.Contract { evidence.Facet.Contracts } else { evidence.Facet.Tests }
 }
 
-evidence_outcome_from_test_state: fn(state: Int) -> EvidenceOutcome? {
+evidence_outcome_from_test_state: fn(state: Int) -> evidence.Outcome? {
     if state == {
-        0 -> Val(EvidenceOutcome.Passed)
-        1 -> Val(EvidenceOutcome.Failed)
-        2 -> Val(EvidenceOutcome.Skipped)
-        3 -> Val(EvidenceOutcome.Unavailable)
-        4 -> Val(EvidenceOutcome.Error)
+        0 -> Val(evidence.Outcome.Passed)
+        1 -> Val(evidence.Outcome.Failed)
+        2 -> Val(evidence.Outcome.Skipped)
+        3 -> Val(evidence.Outcome.Unavailable)
+        4 -> Val(evidence.Outcome.Error)
         else -> None
     }
 }
 
-evidence_outcome_test_state: fn(value: EvidenceOutcome) -> Int? {
+evidence_outcome_test_state: fn(value: evidence.Outcome) -> Int? {
     if value == {
         .Passed -> Val(0)
         .Failed -> Val(1)
@@ -108,8 +112,8 @@ evidence_outcome_test_state: fn(value: EvidenceOutcome) -> Int? {
     }
 }
 
-evidence_expectation_code: fn(value: EvidenceExpectation) -> Int {
-    if value == EvidenceExpectation.Ordinary { 0 } else { 1 }
+evidence_expectation_code: fn(value: evidence.Expectation) -> Int {
+    if value == evidence.Expectation.Ordinary { 0 } else { 1 }
 }
 
 evidence_merge_error_text: fn(error: EvidenceMergeError) -> String {
@@ -120,17 +124,17 @@ evidence_merge_error_text: fn(error: EvidenceMergeError) -> String {
         .RecordConflict(id) -> "evidence record conflict for {id}"
         .MissingDerivation(id, reason) -> "evidence record {id} references missing derivation {reason}"
         .InvalidDerivation(message) -> "invalid derivation: {message}"
-        .InvalidExpectation(expectation, outcome) -> evidence_expectation_error_text(EvidenceExpectationError.InvalidOutcome{expectation: expectation, outcome: outcome})
+        .InvalidExpectation(expectation, outcome) -> evidence.expectation_error_text(evidence.ExpectationError.InvalidOutcome{expectation: expectation, outcome: outcome})
     }
 }
 
-evidence_merge_error_from_expectation: fn(error: EvidenceExpectationError) -> EvidenceMergeError {
+evidence_merge_error_from_expectation: fn(error: evidence.ExpectationError) -> EvidenceMergeError {
     if error == {
         .InvalidOutcome(expectation, outcome) -> EvidenceMergeError.InvalidExpectation{expectation: expectation, outcome: outcome}
     }
 }
 
-evidence_completeness_code: fn(value: EvidenceCompleteness) -> Int {
+evidence_completeness_code: fn(value: evidence.Completeness) -> Int {
     if value == {
         .Complete -> 0
         .Incomplete(_) -> 1
@@ -138,7 +142,7 @@ evidence_completeness_code: fn(value: EvidenceCompleteness) -> Int {
     }
 }
 
-evidence_completeness_state: fn(value: EvidenceCompleteness) -> String {
+evidence_completeness_state: fn(value: evidence.Completeness) -> String {
     if value == {
         .Complete -> "complete"
         .Incomplete(_) -> "incomplete"
@@ -146,7 +150,7 @@ evidence_completeness_state: fn(value: EvidenceCompleteness) -> String {
     }
 }
 
-evidence_completeness_reason: fn(value: EvidenceCompleteness) -> String? {
+evidence_completeness_reason: fn(value: evidence.Completeness) -> String? {
     if value == {
         .Complete -> None
         .Incomplete(reason) -> Val(reason)
@@ -154,98 +158,98 @@ evidence_completeness_reason: fn(value: EvidenceCompleteness) -> String? {
     }
 }
 
-evidence_completeness_merge: fn(value: ^EvidenceCompleteness, other: EvidenceCompleteness) {
+evidence_completeness_merge: fn(value: ^evidence.Completeness, other: evidence.Completeness) {
     if evidence_completeness_code(other) > evidence_completeness_code(value) { value = other.copy() }
 }
 
-evidence_source_empty: fn() -> EvidenceSource {
-    EvidenceSource{path: "", line: U32{0}, column: U32{0}}
+evidence_source_empty: fn() -> evidence.Source {
+    evidence.Source{path: "", line: U32{0}, column: U32{0}}
 }
 
-evidence_build_empty: fn() -> EvidenceBuild {
-    EvidenceBuild{toolchain: "", target: "", profile: ""}
+evidence_build_empty: fn() -> evidence.Build {
+    evidence.Build{toolchain: "", target: "", profile: ""}
 }
 
-evidence_revision_empty: fn() -> EvidenceRevision {
-    EvidenceRevision{source: "", build: "", revision: ""}
+evidence_revision_empty: fn() -> evidence.Revision {
+    evidence.Revision{source: "", build: "", revision: ""}
 }
 
 // Reuse the identical canonical derivation framed hash.
-evidence_identity_for_record: fn(report_id: String, claim_id: String, producer: EvidenceProducerKind, kind: EvidenceKind, source: EvidenceSource, count: U64, detail: String) -> EvidenceIdentity {
-    ^state: DerivationHashState{first: U64{0xcbf29ce484222325}, second: U64{0x9e3779b185ebca87}}
-    derivation_hash_frame(^state, report_id)
-    derivation_hash_frame(^state, claim_id)
-    derivation_hash_frame(^state, evidence_producer_name(producer))
-    derivation_hash_frame(^state, evidence_kind_name(kind))
-    derivation_hash_frame(^state, source.path)
-    derivation_hash_frame(^state, source.line.to_string())
-    derivation_hash_frame(^state, source.column.to_string())
-    derivation_hash_frame(^state, count.to_string())
-    derivation_hash_frame(^state, detail)
-    EvidenceIdentity{report_id: report_id.copy(), claim_id: claim_id.copy(), evidence_id: derivation_hash_hex(state)}
+evidence_identity_for_record: fn(report_id: String, claim_id: String, producer: evidence.ProducerKind, kind: evidence.Kind2, source: evidence.Source, count: U64, detail: String) -> evidence.Identity {
+    ^state: derivations_mod.DerivationHashState{first: U64{0xcbf29ce484222325}, second: U64{0x9e3779b185ebca87}}
+    derivations_mod.derivation_hash_frame(^state, report_id)
+    derivations_mod.derivation_hash_frame(^state, claim_id)
+    derivations_mod.derivation_hash_frame(^state, evidence_producer_name(producer))
+    derivations_mod.derivation_hash_frame(^state, evidence_kind_name(kind))
+    derivations_mod.derivation_hash_frame(^state, source.path)
+    derivations_mod.derivation_hash_frame(^state, source.line.to_string())
+    derivations_mod.derivation_hash_frame(^state, source.column.to_string())
+    derivations_mod.derivation_hash_frame(^state, count.to_string())
+    derivations_mod.derivation_hash_frame(^state, detail)
+    evidence.Identity{report_id: report_id.copy(), claim_id: claim_id.copy(), evidence_id: derivations_mod.derivation_hash_hex(state)}
 }
 
-evidence_record_new: fn(identity: EvidenceIdentity, kind: EvidenceKind, producer: EvidenceProducerKind, outcome: EvidenceOutcome, count: U64, source: EvidenceSource, build: EvidenceBuild, revision: EvidenceRevision) -> EvidenceRecord {
+evidence_record_new: fn(identity: evidence.Identity, kind: evidence.Kind2, producer: evidence.ProducerKind, outcome: evidence.Outcome, count: U64, source: evidence.Source, build: evidence.Build, revision: evidence.Revision) -> evidence.Record2 {
     completeness: if {
-        outcome == EvidenceOutcome.Unavailable -> EvidenceCompleteness.Unavailable{reason: "producer unavailable"}
-        evidence_outcome_is_incomplete(outcome) -> EvidenceCompleteness.Incomplete{reason: evidence_outcome_name(outcome)}
-        else -> EvidenceCompleteness.Complete
+        outcome == evidence.Outcome.Unavailable -> evidence.Completeness.Unavailable{reason: "producer unavailable"}
+        evidence.outcome_is_incomplete(outcome) -> evidence.Completeness.Incomplete{reason: evidence.outcome_name(outcome)}
+        else -> evidence.Completeness.Complete
     }
-    EvidenceRecord{identity: identity.copy(), kind: kind, facet: evidence_facet_for_kind(kind), producer: producer, outcome: outcome, expectation: EvidenceExpectation.Ordinary, count: count, source: source.copy(), build: build.copy(), revision: revision.copy(), detail: "", attachments: [EvidenceAttachment]{}, diagnostics: [EvidenceDiagnostic]{}, completeness: completeness, chain: [EvidenceChainLink]{}, derivation: None}
+    evidence.Record2{identity: identity.copy(), kind: kind, facet: evidence_facet_for_kind(kind), producer: producer, outcome: outcome, expectation: evidence.Expectation.Ordinary, count: count, source: source.copy(), build: build.copy(), revision: revision.copy(), detail: "", attachments: [evidence.Attachment]{}, diagnostics: [evidence.Diagnostic2]{}, completeness: completeness, chain: [evidence.ChainLink]{}, derivation: None}
 }
 
-evidence_record_set_expectation: fn(record: ^EvidenceRecord, expectation: EvidenceExpectation) EvidenceExpectationError! {
-    evidence_expectation_validate(expectation, record.outcome)!
+evidence_record_set_expectation: fn(record: ^evidence.Record2, expectation: evidence.Expectation) evidence.ExpectationError! {
+    evidence.expectation_validate(expectation, record.outcome)!
     record.expectation = expectation
     return
 }
 
-evidence_record_with_expectation: fn(record: ^^EvidenceRecord, expectation: EvidenceExpectation) -> EvidenceRecord EvidenceExpectationError! {
+evidence_record_with_expectation: fn(record: ^^evidence.Record2, expectation: evidence.Expectation) -> evidence.Record2 evidence.ExpectationError! {
     ^value: record
     evidence_record_set_expectation(^value, expectation)!
     Ok(value)
 }
 
-evidence_record_set_derivation: fn(record: ^EvidenceRecord, derivation: DerivationRecord) {
-    record.derivation = Val(derivation_record_reference(derivation))
+evidence_record_set_derivation: fn(record: ^evidence.Record2, derivation: common.DerivationRecord) {
+    record.derivation = Val(derivations_mod.derivation_record_reference(derivation))
 }
 
-evidence_record_checked_derivation: fn(record: EvidenceRecord) -> DerivationRecord {
-    method: if record.kind == EvidenceKind.Property { DerivationMethod.SampledAgreement } else { DerivationMethod.RecordedExecution }
-    ^value: derivation_record(record.identity.evidence_id, record.identity.claim_id, evidence_producer_name(record.producer), method, "evidence-record", [String]{record.identity.claim_id.copy(), record.identity.evidence_id.copy()}, derivation_identity(record.revision.source, record.revision.build, record.revision.revision, record.build.target))
-    if evidence_outcome_is_incomplete(record.outcome) || record.outcome == EvidenceOutcome.Unchecked {
-        value.disposition = DerivationDisposition.Unavailable
+evidence_record_checked_derivation: fn(record: evidence.Record2) -> common.DerivationRecord {
+    method: if record.kind == evidence.Kind2.Property { derivation_types.DerivationMethod.SampledAgreement } else { derivation_types.DerivationMethod.RecordedExecution }
+    ^value: derivations_mod.derivation_record(record.identity.evidence_id, record.identity.claim_id, evidence_producer_name(record.producer), method, "evidence-record", [String]{record.identity.claim_id.copy(), record.identity.evidence_id.copy()}, derivations_mod.derivation_identity(record.revision.source, record.revision.build, record.revision.revision, record.build.target))
+    if evidence.outcome_is_incomplete(record.outcome) || record.outcome == evidence.Outcome.Unchecked {
+        value.disposition = derivation_types.DerivationDisposition.Unavailable
     }
     value
 }
 
-evidence_report_new: fn(report_id: String, producer: EvidenceProducerKind, source: EvidenceSource, build: EvidenceBuild, revision: EvidenceRevision) -> EvidenceReport {
-    EvidenceReport{schema_version: EVIDENCE_REPORT_VERSION, identity: EvidenceIdentity{report_id: report_id.copy(), claim_id: "", evidence_id: ""}, producer: producer, source: source.copy(), build: build.copy(), revision: revision.copy(), records: [EvidenceRecord]{}, derivations: derivation_store_new(), attachments: [EvidenceAttachment]{}, diagnostics: [EvidenceDiagnostic]{}, completeness: EvidenceCompleteness.Complete}
+report_new: fn(report_id: String, producer: evidence.ProducerKind, source: evidence.Source, build: evidence.Build, revision: evidence.Revision) -> EvidenceReport {
+    EvidenceReport{schema_version: REPORT_VERSION, identity: evidence.Identity{report_id: report_id.copy(), claim_id: "", evidence_id: ""}, producer: producer, source: source.copy(), build: build.copy(), revision: revision.copy(), records: [evidence.Record2]{}, derivations: derivation_store.store_new(), attachments: [evidence.Attachment]{}, diagnostics: [evidence.Diagnostic2]{}, completeness: evidence.Completeness.Complete}
 }
 
-evidence_report_derivation: fn(report: EvidenceReport, reference: DerivationRef) -> DerivationRecord? {
-    derivation_store_record(report.derivations, reference)
+report_derivation: fn(report: EvidenceReport, reference: common.DerivationRef) -> common.DerivationRecord? {
+    derivation_store.store_record(report.derivations, reference)
 }
 
 // Interns `derivation` in the report's relation, kept in canonical id order.
-evidence_report_intern_derivation: fn(report: ^EvidenceReport, derivation: ^^DerivationRecord) -> DerivationRef EvidenceMergeError! {
-    if derivation_store_add(^report.derivations, derivation) == {
+intern_derivation: fn(report: ^EvidenceReport, derivation: ^^common.DerivationRecord) -> common.DerivationRef EvidenceMergeError! {
+    if add(^report.derivations, derivation) == {
         .Ok(reference) -> {
-            derivation_store_sort(^report.derivations)
+            derivation_store.sort(^report.derivations)
             Ok(reference)
         }
         .Err(error) -> Err(EvidenceMergeError.InvalidDerivation(error.message.copy()))
     }
 }
 
-evidence_report_add_record_with_derivation: fn(report: ^EvidenceReport, record: ^^EvidenceRecord, derivation: ^^DerivationRecord) EvidenceMergeError! {
+add_record_with_derivation: fn(report: ^EvidenceReport, record: ^^evidence.Record2, derivation: ^^common.DerivationRecord) EvidenceMergeError! {
     ^value: record
-    value.derivation = Val(evidence_report_intern_derivation(^report, derivation)!)
-    evidence_report_add_record(^report, value)!
+    value.derivation = Val(intern_derivation(^report, derivation)!)
+    add_record(^report, value)!
 }
 
-evidence_report_add_record: fn(report: ^EvidenceReport, record: ^^EvidenceRecord) EvidenceMergeError! {
-    if evidence_record_validate(record) == {
+add_record: fn(report: ^EvidenceReport, record: ^^evidence.Record2) EvidenceMergeError! {
+    if record_validate(record) == {
         .Err(error) -> return Err(evidence_merge_error_from_expectation(error))
         .Ok(_) -> {}
     }
@@ -254,8 +258,8 @@ evidence_report_add_record: fn(report: ^EvidenceReport, record: ^^EvidenceRecord
     }
     if record.derivation == {
         .Val(reference) -> {
-            derivation: evidence_report_derivation(report, reference) ?? return Err(EvidenceMergeError.MissingDerivation{evidence_id: record.identity.evidence_id.copy(), derivation_id: reference.id.copy()})
-            if derivation.identity != derivation_identity(record.revision.source, record.revision.build, record.revision.revision, record.build.target) {
+            derivation: report_derivation(report, reference) ?? return Err(EvidenceMergeError.MissingDerivation{evidence_id: record.identity.evidence_id.copy(), derivation_id: reference.id.copy()})
+            if derivation.identity != derivations_mod.derivation_identity(record.revision.source, record.revision.build, record.revision.revision, record.build.target) {
                 return Err(EvidenceMergeError.InvalidDerivation("derivation {derivation.id} provenance does not match evidence {record.identity.evidence_id}"))
             }
         }
@@ -272,12 +276,12 @@ evidence_report_add_record: fn(report: ^EvidenceReport, record: ^^EvidenceRecord
     evidence_completeness_merge(^report.completeness, record.completeness)
     report.records.push(record)
     report.records = [loop fresh_item in report.records { fresh_item.copy() }]
-    report.records.sort_by(fn(left: EvidenceRecord, right: EvidenceRecord) { evidence_record_order(left, right) })
+    report.records.sort_by(fn(left: evidence.Record2, right: evidence.Record2) { evidence_record_order(left, right) })
     return
 }
 
-evidence_report_try_from_records: fn(report_id: String, records: ^^[EvidenceRecord], derivations: ^^[DerivationRecord]) -> EvidenceReport EvidenceMergeError! {
-    ^report: evidence_report_new(report_id, EvidenceProducerKind.Test, evidence_source_empty(), evidence_build_empty(), evidence_revision_empty())
+try_from_records: fn(report_id: String, records: ^^[evidence.Record2], derivations: ^^[common.DerivationRecord]) -> EvidenceReport EvidenceMergeError! {
+    ^report: report_new(report_id, evidence.ProducerKind.Test, evidence_source_empty(), evidence_build_empty(), evidence_revision_empty())
     if records.len() > 0 {
         report.producer = records[0].producer
         report.source = records[0].source.copy()
@@ -285,26 +289,26 @@ evidence_report_try_from_records: fn(report_id: String, records: ^^[EvidenceReco
         report.revision = records[0].revision.copy()
     }
     loop derivation_item in derivations {
-        _: evidence_report_intern_derivation(^report, derivation_item)!
+        _: intern_derivation(^report, derivation_item)!
     }
     loop record_item in records {
-        if record_item.derivation != None { evidence_report_add_record(^report, record_item)! } else {
+        if record_item.derivation != None { add_record(^report, record_item)! } else {
             derivation: evidence_record_checked_derivation(record_item)
-            evidence_report_add_record_with_derivation(^report, record_item, derivation)!
+            add_record_with_derivation(^report, record_item, derivation)!
         }
     }
     Ok(report)
 }
 
-evidence_report_is_complete: fn(report: EvidenceReport) -> Bool {
-    if report.completeness != EvidenceCompleteness.Complete { return false }
+is_complete: fn(report: EvidenceReport) -> Bool {
+    if report.completeness != evidence.Completeness.Complete { return false }
     loop record in report.records {
-        if record.completeness != EvidenceCompleteness.Complete { return false }
+        if record.completeness != evidence.Completeness.Complete { return false }
     }
     true
 }
 
-evidence_report_query: fn(report: EvidenceReport, claim_id: String?) -> [EvidenceProjection] {
+report_query: fn(report: EvidenceReport, claim_id: String?) -> [EvidenceProjection] {
     ^rows: [EvidenceProjection]{}
     loop record in report.records {
         if claim_id == {
@@ -319,13 +323,13 @@ evidence_report_query: fn(report: EvidenceReport, claim_id: String?) -> [Evidenc
     rows
 }
 
-evidence_projection_from_record: fn(record: EvidenceRecord) -> EvidenceProjection {
+evidence_projection_from_record: fn(record: evidence.Record2) -> EvidenceProjection {
     ^chain: record.chain.copy()
-    chain.sort_by(fn(left: EvidenceChainLink, right: EvidenceChainLink) { evidence_chain_order(left, right) })
+    chain.sort_by(fn(left: evidence.ChainLink, right: evidence.ChainLink) { evidence_chain_order(left, right) })
     EvidenceProjection{evidence_id: record.identity.evidence_id.copy(), claim_id: record.identity.claim_id.copy(), kind: record.kind, facet: record.facet, producer: record.producer, expectation: record.expectation, outcome: record.outcome, source: record.source.copy(), completeness: record.completeness.copy(), chain: chain, derivation: record.derivation.copy()}
 }
 
-evidence_source_order: fn(left: EvidenceSource, right: EvidenceSource) -> Ordering {
+evidence_source_order: fn(left: evidence.Source, right: evidence.Source) -> Ordering {
     order: left.path <=> right.path
     if order != Ordering.Equal { return order }
     line: left.line <=> right.line
@@ -333,7 +337,7 @@ evidence_source_order: fn(left: EvidenceSource, right: EvidenceSource) -> Orderi
     left.column <=> right.column
 }
 
-evidence_record_order: fn(left: EvidenceRecord, right: EvidenceRecord) -> Ordering {
+evidence_record_order: fn(left: evidence.Record2, right: evidence.Record2) -> Ordering {
     source: evidence_source_order(left.source, right.source)
     if source != Ordering.Equal { return source }
     producer: left.producer.to_int() <=> right.producer.to_int()
@@ -355,15 +359,15 @@ evidence_projection_order: fn(left: EvidenceProjection, right: EvidenceProjectio
     left.evidence_id <=> right.evidence_id
 }
 
-evidence_attachment_order: fn(left: EvidenceAttachment, right: EvidenceAttachment) -> Ordering {
+evidence_attachment_order: fn(left: evidence.Attachment, right: evidence.Attachment) -> Ordering {
     (left.name <=> right.name).then(left.value <=> right.value)
 }
 
-evidence_chain_order: fn(left: EvidenceChainLink, right: EvidenceChainLink) -> Ordering {
+evidence_chain_order: fn(left: evidence.ChainLink, right: evidence.ChainLink) -> Ordering {
     (left.evidence_id <=> right.evidence_id).then(left.relation <=> right.relation)
 }
 
-evidence_diagnostic_order: fn(left: EvidenceDiagnostic, right: EvidenceDiagnostic) -> Ordering {
+evidence_diagnostic_order: fn(left: evidence.Diagnostic2, right: evidence.Diagnostic2) -> Ordering {
     code: left.code <=> right.code
     if code != Ordering.Equal { return code }
     message: left.message <=> right.message
@@ -390,18 +394,27 @@ evidence_sorted_record_indices: fn(report: EvidenceReport) -> [Int] {
 
 // record_from_test_codes, with the host's environment-derived provenance
 // supplied explicitly. Encoding/inspection needs no Core.files.
-evidence_record_from_test_codes: fn(kind_code: Int, state: Int, name: String, message: String, file: String, line: U32, report_id: String, build: EvidenceBuild, revision: EvidenceRevision) -> EvidenceRecord EvidenceCodecError! {
-    kind: EvidenceKind.from_int(kind_code) !! return Err(evidence_codec_error("unknown evidence kind {kind_code}"))
-    outcome: if kind == EvidenceKind.Property && state == 0 { EvidenceOutcome.Generated } else { evidence_outcome_from_test_state(state) ?? return Err(evidence_codec_error("unknown evidence state {state}")) }
-    source: EvidenceSource{path: file.copy(), line: if kind == EvidenceKind.Property { U32{0} } else { line }, column: U32{1}}
-    count: if kind == EvidenceKind.Property { (U64{Int{line}}) } else { (U64{1}) }
-    identity: evidence_identity_for_record(report_id, if name == "" { "<anonymous>" } else { name }, EvidenceProducerKind.Test, kind, source, count, message)
-    ^record: evidence_record_new(identity, kind, EvidenceProducerKind.Test, outcome, count, source, build, revision)
+evidence_record_from_test_codes: fn(kind_code: Int, state: Int, name: String, message: String, file: String, line: U32, report_id: String, build: evidence.Build, revision: evidence.Revision) -> evidence.Record2 shared3.EvidenceCodecError! {
+    kind: evidence.Kind2.from_int(kind_code) !! return Err(shared3.evidence_codec_error("unknown evidence kind {kind_code}"))
+    outcome: if kind == evidence.Kind2.Property && state == 0 { evidence.Outcome.Generated } else { evidence_outcome_from_test_state(state) ?? return Err(shared3.evidence_codec_error("unknown evidence state {state}")) }
+    source: evidence.Source{path: file.copy(), line: if kind == evidence.Kind2.Property { U32{0} } else { line }, column: U32{1}}
+    count: if kind == evidence.Kind2.Property { (U64{Int{line}}) } else { (U64{1}) }
+    identity: evidence_identity_for_record(report_id, if name == "" { "<anonymous>" } else { name }, evidence.ProducerKind.Test, kind, source, count, message)
+    ^record: evidence_record_new(identity, kind, evidence.ProducerKind.Test, outcome, count, source, build, revision)
     record.detail = message.copy()
-    if message != "" { record.attachments.push(EvidenceAttachment{name: "detail", value: message.copy()}) }
-    if evidence_outcome_is_failure(outcome) {
-        code: if kind == EvidenceKind.Runtime && name.starts_with("E") { name.copy() } else { "E3001" }
-        record.diagnostics.push(EvidenceDiagnostic{code: code, message: message.copy(), source: Val(source)})
+    if message != "" { record.attachments.push(evidence.Attachment{name: "detail", value: message.copy()}) }
+    if evidence.outcome_is_failure(outcome) {
+        code: if kind == evidence.Kind2.Runtime && name.starts_with("E") { name.copy() } else { "E3001" }
+        record.diagnostics.push(evidence.Diagnostic2{code: code, message: message.copy(), source: Val(source)})
     }
     Ok(record)
+}
+
+common: module {}
+
+shared3: module {
+#Error
+EvidenceCodecError: struct {
+    message: String,
+}
 }

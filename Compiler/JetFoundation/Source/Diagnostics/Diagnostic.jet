@@ -1,63 +1,26 @@
 // Canonical diagnostic values shared by every compiler phase. Spans are UTF-8
 // byte offsets into the checked source; edits and labels use the same spans.
 
-Span: struct {
-    start: Int,
-    end: Int,
-}
-
-// `path` names the file the edit changes when it is not the diagnostic's
-// own: sema's source path, then the physical path once the driver presents
-// the diagnostic (jet_driver_present_diagnostic). Its span is that file's.
-TextEdit: struct {
-    span: Span,
-    new_text: String,
-    path: String?{None},
-}
+use sha256
 
 // The `==` and `!=` sites a fix rewrites once every module is checked:
 // each one that resolved to the method `symbol` becomes a call of
 // `method` on its left operand (sema_complete_call_rewrites).
-DiagnosticCallRewrite: struct {
-    symbol: SymbolID,
+CallRewrite: struct {
+    symbol: common.SymbolID,
     method: String,
-}
-
-DiagnosticFixApplicability: enum {
-    Safe,
-    Suggested,
-}
-
-DiagnosticNoFixReason: struct {
-    kind: DiagnosticNoFix,
-    // The step to take instead of an edit; None when that step is the
-    // diagnostic's Fix.
-    next: String?,
-}
-
-// The file a diagnostic reports in: `display` as reports name it, `path` its
-// canonical path, `text` its exact bytes indexed by line, and `revision`
-// their SHA-256. A file's origin is built once (diagnostic_origin) and every
-// diagnostic of the file holds a copy: the copy counts `text`'s buffers
-// instead of copying them, so a batch carries each file's bytes once however
-// many diagnostics name it.
-DiagnosticOrigin: struct {
-    display: String,
-    path: String,
-    text: DiagnosticSourceText,
-    revision: String,
 }
 
 // The origin of the file `path`, shown as `display`, whose bytes are
 // `source`: indexed and hashed here, once per file.
-diagnostic_origin: fn(display: String, path: String, source: String) -> DiagnosticOrigin {
-    DiagnosticOrigin{display: display.copy(), path: path.copy(), text: diagnostic_source_text(source), revision: sha256_hex(source)}
+origin2: fn(display: String, path: String, source: String) -> common.Origin {
+    common.Origin{display: display.copy(), path: path.copy(), text: common.diagnostic_source_text(source), revision: sha256.hex2(source)}
 }
 
 // Whether two origins name one snapshot of one file: their display, path and
 // revision agree. The revision is the bytes' digest, so the bytes are never
 // compared.
-diagnostic_same_origin: fn(left: DiagnosticOrigin?, right: DiagnosticOrigin?) -> Bool {
+same_origin: fn(left: common.Origin?, right: common.Origin?) -> Bool {
     if left == .Val(first) {
         if right == .Val(second) { return first.revision == second.revision && first.path == second.path && first.display == second.display }
         return false
@@ -65,21 +28,21 @@ diagnostic_same_origin: fn(left: DiagnosticOrigin?, right: DiagnosticOrigin?) ->
     right == None
 }
 
-DiagnosticCause: struct {
+Cause: struct {
     code: String,
-    span: Span?{None},
-    origin: DiagnosticOrigin?{None},
+    span: common.Span?{None},
+    origin: common.Origin?{None},
 }
 
 // A secondary source location explaining the primary report, such as the
 // earlier move a later use reaches. The host renderer draws it as its own
 // `file:line:col` snippet with a caret and the message.
-DiagnosticLabel: struct {
-    span: Span,
+Label: struct {
+    span: common.Span,
     message: String,
 }
 
-DiagnosticCryptoMisuseReason: enum {
+CryptoMisuseReason: enum {
     InvalidLength,
     NonceLength,
     OutputLength,
@@ -93,34 +56,34 @@ DiagnosticCryptoMisuseReason: enum {
     DeterministicEntropy,
 }
 
-DiagnosticErrorContextFrame: struct {
+ErrorContextFrame: struct {
     text: String,
     file: String,
     line: Int,
 }
 
-DiagnosticErrorConversion: struct {
+ErrorConversion: struct {
     source: String,
     target: String,
 }
 
-DiagnosticErrorField: struct {
+ErrorField: struct {
     name: String,
     value: String,
 }
 
-DiagnosticErrorSpan: struct {
+ErrorSpan: struct {
     start: Int,
     end: Int,
 }
 
-DiagnosticErrorDetails: struct {
+ErrorDetails: struct {
     variant: String,
-    fields: [DiagnosticErrorField],
-    source_span: DiagnosticErrorSpan?{None},
+    fields: [ErrorField],
+    source_span: ErrorSpan?{None},
 }
 
-DiagnosticErrorJourneyFrame: struct {
+ErrorJourneyFrame: struct {
     fn_name: String,
     file: String,
     line: Int,
@@ -128,60 +91,18 @@ DiagnosticErrorJourneyFrame: struct {
     hops: Int,
 }
 
-DiagnosticBuildError: struct {
+BuildFault: struct {
     code: String?{None},
     message: String,
     typed_identity: String?{None},
-    causes: [DiagnosticBuildError]{[DiagnosticBuildError]{}},
-    context_frames: [DiagnosticErrorContextFrame]{[DiagnosticErrorContextFrame]{}},
-    source_journey: [DiagnosticErrorJourneyFrame]{[DiagnosticErrorJourneyFrame]{}},
-    conversion_history: [DiagnosticErrorConversion]{[DiagnosticErrorConversion]{}},
-    details: DiagnosticErrorDetails?{None},
+    causes: [BuildFault]{[BuildFault]{}},
+    context_frames: [ErrorContextFrame]{[ErrorContextFrame]{}},
+    source_journey: [ErrorJourneyFrame]{[ErrorJourneyFrame]{}},
+    conversion_history: [ErrorConversion]{[ErrorConversion]{}},
+    details: ErrorDetails?{None},
 }
 
-DiagnosticStructured: enum {
-    SuggestedEdits(edits: [TextEdit]),
-    CryptoMisuse(reason: DiagnosticCryptoMisuseReason, operation: String, expected: String?, actual: Int?),
-    BuildError(report: DiagnosticBuildError),
-    RuntimeHostFault(stdout: String),
-}
-
-Diagnostic: struct {
-    moment: DiagnosticMoment{DiagnosticMoment.Compile},
-    severity: Int,
-    code: String,
-    span: Span?{None},
-    source_path: String?{None},
-    source_offset: Int?{None},
-    source_start: Int?{None},
-    origin: DiagnosticOrigin?{None},
-    cause: [DiagnosticCause]{[DiagnosticCause]{}},
-    labels: [DiagnosticLabel]{[DiagnosticLabel]{}},
-    what: String,
-    why: String,
-    fix: String,
-    edit: TextEdit?{None},
-    // The other edits of the fix `edit` opens, applied with it all together
-    // or not at all. Each may name its own file (TextEdit.path).
-    fix_edits: [TextEdit]{[TextEdit]{}},
-    // Sema's pending `==` rewrites for this fix; none once sema is done.
-    fix_calls: DiagnosticCallRewrite?{None},
-    applicability: DiagnosticFixApplicability?{None},
-    safety: DiagnosticFixSafety?{None},
-    no_fix_reason: DiagnosticNoFixReason?{None},
-    detail: String?{None},
-    structured: DiagnosticStructured?{None},
-    denial_kind: String?{None},
-    call_chain: [String]{[String]{}},
-    scope_chain: [String]{[String]{}},
-    nearest_granting_scope: String?{None},
-    // The signal from outside jet that ended a process this report is about
-    // (E3007): a command it stops ends with 128 plus the signal, as a shell
-    // reports a process that signal ended.
-    outside_signal: Int?{None},
-}
-
-diagnostic_with_source_path: fn(diagnostic: ^^Diagnostic, source_path: String, aggregate_source_offset: Int) -> Diagnostic {
+with_source_path: fn(diagnostic: ^^common.Diagnostic, source_path: String, aggregate_source_offset: Int) -> common.Diagnostic {
     ^updated: diagnostic
     updated.source_path = Val(source_path)
     updated.source_offset = Val(aggregate_source_offset)
@@ -189,7 +110,7 @@ diagnostic_with_source_path: fn(diagnostic: ^^Diagnostic, source_path: String, a
     updated
 }
 
-diagnostic_with_source_mapping: fn(diagnostic: ^^Diagnostic, source_path: String, aggregate_source_offset: Int, source_start: Int) -> Diagnostic {
+with_source_mapping: fn(diagnostic: ^^common.Diagnostic, source_path: String, aggregate_source_offset: Int, source_start: Int) -> common.Diagnostic {
     ^updated: diagnostic
     updated.source_path = Val(source_path)
     updated.source_offset = Val(aggregate_source_offset)
@@ -197,18 +118,18 @@ diagnostic_with_source_mapping: fn(diagnostic: ^^Diagnostic, source_path: String
     updated
 }
 
-diagnostic_with_edit: fn(diagnostic: Diagnostic, edit: TextEdit) -> Diagnostic {
+with_edit: fn(diagnostic: common.Diagnostic, edit: common.TextEdit) -> common.Diagnostic {
     // copy: `diagnostic` is a read parameter; the registry builder owns the value it edits.
-    diagnostic_registry_with_edit(diagnostic.copy(), edit)
+    common.diagnostic_registry_with_edit(diagnostic.copy(), edit)
 }
 
-diagnostic_with_origin: fn(diagnostic: ^^Diagnostic, origin: DiagnosticOrigin) -> Diagnostic {
+with_origin: fn(diagnostic: ^^common.Diagnostic, origin: common.Origin) -> common.Diagnostic {
     ^updated: diagnostic
     updated.origin = Val(origin)
     updated
 }
 
-diagnostic_with_cause: fn(diagnostic: ^^Diagnostic, cause: DiagnosticCause) -> Diagnostic {
+with_cause: fn(diagnostic: ^^common.Diagnostic, cause: Cause) -> common.Diagnostic {
     ^updated: diagnostic
     updated.cause.push(cause.copy())
     updated
@@ -216,22 +137,22 @@ diagnostic_with_cause: fn(diagnostic: ^^Diagnostic, cause: DiagnosticCause) -> D
 
 // Put the nearest wrapped report first, followed by its own causes in their
 // existing order.
-diagnostic_caused_by: fn(diagnostic: ^^Diagnostic, cause: Diagnostic) -> Diagnostic {
+caused_by: fn(diagnostic: ^^common.Diagnostic, cause: common.Diagnostic) -> common.Diagnostic {
     ^updated: diagnostic
-    updated.cause.push(DiagnosticCause{code: cause.code.copy(), span: cause.span.copy(), origin: cause.origin.copy()})
+    updated.cause.push(Cause{code: cause.code.copy(), span: cause.span.copy(), origin: cause.origin.copy()})
     loop link in cause.cause { updated.cause.push(link.copy()) }
     updated
 }
 
 // A cause names a report by its code, primary span and owning source snapshot.
-diagnostic_cause_matches: fn(cause: DiagnosticCause, diagnostic: Diagnostic) -> Bool {
-    cause.code == diagnostic.code && cause.span == diagnostic.span && diagnostic_same_origin(cause.origin, diagnostic.origin)
+cause_matches: fn(cause: Cause, diagnostic: common.Diagnostic) -> Bool {
+    cause.code == diagnostic.code && cause.span == diagnostic.span && same_origin(cause.origin, diagnostic.origin)
 }
 
-diagnostic_cause_is_pending: fn(diagnostic: Diagnostic, pending: [Diagnostic]) -> Bool {
+cause_is_pending: fn(diagnostic: common.Diagnostic, pending: [common.Diagnostic]) -> Bool {
     loop cause in diagnostic.cause {
         loop candidate in pending {
-            if diagnostic_cause_matches(cause, candidate) { return true }
+            if cause_matches(cause, candidate) { return true }
         }
     }
     false
@@ -240,13 +161,13 @@ diagnostic_cause_is_pending: fn(diagnostic: Diagnostic, pending: [Diagnostic]) -
 // Put root diagnostics before reports that name them as causes. The stable pass
 // keeps source order among independent reports and breaks a cycle by leaving
 // the remaining reports in their original order.
-diagnostic_order_root_first: fn(diagnostics: ^^[Diagnostic]) -> [Diagnostic] {
+order_root_first: fn(diagnostics: ^^[common.Diagnostic]) -> [common.Diagnostic] {
     ^pending: diagnostics
-    ^ordered: [Diagnostic]{}
+    ^ordered: [common.Diagnostic]{}
     loop pending.len() > 0 {
         ^next: -1
         loop index in 0..<pending.len() {
-            if !diagnostic_cause_is_pending(pending[index], pending) {
+            if !cause_is_pending(pending[index], pending) {
                 next = index
                 break
             }
@@ -268,31 +189,31 @@ diagnostic_order_root_first: fn(diagnostics: ^^[Diagnostic]) -> [Diagnostic] {
 // A batch of diagnostics split into root reports (rendered in human text) and
 // follow-on reports whose cause names another report in the same batch (hidden
 // from human text and counted in the summary, kept in full for `--json`).
-DiagnosticRootSplit: struct {
-    roots: [Diagnostic],
-    follow_on: [Diagnostic],
+RootSplit: struct {
+    roots: [common.Diagnostic],
+    follow_on: [common.Diagnostic],
 }
 
 // Splits `diagnostics` into root-first root reports and follow-on reports. A
 // report whose `cause` matches an earlier report in the ordered batch is a
 // follow-on; cycles still keep their first member as a root so nothing is lost.
-diagnostic_split_roots: fn(diagnostics: ^^[Diagnostic]) -> DiagnosticRootSplit {
-    ordered: diagnostic_order_root_first(diagnostics)
-    ^roots: [Diagnostic]{}
-    ^follow_on: [Diagnostic]{}
+split_roots: fn(diagnostics: ^^[common.Diagnostic]) -> RootSplit {
+    ordered: order_root_first(diagnostics)
+    ^roots: [common.Diagnostic]{}
+    ^follow_on: [common.Diagnostic]{}
     loop diagnostic in ordered {
         ^caused: false
         if diagnostic.cause.len() > 0 {
             loop cause in diagnostic.cause {
                 loop prior in roots {
-                    if diagnostic_cause_matches(cause, prior) {
+                    if cause_matches(cause, prior) {
                         caused = true
                         break
                     }
                 }
                 if caused { break }
                 loop prior in follow_on {
-                    if diagnostic_cause_matches(cause, prior) {
+                    if cause_matches(cause, prior) {
                         caused = true
                         break
                     }
@@ -302,62 +223,62 @@ diagnostic_split_roots: fn(diagnostics: ^^[Diagnostic]) -> DiagnosticRootSplit {
         }
         if caused { follow_on.push(diagnostic) } else { roots.push(diagnostic) }
     }
-    DiagnosticRootSplit{roots: roots.move(), follow_on: follow_on.move()}
+    RootSplit{roots: roots.move(), follow_on: follow_on.move()}
 }
 
 // A label's types print by the shared display rule
 // (diagnostic_display_identities), as the message's do, with clashes judged
 // over the label.
-diagnostic_with_label: fn(diagnostic: ^^Diagnostic, span: Span, message: String) -> Diagnostic {
+with_label: fn(diagnostic: ^^common.Diagnostic, span: common.Span, message: String) -> common.Diagnostic {
     ^updated: diagnostic
-    shown: diagnostic_display_identities(message, diagnostic_identity_clashes(message.bytes()))
-    updated.labels.push(DiagnosticLabel{span: span, message: shown})
+    shown: common.diagnostic_display_identities(message, common.diagnostic_identity_clashes(message.bytes()))
+    updated.labels.push(Label{span: span, message: shown})
     updated
 }
 
-diagnostic_with_edit_grade: fn(diagnostic: Diagnostic, edit: TextEdit, applicability: DiagnosticFixApplicability, safety: DiagnosticFixSafety) -> Diagnostic {
+with_edit_grade: fn(diagnostic: common.Diagnostic, edit: common.TextEdit, applicability: common.FixApplicability, safety: DiagnosticFixSafety) -> common.Diagnostic {
     // copy: `diagnostic` is a read parameter; the registry builder owns the value it edits.
-    diagnostic_registry_with_edit_grade(diagnostic.copy(), edit, applicability, safety)
+    common.diagnostic_registry_with_edit_grade(diagnostic.copy(), edit, applicability, safety)
 }
 
 // The diagnostic with no fix: no edit, no grade and no pending rewrite.
-diagnostic_without_fix: fn(diagnostic: ^^Diagnostic) -> Diagnostic {
+without_fix: fn(diagnostic: ^^common.Diagnostic) -> common.Diagnostic {
     ^updated: diagnostic
     updated.edit = None
-    updated.fix_edits = [TextEdit]{}
+    updated.fix_edits = [common.TextEdit]{}
     updated.fix_calls = None
     updated.applicability = None
     updated.safety = None
     updated
 }
 
-diagnostic_with_structured_edit: fn(diagnostic: Diagnostic, edit: TextEdit) -> Diagnostic {
+with_structured_edit: fn(diagnostic: common.Diagnostic, edit: common.TextEdit) -> common.Diagnostic {
     // copy: `diagnostic` is a read parameter; the registry builder owns the value it edits.
-    diagnostic_registry_with_structured_edit(diagnostic.copy(), edit)
+    common.diagnostic_registry_with_structured_edit(diagnostic.copy(), edit)
 }
 
-diagnostic_with_source_derived_suggestion: fn(diagnostic: Diagnostic, span: Span, new_text: String) -> Diagnostic {
+with_source_derived_suggestion: fn(diagnostic: common.Diagnostic, span: common.Span, new_text: String) -> common.Diagnostic {
     // copy: `diagnostic` is a read parameter; the registry builder owns the value it edits.
-    diagnostic_registry_with_source_derived_suggestion(diagnostic.copy(), span, new_text)
+    common.diagnostic_registry_with_source_derived_suggestion(diagnostic.copy(), span, new_text)
 }
 
-diagnostic_with_migration_edit: fn(diagnostic: Diagnostic, edit: TextEdit) -> Diagnostic {
+with_migration_edit: fn(diagnostic: common.Diagnostic, edit: common.TextEdit) -> common.Diagnostic {
     // copy: `diagnostic` is a read parameter; the registry builder owns the value it edits.
-    diagnostic_registry_with_migration_edit(diagnostic.copy(), edit)
+    common.diagnostic_registry_with_migration_edit(diagnostic.copy(), edit)
 }
 
-diagnostic_with_alternative_edit: fn(diagnostic: Diagnostic, edit: TextEdit) -> Diagnostic {
+with_alternative_edit: fn(diagnostic: common.Diagnostic, edit: common.TextEdit) -> common.Diagnostic {
     // copy: `diagnostic` is a read parameter; the registry builder owns the value it edits.
-    diagnostic_registry_with_alternative_edit(diagnostic.copy(), edit)
+    common.diagnostic_registry_with_alternative_edit(diagnostic.copy(), edit)
 }
 
-diagnostic_with_detail: fn(diagnostic: ^^Diagnostic, detail: String) -> Diagnostic {
+with_detail: fn(diagnostic: ^^common.Diagnostic, detail: String) -> common.Diagnostic {
     ^updated: diagnostic
     updated.detail = Val(detail)
     updated
 }
 
-diagnostic_with_rights: fn(diagnostic: ^^Diagnostic, denial_kind: String, call_chain: [String], scope_chain: [String], nearest_granting_scope: String?) -> Diagnostic {
+with_rights: fn(diagnostic: ^^common.Diagnostic, denial_kind: String, call_chain: [String], scope_chain: [String], nearest_granting_scope: String?) -> common.Diagnostic {
     ^updated: diagnostic
     updated.denial_kind = Val(denial_kind)
     updated.call_chain = call_chain.copy()
@@ -366,6 +287,89 @@ diagnostic_with_rights: fn(diagnostic: ^^Diagnostic, denial_kind: String, call_c
     updated
 }
 
-DIAGNOSTIC_ERROR: 1
+ERROR: 1
 
-DIAGNOSTIC_LINT: 2
+common: module {
+Span: struct {
+    start: Int,
+    end: Int,
+}
+
+// `path` names the file the edit changes when it is not the diagnostic's
+// own: sema's source path, then the physical path once the driver presents
+// the diagnostic (jet_driver_present_diagnostic). Its span is that file's.
+TextEdit: struct {
+    span: Span,
+    new_text: String,
+    path: String?{None},
+}
+
+FixApplicability: enum {
+    Safe,
+    Suggested,
+}
+
+NoFixReason: struct {
+    kind: DiagnosticNoFix,
+    // The step to take instead of an edit; None when that step is the
+    // diagnostic's Fix.
+    next: String?,
+}
+
+// The file a diagnostic reports in: `display` as reports name it, `path` its
+// canonical path, `text` its exact bytes indexed by line, and `revision`
+// their SHA-256. A file's origin is built once (diagnostic_origin) and every
+// diagnostic of the file holds a copy: the copy counts `text`'s buffers
+// instead of copying them, so a batch carries each file's bytes once however
+// many diagnostics name it.
+Origin: struct {
+    display: String,
+    path: String,
+    text: DiagnosticSourceText,
+    revision: String,
+}
+
+Structured: enum {
+    SuggestedEdits(edits: [TextEdit]),
+    CryptoMisuse(reason: CryptoMisuseReason, operation: String, expected: String?, actual: Int?),
+    BuildError(report: BuildFault),
+    RuntimeHostFault(stdout: String),
+}
+
+Diagnostic: struct {
+    moment: DiagnosticMoment{DiagnosticMoment.Compile},
+    severity: Int,
+    code: String,
+    span: Span?{None},
+    source_path: String?{None},
+    source_offset: Int?{None},
+    source_start: Int?{None},
+    origin: Origin?{None},
+    cause: [Cause]{[Cause]{}},
+    labels: [Label]{[Label]{}},
+    what: String,
+    why: String,
+    fix: String,
+    edit: TextEdit?{None},
+    // The other edits of the fix `edit` opens, applied with it all together
+    // or not at all. Each may name its own file (TextEdit.path).
+    fix_edits: [TextEdit]{[TextEdit]{}},
+    // Sema's pending `==` rewrites for this fix; none once sema is done.
+    fix_calls: CallRewrite?{None},
+    applicability: FixApplicability?{None},
+    safety: DiagnosticFixSafety?{None},
+    no_fix_reason: NoFixReason?{None},
+    detail: String?{None},
+    structured: Structured?{None},
+    denial_kind: String?{None},
+    call_chain: [String]{[String]{}},
+    scope_chain: [String]{[String]{}},
+    nearest_granting_scope: String?{None},
+    // The signal from outside jet that ended a process this report is about
+    // (E3007): a command it stops ends with 128 plus the signal, as a shell
+    // reports a process that signal ended.
+    outside_signal: Int?{None},
+}
+
+LINT: 2
+}

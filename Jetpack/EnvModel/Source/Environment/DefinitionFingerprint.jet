@@ -11,18 +11,14 @@
 use {
     files: core.files
     sys: core.sys
-    jetpack_foundation.[
-        ENV_FILE,
-        FILE_EXT,
-        MAX_TREE_DEPTH,
-        MAX_TREE_FILE_BYTES,
-        MAX_TREE_FILES,
-        MAX_TREE_TOTAL_BYTES,
-        PACKAGE_FILE,
-        SOURCE_ROOT_DIR,
-        StreamingSHA256,
-        UNIFIED_LOCK_FILE,
-    ]
+    syntax_registry: jetpack_foundation.syntax_registry
+}
+use {
+    env_plan_builder
+    lifecycle_mod: lifecycle
+    plans
+    syntax: jetpack_foundation.syntax
+    tree_hash: jetpack_foundation.tree_hash
 }
 
 // One hashed input: a typed name and its bytes.
@@ -44,7 +40,7 @@ FingerprintBudget: struct {
 
     push: fn(^self, inputs: ^[DefinitionInput], name: String, bytes: [U8]) {
         length: bytes.len()
-        if self.entries >= MAX_TREE_FILES || self.bytes + length > MAX_TREE_TOTAL_BYTES {
+        if self.entries >= syntax.MAX_TREE_FILES || self.bytes + length > syntax.MAX_TREE_TOTAL_BYTES {
             self.exceeded = true
             return
         }
@@ -54,7 +50,7 @@ FingerprintBudget: struct {
     }
 
     visit: fn(^self) -> Bool {
-        if self.nodes >= MAX_TREE_FILES {
+        if self.nodes >= syntax.MAX_TREE_FILES {
             self.exceeded = true
             return false
         }
@@ -63,7 +59,7 @@ FingerprintBudget: struct {
     }
 
     allow_file: fn(^self, length: Int) -> Bool {
-        if length > MAX_TREE_FILE_BYTES || self.bytes + length > MAX_TREE_TOTAL_BYTES {
+        if length > syntax.MAX_TREE_FILE_BYTES || self.bytes + length > syntax.MAX_TREE_TOTAL_BYTES {
             self.exceeded = true
             return false
         }
@@ -92,7 +88,7 @@ env_hook_path_within: fn(path: String, root: String) -> Bool {
 env_hook_find_env_root: fn(start: String) -[FS]> String? {
     ^dir: start
     loop {
-        if files.is_file(files.join(dir, ENV_FILE)) { return Val(dir) }
+        if files.is_file(files.join(dir, syntax_registry.ENV_FILE)) { return Val(dir) }
         parent: files.dirname(dir)
         if parent == "" || parent == dir { return None }
         dir = parent
@@ -103,9 +99,9 @@ env_hook_find_env_root: fn(start: String) -[FS]> String? {
 // optional: a named preset inside `env.jet`, and one declared `env.<name>`
 // module.
 env_hook_definition_fingerprint: fn(root: String, *, requested_preset: String?{None}, requested_environment: String?{None}) -[FS, Env, Exec, Net, State]> String? {
-    bytes: if env_hook_read_nofollow(files.join(root, ENV_FILE), MAX_TREE_FILE_BYTES) == { .Val(bytes) -> bytes, .None -> return None, .Err(_) -> return None }
+    bytes: if env_hook_read_nofollow(files.join(root, syntax_registry.ENV_FILE), syntax.MAX_TREE_FILE_BYTES) == { .Val(bytes) -> bytes, .None -> return None, .Err(_) -> return None }
     source: String.from_bytes(bytes) !! return None
-    if envmodel_evaluate_env(source, root, requested_preset: requested_preset, requested_environment: requested_environment) == {
+    if env_plan_builder.envmodel_evaluate_env(source, root, requested_preset: requested_preset, requested_environment: requested_environment) == {
         .Ok(plan) -> return env_hook_fingerprint_from_inputs(root, requested_preset, requested_environment, plan.source_files, plan.lifecycle, plan.files, plan.package_profiles, plan.presets, plan.languages)
         .Err(_) -> {}
     }
@@ -122,12 +118,12 @@ env_hook_definition_fingerprint: fn(root: String, *, requested_preset: String?{N
 // canonical entry path has evaluated `env.jet` once; reusing that projection
 // keeps the exact source and input fingerprint the prompt hook computes.
 // Legacy `pkg.*` plans have no typed source projection and return None.
-env_hook_definition_fingerprint_from_facts: fn(root: String, requested_preset: String?, requested_environment: String?, facts: EnvironmentFacts) -[FS, Env]> String? {
+env_hook_definition_fingerprint_from_facts: fn(root: String, requested_preset: String?, requested_environment: String?, facts: plans.EnvironmentFacts) -[FS, Env]> String? {
     if facts.source_files.len() == 0 { return None }
     env_hook_fingerprint_from_inputs(root, requested_preset, requested_environment, facts.source_files, facts.lifecycle, facts.files, facts.package_profiles, facts.presets, facts.languages)
 }
 
-env_hook_fingerprint_from_inputs: fn(root: String, requested_preset: String?, requested_environment: String?, source_files: [String], lifecycle: EnvironmentLifecycle, managed: [ManagedFile], package_profiles: [PackageProfileSpec], presets: [PresetSpec], languages: [LanguageSpec]) -[FS, Env]> String? {
+env_hook_fingerprint_from_inputs: fn(root: String, requested_preset: String?, requested_environment: String?, source_files: [String], lifecycle: lifecycle_mod.EnvironmentLifecycle, managed: [shared.ManagedFile], package_profiles: [shared.PackageProfileSpec], presets: [shared.PresetSpec], languages: [shared.LanguageSpec]) -[FS, Env]> String? {
     ^budget: FingerprintBudget.new()
     ^inputs: [DefinitionInput]{}
     loop relative in source_files { env_hook_add_input(root, relative, "source", ^budget, ^inputs) }
@@ -154,7 +150,7 @@ env_hook_fingerprint_from_inputs: fn(root: String, requested_preset: String?, re
         if profile.name == profile_name { declares_profile = true }
     }
     if declares_profile {
-        env_hook_add_input(root, "{SOURCE_ROOT_DIR}/profiles/{profile_name}/current", "package-profile-current", ^budget, ^inputs)
+        env_hook_add_input(root, "{syntax_registry.SOURCE_ROOT_DIR}/profiles/{profile_name}/current", "package-profile-current", ^budget, ^inputs)
     }
     budget.push(^inputs, "lifecycle", lifecycle.fingerprint().bytes())
     loop preset in presets {
@@ -168,7 +164,7 @@ env_hook_fingerprint_from_inputs: fn(root: String, requested_preset: String?, re
 }
 
 env_hook_finish_definition_fingerprint: fn(root: String, requested_preset: String?, requested_environment: String?, budget: ^FingerprintBudget, inputs: ^[DefinitionInput]) -[FS, Env]> String? {
-    project_files: [String]{UNIFIED_LOCK_FILE, PACKAGE_FILE}
+    project_files: [String]{syntax_registry.UNIFIED_LOCK_FILE, syntax_registry.PACKAGE_FILE}
     loop relative in project_files { env_hook_add_input(root, relative, "project", ^budget, ^inputs) }
     host: sys.get("HOSTNAME") ?? ""
     user: sys.get("USER") ?? (sys.get("USERNAME") ?? "")
@@ -177,7 +173,7 @@ env_hook_finish_definition_fingerprint: fn(root: String, requested_preset: Strin
     if budget.exceeded { return None }
     ^ordered: inputs
     ordered.sort_by(fn(left: DefinitionInput, right: DefinitionInput) { (left.name <=> right.name).then(left.bytes <=> right.bytes) })
-    ^hasher: StreamingSHA256.new()
+    ^hasher: tree_hash.StreamingSHA256.new()
     loop input in ordered {
         hasher.update(input.name.bytes())
         hasher.update([U8]{U8{0}})
@@ -235,7 +231,7 @@ env_hook_add_input: fn(root: String, relative: String, kind: String, budget: ^Fi
         budget.push(^inputs, "{kind}:unsafe:{relative}", [U8]{})
         return
     }
-    if env_hook_normal_component_count(relative) > MAX_TREE_DEPTH {
+    if env_hook_normal_component_count(relative) > syntax.MAX_TREE_DEPTH {
         budget.exceeded = true
         return
     }
@@ -249,7 +245,7 @@ env_hook_add_input_path: fn(root: String, path: String, relative: String, kind: 
     if budget.exceeded {
         return
     }
-    if depth > MAX_TREE_DEPTH || !budget.visit() {
+    if depth > syntax.MAX_TREE_DEPTH || !budget.visit() {
         budget.exceeded = true
         return
     }
@@ -282,11 +278,11 @@ env_hook_add_input_path: fn(root: String, path: String, relative: String, kind: 
             budget.push(^inputs, "{kind}:unreadable:{relative}", [U8]{})
             return
         }
-        if children.len() > MAX_TREE_FILES {
+        if children.len() > syntax.MAX_TREE_FILES {
             budget.exceeded = true
             return
         }
-        if depth >= MAX_TREE_DEPTH {
+        if depth >= syntax.MAX_TREE_DEPTH {
             budget.exceeded = true
             return
         }
@@ -303,7 +299,7 @@ env_hook_add_input_path: fn(root: String, path: String, relative: String, kind: 
         if !budget.allow_file(info.size) {
             return
         }
-        if env_hook_read_nofollow(path, MAX_TREE_FILE_BYTES) == {
+        if env_hook_read_nofollow(path, syntax.MAX_TREE_FILE_BYTES) == {
             .Ok(read) -> {
                 if read == {
                     .Val(bytes) -> { budget.push(^inputs, "{kind}:file:{relative}", bytes) }
@@ -326,29 +322,29 @@ env_hook_system_time_debug: fn(modified: DateTime) -> String {
 }
 
 env_hook_collect_definition_files: fn(root: String, current: String, budget: ^FingerprintBudget, inputs: ^[DefinitionInput], depth: Int) -[FS, Env]> {
-    if budget.exceeded || depth > MAX_TREE_DEPTH || !budget.visit() {
+    if budget.exceeded || depth > syntax.MAX_TREE_DEPTH || !budget.visit() {
         budget.exceeded = true
         return
     }
     entries: files.list_dir(current) !! return
-    if entries.len() > MAX_TREE_FILES {
+    if entries.len() > syntax.MAX_TREE_FILES {
         budget.exceeded = true
         return
     }
     loop entry in entries {
-        if entry.name == SOURCE_ROOT_DIR { skip }
+        if entry.name == syntax_registry.SOURCE_ROOT_DIR { skip }
         path: files.join(current, entry.name)
         info: files.stat(path) !! skip
         // Pre-trust discovery never follows attacker-controlled links;
         // declared inputs are handled by `env_hook_add_input_path`.
         if info.is_symlink { skip }
         if info.is_dir {
-            if depth >= MAX_TREE_DEPTH {
+            if depth >= syntax.MAX_TREE_DEPTH {
                 budget.exceeded = true
                 return
             }
             env_hook_collect_definition_files(root, path, ^budget, ^inputs, depth + 1)
-        } else if info.is_file && entry.name.ends_with(".{FILE_EXT}") {
+        } else if info.is_file && entry.name.ends_with(".{syntax_registry.FILE_EXT}") {
             relative: env_hook_relative_to(path, root)
             env_hook_add_input(root, relative, "source", ^budget, ^inputs)
         }
@@ -364,3 +360,5 @@ env_hook_relative_to: fn(path: String, root: String) -> String {
     if !path.starts_with(base) { return path.replace("\\", "/") }
     path.removeprefix(base).replace("\\", "/")
 }
+
+shared: module {}

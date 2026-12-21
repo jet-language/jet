@@ -1,5 +1,5 @@
-// A generator (`f: fn() -> Stream<T>` with `yield`) is a
-// native iterator (kind 30) whose producer is a scheduler child task. The
+// A generator (`f: fn() -> Stream<T>` with `yield`) is a cursor
+// whose inline state controls a scheduler child task. The
 // consumer's pull resumes the producer and waits; the producer's `yield`
 // hands one value over and waits for the next pull, a wait point. Dropping
 // the iterator cancels the producer, which unwinds at its yield running its
@@ -15,9 +15,8 @@
 GENERATOR_BYTES: I64{88}
 
 #Export(c) jet_rt_native_generator: fn(env: I64, invoke: I64, release: I64, meta: I64, label: I64) -> I64 {
-    node: iter_new(I64{30}, meta)
-    state: jet_rt_alloc(GENERATOR_BYTES, I64{8})
-    coll_zero(state, GENERATOR_BYTES)
+    cursor: iter_cursor(meta, rt_generator_pull_address(), rt_generator_release_address(), GENERATOR_BYTES, I64{0})
+    state: iter_payload(cursor)
     unit: jet_rt_alloc(I64{72}, I64{8})
     coll_zero(unit, I64{72})
     sync_store(state, env)
@@ -25,11 +24,10 @@ GENERATOR_BYTES: I64{88}
     sync_store(wrapping(state + I64{16}), release)
     sync_store(wrapping(state + I64{24}), unit)
     sync_store(wrapping(state + I64{64}), sync_park_new())
-    sync_store(wrapping(state + I64{72}), iter_meta(node))
+    sync_store(wrapping(state + I64{72}), iter_meta(cursor))
     sync_store(wrapping(state + I64{80}), label)
     sync_store(env, state)
-    iter_hook(node, state, rt_generator_pull_address(), rt_generator_release_address())
-    node
+    cursor
 }
 
 // RuntimeLower resolves these checked addresses through its sole intrinsic table.
@@ -41,15 +39,13 @@ rt_generator_release_address: fn() -> I64 {
     loop { jet_rt_unreachable(I64{0}, I64{0}) }
 }
 
-// The consumer's pull (the node's pull hook, Iter.jet): resumes (first:
-// starts) the producer and waits until it yields into `output` (1) or
-// finishes (0); a finished producer marks the node done. A producer panic is
+// The cursor resumes (first: starts) the producer and waits until it
+// yields into `output` (1) or finishes (0). A producer panic is
 // raised again here. The wait is a cancel point of the consumer: canceled or
-// past its deadline there, the pull answers 0 with the stop delivered, the
-// node not done, and the consumer's stop edge drops the stream, which
+// past its deadline there, the pull answers 0 with the stop delivered,
+// and the consumer's stop edge drops the stream, which
 // cancels the producer and waits out its cleanup (jet_rt_native_generator_release).
-#Export(c) jet_rt_native_generator_pull: fn(node: I64, output: I64) -> I64 {
-    state: trap_word(wrapping(node + I64{48}))
+#Export(c) jet_rt_native_generator_pull: fn(state: I64, output: I64) -> I64 {
     sync_store(wrapping(state + I64{40}), output)
     sync_store(wrapping(state + I64{48}), I64{1})
     ^child: sync_load(wrapping(state + I64{32}))
@@ -66,7 +62,6 @@ rt_generator_release_address: fn() -> I64 {
     jet_rt_string_drop(kind)
     if (sync_load(wrapping(state + I64{48})) == I64{0}) { return I64{1} }
     if (sync_load(wrapping(child + I64{24})) == I64{0}) { return I64{0} }
-    trap_store(wrapping(node + I64{144}), I64{1})
     if (sync_load(wrapping(child + I64{32})) == I64{5}) { generator_raise(child) }
     I64{0}
 }
@@ -101,7 +96,7 @@ generator_raise: fn(child: I64) {
     jet_rt_string_drop(kind)
 }
 
-// Dropping the stream (the node's release hook, run by jet_rt_native_iter_drop
+// Dropping the stream (the cursor's release hook, run by jet_rt_native_iter_drop
 // under its shield): a producer never started only releases its env; a
 // running one is canceled and waited for, so its cleanup has run when the
 // drop returns.
@@ -118,6 +113,5 @@ generator_raise: fn(child: I64) {
     }
     sync_park_drop(sync_load(wrapping(state + I64{64})))
     coll_meta_drop(sync_load(wrapping(state + I64{24})))
-    jet_rt_free(state, GENERATOR_BYTES, I64{8})
     I64{0}
 }

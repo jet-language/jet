@@ -1,45 +1,64 @@
 // `jetpack add` / `jetpack remove`: edit the project `env.jet`, copy an ownable
 // starter component, or draft an adapter declaration.
+use {
+    exit_codes: jet_foundation.exit_codes
+    hangar_roots: jet_pkg_model.hangar_roots
+    lock_data: jet_pkg_model.record
+    ref_spec: jet_pkg_model.ref_spec
+    authority: jet_pkg_model.shared5
+    component_kit: jetpack_environment.component_kit
+    env_directives: jetpack_environment.env_directives
+    syntax_registry: jetpack_foundation.syntax_registry
+    terminal: jetpack_foundation.terminal
+    flags: "../Dispatch/Flags.jet"
+    workspace_sources: "../Dispatch/WorkspaceSources.jet"
+    ref_error_report: "../Output/RefErrorReport.jet"
+    channels: "../Realize/ChannelResolution.jet"
+    project_plans: "../Realize/ProjectPlan.jet"
+    realize_refs: "../Realize/RealizeRefs.jet"
+    realizations: "../../../Provider/Source/Core/Realized.jet"
+    seal_record: "../../../Store/Source/Seal/SealRecord.jet"
+}
 
 // `jetpack add <ref>` edits the env file. `jetpack add <Component>` (an
 // exact, case-sensitive catalog name) is checked first and copies real
 // `.jet` source into `./components/` instead; source names are always
 // lowercase, so an exact-case `Button`-style name can only be a component.
-cli_cmd_add: fn(verification: StoreVerification, theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, Context.Read, State]> Int {
-    ^cache: WorkspaceDeclarationCache.new()
-    if parsed.flags.offline { return cli_offline_refusal(theme, "add") }
+cli_cmd_add: fn(verification: seal_record.StoreVerification, theme: terminal.Theme, parsed: flags.CLIParsed) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, Context.Read, State]> Int {
+    ^cache: authority.WorkspaceDeclarationCache.new()
+    if parsed.flags.offline { return channels.cli_offline_refusal(theme, "add") }
     raw: parsed.positional.get(0) ?? {
         theme.error("add what?", "`jetpack add` needs a ref or a starter component to add.", "try `jetpack add ripgrep@jetpack` or `jetpack add Button`.")
-        return EXIT_USAGE
+        return exit_codes.EXIT_USAGE
     }
-    if env_component_find(raw) == .Val(component) { return cli_add_component(theme, component) }
+    if component_kit.env_component_find(raw) == .Val(component) { return cli_add_component(theme, component) }
     if parsed.flags.adapt { return cli_add_adapt(^cache, theme, raw) }
-    dir: cli_current_dir()
+    dir: workspace_sources.cli_current_dir()
     // Classify against the env's declared sources so `add fd@unstable` works
     // when `unstable` is already declared.
-    ^table: if EnvFile.load(dir) == {
+    ^table: if env_directives.EnvFile.load(dir) == {
         .Val(env) -> env.source_table()
-        .None -> SourceTable.empty()
+        .None -> ref_spec.SourceTable.empty()
     }
-    cli_ensure_builtin_sources(^table)
-    spec: RefSpec.classify_in(raw, table) !! {
-        cli_ref_error(theme, err)
-        return EXIT_USAGE
+    workspace_sources.cli_ensure_builtin_sources(^table)
+    spec: ref_spec.RefSpec.classify_in(raw, table) !! {
+        ref_error_report.cli_ref_error(theme, err)
+        return exit_codes.EXIT_USAGE
     }
     // Tier 1 is still real work: resolve before editing the manifest, so the
     // quiet `✓ package version` row is a verified package fact. A failed
     // resolution leaves env.jet intact.
-    roots: pkg_resolve_roots()
-    ^no_live: LiveRegion?{None}
+    roots: hangar_roots.pkg_resolve_roots()
+    ^no_live: terminal.LiveRegion?{None}
     name_w: if spec.package.len() > 8 { spec.package.len() } else { 8 }
-    lease: if cli_realize_ref_outcome(verification, theme, roots, parsed.flags, table, spec, name_w, RowStyle.Ready, ^no_live, RealizeScope.Project) == {
+    lease: if realize_refs.cli_realize_ref_outcome(verification, theme, roots, parsed.flags, table, spec, name_w, realize_refs.RowStyle.Ready, ^no_live, realize_refs.RealizeScope.Project) == {
         .Realized(_, _, _, realized_lease) -> realized_lease
         .NeedsNix(need) -> {
-            cli_report_nix_bridge_required(theme, parsed.flags, [NixBridgeNeed]{need}, [String]{})
-            return EXIT_USAGE
+            realize_refs.cli_report_nix_bridge_required(theme, parsed.flags, [realizations.NixBridgeNeed]{need}, [String]{})
+            return exit_codes.EXIT_USAGE
         }
         .Unavailable | .Failed -> {
-            return EXIT_USER_ERROR
+            return exit_codes.EXIT_USER_ERROR
         }
     }
     // The lease keeps the verified entry consumable until the command ends.
@@ -49,44 +68,44 @@ cli_cmd_add: fn(verification: StoreVerification, theme: Theme, parsed: CLIParsed
 }
 
 // Record the resolved ref in the env file and pin its source channels.
-cli_add_record_ref: fn(cache: ^WorkspaceDeclarationCache, theme: Theme, parsed: CLIParsed, dir: String, spec: RefSpec) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, State]> Int {
-    edited: EnvFile.add(dir, spec) !! {
+cli_add_record_ref: fn(cache: ^authority.WorkspaceDeclarationCache, theme: terminal.Theme, parsed: flags.CLIParsed, dir: String, spec: ref_spec.RefSpec) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, State]> Int {
+    edited: env_directives.EnvFile.add(dir, spec) !! {
         theme.error("could not edit the env file", err.message(), "check write permissions here.")
-        return EXIT_USER_ERROR
+        return exit_codes.EXIT_USER_ERROR
     }
-    theme.ok("added {theme.bold(spec.package)} to {ENV_FILE}")
+    theme.ok("added {theme.bold(spec.package)} to {syntax_registry.ENV_FILE}")
     theme.detail(theme.gray("now: {edited.packages.join(", ")}"))
-    if cli_load_project_plan(^cache, theme) == .Ok(plan) {
-        loop source in cli_channel_sources(plan.table) {
-            exact: cli_resolve_source_channel(source, parsed.flags) !! skip
-            locked_channel: LockedSourceChannel{name: source.name.copy(), channel: source.lock_channel.copy(), exact: exact}
-            if pkg_lock_record_source_channel(dir, locked_channel) == {
+    if project_plans.cli_load_project_plan(^cache, theme) == .Ok(plan) {
+        loop source in channels.cli_channel_sources(plan.table) {
+            exact: channels.cli_resolve_source_channel(source, parsed.flags) !! skip
+            locked_channel: authority.LockedSourceChannel{name: source.name.copy(), channel: source.lock_channel.copy(), exact: exact}
+            if lock_data.pkg_lock_record_source_channel(dir, locked_channel) == {
                 .Err(error) -> {
                     theme.error_coded("E1224", "couldn't write source channel `{source.name}` to the lock", error.message(), "fix the project lock permissions and rerun the add command")
-                    return EXIT_USER_ERROR
+                    return exit_codes.EXIT_USER_ERROR
                 }
                 .Ok(_) -> {}
             }
         }
     }
-    EXIT_OK
+    exit_codes.EXIT_OK
 }
 
 // Where a `--adapt` source's bytes come from, or the refusal for a source
 // that names a registry package rather than a source tree.
-cli_adapter_source: fn(cache: ^WorkspaceDeclarationCache, theme: Theme, raw: String) -[IO, FS, Env, Exec, Net, Time.Wait, State]> String? {
-    if raw.contains(REF_PROVIDER_AT) {
-        if ProviderRef.classify(raw) == {
+cli_adapter_source: fn(cache: ^authority.WorkspaceDeclarationCache, theme: terminal.Theme, raw: String) -[IO, FS, Env, Exec, Net, Time.Wait, State]> String? {
+    if raw.contains(syntax_registry.REF_PROVIDER_AT) {
+        if ref_spec.ProviderRef.classify(raw) == {
             .Ok(reference) -> return Val(reference.raw.copy())
             .Err(error) -> {
-                cli_ref_error(theme, error)
+                ref_error_report.cli_ref_error(theme, error)
                 return None
             }
         }
     }
-    table: cli_cwd_table(^cache)
-    spec: RefSpec.classify_in(raw, table) !! {
-        cli_ref_error(theme, err)
+    table: workspace_sources.cli_cwd_table(^cache)
+    spec: ref_spec.RefSpec.classify_in(raw, table) !! {
+        ref_error_report.cli_ref_error(theme, err)
         return None
     }
     ^why: ""
@@ -136,8 +155,8 @@ cli_trim_end_matches: fn(text: String, suffix: String) -> String {
 }
 
 // U20: print a `Pkg.adapt(...)` declaration draft instead of editing env.jet.
-cli_add_adapt: fn(cache: ^WorkspaceDeclarationCache, theme: Theme, raw: String) -[IO, FS, Env, Exec, Net, Time.Wait, State]> Int {
-    source: cli_adapter_source(^cache, theme, raw) ?? return EXIT_USAGE
+cli_add_adapt: fn(cache: ^authority.WorkspaceDeclarationCache, theme: terminal.Theme, raw: String) -[IO, FS, Env, Exec, Net, Time.Wait, State]> Int {
+    source: cli_adapter_source(^cache, theme, raw) ?? return exit_codes.EXIT_USAGE
     // The last non-empty `/ : @ #` segment names the adapter.
     ^last: ""
     ^current: ""
@@ -152,18 +171,18 @@ cli_add_adapt: fn(cache: ^WorkspaceDeclarationCache, theme: Theme, raw: String) 
     name: cli_trim_end_matches(if last == "" { "tool" } else { last }, ".git")
     quoted: if source.starts_with("./") || source.starts_with("../") || source.starts_with("/") { "\"{source}\"" } else { source }
     print("Pkg.adapt(\n    name: \"{name}\",\n    source: {quoted},\n    recipe: Recipe.copy(),\n)")
-    EXIT_OK
+    exit_codes.EXIT_OK
 }
 
 // Copy a starter component's source into `./components/<Name>.jet`.
-cli_add_component: fn(theme: Theme, component: StarterComponent) -[IO, FS, Env, Time.Wait, State]> Int {
-    dir: cli_current_dir()
-    if env_component_add(dir, component) == {
+cli_add_component: fn(theme: terminal.Theme, component: component_kit.StarterComponent) -[IO, FS, Env, Time.Wait, State]> Int {
+    dir: workspace_sources.cli_current_dir()
+    if component_kit.env_component_add(dir, component) == {
         .Ok(dest) -> {
-            theme.ok("added {theme.bold(component.name)} to {COMPONENTS_DIR}")
+            theme.ok("added {theme.bold(component.name)} to {component_kit.COMPONENTS_DIR}")
             theme.detail(theme.gray("wrote {dest}"))
             theme.detail("it's yours now — edit it freely.")
-            EXIT_OK
+            exit_codes.EXIT_OK
         }
         .Err(error) -> {
             if error == {
@@ -174,42 +193,42 @@ cli_add_component: fn(theme: Theme, component: StarterComponent) -[IO, FS, Env, 
                     theme.error("could not add that component", error.message(), "check write permissions here.")
                 }
             }
-            EXIT_USER_ERROR
+            exit_codes.EXIT_USER_ERROR
         }
     }
 }
 
 // `jetpack remove <ref>`: a confirmed env-file edit.
-cli_cmd_remove: fn(theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, Context.Read, State]> Int {
+cli_cmd_remove: fn(theme: terminal.Theme, parsed: flags.CLIParsed) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, Context.Read, State]> Int {
     raw: parsed.positional.get(0) ?? {
         theme.error("remove what?", "`jetpack remove` needs a ref to remove.", "try `jetpack remove ripgrep@jetpack`.")
-        return EXIT_USAGE
+        return exit_codes.EXIT_USAGE
     }
-    dir: cli_current_dir()
-    ^table: if EnvFile.load(dir) == {
+    dir: workspace_sources.cli_current_dir()
+    ^table: if env_directives.EnvFile.load(dir) == {
         .Val(env) -> env.source_table()
-        .None -> SourceTable.empty()
+        .None -> ref_spec.SourceTable.empty()
     }
-    cli_ensure_builtin_sources(^table)
-    spec: RefSpec.classify_in(raw, table) !! {
-        cli_ref_error(theme, err)
-        return EXIT_USAGE
+    workspace_sources.cli_ensure_builtin_sources(^table)
+    spec: ref_spec.RefSpec.classify_in(raw, table) !! {
+        ref_error_report.cli_ref_error(theme, err)
+        return exit_codes.EXIT_USAGE
     }
     theme.status("Plan env edit")
     name_w: if spec.package.len() > 8 { spec.package.len() } else { 8 }
-    theme.plan_row(PlanMark.Remove, spec.package, name_w, raw, ENV_FILE)
+    theme.plan_row(terminal.PlanMark.Remove, spec.package, name_w, raw, syntax_registry.ENV_FILE)
     theme.download_line(0)
-    if !theme.confirm_apply(parsed.flags.assume_yes) { return EXIT_OK }
-    if EnvFile.remove(dir, spec) == {
+    if !theme.confirm_apply(parsed.flags.assume_yes) { return exit_codes.EXIT_OK }
+    if env_directives.EnvFile.remove(dir, spec) == {
         .Ok(result) -> {
-            if result.removed { theme.ok("removed {theme.bold(spec.package)} from {ENV_FILE}") } else {
-                theme.status("{spec.package} was not in {ENV_FILE}.")
+            if result.removed { theme.ok("removed {theme.bold(spec.package)} from {syntax_registry.ENV_FILE}") } else {
+                theme.status("{spec.package} was not in {syntax_registry.ENV_FILE}.")
             }
-            EXIT_OK
+            exit_codes.EXIT_OK
         }
         .Err(error) -> {
             theme.error("could not edit the env file", error.message(), "check write permissions here.")
-            EXIT_USER_ERROR
+            exit_codes.EXIT_USER_ERROR
         }
     }
 }

@@ -1,33 +1,49 @@
 // Projections of lexical policy markers once their site has been selected.
 use {
-    jet_foundation.[
-        MARKER_RUNTIME,
-        Marker,
-        PolicyDeclaration,
-        PolicyKey,
-        PolicyScope,
-        PolicyValue,
-        Program,
-        Span,
-        marker_registered_site_bound,
-        policy_key_parse,
-        policy_package_guarantee_spelling,
-        runtime_marker_mode,
-        type_name,
-        ExprNode,
-        StmtNode,
-        ast_expr_enum_lit,
-        ast_expr_kind,
-        ast_expr_span,
-        ast_add_stmt_marked,
-        MarkedKind,
-        name_empty,
-    ]
+    marker_names: jet_foundation.marker_names
+}
+use {
+    foundation: jet_foundation.common
+    marker_source: jet_foundation.marker_source
+    names: jet_foundation.names
+    policy: jet_foundation.policy
+    statements: jet_foundation.statements
+    views: jet_foundation.views
 }
 
-parser_apply_file_policy: fn(state: ^JetParserState, program: ^Program, marker: Marker) {
-    declarations: parser_policy_declarations_from_marker(^state, marker, PolicyScope.Module) ?? {
-        parser_sync_top(^state)
+// The value of `#Policy(checks: .Forbid)` or `#Policy(checks: .Allow)`.
+policy_checks_value: fn(state: ^shared.State, expr: foundation.ExprNode) -> statements.PolicyValue? {
+    if foundation.ast_expr_kind(state.ast[0], expr) == .EnumLit {
+        enum_lit_view: foundation.ast_expr_enum_lit(state.ast[0], expr)
+        type_name_value: enum_lit_view.type_name
+        variant_name: enum_lit_view.variant
+        arg_count: enum_lit_view.args.len()
+        span: enum_lit_view.span
+        if type_name_value == names.name_empty() && arg_count == 0 {
+            variant: shared.name_text2(state, variant_name)
+            if variant == {
+                "Forbid" -> return Val(statements.PolicyValue.Forbid)
+                "Allow" -> return Val(statements.PolicyValue.Allow)
+                else -> {}
+            }
+            shared.add_error_code(^state, "E0355", span, "`.{variant}` is not a `checks` policy value", "`checks` accepts `.Forbid` to reject kept run-time checks or `.Allow` to permit them", "write `#Policy(checks: .Forbid)` or `#Policy(checks: .Allow)`")
+            return None
+        }
+    }
+    shared.add_error_code(^state, "E0355", foundation.ast_expr_span(state.ast[0], expr), "`checks` policy expects `.Forbid` or `.Allow`", "`#Policy(checks: ...)` accepts `.Forbid` to reject kept run-time checks or `.Allow` to permit them", "write `#Policy(checks: .Forbid)` or `#Policy(checks: .Allow)`")
+    None
+}
+
+// `contain` and `harden` are the package guarantee dial: they cover every
+// dependency and only tighten, so only `package.jet` sets them.
+policy_guarantee_error: fn(state: ^shared.State, name: String, spelling: String, span: foundation.Span) {
+    shared.add_error_code(^state, "E0355", span, "`{name}` is not a scoped policy", "`{name}` belongs to the package guarantee dial, which covers every dependency and only tightens, so only `package.jet` sets it", "write `policy: {{ {spelling} }}` in `package.jet`")
+}
+
+shared: module {
+apply_file_policy: fn(state: ^State, program: ^foundation.Program, marker: foundation.Marker) {
+    declarations: policy_declarations_from_marker(^state, marker, statements.PolicyScope.Module) ?? {
+        sync_top(^state)
         return
     }
     loop declaration in declarations { program.policy_declarations.push(declaration) }
@@ -35,116 +51,88 @@ parser_apply_file_policy: fn(state: ^JetParserState, program: ^Program, marker: 
 
 // `#Policy(...) { … }` scopes its declarations to the block. Each declaration
 // targets the whole statement.
-parser_policy_block_stmt: fn(state: ^JetParserState, marker: Marker, body: [StmtNode], span: Span) -> StmtNode? {
-    ^declarations: parser_policy_declarations_from_marker(^state, marker, PolicyScope.Block) ?? return None
+policy_block_stmt: fn(state: ^State, marker: foundation.Marker, body: [foundation.StmtNode], span: foundation.Span) -> foundation.StmtNode? {
+    ^declarations: policy_declarations_from_marker(^state, marker, statements.PolicyScope.Block) ?? return None
     loop index in 0..<declarations.len() { declarations[index].target = Val(span) }
     loop declaration in declarations { state.block_policy_declarations.push(declaration) }
     // copy: `ast_add_stmt_marked` stores its own `body`; the caller keeps it.
-    Val(ast_add_stmt_marked(^state.ast[0], None, MarkedKind.Policy{declarations: declarations}, body.copy(), span))
+    Val(views.ast_add_stmt_marked(^state.ast[0], None, foundation.MarkedKind.Policy{declarations: declarations}, body.copy(), span))
 }
 
 // `#Runtime(.NoEager) { … }` or `#Runtime(.Only) { … }` scopes its run-time
 // policy to the block, sourced to the marker so the formatter writes it back
 // as `#Runtime`. A malformed argument still keeps the body, with no policy
 // open.
-parser_runtime_block_stmt: fn(state: ^JetParserState, marker: Marker, body: [StmtNode], span: Span) -> StmtNode {
-    ^declarations: [PolicyDeclaration]{}
-    if runtime_marker_mode(state.ast[0], marker) == .Val(value) {
-        second: if value == .NoEager { PolicyValue.NoEager } else { PolicyValue.Only }
-        state.block_policy_declarations.push(PolicyDeclaration{key: PolicyKey.Runtime, value: value, scope: PolicyScope.Block, span: marker.span, target: Val(span), source: MARKER_RUNTIME})
-        declarations.push(PolicyDeclaration{key: PolicyKey.Runtime, value: second, scope: PolicyScope.Block, span: marker.span, target: Val(span), source: MARKER_RUNTIME})
+runtime_block_stmt: fn(state: ^State, marker: foundation.Marker, body: [foundation.StmtNode], span: foundation.Span) -> foundation.StmtNode {
+    ^declarations: [foundation.PolicyDeclaration]{}
+    if policy.runtime_marker_mode(state.ast[0], marker) == .Val(value) {
+        second: if value == .NoEager { statements.PolicyValue.NoEager } else { statements.PolicyValue.Only }
+        state.block_policy_declarations.push(foundation.PolicyDeclaration{key: statements.PolicyKey.Runtime, value: value, scope: statements.PolicyScope.Block, span: marker.span, target: Val(span), source: marker_names.MARKER_RUNTIME})
+        declarations.push(foundation.PolicyDeclaration{key: statements.PolicyKey.Runtime, value: second, scope: statements.PolicyScope.Block, span: marker.span, target: Val(span), source: marker_names.MARKER_RUNTIME})
     }
     // copy: `ast_add_stmt_marked` stores its own `body`; the caller keeps it.
-    ast_add_stmt_marked(^state.ast[0], None, MarkedKind.Policy{declarations: declarations}, body.copy(), span)
+    views.ast_add_stmt_marked(^state.ast[0], None, foundation.MarkedKind.Policy{declarations: declarations}, body.copy(), span)
 }
 
 // One declaration per argument, or None after reporting the first refusal.
-parser_policy_declarations_from_marker: fn(state: ^JetParserState, marker: Marker, scope: PolicyScope) -> [PolicyDeclaration]? {
-    ^out: [PolicyDeclaration]{}
+policy_declarations_from_marker: fn(state: ^State, marker: foundation.Marker, scope: statements.PolicyScope) -> [foundation.PolicyDeclaration]? {
+    ^out: [foundation.PolicyDeclaration]{}
     loop index in 0..<marker.args.len() {
-        expr: parser_marker_expression(marker, index) ?? {
-            parser_marker_shape_error(^state, marker)
+        expr: marker_expression(marker, index) ?? {
+            marker_shape_error(^state, marker)
             return None
         }
         // No policy key takes a value, so a labeled argument is the marker's
         // shape error, as any unknown `#Policy` argument is; a guarantee-dial
         // label (`harden: true`) is the package spelling, taught as such.
         if index < marker.arg_labels.len() && marker.arg_labels[index] == .Val(label) {
-            label_name: parser_name_text(state, label.name)
+            label_name: name_text2(state, label.name)
             if label_name == "checks" {
-                checks_value: parser_policy_checks_value(^state, expr) ?? return None
-                out.push(PolicyDeclaration{key: PolicyKey.Checks, value: checks_value, scope: scope, span: marker.span, target: None, source: "<source>"})
+                checks_value: policy_checks_value(^state, expr) ?? return None
+                out.push(foundation.PolicyDeclaration{key: statements.PolicyKey.Checks, value: checks_value, scope: scope, span: marker.span, target: None, source: "<source>"})
                 skip
             }
             if {
-                policy_package_guarantee_spelling(label_name) == .Val(spelling) -> parser_policy_guarantee_error(^state, label_name, spelling, label.span)
-                else -> parser_marker_shape_error(^state, marker)
+                policy.package_guarantee_spelling(label_name) == .Val(spelling) -> policy_guarantee_error(^state, label_name, spelling, label.span)
+                else -> marker_shape_error(^state, marker)
             }
             return None
         }
-        word: parser_ident_view(state.ast[0], state.ast[0], expr) ?? {
-            parser_marker_shape_error(^state, marker)
+        word: ident_view2(state.ast[0], state.ast[0], expr) ?? {
+            marker_shape_error(^state, marker)
             return None
         }
-        name: parser_name_text(state, word.name)
+        name: name_text2(state, word.name)
         name_span: word.span
-        key: policy_key_parse(name) ?? {
+        key: policy.key_parse(name) ?? {
             // A registered rule outside policy inheritance stays at its own
             // site, so the refusal points there instead of at the policy keys.
             if {
-                policy_package_guarantee_spelling(name) == .Val(spelling) -> parser_policy_guarantee_error(^state, name, spelling, name_span)
-                marker_registered_site_bound(name) -> {
-                    parser_add_error_code(^state, "E0355", name_span, "`{name}` is not a scoped policy", "authority markers stay attached to the audited operation or declaration; policy scope cannot widen them", "use `#{name}` at its sound site")
+                policy.package_guarantee_spelling(name) == .Val(spelling) -> policy_guarantee_error(^state, name, spelling, name_span)
+                marker_source.marker_registered_site_bound(name) -> {
+                    add_error_code(^state, "E0355", name_span, "`{name}` is not a scoped policy", "authority markers stay attached to the audited operation or declaration; policy scope cannot widen them", "use `#{name}` at its sound site")
                 }
                 else -> {
-                    parser_add_error_code(^state, "E0355", name_span, "`{name}` is not a scoped policy", "the compiler owns the closed policy registry and its scope rules", "use `explicit_units`; write memory floors as `!Mem.*` effect denials")
+                    add_error_code(^state, "E0355", name_span, "`{name}` is not a scoped policy", "the compiler owns the closed policy registry and its scope rules", "use `explicit_units`; write memory floors as `!Mem.*` effect denials")
                 }
             }
             return None
         }
         value: if key == {
-            .ExplicitUnits -> PolicyValue.Enabled
+            .ExplicitUnits -> statements.PolicyValue.Enabled
             .Checks -> {
-                parser_add_error_code(^state, "E0355", name_span, "`checks` policy requires a value", "`#Policy(checks: ...)` selects whether kept run-time checks are forbidden or allowed", "write `#Policy(checks: .Forbid)` or `#Policy(checks: .Allow)`")
+                add_error_code(^state, "E0355", name_span, "`checks` policy requires a value", "`#Policy(checks: ...)` selects whether kept run-time checks are forbidden or allowed", "write `#Policy(checks: .Forbid)` or `#Policy(checks: .Allow)`")
                 return None
             }
             // `#Runtime` declares the run-time key; policy_key_parse does not
             // name it, and a source policy could not set it anyway.
             .Runtime | .Unsafe | .Impure | .Nondeterministic | .DependencyGrant | .BuildFlag | .SessionFlag | .TrustGrant | .ForcePin | .TaintScrub | .DutyDrop | .StateTransition | .PrecisionDemotion | .Structure | .LintAllow | .CheckRemoval | .LinkOverride | .HostFacts -> {
-                parser_add_error_code(^state, "E0355", name_span, "`{name}` is not a source policy", "organization and package policy own the audited-escape floor; source code can only write the corresponding marker", "use the audited marker, or `policy: {{ {name}: .Forbid }}` in `package.jet`")
+                add_error_code(^state, "E0355", name_span, "`{name}` is not a source policy", "organization and package policy own the audited-escape floor; source code can only write the corresponding marker", "use the audited marker, or `policy: {{ {name}: .Forbid }}` in `package.jet`")
                 return None
             }
         }
-        out.push(PolicyDeclaration{key: key, value: value, scope: scope, span: marker.span, target: None, source: "<source>"})
+        out.push(foundation.PolicyDeclaration{key: key, value: value, scope: scope, span: marker.span, target: None, source: "<source>"})
     }
     Val(out)
 }
-
-// The value of `#Policy(checks: .Forbid)` or `#Policy(checks: .Allow)`.
-parser_policy_checks_value: fn(state: ^JetParserState, expr: ExprNode) -> PolicyValue? {
-    if ast_expr_kind(state.ast[0], expr) == .EnumLit {
-        enum_lit_view: ast_expr_enum_lit(state.ast[0], expr)
-        type_name_value: enum_lit_view.type_name
-        variant_name: enum_lit_view.variant
-        arg_count: enum_lit_view.args.len()
-        span: enum_lit_view.span
-        if type_name_value == name_empty() && arg_count == 0 {
-            variant: parser_name_text(state, variant_name)
-            if variant == {
-                "Forbid" -> return Val(PolicyValue.Forbid)
-                "Allow" -> return Val(PolicyValue.Allow)
-                else -> {}
-            }
-            parser_add_error_code(^state, "E0355", span, "`.{variant}` is not a `checks` policy value", "`checks` accepts `.Forbid` to reject kept run-time checks or `.Allow` to permit them", "write `#Policy(checks: .Forbid)` or `#Policy(checks: .Allow)`")
-            return None
-        }
-    }
-    parser_add_error_code(^state, "E0355", ast_expr_span(state.ast[0], expr), "`checks` policy expects `.Forbid` or `.Allow`", "`#Policy(checks: ...)` accepts `.Forbid` to reject kept run-time checks or `.Allow` to permit them", "write `#Policy(checks: .Forbid)` or `#Policy(checks: .Allow)`")
-    None
-}
-
-// `contain` and `harden` are the package guarantee dial: they cover every
-// dependency and only tighten, so only `package.jet` sets them.
-parser_policy_guarantee_error: fn(state: ^JetParserState, name: String, spelling: String, span: Span) {
-    parser_add_error_code(^state, "E0355", span, "`{name}` is not a scoped policy", "`{name}` belongs to the package guarantee dial, which covers every dependency and only tightens, so only `package.jet` sets it", "write `policy: {{ {spelling} }}` in `package.jet`")
 }

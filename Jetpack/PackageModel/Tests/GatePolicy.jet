@@ -1,25 +1,21 @@
 // #4843 gate-law predicates. E3415 text as `jet inspect gates main.jet
 // --force --json` reports it (exit 1).
 use {
-    jet_pkg_model.[PackageGateError, pkg_check_invocation_flags, pkg_check_project_gate, pkg_gate_refusal]
-    jet_foundation.[
-        Diagnostic,
-        PolicyDeclaration,
-        PolicyKey,
-        PolicyScope,
-        PolicyValue,
-        Span,
-        policy_key_name,
-    ]
-    jetpack_foundation.[CONFIG_DEFAULT_DIR, PACKAGE_FILE]
+    gate_policy: jet_pkg_model.gate_policy
+    foundation: jet_foundation.common
+    syntax_registry: jetpack_foundation.syntax_registry
     files: core.files
+}
+use {
+    policy_mod: jet_foundation.policy
+    statements: jet_foundation.statements
 }
 
 pkg_gate_test_dir: fn(label: String) -[FS]> String {
     files.tmpdir("gate-law-{label}-") !! panic("gate law scratch")
 }
 
-pkg_gate_test_refusal: fn(error: PackageGateError, key: String, site: String, policy: String) {
+pkg_gate_test_refusal: fn(error: gate_policy.PackageGateError, key: String, site: String, policy: String) {
     assert_eq(error.diagnostics.len(), 1)
     diagnostic: error.diagnostics[0]
     assert_eq(diagnostic.code, "E3415")
@@ -30,50 +26,50 @@ pkg_gate_test_refusal: fn(error: PackageGateError, key: String, site: String, po
 }
 
 #Test("gate refusal preserves the outer floor and exact registered text") {
-    declarations: [PolicyDeclaration]{
-        {key: PolicyKey.ForcePin, value: PolicyValue.GateOnly, scope: PolicyScope.Package, span: Span{start: 0, end: 0}, target: None, source: "package.jet"},
-        {key: PolicyKey.ForcePin, value: PolicyValue.Forbid, scope: PolicyScope.Organization, span: Span{start: 0, end: 0}, target: None, source: "org-policy.jet"},
-        {key: PolicyKey.ForcePin, value: PolicyValue.Forbid, scope: PolicyScope.Package, span: Span{start: 0, end: 0}, target: None, source: "package.jet"},
+    declarations: [foundation.PolicyDeclaration]{
+        {key: statements.PolicyKey.ForcePin, value: statements.PolicyValue.GateOnly, scope: statements.PolicyScope.Package, span: foundation.Span{start: 0, end: 0}, target: None, source: "package.jet"},
+        {key: statements.PolicyKey.ForcePin, value: statements.PolicyValue.Forbid, scope: statements.PolicyScope.Organization, span: foundation.Span{start: 0, end: 0}, target: None, source: "org-policy.jet"},
+        {key: statements.PolicyKey.ForcePin, value: statements.PolicyValue.Forbid, scope: statements.PolicyScope.Package, span: foundation.Span{start: 0, end: 0}, target: None, source: "package.jet"},
     }
-    refusal: pkg_gate_refusal(PolicyKey.ForcePin, "main.jet:4..9", None, declarations) ?? panic("outer refusal")
-    pkg_gate_test_refusal(PackageGateError{diagnostics: [Diagnostic]{refusal}}, "force_pin", "main.jet:4..9", "org-policy.jet")
+    refusal: gate_policy.pkg_gate_refusal(statements.PolicyKey.ForcePin, "main.jet:4..9", None, declarations) ?? panic("outer refusal")
+    pkg_gate_test_refusal(gate_policy.PackageGateError{diagnostics: [foundation.Diagnostic]{refusal}}, "force_pin", "main.jet:4..9", "org-policy.jet")
 }
 
 #Test("invocation choices refuse for their own key without writing project state") {
-    keys: [PolicyKey]{PolicyKey.BuildFlag, PolicyKey.DependencyGrant, PolicyKey.SessionFlag, PolicyKey.ForcePin}
+    keys: [statements.PolicyKey]{statements.PolicyKey.BuildFlag, statements.PolicyKey.DependencyGrant, statements.PolicyKey.SessionFlag, statements.PolicyKey.ForcePin}
     args: [String]{"--allow", "--allow", "--trust", "--force"}
     loop index in 0..<keys.len() {
         root: pkg_gate_test_dir("invocation-denied")
-        key: policy_key_name(keys[index])
+        key: policy_mod.key_name2(keys[index])
         manifest: "name: \"law\"\nversion: \"0.1.0\"\npolicy: {{ {key}: .Forbid }}\n"
-        files.write(files.join(root, PACKAGE_FILE), manifest) !! panic("gate policy")
+        files.write(files.join(root, syntax_registry.PACKAGE_FILE), manifest) !! panic("gate policy")
         canonical: files.canonicalize(root) !! panic("canonical policy root")
-        if pkg_check_invocation_flags(root, [String]{args[index].copy()}) == {
+        if gate_policy.pkg_check_invocation_flags(root, [String]{args[index].copy()}) == {
             .Ok(_) -> { panic("forbidden invocation succeeded") }
             .Err(error) -> {
-                pkg_gate_test_refusal(error, key, "command line ({args[index]})", files.join(canonical, PACKAGE_FILE))
+                pkg_gate_test_refusal(error, key, "command line ({args[index]})", files.join(canonical, syntax_registry.PACKAGE_FILE))
             }
         }
-        assert(!files.exists(files.join(root, CONFIG_DEFAULT_DIR)))
-        assert_eq(files.read(files.join(root, PACKAGE_FILE)) !! panic("policy preserved"), manifest)
+        assert(!files.exists(files.join(root, syntax_registry.CONFIG_DEFAULT_DIR)))
+        assert_eq(files.read(files.join(root, syntax_registry.PACKAGE_FILE)) !! panic("policy preserved"), manifest)
         files.remove_all(root).drop("test cleanup")
     }
 }
 
 #Test("invocation GateOnly permits every recognized choice and plain arguments skip policy loading") {
     root: pkg_gate_test_dir("invocation-allowed")
-    files.write(files.join(root, PACKAGE_FILE), "name: \"law\"\npolicy: {{ build_flag: .GateOnly, dependency_grant: .GateOnly, session_flag: .GateOnly, force_pin: .GateOnly }}\n") !! panic("gate policy")
+    files.write(files.join(root, syntax_registry.PACKAGE_FILE), "name: \"law\"\npolicy: {{ build_flag: .GateOnly, dependency_grant: .GateOnly, session_flag: .GateOnly, force_pin: .GateOnly }}\n") !! panic("gate policy")
     flags: [String]{"--force", "--gate", "--allow", "--release", "--target", "--profile", "--deny", "--trust", "--online", "--try-anyway", "--interpret", "--offline", "--locked"}
-    pkg_check_invocation_flags(root, flags) !! panic("GateOnly is permitted")
-    assert(!files.exists(files.join(root, CONFIG_DEFAULT_DIR)))
-    pkg_check_invocation_flags(files.join(root, "absent"), [String]{"check", "file.jet"}) !! panic("ungated invocation must not load policy")
+    gate_policy.pkg_check_invocation_flags(root, flags) !! panic("GateOnly is permitted")
+    assert(!files.exists(files.join(root, syntax_registry.CONFIG_DEFAULT_DIR)))
+    gate_policy.pkg_check_invocation_flags(files.join(root, "absent"), [String]{"check", "file.jet"}) !! panic("ungated invocation must not load policy")
     files.remove_all(root).drop("test cleanup")
 }
 
 #Test("invocation allow checks build and dependency keys in Rust diagnostic order") {
     root: pkg_gate_test_dir("double-denial")
-    files.write(files.join(root, PACKAGE_FILE), "name: \"law\"\npolicy: {{ build_flag: .Forbid, dependency_grant: .Forbid }}\n") !! panic("gate policy")
-    if pkg_check_invocation_flags(root, [String]{"--allow"}) == {
+    files.write(files.join(root, syntax_registry.PACKAGE_FILE), "name: \"law\"\npolicy: {{ build_flag: .Forbid, dependency_grant: .Forbid }}\n") !! panic("gate policy")
+    if gate_policy.pkg_check_invocation_flags(root, [String]{"--allow"}) == {
         .Ok(_) -> { panic("forbidden allowance succeeded") }
         .Err(error) -> {
             assert_eq(error.diagnostics.len(), 2)
@@ -81,13 +77,13 @@ pkg_gate_test_refusal: fn(error: PackageGateError, key: String, site: String, po
             assert(error.diagnostics[1].what.contains("`dependency_grant`"))
         }
     }
-    assert(!files.exists(files.join(root, CONFIG_DEFAULT_DIR)))
+    assert(!files.exists(files.join(root, syntax_registry.CONFIG_DEFAULT_DIR)))
     files.remove_all(root).drop("test cleanup")
 }
 
 #Test("a gated flag written `--flag=value` is refused before any policy is read") {
     loop pair in [[String]]{[String]{"--allow=Net", "--allow Net"}, [String]{"--gate=unsafe", "--gate unsafe"}, [String]{"--deny=Net", "--deny Net"}, [String]{"--target=native", "--target native"}, [String]{"--profile=release", "--profile release"}} {
-        if pkg_check_invocation_flags("absent-root", [String]{pair[0].copy()}) == {
+        if gate_policy.pkg_check_invocation_flags("absent-root", [String]{pair[0].copy()}) == {
             .Ok(_) -> { panic("`{pair[0]}` was accepted") }
             .Err(error) -> {
                 assert_eq(error.diagnostics.len(), 1)
@@ -104,7 +100,7 @@ pkg_gate_test_refusal: fn(error: PackageGateError, key: String, site: String, po
     entry: files.join(root, "tool.jet")
     files.write(entry, "package: {{ name: \"law\", policy: {{ check_removal: .Forbid }} }}\n\nrun: fn() {{}}\n") !! panic("inline policy")
     site: "tool.jet:40..80"
-    if pkg_check_project_gate(entry, PolicyKey.CheckRemoval, site) == {
+    if gate_policy.pkg_check_project_gate(entry, statements.PolicyKey.CheckRemoval, site) == {
         .Ok(_) -> { panic("the entry's own policy was not read") }
         .Err(error) -> {
             assert_eq(error.diagnostics.len(), 1)
@@ -112,6 +108,6 @@ pkg_gate_test_refusal: fn(error: PackageGateError, key: String, site: String, po
             assert(error.diagnostics[0].what.starts_with("The `check_removal` gate at `{site}` is forbidden by"))
         }
     }
-    pkg_check_project_gate(root, PolicyKey.CheckRemoval, site) !! panic("a directory with no carrier has no package policy")
+    gate_policy.pkg_check_project_gate(root, statements.PolicyKey.CheckRemoval, site) !! panic("a directory with no carrier has no package policy")
     files.remove_all(root).drop("test cleanup")
 }

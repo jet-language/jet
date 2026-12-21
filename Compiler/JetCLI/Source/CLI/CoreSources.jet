@@ -7,45 +7,107 @@
 use {
     cli_files: core.files
     cli_sys: core.sys
-    jet_backend.[x64_self_read]
-    jet_foundation.[CORE_SOURCE_OWNED_ROWS, CoreDeclarationFile, CoreSourceOwnedRow, EFFECT_CANONICAL_MODULE, compiler_threads_joined, core_declarations_assets]
-    jet_sema.[SemaCoreBodiesRecords, SemaCoreSeal, SemaCoreSealSource]
+    loader: jet_backend.loader
+    foundation: jet_foundation.common
+    shared3: jet_sema.shared3
 }
-
-// The canonical effect module: the text of Core/Effects/Providers.jet,
-// Compiler/Prelude/Effects.jet, and Core/Compiler/Meta.jet, read from the
-// toolchain tree while the compiler builds, and the effect declarations it
-// holds (JetFoundation EFFECT_CANONICAL_MODULE), so a compile parses none of
-// it.
-JET_CLI_EFFECT_MODULE: #run EFFECT_CANONICAL_MODULE
-
-// One embedded Core asset, by repository path.
-JetCLICoreAsset: struct {
-    path: String,
-    bytes: [U8],
+use {
+    effect_vocabulary: jet_foundation.effect_vocabulary
+    sources_mod: jet_foundation.sources
+    threads: jet_foundation.threads
 }
 
 // The built-in Core manifest (Core/package.jet), sources and the assets they
 // embed, computed in one #run so the Core source tree is read once rather
 // than twice in the same batch.
-JetCLICoreBundle: struct {
+CoreBundle: struct {
     manifest: String,
-    sources: [CoreDeclarationFile],
-    assets: [JetCLICoreAsset],
+    sources: [foundation.CoreDeclarationFile],
+    assets: [shared5.CoreAsset],
 }
 
-jet_cli_core_bundle_build: fn() -> JetCLICoreBundle {
-    sources: [loop row in CORE_SOURCE_OWNED_ROWS { CoreDeclarationFile{path: row.path.copy(), text: embed_file("toolchain:{row.path}")} }]
-    assets: [loop path in core_declarations_assets(sources) { JetCLICoreAsset{bytes: embed_bytes("toolchain:{path}"), path: path} }]
-    JetCLICoreBundle{manifest: embed_file("toolchain:{JET_CLI_CORE_MANIFEST_PATH}"), sources: sources, assets: assets}
+core_bundle_build: fn() -> CoreBundle {
+    sources: [loop row in foundation.ROWS { foundation.CoreDeclarationFile{path: row.path.copy(), text: embed_file("toolchain:{row.path}")} }]
+    assets: [loop path in sources_mod.core_declarations_assets(sources) { shared5.CoreAsset{bytes: embed_bytes("toolchain:{path}"), path: path} }]
+    CoreBundle{manifest: embed_file("toolchain:{shared5.CORE_MANIFEST_PATH}"), sources: sources, assets: assets}
 }
 
-JET_CLI_CORE_BUNDLE: #run jet_cli_core_bundle_build()
+// Maximum parallel partitions for verifying a toolchain tree's Core files
+// against JET_CLI_CORE_BUNDLE.
+CORE_MATCH_PARTS: 8
+
+priv jet_cli_core_tree_matches_mapped: fn(toolchain: String, rows: [foundation.OwnedRow]) -[FS.Read]> Bool {
+    ^built_in: [String:Int]{}
+    loop (index, file) in shared5.CORE_BUNDLE.sources { built_in[file.path] = index }
+    loop row in rows {
+        at: built_in.get(row.path) ?? return false
+        text: cli_files.read(shared5.authority_path(toolchain, row.path)) !! return false
+        if text != shared5.CORE_BUNDLE.sources[at].text { return false }
+    }
+    jet_cli_core_assets_match(toolchain)
+}
+
+priv jet_cli_core_sources_chunk: fn(toolchain: String, rows: [foundation.OwnedRow], start: Int, end: Int) -[FS.Read]> Bool {
+    loop index in start..<end {
+        text: cli_files.read(shared5.authority_path(toolchain, rows[index].path)) !! return false
+        if text != shared5.CORE_BUNDLE.sources[index].text { return false }
+    }
+    true
+}
+
+priv jet_cli_core_sources_parallel: fn(toolchain: String, rows: [foundation.OwnedRow], bounds: [Int], at: Int) -[FS.Read]> Bool {
+    last: bounds.len() - 2
+    if at > last { return true }
+    if at == last {
+        return jet_cli_core_sources_chunk(toolchain, rows, bounds[at], bounds[at + 1])
+    }
+    ^ok: false
+    part_group: #Task(.Group) {
+        head: #Task jet_cli_core_sources_chunk(toolchain, rows, bounds[at], bounds[at + 1])
+        rest_ok: jet_cli_core_sources_parallel(toolchain, rows, bounds, at + 1)
+        head_ok: threads.compiler_threads_joined(head)
+        ok = head_ok && rest_ok
+    }
+    ok
+}
+
+priv jet_cli_core_assets_match: fn(toolchain: String) -[FS.Read]> Bool {
+    loop asset in shared5.CORE_BUNDLE.assets {
+        bytes: cli_files.read_bytes(shared5.authority_path(toolchain, asset.path)) !! return false
+        if bytes != asset.bytes { return false }
+    }
+    true
+}
+
+#Test("the built-in Core sources hold every Core source row and the assets they embed") {
+    loop row in foundation.ROWS {
+        assert(shared5.core_source_text(row.path) != None, "{row.path} is built in")
+    }
+    assert(shared5.core_source_text("Core/NoSuch/NoSuch.jet") == None)
+    assert((shared5.core_asset_bytes("Core/UI/XkbTables/keysym_values.bin") ?? [U8]{}).len() > 0)
+    assert(shared5.core_asset_bytes("Core/App/App.jet") == None)
+}
+
+shared5: module {
+// The canonical effect module: the text of Core/Effects/Providers.jet,
+// Compiler/Prelude/Effects.jet, and Core/Compiler/Meta.jet, read from the
+// toolchain tree while the compiler builds, and the effect declarations it
+// holds (JetFoundation EFFECT_CANONICAL_MODULE), so a compile parses none of
+// it.
+EFFECT_MODULE: #run effect_vocabulary.EFFECT_CANONICAL_MODULE
+
+// One embedded Core asset, by repository path.
+CoreAsset: struct {
+    path: String,
+    bytes: [U8],
+}
+
+CORE_BUNDLE: #run core_bundle_build()
 
 // The built-in text of the Core source row at repository path `path`
 // (`Core/App/App.jet`), or None when no row has that path.
-jet_cli_core_source_text: fn(path: String) -> String? {
-    loop file in JET_CLI_CORE_BUNDLE.sources {
+core_source_text: fn(path: String) -> String? {
+    loop file in CORE_BUNDLE.sources {
         if file.path == path { return Val(file.text.copy()) }
     }
     None
@@ -54,8 +116,8 @@ jet_cli_core_source_text: fn(path: String) -> String? {
 // The built-in bytes of the Core asset at repository path `path`
 // (`Core/UI/XkbTables/keysym_values.bin`), or None when no Core source embeds
 // that path.
-jet_cli_core_asset_bytes: fn(path: String) -> [U8]? {
-    loop asset in JET_CLI_CORE_BUNDLE.assets {
+core_asset_bytes: fn(path: String) -> [U8]? {
+    loop asset in CORE_BUNDLE.assets {
         if asset.path == path { return Val(asset.bytes.copy()) }
     }
     None
@@ -71,10 +133,10 @@ jet_cli_core_asset_bytes: fn(path: String) -> [U8]? {
 // Core is the built-in one (jet_cli_core_tree_matches). A tree whose Core
 // differs, as while Core is being edited, checks and compiles every Core
 // function a program calls.
-jet_cli_core_binding: fn(entry: String, core_tests: String) -> Bool {
-    if core_tests != "" || !jet_cli_runtime_embedded() { return false }
-    toolchain: jet_cli_named_toolchain(entry) ?? return true
-    jet_cli_core_tree_matches(toolchain)
+core_binding: fn(entry: String, core_tests: String) -> Bool {
+    if core_tests != "" || !runtime_embedded() { return false }
+    toolchain: named_toolchain(entry) ?? return true
+    core_tree_matches(toolchain)
 }
 
 // A `jet run`'s read of this jet's Core seal (JetSema CoreSeal.jet
@@ -83,10 +145,10 @@ jet_cli_core_binding: fn(entry: String, core_tests: String) -> Bool {
 // (jet_cli_core_binding). The seal is the image's part, lent from its
 // mapped image (jet_cli_runtime_part), which the demand searches by key: no
 // whole read or parse.
-JetCLICoreSealRead: struct {
-    impl SemaCoreSealSource {
-        read: fn(self) -[FS, Env]> SemaCoreSeal? {
-            Val(SemaCoreSeal{bytes: jet_cli_runtime_part(JET_CLI_CORE_SEAL_FILE)})
+CoreSealRead: struct {
+    impl shared3.Source {
+        read: fn(self) -[FS, Env]> shared3.CoreSeal? {
+            Val(shared3.CoreSeal{bytes: shared5.runtime_part(shared5.CORE_SEAL_FILE)})
         }
     }
 }
@@ -100,43 +162,39 @@ JetCLICoreSealRead: struct {
 // huge), so a record is read into memory of its own and none of the part's
 // record pages is mapped. The header, table and keys a lookup reads stay
 // lent from the mapped image (jet_cli_runtime_part).
-JetCLICoreBodiesRecords: struct {
+CoreBodiesRecords: struct {
     at: Int,
 
-    impl SemaCoreBodiesRecords {
+    impl shared3.Records {
         read: fn(self, at: Int, size: Int) -[FS, FFI, State]> [U8]? {
-            x64_self_read(self.at + at, size)
+            loader.x64_self_read(self.at + at, size)
         }
     }
 }
-
-// Maximum parallel partitions for verifying a toolchain tree's Core files
-// against JET_CLI_CORE_BUNDLE.
-JET_CLI_CORE_MATCH_PARTS: 8
 
 // Whether the Core of the toolchain tree `toolchain` is the Core built into
 // this jet (JET_CLI_CORE_BUNDLE): its Core rows
 // (jet_cli_toolchain_core_rows), then its manifest, each row's file and each
 // embedded asset, byte for byte. Source files are verified in parallel across
 // deterministic row-index partitions beside the embedded assets.
-jet_cli_core_tree_matches: fn(toolchain: String) -> Bool {
-    rows: jet_cli_toolchain_core_rows(toolchain) !! return false
-    if rows.len() != CORE_SOURCE_OWNED_ROWS.len() || rows.len() != JET_CLI_CORE_BUNDLE.sources.len() {
+core_tree_matches: fn(toolchain: String) -> Bool {
+    rows: toolchain_core_rows2(toolchain) !! return false
+    if rows.len() != foundation.ROWS.len() || rows.len() != CORE_BUNDLE.sources.len() {
         return false
     }
-    manifest: cli_files.read(jet_cli_authority_path(toolchain, JET_CLI_CORE_MANIFEST_PATH)) !! return false
-    if manifest != JET_CLI_CORE_BUNDLE.manifest { return false }
+    manifest: cli_files.read(authority_path(toolchain, CORE_MANIFEST_PATH)) !! return false
+    if manifest != CORE_BUNDLE.manifest { return false }
     loop (index, row) in rows {
-        known: CORE_SOURCE_OWNED_ROWS[index]
+        known: foundation.ROWS[index].copy()
         if row.path != known.path || row.module_name != known.module_name || row.alias != known.alias || row.owner != known.owner || row.owned_members != known.owned_members || row.impl_types != known.impl_types || row.runtime != known.runtime {
             return false
         }
-        if JET_CLI_CORE_BUNDLE.sources[index].path != row.path {
+        if CORE_BUNDLE.sources[index].path != row.path {
             return jet_cli_core_tree_matches_mapped(toolchain, rows)
         }
     }
     cores: cli_sys.cpu_count()
-    ^parts: if cores < JET_CLI_CORE_MATCH_PARTS { cores } else { JET_CLI_CORE_MATCH_PARTS }
+    ^parts: if cores < CORE_MATCH_PARTS { cores } else { CORE_MATCH_PARTS }
     if parts > rows.len() { parts = rows.len() }
     if parts <= 1 {
         return jet_cli_core_sources_chunk(toolchain, rows, 0, rows.len()) && jet_cli_core_assets_match(toolchain)
@@ -150,59 +208,8 @@ jet_cli_core_tree_matches: fn(toolchain: String) -> Bool {
     match_group: #Task(.Group) {
         assets_task: #Task jet_cli_core_assets_match(toolchain)
         sources_ok = jet_cli_core_sources_parallel(toolchain, rows, bounds, 0)
-        assets_ok = compiler_threads_joined(assets_task)
+        assets_ok = threads.compiler_threads_joined(assets_task)
     }
     sources_ok && assets_ok
 }
-
-priv jet_cli_core_tree_matches_mapped: fn(toolchain: String, rows: [CoreSourceOwnedRow]) -[FS.Read]> Bool {
-    ^built_in: [String:Int]{}
-    loop (index, file) in JET_CLI_CORE_BUNDLE.sources { built_in[file.path] = index }
-    loop row in rows {
-        at: built_in.get(row.path) ?? return false
-        text: cli_files.read(jet_cli_authority_path(toolchain, row.path)) !! return false
-        if text != JET_CLI_CORE_BUNDLE.sources[at].text { return false }
-    }
-    jet_cli_core_assets_match(toolchain)
-}
-
-priv jet_cli_core_sources_chunk: fn(toolchain: String, rows: [CoreSourceOwnedRow], start: Int, end: Int) -[FS.Read]> Bool {
-    loop index in start..<end {
-        text: cli_files.read(jet_cli_authority_path(toolchain, rows[index].path)) !! return false
-        if text != JET_CLI_CORE_BUNDLE.sources[index].text { return false }
-    }
-    true
-}
-
-priv jet_cli_core_sources_parallel: fn(toolchain: String, rows: [CoreSourceOwnedRow], bounds: [Int], at: Int) -[FS.Read]> Bool {
-    last: bounds.len() - 2
-    if at > last { return true }
-    if at == last {
-        return jet_cli_core_sources_chunk(toolchain, rows, bounds[at], bounds[at + 1])
-    }
-    ^ok: false
-    part_group: #Task(.Group) {
-        head: #Task jet_cli_core_sources_chunk(toolchain, rows, bounds[at], bounds[at + 1])
-        rest_ok: jet_cli_core_sources_parallel(toolchain, rows, bounds, at + 1)
-        head_ok: compiler_threads_joined(head)
-        ok = head_ok && rest_ok
-    }
-    ok
-}
-
-priv jet_cli_core_assets_match: fn(toolchain: String) -[FS.Read]> Bool {
-    loop asset in JET_CLI_CORE_BUNDLE.assets {
-        bytes: cli_files.read_bytes(jet_cli_authority_path(toolchain, asset.path)) !! return false
-        if bytes != asset.bytes { return false }
-    }
-    true
-}
-
-#Test("the built-in Core sources hold every Core source row and the assets they embed") {
-    loop row in CORE_SOURCE_OWNED_ROWS {
-        assert(jet_cli_core_source_text(row.path) != None, "{row.path} is built in")
-    }
-    assert(jet_cli_core_source_text("Core/NoSuch/NoSuch.jet") == None)
-    assert((jet_cli_core_asset_bytes("Core/UI/XkbTables/keysym_values.bin") ?? [U8]{}).len() > 0)
-    assert(jet_cli_core_asset_bytes("Core/App/App.jet") == None)
 }

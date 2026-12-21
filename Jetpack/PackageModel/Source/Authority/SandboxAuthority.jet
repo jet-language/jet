@@ -1,26 +1,22 @@
 // Host authority projected into a sandbox guest. The canonical rights carrier
-// is Foundation's CanonicalAuthority; a guest's declared `needs` only stop a
-// host from lending unrelated capability.
-use jet_foundation.[
-    AuthorityTightenError,
-    AuthorityVerdict,
-    CanonicalAuthority,
-    HostImportFact,
-    authority_covers,
-    authority_covers_any,
-    authority_holds,
-    authority_parse_right,
-]
+// is Foundation's CanonicalAuthority. Needs constrain what may be lent and
+// what must be present; declaring a need never creates a grant.
+use authority_mod: jet_foundation.authority
+use {
+    checked_mod: jet_foundation.checked_mod
+    effect_scope: jet_foundation.effect_scope
+    foundation: jet_foundation.common
+}
 
 // Failure while projecting a host authority into a sandbox guest.
 #Error
-SandboxAuthorityError: enum {
+Error: enum {
     InvalidRight(String),
-    Widened(AuthorityTightenError),
+    Widened(authority_mod.TightenError),
     UndeclaredRight(String),
     MissingNeed(String),
     MissingRoot(String),
-    NoFollow(AuthorityError),
+    NoFollow(shared5.AuthorityError),
 
     message: fn(self) -> String {
         if self == {
@@ -37,103 +33,179 @@ SandboxAuthorityError: enum {
 // The typed result of checking one host import: data only, so every tier
 // marshals the same verdict.
 HostImportDecision: struct {
-    import: HostImportFact,
-    verdict: AuthorityVerdict,
+    import: checked_mod.HostImportFact,
+    verdict: authority_mod.Verdict,
 
-    check: fn(authority: CanonicalAuthority, import: HostImportFact) -> HostImportDecision {
+    check: fn(authority: authority_mod.CanonicalAuthority, import: checked_mod.HostImportFact) -> HostImportDecision {
         HostImportDecision{import: import.copy(), verdict: pkg_authority_decide_import(authority, import)}
     }
 
-    is_allowed: fn(self) -> Bool { self.verdict == AuthorityVerdict.Allowed }
+    is_allowed: fn(self) -> Bool { self.verdict == authority_mod.Verdict.Allowed }
+}
+
+// A scoped grant can implement a bare operation, but a narrower path
+// cannot satisfy a requirement for a specific, wider path.
+sandbox_satisfies: fn(authority: authority_mod.CanonicalAuthority, right: String) -> Bool {
+    if effect_scope.is_scoped(right) { return authority.allows(right) }
+    authority.allows_operation(right)
 }
 
 // `Authority::decide_import`: one typed host import against an authority,
 // without letting an adapter reinterpret the right.
-pkg_authority_decide_import: fn(authority: CanonicalAuthority, import: HostImportFact) -> AuthorityVerdict {
-    if authority.allows_operation(import.required_right) { return AuthorityVerdict.Allowed }
-    AuthorityVerdict.Missing
+pkg_authority_decide_import: fn(authority: authority_mod.CanonicalAuthority, import: checked_mod.HostImportFact) -> authority_mod.Verdict {
+    if sandbox_satisfies(authority, import.required_right) { return authority_mod.Verdict.Allowed }
+    authority_mod.Verdict.Missing
 }
 
 // One physical path root held without following links, associated with its
 // canonical rights-tree entry. The resolver stays the sole identity source.
 NoFollowRoot: struct {
     right: String,
-    priv resolver: AuthorityResolver,
+    priv resolver: shared5.AuthorityResolver,
 
-    new: fn(right: String, resolver: ^^AuthorityResolver) -> NoFollowRoot SandboxAuthorityError! {
-        canonical: authority_parse_right(right) ?? return Err(SandboxAuthorityError.InvalidRight(right.copy()))
-        Ok(NoFollowRoot{right: canonical, resolver: resolver})
+    new: fn(right: String, resolver: ^^shared5.AuthorityResolver) -> NoFollowRoot Error! {
+        canonical: authority_mod.parse_right(right) ?? return Err(Error.InvalidRight(right.copy()))
+        // Label the pin by the directory actually opened. A caller-supplied
+        // scope cannot turn a different resolver into a grant for that path.
+        pinned: foundation.name2("FS.Read", resolver.root)
+        if !foundation.argument_valid(resolver.root) || !authority_mod.covers(canonical, pinned) {
+            return Err(Error.MissingRoot(canonical))
+        }
+        Ok(NoFollowRoot{right: pinned, resolver: resolver})
     }
 
     root: fn(self) -> String { self.resolver.root.copy() }
 
-    checked_file: fn(self, path: String) -[FS, Env]> CheckedFile SandboxAuthorityError! {
+    covers_file: fn(self, required: String, path: String) -> Bool {
+        relative: self.resolver.relative_path(path) !! return false
+        full: shared5.pkg_authority_join(self.resolver.root, relative)
+        if !foundation.argument_valid(full) { return false }
+        resource: foundation.name2("FS.Read", full)
+        authority_mod.covers(self.right, resource) && authority_mod.covers(required, resource)
+    }
+
+    checked_file: fn(self, path: String) -[FS, Env]> shared5.CheckedFile Error! {
         if self.resolver.checked_file(path) == {
             .Ok(file) -> Ok(file)
-            .Err(error) -> Err(SandboxAuthorityError.NoFollow(error))
+            .Err(error) -> Err(Error.NoFollow(error))
         }
     }
 }
 
 // Backend-neutral guest authority projection.
 SandboxAuthority: struct {
-    authority: CanonicalAuthority,
+    authority: authority_mod.CanonicalAuthority,
     needs: [String],
     roots: [NoFollowRoot],
 
     // Lend a host scope to a guest. Every requested right must be a
     // tighten-only child of the host and must satisfy a declared need.
-    lend: fn(package: PackageAuthority, host: CanonicalAuthority, requested: [String], roots: ^^[NoFollowRoot]) -> SandboxAuthority SandboxAuthorityError! {
+    lend: fn(package: shared4.PackageAuthority, host: authority_mod.CanonicalAuthority, requested: [String], roots: ^^[NoFollowRoot]) -> SandboxAuthority Error! {
         ^needs: [String]{}
         loop right in package.needs {
-            parsed: authority_parse_right(right) ?? return Err(SandboxAuthorityError.InvalidRight(right.copy()))
+            parsed: authority_mod.parse_right(right) ?? return Err(Error.InvalidRight(right.copy()))
             needs.push(parsed)
         }
-        needs = authority_holds(needs)
-        authority: host.tighten(requested) !! return Err(SandboxAuthorityError.Widened(err))
+        needs = authority_mod.holds2(needs)
+        authority: host.tighten(requested) !! return Err(Error.Widened(err))
         loop right in authority.holds {
-            if !authority_covers_any(needs, right) {
-                return Err(SandboxAuthorityError.UndeclaredRight(right))
+            if !authority_mod.covers_any(needs, right) {
+                return Err(Error.UndeclaredRight(right))
+            }
+        }
+        loop need in needs {
+            if !sandbox_satisfies(authority, need) {
+                return Err(Error.MissingNeed(need.copy()))
             }
         }
         loop root in roots {
             if !authority.allows(root.right) {
-                return Err(SandboxAuthorityError.MissingRoot(root.right.copy()))
+                return Err(Error.MissingRoot(root.right.copy()))
             }
         }
         Ok(SandboxAuthority{authority: authority, needs: needs, roots: roots})
     }
 
-    verdict: fn(self, right: String) -> AuthorityVerdict {
-        if self.authority.allows(right) { return AuthorityVerdict.Allowed }
-        AuthorityVerdict.Missing
+    verdict: fn(self, right: String) -> authority_mod.Verdict {
+        if self.authority.allows(right) { return authority_mod.Verdict.Allowed }
+        authority_mod.Verdict.Missing
     }
 
     // Check the exact right one host import requests; the foundation
     // authority computes the verdict, and the guest must have declared it.
-    authorize_import: fn(self, import: HostImportFact) SandboxAuthorityError! {
-        if pkg_authority_decide_import(self.authority, import) != AuthorityVerdict.Allowed {
-            return Err(SandboxAuthorityError.MissingNeed(import.required_right.copy()))
-        }
-        if !authority_covers_any(self.needs, import.required_right) {
-            return Err(SandboxAuthorityError.UndeclaredRight(import.required_right.copy()))
+    authorize_import: fn(self, import: checked_mod.HostImportFact) Error! {
+        decision: self.import_decision(import)
+        if decision.verdict == {
+            .Allowed -> {}
+            .Missing -> return Err(Error.MissingNeed(import.required_right.copy()))
+            .Denied -> return Err(Error.UndeclaredRight(import.required_right.copy()))
         }
     }
 
     // The canonical typed decision for a host import; adapters use this row
     // instead of reconstructing a policy from `needs` or a resource path.
-    import_decision: fn(self, import: HostImportFact) -> HostImportDecision {
+    import_decision: fn(self, import: checked_mod.HostImportFact) -> HostImportDecision {
+        if !sandbox_satisfies(authority_mod.CanonicalAuthority.from_holds(self.needs), import.required_right) {
+            return HostImportDecision{import: import.copy(), verdict: authority_mod.Verdict.Denied}
+        }
         HostImportDecision.check(self.authority, import)
     }
 
     // Authorize and open a file import through a matching no-follow root.
-    checked_file: fn(self, import: HostImportFact, path: String) -[FS, Env]> CheckedFile SandboxAuthorityError! {
+    checked_file: fn(self, import: checked_mod.HostImportFact, path: String) -[FS, Env]> shared5.CheckedFile Error! {
         self.authorize_import(import)!
         loop root in self.roots {
-            if authority_covers(root.right, import.required_right) || authority_covers(import.required_right, root.right) {
+            if root.covers_file(import.required_right, path) {
                 return root.checked_file(path)!
             }
         }
-        Err(SandboxAuthorityError.MissingRoot(import.required_right.copy()))
+        Err(Error.MissingRoot(import.required_right.copy()))
     }
 }
+
+#Test("sandbox lending checks both the grant ceiling and every guest need") {
+    host: authority_mod.CanonicalAuthority.from_rights(["FS", "Net"])
+    ^guest: shared4.PackageAuthority.default()
+    guest.needs = ["FS.Read", "Net"]
+    scoped: [String]{`FS.Read("/data")`}
+    if SandboxAuthority.lend(guest, host, scoped, [NoFollowRoot]{}) == {
+        .Ok(_) -> panic("missing Net admitted")
+        .Err(error) -> assert_eq(error.message(), Error.MissingNeed("Net").message())
+    }
+    guest.needs = ["FS.Read"]
+    if SandboxAuthority.lend(guest, host, ["FS.Read", "Net"], [NoFollowRoot]{}) == {
+        .Ok(_) -> panic("undeclared Net admitted")
+        .Err(error) -> assert_eq(error.message(), Error.UndeclaredRight("Net").message())
+    }
+    lent: SandboxAuthority.lend(guest, host, scoped, [NoFollowRoot]{}) !! panic(err.message())
+    ^fact: checked_mod.HostImportFact{id: "read", operation: "read", required_right: "FS.Read", parameter_type_ids: ["String"], result_type_id: Val("String")}
+    lent.authorize_import(fact) !! panic(err.message())
+    fact.required_right = `FS.Read("/database")`
+    assert_eq(lent.import_decision(fact).verdict, authority_mod.Verdict.Missing)
+    fact.required_right = "Net"
+    assert_eq(lent.import_decision(fact).verdict, authority_mod.Verdict.Denied)
+    guest.needs = [`FS.Read("/data")`]
+    if SandboxAuthority.lend(guest, host, [`FS.Read("/data/child")`], [NoFollowRoot]{}) == {
+        .Ok(_) -> panic("child scope satisfied a wider path")
+        .Err(error) -> assert_eq(error.message(), Error.MissingNeed(`FS.Read("/data")`).message())
+    }
+}
+
+#Test("sandbox file imports check the pinned directory and the concrete resource") {
+    resolver: shared5.AuthorityResolver.open(".") !! panic("open current directory")
+    child: foundation.name2("FS.Read", shared5.pkg_authority_join(resolver.root, "child"))
+    if NoFollowRoot.new(child, resolver) == {
+        .Ok(_) -> panic("parent directory accepted as the child's pin")
+        .Err(error) -> assert_eq(error.message(), Error.MissingRoot(child.copy()).message())
+    }
+    actual: shared5.AuthorityResolver.open(".") !! panic("reopen current directory")
+    pin: NoFollowRoot.new("FS.Read", actual) !! panic(err.message())
+    assert(pin.covers_file(child, "child/input"))
+    assert(!pin.covers_file(child, "child-other/input"))
+    assert(!pin.covers_file(child, "child/../input"))
+    assert(!pin.covers_file("Net", "child/input"))
+}
+
+shared4: module {}
+
+shared5: module {}

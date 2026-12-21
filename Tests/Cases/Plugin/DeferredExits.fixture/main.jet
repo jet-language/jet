@@ -1,0 +1,54 @@
+use plugin: core.plugin
+
+// The earlier defer observes the instance after close but before the survivor drops.
+exercise: fn(path: String, started: Sender<Int>, gate: Receiver<Int>) -> Int plugin.PluginError! {
+    guest: plugin.load("guest.wat", Authority.from_rights(["FS.Read(\".\")"]))
+    survivor: guest.copy()
+    input: "host string beyond inline capacity: {41 + 1}"
+    #Defer {
+        if survivor.echo(input) == {
+            .Ok(_) -> panic("instance still open")
+            .Err(error) -> if error == {
+                .Defect(fault) -> print("closed during {path}: {fault.export == "echo" && fault.message.ends_with("plugin handle is closed")}")
+                .Budget(_, _) | .Denied(_) | .Guest(_) -> print("wrong stale kind")
+            }
+        }
+    }
+    #Defer { close(guest) }
+    live: survivor.echo(input)!
+    if live != input { panic("echo changed") }
+    if path == "cancellation" {
+        started.send(1) !! panic("ready send failed")
+        _: gate.receive() !! 0
+        panic("gate opened")
+    }
+    value: survivor.fail(input)!
+    Ok(value)
+}
+
+wait_for_cancel: fn(started: Sender<Int>, gate: Receiver<Int>) -> Int {
+    exercise("cancellation", started, gate) !! panic("worker plugin failed")
+}
+
+run: fn() {
+    { sender: started_tx, receiver: started_rx }: channel<Int>(capacity: 1)
+    { sender: gate_tx, receiver: gate_rx }: channel<Int>(capacity: 1)
+    if exercise("propagation", started_tx, gate_rx) == {
+        .Ok(_) -> panic("trap returned")
+        .Err(error) -> if error == {
+            .Guest(fault) -> print("Guest at {fault.export}")
+            .Budget(_, _) | .Denied(_) | .Defect(_) -> panic("wrong propagated error")
+        }
+    }
+    worker: #Task wait_for_cancel(started_tx, gate_rx)
+    if (started_rx.receive() !! 0) != 1 { panic("worker not ready") }
+    worker.cancel()
+    if worker.join() == {
+        .Ok(_) -> panic("worker finished")
+        .Err(error) -> if error == {
+            .Canceled -> print("canceled")
+            .Panicked(_) | .DeadlineBlown -> panic("wrong worker outcome")
+        }
+    }
+    gate_tx.close()
+}

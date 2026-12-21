@@ -11,56 +11,62 @@ use {
     sys: core.sys
     process: core.process
 }
+use {
+    binder_descriptor
+    bridge_identity
+    bridge_provenance
+    digest
+}
 
 FOREIGN_SCALAR_BRIDGE_SCHEMA: "jet-ffi-scalar-sidecar-v1"
 
 // One scalar function in the common checked sidecar ABI.
 ScalarBridgeFunction: struct {
     name: String,
-    params: [ForeignScalar],
-    result: ForeignScalar,
+    params: [binder_descriptor.ForeignScalar],
+    result: binder_descriptor.ForeignScalar,
 }
 
-pkg_bridge_unsupported_scalar: fn(scalar: ForeignScalar) -> String {
+pkg_bridge_unsupported_scalar: fn(scalar: binder_descriptor.ForeignScalar) -> String {
     "foreign scalar `{scalar.debug_name()}` is outside the checked sidecar ABI"
 }
 
 // Build the identity shared by a scalar binder's bridge build and its
 // provenance sidecar. Input bytes matter: a path alone cannot notice a
 // changed foreign implementation behind the same filename.
-pkg_bridge_scalar_bridge_identity: fn(descriptor: BinderDescriptor, lib: String, abi: String, runtime: String, source: String, worker: String, functions: [ScalarBridgeFunction]) -[FS, Env, Exec, Time.Wait]> String ForeignBridgeError! {
-    pkg_bridge_scalar_bridge_identity_of_sources(descriptor, lib, abi, runtime, [BridgeSource]{BridgeSource{role: "source", path: source.copy()}}, worker, functions)!
+pkg_bridge_scalar_bridge_identity: fn(descriptor: binder_descriptor.BinderDescriptor, lib: String, abi: String, runtime: String, source: String, worker: String, functions: [ScalarBridgeFunction]) -[FS, Env, Exec, Time.Wait]> String shared.ForeignBridgeError! {
+    pkg_bridge_scalar_bridge_identity_of_sources(descriptor, lib, abi, runtime, [bridge_provenance.BridgeSource]{bridge_provenance.BridgeSource{role: "source", path: source.copy()}}, worker, functions)!
 }
 
 // Build a scalar bridge identity from every exact foreign source file in the
 // bridge. `sources` must include the primary source passed to the C bridge
 // renderer; adapters may add declaration files or other local inputs.
-pkg_bridge_scalar_bridge_identity_of_sources: fn(descriptor: BinderDescriptor, lib: String, abi: String, runtime: String, sources: [BridgeSource], worker: String, functions: [ScalarBridgeFunction]) -[FS, Env, Exec, Time.Wait]> String ForeignBridgeError! {
+pkg_bridge_scalar_bridge_identity_of_sources: fn(descriptor: binder_descriptor.BinderDescriptor, lib: String, abi: String, runtime: String, sources: [bridge_provenance.BridgeSource], worker: String, functions: [ScalarBridgeFunction]) -[FS, Env, Exec, Time.Wait]> String shared.ForeignBridgeError! {
     pkg_bridge_validate_scalar_bridge(abi, descriptor, functions)!
     if abi != "{descriptor.bridge_prefix}{lib}" {
-        return Err(pkg_bridge_error("foreign bridge ABI name does not match its descriptor language"))
+        return Err(bridge_identity.pkg_bridge_error("foreign bridge ABI name does not match its descriptor language"))
     }
     pkg_bridge_scalar_bridge_identity_stamped(descriptor.root, lib, abi, runtime, descriptor.stamp(), sources, worker, functions)!
 }
 
-pkg_bridge_scalar_bridge_identity_stamped: fn(language: String, lib: String, abi: String, runtime: String, descriptor: String, sources: [BridgeSource], worker: String, functions: [ScalarBridgeFunction]) -[FS, Env, Exec, Time.Wait]> String ForeignBridgeError! {
-    worker_bytes: files.read_bytes(worker) !! return Err(pkg_bridge_error("could not read {worker} for bridge identity: {err:Debug}"))
-    ^identity: ForeignIdentityBuilder.new(FOREIGN_BRIDGE_IDENTITY_SCHEMA)
+pkg_bridge_scalar_bridge_identity_stamped: fn(language: String, lib: String, abi: String, runtime: String, descriptor: String, sources: [bridge_provenance.BridgeSource], worker: String, functions: [ScalarBridgeFunction]) -[FS, Env, Exec, Time.Wait]> String shared.ForeignBridgeError! {
+    worker_bytes: files.read_bytes(worker) !! return Err(bridge_identity.pkg_bridge_error("could not read {worker} for bridge identity: {err:Debug}"))
+    ^identity: bridge_identity.ForeignIdentityBuilder.new(bridge_identity.FOREIGN_BRIDGE_IDENTITY_SCHEMA)
     identity.field("bridge_schema", FOREIGN_SCALAR_BRIDGE_SCHEMA.bytes())
     identity.field("language", language.bytes())
     identity.field("library", lib.bytes())
     identity.field("abi", abi.bytes())
     identity.field("runtime", runtime.bytes())
-    identity.field("runtime_toolchain", pkg_bridge_tool_identity(runtime).bytes())
-    identity.field("cc", pkg_bridge_tool_identity("cc").bytes())
-    identity.field("ar", pkg_bridge_tool_identity("ar").bytes())
+    identity.field("runtime_toolchain", bridge_provenance.pkg_bridge_tool_identity(runtime).bytes())
+    identity.field("cc", bridge_provenance.pkg_bridge_tool_identity("cc").bytes())
+    identity.field("ar", bridge_provenance.pkg_bridge_tool_identity("ar").bytes())
     identity.field("descriptor", descriptor.bytes())
     loop source in sources {
         if source.role == "" {
-            return Err(pkg_bridge_error("foreign bridge source roles cannot be empty"))
+            return Err(bridge_identity.pkg_bridge_error("foreign bridge source roles cannot be empty"))
         }
         identity.field("{source.role}_path", source.path.bytes())
-        source_bytes: files.read_bytes(source.path) !! return Err(pkg_bridge_error("could not read {source.path} for bridge identity: {err:Debug}"))
+        source_bytes: files.read_bytes(source.path) !! return Err(bridge_identity.pkg_bridge_error("could not read {source.path} for bridge identity: {err:Debug}"))
         identity.field("{source.role}_bytes", source_bytes)
     }
     identity.field("worker_path", worker.bytes())
@@ -76,7 +82,7 @@ pkg_bridge_scalar_bridge_identity_stamped: fn(language: String, lib: String, abi
 }
 
 // Compile the one C ABI used by supervised scalar adapters.
-pkg_bridge_compile_scalar_sidecar: fn(cache: String, abi: String, runtime: String, worker: String, source: String, descriptor: BinderDescriptor, functions: [ScalarBridgeFunction]) -[FS, Env, Exec, Time.Wait]> String ForeignBridgeError! {
+pkg_bridge_compile_scalar_sidecar: fn(cache: String, abi: String, runtime: String, worker: String, source: String, descriptor: binder_descriptor.BinderDescriptor, functions: [ScalarBridgeFunction]) -[FS, Env, Exec, Time.Wait]> String shared.ForeignBridgeError! {
     pkg_bridge_validate_scalar_bridge(abi, descriptor, functions)!
     lib: pkg_bridge_scalar_bridge_library(abi, descriptor)!
     identity: pkg_bridge_scalar_bridge_identity(descriptor, lib, abi, runtime, source, worker, functions)!
@@ -95,47 +101,47 @@ pkg_bridge_spawn_error: fn(tool: String, error: IOError) -> String {
 // artifact itself lives below `.bridges/<identity>`. The identity covers
 // `sources`, the exact source files of the bridge (by default the primary
 // `source` alone; for example a JS declaration plus runtime).
-pkg_bridge_compile_scalar_sidecar_identified: fn(cache: String, identity: String, abi: String, runtime: String, worker: String, source: String, descriptor: BinderDescriptor, functions: [ScalarBridgeFunction], *, sources: [BridgeSource]?{None}) -[FS, Env, Exec, Time.Wait]> String ForeignBridgeError! {
-    roles: sources.copy() ?? [BridgeSource]{BridgeSource{role: "source", path: source.copy()}}
+pkg_bridge_compile_scalar_sidecar_identified: fn(cache: String, identity: String, abi: String, runtime: String, worker: String, source: String, descriptor: binder_descriptor.BinderDescriptor, functions: [ScalarBridgeFunction], *, sources: [bridge_provenance.BridgeSource]?{None}) -[FS, Env, Exec, Time.Wait]> String shared.ForeignBridgeError! {
+    roles: sources.copy() ?? [bridge_provenance.BridgeSource]{bridge_provenance.BridgeSource{role: "source", path: source.copy()}}
     pkg_bridge_validate_scalar_bridge(abi, descriptor, functions)!
     lib: pkg_bridge_scalar_bridge_library(abi, descriptor)!
     expected_identity: pkg_bridge_scalar_bridge_identity_of_sources(descriptor, lib, abi, runtime, roles, worker, functions)!
     if expected_identity != identity {
-        return Err(pkg_bridge_error("foreign bridge identity does not match its descriptor inputs"))
+        return Err(bridge_identity.pkg_bridge_error("foreign bridge identity does not match its descriptor inputs"))
     }
-    files.create_dir_all(cache) !! return Err(pkg_bridge_error("could not create foreign binding cache: {err:Debug}"))
+    files.create_dir_all(cache) !! return Err(bridge_identity.pkg_bridge_error("could not create foreign binding cache: {err:Debug}"))
     store: files.join(files.join(cache, ".bridges"), identity)
     cached_archive: files.join(store, "lib{abi}.a")
     archive: files.join(cache, "lib{abi}.a")
     if pkg_bridge_scalar_archive_valid(cached_archive) {
-        files.copy(cached_archive, archive) !! return Err(pkg_bridge_error("could not project cached foreign bridge {archive}: {err:Debug}"))
+        files.copy(cached_archive, archive) !! return Err(bridge_identity.pkg_bridge_error("could not project cached foreign bridge {archive}: {err:Debug}"))
         return Ok(archive)
     }
-    files.create_dir_all(store) !! return Err(pkg_bridge_error("could not create scalar bridge cache: {err:Debug}"))
+    files.create_dir_all(store) !! return Err(bridge_identity.pkg_bridge_error("could not create scalar bridge cache: {err:Debug}"))
     c_path: files.join(store, "{abi}.c")
     object: files.join(store, "{abi}.o")
     staged_archive: files.join(store, ".{abi}.a.tmp.{sys.pid()}")
     rendered: pkg_bridge_render_scalar_c(abi, runtime, worker, source, descriptor, functions)!
-    files.write_bytes(c_path, rendered.bytes()) !! return Err(pkg_bridge_error("could not write foreign bridge: {err:Debug}"))
-    compile: process.cmd([String]{"cc", "-std=c11", "-D_POSIX_C_SOURCE=200809L", "-fPIC", "-c", c_path.copy(), "-o", object.copy()}).run() !! return Err(pkg_bridge_error(pkg_bridge_spawn_error("cc", err)))
+    files.write_bytes(c_path, rendered.bytes()) !! return Err(bridge_identity.pkg_bridge_error("could not write foreign bridge: {err:Debug}"))
+    compile: process.cmd([String]{"cc", "-std=c11", "-D_POSIX_C_SOURCE=200809L", "-fPIC", "-c", c_path.copy(), "-o", object.copy()}).run() !! return Err(bridge_identity.pkg_bridge_error(pkg_bridge_spawn_error("cc", err)))
     if !compile.success {
         files.remove(c_path) !! ()
         files.remove(object) !! ()
-        return Err(pkg_bridge_error("cc rejected the foreign bridge: {compile.errors.trim()}"))
+        return Err(bridge_identity.pkg_bridge_error("cc rejected the foreign bridge: {compile.errors.trim()}"))
     }
-    archived: process.cmd([String]{"ar", "rcs", staged_archive.copy(), object.copy()}).run() !! return Err(pkg_bridge_error(pkg_bridge_spawn_error("ar", err)))
+    archived: process.cmd([String]{"ar", "rcs", staged_archive.copy(), object.copy()}).run() !! return Err(bridge_identity.pkg_bridge_error(pkg_bridge_spawn_error("ar", err)))
     files.remove(c_path) !! ()
     files.remove(object) !! ()
     if !archived.success {
-        return Err(pkg_bridge_error("ar rejected the foreign bridge: {archived.errors.trim()}"))
+        return Err(bridge_identity.pkg_bridge_error("ar rejected the foreign bridge: {archived.errors.trim()}"))
     }
     files.rename(staged_archive, cached_archive) !! {
         files.remove(staged_archive) !! ()
-        return Err(pkg_bridge_error("could not publish cached foreign bridge: {err:Debug}"))
+        return Err(bridge_identity.pkg_bridge_error("could not publish cached foreign bridge: {err:Debug}"))
     }
-    cached_bytes: files.read_bytes(cached_archive) !! return Err(pkg_bridge_error("could not read cached foreign bridge: {err:Debug}"))
-    files.write_bytes(files.join(store, "lib{abi}.sha256"), pkg_sha256_hex(cached_bytes).bytes()) !! return Err(pkg_bridge_error("could not publish scalar bridge cache identity: {err:Debug}"))
-    files.copy(cached_archive, archive) !! return Err(pkg_bridge_error("could not project foreign bridge {archive}: {err:Debug}"))
+    cached_bytes: files.read_bytes(cached_archive) !! return Err(bridge_identity.pkg_bridge_error("could not read cached foreign bridge: {err:Debug}"))
+    files.write_bytes(files.join(store, "lib{abi}.sha256"), digest.pkg_sha256_hex(cached_bytes).bytes()) !! return Err(bridge_identity.pkg_bridge_error("could not publish scalar bridge cache identity: {err:Debug}"))
+    files.copy(cached_archive, archive) !! return Err(bridge_identity.pkg_bridge_error("could not project foreign bridge {archive}: {err:Debug}"))
     Ok(archive)
 }
 
@@ -145,35 +151,35 @@ pkg_bridge_compile_scalar_sidecar_identified: fn(cache: String, identity: String
 // by the bridge (by default the primary `source` alone). The record carries a
 // digest and path for every role; the identity itself carries the complete
 // bytes.
-pkg_bridge_write_scalar_provenance: fn(cache: String, lib: String, descriptor_row: BinderDescriptor, runtime: String, source: String, worker: String, archive: String, *, functions: [ScalarBridgeFunction]{[]}, sources: [BridgeSource]?{None}) -[FS, Env, Exec, Time.Wait]> String ForeignBridgeError! {
-    roles: sources.copy() ?? [BridgeSource]{BridgeSource{role: "source", path: source.copy()}}
+pkg_bridge_write_scalar_provenance: fn(cache: String, lib: String, descriptor_row: binder_descriptor.BinderDescriptor, runtime: String, source: String, worker: String, archive: String, *, functions: [ScalarBridgeFunction]{[]}, sources: [bridge_provenance.BridgeSource]?{None}) -[FS, Env, Exec, Time.Wait]> String shared.ForeignBridgeError! {
+    roles: sources.copy() ?? [bridge_provenance.BridgeSource]{bridge_provenance.BridgeSource{role: "source", path: source.copy()}}
     ^has_primary: false
     loop entry in roles {
         if entry.path == source { has_primary = true }
     }
     if !has_primary {
-        return Err(pkg_bridge_error("foreign bridge provenance sources omit the primary source"))
+        return Err(bridge_identity.pkg_bridge_error("foreign bridge provenance sources omit the primary source"))
     }
     contract: descriptor_row.contract
     descriptor: descriptor_row.stamp()
     language: descriptor_row.root
     abi: "jet_{language}_{lib}"
     identity: pkg_bridge_scalar_bridge_identity_of_sources(descriptor_row, lib, abi, runtime, roles, worker, functions)!
-    runtime_toolchain: pkg_bridge_tool_identity(runtime)
-    cc: pkg_bridge_tool_identity("cc")
-    ar: pkg_bridge_tool_identity("ar")
-    worker_digest: pkg_bridge_sha_file(worker)!
-    archive_digest: pkg_bridge_sha_file(archive)!
+    runtime_toolchain: bridge_provenance.pkg_bridge_tool_identity(runtime)
+    cc: bridge_provenance.pkg_bridge_tool_identity("cc")
+    ar: bridge_provenance.pkg_bridge_tool_identity("ar")
+    worker_digest: bridge_provenance.pkg_bridge_sha_file(worker)!
+    archive_digest: bridge_provenance.pkg_bridge_sha_file(archive)!
     ^source_rows: [String]{}
     loop entry in roles {
-        source_rows.push("{entry.role}:{entry.path}:{pkg_bridge_sha_file(entry.path)!}")
+        source_rows.push("{entry.role}:{entry.path}:{bridge_provenance.pkg_bridge_sha_file(entry.path)!}")
     }
-    boundary_identity: ForeignBoundaryIdentity.new(source_rows.join("|"), "none", "descriptor={descriptor}", "worker:{worker}:{worker_digest}", "runtime={runtime_toolchain};cc={cc};ar={ar}", pkg_bridge_foreign_host_target())
-    ^boundary: ForeignBoundaryContract.new(descriptor_row, lib, boundary_identity)
-    coverage: ForeignArtifactCoverage.new("{archive}:sha256-{archive_digest}", pkg_bridge_foreign_host_target(), boundary.identity.generator).with_transitive_dependencies([String]{}).with_reachable_callbacks([String]{}).with_compiler_flags([String]{})
+    boundary_identity: bridge_identity.ForeignBoundaryIdentity.new(source_rows.join("|"), "none", "descriptor={descriptor}", "worker:{worker}:{worker_digest}", "runtime={runtime_toolchain};cc={cc};ar={ar}", bridge_provenance.pkg_bridge_foreign_host_target())
+    ^boundary: shared7.ForeignBoundaryContract.new(descriptor_row, lib, boundary_identity)
+    coverage: bridge_identity.ForeignArtifactCoverage.new("{archive}:sha256-{archive_digest}", bridge_provenance.pkg_bridge_foreign_host_target(), boundary.identity.generator).with_transitive_dependencies([String]{}).with_reachable_callbacks([String]{}).with_compiler_flags([String]{})
     boundary = boundary.with_artifact_coverage(coverage)
-    loop obligation in FOREIGN_BOUNDARY_OBLIGATIONS {
-        boundary.set_obligation(obligation, FFIEvidenceBasis.Trusted, "scalar-sidecar-generator", [String]{"adapter implementation remains TRUSTED outside hardening", "loaded archive and generated worker identities are recorded"})!
+    loop obligation in shared.FOREIGN_BOUNDARY_OBLIGATIONS {
+        boundary.set_obligation(obligation, shared.FFIEvidenceBasis.Trusted, "scalar-sidecar-generator", [String]{"adapter implementation remains TRUSTED outside hardening", "loaded archive and generated worker identities are recorded"})!
     }
     provenance: files.join(cache, "{lib}.provenance")
     ^fields: [{name: String, value: String}]{
@@ -198,37 +204,37 @@ pkg_bridge_write_scalar_provenance: fn(cache: String, lib: String, descriptor_ro
     loop field in boundary.provenance_fields() { fields.push(field) }
     loop entry in roles {
         fields.push({name: entry.role.copy(), value: entry.path.copy()})
-        fields.push({name: "{entry.role}-sha256", value: pkg_bridge_sha_file(entry.path)!})
+        fields.push({name: "{entry.role}-sha256", value: bridge_provenance.pkg_bridge_sha_file(entry.path)!})
     }
     fields.push({name: "worker", value: worker})
     fields.push({name: "worker-sha256", value: worker_digest})
     loop function in functions {
         fields.push({name: "function", value: function.name.copy()})
-        fields.push({name: "function-params", value: pkg_foreign_scalar_list_debug(function.params)})
+        fields.push({name: "function-params", value: binder_descriptor.pkg_foreign_scalar_list_debug(function.params)})
         fields.push({name: "function-result", value: function.result.debug_name()})
     }
     artifacts: [{name: String, digest: String}]{{name: files.basename(worker), digest: worker_digest}, {name: files.basename(archive), digest: archive_digest}}
-    pkg_bridge_write_provenance(provenance, identity, fields, artifacts)!
+    bridge_provenance.pkg_bridge_write_provenance(provenance, identity, fields, artifacts)!
     Ok(provenance)
 }
 
 // Render the shared safe wrapper. Raw C symbols stay private to the
 // generated module and every public call checks the adapter's contained
 // error slot.
-pkg_bridge_render_scalar_jet: fn(abi: String, descriptor: BinderDescriptor, functions: [ScalarBridgeFunction]) -> String ForeignBridgeError! {
+pkg_bridge_render_scalar_jet: fn(abi: String, descriptor: binder_descriptor.BinderDescriptor, functions: [ScalarBridgeFunction]) -> String shared.ForeignBridgeError! {
     pkg_bridge_validate_scalar_bridge(abi, descriptor, functions)!
     effect_root: descriptor.effect_root
     ^out: "// jet-ffi-descriptor={descriptor.stamp()}\n#Import c.{abi}: module {{\n"
     loop function in functions {
         params: pkg_bridge_scalar_jet_params(function)!
-        result: function.result.jet_name() ?? return Err(pkg_bridge_error(pkg_bridge_unsupported_scalar(function.result)))
+        result: function.result.jet_name() ?? return Err(bridge_identity.pkg_bridge_error(pkg_bridge_unsupported_scalar(function.result)))
         out = "{out}    {function.name}: fn({params}) {result} = \"{abi}_{function.name}\"\n"
     }
     out = "{out}    take_error: fn() -> Int = \"{abi}_take_error\"\n}}\n"
     out = "{out}use abi: c.{abi}\n\n"
     loop function in functions {
         params: pkg_bridge_scalar_jet_params(function)!
-        result: function.result.jet_name() ?? return Err(pkg_bridge_error(pkg_bridge_unsupported_scalar(function.result)))
+        result: function.result.jet_name() ?? return Err(bridge_identity.pkg_bridge_error(pkg_bridge_unsupported_scalar(function.result)))
         out = "{out}{function.name}: fn({params}) -[{effect_root}]> {result} !String {{\n"
         ^arguments: [String]{}
         loop index in 0..<function.params.len() { arguments.push("arg{index}") }
@@ -237,11 +243,11 @@ pkg_bridge_render_scalar_jet: fn(abi: String, descriptor: BinderDescriptor, func
     Ok(out)
 }
 
-pkg_bridge_scalar_jet_params: fn(function: ScalarBridgeFunction) -> String ForeignBridgeError! {
+pkg_bridge_scalar_jet_params: fn(function: ScalarBridgeFunction) -> String shared.ForeignBridgeError! {
     ^params: [String]{}
     loop index in 0..<function.params.len() {
         scalar: function.params[index]
-        jet_type: scalar.jet_name() ?? return Err(pkg_bridge_error(pkg_bridge_unsupported_scalar(scalar)))
+        jet_type: scalar.jet_name() ?? return Err(bridge_identity.pkg_bridge_error(pkg_bridge_unsupported_scalar(scalar)))
         params.push("arg{index}: {jet_type}")
     }
     Ok(params.join(", "))
@@ -266,25 +272,25 @@ static int jet_invoke(const char *command, char *output, size_t capacity) {
 }
 ` }
 
-pkg_bridge_render_scalar_c: fn(abi: String, runtime: String, worker: String, source: String, descriptor: BinderDescriptor, functions: [ScalarBridgeFunction]) -> String ForeignBridgeError! {
+pkg_bridge_render_scalar_c: fn(abi: String, runtime: String, worker: String, source: String, descriptor: binder_descriptor.BinderDescriptor, functions: [ScalarBridgeFunction]) -> String shared.ForeignBridgeError! {
     quoted_worker: pkg_bridge_c_escape(pkg_bridge_shell_quote(worker))
     quoted_source: pkg_bridge_c_escape(pkg_bridge_shell_quote(source))
     quoted_runtime: pkg_bridge_c_escape(pkg_bridge_shell_quote(runtime))
     ^out: "/* jet-ffi-descriptor={descriptor.stamp()} */\n{FOREIGN_SCALAR_C_PRELUDE}"
     out = "{out}int64_t {abi}_take_error(void) {{ int64_t value = jet_failed; jet_failed = 0; return value; }}\n"
     loop function in functions {
-        result_type: pkg_bridge_scalar_c_type(function.result) ?? return Err(pkg_bridge_error(pkg_bridge_unsupported_scalar(function.result)))
-        zero: pkg_bridge_scalar_zero_value(function.result) ?? return Err(pkg_bridge_error(pkg_bridge_unsupported_scalar(function.result)))
+        result_type: pkg_bridge_scalar_c_type(function.result) ?? return Err(bridge_identity.pkg_bridge_error(pkg_bridge_unsupported_scalar(function.result)))
+        zero: pkg_bridge_scalar_zero_value(function.result) ?? return Err(bridge_identity.pkg_bridge_error(pkg_bridge_unsupported_scalar(function.result)))
         ^parameters: [String]{}
         ^specs: ""
         ^arguments: [String]{}
         loop index in 0..<function.params.len() {
             scalar: function.params[index]
-            parameter_type: pkg_bridge_scalar_c_type(scalar) ?? return Err(pkg_bridge_error(pkg_bridge_unsupported_scalar(scalar)))
+            parameter_type: pkg_bridge_scalar_c_type(scalar) ?? return Err(bridge_identity.pkg_bridge_error(pkg_bridge_unsupported_scalar(scalar)))
             parameters.push("{parameter_type} arg{index}")
-            spec: pkg_bridge_scalar_format_spec(scalar) ?? return Err(pkg_bridge_error(pkg_bridge_unsupported_scalar(scalar)))
+            spec: pkg_bridge_scalar_format_spec(scalar) ?? return Err(bridge_identity.pkg_bridge_error(pkg_bridge_unsupported_scalar(scalar)))
             specs = "{specs}{spec}"
-            argument: pkg_bridge_scalar_format_arg(scalar, index) ?? return Err(pkg_bridge_error(pkg_bridge_unsupported_scalar(scalar)))
+            argument: pkg_bridge_scalar_format_arg(scalar, index) ?? return Err(bridge_identity.pkg_bridge_error(pkg_bridge_unsupported_scalar(scalar)))
             arguments.push(argument)
         }
         out = "{out}{result_type} {abi}_{function.name}({parameters.join(", ")}) {{\n    char output[256];\n    char command[8192];\n    int written = snprintf(command, sizeof(command), \""
@@ -292,7 +298,7 @@ pkg_bridge_render_scalar_c: fn(abi: String, runtime: String, worker: String, sou
         ending: if arguments.len() == 0 { " 2>/dev/null\");\n" } else { " 2>/dev/null\", {arguments.join(", ")});\n" }
         out = "{out}{ending}"
         out = "{out}    if (written < 0 || (size_t)written >= sizeof(command) || !jet_invoke(command, output, sizeof(output))) return ({zero});\n    char *end = NULL;\n    errno = 0;\n    "
-        parse: pkg_bridge_scalar_parse_line(function.result) ?? return Err(pkg_bridge_error(pkg_bridge_unsupported_scalar(function.result)))
+        parse: pkg_bridge_scalar_parse_line(function.result) ?? return Err(bridge_identity.pkg_bridge_error(pkg_bridge_unsupported_scalar(function.result)))
         out = "{out}{parse}"
         out = "{out}    while (*end && isspace((unsigned char)*end)) end++;\n    if (*end) {{ jet_failed = 4; return {zero}; }}\n    return value;\n}}\n"
     }
@@ -300,7 +306,7 @@ pkg_bridge_render_scalar_c: fn(abi: String, runtime: String, worker: String, sou
 }
 
 // The C statement that parses a worker's `OK <value>` reply.
-pkg_bridge_scalar_parse_line: fn(scalar: ForeignScalar) -> String? {
+pkg_bridge_scalar_parse_line: fn(scalar: binder_descriptor.ForeignScalar) -> String? {
     if scalar == {
         .Int -> Val("long long value = strtoll(output + 3, &end, 10); if (errno || end == output + 3) {{ jet_failed = 4; return 0; }}\n")
         .Float -> Val("double value = strtod(output + 3, &end); if (errno || end == output + 3) {{ jet_failed = 4; return 0; }}\n")
@@ -309,7 +315,7 @@ pkg_bridge_scalar_parse_line: fn(scalar: ForeignScalar) -> String? {
     }
 }
 
-pkg_bridge_scalar_c_type: fn(scalar: ForeignScalar) -> String? {
+pkg_bridge_scalar_c_type: fn(scalar: binder_descriptor.ForeignScalar) -> String? {
     if scalar == {
         .Int -> Val("int64_t")
         .Float -> Val("double")
@@ -318,7 +324,7 @@ pkg_bridge_scalar_c_type: fn(scalar: ForeignScalar) -> String? {
     }
 }
 
-pkg_bridge_scalar_format_spec: fn(scalar: ForeignScalar) -> String? {
+pkg_bridge_scalar_format_spec: fn(scalar: binder_descriptor.ForeignScalar) -> String? {
     if scalar == {
         .Int -> Val(" %lld")
         .Float -> Val(" %.17g")
@@ -327,7 +333,7 @@ pkg_bridge_scalar_format_spec: fn(scalar: ForeignScalar) -> String? {
     }
 }
 
-pkg_bridge_scalar_format_arg: fn(scalar: ForeignScalar, index: Int) -> String? {
+pkg_bridge_scalar_format_arg: fn(scalar: binder_descriptor.ForeignScalar, index: Int) -> String? {
     if scalar == {
         .Int -> Val("(long long)arg{index}")
         .Float -> Val("arg{index}")
@@ -336,7 +342,7 @@ pkg_bridge_scalar_format_arg: fn(scalar: ForeignScalar, index: Int) -> String? {
     }
 }
 
-pkg_bridge_scalar_zero_value: fn(scalar: ForeignScalar) -> String? {
+pkg_bridge_scalar_zero_value: fn(scalar: binder_descriptor.ForeignScalar) -> String? {
     if scalar == {
         .Int -> Val("0")
         .Float -> Val("0.0")
@@ -345,24 +351,24 @@ pkg_bridge_scalar_zero_value: fn(scalar: ForeignScalar) -> String? {
     }
 }
 
-pkg_bridge_validate_scalar_bridge: fn(abi: String, descriptor: BinderDescriptor, functions: [ScalarBridgeFunction]) ForeignBridgeError! {
+pkg_bridge_validate_scalar_bridge: fn(abi: String, descriptor: binder_descriptor.BinderDescriptor, functions: [ScalarBridgeFunction]) shared.ForeignBridgeError! {
     pkg_bridge_scalar_bridge_library(abi, descriptor)!
-    if !descriptor.contract.same_as(ForeignABIContract.message()) {
-        return Err(pkg_bridge_error("foreign binder `{descriptor.root}` does not expose the checked adapter contract"))
+    if !descriptor.contract.same_as(binder_descriptor.ForeignABIContract.message()) {
+        return Err(bridge_identity.pkg_bridge_error("foreign binder `{descriptor.root}` does not expose the checked adapter contract"))
     }
-    required: [BinderCapability]{BinderCapability.TypedStub, BinderCapability.SafeWrapper, BinderCapability.OwnershipConversion, BinderCapability.LayoutValidation, BinderCapability.ErrorConversion, BinderCapability.CacheProvenance}
+    required: [binder_descriptor.BinderCapability]{binder_descriptor.BinderCapability.TypedStub, binder_descriptor.BinderCapability.SafeWrapper, binder_descriptor.BinderCapability.OwnershipConversion, binder_descriptor.BinderCapability.LayoutValidation, binder_descriptor.BinderCapability.ErrorConversion, binder_descriptor.BinderCapability.CacheProvenance}
     loop capability in required {
         if !descriptor.capabilities.contains(capability) {
-            return Err(pkg_bridge_error("foreign binder `{descriptor.root}` is missing capability `{capability.debug_name()}`"))
+            return Err(bridge_identity.pkg_bridge_error("foreign binder `{descriptor.root}` is missing capability `{capability.debug_name()}`"))
         }
     }
     ^names: [String]{}
     loop function in functions {
         if !pkg_bridge_is_identifier(function.name) {
-            return Err(pkg_bridge_error("invalid foreign function name `{function.name}`"))
+            return Err(bridge_identity.pkg_bridge_error("invalid foreign function name `{function.name}`"))
         }
         if names.contains(function.name) {
-            return Err(pkg_bridge_error("duplicate foreign function `{function.name}`"))
+            return Err(bridge_identity.pkg_bridge_error("duplicate foreign function `{function.name}`"))
         }
         names.push(function.name.copy())
         ^scalars: function.params.copy()
@@ -370,20 +376,20 @@ pkg_bridge_validate_scalar_bridge: fn(abi: String, descriptor: BinderDescriptor,
         loop scalar in scalars {
             if scalar == {
                 .Int | .Float | .Bool -> {}
-                .Char | .String | .Unsupported -> return Err(pkg_bridge_error(pkg_bridge_unsupported_scalar(scalar)))
+                .Char | .String | .Unsupported -> return Err(bridge_identity.pkg_bridge_error(pkg_bridge_unsupported_scalar(scalar)))
             }
         }
     }
 }
 
 // The library segment of `<bridge prefix><library>`.
-pkg_bridge_scalar_bridge_library: fn(abi: String, descriptor: BinderDescriptor) -> String ForeignBridgeError! {
+pkg_bridge_scalar_bridge_library: fn(abi: String, descriptor: binder_descriptor.BinderDescriptor) -> String shared.ForeignBridgeError! {
     prefix: descriptor.bridge_prefix
     if abi.starts_with(prefix) {
         lib: abi.removeprefix(prefix)
         if pkg_bridge_is_identifier(lib) { return Ok(lib) }
     }
-    Err(pkg_bridge_error("foreign bridge ABI name `{abi}` does not match `{prefix}<library>`"))
+    Err(bridge_identity.pkg_bridge_error("foreign bridge ABI name `{abi}` does not match `{prefix}<library>`"))
 }
 
 // An ASCII identifier: `_` or a letter, then `_`, letters, or digits.
@@ -407,9 +413,9 @@ pkg_bridge_scalar_archive_valid: fn(archive: String) -[FS]> Bool {
     if file_name == "" { return false }
     expected_text: files.read(files.join(store, "{file_name}.sha256")) !! return false
     expected: expected_text.trim()
-    if !pkg_bridge_is_lower_hex64(expected.copy()) { return false }
+    if !bridge_identity.pkg_bridge_is_lower_hex64(expected.copy()) { return false }
     bytes: files.read_bytes(archive) !! return false
-    pkg_sha256_hex(bytes) == expected.copy()
+    digest.pkg_sha256_hex(bytes) == expected.copy()
 }
 
 // POSIX single-quote shell quoting.
@@ -422,3 +428,7 @@ pkg_bridge_c_escape: fn(value: String) -> String {
     carriage_return: "\r"
     value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace(carriage_return, "\\r")
 }
+
+shared: module {}
+
+shared7: module {}

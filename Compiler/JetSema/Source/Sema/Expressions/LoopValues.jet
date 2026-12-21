@@ -1,249 +1,112 @@
 // Loop-expression state transitions shared by statement dispatch and inline-loop lowering.
-use jet_foundation.[
-    ASTTables,
-    AST_EMPTY_CALL_ARG_FLAGS,
-    AST_NODE_GENERATED,
-    AccessConvention,
-    CallArg,
-    Diagnostic,
-    ExprField,
-    ExprNode,
-    IndexKind,
-    Interner,
-    InternerDelta,
-    JumpKind,
-    Lambda,
-    LambdaBody,
-    LambdaParam,
-    LoopHead,
-    NameTable,
-    NamedSpan,
-    SemaCollectionKind,
-    Span,
-    StmtNode,
-    sema_collection_kind,
-    sema_collection_same_kind,
-    SwitchArm,
-    TBuiltinOp,
-    TLetTy,
-    TLetWrapper,
-    TLocal,
-    TYPE_ID_INT,
-    TYPE_ID_UNIT,
-    Type,
-    TypeID,
-    TypeView,
-    TypedLitBody,
-    ast_add_expr_call_value,
-    ast_add_expr_ident,
-    ast_add_expr_index,
-    ast_add_expr_lambda,
-    ast_add_expr_method_call,
-    ast_add_expr_typed_lit,
-    ast_add_stmt_assign,
-    ast_add_stmt_authority_scope,
-    ast_add_stmt_comptime_block,
-    ast_add_stmt_comptime_if,
-    ast_add_stmt_comptime_switch,
-    ast_add_stmt_defer,
-    ast_add_stmt_expr,
-    ast_add_stmt_jump,
-    ast_add_stmt_loop,
-    ast_add_stmt_marked,
-    ast_add_stmt_scope_member,
-    ast_add_stmt_switch,
-    ast_add_stmt_task_group,
-    ast_add_stmt_val,
-    ast_binding,
-    ast_empty_lambda_meta,
-    ast_list_owned,
-    ast_over_expr_call_value,
-    ast_over_expr_kind,
-    ast_over_expr_lambda,
-    ast_over_expr_span,
-    ast_over_stmt_authority_scope,
-    ast_over_stmt_comptime_block,
-    ast_over_stmt_comptime_if,
-    ast_over_stmt_comptime_switch,
-    ast_over_stmt_defer,
-    ast_over_stmt_kind,
-    ast_over_stmt_loop,
-    ast_over_stmt_marked,
-    ast_over_stmt_scope_member,
-    ast_over_stmt_switch,
-    ast_over_stmt_task_group,
-    ast_over_stmt_emit,
-    checked_generated_local,
-    interner,
-    type_identity_equal,
-    type_is_none,
-    type_name,
-    type_none,
-    type_or,
-    type_syntax,
-    type_view,
-    types_make,
-    types_syntax,
-    types_view,
-    ast_view_owned,
-]
-
-sema_loop_value_check_result_exit: fn(type_delta: [InternerDelta], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, frame_index: Int, value: TExpr) -> TExpr? {
-    frame: if frame_index >= 0 && frame_index < check.context.loop_value_frames.len() { Val(check.context.loop_value_frames[frame_index].copy()) } else { None }
-    target: frame ?? return None
-    if target.kind != SemaLoopValueKind.Result { return None }
-    if type_is_none(target.ty) {
-        sema_loop_value_set_result_type(^check.context, frame_index, value.ty)
-        return Val(value)
-    }
-    expected: type_or(target.ty, value.ty)
-    if type_identity_equal(types_syntax(program.registration_graph.interner, type_delta, expected), types_syntax(program.registration_graph.interner, type_delta, value.ty)) { return Val(value) }
-    common: sema_expr_numeric_join(program.registration_graph.interner, type_delta, expected, value.ty)
-    if type_is_none(common) {
-        check.diagnostics.push(sema_error("E0076", value.span, "this loop breaks with `{type_name(types_syntax(program.registration_graph.interner, type_delta, value.ty))}`, but another exit uses `{type_name(types_syntax(program.registration_graph.interner, type_delta, expected))}`", "an ordinary loop used as a value has one result type", "make every break payload use the same type"))
-        return None
-    }
-    sema_loop_value_set_result_type(^check.context, frame_index, common)
-    if type_identity_equal(types_syntax(program.registration_graph.interner, type_delta, common), types_syntax(program.registration_graph.interner, type_delta, value.ty)) { return Val(value) }
-    if sema_expr_numeric_value_widening(program.registration_graph.interner, type_delta, value, common) == (Val(true)) {
-        line: sema_shared_source_line_at(environment.source_segments, value.span) ?? 0
-        return sema_expr_numeric_literal_conversion(program.registration_graph.interner, type_delta, value, common, value.span, line, ^check.diagnostics)
-    }
-    Val(value)
+use foundation: jet_foundation.common
+use {
+    checked_mod: jet_foundation.checked_mod
+    collections: jet_foundation.collections
+    expressions: jet_foundation.expressions
+    names: jet_foundation.names
+    overlay: jet_foundation.overlay
+    statements_mod: jet_foundation.statements
+    type_views: jet_foundation.type_views
+    views: jet_foundation.views
 }
 
-sema_loop_value_check_collecting_item: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: ExprNode, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
-    if check.context.collect_item_types.len() == 0 { return None }
-    expected: sema_loop_value_collecting_type(check.context)
-    ^checked_expected: expected
-    if !type_is_none(expected) && sema_expr_is_numeric(program.registration_graph.interner, type_delta, expected) {
-                checked_expected = type_none()
-    }
-    outer_item_if: check.context.collect_item_if
-    check.context.collect_item_if = if ast_over_expr_kind(tables, check.tables_own, value) == .If { Val(span) } else { None }
-    checked_value: sema_check_expression(^type_delta, tables, value, checked_expected, program, environment, ^check)
-    check.context.collect_item_if = outer_item_if.copy()
-    checked: checked_value ?? return None
-    if types_view(program.registration_graph.interner, type_delta, checked.ty) == TypeView.Named{name: "Unit"} {
-        check.diagnostics.push(sema_error("E0073", span, "this collecting loop path produces no item", "every accepted iteration must contribute one non-unit value unless `skip` omits it", "return a value on this path, or remove `->`"))
-        return None
-    }
-    if type_is_none(expected) {
-        sema_loop_value_set_collecting_type(program.registration_graph.interner, ^check.context, checked.ty)
-        return Val(checked)
-    }
-    required: expected
-    if type_identity_equal(types_syntax(program.registration_graph.interner, type_delta, required), types_syntax(program.registration_graph.interner, type_delta, checked.ty)) { return Val(checked) }
-    common: sema_expr_numeric_join(program.registration_graph.interner, type_delta, required, checked.ty)
-    if type_is_none(common) {
-        check.diagnostics.push(sema_error("E0074", span, "this collecting loop produces incompatible item types", "one collecting loop builds one List, but this item is `{type_name(types_syntax(program.registration_graph.interner, type_delta, checked.ty))}` instead of `{type_name(types_syntax(program.registration_graph.interner, type_delta, required))}`", "convert every item to one type, or split the loops"))
-        return None
-    }
-    sema_loop_value_set_collecting_type(program.registration_graph.interner, ^check.context, common)
-    if type_identity_equal(types_syntax(program.registration_graph.interner, type_delta, common), types_syntax(program.registration_graph.interner, type_delta, checked.ty)) { return Val(checked) }
-    if sema_expr_numeric_value_widening(program.registration_graph.interner, type_delta, checked, common) == (Val(true)) {
-        line: sema_shared_source_line_at(environment.source_segments, checked.span) ?? 0
-        return sema_expr_numeric_literal_conversion(program.registration_graph.interner, type_delta, checked, common, checked.span, line, ^check.diagnostics)
-    }
-    Val(checked)
+loop_value_collect_local_expr: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], local: foundation.TLocal, item_type: foundation.TypeID, span: foundation.Span) -> shared3.TExpr {
+    shared3.tree_node(type_table, type_delta, foundation.types_make(type_table, ^type_delta, foundation.TypeView.List{element: item_type}), shared3.TExprKind.Local{local: local.copy()}, span)
 }
 
-sema_loop_value_collect_local_expr: fn(type_table: Interner, type_delta: ^[InternerDelta], local: TLocal, item_type: TypeID, span: Span) -> TExpr {
-    sema_tree_node(type_table, type_delta, types_make(type_table, ^type_delta, TypeView.List{element: item_type}), TExprKind.Local{local: local.copy()}, span)
+loop_value_collect_push: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], local: foundation.TLocal, item_type: foundation.TypeID, value: shared3.TExpr, span: foundation.Span) -> shared3.TStmt {
+    receiver: loop_value_collect_local_expr(type_table, ^type_delta, local, item_type, span)
+    call: shared3.tree_node(type_table, type_delta, foundation.TYPE_ID_UNIT, shared3.TExprKind.BuiltinMethod{receiver: receiver, operation: foundation.TBuiltinOp.Push, args: [shared3.TExpr]{value}}, span)
+    shared3.TStmt.ExprStmt{value: call, span: span}
 }
 
-sema_loop_value_collect_push: fn(type_table: Interner, type_delta: ^[InternerDelta], local: TLocal, item_type: TypeID, value: TExpr, span: Span) -> TStmt {
-    receiver: sema_loop_value_collect_local_expr(type_table, ^type_delta, local, item_type, span)
-    call: sema_tree_node(type_table, type_delta, TYPE_ID_UNIT, TExprKind.BuiltinMethod{receiver: receiver, operation: TBuiltinOp.Push, args: [TExpr]{value}}, span)
-    TStmt.ExprStmt{value: call, span: span}
+loop_value_collect_widen: fn(type_delta: [foundation.InternerDelta], value: shared3.TExpr, item_type: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
+    if foundation.type_identity_equal(foundation.types_syntax(program.registration_graph.interner, type_delta, value.ty), foundation.types_syntax(program.registration_graph.interner, type_delta, item_type)) { return Val(value) }
+    if shared3.expr_numeric_value_widening(program.registration_graph.interner, type_delta, value, item_type) != (Val(true)) { return None }
+    line: shared3.shared_source_line_at(environment.source_segments, value.span) ?? 0
+    shared3.expr_numeric_literal_conversion(program.registration_graph.interner, type_delta, value, item_type, value.span, line, ^check.diagnostics)
 }
 
-sema_loop_value_collect_widen: fn(type_delta: [InternerDelta], value: TExpr, item_type: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
-    if type_identity_equal(types_syntax(program.registration_graph.interner, type_delta, value.ty), types_syntax(program.registration_graph.interner, type_delta, item_type)) { return Val(value) }
-    if sema_expr_numeric_value_widening(program.registration_graph.interner, type_delta, value, item_type) != (Val(true)) { return None }
-    line: sema_shared_source_line_at(environment.source_segments, value.span) ?? 0
-    sema_expr_numeric_literal_conversion(program.registration_graph.interner, type_delta, value, item_type, value.span, line, ^check.diagnostics)
-}
-
-priv sema_loop_value_rewrite_collecting_statement: fn(type_delta: ^[InternerDelta], statement: ^TStmt, local: TLocal, item_type: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
+priv sema_loop_value_rewrite_collecting_statement: fn(type_delta: ^[foundation.InternerDelta], statement: ^shared3.TStmt, local: foundation.TLocal, item_type: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> Bool {
     if statement.in_place() == {
         .ExprStmt(value, span) -> {
             if span.start == span.end {
-                widened: sema_loop_value_collect_widen(type_delta, value, item_type, program, environment, ^check) ?? return false
-                receiver: sema_loop_value_collect_local_expr(program.registration_graph.interner, ^type_delta, local, item_type, span)
-                value = sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_UNIT, TExprKind.BuiltinMethod{receiver: receiver, operation: TBuiltinOp.Push, args: [TExpr]{widened}}, span)
+                widened: loop_value_collect_widen(type_delta, value, item_type, program, environment, ^check) ?? return false
+                receiver: loop_value_collect_local_expr(program.registration_graph.interner, ^type_delta, local, item_type, span)
+                value = shared3.tree_node(program.registration_graph.interner, type_delta, foundation.TYPE_ID_UNIT, shared3.TExprKind.BuiltinMethod{receiver: receiver, operation: foundation.TBuiltinOp.Push, args: [shared3.TExpr]{widened}}, span)
             }
         }
-        .CountedLoop(_, _, _, _, _, body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^type_delta, ^body, local, item_type, program, environment, ^check) { return false } }
-        .ForRange(_, _, _, _, _, _, body, _, _) -> { if !sema_loop_value_rewrite_collecting_statements(^type_delta, ^body, local, item_type, program, environment, ^check) { return false } }
-        .Range(_, _, _, _, _, _, _, _, body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^type_delta, ^body, local, item_type, program, environment, ^check) { return false } }
-        .ForIn(_, _, _, _, _, _, _, _, _, _, body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^type_delta, ^body, local, item_type, program, environment, ^check) { return false } }
-        .While(_, _, body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^type_delta, ^body, local, item_type, program, environment, ^check) { return false } }
-        .Loop(_, body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^type_delta, ^body, local, item_type, program, environment, ^check) { return false } }
-        .RefutableBind(_, _, body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^type_delta, ^body, local, item_type, program, environment, ^check) { return false } }
-        .ContractScope(_, body, _, _, _) -> { if !sema_loop_value_rewrite_collecting_statements(^type_delta, ^body, local, item_type, program, environment, ^check) { return false } }
-        .TaskGroup(_, _, body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^type_delta, ^body, local, item_type, program, environment, ^check) { return false } }
-        .Layout(_, _, body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^type_delta, ^body, local, item_type, program, environment, ^check) { return false } }
-        .ContextBlock(_, body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^type_delta, ^body, local, item_type, program, environment, ^check) { return false } }
-        .Unsafe(_, body) -> { if !sema_loop_value_rewrite_collecting_statements(^type_delta, ^body, local, item_type, program, environment, ^check) { return false } }
-        .Inline(body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^type_delta, ^body, local, item_type, program, environment, ^check) { return false } }
-        .DebugOnly(body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^type_delta, ^body, local, item_type, program, environment, ^check) { return false } }
-        .DeepCheck(body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^type_delta, ^body, local, item_type, program, environment, ^check) { return false } }
-        .UnsafeBlock(_, body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^type_delta, ^body, local, item_type, program, environment, ^check) { return false } }
-        .Impure(body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^type_delta, ^body, local, item_type, program, environment, ^check) { return false } }
-        .Region(body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^type_delta, ^body, local, item_type, program, environment, ^check) { return false } }
-        .Live(body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^type_delta, ^body, local, item_type, program, environment, ^check) { return false } }
-        .Shield(body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^type_delta, ^body, local, item_type, program, environment, ^check) { return false } }
-        .Defer(_, body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^type_delta, ^body, local, item_type, program, environment, ^check) { return false } }
-        .ScopeMember(_, body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^type_delta, ^body, local, item_type, program, environment, ^check) { return false } }
-        .Transact(_, _, body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^type_delta, ^body, local, item_type, program, environment, ^check) { return false } }
+        .CountedLoop(_, _, _, _, _, body, _) -> { if !loop_value_rewrite_collecting_statements(^type_delta, ^body, local, item_type, program, environment, ^check) { return false } }
+        .ForRange(_, _, _, _, _, _, body, _, _) -> { if !loop_value_rewrite_collecting_statements(^type_delta, ^body, local, item_type, program, environment, ^check) { return false } }
+        .Range(_, _, _, _, _, _, _, _, body, _) -> { if !loop_value_rewrite_collecting_statements(^type_delta, ^body, local, item_type, program, environment, ^check) { return false } }
+        .ForIn(_, _, _, _, _, _, _, _, _, _, body, _) -> { if !loop_value_rewrite_collecting_statements(^type_delta, ^body, local, item_type, program, environment, ^check) { return false } }
+        .While(_, _, body, _) -> { if !loop_value_rewrite_collecting_statements(^type_delta, ^body, local, item_type, program, environment, ^check) { return false } }
+        .Loop(_, body, _) -> { if !loop_value_rewrite_collecting_statements(^type_delta, ^body, local, item_type, program, environment, ^check) { return false } }
+        .RefutableBind(_, _, body, _) -> { if !loop_value_rewrite_collecting_statements(^type_delta, ^body, local, item_type, program, environment, ^check) { return false } }
+        .ContractScope(_, body, _, _, _) -> { if !loop_value_rewrite_collecting_statements(^type_delta, ^body, local, item_type, program, environment, ^check) { return false } }
+        .TaskGroup(_, _, body, _) -> { if !loop_value_rewrite_collecting_statements(^type_delta, ^body, local, item_type, program, environment, ^check) { return false } }
+        .Layout(_, _, body, _) -> { if !loop_value_rewrite_collecting_statements(^type_delta, ^body, local, item_type, program, environment, ^check) { return false } }
+        .ContextBlock(_, body, _) -> { if !loop_value_rewrite_collecting_statements(^type_delta, ^body, local, item_type, program, environment, ^check) { return false } }
+        .Unsafe(_, body) -> { if !loop_value_rewrite_collecting_statements(^type_delta, ^body, local, item_type, program, environment, ^check) { return false } }
+        .Inline(body, _) -> { if !loop_value_rewrite_collecting_statements(^type_delta, ^body, local, item_type, program, environment, ^check) { return false } }
+        .DebugOnly(body, _) -> { if !loop_value_rewrite_collecting_statements(^type_delta, ^body, local, item_type, program, environment, ^check) { return false } }
+        .DeepCheck(body, _) -> { if !loop_value_rewrite_collecting_statements(^type_delta, ^body, local, item_type, program, environment, ^check) { return false } }
+        .UnsafeBlock(_, body, _) -> { if !loop_value_rewrite_collecting_statements(^type_delta, ^body, local, item_type, program, environment, ^check) { return false } }
+        .Impure(body, _) -> { if !loop_value_rewrite_collecting_statements(^type_delta, ^body, local, item_type, program, environment, ^check) { return false } }
+        .Region(body, _) -> { if !loop_value_rewrite_collecting_statements(^type_delta, ^body, local, item_type, program, environment, ^check) { return false } }
+        .Live(body, _) -> { if !loop_value_rewrite_collecting_statements(^type_delta, ^body, local, item_type, program, environment, ^check) { return false } }
+        .Shield(body, _) -> { if !loop_value_rewrite_collecting_statements(^type_delta, ^body, local, item_type, program, environment, ^check) { return false } }
+        .Defer(_, body, _) -> { if !loop_value_rewrite_collecting_statements(^type_delta, ^body, local, item_type, program, environment, ^check) { return false } }
+        .ScopeMember(_, body, _) -> { if !loop_value_rewrite_collecting_statements(^type_delta, ^body, local, item_type, program, environment, ^check) { return false } }
+        .Transact(_, _, body, _) -> { if !loop_value_rewrite_collecting_statements(^type_delta, ^body, local, item_type, program, environment, ^check) { return false } }
         .If(_, then_body, else_body, _, _) -> {
-            if !sema_loop_value_rewrite_collecting_statements(^type_delta, ^then_body, local, item_type, program, environment, ^check) {
+            if !loop_value_rewrite_collecting_statements(^type_delta, ^then_body, local, item_type, program, environment, ^check) {
                 return false
             }
             if else_body.in_place() == .Val(else_statements) {
-                if !sema_loop_value_rewrite_collecting_statements(^type_delta, ^else_statements, local, item_type, program, environment, ^check) {
+                if !loop_value_rewrite_collecting_statements(^type_delta, ^else_statements, local, item_type, program, environment, ^check) {
                     return false
                 }
             }
         }
         .Match(_, arms, _, _) -> {
             loop arm_index in 0..<arms.len() {
-                if !sema_loop_value_rewrite_collecting_statements(^type_delta, ^arms[arm_index].body, local, item_type, program, environment, ^check) {
+                if !loop_value_rewrite_collecting_statements(^type_delta, ^arms[arm_index].body, local, item_type, program, environment, ^check) {
                     return false
                 }
             }
         }
         .EnumMatch(_, arms, else_body, _, _) -> {
             loop arm_index in 0..<arms.len() {
-                if !sema_loop_value_rewrite_collecting_statements(^type_delta, ^arms[arm_index].body, local, item_type, program, environment, ^check) {
+                if !loop_value_rewrite_collecting_statements(^type_delta, ^arms[arm_index].body, local, item_type, program, environment, ^check) {
                     return false
                 }
             }
             if else_body.in_place() == .Val(else_statements) {
-                if !sema_loop_value_rewrite_collecting_statements(^type_delta, ^else_statements, local, item_type, program, environment, ^check) {
+                if !loop_value_rewrite_collecting_statements(^type_delta, ^else_statements, local, item_type, program, environment, ^check) {
                     return false
                 }
             }
         }
         .RangeSwitch(_, arms, else_body, _) -> {
             loop arm_index in 0..<arms.len() {
-                if !sema_loop_value_rewrite_collecting_statements(^type_delta, ^arms[arm_index].body, local, item_type, program, environment, ^check) {
+                if !loop_value_rewrite_collecting_statements(^type_delta, ^arms[arm_index].body, local, item_type, program, environment, ^check) {
                     return false
                 }
             }
-            if !sema_loop_value_rewrite_collecting_statements(^type_delta, ^else_body, local, item_type, program, environment, ^check) {
+            if !loop_value_rewrite_collecting_statements(^type_delta, ^else_body, local, item_type, program, environment, ^check) {
                 return false
             }
         }
         .MixedSwitch(_, _, arms, else_body, _) -> {
             loop arm_index in 0..<arms.len() {
-                if !sema_loop_value_rewrite_collecting_statements(^type_delta, ^arms[arm_index].body, local, item_type, program, environment, ^check) {
+                if !loop_value_rewrite_collecting_statements(^type_delta, ^arms[arm_index].body, local, item_type, program, environment, ^check) {
                     return false
                 }
             }
             if else_body.in_place() == .Val(else_statements) {
-                if !sema_loop_value_rewrite_collecting_statements(^type_delta, ^else_statements, local, item_type, program, environment, ^check) {
+                if !loop_value_rewrite_collecting_statements(^type_delta, ^else_statements, local, item_type, program, environment, ^check) {
                     return false
                 }
             }
@@ -253,7 +116,7 @@ priv sema_loop_value_rewrite_collecting_statement: fn(type_delta: ^[InternerDelt
     true
 }
 
-sema_loop_value_rewrite_collecting_statements: fn(type_delta: ^[InternerDelta], statements: ^[TStmt], local: TLocal, item_type: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
+loop_value_rewrite_collecting_statements: fn(type_delta: ^[foundation.InternerDelta], statements: ^[shared3.TStmt], local: foundation.TLocal, item_type: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> Bool {
     loop index in 0..<statements.len() {
         if !sema_loop_value_rewrite_collecting_statement(^type_delta, ^statements[index], local, item_type, program, environment, ^check) {
             return false
@@ -262,108 +125,94 @@ sema_loop_value_rewrite_collecting_statements: fn(type_delta: ^[InternerDelta], 
     true
 }
 
-sema_loop_value_lower_collecting_body: fn(type_delta: ^[InternerDelta], body: ^[TStmt], item_type: TypeID, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
-    collector_type: types_make(program.registration_graph.interner, ^type_delta, TypeView.List{element: item_type})
-    ^local: checked_generated_local("__jet_collect_{span.start}", span, collector_type)
-    local.mutable = true
-    empty: sema_tree_node(program.registration_graph.interner, type_delta, collector_type, TExprKind.List{values: [TExpr]{}, trait_coercion: type_none()}, span)
-    body.insert(0, TStmt.Let{local: local.copy(), let_ty: TLetTy.Annotated{ty: collector_type, wrapper: TLetWrapper.Plain}, init: empty, span: span})
-    if !sema_loop_value_rewrite_collecting_statements(^type_delta, ^body, local, item_type, program, environment, ^check) {
-        return false
-    }
-    result: sema_loop_value_collect_local_expr(program.registration_graph.interner, ^type_delta, local, item_type, span)
-    body.push(TStmt.ExprStmt{value: result, span: span})
-    true
-}
-
-sema_loop_value_result_exit_matches: fn(label: String?, root_label: String?, allow_unlabeled: Bool) -> Bool {
+loop_value_result_exit_matches: fn(label: String?, root_label: String?, allow_unlabeled: Bool) -> Bool {
     if label == .Val(name) { return root_label == (Val(name)) }
     allow_unlabeled && root_label == None
 }
 
-priv sema_loop_value_widen_result_break_statement: fn(type_delta: [InternerDelta], statement: ^TStmt, root_label: String?, result_type: TypeID, allow_unlabeled: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
+priv sema_loop_value_widen_result_break_statement: fn(type_delta: [foundation.InternerDelta], statement: ^shared3.TStmt, root_label: String?, result_type: foundation.TypeID, allow_unlabeled: Bool, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> Bool {
     if statement.in_place() == {
         .BreakValue(label, value, _) -> {
-            if sema_loop_value_result_exit_matches(label, root_label, allow_unlabeled) && !type_identity_equal(types_syntax(program.registration_graph.interner, type_delta, value.ty), types_syntax(program.registration_graph.interner, type_delta, result_type)) {
-                if sema_expr_numeric_value_widening(program.registration_graph.interner, type_delta, value, result_type) != (Val(true)) {
-                    check.diagnostics.push(sema_error("E0076", value.span, "this loop breaks with `{type_name(types_syntax(program.registration_graph.interner, type_delta, value.ty))}`, but another exit uses `{type_name(types_syntax(program.registration_graph.interner, type_delta, result_type))}`", "an ordinary loop used as a value has one result type", "make every break payload use the same type"))
+            if loop_value_result_exit_matches(label, root_label, allow_unlabeled) && !foundation.type_identity_equal(foundation.types_syntax(program.registration_graph.interner, type_delta, value.ty), foundation.types_syntax(program.registration_graph.interner, type_delta, result_type)) {
+                if shared3.expr_numeric_value_widening(program.registration_graph.interner, type_delta, value, result_type) != (Val(true)) {
+                    check.diagnostics.push(shared3.error2("E0076", value.span, "this loop breaks with `{foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, value.ty))}`, but another exit uses `{foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, result_type))}`", "an ordinary loop used as a value has one result type", "make every break payload use the same type"))
                     return false
                 }
-                line: sema_shared_source_line_at(environment.source_segments, value.span) ?? 0
-                widened: sema_expr_numeric_literal_conversion(program.registration_graph.interner, type_delta, value, result_type, value.span, line, ^check.diagnostics) ?? return false
+                line: shared3.shared_source_line_at(environment.source_segments, value.span) ?? 0
+                widened: shared3.expr_numeric_literal_conversion(program.registration_graph.interner, type_delta, value, result_type, value.span, line, ^check.diagnostics) ?? return false
                 value = widened
             }
         }
-        .CountedLoop(_, _, _, _, _, body, _) -> { if !sema_loop_value_widen_result_breaks_in(type_delta, ^body, root_label, result_type, false, program, environment, ^check) { return false } }
-        .ForRange(_, _, _, _, _, _, body, _, _) -> { if !sema_loop_value_widen_result_breaks_in(type_delta, ^body, root_label, result_type, false, program, environment, ^check) { return false } }
-        .Range(_, _, _, _, _, _, _, _, body, _) -> { if !sema_loop_value_widen_result_breaks_in(type_delta, ^body, root_label, result_type, false, program, environment, ^check) { return false } }
-        .ForIn(_, _, _, _, _, _, _, _, _, _, body, _) -> { if !sema_loop_value_widen_result_breaks_in(type_delta, ^body, root_label, result_type, false, program, environment, ^check) { return false } }
-        .While(_, _, body, _) -> { if !sema_loop_value_widen_result_breaks_in(type_delta, ^body, root_label, result_type, false, program, environment, ^check) { return false } }
-        .Loop(_, body, _) -> { if !sema_loop_value_widen_result_breaks_in(type_delta, ^body, root_label, result_type, false, program, environment, ^check) { return false } }
-        .RefutableBind(_, _, body, _) -> { if !sema_loop_value_widen_result_breaks_in(type_delta, ^body, root_label, result_type, allow_unlabeled, program, environment, ^check) { return false } }
-        .ContractScope(_, body, _, _, _) -> { if !sema_loop_value_widen_result_breaks_in(type_delta, ^body, root_label, result_type, allow_unlabeled, program, environment, ^check) { return false } }
-        .TaskGroup(_, _, body, _) -> { if !sema_loop_value_widen_result_breaks_in(type_delta, ^body, root_label, result_type, allow_unlabeled, program, environment, ^check) { return false } }
-        .Layout(_, _, body, _) -> { if !sema_loop_value_widen_result_breaks_in(type_delta, ^body, root_label, result_type, allow_unlabeled, program, environment, ^check) { return false } }
-        .ContextBlock(_, body, _) -> { if !sema_loop_value_widen_result_breaks_in(type_delta, ^body, root_label, result_type, allow_unlabeled, program, environment, ^check) { return false } }
-        .Unsafe(_, body) -> { if !sema_loop_value_widen_result_breaks_in(type_delta, ^body, root_label, result_type, allow_unlabeled, program, environment, ^check) { return false } }
-        .Inline(body, _) -> { if !sema_loop_value_widen_result_breaks_in(type_delta, ^body, root_label, result_type, allow_unlabeled, program, environment, ^check) { return false } }
-        .DebugOnly(body, _) -> { if !sema_loop_value_widen_result_breaks_in(type_delta, ^body, root_label, result_type, allow_unlabeled, program, environment, ^check) { return false } }
-        .DeepCheck(body, _) -> { if !sema_loop_value_widen_result_breaks_in(type_delta, ^body, root_label, result_type, allow_unlabeled, program, environment, ^check) { return false } }
-        .UnsafeBlock(_, body, _) -> { if !sema_loop_value_widen_result_breaks_in(type_delta, ^body, root_label, result_type, allow_unlabeled, program, environment, ^check) { return false } }
-        .Impure(body, _) -> { if !sema_loop_value_widen_result_breaks_in(type_delta, ^body, root_label, result_type, allow_unlabeled, program, environment, ^check) { return false } }
-        .Region(body, _) -> { if !sema_loop_value_widen_result_breaks_in(type_delta, ^body, root_label, result_type, allow_unlabeled, program, environment, ^check) { return false } }
-        .Live(body, _) -> { if !sema_loop_value_widen_result_breaks_in(type_delta, ^body, root_label, result_type, allow_unlabeled, program, environment, ^check) { return false } }
-        .Shield(body, _) -> { if !sema_loop_value_widen_result_breaks_in(type_delta, ^body, root_label, result_type, allow_unlabeled, program, environment, ^check) { return false } }
-        .Defer(_, body, _) -> { if !sema_loop_value_widen_result_breaks_in(type_delta, ^body, root_label, result_type, allow_unlabeled, program, environment, ^check) { return false } }
-        .ScopeMember(_, body, _) -> { if !sema_loop_value_widen_result_breaks_in(type_delta, ^body, root_label, result_type, allow_unlabeled, program, environment, ^check) { return false } }
-        .Transact(_, _, body, _) -> { if !sema_loop_value_widen_result_breaks_in(type_delta, ^body, root_label, result_type, allow_unlabeled, program, environment, ^check) { return false } }
+        .CountedLoop(_, _, _, _, _, body, _) -> { if !loop_value_widen_result_breaks_in(type_delta, ^body, root_label, result_type, false, program, environment, ^check) { return false } }
+        .ForRange(_, _, _, _, _, _, body, _, _) -> { if !loop_value_widen_result_breaks_in(type_delta, ^body, root_label, result_type, false, program, environment, ^check) { return false } }
+        .Range(_, _, _, _, _, _, _, _, body, _) -> { if !loop_value_widen_result_breaks_in(type_delta, ^body, root_label, result_type, false, program, environment, ^check) { return false } }
+        .ForIn(_, _, _, _, _, _, _, _, _, _, body, _) -> { if !loop_value_widen_result_breaks_in(type_delta, ^body, root_label, result_type, false, program, environment, ^check) { return false } }
+        .While(_, _, body, _) -> { if !loop_value_widen_result_breaks_in(type_delta, ^body, root_label, result_type, false, program, environment, ^check) { return false } }
+        .Loop(_, body, _) -> { if !loop_value_widen_result_breaks_in(type_delta, ^body, root_label, result_type, false, program, environment, ^check) { return false } }
+        .RefutableBind(_, _, body, _) -> { if !loop_value_widen_result_breaks_in(type_delta, ^body, root_label, result_type, allow_unlabeled, program, environment, ^check) { return false } }
+        .ContractScope(_, body, _, _, _) -> { if !loop_value_widen_result_breaks_in(type_delta, ^body, root_label, result_type, allow_unlabeled, program, environment, ^check) { return false } }
+        .TaskGroup(_, _, body, _) -> { if !loop_value_widen_result_breaks_in(type_delta, ^body, root_label, result_type, allow_unlabeled, program, environment, ^check) { return false } }
+        .Layout(_, _, body, _) -> { if !loop_value_widen_result_breaks_in(type_delta, ^body, root_label, result_type, allow_unlabeled, program, environment, ^check) { return false } }
+        .ContextBlock(_, body, _) -> { if !loop_value_widen_result_breaks_in(type_delta, ^body, root_label, result_type, allow_unlabeled, program, environment, ^check) { return false } }
+        .Unsafe(_, body) -> { if !loop_value_widen_result_breaks_in(type_delta, ^body, root_label, result_type, allow_unlabeled, program, environment, ^check) { return false } }
+        .Inline(body, _) -> { if !loop_value_widen_result_breaks_in(type_delta, ^body, root_label, result_type, allow_unlabeled, program, environment, ^check) { return false } }
+        .DebugOnly(body, _) -> { if !loop_value_widen_result_breaks_in(type_delta, ^body, root_label, result_type, allow_unlabeled, program, environment, ^check) { return false } }
+        .DeepCheck(body, _) -> { if !loop_value_widen_result_breaks_in(type_delta, ^body, root_label, result_type, allow_unlabeled, program, environment, ^check) { return false } }
+        .UnsafeBlock(_, body, _) -> { if !loop_value_widen_result_breaks_in(type_delta, ^body, root_label, result_type, allow_unlabeled, program, environment, ^check) { return false } }
+        .Impure(body, _) -> { if !loop_value_widen_result_breaks_in(type_delta, ^body, root_label, result_type, allow_unlabeled, program, environment, ^check) { return false } }
+        .Region(body, _) -> { if !loop_value_widen_result_breaks_in(type_delta, ^body, root_label, result_type, allow_unlabeled, program, environment, ^check) { return false } }
+        .Live(body, _) -> { if !loop_value_widen_result_breaks_in(type_delta, ^body, root_label, result_type, allow_unlabeled, program, environment, ^check) { return false } }
+        .Shield(body, _) -> { if !loop_value_widen_result_breaks_in(type_delta, ^body, root_label, result_type, allow_unlabeled, program, environment, ^check) { return false } }
+        .Defer(_, body, _) -> { if !loop_value_widen_result_breaks_in(type_delta, ^body, root_label, result_type, allow_unlabeled, program, environment, ^check) { return false } }
+        .ScopeMember(_, body, _) -> { if !loop_value_widen_result_breaks_in(type_delta, ^body, root_label, result_type, allow_unlabeled, program, environment, ^check) { return false } }
+        .Transact(_, _, body, _) -> { if !loop_value_widen_result_breaks_in(type_delta, ^body, root_label, result_type, allow_unlabeled, program, environment, ^check) { return false } }
         .If(_, then_body, else_body, _, _) -> {
-            if !sema_loop_value_widen_result_breaks_in(type_delta, ^then_body, root_label, result_type, allow_unlabeled, program, environment, ^check) {
+            if !loop_value_widen_result_breaks_in(type_delta, ^then_body, root_label, result_type, allow_unlabeled, program, environment, ^check) {
                 return false
             }
             if else_body.in_place() == .Val(else_statements) {
-                if !sema_loop_value_widen_result_breaks_in(type_delta, ^else_statements, root_label, result_type, allow_unlabeled, program, environment, ^check) {
+                if !loop_value_widen_result_breaks_in(type_delta, ^else_statements, root_label, result_type, allow_unlabeled, program, environment, ^check) {
                     return false
                 }
             }
         }
         .Match(_, arms, _, _) -> {
             loop arm_index in 0..<arms.len() {
-                if !sema_loop_value_widen_result_breaks_in(type_delta, ^arms[arm_index].body, root_label, result_type, allow_unlabeled, program, environment, ^check) {
+                if !loop_value_widen_result_breaks_in(type_delta, ^arms[arm_index].body, root_label, result_type, allow_unlabeled, program, environment, ^check) {
                     return false
                 }
             }
         }
         .EnumMatch(_, arms, else_body, _, _) -> {
             loop arm_index in 0..<arms.len() {
-                if !sema_loop_value_widen_result_breaks_in(type_delta, ^arms[arm_index].body, root_label, result_type, allow_unlabeled, program, environment, ^check) {
+                if !loop_value_widen_result_breaks_in(type_delta, ^arms[arm_index].body, root_label, result_type, allow_unlabeled, program, environment, ^check) {
                     return false
                 }
             }
             if else_body.in_place() == .Val(else_statements) {
-                if !sema_loop_value_widen_result_breaks_in(type_delta, ^else_statements, root_label, result_type, allow_unlabeled, program, environment, ^check) {
+                if !loop_value_widen_result_breaks_in(type_delta, ^else_statements, root_label, result_type, allow_unlabeled, program, environment, ^check) {
                     return false
                 }
             }
         }
         .RangeSwitch(_, arms, else_body, _) -> {
             loop arm_index in 0..<arms.len() {
-                if !sema_loop_value_widen_result_breaks_in(type_delta, ^arms[arm_index].body, root_label, result_type, allow_unlabeled, program, environment, ^check) {
+                if !loop_value_widen_result_breaks_in(type_delta, ^arms[arm_index].body, root_label, result_type, allow_unlabeled, program, environment, ^check) {
                     return false
                 }
             }
-            if !sema_loop_value_widen_result_breaks_in(type_delta, ^else_body, root_label, result_type, allow_unlabeled, program, environment, ^check) {
+            if !loop_value_widen_result_breaks_in(type_delta, ^else_body, root_label, result_type, allow_unlabeled, program, environment, ^check) {
                 return false
             }
         }
         .MixedSwitch(_, _, arms, else_body, _) -> {
             loop arm_index in 0..<arms.len() {
-                if !sema_loop_value_widen_result_breaks_in(type_delta, ^arms[arm_index].body, root_label, result_type, allow_unlabeled, program, environment, ^check) {
+                if !loop_value_widen_result_breaks_in(type_delta, ^arms[arm_index].body, root_label, result_type, allow_unlabeled, program, environment, ^check) {
                     return false
                 }
             }
             if else_body.in_place() == .Val(else_statements) {
-                if !sema_loop_value_widen_result_breaks_in(type_delta, ^else_statements, root_label, result_type, allow_unlabeled, program, environment, ^check) {
+                if !loop_value_widen_result_breaks_in(type_delta, ^else_statements, root_label, result_type, allow_unlabeled, program, environment, ^check) {
                     return false
                 }
             }
@@ -373,7 +222,7 @@ priv sema_loop_value_widen_result_break_statement: fn(type_delta: [InternerDelta
     true
 }
 
-sema_loop_value_widen_result_breaks_in: fn(type_delta: [InternerDelta], statements: ^[TStmt], root_label: String?, result_type: TypeID, allow_unlabeled: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
+loop_value_widen_result_breaks_in: fn(type_delta: [foundation.InternerDelta], statements: ^[shared3.TStmt], root_label: String?, result_type: foundation.TypeID, allow_unlabeled: Bool, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> Bool {
     loop index in 0..<statements.len() {
         if !sema_loop_value_widen_result_break_statement(type_delta, ^statements[index], root_label, result_type, allow_unlabeled, program, environment, ^check) {
             return false
@@ -382,70 +231,14 @@ sema_loop_value_widen_result_breaks_in: fn(type_delta: [InternerDelta], statemen
     true
 }
 
-sema_loop_value_widen_result_breaks: fn(type_delta: [InternerDelta], body: ^[TStmt], root_label: String?, result_type: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
-    sema_loop_value_widen_result_breaks_in(type_delta, ^body, root_label, result_type, true, program, environment, ^check)
-}
-
-// A set or map head written around one collecting loop builds that collection
-// from the loop's items, in loop order: `Set<Int>{loop n in counts { n }}`.
-// A map loop's item is the head's own `key: value` form. The parser reads it
-// as one entry keyed by the loop (`[Int: Int]{loop n in counts { n: n * n }}`),
-// and each item sets its key, so a later key replaces an earlier one. A list
-// head needs none of this, because its loop's List is already the value. The
-// head is checked as the value loop it means:
-// `loop { ^head: <empty head>; <the loop, adding each item to head>; break head }`.
-// Copies: the parts come from the read parameter `body`, and the generated
-// tree owns its own.
-sema_loop_value_typed_head: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, tables: ASTTables, result_head: TypeID, body: TypedLitBody, span: Span, check: ^SemaBodyCheck) -> ExprNode? {
-    ^loop_body: [StmtNode]?{None}
-    ^entry_value: ExprNode?{None}
-    ^empty: ExprNode?{None}
-    if types_view(type_table, type_delta, result_head) == {
-        .Map(_, _, _) -> {
-            if body == .Entries(entries) && entries.len() == 1 {
-                loop_body = sema_loop_value_collecting_body(tables, check.tables_own, entries[0].key)
-                if loop_body != None {
-                    entry_value = Val(entries[0].value.copy())
-                    // copy: the result owns its `result_head`; the caller keeps `result_head`.
-                    empty = Val(ast_add_expr_typed_lit(^check.tables_own, if type_is_none(result_head) { None } else { Val(types_syntax(type_table, type_delta, result_head)) }, TypedLitBody.Empty, span, AST_NODE_GENERATED))
-                }
-            }
-        }
-        .Apply(_, _) -> {
-            if sema_collection_kind(type_table, type_delta, result_head) == .Val(.Set(_)) && body == .Value(value) {
-                loop_body = sema_loop_value_collecting_body(tables, check.tables_own, value)
-                if loop_body != None {
-                    empty = Val(ast_add_expr_typed_lit(^check.tables_own, Val(types_syntax(type_table, type_delta, result_head)), TypedLitBody.Empty, span, AST_NODE_GENERATED))
-                }
-            }
-        }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
-    }
-    ^filled: loop_body ?? return None
-    head_name: "__jet_head_{span.start}"
-    // copy: the head name is both the head's reads and the binding that declares it.
-    head: ast_add_expr_ident(^check.tables_own, sema_check_intern_name(ast_names, ^check.context, head_name), span, AST_NODE_GENERATED)
-    sema_loop_value_head_items(ast_names, tables, ^filled, head, entry_value, ^check)
-    head_binding: ast_add_stmt_val(^check.tables_own, ast_binding(sema_check_intern_name(ast_names, ^check.context, head_name), span, true, empty ?? return None, Val(span)))
-    ^statements: [StmtNode]{head_binding}
-    loop statement in filled { statements.push(statement) }
-    statements.push(ast_add_stmt_jump(^check.tables_own, JumpKind.Break, None, Val(head), span))
-    ^meta: ast_empty_lambda_meta()
-    meta.result_loop = true
-    value_loop: ast_add_stmt_loop(^check.tables_own, LoopHead.Forever, statements, span, false, None)
-    lambda: Lambda{take_names: [NamedSpan]{}, params: [LambdaParam]{}, effects: None, body: LambdaBody.Block{body: [StmtNode]{value_loop}}, span: span, meta: meta}
-    callee: ast_add_expr_lambda(^check.tables_own, lambda, AST_NODE_GENERATED)
-    Val(ast_add_expr_call_value(^check.tables_own, callee, [CallArg]{}, span, AST_NODE_GENERATED))
-}
-
 // The statements of a parsed collecting loop (`[loop … { item }]`), which the
 // parser builds as a call of a no-parameter lambda.
-sema_loop_value_collecting_body: fn(tables: ASTTables, own: ASTTables, value: ExprNode) -> [StmtNode]? {
-    if ast_over_expr_kind(tables, own, value) == .CallValue {
-        call_value_view: ast_over_expr_call_value(tables, own, value)
+loop_value_collecting_body: fn(tables: foundation.ASTTables, own: foundation.ASTTables, value: foundation.ExprNode) -> [foundation.StmtNode]? {
+    if foundation.ast_over_expr_kind(tables, own, value) == .CallValue {
+        call_value_view: foundation.ast_over_expr_call_value(tables, own, value)
         callee: call_value_view.callee
-        if ast_over_expr_kind(tables, own, callee) == .Lambda {
-            lambda_view: ast_over_expr_lambda(tables, own, callee)
+        if foundation.ast_over_expr_kind(tables, own, callee) == .Lambda {
+            lambda_view: foundation.ast_over_expr_lambda(tables, own, callee)
             lambda: lambda_view.lambda.move()
             if lambda.meta.collecting_loop && lambda.params.len() == 0 && lambda.body == .Block(statements) {
                 return Val(statements.copy())
@@ -460,145 +253,145 @@ sema_loop_value_collecting_body: fn(tables: ASTTables, own: ASTTables, value: Ex
 // the entry's value. Every nested block is walked, loops included, because a
 // `yield` there still feeds this loop. Nested loop values are expressions and
 // keep their own items.
-sema_loop_value_head_items: fn(ast_names: NameTable, tables: ASTTables, statements: ^[StmtNode], head: ExprNode, entry_value: ExprNode?, check: ^SemaBodyCheck) {
-    ^pending: [StmtNode]{}
+loop_value_head_items: fn(ast_names: names.NameTable, tables: foundation.ASTTables, statements: ^[foundation.StmtNode], head: foundation.ExprNode, entry_value: foundation.ExprNode?, check: ^shared3.BodyCheck) {
+    ^pending: [foundation.StmtNode]{}
     loop statements.len() > 0 {
         pending.push(statements.pop() ?? break)
     }
     loop pending.len() > 0 {
         statement: pending.pop() ?? break
-        rebuilt: if ast_over_stmt_kind(tables, check.tables_own, statement) == {
+        rebuilt: if foundation.ast_over_stmt_kind(tables, check.tables_own, statement) == {
             .Emit -> {
-                yield_view: ast_over_stmt_emit(tables, check.tables_own, statement)
+                yield_view: foundation.ast_over_stmt_emit(tables, check.tables_own, statement)
                 item: yield_view.value
-                item_span: ast_over_expr_span(tables, check.tables_own, item)
+                item_span: overlay.ast_over_expr_span(tables, check.tables_own, item)
                 if entry_value == {
                     .Val(value) -> {
-                        place: ast_add_expr_index(^check.tables_own, head, item, item_span, IndexKind.Unknown, AST_NODE_GENERATED)
-                        ast_add_stmt_assign(^check.tables_own, place, None, item_span, value)
+                        place: views.ast_add_expr_index(^check.tables_own, head, item, item_span, foundation.IndexKind.Unknown, foundation.AST_NODE_GENERATED)
+                        views.ast_add_stmt_assign(^check.tables_own, place, None, item_span, value)
                     }
                     .None -> {
-                        argument: CallArg{convention: AccessConvention.Read, expr: item, span: item_span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
-                        add_call: ast_add_expr_method_call(^check.tables_own, head, sema_check_intern_name(ast_names, ^check.context, "add"), item_span, [Type]{}, [Type]{}, [CallArg]{argument}, AST_NODE_GENERATED)
-                        ast_add_stmt_expr(^check.tables_own, add_call)
+                        argument: foundation.CallArg{convention: foundation.AccessConvention.Read, expr: item, span: item_span, flags: expressions.AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
+                        add_call: foundation.ast_add_expr_method_call(^check.tables_own, head, shared3.check_intern_name(ast_names, ^check.context, "add"), item_span, [foundation.Type]{}, [foundation.Type]{}, [foundation.CallArg]{argument}, foundation.AST_NODE_GENERATED)
+                        views.ast_add_stmt_expr(^check.tables_own, add_call)
                     }
                 }
             }
             .Loop -> {
-                loop_view: ast_over_stmt_loop(tables, check.tables_own, statement)
+                loop_view: foundation.ast_over_stmt_loop(tables, check.tables_own, statement)
                 loop_head: loop_view.head.copy()
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(loop_view.body)
+                body: foundation.ast_view_owned(loop_view.body)
                 span: loop_view.span
                 arrow_body: loop_view.arrow_body
                 label: loop_view.label
-                loop_body: sema_loop_value_head_items_in(ast_names, tables, body, head, entry_value, ^check)
-                ast_add_stmt_loop(^check.tables_own, loop_head, loop_body, span, arrow_body, label)
+                loop_body: loop_value_head_items_in(ast_names, tables, body, head, entry_value, ^check)
+                views.ast_add_stmt_loop(^check.tables_own, loop_head, loop_body, span, arrow_body, label)
             }
             .Switch -> {
-                switch_view: ast_over_stmt_switch(tables, check.tables_own, statement)
+                switch_view: foundation.ast_over_stmt_switch(tables, check.tables_own, statement)
                 subject: switch_view.subject
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                arms: ast_view_owned(switch_view.arms)
+                arms: foundation.ast_view_owned(switch_view.arms)
                 else_body: switch_view.else_body
                 span: switch_view.span
-                switch_arms: sema_loop_value_head_items_arms(ast_names, tables, arms, head, entry_value, ^check)
-                switch_else: sema_loop_value_head_items_else(ast_names, tables, ast_list_owned(else_body), head, entry_value, ^check)
-                ast_add_stmt_switch(^check.tables_own, subject, switch_arms, switch_else, span)
+                switch_arms: loop_value_head_items_arms(ast_names, tables, arms, head, entry_value, ^check)
+                switch_else: loop_value_head_items_else(ast_names, tables, views.ast_list_owned(else_body), head, entry_value, ^check)
+                views.ast_add_stmt_switch(^check.tables_own, subject, switch_arms, switch_else, span)
             }
             .ComptimeSwitch -> {
-                comptime_switch_view: ast_over_stmt_comptime_switch(tables, check.tables_own, statement)
+                comptime_switch_view: foundation.ast_over_stmt_comptime_switch(tables, check.tables_own, statement)
                 subject: comptime_switch_view.subject
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                arms: ast_view_owned(comptime_switch_view.arms)
+                arms: foundation.ast_view_owned(comptime_switch_view.arms)
                 else_body: comptime_switch_view.else_body
                 span: comptime_switch_view.span
-                switch_arms: sema_loop_value_head_items_arms(ast_names, tables, arms, head, entry_value, ^check)
-                switch_else: sema_loop_value_head_items_else(ast_names, tables, ast_list_owned(else_body), head, entry_value, ^check)
-                ast_add_stmt_comptime_switch(^check.tables_own, subject, switch_arms, switch_else, span)
+                switch_arms: loop_value_head_items_arms(ast_names, tables, arms, head, entry_value, ^check)
+                switch_else: loop_value_head_items_else(ast_names, tables, views.ast_list_owned(else_body), head, entry_value, ^check)
+                views.ast_add_stmt_comptime_switch(^check.tables_own, subject, switch_arms, switch_else, span)
             }
             .ComptimeIf -> {
-                comptime_if_view: ast_over_stmt_comptime_if(tables, check.tables_own, statement)
+                comptime_if_view: foundation.ast_over_stmt_comptime_if(tables, check.tables_own, statement)
                 cond: comptime_if_view.cond
                 cond_span: comptime_if_view.cond_span
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                then_body: ast_view_owned(comptime_if_view.then_body)
+                then_body: foundation.ast_view_owned(comptime_if_view.then_body)
                 else_body: comptime_if_view.else_body
                 span: comptime_if_view.span
                 selected_then: comptime_if_view.selected_then
-                if_then: sema_loop_value_head_items_in(ast_names, tables, then_body, head, entry_value, ^check)
-                if_else: sema_loop_value_head_items_else(ast_names, tables, ast_list_owned(else_body), head, entry_value, ^check)
-                ast_add_stmt_comptime_if(^check.tables_own, cond, cond_span, if_then, if_else, span, selected_then)
+                if_then: loop_value_head_items_in(ast_names, tables, then_body, head, entry_value, ^check)
+                if_else: loop_value_head_items_else(ast_names, tables, views.ast_list_owned(else_body), head, entry_value, ^check)
+                views.ast_add_stmt_comptime_if(^check.tables_own, cond, cond_span, if_then, if_else, span, selected_then)
             }
             .Marked -> {
-                marked_view: ast_over_stmt_marked(tables, check.tables_own, statement)
+                marked_view: foundation.ast_over_stmt_marked(tables, check.tables_own, statement)
                 marker: marked_view.marker.copy()
                 kind: marked_view.kind.copy()
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(marked_view.body)
+                body: foundation.ast_view_owned(marked_view.body)
                 span: marked_view.span
-                marked_body: sema_loop_value_head_items_in(ast_names, tables, body, head, entry_value, ^check)
-                ast_add_stmt_marked(^check.tables_own, marker, kind, marked_body, span)
+                marked_body: loop_value_head_items_in(ast_names, tables, body, head, entry_value, ^check)
+                views.ast_add_stmt_marked(^check.tables_own, marker, kind, marked_body, span)
             }
             .Defer -> {
-                defer_view: ast_over_stmt_defer(tables, check.tables_own, statement)
+                defer_view: foundation.ast_over_stmt_defer(tables, check.tables_own, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(defer_view.body)
+                body: foundation.ast_view_owned(defer_view.body)
                 w: defer_view.when
                 ws: defer_view.when_span
                 sc: defer_view.scope
                 sic: defer_view.scope_is_case
                 scs: defer_view.scope_span
                 span: defer_view.span
-                defer_body: sema_loop_value_head_items_in(ast_names, tables, body, head, entry_value, ^check)
-                ast_add_stmt_defer(^check.tables_own, w, ws, sc, sic, scs, defer_body, span)
+                defer_body: loop_value_head_items_in(ast_names, tables, body, head, entry_value, ^check)
+                views.ast_add_stmt_defer(^check.tables_own, w, ws, sc, sic, scs, defer_body, span)
             }
             .TaskGroup -> {
-                task_group_view: ast_over_stmt_task_group(tables, check.tables_own, statement)
+                task_group_view: foundation.ast_over_stmt_task_group(tables, check.tables_own, statement)
                 name: task_group_view.name
                 name_span: task_group_view.name_span
                 args: task_group_view.args
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(task_group_view.body)
+                body: foundation.ast_view_owned(task_group_view.body)
                 span: task_group_view.span
-                task_group_body: sema_loop_value_head_items_in(ast_names, tables, body, head, entry_value, ^check)
-                ast_add_stmt_task_group(^check.tables_own, name, name_span, args, task_group_body, span)
+                task_group_body: loop_value_head_items_in(ast_names, tables, body, head, entry_value, ^check)
+                views.ast_add_stmt_task_group(^check.tables_own, name, name_span, args, task_group_body, span)
             }
             .AuthorityScope -> {
-                authority_scope_view: ast_over_stmt_authority_scope(tables, check.tables_own, statement)
+                authority_scope_view: foundation.ast_over_stmt_authority_scope(tables, check.tables_own, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                caps: ast_view_owned(authority_scope_view.caps)
+                caps: foundation.ast_view_owned(authority_scope_view.caps)
                 caps_span: authority_scope_view.caps_span
                 binding: authority_scope_view.binding
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(authority_scope_view.body)
+                body: foundation.ast_view_owned(authority_scope_view.body)
                 span: authority_scope_view.span
-                authority_scope_body: sema_loop_value_head_items_in(ast_names, tables, body, head, entry_value, ^check)
-                ast_add_stmt_authority_scope(^check.tables_own, caps, caps_span, binding, authority_scope_body, span)
+                authority_scope_body: loop_value_head_items_in(ast_names, tables, body, head, entry_value, ^check)
+                views.ast_add_stmt_authority_scope(^check.tables_own, caps, caps_span, binding, authority_scope_body, span)
             }
             .ComptimeBlock -> {
-                comptime_block_view: ast_over_stmt_comptime_block(tables, check.tables_own, statement)
+                comptime_block_view: foundation.ast_over_stmt_comptime_block(tables, check.tables_own, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(comptime_block_view.body)
+                body: foundation.ast_view_owned(comptime_block_view.body)
                 form: comptime_block_view.form
                 span: comptime_block_view.span
-                comptime_block_body: sema_loop_value_head_items_in(ast_names, tables, body, head, entry_value, ^check)
-                ast_add_stmt_comptime_block(^check.tables_own, comptime_block_body, form, span)
+                comptime_block_body: loop_value_head_items_in(ast_names, tables, body, head, entry_value, ^check)
+                views.ast_add_stmt_comptime_block(^check.tables_own, comptime_block_body, form, span)
             }
             .ScopeMember -> {
-                scope_member_view: ast_over_stmt_scope_member(tables, check.tables_own, statement)
+                scope_member_view: foundation.ast_over_stmt_scope_member(tables, check.tables_own, statement)
                 name: scope_member_view.name
                 name_span: scope_member_view.name_span
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                args: ast_view_owned(scope_member_view.args)
+                args: foundation.ast_view_owned(scope_member_view.args)
                 args_span: scope_member_view.args_span
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(scope_member_view.body)
+                body: foundation.ast_view_owned(scope_member_view.body)
                 dsl: scope_member_view.dsl
                 dot_span: scope_member_view.dot_span
                 span: scope_member_view.span
-                scope_member_body: sema_loop_value_head_items_in(ast_names, tables, body, head, entry_value, ^check)
-                ast_add_stmt_scope_member(^check.tables_own, name, name_span, args, args_span, scope_member_body, dsl, dot_span, span)
+                scope_member_body: loop_value_head_items_in(ast_names, tables, body, head, entry_value, ^check)
+                views.ast_add_stmt_scope_member(^check.tables_own, name, name_span, args, args_span, scope_member_body, dsl, dot_span, span)
             }
             .Expr | .Val | .Assign | .Return | .Jump | .DeferClose -> statement
         }
@@ -606,90 +399,221 @@ sema_loop_value_head_items: fn(ast_names: NameTable, tables: ASTTables, statemen
     }
 }
 
-sema_loop_value_head_items_in: fn(ast_names: NameTable, tables: ASTTables, body: ^^[StmtNode], head: ExprNode, entry_value: ExprNode?, check: ^SemaBodyCheck) -> [StmtNode] {
+loop_value_head_items_in: fn(ast_names: names.NameTable, tables: foundation.ASTTables, body: ^^[foundation.StmtNode], head: foundation.ExprNode, entry_value: foundation.ExprNode?, check: ^shared3.BodyCheck) -> [foundation.StmtNode] {
     ^updated: body
-    sema_loop_value_head_items(ast_names, tables, ^updated, head, entry_value, ^check)
+    loop_value_head_items(ast_names, tables, ^updated, head, entry_value, ^check)
     updated
 }
 
-sema_loop_value_head_items_arms: fn(ast_names: NameTable, tables: ASTTables, arms: ^^[SwitchArm], head: ExprNode, entry_value: ExprNode?, check: ^SemaBodyCheck) -> [SwitchArm] {
+loop_value_head_items_arms: fn(ast_names: names.NameTable, tables: foundation.ASTTables, arms: ^^[foundation.SwitchArm], head: foundation.ExprNode, entry_value: foundation.ExprNode?, check: ^shared3.BodyCheck) -> [foundation.SwitchArm] {
     ^updated: arms
     loop arm_index in 0..<updated.len() {
         ^arm: updated[arm_index].copy()
-        arm.body = sema_loop_value_head_items_in(ast_names, tables, arm.body.move(), head, entry_value, ^check)
+        arm.body = loop_value_head_items_in(ast_names, tables, arm.body.move(), head, entry_value, ^check)
         updated[arm_index] = arm
     }
     updated
 }
 
-sema_loop_value_head_items_else: fn(ast_names: NameTable, tables: ASTTables, else_body: ^^[StmtNode]?, head: ExprNode, entry_value: ExprNode?, check: ^SemaBodyCheck) -> [StmtNode]? {
+loop_value_head_items_else: fn(ast_names: names.NameTable, tables: foundation.ASTTables, else_body: ^^[foundation.StmtNode]?, head: foundation.ExprNode, entry_value: foundation.ExprNode?, check: ^shared3.BodyCheck) -> [foundation.StmtNode]? {
     if else_body == {
-        .Val(body) -> Val(sema_loop_value_head_items_in(ast_names, tables, body, head, entry_value, ^check))
+        .Val(body) -> Val(loop_value_head_items_in(ast_names, tables, body, head, entry_value, ^check))
         .None -> None
     }
 }
 
-priv sema_set_typed_literal_is_bare_set: fn(type_table: Interner, type_delta: [InternerDelta], resolved: TypeID) -> Bool {
-    if types_view(type_table, type_delta, resolved) == .Named(name) {
+priv sema_set_typed_literal_is_bare_set: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], resolved: foundation.TypeID) -> Bool {
+    if foundation.types_view(type_table, type_delta, resolved) == .Named(name) {
         ^scratch: type_delta.copy()
-        probe: types_make(type_table, ^scratch, TypeView.Apply{name: name, args: [TypeID]{TYPE_ID_INT}})
-        return sema_collection_kind(type_table, scratch, probe) == .Val(.Set(_))
+        probe: foundation.types_make(type_table, ^scratch, foundation.TypeView.Apply{name: name, args: [foundation.TypeID]{foundation.TYPE_ID_INT}})
+        return collections.sema_collection_kind(type_table, scratch, probe) == .Val(.Set(_))
     }
     false
 }
 
-priv sema_set_typed_literal_expected_element: fn(type_delta: ^[InternerDelta], expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> TypeID {
-    target: TypeID{id: expected.id}
-    if type_is_none(target) { return type_none() }
-    resolved: sema_expr_expected_type(^type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, target), environment, program)
-    if sema_collection_kind(program.registration_graph.interner, type_delta, resolved) == .Val(.Set(element)) {
+priv sema_set_typed_literal_expected_element: fn(type_delta: ^[foundation.InternerDelta], expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck) -> foundation.TypeID {
+    target: foundation.TypeID{id: expected.id}
+    if foundation.type_is_none(target) { return foundation.type_none() }
+    resolved: shared3.expr_expected_type(^type_delta, shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, target), environment, program)
+    if collections.sema_collection_kind(program.registration_graph.interner, type_delta, resolved) == .Val(.Set(element)) {
         return element
     }
-    type_none()
+    foundation.type_none()
 }
 
-priv sema_set_typed_literal_element_type: fn(type_delta: ^[InternerDelta], head: TypeID, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> TypeID {
-    if !type_is_none(head) {
-        written: TypeID{id: head.id}
-        resolved: sema_expr_expected_type(^type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, written), environment, program)
-        if sema_collection_kind(program.registration_graph.interner, type_delta, resolved) == .Val(.Set(element)) {
+priv sema_set_typed_literal_element_type: fn(type_delta: ^[foundation.InternerDelta], head: foundation.TypeID, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck) -> foundation.TypeID {
+    if !foundation.type_is_none(head) {
+        written: foundation.TypeID{id: head.id}
+        resolved: shared3.expr_expected_type(^type_delta, shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, written), environment, program)
+        if collections.sema_collection_kind(program.registration_graph.interner, type_delta, resolved) == .Val(.Set(element)) {
             return element
         }
         if sema_set_typed_literal_is_bare_set(program.registration_graph.interner, type_delta, resolved) {
             return sema_set_typed_literal_expected_element(^type_delta, expected, program, environment, check)
         }
-        return type_none()
+        return foundation.type_none()
     }
     sema_set_typed_literal_expected_element(^type_delta, expected, program, environment, check)
 }
 
-priv sema_set_typed_literal_is_set_head: fn(type_delta: ^[InternerDelta], head: TypeID, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
-    if !type_is_none(head) {
-        written: TypeID{id: head.id}
-        resolved: sema_expr_expected_type(^type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, written), environment, program)
-        if sema_collection_kind(program.registration_graph.interner, type_delta, resolved) == .Val(.Set(_)) { return true }
+priv sema_set_typed_literal_is_set_head: fn(type_delta: ^[foundation.InternerDelta], head: foundation.TypeID, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck) -> Bool {
+    if !foundation.type_is_none(head) {
+        written: foundation.TypeID{id: head.id}
+        resolved: shared3.expr_expected_type(^type_delta, shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, written), environment, program)
+        if collections.sema_collection_kind(program.registration_graph.interner, type_delta, resolved) == .Val(.Set(_)) { return true }
         if sema_set_typed_literal_is_bare_set(program.registration_graph.interner, type_delta, resolved) { return true }
         return false
     }
-    !type_is_none(sema_set_typed_literal_expected_element(^type_delta, expected, program, environment, check))
+    !foundation.type_is_none(sema_set_typed_literal_expected_element(^type_delta, expected, program, environment, check))
 }
 
-priv sema_set_typed_literal_fields_are_elements: fn(tables: ASTTables, own: ASTTables, fields: [ExprField]) -> Bool {
+priv sema_set_typed_literal_fields_are_elements: fn(tables: foundation.ASTTables, own: foundation.ASTTables, fields: [foundation.ExprField]) -> Bool {
     if fields.len() == 0 { return false }
     loop field in fields {
-        if !sema_expression_field_is_shorthand(tables, own, field) { return false }
+        if !shared3.expression_field_is_shorthand(tables, own, field) { return false }
     }
     true
 }
 
+shared3: module {
+loop_value_check_result_exit: fn(type_delta: [foundation.InternerDelta], program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck, frame_index: Int, value: TExpr) -> TExpr? {
+    frame: if frame_index >= 0 && frame_index < check.context.loop_value_frames.len() { Val(check.context.loop_value_frames[frame_index].copy()) } else { None }
+    target: frame ?? return None
+    if target.kind != LoopValueKind.Result { return None }
+    if foundation.type_is_none(target.ty) {
+        loop_value_set_result_type(^check.context, frame_index, value.ty)
+        return Val(value)
+    }
+    expected: foundation.type_or(target.ty, value.ty)
+    if foundation.type_identity_equal(foundation.types_syntax(program.registration_graph.interner, type_delta, expected), foundation.types_syntax(program.registration_graph.interner, type_delta, value.ty)) { return Val(value) }
+    common: expr_numeric_join(program.registration_graph.interner, type_delta, expected, value.ty)
+    if foundation.type_is_none(common) {
+        check.diagnostics.push(error2("E0076", value.span, "this loop breaks with `{foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, value.ty))}`, but another exit uses `{foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, expected))}`", "an ordinary loop used as a value has one result type", "make every break payload use the same type"))
+        return None
+    }
+    loop_value_set_result_type(^check.context, frame_index, common)
+    if foundation.type_identity_equal(foundation.types_syntax(program.registration_graph.interner, type_delta, common), foundation.types_syntax(program.registration_graph.interner, type_delta, value.ty)) { return Val(value) }
+    if expr_numeric_value_widening(program.registration_graph.interner, type_delta, value, common) == (Val(true)) {
+        line: shared_source_line_at(environment.source_segments, value.span) ?? 0
+        return expr_numeric_literal_conversion(program.registration_graph.interner, type_delta, value, common, value.span, line, ^check.diagnostics)
+    }
+    Val(value)
+}
+
+loop_value_check_collecting_item: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, value: foundation.ExprNode, span: foundation.Span, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> TExpr? {
+    if check.context.collect_item_types.len() == 0 { return None }
+    expected: loop_value_collecting_type(check.context)
+    ^checked_expected: expected
+    if !foundation.type_is_none(expected) && expr_is_numeric(program.registration_graph.interner, type_delta, expected) {
+                checked_expected = foundation.type_none()
+    }
+    outer_item_if: check.context.collect_item_if
+    check.context.collect_item_if = if foundation.ast_over_expr_kind(tables, check.tables_own, value) == .If { Val(span) } else { None }
+    checked_value: check_expression(^type_delta, tables, value, checked_expected, program, environment, ^check)
+    check.context.collect_item_if = outer_item_if.copy()
+    checked: checked_value ?? return None
+    if foundation.types_view(program.registration_graph.interner, type_delta, checked.ty) == (foundation.TypeView.Named{name: "Unit"}) {
+        check.diagnostics.push(error2("E0073", span, "this collecting loop path produces no item", "every accepted iteration must contribute one non-unit value unless `skip` omits it", "return a value on this path, or remove `->`"))
+        return None
+    }
+    if foundation.type_is_none(expected) {
+        loop_value_set_collecting_type(program.registration_graph.interner, ^check.context, checked.ty)
+        return Val(checked)
+    }
+    required: expected
+    if foundation.type_identity_equal(foundation.types_syntax(program.registration_graph.interner, type_delta, required), foundation.types_syntax(program.registration_graph.interner, type_delta, checked.ty)) { return Val(checked) }
+    common: expr_numeric_join(program.registration_graph.interner, type_delta, required, checked.ty)
+    if foundation.type_is_none(common) {
+        check.diagnostics.push(error2("E0074", span, "this collecting loop produces incompatible item types", "one collecting loop builds one List, but this item is `{foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, checked.ty))}` instead of `{foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, required))}`", "convert every item to one type, or split the loops"))
+        return None
+    }
+    loop_value_set_collecting_type(program.registration_graph.interner, ^check.context, common)
+    if foundation.type_identity_equal(foundation.types_syntax(program.registration_graph.interner, type_delta, common), foundation.types_syntax(program.registration_graph.interner, type_delta, checked.ty)) { return Val(checked) }
+    if expr_numeric_value_widening(program.registration_graph.interner, type_delta, checked, common) == (Val(true)) {
+        line: shared_source_line_at(environment.source_segments, checked.span) ?? 0
+        return expr_numeric_literal_conversion(program.registration_graph.interner, type_delta, checked, common, checked.span, line, ^check.diagnostics)
+    }
+    Val(checked)
+}
+
+loop_value_lower_collecting_body: fn(type_delta: ^[foundation.InternerDelta], body: ^[TStmt], item_type: foundation.TypeID, span: foundation.Span, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> Bool {
+    collector_type: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.List{element: item_type})
+    ^local: checked_mod.generated_local("__jet_collect_{span.start}", span, collector_type)
+    local.mutable = true
+    empty: tree_node(program.registration_graph.interner, type_delta, collector_type, TExprKind.List{values: [TExpr]{}, trait_coercion: foundation.type_none()}, span)
+    body.insert(0, TStmt.Let{local: local.copy(), let_ty: foundation.TLetTy.Annotated{ty: collector_type, wrapper: checked_mod.TLetWrapper.Plain}, init: empty, span: span})
+    if !loop_value_rewrite_collecting_statements(^type_delta, ^body, local, item_type, program, environment, ^check) {
+        return false
+    }
+    result: loop_value_collect_local_expr(program.registration_graph.interner, ^type_delta, local, item_type, span)
+    body.push(TStmt.ExprStmt{value: result, span: span})
+    true
+}
+
+loop_value_widen_result_breaks: fn(type_delta: [foundation.InternerDelta], body: ^[TStmt], root_label: String?, result_type: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> Bool {
+    loop_value_widen_result_breaks_in(type_delta, ^body, root_label, result_type, true, program, environment, ^check)
+}
+
+// A set or map head written around one collecting loop builds that collection
+// from the loop's items, in loop order: `Set<Int>{loop n in counts { n }}`.
+// A map loop's item is the head's own `key: value` form. The parser reads it
+// as one entry keyed by the loop (`[Int: Int]{loop n in counts { n: n * n }}`),
+// and each item sets its key, so a later key replaces an earlier one. A list
+// head needs none of this, because its loop's List is already the value. The
+// head is checked as the value loop it means:
+// `loop { ^head: <empty head>; <the loop, adding each item to head>; break head }`.
+// Copies: the parts come from the read parameter `body`, and the generated
+// tree owns its own.
+loop_value_typed_head: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ast_names: names.NameTable, tables: foundation.ASTTables, result_head: foundation.TypeID, body: foundation.TypedLitBody, span: foundation.Span, check: ^BodyCheck) -> foundation.ExprNode? {
+    ^loop_body: [foundation.StmtNode]?{None}
+    ^entry_value: foundation.ExprNode?{None}
+    ^empty: foundation.ExprNode?{None}
+    if foundation.types_view(type_table, type_delta, result_head) == {
+        .Map(_, _, _) -> {
+            if body == .Entries(entries) && entries.len() == 1 {
+                loop_body = loop_value_collecting_body(tables, check.tables_own, entries[0].key)
+                if loop_body != None {
+                    entry_value = Val(entries[0].value.copy())
+                    // copy: the result owns its `result_head`; the caller keeps `result_head`.
+                    empty = Val(views.ast_add_expr_typed_lit(^check.tables_own, if foundation.type_is_none(result_head) { None } else { Val(foundation.types_syntax(type_table, type_delta, result_head)) }, foundation.TypedLitBody.Empty, span, foundation.AST_NODE_GENERATED))
+                }
+            }
+        }
+        .Apply(_, _) -> {
+            if collections.sema_collection_kind(type_table, type_delta, result_head) == .Val(.Set(_)) && body == .Value(value) {
+                loop_body = loop_value_collecting_body(tables, check.tables_own, value)
+                if loop_body != None {
+                    empty = Val(views.ast_add_expr_typed_lit(^check.tables_own, Val(foundation.types_syntax(type_table, type_delta, result_head)), foundation.TypedLitBody.Empty, span, foundation.AST_NODE_GENERATED))
+                }
+            }
+        }
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+    }
+    ^filled: loop_body ?? return None
+    head_name: "__jet_head_{span.start}"
+    // copy: the head name is both the head's reads and the binding that declares it.
+    head: foundation.ast_add_expr_ident(^check.tables_own, check_intern_name(ast_names, ^check.context, head_name), span, foundation.AST_NODE_GENERATED)
+    loop_value_head_items(ast_names, tables, ^filled, head, entry_value, ^check)
+    head_binding: views.ast_add_stmt_val(^check.tables_own, statements_mod.ast_binding(check_intern_name(ast_names, ^check.context, head_name), span, true, empty ?? return None, Val(span)))
+    ^statements: [foundation.StmtNode]{head_binding}
+    loop statement in filled { statements.push(statement) }
+    statements.push(views.ast_add_stmt_jump(^check.tables_own, foundation.JumpKind.Break, None, Val(head), span))
+    ^meta: expressions.ast_empty_lambda_meta()
+    meta.result_loop = true
+    value_loop: views.ast_add_stmt_loop(^check.tables_own, foundation.LoopHead.Forever, statements, span, false, None)
+    lambda: foundation.Lambda{take_names: [foundation.NamedSpan]{}, params: [foundation.LambdaParam]{}, effects: None, body: foundation.LambdaBody.Block{body: [foundation.StmtNode]{value_loop}}, span: span, meta: meta}
+    callee: views.ast_add_expr_lambda(^check.tables_own, lambda, foundation.AST_NODE_GENERATED)
+    Val(views.ast_add_expr_call_value(^check.tables_own, callee, [foundation.CallArg]{}, span, foundation.AST_NODE_GENERATED))
+}
+
 // True when `head{body}` is an ergonomic `Set<T>{...}` or `Set{...}` literal
 // (excluding collecting loops, which `sema_loop_value_typed_head` handles).
-sema_set_typed_literal_matches: fn(type_delta: ^[InternerDelta], tables: ASTTables, head: TypeID, body: TypedLitBody, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+set_typed_literal_matches: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, head: foundation.TypeID, body: foundation.TypedLitBody, expected: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: BodyCheck) -> Bool {
     if !sema_set_typed_literal_is_set_head(^type_delta, head, expected, program, environment, check) { return false }
     if body == {
-        .Empty -> !type_is_none(sema_set_typed_literal_element_type(^type_delta, head, expected, program, environment, check))
+        .Empty -> !foundation.type_is_none(sema_set_typed_literal_element_type(^type_delta, head, expected, program, environment, check))
         .Elements(_) -> true
-        .Value(value) -> sema_loop_value_collecting_body(tables, check.tables_own, value) == None
+        .Value(value) -> loop_value_collecting_body(tables, check.tables_own, value) == None
         .Fields(fields) -> sema_set_typed_literal_fields_are_elements(tables, check.tables_own, fields)
         .Entries(_) | .ByteText(_) -> false
     }
@@ -697,62 +621,62 @@ sema_set_typed_literal_matches: fn(type_delta: ^[InternerDelta], tables: ASTTabl
 
 // Checks `Set<T>{}` and `Set<T>{a, b}` / `Set{a, b}` through the Core `SetFrom`
 // role over the checked element list with full hashability checking.
-sema_check_set_typed_literal: fn(type_delta: ^[InternerDelta], tables: ASTTables, head: TypeID, body: TypedLitBody, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+check_set_typed_literal: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, head: foundation.TypeID, body: foundation.TypedLitBody, span: foundation.Span, expected: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> TExpr? {
     element_ty: sema_set_typed_literal_element_type(^type_delta, head, expected, program, environment, check)
     if body == .Empty {
         elem: element_ty
-        if type_is_none(elem) { return None }
-        if !sema_type_hashable(^type_delta, tables, check.tables_own, environment, program, elem) {
-            element_name: type_name(types_syntax(program.registration_graph.interner, type_delta, elem))
-            if sema_comparability_written_order_of(^type_delta, tables, check.tables_own, environment, program, elem) == .Val(written) {
-                check.diagnostics.push(sema_key_by_migrated(^type_delta, tables, check.tables_own, sema_error("E0506", span, "`Set<{element_name}>` is not valid — `{element_name}` is not hashable", "`{element_name}` writes its own `{written.trait_name}`, so values its `==` calls the same could still be separate elements", "implement `KeyBy` with the value `{element_name}` compares, and remove the written `{written.trait_name}`"), program, written))
+        if foundation.type_is_none(elem) { return None }
+        if !type_hashable(^type_delta, tables, check.tables_own, environment, program, elem) {
+            element_name: foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, elem))
+            if written_order_of(^type_delta, tables, check.tables_own, environment, program, elem) == .Val(written) {
+                check.diagnostics.push(key_by_migrated(^type_delta, tables, check.tables_own, error2("E0506", span, "`Set<{element_name}>` is not valid — `{element_name}` is not hashable", "`{element_name}` writes its own `{written.trait_name}`, so values its `==` calls the same could still be separate elements", "implement `KeyBy` with the value `{element_name}` compares, and remove the written `{written.trait_name}`"), program, written))
             } else {
-                check.diagnostics.push(sema_error("E0506", span, "`Set<{element_name}>` is not valid — `{element_name}` is not hashable", "Set elements must implement Hash and Eq; use Int, Bool, String, Char, or a named type", "change the element type to a hashable type, or use a `[{element_name}]` list instead"))
+                check.diagnostics.push(error2("E0506", span, "`Set<{element_name}>` is not valid — `{element_name}` is not hashable", "Set elements must implement Hash and Eq; use Int, Bool, String, Char, or a named type", "change the element type to a hashable type, or use a `[{element_name}]` list instead"))
             }
         }
-        empty_list_ty: types_make(program.registration_graph.interner, ^type_delta, TypeView.List{element: elem})
-        empty_list: sema_tree_node(program.registration_graph.interner, type_delta, empty_list_ty, TExprKind.ListLit{values: [TExpr]{}}, span)
-        set_ty: sema_collection_same_kind(program.registration_graph.interner, ^type_delta, SemaCollectionKind.Set{element: elem}, elem)
-        built_empty: sema_call_core_role_generic(^type_delta, "SetFrom", [TypeID]{elem}, [TExpr]{empty_list}, set_ty, span, program, environment, ^check) ?? return None
-        return sema_expr_expected_owned(^type_delta, built_empty, expected, environment, program, ^check.diagnostics)
+        empty_list_ty: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.List{element: elem})
+        empty_list: tree_node(program.registration_graph.interner, type_delta, empty_list_ty, TExprKind.ListLit{values: [TExpr]{}}, span)
+        set_ty: collections.sema_collection_same_kind(program.registration_graph.interner, ^type_delta, collections.SemaCollectionKind.Set{element: elem}, elem)
+        built_empty: call_core_role_generic(^type_delta, "SetFrom", [foundation.TypeID]{elem}, [TExpr]{empty_list}, set_ty, span, program, environment, ^check) ?? return None
+        return expr_expected_owned(^type_delta, built_empty, expected, environment, program, ^check.diagnostics)
     }
-    list_expected: if !type_is_none(element_ty) {
+    list_expected: if !foundation.type_is_none(element_ty) {
         elem: element_ty
-        Val(types_make(program.registration_graph.interner, ^type_delta, TypeView.List{element: elem}))
+        Val(foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.List{element: elem}))
     } else {
         None
     }
     checked_list: if body == {
-        .Elements(items) -> sema_expression_list(^type_delta, tables, items, span, list_expected ?? type_none(), program, environment, ^check) ?? return None
+        .Elements(items) -> expression_list(^type_delta, tables, items, span, list_expected ?? foundation.type_none(), program, environment, ^check) ?? return None
         .Value(value) -> {
-            item: sema_check_expression(^type_delta, tables, value, element_ty, program, environment, ^check) ?? return None
-            elem_t: type_or(element_ty, item.ty)
-            sema_tree_node(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.List{element: elem_t}), TExprKind.ListLit{values: [TExpr]{item}}, span)
+            item: check_expression(^type_delta, tables, value, element_ty, program, environment, ^check) ?? return None
+            elem_t: foundation.type_or(element_ty, item.ty)
+            tree_node(program.registration_graph.interner, type_delta, foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.List{element: elem_t}), TExprKind.ListLit{values: [TExpr]{item}}, span)
         }
         .Fields(fields) -> {
             ^checked_items: [TExpr]{}
             ^elem_t: element_ty
             loop field in fields {
-                item: sema_check_expression(^type_delta, tables, field.value, elem_t, program, environment, ^check) ?? return None
-                if type_is_none(elem_t) { elem_t = item.ty.copy() }
+                item: check_expression(^type_delta, tables, field.value, elem_t, program, environment, ^check) ?? return None
+                if foundation.type_is_none(elem_t) { elem_t = item.ty.copy() }
                 checked_items.push(item)
             }
-            resolved_elem: type_or(elem_t, TYPE_ID_INT)
-            sema_tree_node(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.List{element: resolved_elem}), TExprKind.ListLit{values: checked_items}, span)
+            resolved_elem: foundation.type_or(elem_t, foundation.TYPE_ID_INT)
+            tree_node(program.registration_graph.interner, type_delta, foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.List{element: resolved_elem}), TExprKind.ListLit{values: checked_items}, span)
         }
         .Empty | .Entries(_) | .ByteText(_) -> return None
     }
-    final_elem: if types_view(program.registration_graph.interner, type_delta, checked_list.ty) == .List(elem) { elem } else { type_or(element_ty, TYPE_ID_INT)}
-    if !sema_type_hashable(^type_delta, tables, check.tables_own, environment, program, final_elem) {
-        element_name: type_name(types_syntax(program.registration_graph.interner, type_delta, final_elem))
-        if sema_comparability_written_order_of(^type_delta, tables, check.tables_own, environment, program, final_elem) == .Val(written) {
-            check.diagnostics.push(sema_key_by_migrated(^type_delta, tables, check.tables_own, sema_error("E0506", span, "`Set<{element_name}>` is not valid — `{element_name}` is not hashable", "`{element_name}` writes its own `{written.trait_name}`, so values its `==` calls the same could still be separate elements", "implement `KeyBy` with the value `{element_name}` compares, and remove the written `{written.trait_name}`"), program, written))
+    final_elem: if foundation.types_view(program.registration_graph.interner, type_delta, checked_list.ty) == .List(elem) { elem } else { foundation.type_or(element_ty, foundation.TYPE_ID_INT)}
+    if !type_hashable(^type_delta, tables, check.tables_own, environment, program, final_elem) {
+        element_name: foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, final_elem))
+        if written_order_of(^type_delta, tables, check.tables_own, environment, program, final_elem) == .Val(written) {
+            check.diagnostics.push(key_by_migrated(^type_delta, tables, check.tables_own, error2("E0506", span, "`Set<{element_name}>` is not valid — `{element_name}` is not hashable", "`{element_name}` writes its own `{written.trait_name}`, so values its `==` calls the same could still be separate elements", "implement `KeyBy` with the value `{element_name}` compares, and remove the written `{written.trait_name}`"), program, written))
         } else {
-            check.diagnostics.push(sema_error("E0506", span, "`Set<{element_name}>` is not valid — `{element_name}` is not hashable", "Set elements must implement Hash and Eq; use Int, Bool, String, Char, or a named type", "change the element type to a hashable type, or use a `[{element_name}]` list instead"))
+            check.diagnostics.push(error2("E0506", span, "`Set<{element_name}>` is not valid — `{element_name}` is not hashable", "Set elements must implement Hash and Eq; use Int, Bool, String, Char, or a named type", "change the element type to a hashable type, or use a `[{element_name}]` list instead"))
         }
     }
-    set_ty: sema_collection_same_kind(program.registration_graph.interner, ^type_delta, SemaCollectionKind.Set{element: final_elem}, final_elem)
-    built: sema_call_core_role_generic(^type_delta, "SetFrom", [TypeID]{final_elem}, [TExpr]{checked_list}, set_ty, span, program, environment, ^check) ?? return None
-    sema_expr_expected_owned(^type_delta, built, expected, environment, program, ^check.diagnostics)
+    set_ty: collections.sema_collection_same_kind(program.registration_graph.interner, ^type_delta, collections.SemaCollectionKind.Set{element: final_elem}, final_elem)
+    built: call_core_role_generic(^type_delta, "SetFrom", [foundation.TypeID]{final_elem}, [TExpr]{checked_list}, set_ty, span, program, environment, ^check) ?? return None
+    expr_expected_owned(^type_delta, built, expected, environment, program, ^check.diagnostics)
 }
-
+}

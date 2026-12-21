@@ -2,6 +2,7 @@
 use {
     compiler_route_files: core.files
     compiler_route_time: core.time
+    edge_process: core.process
 }
 
 #Test("compiler stopwatch route lowers through the shared host epoch") {
@@ -26,4 +27,42 @@ use {
         .Ok(_) | .Err(_) -> assert(false)
     }
     compiler_route_files.remove_all(root) !! panic("cleanup: {err:Debug}")
+}
+
+// These tests need separate processes: the differential uses the real
+// descriptor table, the fault matrix replaces kernel entries, and the
+// untrusted wire parsers need a wall-clock bound outside the parser.
+
+edge_test: fn(argv: [String], receipt: String) {
+    jet: edge_process.env_nonempty("JET") ?? (edge_process.which("jet") ?? panic("set JET to the compiler under test"))
+    ran: edge_process.cmd([String]{jet, "test"}).args_extend(argv).timeout(600s).stdout(.Capture).stderr(.Capture).run() !! panic("OS edge test: {err}")
+    text: edge_process.combined_output(ran)
+    assert(ran.code == 0 && text.contains(receipt), "missing `{receipt}`: {text}")
+}
+
+edge_case: fn(name: String) {
+    // Exit zero alone includes an unsupported host or a skipped case.
+    edge_test([String]{"Tests/Cases/{name}.case"}, "\"PASS\":1,")
+}
+
+#Test("syscall_table_matches: O0/O1/O2 registers and committed kernel table") {
+    edge_case("OSNative/leaf_registers")
+    edge_test([String]{"Tests/Guards", "--filter", "runtime_leaf_contracts_complete"}, "2 passed, 0 failed, 0 skipped")
+}
+
+#Test("leaf_contract_proofs: JetIR symbolic checker and pair transition proofs") {
+    edge_test([String]{"Compiler/JetCLI", "--filter", "leaf_contract_proofs", "--serial"}, "3 passed, 0 failed, 0 skipped")
+}
+
+#Test("fd_model_differential: one million Linux descriptor and mapping lifetimes") {
+    edge_case("OSNative/fd_model_differential")
+}
+
+#Test("leaf_fault_injection_matrix: errno dispatch and checked ledger") {
+    edge_case("OSNative/leaf_fault_injection")
+}
+
+#Test("wayland_xkb_fuzz: fixed seeds with external deadlines") {
+    edge_test([String]{"Core/UI/Wayland.jet", "--filter", "wayland_xkb_fuzz"}, "2 passed, 0 failed, 0 skipped")
+    edge_case("UIXkb/xkb_keymap_fuzz_never_panics_or_hangs")
 }

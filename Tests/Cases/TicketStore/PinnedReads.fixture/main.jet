@@ -1,0 +1,41 @@
+use core.mem
+
+Badge: struct<T> {
+    stamp: U64,
+    neighbor: U32,
+
+    impl Close {
+        close: fn(^^self) { print("closed {self.neighbor}") }
+    }
+}
+
+observe: fn<T>(badge: ^Badge<T>) -> Pin<Badge<T>> {
+    print("pin {badge.neighbor}")
+    return mem.pin(^badge)
+}
+
+stamp_width: fn(info: TypeInfo) -> Int {
+    loop field in info.layout.fields {
+        if field.name == "stamp" { return field.size ?? -1 }
+    }
+    -1
+}
+
+sample: fn<T>(source: ^Lineage<T>, neighbor: U32, info: TypeInfo) {
+    ^badge: Badge<T>{stamp: source.value(), neighbor: neighbor}
+    direct: badge.stamp
+    // The receiver must run even for an erased stamp. A full-width load
+    // of the four-byte stamp would also read the nonzero neighbor.
+    pinned: observe(^badge).stamp + U64{4294967296}
+    print("width {stamp_width(info)} direct {direct == source.value()} pinned {pinned == direct + U64{4294967296}}")
+}
+
+run: fn() {
+    ^only: Lineage<Int>.new()
+    sample(^only, U32{11}, Badge<Int>.reflect())
+
+    ^first: Lineage<Bool>.new()
+    ^second: Lineage<Bool>.new()
+    _: first.value()
+    sample(^second, U32{22}, Badge<Bool>.reflect())
+}

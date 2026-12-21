@@ -2,19 +2,23 @@
 # `Time.Wait`, and sema infers that same leaf for a call of it: a function
 # that denies `Time.Wait` is refused for each one, `after` included (the
 # compiler builds its call as the runtime timer's). Check the declared rows
-# separately, except for spawn, which also inherits its worker's effects.
+# separately, giving spawn a worker that adds no effects.
+# Private implementation edges: host_yield via yield_now, stream_forward
+# via merge, supervised_worker_entry and supervised_worker_loop via spawn.
+# ReceiverIter.next is reached by the receiver loop, not by a direct call.
 fixture: TasksBlockingLeafTimeWait
 env: NO_COLOR=1
 step rows: jet check rows.jet
 exit: 0 # the declared rows cover what each function reaches
 step denied: jet check denied.jet
 exit: 1 # each wrapper reaches the leaf it denies
-stderr: count "Error: Jet.ProhibitedEffectReached" = 27 # 26 blocking functions plus the bounded receive
-stderr: count "Error: " = 27 # the denials are the only errors
+stderr: count "Error: Jet.ProhibitedEffectReached" = 28 # 27 blocking entry points plus the bounded receive
+stderr: count "Error: " = 28 # the denials are the only errors
 stderr: ~ "`after_d` reaches the `Time.Wait` effect" # the timer's role call carries the leaf
 stderr: ~ "`interval_d` reaches the `Time.Wait` effect" # a repeating timer also sets a deadline
 stderr: ~ "`send_d` reaches the `Time.Wait` effect" # a full channel can block its sender
 stderr: ~ "`receive_d` reaches the `Time.Wait` effect" # the channel method waits even without tasks.recv
+stderr: ~ "`next_d` reaches the `Time.Wait` effect" # iterating a receiver waits for the next element
 stderr: ~ "`yield_d` reaches the `Time.Wait` effect" # yielding hands control to the scheduler
 stderr: ~ "`quiesce_d` reaches the `Time.Wait` effect" # joining retiring scheduler threads can block
 stderr: ~ "`run_d` reaches the `Time.Wait` effect" # run yields to the scheduler

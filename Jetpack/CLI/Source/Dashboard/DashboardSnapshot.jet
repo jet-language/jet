@@ -8,6 +8,19 @@ use {
     sys: core.sys
     time: core.time
     term: core.term
+    env_plan_builder: jet_env_model.env_plan_builder
+    env_plans: jet_env_model.plans
+    hangar_roots: jet_pkg_model.hangar_roots
+    authority: jet_pkg_model.shared5
+    store_model: jet_pkg_model.shared6
+    env_directives: jetpack_environment.env_directives
+    project_lock: jetpack_foundation.project_lock
+    syntax_registry: jetpack_foundation.syntax_registry
+    workspace_sources: "../Dispatch/WorkspaceSources.jet"
+    health_report: "../Doctor/HealthReport.jet"
+    disk_usage: "../../../Store/Source/Closure/DiskUsage.jet"
+    hangar_listing: "../../../Store/Source/Hangar/HangarListing.jet"
+    seal_record: "../../../Store/Source/Seal/SealRecord.jet"
 }
 
 DASHBOARD_MAX_RECENT_ACTIVITY: 5
@@ -44,7 +57,7 @@ DashboardStoreSummary: struct {
     path: String,
     bytes: Int,
     packages: Int,
-    health: DoctorHealth,
+    health: health_report.DoctorHealth,
 }
 
 DashboardActivity: struct {
@@ -56,7 +69,7 @@ DashboardActivity: struct {
 DashboardSnapshot: struct {
     project: DashboardProjectSummary,
     store: DashboardStoreSummary,
-    doctor: DoctorReport,
+    doctor: health_report.DoctorReport,
     activity: [DashboardActivity],
 }
 
@@ -149,7 +162,7 @@ cli_dashboard_send_result: fn(sender: Sender<DashboardLoadResult>, result: ^^Das
 
 // The background load task: one snapshot load, sent to its loader. The load
 // reads through `ledger`, a copy of the owner sharing its locked ledger.
-cli_dashboard_load_and_send: fn(sender: Sender<DashboardLoadResult>, ledger: ^^StoreVerification) -[IO, FS, Env, Exec, Net, Time, Time.Wait, State]> {
+cli_dashboard_load_and_send: fn(sender: Sender<DashboardLoadResult>, ledger: ^^seal_record.StoreVerification) -[IO, FS, Env, Exec, Net, Time, Time.Wait, State]> {
     verification: ledger
     cli_dashboard_send_result(sender, cli_dashboard_load_snapshot(verification)).drop("a superseded load has no reader")
 }
@@ -202,7 +215,7 @@ DashboardLoader: struct {
     // sender matters, so nothing reads it.
     priv _held: Sender<DashboardLoadResult>?,
 
-    spawn: fn(verification: StoreVerification) -[IO, FS, Env, Exec, Net, Time, Time.Wait, State]> DashboardLoader {
+    spawn: fn(verification: seal_record.StoreVerification) -[IO, FS, Env, Exec, Net, Time, Time.Wait, State]> DashboardLoader {
         {sender, receiver}: channel<DashboardLoadResult>(capacity: 1)
         // A borrowed owner cannot cross into the detached task; a copy of the
         // owner shares its locked verification ledger.
@@ -244,7 +257,7 @@ DashboardLoaderFactory: struct {
         DashboardLoaderFactory{script: Val(results.copy()), starts: 0}
     }
 
-    start: fn(^self, verification: StoreVerification) -[IO, FS, Env, Exec, Net, Time, Time.Wait, State]> DashboardLoader {
+    start: fn(^self, verification: seal_record.StoreVerification) -[IO, FS, Env, Exec, Net, Time, Time.Wait, State]> DashboardLoader {
         index: self.starts
         self.starts += 1
         results: self.script ?? return DashboardLoader.spawn(verification)
@@ -270,105 +283,6 @@ DashboardClock: struct {
         self.ticks += 1
         value
     }
-}
-
-// Where frames go: redrawn on the terminal, or recorded as text (tests).
-DashboardOutput: struct {
-    priv terminal: Bool,
-    priv width: Int?,
-    frames: [String],
-
-    terminal: fn() -> DashboardOutput {
-        DashboardOutput{terminal: true, width: None, frames: [String]{}}
-    }
-
-    recording: fn(width: Int) -> DashboardOutput {
-        DashboardOutput{terminal: false, width: Val(width), frames: [String]{}}
-    }
-
-    draw: fn(^self, frame: DashboardFrame, theme: Theme) -[IO, Env]> {
-        width: self.width ?? cli_dashboard_terminal_width()
-        text: cli_dashboard_render_frame_width(frame, width, theme)
-        if self.terminal { cli_dashboard_redraw(text) } else { self.frames.push(text) }
-    }
-}
-
-// Run the bare command. The TTY check stays here, at the dispatch seam, so
-// the non-interactive path can never emit an alternate-screen sequence.
-cli_run_dashboard: fn(verification: StoreVerification) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, State]> Int {
-    ^cache: WorkspaceDeclarationCache.new()
-    stdout_tty: term.stdout().is_terminal()
-    choice: if stdout_tty { ColorChoice.Auto } else { ColorChoice.Never }
-    theme: Theme.resolve_for(choice, stdout_tty)
-    if !cli_dashboard_interactive_mode(term.stdin().is_terminal(), stdout_tty) {
-        cli_dashboard_print_status_summary(verification, ^cache, theme)
-        return EXIT_OK
-    }
-    // Core has no raw-mode or signal API (#5935): keys arrive
-    // cooked, and an interrupt ends the process before the screen guard runs.
-    _screen: DashboardAlternateScreen.enter()
-    ^reader: DashboardKeyReader.terminal()
-    ^loader: DashboardLoader?{None}
-    ^frame: DashboardFrame.Loading
-    ^output: DashboardOutput.terminal()
-    ^factory: DashboardLoaderFactory.background()
-    ^clock: DashboardClock.system()
-    cli_dashboard_run_loop(verification, ^reader, ^loader, ^frame, ^output, theme, ^factory, ^clock)
-}
-
-// The interactive loop. The loading frame is drawn and the key reader is
-// live before the first Store read starts. A busy store backs off
-// exponentially up to 2 s; `r` restarts the load at once.
-cli_dashboard_run_loop: fn(verification: StoreVerification, reader: ^DashboardKeyReader, loader: ^DashboardLoader?, frame: ^DashboardFrame, output: ^DashboardOutput, theme: Theme, factory: ^DashboardLoaderFactory, clock: ^DashboardClock) -[IO, FS, Env, Exec, Net, Time, Time.Wait, State]> Int {
-    output.draw(frame, theme)
-    ^retry_delay: DASHBOARD_RETRY_INITIAL_MS
-    ^next_retry: clock.now() + retry_delay
-    if loader == None { loader = Val(factory.start(verification)) }
-    loop {
-        key: reader.read_key()
-        current: clock.now()
-        if cli_dashboard_key_quits(key) { break }
-        if cli_dashboard_key_refreshes(key) {
-            loader = None
-            frame = cli_dashboard_refresh_frame(frame)
-            retry_delay = DASHBOARD_RETRY_INITIAL_MS
-            next_retry = current + retry_delay
-            output.draw(frame, theme)
-            loader = Val(factory.start(verification))
-            skip
-        }
-        ^finished: DashboardLoadResult?{None}
-        if loader == .Val(pending) { finished = pending.try_result() }
-        if finished == .Val(result) {
-            loader = None
-            stale: cli_dashboard_stale_snapshot(frame)
-            frame = if result == {
-                .Ready(snapshot) -> {
-                    retry_delay = DASHBOARD_RETRY_INITIAL_MS
-                    DashboardFrame.Ready(snapshot)
-                }
-                .Busy -> {
-                    next_retry = current + retry_delay
-                    retry_delay = cli_dashboard_backoff(retry_delay)
-                    DashboardFrame.Busy(stale)
-                }
-                .Retry -> {
-                    next_retry = current + retry_delay
-                    retry_delay = cli_dashboard_backoff(retry_delay)
-                    cli_dashboard_refresh_frame(frame)
-                }
-            }
-            output.draw(frame, theme)
-            skip
-        }
-        if loader == None && cli_dashboard_frame_waits(frame) && current >= next_retry {
-            frame = cli_dashboard_refresh_frame(frame)
-            next_retry = current + retry_delay
-            output.draw(frame, theme)
-            loader = Val(factory.start(verification))
-        }
-    }
-    EXIT_OK
 }
 
 cli_dashboard_backoff: fn(delay: Int) -> Int {
@@ -404,43 +318,43 @@ cli_dashboard_stale_snapshot: fn(frame: DashboardFrame) -> DashboardSnapshot? {
 // retrying frame; an idle store proceeds to the lock-free snapshot read. The
 // dashboard reads the committed metadata projection, not the checked listing
 // (which takes the exclusive Hangar lock and verifies every output tree).
-cli_dashboard_load_snapshot: fn(verification: StoreVerification) -[IO, FS, Env, Exec, Net, Time, Time.Wait, State]> DashboardLoadResult {
+cli_dashboard_load_snapshot: fn(verification: seal_record.StoreVerification) -[IO, FS, Env, Exec, Net, Time, Time.Wait, State]> DashboardLoadResult {
     // Each background refresh is its own discovery session; no cross-task memo.
-    ^cache: WorkspaceDeclarationCache.new()
-    roots: pkg_resolve_roots()
+    ^cache: authority.WorkspaceDeclarationCache.new()
+    roots: hangar_roots.pkg_resolve_roots()
     lock_path: files.join(files.join(roots.root, ".locks"), "hangar.lock")
-    state: env_lock_state(lock_path) !! RuntimeLockState.Absent
-    if state == RuntimeLockState.Held { return DashboardLoadResult.Busy }
-    DashboardLoadResult.Ready(cli_dashboard_collect_snapshot_from(verification, ^cache, roots, store_list_read_only(roots)))
+    state: project_lock.env_lock_state(lock_path) !! project_lock.RuntimeLockState.Absent
+    if state == project_lock.RuntimeLockState.Held { return DashboardLoadResult.Busy }
+    DashboardLoadResult.Ready(cli_dashboard_collect_snapshot_from(verification, ^cache, roots, hangar_listing.store_list_read_only(roots)))
 }
 
-cli_dashboard_collect_snapshot: fn(verification: StoreVerification, cache: ^WorkspaceDeclarationCache) -[IO, FS, Env, Exec, Net, Time, Time.Wait, State]> DashboardSnapshot {
-    roots: pkg_resolve_roots()
-    cli_dashboard_collect_snapshot_from(verification, ^cache, roots, store_list_read_only(roots))
+cli_dashboard_collect_snapshot: fn(verification: seal_record.StoreVerification, cache: ^authority.WorkspaceDeclarationCache) -[IO, FS, Env, Exec, Net, Time, Time.Wait, State]> DashboardSnapshot {
+    roots: hangar_roots.pkg_resolve_roots()
+    cli_dashboard_collect_snapshot_from(verification, ^cache, roots, hangar_listing.store_list_read_only(roots))
 }
 
-cli_dashboard_collect_snapshot_from: fn(verification: StoreVerification, cache: ^WorkspaceDeclarationCache, roots: HangarRoots, listed: [StoreEntry]) -[IO, FS, Env, Exec, Net, Time, Time.Wait, State]> DashboardSnapshot {
+cli_dashboard_collect_snapshot_from: fn(verification: seal_record.StoreVerification, cache: ^authority.WorkspaceDeclarationCache, roots: store_model.HangarRoots, listed: [hangar_roots.StoreEntry]) -[IO, FS, Env, Exec, Net, Time, Time.Wait, State]> DashboardSnapshot {
     current_dir: sys.current_dir() !! "."
-    project_root: cli_project_root(^cache, current_dir)
-    env_file: EnvFile.path_in(project_root)
+    project_root: workspace_sources.cli_project_root(^cache, current_dir)
+    env_file: env_directives.EnvFile.path_in(project_root)
     env_present: files.is_file(env_file)
     env_source: files.read(env_file) !! ""
-    typed: env_present && env_source != "" && envmodel_is_module_surface(env_source)
-    ^typed_plan: EnvPlan?{None}
+    typed: env_present && env_source != "" && env_plan_builder.envmodel_is_module_surface(env_source)
+    ^typed_plan: env_plans.EnvPlan?{None}
     if typed {
-        if envmodel_evaluate_env(env_source, project_root) == .Ok(plan) { typed_plan = Val(plan) }
+        if env_plan_builder.envmodel_evaluate_env(env_source, project_root) == .Ok(plan) { typed_plan = Val(plan) }
     }
-    ^env: EnvFile?{None}
-    if !typed { env = EnvFile.load(project_root) }
-    lock_path: pkg_lock_path(project_root)
-    lock: pkg_lock_load(project_root)
+    ^env: env_directives.EnvFile?{None}
+    if !typed { env = env_directives.EnvFile.load(project_root) }
+    lock_path: hangar_roots.pkg_lock_path(project_root)
+    lock: authority.pkg_lock_load(project_root)
     lock_state: if {
         !files.is_file(lock_path) -> DashboardLockState.Missing
         lock != None -> DashboardLockState.Ready
         else -> DashboardLockState.Invalid
     }
-    active: (sys.get(JETPACK_ENV_MARKER) ?? "") == "1"
-    active_refs: sys.get(JETPACK_REF_VAR) ?? ""
+    active: (sys.get(syntax_registry.JETPACK_ENV_MARKER) ?? "") == "1"
+    active_refs: sys.get(syntax_registry.JETPACK_REF_VAR) ?? ""
     ^update_channels: 0
     ^active_environment: String?{None}
     ^declared_packages: Int?{None}
@@ -460,7 +374,7 @@ cli_dashboard_collect_snapshot_from: fn(verification: StoreVerification, cache: 
     }
     ^entries: listed
     store_packages: entries.len()
-    entries.sort_by(fn(left: StoreEntry, right: StoreEntry) { (cli_dashboard_activity_time(right) <=> cli_dashboard_activity_time(left)).then(left.id <=> right.id) })
+    entries.sort_by(fn(left: hangar_roots.StoreEntry, right: hangar_roots.StoreEntry) { (cli_dashboard_activity_time(right) <=> cli_dashboard_activity_time(left)).then(left.id <=> right.id) })
     now: time.unix_seconds(time.now())
     ^activity: [DashboardActivity]{}
     loop entry in entries {
@@ -468,8 +382,8 @@ cli_dashboard_collect_snapshot_from: fn(verification: StoreVerification, cache: 
         name: if entry.name == "" { entry.id.copy() } else { entry.name.copy() }
         activity.push(DashboardActivity{name: name, version: entry.version.copy(), when: cli_dashboard_age_label(cli_dashboard_activity_time(entry), now)})
     }
-    doctor: DoctorReport.run(verification, project_root, false)
-    ^store_health: DoctorHealth.Healthy
+    doctor: health_report.DoctorReport.run(verification, project_root, false)
+    ^store_health: health_report.DoctorHealth.Healthy
     loop check in doctor.checks {
         if check.name == "hangar" {
             store_health = check.health
@@ -494,13 +408,13 @@ cli_dashboard_collect_snapshot_from: fn(verification: StoreVerification, cache: 
             active_refs: active_refs,
             update_channels: update_channels,
         },
-        store: DashboardStoreSummary{path: roots.hangar_dir(), bytes: store_dir_size(roots.hangar_dir()), packages: store_packages, health: store_health},
+        store: DashboardStoreSummary{path: roots.hangar_dir(), bytes: disk_usage.store_dir_size(roots.hangar_dir()), packages: store_packages, health: store_health},
         doctor: doctor,
         activity: activity,
     }
 }
 
-cli_dashboard_activity_time: fn(entry: StoreEntry) -> Int {
+cli_dashboard_activity_time: fn(entry: hangar_roots.StoreEntry) -> Int {
     if entry.last_used_at > entry.realized_at { entry.last_used_at } else { entry.realized_at }
 }
 
@@ -515,10 +429,4 @@ cli_dashboard_age_label: fn(timestamp: Int, now: Int) -> String {
         seconds < 2592000 -> "{seconds /% 86400}d ago"
         else -> "{seconds /% 2592000}mo ago"
     }
-}
-
-cli_dashboard_print_status_summary: fn(verification: StoreVerification, cache: ^WorkspaceDeclarationCache, theme: Theme) -[IO, FS, Env, Exec, Net, Time, Time.Wait, State]> {
-    snapshot: cli_dashboard_collect_snapshot(verification, ^cache)
-    ^stdout_handle: term.stdout()
-    stdout_handle.write(cli_dashboard_render_status_summary(snapshot, theme)).drop("a closed stdout cannot take the status summary")
 }

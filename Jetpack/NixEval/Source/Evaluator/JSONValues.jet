@@ -2,14 +2,20 @@
 // with sorted object keys; Nix integers are written as the binary64 value the
 // reference encoder produces.
 
+use {
+    nix_json
+    shared.[NixEvaluator]
+    text_mod: text
+}
+
 // 2^63: the reference converts a JSON number at this bound to the largest
 // Nix integer and rejects anything beyond it.
 NIXEVAL_JSON_INTEGER_BOUND: 9223372036854775808
 
 impl NixEvaluator {
-    encode_json: fn(^self, value: NixEvalValue, depth: Int) -> String NixEvalError! {
-        if depth > NIXEVAL_EXPRESSION_LIMIT {
-            return Err(NixEvalError.ResourceLimit("JSON value is too deeply nested"))
+    encode_json: fn(^self, value: shared.NixEvalValue, depth: Int) -> String shared.NixEvalError! {
+        if depth > shared.NIXEVAL_EXPRESSION_LIMIT {
+            return Err(shared.NixEvalError.ResourceLimit("JSON value is too deeply nested"))
         }
         if value == {
             .Null -> return Ok("null")
@@ -27,7 +33,7 @@ impl NixEvaluator {
             }
             .AttrSet(fields) -> {
                 ^parts: [String]{}
-                loop name in nixeval_sorted(fields.keys().to_list()) {
+                loop name in text_mod.nixeval_sorted(fields.keys().to_list()) {
                     forced: self.force(fields[name])!
                     encoded: self.encode_json(forced, depth + 1)!
                     parts.push("{nixeval_json_quote(name)}:{encoded}")
@@ -37,25 +43,25 @@ impl NixEvaluator {
             }
             .Packages(_) | .CrossPackages(_) | .BuiltinsNamespace | .LibraryNamespace | .Derivation(_, _) | .Function(_, _) | .Native(_) -> {}
         }
-        Err(NixEvalError.Unsupported("value of type {value.type_name()} cannot be encoded as JSON"))
+        Err(shared.NixEvalError.Unsupported("value of type {value.type_name()} cannot be encoded as JSON"))
     }
 
-    json_to_value: fn(^self, document: NixEvalJSON, index: Int, depth: Int) -> NixEvalValue NixEvalError! {
-        if depth > NIXEVAL_EXPRESSION_LIMIT {
-            return Err(NixEvalError.ResourceLimit("JSON value is too deeply nested"))
+    json_to_value: fn(^self, document: shared.NixEvalJSON, index: Int, depth: Int) -> shared.NixEvalValue shared.NixEvalError! {
+        if depth > shared.NIXEVAL_EXPRESSION_LIMIT {
+            return Err(shared.NixEvalError.ResourceLimit("JSON value is too deeply nested"))
         }
         if document.node(index) == {
-            .Null -> NixEvalValue.Null
-            .Bool(flag) -> NixEvalValue.Bool(flag)
-            .Num(number) -> NixEvalValue.Integer(nixeval_json_integer(number)!)
-            .Str(text) -> NixEvalValue.Str(text)
+            .Null -> shared.NixEvalValue.Null
+            .Bool(flag) -> shared.NixEvalValue.Bool(flag)
+            .Num(number) -> shared.NixEvalValue.Integer(nixeval_json_integer(number)!)
+            .Str(text) -> shared.NixEvalValue.Str(text)
             .Array(items) -> {
                 ^values: [Int]{}
                 loop item in items {
                     converted: self.json_to_value(document, item, depth + 1)!
                     values.push(self.value_thunk(converted))
                 }
-                NixEvalValue.List(values)
+                shared.NixEvalValue.List(values)
             }
             .Object(members) -> {
                 ^fields: [String:Int]{}
@@ -63,7 +69,7 @@ impl NixEvaluator {
                     converted: self.json_to_value(document, entry.value, depth + 1)!
                     fields[entry.key] = self.value_thunk(converted)
                 }
-                NixEvalValue.AttrSet(fields)
+                shared.NixEvalValue.AttrSet(fields)
             }
         }
     }
@@ -71,10 +77,10 @@ impl NixEvaluator {
 
 // A JSON number as a Nix integer. The reference conversion saturates 2^63 to
 // the largest integer and rejects fractions and anything out of range.
-nixeval_json_integer: fn(number: NixEvalJSONNumber) -> Int NixEvalError! {
-    integer: number.integer() ?? return Err(NixEvalError.Unsupported("fromJSON only supports Nix integer JSON numbers"))
+nixeval_json_integer: fn(number: nix_json.NixEvalJSONNumber) -> Int shared.NixEvalError! {
+    integer: number.integer() ?? return Err(shared.NixEvalError.Unsupported("fromJSON only supports Nix integer JSON numbers"))
     if integer < -NIXEVAL_JSON_INTEGER_BOUND || integer > NIXEVAL_JSON_INTEGER_BOUND {
-        return Err(NixEvalError.Unsupported("fromJSON only supports Nix integer JSON numbers"))
+        return Err(shared.NixEvalError.Unsupported("fromJSON only supports Nix integer JSON numbers"))
     }
     if integer == NIXEVAL_JSON_INTEGER_BOUND { return Ok(integer - 1) }
     Ok(integer)
@@ -82,28 +88,28 @@ nixeval_json_integer: fn(number: NixEvalJSONNumber) -> Int NixEvalError! {
 
 // Decimal text of the binary64 rounding of an integer.
 nixeval_json_integer_text: fn(value: Int) -> String {
-    number: NixEvalJSONNumber.from_int(value)
+    number: nix_json.NixEvalJSONNumber.from_int(value)
     "{number.integer() ?? 0}"
 }
 
 nixeval_json_quote: fn(text: String) -> String {
     ^out: [U8]{}
-    nixeval_push_byte(^out, 34)
+    text_mod.nixeval_push_byte(^out, 34)
     hex_here: "0123456789abcdef".bytes()
     loop byte in text.bytes() {
         value: Int{byte}
         if value == {
-            34 -> nixeval_push_text(^out, "\\\"")
-            92 -> nixeval_push_text(^out, "\\\\")
-            10 -> nixeval_push_text(^out, "\\n")
-            13 -> nixeval_push_text(^out, "\\r")
-            9 -> nixeval_push_text(^out, "\\t")
-            8 -> nixeval_push_text(^out, "\\b")
-            12 -> nixeval_push_text(^out, "\\f")
+            34 -> text_mod.nixeval_push_text(^out, "\\\"")
+            92 -> text_mod.nixeval_push_text(^out, "\\\\")
+            10 -> text_mod.nixeval_push_text(^out, "\\n")
+            13 -> text_mod.nixeval_push_text(^out, "\\r")
+            9 -> text_mod.nixeval_push_text(^out, "\\t")
+            8 -> text_mod.nixeval_push_text(^out, "\\b")
+            12 -> text_mod.nixeval_push_text(^out, "\\f")
             else -> {
                 if {
                     value < 32 -> {
-                        nixeval_push_text(^out, "\\u00")
+                        text_mod.nixeval_push_text(^out, "\\u00")
                         out.push(hex_here[value /% 16])
                         out.push(hex_here[value % 16])
                     }
@@ -112,6 +118,8 @@ nixeval_json_quote: fn(text: String) -> String {
             }
         }
     }
-    nixeval_push_byte(^out, 34)
+    text_mod.nixeval_push_byte(^out, 34)
     String.from_bytes(out) !! text.copy()
 }
+
+shared: module {}

@@ -1,0 +1,195 @@
+# An Iter is one cursor handing out its items once, so it never copies,
+# and neither does a record that holds one: `.copy()` of either is refused
+# (E0211), and a stored Iter passed by name to a take parameter moves, so a
+# later use of the name is refused (E0121). A List read in place lends the
+# Iter made from it a copy of each item, so items that never copy are
+# refused at that call (E0211) on every route from a List to an Iter: its
+# written `lazy()`, the `lazy()` an Iter method wraps it in, Zip's only,
+# first and later columns, the closure methods that make an Iter from a
+# List, `try_collect`, `compare`'s other side, a write window over the List
+# and a shared guard's List. A generic body's copy or `lazy()` is checked
+# against each type argument at its call, including a call that reaches it
+# through another generic body. Each refused file's run stops at the same
+# check on every tier. Items that copy run through a List read in place on
+# each of those routes, and a List made for the call, a generator's Stream,
+# a `^^name` hand-over of a List and a `^^name` hand-over of a stored Iter
+# (plain or adapted) move items that never copy, with one output on O0, O1
+# and O2.
+fixture: ItersAndLentListItemsCopyOnlyWhenTheyCan.fixture
+env: NO_COLOR=1
+step refused_copy: jet check refused_copy.jet
+exit: 1
+stderr: ~ "Error: Jet.CopyNotSupported: `Iter<Int>` can't be copied" # `.copy()` of an Iter (E0211)
+stderr: ~ "An Iter hands out each of its items once from one cursor" # the Iter's own reason, sentence-cased like every Why line
+stderr: ~ "refused_copy.jet:8:" # at `source.copy()`
+stderr: ~ "Error: Jet.CopyNotSupported: `Probe` can't be copied" # `.copy()` of a record holding an Iter (E0211)
+stderr: ~ "refused_copy.jet:11:" # at `probe.copy()`
+step refused_copy_o0: jet run -O0 refused_copy.jet
+exit: == refused_copy
+stdout: = ""
+stderr: ~ "refused_copy.jet:8:" # the run stops at the same check
+step refused_copy_o1: jet run -O1 refused_copy.jet
+exit: == refused_copy
+stdout: = ""
+step refused_copy_o2: jet run -O2 refused_copy.jet
+exit: == refused_copy
+stdout: = ""
+step refused_lent: jet check refused_lent.jet
+exit: 1
+stderr: ~ "Error: Jet.CopyNotSupported: `.take(n)` reads this List in place, so it gives a copy of each `Slot`" # the wrapped `lazy()` of `[Slot]` (E0211)
+stderr: ~ "refused_lent.jet:10:40" # at `kept.take(1)`
+stderr: ~ "Error: Jet.CopyNotSupported: `.skip(n)` reads this List in place, so it gives a copy of each `Iter<Int>`" # the wrapped `lazy()` of `[Iter<Int>]` (E0211)
+stderr: ~ "refused_lent.jet:12:44" # at `kept.skip(1)`
+stderr: ~ "Error: Jet.CopyNotSupported: `.lazy()` reads this List in place, so it gives a copy of each `Slot`" # the written `lazy()` of `[Slot]` (E0211)
+stderr: ~ "refused_lent.jet:14:39" # at `kept.lazy()`
+step refused_lent_o0: jet run -O0 refused_lent.jet
+exit: == refused_lent
+stdout: = ""
+stderr: ~ "refused_lent.jet:10:40" # the run stops at the same check
+step refused_lent_o1: jet run -O1 refused_lent.jet
+exit: == refused_lent
+stdout: = ""
+step refused_lent_o2: jet run -O2 refused_lent.jet
+exit: == refused_lent
+stdout: = ""
+step refused_generic: jet check refused_generic.jet
+exit: 1
+stderr: ~ "and here `T` is `Iter<Int>`, which can't be copied" # the generic `.copy()`, checked against an Iter (E0211)
+stderr: ~ "refused_generic.jet:15:11" # at the call `spare_of(...)`
+stderr: ~ "Error: Jet.CopyNotSupported: `every` copies a `T` value, and here `T` is `Slot`, which can't be copied" # the generic `lazy()`, checked against `Slot` (E0211)
+stderr: ~ "refused_generic.jet:16:11" # at the call `every(...)`
+step refused_generic_o0: jet run -O0 refused_generic.jet
+exit: == refused_generic
+stdout: = ""
+step refused_generic_o1: jet run -O1 refused_generic.jet
+exit: == refused_generic
+stdout: = ""
+step refused_generic_o2: jet run -O2 refused_generic.jet
+exit: == refused_generic
+stdout: = ""
+step accepted: jet check accepted.jet
+exit: 0
+step accepted_o0: jet run -O0 accepted.jet
+exit: 0
+stdout: = "2\n1\n1\n2\n3\n[1, 2, 4]\n"
+step accepted_o1: jet run -O1 accepted.jet
+exit: 0
+stdout: = "2\n1\n1\n2\n3\n[1, 2, 4]\n"
+step accepted_o2: jet run -O2 accepted.jet
+exit: 0
+stdout: = "2\n1\n1\n2\n3\n[1, 2, 4]\n"
+step refused_zip: jet check refused_zip.jet
+exit: 1
+stderr: count "Error: Jet.CopyNotSupported" = 5 # one refusal per Zip column read in place
+stderr: ~ "refused_zip.jet:10:" # Zip's only input, `zip(kept)`
+stderr: ~ "refused_zip.jet:12:" # the first column as the receiver, `kept.zip([1])`
+stderr: ~ "refused_zip.jet:14:" # the first column as the first input, `zip(kept, [1])`
+stderr: ~ "refused_zip.jet:16:" # a later column, `[1].zip(kept)`
+stderr: ~ "refused_zip.jet:18:" # the third column, of `[Iter<Int>]`
+stderr: ~ "`Iter<Int>`" # the third column's item type is named
+step refused_zip_o0: jet run -O0 refused_zip.jet
+exit: == refused_zip
+stdout: = ""
+stderr: ~ "refused_zip.jet:10:" # the run stops at the same check
+step refused_zip_o1: jet run -O1 refused_zip.jet
+exit: == refused_zip
+stdout: = ""
+step refused_zip_o2: jet run -O2 refused_zip.jet
+exit: == refused_zip
+stdout: = ""
+step refused_routes: jet check refused_routes.jet
+exit: 1
+stderr: count "Error: Jet.CopyNotSupported" = 8 # one refusal per closure method and `try_collect`
+stderr: ~ "refused_routes.jet:11:" # `kept.take_while(…)`
+stderr: ~ "refused_routes.jet:13:" # `kept.skip_while(…)`
+stderr: ~ "refused_routes.jet:15:" # `kept.filter_map(…)`
+stderr: ~ "refused_routes.jet:17:" # `kept.dedup_by(…)`
+stderr: ~ "refused_routes.jet:19:" # `kept.chunk_while(…)`
+stderr: ~ "refused_routes.jet:21:" # `kept.is_sorted_by(…)`
+stderr: ~ "refused_routes.jet:23:" # `kept.intersperse_with(…)`
+stderr: ~ "refused_routes.jet:26:" # `kept.try_collect()` over `[Slot?]`
+step refused_routes_o0: jet run -O0 refused_routes.jet
+exit: == refused_routes
+stdout: = ""
+stderr: ~ "refused_routes.jet:11:" # the run stops at the same check
+step refused_routes_o1: jet run -O1 refused_routes.jet
+exit: == refused_routes
+stdout: = ""
+step refused_routes_o2: jet run -O2 refused_routes.jet
+exit: == refused_routes
+stdout: = ""
+step refused_borrowed: jet check refused_borrowed.jet
+exit: 1
+stderr: count "Error: Jet.CopyNotSupported" = 4 # one refusal per List read in place
+stderr: ~ "Error: Jet.CopyNotSupported: `.compare(…)` reads this List in place, so it gives a copy of each `Mark`" # `compare`'s other side (E0211)
+stderr: ~ "refused_borrowed.jet:19:49" # at `.compare(kept)`
+stderr: count "Error: Jet.CopyNotSupported: `.lazy()` reads this List in place, so it gives a copy of each `Slot`" = 2 # the write window and the named guard's List (E0211)
+stderr: ~ "refused_borrowed.jet:24:12" # at `window.lazy()`
+stderr: ~ "refused_borrowed.jet:31:16" # at `held.value.lazy()`
+stderr: ~ "Error: Jet.CopyNotSupported: `.take(n)` reads this List in place, so it gives a copy of each `Slot`" # the guard's List read without a name (E0211)
+stderr: ~ "refused_borrowed.jet:27:68" # at `seen.guard_read().value.take(1)`
+step refused_borrowed_o0: jet run -O0 refused_borrowed.jet
+exit: == refused_borrowed
+stdout: = ""
+stderr: ~ "refused_borrowed.jet:19:49" # the run stops at the same check
+step refused_borrowed_o1: jet run -O1 refused_borrowed.jet
+exit: == refused_borrowed
+stdout: = ""
+step refused_borrowed_o2: jet run -O2 refused_borrowed.jet
+exit: == refused_borrowed
+stdout: = ""
+step refused_forwarded: jet check refused_forwarded.jet
+exit: 1
+stderr: count "Error: Jet.CopyNotSupported" = 2 # one refusal per forwarding call
+stderr: ~ "Error: Jet.CopyNotSupported: `forward_every` copies a `U` value" # the inherited `lazy()` copy (E0211)
+stderr: ~ "and here `U` is `Slot`, which can't be copied" # checked against `Slot`
+stderr: ~ "refused_forwarded.jet:19:11" # at the call `forward_every(...)`
+stderr: ~ "Error: Jet.CopyNotSupported: `forward_firsts` copies a `U` value" # the inherited `take(1)` copy (E0211)
+stderr: ~ "and here `U` is `Iter<Int>`, which can't be copied" # checked against an Iter
+stderr: ~ "refused_forwarded.jet:20:11" # at the call `forward_firsts(...)`
+step refused_forwarded_o0: jet run -O0 refused_forwarded.jet
+exit: == refused_forwarded
+stdout: = ""
+step refused_forwarded_o1: jet run -O1 refused_forwarded.jet
+exit: == refused_forwarded
+stdout: = ""
+step refused_forwarded_o2: jet run -O2 refused_forwarded.jet
+exit: == refused_forwarded
+stdout: = ""
+step refused_stored: jet check refused_stored.jet
+exit: 1
+stderr: count "Error: Jet.UseAfterMove" = 1 # only the second use of the moved Iter
+stderr: ~ "Error: Jet.UseAfterMove: `cursor` was consumed by" # the first call took the stored Iter (E0121)
+stderr: ~ "refused_stored.jet:14:21" # at the second `drained(cursor)`
+step refused_stored_o0: jet run -O0 refused_stored.jet
+exit: == refused_stored
+stdout: = ""
+stderr: ~ "refused_stored.jet:14:21" # the run stops at the same check
+step refused_stored_o1: jet run -O1 refused_stored.jet
+exit: == refused_stored
+stdout: = ""
+step refused_stored_o2: jet run -O2 refused_stored.jet
+exit: == refused_stored
+stdout: = ""
+step handed: jet check handed.jet
+exit: 0
+step handed_o0: jet run -O0 handed.jet
+exit: 0
+stdout: = "1\n2\n1\n1\n1\n2\n[2]\n2\n2\ntrue\n3\n2\n-1\n2\n2\n"
+step handed_o1: jet run -O1 handed.jet
+exit: 0
+stdout: = "1\n2\n1\n1\n1\n2\n[2]\n2\n2\ntrue\n3\n2\n-1\n2\n2\n"
+step handed_o2: jet run -O2 handed.jet
+exit: 0
+stdout: = "1\n2\n1\n1\n1\n2\n[2]\n2\n2\ntrue\n3\n2\n-1\n2\n2\n"
+step lent: jet check lent.jet
+exit: 0
+step lent_o0: jet run -O0 lent.jet
+exit: 0
+stdout: = "6\n9\ntrue\n2\n2\n-1\n3\n1\n2\n3\n1\n"
+step lent_o1: jet run -O1 lent.jet
+exit: 0
+stdout: = "6\n9\ntrue\n2\n2\n-1\n3\n1\n2\n3\n1\n"
+step lent_o2: jet run -O2 lent.jet
+exit: 0
+stdout: = "6\n9\ntrue\n2\n2\n-1\n3\n1\n2\n3\n1\n"

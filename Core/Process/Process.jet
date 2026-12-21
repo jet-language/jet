@@ -960,7 +960,15 @@ ProcessSandboxStatus: struct {
 
 /// Planning exercises the kernel boundary without executing a user program.
 sandbox_status: fn() -[Exec]> ProcessSandboxStatus {
-    plan: cmd(["/proc/self/exe"]).under(Authority.from_rights(["Exec"])).plan() !! return ProcessSandboxStatus{available: false, backend: "unavailable", policy: "not-enforced", reason: "{err:Debug}"}
+    probe: sandbox(Authority.from_rights(["Exec"]))
+    plan: cmd(["/proc/self/exe"]).under(probe).plan() !! {
+        failure: err
+        reason: if failure == .Unsupported(context) { context.cause.copy() ?? "{failure:Debug}" } else { "{failure:Debug}" }
+        return ProcessSandboxStatus{available: false, backend: "unavailable", policy: "not-enforced", reason: reason}
+    }
+    if plan.backend != "linux-namespaces" || plan.descendants != "contained" || !plan.limits.contains("private-tmpfs-bytes=67108864") {
+        return ProcessSandboxStatus{available: false, backend: "unavailable", policy: "not-enforced", reason: "isolation probe did not confirm the Linux sandbox boundary"}
+    }
     ProcessSandboxStatus{available: true, backend: plan.backend.copy(), policy: ProcessSandboxStatus.linux_policy(false, false), reason: "kernel isolation probe succeeded"}
 }
 

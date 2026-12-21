@@ -49,6 +49,7 @@ Run a lesson from the repository root, for example `jet run Examples/Collections
 - [Set](Set.jet) — Set<T> — hash-backed unordered set.
 - [Sketch](Sketch.jet) — core.data.sketch — approximate data structures.
 - [SortByKey](SortByKey.jet) — sort_by and sort_by_desc reorder the marked list in place by a key closure.
+- [TicketStore](TicketStore.jet) — A coat check uses `Lineage<T>` to tell tickets apart after a store is copied, even when two parcels have the same position.
 - [TopkViews](TopkViews.jet) — `smallest_views(n)` and `largest_views(n)` rank a list in place, as one-item read views of the ranked items.
 - [WordCount](WordCount.jet)
 

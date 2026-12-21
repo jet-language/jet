@@ -2,10 +2,11 @@
 // Jet: applying every edit of every report leaves source the parser reads
 // clean.
 use {
-    jet_foundation.[ast_stmt_kind]
-    jet_lexer.[lex]
-    jet_parser.[parse_lexed, parse_source]
+    foundation: jet_foundation.common
+    terminators: jet_lexer.terminators
+    entry: jet_parser.entry
 }
+use parser: jet_parser.shared
 
 HabitEdit: struct {
     start: Int,
@@ -15,7 +16,7 @@ HabitEdit: struct {
 
 // The source with every habit report's edits applied, last edit first.
 habit_fixed: fn(source: String) -> String {
-    parsed: parse_source(source.bytes())
+    parsed: parser.parse_source(source.bytes())
     ^edits: [HabitEdit]{}
     loop diagnostic in parsed.diagnostics {
         if diagnostic.severity != 1 { skip }
@@ -50,7 +51,7 @@ habit_fixed: fn(source: String) -> String {
 assert_habit_fix: fn(source: String, expected: String) {
     fixed: habit_fixed(source)
     assert_eq(fixed, expected)
-    loop diagnostic in parse_source(fixed.bytes()).diagnostics {
+    loop diagnostic in parser.parse_source(fixed.bytes()).diagnostics {
         if diagnostic.severity == 1 {
             panic("the fixed source still reports `{diagnostic.what}`:\n{fixed}")
         }
@@ -107,12 +108,12 @@ in_run: fn(body: String) -> String { "run: fn() {{\n{body}}}\n" }
 // `#` still touches its name, so it is no `# text` comment there either.
 #Test("a statement marker is not a hash comment without the source text") {
     source: in_run("    #Runtime(.NoEager) {{\n        print(1)\n    }}\n")
-    loop parsed in [parse_source(source.bytes()), parse_lexed(lex(source.bytes()))] {
+    loop parsed in [parser.parse_source(source.bytes()), entry.parse_lexed(terminators.lex(source.bytes()))] {
         assert_eq(parsed.diagnostics.len(), 0)
         assert_eq(parsed.program.items.len(), 1)
         if parsed.program.items[0] == .Func(function) {
             assert_eq(function.body.len(), 1)
-            assert(ast_stmt_kind(parsed.program.tables, function.body[0]) != .Expr, "the marked block parsed as an expression statement")
+            assert(foundation.ast_stmt_kind(parsed.program.tables, function.body[0]) != .Expr, "the marked block parsed as an expression statement")
         } else { panic("`run` is not a function") }
     }
 }

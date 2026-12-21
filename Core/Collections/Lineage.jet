@@ -9,7 +9,6 @@
 // `index_bits`) from whole-program facts (JetIR BuildLineage.jet); these bodies
 // are their conservative meaning when nothing is known.
 use {
-    builtin: jet_builtins
     core.prelude.[Refused, RefusedReason]
 }
 
@@ -28,7 +27,7 @@ priv index_bits: fn<T>() -> Int { 64 }
 /// A handle to one live slot of a `Slots<T>`.
 /// It reaches its value only through the store that made it, and reads as
 /// missing once its slot is removed or in any other store.
-#Builtin.Role(.SlotsHandle) ID: struct<T> {
+ID: struct<T> {
     priv __index: Int,
     priv __stamp: U64,
 }
@@ -102,14 +101,17 @@ Slots: struct<T> {
     /// How many live values the store holds.
     len: fn(self) -> Int { self.__live }
 
+    // A tombstone still belongs to this store. Indexing uses this distinction
+    // on a miss to report a removal separately from a foreign handle.
+    priv owns_id: fn(self, id: ID<T>) -> Bool {
+        if single<T>() { return true }
+        if id.__index < 0 || id.__index >= self.__entries.len() { return false }
+        self.__entries[id.__index].__stamp == id.__stamp
+    }
+
     /// Whether `id` still names a live entry of this store.
     has: fn(self, id: ID<T>) -> Bool {
-        if single<T>() {
-            if add_only<T>() { return true }
-            return self.__entries[id.__index].__value == .Val(_)
-        }
-        if id.__index < 0 || id.__index >= self.__entries.len() { return false }
-        if self.__entries[id.__index].__stamp != id.__stamp { return false }
+        if !self.owns_id(id) { return false }
         if add_only<T>() { return true }
         self.__entries[id.__index].__value == .Val(_)
     }
@@ -143,7 +145,7 @@ Slots: struct<T> {
         if bits < 64 && self.__entries.len() >= (1 << bits) {
             return Err(Refused<T>{value: value, reason: RefusedReason.Spent})
         }
-        Ok(self.add(value))
+        Ok(self.add(^^value))
     }
 
     /// Removes and returns the live value `id` names, or `None` when removed or
@@ -157,7 +159,7 @@ Slots: struct<T> {
         self.__entries.swap(index, last)
         removed: self.__entries.pop() ?? return None
         self.__live -= 1
-        removed.__value
+        removed.__value.move()
     }
 
     /// The `ID<T>` of every live entry, in slot order.

@@ -5,10 +5,15 @@
 use {
     sys: core.sys
     files: core.files
+    process: core.process
     crypto: core.crypto
 }
+use {
+    hangar_root
+    syntax_registry
+}
 
-SANDBOX_POLICY_FILE: "sandbox-policy"
+FILE: "sandbox-policy"
 
 SandboxPolicy: enum {
     AllowFallback,
@@ -17,8 +22,8 @@ SandboxPolicy: enum {
     // The persisted spelling (`jet config sandbox <verb>`).
     verb: fn(self) -> String {
         if self == {
-            .AllowFallback -> CONFIG_SANDBOX_VERB_ALLOW
-            .Require -> CONFIG_SANDBOX_VERB_REQUIRE
+            .AllowFallback -> syntax_registry.CONFIG_SANDBOX_VERB_ALLOW
+            .Require -> syntax_registry.CONFIG_SANDBOX_VERB_REQUIRE
         }
     }
 
@@ -30,26 +35,39 @@ SandboxPolicy: enum {
     }
 }
 
-// The native child-isolation backend this build targets.
-env_sandbox_backend_name: fn() -[Env]> String {
+// Cache identity and persisted receipts must cover the same Core policies
+// for workspace actions, separate-output recipes and network grants.
+foundation_linux_sandbox_policies: fn() -> [String] {
+    ^policies: [String]{}
+    loop separate in [Bool]{false, true} {
+        loop shared in [Bool]{false, true} {
+            policies.push(process.ProcessSandboxStatus.linux_policy(separate, shared))
+        }
+    }
+    policies
+}
+
+// Cache lookup can precede a kernel probe (including substitute-only builds).
+// Fingerprint the Core policy we require, not a claim that it is available.
+priv env_sandbox_policy_identity: fn() -[Env]> String {
     if {
-        sys.is_windows() -> "windows-appcontainer"
-        sys.is_macos() -> "macos-seatbelt"
-        sys.is_linux() -> "linux-namespaces"
-        else -> "unsandboxed-fallback"
+        sys.is_windows() -> "backend=windows-appcontainer"
+        sys.is_macos() -> "backend=macos-seatbelt"
+        sys.is_linux() -> "policy={foundation_linux_sandbox_policies().join("\npolicy=")}"
+        else -> "backend=unsandboxed-fallback"
     }
 }
 
 // `<config home>/sandbox-policy`.
 env_sandbox_policy_path: fn() -[Env]> String {
-    files.join(foundation_user_config_root(), SANDBOX_POLICY_FILE)
+    files.join(hangar_root.foundation_user_config_root(), FILE)
 }
 
 // `Require` only when the policy file says exactly `require`; anything else,
 // including a missing or unreadable file, allows the fallback.
 env_read_sandbox_policy: fn() -[FS, Env]> SandboxPolicy {
     text: files.read(env_sandbox_policy_path()) !! return SandboxPolicy.AllowFallback
-    if text.trim() == CONFIG_SANDBOX_VERB_REQUIRE { return SandboxPolicy.Require }
+    if text.trim() == syntax_registry.CONFIG_SANDBOX_VERB_REQUIRE { return SandboxPolicy.Require }
     SandboxPolicy.AllowFallback
 }
 
@@ -68,5 +86,5 @@ env_write_sandbox_policy: fn(policy: SandboxPolicy) -[FS, Env]> String IOError! 
 // miss instead of silently crossing an authority boundary.
 env_cache_policy_fingerprint: fn(offline: Bool) -[FS, Env]> String {
     sandbox: env_read_sandbox_policy().fingerprint_label()
-    crypto.sha256("jp0-policy-v3\n{sandbox}\nbackend={env_sandbox_backend_name()}\n".bytes()).hex()
+    crypto.sha256("jp0-policy-v3\n{sandbox}\n{env_sandbox_policy_identity()}\n".bytes()).hex()
 }

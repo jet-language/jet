@@ -1,0 +1,67 @@
+# Claim: policy changes, incremental cache reuse, dev revisions and child
+# execution preserve applicable authority and required receipts, and caching
+# never hides an observable effect of a logical invocation.
+env: NO_COLOR=1
+env: CI=1
+env: JET_INCREMENTAL_DIR={work}/cache
+env: JET_ORG_UNSAFE_POLICY={work}/org.jet
+env: XDG_CACHE_HOME={work}/xdg-cache
+copy: {root}/Tests/Cases/AuthorityManifest/Fixtures/receipts app
+copy: {root}/Tests/Cases/Authority/QualifiedRightNetAndFSEnforced.fixture scoped
+write: org.jet = "authority: { deny: [Net] }\n"
+
+# 1. Incremental cache hit keeps required_effects and writes no launch receipt.
+step cold_build: jet build -O0 --incremental --trace-file trace.json --phase-counters app/run.jet
+exit: 0
+stderr: ~ "required effects: Exec" # cold build reports Exec in required effects
+step warm_build: jet build -O0 --incremental --trace-file trace.json --phase-counters app/run.jet
+exit: 0
+stderr: ~ "\"phase\":\"inc\",\"build_hit\":1" # incremental cache hit on unchanged source and policy
+stderr: ~ "required effects: Exec" # cached build replays required effects summary
+file: app/.jet/receipts/authority.jsonl absent
+
+# 2. Caching never hides observable output or suppresses fresh launch receipts.
+step first_run: jet run -A --incremental app/run.jet
+exit: 0
+stdout: = "done\n"
+json: file app/.jet/receipts/authority.jsonl ndjson $ #= 1
+step second_run: jet run -A --incremental app/run.jet
+exit: 0
+stdout: == first_run
+json: file app/.jet/receipts/authority.jsonl ndjson $ #= 2
+step dev_run: jet dev --no-watch app/run.jet
+exit: 0
+stdout: == first_run
+json: file app/.jet/receipts/authority.jsonl ndjson $ #= 3
+json: file app/.jet/receipts/authority.jsonl ndjson $[2].required_effects has "Exec"
+capture: ledger = text file app/.jet/receipts/authority.jsonl
+
+# 3. Policy tightening invalidates cache and refuses build, run and dev without appending receipts.
+step invocation_deny: jet build -O0 -A --deny Exec --incremental app/run.jet
+exit: 1
+stderr: ~ "Jet.ApplicationAuthorityDenied" # invocation --deny refuses cached target
+write: org.jet = "authority: { deny: [Exec] }\n"
+step org_tightened_build: jet build -O0 --incremental --trace-file trace.json --phase-counters app/run.jet
+exit: 1
+stderr: ~ "\"phase\":\"inc\",\"build_miss\":1" # policy change invalidates incremental build cache
+stderr: ~ "Jet.ProhibitedEffectReached" # tightened org policy stops build
+step org_tightened_run: jet run -A --incremental app/run.jet
+exit: 1
+stdout: empty
+stderr: ~ "Jet.ProhibitedEffectReached" # tightened org policy stops run
+step org_tightened_dev: jet dev --no-watch app/run.jet
+exit: 1
+stdout: empty
+stderr: ~ "Jet.ProhibitedEffectReached" # tightened org policy stops dev
+file: app/.jet/receipts/authority.jsonl = "{cap:ledger}"
+
+# 4. Dev child execution retains qualified path and network authority identically to direct run.
+write: org.jet = "authority: { deny: [Raw] }\n"
+step child_direct: jet run --allow 'FS.Read("./allowed")' --allow 'Net("127.0.0.1.")' --allow Env --allow Time --allow Rand --allow IO main.jet
+cwd: scoped
+exit: 0
+stdout: = "fs_ok=allowed-data\nfs_denied=true\nnet_ok=200:loopback-ok\nnet_ungranted=policy\nnet_redirect_denied=policy\n"
+step child_dev: jet dev --no-watch --allow 'FS.Read("./allowed")' --allow 'Net("127.0.0.1.")' --allow Env --allow Time --allow Rand --allow IO main.jet
+cwd: scoped
+exit: 0
+stdout: == child_direct

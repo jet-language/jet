@@ -1,0 +1,67 @@
+// repeat(n) gives n whole rounds of its source, cycle(n) the first n items
+// of its source replayed, and drop_last(n) all but its last n items; a
+// count at or below zero repeats nothing and holds nothing back. Each
+// adapter pulls its source once for each item it needs, and a reader that
+// stops early drops whatever the adapter still holds. A lazy map keeps its
+// callback past the call, so each pull count is a `Shared` the callback holds.
+run: fn() {
+    items: [1, 2, 3]
+    empty: [Int]{}
+    print("repeat: {items.lazy().repeat(2).to_list()} {items.lazy().repeat(0).to_list()} {items.lazy().repeat(-1).to_list()} {empty.lazy().repeat(3).to_list()} {items.lazy().repeat(1000000000).take(7).to_list()}")
+    print("cycle: {items.cycle(5).to_list()} {items.lazy().cycle(3).to_list()} {items.cycle(0).to_list()} {items.lazy().cycle(-2).to_list()} {empty.cycle(4).to_list()} {items.lazy().cycle(1000000000).take(4).to_list()}")
+    print("drop_last: {items.lazy().drop_last(1).to_list()} {items.drop_last(3).to_list()} {items.lazy().drop_last(4).to_list()} {items.lazy().drop_last(0).to_list()} {items.lazy().drop_last(-1).to_list()} {empty.lazy().drop_last(1).to_list()}")
+    words: ["ant", "bee", "cat"]
+    print("words: {words.cycle(4).to_list().join(" ")} | {words.lazy().repeat(2).drop_last(1).cycle(4).to_list().join(" ")}")
+
+    repeat_pulls: Shared{0}
+    repeated: items.lazy().map(fn(x: Int) {
+        ^count: repeat_pulls.guard_edit()
+        count.value += 1
+        x
+    })
+    repeat_items: repeated.repeat(4).to_list().len()
+    print("repeat(4): {repeat_items} out, {repeat_pulls.guard_read().value} pulled")
+    zero_pulls: Shared{0}
+    never: items.lazy().map(fn(x: Int) {
+        ^count: zero_pulls.guard_edit()
+        count.value += 1
+        x
+    })
+    zero_items: never.repeat(0).to_list().len()
+    print("repeat(0): {zero_items} out, {zero_pulls.guard_read().value} pulled")
+    cycle_pulls: Shared{0}
+    cycled: items.lazy().map(fn(x: Int) {
+        ^count: cycle_pulls.guard_edit()
+        count.value += 1
+        x
+    })
+    cycle_items: cycled.cycle(5).to_list().len()
+    print("cycle(5): {cycle_items} out, {cycle_pulls.guard_read().value} pulled")
+    short_pulls: Shared{0}
+    short: items.lazy().map(fn(x: Int) {
+        ^count: short_pulls.guard_edit()
+        count.value += 1
+        x
+    })
+    short_items: short.cycle(2).to_list().len()
+    print("cycle(2): {short_items} out, {short_pulls.guard_read().value} pulled")
+    held_pulls: Shared{0}
+    held: items.lazy().map(fn(x: Int) {
+        ^count: held_pulls.guard_edit()
+        count.value += 1
+        x
+    })
+    held_items: held.drop_last(1).take(1).to_list().len()
+    print("drop_last(1), take(1): {held_items} out, {held_pulls.guard_read().value} pulled")
+
+    ^seen: [String]{}
+    loop word in words.lazy().repeat(3) {
+        if seen.len() == 4 { break }
+        seen.push(^^word)
+    }
+    ^replaying: words.lazy().cycle(8)
+    first: replaying.next() ?? "none"
+    ^holding: words.lazy().drop_last(1)
+    oldest: holding.next() ?? "none"
+    print("stopped: {seen.join(" ")} | {first} | {oldest}")
+}

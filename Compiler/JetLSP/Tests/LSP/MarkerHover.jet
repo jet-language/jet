@@ -5,9 +5,14 @@
 // (`#Codable`) hovers with its Core declaration, sites and doc, and its
 // definition goes to that declaration in its Core file.
 use {
-    jet_driver.[JetDriverSourceDocument, JetDriverToolStageItem]
-    jet_foundation.[MARKER_SOURCE, Span]
-    jet_lsp.[LSPChecked, LSPChecker, LSPDeclaredFile, lsp_server]
+    source_documents: jet_driver.source_documents
+    foundation: jet_foundation.common
+    check_mod: jet_lsp.check
+}
+use {
+    fixture
+    lsp: jet_lsp.shared
+    tool_stages: jet_driver.tool_stages
 }
 
 LSP_TEST_MARKERS_PATH: "/t/Compiler/Prelude/Markers.jet"
@@ -66,47 +71,47 @@ Handle: struct {
 
 // The fixture check with the toolchain's Markers.jet read.
 LSPMarkerFixtureChecker: struct {
-    impl LSPChecker {
-        check: fn(self, entry: String, overlays: [JetDriverSourceDocument]) -[FS, Env, Exec, IO, Time, Net, FFI, Context.Read]> LSPChecked {
-            ^checked: LSPFixtureChecker{}.check(entry, overlays)
-            checked.markers_file = Val(LSPDeclaredFile{module_name: "prelude.markers", path: LSP_TEST_MARKERS_PATH, source: MARKER_SOURCE})
-            checked.marker_sources = [LSPDeclaredFile]{LSPDeclaredFile{module_name: "core.encoding.codable", path: LSP_TEST_CODABLE_PATH, source: LSP_TEST_CODABLE_SOURCE}}
+    impl check_mod.Checker {
+        check: fn(self, entry: String, overlays: [source_documents.SourceDocument]) -[FS, Env, Exec, IO, Time, Net, FFI, Context.Read]> check_mod.Checked {
+            ^checked: fixture.LSPFixtureChecker{}.check(entry, overlays)
+            checked.markers_file = Val(check_mod.DeclaredFile{module_name: "prelude.markers", path: LSP_TEST_MARKERS_PATH, source: foundation.MARKER_SOURCE})
+            checked.marker_sources = [check_mod.DeclaredFile]{check_mod.DeclaredFile{module_name: "core.encoding.codable", path: LSP_TEST_CODABLE_PATH, source: LSP_TEST_CODABLE_SOURCE}}
             checked
         }
 
-        stage: fn(self, entry: String, overlays: ^^[JetDriverSourceDocument], stage: String, bodies: [Span], program: ^^String) -[FS, Env, Exec, IO, Time, Net, FFI, Context.Read]> [[JetDriverToolStageItem]] {
-            LSPFixtureChecker{}.stage(entry, overlays, stage, bodies, program)
+        stage: fn(self, entry: String, overlays: ^^[source_documents.SourceDocument], stage: String, bodies: [foundation.Span], program: ^^String) -[FS, Env, Exec, IO, Time, Net, FFI, Context.Read]> [[tool_stages.ToolStageItem]] {
+            fixture.LSPFixtureChecker{}.stage(entry, overlays, stage, bodies, program)
         }
 
-        sources: fn(self, root: String) -[FS]> [JetDriverSourceDocument] {
-            LSPFixtureChecker{}.sources(root)
+        sources: fn(self, root: String) -[FS]> [source_documents.SourceDocument] {
+            fixture.LSPFixtureChecker{}.sources(root)
         }
     }
 }
 
-lsp_test_marker_hover: fn(server: ^LSPServer, line: Int, character: Int) -> String {
-    lsp_test_text(lsp_test_field(lsp_test_result(^server, "textDocument/hover", lsp_test_at(LSP_TEST_MAIN_URI, line, character)), "contents"), "value")
+lsp_test_marker_hover: fn(server: ^lsp.Server, line: Int, character: Int) -> String {
+    fixture.lsp_test_text(fixture.lsp_test_field(fixture.lsp_test_result(^server, "textDocument/hover", fixture.lsp_test_at(fixture.LSP_TEST_MAIN_URI, line, character)), "contents"), "value")
 }
 
 #Test("hover on a marker shows its registered declaration, purpose, sites and jumps") {
-    ^server: lsp_server(LSPMarkerFixtureChecker{})
-    lsp_test_open(^server, LSP_TEST_MAIN_URI, LSP_TEST_MARKER_SOURCE)
+    ^server: lsp.server2(LSPMarkerFixtureChecker{})
+    fixture.lsp_test_open(^server, fixture.LSP_TEST_MAIN_URI, LSP_TEST_MARKER_SOURCE)
     inline: lsp_test_marker_hover(^server, 10, 2)
     assert(inline.contains("Inline: struct {{"), "the hover shows the registered declaration: {inline}")
     assert(inline.contains("is a soft hint to inline it"), "the hover shows the Markers.jet purpose doc: {inline}")
     assert(inline.contains("Written on: `.Function`, `.Method`"), "the hover lists the sites: {inline}")
     assert(inline.contains("Jumps: `."), "the hover names the jump class: {inline}")
     // A marker's argument is no marker name.
-    argument: lsp_test_result(^server, "textDocument/hover", lsp_test_at(LSP_TEST_MAIN_URI, 10, 9))
+    argument: fixture.lsp_test_result(^server, "textDocument/hover", fixture.lsp_test_at(fixture.LSP_TEST_MAIN_URI, 10, 9))
     if argument != .Null {
-        text: lsp_test_text(lsp_test_field(argument, "contents"), "value")
+        text: fixture.lsp_test_text(fixture.lsp_test_field(argument, "contents"), "value")
         assert(!text.contains("Inline: struct {{"), "an argument does not hover as its marker: {text}")
     }
 }
 
 #Test("hover on a signed marker and on a group entry shows the refusal") {
-    ^server: lsp_server(LSPMarkerFixtureChecker{})
-    lsp_test_open(^server, LSP_TEST_MAIN_URI, LSP_TEST_MARKER_SOURCE)
+    ^server: lsp.server2(LSPMarkerFixtureChecker{})
+    fixture.lsp_test_open(^server, fixture.LSP_TEST_MAIN_URI, LSP_TEST_MARKER_SOURCE)
     debug: lsp_test_marker_hover(^server, 0, 4)
     assert(debug.contains("Debug: struct {{"), "a group entry hovers as its marker: {debug}")
     assert(debug.contains("`#!Debug` refuses `Debug` for the marked type."), "a signed entry names its refusal: {debug}")
@@ -118,21 +123,21 @@ lsp_test_marker_hover: fn(server: ^LSPServer, line: Int, character: Int) -> Stri
 }
 
 #Test("definition on a marker goes to its declaration in Markers.jet") {
-    ^server: lsp_server(LSPMarkerFixtureChecker{})
-    lsp_test_open(^server, LSP_TEST_MAIN_URI, LSP_TEST_MARKER_SOURCE)
-    location: lsp_test_result(^server, "textDocument/definition", lsp_test_at(LSP_TEST_MAIN_URI, 10, 3))
-    assert(lsp_test_text(location, "uri").ends_with(LSP_TEST_MARKERS_PATH), "the definition is in Markers.jet: {location:Debug}")
-    declared: MARKER_SOURCE.partition("\nInline: struct ")
+    ^server: lsp.server2(LSPMarkerFixtureChecker{})
+    fixture.lsp_test_open(^server, fixture.LSP_TEST_MAIN_URI, LSP_TEST_MARKER_SOURCE)
+    location: fixture.lsp_test_result(^server, "textDocument/definition", fixture.lsp_test_at(fixture.LSP_TEST_MAIN_URI, 10, 3))
+    assert(fixture.lsp_test_text(location, "uri").ends_with(LSP_TEST_MARKERS_PATH), "the definition is in Markers.jet: {location:Debug}")
+    declared: foundation.MARKER_SOURCE.partition("\nInline: struct ")
     line: declared.head.split("\n").to_list().len()
-    assert_eq(lsp_test_range(lsp_test_field(location, "range")), "{line}:0-{line}:6")
-    copy: lsp_test_result(^server, "textDocument/definition", lsp_test_at(LSP_TEST_MAIN_URI, 5, 3))
-    copy_line: MARKER_SOURCE.partition("\nCopy: struct ").head.split("\n").to_list().len()
-    assert_eq(lsp_test_range(lsp_test_field(copy, "range")), "{copy_line}:0-{copy_line}:4")
+    assert_eq(fixture.lsp_test_range(fixture.lsp_test_field(location, "range")), "{line}:0-{line}:6")
+    copy: fixture.lsp_test_result(^server, "textDocument/definition", fixture.lsp_test_at(fixture.LSP_TEST_MAIN_URI, 5, 3))
+    copy_line: foundation.MARKER_SOURCE.partition("\nCopy: struct ").head.split("\n").to_list().len()
+    assert_eq(fixture.lsp_test_range(fixture.lsp_test_field(copy, "range")), "{copy_line}:0-{copy_line}:4")
 }
 
 #Test("hover and definition on a Core-declared marker read its Core declaration") {
-    ^server: lsp_server(LSPMarkerFixtureChecker{})
-    lsp_test_open(^server, LSP_TEST_MAIN_URI, LSP_TEST_CORE_MARKER_SOURCE)
+    ^server: lsp.server2(LSPMarkerFixtureChecker{})
+    fixture.lsp_test_open(^server, fixture.LSP_TEST_MAIN_URI, LSP_TEST_CORE_MARKER_SOURCE)
     codable: lsp_test_marker_hover(^server, 0, 3)
     assert(codable.contains("Codable: struct {{"), "the hover shows the Core declaration: {codable}")
     assert(codable.contains("impl Marker {{ sites: [.Type, .Field] }}"), "the hover shows the `impl Marker` settings without its functions: {codable}")
@@ -142,9 +147,9 @@ lsp_test_marker_hover: fn(server: ^LSPServer, line: Int, character: Int) -> Stri
     refused: lsp_test_marker_hover(^server, 5, 4)
     assert(refused.contains("derives its wire codecs"), "a signed group entry hovers with the Core purpose: {refused}")
     assert(refused.contains("`#!Codable` refuses `Codable`"), "a signed Core marker names its refusal: {refused}")
-    location: lsp_test_result(^server, "textDocument/definition", lsp_test_at(LSP_TEST_MAIN_URI, 0, 3))
+    location: fixture.lsp_test_result(^server, "textDocument/definition", fixture.lsp_test_at(fixture.LSP_TEST_MAIN_URI, 0, 3))
     assert(location != .Null, "definition on `#Codable` finds its declaration")
-    assert(lsp_test_text(location, "uri").ends_with(LSP_TEST_CODABLE_PATH), "the definition is in the Core file: {location:Debug}")
+    assert(fixture.lsp_test_text(location, "uri").ends_with(LSP_TEST_CODABLE_PATH), "the definition is in the Core file: {location:Debug}")
     line: LSP_TEST_CODABLE_SOURCE.partition("\nCodable: struct ").head.split("\n").to_list().len()
-    assert_eq(lsp_test_range(lsp_test_field(location, "range")), "{line}:0-{line}:7")
+    assert_eq(fixture.lsp_test_range(fixture.lsp_test_field(location, "range")), "{line}:0-{line}:7")
 }

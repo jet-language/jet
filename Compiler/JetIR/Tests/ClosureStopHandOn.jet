@@ -1,47 +1,29 @@
 use {
-    jet_foundation.[TYPE_ID_BOOL, TypeID, TypeView, compiler_threads_single]
-    jet_ir.[
-        IROp,
-        IRSlotKind,
-        IR_STOP_POLL_KEY,
-        IR_VERIFY_OWN_LEAK,
-        ir_builder_new,
-        ir_call_closure,
-        ir_emit,
-        ir_exit_statement_guards,
-        ir_function_new,
-        ir_intern_name,
-        ir_module_new,
-        ir_name,
-        ir_new_slot,
-        ir_program_standalone,
-        ir_release,
-        ir_type_make,
-        ir_value_type,
-        ir_verify_own_module
-    ]
+    foundation: jet_foundation.common
+    shared3: jet_ir.shared3
 }
+use threads: jet_foundation.threads
 
 #Test("a forwarded closure stop skips the box, a new stop drops the completed box") {
-    ^m: ir_module_new()
+    ^m: shared3.module_new()
     m.stop_points = true
     m.user_values = true
-    p: ir_program_standalone()
-    ^b: ir_builder_new(ir_function_new(^m, "dispatch", "test:dispatch", "", "closure.jet", 1))
+    p: shared3.program_standalone()
+    ^b: shared3.builder_new(shared3.function_new(^m, "dispatch", "test:dispatch", "", "closure.jet", 1))
     // Equal scalar payloads isolate the merged owner from payload cleanup
     // and the size-changing rebox of a Never error.
-    carrier: ir_type_make(^m, p, TypeView.Result{ok: TYPE_ID_BOOL, err: TYPE_ID_BOOL})
-    signature: ir_type_make(^m, p, TypeView.Fn{params: [TypeID]{}, ret: carrier, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
-    closure_row: ir_value_type(^m, p, signature) ?? panic("missing closure row")
-    row: ir_value_type(^m, p, carrier) ?? panic("missing Result row")
-    boxed: ir_new_slot(^b, closure_row, IRSlotKind.Param, ir_intern_name(^m, "boxed"))
-    result: ir_call_closure(^m, p, ^b, boxed, [Int]{}, row)
+    carrier: shared3.type_make2(^m, p, foundation.TypeView.Result{ok: foundation.TYPE_ID_BOOL, err: foundation.TYPE_ID_BOOL})
+    signature: shared3.type_make2(^m, p, foundation.TypeView.Fn{params: [foundation.TypeID]{}, ret: carrier, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
+    closure_row: shared3.value_type2(^m, p, signature) ?? panic("missing closure row")
+    row: shared3.value_type2(^m, p, carrier) ?? panic("missing Result row")
+    boxed: shared3.new_slot(^b, closure_row, shared3.SlotKind.Param, shared3.intern_name(^m, "boxed"))
+    result: shared3.call_closure(^m, p, ^b, boxed, [Int]{}, row)
     assert_eq(b.error, "")
     ^hands_on: 0
     ^cleanup: -1
     loop at in 0..<b.f.op.len() {
         if b.f.op[at] == .CallIndirect {
-            assert(b.f.op[at + 1] == .Call && ir_name(m, m.functions[b.f.a[at + 1]].key) == IR_STOP_POLL_KEY)
+            assert(b.f.op[at + 1] == .Call && shared3.name2(m, m.functions[b.f.a[at + 1]].key) == shared3.STOP_POLL_KEY)
             assert(b.f.op[at + 2] == .If && b.f.op[at + 3] == .Br)
             hands_on += 1
         }
@@ -49,18 +31,70 @@ use {
     }
     assert_eq(hands_on, 2)
     assert(cleanup >= 0)
-    ir_release(m, ^b, result)
-    ir_exit_statement_guards(^b, 0)
-    _: ir_emit(^b.f, IROp.Return, -1, -1, -1, -1, 1)
+    shared3.release3(m, ^b, result)
+    shared3.exit_statement_guards(^b, 0)
+    _: shared3.emit2(^b.f, shared3.Op2.Return, -1, -1, -1, -1, 1)
     id: m.functions.len()
     m.functions.push(b.f.move())
-    clean: ir_verify_own_module(^m, "ir.build", compiler_threads_single())
+    clean: shared3.module4(^m, "ir.build", threads.compiler_threads_single())
     assert_eq(clean.len(), 0)
 
     // The outer poll need not be forwarding. Removing just its cleanup
     // leaks a successfully returned box even with the normal drop intact.
-    m.functions[id].op[cleanup] = IROp.Nop
-    broken: ir_verify_own_module(^m, "ir.build", compiler_threads_single())
+    m.functions[id].op[cleanup] = shared3.Op2.Nop
+    broken: shared3.module4(^m, "ir.build", threads.compiler_threads_single())
     assert_eq(broken.len(), 1)
-    assert_eq(broken[0].rule, IR_VERIFY_OWN_LEAK)
+    assert_eq(broken[0].rule, shared3.LEAK)
+}
+
+#Test("a lent closure argument ends on both the adaptation stop and the ordinary return") {
+    ^m: shared3.module_new()
+    m.stop_points = true
+    m.user_values = true
+    p: shared3.program_standalone()
+    ^b: shared3.builder_new(shared3.function_new(^m, "invoke", "test:invoke", "", "closure.jet", 1))
+    span: foundation.Span{start: 0, end: 0}
+    carrier: shared3.type_make2(^m, p, foundation.TypeView.Result{ok: foundation.TYPE_ID_BOOL, err: foundation.TYPE_ID_BOOL})
+    signature: shared3.type_make2(^m, p, foundation.TypeView.Fn{params: [foundation.TypeID]{carrier}, ret: carrier, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
+    row: shared3.value_type2(^m, p, signature) ?? panic("missing closure row")
+    boxed: shared3.new_slot(^b, row, shared3.SlotKind.Param, shared3.intern_name(^m, "callback"))
+    b.f.param_moved.push(false)
+    local: foundation.user_local("callback", span, signature)
+    shared3.bind_alias(^b, local, boxed)
+    callee: shared3.node2(^m, p, ^b, signature, foundation.NodeKind.Local{local: local}, span)
+    yes: shared3.node2(^m, p, ^b, foundation.TYPE_ID_BOOL, foundation.NodeKind.BoolLit{value: true}, span)
+    fresh: shared3.node2(^m, p, ^b, carrier, foundation.NodeKind.Ok{value: yes}, span)
+    arg: foundation.CallArg2{value: fresh, template_items: [foundation.SymbolID]{}, borrow: true, mut_borrow: false, fn_coerce: None, widen_to_vec: false, widen_to_union: foundation.type_none(), box_as_trait: foundation.type_none(), label: None, spread: false}
+    result: shared3.indirect_call(^m, p, ^b, callee, [foundation.CallArg2]{arg}, signature, span)
+    assert_eq(b.error, "")
+    assert(result >= 0)
+    assert_eq(b.statement_guards.len(), 0)
+    shared3.release3(m, ^b, result)
+    _: shared3.emit2(^b.f, shared3.Op2.Return, -1, -1, -1, -1, 1)
+
+    // Only the plain arm allocates a new result box after the call.
+    ^argument: -1
+    ^calls: 0
+    ^cleanup: -1
+    ^normal: -1
+    loop at in 0..<b.f.op.len() {
+        if b.f.op[at] == .CallIndirect {
+            calls += 1
+            argument = b.f.args[b.f.b[at] + 1]
+        }
+        if b.f.op[at] == .Drop && b.f.a[at] == argument {
+            if calls == 1 { cleanup = at }
+            if calls == 2 { normal = at }
+        }
+    }
+    assert_eq(calls, 2)
+    assert(cleanup >= 0 && normal > cleanup)
+    id: m.functions.len()
+    m.functions.push(b.f.move())
+    clean: shared3.module4(^m, "ir.build", threads.compiler_threads_single())
+    assert_eq(clean.len(), 0)
+    m.functions[id].op[cleanup] = shared3.Op2.Nop
+    broken: shared3.module4(^m, "ir.build", threads.compiler_threads_single())
+    assert_eq(broken.len(), 1)
+    assert_eq(broken[0].rule, shared3.LEAK)
 }

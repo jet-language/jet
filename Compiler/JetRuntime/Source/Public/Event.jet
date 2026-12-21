@@ -1,86 +1,46 @@
-// `jet.runtime.event`: the shared subscription, scope, trace, and live
-// observation leaves core.events composes with its pure-Jet Event/Hook/
-// DecisionHook engine (Events.jet). Each is `priv`: only core.events calls them.
+// `jet.runtime.event`: live observation and scheduler-backed dispatch for
+// core.events. Core owns the listeners, subscriptions, and scopes.
 event: module {
-    // A new event scope.
-    #Import(c) priv scope_new: fn() -> EventScope = "jet_event_scope_new"
-
-    // A new synchronous event trace with delivered, queued, and dropped counts.
-    #Import(c) priv trace_new: fn(delivered: Int, queued: Int, dropped: Int) -> EventTrace = "jet_event_trace_new"
-
-    // Tracks a pure-Jet sync listener subscription on `scope` with `cleanup`
-    // invoked once on deactivation; observes Subscribed when live.
-    #Import(c) priv sub_track: fn(scope: EventScope, source_kind: Int, event_id: Int, priority: Int, cleanup: fn()) -> Subscription = "jet_event_sub_track"
-
-    // Checks/consumes a snapshot listener's turn (`once` deactivates atomically,
-    // observes Removed, and runs cleanup before returning true).
-    #Import(c) priv sub_take_turn: fn(sub: Subscription, once: Bool) -> Bool = "jet_event_sub_take_turn"
-
     // Allocates a fresh live-observation identity when live, else 0.
     #Import(c) priv observe_id: fn(source_kind: Int) -> Int = "jet_event_observe_id"
 
     // Records a carrier-level dispatch observation when live.
     #Import(c) priv observe_dispatch: fn(source_kind: Int, event_id: Int, dispatch_id: Int, lifecycle_kind: Int, failure_kind: Int, terminal_kind: Int) = "jet_event_observe_dispatch"
 
-    // Records a handler-level observation on `sub`'s note when live.
-    #Import(c) priv observe_handler: fn(sub: Subscription, dispatch_id: Int, lifecycle_kind: Int, failure_kind: Int) = "jet_event_observe_handler"
-
-    // Cancels `scope` once: unsubscribes what it tracks, then cancels its async events.
-    #Import(c) priv scope_cancel: fn(scope: EventScope) = "jet_event_scope_cancel"
-
-    // The subscriptions `scope` still tracks as active.
-    #Import(c) priv scope_active_count: fn(scope: EventScope) -> Int = "jet_event_scope_active_count"
-
-    // Ends `sub` and runs its cleanup once.
-    #Import(c) priv sub_unsubscribe: fn(sub: Subscription) = "jet_subscription_unsubscribe"
-
-    // Whether `sub` is still registered.
-    #Import(c) priv sub_active: fn(sub: Subscription) -> Bool = "jet_subscription_active"
-
-    // `trace`'s carried summary, else its delivered, queued, and dropped counts.
-    #Import(c) priv trace_summary: fn(trace: EventTrace) -> String = "jet_event_trace_summary_into"
-
-    // `trace`'s delivered count.
-    #Import(c) priv trace_delivered: fn(trace: EventTrace) -> Int = "jet_event_trace_delivered"
-
-    // `trace`'s queued count.
-    #Import(c) priv trace_queued: fn(trace: EventTrace) -> Int = "jet_event_trace_queued"
-
-    // `trace`'s dropped count.
-    #Import(c) priv trace_dropped: fn(trace: EventTrace) -> Int = "jet_event_trace_dropped"
-
-    // Stores a pure-Jet 0-arg handler thunk for sync Event/Hook/DecisionHook dispatch.
-    #Import(c) priv thunk_new: fn(action: fn()) -> Int = "jet_event_thunk_new"
-
-    // Invokes a stored handler thunk once.
-    #Import(c) priv thunk_call: fn(handle: Int) = "jet_event_thunk_call"
-
-    // Frees a stored handler thunk and releases its captured closure once.
-    #Import(c) priv thunk_drop: fn(handle: Int) = "jet_event_thunk_drop"
+    // Records a handler observation using Core's registration IDs.
+    #Import(c) priv observe_handler: fn(source: Int, event_id: Int, owner: Int, sub: Int, priority: Int, dispatch: Int, lifecycle: Int, failure: Int) = "jet_event_observe_handler"
 
     // Creates a scheduler-backed async event core and returns its raw handle word.
-    #Import(c) priv async_new: fn(capacity: Int, overflow: Int, failures: Int, e_meta: Int) -> Int = "jet_async_event_new_raw"
+    #Import(c) priv async_new: fn(capacity: Int, overflow: Int, event_id: Int, e_meta: Int) -> Int = "jet_async_event_new_raw"
 
-    // Registers an async listener callback on `event` under `scope`.
-    #Import(c) priv async_listen: fn(event: Int, scope: EventScope, priority: Int, once: Bool, callback: fn(Int)) -> Subscription = "jet_async_event_listen_raw"
+    #Import(c) priv async_retain: fn(event: Int) = "jet_async_event_retain_raw"
+
+    #Import(c) priv async_release: fn(event: Int) = "jet_async_event_release_raw"
+
+    #Import(c) priv async_cancel: fn(event: Int) = "jet_async_event_cancel_raw"
+
+    // Records an async lifecycle observation with the event's queue state.
+    #Import(c) priv async_observe: fn(event: Int, owner: Int, sub: Int, priority: Int, dispatch: Int, lifecycle: Int) = "jet_async_event_observe_raw"
 
     // Address of the lent payload slot inside an active async dispatch frame.
     #Import(c) priv async_frame_payload: fn(frame: Int) -> Int = "jet_async_frame_payload"
 
-    // Address of the uninitialized error slot inside an active async dispatch frame.
-    #Import(c) priv async_frame_err_slot: fn(frame: Int) -> Int = "jet_async_frame_err_slot"
+    // Dispatch identity used for the listener snapshot.
+    #Import(c) priv async_frame_id: fn(frame: Int) -> Int = "jet_async_frame_id"
 
-    // Marks the error slot of an active async dispatch frame as initialized.
-    #Import(c) priv async_frame_err_written: fn(frame: Int) = "jet_async_frame_err_written"
+    // Identifies the current handler even if the scheduler stops it.
+    #Import(c) priv async_frame_begin: fn(frame: Int, index: Int, owner: Int, sub: Int, priority: Int) = "jet_async_frame_begin"
+
+    #Import(c) priv async_frame_delivered: fn(frame: Int) = "jet_async_frame_delivered"
+
+    // Moves a nonzero error slot into the report and clears its fill word.
+    #Import(c) priv async_frame_failed: fn(frame: Int, slot: Int, fill: Int, log_failure: Bool) = "jet_async_frame_failed"
 
     // Enqueues a moved payload and spawns its dispatch task, returning the raw Task handle word.
-    #Import(c) priv async_emit: fn(event: Int, slot: Int, fill: Int, meta: Int, report_meta: Int) -> Int = "jet_async_event_emit_raw"
+    #Import(c) priv async_emit: fn(event: Int, slot: Int, fill: Int, meta: Int, report_meta: Int, dispatch: fn(Int)) -> Int = "jet_async_event_emit_raw"
 
     // Closes `event` once, ending blocked entries Closed.
     #Import(c) priv async_close: fn(event: Int) = "jet_async_event_close_raw"
-
-    // Active listener count of `event`.
-    #Import(c) priv async_listener_count: fn(event: Int) -> Int = "jet_async_event_listener_count_raw"
 
     // Queued entry count of `event`.
     #Import(c) priv async_queued_count: fn(event: Int) -> Int = "jet_async_event_queued_count_raw"
@@ -100,8 +60,10 @@ event: module {
     // Number of handlers delivered in `report`.
     #Import(c) priv report_delivered_handlers: fn(report: Int) -> Int = "jet_dispatch_report_delivered_handlers_raw"
 
-    // Delivery trace handle for `report`.
-    #Import(c) priv report_trace: fn(report: Int) -> EventTrace = "jet_dispatch_report_trace_raw"
+    // Queued count and owned trace summary for `report`.
+    #Import(c) priv report_queued: fn(report: Int) -> Int = "jet_dispatch_report_queued_raw"
+
+    #Import(c) priv report_summary: fn(report: Int) -> String = "jet_dispatch_report_summary_raw_into"
 
     // Number of handler/panic failures recorded in `report`.
     #Import(c) priv report_failure_count: fn(report: Int) -> Int = "jet_dispatch_report_failure_count_raw"
@@ -110,7 +72,7 @@ event: module {
     #Import(c) priv report_failure_is_panic: fn(report: Int, index: Int) -> Bool = "jet_dispatch_report_failure_is_panic_raw"
 
     // Cloned panic message for panic failure `index` in `report`.
-    #Import(c) priv report_failure_panic_message: fn(report: Int, index: Int) -> String = "jet_dispatch_report_failure_panic_message_into_raw"
+    #Import(c) priv report_failure_panic_message: fn(report: Int, index: Int) -> String = "jet_dispatch_report_failure_panic_message_raw_into"
 
     // Clones handler failure `index` in `report` into `out` and marks `fill`.
     #Import(c) priv report_failure_handler_into: fn(report: Int, index: Int, out: Int, fill: Int) = "jet_dispatch_report_failure_handler_into_raw"

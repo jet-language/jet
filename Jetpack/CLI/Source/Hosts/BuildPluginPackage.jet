@@ -1,7 +1,11 @@
 // The packaged build-plugin unit the hidden host verifies before it
 // instantiates a component: the wire limits, the bounded package-file read, the
 // dependency-free manifest, and the Component Model envelope check.
-use files: core.files
+use {
+    files: core.files
+    build_types: jetpack_build.build_types
+    build_effect: jetpack_foundation.build_effect
+}
 
 BUILD_PLUGIN_API_VERSION: "jet.build.plugin.v1"
 
@@ -32,8 +36,8 @@ WasmComponentPluginSpec: struct {
     name: String,
     version: String,
     api_version: String,
-    component_digest: ContentDigest,
-    requested_caps: [BuildEffect],
+    component_digest: build_types.ContentDigest,
+    requested_caps: [build_effect.BuildEffect],
 
     // Validate a manifest/component byte pair without reading either path, so
     // the bytes verified are the bytes run.
@@ -46,7 +50,7 @@ WasmComponentPluginSpec: struct {
         }
         text: String.from_bytes(manifest) !! return Err(cli_build_plugin_error("plugin manifest is not UTF-8"))
         spec: WasmComponentPluginSpec.from_manifest_text(text) !! return Err(err)
-        actual: ContentDigest.from_bytes(component)
+        actual: build_types.ContentDigest.from_bytes(component)
         if spec.component_digest.as_str() != actual.as_str() {
             return Err(cli_build_plugin_error("plugin component digest mismatch: manifest declares {spec.component_digest.as_str()}, bytes are {actual.as_str()}"))
         }
@@ -63,7 +67,7 @@ WasmComponentPluginSpec: struct {
         ^version: String?{None}
         ^api_version: String?{None}
         ^component_digest: String?{None}
-        ^requested_caps: [BuildEffect]{}
+        ^requested_caps: [build_effect.BuildEffect]{}
         ^fields: [String]{}
         loop raw_line in text.lines() {
             line: cli_build_plugin_manifest_line(raw_line).trim()
@@ -88,7 +92,7 @@ WasmComponentPluginSpec: struct {
         spec_version: version ?? return Err(cli_build_plugin_error("plugin manifest is missing version"))
         spec_api: api_version ?? return Err(cli_build_plugin_error("plugin manifest is missing api_version"))
         declared: component_digest ?? return Err(cli_build_plugin_error("plugin manifest is missing component_digest"))
-        digest: ContentDigest.parse(declared) !! return Err(cli_build_plugin_error("invalid plugin component digest: {err.message}"))
+        digest: build_types.ContentDigest.parse(declared) !! return Err(cli_build_plugin_error("invalid plugin component digest: {err.message}"))
         if spec_api != BUILD_PLUGIN_API_VERSION {
             return Err(cli_build_plugin_error("unsupported build plugin API {spec_api}; expected {BUILD_PLUGIN_API_VERSION}"))
         }
@@ -146,18 +150,18 @@ cli_build_plugin_manifest_string: fn(value: String, field: String) -> String Bui
 }
 
 // A bracketed list of quoted build abilities, kept in canonical order.
-cli_build_plugin_manifest_capabilities: fn(value: String) -> [BuildEffect] BuildPluginPackageError! {
+cli_build_plugin_manifest_capabilities: fn(value: String) -> [build_effect.BuildEffect] BuildPluginPackageError! {
     if !value.starts_with("[") || !value.ends_with("]") {
         return Err(cli_build_plugin_error("plugin manifest abilities must be a list"))
     }
     raw: value.bytes()
     inner: String.from_bytes(raw.slice(1, raw.len() - 1)) !! panic("cli_build_plugin_manifest_capabilities: trimming ASCII brackets keeps UTF-8 valid")
-    ^capabilities: [BuildEffect]{}
+    ^capabilities: [build_effect.BuildEffect]{}
     loop part in inner.split(",") {
         item: part.trim()
         if item == "" { skip }
         name: cli_build_plugin_manifest_string(item.copy(), "abilities") !! return Err(err)
-        capability: BuildEffect.parse(name) ?? return Err(cli_build_plugin_error("unknown build ability {name}"))
+        capability: build_effect.BuildEffect.parse(name) ?? return Err(cli_build_plugin_error("unknown build ability {name}"))
         if capabilities.contains(capability) { skip }
         ^index: capabilities.len()
         loop index > 0 && capabilities[index - 1].rank() > capability.rank() { index -= 1 }

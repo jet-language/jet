@@ -4,16 +4,9 @@
 // and jet_cli_receipt_list. A store directory is a Jet project root: its
 // objects live under .jet/receipts/objects.
 use {
-    jet_driver.[JET_DRIVER_RUN_RECEIPT_MAGIC, JetDriverRecordLink, JetDriverRunReceipt, JetDriverRunReceiptClaim, JetDriverRunReceiptSection]
-    jet_cli.[
-        jet_cli_comparison_input_paths,
-        jet_cli_receipt_claim,
-        jet_cli_receipt_list,
-        jet_cli_receipt_lookup,
-        jet_cli_receipt_prepare,
-        jet_cli_receipt_publish,
-    ]
-    jet_pkg_model.[WorkspaceDeclarationCache]
+    run_receipt: jet_driver.run_receipt
+    shared5: jet_cli.shared5
+    shared5_mod: jet_pkg_model.shared5
     rsp_files: core.files
     rsp_process: core.process
     rsp_sys: core.sys
@@ -41,22 +34,22 @@ rsp_write: fn(path: String, text: String) -[FS]> {
     rsp_files.write(path, text) !! panic("write {path}")
 }
 
-rsp_claim: fn(act: String, args: [String], paths: [String]) -[FS, Env, Time.Wait]> JetDriverRunReceiptClaim {
-    jet_cli_receipt_claim(act, paths, args, RSP_TERMINAL) !! panic("claim {act}: {err.message}")
+rsp_claim: fn(act: String, args: [String], paths: [String]) -[FS, Env, Time.Wait]> run_receipt.Claim {
+    shared5.receipt_claim(act, paths, args, RSP_TERMINAL) !! panic("claim {act}: {err.message}")
 }
 
 // Write one receipt for `claim`. The store root is created first; the Jet
 // store opens it.
-rsp_publish: fn(store: String, claim: JetDriverRunReceiptClaim, stdout: String) -[FS, Env, Time.Wait]> {
+rsp_publish: fn(store: String, claim: run_receipt.Claim, stdout: String) -[FS, Env, Time.Wait]> {
     rsp_files.create_dir_all(store) !! panic("create store root {store}")
-    receipt: jet_cli_receipt_prepare(claim, 0, stdout.bytes(), [U8]{}, [JetDriverRunReceiptSection]{}, [JetDriverRecordLink]{}, [JetDriverRecordLink]{}, [String]{}) !! panic("prepare: {err.message}")
-    published: jet_cli_receipt_publish(store, receipt) !! panic("publish: {err.message}")
+    receipt: shared5.receipt_prepare(claim, 0, stdout.bytes(), [U8]{}, [run_receipt.Section]{}, [run_receipt.RecordLink]{}, [run_receipt.RecordLink]{}, [String]{}) !! panic("prepare: {err.message}")
+    published: shared5.receipt_publish(store, receipt) !! panic("publish: {err.message}")
     assert(published, "a new receipt is published as a new immutable object")
 }
 
 // Whether a receipt for `claim` is found.
-rsp_current: fn(store: String, claim: JetDriverRunReceiptClaim) -[FS, Time.Wait]> Bool {
-    if jet_cli_receipt_lookup(store, claim) == {
+rsp_current: fn(store: String, claim: run_receipt.Claim) -[FS, Time.Wait]> Bool {
+    if shared5.receipt_lookup(store, claim) == {
         .Val(_) -> return true
         .None -> return false
         .Err(error) -> { panic("lookup: {error.message}") }
@@ -64,8 +57,8 @@ rsp_current: fn(store: String, claim: JetDriverRunReceiptClaim) -[FS, Time.Wait]
 }
 
 // Every listed receipt.
-rsp_list: fn(store: String) -[FS, Time.Wait]> [JetDriverRunReceipt] {
-    jet_cli_receipt_list(store) !! panic("list: {err.message}")
+rsp_list: fn(store: String) -[FS, Time.Wait]> [run_receipt.RunReceipt] {
+    shared5.receipt_list(store) !! panic("list: {err.message}")
 }
 
 // The count of listed receipts whose inputs still match.
@@ -130,8 +123,8 @@ rsp_list_current: fn(store: String) -[FS, Time.Wait]> Int {
     rsp_write(generated, "generated-v1\n")
 
     argv: [String]{"check", "packages/app/src/main.jet"}
-    ^cache: WorkspaceDeclarationCache.new()
-    inputs: jet_cli_comparison_input_paths(^cache, source) !! panic("input paths: {err.message}")
+    ^cache: shared5_mod.WorkspaceDeclarationCache.new()
+    inputs: shared5.comparison_input_paths(^cache, source) !! panic("input paths: {err.message}")
     loop expected in ([String]{workspace.copy(), package_manifest.copy(), workspace_lock.copy(), package_lock.copy(), generated.copy()}) {
         assert(inputs.contains(expected), "explicit check omitted authority input {expected}: {inputs.join(", ")}")
     }
@@ -164,8 +157,8 @@ rsp_list_current: fn(store: String) -[FS, Time.Wait]> Int {
     store: "{root}/store"
     args: [String]{"act"}
     kinds: [String]{"test", "golden", "budget", "api"}
-    ^claims: [JetDriverRunReceiptClaim]{}
-    ^magic: JET_DRIVER_RUN_RECEIPT_MAGIC.bytes()
+    ^claims: [run_receipt.Claim]{}
+    ^magic: run_receipt.MAGIC2.bytes()
     magic.push(U8{0})
 
     loop kind in kinds {

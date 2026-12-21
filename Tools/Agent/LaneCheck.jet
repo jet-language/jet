@@ -425,6 +425,21 @@ REGISTRATION_TABLE_READER: "Compiler/JetFoundation/Source/Registry/RegistrationF
 // JetSema reads (JetSema PreludeRows.jet).
 PRELUDE_ROWS_GENERATOR: "Compiler/Toolchain/PreludeRows/Main.jet"
 
+PRELUDE_ROWS_OUTPUT: "Compiler/JetSema/Source/Sema/PreludeRows.jet"
+
+// The five embedded texts already go through prelude_generator. Check their
+// project and the other direct projects here. Match lazy_derive_candidate in
+// the generator by path, not contents: moving or removing the last provider
+// must trigger the same check as adding one. Foundation scans all Jet shapes.
+extra_prelude_rows_check: fn(relative: String) -> Bool {
+    if relative == "Compiler" || relative == "Compiler/Prelude" || relative == "Core" { return true }
+    if relative == "Compiler/JetFoundation" || relative == "Compiler/JetSema" || relative == "Compiler/Toolchain/PreludeRows" { return true }
+    if relative == PRELUDE_ROWS_GENERATOR || relative == PRELUDE_ROWS_OUTPUT { return true }
+    if relative == "Compiler/JetSema/Source/Sema/Calls/CheckRules.jet" || relative == "Tools/Agent/ASTSchema.jet" { return true }
+    if relative.starts_with("Compiler/JetFoundation/Source/") && relative.ends_with(".jet") { return true }
+    relative.starts_with("Core/") && relative.ends_with(".jet") && !relative.contains("/Tests/") && !relative.contains("/.jet/")
+}
+
 // Whether `relative` is a Prelude source LaneCheck checks: a `.jet`, `.rows`
 // or `.tsv` file under Compiler/Prelude other than its package.jet.
 prelude_source: fn(relative: String) -> Bool {
@@ -605,6 +620,10 @@ compiler_check: fn(repo: String, args: [String]) -[Env, Exec, FS, IO, Time, Time
             ran = core_check(repo, jet, relative, target, scratch)
         }
         else -> ran = run_check(repo, jet, [String]{"check", target}, scratch)
+    }
+    if extra_prelude_rows_check(relative) {
+        rows: generator_check(repo, [String]{jet.copy(), PRELUDE_ROWS_GENERATOR, "--check"}, PRELUDE_ROWS_OUTPUT)
+        ran = Ran{code: if ran.code != 0 { ran.code } else { rows.code }, text: "{ran.text}{rows.text}"}
     }
     if relative == "Compiler" || relative.starts_with("Compiler/JetBackend") || relative.starts_with("Compiler/JetIR") || relative.starts_with("Compiler/Toolchain/X64Stencils") {
         stencils_checked: generator_check(repo, [String]{jet.copy(), "run", "Compiler/Toolchain/X64Stencils/Main.jet", "--", "--check", "--out=Compiler/JetIR/Source/X64StencilData.jet"}, "Compiler/JetIR/Source/X64StencilData.jet")
@@ -1408,6 +1427,35 @@ first_hit: fn(dir: String, file: String, args: [String], flags: [String]) -[Exec
     assert_eq(prelude_generator("Units.jet", "/j"), [String]{"/j", PRELUDE_ROWS_GENERATOR, "--check"})
     assert_eq(prelude_generator("Rules.jet", "/j")[1], PRELUDE_ROWS_GENERATOR)
     assert_eq(prelude_generator("Facts.jet", "/j"), [String]{"/j", "check", REGISTRATION_TABLE_READER})
+}
+
+#Test("PreludeRows scans every Core provider candidate, excluding only test trees, caches and non-Jet files") {
+    assert(extra_prelude_rows_check("Core/Encoding/Codable.jet"))
+    assert(extra_prelude_rows_check("Core/Encoding/Stream.jet"))
+    assert(extra_prelude_rows_check("Core/Other/TestsSupport/Provider.jet"))
+    assert(!extra_prelude_rows_check("Core/Tests/Provider.jet"))
+    assert(!extra_prelude_rows_check("Core/Encoding/Tests/Provider.jet"))
+    assert(!extra_prelude_rows_check("Core/.jet/Provider.jet"))
+    assert(!extra_prelude_rows_check("Core/Encoding/.jet/Provider.jet"))
+    assert(!extra_prelude_rows_check("Core/Encoding/Provider.tsv"))
+    assert(!extra_prelude_rows_check("CoreExtra/Provider.jet"))
+}
+
+#Test("PreludeRows freshness covers direct projects, schema, shapes, rule batch, generator and output") {
+    assert(extra_prelude_rows_check("Compiler"))
+    assert(extra_prelude_rows_check("Compiler/JetFoundation"))
+    assert(extra_prelude_rows_check("Compiler/JetSema"))
+    assert(extra_prelude_rows_check("Compiler/Prelude"))
+    assert(extra_prelude_rows_check("Compiler/Toolchain/PreludeRows"))
+    assert(extra_prelude_rows_check("Core"))
+    assert(extra_prelude_rows_check("Tools/Agent/ASTSchema.jet"))
+    assert(extra_prelude_rows_check("Compiler/JetFoundation/Source/AST/Names.jet"))
+    assert(extra_prelude_rows_check("Compiler/Toolchain/PreludeRows/Main.jet"))
+    assert(extra_prelude_rows_check("Compiler/JetSema/Source/Sema/Calls/CheckRules.jet"))
+    assert(extra_prelude_rows_check("Compiler/JetSema/Source/Sema/PreludeRows.jet"))
+    assert(!extra_prelude_rows_check("Compiler/JetParser"))
+    assert(!extra_prelude_rows_check("Compiler/JetSema/Source/Sema/MarkerModules.jet"))
+    assert(!extra_prelude_rows_check("Compiler/Prelude/Rules.jet"))
 }
 
 #Test("a Core source checks as its module, its part's owner, or its runtime unit") {

@@ -1,54 +1,44 @@
 use {
-    jet_lexer.[
-        TOKEN_FENCE_CLOSE,
-        TOKEN_FENCE_OPEN,
-        TOKEN_IDENT,
-        TOKEN_INT,
-        TOKEN_SEMI,
-        Token,
-        TokenTables,
-        lex,
-        token_decoded,
-        token_integer,
-    ]
-    jet_foundation.[Diagnostic, FencedStatement]
-    jet_parser.[
-        PARSER_FENCE_MAX_BUDGET_ENTRIES,
-        PARSER_FENCE_MAX_EXPANSION,
-        PARSER_FENCE_MAX_EXPANSION_BYTES,
-        parser_prepare_tokens,
-    ]
+    lexer: jet_lexer.shared
+    foundation: jet_foundation.common
+    fenced_names: jet_parser.fenced_names
+}
+use {
+    parser: jet_parser.shared
+    support
+    terminators: jet_lexer.terminators
+    tokens: jet_lexer.tokens
 }
 
 FenceTestExpansion: struct {
-    tokens: [Token],
-    fenced_statements: [FencedStatement],
-    diagnostics: [Diagnostic],
-    tables: TokenTables,
+    tokens: [lexer.Token],
+    fenced_statements: [foundation.FencedStatement],
+    diagnostics: [foundation.Diagnostic],
+    tables: lexer.TokenTables,
 }
 
 fence_test_expand: fn(source: String) -> FenceTestExpansion {
-    ^lexed: lex(source.bytes())
+    ^lexed: terminators.lex(source.bytes())
     assert(lexed.diagnostics.is_empty())
-    expanded: parser_prepare_tokens(lexed.tokens.move(), ^lexed.tables)
+    expanded: parser.prepare_tokens(lexed.tokens.move(), ^lexed.tables)
     assert(expanded.diagnostics.is_empty())
     FenceTestExpansion{tokens: expanded.tokens.move(), fenced_statements: expanded.fenced_statements.move(), diagnostics: expanded.diagnostics.move(), tables: lexed.tables.move()}
 }
 
 #Test("lexer_uses_fence_digraphs_and_close_suppresses_a_terminator") {
-    lexed: lex(
+    lexed: terminators.lex(
         `<:
     first,
     second
 :>`.bytes(),
     )
     assert(lexed.diagnostics.is_empty())
-    assert_eq(lexed.tokens[0].kind, TOKEN_FENCE_OPEN)
+    assert_eq(lexed.tokens[0].kind, lexer.TOKEN_FENCE_OPEN)
     ^found: false
     loop index in 1..<lexed.tokens.len() {
-        if lexed.tokens[index].kind == TOKEN_FENCE_CLOSE {
+        if lexed.tokens[index].kind == lexer.TOKEN_FENCE_CLOSE {
             found = true
-            assert(lexed.tokens[index - 1].kind != TOKEN_SEMI)
+            assert(lexed.tokens[index - 1].kind != lexer.TOKEN_SEMI)
         }
     }
     assert(found)
@@ -65,8 +55,8 @@ use_pair(<: t1, t2, t3 :>, <: a, b, c :>)
     )
     ^names: [String]{}
     loop token in expanded.tokens {
-        name: token_decoded(expanded.tables, token)
-        if token.kind == TOKEN_IDENT && name.starts_with("t") { names.push(name) }
+        name: lexer.token_decoded(expanded.tables, token)
+        if token.kind == lexer.TOKEN_IDENT && name.starts_with("t") { names.push(name) }
     }
     assert(names.len() >= 3)
     assert_eq(names[0..<3], [String]{"t1", "t2", "t3"})
@@ -87,24 +77,24 @@ use_pair(<: t1, t2, t3 :>, <: a, b, c :>)
         {source: `run: fn() { f() :> 1 }`, code: "E0371"},
     ] {
         code: testcase.code
-        ^lexed: lex(testcase.source.bytes())
+        ^lexed: terminators.lex(testcase.source.bytes())
         assert(lexed.diagnostics.is_empty())
-        _: parser_test_diagnostic(parser_prepare_tokens(lexed.tokens.move(), ^lexed.tables).diagnostics, code)
+        _: support.parser_test_diagnostic(parser.prepare_tokens(lexed.tokens.move(), ^lexed.tables).diagnostics, code)
     }
 }
 
 // (`seen.insert` is true for a new name)
 #Test("binding_fence_accepts_distinct_names_and_rejects_only_a_repeat") {
-    ^distinct: lex(`run: fn() { ^<: first, second, third :>: 0 }`.bytes())
+    ^distinct: terminators.lex(`run: fn() { ^<: first, second, third :>: 0 }`.bytes())
     assert(distinct.diagnostics.is_empty())
-    assert(parser_prepare_tokens(distinct.tokens.move(), ^distinct.tables).diagnostics.is_empty())
-    ^repeated: lex(`run: fn() { ^<: first, second, first :>: 0 }`.bytes())
+    assert(parser.prepare_tokens(distinct.tokens.move(), ^distinct.tables).diagnostics.is_empty())
+    ^repeated: terminators.lex(`run: fn() { ^<: first, second, first :>: 0 }`.bytes())
     assert(repeated.diagnostics.is_empty())
-    _: parser_test_diagnostic(parser_prepare_tokens(repeated.tokens.move(), ^repeated.tables).diagnostics, "E0369")
+    _: support.parser_test_diagnostic(parser.prepare_tokens(repeated.tokens.move(), ^repeated.tables).diagnostics, "E0369")
 }
 
 #Test("formatter_emits_one_fence_and_is_stable") {
-    formatted: parser_test_stable(
+    formatted: support.parser_test_stable(
         `run: fn() {
     <: first, second :>: work()
     show(<: first, second :>)
@@ -115,7 +105,7 @@ use_pair(<: t1, t2, t3 :>, <: a, b, c :>)
 }
 
 #Test("formatter_preserves_whitespace_inside_fenced_string_literals") {
-    formatted: parser_test_format(
+    formatted: support.parser_test_format(
         `run: fn() {
     show(<: first, second :>, "keep  two   spaces")
 }
@@ -125,7 +115,7 @@ use_pair(<: t1, t2, t3 :>, <: a, b, c :>)
 }
 
 #Test("formatter_keeps_fenced_lambda_body_after_an_inline_comment") {
-    formatted: parser_test_stable(
+    formatted: support.parser_test_stable(
         `run: fn() {
     <: first, second :>: work(fn() { // keep this note
         print("body")
@@ -138,7 +128,7 @@ use_pair(<: t1, t2, t3 :>, <: a, b, c :>)
 }
 
 #Test("formatter_wraps_a_wide_fence_one_name_per_line") {
-    formatted: parser_test_format(
+    formatted: support.parser_test_format(
         `run: fn() {
     <: this_name_is_deliberately_long_one, this_name_is_deliberately_long_two, this_name_is_deliberately_long_three :>: work()
 }
@@ -152,14 +142,14 @@ use_pair(<: t1, t2, t3 :>, <: a, b, c :>)
 }
 
 #Test("numbered_range_expands_in_binding_and_receiver_expression") {
-    parsed: parser_test_parsed(
+    parsed: support.parser_test_parsed(
         `run: fn() {
     <: task1..task3 :>: spawn()
     <: task1..task3 :>.wait()
 }
 `,
     )
-    assert_eq(parser_test_function(parsed, "run").body.len(), 6)
+    assert_eq(support.parser_test_function(parsed, "run").body.len(), 6)
 }
 
 #Test("expression_entries_expand_an_expression_statement") {
@@ -174,10 +164,10 @@ use_pair(<: t1, t2, t3 :>, <: a, b, c :>)
     ^prints: 0
     ^totals: 0
     loop token in expanded.tokens {
-        if token.kind == TOKEN_IDENT && token_decoded(expanded.tables, token) == "print" {
+        if token.kind == lexer.TOKEN_IDENT && lexer.token_decoded(expanded.tables, token) == "print" {
             prints += 1
         }
-        if token.kind == TOKEN_IDENT && token_decoded(expanded.tables, token) == "total" {
+        if token.kind == lexer.TOKEN_IDENT && lexer.token_decoded(expanded.tables, token) == "total" {
             totals += 1
         }
     }
@@ -194,8 +184,8 @@ use_pair(<: t1, t2, t3 :>, <: a, b, c :>)
     assert_eq(expanded.fenced_statements[0].copies, 4)
     ^values: [Int]{}
     loop token in expanded.tokens {
-        if token.kind == TOKEN_INT {
-            values.push(token_integer(expanded.tables, token) ?? panic("integer payload"))
+        if token.kind == lexer.TOKEN_INT {
+            values.push(tokens.token_integer(expanded.tables, token) ?? panic("integer payload"))
         }
     }
     assert_eq(values, [Int]{0, 1, 2, 3})
@@ -215,37 +205,37 @@ use_pair(<: t1, t2, t3 :>, <: a, b, c :>)
 }
 
 #Test("hostile_fence_ranges_are_rejected_before_expansion") {
-    padding: "0".repeat(PARSER_FENCE_MAX_EXPANSION_BYTES.div_nonneg(PARSER_FENCE_MAX_EXPANSION) + 1)
+    padding: "0".repeat(fenced_names.FENCE_MAX_EXPANSION_BYTES.div_nonneg(fenced_names.FENCE_MAX_EXPANSION) + 1)
     loop source in
         [
-        "run: fn() {{ print(<:0..{PARSER_FENCE_MAX_EXPANSION}:>) }}\n",
+        "run: fn() {{ print(<:0..{fenced_names.FENCE_MAX_EXPANSION}:>) }}\n",
         `run: fn() { <: task1..task1000000000 :>: work() }`,
         "run: fn() {{ <: task{padding}..task4095 :>: work() }}\n",
     ] {
-        ^lexed: lex(source.bytes())
+        ^lexed: terminators.lex(source.bytes())
         assert(lexed.diagnostics.is_empty())
-        _: parser_test_diagnostic(parser_prepare_tokens(lexed.tokens.move(), ^lexed.tables).diagnostics, "E0371")
+        _: support.parser_test_diagnostic(parser.prepare_tokens(lexed.tokens.move(), ^lexed.tables).diagnostics, "E0371")
     }
 }
 
 #Test("hostile_explicit_fence_lists_are_rejected_by_the_shared_budget") {
-    names: [loop index in 0..<(PARSER_FENCE_MAX_BUDGET_ENTRIES + 1) { "name{index}" }]
+    names: [loop index in 0..<(fenced_names.FENCE_MAX_BUDGET_ENTRIES + 1) { "name{index}" }]
     source: "run: fn() {{ <: {names.join(", ")} :>: work() }}\n"
-    ^lexed: lex(source.bytes())
+    ^lexed: terminators.lex(source.bytes())
     assert(lexed.diagnostics.is_empty())
-    _: parser_test_diagnostic(parser_prepare_tokens(lexed.tokens.move(), ^lexed.tables).diagnostics, "E0371")
+    _: support.parser_test_diagnostic(parser.prepare_tokens(lexed.tokens.move(), ^lexed.tables).diagnostics, "E0371")
 }
 
 #Test("hostile_expanded_statement_bytes_are_rejected_by_the_shared_budget") {
-    body: "x".repeat(PARSER_FENCE_MAX_EXPANSION_BYTES.div_nonneg(PARSER_FENCE_MAX_EXPANSION) + 1)
+    body: "x".repeat(fenced_names.FENCE_MAX_EXPANSION_BYTES.div_nonneg(fenced_names.FENCE_MAX_EXPANSION) + 1)
     source: "run: fn() {{ print(<:0..4095:>, \"{body}\") }}\n"
-    ^lexed: lex(source.bytes())
+    ^lexed: terminators.lex(source.bytes())
     assert(lexed.diagnostics.is_empty())
-    _: parser_test_diagnostic(parser_prepare_tokens(lexed.tokens.move(), ^lexed.tables).diagnostics, "E0371")
+    _: support.parser_test_diagnostic(parser.prepare_tokens(lexed.tokens.move(), ^lexed.tables).diagnostics, "E0371")
 }
 
 #Test("nested_lambda_and_struct_braces_stay_inside_fenced_statements") {
-    parsed: parser_test_parsed(
+    parsed: support.parser_test_parsed(
         `run: fn() {
     <: first, second :>: fn() {
         print("nested")
@@ -255,5 +245,5 @@ use_pair(<: t1, t2, t3 :>, <: a, b, c :>)
 `,
     )
     assert_eq(parsed.program.fenced_statements.len(), 2)
-    assert_eq(parser_test_function(parsed, "run").body.len(), 4)
+    assert_eq(support.parser_test_function(parsed, "run").body.len(), 4)
 }

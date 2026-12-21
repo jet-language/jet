@@ -1,71 +1,428 @@
 use {
     files: core.files
+    build_options: jet_foundation.build_options
+}
+use {
+    foundation: jet_foundation.common
+    render: jet_foundation.render
 }
 
-// Resolve the actual command after injection, never a program argument or the
-// setting of another step. `jet test` has its own per-test records channel.
-kit_steps_checked_command: fn(argv: [String], jet: String, verb: String) -> Bool {
-    if argv.len() < 2 || argv[0] != jet || argv[1] != verb { return false }
-    ^enabled: false
-    loop index in 2..<argv.len() {
-        if argv[index] == {
-            "--" -> break
-            "--checked-alloc" -> enabled = true
-            "--no-checked-alloc" -> enabled = false
-            else -> {}
-        }
-    }
-    enabled
+// Exactly the four counters in the exit sweep. It does not measure UAF.
+KitAllocCounts: struct {
+    owned: Int,
+    unmanaged: Int,
+    handles: Int,
+    cycles: Int,
+}
+
+priv kit_steps_valid_counts: fn(counts: KitAllocCounts) -> Bool {
+    counts.owned >= 0 && counts.unmanaged >= 0 && counts.handles >= 0 && counts.cycles >= 0
 }
 
 // A complete record is one canonical line. Reject overflow, negatives, extra
-// bytes and duplicate records. Unsafe blocks are counted, not a row exemption.
-kit_steps_witness_error: fn(record: String) -> String {
-    invalid: "invalid or incomplete checked allocation witness"
+// bytes and duplicate records before exposing any count.
+kit_steps_parse_witness: fn(record: String, code: Int{0}, stderr: String{""}) -> common.KitAllocWitness {
+    if record == "checked-alloc 1 incomplete\n" { return common.KitAllocWitness.Incomplete }
+    // The allocator writes this instead of a sweep immediately before SIGABRT.
+    // Keep the original exit and streams for the step's expectations.
+    trap: code == 134
+        && stderr.contains("jet checked allocator: double free of 0x")
+        && stderr.contains("\n  at:\n") && stderr.contains("  first freed at:\n")
+        && stderr.contains("  allocated at:\n")
+    if record == "checked-alloc 1 fatal\n" && trap { return common.KitAllocWitness.Fatal }
+    invalid: common.KitAllocWitness.Invalid
+    if trap || kit_steps_fatal_stop(code, stderr) { return invalid }
     fields: record.trim().split(" ").to_list()
     if fields.len() != 7 { return invalid }
     loop index in 3..<7 {
-        if !kit_steps_i64(fields[index]) { return invalid }
+        if !common.kit_steps_i64(fields[index]) { return invalid }
     }
     safe: Int.parse(fields[3]) !! return invalid
     unmanaged: Int.parse(fields[4]) !! return invalid
     handles: Int.parse(fields[5]) !! return invalid
     cycles: Int.parse(fields[6]) !! return invalid
-    if safe < 0 || unmanaged < 0 || handles < 0 || cycles < 0 { return invalid }
+    counts: KitAllocCounts{owned: safe, unmanaged: unmanaged, handles: handles, cycles: cycles}
+    if !kit_steps_valid_counts(counts) { return invalid }
     if record != "checked-alloc 1 complete {safe} {unmanaged} {handles} {cycles}\n" { return invalid }
-    if safe != 0 || handles != 0 || cycles != 0 {
-        return "checked allocation witness: {safe} owned blocks, {handles} unreleased handles, {cycles} Shared cycles ({unmanaged} unmanaged blocks)"
+    common.KitAllocWitness.Complete(counts)
+}
+
+priv kit_steps_report_footer: fn(text: String, code: String) -> Bool {
+    text.contains("\n Why: ") && text.contains("\n Fix: ") && text.contains("\n{render.diagnostic_more_line(code)}")
+}
+
+// Located runtime stops bypass the normal exit sweep.
+// Only absence (not an unreadable or bad record) is expected for these
+// controls. Never waive a witness for an exit code alone.
+priv kit_steps_fatal_stop: fn(code: Int, stderr: String) -> Bool {
+    if code != 70 || !stderr.contains("\n  --> ") || stderr.contains("jet checked allocator: ") { return false }
+    loop line in stderr.split("\n") {
+        if line.starts_with("Error: Jet.DoubleRelease: Raw `free_raw` of storage already released") { return true }
+        if !line.starts_with("Stop: ") { skip }
+        if line.starts_with("Stop: Jet.Panic: `panic: ") { return true }
+        if line.starts_with("Stop: Jet.ContractFailed: ") {
+            return line.starts_with("Stop: Jet.ContractFailed: #Requires contract failed: ")
+                || line.starts_with("Stop: Jet.ContractFailed: #Ensures contract failed: ")
+        }
+        // Other stops need a complete report from a registered runtime row.
+        name: common.kit_expect_heading_name(line) ?? return false
+        row: foundation.diagnostic_registry_row_named(name) ?? return false
+        return row.has_stage("runtime") && name != "Jet.UnhandledEntryFailure" && kit_steps_report_footer(stderr, row.code)
     }
-    ""
+    false
 }
 
-kit_steps_read_witness: fn(path: String) -> String {
-    record: files.read(path) !! return "missing or unreadable checked allocation witness: {err:Debug}"
-    kit_steps_witness_error(record)
+kit_steps_read_witness: fn(path: String, code: Int, stderr: String) -> common.KitAllocWitness {
+    record: files.read(path) !! {
+        if err == .NotFound(_) {
+            if kit_steps_fatal_stop(code, stderr) { return common.KitAllocWitness.Fatal }
+        }
+        return common.KitAllocWitness.Missing("{err:Debug}")
+    }
+    kit_steps_parse_witness(record, code, stderr)
 }
 
-kit_steps_check_witness: fn(run: ^^KitRun, path: String) -> KitRun {
-    if path == "" || run.error != "" || run.timed_out || run.limit_hit != "" { return run }
+kit_steps_check_witness: fn(run: ^^common.Run, path: String) -> common.Run {
+    if path == "" { return run }
     ^result: run
-    result.error = kit_steps_read_witness(path)
+    if result.error != "" || result.timed_out || result.limit_hit != "" {
+        result.allocation = common.KitAllocWitness.Incomplete
+        return result
+    }
+    result.allocation = kit_steps_read_witness(path, result.code, result.stderr)
+    result.error = common.kit_steps_witness_issue(result.allocation)
     result
 }
 
+// A driver can reject the input before starting a checked program. Require
+// the compiler's located error report (not a runtime stop with the same
+// diagnostic name), or a driver refusal known to precede execution.
+priv kit_steps_driver_refusal: fn(run: common.Run) -> Bool {
+    if (run.code != 1 && run.code != 2) || run.stdout != "" || run.limit_hit != "" || common.kit_exec_process_failure(run) != None { return false }
+    if !run.stderr.starts_with("Error: ") || run.stderr.contains("Stop: ") || run.stderr.contains("jet checked allocator: ") { return false }
+    heading: run.stderr.partition("\n").head
+    name: common.kit_expect_heading_name(heading) ?? return false
+    row: foundation.diagnostic_registry_row_named(name) ?? return false
+    if !kit_steps_report_footer(run.stderr, row.code) { return false }
+    if run.code == 2 {
+        return common.kit_expect_named(["Jet.InvalidCommandInput", "Jet.UnknownFlag", "Jet.FlagNotASetting"], name)
+    }
+    if name == "Jet.DriverOperationFailed" {
+        // This diagnostic also covers unrelated tool and OS failures.
+        prefix: "Error: Jet.DriverOperationFailed: There's no file `"
+        return heading.starts_with(prefix) && heading.ends_with(".jet`")
+            && run.stderr == "{heading}\n Why: Jet could not complete the named file, tool, or operating-system operation\n Fix: Check the spelling, or run jet from the folder that contains it\n{render.diagnostic_more_line(row.code)}"
+    }
+    if name == "Jet.MissingRunFunction" { return heading == "Error: Jet.MissingRunFunction: This program has no `run` function" }
+    if name == "Jet.WebProgramRunNotSupported" { return heading == "Error: Jet.WebProgramRunNotSupported: `jet run` cannot execute a web-targeted program natively" }
+    if common.kit_expect_named(["Jet.ApplicationAuthorityDenied", "Jet.RemoteRunNeedsConsent", "Jet.RemoteSourceRefused", "Jet.UnknownTarget", "Jet.UnknownProfile"], name) { return true }
+    run.stderr.contains("\n  --> ") && (row.has_stage("sema") || common.kit_expect_named(["lex", "parse", "load", "compile", "comptime", "build"], row.stage))
+}
+
 #Test("checked allocations follow the effective command up to the argument separator") {
-    assert(kit_steps_checked_command([String]{"jet", "run", "--checked-alloc", "--", "--no-checked-alloc"}, "jet", "run"))
-    assert(!kit_steps_checked_command([String]{"jet", "run", "--checked-alloc", "--no-checked-alloc"}, "jet", "run"))
-    assert(!kit_steps_checked_command([String]{"jet", "build", "--checked-alloc"}, "jet", "run"))
-    assert(!kit_steps_checked_command([String]{"jet", "run", "--", "--checked-alloc"}, "jet", "run"))
+    assert(common.kit_steps_checked_command([String]{"jet", "run", "--checked-alloc", "--", "--no-checked-alloc"}, "jet", "run"))
+    assert(!common.kit_steps_checked_command([String]{"jet", "run", "--checked-alloc", "--no-checked-alloc"}, "jet", "run"))
+    assert(!common.kit_steps_checked_command([String]{"jet", "run", "--no-checked-alloc", "--checked-alloc"}, "jet", "run"))
+    assert(common.kit_steps_checked_command([String]{"jet", "--checked-alloc", "main.jet", "--no-checked-alloc"}, "jet", "run"))
+    assert(!common.kit_steps_checked_command([String]{"jet", "run", "--checked-alloc", "--help"}, "jet", "run"))
+    assert(!common.kit_steps_checked_command([String]{"jet", "build", "--checked-alloc"}, "jet", "run"))
+    assert(!common.kit_steps_checked_command([String]{"jet", "run", "--", "--checked-alloc"}, "jet", "run"))
 }
 
 #Test("checked allocations require one complete result and reject every owned leak") {
     zero: "checked-alloc 1 complete 0 0 0 0\n"
-    assert(kit_steps_witness_error(zero) == "")
-    assert(kit_steps_witness_error("checked-alloc 1 complete 0 1 0 0\n") == "")
-    assert(kit_steps_witness_error("checked-alloc 1 complete 1 1 0 0\n").contains("1 owned"))
-    assert(kit_steps_witness_error("checked-alloc 1 complete 0 0 1 0\n").contains("1 unreleased"))
-    assert(kit_steps_witness_error("checked-alloc 1 complete 0 0 0 1\n").contains("1 Shared"))
-    loop bad in [String]{"", "{zero}{zero}", "checked-alloc 1 complete 0 0 0 0", "checked-alloc 2 complete 0 0 0 0\n", "checked-alloc 1 complete 0 -1 0 0\n", "checked-alloc 1 complete 0 9223372036854775808 0 0\n"} {
-        assert(kit_steps_witness_error(bad).contains("invalid"))
+    assert(common.kit_steps_witness_issue(kit_steps_parse_witness(zero)) == "")
+    assert(common.kit_steps_witness_issue(kit_steps_parse_witness("checked-alloc 1 complete 0 1 0 0\n")) == "")
+    assert(common.kit_steps_witness_issue(kit_steps_parse_witness("checked-alloc 1 complete 1 1 0 0\n")).contains("1 owned"))
+    assert(common.kit_steps_witness_issue(kit_steps_parse_witness("checked-alloc 1 complete 0 0 1 0\n")).contains("1 unreleased"))
+    assert(common.kit_steps_witness_issue(kit_steps_parse_witness("checked-alloc 1 complete 0 0 0 1\n")).contains("1 Shared"))
+    loop bad in [String]{"", "{zero}{zero}", "checked-alloc 1 complete 0 0 0 0", "checked-alloc 2 complete 0 0 0 0\n", "checked-alloc 1 complete 0 -1 0 0\n", "checked-alloc 1 complete 0 9223372036854775808 0 0\n", "checked-alloc 1 complete 1 2 3\n", "checked-alloc 1 complete 01 0 0 0\n"} {
+        assert(kit_steps_parse_witness(bad) == .Invalid)
     }
+}
+
+#Test("checked allocations distinguish fatal controls from incomplete sweeps") {
+    fatal: "checked-alloc 1 fatal\n"
+    trap: "jet checked allocator: double free of 0x1234\n  at:\n  first freed at:\n  allocated at:\n"
+    stop: "Error: Jet.DoubleRelease: Raw `free_raw` of storage already released\n  --> main.jet:10:1\n"
+    assert(kit_steps_parse_witness(fatal, 134, trap) == .Fatal)
+    assert(kit_steps_parse_witness(fatal, 0, trap) == .Invalid)
+    assert(kit_steps_parse_witness(fatal, 134, "") == .Invalid)
+    assert(kit_steps_parse_witness(fatal, 134, "jet checked allocator: incomplete\n  at:\n") == .Invalid)
+    assert(kit_steps_parse_witness("checked-alloc 1 incomplete\n", 134, trap) == .Incomplete)
+    assert(kit_steps_fatal_stop(70, stop))
+    assert(kit_steps_fatal_stop(70, "Stop: Jet.Panic: `panic: stopped`\n  --> main.jet:10:1\n"))
+    assert(!kit_steps_fatal_stop(0, stop))
+    assert(!kit_steps_fatal_stop(70, trap))
+    assert(!kit_steps_fatal_stop(70, ""))
+    loop bad in [String]{"", "{fatal}{fatal}", "checked-alloc 1 incomplete\n", "checked-alloc 1 complete 0 0 0 -1\n", "checked-alloc 1 complete 0 0 1 0\n", "checked-alloc 1 complete 0 0 0 0\n"} {
+        assert(common.kit_steps_witness_issue(kit_steps_parse_witness(bad, 134, trap)) != "")
+        assert(common.kit_steps_witness_issue(kit_steps_parse_witness(bad, 70, stop)) != "")
+    }
+}
+
+#Test("checked allocations accept located contract stops only without a sweep") {
+    dir: files.temp_dir("contract-stop") !! panic("{err:Debug}")
+    path: files.join(dir.path, "child.alloc")
+    loop clause in [String]{"#Requires", "#Ensures"} {
+        ^run: common.kit_steps_action_run()
+        run.code = 70
+        heading: "Stop: Jet.ContractFailed: {clause} contract failed: n must be positive"
+        run.stderr = "{heading}\n  --> pre_stop.jet:5:1\n"
+        stopped: kit_steps_check_witness(run.copy(), path)
+        assert(stopped.allocation == .Fatal && stopped.error == "")
+        assert(!kit_steps_fatal_stop(70, heading))
+        assert(!kit_steps_fatal_stop(1, run.stderr))
+        assert(kit_steps_parse_witness("checked-alloc 1 complete 0 0 0 0\n", 70, run.stderr) == .Invalid)
+    }
+    assert(!kit_steps_fatal_stop(70, "Stop: Jet.ContractFailed: unrelated\n  --> pre_stop.jet:5:1\n"))
+}
+
+#Test("checked allocations require a registered runtime report for other fatal stops") {
+    stop: "Stop: Jet.ArithmeticOrBoundsFailure: `divided by zero`\n  --> main.jet:4:10\n Why: invalid operands\n Fix: check the divisor\nMore: jet-lang.dev/e/Jet.ArithmeticOrBoundsFailure\n"
+    assert(kit_steps_fatal_stop(70, stop))
+    assert(!kit_steps_fatal_stop(70, stop.replace("Stop: ", "Error: ")))
+    assert(!kit_steps_fatal_stop(70, stop.replace("Jet.ArithmeticOrBoundsFailure", "Jet.UnknownFlag")))
+    assert(!kit_steps_fatal_stop(70, stop.replace("More:", "Missing:")))
+    assert(!kit_steps_fatal_stop(70, stop.replace("Jet.ArithmeticOrBoundsFailure", "Jet.UnhandledEntryFailure")))
+    assert(!kit_steps_fatal_stop(70, "quoted Stop: Jet.ContractFailed: #Requires contract failed: x\n  --> main.jet:4:10\n"))
+}
+
+#Test("checked allocations reclassify only validated fatal controls and retain interrupted obligations") {
+    dir: files.temp_dir("fatal-control") !! panic("{err:Debug}")
+    path: files.join(dir.path, "child.alloc")
+    ^expected: common.KitAllocExpected{}
+    ^witnesses: [common.KitAllocWitness]{}
+    common.kit_steps_expect_witness(^expected, None)
+    common.kit_steps_expect_witness(^expected, Val(path.copy()))
+    assert(expected.complete == 1 && expected.fatal == 0 && expected.unchecked == 0)
+    ^stop: common.kit_steps_action_run()
+    stop.code = 70
+    stop.stderr = "Stop: Jet.Panic: `panic: stopped`\n  --> main.jet:10:1\n"
+    fatal: common.kit_steps_record_witness(^witnesses, ^expected, stop.copy(), Val(path.copy()), true)
+    assert(fatal.allocation == .Fatal && expected.complete == 0 && expected.fatal == 1)
+    common.kit_steps_expect_witness(^expected, Val(path.copy()))
+    common.kit_exec_write(path, "checked-alloc 1 fatal\n")
+    bad: common.kit_steps_record_witness(^witnesses, ^expected, stop.copy(), Val(path.copy()), true)
+    assert(bad.allocation == .Invalid)
+    common.kit_steps_expect_witness(^expected, Val(path.copy()))
+    stop.timed_out = true
+    interrupted: common.kit_steps_record_witness(^witnesses, ^expected, ^^stop, Val(path), true)
+    assert(interrupted.allocation == .Incomplete)
+    assert(witnesses.len() == 3 && expected.complete == 2 && expected.fatal == 1)
+}
+
+#Test("checked allocations omit only confirmed driver refusals without records") {
+    dir: files.temp_dir("driver-refusal") !! panic("{err:Debug}")
+    path: files.join(dir.path, "child.alloc")
+    ^run: common.kit_steps_action_run()
+    run.code = 1
+    heading: "Error: Jet.EffectWithoutAuthority: `authority` doesn't hold `FS.Replace`"
+    run.stderr = "{heading}\n  --> main.jet:3:23\n Why: insufficient rights\n Fix: request a held right\nMore: jet-lang.dev/e/Jet.EffectWithoutAuthority\n"
+    ^witnesses: [common.KitAllocWitness]{}
+    ^expected: common.KitAllocExpected{}
+    common.kit_steps_expect_witness(^expected, Val(path.copy()))
+    common.kit_steps_expect_witness(^expected, Val(""))
+    assert(expected.complete == 1 && expected.unchecked == 1)
+    refused: common.kit_steps_record_witness(^witnesses, ^expected, run.copy(), Val(path.copy()), true)
+    assert(refused.code == 1 && refused.error == "" && witnesses.len() == 0)
+    assert(expected.complete == 0 && expected.unchecked == 1)
+    unchecked: common.kit_steps_record_witness(^witnesses, ^expected, run.copy(), Val(""), true)
+    assert(unchecked.code == 1 && witnesses.len() == 0)
+    assert(expected.complete == 0 && expected.unchecked == 0)
+    ^denied: run.copy()
+    denied.stderr = "Error: Jet.ApplicationAuthorityDenied: Application authority denies `Env`\n Why: denied by policy\n Fix: allow Env\nMore: jet-lang.dev/e/Jet.ApplicationAuthorityDenied\n"
+    assert(kit_steps_driver_refusal(denied))
+    denied.code = 2
+    assert(!kit_steps_driver_refusal(denied))
+    denied.stderr = "Error: Jet.UnknownFlag: unknown flag\n Why: not a flag\n Fix: remove it\nMore: jet-lang.dev/e/Jet.UnknownFlag\n"
+    assert(kit_steps_driver_refusal(denied))
+    denied.stdout = "program started"
+    assert(!kit_steps_driver_refusal(denied))
+    denied.stdout = ""
+    denied.code = 1
+    denied.stderr = "Error: Jet.MissingRunFunction: This program has no `run` function\n Why: no entry point\n Fix: provide one\nMore: jet-lang.dev/e/Jet.MissingRunFunction\n"
+    assert(kit_steps_driver_refusal(denied))
+    denied.stderr = denied.stderr.replace("This program has no `run` function", "other failure")
+    assert(!kit_steps_driver_refusal(denied))
+    denied.stderr = "Error: Jet.WebProgramRunNotSupported: `jet run` cannot execute a web-targeted program natively\n Why: browser artifacts\n Fix: build for web\nMore: jet-lang.dev/e/Jet.WebProgramRunNotSupported\n"
+    assert(kit_steps_driver_refusal(denied))
+    denied.stderr = denied.stderr.replace("`jet run` cannot execute a web-targeted program natively", "other failure")
+    assert(!kit_steps_driver_refusal(denied))
+    ^runtime: run.copy()
+    runtime.stderr = run.stderr.replace("Jet.EffectWithoutAuthority", "Jet.UnhandledEntryFailure")
+    assert(!kit_steps_driver_refusal(runtime))
+    runtime.stderr = run.stderr.copy()
+    runtime.timed_out = true
+    assert(!kit_steps_driver_refusal(runtime))
+    common.kit_steps_expect_witness(^expected, Val(path.copy()))
+    artifact: common.kit_steps_record_witness(^witnesses, ^expected, run.copy(), Val(path.copy()), false)
+    assert(artifact.allocation == .Missing(_) && artifact.error != "")
+    loop text in [String]{"", heading, "Error: Jet.UnhandledEntryFailure: failed\n  --> main.jet:1:1\n", "Stop: Jet.EffectWithoutAuthority: denied\n  --> main.jet:3:23\n"} {
+        ^other: run.copy()
+        other.stderr = text.copy()
+        common.kit_steps_expect_witness(^expected, Val(path.copy()))
+        missing: common.kit_steps_record_witness(^witnesses, ^expected, ^^other, Val(path.copy()), true)
+        assert(missing.allocation == .Missing(_) && missing.error != "")
+    }
+    common.kit_exec_write(path, "checked-alloc 1 incomplete\n")
+    common.kit_steps_expect_witness(^expected, Val(path.copy()))
+    partial: common.kit_steps_record_witness(^witnesses, ^expected, ^^run, Val(path), true)
+    assert(partial.allocation == .Incomplete && partial.error != "")
+    assert(expected.complete == 6 && witnesses.len() == 6)
+}
+
+common: module {
+// Share the driver-owned prefix between flag injection and launch accounting.
+// An empty verb has no program or artifact to track.
+KitAllocCommand: struct {
+    verb: String{""},
+    insert_at: Int{0},
+    checked: Bool{false},
+    unchecked: Bool{false},
+    native: Bool{false},
+    web: Bool{false},
+    profile: String{""},
+    targets: [String]{[String]{}},
+}
+
+kit_steps_alloc_command: fn(argv: [String], jet: String, cwd: String{""}) -> KitAllocCommand {
+    if argv.len() < 2 || argv[0] != jet { return KitAllocCommand{} }
+    ^command: KitAllocCommand{}
+    ^help: false
+    ^listen: false
+    ^preview: false
+    ^shorthand: false
+    ^separator_value: false
+    ^value_of: ""
+    loop index in 1..<argv.len() {
+        word: argv[index]
+        if word == "--" {
+            // File discovery skips an option's value even when it is `--`.
+            // Without a shorthand file the first `--` ends driver ownership.
+            if value_of == "" || command.verb != "" { break }
+            separator_value = true
+        }
+        // Built-in help and preview dispatch inspect the entire owned prefix.
+        if word == "--help" || word == "-h" { help = true }
+        if word == "--version" && command.verb == "" { return KitAllocCommand{} }
+        if word == "--preview" { preview = true }
+        if word == "--listen" && index + 1 < argv.len() && argv[index + 1] == "-" { listen = true }
+        if value_of != "" {
+            if value_of == "--profile" { command.profile = word.copy() }
+            if value_of == "--target" || value_of == "--os" {
+                if word == "web" { command.web = true }
+                if word == "native" || word == "linux" { command.native = true }
+            }
+            value_of = ""
+            skip
+        }
+        if word.starts_with("-") && word != "-" {
+            if word == "--checked-alloc" { command.checked = true }
+            if word == "--no-checked-alloc" { command.unchecked = true }
+            if build_options.build_option_takes_value(word) { value_of = word.copy() }
+            skip
+        }
+        if command.verb == "" {
+            if word == "run" || word == "build" || word == "test" {
+                if separator_value { return KitAllocCommand{} }
+                command.verb = word.copy()
+                command.insert_at = index + 1
+                skip
+            }
+            // Bare job names can shadow a same-named source. Explicit paths
+            // may omit the suffix; a .jet file can also fail at read time.
+            if !word.ends_with(".jet") && !word.contains("/") { return KitAllocCommand{} }
+            path: if word.starts_with("/") { word.copy() } else { files.join(cwd, word) }
+            directory: files.is_dir(path)
+            if !word.ends_with(".jet") && !directory && !files.is_file(path) && !files.exists("{path}.jet") { return KitAllocCommand{} }
+            command.verb = "run"
+            command.insert_at = index
+            command.targets.push(word.copy())
+            shorthand = true
+            // Only a file forwards every following switch to the program.
+            if !directory { break }
+            if separator_value { return KitAllocCommand{} }
+            skip
+        }
+        if command.verb != "run" || command.targets.len() == 0 { command.targets.push(word.copy()) }
+    }
+    if !shorthand && (help || listen) { return KitAllocCommand{} }
+    if command.verb == "run" && preview {
+        if command.targets.len() == 0 { return KitAllocCommand{} }
+        target: command.targets[0]
+        path: if target.starts_with("/") { target.copy() } else { files.join(cwd, target) }
+        // Remote runs and native C sources dispatch before local inspection.
+        local: shorthand || (!target.contains("://") && (target.ends_with(".jet") || files.exists(path) || files.exists("{path}.jet")))
+        if local && !kit_steps_is_c_source(target) {
+            return KitAllocCommand{}
+        }
+    }
+    command
+}
+
+// Resolve the actual command after injection, never a program argument or the
+// setting of another step. `jet test` has its own per-test records channel.
+kit_steps_checked_command: fn(argv: [String], jet: String, verb: String) -> Bool {
+    command: kit_steps_alloc_command(argv, jet)
+    command.verb == verb && command.checked && !command.unchecked
+}
+
+// Program launches owed by this case and tier, not allocation counters.
+// A checked launch owes a sweep until a validated fatal control replaces it.
+KitAllocExpected: struct {
+    complete: Int{0},
+    fatal: Int{0},
+    unchecked: Int{0},
+}
+
+kit_steps_expect_witness: fn(expected: ^KitAllocExpected, witness: String?) {
+    if witness == .Val(path) {
+        if path == "" { expected.unchecked += 1 } else { expected.complete += 1 }
+    }
+}
+
+KitAllocWitness: enum {
+    Unchecked,
+    Fatal,
+    Missing(String),
+    Incomplete,
+    Invalid,
+    Complete(KitAllocCounts),
+}
+
+// Failure policy never discards the observation, even for an owned leak.
+kit_steps_witness_issue: fn(witness: KitAllocWitness) -> String {
+    if witness == {
+        .Unchecked | .Fatal -> ""
+        .Missing(reason) -> "missing or unreadable checked allocation witness: {reason}"
+        .Incomplete -> "incomplete checked allocation witness"
+        .Invalid -> "invalid or incomplete checked allocation witness"
+        .Complete(counts) -> {
+            if !kit_steps_valid_counts(counts) { return "invalid checked allocation witness: negative counter" }
+            if counts.owned == 0 && counts.handles == 0 && counts.cycles == 0 { return "" }
+            "checked allocation witness: {counts.owned} owned blocks, {counts.handles} unreleased handles, {counts.cycles} Shared cycles ({counts.unmanaged} unmanaged blocks)"
+        }
+    }
+}
+
+// Record once at child completion, not on each use of the last receipt.
+// Keep each sweep separately: a later zero cannot mask a missing sweep,
+// and adding individually valid counters could overflow.
+kit_steps_record_witness: fn(witnesses: ^[KitAllocWitness], expected: ^KitAllocExpected, run: ^^Run, witness: String?, direct: Bool) -> Run {
+    path: witness.copy() ?? return run
+    // No program ran: preserve the driver's receipt without inventing an
+    // unchecked execution. Any record that exists must still be validated.
+    if direct && kit_steps_driver_refusal(run) && (path == "" || files.stat(path) == .Err(.NotFound(_))) {
+        if path == "" { expected.unchecked -= 1 } else { expected.complete -= 1 }
+        return run
+    }
+    result: kit_steps_check_witness(^^run, path)
+    if path != "" && result.allocation == .Fatal {
+        expected.complete -= 1
+        expected.fatal += 1
+    }
+    witnesses.push(result.allocation.copy())
+    result
+}
 }

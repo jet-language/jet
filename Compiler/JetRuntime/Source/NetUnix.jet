@@ -16,7 +16,7 @@ net_unix_path_refused: fn(status: I64, operation: I64, path: I64, error: I64) ->
     // std.fs.remove_file(path) first; its failure is ignored.
     if (net_unix_path_status(path) != HOST_UNIX_PATH_NUL) {
         name: fd_c_path(path)
-        ^_: host_sys_unlink(name)
+        ^_: host_sys_unlink(HostSysPath{address: name}, HOST_SYS_PROGRAM)
         fd_c_path_drop(name, path)
     }
     scratch: jet_rt_alloc(I64{32}, I64{8})
@@ -387,11 +387,20 @@ net_unix_send_fds_once: fn(stream: I64, data_value: I64, length: I64, fds: I64, 
             ^fds: I64{0}
             ^refused: false
             control: net_word(scratch, I64{40})
+            control_limit: net_unix_fd_space(NET_UNIX_MAX_FDS)
+            ^control_ok: true
+            if (control < I64{0} || control > control_limit) {
+                refused = true
+                control_ok = false
+            }
             ^at: I64{0}
-            loop wrapping(at + I64{16}) <= control {
+            loop control_ok && control - at >= (I64{16}) {
                 header: wrapping(scratch + I64{72} + at)
                 size: net_word(header, I64{0})
-                if (size < I64{16}) { break }
+                if (size < I64{16} || size > control - at) {
+                    refused = true
+                    break
+                }
                 if (net_load_uint(wrapping(header + I64{8}), I64{4}) == I64{1} && net_load_uint(wrapping(header + I64{12}), I64{4}) == I64{1}) {
                     carried: (size - I64{16}) /% I64{4}
                     ^index: I64{0}
@@ -400,7 +409,7 @@ net_unix_send_fds_once: fn(stream: I64, data_value: I64, length: I64, fds: I64, 
                         filed: if (truncated || refused || fds >= NET_UNIX_MAX_FDS) { I64{-1} } else { host_descriptor_insert(descriptor, I64{0}, I64{0}) }
                         if (filed < I64{0}) {
                             refused = true
-                            ^_: host_sys_close(descriptor)
+                            ^_: host_sys_call_close(HostSysFd{number: descriptor}, HOST_SYS_PROGRAM)
                         } else {
                             net_store_uint(wrapping(bytes + total), I64{8}, filed)
                             total += I64{8}
@@ -409,7 +418,9 @@ net_unix_send_fds_once: fn(stream: I64, data_value: I64, length: I64, fds: I64, 
                         index += I64{1}
                     }
                 }
-                at = wrapping(at + ((size + I64{7}) & I64{-8}))
+                step: (size + I64{7}) & I64{-8}
+                if (step > control - at) { break }
+                at += step
             }
             if (truncated || refused) {
                 // Retire the tokens already filed for this message too.
@@ -451,7 +462,7 @@ net_unix_fd_option: fn(descriptor: I64, option: I64) -> I64 {
     thread_zero(scratch, I64{16})
     net_store_uint(wrapping(scratch + I64{8}), I64{4}, I64{4})
     // Private scratch lends one native int and its 4B socklen.
-    result: host_sys_getsockopt(descriptor, I64{1}, option, scratch, scratch + I64{8})
+    result: host_sys_getsockopt(HostSysFd{number: descriptor}, I64{1}, option, HostSysOutput{address: scratch}, HostSysInOut{address: scratch + I64{8}})
     value: net_load_uint(scratch, I64{4})
     jet_rt_free(scratch, I64{16}, I64{8})
     if (result < I64{0}) { I64{-1} } else { value }
@@ -511,7 +522,7 @@ priv jet_rt_net_inherited_init: fn() {
     rt_text_bytes_copy(path_buf, rt_text_data(path_text), path_len)
     net_store_uint(wrapping(path_buf + path_len), I64{1}, I64{0})
     ^env_fd: I64{-4}
-    loop env_fd == (I64{-4}) { env_fd = host_sys_openat(I64{-100}, path_buf, I64{524288}, I64{0}) }
+    loop env_fd == (I64{-4}) { env_fd = host_sys_call_openat(HostSysFd{number: I64{-100}}, HostSysPath{address: path_buf}, I64{524288}, I64{0}, HOST_SYS_PROGRAM) }
     jet_rt_free(path_buf, path_len + I64{1}, I64{8})
     if (env_fd < I64{0}) { return }
     ^cap: I64{4096}
@@ -528,11 +539,11 @@ priv jet_rt_net_inherited_init: fn() {
             cap = next_cap
         }
         ^got: I64{-4}
-        loop got == (I64{-4}) { got = host_sys_read(env_fd, wrapping(buf + total), cap - total) }
+        loop got == (I64{-4}) { got = host_sys_call_read(HostSysFd{number: env_fd}, HostSysBuffer{address: wrapping(buf + total), length: cap - total}, HOST_SYS_PROGRAM) }
         if (got <= I64{0}) { break }
         total += got
     }
-    ^_: host_sys_close(env_fd)
+    ^_: host_sys_call_close(HostSysFd{number: env_fd}, HOST_SYS_PROGRAM)
     pid_key: rt_static_text("LISTEN_PID=")
     fds_key: rt_static_text("LISTEN_FDS=")
     ^listen_pid: I64{-1}
@@ -549,15 +560,15 @@ priv jet_rt_net_inherited_init: fn() {
         pos = end + I64{1}
     }
     jet_rt_free(buf, cap, I64{8})
-    if (listen_pid != host_sys_getpid() || listen_fds <= I64{0}) { return }
+    if (listen_pid != host_sys_getpid(HOST_SYS_PROGRAM) || listen_fds <= I64{0}) { return }
     count: if (listen_fds > NET_INHERITED_CAP) { NET_INHERITED_CAP } else { listen_fds }
     entries: jet_rt_alloc(count * I64{8}, I64{8})
     ^at: I64{0}
     loop at < count {
         fd: I64{3} + at
-        flags: host_sys_fcntl(fd, I64{1}, I64{0})
+        flags: host_sys_call_fcntl(HostSysFd{number: fd}, I64{1}, I64{0}, HOST_SYS_PROGRAM)
         if (flags >= I64{0}) {
-            ^_: host_sys_fcntl(fd, I64{2}, flags | I64{1})
+            ^_: host_sys_call_fcntl(HostSysFd{number: fd}, I64{2}, flags | I64{1}, HOST_SYS_PROGRAM)
             net_put(entries, at * I64{8}, fd)
         } else {
             net_put(entries, at * I64{8}, I64{-1})
@@ -616,7 +627,7 @@ net_inherited_claim: fn(index: I64, expected_fd: I64) -> Bool {
         fd: net_word(entries, at * I64{8})
         if (fd >= I64{0}) {
             net_put(entries, at * I64{8}, I64{-1})
-            ^_: host_sys_close(fd)
+            ^_: host_sys_call_close(HostSysFd{number: fd}, HOST_SYS_PROGRAM)
         }
         at += I64{1}
     }
@@ -641,10 +652,10 @@ net_inherited_claim: fn(index: I64, expected_fd: I64) -> Bool {
         jet_rt_string_builder_push(message, rt_static_text(" is not a listening Unix stream socket"))
         return net_route_fail_built(NET_ERROR_INVALID_INPUT, operation, I64{0}, message, I64{0}, error)
     }
-    ^status: host_sys_fcntl(descriptor, I64{2}, I64{1})
+    ^status: host_sys_call_fcntl(HostSysFd{number: descriptor}, I64{2}, I64{1}, HOST_SYS_PROGRAM)
     if (status >= I64{0}) {
-        flags: host_sys_fcntl(descriptor, I64{3}, I64{0})
-        status = if (flags < I64{0}) { flags } else { host_sys_fcntl(descriptor, I64{4}, flags | I64{2048}) }
+        flags: host_sys_call_fcntl(HostSysFd{number: descriptor}, I64{3}, I64{0}, HOST_SYS_PROGRAM)
+        status = if (flags < I64{0}) { flags } else { host_sys_call_fcntl(HostSysFd{number: descriptor}, I64{4}, flags | I64{2048}, HOST_SYS_PROGRAM) }
     }
     if (status < I64{0}) { return net_route_errno(operation, I64{0}, -status, error) }
     if !net_inherited_claim(index, descriptor) {
@@ -751,7 +762,7 @@ net_unix_wait: fn(stream: I64, wake: I64, limit: I64, output: I64, error: I64) -
             // The FD72 lock keeps the stream's descriptor live and unreused for
             // the whole ppoll; the caller's Fd keeps the wake descriptor open;
             // scratch lends the pollfds and timespec.
-            ready = host_sys_ppoll(scratch, I64{2}, if (left < I64{0}) { I64{0} } else { wrapping(scratch + I64{16}) }, I64{0}, I64{8})
+            ready = host_sys_ppoll(HostSysArray{address: scratch, count: I64{2}}, HostSysInOut{address: if (left < I64{0}) { I64{0} } else { wrapping(scratch + I64{16}) }}, HostSysBytes{address: I64{0}, length: I64{8}})
         }
         fd_unlock(state)
         if (ready == I64{-4}) { skip }

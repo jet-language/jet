@@ -20,195 +20,49 @@ use {
     cli_sys: core.sys
     cli_term: core.term
     cli_time: core.time
-    jet_canvas.[
-        CanvasEdit,
-        CanvasHostEdit,
-        CanvasHostState,
-        CanvasProjectFile,
-        canvas_debug_answer,
-        canvas_debug_sessions,
-        canvas_graph_projection,
-        canvas_host_app,
-        canvas_host_bound,
-        canvas_host_edit_applied,
-        canvas_host_edit_refuse_operation,
-        canvas_host_new,
-        canvas_host_project_answer,
-        canvas_host_publish_failure,
-        canvas_host_publish_graph,
-        canvas_host_publish_project,
-        canvas_host_tick,
-        canvas_host_url,
-        canvas_host_url_host,
-        read_source_without_symlinks,
-        source_revision,
-    ]
-    jet_driver.[
-        JetDriverAuthorizedSourceSnapshot,
-        JetDriverCompileMode,
-        JetDriverCompileResult,
-        JetDriverVerbOutput,
-        JET_DRIVER_EXIT_USAGE,
-        JET_DRIVER_EXIT_USER_ERROR,
-        jet_driver_present_diagnostics,
-    ]
-    jet_devserver.[apply_project_transaction_json, apply_transaction_json]
+    canvas_edit: jet_canvas.canvas_edit
+    shared4: jet_driver.shared4
+    schema_api: jet_devserver.schema_api
     jet_environment_names.[ENV_JET_CANVAS_BROWSER]
-    jet_foundation.[diagnostic_render_all, foundation_json_parse, foundation_parse_protocol_json_with_limit]
+    render: jet_foundation.render
+}
+use {
+    canvas: jet_canvas.common
+    canvas_debug_session: jet_canvas.canvas_debug_session
+    canvas_host: jet_canvas.canvas_host
+    graph_projection: jet_canvas.graph_projection
+    protocol_json: jet_foundation.protocol_json
+    source_model: jet_canvas.source_model
+    verbs: jet_driver.verbs
 }
 
 // The dev loop checks the sources for a change every this many clock ticks.
-JET_CLI_CANVAS_STAMP_TICKS: 3
+CANVAS_STAMP_TICKS: 3
 
 // The stop reason of a Ctrl-C (the SIGINT handler of jet_cli_dev_canvas_loop).
-JET_CLI_CANVAS_INTERRUPTED: "interrupted"
-
-// The plan of `jet dev <file> --canvas`: its own flags, the project
-// environment boundary, then the entry check `jet dev` makes. A refused check
-// (a missing file among them) is the plan, and no Canvas starts.
-jet_cli_dev_canvas_plan: fn(jet_argv: [String], args: [String], color: Bool, quiet: Bool, threads: Int?) -[FS, Env, Exec, Net, State.Read, State.Replace]> JetCLIPlan {
-    loop argument in jet_cli_flag_words(jet_argv) {
-        head: jet_cli_flag_name(argument)
-        if head == "--canvas" || head == "--canvas-host" || head == "--canvas-port" || jet_cli_run_control(head, "dev") {
-            skip
-        }
-        if !jet_cli_is_known_flag(head) { return jet_cli_unknown_flag(head, "dev", color) }
-        return jet_cli_not_ported("dev {head}", color)
-    }
-    host: jet_cli_option_value(jet_argv, "--canvas-host") ?? "127.0.0.1"
-    if host == "" || host.starts_with("-") {
-        return jet_cli_fail("E2104", "`--canvas-host` needs a host name or address", jet_cli_why("E2104"), "write `--canvas-host 127.0.0.1`, or leave it out to listen on loopback", color, JET_DRIVER_EXIT_USAGE)
-    }
-    port: jet_cli_dev_canvas_port(jet_argv) ?? return jet_cli_fail("E2104", "`--canvas-port` needs a TCP port number from 0 to 65535", jet_cli_why("E2104"), "write `--canvas-port 8080`, or leave it out to let the Canvas listener choose a port", color, JET_DRIVER_EXIT_USAGE)
-    target: if args.len() > 1 { args[1].copy() } else { "." }
-    if jet_cli_env_boundary_refusal(target, jet_argv, color) == .Val(refusal) { return refusal }
-    entry: jet_cli_check(jet_argv, args, "dev", color, quiet, threads, false)
-    if entry == .Check(file, source, _, _, _, _, notice, _, _, _, _, _, _, _) {
-        return JetCLIPlan.DevCanvas{file: file, source: source, color: color, host: host, port: port, notice: notice}
-    }
-    entry
-}
+CANVAS_INTERRUPTED: "interrupted"
 
 // `--canvas-port`: 0 when absent, None when it is not a TCP port number.
-jet_cli_dev_canvas_port: fn(jet_argv: [String]) -> Int? {
-    word: jet_cli_option_value(jet_argv, "--canvas-port") ?? return Val(0)
+dev_canvas_port: fn(jet_argv: [String]) -> Int? {
+    word: shared5.option_value(jet_argv, "--canvas-port") ?? return Val(0)
     port: Int.parse(word) !! return None
     if port < 0 || port > 65535 || "{port}" != word { return None }
     Val(port)
-}
-
-// `--canvas-host` or `--canvas-port` on a `jet dev` without `--canvas`: a
-// listener flag with no Canvas to listen for is refused, never ignored.
-jet_cli_dev_canvas_flag_alone: fn(jet_argv: [String], color: Bool) -> JetCLIPlan? {
-    loop argument in jet_cli_flag_words(jet_argv) {
-        if argument != "--canvas-host" && argument != "--canvas-port" { skip }
-        value: jet_cli_option_value(jet_argv, argument) ?? ""
-        return Val(jet_cli_fail("E2104", "`{argument}` is only valid with `jet dev --canvas`", jet_cli_why("E2104"), "add `--canvas`: `jet dev <file.jet> --canvas {argument} {value}`", color, JET_DRIVER_EXIT_USAGE))
-    }
-    None
-}
-
-// The Canvas session of `jet dev <file> --canvas`: the first check and
-// projection, the listener, then the dev clock (an 80 ms tick that ages the
-// session's clients and answers the transactions and debug requests taken
-// since the last tick) and the change watch until the server stops. The
-// debug sessions end with it.
-jet_cli_dev_canvas_loop: fn(file: String, color: Bool, host: String, port: Int) -> JetDriverVerbOutput Err! {
-    parent: jet_cli_parent(file) ?? "."
-    root: jet_cli_manifest_root(parent) ?? parent
-    source_id: jet_cli_dev_canvas_source_id(root, file)
-    fix: "pass a free port with `--canvas-port N`, or leave `--canvas-port` out to let the Canvas listener choose one"
-    state: canvas_host_new(file, source_id, host) !! return JetDriverVerbOutput{stdout: "", stderr: jet_cli_report("E2105", err.message, jet_cli_why("E2105"), "run `jet dev {file} --canvas` again", color), exit_code: JET_DRIVER_EXIT_USER_ERROR}
-    ^stamp: jet_cli_dev_stamp(root, [String]{})
-    jet_cli_dev_canvas_project(state, file, source_id)!
-    listen: "{canvas_host_url_host(host)}:{port}"
-    { sender: edits, receiver: taken }: channel<CanvasHostEdit>()
-    bound: canvas_host_app(state, edits)!.bind(listen) !! return JetDriverVerbOutput{stdout: "", stderr: jet_cli_report("E2105", "couldn't listen for Canvas on {listen}: {err:Debug}", jet_cli_why("E2105"), fix, color), exit_code: JET_DRIVER_EXIT_USER_ERROR}
-    address: bound.local_addr() !! listen
-    parts: address.split(":").to_list()
-    canvas_host_bound(state, Int.parse(parts[parts.len() - 1]) !! port)
-    url: canvas_host_url(state)
-    cli_term.print("Canvas: {url}")
-    if jet_cli_dev_canvas_open_browser(url) == .Val(failure) {
-        cli_term.eprint(jet_cli_report("E2105", "Canvas browser launch failed: {failure}", jet_cli_why("E2105"), "open `{url}` in a browser, or set JET_CANVAS_BROWSER to a browser command", color))
-        jet_cli_status_line("Canvas: {url}")
-    }
-    stop: Shared{JetCLIDevWebState{stopped: None}}
-    // Ctrl-C stops the session itself, so it works where the process started
-    // with SIGINT ignored (a background job's): the dev clock sees the stop,
-    // ends the debug sessions and their programs, and exits 130.
-    cli_sys.on_interrupt(fn() {
-        jet_cli_dev_web_stop(stop, JET_CLI_CANVAS_INTERRUPTED)
-    })
-    ^debugs: canvas_debug_sessions(cli_sys.executable())
-    ^profiles: jet_cli_canvas_profiles()
-    ^previews: jet_cli_canvas_previews()
-    dev_canvas: #Task(.Group) {
-        serving: #Task {
-            if bound.serve() == {
-                .Ok(_) -> jet_cli_dev_web_stop(stop, "the Canvas server shut down")
-                .Err(error) -> jet_cli_dev_web_stop(stop, "{error:Debug}")
-            }
-        }
-        jet_cli_status_line("jet dev: watching {root} (Ctrl-C to stop)")
-        ^ticks: 0
-        loop jet_cli_dev_web_stopped(stop) == None {
-            cli_time.sleep(80ms)
-            canvas_host_tick(state)
-            // A transaction's own write is not a change to check again.
-            loop {
-                edit: taken.try_receive() ?? break
-                if edit.route == .Debug {
-                    canvas_debug_answer(^debugs, jet_cli_canvas_debug_host(), state, file, source_id, edit)!
-                    skip
-                }
-                if edit.route == .Profile {
-                    jet_cli_canvas_profile_answer(^profiles, file, source_id, edit)!
-                    skip
-                }
-                if edit.route == .Preview {
-                    jet_cli_canvas_preview_answer(^previews, file, source_id, edit)!
-                    skip
-                }
-                written: if edit.route == .ProjectTransaction { jet_cli_dev_canvas_project_transact(state, file, source_id, edit)! } else { jet_cli_dev_canvas_transact(state, file, source_id, edit)! }
-                if written {
-                    stamp = jet_cli_dev_stamp(root, [String]{})
-                }
-            }
-            ticks += 1
-            if ticks % JET_CLI_CANVAS_STAMP_TICKS != 0 { skip }
-            now: jet_cli_dev_stamp(root, [String]{})
-            if now == stamp { skip }
-            stamp = now
-            jet_cli_status_line("jet dev: change detected, checking again")
-            jet_cli_dev_canvas_project(state, file, source_id)!
-        }
-        if jet_cli_dev_web_stopped(stop) == .Val(reason) && reason == JET_CLI_CANVAS_INTERRUPTED {
-            debugs.release_all()
-            profiles.release()
-            cli_process.exit(130)
-        }
-        serving.join().drop("the Canvas server's stop is reported from its state")
-    }
-    debugs.release_all()
-    profiles.release()
-    reason: jet_cli_dev_web_stopped(stop) ?? "the Canvas server stopped"
-    JetDriverVerbOutput{stdout: "", stderr: jet_cli_report("E2105", "the Canvas on http://{address}/ stopped: {reason}", jet_cli_why("E2105"), fix, color), exit_code: JET_DRIVER_EXIT_USER_ERROR}
 }
 
 // Open the Canvas page in a browser: `JET_CANVAS_BROWSER`, else `BROWSER`,
 // else the platform's opener, given the URL as its one argument. The browser
 // runs on its own; a launch that fails answers why, and the session serves
 // on.
-jet_cli_dev_canvas_open_browser: fn(url: String) -[Env, Exec]> String? {
-    if cli_process.cmd([String]{jet_cli_dev_canvas_browser(), url.copy()}).detached().spawn() == {
+dev_canvas_open_browser: fn(url: String) -[Env, Exec]> String? {
+    if cli_process.cmd([String]{dev_canvas_browser(), url.copy()}).detached().spawn() == {
         // copy: the argv owns its words
         .Ok(_) -> None
         .Err(error) -> Val("{error:Debug}")
     }
 }
 
-jet_cli_dev_canvas_browser: fn() -[Env]> String {
+dev_canvas_browser: fn() -[Env]> String {
     if cli_sys.get(ENV_JET_CANVAS_BROWSER) == .Val(explicit) && explicit != "" { return explicit }
     if cli_sys.get("BROWSER") == .Val(preferred) && preferred != "" { return preferred }
     os: cli_sys.name()
@@ -221,7 +75,7 @@ jet_cli_dev_canvas_browser: fn() -[Env]> String {
 }
 
 // The entry's path from the project root, the id Canvas names its source by.
-jet_cli_dev_canvas_source_id: fn(root: String, file: String) -[FS]> String {
+dev_canvas_source_id: fn(root: String, file: String) -[FS]> String {
     ^full: cli_files.realpath(file) !! file.copy()
     base: cli_files.realpath(root) !! root.copy()
     if !full.starts_with("{base}/") { return file.copy() }  // copy: an entry outside the project root is named by its own path
@@ -232,41 +86,41 @@ jet_cli_dev_canvas_source_id: fn(root: String, file: String) -[FS]> String {
 // Check the entry as `jet inspect semindex` does (Doc mode) and publish its
 // graph, or the failed check. A refused compile (the entry or its package
 // cannot be read) carries its rendered report, and the status names E2105.
-jet_cli_dev_canvas_project: fn(state: Shared<CanvasHostState>, file: String, source_id: String) Err! {
+dev_canvas_project: fn(state: Shared<canvas.HostState>, file: String, source_id: String) Err! {
     watch: cli_time.start()
-    compiled: jet_cli_compile_file(file, false, None, JetDriverCompileMode.Doc)!
+    compiled: shared5.compile_file(file, false, None, shared4.CompileMode.Doc)!
     if compiled == {
         .Refused(refusal) -> {
             src: cli_files.read(file) !! ""
-            canvas_host_publish_failure(state, source_revision(src), "E2105", refusal.stderr, watch.elapsed_millis())
+            canvas_host.publish_failure(state, source_model.source_revision(src), "E2105", refusal.stderr, watch.elapsed_millis())
         }
         .Compiled(result, snapshot) -> {
-            checked_src: jet_cli_snapshot_entry_source(snapshot) ?? ""
-            checked_revision: source_revision(checked_src)
-            jet_cli_dev_canvas_publish_project(state, snapshot)
-            jet_cli_dev_canvas_publish(state, file, source_id, checked_src, checked_revision, result, snapshot, watch.elapsed_millis())
+            checked_src: shared5.snapshot_entry_source(snapshot) ?? ""
+            checked_revision: source_model.source_revision(checked_src)
+            dev_canvas_publish_project(state, snapshot)
+            dev_canvas_publish(state, file, source_id, checked_src, checked_revision, result, snapshot, watch.elapsed_millis())
         }
     }
 }
 
-jet_cli_dev_canvas_publish: fn(state: Shared<CanvasHostState>, file: String, source_id: String, src: String, revision: String, result: JetDriverCompileResult, snapshot: JetDriverAuthorizedSourceSnapshot, checked_ms: Int) {
-    errors: jet_cli_errors(result.diagnostics)
+dev_canvas_publish: fn(state: Shared<canvas.HostState>, file: String, source_id: String, src: String, revision: String, result: shared4.CompileResult, snapshot: shared4.AuthorizedSourceSnapshot, checked_ms: Int) {
+    errors: shared5.errors2(result.diagnostics)
     if errors.len() > 0 {
-        diagnostics: jet_driver_present_diagnostics(result.diagnostics, snapshot, result.generated_source_files)
-        canvas_host_publish_failure(state, revision, errors[0].code, diagnostic_render_all(file, src, diagnostics, false), checked_ms)
+        diagnostics: verbs.present_diagnostics(result.diagnostics, snapshot, result.generated_source_files)
+        canvas_host.publish_failure(state, revision, errors[0].code, render.diagnostic_render_all(file, src, diagnostics, false), checked_ms)
         return
     }
     if result.internal_problem == .Val(problem) {
-        canvas_host_publish_failure(state, revision, "E2105", "the Jet compiler stopped on `{file}`: {problem}", checked_ms)
+        canvas_host.publish_failure(state, revision, "E2105", "the Jet compiler stopped on `{file}`: {problem}", checked_ms)
         return
     }
-    projection: canvas_graph_projection(source_id, src, result.doc_modules, result.entry_module_identity, jet_cli_checked_semindex(result), name_ledger: result.doc_name_ledger)
-    canvas_host_publish_graph(state, revision, projection.json, checked_ms)
+    projection: graph_projection.graph_projection(source_id, src, result.doc_modules, result.entry_module_identity, shared5.checked_semindex(result), name_ledger: result.doc_name_ledger)
+    canvas_host.publish_graph(state, revision, projection.json, checked_ms)
 }
 
 // The project document of the entry's source root: every source the compile
 // read there, and the root's lock when it has one.
-jet_cli_dev_canvas_publish_project: fn(state: Shared<CanvasHostState>, snapshot: JetDriverAuthorizedSourceSnapshot) {
+dev_canvas_publish_project: fn(state: Shared<canvas.HostState>, snapshot: shared4.AuthorizedSourceSnapshot) {
     ^found: -1
     loop index in 0..<snapshot.roots.len() {
         if snapshot.roots[index].identity == snapshot.entry_root_identity {
@@ -278,7 +132,7 @@ jet_cli_dev_canvas_publish_project: fn(state: Shared<CanvasHostState>, snapshot:
         return
     }
     root: snapshot.roots[found]
-    ^files: [CanvasProjectFile]{}
+    ^files: [canvas_edit.ProjectFile]{}
     loop file in root.files {
         kind: if file.relative_path == {
             "package.jet" | "pkg.jet" -> "package"
@@ -286,14 +140,14 @@ jet_cli_dev_canvas_publish_project: fn(state: Shared<CanvasHostState>, snapshot:
             "env.jet" -> "env"
             else -> "source"
         }
-        files.push(CanvasProjectFile{path: file.relative_path.copy(), revision: source_revision(file.source), kind: kind})  // copy: the document keeps its own path
+        files.push(canvas_edit.ProjectFile{path: file.relative_path.copy(), revision: source_model.source_revision(file.source), kind: kind})  // copy: the document keeps its own path
     }
     if cli_files.read("{root.canonical_path}/.jet/lock") == .Ok(lock) {
-        files.push(CanvasProjectFile{path: ".jet/lock", revision: source_revision(lock), kind: "lock"})
+        files.push(canvas_edit.ProjectFile{path: ".jet/lock", revision: source_model.source_revision(lock), kind: "lock"})
     }
     prefix: "{root.canonical_path}/"
     entry: if snapshot.entry_path.starts_with(prefix) { snapshot.entry_path.slice(prefix.len(), snapshot.entry_path.len()) } else { snapshot.entry_path.copy() }  // copy: an entry outside its root is named by its own path
-    canvas_host_publish_project(state, root.canonical_path, entry, files)
+    canvas_edit.host_publish_project(state, root.canonical_path, entry, files)
 }
 
 // Apply one Canvas source transaction through the Canvas machine API
@@ -303,18 +157,18 @@ jet_cli_dev_canvas_publish_project: fn(state: Shared<CanvasHostState>, snapshot:
 // against. A preview writes nothing. The graph is projected again before a
 // written transaction is answered. The answer is whether the entry was
 // written.
-jet_cli_dev_canvas_transact: fn(state: Shared<CanvasHostState>, file: String, source_id: String, taken: CanvasHostEdit) -> Bool Err! {
-    before: read_source_without_symlinks(file) !! ""
-    edit: jet_cli_dev_canvas_edit_meta(taken, before)
-    if apply_transaction_json(JetCLILSPChecker{}, file, taken.body) == {
+dev_canvas_transact: fn(state: Shared<canvas.HostState>, file: String, source_id: String, taken: canvas.HostEdit) -> Bool Err! {
+    before: source_model.read_source_without_symlinks(file) !! ""
+    edit: dev_canvas_edit_meta(taken, before)
+    if schema_api.apply_transaction_json(shared5.JetCLILSPChecker{}, file, taken.body) == {
         .Err(refusal) -> {
-            canvas_host_edit_refuse_operation(state, edit, jet_cli_dev_canvas_unwrap_payload(refusal.message))
+            canvas_edit.host_edit_refuse_operation(state, edit, dev_canvas_unwrap_payload(refusal.message))
             false
         }
         .Ok(answer) -> {
-            written: (read_source_without_symlinks(file) !! edit.before.copy()) != edit.before  // copy: an unreadable entry counts as unwritten
-            if written { jet_cli_dev_canvas_project(state, file, source_id)! }
-            canvas_host_edit_applied(state, edit, jet_cli_dev_canvas_unwrap_payload(answer))!
+            written: (source_model.read_source_without_symlinks(file) !! edit.before.copy()) != edit.before  // copy: an unreadable entry counts as unwritten
+            if written { dev_canvas_project(state, file, source_id)! }
+            canvas_edit.host_edit_applied(state, edit, dev_canvas_unwrap_payload(answer))!
             written
         }
     }
@@ -327,32 +181,32 @@ jet_cli_dev_canvas_transact: fn(state: Shared<CanvasHostState>, file: String, so
 // revisions of the files it touches before it writes. The graph is projected
 // again before a written transaction is answered. The answer is whether the
 // entry was written.
-jet_cli_dev_canvas_project_transact: fn(state: Shared<CanvasHostState>, file: String, source_id: String, taken: CanvasHostEdit) -> Bool Err! {
-    before: read_source_without_symlinks(file) !! ""
-    if apply_project_transaction_json(JetCLILSPChecker{}, file, taken.body) == {
+dev_canvas_project_transact: fn(state: Shared<canvas.HostState>, file: String, source_id: String, taken: canvas.HostEdit) -> Bool Err! {
+    before: source_model.read_source_without_symlinks(file) !! ""
+    if schema_api.apply_project_transaction_json(shared5.JetCLILSPChecker{}, file, taken.body) == {
         .Err(refusal) -> {
-            canvas_host_project_answer(state, taken, false, jet_cli_dev_canvas_unwrap_payload(refusal.message))!
+            canvas_edit.host_project_answer(state, taken, false, dev_canvas_unwrap_payload(refusal.message))!
             false
         }
         .Ok(answer) -> {
-            written: (read_source_without_symlinks(file) !! before.copy()) != before  // copy: an unreadable entry counts as unwritten
-            if written { jet_cli_dev_canvas_project(state, file, source_id)! }
-            canvas_host_project_answer(state, taken, true, jet_cli_dev_canvas_unwrap_payload(answer))!
+            written: (source_model.read_source_without_symlinks(file) !! before.copy()) != before  // copy: an unreadable entry counts as unwritten
+            if written { dev_canvas_project(state, file, source_id)! }
+            canvas_edit.host_project_answer(state, taken, true, dev_canvas_unwrap_payload(answer))!
             written
         }
     }
 }
 
 // Receipt metadata for one incoming source transaction.
-jet_cli_dev_canvas_edit_meta: fn(taken: CanvasHostEdit, before: String) -> CanvasEdit {
-    parsed: foundation_json_parse(taken.body) !! Dyn.Null
-    op: jet_cli_dev_canvas_json_text(parsed, "op") ?? ""
-    revision: jet_cli_dev_canvas_json_text(parsed, "revision") ?? ""
-    client: jet_cli_dev_canvas_json_text(parsed, "client_id") ?? ""
-    CanvasEdit{op: op, revision: revision, client: client, before: before.copy(), format: false, reply: taken.reply.copy()}
+dev_canvas_edit_meta: fn(taken: canvas.HostEdit, before: String) -> canvas_edit.Edit {
+    parsed: protocol_json.json_parse(taken.body) !! Dyn.Null
+    op: dev_canvas_json_text(parsed, "op") ?? ""
+    revision: dev_canvas_json_text(parsed, "revision") ?? ""
+    client: dev_canvas_json_text(parsed, "client_id") ?? ""
+    canvas_edit.Edit{op: op, revision: revision, client: client, before: before.copy(), format: false, reply: taken.reply.copy()}
 }
 
-jet_cli_dev_canvas_json_text: fn(value: Dyn, key: String) -> String? {
+dev_canvas_json_text: fn(value: Dyn, key: String) -> String? {
     if value == .Object(fields) {
         loop field in fields {
             if field.key == key && field.value == .Text(text) {
@@ -365,8 +219,8 @@ jet_cli_dev_canvas_json_text: fn(value: Dyn, key: String) -> String? {
 
 // Unwraps the `canvas` payload from a `SchemaAPI` machine envelope so the host
 // wraps it once in its session-bearing `jet.report/v1` response.
-jet_cli_dev_canvas_unwrap_payload: fn(envelope: String) -> String {
-    parsed: foundation_parse_protocol_json_with_limit(envelope, 16777216) ?? return envelope.copy()
+dev_canvas_unwrap_payload: fn(envelope: String) -> String {
+    parsed: protocol_json.parse_protocol_json_with_limit(envelope, 16777216) ?? return envelope.copy()
     if parsed == .Object(fields) {
         loop field in fields {
             if field.key == "canvas" {
@@ -376,4 +230,131 @@ jet_cli_dev_canvas_unwrap_payload: fn(envelope: String) -> String {
         }
     }
     envelope.copy()
+}
+
+shared5: module {
+// The plan of `jet dev <file> --canvas`: its own flags, the project
+// environment boundary, then the entry check `jet dev` makes. A refused check
+// (a missing file among them) is the plan, and no Canvas starts.
+dev_canvas_plan: fn(jet_argv: [String], args: [String], color: Bool, quiet: Bool, threads: Int?) -[FS, Env, Exec, Net, State.Read, State.Replace]> Plan4 {
+    loop argument in flag_words(jet_argv) {
+        head: flag_name(argument)
+        if head == "--canvas" || head == "--canvas-host" || head == "--canvas-port" || run_control(head, "dev") {
+            skip
+        }
+        if !is_known_flag(head) { return unknown_flag(head, "dev", color) }
+        return not_ported2("dev {head}", color)
+    }
+    host: option_value(jet_argv, "--canvas-host") ?? "127.0.0.1"
+    if host == "" || host.starts_with("-") {
+        return fail2("E2104", "`--canvas-host` needs a host name or address", why3("E2104"), "write `--canvas-host 127.0.0.1`, or leave it out to listen on loopback", color, verbs.EXIT_USAGE2)
+    }
+    port: dev_canvas_port(jet_argv) ?? return fail2("E2104", "`--canvas-port` needs a TCP port number from 0 to 65535", why3("E2104"), "write `--canvas-port 8080`, or leave it out to let the Canvas listener choose a port", color, verbs.EXIT_USAGE2)
+    target: if args.len() > 1 { args[1].copy() } else { "." }
+    if refusal3(target, jet_argv, color) == .Val(refusal) { return refusal }
+    entry: check3(jet_argv, args, "dev", color, quiet, threads, false)
+    if entry == .Check(file, source, _, _, _, _, notice, _, _, _, _, _, _, _) {
+        return Plan4.DevCanvas{file: file, source: source, color: color, host: host, port: port, notice: notice}
+    }
+    entry
+}
+
+// `--canvas-host` or `--canvas-port` on a `jet dev` without `--canvas`: a
+// listener flag with no Canvas to listen for is refused, never ignored.
+dev_canvas_flag_alone: fn(jet_argv: [String], color: Bool) -> Plan4? {
+    loop argument in flag_words(jet_argv) {
+        if argument != "--canvas-host" && argument != "--canvas-port" { skip }
+        value: option_value(jet_argv, argument) ?? ""
+        return Val(fail2("E2104", "`{argument}` is only valid with `jet dev --canvas`", why3("E2104"), "add `--canvas`: `jet dev <file.jet> --canvas {argument} {value}`", color, verbs.EXIT_USAGE2))
+    }
+    None
+}
+
+// The Canvas session of `jet dev <file> --canvas`: the first check and
+// projection, the listener, then the dev clock (an 80 ms tick that ages the
+// session's clients and answers the transactions and debug requests taken
+// since the last tick) and the change watch until the server stops. The
+// debug sessions end with it.
+dev_canvas_loop: fn(file: String, color: Bool, host: String, port: Int) -> verbs.VerbOutput Err! {
+    parent: parent2(file) ?? "."
+    root: manifest_root(parent) ?? parent
+    source_id: dev_canvas_source_id(root, file)
+    fix: "pass a free port with `--canvas-port N`, or leave `--canvas-port` out to let the Canvas listener choose one"
+    state: canvas_host.new(file, source_id, host) !! return verbs.VerbOutput{stdout: "", stderr: report10("E2105", err.message, why3("E2105"), "run `jet dev {file} --canvas` again", color), exit_code: verbs.EXIT_USER_ERROR2}
+    ^stamp: dev_stamp(root, [String]{})
+    dev_canvas_project(state, file, source_id)!
+    listen: "{canvas_host.url_host(host)}:{port}"
+    { sender: edits, receiver: taken }: channel<canvas.HostEdit>()
+    bound: canvas_host.host_app(state, edits)!.bind(listen) !! return verbs.VerbOutput{stdout: "", stderr: report10("E2105", "couldn't listen for Canvas on {listen}: {err:Debug}", why3("E2105"), fix, color), exit_code: verbs.EXIT_USER_ERROR2}
+    address: bound.local_addr() !! listen
+    parts: address.split(":").to_list()
+    canvas_host.host_bound(state, Int.parse(parts[parts.len() - 1]) !! port)
+    url: canvas_host.url(state)
+    cli_term.print("Canvas: {url}")
+    if dev_canvas_open_browser(url) == .Val(failure) {
+        cli_term.eprint(report10("E2105", "Canvas browser launch failed: {failure}", why3("E2105"), "open `{url}` in a browser, or set JET_CANVAS_BROWSER to a browser command", color))
+        status_line("Canvas: {url}")
+    }
+    stop: Shared{DevWebState{stopped: None}}
+    // Ctrl-C stops the session itself, so it works where the process started
+    // with SIGINT ignored (a background job's): the dev clock sees the stop,
+    // ends the debug sessions and their programs, and exits 130.
+    cli_sys.on_interrupt(fn() {
+        dev_web_stop(stop, CANVAS_INTERRUPTED)
+    })
+    ^debugs: canvas_debug_session.debug_sessions(cli_sys.executable())
+    ^profiles: canvas_profiles()
+    ^previews: canvas_previews()
+    dev_canvas: #Task(.Group) {
+        serving: #Task {
+            if bound.serve() == {
+                .Ok(_) -> dev_web_stop(stop, "the Canvas server shut down")
+                .Err(error) -> dev_web_stop(stop, "{error:Debug}")
+            }
+        }
+        status_line("jet dev: watching {root} (Ctrl-C to stop)")
+        ^ticks: 0
+        loop dev_web_stopped(stop) == None {
+            cli_time.sleep(80ms)
+            canvas_host.host_tick(state)
+            // A transaction's own write is not a change to check again.
+            loop {
+                edit: taken.try_receive() ?? break
+                if edit.route == .Debug {
+                    canvas_debug_session.debug_answer(^debugs, host3(), state, file, source_id, edit)!
+                    skip
+                }
+                if edit.route == .Profile {
+                    answer2(^profiles, file, source_id, edit)!
+                    skip
+                }
+                if edit.route == .Preview {
+                    canvas_preview_answer(^previews, file, source_id, edit)!
+                    skip
+                }
+                written: if edit.route == .ProjectTransaction { dev_canvas_project_transact(state, file, source_id, edit)! } else { dev_canvas_transact(state, file, source_id, edit)! }
+                if written {
+                    stamp = dev_stamp(root, [String]{})
+                }
+            }
+            ticks += 1
+            if ticks % CANVAS_STAMP_TICKS != 0 { skip }
+            now: dev_stamp(root, [String]{})
+            if now == stamp { skip }
+            stamp = now
+            status_line("jet dev: change detected, checking again")
+            dev_canvas_project(state, file, source_id)!
+        }
+        if dev_web_stopped(stop) == .Val(reason) && reason == CANVAS_INTERRUPTED {
+            debugs.release_all()
+            profiles.release()
+            cli_process.exit(130)
+        }
+        serving.join().drop("the Canvas server's stop is reported from its state")
+    }
+    debugs.release_all()
+    profiles.release()
+    reason: dev_web_stopped(stop) ?? "the Canvas server stopped"
+    verbs.VerbOutput{stdout: "", stderr: report10("E2105", "the Canvas on http://{address}/ stopped: {reason}", why3("E2105"), fix, color), exit_code: verbs.EXIT_USER_ERROR2}
+}
 }

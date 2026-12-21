@@ -1,62 +1,64 @@
 use {
-    jet_foundation.[ASTTables, Binding, Diagnostic, ExprNode, Func, LambdaBody, MARKER_JOB, NameTable, ParseResult, RuleSite, StructDef, TaskForm, Type, TypeAliasDef, ast_expr_field, ast_expr_ident, ast_expr_kind, ast_expr_lambda, ast_expr_list_lit, ast_expr_method_call, ast_expr_str, ast_expr_call_value, ast_expr_tainted, ast_func_marker, ast_name_text, ast_stmt_expr, ast_stmt_kind, module_table, type_failure_inferred_mark]
-    jet_lexer.[
-        STRING_PART_INTERPOLATION,
-        TOKEN_IDENT,
-        TOKEN_INT,
-        lex,
-        token_decoded,
-        token_integer,
-        token_string_parts,
-    ]
-    jet_parser.[expand_named_marker_groups_with_uses, named_marker_groups, parse_tokens]
+    foundation: jet_foundation.common
+    lexer: jet_lexer.shared
+    named_marker_groups_mod: jet_parser.named_marker_groups
+}
+use {
+    entry: jet_parser.entry
+    items: jet_foundation.items
+    marker_expressions
+    marker_names: jet_foundation.marker_names
+    names_mod: jet_foundation.names
+    support
+    terminators: jet_lexer.terminators
+    tokens: jet_lexer.tokens
 }
 
-entry02_program: fn(source: String) -> ParseResult { parser_test_parsed(source) }
+program2: fn(source: String) -> foundation.ParseResult { support.parser_test_parsed(source) }
 
-entry02_errors: fn(source: String) -> [Diagnostic] { parser_test_errors(source) }
+errors2: fn(source: String) -> [foundation.Diagnostic] { support.parser_test_errors(source) }
 
-entry02_func: fn(parsed: ParseResult, name: String) -> Func { parser_test_function(parsed, name) }
+func2: fn(parsed: foundation.ParseResult, name: String) -> foundation.Func { support.parser_test_function(parsed, name) }
 
-entry02_binding: fn(tables: ASTTables, function: Func) -> Binding { parser_test_binding(tables, function) }
+binding2: fn(tables: foundation.ASTTables, function: foundation.Func) -> foundation.Binding { support.parser_test_binding(tables, function) }
 
 // The lambda body of a `#Task` spawn branch.
-entry02_spawned_body: fn(tables: ASTTables, branch: ExprNode) -> LambdaBody {
-    if ast_expr_kind(tables, branch) != .MethodCall { panic("expected a #Task spawn branch") }
-    spawn: ast_expr_method_call(tables, branch)
-    assert(spawn.method == parser_test_task_name(TaskForm.Spawn))
-    if ast_expr_kind(tables, spawn.args[0].expr) != .Lambda { panic("expected a spawned lambda") }
-    ast_expr_lambda(tables, spawn.args[0].expr).lambda.body
+spawned_body: fn(tables: foundation.ASTTables, branch: foundation.ExprNode) -> foundation.LambdaBody {
+    if foundation.ast_expr_kind(tables, branch) != .MethodCall { panic("expected a #Task spawn branch") }
+    spawn: foundation.ast_expr_method_call(tables, branch)
+    assert(spawn.method == support.parser_test_task_name(foundation.TaskForm.Spawn))
+    if foundation.ast_expr_kind(tables, spawn.args[0].expr) != .Lambda { panic("expected a spawned lambda") }
+    foundation.ast_expr_lambda(tables, spawn.args[0].expr).lambda.body
 }
 
 // Whether `node` is the field read `base.member` on a bare name.
-entry02_is_name_field: fn(tables: ASTTables, names: NameTable, node: ExprNode, base: String, member: String) -> Bool {
-    if ast_expr_kind(tables, node) != .Field { return false }
-    field: ast_expr_field(tables, node)
-    ast_name_text(names, field.member) == member && ast_expr_kind(tables, field.base) == .Ident && ast_name_text(names, ast_expr_ident(tables, field.base).name) == base
+is_name_field: fn(tables: foundation.ASTTables, names: names_mod.NameTable, node: foundation.ExprNode, base: String, member: String) -> Bool {
+    if foundation.ast_expr_kind(tables, node) != .Field { return false }
+    field: foundation.ast_expr_field(tables, node)
+    names_mod.ast_name_text(names, field.member) == member && foundation.ast_expr_kind(tables, field.base) == .Ident && names_mod.ast_name_text(names, foundation.ast_expr_ident(tables, field.base).name) == base
 }
 
-entry02_struct: fn(parsed: ParseResult, name: String) -> StructDef {
+struct2: fn(parsed: foundation.ParseResult, name: String) -> foundation.StructDef {
     loop item in parsed.program.items {
-        if item == .Struct(value) && ast_name_text(parsed.names, value.name) == name { return value.copy() }
+        if item == .Struct(value) && names_mod.ast_name_text(parsed.names, value.name) == name { return value.copy() }
     }
     panic("expected struct")
 }
 
-entry02_alias: fn(parsed: ParseResult, name: String) -> TypeAliasDef {
+alias2: fn(parsed: foundation.ParseResult, name: String) -> foundation.TypeAliasDef {
     loop item in parsed.program.items {
-        if item == .TypeAlias(value) && ast_name_text(parsed.names, value.name) == name { return value.copy() }
+        if item == .TypeAlias(value) && names_mod.ast_name_text(parsed.names, value.name) == name { return value.copy() }
     }
     panic("expected alias")
 }
 
-entry02_diag: fn(diagnostics: [Diagnostic], code: String) -> Diagnostic {
-    parser_test_diagnostic(diagnostics, code)
+diag: fn(diagnostics: [foundation.Diagnostic], code: String) -> foundation.Diagnostic {
+    support.parser_test_diagnostic(diagnostics, code)
 }
 
-entry02_format: fn(source: String) -> String { parser_test_format(source) }
+format2: fn(source: String) -> String { support.parser_test_format(source) }
 
-entry02_unit_result: fn(ty: Type?, error_name: String) -> Bool {
+unit_result: fn(ty: foundation.Type?, error_name: String) -> Bool {
     if ty == {
         .Val(.Result(.Named(unit), .Named(error))) -> unit == "Unit" && error == error_name
         .Val(_) | .None -> false
@@ -64,54 +66,54 @@ entry02_unit_result: fn(ty: Type?, error_name: String) -> Bool {
 }
 
 #Test("task_combinators_nest_and_accept_block_branches") {
-    p: entry02_program("run: fn() {{\n                result: #Task(.Race) {{\n                    #Task(.All) {{ one(), two() }},\n                    {{ three() }}\n                }}\n            }}\n")
+    p: program2("run: fn() {{\n                result: #Task(.Race) {{\n                    #Task(.All) {{ one(), two() }},\n                    {{ three() }}\n                }}\n            }}\n")
     tables: p.program.tables
-    binding: entry02_binding(tables, entry02_func(p, "run"))
-    if ast_expr_kind(tables, binding.init) != .MethodCall { panic("expected #Task(.Race) method call") }
-    race: ast_expr_method_call(tables, binding.init)
-    assert(race.method == parser_test_task_name(TaskForm.Race))
-    if ast_expr_kind(tables, race.args[0].expr) != .ListLit { panic("expected #Task(.Race) branch list") }
-    branches_view: ast_expr_list_lit(tables, race.args[0].expr)
+    binding: binding2(tables, func2(p, "run"))
+    if foundation.ast_expr_kind(tables, binding.init) != .MethodCall { panic("expected #Task(.Race) method call") }
+    race: foundation.ast_expr_method_call(tables, binding.init)
+    assert(race.method == support.parser_test_task_name(foundation.TaskForm.Race))
+    if foundation.ast_expr_kind(tables, race.args[0].expr) != .ListLit { panic("expected #Task(.Race) branch list") }
+    branches_view: foundation.ast_expr_list_lit(tables, race.args[0].expr)
     branches: branches_view.elements
     assert(branches.len() == 2)
-    first: entry02_spawned_body(tables, branches[0])
-    assert(if first == .Expr(inner) && ast_expr_kind(tables, inner) == .MethodCall { ast_expr_method_call(tables, inner).method == parser_test_task_name(TaskForm.All) } else { false })
-    second: entry02_spawned_body(tables, branches[1])
+    first: spawned_body(tables, branches[0])
+    assert(if first == .Expr(inner) && foundation.ast_expr_kind(tables, inner) == .MethodCall { foundation.ast_expr_method_call(tables, inner).method == support.parser_test_task_name(foundation.TaskForm.All) } else { false })
+    second: spawned_body(tables, branches[1])
     assert(second == .Block(_))
 }
 
 // A task's last line can produce a deadline result, but a sealed marker
 // still runs as a statement.
 #Test("task_tail_preserves_the_deadline_value_block") {
-    p: entry02_program("run: fn() {{\n    sleeper: #Task {{\n        #Deadline(40ms) {{\n            wait()\n        }}\n    }}\n}}\n")
+    p: program2("run: fn() {{\n    sleeper: #Task {{\n        #Deadline(40ms) {{\n            wait()\n        }}\n    }}\n}}\n")
     tables: p.program.tables
-    body: entry02_spawned_body(tables, entry02_binding(tables, entry02_func(p, "run")).init)
-    assert(if body == .Block(statements) { statements.len() == 1 && ast_stmt_kind(tables, statements[0]) == .Expr } else { false })
-    assert_eq(marked_site_targets(p, "Deadline", RuleSite.Block).len(), 1)
+    body: spawned_body(tables, binding2(tables, func2(p, "run")).init)
+    assert(if body == .Block(statements) { statements.len() == 1 && foundation.ast_stmt_kind(tables, statements[0]) == .Expr } else { false })
+    assert_eq(marker_expressions.marked_site_targets(p, "Deadline", items.RuleSite.Block).len(), 1)
 }
 
 #Test("task_body_of_one_sealed_block_stays_a_statement") {
-    p: entry02_program("run: fn() {{\n    job: #Task {{\n        #Reactive {{ refresh() }}\n    }}\n}}\n")
+    p: program2("run: fn() {{\n    job: #Task {{\n        #Reactive {{ refresh() }}\n    }}\n}}\n")
     tables: p.program.tables
-    body: entry02_spawned_body(tables, entry02_binding(tables, entry02_func(p, "run")).init)
-    assert(if body == .Block(statements) { statements.len() == 1 && ast_stmt_kind(tables, statements[0]) == .Marked } else { false })
+    body: spawned_body(tables, binding2(tables, func2(p, "run")).init)
+    assert(if body == .Block(statements) { statements.len() == 1 && foundation.ast_stmt_kind(tables, statements[0]) == .Marked } else { false })
 }
 
 // `task` is an ordinary name: a local binds it and `task.timeout(…)` is a
 // plain method call on that local.
 #Test("task_is_an_ordinary_name") {
-    p: entry02_program("run: fn() {{\n                task: 500ms\n                task.timeout(task)\n            }}\n")
+    p: program2("run: fn() {{\n                task: 500ms\n                task.timeout(task)\n            }}\n")
     assert(p.diagnostics.len() == 0)
     tables: p.program.tables
-    f: entry02_func(p, "run")
+    f: func2(p, "run")
     ^found: false
     loop stmt in f.body {
-        if ast_stmt_kind(tables, stmt) == .Expr {
-            expr: ast_stmt_expr(tables, stmt).expr
-            if ast_expr_kind(tables, expr) == .MethodCall {
-                call: ast_expr_method_call(tables, expr)
-                assert(ast_name_text(p.names, call.method) == "timeout")
-                assert(ast_expr_kind(tables, call.receiver) == .Ident && ast_name_text(p.names, ast_expr_ident(tables, call.receiver).name) == "task")
+        if foundation.ast_stmt_kind(tables, stmt) == .Expr {
+            expr: foundation.ast_stmt_expr(tables, stmt).expr
+            if foundation.ast_expr_kind(tables, expr) == .MethodCall {
+                call: foundation.ast_expr_method_call(tables, expr)
+                assert(names_mod.ast_name_text(p.names, call.method) == "timeout")
+                assert(foundation.ast_expr_kind(tables, call.receiver) == .Ident && names_mod.ast_name_text(p.names, foundation.ast_expr_ident(tables, call.receiver).name) == "task")
                 found = true
                 break
             }
@@ -121,35 +123,35 @@ entry02_unit_result: fn(ty: Type?, error_name: String) -> Bool {
 }
 
 #Test("ffi_c_inline_tier_parses") {
-    p: entry02_program("#FFI(c) add: fn(a: Int, b: Int) -> Int {{\n    \"\"\"long add(long a, long b) {{ return a + b; }}\\n\"quoted\"\n\"\"\"\n}}\n")
-    f: entry02_func(p, "add")
+    p: program2("#FFI(c) add: fn(a: Int, b: Int) -> Int {{\n    \"\"\"long add(long a, long b) {{ return a + b; }}\\n\"quoted\"\n\"\"\"\n}}\n")
+    f: func2(p, "add")
     inline: f.inline_foreign ?? panic("inline_foreign set")
-    assert(ast_name_text(p.names, inline.lang) == "c")
-    assert(ast_name_text(p.names, inline.source) == "long add(long a, long b) {{ return a + b; }}\\n\"quoted\"\n")
+    assert(names_mod.ast_name_text(p.names, inline.lang) == "c")
+    assert(names_mod.ast_name_text(p.names, inline.source) == "long add(long a, long b) {{ return a + b; }}\\n\"quoted\"\n")
     assert(f.body.is_empty())
     assert(f.params.len() == 2)
 }
 
 #Test("ffi_asm_inline_tier_with_unsafe_gate_parses") {
-    p: entry02_program("use core.mem\n#[Raw(\"cycle counter\"), FFI(asm)] rdtsc: fn() -> U64 {{\n    \"\"\"rdtsc\nshl rdx, 32\nor rax, rdx        ; -> return\n; clobbers rdx\"\"\"\n}}\n")
-    f: entry02_func(p, "rdtsc")
+    p: program2("use core.mem\n#[Raw(\"cycle counter\"), FFI(asm)] rdtsc: fn() -> U64 {{\n    \"\"\"rdtsc\nshl rdx, 32\nor rax, rdx        ; -> return\n; clobbers rdx\"\"\"\n}}\n")
+    f: func2(p, "rdtsc")
     assert(f.is_unsafe)
-    assert(ast_name_text(p.names, f.unsafe_reason) == "cycle counter")
+    assert(names_mod.ast_name_text(p.names, f.unsafe_reason) == "cycle counter")
     inline: f.inline_foreign ?? panic("inline_foreign set")
-    assert(ast_name_text(p.names, inline.lang) == "asm")
-    assert(ast_name_text(p.names, inline.source).contains("; -> return"))
+    assert(names_mod.ast_name_text(p.names, inline.lang) == "asm")
+    assert(names_mod.ast_name_text(p.names, inline.source).contains("; -> return"))
 }
 
 #Test("grouped_ffi_keeps_unsafe_gate_and_raw_payload") {
-    p: entry02_program("use core.mem\n#[Raw(\"scalar registers\"), FFI(asm)]\nadd: fn(a: Int, b: Int) -> Int {{\n    \"\"\"add {{a}}, {{b}} ; -> return\"\"\"\n}}\n")
-    f: entry02_func(p, "add")
-    assert(ast_name_text(p.names, f.unsafe_reason) == "scalar registers")
+    p: program2("use core.mem\n#[Raw(\"scalar registers\"), FFI(asm)]\nadd: fn(a: Int, b: Int) -> Int {{\n    \"\"\"add {{a}}, {{b}} ; -> return\"\"\"\n}}\n")
+    f: func2(p, "add")
+    assert(names_mod.ast_name_text(p.names, f.unsafe_reason) == "scalar registers")
     inline: f.inline_foreign ?? panic("inline_foreign set")
-    assert(ast_name_text(p.names, inline.source) == "add {{a}}, {{b}} ; -> return")
+    assert(names_mod.ast_name_text(p.names, inline.source) == "add {{a}}, {{b}} ; -> return")
 }
 
 #Test("local marker declarations do not run file or declaration hooks") {
-    p: entry02_program(`NoPrelude: struct { impl Marker { sites: [.Function] } }
+    p: program2(`NoPrelude: struct { impl Marker { sites: [.Function] } }
 HTML: struct { impl Marker { sites: [.Function] } }
 FX: struct { impl Marker { sites: [.Function] } }
 Test: struct { impl Marker { sites: [.Function] } }
@@ -162,50 +164,50 @@ record: fn() {
 }
 `)
     assert(!p.program.no_prelude && p.program.html_path == None && p.program.file_cap == None)
-    markers: entry02_func(p, "work").markers
+    markers: func2(p, "work").markers
     assert(markers.len() == 3)
-    assert(ast_name_text(p.names, markers[0].name) == "NoPrelude")
-    assert(ast_name_text(p.names, markers[1].name) == "HTML")
-    assert(ast_name_text(p.names, markers[2].name) == "FX")
-    assert(ast_name_text(p.names, entry02_func(p, "next").markers[0].name) == "Test")
-    assert(entry02_func(p, "record").markers[0].inside)
+    assert(names_mod.ast_name_text(p.names, markers[0].name) == "NoPrelude")
+    assert(names_mod.ast_name_text(p.names, markers[1].name) == "HTML")
+    assert(names_mod.ast_name_text(p.names, markers[2].name) == "FX")
+    assert(names_mod.ast_name_text(p.names, func2(p, "next").markers[0].name) == "Test")
+    assert(func2(p, "record").markers[0].inside)
 }
 
 #Test("a detached lexical head scopes the file only for the declaring hook") {
-    local: entry02_program("Policy: struct {{ impl Marker {{ sites: [.Function] }} }}\n#Policy(other)\n\nwork: fn() {{}}\n")
+    local: program2("Policy: struct {{ impl Marker {{ sites: [.Function] }} }}\n#Policy(other)\n\nwork: fn() {{}}\n")
     assert(local.program.policy_declarations.len() == 0)
-    assert(ast_name_text(local.names, entry02_func(local, "work").markers[0].name) == "Policy")
-    p: entry02_program("#Policy(explicit_units)\n\nwork: fn() {{}}\n")
+    assert(names_mod.ast_name_text(local.names, func2(local, "work").markers[0].name) == "Policy")
+    p: program2("#Policy(explicit_units)\n\nwork: fn() {{}}\n")
     assert(p.program.policy_declarations.len() == 1)
     declaration: p.program.policy_declarations[0]
     assert(declaration.scope == .Module && declaration.target == None)
-    assert(p.program.rule_facts[0].site == Val(RuleSite.Module))
-    assert(entry02_func(p, "work").markers.len() == 0)
+    assert(p.program.rule_facts[0].site == Val(items.RuleSite.Module))
+    assert(func2(p, "work").markers.len() == 0)
 }
 
 #Test("heads before imports retain the implicit module cap and rejected file sites") {
-    p: entry02_program("#FX()\nuse core.mem\n")
-    assert(p.program.file_cap != None && p.program.rule_facts[0].site == Val(RuleSite.Module))
-    wrong: entry02_program("#MustUse\nuse core.mem\n")
+    p: program2("#FX()\nuse core.mem\n")
+    assert(p.program.file_cap != None && p.program.rule_facts[0].site == Val(items.RuleSite.Module))
+    wrong: program2("#MustUse\nuse core.mem\n")
     assert(wrong.program.imports.len() == 1)
     fact: wrong.program.rule_facts[0]
-    assert(fact.site == Val(RuleSite.File) && fact.target == None)
-    assert(ast_name_text(wrong.names, fact.marker.name) == "MustUse")
+    assert(fact.site == Val(items.RuleSite.File) && fact.target == None)
+    assert(names_mod.ast_name_text(wrong.names, fact.marker.name) == "MustUse")
 }
 
 #Test("a file-only head fixes the site for unresolved siblings") {
-    p: entry02_program("#[HTML(\"page.html\"), Other]\nwork: fn() {{}}\n")
+    p: program2("#[HTML(\"page.html\"), Other]\nwork: fn() {{}}\n")
     assert(p.program.html_path == Val("page.html"))
-    assert(entry02_func(p, "work").markers.len() == 0)
+    assert(func2(p, "work").markers.len() == 0)
     assert(p.program.rule_facts.len() == 2)
-    assert(p.program.rule_facts[1].site == Val(RuleSite.File))
-    assert(ast_name_text(p.names, p.program.rule_facts[1].marker.name) == "Other")
+    assert(p.program.rule_facts[1].site == Val(items.RuleSite.File))
+    assert(names_mod.ast_name_text(p.names, p.program.rule_facts[1].marker.name) == "Other")
 }
 
 #Test("grouped_function_rules_keep_meta_and_policy_semantics") {
-    p: entry02_program("#[Policy(explicit_units), Meta(category: \"api\", maturity: .Tested), Job]\nsync: fn() {{}}\n")
-    f: entry02_func(p, "sync")
-    assert(ast_func_marker(p.names, module_table(), f, MARKER_JOB) != None)
+    p: program2("#[Policy(explicit_units), Meta(category: \"api\", maturity: .Tested), Job]\nsync: fn() {{}}\n")
+    f: func2(p, "sync")
+    assert(items.ast_func_marker(p.names, names_mod.module_table(), f, marker_names.MARKER_JOB) != None)
     assert(f.meta != None)
     assert(f.maturity == (Val(.Tested)))
     assert(
@@ -219,8 +221,8 @@ record: fn() {
 
 #Test("named_rule_arguments_bind_by_signature_without_reordering_source") {
     src: "#[Requires(message: \"positive\", condition: x > 0), Meta(maturity: .Hardened, tunable: false)]\nwork: fn(x: Int) {{}}\n"
-    p: entry02_program(src)
-    f: entry02_func(p, "work")
+    p: program2(src)
+    f: func2(p, "work")
     assert(f.pre.len() == 1)
     assert(f.maturity == (Val(.Hardened)))
     meta: f.meta ?? panic("meta")
@@ -233,10 +235,10 @@ record: fn() {
     )
     ^found: false
     loop marker in f.markers {
-        if ast_name_text(p.names, marker.name) == "Requires" {
+        if names_mod.ast_name_text(p.names, marker.name) == "Requires" {
             ^labels: [String?]{}
             loop label in marker.arg_labels {
-                labels.push(if label == .Val(named) { Val(ast_name_text(p.names, named.name)) } else { None })
+                labels.push(if label == .Val(named) { Val(names_mod.ast_name_text(p.names, named.name)) } else { None })
             }
             assert(labels == [String?]{Val("message"), Val("condition")})
             found = true
@@ -244,30 +246,30 @@ record: fn() {
         }
     }
     assert(found)
-    family_p: entry02_program("#UnitFamily(base: meter, family: Length) {{\n    meter\n}}\n")
+    family_p: program2("#UnitFamily(base: meter, family: Length) {{\n    meter\n}}\n")
     ^found_family: false
     loop item in family_p.program.items {
         if item == .UnitFamily(family) {
-            assert(ast_name_text(family_p.names, family.family) == "Length")
-            assert(if family.base == .Val(base) { ast_name_text(family_p.names, base.name) == "meter" } else { false })
+            assert(names_mod.ast_name_text(family_p.names, family.family) == "Length")
+            assert(if family.base == .Val(base) { names_mod.ast_name_text(family_p.names, base.name) == "meter" } else { false })
             found_family = true
             break
         }
     }
     assert(found_family)
-    assert(entry02_format(src).contains("#[Requires(message: \"positive\", condition: x > 0), Meta(maturity: .Hardened, tunable: false)]"))
-    _: entry02_diag(entry02_errors("#Requires(message: \"positive\", x > 0)\nwork: fn(x: Int) {{}}\n"), "E0930")
+    assert(format2(src).contains("#[Requires(message: \"positive\", condition: x > 0), Meta(maturity: .Hardened, tunable: false)]"))
+    _: diag(errors2("#Requires(message: \"positive\", x > 0)\nwork: fn(x: Int) {{}}\n"), "E0930")
 }
 
 #Test("marker_stack_fix_preserves_reordered_named_arguments") {
-    ds: entry02_errors("#Requires(message: \"positive\", condition: x > 0)\n#Meta(maturity: .Tested, category: \"state\")\nwork: fn(x: Int) {{}}\n")
-    edit: entry02_diag(ds, "E0999").edit ?? panic("marker stack edit")
+    ds: errors2("#Requires(message: \"positive\", condition: x > 0)\n#Meta(maturity: .Tested, category: \"state\")\nwork: fn(x: Int) {{}}\n")
+    edit: diag(ds, "E0999").edit ?? panic("marker stack edit")
     assert(edit.new_text == "#[Requires(message: \"positive\", condition: x > 0), Meta(maturity: .Tested, category: \"state\")]")
 }
 
 #Test("argument_marker_stack_fix_keeps_payloads_and_order") {
-    ds: entry02_errors("#Codable\n#Rename(.Camel)\nParticle: struct {{ x: Float }}\n")
-    assert((entry02_diag(ds, "E0999").edit ?? panic("machine-applicable stack edit")).new_text == "#[Codable, Rename(.Camel)]")
+    ds: errors2("#Codable\n#Rename(.Camel)\nParticle: struct {{ x: Float }}\n")
+    assert((diag(ds, "E0999").edit ?? panic("machine-applicable stack edit")).new_text == "#[Codable, Rename(.Camel)]")
 }
 
 #Test("adjacent_marker_stacks_share_one_ordered_e0999_rewrite") {
@@ -280,8 +282,8 @@ record: fn() {
         {source: "#Codable\n#Rename(.Camel)\nParticle: struct {{ x: Float }}\n", expected: "#[Codable, Rename(.Camel)]"},
     ] {
         expected: testcase.expected
-        ds: entry02_errors(testcase.source)
-        assert((entry02_diag(ds, "E0999").edit ?? panic("machine-applicable stack edit")).new_text == expected)
+        ds: errors2(testcase.source)
+        assert((diag(ds, "E0999").edit ?? panic("machine-applicable stack edit")).new_text == expected)
     }
 }
 
@@ -292,9 +294,9 @@ record: fn() {
         {source: "#[HTML(\"index.html\"), PubFile, Target(Wasm), NoPrelude]\nmain: fn() {{}}\n", expected: "#[HTML(\"index.html\"), PubFile, Target(Wasm), NoPrelude]"},
     ] {
         expected: testcase.expected
-        once: entry02_format(testcase.source)
+        once: format2(testcase.source)
         assert(once.contains(expected))
-        assert(once == entry02_format(once))
+        assert(once == format2(once))
     }
 }
 
@@ -309,11 +311,11 @@ record: fn() {
         {source: "#[Unregistered(), Job]\nwork: fn() {{}}\n", name: "Unregistered"},
         {source: "#[NotARule(), Job]\nwork: fn() {{}}\n", name: "NotARule"},
     ] {
-        parsed: entry02_program(testcase.source)
-        f: entry02_func(parsed, "work")
+        parsed: program2(testcase.source)
+        f: func2(parsed, "work")
         assert(
             loop marker in f.markers {
-                if ast_name_text(parsed.names, marker.name) == testcase.name {
+                if names_mod.ast_name_text(parsed.names, marker.name) == testcase.name {
                     break true
                 }
             } ?? false,
@@ -324,7 +326,7 @@ record: fn() {
 
 #Test("abi_function_markers_route_to_the_c_declaration_diagnostic") {
     loop src in ["#[ABI(C), MustUse]\nwork: fn() {{}}\n", "#ABI(C) work: fn() {{}}\n"] {
-        ds: entry02_errors(src)
+        ds: errors2(src)
         assert(
             loop diagnostic in ds {
                 if diagnostic.code == "E3212" && diagnostic.what.contains("only applies to C declarations") {
@@ -336,28 +338,28 @@ record: fn() {
 }
 
 #Test("abi_lowers_to_the_c_declaration_field_and_groups_reject_extra_rules") {
-    p: entry02_program("#Import c.demo: module {{\n    #ABI(sysv64) ping: fn(x: I32) -> I32 = \"ping\"\n}}\n")
+    p: program2("#Import c.demo: module {{\n    #ABI(sysv64) ping: fn(x: I32) -> I32 = \"ping\"\n}}\n")
     ^found: false
     loop item in p.program.items {
         if item == .Module(foreign_module) && foreign_module.foreign == .Val(foreign) && !foreign.functions.is_empty() {
-            assert(if foreign.functions[0].abi == .Val(abi) { ast_name_text(p.names, abi.name) == "sysv64" } else { false })
+            assert(if foreign.functions[0].abi == .Val(abi) { names_mod.ast_name_text(p.names, abi.name) == "sysv64" } else { false })
             found = true
             break
         }
     }
     assert(found)
-    _: entry02_diag(entry02_errors("#Import c.demo: module {{\n    #[ABI(sysv64), MustUse] ping: fn() = \"ping\"\n}}\n"), "E3212")
+    _: diag(errors2("#Import c.demo: module {{\n    #[ABI(sysv64), MustUse] ping: fn() = \"ping\"\n}}\n"), "E3212")
 }
 
 // `#Doc` on a function needs its `Job` companion; the registry's companion
 // rule is checked by sema (E0355), so the parser accepts both forms.
 #Test("doc_on_a_function_parses_with_and_without_its_job_companion") {
-    _: entry02_program("#[Doc(\"task text\"), Job] work: fn() {{}}\n")
-    helper_parsed: entry02_program("#Doc(\"helper text\") helper: fn() {{}}\n")
-    helper: entry02_func(helper_parsed, "helper")
+    _: program2("#[Doc(\"task text\"), Job] work: fn() {{}}\n")
+    helper_parsed: program2("#Doc(\"helper text\") helper: fn() {{}}\n")
+    helper: func2(helper_parsed, "helper")
     assert(
         loop marker in helper.markers {
-            if ast_name_text(helper_parsed.names, marker.name) == "Doc" {
+            if names_mod.ast_name_text(helper_parsed.names, marker.name) == "Doc" {
                 break true
             }
         } ?? false,
@@ -367,54 +369,54 @@ record: fn() {
 #Test("ffi_inline_tier_formats_idempotently") {
     loop src in
         ["#FFI(c) add: fn(a: Int, b: Int) -> Int {{\n    \"\"\"long add(long a, long b) {{ return a + b; }}\n\"\"\"\n}}\n", "use core.mem\n#[Raw(\"cycle counter\"), FFI(asm)] rdtsc: fn() -> U64 {{\n    \"\"\"rdtsc ; -> return\n\"\"\"\n}}\n"] {
-        once: entry02_format(src)
+        once: format2(src)
         assert(once.contains("FFI("))
-        assert(once == entry02_format(once))
+        assert(once == format2(once))
     }
 }
 
 #Test("section_label_emits_e0415") {
-    lexed: lex("priv:\nrun: fn() {{ return }}\n".bytes())
+    lexed: terminators.lex("priv:\nrun: fn() {{ return }}\n".bytes())
     assert(lexed.diagnostics.is_empty())
-    parsed: parse_tokens(lexed.tokens, lexed.tables)
-    _: parser_test_diagnostic(parsed.diagnostics, "E0415")
+    parsed: entry.parse_tokens(lexed.tokens, lexed.tables)
+    _: support.parser_test_diagnostic(parsed.diagnostics, "E0415")
 }
 
 #Test("control_law_formats_canonical_forms_idempotently") {
     src: "Exchange: Protocol{{\n    client: Hello(id: Int)\n    server: Ready()\n}}\n\nclassify: fn(score: Int) -> Grade {{\nif {{\n    score >= 90 -> .A\n    score >= 80 -> .B\n    else -> .C\n}}\n}}\n\nnotify: fn(ready: Bool) -[Net]> {{\n    if ready {{ send() }} else {{ skip() }}\n    loop item in items {{ audit(item) }}\n    outer: loop {{\n        skip(outer)\n    }}\n    group: #Task(.Group) {{\n        #Task fetch()\n    }}\n    #FX(authority: FS, Net) {{\n        use_caps(caps)\n    }}\n}}\n"
-    once: entry02_format(src)
+    once: format2(src)
     loop expected in
         ["classify: fn(score: Int) -> Grade {{", "score >= 90 -> .A", "notify: fn(ready: Bool) -[Net]> {{", "if ready {{ send() }} else {{ skip() }}", "loop item in items {{ audit(item) }}", "skip(outer)", "#Task fetch()", "#FX(authority: FS, Net)"] {
         assert(once.contains(expected))
     }
-    assert(once == entry02_format(once))
+    assert(once == format2(once))
 }
 
 #Test("named_effect_loop_stops_value_lookahead_at_its_body") {
-    _: entry02_format("run: fn() {{\n    outer: loop {{\n        break\n    }}\n    values: [loop item in [1, 2] {{ item }}]\n    state: if ready {{ 1 }} else {{ 2 }}\n}}\n")
+    _: format2("run: fn() {{\n    outer: loop {{\n        break\n    }}\n    values: [loop item in [1, 2] {{ item }}]\n    state: if ready {{ 1 }} else {{ 2 }}\n}}\n")
 }
 
 #Test("multiline_callable_tail_preserves_its_source_expression") {
-    p: entry02_program("double: fn(value: Int) -> Int {{\n    adjusted: value + 1\n    adjusted * 2\n}}\n")
-    body: entry02_func(p, "double").body
+    p: program2("double: fn(value: Int) -> Int {{\n    adjusted: value + 1\n    adjusted * 2\n}}\n")
+    body: func2(p, "double").body
     assert(!body.is_empty())
-    assert(ast_stmt_kind(p.program.tables, body[body.len() - 1]) == .Expr)
+    assert(foundation.ast_stmt_kind(p.program.tables, body[body.len() - 1]) == .Expr)
 }
 
 #Test("lambda_interface_lookahead_preserves_grouped_multiplication") {
-    _: entry02_program("run: fn() {{ print((2) * 3) }}\n")
+    _: program2("run: fn() {{ print((2) * 3) }}\n")
 }
 
 #Test("adjacent_call_result_parses_as_a_value_call") {
-    p: entry02_program("run: fn() {{ make()(1) }}\n")
+    p: program2("run: fn() {{ make()(1) }}\n")
     tables: p.program.tables
-    body: entry02_func(p, "run").body
+    body: func2(p, "run").body
     assert(body.len() == 1)
-    if ast_stmt_kind(tables, body[0]) == .Expr {
-        value: ast_stmt_expr(tables, body[0]).expr
-        if ast_expr_kind(tables, value) == .CallValue {
-            call: ast_expr_call_value(tables, value)
-            assert(ast_expr_kind(tables, call.callee) == .Call)
+    if foundation.ast_stmt_kind(tables, body[0]) == .Expr {
+        value: foundation.ast_stmt_expr(tables, body[0]).expr
+        if foundation.ast_expr_kind(tables, value) == .CallValue {
+            call: foundation.ast_expr_call_value(tables, value)
+            assert(foundation.ast_expr_kind(tables, call.callee) == .Call)
             assert(call.args.len() == 1)
             return
         }
@@ -423,23 +425,23 @@ record: fn() {
 }
 
 #Test("return_type_question_spacing_disambiguates_option_vs_result") {
-    opt: entry02_program("a: fn() -> Int? {{ None }}\nrun: fn() {{}}\n")
+    opt: program2("a: fn() -> Int? {{ None }}\nrun: fn() {{}}\n")
     assert(
-        if entry02_func(opt, "a").return_type == {
+        if func2(opt, "a").return_type == {
             .Val(.Option(_)) -> true
             .Val(_) | .None -> false
         },
     )
-    res: entry02_program("b: fn() -> Int Err! {{ Ok(1) }}\nrun: fn() {{}}\n")
+    res: program2("b: fn() -> Int Err! {{ Ok(1) }}\nrun: fn() {{}}\n")
     assert(
-        if entry02_func(res, "b").return_type == {
+        if func2(res, "b").return_type == {
             .Val(.Result(_, _)) -> true
             .Val(_) | .None -> false
         },
     )
-    paren: entry02_program("c: fn() -> (Int?) {{ None }}\nrun: fn() {{}}\n")
+    paren: program2("c: fn() -> (Int?) {{ None }}\nrun: fn() {{}}\n")
     assert(
-        if entry02_func(paren, "c").return_type == {
+        if func2(paren, "c").return_type == {
             .Val(.Option(_)) -> true
             .Val(_) | .None -> false
         },
@@ -447,7 +449,7 @@ record: fn() {
 }
 
 #Test("fallible_type_sigil_is_valid_in_all_type_positions") {
-    p: entry02_program("Holder: struct {{\nvalue: Int? IOError!,\nnested: [Int (DbError | TimeoutError)!],\ncallback: fn(Int? IOError!) -> Int (DbError | TimeoutError)!,\n}}\nBox<T>: T? IOError!\nfetch: fn(value: Int? IOError!) -> Box<Int? IOError!> {{ value }}\nrun: fn() {{}}\n")
+    p: program2("Holder: struct {{\nvalue: Int? IOError!,\nnested: [Int (DbError | TimeoutError)!],\ncallback: fn(Int? IOError!) -> Int (DbError | TimeoutError)!,\n}}\nBox<T>: T? IOError!\nfetch: fn(value: Int? IOError!) -> Box<Int? IOError!> {{ value }}\nrun: fn() {{}}\n")
     assert(
         loop item in p.program.items {
             if item == .Struct(_) {
@@ -455,8 +457,8 @@ record: fn() {
             }
         } ?? false,
     )
-    holder: entry02_struct(p, "Holder")
-    assert(holder.fields[0].ty == Type.Result{ok: Type.Option{inner: Type.Int}, err: Type.Named{name: "IOError"}})
+    holder: struct2(p, "Holder")
+    assert(holder.fields[0].ty == foundation.Type.Result{ok: foundation.Type.Option{inner: foundation.Type.Int}, err: foundation.Type.Named{name: "IOError"}})
     assert(
         if holder.fields[1].ty == {
             .List(.Result(.Int, .Union(members))) -> members.len() == 2
@@ -472,14 +474,14 @@ record: fn() {
             .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> false
         },
     )
-    assert(entry02_alias(p, "Box").target == Type.Result{ok: Type.Option{inner: Type.Named{name: "T"}}, err: Type.Named{name: "IOError"}})
+    assert(alias2(p, "Box").target == foundation.Type.Result{ok: foundation.Type.Option{inner: foundation.Type.Named{name: "T"}}, err: foundation.Type.Named{name: "IOError"}})
 }
 
 #Test("failure_contracts_compose_optional_success_and_error_union") {
-    p: entry02_program("Holder: struct {{ value: Int? IOError! }}\nfetch: fn(value: Int? IOError!) -> Int (DbError | TimeoutError)! {{ value }}\ninvoke: fn(callback: fn(Int? IOError!) -> Int (DbError | TimeoutError)!) -> Int? IOError! {{ None }}\nrun: fn() {{}}\n")
-    assert(entry02_struct(p, "Holder").fields[0].ty == Type.Result{ok: Type.Option{inner: Type.Int}, err: Type.Named{name: "IOError"}})
+    p: program2("Holder: struct {{ value: Int? IOError! }}\nfetch: fn(value: Int? IOError!) -> Int (DbError | TimeoutError)! {{ value }}\ninvoke: fn(callback: fn(Int? IOError!) -> Int (DbError | TimeoutError)!) -> Int? IOError! {{ None }}\nrun: fn() {{}}\n")
+    assert(struct2(p, "Holder").fields[0].ty == foundation.Type.Result{ok: foundation.Type.Option{inner: foundation.Type.Int}, err: foundation.Type.Named{name: "IOError"}})
     assert(
-        if entry02_func(p, "fetch").return_type == {
+        if func2(p, "fetch").return_type == {
             .Val(.Result(.Int, .Union(members))) -> members.len() == 2
             .Val(_) | .None -> false
         },
@@ -487,21 +489,21 @@ record: fn() {
 }
 
 #Test("unit_fallible_signatures_use_the_error_prefix") {
-    p: entry02_program("save: fn(path: String) IOError! {{}}\nsync: fn() Err! {{}}\nbounded: fn() -[FS]> IOError! {{}}\nload: fn() -> Config IOError! {{}}\n")
-    assert(entry02_unit_result(entry02_func(p, "save").return_type, "IOError"))
+    p: program2("save: fn(path: String) IOError! {{}}\nsync: fn() Err! {{}}\nbounded: fn() -[FS]> IOError! {{}}\nload: fn() -> Config IOError! {{}}\n")
+    assert(unit_result(func2(p, "save").return_type, "IOError"))
     // A written `Err!` on a Jet body leaves its errors for the compiler to infer.
-    assert(entry02_func(p, "sync").return_type == (Val(Type.Result{ok: Type.Named{name: "Unit"}, err: type_failure_inferred_mark()})))
-    assert(entry02_unit_result(entry02_func(p, "bounded").return_type, "IOError"))
-    assert(entry02_func(p, "load").return_type == (Val(Type.Result{ok: Type.Named{name: "Config"}, err: Type.Named{name: "IOError"}})))
+    assert(func2(p, "sync").return_type == (Val(foundation.Type.Result{ok: foundation.Type.Named{name: "Unit"}, err: foundation.type_failure_inferred_mark()})))
+    assert(unit_result(func2(p, "bounded").return_type, "IOError"))
+    assert(func2(p, "load").return_type == (Val(foundation.Type.Result{ok: foundation.Type.Named{name: "Config"}, err: foundation.Type.Named{name: "IOError"}})))
 }
 
 // The unit-fallible contract follows the effect arrow; the error-first order
 // is not a signature and gets the generic parse error.
 #Test("unit_fallible_contract_follows_the_effect_arrow") {
-    p: entry02_program("after: fn() -[FS]> IOError! {{}}\n")
-    assert(entry02_unit_result(entry02_func(p, "after").return_type, "IOError"))
-    assert(entry02_format("after: fn() -[FS]> IOError! {{}}\n").contains("after: fn() -[FS]> IOError!"))
-    before: entry02_diag(entry02_errors("before: fn() (IOError | ParseError)! -[FS]> {{}}\n"), "E0003")
+    p: program2("after: fn() -[FS]> IOError! {{}}\n")
+    assert(unit_result(func2(p, "after").return_type, "IOError"))
+    assert(format2("after: fn() -[FS]> IOError! {{}}\n").contains("after: fn() -[FS]> IOError!"))
+    before: diag(errors2("before: fn() (IOError | ParseError)! -[FS]> {{}}\n"), "E0003")
     assert_eq(before.what, "Expected `{{` to open the function body, found `-`")
 }
 
@@ -513,24 +515,24 @@ record: fn() {
     }
     expected: [String]{"the end of the method signature", "the end of the function type", "`{{` to open the lambda body"}
     loop index in 0..<sources.len() {
-        whats: [loop diagnostic in entry02_errors(sources[index]) { "{diagnostic.code} {diagnostic.what}" }]
+        whats: [loop diagnostic in errors2(sources[index]) { "{diagnostic.code} {diagnostic.what}" }]
         assert_eq(whats, [String]{"E0003 Expected {expected[index]}, found `-`"})
     }
 }
 
 #Test("suffix_contract_reaches_nested_general_type_positions") {
-    p: entry02_program("Holder: struct {{\nmap: [String: IOError!],\ntuple: {{entry: Entry? StoreError!, failure: Err!}},\ncallback: fn(Int? StoreError!) IOError!,\n}}\nCallback: fn(Int? StoreError!) IOError!\nrun: fn() {{}}\n")
-    holder: entry02_struct(p, "Holder")
+    p: program2("Holder: struct {{\nmap: [String: IOError!],\ntuple: {{entry: Entry? StoreError!, failure: Err!}},\ncallback: fn(Int? StoreError!) IOError!,\n}}\nCallback: fn(Int? StoreError!) IOError!\nrun: fn() {{}}\n")
+    holder: struct2(p, "Holder")
     assert(
         if holder.fields[0].ty == {
-            .Map(_, _, value) -> entry02_unit_result(Val(value), "IOError")
+            .Map(_, _, value) -> unit_result(Val(value), "IOError")
             .Int | .Float | .Bool | .String | .Char | .List(_) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> false
         },
     )
     assert(
         if holder.fields[1].ty == {
             .Tuple(fields) -> fields.len() >= 2 && fields[0].name == "entry" && if fields[0].ty == {
-                .Result(_, _) -> fields[1].name == "failure" && entry02_unit_result(Val(fields[1].ty), "Err")
+                .Result(_, _) -> fields[1].name == "failure" && unit_result(Val(fields[1].ty), "Err")
                 .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> false
             }
             .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> false
@@ -538,12 +540,12 @@ record: fn() {
     )
     assert(
         if holder.fields[2].ty == {
-            .Fn(_, ret, _, _, _, _) -> entry02_unit_result(ret, "IOError")
+            .Fn(_, ret, _, _, _, _) -> unit_result(ret, "IOError")
             .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> false
         },
     )
     assert(
-        if entry02_alias(p, "Callback").target == {
+        if alias2(p, "Callback").target == {
             .Fn(_, _, _, _, _, _) -> true
             .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> false
         },
@@ -551,64 +553,64 @@ record: fn() {
 }
 
 #Test("explicit_error_contract_does_not_consume_the_next_struct_field") {
-    p: entry02_program("Holder: struct {{\nfirst: Int Err!,\ncallback: fn() Err!,\nvalue: fn(self) -> Int {{ 1 }}\nsecond: String,\n}}\nrun: fn() {{}}\n")
-    holder: entry02_struct(p, "Holder")
+    p: program2("Holder: struct {{\nfirst: Int Err!,\ncallback: fn() Err!,\nvalue: fn(self) -> Int {{ 1 }}\nsecond: String,\n}}\nrun: fn() {{}}\n")
+    holder: struct2(p, "Holder")
     assert(holder.fields.len() == 3)
     assert(holder.methods.len() == 1)
-    assert(holder.fields[0].ty == Type.Result{ok: Type.Int, err: Type.Named{name: "Err"}})
+    assert(holder.fields[0].ty == foundation.Type.Result{ok: foundation.Type.Int, err: foundation.Type.Named{name: "Err"}})
     assert(
         if holder.fields[1].ty == {
-            .Fn(_, ret, _, _, _, _) -> entry02_unit_result(ret, "Err")
+            .Fn(_, ret, _, _, _, _) -> unit_result(ret, "Err")
             .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> false
         },
     )
 }
 
 #Test("retired_infix_failure_spelling_is_not_accepted") {
-    _: entry02_errors("Old: Int? ! IOError\n")
+    _: errors2("Old: Int? ! IOError\n")
 }
 
 // (an error suffix alone has a unit success type)
 #Test("unit_failure_suffix_is_accepted_in_aliases") {
-    target: entry02_alias(entry02_program("Failure: String!\n"), "Failure").target
-    assert(target == Type.Result{ok: Type.Named{name: "Unit"}, err: Type.String})
+    target: alias2(program2("Failure: String!\n"), "Failure").target
+    assert(target == foundation.Type.Result{ok: foundation.Type.Named{name: "Unit"}, err: foundation.Type.String})
 }
 
 #Test("retired_unit_infix_failure_spelling_is_not_accepted") {
     loop source in ["save: fn() ! IOError {{}}\n", "OldFn: fn() ! IOError\n"] {
-        _: entry02_errors(source)
+        _: errors2(source)
     }
 }
 
 #Test("unit_fallible_signatures_format_without_arrow") {
-    once: entry02_format("save: fn(path: String) IOError! {{}}\nsync: fn() Err! {{}}\nbounded: fn() -[FS]> IOError! {{}}\n")
+    once: format2("save: fn(path: String) IOError! {{}}\nsync: fn() Err! {{}}\nbounded: fn() -[FS]> IOError! {{}}\n")
     assert(once.contains("save: fn(path: String) IOError!"))
     assert(once.contains("sync: fn() Err!"))
     assert(once.contains("bounded: fn() -[FS]> IOError!"))
-    assert(once == entry02_format(once))
+    assert(once == format2(once))
 }
 
 #Test("retired_unit_fallible_arrow_form_teaches_the_new_signature") {
     source: "save: fn() {"->"} () ! IOError {{ return }}\n"
-    ds: entry02_errors(source)
-    assert(entry02_diag(ds, "E0003").fix.contains("`fn(…) T!` with no `->` for a unit function that fails with `T`"))
+    ds: errors2(source)
+    assert(diag(ds, "E0003").fix.contains("`fn(…) T!` with no `->` for a unit function that fails with `T`"))
 }
 
 #Test("missing_method_body_is_e0081") {
-    _: entry02_diag(entry02_errors("Greeter: struct {{}}\nimpl Greeter {{\n    greet: fn(self, name: String) -> String\n}}\nrun: fn() {{}}\n"), "E0081")
+    _: diag(errors2("Greeter: struct {{}}\nimpl Greeter {{\n    greet: fn(self, name: String) -> String\n}}\nrun: fn() {{}}\n"), "E0081")
 }
 
 // A bodiless `name: fn(…)` at file level is a function type.
 #Test("bodiless_file_level_fn_is_a_function_type") {
-    p: entry02_program("Pick: fn(Int) -> Int\nhost_open: fn(path: String) -[FS]> Int\nrun: fn() {{}}\n")
+    p: program2("Pick: fn(Int) -> Int\nhost_open: fn(path: String) -[FS]> Int\nrun: fn() {{}}\n")
     assert(
-        if entry02_alias(p, "Pick").target == {
+        if alias2(p, "Pick").target == {
             .Fn(_, _, _, _, _, _) -> true
             .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> false
         },
     )
     assert(
-        if entry02_alias(p, "host_open").target == {
+        if alias2(p, "host_open").target == {
             .Fn(_, _, _, _, _, _) -> true
             .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> false
         },
@@ -616,34 +618,34 @@ record: fn() {
 }
 
 #Test("member_spread_parses") {
-    p: entry02_program("run: fn() {{ x: a.[b, c] }}")
-    val: entry02_binding(p.program.tables, entry02_func(p, "run"))
-    kind: ast_expr_kind(p.program.tables, val.init)
+    p: program2("run: fn() {{ x: a.[b, c] }}")
+    val: binding2(p.program.tables, func2(p, "run"))
+    kind: foundation.ast_expr_kind(p.program.tables, val.init)
     assert(kind == .MemberSpread || kind == .TypeValue)
 }
 
 // Named groups keep the original expansion rules while importing table-local
 // literal and interpolation IDs from independently lexed declarations.
 #Test("named_marker_groups_preserve_imported_literal_tables") {
-    declaration: lex(`Pair: struct { impl Marker { group: #[Label("value={inner}"), Count(7)] } }`.bytes())
+    declaration: terminators.lex(`Pair: struct { impl Marker { group: #[Label("value={inner}"), Count(7)] } }`.bytes())
     assert(declaration.diagnostics.is_empty())
-    groups: named_marker_groups(declaration.tokens, declaration.tables)
+    groups: named_marker_groups_mod.named_marker_groups(declaration.tokens, declaration.tables)
     assert_eq(groups.len(), 1)
-    ^use_site: lex("unrelated: 99\n#Pair run: fn() {{}}\n".bytes())
+    ^use_site: terminators.lex("unrelated: 99\n#Pair run: fn() {{}}\n".bytes())
     assert(use_site.diagnostics.is_empty())
-    expanded: expand_named_marker_groups_with_uses(use_site.tokens, ^use_site.tables, groups)
+    expanded: named_marker_groups_mod.expand_named_marker_groups_with_uses(use_site.tokens, ^use_site.tables, groups)
     assert_eq(expanded.uses.len(), 1)
     assert_eq(expanded.uses[0].name, "Pair")
     ^found_integer: false
     ^found_interpolation: false
     loop token in expanded.tokens {
-        if token.kind == TOKEN_INT && token_integer(use_site.tables, token) == Val(7) {
+        if token.kind == lexer.TOKEN_INT && tokens.token_integer(use_site.tables, token) == Val(7) {
             found_integer = true
         }
-        loop part in token_string_parts(use_site.tables, token) {
-            if part.kind != STRING_PART_INTERPOLATION { skip }
+        loop part in tokens.token_string_parts(use_site.tables, token) {
+            if part.kind != lexer.STRING_PART_INTERPOLATION { skip }
             loop nested in part.tokens {
-                if nested.kind == TOKEN_IDENT && token_decoded(use_site.tables, nested) == "inner" {
+                if nested.kind == lexer.TOKEN_IDENT && lexer.token_decoded(use_site.tables, nested) == "inner" {
                     found_interpolation = true
                 }
             }
@@ -656,13 +658,13 @@ record: fn() {
 // A multi-line `impl Marker` body ends its group with a comma, as every data
 // member does; the group reads the same with it.
 #Test("named_marker_group_reads_with_its_trailing_comma") {
-    declaration: lex("Fast: struct {{\n    impl Marker {{\n        group: #[Inline(.Always), Scalar],\n    }}\n}}\n".bytes())
+    declaration: terminators.lex("Fast: struct {{\n    impl Marker {{\n        group: #[Inline(.Always), Scalar],\n    }}\n}}\n".bytes())
     assert(declaration.diagnostics.is_empty())
-    groups: named_marker_groups(declaration.tokens, declaration.tables)
+    groups: named_marker_groups_mod.named_marker_groups(declaration.tokens, declaration.tables)
     assert_eq(groups.len(), 1)
     assert_eq(groups[0].name, "Fast")
-    ^use_site: lex("#Fast helper: fn() {{}}\n".bytes())
-    expanded: expand_named_marker_groups_with_uses(use_site.tokens, ^use_site.tables, groups)
+    ^use_site: terminators.lex("#Fast helper: fn() {{}}\n".bytes())
+    expanded: named_marker_groups_mod.expand_named_marker_groups_with_uses(use_site.tokens, ^use_site.tables, groups)
     assert_eq(expanded.uses.len(), 1)
 }
 
@@ -671,13 +673,13 @@ record: fn() {
 // hole holds it. A literal number stays the selector's constant.
 #Test("selector_number_may_be_an_int_expression") {
     src: `show: fn(x: String, width: Int) -> String { "[{x:Pad(width)}] [{x:PadLeft(width + 2, ".")}] [{x:Pad(8)}]" }`
-    p: entry02_program(src)
+    p: program2(src)
     tables: p.program.tables
-    function: entry02_func(p, "show")
+    function: func2(p, "show")
     ^shapes: [String]{}
     loop statement in function.body {
-        if ast_stmt_kind(tables, statement) == .Expr && ast_expr_kind(tables, ast_stmt_expr(tables, statement).expr) == .Str {
-            str_view: ast_expr_str(tables, ast_stmt_expr(tables, statement).expr)
+        if foundation.ast_stmt_kind(tables, statement) == .Expr && foundation.ast_expr_kind(tables, foundation.ast_stmt_expr(tables, statement).expr) == .Str {
+            str_view: foundation.ast_expr_str(tables, foundation.ast_stmt_expr(tables, statement).expr)
             parts: str_view.parts
             loop part in parts {
                 if part == {
@@ -689,15 +691,15 @@ record: fn() {
                                 args.push(
                                     if arg == {
                                         .Number(number) -> "{number}"
-                                        .Text(text) -> ast_name_text(p.names, text)
-                                        .Word(name) -> ast_name_text(p.names, name)
+                                        .Text(text) -> names_mod.ast_name_text(p.names, text)
+                                        .Word(name) -> names_mod.ast_name_text(p.names, name)
                                         .Computed -> "_"
                                     },
                                 )
                             }
-                            shapes.push("{ast_name_text(p.names, selector.name)}({args.join(", ")})")
+                            shapes.push("{names_mod.ast_name_text(p.names, selector.name)}({args.join(", ")})")
                         } else {
-                            shapes.push(if ast_expr_kind(tables, value) == .Ident { "Computed({ast_name_text(p.names, ast_expr_ident(tables, value).name)})" } else { "Computed(expr)" })
+                            shapes.push(if foundation.ast_expr_kind(tables, value) == .Ident { "Computed({names_mod.ast_name_text(p.names, foundation.ast_expr_ident(tables, value).name)})" } else { "Computed(expr)" })
                         }
                     }
                 }
@@ -705,10 +707,10 @@ record: fn() {
         }
     }
     assert(shapes.join(" ") == "Pad(_) Computed(width) PadLeft(_, .) Computed(expr) Pad(8)", shapes.join(" "))
-    once: entry02_format(src)
+    once: format2(src)
     assert(once.contains(`"[{x:Pad(width)}] [{x:PadLeft(width + 2, ".")}] [{x:Pad(8)}]"`), once)
-    assert(once == entry02_format(once))
-    missing: entry02_diag(entry02_errors(`show: fn(x: Float) -> String { "{x:Fixed()}" }`), "E0003")
+    assert(once == format2(once))
+    missing: diag(errors2(`show: fn(x: Float) -> String { "{x:Fixed()}" }`), "E0003")
     assert(missing.what == "Expected an argument inside `:Fixed( )`", missing.what)
 }
 
@@ -716,31 +718,31 @@ record: fn() {
 // `{value:Name(args)}` its meaning; the formatter prints it back as written.
 #Test("any_selector_name_parses_with_its_arguments") {
     src: `show: fn(x: Int, n: Int) -> String { "{x:Color} {x:Shade(2, "dark", n)}" }`
-    assert(entry02_program(src).program.items.len() == 1)
-    once: entry02_format(src)
+    assert(program2(src).program.items.len() == 1)
+    once: format2(src)
     assert(once.contains(`"{x:Color} {x:Shade(2, "dark", n)}"`), once)
-    assert(once == entry02_format(once))
+    assert(once == format2(once))
 }
 
 // A tag before a module's type reads the whole static call: `#Reviewed
 // crypto.Secret.from_text(…)` tags the call's value, not `crypto.Secret`.
 #Test("value_tag_reads_a_module_type_static_call") {
-    p: entry02_program(`run: fn() { tagged: #Reviewed crypto.Secret.from_text("x") }`)
+    p: program2(`run: fn() { tagged: #Reviewed crypto.Secret.from_text("x") }`)
     tables: p.program.tables
-    binding: entry02_binding(tables, entry02_func(p, "run"))
-    if ast_expr_kind(tables, binding.init) != .Tainted { panic("expected a tagged `crypto.Secret.from_text` call") }
-    tagged: ast_expr_tainted(tables, binding.init)
-    if ast_expr_kind(tables, tagged.value) != .MethodCall { panic("expected a tagged `crypto.Secret.from_text` call") }
-    call: ast_expr_method_call(tables, tagged.value)
-    assert(ast_name_text(p.names, tagged.tag) == "Reviewed", "the tag is `Reviewed`")
-    method: ast_name_text(p.names, call.method)
+    binding: binding2(tables, func2(p, "run"))
+    if foundation.ast_expr_kind(tables, binding.init) != .Tainted { panic("expected a tagged `crypto.Secret.from_text` call") }
+    tagged: foundation.ast_expr_tainted(tables, binding.init)
+    if foundation.ast_expr_kind(tables, tagged.value) != .MethodCall { panic("expected a tagged `crypto.Secret.from_text` call") }
+    call: foundation.ast_expr_method_call(tables, tagged.value)
+    assert(names_mod.ast_name_text(p.names, tagged.tag) == "Reviewed", "the tag is `Reviewed`")
+    method: names_mod.ast_name_text(p.names, call.method)
     assert(method == "from_text" && call.args.len() == 1, method)
-    assert(entry02_is_name_field(tables, p.names, call.receiver, "crypto", "Secret"), "the receiver is `crypto.Secret`")
-    holder: entry02_program(`run: fn() { tagged: #Reviewed holder.value.len() }`)
-    field: entry02_binding(holder.program.tables, entry02_func(holder, "run"))
-    assert(ast_expr_kind(holder.program.tables, field.init) == .Tainted, "a tag covers the value's whole postfix chain, as minus does")
-    tagged_len: ast_expr_tainted(holder.program.tables, field.init).value
-    assert(ast_expr_kind(holder.program.tables, tagged_len) == .MethodCall, "the tagged value is the `.len()` call")
-    len_call: ast_expr_method_call(holder.program.tables, tagged_len)
-    assert(ast_name_text(holder.names, len_call.method) == "len" && entry02_is_name_field(holder.program.tables, holder.names, len_call.receiver, "holder", "value"), "the call is `holder.value.len()`")
+    assert(is_name_field(tables, p.names, call.receiver, "crypto", "Secret"), "the receiver is `crypto.Secret`")
+    holder: program2(`run: fn() { tagged: #Reviewed holder.value.len() }`)
+    field: binding2(holder.program.tables, func2(holder, "run"))
+    assert(foundation.ast_expr_kind(holder.program.tables, field.init) == .Tainted, "a tag covers the value's whole postfix chain, as minus does")
+    tagged_len: foundation.ast_expr_tainted(holder.program.tables, field.init).value
+    assert(foundation.ast_expr_kind(holder.program.tables, tagged_len) == .MethodCall, "the tagged value is the `.len()` call")
+    len_call: foundation.ast_expr_method_call(holder.program.tables, tagged_len)
+    assert(names_mod.ast_name_text(holder.names, len_call.method) == "len" && is_name_field(holder.program.tables, holder.names, len_call.receiver, "holder", "value"), "the call is `holder.value.len()`")
 }

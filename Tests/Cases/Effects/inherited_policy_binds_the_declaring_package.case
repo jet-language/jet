@@ -1,0 +1,49 @@
+# The root, its grant line and the dependency agree on the read. Change only
+# policy between invocations: a local denial binds the dependency's callers
+# inside that package, not the root's independent read of the same variable.
+env: NO_COLOR=1
+env: JETPACK_ROOT={work}/jetpack
+env: JET_SAMPLE=visible
+write: app/package.jet = "name: \"app\"\nversion: \"0.1.0\"\ndeps: {\n    probe: ../probe\n}\nauthority: {\n    allow: [IO, Env]\n    grants: {\n        \"probe\": [Env]\n    }\n    trust: { default: allow }\n}\n"
+write: app/main.jet = "use probe\nuse sys: core.sys\n\nrun: fn() {\n    print(sys.get(\"JET_SAMPLE\") ?? \"missing\")\n    print(probe.sample())\n}\n"
+write: probe/probe.jet = "use sys: core.sys\n\nread_sample: fn() -[Env.Read]> String { sys.get(\"JET_SAMPLE\") ?? \"missing\" }\nsample: fn() -> String { read_sample() }\n"
+write: probe/package.jet = "name: \"probe\"\nversion: \"0.1.0\"\nauthority: { allow: [Env] }\n"
+step allowed: jet run app/main.jet
+exit: 0
+stdout: = "visible\nvisible\n"
+write: probe/package.jet = "name: \"probe\"\nversion: \"0.1.0\"\nauthority: { deny: [Env] }\n"
+step local: jet check app/main.jet
+exit: 1
+stderr: ~ "Jet.ProhibitedEffectReached"
+stderr: ~ "`read_sample` reaches the `Env.Read` effect, which the dependency `probe` denies"
+stderr: ~ "`sample` reaches the `Env.Read` effect, which the dependency `probe` denies"
+stderr: !~ "`run` reaches"
+step build: jet build -A app/main.jet
+exit: 1
+stderr: ~ "which the dependency `probe` denies"
+step dev: jet dev app/main.jet --no-watch
+exit: 1
+stdout: = ""
+stderr: ~ "which the dependency `probe` denies"
+step launch: jet run -A app/main.jet
+exit: 1
+stdout: = ""
+stderr: ~ "which the dependency `probe` denies"
+write: probe/package.jet = "name: \"probe\"\nversion: \"0.1.0\"\nauthority: { allow: [Env] }\n"
+write: organization.jet = "authority: { deny: [Env] }\n"
+step inherited: jet run -A app/main.jet
+env: JET_ORG_UNSAFE_POLICY={work}/organization.jet
+exit: 1
+stdout: = ""
+stderr: ~ "`run` reaches the `Env.Read` effect, which the organization policy `{work}/organization.jet` denies"
+step restored: jet run app/main.jet
+exit: 0
+stdout: == allowed
+# The dependency cannot grant itself a read the root explicitly withholds.
+write: app/package.jet = "name: \"app\"\nversion: \"0.1.0\"\ndeps: {\n    probe: ../probe\n}\nauthority: {\n    allow: [IO, Env]\n    grants: {\n        \"probe\": []\n    }\n    trust: { default: allow }\n}\n"
+step withheld: jet run -A app/main.jet
+exit: 1
+stdout: = ""
+stderr: ~ "Jet.DependencyAuthorityExceeded"
+stderr: ~ "`probe` function"
+stderr: ~ "uses the `Env.Read` effect, which its `authority.grants` line doesn't grant"

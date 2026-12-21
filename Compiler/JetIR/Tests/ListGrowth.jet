@@ -4,7 +4,12 @@
 // through capacities whose header and slots fill a power-of-two block: no
 // capacity leaves room for one more slot in its block. Any other stride
 // doubles from its first capacity.
-use jet_ir.[IR_HEAP_BLOCK_HEADER, IR_LIST_FIRST_BLOCK, ir_list_growth]
+use {
+    build_routes: jet_ir.build_routes
+    foundation: jet_foundation.common
+    lint: jet_ir.lint
+    shared3: jet_ir.shared3
+}
 
 block_of: fn(bytes: Int) -> Int {
     ^block: 32
@@ -16,21 +21,21 @@ block_of: fn(bytes: Int) -> Int {
 // slots or one no larger than IR_LIST_FIRST_BLOCK, unless a single slot
 // needs more.
 first_fits: fn(stride: Int, first: Int) {
-    used: first * stride + IR_HEAP_BLOCK_HEADER
+    used: first * stride + build_routes.HEAP_BLOCK_HEADER
     block: block_of(used)
     assert(first >= 1)
     assert(used + stride > block)
-    assert(first >= 4 || block <= IR_LIST_FIRST_BLOCK || first == 1)
-    assert(block <= block_of(4 * stride + IR_HEAP_BLOCK_HEADER))
+    assert(first >= 4 || block <= build_routes.LIST_FIRST_BLOCK || first == 1)
+    assert(block <= block_of(4 * stride + build_routes.HEAP_BLOCK_HEADER))
 }
 
 #Test("list growth fills its block") {
     loop stride in ([Int]{1, 2, 4, 8, 16, 32, 64, 128, 256}) {
-        growth: ir_list_growth(stride)
+        growth: build_routes.list_growth(stride)
         first_fits(stride, growth.first)
         ^capacity: growth.first
         loop _ in 0..<20 {
-            used: capacity * stride + IR_HEAP_BLOCK_HEADER
+            used: capacity * stride + build_routes.HEAP_BLOCK_HEADER
             block: block_of(used)
             assert(used + stride > block)
             capacity = capacity * 2 + growth.step
@@ -40,16 +45,69 @@ first_fits: fn(stride: Int, first: Int) {
 
 #Test("list growth of other strides doubles from a filled first block") {
     loop stride in ([Int]{3, 12, 24, 40, 72, 112, 300}) {
-        growth: ir_list_growth(stride)
+        growth: build_routes.list_growth(stride)
         first_fits(stride, growth.first)
         assert(growth.step == 0)
     }
-    assert(ir_list_growth(0).first == 4)
+    assert(build_routes.list_growth(0).first == 4)
 }
 
 #Test("wide elements start below four slots") {
-    assert(ir_list_growth(112).first == 2)
-    assert(ir_list_growth(128).first == 1)
-    assert(ir_list_growth(64).first == 3)
-    assert(ir_list_growth(24).first == 4)
+    assert(build_routes.list_growth(112).first == 2)
+    assert(build_routes.list_growth(128).first == 1)
+    assert(build_routes.list_growth(64).first == 3)
+    assert(build_routes.list_growth(24).first == 4)
+}
+
+#Test("list extension guards its copied source on the nonempty path until transfer") {
+    ^m: shared3.module_new()
+    m.stop_points = true
+    m.user_values = true
+    p: shared3.program_standalone()
+    ^b: shared3.builder_new(shared3.function_new(^m, "append", "test:append", "", "append.jet", 1))
+    span: foundation.Span{start: 0, end: 0}
+    bytes: shared3.type_make2(^m, p, foundation.TypeView.List{element: foundation.TYPE_ID_U8})
+    row: shared3.value_type2(^m, p, bytes) ?? panic("missing byte list row")
+    element: shared3.value_type2(^m, p, foundation.TYPE_ID_U8) ?? panic("missing byte row")
+    dest: shared3.new_slot(^b, row, shared3.SlotKind.Param, shared3.intern_name(^m, "dest"))
+    raw: shared3.new_slot(^b, row, shared3.SlotKind.Param, shared3.intern_name(^m, "raw"))
+    source: shared3.copy_value(^m, p, ^b, raw, span, false)
+    assert(b.fresh[source])
+    guard: shared3.guard_until_release(^m, p, ^b, source, span)
+    assert(guard >= 0)
+    start: b.f.retire_stores.len()
+    build_routes.list_extend(^m, p, ^b, dest, element, source, true)
+    shared3.unguard_lent_handle_base(^b, guard)
+    assert_eq(b.error, "")
+    assert(!b.fresh[source])
+    _: shared3.emit2(^b.f, shared3.Op2.Return, -1, -1, -1, -1, b.line)
+    ^findings: [shared3.Finding]{}
+    shared3.function6(m, shared3.context3(m), b.f, "ir.build", ^findings)
+    assert(findings.len() == 0, "extension ownership: {lint.text2(findings)}")
+
+    // Each transfer clears three header words. Removing only the source
+    // drops between those two retirements must bring back the leak.
+    ^retired: [Int]{}
+    loop index in start..<b.f.retire_stores.len() {
+        at: b.f.retire_stores[index]
+        if b.f.a[at] == source { retired.push(at) }
+    }
+    assert_eq(retired.len(), 6)
+    ^broken: b.f.copy()
+    begin: retired[2] + 1
+    finish: retired[3]
+    ^removed: 0
+    loop at in begin..<finish {
+        if broken.op[at] == .Drop && broken.a[at] == source {
+            broken.op[at] = shared3.Op2.Nop
+            removed += 1
+        }
+    }
+    assert(removed > 0)
+    ^missing: [shared3.Finding]{}
+    shared3.function6(m, shared3.context3(m), broken, "ir.build", ^missing)
+    assert(missing.len() > 0)
+    loop finding in missing {
+        assert(finding.rule == shared3.LEAK && finding.message.contains(" s{source} "), finding.message)
+    }
 }

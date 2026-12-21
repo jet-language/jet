@@ -1,8 +1,376 @@
 // Canonical `.jet/lock` serialization. Every write first normalizes the
 // model, so a replayed record replaces its prior identity instead of growing
 // another table and write → parse → write is byte-identical.
-use jet_foundation.[jet_ring_layer_name]
+use ring_layer: jet_foundation.ring_layer
+use {
+    overlay_policy
+    ref_spec
+}
 
+pkg_lock_write_package: fn(out: ^[String], package: shared5.LockedPackage) {
+    out.push("\n[[package]]\n")
+    out.push(pkg_lock_string_field("name", package.name))
+    out.push(pkg_lock_string_field("version", package.version))
+    out.push("source = {pkg_lock_source_value(package.source)}\n")
+    if package.nix_closure == {
+        .Val(closure) -> { pkg_lock_write_nix_closure(^out, closure) }
+        .None -> {}
+    }
+    if package.locked == {
+        .Val(revision) -> {
+            out.push("locked = {{ rev = \"{shared5.pkg_lock_escape(revision.rev)}\", tree-hash = \"{shared5.pkg_lock_escape(revision.tree_hash)}\", last-modified = {revision.last_modified} }}\n")
+        }
+        .None -> {}
+    }
+    out.push(pkg_lock_string_field("fingerprint", package.fingerprint))
+    // Content hash of the installed source tree.
+    if package.content_hash == {
+        .Val(hash) -> { out.push(pkg_lock_string_field("content-hash", hash)) }
+        .None -> {}
+    }
+    out.push("dependencies = {pkg_lock_string_array(package.dependencies)}\n")
+    if package.layer == {
+        .Val(layer) -> { out.push("layer = \"{ring_layer.jet_ring_layer_name(layer)}\"\n") }
+        .None -> {}
+    }
+    if package.inferred_layer == {
+        .Val(layer) -> { out.push("inferred-layer = \"{ring_layer.jet_ring_layer_name(layer)}\"\n") }
+        .None -> {}
+    }
+    // Per-dependency effect provenance and audited grants.
+    if package.effects.len() > 0 { out.push("effects = {pkg_lock_string_array(package.effects)}\n") }
+    if package.effect_grants.len() > 0 {
+        out.push("effect-grants = {pkg_lock_string_array(package.effect_grants)}\n")
+    }
+    required: package.required_effect_roles()
+    granted: package.granted_effect_roles()
+    if required.len() > 0 { out.push("required-effects = {pkg_lock_string_array(required)}\n") }
+    if granted.len() > 0 { out.push("granted-effects = {pkg_lock_string_array(granted)}\n") }
+    if package.denied_effects.len() > 0 {
+        out.push("denied-effects = {pkg_lock_string_array(package.denied_effects)}\n")
+    }
+    if package.effect_authority == {
+        .Val(authority) -> { out.push(pkg_lock_string_field("effect-authority", authority)) }
+        .None -> {}
+    }
+    if package.pass_through_positions.len() > 0 {
+        out.push("pass-through-positions = {pkg_lock_string_array(package.pass_through_positions)}\n")
+    }
+    // (A4): the realized-output envelope, emitted once the
+    // package is realized.
+    if package.envelope == {
+        .Val(envelope) -> { pkg_lock_write_envelope(^out, envelope) }
+        .None -> {}
+    }
+    if package.receipt == {
+        .Val(receipt) -> { out.push(pkg_lock_string_field("receipt", receipt)) }
+        .None -> {}
+    }
+    if package.provenance == {
+        .Val(provenance) -> {
+            if provenance.transparency == {
+                .Val(value) -> { out.push(pkg_lock_string_field("provenance-transparency", value)) }
+                .None -> {}
+            }
+            if provenance.publisher == {
+                .Val(value) -> { out.push(pkg_lock_string_field("provenance-publisher", value)) }
+                .None -> {}
+            }
+            if provenance.build == {
+                .Val(value) -> { out.push(pkg_lock_string_field("provenance-build", value)) }
+                .None -> {}
+            }
+        }
+        .None -> {}
+    }
+}
+
+// The inline table written for `source = …`. Git selectors are stored
+// pre-rendered (`tag = "…"`) and written verbatim.
+pkg_lock_source_value: fn(source: shared5.LockSource) -> String {
+    if source == {
+        .Root -> "{{ root = \".\" }}"
+        .Path(path) -> "{{ path = \"{shared5.pkg_lock_escape(path)}\" }}"
+        .Git(url, selector) -> "{{ git = \"{shared5.pkg_lock_escape(url)}\", {selector} }}"
+        .Nix(reference, output) -> "{{ nix = \"{shared5.pkg_lock_escape(ref_spec.pkg_canonical_locked_ref(reference))}\", output = \"{shared5.pkg_lock_escape(output)}\" }}"
+        .Cran(reference, output, source_hash, repository, authority) -> "{{ cran = \"{shared5.pkg_lock_escape(ref_spec.pkg_canonical_locked_ref(reference))}\", output = \"{shared5.pkg_lock_escape(output)}\", source-hash = \"{shared5.pkg_lock_escape(source_hash)}\", repository = \"{shared5.pkg_lock_escape(repository)}\", authority = \"{shared5.pkg_lock_escape(authority)}\" }}"
+        .LuaRocks(reference, output, source_hash, repository, authority) -> "{{ luarocks = \"{shared5.pkg_lock_escape(ref_spec.pkg_canonical_locked_ref(reference))}\", output = \"{shared5.pkg_lock_escape(output)}\", source-hash = \"{shared5.pkg_lock_escape(source_hash)}\", repository = \"{shared5.pkg_lock_escape(repository)}\", authority = \"{shared5.pkg_lock_escape(authority)}\" }}"
+        .Registry(registry, reference, output, source_hash, repository, authority, tier, gate_status) -> "{{ registry = \"{shared5.pkg_lock_escape(registry)}\", reference = \"{shared5.pkg_lock_escape(ref_spec.pkg_canonical_locked_ref(reference))}\", output = \"{shared5.pkg_lock_escape(output)}\", source-hash = \"{shared5.pkg_lock_escape(source_hash)}\", repository = \"{shared5.pkg_lock_escape(repository)}\", authority = \"{shared5.pkg_lock_escape(authority)}\", tier = \"{shared5.pkg_lock_escape(tier)}\", gate-status = \"{shared5.pkg_lock_escape(gate_status)}\" }}"
+        .Foreign(language, reference, output) -> "{{ foreign = \"{shared5.pkg_lock_escape(language)}\", reference = \"{shared5.pkg_lock_escape(ref_spec.pkg_canonical_locked_ref(reference))}\", output = \"{shared5.pkg_lock_escape(output)}\" }}"
+    }
+}
+
+pkg_lock_write_nix_closure: fn(out: ^[String], closure: shared5.NixClosureRecord) {
+    out.push(pkg_lock_string_field("nix-channel", closure.channel))
+    out.push(pkg_lock_string_field("nix-revision", closure.revision))
+    out.push(pkg_lock_string_field("nix-system", closure.system))
+    out.push(pkg_lock_string_field("nix-index-authority", closure.index_authority))
+    out.push(pkg_lock_string_field("nix-derivation", closure.derivation))
+    out.push(pkg_lock_string_field("nix-output", closure.output))
+    out.push(pkg_lock_string_field("nix-nar-hash", closure.nar_hash))
+    out.push("nix-size = {closure.size}\n")
+    out.push(pkg_lock_string_field("nix-compression", closure.compression))
+    out.push("nix-references = {pkg_lock_string_array(closure.references)}\n")
+    out.push(pkg_lock_string_field("nix-upstream-proof", closure.upstream_proof))
+    out.push(pkg_lock_string_field("nix-cache-key", closure.cache_key))
+    out.push(pkg_lock_string_field("nix-project-cas-bundle", closure.project_cas_bundle))
+}
+
+// (A4): the envelope field set shared by `[[package]]`,
+// `[[toolchain]]`, and `[[browser]]` blocks. `output-hash`, `platform`, and
+// `provenance` are always emitted; the other slots only when filled.
+pkg_lock_write_envelope: fn(out: ^[String], envelope: shared5.LockEnvelope) {
+    out.push(pkg_lock_string_field("output-hash", envelope.output_hash))
+    out.push(pkg_lock_string_field("platform", envelope.platform))
+    if envelope.signature != "" { out.push(pkg_lock_string_field("signature", envelope.signature)) }
+    if envelope.catalog_tier != "" {
+        out.push(pkg_lock_string_field("catalog-tier", envelope.catalog_tier))
+    }
+    if envelope.catalog_trust != "" {
+        out.push(pkg_lock_string_field("catalog-trust", envelope.catalog_trust))
+    }
+    out.push(pkg_lock_string_field("provenance", envelope.provenance))
+}
+
+pkg_lock_write_workspace_overlay_policy: fn(out: ^[String], policy: overlay_policy.OverlayPolicy) {
+    if policy.allow_unfree.len() > 0 {
+        out.push("workspace_policy_allow_unfree = {pkg_lock_string_array(policy.allow_unfree)}\n")
+    }
+    if policy.build_deny.len() > 0 {
+        out.push("workspace_policy_build_deny = {pkg_lock_string_array(policy.build_deny)}\n")
+    }
+    loop grant in policy.build_grants {
+        out.push("\n[[workspace_build_grant]]\n")
+        out.push(pkg_lock_string_field("package", grant.subject))
+        out.push("effects = {pkg_lock_string_array(grant.effects)}\n")
+    }
+    loop overlay in policy.overlays {
+        out.push("\n[[workspace_overlay]]\n")
+        out.push(pkg_lock_string_field("name", overlay.name))
+        if overlay.provider == {
+            .Val(provider) -> {
+                out.push(pkg_lock_string_field("provider", provider.provider))
+                if provider.channel == {
+                    .Val(chan_name) -> { out.push(pkg_lock_string_field("channel", chan_name)) }
+                    .None -> {}
+                }
+            }
+            .None -> {}
+        }
+        loop package in overlay.packages {
+            out.push("\n[[workspace_overlay_package]]\n")
+            out.push(pkg_lock_string_field("overlay", overlay.name))
+            out.push(pkg_lock_string_field("package", package.package))
+            if package.source == {
+                .Val(source) -> { out.push(pkg_lock_string_field("source", source)) }
+                .None -> {}
+            }
+            if package.version == {
+                .Val(version) -> { out.push(pkg_lock_string_field("version", version)) }
+                .None -> {}
+            }
+            if package.flags.len() > 0 {
+                out.push("flags = {pkg_lock_string_array(package.flags)}\n")
+            }
+            out.push("priority = {package.priority}\n")
+            if package.field_priorities.len() > 0 {
+                // Field priorities are written in key order.
+                ^keys: package.field_priorities.keys().to_list()
+                keys.sort()
+                ^facts: [String]{}
+                loop key in keys { facts.push("{key}={package.field_priorities[key]}") }
+                out.push("field_priorities = {pkg_lock_string_array(facts)}\n")
+            }
+            if package.env.len() > 0 {
+                ^facts: [String]{}
+                loop fact in package.env { facts.push("{fact.key}={fact.value}") }
+                out.push("env = {pkg_lock_string_array(facts)}\n")
+            }
+            if package.patches.len() > 0 {
+                out.push("patches = {pkg_lock_string_array(package.patches)}\n")
+            }
+            if package.allow_unfree { out.push("allow_unfree = true\n") }
+        }
+    }
+}
+
+// The manifest-shaped `authority = { … }` value.
+pkg_lock_authority_value: fn(authority: shared4.PackageAuthority) -> String {
+    ^fields: [String]{}
+
+    if authority.allow == {
+        .Val(allow) -> { fields.push("allow: {pkg_lock_string_array(allow)}") }
+        .None -> {}
+    }
+    if authority.deny == {
+        .Val(deny) -> { fields.push("deny: {pkg_lock_string_array(deny)}") }
+        .None -> {}
+    }
+
+    if authority.needs.len() > 0 { fields.push("needs: {pkg_lock_string_array(authority.needs)}") }
+
+    if authority.grants.len() > 0 {
+        ^grants: [String]{}
+        loop grant in authority.grants {
+            ^line: [String]{}
+            if grant.allow == .Val(allow) { line.push("allow: {pkg_lock_string_array(allow)}") }
+            if grant.deny.len() > 0 { line.push("deny: {pkg_lock_string_array(grant.deny)}") }
+            value: if grant.allow == .Val(allow) && grant.deny.len() == 0 { pkg_lock_string_array(allow) } else { "{{ {line.join(", ")} }}" }
+            grants.push("\"{shared5.pkg_lock_escape(grant.package)}\": {value}")
+        }
+        fields.push("grants: {{ {grants.join(", ")} }}")
+    }
+
+    if authority.trust == {
+        .Val(trust) -> {
+            ^trust_fields: [String]{}
+            if trust.default == {
+                .Val(decision) -> {
+                    trust_fields.push("default: {pkg_lock_trust_decision(decision)}")
+                }
+                .None -> {}
+            }
+            if trust.ci_prompt == {
+                .Val(decision) -> {
+                    trust_fields.push("ci: {{ prompt: {pkg_lock_trust_decision(decision)} }}")
+                }
+                .None -> {}
+            }
+            if trust.services.len() > 0 {
+                ^services: [String]{}
+                loop service in trust.services {
+                    services.push("\"{shared5.pkg_lock_escape(service.service)}\": {pkg_lock_trust_decision(service.decision)}")
+                }
+                trust_fields.push("services: {{ {services.join(", ")} }}")
+            }
+            if trust.require == {
+                .Val(require) -> { trust_fields.push("require: {require.label()}") }
+                .None -> {}
+            }
+            fields.push("trust: {{ {trust_fields.join(", ")} }}")
+        }
+        .None -> {}
+    }
+
+    if authority.providers.len() > 0 {
+        ^providers: [String]{}
+        loop provider in authority.providers {
+            ^provider_fields: [String]{"registry: \"{shared5.pkg_lock_escape(provider.registry)}\""}
+            if provider.allow.len() > 0 {
+                provider_fields.push("allow: {pkg_lock_string_array(provider.allow)}")
+            }
+            if provider.deny.len() > 0 {
+                provider_fields.push("deny: {pkg_lock_string_array(provider.deny)}")
+            }
+            providers.push("\"{shared5.pkg_lock_escape(provider.provider)}\": {{ {provider_fields.join(", ")} }}")
+        }
+        fields.push("providers: {{ {providers.join(", ")} }}")
+    }
+
+    "{{ {fields.join(", ")} }}"
+}
+
+pkg_lock_trust_decision: fn(decision: shared4.TrustDecision) -> String {
+    if decision == {
+        .Allow -> "allow"
+        .Prompt -> "prompt"
+        .Deny -> "deny"
+    }
+}
+
+// Keep one package per name at the position of its first record, holding
+// the last record's value.
+pkg_lock_last_by_name_in_order: fn(values: [shared5.LockedPackage]) -> [shared5.LockedPackage] {
+    ^positions: [String:Int]{}
+    ^canonical: [shared5.LockedPackage]{}
+    loop value in values {
+        if positions.get(value.name) == {
+            .Val(index) -> { canonical[index] = value.copy() }
+            .None -> {
+                positions[value.name] = canonical.len()
+                canonical.push(value.copy())
+            }
+        }
+    }
+    canonical
+}
+
+// Keep the last record per name, ordered by name.
+pkg_lock_last_members: fn(values: [shared5.LockedWorkspaceMember]) -> [shared5.LockedWorkspaceMember] {
+    ^by_key: [String:shared5.LockedWorkspaceMember]{}
+    loop value in values { by_key[value.name] = value.copy() }
+    ^out: [shared5.LockedWorkspaceMember]{}
+    loop key in pkg_lock_sorted_keys(by_key.keys().to_list()) { out.push(by_key[key].copy()) }
+    out
+}
+
+// Keep the last toolchain per id, ordered by id.
+pkg_lock_last_toolchains: fn(values: [shared5.LockedToolchain]) -> [shared5.LockedToolchain] {
+    ^by_key: [String:shared5.LockedToolchain]{}
+    loop value in values { by_key[value.id] = value.copy() }
+    ^out: [shared5.LockedToolchain]{}
+    loop key in pkg_lock_sorted_keys(by_key.keys().to_list()) { out.push(by_key[key].copy()) }
+    out
+}
+
+// Keep the last browser per engine, ordered by engine.
+pkg_lock_last_browsers: fn(values: [shared5.LockedBrowser]) -> [shared5.LockedBrowser] {
+    ^by_key: [String:shared5.LockedBrowser]{}
+    loop value in values { by_key[value.engine] = value.copy() }
+    ^out: [shared5.LockedBrowser]{}
+    loop key in pkg_lock_sorted_keys(by_key.keys().to_list()) { out.push(by_key[key].copy()) }
+    out
+}
+
+// Keep the last source channel per name, ordered by name.
+pkg_lock_last_source_channels: fn(values: [shared5.LockedSourceChannel]) -> [shared5.LockedSourceChannel] {
+    ^by_key: [String:shared5.LockedSourceChannel]{}
+    loop value in values { by_key[value.name] = value.copy() }
+    ^out: [shared5.LockedSourceChannel]{}
+    loop key in pkg_lock_sorted_keys(by_key.keys().to_list()) { out.push(by_key[key].copy()) }
+    out
+}
+
+// Keep the last comptime input per path, ordered by path.
+pkg_lock_last_comptime_inputs: fn(values: [shared5.ComptimeInput]) -> [shared5.ComptimeInput] {
+    ^by_key: [String:shared5.ComptimeInput]{}
+    loop value in values { by_key[value.path] = value.copy() }
+    ^out: [shared5.ComptimeInput]{}
+    loop key in pkg_lock_sorted_keys(by_key.keys().to_list()) { out.push(by_key[key].copy()) }
+    out
+}
+
+pkg_lock_sorted_keys: fn(keys: [String]) -> [String] {
+    ^sorted: keys
+    sorted.sort()
+    sorted
+}
+
+// Drop consecutive equal records.
+pkg_lock_dedup_contributions: fn(values: [shared5.LockedBuildContribution]) -> [shared5.LockedBuildContribution] {
+    ^out: [shared5.LockedBuildContribution]{}
+    loop value in values {
+        if out.len() > 0 && out[out.len() - 1] == value { skip }
+        out.push(value.copy())
+    }
+    out
+}
+
+pkg_lock_string_field: fn(key: String, value: String) -> String {
+    "{key} = \"{shared5.pkg_lock_escape(value)}\"\n"
+}
+
+pkg_lock_string_array: fn(values: [String]) -> String {
+    ^quoted: [String]{}
+    loop value in values { quoted.push("\"{shared5.pkg_lock_escape(value)}\"") }
+    "[{quoted.join(", ")}]"
+}
+
+pkg_lock_bool: fn(value: Bool) -> String { if value { "true" } else { "false" } }
+
+shared4: module {}
+
+shared5: module {
 // Render `lock` as canonical lock text.
 pkg_lock_write: fn(input: LockFile) -> String {
     ^lock: input
@@ -79,7 +447,7 @@ pkg_lock_write: fn(input: LockFile) -> String {
         out.push("\n[[source_channel]]\n")
         out.push(pkg_lock_string_field("name", source.name))
         out.push(pkg_lock_string_field("channel", source.channel))
-        out.push(pkg_lock_string_field("exact", pkg_canonical_locked_ref(source.exact)))
+        out.push(pkg_lock_string_field("exact", ref_spec.pkg_canonical_locked_ref(source.exact)))
     }
 
     loop member in lock.workspace_members {
@@ -114,291 +482,20 @@ pkg_lock_write: fn(input: LockFile) -> String {
     out.join("")
 }
 
-pkg_lock_write_package: fn(out: ^[String], package: LockedPackage) {
-    out.push("\n[[package]]\n")
-    out.push(pkg_lock_string_field("name", package.name))
-    out.push(pkg_lock_string_field("version", package.version))
-    out.push("source = {pkg_lock_source_value(package.source)}\n")
-    if package.nix_closure == {
-        .Val(closure) -> { pkg_lock_write_nix_closure(^out, closure) }
-        .None -> {}
-    }
-    if package.locked == {
-        .Val(revision) -> {
-            out.push("locked = {{ rev = \"{pkg_lock_escape(revision.rev)}\", tree-hash = \"{pkg_lock_escape(revision.tree_hash)}\", last-modified = {revision.last_modified} }}\n")
-        }
-        .None -> {}
-    }
-    out.push(pkg_lock_string_field("fingerprint", package.fingerprint))
-    // Content hash of the installed source tree.
-    if package.content_hash == {
-        .Val(hash) -> { out.push(pkg_lock_string_field("content-hash", hash)) }
-        .None -> {}
-    }
-    out.push("dependencies = {pkg_lock_string_array(package.dependencies)}\n")
-    if package.layer == {
-        .Val(layer) -> { out.push("layer = \"{jet_ring_layer_name(layer)}\"\n") }
-        .None -> {}
-    }
-    if package.inferred_layer == {
-        .Val(layer) -> { out.push("inferred-layer = \"{jet_ring_layer_name(layer)}\"\n") }
-        .None -> {}
-    }
-    // Per-dependency effect provenance and audited grants.
-    if package.effects.len() > 0 { out.push("effects = {pkg_lock_string_array(package.effects)}\n") }
-    if package.effect_grants.len() > 0 {
-        out.push("effect-grants = {pkg_lock_string_array(package.effect_grants)}\n")
-    }
-    required: package.required_effect_roles()
-    granted: package.granted_effect_roles()
-    if required.len() > 0 { out.push("required-effects = {pkg_lock_string_array(required)}\n") }
-    if granted.len() > 0 { out.push("granted-effects = {pkg_lock_string_array(granted)}\n") }
-    if package.denied_effects.len() > 0 {
-        out.push("denied-effects = {pkg_lock_string_array(package.denied_effects)}\n")
-    }
-    if package.effect_authority == {
-        .Val(authority) -> { out.push(pkg_lock_string_field("effect-authority", authority)) }
-        .None -> {}
-    }
-    if package.pass_through_positions.len() > 0 {
-        out.push("pass-through-positions = {pkg_lock_string_array(package.pass_through_positions)}\n")
-    }
-    // (A4): the realized-output envelope, emitted once the
-    // package is realized.
-    if package.envelope == {
-        .Val(envelope) -> { pkg_lock_write_envelope(^out, envelope) }
-        .None -> {}
-    }
-    if package.receipt == {
-        .Val(receipt) -> { out.push(pkg_lock_string_field("receipt", receipt)) }
-        .None -> {}
-    }
-    if package.provenance == {
-        .Val(provenance) -> {
-            if provenance.transparency == {
-                .Val(value) -> { out.push(pkg_lock_string_field("provenance-transparency", value)) }
-                .None -> {}
-            }
-            if provenance.publisher == {
-                .Val(value) -> { out.push(pkg_lock_string_field("provenance-publisher", value)) }
-                .None -> {}
-            }
-            if provenance.build == {
-                .Val(value) -> { out.push(pkg_lock_string_field("provenance-build", value)) }
-                .None -> {}
-            }
-        }
-        .None -> {}
-    }
-}
-
-// The inline table written for `source = …`. Git selectors are stored
-// pre-rendered (`tag = "…"`) and written verbatim.
-pkg_lock_source_value: fn(source: LockSource) -> String {
-    if source == {
-        .Root -> "{{ root = \".\" }}"
-        .Path(path) -> "{{ path = \"{pkg_lock_escape(path)}\" }}"
-        .Git(url, selector) -> "{{ git = \"{pkg_lock_escape(url)}\", {selector} }}"
-        .Nix(reference, output) -> "{{ nix = \"{pkg_lock_escape(pkg_canonical_locked_ref(reference))}\", output = \"{pkg_lock_escape(output)}\" }}"
-        .Cran(reference, output, source_hash, repository, authority) -> "{{ cran = \"{pkg_lock_escape(pkg_canonical_locked_ref(reference))}\", output = \"{pkg_lock_escape(output)}\", source-hash = \"{pkg_lock_escape(source_hash)}\", repository = \"{pkg_lock_escape(repository)}\", authority = \"{pkg_lock_escape(authority)}\" }}"
-        .LuaRocks(reference, output, source_hash, repository, authority) -> "{{ luarocks = \"{pkg_lock_escape(pkg_canonical_locked_ref(reference))}\", output = \"{pkg_lock_escape(output)}\", source-hash = \"{pkg_lock_escape(source_hash)}\", repository = \"{pkg_lock_escape(repository)}\", authority = \"{pkg_lock_escape(authority)}\" }}"
-        .Registry(registry, reference, output, source_hash, repository, authority, tier, gate_status) -> "{{ registry = \"{pkg_lock_escape(registry)}\", reference = \"{pkg_lock_escape(pkg_canonical_locked_ref(reference))}\", output = \"{pkg_lock_escape(output)}\", source-hash = \"{pkg_lock_escape(source_hash)}\", repository = \"{pkg_lock_escape(repository)}\", authority = \"{pkg_lock_escape(authority)}\", tier = \"{pkg_lock_escape(tier)}\", gate-status = \"{pkg_lock_escape(gate_status)}\" }}"
-        .Foreign(language, reference, output) -> "{{ foreign = \"{pkg_lock_escape(language)}\", reference = \"{pkg_lock_escape(pkg_canonical_locked_ref(reference))}\", output = \"{pkg_lock_escape(output)}\" }}"
-    }
-}
-
-pkg_lock_write_nix_closure: fn(out: ^[String], closure: NixClosureRecord) {
-    out.push(pkg_lock_string_field("nix-channel", closure.channel))
-    out.push(pkg_lock_string_field("nix-revision", closure.revision))
-    out.push(pkg_lock_string_field("nix-system", closure.system))
-    out.push(pkg_lock_string_field("nix-index-authority", closure.index_authority))
-    out.push(pkg_lock_string_field("nix-derivation", closure.derivation))
-    out.push(pkg_lock_string_field("nix-output", closure.output))
-    out.push(pkg_lock_string_field("nix-nar-hash", closure.nar_hash))
-    out.push("nix-size = {closure.size}\n")
-    out.push(pkg_lock_string_field("nix-compression", closure.compression))
-    out.push("nix-references = {pkg_lock_string_array(closure.references)}\n")
-    out.push(pkg_lock_string_field("nix-upstream-proof", closure.upstream_proof))
-    out.push(pkg_lock_string_field("nix-cache-key", closure.cache_key))
-    out.push(pkg_lock_string_field("nix-project-cas-bundle", closure.project_cas_bundle))
-}
-
-// (A4): the envelope field set shared by `[[package]]`,
-// `[[toolchain]]`, and `[[browser]]` blocks. `output-hash`, `platform`, and
-// `provenance` are always emitted; the other slots only when filled.
-pkg_lock_write_envelope: fn(out: ^[String], envelope: LockEnvelope) {
-    out.push(pkg_lock_string_field("output-hash", envelope.output_hash))
-    out.push(pkg_lock_string_field("platform", envelope.platform))
-    if envelope.signature != "" { out.push(pkg_lock_string_field("signature", envelope.signature)) }
-    if envelope.catalog_tier != "" {
-        out.push(pkg_lock_string_field("catalog-tier", envelope.catalog_tier))
-    }
-    if envelope.catalog_trust != "" {
-        out.push(pkg_lock_string_field("catalog-trust", envelope.catalog_trust))
-    }
-    out.push(pkg_lock_string_field("provenance", envelope.provenance))
-}
-
-pkg_lock_write_workspace_overlay_policy: fn(out: ^[String], policy: OverlayPolicy) {
-    if policy.allow_unfree.len() > 0 {
-        out.push("workspace_policy_allow_unfree = {pkg_lock_string_array(policy.allow_unfree)}\n")
-    }
-    if policy.build_deny.len() > 0 {
-        out.push("workspace_policy_build_deny = {pkg_lock_string_array(policy.build_deny)}\n")
-    }
-    loop grant in policy.build_grants {
-        out.push("\n[[workspace_build_grant]]\n")
-        out.push(pkg_lock_string_field("package", grant.subject))
-        out.push("effects = {pkg_lock_string_array(grant.effects)}\n")
-    }
-    loop overlay in policy.overlays {
-        out.push("\n[[workspace_overlay]]\n")
-        out.push(pkg_lock_string_field("name", overlay.name))
-        if overlay.provider == {
-            .Val(provider) -> {
-                out.push(pkg_lock_string_field("provider", provider.provider))
-                if provider.channel == {
-                    .Val(chan_name) -> { out.push(pkg_lock_string_field("channel", chan_name)) }
-                    .None -> {}
-                }
-            }
-            .None -> {}
-        }
-        loop package in overlay.packages {
-            out.push("\n[[workspace_overlay_package]]\n")
-            out.push(pkg_lock_string_field("overlay", overlay.name))
-            out.push(pkg_lock_string_field("package", package.package))
-            if package.source == {
-                .Val(source) -> { out.push(pkg_lock_string_field("source", source)) }
-                .None -> {}
-            }
-            if package.version == {
-                .Val(version) -> { out.push(pkg_lock_string_field("version", version)) }
-                .None -> {}
-            }
-            if package.flags.len() > 0 {
-                out.push("flags = {pkg_lock_string_array(package.flags)}\n")
-            }
-            out.push("priority = {package.priority}\n")
-            if package.field_priorities.len() > 0 {
-                // Field priorities are written in key order.
-                ^keys: package.field_priorities.keys().to_list()
-                keys.sort()
-                ^facts: [String]{}
-                loop key in keys { facts.push("{key}={package.field_priorities[key]}") }
-                out.push("field_priorities = {pkg_lock_string_array(facts)}\n")
-            }
-            if package.env.len() > 0 {
-                ^facts: [String]{}
-                loop fact in package.env { facts.push("{fact.key}={fact.value}") }
-                out.push("env = {pkg_lock_string_array(facts)}\n")
-            }
-            if package.patches.len() > 0 {
-                out.push("patches = {pkg_lock_string_array(package.patches)}\n")
-            }
-            if package.allow_unfree { out.push("allow_unfree = true\n") }
-        }
-    }
-}
-
-// The manifest-shaped `authority = { … }` value.
-pkg_lock_authority_value: fn(authority: PackageAuthority) -> String {
-    ^fields: [String]{}
-
-    if authority.allow == {
-        .Val(allow) -> { fields.push("allow: {pkg_lock_string_array(allow)}") }
-        .None -> {}
-    }
-    if authority.deny == {
-        .Val(deny) -> { fields.push("deny: {pkg_lock_string_array(deny)}") }
-        .None -> {}
-    }
-
-    if authority.needs.len() > 0 { fields.push("needs: {pkg_lock_string_array(authority.needs)}") }
-
-    if authority.grants.len() > 0 {
-        ^grants: [String]{}
-        loop grant in authority.grants {
-            ^line: [String]{}
-            if grant.allow == .Val(allow) { line.push("allow: {pkg_lock_string_array(allow)}") }
-            if grant.deny.len() > 0 { line.push("deny: {pkg_lock_string_array(grant.deny)}") }
-            value: if grant.allow == .Val(allow) && grant.deny.len() == 0 { pkg_lock_string_array(allow) } else { "{{ {line.join(", ")} }}" }
-            grants.push("\"{pkg_lock_escape(grant.package)}\": {value}")
-        }
-        fields.push("grants: {{ {grants.join(", ")} }}")
-    }
-
-    if authority.trust == {
-        .Val(trust) -> {
-            ^trust_fields: [String]{}
-            if trust.default == {
-                .Val(decision) -> {
-                    trust_fields.push("default: {pkg_lock_trust_decision(decision)}")
-                }
-                .None -> {}
-            }
-            if trust.ci_prompt == {
-                .Val(decision) -> {
-                    trust_fields.push("ci: {{ prompt: {pkg_lock_trust_decision(decision)} }}")
-                }
-                .None -> {}
-            }
-            if trust.services.len() > 0 {
-                ^services: [String]{}
-                loop service in trust.services {
-                    services.push("\"{pkg_lock_escape(service.service)}\": {pkg_lock_trust_decision(service.decision)}")
-                }
-                trust_fields.push("services: {{ {services.join(", ")} }}")
-            }
-            if trust.require == {
-                .Val(require) -> { trust_fields.push("require: {require.label()}") }
-                .None -> {}
-            }
-            fields.push("trust: {{ {trust_fields.join(", ")} }}")
-        }
-        .None -> {}
-    }
-
-    if authority.providers.len() > 0 {
-        ^providers: [String]{}
-        loop provider in authority.providers {
-            ^provider_fields: [String]{"registry: \"{pkg_lock_escape(provider.registry)}\""}
-            if provider.allow.len() > 0 {
-                provider_fields.push("allow: {pkg_lock_string_array(provider.allow)}")
-            }
-            if provider.deny.len() > 0 {
-                provider_fields.push("deny: {pkg_lock_string_array(provider.deny)}")
-            }
-            providers.push("\"{pkg_lock_escape(provider.provider)}\": {{ {provider_fields.join(", ")} }}")
-        }
-        fields.push("providers: {{ {providers.join(", ")} }}")
-    }
-
-    "{{ {fields.join(", ")} }}"
-}
-
-pkg_lock_trust_decision: fn(decision: TrustDecision) -> String {
-    if decision == {
-        .Allow -> "allow"
-        .Prompt -> "prompt"
-        .Deny -> "deny"
-    }
-}
-
 // Normalize the model before every serialization. Lock updates are read,
 // changed, and rewritten; a canonical boundary makes a replayed record
 // replace its prior identity.
 pkg_lock_canonicalize: fn(lock: ^LockFile) {
-    lock.root_dependencies = pkg_overlay_sorted_unique(lock.root_dependencies)
+    lock.root_dependencies = overlay_policy.pkg_overlay_sorted_unique(lock.root_dependencies)
     loop index in 0..<lock.packages.len() {
         ^package: lock.packages[index].copy()
-        package.dependencies = pkg_overlay_sorted_unique(package.dependencies)
-        package.effects = pkg_overlay_sorted_unique(package.effects)
-        package.effect_grants = pkg_overlay_sorted_unique(package.effect_grants)
-        package.required_effects = pkg_overlay_sorted_unique(package.required_effects)
-        package.granted_effects = pkg_overlay_sorted_unique(package.granted_effects)
-        package.denied_effects = pkg_overlay_sorted_unique(package.denied_effects)
-        package.pass_through_positions = pkg_overlay_sorted_unique(package.pass_through_positions)
+        package.dependencies = overlay_policy.pkg_overlay_sorted_unique(package.dependencies)
+        package.effects = overlay_policy.pkg_overlay_sorted_unique(package.effects)
+        package.effect_grants = overlay_policy.pkg_overlay_sorted_unique(package.effect_grants)
+        package.required_effects = overlay_policy.pkg_overlay_sorted_unique(package.required_effects)
+        package.granted_effects = overlay_policy.pkg_overlay_sorted_unique(package.granted_effects)
+        package.denied_effects = overlay_policy.pkg_overlay_sorted_unique(package.denied_effects)
+        package.pass_through_positions = overlay_policy.pkg_overlay_sorted_unique(package.pass_through_positions)
         lock.packages[index] = package
     }
     // Package order follows the declaration/realization sequence: a replayed
@@ -412,88 +509,20 @@ pkg_lock_canonicalize: fn(lock: ^LockFile) {
     lock.build_contributions = pkg_lock_dedup_contributions(pkg_lock_sorted_contributions(lock.build_contributions))
 
     ^policy: lock.workspace_overlay_policy.copy()
-    policy.allow_unfree = pkg_overlay_sorted_unique(policy.allow_unfree)
-    policy.build_deny = pkg_overlay_sorted_unique(policy.build_deny)
-    ^grants: [BuildGrant]{}
+    policy.allow_unfree = overlay_policy.pkg_overlay_sorted_unique(policy.allow_unfree)
+    policy.build_deny = overlay_policy.pkg_overlay_sorted_unique(policy.build_deny)
+    ^grants: [overlay_policy.BuildGrant]{}
     loop grant in policy.build_grants {
-        grants.push(BuildGrant{subject: grant.subject.copy(), effects: pkg_overlay_sorted_unique(grant.effects)})
+        grants.push(overlay_policy.BuildGrant{subject: grant.subject.copy(), effects: overlay_policy.pkg_overlay_sorted_unique(grant.effects)})
     }
     grants.sort_by(fn(grant) { grant.subject })
-    ^unique: [BuildGrant]{}
+    ^unique: [overlay_policy.BuildGrant]{}
     loop grant in grants {
         if unique.len() > 0 && unique[unique.len() - 1].subject == grant.subject { skip }
         unique.push(grant)
     }
     policy.build_grants = unique
     lock.workspace_overlay_policy = policy
-}
-
-// Keep one package per name at the position of its first record, holding
-// the last record's value.
-pkg_lock_last_by_name_in_order: fn(values: [LockedPackage]) -> [LockedPackage] {
-    ^positions: [String:Int]{}
-    ^canonical: [LockedPackage]{}
-    loop value in values {
-        if positions.get(value.name) == {
-            .Val(index) -> { canonical[index] = value.copy() }
-            .None -> {
-                positions[value.name] = canonical.len()
-                canonical.push(value.copy())
-            }
-        }
-    }
-    canonical
-}
-
-// Keep the last record per name, ordered by name.
-pkg_lock_last_members: fn(values: [LockedWorkspaceMember]) -> [LockedWorkspaceMember] {
-    ^by_key: [String:LockedWorkspaceMember]{}
-    loop value in values { by_key[value.name] = value.copy() }
-    ^out: [LockedWorkspaceMember]{}
-    loop key in pkg_lock_sorted_keys(by_key.keys().to_list()) { out.push(by_key[key].copy()) }
-    out
-}
-
-// Keep the last toolchain per id, ordered by id.
-pkg_lock_last_toolchains: fn(values: [LockedToolchain]) -> [LockedToolchain] {
-    ^by_key: [String:LockedToolchain]{}
-    loop value in values { by_key[value.id] = value.copy() }
-    ^out: [LockedToolchain]{}
-    loop key in pkg_lock_sorted_keys(by_key.keys().to_list()) { out.push(by_key[key].copy()) }
-    out
-}
-
-// Keep the last browser per engine, ordered by engine.
-pkg_lock_last_browsers: fn(values: [LockedBrowser]) -> [LockedBrowser] {
-    ^by_key: [String:LockedBrowser]{}
-    loop value in values { by_key[value.engine] = value.copy() }
-    ^out: [LockedBrowser]{}
-    loop key in pkg_lock_sorted_keys(by_key.keys().to_list()) { out.push(by_key[key].copy()) }
-    out
-}
-
-// Keep the last source channel per name, ordered by name.
-pkg_lock_last_source_channels: fn(values: [LockedSourceChannel]) -> [LockedSourceChannel] {
-    ^by_key: [String:LockedSourceChannel]{}
-    loop value in values { by_key[value.name] = value.copy() }
-    ^out: [LockedSourceChannel]{}
-    loop key in pkg_lock_sorted_keys(by_key.keys().to_list()) { out.push(by_key[key].copy()) }
-    out
-}
-
-// Keep the last comptime input per path, ordered by path.
-pkg_lock_last_comptime_inputs: fn(values: [ComptimeInput]) -> [ComptimeInput] {
-    ^by_key: [String:ComptimeInput]{}
-    loop value in values { by_key[value.path] = value.copy() }
-    ^out: [ComptimeInput]{}
-    loop key in pkg_lock_sorted_keys(by_key.keys().to_list()) { out.push(by_key[key].copy()) }
-    out
-}
-
-pkg_lock_sorted_keys: fn(keys: [String]) -> [String] {
-    ^sorted: keys
-    sorted.sort()
-    sorted
 }
 
 // Build contributions ordered by (package, key, layer, scope, source, value,
@@ -517,16 +546,6 @@ pkg_lock_sorted_contributions: fn(values: [LockedBuildContribution]) -> [LockedB
     sorted
 }
 
-// Drop consecutive equal records.
-pkg_lock_dedup_contributions: fn(values: [LockedBuildContribution]) -> [LockedBuildContribution] {
-    ^out: [LockedBuildContribution]{}
-    loop value in values {
-        if out.len() > 0 && out[out.len() - 1] == value { skip }
-        out.push(value.copy())
-    }
-    out
-}
-
 // Comptime inputs ordered by (path, hash).
 pkg_lock_sorted_comptime_inputs: fn(values: [ComptimeInput]) -> [ComptimeInput] {
     ^sorted: values
@@ -547,19 +566,8 @@ pkg_lock_dedup_comptime_inputs: fn(values: [ComptimeInput]) -> [ComptimeInput] {
     out
 }
 
-pkg_lock_string_field: fn(key: String, value: String) -> String {
-    "{key} = \"{pkg_lock_escape(value)}\"\n"
-}
-
-pkg_lock_string_array: fn(values: [String]) -> String {
-    ^quoted: [String]{}
-    loop value in values { quoted.push("\"{pkg_lock_escape(value)}\"") }
-    "[{quoted.join(", ")}]"
-}
-
-pkg_lock_bool: fn(value: Bool) -> String { if value { "true" } else { "false" } }
-
 // Backslash, quote, newline, carriage return, and tab escapes.
 pkg_lock_escape: fn(value: String) -> String {
     value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace(pkg_lock_carriage_return(), "\\r").replace("\t", "\\t")
+}
 }

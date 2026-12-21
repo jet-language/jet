@@ -5,10 +5,16 @@
 // imports from its Core source. This checker supplies `core.term`'s
 // declaration of `print` as Core/Term/Term.jet writes it.
 use {
-    jet_driver.[JetDriverSourceDocument, JetDriverToolStageItem]
-    jet_foundation.[Span]
-    jet_semindex.[SemCall, semindex_ambient_print, semindex_declared, semindex_imports]
-    jet_lsp.[LSPChecked, LSPChecker, LSPServer, lsp_server]
+    source_documents: jet_driver.source_documents
+    foundation: jet_foundation.common
+    types: jet_semindex.types
+    check_mod: jet_lsp.check
+}
+use {
+    declared_mod: jet_semindex.declared
+    fixture
+    lsp: jet_lsp.shared
+    tool_stages: jet_driver.tool_stages
 }
 
 LSP_PRINT_URI: "file:///w/main.jet"
@@ -28,47 +34,47 @@ print: fn(text: String) -[IO, Time.Wait]> {}
 `
 
 LSPPrintChecker: struct {
-    impl LSPChecker {
-        check: fn(self, entry: String, overlays: [JetDriverSourceDocument]) -[FS, Env, Exec, IO, Time, Net, FFI, Context.Read]> LSPChecked {
-            plain: LSPFixtureChecker{}
+    impl check_mod.Checker {
+        check: fn(self, entry: String, overlays: [source_documents.SourceDocument]) -[FS, Env, Exec, IO, Time, Net, FFI, Context.Read]> check_mod.Checked {
+            plain: fixture.LSPFixtureChecker{}
             ^checked: plain.check(entry, overlays)
-            if semindex_imports(checked.modules, "core.term") {
-                checked.declared = semindex_declared("core.term", LSP_PRINT_CORE_TERM)
+            if declared_mod.imports2(checked.modules, "core.term") {
+                checked.declared = declared_mod.declared2("core.term", LSP_PRINT_CORE_TERM)
             }
             checked
         }
 
-        stage: fn(self, entry: String, overlays: ^^[JetDriverSourceDocument], stage: String, bodies: [Span], program: ^^String) -[FS, Env, Exec, IO, Time, Net, FFI, Context.Read]> [[JetDriverToolStageItem]] {
-            LSPFixtureChecker{}.stage(entry, overlays, stage, bodies, program)
+        stage: fn(self, entry: String, overlays: ^^[source_documents.SourceDocument], stage: String, bodies: [foundation.Span], program: ^^String) -[FS, Env, Exec, IO, Time, Net, FFI, Context.Read]> [[tool_stages.ToolStageItem]] {
+            fixture.LSPFixtureChecker{}.stage(entry, overlays, stage, bodies, program)
         }
 
-        sources: fn(self, root: String) -[FS]> [JetDriverSourceDocument] {
-            LSPFixtureChecker{}.sources(root)
+        sources: fn(self, root: String) -[FS]> [source_documents.SourceDocument] {
+            fixture.LSPFixtureChecker{}.sources(root)
         }
     }
 }
 
-lsp_print_server: fn(text: String) -> LSPServer {
-    ^server: lsp_server(LSPPrintChecker{})
-    lsp_test_open(^server, LSP_PRINT_URI, text)
+lsp_print_server: fn(text: String) -> lsp.Server {
+    ^server: lsp.server2(LSPPrintChecker{})
+    fixture.lsp_test_open(^server, LSP_PRINT_URI, text)
     server
 }
 
-lsp_print_hover: fn(server: ^LSPServer, line: Int, character: Int) -> String {
-    hover: lsp_test_result(^server, "textDocument/hover", lsp_test_at(LSP_PRINT_URI, line, character))
-    lsp_test_text(lsp_test_field(hover, "contents"), "value")
+lsp_print_hover: fn(server: ^lsp.Server, line: Int, character: Int) -> String {
+    hover: fixture.lsp_test_result(^server, "textDocument/hover", fixture.lsp_test_at(LSP_PRINT_URI, line, character))
+    fixture.lsp_test_text(fixture.lsp_test_field(hover, "contents"), "value")
 }
 
 // The signature's label, then each parameter's label, then the active
 // parameter's index.
-lsp_print_signature: fn(server: ^LSPServer, line: Int, character: Int) -> [String] {
-    help: lsp_test_result(^server, "textDocument/signatureHelp", lsp_test_at(LSP_PRINT_URI, line, character))
-    signature: lsp_test_rows(lsp_test_field(help, "signatures"))[0].copy()
-    ^shown: [String]{lsp_test_text(signature, "label")}
-    loop parameter in lsp_test_rows(lsp_test_field(signature, "parameters")) {
-        shown.push(lsp_test_text(parameter, "label"))
+lsp_print_signature: fn(server: ^lsp.Server, line: Int, character: Int) -> [String] {
+    help: fixture.lsp_test_result(^server, "textDocument/signatureHelp", fixture.lsp_test_at(LSP_PRINT_URI, line, character))
+    signature: fixture.lsp_test_rows(fixture.lsp_test_field(help, "signatures"))[0].copy()
+    ^shown: [String]{fixture.lsp_test_text(signature, "label")}
+    loop parameter in fixture.lsp_test_rows(fixture.lsp_test_field(signature, "parameters")) {
+        shown.push(fixture.lsp_test_text(parameter, "label"))
     }
-    shown.push("{lsp_test_int(help, "activeParameter")}")
+    shown.push("{fixture.lsp_test_int(help, "activeParameter")}")
     shown
 }
 
@@ -112,7 +118,7 @@ lsp_print_signature: fn(server: ^LSPServer, line: Int, character: Int) -> [Strin
 
 // The declaration the index's call record names for the call whose name
 // starts at `start`.
-lsp_print_call_declaration: fn(calls: [SemCall], start: Int) -> String {
+lsp_print_call_declaration: fn(calls: [types.SemCall], start: Int) -> String {
     loop call in calls {
         if call.span.start == start { return call.declaration.copy() ?? "none" }
     }
@@ -121,10 +127,10 @@ lsp_print_call_declaration: fn(calls: [SemCall], start: Int) -> String {
 
 #Test("print_hover_signature_call_record_agree") {
     ^server: lsp_print_server(LSP_PRINT_SOURCE)
-    checked: LSPPrintChecker{}.check("/w/main.jet", [JetDriverSourceDocument]{JetDriverSourceDocument{path: "/w/main.jet", source: LSP_PRINT_SOURCE}})
+    checked: LSPPrintChecker{}.check("/w/main.jet", [source_documents.SourceDocument]{source_documents.SourceDocument{path: "/w/main.jet", source: LSP_PRINT_SOURCE}})
     index: checked.index ?? panic("the fixture check builds an index")
     // `print` starts at byte 31, `term.print`'s `print` at byte 56.
-    ambient: semindex_ambient_print()
+    ambient: declared_mod.ambient_print()
     assert_eq(lsp_print_call_declaration(index.calls, 31), ambient.def.identity)
     ^core: ""
     loop declared in checked.declared {

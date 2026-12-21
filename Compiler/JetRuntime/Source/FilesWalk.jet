@@ -200,7 +200,7 @@ walk_stream_close: fn(stream: I64) {
     if (stream == I64{0}) {
         return
     }
-    ^_: host_sys_close(rt_text_word(stream))
+    ^_: host_sys_call_close(HostSysFd{number: rt_text_word(stream)}, HOST_SYS_PROGRAM)
     jet_rt_free(rt_text_word(wrapping(stream + I64{8})), FILES_DIRENT_BYTES, I64{8})
     jet_rt_free(stream, WALK_STREAM_BYTES, I64{8})
 }
@@ -572,7 +572,7 @@ walk_read_file: fn(name: I64, output: I64) -> I64 {
     resolved: fd_c_fs_path_bytes(name, files_c_len(name))
     ^fd: I64{-4}
     loop {
-        fd = host_sys_open(resolved, I64{524288}, I64{0})
+        fd = host_sys_call_open(HostSysPath{address: resolved}, I64{524288}, I64{0}, HOST_SYS_PROGRAM)
         if (fd != I64{-4}) { break }
     }
     fd_c_fs_path_drop(resolved)
@@ -590,7 +590,7 @@ walk_read_file: fn(name: I64, output: I64) -> I64 {
             bytes = next_bytes
             capacity = grown
         }
-        count: host_sys_read(fd, bytes + used, capacity - used)
+        count: host_sys_call_read(HostSysFd{number: fd}, HostSysBuffer{address: bytes + used, length: capacity - used}, HOST_SYS_PROGRAM)
         if (count == I64{-4}) { skip }
         if (count <= I64{0}) {
             failure = count
@@ -598,7 +598,7 @@ walk_read_file: fn(name: I64, output: I64) -> I64 {
         }
         used += count
     }
-    ^_: host_sys_close(fd)
+    ^_: host_sys_call_close(HostSysFd{number: fd}, HOST_SYS_PROGRAM)
     if (failure < I64{0}) {
         jet_rt_free(bytes, capacity, I64{1})
         return failure
@@ -714,7 +714,7 @@ walk_read_file: fn(name: I64, output: I64) -> I64 {
     ^failure: WALK_NUL
     if !walk_has_nul(data_value, data_len) {
         resolved: fd_c_fs_path_bytes(data_value, data_len)
-        fd: host_sys_open(resolved, FILES_O_DIRECTORY_CLOEXEC, I64{0})
+        fd: host_sys_call_open(HostSysPath{address: resolved}, FILES_O_DIRECTORY_CLOEXEC, I64{0}, HOST_SYS_PROGRAM)
         fd_c_fs_path_drop(resolved)
         failure = if (fd < I64{0}) { fd } else { I64{0} }
         if (fd >= I64{0}) {
@@ -742,7 +742,7 @@ walk_stream_next: fn(stream: I64) -> I64 {
         position: rt_text_word(wrapping(stream + I64{24}))
         if (position >= rt_text_word(wrapping(stream + I64{16}))) {
             if (rt_text_word(wrapping(stream + I64{32})) != I64{0}) { return I64{0} }
-            count: host_sys_getdents64(rt_text_word(stream), buffer, FILES_DIRENT_BYTES)
+            count: host_sys_getdents64(HostSysFd{number: rt_text_word(stream)}, HostSysBuffer{address: buffer, length: FILES_DIRENT_BYTES}, HOST_SYS_PROGRAM)
             if (count <= I64{0}) {
                 rt_text_store(wrapping(stream + I64{32}), I64{1})
                 if (count == I64{0} || count == I64{-2}) { return I64{0} }
@@ -943,12 +943,12 @@ path_walk_canonical: fn(data_value: I64, size: I64) -> I64 {
             resolved: fd_c_fs_path_bytes(directory, directory_length)
             canonical: path_walk_canonical(resolved, size)
             if (canonical != I64{0} && path_walk_visit(seen, seen_sizes, canonical, rt_text_word(size))) {
-                fd = host_sys_open(resolved, FILES_O_DIRECTORY_CLOEXEC, I64{0})
+                fd = host_sys_call_open(HostSysPath{address: resolved}, FILES_O_DIRECTORY_CLOEXEC, I64{0}, HOST_SYS_PROGRAM)
             }
             fd_c_fs_path_drop(resolved)
         }
         loop fd >= (I64{0}) {
-            count: host_sys_getdents64(fd, buffer, FILES_DIRENT_BYTES)
+            count: host_sys_getdents64(HostSysFd{number: fd}, HostSysBuffer{address: buffer, length: FILES_DIRENT_BYTES}, HOST_SYS_PROGRAM)
             if (count <= I64{0}) { break }
             ^at: I64{0}
             loop at < count {
@@ -973,7 +973,7 @@ path_walk_canonical: fn(data_value: I64, size: I64) -> I64 {
                 } else { jet_rt_free(child, child_length + I64{1}, I64{1}) }
             }
         }
-        if (fd >= I64{0}) { ^_: host_sys_close(fd) }
+        if (fd >= I64{0}) { ^_: host_sys_call_close(HostSysFd{number: fd}, HOST_SYS_PROGRAM) }
         jet_rt_free(directory, directory_length + I64{1}, I64{1})
     }
     ^at: I64{0}

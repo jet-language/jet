@@ -26,7 +26,7 @@ use {
     quantile_select.[finite_quantile, select_rank]
     rank_order.[rank_select_prototype, rank_select_range, rank_test_before, rank_test_refusing, rank_test_text_before, rank_test_values]
     core.prelude.[Transient]
-    predicate: core.predicate
+    predicates: core.predicate
 }
 
 arrow: module
@@ -6316,17 +6316,17 @@ priv data_filter_value: fn(expression: ExprInfo, parameter: String) -> Bool {
     data_filter_path(expression, parameter)
 }
 
-priv data_filter_compare: fn(field: DataFilterField, op: String, value: ExprInfo, captures: ^[predicate.PredicateCapture], values: ^[ExprInfo]) -> String? {
+priv data_filter_compare: fn(field: DataFilterField, op: String, operand: ExprInfo, captures: ^[predicates.PredicateCapture], values: ^[ExprInfo]) -> String? {
     if op != "==" && op != "!=" && op != "<" && op != "<=" && op != ">" && op != ">=" { return None }
     if !field.ordered && op != "==" && op != "!=" { return None }
     name: "__jet_filter_{values.len()}"
     placeholder: if field.bound == {
-        "CAST(? AS INTEGER)" -> predicate.PredicateCapture.of(name, 0)
-        "(? = 'true')" -> predicate.PredicateCapture.of(name, false)
-        else -> predicate.PredicateCapture.of(name, "")
+        "CAST(? AS INTEGER)" -> predicates.PredicateCapture.of(name, 0)
+        "(? = 'true')" -> predicates.PredicateCapture.of(name, false)
+        else -> predicates.PredicateCapture.of(name, "")
     }
     captures.push(placeholder)
-    values.push(value.copy())
+    values.push(operand.copy())
     Val(".{field.name} {op} {name}")
 }
 
@@ -6340,7 +6340,7 @@ priv data_filter_flip_op: fn(op: String) -> String {
     }
 }
 
-priv data_filter_spell: fn(body: ExprInfo, parameter: String, fields: [DataFilterField], captures: ^[predicate.PredicateCapture], values: ^[ExprInfo]) -> String? {
+priv data_filter_spell: fn(body: ExprInfo, parameter: String, fields: [DataFilterField], captures: ^[predicates.PredicateCapture], values: ^[ExprInfo]) -> String? {
     if body.kind != .Binary || body.args.len() != 2 { return None }
     left: body.args[0]
     right: body.args[1]
@@ -6359,12 +6359,12 @@ priv data_filter_spell: fn(body: ExprInfo, parameter: String, fields: [DataFilte
 }
 
 priv data_filter_condition: fn(body: ExprInfo, parameter: String, fields: [DataFilterField], values: ^[ExprInfo]) -> String? {
-    ^captures: [predicate.PredicateCapture]{}
+    ^captures: [predicates.PredicateCapture]{}
     ^bound: [ExprInfo]{}
     spelled: data_filter_spell(body, parameter, fields, ^captures, ^bound) ?? return None
-    sql: predicate.sql_where(predicate.lift(spelled, "", captures), DATA_FILTER_ROW_COLUMN) !! return None
+    sql: predicates.sql_where(predicates.lift(spelled, "", captures), DATA_FILTER_ROW_COLUMN) !! return None
     if sql.values.len() != bound.len() { return None }
-    loop value in bound { values.push(value) }
+    loop argument in bound { values.push(argument) }
     Val(sql.condition.copy())
 }
 
@@ -6506,8 +6506,8 @@ priv QueryCountBySQL: struct {
     }
 }
 
-priv df_test_node: fn(kind: ExprInfoKind, text: String, ty: Type, span: SourceSpan, args: [ExprInfo]) -> ExprInfo {
-    ExprInfo{kind: kind, text: text.copy(), type: ty.copy(), span: span.copy(), args: args.copy()}
+priv df_test_node: fn(kind: ExprInfoKind, spelling: String, ty: Type, span: SourceSpan, args: [ExprInfo]) -> ExprInfo {
+    ExprInfo{kind: kind, text: spelling.copy(), type: ty.copy(), span: span.copy(), args: args.copy()}
 }
 
 priv df_test_fields: fn() -> [DataFilterField] {

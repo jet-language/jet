@@ -2,8 +2,60 @@
 // lives at `UNIFIED_LOCK_FILE` inside the project's `.jet/` managed folder
 // (U2) and is the single lockfile. Canonical text lives in Write.jet, the
 // strict reader in Parse.jet, and the on-disk recorders in Record.jet.
-use jet_foundation.[Diagnostic, RuntimeLayer]
+use foundation: jet_foundation.common
+use {
+    overlay_policy
+    target_facts: jet_foundation.target_facts
+}
 
+// The largest accepted `nix-size`: 16 GiB.
+PKG_MAX_NIX_NAR_SIZE: 17179869184
+
+// Whether `value` holds a byte a content-addressed field may not carry: a
+// non-ASCII byte, NUL, an ASCII control, or a path separator.
+pkg_lock_has_unsafe_path_byte: fn(value: String) -> Bool {
+    loop byte in value.bytes() {
+        code: Int{byte}
+        if code >= 128 || code < 32 || code == 127 || code == 47 || code == 92 { return true }
+    }
+    false
+}
+
+// Exactly `digits` lowercase hexadecimal characters.
+pkg_lock_is_lower_hex: fn(value: String, digits: Int) -> Bool {
+    raw: value.bytes()
+    if raw.len() != digits { return false }
+    loop byte in raw {
+        code: Int{byte}
+        if !((code >= 48 && code <= 57) || (code >= 97 && code <= 102)) { return false }
+    }
+    true
+}
+
+// `sha256-<64 lowercase hex>`
+pkg_lock_is_cas_digest: fn(value: String) -> Bool {
+    if !value.starts_with("sha256-") { return false }
+    pkg_lock_is_lower_hex(value.removeprefix("sha256-"), 64)
+}
+
+// `sha256:<64 lowercase hex>`
+pkg_lock_is_nar_hash: fn(value: String) -> Bool {
+    if !value.starts_with("sha256:") { return false }
+    pkg_lock_is_lower_hex(value.removeprefix("sha256:"), 64)
+}
+
+pkg_lock_recorded_or: fn(value: String?, fallback: String) -> String {
+    shared5.pkg_lock_nonblank(value) ?? fallback.copy()
+}
+
+// Attested or independently reproduced build evidence.
+pkg_lock_is_reproduced_evidence: fn(value: String) -> Bool {
+    value == "attested-v1" || value.starts_with("independent-agreeing-v1:")
+}
+
+shared4: module {}
+
+shared5: module {
 PKG_LOCK_VERSION: 1
 
 // `provenance.build` prefix that marks a package record as projected from a
@@ -17,9 +69,6 @@ PKG_MAX_LOCK_BYTES: 1048576
 
 PKG_MAX_LOCK_VALUE_BYTES: 1048576
 
-// The largest accepted `nix-size`: 16 GiB.
-PKG_MAX_NIX_NAR_SIZE: 17179869184
-
 // The Lock model's one error carrier. Parse and validation failures keep their
 // exact message text; an unsupported format version stays typed so
 // `pkg_lock_parse_at` maps it to E1214 without re-reading a message.
@@ -29,7 +78,7 @@ LockError: enum {
     UnsupportedVersion(String),
     IO(IOError),
     Incomplete(LockCompletenessError),
-    Reported(Diagnostic),
+    Reported(foundation.Diagnostic),
 
     // Schema, record, or recorder failure with its complete message.
     // The top-level `version` names a schema this reader does not support.
@@ -40,7 +89,7 @@ LockError: enum {
     message: fn(self) -> String {
         if self == {
             .Invalid(text) -> text
-            .UnsupportedVersion(version) -> "unsupported lock version {version}; expected {PKG_LOCK_VERSION}"
+            .UnsupportedVersion(version) -> "unsupported lock version {version}; expected {shared5.PKG_LOCK_VERSION}"
             .IO(error) -> "{error}"
             .Incomplete(error) -> error.message()
             .Reported(diagnostic) -> diagnostic.what
@@ -90,9 +139,9 @@ LockedPackage: struct {
     // Direct dependency names.
     dependencies: [String]{[String]{}},
     // Optional `runtime:` ceiling from the package payload.
-    layer: RuntimeLayer?{None},
+    layer: target_facts.RuntimeLayer?{None},
     // M2: minimum runtime profile inferred at last build.
-    inferred_layer: RuntimeLayer?{None},
+    inferred_layer: target_facts.RuntimeLayer?{None},
     // The effect names this dependency's code used at the last
     // build, and the effects granted to it through `grants: { … }`.
     effects: [String]{[String]{}},
@@ -227,33 +276,33 @@ LockedPackage: struct {
             }
         }
         integrity_value: pkg_lock_recorded_or(locked_hash, "not recorded")
-        integrity_status: if integrity_value == "not recorded" { ProvenanceStatus.Recorded } else { ProvenanceStatus.Enforced }
+        integrity_status: if integrity_value == "not recorded" { Status.Recorded } else { Status.Enforced }
 
         provenance: self.provenance.copy() ?? DependencyProvenance.empty()
-        transparency: if pkg_lock_nonblank(provenance.transparency) == {
-            .Val(value) -> ProvenanceField{value: value, status: ProvenanceStatus.Verified}
-            .None -> ProvenanceField.not_recorded()
+        transparency: if shared5.pkg_lock_nonblank(provenance.transparency) == {
+            .Val(value) -> Field{value: value, status: Status.Verified}
+            .None -> Field.not_recorded()
         }
-        publisher: if pkg_lock_nonblank(provenance.publisher) == {
-            .Val(value) -> ProvenanceField{value: value, status: ProvenanceStatus.Verified}
-            .None -> ProvenanceField.not_recorded()
+        publisher: if shared5.pkg_lock_nonblank(provenance.publisher) == {
+            .Val(value) -> Field{value: value, status: Status.Verified}
+            .None -> Field.not_recorded()
         }
-        ^build_value: pkg_lock_nonblank(provenance.build)
+        ^build_value: shared5.pkg_lock_nonblank(provenance.build)
         if build_value == None {
             if self.envelope == {
-                .Val(envelope) -> { build_value = pkg_lock_nonblank(Val(envelope.provenance)) }
+                .Val(envelope) -> { build_value = shared5.pkg_lock_nonblank(Val(envelope.provenance)) }
                 .None -> {}
             }
         }
         build: if build_value == {
-            .Val(value) -> ProvenanceField{value: value, status: ProvenanceStatus.Recorded}
-            .None -> ProvenanceField.not_recorded()
+            .Val(value) -> Field{value: value, status: Status.Recorded}
+            .None -> Field.not_recorded()
         }
 
         DependencyProvenanceReport{
             name: self.name.copy(),
             version: self.version.copy(),
-            integrity: ProvenanceField{value: integrity_value, status: integrity_status},
+            integrity: Field{value: integrity_value, status: integrity_status},
             transparency: transparency,
             publisher: publisher,
             build: build,
@@ -300,7 +349,7 @@ LockedPackage: struct {
                 if path.trim() == "" {
                     return Err(LockCompletenessError.dependency(name, "source.path"))
                 }
-                if pkg_lock_nonblank(self.content_hash) == None {
+                if shared5.pkg_lock_nonblank(self.content_hash) == None {
                     return Err(LockCompletenessError.dependency(name, "content-hash"))
                 }
             }
@@ -315,7 +364,7 @@ LockedPackage: struct {
                 if revision.rev.trim() == "" {
                     return Err(LockCompletenessError.dependency(name, "locked.rev"))
                 }
-                if revision.tree_hash.trim() == "" && pkg_lock_nonblank(self.content_hash) == None {
+                if revision.tree_hash.trim() == "" && shared5.pkg_lock_nonblank(self.content_hash) == None {
                     return Err(LockCompletenessError.dependency(name, "locked.tree-hash"))
                 }
             }
@@ -584,14 +633,14 @@ LockFile: struct {
     // Root dependency names (direct deps of the workspace root).
     root_dependencies: [String],
     // The root package's one authority block.
-    authority: PackageAuthority?,
+    authority: shared4.PackageAuthority?,
     // Monorepo workspace members live in this lockfile.
     workspace_members: [LockedWorkspaceMember],
     // The workspace source identity, retained even when a
     // valid workspace has no members.
     workspace_source_digest: String?,
     // The checked workspace overlay policy.
-    workspace_overlay_policy: OverlayPolicy,
+    workspace_overlay_policy: overlay_policy.OverlayPolicy,
     // Tier-1: embed/generated inputs hashed at compile time.
     comptime_inputs: [ComptimeInput],
     // (A4): pinned toolchain objects.
@@ -616,13 +665,13 @@ LockFile: struct {
     // A version-1 lock with no records.
     empty: fn() -> LockFile {
         LockFile{
-            version: PKG_LOCK_VERSION,
+            version: shared5.PKG_LOCK_VERSION,
             packages: [LockedPackage]{},
             root_dependencies: [String]{},
             authority: None,
             workspace_members: [LockedWorkspaceMember]{},
             workspace_source_digest: None,
-            workspace_overlay_policy: OverlayPolicy.empty(),
+            workspace_overlay_policy: overlay_policy.OverlayPolicy.empty(),
             comptime_inputs: [ComptimeInput]{},
             toolchains: [LockedToolchain]{},
             browsers: [LockedBrowser]{},
@@ -656,51 +705,10 @@ LockFile: struct {
     }
 }
 
-// Whether `value` holds a byte a content-addressed field may not carry: a
-// non-ASCII byte, NUL, an ASCII control, or a path separator.
-pkg_lock_has_unsafe_path_byte: fn(value: String) -> Bool {
-    loop byte in value.bytes() {
-        code: Int{byte}
-        if code >= 128 || code < 32 || code == 127 || code == 47 || code == 92 { return true }
-    }
-    false
-}
-
-// Exactly `digits` lowercase hexadecimal characters.
-pkg_lock_is_lower_hex: fn(value: String, digits: Int) -> Bool {
-    raw: value.bytes()
-    if raw.len() != digits { return false }
-    loop byte in raw {
-        code: Int{byte}
-        if !((code >= 48 && code <= 57) || (code >= 97 && code <= 102)) { return false }
-    }
-    true
-}
-
-// `sha256-<64 lowercase hex>`
-pkg_lock_is_cas_digest: fn(value: String) -> Bool {
-    if !value.starts_with("sha256-") { return false }
-    pkg_lock_is_lower_hex(value.removeprefix("sha256-"), 64)
-}
-
-// `sha256:<64 lowercase hex>`
-pkg_lock_is_nar_hash: fn(value: String) -> Bool {
-    if !value.starts_with("sha256:") { return false }
-    pkg_lock_is_lower_hex(value.removeprefix("sha256:"), 64)
-}
-
 // The value when it is present and not blank.
 pkg_lock_nonblank: fn(value: String?) -> String? {
     text: value.copy() ?? return None
     if text.trim() == "" { return None }
     Val(text)
 }
-
-pkg_lock_recorded_or: fn(value: String?, fallback: String) -> String {
-    pkg_lock_nonblank(value) ?? fallback.copy()
-}
-
-// Attested or independently reproduced build evidence.
-pkg_lock_is_reproduced_evidence: fn(value: String) -> Bool {
-    value == "attested-v1" || value.starts_with("independent-agreeing-v1:")
 }

@@ -4,172 +4,23 @@
 // (Core/Prelude/Prelude.jet): the block is also the struct's `impl Marker`,
 // whose constants sema checks against the trait.
 use {
-    jet_foundation.[
-        ast_module_is_code,
-        AccessConvention,
-        CallLabel,
-        ComptimeItem,
-        ComptimeOrigin,
-        DeriveBodyItem,
-        EffectRowEntry,
-        EnumLitArg,
-        Func,
-        ImplConstValue,
-        ImplDef,
-        Item,
-        MARKER_COPY,
-        Marker,
-        MarkerCallArg,
-        MarkerHook,
-        NamedType,
-        Param,
-        RoleImpl,
-        RoleParam,
-        Span,
-        StructDef,
-        TextEdit,
-        TraitImplBlock,
-        Type,
-        diagnostic_from_registry,
-        diagnostic_with_structured_edit,
-        owned_trait_auto_derive_marker,
-        ExprNode,
-        ast_add_expr_enum_lit,
-        ast_add_expr_list_lit,
-        ast_add_expr_unit,
-        ast_add_stmt_expr,
-        ast_expr_bool,
-        ast_expr_kind,
-        NAME_KW_NONE,
-        NAME_SELF,
-        name_empty,
-        NAME_DOLLAR_SITES,
-        NAME_TYPE,
-        Name,
-    ]
-    jet_lexer.[
-        TOKEN_BANG,
-        TOKEN_COLON,
-        TOKEN_COMMA,
-        TOKEN_DOT,
-        TOKEN_EOF,
-        TOKEN_GT,
-        TOKEN_HASH,
-        TOKEN_IDENT,
-        TOKEN_KW_ELSE,
-        TOKEN_KW_ENUM,
-        TOKEN_KW_FN,
-        TOKEN_KW_IF,
-        TOKEN_KW_IMPL,
-        TOKEN_KW_IN,
-        TOKEN_KW_LOOP,
-        TOKEN_KW_PRIV,
-        TOKEN_KW_STRUCT,
-        TOKEN_KW_USE,
-        TOKEN_LBRACE,
-        TOKEN_LBRACKET,
-        TOKEN_LPAREN,
-        TOKEN_MINUS,
-        TOKEN_RBRACE,
-        TOKEN_RBRACKET,
-        TOKEN_RPAREN,
-        Token,
-    ]
+    items_mod: jet_foundation.items
+    lexer: jet_lexer.shared
 }
-
-ParsedMarkerArgs: struct {
-    args: [MarkerCallArg],
-    labels: [CallLabel?],
-    required: [Int]{[Int]{}},
+use {
+    diagnostic_mod: jet_foundation.diagnostic
+    diagnostics: jet_foundation.diagnostics
+    foundation: jet_foundation.common
+    marker_hooks: jet_foundation.marker_hooks
+    marker_names: jet_foundation.marker_names
+    names: jet_foundation.names
+    owned_traits: jet_foundation.owned_traits
+    views: jet_foundation.views
 }
 
 ParsedMarkerGroup: struct {
-    markers: [Marker],
-    span: Span,
-}
-
-parser_marker_expression: fn(marker: Marker, index: Int) -> ExprNode? {
-    if index < 0 || index >= marker.args.len() { return None }
-    if marker.args[index] == {
-        .Expr(value) -> Val(value)
-        .EffectRow(_, _) -> None
-    }
-}
-
-parser_marker_label: fn(state: JetParserState, marker: Marker, index: Int) -> String {
-    if index < 0 || index >= marker.arg_labels.len() { return "" }
-    label: marker.arg_labels[index]
-    if label == {
-        .Val(value) -> parser_name_text(state, value.name)
-        .None -> ""
-    }
-}
-
-// `impl Marker { … }` in a struct body: the marker's settings as
-// `name: value`, a fixed `group: #[…]`, the
-// `expand: fn(self, target: Target)` template and the
-// `check: fn(self, call: CompilerCall)` rule. The struct's fields join as
-// the marker's parameters when the struct closes (parser_finish_marker_struct).
-// A marker that is not a group implements `Marker`: its settings are the
-// constants of that impl, which sema checks against the trait (E0933-E0937).
-parser_parse_marker_impl: fn(state: ^JetParserState, value: ^StructDef) {
-    start: parser_bump(^state)
-    repeated: value.marker != None
-    if repeated {
-        interp_name_115_0: parser_name_text(state, value.name)
-        parser_add_error_code(^state, "E0908", start.span, "`{interp_name_115_0}` has a second `impl Marker` block", "a struct declares one marker, so its settings, group and template share one block", "move these members into the first `impl Marker` block")
-    }
-    trait_token: parser_bump(^state)
-    parser_expect(^state, TOKEN_LBRACE, "`{{` to open the `impl Marker` body")
-    ^declaration: RoleImpl{name: value.name, name_span: value.name_span, is_pub: value.is_pub, is_package_pub: value.is_package_pub, params: [RoleParam]{}, body: None, span: value.name_span}
-    ^constants: [ImplConstValue]{}
-    ^expand_span: Span?{None}
-    loop parser_current_kind(^state) != TOKEN_RBRACE && parser_current_kind(^state) != TOKEN_EOF && !parser_aborting(^state) {
-        parser_skip_semicolons(^state)
-        if parser_current_kind(^state) == TOKEN_RBRACE { break }
-        token: parser_current(^state)
-        if token.kind == TOKEN_IDENT && parser_kind_at(^state, 1) == TOKEN_COLON {
-            parser_parse_marker_setting(^state, ^declaration, ^constants)
-            skip
-        }
-        if token.kind == TOKEN_KW_FN && parser_value_at(^state, 1) == "check" {
-            parser_parse_marker_check(^state, ^value, ^declaration)
-            skip
-        }
-        if token.kind == TOKEN_KW_FN && parser_value_at(^state, 1) == "row" {
-            parser_parse_marker_row(^state, ^value, ^declaration)
-            skip
-        }
-        if token.kind == TOKEN_KW_FN && parser_value_at(^state, 1) == "wrap" {
-            parser_parse_marker_wrap(^state, ^value, ^declaration)
-            skip
-        }
-        if token.kind == TOKEN_KW_FN && parser_value_at(^state, 1) == "lower" {
-            parser_parse_marker_lower(^state, ^value, ^declaration)
-            skip
-        }
-        if token.kind == TOKEN_KW_FN {
-            span: parser_parse_marker_expand(^state, ^declaration)
-            if expand_span == None { expand_span = Val(span) }
-            skip
-        }
-        found: parser_describe_token(state, token)
-        parser_add_error(^state, token.span, "expected a marker setting, `expand: fn`, `check: fn`, `row: fn`, `wrap: fn` or `lower: fn`, found {found}", "an `impl Marker` block holds `name: value` settings, a `group: #[…]`, the `expand: fn(self, target: Target)` template, the `check: fn(self, call: CompilerCall)` rule, the `row: fn(self, call: CompilerCall) -> String?` key that pairs its calls, the `wrap: fn(self, call: fn() -> R) -> R` that runs around the marked body and the `lower: fn(self, call: CompilerCall) -> Code?` template that replaces a call", "write a setting such as `sites: [.Function]`, or `check: fn(self, call: CompilerCall) {{ … }}`")
-        break
-    }
-    parser_expect(^state, TOKEN_RBRACE, "`}}` to close the `impl Marker` body")
-    if repeated {
-        return
-    }
-    parser_check_marker_pairing(^state, value.methods, declaration)
-    value.marker = Val(declaration)
-    value.marker_span = Val(start.span.copy())
-    value.marker_expand_span = expand_span
-    if declaration.group != None {
-        return
-    }
-    // The block itself prints as the marker member, so the impl is generated.
-    value.trait_impls.push(TraitImplBlock{trait_name: trait_token.decoded.copy(), trait_span: trait_token.span.copy(), operator_rhs: None, operator_marker: None, methods: [Func]{}, compiler_generated: true, assoc_type_impls: [NamedType]{}, constants: constants})
+    markers: [foundation.Marker],
+    span: foundation.Span,
 }
 
 // `check: fn(self, call: CompilerCall) { … }`: the marker's rule, which the
@@ -183,31 +34,31 @@ parser_parse_marker_impl: fn(state: ^JetParserState, value: ^StructDef) {
 // `reject(value, at: part)` in it ends the rule with that finding
 // (sema_call_check_marker_reject). The formatter prints it as written
 // (jfmt_fmt_marker_check).
-parser_parse_marker_check: fn(state: ^JetParserState, value: ^StructDef, declaration: ^RoleImpl) {
-    ^method: parser_parse_type_method(^state)
-    signature: Span{start: method.span.start, end: method.name_span.end}
+parse_marker_check: fn(state: ^shared.State, value: ^foundation.StructDef, declaration: ^foundation.RoleImpl) {
+    ^method: shared.parse_type_method(^state)
+    signature: foundation.Span{start: method.span.start, end: method.name_span.end}
     ^shaped: (method.params.len() == 2 || method.params.len() == 3) && method.return_type == None && method.type_params.len() == 0 && method.declared_effects == None && !method.is_comptime
     if shaped {
-        shaped = parser_marker_rule_param(method.params[0], NAME_SELF, None) && parser_marker_rule_param(method.params[1], name_empty(), Val(Type.Named{name: "CompilerCall"}))
+        shaped = marker_rule_param(method.params[0], names.NAME_SELF, None) && marker_rule_param(method.params[1], names.name_empty(), Val(foundation.Type.Named{name: "CompilerCall"}))
     }
     if shaped && method.params.len() == 3 {
-        shaped = parser_marker_rule_param(method.params[2], name_empty(), Val(Type.Option{inner: Type.Named{name: "CompilerCall"}}))
+        shaped = marker_rule_param(method.params[2], names.name_empty(), Val(foundation.Type.Option{inner: foundation.Type.Named{name: "CompilerCall"}}))
     }
     if !shaped {
-        parser_add_error_code(^state, "E0907", signature, "`check: fn` doesn't match the `Marker` contract", "a marker's rule reads its own value and the call it hears, beside a `row` member also the earliest earlier call with an equal row, and `reject` gives its one result", "write `check: fn(self, call: CompilerCall) {{ … }}`, or `check: fn(self, call: CompilerCall, first: CompilerCall?) {{ … }}` beside `row`")
+        shared.add_error_code(^state, "E0907", signature, "`check: fn` doesn't match the `Marker` contract", "a marker's rule reads its own value and the call it hears, beside a `row` member also the earliest earlier call with an equal row, and `reject` gives its one result", "write `check: fn(self, call: CompilerCall) {{ … }}`, or `check: fn(self, call: CompilerCall, first: CompilerCall?) {{ … }}` beside `row`")
         return
     }
     loop earlier in value.methods {
-        if earlier.marker_check && parser_name_is(state, earlier.name, "check") {
-            parser_add_error_code(^state, "E0105", method.name_span, "`check: fn` is defined twice in `impl Marker`", "`impl Marker` holds one rule", "remove one of the definitions")
+        if earlier.marker_check && shared.name_is(state, earlier.name, "check") {
+            shared.add_error_code(^state, "E0105", method.name_span, "`check: fn` is defined twice in `impl Marker`", "`impl Marker` holds one rule", "remove one of the definitions")
             return
         }
     }
-    end: Span{start: method.span.end, end: method.span.end}
-    method.return_type = Val(Type.Result{ok: Type.Option{inner: Type.Named{name: "CompilerRejection"}}, err: Type.Named{name: "Err"}})
-    enum_lit_id: parser_node_id(^state)
-    expr_expr: ast_add_expr_enum_lit(^state.ast[0], name_empty(), NAME_KW_NONE, Val(end), [EnumLitArg]{}, false, end, enum_lit_id)
-    method.body.push(ast_add_stmt_expr(^state.ast[0], expr_expr))
+    end: foundation.Span{start: method.span.end, end: method.span.end}
+    method.return_type = Val(foundation.Type.Result{ok: foundation.Type.Option{inner: foundation.Type.Named{name: "CompilerRejection"}}, err: foundation.Type.Named{name: "Err"}})
+    enum_lit_id: shared.node_id(^state)
+    expr_expr: views.ast_add_expr_enum_lit(^state.ast[0], names.name_empty(), names.NAME_KW_NONE, Val(end), [foundation.EnumLitArg]{}, false, end, enum_lit_id)
+    method.body.push(views.ast_add_stmt_expr(^state.ast[0], expr_expr))
     method.marker_check = true
     declaration.check = Val(method.name_span.copy())
     value.methods.push(method)
@@ -220,19 +71,19 @@ parser_parse_marker_check: fn(state: ^JetParserState, value: ^StructDef, declara
 // `first` (sema_call_rule_batch_expression). It is the marker struct's
 // method `row`, kept with `check` in the `impl Marker` block
 // (Func.marker_check).
-parser_parse_marker_row: fn(state: ^JetParserState, value: ^StructDef, declaration: ^RoleImpl) {
-    ^method: parser_parse_type_method(^state)
-    signature: Span{start: method.span.start, end: method.name_span.end}
-    ^shaped: method.params.len() == 2 && method.return_type == Val(Type.Option{inner: Type.String}) && method.type_params.len() == 0 && method.declared_effects == None && !method.is_comptime
+parse_marker_row: fn(state: ^shared.State, value: ^foundation.StructDef, declaration: ^foundation.RoleImpl) {
+    ^method: shared.parse_type_method(^state)
+    signature: foundation.Span{start: method.span.start, end: method.name_span.end}
+    ^shaped: method.params.len() == 2 && method.return_type == Val(foundation.Type.Option{inner: foundation.Type.String}) && method.type_params.len() == 0 && method.declared_effects == None && !method.is_comptime
     if shaped {
-        shaped = parser_marker_rule_param(method.params[0], NAME_SELF, None) && parser_marker_rule_param(method.params[1], name_empty(), Val(Type.Named{name: "CompilerCall"}))
+        shaped = marker_rule_param(method.params[0], names.NAME_SELF, None) && marker_rule_param(method.params[1], names.name_empty(), Val(foundation.Type.Named{name: "CompilerCall"}))
     }
     if !shaped {
-        parser_add_error_code(^state, "E0907", signature, "`row: fn` doesn't match the `Marker` contract", "a rule's `row` reads its own value and the call it hears and gives the key of the row the call adds to its receiver's table, or None", "write `row: fn(self, call: CompilerCall) -> String? {{ … }}`")
+        shared.add_error_code(^state, "E0907", signature, "`row: fn` doesn't match the `Marker` contract", "a rule's `row` reads its own value and the call it hears and gives the key of the row the call adds to its receiver's table, or None", "write `row: fn(self, call: CompilerCall) -> String? {{ … }}`")
         return
     }
     if declaration.pairs != None {
-        parser_add_error_code(^state, "E0105", method.name_span, "`row: fn` is defined twice in `impl Marker`", "`impl Marker` holds one row key", "remove one of the definitions")
+        shared.add_error_code(^state, "E0105", method.name_span, "`row: fn` is defined twice in `impl Marker`", "`impl Marker` holds one row key", "remove one of the definitions")
         return
     }
     method.marker_check = true
@@ -253,22 +104,22 @@ parser_parse_marker_row: fn(state: ^JetParserState, value: ^StructDef, declarati
 // marker struct's method `wrap`, so the lowered call resolves as an inherent method
 // (Func.marker_check keeps it out of the `Marker` trait's members). The
 // formatter prints it as written (jfmt_fmt_marker_check).
-parser_parse_marker_wrap: fn(state: ^JetParserState, value: ^StructDef, declaration: ^RoleImpl) {
-    ^method: parser_parse_type_method(^state)
-    signature: Span{start: method.span.start, end: method.name_span.end}
+parse_marker_wrap: fn(state: ^shared.State, value: ^foundation.StructDef, declaration: ^foundation.RoleImpl) {
+    ^method: shared.parse_type_method(^state)
+    signature: foundation.Span{start: method.span.start, end: method.name_span.end}
     ^shaped: method.params.len() == 2 && method.return_type != None && !method.is_comptime
     if shaped {
-        shaped = parser_marker_rule_param(method.params[0], NAME_SELF, None) && parser_marker_rule_param(method.params[1], name_empty(), None)
+        shaped = marker_rule_param(method.params[0], names.NAME_SELF, None) && marker_rule_param(method.params[1], names.name_empty(), None)
     }
     if shaped {
-        shaped = if method.params[1].ty == .Fn(params, ret, _, _, _, _) { params.len() == 0 && (ret == method.return_type || parser_written_err_inferred(ret) == method.return_type) } else { false }
+        shaped = if method.params[1].ty == .Fn(params, ret, _, _, _, _) { params.len() == 0 && (ret == method.return_type || shared.written_err_inferred(ret) == method.return_type) } else { false }
     }
     if !shaped {
-        parser_add_error_code(^state, "E0980", signature, "`wrap: fn` doesn't match the `Marker` contract", "a wrap reads its own value and takes the marked body as a closure with no parameters, and gives back what the body gives", "write `wrap: fn(self, call: fn() -> R) -> R {{ … }}`, with the body's own result type for `R`, or `wrap: fn<R, F>(self, call: fn() -> R F!) -> R F! {{ … }}` to pass the body's failures through")
+        shared.add_error_code(^state, "E0980", signature, "`wrap: fn` doesn't match the `Marker` contract", "a wrap reads its own value and takes the marked body as a closure with no parameters, and gives back what the body gives", "write `wrap: fn(self, call: fn() -> R) -> R {{ … }}`, with the body's own result type for `R`, or `wrap: fn<R, F>(self, call: fn() -> R F!) -> R F! {{ … }}` to pass the body's failures through")
         return
     }
     if declaration.wrap != None {
-        parser_add_error_code(^state, "E0105", method.name_span, "`wrap: fn` is defined twice in `impl Marker`", "`impl Marker` holds one wrap", "remove one of the definitions")
+        shared.add_error_code(^state, "E0105", method.name_span, "`wrap: fn` is defined twice in `impl Marker`", "`impl Marker` holds one wrap", "remove one of the definitions")
         return
     }
     method.marker_check = true
@@ -283,19 +134,19 @@ parser_parse_marker_wrap: fn(state: ^JetParserState, value: ^StructDef, declarat
 // (sema_rule_lowered_call). Validation stays in `check`, which hears the
 // call first. It is the marker struct's method `lower`, kept with `check`
 // in the `impl Marker` block (Func.marker_check).
-parser_parse_marker_lower: fn(state: ^JetParserState, value: ^StructDef, declaration: ^RoleImpl) {
-    ^method: parser_parse_type_method(^state)
-    signature: Span{start: method.span.start, end: method.name_span.end}
-    ^shaped: method.params.len() == 2 && method.return_type == Val(Type.Option{inner: Type.Named{name: "Code"}}) && method.type_params.len() == 0 && method.declared_effects == None && !method.is_comptime
+parse_marker_lower: fn(state: ^shared.State, value: ^foundation.StructDef, declaration: ^foundation.RoleImpl) {
+    ^method: shared.parse_type_method(^state)
+    signature: foundation.Span{start: method.span.start, end: method.name_span.end}
+    ^shaped: method.params.len() == 2 && method.return_type == Val(foundation.Type.Option{inner: foundation.Type.Named{name: "Code"}}) && method.type_params.len() == 0 && method.declared_effects == None && !method.is_comptime
     if shaped {
-        shaped = parser_marker_rule_param(method.params[0], NAME_SELF, None) && parser_marker_rule_param(method.params[1], name_empty(), Val(Type.Named{name: "CompilerCall"}))
+        shaped = marker_rule_param(method.params[0], names.NAME_SELF, None) && marker_rule_param(method.params[1], names.name_empty(), Val(foundation.Type.Named{name: "CompilerCall"}))
     }
     if !shaped {
-        parser_add_error_code(^state, "E0907", signature, "`lower: fn` doesn't match the `Marker` contract", "a marker's `lower` reads its own value and the call it hears and gives the template that replaces it, or None to keep the call as written", "write `lower: fn(self, call: CompilerCall) -> Code? {{ … }}`")
+        shared.add_error_code(^state, "E0907", signature, "`lower: fn` doesn't match the `Marker` contract", "a marker's `lower` reads its own value and the call it hears and gives the template that replaces it, or None to keep the call as written", "write `lower: fn(self, call: CompilerCall) -> Code? {{ … }}`")
         return
     }
     if declaration.lower != None {
-        parser_add_error_code(^state, "E0105", method.name_span, "`lower: fn` is defined twice in `impl Marker`", "`impl Marker` holds one lowering", "remove one of the definitions")
+        shared.add_error_code(^state, "E0105", method.name_span, "`lower: fn` is defined twice in `impl Marker`", "`impl Marker` holds one lowering", "remove one of the definitions")
         return
     }
     method.marker_check = true
@@ -305,62 +156,62 @@ parser_parse_marker_lower: fn(state: ^JetParserState, value: ^StructDef, declara
 
 // A parameter of a rule member: read, without a default, named `name`
 // (any name when empty) and, when `ty` is given, of that type.
-parser_marker_rule_param: fn(param: Param, name: Name, ty: Type?) -> Bool {
-    if param.convention != AccessConvention.Read || param.default != None { return false }
-    if name != name_empty() && param.name != name { return false }
+marker_rule_param: fn(param: foundation.Param, name: names.Name, ty: foundation.Type?) -> Bool {
+    if param.convention != foundation.AccessConvention.Read || param.default != None { return false }
+    if name != names.name_empty() && param.name != name { return false }
     if ty == .Val(expected) { return param.ty == expected }
     true
 }
 
 // `check` takes `first` only beside `row`, and `row` is only written beside
 // such a `check` (E0907).
-parser_check_marker_pairing: fn(state: ^JetParserState, methods: [Func], declaration: RoleImpl) {
+check_marker_pairing: fn(state: ^shared.State, methods: [foundation.Func], declaration: foundation.RoleImpl) {
     loop method in methods {
-        if !method.marker_check || !parser_name_is(state, method.name, "check") { skip }
+        if !method.marker_check || !shared.name_is(state, method.name, "check") { skip }
         if method.params.len() == 3 && declaration.pairs == None {
-            parser_add_error_code(^state, "E0907", Span{start: method.span.start, end: method.name_span.end}, "`check: fn` takes `first` without a `row` member", "`first` is the earliest earlier call whose row on the same table has an equal key, so only a rule with `row: fn` pairs its calls", "add `row: fn(self, call: CompilerCall) -> String? {{ … }}`, or write `check: fn(self, call: CompilerCall) {{ … }}`")
+            shared.add_error_code(^state, "E0907", foundation.Span{start: method.span.start, end: method.name_span.end}, "`check: fn` takes `first` without a `row` member", "`first` is the earliest earlier call whose row on the same table has an equal key, so only a rule with `row: fn` pairs its calls", "add `row: fn(self, call: CompilerCall) -> String? {{ … }}`, or write `check: fn(self, call: CompilerCall) {{ … }}`")
         }
         if method.params.len() == 2 && declaration.pairs == .Val(span) {
-            parser_add_error_code(^state, "E0907", span, "`row: fn` needs a `check` that takes `first`", "the compiler gives `check` the earliest earlier call whose row on the same table has an equal key", "write `check: fn(self, call: CompilerCall, first: CompilerCall?) {{ … }}`")
+            shared.add_error_code(^state, "E0907", span, "`row: fn` needs a `check` that takes `first`", "the compiler gives `check` the earliest earlier call whose row on the same table has an equal key", "write `check: fn(self, call: CompilerCall, first: CompilerCall?) {{ … }}`")
         }
         return
     }
     if declaration.pairs == .Val(span) {
-        parser_add_error_code(^state, "E0907", span, "`row: fn` needs a `check` that takes `first`", "the compiler gives `check` the earliest earlier call whose row on the same table has an equal key", "write `check: fn(self, call: CompilerCall, first: CompilerCall?) {{ … }}`")
+        shared.add_error_code(^state, "E0907", span, "`row: fn` needs a `check` that takes `first`", "the compiler gives `check` the earliest earlier call whose row on the same table has an equal key", "write `check: fn(self, call: CompilerCall, first: CompilerCall?) {{ … }}`")
     }
 }
 
 // `name: value` in `impl Marker`: a `Marker` constant, also kept as the
 // `$name` fact the marker rules read; the marker's `group: #[…]`; or its
 // `companion: [Rule, .Site]`, which names a rule and so is no constant value.
-parser_parse_marker_setting: fn(state: ^JetParserState, declaration: ^RoleImpl, constants: ^[ImplConstValue]) {
-    name_token: parser_bump(^state)
-    parser_bump(^state)
-    key: parser_value(state, name_token)
+parse_marker_setting: fn(state: ^shared.State, declaration: ^foundation.RoleImpl, constants: ^[foundation.ImplConstValue]) {
+    name_token: shared.bump(^state)
+    shared.bump(^state)
+    key: shared.value2(state, name_token)
     if key == "group" {
-        group: parser_parse_marker_group_entries(^state, true)
-        parser_finish_data_member(^state, "setting")
+        group: parse_marker_group_entries(^state, true)
+        shared.finish_data_member(^state, "setting")
         if declaration.group != None {
-            parser_add_error_code(^state, "E0937", name_token.span, "the `impl Marker` block gives `group` twice", "a marker has one group", "remove one `group: …`")
+            shared.add_error_code(^state, "E0937", name_token.span, "the `impl Marker` block gives `group` twice", "a marker has one group", "remove one `group: …`")
             return
         }
         declaration.group = Val(group.markers.copy())
         return
     }
-    parsed: parser_parse_expression(^state, 1, 0)
-    span: parser_cover(name_token.span, parser_lookahead(^state, -1).span)
-    parser_finish_data_member(^state, "setting")
+    parsed: shared.parse_expression(^state, 1, 0)
+    span: shared.cover(name_token.span, shared.lookahead(^state, -1).span)
+    shared.finish_data_member(^state, "setting")
     fact: "${key}"
     if key != "companion" {
-        constants.push(ImplConstValue{name: parser_intern(^state, key), name_span: name_token.span.copy(), value: parsed.expr.copy(), span: span})
+        constants.push(foundation.ImplConstValue{name: shared.intern(^state, key), name_span: name_token.span.copy(), value: parsed.expr.copy(), span: span})
     }
     // A setting given twice is reported on the constant (E0937).
     loop earlier in declaration.params {
-        if parser_name_is(state, earlier.name, fact) {
+        if shared.name_is(state, earlier.name, fact) {
             return
         }
     }
-    declaration.params.push(RoleParam{name: parser_intern(^state, fact), name_span: name_token.span.copy(), ty: None, value: Val(parsed.expr.copy()), variadic: false})
+    declaration.params.push(foundation.RoleParam{name: shared.intern(^state, fact), name_span: name_token.span.copy(), ty: None, value: Val(parsed.expr.copy()), variadic: false})
 }
 
 // `expand: fn(self, target: Target) { … }`: the marker's template, which the
@@ -368,48 +219,48 @@ parser_parse_marker_setting: fn(state: ^JetParserState, declaration: ^RoleImpl, 
 // template is `expand: fn(target: Target) { … }`: a derive request carries
 // no data, so it has no `self`. A row written before the body,
 // `-[Meta.Generate]>` or `-[]>`, narrows the template's.
-parser_parse_marker_expand: fn(state: ^JetParserState, declaration: ^RoleImpl) -> Span {
-    block: if declaration.is_derive { "`impl {parser_name_text(state, declaration.name)}.Derive`" } else { "`impl Marker`" }
+parse_marker_expand: fn(state: ^shared.State, declaration: ^foundation.RoleImpl) -> foundation.Span {
+    block: if declaration.is_derive { "`impl {shared.name_text2(state, declaration.name)}.Derive`" } else { "`impl Marker`" }
     contract: if declaration.is_derive { "Derive" } else { "Marker" }
     written: if declaration.is_derive { "expand: fn(target: Target)" } else { "expand: fn(self, target: Target)" }
-    start: parser_bump(^state)
-    name: parser_expect_name(^state, "after `fn` in {block}")
-    method: parser_value(state, name)
-    params: parser_parse_param_list(^state)
-    ^row: [EffectRowEntry]?{None}
-    ^row_span: Span?{None}
-    if parser_current_kind(^state) == TOKEN_MINUS && parser_kind_at(^state, 1) == TOKEN_LBRACKET {
-        row_start: parser_current(^state).span
-        row = Val(parser_parse_effect_arrow_row(^state))
-        row_span = Val(parser_cover(row_start, parser_lookahead(^state, -1).span))
+    start: shared.bump(^state)
+    name: shared.expect_name(^state, "after `fn` in {block}")
+    method: shared.value2(state, name)
+    params: shared.parse_param_list(^state)
+    ^row: [foundation.EffectRowEntry]?{None}
+    ^row_span: foundation.Span?{None}
+    if shared.current_kind(^state) == lexer.TOKEN_MINUS && shared.kind_at(^state, 1) == lexer.TOKEN_LBRACKET {
+        row_start: shared.current2(^state).span
+        row = Val(shared.parse_effect_arrow_row(^state))
+        row_span = Val(shared.cover(row_start, shared.lookahead(^state, -1).span))
     }
-    signature: parser_cover(start.span, parser_lookahead(^state, -1).span)
+    signature: shared.cover(start.span, shared.lookahead(^state, -1).span)
     receivers: if declaration.is_derive { 0 } else { 1 }
-    ^shaped: method == "expand" && params.len() == receivers + 1 && parser_current_kind(^state) == TOKEN_LBRACE
+    ^shaped: method == "expand" && params.len() == receivers + 1 && shared.current_kind(^state) == lexer.TOKEN_LBRACE
     if shaped {
         target: params[params.len() - 1]
-        typed: target.ty == Type.Named{name: "Target"}
-        if receivers == 1 && (params[0].name != NAME_SELF || params[0].convention != AccessConvention.Read) {
+        typed: target.ty == foundation.Type.Named{name: "Target"}
+        if receivers == 1 && (params[0].name != names.NAME_SELF || params[0].convention != foundation.AccessConvention.Read) {
             shaped = false
         }
-        if !parser_name_is(state, target.name, "target") || target.convention != AccessConvention.Read || !typed {
+        if !shared.name_is(state, target.name, "target") || target.convention != foundation.AccessConvention.Read || !typed {
             shaped = false
         }
     }
     if !shaped {
         what: if method == "expand" { "`expand: fn` doesn't match the `{contract}` contract" } else { "`{method}` is not a method of `{contract}`" }
         held: if declaration.is_derive { "{block} has one method, the template the compiler expands with the marked item bound to `target`" } else { "{block} holds the template the compiler expands with the marked item bound to `target`, and the `check: fn(self, call: CompilerCall)` rule" }
-        parser_add_error_code(^state, "E0907", signature, what, held, "write `{written} {{ … }}`")
-        loop parser_current_kind(^state) != TOKEN_LBRACE && parser_current_kind(^state) != TOKEN_RBRACE && parser_current_kind(^state) != TOKEN_EOF {
-            parser_bump(^state)
+        shared.add_error_code(^state, "E0907", signature, what, held, "write `{written} {{ … }}`")
+        loop shared.current_kind(^state) != lexer.TOKEN_LBRACE && shared.current_kind(^state) != lexer.TOKEN_RBRACE && shared.current_kind(^state) != lexer.TOKEN_EOF {
+            shared.bump(^state)
         }
-        if parser_current_kind(^state) != TOKEN_LBRACE { return signature }
+        if shared.current_kind(^state) != lexer.TOKEN_LBRACE { return signature }
     }
-    body: parser_marker_body(^state)
-    span: parser_cover(start.span, parser_lookahead(^state, -1).span)
+    body: shared.marker_body2(^state)
+    span: shared.cover(start.span, shared.lookahead(^state, -1).span)
     if !shaped { return span }
     if declaration.body != None {
-        parser_add_error_code(^state, "E0105", name.span, "`expand: fn` is defined twice in {block}", "{block} holds one template", "remove one of the definitions")
+        shared.add_error_code(^state, "E0105", name.span, "`expand: fn` is defined twice in {block}", "{block} holds one template", "remove one of the definitions")
         return span
     }
     declaration.body = Val(body)
@@ -418,9 +269,269 @@ parser_parse_marker_expand: fn(state: ^JetParserState, declaration: ^RoleImpl) -
     span
 }
 
+marker_body_item: fn(state: ^shared.State, modifiers: shared.ParsedItemModifiers) -> foundation.Item {
+    if shared.current_kind(^state) == {
+        lexer.TOKEN_KW_FN -> {
+            parsed: shared.parse_function(^state, modifiers, true)
+            foundation.Item.Func{value: parsed.value.copy()}
+        }
+        lexer.TOKEN_KW_STRUCT -> {
+            ^value: shared.parse_struct(^state, modifiers)
+            if shared.tag_struct(^state, value) == .Val(declaration) {
+                value.tag = Val(declaration)
+                value.marker = None
+                value.trait_impls = [foundation.TraitImplBlock]{}
+                value.cap = None
+                value.type_markers = [foundation.Marker]{}
+                value.auto_derive_default = false
+                return foundation.Item.Struct{value: value}
+            }
+            foundation.Item.Struct{value: value}
+        }
+        lexer.TOKEN_KW_ENUM -> foundation.Item.Enum{value: shared.parse_enum(^state, modifiers)}
+        lexer.TOKEN_KW_IMPL -> shared.parse_impl(^state, modifiers)
+        lexer.TOKEN_IDENT -> {
+            if shared.kind_at(^state, 1) == lexer.TOKEN_COLON {
+                return foundation.Item.Const{value: shared.parse_const(^state, modifiers)}
+            }
+            shared.add_error_here(^state, "expected an item in a marker body", "marker templates contain declarations or statements", "write a function, struct, enum, impl, or statement")
+            foundation.Item.Const{value: shared.parse_const(^state, modifiers)}
+        }
+        else -> {
+            shared.add_error_here(^state, "expected an item in a marker body", "marker templates contain declarations or statements", "write a function, struct, enum, impl, or statement")
+            foundation.Item.Const{value: shared.parse_const(^state, modifiers)}
+        }
+    }
+}
+
+marker_template_loop: fn(state: ^shared.State) -> foundation.DeriveBodyItem {
+    foundation.DeriveBodyItem.Item{value: foundation.Item.Comptime{value: shared.parse_template_loop(^state)}}
+}
+
+// `#if cond { … } else #if … else { … }` in a template body.
+// Each branch is a template body of its own; an `else #if` is an
+// `else` holding one more template `if`.
+marker_template_if: fn(state: ^shared.State) -> foundation.DeriveBodyItem {
+    start: shared.bump(^state)
+    shared.expect(^state, lexer.TOKEN_KW_IF, "`if` after `#`")
+    condition: shared.parse_expression_no_struct_lit(^state, 1)
+    then_body: shared.marker_body2(^state)
+    ^else_body: [foundation.DeriveBodyItem]?{None}
+    if shared.current_kind(^state) == lexer.TOKEN_KW_ELSE {
+        shared.bump(^state)
+        else_body = Val(if shared.prep_verb_ahead(^state, 0, lexer.TOKEN_KW_IF) { [foundation.DeriveBodyItem]{marker_template_if(^state)} } else { shared.marker_body2(^state) })
+    }
+    foundation.DeriveBodyItem.If{cond: condition.expr.copy(), cond_span: condition.span.copy(), then_body: then_body.move(), else_body: else_body.move(), span: shared.cover(start.span, shared.lookahead(^state, -1).span)}
+}
+
+parse_marker_group_entries: fn(state: ^shared.State, declaration: Bool) -> ParsedMarkerGroup {
+    hash: shared.expect(^state, lexer.TOKEN_HASH, "before a marker group")
+    shared.expect(^state, lexer.TOKEN_LBRACKET, "`[` after a marker-group sigil")
+    ^markers: [foundation.Marker]{}
+    loop shared.current_kind(^state) != lexer.TOKEN_RBRACKET && shared.current_kind(^state) != lexer.TOKEN_EOF {
+        ^negated: false
+        start: shared.current2(^state).span
+        if shared.current_kind(^state) == lexer.TOKEN_BANG {
+            shared.bump(^state)
+            negated = true
+        }
+        name: shared.expect_marker_path(^state, "for a marker in a marker group")
+        if negated && !declaration { shared.check_signed_marker(^state, start.start, name) }
+        if !negated && !declaration { shared.check_unsigned_marker(^state, name) }
+        ^args: shared.ParsedMarkerArgs{args: [foundation.MarkerCallArg]{}, labels: [foundation.CallLabel?]{}}
+        ^end: name.span.copy()
+        // Expanded members share the group use's span, as in expect_marker_path.
+        if shared.current_kind(^state) == lexer.TOKEN_LPAREN && (shared.current2(^state).span.start == name.span.end || shared.current2(^state).span == name.span) {
+            marker_name: shared.value2(state, name)
+            args = shared.parse_marker_args(^state, marker_name)
+            if state.position > 0 { end = shared.lookahead(^state, -1).span }
+        } else {
+            shared.check_bare_effect_cap(^state, shared.value2(state, name), negated, name.span)
+        }
+        markers.push(foundation.Marker{name: name.decoded.copy(), negated: negated, name_span: name.span.copy(), args: args.args.copy(), arg_labels: args.labels.copy(), span: shared.cover(start, end), ct: None, required: args.required.copy()})
+        if shared.current_kind(^state) == lexer.TOKEN_COMMA {
+            shared.bump(^state)
+            skip
+        }
+        if shared.current_kind(^state) != lexer.TOKEN_RBRACKET {
+            shared.add_error_here(^state, "expected `,` between marker-group entries", "marker groups are ordered comma-separated lists", "add a comma or close the marker group")
+            break
+        }
+    }
+    close: shared.expect(^state, lexer.TOKEN_RBRACKET, "`]` after marker-group entries")
+    span: shared.cover(hash.span, close.span)
+    if declaration && markers.len() < 2 {
+        shared.add_error_code(^state, "E0999", span, "a named marker group needs at least two members", "a group names a marker stack, not a marker alias or an empty rule", "write the marker directly at its use site, or give the group at least two members")
+    } else if markers.len() == 1 { report_singleton_marker_group(^state, span, markers[0]) }
+    // A group on its own line still attaches to the declaration below. A
+    // `group:` setting ends like the other settings, at its comma or its line
+    // end.
+    if !declaration { shared.skip_semicolons(^state) }
+    ParsedMarkerGroup{markers: markers, span: span}
+}
+
+// One marker value argument: `#run { value }`, or an expression.
+parse_marker_value_arg: fn(state: ^shared.State, marker_name: String, label: foundation.CallLabel?, args: ^[foundation.MarkerCallArg], required: ^[Int]) {
+    if shared.prep_verb_ahead(^state, 0, lexer.TOKEN_LBRACE) && shared.token_text_is_id(shared.current2(^state), state.words.id_run) {
+        if parse_marker_required_arg(^state, ^args, marker_name, label) {
+            required.push(args.len() - 1)
+        }
+        return
+    }
+    // A marker value is read, never written or taken.
+    argument: shared.parse_expression(^state, 1, 2)
+    args.push(foundation.MarkerCallArg.Expr{value: argument.expr.copy()})
+}
+
+// `#run { value }` as an argument of the marker written `marker`, with
+// `label`, pushed onto `args`. True when it is a `#Requires` or `#Ensures` condition
+// (the first unlabeled argument, or the one labeled `condition`), the marker
+// value decided while building; any other place, or a block with more than
+// its value, is E0391. Like the contract projection (Items.jet), it keys the
+// contract markers by their written names.
+parse_marker_required_arg: fn(state: ^shared.State, args: ^[foundation.MarkerCallArg], marker: String, label: foundation.CallLabel?) -> Bool {
+    slot: if label == .Val(written) { shared.name_is(state, written.name, "condition") } else { args.len() == 0 }
+    condition: (marker == "Requires" || marker == "Ensures") && slot
+    head: shared.bump(^state)
+    block: shared.parse_value_block(^state, 0, true)
+    span: shared.cover(head.span, block.span)
+    if condition && block.statements.len() == 0 {
+        if block.tail == .Val(tail) {
+            args.push(foundation.MarkerCallArg.Expr{value: tail})
+            return true
+        }
+    }
+    if condition {
+        shared.add_error_code(^state, "E0391", span, "`#run {{ … }}` in a marker holds more than one value", "a `#Requires` or `#Ensures` condition decided while building is the one value its block ends with", "write `#run {{ condition }}` with one final expression")
+    }
+    if !condition {
+        shared.add_error_code(^state, "E0391", span, "`#run {{ … }}` is used as a marker value this compiler does not decide while building", "today only a `#Requires` or `#Ensures` condition is decided while building, for each call", "write `#Requires(#run {{ condition }}, \"message\")` or `#Ensures(#run {{ condition }}, \"message\")`, or drop `#run`")
+    }
+    unit_id: shared.node_id(^state)
+    args.push(foundation.MarkerCallArg.Expr{value: views.ast_add_expr_unit(^state.ast[0], span, unit_id)})
+    false
+}
+
+// The marker as written after its `#`, for E0999 repair edits; None when the
+// parse has no source text.
+marker_written_text: fn(state: shared.State, marker: foundation.Marker) -> String? {
+    ^start: marker.span.start
+    end: marker.span.end
+    if start < state.source_offset || end > shared.source_end_offset(state) || end <= start {
+        return None
+    }
+    if shared.source_byte(state, start) == 35 { start += 1 }
+    text: shared.source_slice(state, start, end)
+    if text == "" && end > start { return None }
+    Val(text)
+}
+
+report_singleton_marker_group: fn(state: ^shared.State, span: foundation.Span, marker: foundation.Marker) {
+    if shared.aborting(^state) {
+        return
+    }
+    diagnostic: diagnostics.diagnostic_from_registry("E0999", Val(span), "one marker is written without brackets", "brackets group two or more markers; one marker stays bare", "replace `#[{shared.name_text2(state, marker.name)}]` with `#{shared.name_text2(state, marker.name)}`")
+    written: marker_written_text(state, marker) ?? {
+        state.diagnostics.push(diagnostic)
+        return
+    }
+    state.diagnostics.push(diagnostic_mod.with_structured_edit(diagnostic, foundation.TextEdit{span: span, new_text: "#{written}"}))
+}
+
+shared: module {
+ParsedMarkerArgs: struct {
+    args: [foundation.MarkerCallArg],
+    labels: [foundation.CallLabel?],
+    required: [Int]{[Int]{}},
+}
+
+marker_expression: fn(marker: foundation.Marker, index: Int) -> foundation.ExprNode? {
+    if index < 0 || index >= marker.args.len() { return None }
+    if marker.args[index] == {
+        .Expr(value) -> Val(value)
+        .EffectRow(_, _) -> None
+    }
+}
+
+marker_label: fn(state: State, marker: foundation.Marker, index: Int) -> String {
+    if index < 0 || index >= marker.arg_labels.len() { return "" }
+    label: marker.arg_labels[index]
+    if label == {
+        .Val(value) -> name_text2(state, value.name)
+        .None -> ""
+    }
+}
+
+// `impl Marker { … }` in a struct body: the marker's settings as
+// `name: value`, a fixed `group: #[…]`, the
+// `expand: fn(self, target: Target)` template and the
+// `check: fn(self, call: CompilerCall)` rule. The struct's fields join as
+// the marker's parameters when the struct closes (parser_finish_marker_struct).
+// A marker that is not a group implements `Marker`: its settings are the
+// constants of that impl, which sema checks against the trait (E0933-E0937).
+parse_marker_impl: fn(state: ^State, value: ^foundation.StructDef) {
+    start: bump(^state)
+    repeated: value.marker != None
+    if repeated {
+        interp_name_115_0: name_text2(state, value.name)
+        add_error_code(^state, "E0908", start.span, "`{interp_name_115_0}` has a second `impl Marker` block", "a struct declares one marker, so its settings, group and template share one block", "move these members into the first `impl Marker` block")
+    }
+    trait_token: bump(^state)
+    expect(^state, lexer.TOKEN_LBRACE, "`{{` to open the `impl Marker` body")
+    ^declaration: foundation.RoleImpl{name: value.name, name_span: value.name_span, is_pub: value.is_pub, is_package_pub: value.is_package_pub, params: [foundation.RoleParam]{}, body: None, span: value.name_span}
+    ^constants: [foundation.ImplConstValue]{}
+    ^expand_span: foundation.Span?{None}
+    loop current_kind(^state) != lexer.TOKEN_RBRACE && current_kind(^state) != lexer.TOKEN_EOF && !aborting(^state) {
+        skip_semicolons(^state)
+        if current_kind(^state) == lexer.TOKEN_RBRACE { break }
+        token: current2(^state)
+        if token.kind == lexer.TOKEN_IDENT && kind_at(^state, 1) == lexer.TOKEN_COLON {
+            parse_marker_setting(^state, ^declaration, ^constants)
+            skip
+        }
+        if token.kind == lexer.TOKEN_KW_FN && value_at(^state, 1) == "check" {
+            parse_marker_check(^state, ^value, ^declaration)
+            skip
+        }
+        if token.kind == lexer.TOKEN_KW_FN && value_at(^state, 1) == "row" {
+            parse_marker_row(^state, ^value, ^declaration)
+            skip
+        }
+        if token.kind == lexer.TOKEN_KW_FN && value_at(^state, 1) == "wrap" {
+            parse_marker_wrap(^state, ^value, ^declaration)
+            skip
+        }
+        if token.kind == lexer.TOKEN_KW_FN && value_at(^state, 1) == "lower" {
+            parse_marker_lower(^state, ^value, ^declaration)
+            skip
+        }
+        if token.kind == lexer.TOKEN_KW_FN {
+            span: parse_marker_expand(^state, ^declaration)
+            if expand_span == None { expand_span = Val(span) }
+            skip
+        }
+        found: describe_token(state, token)
+        add_error(^state, token.span, "expected a marker setting, `expand: fn`, `check: fn`, `row: fn`, `wrap: fn` or `lower: fn`, found {found}", "an `impl Marker` block holds `name: value` settings, a `group: #[…]`, the `expand: fn(self, target: Target)` template, the `check: fn(self, call: CompilerCall)` rule, the `row: fn(self, call: CompilerCall) -> String?` key that pairs its calls, the `wrap: fn(self, call: fn() -> R) -> R` that runs around the marked body and the `lower: fn(self, call: CompilerCall) -> Code?` template that replaces a call", "write a setting such as `sites: [.Function]`, or `check: fn(self, call: CompilerCall) {{ … }}`")
+        break
+    }
+    expect(^state, lexer.TOKEN_RBRACE, "`}}` to close the `impl Marker` body")
+    if repeated {
+        return
+    }
+    check_marker_pairing(^state, value.methods, declaration)
+    value.marker = Val(declaration)
+    value.marker_span = Val(start.span.copy())
+    value.marker_expand_span = expand_span
+    if declaration.group != None {
+        return
+    }
+    // The block itself prints as the marker member, so the impl is generated.
+    value.trait_impls.push(foundation.TraitImplBlock{trait_name: trait_token.decoded.copy(), trait_span: trait_token.span.copy(), operator_rhs: None, operator_marker: None, methods: [foundation.Func]{}, compiler_generated: true, assoc_type_impls: [foundation.NamedType]{}, constants: constants})
+}
+
 // Whether `impl Name.Derive {` starts here.
-parser_derive_impl_ahead: fn(state: ^JetParserState) -> Bool {
-    parser_current_kind(^state) == TOKEN_KW_IMPL && parser_kind_at(^state, 1) == TOKEN_IDENT && parser_kind_at(^state, 2) == TOKEN_DOT && parser_value_at(^state, 3) == "Derive" && parser_kind_at(^state, 4) == TOKEN_LBRACE
+derive_impl_ahead: fn(state: ^State) -> Bool {
+    current_kind(^state) == lexer.TOKEN_KW_IMPL && kind_at(^state, 1) == lexer.TOKEN_IDENT && kind_at(^state, 2) == lexer.TOKEN_DOT && value_at(^state, 3) == "Derive" && kind_at(^state, 4) == lexer.TOKEN_LBRACE
 }
 
 // `impl Trait.Derive { expand: fn(target: Target) { … } }`: the derive of
@@ -429,65 +540,65 @@ parser_derive_impl_ahead: fn(state: ^JetParserState) -> Bool {
 // for the marked type (`name: target.name` then `impl #{name}.Trait { … }`).
 // The block holds that one method and nothing else; the derive is as visible
 // as its trait (parser_join_derive_visibility).
-parser_parse_derive_impl: fn(state: ^JetParserState, modifiers: ParsedItemModifiers) -> ImplDef {
-    start: parser_bump(^state)
-    name_token: parser_bump(^state)
-    parser_bump(^state)
-    derive_token: parser_bump(^state)
-    name: parser_value(state, name_token)
+parse_derive_impl: fn(state: ^State, modifiers: ParsedItemModifiers) -> foundation.ImplDef {
+    start: bump(^state)
+    name_token: bump(^state)
+    bump(^state)
+    derive_token: bump(^state)
+    name: value2(state, name_token)
     if !modifiers.is_pub || modifiers.markers.len() > 0 {
-        parser_add_error(^state, parser_cover(modifiers.start_span, start.span), "`impl {name}.Derive` is written with markers or `priv`", "a derive is as visible as the trait `{name}`, and its template is all it declares", "remove what is written before `impl`")
+        add_error(^state, cover(modifiers.start_span, start.span), "`impl {name}.Derive` is written with markers or `priv`", "a derive is as visible as the trait `{name}`, and its template is all it declares", "remove what is written before `impl`")
     }
-    parser_expect(^state, TOKEN_LBRACE, "`{{` to open the `impl {name}.Derive` body")
-    enum_lit_id: parser_node_id(^state)
-    sites: ast_add_expr_enum_lit(^state.ast[0], name_empty(), NAME_TYPE, Val(name_token.span), [EnumLitArg]{}, true, name_token.span, enum_lit_id)
-    list_lit_id: parser_node_id(^state)
-    setting: RoleParam{name: NAME_DOLLAR_SITES, name_span: name_token.span.copy(), ty: None, value: Val(ast_add_expr_list_lit(^state.ast[0], [ExprNode]{sites}, name_token.span, list_lit_id)), variadic: false}
-    ^declaration: RoleImpl{name: parser_intern(^state, name), name_span: name_token.span.copy(), params: [RoleParam]{setting}, body: None, is_derive: true, span: start.span.copy()}
-    loop parser_current_kind(^state) != TOKEN_RBRACE && parser_current_kind(^state) != TOKEN_EOF && !parser_aborting(^state) {
-        parser_skip_semicolons(^state)
-        if parser_current_kind(^state) == TOKEN_RBRACE { break }
-        token: parser_current(^state)
-        if token.kind == TOKEN_IDENT && parser_kind_at(^state, 1) == TOKEN_COLON {
-            setting_token: parser_bump(^state)
-            parser_bump(^state)
-            key: parser_value(state, setting_token)
-            parsed: parser_parse_expression(^state, 1, 0)
-            parser_finish_data_member(^state, "setting")
+    expect(^state, lexer.TOKEN_LBRACE, "`{{` to open the `impl {name}.Derive` body")
+    enum_lit_id: node_id(^state)
+    sites: views.ast_add_expr_enum_lit(^state.ast[0], names.name_empty(), names.NAME_TYPE, Val(name_token.span), [foundation.EnumLitArg]{}, true, name_token.span, enum_lit_id)
+    list_lit_id: node_id(^state)
+    setting: foundation.RoleParam{name: names.NAME_DOLLAR_SITES, name_span: name_token.span.copy(), ty: None, value: Val(views.ast_add_expr_list_lit(^state.ast[0], [foundation.ExprNode]{sites}, name_token.span, list_lit_id)), variadic: false}
+    ^declaration: foundation.RoleImpl{name: intern(^state, name), name_span: name_token.span.copy(), params: [foundation.RoleParam]{setting}, body: None, is_derive: true, span: start.span.copy()}
+    loop current_kind(^state) != lexer.TOKEN_RBRACE && current_kind(^state) != lexer.TOKEN_EOF && !aborting(^state) {
+        skip_semicolons(^state)
+        if current_kind(^state) == lexer.TOKEN_RBRACE { break }
+        token: current2(^state)
+        if token.kind == lexer.TOKEN_IDENT && kind_at(^state, 1) == lexer.TOKEN_COLON {
+            setting_token: bump(^state)
+            bump(^state)
+            key: value2(state, setting_token)
+            parsed: parse_expression(^state, 1, 0)
+            finish_data_member(^state, "setting")
             if key == "lazy" {
-                if ast_expr_kind(state.ast[0], parsed.expr) == .Bool {
-                    declaration.lazy = ast_expr_bool(state.ast[0], parsed.expr).value
+                if foundation.ast_expr_kind(state.ast[0], parsed.expr) == .Bool {
+                    declaration.lazy = foundation.ast_expr_bool(state.ast[0], parsed.expr).value
                 } else {
-                    parser_add_error_code(^state, "E0907", parsed.span, "`lazy` in `impl {name}.Derive` needs `true` or `false`", "a derive's `lazy:` setting selects on-demand body expansion", "write `lazy: true` or `lazy: false`")
+                    add_error_code(^state, "E0907", parsed.span, "`lazy` in `impl {name}.Derive` needs `true` or `false`", "a derive's `lazy:` setting selects on-demand body expansion", "write `lazy: true` or `lazy: false`")
                 }
                 skip
             }
             if key == "auto_derive" {
-                if ast_expr_kind(state.ast[0], parsed.expr) == .Bool {
-                    declaration.auto_derive = ast_expr_bool(state.ast[0], parsed.expr).value
+                if foundation.ast_expr_kind(state.ast[0], parsed.expr) == .Bool {
+                    declaration.auto_derive = foundation.ast_expr_bool(state.ast[0], parsed.expr).value
                 } else {
-                    parser_add_error_code(^state, "E0907", parsed.span, "`auto_derive` in `impl {name}.Derive` needs `true` or `false`", "a derive's `auto_derive:` setting selects structural auto-derivation", "write `auto_derive: true` or `auto_derive: false`")
+                    add_error_code(^state, "E0907", parsed.span, "`auto_derive` in `impl {name}.Derive` needs `true` or `false`", "a derive's `auto_derive:` setting selects structural auto-derivation", "write `auto_derive: true` or `auto_derive: false`")
                 }
                 skip
             }
-            parser_add_error_code(^state, "E0907", setting_token.span, "`{key}` is not a setting of `impl {name}.Derive`", "`impl {name}.Derive` accepts `lazy:`, `auto_derive:`, and `expand: fn(target: Target)`", "remove `{key}:` or use `lazy: true` / `auto_derive: true`")
+            add_error_code(^state, "E0907", setting_token.span, "`{key}` is not a setting of `impl {name}.Derive`", "`impl {name}.Derive` accepts `lazy:`, `auto_derive:`, and `expand: fn(target: Target)`", "remove `{key}:` or use `lazy: true` / `auto_derive: true`")
             skip
         }
-        if token.kind == TOKEN_KW_FN {
-            ^_: parser_parse_marker_expand(^state, ^declaration)
+        if token.kind == lexer.TOKEN_KW_FN {
+            ^_: parse_marker_expand(^state, ^declaration)
             skip
         }
-        found: parser_describe_token(state, token)
-        parser_add_error(^state, token.span, "expected `expand: fn(target: Target)`, found {found}", "`impl {name}.Derive` holds `lazy:` / `auto_derive:` settings and the template the compiler expands for each type marked `#{name}`", "write `expand: fn(target: Target) {{ … }}`")
+        found: describe_token(state, token)
+        add_error(^state, token.span, "expected `expand: fn(target: Target)`, found {found}", "`impl {name}.Derive` holds `lazy:` / `auto_derive:` settings and the template the compiler expands for each type marked `#{name}`", "write `expand: fn(target: Target) {{ … }}`")
         break
     }
-    close: parser_expect(^state, TOKEN_RBRACE, "`}}` to close the `impl {name}.Derive` body")
-    if declaration.body == None && !parser_aborting(^state) {
-        parser_add_error_code(^state, "E0907", parser_cover(start.span, close.span), "`impl {name}.Derive` has no `expand: fn(target: Target)`", "a derive is its template: the compiler expands it for each type marked `#{name}`", "write `expand: fn(target: Target) {{ … }}` whose template writes the type's `{name}` impl")
+    close: expect(^state, lexer.TOKEN_RBRACE, "`}}` to close the `impl {name}.Derive` body")
+    if declaration.body == None && !aborting(^state) {
+        add_error_code(^state, "E0907", cover(start.span, close.span), "`impl {name}.Derive` has no `expand: fn(target: Target)`", "a derive is its template: the compiler expands it for each type marked `#{name}`", "write `expand: fn(target: Target) {{ … }}` whose template writes the type's `{name}` impl")
     }
-    full_span: parser_cover(start.span, close.span)
+    full_span: cover(start.span, close.span)
     declaration.span = full_span
-    ImplDef{
+    foundation.ImplDef{
         span: full_span,
         type_name: declaration.name,
         type_span: name_token.span,
@@ -495,22 +606,22 @@ parser_parse_derive_impl: fn(state: ^JetParserState, modifiers: ParsedItemModifi
         trait_span: Val(derive_token.span),
         operator_rhs: None,
         operator_marker: None,
-        methods: [Func]{},
-        delegation_field: name_empty(),
-        assoc_type_impls: [NamedType]{},
-        constants: [ImplConstValue]{},
+        methods: [foundation.Func]{},
+        delegation_field: names.name_empty(),
+        assoc_type_impls: [foundation.NamedType]{},
+        constants: [foundation.ImplConstValue]{},
         is_lazy_derive: false,
-        os_target: name_empty(),
+        os_target: names.name_empty(),
         derive: Val(declaration),
     }
 }
 
 // Whether `items`, or an inline module body among them, hold an
 // `impl Trait.Derive` block.
-parser_derives_written: fn(items: [Item]) -> Bool {
+derives_written: fn(items: [foundation.Item]) -> Bool {
     loop item in items {
         if item == .Impl(definition) && definition.derive != None { return true }
-        if item == .Module(definition) && ast_module_is_code(definition) && definition.body == .Val(inner) && parser_derives_written(inner) {
+        if item == .Module(definition) && items_mod.ast_module_is_code(definition) && definition.body == .Val(inner) && derives_written(inner) {
             return true
         }
     }
@@ -520,9 +631,9 @@ parser_derives_written: fn(items: [Item]) -> Bool {
 // A derive is as visible as its trait: each `impl Trait.Derive` block takes
 // the visibility of the trait the same items declare. A derive of a trait
 // declared elsewhere stays private to its module.
-parser_join_derive_visibility: fn(items: ^[Item]) {
+join_derive_visibility: fn(items: ^[foundation.Item]) {
     loop index in 0..<items.len() {
-        ^replacement: Item?{None}
+        ^replacement: foundation.Item?{None}
         if items[index] == .Impl(definition) && definition.derive == .Val(declaration) {
             ^updated_decl: declaration.copy()
             loop other in items {
@@ -533,13 +644,13 @@ parser_join_derive_visibility: fn(items: ^[Item]) {
             }
             ^updated: definition.copy()
             updated.derive = Val(updated_decl)
-            replacement = Val(Item.Impl{value: updated})
-        } else if items[index] == .Module(definition) && ast_module_is_code(definition) && definition.body == .Val(inner) {
+            replacement = Val(foundation.Item.Impl{value: updated})
+        } else if items[index] == .Module(definition) && items_mod.ast_module_is_code(definition) && definition.body == .Val(inner) {
             ^body: inner.copy()
-            parser_join_derive_visibility(^body)
+            join_derive_visibility(^body)
             ^updated: definition.copy()
             updated.body = Val(body)
-            replacement = Val(Item.Module{value: updated})
+            replacement = Val(foundation.Item.Module{value: updated})
         }
         if replacement == .Val(item) { items[index] = item }
     }
@@ -548,23 +659,23 @@ parser_join_derive_visibility: fn(items: ^[Item]) {
 // At the struct's close the fields become the marker's parameters, ahead of
 // its settings. A last list field with no default takes the use site's
 // remaining arguments one by one.
-parser_finish_marker_struct: fn(state: ^JetParserState, value: ^StructDef) {
+finish_marker_struct: fn(state: ^State, value: ^foundation.StructDef) {
     ^declaration: value.marker.copy() ?? return
     settings: declaration.params.len()
-    ^params: [RoleParam]{}
+    ^params: [foundation.RoleParam]{}
     loop (index, field) in value.fields {
         if index == value.fields.len() - 1 && field.default == None {
             if field.ty == .List(element) {
-                params.push(RoleParam{name: field.name, name_span: field.name_span, ty: Val(element.copy()), value: None, variadic: true})
+                params.push(foundation.RoleParam{name: field.name, name_span: field.name_span, ty: Val(element.copy()), value: None, variadic: true})
                 skip
             }
         }
-        params.push(RoleParam{name: field.name, name_span: field.name_span, ty: Val(field.ty.copy()), value: field.default.copy(), variadic: false})
+        params.push(foundation.RoleParam{name: field.name, name_span: field.name_span, ty: Val(field.ty.copy()), value: field.default.copy(), variadic: false})
     }
     loop setting in declaration.params { params.push(setting) }
     if declaration.group != None && (value.fields.len() > 0 || settings > 0 || declaration.body != None) {
-        interp_name_447_0: parser_name_text(state, value.name)
-        parser_add_error_code(^state, "E0999", value.name_span, "the marker group `{interp_name_447_0}` has fields, settings or a template", "a group names a fixed marker stack, so a use site passes nothing into it and it expands to its members", "remove everything but `group: #[…]`, or declare a marker without a group")
+        interp_name_447_0: name_text2(state, value.name)
+        add_error_code(^state, "E0999", value.name_span, "the marker group `{interp_name_447_0}` has fields, settings or a template", "a group names a fixed marker stack, so a use site passes nothing into it and it expands to its members", "remove everything but `group: #[…]`, or declare a marker without a group")
     }
     declaration.params = params
     declaration.span = value.span
@@ -575,47 +686,47 @@ parser_finish_marker_struct: fn(state: ^JetParserState, value: ^StructDef) {
 // `name: value` lines (`holds`, `safe`, `gates`, `name`, `identity`,
 // `proved_by`), read in the named form of marker settings. The struct
 // declares the plane and no type (parser_finish_fact_struct).
-parser_parse_fact_impl: fn(state: ^JetParserState, value: ^StructDef) {
-    start: parser_bump(^state)
+parse_fact_impl: fn(state: ^State, value: ^foundation.StructDef) {
+    start: bump(^state)
     repeated: value.fact != None
     if repeated {
-        interp_name_462_0: parser_name_text(state, value.name)
-        parser_add_error_code(^state, "E0908", start.span, "`{interp_name_462_0}` has a second `impl Fact` block", "a struct declares one fact plane, so its settings share one block", "move these settings into the first `impl Fact` block")
+        interp_name_462_0: name_text2(state, value.name)
+        add_error_code(^state, "E0908", start.span, "`{interp_name_462_0}` has a second `impl Fact` block", "a struct declares one fact plane, so its settings share one block", "move these settings into the first `impl Fact` block")
     }
-    parser_bump(^state)
-    parser_expect(^state, TOKEN_LBRACE, "`{{` to open the `impl Fact` body")
-    ^params: [RoleParam]{}
-    loop parser_current_kind(^state) != TOKEN_RBRACE && parser_current_kind(^state) != TOKEN_EOF && !parser_aborting(^state) {
-        parser_skip_semicolons(^state)
-        if parser_current_kind(^state) == TOKEN_RBRACE { break }
-        token: parser_current(^state)
-        if token.kind != TOKEN_IDENT || parser_kind_at(^state, 1) != TOKEN_COLON {
-            found: parser_describe_token(state, token)
-            parser_add_error(^state, token.span, "expected a fact setting, found {found}", "an `impl Fact` block holds only `name: value` settings", "write a setting such as `holds: .Value`")
+    bump(^state)
+    expect(^state, lexer.TOKEN_LBRACE, "`{{` to open the `impl Fact` body")
+    ^params: [foundation.RoleParam]{}
+    loop current_kind(^state) != lexer.TOKEN_RBRACE && current_kind(^state) != lexer.TOKEN_EOF && !aborting(^state) {
+        skip_semicolons(^state)
+        if current_kind(^state) == lexer.TOKEN_RBRACE { break }
+        token: current2(^state)
+        if token.kind != lexer.TOKEN_IDENT || kind_at(^state, 1) != lexer.TOKEN_COLON {
+            found: describe_token(state, token)
+            add_error(^state, token.span, "expected a fact setting, found {found}", "an `impl Fact` block holds only `name: value` settings", "write a setting such as `holds: .Value`")
             break
         }
-        name_token: parser_bump(^state)
-        parser_bump(^state)
-        parsed: parser_parse_expression(^state, 1, 0)
-        parser_finish_data_member(^state, "setting")
-        params.push(RoleParam{name: name_token.decoded.copy(), name_span: name_token.span.copy(), ty: None, value: Val(parsed.expr.copy()), variadic: false})
+        name_token: bump(^state)
+        bump(^state)
+        parsed: parse_expression(^state, 1, 0)
+        finish_data_member(^state, "setting")
+        params.push(foundation.RoleParam{name: name_token.decoded.copy(), name_span: name_token.span.copy(), ty: None, value: Val(parsed.expr.copy()), variadic: false})
     }
-    parser_expect(^state, TOKEN_RBRACE, "`}}` to close the `impl Fact` body")
+    expect(^state, lexer.TOKEN_RBRACE, "`}}` to close the `impl Fact` body")
     if repeated {
         return
     }
-    value.fact = Val(RoleImpl{name: value.name, name_span: value.name_span, params: params, span: start.span.copy()})
+    value.fact = Val(foundation.RoleImpl{name: value.name, name_span: value.name_span, params: params, span: start.span.copy()})
 }
 
 // A fact plane is a field-less struct whose one member is its `impl Fact`
 // block: the compiler tracks the plane, and no value of it exists. At the
 // struct's close the plane takes the struct's span.
-parser_finish_fact_struct: fn(state: ^JetParserState, value: ^StructDef) {
+finish_fact_struct: fn(state: ^State, value: ^foundation.StructDef) {
     ^declaration: value.fact.copy() ?? return
     members: value.fields.len() + value.methods.len() + value.trait_impls.len() + value.cli_bindings.len() + value.type_params.len()
     if members > 0 || value.marker != None || value.effect_impl != None || value.state != None {
-        interp_name_496_0: parser_name_text(state, value.name)
-        parser_add_error(^state, value.name_span, "the fact plane `{interp_name_496_0}` declares more than its `impl Fact` block", "a fact plane is a field-less struct: the compiler tracks it, and no value of it exists", "remove every member but `impl Fact {{ … }}`")
+        interp_name_496_0: name_text2(state, value.name)
+        add_error(^state, value.name_span, "the fact plane `{interp_name_496_0}` declares more than its `impl Fact` block", "a fact plane is a field-less struct: the compiler tracks it, and no value of it exists", "remove every member but `impl Fact {{ … }}`")
     }
     declaration.span = value.span
     value.fact = Val(declaration)
@@ -623,334 +734,167 @@ parser_finish_fact_struct: fn(state: ^JetParserState, value: ^StructDef) {
 
 // The body is a template, so nested `#loop` statements are template loops and a
 // body-level `#if` selects the items of one branch.
-parser_marker_body: fn(state: ^JetParserState) -> [DeriveBodyItem] {
-    parser_expect(^state, TOKEN_LBRACE, "`{{` before a marker body")
+marker_body2: fn(state: ^State) -> [foundation.DeriveBodyItem] {
+    expect(^state, lexer.TOKEN_LBRACE, "`{{` before a marker body")
     state.derive_template_depth += 1
-    ^body: [DeriveBodyItem]{}
-    loop parser_current_kind(^state) != TOKEN_RBRACE && parser_current_kind(^state) != TOKEN_EOF {
-        parser_skip_semicolons(^state)
-        if parser_current_kind(^state) == TOKEN_RBRACE { break }
-        if parser_template_loop_ahead(^state) {
-            body.push(parser_marker_template_loop(^state))
+    ^body: [foundation.DeriveBodyItem]{}
+    loop current_kind(^state) != lexer.TOKEN_RBRACE && current_kind(^state) != lexer.TOKEN_EOF {
+        skip_semicolons(^state)
+        if current_kind(^state) == lexer.TOKEN_RBRACE { break }
+        if template_loop_ahead(^state) {
+            body.push(marker_template_loop(^state))
             skip
         }
-        if parser_prep_verb_ahead(^state, 0, TOKEN_KW_IF) {
-            body.push(parser_marker_template_if(^state))
+        if prep_verb_ahead(^state, 0, lexer.TOKEN_KW_IF) {
+            body.push(marker_template_if(^state))
             skip
         }
         // A visibility word and declaration markers (`#Codable Name: struct …`)
         // on their own line attach to the member item below.
-        if parser_current_kind(^state) == TOKEN_KW_PRIV || (parser_current_kind(^state) == TOKEN_HASH && !parser_test_ahead(^state) && parser_hash_leads_to_item(^state)) {
-            modifiers: parser_parse_item_modifiers(^state, true)
-            body.push(DeriveBodyItem.Item{value: parser_marker_body_item(^state, modifiers)})
+        if current_kind(^state) == lexer.TOKEN_KW_PRIV || (current_kind(^state) == lexer.TOKEN_HASH && !test_ahead(^state) && hash_leads_to_item(^state)) {
+            modifiers: parse_item_modifiers(^state, true)
+            body.push(foundation.DeriveBodyItem.Item{value: marker_body_item(^state, modifiers)})
             skip
         }
         if {
-            (parser_current_kind(^state) == TOKEN_KW_FN && parser_kind_at(^state, 1) != TOKEN_LPAREN) || parser_current_kind(^state) == TOKEN_KW_STRUCT || parser_current_kind(^state) == TOKEN_KW_ENUM || parser_current_kind(^state) == TOKEN_KW_IMPL -> {
-                modifiers: ParsedItemModifiers{is_pub: false, is_package_pub: false, is_comptime: false, markers: [Marker]{}, start_span: parser_current(^state).span}
-                body.push(DeriveBodyItem.Item{value: parser_marker_body_item(^state, modifiers)})
+            (current_kind(^state) == lexer.TOKEN_KW_FN && kind_at(^state, 1) != lexer.TOKEN_LPAREN) || current_kind(^state) == lexer.TOKEN_KW_STRUCT || current_kind(^state) == lexer.TOKEN_KW_ENUM || current_kind(^state) == lexer.TOKEN_KW_IMPL -> {
+                modifiers: ParsedItemModifiers{is_pub: false, is_package_pub: false, is_comptime: false, markers: [foundation.Marker]{}, start_span: current2(^state).span}
+                body.push(foundation.DeriveBodyItem.Item{value: marker_body_item(^state, modifiers)})
             }
-            parser_test_ahead(^state) -> {
-                body.push(DeriveBodyItem.Item{value: parser_parse_test(^state, [Marker]{})})
+            test_ahead(^state) -> {
+                body.push(foundation.DeriveBodyItem.Item{value: parse_test(^state, [foundation.Marker]{})})
             }
-            else -> body.push(DeriveBodyItem.Stmt{value: parser_parse_statement(^state)})
+            else -> body.push(foundation.DeriveBodyItem.Stmt{value: parse_statement(^state)})
         }
     }
     state.derive_template_depth -= 1
-    parser_expect(^state, TOKEN_RBRACE, "`}}` after a marker body")
+    expect(^state, lexer.TOKEN_RBRACE, "`}}` after a marker body")
     body
 }
 
-parser_marker_body_item: fn(state: ^JetParserState, modifiers: ParsedItemModifiers) -> Item {
-    if parser_current_kind(^state) == {
-        TOKEN_KW_FN -> {
-            parsed: parser_parse_function(^state, modifiers, true)
-            Item.Func{value: parsed.value.copy()}
-        }
-        TOKEN_KW_STRUCT -> {
-            ^value: parser_parse_struct(^state, modifiers)
-            if parser_tag_struct(^state, value) == .Val(declaration) {
-                value.tag = Val(declaration)
-                value.marker = None
-                value.trait_impls = [TraitImplBlock]{}
-                value.cap = None
-                value.type_markers = [Marker]{}
-                value.auto_derive_default = false
-                return Item.Struct{value: value}
-            }
-            Item.Struct{value: value}
-        }
-        TOKEN_KW_ENUM -> Item.Enum{value: parser_parse_enum(^state, modifiers)}
-        TOKEN_KW_IMPL -> parser_parse_impl(^state, modifiers)
-        TOKEN_IDENT -> {
-            if parser_kind_at(^state, 1) == TOKEN_COLON {
-                return Item.Const{value: parser_parse_const(^state, modifiers)}
-            }
-            parser_add_error_here(^state, "expected an item in a marker body", "marker templates contain declarations or statements", "write a function, struct, enum, impl, or statement")
-            Item.Const{value: parser_parse_const(^state, modifiers)}
-        }
-        else -> {
-            parser_add_error_here(^state, "expected an item in a marker body", "marker templates contain declarations or statements", "write a function, struct, enum, impl, or statement")
-            Item.Const{value: parser_parse_const(^state, modifiers)}
-        }
-    }
-}
-
 // A declaration loop is `#loop`, in marker bodies and at the root.
-parser_template_loop_ahead: fn(state: ^JetParserState) -> Bool {
-    parser_prep_verb_ahead(^state, 0, TOKEN_KW_LOOP)
+template_loop_ahead: fn(state: ^State) -> Bool {
+    prep_verb_ahead(^state, 0, lexer.TOKEN_KW_LOOP)
 }
 
-parser_parse_template_loop: fn(state: ^JetParserState) -> ComptimeItem {
-    start: parser_bump(^state)
-    parser_expect(^state, TOKEN_KW_LOOP, "after `#` in a declaration loop")
-    variable: parser_expect_name(^state, "for a declaration loop binding")
-    parser_expect(^state, TOKEN_KW_IN, "between a declaration loop binding and source")
+parse_template_loop: fn(state: ^State) -> foundation.ComptimeItem {
+    start: bump(^state)
+    expect(^state, lexer.TOKEN_KW_LOOP, "after `#` in a declaration loop")
+    variable: expect_name(^state, "for a declaration loop binding")
+    expect(^state, lexer.TOKEN_KW_IN, "between a declaration loop binding and source")
     // `expr_no_struct_lit`, so `T.reflect().fields {` opens the loop body instead of
     // a struct literal.
-    source: parser_parse_expression_no_struct_lit(^state, 0)
-    body: parser_marker_body(^state)
-    end: parser_lookahead(^state, -1).span
-    ComptimeItem{
-        origin: ComptimeOrigin.TemplateLoop{var: variable.decoded.copy(), var_span: variable.span.copy(), source: source.expr.copy()},
+    source: parse_expression_no_struct_lit(^state, 0)
+    body: marker_body2(^state)
+    end: lookahead(^state, -1).span
+    foundation.ComptimeItem{
+        origin: foundation.ComptimeOrigin.TemplateLoop{var: variable.decoded.copy(), var_span: variable.span.copy(), source: source.expr.copy()},
         body: body.move(),
-        span: parser_cover(start.span, end),
+        span: cover(start.span, end),
     }
-}
-
-parser_marker_template_loop: fn(state: ^JetParserState) -> DeriveBodyItem {
-    DeriveBodyItem.Item{value: Item.Comptime{value: parser_parse_template_loop(^state)}}
-}
-
-// `#if cond { … } else #if … else { … }` in a template body.
-// Each branch is a template body of its own; an `else #if` is an
-// `else` holding one more template `if`.
-parser_marker_template_if: fn(state: ^JetParserState) -> DeriveBodyItem {
-    start: parser_bump(^state)
-    parser_expect(^state, TOKEN_KW_IF, "`if` after `#`")
-    condition: parser_parse_expression_no_struct_lit(^state, 1)
-    then_body: parser_marker_body(^state)
-    ^else_body: [DeriveBodyItem]?{None}
-    if parser_current_kind(^state) == TOKEN_KW_ELSE {
-        parser_bump(^state)
-        else_body = Val(if parser_prep_verb_ahead(^state, 0, TOKEN_KW_IF) { [DeriveBodyItem]{parser_marker_template_if(^state)} } else { parser_marker_body(^state) })
-    }
-    DeriveBodyItem.If{cond: condition.expr.copy(), cond_span: condition.span.copy(), then_body: then_body.move(), else_body: else_body.move(), span: parser_cover(start.span, parser_lookahead(^state, -1).span)}
 }
 
 // One `#[A, B(…)]` list. Every entry is read like a bare marker, and a list
 // of one is E0999.
-parser_parse_marker_group_list: fn(state: ^JetParserState) -> ParsedMarkerGroup {
-    parser_parse_marker_group_entries(^state, false)
-}
-
-parser_parse_marker_group_entries: fn(state: ^JetParserState, declaration: Bool) -> ParsedMarkerGroup {
-    hash: parser_expect(^state, TOKEN_HASH, "before a marker group")
-    parser_expect(^state, TOKEN_LBRACKET, "`[` after a marker-group sigil")
-    ^markers: [Marker]{}
-    loop parser_current_kind(^state) != TOKEN_RBRACKET && parser_current_kind(^state) != TOKEN_EOF {
-        ^negated: false
-        start: parser_current(^state).span
-        if parser_current_kind(^state) == TOKEN_BANG {
-            parser_bump(^state)
-            negated = true
-        }
-        name: parser_expect_marker_path(^state, "for a marker in a marker group")
-        if negated && !declaration { parser_check_signed_marker(^state, start.start, name) }
-        if !negated && !declaration { parser_check_unsigned_marker(^state, name) }
-        ^args: ParsedMarkerArgs{args: [MarkerCallArg]{}, labels: [CallLabel?]{}}
-        ^end: name.span.copy()
-        if parser_current_kind(^state) == TOKEN_LPAREN && parser_current(^state).span.start == name.span.end {
-            marker_name: parser_value(state, name)
-            args = parser_parse_marker_args(^state, marker_name)
-            if state.position > 0 { end = parser_lookahead(^state, -1).span }
-        } else {
-            parser_check_bare_effect_cap(^state, parser_value(state, name), negated, name.span)
-        }
-        markers.push(Marker{name: name.decoded.copy(), negated: negated, name_span: name.span.copy(), args: args.args.copy(), arg_labels: args.labels.copy(), span: parser_cover(start, end), ct: None, required: args.required.copy()})
-        if parser_current_kind(^state) == TOKEN_COMMA {
-            parser_bump(^state)
-            skip
-        }
-        if parser_current_kind(^state) != TOKEN_RBRACKET {
-            parser_add_error_here(^state, "expected `,` between marker-group entries", "marker groups are ordered comma-separated lists", "add a comma or close the marker group")
-            break
-        }
-    }
-    close: parser_expect(^state, TOKEN_RBRACKET, "`]` after marker-group entries")
-    span: parser_cover(hash.span, close.span)
-    if declaration && markers.len() < 2 {
-        parser_add_error_code(^state, "E0999", span, "a named marker group needs at least two members", "a group names a marker stack, not a marker alias or an empty rule", "write the marker directly at its use site, or give the group at least two members")
-    } else if markers.len() == 1 { parser_report_singleton_marker_group(^state, span, markers[0]) }
-    // A group on its own line still attaches to the declaration below. A
-    // `group:` setting ends like the other settings, at its comma or its line
-    // end.
-    if !declaration { parser_skip_semicolons(^state) }
-    ParsedMarkerGroup{markers: markers, span: span}
+parse_marker_group_list: fn(state: ^State) -> ParsedMarkerGroup {
+    parse_marker_group_entries(^state, false)
 }
 
 // `!` refuses a trait the structural auto-derive engine can provide, bare or
 // inside `#[…]`, or states `#!Copy`, the never-copy fact.
-parser_check_signed_marker: fn(state: ^JetParserState, bang_start: Int, name: Token) {
-    marker_name: parser_value(state, name)
-    if owned_trait_auto_derive_marker(marker_name) || marker_name == MARKER_COPY {
+check_signed_marker: fn(state: ^State, bang_start: Int, name: lexer.Token) {
+    marker_name: value2(state, name)
+    if owned_traits.owned_trait_auto_derive_marker(marker_name) || marker_name == marker_names.MARKER_COPY {
         return
     }
-    parser_add_fatal_code(^state, "E0931", Span{start: bang_start, end: name.span.end}, "`!{marker_name}` is not a signed auto-derive trait", "`!` rejects compiler generation only for structurally auto-derived traits", "remove `!` from `#{marker_name}`, or use it with an auto-derived trait")
+    add_fatal_code(^state, "E0931", foundation.Span{start: bang_start, end: name.span.end}, "`!{marker_name}` is not a signed auto-derive trait", "`!` rejects compiler generation only for structurally auto-derived traits", "remove `!` from `#{marker_name}`, or use it with an auto-derived trait")
 }
 
 // E0903: the Prelude `#Copy` written without `!` states nothing, since a type
 // copies exactly when its parts do; `#!Copy` is the fact.
-parser_check_unsigned_marker: fn(state: ^JetParserState, name: Token) {
-    marker_name: parser_value(state, name)
-    if marker_name != MARKER_COPY || !parser_marker_name_is_hook(state, marker_name, name.span.start, MarkerHook.Copy) {
+check_unsigned_marker: fn(state: ^State, name: lexer.Token) {
+    marker_name: value2(state, name)
+    if marker_name != marker_names.MARKER_COPY || !marker_name_is_hook(state, marker_name, name.span.start, marker_hooks.MarkerHook.Copy) {
         return
     }
-    parser_add_error_code_edit(^state, "E0903", name.span, "`#Copy` has no meaning without `!`", "whether a type copies follows from its parts, and `#!Copy` is the one marker that changes it: its values move and never copy", "write `#!Copy` to make the type move-only, or remove the marker", TextEdit{span: Span{start: name.span.start, end: name.span.start}, new_text: "!"})
+    add_error_code_edit(^state, "E0903", name.span, "`#Copy` has no meaning without `!`", "whether a type copies follows from its parts, and `#!Copy` is the one marker that changes it: its values move and never copy", "write `#!Copy` to make the type move-only, or remove the marker", foundation.TextEdit{span: foundation.Span{start: name.span.start, end: name.span.start}, new_text: "!"})
 }
 
 // A marker argument is an ordinary (optionally labeled) call argument or an
 // effect row `-[Effects]>`, which keeps its own carrier until sema checks the
 // rule's effect slot. `#run { value }` is the argument `value` whose answer is
 // required while building; its position joins `required`.
-parser_parse_marker_args: fn(state: ^JetParserState, marker_name: String) -> ParsedMarkerArgs {
-    parser_expect(^state, TOKEN_LPAREN, "`(` before marker arguments")
-    ^args: [MarkerCallArg]{}
-    ^labels: [CallLabel?]{}
+parse_marker_args: fn(state: ^State, marker_name: String) -> ParsedMarkerArgs {
+    expect(^state, lexer.TOKEN_LPAREN, "`(` before marker arguments")
+    ^args: [foundation.MarkerCallArg]{}
+    ^labels: [foundation.CallLabel?]{}
     ^required: [Int]{}
-    if parser_current_kind(^state) != TOKEN_RPAREN {
+    if current_kind(^state) != lexer.TOKEN_RPAREN {
         loop {
-            ^label: CallLabel?{None}
-            label_kind: parser_current_kind(^state)
-            if (label_kind == TOKEN_IDENT || label_kind == TOKEN_KW_USE) && parser_kind_at(^state, 1) == TOKEN_COLON {
-                label_token: parser_bump(^state)
-                parser_bump(^state)
-                ^label_name: parser_value(state, label_token)
-                if label_token.kind == TOKEN_KW_USE { label_name = "use" }
-                label = Val(CallLabel{name: parser_intern(^state, label_name), span: label_token.span.copy()})
+            ^label: foundation.CallLabel?{None}
+            label_kind: current_kind(^state)
+            if (label_kind == lexer.TOKEN_IDENT || label_kind == lexer.TOKEN_KW_USE) && kind_at(^state, 1) == lexer.TOKEN_COLON {
+                label_token: bump(^state)
+                bump(^state)
+                ^label_name: value2(state, label_token)
+                if label_token.kind == lexer.TOKEN_KW_USE { label_name = "use" }
+                label = Val(foundation.CallLabel{name: intern(^state, label_name), span: label_token.span.copy()})
             }
             if {
-                parser_current_kind(^state) == TOKEN_MINUS && parser_kind_at(^state, 1) == TOKEN_LBRACKET -> {
-                    start: parser_bump(^state)
-                    parser_bump(^state)
-                    effects: parser_parse_effect_row_entries(^state, TOKEN_RBRACKET)
-                    parser_expect(^state, TOKEN_RBRACKET, "`]` to close the effect row")
-                    close: parser_expect(^state, TOKEN_GT, "`>` after the effect row")
-                    args.push(MarkerCallArg.EffectRow{effects: effects, span: parser_cover(start.span, close.span)})
+                current_kind(^state) == lexer.TOKEN_MINUS && kind_at(^state, 1) == lexer.TOKEN_LBRACKET -> {
+                    start: bump(^state)
+                    bump(^state)
+                    effects: parse_effect_row_entries(^state, lexer.TOKEN_RBRACKET)
+                    expect(^state, lexer.TOKEN_RBRACKET, "`]` to close the effect row")
+                    close: expect(^state, lexer.TOKEN_GT, "`>` after the effect row")
+                    args.push(foundation.MarkerCallArg.EffectRow{effects: effects, span: cover(start.span, close.span)})
                 }
                 else -> {
-                    parser_parse_marker_value_arg(^state, marker_name, label, ^args, ^required)
+                    parse_marker_value_arg(^state, marker_name, label, ^args, ^required)
                 }
             }
             labels.push(label)
-            if parser_current_kind(^state) == TOKEN_RPAREN { break }
-            if parser_current_kind(^state) != TOKEN_COMMA {
-                if parser_unclosed_delimiter(^state, "call") {
+            if current_kind(^state) == lexer.TOKEN_RPAREN { break }
+            if current_kind(^state) != lexer.TOKEN_COMMA {
+                if unclosed_delimiter(^state, "call") {
                     return ParsedMarkerArgs{args: args, labels: labels, required: required}
                 }
-                token: parser_current(^state)
-                parser_add_error(^state, token.span, "expected `,` between marker arguments", "marker arguments are comma-separated", "add a comma or close the marker arguments")
+                token: current2(^state)
+                add_error(^state, token.span, "expected `,` between marker arguments", "marker arguments are comma-separated", "add a comma or close the marker arguments")
                 break
             }
-            parser_bump(^state)
-            if parser_current_kind(^state) == TOKEN_RPAREN { break }
+            bump(^state)
+            if current_kind(^state) == lexer.TOKEN_RPAREN { break }
         }
     }
-    parser_expect(^state, TOKEN_RPAREN, "`)` after marker arguments")
+    expect(^state, lexer.TOKEN_RPAREN, "`)` after marker arguments")
     ParsedMarkerArgs{args: args, labels: labels, required: required}
-}
-
-// One marker value argument: `#run { value }`, or an expression.
-parser_parse_marker_value_arg: fn(state: ^JetParserState, marker_name: String, label: CallLabel?, args: ^[MarkerCallArg], required: ^[Int]) {
-    if parser_prep_verb_ahead(^state, 0, TOKEN_LBRACE) && parser_token_text_is_id(parser_current(^state), state.words.id_run) {
-        if parser_parse_marker_required_arg(^state, ^args, marker_name, label) {
-            required.push(args.len() - 1)
-        }
-        return
-    }
-    // A marker value is read, never written or taken.
-    argument: parser_parse_expression(^state, 1, 2)
-    args.push(MarkerCallArg.Expr{value: argument.expr.copy()})
-}
-
-// `#run { value }` as an argument of the marker written `marker`, with
-// `label`, pushed onto `args`. True when it is a `#Requires` or `#Ensures` condition
-// (the first unlabeled argument, or the one labeled `condition`), the marker
-// value decided while building; any other place, or a block with more than
-// its value, is E0391. Like the contract projection (Items.jet), it keys the
-// contract markers by their written names.
-parser_parse_marker_required_arg: fn(state: ^JetParserState, args: ^[MarkerCallArg], marker: String, label: CallLabel?) -> Bool {
-    slot: if label == .Val(written) { parser_name_is(state, written.name, "condition") } else { args.len() == 0 }
-    condition: (marker == "Requires" || marker == "Ensures") && slot
-    head: parser_bump(^state)
-    block: parser_parse_value_block(^state, 0, true)
-    span: parser_cover(head.span, block.span)
-    if condition && block.statements.len() == 0 {
-        if block.tail == .Val(tail) {
-            args.push(MarkerCallArg.Expr{value: tail})
-            return true
-        }
-    }
-    if condition {
-        parser_add_error_code(^state, "E0391", span, "`#run {{ … }}` in a marker holds more than one value", "a `#Requires` or `#Ensures` condition decided while building is the one value its block ends with", "write `#run {{ condition }}` with one final expression")
-    }
-    if !condition {
-        parser_add_error_code(^state, "E0391", span, "`#run {{ … }}` is used as a marker value this compiler does not decide while building", "today only a `#Requires` or `#Ensures` condition is decided while building, for each call", "write `#Requires(#run {{ condition }}, \"message\")` or `#Ensures(#run {{ condition }}, \"message\")`, or drop `#run`")
-    }
-    unit_id: parser_node_id(^state)
-    args.push(MarkerCallArg.Expr{value: ast_add_expr_unit(^state.ast[0], span, unit_id)})
-    false
-}
-
-// The marker as written after its `#`, for E0999 repair edits; None when the
-// parse has no source text.
-parser_marker_written_text: fn(state: JetParserState, marker: Marker) -> String? {
-    ^start: marker.span.start
-    end: marker.span.end
-    if start < state.source_offset || end > parser_source_end_offset(state) || end <= start {
-        return None
-    }
-    if parser_source_byte(state, start) == 35 { start += 1 }
-    text: parser_source_slice(state, start, end)
-    if text == "" && end > start { return None }
-    Val(text)
-}
-
-parser_report_singleton_marker_group: fn(state: ^JetParserState, span: Span, marker: Marker) {
-    if parser_aborting(^state) {
-        return
-    }
-    diagnostic: diagnostic_from_registry("E0999", Val(span), "one marker is written without brackets", "brackets group two or more markers; one marker stays bare", "replace `#[{parser_name_text(state, marker.name)}]` with `#{parser_name_text(state, marker.name)}`")
-    written: parser_marker_written_text(state, marker) ?? {
-        state.diagnostics.push(diagnostic)
-        return
-    }
-    state.diagnostics.push(diagnostic_with_structured_edit(diagnostic, TextEdit{span: span, new_text: "#{written}"}))
 }
 
 // Two or more distinct rules on one target are one ordered `#[A, B]` list.
 // `chunks` counts the bare markers and lists written; `span` covers all of
 // them.
-parser_report_adjacent_markers: fn(state: ^JetParserState, markers: [Marker], chunks: Int, bracket_chunks: Int, span: Span, noun: String) {
-    if (chunks == 1 && bracket_chunks == 1) || parser_aborting(^state) {
+report_adjacent_markers: fn(state: ^State, markers: [foundation.Marker], chunks: Int, bracket_chunks: Int, span: foundation.Span, noun: String) {
+    if (chunks == 1 && bracket_chunks == 1) || aborting(^state) {
         return
     }
     ^distinct: [String]{}
     loop marker in markers {
-        if !distinct.contains(parser_name_text(state, marker.name)) { distinct.push(parser_name_text(state, marker.name)) }
+        if !distinct.contains(name_text2(state, marker.name)) { distinct.push(name_text2(state, marker.name)) }
     }
     if distinct.len() <= 1 {
         return
     }
-    diagnostic: diagnostic_from_registry("E0999", Val(span), "adjacent {noun} markers belong in one bracket list", "two or more rules attached to one {noun} use one ordered `#[A, B]` group", "replace the adjacent markers with one bracket list")
+    diagnostic: diagnostics.diagnostic_from_registry("E0999", Val(span), "adjacent {noun} markers belong in one bracket list", "two or more rules attached to one {noun} use one ordered `#[A, B]` group", "replace the adjacent markers with one bracket list")
     ^rendered: [String]{}
     loop marker in markers {
-        text: parser_marker_written_text(state, marker) ?? {
+        text: marker_written_text(state, marker) ?? {
             state.diagnostics.push(diagnostic)
             return
         }
         rendered.push(text)
     }
     joined: rendered.join(", ")
-    state.diagnostics.push(diagnostic_with_structured_edit(diagnostic, TextEdit{span: span, new_text: "#[{joined}]"}))
+    state.diagnostics.push(diagnostic_mod.with_structured_edit(diagnostic, foundation.TextEdit{span: span, new_text: "#[{joined}]"}))
+}
 }

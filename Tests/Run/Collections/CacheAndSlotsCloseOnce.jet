@@ -1,0 +1,70 @@
+// Distinguish equal keys by owner, so replacing the stored key with the
+// incoming one cannot pass just by closing the right number of keys.
+Item: struct {
+    name: String,
+    owner: Int,
+    closes: Shared<[Int]>,
+
+    impl Equatable {
+        equal: fn(self, rhs: Item) -> Bool { self.name == rhs.name }
+    }
+
+    impl Close {
+        close: fn(^^self) {
+            ^guard: self.closes.guard_edit()
+            guard.value[self.owner] += 1
+        }
+    }
+}
+
+item: fn(name: String, owner: Int, closes: Shared<[Int]>) -> Item {
+    Item{name: name.copy(), owner: owner, closes: closes.copy()}
+}
+
+counts: fn(closes: Shared<[Int]>) {
+    guard: closes.guard_read()
+    print(guard.value)
+}
+
+cache_moves: fn(closes: Shared<[Int]>) {
+    ^cache: Cache<Item, Item>.new(1)
+    key: item("key", 0, closes)
+    first: item("first", 1, closes)
+    _: cache.add(^^key, ^^first)
+    if true {
+        equal_key: item("key", 2, closes)
+        second: item("second", 3, closes)
+        old: cache.add(^^equal_key, ^^second) ?? panic("missing old value")
+        counts(closes)
+        print(old.name)
+    }
+    probe: item("key", 4, closes)
+    removed: cache.remove(probe) ?? panic("missing replacement")
+    counts(closes)
+    print(removed.name)
+    print(cache.has_key(probe))
+}
+
+slot_moves: fn(closes: Shared<[Int]>) {
+    ^slots: Slots<Item>.new()
+    gone: item("removed", 5, closes)
+    live: item("live", 6, closes)
+    first: slots.add(^^gone)
+    last: slots.add(^^live)
+    if true {
+        removed: slots.remove(first) ?? panic("missing slot")
+        _: slots.remove(first)
+        counts(closes)
+        print(removed.name)
+    }
+    counts(closes)
+    print("{slots.has(first)} {slots.has(last)} {slots.len()}")
+}
+
+run: fn() {
+    closes: Shared{[Int]{0, 0, 0, 0, 0, 0, 0}}
+    cache_moves(closes)
+    counts(closes)
+    slot_moves(closes)
+    counts(closes)
+}

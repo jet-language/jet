@@ -767,10 +767,8 @@ priv sql_class_parse: fn(text: String) -> SQLClass? {
     }
 }
 
-// Where a `SQL.raw` statement was made: its call site, the reason of the
-// `#Raw` region around it and the digest of the package it is in. The
-// call site comes from the call; the reason and the digest are the
-// compiler's to record, and are empty until it does.
+// A raw statement records its construction site. A checked purge records
+// the authorization site and reason. Both travel with the statement.
 #Equatable
 priv SQLAudit: struct {
     site: String,
@@ -812,9 +810,18 @@ priv sql_rewritten: fn(sql: SQL, text: String, values: [DBValue]) -> SQL {
     }
 }
 
-// `sql` with explicit all-rows purge intent set, every other fact kept.
-priv sql_with_all_rows_intent: fn(sql: SQL) -> SQL {
-    SQL{
+// Authorization is a fact of the statement, not its wrapper: conversion
+// and transport must preserve the reason as well as the all-rows flag.
+priv sql_authorize_purge: fn(sql: SQL, reason: String, at: SourceLocation) -> SQL DBError! {
+    trimmed: reason.trim()
+    if trimmed.len() == 0 { return Err(db_error("`allow_purge` requires a non-empty reason")) }
+    facts: sql_syntax.sql_statement_facts(sql.text) !! return Err(db_error("`allow_purge` text does not check: {err.reason}"))
+    if facts.class != sql_syntax.SQL_CLASS_MUTATION || facts.missing_where == "" {
+        return Err(db_error("`allow_purge` requires an `UPDATE` or `DELETE` without `WHERE`"))
+    }
+    site: if sql.audit == .Val(raw) { raw.site.copy() } else { "{at.file}:{at.line}:{at.column}" }
+    digest: if sql.audit == .Val(raw) { raw.package_digest.copy() } else { "" }
+    Ok(SQL{
         class: sql.class.copy(),
         dialect_id: sql.dialect_id.copy(),
         text: sql.text.copy(),
@@ -823,9 +830,9 @@ priv sql_with_all_rows_intent: fn(sql: SQL) -> SQL {
         rows: sql.rows,
         provider_identity: sql.provider_identity.copy(),
         schema_identity: sql.schema_identity.copy(),
-        audit: sql.audit.copy(),
+        audit: Val(SQLAudit{site: site, reason: trimmed.copy(), package_digest: digest}),
         intent_all_rows: true,
-    }
+    })
 }
 
 priv sql_make_dynamic: fn(text: String, omit_where: Bool, at: SourceLocation) -> SQL {
@@ -904,6 +911,44 @@ priv sql_class_label: fn(sql: SQL, facts: SQLRunFacts) -> String {
 // The statement facts of `text`, or None when the checker refuses it.
 priv sql_text_facts: fn(text: String) -> sql_syntax.SQLStatementFacts? {
     if sql_syntax.sql_statement_facts(text) == .Ok(facts) { Val(facts) } else { None }
+}
+
+// The Driver trait takes SQL. Resolve class-typed arguments before method
+// binding, without providing a conversion for SQLUnfilteredMutation.
+priv SQLTypedRoutes: struct {
+    impl Marker {
+        sites: [.Type],
+
+        lower: fn(self, call: CompilerCall) -> Code? {
+            if call.args.len() != 1 || call.type_args.len() != 0 { return None }
+            arg: call.args[0]
+            if arg.label == .Val(label) && label != "sql" { return None }
+            receiver: call.receiver ?? return None
+            recv: receiver.expr ?? return None
+            stmt: arg.expr ?? return None
+            route: call.name.text
+            if arg.type.identity == "core.db.SQLMutation" {
+                if route == "execute" { return Val(#code { (#{recv}).execute_mutation(#{stmt}) }) }
+                // RETURNING is a row fact, not a separate statement class.
+                if sql_route_misuse(call) != None { return None }
+                if route == "query" { return Val(#code { (#{recv}).query((#{stmt}).as_sql()) }) }
+                if route == "query_one" { return Val(#code { (#{recv}).query_one((#{stmt}).as_sql()) }) }
+            }
+            if arg.type.identity == "core.db.SQLQuery" {
+                if route == "query" { return Val(#code { (#{recv}).query_typed(#{stmt}) }) }
+                if route == "query_one" { return Val(#code { (#{recv}).query_one_typed(#{stmt}) }) }
+                if route == "live" && receiver.type.identity == "core.db.DBScope" {
+                    return Val(#code { (#{recv}).live((#{stmt}).as_sql()) })
+                }
+            }
+            if arg.type.identity == "core.db.SQLDynamic" {
+                if route == "execute" { return Val(#code { (#{recv}).execute_dynamic(#{stmt}) }) }
+                if route == "query" { return Val(#code { (#{recv}).query_dynamic(#{stmt}) }) }
+                if route == "query_one" { return Val(#code { (#{recv}).query_one((#{stmt}).as_sql()) }) }
+            }
+            None
+        }
+    }
 }
 
 /// A database method's statement class is checked where its SQL is written:
@@ -1003,21 +1048,29 @@ priv SQLQueryInRowLoop: struct {
     }
 }
 
-// L0308 over the settled program: a Query-class `SQL{…}` literal handed to
-// `query`, `query_one` or `live` inside a loop over database rows (a list of
-// `[String:DBValue]` rows or a typed table's `Query`) runs once per row.
+// Typed and dynamic query routes make a round trip even when the argument
+// is a binding. For general SQL, only diagnose a known Query literal.
+priv sql_row_query: fn(call: CompilerCall) -> Bool {
+    if call.name.text == {
+        "query_typed" | "query_one_typed" | "query_dynamic" -> true
+        "query" | "query_one" | "live" -> {
+            facts: sql_written_facts(call) ?? return false
+            facts.class == sql_syntax.SQL_CLASS_QUERY
+        }
+        else -> false
+    }
+}
+
 #On(compiler.settled) priv sql_row_loop_audit: fn(round: compiler.Round) -> [CompilerRejection] {
     ^found: [CompilerRejection]{}
     loop function in round.functions {
         if function.recorded.len() == 0 { skip }
         loop call in function.recorded {
             if call.loops.len() == 0 { skip }
-            if call.name.text != "query" && call.name.text != "query_one" && call.name.text != "live" { skip }
             receiver: call.receiver ?? skip
             if receiver.type.identity != "core.db.Store" && receiver.type.identity != "core.db.DBScope" { skip }
             if !sql_loops_over_rows(call.loops) { skip }
-            facts: sql_written_facts(call) ?? skip
-            if facts.class == sql_syntax.SQL_CLASS_QUERY { found.push(reject(SQLQueryInRowLoop{}, at: call.name)) }
+            if sql_row_query(call) { found.push(reject(SQLQueryInRowLoop{}, at: call.name)) }
         }
     }
     found
@@ -1092,9 +1145,6 @@ priv sql_verify: fn(sql: SQL) -> FieldError? {
     }
     if sql.rows != facts.rows { return Val(FieldError{path: "result_kind", reason: "the result kind does not match the statement's text"}) }
     if sql.effect_bits != facts.effect_bits { return Val(FieldError{path: "effect_bits", reason: "the effects do not match the statement's text"}) }
-    if sql.audit != None {
-        return Val(FieldError{path: "audit", reason: "only a Dynamic statement carries a raw audit"})
-    }
     if sql.values.len() != facts.placeholders {
         return Val(FieldError{path: "bindings", reason: "{sql.values.len()} bindings for {facts.placeholders} placeholders"})
     }
@@ -1103,6 +1153,14 @@ priv sql_verify: fn(sql: SQL) -> FieldError? {
             return Val(FieldError{path: "intent_all_rows", reason: "all-rows intent on a statement that has its own WHERE"})
         }
         return Val(FieldError{path: "intent_all_rows", reason: sql_syntax.sql_missing_where_reason(facts.missing_where)})
+    }
+    if sql.intent_all_rows {
+        audit: sql.audit ?? return Val(FieldError{path: "audit", reason: "an all-rows mutation requires a purge audit"})
+        if audit.site.trim().len() == 0 || audit.reason.trim().len() == 0 {
+            return Val(FieldError{path: "audit", reason: "a purge audit requires a call site and non-empty reason"})
+        }
+    } else if sql.audit != None {
+        return Val(FieldError{path: "audit", reason: "only a Dynamic statement or an authorized purge carries an audit"})
     }
     None
 }
@@ -1371,8 +1429,8 @@ SQL: struct {
     /// The one audited gate for SQL text built at run time, allowed only
     /// inside `#Raw("reason") { … }`. It makes a `Dynamic` statement,
     /// which the statement checker reads again each time it runs; an
-    /// `UPDATE` or `DELETE` without its own `WHERE` runs only when
-    /// `omit_where` is true. `at` is the call site its audit records.
+    /// `UPDATE` or `DELETE` without its own `WHERE` requires `omit_where`
+    /// or a subsequent `SQLDynamic.allow_purge`. `at` records the raw call site.
     ///
     /// ```jet
     /// #Raw("a doc example builds SQL from a constant") {
@@ -1432,18 +1490,13 @@ SQL: struct {
     /// Views this statement as a typed `SQLDynamic`; fails when its class is not `Dynamic`.
     as_dynamic: fn(self) -> SQLDynamic DBError! { SQLDynamic.from_sql(self)! }
 
-    /// Grants explicit all-rows purge intent for a mutation statement with a non-empty audit reason.
-    allow_purge: fn(self, reason: String) -> SQLMutation DBError! {
-        trimmed: reason.trim()
-        if trimmed.bytes().len() == 0 {
-            return Err(db_error("`allow_purge` requires a non-empty reason"))
+    /// Grants all-rows intent only to a checked unfiltered mutation.
+    allow_purge: fn(self, reason: String, *, at: SourceLocation{#caller}) -> SQLMutation DBError! {
+        if self.class != .Mutation {
+            return Err(db_error("`allow_purge` applies only to a Mutation statement, not `{self.class}`"))
         }
-        facts: sql_syntax.sql_statement_facts(self.text) !! return Err(db_error("`allow_purge` text does not check: {err.reason}"))
-        actual: sql_class_from_code(facts.class)
-        if actual != .Mutation {
-            return Err(db_error("`allow_purge` applies only to a Mutation statement, not `{actual}`"))
-        }
-        Ok(SQLMutation{sql: sql_with_all_rows_intent(self), reason: Val(trimmed.copy())})
+        authorized: sql_authorize_purge(self, reason, at)!
+        Ok(SQLMutation{sql: authorized})
     }
 
     impl DSL {
@@ -1469,37 +1522,13 @@ SQL: struct {
         /// that refuse it.
         ///
         /// ```jet
-        /// accepted: (SQL.parse("SELECT 1")!).errors.len() == 0
-        /// refused: (SQL.parse("SELECT 1 FROM")!).errors.len() > 0
+        /// accepted: SQL.parse("SELECT 1").errors.len() == 0
+        /// refused: SQL.parse("SELECT 1 FROM").errors.len() > 0
         /// accepted // => true
         /// refused // => true
         /// ```
         parse: fn(raw: String) -[]> DSLParseResult<SQLShape, SQLSlot> {
-            split: DSLSpan.split_holes(raw, false, false, false, true)
-            tokens: sql_dsl_tokens(raw, split.hole_spans)
-            checked: sql_syntax.sql_check_parts(split.parts) !! {
-                off: DSLSpan.part_offset(split, err.part, err.offset)
-                raw_len: raw.count_bytes()
-                clamped: if off < 0 { 0 } else { if off > raw_len { raw_len } else { off } }
-                end_off: if clamped < raw_len { clamped + 1 } else { clamped }
-                why: if err.why != "" { err.why.copy() } else { err.reason.copy() }
-                fix: if err.fix != "" { err.fix.copy() } else { "fix the SQL syntax inside `SQL{{...}}`" }
-                return DSLParseResult{
-                    shape: SQLShape?{None},
-                    holes: [DSLHoleSpec<SQLSlot>]{},
-                    tokens: tokens,
-                    errors: [DSLError]{DSLError{span: DSLSpan{start: clamped, end: end_off}, message: err.reason.copy(), why: why, fix: fix}},
-                }
-            }
-            codes: checked.slots
-            ^holes: [DSLHoleSpec<SQLSlot>]{}
-            loop (idx, hspan) in split.hole_spans {
-                slot: if idx < codes.len() { sql_slot_from_code(codes[idx]) } else { SQLSlot.Operand }
-                holes.push(DSLHoleSpec{span: hspan, slot: slot})
-            }
-            facts: checked.facts
-            shape: SQLShape{parts: split.parts.copy(), class: sql_class_from_code(facts.class), rows: facts.rows, effect_bits: facts.effect_bits}
-            DSLParseResult{shape: Val(shape), holes: holes, tokens: tokens, errors: [DSLError]{}}
+            sql_dsl_parse_class(raw, None, false, "SQL")
         }
 
         /// None when a hole of type `hole` may sit in `slot`, else why not.
@@ -1531,7 +1560,7 @@ SQL: struct {
         ///
         /// ```jet
         /// #Raw("a doc example fills a plan by hand") {
-        ///     shape: (SQL.parse("SELECT 1")!).shape ?? panic("the statement checks")
+        ///     shape: SQL.parse("SELECT 1").shape ?? panic("the statement checks")
         ///     query: SQL.build(shape, [SQLHole]{})
         ///     assert_eq(query.template(), "SELECT 1")
         /// }
@@ -1543,11 +1572,13 @@ SQL: struct {
 /// The checked form of a `SQL{…}` literal that `parse` hands `build`: the
 /// text around its holes and the facts the statement checker read from it,
 /// so a literal is checked once, when it is compiled.
+#Codable(only: .Encode)
 SQLShape: struct {
     priv parts: [String],
-    priv class: SQLClass,
+    priv class: Int,
     priv rows: Bool,
     priv effect_bits: Int,
+    priv unfiltered: Bool,
 }
 
 priv sql_dsl_accepts: fn(slot: SQLSlot, hole: Type) -[]> String? {
@@ -1591,7 +1622,10 @@ priv sql_dsl_error_result: fn(raw: String, offset: Int, tokens: [DSLToken], mess
     }
 }
 
-priv sql_dsl_parse_class: fn(raw: String, expected_class: SQLClass, require_unfiltered: Bool, type_label: String) -[]> DSLParseResult<SQLShape, SQLSlot> {
+// Plain and class-constrained literals share the same statement facts,
+// hole slots and source offsets. Only the non-executable wrapper admits
+// an unfiltered write before its caller has authorized it.
+priv sql_dsl_parse_class: fn(raw: String, expected_class: SQLClass?, require_unfiltered: Bool, type_label: String) -[]> DSLParseResult<SQLShape, SQLSlot> {
     split: DSLSpan.split_holes(raw, false, false, false, true)
     tokens: sql_dsl_tokens(raw, split.hole_spans)
     checked: sql_syntax.sql_check_parts_raw(split.parts) !! {
@@ -1602,25 +1636,29 @@ priv sql_dsl_parse_class: fn(raw: String, expected_class: SQLClass, require_unfi
     }
     facts: checked.facts
     actual: sql_class_from_code(facts.class)
-    if actual != expected_class {
+    if expected_class == .Val(expected) && actual != expected {
         return sql_dsl_error_result(
             raw,
             0,
             tokens,
-            "`{type_label}` expects a `{expected_class}` statement, not `{actual}`",
+            "`{type_label}` expects a `{expected}` statement, not `{actual}`",
             "each SQL class type checks its statement class at compile time so queries, mutations, and schema changes cannot be mixed",
             "use `SQLQuery{{...}}` for queries, `SQLMutation{{...}}` for filtered mutations, `SQLUnfilteredMutation{{...}}` for unfiltered DELETE/UPDATE, or `SQLSchema{{...}}` for schema statements",
         )
     }
-    if expected_class == .Mutation && !require_unfiltered && facts.missing_where != "" {
+    // Only the non-executable SQLUnfilteredMutation head admits an unfiltered
+    // UPDATE or DELETE; SQL and SQLMutation refuse missing WHERE at parse time.
+    if !require_unfiltered && facts.missing_where != "" {
         off: DSLSpan.part_offset(split, checked.missing_where_part, checked.missing_where_offset)
+        why: if expected_class == None { sql_syntax.SQL_MISSING_WHERE_WHY } else { "a `SQLMutation{{...}}` `UPDATE` or `DELETE` changes only rows picked by its `WHERE` clause" }
+        fix: if expected_class == None { sql_syntax.SQL_MISSING_WHERE_FIX } else { "add a `WHERE` clause, or use `SQLUnfilteredMutation{{...}}.allow_purge(\"reason\")` to change every row on purpose" }
         return sql_dsl_error_result(
             raw,
             off,
             tokens,
             sql_syntax.sql_missing_where_reason(facts.missing_where),
-            "a `SQLMutation{{...}}` `UPDATE` or `DELETE` changes only rows picked by its `WHERE` clause",
-            "add a `WHERE` clause, or use `SQLUnfilteredMutation{{...}}.allow_purge(\"reason\")` to change every row on purpose",
+            why,
+            fix,
         )
     }
     if require_unfiltered && facts.missing_where == "" {
@@ -1639,7 +1677,7 @@ priv sql_dsl_parse_class: fn(raw: String, expected_class: SQLClass, require_unfi
         slot: if idx < codes.len() { sql_slot_from_code(codes[idx]) } else { SQLSlot.Operand }
         holes.push(DSLHoleSpec{span: hspan, slot: slot})
     }
-    shape: SQLShape{parts: split.parts.copy(), class: actual, rows: facts.rows, effect_bits: facts.effect_bits}
+    shape: SQLShape{parts: split.parts.copy(), class: facts.class, rows: facts.rows, effect_bits: facts.effect_bits, unfiltered: facts.missing_where != ""}
     DSLParseResult{shape: Val(shape), holes: holes, tokens: tokens, errors: [DSLError]{}}
 }
 
@@ -1702,7 +1740,7 @@ SQLQuery: struct {
         scan_end: fn(source: String, start: Int) -[]> Int? { sql_dsl_scan_end(source, start) }
 
         parse: fn(raw: String) -[]> DSLParseResult<SQLShape, SQLSlot> {
-            sql_dsl_parse_class(raw, SQLClass.Query, false, "SQLQuery")
+            sql_dsl_parse_class(raw, Val(SQLClass.Query), false, "SQLQuery")
         }
 
         accepts: fn(slot: SQLSlot, hole: Type) -[]> String? { sql_dsl_accepts(slot, hole) }
@@ -1710,7 +1748,7 @@ SQLQuery: struct {
         encode_hole: fn<T: Display>(value: T, _slot: SQLSlot) -[]> SQLHole { sql_dsl_encode_hole<T>(value) }
 
         build: fn(shape: SQLShape, holes: [SQLHole]) -[]> SQLQuery {
-            SQLQuery{sql: __sql_build(shape, holes)}
+            sql_build_query(shape, holes)
         }
     }
 }
@@ -1720,7 +1758,6 @@ SQLQuery: struct {
 /// `SQLUnfilteredMutation.allow_purge("reason")`).
 SQLMutation: struct {
     priv sql: SQL,
-    priv reason: String?,
 
     impl Display {
         /// The mutation's SQL text with `?` placeholders.
@@ -1729,7 +1766,7 @@ SQLMutation: struct {
 
     impl Equatable {
         /// Whether both mutations carry the same SQL text, bindings, facts, and purge reason.
-        equal: fn(self, rhs: SQLMutation) -> Bool { self.sql == rhs.sql && self.reason == rhs.reason }
+        equal: fn(self, rhs: SQLMutation) -> Bool { self.sql == rhs.sql }
     }
 
     impl Encode {
@@ -1744,7 +1781,7 @@ SQLMutation: struct {
             if decoded.class != .Mutation {
                 return Err([FieldError{path: "class", reason: "expected a `Mutation` statement for `SQLMutation`, got `{decoded.class}`"}])
             }
-            Ok(SQLMutation{sql: decoded, reason: None})
+            Ok(SQLMutation{sql: decoded})
         }
     }
 
@@ -1753,7 +1790,7 @@ SQLMutation: struct {
         if sql.class != .Mutation {
             return Err(db_error("`SQLMutation` expects a Mutation statement, not `{sql.class}`"))
         }
-        Ok(SQLMutation{sql: sql.copy(), reason: None})
+        Ok(SQLMutation{sql: sql.copy()})
     }
 
     /// Returns the underlying checked `SQL` value.
@@ -1769,7 +1806,10 @@ SQLMutation: struct {
     statement_class: fn(self) -> SQLClass { SQLClass.Mutation }
 
     /// The audit reason provided to `allow_purge`, or `None` for a filtered mutation.
-    purge_reason: fn(self) -> String? { self.reason.copy() }
+    purge_reason: fn(self) -> String? {
+        audit: self.sql.audit ?? return None
+        Val(audit.reason.copy())
+    }
 
     impl DSL {
         Hole: SQLHole,
@@ -1779,7 +1819,7 @@ SQLMutation: struct {
         scan_end: fn(source: String, start: Int) -[]> Int? { sql_dsl_scan_end(source, start) }
 
         parse: fn(raw: String) -[]> DSLParseResult<SQLShape, SQLSlot> {
-            sql_dsl_parse_class(raw, SQLClass.Mutation, false, "SQLMutation")
+            sql_dsl_parse_class(raw, Val(SQLClass.Mutation), false, "SQLMutation")
         }
 
         accepts: fn(slot: SQLSlot, hole: Type) -[]> String? { sql_dsl_accepts(slot, hole) }
@@ -1787,7 +1827,7 @@ SQLMutation: struct {
         encode_hole: fn<T: Display>(value: T, _slot: SQLSlot) -[]> SQLHole { sql_dsl_encode_hole<T>(value) }
 
         build: fn(shape: SQLShape, holes: [SQLHole]) -[]> SQLMutation {
-            SQLMutation{sql: __sql_build(shape, holes), reason: None}
+            sql_build_mutation(shape, holes)
         }
     }
 }
@@ -1810,12 +1850,8 @@ SQLUnfilteredMutation: struct {
 
     /// Authorizes changing every row in the target table with a non-empty
     /// audit `reason`, producing an executable `SQLMutation`.
-    allow_purge: fn(self, reason: String) -> SQLMutation DBError! {
-        trimmed: reason.trim()
-        if trimmed.bytes().len() == 0 {
-            return Err(db_error("`allow_purge` requires a non-empty reason"))
-        }
-        Ok(SQLMutation{sql: sql_with_all_rows_intent(self.sql), reason: Val(trimmed.copy())})
+    allow_purge: fn(self, reason: String, *, at: SourceLocation{#caller}) -> SQLMutation DBError! {
+        self.sql.allow_purge(reason, at: at)!
     }
 
     /// The statement's text, each bound value a `?`.
@@ -1835,7 +1871,7 @@ SQLUnfilteredMutation: struct {
         scan_end: fn(source: String, start: Int) -[]> Int? { sql_dsl_scan_end(source, start) }
 
         parse: fn(raw: String) -[]> DSLParseResult<SQLShape, SQLSlot> {
-            sql_dsl_parse_class(raw, SQLClass.Mutation, true, "SQLUnfilteredMutation")
+            sql_dsl_parse_class(raw, Val(SQLClass.Mutation), true, "SQLUnfilteredMutation")
         }
 
         accepts: fn(slot: SQLSlot, hole: Type) -[]> String? { sql_dsl_accepts(slot, hole) }
@@ -1843,7 +1879,7 @@ SQLUnfilteredMutation: struct {
         encode_hole: fn<T: Display>(value: T, _slot: SQLSlot) -[]> SQLHole { sql_dsl_encode_hole<T>(value) }
 
         build: fn(shape: SQLShape, holes: [SQLHole]) -[]> SQLUnfilteredMutation {
-            SQLUnfilteredMutation{sql: __sql_build(shape, holes)}
+            sql_build_unfiltered(shape, holes)
         }
     }
 }
@@ -1907,7 +1943,7 @@ SQLSchema: struct {
         scan_end: fn(source: String, start: Int) -[]> Int? { sql_dsl_scan_end(source, start) }
 
         parse: fn(raw: String) -[]> DSLParseResult<SQLShape, SQLSlot> {
-            sql_dsl_parse_class(raw, SQLClass.Schema, false, "SQLSchema")
+            sql_dsl_parse_class(raw, Val(SQLClass.Schema), false, "SQLSchema")
         }
 
         accepts: fn(slot: SQLSlot, hole: Type) -[]> String? { sql_dsl_accepts(slot, hole) }
@@ -1915,13 +1951,29 @@ SQLSchema: struct {
         encode_hole: fn<T: Display>(value: T, _slot: SQLSlot) -[]> SQLHole { sql_dsl_encode_hole<T>(value) }
 
         build: fn(shape: SQLShape, holes: [SQLHole]) -[]> SQLSchema {
-            SQLSchema{sql: __sql_build(shape, holes)}
+            sql_build_schema(shape, holes)
         }
     }
 }
 
+priv sql_build_query: fn(shape: SQLShape, holes: [SQLHole]) -[]> SQLQuery {
+    SQLQuery{sql: __sql_build(shape, holes)}
+}
+
+priv sql_build_mutation: fn(shape: SQLShape, holes: [SQLHole]) -[]> SQLMutation {
+    SQLMutation{sql: __sql_build(shape, holes)}
+}
+
+priv sql_build_unfiltered: fn(shape: SQLShape, holes: [SQLHole]) -[]> SQLUnfilteredMutation {
+    SQLUnfilteredMutation{sql: __sql_build(shape, holes, unfiltered: true)}
+}
+
+priv sql_build_schema: fn(shape: SQLShape, holes: [SQLHole]) -[]> SQLSchema {
+    SQLSchema{sql: __sql_build(shape, holes)}
+}
+
 /// A runtime-assembled SQL statement constructed through the audited
-/// `SQLDynamic.raw(...)` escape inside `#Raw("reason") { ... }`.
+/// `SQL.raw(...)` escape inside `#Raw("reason") { ... }`.
 SQLDynamic: struct {
     priv sql: SQL,
 
@@ -1966,12 +2018,9 @@ SQLDynamic: struct {
     }
 
     /// Grants explicit all-rows purge intent for a dynamic `UPDATE`/`DELETE` with a non-empty reason.
-    allow_purge: fn(self, reason: String) -> SQLDynamic DBError! {
-        trimmed: reason.trim()
-        if trimmed.bytes().len() == 0 {
-            return Err(db_error("`allow_purge` requires a non-empty reason"))
-        }
-        Ok(SQLDynamic{sql: sql_with_all_rows_intent(self.sql)})
+    allow_purge: fn(self, reason: String, *, at: SourceLocation{#caller}) -> SQLDynamic DBError! {
+        authorized: sql_authorize_purge(self.sql, reason, at)!
+        Ok(SQLDynamic{sql: authorized})
     }
 
     /// Returns the underlying checked `SQL` value.
@@ -1999,9 +2048,9 @@ SQLDynamic: struct {
                 raw,
                 0,
                 tokens,
-                "`SQLDynamic` is for runtime-built SQL; use `SQLDynamic.raw(...)` inside `#Raw`",
+                "`SQLDynamic` is for runtime-built SQL; use `SQL.raw(...)` inside `#Raw`",
                 "static SQL literals are checked at compile time by `SQLQuery`, `SQLMutation`, `SQLUnfilteredMutation`, or `SQLSchema`",
-                "replace `SQLDynamic{{...}}` with `SQLQuery{{...}}`, `SQLMutation{{...}}`, `SQLUnfilteredMutation{{...}}`, or `SQLSchema{{...}}`, or call `SQLDynamic.raw(text)` inside `#Raw(\"reason\")`",
+                "use a checked `SQL{{...}}` literal, or call `SQL.raw(text)` inside `#Raw(\"reason\")`",
             )
         }
 
@@ -2167,7 +2216,12 @@ priv sql_dsl_tokens: fn(raw: String, holes: [DSLSpan]) -[]> [DSLToken] {
     tokens
 }
 
-priv __sql_build: fn(shape: SQLShape, holes: [SQLHole]) -> SQL {
+priv __sql_build: fn(shape: SQLShape, holes: [SQLHole], unfiltered: Bool{false}) -> SQL {
+    // A hand-filled plan must not bypass authorization by pairing the
+    // unfiltered parser with an executable builder.
+    if shape.unfiltered != unfiltered {
+        panic("only `SQLUnfilteredMutation` builds a statement without its required `WHERE`")
+    }
     literals: shape.parts
     if literals.len() != holes.len() + 1 {
         panic("typed SQL literal pieces do not match its holes")
@@ -2184,7 +2238,7 @@ priv __sql_build: fn(shape: SQLShape, holes: [SQLHole]) -> SQL {
         }
         pieces.push(literals[index + 1].copy())
     }
-    sql_checked(pieces.join(""), values, shape.class, shape.rows, shape.effect_bits)
+    sql_checked(pieces.join(""), values, sql_class_from_code(shape.class), shape.rows, shape.effect_bits)
 }
 
 // Row policies: a table plus either `true` (allow all) or `owner == user`.
@@ -2809,6 +2863,7 @@ priv db_live_wrote: fn(driver: ^DBDriver, table: String, rows: [String]?) {
 // The fields of a Store and of a DBScope are `priv`: a scope is a
 // confinement boundary, so code holding one cannot rebuild the whole Store
 // (or a scope with another policy or user) from its connection.
+#SQLTypedRoutes
 Store: struct {
     priv state: Shared<DBState>,
 
@@ -2961,12 +3016,14 @@ Store: struct {
     }
 
     /// Runs a typed `SQLQuery` and returns every row.
+    #Recorded
     query_typed: fn(self, sql: SQLQuery) -> [[String:DBValue]] DBError! {
         rows: provider_query(self.all_rows(), sql.as_sql())!
         Ok(rows)
     }
 
     /// Runs a typed `SQLQuery` and returns the first row, or `None`.
+    #Recorded
     query_one_typed: fn(self, sql: SQLQuery) -> [String:DBValue]? DBError! {
         scope_query_one(self.all_rows(), sql.as_sql())!
     }
@@ -2979,6 +3036,7 @@ Store: struct {
     }
 
     /// Runs an audited `SQLDynamic` reading query and returns its rows.
+    #Recorded
     query_dynamic: fn(self, sql: SQLDynamic) -> [[String:DBValue]] DBError! {
         rows: provider_query(self.all_rows(), sql.as_sql())!
         Ok(rows)
@@ -3006,6 +3064,7 @@ Store: struct {
     }
 }
 
+#SQLTypedRoutes
 DBScope: struct {
     priv state: Shared<DBState>,
     priv policy: RowPolicy,
@@ -3118,12 +3177,14 @@ DBScope: struct {
     }
 
     /// Runs a typed `SQLQuery` under this scope's policy and returns its rows.
+    #Recorded
     query_typed: fn(self, sql: SQLQuery) -> [[String:DBValue]] DBError! {
         rows: provider_query(self, sql.as_sql())!
         Ok(rows)
     }
 
     /// Runs a typed `SQLQuery` under this scope's policy and returns the first row, or `None`.
+    #Recorded
     query_one_typed: fn(self, sql: SQLQuery) -> [String:DBValue]? DBError! {
         scope_query_one(self, sql.as_sql())!
     }
@@ -3135,6 +3196,7 @@ DBScope: struct {
     }
 
     /// Runs an audited `SQLDynamic` reading query under this scope's policy.
+    #Recorded
     query_dynamic: fn(self, sql: SQLDynamic) -> [[String:DBValue]] DBError! {
         rows: provider_query(self, sql.as_sql())!
         Ok(rows)
@@ -4760,12 +4822,12 @@ priv provider_query: fn(scope: DBScope, sql: SQL) -> [[String:DBValue]] DBError!
         if guard.value.rows != None || guard.value.failure != None { return }
         if scope_query(scope, sql, false) == {
             .Ok(found) -> { guard.value.rows = Val(found) }
-            .Err(error) -> { guard.value.failure = Val(error) }
+            .Err(db_failure) -> { guard.value.failure = Val(db_failure) }
         }
     })
     guard: outcome.guard_read()
     if guard.value.rows == .Val(found) { return Ok(found.copy()) }
-    if guard.value.failure == .Val(error) { return Err(error.copy()) }
+    if guard.value.failure == .Val(db_failure) { return Err(db_failure.copy()) }
     Err(DBError.Denied)
 }
 
@@ -4776,7 +4838,7 @@ priv provider_execute: fn(scope: DBScope, sql: SQL) -> Int DBError! {
         if guard.value.changed != None || guard.value.failure != None { return }
         if scope_execute(scope, sql, false) == {
             .Ok(count) -> { guard.value.changed = Val(count) }
-            .Err(error) -> { guard.value.failure = Val(error) }
+            .Err(db_failure) -> { guard.value.failure = Val(db_failure) }
         }
     })
     provider_write_result(outcome)!
@@ -4785,7 +4847,7 @@ priv provider_execute: fn(scope: DBScope, sql: SQL) -> Int DBError! {
 priv provider_write_result: fn(outcome: Shared<ProviderExecuteBox>) -> Int DBError! {
     guard: outcome.guard_read()
     if guard.value.changed == .Val(count) { return Ok(count) }
-    if guard.value.failure == .Val(error) { return Err(error.copy()) }
+    if guard.value.failure == .Val(db_failure) { return Err(db_failure.copy()) }
     Err(DBError.Denied)
 }
 
@@ -6601,7 +6663,7 @@ migrate: fn(scope: DBScope, name: String, steps: [SQL]) -> Int DBError! {
         if guard.value.changed != None || guard.value.failure != None { return }
         if scope_migrate(scope, name, steps) == {
             .Ok(count) -> { guard.value.changed = Val(count) }
-            .Err(error) -> { guard.value.failure = Val(error) }
+            .Err(db_failure) -> { guard.value.failure = Val(db_failure) }
         }
     })
     provider_write_result(outcome)!
@@ -7807,13 +7869,13 @@ priv driver_cache_parity_probe: fn() {
 }
 
 #Test("typed SQL literals join their pieces with placeholders and keep their checked facts") {
-    shape: SQLShape{parts: [String]{"SELECT ", " FROM t WHERE a = ", ""}, class: SQLClass.Query, rows: true, effect_bits: sql_syntax.SQL_EFFECT_READ}
+    shape: SQLShape{parts: [String]{"SELECT ", " FROM t WHERE a = ", ""}, class: sql_syntax.SQL_CLASS_QUERY, rows: true, effect_bits: sql_syntax.SQL_EFFECT_READ, unfiltered: false}
     sql: __sql_build(shape, [SQLHole]{.Value(.Int(1)), .Value(.Text("x"))})
     assert_eq(sql.text, "SELECT ? FROM t WHERE a = ?")
     assert_eq(sql.values, [DBValue]{.Int(1), .Text("x")})
     assert_eq(sql.class, SQLClass.Query)
     assert(sql_verify(sql) == None)
-    single: SQLShape{parts: [String]{"SELECT 1"}, class: SQLClass.Query, rows: true, effect_bits: sql_syntax.SQL_EFFECT_READ}
+    single: SQLShape{parts: [String]{"SELECT 1"}, class: sql_syntax.SQL_CLASS_QUERY, rows: true, effect_bits: sql_syntax.SQL_EFFECT_READ, unfiltered: false}
     assert_eq(__sql_build(single, [SQLHole]{}).text, "SELECT 1")
 }
 
@@ -9529,9 +9591,9 @@ priv db_policy_col_from_sym: fn(join_col: String, sym: DBPolicySym) -> DBPolicyJ
 priv db_policy_is_op_variant: fn(expr: ExprInfo, variant: String) -> Bool {
     if expr.kind == .Other && expr.text == ("enum:{variant}") && expr.args.len() == 0 { return true }
     if expr.kind == .Field && expr.text == variant && expr.args.len() >= 1 {
-        base: expr.args[0]
-        if (base.kind == .Name || base.kind == .Param) && base.text == "Op" { return true }
-        if base.kind == .Field && base.text == "Op" { return true }
+        receiver: expr.args[0]
+        if (receiver.kind == .Name || receiver.kind == .Param) && receiver.text == "Op" { return true }
+        if receiver.kind == .Field && receiver.text == "Op" { return true }
     }
     false
 }
@@ -10248,6 +10310,13 @@ priv db_policy_test_node: fn(kind: ExprInfoKind, text: String, ty: Type, span: S
 }
 
 #Test("class-typed SQL DSL parsers enforce statement classes and allow_purge requires a non-empty reason") {
+    assert(SQL.parse("DELETE FROM logs").errors.len() > 0)
+    purge_plan: SQLUnfilteredMutation.parse("DELETE FROM logs").shape ?? panic("missing purge plan")
+    assert(purge_plan.unfiltered)
+    assert_eq(purge_plan.class, sql_syntax.SQL_CLASS_MUTATION)
+    filtered_plan: SQL.parse("UPDATE logs SET id = 1 WHERE true").shape ?? panic("missing mutation plan")
+    assert(!filtered_plan.unfiltered)
+
     assert_eq(SQLQuery.parse("SELECT 1").errors.len(), 0)
     assert(SQLQuery.parse("DELETE FROM logs WHERE id = 1").errors.len() > 0)
     assert(SQLQuery.parse("CREATE TABLE logs (id INTEGER)").errors.len() > 0)
@@ -10267,19 +10336,54 @@ priv db_policy_test_node: fn(kind: ExprInfoKind, text: String, ty: Type, span: S
 
     assert(SQLDynamic.parse("SELECT 1").errors.len() > 0)
 
-    unfiltered: SQLUnfilteredMutation{sql: sql_checked("DELETE FROM logs", [DBValue]{}, SQLClass.Mutation, false, sql_syntax.SQL_EFFECT_WRITE)}
+    unfiltered: SQLUnfilteredMutation{DELETE FROM logs}
+    assert(sql_verify(unfiltered.sql) != None)
     assert(unfiltered.allow_purge("") == .Err(_))
     assert(unfiltered.allow_purge("   ") == .Err(_))
-    authorized: unfiltered.allow_purge("retention")
+    authorized: unfiltered.allow_purge("  retention  ")
     assert(authorized == .Ok(_))
     if authorized == .Ok(mutation) {
         assert_eq(mutation.statement_class(), SQLClass.Mutation)
         assert_eq(mutation.purge_reason(), Val("retention"))
         assert_eq(mutation.template(), "DELETE FROM logs")
         assert(mutation.as_sql().intent_all_rows)
+        assert(sql_verify(mutation.as_sql()) == None)
         roundtrip: SQLMutation.decode(mutation.encode())
         assert(roundtrip == .Ok(_))
+        if roundtrip == .Ok(decoded) {
+            assert(decoded == mutation)
+            assert_eq(decoded.purge_reason(), Val("retention"))
+        }
+        narrowed: mutation.as_sql().as_mutation() !! panic("authorized mutation lost its class")
+        assert_eq(narrowed.purge_reason(), Val("retention"))
+    }
+    assert(SQL{DELETE FROM logs WHERE id = 1}.allow_purge("filtered") == .Err(_))
+    assert(SQL{INSERT INTO logs (id) VALUES (1)}.allow_purge("insert") == .Err(_))
+    #Raw("exercise dynamic purge validation on constant statements") {
+        assert(SQLDynamic.raw("SELECT 1").allow_purge("not a mutation") == .Err(_))
+        assert(SQLDynamic.raw("DELETE FROM logs WHERE id = 1").allow_purge("filtered") == .Err(_))
+        raw: SQLDynamic.raw("DELETE FROM logs")
+        assert(raw.allow_purge(" ") == .Err(_))
+        assert(raw.allow_purge("retention") == .Ok(_))
     }
 }
 
-
+#Test("ordinary database methods accept typed reads and authorized writes") {
+    store: open_memory()
+    scope: store.all_rows()
+    schema: SQLSchema{CREATE TABLE logs (id INTEGER PRIMARY KEY)}
+    _: migrate_schema(scope, "logs-v1", [schema]) !! panic("migrate: {err:Debug}")
+    id: 1
+    insert: SQLMutation{INSERT INTO logs (id) VALUES ({id})}
+    assert_eq(insert.as_sql().params(), [DBValue]{.Int(1)})
+    assert_eq(scope.execute(insert) !! panic("insert: {err:Debug}"), 1)
+    select: SQLQuery{SELECT id FROM logs}
+    assert_eq(select.as_sql().statement_class(), SQLClass.Query)
+    rows: store.query(select) !! panic("read: {err:Debug}")
+    assert_eq(rows.len(), 1)
+    updated: scope.query(SQLMutation{UPDATE logs SET id = 2 WHERE id = {id} RETURNING id}) !! panic("returning: {err:Debug}")
+    assert_eq(updated.len(), 1)
+    assert_eq(store.execute(SQLUnfilteredMutation{DELETE FROM logs}.allow_purge("retention") !! panic("authorize: {err:Debug}")) !! panic("purge: {err:Debug}"), 1)
+    remaining: scope.query_one(select) !! panic("read: {err:Debug}")
+    assert(remaining == None)
+}

@@ -1,99 +1,81 @@
 // Statement-termination scanner over the single canonical TOKEN_* kinds in Tokens.jet.
 // Each input row is [kind, byte_start, byte_end, case_name_start].
 // Each output row is [event, raw_token_index, byte_position].
-use jet_foundation.[
-    Diagnostic,
-    NAME_KW_FN,
-    NAME_MAIN,
-    NAME_SELF,
-    NAME_WELL_KNOWN_COUNT,
-    Span,
-    ast_name_text,
-    diagnostic_from_registry,
-    name_find,
-    name_index,
-    name_intern,
-    name_table_compilation,
-    name_table_merge_resolved,
-    name_table_resolve,
-]
-
-// Facts hold four ints per token, so `index * 4 < facts.len()` is the bound
-// check without a division on every call.
-kind_at: fn(facts: [Int], index: Int) -> Int {
-    if index < 0 || index * 4 >= facts.len() { return 0 }
-    facts[index * 4]
+use foundation: jet_foundation.common
+use {
+    diagnostics_mod: jet_foundation.diagnostics
+    names: jet_foundation.names
 }
 
 ends_statement: fn(kind: Int) -> Bool {
     if kind == {
-        TOKEN_IDENT -> true
-        TOKEN_RAW_STRING -> true
-        TOKEN_STRING -> true
-        TOKEN_INT -> true
-        TOKEN_FLOAT -> true
-        TOKEN_UNIT_NUMBER -> true
-        TOKEN_CHAR -> true
-        TOKEN_TRUE -> true
-        TOKEN_FALSE -> true
-        TOKEN_SELF -> true
-        TOKEN_NULL -> true
-        TOKEN_BREAK -> true
-        TOKEN_RETURN -> true
-        TOKEN_RPAREN -> true
-        TOKEN_RBRACKET -> true
-        TOKEN_RBRACE -> true
-        TOKEN_QUESTION -> true
-        TOKEN_BANG -> true
-        TOKEN_GT -> true
-        TOKEN_SHR -> true
-        TOKEN_LT_GT -> true
-        TOKEN_FENCE_CLOSE -> true
+        shared.TOKEN_IDENT -> true
+        shared.TOKEN_RAW_STRING -> true
+        shared.TOKEN_STRING -> true
+        shared.TOKEN_INT -> true
+        shared.TOKEN_FLOAT -> true
+        shared.TOKEN_UNIT_NUMBER -> true
+        shared.TOKEN_CHAR -> true
+        shared.TOKEN_TRUE -> true
+        shared.TOKEN_FALSE -> true
+        shared.TOKEN_SELF -> true
+        shared.TOKEN_NULL -> true
+        shared.TOKEN_BREAK -> true
+        shared.TOKEN_RETURN -> true
+        shared.TOKEN_RPAREN -> true
+        shared.TOKEN_RBRACKET -> true
+        shared.TOKEN_RBRACE -> true
+        shared.TOKEN_QUESTION -> true
+        shared.TOKEN_BANG -> true
+        shared.TOKEN_GT -> true
+        shared.TOKEN_SHR -> true
+        shared.TOKEN_LT_GT -> true
+        shared.TOKEN_FENCE_CLOSE -> true
         // A bodiless declaration ends its line on its kind word
         // (`pricing: module`).
-        TOKEN_KW_MODULE -> true
+        shared.TOKEN_KW_MODULE -> true
         else -> false
     }
 }
 
 suppresses_terminator: fn(kind: Int) -> Bool {
     if kind == {
-        TOKEN_FENCE_CLOSE -> true
-        TOKEN_DOT -> true
-        TOKEN_QUESTION_DOT -> true
-        TOKEN_AND_AND -> true
-        TOKEN_OR_OR -> true
-        TOKEN_PLUS -> true
-        TOKEN_MINUS -> true
-        TOKEN_STAR -> true
-        TOKEN_SLASH -> true
-        TOKEN_SLASH_PERCENT -> true
-        TOKEN_PERCENT -> true
-        TOKEN_PERCENT_PERCENT -> true
-        TOKEN_EQ_EQ -> true
-        TOKEN_NOT_EQ -> true
-        TOKEN_LT -> true
-        TOKEN_GT -> true
-        TOKEN_LE -> true
-        TOKEN_GE -> true
-        TOKEN_COMPARE -> true
-        TOKEN_AMP -> true
-        TOKEN_PIPE -> true
-        TOKEN_CARET -> true
-        TOKEN_TILDE -> true
-        TOKEN_AMP_TILDE -> true
-        TOKEN_TILDE_PIPE -> true
-        TOKEN_SHL -> true
-        TOKEN_SHR -> true
-        TOKEN_PIPE_GT -> true
-        TOKEN_QUESTION_QUESTION -> true
+        shared.TOKEN_FENCE_CLOSE -> true
+        shared.TOKEN_DOT -> true
+        shared.TOKEN_QUESTION_DOT -> true
+        shared.TOKEN_AND_AND -> true
+        shared.TOKEN_OR_OR -> true
+        shared.TOKEN_PLUS -> true
+        shared.TOKEN_MINUS -> true
+        shared.TOKEN_STAR -> true
+        shared.TOKEN_SLASH -> true
+        shared.TOKEN_SLASH_PERCENT -> true
+        shared.TOKEN_PERCENT -> true
+        shared.TOKEN_PERCENT_PERCENT -> true
+        shared.TOKEN_EQ_EQ -> true
+        shared.TOKEN_NOT_EQ -> true
+        shared.TOKEN_LT -> true
+        shared.TOKEN_GT -> true
+        shared.TOKEN_LE -> true
+        shared.TOKEN_GE -> true
+        shared.TOKEN_COMPARE -> true
+        shared.TOKEN_AMP -> true
+        shared.TOKEN_PIPE -> true
+        shared.TOKEN_CARET -> true
+        shared.TOKEN_TILDE -> true
+        shared.TOKEN_AMP_TILDE -> true
+        shared.TOKEN_TILDE_PIPE -> true
+        shared.TOKEN_SHL -> true
+        shared.TOKEN_SHR -> true
+        shared.TOKEN_PIPE_GT -> true
+        shared.TOKEN_QUESTION_QUESTION -> true
         else -> false
     }
 }
 
 arrow: fn(kind: Int) -> Bool {
     if kind == {
-        TOKEN_UNIFIED_ARROW -> true
+        shared.TOKEN_UNIFIED_ARROW -> true
         else -> false
     }
 }
@@ -116,41 +98,41 @@ newline_between: fn(source: [U8], start: Int, end: Int) -> Bool {
 }
 
 scope_member_starts_at: fn(facts: [Int], index: Int) -> Bool {
-    if kind_at(facts, index) != TOKEN_DOT || kind_at(facts, index + 1) != TOKEN_IDENT {
+    if shared.kind_at(facts, index) != shared.TOKEN_DOT || shared.kind_at(facts, index + 1) != shared.TOKEN_IDENT {
         return false
     }
     ^cursor: index + 2
-    if kind_at(facts, cursor) == TOKEN_LBRACE { return true }
-    if kind_at(facts, cursor) != TOKEN_LPAREN { return false }
+    if shared.kind_at(facts, cursor) == shared.TOKEN_LBRACE { return true }
+    if shared.kind_at(facts, cursor) != shared.TOKEN_LPAREN { return false }
     ^depth: 0
     loop cursor * 4 < facts.len() {
-        kind: kind_at(facts, cursor)
-        if kind == TOKEN_LPAREN { depth += 1 }
-        if kind == TOKEN_RPAREN {
+        kind: shared.kind_at(facts, cursor)
+        if kind == shared.TOKEN_LPAREN { depth += 1 }
+        if kind == shared.TOKEN_RPAREN {
             depth -= 1
             if depth == 0 {
                 cursor += 1
                 break
             }
         }
-        if kind == TOKEN_EOF { return false }
+        if kind == shared.TOKEN_EOF { return false }
         cursor += 1
     }
-    kind_at(facts, cursor) == TOKEN_LBRACE
+    shared.kind_at(facts, cursor) == shared.TOKEN_LBRACE
 }
 
 leading_dot_variant: fn(facts: [Int], index: Int) -> Bool {
-    kind: kind_at(facts, index)
-    if kind == TOKEN_NULL { return true }
-    kind == TOKEN_IDENT && facts[index * 4 + 3] == 1
+    kind: shared.kind_at(facts, index)
+    if kind == shared.TOKEN_NULL { return true }
+    kind == shared.TOKEN_IDENT && facts[index * 4 + 3] == 1
 }
 
 // A leading-dot variant (`.Continue`, `.Stop`, `.Ok(v)`) at line start begins
 // a new statement rather than chaining onto the previous line, unless the
 // previous token is a type name (`TypeName\n.Variant`).
 leading_dot_variant_starts_at: fn(facts: [Int], previous: Int, index: Int) -> Bool {
-    if kind_at(facts, index) != TOKEN_DOT { return false }
-    if kind_at(facts, previous) == TOKEN_IDENT && facts[previous * 4 + 3] == 1 {
+    if shared.kind_at(facts, index) != shared.TOKEN_DOT { return false }
+    if shared.kind_at(facts, previous) == shared.TOKEN_IDENT && facts[previous * 4 + 3] == 1 {
         return false
     }
     leading_dot_variant(facts, skip_comment_tokens(facts, index + 1))
@@ -159,8 +141,8 @@ leading_dot_variant_starts_at: fn(facts: [Int], previous: Int, index: Int) -> Bo
 skip_comment_tokens: fn(facts: [Int], index: Int) -> Int {
     ^cursor: index
     loop {
-        kind: kind_at(facts, cursor)
-        if kind == TOKEN_LINE_COMMENT || kind == TOKEN_BLOCK_COMMENT { cursor += 1 } else { break }
+        kind: shared.kind_at(facts, cursor)
+        if kind == shared.TOKEN_LINE_COMMENT || kind == shared.TOKEN_BLOCK_COMMENT { cursor += 1 } else { break }
     }
     cursor
 }
@@ -171,12 +153,12 @@ skip_comment_tokens: fn(facts: [Int], index: Int) -> Int {
 // A `#` in a comment or a string, an attribute (`#Error`) and the `#!`
 // launch line are not code `#` tokens followed by a number.
 lex_may_pin_inline_version: fn(source: [U8]) -> Bool {
-    facts: raw_token_facts(source, false)
+    facts: shared.raw_token_facts(source, false)
     ^index: 0
     loop index * 4 < facts.len() {
-        if kind_at(facts, index) == TOKEN_HASH {
-            after: kind_at(facts, skip_comment_tokens(facts, index + 1))
-            if after == TOKEN_INT || after == TOKEN_FLOAT || after == TOKEN_UNIT_NUMBER {
+        if shared.kind_at(facts, index) == shared.TOKEN_HASH {
+            after: shared.kind_at(facts, skip_comment_tokens(facts, index + 1))
+            if after == shared.TOKEN_INT || after == shared.TOKEN_FLOAT || after == shared.TOKEN_UNIT_NUMBER {
                 return true
             }
         }
@@ -186,25 +168,25 @@ lex_may_pin_inline_version: fn(source: [U8]) -> Bool {
 }
 
 dispatch_arm_starts_at: fn(source: [U8], facts: [Int], index: Int) -> Bool {
-    if kind_at(facts, index) != TOKEN_DOT { return false }
+    if shared.kind_at(facts, index) != shared.TOKEN_DOT { return false }
     ^cursor: skip_comment_tokens(facts, index + 1)
-    if kind_at(facts, cursor) == TOKEN_LBRACE {
+    if shared.kind_at(facts, cursor) == shared.TOKEN_LBRACE {
         ^depth: 0
         loop cursor * 4 < facts.len() {
-            kind: kind_at(facts, cursor)
-            if kind == TOKEN_LBRACE { depth += 1 }
-            if kind == TOKEN_RBRACE {
+            kind: shared.kind_at(facts, cursor)
+            if kind == shared.TOKEN_LBRACE { depth += 1 }
+            if kind == shared.TOKEN_RBRACE {
                 depth -= 1
                 if depth == 0 {
                     cursor += 1
                     break
                 }
             }
-            if kind == TOKEN_EOF { return false }
+            if kind == shared.TOKEN_EOF { return false }
             cursor += 1
         }
         cursor = skip_comment_tokens(facts, cursor)
-        return arrow(kind_at(facts, cursor))
+        return arrow(shared.kind_at(facts, cursor))
     }
     cursor = arm_name_end(facts, cursor)
     if cursor < 0 { return false }
@@ -215,34 +197,34 @@ dispatch_arm_starts_at: fn(source: [U8], facts: [Int], index: Int) -> Bool {
     loop {
         cursor = skip_comment_tokens(facts, cursor)
         loop {
-            if kind_at(facts, cursor) != TOKEN_DOT { break }
+            if shared.kind_at(facts, cursor) != shared.TOKEN_DOT { break }
             variant: skip_comment_tokens(facts, cursor + 1)
             if !leading_dot_variant(facts, variant) { break }
             cursor = variant + 1
             cursor = skip_comment_tokens(facts, cursor)
         }
         cursor = skip_comment_tokens(facts, cursor)
-        if kind_at(facts, cursor) == TOKEN_LPAREN {
+        if shared.kind_at(facts, cursor) == shared.TOKEN_LPAREN {
             ^depth: 0
             loop cursor * 4 < facts.len() {
-                kind: kind_at(facts, cursor)
-                if kind == TOKEN_LPAREN { depth += 1 }
-                if kind == TOKEN_RPAREN {
+                kind: shared.kind_at(facts, cursor)
+                if kind == shared.TOKEN_LPAREN { depth += 1 }
+                if kind == shared.TOKEN_RPAREN {
                     depth -= 1
                     if depth == 0 {
                         cursor += 1
                         break
                     }
                 }
-                if kind == TOKEN_EOF { return false }
+                if kind == shared.TOKEN_EOF { return false }
                 cursor += 1
             }
         }
         cursor = skip_comment_tokens(facts, cursor)
-        if kind_at(facts, cursor) != TOKEN_PIPE { break }
+        if shared.kind_at(facts, cursor) != shared.TOKEN_PIPE { break }
         cursor += 1
         cursor = skip_comment_tokens(facts, cursor)
-        if kind_at(facts, cursor) != TOKEN_DOT { return false }
+        if shared.kind_at(facts, cursor) != shared.TOKEN_DOT { return false }
         cursor = arm_name_end(facts, skip_comment_tokens(facts, cursor + 1))
         if cursor < 0 { return false }
     }
@@ -251,28 +233,28 @@ dispatch_arm_starts_at: fn(source: [U8], facts: [Int], index: Int) -> Bool {
     // structural head (`.Key(key) | .Other(key) && key == "b" -> ...`).
     // Scan that guard only on its source line; an unrelated arrow on a later
     // line must not turn a fluent chain into a new arm.
-    connector: kind_at(facts, cursor)
+    connector: shared.kind_at(facts, cursor)
     is_boolean_connector: if connector == {
-        TOKEN_AND_AND -> true
-        TOKEN_OR_OR -> true
+        shared.TOKEN_AND_AND -> true
+        shared.TOKEN_OR_OR -> true
         else -> false
     }
     if is_boolean_connector {
         guard_start: facts[cursor * 4 + 1]
         ^depth: 0
         loop cursor * 4 < facts.len() {
-            kind: kind_at(facts, cursor)
+            kind: shared.kind_at(facts, cursor)
             is_open_delimiter: if kind == {
-                TOKEN_LPAREN -> true
-                TOKEN_LBRACKET -> true
-                TOKEN_LBRACE -> true
+                shared.TOKEN_LPAREN -> true
+                shared.TOKEN_LBRACKET -> true
+                shared.TOKEN_LBRACE -> true
                 else -> false
             }
             if is_open_delimiter { depth += 1 } else {
                 is_close_delimiter: if kind == {
-                    TOKEN_RPAREN -> true
-                    TOKEN_RBRACKET -> true
-                    TOKEN_RBRACE -> true
+                    shared.TOKEN_RPAREN -> true
+                    shared.TOKEN_RBRACKET -> true
+                    shared.TOKEN_RBRACE -> true
                     else -> false
                 }
                 if {
@@ -289,7 +271,7 @@ dispatch_arm_starts_at: fn(source: [U8], facts: [Int], index: Int) -> Bool {
         }
         return false
     }
-    arrow(kind_at(facts, cursor))
+    arrow(shared.kind_at(facts, cursor))
 }
 
 // The end of an arm's name after its leading `.`: the modules that lead to a
@@ -297,21 +279,21 @@ dispatch_arm_starts_at: fn(source: [U8], facts: [Int], index: Int) -> Bool {
 // one instance (`Box<Int, String>`); -1 when no arm name starts at `index`.
 arm_name_end: fn(facts: [Int], index: Int) -> Int {
     ^cursor: index
-    loop kind_at(facts, cursor) == TOKEN_IDENT && facts[cursor * 4 + 3] != 1 && kind_at(facts, cursor + 1) == TOKEN_DOT {
+    loop shared.kind_at(facts, cursor) == shared.TOKEN_IDENT && facts[cursor * 4 + 3] != 1 && shared.kind_at(facts, cursor + 1) == shared.TOKEN_DOT {
         cursor += 2
     }
     if !leading_dot_variant(facts, cursor) { return -1 }
     cursor += 1
-    if kind_at(facts, cursor) != TOKEN_LT { return cursor }
+    if shared.kind_at(facts, cursor) != shared.TOKEN_LT { return cursor }
     ^depth: 0
     loop cursor * 4 < facts.len() {
-        kind: kind_at(facts, cursor)
-        if kind == TOKEN_EOF || kind == TOKEN_LBRACE || kind == TOKEN_RBRACE || arrow(kind) {
+        kind: shared.kind_at(facts, cursor)
+        if kind == shared.TOKEN_EOF || kind == shared.TOKEN_LBRACE || kind == shared.TOKEN_RBRACE || arrow(kind) {
             return -1
         }
-        if kind == TOKEN_LT { depth += 1 }
-        if kind == TOKEN_GT { depth -= 1 }
-        if kind == TOKEN_SHR { depth -= 2 }
+        if kind == shared.TOKEN_LT { depth += 1 }
+        if kind == shared.TOKEN_GT { depth -= 1 }
+        if kind == shared.TOKEN_SHR { depth -= 2 }
         if depth <= 0 { return cursor + 1 }
         cursor += 1
     }
@@ -325,10 +307,10 @@ arm_name_end: fn(facts: [Int], index: Int) -> Int {
 // keeps a space after its operator; a line that starts with `&` or `&&`
 // always continues the one above.
 place_mark_starts_at: fn(facts: [Int], index: Int) -> Bool {
-    mark: kind_at(facts, index)
-    if mark != TOKEN_CARET && mark != TOKEN_TILDE { return false }
-    name: kind_at(facts, index + 1)
-    if name != TOKEN_IDENT && name != TOKEN_SELF && !(mark == TOKEN_CARET && name == TOKEN_FENCE_OPEN) {
+    mark: shared.kind_at(facts, index)
+    if mark != shared.TOKEN_CARET && mark != shared.TOKEN_TILDE { return false }
+    name: shared.kind_at(facts, index + 1)
+    if name != shared.TOKEN_IDENT && name != shared.TOKEN_SELF && !(mark == shared.TOKEN_CARET && name == shared.TOKEN_FENCE_OPEN) {
         return false
     }
     facts[index * 4 + 2] == facts[(index + 1) * 4 + 1]
@@ -338,21 +320,21 @@ place_mark_starts_at: fn(facts: [Int], index: Int) -> Bool {
 // destructures a record, so it begins a statement rather than continuing the
 // line above.
 tuple_rename_starts_at: fn(facts: [Int], index: Int) -> Bool {
-    first: kind_at(facts, index + 1)
-    if first != TOKEN_IDENT && !(first == TOKEN_CARET && kind_at(facts, index + 2) == TOKEN_IDENT) {
+    first: shared.kind_at(facts, index + 1)
+    if first != shared.TOKEN_IDENT && !(first == shared.TOKEN_CARET && shared.kind_at(facts, index + 2) == shared.TOKEN_IDENT) {
         return false
     }
     ^depth: 0
     ^at: index
     loop at * 4 < facts.len() {
-        kind: kind_at(facts, at)
-        if kind == TOKEN_EOF { return false }
-        if kind == TOKEN_LBRACE { depth += 1 }
-        if kind == TOKEN_RBRACE {
+        kind: shared.kind_at(facts, at)
+        if kind == shared.TOKEN_EOF { return false }
+        if kind == shared.TOKEN_LBRACE { depth += 1 }
+        if kind == shared.TOKEN_RBRACE {
             depth -= 1
             if depth == 0 {
-                after: kind_at(facts, at + 1)
-                return after == TOKEN_COLON || after == TOKEN_COLON_COLON
+                after: shared.kind_at(facts, at + 1)
+                return after == shared.TOKEN_COLON || after == shared.TOKEN_COLON_COLON
             }
         }
         at += 1
@@ -365,20 +347,20 @@ tuple_rename_starts_at: fn(facts: [Int], index: Int) -> Bool {
 // the line above: a `,` at its own level separates its members and its
 // first member is `name:` or a bare name.
 record_value_starts_at: fn(facts: [Int], index: Int) -> Bool {
-    if kind_at(facts, index + 1) != TOKEN_IDENT { return false }
-    first: kind_at(facts, index + 2)
-    if first != TOKEN_COLON && first != TOKEN_COMMA { return false }
+    if shared.kind_at(facts, index + 1) != shared.TOKEN_IDENT { return false }
+    first: shared.kind_at(facts, index + 2)
+    if first != shared.TOKEN_COLON && first != shared.TOKEN_COMMA { return false }
     ^depth: 0
     ^at: index
     loop at * 4 < facts.len() {
-        kind: kind_at(facts, at)
-        if kind == TOKEN_EOF { return false }
-        if kind == TOKEN_LBRACE || kind == TOKEN_LPAREN || kind == TOKEN_LBRACKET { depth += 1 }
-        if kind == TOKEN_RBRACE || kind == TOKEN_RPAREN || kind == TOKEN_RBRACKET {
+        kind: shared.kind_at(facts, at)
+        if kind == shared.TOKEN_EOF { return false }
+        if kind == shared.TOKEN_LBRACE || kind == shared.TOKEN_LPAREN || kind == shared.TOKEN_LBRACKET { depth += 1 }
+        if kind == shared.TOKEN_RBRACE || kind == shared.TOKEN_RPAREN || kind == shared.TOKEN_RBRACKET {
             depth -= 1
             if depth == 0 { return false }
         }
-        if kind == TOKEN_COMMA && depth == 1 { return true }
+        if kind == shared.TOKEN_COMMA && depth == 1 { return true }
         at += 1
     }
     false
@@ -388,8 +370,8 @@ record_value_starts_at: fn(facts: [Int], index: Int) -> Bool {
 // `p.*` ends its line like the name it dereferences; any other trailing `*`
 // is a multiplication continued on the next line.
 ends_statement_at: fn(facts: [Int], index: Int) -> Bool {
-    kind: kind_at(facts, index)
-    if kind == TOKEN_STAR { return index > 0 && kind_at(facts, index - 1) == TOKEN_DOT }
+    kind: shared.kind_at(facts, index)
+    if kind == shared.TOKEN_STAR { return index > 0 && shared.kind_at(facts, index - 1) == shared.TOKEN_DOT }
     ends_statement(kind)
 }
 
@@ -400,14 +382,14 @@ ends_statement_at: fn(facts: [Int], index: Int) -> Bool {
 // where a line break would end the statement.
 line_break_event: fn(source: [U8], facts: [Int], previous: Int, index: Int) -> Int {
     if !ends_statement_at(facts, previous) { return 0 }
-    kind: kind_at(facts, index)
-    previous_kind: kind_at(facts, previous)
-    split: kind == TOKEN_UNIFIED_ARROW || kind == TOKEN_LBRACE
-    if kind == TOKEN_LBRACE && (tuple_rename_starts_at(facts, index) || (previous_kind != TOKEN_RBRACE && record_value_starts_at(facts, index))) {
+    kind: shared.kind_at(facts, index)
+    previous_kind: shared.kind_at(facts, previous)
+    split: kind == shared.TOKEN_UNIFIED_ARROW || kind == shared.TOKEN_LBRACE
+    if kind == shared.TOKEN_LBRACE && (tuple_rename_starts_at(facts, index) || (previous_kind != shared.TOKEN_RBRACE && record_value_starts_at(facts, index))) {
         return 1
     }
-    if split && previous_kind == TOKEN_RPAREN { return 2 }
-    if (!suppresses_terminator(kind) || scope_member_starts_at(facts, index) || dispatch_arm_starts_at(source, facts, index) || leading_dot_variant_starts_at(facts, previous, index) || place_mark_starts_at(facts, index)) && kind != TOKEN_RPAREN && kind != TOKEN_RBRACKET {
+    if split && previous_kind == shared.TOKEN_RPAREN { return 2 }
+    if (!suppresses_terminator(kind) || scope_member_starts_at(facts, index) || dispatch_arm_starts_at(source, facts, index) || leading_dot_variant_starts_at(facts, previous, index) || place_mark_starts_at(facts, index)) && kind != shared.TOKEN_RPAREN && kind != shared.TOKEN_RBRACKET {
         return 1
     }
     0
@@ -423,14 +405,157 @@ line_break_event: fn(source: [U8], facts: [Int], previous: Int, index: Int) -> I
 // statement when a line break would.
 authored_semicolon_event: fn(source: [U8], facts: [Int], previous: Int, index: Int) -> Int {
     if previous < 0 { return 4 }
-    if kind_at(facts, previous) == TOKEN_SEMI { return 5 }
+    if shared.kind_at(facts, previous) == shared.TOKEN_SEMI { return 5 }
     ^following: skip_comment_tokens(facts, index + 1)
-    loop kind_at(facts, following) == TOKEN_SEMI {
+    loop shared.kind_at(facts, following) == shared.TOKEN_SEMI {
         following = skip_comment_tokens(facts, following + 1)
     }
-    kind: kind_at(facts, following)
-    accepted: if kind == TOKEN_EOF || following * 4 >= facts.len() { ends_statement_at(facts, previous) } else { line_break_event(source, facts, previous, following) == 1 }
+    kind: shared.kind_at(facts, following)
+    accepted: if kind == shared.TOKEN_EOF || following * 4 >= facts.len() { ends_statement_at(facts, previous) } else { line_break_event(source, facts, previous, following) == 1 }
     if accepted { 3 } else { 4 }
+}
+
+split_spelling: fn(kind: Int) -> String {
+    if kind == {
+        shared.TOKEN_UNIFIED_ARROW -> "->"
+        shared.TOKEN_LBRACE -> "{{"
+        else -> ""
+    }
+}
+
+lex_with_terminators: fn(source: [U8], config_surface: Bool, allow_reserved_identifiers: Bool) -> shared.Lexed {
+    ^tables: shared.token_tables()
+    ^facts: [Int]{}
+    if source.len() > 16 { facts.try_reserve(source.len()) !! () }
+    scanned: shared.raw_token_facts_range(source, config_surface, 0, source.len(), -1, ^facts)
+    tables.has_paste = scanned.has_paste
+    events: shared.terminator_events(source, facts)
+    ^terminator_diagnostics: [foundation.Diagnostic]{}
+    lexed: shared.lex_payload_from_facts(source, facts, events, config_surface, allow_reserved_identifiers, 0, 0, source.len(), ^tables, ^terminator_diagnostics)
+    ^diagnostics: lexed.diagnostics.move()
+    diagnostics.extend(terminator_diagnostics)
+    shared.Lexed{tokens: lexed.tokens.move(), tables: tables.move(), diagnostics: diagnostics.move()}
+}
+
+lex: fn(source: [U8]) -> shared.Lexed { lex_with_terminators(source, false, false) }
+
+lex_with_dsl_overrides: fn(source: [U8], dsl_overrides: [foundation.Span]) -> shared.Lexed {
+    ^tables: shared.token_tables()
+    ^facts: [Int]{}
+    if source.len() > 16 { facts.try_reserve(source.len()) !! () }
+    scanned: shared.raw_token_facts_range_with_overrides(source, false, 0, source.len(), -1, dsl_overrides, ^facts)
+    tables.has_paste = scanned.has_paste
+    events: shared.terminator_events(source, facts)
+    ^terminator_diagnostics: [foundation.Diagnostic]{}
+    lexed: shared.lex_payload_from_facts(source, facts, events, false, false, 0, 0, source.len(), ^tables, ^terminator_diagnostics)
+    ^diagnostics: lexed.diagnostics.move()
+    diagnostics.extend(terminator_diagnostics)
+    shared.Lexed{tokens: lexed.tokens.move(), tables: tables.move(), diagnostics: diagnostics.move()}
+}
+
+lex_config: fn(source: [U8]) -> shared.Lexed { lex_with_terminators(source, true, false) }
+
+lex_generated: fn(source: [U8]) -> shared.Lexed { lex_with_terminators(source, false, true) }
+
+// The offsets at which the statements of a body lexed as `tokens` start at
+// bracket depth zero, the first one's 0 included: the first code token after
+// each terminator the parser ends a statement at, a line break's or an
+// authored `;`'s alike. A comment after a terminator stays
+// with the statement before it. `jet eval` and the REPL part their one line
+// by these starts.
+statement_starts: fn(tokens: [shared.Token]) -> [Int] {
+    ^starts: [Int]{0}
+    ^depth: 0
+    ^ended: false
+    loop token in tokens {
+        if token.kind == shared.TOKEN_EOF { break }
+        if depth == 0 && token.kind == shared.TOKEN_SEMI {
+            ended = true
+            skip
+        }
+        if token.kind == shared.TOKEN_LINE_COMMENT || token.kind == shared.TOKEN_BLOCK_COMMENT { skip }
+        if ended && starts[starts.len() - 1] < token.span.start { starts.push(token.span.start) }
+        ended = false
+        if token.kind == shared.TOKEN_LBRACE || token.kind == shared.TOKEN_LPAREN || token.kind == shared.TOKEN_LBRACKET {
+            depth += 1
+        }
+        if (token.kind == shared.TOKEN_RBRACE || token.kind == shared.TOKEN_RPAREN || token.kind == shared.TOKEN_RBRACKET) && depth > 0 {
+            depth -= 1
+        }
+    }
+    starts
+}
+
+#Test("token_tables seeds the compilation well-known prefix so well-known tokens keep their ids") {
+    tables: shared.token_tables()
+    assert_eq(names.name_find(tables.names, "main"), Val(names.NAME_MAIN))
+    assert_eq(names.name_find(tables.names, "self"), Val(names.NAME_SELF))
+    assert_eq(names.name_find(tables.names, "fn"), Val(names.NAME_KW_FN))
+    lexed: lex(`main: fn(self) { }`.bytes())
+    assert_eq(lexed.tokens[0].kind, shared.TOKEN_IDENT)
+    assert_eq(lexed.tokens[0].decoded, names.NAME_MAIN)
+    assert_eq(lexed.tokens[2].kind, shared.TOKEN_KW_FN)
+    assert_eq(lexed.tokens[2].decoded, names.NAME_KW_FN)
+    assert_eq(lexed.tokens[4].kind, shared.TOKEN_SELF)
+    assert_eq(lexed.tokens[4].decoded, names.NAME_SELF)
+}
+
+#Test("lexer pre-interns touching dotted library marker paths without interning spaced dot arms") {
+    source: "#Server.Get\n#!Auth.Role.Admin\n#[Api.Route(path: \"/\"), !Audit.Log]\n#Through .Error\n"
+    lexed: lex(source.bytes())
+    assert_eq(names.name_find(lexed.tables.names, "Server.Get") != None, true)
+    assert_eq(names.name_find(lexed.tables.names, "Auth.Role") != None, true)
+    assert_eq(names.name_find(lexed.tables.names, "Auth.Role.Admin") != None, true)
+    assert_eq(names.name_find(lexed.tables.names, "Api.Route") != None, true)
+    assert_eq(names.name_find(lexed.tables.names, "Audit.Log") != None, true)
+    assert_eq(names.name_find(lexed.tables.names, "Through.Error"), None)
+}
+
+#Test("lexed_sweep_names remaps tokens, string parts and interpolations into the compilation NameTable") {
+    ^compilation: names.name_table_compilation()
+    _: names.name_intern(^compilation, "prior_a")
+    _: names.name_intern(^compilation, "prior_b")
+    ^lexed: lex(`hello: fn() -> String { "hi {world}" }`.bytes())
+    ^resolved: names.name_table_resolve(compilation, lexed.tables.names)
+    names.name_table_merge_resolved(^compilation, lexed.tables.names, ^resolved)
+    shared.lexed_sweep_names(^lexed, resolved.remap)
+    hello_tok: lexed.tokens[0]
+    assert_eq(names.name_index(hello_tok.decoded) >= names.NAME_WELL_KNOWN_COUNT + 2, true)
+    assert_eq(names.ast_name_text(compilation, hello_tok.decoded), "hello")
+    assert_eq(shared.token_decoded(lexed.tables, hello_tok), "hello")
+    assert_eq(shared.token_text(lexed.tables, hello_tok), "hello")
+    assert_eq(shared.token_find_name(lexed.tables, "hello"), Val(hello_tok.decoded))
+    assert_eq(lexed.tokens[2].decoded, names.NAME_KW_FN)
+    ^saw_world: false
+    ^saw_hi: false
+    loop tok in lexed.tokens {
+        if tok.kind == shared.TOKEN_STRING && tok.literal >= 0 {
+            loop part in lexed.tables.literals[tok.literal].string_parts {
+                if part.kind == shared.STRING_PART_TEXT && names.ast_name_text(compilation, part.text) == "hi " {
+                    assert_eq(shared.token_name_text(lexed.tables, part.text), "hi ")
+                    saw_hi = true
+                }
+                if part.kind == shared.STRING_PART_INTERPOLATION {
+                    loop nested in part.tokens {
+                        if nested.kind == shared.TOKEN_IDENT && names.ast_name_text(compilation, nested.decoded) == "world" {
+                            assert_eq(shared.token_decoded(lexed.tables, nested), "world")
+                            saw_world = true
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_eq(saw_hi, true)
+    assert_eq(saw_world, true)
+}
+
+shared: module {
+// Facts hold four ints per token, so `index * 4 < facts.len()` is the bound
+// check without a division on every call.
+kind_at: fn(facts: [Int], index: Int) -> Int {
+    if index < 0 || index * 4 >= facts.len() { return 0 }
+    facts[index * 4]
 }
 
 terminator_events: fn(source: [U8], facts: [Int]) -> [Int] {
@@ -506,34 +631,26 @@ terminator_events_take_fact: fn(events: [Int], event_index: Int, raw_index: Int)
     false
 }
 
-split_spelling: fn(kind: Int) -> String {
-    if kind == {
-        TOKEN_UNIFIED_ARROW -> "->"
-        TOKEN_LBRACE -> "{{"
-        else -> ""
-    }
-}
-
 // Applies the events of `events[event_index..]` at fact `raw_index` before
 // that fact's token lands: a `;` token (a line break's, or an accepted
 // authored `;` as the same zero-width terminator at its own position), the
 // E0986 diagnostic of a split header, or the E0447 diagnostic of a refused
 // `;`. Returns the index of the first later event.
-terminator_events_apply: fn(facts: [Int], events: [Int], event_index: Int, raw_index: Int, tokens: ^[Token], diagnostics: ^[Diagnostic]) -> Int {
+terminator_events_apply: fn(facts: [Int], events: [Int], event_index: Int, raw_index: Int, tokens: ^[Token], diagnostics: ^[foundation.Diagnostic]) -> Int {
     ^at_event: event_index
     event_count: events.len() /% 3
     loop at_event < event_count && events[at_event * 3 + 1] == raw_index {
         event: events[at_event * 3]
         at: events[at_event * 3 + 2]
         if event == {
-            1 -> { tokens.push(token_synthetic(TOKEN_SEMI, Span{start: at, end: at})) }
+            1 -> { tokens.push(token_synthetic(TOKEN_SEMI, foundation.Span{start: at, end: at})) }
             3 -> { tokens.push(token_authored_semicolon(at)) }
             5 -> {}
             4 -> {
                 diagnostics.push(
-                    diagnostic_from_registry(
+                    diagnostics_mod.diagnostic_from_registry(
                         "E0447",
-                        Val(Span{start: at, end: at + 1}),
+                        Val(foundation.Span{start: at, end: at + 1}),
                         "A `;` can't stand here, because a line break here would not end the statement",
                         "A `;` means exactly a line break, so it stands only where a line break would end the statement; here the next line would continue this one, or nothing before it is a statement to end.",
                         "Remove the `;`, or finish the statement before it.",
@@ -546,9 +663,9 @@ terminator_events_apply: fn(facts: [Int], events: [Int], event_index: Int, raw_i
                 end: facts[raw_index * 4 + 2]
                 spelling: split_spelling(kind)
                 diagnostics.push(
-                    diagnostic_from_registry(
+                    diagnostics_mod.diagnostic_from_registry(
                         "E0986",
-                        Val(Span{start: start, end: end}),
+                        Val(foundation.Span{start: start, end: end}),
                         "`{spelling}` must stay on the same line as the closing `)`",
                         "an arrow, effect row, or opening block continues the header on its line",
                         "move `{spelling}` up to the `)` line",
@@ -560,130 +677,4 @@ terminator_events_apply: fn(facts: [Int], events: [Int], event_index: Int, raw_i
     }
     at_event
 }
-
-lex_with_terminators: fn(source: [U8], config_surface: Bool, allow_reserved_identifiers: Bool) -> Lexed {
-    ^tables: token_tables()
-    ^facts: [Int]{}
-    if source.len() > 16 { facts.try_reserve(source.len()) !! () }
-    scanned: raw_token_facts_range(source, config_surface, 0, source.len(), -1, ^facts)
-    tables.has_paste = scanned.has_paste
-    events: terminator_events(source, facts)
-    ^terminator_diagnostics: [Diagnostic]{}
-    lexed: lex_payload_from_facts(source, facts, events, config_surface, allow_reserved_identifiers, 0, 0, source.len(), ^tables, ^terminator_diagnostics)
-    ^diagnostics: lexed.diagnostics.move()
-    diagnostics.extend(terminator_diagnostics)
-    Lexed{tokens: lexed.tokens.move(), tables: tables.move(), diagnostics: diagnostics.move()}
-}
-
-lex: fn(source: [U8]) -> Lexed { lex_with_terminators(source, false, false) }
-
-lex_with_dsl_overrides: fn(source: [U8], dsl_overrides: [Span]) -> Lexed {
-    ^tables: token_tables()
-    ^facts: [Int]{}
-    if source.len() > 16 { facts.try_reserve(source.len()) !! () }
-    scanned: raw_token_facts_range_with_overrides(source, false, 0, source.len(), -1, dsl_overrides, ^facts)
-    tables.has_paste = scanned.has_paste
-    events: terminator_events(source, facts)
-    ^terminator_diagnostics: [Diagnostic]{}
-    lexed: lex_payload_from_facts(source, facts, events, false, false, 0, 0, source.len(), ^tables, ^terminator_diagnostics)
-    ^diagnostics: lexed.diagnostics.move()
-    diagnostics.extend(terminator_diagnostics)
-    Lexed{tokens: lexed.tokens.move(), tables: tables.move(), diagnostics: diagnostics.move()}
-}
-
-lex_config: fn(source: [U8]) -> Lexed { lex_with_terminators(source, true, false) }
-
-lex_generated: fn(source: [U8]) -> Lexed { lex_with_terminators(source, false, true) }
-
-// The offsets at which the statements of a body lexed as `tokens` start at
-// bracket depth zero, the first one's 0 included: the first code token after
-// each terminator the parser ends a statement at, a line break's or an
-// authored `;`'s alike. A comment after a terminator stays
-// with the statement before it. `jet eval` and the REPL part their one line
-// by these starts.
-statement_starts: fn(tokens: [Token]) -> [Int] {
-    ^starts: [Int]{0}
-    ^depth: 0
-    ^ended: false
-    loop token in tokens {
-        if token.kind == TOKEN_EOF { break }
-        if depth == 0 && token.kind == TOKEN_SEMI {
-            ended = true
-            skip
-        }
-        if token.kind == TOKEN_LINE_COMMENT || token.kind == TOKEN_BLOCK_COMMENT { skip }
-        if ended && starts[starts.len() - 1] < token.span.start { starts.push(token.span.start) }
-        ended = false
-        if token.kind == TOKEN_LBRACE || token.kind == TOKEN_LPAREN || token.kind == TOKEN_LBRACKET {
-            depth += 1
-        }
-        if (token.kind == TOKEN_RBRACE || token.kind == TOKEN_RPAREN || token.kind == TOKEN_RBRACKET) && depth > 0 {
-            depth -= 1
-        }
-    }
-    starts
-}
-
-#Test("token_tables seeds the compilation well-known prefix so well-known tokens keep their ids") {
-    tables: token_tables()
-    assert_eq(name_find(tables.names, "main"), Val(NAME_MAIN))
-    assert_eq(name_find(tables.names, "self"), Val(NAME_SELF))
-    assert_eq(name_find(tables.names, "fn"), Val(NAME_KW_FN))
-    lexed: lex(`main: fn(self) { }`.bytes())
-    assert_eq(lexed.tokens[0].kind, TOKEN_IDENT)
-    assert_eq(lexed.tokens[0].decoded, NAME_MAIN)
-    assert_eq(lexed.tokens[2].kind, TOKEN_KW_FN)
-    assert_eq(lexed.tokens[2].decoded, NAME_KW_FN)
-    assert_eq(lexed.tokens[4].kind, TOKEN_SELF)
-    assert_eq(lexed.tokens[4].decoded, NAME_SELF)
-}
-
-#Test("lexer pre-interns touching dotted library marker paths without interning spaced dot arms") {
-    source: "#Server.Get\n#!Auth.Role.Admin\n#[Api.Route(path: \"/\"), !Audit.Log]\n#Through .Error\n"
-    lexed: lex(source.bytes())
-    assert_eq(name_find(lexed.tables.names, "Server.Get") != None, true)
-    assert_eq(name_find(lexed.tables.names, "Auth.Role") != None, true)
-    assert_eq(name_find(lexed.tables.names, "Auth.Role.Admin") != None, true)
-    assert_eq(name_find(lexed.tables.names, "Api.Route") != None, true)
-    assert_eq(name_find(lexed.tables.names, "Audit.Log") != None, true)
-    assert_eq(name_find(lexed.tables.names, "Through.Error"), None)
-}
-
-#Test("lexed_sweep_names remaps tokens, string parts and interpolations into the compilation NameTable") {
-    ^compilation: name_table_compilation()
-    _: name_intern(^compilation, "prior_a")
-    _: name_intern(^compilation, "prior_b")
-    ^lexed: lex(`hello: fn() -> String { "hi {world}" }`.bytes())
-    ^resolved: name_table_resolve(compilation, lexed.tables.names)
-    name_table_merge_resolved(^compilation, lexed.tables.names, ^resolved)
-    lexed_sweep_names(^lexed, resolved.remap)
-    hello_tok: lexed.tokens[0]
-    assert_eq(name_index(hello_tok.decoded) >= NAME_WELL_KNOWN_COUNT + 2, true)
-    assert_eq(ast_name_text(compilation, hello_tok.decoded), "hello")
-    assert_eq(token_decoded(lexed.tables, hello_tok), "hello")
-    assert_eq(token_text(lexed.tables, hello_tok), "hello")
-    assert_eq(token_find_name(lexed.tables, "hello"), Val(hello_tok.decoded))
-    assert_eq(lexed.tokens[2].decoded, NAME_KW_FN)
-    ^saw_world: false
-    ^saw_hi: false
-    loop tok in lexed.tokens {
-        if tok.kind == TOKEN_STRING && tok.literal >= 0 {
-            loop part in lexed.tables.literals[tok.literal].string_parts {
-                if part.kind == STRING_PART_TEXT && ast_name_text(compilation, part.text) == "hi " {
-                    assert_eq(token_name_text(lexed.tables, part.text), "hi ")
-                    saw_hi = true
-                }
-                if part.kind == STRING_PART_INTERPOLATION {
-                    loop nested in part.tokens {
-                        if nested.kind == TOKEN_IDENT && ast_name_text(compilation, nested.decoded) == "world" {
-                            assert_eq(token_decoded(lexed.tables, nested), "world")
-                            saw_world = true
-                        }
-                    }
-                }
-            }
-        }
-    }
-    assert_eq(saw_hi, true)
-    assert_eq(saw_world, true)
 }

@@ -96,7 +96,8 @@ uchar_in_range_if: fn(low: U8, high: U8, c: #Secret U8, t: #Secret U8) -> U8 {
 /// a when the mask is all ones, else b: a finished verdict chooses between
 /// two public codes.
 #Scrub(Secret, "selects between two public error codes from a finished constant-time verdict") error_if: fn(mask: #Secret U64, a: Int, b: Int) -> Int {
-    if cond_is_true(mask) { a } else { b }
+    keep: 0 - Int{verdict_bit(mask)}
+    b ~ ((a ~ b) & keep)
 }
 
 /// Clear buf[off..<off+len] when c holds; leave it otherwise.
@@ -156,6 +157,17 @@ memcpy_offset: fn(dest: ^[#Secret U8], doff: Int, src: [#Secret U8], soff: Int, 
 mem_ne: fn(a: [#Secret U8], aoff: Int, b: [#Secret U8], boff: Int, n: Int) -> CtCond {
     ^acc: U8{0}
     loop i in 0..<n { acc |= a[aoff + i] ~ b[boff + i] }
+    cond_of(U64{acc})
+}
+
+/// Compare the interior of a public-sized buffer without exposing either
+/// excluded length. Counting from the right avoids subtracting a secret.
+mem_ne_partial: fn(a: [#Secret U8], b: [#Secret U8], n: Int, skip_head: #Secret U64, skip_tail: #Secret U64) -> CtCond {
+    ^acc: U8{0}
+    loop i in 0..<n {
+        inside: bool_and(uint_ge(U64{i}, skip_head), uint_gt(U64{n - i}, skip_tail))
+        acc |= (a[i] ~ b[i]) & byte_mask(inside.mask)
+    }
     cond_of(U64{acc})
 }
 

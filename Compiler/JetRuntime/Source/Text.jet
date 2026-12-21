@@ -2314,11 +2314,11 @@ rt_text_slice_range: fn(value: I64, start: I64, end: I64, exclusive: U8, file: I
     I64{1}
 }
 
-// Split state: the text value at 0, the separator value at 24, then the
-// split cursor (text_split_bounds) at 48. Empty separators yield
+// One allocation: the handle prefix followed by the two owned strings
+// and their split cursor (text_split_bounds). Empty separators yield
 // leading/trailing empty strings and one piece per Unicode scalar, exactly.
 text_iter_state: fn(text: I64, separator: I64) -> I64 {
-    state: jet_rt_alloc(I64{56}, I64{8})
+    state: wrapping(jet_rt_alloc_8(I64{72}) + I64{16})
     jet_rt_string_clone_into(state, text)
     jet_rt_string_clone_into(wrapping(state + I64{24}), separator)
     rt_text_store(wrapping(state + I64{48}), I64{0})
@@ -2372,7 +2372,7 @@ text_split_bounds: fn(text: I64, sep: I64, cursor: I64) -> RtTextBounds {
 
 // Stores the next piece, an owned String, in output and returns true, or
 // returns false once the text is exhausted. The iterator's items are these
-// Strings, so output is a String value slot (iter_pull_kernel kind 25).
+// Strings, so output is a String value slot.
 text_iter_pull: fn(state: I64, output: I64) -> Bool {
     cursor: wrapping(state + I64{48})
     if (rt_text_word(cursor) < I64{0}) { return false }
@@ -2437,12 +2437,13 @@ rt_text_line_end: fn(text: I64, cell: I64) -> I64 {
 text_iter_drop: fn(state: I64) {
     jet_rt_string_drop(state)
     jet_rt_string_drop(wrapping(state + I64{24}))
-    jet_rt_free(state, I64{56}, I64{8})
+    jet_rt_free_8(wrapping(state - I64{16}), I64{72})
 }
 
 #Export(c) jet_rt_native_iter_string_split: fn(text: I64, separator: I64, meta: I64) -> I64 {
-    iter: iter_new(I64{25}, meta)
-    rt_text_store(wrapping(iter + I64{16}), text_iter_state(text, separator))
+    iter: wrapping(text_iter_state(text, separator) - I64{16})
+    rt_text_store(iter, I64{25})
+    rt_text_store(wrapping(iter + I64{8}), coll_meta_copy(meta))
     iter
 }
 

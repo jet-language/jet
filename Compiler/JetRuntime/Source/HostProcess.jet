@@ -15,7 +15,7 @@ host_i32: fn(value: I64) -> I64 {
 
 // The process id: the native pid for the runtime's own uses, and as the
 // owned exact-Int carrier every route answers an Int with.
-host_pid: fn() -> I64 { host_sys_getpid() }
+host_pid: fn() -> I64 { host_sys_getpid(HOST_SYS_PROGRAM) }
 
 #Export(c) jet_std_os_pid: fn() -> I64 { jet_int_owned_from_i64(host_pid()) }
 
@@ -25,7 +25,7 @@ host_pid: fn() -> I64 { host_sys_getpid() }
 
 #Export(c) jet_std_os_getuid: fn() -> I64 { host_sys_getuid() }
 
-#Export(c) jet_std_os_geteuid: fn() -> I64 { host_sys_geteuid() }
+#Export(c) jet_std_os_geteuid: fn() -> I64 { host_sys_call_geteuid(HOST_SYS_PROGRAM) }
 
 #Export(c) jet_std_os_getgid: fn() -> I64 { host_sys_getgid() }
 
@@ -54,7 +54,7 @@ host_pid: fn() -> I64 { host_sys_getpid() }
     if (jet_scheduler_native_propagate() != I64{0}) {
         return
     }
-    ^_: host_sys_close(native)
+    ^_: host_sys_call_close(HostSysFd{number: native}, HOST_SYS_PROGRAM)
 }
 
 #Export(c) jet_std_os_sync: fn() {
@@ -122,7 +122,7 @@ host_sample_fields: fn(result: I64, error: I64, available: I64, value: I64, errn
     if (jet_scheduler_native_propagate() != I64{0}) {
         return
     }
-    host_sample_out(thread_setxid(I64{105}, native & I64{4294967295}, I64{0}, I64{0}), available, value, errno)
+    host_sample_out(thread_setxid(I64{OS_SYS_SETUID}, native & I64{4294967295}, I64{0}, I64{0}), available, value, errno)
 }
 
 #Export(c) jet_sys_setgid_raw: fn(gid: I64, available: I64, value: I64, errno: I64) {
@@ -130,7 +130,7 @@ host_sample_fields: fn(result: I64, error: I64, available: I64, value: I64, errn
     if (jet_scheduler_native_propagate() != I64{0}) {
         return
     }
-    host_sample_out(thread_setxid(I64{106}, native & I64{4294967295}, I64{0}, I64{0}), available, value, errno)
+    host_sample_out(thread_setxid(I64{OS_SYS_SETGID}, native & I64{4294967295}, I64{0}, I64{0}), available, value, errno)
 }
 
 #Export(c) jet_sys_setpgid_raw: fn(pid: I64, pgid: I64, available: I64, value: I64, errno: I64) {
@@ -162,7 +162,7 @@ host_sample_fields: fn(result: I64, error: I64, available: I64, value: I64, errn
     if (jet_scheduler_native_propagate() != I64{0}) {
         return
     }
-    host_sample_out(host_sys_kill(native_pid, native_signal), available, value, errno)
+    host_sample_out(host_sys_call_kill(native_pid, native_signal, HOST_SYS_PROGRAM), available, value, errno)
 }
 
 // rt_sigaction(signal, SIG_DFL): the signal's default action again, so a
@@ -172,7 +172,7 @@ host_sample_fields: fn(result: I64, error: I64, available: I64, value: I64, errn
     if (jet_scheduler_native_propagate() != I64{0}) {
         return
     }
-    host_sample_out(os_rt_sigaction_i64(native, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}), available, value, errno)
+    host_sample_out(host_sys_signal_default(native), available, value, errno)
 }
 
 #Export(c) jet_sys_getpriority_raw: fn(who: I64, available: I64, value: I64, errno: I64) {
@@ -211,7 +211,7 @@ host_sample_fields: fn(result: I64, error: I64, available: I64, value: I64, errn
     // `buffer` owns the sixteen-byte struct rlimit64 the kernel writes; the
     // caller lends the tuple's Bool byte and three Int words.
     // buffer owns the sixteen-byte struct rlimit64 the kernel writes.
-    result: host_sys_prlimit64(I64{0}, native, I64{0}, buffer)
+    result: host_sys_prlimit64(I64{0}, native, HostSysInput{address: I64{0}}, HostSysOutput{address: buffer})
     rt_text_put(available, I64{1})
     rt_text_store(soft, jet_int_owned_from_i64(if (result < I64{0}) { I64{0} } else { rt_text_word(buffer) }))
     rt_text_store(hard, jet_int_owned_from_i64(if (result < I64{0}) { I64{0} } else { rt_text_word(wrapping(buffer + I64{8})) }))
@@ -239,7 +239,7 @@ host_sample_fields: fn(result: I64, error: I64, available: I64, value: I64, errn
     rt_text_store(wrapping(buffer + I64{8}), high)
     // buffer owns the sixteen-byte struct rlimit64 the kernel reads and does
     // not retain.
-    host_sample_out(host_sys_prlimit64(I64{0}, native, buffer, I64{0}), available, value, errno)
+    host_sample_out(host_sys_prlimit64(I64{0}, native, HostSysInput{address: buffer}, HostSysOutput{address: I64{0}}), available, value, errno)
     jet_rt_free(buffer, I64{16}, I64{8})
 }
 
@@ -252,7 +252,7 @@ host_sample_fields: fn(result: I64, error: I64, available: I64, value: I64, errn
     }
     buffer: jet_rt_alloc(I64{144}, I64{8})
     thread_zero(buffer, I64{144})
-    result: host_sys_getrusage(native, buffer)
+    result: host_sys_getrusage(native, HostSysOutput{address: buffer}, HOST_SYS_PROGRAM)
     // `buffer` owns the 144-byte struct rusage the kernel wrote; the caller
     // lends the tuple's Bool byte and four Int words.
     rt_text_put(available, I64{1})
@@ -284,7 +284,7 @@ host_sample_fields: fn(result: I64, error: I64, available: I64, value: I64, errn
     host_stdout_drain()
     rt_text_store(status, I64{0})
     // status lends an eight-byte out slot; wait4 writes its low four bytes.
-    result: host_sys_wait4(native_pid, status, native_options, I64{0})
+    result: host_sys_call_wait4(native_pid, HostSysOutput{address: status}, native_options, HostSysOutput{address: I64{0}}, HOST_SYS_PROGRAM)
     rt_text_store(status, jet_int_owned_from_i64(rt_text_word(status)))
     host_sample_out(result, available, value, errno)
 }
@@ -297,7 +297,7 @@ host_sample_fields: fn(result: I64, error: I64, available: I64, value: I64, errn
     // `read_fd` lends eight writable bytes to pipe's two u32 results; both
     // facts split into the caller's separate word slots.
     rt_text_store(read_fd, I64{0})
-    result: host_sys_pipe(read_fd)
+    result: host_sys_pipe(HostSysOutput{address: read_fd})
     packed: rt_text_word(read_fd)
     rt_text_store(read_fd, jet_int_owned_from_i64(packed & I64{4294967295}))
     rt_text_store(write_fd, jet_int_owned_from_i64((packed >> I64{32}) & I64{4294967295}))

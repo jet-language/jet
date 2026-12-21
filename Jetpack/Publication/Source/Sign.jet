@@ -5,14 +5,20 @@
 // Compiler gate #4303: borrowed String.trim -> bytes ABI. Keep the exact
 // trimmed-hex original acceptance; never copy trim to hide the compiler defect.
 use {
-    jet_foundation.[Diagnostic, diagnostic_from_registry, diagnostic_registry_row]
-    jetpack_foundation.[FoundationPublicationPolicy, MAX_TREE_FILE_BYTES, foundation_open_file_authority, foundation_read_file_nofollow_at_root, foundation_user_keys_dir, foundation_write_file_nofollow_at_root]
+    foundation: jet_foundation.common
+    tree_hash: jetpack_foundation.tree_hash
     base64: core.encoding.base64
     crypto: core.crypto
     files: core.files
     hex: core.encoding.hex
     sys: core.sys
     publication_sign_expert: core.crypto.expert
+}
+use {
+    diagnostics: jet_foundation.diagnostics
+    hangar_root: jetpack_foundation.hangar_root
+    resolve
+    syntax: jetpack_foundation.syntax
 }
 
 PUBLICATION_DEFAULT_REGISTRY: "jet"
@@ -29,7 +35,7 @@ PublicationGeneratedKey: struct {
 }
 
 publication_key_paths: fn(registry: String) -[Env]> PublicationKeyPaths {
-    root: foundation_user_keys_dir()
+    root: hangar_root.foundation_user_keys_dir()
     PublicationKeyPaths{seed_path: files.join(root, "{registry}.ed25519"), public_key_path: files.join(root, "{registry}.ed25519.pub")}
 }
 
@@ -39,7 +45,7 @@ publication_key_exists: fn(registry: String) -[FS, Env]> Bool {
 }
 
 publication_read_public_key: fn(registry: String) -[FS, Env]> String? {
-    bytes: foundation_read_file_nofollow_at_root(foundation_user_keys_dir(), "{registry}.ed25519.pub", MAX_TREE_FILE_BYTES) !! return None
+    bytes: tree_hash.foundation_read_file_nofollow_at_root(hangar_root.foundation_user_keys_dir(), "{registry}.ed25519.pub", syntax.MAX_TREE_FILE_BYTES) !! return None
     text: String.from_bytes(bytes) !! return None
     key: text.trim()
     if key.copy() == "" { return None }
@@ -49,16 +55,16 @@ publication_read_public_key: fn(registry: String) -[FS, Env]> String? {
 // keygen/write_private_seed/set_mode. The canonical Foundation publisher
 // owns root creation, exclusive reservation, descriptor permissions, fsync,
 // binding checks, atomic create-new/replace and cleanup (#3593).
-publication_keygen: fn(registry: String, force: Bool) -[FS, Env, Time, Rand, Secret.Expert]> PublicationGeneratedKey PublicationDiagnosticError! {
+publication_keygen: fn(registry: String, force: Bool) -[FS, Env, Time, Rand, Secret.Expert]> PublicationGeneratedKey resolve.PublicationDiagnosticError! {
     paths: publication_key_paths(registry)
     if files.is_file(paths.seed_path) && !force {
-        return Err(PublicationDiagnosticError{diagnostic: publication_e1248(paths.seed_path)})
+        return Err(resolve.PublicationDiagnosticError{diagnostic: publication_e1248(paths.seed_path)})
     }
     key: if crypto.SigningKey.new_random() == {
         .Ok(generated) -> generated
         .Err(error) -> {
             if error == .Unavailable {
-                return Err(PublicationDiagnosticError{diagnostic: publication_e1292()})
+                return Err(resolve.PublicationDiagnosticError{diagnostic: publication_e1292()})
             }
             return Err(publication_sign_crypto_error("could not generate a signing key"))
         }
@@ -82,27 +88,27 @@ publication_keygen: fn(registry: String, force: Bool) -[FS, Env, Time, Rand, Sec
 // public key only after the private seed succeeds, both at the ONE key_paths
 // result reported to the caller. Public publication is protected too, but
 // preserves its required 0644 wire mode.
-publication_sign_write_key_pair: fn(paths: PublicationKeyPaths, seed: [U8], public: String, force: Bool) -[FS, Env, Time]> PublicationDiagnosticError! {
+publication_sign_write_key_pair: fn(paths: PublicationKeyPaths, seed: [U8], public: String, force: Bool) -[FS, Env, Time]> resolve.PublicationDiagnosticError! {
     publication_write_private_seed(paths.seed_path, seed, force)!
-    public_policy: FoundationPublicationPolicy{mode: 420, create: .Replace, destination_links: .Refuse, create_root: true}
-    if foundation_write_file_nofollow_at_root(files.dirname(paths.public_key_path), files.basename(paths.public_key_path), public.bytes(), None, public_policy) == .Err(error) {
+    public_policy: tree_hash.FoundationPublicationPolicy{mode: 420, create: .Replace, destination_links: .Refuse, create_root: true}
+    if tree_hash.foundation_write_file_nofollow_at_root(files.dirname(paths.public_key_path), files.basename(paths.public_key_path), public.bytes(), None, public_policy) == .Err(error) {
         return Err(publication_sign_io_error("public key", "{error.error}"))
     }
 }
 
-publication_write_private_seed: fn(path: String, seed: [U8], force: Bool) -[FS, Env, Time]> PublicationDiagnosticError! {
+publication_write_private_seed: fn(path: String, seed: [U8], force: Bool) -[FS, Env, Time]> resolve.PublicationDiagnosticError! {
     if sys.family() != "unix" {
         return Err(publication_sign_io_error("signing key permissions", "private signing-key permissions are unavailable on this platform"))
     }
-    policy: FoundationPublicationPolicy{mode: 384, create: if force { .Replace } else { .CreateNew }, destination_links: if force { .ReplaceBinding } else { .Refuse }, create_root: true}
-    if foundation_write_file_nofollow_at_root(files.dirname(path), files.basename(path), seed, None, policy) == .Err(error) {
+    policy: tree_hash.FoundationPublicationPolicy{mode: 384, create: if force { .Replace } else { .CreateNew }, destination_links: if force { .ReplaceBinding } else { .Refuse }, create_root: true}
+    if tree_hash.foundation_write_file_nofollow_at_root(files.dirname(path), files.basename(path), seed, None, policy) == .Err(error) {
         return Err(publication_sign_io_error("signing key", "{error.error}"))
     }
 }
 
 // Sign the hash STRING's UTF-8 bytes, not the decoded hash digest. This shared
 // pure seam also permits deterministic real-crypto tests without RNG.
-publication_sign_bytes: fn(seed: [U8], content_hash: String) -> String PublicationDiagnosticError! {
+publication_sign_bytes: fn(seed: [U8], content_hash: String) -> String resolve.PublicationDiagnosticError! {
     key: crypto.SigningKey.from_bytes(seed) !! return Err(publication_sign_crypto_error("signing key must contain exactly 32 bytes"))
     signature: if crypto.sign(key, content_hash.bytes()) == {
         .Ok(signed) -> {
@@ -117,8 +123,8 @@ publication_sign_bytes: fn(seed: [U8], content_hash: String) -> String Publicati
     Ok(base64.encode(signature.bytes))
 }
 
-publication_sign: fn(seed_path: String, content_hash: String) -[FS, Env]> String PublicationDiagnosticError! {
-    ^held: if foundation_open_file_authority(files.dirname(seed_path), files.basename(seed_path)) == {
+publication_sign: fn(seed_path: String, content_hash: String) -[FS, Env]> String resolve.PublicationDiagnosticError! {
+    ^held: if tree_hash.foundation_open_file_authority(files.dirname(seed_path), files.basename(seed_path)) == {
         .Ok(source) -> source
         .Err(error) -> {
             return Err(publication_sign_io_error("signing key", "{error:Debug}"))
@@ -143,7 +149,7 @@ publication_sign: fn(seed_path: String, content_hash: String) -[FS, Env]> String
 
 // Malformed base64, bad keys/lengths and failed verification are false; Core
 // strict verification rejects small-order/noncanonical points and S.
-publication_verify: fn(public_key_hex: String, content_hash: String, signature_b64: String) -[Secret.Expert]> Bool PublicationDiagnosticError! {
+publication_verify: fn(public_key_hex: String, content_hash: String, signature_b64: String) -[Secret.Expert]> Bool resolve.PublicationDiagnosticError! {
     signature_bytes: publication_sign_base64_decode(signature_b64) !! return Ok(false)
     key_bytes: publication_sign_hex_decode(public_key_hex) !! return Ok(false)
     key: crypto.VerifyKey.from_bytes(key_bytes) !! return Ok(false)
@@ -189,8 +195,8 @@ publication_sign_base64_decode: fn(text: String) -> [U8] PublicationSigningEncod
     Ok(bytes)
 }
 
-publication_e1248: fn(path: String) -> Diagnostic {
-    diagnostic_from_registry(
+publication_e1248: fn(path: String) -> foundation.Diagnostic {
+    diagnostics.diagnostic_from_registry(
         "E1248",
         None,
         "`jet registry keygen` refused: a signing key already exists at `{path}`",
@@ -201,14 +207,14 @@ publication_e1248: fn(path: String) -> Diagnostic {
 
 // The canonical E1292 row owns ALL static entropy prose; callers render it
 // through diagnostic_render.
-publication_e1292: fn() -> Diagnostic {
-    row: diagnostic_registry_row("E1292") ?? panic("E1292 must be registered")
-    diagnostic_from_registry(row.code, None, row.what, row.why, row.fix)
+publication_e1292: fn() -> foundation.Diagnostic {
+    row: foundation.diagnostic_registry_row("E1292") ?? panic("E1292 must be registered")
+    diagnostics.diagnostic_from_registry(row.code, None, row.what, row.why, row.fix)
 }
 
-publication_sign_io_error: fn(what: String, detail: String) -> PublicationDiagnosticError {
-    PublicationDiagnosticError{
-        diagnostic: diagnostic_from_registry(
+publication_sign_io_error: fn(what: String, detail: String) -> resolve.PublicationDiagnosticError {
+    resolve.PublicationDiagnosticError{
+        diagnostic: diagnostics.diagnostic_from_registry(
             "E2105",
             None,
             "couldn't write the {what}: {detail}",
@@ -218,9 +224,9 @@ publication_sign_io_error: fn(what: String, detail: String) -> PublicationDiagno
     }
 }
 
-publication_sign_crypto_error: fn(detail: String) -> PublicationDiagnosticError {
-    PublicationDiagnosticError{
-        diagnostic: diagnostic_from_registry(
+publication_sign_crypto_error: fn(detail: String) -> resolve.PublicationDiagnosticError {
+    resolve.PublicationDiagnosticError{
+        diagnostic: diagnostics.diagnostic_from_registry(
             "E2105",
             None,
             "couldn't use Ed25519 signing: {detail}",

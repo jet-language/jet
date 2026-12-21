@@ -10,14 +10,15 @@ use {
     files: core.files
     sys: core.sys
     crypto: core.crypto
-    jet_foundation.[diagnostic_display_name, diagnostic_fix_safety_word, diagnostic_no_fix_kind_word]
+    foundation: jet_foundation.common
 }
+use record_mod: jet_foundation.record_mod
 
-REPORT_NAME: "jet.report"
+NAME: "jet.report"
 
-REPORT_VERSION: 4
+VERSION: 4
 
-REPORT_SCHEMA: "jet.report/v4"
+SCHEMA: "jet.report/v4"
 
 STATUS_NAME: "jet.status"
 
@@ -27,10 +28,10 @@ STATUS_SCHEMA: "jet.status/v1"
 
 // The report model's one failure carrier; the text is the error string.
 #Error
-ReportError: struct {
+Error2: struct {
     message: String,
 
-    new: fn(message: String) -> ReportError { ReportError{message: message.copy()} }
+    new: fn(message: String) -> Error2 { Error2{message: message.copy()} }
 }
 
 // C0, DEL, or C1 (U+0080..U+009F, encoded 0xC2 0x80..0x9F). Foundation sits
@@ -50,26 +51,26 @@ foundation_text_has_control: fn(value: String) -> Bool {
 }
 
 // Compact JSON text uses Core's fallible wire projection.
-report_json: fn(value: Dyn) -> String ReportError! {
-    text: json.to_string(value) !! return Err(ReportError.new(err.reason))
+json2: fn(value: Dyn) -> String Error2! {
+    text: json.to_string(value) !! return Err(Error2.new(err.reason))
     Ok(text)
 }
 
-report_optional_text: fn(value: String?) -> Dyn {
+optional_text: fn(value: String?) -> Dyn {
     if value == {
         .Val(text) -> Dyn.Text(text)
         .None -> Dyn.Null
     }
 }
 
-report_optional_int: fn(value: Int?) -> Dyn {
+optional_int: fn(value: Int?) -> Dyn {
     if value == {
         .Val(number) -> Dyn.Int(number)
         .None -> Dyn.Null
     }
 }
 
-report_texts: fn(values: [String]) -> Dyn {
+texts: fn(values: [String]) -> Dyn {
     ^items: [Dyn]{}
     loop value in values { items.push(Dyn.Text(value)) }
     Dyn.Array(items)
@@ -84,18 +85,18 @@ NoFixReason: struct {
         NoFixReason.try_new(kind, next) !! panic("NoFixReason::new requires a reviewed next action")
     }
 
-    try_new: fn(kind: DiagnosticNoFix, next: String) -> NoFixReason ReportError! {
+    try_new: fn(kind: DiagnosticNoFix, next: String) -> NoFixReason Error2! {
         reason: NoFixReason{kind: kind, next: next.copy()}
         reason.validate()!
         Ok(reason)
     }
 
-    validate: fn(self) ReportError! {
+    validate: fn(self) Error2! {
         if self.next.trim() == "" {
-            return Err(ReportError.new("no-fix reason next action must not be empty"))
+            return Err(Error2.new("no-fix reason next action must not be empty"))
         }
         if foundation_text_has_control(self.next) {
-            return Err(ReportError.new("no-fix reason next action must not contain control characters"))
+            return Err(Error2.new("no-fix reason next action must not contain control characters"))
         }
     }
 }
@@ -116,23 +117,23 @@ StatusFields: struct {
         self.try_with(name, value) !! panic("status fields must have unique, non-empty names")
     }
 
-    try_with: fn(self, name: String, value: Dyn) -> StatusFields ReportError! {
+    try_with: fn(self, name: String, value: Dyn) -> StatusFields Error2! {
         ^fields: self
         fields.insert(name, value)!
         Ok(fields)
     }
 
-    insert: fn(^self, name: String, value: Dyn) ReportError! {
+    insert: fn(^self, name: String, value: Dyn) Error2! {
         if name == "" || foundation_text_has_control(name) {
-            return Err(ReportError.new("status field names must be non-empty and printable"))
+            return Err(Error2.new("status field names must be non-empty and printable"))
         }
         loop entry in self.entries {
-            if entry.name == name { return Err(ReportError.new("duplicate status field `{name}`")) }
+            if entry.name == name { return Err(Error2.new("duplicate status field `{name}`")) }
         }
         self.entries.push(StatusField{name: name.copy(), value: value.copy()})
     }
 
-    extend: fn(^self, fields: StatusFields) ReportError! {
+    extend: fn(^self, fields: StatusFields) Error2! {
         loop entry in fields.entries { self.insert(entry.name, entry.value)! }
     }
 
@@ -140,7 +141,7 @@ StatusFields: struct {
 
     // Status fields refuse duplicate names, so an object is re-inserted field
     // by field in document order.
-    from_dyn_object: fn(value: [String:Dyn]) -> StatusFields ReportError! {
+    from_dyn_object: fn(value: [String:Dyn]) -> StatusFields Error2! {
         ^fields: StatusFields.new()
         loop entry in value { fields.insert(entry.key, entry.value)! }
         Ok(fields)
@@ -148,14 +149,14 @@ StatusFields: struct {
 }
 
 // A JSON text as a status field value.
-report_status_value_parse: fn(text: String) -> Dyn ReportError! {
+status_value_parse: fn(text: String) -> Dyn Error2! {
     if json.parse(text) == {
         .Ok(tree) -> Ok(tree)
-        .Err(error) -> Err(ReportError.new(error.reason))
+        .Err(error) -> Err(Error2.new(error.reason))
     }
 }
 
-report_status_object: fn(fields: StatusFields) -> Dyn {
+status_object: fn(fields: StatusFields) -> Dyn {
     ^object: [String:Dyn]{}
     loop entry in fields.entries { object[entry.name] = entry.value.copy() }
     Dyn.Object(object)
@@ -165,20 +166,20 @@ report_status_object: fn(fields: StatusFields) -> Dyn {
 StatusEnvelope: struct {
     action: String,
     ok: Bool,
-    reports: [ReportEnvelope],
+    reports: [Envelope],
     fields: StatusFields,
 
     new: fn(action: String, ok: Bool) -> StatusEnvelope {
-        StatusEnvelope{action: action.copy(), ok: ok, reports: [ReportEnvelope]{}, fields: StatusFields.new()}
+        StatusEnvelope{action: action.copy(), ok: ok, reports: [Envelope]{}, fields: StatusFields.new()}
     }
 
-    with_report: fn(self, report: ReportEnvelope) -> StatusEnvelope {
+    with_report: fn(self, report: Envelope) -> StatusEnvelope {
         ^envelope: self
         envelope.reports.push(report.copy())
         envelope
     }
 
-    with_reports: fn(self, reports: [ReportEnvelope]) -> StatusEnvelope {
+    with_reports: fn(self, reports: [Envelope]) -> StatusEnvelope {
         ^envelope: self
         loop report in reports { envelope.reports.push(report.copy()) }
         envelope
@@ -194,20 +195,20 @@ StatusEnvelope: struct {
         self.try_with_fields(fields) !! panic("status fields must not duplicate envelope fields")
     }
 
-    try_with_fields: fn(self, fields: StatusFields) -> StatusEnvelope ReportError! {
+    try_with_fields: fn(self, fields: StatusFields) -> StatusEnvelope Error2! {
         ^envelope: self
         envelope.fields.extend(fields)!
         Ok(envelope)
     }
 
-    validate: fn(self) ReportError! {
-        if self.action == "" { return Err(ReportError.new("status action must not be empty")) }
+    validate: fn(self) Error2! {
+        if self.action == "" { return Err(Error2.new("status action must not be empty")) }
         if foundation_text_has_control(self.action) {
-            return Err(ReportError.new("status action must not contain control characters"))
+            return Err(Error2.new("status action must not contain control characters"))
         }
         loop entry in self.fields.entries {
             if entry.name == {
-                "schema" | "action" | "ok" | "reports" -> return Err(ReportError.new("status field `{entry.name}` is reserved"))
+                "schema" | "action" | "ok" | "reports" -> return Err(Error2.new("status field `{entry.name}` is reserved"))
                 else -> {}
             }
         }
@@ -227,9 +228,9 @@ StatusEnvelope: struct {
         Dyn.Object(object)
     }
 
-    json: fn(self) -> String ReportError! { report_json(self.to_tree())! }
+    json: fn(self) -> String Error2! { json2(self.to_tree())! }
 
-    json_line: fn(self) -> String ReportError! {
+    json_line: fn(self) -> String Error2! {
         text: self.json() !! return Err(err)
         Ok("{text}\n")
     }
@@ -237,7 +238,7 @@ StatusEnvelope: struct {
 
 // Render a typed status envelope, with any typed report children; reserved
 // keys fail through the one validator every producer shares.
-report_render_status: fn(action: String, ok: Bool, fields: StatusFields, *, reports: [ReportEnvelope]{[]}) -> String ReportError! {
+render_status: fn(action: String, ok: Bool, fields: StatusFields, *, reports: [Envelope]{[]}) -> String Error2! {
     envelope: StatusEnvelope.new(action, ok).with_reports(reports).try_with_fields(fields) !! panic("status fields must not duplicate envelope fields")
     envelope.json()!
 }
@@ -261,20 +262,20 @@ FixApplicability: enum {
 // A source identity a report consumer can open from its process. Relative
 // disk paths become absolute lexically; synthetic labels such as `<cli>`
 // stay labels.
-ReportPath: struct {
+Path2: struct {
     priv value: String,
 
-    from_process: fn(value: String) -[FS, Env]> ReportPath {
-        if value == "" || value.starts_with("<") { return ReportPath{value: value.copy()} }
-        ReportPath.from_path(value)
+    from_process: fn(value: String) -[FS, Env]> Path2 {
+        if value == "" || value.starts_with("<") { return Path2{value: value.copy()} }
+        Path2.from_path(value)
     }
 
-    from_path: fn(path: String) -[FS, Env]> ReportPath {
-        if path == "" || path.starts_with("<") { return ReportPath{value: path.copy()} }
-        if files.is_abs(path) { return ReportPath{value: report_lexically_normalize(path)} }
+    from_path: fn(path: String) -[FS, Env]> Path2 {
+        if path == "" || path.starts_with("<") { return Path2{value: path.copy()} }
+        if files.is_abs(path) { return Path2{value: lexically_normalize(path)} }
         if sys.current_dir() == {
-            .Ok(cwd) -> ReportPath{value: report_lexically_normalize(files.join(cwd, path))}
-            .Err(_) -> ReportPath{value: path.copy()}
+            .Ok(cwd) -> Path2{value: lexically_normalize(files.join(cwd, path))}
+            .Err(_) -> Path2{value: path.copy()}
         }
     }
 
@@ -284,7 +285,7 @@ ReportPath: struct {
 }
 
 // Drop `.`, pop on `..` (never above the root).
-report_lexically_normalize: fn(path: String) -> String {
+lexically_normalize: fn(path: String) -> String {
     absolute: path.starts_with("/")
     ^parts: [String]{}
     loop part in path.split("/") {
@@ -303,13 +304,13 @@ report_lexically_normalize: fn(path: String) -> String {
 
 // A SourceSpan: byte offsets into the text of `file` ("" for text that came
 // from no file).
-ReportSpan: struct {
+Span2: struct {
     file: String,
     start: Int,
     end: Int,
 
-    new: fn(file: String, start: Int, end: Int) -> ReportSpan {
-        ReportSpan{file: file.copy(), start: start, end: end}
+    new: fn(file: String, start: Int, end: Int) -> Span2 {
+        Span2{file: file.copy(), start: start, end: end}
     }
 
     to_tree: fn(self) -> Dyn {
@@ -323,13 +324,13 @@ ReportSpan: struct {
 
 // The checked text a span indexes: the file it was read from and the SHA-256
 // of the exact bytes checked (a CompilerDiagnosticOrigin).
-ReportOrigin: struct {
+Origin: struct {
     path: String?,
     source_digest: String,
 
     to_tree: fn(self) -> Dyn {
         ^object: [String:Dyn]{}
-        object["path"] = report_optional_text(self.path)
+        object["path"] = optional_text(self.path)
         object["source_digest"] = Dyn.Text("{self.source_digest}")
         Dyn.Object(object)
     }
@@ -337,7 +338,7 @@ ReportOrigin: struct {
 
 // A span and its origin: both null without a span, and the origin null when
 // the report holds no snapshot of its text.
-report_placed_span: fn(object: ^[String:Dyn], span: ReportSpan?, origin: ReportOrigin?) {
+placed_span: fn(object: ^[String:Dyn], span: Span2?, origin: Origin?) {
     if span == .Val(found) {
         object["span"] = found.to_tree()
         object["origin"] = if origin == .Val(placed) { placed.to_tree() } else { Dyn.Null }
@@ -349,15 +350,15 @@ report_placed_span: fn(object: ^[String:Dyn], span: ReportSpan?, origin: ReportO
 
 // One ordered cause in a `jet.report/v4` diagnostic. Every location field is
 // independent; an unknown one stays unknown instead of inheriting the root's.
-ReportCause: struct {
+Cause: struct {
     code: String,
     line: Int?,
     col: Int?,
-    span: ReportSpan?,
-    origin: ReportOrigin?,
+    span: Span2?,
+    origin: Origin?,
 
-    new: fn(code: String) -> ReportCause {
-        ReportCause{code: code.copy(), line: None, col: None, span: None, origin: None}
+    new: fn(code: String) -> Cause {
+        Cause{code: code.copy(), line: None, col: None, span: None, origin: None}
     }
 
     // Code-only access for non-report status projections.
@@ -366,42 +367,42 @@ ReportCause: struct {
     to_tree: fn(self) -> Dyn {
         ^object: [String:Dyn]{}
         object["code"] = Dyn.Text(self.code.copy())
-        report_placed_span(^object, self.span, self.origin)
-        object["line"] = report_optional_int(self.line)
-        object["col"] = report_optional_int(self.col)
+        placed_span(^object, self.span, self.origin)
+        object["line"] = optional_int(self.line)
+        object["col"] = optional_int(self.col)
         Dyn.Object(object)
     }
 }
 
 // One graded repair (a CompilerFixEdit): its span names its own file.
-ReportEdit: struct {
-    span: ReportSpan,
+Edit: struct {
+    span: Span2,
     new_text: String,
     safety: DiagnosticFixSafety,
 
-    new: fn(span: ReportSpan, new_text: String, safety: DiagnosticFixSafety) -> ReportEdit {
-        ReportEdit{span: span.copy(), new_text: new_text.copy(), safety: safety}
+    new: fn(span: Span2, new_text: String, safety: DiagnosticFixSafety) -> Edit {
+        Edit{span: span.copy(), new_text: new_text.copy(), safety: safety}
     }
 
     to_tree: fn(self) -> Dyn {
         ^object: [String:Dyn]{}
         object["span"] = self.span.to_tree()
         object["new_text"] = Dyn.Text(self.new_text.copy())
-        object["safety"] = Dyn.Text(diagnostic_fix_safety_word(self.safety))
+        object["safety"] = Dyn.Text(record_mod.diagnostic_fix_safety_word(self.safety))
         Dyn.Object(object)
     }
 }
 
 // The crypto finding extension of a report.
-ReportCryptoExtension: struct {
+CryptoExtension: struct {
     reason: String,
     operation: String,
     expected: String?,
     actual: Int?,
 }
 
-ReportExtension: enum {
-    Crypto(ReportCryptoExtension),
+Extension: enum {
+    Crypto(CryptoExtension),
     BuildError(String),
 }
 
@@ -411,7 +412,7 @@ ReportExtension: enum {
 // (code, severity, message, why, fix, span, origin, fix_edits), then the
 // report extension. `severity` is `error` or `lint`; a lint's `tier` is
 // `warning` or `tidy`.
-ReportEnvelope: struct {
+Envelope: struct {
     schema_name: String,
     schema_version: Int,
     moment: String,
@@ -425,22 +426,22 @@ ReportEnvelope: struct {
     detail: String?,
     line: Int?,
     col: Int?,
-    span: ReportSpan?,
-    origin: ReportOrigin?,
-    priv fix_edits: [ReportEdit],
-    cause: [ReportCause],
+    span: Span2?,
+    origin: Origin?,
+    priv fix_edits: [Edit],
+    cause: [Cause],
     clears: Int,
-    extension: ReportExtension?,
+    extension: Extension?,
     priv no_fix_reason: NoFixReason?,
     denial_kind: String?,
     call_chain: [String],
     scope_chain: [String],
     nearest_granting_scope: String?,
 
-    new: fn(moment: String, severity: String, code: String, message: String, why: String, fix: String) -> ReportEnvelope {
-        ReportEnvelope{
-            schema_name: REPORT_NAME,
-            schema_version: REPORT_VERSION,
+    new: fn(moment: String, severity: String, code: String, message: String, why: String, fix: String) -> Envelope {
+        Envelope{
+            schema_name: NAME,
+            schema_version: VERSION,
             moment: moment.copy(),
             severity: severity.copy(),
             tier: None,
@@ -454,8 +455,8 @@ ReportEnvelope: struct {
             col: None,
             span: None,
             origin: None,
-            fix_edits: [ReportEdit]{},
-            cause: [ReportCause]{},
+            fix_edits: [Edit]{},
+            cause: [Cause]{},
             clears: 0,
             extension: None,
             no_fix_reason: None,
@@ -466,51 +467,51 @@ ReportEnvelope: struct {
         }
     }
 
-    push_fix_edit: fn(^self, edit: ReportEdit) ReportError! {
+    push_fix_edit: fn(^self, edit: Edit) Error2! {
         if self.no_fix_reason != None {
-            return Err(ReportError.new("a report cannot carry fix_edits and no_fix_reason"))
+            return Err(Error2.new("a report cannot carry fix_edits and no_fix_reason"))
         }
         self.fix_edits.push(edit.copy())
     }
 
-    with_fix_edits: fn(self, edits: [ReportEdit]) -> ReportEnvelope ReportError! {
+    with_fix_edits: fn(self, edits: [Edit]) -> Envelope Error2! {
         ^report: self
         loop edit in edits { report.push_fix_edit(edit)! }
         Ok(report)
     }
 
-    set_no_fix_reason: fn(^self, reason: NoFixReason) ReportError! {
+    set_no_fix_reason: fn(^self, reason: NoFixReason) Error2! {
         reason.validate()!
         if self.fix_edits.len() > 0 {
-            return Err(ReportError.new("a report cannot carry fix_edits and no_fix_reason"))
+            return Err(Error2.new("a report cannot carry fix_edits and no_fix_reason"))
         }
         self.no_fix_reason = Val(reason)
     }
 
-    with_no_fix_reason: fn(self, reason: NoFixReason) -> ReportEnvelope ReportError! {
+    with_no_fix_reason: fn(self, reason: NoFixReason) -> Envelope Error2! {
         ^report: self
         report.set_no_fix_reason(reason)!
         Ok(report)
     }
 
-    validate: fn(self) ReportError! {
-        if self.schema_name != REPORT_NAME || self.schema_version != REPORT_VERSION {
-            return Err(ReportError.new("report envelope has an unsupported schema identity"))
+    validate: fn(self) Error2! {
+        if self.schema_name != NAME || self.schema_version != VERSION {
+            return Err(Error2.new("report envelope has an unsupported schema identity"))
         }
         if self.severity != "error" && self.severity != "lint" {
-            return Err(ReportError.new("report severity `{self.severity}` is neither `error` nor `lint`"))
+            return Err(Error2.new("report severity `{self.severity}` is neither `error` nor `lint`"))
         }
         if self.tier == .Val(tier) {
-            if self.severity != "lint" { return Err(ReportError.new("only a lint has a tier")) }
+            if self.severity != "lint" { return Err(Error2.new("only a lint has a tier")) }
             if tier != "warning" && tier != "tidy" {
-                return Err(ReportError.new("report tier `{tier}` is neither `warning` nor `tidy`"))
+                return Err(Error2.new("report tier `{tier}` is neither `warning` nor `tidy`"))
             }
         }
         if self.no_fix_reason == {
             .Val(reason) -> {
                 reason.validate()!
                 if self.fix_edits.len() > 0 {
-                    return Err(ReportError.new("a report cannot carry fix_edits and no_fix_reason"))
+                    return Err(Error2.new("a report cannot carry fix_edits and no_fix_reason"))
                 }
             }
             .None -> {}
@@ -526,27 +527,27 @@ ReportEnvelope: struct {
         object["message"] = Dyn.Text(self.message.copy())
         object["why"] = Dyn.Text(self.why.copy())
         object["fix"] = Dyn.Text(self.fix.copy())
-        report_placed_span(^object, self.span, self.origin)
+        placed_span(^object, self.span, self.origin)
         ^edits: [Dyn]{}
         loop edit in self.fix_edits { edits.push(edit.to_tree()) }
         object["fix_edits"] = Dyn.Array(edits)
         object["moment"] = Dyn.Text(self.moment.copy())
-        object["name"] = Dyn.Text(diagnostic_display_name(self.code))
+        object["name"] = Dyn.Text(foundation.diagnostic_display_name(self.code))
         if self.tier == .Val(tier) { object["tier"] = Dyn.Text(tier) }
         if self.applicability == {
             .Val(applicability) -> { object["applicability"] = Dyn.Text(applicability.as_str()) }
             .None -> {}
         }
-        object["detail"] = report_optional_text(self.detail)
-        object["denial_kind"] = report_optional_text(self.denial_kind)
-        object["call_chain"] = report_texts(self.call_chain)
-        object["scope_chain"] = report_texts(self.scope_chain)
-        object["nearest_granting_scope"] = report_optional_text(self.nearest_granting_scope)
-        object["line"] = report_optional_int(self.line)
-        object["col"] = report_optional_int(self.col)
+        object["detail"] = optional_text(self.detail)
+        object["denial_kind"] = optional_text(self.denial_kind)
+        object["call_chain"] = texts(self.call_chain)
+        object["scope_chain"] = texts(self.scope_chain)
+        object["nearest_granting_scope"] = optional_text(self.nearest_granting_scope)
+        object["line"] = optional_int(self.line)
+        object["col"] = optional_int(self.col)
         if self.no_fix_reason == .Val(reason) {
             ^no_fix: [String:Dyn]{}
-            no_fix["kind"] = Dyn.Text(diagnostic_no_fix_kind_word(reason.kind))
+            no_fix["kind"] = Dyn.Text(record_mod.diagnostic_no_fix_kind_word(reason.kind))
             no_fix["next"] = Dyn.Text(reason.next)
             object["no_fix_reason"] = Dyn.Object(no_fix)
         }
@@ -555,22 +556,22 @@ ReportEnvelope: struct {
         object["cause"] = Dyn.Array(causes)
         object["clears"] = Dyn.Int(self.clears)
         if self.extension == {
-            .Val(extension) -> { report_extension_fields(^object, extension) }
+            .Val(extension) -> { extension_fields(^object, extension) }
             .None -> {}
         }
         Dyn.Object(object)
     }
 
-    json: fn(self) -> String ReportError! { report_json(self.to_tree())! }
+    json: fn(self) -> String Error2! { json2(self.to_tree())! }
 
-    json_line: fn(self) -> String ReportError! {
+    json_line: fn(self) -> String Error2! {
         text: self.json() !! return Err(err)
         Ok("{text}\n")
     }
 }
 
 // The extension's fields, appended after `clears`.
-report_extension_fields: fn(object: ^[String:Dyn], extension: ReportExtension) {
+extension_fields: fn(object: ^[String:Dyn], extension: Extension) {
     if extension == {
         .Crypto(crypto_ext) -> {
             object["reason"] = Dyn.Text(crypto_ext.reason)
@@ -585,7 +586,7 @@ report_extension_fields: fn(object: ^[String:Dyn], extension: ReportExtension) {
             }
         }
         .BuildError(report) -> {
-            object["build_error"] = report_status_value_parse(report) !! panic("a build-error extension is a rendered JSON document")
+            object["build_error"] = status_value_parse(report) !! panic("a build-error extension is a rendered JSON document")
         }
     }
 }

@@ -1,109 +1,34 @@
 // General codec-trait (`OwnedContract.Codec`: `Encode` / `Decode`) satisfaction
 // and checked-type lookup.
-use jet_foundation.[
-    Interner,
-    InternerDelta,
-    ModuleID,
-    TField,
-    TTypeDef,
-    TYPE_ID_STRING,
-    TagMarker,
-    TypeID,
-    module_is_none,
-    sema_reserved_type_name,
-    symbol_key_leaf,
-    symbol_key_names,
-    type_name,
-    type_written_head,
-    types_syntax,
-    types_view,
-]
-
-SemaCodecDirection: enum {
-    Encode,
-    Decode,
-}
-
-sema_codec_trait_name: fn(direction: SemaCodecDirection) -> String {
-    if direction == SemaCodecDirection.Encode { "Encode" } else { "Decode" }
-}
-
-// A compiler- or template-generated internal field (prefixed with `__`).
-sema_field_is_synthetic: fn(name: String) -> Bool {
-    name.starts_with("__")
-}
-
-sema_checked_type_row: fn(type_delta: ^[InternerDelta], environment: SemaScopeEnvironment, program: SemaProgramTables, name: String) -> Int? {
-    sema_checked_type_row_in(^type_delta, environment, program, environment.module_identity, name)
+use foundation: jet_foundation.common
+use {
+    checked_mod: jet_foundation.checked_mod
+    collections: jet_foundation.collections
+    declarations_mod: jet_foundation.declarations_mod
+    names: jet_foundation.names
+    owned_traits: jet_foundation.owned_traits
 }
 
 // The checked declaration row `name` names as module `module_identity` reads it.
-sema_checked_type_row_in: fn(type_delta: ^[InternerDelta], environment: SemaScopeEnvironment, program: SemaProgramTables, module_identity: ModuleID, name: String) -> Int? {
+checked_type_row_in: fn(type_delta: ^[foundation.InternerDelta], environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, module_identity: names.ModuleID, name: String) -> Int? {
     graph: program.registration_graph
     // Snapshot: an empty graph resolves no name, so the program's own checked
     // rows answer by key or leaf name.
-    if graph.mode == .Snapshot { return sema_checked_type_row_named(program, name) }
-    resolved: sema_type_graph_lookup_symbol(^type_delta, graph, module_identity, name) ?? return None
-    sema_scope_checked_type_row(environment, program, resolved.target_module_identity, sema_resolved_name(graph, resolved))
+    if graph.mode == .Snapshot { return shared3.checked_type_row_named(program, name) }
+    resolved: shared3.type_graph_lookup_symbol(^type_delta, graph, module_identity, name) ?? return None
+    shared3.scope_checked_type_row(environment, program, resolved.target_module_identity, shared3.resolved_name2(graph, resolved))
 }
 
-// The checked type row whose key (`module.Name`) is `name`, or whose leaf name is `name`.
-sema_checked_type_row_named: fn(program: SemaProgramTables, name: String) -> Int? {
-    leaf: symbol_key_leaf(name)
-    loop (row, definition) in program.checked_types {
-        if definition.key == name || (definition.name == leaf && name == leaf) {
-            return Val(row)
-        }
-    }
-    None
-}
-
-sema_type_mentions_parameter: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID, name: String) -> Bool {
-    if types_view(type_table, type_delta, ty) == {
-        .Never -> "Never" == name
-        .Named(candidate) -> candidate == name
-        .List(inner) | .Shared(inner) | .Option(inner) | .FixedList(inner, _) | .InlineRange(inner, _, _) | .Tagged(_, inner) | .Case(_, inner) -> sema_type_mentions_parameter(type_table, type_delta, inner, name)
-        .Map(key, _, value) | .Result(key, value) -> sema_type_mentions_parameter(type_table, type_delta, key, name) || sema_type_mentions_parameter(type_table, type_delta, value, name)
-        .Tuple(fields) -> {
-            loop field in fields {
-                if sema_type_mentions_parameter(type_table, type_delta, field.ty, name) { return true }
-            }
-            false
-        }
-        .Union(members) -> {
-            loop member in members {
-                if sema_type_mentions_parameter(type_table, type_delta, member, name) { return true }
-            }
-            false
-        }
-        .Apply(_, args) -> {
-            loop arg in args {
-                if sema_type_mentions_parameter(type_table, type_delta, arg, name) { return true }
-            }
-            false
-        }
-        .Quantity(base, _) -> sema_type_mentions_parameter(type_table, type_delta, base, name)
-        .Int | .Float | .Bool | .String | .Char | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .IntN(_, _) | .Float32 | .Measure(_) -> false
-    }
-}
-
-sema_codec_trait_implementation: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, definition: TTypeDef, direction: SemaCodecDirection) -> Bool {
-    if definition.derives.contains(sema_codec_trait_name(direction)) || definition.derives.contains("Codable") {
-        return true
-    }
-    sema_codec_trait_impl_rows(program.registration_graph, definition.module_identity, definition.name, sema_codec_trait_name(direction))
-}
-
-priv sema_codec_registered_implementation: fn(type_delta: ^[InternerDelta], program: SemaProgramTables, module_identity: ModuleID, name: String, direction: SemaCodecDirection) -> Bool {
+priv sema_codec_registered_implementation: fn(type_delta: ^[foundation.InternerDelta], program: shared3.ProgramTables, module_identity: names.ModuleID, name: String, direction: foundation.TSerdeCodec) -> Bool {
     graph: program.registration_graph
     // Snapshot: an empty graph holds no impl row to register the codec.
     if graph.mode == .Snapshot { return false }
-    wanted: sema_codec_trait_name(direction)
-    if sema_type_graph_lookup_symbol(^type_delta, graph, module_identity, name) == .Val(resolved) {
-        return sema_codec_trait_impl_rows(graph, resolved.target_module_identity, sema_resolved_name(graph, resolved), wanted)
+    wanted: checked_mod.builtin_codec_trait_name(direction)
+    if shared3.type_graph_lookup_symbol(^type_delta, graph, module_identity, name) == .Val(resolved) {
+        return sema_codec_trait_impl_rows(graph, resolved.target_module_identity, shared3.resolved_name2(graph, resolved), wanted)
     }
-    leaf: symbol_key_leaf(name)
-    owners: sema_registration_source_impl_owners(graph, leaf) ?? return false
+    leaf: foundation.symbol_key_leaf(name)
+    owners: shared3.registration_source_impl_owners(graph, leaf) ?? return false
     loop owner_index in owners {
         if sema_codec_trait_impl_rows(graph, graph.modules[owner_index].module_identity, leaf, wanted) {
             return true
@@ -112,13 +37,13 @@ priv sema_codec_registered_implementation: fn(type_delta: ^[InternerDelta], prog
     false
 }
 
-priv sema_codec_trait_impl_rows: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, name: String, wanted: String) -> Bool {
+priv sema_codec_trait_impl_rows: fn(graph: shared3.RegistrationGraph, module_identity: names.ModuleID, name: String, wanted: String) -> Bool {
     loop module_row_index in 0..<graph.modules.len() {
         loop implementation_index in 0..<graph.modules[module_row_index].impls.len() {
             trait_name: graph.modules[module_row_index].impls[implementation_index].trait_name ?? skip
-            if symbol_key_leaf(trait_name) != wanted { skip }
+            if foundation.symbol_key_leaf(trait_name) != wanted { skip }
             ^target_module: graph.modules[module_row_index].impls[implementation_index].target_module_identity
-            if module_is_none(target_module) {
+            if names.module_is_none(target_module) {
                 target_module = graph.modules[module_row_index].impls[implementation_index].source_module_identity
             }
             if target_module == module_identity && graph.modules[module_row_index].impls[implementation_index].target_type_name == name {
@@ -126,36 +51,36 @@ priv sema_codec_trait_impl_rows: fn(graph: SemaRegistrationGraph, module_identit
             }
         }
     }
-    module_index: sema_registration_module_index(graph, module_identity) ?? return false
+    module_index: shared3.registration_module_index2(graph, module_identity) ?? return false
     loop nominal_index in 0..<graph.modules[module_index].nominals.len() {
         if graph.modules[module_index].nominals[nominal_index].symbol.name != name { skip }
         if graph.modules[module_index].nominals[nominal_index].source == .SourceAST(item) {
-            loop block in sema_registration_item_trait_blocks(item) {
-                if symbol_key_leaf(sema_graph_name_text(graph, block.trait_name)) == wanted { return true }
+            loop block in shared3.registration_item_trait_blocks(item) {
+                if foundation.symbol_key_leaf(shared3.graph_name_text(graph, block.trait_name)) == wanted { return true }
             }
         }
     }
     false
 }
 
-priv sema_codec_generic_bound: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, name: String, direction: SemaCodecDirection) -> Bool {
+priv sema_codec_generic_bound: fn(environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, name: String, direction: foundation.TSerdeCodec) -> Bool {
     loop parameter in environment.generic_params {
         if parameter.name != name { skip }
-        codec: sema_codec_trait_name(direction)
+        codec: checked_mod.builtin_codec_trait_name(direction)
         if parameter.bounds.len() > 0 {
             loop bound in parameter.bounds {
-                if symbol_key_names(sema_program_symbol_key(program, bound), codec) { return true }
+                if foundation.symbol_key_names(shared3.program_symbol_key(program, bound), codec) { return true }
             }
         }
     }
     false
 }
 
-priv sema_codec_field_reaches_wire: fn(type_table: Interner, type_delta: [InternerDelta], field: TField, param: String) -> Bool {
-    !field.skip && sema_type_mentions_parameter(type_table, type_delta, field.ty, param)
+priv sema_codec_field_reaches_wire: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], field: declarations_mod.TField, param: String) -> Bool {
+    !field.skip && shared3.type_mentions_parameter(type_table, type_delta, field.ty, param)
 }
 
-priv sema_codec_definition_reaches_parameter: fn(type_table: Interner, type_delta: [InternerDelta], definition: TTypeDef, param: String) -> Bool {
+priv sema_codec_definition_reaches_parameter: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], definition: foundation.TTypeDef, param: String) -> Bool {
     if definition.kind == {
         .Struct(fields, _) -> {
             loop field in fields {
@@ -166,7 +91,7 @@ priv sema_codec_definition_reaches_parameter: fn(type_table: Interner, type_delt
             loop variant in variants {
                 if variant.payload == {
                     .Single(ty) -> {
-                        if sema_type_mentions_parameter(type_table, type_delta, ty, param) { return true }
+                        if shared3.type_mentions_parameter(type_table, type_delta, ty, param) { return true }
                     }
                     .Named(fields) -> {
                         loop field in fields {
@@ -177,19 +102,19 @@ priv sema_codec_definition_reaches_parameter: fn(type_table: Interner, type_delt
                 }
             }
         }
-        .Distinct(base, _) | .Alias(base) -> return sema_type_mentions_parameter(type_table, type_delta, base, param)
+        .Distinct(base, _) | .Alias(base) -> return shared3.type_mentions_parameter(type_table, type_delta, base, param)
         .UnitFamily(_, _) -> {}
     }
     false
 }
 
-priv sema_codec_apply_head: fn(type_delta: ^[InternerDelta], environment: SemaScopeEnvironment, program: SemaProgramTables, module_identity: ModuleID, name: String, args: [TypeID], direction: SemaCodecDirection) -> Bool {
-    row: sema_checked_type_row_in(^type_delta, environment, program, module_identity, name) ?? return false
-    if !sema_codec_trait_implementation(environment, program, program.checked_types[row], direction) { return false }
+priv sema_codec_apply_head: fn(type_delta: ^[foundation.InternerDelta], environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, module_identity: names.ModuleID, name: String, args: [foundation.TypeID], direction: foundation.TSerdeCodec) -> Bool {
+    row: checked_type_row_in(^type_delta, environment, program, module_identity, name) ?? return false
+    if !shared3.codec_trait_implementation(environment, program, program.checked_types[row], direction) { return false }
     if program.checked_types[row].generic_params.len() == 0 { return args.len() == 0 }
     if args.len() != program.checked_types[row].generic_params.len() { return false }
     loop (index, parameter) in program.checked_types[row].generic_params {
-        if sema_codec_definition_reaches_parameter(program.registration_graph.interner, type_delta, program.checked_types[row], parameter.name) && !sema_codec_trait_satisfied_in(^type_delta, environment, program, module_identity, args[index], direction) {
+        if sema_codec_definition_reaches_parameter(program.registration_graph.interner, type_delta, program.checked_types[row], parameter.name) && !codec_trait_satisfied_in(^type_delta, environment, program, module_identity, args[index], direction) {
             return false
         }
     }
@@ -202,48 +127,30 @@ priv sema_codec_apply_head: fn(type_delta: ^[InternerDelta], environment: SemaSc
 // that name, which answers from its own row, and an incomplete graph that
 // has not shown the impl yet. A snapshot holds no Core impl rows, so it reads
 // the owner rule alone (sema_data_trait_owner).
-priv sema_codec_data_tree: fn(type_delta: ^[InternerDelta], program: SemaProgramTables, module_identity: ModuleID, resolved: TypeID, name: String, direction: SemaCodecDirection) -> Bool? {
-    if !sema_data_is_dyn_name(name) { return None }
+priv sema_codec_data_tree: fn(type_delta: ^[foundation.InternerDelta], program: shared3.ProgramTables, module_identity: names.ModuleID, resolved: foundation.TypeID, name: String, direction: foundation.TSerdeCodec) -> Bool? {
+    if !shared3.data_is_dyn_name(name) { return None }
     graph: program.registration_graph
-    codec: sema_codec_trait_name(direction)
+    codec: checked_mod.builtin_codec_trait_name(direction)
     // Snapshot: an empty graph holds no Core impl row, so the owner rule alone
     // answers.
-    if graph.mode == .Snapshot { return Val(sema_data_trait_owner(name, codec) != None) }
-    if sema_type_resolve_nominal_row_at(^type_delta, graph, resolved, sema_type_module_row(graph, module_identity)) != None {
+    if graph.mode == .Snapshot { return Val(shared3.data_trait_owner(name, codec) != None) }
+    if shared3.type_resolve_nominal_row_at(^type_delta, graph, resolved, shared3.type_module_row(graph, module_identity)) != None {
         return None
     }
-    sema_data_tree_implements(graph, name, codec)
+    shared3.data_tree_implements(graph, name, codec)
 }
 
-sema_codec_trait_satisfied: fn(type_delta: ^[InternerDelta], environment: SemaScopeEnvironment, program: SemaProgramTables, ty: TypeID, direction: SemaCodecDirection) -> Bool {
-    sema_codec_trait_satisfied_in(^type_delta, environment, program, environment.module_identity, ty, direction)
-}
-
-// Whether `marker` is the `#Secret` value-tag marker.
-sema_codec_is_secret_tag: fn(marker: TagMarker) -> Bool {
-    if marker == .User(name) { name == "Secret" } else { false }
-}
-
-sema_codec_trait_stored_satisfied: fn(type_delta: ^[InternerDelta], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, ty: TypeID, direction: SemaCodecDirection) -> Bool {
-    if types_view(program.registration_graph.interner, type_delta, ty) == .Tagged(marker, inner) {
-        if sema_codec_is_secret_tag(marker) {
-            return sema_codec_trait_satisfied(^type_delta, environment, program, inner, direction)
-        }
-    }
-    sema_codec_trait_satisfied(^type_delta, environment, program, ty, direction)
-}
-
-sema_codec_trait_satisfied_in: fn(type_delta: ^[InternerDelta], environment: SemaScopeEnvironment, program: SemaProgramTables, module_identity: ModuleID, ty: TypeID, direction: SemaCodecDirection) -> Bool {
+codec_trait_satisfied_in: fn(type_delta: ^[foundation.InternerDelta], environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, module_identity: names.ModuleID, ty: foundation.TypeID, direction: foundation.TSerdeCodec) -> Bool {
     graph: program.registration_graph
-    resolved: sema_type_resolve_declared_with_generics(^type_delta, graph, ty, module_identity, environment.generic_params)
-    sema_codec_demand_type(graph, type_delta, sema_codec_trait_name(direction), resolved)
-    return if types_view(program.registration_graph.interner, type_delta, resolved) == {
+    resolved: shared3.type_resolve_declared_with_generics(^type_delta, graph, ty, module_identity, environment.generic_params)
+    shared3.codec_demand_type(graph, type_delta, checked_mod.builtin_codec_trait_name(direction), resolved)
+    return if foundation.types_view(program.registration_graph.interner, type_delta, resolved) == {
         .Int | .Float | .Bool | .String | .Char | .Float32 | .IntN(_, _) | .InlineRange(_, _, _) -> true
-        .List(inner) | .Option(inner) | .Shared(inner) | .FixedList(inner, _) -> sema_codec_trait_satisfied_in(^type_delta, environment, program, module_identity, inner, direction)
-        .Map(key, _, value) -> key == TYPE_ID_STRING && sema_codec_trait_satisfied_in(^type_delta, environment, program, module_identity, value, direction)
+        .List(inner) | .Option(inner) | .Shared(inner) | .FixedList(inner, _) -> codec_trait_satisfied_in(^type_delta, environment, program, module_identity, inner, direction)
+        .Map(key, _, value) -> key == foundation.TYPE_ID_STRING && codec_trait_satisfied_in(^type_delta, environment, program, module_identity, value, direction)
         .Union(members) -> {
             loop member in members {
-                if !sema_codec_trait_satisfied_in(^type_delta, environment, program, module_identity, member, direction) {
+                if !codec_trait_satisfied_in(^type_delta, environment, program, module_identity, member, direction) {
                     return false
                 }
             }
@@ -251,41 +158,130 @@ sema_codec_trait_satisfied_in: fn(type_delta: ^[InternerDelta], environment: Sem
         }
         .Tagged(_, _) | .Case(_, _) -> false
         .Named(_) | .Never -> {
-            name: type_written_head(types_syntax(program.registration_graph.interner, type_delta, resolved))
+            name: foundation.type_written_head(foundation.types_syntax(program.registration_graph.interner, type_delta, resolved))
             if sema_codec_data_tree(^type_delta, program, module_identity, resolved, name, direction) == .Val(found) { return found }
             if sema_codec_generic_bound(environment, program, name, direction) { return true }
-            row: sema_checked_type_row_in(^type_delta, environment, program, module_identity, name) ?? return sema_codec_registered_implementation(^type_delta, program, module_identity, name, direction)
-            sema_codec_trait_implementation(environment, program, program.checked_types[row], direction)
+            row: checked_type_row_in(^type_delta, environment, program, module_identity, name) ?? return sema_codec_registered_implementation(^type_delta, program, module_identity, name, direction)
+            shared3.codec_trait_implementation(environment, program, program.checked_types[row], direction)
         }
         .Apply(name, args) -> sema_codec_apply_head(^type_delta, environment, program, module_identity, name, args, direction)
         .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .Quantity(_, _) | .Measure(_) -> false
     }
 }
 
+shared3: module {
+// A family marker that supplies the complete wire contract. The owned-trait
+// registry, not the spelling of a Core marker, determines its members.
+codec_family_marker: fn(name: String) -> Bool {
+    family: owned_traits.owned_trait_family(name)
+    if family.len() == 0 { return false }
+    loop codec in foundation.owned_trait_codec_names() {
+        if !family.contains(codec) { return false }
+    }
+    true
+}
+
+// A compiler- or template-generated internal field (prefixed with `__`).
+field_is_synthetic: fn(name: String) -> Bool {
+    name.starts_with("__")
+}
+
+checked_type_row: fn(type_delta: ^[foundation.InternerDelta], environment: ScopeEnvironment, program: ProgramTables, name: String) -> Int? {
+    checked_type_row_in(^type_delta, environment, program, environment.module_identity, name)
+}
+
+// The checked type row whose key (`module.Name`) is `name`, or whose leaf name is `name`.
+checked_type_row_named: fn(program: ProgramTables, name: String) -> Int? {
+    leaf: foundation.symbol_key_leaf(name)
+    loop (row, definition) in program.checked_types {
+        if definition.key == name || (definition.name == leaf && name == leaf) {
+            return Val(row)
+        }
+    }
+    None
+}
+
+type_mentions_parameter: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID, name: String) -> Bool {
+    if foundation.types_view(type_table, type_delta, ty) == {
+        .Never -> "Never" == name
+        .Named(candidate) -> candidate == name
+        .List(inner) | .Shared(inner) | .Option(inner) | .FixedList(inner, _) | .InlineRange(inner, _, _) | .Tagged(_, inner) | .Case(_, inner) -> type_mentions_parameter(type_table, type_delta, inner, name)
+        .Map(key, _, value) | .Result(key, value) -> type_mentions_parameter(type_table, type_delta, key, name) || type_mentions_parameter(type_table, type_delta, value, name)
+        .Tuple(fields) -> {
+            loop field in fields {
+                if type_mentions_parameter(type_table, type_delta, field.ty, name) { return true }
+            }
+            false
+        }
+        .Union(members) -> {
+            loop member in members {
+                if type_mentions_parameter(type_table, type_delta, member, name) { return true }
+            }
+            false
+        }
+        .Apply(_, args) -> {
+            loop arg in args {
+                if type_mentions_parameter(type_table, type_delta, arg, name) { return true }
+            }
+            false
+        }
+        .Quantity(base, _) -> type_mentions_parameter(type_table, type_delta, base, name)
+        .Int | .Float | .Bool | .String | .Char | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .IntN(_, _) | .Float32 | .Measure(_) -> false
+    }
+}
+
+codec_trait_implementation: fn(environment: ScopeEnvironment, program: ProgramTables, definition: foundation.TTypeDef, direction: foundation.TSerdeCodec) -> Bool {
+    name: checked_mod.builtin_codec_trait_name(direction)
+    if definition.derives.contains(name) { return true }
+    if !definition.derives.is_empty() && foundation.owned_trait(name) == .Val(trait_row) {
+        if trait_row.auto_derive_family == .Val(family) && definition.derives.contains(family) { return true }
+    }
+    sema_codec_trait_impl_rows(program.registration_graph, definition.module_identity, definition.name, name)
+}
+
+codec_trait_satisfied: fn(type_delta: ^[foundation.InternerDelta], environment: ScopeEnvironment, program: ProgramTables, ty: foundation.TypeID, direction: foundation.TSerdeCodec) -> Bool {
+    codec_trait_satisfied_in(^type_delta, environment, program, environment.module_identity, ty, direction)
+}
+
+// Whether `marker` is the `#Secret` value-tag marker.
+codec_is_secret_tag: fn(marker: foundation.TagMarker) -> Bool {
+    if marker == .User(name) { name == "Secret" } else { false }
+}
+
+codec_trait_stored_satisfied: fn(type_delta: ^[foundation.InternerDelta], program: ProgramTables, environment: ScopeEnvironment, check: BodyCheck, ty: foundation.TypeID, direction: foundation.TSerdeCodec) -> Bool {
+    if foundation.types_view(program.registration_graph.interner, type_delta, ty) == .Tagged(marker, inner) {
+        if codec_is_secret_tag(marker) {
+            return codec_trait_satisfied(^type_delta, environment, program, inner, direction)
+        }
+    }
+    codec_trait_satisfied(^type_delta, environment, program, ty, direction)
+}
+
 // Reserved literal types whose Core source implements `Encode` / `Decode`
 // (`Decimal` in core.math, `Duration` in core.time), so compiler-owned-type
 // rejection paths do not treat them as non-codable built-ins like `Bytes`.
-sema_codec_builtin_type_name: fn(name: String) -> Bool {
+codec_builtin_type_name: fn(name: String) -> Bool {
     name == "Decimal" || name == "Duration"
 }
 
-sema_codec_trait_shape_fix: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID, codec: String) -> String? {
-    if types_view(type_table, type_delta, ty) == {
+codec_trait_shape_fix: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID, codec: String) -> String? {
+    if foundation.types_view(type_table, type_delta, ty) == {
         .Map(key, _, value) -> {
-            if key != TYPE_ID_STRING {
-                keyed: "[{type_name(types_syntax(type_table, type_delta, TYPE_ID_STRING))}:{type_name(types_syntax(type_table, type_delta, value))}]"
+            if key != foundation.TYPE_ID_STRING {
+                keyed: "[{foundation.type_name(foundation.types_syntax(type_table, type_delta, foundation.TYPE_ID_STRING))}:{foundation.type_name(foundation.types_syntax(type_table, type_delta, value))}]"
                 return Val("a map's keys are text on the wire, so only a map keyed by `String` has `{codec}`: use `{keyed}` and convert each key to and from its text")
             }
-            return sema_codec_trait_shape_fix(type_table, type_delta, value, codec)
+            return codec_trait_shape_fix(type_table, type_delta, value, codec)
         }
-        .List(inner) | .Option(inner) | .Shared(inner) | .FixedList(inner, _) -> return sema_codec_trait_shape_fix(type_table, type_delta, inner, codec)
+        .List(inner) | .Option(inner) | .Shared(inner) | .FixedList(inner, _) -> return codec_trait_shape_fix(type_table, type_delta, inner, codec)
         .Named(_) | .Never -> {
-            name: type_written_head(types_syntax(type_table, type_delta, ty))
-            if sema_reserved_type_name(name) && !sema_codec_builtin_type_name(name) {
+            name: foundation.type_written_head(foundation.types_syntax(type_table, type_delta, ty))
+            if collections.sema_reserved_type_name(name) && !codec_builtin_type_name(name) {
                 return Val("`{name}` is built into the compiler without `{codec}`, and no impl can add it; convert the value to a type that has `{codec}` first")
             }
         }
         .Int | .Float | .Bool | .String | .Char | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
     None
+}
 }

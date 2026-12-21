@@ -4,129 +4,117 @@
 // diagnostic name.
 // MarkerRules validates the reason (L3103) and refuses `Jet.AllowReason`
 // (E0355); this pass only applies the allowance.
-use jet_foundation.[
-    ast_module_is_code,
-    ast_over_name_text,
-    NameTable,
-    DIAGNOSTIC_LINT,
-    Diagnostic,
-    Field,
-    Func,
-    Item,
-    MarkerHook,
-    Marker,
-    Program,
-    Span,
-    diagnostic_display_name,
-    ASTTables,
-    ast_expr_span,
-    ast_over_expr_field,
-    ast_over_expr_ident,
-    ast_over_expr_kind,
-]
-
-// One allowance in its module's aggregate coordinates, keyed by the source
-// file segment it sits in (the same key a located diagnostic carries).
-SemaLintAllowance: struct {
-    lint: String,
-    source_path: String,
-    source_offset: Int,
-    target: Span,
+use items: jet_foundation.items
+use {
+    foundation: jet_foundation.common
+    marker_hooks: jet_foundation.marker_hooks
+    names: jet_foundation.names
 }
 
-// The lint name an `#Allow` marker names (`Jet.UnusedParameter`), if it
-// is one.
-sema_lint_allowance_name: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, marker: Marker) -> String? {
-    if marker.args.len() == 0 || !sema_marker_is_hook(marker, MarkerHook.Allow) { return None }
-    if marker.args[0] == .Expr(expr) {
-        if ast_over_expr_kind(tables, own, expr) == .Field {
-            field_view: ast_over_expr_field(tables, own, expr)
-            base: field_view.base
-            member: field_view.member
-            if ast_over_expr_kind(tables, own, base) == .Ident { return Val("{ast_over_name_text(ast_names, own, ast_over_expr_ident(tables, own, base).name)}.{ast_over_name_text(ast_names, own, member)}") }
-        }
-    }
-    None
-}
-
-sema_lint_allowance_push: fn(ast_names: NameTable, tables: ASTTables, markers: [Marker], target: Span, segments: [SemaSourceSegment], allowances: ^[SemaLintAllowance]) {
+lint_allowance_push: fn(ast_names: names.NameTable, tables: foundation.ASTTables, markers: [foundation.Marker], target: foundation.Span, segments: [shared3.SourceSegment], allowances: ^[shared3.LintAllowance]) {
     loop marker in markers {
-        lint: sema_lint_allowance_name(ast_names, tables, tables, marker) ?? skip
-        location: sema_source_location_at(segments, target) ?? skip
-        allowances.push(SemaLintAllowance{lint: lint, source_path: location.source_path.copy(), source_offset: location.aggregate_start, target: target})
+        lint: shared3.lint_allowance_name(ast_names, tables, tables, marker) ?? skip
+        location: shared3.source_location_at(segments, target) ?? skip
+        allowances.push(shared3.LintAllowance{lint: lint, source_path: location.source_path.copy(), source_offset: location.aggregate_start, target: target})
     }
 }
 
-sema_lint_allowance_functions: fn(ast_names: NameTable, tables: ASTTables, functions: [Func], segments: [SemaSourceSegment], allowances: ^[SemaLintAllowance]) {
+lint_allowance_functions: fn(ast_names: names.NameTable, tables: foundation.ASTTables, functions: [foundation.Func], segments: [shared3.SourceSegment], allowances: ^[shared3.LintAllowance]) {
     loop function in functions {
-        sema_lint_allowance_push(ast_names, tables, function.markers, function.span, segments, ^allowances)
+        lint_allowance_push(ast_names, tables, function.markers, function.span, segments, ^allowances)
     }
 }
 
-priv sema_lint_allowance_fields: fn(ast_names: NameTable, tables: ASTTables, fields: [Field], segments: [SemaSourceSegment], allowances: ^[SemaLintAllowance]) {
+priv sema_lint_allowance_fields: fn(ast_names: names.NameTable, tables: foundation.ASTTables, fields: [foundation.Field], segments: [shared3.SourceSegment], allowances: ^[shared3.LintAllowance]) {
     loop field in fields {
         if field.serde_markers.len() == 0 { skip }
         ^end: field.ty_span.end
-        if field.computed == .Val(computed) { end = ast_expr_span(tables, computed).end }
-        if field.default == .Val(default) { end = ast_expr_span(tables, default).end }
-        sema_lint_allowance_push(ast_names, tables, field.serde_markers, Span{start: field.name_span.start, end: end}, segments, ^allowances)
+        if field.computed == .Val(computed) { end = foundation.ast_expr_span(tables, computed).end }
+        if field.default == .Val(default) { end = foundation.ast_expr_span(tables, default).end }
+        lint_allowance_push(ast_names, tables, field.serde_markers, foundation.Span{start: field.name_span.start, end: end}, segments, ^allowances)
     }
 }
 
-sema_lint_allowance_item: fn(ast_names: NameTable, tables: ASTTables, item: Item, segments: [SemaSourceSegment], allowances: ^[SemaLintAllowance]) {
+lint_allowance_item: fn(ast_names: names.NameTable, tables: foundation.ASTTables, item: foundation.Item, segments: [shared3.SourceSegment], allowances: ^[shared3.LintAllowance]) {
     if item == {
         .Func(function) -> {
-            sema_lint_allowance_push(ast_names, tables, function.markers, function.span, segments, ^allowances)
+            lint_allowance_push(ast_names, tables, function.markers, function.span, segments, ^allowances)
         }
         .Struct(definition) -> {
-            sema_lint_allowance_push(ast_names, tables, definition.type_markers, definition.span, segments, ^allowances)
+            lint_allowance_push(ast_names, tables, definition.type_markers, definition.span, segments, ^allowances)
             sema_lint_allowance_fields(ast_names, tables, definition.fields, segments, ^allowances)
-            sema_lint_allowance_functions(ast_names, tables, definition.methods, segments, ^allowances)
+            lint_allowance_functions(ast_names, tables, definition.methods, segments, ^allowances)
             loop implementation in definition.trait_impls {
-                sema_lint_allowance_functions(ast_names, tables, implementation.methods, segments, ^allowances)
+                lint_allowance_functions(ast_names, tables, implementation.methods, segments, ^allowances)
             }
         }
         .Enum(definition) -> {
-            sema_lint_allowance_push(ast_names, tables, definition.type_markers, definition.span, segments, ^allowances)
+            lint_allowance_push(ast_names, tables, definition.type_markers, definition.span, segments, ^allowances)
             sema_lint_allowance_fields(ast_names, tables, definition.fields, segments, ^allowances)
-            sema_lint_allowance_functions(ast_names, tables, definition.methods, segments, ^allowances)
+            lint_allowance_functions(ast_names, tables, definition.methods, segments, ^allowances)
             loop implementation in definition.trait_impls {
-                sema_lint_allowance_functions(ast_names, tables, implementation.methods, segments, ^allowances)
+                lint_allowance_functions(ast_names, tables, implementation.methods, segments, ^allowances)
             }
         }
         .Impl(implementation) -> {
-            sema_lint_allowance_functions(ast_names, tables, implementation.methods, segments, ^allowances)
+            lint_allowance_functions(ast_names, tables, implementation.methods, segments, ^allowances)
         }
         .Module(code_module) -> {
-            if ast_module_is_code(code_module) && code_module.body == .Val(body) {
-                loop nested in body { sema_lint_allowance_item(ast_names, tables, nested, segments, ^allowances) }
+            if items.ast_module_is_code(code_module) && code_module.body == .Val(body) {
+                loop nested in body { lint_allowance_item(ast_names, tables, nested, segments, ^allowances) }
             }
         }
         .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Comptime(_) -> {}
     }
 }
 
+shared3: module {
+// One allowance in its module's aggregate coordinates, keyed by the source
+// file segment it sits in (the same key a located diagnostic carries).
+LintAllowance: struct {
+    lint: String,
+    source_path: String,
+    source_offset: Int,
+    target: foundation.Span,
+}
+
+// The lint name an `#Allow` marker names (`Jet.UnusedParameter`), if it
+// is one.
+lint_allowance_name: fn(ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, marker: foundation.Marker) -> String? {
+    if marker.args.len() == 0 || !marker_is_hook(marker, marker_hooks.MarkerHook.Allow) { return None }
+    if marker.args[0] == .Expr(expr) {
+        if foundation.ast_over_expr_kind(tables, own, expr) == .Field {
+            field_view: foundation.ast_over_expr_field(tables, own, expr)
+            base: field_view.base
+            member: field_view.member
+            if foundation.ast_over_expr_kind(tables, own, base) == .Ident { return Val("{foundation.ast_over_name_text(ast_names, own, foundation.ast_over_expr_ident(tables, own, base).name)}.{foundation.ast_over_name_text(ast_names, own, member)}") }
+        }
+    }
+    None
+}
+
 // Every allowance a module's program writes: the statement rung is the
 // parser's applied rule with its statement target.
-sema_lint_allowances: fn(ast_names: NameTable, program: Program, segments: [SemaSourceSegment], allowances: ^[SemaLintAllowance]) {
+lint_allowances: fn(ast_names: names.NameTable, program: foundation.Program, segments: [SourceSegment], allowances: ^[LintAllowance]) {
     loop application in program.applied_rules {
         target: application.target ?? skip
-        sema_lint_allowance_push(ast_names, program.tables, [Marker]{application.marker.copy()}, target, segments, ^allowances)
+        lint_allowance_push(ast_names, program.tables, [foundation.Marker]{application.marker.copy()}, target, segments, ^allowances)
     }
-    loop item in program.items { sema_lint_allowance_item(ast_names, program.tables, item, segments, ^allowances) }
+    loop item in program.items { lint_allowance_item(ast_names, program.tables, item, segments, ^allowances) }
 }
 
 // Whether a located lint diagnostic falls inside an allowance for its lint.
-sema_lint_allowed: fn(diagnostic: Diagnostic, allowances: [SemaLintAllowance]) -> Bool {
-    if diagnostic.severity != DIAGNOSTIC_LINT || allowances.len() == 0 { return false }
+lint_allowed: fn(diagnostic: foundation.Diagnostic, allowances: [LintAllowance]) -> Bool {
+    if diagnostic.severity != foundation.LINT || allowances.len() == 0 { return false }
     span: diagnostic.span ?? return false
     path: diagnostic.source_path ?? return false
     offset: diagnostic.source_offset ?? return false
-    lint: diagnostic_display_name(diagnostic.code)
+    lint: foundation.diagnostic_display_name(diagnostic.code)
     loop allowance in allowances {
         if allowance.lint == lint && allowance.source_path == path && allowance.source_offset == offset && allowance.target.start <= span.start && span.end <= allowance.target.end {
             return true
         }
     }
     false
+}
 }

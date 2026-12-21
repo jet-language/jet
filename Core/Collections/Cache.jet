@@ -4,6 +4,11 @@
 // key's `==`, and `get`/`add` move the entry they touch to the newest end.
 // At capacity the oldest entry is evicted. Every operation is linear in the
 // number of entries, which `capacity` bounds.
+use {
+    builtin: jet_builtins
+    mem: core.mem
+    rt: jet.runtime.mem
+}
 
 /// A bounded least-recently-used (LRU) key-value cache.
 Cache: struct<K: Equatable, V> {
@@ -59,7 +64,7 @@ Cache: struct<K: Equatable, V> {
         if found < 0 { return None }
         entry: self.entries.remove(found, .Slot) ?? return None
         out: entry.value.copy()
-        self.entries.push(entry)
+        self.entries.push(^^entry)
         Val(out)
     }
 
@@ -74,7 +79,7 @@ Cache: struct<K: Equatable, V> {
         }
         if found < 0 { return None }
         entry: self.entries.remove(found, .Slot) ?? return None
-        Val(entry.value)
+        Val(entry.value.move())
     }
 
     /// Inserts or replaces `key`, marking it most recently used and evicting the least recently used entry at capacity.
@@ -88,8 +93,8 @@ Cache: struct<K: Equatable, V> {
         }
         if found >= 0 {
             entry: self.entries.remove(found, .Slot) ?? return None
-            old: entry.value
-            self.entries.push({key: entry.key, value: value})
+            old: entry.value.move()
+            self.entries.push({key: entry.key.move(), value: value})
             Val(old)
         } else {
             if self.limit <= 0 { return None }
@@ -125,6 +130,144 @@ impl Cache<K: [Equatable, Debug], V: Debug>.Debug {
     debug: fn(self) -> String {
         "(capacity,entries) {{ capacity: {self.limit}, entries: {self.entries:Debug} }}"
     }
+}
+
+// A memoized function has a zeroed six-word static cell. Word zero is the
+// fiber-aware mutex; the other words are private to this store. Its heap
+// buffer holds opaque, nonzero entry addresses in MRU-first order. Only the
+// function's generated code knows how to compare, copy and drop their values.
+priv MEMO_COUNT: 1
+priv MEMO_CAPACITY: 2
+priv MEMO_ENTRIES: 3
+priv MEMO_HITS: 4
+priv MEMO_MISSES: 5
+
+/// Caller guarantees: the locked store has `shift` initialized words and room for one more at `entries`
+priv __memo_prepend: fn(entries: I64, entry: I64, shift: I64) -[Raw]> {
+    if shift > I64{0} { mem.__word_move(entries, 1, 0, Int{shift}) }
+    mem.__word_write(entries, 0, entry)
+}
+
+// The caller holds the lock for the whole scan, including typed comparison.
+// Reaching the end once records the miss and ends the scan.
+#Builtin.Role(.MemoProbe) priv __memo_probe: fn(cell: I64, index: I64) -> I64 {
+    #Raw("the locked static cell owns count initialized entry words; the scan starts at zero") {
+        if index < mem.__word_read(cell, MEMO_COUNT) {
+            return mem.__word_read(mem.__word_read(cell, MEMO_ENTRIES), Int{index})
+        }
+        misses: mem.__word_read(cell, MEMO_MISSES)
+        mem.__word_write(cell, MEMO_MISSES, wrapping(misses + I64{1}))
+    }
+    I64{0}
+}
+
+#Builtin.Role(.MemoHitPromote) priv __memo_hit_promote: fn(cell: I64, index: I64) {
+    #Raw("the caller still holds the cell lock and just matched the entry at index") {
+        hits: mem.__word_read(cell, MEMO_HITS)
+        mem.__word_write(cell, MEMO_HITS, wrapping(hits + I64{1}))
+        if index > I64{0} {
+            entries: mem.__word_read(cell, MEMO_ENTRIES)
+            __memo_prepend(entries, mem.__word_read(entries, Int{index}), index)
+        }
+    }
+}
+
+// A full bounded store reuses the tail slot. Refusing an entry (including
+// allocation failure) hands it back for the same typed drop as an eviction.
+#Builtin.Role(.MemoFileEntry) priv __memo_file_entry: fn(cell: I64, entry: I64, bound: I64) -> I64 {
+    if bound == I64{0} { return entry }
+    base: Int{cell}
+    rt.cell_lock(base)
+    #Defer { rt.cell_unlock(base) }
+    ^evicted: I64{0}
+    #Raw("the locked static cell exclusively owns its heap buffer with count initialized words") {
+        count: mem.__word_read(cell, MEMO_COUNT)
+        ^entries: mem.__word_read(cell, MEMO_ENTRIES)
+        ^shift: count
+        if bound > I64{0} && count >= bound {
+            shift = wrapping(count - I64{1})
+            evicted = mem.__word_read(entries, Int{shift})
+        } else {
+            capacity: mem.__word_read(cell, MEMO_CAPACITY)
+            if count == capacity {
+                ^grown: if capacity > I64{0} { wrapping(capacity * I64{2}) } else { I64{8} }
+                if bound > I64{0} && grown > bound { grown = bound }
+                entries = mem.__word_grow(entries, Int{count}, Int{grown})
+                if entries == I64{0} { return entry }
+                mem.__word_write(cell, MEMO_CAPACITY, grown)
+                mem.__word_write(cell, MEMO_ENTRIES, entries)
+            }
+            mem.__word_write(cell, MEMO_COUNT, wrapping(count + I64{1}))
+        }
+        __memo_prepend(entries, entry, shift)
+    }
+    evicted
+}
+
+#Builtin.Role(.MemoSnapshot) priv __memo_snapshot: fn(cell: I64) -> {hits: I64, misses: I64, size: I64} {
+    #Raw("the caller holds the static cell lock across all three reads") {
+        return {
+            hits: mem.__word_read(cell, MEMO_HITS),
+            misses: mem.__word_read(cell, MEMO_MISSES),
+            size: mem.__word_read(cell, MEMO_COUNT),
+        }
+    }
+}
+
+// Reset visits each entry exactly once in scan order under the same lock.
+// The final call releases the buffer and clears all but the mutex.
+#Builtin.Role(.MemoResetTake) priv __memo_reset_take: fn(cell: I64, index: I64) -> I64 {
+    #Raw("the caller exclusively drains the locked cell from index zero through count without interruption") {
+        entries: mem.__word_read(cell, MEMO_ENTRIES)
+        if index < mem.__word_read(cell, MEMO_COUNT) {
+            return mem.__word_read(entries, Int{index})
+        }
+        mem.__word_free(entries)
+        mem.__word_write(cell, MEMO_COUNT, I64{0})
+        mem.__word_write(cell, MEMO_CAPACITY, I64{0})
+        mem.__word_write(cell, MEMO_ENTRIES, I64{0})
+        mem.__word_write(cell, MEMO_HITS, I64{0})
+        mem.__word_write(cell, MEMO_MISSES, I64{0})
+    }
+    I64{0}
+}
+
+#Test("Memo probes, promotes, evicts, grows and drains in MRU order") {
+    // The local cell is exclusively owned here; entries are opaque tokens.
+    ^storage: [I64#6]{I64{0}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}}
+    cell: wrapping(I64{mem.address_of(storage)})
+    assert_eq(__memo_snapshot(cell).size, I64{0})
+    assert_eq(__memo_probe(cell, I64{0}), I64{0})
+    assert_eq(__memo_file_entry(cell, I64{10}, I64{2}), I64{0})
+    assert_eq(__memo_file_entry(cell, I64{20}, I64{2}), I64{0})
+    assert_eq(__memo_probe(cell, I64{0}), I64{20})
+    assert_eq(__memo_probe(cell, I64{1}), I64{10})
+    __memo_hit_promote(cell, I64{1})
+    assert_eq(__memo_file_entry(cell, I64{30}, I64{2}), I64{20})
+    assert_eq(__memo_probe(cell, I64{0}), I64{30})
+    assert_eq(__memo_probe(cell, I64{1}), I64{10})
+    assert_eq(__memo_probe(cell, I64{2}), I64{0})
+    stats: __memo_snapshot(cell)
+    assert_eq(stats.size, I64{2})
+    assert_eq(stats.hits, I64{1})
+    assert_eq(stats.misses, I64{2})
+    assert_eq(__memo_reset_take(cell, I64{0}), I64{30})
+    assert_eq(__memo_reset_take(cell, I64{1}), I64{10})
+    assert_eq(__memo_reset_take(cell, I64{2}), I64{0})
+    assert_eq(__memo_reset_take(cell, I64{0}), I64{0})
+    empty: __memo_snapshot(cell)
+    assert_eq(empty.size, I64{0})
+    assert_eq(empty.hits, I64{0})
+    assert_eq(empty.misses, I64{0})
+    assert_eq(__memo_file_entry(cell, I64{10}, I64{0}), I64{10})
+    loop i in 0..<10 {
+        assert_eq(__memo_file_entry(cell, wrapping(I64{100 + i}), I64{-1}), I64{0})
+    }
+    assert_eq(__memo_snapshot(cell).size, I64{10})
+    loop i in 0..<10 {
+        assert_eq(__memo_reset_take(cell, wrapping(I64{i})), wrapping(I64{109 - i}))
+    }
+    assert_eq(__memo_reset_take(cell, I64{10}), I64{0})
 }
 
 #Test("Cache evicts the least recently used entry and keeps MRU-first keys") {

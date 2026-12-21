@@ -4,15 +4,6 @@ use {
     files: core.files
 }
 
-kit_steps_tool: fn(alternatives: String) -> String? {
-    loop name in alternatives.split("|") {
-        if name == "" { return None }
-        found: process.which(name)
-        if found != None { return found }
-    }
-    None
-}
-
 kit_steps_dll_suffix: fn() -> String {
     if sys.family() == "windows" { return ".dll" }
     name: sys.name()
@@ -23,6 +14,19 @@ kit_steps_dll_suffix: fn() -> String {
 kit_steps_exe_suffix: fn() -> String {
     if sys.family() == "windows" { return ".exe" }
     ""
+}
+
+// The probe runs one case may take before every draw named a port another run held.
+KIT_FREE_PORT_PROBES: 8
+
+common: module {
+kit_steps_tool: fn(alternatives: String) -> String? {
+    loop name in alternatives.split("|") {
+        if name == "" { return None }
+        found: process.which(name)
+        if found != None { return found }
+    }
+    None
 }
 
 // The host-dependent file-name suffix tokens: `{sys:dll-suffix}` and `{sys:exe-suffix}`.
@@ -54,7 +58,7 @@ kit_steps_host_triple: fn() -> String {
     "{arch}-unknown-{os}"
 }
 
-kit_steps_runtime_expand: fn(text: String, context: KitStepCtx, state: KitStepState) -> String? {
+kit_steps_runtime_expand: fn(text: String, context: StepCtx, state: StepState) -> String? {
     ^expanded: kit_steps_expand(text, context.env, context.work, context.scratch, state.built)
     // Inner loop bindings shadow outer ones: the newest binding of a name wins.
     count: state.bindings.len()
@@ -97,14 +101,14 @@ kit_steps_runtime_expand: fn(text: String, context: KitStepCtx, state: KitStepSt
     Val("{result}{rest}")
 }
 
-kit_steps_resolve_step: fn(original: KitStep, context: KitStepCtx, state: KitStepState) -> KitStep? {
+kit_steps_resolve_step: fn(original: Step, context: StepCtx, state: StepState) -> Step? {
     ^step: original
     ^conditional_env: false
     loop variable in original.environment {
         if variable.conditions.len() > 0 { conditional_env = true }
     }
     if conditional_env {
-        ^selected: [KitEnvVar]{}
+        ^selected: [EnvVar]{}
         loop variable in original.environment {
             if kit_steps_conditions(variable.conditions, context, state) {
                 selected.push(variable.copy())
@@ -158,7 +162,7 @@ kit_steps_resolve_step: fn(original: KitStep, context: KitStepCtx, state: KitSte
 }
 
 // Expands the subject paths of assertions against the captures known so far.
-kit_steps_resolve_assertions: fn(original: [KitAssertion], context: KitStepCtx, state: KitStepState) -> [KitAssertion]? {
+kit_steps_resolve_assertions: fn(original: [Assertion], context: StepCtx, state: StepState) -> [Assertion]? {
     ^assertions: original
     loop i in 0..<assertions.len() {
         // NonZ assertion conditions are selected after the command. Leave its
@@ -174,17 +178,17 @@ kit_steps_resolve_assertions: fn(original: [KitAssertion], context: KitStepCtx, 
     Val(assertions)
 }
 
-kit_steps_replacements: fn(original: [KitReplacement], context: KitStepCtx, state: KitStepState) -> [KitReplacement]? {
-    ^rules: [KitReplacement]{}
+kit_steps_replacements: fn(original: [Replacement], context: StepCtx, state: StepState) -> [Replacement]? {
+    ^rules: [Replacement]{}
     loop rule in original {
         from: if rule.literal_from { rule.from.copy() } else { kit_steps_runtime_expand(rule.from, context, state) ?? return None }
         if from == "" { return None }
-        rules.push(KitReplacement{from: from, to: rule.to.copy(), literal_from: rule.literal_from})
+        rules.push(Replacement{from: from, to: rule.to.copy(), literal_from: rule.literal_from})
     }
     Val(rules)
 }
 
-kit_steps_replace: fn(text: String, rules: [KitReplacement], context: KitStepCtx, state: KitStepState, normalized: Bool, source_name: String) -> String {
+kit_steps_replace: fn(text: String, rules: [Replacement], context: StepCtx, state: StepState, normalized: Bool, source_name: String) -> String {
     ^result: text
     loop rule in rules {
         ^from: rule.from.copy()
@@ -216,7 +220,7 @@ kit_steps_free_port_names: fn(text: String) -> [String]? {
 
 // Every free-port name the case uses: the ones its lines name, then the ones in the template files its
 // `write` and `send` steps expand, which the parser never reads.
-kit_steps_case_port_names: fn(context: KitStepCtx) -> [String] {
+kit_steps_case_port_names: fn(context: StepCtx) -> [String] {
     ^names: context.plan.free_ports.copy()
     loop step in context.plan.steps {
         if step.literal_input { skip }
@@ -230,9 +234,6 @@ kit_steps_case_port_names: fn(context: KitStepCtx) -> [String] {
     names
 }
 
-// The probe runs one case may take before every draw named a port another run held.
-KIT_FREE_PORT_PROBES: 8
-
 // One probe run reserves every port a case names: the probe draws them below the kernel's ephemeral range
 // and holds all its listeners until it has printed them, so the ports are distinct. Each port's host-wide
 // lock (kit_steps_host_port_path, which `host-port:` cases take too) goes to `locks`, which the caller holds
@@ -241,7 +242,7 @@ KIT_FREE_PORT_PROBES: 8
 // scratch, never in the shared tree, so parallel cases do not race on one build output. The ports go to
 // `ports`; a probe that fails is the row's verdict: TIMEOUT with its limit and the time it used when a
 // limit stopped it, else ERROR with its exit and first stderr line.
-kit_steps_free_ports: fn(context: KitStepCtx, count: Int, ports: ^[Int], locks: ^[files.FileLock]) -> KitVerdict? {
+kit_steps_free_ports: fn(context: StepCtx, count: Int, ports: ^[Int], locks: ^[files.FileLock]) -> Verdict? {
     directory: files.join(context.scratch, "free-port")
     files.create_dir_all(directory) !! return Val(kit_expect_verdict("ERROR", "free-port probe directory: {err:Debug}"))
     source: files.join(context.env.root, "Compiler/JetTestKit/Probes")
@@ -271,7 +272,7 @@ kit_steps_free_ports: fn(context: KitStepCtx, count: Int, ports: ^[Int], locks: 
         }
         ^held: false
         loop port in drawn {
-            if files.try_lock(kit_steps_host_port_path(port)) == {
+            if files.try_lock(steps_host_port_path(port)) == {
                 .Val(lock) -> locks.push(lock)
                 .None -> {
                     held = true
@@ -287,4 +288,5 @@ kit_steps_free_ports: fn(context: KitStepCtx, count: Int, ports: ^[Int], locks: 
         locks.clear()
     }
     Val(kit_expect_verdict("ERROR", "free-port probe: each of {KIT_FREE_PORT_PROBES} probes drew a port another run holds"))
+}
 }

@@ -19,7 +19,10 @@
 // bytes are checked before and after the suites. A child that dies by a signal,
 // times out or exits 124 or >= 128 is unsafe: every later row is BLOCKED.
 // verify-full.json is the receipt Tools/Release reads: its pin, the sha256 of
-// the jet it ran, its target and shard, and one row per scope.
+// the jet it ran, its target and shard, and one row per scope. Each testkit
+// suite and the registry run write their report or receipt under
+// <evidence>/runs/<run>/<scope>/, directories created for this run alone: an
+// existing name is refused, and no earlier report is read, cleared or replaced.
 use {
     crypto: core.crypto
     files: core.files
@@ -75,6 +78,13 @@ Ran: struct {
     output: String,
 }
 
+// A testkit row and, once its report passed, that report's validated planned
+// roster, held in memory: the report on disk is never reread.
+Judged: struct {
+    row: Row,
+    roster: [Dyn]?,
+}
+
 run: fn() {
     jet: process.env_nonempty("JET") ?? ""
     if jet == "" { return abort("verify-full: JET must name the admitted compiler binary") }
@@ -87,8 +97,8 @@ run: fn() {
     if inside(checkout, base) || inside(files.realpath("/tmp") !! "/tmp", base) {
         return abort("verify-full: scratch must be external and disk-backed")
     }
-    scratch: "{base}/jet-verify-{sys.pid()}-{time.unix_ns()}"
-    files.create_dir_all(scratch) !! return abort("verify-full: scratch `{scratch}` cannot be created: {err:Debug}")
+    run_name: "jet-verify-{sys.pid()}-{time.unix_ns()}"
+    scratch: fresh_dir(base, run_name) !! return abort("verify-full: scratch `{base}/{run_name}` cannot be created for this run alone: {err:Debug}")
     evidence_dir: process.env_nonempty("JET_CI_EVIDENCE_DIR") ?? "{scratch}/evidence"
     evidence: files.absolute(evidence_dir) !! return abort("verify-full: evidence directory `{evidence_dir}` cannot be resolved: {err:Debug}")
     if inside(checkout, evidence) {
@@ -123,7 +133,7 @@ run: fn() {
         Setting{name: "JET_CI_EVIDENCE_DIR", value: evidence.copy()},
         Setting{name: "NO_COLOR", value: "1"},
         Setting{name: "TERM", value: "dumb"},
-    }) { state.env.push(setting) }
+    }) { state.env.push(^^setting) }
 
     closeout: run_child(^state, "closeout-gate", [String]{binary.copy(), "{repo}/Tools/Agent/CloseoutGate.jet", "check"})
     record(^state, closeout.row)
@@ -164,26 +174,23 @@ run: fn() {
     }
     safety_ran: run_child(^state, "safety-gate", safety)
     record(^state, safety_ran.row)
-    checked_evidence: "{evidence}/checked-alloc"
-    files.create_dir_all(checked_evidence) !! return abort("verify-full: checked-alloc evidence directory `{checked_evidence}` cannot be created: {err:Debug}")
+    runs: "{evidence}/runs"
+    files.create_dir_all(runs) !! return abort("verify-full: report directory `{runs}` cannot be created: {err:Debug}")
+    reports: fresh_dir(runs, run_name) !! return abort("verify-full: report directory `{runs}/{run_name}` cannot be created for this run alone: {err:Debug}")
     head: state.pin.copy() ?? ""
     loop suite in suites {
         if suite != "registries" {
             // `jet test Compiler --profile <suite>` runs that corpus in process with
             // JET from this environment, stages its rows in memory and writes its
-            // case verdicts to $JET_CI_EVIDENCE_DIR/<suite>.json.
-            ^ran: run_child(^state, suite, [String]{binary.copy(), "test", "{root}/Compiler", "--profile", suite.copy(), "--color", "never"})
-            if ran.row.status == "PASS" {
-                testkit_verdict(^ran.row, "{evidence}/{suite}.json", binary, suite)
-            }
-            record(^state, ran.row)
+            // case verdicts to $JET_CI_EVIDENCE_DIR/<suite>.json, here the
+            // scope's own directory of this run.
+            normal_run: run_testkit(^state, suite, suite, reports, [String]{binary.copy(), "test", "{root}/Compiler", "--profile", suite.copy(), "--color", "never"}, checked: false, normal: None)
+            record(^state, normal_run.row)
             if suite == "golden" || suite == "cases" {
-                checked_scope: "{suite}-checked-alloc"
-                ^checked_ran: run_child_env(^state, checked_scope, [String]{binary.copy(), "test", "{root}/Compiler", "--profile", suite.copy(), "--checked-alloc", "--color", "never"}, [Setting]{Setting{name: "JET_CI_EVIDENCE_DIR", value: checked_evidence.copy()}})
-                if checked_ran.row.status == "PASS" {
-                    testkit_verdict(^checked_ran.row, "{checked_evidence}/{suite}.json", binary, suite)
-                }
-                record(^state, checked_ran.row)
+                // Only a verified normal roster, held in memory since its own
+                // verdict, can show the checked one shrank.
+                checked_run: run_testkit(^state, "{suite}-checked-alloc", suite, reports, [String]{binary.copy(), "test", "{root}/Compiler", "--profile", suite.copy(), "--checked-alloc", "--color", "never"}, checked: true, normal: normal_run.roster)
+                record(^state, checked_run.row)
             }
             skip
         }
@@ -199,7 +206,11 @@ run: fn() {
             record(^state, blocked_row("registries", "prerequisite registry-manifest did not pass", "{evidence}/registries.log"))
             skip
         }
-        receipt: "{evidence}/registries.json"
+        receipt_dir: fresh_dir(reports, "registries") !! {
+            record(^state, refused_row("registries", "{reports}/registries", "{err:Debug}", "{evidence}/registries.log"))
+            skip
+        }
+        receipt: "{receipt_dir}/registries.json"
         ^ran: run_child(^state, "registries", [String]{binary.copy(), "{root}/Tools/Agent/CompilerRegistries.jet", "run", "--jet", binary.copy(), "--manifest", manifest.copy(), "--receipt", receipt.copy()})
         if ran.row.status == "PASS" {
             registry_verdict(^ran.row, manifest, Val(receipt), head, root, binary)
@@ -301,6 +312,22 @@ run_child_env: fn(state: ^Verify, scope: String, argv: [String], extra_env: [Set
     Ran{row: row, output: receipt.output.copy()}
 }
 
+// Run testkit child `scope` of `suite` with JET_CI_EVIDENCE_DIR set to a
+// directory created for that scope alone under this run's `reports`, then
+// judge the report it wrote there. No earlier report can stand in for one an
+// exit-zero child never wrote, and none is touched. A checked run is also held
+// to `normal`, its suite's verified normal roster.
+run_testkit: fn(state: ^Verify, scope: String, suite: String, reports: String, argv: [String], checked: Bool, normal: [Dyn]?) -[Env, Exec, FS, IO, Time, Time.Wait]> Judged {
+    log: "{state.evidence}/{scope}.log"
+    if state.unsafe != "" { return Judged{row: blocked_row(scope, state.unsafe, log), roster: None} }
+    dir: fresh_dir(reports, scope) !! return Judged{row: refused_row(scope, "{reports}/{scope}", "{err:Debug}", log), roster: None}
+    ^ran: run_child_env(^state, scope, argv, [Setting]{Setting{name: "JET_CI_EVIDENCE_DIR", value: dir.copy()}})
+    if ran.row.status != "PASS" { return Judged{row: ran.row.copy(), roster: None} }
+    roster: testkit_verdict(^ran.row, "{dir}/{suite}.json", state.binary, suite, checked: checked)
+    if checked { checked_roster_verdict(^ran.row, normal, roster, suite) }
+    Judged{row: ran.row.copy(), roster: roster}
+}
+
 // Pin the source: to the commit of an inherited ../source.manifest.json, or to
 // HEAD exported through ProofSource.jet, whose output becomes the source.
 pin_source: fn(state: ^Verify) -[Env, Exec, FS, IO, Time, Time.Wait]> Bool {
@@ -337,13 +364,25 @@ shard_suites: fn(state: Verify) -[Env, Exec, FS, IO, Time, Time.Wait]> [String] 
     ^suites: [String]{}
     loop line in receipt.output.split("\n") {
         if line == "" { skip }
-        if line.starts_with("-") || line.contains(" ") || suites.contains(line) {
+        if !plain_name(line) || suites.contains(line) {
             return abort("verify-full: invalid native suite inventory row `{line}`")
         }
         suites.push(line.copy())
     }
     if suites.len() == 0 { return abort("verify-full: empty native suite inventory") }
     suites
+}
+
+// A suite name usable as a scope, log name and directory name: lowercase
+// letters, digits, `_` and `-`, not leading with `-`. A path such as `..` or
+// `a/b` is refused.
+plain_name: fn(name: String) -> Bool {
+    if name == "" || name.starts_with("-") { return false }
+    loop byte in name.bytes() {
+        code: Int{byte}
+        if !((code >= 97 && code <= 122) || (code >= 48 && code <= 57) || code == 95 || code == 45) { return false }
+    }
+    true
 }
 
 check_pin: fn(state: ^Verify, scope: String) -[FS, Exec, IO]> Bool {
@@ -416,21 +455,243 @@ read_document: fn(path: String) -[FS]> Dyn? {
     Val(tree)
 }
 
+// Create `{parent}/{name}` for this run alone and answer its path. An existing
+// name is refused (IOError.AlreadyExists), never reused, cleared or replaced.
+fresh_dir: fn(parent: String, name: String) -[FS]> String IOError! {
+    folder: files.open_directory(parent) !! return Err(err)
+    _: folder.create_directory(name) !! return Err(err)
+    Ok("{parent}/{name}")
+}
+
+// The FAIL row of child `scope`, which never ran: its private directory `dir`
+// could not be created for this run alone. Nothing already there is touched.
+refused_row: fn(scope: String, dir: String, why: String, log: String) -[FS, Exec, IO]> Row {
+    reason: "private directory `{dir}` cannot be created for this run alone: {why}"
+    files.write(log, "{reason}\n") !! return abort("verify-full: `{log}` cannot be written: {err:Debug}")
+    Row{scope: scope.copy(), status: "FAIL", ran: false, code: None, signal: None, reason: Val(reason.copy()), log: log.copy(), total: None, passed: None}
+}
+
 fail_row: fn(row: ^Row, reason: String) {
     row.status = "FAIL"
     row.reason = Val(reason.copy())
 }
 
-// A testkit suite passes only when its report names this compiler and every
-// case of that suite is PASS.
-testkit_verdict: fn(row: ^Row, report: String, binary: String, suite: String) -[FS]> () {
-    tree: read_document(report) ?? return fail_row(^row, "testkit report `{report}` is missing or not JSON")
+// Fail `row` for `reason`; its report holds no roster.
+refuse_report: fn(row: ^Row, reason: String) -> [Dyn]? {
+    fail_row(^row, reason)
+    None
+}
+
+// Each row must account for exactly its own launches, including retries.
+// Controls carry no counters. Neither they nor an empty array can establish
+// that the full, unfiltered checked suite measured a normal exit.
+checked_allocation_problem: fn(results: [Dyn]) -> String? {
+    ^measured: false
+    loop result in results {
+        expected: field(result, "allocations_expected")
+        fields: if expected == .Object(counts) { counts.len() } else { 0 }
+        if fields != 3 { return Val("missing or malformed allocations_expected for {text_field(result, "case")}") }
+        ^complete: 0
+        ^fatal: 0
+        ^unchecked: 0
+        if field(result, "allocations") == .Array(observations) {
+            loop (index, observation) in observations {
+                status: text_field(observation, "status")
+                size: if observation == .Object(entries) { entries.len() } else { 0 }
+                if size == 1 && status == "unchecked" {
+                    unchecked += 1
+                    skip
+                }
+                if size == 1 && status == "fatal" {
+                    fatal += 1
+                    skip
+                }
+                if status != "complete" || size != 5 || int_field(observation, "owned") != Val(0) || int_field(observation, "handles") != Val(0) || int_field(observation, "cycles") != Val(0) {
+                    return Val("invalid or leaking allocations[{index}] for {text_field(result, "case")} ({status})")
+                }
+                // The witness permits unmanaged blocks, within its signed 64-bit range.
+                unmanaged: int_field(observation, "unmanaged") ?? -1
+                if unmanaged < 0 || unmanaged > 9223372036854775807 {
+                    return Val("invalid unmanaged count in allocations[{index}] for {text_field(result, "case")}")
+                }
+                measured = true
+                complete += 1
+            }
+        } else {
+            return Val("missing or malformed allocations array for {text_field(result, "case")}")
+        }
+        // Equality to a nonnegative tally rejects absent, non-integer and
+        // negative counts without adding potentially overflowing inputs.
+        if int_field(expected, "complete") != Val(complete) || int_field(expected, "fatal") != Val(fatal) || int_field(expected, "unchecked") != Val(unchecked) {
+            return Val("allocations do not match allocations_expected for {text_field(result, "case")} ({text_field(result, "tier")}): saw {complete} complete, {fatal} fatal, {unchecked} unchecked")
+        }
+    }
+    if !measured { return Val("checked suite reported no complete allocations sweep") }
+    None
+}
+
+// One golden or cases row's identity within its suite. The case's length
+// prefix keeps distinct (case, tier) pairs from sharing a key.
+roster_key: fn(name: String, tier: String) -> String { "{name.len()}:{name}\n{tier}" }
+
+// Whether the producer can plan a `suite` row at `tier`. A case runs once, as
+// `-`. A golden entry reports each selected testkit tier (o0, o1 or o2, the
+// testkit's kit_golden_tiers), or `-` once when its steps never build. A plan
+// and its rows that agree on any other tier name nothing that ran.
+roster_tier: fn(suite: String, tier: String) -> Bool {
+    tier == "-" || (suite == "golden" && (tier == "o0" || tier == "o1" || tier == "o2"))
+}
+
+// How often each (case, tier) row appears in `rows`, keyed by roster_key.
+roster_counts: fn(rows: [Dyn]) -> [String:Int] {
+    ^counts: [String:Int]{}
+    loop row in rows {
+        key: roster_key(text_field(row, "case"), text_field(row, "tier"))
+        counts[key] = (counts.get(key) ?? 0) + 1
+    }
+    counts
+}
+
+// A golden or cases report must carry `planned`, the roster its selection
+// fixed before any entry ran, and report each planned (case, tier) row exactly
+// as often as it is planned. Statuses cannot show this: a missing tier replaced
+// by a duplicate PASS leaves every row PASS and the child's exit zero. A ui
+// entry's rows hang on its own verdict, so ui plans no roster and is exempt.
+roster_problem: fn(tree: Dyn, results: [Dyn], suite: String) -> String? {
+    planned: array_field(tree, "planned")
+    if planned.len() == 0 { return Val("missing, malformed or empty planned roster in the {suite} report") }
+    ^wanted: [String:Int]{}
+    loop (index, entry) in planned {
+        size: if entry == .Object(fields) { fields.len() } else { 0 }
+        name: text_field(entry, "case")
+        tier: text_field(entry, "tier")
+        if size != 3 || text_field(entry, "suite") != suite || name == "" || tier == "" {
+            return Val("malformed planned[{index}] in the {suite} report")
+        }
+        if !roster_tier(suite, tier) {
+            return Val("planned[{index}] in the {suite} report names tier `{tier}`, outside the {suite} tier domain")
+        }
+        key: roster_key(name, tier)
+        wanted[key] = (wanted.get(key) ?? 0) + 1
+    }
+    seen: roster_counts(results)
+    // Every planned key, then every reported key the plan lacks: the union.
+    loop entry in planned {
+        name: text_field(entry, "case")
+        tier: text_field(entry, "tier")
+        key: roster_key(name, tier)
+        want: wanted.get(key) ?? 0
+        got: seen.get(key) ?? 0
+        if got != want {
+            return Val("roster mismatch for {name} ({tier}) in the {suite} report: planned {want}, reported {got}")
+        }
+    }
+    loop result in results {
+        name: text_field(result, "case")
+        tier: text_field(result, "tier")
+        key: roster_key(name, tier)
+        if wanted.get(key) == None {
+            return Val("roster mismatch for {name} ({tier}) in the {suite} report: planned 0, reported {seen.get(key) ?? 0}")
+        }
+    }
+    None
+}
+
+// The native tiers the testkit selects for an unfiltered golden run, which is
+// what the full gate runs.
+FULL_GOLDEN_TIERS: [String]{"o0", "o1", "o2"}
+
+// The full gate's golden roster leaves out a native tier or plans one entry
+// both ways. roster_problem holds a report to its own plan, which a filtered
+// run may narrow, so a normal and a checked report that both drop one tier
+// from plan and rows pass it. A tiered golden entry here plans every one of
+// FULL_GOLDEN_TIERS equally often, duplicates included; an independent `-`
+// row stands on its own. The producer plans an entry either once as `-` or
+// on every tier, from that entry's `.case` alone, so every duplicate of it
+// agrees: one case planned at `-` and at a native tier is no run's roster.
+tier_coverage_problem: fn(planned: [Dyn]) -> String? {
+    counts: roster_counts(planned)
+    loop entry in planned {
+        name: text_field(entry, "case")
+        tier: text_field(entry, "tier")
+        independent: counts.get(roster_key(name, "-")) ?? 0
+        ^tiered: 0
+        loop other in FULL_GOLDEN_TIERS { tiered += (counts.get(roster_key(name, other)) ?? 0) }
+        if independent > 0 && tiered > 0 {
+            return Val("mixed tier identities for {name} in the full golden report: planned {independent} at -, {tiered} at native tiers")
+        }
+        if tier == "-" { skip }
+        want: counts.get(roster_key(name, tier)) ?? 0
+        loop other in FULL_GOLDEN_TIERS {
+            got: counts.get(roster_key(name, other)) ?? 0
+            if got != want {
+                return Val("incomplete tier coverage for {name} in the full golden report: planned {want} at {tier}, {got} at {other}")
+            }
+        }
+    }
+    None
+}
+
+// The two planned rosters of one suite's normal and checked runs differ. Both
+// runs make the same selection: --checked-alloc changes how an entry builds,
+// never which entries or tiers run. Each run is held to its own roster, so a
+// checked report that drops a row from both its plan and its results would
+// otherwise pass, silently shrinking checked coverage.
+checked_roster_problem: fn(normal_rows: [Dyn], checked_rows: [Dyn], suite: String) -> String? {
+    normal_counts: roster_counts(normal_rows)
+    checked_counts: roster_counts(checked_rows)
+    // Every normal key, then every checked key: the union.
+    loop rows in [[Dyn]]{normal_rows.copy(), checked_rows.copy()} {
+        loop entry in rows {
+            name: text_field(entry, "case")
+            tier: text_field(entry, "tier")
+            key: roster_key(name, tier)
+            want: normal_counts.get(key) ?? 0
+            got: checked_counts.get(key) ?? 0
+            if got != want {
+                return Val("checked roster differs from the normal {suite} roster for {name} ({tier}): normal planned {want}, checked planned {got}")
+            }
+        }
+    }
+    None
+}
+
+// A checked run whose own report passed must also plan exactly the roster of
+// its suite's verified normal run. Both rosters are the ones validated in
+// memory; neither report is reread.
+checked_roster_verdict: fn(row: ^Row, normal: [Dyn]?, checked: [Dyn]?, suite: String) {
+    if normal == .Val(normal_rows) {
+        if checked == .Val(checked_rows) {
+            if checked_roster_problem(normal_rows, checked_rows, suite) == .Val(problem) { fail_row(^row, problem) }
+        }
+    }
+}
+
+// A testkit suite passes only when its report names this compiler, every case
+// of that suite is PASS, a golden or cases report (normal or checked) matches
+// its planned roster row for row, a golden roster covers every native tier of
+// the full run and plans no entry both at `-` and on a tier, and a checked
+// report accounts for every allocation witness.
+// A passing report's planned roster is the answer.
+testkit_verdict: fn(row: ^Row, report: String, binary: String, suite: String, checked: Bool) -[FS]> [Dyn]? {
+    tree: read_document(report) ?? return refuse_report(^row, "testkit report `{report}` is missing or not JSON")
     results: array_field(tree, "results")
     if text_field(tree, "jet") != binary || results.len() == 0 || results.any(fn(result) { text_field(result, "status") != "PASS" || text_field(result, "suite") != suite }) {
-        return fail_row(^row, "missing, skipped, refused, wrong-suite or non-PASS testkit case verdict")
+        return refuse_report(^row, "missing, skipped, refused, wrong-suite or non-PASS testkit case verdict")
+    }
+    planned: array_field(tree, "planned")
+    if suite == "golden" || suite == "cases" {
+        if roster_problem(tree, results, suite) == .Val(problem) { return refuse_report(^row, problem) }
+    }
+    if suite == "golden" {
+        if tier_coverage_problem(planned) == .Val(problem) { return refuse_report(^row, problem) }
+    }
+    if checked {
+        if checked_allocation_problem(results) == .Val(problem) { return refuse_report(^row, problem) }
     }
     row.total = Val(results.len())
     row.passed = Val(results.len())
+    Val(planned)
 }
 
 // The registry manifest must be pinned to this source and complete; the run
@@ -553,7 +814,7 @@ publish: fn(state: Verify) -[FS, Exec, IO]> () {
 // only, never compiler or full-suite proof.
 FIXTURE_COMMIT: "0123456789012345678901234567890123456789"
 
-FIXTURE_JET: "#!/usr/bin/env bash\ncase \"$1\" in\n  */Tools/CI/TestShards.jet) printf 'golden\\nui\\ncases\\nregistries\\n'; exit 0 ;;\n  */Tools/Agent/CloseoutGate.jet) [[ $FIXTURE_MODE == closeout ]] && exit 3; exit 0 ;;\n  */Tools/Agent/ProofSource.jet) cat \"${{1%/Tools/Agent/ProofSource.jet}}/fixture-export.txt\"; exit 0 ;;\n  */Tools/Agent/CompilerRegistries.jet) if [[ $2 == manifest ]]; then mkdir -p \"$5\"; printf '{{\"head\":\"%s\",\"repo\":\"%s\",\"completeCompilerRegistries\":true,\"entries\":[{{\"id\":\"fixture\"}}]}}' \"$3\" \"$(pwd -P)\" >\"$5/manifest.json\"; else [[ $FIXTURE_MODE == registry ]] && exit 1; [[ $(<\"$6\") =~ \\\"head\\\":\\\"([0-9a-f]+)\\\" ]]; printf '{{\"status\":\"PASS\",\"head\":\"%s\",\"jet\":\"%s\",\"total\":1,\"passed\":1,\"blocked\":0,\"failed\":0,\"entries\":[{{\"id\":\"fixture\",\"status\":\"PASS\"}}]}}' \"${{BASH_REMATCH[1]}}\" \"$4\" >\"$8\"; fi; exit 0 ;;\n  */Tools/Agent/*.jet) exit 0 ;;\nesac\n[[ \"$1\" == test && \"$2\" == */Compiler && \"$3\" == --profile ]] || exit 64\nsuite=$4\nchecked=0\n[[ \"$5\" == --checked-alloc ]] && checked=1\n[[ $suite == golden && $checked == 0 && $FIXTURE_MODE == signal ]] && kill -TERM $$\n[[ $suite == golden && $checked == 0 && $FIXTURE_MODE == ordinary ]] && exit 17\n[[ $suite == golden && $checked == 1 && $FIXTURE_MODE == checked-alloc ]] && exit 1\nstatus=PASS\n[[ $suite == ui && $FIXTURE_MODE == refused ]] && status=REFUSED\n[[ $suite == ui && $FIXTURE_MODE == corrupt ]] && printf changed >>Tools/Agent/CoreModuleCheck.jet\nprintf '{{\"jet\":\"%s\",\"results\":[{{\"case\":\"%s\",\"suite\":\"%s\",\"tier\":\"o0\",\"status\":\"%s\"}}]}}' \"$JET\" \"$suite\" \"$suite\" \"$status\" >\"$JET_CI_EVIDENCE_DIR/$suite.json\"\n"
+FIXTURE_JET: "#!/usr/bin/env bash\ncase \"$1\" in\n  */Tools/CI/TestShards.jet) printf 'golden\\nui\\ncases\\nregistries\\n'; exit 0 ;;\n  */Tools/Agent/CloseoutGate.jet) [[ $FIXTURE_MODE == closeout ]] && exit 3; exit 0 ;;\n  */Tools/Agent/ProofSource.jet) cat \"${{1%/Tools/Agent/ProofSource.jet}}/fixture-export.txt\"; exit 0 ;;\n  */Tools/Agent/CompilerRegistries.jet) if [[ $2 == manifest ]]; then mkdir -p \"$5\"; printf '{{\"head\":\"%s\",\"repo\":\"%s\",\"completeCompilerRegistries\":true,\"entries\":[{{\"id\":\"fixture\"}}]}}' \"$3\" \"$(pwd -P)\" >\"$5/manifest.json\"; else [[ $FIXTURE_MODE == registry ]] && exit 1; [[ $FIXTURE_MODE == stale ]] && exit 0; [[ $(<\"$6\") =~ \\\"head\\\":\\\"([0-9a-f]+)\\\" ]]; printf '{{\"status\":\"PASS\",\"head\":\"%s\",\"jet\":\"%s\",\"total\":1,\"passed\":1,\"blocked\":0,\"failed\":0,\"entries\":[{{\"id\":\"fixture\",\"status\":\"PASS\"}}]}}' \"${{BASH_REMATCH[1]}}\" \"$4\" >\"$8\"; fi; exit 0 ;;\n  */Tools/Agent/*.jet) exit 0 ;;\nesac\n[[ \"$1\" == test && \"$2\" == */Compiler && \"$3\" == --profile ]] || exit 64\nsuite=$4\nchecked=0\n[[ \"$5\" == --checked-alloc ]] && checked=1\n[[ $suite == golden && $checked == 0 && $FIXTURE_MODE == signal ]] && kill -TERM $$\n[[ $suite == golden && $checked == 0 && $FIXTURE_MODE == ordinary ]] && exit 17\n[[ $suite == golden && $checked == 1 && $FIXTURE_MODE == checked-alloc ]] && exit 1\n[[ $suite == golden && $FIXTURE_MODE == stale ]] && exit 0\nstatus=PASS\n[[ $suite == ui && $FIXTURE_MODE == refused ]] && status=REFUSED\n[[ $suite == ui && $FIXTURE_MODE == corrupt ]] && printf changed >>Tools/Agent/CoreModuleCheck.jet\nallocations=''\n[[ $checked == 1 ]] && allocations=',\"allocations_expected\":{{\"complete\":1,\"fatal\":0,\"unchecked\":0}}'\n[[ $checked == 1 && $FIXTURE_MODE != missing-allocations ]] && allocations+=',\"allocations\":[{{\"status\":\"complete\",\"owned\":0,\"unmanaged\":0,\"handles\":0,\"cycles\":0}}]'\ntiers=o0\n[[ $suite == golden ]] && tiers='o0 o1 o2'\n[[ $suite == golden && $FIXTURE_MODE == roster-coverage ]] && tiers='o0 o1'\n[[ $suite == cases ]] && tiers=-\n[[ $suite == golden && $FIXTURE_MODE == roster-tier ]] && tiers=o9\n[[ $suite == cases && $FIXTURE_MODE == roster-tier ]] && tiers=o1\nrecords=''\nplans=''\nfor tier in $tiers; do\n  printf -v record '{{\"case\":\"%s\",\"suite\":\"%s\",\"tier\":\"%s\",\"status\":\"%s\"%s}}' \"$suite\" \"$suite\" \"$tier\" \"$status\" \"$allocations\"\n  printf -v plan '{{\"suite\":\"%s\",\"case\":\"%s\",\"tier\":\"%s\"}}' \"$suite\" \"$suite\" \"$tier\"\n  records+=\"${{records:+,}}$record\"\n  plans+=\"${{plans:+,}}$plan\"\ndone\nplanned=''\nif [[ $suite == golden || $suite == cases ]]; then\n  printf -v planned ',\"planned\":[%s]' \"$plans\"\n  [[ $FIXTURE_MODE == roster-absent ]] && planned=''\n  [[ $FIXTURE_MODE == roster-malformed ]] && printf -v planned ',\"planned\":[{{\"suite\":\"%s\",\"case\":\"%s\"}}]' \"$suite\" \"$suite\"\n  twin_case=$suite-twin\n  printf -v twin '{{\"suite\":\"%s\",\"case\":\"%s\",\"tier\":\"-\"}}' \"$suite\" \"$twin_case\"\n  if [[ $FIXTURE_MODE == roster-duplicate ]]; then printf -v planned ',\"planned\":[%s,%s]' \"$plans\" \"$twin\"; records+=\",$record\"; fi\n  if [[ $FIXTURE_MODE == roster-shrink && $checked == 0 ]]; then printf -v planned ',\"planned\":[%s,%s]' \"$plans\" \"$twin\"; printf -v twin_record '{{\"case\":\"%s\",\"suite\":\"%s\",\"tier\":\"-\",\"status\":\"%s\"%s}}' \"$twin_case\" \"$suite\" \"$status\" \"$allocations\"; records+=\",$twin_record\"; fi\nfi\nprintf '{{\"jet\":\"%s\"%s,\"results\":[%s]}}' \"$JET\" \"$planned\" \"$records\" >\"$JET_CI_EVIDENCE_DIR/$suite.json\"\n[[ $FIXTURE_MODE == roster-shrink && $checked == 1 ]] && cp \"$JET_CI_EVIDENCE_DIR/$suite.json\" \"$JET_CI_EVIDENCE_DIR/../$suite/$suite.json\"\nexit 0\n"
 
 FIXTURE_GIT: "#!/usr/bin/env bash\n[[ $FIXTURE_MODE == pinned ]] && exit 19\nprintf '0123456789012345678901234567890123456789\\n'\n"
 
@@ -602,6 +863,324 @@ fixture_checkout: fn() -[FS, Env]> String {
     }
 }
 
+// One row of a golden or cases report fixture: its suite, case and tier, and
+// the allocation fields its checked record carries.
+FixtureRosterRow: struct {
+    suite: String,
+    name: String,
+    tier: String,
+    checked: String,
+}
+
+// `suite`'s report over `rows`, shaped as the testkit's CI evidence writes
+// it, without the row `omit` names as `<case> <tier>`.
+fixture_roster_report: fn(rows: [FixtureRosterRow], suite: String, checked: Bool, omit: String) -> String {
+    ^planned: [String]{}
+    ^results: [String]{}
+    loop row in rows {
+        if row.suite != suite || "{row.name} {row.tier}" == omit { skip }
+        planned.push("{{\"suite\":\"{suite}\",\"case\":\"{row.name}\",\"tier\":\"{row.tier}\"}}")
+        allocations: if checked { row.checked.copy() } else { "" }
+        results.push("{{\"suite\":\"{suite}\",\"case\":\"{row.name}\",\"tier\":\"{row.tier}\",\"status\":\"PASS\",\"detail\":\"\",\"exit\":0,\"diff\":\"\",\"wall_ms\":3,\"peak_kib\":512{allocations}}}")
+    }
+    "{{\"jet\":\"jet\",\"counts\":{{\"PASS\":{results.len()}}},\"planned\":[{planned.join(",")}],\"results\":[{results.join(",")}]}}"
+}
+
+// Judge `suite`'s report over `rows`, written to `path`, as run_testkit does:
+// a checked report is also held to `normal`, the normal roster its verdict
+// left in memory.
+fixture_roster_verdict: fn(rows: [FixtureRosterRow], path: String, suite: String, checked: Bool, omit: String, normal: [Dyn]?) -[FS]> Judged {
+    files.write(path, fixture_roster_report(rows, suite, checked, omit)) !! panic("roster report {path}: {err:Debug}")
+    ^row: Row{scope: suite.copy(), status: "PASS", ran: true, code: Val(0), signal: None, reason: None, log: path.copy(), total: None, passed: None}
+    roster: testkit_verdict(^row, path, "jet", suite, checked: checked)
+    if checked { checked_roster_verdict(^row, normal, roster, suite) }
+    Judged{row: row, roster: roster}
+}
+
+#Test("verify-full rejects swapped allocation witnesses between repeated launches of the same case and tier") {
+    complete: "{{\"status\":\"complete\",\"owned\":0,\"unmanaged\":0,\"handles\":0,\"cycles\":0}}"
+    fatal: "{{\"status\":\"fatal\"}}"
+    row: fn(sweeps: Int, stops: Int, witness: String) -> Dyn {
+        json.parse("{{\"case\":\"repeat\",\"tier\":\"o0\",\"allocations_expected\":{{\"complete\":{sweeps},\"fatal\":{stops},\"unchecked\":0}},\"allocations\":[{witness}]}}") !! panic("repeated row fixture")
+    }
+    assert_eq(checked_allocation_problem([row(1, 0, complete), row(0, 1, fatal)]), None)
+    // Both rows still have one observation and the combined counts still agree.
+    swapped: checked_allocation_problem([row(1, 0, fatal), row(0, 1, complete)])
+    assert((swapped ?? "").contains("allocations do not match allocations_expected"))
+}
+
+#Test("verify-full collects checked sweeps without counting build-only rows or controls as measurements") {
+    complete: "{{\"status\":\"complete\",\"owned\":0,\"unmanaged\":7,\"handles\":0,\"cycles\":0}}"
+    controls: "{{\"status\":\"unchecked\"}},{{\"status\":\"fatal\"}}"
+    expected: fn(sweeps: Int, fatal: Int, unchecked: Int) -> String {
+        "\"allocations_expected\":{{\"complete\":{sweeps},\"fatal\":{fatal},\"unchecked\":{unchecked}}}"
+    }
+    one: expected(1, 0, 0)
+    two: expected(2, 0, 0)
+    build: json.parse("{{\"case\":\"build\",{expected(0, 0, 0)},\"allocations\":[]}}") !! panic("build fixture")
+    program: json.parse("{{\"case\":\"program\",{expected(1, 1, 1)},\"allocations\":[{controls},{complete}]}}") !! panic("program fixture")
+    assert_eq(checked_allocation_problem([build.copy(), program.copy()]), None)
+    assert(checked_allocation_problem([build]) != None)
+    only_controls: json.parse("{{{expected(0, 1, 1)},\"allocations\":[{controls}]}}") !! panic("controls fixture")
+    retries: json.parse("{{{two},\"allocations\":[{complete},{complete}]}}") !! panic("retry fixture")
+    assert_eq(checked_allocation_problem([only_controls.copy(), retries]), None)
+    assert(checked_allocation_problem([only_controls]) != None)
+    loop bad in [String]{
+        "{{{one}}}", "{{{one},\"allocations\":null}}", "{{{one},\"allocations\":{{}}}}",
+        "{{{two},\"allocations\":[{{\"status\":\"missing\"}},{complete}]}}",
+        "{{{one},\"allocations\":[{{\"status\":\"invalid\"}}]}}",
+        "{{{one},\"allocations\":[{{\"status\":\"incomplete\"}}]}}",
+        "{{{one},\"allocations\":[{{\"status\":\"unknown\"}}]}}",
+        "{{{expected(0, 1, 0)},\"allocations\":[{{\"status\":\"fatal\",\"owned\":0}}]}}",
+        "{{{expected(0, 0, 1)},\"allocations\":[{{\"status\":\"unchecked\",\"cycles\":0}}]}}",
+        "{{{one},\"allocations\":[{{\"status\":\"complete\",\"owned\":0,\"handles\":0,\"cycles\":0}}]}}",
+        "{{{one},\"allocations\":[{complete.replace(":7", ":9223372036854775808")}]}}",
+        "{{{one},\"allocations\":[{complete.replace(":7", ":null")}]}}",
+        "{{{one},\"allocations\":[]}}",
+        "{{{two},\"allocations\":[{complete}]}}",
+        "{{{one},\"allocations\":[{complete},{complete}]}}",
+        "{{{one},\"allocations\":[{{\"status\":\"fatal\"}}]}}",
+        "{{{one},\"allocations\":[{{\"status\":\"unchecked\"}}]}}",
+        "{{{expected(0, 2, 0)},\"allocations\":[{controls}]}}",
+        "{{{expected(0, 0, 2)},\"allocations\":[{controls}]}}",
+        "{{\"allocations\":[{complete}]}}",
+        "{{\"allocations_expected\":null,\"allocations\":[]}}",
+        "{{\"allocations_expected\":{{\"complete\":1,\"fatal\":0}},\"allocations\":[{complete}]}}",
+        "{{\"allocations_expected\":{{\"complete\":1,\"fatal\":0,\"unchecked\":0,\"extra\":0}},\"allocations\":[{complete}]}}",
+        "{{\"allocations_expected\":{{\"complete\":\"1\",\"fatal\":0,\"unchecked\":0}},\"allocations\":[{complete}]}}",
+        "{{\"allocations_expected\":{{\"complete\":1,\"fatal\":0,\"unchecked\":null}},\"allocations\":[{complete}]}}",
+        "{{{expected(1, -1, 0)},\"allocations\":[{complete}]}}",
+    } {
+        result: json.parse(bad) !! panic("bad row fixture: {bad}")
+        assert(checked_allocation_problem([program.copy(), result]) != None)
+    }
+    loop counter in [String]{"owned", "handles", "cycles", "unmanaged"} {
+        change: if counter == "unmanaged" { -1 } else { 1 }
+        original: if counter == "unmanaged" { 7 } else { 0 }
+        leak: complete.replace("\"{counter}\":{original}", "\"{counter}\":{change}")
+        result: json.parse("{{{two},\"allocations\":[{leak},{complete}]}}") !! panic("counter fixture")
+        assert(checked_allocation_problem([result]) != None)
+    }
+}
+
+#Test("verify-full collects golden and cases rows against their exact planned roster") {
+    plan: fn(suite: String, name: String, tier: String) -> String {
+        "{{\"suite\":\"{suite}\",\"case\":\"{name}\",\"tier\":\"{tier}\"}}"
+    }
+    verdict: fn(suite: String, name: String, tier: String) -> String {
+        "{{\"suite\":\"{suite}\",\"case\":\"{name}\",\"tier\":\"{tier}\",\"status\":\"PASS\"}}"
+    }
+    problem: fn(suite: String, planned: String, results: String) -> String? {
+        document: "{{\"jet\":\"jet\"{planned},\"results\":[{results}]}}"
+        tree: json.parse(document) !! panic("roster fixture: {document}")
+        roster_problem(tree, array_field(tree, "results"), suite)
+    }
+    o0: plan("golden", "a", "o0")
+    o1: plan("golden", "a", "o1")
+    ran0: verdict("golden", "a", "o0")
+    ran1: verdict("golden", "a", "o1")
+    extra: o0.replace("}}", ",\"extra\":0}}")
+    // Clean: each planned row reported exactly as often as planned, in any order.
+    assert_eq(problem("golden", ",\"planned\":[{o0},{o1}]", "{ran1},{ran0}"), None)
+    assert_eq(problem("golden", ",\"planned\":[{o0},{o0}]", "{ran0},{ran0}"), None)
+    assert_eq(problem("cases", ",\"planned\":[{plan("cases", "c", "-")}]", verdict("cases", "c", "-")), None)
+    // The blocker: a missing tier replaced by a duplicate PASS.
+    swapped: problem("golden", ",\"planned\":[{o0},{o1}]", "{ran0},{ran0}") ?? panic("a duplicate standing in for a missing tier passed")
+    assert(swapped.contains("roster mismatch"))
+    absent: problem("golden", "", ran0) ?? panic("a report without a roster passed")
+    assert(absent.contains("planned roster"))
+    // A plan and its rows at any tier the producer plans pass; agreeing on any
+    // other tier, including a real tier of the other suite, fails.
+    loop row in
+        ([{suite: String, tier: String}]{
+        {suite: "golden", tier: "o0"}, {suite: "golden", tier: "o1"}, {suite: "golden", tier: "o2"},
+        {suite: "golden", tier: "-"}, {suite: "cases", tier: "-"},
+    }) {
+        assert_eq(problem(row.suite, ",\"planned\":[{plan(row.suite, "a", row.tier)}]", verdict(row.suite, "a", row.tier)), None)
+    }
+    loop row in
+        ([{suite: String, tier: String}]{
+        {suite: "cases", tier: "o1"}, {suite: "cases", tier: "o0"}, {suite: "golden", tier: "o3"},
+        {suite: "golden", tier: "O0"}, {suite: "golden", tier: "web"}, {suite: "golden", tier: " o0"},
+    }) {
+        invalid: problem(row.suite, ",\"planned\":[{plan(row.suite, "a", row.tier)}]", verdict(row.suite, "a", row.tier)) ?? panic("a {row.suite} plan and row agreeing on tier `{row.tier}` passed")
+        assert(invalid.contains("tier domain"))
+    }
+    loop bad in [{planned: String, results: String}]{
+        // Absent, malformed or empty rosters.
+        {planned: ",\"planned\":null", results: ran0.copy()},
+        {planned: ",\"planned\":{{}}", results: ran0.copy()},
+        {planned: ",\"planned\":[]", results: ran0.copy()},
+        {planned: ",\"planned\":[\"a\"]", results: ran0.copy()},
+        {planned: ",\"planned\":[{{\"suite\":\"golden\",\"case\":\"a\"}}]", results: ran0.copy()},
+        {planned: ",\"planned\":[{{\"suite\":\"golden\",\"case\":\"a\",\"tier\":0}}]", results: ran0.copy()},
+        {planned: ",\"planned\":[{extra}]", results: ran0.copy()},
+        {planned: ",\"planned\":[{plan("ui", "a", "o0")}]", results: ran0.copy()},
+        {planned: ",\"planned\":[{plan("cases", "a", "o0")}]", results: ran0.copy()},
+        {planned: ",\"planned\":[{plan("golden", "", "o0")}]", results: verdict("golden", "", "o0")},
+        {planned: ",\"planned\":[{plan("golden", "a", "")}]", results: verdict("golden", "a", "")},
+        // Well-formed rosters the rows do not match.
+        {planned: ",\"planned\":[{o0},{o1}]", results: ran0.copy()},
+        {planned: ",\"planned\":[{o0}]", results: "{ran0},{ran1}"},
+        {planned: ",\"planned\":[{o0}]", results: ran1.copy()},
+        {planned: ",\"planned\":[{o0}]", results: verdict("golden", "b", "o0")},
+        {planned: ",\"planned\":[{o0}]", results: "{{\"suite\":\"golden\",\"tier\":\"o0\",\"status\":\"PASS\"}}"},
+        {planned: ",\"planned\":[{o0},{o0}]", results: ran0.copy()},
+        {planned: ",\"planned\":[{o0}]", results: "{ran0},{ran0}"},
+        {planned: ",\"planned\":[{plan("golden", "a\\nb", "o0")}]", results: verdict("golden", "a", "b\\no0")},
+    } {
+        assert(problem("golden", bad.planned, bad.results) != None)
+    }
+}
+
+#Test("verify-full holds a checked run to the planned roster of its normal run") {
+    plan: fn(suite: String, name: String, tier: String) -> String {
+        "{{\"suite\":\"{suite}\",\"case\":\"{name}\",\"tier\":\"{tier}\"}}"
+    }
+    document: fn(planned: String) -> [Dyn] {
+        text: "{{\"jet\":\"jet\",\"planned\":[{planned}],\"results\":[]}}"
+        tree: json.parse(text) !! panic("checked roster fixture: {text}")
+        array_field(tree, "planned")
+    }
+    a0: plan("golden", "a", "o0")
+    a1: plan("golden", "a", "o1")
+    b: plan("golden", "b", "-")
+    full: document("{a0},{a1},{b}")
+    assert_eq(checked_roster_problem(full, document("{b},{a1},{a0}"), "golden"), None)
+    // The blocker: a tier dropped from both the checked plan and its rows.
+    shrunk: checked_roster_problem(full, document("{a0},{b}"), "golden") ?? panic("a checked roster missing a tier passed")
+    assert(shrunk.contains("checked roster differs"))
+    loop checked in [String]{"", "{a0},{a1}", "{a0},{a0},{b}", "{a0},{a1},{b},{b}", "{a0},{a1},{b},{plan("golden", "c", "o0")}", "{a0},{plan("golden", "a", "o2")},{b}"} {
+        assert(checked_roster_problem(full, document(checked), "golden") != None)
+    }
+    c: plan("cases", "c", "-")
+    d: plan("cases", "d", "-")
+    case_roster: document("{c},{d}")
+    assert_eq(checked_roster_problem(case_roster, document("{d},{c}"), "cases"), None)
+    assert(checked_roster_problem(case_roster, document(c), "cases") != None)
+    assert(checked_roster_problem(case_roster, document("{c},{c}"), "cases") != None)
+}
+
+#Test("verify-full requires every native tier of a full golden entry equally often, keeps independent rows and refuses an entry planned both ways") {
+    plan: fn(name: String, tier: String) -> String {
+        "{{\"suite\":\"golden\",\"case\":\"{name}\",\"tier\":\"{tier}\"}}"
+    }
+    roster: fn(planned: String) -> [Dyn] {
+        text: "{{\"planned\":[{planned}]}}"
+        tree: json.parse(text) !! panic("tier coverage fixture: {text}")
+        array_field(tree, "planned")
+    }
+    a: "{plan("a", "o0")},{plan("a", "o1")},{plan("a", "o2")}"
+    b: plan("b", "-")
+    // Every tier once or every tier twice, in any order; independent rows,
+    // alone or duplicated beside a tiered entry of another name, stand alone.
+    loop good in [String]{"{a}", "{b},{a}", "{a},{a}", "{b}", "{b},{b}", "{b},{a},{b},{a}", "{plan("a", "o2")},{plan("a", "o0")},{plan("a", "o1")}"} {
+        assert_eq(tier_coverage_problem(roster(good)), None)
+    }
+    // A tier missing, or one duplicated more often than the others.
+    loop bad in [String]{
+        "{plan("a", "o0")},{plan("a", "o1")}",
+        "{plan("a", "o1")},{plan("a", "o2")},{b}",
+        plan("a", "o2"),
+        "{a},{plan("a", "o0")}",
+        "{a},{a},{plan("a", "o1")},{plan("a", "o2")}",
+        "{a},{plan("c", "o0")},{plan("c", "o1")}",
+    } {
+        problem: tier_coverage_problem(roster(bad)) ?? panic("an incomplete full golden roster passed: {bad}")
+        assert(problem.contains("tier coverage"))
+    }
+    // One case both independent and tiered, in either order, duplicated or
+    // not: its entry's `.case` plans one or the other, never both.
+    loop mixed in [String]{
+        "{a},{plan("a", "-")}",
+        "{plan("a", "-")},{a}",
+        "{a},{a},{plan("a", "-")},{plan("a", "-")}",
+        "{b},{plan("b", "o0")},{plan("b", "o1")},{plan("b", "o2")}",
+        "{b},{b},{a},{plan("b", "o0")},{plan("b", "o1")},{plan("b", "o2")}",
+    } {
+        // Its rows match its plan exactly, so only the full gate's identity check refuses it.
+        verdicts: mixed.replace("\"}}", "\",\"status\":\"PASS\"}}")
+        text: "{{\"jet\":\"jet\",\"planned\":[{mixed}],\"results\":[{verdicts}]}}"
+        tree: json.parse(text) !! panic("mixed tier fixture: {text}")
+        assert_eq(roster_problem(tree, array_field(tree, "results"), "golden"), None)
+        problem: tier_coverage_problem(roster(mixed)) ?? panic("a golden roster planning one entry both ways passed: {mixed}")
+        assert(problem.contains("mixed tier identities"))
+    }
+}
+
+#Test("verify-full refuses a native suite inventory name that is not a plain name") {
+    loop name in [String]{"golden", "ui", "cases", "registries", "run_2", "golden-checked-alloc"} {
+        assert(plain_name(name))
+    }
+    loop name in [String]{"", "-golden", ".", "..", "a/b", "../golden", "/tmp", "Golden", "a b", "a.json"} {
+        assert(!plain_name(name))
+    }
+}
+
+#Test("verify-full passes a mixed golden and cases report pair and fails a checked pair that drops one planned row") {
+    base: process.env_nonempty("JET_TEST_SCRATCH_DIR") ?? scratch_root()
+    dir: "{base}/verify-full-roster-{sys.pid()}-{time.unix_ns()}"
+    files.create_dir_all(dir) !! panic("roster fixture directory: {err:Debug}")
+    complete: "{{\"owned\":0,\"unmanaged\":2,\"handles\":0,\"cycles\":0,\"status\":\"complete\"}}"
+    measured: ",\"allocations_expected\":{{\"complete\":1,\"fatal\":0,\"unchecked\":0}},\"allocations\":[{complete}]"
+    controlled: ",\"allocations_expected\":{{\"complete\":1,\"fatal\":1,\"unchecked\":1}},\"allocations\":[{{\"status\":\"unchecked\"}},{{\"status\":\"fatal\"}},{complete}]"
+    build_only: ",\"allocations_expected\":{{\"complete\":0,\"fatal\":0,\"unchecked\":0}},\"allocations\":[]"
+    // A built golden entry on every tier, one built twice on every tier, a
+    // build-only one, a tier-independent one, and two cases: measured runs,
+    // controls and build-only rows mixed.
+    rows: [FixtureRosterRow]{
+        {suite: "golden", name: "Examples/Built/main.jet", tier: "o0", checked: measured.copy()},
+        {suite: "golden", name: "Examples/Built/main.jet", tier: "o1", checked: controlled.copy()},
+        {suite: "golden", name: "Examples/Built/main.jet", tier: "o2", checked: measured.copy()},
+        {suite: "golden", name: "Tests/Run/Twice", tier: "o0", checked: build_only.copy()},
+        {suite: "golden", name: "Tests/Run/Twice", tier: "o1", checked: build_only.copy()},
+        {suite: "golden", name: "Tests/Run/Twice", tier: "o2", checked: build_only.copy()},
+        {suite: "golden", name: "Tests/Run/Twice", tier: "o0", checked: build_only.copy()},
+        {suite: "golden", name: "Tests/Run/Twice", tier: "o1", checked: build_only.copy()},
+        {suite: "golden", name: "Tests/Run/Twice", tier: "o2", checked: build_only.copy()},
+        {suite: "golden", name: "Tests/Run/BuildOnly", tier: "o0", checked: build_only.copy()},
+        {suite: "golden", name: "Tests/Run/BuildOnly", tier: "o1", checked: build_only.copy()},
+        {suite: "golden", name: "Tests/Run/BuildOnly", tier: "o2", checked: build_only.copy()},
+        {suite: "golden", name: "Tests/Run/Independent", tier: "-", checked: measured.copy()},
+        {suite: "cases", name: "Tests/Cases/a.jet", tier: "-", checked: controlled.copy()},
+        {suite: "cases", name: "Tests/Cases/b.jet", tier: "-", checked: build_only.copy()},
+    }
+    loop item in
+        ([{suite: String, total: Int, omit: String}]{
+        {suite: "golden", total: 13, omit: "Tests/Run/Independent -"},
+        {suite: "cases", total: 2, omit: "Tests/Cases/b.jet -"},
+    }) {
+        normal_path: "{dir}/{item.suite}.json"
+        checked_path: "{dir}/checked-{item.suite}.json"
+        normal: fixture_roster_verdict(rows, normal_path, item.suite, false, "", None)
+        assert_eq(normal.row.status, "PASS")
+        assert_eq(normal.row.passed, Val(item.total))
+        // The normal roster stays in memory: rewriting its report on disk to
+        // the shrunk roster neither fails the full checked run nor passes the
+        // shrunk one.
+        files.write(normal_path, fixture_roster_report(rows, item.suite, false, item.omit)) !! panic("rewritten normal report: {err:Debug}")
+        checked: fixture_roster_verdict(rows, checked_path, item.suite, true, "", normal.roster)
+        assert_eq(checked.row.status, "PASS")
+        assert_eq(checked.row.passed, Val(item.total))
+        // The checked plan and its rows both drop the row, agreeing with each other.
+        shrunk: fixture_roster_verdict(rows, checked_path, item.suite, true, item.omit, normal.roster)
+        assert_eq(shrunk.row.status, "FAIL")
+        assert((shrunk.row.reason ?? "").contains("checked roster differs"))
+    }
+    // One native tier dropped from the plans and rows of both golden runs:
+    // each agrees with its own plan and the pair agree, but the full gate runs
+    // every tier, as often for every tier of an entry.
+    loop omit in [String]{"Examples/Built/main.jet o0", "Examples/Built/main.jet o1", "Examples/Built/main.jet o2", "Tests/Run/Twice o1"} {
+        normal: fixture_roster_verdict(rows, "{dir}/golden.json", "golden", false, omit, None)
+        assert_eq(normal.row.status, "FAIL")
+        assert((normal.row.reason ?? "").contains("tier coverage"))
+        checked: fixture_roster_verdict(rows, "{dir}/checked-golden.json", "golden", true, omit, normal.roster)
+        assert_eq(checked.row.status, "FAIL")
+        assert((checked.row.reason ?? "").contains("tier coverage"))
+    }
+    files.remove_all(dir) !! panic("roster fixture cleanup: {err:Debug}")
+}
+
 #Test("verify-full collects every row, blocks after an unsafe child, and refuses a changed source or a failed closeout gate") {
     checkout: fixture_checkout()
     jet: process.env_nonempty("JET") ?? (process.which("jet") ?? panic("a jet on PATH or in JET runs the fixture runner"))
@@ -616,7 +1195,7 @@ fixture_checkout: fn() -[FS, Env]> String {
     // sibling source.manifest.json pins every file it holds.
     work: "{container}/work/source"
     pinned: "{container}/pinned/source"
-    modes: [String]{"pass", "ordinary", "checked-alloc", "refused", "signal", "registry", "corrupt", "closeout", "pinned"}
+    modes: [String]{"pass", "ordinary", "checked-alloc", "missing-allocations", "roster-absent", "roster-malformed", "roster-duplicate", "roster-tier", "roster-shrink", "roster-coverage", "stale", "refused", "signal", "registry", "corrupt", "closeout", "pinned"}
     loop mode in modes {
         fixture_tree(work, runner, roots_src, roots_env, pinned)
         tracked: fixture_tree(pinned, runner, roots_src, roots_env, pinned)
@@ -625,10 +1204,31 @@ fixture_checkout: fn() -[FS, Env]> String {
             bytes: files.read_bytes("{pinned}/{path}") !! panic("fixture bytes: {err:Debug}")
             listed.push(Dyn.Object([String:Dyn]{"path": Dyn.Text(path.copy()), "mode": Dyn.Text("100755"), "blob": Dyn.Text(blob_hash(bytes))}))
         }
-        manifest: Dyn.Object([String:Dyn]{"schema": Dyn.Text(SOURCE_SCHEMA), "commit": Dyn.Text(FIXTURE_COMMIT), "files": Dyn.Array(listed.copy())})
+        manifest: Dyn.Object([String:Dyn]{"schema": Dyn.Text(SOURCE_SCHEMA), "commit": Dyn.Text(FIXTURE_COMMIT.copy()), "files": Dyn.Array(listed.copy())})
         files.write("{container}/pinned/source.manifest.json", json.dumps(manifest) !! panic("manifest")) !! panic("fixture manifest: {err:Debug}")
         tree: if mode == "pinned" { pinned.copy() } else { work.copy() }
         evidence: "{external}/{mode}"
+        // A previous run's passing golden reports and registry receipt in a
+        // reused evidence directory, at the paths earlier runners wrote and
+        // in an earlier run's own directory. Every run, passing or failing,
+        // leaves them byte for byte; in `stale` this run's children for them
+        // exit zero and write nothing.
+        bin: files.realpath("{tree}/bin/jet") !! panic("{mode}: fixture jet: {err:Debug}")
+        plan: "{{\"suite\":\"golden\",\"case\":\"golden\",\"tier\":\"o0\"}}"
+        golden_row: "{{\"case\":\"golden\",\"suite\":\"golden\",\"tier\":\"o0\",\"status\":\"PASS\""
+        measured: ",\"allocations_expected\":{{\"complete\":1,\"fatal\":0,\"unchecked\":0}},\"allocations\":[{{\"status\":\"complete\",\"owned\":0,\"unmanaged\":0,\"handles\":0,\"cycles\":0}}]"
+        prior: [{path: String, text: String}]{
+            {path: "golden.json", text: "{{\"jet\":\"{bin}\",\"planned\":[{plan}],\"results\":[{golden_row}}}]}}"},
+            {path: "checked-alloc/golden.json", text: "{{\"jet\":\"{bin}\",\"planned\":[{plan}],\"results\":[{golden_row}{measured}}}]}}"},
+            {path: "registries.json", text: "{{\"status\":\"PASS\",\"head\":\"{FIXTURE_COMMIT}\",\"jet\":\"{bin}\",\"total\":1,\"passed\":1,\"blocked\":0,\"failed\":0,\"entries\":[{{\"id\":\"fixture\",\"status\":\"PASS\"}}]}}"},
+            {path: "runs/earlier/golden/golden.json", text: "{{\"jet\":\"{bin}\",\"planned\":[{plan}],\"results\":[{golden_row}}}]}}"},
+            {path: "runs/earlier/registries/registries.json", text: "{{\"status\":\"PASS\",\"head\":\"{FIXTURE_COMMIT}\",\"jet\":\"{bin}\",\"entries\":[]}}"},
+        }
+        loop item in prior {
+            file: "{evidence}/{item.path}"
+            files.create_dir_all(files.dirname(file)) !! panic("{mode}: prior evidence directory: {err:Debug}")
+            files.write(file, item.text) !! panic("{mode}: prior evidence {item.path}: {err:Debug}")
+        }
         // The timeout only catches a hang; a loaded machine needs headroom.
         ran: process.cmd([String]{jet.copy(), "run", "-A", "{tree}/Tools/Agent/VerifyFull.jet"}).cwd(tree)
             .env("PATH", "{tree}/bin:{process.env_nonempty("PATH") ?? "/usr/bin:/bin"}").env("JET", "{tree}/bin/jet").env("FIXTURE_MODE", mode)
@@ -642,11 +1242,28 @@ fixture_checkout: fn() -[FS, Env]> String {
         report: read_document("{evidence}/verify-full.json") ?? panic("{mode}: verify-full.json is missing or not JSON")
         rows: array_field(report, "rows")
         status: fn(scope: String) -> String { text_field(fixture_row(rows, scope), "status") }
+        loop item in prior {
+            kept: files.read_bytes("{evidence}/{item.path}") !! panic("{mode}: prior evidence {item.path} is gone: {err:Debug}")
+            assert_eq(kept, item.text.bytes())
+        }
         if mode == {
             "pass" -> {
                 assert(rows.all(fn(row) { text_field(row, "status") == "PASS" }))
                 assert_eq(status("golden-checked-alloc"), "PASS")
                 assert_eq(status("cases-checked-alloc"), "PASS")
+                assert_eq(int_field(fixture_row(rows, "golden"), "total"), Val(3))
+                // This run wrote its reports and receipt into a fresh
+                // directory of its own, beside the earlier run's.
+                runs: files.list_dir("{evidence}/runs") !! panic("pass: runs: {err:Debug}")
+                assert_eq(runs.len(), 2)
+                ^fresh: ""
+                loop entry in runs {
+                    if entry.name != "earlier" { fresh = entry.name.copy() }
+                }
+                assert(fresh.starts_with("jet-verify-"))
+                loop path in [String]{"golden/golden.json", "golden-checked-alloc/golden.json", "ui/ui.json", "cases/cases.json", "cases-checked-alloc/cases.json", "registries/registries.json"} {
+                    assert(files.exists("{evidence}/runs/{fresh}/{path}"))
+                }
             }
             "ordinary" -> {
                 assert_eq(int_field(fixture_row(rows, "golden"), "code"), Val(17))
@@ -659,6 +1276,56 @@ fixture_checkout: fn() -[FS, Env]> String {
                 assert_eq(status("golden"), "PASS")
                 assert_eq(status("golden-checked-alloc"), "FAIL")
                 assert_eq(status("cases-checked-alloc"), "PASS")
+            }
+            "missing-allocations" -> {
+                loop suite in [String]{"golden", "cases"} {
+                    assert_eq(status(suite), "PASS")
+                    scope: "{suite}-checked-alloc"
+                    assert_eq(status(scope), "FAIL")
+                    assert_eq(int_field(fixture_row(rows, scope), "code"), Val(0))
+                    assert(text_field(fixture_row(rows, scope), "reason").contains("allocations"))
+                }
+            }
+            "roster-shrink" -> {
+                // Each checked report agrees with its own plan, but both drop
+                // the second row its normal run planned and reported. Each
+                // checked child also rewrites its normal report on disk to
+                // match; the normal roster held in memory still differs.
+                loop suite in [String]{"golden", "cases"} {
+                    assert_eq(status(suite), "PASS")
+                    failed: fixture_row(rows, "{suite}-checked-alloc")
+                    assert_eq(text_field(failed, "status"), "FAIL")
+                    assert_eq(int_field(failed, "code"), Val(0))
+                    assert(text_field(failed, "reason").contains("checked roster differs"))
+                }
+                assert_eq(status("ui"), "PASS")
+                assert_eq(status("registries"), "PASS")
+            }
+            "roster-coverage" -> {
+                // The normal and checked golden runs agree on a roster without
+                // o2, plan for row: only the full gate's tier coverage fails them.
+                loop scope in [String]{"golden", "golden-checked-alloc"} {
+                    failed: fixture_row(rows, scope)
+                    assert_eq(text_field(failed, "status"), "FAIL")
+                    assert_eq(int_field(failed, "code"), Val(0))
+                    assert(text_field(failed, "reason").contains("tier coverage"))
+                }
+                loop scope in [String]{"ui", "cases", "cases-checked-alloc", "registries"} {
+                    assert_eq(status(scope), "PASS")
+                }
+            }
+            "stale" -> {
+                // An exit-zero child that wrote nothing fails, though passing
+                // reports from an earlier run sit in the evidence directory.
+                loop scope in [String]{"golden", "golden-checked-alloc", "registries"} {
+                    failed: fixture_row(rows, scope)
+                    assert_eq(text_field(failed, "status"), "FAIL")
+                    assert_eq(int_field(failed, "code"), Val(0))
+                    assert(text_field(failed, "reason").contains("missing or not JSON"))
+                }
+                loop scope in [String]{"ui", "cases", "cases-checked-alloc", "registry-manifest"} {
+                    assert_eq(status(scope), "PASS")
+                }
             }
             "refused" -> {
                 assert_eq(status("ui"), "FAIL")
@@ -679,7 +1346,30 @@ fixture_checkout: fn() -[FS, Env]> String {
                 assert_eq(status("source-export"), "")
             }
             "closeout" -> assert_eq(rows.len(), 1)
-            else -> panic("unknown fixture mode {mode}")
+            else -> {
+                // A roster corruption exits zero with every row PASS: only the
+                // roster check fails it, on the normal and checked golden and
+                // cases runs alike, while ui plans no roster and stays exempt.
+                reason: if mode == "roster-absent" {
+                    "planned roster"
+                } else if mode == "roster-malformed" {
+                    "malformed planned"
+                } else if mode == "roster-duplicate" {
+                    "roster mismatch"
+                } else if mode == "roster-tier" {
+                    "tier domain"
+                } else {
+                    panic("unknown fixture mode {mode}")
+                }
+                assert_eq(status("ui"), "PASS")
+                assert_eq(status("registries"), "PASS")
+                loop scope in [String]{"golden", "golden-checked-alloc", "cases", "cases-checked-alloc"} {
+                    failed: fixture_row(rows, scope)
+                    assert_eq(text_field(failed, "status"), "FAIL")
+                    assert_eq(int_field(failed, "code"), Val(0))
+                    assert(text_field(failed, "reason").contains(reason))
+                }
+            }
         }
     }
     files.remove_all(container) !! panic("fixture cleanup: {err:Debug}")

@@ -4,74 +4,59 @@
 // snapshots for all three Tests/UI/Cffi/ManagedCallback* fixtures.
 use {
     cb_files: core.files
-    jet_cli.[jet_cli_driver_request]
-    jet_driver.[
-        JetDriverAuthorizedSourceFile,
-        JetDriverAuthorizedSourceRoot,
-        JetDriverAuthorizedSourceSnapshot,
-        JetDriverCompileMode,
-        JetDriverCoreSource,
-        jet_driver_compile,
-        jet_driver_core_text,
-        jet_driver_has_errors,
-        jet_driver_report_problems,
-        jet_driver_runtime_interface_sources,
-    ]
-    jet_foundation.[CORE_SOURCE_OWNED_ROWS]
-    jet_sema.[SchemaSnapshots]
+    shared5: jet_cli.shared5
+    shared4: jet_driver.shared4
+    foundation: jet_foundation.common
+    shared3: jet_sema.shared3
+}
+use {
+    pipeline: jet_driver.pipeline
+    runtime_interface: jet_driver.runtime_interface
+    verbs: jet_driver.verbs
 }
 
-managed_cb_core_rows: fn() -> [JetDriverCoreSource] {
-    ^rows: [JetDriverCoreSource]{}
-    loop row in CORE_SOURCE_OWNED_ROWS {
+managed_cb_core_rows: fn() -> [shared4.CoreSource] {
+    ^rows: [shared4.CoreSource]{}
+    loop row in foundation.ROWS {
         contents: cb_files.read(row.path) !! panic("cannot read {row.path}: {err:Debug}")
         rows.push(
-            JetDriverCoreSource{
+            shared4.CoreSource{
                 module_name: row.module_name.move(),
                 alias: row.alias.move(),
                 path: row.path.move(),
                 owner: row.owner.move(),
                 owned_members: row.owned_members.move(),
                 runtime: row.runtime,
-                text: jet_driver_core_text(contents),
+                text: shared4.core_text(contents),
             },
         )
     }
-    rows.extend(jet_driver_runtime_interface_sources())
+    rows.extend(runtime_interface.sources2())
     rows
 }
 
 managed_cb_compile_fixture: fn(dir: String) -> {has_errors: Bool, rendered: String, expected: String} Err! {
     manifest: cb_files.read("{dir}/package.jet") !! panic("read {dir}/package.jet: {err:Debug}")
-    binding: cb_files.read("{dir}/.jet/bindings/c/source.jet") !! panic("read {dir}/.jet/bindings/c/source.jet: {err:Debug}")
     source: cb_files.read("{dir}/run.jet") !! panic("read {dir}/run.jet: {err:Debug}")
     expected: cb_files.read("{dir}/stderr") !! panic("read {dir}/stderr: {err:Debug}")
-    snapshot: JetDriverAuthorizedSourceSnapshot{
-        roots: [JetDriverAuthorizedSourceRoot]{
-            JetDriverAuthorizedSourceRoot{
+    snapshot: shared4.AuthorizedSourceSnapshot{
+        roots: [shared4.AuthorizedSourceRoot]{
+            shared4.AuthorizedSourceRoot{
                 canonical_path: "/cb-fixture",
                 identity: "cb-root",
                 allow_hardlinks: false,
-                files: [JetDriverAuthorizedSourceFile]{
-                    JetDriverAuthorizedSourceFile{
+                files: [shared4.AuthorizedSourceFile]{
+                    shared4.AuthorizedSourceFile{
                         path: "/cb-fixture/package.jet",
                         relative_path: "package.jet",
                         identity: "cb-manifest",
                         source: manifest,
                     },
-                    JetDriverAuthorizedSourceFile{
+                    shared4.AuthorizedSourceFile{
                         path: "/cb-fixture/run.jet",
                         relative_path: "run.jet",
                         identity: "cb-run",
                         source: source.copy(),
-                    },
-                },
-                foreign_cache_files: [JetDriverAuthorizedSourceFile]{
-                    JetDriverAuthorizedSourceFile{
-                        path: "/cb-fixture/.jet/bindings/c/source.jet",
-                        relative_path: ".jet/bindings/c/source.jet",
-                        identity: "cb-cache",
-                        source: binding,
                     },
                 },
             },
@@ -79,11 +64,11 @@ managed_cb_compile_fixture: fn(dir: String) -> {has_errors: Bool, rendered: Stri
         entry_root_identity: "cb-root",
         entry_path: "/cb-fixture/run.jet",
     }
-    ^request: jet_cli_driver_request(snapshot, managed_cb_core_rows(), Val(1), JetDriverCompileMode.Check)
-    request.schema_snapshots = Val(SchemaSnapshots{})
-    result: jet_driver_compile(request)!
-    rendered_full: jet_driver_report_problems("run.jet", source, result.diagnostics, false, false)
-    {has_errors: jet_driver_has_errors(result.diagnostics), rendered: rendered_full, expected: expected}
+    ^request: shared5.driver_request(snapshot, managed_cb_core_rows(), Val(1), shared4.CompileMode.Check)
+    request.schema_snapshots = Val(shared3.Snapshots{})
+    result: pipeline.compile2(request)!
+    rendered_full: verbs.report_problems("run.jet", source, result.diagnostics, false, false)
+    {has_errors: shared4.has_errors2(result.diagnostics), rendered: rendered_full, expected: expected}
 }
 
 managed_cb_strip_footer: fn(rendered: String) -> String {
@@ -116,9 +101,12 @@ managed_cb_strip_footer: fn(rendered: String) -> String {
     // Mutually recursive helpers called from a managed callback must terminate
     // cleanly without infinite recursion or false positives.
     manifest: cb_files.read("Tests/UI/Cffi/ManagedCallbackAcceptsOwnedSendableCaptures/package.jet") !! panic("manifest")
-    binding: cb_files.read("Tests/UI/Cffi/ManagedCallbackAcceptsOwnedSendableCaptures/.jet/bindings/c/source.jet") !! panic("binding")
     cycle_source: [String]{
         "use source: c.source",
+        "#Import c.source: module {{",
+        "    on_data: fn(callback: fn(FfiCallbackEvent<I64>)) -> FfiCallbackRegistration = \"on_data\"",
+        "    unsubscribe: fn(subscription: ^^FfiCallbackRegistration) -> Task<Err!> = \"unsubscribe\"",
+        "}}",
         "ping: fn(n: Int) -> Int {{ if n <= 0 {{ 0 }} else {{ pong(n - 1) }} }}",
         "pong: fn(n: Int) -> Int {{ if n <= 0 {{ 0 }} else {{ ping(n - 1) }} }}",
         "run: fn() {{",
@@ -128,26 +116,23 @@ managed_cb_strip_footer: fn(rendered: String) -> String {
         "    }})",
         "}}",
     }.join("\n")
-    cycle_snap: JetDriverAuthorizedSourceSnapshot{
-        roots: [JetDriverAuthorizedSourceRoot]{
-            JetDriverAuthorizedSourceRoot{
+    cycle_snap: shared4.AuthorizedSourceSnapshot{
+        roots: [shared4.AuthorizedSourceRoot]{
+            shared4.AuthorizedSourceRoot{
                 canonical_path: "/cb-cycle",
                 identity: "cb-cycle-root",
                 allow_hardlinks: false,
-                files: [JetDriverAuthorizedSourceFile]{
-                    JetDriverAuthorizedSourceFile{path: "/cb-cycle/package.jet", relative_path: "package.jet", identity: "cb-cm", source: manifest},
-                    JetDriverAuthorizedSourceFile{path: "/cb-cycle/run.jet", relative_path: "run.jet", identity: "cb-cr", source: cycle_source.copy()},
-                },
-                foreign_cache_files: [JetDriverAuthorizedSourceFile]{
-                    JetDriverAuthorizedSourceFile{path: "/cb-cycle/.jet/bindings/c/source.jet", relative_path: ".jet/bindings/c/source.jet", identity: "cb-cc", source: binding},
+                files: [shared4.AuthorizedSourceFile]{
+                    shared4.AuthorizedSourceFile{path: "/cb-cycle/package.jet", relative_path: "package.jet", identity: "cb-cm", source: manifest},
+                    shared4.AuthorizedSourceFile{path: "/cb-cycle/run.jet", relative_path: "run.jet", identity: "cb-cr", source: cycle_source.copy()},
                 },
             },
         },
         entry_root_identity: "cb-cycle-root",
         entry_path: "/cb-cycle/run.jet",
     }
-    ^cycle_req: jet_cli_driver_request(cycle_snap, managed_cb_core_rows(), Val(1), JetDriverCompileMode.Check)
-    cycle_req.schema_snapshots = Val(SchemaSnapshots{})
-    cycle_res: jet_driver_compile(cycle_req)!
-    assert(!jet_driver_has_errors(cycle_res.diagnostics), "clean recursive helper must check clean: {jet_driver_report_problems("run.jet", cycle_source, cycle_res.diagnostics, false, false)}")
+    ^cycle_req: shared5.driver_request(cycle_snap, managed_cb_core_rows(), Val(1), shared4.CompileMode.Check)
+    cycle_req.schema_snapshots = Val(shared3.Snapshots{})
+    cycle_res: pipeline.compile2(cycle_req)!
+    assert(!shared4.has_errors2(cycle_res.diagnostics), "clean recursive helper must check clean: {verbs.report_problems("run.jet", cycle_source, cycle_res.diagnostics, false, false)}")
 }

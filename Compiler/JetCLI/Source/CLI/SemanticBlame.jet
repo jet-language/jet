@@ -5,13 +5,17 @@
 // definition wins, in the index's definition order. A hand edit records no
 // operation, so a definition no receipt names has none.
 use {
-    jet_foundation.[sha256_hex]
-    jet_semindex.[SemDefinitionFact, SemIndex, semindex_display_text]
+    sha256: jet_foundation.sha256
+    types: jet_semindex.types
+}
+use {
+    semindex: jet_semindex.shared
+    status
 }
 
 // A receipt names a definition through a recorded target (its stable id or
 // its identity after the operation), or, for a rename, through the new name.
-jet_cli_sem_op_names_fact: fn(operation: JetCLISemOp, fact: SemDefinitionFact) -> Bool {
+sem_op_names_fact: fn(operation: shared5.SemOp, fact: types.SemDefinitionFact) -> Bool {
     loop target in operation.targets {
         if target.stable_id == fact.stable_id || target.after == fact.human_identity || target.after == fact.name {
             return true
@@ -26,12 +30,12 @@ jet_cli_sem_op_names_fact: fn(operation: JetCLISemOp, fact: SemDefinitionFact) -
 }
 
 // For each definition fact, the position of the first receipt naming it.
-jet_cli_semantic_blame: fn(facts: [SemDefinitionFact], receipts: [JetCLISemOp]) -> [Int?] {
+semantic_blame: fn(facts: [types.SemDefinitionFact], receipts: [shared5.SemOp]) -> [Int?] {
     ^blamed: [Int?]{}
     loop fact in facts {
         ^found: Int?{None}
         loop (at, receipt) in receipts {
-            if jet_cli_sem_op_names_fact(receipt, fact) {
+            if sem_op_names_fact(receipt, fact) {
                 found = Val(at)
                 break
             }
@@ -41,7 +45,7 @@ jet_cli_semantic_blame: fn(facts: [SemDefinitionFact], receipts: [JetCLISemOp]) 
     blamed
 }
 
-jet_cli_semantic_blame_operation_text: fn(operation: JetCLISemOp) -> String {
+operation_text: fn(operation: shared5.SemOp) -> String {
     rule: if operation.rule_id == .Val(id) { " (rule {id})" } else { "" }
     if operation.kind == "rename" {
         if operation.from == .Val(from) {
@@ -51,31 +55,33 @@ jet_cli_semantic_blame_operation_text: fn(operation: JetCLISemOp) -> String {
     "{operation.kind}{rule}"
 }
 
+shared5: module {
 // `jet inspect semindex --blame <file.jet>` over the file's checked index:
 // one row per definition with the receipt that names it, or none.
-jet_cli_semantic_blame_report: fn(file: String, source: String, index: SemIndex, json: Bool) -> String {
-    receipts: jet_cli_sem_ops_for_file(file, sha256_hex(source))
-    blamed: jet_cli_semantic_blame(index.definition_facts, receipts)
+report11: fn(file: String, source: String, index: types.SemIndex, json: Bool) -> String {
+    receipts: sem_ops_for_file(file, sha256.hex2(source))
+    blamed: semantic_blame(index.definition_facts, receipts)
     if json {
         rows: [loop (at, fact) in index.definition_facts {
-            operation: if blamed[at] == .Val(receipt) { jet_cli_sem_op_value(receipts[receipt]) } else { JetCLIStatusValue.Null }
-            jet_cli_status_object(
-                [JetCLIStatusField]{
-                    jet_cli_status_field("stable_id", jet_cli_status_text(fact.stable_id)),
-                    jet_cli_status_field("identity", jet_cli_status_text(semindex_display_text(index, fact.human_identity))),
-                    jet_cli_status_field("kind", jet_cli_status_text(fact.kind)),
-                    jet_cli_status_field("operation", operation),
+            operation: if blamed[at] == .Val(receipt) { sem_op_value(receipts[receipt]) } else { status.Value2.Null }
+            status.object3(
+                [status.Field2]{
+                    status.field4("stable_id", status.text10(fact.stable_id)),
+                    status.field4("identity", status.text10(semindex.display_text(index, fact.human_identity))),
+                    status.field4("kind", status.text10(fact.kind)),
+                    status.field4("operation", operation),
                 },
             )
         }]
-        payload: jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("file", jet_cli_status_text(file)), jet_cli_status_field("definitions", jet_cli_status_array(rows))})
-        return "{jet_cli_status_render("inspect.semindex", true, [JetCLIStatusField]{jet_cli_status_field("blame", payload)})}\n"
+        payload: status.object3([status.Field2]{status.field4("file", status.text10(file)), status.field4("definitions", status.array3(rows))})
+        return "{status.render10("inspect.semindex", true, [status.Field2]{status.field4("blame", payload)})}\n"
     }
     ^out: "Semantic blame\n  File: {file}\n"
     if index.definition_facts.len() == 0 { return "{out}  No definitions\n" }
     loop (at, fact) in index.definition_facts {
-        operation: if blamed[at] == .Val(receipt) { jet_cli_semantic_blame_operation_text(receipts[receipt]) } else { "no recorded operation" }
-        out = "{out}  {semindex_display_text(index, fact.human_identity)}: {operation}\n"
+        operation: if blamed[at] == .Val(receipt) { operation_text(receipts[receipt]) } else { "no recorded operation" }
+        out = "{out}  {semindex.display_text(index, fact.human_identity)}: {operation}\n"
     }
     out
+}
 }

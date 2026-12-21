@@ -3,7 +3,43 @@
 // outputs, with a service supervisor and an explicit projection report, then
 // optionally copy or publish it. Under `--json` the built image is one
 // `image` status line, and a failure is its failed status line.
-use files: core.files
+use {
+    files: core.files
+    project_roots: jet_cli.project_root
+    env_diagnostics: jet_env_model.diagnostics
+    env_plan_builder: jet_env_model.env_plan_builder
+    env_plans: jet_env_model.plans
+    env_model: jet_env_model.shared
+    foundation: jet_foundation.common
+    exit_codes: jet_foundation.exit_codes
+    diagnostic_render: jet_foundation.render
+    byte_text: jet_pkg_model.byte_text
+    hangar_roots: jet_pkg_model.hangar_roots
+    pkg_authority: jet_pkg_model.shared5
+    store_model: jet_pkg_model.shared6
+    env_directives: jetpack_environment.env_directives
+    reporting: jetpack_foundation.report
+    syntax: jetpack_foundation.syntax
+    syntax_registry: jetpack_foundation.syntax_registry
+    terminal: jetpack_foundation.terminal
+    tree_hash: jetpack_foundation.tree_hash
+    cli_error: "../CLIError.jet"
+    flags: "../Dispatch/Flags.jet"
+    workspace_sources: "../Dispatch/WorkspaceSources.jet"
+    traces: "../Jobs/AccessTrace.jet"
+    diagnostic_report: "../Output/DiagnosticReport.jet"
+    status_errors: "../Output/StatusErrors.jet"
+    image_error: "../../../Image/Source/OCI/ImageError.jet"
+    layout: "../../../Image/Source/OCI/Layout.jet"
+    image_projection: "../../../Image/Source/OCI/Projection.jet"
+    registry: "../../../Image/Source/OCI/Registry.jet"
+    service_catalog: "../../../Services/Source/Catalog/ServiceCatalog.jet"
+    ordering: "../../../Services/Source/Supervisor/Ordering.jet"
+    service_state: "../../../Services/Source/Supervisor/ServiceState.jet"
+    hangar_optimize: "../../../Store/Source/Lifecycle/HangarOptimize.jet"
+    verified_reuse: "../../../Store/Source/Reuse/VerifiedReuse.jet"
+    seal_record: "../../../Store/Source/Seal/SealRecord.jet"
+}
 
 // Where `--push` sends the built layout.
 ImagePushDestination: enum {
@@ -13,7 +49,7 @@ ImagePushDestination: enum {
 
 // The projection record of an integration whose secret-bearing facts stay
 // out of the image.
-cli_record_omitted_secret_integration_projection: fn(projection: ^ProjectionReport, integration: EnvironmentIntegration) {
+cli_record_omitted_secret_integration_projection: fn(projection: ^image_projection.ProjectionReport, integration: env_model.EnvironmentIntegration) {
     prefix: "integration:{integration.kind.as_str()}"
     projection.omitted.push("{prefix}:activation")
     loop task_name in integration.tasks { projection.omitted.push("{prefix}:task:{task_name}") }
@@ -35,8 +71,8 @@ cli_record_omitted_secret_integration_projection: fn(projection: ^ProjectionRepo
 }
 
 // The declared images, for a refusal's Why text.
-cli_declared_images: fn(plan: EnvPlan) -> String {
-    if plan.images.len() == 0 { return "no `image.<name>` is declared in {ENV_FILE}." }
+cli_declared_images: fn(plan: env_plans.EnvPlan) -> String {
+    if plan.images.len() == 0 { return "no `image.<name>` is declared in {syntax_registry.ENV_FILE}." }
     ^names: [String]{}
     loop image in plan.images { names.push(image.name.copy()) }
     "declared images: {names.join(", ")}."
@@ -44,68 +80,68 @@ cli_declared_images: fn(plan: EnvPlan) -> String {
 
 // An `env.jet` evaluation failure: a failed `image` status line under
 // `--json`, else the rendered diagnostic.
-cli_render_env_diagnostic: fn(parsed: CLIParsed, src: String, error: EnvModelEvalError) -[IO, FS, Env, Time.Wait, State]> {
+cli_render_env_diagnostic: fn(parsed: flags.CLIParsed, src: String, error: env_diagnostics.EvalError) -[IO, FS, Env, Time.Wait, State]> {
     if parsed.flags.json {
-        report: cli_diagnostic_to_report(error.diagnostic, ReportPath.from_process(ENV_FILE))
-        line: StatusEnvelope.new("image", false).with_reports([ReportEnvelope]{report}).json() !! {
+        report: diagnostic_report.cli_diagnostic_to_report(error.diagnostic, reporting.Path2.from_process(syntax_registry.ENV_FILE))
+        line: reporting.StatusEnvelope.new("image", false).with_reports([reporting.Envelope]{report}).json() !! {
             eprint("Status JSON: {err.message}")
             return
         }
         print(line)
         return
     }
-    terminal_write_output(diagnostic_render_all(ENV_FILE, src, [Diagnostic]{error.diagnostic.copy()}, false))
+    terminal.write_output(diagnostic_render.diagnostic_render_all(syntax_registry.ENV_FILE, src, [foundation.Diagnostic]{error.diagnostic.copy()}, false))
 }
 
-cli_cmd_image: fn(verification: StoreVerification, theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, State]> Int {
-    dir: cli_current_dir()
-    src: files.read(EnvFile.path_in(dir)) !! {
-        theme.error("no image here", "there is no {ENV_FILE} declaring any `image.<name>`.", "declare `image.<name>: module {{ kind: .Oci, from: packages.<name> }}`, then `jet image <name>`.")
-        return EXIT_USAGE
+cli_cmd_image: fn(verification: seal_record.StoreVerification, theme: terminal.Theme, parsed: flags.CLIParsed) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, State]> Int {
+    dir: workspace_sources.cli_current_dir()
+    src: files.read(env_directives.EnvFile.path_in(dir)) !! {
+        theme.error("no image here", "there is no {syntax_registry.ENV_FILE} declaring any `image.<name>`.", "declare `image.<name>: module {{ kind: .Oci, from: packages.<name> }}`, then `jet image <name>`.")
+        return exit_codes.EXIT_USAGE
     }
-    declared_plan: envmodel_evaluate_env(src, dir) !! {
+    declared_plan: env_plan_builder.envmodel_evaluate_env(src, dir) !! {
         cli_render_env_diagnostic(parsed, src, err)
-        return EXIT_USAGE
+        return exit_codes.EXIT_USAGE
     }
     name: parsed.positional.get(0) ?? {
         theme.error("build which image?", cli_declared_images(declared_plan), "name an image: `jet image <name>`.")
-        return EXIT_USAGE
+        return exit_codes.EXIT_USAGE
     }
-    ^found: ImagePlan?{None}
+    ^found: env_model.ImagePlan?{None}
     loop candidate in declared_plan.images {
         if candidate.name == name && found == None { found = Val(candidate) }
     }
     image: found ?? {
         theme.error("no image `{name}`", cli_declared_images(declared_plan), "declare `image.<name>: module {{ … }}`, or build an existing image.")
-        return EXIT_USAGE
+        return exit_codes.EXIT_USAGE
     }
     // An image names its environment explicitly; never silently project the
     // beginner-default `dev` environment when the record says `env.full`.
     ^plan: declared_plan
     if image.from_environment {
-        plan = envmodel_evaluate_env(src, dir, requested_environment: Val(image.from)) !! {
+        plan = env_plan_builder.envmodel_evaluate_env(src, dir, requested_environment: Val(image.from)) !! {
             cli_render_env_diagnostic(parsed, src, err)
-            return EXIT_USAGE
+            return exit_codes.EXIT_USAGE
         }
     }
-    push_destination: cli_image_push_destination(theme, name, parsed.flags.push) ?? return EXIT_USAGE
-    base_directory: cli_image_base_directory(theme, dir, image.base) ?? return EXIT_USAGE
+    push_destination: cli_image_push_destination(theme, name, parsed.flags.push) ?? return exit_codes.EXIT_USAGE
+    base_directory: cli_image_base_directory(theme, dir, image.base) ?? return exit_codes.EXIT_USAGE
     // Non-environment package images consume the project-local
     // `.jet/build/<name>` output; environment images consume verified
     // Hangar package outputs instead.
-    ^root_cache: WorkspaceDeclarationCache.new()
-    project_root: jet_cli_selected_project_root(^root_cache, dir) !! {
+    ^root_cache: pkg_authority.WorkspaceDeclarationCache.new()
+    project_root: project_roots.selected_project_root(^root_cache, dir) !! {
         theme.error("couldn't resolve the image project root", "{err.diagnostic.what}: {err.diagnostic.why}", "repair the package/workspace authority and retry the image build")
-        return EXIT_USAGE
+        return exit_codes.EXIT_USAGE
     }
-    roots: pkg_resolve_roots()
+    roots: hangar_roots.pkg_resolve_roots()
     out_dir: files.join(files.join(files.join(project_root, ".jet"), "images"), name)
-    ^projection: ProjectionReport.empty()
+    ^projection: image_projection.ProjectionReport.empty()
     if !image.from_environment && image.services.len() > 0 {
         projection.rejected.push("services")
         cli_write_rejected_projection(out_dir, projection).drop("the rejection projection is best-effort")
         theme.error_coded("E1336", "package image {name} cannot project services", "services is an environment projection field, not a package-image input", "use `from: env.<name>` for a supervised environment image, or remove `services:`")
-        return EXIT_USAGE
+        return exit_codes.EXIT_USAGE
     }
     if image.from_environment && image.services.len() == 0 && plan.dev_services.len() > 0 {
         projection.rejected.push("services")
@@ -118,7 +154,7 @@ cli_cmd_image: fn(verification: StoreVerification, theme: Theme, parsed: CLIPars
         ^quoted: [String]{}
         loop service in plan.dev_services { quoted.push("\"{service.name}\"") }
         theme.error_coded("E1336", "environment image {name} cannot project services", "the environment declares services but the image does not select them; Jet will not silently omit supervised service facts", "add `services: [{quoted.join(", ")}]` to the image, or remove the service from the environment")
-        return EXIT_USAGE
+        return exit_codes.EXIT_USAGE
     }
     image_platform: image.target.copy() ?? "linux.x64"
     if image.from_environment {
@@ -128,7 +164,7 @@ cli_cmd_image: fn(verification: StoreVerification, theme: Theme, parsed: CLIPars
                     projection.rejected.push("integration:{integration.kind.as_str()}:host")
                     cli_write_rejected_projection(out_dir, projection).drop("the rejection projection is best-effort")
                     theme.error_coded("E1333", "environment image {name} cannot project this integration", error.message, "choose a matching image target or remove the integration from the environment")
-                    return EXIT_USAGE
+                    return exit_codes.EXIT_USAGE
                 }
                 .Ok(_) -> {}
             }
@@ -145,20 +181,20 @@ cli_cmd_image: fn(verification: StoreVerification, theme: Theme, parsed: CLIPars
                 projection.rejected.push("language:{language.pack.name}:facts")
                 cli_write_rejected_projection(out_dir, projection).drop("the rejection projection is best-effort")
                 theme.error_coded("E1333", "environment image {name} cannot project this language pack", error, "choose a supported language pack and image target with an admitted license and complete tool mapping")
-                return EXIT_USAGE
+                return exit_codes.EXIT_USAGE
             }
         }
     }
-    ^layer_files: [LayerFile]{}
+    ^layer_files: [layout.LayerFile]{}
     if image.from_environment {
         layer_files = cli_environment_image_files(verification, theme, roots, plan, name, image_platform, ^projection)
     } else {
         build_dir: files.join(files.join(project_root, ".jet"), "build")
         bin_data: cli_read_project_image_file(build_dir, image.from) !! {
             theme.error("{image.from} isn't built yet", "jet image {name} needs {image.from} already built at {files.join(build_dir, image.from)}.", "run jet build first, then jet image {name}")
-            return EXIT_USAGE
+            return exit_codes.EXIT_USAGE
         }
-        layer_files.push(LayerFile{path: "usr/local/bin/{image.from}", data: bin_data, mode: 493})
+        layer_files.push(layout.LayerFile{path: "usr/local/bin/{image.from}", data: bin_data, mode: 493})
     }
     if image.from_environment { cli_record_environment_projection(^projection, plan) } else {
         projection.included.push("package:{image.from}")
@@ -178,10 +214,10 @@ cli_cmd_image: fn(verification: StoreVerification, theme: Theme, parsed: CLIPars
             }
             .Ok(_) -> {}
         }
-        return EXIT_USAGE
+        return exit_codes.EXIT_USAGE
     }
     loop relative in image.files {
-        extra: cli_image_extra_file(theme, name, dir, plan, image.from_environment, relative, layer_files, ^projection, out_dir) ?? return EXIT_USAGE
+        extra: cli_image_extra_file(theme, name, dir, plan, image.from_environment, relative, layer_files, ^projection, out_dir) ?? return exit_codes.EXIT_USAGE
         layer_files.push(extra)
     }
     ^services: ImageServiceProjection{commands: [[String]]{}, names: [String]{}}
@@ -190,14 +226,14 @@ cli_cmd_image: fn(verification: StoreVerification, theme: Theme, parsed: CLIPars
             projection.rejected.push("services")
             cli_write_rejected_projection(out_dir, projection).drop("the rejection projection is best-effort")
             theme.error_coded("E1336", "environment image {name} cannot supervise its services", err.message(), "give each selected service a projected executable and a supported foreground run command")
-            return EXIT_USAGE
+            return exit_codes.EXIT_USAGE
         }
     }
     if services.commands.len() > 0 {
         if image.from_environment && cli_image_layer_path_conflicts(layer_files, "jet/supervise") {
             ^conflicting_path: "jet/supervise"
             loop file in layer_files {
-                if cli_image_layer_path_conflicts([LayerFile]{file.copy()}, "jet/supervise") {
+                if cli_image_layer_path_conflicts([layout.LayerFile]{file.copy()}, "jet/supervise") {
                     conflicting_path = file.path.copy()
                     break
                 }
@@ -210,9 +246,9 @@ cli_cmd_image: fn(verification: StoreVerification, theme: Theme, parsed: CLIPars
             projection.rejected.push("file:{conflicting_path}")
             cli_write_rejected_projection(out_dir, projection).drop("the rejection projection is best-effort")
             theme.error_coded("E1336", "environment image {name} cannot project extra file `{conflicting_path}`", "the extra file conflicts with the generated service supervisor", "choose an extra file path that does not replace a service projection")
-            return EXIT_USAGE
+            return exit_codes.EXIT_USAGE
         }
-        layer_files.push(LayerFile{path: "jet/supervise", data: cli_supervisor_script(services.commands).bytes(), mode: 493})
+        layer_files.push(layout.LayerFile{path: "jet/supervise", data: cli_supervisor_script(services.commands).bytes(), mode: 493})
         projection.included.push("services:jet/supervise")
         projection.changed.push("services:{services.names.join(",")}")
         loop service in plan.dev_services {
@@ -222,7 +258,7 @@ cli_cmd_image: fn(verification: StoreVerification, theme: Theme, parsed: CLIPars
             }
             projection.included.push("service:{service.name}")
             if service.after.len() > 0 {
-                projection.changed.push("service:{service.name}:after={services_dependency_names(service).join(",")}")
+                projection.changed.push("service:{service.name}:after={ordering.services_dependency_names(service).join(",")}")
             }
             if service.ports.len() == 0 {
                 projection.omitted.push("service:{service.name}:ports-default")
@@ -230,7 +266,7 @@ cli_cmd_image: fn(verification: StoreVerification, theme: Theme, parsed: CLIPars
         }
     }
     entrypoint: image.entrypoint.copy() ?? cli_image_default_entrypoint(image, services.commands.len() > 0)
-    spec: OCIBuildSpec{
+    spec: layout.OCIBuildSpec{
         files: layer_files,
         platform: image_platform,
         entrypoint: [String]{entrypoint},
@@ -243,7 +279,7 @@ cli_cmd_image: fn(verification: StoreVerification, theme: Theme, parsed: CLIPars
     loop file in spec.files { layer_paths.push(file.path.copy()) }
     ^env_keys: [String]{}
     loop env_var in image.env_vars { env_keys.push(env_var.key.copy()) }
-    projection_plan: ProjectionPlan{
+    projection_plan: image_projection.ProjectionPlan{
         source: if image.from_environment { "env:{image.from}" } else { "package:{image.from}" },
         platform: spec.platform.copy(),
         entrypoint: spec.entrypoint.copy(),
@@ -254,31 +290,31 @@ cli_cmd_image: fn(verification: StoreVerification, theme: Theme, parsed: CLIPars
         layer_paths: layer_paths,
         services: services.names.copy(),
         base: image.base != None,
-        lock: if pkg_lock_load(dir) != None { "present" } else { "absent" },
+        lock: if pkg_authority.pkg_lock_load(dir) != None { "present" } else { "absent" },
     }
-    built: image_build(spec, out_dir, name, base: base_directory.path) !! {
+    built: layout.image_build(spec, out_dir, name, base: base_directory.path) !! {
         theme.error("couldn't build image `{name}`", err.message(), "check that the output directory is writable.")
-        return EXIT_USAGE
+        return exit_codes.EXIT_USAGE
     }
     cli_write_image_projection(image.from_environment, out_dir, built.manifest_digest, projection_plan, projection) !! {
         theme.error("couldn't write image {name} projection", err.message(), "check that the image output directory is writable.")
-        return EXIT_USAGE
+        return exit_codes.EXIT_USAGE
     }
     ^published: String?{None}
     if push_destination.destination == {
         .Val(destination) -> {
             if destination == {
                 .Local(path) -> {
-                    if image_copy_layout(out_dir, path) == .Err(error) {
+                    if layout.image_copy_layout(out_dir, path) == .Err(error) {
                         theme.error("couldn't copy image {name} to {path}", error.message(), "choose an empty or byte-identical local OCI layout destination.")
-                        return EXIT_USAGE
+                        return exit_codes.EXIT_USAGE
                     }
                     published = Val(path.copy())  // copy: the push destination keeps its path.
                 }
                 .Registry(reference) -> {
-                    report: image_push_registry(out_dir, reference) !! {
+                    report: registry.image_push_registry(out_dir, reference) !! {
                         theme.error("couldn't publish image {name}", err.message(), "check the registry URL and its host-configured credentials.")
-                        return EXIT_USAGE
+                        return exit_codes.EXIT_USAGE
                     }
                     if !parsed.flags.json {
                         theme.detail("published {report.reference} ({report.blobs_uploaded} new blobs, {report.bytes_uploaded} bytes)")
@@ -290,25 +326,25 @@ cli_cmd_image: fn(verification: StoreVerification, theme: Theme, parsed: CLIPars
         .None -> {}
     }
     if parsed.flags.json {
-        fields: StatusFields.new()
+        fields: reporting.StatusFields.new()
             .with("name", Dyn.Text(name))
             .with("path", Dyn.Text(out_dir))
             .with("digest", Dyn.Text(built.manifest_digest))
             .with("pushed", if published == .Val(target) { Dyn.Text(target) } else { Dyn.Null })
-        print(report_render_status("image", true, fields) !! return cli_status_encoding_error(err))
-        return EXIT_OK
+        print(reporting.render_status("image", true, fields) !! return status_errors.cli_status_encoding_error(err))
+        return exit_codes.EXIT_OK
     }
     theme.ok("built image `{name}` -> {out_dir} ({built.manifest_digest})")
-    EXIT_OK
+    exit_codes.EXIT_OK
 }
 
 // An environment image writes its projection artifacts; any other image
 // writes only the projection report.
-cli_write_image_projection: fn(from_environment: Bool, out_dir: String, manifest_digest: String, plan: ProjectionPlan, report: ProjectionReport) -[FS, Env]> ImageError! {
+cli_write_image_projection: fn(from_environment: Bool, out_dir: String, manifest_digest: String, plan: image_projection.ProjectionPlan, report: image_projection.ProjectionReport) -[FS, Env]> image_error.ImageError! {
     if from_environment {
-        return image_write_projection_artifacts(out_dir, manifest_digest, plan, report)!
+        return image_projection.image_write_projection_artifacts(out_dir, manifest_digest, plan, report)!
     }
-    image_write_projection_report(out_dir, manifest_digest, report)!
+    image_projection.image_write_projection_report(out_dir, manifest_digest, report)!
 }
 
 // The resolved `--push` destination (None without `--push`); a refused
@@ -317,7 +353,7 @@ ImagePushChoice: struct {
     destination: ImagePushDestination?,
 }
 
-cli_image_push_destination: fn(theme: Theme, name: String, push: String?) -[IO, Time.Wait, State]> ImagePushChoice? {
+cli_image_push_destination: fn(theme: terminal.Theme, name: String, push: String?) -[IO, Time.Wait, State]> ImagePushChoice? {
     reference: push.copy() ?? return Val(ImagePushChoice{destination: None})
     if reference.starts_with("https://") || reference.starts_with("http://") {
         return Val(ImagePushChoice{destination: Val(ImagePushDestination.Registry(reference))})
@@ -340,7 +376,7 @@ ImageBaseChoice: struct {
     path: String?,
 }
 
-cli_image_base_directory: fn(theme: Theme, dir: String, base: String?) -[IO, FS, Time.Wait, State]> ImageBaseChoice? {
+cli_image_base_directory: fn(theme: terminal.Theme, dir: String, base: String?) -[IO, FS, Time.Wait, State]> ImageBaseChoice? {
     reference: base.copy() ?? return Val(ImageBaseChoice{path: None})
     if reference.starts_with("https://") || reference.starts_with("http://") {
         theme.error_coded("E1268", "base OCI reference `{reference}` needs a verified local copy", "remote base pulls require registry transport and digest admission before their layers can become image input.", "copy the base into a local OCI layout and use `base: oci(\"file:///path/to/layout\")`.")
@@ -367,7 +403,7 @@ cli_image_base_directory: fn(theme: Theme, dir: String, base: String?) -[IO, FS,
 
 // The projection facts of an environment image: what the image includes,
 // changes, and omits relative to the environment.
-cli_record_environment_projection: fn(projection: ^ProjectionReport, plan: EnvPlan) {
+cli_record_environment_projection: fn(projection: ^image_projection.ProjectionReport, plan: env_plans.EnvPlan) {
     loop value in plan.package_refs { projection.included.push("package:{value}") }
     projection.included.push("environment:shell")
     projection.changed.push("from:environment")
@@ -384,7 +420,7 @@ cli_record_environment_projection: fn(projection: ^ProjectionReport, plan: EnvPl
     if plan.files.len() > 0 { projection.omitted.push("environment.managed-files") }
     if plan.integrations.len() > 0 { projection.omitted.push("environment.integrations") }
     loop integration in plan.integrations {
-        if integration.kind == IntegrationKind.CloudCredentials || integration.kind == IntegrationKind.Vault {
+        if integration.kind == env_model.IntegrationKind.CloudCredentials || integration.kind == env_model.IntegrationKind.Vault {
             cli_record_omitted_secret_integration_projection(^projection, integration)
         }
     }
@@ -400,7 +436,7 @@ cli_record_environment_projection: fn(projection: ^ProjectionReport, plan: EnvPl
 
 // One extra `files:` entry as a layer file; a refusal is recorded, rendered,
 // and returns None.
-cli_image_extra_file: fn(theme: Theme, name: String, dir: String, plan: EnvPlan, from_environment: Bool, relative: String, layer_files: [LayerFile], projection: ^ProjectionReport, out_dir: String) -[IO, FS, Env, Time.Wait, Rand, State]> LayerFile? {
+cli_image_extra_file: fn(theme: terminal.Theme, name: String, dir: String, plan: env_plans.EnvPlan, from_environment: Bool, relative: String, layer_files: [layout.LayerFile], projection: ^image_projection.ProjectionReport, out_dir: String) -[IO, FS, Env, Time.Wait, Rand, State]> layout.LayerFile? {
     if from_environment {
         if cli_environment_image_file_rejection(plan, relative) == .Val(error) {
             projection.rejected.push("file:{relative}")
@@ -424,10 +460,10 @@ cli_image_extra_file: fn(theme: Theme, name: String, dir: String, plan: EnvPlan,
         return None
     }
     projection.included.push("file:{layer_path}")
-    Val(LayerFile{path: layer_path, data: data, mode: 420})
+    Val(layout.LayerFile{path: layer_path, data: data, mode: 420})
 }
 
-cli_reject_image_file: fn(theme: Theme, name: String, from_environment: Bool, relative: String, error: String, projection: ^ProjectionReport, out_dir: String, environment_fix: String, package_fix: String) -[IO, FS, Env, Time.Wait, Rand, State]> {
+cli_reject_image_file: fn(theme: terminal.Theme, name: String, from_environment: Bool, relative: String, error: String, projection: ^image_projection.ProjectionReport, out_dir: String, environment_fix: String, package_fix: String) -[IO, FS, Env, Time.Wait, Rand, State]> {
     projection.rejected.push("file:{relative}")
     cli_write_rejected_projection(out_dir, projection).drop("the rejection projection is best-effort")
     if from_environment {
@@ -435,7 +471,7 @@ cli_reject_image_file: fn(theme: Theme, name: String, from_environment: Bool, re
     } else { theme.error("image file {relative} cannot be projected", error, package_fix) }
 }
 
-cli_image_default_entrypoint: fn(image: ImagePlan, supervised: Bool) -> String {
+cli_image_default_entrypoint: fn(image: env_model.ImagePlan, supervised: Bool) -> String {
     if supervised { return "/jet/supervise" }
     if image.from_environment { return "/bin/sh" }
     "/usr/local/bin/{image.from}"
@@ -448,9 +484,9 @@ cli_looks_like_registry_reference: fn(reference: String) -> Bool {
 }
 
 // A safe project-relative image path, normalized to `a/b/c`.
-cli_normalize_project_relative_image_path: fn(relative: String) -> String CLIError! {
-    unsafe_path: CLIError.InvalidData("image files must be safe project-relative paths")
-    if relative == "" || relative.contains("\\") || pkg_text_has_control(relative) || files.is_absolute(relative) {
+cli_normalize_project_relative_image_path: fn(relative: String) -> String cli_error.CLIError! {
+    unsafe_path: cli_error.CLIError.InvalidData("image files must be safe project-relative paths")
+    if relative == "" || relative.contains("\\") || byte_text.pkg_text_has_control(relative) || files.is_absolute(relative) {
         return Err(unsafe_path)
     }
     ^components: [String]{}
@@ -463,18 +499,18 @@ cli_normalize_project_relative_image_path: fn(relative: String) -> String CLIErr
         components.push(part)
     }
     if components.len() == 0 {
-        return Err(CLIError.InvalidData("image files must name a regular project file"))
+        return Err(cli_error.CLIError.InvalidData("image files must name a regular project file"))
     }
     normalized: components.join("/")
     if normalized.len() > 100 {
-        return Err(CLIError.InvalidData("image file path exceeds the OCI tar path limit"))
+        return Err(cli_error.CLIError.InvalidData("image file path exceeds the OCI tar path limit"))
     }
     Ok(normalized)
 }
 
-cli_image_layer_path_conflicts: fn(layer_files: [LayerFile], candidate: String) -> Bool {
+cli_image_layer_path_conflicts: fn(layer_files: [layout.LayerFile], candidate: String) -> Bool {
     loop file in layer_files {
-        if cli_path_starts_with(candidate, file.path) || cli_path_starts_with(file.path, candidate) {
+        if traces.cli_path_starts_with(candidate, file.path) || traces.cli_path_starts_with(file.path, candidate) {
             return true
         }
     }
@@ -482,19 +518,19 @@ cli_image_layer_path_conflicts: fn(layer_files: [LayerFile], candidate: String) 
 }
 
 // The bytes of a regular project file read without following links.
-cli_read_project_image_file: fn(root: String, relative: String) -[FS, Env]> [U8] CLIError! {
+cli_read_project_image_file: fn(root: String, relative: String) -[FS, Env]> [U8] cli_error.CLIError! {
     normalized: cli_normalize_project_relative_image_path(relative)!
-    if foundation_read_file_nofollow_at_root(root, normalized, MAX_TREE_FILE_BYTES) == {
+    if tree_hash.foundation_read_file_nofollow_at_root(root, normalized, syntax.MAX_TREE_FILE_BYTES) == {
         .Ok(bytes) -> Ok(bytes)
         .Err(error) -> {
             detail: "{error:Debug}"
             if detail.contains("hard link") {
-                return Err(CLIError.InvalidData("image file must not be a hard link to another project path"))
+                return Err(cli_error.CLIError.InvalidData("image file must not be a hard link to another project path"))
             }
             if detail.contains("symlink") || detail.contains("regular file") || detail.contains("not a directory") {
-                return Err(CLIError.InvalidData("image file must be a regular file, not a symlink or directory"))
+                return Err(cli_error.CLIError.InvalidData("image file must be a regular file, not a symlink or directory"))
             }
-            Err(CLIError.InvalidData(detail))
+            Err(cli_error.CLIError.InvalidData(detail))
         }
     }
 }
@@ -506,27 +542,27 @@ ImageServiceProjection: struct {
     names: [String],
 }
 
-cli_image_service_commands: fn(plan: EnvPlan, image: ImagePlan, layer_files: [LayerFile]) -> ImageServiceProjection CLIError! {
-    ^selected: [DevServicePlan]{}
+cli_image_service_commands: fn(plan: env_plans.EnvPlan, image: env_model.ImagePlan, layer_files: [layout.LayerFile]) -> ImageServiceProjection cli_error.CLIError! {
+    ^selected: [env_model.DevServicePlan]{}
     ^names: [String]{}
     ^visiting: [String]{}
     loop service_name in image.services {
         cli_collect_image_service(service_name, plan.dev_services, ^selected, ^names, ^visiting)!
     }
-    order: services_dependency_order(selected) !! return Err(CLIError.InvalidData(err.message.copy()))
+    order: ordering.services_dependency_order(selected) !! return Err(cli_error.CLIError.InvalidData(err.message.copy()))
     ^commands: [[String]]{}
     loop index in order {
         service: selected[index]
-        if service.ready != None || service.ready_probe != None || service.restart != None || service.shutdown != None || service.data_dir != None || service.watch.len() > 0 || service.before_start.len() > 0 || service.sockets.len() > 0 || services_unknown_field(service) != None {
-            return Err(CLIError.InvalidData("service {service.name} declares runtime policy that the OCI supervisor cannot carry"))
+        if service.ready != None || service.ready_probe != None || service.restart != None || service.shutdown != None || service.data_dir != None || service.watch.len() > 0 || service.before_start.len() > 0 || service.sockets.len() > 0 || service_state.services_unknown_field(service) != None {
+            return Err(cli_error.CLIError.InvalidData("service {service.name} declares runtime policy that the OCI supervisor cannot carry"))
         }
-        ^command: services_image_run_command(service) !! return Err(CLIError.InvalidData(err.message.copy()))
+        ^command: service_catalog.services_image_run_command(service) !! return Err(cli_error.CLIError.InvalidData(err.message.copy()))
         loop argument in command {
-            if pkg_text_has_control(argument) {
-                return Err(CLIError.InvalidData("service {service.name} has a command argument with a control character"))
+            if byte_text.pkg_text_has_control(argument) {
+                return Err(cli_error.CLIError.InvalidData("service {service.name} has a command argument with a control character"))
             }
         }
-        executable: command.get(0) ?? return Err(CLIError.InvalidData("service {service.name} has an empty run command"))
+        executable: command.get(0) ?? return Err(cli_error.CLIError.InvalidData("service {service.name} has an empty run command"))
         path: cli_image_service_executable(service.name, executable)!
         layer_path: path.removeprefix("/")
         ^present: false
@@ -534,7 +570,7 @@ cli_image_service_commands: fn(plan: EnvPlan, image: ImagePlan, layer_files: [La
             if file.path == layer_path { present = true }
         }
         if !present {
-            return Err(CLIError.InvalidData("service {service.name} executable {executable} is not a projected package"))
+            return Err(cli_error.CLIError.InvalidData("service {service.name} executable {executable} is not a projected package"))
         }
         command[0] = path
         commands.push(command)
@@ -545,7 +581,7 @@ cli_image_service_commands: fn(plan: EnvPlan, image: ImagePlan, layer_files: [La
             if file.path == "usr/local/bin/sleep" { has_sleep = true }
         }
         if !has_sleep {
-            return Err(CLIError.InvalidData("the OCI supervisor requires a projected `sleep` executable to monitor services"))
+            return Err(cli_error.CLIError.InvalidData("the OCI supervisor requires a projected `sleep` executable to monitor services"))
         }
     }
     Ok(ImageServiceProjection{commands: commands, names: names})
@@ -553,40 +589,40 @@ cli_image_service_commands: fn(plan: EnvPlan, image: ImagePlan, layer_files: [La
 
 // The in-image path of a service executable: `sh` is `/bin/sh`, an absolute
 // path must stay under `/usr/local/bin`, and a bare name resolves there.
-cli_image_service_executable: fn(service: String, executable: String) -> String CLIError! {
+cli_image_service_executable: fn(service: String, executable: String) -> String cli_error.CLIError! {
     if executable == "sh" || executable == "/bin/sh" { return Ok("/bin/sh") }
     if executable.starts_with("/") {
         loop part in executable.split("/") {
             if part == ".." {
-                return Err(CLIError.InvalidData("service {service} has an unsafe executable path"))
+                return Err(cli_error.CLIError.InvalidData("service {service} has an unsafe executable path"))
             }
         }
-        if !cli_path_starts_with(executable, "/usr/local/bin") {
-            return Err(CLIError.InvalidData("service {service} has an unsafe executable path"))
+        if !traces.cli_path_starts_with(executable, "/usr/local/bin") {
+            return Err(cli_error.CLIError.InvalidData("service {service} has an unsafe executable path"))
         }
         return Ok(executable)
     }
     if executable == "" || executable.contains("/") || executable.contains("\\") {
-        return Err(CLIError.InvalidData("service {service} has an unsafe executable name"))
+        return Err(cli_error.CLIError.InvalidData("service {service} has an unsafe executable name"))
     }
     Ok("/usr/local/bin/{executable}")
 }
 
-cli_collect_image_service: fn(name: String, plans: [DevServicePlan], selected: ^[DevServicePlan], names: ^[String], visiting: ^[String]) CLIError! {
+cli_collect_image_service: fn(name: String, plans: [env_model.DevServicePlan], selected: ^[env_model.DevServicePlan], names: ^[String], visiting: ^[String]) cli_error.CLIError! {
     if names.contains(name) {
         return
     }
     if visiting.contains(name) {
-        return Err(CLIError.InvalidData("service dependency cycle includes `{name}`"))
+        return Err(cli_error.CLIError.InvalidData("service dependency cycle includes `{name}`"))
     }
     visiting.push(name.copy())
-    ^found: DevServicePlan?{None}
+    ^found: env_model.DevServicePlan?{None}
     loop candidate in plans {
         if candidate.name == name && found == None { found = Val(candidate.copy()) }
     }
-    service: found ?? return Err(CLIError.InvalidData("service {name} is not declared by the environment"))
-    if !service.enable { return Err(CLIError.InvalidData("service {name} is disabled")) }
-    loop dependency in services_dependency_names(service) {
+    service: found ?? return Err(cli_error.CLIError.InvalidData("service {name} is not declared by the environment"))
+    if !service.enable { return Err(cli_error.CLIError.InvalidData("service {name} is disabled")) }
+    loop dependency in ordering.services_dependency_names(service) {
         cli_collect_image_service(dependency, plans, ^selected, ^names, ^visiting)!
     }
     // Depth-first: every dependency finished, so `name` is the newest visit.
@@ -633,22 +669,22 @@ cli_shell_quote: fn(value: String) -> String { "'{value.replace("'", "'\"'\"'")}
 // Environment image layers: each package's verified Hangar binaries plus
 // the one shell they provide as `/bin/sh`. An empty result means a refusal
 // was already rendered.
-cli_environment_image_files: fn(verification: StoreVerification, theme: Theme, roots: HangarRoots, plan: EnvPlan, name: String, target: String, projection: ^ProjectionReport) -[IO, FS, Env, Time, Time.Wait, State]> [LayerFile] {
+cli_environment_image_files: fn(verification: seal_record.StoreVerification, theme: terminal.Theme, roots: store_model.HangarRoots, plan: env_plans.EnvPlan, name: String, target: String, projection: ^image_projection.ProjectionReport) -[IO, FS, Env, Time, Time.Wait, State]> [layout.LayerFile] {
     ^package_refs: [String]{}
     loop reference in plan.package_refs {
         if !package_refs.contains(reference) { package_refs.push(reference.copy()) }
     }
     package_refs.sort()
-    ^layer_files: [LayerFile]{}
+    ^layer_files: [layout.LayerFile]{}
     ^shell_source: [U8]?{None}
     loop reference in package_refs {
-        entry: store_find_by_reference(verification, roots, reference) ?? {
+        entry: verified_reuse.store_find_by_reference(verification, roots, reference) ?? {
             theme.error_coded("E1336", "environment package `{reference}` is not realized", "environment images consume the verified Hangar package output; they do not read a project build scratch file", "run `jetpack use {reference} --prep`, then `jet image {name}`")
-            return [LayerFile]{}
+            return [layout.LayerFile]{}
         }
         if cli_verify_realized_hangar_package(verification, roots, entry) == .Err(error) {
             theme.error_coded("E1336", "environment package `{reference}` failed Hangar verification", error.message(), "realize a verified executable package for `{reference}`, then run `jet image {name}`")
-            return [LayerFile]{}
+            return [layout.LayerFile]{}
         }
         projection.included.push("hangar:content:{entry.envelope.output_hash}")
         if entry.envelope.platform != "" {
@@ -658,39 +694,39 @@ cli_environment_image_files: fn(verification: StoreVerification, theme: Theme, r
             projection.rejected.push("package:{reference}:platform")
             realized_platform: if entry.envelope.platform == "" { "no declared platform" } else { entry.envelope.platform.copy() }
             theme.error_coded("E1336", "environment image `{name}` cannot project package `{reference}`", "the verified Hangar output platform is `{realized_platform}`, but the image platform is `{target}`", "realize the environment package for the image target, or choose a matching `target`")
-            return [LayerFile]{}
+            return [layout.LayerFile]{}
         }
         projection.included.push("hangar:provenance")
         projection.changed.push("hangar:cache")
         projection.changed.push("hangar:signing:{if entry.envelope.signature == "" { "unsigned" } else { "signed" }}")
         binaries: cli_read_realized_package_binaries(entry) !! {
             theme.error_coded("E1336", "environment package `{reference}` has no usable binary output", err.message(), "realize an executable package for `{reference}`, then run `jet image {name}`")
-            return [LayerFile]{}
+            return [layout.LayerFile]{}
         }
         loop binary in binaries {
             if shell_source == None && (binary.name == "bash" || binary.name == "busybox" || binary.name == "dash" || binary.name == "sh") {
                 shell_source = Val(binary.data.copy())
             }
             layer_path: "usr/local/bin/{binary.name}"
-            ^existing: LayerFile?{None}
+            ^existing: layout.LayerFile?{None}
             loop file in layer_files {
                 if file.path == layer_path { existing = Val(file) }
             }
             if existing == .Val(present) {
                 if present.data != binary.data {
                     theme.error_coded("E1336", "environment image `{name}` has conflicting binary `{binary.name}`", "two realized package outputs would write different bytes to one image path", "remove the duplicate executable or select package outputs with one stable binary")
-                    return [LayerFile]{}
+                    return [layout.LayerFile]{}
                 }
                 skip
             }
-            layer_files.push(LayerFile{path: layer_path, data: binary.data.copy(), mode: 493})
+            layer_files.push(layout.LayerFile{path: layer_path, data: binary.data.copy(), mode: 493})
         }
     }
     shell: shell_source ?? {
         theme.error_coded("E1336", "environment image `{name}` has no shell", "The beginner image is a runnable shell image and cannot copy a host shell or invent one", "add `bash`, `busybox`, `dash`, or `sh` to the environment packages and build it first")
-        return [LayerFile]{}
+        return [layout.LayerFile]{}
     }
-    layer_files.push(LayerFile{path: "bin/sh", data: shell, mode: 493})
+    layer_files.push(layout.LayerFile{path: "bin/sh", data: shell, mode: 493})
     layer_files
 }
 
@@ -704,7 +740,7 @@ cli_hangar_platform_matches: fn(target: String, realized: String) -> Bool {
 
 // Why an extra image file cannot come from the environment: secret-bearing
 // or Jet state, a dotenv input, or a managed environment file.
-cli_environment_image_file_rejection: fn(plan: EnvPlan, relative: String) -> String? {
+cli_environment_image_file_rejection: fn(plan: env_plans.EnvPlan, relative: String) -> String? {
     normalized: if cli_normalize_project_relative_image_path(relative) == {
         .Ok(path) -> path
         .Err(error) -> {
@@ -735,7 +771,7 @@ cli_environment_image_file_rejection: fn(plan: EnvPlan, relative: String) -> Str
     None
 }
 
-cli_managed_file_matches: fn(file: ManagedFile, normalized: String) -> Bool {
+cli_managed_file_matches: fn(file: env_model.ManagedFile, normalized: String) -> Bool {
     if cli_normalized_project_path_matches(file.destination, normalized) { return true }
     source: file.source ?? return false
     cli_normalized_project_path_matches(source, normalized)
@@ -748,32 +784,32 @@ cli_normalized_project_path_matches: fn(candidate: String, normalized: String) -
     }
 }
 
-cli_write_rejected_projection: fn(out_dir: String, projection: ProjectionReport) -[FS, Env, Rand]> CLIError! {
-    files.create_dir_all(out_dir) !! return Err(CLIError.IO(err))
-    if image_write_projection_report(out_dir, "", projection) == .Err(error) {
-        return Err(CLIError.Other(error.message()))
+cli_write_rejected_projection: fn(out_dir: String, projection: image_projection.ProjectionReport) -[FS, Env, Rand]> cli_error.CLIError! {
+    files.create_dir_all(out_dir) !! return Err(cli_error.CLIError.IO(err))
+    if image_projection.image_write_projection_report(out_dir, "", projection) == .Err(error) {
+        return Err(cli_error.CLIError.Other(error.message()))
     }
 }
 
 // The Hangar entry's output must be its verified content-addressed object,
 // with a real bin projection inside it.
-cli_verify_realized_hangar_package: fn(verification: StoreVerification, roots: HangarRoots, entry: StoreEntry) -[FS, Env, Time, State]> CLIError! {
-    store_verify_hangar_object(verification, roots, entry) !! return Err(CLIError.Other("{err:Debug}"))
+cli_verify_realized_hangar_package: fn(verification: seal_record.StoreVerification, roots: store_model.HangarRoots, entry: hangar_roots.StoreEntry) -[FS, Env, Time, State]> cli_error.CLIError! {
+    hangar_optimize.store_verify_hangar_object(verification, roots, entry) !! return Err(cli_error.CLIError.Other("{err:Debug}"))
     if entry.envelope.output_hash == "" {
-        return Err(CLIError.Other("the Hangar entry has no canonical output digest"))
+        return Err(cli_error.CLIError.Other("the Hangar entry has no canonical output digest"))
     }
-    expected: files.canonicalize(files.join(files.join(roots.hangar_dir(), "objects"), entry.envelope.output_hash)) !! return Err(CLIError.Other("the Hangar object cannot be opened: {err:Debug}"))
-    output_info: files.stat(entry.out) !! return Err(CLIError.Other("the Hangar output cannot be opened: {err:Debug}"))
-    if output_info.is_symlink { return Err(CLIError.Other("the Hangar output is a symlink")) }
-    output: files.canonicalize(entry.out) !! return Err(CLIError.Other("the Hangar output cannot be resolved: {err:Debug}"))
+    expected: files.canonicalize(files.join(files.join(roots.hangar_dir(), "objects"), entry.envelope.output_hash)) !! return Err(cli_error.CLIError.Other("the Hangar object cannot be opened: {err:Debug}"))
+    output_info: files.stat(entry.out) !! return Err(cli_error.CLIError.Other("the Hangar output cannot be opened: {err:Debug}"))
+    if output_info.is_symlink { return Err(cli_error.CLIError.Other("the Hangar output is a symlink")) }
+    output: files.canonicalize(entry.out) !! return Err(cli_error.CLIError.Other("the Hangar output cannot be resolved: {err:Debug}"))
     if output != expected {
-        return Err(CLIError.Other("the Hangar entry output is not its verified content-addressed object"))
+        return Err(cli_error.CLIError.Other("the Hangar entry output is not its verified content-addressed object"))
     }
-    bin_info: files.stat(entry.bin) !! return Err(CLIError.Other("the Hangar bin projection cannot be opened: {err:Debug}"))
-    if bin_info.is_symlink { return Err(CLIError.Other("the Hangar bin projection is a symlink")) }
-    bin: files.canonicalize(entry.bin) !! return Err(CLIError.Other("the Hangar bin projection cannot be resolved: {err:Debug}"))
-    if !cli_path_starts_with(bin, output) {
-        return Err(CLIError.Other("the Hangar bin projection escapes its verified output"))
+    bin_info: files.stat(entry.bin) !! return Err(cli_error.CLIError.Other("the Hangar bin projection cannot be opened: {err:Debug}"))
+    if bin_info.is_symlink { return Err(cli_error.CLIError.Other("the Hangar bin projection is a symlink")) }
+    bin: files.canonicalize(entry.bin) !! return Err(cli_error.CLIError.Other("the Hangar bin projection cannot be resolved: {err:Debug}"))
+    if !traces.cli_path_starts_with(bin, output) {
+        return Err(cli_error.CLIError.Other("the Hangar bin projection escapes its verified output"))
     }
 }
 
@@ -784,39 +820,39 @@ RealizedBinary: struct {
 }
 
 // The regular files of the entry's real bin directory, by name.
-cli_read_realized_package_binaries: fn(entry: StoreEntry) -[FS, Env]> [RealizedBinary] CLIError! {
+cli_read_realized_package_binaries: fn(entry: hangar_roots.StoreEntry) -[FS, Env]> [RealizedBinary] cli_error.CLIError! {
     if entry.bin == "" {
-        return Err(CLIError.Other("the Hangar entry has no executable bin directory"))
+        return Err(cli_error.CLIError.Other("the Hangar entry has no executable bin directory"))
     }
-    info: files.stat(entry.bin) !! return Err(CLIError.Other("{err:Debug}"))
+    info: files.stat(entry.bin) !! return Err(cli_error.CLIError.Other("{err:Debug}"))
     if info.is_symlink || !info.is_dir {
-        return Err(CLIError.Other("the Hangar bin projection is not a real directory"))
+        return Err(cli_error.CLIError.Other("the Hangar bin projection is not a real directory"))
     }
-    root: files.canonicalize(entry.bin) !! return Err(CLIError.Other("{err:Debug}"))
+    root: files.canonicalize(entry.bin) !! return Err(cli_error.CLIError.Other("{err:Debug}"))
     ^names: [String]{}
-    listed: files.list_dir(root) !! return Err(CLIError.Other("{err:Debug}"))
+    listed: files.list_dir(root) !! return Err(cli_error.CLIError.Other("{err:Debug}"))
     loop item in listed { names.push(item.name.copy()) }
     names.sort()
     ^binaries: [RealizedBinary]{}
     loop item_name in names {
         item_path: files.join(root, item_name)
-        metadata: files.stat(item_path) !! return Err(CLIError.Other("{err:Debug}"))
+        metadata: files.stat(item_path) !! return Err(cli_error.CLIError.Other("{err:Debug}"))
         if metadata.is_symlink || !metadata.is_file {
-            return Err(CLIError.Other("the Hangar bin projection contains a non-regular entry"))
+            return Err(cli_error.CLIError.Other("the Hangar bin projection contains a non-regular entry"))
         }
-        resolved: files.canonicalize(item_path) !! return Err(CLIError.Other("{err:Debug}"))
-        if resolved == root || !cli_path_starts_with(resolved, root) {
-            return Err(CLIError.Other("the Hangar bin projection escapes its package output"))
+        resolved: files.canonicalize(item_path) !! return Err(cli_error.CLIError.Other("{err:Debug}"))
+        if resolved == root || !traces.cli_path_starts_with(resolved, root) {
+            return Err(cli_error.CLIError.Other("the Hangar bin projection escapes its package output"))
         }
         if metadata.size > 536870912 {
-            return Err(CLIError.Other("a realized package binary exceeds the 512 MiB layer limit"))
+            return Err(cli_error.CLIError.Other("a realized package binary exceeds the 512 MiB layer limit"))
         }
-        if item_name == "" || pkg_text_has_control(item_name) {
-            return Err(CLIError.Other("a realized package binary has an unsafe name"))
+        if item_name == "" || byte_text.pkg_text_has_control(item_name) {
+            return Err(cli_error.CLIError.Other("a realized package binary has an unsafe name"))
         }
-        data: files.read_bytes(resolved) !! return Err(CLIError.Other("{err:Debug}"))
+        data: files.read_bytes(resolved) !! return Err(cli_error.CLIError.Other("{err:Debug}"))
         binaries.push(RealizedBinary{name: item_name, data: data})
     }
-    if binaries.len() == 0 { return Err(CLIError.Other("the Hangar bin projection is empty")) }
+    if binaries.len() == 0 { return Err(cli_error.CLIError.Other("the Hangar bin projection is empty")) }
     Ok(binaries)
 }

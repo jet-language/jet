@@ -4,7 +4,7 @@
 // ParkSlot), history [owned E4]@104, OWNED logical environment cell@128 (0
 // until first use; LogicalEnvironment.jet), OWNED Core store list@136 (0 until
 // first use; world_store_entry). TCB104 borrows active World;112 flags
-// (active1/waiting2);120 owns parked slot. Task edges never reset clocks, RNG,
+// (active1/waiting2/timed4);120 owns parked slot. Task edges never reset clocks, RNG,
 // timers, history, environment, stores or the execution budget. Ordering
 // reference: it releases one due timer then waits idle, finishes waiting tasks
 // before provider/world restoration, and restores provider first, then the
@@ -95,10 +95,10 @@ world_now: fn(world: I64) -> I64 {
                 scheduler_fatal(services_msg_world_sleep())
             } else {
                 virtual_slot: sync_park_new()
-                world_park(world, duration_ns, virtual_slot)
+                world_begin_wait(world, virtual_slot, duration_ns, !scheduler_shielded())
                 if (jet_scheduler_native_propagate() == I64{0}) {
                     ^_: scheduler_yield(kind, virtual_slot, I64{-1})
-                }
+                } else { world_finish_park(world, virtual_slot) }
                 sync_park_drop(virtual_slot)
             }
         }
@@ -127,7 +127,11 @@ controlled_monotonic_ns: fn(output: I64) -> Bool {
 }
 
 #Export(c) jet_rt_time_monotonic_provider_set: fn(provider: I64) -> I64 {
-    rt_time_monotonic_provider_set(provider)
+    if (rt_time_monotonic_provider_get() == provider) { return provider }
+    previous_ns: deadline_clock_depart()
+    previous: rt_time_monotonic_provider_set(provider)
+    deadline_clock_arrive(previous_ns)
+    previous
 }
 
 #Export(c) jet_rt_world_monotonic_provider: fn(output: I64) -> I64 {
@@ -243,23 +247,64 @@ world_scope_enter: fn(world: I64, save: I64, task_scope: Bool) {
     sync_store(save, previous)
     sync_store(wrapping(save + I64{16}), sync_load(wrapping(base + I64{112})))
     sync_store(wrapping(save + I64{24}), sync_load(wrapping(base + I64{120})))
+    // The World and its provider form one clock. Sample on either side
+    // of the whole swap, never with the provider bound to the wrong World.
+    previous_ns: deadline_clock_depart()
     sync_store(wrapping(base + I64{104}), world)
     sync_store(wrapping(save + I64{8}), rt_time_monotonic_provider_set(rt_world_monotonic_provider_address()))
     sync_store(wrapping(base + I64{112}), if task_scope { I64{1} } else { I64{0} })
     sync_store(wrapping(base + I64{120}), I64{0})
+    deadline_clock_arrive(previous_ns)
 }
 
 world_scope_leave: fn(save: I64) {
+    previous_ns: deadline_clock_depart()
     ^_: rt_time_monotonic_provider_set(sync_load(wrapping(save + I64{8})))
     base: thread_base()
     sync_store(wrapping(base + I64{104}), sync_load(save))
     sync_store(wrapping(base + I64{112}), sync_load(wrapping(save + I64{16})))
     sync_store(wrapping(base + I64{120}), sync_load(wrapping(save + I64{24})))
+    deadline_clock_arrive(previous_ns)
 }
 
 #Export(c) jet_rt_world_enter: fn(world: I64, save: I64) { world_scope_enter(world, save, false) }
 
 #Export(c) jet_rt_world_leave: fn(save: I64) { world_scope_leave(save) }
+
+#Test("an inherited host deadline follows World time and returns with the same owner") {
+    assert(deadline_rebase(I64{5000000007}, I64{5000000000}, I64{0}) == I64{7})
+    world: jet_rt_world_new()
+    scope: jet_rt_alloc(I64{32}, I64{8})
+    frame: jet_rt_alloc(I64{48}, I64{8})
+    inner: wrapping(frame + I64{24})
+    // A different origin in either direction must not become extra budget.
+    jet_rt_int_drop(jet_world_advance(world, I64{1000000000000}))
+    jet_ctx_push_deadline_after_ns(I64{60000000000}, frame)
+    jet_ctx_push_deadline_at_ns(deadline_target_ns(), inner)
+    before: deadline_wait_budget_ns()
+    jet_rt_world_enter(world, scope)
+    inherited: deadline_wait_budget_ns()
+    watching: deadline_watch_active(scheduler_control_current())
+    owner: sync_load(inner)
+    equal_owner: sync_load(wrapping(inner + I64{16}))
+    if (inherited > I64{0}) { jet_rt_int_drop(jet_world_advance(world, inherited - I64{1})) }
+    last: deadline_wait_budget_ns()
+    jet_rt_int_drop(jet_world_advance(world, I64{1}))
+    scheduler_deadline_reported()
+    jet_rt_world_leave(scope)
+    jet_ctx_pop_deadline(inner)
+    quiet: !deadline_watch_active(scheduler_control_current())
+    expired: deadline_wait_budget_ns()
+    same: sync_load(wrapping(context_current() + CONTEXT_DEADLINE_PRESENT)) == owner && owner == sync_load(wrapping(frame + I64{16}))
+    jet_ctx_pop_deadline(frame)
+    jet_rt_free(frame, I64{48}, I64{8})
+    jet_rt_free(scope, I64{32}, I64{8})
+    jet_rt_world_drop(world)
+    assert(inherited > I64{0} && inherited <= before)
+    assert(last == I64{1} && expired == I64{0})
+    assert(watching && quiet)
+    assert(same && equal_owner == I64{0})
+}
 
 world_task_spawned: fn(world: I64) {
     if (world == I64{0}) {
@@ -297,78 +342,93 @@ world_timer_find: fn(world: I64, slot: I64) -> I64 {
     I64{-1}
 }
 
-world_begin_wait: fn(world: I64, slot: I64) {
+// Register the wake before publishing that this task is idle. Sleep and
+// ordinary waits share one timer; use the absolute ambient target so a
+// concurrent advance cannot lengthen the budget. A negative duration means
+// only a deadline (if present) can time out the wait.
+world_begin_wait: fn(world: I64, slot: I64, duration_ns: I64, observe: Bool) {
     base: thread_base()
-    if ((sync_load(wrapping(base + I64{112})) & I64{2}) != I64{0}) {
-        return
-    }
-    sync_mutex_lock(wrapping(world + I64{8}))
-    world_decrement(wrapping(world + I64{64}))
-    world_notify(world)
-    sync_mutex_unlock(wrapping(world + I64{8}))
-    sync_park_retain(slot)
-    sync_store(wrapping(base + I64{112}), sync_load(wrapping(base + I64{112})) | I64{2})
-    sync_store(wrapping(base + I64{120}), slot)
-}
-
-world_park: fn(world: I64, duration_ns: I64, slot: I64) {
+    flags: sync_load(wrapping(base + I64{112}))
+    if (flags & I64{2} != I64{0}) { return }
+    bounded: observe && jet_ctx_deadline_present()
+    target: if bounded { deadline_target_ns() } else { I64{0} }
     sync_mutex_lock(wrapping(world + I64{8}))
     now: sync_load(wrapping(world + I64{24}))
-    if (duration_ns > I64{9223372036854775807} - now) {
+    ^delay: duration_ns
+    if bounded {
+        remaining: if (target <= now) { I64{0} } else { target - now }
+        if (delay < I64{0} || remaining < delay) { delay = remaining }
+    }
+    if (delay == I64{0}) {
+        sync_mutex_unlock(wrapping(world + I64{8}))
+        return
+    }
+    if (delay > I64{9223372036854775807} - now) {
         sync_mutex_unlock(wrapping(world + I64{8}))
         scheduler_fatal(services_msg_world_overflow())
         return
     }
-    deadline: now + duration_ns
-    sequence: sync_load(wrapping(world + I64{48}))
-    sync_store(wrapping(world + I64{48}), wrapping(sequence + I64{1}))
-    world_decrement(wrapping(world + I64{64}))
-    sync_park_retain(slot)
-    scheduler_words_push(wrapping(world + I64{80}), deadline)
-    scheduler_words_push(wrapping(world + I64{80}), sequence)
-    scheduler_words_push(wrapping(world + I64{80}), slot)
-    world_event(world, services_msg_register(), deadline, sequence, I64{2})
+    if (delay > I64{0}) {
+        deadline: now + delay
+        sequence: sync_load(wrapping(world + I64{48}))
+        sync_store(wrapping(world + I64{48}), wrapping(sequence + I64{1}))
+        sync_park_retain(slot)
+        scheduler_words_push(wrapping(world + I64{80}), deadline)
+        scheduler_words_push(wrapping(world + I64{80}), sequence)
+        scheduler_words_push(wrapping(world + I64{80}), slot)
+        world_event(world, services_msg_register(), deadline, sequence, I64{2})
+    }
+    if (flags & I64{1} != I64{0}) { world_decrement(wrapping(world + I64{64})) }
     world_notify(world)
     sync_mutex_unlock(wrapping(world + I64{8}))
     sync_park_retain(slot)
-    sync_store(wrapping(thread_base() + I64{112}), sync_load(wrapping(thread_base() + I64{112})) | I64{2})
-    sync_store(wrapping(thread_base() + I64{120}), slot)
+    parked: if (delay > I64{0}) { I64{6} } else { I64{2} }
+    sync_store(wrapping(base + I64{112}), flags | parked)
+    sync_store(wrapping(base + I64{120}), slot)
+}
+
+// An interval producer waits on its own timer, not its caller's deadline.
+world_park: fn(world: I64, duration_ns: I64, slot: I64) {
+    world_begin_wait(world, slot, duration_ns, false)
 }
 
 world_finish_park: fn(world: I64, slot: I64) {
     base: thread_base()
-    if ((sync_load(wrapping(base + I64{112})) & I64{2}) == I64{0}) {
+    flags: sync_load(wrapping(base + I64{112}))
+    if (flags & I64{2} == I64{0} || sync_load(wrapping(base + I64{120})) != slot) {
         return
     }
     sync_mutex_lock(wrapping(world + I64{8}))
-    index: world_timer_find(world, slot)
-    if (index >= I64{0}) {
-        sync_park_drop(world_timer_remove(world, index))
-        world_increment(wrapping(world + I64{64}))
+    // An advanced timer already made this task runnable. Other wakes
+    // (including cancellation and an untimed notification) have not.
+    timed: flags & I64{4} != I64{0}
+    index: if timed { world_timer_find(world, slot) } else { I64{-1} }
+    if (index >= I64{0}) { sync_park_drop(world_timer_remove(world, index)) }
+    counted: flags & I64{1} != I64{0}
+    advanced: timed && index < I64{0}
+    if counted != advanced {
+        if counted { world_increment(wrapping(world + I64{64})) } else { world_decrement(wrapping(world + I64{64})) }
         world_notify(world)
     }
     sync_mutex_unlock(wrapping(world + I64{8}))
-    sync_store(wrapping(base + I64{112}), sync_load(wrapping(base + I64{112})) & I64{-3})
+    sync_store(wrapping(base + I64{112}), flags & I64{-7})
     sync_store(wrapping(base + I64{120}), I64{0})
     sync_park_drop(slot)
 }
 
 world_task_finished: fn(world: I64) {
     base: thread_base()
-    waiting: (sync_load(wrapping(base + I64{112})) & I64{2}) != I64{0}
-    slot: sync_load(wrapping(base + I64{120}))
-    sync_mutex_lock(wrapping(world + I64{8}))
-    index: if waiting { world_timer_find(world, slot) } else { I64{-1} }
-    if (index >= I64{0}) { sync_park_drop(world_timer_remove(world, index)) } else {
-        world_decrement(wrapping(world + I64{64}))
+    if (sync_load(wrapping(base + I64{112})) & I64{2} != I64{0}) {
+        world_finish_park(world, sync_load(wrapping(base + I64{120})))
     }
+    sync_mutex_lock(wrapping(world + I64{8}))
+    world_decrement(wrapping(world + I64{64}))
     world_decrement(wrapping(world + I64{56}))
     world_event(world, services_msg_finish(), I64{0}, I64{0}, I64{0})
     world_notify(world)
     sync_mutex_unlock(wrapping(world + I64{8}))
     sync_store(wrapping(base + I64{112}), I64{0})
     sync_store(wrapping(base + I64{120}), I64{0})
-    if (slot != I64{0}) { sync_park_drop(slot) }
 }
 
 world_wait: fn(world: I64, accept_timer: Bool) {
@@ -555,27 +615,18 @@ world_wait: fn(world: I64, accept_timer: Bool) {
         return
     }
     world: jet_rt_world_new()
-    base: thread_base()
-    flags: sync_load(wrapping(base + I64{112}))
-    slot: sync_load(wrapping(base + I64{120}))
-    sync_store(wrapping(base + I64{104}), world)
-    provider: rt_time_monotonic_provider_set(rt_world_monotonic_provider_address())
-    sync_store(wrapping(base + I64{112}), I64{0})
-    sync_store(wrapping(base + I64{120}), I64{0})
-    lent: jet_rt_alloc(I64{8}, I64{8})
-    out: jet_rt_alloc(I64{8}, I64{8})
+    scope: jet_rt_alloc(I64{48}, I64{8})
+    world_scope_enter(world, scope, false)
+    lent: wrapping(scope + I64{32})
+    out: wrapping(scope + I64{40})
     sync_store(lent, world)
     ^_: coll_call3(invoke, env, lent, out)
-    jet_rt_free(out, I64{8}, I64{8})
-    jet_rt_free(lent, I64{8}, I64{8})
     if (jet_scheduler_native_propagate() == I64{0}) {
         jet_world_wait_idle(world)
         jet_rt_world_ensure_closed(world)
     }
-    ^_: rt_time_monotonic_provider_set(provider)
-    sync_store(wrapping(base + I64{104}), I64{0})
-    sync_store(wrapping(base + I64{112}), flags)
-    sync_store(wrapping(base + I64{120}), slot)
+    world_scope_leave(scope)
+    jet_rt_free(scope, I64{48}, I64{8})
     jet_rt_world_drop(world)
     ^_: coll_call1(release, env)
 }

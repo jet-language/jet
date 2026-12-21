@@ -90,7 +90,11 @@ witness: fn(key: String) -> Witness {
         "encoding-errors" -> runtime("EncodingErrors")
         "env-overlay" -> runtime("EnvOverlay")
         "event-policy" -> runtime("EventPolicy")
-        "event-provider" -> runtime("EventProvider")
+        "event-provider" -> {
+            ^spec: runtime("EventProvider")
+            spec.cases.push(Case{name: "dispatch", args: [String]{"dispatch"}, status: 0, golden: "EventProviderWitness.stdout"})
+            spec
+        }
         "handle-families" -> runtime("HandleFamilies")
         "io" -> runtime("IO")
         "ip-addr-show" -> runtime("IPAddrShow")
@@ -315,7 +319,7 @@ char_goldens: fn(ranges: String) -> [U8] {
     goldens
 }
 
-ui_witness_run: fn(args: [String]) -[Exec, Env, FS, IO, Time.Wait]> WitnessExit {
+witness_run: fn(args: [String]) -[Exec, Env, FS, IO, Time.Wait]> WitnessExit {
     if args.len() == 0 { return witness_fail("{USAGE}\nWITNESS is one of: {WITNESSES}") }
     key: args[0]
     spec: witness(key)
@@ -384,7 +388,7 @@ ui_witness_run: fn(args: [String]) -[Exec, Env, FS, IO, Time.Wait]> WitnessExit 
 }
 
 ui_witness: fn(args: [String]) -[Exec, Env, FS, IO, Time.Wait]> Int {
-    result: ui_witness_run(args)
+    result: witness_run(args)
     if result.stdout != "" { print(result.stdout) }
     if result.stderr != "" { term.eprint(result.stderr) }
     result.code
@@ -402,7 +406,11 @@ run: fn() {
     assert(witness("char-debug").oracle)
     assert_eq(witness("char-debug").cases.len(), 1)
     assert_eq(witness("nope").cases.len(), 0)
-    loop key in WITNESSES.split(", ").to_list() { assert_eq(witness(key).cases.len(), 1) }
+    loop key in WITNESSES.split(", ").to_list() {
+        assert_eq(witness(key).cases.len(), if key == "event-provider" { 2 } else { 1 })
+    }
+    assert_eq(witness("event-provider").cases[1].args, [String]{"dispatch"})
+    assert_eq(witness("event-provider").cases[1].golden, "EventProviderWitness.stdout")
     assert_eq(witness("realtime").cases[0].golden, "RealtimeWitness.stdout")
     assert_eq(witness("realtime").done, "RealtimeWitness: ownership byte-identical")
     assert_eq(resolve("/a/b", "../c/./d//e"), "/a/c/d/e")
@@ -418,7 +426,7 @@ run: fn() {
 #Test("missing witness binary exits 2 with BLOCKED and never PASS") {
     scratch: files.temp_dir("ui-witness-missing") !! panic("temp dir: {err:Debug}")
     missing: "{scratch.path}/no_such_io_witness"
-    result: ui_witness_run([String]{"io", "{scratch.path}/out", missing})
+    result: witness_run([String]{"io", "{scratch.path}/out", missing})
     assert_eq(result.code, 2)
     assert(result.stderr.starts_with("BLOCKED: missing build artifact "))
     assert(!result.stderr.contains("PASS"))

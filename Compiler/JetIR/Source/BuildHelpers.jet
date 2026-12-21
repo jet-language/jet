@@ -2,30 +2,53 @@
 // builtins and checked numeric bounds.
 use {
     math: core.math
-    jet_foundation.[
-        TFailureCarrier,
-        Type,
-        type_name,
-        TYPE_ID_FLOAT,
-        TYPE_ID_I16,
-        TYPE_ID_I32,
-        TYPE_ID_I64,
-        TYPE_ID_I8,
-        TYPE_ID_INT,
-        TYPE_ID_U16,
-        TYPE_ID_U32,
-        TYPE_ID_U64,
-        TYPE_ID_U8,
-        TypeID,
-        TYPE_ID_FLOAT32,
-    ]
+    foundation: jet_foundation.common
 }
 
+// The positive quiet NaN 0x7FF8000000000000, from its bits. `0.0 / 0.0` is
+// not a constant: folding it at compile time yields this value while a
+// natively built compiler divides at run time and gets x86's negative
+// default NaN 0xFFF8000000000000, so the emitted bits would depend on which
+// compiler built the compiler.
+canonical_nan: fn() -> Float { math.from_bits(0x7FF8000000000000) }
+
+// A checked numeric bound (`Int.MAX`, `U64.MAX`, `Float.NAN`, ...): a Float
+// bound's value and width, or an integer bound's word. Every integer bound
+// fits a word: `U64.MAX` keeps its two-complement bits (-1).
+NumericBound: struct {
+    is_float: Bool,
+    f32: Bool{false},
+    float_value: Float{0.0},
+    int_value: Int{0},
+}
+
+numeric_float: fn(value: Float, f32: Bool) -> NumericBound? {
+    Val(NumericBound{is_float: true, f32: f32, float_value: value})
+}
+
+numeric_int: fn(value: Int) -> NumericBound? {
+    Val(NumericBound{is_float: false, int_value: value})
+}
+
+#Test("the typed abs, the Float and F32 powers and a Fraction division's steps are jet_builtins roles") {
+    assert_eq(shared3.precise_source_role("Float", "abs"), Val("AbsFloat"))
+    assert_eq(shared3.precise_source_role("F32", "abs"), Val("AbsF32"))
+    assert_eq(shared3.precise_source_role("I64", "abs"), Val("AbsI64"))
+    assert_eq(shared3.precise_source_role("Float", "pow"), Val("PowFloat"))
+    assert_eq(shared3.precise_source_role("F32", "pow"), Val("PowF32"))
+    assert_eq(shared3.precise_source_role("Fraction", "is_zero"), Val("FractionIsZero"))
+    assert_eq(shared3.precise_source_role("Fraction", "from_parts"), Val("FractionFromParts"))
+    assert_eq(shared3.precise_source_role("Fraction", "div"), Val("FractionDiv"))
+    assert_eq(shared3.precise_source_role("Int", "abs"), None)
+    assert_eq(shared3.precise_source_role("Fraction", "add"), None)
+}
+
+shared3: module {
 // The jet_builtins role (Core/Builtins/Builtins.jet `RoleKind`) whose Core
 // function a typed `abs`, a Float or F32 `pow`, or a step of a Fraction `/`
 // (ir_precise_division) runs: lowering finds that function by the role it
 // fills (ir_core_role_row), not by its name.
-ir_precise_source_role: fn(owner: String, operation: String) -> String? {
+precise_source_role: fn(owner: String, operation: String) -> String? {
     if operation == {
         "abs" -> {
             if owner == {
@@ -55,85 +78,60 @@ ir_precise_source_role: fn(owner: String, operation: String) -> String? {
     None
 }
 
-ir_failure_carrier_for_type: fn(m: IRModule, p: IRProgram, ty: TypeID) -> TFailureCarrier {
-    if ir_type_view(m, p, ty) == {
+failure_carrier_for_type: fn(m: Module, p: Program, ty: foundation.TypeID) -> foundation.TFailureCarrier {
+    if type_view2(m, p, ty) == {
         // copy: `ok` and `err` are payloads of read parameter `ty`, which keeps the originals; the new TFailureCarrier.Result's fields own `ok` and `err`
-        .Result(ok, err) -> TFailureCarrier.Result{success: ok.copy(), error: err.copy()}
+        .Result(ok, err) -> foundation.TFailureCarrier.Result{success: ok.copy(), error: err.copy()}
         // copy: `value` is a payload of read parameter `ty`, which keeps the original; field `value` of the new TFailureCarrier.Optional owns this one
-        .Option(value) -> TFailureCarrier.Optional{value: value.copy()}
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> TFailureCarrier.Infallible
+        .Option(value) -> foundation.TFailureCarrier.Optional{value: value.copy()}
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> foundation.TFailureCarrier.Infallible
     }
 }
 
-ir_math_scalar_type: fn(type_name_value: String) -> TypeID {
-    if type_name_value == "F32x4" || type_name_value == "F32x8" { return TYPE_ID_FLOAT32 }
-    if type_name_value.starts_with("I8x") { return TYPE_ID_I8 }
-    if type_name_value.starts_with("I16x") { return TYPE_ID_I16 }
-    if type_name_value.starts_with("I32x") { return TYPE_ID_I32 }
-    if type_name_value.starts_with("I64x") { return TYPE_ID_I64 }
-    if type_name_value.starts_with("U8x") { return TYPE_ID_U8 }
-    if type_name_value.starts_with("U16x") { return TYPE_ID_U16 }
-    if type_name_value.starts_with("U32x") { return TYPE_ID_U32 }
-    if type_name_value.starts_with("U64x") { return TYPE_ID_U64 }
-    TYPE_ID_FLOAT
+math_scalar_type: fn(type_name_value: String) -> foundation.TypeID {
+    if type_name_value == "F32x4" || type_name_value == "F32x8" { return foundation.TYPE_ID_FLOAT32 }
+    if type_name_value.starts_with("I8x") { return foundation.TYPE_ID_I8 }
+    if type_name_value.starts_with("I16x") { return foundation.TYPE_ID_I16 }
+    if type_name_value.starts_with("I32x") { return foundation.TYPE_ID_I32 }
+    if type_name_value.starts_with("I64x") { return foundation.TYPE_ID_I64 }
+    if type_name_value.starts_with("U8x") { return foundation.TYPE_ID_U8 }
+    if type_name_value.starts_with("U16x") { return foundation.TYPE_ID_U16 }
+    if type_name_value.starts_with("U32x") { return foundation.TYPE_ID_U32 }
+    if type_name_value.starts_with("U64x") { return foundation.TYPE_ID_U64 }
+    foundation.TYPE_ID_FLOAT
 }
 
-// The positive quiet NaN 0x7FF8000000000000, from its bits. `0.0 / 0.0` is
-// not a constant: folding it at compile time yields this value while a
-// natively built compiler divides at run time and gets x86's negative
-// default NaN 0xFFF8000000000000, so the emitted bits would depend on which
-// compiler built the compiler.
-ir_canonical_nan: fn() -> Float { math.from_bits(0x7FF8000000000000) }
-
-// A checked numeric bound (`Int.MAX`, `U64.MAX`, `Float.NAN`, ...): a Float
-// bound's value and width, or an integer bound's word. Every integer bound
-// fits a word: `U64.MAX` keeps its two-complement bits (-1).
-IRNumericBound: struct {
-    is_float: Bool,
-    f32: Bool{false},
-    float_value: Float{0.0},
-    int_value: Int{0},
-}
-
-ir_numeric_float: fn(value: Float, f32: Bool) -> IRNumericBound? {
-    Val(IRNumericBound{is_float: true, f32: f32, float_value: value})
-}
-
-ir_numeric_int: fn(value: Int) -> IRNumericBound? {
-    Val(IRNumericBound{is_float: false, int_value: value})
-}
-
-ir_numeric_bound_constant: fn(m: IRModule, p: IRProgram, ty: TypeID, member: String) -> IRNumericBound? {
-    if ty == TYPE_ID_FLOAT32 {
+numeric_bound_constant: fn(m: Module, p: Program, ty: foundation.TypeID, member: String) -> NumericBound? {
+    if ty == foundation.TYPE_ID_FLOAT32 {
         if member == {
-            "MAX" -> return ir_numeric_float(3.4028234663852886e38, f32: true)
-            "MIN" -> return ir_numeric_float(-3.4028234663852886e38, f32: true)
-            "NAN" -> return ir_numeric_float(ir_canonical_nan(), f32: true)
-            "INFINITY" -> return ir_numeric_float(1.0 / 0.0, f32: true)
-            "NEG_INFINITY" -> return ir_numeric_float(-(1.0 / 0.0), f32: true)
-            "EPSILON" -> return ir_numeric_float(1.1920928955078125e-7, f32: true)
+            "MAX" -> return numeric_float(3.4028234663852886e38, f32: true)
+            "MIN" -> return numeric_float(-3.4028234663852886e38, f32: true)
+            "NAN" -> return numeric_float(canonical_nan(), f32: true)
+            "INFINITY" -> return numeric_float(1.0 / 0.0, f32: true)
+            "NEG_INFINITY" -> return numeric_float(-(1.0 / 0.0), f32: true)
+            "EPSILON" -> return numeric_float(1.1920928955078125e-7, f32: true)
             else -> {}
         }
     }
-    if ty == TYPE_ID_FLOAT {
+    if ty == foundation.TYPE_ID_FLOAT {
         if member == {
-            "MAX" -> return ir_numeric_float(1.7976931348623157e308, f32: false)
-            "MIN" -> return ir_numeric_float(-1.7976931348623157e308, f32: false)
-            "NAN" -> return ir_numeric_float(ir_canonical_nan(), f32: false)
-            "INFINITY" -> return ir_numeric_float(1.0 / 0.0, f32: false)
-            "NEG_INFINITY" -> return ir_numeric_float(-(1.0 / 0.0), f32: false)
-            "EPSILON" -> return ir_numeric_float(2.220446049250313e-16, f32: false)
+            "MAX" -> return numeric_float(1.7976931348623157e308, f32: false)
+            "MIN" -> return numeric_float(-1.7976931348623157e308, f32: false)
+            "NAN" -> return numeric_float(canonical_nan(), f32: false)
+            "INFINITY" -> return numeric_float(1.0 / 0.0, f32: false)
+            "NEG_INFINITY" -> return numeric_float(-(1.0 / 0.0), f32: false)
+            "EPSILON" -> return numeric_float(2.220446049250313e-16, f32: false)
             else -> {}
         }
     }
-    if ty == TYPE_ID_INT {
+    if ty == foundation.TYPE_ID_INT {
         if member == {
-            "MAX" -> return ir_numeric_int(9223372036854775807)
-            "MIN" -> return ir_numeric_int(-9223372036854775808)
+            "MAX" -> return numeric_int(9223372036854775807)
+            "MIN" -> return numeric_int(-9223372036854775808)
             else -> {}
         }
     }
-    if ir_type_view(m, p, ty) == {
+    if type_view2(m, p, ty) == {
         .IntN(signed, bits) -> {
             if bits < 1 || bits > 64 || (member != "MAX" && member != "MIN") { return None }
             ^value: 0
@@ -158,22 +156,10 @@ ir_numeric_bound_constant: fn(m: IRModule, p: IRProgram, ty: TypeID, member: Str
                     }
                 }
             }
-            return ir_numeric_int(value)
+            return numeric_int(value)
         }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
     None
 }
-
-#Test("the typed abs, the Float and F32 powers and a Fraction division's steps are jet_builtins roles") {
-    assert_eq(ir_precise_source_role("Float", "abs"), Val("AbsFloat"))
-    assert_eq(ir_precise_source_role("F32", "abs"), Val("AbsF32"))
-    assert_eq(ir_precise_source_role("I64", "abs"), Val("AbsI64"))
-    assert_eq(ir_precise_source_role("Float", "pow"), Val("PowFloat"))
-    assert_eq(ir_precise_source_role("F32", "pow"), Val("PowF32"))
-    assert_eq(ir_precise_source_role("Fraction", "is_zero"), Val("FractionIsZero"))
-    assert_eq(ir_precise_source_role("Fraction", "from_parts"), Val("FractionFromParts"))
-    assert_eq(ir_precise_source_role("Fraction", "div"), Val("FractionDiv"))
-    assert_eq(ir_precise_source_role("Int", "abs"), None)
-    assert_eq(ir_precise_source_role("Fraction", "add"), None)
 }

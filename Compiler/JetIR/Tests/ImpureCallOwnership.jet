@@ -1,124 +1,117 @@
 use {
-    jet_foundation.[
-        AccessConvention, BodyCallArg, BodyNode, BodyParameter, BodyPlace, DeclTable,
-        FnBody, NameVisibility, NodeKind, ParamZone, Span, StmtKind, Symbol, SymbolID,
-        SymbolKind, TConstantDef, TExprType, TImplDef, TLetTy, TTypeDef,
-        TYPE_ID_BOOL, TYPE_ID_INT, TYPE_ID_STRING, TYPE_ID_UNIT, TypeID, TypeView,
-        checked_user_local, compiler_threads_single, decl_table_add,
-        decl_table_index, interner, module_none, name_empty, symbol_intern, symbol_table, type_none
-    ]
-    jet_ir.[
-        IRBacktrace, IRBoxLend, IRBuildResult, IRChecks, IRClass, IRFunction,
-        IRModule, IROp, IRSourceTexts, IRTypeKind, IRWriteBack, IR_STOP_POLL_KEY,
-        IR_VERIFY_OWN_LEAK, ir_build_program_from, ir_builder_new, ir_call_row_emit,
-        ir_function_new, ir_glue_body, ir_intern_type, ir_layout,
-        ir_lint_text, ir_module_new, ir_name, ir_name_at, ir_pointer_row,
-        ir_program_for_packages, ir_program_standalone, ir_string_row, ir_temp,
-        ir_type_make, ir_type_row, ir_verify_own_module
-    ]
-    jet_sema.[SemaCheckedForeignFunction]
+    foundation: jet_foundation.common
+    build_mod: jet_ir.build_mod
+    shared3_mod: jet_sema.shared3
+}
+use {
+    body: jet_foundation.body
+    lint: jet_ir.lint
+    names: jet_foundation.names
+    shared3: jet_ir.shared3
+    threads: jet_foundation.threads
+    types_mod: jet_foundation.types
 }
 
-priv impure_call_param: fn(name: ^^String, label: ^^String, convention: AccessConvention, ty: TypeID, span: Span) -> BodyParameter {
-    local: checked_user_local(name, span, ty)
-    BodyParameter{local: local, name: name, span: span, ty: ty, convention: convention, public_label: label, zone: ParamZone.Either, default: None, variadic: false}
+priv impure_call_param: fn(name: ^^String, label: ^^String, convention: foundation.AccessConvention, ty: foundation.TypeID, span: foundation.Span) -> body.Parameter {
+    local: foundation.user_local(name, span, ty)
+    body.Parameter{local: local, name: name, span: span, ty: ty, convention: convention, public_label: label, zone: foundation.ParamZone.Either, default: None, variadic: false}
 }
 
 IMPURE_CALL_CALLER: "function:demo.observe"
 IMPURE_CALL_CALLEE: "function:demo.inspect"
 
-priv impure_call_build: fn(bracketed: Bool, held: Bool, replace: Bool{false}, ends: Bool{false}) -> IRBuildResult {
-    span: Span{start: 0, end: 1}
-    ^symbols: symbol_table()
-    ^decls: DeclTable{}
-    types: interner()
-    inspect_sym: symbol_intern(^symbols, IMPURE_CALL_CALLEE)
-    observe_sym: symbol_intern(^symbols, IMPURE_CALL_CALLER)
-    inspect_decl: decl_table_add(^decls, Symbol{id: inspect_sym, kind: SymbolKind.Function, name: "inspect", module_identity: module_none(), owner: None, span: span, ty: None, visibility: 0})
-    _: decl_table_add(^decls, Symbol{id: observe_sym, kind: SymbolKind.Function, name: "observe", module_identity: module_none(), owner: None, span: span, ty: None, visibility: 0})
-    decl_table_index(^decls)
-    take: impure_call_param("taken", "taken", AccessConvention.Move, TYPE_ID_STRING, span)
-    look: impure_call_param("seen", "seen", AccessConvention.Read, TYPE_ID_STRING, span)
-    scalar: if replace { TYPE_ID_INT } else { TYPE_ID_BOOL }
-    edit: impure_call_param("flag", "flag", AccessConvention.Write, scalar, span)
-    ^inspect: ir_glue_body()
+priv impure_call_build: fn(bracketed: Bool, held: Bool, write_replacement: Bool{false}, ends: Bool{false}) -> shared3.Result2 {
+    span: foundation.Span{start: 0, end: 1}
+    ^symbols: types_mod.symbol_table()
+    ^decls: types_mod.DeclTable{}
+    types: foundation.interner()
+    inspect_sym: types_mod.symbol_intern(^symbols, IMPURE_CALL_CALLEE)
+    observe_sym: types_mod.symbol_intern(^symbols, IMPURE_CALL_CALLER)
+    inspect_decl: types_mod.decl_table_add(^decls, types_mod.Symbol{id: inspect_sym, kind: types_mod.SymbolKind.Function, name: "inspect", module_identity: names.module_none(), owner: None, span: span, visibility: 0})
+    _: types_mod.decl_table_add(^decls, types_mod.Symbol{id: observe_sym, kind: types_mod.SymbolKind.Function, name: "observe", module_identity: names.module_none(), owner: None, span: span, visibility: 0})
+    types_mod.decl_table_index(^decls)
+    take: impure_call_param("taken", "taken", foundation.AccessConvention.Move, foundation.TYPE_ID_STRING, span)
+    look: impure_call_param("seen", "seen", foundation.AccessConvention.Read, foundation.TYPE_ID_STRING, span)
+    scalar: if write_replacement { foundation.TYPE_ID_INT } else { foundation.TYPE_ID_BOOL }
+    edit: impure_call_param("flag", "flag", foundation.AccessConvention.Write, scalar, span)
+    ^inspect: shared3.glue_body()
     inspect.name = "inspect"
     inspect.module_name = "demo"
-    inspect.key = IMPURE_CALL_CALLEE
+    inspect.key = IMPURE_CALL_CALLEE.copy()
     inspect.source_file = "demo.jet"
     inspect.source_span = span
-    inspect.visibility = NameVisibility.Public
+    inspect.visibility = foundation.NameVisibility.Public
     inspect.line = 1
-    inspect.tree.nodes.push(BodyNode{id: 1, kind: NodeKind.Local{local: checked_user_local(take.name, span, take.ty)}, span: span})
-    inspect.tree.expr_types.push(TExprType{id: 1, ty: TYPE_ID_STRING})
-    inspect.tree.nodes.push(BodyNode{id: 2, kind: NodeKind.Move{value: 1}, span: span})
-    inspect.tree.expr_types.push(TExprType{id: 2, ty: TYPE_ID_STRING})
-    if replace {
+    body.push_node(^inspect.tree, body.Node{id: 1, kind: foundation.NodeKind.Local{local: foundation.user_local(take.name, span, take.ty)}, span: span})
+    inspect.tree.expr_types.push(foundation.TExprType{id: 1, ty: foundation.TYPE_ID_STRING})
+    body.push_node(^inspect.tree, body.Node{id: 2, kind: foundation.NodeKind.Move{value: 1}, span: span})
+    inspect.tree.expr_types.push(foundation.TExprType{id: 2, ty: foundation.TYPE_ID_STRING})
+    if write_replacement {
         // Replacing the caller's big Int ends its old bits. The subsequent
         // print can stop after the store and before the String return.
-        inspect.tree.nodes.push(BodyNode{id: 3, kind: NodeKind.IntLit{value: 9223372036854775806, width: None}, span: span})
-        inspect.tree.expr_types.push(TExprType{id: 3, ty: TYPE_ID_INT})
-        inspect.tree.stmts.push(StmtKind.Assign{place: BodyPlace.Local{local: checked_user_local(edit.name, span, edit.ty)}, op: None, value: 3, line: 1, span: span})
-        inspect.tree.nodes.push(BodyNode{id: 4, kind: NodeKind.Local{local: checked_user_local(look.name, span, look.ty)}, span: span})
-        inspect.tree.expr_types.push(TExprType{id: 4, ty: TYPE_ID_STRING})
-        inspect.tree.nodes.push(BodyNode{id: 5, kind: NodeKind.Print{value: 4}, span: span})
-        inspect.tree.expr_types.push(TExprType{id: 5, ty: TYPE_ID_UNIT})
-        inspect.tree.stmts.push(StmtKind.ExprStmt{value: 5, span: span})
+        body.push_node(^inspect.tree, body.Node{id: 3, kind: foundation.NodeKind.IntLit{value: 9223372036854775806, width: None}, span: span})
+        inspect.tree.expr_types.push(foundation.TExprType{id: 3, ty: foundation.TYPE_ID_INT})
+        body.push_stmt(^inspect.tree, foundation.StmtKind.Assign{place: foundation.Place.Local{local: foundation.user_local(edit.name, span, edit.ty)}, op: None, value: 3, line: 1, span: span})
+        body.push_node(^inspect.tree, body.Node{id: 4, kind: foundation.NodeKind.Local{local: foundation.user_local(look.name, span, look.ty)}, span: span})
+        inspect.tree.expr_types.push(foundation.TExprType{id: 4, ty: foundation.TYPE_ID_STRING})
+        body.push_node(^inspect.tree, body.Node{id: 5, kind: foundation.NodeKind.Print{value: 4}, span: span})
+        inspect.tree.expr_types.push(foundation.TExprType{id: 5, ty: foundation.TYPE_ID_UNIT})
+        body.push_stmt(^inspect.tree, foundation.StmtKind.ExprStmt{value: 5, span: span})
     }
-    inspect.tree.stmts.push(StmtKind.Return{value: Val(2), span: span})
-    inspect.params = [BodyParameter]{take, look, edit}
-    inspect.ret = TYPE_ID_STRING
-    inspect.body = if replace { [Int]{0, 1, 2} } else { [Int]{0} }
-    source: impure_call_param("source", "source", AccessConvention.Read, TYPE_ID_STRING, span)
-    ^observe: ir_glue_body()
+    body.push_stmt(^inspect.tree, foundation.StmtKind.Return{value: Val(2), span: span})
+    inspect.params = [body.Parameter]{take, look, edit}
+    inspect.ret = foundation.TYPE_ID_STRING
+    inspect.body = if write_replacement { [Int]{0, 1, 2} } else { [Int]{0} }
+    source: impure_call_param("source", "source", foundation.AccessConvention.Read, foundation.TYPE_ID_STRING, span)
+    ^observe: shared3.glue_body()
     observe.name = "observe"
     observe.module_name = "demo"
-    observe.key = IMPURE_CALL_CALLER
+    observe.key = IMPURE_CALL_CALLER.copy()
     observe.source_file = "demo.jet"
     observe.source_span = span
-    observe.visibility = NameVisibility.Public
+    observe.visibility = foundation.NameVisibility.Public
     observe.line = 1
-    flag: checked_user_local("flag", span, scalar)
-    initial: if replace { NodeKind.IntLit{value: 9223372036854775807, width: None} } else { NodeKind.BoolLit{value: false} }
-    observe.tree.nodes.push(BodyNode{id: 1, kind: initial, span: span})
-    observe.tree.expr_types.push(TExprType{id: 1, ty: scalar})
-    observe.tree.stmts.push(StmtKind.Let{local: checked_user_local("flag", span, scalar), let_ty: TLetTy.Inferred, init: 1, span: span})
-    ^args: [BodyCallArg]{}
+    flag: foundation.user_local("flag", span, scalar)
+    initial: if write_replacement { foundation.NodeKind.IntLit{value: 9223372036854775807, width: None} } else { foundation.NodeKind.BoolLit{value: false} }
+    body.push_node(^observe.tree, body.Node{id: 1, kind: initial, span: span})
+    observe.tree.expr_types.push(foundation.TExprType{id: 1, ty: scalar})
+    body.push_stmt(^observe.tree, foundation.StmtKind.Let{local: foundation.user_local("flag", span, scalar), let_ty: foundation.TLetTy.Inferred, init: 1, span: span})
+    ^args: [foundation.CallArg2]{}
     loop index in 0..<2 {
         named: observe.tree.nodes.len() + 1
-        observe.tree.nodes.push(BodyNode{id: named, kind: NodeKind.Local{local: checked_user_local(source.name, span, source.ty)}, span: span})
-        observe.tree.expr_types.push(TExprType{id: named, ty: TYPE_ID_STRING})
+        body.push_node(^observe.tree, body.Node{id: named, kind: foundation.NodeKind.Local{local: foundation.user_local(source.name, span, source.ty)}, span: span})
+        observe.tree.expr_types.push(foundation.TExprType{id: named, ty: foundation.TYPE_ID_STRING})
         fresh: named + 1
-        observe.tree.nodes.push(BodyNode{id: fresh, kind: NodeKind.ExplicitCopy{value: named}, span: span})
-        observe.tree.expr_types.push(TExprType{id: fresh, ty: TYPE_ID_STRING})
-        args.push(BodyCallArg{value: fresh, template_items: [SymbolID]{}, borrow: index == 1, mut_borrow: false, fn_coerce: None, widen_to_vec: false, widen_to_union: type_none(), box_as_trait: type_none(), label: None, spread: false})
+        body.push_node(^observe.tree, body.Node{id: fresh, kind: foundation.NodeKind.ExplicitCopy{value: named}, span: span})
+        observe.tree.expr_types.push(foundation.TExprType{id: fresh, ty: foundation.TYPE_ID_STRING})
+        args.push(foundation.CallArg2{value: fresh, template_items: [foundation.SymbolID]{}, borrow: index == 1, mut_borrow: false, fn_coerce: None, widen_to_vec: false, widen_to_union: foundation.type_none(), box_as_trait: foundation.type_none(), label: None, spread: false})
     }
     place: observe.tree.nodes.len() + 1
-    observe.tree.nodes.push(BodyNode{id: place, kind: NodeKind.Local{local: flag}, span: span})
-    observe.tree.expr_types.push(TExprType{id: place, ty: scalar})
-    args.push(BodyCallArg{value: if ends { 1 } else { place }, template_items: [SymbolID]{}, borrow: false, mut_borrow: true, fn_coerce: None, widen_to_vec: false, widen_to_union: type_none(), box_as_trait: type_none(), label: None, spread: false})
+    body.push_node(^observe.tree, body.Node{id: place, kind: foundation.NodeKind.Local{local: flag}, span: span})
+    observe.tree.expr_types.push(foundation.TExprType{id: place, ty: scalar})
+    args.push(foundation.CallArg2{value: if ends { 1 } else { place }, template_items: [foundation.SymbolID]{}, borrow: false, mut_borrow: true, fn_coerce: None, widen_to_vec: false, widen_to_union: foundation.type_none(), box_as_trait: foundation.type_none(), label: None, spread: false})
     call: observe.tree.nodes.len() + 1
-    observe.tree.nodes.push(BodyNode{id: call, kind: NodeKind.Call{callee: inspect_decl, type_args: [TypeID]{}, args: args.move()}, span: span})
-    observe.tree.expr_types.push(TExprType{id: call, ty: TYPE_ID_STRING})
-    observe.tree.stmts.push(StmtKind.ExprStmt{value: call, span: span})
-    observe.tree.stmts.push(StmtKind.Impure{body: [Int]{1}, span: span})
+    body.push_node(^observe.tree, body.Node{id: call, kind: foundation.NodeKind.Call{callee: inspect_decl, type_args: [foundation.TypeID]{}, args: args.move()}, span: span})
+    observe.tree.expr_types.push(foundation.TExprType{id: call, ty: foundation.TYPE_ID_STRING})
+    body.push_stmt(^observe.tree, foundation.StmtKind.ExprStmt{value: call, span: span})
+    body.push_stmt(^observe.tree, foundation.StmtKind.Impure{body: [Int]{1}, span: span})
     if !ends { observe.body.push(0) }
     observe.body.push(if bracketed { 2 } else { 1 })
     observe.params.push(source)
-    ^checks: IRChecks{modules: [U32:Bool]{}, backtrace: IRBacktrace.Off, keep: false}
-    if held { checks.extra_held_symbols.push(IMPURE_CALL_CALLEE) }
-    functions: [FnBody]{inspect.move(), observe.move()}
-    type_defs: [TTypeDef]{}
-    impls: [TImplDef]{}
-    sources: IRSourceTexts{}
-    constants: [TConstantDef]{}
-    foreign: [SemaCheckedForeignFunction]{}
-    ^program: ir_program_for_packages(^^functions, decls, ^^symbols, ^^types, ^^type_defs, ^^impls, ^^sources, ^^constants, ^^foreign, compiler_threads_single())
+    ^checks: shared3.Checks{modules: [U32:Bool]{}, backtrace: build_mod.Backtrace.Off, keep: false}
+    if held { checks.extra_held_symbols.push(IMPURE_CALL_CALLEE.copy()) }
+    functions: [foundation.FnBody]{inspect.move(), observe.move()}
+    type_defs: [foundation.TTypeDef]{}
+    impls: [foundation.TImplDef]{}
+    sources: shared3.SourceTexts{}
+    constants: [foundation.TConstantDef]{}
+    foreign: [shared3_mod.ForeignFunction]{}
+    ^program: build_mod.program_for_packages(^^functions, decls, ^^symbols, ^^types, ^^type_defs, ^^impls, ^^sources, ^^constants, ^^foreign, threads.compiler_threads_single())
     program.invocation = true
-    ir_build_program_from(^^program, IMPURE_CALL_CALLER, checks, compiler_threads_single(), None)
+    build_mod.program_from(^^program, IMPURE_CALL_CALLER, checks, threads.compiler_threads_single(), None)
 }
 
-priv impure_call_drops: fn(f: IRFunction, slot: Int, first: Int, last: Int) -> [Int] {
+priv impure_call_drops: fn(f: shared3.Function, slot: Int, first: Int, last: Int) -> [Int] {
     ^drops: [Int]{}
     loop at in first..<last {
         if f.op[at] == .Drop && f.a[at] == slot { drops.push(at) }
@@ -126,8 +119,8 @@ priv impure_call_drops: fn(f: IRFunction, slot: Int, first: Int, last: Int) -> [
     drops
 }
 
-priv impure_call_stop: fn(m: IRModule, f: IRFunction, at: Int) -> Int {
-    assert(f.op[at + 1] == .Call && ir_name(m, m.functions[f.a[at + 1]].key) == IR_STOP_POLL_KEY)
+priv impure_call_stop: fn(m: shared3.Module, f: shared3.Function, at: Int) -> Int {
+    assert(f.op[at + 1] == .Call && shared3.name2(m, m.functions[f.a[at + 1]].key) == shared3.STOP_POLL_KEY)
     assert(f.op[at + 2] == .If && f.a[at + 2] == f.dst[at + 1])
     f.c[at + 2]
 }
@@ -140,12 +133,12 @@ priv impure_call_stop: fn(m: IRModule, f: IRFunction, at: Int) -> Int {
             m: built.program
             ^checked: false
             loop f in m.functions {
-                if ir_name(m, f.key) != IMPURE_CALL_CALLER { skip }
+                if shared3.name2(m, f.key) != IMPURE_CALL_CALLER { skip }
                 ^call: -1
                 ^hosts: [Int]{}
                 loop at in 0..<f.op.len() {
-                    if f.op[at] == .Call && ir_name(m, m.functions[f.a[at]].key) == IMPURE_CALL_CALLEE { call = at }
-                    if f.op[at] == .CallRuntime && ir_name_at(m, f.a[at]) == "jet_comptime_host" { hosts.push(at) }
+                    if f.op[at] == .Call && shared3.name2(m, m.functions[f.a[at]].key) == IMPURE_CALL_CALLEE { call = at }
+                    if f.op[at] == .CallRuntime && shared3.name_at(m, f.a[at]) == "jet_comptime_host" { hosts.push(at) }
                 }
                 assert(call >= 0)
                 producer: m.functions[f.a[call]]
@@ -161,7 +154,7 @@ priv impure_call_stop: fn(m: IRModule, f: IRFunction, at: Int) -> Int {
                         assert_eq(impure_call_drops(producer, previous, 0, at).len(), 1)
                         stored = true
                     }
-                    if stored && producer.op[at] == .Call && ir_name(m, m.functions[producer.a[at]].key) == IR_STOP_POLL_KEY { can_stop = true }
+                    if stored && producer.op[at] == .Call && shared3.name2(m, m.functions[producer.a[at]].key) == shared3.STOP_POLL_KEY { can_stop = true }
                 }
                 assert(can_stop)
                 cell: f.args[f.b[call] + 2]
@@ -202,18 +195,18 @@ priv impure_call_stop: fn(m: IRModule, f: IRFunction, at: Int) -> Int {
     }
 }
 
-priv impure_call_edges: fn(m: IRModule, f: IRFunction, bracketed: Bool, held: Bool) -> [Int] {
+priv impure_call_edges: fn(m: shared3.Module, f: shared3.Function, bracketed: Bool, held: Bool) -> [Int] {
     ^hosts: [Int]{}
     ^copies: [Int]{}
     ^calls: [Int]{}
     loop at in 0..<f.op.len() {
         if f.op[at] == .CallRuntime {
-            name: ir_name_at(m, f.a[at])
+            name: shared3.name_at(m, f.a[at])
             if name == "jet_comptime_host" { hosts.push(at) }
             if name == "jet_rt_string_clone_into" { copies.push(at) }
             if name == "demo.inspect" { calls.push(at) }
         }
-        if f.op[at] == .Call && ir_name(m, m.functions[f.a[at]].key) == IMPURE_CALL_CALLEE { calls.push(at) }
+        if f.op[at] == .Call && shared3.name2(m, m.functions[f.a[at]].key) == IMPURE_CALL_CALLEE { calls.push(at) }
     }
     assert_eq(copies.len(), 2)
     assert_eq(calls.len(), 1)
@@ -285,23 +278,23 @@ priv impure_call_verify: fn(held: Bool) {
         ^m: built.program.move()
         ^caller: -1
         loop (index, f) in m.functions {
-            if ir_name(m, f.key) == IMPURE_CALL_CALLER { caller = index }
+            if shared3.name2(m, f.key) == IMPURE_CALL_CALLER { caller = index }
         }
         assert(caller >= 0)
         edges: impure_call_edges(m, m.functions[caller], bracketed, held)
-        clean: ir_verify_own_module(^m, "ir.build", compiler_threads_single())
-        assert(clean.len() == 0, ir_lint_text(clean))
+        clean: shared3.module4(^m, "ir.build", threads.compiler_threads_single())
+        assert(clean.len() == 0, lint.text2(clean))
         if held {
             m.functions[caller].call_move_masks[1] = 0
-            missing: ir_verify_own_module(^m, "ir.build", compiler_threads_single())
-            assert(missing.len() > 0 && missing[0].rule == IR_VERIFY_OWN_LEAK, "missing runtime move bit must leak")
+            missing: shared3.module4(^m, "ir.build", threads.compiler_threads_single())
+            assert(missing.len() > 0 && missing[0].rule == shared3.LEAK, "missing runtime move bit must leak")
             m.functions[caller].call_move_masks[1] = 1
         }
         loop edge in edges {
-            m.functions[caller].op[edge] = IROp.Nop
-            broken: ir_verify_own_module(^m, "ir.build", compiler_threads_single())
-            assert(broken.len() > 0 && broken[0].rule == IR_VERIFY_OWN_LEAK, "missing cleanup at {edge} must leak")
-            m.functions[caller].op[edge] = IROp.Drop
+            m.functions[caller].op[edge] = shared3.Op2.Nop
+            broken: shared3.module4(^m, "ir.build", threads.compiler_threads_single())
+            assert(broken.len() > 0 && broken[0].rule == shared3.LEAK, "missing cleanup at {edge} must leak")
+            m.functions[caller].op[edge] = shared3.Op2.Drop
         }
     }
 }
@@ -316,7 +309,7 @@ priv impure_call_verify: fn(held: Bool) {
 
 // Inspect the emitted edge, not just the guard list. A normal box drop
 // would also end the payload, which the caller still owns.
-priv impure_call_frees: fn(m: IRModule, f: IRFunction, first: Int, end: Int) -> [Int] {
+priv impure_call_frees: fn(m: shared3.Module, f: shared3.Function, first: Int, end: Int) -> [Int] {
     ^freed: [Int]{}
     loop at in first..<end {
         if f.op[at] != .Call || f.c[at] != 1 { skip }
@@ -325,7 +318,7 @@ priv impure_call_frees: fn(m: IRModule, f: IRFunction, first: Int, end: Int) -> 
         loop op in 0..<helper.op.len() {
             assert(helper.op[op] != .Drop && helper.op[op] != .Call)
             if helper.op[op] == .CallRuntime {
-                assert_eq(ir_name_at(m, helper.a[op]), "jet_rt_free")
+                assert_eq(shared3.name_at(m, helper.a[op]), "jet_rt_free")
                 count += 1
             }
         }
@@ -343,60 +336,60 @@ priv impure_call_frees: fn(m: IRModule, f: IRFunction, first: Int, end: Int) -> 
         maps: mode == 0 || mode == 2
         boxes: mode == 1 || mode == 2
         scalar: mode >= 2
-        ^p: ir_program_standalone()
-        ^producer: ir_glue_body()
-        producer.key = IMPURE_CALL_CALLEE
+        ^p: shared3.program_standalone()
+        ^producer: shared3.glue_body()
+        producer.key = IMPURE_CALL_CALLEE.copy()
         producer.name = "inspect"
-        if !unit { producer.ret = TYPE_ID_STRING }
-        p.functions.push(producer.move())
-        ^store: ir_glue_body()
+        if !unit { producer.ret = foundation.TYPE_ID_STRING }
+        p.functions.push(^^producer)
+        ^store: shared3.glue_body()
         store.key = "function:demo.store"
         store.name = "store"
         store.role = "MapSet"
-        p.functions.push(store.move())
+        p.functions.push(^^store)
         p.core_roles.push(1)
-        ^m: ir_module_new()
+        ^m: shared3.module_new()
         m.stop_points = true
         m.ids.push(-1)
         m.ids.push(-1)
-        ^b: ir_builder_new(ir_function_new(^m, "probe", "test:call.probe", "", "probe.jet", 1))
-        text: ir_string_row(^m)
-        number: ir_type_row(^m, TYPE_ID_INT) ?? -1
-        ptr: ir_pointer_row(^m)
-        map_ty: ir_type_make(^m, p, TypeView.Apply{name: "Map", args: [TypeID]{TYPE_ID_STRING, TYPE_ID_INT}})
-        map_row: ir_intern_type(^m, "probe.map", ir_layout(IRTypeKind.Aggregate, map_ty, 24, 8, IRClass.Pointer, false, 64, name_empty()))
-        map: ir_temp(m, ^b, map_row)
-        key: ir_temp(m, ^b, text)
-        value: ir_temp(m, ^b, number)
-        cell: ir_temp(m, ^b, ptr)
-        other_key: ir_temp(m, ^b, text)
-        other_value: ir_temp(m, ^b, number)
-        other_cell: ir_temp(m, ^b, ptr)
-        ^backs: if !maps { [IRWriteBack]{} } else { [IRWriteBack]{
-            IRWriteBack{map: map, key: key, slot: value, cell: cell},
-            IRWriteBack{map: map, key: other_key, slot: other_value, cell: other_cell},
+        ^b: shared3.builder_new(shared3.function_new(^m, "probe", "test:call.probe", "", "probe.jet", 1))
+        text: shared3.string_row2(^m)
+        number: shared3.type_row2(^m, foundation.TYPE_ID_INT) ?? -1
+        ptr: shared3.pointer_row2(^m)
+        map_ty: shared3.type_make2(^m, p, foundation.TypeView.Apply{name: "Map", args: [foundation.TypeID]{foundation.TYPE_ID_STRING, foundation.TYPE_ID_INT}})
+        map_row: shared3.intern_type(^m, "probe.map", shared3.layout2(shared3.TypeKind2.Aggregate, map_ty, 24, 8, shared3.Class.Pointer, false, 64, names.name_empty()))
+        map: shared3.temp2(m, ^b, map_row)
+        key: shared3.temp2(m, ^b, text)
+        value: shared3.temp2(m, ^b, number)
+        cell: shared3.temp2(m, ^b, ptr)
+        other_key: shared3.temp2(m, ^b, text)
+        other_value: shared3.temp2(m, ^b, number)
+        other_cell: shared3.temp2(m, ^b, ptr)
+        ^backs: if !maps { [shared3.WriteBack]{} } else { [shared3.WriteBack]{
+            shared3.WriteBack{map: map, key: key, slot: value, cell: cell},
+            shared3.WriteBack{map: map, key: other_key, slot: other_value, cell: other_cell},
         } }
         map_count: backs.len()
-        temporary: ir_temp(m, ^b, number)
-        place: ir_temp(m, ^b, ptr)
+        temporary: shared3.temp2(m, ^b, number)
+        place: shared3.temp2(m, ^b, ptr)
         if scalar {
             b.fresh[temporary] = true
-            backs.push(IRWriteBack{slot: temporary, cell: place, ends: true})
+            backs.push(shared3.WriteBack{slot: temporary, cell: place, ends: true})
         }
-        plain: ir_temp(m, ^b, ptr)
-        boxed: ir_temp(m, ^b, ptr)
-        wrapper: ir_temp(m, ^b, ptr)
-        lends: if !boxes { [IRBoxLend]{} } else { [IRBoxLend]{
-            IRBoxLend{boxed: plain, box_bytes: 32, wrapper: -1, wrapper_bytes: 0, row: text, offset: 8},
-            IRBoxLend{boxed: boxed, box_bytes: 16, wrapper: wrapper, wrapper_bytes: 24, row: text, offset: 0},
+        plain: shared3.temp2(m, ^b, ptr)
+        boxed: shared3.temp2(m, ^b, ptr)
+        wrapper: shared3.temp2(m, ^b, ptr)
+        lends: if !boxes { [shared3.BoxLend]{} } else { [shared3.BoxLend]{
+            shared3.BoxLend{boxed: plain, box_bytes: 32, wrapper: -1, wrapper_bytes: 0, row: text, offset: 8},
+            shared3.BoxLend{boxed: boxed, box_bytes: 16, wrapper: wrapper, wrapper_bytes: 24, row: text, offset: 0},
         } }
         shells: if boxes { [Int]{wrapper, boxed, plain} } else { [Int]{} }
         ^slots: [Int]{}
         loop back in backs { slots.push(back.cell) }
         loop lend in lends { slots.push(lend.boxed) }
         moves: [loop _ in slots { false }]
-        span: Span{start: 0, end: 1}
-        result: ir_call_row_emit(^m, p, ^b, 0, [TypeID]{}, slots, moves, backs, [IRWriteBack]{}, lends, span)
+        span: foundation.Span{start: 0, end: 1}
+        result: shared3.call_row_emit(^m, p, ^b, 0, [foundation.TypeID]{}, slots, moves, backs, [shared3.WriteBack]{}, lends, span)
         assert_eq(b.error, "")
         assert_eq(b.statement_guards.len(), 0)
         assert_eq(result < 0, unit)
@@ -405,7 +398,7 @@ priv impure_call_frees: fn(m: IRModule, f: IRFunction, first: Int, end: Int) -> 
         ^frees: [Int]{}
         loop at in 0..<f.op.len() {
             if f.op[at] == .Call && (f.a[at] == m.ids[0] || f.a[at] == m.ids[1]) { calls.push(at) }
-            if f.op[at] == .CallRuntime && ir_name_at(m, f.a[at]) == "jet_rt_free" { frees.push(at) }
+            if f.op[at] == .CallRuntime && shared3.name_at(m, f.a[at]) == "jet_rt_free" { frees.push(at) }
         }
         assert_eq(calls.len(), map_count + 1)
         assert_eq(f.a[calls[0]], m.ids[0])

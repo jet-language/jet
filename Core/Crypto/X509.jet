@@ -443,6 +443,11 @@ x509_get_name: fn(data: [U8], p: ^Int, end: Int) -> [asn1.NamedData] X509Error! 
             p += oid_len
             if p >= pair_end { return Err(.InvalidName(Val(.OutOfData))) }
             val_tag: Int{asn1.layout_byte(data, p)}
+            // RFC 5280 section 4.1.2.4: a directory name is not an
+            // arbitrary ASN.1 value, even inside a SignerInfo.
+            if !asn1.is_string_tag(val_tag) && (oid == oids.OID_AT_CN || oid == oids.OID_AT_COUNTRY || oid == oids.OID_AT_ORGANIZATION || oid == oids.OID_AT_ORG_UNIT || oid == oids.OID_AT_LOCALITY || oid == oids.OID_AT_STATE) {
+                return Err(.InvalidName(Val(.UnexpectedTag)))
+            }
             p += 1
             val_len: asn1.get_len(data, ^p, pair_end) !! return Err(.InvalidName(Val(err)))
             val: cipher.bytes_of(data, p, val_len)
@@ -752,6 +757,9 @@ x509_time_is_future: fn(from: X509Time) -[Time]> Bool { x509_time_cmp(from, x509
     empty_rdn: [U8]{0x31, 0x00}
     ^at: 0
     assert(x509_get_name(empty_rdn, ^at, empty_rdn.len()) == .Err(.InvalidName(Val(.InvalidLength))), "an empty RDN is refused")
+    integer_cn: [U8]{0x31, 0x0a, 0x30, 0x08, 0x06, 0x03, 0x55, 0x04, 0x03, 0x02, 0x01, 0x61}
+    at = 0
+    assert(x509_get_name(integer_cn, ^at, integer_cn.len()) == .Err(.InvalidName(Val(.UnexpectedTag))), "a common name must be a string")
     whole: [U8]{
         0x31, 0x14,
         0x30, 0x08, 0x06, 0x03, 0x55, 0x04, 0x03, 0x0C, 0x01, 0x61,

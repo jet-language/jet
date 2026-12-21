@@ -73,7 +73,21 @@ run_digest: fn(algorithm: String) {
             loop i in 0..<(bits /% 8) { msg.push(all[i]) }
         }
         if field(line, "MD") == .Val(v) {
-            tally(^t, digest_hex(algorithm, msg) == v.to_lower(), "{name} Len = {bits}")
+            expected: v.to_lower()
+            listed: digest_hex(algorithm, msg) == expected
+            if algorithm == "SHA256" {
+                // Check the borrowed input against NIST independently. Keep both
+                // surrounding bytes outside the window, even for an empty message.
+                ^framed: [U8]{}
+                framed.push(U8{165})
+                loop byte in msg { framed.push(byte) }
+                framed.push(U8{90})
+                window: framed[1..<1 + msg.len()]
+                borrowed: crypto.sha256(window).hex() == expected
+                tally(^t, listed && borrowed, "{name} Len = {bits} list={listed} window={borrowed}")
+            } else {
+                tally(^t, listed, "{name} Len = {bits}")
+            }
         }
     }
     print("nist {name} pass={t.pass} fail={t.fail}")

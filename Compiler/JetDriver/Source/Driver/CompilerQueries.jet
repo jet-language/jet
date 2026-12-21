@@ -15,140 +15,103 @@
 // snapshot and parsed entry packet; it never reopens display paths or infers
 // a project root. Missing inputs follow ordinary diagnostics.
 use {
-    jet_parser.[parse_lexed]
-    jet_lexer.[lex, lexed_sweep_names]
-    jet_sema.[sema_output_legacy_run_contract, sema_output_resolve]
-    jet_foundation.[InternerDelta, interner_empty, 
-        Diagnostic,
-        NamedCtValue,
-        NameTable,
-        SourceFile,
-        module_index,
-        module_is_core,
-        module_table,
-        module_text,
-        name_column,
-        name_column_get,
-        name_column_set,
-        name_column_set_first,
-        name_column_table,
-        source_file_id,
-        name_table_resolve,
-        name_table_merge_resolved,
-        ast_merge_late_names,
-    ]
-    jet_sema.[
-        SemaCompilerModuleSource,
-        SemaCoreBodiesCache,
-        SemaComptimeFunctionResult,
-        SemaComptimeItemValue,
-        SemaGraphResult,
-        SemaFunctionMemoryPlan,
-        SemaRegistrationGraph,
-        SemaRegistrationModuleInput,
-        SemaRegistrationPackagePolicy,
-        sema_collect_comptime_declarations,
-        sema_comptime_graph_with_values,
-        sema_finalize_graph,
-        sema_graph_trail_init,
-        sema_graph_trail_undo,
-        sema_registration_prepare_graph_with_hooks,
-        sema_trait_laws_add,
-        SemaGraphModuleResult,
-        SemaOutputIntent,
-    ]
-    jet_eval.[
-        JetCompilerServicesCheckedFacts,
-        JetCompilerServicesCheckedInput,
-        JetCompilerServicesParseFacts,
-        jet_eval_compiler_services_checked,
-    ]
+    entry: jet_parser.entry
+    terminators: jet_lexer.terminators
+    outputs: jet_sema.outputs
+    foundation: jet_foundation.common
+    semantic_index: jet_sema.semantic_index
+    compiler_services: jet_eval.compiler_services
+}
+use {
+    comptime_items: jet_sema.comptime_items
+    comptime_precheck: jet_sema.comptime_precheck
+    finalize: jet_sema.finalize
+    items: jet_sema.items
+    lexer: jet_lexer.shared
+    names: jet_foundation.names
+    remap: jet_foundation.remap
+    shared3: jet_sema.shared3
+    source_documents
+    source_file: jet_foundation.source_file
+    trait_laws: jet_sema.trait_laws
+    type_i_ds: jet_foundation.type_i_ds
 }
 
 // Exactly one requested checked product; failed ingress has no manufactured
 // projection or opaque value. Ordinary compiler consumers request the value,
 // while the invocation service retains the original checked projection.
-JetDriverCompilerCheckProduct: enum {
-    CheckedCompilerValue(checked: JetCompilerServicesCheckedFacts),
-    RetainedCheckedProjection(projection: JetDriverCheckedProjectionResult),
+CompilerCheckProduct: enum {
+    CheckedCompilerValue(checked: compiler_services.JetCompilerServicesCheckedFacts),
+    RetainedCheckedProjection(projection: shared4.CheckedProjectionResult),
     Failed,
 }
 
-JetDriverCompilerCheckInput: struct {
-    parsed: JetCompilerServicesParseFacts,
-    request: JetDriverCompileRequest,
-    retain_projection: Bool,
-    // The file the checked text was read from, which its records name; None
-    // for text handed to the query, whose records name no file.
-    entry_path: String?,
-}
-
-JetDriverCompilerCheckResult: struct {
-    product: JetDriverCompilerCheckProduct,
-    diagnostics: [Diagnostic],
-    failed_stage: JetDriverStage?,
+CompilerCheckResult: struct {
+    product: CompilerCheckProduct,
+    diagnostics: [foundation.Diagnostic],
+    failed_stage: shared4.Stage?,
     complete: Bool,
     internal_problem: String?,
     // A failed load's own texts, as it read them: its diagnostics' spans
     // index these, so their origins are hashed from them, never re-read.
-    sources: [SourceFile]{[SourceFile]{}},
+    sources: [source_file.SourceFile]{[source_file.SourceFile]{}},
     // Generated source files produced during the check (such as Prelude
     // effects), so session consumers can present diagnostics with canonical
     // origins from the same checked snapshot.
-    generated_source_files: [SourceFile]{[SourceFile]{}},
+    generated_source_files: [source_file.SourceFile]{[source_file.SourceFile]{}},
 }
 
 // Invocation-owned documents use paths already resolved by the CLI's retained
 // authority adapter. This service never reopens or canonicalizes a display path.
 // A path's id in `paths` binds its document's row in `rows`; `documents`
 // holds the rows.
-JetDriverCompilerQueries: struct {
-    paths: NameTable,
+CompilerQueries: struct {
+    paths: names.NameTable,
     rows: [Int],
-    documents: [JetDriverSourceDocument],
+    documents: [source_documents.SourceDocument],
 }
 
-jet_driver_compiler_queries_new: fn() -> JetDriverCompilerQueries {
-    JetDriverCompilerQueries{paths: name_column_table(), rows: name_column(), documents: [JetDriverSourceDocument]{}}
+new: fn() -> CompilerQueries {
+    CompilerQueries{paths: names.name_column_table(), rows: names.name_column(), documents: [source_documents.SourceDocument]{}}
 }
 
-jet_driver_compiler_queries_set_document: fn(queries: ^JetDriverCompilerQueries, path: String, source: String) {
-    if name_column_get(queries.paths, queries.rows, path) == .Val(row) {
+set_document: fn(queries: ^CompilerQueries, path: String, source: String) {
+    if names.name_column_get(queries.paths, queries.rows, path) == .Val(row) {
         queries.documents[row].source = source.copy()
         return
     }
-    name_column_set(^queries.paths, ^queries.rows, path, queries.documents.len())
-    queries.documents.push(JetDriverSourceDocument{path: path.copy(), source: source.copy()})
+    names.name_column_set(^queries.paths, ^queries.rows, path, queries.documents.len())
+    queries.documents.push(source_documents.SourceDocument{path: path.copy(), source: source.copy()})
 }
 
 // Each document the session was given, ordered by path.
-jet_driver_compiler_queries_documents: fn(queries: JetDriverCompilerQueries) -> [JetDriverSourceDocument] {
+documents2: fn(queries: CompilerQueries) -> [source_documents.SourceDocument] {
     // copy: the session keeps its documents in the order they were set; the caller gets them sorted.
     ^documents: queries.documents.copy()
     documents.sort_by(fn(a, b) { a.path <=> b.path })
     documents
 }
 
-jet_driver_compiler_queries_check_disk: fn(queries: ^JetDriverCompilerQueries, parsed: JetCompilerServicesParseFacts, request: ^^JetDriverCompileRequest) -> JetDriverCompilerCheckResult Err! {
+check_disk: fn(queries: ^CompilerQueries, parsed: compiler_services.JetCompilerServicesParseFacts, request: ^^shared4.CompileRequest) -> CompilerCheckResult Err! {
     // Disk and text ingress differ only at the existing authorized CLI adapter.
-    jet_driver_compiler_queries_check_text(^queries, parsed, request)!
+    check_text(^queries, parsed, request)!
 }
 
-jet_driver_compiler_queries_check_text: fn(queries: ^JetDriverCompilerQueries, parsed: JetCompilerServicesParseFacts, request: ^^JetDriverCompileRequest) -> JetDriverCompilerCheckResult Err! {
+check_text: fn(queries: ^CompilerQueries, parsed: compiler_services.JetCompilerServicesParseFacts, request: ^^shared4.CompileRequest) -> CompilerCheckResult Err! {
     root: request.authorized_sources.entry_path
-    jet_driver_compiler_queries_set_document(^queries, root, parsed.source)
-    jet_driver_compiler_check(JetDriverCompilerCheckInput{parsed: parsed.copy(), request: request.move(), retain_projection: true, entry_path: None})!
+    set_document(^queries, root, parsed.source)
+    shared4.compiler_check(shared4.CompilerCheckInput{parsed: parsed.copy(), request: request.move(), retain_projection: true, entry_path: None})!
 }
 
-jet_driver_compiler_check_failure: fn(load: JetDriverLoadResult, stage: JetDriverStage, problem: String?) -> JetDriverCompilerCheckResult {
-    JetDriverCompilerCheckResult{product: .Failed, diagnostics: load.diagnostics.copy(), failed_stage: Val(stage), complete: false, internal_problem: problem.copy(), sources: load.source_files.copy(), generated_source_files: load.generated_source_files.copy()}
+compiler_check_failure: fn(load: shared4.LoadResult, stage: shared4.Stage, problem: String?) -> CompilerCheckResult {
+    CompilerCheckResult{product: .Failed, diagnostics: load.diagnostics.copy(), failed_stage: Val(stage), complete: false, internal_problem: problem.copy(), sources: load.source_files.copy(), generated_source_files: load.generated_source_files.copy()}
 }
 
-jet_driver_compiler_check_package_policies: fn(load: JetDriverLoadResult) -> [SemaRegistrationPackagePolicy] {
-    ^policies: [SemaRegistrationPackagePolicy]{}
+compiler_check_package_policies: fn(load: shared4.LoadResult) -> [shared3.RegistrationPackagePolicy] {
+    ^policies: [shared3.RegistrationPackagePolicy]{}
     loop package in load.packages {
         policies.push(
-            SemaRegistrationPackagePolicy{
+            shared3.RegistrationPackagePolicy{
                 package_identity: package.identity.copy(),
                 authority_allow: package.authority_allow.copy(),
                 authority_deny: package.authority_deny.copy(),
@@ -158,11 +121,11 @@ jet_driver_compiler_check_package_policies: fn(load: JetDriverLoadResult) -> [Se
             },
         )
     }
-    jet_driver_expert_policies(^policies, load)
+    shared4.expert_policies(^policies, load)
     policies
 }
 
-jet_driver_compiler_check_source_bytes: fn(load: JetDriverLoadResult, path: String) -> String? {
+compiler_check_source_bytes: fn(load: shared4.LoadResult, path: String) -> String? {
     ^found: String?{None}
     loop file in load.source_files {
         if file.path != path { skip }
@@ -174,7 +137,7 @@ jet_driver_compiler_check_source_bytes: fn(load: JetDriverLoadResult, path: Stri
 
 // The loaded text of the entry module's source unit; None unless exactly one
 // loaded module is the entry and its unit has exactly one loaded text.
-jet_driver_compiler_check_entry_source: fn(load: JetDriverLoadResult) -> String? {
+compiler_check_entry_source: fn(load: shared4.LoadResult) -> String? {
     ^found: String?{None}
     loop loaded_module in load.modules {
         if loaded_module.module_identity != load.entry_module_identity { skip }
@@ -182,7 +145,7 @@ jet_driver_compiler_check_entry_source: fn(load: JetDriverLoadResult) -> String?
         if loaded_module.source_unit_index < 0 || loaded_module.source_unit_index >= load.source_units.len() {
             return None
         }
-        found = Val(jet_driver_compiler_check_source_bytes(load, load.source_units[loaded_module.source_unit_index].path) ?? return None)
+        found = Val(compiler_check_source_bytes(load, load.source_units[loaded_module.source_unit_index].path) ?? return None)
     }
     found
 }
@@ -190,34 +153,19 @@ jet_driver_compiler_check_entry_source: fn(load: JetDriverLoadResult) -> String?
 // Path -> position of its first loaded source text, built once per compile so
 // each module reads its text without rescanning the file list: a path's id in
 // `paths` binds its position in `rows`.
-JetDriverSourcePositions: struct {
-    paths: NameTable,
+SourcePositions: struct {
+    paths: names.NameTable,
     rows: [Int],
 }
 
-jet_driver_source_file_positions: fn(files: [SourceFile]) -> JetDriverSourcePositions {
-    ^positions: JetDriverSourcePositions{paths: name_column_table(files.len()), rows: name_column(files.len())}
-    loop (index, file) in files {
-        name_column_set_first(^positions.paths, ^positions.rows, file.path, index)
-    }
-    positions
-}
-
-// The loaded text of `path`; a module with no loaded text (a compiler-synthetic
-// unit) has none.
-jet_driver_source_text_at: fn(files: [SourceFile], positions: JetDriverSourcePositions, path: String) -> String {
-    if name_column_get(positions.paths, positions.rows, path) == .Val(index) { return files[index].source.copy() }
-    ""
-}
-
-jet_driver_compiler_check_module_sources: fn(load: JetDriverLoadResult, canonical: SemaRegistrationModuleInput, canonical_source: String, parsed: JetCompilerServicesParseFacts) -> [SemaCompilerModuleSource]? {
-    ^rows: [SemaCompilerModuleSource]{}
+compiler_check_module_sources: fn(load: shared4.LoadResult, canonical: shared3.RegistrationModuleInput, canonical_source: String, parsed: compiler_services.JetCompilerServicesParseFacts) -> [semantic_index.CompilerModuleSource]? {
+    ^rows: [semantic_index.CompilerModuleSource]{}
     loop loaded_module in load.modules {
         if loaded_module.source_unit_index < 0 || loaded_module.source_unit_index >= load.source_units.len() {
             return None
         }
         unit: load.source_units[loaded_module.source_unit_index]
-        ^source: jet_driver_compiler_check_source_bytes(load, unit.path) ?? return None
+        ^source: compiler_check_source_bytes(load, unit.path) ?? return None
         if loaded_module.module_identity == load.entry_module_identity {
             if source != parsed.source { return None }
             if parsed.compiler_source.len() > 0 {
@@ -230,19 +178,19 @@ jet_driver_compiler_check_module_sources: fn(load: JetDriverLoadResult, canonica
             if existing.module_identity == loaded_module.module_identity { duplicate = true }
         }
         if duplicate { return None }
-        rows.push(SemaCompilerModuleSource{module_identity: loaded_module.module_identity, source: source})
+        rows.push(semantic_index.CompilerModuleSource{module_identity: loaded_module.module_identity, source: source})
     }
     loop existing in rows {
         if existing.module_identity == canonical.module_identity { return None }
     }
-    rows.push(SemaCompilerModuleSource{module_identity: canonical.module_identity, source: canonical_source.copy()})
+    rows.push(semantic_index.CompilerModuleSource{module_identity: canonical.module_identity, source: canonical_source.copy()})
     Val(rows)
 }
 
-jet_driver_compiler_check_result: fn(input: JetDriverCompilerCheckInput, registration: ^^SemaRegistrationGraph, graph: ^^SemaGraphResult, module_sources: [SemaCompilerModuleSource], diagnostics: [Diagnostic]) -> JetDriverCompilerCheckResult {
+compiler_check_result: fn(input: shared4.CompilerCheckInput, registration: ^^shared3.RegistrationGraph, graph: ^^shared3.GraphResult, module_sources: [semantic_index.CompilerModuleSource], diagnostics: [foundation.Diagnostic]) -> CompilerCheckResult {
     graph_complete: graph.complete
-    checked: jet_eval_compiler_services_checked(
-        JetCompilerServicesCheckedInput{
+    checked: compiler_services.checked2(
+        compiler_services.JetCompilerServicesCheckedInput{
             parsed: input.parsed.copy(),
             registration: registration.move(),
             graph: graph.move(),
@@ -252,64 +200,102 @@ jet_driver_compiler_check_result: fn(input: JetDriverCompilerCheckInput, registr
         },
     )
     complete: graph_complete && checked.semantic_index_complete
-    JetDriverCompilerCheckResult{product: .CheckedCompilerValue{checked: checked}, diagnostics: diagnostics.copy(), failed_stage: None, complete: complete, internal_problem: None}
+    CompilerCheckResult{product: .CheckedCompilerValue{checked: checked}, diagnostics: diagnostics.copy(), failed_stage: None, complete: complete, internal_problem: None}
 }
 
-jet_driver_compiler_check_diagnostic_packet: fn(
-    input: JetDriverCompilerCheckInput,
-    registration: ^^SemaRegistrationGraph,
-    graph: ^^SemaGraphResult,
-    module_sources: [SemaCompilerModuleSource],
-    diagnostics: [Diagnostic],
-    generated_source_files: [SourceFile],
-) -> JetDriverCompilerCheckResult? {
-    if graph.modules.len() != registration.modules.len() || !jet_driver_has_errors(diagnostics) {
+compiler_check_diagnostic_packet: fn(
+    input: shared4.CompilerCheckInput,
+    registration: ^^shared3.RegistrationGraph,
+    graph: ^^shared3.GraphResult,
+    module_sources: [semantic_index.CompilerModuleSource],
+    diagnostics: [foundation.Diagnostic],
+    generated_source_files: [source_file.SourceFile],
+) -> CompilerCheckResult? {
+    if graph.modules.len() != registration.modules.len() || !shared4.has_errors2(diagnostics) {
         return None
     }
     if input.retain_projection {
-        return Val(JetDriverCompilerCheckResult{product: .Failed, diagnostics: diagnostics.copy(), failed_stage: Val(JetDriverStage.Check), complete: false, internal_problem: None, generated_source_files: generated_source_files.copy()})
+        return Val(CompilerCheckResult{product: .Failed, diagnostics: diagnostics.copy(), failed_stage: Val(shared4.Stage.Check), complete: false, internal_problem: None, generated_source_files: generated_source_files.copy()})
     }
-    Val(jet_driver_compiler_check_result(input, registration, graph, module_sources, diagnostics))
+    Val(compiler_check_result(input, registration, graph, module_sources, diagnostics))
 }
 
-jet_driver_compiler_check_parse_only: fn(load: JetDriverLoadResult) -> Bool {
+compiler_check_parse_only: fn(load: shared4.LoadResult) -> Bool {
     if load.modules.len() == 0 { return false }
-    if load.failed_stage == .Val(stage) { return stage == JetDriverStage.Parse }
+    if load.failed_stage == .Val(stage) { return stage == shared4.Stage.Parse }
     false
 }
 
-jet_driver_compiler_check: fn(input: JetDriverCompilerCheckInput) -> JetDriverCompilerCheckResult Err! {
-    ^load: jet_driver_load(input.request)!
+shared4: module {
+CompilerCheckInput: struct {
+    parsed: compiler_services.JetCompilerServicesParseFacts,
+    request: CompileRequest,
+    retain_projection: Bool,
+    // The file the checked text was read from, which its records name; None
+    // for text handed to the query, whose records name no file.
+    entry_path: String?,
+}
+
+source_file_positions: fn(files: [source_file.SourceFile]) -> SourcePositions {
+    ^positions: SourcePositions{paths: names.name_column_table(files.len()), rows: names.name_column(files.len())}
+    loop (index, file) in files {
+        names.name_column_set_first(^positions.paths, ^positions.rows, file.path, index)
+    }
+    positions
+}
+
+// The loaded text of `path`; a module with no loaded text (a compiler-synthetic
+// unit) has none.
+source_text_at: fn(files: [source_file.SourceFile], positions: SourcePositions, path: String) -> String {
+    if names.name_column_get(positions.paths, positions.rows, path) == .Val(index) { return files[index].source.copy() }
+    ""
+}
+
+compiler_check: fn(input: CompilerCheckInput) -> CompilerCheckResult Err! {
+    ^load: load2(input.request)!
     if load.internal_problem == .Val(internal) {
-        return jet_driver_compiler_check_failure(load, JetDriverStage.Parse, Val(internal))
+        return compiler_check_failure(load, Stage.Parse, Val(internal))
     }
-    parse_only: jet_driver_compiler_check_parse_only(load)
-    if (!load.complete || jet_driver_has_errors(load.diagnostics)) && !parse_only {
-        return jet_driver_compiler_check_failure(load, load.failed_stage ?? JetDriverStage.Load, None)
+    parse_only: compiler_check_parse_only(load)
+    if (!load.complete || has_errors2(load.diagnostics)) && !parse_only {
+        return compiler_check_failure(load, load.failed_stage ?? Stage.Load, None)
     }
-    canonical_option: jet_driver_canonical_effect_module(input.request.canonical_effects, ^load.module_table)
+    // Probes pin their own generated Prelude sources. Run them on the
+    // fresh load before installing those sources for this query.
+    // Registration expands each `ExpandItems` binding (`Name: Head{...}`) and
+    // each `States{…}` member as a compile reads them (Pipeline.jet / StatesRound.jet).
+    // The entry module's members are the document's.
+    ^core_cache: shared3.CoreBodiesCache{}
+    ^expansion_problem: String?{None}
+    ^expanded_items: comptime_expansions(input.request, ^core_cache, load, ^expansion_problem, false)!
+    if expansion_problem != None { return compiler_check_failure(load, Stage.Comptime, expansion_problem) }
+    loop row in over(input.request, ^core_cache, load, expanded_items, ^expansion_problem, false, input.parsed.parsed.program.items, true)! {
+        expanded_items.push(row)
+    }
+    if expansion_problem != None { return compiler_check_failure(load, Stage.Comptime, expansion_problem) }
+    canonical_option: canonical_effect_module2(input.request.canonical_effects, ^load.module_table)
     if canonical_option == None {
-        return jet_driver_compiler_check_failure(load, JetDriverStage.Check, Val("the embedded compiler-owned Prelude effect source is invalid"))
+        return compiler_check_failure(load, Stage.Check, Val("the embedded compiler-owned Prelude effect source is invalid"))
     }
     canonical: canonical_option
-    canonical_text: module_text(load.module_table, canonical.module_identity)
+    canonical_text: names.module_text(load.module_table, canonical.module_identity)
     loop unit in load.source_units {
-        if jet_driver_module_identity(unit.package_identity, unit.relative_path) == canonical_text || unit.path == canonical.source_file {
-            return jet_driver_compiler_check_failure(load, JetDriverStage.Load, Val("an authorized source unit collides with the pinned compiler-owned Prelude effect source"))
+        if module_identity2(unit.package_identity, unit.relative_path) == canonical_text || unit.path == canonical.source_file {
+            return compiler_check_failure(load, Stage.Load, Val("an authorized source unit collides with the pinned compiler-owned Prelude effect source"))
         }
     }
-    load.generated_source_files.push(SourceFile{id: source_file_id(canonical.source_file), path: canonical.source_file.copy(), source: input.request.canonical_effects.source.copy()})
-    providers: jet_driver_assemble_foreign_providers(input.request.authorized_sources, ^load)
-    if (!load.complete || jet_driver_has_errors(load.diagnostics)) && !parse_only {
-        return jet_driver_compiler_check_failure(load, JetDriverStage.Load, None)
+    load.generated_source_files.push(source_file.SourceFile{id: source_file.file_id(canonical.source_file), path: canonical.source_file.copy(), source: input.request.canonical_effects.source.copy()})
+    providers: assemble_foreign_providers(input.request.authorized_sources, ^load)
+    if (!load.complete || has_errors2(load.diagnostics)) && !parse_only {
+        return compiler_check_failure(load, Stage.Load, None)
     }
-    if !jet_driver_foreign_provider_owners_valid(load.modules, providers, ^load.diagnostics) {
-        return jet_driver_compiler_check_failure(load, JetDriverStage.Load, None)
+    if !foreign_provider_owners_valid(load.modules, providers, ^load.diagnostics) {
+        return compiler_check_failure(load, Stage.Load, None)
     }
-    if !jet_driver_retain_prelude_modules(^load) {
-        return jet_driver_compiler_check_failure(load, JetDriverStage.Check, None)
+    if !retain_prelude_modules(^load) {
+        return compiler_check_failure(load, Stage.Check, None)
     }
-    ^module_sources: [SemaCompilerModuleSource]{}
+    ^module_sources: [semantic_index.CompilerModuleSource]{}
     if {
         input.retain_projection -> {
             // Retained products use the canonical registration/Doc ownership
@@ -318,41 +304,33 @@ jet_driver_compiler_check: fn(input: JetDriverCompilerCheckInput) -> JetDriverCo
             // The entry is the loaded entry module's own source unit, the row
             // the module-source bijection reads (its loaded path is the
             // unit's, which need not spell the authorized entry path).
-            entry_source: jet_driver_compiler_check_entry_source(load) ?? return jet_driver_compiler_check_failure(load, JetDriverStage.Check, Val("the compiler query source is not the exact loaded entry or a loaded module source is missing"))
+            entry_source: compiler_check_entry_source(load) ?? return compiler_check_failure(load, Stage.Check, Val("the compiler query source is not the exact loaded entry or a loaded module source is missing"))
             if entry_source != input.parsed.source || (input.parsed.compiler_source.len() > 0 && input.parsed.compiler_source.len() != entry_source.len()) {
-                return jet_driver_compiler_check_failure(load, JetDriverStage.Check, Val("the compiler query source is not the exact loaded entry or a loaded module source is missing"))
+                return compiler_check_failure(load, Stage.Check, Val("the compiler query source is not the exact loaded entry or a loaded module source is missing"))
             }
         }
         else -> {
-            module_sources = jet_driver_compiler_check_module_sources(load, canonical, input.request.canonical_effects.source, input.parsed) ?? return jet_driver_compiler_check_failure(load, JetDriverStage.Check, Val("the compiler query source is not the exact loaded entry or a loaded module source is missing"))
+            module_sources = compiler_check_module_sources(load, canonical, input.request.canonical_effects.source, input.parsed) ?? return compiler_check_failure(load, Stage.Check, Val("the compiler query source is not the exact loaded entry or a loaded module source is missing"))
         }
     }
-    setting_refusals: jet_driver_setting_writer_diagnostics(load, input.request)
+    setting_refusals: setting_writer_diagnostics(load, input.request)
     if setting_refusals.len() > 0 {
         loop diagnostic in setting_refusals { load.diagnostics.push(diagnostic) }
-        return jet_driver_compiler_check_failure(load, JetDriverStage.Load, None)
+        return compiler_check_failure(load, Stage.Load, None)
     }
-    target_option: jet_driver_selected_target_machine(input.request, ^load.diagnostics)
+    target_option: selected_target_machine(input.request, ^load.diagnostics)
     if target_option == None {
-        return jet_driver_compiler_check_failure(load, JetDriverStage.Check, None)
+        return compiler_check_failure(load, Stage.Check, None)
     }
     target: target_option
     // A script's functions take the script variables they name, as a build's
     // do, so the query's facts show the same parameters.
-    jet_driver_script_helpers(input.request, ^load, providers, target)
-    // Registration expands each `ExpandItems` binding (`Name: Head{...}`) and
-    // each `States{…}` member as a compile reads them (Pipeline.jet / StatesRound.jet).
-    // The entry module's members are the document's.
-    ^core_cache: SemaCoreBodiesCache{}
-    ^expanded_items: jet_driver_comptime_expansions(input.request, ^core_cache, load, false)!
-    loop row in jet_driver_states_round_over(input.request, ^core_cache, load, expanded_items, false, input.parsed.parsed.program.items, true)! {
-        expanded_items.push(row)
-    }
-    registration_inputs_option: jet_driver_registration_module_inputs(^load.modules, load.source_units, load.source_files, load.packages, providers, ^load.diagnostics, input.request.core_sources, false)
-    ^registration_inputs: registration_inputs_option ?? return jet_driver_compiler_check_failure(load, JetDriverStage.Load, None)
+    script_helpers(input.request, ^load, providers, target)
+    registration_inputs_option: registration_module_inputs(^load.modules, load.source_units, load.source_files, load.packages, providers, ^load.diagnostics, input.request.core_sources, false)
+    ^registration_inputs: registration_inputs_option ?? return compiler_check_failure(load, Stage.Load, None)
     if !input.request.every_core_body && input.request.core_tests == "" {
         loop index in 0..<registration_inputs.len() {
-            if module_is_core(registration_inputs[index].module_identity) {
+            if names.module_is_core(registration_inputs[index].module_identity) {
                 registration_inputs[index].check_casing = false
             }
         }
@@ -362,38 +340,38 @@ jet_driver_compiler_check: fn(input: JetDriverCompilerCheckInput) -> JetDriverCo
     loop index in 0..<registration_inputs.len() {
         if registration_inputs[index].module_identity == load.entry_module_identity {
             if input.parsed.lexed.diagnostics.len() == 0 {
-                ^entry_lexed: lex(input.parsed.source.bytes())
-                ^entry_resolved: name_table_resolve(load.compilation_names, entry_lexed.tables.names)
-                name_table_merge_resolved(^load.compilation_names, entry_lexed.tables.names, ^entry_resolved)
-                lexed_sweep_names(^entry_lexed, entry_resolved.remap)
-                registration_inputs[index].program = ast_merge_late_names(^load.compilation_names, parse_lexed(^^entry_lexed)).program
+                ^entry_lexed: terminators.lex(input.parsed.source.bytes())
+                ^entry_resolved: names.name_table_resolve(load.compilation_names, entry_lexed.tables.names)
+                names.name_table_merge_resolved(^load.compilation_names, entry_lexed.tables.names, ^entry_resolved)
+                lexer.lexed_sweep_names(^entry_lexed, entry_resolved.remap)
+                registration_inputs[index].program = remap.ast_merge_late_names(^load.compilation_names, entry.parse_lexed(^^entry_lexed)).program
             } else {
                 registration_inputs[index].program = input.parsed.parsed.program.copy()
             }
-            jet_driver_script_carry_parameters(load, ^registration_inputs[index].program)
+            script_carry_parameters(load, ^registration_inputs[index].program)
         }
     }
     // Each expansion/member value joins its module's input, as the compile's
     // expansion values do (Pipeline.jet), for registration to lower.
     loop row in expanded_items.move() {
         loop index in 0..<registration_inputs.len() {
-            if module_text(load.module_table, registration_inputs[index].module_identity) == row.module_identity {
+            if names.module_text(load.module_table, registration_inputs[index].module_identity) == row.module_identity {
                 registration_inputs[index].expand_binding_names.push("{row.name}")
                 if row.value == .Val(value) {
-                    registration_inputs[index].expanded_items.push(NamedCtValue{name: row.name.copy(), value: value})
+                    registration_inputs[index].expanded_items.push(foundation.NamedCtValue{name: row.name.copy(), value: value})
                 }
                 break
             }
         }
     }
     registration_count: registration_inputs.len()
-    plugin_facts: jet_driver_plugin_facts(load.compilation_names, input.request, registration_inputs, load.package_identity)
+    plugin_facts: plugin_facts2(load.compilation_names, input.request, registration_inputs, load.package_identity)
     loaded_names: load.compilation_names.move()
-    load.compilation_names = jet_driver_empty_compilation_names()
+    load.compilation_names = empty_compilation_names()
     loaded_module_table: load.module_table.move()
-    load.module_table = module_table()
-    ^td: [InternerDelta]{}
-    ^registration: sema_registration_prepare_graph_with_hooks(
+    load.module_table = names.module_table()
+    ^td: [foundation.InternerDelta]{}
+    ^registration: items.registration_prepare_graph_with_hooks(
         registration_inputs,
         load.imports,
         load.package_identity,
@@ -402,7 +380,7 @@ jet_driver_compiler_check: fn(input: JetDriverCompilerCheckInput) -> JetDriverCo
         ^^loaded_module_table,
         providers,
         target,
-        jet_driver_build_facts(load, input.request, target),
+        build_facts2(load, input.request, target),
         false,
         input.request.compiler_threads,
         derive_hooks: input.request.host_hooks,
@@ -416,120 +394,120 @@ jet_driver_compiler_check: fn(input: JetDriverCompilerCheckInput) -> JetDriverCo
     if input.request.doc_core_on_demand { registration.retained_core_demand = true }
     registration.plugin_facts = plugin_facts
     registration.entry_run_module = load.entry_run_module.copy()
-    if input.request.mode == JetDriverCompileMode.Test {
+    if input.request.mode == CompileMode.Test {
         registration.test_mode = true
-        sema_trait_laws_add(^td, ^registration)
+        trait_laws.add5(^td, ^registration)
     }
-    if input.request.mode == JetDriverCompileMode.Check { registration.check_tests = true }
-    if input.request.mode == JetDriverCompileMode.Program { registration.check_root_tests = true }
-    output_intent: if input.request.mode == JetDriverCompileMode.Test { SemaOutputIntent.Test } else { input.request.output_intent }
-    output_diagnostics: sema_output_resolve(^td, ^registration, output_intent, input.request.output_address, jet_driver_entry_selection(load) != None)
+    if input.request.mode == CompileMode.Check { registration.check_tests = true }
+    if input.request.mode == CompileMode.Program { registration.check_root_tests = true }
+    output_intent: if input.request.mode == CompileMode.Test { outputs.OutputIntent.Test } else { input.request.output_intent }
+    output_diagnostics: outputs.output_resolve(^td, ^registration, output_intent, input.request.output_address, entry_selection(load) != None)
     loop diagnostic in output_diagnostics { registration.diagnostics.push(diagnostic) }
-    if jet_driver_has_errors(output_diagnostics) { registration.complete = false }
+    if has_errors2(output_diagnostics) { registration.complete = false }
     // The legacy `run: fn` contract fails the check without stopping it.
-    loop diagnostic in sema_output_legacy_run_contract(^td, registration, output_intent) {
+    loop diagnostic in outputs.output_legacy_run_contract(^td, registration, output_intent) {
         load.diagnostics.push(diagnostic)
     }
     if registration.internal_problem == .Val(problem) {
-        return jet_driver_compiler_check_failure(load, JetDriverStage.Check, Val(problem))
+        return compiler_check_failure(load, Stage.Check, Val(problem))
     }
     // Declaration checking loans the single graph to its stage, then returns it.
     // A registration error or an incomplete module stops the check here; any
     // other declaration error goes on, and the bodies are checked too (Pipeline.jet).
-    registration_errors: jet_driver_has_errors(registration.diagnostics)
-    ^stage: sema_collect_comptime_declarations(^td, registration, jet_driver_compiler_check_package_policies(load), input.request.compiler_threads, input.request.trace_sink)!
+    registration_errors: has_errors2(registration.diagnostics)
+    ^stage: comptime_items.collect_comptime_declarations(^td, registration, compiler_check_package_policies(load), input.request.compiler_threads, input.request.trace_sink)!
     declared_registration: stage.graph.move()
     stage.graph = None
-    registration = declared_registration.move() ?? return jet_driver_compiler_check_failure(load, JetDriverStage.Check, Val("the declaration pass lost its registration graph"))
+    registration = declared_registration.move() ?? return compiler_check_failure(load, Stage.Check, Val("the declaration pass lost its registration graph"))
     if !stage.complete || stage.modules.len() != registration_count || registration_errors {
-        jet_driver_comptime_diagnostics_add(^load.diagnostics, stage.diagnostics)
+        comptime_diagnostics_add(^load.diagnostics, stage.diagnostics)
         if stage.modules.len() == registration_count {
-            ^trail: sema_graph_trail_init()
-            provisional_run: sema_finalize_graph(^td, registration, ^trail, stage, [SemaComptimeItemValue]{}, [SemaComptimeFunctionResult]{}, input.request.host_hooks, ^core_cache, input.request.compiler_threads, true, input.request.trace_sink)!
+            ^trail: shared3.graph_trail_init()
+            provisional_run: finalize.graph2(^td, registration, ^trail, stage, [shared3.ComptimeItemValue]{}, [shared3.ComptimeFunctionResult]{}, input.request.host_hooks, ^core_cache, input.request.compiler_threads, true, input.request.trace_sink)!
             registration = provisional_run.graph.move()
             provisional: provisional_run.result.move()
-            sema_graph_trail_undo(^registration, ^trail)
-            jet_driver_comptime_diagnostics_add(^load.diagnostics, provisional.diagnostics)
-            totality_problem: if !jet_driver_has_errors(load.diagnostics) { Val(jet_driver_totality_problem("semantic declaration checking did not return a complete resolved package graph ({stage.modules.len()} of {registration_count} modules checked)", "sema.check", stage.modules, registration.module_table)) } else { None }
-            packet: jet_driver_compiler_check_diagnostic_packet(input, registration, provisional, module_sources, load.diagnostics, load.generated_source_files)
+            comptime_precheck.graph_trail_undo(^registration, ^trail)
+            comptime_diagnostics_add(^load.diagnostics, provisional.diagnostics)
+            totality_problem: if !has_errors2(load.diagnostics) { Val(totality_problem2("semantic declaration checking did not return a complete resolved package graph ({stage.modules.len()} of {registration_count} modules checked)", "sema.check", stage.modules, registration.module_table)) } else { None }
+            packet: compiler_check_diagnostic_packet(input, registration, provisional, module_sources, load.diagnostics, load.generated_source_files)
             if packet == .Val(result) { return result }
-            return jet_driver_compiler_check_failure(load, JetDriverStage.Check, totality_problem)
+            return compiler_check_failure(load, Stage.Check, totality_problem)
         }
-        if !jet_driver_has_errors(load.diagnostics) {
-            return jet_driver_compiler_check_failure(load, JetDriverStage.Check, Val(jet_driver_totality_problem("semantic declaration checking did not return a complete resolved package graph ({stage.modules.len()} of {registration_count} modules checked)", "sema.check", stage.modules, registration.module_table)))
+        if !has_errors2(load.diagnostics) {
+            return compiler_check_failure(load, Stage.Check, Val(totality_problem2("semantic declaration checking did not return a complete resolved package graph ({stage.modules.len()} of {registration_count} modules checked)", "sema.check", stage.modules, registration.module_table)))
         }
-        return jet_driver_compiler_check_failure(load, JetDriverStage.Check, None)
+        return compiler_check_failure(load, Stage.Check, None)
     }
     // Body/comptime stage callees read the complete load while appending
     // diagnostics, so this existing stage boundary travels beside the load.
     ^stage_diagnostics: load.diagnostics.copy()
-    load.diagnostics = [Diagnostic]{}
+    load.diagnostics = [foundation.Diagnostic]{}
     // The run owns this same graph and hands it back on every exit.
     declared_modules: stage.modules.move()
-    stage.modules = [SemaGraphModuleResult]{}
+    stage.modules = [shared3.GraphModuleResult]{}
     declared_facts: stage.graph_facts.move()
     stage.graph_facts = None
-    ^memory_plan: [SemaFunctionMemoryPlan]{}
-    jet_driver_comptime_core_first(^stage.sources)
-    ^run: jet_driver_run_comptime(
+    ^memory_plan: [shared3.Plan]{}
+    comptime_core_first(^stage.sources)
+    ^run: run_comptime(
         registration,
         declared_modules,
         declared_facts,
         stage.sources,
-        [SemaComptimeItemValue]{},
-        [SemaComptimeFunctionResult]{},
+        [shared3.ComptimeItemValue]{},
+        [shared3.ComptimeFunctionResult]{},
         input.request,
         ^stage_diagnostics,
         ^memory_plan,
         ^core_cache,
     )!
-    jet_driver_comptime_return_declared(^stage, ^run)
+    comptime_return_declared(^stage, ^run)
     load.diagnostics = stage_diagnostics.copy()
     finished_registration: run.graph.move()
     run.graph = None
     partial_registration: run.partial_graph.move()
     run.partial_graph = None
-    registration = jet_driver_comptime_take_registration(finished_registration, partial_registration)
+    registration = comptime_take_registration(finished_registration, partial_registration)
     // The stage's reports reach the result through finalization; a run that
     // stops first carries them itself.
     if run.soft_stop || (!run.complete && run.internal_problem != None) {
-        jet_driver_comptime_diagnostics_add(^load.diagnostics, stage.diagnostics)
+        comptime_diagnostics_add(^load.diagnostics, stage.diagnostics)
     }
     if run.soft_stop {
-        return jet_driver_compiler_check_failure(load, JetDriverStage.Comptime, None)
+        return compiler_check_failure(load, Stage.Comptime, None)
     }
     if !run.complete {
         if run.internal_problem == None {
-            provisional_run: sema_finalize_graph(^td, registration, ^run.trail, stage, run.values, run.functions, input.request.host_hooks, ^core_cache, input.request.compiler_threads, true, input.request.trace_sink)!
+            provisional_run: finalize.graph2(^td, registration, ^run.trail, stage, run.values, run.functions, input.request.host_hooks, ^core_cache, input.request.compiler_threads, true, input.request.trace_sink)!
             registration = provisional_run.graph.move()
             provisional: provisional_run.result.move()
-            sema_graph_trail_undo(^registration, ^run.trail)
-            jet_driver_comptime_diagnostics_add(^load.diagnostics, provisional.diagnostics)
-            packet: jet_driver_compiler_check_diagnostic_packet(input, registration, provisional, module_sources, load.diagnostics, load.generated_source_files)
+            comptime_precheck.graph_trail_undo(^registration, ^run.trail)
+            comptime_diagnostics_add(^load.diagnostics, provisional.diagnostics)
+            packet: compiler_check_diagnostic_packet(input, registration, provisional, module_sources, load.diagnostics, load.generated_source_files)
             if packet == .Val(result) { return result }
         }
-        return jet_driver_compiler_check_failure(load, JetDriverStage.Comptime, run.internal_problem)
+        return compiler_check_failure(load, Stage.Comptime, run.internal_problem)
     }
-    finalized: sema_finalize_graph(^td, registration, ^run.trail, stage, run.values, run.functions, input.request.host_hooks, ^core_cache, input.request.compiler_threads, true, input.request.trace_sink)!
+    finalized: finalize.graph2(^td, registration, ^run.trail, stage, run.values, run.functions, input.request.host_hooks, ^core_cache, input.request.compiler_threads, true, input.request.trace_sink)!
     registration = finalized.graph.move()
     ^graph: finalized.result.move()
-    sema_graph_trail_undo(^registration, ^run.trail)
+    comptime_precheck.graph_trail_undo(^registration, ^run.trail)
     if graph.modules.len() != registration_count {
-        jet_driver_comptime_diagnostics_add(^load.diagnostics, graph.diagnostics)
-        return jet_driver_compiler_check_failure(load, JetDriverStage.Check, Val("semantic finalization did not return every registered module"))
+        comptime_diagnostics_add(^load.diagnostics, graph.diagnostics)
+        return compiler_check_failure(load, Stage.Check, Val("semantic finalization did not return every registered module"))
     }
-    schema_check: jet_driver_check_schema_migrations(input.request, registration, graph, input.retain_projection)
+    schema_check: check_schema_migrations2(input.request, registration, graph, input.retain_projection)
     registration = schema_check.registration.move()
     loop diagnostic in schema_check.diagnostics { load.diagnostics.push(diagnostic) }
     stage_diagnostics = load.diagnostics.copy()
-    load.diagnostics = [Diagnostic]{}
-    ^body_run: jet_driver_orchestrate_comptime_bodies(
+    load.diagnostics = [foundation.Diagnostic]{}
+    ^body_run: orchestrate_comptime_bodies(
         registration,
         stage,
         graph,
         run.values.move(),
         run.functions.move(),
-        jet_driver_empty_compile_trace(),
+        empty_compile_trace(),
         load,
         input.request,
         ^stage_diagnostics,
@@ -539,21 +517,21 @@ jet_driver_compiler_check: fn(input: JetDriverCompilerCheckInput) -> JetDriverCo
     load.diagnostics = stage_diagnostics
     returned_registration: body_run.registration.move()
     body_run.registration = None
-    registration = returned_registration.move() ?? return jet_driver_compiler_check_failure(load, JetDriverStage.Comptime, Val("comptime body rechecking lost the registration graph"))
+    registration = returned_registration.move() ?? return compiler_check_failure(load, Stage.Comptime, Val("comptime body rechecking lost the registration graph"))
     if body_run.soft_stop {
-        return jet_driver_compiler_check_failure(load, JetDriverStage.Comptime, None)
+        return compiler_check_failure(load, Stage.Comptime, None)
     }
     if !body_run.complete {
         if body_run.internal_problem == None {
-            packet: jet_driver_compiler_check_diagnostic_packet(input, registration, body_run.graph.move(), module_sources, load.diagnostics, load.generated_source_files)
+            packet: compiler_check_diagnostic_packet(input, registration, body_run.graph.move(), module_sources, load.diagnostics, load.generated_source_files)
             if packet == .Val(result) { return result }
         }
-        return jet_driver_compiler_check_failure(load, JetDriverStage.Check, body_run.internal_problem)
+        return compiler_check_failure(load, Stage.Check, body_run.internal_problem)
     }
     graph = body_run.graph.move()
     stage_diagnostics = load.diagnostics.copy()
-    load.diagnostics = [Diagnostic]{}
-    ^validation: jet_driver_validate_dsl(
+    load.diagnostics = [foundation.Diagnostic]{}
+    ^validation: validate_dsl(
         registration,
         stage,
         graph,
@@ -568,50 +546,50 @@ jet_driver_compiler_check: fn(input: JetDriverCompilerCheckInput) -> JetDriverCo
     load.diagnostics = stage_diagnostics
     validated_registration: validation.registration.move()
     validation.registration = None
-    registration = validated_registration.move() ?? return jet_driver_compiler_check_failure(load, JetDriverStage.Comptime, Val("checked text validation lost the registration graph"))
+    registration = validated_registration.move() ?? return compiler_check_failure(load, Stage.Comptime, Val("checked text validation lost the registration graph"))
     if validation.soft_stop {
-        return jet_driver_compiler_check_failure(load, JetDriverStage.Comptime, None)
+        return compiler_check_failure(load, Stage.Comptime, None)
     }
     if !validation.complete {
         if validation.internal_problem == None {
-            packet: jet_driver_compiler_check_diagnostic_packet(input, registration, validation.graph.move(), module_sources, load.diagnostics, load.generated_source_files)
+            packet: compiler_check_diagnostic_packet(input, registration, validation.graph.move(), module_sources, load.diagnostics, load.generated_source_files)
             if packet == .Val(result) { return result }
         }
-        return jet_driver_compiler_check_failure(load, JetDriverStage.Comptime, validation.internal_problem)
+        return compiler_check_failure(load, Stage.Comptime, validation.internal_problem)
     }
     graph = validation.graph.move()
     ^validated_values: validation.values.move()
-    validation.values = [SemaComptimeItemValue]{}
+    validation.values = [shared3.ComptimeItemValue]{}
     ^validated_functions: validation.functions.move()
-    validation.functions = [SemaComptimeFunctionResult]{}
+    validation.functions = [shared3.ComptimeFunctionResult]{}
     // The settled round's hooks (SettledHooks.jet), as a compile runs them.
     stage_diagnostics = load.diagnostics.copy()
-    load.diagnostics = [Diagnostic]{}
-    settled: jet_driver_settled_hooks(registration, ^graph, ^validated_values, ^validated_functions, input.request, ^stage_diagnostics, ^core_cache)!
+    load.diagnostics = [foundation.Diagnostic]{}
+    settled: settled_hooks(registration, ^graph, ^validated_values, ^validated_functions, input.request, ^stage_diagnostics, ^core_cache)!
     load.diagnostics = stage_diagnostics
     registration = settled.registration.move()
     if settled.internal_problem != None {
-        return jet_driver_compiler_check_failure(load, JetDriverStage.Comptime, settled.internal_problem)
+        return compiler_check_failure(load, Stage.Comptime, settled.internal_problem)
     }
     if {
         input.retain_projection -> {
-            schema_ingress: schema_check.ingress ?? return jet_driver_compiler_check_failure(load, JetDriverStage.Check, Val("the retained compiler query lost its actual schema input"))
-            resolved_registration: sema_comptime_graph_with_values(registration, validated_values)
-            entry_slot: module_index(load.entry_module_identity)
+            schema_ingress: schema_check.ingress ?? return compiler_check_failure(load, Stage.Check, Val("the retained compiler query lost its actual schema input"))
+            resolved_registration: shared3.comptime_graph_with_values(registration, validated_values)
+            entry_slot: names.module_index(load.entry_module_identity)
             if entry_slot > 0 {
-                entry_text: module_text(resolved_registration.module_table, load.entry_module_identity)
-                ^entry_table: module_table()
+                entry_text: names.module_text(resolved_registration.module_table, load.entry_module_identity)
+                ^entry_table: names.module_table()
                 loop _ in 1..<entry_slot { entry_table.identities.texts.push("") }
                 entry_table.identities.texts.push(entry_text)
                 load.module_table = entry_table.move()
             }
-            projection: jet_driver_project_completed_check(input.request, load, resolved_registration, graph, validated_values, canonical_identity, schema_ingress, validation.trace)
+            projection: project_completed_check(input.request, load, resolved_registration, graph, validated_values, canonical_identity, schema_ingress, validation.trace)
             diagnostics: projection.compile.diagnostics
             generated_source_files: projection.compile.generated_source_files
             failed_stage: projection.compile.failed_stage
             complete: projection.compile.complete
             internal_problem: projection.compile.internal_problem
-            return JetDriverCompilerCheckResult{
+            return CompilerCheckResult{
                 product: .RetainedCheckedProjection{projection: projection.move()},
                 diagnostics: diagnostics.copy(),
                 failed_stage: failed_stage.copy(),
@@ -621,7 +599,8 @@ jet_driver_compiler_check: fn(input: JetDriverCompilerCheckInput) -> JetDriverCo
             }
         }
         else -> {
-            return jet_driver_compiler_check_result(input, registration, graph, module_sources, load.diagnostics)
+            return compiler_check_result(input, registration, graph, module_sources, load.diagnostics)
         }
     }
+}
 }

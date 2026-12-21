@@ -1,102 +1,28 @@
 // Checked `.copy()`: string views, copy records, and storage window copies.
-use jet_foundation.[
-    ast_over_name_text,
-    NameTable,
-    Diagnostic,
-    CopyFact,
-    Span,
-    type_name,
-    ASTTables,
-    ExprNode,
-    ast_over_expr_ident,
-    ast_over_expr_kind,
-    ast_over_expr_paren,
-    TypeID,
-    InternerDelta,
-    type_none,
-    types_syntax,
-]
-
-sema_expr_copy_string_view: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, value: ExprNode, scopes: ^SemaScopeTable) -> Bool {
-    if ast_over_expr_kind(tables, own, value) == {
-        .Ident -> {
-            ident_view: ast_over_expr_ident(tables, own, value)
-            sema_expr_copy_name_string_view(ast_over_name_text(ast_names, own, ident_view.name), scopes)
-        }
-        .Paren -> {
-            paren_view: ast_over_expr_paren(tables, own, value)
-            inner: paren_view.value
-            sema_expr_copy_string_view(ast_names, tables, own, inner, ^scopes)
-        }
-        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> false
-    }
-}
+use foundation: jet_foundation.common
+use names: jet_foundation.names
 
 // Whether the binding `name` names is a string view.
-sema_expr_copy_name_string_view: fn(name: String, scopes: SemaScopeTable) -> Bool {
-    index: sema_scope_resolve_index(scopes, name) ?? return false
-    scopes.bindings[index].string_view
-}
-
-sema_expr_check_copy_typed: fn(type_delta: ^[InternerDelta], checked: TExpr, span: Span, expected: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables, context: ^SemaCheckContext, diagnostics: ^[Diagnostic], string_view: Bool) -> TExpr? {
-    facts: sema_copy_classify(^type_delta, checked.ty, SemaCopyIntent.Explicit, environment, program, context.generic_params, string_view)
-    effect_name: sema_copy_effect_name(facts)
-    if effect_name != None { context.copy_events.push(SemaCopyEvent{span: span, facts: facts}) }
-    if !facts.accepted {
-        // A refused copy reports E0211 and keeps the copy's type, so the
-        // binding it initializes still opens its views (E0212).
-        report: sema_copy_refusal(^type_delta, facts, span, environment, program) ?? {
-            sema_check_unsupported(^context, "the copy of `{type_name(types_syntax(program.registration_graph.interner, type_delta, checked.ty))}` at offset {span.start} has incomplete copy facts")
-            return None
-        }
-        diagnostics.push(report)
-        ty: checked.ty
-        return sema_expr_expected_owned(^type_delta, sema_tree_node(program.registration_graph.interner, type_delta, ty, TExprKind.ExplicitCopy{value: checked.copy()}, span), expected, environment, program, ^diagnostics)
-    }
-    // A type parameter's argument decides the copy at each call
-    // (GenericDuties.jet).
-    sema_generic_copy_note(^type_delta, checked.ty, sema_copy_site_place_text(checked), environment, program, ^context)
-    if sema_copy_memory_operation(program.registration_graph.interner, type_delta, facts) != None && effect_name == None {
-        context.copy_events.push(SemaCopyEvent{span: span, facts: facts})
-    }
-    owned: checked.copy()
-    result_kind: if facts.lowering == {
-        .Clone -> TExprKind.Clone{value: owned, fact: CopyFact.Explicit}
-        .MaterializeView -> TExprKind.MaterializeView{value: owned}
-        .ExplicitCopy -> TExprKind.ExplicitCopy{value: owned}
-    }
-    sema_expr_expected_owned(^type_delta, sema_tree_node(program.registration_graph.interner, type_delta, facts.target, result_kind, span), expected, environment, program, ^diagnostics)
-}
-
-sema_expr_check_copy: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: ExprNode, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
-    previous_borrow: check.context.borrow_ctx
-    previous_string_view_read: check.context.allow_string_view_read
-    check.context.borrow_ctx = true
-    check.context.allow_string_view_read = true
-    checked_value: sema_check_expression(^type_delta, tables, value, type_none(), program, environment, ^check)
-    check.context.borrow_ctx = previous_borrow
-    check.context.allow_string_view_read = previous_string_view_read
-    checked: checked_value ?? return None
-    window_copy: sema_expr_storage_window_copy(^type_delta, checked, span, expected, program, environment, ^check)
-    if window_copy.handled { return window_copy.value.move() }
-    sema_expr_check_copy_typed(^type_delta, checked, span, expected, environment, program, ^check.context, ^check.diagnostics, sema_expr_copy_string_view(program.registration_graph.interner.names, tables, check.tables_own, value, ^check.scopes))
+expr_copy_name_string_view: fn(name: String, scopes: shared3.ScopeTable) -> Bool {
+    index: shared3.scope_resolve_index(scopes, name) ?? return false
+    shared3.binding_flag(scopes.bindings[index], shared3.BINDING_FLAG_STRING_VIEW)
 }
 
 priv SemaStorageWindowCopyCheck: struct {
     handled: Bool,
-    value: TExpr?,
+    value: shared3.TExpr?,
 }
 
 // `owner[range].copy()` for any Core type filling `#Builtin.Role(.StorageWindow)`
 // and `#Builtin.Role(.StorageWindowCopy)`: materializes an independent owner
 // through the module's copy helper instead of copying the backing list.
-priv sema_expr_storage_window_copy: fn(type_delta: ^[InternerDelta], value: TExpr, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaStorageWindowCopyCheck {
+priv sema_expr_storage_window_copy: fn(type_delta: ^[foundation.InternerDelta], value: shared3.TExpr, span: foundation.Span, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> SemaStorageWindowCopyCheck {
     if value.kind == .Slice(backing, _, _, window, _) {
         if backing.kind == .Field(owner, field) && window == .Val(flat) {
             if flat.kind == .Call(_, _, window_args) && window_args.len() == 2 {
-                if sema_core_storage_window_provider(^type_delta, owner.ty, program, environment, check) == .Val(provider) && field.name == provider.field_name {
-                    copied: sema_call_core_source(^type_delta, provider.module_name, provider.copy_fn, [TExpr]{owner.copy(), window_args[1].value.copy(), value}, provider.owner_ty, true, span, program, environment, ^check) ?? return SemaStorageWindowCopyCheck{handled: true, value: None}
-                    return SemaStorageWindowCopyCheck{handled: true, value: sema_expr_expected_owned(^type_delta, copied, expected, environment, program, ^check.diagnostics)}
+                if shared3.core_storage_window_provider(^type_delta, owner.ty, program, environment, check) == .Val(provider) && field.name == provider.field_name {
+                    copied: shared3.call_core_source(^type_delta, provider.module_name, provider.copy_fn, [shared3.TExpr]{owner.copy(), window_args[1].value.copy(), value}, provider.owner_ty, true, span, program, environment, ^check) ?? return SemaStorageWindowCopyCheck{handled: true, value: None}
+                    return SemaStorageWindowCopyCheck{handled: true, value: shared3.expr_expected_owned(^type_delta, copied, expected, environment, program, ^check.diagnostics)}
                 }
             }
         }
@@ -104,7 +30,68 @@ priv sema_expr_storage_window_copy: fn(type_delta: ^[InternerDelta], value: TExp
     SemaStorageWindowCopyCheck{handled: false, value: None}
 }
 
+shared3: module {
+expr_copy_string_view: fn(ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, value: foundation.ExprNode, scopes: ^ScopeTable) -> Bool {
+    if foundation.ast_over_expr_kind(tables, own, value) == {
+        .Ident -> {
+            ident_view: foundation.ast_over_expr_ident(tables, own, value)
+            expr_copy_name_string_view(foundation.ast_over_name_text(ast_names, own, ident_view.name), scopes)
+        }
+        .Paren -> {
+            paren_view: foundation.ast_over_expr_paren(tables, own, value)
+            inner: paren_view.value
+            expr_copy_string_view(ast_names, tables, own, inner, ^scopes)
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> false
+    }
+}
+
+expr_check_copy_typed: fn(type_delta: ^[foundation.InternerDelta], checked: TExpr, span: foundation.Span, expected: foundation.TypeID, environment: ScopeEnvironment, program: ProgramTables, context: ^CheckContext, diagnostics: ^[foundation.Diagnostic], string_view: Bool) -> TExpr? {
+    facts: classify(^type_delta, checked.ty, Intent.Explicit, environment, program, context.generic_params, string_view)
+    effect_name: effect_name2(facts)
+    if effect_name != None { context.copy_events.push(Event{span: span, facts: facts}) }
+    if !facts.accepted {
+        // A refused copy reports E0211 and keeps the copy's type, so the
+        // binding it initializes still opens its views (E0212).
+        report: refusal2(^type_delta, facts, span, environment, program) ?? {
+            check_unsupported(^context, "the copy of `{foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, checked.ty))}` at offset {span.start} has incomplete copy facts")
+            return None
+        }
+        diagnostics.push(report)
+        ty: checked.ty
+        return expr_expected_owned(^type_delta, tree_node(program.registration_graph.interner, type_delta, ty, TExprKind.ExplicitCopy{value: checked.copy()}, span), expected, environment, program, ^diagnostics)
+    }
+    // A type parameter's argument decides the copy at each call
+    // (GenericDuties.jet).
+    generic_copy_note(^type_delta, checked.ty, copy_site_place_text(checked), environment, program, ^context)
+    if memory_operation(program.registration_graph.interner, type_delta, facts) != None && effect_name == None {
+        context.copy_events.push(Event{span: span, facts: facts})
+    }
+    owned: checked.copy()
+    result_kind: if facts.lowering == {
+        .Clone -> TExprKind.Clone{value: owned, fact: foundation.CopyFact.Explicit}
+        .MaterializeView -> TExprKind.MaterializeView{value: owned}
+        .ExplicitCopy -> TExprKind.ExplicitCopy{value: owned}
+    }
+    expr_expected_owned(^type_delta, tree_node(program.registration_graph.interner, type_delta, facts.target, result_kind, span), expected, environment, program, ^diagnostics)
+}
+
+expr_check_copy: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, value: foundation.ExprNode, span: foundation.Span, expected: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> TExpr? {
+    previous_borrow: check.context.borrow_ctx
+    previous_string_view_read: check.context.allow_string_view_read
+    check.context.borrow_ctx = true
+    check.context.allow_string_view_read = true
+    checked_value: check_expression(^type_delta, tables, value, foundation.type_none(), program, environment, ^check)
+    check.context.borrow_ctx = previous_borrow
+    check.context.allow_string_view_read = previous_string_view_read
+    checked: checked_value ?? return None
+    window_copy: sema_expr_storage_window_copy(^type_delta, checked, span, expected, program, environment, ^check)
+    if window_copy.handled { return window_copy.value.move() }
+    expr_check_copy_typed(^type_delta, checked, span, expected, environment, program, ^check.context, ^check.diagnostics, expr_copy_string_view(program.registration_graph.interner.names, tables, check.tables_own, value, ^check.scopes))
+}
+
 // A compiler-generated body reads and writes every field, private ones too.
-sema_expr_sees_private_fields: fn(context: SemaCheckContext) -> Bool {
+expr_sees_private_fields: fn(context: CheckContext) -> Bool {
     context.compiler_generated
+}
 }

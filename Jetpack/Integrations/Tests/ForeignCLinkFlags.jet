@@ -1,23 +1,19 @@
 // Pkg-config output parsing and `c@` refs in the `deps:` block, both read by
 // the one Jet parser for each input.
 use {
-    jetpack_integrations.[
-        pkg_cffi_e3209,
-        pkg_cffi_e3210,
-        pkg_cffi_parse_pkg_config,
-        pkg_cffi_resolve_link_for_target,
-    ]
-    jet_pkg_model.[DepSource, PackageFacts]
-    jet_foundation.[Diagnostic, diagnostic_render_all]
+    link_resolution: jetpack_integrations.link_resolution
+    shared4: jet_pkg_model.shared4
+    foundation: jet_foundation.common
     files: core.files
     sys: core.sys
 }
+use render: jet_foundation.render
 
 // Compare `diagnostic`'s rendered report with the committed snapshot at `path`,
 // read from JETPACK_TEST_REPO_ROOT (the packages suite sets it to the checkout);
 // `UPDATE_EXPECT` rewrites the snapshot first.
-foreign_c_link_test_snapshot: fn(path: String, diagnostic: Diagnostic) -[FS, Env]> {
-    rendered: diagnostic_render_all("", "", [Diagnostic]{diagnostic}, false)
+foreign_c_link_test_snapshot: fn(path: String, diagnostic: foundation.Diagnostic) -[FS, Env]> {
+    rendered: render.diagnostic_render_all("", "", [foundation.Diagnostic]{diagnostic}, false)
     root: sys.get("JETPACK_TEST_REPO_ROOT") ?? panic("JETPACK_TEST_REPO_ROOT must name the Jet repository whose committed snapshots the claims read")
     snapshot: files.join(root, path)
     if sys.get("UPDATE_EXPECT") != None {
@@ -27,14 +23,14 @@ foreign_c_link_test_snapshot: fn(path: String, diagnostic: Diagnostic) -[FS, Env
 }
 
 #Test("parse_pkg_config_extracts_flags") {
-    flags: pkg_cffi_parse_pkg_config("-I/usr/include/foo -L/usr/lib -lfoo -lbar", "foo")
+    flags: link_resolution.pkg_cffi_parse_pkg_config("-I/usr/include/foo -L/usr/lib -lfoo -lbar", "foo")
     assert_eq(flags.include_dirs, [String]{"/usr/include/foo"})
     assert_eq(flags.lib_dirs, [String]{"/usr/lib"})
     assert_eq(flags.link_names, [String]{"foo", "bar"})
 }
 
 #Test("parse_pkg_config_defaults_link_name") {
-    flags: pkg_cffi_parse_pkg_config("-I/usr/include/foo", "foo")
+    flags: link_resolution.pkg_cffi_parse_pkg_config("-I/usr/include/foo", "foo")
     assert_eq(flags.link_names, [String]{"foo"})
 }
 
@@ -42,9 +38,9 @@ foreign_c_link_test_snapshot: fn(path: String, diagnostic: Diagnostic) -[FS, Env
 // package parser.
 #Test("deps_block_parses_c_lib_refs") {
     manifest: "\nname: \"p\"\nversion: \"0.1.0\"\ndeps: {{\n    zlib: c@system,\n    foo:    c@\"/opt/foo\",\n}}\n"
-    facts: PackageFacts.parse(manifest, "test") !! panic("manifest parses: {err:Debug}")
-    assert(facts.deps.get("zlib") == Val(DepSource.CLib{target: "system"}), "zlib is a c@system ref")
-    assert(facts.deps.get("foo") == Val(DepSource.CLib{target: "/opt/foo"}), "foo is a c@ path ref")
+    facts: shared4.PackageFacts.parse(manifest, "test") !! panic("manifest parses: {err:Debug}")
+    assert(facts.deps.get("zlib") == Val(shared4.DepSource.CLib{target: "system"}), "zlib is a c@system ref")
+    assert(facts.deps.get("foo") == Val(shared4.DepSource.CLib{target: "/opt/foo"}), "foo is a c@ path ref")
     assert(facts.deps.get("sqlite3") == None, "an undeclared name is not a dependency")
 }
 
@@ -53,7 +49,7 @@ foreign_c_link_test_snapshot: fn(path: String, diagnostic: Diagnostic) -[FS, Env
 // E3209 (linker missing -l<lib>), and E3210 (nixpkgs provision failure).
 #Test("c_link_diagnostics_match_offline_snapshots") {
     scratch: files.temp_dir("jpk-cffi-diag-") !! panic("cffi diag scratch")
-    if pkg_cffi_resolve_link_for_target("jet_py_missing_lib", scratch.path, "x86_64-unknown-linux-gnu") == {
+    if link_resolution.pkg_cffi_resolve_link_for_target("jet_py_missing_lib", scratch.path, "x86_64-unknown-linux-gnu") == {
         .Ok(_) -> { panic("missing generated archive must fail with E3201") }
         .Err(error) -> {
             assert_eq(error.diagnostics.len(), 1)
@@ -61,10 +57,10 @@ foreign_c_link_test_snapshot: fn(path: String, diagnostic: Diagnostic) -[FS, Env
             foreign_c_link_test_snapshot("Tests/Fixtures/JetpackDiagnostics/E3201.stderr", error.diagnostics[0])
         }
     }
-    e3209: pkg_cffi_e3209("missing_native")
+    e3209: link_resolution.pkg_cffi_e3209("missing_native")
     assert_eq(e3209.code, "E3209")
     foreign_c_link_test_snapshot("Tests/Fixtures/JetpackDiagnostics/E3209.stderr", e3209)
-    e3210: pkg_cffi_e3210("missing_native", "missing_native_attr", "attribute 'missing_native_attr' not found")
+    e3210: link_resolution.pkg_cffi_e3210("missing_native", "missing_native_attr", "attribute 'missing_native_attr' not found")
     assert_eq(e3210.code, "E3210")
     foreign_c_link_test_snapshot("Tests/Fixtures/JetpackDiagnostics/E3210.stderr", e3210)
 }

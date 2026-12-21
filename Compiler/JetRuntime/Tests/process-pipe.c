@@ -16,7 +16,7 @@
 
 typedef intptr_t Word;
 typedef struct { Word stride, clone, drop, show, equal, compare, kind, child0, child1; } Meta;
-typedef struct { Word payload, next, release, clone; } Adapter;
+typedef struct { Word payload, next, release, width; } Adapter;
 typedef struct { Word lock, fd, closed, path, buffer, capacity, filled, position, refs; } FD;
 extern Word jet_fd_retain_raw(Word);
 extern void jet_fd_drop_raw(Word);
@@ -31,8 +31,8 @@ extern void jet_rt_handle_drop_process_stdout_stream(Word);
 extern Word jet_rt_handle_clone_process_stderr_stream(Word);
 extern void jet_rt_handle_drop_process_stderr_stream(Word);
 extern void jet_rt_handle_drop_io_error(Word);
-extern Word jet_rt_native_iter_process_lines(Word, Word, Word);
-extern Word jet_rt_native_iter_next(Word);
+extern Word jet_rt_native_iter_iterator_source(Word, Word, Word);
+extern Word jet_rt_native_iter_pull(Word, Word);
 extern void jet_rt_native_iter_drop(Word);
 extern void jet_rt_free(Word, Word, Word);
 extern bool jet_rt_comptime_begin(uint64_t, uint64_t);
@@ -195,13 +195,26 @@ int main(void) {
     holder = pipe_of((const unsigned char *)"a\nb\n", 4);
     int fd = transferred_fd;
     assert(jet_rt_comptime_begin(UINT64_C(1000000), UINT64_C(1000)));
-    Adapter source = {holder, (Word)stop_next, (Word)release, (Word)clone};
+    Adapter source = {holder, (Word)stop_next, (Word)release, 0};
     Meta meta = {8, 0, 0, 0, 0, 0, 0, 0, 0};
-    Word iter = jet_rt_native_iter_process_lines((Word)&source, 1, (Word)&meta);
-    assert(!jet_rt_native_iter_next(iter));
+    Word iter = jet_rt_native_iter_iterator_source((Word)&source, 1, (Word)&meta);
+    Word slot = 0;
+    assert(!jet_rt_native_iter_pull(iter, (Word)&slot));
     jet_rt_native_iter_drop(iter);
     assert(releases == 1);
     jet_rt_comptime_end();
+    closed(fd);
+    // A kept process stream is cloned before the cursor takes its word.
+    // Dropping that cursor leaves the original shared pipe live and unread.
+    holder = pipe_of((const unsigned char *)"x\n", 2);
+    fd = transferred_fd;
+    source.payload = clone(holder);
+    assert(*(Word *)holder == 2);
+    iter = jet_rt_native_iter_iterator_source((Word)&source, 1, (Word)&meta);
+    jet_rt_native_iter_drop(iter);
+    assert(releases == 2 && *(Word *)holder == 1);
+    line(holder, (const unsigned char *)"x\n", 2);
+    jet_rt_handle_drop_process_stdout_stream(holder);
     closed(fd);
     // Real syscall error: byte/error ownership is exclusive at the result seam.
     holder = pipe_of((const unsigned char *)"x\n", 2);

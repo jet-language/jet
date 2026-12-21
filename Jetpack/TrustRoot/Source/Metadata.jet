@@ -12,42 +12,21 @@ use {
     json: core.encoding.json
 }
 
-MetadataRole: enum {
-    Root,
-    Targets,
-    Snapshot,
-    Timestamp,
-
-    label: fn(self) -> String {
-        if self == {
-            .Root -> "root"
-            .Targets -> "targets"
-            .Snapshot -> "snapshot"
-            .Timestamp -> "timestamp"
-        }
-    }
-
-    // Declaration order, the derived order role maps are walked in.
-    all: fn() -> [MetadataRole] {
-        [MetadataRole]{MetadataRole.Root, MetadataRole.Targets, MetadataRole.Snapshot, MetadataRole.Timestamp}
-    }
-}
-
 RoleKeys: struct {
     key_ids: [String],
     threshold: Int,
 
-    new: fn(key_ids: [String], threshold: Int) -> RoleKeys TrustRootError! {
+    new: fn(key_ids: [String], threshold: Int) -> RoleKeys shared.TrustRootError! {
         if threshold == 0 {
-            return Err(TrustRootError.InvalidThreshold{detail: "threshold must be >= 1"})
+            return Err(shared.TrustRootError.InvalidThreshold{detail: "threshold must be >= 1"})
         }
         if threshold > key_ids.len() {
-            return Err(TrustRootError.InvalidThreshold{detail: "threshold {threshold} exceeds key count {key_ids.len()}"})
+            return Err(shared.TrustRootError.InvalidThreshold{detail: "threshold {threshold} exceeds key count {key_ids.len()}"})
         }
         ^seen: [String]{}
         loop id in key_ids {
             if seen.contains(id) {
-                return Err(TrustRootError.InvalidThreshold{detail: "duplicate key id `{id}` in role"})
+                return Err(shared.TrustRootError.InvalidThreshold{detail: "duplicate key id `{id}` in role"})
             }
             seen.push(id.copy())
         }
@@ -80,7 +59,7 @@ TUFRootMetadata: struct {
     delegations: [Delegation],
     public_key_ids: [String:String],
 
-    role: fn(self, role: MetadataRole) -> RoleKeys? { self.roles.get(role.label()) }
+    role: fn(self, role: shared.Role2) -> RoleKeys? { self.roles.get(role.label()) }
 }
 
 TargetMeta: struct {
@@ -116,7 +95,7 @@ TimestampMetadata: struct {
 
 SignedMetadata: struct<T> {
     signed: T,
-    signatures: [TrustSignature],
+    signatures: [shared.TrustSignature],
 }
 
 TrustRootPolicy: struct {
@@ -126,28 +105,28 @@ TrustRootPolicy: struct {
     trusted_unix: Int?,
 
     default: fn() -> TrustRootPolicy {
-        TrustRootPolicy{max_metadata_bytes: TRUST_DEFAULT_MAX_METADATA_BYTES, max_clock_skew_secs: TRUST_DEFAULT_MAX_CLOCK_SKEW_SECS, trusted_unix: None}
+        TrustRootPolicy{max_metadata_bytes: shared.TRUST_DEFAULT_MAX_METADATA_BYTES, max_clock_skew_secs: shared.TRUST_DEFAULT_MAX_CLOCK_SKEW_SECS, trusted_unix: None}
     }
 }
 
 // Offline keyring for role signing and verification (never a helper).
 Keyring: struct {
-    priv keys: [String:TrustKey],
+    priv keys: [String:shared.TrustKey],
 
-    empty: fn() -> Keyring { Keyring{keys: [String:TrustKey]{}} }
+    empty: fn() -> Keyring { Keyring{keys: [String:shared.TrustKey]{}} }
 
-    insert: fn(^self, key: TrustKey) { self.keys[key.key_id] = key.copy() }
+    insert: fn(^self, key: shared.TrustKey) { self.keys[key.key_id] = key.copy() }
 
-    get: fn(self, key_id: String) -> TrustKey? { self.keys.get(key_id) }
+    get: fn(self, key_id: String) -> shared.TrustKey? { self.keys.get(key_id) }
 
-    verify: fn(self, key_id: String, message: [U8], signature: TrustSignature) TrustRootError! {
-        key: self.keys.get(key_id) ?? return Err(TrustRootError.UnknownKey{key_id: key_id.copy()})
-        if signature.algorithm != TRUST_ALG_HMAC_SHA256 && signature.algorithm != key.algorithm {
-            return Err(TrustRootError.SignatureInvalid{role: MetadataRole.Root, detail: "unsupported algorithm `{signature.algorithm}`"})
+    verify: fn(self, key_id: String, message: [U8], signature: shared.TrustSignature) shared.TrustRootError! {
+        key: self.keys.get(key_id) ?? return Err(shared.TrustRootError.UnknownKey{key_id: key_id.copy()})
+        if signature.algorithm != shared.TRUST_ALG_HMAC_SHA256 && signature.algorithm != key.algorithm {
+            return Err(shared.TrustRootError.SignatureInvalid{role: shared.Role2.Root, detail: "unsupported algorithm `{signature.algorithm}`"})
         }
         expected: hex.encode(crypto.hmac_sha256(key.secret, message))
         if !crypto.constant_time_equal_bytes(expected.bytes(), signature.sig_hex.bytes()) {
-            return Err(TrustRootError.SignatureInvalid{role: MetadataRole.Root, detail: "signature for key `{key_id}` does not verify"})
+            return Err(shared.TrustRootError.SignatureInvalid{role: shared.Role2.Root, detail: "signature for key `{key_id}` does not verify"})
         }
     }
 }
@@ -162,33 +141,33 @@ RootBootstrap: struct {
         files.join(files.join(roots_dir, "trust"), "root.bootstrap")
     }
 
-    write: fn(self, roots_dir: String) -[FS]> TrustRootError! {
-        trust_ensure_trust_dir(roots_dir)!
+    write: fn(self, roots_dir: String) -[FS]> shared.TrustRootError! {
+        shared.trust_ensure_trust_dir(roots_dir)!
         body: "digest={self.pin_digest}\nversion={self.root_version}\nconsistent_snapshot={self.consistent_snapshot}\n"
-        trust_atomic_write(RootBootstrap.path(roots_dir), body.bytes())!
+        shared.trust_atomic_write(RootBootstrap.path(roots_dir), body.bytes())!
     }
 
-    load: fn(roots_dir: String) -[FS]> RootBootstrap TrustRootError! {
+    load: fn(roots_dir: String) -[FS]> RootBootstrap shared.TrustRootError! {
         path: RootBootstrap.path(roots_dir)
         metadata: if files.stat(path) == {
             .Ok(found) -> found
             .Err(error) -> {
                 if error == {
-                    .NotFound(_) -> return Err(TrustRootError.BootstrapMissing)
-                    .InvalidInput(_) | .PermissionDenied(_) | .TimedOut(_) | .Canceled(_) | .Closed(_) | .Protocol(_) | .Other(_) | .ResourceLimit(_) | .AlreadyExists(_) | .Unsupported(_) -> return Err(TrustRootError.IO{detail: "{error:Debug}"})
+                    .NotFound(_) -> return Err(shared.TrustRootError.BootstrapMissing)
+                    .InvalidInput(_) | .PermissionDenied(_) | .TimedOut(_) | .Canceled(_) | .Closed(_) | .Protocol(_) | .Other(_) | .ResourceLimit(_) | .AlreadyExists(_) | .Unsupported(_) -> return Err(shared.TrustRootError.IO{detail: "{error:Debug}"})
                 }
             }
         }
         if metadata.is_symlink || !metadata.is_file {
-            return Err(TrustRootError.IO{detail: "trusted-root bootstrap is not a regular file"})
+            return Err(shared.TrustRootError.IO{detail: "trusted-root bootstrap is not a regular file"})
         }
-        if metadata.size > TRUST_BOOTSTRAP_MAX_BYTES {
-            return Err(TrustRootError.IO{detail: "trusted-root bootstrap is too large"})
+        if metadata.size > shared.TRUST_BOOTSTRAP_MAX_BYTES {
+            return Err(shared.TrustRootError.IO{detail: "trusted-root bootstrap is too large"})
         }
         ^digest: String?{None}
         ^version: Int?{None}
         ^consistent: Bool?{None}
-        loop line in trust_root_lines(files.read(path)!) {
+        loop line in shared.trust_root_lines(files.read(path)!) {
             if {
                 line.starts_with("digest=") -> digest = Val(line.removeprefix("digest="))
                 line.starts_with("version=") -> {
@@ -200,10 +179,10 @@ RootBootstrap: struct {
                 else -> {}
             }
         }
-        pin_digest: digest ?? return Err(TrustRootError.BootstrapMissing)
-        if !trust_root_is_hex64(pin_digest) { return Err(TrustRootError.BootstrapMissing) }
-        root_version: version ?? return Err(TrustRootError.BootstrapMissing)
-        consistent_snapshot: consistent ?? return Err(TrustRootError.BootstrapMissing)
+        pin_digest: digest ?? return Err(shared.TrustRootError.BootstrapMissing)
+        if !shared.trust_root_is_hex64(pin_digest) { return Err(shared.TrustRootError.BootstrapMissing) }
+        root_version: version ?? return Err(shared.TrustRootError.BootstrapMissing)
+        consistent_snapshot: consistent ?? return Err(shared.TrustRootError.BootstrapMissing)
         Ok(RootBootstrap{pin_digest: pin_digest, root_version: root_version, consistent_snapshot: consistent_snapshot})
     }
 }
@@ -217,23 +196,23 @@ PublicTrustKey: struct {
     public_key: String,
 
     // One `key-id:base64-public-key` line; the key decodes to 32 bytes.
-    from_nix_line: fn(role: String, value: String) -> PublicTrustKey TrustRootError! {
+    from_nix_line: fn(role: String, value: String) -> PublicTrustKey shared.TrustRootError! {
         known: [String]{"index", "cache", "toolchain"}
         if !known.contains(role) {
-            return Err(TrustRootError.InvalidKey{detail: "unknown public trust role `{role}`"})
+            return Err(shared.TrustRootError.InvalidKey{detail: "unknown public trust role `{role}`"})
         }
-        parts: value.trim().split_once(":") ?? return Err(TrustRootError.InvalidKey{detail: "public trust key must be key-id:base64-public-key"})
+        parts: value.trim().split_once(":") ?? return Err(shared.TrustRootError.InvalidKey{detail: "public trust key must be key-id:base64-public-key"})
         key_id: parts.before
         encoded: parts.after
-        if key_id == "" || encoded == "" || trust_has_control(key_id) || trust_has_control(encoded) || trust_has_inner_space(encoded) {
-            return Err(TrustRootError.InvalidKey{detail: "public trust key has invalid key id or encoding"})
+        if key_id == "" || encoded == "" || shared.trust_has_control(key_id) || shared.trust_has_control(encoded) || trust_has_inner_space(encoded) {
+            return Err(shared.TrustRootError.InvalidKey{detail: "public trust key has invalid key id or encoding"})
         }
         if trust_is_test_public_key_id(key_id) {
-            return Err(TrustRootError.InvalidKey{detail: "test public trust key `{key_id}` cannot be published"})
+            return Err(shared.TrustRootError.InvalidKey{detail: "test public trust key `{key_id}` cannot be published"})
         }
-        decoded: base64.decode(encoded) !! return Err(TrustRootError.InvalidKey{detail: "public trust key is not padded base64"})
+        decoded: base64.decode(encoded) !! return Err(shared.TrustRootError.InvalidKey{detail: "public trust key is not padded base64"})
         if decoded.len() != 32 {
-            return Err(TrustRootError.InvalidKey{detail: "public trust key must decode to 32 bytes"})
+            return Err(shared.TrustRootError.InvalidKey{detail: "public trust key must decode to 32 bytes"})
         }
         Ok(PublicTrustKey{role: role.copy(), key_id: key_id.copy(), algorithm: "ed25519", public_key: encoded.copy()})
     }
@@ -265,15 +244,15 @@ trust_is_test_public_key_id: fn(key_id: String) -> Bool {
 // list is intentional while the production key ceremony is pending. Objects
 // are built with `Dyn.object()` so the wire keeps the declared field order;
 // a `[String: Dyn]` map would iterate its keys sorted.
-trust_public_trust_manifest: fn(domain: String, bootstrap: RootBootstrap?, keys: [PublicTrustKey]) -> String TrustRootError! {
-    if domain == "" || trust_has_control(domain) || trust_has_inner_space(domain) {
-        return Err(TrustRootError.InvalidKey{detail: "public trust manifest domain is empty or contains whitespace"})
+trust_public_trust_manifest: fn(domain: String, bootstrap: RootBootstrap?, keys: [PublicTrustKey]) -> String shared.TrustRootError! {
+    if domain == "" || shared.trust_has_control(domain) || trust_has_inner_space(domain) {
+        return Err(shared.TrustRootError.InvalidKey{detail: "public trust manifest domain is empty or contains whitespace"})
     }
     ^sorted: keys
     sorted.sort_by(fn(key) { key.role })
     loop index in 1..<sorted.len() {
         if sorted[index - 1].role == sorted[index].role {
-            return Err(TrustRootError.InvalidKey{detail: "public trust role `{sorted[index].role}` is duplicated"})
+            return Err(shared.TrustRootError.InvalidKey{detail: "public trust role `{sorted[index].role}` is duplicated"})
         }
     }
     status: if sorted.len() == 0 { "awaiting-key-ceremony" } else { "prepared" }
@@ -305,7 +284,7 @@ trust_public_trust_manifest: fn(domain: String, bootstrap: RootBootstrap?, keys:
     manifest["root"] = root
     manifest["keys"] = Dyn.Array(rendered)
     manifest["rotation"] = Dyn.Text("offline threshold root rotation; publish a new manifest only after the old root verifies the new root")
-    text: json.to_string(manifest) !! return Err(TrustRootError.InvalidPublisher{detail: err.reason.copy()})
+    text: json.to_string(manifest) !! return Err(shared.TrustRootError.InvalidPublisher{detail: err.reason.copy()})
     Ok("{text}\n")
 }
 
@@ -320,4 +299,27 @@ trust_parse_u64: fn(text: String) -> Int? {
         value = value * 10 + (code - 48)
     }
     Val(value)
+}
+
+shared: module {
+Role2: enum {
+    Root,
+    Targets,
+    Snapshot,
+    Timestamp,
+
+    label: fn(self) -> String {
+        if self == {
+            .Root -> "root"
+            .Targets -> "targets"
+            .Snapshot -> "snapshot"
+            .Timestamp -> "timestamp"
+        }
+    }
+
+    // Declaration order, the derived order role maps are walked in.
+    all: fn() -> [Role2] {
+        [Role2]{Role2.Root, Role2.Targets, Role2.Snapshot, Role2.Timestamp}
+    }
+}
 }

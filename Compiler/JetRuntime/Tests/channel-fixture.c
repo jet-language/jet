@@ -22,19 +22,21 @@ extern W jet_rt_alloc(W,W);
 extern void jet_rt_free(W,W,W);
 extern void jet_rt_thread_attach(void);
 extern void jet_rt_thread_detach(void);
-extern void jet_rt_native_channel(uint8_t,int64_t,W*,W*);
-extern int64_t jet_rt_native_sender_send(W,W,const Meta*);
-extern void jet_rt_native_sender_close(W);
+extern int64_t jet_rt_native_channel_open(int64_t,int64_t);
+extern int64_t jet_rt_native_sender_send_into(int64_t,int64_t,int64_t,int64_t);
+extern int64_t jet_int_owned_from_i64(int64_t);
+extern int64_t jet_int_owned_to_i64(int64_t);
+extern int64_t jet_rt_native_sender_try_send_into(int64_t,int64_t,int64_t,int64_t);
+extern void jet_rt_native_sender_close_raw(int64_t);
 extern W jet_rt_native_sender_clone(W);
 extern void jet_rt_native_sender_drop(W);
-extern void jet_rt_native_receiver_close(W);
-extern uint8_t jet_rt_native_receiver_is_ready(W);
-extern W jet_rt_native_receiver_try_receive(W,const Meta*);
-extern int64_t jet_rt_native_receiver_receive(W,W);
+extern void jet_rt_native_receiver_close_raw(int64_t);
+extern int64_t jet_rt_native_receiver_is_ready_raw(int64_t);
+extern int64_t jet_rt_native_receiver_try_receive_into(int64_t,int64_t,int64_t);
+extern int64_t jet_rt_native_receiver_receive_into(int64_t,int64_t,int64_t);
+extern int64_t jet_rt_session_propagate(void);
 extern W jet_rt_native_receiver_clone(W);
 extern void jet_rt_native_receiver_drop(W);
-extern W jet_rt_native_receiver_iter(W,uint8_t,const Meta*);
-extern void jet_rt_native_iter_drop(W);
 extern void jet_rt_native_select_wait(Header*,Header*,uint8_t,int64_t*,W*);
 extern W jet_rt_native_shared_new(W,const Meta*,W);
 extern W jet_rt_native_shared_clone(W);
@@ -73,9 +75,52 @@ static void payload_drop(W p) { (void)p; atomic_fetch_add_explicit(&drops,1,memo
 static const Meta owned_meta = {8,0,(W)payload_drop,0,0,0,2,0,0};
 static uint64_t inspect(W,W,W);
 static uint64_t now_ns(void) { struct timespec t; assert(!clock_gettime(CLOCK_MONOTONIC,&t)); return (uint64_t)t.tv_sec*1000000000u+(uint64_t)t.tv_nsec; }
-static W receive(W rx) { W out=0; assert(jet_rt_native_receiver_receive(rx,(W)&out)==1); return out; }
+static W open_channel(int64_t capacity) {
+    int64_t handle = jet_rt_native_channel_open(capacity != 0, jet_int_owned_from_i64(capacity));
+    assert(handle);
+    return jet_int_owned_to_i64(handle);
+}
+static int64_t send_slot(W tx, W slot, const Meta *meta) {
+    W fill = 1;
+    int64_t sent = jet_rt_native_sender_send_into(jet_int_owned_from_i64(tx),
+        jet_int_owned_from_i64(slot), jet_int_owned_from_i64((W)&fill), jet_int_owned_from_i64((W)meta));
+    assert((sent == 1 && fill == 0) || (sent == 0 && fill == 1));
+    return sent;
+}
+static int64_t try_send_slot(W tx, W *slot, const Meta *meta) {
+    W fill = 1;
+    int64_t verdict = jet_rt_native_sender_try_send_into(jet_int_owned_from_i64(tx),
+        jet_int_owned_from_i64((W)slot), jet_int_owned_from_i64((W)&fill), jet_int_owned_from_i64((W)meta));
+    assert((verdict == 1 && fill == 0) || ((verdict == 0 || verdict == 2) && fill == 1));
+    return verdict;
+}
+static bool try_receive(W rx, W *slot) {
+    W fill = 0, before = *slot;
+    int64_t got = jet_rt_native_receiver_try_receive_into(jet_int_owned_from_i64(rx),
+        jet_int_owned_from_i64((W)slot), jet_int_owned_from_i64((W)&fill));
+    assert((got == 1 && fill == 1) || (got == 0 && fill == 0 && *slot == before));
+    assert(!jet_rt_session_propagate());
+    return got == 1;
+}
+static bool ready(W rx) {
+    return jet_rt_native_receiver_is_ready_raw(jet_int_owned_from_i64(rx)) != 0;
+}
+static W receive(W rx) {
+    W out = 0, fill = 0;
+    int64_t got = jet_rt_native_receiver_receive_into(jet_int_owned_from_i64(rx),
+        jet_int_owned_from_i64((W)&out), jet_int_owned_from_i64((W)&fill));
+    assert(got == 1 && fill == 1);
+    return out;
+}
 static Header words(const W *p,size_t n) { Header h={n,n,0}; if(n){h.data=jet_rt_alloc(n*8,8);memcpy((void*)h.data,p,n*8);}return h; }
-static void closed(W rx) { W out=0; assert(jet_rt_native_receiver_receive(rx,(W)&out)==0); assert(out==1); assert(jet_rt_handle_clone_closed(out)==1); assert(jet_rt_handle_eq_closed(out,1)); W text[3]; jet_rt_handle_show_closed_into((W)text,out); assert(jet_rt_string_byte_len((W)text)==6); assert(!memcmp((void*)jet_rt_string_data((W)text),"Closed",6));jet_rt_string_drop((W)text);jet_rt_handle_drop_closed(out); }
+static void closed(W rx) {
+    W slot = 99, fill = 0;
+    int64_t got = jet_rt_native_receiver_receive_into(jet_int_owned_from_i64(rx),
+        jet_int_owned_from_i64((W)&slot), jet_int_owned_from_i64((W)&fill));
+    assert(got == 0 && !jet_rt_session_propagate() && slot == 99 && fill == 0);
+    /* Closed is a separate zero-sized owner, not a receive payload. */
+    W out=1; assert(jet_rt_handle_clone_closed(out)==1); assert(jet_rt_handle_eq_closed(out,1)); W text[3]; jet_rt_handle_show_closed_into((W)text,out); assert(jet_rt_string_byte_len((W)text)==6); assert(!memcmp((void*)jet_rt_string_data((W)text),"Closed",6));jet_rt_string_drop((W)text);jet_rt_handle_drop_closed(out);
+}
 
 static void queue_tests(void) {
 #ifdef JET_CHANNEL_INTERNAL
@@ -88,22 +133,42 @@ static void queue_tests(void) {
     assert(atomic_load(&drops) == canceled_drops + 1);
     puts("reservations/stopped output/permit cleanup ok");
 #endif
-    W tx,rx;jet_rt_native_channel(1,2,&tx,&rx);
+    W tx=open_channel(2),rx=tx;
     W alias=jet_rt_native_sender_clone(tx),rxa=jet_rt_native_receiver_clone(rx);
-    for(W i=0;i<10000;i+=2){W a=i,b=i+1;jet_rt_native_sender_send(tx,(W)&a,&word_meta);jet_rt_native_sender_send(alias,(W)&b,&word_meta);assert(jet_rt_native_receiver_is_ready(rx));assert(receive(rxa)==i);W option=jet_rt_native_receiver_try_receive(rx,&word_meta);assert(option&&*(W*)option==i+1);jet_rt_free(option,8,8);assert(!jet_rt_native_receiver_try_receive(rx,&word_meta));}
-    jet_rt_native_sender_drop(tx);assert(!jet_rt_native_receiver_is_ready(rx));
-    W value=7;jet_rt_native_sender_send(alias,(W)&value,&word_meta);jet_rt_native_sender_drop(alias);assert(receive(rx)==7);closed(rx);assert(jet_rt_native_receiver_is_ready(rx));jet_rt_native_receiver_drop(rxa);jet_rt_native_receiver_drop(rx);
-    jet_rt_native_channel(0,0,&tx,&rx);
-    unsigned before=atomic_load(&drops);for(W i=0;i<11;i++)jet_rt_native_sender_send(tx,(W)&i,&owned_meta);
-    jet_rt_native_receiver_close(rx);W rejected=99;assert(jet_rt_native_sender_send(tx,(W)&rejected,&owned_meta)==0);assert(rejected==99&&atomic_load(&drops)==before);jet_rt_native_sender_drop(tx);jet_rt_native_receiver_drop(rx);assert(atomic_load(&drops)==before+11);
-    jet_rt_native_channel(0,0,&tx,&rx);
-    W iter=jet_rt_native_receiver_iter(rx,0,&word_meta);jet_rt_native_iter_drop(iter);jet_rt_native_sender_close(tx);closed(rx);jet_rt_native_sender_drop(tx);jet_rt_native_receiver_drop(rx);
+    for (W i = 0; i < 10000; i += 2) {
+        W a = i, b = i + 1, rejected = i + 2, out = 99;
+        assert(send_slot(tx, (W)&a, &word_meta) == 1);
+        assert(try_send_slot(alias, &b, &word_meta) == 1);
+        assert(try_send_slot(alias, &rejected, &word_meta) == 0 && rejected == i + 2);
+        assert(ready(rx));
+        assert(receive(rxa) == i);
+        assert(try_receive(rx, &out) && out == i + 1);
+        assert(!try_receive(rx, &out));
+    }
+    jet_rt_native_sender_drop(tx);assert(!ready(rx));
+    W value=7;send_slot(alias,(W)&value,&word_meta);jet_rt_native_sender_drop(alias);assert(receive(rx)==7);closed(rx);assert(ready(rx));jet_rt_native_receiver_drop(rxa);jet_rt_native_receiver_drop(rx);
+    tx=rx=open_channel(0);
+    unsigned before=atomic_load(&drops);for(W i=0;i<11;i++)send_slot(tx,(W)&i,&owned_meta);
+    jet_rt_native_receiver_close_raw(jet_int_owned_from_i64(rx));
+    W rejected = 99;
+    assert(try_send_slot(tx, &rejected, &owned_meta) == 2 && rejected == 99);
+    assert(send_slot(tx,(W)&rejected,&owned_meta)==0);assert(rejected==99&&atomic_load(&drops)==before);jet_rt_native_sender_drop(tx);jet_rt_native_receiver_drop(rx);assert(atomic_load(&drops)==before+11);
+    tx=rx=open_channel(0);
+    rxa=jet_rt_native_receiver_clone(rx);
+    jet_rt_native_receiver_drop(rxa);
+    W queued=23;
+    assert(send_slot(tx,(W)&queued,&word_meta)==1);
+    jet_rt_native_sender_close_raw(jet_int_owned_from_i64(tx));
+    assert(receive(rx)==23);
+    closed(rx);
+    jet_rt_native_sender_drop(tx);
+    jet_rt_native_receiver_drop(rx);
     puts("queue/close/owners ok");
 }
 
 static void select_tests(void) {
-    W tx[2],rx[2];for(size_t i=0;i<2;i++)jet_rt_native_channel(0,0,&tx[i],&rx[i]);
-    W a=10,b=20;jet_rt_native_sender_send(tx[0],(W)&a,&word_meta);jet_rt_native_sender_send(tx[1],(W)&b,&word_meta);
+    W tx[2],rx[2];for(size_t i=0;i<2;i++)tx[i]=rx[i]=open_channel(0);
+    W a=10,b=20;send_slot(tx[0],(W)&a,&word_meta);send_slot(tx[1],(W)&b,&word_meta);
     W handles[]={jet_rt_native_receiver_clone(rx[0]),jet_rt_native_receiver_clone(rx[1])};W zero[]={0};Header rs=words(handles,2),ts=words(zero,1);int64_t arm=-99;W out=0;
     jet_rt_native_select_wait(&rs,&ts,0,&arm,&out);assert(!rs.len&&!rs.cap&&!rs.data&&!ts.len&&!ts.cap&&!ts.data);assert(arm==0&&out&&*(W*)out==10);jet_rt_free(out,8,8);
     handles[0]=jet_rt_native_receiver_clone(rx[0]);handles[1]=jet_rt_native_receiver_clone(rx[1]);rs=words(handles,2);ts=words(zero,1);jet_rt_native_select_wait(&rs,&ts,1,&arm,&out);assert(arm==1&&out&&*(W*)out==20);jet_rt_free(out,8,8);
@@ -116,8 +181,8 @@ static void select_tests(void) {
 }
 
 typedef struct { W tx,rx,rounds; } Ping;
-static void *producer(void *p) {jet_rt_thread_attach();Ping *s=p;for(W i=1;i<=s->rounds;i++)jet_rt_native_sender_send(s->tx,(W)&i,&word_meta);jet_rt_native_sender_drop(s->tx);jet_rt_thread_detach();return NULL;}
-static void ping(W rounds) { W tx,rx;jet_rt_native_channel(1,1,&tx,&rx);Ping s={tx,rx,rounds};pthread_t worker;uint64_t start=now_ns();assert(!pthread_create(&worker,NULL,producer,&s));uint64_t sum=0;for(W i=1;i<=rounds;i++){W value=receive(rx);assert(value==i);sum+=value;}closed(rx);assert(!pthread_join(worker,NULL));jet_rt_native_receiver_drop(rx);printf("ping rounds=%"PRIuPTR" checksum=%"PRIu64" ns=%"PRIu64"\n",rounds,sum,now_ns()-start); }
+static void *producer(void *p) {jet_rt_thread_attach();Ping *s=p;for(W i=1;i<=s->rounds;i++)send_slot(s->tx,(W)&i,&word_meta);jet_rt_native_sender_drop(s->tx);jet_rt_thread_detach();return NULL;}
+static void ping(W rounds) { W tx=open_channel(1),rx=tx;Ping s={tx,rx,rounds};pthread_t worker;uint64_t start=now_ns();assert(!pthread_create(&worker,NULL,producer,&s));uint64_t sum=0;for(W i=1;i<=rounds;i++){W value=receive(rx);assert(value==i);sum+=value;}closed(rx);assert(!pthread_join(worker,NULL));jet_rt_native_receiver_drop(rx);printf("ping rounds=%"PRIuPTR" checksum=%"PRIu64" ns=%"PRIu64"\n",rounds,sum,now_ns()-start); }
 
 static uint64_t increment(W env,W input,W output){(void)env;*(W*)input+=1;*(W*)output=*(W*)input;return 0;}
 static uint64_t inspect(W env,W input,W output){(void)env;*(W*)output=*(W*)input;return 0;}
@@ -336,7 +401,7 @@ static void shared_readers(bool guards) {
 }
 #endif
 
-int main(int argc,char **argv){jet_rt_thread_attach();if(argc>1&&!strcmp(argv[1],"perf")){ping(1000000);return 0;}if(argc>1&&!strcmp(argv[1],"select-closed")){W tx,rx;jet_rt_native_channel(0,0,&tx,&rx);jet_rt_native_sender_drop(tx);Header rs=words(&rx,1),ts=words(NULL,0);int64_t arm;W value;jet_rt_native_select_wait(&rs,&ts,0,&arm,&value);return 99;}if(argc>1&&!strcmp(argv[1],"select-empty")){Header rs=words(NULL,0),ts=words(NULL,0);int64_t arm;W value;jet_rt_native_select_wait(&rs,&ts,0,&arm,&value);return 99;}queue_tests();select_tests();shared_tests();
+int main(int argc,char **argv){jet_rt_thread_attach();if(argc>1&&!strcmp(argv[1],"perf")){ping(1000000);return 0;}if(argc>1&&!strcmp(argv[1],"select-closed")){W tx=open_channel(0),rx=tx;jet_rt_native_sender_drop(tx);Header rs=words(&rx,1),ts=words(NULL,0);int64_t arm;W value;jet_rt_native_select_wait(&rs,&ts,0,&arm,&value);return 99;}if(argc>1&&!strcmp(argv[1],"select-empty")){Header rs=words(NULL,0),ts=words(NULL,0);int64_t arm;W value;jet_rt_native_select_wait(&rs,&ts,0,&arm,&value);return 99;}queue_tests();select_tests();shared_tests();
     shared_clone_drop_race();
 #ifdef JET_CHANNEL_INTERNAL
     shared_readers(false);

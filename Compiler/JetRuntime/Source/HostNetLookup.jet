@@ -281,8 +281,8 @@ lk_if_index: fn(look: I64, name: I64) -> I64 {
     }
     // ioctl(SIOCGIFINDEX) reads and writes exactly the owned 40-byte ifreq;
     // close releases the descriptor opened here.
-    result: host_sys_ioctl(fd, I64{35123}, request)
-    ^_: host_sys_close(fd)
+    result: host_sys_ioctl_siocgifindex(HostSysFd{number: fd}, HostSysInOut{address: request})
+    ^_: host_sys_call_close(HostSysFd{number: fd}, HOST_SYS_PROGRAM)
     ^index: I64{0}
     if (result < I64{0}) { lk_errno(look, I64{0} - result) } else {
         index = net_load_uint(wrapping(request + I64{16}), I64{4})
@@ -340,7 +340,7 @@ lk_ipliteral: fn(look: I64, name: I64, row: I64) -> I64 {
 // (LK_READ bytes), position16, end24, end-of-file32.
 lk_open: fn(look: I64, path: I64) -> I64 {
     name: fd_c_path(path)
-    fd: host_sys_open(name, I64{524288}, I64{0})
+    fd: host_sys_call_open(HostSysPath{address: name}, I64{524288}, I64{0}, HOST_SYS_PROGRAM)
     fd_c_path_drop(name, path)
     if (fd < I64{0}) {
         lk_errno(look, I64{0} - fd)
@@ -354,7 +354,7 @@ lk_open: fn(look: I64, path: I64) -> I64 {
 }
 
 lk_close: fn(reader: I64) {
-    ^_: host_sys_close(net_word(reader, I64{0}))
+    ^_: host_sys_call_close(HostSysFd{number: net_word(reader, I64{0})}, HOST_SYS_PROGRAM)
     jet_rt_free(net_word(reader, I64{8}), LK_READ, I64{1})
     jet_rt_free(reader, I64{48}, I64{8})
 }
@@ -367,7 +367,7 @@ lk_getc: fn(look: I64, reader: I64) -> I64 {
     buffer: net_word(reader, I64{8})
     if (net_word(reader, I64{16}) == net_word(reader, I64{24})) {
         if lk_eof(reader) { return I64{-1} }
-        count: host_sys_read(net_word(reader, I64{0}), buffer, LK_READ)
+        count: host_sys_call_read(HostSysFd{number: net_word(reader, I64{0})}, HostSysBuffer{address: buffer, length: LK_READ}, HOST_SYS_PROGRAM)
         if (count <= I64{0}) {
             if (count == I64{0}) { net_put(reader, I64{32}, I64{1}) } else {
                 lk_errno(look, I64{0} - count)

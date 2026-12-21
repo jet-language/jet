@@ -24,6 +24,7 @@ use {
     process: core.process
     time: core.time
 }
+use version: contract.version
 
 SESSION_TTL_MS: 600000
 
@@ -77,7 +78,7 @@ create_order: fn(req: HTTPRequest, orders: db.DBScope) -> HTTPResponse HTTPError
     _inserted: orders.execute(SQL{INSERT INTO orders (item, quantity, owner) VALUES ({body.item}, {body.quantity}, {owner})}) !! return backend.error_response(req, 503, "store-unavailable", "the order was not stored")!
     row: (orders.query_one(SQL{SELECT max(id) AS id FROM orders}) !! None) ?? return backend.error_response(req, 503, "store-unavailable", "the order was not stored")!
     order_id: db.row_int(row, "id") !! return backend.error_response(req, 503, "store-unavailable", "the order was not stored")!
-    Ok(http_server.json(201, contract.OrderResponse{order_id: order_id, item: body.item, quantity: body.quantity, api: contract.API_VERSION}) !! return Err(err))
+    Ok(http_server.json(201, contract.OrderResponse{order_id: order_id, item: body.item, quantity: body.quantity, api: version.API_VERSION}) !! return Err(err))
 }
 
 run: fn() {
@@ -94,7 +95,7 @@ run: fn() {
     mux.request_id()
     // Liveness and readiness: the service answers only once it is migrated
     // and listening.
-    mux.get("/health", fn(req: HTTPRequest) { http_server.json(200, contract.Health{status: "ok", api: contract.API_VERSION})! })
+    mux.get("/health", fn(req: HTTPRequest) { http_server.json(200, contract.Health{status: "ok", api: version.API_VERSION})! })
     mux.post("/login", fn(req: HTTPRequest) { login(req, operator.copy(), stored.copy())! })
     mux.post("/orders", fn(req: HTTPRequest) { create_order(req, orders.copy())! })
 
@@ -103,7 +104,7 @@ run: fn() {
     // SIGTERM cancels the process: `serve` stops accepting new connections and
     // returns its report once the request in progress has been answered.
     process.on_signal(.Term)
-    print("ready {contract.API_VERSION} http://{address}")
+    print("ready {version.API_VERSION} http://{address}")
     report: bound.serve() !! process.fail(1, "serve: {err}")
     if !conn.close() { process.fail(1, "database close failed") }
     print("drained: accepted={report.accepted} completed={report.completed} unanswered={report.accepted - report.completed}")

@@ -3,6 +3,52 @@ use {
     sys: core.sys
 }
 
+kit_steps_loop_subject_valid: fn(text: String, named: Bool) -> Bool {
+    words: common.kit_steps_words(text) ?? return false
+    if words.len() == 0 || !common.kit_steps_subject_valid(words[0]) { return false }
+    subject: common.kit_steps_subject(words[0])
+    if subject == "file" { return !named && words.len() == 2 && common.kit_steps_relative_path(words[1]) }
+    words.len() == 1 && subject != "file?" && subject != "files"
+}
+
+// A process repeat's wall-clock guard: ten times its `timeout`, and at most
+// this much past it. That is room for a loaded host to schedule an ending
+// process and its reaper, while a survivor asleep for tens of seconds still
+// fails the loop.
+KIT_REPEAT_WALL_SLACK: 10000000000
+
+// Exact services law: last ')' state Z is dead; every other result defers to
+// kill0. Exact agent law: unreadable is dead, last ") " state Z is dead,
+// and every other readable result is live without consulting kill0.
+// None means deferred services kill0, not a false or malformed predicate.
+kit_steps_process_nonzombie_probe: fn(stat: String?, mode: String) -> Bool? {
+    readable: mode == "proc-readable-nonzombie"
+    text: stat.copy() ?? return if readable { Val(false) } else { None }
+    bytes: text.bytes()
+    ^end: -1
+    loop (index, byte) in bytes {
+        if byte == (U8{41}) && (!readable || (index + 1 < bytes.len() && bytes[index + 1] == (U8{32}))) {
+            end = index
+        }
+    }
+    if end < 0 { return if readable { Val(true) } else { None } }
+    ^cursor: end + 1
+    if readable { cursor += 1 }
+    loop cursor < bytes.len() {
+        scalar: common.kit_steps_scalar(bytes, cursor)
+        if !common.kit_steps_unicode_space(scalar.value) { break }
+        cursor = scalar.next
+    }
+    if cursor < bytes.len() {
+        scalar: common.kit_steps_scalar(bytes, cursor)
+        if scalar.value == 90 && (scalar.next == bytes.len() || common.kit_steps_unicode_space(common.kit_steps_scalar(bytes, scalar.next).value)) {
+            return Val(false)
+        }
+    }
+    if readable { Val(true) } else { None }
+}
+
+common: module {
 kit_steps_loop_words: fn(text: String) -> [String]? {
     tokens: kit_steps_tokens(kit_steps_body(text)) ?? return None
     if tokens.len() < 5 { return None }
@@ -21,7 +67,7 @@ kit_steps_loop_words: fn(text: String) -> [String]? {
     Val(["for", "line", selector, "of", label, "as", tokens[binding + 1].text.copy()])
 }
 
-kit_steps_block_end: fn(steps: [KitStep], start: Int) -> Int {
+kit_steps_block_end: fn(steps: [Step], start: Int) -> Int {
     kind: steps[start].action
     ^depth: 1
     ^cursor: start + 1
@@ -47,14 +93,6 @@ kit_steps_loop_valid: fn(words: [String]) -> Bool {
     words.len() == 5 || (words.len() == 7 && words[3] == "of" && words[4] != "" && !words[4].contains(" ") && !words[4].contains("\t"))
 }
 
-kit_steps_loop_subject_valid: fn(text: String, named: Bool) -> Bool {
-    words: kit_steps_words(text) ?? return false
-    if words.len() == 0 || !kit_steps_subject_valid(words[0]) { return false }
-    subject: kit_steps_subject(words[0])
-    if subject == "file" { return !named && words.len() == 2 && kit_steps_relative_path(words[1]) }
-    words.len() == 1 && subject != "file?" && subject != "files"
-}
-
 kit_steps_repeat_valid: fn(words: [String], text: String) -> Bool {
     if words.len() != 11 || words[0] != "repeat" || words[1] != "while" { return false }
     if words[5] != "timeout" || words[7] != "every" || words[9] != "fail" { return false }
@@ -69,7 +107,7 @@ kit_steps_repeat_valid: fn(words: [String], text: String) -> Bool {
     words[2] == "process" && (words[4] == "alive" || kit_steps_process_nonzombie_mode(words[4]))
 }
 
-kit_steps_loop_values: fn(step: KitStep, context: KitStepCtx, state: KitStepState) -> [String] Err! {
+kit_steps_loop_values: fn(step: Step, context: StepCtx, state: StepState) -> [String] Err! {
     words: step.argv
     if words[1] == "file" {
         directory: kit_steps_work_path(words[2], context.env, context.work, context.scratch, state.built) ?? return Err("loop directory escapes work")
@@ -96,20 +134,20 @@ kit_steps_loop_values: fn(step: KitStep, context: KitStepCtx, state: KitStepStat
     Ok(kit_steps_rust_lines(transformed))
 }
 
-kit_steps_loop_bind: fn(frame: KitLoopFrame, state: KitStepState) -> KitStepState {
+kit_steps_loop_bind: fn(frame: LoopFrame, state: StepState) -> StepState {
     ^result: state
     result.bindings = frame.bindings.copy()
     value: frame.values[frame.position]
-    result.bindings.push(KitCapture{name: frame.name.copy(), value: KitCapturedValue.Text(value.copy())})
+    result.bindings.push(Capture{name: frame.name.copy(), value: CapturedValue.Text(value.copy())})
     if frame.kind == "file" {
-        result.bindings.push(KitCapture{name: "{frame.name}.path", value: KitCapturedValue.Text(value.copy())})
-        result.bindings.push(KitCapture{name: "{frame.name}.name", value: KitCapturedValue.Text(files.basename(value))})
-        result.bindings.push(KitCapture{name: "{frame.name}.stem", value: KitCapturedValue.Text(files.stem(value))})
+        result.bindings.push(Capture{name: "{frame.name}.path", value: CapturedValue.Text(value.copy())})
+        result.bindings.push(Capture{name: "{frame.name}.name", value: CapturedValue.Text(files.basename(value))})
+        result.bindings.push(Capture{name: "{frame.name}.stem", value: CapturedValue.Text(files.stem(value))})
     }
     result
 }
 
-kit_steps_loop_restore: fn(frame: KitLoopFrame, state: KitStepState) -> KitStepState {
+kit_steps_loop_restore: fn(frame: LoopFrame, state: StepState) -> StepState {
     ^result: state
     ^restored: frame.captures.copy()
     loop capture in result.captures.move() {
@@ -125,7 +163,7 @@ kit_steps_loop_restore: fn(frame: KitLoopFrame, state: KitStepState) -> KitStepS
     result
 }
 
-kit_steps_repeat_check: fn(step: KitStep, context: KitStepCtx, state: KitStepState) -> KitVerdict {
+kit_steps_repeat_check: fn(step: Step, context: StepCtx, state: StepState) -> Verdict {
     path: kit_steps_runtime_expand(step.argv[3], context, state) ?? return kit_expect_verdict("ERROR", "repeat token unavailable")
     if step.argv[2] == "file:" {
         location: kit_steps_work_path(path, context.env, context.work, context.scratch, state.built) ?? return kit_expect_verdict("ERROR", "repeat file escapes work")
@@ -136,16 +174,10 @@ kit_steps_repeat_check: fn(step: KitStep, context: KitStepCtx, state: KitStepSta
     if active { kit_expect_verdict("PASS", "") } else { kit_expect_verdict("FAIL", "") }
 }
 
-// A process repeat's wall-clock guard: ten times its `timeout`, and at most
-// this much past it. That is room for a loaded host to schedule an ending
-// process and its reaper, while a survivor asleep for tens of seconds still
-// fails the loop.
-KIT_REPEAT_WALL_SLACK: 10000000000
-
 // The CPU time a process repeat's process has used, in nanoseconds: 0 for a
 // file repeat, or when it can't be read (the process just ended, or the host
 // doesn't say).
-kit_steps_repeat_cpu: fn(step: KitStep, context: KitStepCtx, state: KitStepState) -> Int {
+kit_steps_repeat_cpu: fn(step: Step, context: StepCtx, state: StepState) -> Int {
     if step.argv[2] != "process" { return 0 }
     pid: Int.parse(kit_steps_runtime_expand(step.argv[3], context, state) ?? "") !! return 0
     if pid <= 0 { return 0 }
@@ -156,7 +188,7 @@ kit_steps_repeat_cpu: fn(step: KitStep, context: KitStepCtx, state: KitStepState
 // How long a repeat may run on the wall clock: a file repeat its `timeout`,
 // a process repeat its guard. A known-failing case lowers it to its answer
 // limit.
-kit_steps_repeat_wall: fn(step: KitStep, env: KitEnv) -> Int {
+kit_steps_repeat_wall: fn(step: Step, env: Env2) -> Int {
     timeout: kit_steps_duration_ns(step.argv[6]) ?? 0
     if step.argv[2] != "process" { return kit_steps_answer_deadline(env, timeout) }
     guard: if timeout * 9 < KIT_REPEAT_WALL_SLACK { timeout * 10 } else { timeout + KIT_REPEAT_WALL_SLACK }
@@ -169,7 +201,7 @@ kit_steps_repeat_wall: fn(step: KitStep, env: KitEnv) -> Int {
 // uses meanwhile, which other load on the host does not raise; the wall
 // clock is only its guard. Its FAIL names the limit it hit and the CPU and
 // wall time the loop waited.
-kit_steps_repeat_exceeded: fn(step: KitStep, frame: KitLoopFrame, context: KitStepCtx, state: KitStepState) -> KitVerdict? {
+kit_steps_repeat_exceeded: fn(step: Step, frame: LoopFrame, context: StepCtx, state: StepState) -> Verdict? {
     waited: frame.started.elapsed().ns
     wall: kit_steps_repeat_wall(step, context.env)
     if step.argv[2] != "process" {
@@ -200,37 +232,6 @@ kit_steps_process_nonzombie_mode: fn(mode: String) -> Bool {
     mode == "alive-nonzombie" || mode == "proc-readable-nonzombie"
 }
 
-// Exact services law: last ')' state Z is dead; every other result defers to
-// kill0. Exact agent law: unreadable is dead, last ") " state Z is dead,
-// and every other readable result is live without consulting kill0.
-// None means deferred services kill0, not a false or malformed predicate.
-kit_steps_process_nonzombie_probe: fn(stat: String?, mode: String) -> Bool? {
-    readable: mode == "proc-readable-nonzombie"
-    text: stat.copy() ?? return if readable { Val(false) } else { None }
-    bytes: text.bytes()
-    ^end: -1
-    loop (index, byte) in bytes {
-        if byte == (U8{41}) && (!readable || (index + 1 < bytes.len() && bytes[index + 1] == (U8{32}))) {
-            end = index
-        }
-    }
-    if end < 0 { return if readable { Val(true) } else { None } }
-    ^cursor: end + 1
-    if readable { cursor += 1 }
-    loop cursor < bytes.len() {
-        scalar: kit_steps_scalar(bytes, cursor)
-        if !kit_steps_unicode_space(scalar.value) { break }
-        cursor = scalar.next
-    }
-    if cursor < bytes.len() {
-        scalar: kit_steps_scalar(bytes, cursor)
-        if scalar.value == 90 && (scalar.next == bytes.len() || kit_steps_unicode_space(kit_steps_scalar(bytes, scalar.next).value)) {
-            return Val(false)
-        }
-    }
-    if readable { Val(true) } else { None }
-}
-
 // Callers guard nonZ modes on Linux before expanding the PID or observing it.
 kit_steps_process_nonzombie: fn(pid: Int, mode: String) -> Bool {
     stat: files.read("/proc/{pid}/stat") !! {
@@ -239,12 +240,13 @@ kit_steps_process_nonzombie: fn(pid: Int, mode: String) -> Bool {
     kit_steps_process_nonzombie_probe(Val(stat), mode) ?? kit_steps_process_alive(pid)
 }
 
-kit_steps_loop_initialize: fn(step: KitStep, previous: KitStepState) -> KitStepState {
+kit_steps_loop_initialize: fn(step: Step, previous: StepState) -> StepState {
     ^state: previous
     loop name in step.aggregate_names {
         if kit_steps_capture_named(name, state.captures) == None {
-            state.captures.push(KitCapture{name: name.copy(), value: KitCapturedValue.Text(""), aggregate: true})
+            state.captures.push(Capture{name: name.copy(), value: CapturedValue.Text(""), aggregate: true})
         }
     }
     state
+}
 }

@@ -1,0 +1,18 @@
+# Borrow the same typed table for both operations. Each row forbids the
+# other operation, so broadening either operation to both leaves also fails.
+env: NO_COLOR=1
+write: main.jet = "use db: core.db\n\n#Codable\nTask: struct { id: Int, title: String }\n\ninsert_task: fn(tasks: db.Table<Int, Task>) -[!DB.Replace]> {\n    _: tasks.add(Task{id: 1, title: \"new\"}) !! return\n}\n\nrename: fn(tasks: db.Table<Int, Task>) -[!DB.Add]> {\n    _: tasks.put(Task{id: 1, title: \"changed\"}) !! return\n}\n\nrun: fn() {\n    store: db.open_memory()\n    tasks: store.table(\"tasks\", key: fn(task: Task) { task.id })\n    insert_task(tasks)\n    rename(tasks)\n}\n"
+step distinct: jet check main.jet
+exit: 0
+write: package.jet = "name: \"table_effects\"\nversion: \"0.1.0\"\nauthority: { deny: [DB.Add] }\n"
+step insertion: jet check main.jet
+exit: 1
+stderr: ~ "`insert_task` reaches the `DB.Add` effect, which the package denies"
+stderr: ~ "`run` reaches the `DB.Add` effect"
+stderr: !~ "`rename` reaches"
+write: package.jet = "name: \"table_effects\"\nversion: \"0.1.0\"\nauthority: { deny: [DB.Replace] }\n"
+step replacement: jet check main.jet
+exit: 1
+stderr: ~ "`rename` reaches the `DB.Replace` effect, which the package denies"
+stderr: ~ "`run` reaches the `DB.Replace` effect"
+stderr: !~ "`insert_task` reaches"

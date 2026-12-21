@@ -6,23 +6,24 @@
 // 3. Reasoned `#Raw` discipline in Compiler/ phase packages.
 // 4. Sema owns every checked `core.mem` gate diagnostic (E3101/E3102/E3103/E3113)
 //    against the single `CORE_MEM_GATE_TIERS` table.
-// 5. Post-lowering IR ownership verification (`ir_verify_own_module`) stays
+// 5. Post-lowering IR ownership verification (`shared3.module4`) stays
 //    wired into the compiler pipeline (`JetIR/Source/Opt.jet`).
 use compiler_proofs_files: core.files
+use repo_root
 
-compiler_proofs_walk: fn(path: String, suffix: String, out: ^[String]) {
+walk: fn(path: String, suffix: String, out: ^[String]) {
     if compiler_proofs_files.is_symlink(path) { return }
     if compiler_proofs_files.is_dir(path) {
         loop child in (compiler_proofs_files.list_dir(path) !! panic("list {path}: {err}")) {
             if child.name.starts_with(".") || child.name == "target" { skip }
-            compiler_proofs_walk(child.path, suffix, ^out)
+            walk(child.path, suffix, ^out)
         }
         return
     }
     if path.ends_with(suffix) { out.push(path.copy()) }
 }
 
-compiler_proofs_has_unreasoned_raw: fn(line: String) -> Bool {
+has_unreasoned_raw: fn(line: String) -> Bool {
     trimmed: line.trim()
     if trimmed.starts_with("//") { return false }
     if !trimmed.contains("#Raw") { return false }
@@ -37,9 +38,9 @@ compiler_proofs_has_unreasoned_raw: fn(line: String) -> Bool {
 }
 
 #Test("compiler_proofs_path_only_dependencies") {
-    guards_enter_root()
+    repo_root.guards_enter_root()
     ^manifests: [String]{}
-    compiler_proofs_walk("Compiler", "/package.jet", ^manifests)
+    walk("Compiler", "/package.jet", ^manifests)
     assert(manifests.len() > 0, "Compiler must contain package.jet manifests")
     ^violations: [String]{}
     loop manifest in manifests {
@@ -56,9 +57,9 @@ compiler_proofs_has_unreasoned_raw: fn(line: String) -> Bool {
 }
 
 #Test("compiler_proofs_hidden_backend_emits_no_user_diagnostics") {
-    guards_enter_root()
+    repo_root.guards_enter_root()
     ^sources: [String]{}
-    compiler_proofs_walk("Compiler/JetBackend/Source", ".jet", ^sources)
+    walk("Compiler/JetBackend/Source", ".jet", ^sources)
     assert(sources.len() > 0, "Compiler/JetBackend/Source must contain .jet sources")
     ^violations: [String]{}
     loop source in sources {
@@ -75,9 +76,9 @@ compiler_proofs_has_unreasoned_raw: fn(line: String) -> Bool {
 }
 
 #Test("compiler_proofs_reasoned_raw_and_sema_mem_gates") {
-    guards_enter_root()
+    repo_root.guards_enter_root()
     ^sources: [String]{}
-    compiler_proofs_walk("Compiler", ".jet", ^sources)
+    walk("Compiler", ".jet", ^sources)
     ^unreasoned: [String]{}
     ^has_e3101: false
     ^has_e3102: false
@@ -87,7 +88,7 @@ compiler_proofs_has_unreasoned_raw: fn(line: String) -> Bool {
         if !source.contains("/Source/") { skip }
         text: compiler_proofs_files.read(source) !! panic("read {source}: {err}")
         loop (index, line) in text.lines() {
-            if compiler_proofs_has_unreasoned_raw(line) {
+            if has_unreasoned_raw(line) {
                 unreasoned.push("{source}:{index + 1}")
             }
         }
@@ -103,7 +104,8 @@ compiler_proofs_has_unreasoned_raw: fn(line: String) -> Bool {
     core_surface: compiler_proofs_files.read("Compiler/JetFoundation/Data/Syntax/CoreSurface.jet") !! panic("read CoreSurface.jet")
     assert(core_surface.contains("CORE_MEM_GATE_TIERS"), "CORE_MEM_GATE_TIERS must remain the single core.mem tier table")
     opt_source: compiler_proofs_files.read("Compiler/JetIR/Source/Opt.jet") !! panic("read Opt.jet")
-    start: opt_source.partition("ir_opt_module_start: fn").tail.partition("ir_opt_return_slots(").head
-    verified: start.partition("report.lint = ir_verify_own_module(^m, \"ir.build\", threads)").tail
+    start: opt_source.partition("\nmodule_start: fn").tail.partition("\n}}").head
+    slots: start.split_once("shared3.opt_return_slots(") ?? panic("Opt.jet must rewrite return slots in module_start")
+    verified: slots.before.partition("report.lint = shared3.module4(^m, \"ir.build\", threads)").tail
     assert(verified.contains("if report.lint.len() > 0 {{ return report }}"), "Opt.jet must report post-lowering ownership findings before rewriting slots")
 }

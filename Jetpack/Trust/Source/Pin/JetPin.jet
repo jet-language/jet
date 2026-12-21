@@ -10,20 +10,21 @@
 //   T3  version-mismatch detect -> realize -> re-exec + E1251
 //   T4  verbs: report, move, init
 use {
-    jet_pkg_model.[
-        LockEnvelope,
-        LockedToolchain,
-        PackageParseError,
-        pkg_bytes_text,
-        pkg_core_pin_is_exact,
-        pkg_lock_record_toolchain,
-        pkg_manifest_parse_diagnostic,
-        pkg_sha256_hex,
-    ]
-    jet_foundation.[Diagnostic, diagnostic_from_registry]
-    jetpack_foundation.[MANIFEST_FIELD_CORE, PACKAGE_FILE, TOOLCHAIN_EXEC_MARKER_ENV, UNIFIED_LOCK_FILE]
+    shared5: jet_pkg_model.shared5
+    foundation: jet_foundation.common
+    syntax_registry: jetpack_foundation.syntax_registry
     sys: core.sys
     files: core.files
+}
+use {
+    byte_text: jet_pkg_model.byte_text
+    diagnostics: jet_foundation.diagnostics
+    digest: jet_pkg_model.digest
+    manifest_mod: jet_pkg_model.manifest
+    pin_read
+    record: jet_pkg_model.record
+    shared4: jet_pkg_model.shared4
+    trust_text
 }
 
 // ── T1: channel classification (E1249) ──
@@ -32,21 +33,21 @@ use {
 // (`a0.0`, the series) or `aMAJOR.MINOR.PATCH` (`a0.0.43`, exact), the
 // leading letter the release stage (`a` alpha); or a lowercase named channel.
 // Ranges, empty values, a bare major and an unstaged `0.4` are E1249.
-trust_pin_classify_channel: fn(raw: String) -> String TrustError! {
+trust_pin_classify_channel: fn(raw: String) -> String common.TrustError! {
     channel_value: trust_pin_channel_text(raw)
     if trust_pin_is_version_channel(channel_value) || trust_pin_is_named_channel(channel_value) {
         return Ok(channel_value)
     }
-    Err(TrustError.Pin(trust_pin_e1249(raw)))
+    Err(common.TrustError.Pin(trust_pin_e1249(raw)))
 }
 
 // The pin value with whitespace and surrounding quotes removed.
 trust_pin_channel_text: fn(raw: String) -> String {
-    trust_text_trim_byte(raw.trim(), TRUST_QUOTE).trim()
+    trust_text.trim_byte(raw.trim(), trust_text.TRUST_QUOTE).trim()
 }
 
 trust_pin_is_version_channel: fn(channel_value: String) -> Bool {
-    parts: trust_text_split(channel_value, TRUST_DOT)
+    parts: trust_text.split(channel_value, trust_text.TRUST_DOT)
     if parts.len() != 2 && parts.len() != 3 { return false }
     loop (index, part) in parts {
         raw: part.bytes()
@@ -65,9 +66,9 @@ trust_pin_is_version_channel: fn(channel_value: String) -> Bool {
 // A leading comparison or wildcard operator is the legacy compatibility
 // constraint (E1208), not a channel pin; dispatch leaves it alone.
 trust_pin_is_range_pin: fn(value: String) -> Bool {
-    raw: trust_text_trim_byte(value.trim(), TRUST_QUOTE).trim().bytes()
+    raw: trust_text.trim_byte(value.trim(), trust_text.TRUST_QUOTE).trim().bytes()
     if raw.len() == 0 || (Int{raw[0]}) > 127 { return false }
-    [String]{">", "<", "=", "^", "~", "*"}.contains(pkg_bytes_text(raw, 0, 1))
+    [String]{">", "<", "=", "^", "~", "*"}.contains(byte_text.pkg_bytes_text(raw, 0, 1))
 }
 
 trust_pin_is_named_channel: fn(channel_value: String) -> Bool {
@@ -77,7 +78,7 @@ trust_pin_is_named_channel: fn(channel_value: String) -> Bool {
     if first < 97 || first > 122 { return false }
     loop byte in raw {
         code: Int{byte}
-        if !((code >= 97 && code <= 122) || (code >= 48 && code <= 57) || code == TRUST_DASH) {
+        if !((code >= 97 && code <= 122) || (code >= 48 && code <= 57) || code == trust_text.TRUST_DASH) {
             return false
         }
     }
@@ -86,7 +87,7 @@ trust_pin_is_named_channel: fn(channel_value: String) -> Bool {
 
 // The channel of a running version: its `aMAJOR.MINOR` (`jet init` pins it).
 trust_pin_channel_of: fn(version: String) -> String {
-    parts: trust_text_split(version, TRUST_DOT)
+    parts: trust_text.split(version, trust_text.TRUST_DOT)
     if parts.len() >= 2 { return "{parts[0]}.{parts[1]}" }
     version.copy()
 }
@@ -95,9 +96,9 @@ trust_pin_channel_of: fn(version: String) -> String {
 
 // A version channel resolves offline (`a0.4` -> `a0.4.0`, `a0.4.2` -> itself).
 // A named channel needs a realizable object, so it is E1251 here.
-trust_pin_resolve_channel: fn(channel_value: String) -[Env]> String TrustError! {
+trust_pin_resolve_channel: fn(channel_value: String) -[Env]> String common.TrustError! {
     if !trust_pin_is_version_channel(channel_value) {
-        return Err(TrustError.Pin(trust_pin_e1251(channel_value, channel_value, trust_pin_current_platform())))
+        return Err(common.TrustError.Pin(trust_pin_e1251(channel_value, channel_value, trust_pin_current_platform())))
     }
     Ok(trust_pin_version_of_channel(channel_value))
 }
@@ -105,23 +106,23 @@ trust_pin_resolve_channel: fn(channel_value: String) -[Env]> String TrustError! 
 // The exact version of a version channel: `aMAJOR.MINOR` names the series
 // head `aMAJOR.MINOR.0`.
 trust_pin_version_of_channel: fn(channel_value: String) -> String {
-    parts: trust_text_split(channel_value, TRUST_DOT)
+    parts: trust_text.split(channel_value, trust_text.TRUST_DOT)
     if parts.len() == 2 { return "{parts[0]}.{parts[1]}.0" }
     channel_value.copy()
 }
 
 // `jet-<version>-<fp>` with a short platform-qualified fingerprint.
 trust_pin_object_id: fn(version: String) -[Env]> String {
-    fingerprint: pkg_sha256_hex("{version}:{trust_pin_current_platform()}".bytes())
-    "jet-{version}-{pkg_bytes_text(fingerprint.bytes(), 0, 8)}"
+    fingerprint: digest.pkg_sha256_hex("{version}:{trust_pin_current_platform()}".bytes())
+    "jet-{version}-{byte_text.pkg_bytes_text(fingerprint.bytes(), 0, 8)}"
 }
 
 // The `[[toolchain]]` lock record of a resolved pin.
-trust_pin_toolchain_record: fn(channel_value: String, version: String) -[Env]> LockedToolchain {
-    ^envelope: LockEnvelope.empty()
+trust_pin_toolchain_record: fn(channel_value: String, version: String) -[Env]> shared5.LockedToolchain {
+    ^envelope: shared5.LockEnvelope.empty()
     envelope.platform = trust_pin_current_platform()
     envelope.provenance = "jet-{version} via toolchain"
-    LockedToolchain{id: trust_pin_object_id(version), channel: channel_value.copy(), version: version.copy(), envelope: envelope}
+    shared5.LockedToolchain{id: trust_pin_object_id(version), channel: channel_value.copy(), version: version.copy(), envelope: envelope}
 }
 
 // `<arch>-<os>`.
@@ -136,10 +137,10 @@ trust_pin_current_platform: fn() -[Env]> String {
 
 // ── T3: realize + re-exec the pinned toolchain ──
 
-JetPinDecision: enum {
+Decision: enum {
     RunNative,
     ReExec(binary: String, channel: String, version: String),
-    Report(Diagnostic),
+    Report(foundation.Diagnostic),
 }
 
 // No pin, an in-channel running `jet`, or already the exec'd child.
@@ -150,41 +151,41 @@ JetPinDecision: enum {
 // Native-first dispatch: a running `jet` in the pinned channel runs the
 // build directly with no fetch, lock write, or exec. The channel resolves
 // and the lock is written only when a genuine mismatch forces realization.
-trust_pin_decide: fn(root: String, running_version: String, offline: Bool) -[FS, Env, Exec, Time, Time.Wait]> JetPinDecision {
-    if sys.get(TOOLCHAIN_EXEC_MARKER_ENV) != None { return JetPinDecision.RunNative }
-    manifest: trust_pin_read_manifest(root) ?? return JetPinDecision.RunNative
-    raw_pin: trust_pin_identity_preparse(manifest).jet ?? return JetPinDecision.RunNative
-    if trust_pin_is_range_pin(raw_pin) { return JetPinDecision.RunNative }
+trust_pin_decide: fn(root: String, running_version: String, offline: Bool) -[FS, Env, Exec, Time, Time.Wait]> Decision {
+    if sys.get(syntax_registry.TOOLCHAIN_EXEC_MARKER_ENV) != None { return Decision.RunNative }
+    manifest: pin_read.trust_pin_read_manifest(root) ?? return Decision.RunNative
+    raw_pin: pin_read.trust_pin_identity_preparse(manifest).jet ?? return Decision.RunNative
+    if trust_pin_is_range_pin(raw_pin) { return Decision.RunNative }
     channel_value: trust_pin_channel_text(raw_pin)
     if !trust_pin_is_version_channel(channel_value) && !trust_pin_is_named_channel(channel_value) {
-        return JetPinDecision.Report(trust_pin_e1249(raw_pin))
+        return Decision.Report(trust_pin_e1249(raw_pin))
     }
-    locked: trust_pin_locked_toolchain(root)
-    if trust_pin_admits(running_version, channel_value, locked) { return JetPinDecision.RunNative }
+    locked: pin_read.trust_pin_locked_toolchain(root)
+    if trust_pin_admits(running_version, channel_value, locked) { return Decision.RunNative }
     target_version: if locked == {
         .Val(toolchain) -> toolchain.version
         .None -> {
-            if offline { return JetPinDecision.Report(trust_pin_e1250(channel_value)) }
+            if offline { return Decision.Report(trust_pin_e1250(channel_value)) }
             if !trust_pin_is_version_channel(channel_value) {
-                return JetPinDecision.Report(trust_pin_e1251(channel_value, channel_value, trust_pin_current_platform()))
+                return Decision.Report(trust_pin_e1251(channel_value, channel_value, trust_pin_current_platform()))
             }
             trust_pin_version_of_channel(channel_value)
         }
     }
     if trust_pin_runs(running_version, target_version) {
-        return JetPinDecision.RunNative
+        return Decision.RunNative
     }
-    binary: trust_pin_realized_binary() ?? return JetPinDecision.Report(trust_pin_e1251(channel_value, target_version, trust_pin_current_platform()))
+    binary: pin_read.trust_pin_realized_binary() ?? return Decision.Report(trust_pin_e1251(channel_value, target_version, trust_pin_current_platform()))
     // Record the pin now, so re-runs read the lock instead of re-resolving.
     if locked == None {
-        pkg_lock_record_toolchain(root, trust_pin_toolchain_record(channel_value, target_version)) !! return JetPinDecision.Report(trust_pin_lock_write_diagnostic("{err:Debug}"))
+        record.pkg_lock_record_toolchain(root, trust_pin_toolchain_record(channel_value, target_version)) !! return Decision.Report(trust_pin_lock_write_diagnostic("{err:Debug}"))
     }
-    JetPinDecision.ReExec{binary: binary, channel: channel_value, version: target_version}
+    Decision.ReExec{binary: binary, channel: channel_value, version: target_version}
 }
 
 // Whether the running version is the one a pin selects: the locked
 // version or its channel, else the pinned version channel itself.
-trust_pin_admits: fn(running_version: String, channel_value: String, locked: LockedToolchain?) -> Bool {
+trust_pin_admits: fn(running_version: String, channel_value: String, locked: shared5.LockedToolchain?) -> Bool {
     running_channel: trust_pin_channel_of(running_version)
     if locked == {
         .Val(toolchain) -> running_version == toolchain.version || running_channel == trust_pin_channel_of(toolchain.version)
@@ -201,7 +202,7 @@ trust_pin_runs: fn(running_version: String, target: String) -> Bool {
 // The toolchain a project pins when the running `jet` is not it: the pin's
 // channel and the exact version it selects (the lock's, else the version
 // channel's; None for an unlocked named channel).
-JetPinOther: struct {
+Other: struct {
     channel: String,
     version: String?,
 }
@@ -210,13 +211,13 @@ JetPinOther: struct {
 // toolchain trust_pin_decide would run: None when it pins no valid channel,
 // pins a range, or the running version is the one the pin selects. It reads
 // the manifest and lock only; nothing is resolved or recorded.
-trust_pin_other: fn(root: String, running_version: String) -[FS]> JetPinOther? {
-    manifest: trust_pin_read_manifest(root) ?? return None
-    raw_pin: trust_pin_identity_preparse(manifest).jet ?? return None
+trust_pin_other: fn(root: String, running_version: String) -[FS]> Other? {
+    manifest: pin_read.trust_pin_read_manifest(root) ?? return None
+    raw_pin: pin_read.trust_pin_identity_preparse(manifest).jet ?? return None
     if trust_pin_is_range_pin(raw_pin) { return None }
     channel_value: trust_pin_channel_text(raw_pin)
     if !trust_pin_is_version_channel(channel_value) && !trust_pin_is_named_channel(channel_value) { return None }
-    locked: trust_pin_locked_toolchain(root)
+    locked: pin_read.trust_pin_locked_toolchain(root)
     if trust_pin_admits(running_version, channel_value, locked) { return None }
     version: if locked == {
         .Val(toolchain) -> Val(toolchain.version)
@@ -225,7 +226,7 @@ trust_pin_other: fn(root: String, running_version: String) -[FS]> JetPinOther? {
     if version == .Val(target) {
         if trust_pin_runs(running_version, target) { return None }
     }
-    Val(JetPinOther{channel: channel_value, version: version})
+    Val(Other{channel: channel_value, version: version})
 }
 
 // The honest one-liner printed before handing off to a pinned toolchain.
@@ -236,16 +237,16 @@ trust_pin_handoff_line: fn(channel_value: String, pinned_version: String, instal
 // Realize the pinned toolchain object and return its `jet` binary
 // (substitution boundary; `JET_TOOLCHAIN_FIXTURE` stands in
 // for the fetched prebuilt). Never a source build; a miss is E1251.
-trust_pin_realize_jet_binary: fn(channel_value: String, version: String) -[FS, Env]> String TrustError! {
-    binary: trust_pin_realized_binary() ?? return Err(TrustError.Pin(trust_pin_e1251(channel_value, version, trust_pin_current_platform())))
+trust_pin_realize_jet_binary: fn(channel_value: String, version: String) -[FS, Env]> String common.TrustError! {
+    binary: pin_read.trust_pin_realized_binary() ?? return Err(common.TrustError.Pin(trust_pin_e1251(channel_value, version, trust_pin_current_platform())))
     Ok(binary)
 }
 
 // `jet update jet [<channel>]`: the only place the pin moves. Re-resolves
 // the channel and rewrites the lock's `[[toolchain]]` record.
-trust_pin_move: fn(root: String, channel_arg: String?, running_version: String) -[FS, Env, Exec, Time, Time.Wait]> String TrustError! {
-    pin: if trust_pin_read_manifest(root) == {
-        .Val(text) -> trust_pin_identity_preparse(text).jet
+trust_pin_move: fn(root: String, channel_arg: String?, running_version: String) -[FS, Env, Exec, Time, Time.Wait]> String common.TrustError! {
+    pin: if pin_read.trust_pin_read_manifest(root) == {
+        .Val(text) -> pin_read.trust_pin_identity_preparse(text).jet
         .None -> None
     }
     requested: if channel_arg == {
@@ -257,20 +258,20 @@ trust_pin_move: fn(root: String, channel_arg: String?, running_version: String) 
         .None -> trust_pin_channel_of(running_version)
     }
     version: trust_pin_resolve_channel(channel_value)!
-    pkg_lock_record_toolchain(root, trust_pin_toolchain_record(channel_value, version)) !! return Err(TrustError.Pin(trust_pin_lock_write_diagnostic("{err:Debug}")))
-    Ok("jet: pinned toolchain {channel_value} → {version} (locked in {UNIFIED_LOCK_FILE})")
+    record.pkg_lock_record_toolchain(root, trust_pin_toolchain_record(channel_value, version)) !! return Err(common.TrustError.Pin(trust_pin_lock_write_diagnostic("{err:Debug}")))
+    Ok("jet: pinned toolchain {channel_value} → {version} (locked in {syntax_registry.UNIFIED_LOCK_FILE})")
 }
 
 // `jet init`: write a `package.jet` pinned to the running toolchain's
 // channel, quoted (`jet: "a0.0"`). Never clobbers a manifest.
-trust_pin_write_init: fn(dir: String, name: String, running_version: String) -[FS]> String TrustError! {
-    path: files.join(dir, PACKAGE_FILE)
+trust_pin_write_init: fn(dir: String, name: String, running_version: String) -[FS]> String common.TrustError! {
+    path: files.join(dir, syntax_registry.PACKAGE_FILE)
     if files.exists(path) {
-        return Err(TrustError.Pin(diagnostic_from_registry("E1252", None, "a `{PACKAGE_FILE}` already exists here", "`jet init` writes a fresh package manifest; overwriting one would discard its dependencies, pins, and identity.", "edit the existing manifest, or run `jet init` in an empty directory.")))
+        return Err(common.TrustError.Pin(diagnostics.diagnostic_from_registry("E1252", None, "a `{syntax_registry.PACKAGE_FILE}` already exists here", "`jet init` writes a fresh package manifest; overwriting one would discard its dependencies, pins, and identity.", "edit the existing manifest, or run `jet init` in an empty directory.")))
     }
     channel_value: trust_pin_channel_of(running_version)
-    files.write(path, trust_pin_init_manifest(name, channel_value)) !! return Err(TrustError.Pin(diagnostic_from_registry("E1252", None, "couldn't write `{PACKAGE_FILE}`", "the manifest could not be created: {err:Debug}", "check directory permissions and try again.")))
-    Ok("created {PACKAGE_FILE} (pinned jet {channel_value})")
+    files.write(path, trust_pin_init_manifest(name, channel_value)) !! return Err(common.TrustError.Pin(diagnostics.diagnostic_from_registry("E1252", None, "couldn't write `{syntax_registry.PACKAGE_FILE}`", "the manifest could not be created: {err:Debug}", "check directory permissions and try again.")))
+    Ok("created {syntax_registry.PACKAGE_FILE} (pinned jet {channel_value})")
 }
 
 // The canonical `package.jet` body `jet init` writes.
@@ -284,44 +285,46 @@ trust_pin_init_manifest: fn(name: String, channel_value: String) -> String {
 // None when unpinned or matching. Every verb that loads the project runs
 // this check, so an inexact pin is the manifest parse's own E1215 here too,
 // whether the verb names a source file or the package.
-trust_core_pin_check: fn(root: String, core_version: String) -[FS]> Diagnostic? {
-    manifest: trust_pin_read_manifest(root) ?? return None
-    raw: trust_pin_identity_preparse(manifest).core ?? return None
+trust_core_pin_check: fn(root: String, core_version: String) -[FS]> foundation.Diagnostic? {
+    manifest: pin_read.trust_pin_read_manifest(root) ?? return None
+    raw: pin_read.trust_pin_identity_preparse(manifest).core ?? return None
     pin: raw.trim()
-    if !pkg_core_pin_is_exact(pin.copy()) {
-        return Val(pkg_manifest_parse_diagnostic(files.join(root, PACKAGE_FILE), PackageParseError.InvalidValue{field: MANIFEST_FIELD_CORE, value: pin.copy()}))
+    if !manifest_mod.pkg_core_pin_is_exact(pin.copy()) {
+        return Val(manifest_mod.pkg_manifest_parse_diagnostic(files.join(root, syntax_registry.PACKAGE_FILE), shared4.PackageParseError.InvalidValue{field: syntax_registry.MANIFEST_FIELD_CORE, value: pin.copy()}))
     }
     if pin.copy() == core_version { return None }
     Val(trust_core_pin_e1365(pin.copy(), core_version))
 }
 
 // E1365: the project pins a Core this toolchain does not ship.
-trust_core_pin_e1365: fn(pin: String, core_version: String) -> Diagnostic {
-    diagnostic_from_registry("E1365", None, "this project pins Core `{pin}`, but this toolchain ships Core `{core_version}`", "Core ships inside the toolchain as one release-signed bundle, and the root `core:` field in `{PACKAGE_FILE}` selects the bundle the project builds against", "write `core: \"{core_version}\"`, remove `core:` to use this toolchain's Core, or pin a `jet:` toolchain that ships Core `{pin}`")
+trust_core_pin_e1365: fn(pin: String, core_version: String) -> foundation.Diagnostic {
+    diagnostics.diagnostic_from_registry("E1365", None, "this project pins Core `{pin}`, but this toolchain ships Core `{core_version}`", "Core ships inside the toolchain as one release-signed bundle, and the root `core:` field in `{syntax_registry.PACKAGE_FILE}` selects the bundle the project builds against", "write `core: \"{core_version}\"`, remove `core:` to use this toolchain's Core, or pin a `jet:` toolchain that ships Core `{pin}`")
 }
 
 // E1365: the lock's `[core]` bundle is not the one this build uses.
-trust_core_lock_e1365: fn(locked: String, current: String) -> Diagnostic {
-    diagnostic_from_registry("E1365", None, "`{UNIFIED_LOCK_FILE}` pins Core {locked}, but this build uses Core {current}", "Core ships inside the toolchain as one release-signed bundle, and the lock's `[core]` section records the bundle the project builds against", "run without `--locked` to record this Core, or build with the toolchain whose Core the lock pins")
+trust_core_lock_e1365: fn(locked: String, current: String) -> foundation.Diagnostic {
+    diagnostics.diagnostic_from_registry("E1365", None, "`{syntax_registry.UNIFIED_LOCK_FILE}` pins Core {locked}, but this build uses Core {current}", "Core ships inside the toolchain as one release-signed bundle, and the lock's `[core]` section records the bundle the project builds against", "run without `--locked` to record this Core, or build with the toolchain whose Core the lock pins")
 }
 
 // ── Diagnostics (E1249 / E1250 / E1251 / E1224) ──
 
 // E1249: a `jet:` value is not a valid version/channel ref.
-trust_pin_e1249: fn(value: String) -> Diagnostic {
-    diagnostic_from_registry("E1249", None, "`{value.trim()}` is not a valid toolchain pin", "the `jet:` field pins which Jet toolchain builds this project — its value is a channel ref, not a version range.", "write a channel: `jet: \"a0.0\"` (track the a0.0 series), `jet: \"a0.0.43\"` (exact), or a named channel like `jet: main`.")
+trust_pin_e1249: fn(value: String) -> foundation.Diagnostic {
+    diagnostics.diagnostic_from_registry("E1249", None, "`{value.trim()}` is not a valid toolchain pin", "the `jet:` field pins which Jet toolchain builds this project — its value is a channel ref, not a version range.", "write a channel: `jet: \"a0.0\"` (track the a0.0 series), `jet: \"a0.0.43\"` (exact), or a named channel like `jet: main`.")
 }
 
 // E1250: an unlocked channel pin under `--offline`/CI.
-trust_pin_e1250: fn(channel_value: String) -> Diagnostic {
-    diagnostic_from_registry("E1250", None, "toolchain channel `{channel_value}` is pinned but not locked", "an `--offline`/CI build won't resolve a channel — it needs the exact toolchain version recorded in `{UNIFIED_LOCK_FILE}`, and none is present.", "run `jet update jet` to resolve `{channel_value}` to an exact version and commit `{UNIFIED_LOCK_FILE}`.")
+trust_pin_e1250: fn(channel_value: String) -> foundation.Diagnostic {
+    diagnostics.diagnostic_from_registry("E1250", None, "toolchain channel `{channel_value}` is pinned but not locked", "an `--offline`/CI build won't resolve a channel — it needs the exact toolchain version recorded in `{syntax_registry.UNIFIED_LOCK_FILE}`, and none is present.", "run `jet update jet` to resolve `{channel_value}` to an exact version and commit `{syntax_registry.UNIFIED_LOCK_FILE}`.")
 }
 
 // E1251: the pinned toolchain has no prebuilt for this platform.
-trust_pin_e1251: fn(channel_value: String, version: String, platform: String) -> Diagnostic {
-    diagnostic_from_registry("E1251", None, "toolchain {channel_value} ({version}) isn't available for {platform}", "this project pins a Jet toolchain, but no prebuilt object for it was found for this platform. Jet realizes the pinned compiler as a prebuilt — it never builds the compiler from source and never silently falls back to a different `jet`.", "move the pin with `jet update jet <channel>` to a toolchain your platform has, or install the pinned toolchain from the release page.")
+trust_pin_e1251: fn(channel_value: String, version: String, platform: String) -> foundation.Diagnostic {
+    diagnostics.diagnostic_from_registry("E1251", None, "toolchain {channel_value} ({version}) isn't available for {platform}", "this project pins a Jet toolchain, but no prebuilt object for it was found for this platform. Jet realizes the pinned compiler as a prebuilt — it never builds the compiler from source and never silently falls back to a different `jet`.", "move the pin with `jet update jet <channel>` to a toolchain your platform has, or install the pinned toolchain from the release page.")
 }
 
-trust_pin_lock_write_diagnostic: fn(error: String) -> Diagnostic {
-    diagnostic_from_registry("E1224", None, "couldn't write {UNIFIED_LOCK_FILE}", "the lock file records exact toolchain identity", "check write permissions: {error}")
+trust_pin_lock_write_diagnostic: fn(error: String) -> foundation.Diagnostic {
+    diagnostics.diagnostic_from_registry("E1224", None, "couldn't write {syntax_registry.UNIFIED_LOCK_FILE}", "the lock file records exact toolchain identity", "check write permissions: {error}")
 }
+
+common: module {}

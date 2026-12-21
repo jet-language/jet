@@ -1,5 +1,5 @@
 // The fix projections shared by CLI fixes and code actions.
-use jet_foundation.[Diagnostic, DiagnosticFixApplicability, DiagnosticOrigin, Span, TextEdit]
+use foundation: jet_foundation.common
 
 // `edits` are the fix's other edits, applied with `edit` all together or
 // not at all. An edit names the file it changes by TextEdit.path, or else
@@ -7,12 +7,12 @@ use jet_foundation.[Diagnostic, DiagnosticFixApplicability, DiagnosticOrigin, Sp
 // fixed file), until jet_cli_fix_resolve takes the paths into `jet fix`'s
 // file table; then `file` is the row of the file `edit` changes and `files`
 // the row of each of `edits`, -1 being the fixed file.
-JetCLIFix: struct {
+Fix: struct {
     title: String,
-    edit: TextEdit,
-    applicability: DiagnosticFixApplicability,
+    edit: foundation.TextEdit,
+    applicability: foundation.FixApplicability,
     safety: DiagnosticFixSafety,
-    edits: [TextEdit]{[TextEdit]{}},
+    edits: [foundation.TextEdit]{[foundation.TextEdit]{}},
     home: String?{None},
     file: Int{-1},
     files: [Int]{[Int]{}},
@@ -21,7 +21,7 @@ JetCLIFix: struct {
 // A row of `jet fix`'s file table, a file other than the fixed one that
 // fixes change: its text before `jet fix`, None when it can't be read, and
 // its text with the fixes so far, None while they leave it unchanged.
-JetCLIFixFile: struct {
+FixFile: struct {
     path: String,
     before: String?,
     source: String?,
@@ -30,24 +30,24 @@ JetCLIFixFile: struct {
 // `texts`: by row of the file table, a file's text with the applied fixes,
 // None where they change nothing. `fixes`: the index of each applied fix.
 // `refused`: the fixes none of whose edits apply, and why.
-JetCLIFixApply: struct {
+FixApply: struct {
     source: String,
     applied: Int,
     deferred: Int,
     texts: [String?]{[String?]{}},
     fixes: [Int]{[Int]{}},
-    refused: [JetCLIFixRefusal]{[JetCLIFixRefusal]{}},
+    refused: [FixRefusal]{[FixRefusal]{}},
 }
 
 // Fix `fix` of the applied fixes, refused whole for `reason`.
-JetCLIFixRefusal: struct {
+FixRefusal: struct {
     fix: Int,
     reason: String,
 }
 
 // One edit of fix `fix` in a list of fixes: its `edit` when `at` is -1, else
 // its `edits[at]`.
-JetCLIFixEditRef: struct {
+FixEditRef: struct {
     fix: Int,
     at: Int,
 }
@@ -56,9 +56,9 @@ JetCLIFixEditRef: struct {
 // review (`--all` applies it), or one whose edited file no longer checks.
 // `file` is the row of the file table its edit changes, -1 the fixed file.
 // The fix log records each (jet_cli_fix_log).
-JetCLIFixSkip: struct {
+FixSkip: struct {
     title: String,
-    edit: TextEdit,
+    edit: foundation.TextEdit,
     reason: String,
     file: Int{-1},
 }
@@ -67,26 +67,26 @@ JetCLIFixSkip: struct {
 // its alternative edits are the other choices an editor offers as code
 // actions. A fix sema left pending is no fix. A fix's home is its
 // diagnostic's file.
-jet_cli_fixes_from_diagnostics: fn(diagnostics: ^^[Diagnostic]) -> [JetCLIFix] {
-    ^fixes: [JetCLIFix]{}
+fixes_from_diagnostics: fn(diagnostics: ^^[foundation.Diagnostic]) -> [Fix] {
+    ^fixes: [Fix]{}
     loop diagnostic in diagnostics.move() {
         applicability: diagnostic.applicability ?? skip
         safety: diagnostic.safety ?? skip
         if diagnostic.fix_calls != None { skip }
         edit: diagnostic.edit.move() ?? skip
-        fixes.push(JetCLIFix{title: diagnostic.fix.move(), edit: edit.move(), applicability: applicability, safety: safety, edits: diagnostic.fix_edits.move(), home: jet_cli_fix_origin_path(diagnostic.origin.move())})
+        fixes.push(Fix{title: diagnostic.fix.move(), edit: edit.move(), applicability: applicability, safety: safety, edits: diagnostic.fix_edits.move(), home: fix_origin_path(diagnostic.origin.move())})
     }
     fixes
 }
 
 // The path of `origin`, None without one.
-jet_cli_fix_origin_path: fn(origin: ^^DiagnosticOrigin?) -> String? {
+fix_origin_path: fn(origin: ^^foundation.Origin?) -> String? {
     found: origin.move() ?? return None
     Val(found.path.move())
 }
 
-jet_cli_safe_fixes: fn(fixes: [JetCLIFix]) -> [JetCLIFix] {
-    ^selected: [JetCLIFix]{}
+safe_fixes: fn(fixes: [Fix]) -> [Fix] {
+    ^selected: [Fix]{}
     loop fix in fixes {
         if fix.applicability == .Safe && (fix.safety == .Formatting || fix.safety == .BehaviorPreserving) {
             selected.push(fix.copy())
@@ -96,7 +96,7 @@ jet_cli_safe_fixes: fn(fixes: [JetCLIFix]) -> [JetCLIFix] {
 }
 
 // Every fix of `fixes`, by index.
-jet_cli_fix_all: fn(fixes: [JetCLIFix]) -> [Int] {
+fix_all: fn(fixes: [Fix]) -> [Int] {
     ^all: [Int]{}
     loop index in 0..<fixes.len() { all.push(index) }
     all
@@ -108,7 +108,7 @@ jet_cli_fix_all: fn(fixes: [JetCLIFix]) -> [Int] {
 // for the next round (`deferred`), and one whose own edits overlap each
 // other, or that edits a file that can't be read, is refused. An edit equal
 // to a kept one applies once.
-jet_cli_fix_apply_non_overlapping: fn(source: String, files: [JetCLIFixFile], fixes: [JetCLIFix], chosen: [Int]) -> JetCLIFixApply {
+fix_apply_non_overlapping: fn(source: String, files: [FixFile], fixes: [Fix], chosen: [Int]) -> FixApply {
     ^order: [Int]{}
     loop index in chosen { order.push(index) }
     ^width: 1
@@ -143,24 +143,24 @@ jet_cli_fix_apply_non_overlapping: fn(source: String, files: [JetCLIFixFile], fi
         order = merged
         width *= 2
     }
-    ^kept: [JetCLIFixEditRef]{}
+    ^kept: [FixEditRef]{}
     ^applied: 0
     ^applied_fixes: [Int]{}
     ^deferred: 0
-    ^refused: [JetCLIFixRefusal]{}
+    ^refused: [FixRefusal]{}
     loop index in order {
-        unusable: jet_cli_fix_unusable(fixes, index, files)
+        unusable: fix_unusable(fixes, index, files)
         if unusable.move() == .Val(why) {
-            refused.push(JetCLIFixRefusal{fix: index, reason: why.move()})
+            refused.push(FixRefusal{fix: index, reason: why.move()})
             skip
         }
-        ^fresh: [JetCLIFixEditRef]{}
+        ^fresh: [FixEditRef]{}
         ^clash: false
         loop at in -1..<fixes[index].edits.len() {
-            edit: JetCLIFixEditRef{fix: index, at: at}
-            if jet_cli_fix_edit_kept(fixes, kept, edit) { skip }
+            edit: FixEditRef{fix: index, at: at}
+            if fix_edit_kept(fixes, kept, edit) { skip }
             loop other in kept {
-                if jet_cli_fix_edits_overlap(fixes, other, edit) { clash = true }
+                if fix_edits_overlap(fixes, other, edit) { clash = true }
             }
             fresh.push(^^edit)
         }
@@ -177,29 +177,29 @@ jet_cli_fix_apply_non_overlapping: fn(source: String, files: [JetCLIFixFile], fi
     loop row in 0..<files.len() {
         if {
             files[row].source == .Val(current) -> {
-                texts.push(jet_cli_fix_edited_file(current, fixes, kept, row))
+                texts.push(fix_edited_file(current, fixes, kept, row))
             }
             files[row].before == .Val(original) -> {
-                texts.push(jet_cli_fix_edited_file(original, fixes, kept, row))
+                texts.push(fix_edited_file(original, fixes, kept, row))
             }
             else -> { texts.push(None) }
         }
     }
-    JetCLIFixApply{source: jet_cli_fix_edited(source, fixes, kept, -1), applied: applied, deferred: deferred, texts: texts.move(), fixes: applied_fixes.move(), refused: refused.move()}
+    FixApply{source: fix_edited(source, fixes, kept, -1), applied: applied, deferred: deferred, texts: texts.move(), fixes: applied_fixes.move(), refused: refused.move()}
 }
 
 // Why the edits of fix `index` can't apply at all: two of them overlap, or
 // one edits a file of `files` that can't be read.
-jet_cli_fix_unusable: fn(fixes: [JetCLIFix], index: Int, files: [JetCLIFixFile]) -> String? {
+fix_unusable: fn(fixes: [Fix], index: Int, files: [FixFile]) -> String? {
     count: fixes[index].edits.len()
     loop first in -1..<count {
-        edit: JetCLIFixEditRef{fix: index, at: first}
-        row: jet_cli_fix_edit_row(fixes, edit)
+        edit: FixEditRef{fix: index, at: first}
+        row: fix_edit_row(fixes, edit)
         if row >= 0 && files[row].before == None {
             return Val("it edits `{files[row].path}`, which `jet fix` can't read")
         }
         loop second in (first + 1)..<count {
-            if jet_cli_fix_edits_overlap(fixes, edit, JetCLIFixEditRef{fix: index, at: second}) {
+            if fix_edits_overlap(fixes, edit, FixEditRef{fix: index, at: second}) {
                 return Val("its edits overlap each other")
             }
         }
@@ -209,10 +209,10 @@ jet_cli_fix_unusable: fn(fixes: [JetCLIFix], index: Int, files: [JetCLIFixFile])
 
 // The text of the file at `row` of the file table with its kept edits
 // applied, None when none edits it.
-jet_cli_fix_edited_file: fn(text: String, fixes: [JetCLIFix], kept: [JetCLIFixEditRef], row: Int) -> String? {
+fix_edited_file: fn(text: String, fixes: [Fix], kept: [FixEditRef], row: Int) -> String? {
     loop edit in kept {
-        if jet_cli_fix_edit_row(fixes, edit) == row {
-            return Val(jet_cli_fix_edited(text, fixes, kept, row))
+        if fix_edit_row(fixes, edit) == row {
+            return Val(fix_edited(text, fixes, kept, row))
         }
     }
     None
@@ -221,15 +221,15 @@ jet_cli_fix_edited_file: fn(text: String, fixes: [JetCLIFix], kept: [JetCLIFixEd
 // `text` with the kept edits of the file at `row` applied as
 // jet_driver_apply_edits does: original UTF-8 spans, insertions at one point
 // in the order kept.
-jet_cli_fix_edited: fn(text: String, fixes: [JetCLIFix], kept: [JetCLIFixEditRef], row: Int) -> String {
-    ^mine: [JetCLIFixEditRef]{}
+fix_edited: fn(text: String, fixes: [Fix], kept: [FixEditRef], row: Int) -> String {
+    ^mine: [FixEditRef]{}
     loop edit in kept {
-        if jet_cli_fix_edit_row(fixes, edit) != row { skip }
+        if fix_edit_row(fixes, edit) != row { skip }
         ^at: mine.len()
-        mine.push(JetCLIFixEditRef{fix: edit.fix, at: edit.at})
-        loop at > 0 && jet_cli_fix_edit_before(fixes, mine[at], mine[at - 1]) {
-            later: JetCLIFixEditRef{fix: mine[at - 1].fix, at: mine[at - 1].at}
-            mine[at - 1] = JetCLIFixEditRef{fix: mine[at].fix, at: mine[at].at}
+        mine.push(FixEditRef{fix: edit.fix, at: edit.at})
+        loop at > 0 && fix_edit_before(fixes, mine[at], mine[at - 1]) {
+            later: FixEditRef{fix: mine[at - 1].fix, at: mine[at - 1].at}
+            mine[at - 1] = FixEditRef{fix: mine[at].fix, at: mine[at].at}
             mine[at] = later.move()
             at -= 1
         }
@@ -238,7 +238,7 @@ jet_cli_fix_edited: fn(text: String, fixes: [JetCLIFix], kept: [JetCLIFixEditRef
     ^out: [U8]{}
     ^cursor: 0
     loop edit in mine {
-        span: jet_cli_fix_edit_span(fixes, edit)
+        span: fix_edit_span(fixes, edit)
         start: if span.start < bytes.len() { span.start } else { bytes.len() }
         bounded_end: if span.end < bytes.len() { span.end } else { bytes.len() }
         end: if bounded_end > start { bounded_end } else { start }
@@ -264,35 +264,35 @@ jet_cli_fix_edited: fn(text: String, fixes: [JetCLIFix], kept: [JetCLIFixEditRef
 }
 
 // The row of the file `edit` changes; -1 for the fixed file.
-jet_cli_fix_edit_row: fn(fixes: [JetCLIFix], edit: JetCLIFixEditRef) -> Int {
+fix_edit_row: fn(fixes: [Fix], edit: FixEditRef) -> Int {
     if edit.at < 0 { return fixes[edit.fix].file }
     if edit.at < fixes[edit.fix].files.len() { fixes[edit.fix].files[edit.at] } else { -1 }
 }
 
-jet_cli_fix_edit_span: fn(fixes: [JetCLIFix], edit: JetCLIFixEditRef) -> Span {
+fix_edit_span: fn(fixes: [Fix], edit: FixEditRef) -> foundation.Span {
     if edit.at < 0 {
-        return Span{start: fixes[edit.fix].edit.span.start, end: fixes[edit.fix].edit.span.end}
+        return foundation.Span{start: fixes[edit.fix].edit.span.start, end: fixes[edit.fix].edit.span.end}
     }
-    Span{start: fixes[edit.fix].edits[edit.at].span.start, end: fixes[edit.fix].edits[edit.at].span.end}
+    foundation.Span{start: fixes[edit.fix].edits[edit.at].span.start, end: fixes[edit.fix].edits[edit.at].span.end}
 }
 
 // Whether `a` applies before `b` in one file: it starts first, or ends first
 // at one start.
-jet_cli_fix_edit_before: fn(fixes: [JetCLIFix], a: JetCLIFixEditRef, b: JetCLIFixEditRef) -> Bool {
-    first: jet_cli_fix_edit_span(fixes, a)
-    second: jet_cli_fix_edit_span(fixes, b)
+fix_edit_before: fn(fixes: [Fix], a: FixEditRef, b: FixEditRef) -> Bool {
+    first: fix_edit_span(fixes, a)
+    second: fix_edit_span(fixes, b)
     first.start < second.start || (first.start == second.start && first.end < second.end)
 }
 
-jet_cli_fix_edit_kept: fn(fixes: [JetCLIFix], kept: [JetCLIFixEditRef], edit: JetCLIFixEditRef) -> Bool {
+fix_edit_kept: fn(fixes: [Fix], kept: [FixEditRef], edit: FixEditRef) -> Bool {
     loop other in kept {
-        if jet_cli_fix_edits_equal(fixes, other, edit) { return true }
+        if fix_edits_equal(fixes, other, edit) { return true }
     }
     false
 }
 
-jet_cli_fix_edits_equal: fn(fixes: [JetCLIFix], a: JetCLIFixEditRef, b: JetCLIFixEditRef) -> Bool {
-    if jet_cli_fix_edit_row(fixes, a) != jet_cli_fix_edit_row(fixes, b) || jet_cli_fix_edit_span(fixes, a) != jet_cli_fix_edit_span(fixes, b) {
+fix_edits_equal: fn(fixes: [Fix], a: FixEditRef, b: FixEditRef) -> Bool {
+    if fix_edit_row(fixes, a) != fix_edit_row(fixes, b) || fix_edit_span(fixes, a) != fix_edit_span(fixes, b) {
         return false
     }
     if a.at < 0 {
@@ -306,10 +306,10 @@ jet_cli_fix_edits_equal: fn(fixes: [JetCLIFix], a: JetCLIFixEditRef, b: JetCLIFi
 // Whether `a` and `b` edit the same file where one would change the other's
 // text: taken in order of start, the wider first at one start, the second
 // starts before the first ends. Insertions at one point don't overlap.
-jet_cli_fix_edits_overlap: fn(fixes: [JetCLIFix], a: JetCLIFixEditRef, b: JetCLIFixEditRef) -> Bool {
-    if jet_cli_fix_edit_row(fixes, a) != jet_cli_fix_edit_row(fixes, b) { return false }
-    first: jet_cli_fix_edit_span(fixes, a)
-    second: jet_cli_fix_edit_span(fixes, b)
+fix_edits_overlap: fn(fixes: [Fix], a: FixEditRef, b: FixEditRef) -> Bool {
+    if fix_edit_row(fixes, a) != fix_edit_row(fixes, b) { return false }
+    first: fix_edit_span(fixes, a)
+    second: fix_edit_span(fixes, b)
     if first.start < second.start || (first.start == second.start && first.end >= second.end) {
         return second.start < first.end
     }

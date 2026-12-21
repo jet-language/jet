@@ -3,12 +3,22 @@
 // one is a source transaction at the graph's insert point; a join, send or
 // receive reads the handle local its typed pin names.
 use {
-    jet_driver.[jet_driver_apply_edits]
-    jet_foundation.[Span, TextEdit]
-    jet_lsp.[LSPChecker]
+    fix_engine: jet_driver.fix_engine
+    foundation: jet_foundation.common
+    check: jet_lsp.check
 }
 
-apply_insert_task_form: fn(checker: LSPChecker, path: String, src: String, graph_id: String, op: String, receiver: String?, origin_pin_id: String?, target_pin: String?) -> String Err! {
+// `base`, or `base` with the first number that the source does not
+// already spell.
+fresh_local: fn(src: String, base: String) -> String {
+    if !src.contains(base) { return "{base}" }
+    ^n: 2
+    loop src.contains("{base}{n}") { n += 1 }
+    "{base}{n}"
+}
+
+shared4: module {
+apply_insert_task_form: fn(checker: check.Checker, path: String, src: String, graph_id: String, op: String, receiver: String?, origin_pin_id: String?, target_pin: String?) -> String Err! {
     projection: projection_for_edit(checker, path, src)!
     anchor: graph_anchor(projection.graph_anchors, graph_id)!
     target: structural_insert_target(src, graph_id, projection, anchor, origin_pin_id, target_pin)!
@@ -34,15 +44,7 @@ apply_insert_task_form: fn(checker: LSPChecker, path: String, src: String, graph
         }
         else -> return Err(edit_error("unsupported", "unknown Canvas task operation"))
     }
-    changed: jet_driver_apply_edits(src, [TextEdit]{edit(Span{start: target.offset, end: target.offset}, statement)}) !! return Err(edit_error("overlap", "Canvas task insert overlapped"))
+    changed: fix_engine.apply_edits(src, [foundation.TextEdit]{edit(foundation.Span{start: target.offset, end: target.offset}, statement)}) !! return Err(edit_error("overlap", "Canvas task insert overlapped"))
     write_checked_formatted(checker, path, src, changed)!
 }
-
-// `base`, or `base` with the first number that the source does not
-// already spell.
-fresh_local: fn(src: String, base: String) -> String {
-    if !src.contains(base) { return "{base}" }
-    ^n: 2
-    loop src.contains("{base}{n}") { n += 1 }
-    "{base}{n}"
 }

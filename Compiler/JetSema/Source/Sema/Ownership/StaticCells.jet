@@ -2,46 +2,14 @@
 // storage cell; a move may take the cell as a whole but never one part of it.
 // A changeable module variable (`^name: …`, `#Persist` or not) is written in
 // place and lent like a local; a `#Static` constant can't be changed (E0111).
-use jet_foundation.[
-    ConstAttr,
-    ConstDef,
-    Diagnostic,
-    ModuleID,
-    Span,
-    SymbolID,
-    ASTTables,
-    ExprNode,
-    ast_over_expr_span,
-]
-
-// Registration asks once per module constant and keeps the symbol ids on the
-// module row (`static_roots`).
-sema_ownership_is_static_root: fn(declaration: ConstDef) -> Bool {
-    if declaration.is_persist || declaration.mutable { return true }
-    loop attr in declaration.attrs {
-        if attr == ConstAttr.ForceStatic { return true }
-    }
-    false
+use items: jet_foundation.items
+use {
+    foundation: jet_foundation.common
+    names: jet_foundation.names
+    overlay: jet_foundation.overlay
 }
 
-// The module's static roots, read from its registration row: walking the
-// module's constants here copied every constant AST once per checked function.
-sema_ownership_static_roots: fn(graph: SemaRegistrationGraph, module_identity: ModuleID) -> [SymbolID] {
-    module_index: sema_registration_module_index(graph, module_identity) ?? return [SymbolID]{}
-    graph.modules[module_index].static_roots.copy()
-}
-
-sema_ownership_changeable_roots: fn(graph: SemaRegistrationGraph, module_identity: ModuleID) -> [SymbolID] {
-    module_index: sema_registration_module_index(graph, module_identity) ?? return [SymbolID]{}
-    graph.modules[module_index].changeable_roots.copy()
-}
-
-// A static place that refuses write access: a `#Static` constant's cell.
-sema_ownership_place_refuses_write: fn(state: SemaOwnershipState, place: SemaOwnershipPlace, scopes: SemaScopeTable) -> Bool {
-    sema_ownership_place_is_static(place, scopes) && !state.changeable_roots.contains(place.root_id)
-}
-
-sema_ownership_push_once: fn(diagnostic: ^^Diagnostic, diagnostics: ^[Diagnostic]) {
+ownership_push_once: fn(diagnostic: ^^foundation.Diagnostic, diagnostics: ^[foundation.Diagnostic]) {
     loop previous in diagnostics {
         if previous.code == diagnostic.code && previous.span == diagnostic.span && previous.what == diagnostic.what {
             return
@@ -50,17 +18,46 @@ sema_ownership_push_once: fn(diagnostic: ^^Diagnostic, diagnostics: ^[Diagnostic
     diagnostics.push(^^diagnostic)
 }
 
+shared3: module {
+// Registration asks once per module constant and keeps the symbol ids on the
+// module row (`static_roots`).
+ownership_is_static_root: fn(declaration: foundation.ConstDef) -> Bool {
+    if declaration.is_persist || declaration.mutable { return true }
+    loop attr in declaration.attrs {
+        if attr == items.ConstAttr.ForceStatic { return true }
+    }
+    false
+}
+
+// The module's static roots, read from its registration row: walking the
+// module's constants here copied every constant AST once per checked function.
+ownership_static_roots: fn(graph: RegistrationGraph, module_identity: names.ModuleID) -> [foundation.SymbolID] {
+    module_index: registration_module_index2(graph, module_identity) ?? return [foundation.SymbolID]{}
+    graph.modules[module_index].static_roots.copy()
+}
+
+ownership_changeable_roots: fn(graph: RegistrationGraph, module_identity: names.ModuleID) -> [foundation.SymbolID] {
+    module_index: registration_module_index2(graph, module_identity) ?? return [foundation.SymbolID]{}
+    graph.modules[module_index].changeable_roots.copy()
+}
+
+// A static place that refuses write access: a `#Static` constant's cell.
+ownership_place_refuses_write: fn(state: OwnershipState, place: OwnershipPlace, scopes: ScopeTable) -> Bool {
+    ownership_place_is_static(place, scopes) && !state.changeable_roots.contains(place.root_id)
+}
+
 // A write to a static cell that is not changeable: the constant can't be
 // changed at all (E0111).
-sema_ownership_report_static_write: fn(place: SemaOwnershipPlace, span: Span, diagnostics: ^[Diagnostic]) {
-    sema_ownership_push_once(sema_error("E0111", span, "`{place.root}` is a constant, so it can't be changed", "static storage is not mutable", "copy the value into a changeable local (`^`) and change that"), ^diagnostics)
+ownership_report_static_write: fn(place: OwnershipPlace, span: foundation.Span, diagnostics: ^[foundation.Diagnostic]) {
+    ownership_push_once(error2("E0111", span, "`{place.root}` is a constant, so it can't be changed", "static storage is not mutable", "copy the value into a changeable local (`^`) and change that"), ^diagnostics)
 }
 
 // An exact move of one projection of a static storage cell. True when the move
 // was rejected.
-sema_ownership_reject_partial_static_move: fn(tables: ASTTables, own: ASTTables, state: SemaOwnershipState, place: SemaOwnershipPlace, expr: ExprNode, diagnostics: ^[Diagnostic]) -> Bool {
+ownership_reject_partial_static_move: fn(tables: foundation.ASTTables, own: foundation.ASTTables, state: OwnershipState, place: OwnershipPlace, expr: foundation.ExprNode, diagnostics: ^[foundation.Diagnostic]) -> Bool {
     if place.projections.len() == 0 || !state.static_roots.contains(place.root_id) { return false }
-    name: sema_ownership_place_name(place)
-    sema_ownership_push_once(sema_error("E0222", ast_over_expr_span(tables, own, expr), "A part of `{name}` cannot be moved independently", "Persistent and static storage is shared state; safe lowering can only take or replace the complete root.", "Move or take `{name}` as a whole, or update it atomically."), ^diagnostics)
+    name: ownership_place_name(place)
+    ownership_push_once(error2("E0222", overlay.ast_over_expr_span(tables, own, expr), "A part of `{name}` cannot be moved independently", "Persistent and static storage is shared state; safe lowering can only take or replace the complete root.", "Move or take `{name}` as a whole, or update it atomically."), ^diagnostics)
     true
+}
 }

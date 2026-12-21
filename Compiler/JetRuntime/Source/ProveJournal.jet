@@ -38,25 +38,26 @@ PROVE_JOURNAL_REQUEST: I64{81}
 // The errno a timed stdin read whose wait ran out records, ETIMEDOUT.
 PROVE_JOURNAL_TIMED_OUT: I64{110}
 
-^prove_journal_root: I64{0}
+rt_prove_journal_root: fn() -> I64 {
+    registry: thread_tls_registry
+    if (registry == I64{0}) { return I64{0} }
+    sync_load(wrapping(registry + THREAD_JOURNAL))
+}
 
-rt_prove_journal_open: fn() {
-    if (prove_journal_root != I64{0}) {
-        return
-    }
+// Called only by the harness once initializer. Zero leaves journaling off.
+rt_prove_journal_open: fn() -> I64 {
     capture: rt_handoff_get(rt_static_text("prove.capture_journal"))
     if (capture != I64{0}) {
-        rt_prove_journal_publish(rt_prove_journal_root_new(I64{1}, capture))
-        return
+        return rt_prove_journal_root_new(I64{1}, capture)
     }
     records: rt_handoff_get(rt_static_text("prove.replay_journal"))
     if (records == I64{0}) {
-        return
+        return I64{0}
     }
     trace: rt_handoff_get(rt_static_text("prove.replay_trace"))
     if (trace == I64{0}) {
         jet_rt_string_drop(records)
-        return
+        return I64{0}
     }
     root: rt_prove_journal_root_new(I64{2}, trace)
     out: jet_rt_alloc(I64{16}, I64{8})
@@ -88,7 +89,7 @@ rt_prove_journal_open: fn() {
     }
     jet_rt_free(out, I64{16}, I64{8})
     jet_rt_string_drop(records)
-    rt_prove_journal_publish(root)
+    root
 }
 
 // `path` is a fresh text handle, which the root takes.
@@ -100,16 +101,10 @@ rt_prove_journal_root_new: fn(mode: I64, path: I64) -> I64 {
     root
 }
 
-rt_prove_journal_publish: fn(root: I64) {
-    #Raw("the harness main arms the journal before any test, so before any other thread reads it") {
-        prove_journal_root = root
-    }
-}
-
 // `rt_crypto_entropy_fill` for a test program's Core-visible OS entropy
 // (jet_random_os_entropy): capture records each read, replay serves it.
 rt_prove_rand_fill: fn(out: I64, count: I64) -> I64 {
-    root: prove_journal_root
+    root: rt_prove_journal_root()
     if (root == I64{0}) { return rt_crypto_entropy_fill(out, count) }
     sync_mutex_lock(root)
     ^status: I64{1}
@@ -137,7 +132,7 @@ rt_prove_rand_fill: fn(out: I64, count: I64) -> I64 {
 // Capture records each answer; replay serves it, and a replay that diverged
 // fails the read with EIO rather than reading the real stdin.
 rt_prove_stdin_read: fn(into: I64, capacity: I64) -> I64 {
-    root: prove_journal_root
+    root: rt_prove_journal_root()
     if (root == I64{0}) { return rt_prove_stdin_os_read(into, capacity) }
     sync_mutex_lock(root)
     ^got: I64{-5}
@@ -172,7 +167,7 @@ rt_prove_stdin_read: fn(into: I64, capacity: I64) -> I64 {
 // such a record at the cursor and takes it, else 1, leaving the next record
 // to the read.
 rt_prove_stdin_wait: fn(capacity: I64, wait: I64) -> I64 {
-    root: prove_journal_root
+    root: rt_prove_journal_root()
     if (root == I64{0}) { return rt_prove_stdin_os_wait(wait) }
     sync_mutex_lock(root)
     ^ready: I64{1}
@@ -202,7 +197,7 @@ rt_prove_journal_timed_out: fn(root: I64, capacity: I64) -> Bool {
 // terminal read that would wait for typing.
 rt_prove_stdin_os_read: fn(into: I64, capacity: I64) -> I64 {
     if replay_replaying() { return replay_read(into, capacity, I64{0}) }
-    replay_read(into, capacity, host_sys_read(I64{0}, into, capacity))
+    replay_read(into, capacity, host_sys_call_read(HostSysFd{number: I64{0}}, HostSysBuffer{address: into, length: capacity}, HOST_SYS_PROGRAM))
 }
 
 // Whether stdin has a byte within `wait` nanoseconds: 1 ready (or the wait
@@ -224,7 +219,7 @@ rt_prove_stdin_terminal_read: fn(into: I64, capacity: I64) -> I64 {
     thread_zero(cell, I64{8})
     ^owner: I64{0}
     // cell lends eight writable bytes to TIOCGPGRP.
-    if (host_sys_ioctl(I64{0}, I64{21519}, cell) == I64{0}) {
+    if (host_sys_ioctl_tiocgpgrp(HostSysFd{number: I64{0}}, HostSysOutput{address: cell}) == I64{0}) {
         owner = trap_word(cell) & I64{4294967295}
     }
     own: host_sys_getpgrp()
@@ -232,17 +227,17 @@ rt_prove_stdin_terminal_read: fn(into: I64, capacity: I64) -> I64 {
     ^mask: I64{0}
     if handoff {
         // SIGTTOU blocked: the old mask comes back for the restore.
-        mask = host_sys_rt_sigprocmask(I64{0}, I64{1} << I64{21})
+        mask = host_sys_rt_sigprocmask(I64{0}, I64{1} << I64{21}, HOST_SYS_PROGRAM)
         trap_store(cell, own)
         // cell lends the group id to TIOCSPGRP.
-        ^_: host_sys_ioctl(I64{0}, I64{21520}, cell)
+        ^_: host_sys_ioctl_tiocspgrp(HostSysFd{number: I64{0}}, HostSysInput{address: cell})
     }
     got: rt_prove_stdin_os_read(into, capacity)
     if handoff {
         trap_store(cell, owner)
         // cell lends the group id to TIOCSPGRP.
-        ^_: host_sys_ioctl(I64{0}, I64{21520}, cell)
-        ^_: host_sys_rt_sigprocmask(I64{2}, mask)
+        ^_: host_sys_ioctl_tiocspgrp(HostSysFd{number: I64{0}}, HostSysInput{address: cell})
+        ^_: host_sys_rt_sigprocmask(I64{2}, mask, HOST_SYS_PROGRAM)
     }
     jet_rt_free(cell, I64{8}, I64{8})
     got
@@ -252,7 +247,7 @@ rt_prove_stdin_terminal_read: fn(into: I64, capacity: I64) -> I64 {
 // `__client_once` reads: 0 outside `jet prove`, 1 capture, 2 replay
 // (diverged included).
 #Export(c) jet_prove_net_mode: fn() -> I64 {
-    root: prove_journal_root
+    root: rt_prove_journal_root()
     if (root == I64{0}) { return I64{0} }
     if (trap_word(wrapping(root + I64{8})) == I64{1}) { return I64{1} }
     I64{2}
@@ -261,7 +256,7 @@ rt_prove_stdin_terminal_read: fn(into: I64, capacity: I64) -> I64 {
 // A capture appends one hop as an `N` record. `data` lends `length` packed
 // bytes for this call.
 #Export(c) jet_prove_net_record: fn(data_value: I64, length: I64) {
-    root: prove_journal_root
+    root: rt_prove_journal_root()
     if (root == I64{0} || length <= I64{0}) {
         return
     }
@@ -277,7 +272,7 @@ rt_prove_stdin_terminal_read: fn(into: I64, capacity: I64) -> I64 {
 // stored in the `out` and `out_length` words, which the caller's [u8] owns
 // (the `tls_prove_take` leaf's [U8]?), 0 once the run diverged.
 #Export(c) jet_prove_net_take: fn(data_value: I64, length: I64, out: I64, out_length: I64) -> I64 {
-    root: prove_journal_root
+    root: rt_prove_journal_root()
     if (root == I64{0} || length < I64{0}) { return I64{0} }
     sync_mutex_lock(root)
     ^served: I64{-1}

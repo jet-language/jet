@@ -3,16 +3,17 @@
 // walks `nix_import_path_components` one component at a time with no-follow,
 // handle-relative opens, then admits the opened file through
 // `NixImportMetadata.admit` and its text through `nix_import_admit_source`.
-use jetpack_nix_eval.[nixeval_contains_byte]
+use text: jetpack_nix_eval.text
+use nix_error
 
 NIX_IMPORT_MAX_BYTES: 1048576
 
 // The normal components of a project-relative import path: repeated and
 // trailing `/` and interior `.` vanish; empty, absolute, backslash or NUL
 // paths, a leading `.`, and any `..` are refused.
-nix_import_path_components: fn(relative: String) -> [String] NixError! {
-    if relative == "" || relative.starts_with("/") || nixeval_contains_byte(relative, 92) || nixeval_contains_byte(relative, 0) {
-        return Err(NixError.ImportPath)
+nix_import_path_components: fn(relative: String) -> [String] nix_error.NixError! {
+    if relative == "" || relative.starts_with("/") || text.nixeval_contains_byte(relative, 92) || text.nixeval_contains_byte(relative, 0) {
+        return Err(nix_error.NixError.ImportPath)
     }
     ^components: [String]{}
     segments: relative.split("/").to_list()
@@ -21,9 +22,9 @@ nix_import_path_components: fn(relative: String) -> [String] NixError! {
         if segment == {
             "" -> skip
             "." -> {
-                if index == 0 { return Err(NixError.ImportPath) }
+                if index == 0 { return Err(nix_error.NixError.ImportPath) }
             }
-            ".." -> return Err(NixError.ImportPath)
+            ".." -> return Err(nix_error.NixError.ImportPath)
             else -> components.push(segment.copy())
         }
     }
@@ -37,15 +38,15 @@ NixImportMetadata: struct {
 
     // The opened import must be a regular file within the evaluator byte
     // limit.
-    admit: fn(self) NixError! {
-        if !self.regular_file { return Err(NixError.ImportNotRegularFile) }
-        if self.length > NIX_IMPORT_MAX_BYTES { return Err(NixError.ImportTooLarge) }
+    admit: fn(self) nix_error.NixError! {
+        if !self.regular_file { return Err(nix_error.NixError.ImportNotRegularFile) }
+        if self.length > NIX_IMPORT_MAX_BYTES { return Err(nix_error.NixError.ImportTooLarge) }
     }
 }
 
 // The text read through the handle (at most one byte past the limit) must
 // still fit: the file may have grown after its metadata was read.
-nix_import_admit_source: fn(source: String) -> String NixError! {
-    if source.bytes().len() > NIX_IMPORT_MAX_BYTES { return Err(NixError.ImportTooLarge) }
+nix_import_admit_source: fn(source: String) -> String nix_error.NixError! {
+    if source.bytes().len() > NIX_IMPORT_MAX_BYTES { return Err(nix_error.NixError.ImportTooLarge) }
     Ok(source)
 }

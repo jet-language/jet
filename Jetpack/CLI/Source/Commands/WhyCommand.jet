@@ -1,20 +1,29 @@
 // `jetpack why <package>`: read-only provenance of one package (request origin,
 // trust, disk, dependents) as text or a JSON status object.
-use term: core.term
+use {
+    term: core.term
+    exit_codes: jet_foundation.exit_codes
+    hangar_roots: jet_pkg_model.hangar_roots
+    terminal: jetpack_foundation.terminal
+    flags: "../Dispatch/Flags.jet"
+    status_errors: "../Output/StatusErrors.jet"
+    package_why: "../../../Store/Source/Explain/PackageWhy.jet"
+    seal_record: "../../../Store/Source/Seal/SealRecord.jet"
+}
 
-cli_cmd_why: fn(verification: StoreVerification, theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, State]> Int {
+cli_cmd_why: fn(verification: seal_record.StoreVerification, theme: terminal.Theme, parsed: flags.CLIParsed) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, State]> Int {
     json_output: parsed.flags.json
-    query: parsed.positional.get(0) ?? return cli_status_error(theme, json_output, "why", "E1274", "why needs a package name", "`jetpack why` reads the package's environment request and stored provenance records.", "write `jetpack why <package>`.")
-    roots: pkg_resolve_roots()
-    if store_why_package(verification, roots, query) == {
+    query: parsed.positional.get(0) ?? return status_errors.cli_status_error(theme, json_output, "why", "E1274", "why needs a package name", "`jetpack why` reads the package's environment request and stored provenance records.", "write `jetpack why <package>`.")
+    roots: hangar_roots.pkg_resolve_roots()
+    if package_why.store_why_package(verification, roots, query) == {
         .Ok(found) -> {
-            report: found ?? return cli_status_error(theme, json_output, "why", "E1274", "no stored package record for `{query}`", "`jetpack why` can answer only packages with a realized StoreEntry or recorded build attempt.", "realize `{query}` first, then rerun `jetpack why {query}`.")
-            if json_output { print(report.to_json() !! return cli_status_encoding_error(err)) } else {
+            report: found ?? return status_errors.cli_status_error(theme, json_output, "why", "E1274", "no stored package record for `{query}`", "`jetpack why` can answer only packages with a realized StoreEntry or recorded build attempt.", "realize `{query}` first, then rerun `jetpack why {query}`.")
+            if json_output { print(report.to_json() !! return status_errors.cli_status_encoding_error(err)) } else {
                 ^stdout_handle: term.stdout()
                 stdout_handle.write(report.text()).drop("why output is best-effort")
             }
-            EXIT_OK
+            exit_codes.EXIT_OK
         }
-        .Err(error) -> cli_status_error(theme, json_output, "why", "E1274", "couldn't read package provenance", error.message(), "repair the Hangar provenance records, then retry the explanation.")
+        .Err(error) -> status_errors.cli_status_error(theme, json_output, "why", "E1274", "couldn't read package provenance", error.message(), "repair the Hangar provenance records, then retry the explanation.")
     }
 }

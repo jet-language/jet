@@ -7,19 +7,14 @@ use {
     ahead_files: core.files
     ahead_sys: core.sys
     ahead_process: core.process
-    jet_driver.[
-        JetDriverAuthorizedSourceFile,
-        JetDriverAuthorizedSourceRoot,
-        JetDriverAuthorizedSourceSnapshot,
-        JetDriverCompileMode,
-        JetDriverCompileRequest,
-        JetDriverCoreSource,
-        jet_driver_has_errors,
-        jet_driver_lowering_inputs,
-    ]
-    jet_cli.[jet_cli_driver_request, jet_cli_native_session_at]
-    jet_foundation.[CompilerTraceSink]
-    jet_sema.[SchemaSnapshots]
+    shared4: jet_driver.shared4
+    shared5: jet_cli.shared5
+    trace_mod: jet_foundation.trace
+    shared3: jet_sema.shared3
+}
+use {
+    pipeline: jet_driver.pipeline
+    request_mod: jet_cli.request
 }
 
 // A trace sink that appends each span's open and close, each counter and
@@ -27,7 +22,7 @@ use {
 AheadTrace: struct {
     path: String,
 
-    impl CompilerTraceSink {
+    impl trace_mod.CompilerTraceSink {
         begin: fn(self, name: String, detail: String, index: Int, total: Int) -[FS, Time]> {
             ahead_files.append_all(self.path, "> {name} {detail} ({index}/{total})\n") !! panic("cannot write the trace: {err:Debug}")
         }
@@ -51,7 +46,7 @@ AheadTrace: struct {
     }
 }
 
-ahead_sink: fn(trace: ^^AheadTrace) -> CompilerTraceSink { trace.move() }
+ahead_sink: fn(trace: ^^AheadTrace) -> trace_mod.CompilerTraceSink { trace.move() }
 
 // The compiler under test, never this test binary, owns the runtime pack
 // the local values run on.
@@ -87,22 +82,22 @@ AHEAD_READS_SOURCE: "square: fn(n: Int) -> Int {{\n    n * n\n}}\n\nNINE: #run s
 
 // The request that compiles `source` on `threads` compiler threads, its
 // trace going to `path`.
-ahead_request: fn(path: String, source: String, threads: Int) -> JetDriverCompileRequest {
-    snapshot: JetDriverAuthorizedSourceSnapshot{
-        roots: [JetDriverAuthorizedSourceRoot]{
-            JetDriverAuthorizedSourceRoot{
+ahead_request: fn(path: String, source: String, threads: Int) -> shared4.CompileRequest {
+    snapshot: shared4.AuthorizedSourceSnapshot{
+        roots: [shared4.AuthorizedSourceRoot]{
+            shared4.AuthorizedSourceRoot{
                 canonical_path: "/local-values-ahead",
                 identity: "local-values-ahead-root",
                 allow_hardlinks: false,
-                files: [JetDriverAuthorizedSourceFile]{JetDriverAuthorizedSourceFile{path: "/local-values-ahead/main.jet", relative_path: "main.jet", identity: "local-values-ahead-file", source: source.copy()}},
+                files: [shared4.AuthorizedSourceFile]{shared4.AuthorizedSourceFile{path: "/local-values-ahead/main.jet", relative_path: "main.jet", identity: "local-values-ahead-file", source: source.copy()}},
             },
         },
         entry_root_identity: "local-values-ahead-root",
         entry_path: "/local-values-ahead/main.jet",
     }
-    ^request: jet_cli_driver_request(snapshot, [JetDriverCoreSource]{}, Val(threads), JetDriverCompileMode.Program)
-    request.schema_snapshots = Val(SchemaSnapshots{})
-    request.eval_config.native = Val(jet_cli_native_session_at(ahead_runtime_dir()) ?? panic("the compiler under test has no runtime pack"))
+    ^request: shared5.driver_request(snapshot, [shared4.CoreSource]{}, Val(threads), shared4.CompileMode.Program)
+    request.schema_snapshots = Val(shared3.Snapshots{})
+    request.eval_config.native = Val(request_mod.native_session_at(ahead_runtime_dir()) ?? panic("the compiler under test has no runtime pack"))
     request.trace_sink = Val(ahead_sink(AheadTrace{path: path.copy()}))
     request
 }
@@ -160,10 +155,10 @@ ahead_compile_on: fn(path: String, source: String, verify: Bool, threads: Int) -
     ahead_files.write(path, "") !! panic("cannot start the trace: {err:Debug}")
     ^request: ahead_request(path, source, threads)
     request.recheck_verify = verify
-    front: jet_driver_lowering_inputs(request, None)!
+    front: pipeline.lowering_inputs(request, None)!
     trace: ahead_files.read(path) !! panic("cannot read the trace: {err:Debug}")
     problems: [loop diagnostic in front.compile.diagnostics { "{diagnostic.code} {diagnostic.what}" }]
-    assert(front.compile.complete && front.compile.internal_problem == None && !jet_driver_has_errors(front.compile.diagnostics) && front.inputs != None, "recheck_verify {verify}: the program did not compile: {front.compile.internal_problem:Debug} {problems:Debug}")
+    assert(front.compile.complete && front.compile.internal_problem == None && !shared4.has_errors2(front.compile.diagnostics) && front.inputs != None, "recheck_verify {verify}: the program did not compile: {front.compile.internal_problem:Debug} {problems:Debug}")
     assert(trace.contains("counters.sema.local_values_spliced = "), "recheck_verify {verify}: the local values did not land:\n{trace}")
     assert(!trace.contains("counters.sema.local_values_refused"), "recheck_verify {verify}: a pass fell back to the full recheck:\n{trace}")
     trace

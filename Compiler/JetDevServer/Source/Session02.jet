@@ -2,31 +2,38 @@
 // JSON views and the request helpers they share.
 use {
     session_view_time: core.time
-    jet_foundation.[foundation_json_integer, foundation_json_quote, foundation_parse_protocol_json, foundation_parse_protocol_json_with_limit, jettrace_has_control]
+    protocol_json: jet_foundation.protocol_json
+}
+use {
+    eligibility
+    json_mod: jet_foundation.json
+    session_recording
+    shared.[ResidentDevSession]
+    shared5: jet_foundation.shared5
 }
 
 impl ResidentDevSession {
     publish_session_state: fn(^self, state_name: String, code: String, diagnostic: String) {
         lifecycle: session_lifecycle_state(state_name)
-        now: session_unix_ms()
+        now: shared.session_unix_ms()
         self.devtools.set_lifecycle(lifecycle)
-        self.devtools.set_freshness(if lifecycle == .Ready { JetDevtoolsFreshnessFact.fresh(now) } else { JetDevtoolsFreshnessFact.stale(now) })
+        self.devtools.set_freshness(if lifecycle == .Ready { shared.JetDevtoolsFreshnessFact.fresh(now) } else { shared.JetDevtoolsFreshnessFact.stale(now) })
         fields: "{{\"state\":{session_json_value(state_name)},\"code\":{session_json_value(code)},\"diagnostic\":{session_json_value(diagnostic)}}}"
-        if JetDevtoolsEvent.from_parts(now, "devserver", "state", "session", fields) == .Ok(event) {
+        if shared.JetDevtoolsEvent.from_parts(now, "devserver", "state", "session", fields) == .Ok(event) {
             self.push_devtools_event(^^event).drop("a refused state event leaves the lifecycle fact already set")
         }
     }
 
     // Records `event` under the sequence the envelope assigns next, then
     // appends it; the live cursor follows the recording's tail.
-    push_devtools_event: fn(^self, event: ^^JetDevtoolsEvent) -> Int Err! {
+    push_devtools_event: fn(^self, event: ^^shared.JetDevtoolsEvent) -> Int Err! {
         sequence: self.devtools.next_sequence
         if self.recording == .Val(current) {
             ^state: current.copy()
-            recorded: SessionEvent.new(sequence, event.timestamp_ms, event.source(), event.kind(), event.entity(), event.fields_json(), event.payload_json()) !! return Err("{err}")
+            recorded: session_recording.SessionEvent.new(sequence, event.timestamp_ms, event.source(), event.kind(), event.entity(), event.fields_json(), event.payload_json()) !! return Err("{err}")
             _: state.recording.append_event(^^recorded) !! return Err("{err}")
-            state.cursor = ReplayCursor{identity: state.recording.identity.copy(), generation: state.recording.generation, position: state.recording.events.len(), sequence: state.recording.last_retained_sequence()}
-            state.checkpoints = [String:SessionCheckpoint]{}
+            state.cursor = session_recording.ReplayCursor{identity: state.recording.identity.copy(), generation: state.recording.generation, position: state.recording.events.len(), sequence: state.recording.last_retained_sequence()}
+            state.checkpoints = [String:session_recording.SessionCheckpoint]{}
             self.recording = Val(state)
         }
         Ok(self.devtools.push(^^event))
@@ -41,10 +48,10 @@ impl ResidentDevSession {
     }
 
     remember_last_good_view: fn(^self, kind: String, source_id: String, revision: String, payload: String) {
-        if !(kind == "graph" || kind == "debugger" || kind == "runtime") || revision == "" || payload == "" || payload.bytes().len() > SESSION_MAX_RETAINED_VIEW_BYTES {
+        if !(kind == "graph" || kind == "debugger" || kind == "runtime") || revision == "" || payload == "" || payload.bytes().len() > shared.MAX_RETAINED_VIEW_BYTES {
             return
         }
-        self.last_good_views[kind] = RetainedView{revision: revision.copy(), source_id: source_id.copy(), payload: payload.copy()}
+        self.last_good_views[kind] = shared.RetainedView{revision: revision.copy(), source_id: source_id.copy(), payload: payload.copy()}
     }
 
     last_good_view: fn(self, kind: String, source_id: String) -> {revision: String, payload: String}? {
@@ -60,25 +67,25 @@ impl ResidentDevSession {
         self.select_project_source(session_request_string(request, "source_id"))
         self.observe_source(revision)
         if revision != "" { self.accepted_revision = revision.copy() }
-        self.push_receipt(Receipt{kind: if kind == "" { "source" } else { kind }, status: "accepted", before: session_request_string(request, "revision"), after: revision.copy(), client: session_request_string(request, "client_id"), output: session_request_string(request, "output"), live: None})
+        self.push_receipt(shared.Receipt{kind: if kind == "" { "source" } else { kind }, status: "accepted", before: session_request_string(request, "revision"), after: revision.copy(), client: session_request_string(request, "client_id"), output: session_request_string(request, "output"), live: None})
     }
 
     refuse_transaction: fn(^self, request: String, current_revision: String) {
         self.observe_source(current_revision)
-        self.push_receipt(Receipt{kind: session_request_string(request, "op"), status: "refused", before: session_request_string(request, "revision"), after: current_revision.copy(), client: session_request_string(request, "client_id"), output: session_request_string(request, "output"), live: None})
+        self.push_receipt(shared.Receipt{kind: session_request_string(request, "op"), status: "refused", before: session_request_string(request, "revision"), after: current_revision.copy(), client: session_request_string(request, "client_id"), output: session_request_string(request, "output"), live: None})
     }
 
     record_command: fn(^self, request: String) {
         action: session_request_string(request, "action_id")
         self.select_project_source(session_request_string(request, "source_id"))
         if action.contains("test") { self.test_state = "requested" }
-        self.push_receipt(Receipt{kind: if action == "" { "command" } else { action }, status: "requested", before: "", after: self.current_revision_text.copy(), client: session_request_string(request, "client_id"), output: self.selected_output_name.copy(), live: None})
+        self.push_receipt(shared.Receipt{kind: if action == "" { "command" } else { action }, status: "requested", before: "", after: self.current_revision_text.copy(), client: session_request_string(request, "client_id"), output: self.selected_output_name.copy(), live: None})
     }
 
     record_debug: fn(^self, request: String) {
         self.select_project_source(session_request_string(request, "source_id"))
         if session_request_bool(request, "stop") || session_request_string(request, "op") == "disconnect" {
-            self.debugger = DebuggerSnapshot.idle()
+            self.debugger = shared.DebuggerSnapshot.idle()
             self.clear_last_good_view("debugger")
             return
         }
@@ -104,7 +111,7 @@ impl ResidentDevSession {
             "stopped" -> "idle"
             else -> snapshot.state.copy()
         }
-        self.debugger = DebuggerSnapshot{state: state, session_id: snapshot.session_id.copy(), source_id: snapshot.source_id.copy(), revision: snapshot.revision.copy(), tier: snapshot.tier.copy()}
+        self.debugger = shared.DebuggerSnapshot{state: state, session_id: snapshot.session_id.copy(), source_id: snapshot.source_id.copy(), revision: snapshot.revision.copy(), tier: snapshot.tier.copy()}
         source_id: if snapshot.source_id == "" { session_request_string(request, "source_id") } else { snapshot.source_id.copy() }
         ^revision: snapshot.revision.copy()
         if revision == "" {
@@ -125,7 +132,7 @@ impl ResidentDevSession {
     }
 
     select_output: fn(^self, request: String) {
-        self.select_output_values(session_optional_fact(session_request_string(request, "output")), session_optional_fact(session_request_string(request, "target")))
+        self.select_output_values(shared.session_optional_fact(session_request_string(request, "output")), shared.session_optional_fact(session_request_string(request, "target")))
     }
 
     select_output_values: fn(^self, output: String?, target: String?) {
@@ -139,9 +146,9 @@ impl ResidentDevSession {
 
     id: fn(self) -> String { self.session_id.copy() }
 
-    selected_target: fn(self) -> String? { session_optional_fact(self.selected_target_name) }
+    selected_target: fn(self) -> String? { shared.session_optional_fact(self.selected_target_name) }
 
-    selected_output: fn(self) -> String? { session_optional_fact(self.selected_output_name) }
+    selected_output: fn(self) -> String? { shared.session_optional_fact(self.selected_output_name) }
 
     application_port: fn(self) -> Int { self.application_port_number }
 
@@ -169,7 +176,7 @@ impl ResidentDevSession {
         now: self.clock.elapsed_millis()
         ^clients: 0
         loop seen in self.clients.values() {
-            if now - seen <= SESSION_CLIENT_TTL_MS { clients += 1 }
+            if now - seen <= shared.CLIENT_TTL_MS { clients += 1 }
         }
         ^listener_entries: [String]{}
         if self.canvas_port_number != 0 {
@@ -193,19 +200,19 @@ impl ResidentDevSession {
         "{{{identity},{revisions},{run},{hosts}}}"
     }
 
-    push_receipt: fn(^self, receipt: ^^Receipt) {
+    push_receipt: fn(^self, receipt: ^^shared.Receipt) {
         self.receipts.push(^^receipt)
-        if self.receipts.len() > SESSION_MAX_RECEIPTS { _: self.receipts.remove(0, .Slot) }
+        if self.receipts.len() > shared.MAX_RECEIPTS { _: self.receipts.remove(0, .Slot) }
     }
 
     // Session teardown: the queued commands, receipts and browser controls go
     // with the session.
     clear_commands: fn(^self) {
         self.commands.clear()
-        self.browser_game_controls = [JetDevtoolsGameControlRequest]{}
+        self.browser_game_controls = [shared.JetDevtoolsGameControlRequest]{}
     }
 
-    scrub: fn(^self, sequence: Int) -> ReplayProjection Err! {
+    scrub: fn(^self, sequence: Int) -> session_recording.ReplayProjection Err! {
         ^state: self.recording.copy() ?? return Err(session_recording_unavailable())
         projection: state.cursor.seek(state.recording, sequence) !! return Err("{err}")
         self.recording = Val(state)
@@ -213,7 +220,7 @@ impl ResidentDevSession {
         Ok(projection)
     }
 
-    scrub_time: fn(^self, timestamp_ms: Int) -> ReplayProjection Err! {
+    scrub_time: fn(^self, timestamp_ms: Int) -> session_recording.ReplayProjection Err! {
         ^state: self.recording.copy() ?? return Err(session_recording_unavailable())
         projection: state.cursor.seek_time(state.recording, timestamp_ms) !! return Err("{err}")
         self.recording = Val(state)
@@ -222,7 +229,7 @@ impl ResidentDevSession {
     }
 
     // Replay steps forward only; a backward step is refused by the control.
-    step: fn(^self) -> ReplayProjection Err! {
+    step: fn(^self) -> session_recording.ReplayProjection Err! {
         ^state: self.recording.copy() ?? return Err(session_recording_unavailable())
         projection: state.cursor.step(state.recording, .Forward) !! return Err("{err}")
         self.recording = Val(state)
@@ -231,7 +238,7 @@ impl ResidentDevSession {
     }
 
     // Up to `count` forward steps; the tail stops the walk early.
-    skip: fn(^self, count: Int) -> ReplayProjection Err! {
+    skip: fn(^self, count: Int) -> session_recording.ReplayProjection Err! {
         ^state: self.recording.copy() ?? return Err(session_recording_unavailable())
         loop _ in 0..<count {
             if state.cursor.step(state.recording, .Forward) == .Err(_) { break }
@@ -242,20 +249,20 @@ impl ResidentDevSession {
         Ok(projection)
     }
 
-    checkpoint: fn(^self, name: String) -> SessionCheckpoint Err! {
+    checkpoint: fn(^self, name: String) -> session_recording.SessionCheckpoint Err! {
         session_validate_devtools_text(name, "checkpoint name")!
         ^state: self.recording.copy() ?? return Err(session_recording_unavailable())
         checkpoint: state.recording.checkpoint(state.cursor) !! return Err("{err}")
         state.checkpoints[name] = checkpoint
-        saved: state.checkpoints.get(name) ?? return Err("{RecordingError.CheckpointUnavailable}")
+        saved: state.checkpoints.get(name) ?? return Err("{session_recording.RecordingError.CheckpointUnavailable}")
         self.recording = Val(state)
         Ok(saved)
     }
 
-    restore: fn(^self, name: String) -> ReplayProjection Err! {
+    restore: fn(^self, name: String) -> session_recording.ReplayProjection Err! {
         session_validate_devtools_text(name, "checkpoint name")!
         ^state: self.recording.copy() ?? return Err(session_recording_unavailable())
-        checkpoint: state.checkpoints.get(name) ?? return Err("{RecordingError.CheckpointUnavailable}")
+        checkpoint: state.checkpoints.get(name) ?? return Err("{session_recording.RecordingError.CheckpointUnavailable}")
         state.cursor = state.recording.restore_checkpoint(checkpoint) !! return Err("{err}")
         projection: state.recording.projection(state.cursor) !! return Err("{err}")
         self.recording = Val(state)
@@ -263,7 +270,7 @@ impl ResidentDevSession {
         Ok(projection)
     }
 
-    divergence: fn(self) -> DevtoolsRecordingDivergence Err! {
+    divergence: fn(self) -> shared.DevtoolsRecordingDivergence Err! {
         state: self.recording ?? return Err(session_recording_unavailable())
         identity: state.recording.identity
         ^expected_sequence: Int?{None}
@@ -288,12 +295,12 @@ impl ResidentDevSession {
             state.recording.projection(state.cursor) == .Err(error) -> { reason = Val("{error}") }
         }
         truncation: state.recording.truncation()
-        Ok(DevtoolsRecordingDivergence{divergent: reason != None, reason: reason, identity: identity.copy(), expected_sequence: expected_sequence, actual_sequence: actual_sequence, retained_events: state.recording.events.len(), dropped_events: truncation.dropped_events, truncation: truncation})
+        Ok(shared.DevtoolsRecordingDivergence{divergent: reason != None, reason: reason, identity: identity.copy(), expected_sequence: expected_sequence, actual_sequence: actual_sequence, retained_events: state.recording.events.len(), dropped_events: truncation.dropped_events, truncation: truncation})
     }
 
     recording_control: fn(^self, payload: String) -> String Err! {
-        root: foundation_parse_protocol_json_with_limit(payload, JET_DEVTOOLS_MAX_ENVELOPE_BYTES) ?? return Err("recording control must be valid bounded JSON")
-        object: recording_object_fields(root) ?? return Err("recording control must be a JSON object")
+        root: protocol_json.parse_protocol_json_with_limit(payload, shared.JET_DEVTOOLS_MAX_ENVELOPE_BYTES) ?? return Err("recording control must be valid bounded JSON")
+        object: session_recording.recording_object_fields(root) ?? return Err("recording control must be a JSON object")
         ^operation: session_field_text(object, "op")
         if operation == None { operation = session_field_text(object, "action") }
         op: operation ?? return Err("recording control must include string op")
@@ -335,7 +342,7 @@ impl ResidentDevSession {
     }
 
     recording_json: fn(self) -> String {
-        ^divergence: DevtoolsRecordingDivergence?{None}
+        ^divergence: shared.DevtoolsRecordingDivergence?{None}
         if self.divergence() == .Ok(found) { divergence = Val(found) }
         state: self.recording ?? return session_recording_unavailable_json(self.session_id, "source/build identity is unavailable")
         projection: state.recording.projection(state.cursor) !! return session_recording_unavailable_json(self.session_id, "{err}")
@@ -343,14 +350,14 @@ impl ResidentDevSession {
     }
 
     set_devtools_source_identity: fn(^self, source_id: String?, build_id: String?, revision: String?, world_id: String?) Err! {
-        ^recording_identity: SessionRecordingIdentity?{None}
+        ^recording_identity: session_recording.RecordingIdentity?{None}
         if source_id == .Val(source) {
             if build_id == .Val(build) {
-                identity: SessionRecordingIdentity.new(source, build) !! return Err("{err}")
+                identity: session_recording.RecordingIdentity.new(source, build) !! return Err("{err}")
                 recording_identity = Val(identity)
             }
         }
-        self.devtools.set_source_identity(Val(JetDevtoolsSourceIdentityFact{source_id: source_id.copy(), build_id: build_id.copy(), revision: revision.copy(), world_id: world_id.copy()}))!
+        self.devtools.set_source_identity(Val(shared.JetDevtoolsSourceIdentityFact{source_id: source_id.copy(), build_id: build_id.copy(), revision: revision.copy(), world_id: world_id.copy()}))!
         first_sequence: self.devtools.next_sequence
         self.set_recording_identity(recording_identity, Val(first_sequence))!
         Ok()
@@ -358,7 +365,7 @@ impl ResidentDevSession {
 
     // A new source/build identity starts a new recording; the same identity
     // keeps the one already running.
-    set_recording_identity: fn(^self, identity: SessionRecordingIdentity?, first_sequence: Int?) Err! {
+    set_recording_identity: fn(^self, identity: session_recording.RecordingIdentity?, first_sequence: Int?) Err! {
         wanted: identity.copy() ?? {
             self.recording = None
             return Ok()
@@ -366,21 +373,21 @@ impl ResidentDevSession {
         if self.recording == .Val(state) {
             if state.recording.identity.matches(wanted) { return Ok() }
         }
-        recording: SessionRecording.new(wanted) !! return Err("{err}")
-        self.recording = Val(ResidentRecordingState.new(recording, first_sequence))
+        recording: session_recording.SessionRecording.new(wanted) !! return Err("{err}")
+        self.recording = Val(shared.ResidentRecordingState.new(recording, first_sequence))
         Ok()
     }
 
     set_devtools_selection: fn(^self, request: String) Err! {
-        root: foundation_parse_protocol_json(request) ?? return Err("devtools selection must be valid JSON")
-        object: recording_object_fields(root) ?? return Err("devtools selection must be an object")
+        root: protocol_json.parse_protocol_json(request) ?? return Err("devtools selection must be valid JSON")
+        object: session_recording.recording_object_fields(root) ?? return Err("devtools selection must be an object")
         ^nested: [{key: String, value: Dyn}]{}
         ^clear: false
-        if recording_lookup(object, "selection") == .Val(selection) {
+        if session_recording.recording_lookup(object, "selection") == .Val(selection) {
             if selection == .Null { clear = true }
-            if recording_object_fields(selection) == .Val(fields) { nested = fields }
+            if session_recording.recording_object_fields(selection) == .Val(fields) { nested = fields }
         }
-        if recording_lookup(object, "clear") == .Val(value) {
+        if session_recording.recording_lookup(object, "clear") == .Val(value) {
             if value == .Bool(flag) {
                 if flag { clear = true }
             }
@@ -417,28 +424,28 @@ impl ResidentDevSession {
                     if panel_id == None { selected_panel = prior.panel_id.copy() }
                     if item_key == None { selected_item = prior.item_key.copy() }
                 }
-                self.devtools.set_selection(Val(JetDevtoolsSelection.new(selected_panel, selected_item)))
+                self.devtools.set_selection(Val(shared.JetDevtoolsSelection.new(selected_panel, selected_item)))
             }
         }
         panel_json: if clear { "null" } else { session_optional_json(panel_id) }
         item_json: if clear { "null" } else { session_optional_json(item_key) }
-        event: JetDevtoolsEvent.from_parts(session_unix_ms(), origin, "Selection", "session", "{{\"panel_id\":{panel_json},\"item_key\":{item_json},\"cleared\":{clear}}}")!
+        event: shared.JetDevtoolsEvent.from_parts(shared.session_unix_ms(), origin, "Selection", "session", "{{\"panel_id\":{panel_json},\"item_key\":{item_json},\"cleared\":{clear}}}")!
         _: self.push_devtools_event(^^event)!
         Ok()
     }
 
     set_devtools_cursor: fn(^self, request: String) Err! {
-        root: foundation_parse_protocol_json(request) ?? return Err("devtools cursor must be valid JSON")
-        object: recording_object_fields(root) ?? return Err("devtools cursor must be an object")
+        root: protocol_json.parse_protocol_json(request) ?? return Err("devtools cursor must be valid JSON")
+        object: session_recording.recording_object_fields(root) ?? return Err("devtools cursor must be an object")
         origin: session_field_text(object, "origin") ?? "host"
         session_validate_devtools_text(origin, "cursor origin")!
-        ^cursor_value: recording_lookup(object, "cursor")
-        if cursor_value == None { cursor_value = recording_lookup(object, "sequence") }
+        ^cursor_value: session_recording.recording_lookup(object, "cursor")
+        if cursor_value == None { cursor_value = session_recording.recording_lookup(object, "sequence") }
         ^sequence: Int?{None}
         if cursor_value == .Val(value) {
             ^target: value.copy()
-            if recording_object_fields(value) == .Val(entries) {
-                target = recording_lookup(entries, "sequence") ?? return Err("devtools cursor must be a sequence")
+            if session_recording.recording_object_fields(value) == .Val(entries) {
+                target = session_recording.recording_lookup(entries, "sequence") ?? return Err("devtools cursor must be a sequence")
             }
             if !(target == .Null) {
                 sequence = Val(session_count(target) ?? return Err("devtools cursor must be a sequence"))
@@ -446,39 +453,32 @@ impl ResidentDevSession {
         }
         self.devtools.set_cursor(sequence)
         sequence_json: if sequence == .Val(number) { "{number}" } else { "null" }
-        event: JetDevtoolsEvent.from_parts(session_unix_ms(), origin, "Cursor", "session", "{{\"sequence\":{sequence_json}}}")!
+        event: shared.JetDevtoolsEvent.from_parts(shared.session_unix_ms(), origin, "Cursor", "session", "{{\"sequence\":{sequence_json}}}")!
         _: self.push_devtools_event(^^event)!
         Ok()
     }
 }
 
-impl ResidentDevSession.RecordIndexCaptureSink {
-    Error: CaptureSinkError,
+impl ResidentDevSession.eligibility.RecordIndexCaptureSink {
+    Error: shared.CaptureSinkError,
 
     // A skipped capture keeps its skip inside the start fact's eligibility.
-    record_capture_start: fn(^self, fact: ^^CaptureStartFact) CaptureSinkError! {
+    record_capture_start: fn(^self, fact: ^^eligibility.CaptureStartFact) shared.CaptureSinkError! {
         self.validate_capture_identity(fact.identity)!
-        self.capture_fact_list.push(CaptureSessionFact.Start{fact: fact.move()})
+        self.capture_fact_list.push(shared.CaptureSessionFact.Start{fact: fact.move()})
         self.trim_capture_facts()
         Ok()
     }
 
-    record_capture_fault: fn(^self, fact: ^^CaptureFaultFact) CaptureSinkError! {
+    record_capture_fault: fn(^self, fact: ^^eligibility.CaptureFaultFact) shared.CaptureSinkError! {
         self.validate_capture_identity(fact.identity)!
-        self.capture_fact_list.push(CaptureSessionFact.Fault{fact: fact.move()})
+        self.capture_fact_list.push(shared.CaptureSessionFact.Fault{fact: fact.move()})
         self.trim_capture_facts()
         Ok()
     }
 }
 
-session_unix_ms: fn() -> Int { session_view_time.unix_ns() /% 1000000 }
-
-session_optional_fact: fn(value: String) -> String? {
-    if value == "" { return None }
-    Val(value)
-}
-
-session_lifecycle_state: fn(value: String) -> JetDevtoolsLifecycleState {
+session_lifecycle_state: fn(value: String) -> shared.JetDevtoolsLifecycleState {
     if value == {
         "starting" -> .Starting
         "building" -> .Building
@@ -489,18 +489,10 @@ session_lifecycle_state: fn(value: String) -> JetDevtoolsLifecycleState {
     }
 }
 
-session_client_id_is_valid: fn(client: String) -> Bool {
-    client != "" && client.bytes().len() <= SESSION_MAX_CLIENT_ID && !jettrace_has_control(client)
-}
-
-session_lineage_part: fn(value: String) -> Bool {
-    value != "" && !jettrace_has_control(value)
-}
-
 // Empty text is absent: it renders as JSON null.
 session_json_value: fn(value: String) -> String {
     if value == "" { return "null" }
-    foundation_json_quote(value)
+    json_mod.quote2(value)
 }
 
 session_optional_json: fn(value: String?) -> String {
@@ -513,19 +505,19 @@ session_optional_int_json: fn(value: Int?) -> String {
     "null"
 }
 
-session_live_value_fact_json: fn(value: LiveValueFact) -> String {
+session_live_value_fact_json: fn(value: shared.LiveValueFact) -> String {
     "{{\"value_id\":{session_json_value(value.value_id)},\"type_identity\":{session_json_value(value.type_identity)},\"disposition\":{session_json_value(value.disposition)},\"reason\":{session_json_value(value.reason)}}}"
 }
 
-session_live_receipt_json: fn(receipt: LiveReceipt) -> String {
+session_live_receipt_json: fn(receipt: shared.LiveReceipt) -> String {
     ^values: [String]{}
     loop value in receipt.values { values.push(session_live_value_fact_json(value)) }
     lineage: receipt.lineage
     "{{\"protocol\":{session_json_value(lineage.protocol)},\"session_id\":{session_json_value(lineage.session_id)},\"source_id\":{session_json_value(lineage.source_id)},\"build_id\":{session_json_value(lineage.build_id)},\"revision\":{session_json_value(lineage.revision)},\"world_id\":{session_json_value(lineage.world_id)},\"values\":[{values.join(",")}]}}"
 }
 
-session_retained_view_json: fn(view: RetainedView?) -> String {
-    retained: view.copy() ?? RetainedView{revision: "", source_id: "", payload: ""}
+session_retained_view_json: fn(view: shared.RetainedView?) -> String {
+    retained: view.copy() ?? shared.RetainedView{revision: "", source_id: "", payload: ""}
     "{{\"revision\":{session_json_value(retained.revision)},\"source_id\":{session_json_value(retained.source_id)},\"payload\":{session_json_value(retained.payload)}}}"
 }
 
@@ -534,10 +526,10 @@ session_recording_unavailable: fn() -> String {
 }
 
 session_recording_unavailable_json: fn(session_id: String, reason: String) -> String {
-    "{{\"protocol\":{session_json_value(JET_DEVTOOLS_PROTOCOL)},\"session_id\":{session_json_value(session_id)},\"kind\":\"session.recording\",\"available\":false,\"reason\":{session_json_value(reason)},\"events\":[],\"cursor\":null,\"divergence\":null}}"
+    "{{\"protocol\":{session_json_value(shared.JET_DEVTOOLS_PROTOCOL)},\"session_id\":{session_json_value(session_id)},\"kind\":\"session.recording\",\"available\":false,\"reason\":{session_json_value(reason)},\"events\":[],\"cursor\":null,\"divergence\":null}}"
 }
 
-session_recording_json_for_state: fn(session_id: String, state: ResidentRecordingState, projection: ReplayProjection, divergence: DevtoolsRecordingDivergence?) -> String {
+session_recording_json_for_state: fn(session_id: String, state: shared.ResidentRecordingState, projection: session_recording.ReplayProjection, divergence: shared.DevtoolsRecordingDivergence?) -> String {
     identity: state.recording.identity
     ^events: [String]{}
     loop event in state.recording.events { events.push(session_recording_event_json(event)) }
@@ -547,26 +539,26 @@ session_recording_json_for_state: fn(session_id: String, state: ResidentRecordin
     current_event: if projection.event == .Val(event) { session_recording_event_json(event) } else { "null" }
     truncation: state.recording.truncation()
     divergence_json: if divergence == .Val(found) { session_recording_divergence_json(found) } else { "null" }
-    head: "\"protocol\":{session_json_value(JET_DEVTOOLS_PROTOCOL)},\"session_id\":{session_json_value(session_id)},\"kind\":\"session.recording\",\"available\":true,\"identity\":{{\"source_id\":{session_json_value(identity.source_id)},\"build_id\":{session_json_value(identity.build_id)}}},\"events\":[{events.join(",")}]"
+    head: "\"protocol\":{session_json_value(shared.JET_DEVTOOLS_PROTOCOL)},\"session_id\":{session_json_value(session_id)},\"kind\":\"session.recording\",\"available\":true,\"identity\":{{\"source_id\":{session_json_value(identity.source_id)},\"build_id\":{session_json_value(identity.build_id)}}},\"events\":[{events.join(",")}]"
     limits: "\"truncation\":{{\"event_limit\":{truncation.event_limit},\"byte_limit\":{truncation.byte_limit},\"retained_events\":{truncation.retained_events},\"retained_bytes\":{truncation.retained_bytes},\"dropped_events\":{truncation.dropped_events},\"dropped_bytes\":{truncation.dropped_bytes},\"event_limit_reached\":{truncation.event_limit_reached},\"byte_limit_reached\":{truncation.byte_limit_reached},\"first_dropped_sequence\":{session_optional_int_json(truncation.first_dropped_sequence)},\"last_dropped_sequence\":{session_optional_int_json(truncation.last_dropped_sequence)},\"first_retained_sequence\":{session_optional_int_json(truncation.first_retained_sequence)},\"last_retained_sequence\":{session_optional_int_json(truncation.last_retained_sequence)}}}"
     cursor: "\"cursor\":{{\"identity\":{{\"source_id\":{session_json_value(projection.identity.source_id)},\"build_id\":{session_json_value(projection.identity.build_id)}}},\"generation\":{state.cursor.generation},\"position\":{projection.position},\"sequence\":{session_optional_int_json(projection.sequence)},\"timestamp_ms\":{session_optional_int_json(projection.timestamp_ms)},\"previous_sequence\":{session_optional_int_json(projection.previous_sequence)},\"next_sequence\":{session_optional_int_json(projection.next_sequence)},\"event\":{current_event}}}"
     "{{{head},{limits},{cursor},\"checkpoints\":[{checkpoints.join(",")}],\"divergence\":{divergence_json}}}"
 }
 
-session_recording_event_json: fn(event: SessionEvent) -> String {
+session_recording_event_json: fn(event: session_recording.SessionEvent) -> String {
     "{{\"sequence\":{event.sequence},\"timestamp_ms\":{event.timestamp_ms},\"source\":{session_json_value(event.source)},\"kind\":{session_json_value(event.kind)},\"entity\":{session_json_value(event.entity)},\"fields\":{event.fields_json},\"payload\":{event.payload_json ?? "null"}}}"
 }
 
-session_recording_checkpoint_json: fn(name: String, checkpoint: SessionCheckpoint) -> String {
+session_recording_checkpoint_json: fn(name: String, checkpoint: session_recording.SessionCheckpoint) -> String {
     "{{\"name\":{session_json_value(name)},\"identity\":{{\"source_id\":{session_json_value(checkpoint.identity.source_id)},\"build_id\":{session_json_value(checkpoint.identity.build_id)}}},\"generation\":{checkpoint.generation},\"position\":{checkpoint.position},\"sequence\":{session_optional_int_json(checkpoint.sequence)},\"timestamp_ms\":{session_optional_int_json(checkpoint.timestamp_ms)}}}"
 }
 
-session_recording_divergence_json: fn(divergence: DevtoolsRecordingDivergence) -> String {
+session_recording_divergence_json: fn(divergence: shared.DevtoolsRecordingDivergence) -> String {
     "{{\"divergent\":{divergence.divergent},\"reason\":{session_optional_json(divergence.reason)},\"expected_sequence\":{session_optional_int_json(divergence.expected_sequence)},\"actual_sequence\":{session_optional_int_json(divergence.actual_sequence)},\"retained_events\":{divergence.retained_events},\"dropped_events\":{divergence.dropped_events}}}"
 }
 
 session_validate_devtools_text: fn(value: String, label: String) Err! {
-    if value == "" || value.bytes().len() > JET_DEVTOOLS_MAX_TEXT_BYTES || jettrace_has_control(value) {
+    if value == "" || value.bytes().len() > shared.JET_DEVTOOLS_MAX_TEXT_BYTES || shared5.jettrace_has_control(value) {
         return Err("devtools {label} is empty, too long, or contains control text")
     }
     Ok()
@@ -574,18 +566,18 @@ session_validate_devtools_text: fn(value: String, label: String) Err! {
 
 // A non-negative exact JSON integer.
 session_count: fn(value: Dyn) -> Int? {
-    number: foundation_json_integer(value) ?? return None
+    number: protocol_json.json_integer(value) ?? return None
     if number < 0 { return None }
     Val(number)
 }
 
 session_field_text: fn(fields: [{key: String, value: Dyn}], key: String) -> String? {
-    value: recording_lookup(fields, key) ?? return None
-    recording_text(value)
+    value: session_recording.recording_lookup(fields, key) ?? return None
+    session_recording.recording_text(value)
 }
 
 session_field_count: fn(fields: [{key: String, value: Dyn}], key: String) -> Int? {
-    value: recording_lookup(fields, key) ?? return None
+    value: session_recording.recording_lookup(fields, key) ?? return None
     session_count(value)
 }
 
@@ -596,26 +588,26 @@ session_selection_field: fn(fields: [{key: String, value: Dyn}], nested: [{key: 
 }
 
 session_request_string: fn(text: String, key: String) -> String {
-    root: foundation_parse_protocol_json(text) ?? return ""
-    fields: recording_object_fields(root) ?? return ""
+    root: protocol_json.parse_protocol_json(text) ?? return ""
+    fields: session_recording.recording_object_fields(root) ?? return ""
     session_field_text(fields, key) ?? ""
 }
 
 session_request_bool: fn(text: String, key: String) -> Bool {
-    root: foundation_parse_protocol_json(text) ?? return false
-    fields: recording_object_fields(root) ?? return false
-    value: recording_lookup(fields, key) ?? return false
+    root: protocol_json.parse_protocol_json(text) ?? return false
+    fields: session_recording.recording_object_fields(root) ?? return false
+    value: session_recording.recording_lookup(fields, key) ?? return false
     value == .Bool(true)
 }
 
 // The first string `key` anywhere in the JSON tree, depth first.
 session_json_string_any: fn(text: String, key: String) -> String? {
-    root: foundation_parse_protocol_json(text) ?? return None
+    root: protocol_json.parse_protocol_json(text) ?? return None
     session_find_string(root, key)
 }
 
 session_find_string: fn(value: Dyn, key: String) -> String? {
-    if recording_object_fields(value) == .Val(fields) {
+    if session_recording.recording_object_fields(value) == .Val(fields) {
         if session_field_text(fields, key) == .Val(found) { return Val(found) }
         loop field in fields {
             if session_find_string(field.value, key) == .Val(found) { return Val(found) }
@@ -631,16 +623,16 @@ session_find_string: fn(value: Dyn, key: String) -> String? {
 }
 
 // The first object whose `id` names a Canvas debug session.
-session_find_debugger_snapshot: fn(text: String) -> DebuggerSnapshot? {
-    root: foundation_parse_protocol_json(text) ?? return None
+session_find_debugger_snapshot: fn(text: String) -> shared.DebuggerSnapshot? {
+    root: protocol_json.parse_protocol_json(text) ?? return None
     session_find_debugger(root)
 }
 
-session_find_debugger: fn(value: Dyn) -> DebuggerSnapshot? {
-    if recording_object_fields(value) == .Val(fields) {
+session_find_debugger: fn(value: Dyn) -> shared.DebuggerSnapshot? {
+    if session_recording.recording_object_fields(value) == .Val(fields) {
         if session_field_text(fields, "id") == .Val(session_id) {
             if session_id.starts_with("canvas-debug-") {
-                return Val(DebuggerSnapshot{state: session_field_text(fields, "state") ?? "", session_id: session_id, source_id: session_field_text(fields, "source_id") ?? "", revision: session_field_text(fields, "revision") ?? "", tier: session_field_text(fields, "tier") ?? ""})
+                return Val(shared.DebuggerSnapshot{state: session_field_text(fields, "state") ?? "", session_id: session_id, source_id: session_field_text(fields, "source_id") ?? "", revision: session_field_text(fields, "revision") ?? "", tier: session_field_text(fields, "tier") ?? ""})
             }
         }
         loop field in fields {
@@ -654,4 +646,21 @@ session_find_debugger: fn(value: Dyn) -> DebuggerSnapshot? {
         }
     }
     None
+}
+
+shared: module {
+session_unix_ms: fn() -> Int { session_view_time.unix_ns() /% 1000000 }
+
+session_optional_fact: fn(value: String) -> String? {
+    if value == "" { return None }
+    Val(value)
+}
+
+session_client_id_is_valid: fn(client: String) -> Bool {
+    client != "" && client.bytes().len() <= MAX_CLIENT_ID && !shared5.jettrace_has_control(client)
+}
+
+session_lineage_part: fn(value: String) -> Bool {
+    value != "" && !shared5.jettrace_has_control(value)
+}
 }

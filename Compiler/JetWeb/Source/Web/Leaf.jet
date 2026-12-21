@@ -7,376 +7,380 @@
 // read-modify-write. Calls through a code address are `call_indirect`
 // through the module table.
 use {
-    jet_foundation.[Type, TYPE_ID_U64]
-    jet_ir.[IRFunction, IRModule, IRSlotKind, ir_function_new, ir_intern_name, ir_module_new, ir_name, ir_slot, ir_stop_attention, ir_stop_routine, ir_type_row]
+    foundation: jet_foundation.common
+    shared3: jet_ir.shared3
+}
+use {
+    emit
+    encode
 }
 
 // The host's system call: number and six arguments.
-WEB_SYSCALL_SIG: "lllllll:l"
+SYSCALL_SIG: "lllllll:l"
 
-web_host_syscall: fn(e: ^WebEmitter, st: ^WebState) {
-    web_call(^e, web_ref(^st, "host", "syscall", WEB_SYSCALL_SIG))
+host_syscall: fn(e: ^emit.Emitter, st: ^emit.State) {
+    emit.call2(^e, emit.ref2(^st, "host", "syscall", SYSCALL_SIG))
 }
 
 // The host's fiber switch: the save word's and the target's addresses; its
 // result is always 0.
-WEB_SWITCH_SIG: "ll:l"
+SWITCH_SIG: "ll:l"
 
 // ^t3: the scratch bytes' address.
-web_scratch: fn(e: ^WebEmitter) {
-    web_global_get(^e, WEB_GLOBAL_SP)
-    web_i64(^e, WEB_SCRATCH)
-    web_op(^e, 0x7d)
+scratch2: fn(e: ^emit.Emitter) {
+    emit.global_get(^e, emit.GLOBAL_SP)
+    emit.i64(^e, emit.SCRATCH)
+    emit.op2(^e, 0x7d)
     scratch: e.t3
-    web_set(^e, scratch)
+    emit.set(^e, scratch)
 }
 
 // Pushes local `local` (an i64 address) as an i32 address.
-web_at: fn(e: ^WebEmitter, local: Int) {
-    web_get(^e, local)
-    web_wrap(^e)
+at2: fn(e: ^emit.Emitter, local: Int) {
+    emit.get(^e, local)
+    emit.wrap(^e)
 }
 
 // Scratch word `offset` := local `local`.
-web_scratch_put: fn(e: ^WebEmitter, offset: Int, local: Int) {
+scratch_put: fn(e: ^emit.Emitter, offset: Int, local: Int) {
     scratch: e.t3
-    web_at(^e, scratch)
-    web_get(^e, local)
-    web_mem(^e, 0x37, offset)
+    at2(^e, scratch)
+    emit.get(^e, local)
+    emit.mem(^e, 0x37, offset)
 }
 
 // Pushes `count` zero arguments.
-web_zeros: fn(e: ^WebEmitter, count: Int) {
-    loop _ in 0..<count { web_i64(^e, 0) }
+zeros: fn(e: ^emit.Emitter, count: Int) {
+    loop _ in 0..<count { emit.i64(^e, 0) }
 }
 
 // Pushes `old` := the word at local `address` and leaves it in t0.
-web_read_old: fn(e: ^WebEmitter, address: Int) {
-    web_at(^e, address)
-    web_mem(^e, 0x29, 0)
+read_old: fn(e: ^emit.Emitter, address: Int) {
+    at2(^e, address)
+    emit.mem(^e, 0x29, 0)
     old: e.t0
-    web_set(^e, old)
+    emit.set(^e, old)
 }
 
 // Leaves `old` := the 4-byte word at local `address`, zero-extended
 // (i64.load32_u), in t0.
-web_read_old_u32: fn(e: ^WebEmitter, address: Int) {
-    web_at(^e, address)
-    web_mem(^e, 0x35, 0)
+read_old_u32: fn(e: ^emit.Emitter, address: Int) {
+    at2(^e, address)
+    emit.mem(^e, 0x35, 0)
     old: e.t0
-    web_set(^e, old)
+    emit.set(^e, old)
 }
 
 // The leaf `name` over argument locals `args` (each an i64): its value on
 // the stack when `result`. False when the web target has no form of it.
-web_leaf: fn(e: ^WebEmitter, st: ^WebState, name: String, args: [Int], result: Bool) -> Bool {
-    if name.starts_with("os_call") { return web_leaf_call(^e, ^st, args, result) }
+leaf: fn(e: ^emit.Emitter, st: ^emit.State, name: String, args: [Int], result: Bool) -> Bool {
+    if name.starts_with("os_call") { return call3(^e, ^st, args, result) }
     // The scratch address (web_scratch) and the old word (web_read_old).
     scratch: e.t3
     old: e.t0
     if name == {
         "os_load_i64" | "os_load_word" -> {
-            web_at(^e, args[0])
-            web_mem(^e, 0x29, 0)
+            at2(^e, args[0])
+            emit.mem(^e, 0x29, 0)
         }
         "os_store_i64" | "os_store_word" -> {
-            web_at(^e, args[0])
-            web_get(^e, args[1])
-            web_mem(^e, 0x37, 0)
+            at2(^e, args[0])
+            emit.get(^e, args[1])
+            emit.mem(^e, 0x37, 0)
         }
         "os_load_u8" | "os_load_byte" -> {
-            web_at(^e, args[0])
-            web_mem(^e, 0x31, 0)
+            at2(^e, args[0])
+            emit.mem(^e, 0x31, 0)
         }
         "os_store_u8" | "os_store_byte" -> {
-            web_at(^e, args[0])
-            web_get(^e, args[1])
-            web_mem(^e, 0x3c, 0)
+            at2(^e, args[0])
+            emit.get(^e, args[1])
+            emit.mem(^e, 0x3c, 0)
         }
         "os_cas_i64" -> {
-            web_read_old(^e, args[0])
-            web_get(^e, old)
-            web_get(^e, args[1])
-            web_op(^e, 0x51)
-            web_if(^e)
-            web_at(^e, args[0])
-            web_get(^e, args[2])
-            web_mem(^e, 0x37, 0)
-            web_end(^e)
-            web_get(^e, old)
+            read_old(^e, args[0])
+            emit.get(^e, old)
+            emit.get(^e, args[1])
+            emit.op2(^e, 0x51)
+            emit.if2(^e)
+            at2(^e, args[0])
+            emit.get(^e, args[2])
+            emit.mem(^e, 0x37, 0)
+            emit.end2(^e)
+            emit.get(^e, old)
         }
         "os_swap_i64" -> {
-            web_read_old(^e, args[0])
-            web_at(^e, args[0])
-            web_get(^e, args[1])
-            web_mem(^e, 0x37, 0)
-            web_get(^e, old)
+            read_old(^e, args[0])
+            at2(^e, args[0])
+            emit.get(^e, args[1])
+            emit.mem(^e, 0x37, 0)
+            emit.get(^e, old)
         }
         "os_fetch_add_i64" -> {
-            web_read_old(^e, args[0])
-            web_at(^e, args[0])
-            web_get(^e, old)
-            web_get(^e, args[1])
-            web_op(^e, 0x7c)
-            web_mem(^e, 0x37, 0)
-            web_get(^e, old)
+            read_old(^e, args[0])
+            at2(^e, args[0])
+            emit.get(^e, old)
+            emit.get(^e, args[1])
+            emit.op2(^e, 0x7c)
+            emit.mem(^e, 0x37, 0)
+            emit.get(^e, old)
         }
         // The 4-byte word leaves: i64.load32_u reads the word zero-extended
         // and i64.store32 writes its low four bytes.
         "os_load_u32" -> {
-            web_at(^e, args[0])
-            web_mem(^e, 0x35, 0)
+            at2(^e, args[0])
+            emit.mem(^e, 0x35, 0)
         }
         "os_store_u32" -> {
-            web_at(^e, args[0])
-            web_get(^e, args[1])
-            web_mem(^e, 0x3e, 0)
+            at2(^e, args[0])
+            emit.get(^e, args[1])
+            emit.mem(^e, 0x3e, 0)
         }
         "os_cas_u32" -> {
-            web_read_old_u32(^e, args[0])
-            web_get(^e, old)
-            web_get(^e, args[1])
-            web_op(^e, 0x51)
-            web_if(^e)
-            web_at(^e, args[0])
-            web_get(^e, args[2])
-            web_mem(^e, 0x3e, 0)
-            web_end(^e)
-            web_get(^e, old)
+            read_old_u32(^e, args[0])
+            emit.get(^e, old)
+            emit.get(^e, args[1])
+            emit.op2(^e, 0x51)
+            emit.if2(^e)
+            at2(^e, args[0])
+            emit.get(^e, args[2])
+            emit.mem(^e, 0x3e, 0)
+            emit.end2(^e)
+            emit.get(^e, old)
         }
         "os_swap_u32" -> {
-            web_read_old_u32(^e, args[0])
-            web_at(^e, args[0])
-            web_get(^e, args[1])
-            web_mem(^e, 0x3e, 0)
-            web_get(^e, old)
+            read_old_u32(^e, args[0])
+            at2(^e, args[0])
+            emit.get(^e, args[1])
+            emit.mem(^e, 0x3e, 0)
+            emit.get(^e, old)
         }
         "os_fetch_add_u32" -> {
-            web_read_old_u32(^e, args[0])
-            web_at(^e, args[0])
-            web_get(^e, old)
-            web_get(^e, args[1])
-            web_op(^e, 0x7c)
-            web_mem(^e, 0x3e, 0)
-            web_get(^e, old)
+            read_old_u32(^e, args[0])
+            at2(^e, args[0])
+            emit.get(^e, old)
+            emit.get(^e, args[1])
+            emit.op2(^e, 0x7c)
+            emit.mem(^e, 0x3e, 0)
+            emit.get(^e, old)
         }
         "os_spin_pause" -> {}
         // No processor feature is reported: every feature-gated path takes
         // its portable form.
-        "os_cpuid_eax_i64" | "os_cpuid_ebx_i64" | "os_cpuid_ecx_i64" | "os_cpuid_edx_i64" | "os_xgetbv_i64" -> web_i64(^e, 0)
+        "os_cpuid_eax_i64" | "os_cpuid_ebx_i64" | "os_cpuid_ecx_i64" | "os_cpuid_edx_i64" | "os_xgetbv_i64" -> emit.i64(^e, 0)
         // Only a caller that saw an invariant counter in cpuid reads it
         // (PerfSamples.jet perf_zone_calibrate).
-        "os_rdtsc_i64" -> web_i64(^e, 0)
+        "os_rdtsc_i64" -> emit.i64(^e, 0)
         // Only a caller that saw the SHA extensions in cpuid runs this leaf,
         // and no web host reports them.
-        "os_sha256_block_i64" -> web_op(^e, 0x00)
+        "os_sha256_block_i64" -> emit.op2(^e, 0x00)
         // Likewise AES-NI and PCLMULQDQ: only a caller that saw them in
         // cpuid runs these leaves.
-        "os_aes_encrypt4_10_i64" | "os_aes_encrypt4_12_i64" | "os_aes_encrypt4_14_i64" | "os_aes_decrypt4_10_i64" | "os_aes_decrypt4_12_i64" | "os_aes_decrypt4_14_i64" | "os_aes_encrypt1_10_i64" | "os_aes_encrypt1_12_i64" | "os_aes_encrypt1_14_i64" | "os_ghash1_i64" | "os_ghash4_i64" -> web_op(^e, 0x00)
+        "os_aes_encrypt4_10_i64" | "os_aes_encrypt4_12_i64" | "os_aes_encrypt4_14_i64" | "os_aes_decrypt4_10_i64" | "os_aes_decrypt4_12_i64" | "os_aes_decrypt4_14_i64" | "os_aes_encrypt1_10_i64" | "os_aes_encrypt1_12_i64" | "os_aes_encrypt1_14_i64" | "os_ghash1_i64" | "os_ghash4_i64" -> emit.op2(^e, 0x00)
         // A fiber switch is the host's (Host.jet fiberSwitch): fibers are
         // coroutines it suspends and resumes, each on its own stack.
         "os_fiber_switch_i64" -> {
-            web_get(^e, args[0])
-            web_get(^e, args[1])
-            web_call(^e, web_ref(^st, "host", "switch", WEB_SWITCH_SIG))
-            web_op(^e, 0x1a)
+            emit.get(^e, args[0])
+            emit.get(^e, args[1])
+            emit.call2(^e, emit.ref2(^st, "host", "switch", SWITCH_SIG))
+            emit.op2(^e, 0x1a)
         }
         // The web host reports no FSGSBASE, so the runtime moves GS with
         // ARCH_SET_GS (Fiber.jet fiber_gs_write) and never runs this.
-        "os_gs_base_write_i64" -> web_op(^e, 0x00)
+        "os_gs_base_write_i64" -> emit.op2(^e, 0x00)
         // The web host delivers no signal to a handler, so no restorer runs.
-        "os_signal_return" -> web_op(^e, 0x00)
+        "os_signal_return" -> emit.op2(^e, 0x00)
         // The stack pointer; the stack mark's (JetIR Build.jet
         // ir_stack_mark) is its caller's, with no leaf frame between them.
-        "os_stack_address_i64" | "jet_ir_stack_mark" -> web_global_get(^e, WEB_GLOBAL_SP)
+        "os_stack_address_i64" | "jet_ir_stack_mark" -> emit.global_get(^e, emit.GLOBAL_SP)
         // Every move leaf is memory.copy, which moves as if through a buffer.
         "os_copy_ascending_i64" | "os_move_1_3_i64" | "os_move_4_7_i64" | "os_move_8_16_i64" | "os_move_16_32_i64" | "os_move_32_64_i64" | "os_move_64_128_i64" -> {
-            web_at(^e, args[0])
-            web_at(^e, args[1])
-            web_at(^e, args[2])
-            web_memory_copy(^e)
+            at2(^e, args[0])
+            at2(^e, args[1])
+            at2(^e, args[2])
+            emit.memory_copy(^e)
         }
         "os_move_64_i64" -> {
-            web_at(^e, args[0])
-            web_at(^e, args[1])
-            web_i32(^e, 64)
-            web_memory_copy(^e)
+            at2(^e, args[0])
+            at2(^e, args[1])
+            emit.i32(^e, 64)
+            emit.memory_copy(^e)
         }
         // 1 when the 64 bytes at the first address equal those at the
         // second, else 0: the eight word pairs' xors, or'd, tested for zero.
         "os_equal_64_i64" -> {
             loop word in 0..<8 {
-                web_at(^e, args[0])
-                web_mem(^e, 0x29, word * 8)
-                web_at(^e, args[1])
-                web_mem(^e, 0x29, word * 8)
-                web_op(^e, 0x85)
-                if word > 0 { web_op(^e, 0x84) }
+                at2(^e, args[0])
+                emit.mem(^e, 0x29, word * 8)
+                at2(^e, args[1])
+                emit.mem(^e, 0x29, word * 8)
+                emit.op2(^e, 0x85)
+                if word > 0 { emit.op2(^e, 0x84) }
             }
-            web_op(^e, 0x50)
-            web_op(^e, 0xad)
+            emit.op2(^e, 0x50)
+            emit.op2(^e, 0xad)
         }
         // Bit i set when byte i of the 32 bytes at the address is 0: each
         // byte's i64.eqz, widened, shifted to its bit and or'd.
         "os_zero_mask_32_i64" -> {
             loop byte in 0..<32 {
-                web_at(^e, args[0])
-                web_mem(^e, 0x31, byte)
-                web_op(^e, 0x50)
-                web_op(^e, 0xad)
+                at2(^e, args[0])
+                emit.mem(^e, 0x31, byte)
+                emit.op2(^e, 0x50)
+                emit.op2(^e, 0xad)
                 if byte > 0 {
-                    web_i64(^e, byte)
-                    web_op(^e, 0x86)
-                    web_op(^e, 0x84)
+                    emit.i64(^e, byte)
+                    emit.op2(^e, 0x86)
+                    emit.op2(^e, 0x84)
                 }
             }
         }
         // Every byte-fill leaf is memory.fill, which stores the value's low
         // byte, as the leaf stores the word's.
         "os_fill_1_3_i64" | "os_fill_4_7_i64" | "os_fill_8_16_i64" | "os_fill_16_32_i64" | "os_fill_32_64_i64" | "os_fill_64_128_i64" | "os_fill_string_i64" -> {
-            web_at(^e, args[0])
-            web_at(^e, args[1])
-            web_at(^e, args[2])
-            web_memory_fill(^e)
+            at2(^e, args[0])
+            at2(^e, args[1])
+            at2(^e, args[2])
+            emit.memory_fill(^e)
         }
         "os_fill_64_i64" -> {
-            web_at(^e, args[0])
-            web_at(^e, args[1])
-            web_i32(^e, 64)
-            web_memory_fill(^e)
+            at2(^e, args[0])
+            at2(^e, args[1])
+            emit.i32(^e, 64)
+            emit.memory_fill(^e)
         }
         // count words from target, each the word: an i64.store loop over
         // the leaf's own address and count copies (t0, t1).
         "os_fill_words_i64" -> {
             at: e.t0
             left: e.t1
-            web_get(^e, args[0])
-            web_set(^e, at)
-            web_get(^e, args[2])
-            web_set(^e, left)
-            web_op(^e, 0x02)
-            web_op(^e, WEB_VOID)
-            web_op(^e, 0x03)
-            web_op(^e, WEB_VOID)
+            emit.get(^e, args[0])
+            emit.set(^e, at)
+            emit.get(^e, args[2])
+            emit.set(^e, left)
+            emit.op2(^e, 0x02)
+            emit.op2(^e, encode.VOID)
+            emit.op2(^e, 0x03)
+            emit.op2(^e, encode.VOID)
             // Leave once no word is left.
-            web_get(^e, left)
-            web_i64(^e, 0)
-            web_op(^e, 0x57)
-            web_op(^e, 0x0d)
-            web_op(^e, 1)
-            web_at(^e, at)
-            web_get(^e, args[1])
-            web_mem(^e, 0x37, 0)
-            web_get(^e, at)
-            web_i64(^e, 8)
-            web_op(^e, 0x7c)
-            web_set(^e, at)
-            web_get(^e, left)
-            web_i64(^e, 1)
-            web_op(^e, 0x7d)
-            web_set(^e, left)
-            web_op(^e, 0x0c)
-            web_op(^e, 0)
-            web_end(^e)
-            web_end(^e)
+            emit.get(^e, left)
+            emit.i64(^e, 0)
+            emit.op2(^e, 0x57)
+            emit.op2(^e, 0x0d)
+            emit.op2(^e, 1)
+            at2(^e, at)
+            emit.get(^e, args[1])
+            emit.mem(^e, 0x37, 0)
+            emit.get(^e, at)
+            emit.i64(^e, 8)
+            emit.op2(^e, 0x7c)
+            emit.set(^e, at)
+            emit.get(^e, left)
+            emit.i64(^e, 1)
+            emit.op2(^e, 0x7d)
+            emit.set(^e, left)
+            emit.op2(^e, 0x0c)
+            emit.op2(^e, 0)
+            emit.end2(^e)
+            emit.end2(^e)
         }
         // The reduce leaves (JetIR OptReduce.jet) decline every run here
         // (2^62, never an inline Int), so the Loop after the call runs every pass.
-        "rt_int_sum" | "rt_count_bytes" | "rt_count_ints" | "rt_count_words" | "rt_count_widened" | "rt_fill_1" | "rt_fill_2" | "rt_fill_4" | "rt_fill_8" | "rt_fill_ints" -> web_i64(^e, 4611686018427387904)
+        "rt_int_sum" | "rt_count_bytes" | "rt_count_ints" | "rt_count_words" | "rt_count_widened" | "rt_fill_1" | "rt_fill_2" | "rt_fill_4" | "rt_fill_8" | "rt_fill_ints" -> emit.i64(^e, 4611686018427387904)
         "os_tls_base_i64" -> {
-            web_global_get(^e, WEB_GLOBAL_TLS)
-            web_wrap(^e)
-            web_mem(^e, 0x29, 0)
+            emit.global_get(^e, emit.GLOBAL_TLS)
+            emit.wrap(^e)
+            emit.mem(^e, 0x29, 0)
         }
         // arch_prctl(code, get ? &[value] : value), or'd with the word a get
         // reads (masked off for a set).
         "os_arch_prctl_stack_i64" -> {
-            web_scratch(^e)
-            web_scratch_put(^e, 0, args[1])
-            web_i64(^e, 158)
-            web_get(^e, args[0])
-            web_get(^e, scratch)
-            web_get(^e, args[1])
-            web_get(^e, args[2])
-            web_i64(^e, 0)
-            web_op(^e, 0x52)
-            web_op(^e, 0x1b)
-            web_zeros(^e, 4)
-            web_host_syscall(^e, ^st)
-            web_at(^e, scratch)
-            web_mem(^e, 0x29, 0)
-            web_i64(^e, 0)
-            web_get(^e, args[2])
-            web_op(^e, 0x7d)
-            web_op(^e, 0x83)
-            web_op(^e, 0x84)
+            scratch2(^e)
+            scratch_put(^e, 0, args[1])
+            emit.i64(^e, 158)
+            emit.get(^e, args[0])
+            emit.get(^e, scratch)
+            emit.get(^e, args[1])
+            emit.get(^e, args[2])
+            emit.i64(^e, 0)
+            emit.op2(^e, 0x52)
+            emit.op2(^e, 0x1b)
+            zeros(^e, 4)
+            host_syscall(^e, ^st)
+            at2(^e, scratch)
+            emit.mem(^e, 0x29, 0)
+            emit.i64(^e, 0)
+            emit.get(^e, args[2])
+            emit.op2(^e, 0x7d)
+            emit.op2(^e, 0x83)
+            emit.op2(^e, 0x84)
         }
         "os_syscall_i64" -> {
-            loop local in args { web_get(^e, local) }
-            web_host_syscall(^e, ^st)
+            loop local in args { emit.get(^e, local) }
+            host_syscall(^e, ^st)
         }
         // writev(fd, [{bytes, length}, {&word, count}], 2).
         "os_writev_stack_i64" -> {
-            web_scratch(^e)
-            web_scratch_put(^e, 0, args[1])
-            web_scratch_put(^e, 8, args[2])
-            web_at(^e, scratch)
-            web_get(^e, scratch)
-            web_i64(^e, 32)
-            web_op(^e, 0x7c)
-            web_mem(^e, 0x37, 16)
-            web_scratch_put(^e, 24, args[4])
-            web_scratch_put(^e, 32, args[3])
-            web_i64(^e, 20)
-            web_get(^e, args[0])
-            web_get(^e, scratch)
-            web_i64(^e, 2)
-            web_zeros(^e, 3)
-            web_host_syscall(^e, ^st)
+            scratch2(^e)
+            scratch_put(^e, 0, args[1])
+            scratch_put(^e, 8, args[2])
+            at2(^e, scratch)
+            emit.get(^e, scratch)
+            emit.i64(^e, 32)
+            emit.op2(^e, 0x7c)
+            emit.mem(^e, 0x37, 16)
+            scratch_put(^e, 24, args[4])
+            scratch_put(^e, 32, args[3])
+            emit.i64(^e, 20)
+            emit.get(^e, args[0])
+            emit.get(^e, scratch)
+            emit.i64(^e, 2)
+            zeros(^e, 3)
+            host_syscall(^e, ^st)
         }
         // rt_sigaction(signal, [handler, flags, restorer, mask], old, 8).
         "os_sigaction_stack_i64" -> {
-            web_scratch(^e)
-            web_scratch_put(^e, 0, args[1])
-            web_scratch_put(^e, 8, args[2])
-            web_scratch_put(^e, 16, args[3])
-            web_scratch_put(^e, 24, args[4])
-            web_i64(^e, 13)
-            web_get(^e, args[0])
-            web_get(^e, scratch)
-            web_get(^e, args[5])
-            web_i64(^e, 8)
-            web_zeros(^e, 2)
-            web_host_syscall(^e, ^st)
+            scratch2(^e)
+            scratch_put(^e, 0, args[1])
+            scratch_put(^e, 8, args[2])
+            scratch_put(^e, 16, args[3])
+            scratch_put(^e, 24, args[4])
+            emit.i64(^e, 13)
+            emit.get(^e, args[0])
+            emit.get(^e, scratch)
+            emit.get(^e, args[5])
+            emit.i64(^e, 8)
+            zeros(^e, 2)
+            host_syscall(^e, ^st)
         }
         // rt_sigprocmask(how, [set], [old], 8): the old mask word.
         "os_sigprocmask_stack_i64" -> {
-            web_scratch(^e)
-            web_scratch_put(^e, 0, args[1])
-            web_scratch_put(^e, 8, args[1])
-            web_i64(^e, 14)
-            web_get(^e, args[0])
-            web_get(^e, scratch)
-            web_get(^e, scratch)
-            web_i64(^e, 8)
-            web_op(^e, 0x7c)
-            web_i64(^e, 8)
-            web_zeros(^e, 2)
-            web_host_syscall(^e, ^st)
-            web_op(^e, 0x1a)
-            web_at(^e, scratch)
-            web_mem(^e, 0x29, 8)
+            scratch2(^e)
+            scratch_put(^e, 0, args[1])
+            scratch_put(^e, 8, args[1])
+            emit.i64(^e, 14)
+            emit.get(^e, args[0])
+            emit.get(^e, scratch)
+            emit.get(^e, scratch)
+            emit.i64(^e, 8)
+            emit.op2(^e, 0x7c)
+            emit.i64(^e, 8)
+            zeros(^e, 2)
+            host_syscall(^e, ^st)
+            emit.op2(^e, 0x1a)
+            at2(^e, scratch)
+            emit.mem(^e, 0x29, 8)
         }
         // clone(flags, stack, parent_tid, child_tid, 0): the host starts the
         // thread as a coroutine (Host.jet clone), or refuses without JSPI.
         "os_clone_i64" -> {
-            web_i64(^e, 56)
-            web_get(^e, args[0])
-            web_get(^e, args[1])
-            web_get(^e, args[2])
-            web_get(^e, args[3])
-            web_zeros(^e, 2)
-            web_host_syscall(^e, ^st)
+            emit.i64(^e, 56)
+            emit.get(^e, args[0])
+            emit.get(^e, args[1])
+            emit.get(^e, args[2])
+            emit.get(^e, args[3])
+            zeros(^e, 2)
+            host_syscall(^e, ^st)
         }
         else -> return false
     }
@@ -385,31 +389,31 @@ web_leaf: fn(e: ^WebEmitter, st: ^WebState, name: String, args: [Int], result: B
 
 // A call through code address `args[0]` with the other arguments. Every
 // table function returns a word (web_slot_sig); a call without a result drops it.
-web_leaf_call: fn(e: ^WebEmitter, st: ^WebState, args: [Int], result: Bool) -> Bool {
+call3: fn(e: ^emit.Emitter, st: ^emit.State, args: [Int], result: Bool) -> Bool {
     if args.len() == 0 { return false }
     ^letters: ""
     loop index in 1..<args.len() {
-        web_get(^e, args[index])
+        emit.get(^e, args[index])
         letters = "{letters}l"
     }
-    web_get(^e, args[0])
-    web_call_indirect(^e, ^st, "{letters}:l")
-    if !result { web_op(^e, 0x1a) }
+    emit.get(^e, args[0])
+    emit.call_indirect(^e, ^st, "{letters}:l")
+    if !result { emit.op2(^e, 0x1a) }
     true
 }
 
 // An asm leaf's own body, for its address or a call the selector does not
 // inline: the leaf over its parameters.
-web_leaf_body: fn(st: ^WebState, m: IRModule, f: IRFunction) -> WebBody {
-    ^e: web_emitter(m, f)
+body2: fn(st: ^emit.State, m: shared3.Module, f: shared3.Function) -> emit.Body {
+    ^e: emit.emitter(m, f)
     ^args: [Int]{}
     loop slot in 0..<f.param_count { args.push(e.locals[slot]) }
-    name: ir_name(m, f.name)
-    if !web_leaf(^e, ^st, name, args, f.result >= 0) {
+    name: shared3.name2(m, f.name)
+    if !leaf(^e, ^st, name, args, f.result >= 0) {
         st.errors.push("{name}: the web target has no form of this asm leaf")
-        web_op(^e, 0x00)
+        emit.op2(^e, 0x00)
     }
-    web_finish(e)
+    emit.finish(e)
 }
 
 // A stop poll, trap or turn (JetIR Build.jet ir_stop_poll): the attached
@@ -419,59 +423,59 @@ web_leaf_body: fn(st: ^WebState, m: IRModule, f: IRFunction) -> WebBody {
 // scheduler_check_loops) on the bits its routine takes (JetIR IR.jet
 // ir_stop_attention), its routine's (ir_stop_routine) delivered stop as a
 // Bool, else 0.
-web_poll_body: fn(st: ^WebState, m: IRModule, f: IRFunction) -> WebBody {
-    ^e: web_emitter(m, f)
-    key: ir_name(m, f.key)
-    web_global_get(^e, WEB_GLOBAL_TLS)
-    web_wrap(^e)
-    web_mem(^e, 0x29, 0)
+poll_body: fn(st: ^emit.State, m: shared3.Module, f: shared3.Function) -> emit.Body {
+    ^e: emit.emitter(m, f)
+    key: shared3.name2(m, f.key)
+    emit.global_get(^e, emit.GLOBAL_TLS)
+    emit.wrap(^e)
+    emit.mem(^e, 0x29, 0)
     word: e.t0
-    web_set(^e, word)
-    web_poll_quiet_unless(^e, word)
-    web_at(^e, word)
-    web_mem(^e, 0x29, 16)
-    web_set(^e, word)
-    web_poll_quiet_unless(^e, word)
-    web_at(^e, word)
-    web_mem(^e, 0x29, 24)
-    web_i64(^e, ir_stop_attention(key))
-    web_op(^e, 0x83)
-    web_op(^e, 0x50)
-    web_if(^e)
-    web_at(^e, word)
-    web_mem(^e, 0x29, 32)
-    web_set(^e, word)
-    web_poll_quiet_unless(^e, word)
-    web_end(^e)
-    resolved: web_symbol(^st, ir_stop_routine(key), ":l")
-    web_call(^e, resolved.callee)
-    web_i64(^e, 0)
-    web_op(^e, 0x52)
-    web_op(^e, 0xad)
-    web_finish(e)
+    emit.set(^e, word)
+    poll_quiet_unless(^e, word)
+    at2(^e, word)
+    emit.mem(^e, 0x29, 16)
+    emit.set(^e, word)
+    poll_quiet_unless(^e, word)
+    at2(^e, word)
+    emit.mem(^e, 0x29, 24)
+    emit.i64(^e, shared3.stop_attention(key))
+    emit.op2(^e, 0x83)
+    emit.op2(^e, 0x50)
+    emit.if2(^e)
+    at2(^e, word)
+    emit.mem(^e, 0x29, 32)
+    emit.set(^e, word)
+    poll_quiet_unless(^e, word)
+    emit.end2(^e)
+    resolved: emit.symbol2(^st, shared3.stop_routine(key), ":l")
+    emit.call2(^e, resolved.callee)
+    emit.i64(^e, 0)
+    emit.op2(^e, 0x52)
+    emit.op2(^e, 0xad)
+    emit.finish(e)
 }
 
 // `if word == 0 { return 0 }`.
-web_poll_quiet_unless: fn(e: ^WebEmitter, word: Int) {
-    web_get(^e, word)
-    web_op(^e, 0x50)
-    web_if(^e)
-    web_i64(^e, 0)
-    web_op(^e, 0x0f)
-    web_end(^e)
+poll_quiet_unless: fn(e: ^emit.Emitter, word: Int) {
+    emit.get(^e, word)
+    emit.op2(^e, 0x50)
+    emit.if2(^e)
+    emit.i64(^e, 0)
+    emit.op2(^e, 0x0f)
+    emit.end2(^e)
 }
 
 // The 64-byte equality leaf over two address parameters: each word pair is
 // read at offsets 0, 8, ..., 56 and xor'd, the xors or'd together, then
 // `i64.eqz` and `i64.extend_i32_u`, so the result is 1 or 0 as on x64.
 #Test("The 64-byte equality leaf answers 1 or 0 from the eight word pairs' xors") {
-    ^m: ir_module_new()
-    word: ir_type_row(^m, TYPE_ID_U64) ?? panic("no U64 row")
-    ^f: ir_function_new(^m, "os_equal_64_i64", "test:leaf.jet.os_equal_64_i64", "", "leaf.jet", 1)
-    left: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "left"), 1)
-    right: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "right"), 1)
-    ^e: web_emitter(m, f)
-    ^st: WebState{
+    ^m: shared3.module_new()
+    word: shared3.type_row2(^m, foundation.TYPE_ID_U64) ?? panic("no U64 row")
+    ^f: shared3.function_new(^m, "os_equal_64_i64", "test:leaf.jet.os_equal_64_i64", "", "leaf.jet", 1)
+    left: shared3.slot2(^f, word, shared3.SlotKind.Param, shared3.intern_name(^m, "left"), 1)
+    right: shared3.slot2(^f, word, shared3.SlotKind.Param, shared3.intern_name(^m, "right"), 1)
+    ^e: emit.emitter(m, f)
+    ^st: emit.State{
         app: false,
         stop_points: false,
         data_at: [Int]{},
@@ -480,7 +484,7 @@ web_poll_quiet_unless: fn(e: ^WebEmitter, word: Int) {
         slot_rows: [Int]{},
         types: [String]{},
         type_rows: [String:Int]{},
-        refs: [WebRef]{},
+        refs: [emit.Ref]{},
         ref_rows: [String:Int]{},
         internal: [String:Int]{},
         exports: [String:String]{},
@@ -492,7 +496,7 @@ web_poll_quiet_unless: fn(e: ^WebEmitter, word: Int) {
         armed: -1,
         errors: [String]{},
     }
-    assert(web_leaf(^e, ^st, m.names.texts[Int{f.name.id}], [Int]{e.locals[left], e.locals[right]}, true))
+    assert(leaf(^e, ^st, m.names.texts[Int{f.name.id}], [Int]{e.locals[left], e.locals[right]}, true))
     a: U8{e.locals[left]}
     b: U8{e.locals[right]}
     ^expected: [U8]{}

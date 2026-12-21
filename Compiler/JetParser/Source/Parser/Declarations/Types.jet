@@ -3,565 +3,224 @@
 // owns declaration-only metadata such as ranges, dimensions, exact conversion
 // ratios, and provenance.
 use {
-    jet_foundation.[
-        AppliedRuleApplication,
-        DistinctDef,
-        IntegerRange,
-        Item,
-        KW_DISTINCT,
-        Marker,
-        NamedSpan,
-        RuleSite,
-        Span,
-        UnitDimensionDecl,
-        UnitFamilyDef,
-        UnitFamilyMember,
-        UnitRatio,
-        UnitScaleProvenance,
-        owned_trait_bundle,
-        owned_trait_family,
-        ast_expr_ident,
-        ast_expr_kind,
-    ]
-    jet_lexer.[
-        TOKEN_COLON,
-        TOKEN_COMMA,
-        TOKEN_DOT,
-        TOKEN_DOT_DOT,
-        TOKEN_EOF,
-        TOKEN_FLOAT,
-        TOKEN_HASH,
-        TOKEN_GT,
-        TOKEN_IDENT,
-        TOKEN_INT,
-        TOKEN_LBRACE,
-        TOKEN_LPAREN,
-        TOKEN_LT,
-        TOKEN_MINUS,
-        TOKEN_RAW_STRING,
-        TOKEN_RBRACE,
-        TOKEN_RPAREN,
-        TOKEN_SEMI,
-        TOKEN_SHR,
-        TOKEN_SLASH,
-        TOKEN_STRING,
-    ]
+    foundation: jet_foundation.common
+    lexer: jet_lexer.shared
 }
-
-parser_distinct_ahead: fn(state: ^JetParserState) -> Bool {
-    if parser_current_kind(^state) != TOKEN_IDENT || parser_kind_at(^state, 1) != TOKEN_COLON || parser_kind_at(^state, 2) != TOKEN_IDENT {
-        return false
-    }
-    parser_value_at(^state, 2) == KW_DISTINCT
-}
-
-// Owner ruling (#6176): `Name: …` at file or module scope is classified by
-// meaning; the name's casing never decides. `Name<T>: …` and a right-hand
-// side that reads only as a type (`[T]`, `*T`, `A | B`, `Box<T>`, `T?`) are
-// transparent type aliases. A bare path (`Other`, `random.RNG`, `other.MAX`)
-// parses as a constant binding and sema reclassifies it as an alias when the
-// path names a type (sema_alias_classify). `Name: distinct Base` is a
-// nominal type. There is no `alias` keyword. A `:` inside `<…>` is a bound.
-parser_type_alias_ahead_at: fn(state: ^JetParserState, offset: Int) -> Bool {
-    if parser_kind_at(^state, offset) != TOKEN_IDENT { return false }
-    ^after: offset + 1
-    generic: parser_kind_at(^state, after) == TOKEN_LT
-    if generic {
-        ^depth: 1
-        after += 1
-        loop depth > 0 {
-            if parser_kind_at(^state, after) == {
-                TOKEN_LT -> depth += 1
-                TOKEN_GT -> depth -= 1
-                TOKEN_SHR -> depth -= 2
-                TOKEN_EOF | TOKEN_SEMI | TOKEN_LBRACE | TOKEN_RBRACE -> return false
-                else -> {}
-            }
-            after += 1
-        }
-        if depth < 0 { return false }
-    }
-    if parser_kind_at(^state, after) != TOKEN_COLON { return false }
-    first: after + 1
-    if parser_kind_at(^state, first) == TOKEN_IDENT && parser_value_at(^state, first) == KW_DISTINCT {
-        return false
-    }
-    if generic { return true }
-    // `Bounds: {min: Int, max: Int}` names a record type; a record value
-    // such as `Origin: {x: 0, y: 0}` stays a constant binding.
-    if parser_record_type_members_typed_at(^state, first) {
-        return parser_type_only_rhs_at(^state, first)
-    }
-    starts_type: parser_type_starts(parser_kind_at(^state, first)) || parser_type_tag_ahead_at(^state, first) || parser_marked_fn_type_ahead_at(^state, first)
-    if !starts_type || parser_bare_path_rhs_at(^state, first) || parser_parenthesized_value_path_at(^state, first) {
-        return false
-    }
-    parser_type_only_rhs_at(^state, first)
-}
-
-// `Name: path` whose right-hand side is a bare path: a constant binding until
-// sema reads what the path names (a type makes it an alias).
-parser_path_binding_ahead_at: fn(state: ^JetParserState, offset: Int) -> Bool {
-    parser_kind_at(^state, offset) == TOKEN_IDENT && parser_kind_at(^state, offset + 1) == TOKEN_COLON && parser_bare_path_rhs_at(^state, offset + 2)
+use {
+    items: jet_foundation.items
+    owned_traits: jet_foundation.owned_traits
+    syntax_registry: jet_foundation.syntax_registry
 }
 
 // `(a.b)` ending the item, each word of the path a value name: a re-export
 // target written in parentheses, which the constant parse refuses
 // (parser_parse_const), not a type.
-parser_parenthesized_value_path_at: fn(state: ^JetParserState, offset: Int) -[]> Bool {
-    if parser_kind_at(^state, offset) != TOKEN_LPAREN { return false }
+parenthesized_value_path_at: fn(state: ^shared.State, offset: Int) -[]> Bool {
+    if shared.kind_at(^state, offset) != lexer.TOKEN_LPAREN { return false }
     ^at: offset + 1
     ^words: 0
     loop {
-        if parser_kind_at(^state, at) != TOKEN_IDENT || !parser_reexport_value_word(parser_value_at(^state, at)) {
+        if shared.kind_at(^state, at) != lexer.TOKEN_IDENT || !shared.reexport_value_word(shared.value_at(^state, at)) {
             return false
         }
         words += 1
         at += 1
-        if parser_kind_at(^state, at) != TOKEN_DOT { break }
+        if shared.kind_at(^state, at) != lexer.TOKEN_DOT { break }
         at += 1
     }
-    words > 1 && parser_kind_at(^state, at) == TOKEN_RPAREN && parser_alias_rhs_end(parser_kind_at(^state, at + 1))
+    words > 1 && shared.kind_at(^state, at) == lexer.TOKEN_RPAREN && alias_rhs_end(shared.kind_at(^state, at + 1))
 }
 
 // `IDENT (. IDENT)*` ending the item: a path that may name a type or a value.
-parser_bare_path_rhs_at: fn(state: ^JetParserState, offset: Int) -> Bool {
+bare_path_rhs_at: fn(state: ^shared.State, offset: Int) -> Bool {
     ^at: offset
     loop {
-        if parser_kind_at(^state, at) != TOKEN_IDENT { return false }
+        if shared.kind_at(^state, at) != lexer.TOKEN_IDENT { return false }
         at += 1
-        if parser_kind_at(^state, at) != TOKEN_DOT { break }
+        if shared.kind_at(^state, at) != lexer.TOKEN_DOT { break }
         at += 1
     }
-    parser_alias_rhs_end(parser_kind_at(^state, at))
+    alias_rhs_end(shared.kind_at(^state, at))
 }
 
-parser_alias_rhs_end: fn(kind: Int) -> Bool {
-    kind == TOKEN_SEMI || kind == TOKEN_EOF || kind == TOKEN_RBRACE
+alias_rhs_end: fn(kind: Int) -> Bool {
+    kind == lexer.TOKEN_SEMI || kind == lexer.TOKEN_EOF || kind == lexer.TOKEN_RBRACE
 }
 
 // The right-hand side at `offset` parses as one whole type and nothing more.
 // The parse is speculative and fully undone.
-parser_type_only_rhs_at: fn(state: ^JetParserState, offset: Int) -> Bool {
+type_only_rhs_at: fn(state: ^shared.State, offset: Int) -> Bool {
     saved_position: state.position
     saved_diagnostics: state.diagnostics.len()
     saved_blocks: state.block_spans.len()
     saved_else_arms: state.else_arms.len()
     saved_type_gt: state.pending_type_gt
-    saved_type_gt_span: Span{start: state.pending_type_gt_span.start, end: state.pending_type_gt_span.end}
-    loop _ in 0..<offset { parser_bump(^state) }
-    parser_parse_type(^state, 0)
-    whole: state.diagnostics.len() == saved_diagnostics && parser_alias_rhs_end(parser_current_kind(^state))
-    parser_rewind(^state, saved_position, saved_diagnostics, saved_blocks, saved_else_arms)
+    saved_type_gt_span: foundation.Span{start: state.pending_type_gt_span.start, end: state.pending_type_gt_span.end}
+    loop _ in 0..<offset { shared.bump(^state) }
+    shared.parse_type(^state, 0)
+    whole: state.diagnostics.len() == saved_diagnostics && alias_rhs_end(shared.current_kind(^state))
+    shared.rewind(^state, saved_position, saved_diagnostics, saved_blocks, saved_else_arms)
     state.pending_type_gt = saved_type_gt
     state.pending_type_gt_span = saved_type_gt_span
     whole
 }
 
-parser_unit_family_ahead: fn(state: ^JetParserState) -> Bool {
-    parser_unit_family_ahead_at(^state, 0)
-}
-
-parser_unit_family_ahead_at: fn(state: ^JetParserState, offset: Int) -> Bool {
-    if parser_kind_at(^state, offset) != TOKEN_HASH || parser_kind_at(^state, offset + 1) != TOKEN_IDENT || parser_kind_at(^state, offset + 2) != TOKEN_LPAREN { return false }
-    marker: parser_lookahead(^state, offset + 1)
-    name: parser_value(state, marker)
-    name == "UnitFamily" && !parser_marker_shadowed(state, name, marker.span.start)
-}
-
 // The traits a distinct type's bundle and family markers re-expose from its
 // base type, in the directions any `only:` filter keeps.
-parser_distinct_marker_derives: fn(state: ^JetParserState, markers: [Marker]) -> [NamedSpan] {
-    ^derives: [NamedSpan]{}
+distinct_marker_derives: fn(state: ^shared.State, markers: [foundation.Marker]) -> [foundation.NamedSpan] {
+    ^derives: [foundation.NamedSpan]{}
     loop marker in markers {
-        marker_text: parser_name_text(state, marker.name)
-        family: owned_trait_family(marker_text)
+        marker_text: shared.name_text2(state, marker.name)
+        family: owned_traits.owned_trait_family(marker_text)
         if family.len() > 0 {
             if marker.negated { skip }
             loop name in family {
-                if parser_family_derives(state, marker, name) {
-                    derives.push(NamedSpan{name: parser_intern(^state, name), span: marker.name_span})
+                if shared.family_derives(state, marker, name) {
+                    derives.push(foundation.NamedSpan{name: shared.intern(^state, name), span: marker.name_span})
                 }
             }
             skip
         }
-        if owned_trait_bundle(marker_text) {
-            derives.push(NamedSpan{name: marker.name, span: marker.name_span})
+        if owned_traits.owned_trait_bundle(marker_text) {
+            derives.push(foundation.NamedSpan{name: marker.name, span: marker.name_span})
         }
     }
     derives
 }
 
-parser_parse_distinct: fn(state: ^JetParserState, modifiers: ParsedItemModifiers) -> Item {
-    start: modifiers.start_span
-    name: parser_expect_name(^state, "as the distinct type name")
-    parser_expect(^state, TOKEN_COLON, "`:` after a distinct type name")
-    // parser_distinct_ahead has seen the `distinct` keyword.
-    parser_bump(^state)
-    parsed: parser_parse_type(^state, 0)
-    // The type grammar owns the `Int(lo..hi)` spelling of every type
-    // position; a named distinct keeps that interval in its declaration, so
-    // its base is never already an inline range.
-    ^range_value: IntegerRange?{None}
-    base: if parsed.ty == {
-        .InlineRange(inner, lo, hi) -> {
-            range_value = Val(IntegerRange{lo: lo, hi: hi, span: parsed.span.copy()})
-            // copy: `inner` is a payload of `parsed`, which this arm does not consume.
-            ParsedType{ty: inner.copy(), span: parsed.span.copy()}
-        }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> parsed
-    }
-    if range_value == None && parser_current_kind(^state) == TOKEN_LPAREN {
-        open: parser_bump(^state)
-        lower: parser_distinct_range_bound(^state, "as the range's lower bound")
-        parser_expect(^state, TOKEN_DOT_DOT, "between distinct range bounds")
-        upper: parser_distinct_range_bound(^state, "as the range's upper bound")
-        close: parser_expect(^state, TOKEN_RPAREN, "`)` after a distinct range")
-        if lower.value > upper.value {
-            parser_type_declaration_error(^state, "E0137", parser_cover(lower.span, upper.span), "this distinct range is empty", "a range lower bound cannot be greater than its upper bound", "swap the two bounds")
-        }
-        range_value = Val(IntegerRange{lo: lower.value, hi: upper.value, span: parser_cover(open.span, close.span)})
-    }
-    // The declaration ends at its last significant token; the statement
-    // terminator is consumed but never widens the span.
-    end: if range_value == .Val(value) { value.span } else { base.span.copy() }
-    parser_expect(^state, TOKEN_SEMI, "after a distinct type declaration")
-    markers: modifiers.markers
-    derives: parser_distinct_marker_derives(^state, markers)
-    value: DistinctDef{is_pub: modifiers.is_pub, is_package_pub: modifiers.is_package_pub, type_markers: markers.copy(), derives: derives, auto_derive_default: true, quantity: None, name: name.decoded.copy(), name_span: name.span.copy(), base: base.ty.copy(), base_span: base.span.copy(), range: range_value.move(), span: parser_cover(start, end)}
-    Item.Distinct{value: value}
-}
-
 DistinctRangeBound: struct {
     value: Int,
-    span: Span,
+    span: foundation.Span,
 }
 
-parser_distinct_range_bound: fn(state: ^JetParserState, context: String) -> DistinctRangeBound {
-    token: parser_current(^state)
-    if token.kind == TOKEN_MINUS {
-        parser_add_error(^state, token.span, "expected a non-negative whole number {context}", "a range constraint's bounds are literal whole numbers", "write a plain integer, e.g. `0..10`")
-        parser_bump(^state)
-        if parser_current_kind(^state) == TOKEN_INT {
-            value: parser_bump(^state)
-            return DistinctRangeBound{value: 0, span: parser_cover(token.span, value.span)}
-        }
-        return DistinctRangeBound{value: 0, span: token.span.copy()}
-    }
-    if token.kind != TOKEN_INT {
-        found: parser_describe_token(state, token)
-        parser_add_error(^state, token.span, "expected a whole number {context}, found {found}", "a range constraint's bounds are literal whole numbers", "write a plain integer, e.g. `0..10`")
-        if token.kind != TOKEN_EOF { parser_bump(^state) }
-        return DistinctRangeBound{value: 0, span: token.span.copy()}
-    }
-    parser_bump(^state)
-    DistinctRangeBound{value: parser_integer(state, token) ?? 0, span: token.span.copy()}
-}
-
-parser_type_declaration_error: fn(state: ^JetParserState, code: String, span: Span, what: String, why: String, fix: String) {
-    parser_add_error_code(^state, code, span, what, why, fix)
-}
-
-parser_parse_unit_family: fn(state: ^JetParserState, modifiers: ParsedItemModifiers) -> Item {
-    marker: parser_parse_marker(^state)
-    // Arguments bind by label first (`base: meter, family: Length` keeps its
-    // written order), then by position: family, dimension, base.
-    ^family_index: 0
-    loop index in 0..<marker.args.len() {
-        if parser_marker_label(state, marker, index) == "family" {
-            family_index = index
-            break
-        }
-    }
-    family_expr: parser_marker_expression(marker, family_index)
-    ^family: ""
-    ^family_span: marker.span.copy()
-    if family_expr == {
-        .Val(value) -> {
-            if ast_expr_kind(state.ast[0], value) == {
-                .Ident -> {
-                    ident_view: ast_expr_ident(state.ast[0], value)
-                    name: ident_view.name.copy()
-                    span: ident_view.span
-                    family = parser_name_text(state, name)
-                    family_span = span
-                }
-                .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
-            }
-        }
-        .None -> {}
-    }
-    if family == "" {
-        parser_type_declaration_error(^state, "E0003", marker.span, "`UnitFamily` needs a family name", "the first UnitFamily argument names the nominal unit family", "write `#UnitFamily(Time)`")
-    }
-    ^dimension: UnitDimensionDecl?{None}
-    ^base: NamedSpan?{None}
-    loop index in 0..<marker.args.len() {
-        if index == family_index { skip }
-        value: parser_marker_expression(marker, index)
-        label: parser_marker_label(state, marker, index)
-        if {
-            label == "base" -> {
-                if value == .Val(expr) {
-                    if ast_expr_kind(state.ast[0], expr) == .Ident {
-                        ident_view_2: ast_expr_ident(state.ast[0], expr)
-                        name: ident_view_2.name.copy()
-                        span: ident_view_2.span
-                        base = Val(NamedSpan{name: name, span: span})
-                    }
-                }
-            }
-            label == "dimension" || (index == 1 && label == "") -> {
-                if value == .Val(expr) {
-                    if ast_expr_kind(state.ast[0], expr) == {
-                        .Ident -> {
-                            ident_view: ast_expr_ident(state.ast[0], expr)
-                            name: ident_view.name.copy()
-                            span: ident_view.span
-                            if {
-                                parser_name_is(state, name, "dimension") -> {
-                                    dimension = Val(UnitDimensionDecl.Base{span: span})
-                                }
-                                else -> { dimension = Val(UnitDimensionDecl.Derived{expr: expr}) }
-                            }
-                        }
-                        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {
-                            dimension = Val(UnitDimensionDecl.Derived{expr: expr})
-                        }
-                    }
-                }
-            }
-            index == 2 && label == "" && base == None -> {
-                if value == .Val(expr) {
-                    if ast_expr_kind(state.ast[0], expr) == .Ident {
-                        ident_view_2: ast_expr_ident(state.ast[0], expr)
-                        name: ident_view_2.name.copy()
-                        span: ident_view_2.span
-                        base = Val(NamedSpan{name: name, span: span})
-                    }
-                }
-            }
-            else -> parser_marker_shape_error(^state, marker)
-        }
-    }
-    derived_without_base: if dimension == {
-        .Val(value) -> if value == {
-            .Derived(_) -> base == None
-            .Base(_) -> false
-        }
-        .None -> false
-    }
-    if derived_without_base {
-        parser_type_declaration_error(^state, "E0003", family_span, "Derived dimension `{family}` has no canonical base", "Every derived dimension needs one member whose scale is exactly one", "Add `base: member_name` and keep that member's scale at 1 with offset 0")
-    }
-    parser_expect(^state, TOKEN_LBRACE, "`{{` before unit-family members")
-    ^members: [UnitFamilyMember]{}
-    ^has_conversion: false
-    loop parser_current_kind(^state) != TOKEN_RBRACE && parser_current_kind(^state) != TOKEN_EOF {
-        parser_skip_semicolons(^state)
-        if parser_current_kind(^state) == TOKEN_RBRACE { break }
-        member: parser_expect_name(^state, "as a unit-family member")
-        ^scale: UnitRatio{numerator: 1, denominator: 1}
-        ^scale_provenance: UnitScaleProvenance.Rational
-        ^offset: UnitRatio{numerator: 0, denominator: 1}
-        ^saw_scale: false
-        ^saw_offset: false
-        if parser_current_kind(^state) == TOKEN_LPAREN {
-            parser_bump(^state)
-            loop parser_current_kind(^state) != TOKEN_RPAREN && parser_current_kind(^state) != TOKEN_EOF {
-                field: parser_expect_name(^state, "as unit conversion metadata")
-                parser_expect(^state, TOKEN_COLON, "after unit conversion metadata")
-                if parser_value(state, field) == {
-                    "scale" -> {
-                        if saw_scale {
-                            parser_type_declaration_error(^state, "E0003", field.span, "Unit metadata `scale` appears twice", "Each conversion fact has one exact value", "Keep one `scale: ...` entry")
-                        }
-                        parsed: parser_unit_scale(^state)
-                        scale = parsed.ratio.copy()
-                        scale_provenance = parsed.provenance.copy()
-                        saw_scale = true
-                    }
-                    "offset" -> {
-                        if saw_offset {
-                            parser_type_declaration_error(^state, "E0003", field.span, "Unit metadata `offset` appears twice", "Each conversion fact has one exact value", "Keep one `offset: ...` entry")
-                        }
-                        offset = parser_unit_ratio(^state)
-                        saw_offset = true
-                    }
-                    else -> {
-                        field_name: parser_value(state, field)
-                        parser_type_declaration_error(^state, "E0003", field.span, "Unknown unit metadata `{field_name}`", "Unit members accept exact `scale` and `offset` facts", "Use `scale: numerator/denominator` or `offset: numerator/denominator`")
-                        parser_parse_expression(^state, 1, 0)
-                    }
-                }
-                if parser_current_kind(^state) == TOKEN_COMMA { parser_bump(^state) } else { break }
-            }
-            parser_expect(^state, TOKEN_RPAREN, "`)` after unit conversion metadata")
-        }
-        if scale.numerator == 0 {
-            member_name: parser_value(state, member)
-            parser_type_declaration_error(^state, "E0003", member.span, "Unit `{member_name}` has a zero scale", "A unit conversion must be invertible", "Use a nonzero exact ratio for `scale`")
-        }
-        if saw_scale || saw_offset { has_conversion = true }
-        members.push(UnitFamilyMember{name: member.decoded.copy(), name_span: member.span.copy(), scale: scale, scale_provenance: scale_provenance, offset: offset})
-        loop parser_current_kind(^state) == TOKEN_COMMA || parser_current_kind(^state) == TOKEN_SEMI {
-            parser_bump(^state)
-        }
-    }
-    close: parser_expect(^state, TOKEN_RBRACE, "`}}` after unit-family members")
-    if base == None && !derived_without_base && (dimension != None || has_conversion) && members.len() > 0 {
-        base = Val(NamedSpan{name: members[0].name, span: members[0].name_span})
-    }
-    if base == {
-        .Val(base_value) -> {
-            ^found: false
-            loop member in members {
-                if member.name == base_value.name {
-                    found = true
-                    if member.scale.numerator != member.scale.denominator || member.offset.numerator != 0 {
-                        interp_name_454_0: parser_name_text(state, member.name)
-                        parser_type_declaration_error(^state, "E0003", member.name_span, "Base `{interp_name_454_0}` changes its own scale or offset", "The canonical base always has scale 1 and offset 0", "Remove metadata from the base member")
-                    }
-                }
-            }
-            if !found {
-                interp_name_459_0: parser_name_text(state, base_value.name)
-                parser_type_declaration_error(^state, "E0003", base_value.span, "Base `{interp_name_459_0}` is not a member of `{family}`", "The canonical base is one member of its closed unit family", "Add `{interp_name_459_0}` to the family or name an existing member")
-            }
-        }
-        .None -> {}
-    }
-    span: parser_cover(marker.span, close.span)
-    // The head itself names the type. Record it separately so the prefix
-    // can still bind to the file without taking the head with it.
-    state.statement_rules.push(AppliedRuleApplication{marker: marker, target: Val(family_span), site: Val(RuleSite.Type)})
-    Item.UnitFamily{value: UnitFamilyDef{is_pub: modifiers.is_pub, is_package_pub: modifiers.is_package_pub, family: parser_intern(^state, family), family_span: family_span, dimension: dimension, resolved_dimension: None, resolved_owner: None, base: base, members: members, span: span, markers: modifiers.markers.copy()}}
+type_declaration_error: fn(state: ^shared.State, code: String, span: foundation.Span, what: String, why: String, fix: String) {
+    shared.add_error_code(^state, code, span, what, why, fix)
 }
 
 ParsedUnitScale: struct {
-    ratio: UnitRatio,
-    provenance: UnitScaleProvenance,
+    ratio: items.UnitRatio,
+    provenance: foundation.UnitScaleProvenance,
 }
 
-parser_unit_scale: fn(state: ^JetParserState) -> ParsedUnitScale {
-    if parser_current_kind(^state) == TOKEN_IDENT && parser_value_at(^state, 0) == "pi" {
-        parser_bump(^state)
-        parser_expect(^state, TOKEN_SLASH, "`/` after `pi`")
-        denominator: parser_unit_integer(^state, "as a symbolic pi denominator")
-        denominator_value: parser_unit_decimal_to_ratio(denominator.text).numerator
+unit_scale: fn(state: ^shared.State) -> ParsedUnitScale {
+    if shared.current_kind(^state) == lexer.TOKEN_IDENT && shared.value_at(^state, 0) == "pi" {
+        shared.bump(^state)
+        shared.expect(^state, lexer.TOKEN_SLASH, "`/` after `pi`")
+        denominator: unit_integer(^state, "as a symbolic pi denominator")
+        denominator_value: unit_decimal_to_ratio(denominator.text).numerator
         if denominator_value == 0 {
-            parser_type_declaration_error(^state, "E0003", denominator.span, "a symbolic scale denominator cannot be zero", "unit conversion factors must be invertible", "write a nonzero denominator")
+            type_declaration_error(^state, "E0003", denominator.span, "a symbolic scale denominator cannot be zero", "unit conversion factors must be invertible", "write a nonzero denominator")
         }
-        value: UnitRatio{numerator: 3141592653589793, denominator: 1000000000000000 * denominator_value}
-        return ParsedUnitScale{ratio: value, provenance: UnitScaleProvenance.SymbolicPi{numerator: UnitRatio{numerator: 1, denominator: 1}, denominator: UnitRatio{numerator: denominator_value, denominator: 1}}}
+        value: items.UnitRatio{numerator: 3141592653589793, denominator: 1000000000000000 * denominator_value}
+        return ParsedUnitScale{ratio: value, provenance: foundation.UnitScaleProvenance.SymbolicPi{numerator: items.UnitRatio{numerator: 1, denominator: 1}, denominator: items.UnitRatio{numerator: denominator_value, denominator: 1}}}
     }
-    if parser_current_kind(^state) == TOKEN_IDENT && (parser_value_at(^state, 0) == "conventional" || parser_value_at(^state, 0) == "measured") {
-        kind: parser_bump(^state)
-        measured: parser_value(state, kind) == "measured"
-        parser_expect(^state, TOKEN_LPAREN, "`(` after scale provenance")
-        central: parser_unit_decimal(^state, "as the scale value")
-        parser_expect(^state, TOKEN_COMMA, "after a scale value")
-        label: parser_expect_name(^state, "for scale provenance")
-        parser_expect(^state, TOKEN_COLON, "after scale provenance label")
+    if shared.current_kind(^state) == lexer.TOKEN_IDENT && (shared.value_at(^state, 0) == "conventional" || shared.value_at(^state, 0) == "measured") {
+        kind: shared.bump(^state)
+        measured: shared.value2(state, kind) == "measured"
+        shared.expect(^state, lexer.TOKEN_LPAREN, "`(` after scale provenance")
+        central: unit_decimal(^state, "as the scale value")
+        shared.expect(^state, lexer.TOKEN_COMMA, "after a scale value")
+        label: shared.expect_name(^state, "for scale provenance")
+        shared.expect(^state, lexer.TOKEN_COLON, "after scale provenance label")
         expected_label: if measured { "uncertainty" } else { "source" }
-        if parser_value(state, label) != expected_label {
-            parser_type_declaration_error(^state, "E0003", label.span, "unexpected scale provenance label", "conventional scales name source and measured scales name uncertainty then source", "write `{expected_label}: ...`")
+        if shared.value2(state, label) != expected_label {
+            type_declaration_error(^state, "E0003", label.span, "unexpected scale provenance label", "conventional scales name source and measured scales name uncertainty then source", "write `{expected_label}: ...`")
         }
         if measured {
-            uncertainty: parser_unit_decimal(^state, "as a standard uncertainty")
-            parser_expect(^state, TOKEN_COMMA, "after a standard uncertainty")
-            source_label: parser_expect_name(^state, "for a measurement source")
-            parser_expect(^state, TOKEN_COLON, "after a measurement source label")
-            if parser_value(state, source_label) != "source" {
-                parser_type_declaration_error(^state, "E0003", source_label.span, "expected a measurement source label", "measured scales name their provenance source explicitly", "write `source: \"...\"`")
+            uncertainty: unit_decimal(^state, "as a standard uncertainty")
+            shared.expect(^state, lexer.TOKEN_COMMA, "after a standard uncertainty")
+            source_label: shared.expect_name(^state, "for a measurement source")
+            shared.expect(^state, lexer.TOKEN_COLON, "after a measurement source label")
+            if shared.value2(state, source_label) != "source" {
+                type_declaration_error(^state, "E0003", source_label.span, "expected a measurement source label", "measured scales name their provenance source explicitly", "write `source: \"...\"`")
             }
-            source: parser_unit_plain_string(^state, "as a measurement source")
-            parser_expect(^state, TOKEN_RPAREN, "`)` after measured scale provenance")
-            return ParsedUnitScale{ratio: parser_unit_decimal_ratio(central.text), provenance: UnitScaleProvenance.Measured{central_value: parser_intern(^state, central.text), standard_uncertainty: parser_intern(^state, uncertainty.text), source: parser_intern(^state, source)}}
+            source: unit_plain_string(^state, "as a measurement source")
+            shared.expect(^state, lexer.TOKEN_RPAREN, "`)` after measured scale provenance")
+            return ParsedUnitScale{ratio: unit_decimal_ratio(central.text), provenance: foundation.UnitScaleProvenance.Measured{central_value: shared.intern(^state, central.text), standard_uncertainty: shared.intern(^state, uncertainty.text), source: shared.intern(^state, source)}}
         }
-        source: parser_unit_plain_string(^state, "as a convention source")
-        parser_expect(^state, TOKEN_RPAREN, "`)` after conventional scale provenance")
-        return ParsedUnitScale{ratio: parser_unit_decimal_ratio(central.text), provenance: UnitScaleProvenance.Conventional{value: parser_intern(^state, central.text), source: parser_intern(^state, source)}}
+        source: unit_plain_string(^state, "as a convention source")
+        shared.expect(^state, lexer.TOKEN_RPAREN, "`)` after conventional scale provenance")
+        return ParsedUnitScale{ratio: unit_decimal_ratio(central.text), provenance: foundation.UnitScaleProvenance.Conventional{value: shared.intern(^state, central.text), source: shared.intern(^state, source)}}
     }
-    ParsedUnitScale{ratio: parser_unit_ratio(^state), provenance: UnitScaleProvenance.Rational}
+    ParsedUnitScale{ratio: unit_ratio(^state), provenance: foundation.UnitScaleProvenance.Rational}
 }
 
 UnitText: struct {
     text: String,
-    span: Span,
+    span: foundation.Span,
 }
 
-parser_unit_decimal: fn(state: ^JetParserState, context: String) -> UnitText {
+unit_decimal: fn(state: ^shared.State, context: String) -> UnitText {
     ^sign: ""
-    start: parser_current(^state).span
-    if parser_current_kind(^state) == TOKEN_MINUS {
-        parser_bump(^state)
+    start: shared.current2(^state).span
+    if shared.current_kind(^state) == lexer.TOKEN_MINUS {
+        shared.bump(^state)
         sign = "-"
     }
-    token: parser_current(^state)
-    if token.kind != TOKEN_INT && token.kind != TOKEN_FLOAT {
-        parser_add_error(^state, token.span, "expected a decimal {context}", "unit conversion metadata is numeric", "write an integer or decimal literal")
-        if token.kind != TOKEN_EOF { parser_bump(^state) }
-        return UnitText{text: "0", span: parser_cover(start, token.span)}
+    token: shared.current2(^state)
+    if token.kind != lexer.TOKEN_INT && token.kind != lexer.TOKEN_FLOAT {
+        shared.add_error(^state, token.span, "expected a decimal {context}", "unit conversion metadata is numeric", "write an integer or decimal literal")
+        if token.kind != lexer.TOKEN_EOF { shared.bump(^state) }
+        return UnitText{text: "0", span: shared.cover(start, token.span)}
     }
-    parser_bump(^state)
-    UnitText{text: "{sign}{parser_text(state, token)}", span: parser_cover(start, token.span)}
+    shared.bump(^state)
+    UnitText{text: "{sign}{shared.text2(state, token)}", span: shared.cover(start, token.span)}
 }
 
-parser_unit_integer: fn(state: ^JetParserState, context: String) -> UnitText {
+unit_integer: fn(state: ^shared.State, context: String) -> UnitText {
     ^sign: ""
-    start: parser_current(^state).span
-    if parser_current_kind(^state) == TOKEN_MINUS {
-        parser_bump(^state)
+    start: shared.current2(^state).span
+    if shared.current_kind(^state) == lexer.TOKEN_MINUS {
+        shared.bump(^state)
         sign = "-"
     }
-    token: parser_current(^state)
-    if token.kind != TOKEN_INT {
-        parser_add_error(^state, token.span, "expected an exact integer {context}", "Unit conversion metadata uses exact integer ratios, not floating point", "Write an integer or `numerator/denominator`")
-        if token.kind != TOKEN_EOF { parser_bump(^state) }
-        return UnitText{text: "0", span: parser_cover(start, token.span)}
+    token: shared.current2(^state)
+    if token.kind != lexer.TOKEN_INT {
+        shared.add_error(^state, token.span, "expected an exact integer {context}", "Unit conversion metadata uses exact integer ratios, not floating point", "Write an integer or `numerator/denominator`")
+        if token.kind != lexer.TOKEN_EOF { shared.bump(^state) }
+        return UnitText{text: "0", span: shared.cover(start, token.span)}
     }
-    parser_bump(^state)
-    UnitText{text: "{sign}{parser_text(state, token)}", span: parser_cover(start, token.span)}
+    shared.bump(^state)
+    UnitText{text: "{sign}{shared.text2(state, token)}", span: shared.cover(start, token.span)}
 }
 
-parser_unit_ratio: fn(state: ^JetParserState) -> UnitRatio {
-    numerator: parser_unit_integer(^state, "as conversion metadata")
+unit_ratio: fn(state: ^shared.State) -> items.UnitRatio {
+    numerator: unit_integer(^state, "as conversion metadata")
     ^denominator: UnitText{text: "1", span: numerator.span.copy()}
-    if parser_current_kind(^state) == TOKEN_SLASH {
-        parser_bump(^state)
-        denominator = parser_unit_integer(^state, "as a ratio denominator")
-        if parser_unit_decimal_to_ratio(denominator.text).numerator == 0 {
-            parser_type_declaration_error(^state, "E0003", denominator.span, "Invalid unit conversion ratio: rational denominator is zero", "Unit conversion metadata must be a finite exact ratio", "Use a nonzero integer denominator")
+    if shared.current_kind(^state) == lexer.TOKEN_SLASH {
+        shared.bump(^state)
+        denominator = unit_integer(^state, "as a ratio denominator")
+        if unit_decimal_to_ratio(denominator.text).numerator == 0 {
+            type_declaration_error(^state, "E0003", denominator.span, "Invalid unit conversion ratio: rational denominator is zero", "Unit conversion metadata must be a finite exact ratio", "Use a nonzero integer denominator")
         }
     }
-    parser_unit_ratio_from_text(numerator.text, denominator.text)
+    unit_ratio_from_text(numerator.text, denominator.text)
 }
 
-parser_unit_plain_string: fn(state: ^JetParserState, context: String) -> String {
-    token: parser_current(^state)
-    if token.kind != TOKEN_STRING && token.kind != TOKEN_RAW_STRING {
-        parser_add_error(^state, token.span, "expected a plain string {context}", "unit provenance sources are fixed text", "write a non-interpolated string")
-        if token.kind != TOKEN_EOF { parser_bump(^state) }
+unit_plain_string: fn(state: ^shared.State, context: String) -> String {
+    token: shared.current2(^state)
+    if token.kind != lexer.TOKEN_STRING && token.kind != lexer.TOKEN_RAW_STRING {
+        shared.add_error(^state, token.span, "expected a plain string {context}", "unit provenance sources are fixed text", "write a non-interpolated string")
+        if token.kind != lexer.TOKEN_EOF { shared.bump(^state) }
         return ""
     }
-    ^_: parser_take_text(^state, false)
-    if parser_interpolations(state, token) > 0 {
-        parser_add_error(^state, token.span, "unit provenance strings cannot interpolate", "conversion provenance must be stable source text", "write a plain string")
+    ^_: shared.take_text(^state, false)
+    if shared.interpolations(state, token) > 0 {
+        shared.add_error(^state, token.span, "unit provenance strings cannot interpolate", "conversion provenance must be stable source text", "write a plain string")
     }
-    parser_value(state, token)
+    shared.value2(state, token)
 }
 
-parser_unit_ratio_from_text: fn(numerator_text: String, denominator_text: String) -> UnitRatio {
-    numerator: parser_unit_decimal_to_ratio(numerator_text)
-    denominator: parser_unit_decimal_to_ratio(denominator_text)
+unit_ratio_from_text: fn(numerator_text: String, denominator_text: String) -> items.UnitRatio {
+    numerator: unit_decimal_to_ratio(numerator_text)
+    denominator: unit_decimal_to_ratio(denominator_text)
     if denominator.numerator == 0 {
-        return UnitRatio{numerator: numerator.numerator, denominator: 0}
+        return items.UnitRatio{numerator: numerator.numerator, denominator: 0}
     }
-    UnitRatio{numerator: numerator.numerator * denominator.denominator, denominator: numerator.denominator * denominator.numerator}
+    items.UnitRatio{numerator: numerator.numerator * denominator.denominator, denominator: numerator.denominator * denominator.numerator}
 }
 
-parser_unit_decimal_to_ratio: fn(text: String) -> UnitRatio {
+unit_decimal_to_ratio: fn(text: String) -> items.UnitRatio {
     clean: text.replace("_", "")
     bytes: clean.bytes()
     ^sign: 1
@@ -609,9 +268,316 @@ parser_unit_decimal_to_ratio: fn(text: String) -> UnitRatio {
     ^numerator: sign * (whole * denominator + fraction)
     power: exponent_sign * exponent
     if power >= 0 { numerator *= (10).pow(power) } else { denominator *= (10).pow(0 - power) }
-    UnitRatio{numerator: numerator, denominator: denominator}
+    items.UnitRatio{numerator: numerator, denominator: denominator}
 }
 
-parser_unit_decimal_ratio: fn(text: String) -> UnitRatio {
-    parser_unit_ratio_from_text(text, "1")
+unit_decimal_ratio: fn(text: String) -> items.UnitRatio {
+    unit_ratio_from_text(text, "1")
+}
+
+shared: module {
+distinct_ahead: fn(state: ^State) -> Bool {
+    if current_kind(^state) != lexer.TOKEN_IDENT || kind_at(^state, 1) != lexer.TOKEN_COLON || kind_at(^state, 2) != lexer.TOKEN_IDENT {
+        return false
+    }
+    value_at(^state, 2) == syntax_registry.KW_DISTINCT
+}
+
+// Owner ruling (#6176): `Name: …` at file or module scope is classified by
+// meaning; the name's casing never decides. `Name<T>: …` and a right-hand
+// side that reads only as a type (`[T]`, `*T`, `A | B`, `Box<T>`, `T?`) are
+// transparent type aliases. A bare path (`Other`, `random.RNG`, `other.MAX`)
+// parses as a constant binding and sema reclassifies it as an alias when the
+// path names a type (sema_alias_classify). `Name: distinct Base` is a
+// nominal type. There is no `alias` keyword. A `:` inside `<…>` is a bound.
+type_alias_ahead_at: fn(state: ^State, offset: Int) -> Bool {
+    if kind_at(^state, offset) != lexer.TOKEN_IDENT { return false }
+    ^after: offset + 1
+    generic: kind_at(^state, after) == lexer.TOKEN_LT
+    if generic {
+        ^depth: 1
+        after += 1
+        loop depth > 0 {
+            if kind_at(^state, after) == {
+                lexer.TOKEN_LT -> depth += 1
+                lexer.TOKEN_GT -> depth -= 1
+                lexer.TOKEN_SHR -> depth -= 2
+                lexer.TOKEN_EOF | lexer.TOKEN_SEMI | lexer.TOKEN_LBRACE | lexer.TOKEN_RBRACE -> return false
+                else -> {}
+            }
+            after += 1
+        }
+        if depth < 0 { return false }
+    }
+    if kind_at(^state, after) != lexer.TOKEN_COLON { return false }
+    first: after + 1
+    if kind_at(^state, first) == lexer.TOKEN_IDENT && value_at(^state, first) == syntax_registry.KW_DISTINCT {
+        return false
+    }
+    if generic { return true }
+    // `Bounds: {min: Int, max: Int}` names a record type; a record value
+    // such as `Origin: {x: 0, y: 0}` stays a constant binding.
+    if record_type_members_typed_at(^state, first) {
+        return type_only_rhs_at(^state, first)
+    }
+    starts_type: type_starts(kind_at(^state, first)) || type_tag_ahead_at(^state, first) || marked_fn_type_ahead_at(^state, first)
+    if !starts_type || bare_path_rhs_at(^state, first) || parenthesized_value_path_at(^state, first) {
+        return false
+    }
+    type_only_rhs_at(^state, first)
+}
+
+// `Name: path` whose right-hand side is a bare path: a constant binding until
+// sema reads what the path names (a type makes it an alias).
+path_binding_ahead_at: fn(state: ^State, offset: Int) -> Bool {
+    kind_at(^state, offset) == lexer.TOKEN_IDENT && kind_at(^state, offset + 1) == lexer.TOKEN_COLON && bare_path_rhs_at(^state, offset + 2)
+}
+
+unit_family_ahead: fn(state: ^State) -> Bool {
+    unit_family_ahead_at(^state, 0)
+}
+
+unit_family_ahead_at: fn(state: ^State, offset: Int) -> Bool {
+    if kind_at(^state, offset) != lexer.TOKEN_HASH || kind_at(^state, offset + 1) != lexer.TOKEN_IDENT || kind_at(^state, offset + 2) != lexer.TOKEN_LPAREN { return false }
+    marker: lookahead(^state, offset + 1)
+    name: value2(state, marker)
+    name == "UnitFamily" && !marker_shadowed(state, name, marker.span.start)
+}
+
+parse_distinct: fn(state: ^State, modifiers: ParsedItemModifiers) -> foundation.Item {
+    start: modifiers.start_span
+    name: expect_name(^state, "as the distinct type name")
+    expect(^state, lexer.TOKEN_COLON, "`:` after a distinct type name")
+    // parser_distinct_ahead has seen the `distinct` keyword.
+    bump(^state)
+    parsed: parse_type(^state, 0)
+    // The type grammar owns the `Int(lo..hi)` spelling of every type
+    // position; a named distinct keeps that interval in its declaration, so
+    // its base is never already an inline range.
+    ^range_value: items.IntegerRange?{None}
+    base: if parsed.ty == {
+        .InlineRange(inner, lo, hi) -> {
+            range_value = Val(items.IntegerRange{lo: lo, hi: hi, span: parsed.span.copy()})
+            // copy: `inner` is a payload of `parsed`, which this arm does not consume.
+            ParsedType{ty: inner.copy(), span: parsed.span.copy()}
+        }
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> parsed
+    }
+    if range_value == None && current_kind(^state) == lexer.TOKEN_LPAREN {
+        open: bump(^state)
+        lower: distinct_range_bound(^state, "as the range's lower bound")
+        expect(^state, lexer.TOKEN_DOT_DOT, "between distinct range bounds")
+        upper: distinct_range_bound(^state, "as the range's upper bound")
+        close: expect(^state, lexer.TOKEN_RPAREN, "`)` after a distinct range")
+        if lower.value > upper.value {
+            type_declaration_error(^state, "E0137", cover(lower.span, upper.span), "this distinct range is empty", "a range lower bound cannot be greater than its upper bound", "swap the two bounds")
+        }
+        range_value = Val(items.IntegerRange{lo: lower.value, hi: upper.value, span: cover(open.span, close.span)})
+    }
+    // The declaration ends at its last significant token; the statement
+    // terminator is consumed but never widens the span.
+    end: if range_value == .Val(value) { value.span } else { base.span.copy() }
+    expect(^state, lexer.TOKEN_SEMI, "after a distinct type declaration")
+    markers: modifiers.markers
+    derives: distinct_marker_derives(^state, markers)
+    value: foundation.DistinctDef{is_pub: modifiers.is_pub, is_package_pub: modifiers.is_package_pub, type_markers: markers.copy(), derives: derives, auto_derive_default: true, quantity: None, name: name.decoded.copy(), name_span: name.span.copy(), base: base.ty.copy(), base_span: base.span.copy(), range: range_value.move(), span: cover(start, end)}
+    foundation.Item.Distinct{value: value}
+}
+
+distinct_range_bound: fn(state: ^State, context: String) -> DistinctRangeBound {
+    token: current2(^state)
+    if token.kind == lexer.TOKEN_MINUS {
+        add_error(^state, token.span, "expected a non-negative whole number {context}", "a range constraint's bounds are literal whole numbers", "write a plain integer, e.g. `0..10`")
+        bump(^state)
+        if current_kind(^state) == lexer.TOKEN_INT {
+            value: bump(^state)
+            return DistinctRangeBound{value: 0, span: cover(token.span, value.span)}
+        }
+        return DistinctRangeBound{value: 0, span: token.span.copy()}
+    }
+    if token.kind != lexer.TOKEN_INT {
+        found: describe_token(state, token)
+        add_error(^state, token.span, "expected a whole number {context}, found {found}", "a range constraint's bounds are literal whole numbers", "write a plain integer, e.g. `0..10`")
+        if token.kind != lexer.TOKEN_EOF { bump(^state) }
+        return DistinctRangeBound{value: 0, span: token.span.copy()}
+    }
+    bump(^state)
+    DistinctRangeBound{value: integer(state, token) ?? 0, span: token.span.copy()}
+}
+
+parse_unit_family: fn(state: ^State, modifiers: ParsedItemModifiers) -> foundation.Item {
+    marker: parse_marker(^state)
+    // Arguments bind by label first (`base: meter, family: Length` keeps its
+    // written order), then by position: family, dimension, base.
+    ^family_index: 0
+    loop index in 0..<marker.args.len() {
+        if marker_label(state, marker, index) == "family" {
+            family_index = index
+            break
+        }
+    }
+    family_expr: marker_expression(marker, family_index)
+    ^family: ""
+    ^family_span: marker.span.copy()
+    if family_expr == {
+        .Val(value) -> {
+            if foundation.ast_expr_kind(state.ast[0], value) == {
+                .Ident -> {
+                    ident_view: foundation.ast_expr_ident(state.ast[0], value)
+                    name: ident_view.name.copy()
+                    span: ident_view.span
+                    family = name_text2(state, name)
+                    family_span = span
+                }
+                .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
+            }
+        }
+        .None -> {}
+    }
+    if family == "" {
+        type_declaration_error(^state, "E0003", marker.span, "`UnitFamily` needs a family name", "the first UnitFamily argument names the nominal unit family", "write `#UnitFamily(Time)`")
+    }
+    ^dimension: foundation.UnitDimensionDecl?{None}
+    ^base: foundation.NamedSpan?{None}
+    loop index in 0..<marker.args.len() {
+        if index == family_index { skip }
+        value: marker_expression(marker, index)
+        label: marker_label(state, marker, index)
+        if {
+            label == "base" -> {
+                if value == .Val(expr) {
+                    if foundation.ast_expr_kind(state.ast[0], expr) == .Ident {
+                        ident_view_2: foundation.ast_expr_ident(state.ast[0], expr)
+                        name: ident_view_2.name.copy()
+                        span: ident_view_2.span
+                        base = Val(foundation.NamedSpan{name: name, span: span})
+                    }
+                }
+            }
+            label == "dimension" || (index == 1 && label == "") -> {
+                if value == .Val(expr) {
+                    if foundation.ast_expr_kind(state.ast[0], expr) == {
+                        .Ident -> {
+                            ident_view: foundation.ast_expr_ident(state.ast[0], expr)
+                            name: ident_view.name.copy()
+                            span: ident_view.span
+                            if {
+                                name_is(state, name, "dimension") -> {
+                                    dimension = Val(foundation.UnitDimensionDecl.Base{span: span})
+                                }
+                                else -> { dimension = Val(foundation.UnitDimensionDecl.Derived{expr: expr}) }
+                            }
+                        }
+                        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {
+                            dimension = Val(foundation.UnitDimensionDecl.Derived{expr: expr})
+                        }
+                    }
+                }
+            }
+            index == 2 && label == "" && base == None -> {
+                if value == .Val(expr) {
+                    if foundation.ast_expr_kind(state.ast[0], expr) == .Ident {
+                        ident_view_2: foundation.ast_expr_ident(state.ast[0], expr)
+                        name: ident_view_2.name.copy()
+                        span: ident_view_2.span
+                        base = Val(foundation.NamedSpan{name: name, span: span})
+                    }
+                }
+            }
+            else -> marker_shape_error(^state, marker)
+        }
+    }
+    derived_without_base: if dimension == {
+        .Val(value) -> if value == {
+            .Derived(_) -> base == None
+            .Base(_) -> false
+        }
+        .None -> false
+    }
+    if derived_without_base {
+        type_declaration_error(^state, "E0003", family_span, "Derived dimension `{family}` has no canonical base", "Every derived dimension needs one member whose scale is exactly one", "Add `base: member_name` and keep that member's scale at 1 with offset 0")
+    }
+    expect(^state, lexer.TOKEN_LBRACE, "`{{` before unit-family members")
+    ^members: [foundation.UnitFamilyMember]{}
+    ^has_conversion: false
+    loop current_kind(^state) != lexer.TOKEN_RBRACE && current_kind(^state) != lexer.TOKEN_EOF {
+        skip_semicolons(^state)
+        if current_kind(^state) == lexer.TOKEN_RBRACE { break }
+        member: expect_name(^state, "as a unit-family member")
+        ^scale: items.UnitRatio{numerator: 1, denominator: 1}
+        ^scale_provenance: foundation.UnitScaleProvenance.Rational
+        ^offset: items.UnitRatio{numerator: 0, denominator: 1}
+        ^saw_scale: false
+        ^saw_offset: false
+        if current_kind(^state) == lexer.TOKEN_LPAREN {
+            bump(^state)
+            loop current_kind(^state) != lexer.TOKEN_RPAREN && current_kind(^state) != lexer.TOKEN_EOF {
+                field: expect_name(^state, "as unit conversion metadata")
+                expect(^state, lexer.TOKEN_COLON, "after unit conversion metadata")
+                if value2(state, field) == {
+                    "scale" -> {
+                        if saw_scale {
+                            type_declaration_error(^state, "E0003", field.span, "Unit metadata `scale` appears twice", "Each conversion fact has one exact value", "Keep one `scale: ...` entry")
+                        }
+                        parsed: unit_scale(^state)
+                        scale = parsed.ratio.copy()
+                        scale_provenance = parsed.provenance.copy()
+                        saw_scale = true
+                    }
+                    "offset" -> {
+                        if saw_offset {
+                            type_declaration_error(^state, "E0003", field.span, "Unit metadata `offset` appears twice", "Each conversion fact has one exact value", "Keep one `offset: ...` entry")
+                        }
+                        offset = unit_ratio(^state)
+                        saw_offset = true
+                    }
+                    else -> {
+                        field_name: value2(state, field)
+                        type_declaration_error(^state, "E0003", field.span, "Unknown unit metadata `{field_name}`", "Unit members accept exact `scale` and `offset` facts", "Use `scale: numerator/denominator` or `offset: numerator/denominator`")
+                        parse_expression(^state, 1, 0)
+                    }
+                }
+                if current_kind(^state) == lexer.TOKEN_COMMA { bump(^state) } else { break }
+            }
+            expect(^state, lexer.TOKEN_RPAREN, "`)` after unit conversion metadata")
+        }
+        if scale.numerator == 0 {
+            member_name: value2(state, member)
+            type_declaration_error(^state, "E0003", member.span, "Unit `{member_name}` has a zero scale", "A unit conversion must be invertible", "Use a nonzero exact ratio for `scale`")
+        }
+        if saw_scale || saw_offset { has_conversion = true }
+        members.push(foundation.UnitFamilyMember{name: member.decoded.copy(), name_span: member.span.copy(), scale: scale, scale_provenance: scale_provenance, offset: offset})
+        loop current_kind(^state) == lexer.TOKEN_COMMA || current_kind(^state) == lexer.TOKEN_SEMI {
+            bump(^state)
+        }
+    }
+    close: expect(^state, lexer.TOKEN_RBRACE, "`}}` after unit-family members")
+    if base == None && !derived_without_base && (dimension != None || has_conversion) && members.len() > 0 {
+        base = Val(foundation.NamedSpan{name: members[0].name, span: members[0].name_span})
+    }
+    if base == {
+        .Val(base_value) -> {
+            ^found: false
+            loop member in members {
+                if member.name == base_value.name {
+                    found = true
+                    if member.scale.numerator != member.scale.denominator || member.offset.numerator != 0 {
+                        interp_name_454_0: name_text2(state, member.name)
+                        type_declaration_error(^state, "E0003", member.name_span, "Base `{interp_name_454_0}` changes its own scale or offset", "The canonical base always has scale 1 and offset 0", "Remove metadata from the base member")
+                    }
+                }
+            }
+            if !found {
+                interp_name_459_0: name_text2(state, base_value.name)
+                type_declaration_error(^state, "E0003", base_value.span, "Base `{interp_name_459_0}` is not a member of `{family}`", "The canonical base is one member of its closed unit family", "Add `{interp_name_459_0}` to the family or name an existing member")
+            }
+        }
+        .None -> {}
+    }
+    span: cover(marker.span, close.span)
+    // The head itself names the type. Record it separately so the prefix
+    // can still bind to the file without taking the head with it.
+    state.statement_rules.push(foundation.AppliedRuleApplication{marker: marker, target: Val(family_span), site: Val(items.RuleSite.Type)})
+    foundation.Item.UnitFamily{value: foundation.UnitFamilyDef{is_pub: modifiers.is_pub, is_package_pub: modifiers.is_package_pub, family: intern(^state, family), family_span: family_span, dimension: dimension, resolved_dimension: None, resolved_owner: None, base: base, members: members, span: span, markers: modifiers.markers.copy()}}
+}
 }

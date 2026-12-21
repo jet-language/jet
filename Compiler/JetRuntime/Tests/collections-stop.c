@@ -68,7 +68,7 @@ static void list_drop(int64_t slot) {
 extern int64_t jet_rt_alloc(int64_t size, int64_t alignment);
 extern void jet_rt_progress_state_advance(int64_t state);
 extern void collections_review_test(int64_t family, int64_t unary, int64_t clone,
-                                    int64_t drop, int64_t box_drop, int64_t equal);
+                                    int64_t drop, int64_t box_drop, int64_t equal, int64_t predicate);
 static int review_family, clones, drops, hooks, advances;
 static bool stop_after_write;
 static int64_t armed;
@@ -157,7 +157,7 @@ int main(int argc, char **argv) {
                                 (int64_t)(intptr_t)owned_clone,
                                 (int64_t)(intptr_t)owned_drop,
                                 (int64_t)(intptr_t)boxed_drop,
-                                (int64_t)(intptr_t)owned_equal);
+                                (int64_t)(intptr_t)owned_equal, (int64_t)(intptr_t)binary);
         assert(jet_rt_session_propagate() != 0);
         assert(!armed);
         if (review_family <= 6) assert(calls == stop_at);

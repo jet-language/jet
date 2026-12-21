@@ -3,48 +3,23 @@
 // analyzer in `Compiler/JetSemIndex/Source/SemIndex/Footprint.jet`.
 use {
     core.encoding.[Dyn]
-    jet_driver.[JetDriverDocModule]
-    jet_foundation.[
-        BodyTree,
-        FnBody,
-        NodeKind,
-        Span,
-        StmtKind,
-        TTryConvert,
-        TextEdit,
-        Interner,
-        TYPE_ID_NEVER,
-        TYPE_ID_UNIT,
-        Type,
-        TypeID,
-        type_is_none,
-        type_view,
-        body_stmt,
-        foundation_byte_text,
-        foundation_json_quote,
-    ]
-    jet_semindex.[
-        SemBlockFootprint,
-        semindex_block_footprint,
-        semindex_block_footprint_params,
-        semindex_block_footprint_summary,
-        semindex_footprint_access_name,
-        semindex_footprint_access_sigil,
-        semindex_footprint_display_type,
-        semindex_footprint_find_function,
-        semindex_footprint_function_span,
-        semindex_footprint_select_stmts,
-        semindex_footprint_stmt_span,
-    ]
+    shared4: jet_driver.shared4
+    foundation: jet_foundation.common
+    footprint_mod: jet_semindex.footprint
+}
+use {
+    body_mod: jet_foundation.body
+    json: jet_foundation.json
+    type_views: jet_foundation.type_views
 }
 
 // Render one `SemBlockFootprint` as markdown for hover.
-lsp_footprint_format_markdown: fn(interner: Interner, footprint: SemBlockFootprint) -> String {
-    summary: semindex_block_footprint_summary(footprint)
+format_markdown: fn(interner: foundation.Interner, footprint: footprint_mod.SemBlockFootprint) -> String {
+    summary: footprint_mod.block_footprint_summary(footprint)
     ^lines: [String]{"**Block footprint** (`fn {footprint.function_name}`): {summary}"}
     loop entry in footprint.entries {
-        kind: semindex_footprint_access_name(entry.access)
-        ty: semindex_footprint_display_type(interner, entry.ty)
+        kind: footprint_mod.access_name2(entry.access)
+        ty: footprint_mod.display_type(interner, entry.ty)
         lines.push("- `{kind}` `{entry.path}: {ty}`")
     }
     lines.join("\n")
@@ -52,57 +27,43 @@ lsp_footprint_format_markdown: fn(interner: Interner, footprint: SemBlockFootpri
 
 // Whether `stmt` is a compound control/scope block whose header carries a
 // footprint code lens and hover.
-lsp_footprint_is_compound_block: fn(stmt: StmtKind) -> Bool {
+is_compound_block: fn(stmt: foundation.StmtKind) -> Bool {
     if stmt == {
         .If(_, _, _, _, _) | .Loop(_, _, _) | .While(_, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .ForRange(_, _, _, _, _, _, _, _, _) | .Range(_, _, _, _, _, _, _, _, _, _) | .ForIn(_, _, _, _, _, _, _, _, _, _, _, _) | .Match(_, _, _, _) | .EnumMatch(_, _, _, _, _) | .RangeSwitch(_, _, _, _) | .MixedSwitch(_, _, _, _, _) | .Region(_, _) | .UnsafeBlock(_, _, _) | .Transact(_, _, _, _) -> true
         .Contract(_) | .ContractScope(_, _, _, _, _) | .Let(_, _, _, _) | .RefutableBind(_, _, _, _) | .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .Assign(_, _, _, _, _) | .ExprStmt(_, _) | .Return(_, _) | .TaskGroup(_, _, _, _) | .DeferClose(_, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) | .Inline(_, _) | .DebugOnly(_, _) | .DeepCheck(_, _) | .Unsafe(_, _) | .Impure(_, _) | .Reactive(_, _) | .Layout(_, _, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .Shield(_, _) | .Defer(_, _, _) | .ScopeMember(_, _, _) -> false
     }
 }
 
-// Find the byte extent of the line containing `offset`.
-lsp_footprint_line_bounds: fn(bytes: [U8], offset: Int) -> Span {
-    clamped: if {
-        offset < 0 -> 0
-        offset > bytes.len() -> bytes.len()
-        else -> offset
-    }
-    ^start: clamped
-    loop start > 0 && bytes[start - 1] != (U8{10}) { start -= 1 }
-    ^end: clamped
-    loop end < bytes.len() && bytes[end] != (U8{10}) { end += 1 }
-    Span{start: start, end: end}
-}
-
 // Collect the full span of every compound block inside `stmts` (in source order).
-lsp_footprint_collect_blocks: fn(tree: BodyTree, stmts: [Int], blocks: ^[Span]) {
+collect_blocks: fn(tree: foundation.Tree, stmts: [Int], blocks: ^[foundation.Span]) {
     loop idx in stmts {
-        stmt: body_stmt(tree, idx)
-        if lsp_footprint_is_compound_block(stmt) {
-            full: semindex_footprint_stmt_span(tree, stmt)
+        stmt: body_mod.stmt2(tree, idx)
+        if is_compound_block(stmt) {
+            full: footprint_mod.stmt_span(tree, stmt)
             if full.start < full.end { blocks.push(full) }
         }
         if stmt == {
             .If(_, then_body, else_body, _, _) -> {
-                lsp_footprint_collect_blocks(tree, then_body, ^blocks)
-                if else_body == .Val(eb) { lsp_footprint_collect_blocks(tree, eb, ^blocks) }
+                collect_blocks(tree, then_body, ^blocks)
+                if else_body == .Val(eb) { collect_blocks(tree, eb, ^blocks) }
             }
             .Loop(_, body, _) | .While(_, _, body, _) | .CountedLoop(_, _, _, _, _, body, _) | .ForRange(_, _, _, _, _, _, body, _, _) | .Range(_, _, _, _, _, _, _, _, body, _) | .ForIn(_, _, _, _, _, _, _, _, _, _, body, _) | .Region(body, _) | .UnsafeBlock(_, body, _) | .Transact(_, _, body, _) | .ContractScope(_, body, _, _, _) | .TaskGroup(_, _, body, _) | .Inline(body, _) | .DebugOnly(body, _) | .DeepCheck(body, _) | .Unsafe(_, body) | .Impure(body, _) | .Layout(_, _, body, _) | .ContextBlock(_, body, _) | .Live(body, _) | .Shield(body, _) | .Defer(_, body, _) | .ScopeMember(_, body, _) -> {
-                lsp_footprint_collect_blocks(tree, body, ^blocks)
+                collect_blocks(tree, body, ^blocks)
             }
             .Match(_, arms, _, _) -> {
-                loop arm in arms { lsp_footprint_collect_blocks(tree, arm.body, ^blocks) }
+                loop arm in arms { collect_blocks(tree, arm.body, ^blocks) }
             }
             .EnumMatch(_, arms, else_body, _, _) -> {
-                loop arm in arms { lsp_footprint_collect_blocks(tree, arm.body, ^blocks) }
-                if else_body == .Val(eb) { lsp_footprint_collect_blocks(tree, eb, ^blocks) }
+                loop arm in arms { collect_blocks(tree, arm.body, ^blocks) }
+                if else_body == .Val(eb) { collect_blocks(tree, eb, ^blocks) }
             }
             .RangeSwitch(_, arms, else_body, _) -> {
-                loop arm in arms { lsp_footprint_collect_blocks(tree, arm.body, ^blocks) }
-                lsp_footprint_collect_blocks(tree, else_body, ^blocks)
+                loop arm in arms { collect_blocks(tree, arm.body, ^blocks) }
+                collect_blocks(tree, else_body, ^blocks)
             }
             .MixedSwitch(_, _, arms, else_body, _) -> {
-                loop arm in arms { lsp_footprint_collect_blocks(tree, arm.body, ^blocks) }
-                if else_body == .Val(eb) { lsp_footprint_collect_blocks(tree, eb, ^blocks) }
+                loop arm in arms { collect_blocks(tree, arm.body, ^blocks) }
+                if else_body == .Val(eb) { collect_blocks(tree, eb, ^blocks) }
             }
             .Contract(_) | .Let(_, _, _, _) | .RefutableBind(_, _, _, _) | .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .Assign(_, _, _, _, _) | .ExprStmt(_, _) | .Return(_, _) | .DeferClose(_, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) | .Reactive(_, _) -> {}
         }
@@ -110,15 +71,15 @@ lsp_footprint_collect_blocks: fn(tree: BodyTree, stmts: [Int], blocks: ^[Span]) 
 }
 
 // Find the tightest compound block whose opening header line covers `offset`.
-lsp_footprint_block_header_at: fn(doc_module: JetDriverDocModule, offset: Int) -> Span? {
+block_header_at: fn(doc_module: shared4.DocModule, offset: Int) -> foundation.Span? {
     bytes: doc_module.source.bytes()
-    ^best: Span?{None}
+    ^best: foundation.Span?{None}
     loop fn_body in doc_module.functions {
         if fn_body.synthetic { skip }
-        ^blocks: [Span]{}
-        lsp_footprint_collect_blocks(fn_body.tree, fn_body.body, ^blocks)
+        ^blocks: [foundation.Span]{}
+        collect_blocks(fn_body.tree, fn_body.body, ^blocks)
         loop full in blocks {
-            header_line: lsp_footprint_line_bounds(bytes, full.start)
+            header_line: shared.line_bounds2(bytes, full.start)
             if offset >= header_line.start && offset <= header_line.end {
                 if {
                     best == None -> best = Val(full)
@@ -131,93 +92,42 @@ lsp_footprint_block_header_at: fn(doc_module: JetDriverDocModule, offset: Int) -
     best
 }
 
-// Block footprint hover: active when `params.range` names a selected range, or
-// when hovering the opening header line of a compound block (`if`/`loop`/etc.).
-lsp_footprint_hover_markdown: fn(at: LSPAt, params: Dyn?) -> String? {
-    module_path: at.view.module_path ?? return None
-    doc_idx: lsp_module_index(at.view.checked, module_path) ?? return None
-    doc_module: at.view.checked.modules[doc_idx]
-    ^target_span: Span?{None}
-    if lsp_param(params, "range") == .Val(range_json) {
-        if lsp_range_from_json(range_json) == .Val(req_range) {
-            bytes: at.view.doc.text.bytes()
-            table: lsp_line_table_bytes(bytes)
-            if lsp_clamped_offset_bytes(table, bytes, req_range.start) == .Val(s) {
-                if lsp_clamped_offset_bytes(table, bytes, req_range.end) == .Val(e) {
-                    if s < e { target_span = Val(Span{start: s, end: e}) }
-                }
-            }
-        }
-    }
-    if target_span == None {
-        target_span = lsp_footprint_block_header_at(doc_module, at.offset)
-    }
-    span: target_span ?? return None
-    footprint: semindex_block_footprint(at.view.checked.interner, at.view.checked.modules, at.view.checked.index, module_path, span, name_ledger: at.view.checked.name_ledger) ?? return None
-    if footprint.entries.len() == 0 { return None }
-    Val(lsp_footprint_format_markdown(at.view.checked.interner, footprint))
-}
-
-// Code lenses for compound blocks inside checked functions showing their exact
-// inferred footprint (`Footprint: reads ... | writes ... | takes ...`).
-lsp_footprint_code_lenses: fn(view: LSPView, doc_module: JetDriverDocModule) -> [String] {
-    ^lenses: [String]{}
-    ^seen_lines: [Int:Bool]{}
-    bytes: view.doc.text.bytes()
-    loop fn_body in doc_module.functions {
-        if fn_body.synthetic { skip }
-        ^blocks: [Span]{}
-        lsp_footprint_collect_blocks(fn_body.tree, fn_body.body, ^blocks)
-        loop full in blocks {
-            header_line: lsp_footprint_line_bounds(bytes, full.start)
-            if seen_lines.get(header_line.start) == Val(true) { skip }
-            footprint: semindex_block_footprint(view.checked.interner, view.checked.modules, view.checked.index, doc_module.path, full, name_ledger: view.checked.name_ledger) ?? skip
-            if footprint.entries.len() == 0 { skip }
-            seen_lines[header_line.start] = true
-            title: "Footprint: {semindex_block_footprint_summary(footprint)}"
-            range: lsp_range_json(lsp_byte_span_to_range(view.doc.text, header_line))
-            lenses.push("{{\"range\":{range},\"command\":{{\"title\":{foundation_json_quote(title)},\"command\":\"\"}}}}")
-        }
-    }
-    lenses
-}
-
 // Whether `stmts` contain a `Break`, `Continue`, or `BreakValue` outside any
 // nested loop inside `stmts`.
-lsp_extract_has_escaping_loop_jump: fn(tree: BodyTree, stmts: [Int]) -> Bool {
+extract_has_escaping_loop_jump: fn(tree: foundation.Tree, stmts: [Int]) -> Bool {
     loop idx in stmts {
-        stmt: body_stmt(tree, idx)
+        stmt: body_mod.stmt2(tree, idx)
         if stmt == {
             .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) -> return true
             .If(_, then_body, else_body, _, _) -> {
-                if lsp_extract_has_escaping_loop_jump(tree, then_body) { return true }
-                if else_body == .Val(eb) && lsp_extract_has_escaping_loop_jump(tree, eb) { return true }
+                if extract_has_escaping_loop_jump(tree, then_body) { return true }
+                if else_body == .Val(eb) && extract_has_escaping_loop_jump(tree, eb) { return true }
             }
             .Match(_, arms, _, _) -> {
                 loop arm in arms {
-                    if lsp_extract_has_escaping_loop_jump(tree, arm.body) { return true }
+                    if extract_has_escaping_loop_jump(tree, arm.body) { return true }
                 }
             }
             .EnumMatch(_, arms, else_body, _, _) -> {
                 loop arm in arms {
-                    if lsp_extract_has_escaping_loop_jump(tree, arm.body) { return true }
+                    if extract_has_escaping_loop_jump(tree, arm.body) { return true }
                 }
-                if else_body == .Val(eb) && lsp_extract_has_escaping_loop_jump(tree, eb) { return true }
+                if else_body == .Val(eb) && extract_has_escaping_loop_jump(tree, eb) { return true }
             }
             .RangeSwitch(_, arms, else_body, _) -> {
                 loop arm in arms {
-                    if lsp_extract_has_escaping_loop_jump(tree, arm.body) { return true }
+                    if extract_has_escaping_loop_jump(tree, arm.body) { return true }
                 }
-                if lsp_extract_has_escaping_loop_jump(tree, else_body) { return true }
+                if extract_has_escaping_loop_jump(tree, else_body) { return true }
             }
             .MixedSwitch(_, _, arms, else_body, _) -> {
                 loop arm in arms {
-                    if lsp_extract_has_escaping_loop_jump(tree, arm.body) { return true }
+                    if extract_has_escaping_loop_jump(tree, arm.body) { return true }
                 }
-                if else_body == .Val(eb) && lsp_extract_has_escaping_loop_jump(tree, eb) { return true }
+                if else_body == .Val(eb) && extract_has_escaping_loop_jump(tree, eb) { return true }
             }
             .Region(body, _) | .Unsafe(_, body) | .UnsafeBlock(_, body, _) | .Inline(body, _) | .DebugOnly(body, _) | .DeepCheck(body, _) | .ContractScope(_, body, _, _, _) | .TaskGroup(_, _, body, _) | .Impure(body, _) | .Layout(_, _, body, _) | .ContextBlock(_, body, _) | .Live(body, _) | .Shield(body, _) | .Defer(_, body, _) | .ScopeMember(_, body, _) | .Transact(_, _, body, _) -> {
-                if lsp_extract_has_escaping_loop_jump(tree, body) { return true }
+                if extract_has_escaping_loop_jump(tree, body) { return true }
             }
             .Loop(_, _, _) | .While(_, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .ForRange(_, _, _, _, _, _, _, _, _) | .Range(_, _, _, _, _, _, _, _, _, _) | .ForIn(_, _, _, _, _, _, _, _, _, _, _, _) | .Contract(_) | .Let(_, _, _, _) | .RefutableBind(_, _, _, _) | .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .Assign(_, _, _, _, _) | .ExprStmt(_, _) | .Return(_, _) | .DeferClose(_, _, _) | .Reactive(_, _) -> {}
         }
@@ -226,40 +136,40 @@ lsp_extract_has_escaping_loop_jump: fn(tree: BodyTree, stmts: [Int]) -> Bool {
 }
 
 // Whether any statement in `stmts` contains a `Return`.
-lsp_extract_contains_return: fn(tree: BodyTree, stmts: [Int]) -> Bool {
+extract_contains_return: fn(tree: foundation.Tree, stmts: [Int]) -> Bool {
     loop idx in stmts {
-        stmt: body_stmt(tree, idx)
+        stmt: body_mod.stmt2(tree, idx)
         if stmt == {
             .Return(_, _) -> return true
             .If(_, then_body, else_body, _, _) -> {
-                if lsp_extract_contains_return(tree, then_body) { return true }
-                if else_body == .Val(eb) && lsp_extract_contains_return(tree, eb) { return true }
+                if extract_contains_return(tree, then_body) { return true }
+                if else_body == .Val(eb) && extract_contains_return(tree, eb) { return true }
             }
             .Loop(_, body, _) | .While(_, _, body, _) | .CountedLoop(_, _, _, _, _, body, _) | .ForRange(_, _, _, _, _, _, body, _, _) | .Range(_, _, _, _, _, _, _, _, body, _) | .ForIn(_, _, _, _, _, _, _, _, _, _, body, _) | .Region(body, _) | .Unsafe(_, body) | .UnsafeBlock(_, body, _) | .Inline(body, _) | .DebugOnly(body, _) | .DeepCheck(body, _) | .ContractScope(_, body, _, _, _) | .TaskGroup(_, _, body, _) | .Impure(body, _) | .Layout(_, _, body, _) | .ContextBlock(_, body, _) | .Live(body, _) | .Shield(body, _) | .Defer(_, body, _) | .ScopeMember(_, body, _) | .Transact(_, _, body, _) -> {
-                if lsp_extract_contains_return(tree, body) { return true }
+                if extract_contains_return(tree, body) { return true }
             }
             .Match(_, arms, _, _) -> {
                 loop arm in arms {
-                    if lsp_extract_contains_return(tree, arm.body) { return true }
+                    if extract_contains_return(tree, arm.body) { return true }
                 }
             }
             .EnumMatch(_, arms, else_body, _, _) -> {
                 loop arm in arms {
-                    if lsp_extract_contains_return(tree, arm.body) { return true }
+                    if extract_contains_return(tree, arm.body) { return true }
                 }
-                if else_body == .Val(eb) && lsp_extract_contains_return(tree, eb) { return true }
+                if else_body == .Val(eb) && extract_contains_return(tree, eb) { return true }
             }
             .RangeSwitch(_, arms, else_body, _) -> {
                 loop arm in arms {
-                    if lsp_extract_contains_return(tree, arm.body) { return true }
+                    if extract_contains_return(tree, arm.body) { return true }
                 }
-                if lsp_extract_contains_return(tree, else_body) { return true }
+                if extract_contains_return(tree, else_body) { return true }
             }
             .MixedSwitch(_, _, arms, else_body, _) -> {
                 loop arm in arms {
-                    if lsp_extract_contains_return(tree, arm.body) { return true }
+                    if extract_contains_return(tree, arm.body) { return true }
                 }
-                if else_body == .Val(eb) && lsp_extract_contains_return(tree, eb) { return true }
+                if else_body == .Val(eb) && extract_contains_return(tree, eb) { return true }
             }
             .Contract(_) | .Let(_, _, _, _) | .RefutableBind(_, _, _, _) | .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .Assign(_, _, _, _, _) | .ExprStmt(_, _) | .DeferClose(_, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) | .Reactive(_, _) -> {}
         }
@@ -269,10 +179,10 @@ lsp_extract_contains_return: fn(tree: BodyTree, stmts: [Int]) -> Bool {
 
 // Whether any local declared directly by `selected` is referenced in `fn_body`
 // after byte offset `after_end`.
-lsp_extract_has_escaping_local: fn(fn_body: FnBody, selected: [Int], after_end: Int) -> Bool {
+extract_has_escaping_local: fn(fn_body: foundation.FnBody, selected: [Int], after_end: Int) -> Bool {
     ^declared_names: [String:Bool]{}
     loop idx in selected {
-        stmt: body_stmt(fn_body.tree, idx)
+        stmt: body_mod.stmt2(fn_body.tree, idx)
         if stmt == {
             .Let(local, _, _, _) -> {
                 if !local.generated { declared_names[local.name] = true }
@@ -289,7 +199,7 @@ lsp_extract_has_escaping_local: fn(fn_body: FnBody, selected: [Int], after_end: 
     if declared_names.len() == 0 { return false }
     loop node in fn_body.tree.nodes {
         if node.span.start < after_end { skip }
-        if node.kind == .Local(local) && !local.generated {
+        if node.kind == .Wide(slot) && fn_body.tree.wide_nodes[slot] == .Local(local) && !local.generated {
             if declared_names.get(local.name) == Val(true) { return true }
         }
     }
@@ -298,7 +208,7 @@ lsp_extract_has_escaping_local: fn(fn_body: FnBody, selected: [Int], after_end: 
 
 // Find the module-level line start immediately before the top-level item that
 // contains `fn_span`.
-lsp_extract_insert_offset: fn(doc_module: JetDriverDocModule, fn_span: Span) -> Int {
+extract_insert_offset: fn(doc_module: shared4.DocModule, fn_span: foundation.Span) -> Int {
     bytes: doc_module.source.bytes()
     ^anchor: fn_span.start
     loop item in doc_module.items {
@@ -323,11 +233,11 @@ lsp_extract_insert_offset: fn(doc_module: JetDriverDocModule, fn_span: Span) -> 
             break
         }
     }
-    lsp_footprint_line_bounds(bytes, anchor).start
+    shared.line_bounds2(bytes, anchor).start
 }
 
 // Pick a fresh module-private helper name `_extracted` (or `_extracted_N`).
-lsp_extract_helper_name: fn(source: String) -> String {
+extract_helper_name: fn(source: String) -> String {
     if !source.contains("_extracted") { return "_extracted" }
     ^n: 1
     loop n < 100 {
@@ -339,24 +249,24 @@ lsp_extract_helper_name: fn(source: String) -> String {
 }
 
 // Compute the leading spaces of `line`.
-lsp_extract_indent: fn(line: String) -> String {
+extract_indent: fn(line: String) -> String {
     bytes: line.bytes()
     ^i: 0
     loop i < bytes.len() && (bytes[i] == (U8{32}) || bytes[i] == (U8{9})) { i += 1 }
-    foundation_byte_text(bytes, 0, i)
+    foundation.byte_text(bytes, 0, i)
 }
 
 // Re-indent selected lines to 4-space top-level function body indentation.
 // When `strip_final_return` is true, strips a redundant `return ` prefix on
 // the last non-blank line so the extracted function compiles warning-free.
-lsp_extract_reindent_body: fn(raw: String, strip_final_return: Bool{false}) -> String {
+extract_reindent_body: fn(raw: String, strip_final_return: Bool{false}) -> String {
     lines: raw.split("\n").to_list()
     ^min_indent: -1
     ^last_non_blank: -1
     loop (idx, line) in lines {
         if line.trim() == "" { skip }
         last_non_blank = idx
-        ind: lsp_extract_indent(line).count_bytes()
+        ind: extract_indent(line).count_bytes()
         if min_indent < 0 || ind < min_indent { min_indent = ind }
     }
     if min_indent < 0 { min_indent = 0 }
@@ -375,40 +285,40 @@ lsp_extract_reindent_body: fn(raw: String, strip_final_return: Bool{false}) -> S
 
 // Whether any statement in `stmts` contains a `Defer` or `DeferClose` whose
 // cleanup timing would change if moved into an extracted helper.
-lsp_extract_contains_defer: fn(tree: BodyTree, stmts: [Int]) -> Bool {
+extract_contains_defer: fn(tree: foundation.Tree, stmts: [Int]) -> Bool {
     loop idx in stmts {
-        stmt: body_stmt(tree, idx)
+        stmt: body_mod.stmt2(tree, idx)
         if stmt == {
             .Defer(_, _, _) | .DeferClose(_, _, _) -> return true
             .If(_, then_body, else_body, _, _) -> {
-                if lsp_extract_contains_defer(tree, then_body) { return true }
-                if else_body == .Val(eb) && lsp_extract_contains_defer(tree, eb) { return true }
+                if extract_contains_defer(tree, then_body) { return true }
+                if else_body == .Val(eb) && extract_contains_defer(tree, eb) { return true }
             }
             .Loop(_, body, _) | .While(_, _, body, _) | .CountedLoop(_, _, _, _, _, body, _) | .ForRange(_, _, _, _, _, _, body, _, _) | .Range(_, _, _, _, _, _, _, _, body, _) | .ForIn(_, _, _, _, _, _, _, _, _, _, body, _) | .Region(body, _) | .Unsafe(_, body) | .UnsafeBlock(_, body, _) | .Inline(body, _) | .DebugOnly(body, _) | .DeepCheck(body, _) | .ContractScope(_, body, _, _, _) | .TaskGroup(_, _, body, _) | .Impure(body, _) | .Layout(_, _, body, _) | .ContextBlock(_, body, _) | .Live(body, _) | .Shield(body, _) | .ScopeMember(_, body, _) | .Transact(_, _, body, _) -> {
-                if lsp_extract_contains_defer(tree, body) { return true }
+                if extract_contains_defer(tree, body) { return true }
             }
             .Match(_, arms, _, _) -> {
                 loop arm in arms {
-                    if lsp_extract_contains_defer(tree, arm.body) { return true }
+                    if extract_contains_defer(tree, arm.body) { return true }
                 }
             }
             .EnumMatch(_, arms, else_body, _, _) -> {
                 loop arm in arms {
-                    if lsp_extract_contains_defer(tree, arm.body) { return true }
+                    if extract_contains_defer(tree, arm.body) { return true }
                 }
-                if else_body == .Val(eb) && lsp_extract_contains_defer(tree, eb) { return true }
+                if else_body == .Val(eb) && extract_contains_defer(tree, eb) { return true }
             }
             .RangeSwitch(_, arms, else_body, _) -> {
                 loop arm in arms {
-                    if lsp_extract_contains_defer(tree, arm.body) { return true }
+                    if extract_contains_defer(tree, arm.body) { return true }
                 }
-                if lsp_extract_contains_defer(tree, else_body) { return true }
+                if extract_contains_defer(tree, else_body) { return true }
             }
             .MixedSwitch(_, _, arms, else_body, _) -> {
                 loop arm in arms {
-                    if lsp_extract_contains_defer(tree, arm.body) { return true }
+                    if extract_contains_defer(tree, arm.body) { return true }
                 }
-                if else_body == .Val(eb) && lsp_extract_contains_defer(tree, eb) { return true }
+                if else_body == .Val(eb) && extract_contains_defer(tree, eb) { return true }
             }
             .Contract(_) | .Let(_, _, _, _) | .RefutableBind(_, _, _, _) | .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .Assign(_, _, _, _, _) | .ExprStmt(_, _) | .Return(_, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) | .Reactive(_, _) -> {}
         }
@@ -416,28 +326,11 @@ lsp_extract_contains_defer: fn(tree: BodyTree, stmts: [Int]) -> Bool {
     false
 }
 
-// Whether a checked `Try` / `TryWithContext` node actually propagates failure
-// rather than unwrapping an infallible `Result<T, Never>` rail.
-lsp_node_is_fallible_try: fn(kind: NodeKind) -> Bool {
-    if kind == .Try(_, conversion, failure) {
-        if conversion == TTryConvert.Never { return false }
-        return if failure == {
-            .Infallible -> false
-            .Result(_, err_ty) -> err_ty != TYPE_ID_NEVER
-            .Optional(_) | .Diverges(_) -> true
-        }
-    }
-    if kind == .TryWithContext(_, _, convert, _, _, _) {
-        return convert != TTryConvert.Never
-    }
-    false
-}
-
 // Whether any checked node inside `span` propagates failure (`!` / `Try`).
-lsp_extract_contains_try: fn(tree: BodyTree, span: Span) -> Bool {
+extract_contains_try: fn(tree: foundation.Tree, span: foundation.Span) -> Bool {
     loop node in tree.nodes {
         if node.span.start < span.start || node.span.end > span.end { skip }
-        if lsp_node_is_fallible_try(node.kind) {
+        if node.kind == .Wide(slot) && shared.node_is_fallible_try(tree.wide_nodes[slot]) {
             return true
         }
     }
@@ -447,19 +340,19 @@ lsp_extract_contains_try: fn(tree: BodyTree, span: Span) -> Bool {
 // Format a checked return and effect signature suffix for an extracted helper.
 // Matches `semindex_signature_tail`: `Panic` and `Mem` are deny-only and never
 // shown in a positive `-[...]>` ceiling.
-lsp_extract_signature_suffix: fn(interner: Interner, ret_ty: TypeID, returns_value: Bool, propagates_failure: Bool, effects: [String]) -> String {
+extract_signature_suffix: fn(interner: foundation.Interner, ret_ty: foundation.TypeID, returns_value: Bool, propagates_failure: Bool, effects: [String]) -> String {
     ^err_text: ""
     ^ok_text: ""
-    if !type_is_none(ret_ty) {
-        if type_view(interner, ret_ty) == .Result(ok, err) {
-            if err != TYPE_ID_NEVER {
-                err_text = "{semindex_footprint_display_type(interner, err)}!"
+    if !foundation.type_is_none(ret_ty) {
+        if type_views.type_view(interner, ret_ty) == .Result(ok, err) {
+            if err != foundation.TYPE_ID_NEVER {
+                err_text = "{footprint_mod.display_type(interner, err)}!"
             }
-            if returns_value && ok != TYPE_ID_UNIT {
-                ok_text = semindex_footprint_display_type(interner, ok)
+            if returns_value && ok != foundation.TYPE_ID_UNIT {
+                ok_text = footprint_mod.display_type(interner, ok)
             }
-        } else if returns_value && ret_ty != TYPE_ID_UNIT {
-            ok_text = semindex_footprint_display_type(interner, ret_ty)
+        } else if returns_value && ret_ty != foundation.TYPE_ID_UNIT {
+            ok_text = footprint_mod.display_type(interner, ret_ty)
         }
     }
     ^tail: ""
@@ -485,118 +378,202 @@ lsp_extract_signature_suffix: fn(interner: Interner, ret_ty: TypeID, returns_val
     ""
 }
 
+shared: module {
+// Find the byte extent of the line containing `offset`.
+line_bounds2: fn(bytes: [U8], offset: Int) -> foundation.Span {
+    clamped: if {
+        offset < 0 -> 0
+        offset > bytes.len() -> bytes.len()
+        else -> offset
+    }
+    ^start: clamped
+    loop start > 0 && bytes[start - 1] != (U8{10}) { start -= 1 }
+    ^end: clamped
+    loop end < bytes.len() && bytes[end] != (U8{10}) { end += 1 }
+    foundation.Span{start: start, end: end}
+}
+
+// Block footprint hover: active when `params.range` names a selected range, or
+// when hovering the opening header line of a compound block (`if`/`loop`/etc.).
+hover_markdown: fn(at: At, params: Dyn?) -> String? {
+    module_path: at.view.module_path ?? return None
+    doc_idx: module_index2(at.view.checked, module_path) ?? return None
+    doc_module: at.view.checked.modules[doc_idx]
+    ^target_span: foundation.Span?{None}
+    if param2(params, "range") == .Val(range_json) {
+        if range_from_json(range_json) == .Val(req_range) {
+            bytes: at.view.doc.text.bytes()
+            table: line_table_bytes(bytes)
+            if clamped_offset_bytes(table, bytes, req_range.start) == .Val(s) {
+                if clamped_offset_bytes(table, bytes, req_range.end) == .Val(e) {
+                    if s < e { target_span = Val(foundation.Span{start: s, end: e}) }
+                }
+            }
+        }
+    }
+    if target_span == None {
+        target_span = block_header_at(doc_module, at.offset)
+    }
+    span: target_span ?? return None
+    footprint: footprint_mod.block_footprint(at.view.checked.interner, at.view.checked.modules, at.view.checked.index, module_path, span, name_ledger: at.view.checked.name_ledger) ?? return None
+    if footprint.entries.len() == 0 { return None }
+    Val(format_markdown(at.view.checked.interner, footprint))
+}
+
+// Code lenses for compound blocks inside checked functions showing their exact
+// inferred footprint (`Footprint: reads ... | writes ... | takes ...`).
+code_lenses: fn(view: View2, doc_module: shared4.DocModule) -> [String] {
+    ^lenses: [String]{}
+    ^seen_lines: [Int:Bool]{}
+    bytes: view.doc.text.bytes()
+    loop fn_body in doc_module.functions {
+        if fn_body.synthetic { skip }
+        ^blocks: [foundation.Span]{}
+        collect_blocks(fn_body.tree, fn_body.body, ^blocks)
+        loop full in blocks {
+            header_line: line_bounds2(bytes, full.start)
+            if seen_lines.get(header_line.start) == Val(true) { skip }
+            footprint: footprint_mod.block_footprint(view.checked.interner, view.checked.modules, view.checked.index, doc_module.path, full, name_ledger: view.checked.name_ledger) ?? skip
+            if footprint.entries.len() == 0 { skip }
+            seen_lines[header_line.start] = true
+            title: "Footprint: {footprint_mod.block_footprint_summary(footprint)}"
+            range: range_json3(byte_span_to_range(view.doc.text, header_line))
+            lenses.push("{{\"range\":{range},\"command\":{{\"title\":{json.quote2(title)},\"command\":\"\"}}}}")
+        }
+    }
+    lenses
+}
+
+// Whether a checked `Try` / `TryWithContext` node actually propagates failure
+// rather than unwrapping an infallible `Result<T, Never>` rail.
+node_is_fallible_try: fn(kind: foundation.NodeKind) -> Bool {
+    if kind == .Try(_, conversion, failure) {
+        if conversion == foundation.TTryConvert.Never { return false }
+        return if failure == {
+            .Infallible -> false
+            .Result(_, err_ty) -> err_ty != foundation.TYPE_ID_NEVER
+            .Optional(_) | .Diverges(_) -> true
+        }
+    }
+    if kind == .TryWithContext(_, _, convert, _, _, _) {
+        return convert != foundation.TTryConvert.Never
+    }
+    false
+}
+
 // Checked `Extract function` plan: verifies control flow, capture, ownership,
 // evaluation order, and effects/failure propagation, returning either ready
 // edits or a refusal with the exact violated invariant.
-lsp_extract_function_plan: fn(view: LSPView, start: Int, end: Int) -> LSPRefactorPlan {
+extract_function_plan: fn(view: View2, start: Int, end: Int) -> RefactorPlan {
     if start >= end {
-        return LSPRefactorPlan.Refused{invariant: "control_flow", reason: "selection is empty"}
+        return RefactorPlan.Refused{invariant: "control_flow", reason: "selection is empty"}
     }
-    if !lsp_checked_is_clean(view.checked) {
-        return LSPRefactorPlan.Refused{invariant: "control_flow", reason: "document has check errors"}
+    if !checked_is_clean(view.checked) {
+        return RefactorPlan.Refused{invariant: "control_flow", reason: "document has check errors"}
     }
-    module_path: view.module_path ?? return LSPRefactorPlan.Refused{invariant: "capture", reason: "document has no checked module"}
-    doc_idx: lsp_module_index(view.checked, module_path) ?? return LSPRefactorPlan.Refused{invariant: "capture", reason: "checked module not found"}
+    module_path: view.module_path ?? return RefactorPlan.Refused{invariant: "capture", reason: "document has no checked module"}
+    doc_idx: module_index2(view.checked, module_path) ?? return RefactorPlan.Refused{invariant: "capture", reason: "checked module not found"}
     doc_module: view.checked.modules[doc_idx]
-    range: Span{start: start, end: end}
-    fn_idx: semindex_footprint_find_function(doc_module.functions, range) ?? return LSPRefactorPlan.Refused{invariant: "control_flow", reason: "selection is not inside a checked function body"}
+    range: foundation.Span{start: start, end: end}
+    fn_idx: footprint_mod.find_function(doc_module.functions, range) ?? return RefactorPlan.Refused{invariant: "control_flow", reason: "selection is not inside a checked function body"}
     fn_body: doc_module.functions[fn_idx]
     ^selected: [Int]{}
-    semindex_footprint_select_stmts(fn_body.tree, fn_body.body, range, ^selected)
+    footprint_mod.select_stmts(fn_body.tree, fn_body.body, range, ^selected)
     if selected.len() == 0 {
-        return LSPRefactorPlan.Refused{invariant: "control_flow", reason: "selection does not cover complete statements"}
+        return RefactorPlan.Refused{invariant: "control_flow", reason: "selection does not cover complete statements"}
     }
-    if lsp_extract_has_escaping_loop_jump(fn_body.tree, selected) {
-        return LSPRefactorPlan.Refused{invariant: "control_flow", reason: "selection contains a loop jump (break or continue) targeting an enclosing loop"}
+    if extract_has_escaping_loop_jump(fn_body.tree, selected) {
+        return RefactorPlan.Refused{invariant: "control_flow", reason: "selection contains a loop jump (break or continue) targeting an enclosing loop"}
     }
-    if lsp_extract_contains_defer(fn_body.tree, selected) {
-        return LSPRefactorPlan.Refused{invariant: "control_flow", reason: "selection contains a defer statement whose cleanup timing would change"}
+    if extract_contains_defer(fn_body.tree, selected) {
+        return RefactorPlan.Refused{invariant: "control_flow", reason: "selection contains a defer statement whose cleanup timing would change"}
     }
     // Check return shape: either no `return` at all, or a single final `return <value>`.
     ^returns_value: false
-    last_stmt: body_stmt(fn_body.tree, selected[selected.len() - 1])
+    last_stmt: body_mod.stmt2(fn_body.tree, selected[selected.len() - 1])
     ^earlier: [Int]{}
     loop i in 0..<selected.len() - 1 { earlier.push(selected[i]) }
-    if lsp_extract_contains_return(fn_body.tree, earlier) {
-        return LSPRefactorPlan.Refused{invariant: "control_flow", reason: "selection contains an early return before the end of the selected block"}
+    if extract_contains_return(fn_body.tree, earlier) {
+        return RefactorPlan.Refused{invariant: "control_flow", reason: "selection contains an early return before the end of the selected block"}
     }
     if {
         last_stmt == .Return(val_opt, _) -> {
-            if val_opt == None || type_is_none(fn_body.ret) {
-                return LSPRefactorPlan.Refused{invariant: "control_flow", reason: "selection ends with a bare return that cannot be extracted"}
+            if val_opt == None || foundation.type_is_none(fn_body.ret) {
+                return RefactorPlan.Refused{invariant: "control_flow", reason: "selection ends with a bare return that cannot be extracted"}
             }
             returns_value = true
         }
-        lsp_extract_contains_return(fn_body.tree, [Int]{selected[selected.len() - 1]}) -> {
-            return LSPRefactorPlan.Refused{invariant: "control_flow", reason: "selection contains a nested return statement"}
+        extract_contains_return(fn_body.tree, [Int]{selected[selected.len() - 1]}) -> {
+            return RefactorPlan.Refused{invariant: "control_flow", reason: "selection contains a nested return statement"}
         }
         else -> {}
     }
-    footprint: semindex_block_footprint(view.checked.interner, view.checked.modules, view.checked.index, module_path, range, name_ledger: view.checked.name_ledger) ?? return LSPRefactorPlan.Refused{invariant: "ownership", reason: "could not compute checked block footprint"}
-    if lsp_extract_has_escaping_local(fn_body, selected, footprint.span.end) {
-        return LSPRefactorPlan.Refused{invariant: "capture", reason: "a local declared inside the selection is used after the selected block"}
+    footprint: footprint_mod.block_footprint(view.checked.interner, view.checked.modules, view.checked.index, module_path, range, name_ledger: view.checked.name_ledger) ?? return RefactorPlan.Refused{invariant: "ownership", reason: "could not compute checked block footprint"}
+    if extract_has_escaping_local(fn_body, selected, footprint.span.end) {
+        return RefactorPlan.Refused{invariant: "capture", reason: "a local declared inside the selection is used after the selected block"}
     }
-    params: semindex_block_footprint_params(footprint)
+    params: footprint_mod.block_footprint_params(footprint)
     loop param in params {
         if param.name == "self" {
-            return LSPRefactorPlan.Refused{invariant: "capture", reason: "selection captures receiver `self` directly"}
+            return RefactorPlan.Refused{invariant: "capture", reason: "selection captures receiver `self` directly"}
         }
-        if type_is_none(param.ty) {
-            return LSPRefactorPlan.Refused{invariant: "ownership", reason: "captured local `{param.name}` has unresolved type"}
+        if foundation.type_is_none(param.ty) {
+            return RefactorPlan.Refused{invariant: "ownership", reason: "captured local `{param.name}` has unresolved type"}
         }
     }
     bytes: view.doc.text.bytes()
-    first_line: lsp_footprint_line_bounds(bytes, footprint.span.start)
-    last_line: lsp_footprint_line_bounds(bytes, if footprint.span.end > footprint.span.start { footprint.span.end - 1 } else { footprint.span.end })
-    replace_span: Span{start: first_line.start, end: last_line.end}
-    fn_span: semindex_footprint_function_span(fn_body)
+    first_line: line_bounds2(bytes, footprint.span.start)
+    last_line: line_bounds2(bytes, if footprint.span.end > footprint.span.start { footprint.span.end - 1 } else { footprint.span.end })
+    replace_span: foundation.Span{start: first_line.start, end: last_line.end}
+    fn_span: footprint_mod.function_span(fn_body)
     if replace_span.start <= fn_span.start {
-        return LSPRefactorPlan.Refused{invariant: "control_flow", reason: "selection spans into the enclosing function header"}
+        return RefactorPlan.Refused{invariant: "control_flow", reason: "selection spans into the enclosing function header"}
     }
-    raw_block: foundation_byte_text(bytes, replace_span.start, replace_span.end)
+    raw_block: foundation.byte_text(bytes, replace_span.start, replace_span.end)
     if raw_block.trim() == "" {
-        return LSPRefactorPlan.Refused{invariant: "control_flow", reason: "selection is blank"}
+        return RefactorPlan.Refused{invariant: "control_flow", reason: "selection is blank"}
     }
-    propagates_failure: lsp_extract_contains_try(fn_body.tree, replace_span)
+    propagates_failure: extract_contains_try(fn_body.tree, replace_span)
     ^base_indent: ""
     loop line in raw_block.split("\n").to_list() {
         if line.trim() != "" {
-            base_indent = lsp_extract_indent(line)
+            base_indent = extract_indent(line)
             break
         }
     }
-    helper_name: lsp_extract_helper_name(view.doc.text)
+    helper_name: extract_helper_name(view.doc.text)
     ^param_decls: [String]{}
     ^call_args: [String]{}
     loop param in params {
-        sigil: semindex_footprint_access_sigil(param.access)
-        ty_text: semindex_footprint_display_type(view.checked.interner, param.ty)
+        sigil: footprint_mod.access_sigil2(param.access)
+        ty_text: footprint_mod.display_type(view.checked.interner, param.ty)
         param_decls.push("{param.name}: {sigil}{ty_text}")
         call_args.push("{sigil}{param.name}")
     }
-    sig_suffix: lsp_extract_signature_suffix(view.checked.interner, fn_body.ret, returns_value, propagates_failure, footprint.effects)
-    body_text: lsp_extract_reindent_body(raw_block, strip_final_return: returns_value)
+    sig_suffix: extract_signature_suffix(view.checked.interner, fn_body.ret, returns_value, propagates_failure, footprint.effects)
+    body_text: extract_reindent_body(raw_block, strip_final_return: returns_value)
     helper_def: "{helper_name}: fn({param_decls.join(", ")}){sig_suffix} {{\n{body_text}\n}}\n\n"
     call_prefix: if returns_value { "return " } else { "" }
     call_bang: if propagates_failure { "!" } else { "" }
     call_line: "{base_indent}{call_prefix}{helper_name}({call_args.join(", ")}){call_bang}"
-    insert_at: lsp_extract_insert_offset(doc_module, semindex_footprint_function_span(fn_body))
-    insert_edit: TextEdit{span: Span{start: insert_at, end: insert_at}, new_text: helper_def}
-    replace_edit: TextEdit{span: replace_span, new_text: call_line}
-    title: "Extract function ({semindex_block_footprint_summary(footprint)})"
-    LSPRefactorPlan.Ready{
+    insert_at: extract_insert_offset(doc_module, footprint_mod.function_span(fn_body))
+    insert_edit: foundation.TextEdit{span: foundation.Span{start: insert_at, end: insert_at}, new_text: helper_def}
+    replace_edit: foundation.TextEdit{span: replace_span, new_text: call_line}
+    title: "Extract function ({footprint_mod.block_footprint_summary(footprint)})"
+    RefactorPlan.Ready{
         title: title,
         kind: "refactor.extract",
-        edits: [TextEdit]{insert_edit, replace_edit},
+        edits: [foundation.TextEdit]{insert_edit, replace_edit},
     }
 }
 
 // `Extract function` code action (`refactor.extract`): turns the selected
 // checked block or statement range into a module-local function whose
 // parameters carry the exact inferred footprint (`x: T`, `x: ^T`, `x: ^^T`).
-lsp_extract_function_action: fn(view: LSPView, start: Int, end: Int) -> LSPCodeAction? {
-    if lsp_extract_function_plan(view, start, end) == {
-        .Ready(title, kind, edits) -> Val(LSPCodeAction{title: title, kind: kind, preferred: false, edits: edits})
+extract_function_action: fn(view: View2, start: Int, end: Int) -> CodeAction? {
+    if extract_function_plan(view, start, end) == {
+        .Ready(title, kind, edits) -> Val(CodeAction{title: title, kind: kind, preferred: false, edits: edits})
         .Refused(_, _) -> None
     }
+}
 }

@@ -1,0 +1,53 @@
+# Hold the entry, grants and cache directory fixed. A compiled image hit
+# must not stand in for a launch, or a prior launch for a fresh receipt.
+env: NO_COLOR=1
+env: CI=1
+env: JET_INCREMENTAL_DIR={work}/cache
+env: JET_ORG_UNSAFE_POLICY={work}/org.jet
+copy: {root}/Tests/Cases/AuthorityManifest/Fixtures/receipts app
+write: org.jet = "authority: { deny: [Net] }\n"
+step cold: jet build -O0 --incremental --trace-file trace.json --phase-counters --json app/run.jet
+exit: 0
+json: stdout doc $.required_effects has "Exec"
+step warm: jet build -O0 --incremental --trace-file trace.json --phase-counters --json app/run.jet
+exit: 0
+stderr: ~ "\"phase\":\"inc\",\"build_hit\":1"
+json: stdout doc $.required_effects has "Exec"
+file: app/.jet/receipts/authority.jsonl absent
+step first: jet run -A --incremental app/run.jet
+exit: 0
+stdout: = "done\n"
+step second: jet run -A --incremental app/run.jet
+exit: 0
+stdout: == first
+step dev: jet dev --no-watch app/run.jet
+exit: 0
+stdout: == first
+json: file app/.jet/receipts/authority.jsonl ndjson $ #= 3
+json: file app/.jet/receipts/authority.jsonl ndjson $[2].required_effects has "Exec"
+capture: ledger = text file app/.jet/receipts/authority.jsonl
+step invocation: jet build -O0 -A --deny Exec --incremental --json app/run.jet
+exit: 1
+stdout: ~ "\"code\":\"E1803\""
+stderr: empty
+write: org.jet = "authority: { deny: [Exec] }\n"
+step tightened: jet build -O0 --incremental --trace-file trace.json --phase-counters --json app/run.jet
+exit: 1
+stderr: ~ "\"phase\":\"inc\",\"build_miss\":1"
+stdout: ~ "\"code\":\"E0749\""
+step denied_run: jet run -A --incremental app/run.jet
+exit: 1
+stdout: empty
+stderr: ~ "Jet.ProhibitedEffectReached"
+step denied_dev: jet dev --no-watch app/run.jet
+exit: 1
+stdout: empty
+stderr: ~ "Jet.ProhibitedEffectReached"
+file: app/.jet/receipts/authority.jsonl = "{cap:ledger}"
+write: org.jet = "authority: { deny: [Net] }\n"
+write: app/.jet/receipts/authority.jsonl = "{cap:ledger}partial"
+step torn: jet dev --no-watch app/run.jet
+exit: 1
+stdout: empty
+stderr: ~ "incomplete record in `authority.jsonl`"
+file: app/.jet/receipts/authority.jsonl = "{cap:ledger}partial"

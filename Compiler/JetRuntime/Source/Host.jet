@@ -54,7 +54,7 @@ priv jet_rt_host_init: fn() {
     // TCGETS identifies the stream once; any failure means non-terminal.
     // TCGETS writes its termios into the fresh mapping's scratch at 32 and
     // retains no pointer.
-    tty: host_sys_ioctl(I64{1}, I64{21505}, wrapping(root + I64{32}))
+    tty: host_sys_ioctl_tcgets(HostSysFd{number: I64{1}}, HostSysOutput{address: wrapping(root + I64{32})})
     rt_text_store(wrapping(root + I64{16}), if (tty == I64{0}) { I64{1} } else { I64{0} })
     host_root = root
 }
@@ -66,7 +66,7 @@ priv jet_rt_host_init: fn() {
 // into status 141, as SIGPIPE's default action would end it.
 #Export(c) jet_rt_host_program_start: fn() {
     // SIG_IGN: no signal handler or restorer runs for ignored SIGPIPE.
-    status: os_rt_sigaction_i64(I64{13}, I64{1}, I64{0}, I64{0}, I64{0}, I64{0})
+    status: host_sys_signal_ignore(I64{13})
     if (status < I64{0}) { host_sigpipe_refused() }
     // The init arrays ran first and mapped the root (jet_rt_host_init).
     if (host_root != I64{0}) { rt_text_store(wrapping(host_root + HOST_PROGRAM_MAIN), I64{1}) }
@@ -84,7 +84,7 @@ HOST_WRITE_ZERO: I64{-4096}
 host_write_all: fn(fd: I64, bytes: I64, length: I64) -> I64 {
     ^at: I64{0}
     loop at < length {
-        count: host_sys_write(fd, wrapping(bytes + at), wrapping(length - at))
+        count: host_sys_call_write(HostSysFd{number: fd}, HostSysBytes{address: wrapping(bytes + at), length: wrapping(length - at)}, HOST_SYS_PROGRAM)
         if (count == I64{-4}) { skip }
         if (count < I64{0}) { return count }
         if (count == I64{0}) { return HOST_WRITE_ZERO }
@@ -94,18 +94,13 @@ host_write_all: fn(fd: I64, bytes: I64, length: I64) -> I64 {
 }
 
 // `length` bytes, then an LF, to `fd` with no buffer, a writev a pass
-// (os_writev_i64 with word 10), retrying interrupted ones: 0, -errno or
-// HOST_WRITE_ZERO, as host_write_all. Under `jet perf run` each writev is
-// counted and timed as a HostSyscalls.jet wrapper counts its call.
+// (word 10), retrying interrupted ones: 0, -errno or HOST_WRITE_ZERO,
+// as host_write_all.
 host_write_line: fn(fd: I64, bytes: I64, length: I64) -> I64 {
     // The caller lends length readable bytes.
     ^at: I64{0}
     loop at <= length {
-        table: perf_system
-        row: if (table == I64{0}) { I64{0} } else { perf_syscall_row(table, I64{20}) }
-        began: if (row == I64{0}) { I64{0} } else { perf_syscall_now() }
-        count: os_writev_i64(fd, wrapping(bytes + at), wrapping(length - at), I64{10}, I64{1})
-        perf_syscall_spent(row, began)
+        count: host_sys_writev(HostSysFd{number: fd}, HostSysBytes{address: wrapping(bytes + at), length: wrapping(length - at)}, I64{10}, I64{1}, HOST_SYS_PROGRAM)
         if (count == I64{-4}) { skip }
         if (count == I64{0}) { return HOST_WRITE_ZERO }
         if (count < I64{0}) { return count }
@@ -160,7 +155,7 @@ host_stdout_flush_locked: fn() -> I64 {
     ^at: I64{0}
     ^failure: I64{0}
     loop at < length {
-        count: host_sys_write(I64{1}, wrapping(bytes + at), wrapping(length - at))
+        count: host_sys_call_write(HostSysFd{number: I64{1}}, HostSysBytes{address: wrapping(bytes + at), length: wrapping(length - at)}, HOST_SYS_PROGRAM)
         if (count == I64{-4}) { skip }
         if (count <= I64{0}) {
             failure = if (count == I64{0}) { HOST_WRITE_ZERO } else { count }
@@ -303,7 +298,7 @@ host_stderr_line: fn(bytes: I64, length: I64) -> I64 {
 host_is_tty: fn(fd: I64) -> Bool {
     host_lock()
     // The held host lock lends enough scratch for Linux TCGETS.
-    result: host_sys_ioctl(fd, I64{21505}, wrapping(host_root + I64{32}))
+    result: host_sys_ioctl_tcgets(HostSysFd{number: fd}, HostSysOutput{address: wrapping(host_root + I64{32})})
     host_unlock()
     return result == I64{0}
 }

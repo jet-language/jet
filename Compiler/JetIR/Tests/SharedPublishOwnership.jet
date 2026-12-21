@@ -1,0 +1,611 @@
+// Ownership of the Shared candidate a Process cell read publishes. The first
+// reader of a computed constant or a declared point (build_shared_sites.process_cell_open,
+// build_shared_sites.process_cell_read) builds the value in the program heap, puts it in a
+// new cell (jet_rt_native_shared_new) and hands that candidate to
+// jet_rt_shared_site_publish, which keeps the first owner and drops a racing
+// loser's. The publish call takes the candidate (its argument 1, recorded as
+// a call move, so the runtime owns it before the call's poll), nothing else
+// on that path ends it, and every stop edge between the cell's construction
+// and that transfer ends it exactly once. The case lowers a comptime item's
+// read with stop points on and no stops receipt, so every runtime route
+// polls: the heap mark's restore (jet_rt_move_leave of the mark the cell's
+// open saved) runs on the producer's successful path before the publish and
+// polls too, and its stop edge drops the candidate (its Shared row's drop).
+// Inside an `.expect_fail` region the same edge drops it on the caught path
+// that leaves the region and on the uncaught path that returns. The lowered
+// body must pass the ownership verifier; without the publish transfer, or
+// without a stop edge's end of the candidate on either path, the same body
+// leaks the candidate.
+use {
+    body_mod: jet_foundation.body
+    declarations_mod: jet_foundation.declarations_mod
+    foundation: jet_foundation.common
+    build_shared_sites: jet_ir.build_shared_sites
+    build_shared: jet_ir.build_shared
+    types_mod: jet_foundation.types
+    core_records: jet_ir.core_records
+    shared3: jet_ir.shared3
+}
+
+// The cell's value: `"text/{"plain"}"`, a String built at run time (fresh),
+// so the cell takes over an owned value as a computed item's result is.
+priv shared_publish_payload: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder) -> Int {
+    span: foundation.Span{start: 0, end: 0}
+    name: shared3.node2(^m, p, ^b, foundation.TYPE_ID_STRING, foundation.NodeKind.StrLit{parts: [body_mod.StrPart2]{body_mod.StrPart2.Literal{text: "plain"}}}, span)
+    text: shared3.node2(^m, p, ^b, foundation.TYPE_ID_STRING, foundation.NodeKind.StrLit{parts: [body_mod.StrPart2]{body_mod.StrPart2.Literal{text: "text/"}, body_mod.StrPart2.Interpolation{value: name, debug: false}}}, span)
+    shared3.expr2(^m, p, ^b, text)
+}
+
+// The move masks call_move_masks records for instruction `at` of `f`,
+// joined; 0 when none is recorded.
+priv shared_publish_mask: fn(f: shared3.Function, at: Int) -> Int {
+    ^mask: 0
+    ^mi: 0
+    loop mi + 1 < f.call_move_masks.len() {
+        if f.call_move_masks[mi] == at { mask = mask | f.call_move_masks[mi + 1] }
+        mi += 2
+    }
+    mask
+}
+
+// The call_move_masks entries recorded for instruction `at` of `f`.
+priv shared_publish_mask_entries: fn(f: shared3.Function, at: Int) -> Int {
+    ^count: 0
+    ^mi: 0
+    loop mi + 1 < f.call_move_masks.len() {
+        if f.call_move_masks[mi] == at { count += 1 }
+        mi += 2
+    }
+    count
+}
+
+// Whether instruction `at` of `f` ends `slot`: a Drop or Close of it, or a
+// call whose recorded move mask takes it.
+priv shared_publish_ends: fn(f: shared3.Function, at: Int, slot: Int) -> Bool {
+    op: f.op[at]
+    if op == .Drop || op == .Close { return f.a[at] == slot }
+    if op != .Call && op != .CallRuntime && op != .CallIndirect { return false }
+    mask: shared_publish_mask(f, at)
+    loop k in 0..<f.c[at] {
+        if f.args[f.b[at] + k] == slot && ((mask >> k) & 1) != 0 { return true }
+    }
+    false
+}
+
+// The instructions among `from..<to` of `f` that end `slot`.
+priv shared_publish_ends_in: fn(f: shared3.Function, slot: Int, from: Int, to: Int) -> Int {
+    ^count: 0
+    loop at in from..<to {
+        if shared_publish_ends(f, at, slot) { count += 1 }
+    }
+    count
+}
+
+// The instructions among `from..<to` of `f` that Drop `slot`: the release
+// its row's drop runs, not a transfer.
+priv shared_publish_drops_in: fn(f: shared3.Function, slot: Int, from: Int, to: Int) -> Int {
+    ^count: 0
+    loop at in from..<to {
+        if f.op[at] == .Drop && f.a[at] == slot { count += 1 }
+    }
+    count
+}
+
+// The runtime calls of `symbol` in `f` whose first argument is `slot`.
+priv shared_publish_calls_on: fn(m: shared3.Module, f: shared3.Function, symbol: String, slot: Int) -> [Int] {
+    ^found: [Int]{}
+    loop at in 0..<f.op.len() {
+        if f.op[at] == .CallRuntime && shared3.name_at(m, f.a[at]) == symbol && f.c[at] >= 1 && f.args[f.b[at]] == slot { found.push(at) }
+    }
+    found
+}
+
+// The If a stop edge among `from..<to` of `f` opens on a region's claim of
+// the stop (jet_rt_test_catch_for_scope): its caught path. -1 when the edge
+// offers the stop to no region.
+priv shared_publish_caught: fn(m: shared3.Module, f: shared3.Function, from: Int, to: Int) -> Int {
+    last: to - 1
+    loop at in from..<last {
+        if f.op[at] == .CallRuntime && shared3.name_at(m, f.a[at]) == "jet_rt_test_catch_for_scope" && f.op[at + 1] == .If && f.a[at + 1] == f.dst[at] { return at + 1 }
+    }
+    -1
+}
+
+// The instructions of `f` that write `slot`.
+priv shared_publish_writes: fn(f: shared3.Function, slot: Int) -> Int {
+    ^count: 0
+    loop at in 0..<f.op.len() {
+        if f.dst[at] == slot { count += 1 }
+    }
+    count
+}
+
+// The first instruction of `f` that writes `slot`, -1 when none does.
+priv shared_publish_born: fn(f: shared3.Function, slot: Int) -> Int {
+    loop at in 0..<f.op.len() {
+        if f.dst[at] == slot { return at }
+    }
+    -1
+}
+
+// Whether instruction `at` of `f` is a stop poll whose answer the next
+// instruction, an If opening the stop edge, branches on.
+priv shared_publish_poll: fn(m: shared3.Module, f: shared3.Function, at: Int) -> Bool {
+    if at < 0 || at + 1 >= f.op.len() || f.op[at] != .Call || f.a[at] < 0 || f.a[at] >= m.functions.len() { return false }
+    shared3.stop_key(shared3.name2(m, m.functions[f.a[at]].key)) && f.op[at + 1] == .If && f.a[at + 1] == f.dst[at]
+}
+
+// The one runtime call of `symbol` in `f`: -1 when none, -2 when several.
+priv shared_publish_route: fn(m: shared3.Module, f: shared3.Function, symbol: String) -> Int {
+    ^found: -1
+    loop at in 0..<f.op.len() {
+        if f.op[at] == .CallRuntime && shared3.name_at(m, f.a[at]) == symbol {
+            found = if found == -1 { at } else { -2 }
+        }
+    }
+    found
+}
+
+// The ownership findings of `f`.
+priv shared_publish_findings: fn(m: shared3.Module, f: shared3.Function) -> [shared3.Finding] {
+    context: shared3.context3(m)
+    ^findings: [shared3.Finding]{}
+    shared3.function6(m, context, f, "ir.build", ^findings)
+    findings
+}
+
+// The ownership findings of `f` once instruction `publish` no longer takes
+// its argument 1: the transfer is missing.
+priv shared_publish_without_transfer: fn(m: shared3.Module, f: shared3.Function, publish: Int) -> [shared3.Finding] {
+    ^broken: f.copy()
+    ^mi: 0
+    loop mi + 1 < broken.call_move_masks.len() {
+        if broken.call_move_masks[mi] == publish && ((broken.call_move_masks[mi + 1] >> 1) & 1) != 0 {
+            broken.call_move_masks[mi + 1] = broken.call_move_masks[mi + 1] - 2
+        }
+        mi += 2
+    }
+    shared_publish_findings(m, broken)
+}
+
+// The ownership findings of `f` once every end of `slot` among instructions
+// `from..<to` is removed.
+priv shared_publish_without_ends: fn(m: shared3.Module, f: shared3.Function, slot: Int, from: Int, to: Int) -> [shared3.Finding] {
+    ^broken: f.copy()
+    loop at in from..<to {
+        if shared_publish_ends(f, at, slot) { broken.op[at] = shared3.Op2.Nop }
+    }
+    shared_publish_findings(m, broken)
+}
+
+// Lowers the read (inside an `.expect_fail` region's Block when `caught`)
+// and checks every claim the header makes against the lowered body.
+priv shared_publish_check: fn(world_reset: Bool, caught: Bool) {
+    ^m: shared3.module_new()
+    m.stop_points = true
+    m.user_values = true
+    ^p: shared3.program_standalone()
+    p.comptime_values = true
+    // No stops receipt: every runtime route of the read polls.
+    assert_eq(m.quiet_exports.len(), 0)
+    loop symbol in ([String]{"jet_rt_move_enter", "jet_rt_native_shared_new", "jet_rt_move_leave", "jet_rt_shared_site_publish", "jet_rt_native_shared_guard_payload"}) {
+        assert(shared3.route_can_stop(m, symbol), "{symbol} must poll without a stops receipt")
+    }
+    key: core_records.comptime_item_key("test", "media")
+    ^b: shared3.builder_new(shared3.function_new(^m, "__comptime_item", key, "", "media.jet", 1))
+    span: foundation.Span{start: 0, end: 0}
+    if caught {
+        // The region a caught stop leaves: its Block, as stop_catches
+        // offers each stop to it.
+        exit: shared3.open2(^b.f, shared3.Op2.Block, 1)
+        scope: shared3.word_const(^m, ^b, 1)
+        b.catches.push(shared3.CatchFrame{scope: scope, exit: exit, mark: 0, scopes: 0, transactions: 0})
+    }
+    site: shared3.shared_site_word(^m, ^b, "computed:{key}")
+    held: build_shared_sites.process_cell_open(p, ^m, ^b, site)
+    value: shared_publish_payload(^m, p, ^b)
+    assert_eq(b.error, "")
+    assert(value >= 0 && b.fresh[value], "the cell's value must be an owned, fresh String")
+    row: shared3.string_row2(^m)
+    read: build_shared_sites.process_cell_read(^m, p, ^b, site, held, value, foundation.TYPE_ID_STRING, row, world_reset, span)
+    assert_eq(b.error, "")
+    assert_eq(b.failures.len(), 0)
+    assert(read >= 0)
+    shared3.release3(m, ^b, read)
+    if caught {
+        _: b.catches.pop()
+        shared3.end2(^b.f, 1)
+    }
+    ret: shared3.emit2(^b.f, shared3.Op2.Return, -1, -1, -1, -1, 1)
+
+    made: shared_publish_route(m, b.f, "jet_rt_native_shared_new")
+    publish: shared_publish_route(m, b.f, "jet_rt_shared_site_publish")
+    payload: shared_publish_route(m, b.f, "jet_rt_native_shared_guard_payload")
+    assert(made >= 0, "one jet_rt_native_shared_new makes the candidate")
+    assert(publish > made, "one jet_rt_shared_site_publish after the candidate's cell")
+    assert(payload > publish, "the read borrows the published cell after the publish")
+
+    // The candidate is the new cell, an owned Shared handle whose release
+    // is the cell's drop, written once, and the publish's argument 1,
+    // between the site and the lifetime.
+    candidate: b.f.dst[made]
+    assert(candidate >= 0)
+    assert_eq(shared_publish_writes(b.f, candidate), 1)
+    assert_eq(shared3.name2(m, m.types[b.f.slot_type[candidate]].drop), "jet_rt_native_shared_drop")
+    assert_eq(b.f.c[publish], 3)
+    assert_eq(b.f.args[b.f.b[publish]], site)
+    assert_eq(b.f.args[b.f.b[publish] + 1], candidate)
+    lifetime: shared_publish_born(b.f, b.f.args[b.f.b[publish] + 2])
+    assert(lifetime >= 0 && b.f.op[lifetime] == .Const)
+    assert_eq(b.f.a[lifetime], if world_reset { 1 } else { 0 })
+
+    // The publish takes argument 1 alone: one recorded move, exactly mask
+    // 2, before its poll.
+    assert_eq(shared_publish_mask_entries(b.f, publish), 1)
+    assert_eq(shared_publish_mask(b.f, publish), 2)
+    assert(shared_publish_poll(m, b.f, publish + 1), "the publish polls after taking the candidate")
+    publish_edge_end: b.f.c[publish + 2]
+    assert(b.f.op[publish_edge_end] == .End && b.f.op[publish_edge_end - 1] == .Return)
+    // Nothing after the transfer ends the candidate again.
+    assert_eq(shared_publish_ends_in(b.f, candidate, publish + 1, b.f.op.len()), 0)
+
+    // The heap mark the cell's open saved: its entry to the program heap
+    // (jet_rt_move_enter of 0), before the candidate.
+    enter: shared_publish_born(b.f, held)
+    assert(enter >= 0 && enter < made, "the cell's open saves the heap mark before the candidate")
+    assert(b.f.op[enter] == .CallRuntime && shared3.name_at(m, b.f.a[enter]) == "jet_rt_move_enter", "the heap mark is jet_rt_move_enter's result")
+    assert_eq(shared_publish_writes(b.f, held), 1)
+    assert_eq(b.f.c[enter], 1)
+    heap: shared_publish_born(b.f, b.f.args[b.f.b[enter]])
+    assert(heap >= 0 && b.f.op[heap] == .Const && b.f.a[heap] == 0, "the first reader enters the program heap")
+
+    // A stop on the cell's own call made no candidate: its edge ends none.
+    ^success: made + 1
+    if shared_publish_poll(m, b.f, made + 1) {
+        own_end: b.f.c[made + 2]
+        assert(b.f.op[own_end] == .End && b.f.op[own_end - 1] == .Return)
+        assert((shared_publish_caught(m, b.f, made + 3, own_end) >= 0) == caught, "the cell's stop edge offers the stop to the region")
+        assert_eq(shared_publish_ends_in(b.f, candidate, made + 3, own_end), 0)
+        success = own_end + 1
+    }
+
+    // The saved mark is restored exactly once in the body, on the
+    // producer's successful path before the publish takes the candidate,
+    // and that restore polls while the candidate waits.
+    leaves: shared_publish_calls_on(m, b.f, "jet_rt_move_leave", held)
+    assert_eq(leaves.len(), 1)
+    leave: leaves[0]
+    assert(leave >= success && leave < publish, "the heap mark is restored between the candidate's success and its publish")
+    assert_eq(b.f.c[leave], 1)
+    assert(shared_publish_poll(m, b.f, leave + 1), "the restore polls while the candidate waits for its publish")
+
+    // Every stop between the candidate's success and the transfer drops
+    // the candidate once on each path out of its edge: the uncaught one,
+    // which returns, and inside the region the caught one, which leaves it.
+    // The restore's stop is the only one, so the guarded edges are not empty.
+    ^guarded: [Int]{}
+    loop at in success..<publish {
+        if !shared_publish_poll(m, b.f, at) { skip }
+        edge_end: b.f.c[at + 1]
+        assert(b.f.op[edge_end] == .End && b.f.op[edge_end - 1] == .Return, "stop edge at {at} leaves by a return")
+        caught_at: shared_publish_caught(m, b.f, at + 2, edge_end)
+        assert((caught_at >= 0) == caught, "stop edge at {at} offers the stop to the region")
+        ^uncaught_from: at + 2
+        if caught_at >= 0 {
+            caught_end: b.f.c[caught_at]
+            assert(b.f.op[caught_end] == .End && b.f.op[caught_end - 1] == .Br, "the caught stop at {at} leaves the region")
+            assert_eq(shared_publish_ends_in(b.f, candidate, caught_at + 1, caught_end), 1)
+            assert_eq(shared_publish_drops_in(b.f, candidate, caught_at + 1, caught_end), 1)
+            uncaught_from = caught_end + 1
+        }
+        assert_eq(shared_publish_ends_in(b.f, candidate, uncaught_from, edge_end), 1)
+        assert_eq(shared_publish_drops_in(b.f, candidate, uncaught_from, edge_end), 1)
+        guarded.push(at)
+    }
+    assert_eq(guarded.len(), 1)
+    assert_eq(guarded[0], leave + 1)
+    // One end on each path: the transfer, or one drop on a guarded edge.
+    paths: if caught { 2 } else { 1 }
+    assert_eq(shared_publish_ends_in(b.f, candidate, 0, b.f.op.len()), 1 + guarded.len() * paths)
+    assert_eq(shared_publish_drops_in(b.f, candidate, 0, b.f.op.len()), guarded.len() * paths)
+
+    assert_eq(shared_publish_findings(m, b.f).len(), 0)
+
+    // Negative control: without the publish transfer the candidate is
+    // still the frame's at the body's return.
+    missing: shared_publish_without_transfer(m, b.f, publish)
+    assert(missing.len() >= 1, "a missing publish transfer must leak the candidate")
+    ^at_return: 0
+    loop finding in missing {
+        assert_eq(finding.rule, shared3.LEAK)
+        assert(finding.message.contains(" s{candidate} "), "only the candidate leaks: {finding.message}")
+        if finding.message.contains("at {ret} return:") { at_return += 1 }
+    }
+    assert_eq(at_return, 1)
+
+    // Negative controls: each guarded stop edge without its uncaught drop
+    // leaks the candidate at that edge's return; without its caught drop,
+    // on the path that leaves the region.
+    loop at in guarded {
+        edge_end: b.f.c[at + 1]
+        caught_at: shared_publish_caught(m, b.f, at + 2, edge_end)
+        uncaught_from: if caught_at >= 0 { b.f.c[caught_at] + 1 } else { at + 2 }
+        unguarded: shared_publish_without_ends(m, b.f, candidate, uncaught_from, edge_end)
+        assert_eq(unguarded.len(), 1)
+        assert_eq(unguarded[0].rule, shared3.LEAK)
+        assert(unguarded[0].message.contains("s{candidate} is still live"))
+        assert(unguarded[0].message.contains("at {edge_end - 1} return:"))
+        if caught_at >= 0 {
+            stranded: shared_publish_without_ends(m, b.f, candidate, caught_at + 1, b.f.c[caught_at])
+            assert(stranded.len() >= 1, "a caught stop without its drop must leak the candidate")
+            loop finding in stranded {
+                assert(finding.message.contains(" s{candidate} "), "only the candidate leaks: {finding.message}")
+            }
+        }
+    }
+}
+
+#Test("a Process cell read's Shared candidate is taken once by its publish and every stop before the transfer ends it") {
+    loop world_reset in ([Bool]{false, true}) {
+        shared_publish_check(world_reset, false)
+    }
+}
+
+#Test("a caught stop at a Process cell read's heap restore drops its Shared candidate once on the caught and the uncaught path") {
+    loop world_reset in ([Bool]{false, true}) {
+        shared_publish_check(world_reset, true)
+    }
+}
+
+#Test("a Shared cell takes a named scalar owner before the runtime poll") {
+    ^m: shared3.module_new()
+    m.stop_points = true
+    m.user_values = true
+    p: shared3.program_standalone()
+    ^b: shared3.builder_new(shared3.function_new(^m, "take", "test:shared.take", "", "cell.jet", 1))
+    row: shared3.value_type2(^m, p, foundation.TYPE_ID_INT) ?? panic("missing Int row")
+    value: shared3.new_slot(^b, row, shared3.SlotKind.Param, shared3.intern_name(^m, "payload"))
+    b.f.param_moved.push(true)
+    b.fresh[value] = true
+    ty: shared3.type_make2(^m, p, foundation.TypeView.Shared{inner: foundation.TYPE_ID_INT})
+    cell: shared3.shared_new(^m, p, ^b, [Int]{value}, ty, foundation.Span{start: 0, end: 0})
+    assert(b.error == "" && cell >= 0)
+    shared3.release3(m, ^b, cell)
+    _: shared3.emit2(^b.f, shared3.Op2.Return, -1, -1, -1, -1, 1)
+    made: shared_publish_route(m, b.f, "jet_rt_native_shared_new")
+    assert(made >= 2)
+    address: b.f.args[b.f.b[made]]
+    ^store: -1
+    loop i in 0..<made {
+        if b.f.op[i] == .Store && b.f.a[i] == address { store = i }
+    }
+    assert(store >= 0)
+    taken: b.f.c[store]
+    assert(taken != value && b.f.slot_kind[taken] == .Temp)
+    assert_eq(shared_publish_findings(m, b.f).len(), 0)
+    b.f.op[store] = shared3.Op2.Nop
+    ^lost: false
+    loop finding in shared_publish_findings(m, b.f) {
+        if finding.rule == shared3.LEAK && finding.message.contains("temp s{taken} ") { lost = true }
+    }
+    assert(lost)
+}
+
+// Exercise the real callback builder. The hooks only need their checked
+// signatures: the verifier sees both outcomes of every stop poll.
+priv shared_callback_check: fn(project: Bool, untracked: Bool, fresh: Bool) {
+    span: foundation.Span{start: 0, end: 1}
+    ^functions: [foundation.FnBody]{}
+    loop name in [String]{"reactive_access_enter", "reactive_notify_key", "reactive_access_leave", "reactive_untracked_enter", "reactive_observer_leave"} {
+        ^hook: shared3.glue_body()
+        hook.name = name.copy()
+        hook.key = types_mod.symbol_key_text(types_mod.SymbolKind.Function, "<corelib>/core.reactive", "", name)
+        functions.push(^^hook)
+    }
+    ^p: shared3.program_new(^^functions, types_mod.DeclTable{}, types_mod.symbol_table(), foundation.interner(), [foundation.TTypeDef]{}, [foundation.TImplDef]{}, shared3.SourceTexts{}, [foundation.TConstantDef]{})
+    p.pools.known = true
+    p.pools.has_reactive = !project
+    p.pools.reactive_open = !project
+    ^m: shared3.module_for(p)
+    m.stop_points = true
+    m.user_values = true
+    ^b: shared3.builder_new(shared3.function_new(^m, "read", "test:shared.callback", "", "cell.jet", 1))
+    member: if project { foundation.Type.Apply{name: "Slots", args: [foundation.Type]{foundation.Type.Int}} } else { foundation.Type.String }
+    ty: shared3.intern_tid(^m, p, member)
+    cell_ty: shared3.type_make2(^m, p, foundation.TypeView.Shared{inner: ty})
+    callback_ty: shared3.intern_tid(^m, p, foundation.Type.Fn{params: [foundation.Type]{member.copy()}, ret: Val(member), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
+    cell_row: shared3.value_type2(^m, p, cell_ty) ?? panic("missing shared row")
+    callback_row: shared3.value_type2(^m, p, callback_ty) ?? panic("missing callback row")
+    cell: shared3.new_slot(^b, cell_row, shared3.SlotKind.Param, shared3.intern_name(^m, "cell"))
+    fn_slot: shared3.new_slot(^b, callback_row, shared3.SlotKind.Param, shared3.intern_name(^m, "callback"))
+    b.f.param_moved.push(fresh)
+    b.f.param_moved.push(false)
+    b.fresh[cell] = fresh
+    receiver: foundation.user_local("cell", span, cell_ty)
+    callback: foundation.user_local("callback", span, callback_ty)
+    shared3.bind_alias(^b, receiver, cell)
+    shared3.bind_alias(^b, callback, fn_slot)
+    base: shared3.node2(^m, p, ^b, cell_ty, foundation.NodeKind.Local{local: receiver}, span)
+    fn_node: shared3.node2(^m, p, ^b, callback_ty, foundation.NodeKind.Local{local: callback}, span)
+    symbol: if project || untracked { "jet_rt_native_shared_read" } else { "jet_rt_native_shared_edit" }
+    ^result: -1
+    if project {
+        call: foundation.BodyHostCall.Method{receiver: base, method: "shared.read", args: [Int]{fn_node}}
+        node: shared3.node2(^m, p, ^b, ty, foundation.NodeKind.HostCall{call: call}, span)
+        source: shared3.slots_eval_source(^m, p, ^b, node, span)
+        assert_eq(source.key, cell)
+        result = source.pool
+        // A later operation on the projected store can also stop.
+        shared3.stop_check(^m, ^b)
+        shared3.release_statement_guards(m, ^b, 0)
+    } else {
+        result = if untracked {
+            build_shared.shared_untracked(^m, p, ^b, ty, base, fn_node, false, span)
+        } else {
+            build_shared.shared_read_on(^m, p, ^b, ty, cell, cell_ty, [Int]{fn_node}, "shared.edit", symbol, false, true, span)
+        }
+        shared3.release3(m, ^b, result)
+    }
+    assert_eq(b.error, "")
+    assert(result >= 0)
+    assert_eq(b.statement_guards.len(), 0)
+    _: shared3.emit2(^b.f, shared3.Op2.Return, -1, -1, -1, -1, 1)
+    at: shared_publish_route(m, b.f, symbol)
+    assert(at >= 0 && shared_publish_poll(m, b.f, at + 1))
+    if !project && !untracked {
+        notify: shared_edit_poll(m, b.f, "reactive_notify_key")
+        assert(notify < at)
+        assert_eq(shared_publish_drops_in(b.f, result, notify, b.f.c[notify + 1]), 0)
+        assert_eq(shared_publish_drops_in(b.f, cell, notify, b.f.c[notify + 1]), if fresh { 1 } else { 0 })
+    }
+    born: shared_publish_born(b.f, result)
+    assert(born > b.f.c[at + 2] && b.f.op[born] == .Offset && b.f.owned_loads.contains(born))
+    assert_eq(shared_publish_drops_in(b.f, result, at, born), 0)
+    assert_eq(shared_publish_findings(m, b.f).len(), 0)
+    ^later: -1
+    loop i in born + 1..<b.f.op.len() {
+        if shared_publish_poll(m, b.f, i) { later = i }
+    }
+    assert(later > born)
+    loop poll in [Int]{at + 1, later} {
+        stop: b.f.c[poll + 1]
+        assert_eq(shared_publish_drops_in(b.f, fn_slot, poll, stop), 0)
+        assert_eq(shared_publish_drops_in(b.f, cell, poll, stop), if fresh { 1 } else { 0 })
+        if fresh {
+            lost: shared_publish_without_ends(m, b.f, cell, poll, stop)
+            assert(lost.len() == 1 && lost[0].rule == shared3.LEAK)
+        }
+    }
+    end: b.f.c[later + 1]
+    assert_eq(shared_publish_drops_in(b.f, result, later, end), 1)
+    assert_eq(shared_publish_drops_in(b.f, result, end, b.f.op.len()), 1)
+    lost: shared_publish_without_ends(m, b.f, result, later, end)
+    assert(lost.len() == 1 && lost[0].rule == shared3.LEAK)
+}
+
+#Test("Shared callback ownership holds a projected Slots receiver across the producer and subsequent use") {
+    loop fresh in [Bool]{true, false} { shared_callback_check(true, false, fresh) }
+}
+
+#Test("Shared callback ownership ends completed results on observer failure and leaves stopped output untouched") {
+    loop untracked in [Bool]{true, false} { shared_callback_check(false, untracked, true) }
+}
+
+// A stop at a notification is inside an access. Its masked leave abandons
+// the writes. The successful leave and the entry poll owe no second leave.
+priv shared_edit_hook: fn(m: shared3.Module, f: shared3.Function, at: Int, name: String) -> Bool {
+    if f.op[at] != .Call || f.a[at] < 0 || f.a[at] >= m.functions.len() { return false }
+    shared3.name2(m, m.functions[f.a[at]].key) == types_mod.symbol_key_text(types_mod.SymbolKind.Function, "<corelib>/core.reactive", "", name)
+}
+
+priv shared_edit_poll: fn(m: shared3.Module, f: shared3.Function, name: String) -> Int {
+    ^poll: -1
+    loop at in 0..<f.op.len() {
+        if !shared_edit_hook(m, f, at, name) || !shared_publish_poll(m, f, at + 1) { skip }
+        assert_eq(poll, -1)
+        poll = at + 1
+    }
+    assert(poll >= 0, "missing {name} poll")
+    ^abandoned: 0
+    loop edge in poll + 2..<f.c[poll + 1] {
+        if !shared_edit_hook(m, f, edge, "reactive_access_leave") { skip }
+        assert(!shared_publish_poll(m, f, edge + 1))
+        flag: f.args[f.b[edge]]
+        birth: shared_publish_born(f, flag)
+        assert(birth > poll && f.op[birth] == .Const && f.a[birth] == 0)
+        abandoned += 1
+    }
+    assert_eq(abandoned, if name == "reactive_notify_key" { 1 } else { 0 })
+    poll
+}
+
+// A real lambda on Cell<String> goes through the inline eligibility check.
+// Returning the parameter borrows the payload until its clone succeeds.
+priv shared_inline_edit_check: fn(fresh: Bool) {
+    span: foundation.Span{start: 0, end: 1}
+    ty: foundation.TYPE_ID_STRING
+    ^caller: shared3.glue_body()
+    caller.name = "edit_text"
+    caller.key = "function:demo.edit_text"
+    body_mod.push_node(^caller.tree, body_mod.Node{id: 1, kind: foundation.NodeKind.Local{local: foundation.user_local("text", span, ty)}, span: span})
+    caller.tree.expr_types.push(foundation.TExprType{id: 1, ty: ty})
+    ^functions: [foundation.FnBody]{caller}
+    loop name in [String]{"reactive_access_enter", "reactive_notify_key", "reactive_access_leave"} {
+        ^hook: shared3.glue_body()
+        hook.name = name.copy()
+        hook.key = types_mod.symbol_key_text(types_mod.SymbolKind.Function, "<corelib>/core.reactive", "", name)
+        functions.push(^^hook)
+    }
+    ^p: shared3.program_new(^^functions, types_mod.DeclTable{}, types_mod.symbol_table(), foundation.interner(), [foundation.TTypeDef]{}, [foundation.TImplDef]{}, shared3.SourceTexts{}, [foundation.TConstantDef]{})
+    p.pools.known = true
+    p.pools.has_reactive = true
+    p.pools.reactive_open = true
+    ^m: shared3.module_for(p)
+    m.stop_points = true
+    m.user_values = true
+    ^b: shared3.builder_new(shared3.function_new(^m, "edit_text", "function:demo.edit_text", "", "cell.jet", 1))
+    b.row = Val(0)
+    cell_ty: shared3.type_make2(^m, p, foundation.TypeView.Apply{name: "Cell", args: [foundation.TypeID]{ty}})
+    cell_row: shared3.value_type2(^m, p, cell_ty) ?? panic("missing Cell row")
+    cell: shared3.new_slot(^b, cell_row, shared3.SlotKind.Param, shared3.intern_name(^m, "cell"))
+    b.f.param_moved.push(fresh)
+    b.fresh[cell] = fresh
+    signature: shared3.type_make2(^m, p, foundation.TypeView.Fn{params: [foundation.TypeID]{ty}, ret: ty, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
+    lambda: foundation.Lambda2{
+        executable: body_mod.LambdaBody2.Expr{value: 1},
+        source_span: span,
+        frame_schedule: None,
+        frame_schedule_derivation: None,
+        capture_facts: foundation.TCaptureFacts{escapes: false, needs_fn_mut: false, mutable: [String]{}, cloned: [String]{}, frozen: [String]{}, materialized: [String]{}, moved: [String]{}, lent: [Int]{}},
+        failure_carrier: foundation.TFailureCarrier.Infallible,
+        effects: foundation.TEffectFacts{direct: [String]{}, solved: [String]{}, call_edges: [String]{}, maximal: false, direct_spans: [declarations_mod.TEffectSpan]{}},
+        host_param_conventions: Val([foundation.AccessConvention]{foundation.AccessConvention.Write}),
+        source_params: [String]{"text"},
+        source_param_symbols: [foundation.SymbolID]{},
+        param_types: [foundation.TypeID]{ty},
+        ret: ty,
+        is_move: false,
+        boxed: false,
+        rc: false,
+        captures: [foundation.TCapture]{},
+        materialized_captures: [String]{},
+        frozen_captures: [String]{},
+        uses_stack_sentry: false,
+    }
+    callback: shared3.node2(^m, p, ^b, signature, foundation.NodeKind.Lambda{value: lambda}, span)
+    result: build_shared.shared_read_on(^m, p, ^b, ty, cell, cell_ty, [Int]{callback}, "cell.edit", "jet_rt_native_cell_edit", false, true, span)
+    assert_eq(b.error, "")
+    assert(result >= 0 && b.fresh[result])
+    assert_eq(b.statement_guards.len(), 0)
+    assert_eq(b.defer_stops.len(), 0)
+    shared3.release3(m, ^b, result)
+    _: shared3.emit2(^b.f, shared3.Op2.Return, -1, -1, -1, -1, 1)
+    assert_eq(shared_publish_route(m, b.f, "jet_rt_native_cell_edit"), -1)
+    enter: shared_edit_poll(m, b.f, "reactive_access_enter")
+    notify: shared_edit_poll(m, b.f, "reactive_notify_key")
+    leave: shared_edit_poll(m, b.f, "reactive_access_leave")
+    copied: shared_publish_route(m, b.f, "jet_rt_string_clone_into")
+    assert(copied > enter && shared_publish_poll(m, b.f, copied + 1))
+    assert(notify > copied && leave > notify)
+    assert_eq(shared_publish_findings(m, b.f).len(), 0)
+    assert_eq(shared_publish_drops_in(b.f, result, 0, notify), 0)
+    loop poll in [Int]{enter, notify, leave} {
+        end: b.f.c[poll + 1]
+        assert_eq(shared_publish_drops_in(b.f, cell, poll, end), if fresh { 1 } else { 0 })
+        if fresh {
+            lost: shared_publish_without_ends(m, b.f, cell, poll, end)
+            assert(lost.len() == 1 && lost[0].rule == shared3.LEAK)
+        }
+        if poll == enter { skip }
+        assert_eq(shared_publish_drops_in(b.f, result, poll, end), 1)
+        missing: shared_publish_without_ends(m, b.f, result, poll, end)
+        assert(missing.len() == 1 && missing[0].rule == shared3.LEAK)
+    }
+    after: b.f.c[leave + 1] + 1
+    assert_eq(shared_publish_drops_in(b.f, result, after, b.f.op.len()), 1)
+    assert_eq(shared_publish_drops_in(b.f, cell, after, b.f.op.len()), if fresh { 1 } else { 0 })
+}
+
+#Test("inline tracked Cell edits guard completed values and fresh receivers through observer stops") {
+    loop fresh in [Bool]{true, false} { shared_inline_edit_check(fresh) }
+}

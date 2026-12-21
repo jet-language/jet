@@ -4,14 +4,19 @@
 // is checked by the compiler on the shared path (`jet repl`, JetCLI
 // Repl.jet); nothing here refuses a feature by name.
 use {
-    jet_foundation.[ASTTables, Diagnostic, DiagnosticLabel, Item, NameTable, ParseResult, Span, StmtNode, TextEdit, ast_expr_call, ast_expr_kind, ast_name_text, ast_stmt_expr, ast_stmt_kind]
-    jet_lexer.[lex, statement_starts]
-    jet_parser.[parse_generated_source, parse_source]
+    foundation: jet_foundation.common
+    terminators: jet_lexer.terminators
+    entry: jet_parser.entry
+}
+use {
+    diagnostic_mod: jet_foundation.diagnostic
+    names_mod: jet_foundation.names
+    parser: jet_parser.shared
 }
 
-ReplInput: enum {
+Input: enum {
     Meta(command: String, argument: String?),
-    Stmts(names: NameTable, tables: ASTTables, body: [StmtNode], suppress_echo: Bool, echo: Bool, check_source: String),
+    Stmts(names: names_mod.NameTable, tables: foundation.ASTTables, body: [foundation.StmtNode], suppress_echo: Bool, echo: Bool, check_source: String),
     Item(source: String),
     Import(source: String),
     Empty,
@@ -20,55 +25,55 @@ ReplInput: enum {
 // `check_source` is the user's statement text; `echo` marks the
 // expression form, whose value the session binds and shows.
 
-ReplInputParse: enum {
-    Accepted(input: ReplInput),
-    Rejected(diagnostics: [Diagnostic]),
+Parse: enum {
+    Accepted(input: Input),
+    Rejected(diagnostics: [foundation.Diagnostic]),
 }
 
 // Spans are anchored to the user's input text.
 
 // `reanchor_repl_diagnostic`: shift a span `offset` bytes back to the user's
 // input; a span inside the generated wrapper clamps to 0.
-repl_reanchor_span: fn(span: Span, offset: Int) -> Span {
+reanchor_span: fn(span: foundation.Span, offset: Int) -> foundation.Span {
     start: if span.start - offset < 0 { 0 } else { span.start - offset }
     end: if span.end - offset < 0 { start } else { span.end - offset }
-    Span{start: start, end: if end < start { start } else { end }}
+    foundation.Span{start: start, end: if end < start { start } else { end }}
 }
 
 // Every span a report renders (primary, labels, edit), shifted to the input.
-repl_reanchor: fn(diagnostic: ^^Diagnostic, offset: Int) -> Diagnostic {
+reanchor: fn(diagnostic: ^^foundation.Diagnostic, offset: Int) -> foundation.Diagnostic {
     ^updated: diagnostic
-    if updated.span == .Val(span) { updated.span = Val(repl_reanchor_span(span, offset)) }
-    labels: [loop label in updated.labels { DiagnosticLabel{span: repl_reanchor_span(label.span, offset), message: label.message.copy()} }]
+    if updated.span == .Val(span) { updated.span = Val(reanchor_span(span, offset)) }
+    labels: [loop label in updated.labels { diagnostic_mod.Label{span: reanchor_span(label.span, offset), message: label.message.copy()} }]
     updated.labels = labels
     if updated.edit == .Val(edit) {
-        updated.edit = Val(TextEdit{span: repl_reanchor_span(edit.span, offset), new_text: edit.new_text.copy()})
+        updated.edit = Val(foundation.TextEdit{span: reanchor_span(edit.span, offset), new_text: edit.new_text.copy()})
     }
     updated
 }
 
-repl_reanchor_all: fn(diagnostics: [Diagnostic], offset: Int) -> [Diagnostic] {
-    ^shifted: [Diagnostic]{}
-    loop diagnostic in diagnostics { shifted.push(repl_reanchor(diagnostic.copy(), offset)) }
+reanchor_all: fn(diagnostics: [foundation.Diagnostic], offset: Int) -> [foundation.Diagnostic] {
+    ^shifted: [foundation.Diagnostic]{}
+    loop diagnostic in diagnostics { shifted.push(reanchor(diagnostic.copy(), offset)) }
     shifted
 }
 
-repl_rejected: fn(diagnostics: [Diagnostic], offset: Int) -> ReplInputParse {
-    ReplInputParse.Rejected{diagnostics: repl_reanchor_all(diagnostics, offset)}
+rejected: fn(diagnostics: [foundation.Diagnostic], offset: Int) -> Parse {
+    Parse.Rejected{diagnostics: reanchor_all(diagnostics, offset)}
 }
 
 // Whether the last statement of `body` is a bare expression, whose value the
 // turn shows (`a(); b` shows `b`). The Prelude's `print` and `eprint` return
 // Unit and show nothing, so their turn builds once, without the echo.
-repl_shows_value: fn(names: NameTable, tables: ASTTables, body: [StmtNode]) -> Bool {
+shows_value: fn(names: names_mod.NameTable, tables: foundation.ASTTables, body: [foundation.StmtNode]) -> Bool {
     if body.len() == 0 { return false }
-    if ast_stmt_kind(tables, body[body.len() - 1]) == .Expr {
-        expr_view: ast_stmt_expr(tables, body[body.len() - 1])
+    if foundation.ast_stmt_kind(tables, body[body.len() - 1]) == .Expr {
+        expr_view: foundation.ast_stmt_expr(tables, body[body.len() - 1])
         expr: expr_view.expr
-        if ast_expr_kind(tables, expr) == .Call {
-            call_view: ast_expr_call(tables, expr)
+        if foundation.ast_expr_kind(tables, expr) == .Call {
+            call_view: foundation.ast_expr_call(tables, expr)
             call: call_view.call
-            call_name: ast_name_text(names, call.name)
+            call_name: names_mod.ast_name_text(names, call.name)
             return call_name != "print" && call_name != "eprint"
         }
         return true
@@ -76,15 +81,15 @@ repl_shows_value: fn(names: NameTable, tables: ASTTables, body: [StmtNode]) -> B
     false
 }
 
-repl_first_function_body: fn(items: [Item]) -> [StmtNode]? {
+first_function_body: fn(items: [foundation.Item]) -> [foundation.StmtNode]? {
     if items.len() == 0 { return None }
     if items[0] == .Func(function) { return Val(function.body.copy()) }
     None
 }
 
-repl_classify: fn(source: String, step: Int) -> ReplInputParse {
+classify: fn(source: String, step: Int) -> Parse {
     text: source.trim()
-    if text.copy() == "" { return ReplInputParse.Accepted{input: ReplInput.Empty} }
+    if text.copy() == "" { return Parse.Accepted{input: Input.Empty} }
     if text.starts_with(":") {
         rest: text.copy().slice(1..<text.len())
         ^split: rest.len()
@@ -100,66 +105,66 @@ repl_classify: fn(source: String, step: Int) -> ReplInputParse {
             tail: rest.slice(split + 1..<rest.len()).trim()
             if tail != "" { argument = Val(tail) }
         }
-        return ReplInputParse.Accepted{input: ReplInput.Meta{command: rest.slice(0..<split), argument: argument}}
+        return Parse.Accepted{input: Input.Meta{command: rest.slice(0..<split), argument: argument}}
     }
     if text.starts_with("?") {
         name: text.copy().slice(1..<text.len()).trim()
-        return ReplInputParse.Accepted{input: ReplInput.Meta{command: "?", argument: if name == "" { None } else { Val(name) }}}
+        return Parse.Accepted{input: Input.Meta{command: "?", argument: if name == "" { None } else { Val(name) }}}
     }
     header: "// repl:{step}\n"
-    user_lexed: lex(text.bytes())
-    if user_lexed.diagnostics.len() > 0 { return repl_rejected(user_lexed.diagnostics, 0) }
+    user_lexed: terminators.lex(text.bytes())
+    if user_lexed.diagnostics.len() > 0 { return rejected(user_lexed.diagnostics, 0) }
     plain_input: text.trim_end()
     // The parser says what the input is: imports, declarations, or the
     // statements of one turn.
-    top: parse_source("{header}{plain_input}\n".bytes())
-    if repl_declarations_only(top) {
+    top: parser.parse_source("{header}{plain_input}\n".bytes())
+    if declarations_only(top) {
         if top.program.items.len() == 0 {
-            return ReplInputParse.Accepted{input: ReplInput.Import{source: "{plain_input}\n"}}
+            return Parse.Accepted{input: Input.Import{source: "{plain_input}\n"}}
         }
         if top.program.imports.len() == 0 {
-            return ReplInputParse.Accepted{input: ReplInput.Item{source: "{plain_input}\n"}}
+            return Parse.Accepted{input: Input.Item{source: "{plain_input}\n"}}
         }
     }
     suppress: text.ends_with(";") && !text.ends_with("}};")
     wrapper: "{header}__repl__: fn() {{\n"
-    plain: parse_generated_source("{wrapper}{plain_input}\n}}\n".bytes())
-    plain_body: if plain.diagnostics.len() == 0 { repl_first_function_body(plain.program.items) } else { None }
-    if plain_body == .Val(body) && !repl_shows_value(plain.names, plain.program.tables, body) {
-        if body.len() == 0 { return ReplInputParse.Accepted{input: ReplInput.Empty} }
-        return ReplInputParse.Accepted{input: ReplInput.Stmts{names: plain.names.copy(), tables: plain.program.tables.copy(), body: body, suppress_echo: suppress, echo: false, check_source: plain_input.copy()}}
+    plain: entry.parse_generated_source("{wrapper}{plain_input}\n}}\n".bytes())
+    plain_body: if plain.diagnostics.len() == 0 { first_function_body(plain.program.items) } else { None }
+    if plain_body == .Val(body) && !shows_value(plain.names, plain.program.tables, body) {
+        if body.len() == 0 { return Parse.Accepted{input: Input.Empty} }
+        return Parse.Accepted{input: Input.Stmts{names: plain.names.copy(), tables: plain.program.tables.copy(), body: body, suppress_echo: suppress, echo: false, check_source: plain_input.copy()}}
     }
     // A bare last expression binds its value, which the turn shows; the
     // statements before it, up to the line break or `;` that ends them, stay
     // as written.
     bytes: plain_input.bytes()
-    starts: statement_starts(lex(bytes).tokens)
+    starts: terminators.statement_starts(terminators.lex(bytes).tokens)
     last: starts[starts.len() - 1]
     head: String.from_bytes(bytes.slice(0, last)) !! panic("repl_classify: a cut at a character boundary of UTF-8 text is UTF-8")
     tail: String.from_bytes(bytes.slice(last, bytes.len())) !! panic("repl_classify: a cut at a character boundary of UTF-8 text is UTF-8")
-    echo: parse_generated_source("{wrapper}{head}__repl_echo__: {tail}\n}}\n".bytes())
-    if echo.diagnostics.len() == 0 && repl_first_function_body(echo.program.items) == .Val(body) {
+    echo: entry.parse_generated_source("{wrapper}{head}__repl_echo__: {tail}\n}}\n".bytes())
+    if echo.diagnostics.len() == 0 && first_function_body(echo.program.items) == .Val(body) {
         if body.len() > 0 {
-            return ReplInputParse.Accepted{input: ReplInput.Stmts{names: echo.names.copy(), tables: echo.program.tables.copy(), body: body, suppress_echo: suppress, echo: true, check_source: plain_input.copy()}}
+            return Parse.Accepted{input: Input.Stmts{names: echo.names.copy(), tables: echo.program.tables.copy(), body: body, suppress_echo: suppress, echo: true, check_source: plain_input.copy()}}
         }
     }
     if plain_body == .Val(body) {
-        return ReplInputParse.Accepted{input: ReplInput.Stmts{names: plain.names.copy(), tables: plain.program.tables.copy(), body: body, suppress_echo: suppress, echo: false, check_source: plain_input.copy()}}
+        return Parse.Accepted{input: Input.Stmts{names: plain.names.copy(), tables: plain.program.tables.copy(), body: body, suppress_echo: suppress, echo: false, check_source: plain_input.copy()}}
     }
     // Input that reads as top-level declarations reports the declaration
     // parse; anything else reports the statement parse.
     if top.diagnostics.len() > 0 && top.program.script_body.len() == 0 {
-        return repl_rejected(top.diagnostics, header.len())
+        return rejected(top.diagnostics, header.len())
     }
-    if plain.diagnostics.len() > 0 { return repl_rejected(plain.diagnostics, wrapper.len()) }
-    ReplInputParse.Accepted{input: ReplInput.Empty}
+    if plain.diagnostics.len() > 0 { return rejected(plain.diagnostics, wrapper.len()) }
+    Parse.Accepted{input: Input.Empty}
 }
 
 // Whether the top-level parse holds only imports and declarations. A
 // top-level `name: value` parses as a module binding (`Item.Const`); the REPL
 // keeps it a statement, so a session binding echoes and replays like any
 // other line.
-repl_declarations_only: fn(parsed: ParseResult) -> Bool {
+declarations_only: fn(parsed: foundation.ParseResult) -> Bool {
     if parsed.diagnostics.len() > 0 || parsed.program.script_body.len() > 0 { return false }
     if parsed.program.items.len() == 0 && parsed.program.imports.len() == 0 { return false }
     loop item in parsed.program.items {

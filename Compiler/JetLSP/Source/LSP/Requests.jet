@@ -3,12 +3,12 @@
 use {
     core.encoding.[Dyn]
     lsp_request_term: core.term
-    jet_foundation.[foundation_json_quote]
+    json: jet_foundation.json
 }
 
 // Hydrates diagnostics-only checks on demand for semantic requests while
 // keeping lifecycle, formatting, folding, and pull-diagnostic requests fast.
-lsp_hydrate_request: fn(server: ^LSPServer, method: String, params: Dyn?) {
+hydrate_request: fn(server: ^shared.Server, method: String, params: Dyn?) {
     if method == {
         "textDocument/hover"
         | "textDocument/completion"
@@ -28,12 +28,12 @@ lsp_hydrate_request: fn(server: ^LSPServer, method: String, params: Dyn?) {
         | "textDocument/inlayHint"
         | "textDocument/prepareTypeHierarchy"
         | "textDocument/prepareCallHierarchy" -> {
-            if lsp_params_uri(params) == .Val(uri) {
+            if shared.params_uri(params) == .Val(uri) {
                 server.hydrate_uri(uri)
             }
         }
         "completionItem/resolve" -> {
-            if lsp_text_member(lsp_param(params, "data") ?? Dyn.Null, "uri") == .Val(uri) {
+            if shared.text_member(shared.param2(params, "data") ?? Dyn.Null, "uri") == .Val(uri) {
                 server.hydrate_uri(uri)
             }
         }
@@ -57,115 +57,15 @@ lsp_hydrate_request: fn(server: ^LSPServer, method: String, params: Dyn?) {
     }
 }
 
-// Each known method reaches its one feature provider; an unknown method
-// answers MethodNotFound.
-lsp_handle_request: fn(server: ^LSPServer, method: String, params: Dyn?, id: Dyn) -> String {
-    lsp_hydrate_request(^server, method, params)
-    if method == {
-        "initialize" -> {
-            capabilities: lsp_param(params, "capabilities") ?? Dyn.Null
-            workspace: lsp_member(capabilities, "workspace") ?? Dyn.Null
-            server.document_changes = lsp_bool_member(lsp_member(workspace, "workspaceEdit") ?? Dyn.Null, "documentChanges")
-            text_document: lsp_member(capabilities, "textDocument") ?? Dyn.Null
-            resolve_support: lsp_member(lsp_member(text_document, "codeAction") ?? Dyn.Null, "resolveSupport") ?? Dyn.Null
-            server.code_action_resolve = loop property in lsp_member_rows(resolve_support, "properties") {
-                if property == .Text(name) && name == "edit" {
-                    break true
-                }
-            } ?? false
-            server.pull_diagnostics = lsp_member(text_document, "diagnostic") != None
-            lsp_initial_workspace_folders(^server, params)
-            lsp_initialize_response(id)
-        }
-        "shutdown" -> {
-            server.shutdown = true
-            lsp_response(id, "null")
-        }
-        "textDocument/codeAction" -> lsp_code_action_response(server, params, id)
-        "codeAction/resolve" -> lsp_code_action_resolve_response(server, params, id)
-        "textDocument/formatting" -> lsp_format_response(server, params, id)
-        "textDocument/rangeFormatting" -> lsp_range_format_response(server, params, id)
-        "textDocument/onTypeFormatting" -> lsp_on_type_format_response(server, params, id)
-        "textDocument/completion" -> lsp_completion_response(server, params, id)
-        "completionItem/resolve" -> lsp_completion_resolve_response(server, params, id)
-        "textDocument/signatureHelp" -> lsp_signature_help_response(server, params, id)
-        "textDocument/hover" -> lsp_hover_response(server, params, id)
-        "textDocument/definition" -> lsp_definition_response(server, params, id)
-        "textDocument/declaration" -> lsp_definition_response(server, params, id)
-        "textDocument/typeDefinition" -> lsp_type_definition_response(server, params, id)
-        "textDocument/implementation" -> lsp_implementation_response(server, params, id)
-        "textDocument/references" -> lsp_references_response(server, params, id)
-        "textDocument/documentHighlight" -> lsp_document_highlight_response(server, params, id)
-        "textDocument/linkedEditingRange" -> lsp_linked_editing_range_response(server, params, id)
-        "textDocument/prepareRename" -> lsp_prepare_rename_response(server, params, id)
-        "textDocument/rename" -> lsp_rename_response(server, params, id)
-        "textDocument/documentSymbol" -> lsp_document_symbol_response(server, params, id)
-        "workspace/symbol" -> lsp_workspace_symbol_response(server, params, id)
-        "textDocument/foldingRange" -> lsp_folding_range_response(server, params, id)
-        "textDocument/selectionRange" -> lsp_selection_range_response(server, params, id)
-        "textDocument/documentLink" -> lsp_document_link_response(server, params, id)
-        "textDocument/codeLens" -> lsp_code_lens_response(server, params, id)
-        "workspace/executeCommand" -> lsp_execute_command_response(server, params, id)
-        "textDocument/semanticTokens/full" -> lsp_semantic_tokens_response(^server, params, id)
-        "textDocument/semanticTokens/full/delta" -> lsp_semantic_tokens_delta_response(^server, params, id)
-        "textDocument/semanticTokens/range" -> lsp_semantic_tokens_range_response(server, params, id)
-        "textDocument/diagnostic" -> lsp_document_diagnostic_response(server, params, id)
-        "workspace/diagnostic" -> lsp_workspace_diagnostic_response(server, params, id)
-        "textDocument/inlayHint" -> lsp_inlay_hint_response(server, params, id)
-        "textDocument/prepareTypeHierarchy" -> lsp_prepare_hierarchy_response(server, params, id, calls: false)
-        "typeHierarchy/supertypes" -> lsp_type_supertypes_response(server, params, id)
-        "typeHierarchy/subtypes" -> lsp_type_subtypes_response(server, params, id)
-        "textDocument/prepareCallHierarchy" -> lsp_prepare_hierarchy_response(server, params, id, calls: true)
-        "callHierarchy/incomingCalls" -> lsp_incoming_calls_response(server, params, id)
-        "callHierarchy/outgoingCalls" -> lsp_outgoing_calls_response(server, params, id)
-        "workspace/willRenameFiles" -> lsp_will_rename_files_response(server, params, id)
-        "resources/list" -> lsp_resources_list_response(server, id)
-        "resources/read" -> lsp_resources_read_response(server, params, id)
-        else -> lsp_error_response(id, -32601, "method not found: {method}")
-    }
-}
+SEMANTIC_TOKEN_MODIFIERS: [String]{"declaration", "readonly", "modification", "macro"}
 
-// Cancellation needs nothing here: the loop answers a request whose cancel is
-// already queued with RequestCancelled before running it, and a request that
-// has started runs to its end. Tracing needs no answer. An opened document
-// whose newer edit is already queued is marked dirty instead of published,
-// so the first request after that edit publishes it.
-lsp_handle_notification: fn(server: ^LSPServer, method: String, params: Dyn?, input: ^LSPInput, stdout: ^lsp_request_term.Stdout) IOError! {
-    if method == {
-        "exit" -> server.exited = true
-        "textDocument/didOpen" -> {
-            uri: lsp_update_document(^server.diagnostic_state, params, is_open: true) ?? return
-            lsp_read_more(^input)
-            if lsp_edit_queued(input, uri) {
-                server.diagnostic_state.dirty[uri] = true
-                return
-            }
-            lsp_publish_document_diagnostics(^server, uri, ^stdout) !! return Err(err)
-            ^_: server.diagnostic_state.dirty.remove(uri)
-        }
-        "textDocument/didChange" -> {
-            ^_: lsp_update_document(^server.diagnostic_state, params, is_open: false)
-        }
-        "textDocument/didClose" -> {
-            uri: lsp_params_uri(params) ?? return
-            lsp_close_document(^server, uri, ^stdout) !! return Err(err)
-        }
-        "workspace/didChangeWorkspaceFolders" -> lsp_change_workspace_folders(^server, params)
-        else -> {}
-    }
-}
-
-LSP_SEMANTIC_TOKEN_TYPES: [String]{"keyword", "type", "function", "variable", "parameter", "property", "enumMember", "string", "number", "comment", "operator", "namespace", "decorator"}
-
-LSP_SEMANTIC_TOKEN_MODIFIERS: [String]{"declaration", "readonly", "modification", "macro"}
-
-lsp_json_strings: fn(values: [String]) -> String {
+json_strings: fn(values: [String]) -> String {
     ^rows: [String]{}
-    loop value in values { rows.push(foundation_json_quote(value)) }
+    loop value in values { rows.push(json.quote2(value)) }
     "[{rows.join(",")}]"
 }
 
-lsp_initialize_response: fn(id: Dyn) -> String {
+initialize_response: fn(id: Dyn) -> String {
     capabilities: [String]{
         // TextDocumentSyncKind.Incremental; the number form implies open and close.
         "\"textDocumentSync\":2",
@@ -192,7 +92,7 @@ lsp_initialize_response: fn(id: Dyn) -> String {
         "\"documentLinkProvider\":{{\"resolveProvider\":false}}",
         "\"codeLensProvider\":{{\"resolveProvider\":false}}",
         "\"executeCommandProvider\":{{\"commands\":[\"jet.impact\",\"jet.reasoning\",\"jet.budgetReports\",\"jet.callableSummary\",\"jet.signatureChangePreview\",\"jet.refactorReceipt\"]}}",
-        "\"semanticTokensProvider\":{{\"legend\":{{\"tokenTypes\":{lsp_json_strings(LSP_SEMANTIC_TOKEN_TYPES)},\"tokenModifiers\":{lsp_json_strings(LSP_SEMANTIC_TOKEN_MODIFIERS)}}},\"full\":{{\"delta\":true}},\"range\":true}}",
+        "\"semanticTokensProvider\":{{\"legend\":{{\"tokenTypes\":{json_strings(shared.SEMANTIC_TOKEN_TYPES)},\"tokenModifiers\":{json_strings(SEMANTIC_TOKEN_MODIFIERS)}}},\"full\":{{\"delta\":true}},\"range\":true}}",
         "\"inlayHintProvider\":true",
         "\"typeHierarchyProvider\":true",
         "\"callHierarchyProvider\":true",
@@ -203,5 +103,107 @@ lsp_initialize_response: fn(id: Dyn) -> String {
         // imports naming what moves follow it.
         "\"workspace\":{{\"workspaceFolders\":{{\"supported\":true,\"changeNotifications\":true}},\"fileOperations\":{{\"willRename\":{{\"filters\":[{{\"pattern\":{{\"glob\":\"**/*.jet\",\"matches\":\"file\"}}}},{{\"pattern\":{{\"glob\":\"**\",\"matches\":\"folder\"}}}}]}}}}}}",
     }
-    lsp_response(id, "{{\"capabilities\":{{{capabilities.join(",")}}},\"serverInfo\":{{\"name\":\"jet\"}}}}")
+    shared.response4(id, "{{\"capabilities\":{{{capabilities.join(",")}}},\"serverInfo\":{{\"name\":\"jet\"}}}}")
+}
+
+shared: module {
+// Each known method reaches its one feature provider; an unknown method
+// answers MethodNotFound.
+handle_request: fn(server: ^Server, method: String, params: Dyn?, id: Dyn) -> String {
+    hydrate_request(^server, method, params)
+    if method == {
+        "initialize" -> {
+            capabilities: param2(params, "capabilities") ?? Dyn.Null
+            workspace: member2(capabilities, "workspace") ?? Dyn.Null
+            server.document_changes = bool_member(member2(workspace, "workspaceEdit") ?? Dyn.Null, "documentChanges")
+            text_document: member2(capabilities, "textDocument") ?? Dyn.Null
+            resolve_support: member2(member2(text_document, "codeAction") ?? Dyn.Null, "resolveSupport") ?? Dyn.Null
+            server.code_action_resolve = loop property in member_rows(resolve_support, "properties") {
+                if property == .Text(name) && name == "edit" {
+                    break true
+                }
+            } ?? false
+            server.pull_diagnostics = member2(text_document, "diagnostic") != None
+            initial_workspace_folders(^server, params)
+            initialize_response(id)
+        }
+        "shutdown" -> {
+            server.shutdown = true
+            response4(id, "null")
+        }
+        "textDocument/codeAction" -> code_action_response(server, params, id)
+        "codeAction/resolve" -> code_action_resolve_response(server, params, id)
+        "textDocument/formatting" -> format_response(server, params, id)
+        "textDocument/rangeFormatting" -> range_format_response(server, params, id)
+        "textDocument/onTypeFormatting" -> on_type_format_response(server, params, id)
+        "textDocument/completion" -> response2(server, params, id)
+        "completionItem/resolve" -> resolve_response(server, params, id)
+        "textDocument/signatureHelp" -> signature_help_response(server, params, id)
+        "textDocument/hover" -> hover_response(server, params, id)
+        "textDocument/definition" -> definition_response(server, params, id)
+        "textDocument/declaration" -> definition_response(server, params, id)
+        "textDocument/typeDefinition" -> type_definition_response(server, params, id)
+        "textDocument/implementation" -> response3(server, params, id)
+        "textDocument/references" -> references_response(server, params, id)
+        "textDocument/documentHighlight" -> document_highlight_response(server, params, id)
+        "textDocument/linkedEditingRange" -> linked_editing_range_response(server, params, id)
+        "textDocument/prepareRename" -> prepare_rename_response(server, params, id)
+        "textDocument/rename" -> rename_response(server, params, id)
+        "textDocument/documentSymbol" -> document_symbol_response(server, params, id)
+        "workspace/symbol" -> workspace_symbol_response(server, params, id)
+        "textDocument/foldingRange" -> folding_range_response(server, params, id)
+        "textDocument/selectionRange" -> selection_range_response(server, params, id)
+        "textDocument/documentLink" -> document_link_response(server, params, id)
+        "textDocument/codeLens" -> code_lens_response(server, params, id)
+        "workspace/executeCommand" -> execute_command_response(server, params, id)
+        "textDocument/semanticTokens/full" -> semantic_tokens_response(^server, params, id)
+        "textDocument/semanticTokens/full/delta" -> semantic_tokens_delta_response(^server, params, id)
+        "textDocument/semanticTokens/range" -> semantic_tokens_range_response(server, params, id)
+        "textDocument/diagnostic" -> document_diagnostic_response(server, params, id)
+        "workspace/diagnostic" -> workspace_diagnostic_response(server, params, id)
+        "textDocument/inlayHint" -> inlay_hint_response(server, params, id)
+        "textDocument/prepareTypeHierarchy" -> prepare_hierarchy_response(server, params, id, calls: false)
+        "typeHierarchy/supertypes" -> type_supertypes_response(server, params, id)
+        "typeHierarchy/subtypes" -> type_subtypes_response(server, params, id)
+        "textDocument/prepareCallHierarchy" -> prepare_hierarchy_response(server, params, id, calls: true)
+        "callHierarchy/incomingCalls" -> incoming_calls_response(server, params, id)
+        "callHierarchy/outgoingCalls" -> outgoing_calls_response(server, params, id)
+        "workspace/willRenameFiles" -> will_rename_files_response(server, params, id)
+        "resources/list" -> list_response(server, id)
+        "resources/read" -> read_response(server, params, id)
+        else -> error_response(id, -32601, "method not found: {method}")
+    }
+}
+
+// Cancellation needs nothing here: the loop answers a request whose cancel is
+// already queued with RequestCancelled before running it, and a request that
+// has started runs to its end. Tracing needs no answer. An opened document
+// whose newer edit is already queued is marked dirty instead of published,
+// so the first request after that edit publishes it.
+handle_notification: fn(server: ^Server, method: String, params: Dyn?, input: ^Input, stdout: ^lsp_request_term.Stdout) IOError! {
+    if method == {
+        "exit" -> server.exited = true
+        "textDocument/didOpen" -> {
+            uri: update_document(^server.diagnostic_state, params, is_open: true) ?? return
+            read_more(^input)
+            if edit_queued(input, uri) {
+                server.diagnostic_state.dirty[uri] = true
+                return
+            }
+            publish_document_diagnostics(^server, uri, ^stdout) !! return Err(err)
+            ^_: server.diagnostic_state.dirty.remove(uri)
+        }
+        "textDocument/didChange" -> {
+            ^_: update_document(^server.diagnostic_state, params, is_open: false)
+        }
+        "textDocument/didClose" -> {
+            uri: params_uri(params) ?? return
+            close_document(^server, uri, ^stdout) !! return Err(err)
+        }
+        "workspace/didChangeWorkspaceFolders" -> change_workspace_folders(^server, params)
+        else -> {}
+    }
+}
+
+SEMANTIC_TOKEN_TYPES: [String]{"keyword", "type", "function", "variable", "parameter", "property", "enumMember", "string", "number", "comment", "operator", "namespace", "decorator"}
 }

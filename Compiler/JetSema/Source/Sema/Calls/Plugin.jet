@@ -1,186 +1,79 @@
 // A Plugin handle is statically identified by its Component's interface,
 // which the driver read from the artifact itself. These bodies consume those
 // immutable interface facts.
-use jet_foundation.[
-    BodyHandleOp,
-    AccessConvention,
-    CallArg,
-    Diagnostic,
-    EffectRowEntry,
-    FunctionDefaultRef,
-    ComponentSignatureDescriptor,
-    ComponentTypeDescriptor,
-    ComponentTypeField,
-    ModuleID,
-    NAME_SELF,
-    ParamZone,
-    Span,
-    SymbolKind,
-    TFailureCarrier,
-    TTypeDef,
-    Type,
-    core_identity_in_module,
-    module_text,
-    owned_trait_codec_names,
-    type_name,
-    type_written_head,
-    ExprNode,
-    ASTTables,
-    TYPE_ID_UNIT,
-    TypeID,
-    Interner,
-    InternerDelta,
-    interner,
-    type_is_none,
-    type_none,
-    type_or,
-    type_syntax,
-    types_intern_syntax,
-    type_view,
-    TypeView,
-    types_make,
-    types_syntax,
-    types_view,
-]
-
-sema_plugin_loaded_type: fn(type_table: Interner, type_delta: ^[InternerDelta], interface: SemaPluginInterface) -> TypeID {
-    arg: types_make(type_table, ^type_delta, TypeView.Named{name: interface.identity.copy()})
-    types_make(type_table, ^type_delta, TypeView.Apply{name: "Plugin", args: [TypeID]{arg}})
+use foundation: jet_foundation.common
+use {
+    checked_mod: jet_foundation.checked_mod
+    core_heads
+    names: jet_foundation.names
+    plugin_interfaces
+    type_views: jet_foundation.type_views
+    types: jet_foundation.types
 }
 
-sema_plugin_load_type: fn(type_table: Interner, type_delta: ^[InternerDelta], facts: SemaPluginInterfaceFacts, artifact: String) -> TypeID {
-    interface: sema_plugin_interface_by_artifact(facts, artifact) ?? return type_none()
-    sema_plugin_loaded_type(type_table, ^type_delta, interface)
+loaded_type: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], interface: plugin_interfaces.PluginInterface) -> foundation.TypeID {
+    arg: foundation.types_make(type_table, ^type_delta, foundation.TypeView.Named{name: interface.identity.copy()})
+    foundation.types_make(type_table, ^type_delta, foundation.TypeView.Apply{name: "Plugin", args: [foundation.TypeID]{arg}})
 }
 
-// The role of the Core function that loads a plugin.
-SEMA_CORE_ROLE_PLUGIN_LOAD: "InlinePluginLoad"
-
-// The type of `value`, a checked call of Core function `target`, when
-// `target` loads a plugin (SEMA_CORE_ROLE_PLUGIN_LOAD):
-// - with an explicit trait type argument `plugin.load<T>(path, policy)`:
-//   `Plugin<PluginTrait__canonical__contract__...>`, whose exports are `T`'s
-//   methods, verified against the component at load;
-// - otherwise, when its first argument is a literal artifact whose Component
-//   the compiler read: `Plugin<identity>`.
-// None for any other call, which keeps its declared type.
-sema_call_plugin_load_type: fn(type_delta: ^[InternerDelta], target: SemaCallDirectTarget, value: TExpr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> TypeID {
-    graph: program.registration_graph
-    if sema_core_symbol_role(graph, target.symbol) != SEMA_CORE_ROLE_PLUGIN_LOAD { return type_none() }
-    if target.type_args.len() == 1 {
-        resolved: sema_type_resolve_declared_with_generics(^type_delta, graph, target.type_args[0], environment.module_identity, environment.generic_params)
-        row: sema_plugin_resolve_trait_row(^type_delta, graph, resolved, environment.module_identity) ?? return type_none()
-        ^ignored: [Diagnostic]{}
-        interface: sema_plugin_trait_interface_from_row(^type_delta, graph, program, environment, check, row, value.span, ^ignored, false) ?? return type_none()
-        return sema_plugin_loaded_type(graph.interner, ^type_delta, interface)
-    }
-    if value.kind == .Call(_, _, args) {
-        if args.len() == 0 { return type_none() }
-        artifact: sema_plugin_literal_text(args[0].value) ?? return type_none()
-        return sema_plugin_load_type(program.registration_graph.interner, ^type_delta, graph.plugin_facts, artifact)
-    }
-    type_none()
+load_type: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], facts: plugin_interfaces.PluginInterfaceFacts, artifact: String) -> foundation.TypeID {
+    interface: plugin_interfaces.plugin_interface_by_artifact(facts, artifact) ?? return foundation.type_none()
+    loaded_type(type_table, ^type_delta, interface)
 }
 
-sema_plugin_literal_text: fn(value: TExpr) -> String? {
-    if value.kind == {
-        .StrLit(parts) -> {
-            ^text: ""
-            loop part in parts {
-                if part == {
-                    .Literal(piece) -> text = "{text}{piece}"
-                    .Interpolation(_, _) -> return None
-                }
-            }
-            return Val(text)
-        }
-        .IntLit(_, _) | .Local(_) | .InlineBlock(_) | .CtLit(_) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardWait(_, _, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .DistinctRaw(_) | .Present(_) | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .FnValue(_) | .Flat(_) -> return None
-    }
-}
-
-// The compiler-owned plugin handle `ty` resolves to: `Plugin<identity>` gives
-// its identity, and the opaque `Plugin` of a load whose artifact the compiler
-// could not read gives "", which no interface carries.
-sema_plugin_handle_identity: fn(type_delta: ^[InternerDelta], ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> String? {
-    resolved: sema_call_resolved_type(^type_delta, ty, environment, program)
-    identity: if types_view(program.registration_graph.interner, type_delta, resolved) == {
-        .Apply(name, args) -> if {
-            name == "Plugin" && args.len() == 1 -> if types_view(program.registration_graph.interner, type_delta, args[0]) == {
-                .Never -> Val("Never")
-                .Named(value) -> Val(value)
-                .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
-            }
-            else -> None
-        }
-        .Never -> None
-        .Named(name) -> if name == "Plugin" { Val("") } else { None }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
-    }
-    value: identity ?? return None
-    graph: program.registration_graph
-    // Snapshot: a lone program registers no compiler-owned Plugin handle.
-    if graph.mode == .Snapshot { return None }
-    // A source declaration named Plugin is never the compiler-owned loader
-    // handle, even if it happens to use the same type application spelling.
-    if sema_type_resolve_nominal_row(^type_delta, graph, resolved, environment.module_identity) != None {
-        return None
-    }
-    return Val(value)
-}
-
-sema_plugin_forbidden_component_name: fn(name: String) -> Bool {
+forbidden_component_name: fn(name: String) -> Bool {
     name == "Dyn" || name == "Authority" || name == "Duration"
 }
 
-sema_plugin_checked_type_definition: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, module_identity: ModuleID, nominal: SemaRegistrationNominal) -> TTypeDef? {
-    row: sema_scope_checked_type_row(environment, program, module_identity, nominal.symbol.name) ?? return None
+checked_type_definition: fn(program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck, module_identity: names.ModuleID, nominal: shared3.RegistrationNominal) -> foundation.TTypeDef? {
+    row: shared3.scope_checked_type_row(environment, program, module_identity, nominal.symbol.name) ?? return None
     Val(program.checked_types[row].copy())
 }
 
 // One nominal a component descriptor is being built for: its row in the
 // graph, (module index << 32) | nominal row, at the type `shape` spells. A
 // descriptor that reaches a step it is already in is recursive and has none.
-SemaPluginDescriptorStep: struct {
+DescriptorStep: struct {
     nominal: Int,
     shape: String,
 }
 
-sema_plugin_component_descriptor: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, ty: TypeID, seen: [SemaPluginDescriptorStep]) -> ComponentTypeDescriptor? {
-    if types_view(graph.interner, type_delta, ty) == {
-        .Int -> return Val(ComponentTypeDescriptor.Int)
-        .Float -> return Val(ComponentTypeDescriptor.Float)
-        .Bool -> return Val(ComponentTypeDescriptor.Bool)
-        .String -> return Val(ComponentTypeDescriptor.String)
-        .List(inner) -> return sema_plugin_component_descriptor(^type_delta, graph, program, environment, check, inner, seen).map(fn(value) { ComponentTypeDescriptor.List{inner: value.copy()} })
-        .Option(inner) -> return sema_plugin_component_descriptor(^type_delta, graph, program, environment, check, inner, seen).map(fn(value) { ComponentTypeDescriptor.Option{inner: value.copy()} })
-        .FixedList(inner, _) -> return sema_plugin_component_descriptor(^type_delta, graph, program, environment, check, inner, seen).map(fn(value) { ComponentTypeDescriptor.List{inner: value.copy()} })
-        .InlineRange(inner, _, _) | .Tagged(_, inner) -> return sema_plugin_component_descriptor(^type_delta, graph, program, environment, check, inner, seen)
+component_descriptor: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck, ty: foundation.TypeID, seen: [DescriptorStep]) -> checked_mod.ComponentTypeDescriptor? {
+    if foundation.types_view(graph.interner, type_delta, ty) == {
+        .Int -> return Val(checked_mod.ComponentTypeDescriptor.Int)
+        .Float -> return Val(checked_mod.ComponentTypeDescriptor.Float)
+        .Bool -> return Val(checked_mod.ComponentTypeDescriptor.Bool)
+        .String -> return Val(checked_mod.ComponentTypeDescriptor.String)
+        .List(inner) -> return component_descriptor(^type_delta, graph, program, environment, check, inner, seen).map(fn(value) { checked_mod.ComponentTypeDescriptor.List{inner: value.copy()} })
+        .Option(inner) -> return component_descriptor(^type_delta, graph, program, environment, check, inner, seen).map(fn(value) { checked_mod.ComponentTypeDescriptor.Option{inner: value.copy()} })
+        .FixedList(inner, _) -> return component_descriptor(^type_delta, graph, program, environment, check, inner, seen).map(fn(value) { checked_mod.ComponentTypeDescriptor.List{inner: value.copy()} })
+        .InlineRange(inner, _, _) | .Tagged(_, inner) -> return component_descriptor(^type_delta, graph, program, environment, check, inner, seen)
         .Result(ok, err) -> {
-            ok_descriptor: sema_plugin_component_descriptor(^type_delta, graph, program, environment, check, ok, seen) ?? return None
-            err_descriptor: sema_plugin_component_descriptor(^type_delta, graph, program, environment, check, err, seen) ?? return None
-            return Val(ComponentTypeDescriptor.Result{ok: ok_descriptor, err: err_descriptor})
+            ok_descriptor: component_descriptor(^type_delta, graph, program, environment, check, ok, seen) ?? return None
+            err_descriptor: component_descriptor(^type_delta, graph, program, environment, check, err, seen) ?? return None
+            return Val(checked_mod.ComponentTypeDescriptor.Result{ok: ok_descriptor, err: err_descriptor})
         }
         .Named(_) | .Apply(_, _) | .Never -> {
-            name: type_written_head(types_syntax(graph.interner, type_delta, ty))
-            if sema_plugin_forbidden_component_name(name) { return None }
-            loop codec in owned_trait_codec_names() {
-                if sema_type_bound_satisfied(^type_delta, graph, ty, codec, environment.module_identity) != (Val(true)) {
+            name: foundation.type_written_head(foundation.types_syntax(graph.interner, type_delta, ty))
+            if forbidden_component_name(name) { return None }
+            loop codec in foundation.owned_trait_codec_names() {
+                if shared3.type_bound_satisfied(^type_delta, graph, ty, codec, environment.module_identity) != (Val(true)) {
                     return None
                 }
             }
-            nominal_row: sema_type_resolve_nominal_row(^type_delta, graph, ty, environment.module_identity) ?? return None
-            nominal_module: module_text(graph.module_table, graph.modules[nominal_row.module_index].module_identity)
-            if core_identity_in_module(nominal_module, "core.time") || core_identity_in_module(nominal_module, "core.crypto") {
+            nominal_row: shared3.type_resolve_nominal_row(^type_delta, graph, ty, environment.module_identity) ?? return None
+            nominal_module: names.module_text(graph.module_table, graph.modules[nominal_row.module_index].module_identity)
+            if foundation.core_identity_in_module(nominal_module, "core.time") || foundation.core_identity_in_module(nominal_module, "core.crypto") {
                 return None
             }
             nominal: graph.modules[nominal_row.module_index].nominals[nominal_row.row]
-            definition: sema_plugin_checked_type_definition(program, environment, check, graph.modules[nominal_row.module_index].module_identity, nominal) ?? return None
-            type_args: if types_view(graph.interner, type_delta, ty) == {
+            definition: checked_type_definition(program, environment, check, graph.modules[nominal_row.module_index].module_identity, nominal) ?? return None
+            type_args: if foundation.types_view(graph.interner, type_delta, ty) == {
                 .Apply(_, args) -> args
-                .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> [TypeID]{}
+                .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> [foundation.TypeID]{}
             }
             if type_args.len() != definition.generic_params.len() { return None }
-            step: SemaPluginDescriptorStep{nominal: (nominal_row.module_index << 32) | nominal_row.row, shape: type_name(types_syntax(graph.interner, type_delta, ty))}
+            step: DescriptorStep{nominal: (nominal_row.module_index << 32) | nominal_row.row, shape: foundation.type_name(foundation.types_syntax(graph.interner, type_delta, ty))}
             loop prior in seen {
                 if prior.nominal == step.nominal && prior.shape == step.shape { return None }
             }
@@ -189,25 +82,25 @@ sema_plugin_component_descriptor: fn(type_delta: ^[InternerDelta], graph: SemaRe
             generic_names: ([loop parameter in definition.generic_params { parameter.name.copy() }])
             if definition.kind == {
                 .Alias(target) -> {
-                    specialized: sema_inference_substitute_type(program.registration_graph.interner, ^type_delta, target, generic_names, type_args)
-                    return sema_plugin_component_descriptor(^type_delta, graph, program, environment, check, specialized, next_seen)
+                    specialized: shared3.inference_substitute_type(program.registration_graph.interner, ^type_delta, target, generic_names, type_args)
+                    return component_descriptor(^type_delta, graph, program, environment, check, specialized, next_seen)
                 }
                 .Struct(fields, _) -> {
-                    ^component_fields: [ComponentTypeField]{}
+                    ^component_fields: [checked_mod.ComponentTypeField]{}
                     loop index in 0..<fields.len() {
                         field: fields[index]
                         if field.skip || field.computed { skip }
-                        field_type: sema_inference_substitute_type(program.registration_graph.interner, ^type_delta, field.ty, generic_names, type_args)
-                        descriptor: sema_plugin_component_descriptor(^type_delta, graph, program, environment, check, field_type, next_seen) ?? return None
-                        component_fields.push(ComponentTypeField{index: index, name: field.shape_names.format_key("json") ?? field.name.copy(), ty: descriptor})
+                        field_type: shared3.inference_substitute_type(program.registration_graph.interner, ^type_delta, field.ty, generic_names, type_args)
+                        descriptor: component_descriptor(^type_delta, graph, program, environment, check, field_type, next_seen) ?? return None
+                        component_fields.push(checked_mod.ComponentTypeField{index: index, name: field.shape_names.format_key("json") ?? field.name.copy(), ty: descriptor})
                     }
-                    return Val(ComponentTypeDescriptor.Record{name: definition.name.copy(), fields: component_fields})
+                    return Val(checked_mod.ComponentTypeDescriptor.Record{name: definition.name.copy(), fields: component_fields})
                 }
                 .Enum(_, _) | .Distinct(_, _) | .UnitFamily(_, _) -> return None
             }
         }
-        .IntN(_, _) -> return Val(ComponentTypeDescriptor.Int)
-        .Float32 -> return Val(ComponentTypeDescriptor.Float)
+        .IntN(_, _) -> return Val(checked_mod.ComponentTypeDescriptor.Int)
+        .Float32 -> return Val(checked_mod.ComponentTypeDescriptor.Float)
         .Char | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return None
     }
 }
@@ -216,291 +109,175 @@ sema_plugin_component_descriptor: fn(type_delta: ^[InternerDelta], graph: SemaRe
 // each a scalar the runtime reads from the export's return area in Component
 // order, which the interface fact records as `order`: the field at position N
 // fills the member `order[N]`.
-sema_plugin_result_descriptor: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, ty: TypeID, order: [String]) -> ComponentTypeDescriptor? {
-    members: if types_view(graph.interner, type_delta, ty) == .Tuple(found) { found } else {
-        return sema_plugin_component_descriptor(^type_delta, graph, program, environment, check, ty, [SemaPluginDescriptorStep]{})
+result_descriptor2: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck, ty: foundation.TypeID, order: [String]) -> checked_mod.ComponentTypeDescriptor? {
+    members: if foundation.types_view(graph.interner, type_delta, ty) == .Tuple(found) { found } else {
+        return component_descriptor(^type_delta, graph, program, environment, check, ty, [DescriptorStep]{})
     }
     if members.len() != order.len() { return None }
-    ^fields: [ComponentTypeField]{}
+    ^fields: [checked_mod.ComponentTypeField]{}
     loop (index, name) in order {
         member: loop candidate in members {
             if candidate.name == name {
                 break candidate
             }
         } ?? return None
-        descriptor: sema_plugin_component_descriptor(^type_delta, graph, program, environment, check, member.ty, [SemaPluginDescriptorStep]{}) ?? return None
+        descriptor: component_descriptor(^type_delta, graph, program, environment, check, member.ty, [DescriptorStep]{}) ?? return None
         if descriptor == {
-            .Int | .Float | .Bool | .String -> fields.push(ComponentTypeField{index: index, name: name.copy(), ty: descriptor})
+            .Int | .Float | .Bool | .String -> fields.push(checked_mod.ComponentTypeField{index: index, name: name.copy(), ty: descriptor})
             .List(_) | .Option(_) | .Result(_, _) | .Record(_, _) -> return None
         }
     }
-    Val(ComponentTypeDescriptor.Record{name: "", fields: fields})
+    Val(checked_mod.ComponentTypeDescriptor.Record{name: "", fields: fields})
 }
 
-sema_plugin_infer_args: fn(type_delta: ^[InternerDelta], tables: ASTTables, args: [CallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
-    loop argument in args { ^_: sema_check_expression(^type_delta, tables, argument.expr, type_none(), program, environment, ^check) }
+infer_args: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, args: [foundation.CallArg], program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) {
+    loop argument in args { ^_: shared3.check_expression(^type_delta, tables, argument.expr, foundation.type_none(), program, environment, ^check) }
 }
 
-sema_plugin_method_diagnostic: fn(method: String, interface: SemaPluginInterface?, span: Span, diagnostics: ^[Diagnostic]) {
+method_diagnostic: fn(method: String, interface: plugin_interfaces.PluginInterface?, span: foundation.Span, diagnostics: ^[foundation.Diagnostic]) {
     if interface == {
         .Val(value) -> {
-            diagnostics.push(sema_error("E1370", span, "plugin interface `{value.artifact}` has no export `{method}`", "a loaded plugin exposes only its Component's function exports, with `-` in a name written `_`", "call one of the Component's exports, or rebuild the plugin with this export"))
+            diagnostics.push(shared3.error2("E1370", span, "sandbox interface `{value.artifact}` has no export `{method}`", "a loaded sandbox exposes only its Component's function exports, with `-` in a name written `_`", "call one of the Component's exports, or rebuild the sandbox with this export"))
         }
         .None -> {
-            diagnostics.push(sema_error("E1371", span, "plugin export `{method}` has no Component interface", "plugin members resolve only through a literal artifact path whose Component the compiler reads while it builds the host, or an interface trait", "pass `core.plugin.load` a literal path, from the package root, of a readable WebAssembly Component, or name an interface trait: `plugin.load<Trait>(path, authority)`"))
+            diagnostics.push(shared3.error2("E1371", span, "sandbox export `{method}` has no Component interface", "sandbox members resolve only through a literal artifact path whose Component the compiler reads while it builds the host, or an interface trait", "pass `core.plugin.load` a literal path, from the package root, of a readable WebAssembly Component, or name an interface trait: `plugin.load<Trait>(path, authority)`"))
         }
     }
 }
 
-sema_plugin_record_exec: fn(type_delta: ^[InternerDelta], method: String, success: TypeID, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
-    named_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: SEMA_CORE_PLUGIN_ERROR})
-    result: types_make(program.registration_graph.interner, ^type_delta, TypeView.Result{ok: success, err: named_id})
-    sema_effect_record_intrinsic_fact(
+record_exec: fn(type_delta: ^[foundation.InternerDelta], method: String, success: foundation.TypeID, span: foundation.Span, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> Bool {
+    named_id: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Named{name: core_heads.CORE_PLUGIN_ERROR})
+    result: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Result{ok: success, err: named_id})
+    shared3.effect_record_intrinsic_fact(
         environment,
         program,
         check.scopes,
         ^check.context,
         "Plugin.{method}",
         span,
-        SemaCallFacts{
+        shared3.CallFacts{
             return_type: result,
-            failure_carrier: TFailureCarrier.Result{success: success, error: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: SEMA_CORE_PLUGIN_ERROR})},
-            effect_bound: Val([EffectRowEntry]{EffectRowEntry{name: "Exec", span: span}}),
-            type_args: [TypeID]{},
-            default_refs: [FunctionDefaultRef]{},
+            failure_carrier: foundation.TFailureCarrier.Result{success: success, error: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Named{name: core_heads.CORE_PLUGIN_ERROR})},
+            effect_bound: Val([foundation.EffectRowEntry]{foundation.EffectRowEntry{name: "Exec", span: span}}),
+            type_args: [foundation.TypeID]{},
+            default_refs: [foundation.FunctionDefaultRef]{},
         },
         ^check.diagnostics,
     )
 }
 
-sema_plugin_unsupported_component_diagnostic: fn(type_table: Interner, type_delta: [InternerDelta], export_name: String, ty: TypeID, span: Span, diagnostics: ^[Diagnostic]) {
-    diagnostics.push(sema_error("E1260", span, "plugin export `{export_name}` uses unsupported Component value `{type_name(types_syntax(type_table, type_delta, ty))}`", "plugin parameters and results must use recursively closed Component Model shapes", "use Int, Float, Bool, String, or a #Codable record/list/Option/Result shape"))
+unsupported_component_diagnostic: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], export_name: String, ty: foundation.TypeID, span: foundation.Span, diagnostics: ^[foundation.Diagnostic]) {
+    diagnostics.push(shared3.error2("E1260", span, "plugin export `{export_name}` uses unsupported Component value `{foundation.type_name(foundation.types_syntax(type_table, type_delta, ty))}`", "plugin parameters and results must use recursively closed Component Model shapes", "use Int, Float, Bool, String, or a #Codable record/list/Option/Result shape"))
 }
 
-sema_plugin_unsupported_export_diagnostic: fn(export: SemaPluginInterfaceExport, span: Span, diagnostics: ^[Diagnostic]) {
-    diagnostics.push(sema_error("E1260", span, "plugin export `{export.name}` uses unsupported Component value `{export.unsupported}`", "plugin parameters and results must use Component Model shapes with a Jet spelling", "export it with Int, Float, Bool, String, or a list/option/result of them"))
+unsupported_export_diagnostic: fn(export: plugin_interfaces.PluginInterfaceExport, span: foundation.Span, diagnostics: ^[foundation.Diagnostic]) {
+    diagnostics.push(shared3.error2("E1260", span, "plugin export `{export.name}` uses unsupported Component value `{export.unsupported}`", "plugin parameters and results must use Component Model shapes with a Jet spelling", "export it with Int, Float, Bool, String, or a list/option/result of them"))
 }
 
-sema_call_try_plugin_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: TypeID, facts: SemaPluginInterfaceFacts, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
-    identity: sema_plugin_handle_identity(^type_delta, receiver_value.ty, program, environment, check) ?? return SemaMethodSpecialCheck{handled: false, value: None}
-    if !sema_ownership_check_call_receiver(^type_delta, tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
-        return SemaMethodSpecialCheck{handled: true, value: None}
-    }
-    ^interface: sema_plugin_interface_by_identity(facts, identity)
-    if interface == None {
-        interface = sema_plugin_trait_interface_by_identity(^type_delta, program.registration_graph, program, environment, check, identity)
-    }
-    interface_value: interface ?? {
-        if !sema_plugin_record_exec(^type_delta, method, TYPE_ID_UNIT, span, program, environment, ^check) {
-            return SemaMethodSpecialCheck{handled: true, value: None}
-        }
-        sema_plugin_method_diagnostic(method, None, span, ^check.diagnostics)
-        sema_plugin_infer_args(^type_delta, tables, args, program, environment, ^check)
-        return SemaMethodSpecialCheck{handled: true, value: None}
-    }
-    ^found_export: SemaPluginInterfaceExport?{None}
-    loop row in interface_value.exports {
-        if row.name == method {
-            found_export = Val(row)
-            break
-        }
-    }
-    export_value: found_export ?? {
-        if !sema_plugin_record_exec(^type_delta, method, TYPE_ID_UNIT, span, program, environment, ^check) {
-            return SemaMethodSpecialCheck{handled: true, value: None}
-        }
-        sema_plugin_method_diagnostic(method, Val(interface_value), span, ^check.diagnostics)
-        sema_plugin_infer_args(^type_delta, tables, args, program, environment, ^check)
-        return SemaMethodSpecialCheck{handled: true, value: None}
-    }
-    if export_value.unsupported != "" {
-        if !sema_plugin_record_exec(^type_delta, method, TYPE_ID_UNIT, span, program, environment, ^check) {
-            return SemaMethodSpecialCheck{handled: true, value: None}
-        }
-        sema_plugin_unsupported_export_diagnostic(export_value, span, ^check.diagnostics)
-        sema_plugin_infer_args(^type_delta, tables, args, program, environment, ^check)
-        return SemaMethodSpecialCheck{handled: true, value: None}
-    }
-    ^result_type: TYPE_ID_UNIT
-    if export_value.return_type == .Val(value) {
-        value_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, value)
-        result_type = sema_call_resolved_type(^type_delta, value_id, environment, program)
-    }
-    if !sema_plugin_record_exec(^type_delta, method, result_type, span, program, environment, ^check) {
-        return SemaMethodSpecialCheck{handled: true, value: None}
-    }
-    if args.len() != export_value.params.len() {
-        check.diagnostics.push(sema_call_arity_diagnostic(export_value.name, export_value.params.len(), args.len(), false, span))
-        sema_plugin_infer_args(^type_delta, tables, args, program, environment, ^check)
-        return SemaMethodSpecialCheck{handled: true, value: None}
-    }
-    params: [loop index in 0..<export_value.params.len() {
-        parameter: export_value.params[index]
-        pty: types_intern_syntax(program.registration_graph.interner, ^type_delta, parameter.ty)
-        SemaCallParam{label: "", name: "arg{index + 1}", zone: ParamZone.PositionalOnly, default: None, default_ref: None, convention: parameter.convention, ty: pty, variadic: false}
-    }]
-    ^checked_args: args
-    binding: sema_call_bind_args(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, ^check.context, tables, check.tables_own, "Plugin.{method}", params, ^checked_args, span, ^check.diagnostics) ?? {
-        sema_plugin_infer_args(^type_delta, tables, args, program, environment, ^check)
-        return SemaMethodSpecialCheck{handled: true, value: None}
-    }
-    graph: program.registration_graph
-    ^supported: true
-    ^component_params: [ComponentTypeDescriptor]{}
-    loop index in 0..<export_value.params.len() {
-        parameter: export_value.params[index]
-        pty: types_intern_syntax(graph.interner, ^type_delta, parameter.ty)
-        required: sema_type_resolve_declared(^type_delta, graph, pty, environment.module_identity)
-        if sema_plugin_component_descriptor(^type_delta, graph, program, environment, check, required, [SemaPluginDescriptorStep]{}) == {
-            .None -> {
-                sema_plugin_unsupported_component_diagnostic(program.registration_graph.interner, type_delta, export_value.name, required, checked_args[index].span, ^check.diagnostics)
-                supported = false
-            }
-            .Val(descriptor) -> {
-                component_params.push(descriptor)
-            }
-        }
-    }
-    typed: sema_call_typecheck_bound_arguments(^type_delta, tables, "Plugin.{method}", params, None, false, binding, ^checked_args, program, environment, ^check, span, true) ?? return SemaMethodSpecialCheck{handled: true, value: None}
-    ownership: sema_ownership_check_call_arguments(^type_delta, tables, ^check.tables_own, program, environment, ^check.state, "Plugin.{method}", params, ^checked_args, check.scopes, ^check.diagnostics)
-    if !ownership.accepted || !ownership.complete {
-        return SemaMethodSpecialCheck{handled: true, value: None}
-    }
-    ^values: [TExpr]{}
-    loop slot in 0..<params.len() {
-        ^found: false
-        loop index in 0..<typed.values.len() {
-            if typed.slots[index] == slot {
-                values.push(typed.values[index].copy())
-                found = true
-                break
-            }
-        }
-        if !found { return SemaMethodSpecialCheck{handled: true, value: None} }
-    }
-    if export_value.return_type == .Val(rt) {
-        rt_id: types_intern_syntax(graph.interner, ^type_delta, rt)
-        result_type = sema_type_resolve_declared(^type_delta, graph, rt_id, environment.module_identity)
-    }
-    result_descriptor: sema_plugin_result_descriptor(^type_delta, graph, program, environment, check, result_type, export_value.result_order)
-    if result_descriptor == None {
-        sema_plugin_unsupported_component_diagnostic(program.registration_graph.interner, type_delta, export_value.name, result_type, span, ^check.diagnostics)
-        supported = false
-    }
-    if !supported { return SemaMethodSpecialCheck{handled: true, value: None} }
-    signature: ComponentSignatureDescriptor{params: component_params, result: result_descriptor ?? return SemaMethodSpecialCheck{handled: true, value: None}}
-    named_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: SEMA_CORE_PLUGIN_ERROR})
-    result: types_make(program.registration_graph.interner, ^type_delta, TypeView.Result{ok: result_type, err: named_id})
-    value: sema_tree_node(program.registration_graph.interner, type_delta, result, TExprKind.HandleMethod{receiver: receiver_value.copy(), operation: BodyHandleOp.PluginInvoke{export_name: export_value.name.copy(), signature: signature}, args: values}, span)
-    return SemaMethodSpecialCheck{handled: true, value: sema_expression_call_expected(^type_delta, value, expected, program, environment, ^check)}
-}
-
-// ---- runtime-path trait interface (`plugin.load<T>(path, policy)`) --------
-
-sema_plugin_resolve_trait_row: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, ty: TypeID, module_identity: ModuleID) -> SemaRegistrationRowRef? {
-    name: if types_view(graph.interner, type_delta, ty) == .TraitObject(bounds) {
+resolve_trait_row: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, ty: foundation.TypeID, module_identity: names.ModuleID) -> shared3.RegistrationRowRef? {
+    name: if foundation.types_view(graph.interner, type_delta, ty) == .TraitObject(bounds) {
         if bounds.len() == 1 { bounds[0].copy() } else { return None }
     } else {
-        sema_type_graph_base_name(graph.interner, type_delta, ty) ?? return None
+        shared3.type_graph_base_name(graph.interner, type_delta, ty) ?? return None
     }
-    caller: sema_type_module_row(graph, module_identity)
-    if sema_type_graph_lookup_symbol_at(^type_delta, graph, caller, name) == .Val(found) {
-        if sema_resolved_kind(graph, found) == SymbolKind.Trait {
-            return sema_type_graph_resolved_nominal_row(graph, found)
+    caller: shared3.type_module_row(graph, module_identity)
+    if shared3.type_graph_lookup_symbol_at(^type_delta, graph, caller, name) == .Val(found) {
+        if shared3.resolved_kind2(graph, found) == types.SymbolKind.Trait {
+            return shared3.type_graph_resolved_nominal_row(graph, found)
         }
         return None
     }
-    sema_call_trait_row_for_bound(graph, name)
+    shared3.call_trait_row_for_bound(graph, name)
 }
 
 // Extracts a `SemaPluginInterface` and its serialized runtime verification
 // contract from a registered Jet trait `row`. When `report_errors` is true,
 // emits E1372 for non-concrete/non-self trait signatures, E1376 for non-trait
 // nominals, and E1260 for unsupported Component Model shapes.
-sema_plugin_trait_interface_from_row: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, row: SemaRegistrationRowRef, span: Span, diagnostics: ^[Diagnostic], report_errors: Bool) -> SemaPluginInterface? {
+trait_interface_from_row: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck, row: shared3.RegistrationRowRef, span: foundation.Span, diagnostics: ^[foundation.Diagnostic], report_errors: Bool) -> plugin_interfaces.PluginInterface? {
     nominal: graph.modules[row.module_index].nominals[row.row]
     if nominal.source == .SourceAST(item) {
         if item == .Trait(definition) {
             trait_name: "{nominal.symbol.name}"
             if definition.type_params.len() > 0 || definition.assoc_types.len() > 0 {
                 if report_errors {
-                    diagnostics.push(sema_error("E1372", span, "plugin interface trait `{trait_name}` must be concrete", "a plugin interface trait cannot have type parameters or associated types", "declare `{trait_name}` without generic parameters or associated types"))
+                    diagnostics.push(shared3.error2("E1372", span, "sandbox interface trait `{trait_name}` must be concrete", "a sandbox interface trait cannot have type parameters or associated types", "declare `{trait_name}` without generic parameters or associated types"))
                 }
                 return None
             }
             trait_module: graph.modules[row.module_index].module_identity
-            ^exports: [SemaPluginInterfaceExport]{}
+            ^exports: [plugin_interfaces.PluginInterfaceExport]{}
             ^contract_rows: [String]{}
             ^valid: true
             loop method in definition.methods {
-                method_name: sema_graph_name_text(graph, method.name)
+                method_name: shared3.graph_name_text(graph, method.name)
                 if method.type_params.len() > 0 {
                     if report_errors {
-                        diagnostics.push(sema_error("E1372", span, "plugin trait method `{trait_name}.{method_name}` cannot be generic", "each method of a plugin interface trait maps to one monomorphic Component export", "remove the type parameters from `{method_name}`"))
+                        diagnostics.push(shared3.error2("E1372", span, "sandbox trait method `{trait_name}.{method_name}` cannot be generic", "each method of a sandbox interface trait maps to one monomorphic Component export", "remove the type parameters from `{method_name}`"))
                     }
                     valid = false
                     skip
                 }
-                if method.params.len() == 0 || method.params[0].name != NAME_SELF || method.params[0].convention != AccessConvention.Read {
+                if method.params.len() == 0 || method.params[0].name != names.NAME_SELF || method.params[0].convention != foundation.AccessConvention.Read {
                     if report_errors {
-                        diagnostics.push(sema_error("E1372", span, "plugin trait method `{trait_name}.{method_name}` must take read-only `self`", "every method of a plugin interface trait is called on a `Plugin<T>` handle", "write `{method_name}: fn(self, ...)`"))
+                        diagnostics.push(shared3.error2("E1372", span, "sandbox trait method `{trait_name}.{method_name}` must take read-only `self`", "every method of a sandbox interface trait is called on a `Plugin<T>` handle", "write `{method_name}: fn(self, ...)`"))
                     }
                     valid = false
                     skip
                 }
-                ^export_params: [SemaPluginExportParam]{}
+                ^export_params: [plugin_interfaces.PluginExportParam]{}
                 ^param_codes: [String]{}
                 ^labels: [String]{}
                 ^method_ok: true
                 loop index in 1..<method.params.len() {
                     parameter: method.params[index]
-                    if parameter.convention != AccessConvention.Read || parameter.variadic {
+                    if parameter.convention != foundation.AccessConvention.Read || parameter.variadic {
                         if report_errors {
-                            diagnostics.push(sema_error("E1372", span, "plugin trait method `{trait_name}.{method_name}` parameter must be read-only", "plugin exports receive read-only values across the Component boundary", "pass every parameter by read access without variadics"))
+                            diagnostics.push(shared3.error2("E1372", span, "sandbox trait method `{trait_name}.{method_name}` parameter must be read-only", "sandbox exports receive read-only values across the Component boundary", "pass every parameter by read access without variadics"))
                         }
                         method_ok = false
                         skip
                     }
-                    pty: types_intern_syntax(graph.interner, ^type_delta, parameter.ty)
-                    resolved_param: sema_type_resolve_declared(^type_delta, graph, pty, trait_module)
-                    descriptor: sema_plugin_component_descriptor(^type_delta, graph, program, environment, check, resolved_param, [SemaPluginDescriptorStep]{})
+                    pty: foundation.types_intern_syntax(graph.interner, ^type_delta, parameter.ty)
+                    resolved_param: shared3.type_resolve_declared(^type_delta, graph, pty, trait_module)
+                    descriptor: component_descriptor(^type_delta, graph, program, environment, check, resolved_param, [DescriptorStep]{})
                     if descriptor == {
                         .None -> {
                             if report_errors {
-                                sema_plugin_unsupported_component_diagnostic(graph.interner, type_delta, method_name, resolved_param, span, ^diagnostics)
+                                unsupported_component_diagnostic(graph.interner, type_delta, method_name, resolved_param, span, ^diagnostics)
                             }
                             method_ok = false
                         }
                         .Val(found) -> {
-                            param_codes.push(sema_plugin_descriptor_wire_code(found))
-                            param_syntax: types_syntax(graph.interner, type_delta, resolved_param)
-                            param_name: sema_graph_name_text(graph, parameter.name)
-                            labels.push("{param_name}: {type_name(param_syntax)}")
-                            export_params.push(SemaPluginExportParam{convention: AccessConvention.Read, ty: param_syntax})
+                            param_codes.push(plugin_interfaces.plugin_descriptor_wire_code(found))
+                            param_syntax: foundation.types_syntax(graph.interner, type_delta, resolved_param)
+                            param_name: shared3.graph_name_text(graph, parameter.name)
+                            labels.push("{param_name}: {foundation.type_name(param_syntax)}")
+                            export_params.push(plugin_interfaces.PluginExportParam{convention: foundation.AccessConvention.Read, ty: param_syntax})
                         }
                     }
                 }
-                ^ret_syntax: Type?{None}
+                ^ret_syntax: foundation.Type?{None}
                 ^result_order: [String]{}
                 ^ret_code: "-1"
                 if method.return_type == .Val(rt) {
-                    rt_id: types_intern_syntax(graph.interner, ^type_delta, rt)
-                    resolved_ret: sema_type_resolve_declared(^type_delta, graph, rt_id, trait_module)
-                    if resolved_ret != TYPE_ID_UNIT {
-                        if types_view(graph.interner, type_delta, resolved_ret) == .Tuple(members) {
+                    rt_id: foundation.types_intern_syntax(graph.interner, ^type_delta, rt)
+                    resolved_ret: shared3.type_resolve_declared(^type_delta, graph, rt_id, trait_module)
+                    if resolved_ret != foundation.TYPE_ID_UNIT {
+                        if foundation.types_view(graph.interner, type_delta, resolved_ret) == .Tuple(members) {
                             loop member in members { result_order.push("{member.name}") }
                         }
-                        checked_ret: sema_plugin_result_descriptor(^type_delta, graph, program, environment, check, resolved_ret, result_order)
+                        checked_ret: result_descriptor2(^type_delta, graph, program, environment, check, resolved_ret, result_order)
                         if checked_ret == {
                             .None -> {
                                 if report_errors {
-                                    sema_plugin_unsupported_component_diagnostic(graph.interner, type_delta, method_name, resolved_ret, span, ^diagnostics)
+                                    unsupported_component_diagnostic(graph.interner, type_delta, method_name, resolved_ret, span, ^diagnostics)
                                 }
                                 method_ok = false
                             }
                             .Val(found) -> {
-                                ret_code = sema_plugin_descriptor_wire_code(found)
-                                ret_syntax = Val(types_syntax(graph.interner, type_delta, resolved_ret))
+                                ret_code = plugin_interfaces.plugin_descriptor_wire_code(found)
+                                ret_syntax = Val(foundation.types_syntax(graph.interner, type_delta, resolved_ret))
                             }
                         }
                     }
@@ -509,8 +286,8 @@ sema_plugin_trait_interface_from_row: fn(type_delta: ^[InternerDelta], graph: Se
                     valid = false
                     skip
                 }
-                result_label: if ret_syntax == .Val(rty) { " {type_name(rty)}" } else { "" }
-                export_entry: SemaPluginInterfaceExport{
+                result_label: if ret_syntax == .Val(rty) { " {foundation.type_name(rty)}" } else { "" }
+                export_entry: plugin_interfaces.PluginInterfaceExport{
                     name: "{method_name}",
                     signature: "{method_name}: fn({labels.join(", ")}){result_label}",
                     params: export_params,
@@ -532,56 +309,249 @@ sema_plugin_trait_interface_from_row: fn(type_delta: ^[InternerDelta], graph: Se
                 }
                 contract_rows[j] = item_row
             }
-            sema_plugin_sort_exports(^exports)
+            plugin_interfaces.plugin_sort_exports(^exports)
             contract: if contract_rows.len() == 0 { "{trait_name}" } else { "{trait_name};{contract_rows.join(";")}" }
-            canonical: "{module_text(graph.module_table, nominal.symbol.module_identity)}.{nominal.symbol.name}"
-            identity: sema_plugin_trait_identity(canonical, contract)
-            return Val(SemaPluginInterface{artifact: trait_name, identity: identity, digest: sema_plugin_sha256(contract), exports: exports})
+            canonical: "{names.module_text(graph.module_table, nominal.symbol.module_identity)}.{nominal.symbol.name}"
+            identity: plugin_interfaces.plugin_trait_identity(canonical, contract)
+            return Val(plugin_interfaces.PluginInterface{artifact: trait_name, identity: identity, digest: plugin_interfaces.plugin_sha256(contract), exports: exports})
         }
     }
     if report_errors {
-        diagnostics.push(sema_error("E1376", span, "`{nominal.symbol.name}` cannot serve as a plugin interface trait", "a runtime-path plugin interface must be a source-declared Jet trait", "declare a trait whose methods take `self` and use Component Model shapes"))
+        diagnostics.push(shared3.error2("E1376", span, "`{nominal.symbol.name}` cannot serve as a sandbox interface trait", "a runtime-path sandbox interface must be a source-declared Jet trait", "declare a trait whose methods take `self` and use Component Model shapes"))
     }
     None
 }
 
-sema_plugin_trait_interface_by_identity: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, identity: String) -> SemaPluginInterface? {
-    if !sema_plugin_is_trait_identity(identity) { return None }
-    canonical: sema_plugin_trait_canonical(identity)
-    row: sema_call_trait_row_for_bound(graph, canonical) ?? return None
-    ^ignored: [Diagnostic]{}
-    sema_plugin_trait_interface_from_row(^type_delta, graph, program, environment, check, row, Span{start: 0, end: 0}, ^ignored, false)
+trait_interface_by_identity: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck, identity: String) -> plugin_interfaces.PluginInterface? {
+    if !plugin_interfaces.plugin_is_trait_identity(identity) { return None }
+    canonical: plugin_interfaces.plugin_trait_canonical(identity)
+    row: shared3.call_trait_row_for_bound(graph, canonical) ?? return None
+    ^ignored: [foundation.Diagnostic]{}
+    trait_interface_from_row(^type_delta, graph, program, environment, check, row, foundation.Span{start: 0, end: 0}, ^ignored, false)
 }
+
+shared3: module {
+// The role of the Core function that loads a plugin.
+CORE_ROLE_PLUGIN_LOAD: "InlinePluginLoad"
+
+// The type of `value`, a checked call of Core function `target`, when
+// `target` loads a plugin (SEMA_CORE_ROLE_PLUGIN_LOAD):
+// - with an explicit trait type argument `plugin.load<T>(path, policy)`:
+//   `Plugin<PluginTrait__canonical__contract__...>`, whose exports are `T`'s
+//   methods, verified against the component at load;
+// - otherwise, when its first argument is a literal artifact whose Component
+//   the compiler read: `Plugin<identity>`.
+// None for any other call, which keeps its declared type.
+call_plugin_load_type: fn(type_delta: ^[foundation.InternerDelta], target: CallDirectTarget, value: TExpr, program: ProgramTables, environment: ScopeEnvironment, check: BodyCheck) -> foundation.TypeID {
+    graph: program.registration_graph
+    if core_symbol_role(graph, target.symbol) != CORE_ROLE_PLUGIN_LOAD { return foundation.type_none() }
+    if target.type_args.len() == 1 {
+        resolved: type_resolve_declared_with_generics(^type_delta, graph, target.type_args[0], environment.module_identity, environment.generic_params)
+        row: resolve_trait_row(^type_delta, graph, resolved, environment.module_identity) ?? return foundation.type_none()
+        ^ignored: [foundation.Diagnostic]{}
+        interface: trait_interface_from_row(^type_delta, graph, program, environment, check, row, value.span, ^ignored, false) ?? return foundation.type_none()
+        return loaded_type(graph.interner, ^type_delta, interface)
+    }
+    if value.kind == .Call(_, _, args) {
+        if args.len() == 0 { return foundation.type_none() }
+        artifact: literal_text2(args[0].value) ?? return foundation.type_none()
+        return load_type(program.registration_graph.interner, ^type_delta, graph.plugin_facts, artifact)
+    }
+    foundation.type_none()
+}
+
+literal_text2: fn(value: TExpr) -> String? {
+    if value.kind == {
+        .StrLit(parts) -> {
+            ^text: ""
+            loop part in parts {
+                if part == {
+                    .Literal(piece) -> text = "{text}{piece}"
+                    .Interpolation(_, _) -> return None
+                }
+            }
+            return Val(text)
+        }
+        .IntLit(_, _) | .Local(_) | .InlineBlock(_) | .CtLit(_) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardWait(_, _, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .DistinctRaw(_) | .Present(_) | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .FnValue(_) | .Flat(_) -> return None
+    }
+}
+
+// The compiler-owned plugin handle `ty` resolves to: `Plugin<identity>` gives
+// its identity, and the opaque `Plugin` of a load whose artifact the compiler
+// could not read gives "", which no interface carries.
+handle_identity: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: BodyCheck) -> String? {
+    resolved: call_resolved_type(^type_delta, ty, environment, program)
+    identity: if foundation.types_view(program.registration_graph.interner, type_delta, resolved) == {
+        .Apply(name, args) -> if {
+            name == "Plugin" && args.len() == 1 -> if foundation.types_view(program.registration_graph.interner, type_delta, args[0]) == {
+                .Never -> Val("Never")
+                .Named(value) -> Val(value)
+                .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
+            }
+            else -> None
+        }
+        .Never -> None
+        .Named(name) -> if name == "Plugin" { Val("") } else { None }
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
+    }
+    value: identity ?? return None
+    graph: program.registration_graph
+    // Snapshot: a lone program registers no compiler-owned Plugin handle.
+    if graph.mode == .Snapshot { return None }
+    // A source declaration named Plugin is never the compiler-owned loader
+    // handle, even if it happens to use the same type application spelling.
+    if type_resolve_nominal_row(^type_delta, graph, resolved, environment.module_identity) != None {
+        return None
+    }
+    return Val(value)
+}
+
+call_try_plugin_method: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, receiver: foundation.ExprNode, receiver_value: TExpr, method: String, args: [foundation.CallArg], span: foundation.Span, expected: foundation.TypeID, facts: plugin_interfaces.PluginInterfaceFacts, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> MethodSpecialCheck {
+    identity: handle_identity(^type_delta, receiver_value.ty, program, environment, check) ?? return MethodSpecialCheck{handled: false, value: None}
+    if !ownership_check_call_receiver(^type_delta, tables, program, environment, ^check, receiver, foundation.AccessConvention.Read, span) {
+        return MethodSpecialCheck{handled: true, value: None}
+    }
+    ^interface: plugin_interfaces.plugin_interface_by_identity(facts, identity)
+    if interface == None {
+        interface = trait_interface_by_identity(^type_delta, program.registration_graph, program, environment, check, identity)
+    }
+    interface_value: interface ?? {
+        if !record_exec(^type_delta, method, foundation.TYPE_ID_UNIT, span, program, environment, ^check) {
+            return MethodSpecialCheck{handled: true, value: None}
+        }
+        method_diagnostic(method, None, span, ^check.diagnostics)
+        infer_args(^type_delta, tables, args, program, environment, ^check)
+        return MethodSpecialCheck{handled: true, value: None}
+    }
+    ^found_export: plugin_interfaces.PluginInterfaceExport?{None}
+    loop row in interface_value.exports {
+        if row.name == method {
+            found_export = Val(row)
+            break
+        }
+    }
+    export_value: found_export ?? {
+        if !record_exec(^type_delta, method, foundation.TYPE_ID_UNIT, span, program, environment, ^check) {
+            return MethodSpecialCheck{handled: true, value: None}
+        }
+        method_diagnostic(method, Val(interface_value), span, ^check.diagnostics)
+        infer_args(^type_delta, tables, args, program, environment, ^check)
+        return MethodSpecialCheck{handled: true, value: None}
+    }
+    if export_value.unsupported != "" {
+        if !record_exec(^type_delta, method, foundation.TYPE_ID_UNIT, span, program, environment, ^check) {
+            return MethodSpecialCheck{handled: true, value: None}
+        }
+        unsupported_export_diagnostic(export_value, span, ^check.diagnostics)
+        infer_args(^type_delta, tables, args, program, environment, ^check)
+        return MethodSpecialCheck{handled: true, value: None}
+    }
+    ^result_type: foundation.TYPE_ID_UNIT
+    if export_value.return_type == .Val(value) {
+        value_id: foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, value)
+        result_type = call_resolved_type(^type_delta, value_id, environment, program)
+    }
+    if !record_exec(^type_delta, method, result_type, span, program, environment, ^check) {
+        return MethodSpecialCheck{handled: true, value: None}
+    }
+    if args.len() != export_value.params.len() {
+        check.diagnostics.push(call_arity_diagnostic(export_value.name, export_value.params.len(), args.len(), false, span))
+        infer_args(^type_delta, tables, args, program, environment, ^check)
+        return MethodSpecialCheck{handled: true, value: None}
+    }
+    params: [loop index in 0..<export_value.params.len() {
+        parameter: export_value.params[index]
+        pty: foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, parameter.ty)
+        CallParam{label: "", name: "arg{index + 1}", zone: foundation.ParamZone.PositionalOnly, default: None, default_ref: None, convention: parameter.convention, ty: pty, variadic: false}
+    }]
+    ^checked_args: args
+    binding: call_bind_args(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, ^check.context, tables, check.tables_own, "Plugin.{method}", params, ^checked_args, span, ^check.diagnostics) ?? {
+        infer_args(^type_delta, tables, args, program, environment, ^check)
+        return MethodSpecialCheck{handled: true, value: None}
+    }
+    graph: program.registration_graph
+    ^supported: true
+    ^component_params: [checked_mod.ComponentTypeDescriptor]{}
+    loop index in 0..<export_value.params.len() {
+        parameter: export_value.params[index]
+        pty: foundation.types_intern_syntax(graph.interner, ^type_delta, parameter.ty)
+        required: type_resolve_declared(^type_delta, graph, pty, environment.module_identity)
+        if component_descriptor(^type_delta, graph, program, environment, check, required, [DescriptorStep]{}) == {
+            .None -> {
+                unsupported_component_diagnostic(program.registration_graph.interner, type_delta, export_value.name, required, checked_args[index].span, ^check.diagnostics)
+                supported = false
+            }
+            .Val(descriptor) -> {
+                component_params.push(descriptor)
+            }
+        }
+    }
+    typed: call_typecheck_bound_arguments(^type_delta, tables, "Plugin.{method}", params, None, false, binding, ^checked_args, program, environment, ^check, span, true) ?? return MethodSpecialCheck{handled: true, value: None}
+    ownership: ownership_check_call_arguments(^type_delta, tables, ^check.tables_own, program, environment, ^check.state, "Plugin.{method}", params, ^checked_args, check.scopes, ^check.diagnostics)
+    if !ownership.accepted || !ownership.complete {
+        return MethodSpecialCheck{handled: true, value: None}
+    }
+    ^values: [TExpr]{}
+    loop slot in 0..<params.len() {
+        ^found: false
+        loop index in 0..<typed.values.len() {
+            if typed.slots[index] == slot {
+                values.push(typed.values[index].copy())
+                found = true
+                break
+            }
+        }
+        if !found { return MethodSpecialCheck{handled: true, value: None} }
+    }
+    if export_value.return_type == .Val(rt) {
+        rt_id: foundation.types_intern_syntax(graph.interner, ^type_delta, rt)
+        result_type = type_resolve_declared(^type_delta, graph, rt_id, environment.module_identity)
+    }
+    result_descriptor: result_descriptor2(^type_delta, graph, program, environment, check, result_type, export_value.result_order)
+    if result_descriptor == None {
+        unsupported_component_diagnostic(program.registration_graph.interner, type_delta, export_value.name, result_type, span, ^check.diagnostics)
+        supported = false
+    }
+    if !supported { return MethodSpecialCheck{handled: true, value: None} }
+    signature: foundation.ComponentSignatureDescriptor{params: component_params, result: result_descriptor ?? return MethodSpecialCheck{handled: true, value: None}}
+    named_id: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Named{name: core_heads.CORE_PLUGIN_ERROR})
+    result: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Result{ok: result_type, err: named_id})
+    value: tree_node(program.registration_graph.interner, type_delta, result, TExprKind.HandleMethod{receiver: receiver_value.copy(), operation: foundation.HandleOp.PluginInvoke{export_name: export_value.name.copy(), signature: signature}, args: values}, span)
+    return MethodSpecialCheck{handled: true, value: expression_call_expected(^type_delta, value, expected, program, environment, ^check)}
+}
+
+// ---- runtime-path trait interface (`plugin.load<T>(path, policy)`) --------
 
 // Validates the explicit interface trait on `plugin.load<T>(path, policy)`.
 // Returns true when `target` has no type arguments or a valid interface trait.
-sema_call_plugin_load_validate_trait: fn(type_delta: ^[InternerDelta], target: SemaCallDirectTarget, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
+call_plugin_load_validate_trait: fn(type_delta: ^[foundation.InternerDelta], target: CallDirectTarget, span: foundation.Span, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> Bool {
     graph: program.registration_graph
-    if sema_core_symbol_role(graph, target.symbol) != SEMA_CORE_ROLE_PLUGIN_LOAD { return true }
+    if core_symbol_role(graph, target.symbol) != CORE_ROLE_PLUGIN_LOAD { return true }
     if target.type_args.len() == 0 { return true }
     if target.type_args.len() != 1 {
-        check.diagnostics.push(sema_error("E1377", span, "`core.plugin.load` takes at most one interface trait type argument", "write `plugin.load<Trait>(path, authority)` for a runtime path, or `plugin.load(\"x.wasm\", authority)` for a literal artifact", "pass a single Jet trait as the type argument"))
+        check.diagnostics.push(error2("E1377", span, "`core.plugin.load` takes at most one sandbox interface trait type argument", "write `plugin.load<Trait>(path, authority)` for a runtime path, or `plugin.load(\"x.wasm\", authority)` for a literal artifact", "pass a single Jet trait as the type argument"))
         return false
     }
-    resolved: sema_type_resolve_declared_with_generics(^type_delta, graph, target.type_args[0], environment.module_identity, environment.generic_params)
-    row: sema_plugin_resolve_trait_row(^type_delta, graph, resolved, environment.module_identity) ?? {
-        shown: type_name(types_syntax(graph.interner, type_delta, resolved))
-        check.diagnostics.push(sema_error("E1376", span, "`{shown}` is not a trait and cannot be used as a `plugin.load<T>` interface", "runtime-path `plugin.load<T>(path, authority)` verifies the loaded component's exports against the methods of trait `T`", "pass a Jet trait whose methods describe the component's exports"))
+    resolved: type_resolve_declared_with_generics(^type_delta, graph, target.type_args[0], environment.module_identity, environment.generic_params)
+    row: resolve_trait_row(^type_delta, graph, resolved, environment.module_identity) ?? {
+        shown: foundation.type_name(foundation.types_syntax(graph.interner, type_delta, resolved))
+        check.diagnostics.push(error2("E1376", span, "`{shown}` is not a trait and cannot be used as a sandbox interface for `plugin.load<T>`", "runtime-path `plugin.load<T>(path, authority)` verifies the loaded component's exports against the methods of trait `T`", "pass a Jet trait whose methods describe the component's exports"))
         return false
     }
-    ^diags: [Diagnostic]{}
-    ok: sema_plugin_trait_interface_from_row(^type_delta, graph, program, environment, check, row, span, ^diags, true) != None
+    ^diags: [foundation.Diagnostic]{}
+    ok: trait_interface_from_row(^type_delta, graph, program, environment, check, row, span, ^diags, true) != None
     loop d in diags.move() { check.diagnostics.push(d) }
     ok
 }
 
 // Refuses `core.plugin.load` at check time on target architectures that lack a
 // machine-code verifier (aarch64 / arm64).
-sema_call_plugin_load_check_target: fn(program: SemaProgramTables, span: Span, check: ^SemaBodyCheck) -> Bool {
+call_plugin_load_check_target: fn(program: ProgramTables, span: foundation.Span, check: ^BodyCheck) -> Bool {
     triple: program.registration_graph.target_machine.triple
     if triple.starts_with("aarch64") || triple.starts_with("arm64") {
-        check.diagnostics.push(sema_error("E1375", span, "no plugin code verifier is available for target `{triple}`", "Jet verifies translated sandbox machine code before mapping it, and target `{triple}` has no machine-code verifier yet", "build for an x86-64 target, or remove `core.plugin.load` from targets without a plugin verifier"))
+        check.diagnostics.push(error2("E1375", span, "no plugin code verifier is available for target `{triple}`", "Jet verifies translated sandbox machine code before mapping it, and target `{triple}` has no machine-code verifier yet", "build for an x86-64 target, or remove `core.plugin.load` from targets without a plugin verifier"))
         return false
     }
     true
+}
 }

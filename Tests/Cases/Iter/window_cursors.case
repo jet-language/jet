@@ -1,0 +1,50 @@
+fixture: WindowCursors.fixture
+env: NO_COLOR=1
+step endless: jet check endless.jet
+exit: 1
+stderr: count "Error: Jet.EndlessFullDrain" = 2 # both cursors pull until their input ends
+step replay: jet check replay.jet
+exit: 1
+stderr: count "Error: Jet.CycleOneShotSource" = 2 # neither cursor has a restart position
+step copy: jet check copy.jet
+exit: 1
+stderr: ~ "Error: Jet.CopyNotSupported: `.windows(n)` keeps a copy of each `Slot`" # overlapping rows retain and copy the item
+stderr: ~ "Error: Jet.CopyNotSupported: `overlap` copies a `T` value" # the generic copy obligation reaches its caller
+write: bad_chunk.jet = "invalid: fn() -> Int { _: [Int]{}.chunks(0)\n    0\n}\nVALUE: #run invalid()\nrun: fn() { print(VALUE) }\n"
+step: jet run bad_chunk.jet
+exit: 1
+stderr: ~ "Error: Jet.ArithmeticOrBoundsFailure: `chunks requires a positive size`" # invalid at construction even without a pull
+write: bad_window.jet = "invalid: fn() -> Int { _: [Int]{}.windows(-1)\n    0\n}\nVALUE: #run invalid()\nrun: fn() { print(VALUE) }\n"
+step: jet run bad_window.jet
+exit: 1
+stderr: ~ "Error: Jet.ArithmeticOrBoundsFailure: `windows requires a positive size`" # invalid at construction even without a pull
+step o0: jet run -O0 --checked-alloc main.jet
+exit: 0
+stdout: = "335\n335\npull 1\npull 2\n[1, 2]\npull 3\npull 4\n[3, 4]\npull 5\n[4, 5]\n9\nb long word beyond inline capacity\nb long word beyond inline capacity\n"
+stderr: !~ "live at exit" # dropping a partial cursor must release its stored rows
+step: jet run -O1 --checked-alloc main.jet
+exit: 0
+stdout: == o0
+stderr: !~ "live at exit" # dropping a partial cursor must release its stored rows
+step: jet run -O2 --checked-alloc main.jet
+exit: 0
+stdout: == o0
+stderr: !~ "live at exit" # dropping a partial cursor must release its stored rows
+step: jet build --target web main.jet
+exit: 0
+step web: node app.js
+cwd: .jet/build
+exit: 0
+stdout: == o0
+step stop: jet run -O0 --checked-alloc stop.jet
+exit: 0
+stdout: = "stopped true\nstopped false\n"
+stderr: !~ "live at exit" # a stopped cursor must release its partial row
+step: jet run -O1 --checked-alloc stop.jet
+exit: 0
+stdout: == stop
+stderr: !~ "live at exit" # a stopped cursor must release its partial row
+step: jet run -O2 --checked-alloc stop.jet
+exit: 0
+stdout: == stop
+stderr: !~ "live at exit" # a stopped cursor must release its partial row

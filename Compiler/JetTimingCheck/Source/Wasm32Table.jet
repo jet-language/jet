@@ -11,7 +11,11 @@
 // admits a stop whose tested value is public. The engine that compiles the
 // module chooses the machine instructions, so the code's timing on a host is
 // the engine's.
-use jet_wasm.[WasmOpTable, WasmReader, wasm_decode_body]
+use opcodes: jet_wasm.opcodes
+use {
+    bytes_mod: jet_wasm.bytes
+    decode: jet_wasm.decode
+}
 
 // Whether opcode `op` (0xfc00 + n for a 0xfc-prefixed one) is in the
 // wasm32 table: the structure that decides nothing (nop, block, else, end,
@@ -54,51 +58,11 @@ timing_wasm32_patched: fn(code: [U8], fixups: [Int]) -> [U8] {
     bytes
 }
 
-// The violations of `code`, the body selected for the function `facts`
-// describe (TimingCode.WasmBody: its call indices patched, `marks` and
-// `decided`). Each wasm instruction in the code of an IR instruction with a
-// fixed operand is in the table, or is a load or store of that
-// instruction's public address (a Load's, Store's or StreamStore's `a`, a
-// CopyBytes' `a` and `b`), or lies in code a public slot alone decides. A
-// direct tail call (`return_call`) is read as the `call` it starts with: its
-// callee is checked on its own, and the return it stands for decides
-// nothing.
-timing_check_wasm32: fn(facts: TimingFacts, code: ^^[U8], marks: [Int], decided: [Int]) -> [TimingViolation] {
-    ^out: [TimingViolation]{}
-    loop (at, row) in facts.rows {
-        if row.operand && row.op == .Call && row.asm_callee {
-            out.push(TimingViolation{at: at, message: "a fixed operand reaches an inline-asm template, whose bytes are not checked"})
-        }
-    }
-    ops: WasmOpTable.new()
-    ^reader: WasmReader.new(^^code)
-    decoded: wasm_decode_body(^reader, ops, true) !! {
-        out.push(TimingViolation{at: -1, message: "its code does not decode: {err.render()}"})
-        return out
-    }
-    ^mark: 0
-    loop k in 0..<decoded.op.len() {
-        offset: decoded.at[k] - decoded.start
-        loop mark + 2 < marks.len() && marks[mark + 2] <= offset { mark += 2 }
-        if mark >= marks.len() || marks[mark] > offset { skip }
-        at: marks[mark + 1]
-        if at < 0 || !facts.rows[at].operand { skip }
-        op: decoded.op[k]
-        if timing_wasm32_public_decision(decided, facts.fixed, offset) { skip }
-        if timing_wasm32_row(op) { skip }
-        if timing_wasm32_memory(op) && timing_wasm32_public_address(facts.rows[at]) { skip }
-        ^name: "opcode {op}"
-        if ops.info(op) == .Val(info) { name = info.name.copy() }
-        out.push(TimingViolation{at: at, message: "a fixed operand meets `{name}`, which the wasm32 table has no row for"})
-    }
-    out
-}
-
 // Whether the code at `offset` lies in a range of `decided` (triples of
 // start, end and slot) whose deciding slot is public.
 timing_wasm32_public_decision: fn(decided: [Int], fixed: [Bool], offset: Int) -> Bool {
     loop index in 0..<(decided.len() /% 3) {
-        if offset >= decided[3 * index] && offset < decided[3 * index + 1] && !timing_at(fixed, decided[3 * index + 2]) {
+        if offset >= decided[3 * index] && offset < decided[3 * index + 1] && !shared.timing_at(fixed, decided[3 * index + 2]) {
             return true
         }
     }
@@ -106,7 +70,7 @@ timing_wasm32_public_decision: fn(decided: [Int], fixed: [Bool], offset: Int) ->
 }
 
 // Whether instruction `row` is a memory access at public addresses.
-timing_wasm32_public_address: fn(row: TimingRow) -> Bool {
+timing_wasm32_public_address: fn(row: shared.TimingRow) -> Bool {
     if row.op == {
         .Load | .Store | .StreamStore -> !row.a
         .CopyBytes -> !row.a && !row.b
@@ -118,9 +82,9 @@ timing_wasm32_public_address: fn(row: TimingRow) -> Bool {
 // with a fixed operand: slot 0 is fixed and slot 1 public, and `checks`
 // holds pairs of the offsets [start, end) of code slot `deciding` alone
 // decides. The body around it has no local declarations and ends with `end`.
-timing_wasm32_test: fn(op: ^^TimingOp, instructions: [U8], checks: [Int], deciding: Int) -> [TimingViolation] {
-    row: TimingRow{op: op, a: true, b: false, operand: true, wraps: true, dst: .Word, plain_drop: false, asm_callee: false}
-    facts: TimingFacts{rows: [TimingRow]{row}, fixed: [Bool]{true, false, false}}
+timing_wasm32_test: fn(op: ^^shared.TimingOp, instructions: [U8], checks: [Int], deciding: Int) -> [shared.TimingViolation] {
+    row: shared.TimingRow{op: op, a: true, b: false, operand: true, wraps: true, dst: .Word, plain_drop: false, asm_callee: false}
+    facts: shared.TimingFacts{rows: [shared.TimingRow]{row}, fixed: [Bool]{true, false, false}}
     ^code: [U8]{0x00}
     loop byte in instructions { code.push(byte) }
     code.push(0x0b)
@@ -130,7 +94,7 @@ timing_wasm32_test: fn(op: ^^TimingOp, instructions: [U8], checks: [Int], decidi
         decided.push(checks[2 * pair + 1])
         decided.push(deciding)
     }
-    timing_check_wasm32(facts, ^^code, [Int]{0, 0, instructions.len(), -1}, decided)
+    shared.wasm32(facts, ^^code, [Int]{0, 0, instructions.len(), -1}, decided)
 }
 
 #Test("the wasm32 table passes a fixed word's xor and refuses its division") {
@@ -163,4 +127,46 @@ timing_wasm32_test: fn(op: ^^TimingOp, instructions: [U8], checks: [Int], decidi
     assert_eq(found.len(), 1)
     assert_eq(found[0].at, -1)
     assert(found[0].message.starts_with("its code does not decode: "))
+}
+
+shared: module {
+// The violations of `code`, the body selected for the function `facts`
+// describe (TimingCode.WasmBody: its call indices patched, `marks` and
+// `decided`). Each wasm instruction in the code of an IR instruction with a
+// fixed operand is in the table, or is a load or store of that
+// instruction's public address (a Load's, Store's or StreamStore's `a`, a
+// CopyBytes' `a` and `b`), or lies in code a public slot alone decides. A
+// direct tail call (`return_call`) is read as the `call` it starts with: its
+// callee is checked on its own, and the return it stands for decides
+// nothing.
+wasm32: fn(facts: TimingFacts, code: ^^[U8], marks: [Int], decided: [Int]) -> [TimingViolation] {
+    ^out: [TimingViolation]{}
+    loop (at, row) in facts.rows {
+        if row.operand && row.op == .Call && row.asm_callee {
+            out.push(TimingViolation{at: at, message: "a fixed operand reaches an inline-asm template, whose bytes are not checked"})
+        }
+    }
+    ops: opcodes.OpTable.new()
+    ^reader: bytes_mod.Reader2.new(^^code)
+    decoded: decode.body2(^reader, ops, true) !! {
+        out.push(TimingViolation{at: -1, message: "its code does not decode: {err.render()}"})
+        return out
+    }
+    ^mark: 0
+    loop k in 0..<decoded.op.len() {
+        offset: decoded.at[k] - decoded.start
+        loop mark + 2 < marks.len() && marks[mark + 2] <= offset { mark += 2 }
+        if mark >= marks.len() || marks[mark] > offset { skip }
+        at: marks[mark + 1]
+        if at < 0 || !facts.rows[at].operand { skip }
+        op: decoded.op[k]
+        if timing_wasm32_public_decision(decided, facts.fixed, offset) { skip }
+        if timing_wasm32_row(op) { skip }
+        if timing_wasm32_memory(op) && timing_wasm32_public_address(facts.rows[at]) { skip }
+        ^name: "opcode {op}"
+        if ops.info(op) == .Val(info) { name = info.name.copy() }
+        out.push(TimingViolation{at: at, message: "a fixed operand meets `{name}`, which the wasm32 table has no row for"})
+    }
+    out
+}
 }

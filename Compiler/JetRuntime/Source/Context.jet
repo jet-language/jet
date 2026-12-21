@@ -14,7 +14,7 @@
 // thread index is the running thread's, kept in its TCB at
 // THREAD_TCB_INDEX, not in the record.
 // Record, append-only (`logger` is core.log's key on the value chain):
-// deadline present@0, deadline ms@8 (Deadline.jet), effect scope@16 (the
+// deadline owner@0, monotonic deadline ns@8 (Deadline.jet), effect scope@16 (the
 // innermost effect-scope frame node, 0 for none: Authority.jet),
 // allocator@24 (the carrier of the innermost `#Context(allocator:)` block,
 // 0 for the program heap: Alloc.jet's user allocators), values@32,
@@ -41,7 +41,7 @@ CONTEXT_RECORD_BYTES: I64{48}
 
 CONTEXT_DEADLINE_PRESENT: I64{0}
 
-CONTEXT_DEADLINE_MS: I64{8}
+CONTEXT_DEADLINE_NS: I64{8}
 
 CONTEXT_EFFECT_SCOPE: I64{16}
 
@@ -436,7 +436,7 @@ context_os_getcwd: fn() -> I64 {
     ^capacity: I64{512}
     loop {
         bytes: jet_rt_alloc(capacity, I64{8})
-        result: host_sys_getcwd(bytes, capacity)
+        result: host_sys_getcwd(HostSysBuffer{address: bytes, length: capacity})
         if (result > I64{0}) {
             if (rt_text_byte(bytes) == I64{47}) {
                 text: rt_text_lossy(bytes, result - I64{1})
@@ -983,7 +983,7 @@ context_frame_pop_match: fn(match_kind: I64, match_id: I64, out_text: I64, out_s
 // `#Frame(text) { ... }` entry: push a task-inherited breadcrumb frame.
 #Export(c) jet_ctx_push_frame: fn(text: I64, file: I64, line: I64) -> I64 {
     ^start_ns: I64{0}
-    if (perf_spans_fd >= I64{0} || perf_zones_on != I64{0}) { start_ns = perf_zone_now() }
+    if (perf_spans_fd() >= I64{0} || perf_zones_on != I64{0}) { start_ns = perf_zone_now() }
     id: context_frame_push(text, file, line, I64{0}, start_ns, CONTEXT_FRAME_KIND_BLOCK)
     observe_task_count(OBSERVE_TASK_SPANS, I64{1})
     id
@@ -992,7 +992,7 @@ context_frame_pop_match: fn(match_kind: I64, match_id: I64, out_text: I64, out_s
 // `#Frame(text) { ... }` exit: record its perf zone row when profiling and pop
 // the frame from the current task's context chain.
 #Export(c) jet_ctx_pop_frame: fn(id: I64) {
-    profiling: perf_spans_fd >= I64{0} || perf_zones_on != I64{0}
+    profiling: perf_spans_fd() >= I64{0} || perf_zones_on != I64{0}
     if !profiling {
         if context_frame_pop_match(CONTEXT_FRAME_KIND_BLOCK, id, I64{0}, I64{0}, I64{0}) {
             observe_task_count(OBSERVE_TASK_SPANS, I64{-1})

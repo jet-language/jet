@@ -6,21 +6,22 @@ use {
     core.encoding.[Dyn]
     lsp_discovery_files: core.files
     lsp_discovery_sys: core.sys
-    jet_foundation.[foundation_json_quote, foundation_parse_protocol_json_with_limit]
-    jet_lexer.[Lexed, TOKEN_DOT, TOKEN_IDENT, TOKEN_LBRACE, TOKEN_RBRACE, token_text]
+    json: jet_foundation.json
+    lexer: jet_lexer.shared
 }
+use protocol_json: jet_foundation.protocol_json
 
-LSP_DISCOVERY_DIR: ".jet/discovery"
+DIR: ".jet/discovery"
 
-LSP_DISCOVERY_FILE: "index.jsonl"
+FILE: "index.jsonl"
 
-LSPDiscoveryOption: struct {
+Option2: struct {
     name: String,
     default: String,
     docs: String,
 }
 
-LSPDiscoveryPackage: struct {
+Package: struct {
     source: String,
     name: String,
     reference: String,
@@ -31,15 +32,15 @@ LSPDiscoveryPackage: struct {
     tier: String,
     gate_status: String,
     maintainer_liveness: String,
-    options: [LSPDiscoveryOption],
+    options: [Option2],
 }
 
 // Finds the nearest `.jet/discovery/index.jsonl` at or above `folder`.
-lsp_discovery_find_from: fn(folder: String) -[FS]> String? {
+find_from: fn(folder: String) -[FS]> String? {
     if folder == "" { return None }
     ^current: folder
     loop {
-        candidate: lsp_discovery_files.join(lsp_discovery_files.join(current, LSP_DISCOVERY_DIR), LSP_DISCOVERY_FILE)
+        candidate: lsp_discovery_files.join(lsp_discovery_files.join(current, DIR), FILE)
         if lsp_discovery_files.is_file(candidate) { return Val(candidate) }
         parent: lsp_discovery_files.dirname(current)
         if parent == "" || parent == current { return None }
@@ -47,22 +48,22 @@ lsp_discovery_find_from: fn(folder: String) -[FS]> String? {
     }
 }
 
-lsp_discovery_index_path: fn(server: LSPServer, doc_path: String) -[FS, Env]> String? {
+index_path2: fn(server: shared.Server, doc_path: String) -[FS, Env]> String? {
     if doc_path != "" {
         dir: lsp_discovery_files.dirname(doc_path)
-        if lsp_discovery_find_from(dir) == .Val(found) { return Val(found) }
+        if find_from(dir) == .Val(found) { return Val(found) }
     }
     loop root in server.workspace_roots {
-        if lsp_discovery_find_from(root) == .Val(found) { return Val(found) }
+        if find_from(root) == .Val(found) { return Val(found) }
     }
     if lsp_discovery_sys.current_dir() == .Ok(cwd) {
-        if lsp_discovery_find_from(cwd) == .Val(found) { return Val(found) }
+        if find_from(cwd) == .Val(found) { return Val(found) }
     }
     None
 }
 
-lsp_discovery_liveness: fn(value: Dyn, gate_status: String) -> String {
-    if lsp_text_member(value, "maintainer_liveness") == .Val(liveness) && liveness != "" {
+liveness2: fn(value: Dyn, gate_status: String) -> String {
+    if shared.text_member(value, "maintainer_liveness") == .Val(liveness) && liveness != "" {
         return liveness
     }
     if gate_status == "not-applicable" { return "not-applicable" }
@@ -72,35 +73,35 @@ lsp_discovery_liveness: fn(value: Dyn, gate_status: String) -> String {
     "unknown"
 }
 
-lsp_discovery_parse_package: fn(value: Dyn) -> LSPDiscoveryPackage? {
-    source: lsp_text_member(value, "source") ?? return None
-    name: lsp_text_member(value, "name") ?? return None
+parse_package: fn(value: Dyn) -> Package? {
+    source: shared.text_member(value, "source") ?? return None
+    name: shared.text_member(value, "name") ?? return None
     if source == "" || name == "" { return None }
-    reference: lsp_text_member(value, "reference") ?? "{name}@{source}"
-    version: lsp_text_member(value, "version") ?? ""
-    docs: lsp_text_member(value, "docs") ?? ""
-    provenance: lsp_text_member(value, "provenance") ?? ""
-    tier: lsp_text_member(value, "tier") ?? ""
-    gate_status: lsp_text_member(value, "gate_status") ?? ""
-    maintainer_liveness: lsp_discovery_liveness(value, gate_status)
+    reference: shared.text_member(value, "reference") ?? "{name}@{source}"
+    version: shared.text_member(value, "version") ?? ""
+    docs: shared.text_member(value, "docs") ?? ""
+    provenance: shared.text_member(value, "provenance") ?? ""
+    tier: shared.text_member(value, "tier") ?? ""
+    gate_status: shared.text_member(value, "gate_status") ?? ""
+    maintainer_liveness: liveness2(value, gate_status)
     ^platforms: [String]{}
-    loop entry in lsp_member_rows(value, "platforms") {
+    loop entry in shared.member_rows(value, "platforms") {
         if entry == .Text(platform) { platforms.push(platform) }
     }
-    ^options: [LSPDiscoveryOption]{}
-    loop entry in lsp_member_rows(value, "options") {
-        option_name: lsp_text_member(entry, "name") ?? skip
+    ^options: [Option2]{}
+    loop entry in shared.member_rows(value, "options") {
+        option_name: shared.text_member(entry, "name") ?? skip
         if option_name == "" { skip }
         options.push(
-            LSPDiscoveryOption{
+            Option2{
                 name: option_name,
-                default: lsp_text_member(entry, "default") ?? "",
-                docs: lsp_text_member(entry, "docs") ?? "",
+                default: shared.text_member(entry, "default") ?? "",
+                docs: shared.text_member(entry, "docs") ?? "",
             },
         )
     }
     Val(
-        LSPDiscoveryPackage{
+        Package{
             source: source,
             name: name,
             reference: reference,
@@ -116,24 +117,24 @@ lsp_discovery_parse_package: fn(value: Dyn) -> LSPDiscoveryPackage? {
     )
 }
 
-lsp_discovery_parse_line: fn(line: String) -> LSPDiscoveryPackage? {
+parse_line: fn(line: String) -> Package? {
     if line == "" { return None }
-    parsed: foundation_parse_protocol_json_with_limit(line, LSP_MAX_MESSAGE_BYTES) ?? return None
-    lsp_discovery_parse_package(parsed)
+    parsed: protocol_json.parse_protocol_json_with_limit(line, shared.MAX_MESSAGE_BYTES) ?? return None
+    parse_package(parsed)
 }
 
 // Loads all valid package rows from the local discovery index, if present.
-lsp_discovery_load: fn(server: LSPServer, doc_path: String) -[FS, Env]> [LSPDiscoveryPackage] {
-    ^packages: [LSPDiscoveryPackage]{}
-    index_path: lsp_discovery_index_path(server, doc_path) ?? return packages
+load2: fn(server: shared.Server, doc_path: String) -[FS, Env]> [Package] {
+    ^packages: [Package]{}
+    index_path: index_path2(server, doc_path) ?? return packages
     text: lsp_discovery_files.read(index_path) !! return packages
     loop raw_line in text.split("\n") {
-        if lsp_discovery_parse_line(raw_line.trim()) == .Val(pkg) { packages.push(pkg) }
+        if parse_line(raw_line.trim()) == .Val(pkg) { packages.push(pkg) }
     }
     packages
 }
 
-lsp_discovery_package_doc: fn(pkg: LSPDiscoveryPackage) -> String {
+package_doc: fn(pkg: Package) -> String {
     ^lines: [String]{}
     if pkg.docs != "" { lines.push(pkg.docs.copy()) }
     if pkg.version != "" { lines.push("version: `{pkg.version}`") }
@@ -142,36 +143,19 @@ lsp_discovery_package_doc: fn(pkg: LSPDiscoveryPackage) -> String {
     lines.join("\n\n")
 }
 
-// Completion items for `source.<prefix>` from the local discovery index.
-lsp_discovery_package_items: fn(server: LSPServer, view: LSPView, source_name: String, prefix: String) -[FS, Env]> [String] {
-    ^items: [String]{}
-    ^seen: [String:Bool]{}
-    packages: lsp_discovery_load(server, view.doc.path)
-    loop pkg in packages {
-        if pkg.source != source_name || !pkg.name.starts_with(prefix) { skip }
-        if seen.has_key(pkg.name) { skip }
-        seen[pkg.name] = true
-        detail: if pkg.version != "" { "package from {pkg.source} ({pkg.version})" } else { "package from {pkg.source}" }
-        doc: lsp_discovery_package_doc(pkg)
-        documentation: if doc == "" { "" } else { ",\"documentation\":{{\"kind\":\"markdown\",\"value\":{foundation_json_quote(doc)}}}" }
-        items.push("{{\"label\":{foundation_json_quote(pkg.name)},\"kind\":9,\"detail\":{foundation_json_quote(detail)}{documentation}}}")
-    }
-    items
-}
-
 // Whether `offset` sits inside a `Service{ ... }` or `Env{ ... }` block in the
 // token stream.
-lsp_discovery_in_env_block: fn(lexed: Lexed, offset: Int) -> Bool {
+in_env_block: fn(lexed: lexer.Lexed, offset: Int) -> Bool {
     ^stack: [String]{}
     tokens: lexed.tokens
     loop (index, token) in tokens {
         if token.span.start >= offset { break }
         if {
-            token.kind == TOKEN_LBRACE -> {
-                head: if index > 0 && tokens[index - 1].kind == TOKEN_IDENT { token_text(lexed.tables, tokens[index - 1]) } else { "" }
+            token.kind == lexer.TOKEN_LBRACE -> {
+                head: if index > 0 && tokens[index - 1].kind == lexer.TOKEN_IDENT { lexer.token_text(lexed.tables, tokens[index - 1]) } else { "" }
                 stack.push(head)
             }
-            token.kind == TOKEN_RBRACE && !stack.is_empty() -> {
+            token.kind == lexer.TOKEN_RBRACE && !stack.is_empty() -> {
                 ^_: stack.pop()
             }
             else -> {}
@@ -184,14 +168,14 @@ lsp_discovery_in_env_block: fn(lexed: Lexed, offset: Int) -> Bool {
 }
 
 // Whether `lexed` mentions `pkg.source.pkg.name`.
-lsp_discovery_doc_mentions: fn(lexed: Lexed, source_name: String, pkg_name: String) -> Bool {
+doc_mentions: fn(lexed: lexer.Lexed, source_name: String, pkg_name: String) -> Bool {
     tokens: lexed.tokens
     if tokens.len() < 3 { return false }
     loop index in 0..<(tokens.len() - 2) {
-        if tokens[index].kind != TOKEN_IDENT || tokens[index + 1].kind != TOKEN_DOT || tokens[index + 2].kind != TOKEN_IDENT {
+        if tokens[index].kind != lexer.TOKEN_IDENT || tokens[index + 1].kind != lexer.TOKEN_DOT || tokens[index + 2].kind != lexer.TOKEN_IDENT {
             skip
         }
-        if token_text(lexed.tables, tokens[index]) == source_name && token_text(lexed.tables, tokens[index + 2]) == pkg_name {
+        if lexer.token_text(lexed.tables, tokens[index]) == source_name && lexer.token_text(lexed.tables, tokens[index + 2]) == pkg_name {
             return true
         }
     }
@@ -199,54 +183,72 @@ lsp_discovery_doc_mentions: fn(lexed: Lexed, source_name: String, pkg_name: Stri
 }
 
 // Whether any indexed package is explicitly referenced in `lexed`.
-lsp_discovery_has_mentioned_package: fn(packages: [LSPDiscoveryPackage], lexed: Lexed) -> Bool {
+has_mentioned_package: fn(packages: [Package], lexed: lexer.Lexed) -> Bool {
     loop pkg in packages {
-        if lsp_discovery_doc_mentions(lexed, pkg.source, pkg.name) { return true }
+        if doc_mentions(lexed, pkg.source, pkg.name) { return true }
     }
     false
 }
 
-lsp_discovery_option_doc: fn(option: LSPDiscoveryOption) -> String {
+option_doc: fn(option: Option2) -> String {
     if option.docs != "" && option.default != "" { return "{option.docs}\n\nDefault: `{option.default}`" }
     if option.docs != "" { return option.docs.copy() }
     if option.default != "" { return "Default: `{option.default}`" }
     ""
 }
 
+shared: module {
+// Completion items for `source.<prefix>` from the local discovery index.
+package_items: fn(server: Server, view: View2, source_name: String, prefix: String) -[FS, Env]> [String] {
+    ^items: [String]{}
+    ^seen: [String:Bool]{}
+    packages: load2(server, view.doc.path)
+    loop pkg in packages {
+        if pkg.source != source_name || !pkg.name.starts_with(prefix) { skip }
+        if seen.has_key(pkg.name) { skip }
+        seen[pkg.name] = true
+        detail: if pkg.version != "" { "package from {pkg.source} ({pkg.version})" } else { "package from {pkg.source}" }
+        doc: package_doc(pkg)
+        documentation: if doc == "" { "" } else { ",\"documentation\":{{\"kind\":\"markdown\",\"value\":{json.quote2(doc)}}}" }
+        items.push("{{\"label\":{json.quote2(pkg.name)},\"kind\":9,\"detail\":{json.quote2(detail)}{documentation}}}")
+    }
+    items
+}
+
 // Appends matching environment/service option completions when `start` is
 // inside a `Service{ ... }` or `Env{ ... }` block.
-lsp_discovery_option_completions: fn(server: LSPServer, view: LSPView, start: Int, prefix: String, seen: ^[String:Bool], items: ^[String]) -[FS, Env]> {
-    if !lsp_discovery_in_env_block(view.lexed, start) { return }
-    packages: lsp_discovery_load(server, view.doc.path)
+option_completions: fn(server: Server, view: View2, start: Int, prefix: String, seen: ^[String:Bool], items: ^[String]) -[FS, Env]> {
+    if !in_env_block(view.lexed, start) { return }
+    packages: load2(server, view.doc.path)
     if packages.is_empty() { return }
-    only_mentioned: lsp_discovery_has_mentioned_package(packages, view.lexed)
+    only_mentioned: has_mentioned_package(packages, view.lexed)
     loop pkg in packages {
-        if only_mentioned && !lsp_discovery_doc_mentions(view.lexed, pkg.source, pkg.name) { skip }
+        if only_mentioned && !doc_mentions(view.lexed, pkg.source, pkg.name) { skip }
         loop option in pkg.options {
             if !option.name.starts_with(prefix) { skip }
             key: "{option.name}:5"
             if seen.has_key(key) { skip }
             seen[key] = true
-            if items.len() >= LSP_COMPLETION_LIMIT { return }
+            if items.len() >= LIMIT { return }
             detail: if option.default != "" { "default: {option.default}" } else { "environment option" }
-            doc: lsp_discovery_option_doc(option)
-            documentation: if doc == "" { "" } else { ",\"documentation\":{{\"kind\":\"markdown\",\"value\":{foundation_json_quote(doc)}}}" }
-            items.push("{{\"label\":{foundation_json_quote(option.name)},\"kind\":5,\"detail\":{foundation_json_quote(detail)}{documentation}}}")
+            doc: option_doc(option)
+            documentation: if doc == "" { "" } else { ",\"documentation\":{{\"kind\":\"markdown\",\"value\":{json.quote2(doc)}}}" }
+            items.push("{{\"label\":{json.quote2(option.name)},\"kind\":5,\"detail\":{json.quote2(detail)}{documentation}}}")
         }
     }
 }
 
 // Hover markdown for an indexed package reference (`source.package`) or an
 // indexed environment option inside `Service{ ... }` / `Env{ ... }`.
-lsp_discovery_hover: fn(server: LSPServer, view: LSPView, offset: Int) -[FS, Env]> String? {
+hover: fn(server: Server, view: View2, offset: Int) -[FS, Env]> String? {
     tokens: view.lexed.tokens
-    at: lsp_ident_position(tokens, offset)
+    at: ident_position(tokens, offset)
     if at < 0 { return None }
-    word: token_text(view.lexed.tables, tokens[at])
-    packages: lsp_discovery_load(server, view.doc.path)
+    word: lexer.token_text(view.lexed.tables, tokens[at])
+    packages: load2(server, view.doc.path)
     if packages.is_empty() { return None }
-    if at >= 2 && tokens[at - 1].kind == TOKEN_DOT && tokens[at - 2].kind == TOKEN_IDENT {
-        source_name: token_text(view.lexed.tables, tokens[at - 2])
+    if at >= 2 && tokens[at - 1].kind == lexer.TOKEN_DOT && tokens[at - 2].kind == lexer.TOKEN_IDENT {
+        source_name: lexer.token_text(view.lexed.tables, tokens[at - 2])
         loop pkg in packages {
             if pkg.source != source_name || pkg.name != word { skip }
             ^lines: [String]{"```jet\n{pkg.source}.{pkg.name}\n```"}
@@ -261,10 +263,10 @@ lsp_discovery_hover: fn(server: LSPServer, view: LSPView, offset: Int) -[FS, Env
             return Val(lines.join("\n\n"))
         }
     }
-    if lsp_discovery_in_env_block(view.lexed, tokens[at].span.start) {
-        only_mentioned: lsp_discovery_has_mentioned_package(packages, view.lexed)
+    if in_env_block(view.lexed, tokens[at].span.start) {
+        only_mentioned: has_mentioned_package(packages, view.lexed)
         loop pkg in packages {
-            if only_mentioned && !lsp_discovery_doc_mentions(view.lexed, pkg.source, pkg.name) { skip }
+            if only_mentioned && !doc_mentions(view.lexed, pkg.source, pkg.name) { skip }
             loop option in pkg.options {
                 if option.name != word { skip }
                 ^lines: [String]{"Environment option `{option.name}`"}
@@ -275,4 +277,5 @@ lsp_discovery_hover: fn(server: LSPServer, view: LSPView, offset: Int) -[FS, Env
         }
     }
     None
+}
 }

@@ -185,10 +185,15 @@ priv CodableNotSerializable: struct {
     }
 }
 
+priv CodableDecodeSite: struct {
+    ty: Type,
+    span: SourceSpan,
+}
+
 priv CodableAmbiguousUnionShape: struct {
     union_name: String,
-    first: String,
-    second: String,
+    first: Type,
+    second: Type,
     shape: String,
 
     impl Diagnostic {
@@ -264,11 +269,11 @@ Codable: struct {
                         if marker.args.len() > 0 {
                             rarg: marker.args[0].value
                             if rarg.record_kind() == "String" {
-                                reject(CodableUnknownCasingStyle{style: "\"{rarg}\""}, at: self.__site_span)
+                                reject(CodableUnknownCasingStyle{style: "\"{rarg}\""}, at: marker.args[0].span)
                             } else {
                                 rvar: rarg.variant()
                                 if rvar != "" && rvar != "Camel" && rvar != "Snake" && rvar != "Pascal" && rvar != "Kebab" && rvar != "Screaming" {
-                                    reject(CodableUnknownCasingStyle{style: ".{rvar}"}, at: self.__site_span)
+                                    reject(CodableUnknownCasingStyle{style: ".{rvar}"}, at: marker.args[0].span)
                                 }
                             }
                         }
@@ -280,8 +285,20 @@ Codable: struct {
                     if only_val.variant() == "Encode" { checks_decode = false }
                     if only_val.variant() == "Decode" { checks_encode = false }
                 }
+                // TypeInfo.traits includes lazy derive headers as well as
+                // handwritten impl blocks; skip encode/decode validation only
+                // when the target provides a handwritten impl for that trait.
+                skip_encode: !target.identity.__has_generated_impl("Encode")
+                skip_decode: !target.identity.__has_generated_impl("Decode")
+                if skip_encode || skip_decode {
+                    loop contract in target.traits {
+                        if skip_encode && contract.name == "Encode" { checks_encode = false }
+                        if skip_decode && contract.name == "Decode" { checks_decode = false }
+                    }
+                }
                 ^tparam_names: [String]{}
                 loop tp in target.type_params { tparam_names.push(tp.name) }
+                ^decode_sites: [CodableDecodeSite]{}
                 // Validate struct/enum fields (E2408, E2411, E2415).
                 loop field in target.fields {
                     if field.name == "__jet_wire_order" || field.name == "__jet_wire_known" { skip }
@@ -306,48 +323,159 @@ Codable: struct {
                     if !tparam_names.contains(field.type.name) {
                         if checks_encode && !field.type.traits.contains("Encode") {
                             fshown: "`{field.type.name}`"
-                            reject(CodableNotSerializable{what_text: "{fshown} can't be serialized", why_text: "{fshown} has no wire form", fix_text: "add `#Codable` or `#Codable(only: .Encode)` to {fshown}, or remove it from the encoded value"}, at: field.span)
+                            ^ffix: "add `#Codable` or `#Codable(only: .Encode)` to {fshown}, or remove it from the encoded value"
+                            if field.type.kind == .Distinct && field.type.generic_bindings.len() > 0 {
+                                fbase: field.type.generic_bindings[0].type
+                                if fbase.traits.contains("Encode") {
+                                    ffix = "mark {fshown} `#Codable` in place of any `#!Codable` so it is encoded as its base type, or remove it from the encoded value"
+                                } else {
+                                    ffix = "{fshown} codes as its base type `{fbase.name}`, which has no wire form: give `{fbase.name}` one, or remove {fshown} from the encoded value"
+                                }
+                            }
+                            reject(CodableNotSerializable{what_text: "{fshown} can't be serialized", why_text: "{fshown} has no wire form", fix_text: ffix}, at: field.span)
                         }
                         if checks_decode && !field.type.traits.contains("Decode") {
                             fshown: "`{field.type.name}`"
-                            reject(CodableNotSerializable{what_text: "{fshown} can't be decoded", why_text: "{fshown} has no wire form", fix_text: "add `#Codable` or `#Codable(only: .Decode)` to {fshown}, or remove it from the encoded value"}, at: field.span)
+                            ^ffix: "add `#Codable` or `#Codable(only: .Decode)` to {fshown}, or remove it from the encoded value"
+                            if field.type.kind == .Distinct && field.type.generic_bindings.len() > 0 {
+                                fbase: field.type.generic_bindings[0].type
+                                if fbase.traits.contains("Decode") {
+                                    ffix = "mark {fshown} `#Codable` in place of any `#!Codable` so it is decoded as its base type, or remove it from the encoded value"
+                                } else {
+                                    ffix = "{fshown} codes as its base type `{fbase.name}`, which has no wire form: give `{fbase.name}` one, or remove {fshown} from the encoded value"
+                                }
+                            }
+                            reject(CodableNotSerializable{what_text: "{fshown} can't be decoded", why_text: "{fshown} has no wire form", fix_text: ffix}, at: field.span)
                         }
                     }
-                    if checks_decode && field.type.name.contains(" | ") && field.type.kind == .Union {
-                        ^seen_shapes: [String]{}
-                        ^seen_members: [String]{}
-                        loop binding in field.type.generic_bindings {
-                            mty: binding.type
-                            ^mshapes: [String]{}
-                            if mty.kind == .Number(_, _) {
-                                if mty.name == "Float" || mty.name == "Float32" {
-                                    mshapes.push("Float")
-                                } else {
-                                    mshapes.push("Int")
-                                }
-                                mshapes.push("Number")
-                            } else if mty.name == "Bool" {
-                                mshapes.push("Bool")
-                            } else if mty.name == "String" || mty.name == "Char" {
-                                mshapes.push("Text")
-                            } else if mty.kind == .List || mty.kind == .FixedList {
-                                mshapes.push("Array")
-                            } else if mty.kind == .Struct || mty.kind == .Map || mty.kind == .Tuple {
-                                mshapes.push("Object")
-                            } else if mty.kind == .Option {
-                                mshapes.push("Null")
+                    if checks_decode && field.type.generic_bindings.len() > 0 {
+                        decode_sites.push(CodableDecodeSite{ty: field.type, span: field.span})
+                    }
+                }
+                if checks_decode {
+                    // A distinct target decodes its base, not a stored field.
+                    if target.identity.kind == .Distinct && target.identity.generic_bindings.len() > 0 {
+                        decode_sites.push(CodableDecodeSite{ty: target.identity.generic_bindings[0].type, span: self.__site_span})
+                    }
+                    loop c in target.cases {
+                        if c.payload.variant() == "Single" {
+                            payload: c.payload.args()[0]
+                            if payload.generic_bindings.len() > 0 {
+                                decode_sites.push(CodableDecodeSite{ty: payload, span: c.span})
                             }
+                        } else if c.payload.variant() == "Named" {
+                            loop nf in c.payload.args()[0] {
+                                if nf.type.generic_bindings.len() > 0 {
+                                    decode_sites.push(CodableDecodeSite{ty: nf.type, span: nf.span})
+                                }
+                            }
+                        }
+                    }
+                }
+                // Keep the declaring span through containers. Each nested union
+                // chooses independently, with its own set of occupied shapes.
+                ^site_index: 0
+                loop site_index < decode_sites.len() {
+                    site: decode_sites[site_index]
+                    site_index = site_index + 1
+                    loop child in site.ty.generic_bindings {
+                        if child.type.generic_bindings.len() > 0 {
+                            decode_sites.push(CodableDecodeSite{ty: child.type, span: site.span})
+                        }
+                    }
+                    if site.ty.kind == .Union {
+                        ^seen_shapes: [String]{}
+                        ^seen_members: [Type]{}
+                        ^ambiguous: false
+                        loop binding in site.ty.generic_bindings {
+                            ^mshapes: [String]{}
+                            // Expand transparent payloads within this member;
+                            // only shapes owned by earlier members can collide.
+                            ^pending: [Type]{binding.type}
+                            ^expanded: [String]{}
+                            ^next_type: 0
+                            ^unknown_reason: ""
+                            loop next_type < pending.len() {
+                                mty: pending[next_type]
+                                next_type = next_type + 1
+                                // Check before peeling: a custom distinct decoder
+                                // need not use the wire shape of its base.
+                                if (mty.kind == .Struct || mty.kind == .Enum || mty.kind == .Distinct) && mty.traits.contains("Decode") {
+                                    if !mty.__has_generated_impl("Decode") {
+                                        unknown_reason = "uses a custom or imported decoder"
+                                        break
+                                    }
+                                }
+                                if mty.kind == .Distinct || mty.kind == .Option || mty.kind == .Shared || mty.kind == .Range || mty.kind == .Union {
+                                    if mty.kind == .Option { mshapes.push("Null") }
+                                    loop inner in mty.generic_bindings {
+                                        pending.push(inner.type)
+                                        if mty.kind != .Union { break }
+                                    }
+                                } else if mty.kind == .Enum {
+                                    if expanded.contains(mty.identity) { skip }
+                                    expanded.push(mty.identity)
+                                    enum_info: mty.reflect()
+                                    ^tag_style: "External"
+                                    loop marker in enum_info.markers {
+                                        if marker.name == "Codable" || marker.name.ends_with(".Codable") {
+                                            loop arg in marker.args {
+                                                if arg.name == "tag" { tag_style = arg.value.variant() }
+                                            }
+                                        }
+                                    }
+                                    if tag_style == "Field" || tag_style == "Adjacent" {
+                                        mshapes.push("Object")
+                                    } else {
+                                        loop item in enum_info.cases {
+                                            if tag_style == "None" && item.payload.variant() == "Single" {
+                                                pending.push(item.payload.args()[0])
+                                            } else if item.payload.variant() == "Unit" {
+                                                if tag_style == "None" { mshapes.push("Null") } else { mshapes.push("Text") }
+                                            } else {
+                                                mshapes.push("Object")
+                                            }
+                                        }
+                                    }
+                                } else if mty.kind.variant() == "Number" {
+                                    if mty.kind.args()[1] {
+                                        mshapes.push("Float")
+                                    } else {
+                                        mshapes.push("Int")
+                                    }
+                                    mshapes.push("Number")
+                                } else if mty.name == "Bool" {
+                                    mshapes.push("Bool")
+                                } else if mty.name == "String" || mty.name == "Char" {
+                                    mshapes.push("Text")
+                                } else if mty.kind == .List || mty.kind == .FixedList {
+                                    mshapes.push("Array")
+                                } else if mty.kind == .Struct || mty.kind == .Map || mty.kind == .Tuple {
+                                    mshapes.push("Object")
+                                }
+                            }
+                            if unknown_reason != "" {
+                                shown: "`{binding.type.name}`"
+                                reject(CodableNotSerializable{what_text: "Union `{site.ty.name}` can't be decoded — {shown} has no compiler-known wire shape", why_text: "{shown} {unknown_reason}; anonymous unions need each member's outer wire shape before codegen", fix_text: "use a compiler-derived codec, a configured tagged enum, or a `#Codable` distinct type"}, at: site.span)
+                                break
+                            }
+                            prior_count: seen_shapes.len()
                             loop ms in mshapes {
                                 ^si: 0
-                                loop si < seen_shapes.len() {
+                                loop si < prior_count {
                                     if seen_shapes[si] == ms {
-                                        reject(CodableAmbiguousUnionShape{union_name: field.type.name, first: seen_members[si], second: mty.name, shape: ms}, at: field.span)
+                                        reject(CodableAmbiguousUnionShape{union_name: site.ty.name, first: seen_members[si], second: binding.type, shape: ms}, at: site.span)
+                                        ambiguous = true
+                                        break
                                     }
                                     si = si + 1
                                 }
+                                if ambiguous { break }
+                                if seen_shapes.contains(ms) { skip }
                                 seen_shapes.push(ms)
-                                seen_members.push(mty.name)
+                                seen_members.push(binding.type)
                             }
+                            if ambiguous { break }
                         }
                     }
                 }
@@ -410,7 +538,7 @@ impl Encode.Derive {
                 }
             }
             if m.name == "Rename" || m.name.ends_with(".Rename") {
-                if m.args.len() > 0 && m.args[0].name == "" {
+                if m.args.len() > 0 && (m.args[0].name == "" || m.args[0].name == "name") {
                     enc_rename_case = m.args[0].value.variant()
                 }
             }
@@ -466,10 +594,12 @@ impl Encode.Derive {
                 }
                 if fm.name == "Rename" || fm.name.ends_with(".Rename") {
                     loop fa in fm.args {
-                        if (fa.name == "" || fa.name == "json") && fa.value.record_kind() == "String" {
+                        if (fa.name == "" || fa.name == "name") && fa.value.record_kind() == "String" {
                             f_key = "{fa.value}"
                         }
                     }
+                    // A format label wins over the shared name in either argument order.
+                    f_key = f.key("json") ?? f_key
                 }
             }
             enc_fields.push(EncodeFieldPlan{
@@ -493,10 +623,11 @@ impl Encode.Derive {
             loop cm in c.markers {
                 if cm.name == "Rename" || cm.name.ends_with(".Rename") {
                     loop ca in cm.args {
-                        if (ca.name == "" || ca.name == "json") && ca.value.record_kind() == "String" {
+                        if (ca.name == "" || ca.name == "name") && ca.value.record_kind() == "String" {
                             c_wire = "{ca.value}"
                         }
                     }
+                    c_wire = c.key("json") ?? c_wire
                 }
             }
             ^pkind: "unit"
@@ -825,7 +956,7 @@ impl Decode.Derive {
                 }
             }
             if m.name == "Rename" || m.name.ends_with(".Rename") {
-                if m.args.len() > 0 && m.args[0].name == "" {
+                if m.args.len() > 0 && (m.args[0].name == "" || m.args[0].name == "name") {
                     dec_rename_case = m.args[0].value.variant()
                 }
             }
@@ -844,16 +975,36 @@ impl Decode.Derive {
         dec_type_args_text: dec_tp_names.join(", ")
         dec_target_type: if dec_tp_names.len() > 0 { "{info.name}<{dec_type_args_text}>" } else { "{info.name}" }
         ^dec_base_type: ""
-        if dec_kind == "distinct" && info.identity.generic_bindings.len() > 0 {
-            dec_base_type = info.identity.generic_bindings[0].type.name
-        }
+        ^dec_from_method: "parse"
         ^dec_has_range: false
         ^dec_range_error: ""
-        if dec_kind == "distinct" && info.range == .Val(rng) {
-            dec_has_range = true
-            dec_range_error = "value out of range {rng.lo}..={rng.hi}"
+        if dec_kind == "distinct" && info.identity.generic_bindings.len() > 0 {
+            dec_base_type = info.identity.generic_bindings[0].type.name
+            if !dec_is_dsl {
+                // The destination owns from_<snake_case_base>. Keep acronym
+                // runs together, but split HTTPHeader into http_header.
+                // Empty end pieces let each scalar inspect both neighbours.
+                dec_chars: dec_base_type.split("")
+                ^dec_source: ""
+                ^ci: 1
+                loop ci < dec_chars.len() - 1 {
+                    prev: dec_chars[ci - 1]
+                    ch: dec_chars[ci]
+                    following: dec_chars[ci + 1]
+                    starts_word: prev == prev.to_lower() || following != following.to_upper()
+                    if ci > 1 && ch != ch.to_lower() && prev != "_" && starts_word {
+                        dec_source = "{dec_source}_"
+                    }
+                    dec_source = "{dec_source}{ch.to_lower()}"
+                    ci = ci + 1
+                }
+                dec_from_method = "from_{dec_source}"
+            }
+            if info.range != None {
+                dec_has_range = true
+                dec_range_error = "expected {info.name}, found out-of-range {dec_base_type}"
+            }
         }
-        dec_from_method: if dec_is_dsl { "parse" } else { "from" }
         ^dec_has_secret: false
         ^dec_has_flatten: false
         ^dec_fields: [DecodeFieldPlan]{}
@@ -906,10 +1057,11 @@ impl Decode.Derive {
                 }
                 if fm.name == "Rename" || fm.name.ends_with(".Rename") {
                     loop fa in fm.args {
-                        if (fa.name == "" || fa.name == "json") && fa.value.record_kind() == "String" {
+                        if (fa.name == "" || fa.name == "name") && fa.value.record_kind() == "String" {
                             f_key = "{fa.value}"
                         }
                     }
+                    f_key = f.key("json") ?? f_key
                 }
             }
             if !f.computed && f_flatten { dec_has_flatten = true }
@@ -959,7 +1111,7 @@ impl Decode.Derive {
                         ^ms_rename: ""
                         loop mm in ms.markers {
                             if mm.name == "Rename" || mm.name.ends_with(".Rename") {
-                                if mm.args.len() > 0 && mm.args[0].name == "" {
+                                if mm.args.len() > 0 && (mm.args[0].name == "" || mm.args[0].name == "name") {
                                     ms_rename = mm.args[0].value.variant()
                                 }
                             }
@@ -1004,10 +1156,11 @@ impl Decode.Derive {
                                 }
                                 if ffm.name == "Rename" || ffm.name.ends_with(".Rename") {
                                     loop ffa in ffm.args {
-                                        if (ffa.name == "" || ffa.name == "json") && ffa.value.record_kind() == "String" {
+                                        if (ffa.name == "" || ffa.name == "name") && ffa.value.record_kind() == "String" {
                                             ff_key = "{ffa.value}"
                                         }
                                     }
+                                    ff_key = ff.key("json") ?? ff_key
                                 }
                             }
                             if ff_skip { skip }
@@ -1093,10 +1246,11 @@ impl Decode.Derive {
             loop cm in c.markers {
                 if cm.name == "Rename" || cm.name.ends_with(".Rename") {
                     loop ca in cm.args {
-                        if (ca.name == "" || ca.name == "json") && ca.value.record_kind() == "String" {
+                        if (ca.name == "" || ca.name == "name") && ca.value.record_kind() == "String" {
                             c_wire = "{ca.value}"
                         }
                     }
+                    c_wire = c.key("json") ?? c_wire
                 }
             }
             stem: c.name.replace(".", "_")

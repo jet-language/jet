@@ -2,19 +2,13 @@
 // evaluated by sema, so the steps it bridges are proven by
 // Tests/UI/{migration_*,published_schema_*}.jet.
 use {
-    jet_parser.[parse_source]
-    jet_sema.[
-        SNAPSHOT_VERSION,
-        SchemaSnapshot,
-        SchemaSnapshots,
-        SemaProgramTables,
-        SnapshotField,
-        check_schema_migrations,
-        sema_program_tables_snapshot,
-        sema_schema_snapshots_put,
-        snapshot_from_struct,
-    ]
-    jet_foundation.[Diagnostic, InternerDelta, Program]
+    parser: jet_parser.shared
+    schema: jet_sema.schema
+    foundation: jet_foundation.common
+}
+use {
+    schema_migration: jet_sema.schema_migration
+    shared3: jet_sema.shared3
 }
 
 schema_require: fn(ok: Bool, detail: String) {
@@ -24,36 +18,36 @@ schema_require: fn(ok: Bool, detail: String) {
 // The fixture's parsed program and the snapshot tables that read its names:
 // the parsed names replace the snapshot interner's, as a snapshot check's own
 // program does (CheckProgram.jet).
-schema_items: fn(type_delta: ^[InternerDelta], source: String) -> {program_ast: Program, program: SemaProgramTables} {
-    parsed: parse_source(source.bytes())
+schema_items: fn(type_delta: ^[foundation.InternerDelta], source: String) -> {program_ast: foundation.Program, program: shared3.ProgramTables} {
+    parsed: parser.parse_source(source.bytes())
     schema_require(parsed.diagnostics.len() == 0, "fixture parses: {source}{schema_parse_detail(parsed.diagnostics)}")
-    ^program: sema_program_tables_snapshot(^type_delta)
+    ^program: shared3.program_tables_snapshot(^type_delta)
     program.registration_graph.interner.names = parsed.names.copy()
     {program_ast: parsed.program.move(), program: program}
 }
 
 // The first parse diagnostic of a fixture that should parse, for the report.
-schema_parse_detail: fn(diagnostics: [Diagnostic]) -> String {
+schema_parse_detail: fn(diagnostics: [foundation.Diagnostic]) -> String {
     if diagnostics.len() == 0 { return "" }
     ": {diagnostics[0].code} {diagnostics[0].what}"
 }
 
-schema_check: fn(type_delta: ^[InternerDelta], source: String, snapshots: SchemaSnapshots) -> [Diagnostic] {
+schema_check: fn(type_delta: ^[foundation.InternerDelta], source: String, snapshots: shared3.Snapshots) -> [foundation.Diagnostic] {
     fixture: schema_items(^type_delta, source)
-    check_schema_migrations(^type_delta, fixture.program_ast.items, snapshots, None, fixture.program, Val(fixture.program_ast.tables.copy()), source)
+    schema_migration.check_schema_migrations(^type_delta, fixture.program_ast.items, snapshots, None, fixture.program, Val(fixture.program_ast.tables.copy()), source)
 }
 
-schema_baseline: fn(fields: [SnapshotField]) -> SchemaSnapshots {
+schema_baseline: fn(fields: [shared3.SnapshotField]) -> shared3.Snapshots {
     schema_baseline_checks(fields, [String]{})
 }
 
-schema_baseline_checks: fn(fields: [SnapshotField], checks: [String]) -> SchemaSnapshots {
-    ^baselines: SchemaSnapshots{}
-    sema_schema_snapshots_put(^baselines, "Account", SchemaSnapshot{schema_version: U32{1}, type_name: "Account", published_version: "1.2.3", squashed_before: None, fields: fields.copy(), checks: checks.copy()})
+schema_baseline_checks: fn(fields: [shared3.SnapshotField], checks: [String]) -> shared3.Snapshots {
+    ^baselines: shared3.Snapshots{}
+    schema.snapshots_put(^baselines, "Account", schema.Snapshot{schema_version: U32{1}, type_name: "Account", published_version: "1.2.3", squashed_before: None, fields: fields.copy(), checks: checks.copy()})
     baselines
 }
 
-schema_has: fn(diagnostics: [Diagnostic], expected: String) {
+schema_has: fn(diagnostics: [foundation.Diagnostic], expected: String) {
     ^found: false
     loop diagnostic in diagnostics {
         schema_require(diagnostic.code == "E0910" && diagnostic.why != "" && diagnostic.fix != "" && diagnostic.span != None, "complete registered diagnostic")
@@ -64,16 +58,16 @@ schema_has: fn(diagnostics: [Diagnostic], expected: String) {
 
 #Test("schema_migration") {
     wire: "schema_version = 1\ntype = Account\npublished_version = 1.2.3\nsquashed_before = 1.0.0\nfield name: String\nfield verified: Bool\n"
-    decoded: SchemaSnapshot.parse(wire) !! panic("snapshot codec")
+    decoded: schema.Snapshot.parse(wire) !! panic("snapshot codec")
     schema_require(decoded.write() == wire && decoded.fields.len() == 2, "canonical wire round trip")
     schema_require(decoded.squashed_before == Val("1.0.0"), "squash cutoff preserved")
     // The reader accepts unknown versions, duplicate headers (last wins), blank
     // fields and leading plus/zeroes; it does not add a validation rail.
-    loose: SchemaSnapshot.parse(" schema_version = +0004294967295\ntype = Old\ntype = New\npublished_version = 2\nfield : \n") !! panic("permissive snapshot grammar")
+    loose: schema.Snapshot.parse(" schema_version = +0004294967295\ntype = Old\ntype = New\npublished_version = 2\nfield : \n") !! panic("permissive snapshot grammar")
     schema_require(loose.schema_version == (U32{4294967295}) && loose.type_name == "New" && loose.fields[0].ty == "", "permissive parser grammar")
     loop version in ([String]{"", "+", "-1", "1_0", "4294967296", "１２"}) {
         ^invalid: false
-        if SchemaSnapshot.parse("schema_version = {version}\ntype = A\npublished_version = 1\n") == .Err(_) {
+        if schema.Snapshot.parse("schema_version = {version}\ntype = A\npublished_version = 1\n") == .Err(_) {
             invalid = true
         }
         schema_require(invalid, "invalid u32 {version}")
@@ -81,34 +75,34 @@ schema_has: fn(diagnostics: [Diagnostic], expected: String) {
     loop raw in
         ([String]{"type = A\npublished_version = 1\n", "schema_version = 1\npublished_version = 1\n", "schema_version = 1\ntype = A\n", "schema_version = 1\ntype = A\npublished_version = 1\nfield missing\n", "unknown = line\n"}) {
         ^invalid: false
-        if SchemaSnapshot.parse(raw) == .Err(_) { invalid = true }
+        if schema.Snapshot.parse(raw) == .Err(_) { invalid = true }
         schema_require(invalid, "malformed snapshot")
     }
-    ^td: [InternerDelta]{}
-    baseline: schema_baseline([SnapshotField]{SnapshotField{name: "name", ty: "String"}})
+    ^td: [foundation.InternerDelta]{}
+    baseline: schema_baseline([shared3.SnapshotField]{shared3.SnapshotField{name: "name", ty: "String"}})
     current: "#Codable(published) Account: struct {{ name: String, verified: Bool }}"
     added: schema_check(^td, current, baseline)
     schema_require(added.len() == 1, "added field yields exactly one diagnostic")
     schema_has(added, "added `verified`, but old data has no value for it")
-    schema_require(schema_check(^td, current, SchemaSnapshots{}).len() == 0, "first publication has no baseline")
+    schema_require(schema_check(^td, current, shared3.Snapshots{}).len() == 0, "first publication has no baseline")
     schema_has(schema_check(^td, "#[Codable(published), Rename(.Camel)] Account: struct {{ name: String, verified: Bool }}", baseline), "added `verified`")
     schema_has(schema_check(^td, "#Codable(published) Account: struct {{ }}", baseline), "dropped `name` since version `1.2.3`")
     schema_has(schema_check(^td, "#Codable(published) Account: struct {{ name: Int }}", baseline), "changed `name` from `String` to `Int`")
-    reorder_baseline: schema_baseline([SnapshotField]{SnapshotField{name: "verified", ty: "Bool"}, SnapshotField{name: "name", ty: "String"}})
+    reorder_baseline: schema_baseline([shared3.SnapshotField]{shared3.SnapshotField{name: "verified", ty: "Bool"}, shared3.SnapshotField{name: "name", ty: "String"}})
     schema_require(schema_check(^td, current, reorder_baseline).len() == 0, "field order is never breaking")
     checked_source: "#[Codable(published), Check(.name.len() > 0, \"needs a name\")] Account: struct {{ name: String, verified: Bool }}"
-    checked: parse_source(checked_source.bytes())
+    checked: parser.parse_source(checked_source.bytes())
     schema_require(checked.diagnostics.len() == 0, "fixture parses: {checked_source}{schema_parse_detail(checked.diagnostics)}")
     loop item in checked.program.items {
         if item == .Struct(definition) {
-            published: snapshot_from_struct(checked.names, checked.program.tables, definition, checked_source, "2.0.0")
-            schema_require(published.schema_version == SNAPSHOT_VERSION && published.published_version == "2.0.0" && published.squashed_before == None && published.fields[0].name == "name", "publish captures declaration-order current fields")
+            published: schema.snapshot_from_struct(checked.names, checked.program.tables, definition, checked_source, "2.0.0")
+            schema_require(published.schema_version == schema.SNAPSHOT_VERSION && published.published_version == "2.0.0" && published.squashed_before == None && published.fields[0].name == "name", "publish captures declaration-order current fields")
             schema_require(published.checks == [String]{"check name: .name.len() > 0"}, "publish writes one check line per #Check rule: {published.checks.join(" | ")}")
-            reread: SchemaSnapshot.parse(published.write()) !! panic("snapshot codec with check lines")
+            reread: schema.Snapshot.parse(published.write()) !! panic("snapshot codec with check lines")
             schema_require(reread.checks == published.checks, "check lines round trip")
         }
     }
-    checked_fields: [SnapshotField]{SnapshotField{name: "name", ty: "String"}, SnapshotField{name: "verified", ty: "Bool"}}
+    checked_fields: [shared3.SnapshotField]{shared3.SnapshotField{name: "name", ty: "String"}, shared3.SnapshotField{name: "verified", ty: "Bool"}}
     unchecked_baseline: schema_baseline_checks(checked_fields, [String]{})
     checked_baseline: schema_baseline_checks(checked_fields, [String]{"check name: .name.len() > 0"})
     schema_require(schema_check(^td, checked_source, checked_baseline).len() == 0, "unchanged #Check stays clean")
@@ -119,7 +113,7 @@ schema_has: fn(diagnostics: [Diagnostic], expected: String) {
     tightened_check: schema_check(^td, tightened_source, checked_baseline)
     schema_require(tightened_check.len() == 1, "tightened #Check yields one E0910 diagnostic")
     schema_has(tightened_check, "changed check `check name: .name.len() > 0` to `check name: .name.len() > 3`")
-    record_check_fields: [SnapshotField]{SnapshotField{name: "start", ty: "Int"}, SnapshotField{name: "end", ty: "Int"}}
+    record_check_fields: [shared3.SnapshotField]{shared3.SnapshotField{name: "start", ty: "Int"}, shared3.SnapshotField{name: "end", ty: "Int"}}
     record_check_source: "#[Codable(published), Check(.end > .start, \"ordered\")] Account: struct {{ start: Int, end: Int }}"
     record_check_added: schema_check(^td, record_check_source, schema_baseline_checks(record_check_fields, [String]{}))
     schema_require(record_check_added.len() == 1, "added record-level #Check yields one E0910 diagnostic")

@@ -9,6 +9,8 @@
 // change. Opt-in rows (`tier: .OptIn`) are validated explicitly alongside
 // `.Tidy` and `.Report` rows.
 
+use repo_root
+
 WtRow: struct {
     name: String,
     code: String,
@@ -75,12 +77,12 @@ WT_VALID_TIERS: [String]{".Error", ".Tidy", ".Report", ".OptIn"}
 
 wt_quoted_field: fn(line: String, prefix: String) -> String? {
     if !line.starts_with(prefix) || !line.ends_with("\",") { return None }
-    Val(dc_slice(line, prefix.count_bytes(), line.count_bytes() - 2))
+    Val(shared3.dc_slice(line, prefix.count_bytes(), line.count_bytes() - 2))
 }
 
 wt_enum_field: fn(line: String, prefix: String) -> String? {
     if !line.starts_with(prefix) || !line.ends_with(",") { return None }
-    Val(dc_slice(line, prefix.count_bytes(), line.count_bytes() - 1).trim().copy())
+    Val(shared3.dc_slice(line, prefix.count_bytes(), line.count_bytes() - 1).trim().copy())
 }
 
 wt_parse_rows: fn(source: String) -> [WtRow] {
@@ -97,7 +99,7 @@ wt_parse_rows: fn(source: String) -> [WtRow] {
     loop line in source.split("\n") {
         if {
             !line.starts_with(" ") && line.ends_with(": struct {{") -> {
-                name = "Jet.{dc_slice(line, 0, line.count_bytes() - 10)}"
+                name = "Jet.{shared3.dc_slice(line, 0, line.count_bytes() - 10)}"
             }
             line == "    impl Diagnostic {{" -> {
                 code = ""
@@ -141,7 +143,7 @@ wt_parse_rows: fn(source: String) -> [WtRow] {
 }
 
 wt_is_allowed_default_warning: fn(code: String) -> Bool {
-    dc_has(WT_AUDITED_COMPILER_WARNINGS, code) || dc_has(WT_TOOL_SUBCOMMAND_LINTS, code)
+    shared3.dc_has(WT_AUDITED_COMPILER_WARNINGS, code) || shared3.dc_has(WT_TOOL_SUBCOMMAND_LINTS, code)
 }
 
 wt_default_warning_violations: fn(rows: [WtRow]) -> [String] {
@@ -156,12 +158,12 @@ wt_default_warning_violations: fn(rows: [WtRow]) -> [String] {
         }
     }
     loop expected in WT_AUDITED_COMPILER_WARNINGS {
-        if !dc_has(seen_default_warnings, expected) {
+        if !shared3.dc_has(seen_default_warnings, expected) {
             violations.push("stale WT_AUDITED_COMPILER_WARNINGS entry `{expected}`: no longer an active default warning in Compiler/Prelude/Diagnostics.jet")
         }
     }
     loop expected in WT_TOOL_SUBCOMMAND_LINTS {
-        if !dc_has(seen_default_warnings, expected) {
+        if !shared3.dc_has(seen_default_warnings, expected) {
             violations.push("stale WT_TOOL_SUBCOMMAND_LINTS entry `{expected}`: no longer an active default warning in Compiler/Prelude/Diagnostics.jet")
         }
     }
@@ -171,7 +173,7 @@ wt_default_warning_violations: fn(rows: [WtRow]) -> [String] {
 wt_tier_contract_violations: fn(rows: [WtRow]) -> [String] {
     ^violations: [String]{}
     loop row in rows {
-        if !dc_has(WT_VALID_TIERS, row.tier) {
+        if !shared3.dc_has(WT_VALID_TIERS, row.tier) {
             violations.push("{row.code} ({row.name}) has invalid tier `{row.tier}`")
         }
         if row.tier != ".Error" && row.severity != ".Lint" {
@@ -200,8 +202,8 @@ wt_row_by_code: fn(rows: [WtRow], code: String) -> WtRow? {
 }
 
 #Test("warning_tiers_only_audited_default_warnings_exist") {
-    guards_enter_root()
-    rows: wt_parse_rows(dc_read("Compiler/Prelude/Diagnostics.jet"))
+    repo_root.guards_enter_root()
+    rows: wt_parse_rows(shared3.dc_read("Compiler/Prelude/Diagnostics.jet"))
     assert(rows.len() > 100, "the typed diagnostic rows must be readable")
     assert_eq(wt_default_warning_violations(rows).join("\n"), "")
 
@@ -237,8 +239,8 @@ wt_row_by_code: fn(rows: [WtRow], code: String) -> WtRow? {
 }
 
 #Test("warning_tiers_every_lint_and_opt_in_row_has_complete_contract") {
-    guards_enter_root()
-    rows: wt_parse_rows(dc_read("Compiler/Prelude/Diagnostics.jet"))
+    repo_root.guards_enter_root()
+    rows: wt_parse_rows(shared3.dc_read("Compiler/Prelude/Diagnostics.jet"))
     assert_eq(wt_tier_contract_violations(rows).join("\n"), "")
 
     // Opt-in rows are explicitly verified rather than skipped.
@@ -251,7 +253,7 @@ wt_row_by_code: fn(rows: [WtRow], code: String) -> WtRow? {
             opt_in_codes.push(row.code.copy())
         }
     }
-    assert(dc_has(opt_in_codes, "L2404"), "L2404 (positional_bool_argument) must be checked on .OptIn")
+    assert(shared3.dc_has(opt_in_codes, "L2404"), "L2404 (positional_bool_argument) must be checked on .OptIn")
 
     // Negative check: a malformed .OptIn row without lint_name or .Lint severity must fail.
     bad_opt_in: [WtRow]{
@@ -269,3 +271,5 @@ wt_row_by_code: fn(rows: [WtRow], code: String) -> WtRow? {
     bad_violations: wt_tier_contract_violations(bad_opt_in)
     assert(bad_violations.len() >= 2, "malformed .OptIn row must produce contract violations")
 }
+
+shared3: module {}

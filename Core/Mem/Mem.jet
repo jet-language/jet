@@ -1001,14 +1001,14 @@ priv TableSlots: struct<E> {
         panic("mem.TableSlots.replace_at: missing backing buffer")
     }
 
-    with_at: fn<R>(self, index: Int, f: fn(E) -> R) -> R {
+    with_at: fn(self, index: Int) -> View<E> from self {
         if index < 0 || index >= self.count {
             panic("mem.TableSlots.with_at: index {index} is outside 0..<{self.count}")
         }
         if self.buf == .Val(buf) {
             #Raw("slot `index` holds a live value for the duration of this borrow") {
                 slot: buf.slot(index)
-                return f(slot.*)
+                return window<E, TableSlots<E>>(self, slot, 1)
             }
         }
         panic("mem.TableSlots.with_at: missing backing buffer")
@@ -1131,7 +1131,7 @@ priv TableSlots: struct<E> {
     if src.count == 0 { return TableSlots<E>.empty() }
     ^dst: TableSlots<E>.new(src.capacity(), src.index_words) ?? panic("mem.TableSlots.copy: allocation failed")
     loop i in 0..<src.count {
-        item: src.with_at<E>(i, fn(entry: E) -> E { entry.copy() })
+        item: src.with_at(i)[0].copy()
         _: dst.push(^^item)
     }
     loop j in 0..<src.index_words {
@@ -1140,86 +1140,40 @@ priv TableSlots: struct<E> {
     dst
 }
 
-// Backing LRU pointer-table storage for `#Memo` static cells:
-// `[mutex@0, count@8, capacity@16, entries@24, hits@32, misses@40]`.
-// All six fields have 8-byte size and alignment so layout preserves
-// declaration order. The pointer array lives on the global heap via
-// `alloc_raw`/`free_raw` so entries outlive any `#Context(allocator:)` block,
-// and all raw memory access stays inside `core.mem`.
-priv MemoCellStorage: struct {
-    mutex: I64,
-    count: I64,
-    capacity: I64,
-    entries: *U8,
-    hits: I64,
-    misses: I64,
+// Internal word storage for Core's locked static cells and their heap buffers.
+// Addresses are inert I64s at the compiler boundary. Only this kernel turns
+// them into pointers; the caller owns the layout and the initialized prefix.
+/// Caller guarantees: `base` names a live aligned array and `index` holds an initialized word
+priv __word_read: fn(base: I64, index: Int) -[Raw]> I64 {
+    __ptr_offset<I64>(from_addr<I64>(Int{base}), index).*
 }
 
-// Records a `#Memo` cache hit and promotes `entries[index]` to most-recently
-// used (`entries[0]`). Called while the static cell's mutex is held.
-#Builtin.Role(.MemoHitPromote) priv __memo_hit_promote: fn(cell: I64, index: I64) {
-    #Raw("`cell` is a live 48-byte static memo cell locked by the caller, and `index` lies in `0..<count`") {
-        p: from_addr<MemoCellStorage>(Int{cell})
-        p.*.hits = wrapping(p.*.hits + I64{1})
-        if index > I64{0} {
-            entries: p.*.entries.cast<I64>()
-            entry: __ptr_offset<I64>(entries, Int{index}).*
-            copy<I64>(__ptr_offset<I64>(entries, 1), entries, Int{index})
-            __ptr_write_uninit<I64>(entries, entry)
-        }
-    }
+/// Caller guarantees: `index` is writable in the live aligned array at `base`, with no value to drop
+priv __word_write: fn(base: I64, index: Int, value: I64) -[Raw]> {
+    __ptr_write_uninit<I64>(__ptr_offset<I64>(from_addr<I64>(Int{base}), index), value)
 }
 
-// Inserts `entry` at the MRU head (`entries[0]`) of the `#Memo` cell under its
-// fiber-aware mutex, growing the backing pointer array on the global heap when
-// full and returning any evicted tail entry pointer (`0` when none). If global
-// allocation refuses, returns `entry` unchanged so the caller drops and frees
-// it cleanly while still returning the computed result.
-#Builtin.Role(.MemoFileEntry) priv __memo_file_entry: fn(cell: I64, entry: I64, bound: I64) -> I64 {
-    base: Int{cell}
-    rt.cell_lock(base)
-    #Defer { rt.cell_unlock(base) }
-    ^evicted: I64{0}
-    #Raw("`cell` is a live 48-byte static memo cell held under its mutex, and `entries` came from `alloc_raw` when capacity > 0") {
-        p: from_addr<MemoCellStorage>(base)
-        count: p.*.count
-        capacity: p.*.capacity
-        if count == capacity {
-            grown: if capacity > I64{0} { wrapping(capacity * I64{2}) } else { I64{8} }
-            if alloc_raw(Int{grown} * 8, 8) == .Val(fresh_bytes) {
-                if count > I64{0} {
-                    old_bytes: p.*.entries
-                    copy<I64>(fresh_bytes.cast<I64>(), old_bytes.cast<I64>(), Int{count})
-                    free_raw(old_bytes)
-                }
-                p.*.capacity = grown
-                p.*.entries = fresh_bytes
-            } else {
-                return entry
-            }
-        }
-        entries: p.*.entries.cast<I64>()
-        if count > I64{0} {
-            copy<I64>(__ptr_offset<I64>(entries, 1), entries, Int{count})
-        }
-        __ptr_write_uninit<I64>(entries, entry)
-        next_count: wrapping(count + I64{1})
-        if bound > I64{0} && next_count > bound {
-            evicted = __ptr_offset<I64>(entries, Int{count}).*
-        } else {
-            p.*.count = next_count
-        }
-    }
-    evicted
+/// Caller guarantees: both ranges lie in the same live word array, the source is initialized and the destination writable
+priv __word_move: fn(base: I64, dst: Int, src: Int, count: Int) -[Raw]> {
+    words: from_addr<I64>(Int{base})
+    copy<I64>(__ptr_offset<I64>(words, dst), __ptr_offset<I64>(words, src), count)
 }
 
-// Releases a `#Memo` cell's detached `entries` pointer array after a test reset.
-#Builtin.Role(.MemoResetFree) priv __memo_reset_free: fn(entries: I64) {
-    if entries != I64{0} {
-        #Raw("`entries` came unchanged from `alloc_raw` in `__memo_file_entry` and is released once on test reset") {
-            free_raw(from_addr<U8>(Int{entries}))
-        }
+// A zero answer leaves the original allocation and all its words intact.
+/// Caller guarantees: `base` is zero for an empty buffer or an exclusively owned raw allocation with `count` initialized words
+priv __word_grow: fn(base: I64, count: Int, capacity: Int) -[Raw]> I64 {
+    if count < 0 || capacity <= count { return I64{0} }
+    fresh: alloc_raw(capacity * 8, 8) ?? return I64{0}
+    if count > 0 {
+        copy<I64>(fresh.cast<I64>(), from_addr<I64>(Int{base}), count)
     }
+    __word_free(base)
+    wrapping(I64{mem.address_of(fresh.*)})
+}
+
+/// Caller guarantees: `base` is zero or the start of a live raw allocation whose ownership ends here
+priv __word_free: fn(base: I64) -[Raw]> {
+    if base != I64{0} { free_raw(from_addr<U8>(Int{base})) }
 }
 
 // The hash-word helpers every Core open-addressing table over `TableSlots`
@@ -1612,29 +1566,5 @@ priv MemTestOwnedCloser: struct {
         h_fail: MemTestOwnedCloser{label: "{h_tag}-fail", counter_addr: h_addr}
         assert(RawTableBuf<MemTestOwnedCloser, MemTestCloser>.new(^^h_fail, -1, 0) == None)
         assert_eq(volatile_read(h_cnt), 3)
-    }
-}
-
-#Test("MemoCellStorage helpers grow, promote MRU hits, evict at bound, and reset cleanly") {
-    #Raw("the local MemoCellStorage stays live for the test and its backing entries array is released once") {
-        ^cell: MemoCellStorage{mutex: I64{0}, count: I64{0}, capacity: I64{0}, entries: from_addr<U8>(0), hits: I64{0}, misses: I64{0}}
-        cell_addr: wrapping(I64{mem.address_of(cell)})
-        assert_eq(__memo_file_entry(cell_addr, I64{10}, I64{2}), I64{0})
-        assert_eq(__memo_file_entry(cell_addr, I64{20}, I64{2}), I64{0})
-        assert_eq(cell.count, I64{2})
-        // Order is [20, 10]; promoting index 1 moves 10 to MRU head [10, 20].
-        __memo_hit_promote(cell_addr, I64{1})
-        assert_eq(cell.hits, I64{1})
-        // Filing 30 at bound 2 evicts LRU tail 20, leaving [30, 10].
-        assert_eq(__memo_file_entry(cell_addr, I64{30}, I64{2}), I64{20})
-        assert_eq(cell.count, I64{2})
-        // Unbounded filing grows past initial capacity 8 without losing entries.
-        loop i in 0..<10 {
-            assert_eq(__memo_file_entry(cell_addr, wrapping(I64{100 + i}), I64{-1}), I64{0})
-        }
-        assert_eq(cell.count, I64{12})
-        assert(cell.capacity >= I64{16})
-        entries_word: __ptr_offset<I64>(from_addr<I64>(Int{cell_addr}), 3).*
-        __memo_reset_free(entries_word)
     }
 }

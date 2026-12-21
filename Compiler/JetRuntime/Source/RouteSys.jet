@@ -15,7 +15,7 @@ sys_some: fn(some: I64, value: I64) -> I64 {
 }
 
 #Export(c) jet_sys_geteuid_raw: fn(some: I64) -> I64 {
-    sys_some(some, host_sys_geteuid())
+    sys_some(some, host_sys_call_geteuid(HOST_SYS_PROGRAM))
 }
 
 #Export(c) jet_sys_getgid_raw: fn(some: I64) -> I64 {
@@ -37,7 +37,7 @@ sys_some: fn(some: I64, value: I64) -> I64 {
 
 // getgroups(size, list): the kernel's count, or -1.
 sys_groups: fn(size: I64, list: I64) -> I64 {
-    count: host_sys_getgroups(size, list)
+    count: host_sys_getgroups(HostSysArray{address: list, count: size})
     if (count < I64{0}) { I64{-1} } else { count }
 }
 
@@ -91,7 +91,7 @@ sys_groups: fn(size: I64, list: I64) -> I64 {
     }
     host_fork_hold()
     alloc_fork_hold()
-    result: host_sys_fork()
+    result: host_sys_call_fork(HOST_SYS_PROGRAM)
     child: result == I64{0}
     alloc_fork_release()
     if (root != I64{0}) {
@@ -118,7 +118,7 @@ SYS_NSCD_GROUPS_MAX: I64{65536}
 sys_read_full: fn(fd: I64, at: I64, size: I64) -> I64 {
     ^got: I64{0}
     loop got < size {
-        count: host_sys_read(fd, wrapping(at + got), size - got)
+        count: host_sys_call_read(HostSysFd{number: fd}, HostSysBuffer{address: wrapping(at + got), length: size - got}, HOST_SYS_PROGRAM)
         if (count < I64{0}) { return count }
         if (count == I64{0}) { break }
         got += count
@@ -141,7 +141,7 @@ sys_nscd_initgroups: fn(user: I64, length: I64, found: I64) -> I64 {
         // EAFNOSUPPORT: musl reads the answer from /dev/null, not found.
         if (fd < I64{0}) { return if (fd == I64{-97}) { I64{0} } else { fd } }
         if (swapped || length >= I64{256}) {
-            ^_: host_sys_close(fd)
+            ^_: host_sys_call_close(HostSysFd{number: fd}, HOST_SYS_PROGRAM)
             return I64{0}
         }
         // sockaddr_un{AF_UNIX, "/var/run/nscd/socket"}: musl's 23 bytes.
@@ -150,10 +150,10 @@ sys_nscd_initgroups: fn(user: I64, length: I64, found: I64) -> I64 {
         net_store_uint(address, I64{2}, I64{1})
         path: rt_static_text("/var/run/nscd/socket")
         rt_text_bytes_copy(wrapping(address + I64{2}), rt_text_data(path), rt_text_len(path))
-        ^status: host_sys_connect(fd, address, I64{23})
+        ^status: host_sys_connect(HostSysFd{number: fd}, HostSysBytes{address: address, length: I64{23}})
         jet_rt_free(address, I64{24}, I64{8})
         if (status < I64{0}) {
-            ^_: host_sys_close(fd)
+            ^_: host_sys_call_close(HostSysFd{number: fd}, HOST_SYS_PROGRAM)
             // No nscd running (or none this user may reach): not found.
             if (status == I64{-13} || status == I64{-111} || status == I64{-2}) { return I64{0} }
             return status
@@ -165,10 +165,10 @@ sys_nscd_initgroups: fn(user: I64, length: I64, found: I64) -> I64 {
         net_store_uint(wrapping(request + I64{8}), I64{4}, length + I64{1})
         rt_text_bytes_copy(wrapping(request + I64{12}), user, length + I64{1})
         // MSG_NOSIGNAL.
-        status = host_sys_sendto(fd, request, length + I64{13}, I64{16384}, I64{0}, I64{0})
+        status = host_sys_sendto(HostSysFd{number: fd}, HostSysBytes{address: request, length: length + I64{13}}, I64{16384}, HostSysBytes{address: I64{0}, length: I64{0}})
         jet_rt_free(request, length + I64{13}, I64{4})
         if (status < I64{0}) {
-            ^_: host_sys_close(fd)
+            ^_: host_sys_call_close(HostSysFd{number: fd}, HOST_SYS_PROGRAM)
             return status
         }
         // {version, found, group count}.
@@ -180,22 +180,22 @@ sys_nscd_initgroups: fn(user: I64, length: I64, found: I64) -> I64 {
         count: net_i32(net_load_uint(wrapping(header + I64{8}), I64{4}))
         jet_rt_free(header, I64{12}, I64{4})
         if (status >= I64{0} && status < I64{12}) {
-            ^_: host_sys_close(fd)
+            ^_: host_sys_call_close(HostSysFd{number: fd}, HOST_SYS_PROGRAM)
             swapped = true
             skip
         }
         if (status < I64{0} || version != I64{2} || known == I64{0}) {
-            ^_: host_sys_close(fd)
+            ^_: host_sys_call_close(HostSysFd{number: fd}, HOST_SYS_PROGRAM)
             if (status < I64{0}) { return status }
             return if (version != I64{2}) { I64{-5} } else { I64{0} }
         }
         if (count < I64{0} || count > SYS_NSCD_GROUPS_MAX) {
-            ^_: host_sys_close(fd)
+            ^_: host_sys_call_close(HostSysFd{number: fd}, HOST_SYS_PROGRAM)
             return I64{-12}
         }
         groups: jet_rt_alloc(count * I64{4} + I64{4}, I64{4})
         status = sys_read_full(fd, groups, count * I64{4})
-        ^_: host_sys_close(fd)
+        ^_: host_sys_call_close(HostSysFd{number: fd}, HOST_SYS_PROGRAM)
         if (status < I64{0} || status < count * I64{4}) {
             jet_rt_free(groups, count * I64{4} + I64{4}, I64{4})
             return if (status < I64{0}) { status } else { I64{-5} }
@@ -370,7 +370,7 @@ sys_group_file: fn(user: I64, gid: I64, list: I64, look: I64, reader: I64, nscd:
         host_sample_fields(I64{-1}, left, available, value, errno)
         return
     }
-    result: if (n < I64{0}) { n } else { thread_setxid(I64{116}, n, list, I64{0}) }
+    result: if (n < I64{0}) { n } else { thread_setxid(I64{OS_SYS_SETGROUPS}, n, list, I64{0}) }
     jet_rt_free(list, SYS_NGROUPS_MAX * I64{4}, I64{4})
     host_sample_out(result, available, value, errno)
 }
@@ -382,7 +382,7 @@ sys_group_file: fn(user: I64, gid: I64, list: I64, look: I64, reader: I64, nscd:
         return
     }
     name: fd_c_fs_path(path)
-    result: host_sys_mknod(name, native & I64{4294967295} | I64{4096}, I64{0})
+    result: host_sys_call_mknod(HostSysPath{address: name}, native & I64{4294967295} | I64{4096}, I64{0})
     fd_c_fs_path_drop(name)
     host_sample_out(result, available, value, errno)
 }
@@ -399,7 +399,7 @@ sys_group_file: fn(user: I64, gid: I64, list: I64, look: I64, reader: I64, nscd:
         return
     }
     name: fd_c_fs_path(path)
-    result: host_sys_mknod(name, native_mode & I64{4294967295}, native_dev)
+    result: host_sys_call_mknod(HostSysPath{address: name}, native_mode & I64{4294967295}, native_dev)
     fd_c_fs_path_drop(name)
     host_sample_out(result, available, value, errno)
 }
@@ -427,7 +427,7 @@ sys_group_file: fn(user: I64, gid: I64, list: I64, look: I64, reader: I64, nscd:
     thread_zero(param, I64{8})
     kind: host_sys_sched_getscheduler(native)
     ^result: kind
-    if (result >= I64{0}) { result = host_sys_sched_getparam(native, param) }
+    if (result >= I64{0}) { result = host_sys_sched_getparam(native, HostSysOutput{address: param}) }
     // `param` owns an initialized struct sched_param; the caller lends the
     // tuple's Bool byte and three Int words.
     rt_text_put(available, I64{1})
@@ -456,7 +456,7 @@ sys_group_file: fn(user: I64, gid: I64, list: I64, look: I64, reader: I64, nscd:
     param: jet_rt_alloc(I64{8}, I64{8})
     thread_zero(param, I64{8})
     net_store_uint(param, I64{4}, native_priority & I64{4294967295})
-    result: host_sys_sched_setscheduler(native_pid, native_policy, param)
+    result: host_sys_sched_setscheduler(native_pid, native_policy, HostSysInput{address: param})
     jet_rt_free(param, I64{8}, I64{8})
     host_sample_out(result, available, value, errno)
 }
@@ -470,7 +470,7 @@ sys_group_file: fn(user: I64, gid: I64, list: I64, look: I64, reader: I64, nscd:
     }
     span: jet_rt_alloc(I64{16}, I64{8})
     thread_zero(span, I64{16})
-    result: host_sys_sched_rr_get_interval(native, span)
+    result: host_sys_sched_rr_get_interval(native, HostSysOutput{address: span})
     nanos: trap_word(span) * I64{1000000000} + trap_word(wrapping(span + I64{8}))
     jet_rt_free(span, I64{16}, I64{8})
     host_sample_out(if (result < I64{0}) { result } else { nanos }, available, value, errno)
@@ -489,7 +489,7 @@ sys_group_file: fn(user: I64, gid: I64, list: I64, look: I64, reader: I64, nscd:
     clock: if (native == I64{0}) { I64{2} } else { wrapping(wrapping(I64{0} - native - I64{1}) * I64{8} + I64{2}) }
     span: jet_rt_alloc(I64{16}, I64{8})
     thread_zero(span, I64{16})
-    ^result: host_sys_clock_gettime(clock, span)
+    ^result: host_sys_clock_gettime(clock, HostSysOutput{address: span}, HOST_SYS_PROGRAM)
     if (result == I64{-22} && native != I64{0}) { result = I64{-3} }
     nanos: trap_word(span) * I64{1000000000} + trap_word(wrapping(span + I64{8}))
     jet_rt_free(span, I64{16}, I64{8})
@@ -508,7 +508,7 @@ sys_group_file: fn(user: I64, gid: I64, list: I64, look: I64, reader: I64, nscd:
     thread_zero(span, I64{16})
     net_store_uint(span, I64{8}, seconds)
     net_store_uint(wrapping(span + I64{8}), I64{8}, native - seconds * I64{1000000000})
-    result: host_sys_clock_settime(I64{0}, span)
+    result: host_sys_clock_settime(I64{0}, HostSysInput{address: span})
     jet_rt_free(span, I64{16}, I64{8})
     host_sample_out(result, available, value, errno)
 }
@@ -523,9 +523,9 @@ sys_group_file: fn(user: I64, gid: I64, list: I64, look: I64, reader: I64, nscd:
     ids: jet_rt_alloc(I64{16}, I64{8})
     thread_zero(ids, I64{16})
     result: if (native == I64{1}) {
-        host_sys_getresgid(ids, wrapping(ids + I64{4}), wrapping(ids + I64{8}))
+        host_sys_getresgid(HostSysOutput{address: ids}, HostSysOutput{address: wrapping(ids + I64{4})}, HostSysOutput{address: wrapping(ids + I64{8})})
     } else {
-        host_sys_getresuid(ids, wrapping(ids + I64{4}), wrapping(ids + I64{8}))
+        host_sys_getresuid(HostSysOutput{address: ids}, HostSysOutput{address: wrapping(ids + I64{4})}, HostSysOutput{address: wrapping(ids + I64{8})})
     }
     real_id: net_load_uint(ids, I64{4})
     effective_id: net_load_uint(wrapping(ids + I64{4}), I64{4})
@@ -560,7 +560,7 @@ sys_group_file: fn(user: I64, gid: I64, list: I64, look: I64, reader: I64, nscd:
     if (jet_scheduler_native_propagate() != I64{0}) {
         return
     }
-    number: if (native_group == I64{1}) { I64{119} } else { I64{117} }
+    number: if (native_group == I64{1}) { I64{OS_SYS_SETRESGID} } else { I64{OS_SYS_SETRESUID} }
     mask: I64{4294967295}
     host_sample_out(thread_setxid(number, native_real & mask, native_effective & mask, native_saved & mask), available, value, errno)
 }
@@ -572,7 +572,7 @@ sys_group_file: fn(user: I64, gid: I64, list: I64, look: I64, reader: I64, nscd:
 #Export(c) jet_sys_loadavg_raw: fn(available: I64, count: I64, first: I64, second: I64, third: I64) {
     info: jet_rt_alloc(I64{112}, I64{8})
     thread_zero(info, I64{112})
-    result: host_sys_sysinfo(info)
+    result: host_sys_sysinfo(HostSysOutput{address: info})
     // `info` owns the initialized struct sysinfo; the caller lends the tuple's
     // Bool byte, Int word and three Float words.
     rt_text_put(available, I64{1})
@@ -597,7 +597,7 @@ sys_load_bits: fn(info: I64, result: I64, offset: I64) -> I64 {
 #Export(c) jet_sys_times_raw: fn(available: I64, user: I64, system: I64, child_user: I64, child_system: I64, elapsed: I64, ticks: I64) {
     buffer: jet_rt_alloc(I64{32}, I64{8})
     thread_zero(buffer, I64{32})
-    now: host_sys_times(buffer)
+    now: host_sys_times(HostSysOutput{address: buffer}, HOST_SYS_PROGRAM)
     // `buffer` owns an initialized struct tms; the caller lends the tuple's
     // Bool byte and six Int words.
     rt_text_put(available, I64{1})
@@ -630,7 +630,7 @@ sys_load_bits: fn(info: I64, result: I64, offset: I64) -> I64 {
     name: fd_c_fs_path(path)
     scratch: jet_rt_alloc(I64{128}, I64{8})
     cell: stat_cell()
-    stat_res: stat_facts(cell, host_sys_stat(name, cell), scratch)
+    stat_res: stat_facts(cell, host_sys_stat(HostSysPath{address: name}, HostSysOutput{address: cell}), scratch)
     mode: rt_text_word(wrapping(scratch + I64{16}))
     jet_rt_free(scratch, I64{128}, I64{8})
     if (stat_res < I64{0}) {
@@ -643,7 +643,7 @@ sys_load_bits: fn(info: I64, result: I64, offset: I64) -> I64 {
         jet_rt_string_builder_finish_into(error, host_errno_cause(I64{20}))
         return I64{0}
     }
-    acc: host_sys_access(name, I64{1})
+    acc: host_sys_call_access(HostSysPath{address: name}, I64{1})
     fd_c_fs_path_drop(name)
     if (acc < I64{0}) {
         jet_rt_string_builder_finish_into(error, host_errno_cause(-acc))

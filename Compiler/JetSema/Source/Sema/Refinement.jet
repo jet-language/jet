@@ -25,52 +25,27 @@
 // decision is core.predicate's `prove`, the same Predicate structure every
 // other reader takes; this file only spells the expressions for it.
 use {
-    jet_foundation.[
-        ASTTables,
-        AccessConvention,
-        BinOp,
-        Diagnostic,
-        ExprField,
-        ExprNode,
-        InternerDelta,
-        ModuleID,
-        NameTable,
-        Span,
-        SymbolKind,
-        TIntegerRange,
-        TComptimeValue,
-        TPredicateOrigin,
-        TPredicateRule,
-        TypeID,
-        types_intern_syntax,
-        types_view,
-    ]
+    foundation: jet_foundation.common
     predicate: core.predicate
+}
+use {
+    declarations_mod: jet_foundation.declarations_mod
+    names_mod: jet_foundation.names
+    types: jet_foundation.types
 }
 
 // One field of the value being built: its name and the expression written
 // for it (a defaulted field's default).
-SemaRefinementField: struct {
+Field3: struct {
     name: String,
-    value: ExprNode,
-}
-
-// A condition that holds while `within` is checked (`if`, `switch`, or a
-// function's `#Requires`): a construction or write inside the span reads it as a
-// fact. When `owner` is non-empty, the condition comes from that function's
-// `#Requires` and holds only while every variable it names still resolves to an
-// immutable parameter of that owner.
-SemaRefinementGuard: struct {
-    condition: ExprNode,
-    within: Span,
-    owner: String{""},
+    value: foundation.ExprNode,
 }
 
 // The `#Check` rules of the type `ty` names, as the module that declares it
 // published them; empty for a type without any.
-sema_refinement_rules_of: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, ty: TypeID, module_identity: ModuleID) -> [SemaCheckRule] {
-    ^rules: [SemaCheckRule]{}
-    row: sema_type_resolve_nominal_row(^type_delta, graph, ty, module_identity) ?? return rules
+rules_of: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, ty: foundation.TypeID, module_identity: names_mod.ModuleID) -> [shared3.CheckRule] {
+    ^rules: [shared3.CheckRule]{}
+    row: shared3.type_resolve_nominal_row(^type_delta, graph, ty, module_identity) ?? return rules
     if graph.modules[row.module_index].check_rules.len() == 0 { return rules }
     name: graph.modules[row.module_index].nominals[row.row].symbol.name
     loop rule in graph.modules[row.module_index].check_rules {
@@ -82,175 +57,34 @@ sema_refinement_rules_of: fn(type_delta: ^[InternerDelta], graph: SemaRegistrati
 // The rules the struct `ty` names publishes, as its checked declaration
 // does (TTypeDef.predicates): its `#Check` rules, then one Range rule per
 // `Int(lo..hi)` field.
-sema_refinement_predicates_of: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, ty: TypeID, module_identity: ModuleID) -> [TPredicateRule] {
-    row: sema_type_resolve_nominal_row(^type_delta, graph, ty, module_identity) ?? return [TPredicateRule]{}
-    sema_refinement_predicates_at(type_delta, graph, row)
-}
-
-// The Range rule a `distinct Int(lo..hi)` declaration publishes.
-sema_distinct_range_predicate: fn(lo: Int, hi: Int) -> TPredicateRule {
-    TPredicateRule{origin: TPredicateOrigin.Range, site: "", path: "", message: "must be from {lo} to {hi}", source: "self >= {lo} && self <= {hi}"}
-}
-
-// The integer range of a field type: `Int(lo..hi)`, `Int(lo..hi)?`, a
-// `distinct Int(lo..hi)` nominal (or optional thereof), or a tagged wrapper
-// around any of them.
-sema_refinement_field_range: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, ty: TypeID, caller: Int) -> TIntegerRange? {
-    if types_view(graph.interner, type_delta, ty) == {
-        .InlineRange(_, lo, hi) -> Val(TIntegerRange{lo: lo, hi: hi})
-        .Option(inner) -> sema_refinement_field_range(^type_delta, graph, inner, caller)
-        .Tagged(_, inner) -> sema_refinement_field_range(^type_delta, graph, inner, caller)
-        .Named(_) -> {
-            target: sema_type_resolve_nominal_row_at(^type_delta, graph, ty, caller) ?? return None
-            if graph.modules[target.module_index].nominals[target.row].kind == SemaRegistrationNominalKind.Distinct {
-                if sema_scope_nominal_distinct(graph, target.module_index, target.row) == .Val(distinct_def) {
-                    if distinct_def.range == .Val(bounds) {
-                        return Val(TIntegerRange{lo: bounds.lo, hi: bounds.hi})
-                    }
-                }
-            }
-            None
-        }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
-    }
-}
-
-// The rules the nominal at `row` publishes (sema_refinement_predicates_of).
-sema_refinement_predicates_at: fn(type_delta: [InternerDelta], graph: SemaRegistrationGraph, row: SemaRegistrationRowRef) -> [TPredicateRule] {
-    nominal: graph.modules[row.module_index].nominals[row.row]
-    if nominal.kind == SemaRegistrationNominalKind.Distinct {
-        if sema_scope_nominal_distinct(graph, row.module_index, row.row) == .Val(distinct_def) {
-            if distinct_def.range == .Val(bounds) {
-                return [TPredicateRule]{sema_distinct_range_predicate(bounds.lo, bounds.hi)}
-            }
-        }
-        return [TPredicateRule]{}
-    }
-    ^delta: type_delta.copy()
-    ^range_fields: [{name: String, lo: Int, hi: Int}]{}
-    loop field in nominal.fields {
-        if !field.computed {
-            if sema_refinement_field_range(^delta, graph, field.ty, row.module_index) == .Val(bounds) {
-                range_fields.push({name: field.symbol.name.copy(), lo: bounds.lo, hi: bounds.hi})
-            }
-        }
-    }
-    sema_predicate_rules(graph.modules[row.module_index].check_rules, nominal.symbol.name, range_fields)
-}
-
-// The nominal row a TypeInfo record `info` describes: the declaration its
-// `module` declares under its `path` (sema_comptime_reflection_type_info
-// writes both). None for a builtin number's record, which no declaration
-// writes, and for a value that is no TypeInfo record.
-sema_refinement_reflected_row: fn(graph: SemaRegistrationGraph, info: TComptimeValue) -> SemaRegistrationRowRef? {
-    fields: if info == .Struct(_, values) { values } else { return None }
-    ^module_path: String?{None}
-    ^type_path: String?{None}
-    loop field in fields {
-        if field.value == .String(text) {
-            if field.name == "module" { module_path = Val(text.copy()) }
-            if field.name == "path" { type_path = Val(text.copy()) }
-        }
-    }
-    wanted_module: module_path ?? return None
-    wanted_path: type_path ?? return None
-    loop module_index in 0..<graph.modules.len() {
-        registered: graph.modules[module_index]
-        if registered.module_path != wanted_module { skip }
-        loop row in 0..<registered.nominals.len() {
-            if sema_name_type_path(graph.interner.names, registered.module_path, registered.program.items, registered.nominals[row].symbol.name) == wanted_path {
-                return Val(SemaRegistrationRowRef{module_index: module_index, row: row})
-            }
-        }
-    }
-    None
-}
-
-// The rules of type `name` as its checked declaration publishes them
-// (TTypeDef.predicates): each of its `#Check` rules among `checks`, then
-// one Range rule per field of `range_fields` (a field name and its
-// `Int(lo..hi)` bounds). A Range rule reads its field by its path from the
-// value, so it is written on the type (`site` `""`) and reported at the
-// field.
-sema_predicate_rules: fn(checks: [SemaCheckRule], name: String, range_fields: [{name: String, lo: Int, hi: Int}]) -> [TPredicateRule] {
-    ^out: [TPredicateRule]{}
-    loop rule in checks {
-        if rule.type_name != name { skip }
-        out.push(TPredicateRule{origin: TPredicateOrigin.Check, site: rule.site.copy(), path: rule.path.copy(), message: rule.message.copy(), source: rule.source.copy()})
-    }
-    loop field in range_fields {
-        out.push(TPredicateRule{origin: TPredicateOrigin.Range, site: "", path: field.name.copy(), message: "must be from {field.lo} to {field.hi}", source: ".{field.name} >= {field.lo} && .{field.name} <= {field.hi}"})
-    }
-    out
-}
-
-// A published rule as core.predicate's PredicateInfo, the one value every
-// reader of a rule takes.
-sema_predicate_info: fn(rule: TPredicateRule) -> predicate.PredicateInfo {
-    origin: if rule.origin == {
-        .Check -> predicate.PredicateOrigin.Check
-        .Range -> predicate.PredicateOrigin.Range
-        .Pre -> predicate.PredicateOrigin.Pre
-        .Post -> predicate.PredicateOrigin.Post
-    }
-    predicate.PredicateInfo.of(origin, rule.site, rule.path, rule.message, rule.source)
-}
-
-sema_predicate_infos: fn(rules: [TPredicateRule]) -> [predicate.PredicateInfo] {
-    [loop rule in rules { sema_predicate_info(rule) }]
-}
-
-// A function's `#Requires` or `#Ensures` clause `condition` as the rule it
-// publishes (FnBody.predicates): its canonical spelling, each parameter (and
-// `result`) a name the rule captures.
-sema_contract_predicate: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, origin: TPredicateOrigin, condition: ExprNode, message: String) -> TPredicateRule {
-    TPredicateRule{origin: origin, site: "", path: "", message: message.copy(), source: sema_predicate_source(ast_names, tables, own, condition, "")}
+predicates_of: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, ty: foundation.TypeID, module_identity: names_mod.ModuleID) -> [foundation.TPredicateRule] {
+    row: shared3.type_resolve_nominal_row(^type_delta, graph, ty, module_identity) ?? return [foundation.TPredicateRule]{}
+    shared3.predicates_at(type_delta, graph, row)
 }
 
 // The JSON Schema members (comma-joined, no braces) `rules` give the
 // property `field`, or the object itself for `""` (core.predicate
 // json_schema_field); `""` for none.
-sema_predicate_json_members: fn(rules: [TPredicateRule], field: String, list_items: Bool{false}) -> String {
+predicate_json_members: fn(rules: [foundation.TPredicateRule], field: String, list_items: Bool{false}) -> String {
     if rules.len() == 0 { return "" }
-    predicate.json_schema_field(sema_predicate_infos(rules), field, list_items)
-}
-
-// The interval `rules` leave the Int field `field` (core.predicate
-// int_domain): a value that exists satisfies them, so every read of the
-// field is inside it. None when no rule bounds the field on either side.
-sema_refinement_interval: fn(rules: [predicate.PredicateInfo], field: String) -> TIntegerRange? {
-    if rules.len() == 0 { return None }
-    domain: predicate.int_domain(rules, field, Int.MIN, Int.MAX)
-    if domain.low == Int.MIN && domain.high == Int.MAX { return None }
-    Val(TIntegerRange{lo: domain.low, hi: domain.high})
-}
-
-// The interval `rules` leave `self` (as published on a `distinct Int(lo..hi)`
-// type) via core.predicate `int_domain`.
-sema_refinement_self_interval: fn(rules: [TPredicateRule]) -> TIntegerRange? {
-    if rules.len() == 0 { return None }
-    opened: [loop rule in rules {
-        info: sema_predicate_info(rule)
-        predicate.PredicateInfo{origin: info.origin, site: info.site.copy(), path: info.path.copy(), message: info.message.copy(), expr: info.expr.opened("")}
-    }]
-    sema_refinement_interval(opened, "self")
+    predicate.json_schema_field(shared3.predicate_infos(rules), field, list_items)
 }
 
 // The range the type rules `rules` (`#Check` and Range) leave the Int field
 // `field` inside `low` to `high` inclusive (core.predicate int_domain):
 // what property testgen draws the field from.
-sema_predicate_int_domain: fn(rules: [TPredicateRule], field: String, low: Int, high: Int) -> {low: Int, high: Int} {
+predicate_int_domain: fn(rules: [foundation.TPredicateRule], field: String, low: Int, high: Int) -> {low: Int, high: Int} {
     if rules.len() == 0 { return {low: low, high: high} }
-    predicate.int_domain(sema_predicate_infos(rules), field, low, high)
+    predicate.int_domain(shared3.predicate_infos(rules), field, low, high)
 }
 
 // Whether the conjuncts of `expr` from node `index` are each an integer
 // bound `.<field> op n` (or `n op .<field>`, op `==`, `<`, `<=`, `>` or
 // `>=`) on one of `int_fields`: the rules int_domain keeps whole, so a value
 // drawn inside the domain satisfies them.
-sema_predicate_bounds_only: fn(expr: predicate.PredicateExpr, index: Int, int_fields: [String]) -> Bool {
+predicate_bounds_only: fn(expr: predicate.PredicateExpr, index: Int, int_fields: [String]) -> Bool {
     node: expr.nodes[index]
-    if node.kind == .And { return sema_predicate_bounds_only(expr, node.left, int_fields) && sema_predicate_bounds_only(expr, node.right, int_fields) }
+    if node.kind == .And { return predicate_bounds_only(expr, node.left, int_fields) && predicate_bounds_only(expr, node.right, int_fields) }
     if node.kind != .Compare || node.text == "!=" { return false }
     left: expr.nodes[node.left]
     right: expr.nodes[node.right]
@@ -259,89 +93,16 @@ sema_predicate_bounds_only: fn(expr: predicate.PredicateExpr, index: Int, int_fi
     false
 }
 
-// Why property testgen can't draw values of the struct `name` whose `#Check`
-// rules are `rules`, or None when it can. Testgen draws each `Int` or
-// `Int(lo..hi)` field inside the range the rules leave it, so it draws the
-// struct when every rule is integer bounds on those fields
-// (`int_fields`, each with the range its type draws from) and no field's
-// range is empty.
-sema_predicate_testgen_refusal: fn(rules: [TPredicateRule], name: String, int_fields: [{name: String, low: Int, high: Int}]) -> String? {
-    names: [loop field in int_fields { field.name.copy() }]
-    loop rule in sema_predicate_infos(rules) {
-        if !sema_predicate_bounds_only(rule.expr, rule.expr.root, names) {
-            return Val("`{name}` checks `{rule.source()}`, which is not integer bounds on its `Int` fields, the only checks a generated value is drawn within")
-        }
-    }
-    loop field in int_fields {
-        domain: sema_predicate_int_domain(rules, field.name, field.low, field.high)
-        if domain.low > domain.high { return Val("no `{name}.{field.name}` satisfies the checks of `{name}`") }
-    }
-    None
-}
-
 // The guards whose `within` span holds `span`, outermost first.
-sema_refinement_guards_at: fn(guards: [SemaRefinementGuard], span: Span) -> [SemaRefinementGuard] {
+guards_at: fn(guards: [shared3.Guard], span: foundation.Span) -> [shared3.Guard] {
     [loop guard in guards {
         if span.start < guard.within.start || span.end > guard.within.end { skip }
         guard.copy()
     }]
 }
 
-// E2434 or E2435 at the construction `T{…}` at `span`, checked as type
-// `ty`, with its written `fields`. A Core or compiler-internal generated
-// body skips the proof (it validates what it builds); one a package's
-// marker wrote is proved like written code.
-sema_refinement_check_construction: fn(type_delta: ^[InternerDelta], tables: ASTTables, ty: TypeID, fields: [ExprField], span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
-    if check.context.compiler_generated && !check.context.generated_by_package { return }
-    rules: sema_refinement_rules_of(^type_delta, program.registration_graph, ty, environment.module_identity)
-    if rules.len() == 0 { return }
-    // A `...base` spread supplies the fields it doesn't write; the prover
-    // knows nothing of them, so the rules over them stay unproved.
-    ast_names: program.registration_graph.interner.names
-    bindings: [loop field in fields {
-        name: sema_name_text(program, check.context, field.name)
-        if name == "..." { skip }
-        predicate.PredicateBinding{field: name, value: sema_refinement_expr(ast_names, tables, check.tables_own, field.value)}
-    }]
-    known: sema_refinement_known_guards(^type_delta, ast_names, tables, check.tables_own, span, bindings, program, environment, check)
-    outcome: sema_refinement_construct(rules, bindings, known)
-    if outcome.verdict == {
-        .Proved -> {}
-        .Unproved -> check.diagnostics.push(sema_refinement_unproved_construction(rules[outcome.rule], span))
-        .Refuted -> check.diagnostics.push(sema_refinement_refuted(rules[outcome.rule], span))
-    }
-}
-
-// E2433 or E2435 at the field write `<receiver>.<field> = value` (`op` a
-// compound write's operator) at `span`, whose receiver checked as type
-// `receiver_type`. A compound write's new value reads the old one, which
-// the prover doesn't know, so each rule over the field is unproved.
-sema_refinement_check_write: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver_type: TypeID, field: String, op: BinOp?, value: ExprNode, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
-    if check.context.compiler_generated && !check.context.generated_by_package { return }
-    rules: sema_refinement_rules_of(^type_delta, program.registration_graph, receiver_type, environment.module_identity)
-    if rules.len() == 0 { return }
-    if op != None {
-        loop rule in rules {
-            if sema_refinement_roots(sema_refinement_rule(rule)).contains(field) {
-                check.diagnostics.push(sema_refinement_unproved_write(rule, field, span))
-                return
-            }
-        }
-        return
-    }
-    ast_names: program.registration_graph.interner.names
-    bindings: [predicate.PredicateBinding]{predicate.PredicateBinding{field: field.copy(), value: sema_refinement_expr(ast_names, tables, check.tables_own, value)}}
-    known: sema_refinement_known_guards(^type_delta, ast_names, tables, check.tables_own, span, bindings, program, environment, check)
-    outcome: sema_refinement_assign(rules, field, bindings, known)
-    if outcome.verdict == {
-        .Proved -> {}
-        .Unproved -> check.diagnostics.push(sema_refinement_unproved_write(rules[outcome.rule], field, span))
-        .Refuted -> check.diagnostics.push(sema_refinement_refuted(rules[outcome.rule], span))
-    }
-}
-
 // What the checker makes of a construction or a field write.
-SemaRefinementVerdict: enum {
+Verdict2: enum {
     // Every rule holds: no check runs.
     Proved,
     // The prover can't show the rule holds.
@@ -351,54 +112,47 @@ SemaRefinementVerdict: enum {
 }
 
 // A verdict and the index of the rule it names (-1 for `Proved`).
-SemaRefinementOutcome: struct {
-    verdict: SemaRefinementVerdict,
+Outcome: struct {
+    verdict: Verdict2,
     rule: Int,
 }
 
 // `rules` (every rule of the type being built) against a value whose
 // fields are `bindings`, where each predicate in `known` holds (enclosing
 // `if`/`switch`/`#Requires` guards and in-scope binding type invariants).
-sema_refinement_construct: fn(rules: [SemaCheckRule], bindings: [predicate.PredicateBinding], known: [predicate.PredicateExpr]) -> SemaRefinementOutcome {
+construct2: fn(rules: [shared3.CheckRule], bindings: [predicate.PredicateBinding], known: [predicate.PredicateExpr]) -> Outcome {
     ^unproved: -1
     loop index in 0..<rules.len() {
-        if predicate.prove(sema_refinement_rule(rules[index]), bindings, known) == {
+        if predicate.prove(shared3.rule3(rules[index]), bindings, known) == {
             .Holds -> {}
-            .Fails -> return SemaRefinementOutcome{verdict: .Refuted, rule: index}
+            .Fails -> return Outcome{verdict: .Refuted, rule: index}
             .Unknown -> if unproved < 0 { unproved = index }
         }
     }
-    if unproved >= 0 { return SemaRefinementOutcome{verdict: .Unproved, rule: unproved} }
-    SemaRefinementOutcome{verdict: .Proved, rule: -1}
+    if unproved >= 0 { return Outcome{verdict: .Unproved, rule: unproved} }
+    Outcome{verdict: .Proved, rule: -1}
 }
 
 // The write `place.<field> = value` against `rules`: each rule that reads
 // `field` must read nothing else and be proved of `value`.
-sema_refinement_assign: fn(rules: [SemaCheckRule], field: String, bindings: [predicate.PredicateBinding], known: [predicate.PredicateExpr]) -> SemaRefinementOutcome {
+assign2: fn(rules: [shared3.CheckRule], field: String, bindings: [predicate.PredicateBinding], known: [predicate.PredicateExpr]) -> Outcome {
     loop index in 0..<rules.len() {
-        expr: sema_refinement_rule(rules[index])
-        roots: sema_refinement_roots(expr)
+        expr: shared3.rule3(rules[index])
+        roots: shared3.roots2(expr)
         if !roots.contains(field) { skip }
-        if roots.len() != 1 { return SemaRefinementOutcome{verdict: .Unproved, rule: index} }
+        if roots.len() != 1 { return Outcome{verdict: .Unproved, rule: index} }
         if predicate.prove(expr, bindings, known) == {
             .Holds -> {}
-            .Fails -> return SemaRefinementOutcome{verdict: .Refuted, rule: index}
-            .Unknown -> return SemaRefinementOutcome{verdict: .Unproved, rule: index}
+            .Fails -> return Outcome{verdict: .Refuted, rule: index}
+            .Unknown -> return Outcome{verdict: .Unproved, rule: index}
         }
     }
-    SemaRefinementOutcome{verdict: .Proved, rule: -1}
-}
-
-// The rule over the whole value: a field's rule is rebased onto its field.
-sema_refinement_rule: fn(rule: SemaCheckRule) -> predicate.PredicateExpr {
-    relative: predicate.lift(rule.source, "", None)
-    if rule.site == "" { return relative }
-    relative.rebased(rule.site)
+    Outcome{verdict: .Proved, rule: -1}
 }
 
 // Whether `segment` is a lowercase/underscore identifier segment (a local,
 // parameter, or field name, never an enum variant or literal).
-sema_refinement_is_ident_segment: fn(segment: String) -> Bool {
+is_ident_segment: fn(segment: String) -> Bool {
     bytes: segment.bytes()
     if bytes.len() == 0 { return false }
     first: bytes[0]
@@ -416,7 +170,7 @@ sema_refinement_is_ident_segment: fn(segment: String) -> Bool {
 // (`age.raw()`, `other.age.raw()`) into structured Capture/Path nodes so
 // core.predicate `prove` can relate them to parameter invariants and `#Requires`
 // guards.
-sema_refinement_normalize_expr: fn(expr: predicate.PredicateExpr) -> predicate.PredicateExpr {
+normalize_expr: fn(expr: predicate.PredicateExpr) -> predicate.PredicateExpr {
     ^nodes: [predicate.PredicateNode]{}
     loop node in expr.nodes {
         ^moved: node.copy()
@@ -425,7 +179,7 @@ sema_refinement_normalize_expr: fn(expr: predicate.PredicateExpr) -> predicate.P
             parts: stripped.split(".").to_list()
             ^valid: parts.len() >= 1
             loop part in parts {
-                if !sema_refinement_is_ident_segment(part) {
+                if !is_ident_segment(part) {
                     valid = false
                     break
                 }
@@ -445,42 +199,45 @@ sema_refinement_normalize_expr: fn(expr: predicate.PredicateExpr) -> predicate.P
     predicate.PredicateExpr{nodes: nodes, root: expr.root}
 }
 
-sema_refinement_expr: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode) -> predicate.PredicateExpr {
-    sema_refinement_normalize_expr(predicate.lift(sema_predicate_source(ast_names, tables, own, expr, ""), "", None))
+expr6: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode) -> predicate.PredicateExpr {
+    normalize_expr(predicate.lift(shared3.predicate_source(ast_names, tables, own, expr, ""), "", None))
 }
 
-// Local or parameter root names referenced by a normalized PredicateExpr.
-sema_refinement_collect_var_roots: fn(expr: predicate.PredicateExpr, out: ^[String]) {
+// Resolve predicate spellings once at the boundary. Subsequent membership
+// and shadow checks use scope rows, preserving first-reference order.
+collect_var_roots: fn(expr: predicate.PredicateExpr, scopes: shared3.ScopeTable, out: ^[Int]) -> Bool {
+    ^resolved: true
     loop node in expr.nodes {
+        ^index: Int?{None}
         if node.kind == .Capture {
-            if !out.contains(node.text) { out.push(node.text.copy()) }
+            index = shared3.scope_resolve_index(scopes, node.text)
         } else if node.kind == .Path && node.text.starts_with("$") {
             rest: node.text.slice(1, node.text.len())
-            parts: rest.split(".").to_list()
-            if parts.len() > 0 && parts[0] != "" && !out.contains(parts[0]) {
-                out.push(parts[0].copy())
-            }
-        }
+            root: if rest.split_once(".") == .Val(cut) { cut.before } else { rest }
+            if root == "" { skip }
+            index = shared3.scope_resolve_index(scopes, root)
+        } else { skip }
+        if index == .Val(row) {
+            if !out.contains(row) { out.push(row) }
+        } else { resolved = false }
     }
+    resolved
 }
 
-// True when every variable referenced by a `#Requires` guard still resolves to an
-// immutable parameter of `owner` (not mutated and not shadowed).
-sema_refinement_pre_guard_valid: fn(expr: predicate.PredicateExpr, owner: String, scopes: SemaScopeTable) -> Bool {
-    ^roots: [String]{}
-    sema_refinement_collect_var_roots(expr, ^roots)
-    loop name in roots {
-        index: sema_scope_resolve_index(scopes, name) ?? return false
+// True when every resolved variable referenced by a `#Requires` guard is
+// still an immutable parameter of `owner` (not mutated and not shadowed).
+pre_guard_valid: fn(roots: [Int], owner: String, scopes: shared3.ScopeTable) -> Bool {
+    loop index in roots {
         binding: scopes.bindings[index]
-        if binding.mutable || binding.access == AccessConvention.Write { return false }
-        if binding.symbol.kind != SymbolKind.Parameter || binding.symbol.owner != Val(owner) { return false }
+        if binding.mutable || binding.access == foundation.AccessConvention.Write { return false }
+        if binding.symbol.kind != types.SymbolKind.Parameter || binding.symbol.owner != Val(owner) { return false }
     }
     true
 }
 
 // Rewrites `Capture("self")` in a `distinct` type's Range predicate to
 // `Capture(var_name)` so `prove` opens it onto `$var_name`.
-sema_refinement_rebind_self: fn(expr: predicate.PredicateExpr, var_name: String) -> predicate.PredicateExpr {
+rebind_self: fn(expr: predicate.PredicateExpr, var_name: String) -> predicate.PredicateExpr {
     ^nodes: [predicate.PredicateNode]{}
     loop node in expr.nodes {
         ^moved: node.copy()
@@ -490,10 +247,10 @@ sema_refinement_rebind_self: fn(expr: predicate.PredicateExpr, var_name: String)
     predicate.PredicateExpr{nodes: nodes, root: expr.root}
 }
 
-sema_refinement_field_is_optional: fn(graph: SemaRegistrationGraph, type_delta: [InternerDelta], ty: TypeID) -> Bool {
-    if types_view(graph.interner, type_delta, ty) == {
+field_is_optional: fn(graph: shared3.RegistrationGraph, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
+    if foundation.types_view(graph.interner, type_delta, ty) == {
         .Option(_) -> true
-        .Tagged(_, inner) -> sema_refinement_field_is_optional(graph, type_delta, inner)
+        .Tagged(_, inner) -> field_is_optional(graph, type_delta, inner)
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
 }
@@ -501,33 +258,33 @@ sema_refinement_field_is_optional: fn(graph: SemaRegistrationGraph, type_delta: 
 // Appends the invariants guaranteed by `var_name`'s declared type `ty`:
 // `Int(lo..hi)` bounds, `distinct Int(lo..hi)` Range predicates, and struct
 // `#Check` / non-optional `Range` predicates rebased onto `$var_name`.
-sema_refinement_binding_guards: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_identity: ModuleID, var_name: String, ty: TypeID, out: ^[predicate.PredicateExpr]) {
-    if types_view(graph.interner, type_delta, ty) == {
-        .Tagged(_, inner) -> sema_refinement_binding_guards(^type_delta, graph, module_identity, var_name, inner, ^out)
+binding_guards: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_identity: names_mod.ModuleID, var_name: String, ty: foundation.TypeID, out: ^[predicate.PredicateExpr]) {
+    if foundation.types_view(graph.interner, type_delta, ty) == {
+        .Tagged(_, inner) -> binding_guards(^type_delta, graph, module_identity, var_name, inner, ^out)
         .InlineRange(_, lo, hi) -> out.push(predicate.lift("{var_name} >= {lo} && {var_name} <= {hi}", "", None))
         .Named(_) -> {
-            row: sema_type_resolve_nominal_row(^type_delta, graph, ty, module_identity) ?? return
+            row: shared3.type_resolve_nominal_row(^type_delta, graph, ty, module_identity) ?? return
             nominal: graph.modules[row.module_index].nominals[row.row]
-            type_rules: sema_refinement_predicates_at(type_delta, graph, row)
-            if nominal.kind == SemaRegistrationNominalKind.Distinct {
+            type_rules: shared3.predicates_at(type_delta, graph, row)
+            if nominal.kind == shared3.RegistrationNominalKind.Distinct {
                 loop rule in type_rules {
-                    out.push(sema_refinement_rebind_self(sema_predicate_info(rule).expr, var_name))
+                    out.push(rebind_self(shared3.predicate_info(rule).expr, var_name))
                 }
                 return
             }
-            if nominal.kind == SemaRegistrationNominalKind.Struct {
+            if nominal.kind == shared3.RegistrationNominalKind.Struct {
                 loop rule in type_rules {
                     if rule.origin == .Range && rule.path != "" {
                         ^optional: false
                         loop field in nominal.fields {
-                            if field.symbol.name == rule.path && sema_refinement_field_is_optional(graph, type_delta, field.ty) {
+                            if field.symbol.name == rule.path && field_is_optional(graph, type_delta, field.ty) {
                                 optional = true
                                 break
                             }
                         }
                         if optional { skip }
                     }
-                    out.push(sema_predicate_info(rule).expr.rebased("${var_name}"))
+                    out.push(shared3.predicate_info(rule).expr.rebased("${var_name}"))
                 }
             }
         }
@@ -538,30 +295,273 @@ sema_refinement_binding_guards: fn(type_delta: ^[InternerDelta], graph: SemaRegi
 // All facts known at `span`: enclosing `if`/`switch`/`#Requires` guards plus the
 // type invariants (`InlineRange`, `distinct` Range, struct `#Check`/`Range`)
 // of every in-scope parameter or local referenced by `bindings` or those guards.
-sema_refinement_known_guards: fn(type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, span: Span, bindings: [predicate.PredicateBinding], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> [predicate.PredicateExpr] {
+known_guards: fn(type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, span: foundation.Span, bindings: [predicate.PredicateBinding], program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck) -> [predicate.PredicateExpr] {
     ^known: [predicate.PredicateExpr]{}
-    ^vars: [String]{}
-    loop binding in bindings { sema_refinement_collect_var_roots(binding.value, ^vars) }
-    loop guard in sema_refinement_guards_at(check.context.refinement_guards, span) {
-        lifted: sema_refinement_expr(ast_names, tables, own, guard.condition)
-        if guard.owner != "" && !sema_refinement_pre_guard_valid(lifted, guard.owner, check.scopes) { skip }
-        sema_refinement_collect_var_roots(lifted, ^vars)
+    ^vars: [Int]{}
+    loop binding in bindings { ^_: collect_var_roots(binding.value, check.scopes, ^vars) }
+    loop guard in guards_at(check.context.refinement_guards, span) {
+        lifted: expr6(ast_names, tables, own, guard.condition)
+        ^roots: [Int]{}
+        resolved: collect_var_roots(lifted, check.scopes, ^roots)
+        if guard.owner != "" && (!resolved || !pre_guard_valid(roots, guard.owner, check.scopes)) { skip }
+        loop index in roots { if !vars.contains(index) { vars.push(index) } }
         known.push(lifted)
     }
-    loop var_name in vars {
-        index: sema_scope_resolve_index(check.scopes, var_name) ?? skip
+    loop index in vars {
         binding: check.scopes.bindings[index]
-        if binding.symbol.kind != SymbolKind.Parameter && binding.symbol.kind != SymbolKind.Local { skip }
-        if binding.symbol.ty == .Val(written_ty) {
-            ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, written_ty)
-            sema_refinement_binding_guards(^type_delta, program.registration_graph, environment.module_identity, var_name, ty_id, ^known)
+        if binding.symbol.kind != types.SymbolKind.Parameter && binding.symbol.kind != types.SymbolKind.Local { skip }
+        if !foundation.type_is_none(binding.symbol.ty) {
+            binding_guards(^type_delta, program.registration_graph, environment.module_identity, binding.symbol.name, binding.symbol.ty, ^known)
         }
     }
     known
 }
 
+// E2434: a construction the prover can't show keeps `rule`.
+unproved_construction: fn(rule: shared3.CheckRule, span: foundation.Span) -> foundation.Diagnostic {
+    shared3.error2("E2434", span, "this `{rule.type_name}` may break its check `{shared3.rule_text(rule)}`", "a `{rule.type_name}` satisfies its `#Check` rules wherever it exists, and the compiler can't prove this one does: it proves literals, values built under an `if` that implies the rule, and fields that imply it", "build it under a condition that implies the rule (`if <condition> {{ {rule.type_name}{{…}} }}`), or decode it, which runs the checks and reports every failing field")
+}
+
+// E2435: a construction or write the prover shows breaks `rule`.
+refuted2: fn(rule: shared3.CheckRule, span: foundation.Span) -> foundation.Diagnostic {
+    shared3.error2("E2435", span, "this `{rule.type_name}` breaks its check `{shared3.rule_text(rule)}`: {rule.message}", "a `{rule.type_name}` satisfies its `#Check` rules wherever it exists, and these values never satisfy this one", "change the values so `{shared3.rule_text(rule)}` holds")
+}
+
+shared3: module {
+// A condition that holds while `within` is checked (`if`, `switch`, or a
+// function's `#Requires`): a construction or write inside the span reads it as a
+// fact. When `owner` is non-empty, the condition comes from that function's
+// `#Requires` and holds only while every variable it names still resolves to an
+// immutable parameter of that owner.
+Guard: struct {
+    condition: foundation.ExprNode,
+    within: foundation.Span,
+    owner: String{""},
+}
+
+// The Range rule a `distinct Int(lo..hi)` declaration publishes.
+distinct_range_predicate: fn(lo: Int, hi: Int) -> foundation.TPredicateRule {
+    foundation.TPredicateRule{origin: declarations_mod.TPredicateOrigin.Range, site: "", path: "", message: "must be from {lo} to {hi}", source: "self >= {lo} && self <= {hi}"}
+}
+
+// The integer range of a field type: `Int(lo..hi)`, `Int(lo..hi)?`, a
+// `distinct Int(lo..hi)` nominal (or optional thereof), or a tagged wrapper
+// around any of them.
+field_range: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, ty: foundation.TypeID, caller: Int) -> declarations_mod.TIntegerRange? {
+    if foundation.types_view(graph.interner, type_delta, ty) == {
+        .InlineRange(_, lo, hi) -> Val(declarations_mod.TIntegerRange{lo: lo, hi: hi})
+        .Option(inner) -> field_range(^type_delta, graph, inner, caller)
+        .Tagged(_, inner) -> field_range(^type_delta, graph, inner, caller)
+        .Named(_) -> {
+            target: type_resolve_nominal_row_at(^type_delta, graph, ty, caller) ?? return None
+            if graph.modules[target.module_index].nominals[target.row].kind == RegistrationNominalKind.Distinct {
+                if scope_nominal_distinct(graph, target.module_index, target.row) == .Val(distinct_def) {
+                    if distinct_def.range == .Val(bounds) {
+                        return Val(declarations_mod.TIntegerRange{lo: bounds.lo, hi: bounds.hi})
+                    }
+                }
+            }
+            None
+        }
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
+    }
+}
+
+// The rules the nominal at `row` publishes (sema_refinement_predicates_of).
+predicates_at: fn(type_delta: [foundation.InternerDelta], graph: RegistrationGraph, row: RegistrationRowRef) -> [foundation.TPredicateRule] {
+    nominal: graph.modules[row.module_index].nominals[row.row]
+    if nominal.kind == RegistrationNominalKind.Distinct {
+        if scope_nominal_distinct(graph, row.module_index, row.row) == .Val(distinct_def) {
+            if distinct_def.range == .Val(bounds) {
+                return [foundation.TPredicateRule]{distinct_range_predicate(bounds.lo, bounds.hi)}
+            }
+        }
+        return [foundation.TPredicateRule]{}
+    }
+    ^delta: type_delta.copy()
+    ^range_fields: [{name: String, lo: Int, hi: Int}]{}
+    loop field in nominal.fields {
+        if !field.computed {
+            if field_range(^delta, graph, field.ty, row.module_index) == .Val(bounds) {
+                range_fields.push({name: field.symbol.name.copy(), lo: bounds.lo, hi: bounds.hi})
+            }
+        }
+    }
+    predicate_rules(graph.modules[row.module_index].check_rules, nominal.symbol.name, range_fields)
+}
+
+// The nominal row a TypeInfo record `info` describes: the declaration its
+// `module` declares under its `path` (sema_comptime_reflection_type_info
+// writes both). None for a builtin number's record, which no declaration
+// writes, and for a value that is no TypeInfo record.
+reflected_row: fn(graph: RegistrationGraph, info: foundation.TComptimeValue) -> RegistrationRowRef? {
+    fields: if info == .Struct(_, values) { values } else { return None }
+    ^module_path: String?{None}
+    ^type_path: String?{None}
+    loop field in fields {
+        if field.value == .String(text) {
+            if field.name == "module" { module_path = Val(text.copy()) }
+            if field.name == "path" { type_path = Val(text.copy()) }
+        }
+    }
+    wanted_module: module_path ?? return None
+    wanted_path: type_path ?? return None
+    loop module_index in 0..<graph.modules.len() {
+        registered: graph.modules[module_index]
+        if registered.module_path != wanted_module { skip }
+        loop row in 0..<registered.nominals.len() {
+            if name_type_path(graph.interner.names, registered.module_path, registered.program.items, registered.nominals[row].symbol.name) == wanted_path {
+                return Val(RegistrationRowRef{module_index: module_index, row: row})
+            }
+        }
+    }
+    None
+}
+
+// The rules of type `name` as its checked declaration publishes them
+// (TTypeDef.predicates): each of its `#Check` rules among `checks`, then
+// one Range rule per field of `range_fields` (a field name and its
+// `Int(lo..hi)` bounds). A Range rule reads its field by its path from the
+// value, so it is written on the type (`site` `""`) and reported at the
+// field.
+predicate_rules: fn(checks: [CheckRule], name: String, range_fields: [{name: String, lo: Int, hi: Int}]) -> [foundation.TPredicateRule] {
+    ^out: [foundation.TPredicateRule]{}
+    loop rule in checks {
+        if rule.type_name != name { skip }
+        out.push(foundation.TPredicateRule{origin: declarations_mod.TPredicateOrigin.Check, site: rule.site.copy(), path: rule.path.copy(), message: rule.message.copy(), source: rule.source.copy()})
+    }
+    loop field in range_fields {
+        out.push(foundation.TPredicateRule{origin: declarations_mod.TPredicateOrigin.Range, site: "", path: field.name.copy(), message: "must be from {field.lo} to {field.hi}", source: ".{field.name} >= {field.lo} && .{field.name} <= {field.hi}"})
+    }
+    out
+}
+
+// A published rule as core.predicate's PredicateInfo, the one value every
+// reader of a rule takes.
+predicate_info: fn(rule: foundation.TPredicateRule) -> predicate.PredicateInfo {
+    origin: if rule.origin == {
+        .Check -> predicate.PredicateOrigin.Check
+        .Range -> predicate.PredicateOrigin.Range
+        .Pre -> predicate.PredicateOrigin.Pre
+        .Post -> predicate.PredicateOrigin.Post
+    }
+    predicate.PredicateInfo.of(origin, rule.site, rule.path, rule.message, rule.source)
+}
+
+predicate_infos: fn(rules: [foundation.TPredicateRule]) -> [predicate.PredicateInfo] {
+    [loop rule in rules { predicate_info(rule) }]
+}
+
+// A function's `#Requires` or `#Ensures` clause `condition` as the rule it
+// publishes (FnBody.predicates): its canonical spelling, each parameter (and
+// `result`) a name the rule captures.
+contract_predicate: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, origin: declarations_mod.TPredicateOrigin, condition: foundation.ExprNode, message: String) -> foundation.TPredicateRule {
+    foundation.TPredicateRule{origin: origin, site: "", path: "", message: message.copy(), source: predicate_source(ast_names, tables, own, condition, "")}
+}
+
+// The interval `rules` leave the Int field `field` (core.predicate
+// int_domain): a value that exists satisfies them, so every read of the
+// field is inside it. None when no rule bounds the field on either side.
+interval2: fn(rules: [predicate.PredicateInfo], field: String) -> declarations_mod.TIntegerRange? {
+    if rules.len() == 0 { return None }
+    domain: predicate.int_domain(rules, field, Int.MIN, Int.MAX)
+    if domain.low == Int.MIN && domain.high == Int.MAX { return None }
+    Val(declarations_mod.TIntegerRange{lo: domain.low, hi: domain.high})
+}
+
+// The interval `rules` leave `self` (as published on a `distinct Int(lo..hi)`
+// type) via core.predicate `int_domain`.
+self_interval: fn(rules: [foundation.TPredicateRule]) -> declarations_mod.TIntegerRange? {
+    if rules.len() == 0 { return None }
+    opened: [loop rule in rules {
+        info: predicate_info(rule)
+        predicate.PredicateInfo{origin: info.origin, site: info.site.copy(), path: info.path.copy(), message: info.message.copy(), expr: info.expr.opened("")}
+    }]
+    interval2(opened, "self")
+}
+
+// Why property testgen can't draw values of the struct `name` whose `#Check`
+// rules are `rules`, or None when it can. Testgen draws each `Int` or
+// `Int(lo..hi)` field inside the range the rules leave it, so it draws the
+// struct when every rule is integer bounds on those fields
+// (`int_fields`, each with the range its type draws from) and no field's
+// range is empty.
+predicate_testgen_refusal: fn(rules: [foundation.TPredicateRule], name: String, int_fields: [{name: String, low: Int, high: Int}]) -> String? {
+    names: [loop field in int_fields { field.name.copy() }]
+    loop rule in predicate_infos(rules) {
+        if !predicate_bounds_only(rule.expr, rule.expr.root, names) {
+            return Val("`{name}` checks `{rule.source()}`, which is not integer bounds on its `Int` fields, the only checks a generated value is drawn within")
+        }
+    }
+    loop field in int_fields {
+        domain: predicate_int_domain(rules, field.name, field.low, field.high)
+        if domain.low > domain.high { return Val("no `{name}.{field.name}` satisfies the checks of `{name}`") }
+    }
+    None
+}
+
+// E2434 or E2435 at the construction `T{…}` at `span`, checked as type
+// `ty`, with its written `fields`. A Core or compiler-internal generated
+// body skips the proof (it validates what it builds); one a package's
+// marker wrote is proved like written code.
+check_construction: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, ty: foundation.TypeID, fields: [foundation.ExprField], span: foundation.Span, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) {
+    if check.context.compiler_generated && !check.context.generated_by_package { return }
+    rules: rules_of(^type_delta, program.registration_graph, ty, environment.module_identity)
+    if rules.len() == 0 { return }
+    // A `...base` spread supplies the fields it doesn't write; the prover
+    // knows nothing of them, so the rules over them stay unproved.
+    ast_names: program.registration_graph.interner.names
+    bindings: [loop field in fields {
+        name: name_text2(program, check.context, field.name)
+        if name == "..." { skip }
+        predicate.PredicateBinding{field: name, value: expr6(ast_names, tables, check.tables_own, field.value)}
+    }]
+    known: known_guards(^type_delta, ast_names, tables, check.tables_own, span, bindings, program, environment, check)
+    outcome: construct2(rules, bindings, known)
+    if outcome.verdict == {
+        .Proved -> {}
+        .Unproved -> check.diagnostics.push(unproved_construction(rules[outcome.rule], span))
+        .Refuted -> check.diagnostics.push(refuted2(rules[outcome.rule], span))
+    }
+}
+
+// E2433 or E2435 at the field write `<receiver>.<field> = value` (`op` a
+// compound write's operator) at `span`, whose receiver checked as type
+// `receiver_type`. A compound write's new value reads the old one, which
+// the prover doesn't know, so each rule over the field is unproved.
+check_write: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, receiver_type: foundation.TypeID, field: String, op: foundation.BinOp?, value: foundation.ExprNode, span: foundation.Span, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) {
+    if check.context.compiler_generated && !check.context.generated_by_package { return }
+    rules: rules_of(^type_delta, program.registration_graph, receiver_type, environment.module_identity)
+    if rules.len() == 0 { return }
+    if op != None {
+        loop rule in rules {
+            if roots2(rule3(rule)).contains(field) {
+                check.diagnostics.push(unproved_write(rule, field, span))
+                return
+            }
+        }
+        return
+    }
+    ast_names: program.registration_graph.interner.names
+    bindings: [predicate.PredicateBinding]{predicate.PredicateBinding{field: field.copy(), value: expr6(ast_names, tables, check.tables_own, value)}}
+    known: known_guards(^type_delta, ast_names, tables, check.tables_own, span, bindings, program, environment, check)
+    outcome: assign2(rules, field, bindings, known)
+    if outcome.verdict == {
+        .Proved -> {}
+        .Unproved -> check.diagnostics.push(unproved_write(rules[outcome.rule], field, span))
+        .Refuted -> check.diagnostics.push(refuted2(rules[outcome.rule], span))
+    }
+}
+
+// The rule over the whole value: a field's rule is rebased onto its field.
+rule3: fn(rule: CheckRule) -> predicate.PredicateExpr {
+    relative: predicate.lift(rule.source, "", None)
+    if rule.site == "" { return relative }
+    relative.rebased(rule.site)
+}
+
 // The top-level fields `expr` reads.
-sema_refinement_roots: fn(expr: predicate.PredicateExpr) -> [String] {
+roots2: fn(expr: predicate.PredicateExpr) -> [String] {
     ^roots: [String]{}
     loop path in expr.paths() {
         parts: path.split(".").to_list()
@@ -574,22 +574,13 @@ sema_refinement_roots: fn(expr: predicate.PredicateExpr) -> [String] {
 // ---------------------------------------------------------------------------
 // Diagnostics.
 
-// E2434: a construction the prover can't show keeps `rule`.
-sema_refinement_unproved_construction: fn(rule: SemaCheckRule, span: Span) -> Diagnostic {
-    sema_error("E2434", span, "this `{rule.type_name}` may break its check `{sema_refinement_rule_text(rule)}`", "a `{rule.type_name}` satisfies its `#Check` rules wherever it exists, and the compiler can't prove this one does: it proves literals, values built under an `if` that implies the rule, and fields that imply it", "build it under a condition that implies the rule (`if <condition> {{ {rule.type_name}{{…}} }}`), or decode it, which runs the checks and reports every failing field")
-}
-
 // E2433: a field write the prover can't show keeps `rule`.
-sema_refinement_unproved_write: fn(rule: SemaCheckRule, field: String, span: Span) -> Diagnostic {
-    sema_error("E2433", span, "writing `{field}` may break `{rule.type_name}`'s check `{sema_refinement_rule_text(rule)}`", "a `{rule.type_name}` satisfies its `#Check` rules wherever it exists; a write to one field keeps only the rules over that field alone that the compiler proves of the new value", "build the whole new value, as `{rule.type_name}{{…, {field}: …}}`, under a condition that implies the rule")
-}
-
-// E2435: a construction or write the prover shows breaks `rule`.
-sema_refinement_refuted: fn(rule: SemaCheckRule, span: Span) -> Diagnostic {
-    sema_error("E2435", span, "this `{rule.type_name}` breaks its check `{sema_refinement_rule_text(rule)}`: {rule.message}", "a `{rule.type_name}` satisfies its `#Check` rules wherever it exists, and these values never satisfy this one", "change the values so `{sema_refinement_rule_text(rule)}` holds")
+unproved_write: fn(rule: CheckRule, field: String, span: foundation.Span) -> foundation.Diagnostic {
+    error2("E2433", span, "writing `{field}` may break `{rule.type_name}`'s check `{rule_text(rule)}`", "a `{rule.type_name}` satisfies its `#Check` rules wherever it exists; a write to one field keeps only the rules over that field alone that the compiler proves of the new value", "build the whole new value, as `{rule.type_name}{{…, {field}: …}}`, under a condition that implies the rule")
 }
 
 // The rule as the reader wrote it, a field's rule on its field.
-sema_refinement_rule_text: fn(rule: SemaCheckRule) -> String {
-    sema_refinement_rule(rule).source()
+rule_text: fn(rule: CheckRule) -> String {
+    rule3(rule).source()
+}
 }

@@ -1,0 +1,68 @@
+// A coat check gives each parcel a position and a seal. Copying a ticket
+// keeps both numbers. Copying the store gives future tickets a new issuer.
+Ticket: struct<T> {
+    priv position: Int,
+    priv issuer: U64,
+}
+
+Parcel: struct<T> {
+    priv seal: U64,
+    priv item: T?,
+}
+
+TicketStore: struct<T> {
+    priv origin: Lineage<T>,
+    priv parcels: [Parcel<T>],
+
+    new: fn() -> TicketStore<T> {
+        TicketStore<T>{origin: Lineage<T>.new(), parcels: [Parcel<T>]{}}
+    }
+
+    issue: fn(^self, item: ^^T) -> Ticket<T> {
+        ticket: Ticket<T>{position: self.parcels.len(), issuer: self.origin.value()}
+        self.parcels.push(Parcel<T>{seal: ticket.issuer, item: Val(item)})
+        ticket
+    }
+
+    priv accepts: fn(self, ticket: Ticket<T>) -> Bool {
+        if ticket.position < 0 || ticket.position >= self.parcels.len() { return false }
+        self.parcels[ticket.position].seal == ticket.issuer
+    }
+
+    lookup: fn(self, ticket: Ticket<T>) -> T? {
+        if !self.accepts(ticket) { return None }
+        if self.parcels[ticket.position].item == .Val(found) { Val(found.copy()) } else { None }
+    }
+
+    // Never reuse a position: an old ticket must not claim a later parcel.
+    remove: fn(^self, ticket: Ticket<T>) {
+        if self.accepts(ticket) { self.parcels[ticket.position].item = None }
+    }
+}
+
+priv show: fn(store: TicketStore<String>, ticket: Ticket<String>) -> String {
+    store.lookup(ticket) ?? "missing"
+}
+
+example: fn() -> String {
+    ^left: TicketStore<String>.new()
+    coat: left.issue("coat")
+    duplicate: coat.copy()
+    ^right: left.copy()
+    shared: "copied ticket: {show(left, duplicate)} here, {show(right, duplicate)} in the copy"
+
+    // Same position, different issuers. A foreign ticket cannot remove either parcel.
+    hat: left.issue("hat")
+    bag: right.issue("bag")
+    left.remove(bag)
+    right.remove(hat)
+    local: "new tickets: {show(left, hat)} and {show(right, bag)}"
+    foreign: "wrong store: {show(left, bag)} and {show(right, hat)}"
+
+    left.remove(coat)
+    _: left.issue("scarf")
+    removed: "after removal: {show(left, duplicate)} here, {show(right, duplicate)} in the copy"
+    "{shared}\n{local}\n{foreign}\n{removed}"
+}
+
+run: fn() { print(example()) }

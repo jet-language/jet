@@ -21,36 +21,152 @@
 // drops the tag), but not one a constant makes. IR Lint follows the values
 // computed from these after the build and after each pass (Lint.jet
 // ir_lint_timing).
-use jet_foundation.[BodyIfCond, BodyPlace, body_stmt, body_type_id, FnBody, Span, BinOp, Type, type_kind, type_syntax, TYPE_ID_BOOL, TypeID]
+use foundation: jet_foundation.common
+use body: jet_foundation.body
 
+priv ir_fix_expr_in: fn(m: shared3.Module, p: shared3.Program, b: ^shared3.Builder, function: foundation.FnBody, expression: Int, slot: Int) {
+    if function.fixed_tags.len() == 0 || b.instance.names.len() > 0 {
+        return
+    }
+    id: body.type_id(function.tree, expression)
+    if b.fixed_ids.has_key(id.id) {
+        shared3.fix_slot(m, ^b, slot)
+        return
+    }
+    if shared3.body_node2(p, b, expression).kind == .Index(base, _, kind, _, _, _) {
+        if (kind != .List && kind != .FixedListProof) || base <= shared3.FIRST_NODE_ID {
+            return
+        }
+        if fixed_element(m, p, function.fixed_tags, body.type_id(function.tree, base)) {
+            shared3.fix_slot(m, ^b, slot)
+        }
+    }
+}
+
+// Whether `ty` is a list (tagged or not) whose elements are fixed.
+fixed_element: fn(m: shared3.Module, p: shared3.Program, fixed_tags: [String], ty: foundation.TypeID) -> Bool {
+    if shared3.type_view2(m, p, ty) == {
+        .Tagged(_, inner) -> return fixed_element(m, p, fixed_tags, inner)
+        .List(element) -> return shared3.fixed_type(m, p, fixed_tags, element)
+        .FixedList(element, _) -> return shared3.fixed_type(m, p, fixed_tags, element)
+        .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return false
+    }
+}
+
+// The Bool an arm of a masked branch runs under: `test` (`!test` when
+// `negate`) and-ed with the enclosing mask.
+mask_arm: fn(m: shared3.Module, b: ^shared3.Builder, test: Int, negate: Bool) -> Int {
+    ^value: test
+    if negate {
+        value = shared3.temp_like(m, ^b, test)
+        shared3.emit2(^b.f, shared3.Op2.Not, value, test, -1, -1, b.line)
+    }
+    if b.mask < 0 { return value }
+    both: shared3.temp_like(m, ^b, test)
+    shared3.emit2(^b.f, shared3.Op2.BitAnd, both, value, b.mask, shared3.OVERFLOW_WRAP, b.line)
+    both
+}
+
+// `chosen` where the Bool `test` holds, else `other`, with no jump. The two
+// share one type row.
+mask_select: fn(m: shared3.Module, b: ^shared3.Builder, test: Int, chosen: Int, other: Int, span: foundation.Span) -> Int {
+    kind: shared3.kind_of(m, b, other)
+    if kind != .Word && kind != .Bool {
+        return shared3.fail_slot(^b, span, "a masked branch selects a {shared3.kind_name(kind)} value; only a fixed-width integer or a Bool can be masked")
+    }
+    if b.f.slot_type[chosen] != b.f.slot_type[other] {
+        return shared3.fail_slot(^b, span, "a masked branch selects between two types")
+    }
+    ^mask: test
+    if kind == .Word {
+        bit: shared3.copy_word(m, ^b, test, b.f.slot_type[other])
+        one: shared3.const_like(m, ^b, other, 1)
+        low: shared3.temp_like(m, ^b, other)
+        shared3.emit2(^b.f, shared3.Op2.BitAnd, low, bit, one, shared3.OVERFLOW_WRAP, b.line)
+        zero: shared3.const_like(m, ^b, other, 0)
+        mask = shared3.temp_like(m, ^b, other)
+        shared3.emit2(^b.f, shared3.Op2.Sub, mask, zero, low, shared3.OVERFLOW_WRAP, b.line)
+    }
+    differ: shared3.temp_like(m, ^b, other)
+    shared3.emit2(^b.f, shared3.Op2.BitXor, differ, chosen, other, shared3.OVERFLOW_WRAP, b.line)
+    kept: shared3.temp_like(m, ^b, other)
+    shared3.emit2(^b.f, shared3.Op2.BitAnd, kept, differ, mask, shared3.OVERFLOW_WRAP, b.line)
+    result: shared3.temp_like(m, ^b, other)
+    shared3.emit2(^b.f, shared3.Op2.BitXor, result, other, kept, shared3.OVERFLOW_WRAP, b.line)
+    result
+}
+
+// The test of a masked branch: a plain Bool. Sema masks no pattern test.
+mask_test: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, condition: foundation.IfCond, span: foundation.Span) -> Int {
+    if condition == .Plain(value) {
+        b.f.masked.push(shared3.source_line_of(p, shared3.name2(m, b.f.source_file), span.start) ?? b.line)
+        return shared3.expr2(^m, p, ^b, value)
+    }
+    shared3.fail_slot(^b, span, "a masked branch tests a pattern")
+}
+
+// Early returns from masked branches. Sema masks an `if` with no else whose
+// arms return (JetSema Taint.jet sema_taint_settle_exits) when everything the
+// return would skip is total too. Such a function keeps two variables from
+// its start: `live` (no masked return has run yet) and the value the first
+// masked return chose. A masked return keeps its value where its arm's Bool
+// and `live` hold, then clears `live` there. The code after it still runs:
+// in every loop of the function (its body may run again after one), every
+// assignment also keeps its old value where `live` is false. Every return
+// of the function gives the chosen value where `live` is false.
+priv ir_tree_has_masked_return: fn(p: shared3.Program, b: shared3.Builder, tree: foundation.Tree) -> Bool {
+    loop statement in tree.wide_stmts {
+        if statement == .If(_, then_body, _, _, span) {
+            if then_body.len() > 0 && shared3.masked_branch(p, b, span) {
+                last: body.stmt2(tree, then_body[then_body.len() - 1])
+                if last == .Return(_, _) { return true }
+            }
+        }
+    }
+    false
+}
+
+// The Bool the code being built runs under: the arm's mask and-ed with
+// `live` once a masked return may have run, read where it is used.
+masked_now: fn(m: shared3.Module, b: ^shared3.Builder) -> Int {
+    live: b.live
+    mask: b.mask
+    if live < 0 || !b.exiting { return mask }
+    if mask < 0 { return live }
+    both: shared3.temp_like(m, ^b, live)
+    shared3.emit2(^b.f, shared3.Op2.BitAnd, both, mask, live, shared3.OVERFLOW_WRAP, b.line)
+    both
+}
+
+shared3: module {
 // Which types of the checked body's type table are fixed (IRBuilder.fixed_ids).
 // An instance's types are its own, so it marks none.
-ir_fixed_types: fn(m: IRModule, p: IRProgram, b: ^IRBuilder, function: FnBody) {
+fixed_types: fn(m: Module, p: Program, b: ^Builder, function: foundation.FnBody) {
     if function.fixed_tags.len() == 0 || b.instance.names.len() > 0 {
         return
     }
     loop row in function.tree.expr_types {
         if b.fixed_ids.has_key(row.ty.id) { skip }
-        if ir_tid_kind(m, p, row.ty) == .Tagged && ir_fixed_type(m, p, function.fixed_tags, row.ty) {
+        if tid_kind(m, p, row.ty) == .Tagged && fixed_type(m, p, function.fixed_tags, row.ty) {
             b.fixed_ids[row.ty.id] = true
         }
     }
 }
 
 // Whether `ty` carries one of `fixed_tags` on its own value.
-ir_fixed_type: fn(m: IRModule, p: IRProgram, fixed_tags: [String], ty: TypeID) -> Bool {
-    if ir_type_view(m, p, ty) == .Tagged(marker, inner) {
+fixed_type: fn(m: Module, p: Program, fixed_tags: [String], ty: foundation.TypeID) -> Bool {
+    if type_view2(m, p, ty) == .Tagged(marker, inner) {
         if marker == .User(name) {
             if fixed_tags.contains(name) { return true }
         }
-        return ir_fixed_type(m, p, fixed_tags, inner)
+        return fixed_type(m, p, fixed_tags, inner)
     }
     false
 }
 
 // Marks `slot` fixed when it is a scalar and the instruction just built did
 // not make it a constant.
-ir_fix_slot: fn(m: IRModule, b: ^IRBuilder, slot: Int) {
+fix_slot: fn(m: Module, b: ^Builder, slot: Int) {
     kind: m.types[b.f.slot_type[slot]].kind
     if kind != .Word && kind != .Bool && kind != .Char {
         return
@@ -64,281 +180,168 @@ ir_fix_slot: fn(m: IRModule, b: ^IRBuilder, slot: Int) {
 
 // Marks `slot`, the value of node `expression`, when the node's checked
 // type is fixed or the node reads an element of a list of fixed elements.
-ir_fix_expr: fn(m: IRModule, p: IRProgram, b: ^IRBuilder, expression: Int, slot: Int) {
-    if slot < 0 || expression <= IR_FIRST_NODE_ID {
+fix_expr: fn(m: Module, p: Program, b: ^Builder, expression: Int, slot: Int) {
+    if slot < 0 || expression <= FIRST_NODE_ID {
         return
     }
     row: b.row.copy()
-    ir_fix_expr_in(m, p, ^b, ir_builder_body(p, row)[0], expression, slot)
-}
-
-priv ir_fix_expr_in: fn(m: IRModule, p: IRProgram, b: ^IRBuilder, function: FnBody, expression: Int, slot: Int) {
-    if function.fixed_tags.len() == 0 || b.instance.names.len() > 0 {
-        return
-    }
-    id: body_type_id(function.tree, expression)
-    if b.fixed_ids.has_key(id.id) {
-        ir_fix_slot(m, ^b, slot)
-        return
-    }
-    if ir_body_node(p, b, expression).kind == .Index(base, _, kind, _, _, _) {
-        if (kind != .List && kind != .FixedListProof) || base <= IR_FIRST_NODE_ID {
-            return
-        }
-        if ir_fixed_element(m, p, function.fixed_tags, body_type_id(function.tree, base)) {
-            ir_fix_slot(m, ^b, slot)
-        }
-    }
-}
-
-// Whether `ty` is a list (tagged or not) whose elements are fixed.
-ir_fixed_element: fn(m: IRModule, p: IRProgram, fixed_tags: [String], ty: TypeID) -> Bool {
-    if ir_type_view(m, p, ty) == {
-        .Tagged(_, inner) -> return ir_fixed_element(m, p, fixed_tags, inner)
-        .List(element) -> return ir_fixed_type(m, p, fixed_tags, element)
-        .FixedList(element, _) -> return ir_fixed_type(m, p, fixed_tags, element)
-        .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return false
-    }
+    ir_fix_expr_in(m, p, ^b, builder_body(p, row)[0], expression, slot)
 }
 
 // Whether the branch at `span` of the function being built is masked.
-ir_masked_branch: fn(p: IRProgram, b: IRBuilder, span: Span) -> Bool {
-    loop masked in ir_builder_body(p, b.row)[0].masked {
+masked_branch: fn(p: Program, b: Builder, span: foundation.Span) -> Bool {
+    loop masked in builder_body(p, b.row)[0].masked {
         if masked.start == span.start && masked.end == span.end { return true }
     }
     false
 }
 
-// The Bool an arm of a masked branch runs under: `test` (`!test` when
-// `negate`) and-ed with the enclosing mask.
-ir_mask_arm: fn(m: IRModule, b: ^IRBuilder, test: Int, negate: Bool) -> Int {
-    ^value: test
-    if negate {
-        value = ir_temp_like(m, ^b, test)
-        ir_emit(^b.f, IROp.Not, value, test, -1, -1, b.line)
-    }
-    if b.mask < 0 { return value }
-    both: ir_temp_like(m, ^b, test)
-    ir_emit(^b.f, IROp.BitAnd, both, value, b.mask, IR_OVERFLOW_WRAP, b.line)
-    both
-}
-
-// `chosen` where the Bool `test` holds, else `other`, with no jump. The two
-// share one type row.
-ir_mask_select: fn(m: IRModule, b: ^IRBuilder, test: Int, chosen: Int, other: Int, span: Span) -> Int {
-    kind: ir_kind_of(m, b, other)
-    if kind != .Word && kind != .Bool {
-        return ir_fail_slot(^b, span, "a masked branch selects a {ir_kind_name(kind)} value; only a fixed-width integer or a Bool can be masked")
-    }
-    if b.f.slot_type[chosen] != b.f.slot_type[other] {
-        return ir_fail_slot(^b, span, "a masked branch selects between two types")
-    }
-    ^mask: test
-    if kind == .Word {
-        bit: ir_copy_word(m, ^b, test, b.f.slot_type[other])
-        one: ir_const_like(m, ^b, other, 1)
-        low: ir_temp_like(m, ^b, other)
-        ir_emit(^b.f, IROp.BitAnd, low, bit, one, IR_OVERFLOW_WRAP, b.line)
-        zero: ir_const_like(m, ^b, other, 0)
-        mask = ir_temp_like(m, ^b, other)
-        ir_emit(^b.f, IROp.Sub, mask, zero, low, IR_OVERFLOW_WRAP, b.line)
-    }
-    differ: ir_temp_like(m, ^b, other)
-    ir_emit(^b.f, IROp.BitXor, differ, chosen, other, IR_OVERFLOW_WRAP, b.line)
-    kept: ir_temp_like(m, ^b, other)
-    ir_emit(^b.f, IROp.BitAnd, kept, differ, mask, IR_OVERFLOW_WRAP, b.line)
-    result: ir_temp_like(m, ^b, other)
-    ir_emit(^b.f, IROp.BitXor, result, other, kept, IR_OVERFLOW_WRAP, b.line)
-    result
-}
-
-// The test of a masked branch: a plain Bool. Sema masks no pattern test.
-ir_mask_test: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, condition: BodyIfCond, span: Span) -> Int {
-    if condition == .Plain(value) {
-        b.f.masked.push(ir_source_line_of(p, ir_name(m, b.f.source_file), span.start) ?? b.line)
-        return ir_expr(^m, p, ^b, value)
-    }
-    ir_fail_slot(^b, span, "a masked branch tests a pattern")
-}
-
 // A masked statement `if`: each arm's statements under its Bool.
-ir_masked_if: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, condition: BodyIfCond, then_body: [Int], else_body: [Int]?, span: Span) {
-    test: ir_mask_test(^m, p, ^b, condition, span)
-    if ir_failed(b) {
+masked_if: fn(m: ^Module, p: Program, b: ^Builder, condition: foundation.IfCond, then_body: [Int], else_body: [Int]?, span: foundation.Span) {
+    test: mask_test(^m, p, ^b, condition, span)
+    if failed2(b) {
         return
     }
     outer: b.mask
-    b.mask = ir_mask_arm(m, ^b, test, false)
-    ir_scope_open(^b)
-    ir_stmts(^m, p, ^b, then_body)
-    ir_scope_close(^m, ^b)
+    b.mask = mask_arm(m, ^b, test, false)
+    scope_open(^b)
+    stmts2(^m, p, ^b, then_body)
+    scope_close(^m, ^b)
     b.mask = outer
     if else_body == .Val(otherwise) {
-        b.mask = ir_mask_arm(m, ^b, test, true)
-        ir_scope_open(^b)
-        ir_stmts(^m, p, ^b, otherwise)
-        ir_scope_close(^m, ^b)
+        b.mask = mask_arm(m, ^b, test, true)
+        scope_open(^b)
+        stmts2(^m, p, ^b, otherwise)
+        scope_close(^m, ^b)
         b.mask = outer
     }
 }
 
 // A masked `if` value: both arms' values, then the selected one.
-ir_masked_if_value: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, condition: BodyIfCond, then_body: [Int], then_value: Int, else_body: [Int], else_value: Int, ty: TypeID, span: Span) -> Int {
-    test: ir_mask_test(^m, p, ^b, condition, span)
-    if ir_failed(b) { return -1 }
-    unit: ir_unit_type(m, p, ty) || ir_never_type(m, p, ty)
+masked_if_value: fn(m: ^Module, p: Program, b: ^Builder, condition: foundation.IfCond, then_body: [Int], then_value: Int, else_body: [Int], else_value: Int, ty: foundation.TypeID, span: foundation.Span) -> Int {
+    test: mask_test(^m, p, ^b, condition, span)
+    if failed2(b) { return -1 }
+    unit: unit_type(m, p, ty) || never_type(m, p, ty)
     ^chosen: -1
     ^other: -1
     if !unit {
-        row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
-        chosen = ir_temp(m, ^b, row)
-        other = ir_temp(m, ^b, row)
+        row: value_type2(^m, p, ty) ?? return type_fail(m, p, ^b, span, ty)
+        chosen = temp2(m, ^b, row)
+        other = temp2(m, ^b, row)
     }
     outer: b.mask
-    b.mask = ir_mask_arm(m, ^b, test, false)
-    ir_branch_value(^m, p, ^b, then_body, then_value, chosen)
+    b.mask = mask_arm(m, ^b, test, false)
+    branch_value(^m, p, ^b, then_body, then_value, chosen)
     b.mask = outer
-    b.mask = ir_mask_arm(m, ^b, test, true)
-    ir_branch_value(^m, p, ^b, else_body, else_value, other)
+    b.mask = mask_arm(m, ^b, test, true)
+    branch_value(^m, p, ^b, else_body, else_value, other)
     b.mask = outer
-    if unit || ir_failed(b) { return -1 }
-    ir_mask_select(m, ^b, test, chosen, other, span)
+    if unit || failed2(b) { return -1 }
+    mask_select(m, ^b, test, chosen, other, span)
 }
 
 // `x = v` (or `x op= v`) in an arm of a masked branch: `x` keeps its old
 // value where the arm's Bool fails.
-ir_masked_assign: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, place: BodyPlace, op: BinOp?, value: Int, span: Span) {
+masked_assign: fn(m: ^Module, p: Program, b: ^Builder, place: foundation.Place, op: foundation.BinOp?, value: Int, span: foundation.Span) {
     binding: if place == {
-        .Local(local) -> ir_lookup_local(b, local) ?? {
-            return ir_fail(^b, span, "assignment to unknown local {local.name}")
+        .Local(local) -> lookup_local(b, local) ?? {
+            return fail(^b, span, "assignment to unknown local {local.name}")
         }
         .Expr(_) -> {
-            return ir_fail(^b, span, "a masked branch writes a place that is not a variable")
+            return fail(^b, span, "a masked branch writes a place that is not a variable")
         }
     }
-    current: ir_read_binding(m, ^b, binding)
-    right: ir_expr(^m, p, ^b, value)
-    if ir_failed(b) {
+    current: read_binding(m, ^b, binding)
+    right: expr2(^m, p, ^b, value)
+    if failed2(b) {
         return
     }
     ^result: right
     if op == .Val(binary) {
-        left_ty: ir_row_ty(m, p, b.f.slot_type[current])
-        right_ty: ir_ty(^m, p, b, value)
-        result = ir_binary(^m, p, ^b, binary, ir_assign_overflow(binary), b.line, left_ty, current, right, right_ty, span)
-        if ir_failed(b) || result < 0 {
+        left_ty: row_ty2(m, p, b.f.slot_type[current])
+        right_ty: ty2(^m, p, b, value)
+        result = binary2(^m, p, ^b, binary, assign_overflow(binary), b.line, left_ty, current, right, right_ty, span)
+        if failed2(b) || result < 0 {
             return
         }
     }
-    now: ir_masked_now(m, ^b)
-    kept: ir_mask_select(m, ^b, now, result, current, span)
-    if ir_failed(b) {
+    now: masked_now(m, ^b)
+    kept: mask_select(m, ^b, now, result, current, span)
+    if failed2(b) {
         return
     }
     if binding.indirect >= 0 {
-        ir_emit(^b.f, IROp.Store, -1, binding.slot, 0, kept, b.line)
+        emit2(^b.f, Op2.Store, -1, binding.slot, 0, kept, b.line)
         b.fresh[kept] = false
         return
     }
-    ir_store(^m, p, ^b, binding.slot, kept)
+    store2(^m, p, ^b, binding.slot, kept)
 }
 
-// Early returns from masked branches. Sema masks an `if` with no else whose
-// arms return (JetSema Taint.jet sema_taint_settle_exits) when everything the
-// return would skip is total too. Such a function keeps two variables from
-// its start: `live` (no masked return has run yet) and the value the first
-// masked return chose. A masked return keeps its value where its arm's Bool
-// and `live` hold, then clears `live` there. The code after it still runs:
-// in every loop of the function (its body may run again after one), every
-// assignment also keeps its old value where `live` is false. Every return
-// of the function gives the chosen value where `live` is false.
-priv ir_tree_has_masked_return: fn(p: IRProgram, b: IRBuilder, tree: BodyTree) -> Bool {
-    loop statement in tree.stmts {
-        if statement == .If(_, then_body, _, _, span) {
-            if then_body.len() > 0 && ir_masked_branch(p, b, span) {
-                last: body_stmt(tree, then_body[then_body.len() - 1])
-                if last == .Return(_, _) { return true }
-            }
-        }
-    }
-    false
-}
-
-ir_masked_exits: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, function: FnBody) {
+masked_exits: fn(m: ^Module, p: Program, b: ^Builder, function: foundation.FnBody) {
     // The body the builder reads (ir_body_stmt, ir_masked_branch): an early
     // return is the last statement of a masked `if`'s arm.
-    if !ir_tree_has_masked_return(p, b, ir_builder_body(p, b.row)[0].tree) {
+    if !ir_tree_has_masked_return(p, b, builder_body(p, b.row)[0].tree) {
         return
     }
-    bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
-    b.live = ir_new_slot(^b, bool_row, IRSlotKind.Local, ir_intern_name(^m, "masked.live"))
-    ir_emit(^b.f, IROp.Const, b.live, 1, -1, -1, b.line)
+    bool_row: type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
+    b.live = new_slot(^b, bool_row, SlotKind.Local, intern_name(^m, "masked.live"))
+    emit2(^b.f, Op2.Const, b.live, 1, -1, -1, b.line)
     if b.f.result < 0 {
         return
     }
     kind: m.types[b.f.result].kind
     if kind != .Word && kind != .Bool {
-        return ir_fail(^b, function.source_span, "a masked branch returns a {ir_kind_name(kind)} value; only a fixed-width integer or a Bool can be masked")
+        return fail(^b, function.source_span, "a masked branch returns a {kind_name(kind)} value; only a fixed-width integer or a Bool can be masked")
     }
-    b.exit_value = ir_new_slot(^b, b.f.result, IRSlotKind.Local, ir_intern_name(^m, "masked.result"))
-    _: ir_emit(^b.f, IROp.Const, b.exit_value, 0, -1, -1, b.line)
+    b.exit_value = new_slot(^b, b.f.result, SlotKind.Local, intern_name(^m, "masked.result"))
+    _: emit2(^b.f, Op2.Const, b.exit_value, 0, -1, -1, b.line)
 }
 
 // Entering a loop in a function with masked returns: its body may run again
 // after one, so its assignments are masked from the start.
-ir_masked_loop: fn(b: ^IRBuilder) {
+masked_loop: fn(b: ^Builder) {
     if b.live >= 0 { b.exiting = true }
 }
 
 // Whether an assignment here keeps its old value where a Bool fails.
-ir_masking: fn(b: IRBuilder) -> Bool { b.mask >= 0 || (b.live >= 0 && b.exiting) }
-
-// The Bool the code being built runs under: the arm's mask and-ed with
-// `live` once a masked return may have run, read where it is used.
-ir_masked_now: fn(m: IRModule, b: ^IRBuilder) -> Int {
-    live: b.live
-    mask: b.mask
-    if live < 0 || !b.exiting { return mask }
-    if mask < 0 { return live }
-    both: ir_temp_like(m, ^b, live)
-    ir_emit(^b.f, IROp.BitAnd, both, mask, live, IR_OVERFLOW_WRAP, b.line)
-    both
-}
+masking: fn(b: Builder) -> Bool { b.mask >= 0 || (b.live >= 0 && b.exiting) }
 
 // `return value` in an arm of a masked branch.
-ir_masked_return: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, value: Int?, span: Span) {
+masked_return: fn(m: ^Module, p: Program, b: ^Builder, value: Int?, span: foundation.Span) {
     live: b.live
     chosen: b.exit_value
-    if live < 0 { return ir_fail(^b, span, "a masked branch returns") }
+    if live < 0 { return fail(^b, span, "a masked branch returns") }
     b.exiting = true
-    now: ir_masked_now(m, ^b)
+    now: masked_now(m, ^b)
     if value == .Val(returned) {
         if chosen < 0 {
-            return ir_fail(^b, span, "a masked branch returns a value from a function without one")
+            return fail(^b, span, "a masked branch returns a value from a function without one")
         }
         row: b.f.result
-        slot: ir_value_as(^m, p, ^b, returned, row, span)
-        if ir_failed(b) {
+        slot: value_as(^m, p, ^b, returned, row, span)
+        if failed2(b) {
             return
         }
-        kept: ir_mask_select(m, ^b, now, slot, chosen, span)
-        if ir_failed(b) {
+        kept: mask_select(m, ^b, now, slot, chosen, span)
+        if failed2(b) {
             return
         }
-        ir_emit(^b.f, IROp.Copy, chosen, kept, -1, -1, b.line)
+        emit2(^b.f, Op2.Copy, chosen, kept, -1, -1, b.line)
     }
-    gone: ir_temp_like(m, ^b, live)
-    ir_emit(^b.f, IROp.Not, gone, now, -1, -1, b.line)
-    still: ir_temp_like(m, ^b, live)
-    ir_emit(^b.f, IROp.BitAnd, still, live, gone, IR_OVERFLOW_WRAP, b.line)
-    _: ir_emit(^b.f, IROp.Copy, live, still, -1, -1, b.line)
+    gone: temp_like(m, ^b, live)
+    emit2(^b.f, Op2.Not, gone, now, -1, -1, b.line)
+    still: temp_like(m, ^b, live)
+    emit2(^b.f, Op2.BitAnd, still, live, gone, OVERFLOW_WRAP, b.line)
+    _: emit2(^b.f, Op2.Copy, live, still, -1, -1, b.line)
 }
 
 // The value a return of a function with masked returns gives: `slot` while
 // `live`, else the value the masked return chose.
-ir_masked_result: fn(m: IRModule, b: ^IRBuilder, slot: Int, span: Span) -> Int {
+masked_result: fn(m: Module, b: ^Builder, slot: Int, span: foundation.Span) -> Int {
     live: b.live
     chosen: b.exit_value
     if live < 0 || chosen < 0 { return slot }
-    ir_mask_select(m, ^b, live, slot, chosen, span)
+    mask_select(m, ^b, live, slot, chosen, span)
+}
 }

@@ -7,6 +7,11 @@
 // `jet build` fail. Every `.Opinion` row that stays a hard error must be
 // listed here together with the bug or invariant it catches.
 
+use {
+    repo_root
+    warning_tiers
+}
+
 OpinionErrorEntry: struct {
     code: String,
     symbol: String,
@@ -82,7 +87,6 @@ OPINION_HARD_ERROR_ROWS: [OpinionErrorEntry]{
     OpinionErrorEntry{code: "E0602", symbol: "Jet.UsePathEscapesProject", reason: "Code outside the project would compile and run, and Jet refuses it so a build reads only files the project holds."},
     OpinionErrorEntry{code: "E0612", symbol: "Jet.WildcardImport", reason: "Importing every name would run safely, and Jet keeps imports explicit so each name's origin is visible."},
     OpinionErrorEntry{code: "E0619", symbol: "Jet.ImportDeniedByBoundary", reason: "The import would run safely, and the package's `boundaries.deny` policy refuses it to keep the declared module structure."},
-    OpinionErrorEntry{code: "E0623", symbol: "Jet.RelativeImportInPackage", reason: "The import would reach names the package already shares and run safely, and Jet refuses it so a package stays one namespace without file imports."},
     OpinionErrorEntry{code: "E0645", symbol: "Jet.PublicDunderName", reason: "A public `__` item would list Core's machine space on its public surface, where the reference and completion offer a name no user source can spell."},
     OpinionErrorEntry{code: "E0646", symbol: "Jet.ImportPointsUpALayer", reason: "The import would run safely, and the package's `layers` table refuses upward dependencies so modules only depend downward."},
     OpinionErrorEntry{code: "E0639", symbol: "Jet.SelfOutsideMethod", reason: "`self` would be an ordinary parameter and run safely, and Jet refuses it so `self` always means a method's receiver."},
@@ -153,8 +157,8 @@ oe_find: fn(rows: [OpinionErrorEntry], code: String) -> OpinionErrorEntry? {
     None
 }
 
-oe_parse_opinion_rows: fn(source: String) -> [WtRow] {
-    ^rows: [WtRow]{}
+oe_parse_opinion_rows: fn(source: String) -> [warning_tiers.WtRow] {
+    ^rows: [warning_tiers.WtRow]{}
     ^name: ""
     ^code: ""
     ^severity: ".Error"
@@ -168,7 +172,7 @@ oe_parse_opinion_rows: fn(source: String) -> [WtRow] {
     loop line in source.split("\n") {
         if {
             !line.starts_with(" ") && line.ends_with(": struct {{") -> {
-                name = "Jet.{dc_slice(line, 0, line.count_bytes() - 10)}"
+                name = "Jet.{shared3.dc_slice(line, 0, line.count_bytes() - 10)}"
             }
             line == "    impl Diagnostic {{" -> {
                 code = ""
@@ -183,17 +187,17 @@ oe_parse_opinion_rows: fn(source: String) -> [WtRow] {
             }
             open -> {
                 if {
-                    wt_quoted_field(line, "        code: \"") == .Val(found) -> { code = found }
-                    wt_enum_field(line, "        severity: ") == .Val(found) -> { severity = found }
-                    wt_enum_field(line, "        tier: ") == .Val(found) -> { tier = found }
-                    wt_quoted_field(line, "        lint_name: \"") == .Val(found) -> { lint_name = found }
-                    wt_enum_field(line, "        safety_class: ") == .Val(found) -> { safety_class = found }
+                    warning_tiers.wt_quoted_field(line, "        code: \"") == .Val(found) -> { code = found }
+                    warning_tiers.wt_enum_field(line, "        severity: ") == .Val(found) -> { severity = found }
+                    warning_tiers.wt_enum_field(line, "        tier: ") == .Val(found) -> { tier = found }
+                    warning_tiers.wt_quoted_field(line, "        lint_name: \"") == .Val(found) -> { lint_name = found }
+                    warning_tiers.wt_enum_field(line, "        safety_class: ") == .Val(found) -> { safety_class = found }
                     line.starts_with("        what: fn(") -> { has_what = true }
                     line.starts_with("        why: fn(") -> { has_why = true }
                     line.starts_with("        fix: fn(") -> { has_fix = true }
                     line == "    }}" -> {
                         if code != "" && safety_class == ".Opinion" {
-                            rows.push(WtRow{name: name.copy(), code: code.copy(), severity: severity.copy(), tier: tier.copy(), lint_name: lint_name.copy(), has_what: has_what, has_why: has_why, has_fix: has_fix})
+                            rows.push(warning_tiers.WtRow{name: name.copy(), code: code.copy(), severity: severity.copy(), tier: tier.copy(), lint_name: lint_name.copy(), has_what: has_what, has_why: has_why, has_fix: has_fix})
                         }
                         open = false
                     }
@@ -207,10 +211,10 @@ oe_parse_opinion_rows: fn(source: String) -> [WtRow] {
 }
 
 #Test("opinion_error_tiers_moved_rows_are_tidy_lints") {
-    guards_enter_root()
-    rows: wt_parse_rows(dc_read("Compiler/Prelude/Diagnostics.jet"))
+    repo_root.guards_enter_root()
+    rows: warning_tiers.wt_parse_rows(shared3.dc_read("Compiler/Prelude/Diagnostics.jet"))
     loop code in OPINION_TIDY_MOVED_CODES {
-        if wt_row_by_code(rows, code) == {
+        if warning_tiers.wt_row_by_code(rows, code) == {
             .Val(found) -> {
                 assert(found.severity == ".Lint", "{code} must have severity .Lint, found {found.severity}")
                 assert(found.tier == ".Tidy", "{code} must have tier .Tidy, found {found.tier}")
@@ -220,13 +224,13 @@ oe_parse_opinion_rows: fn(source: String) -> [WtRow] {
         }
     }
     loop retired in ["E0082", "E0358", "E0514"] {
-        assert(wt_row_by_code(rows, retired) == None, "retired error code {retired} must not reappear")
+        assert(warning_tiers.wt_row_by_code(rows, retired) == None, "retired error code {retired} must not reappear")
     }
 }
 
 #Test("opinion_error_tiers_lists_every_remaining_opinion_hard_error_with_reason") {
-    guards_enter_root()
-    opinion_rows: oe_parse_opinion_rows(dc_read("Compiler/Prelude/Diagnostics.jet"))
+    repo_root.guards_enter_root()
+    opinion_rows: oe_parse_opinion_rows(shared3.dc_read("Compiler/Prelude/Diagnostics.jet"))
     ^live_hard_codes: [String]{}
     ^unlisted: [String]{}
     loop row in opinion_rows {
@@ -244,9 +248,11 @@ oe_parse_opinion_rows: fn(source: String) -> [WtRow] {
     ^stale: [String]{}
     loop entry in OPINION_HARD_ERROR_ROWS {
         assert(entry.reason.trim() != "", "opinion hard error {entry.code} must state a reason")
-        if !dc_has(live_hard_codes, entry.code) {
+        if !shared3.dc_has(live_hard_codes, entry.code) {
             stale.push("{entry.code} ({entry.symbol})")
         }
     }
     assert_eq(stale.join(", "), "")
 }
+
+shared3: module {}

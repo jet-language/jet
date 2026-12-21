@@ -142,36 +142,39 @@ scheduler_attention_set: fn(control: I64, bits: I64, on: Bool) {
 // control watches for it to pass.
 scheduler_deadline_attend: fn() {
     control: scheduler_control_current()
-    if (control != I64{0}) { scheduler_deadline_watch(control, jet_ctx_deadline_ms()) }
+    if (control != I64{0}) { scheduler_deadline_watch(control, deadline_target_ns()) }
 }
 
-// A control's deadline watch (deadlineWatch216, for the wall-millisecond
+// A control's deadline watch (deadlineWatch216, for the monotonic
 // deadline at watchedDeadline224): a timer of the wheel
 // (scheduler_timer_schedule) that raises the control's deadline bit once
-// `deadline_ms` has passed. Until then the turn polls test that bit and read
+// `target_ns` has passed. Until then the turn polls test that bit and read
 // no clock. A deadline that has already passed raises the bit now, one that
 // never passes needs no watch, and a pending watch for the same deadline
-// stays. A world's clock moves only when the world advances it, which no
-// timer sees, and a host that runs no thread alongside a computing one
+// stays. Controlled clocks can advance independently of the host wheel,
+// and a host that runs no thread alongside a computing one
 // (Sync.jet jet_rt_host_parallel) runs no timer then either: there the bit
 // is raised now and the turn polls read the clock.
-scheduler_deadline_watch: fn(control: I64, deadline_ms: I64) {
-    remaining: deadline_remaining_ns(deadline_ms)
-    if (remaining == I64{0} || world_current() != I64{0} || jet_rt_host_parallel() == I64{0}) {
+scheduler_deadline_watch: fn(control: I64, target_ns: I64) {
+    remaining: deadline_remaining_ns(target_ns)
+    if (remaining == I64{0} || world_current() != I64{0} || rt_time_monotonic_provider_get() != I64{0} || replay_mode == REPLAY_SCHEDULE || jet_rt_host_parallel() == I64{0}) {
         scheduler_deadline_unwatch(control)
         scheduler_attention_set(control, SCHEDULER_ATTEND_DEADLINE, true)
         return
     }
     node: sync_load(wrapping(control + I64{216}))
-    if (node != I64{0} && sync_load(wrapping(node + I64{24})) != I64{0} && sync_load(wrapping(control + I64{224})) == deadline_ms) {
+    if (node != I64{0} && sync_load(wrapping(node + I64{24})) != I64{0} && sync_load(wrapping(control + I64{224})) == target_ns) {
         return
     }
     scheduler_deadline_unwatch(control)
     if (remaining == I64{9223372036854775807}) {
         return
     }
-    sync_store(wrapping(control + I64{224}), deadline_ms)
-    sync_store(wrapping(control + I64{216}), scheduler_timer_schedule(sync_deadline(remaining), I64{0}, control))
+    // The wheel uses raw CLOCK_MONOTONIC. Adding the process epoch
+    // rather than resampling now keeps re-arming from extending the wait.
+    due: jet_i64_saturating_add(time_host_epoch_ns(time_host_root), target_ns)
+    sync_store(wrapping(control + I64{224}), target_ns)
+    sync_store(wrapping(control + I64{216}), scheduler_timer_schedule(due, I64{0}, control))
 }
 
 // Ends the control's deadline watch. The cancel takes the wheel's lock, under
@@ -195,12 +198,11 @@ scheduler_deadline_leave: fn() {
 // A wait that returns its typed timeout (`DeadlineBlown`) has delivered the
 // deadline in force when that deadline is what ended it: the watch ends and
 // the stop polls leave it to the wait points until a deadline is set or
-// restored again (scheduler_deadline_attend). A wait counts on its own clock,
-// which can end a slice (10 ms) ahead of the context's; a timeout from the
-// wait's own shorter limit delivers nothing.
+// restored again (scheduler_deadline_attend). A shorter wait or a rounded
+// polling slice cannot discharge a deadline that has not yet expired.
 scheduler_deadline_reported: fn() {
     control: scheduler_control_current()
-    if (control == I64{0}) || !jet_ctx_deadline_present() || (jet_deadline_remaining_ms() > I64{10}) {
+    if (control == I64{0} || deadline_wait_budget_ns() != I64{0}) {
         return
     }
     scheduler_deadline_unwatch(control)
@@ -380,7 +382,7 @@ scheduler_control_current: fn() -> I64 { sync_load(wrapping(thread_base() + I64{
 scheduler_report_base: fn() -> I64 {
     // A successful nonzero base is this attached thread's live Jet TCB or the
     // detached zero word.
-    base: os_arch_prctl_i64(I64{4100}, I64{0})
+    base: host_sys_arch_prctl(I64{4100}, HostSysInput{address: I64{0}})
     if (base < I64{0}) { trap_gs_failure() }
     if (base == thread_detached_base()) { I64{0} } else { base }
 }
@@ -1077,14 +1079,14 @@ scheduler_park_while_paused: fn(control: I64) -> Bool {
     loop sync_load(wrapping(control + (I64{8}))) != (I64{0}) && sync_load(wrapping(control + (I64{16}))) == (I64{0}) {
         ^timeout: I64{-1}
         if !scheduler_shielded() && jet_ctx_deadline_present() {
-            remaining: jet_deadline_remaining_ms()
+            remaining: deadline_remaining_ns(deadline_target_ns())
             if (remaining <= I64{0}) {
                 kind: scheduler_msg_pause()
                 scheduler_deliver_deadline(kind)
                 jet_rt_string_drop(kind)
                 return false
             }
-            timeout = deadline_ms_to_ns(remaining)
+            timeout = remaining
         }
         sync_park(sync_load(wrapping(control + I64{64})), timeout)
     }
@@ -1145,8 +1147,8 @@ scheduler_check_loops: fn(control: I64) {
 // pass (scheduler_deadline_watch). Each turn poll of compiled code
 // (jet_rt_session_turn, at a loop's turn or a recursive body's entry) and
 // jet_scheduler_native_poll then read the clock while no stop is published,
-// and deliver E3003 once it has passed. A watch that ended early (the wall
-// clock moved back) clears the bit and watches again.
+// and deliver E3003 once it has passed. A poll before expiry on a
+// controlled clock re-arms the watch.
 // The stop poll after a call (jet_rt_session_propagate) and the runtime's
 // own stop checks (jet_scheduler_native_propagate) leave it to the wait
 // points: a wait that returned its typed timeout keeps it, a typed join
@@ -1162,7 +1164,7 @@ scheduler_check_loop_deadline: fn(control: I64) {
         scheduler_attention_set(control, SCHEDULER_ATTEND_DEADLINE, false)
         return
     }
-    deadline: jet_ctx_deadline_ms()
+    deadline: deadline_target_ns()
     if (deadline_remaining_ns(deadline) == I64{0}) {
         scheduler_deliver_deadline(rt_static_text("a loop"))
         return
@@ -1181,8 +1183,7 @@ scheduler_observe_update: fn(state: I64, wait: I64) {
     jet_rt_observe_task_wait(state, wait, if jet_ctx_deadline_present() { I64{1} } else { I64{0} }, jet_deadline_remaining_ms())
 }
 
-// True while the current thread's waits run on a World's virtual clock
-// (World.jet), whose parks observe no ambient deadline.
+// True while the current task already has a World park registered.
 scheduler_virtual_wait: fn() -> Bool {
     (sync_load(wrapping(thread_base() + I64{112})) & I64{2}) != I64{0}
 }
@@ -1199,10 +1200,17 @@ scheduler_yield: fn(wait_kind: I64, slot: I64, timeout_ns: I64) -> I64 {
 // (PerfSamples.jet perf_samples_wait), naming `object` (perf_samples_object;
 // 0 for none).
 scheduler_yield_policy: fn(wait_kind: I64, slot: I64, timeout_ns: I64, deadline: Bool, object: I64) -> I64 {
+    world: world_current()
+    status: scheduler_yield_wait(wait_kind, slot, timeout_ns, deadline, object, world)
+    // Every exit, including a stop caught by the caller, relinquishes a
+    // World park. A sleep may already have registered it before this call.
+    if (world != I64{0}) { world_finish_park(world, slot) }
+    status
+}
+
+scheduler_yield_wait: fn(wait_kind: I64, slot: I64, timeout_ns: I64, deadline: Bool, object: I64, world: I64) -> I64 {
     // A canceled root wait point returns its fallback without parking.
     if scheduler_root_cancel_observed() { return I64{0} }
-    world: world_current()
-    if (world != I64{0} && scheduler_control_current() != I64{0}) { world_begin_wait(world, slot) }
     control: scheduler_control_current()
     shielded: scheduler_shielded()
     if (control != I64{0}) { scheduler_observe_update(I64{2}, wait_kind) }
@@ -1220,20 +1228,25 @@ scheduler_yield_policy: fn(wait_kind: I64, slot: I64, timeout_ns: I64, deadline:
     }
     waiter: if !shielded { scheduler_cancel_waiter_register(control, slot) } else { I64{0} }
     ^wait: timeout_ns
-    virtual_wait: scheduler_virtual_wait()
-    if virtual_wait {
-        if (wait != I64{0}) { wait = I64{-1} }
-    }
-    if deadline && !virtual_wait && !shielded && jet_ctx_deadline_present() {
-        remaining: jet_deadline_remaining_ms()
+    if deadline && !shielded && jet_ctx_deadline_present() {
+        remaining: deadline_remaining_ns(deadline_target_ns())
         if (remaining <= I64{0}) {
             scheduler_cancel_waiter_remove(control, waiter)
             scheduler_deliver_deadline(wait_kind)
             return jet_scheduler_native_status()
         }
-        cap: deadline_ms_to_ns(remaining)
-        if (wait < I64{0} || wait > cap) { wait = cap }
+        if (wait < I64{0} || wait > remaining) { wait = remaining }
     }
+    if (world != I64{0} && control != I64{0} && wait != I64{0}) {
+        // A finite join timeout is the caller's ambient budget. Wake it
+        // without delivering a stop here: the child result gets first say.
+        world_begin_wait(world, slot, I64{-1}, !shielded && (deadline || timeout_ns > I64{0}))
+        // The clock may have advanced between checking and taking the
+        // World lock. No timer was installed if the target is already due.
+        if !scheduler_virtual_wait() { wait = I64{0} }
+    }
+    virtual_wait: scheduler_virtual_wait()
+    if (virtual_wait && wait != I64{0}) { wait = I64{-1} }
     sync_store(wrapping(thread_base() + I64{72}), slot)
     // An unbounded wait that noted what it waits on may close a wait cycle.
     armed: wait < I64{0} && !shielded && !virtual_wait && wait_cycle_arm(control, slot)
@@ -1250,7 +1263,7 @@ scheduler_yield_policy: fn(wait_kind: I64, slot: I64, timeout_ns: I64, deadline:
             return jet_scheduler_native_status()
         }
     }
-    if (deadline && !virtual_wait && !shielded && jet_ctx_deadline_present() && jet_deadline_remaining_ms() <= I64{0}) {
+    if (deadline && !shielded && jet_ctx_deadline_present() && jet_deadline_remaining_ms() <= I64{0}) {
         scheduler_deliver_deadline(wait_kind)
         return jet_scheduler_native_status()
     }
@@ -1259,7 +1272,6 @@ scheduler_yield_policy: fn(wait_kind: I64, slot: I64, timeout_ns: I64, deadline:
         return jet_scheduler_native_status()
     }
     ^_: scheduler_wait_while_paused()
-    if (world != I64{0}) { world_finish_park(world, slot) }
     if (control != I64{0}) { scheduler_observe_update(I64{1}, I64{0}) }
     jet_scheduler_native_propagate()
 }
@@ -1314,21 +1326,16 @@ scheduler_yield_policy: fn(wait_kind: I64, slot: I64, timeout_ns: I64, deadline:
 // carriers start one at a time, on demand: a submit starts one only when no
 // idle carrier is left to wake (idle - woken), so a process that submits a
 // few tasks starts a few threads, not the whole pool. An idle carrier sleeps
-// on its own futex word, wake80, 0 until a wake claims it and stores 1
+// on its own futex word, wake80, 0 when ready to sleep, 1 once claimed
 // (scheduler_carrier_idle), so a wake reaches exactly the carrier it claimed:
 // on one shared word the kernel would pick the sleeper. idleHead heads the
 // list of unclaimed idle carriers, linked through next88; a wake claims the
 // head, the last carrier to go idle, whose cache is warmest. idle counts the
 // carriers in scheduler_carrier_idle; woken counts those claimed that have
-// not woken yet, so idle - woken is the list's length. Work claims one
-// carrier at a time (scheduler_wake_work): the kernel wakes a thread onto a
-// CPU that looks idle, and the one it chose for an earlier wake looks idle
-// until that thread runs, so a burst of wakes would queue carriers behind
-// each other on one CPU while others idle. The claimed carrier, once it
-// runs, claims the next while work still waits (jet_rt_scheduler_worker).
-// A carrier spins a while before it sleeps (scheduler_idle_spin), so a
-// claim that soon after reaches a carrier still on its CPU, and the claims
-// pass from carrier to carrier with no kernel wake between them.
+// not woken yet, so idle - woken is the list's length. A burst of submits
+// can claim one carrier per queued job (scheduler_wake_work). A carrier
+// spins briefly before sleeping (scheduler_idle_spin), so a claim that
+// reaches it while it still holds its CPU needs no kernel wake.
 // started counts the carriers started. spare heads the records of retired
 // carriers, linked through next88: a wake sent after the claim's unlock may
 // reach a record whose carrier retired meanwhile, so a record is reused by
@@ -1356,7 +1363,7 @@ scheduler_yield_policy: fn(wait_kind: I64, slot: I64, timeout_ns: I64, deadline:
 // and gives the carrier to the waiting work at its next stop check, so a
 // runnable task waits at most about two ticks for a busy one. monitorArmed is 1
 // while the monitor watches and 0 while it sleeps until a submit or a wake
-// finds no idle carrier; monitor is its thread handle (0: not started, -1:
+// finds no idle carrier; monitor is its owned record (0: not started, -1:
 // starting, -2: its start was refused, and the pool goes on without it).
 ^scheduler_root: I64{0}
 
@@ -1369,9 +1376,11 @@ SCHEDULER_CARRIER_BYTES: I64{128}
 // The Carrier128 word holding the carrier's thread index.
 SCHEDULER_CARRIER_INDEX: I64{72}
 
-// The Carrier128 futex word an idle carrier sleeps on: 0 while it is
-// unclaimed, 1 once a wake claimed it (scheduler_wake_idle).
+// The Carrier128 futex word: 0 when ready to park, 1 once claimed, or
+// SCHEDULER_IDLE_SPINNING until the carrier commits to its wait.
 SCHEDULER_CARRIER_WAKE: I64{80}
+
+SCHEDULER_IDLE_SPINNING: I64{2}
 
 // The Carrier128 link of the idle list (idleHead24) and the spare records
 // (spare272).
@@ -1489,6 +1498,16 @@ scheduler_carrier_list: fn(root: I64) -> I64 {
     list
 }
 
+// Shutdown owns each joinable handle exactly once. A failed libc join
+// leaves the thread's record in use, so freeing it or restarting the pool
+// would be unsafe.
+scheduler_join_owned: fn(handle: I64) {
+    if (thread_join_gone(handle) != I64{0}) {
+        reason: rt_static_text("scheduler thread join failed")
+        jet_rt_unreachable(rt_text_data(reason), rt_text_len(reason))
+    }
+}
+
 // Joins every carrier of a list taken out from under the root lock, each
 // until it has left the process (thread_join_gone), then frees the records
 // and the list: every carrier is joined before any record is freed, since a
@@ -1500,7 +1519,7 @@ scheduler_carrier_list_join: fn(list: I64) -> I64 {
     data_value: sync_load(wrapping(list + I64{16}))
     ^at: I64{0}
     loop at < length {
-        ^_: thread_join_gone(sync_load(wrapping(sync_load(wrapping(data_value + at * I64{8})) + I64{8})))
+        scheduler_join_owned(sync_load(wrapping(sync_load(wrapping(data_value + at * I64{8})) + I64{8})))
         at += I64{1}
     }
     at = I64{0}
@@ -1742,18 +1761,37 @@ scheduler_monitor_arm: fn(root: I64) -> I64 {
     I64{2}
 }
 
+// The monitor can outlive a drained entry. Keep its scratch in the pool's
+// record with the borrowed root at 0 and the joinable thread handle at 8.
+SCHEDULER_MONITOR_SCRATCH: I64{16}
+
+scheduler_monitor_bytes: fn() -> I64 { SCHEDULER_MONITOR_SCRATCH + SCHEDULER_STAT_BYTES }
+
+scheduler_monitor_start: fn(root: I64) -> I64 {
+    monitor: jet_rt_alloc_try(scheduler_monitor_bytes(), I64{8})
+    if (monitor == I64{0}) { return I64{0} }
+    sync_store(monitor, root)
+    handle: thread_spawn(rt_scheduler_monitor_address(), monitor)
+    if (handle < I64{0}) {
+        jet_rt_free(monitor, scheduler_monitor_bytes(), I64{8})
+        return I64{0}
+    }
+    sync_store(wrapping(monitor + I64{8}), handle)
+    monitor
+}
+
 scheduler_monitor_kick: fn(root: I64, how: I64) {
     if (how == I64{1}) {
         sync_futex_wake(wrapping(root + I64{216}), I64{1})
         return
     }
-    handle: thread_spawn(rt_scheduler_monitor_address(), root)
+    monitor: scheduler_monitor_start(root)
     sync_thread_lock(root)
-    if (handle < I64{0}) {
+    if (monitor == I64{0}) {
         // Refused: the pool goes on as it would without the monitor.
         sync_store(wrapping(root + I64{224}), I64{-2})
         sync_store(wrapping(root + I64{216}), I64{0})
-    } else { sync_store(wrapping(root + I64{224}), handle) }
+    } else { sync_store(wrapping(root + I64{224}), monitor) }
     sync_thread_unlock(root)
 }
 
@@ -1781,9 +1819,9 @@ scheduler_thread_cpu_ns: fn(tid: I64) -> I64 {
     ^scratch: I64{0}
     #Raw("clock_gettime writes two words of thread-owned TCB scratch; no pointer escapes") {
         scratch = wrapping(os_tls_base_i64() + I64{232})
-        if (host_sys_clock_gettime(clock, scratch) != I64{0}) {
-            return I64{-1}
-        }
+    }
+    if (host_sys_clock_gettime(clock, HostSysOutput{address: scratch}, HOST_SYS_PROGRAM) != I64{0}) {
+        return I64{-1}
     }
     wrapping(rt_text_word(scratch) * I64{1000000000} + rt_text_word(wrapping(scratch + I64{8})))
 }
@@ -1840,10 +1878,10 @@ scheduler_put_number: fn(at: I64, value: I64) -> I64 {
 // cannot be opened or read.
 scheduler_read_path: fn(buffer: I64) -> I64 {
     // openat(AT_FDCWD, path, O_RDONLY | O_CLOEXEC).
-    descriptor: host_sys_openat(I64{-100}, buffer, I64{524288}, I64{0})
+    descriptor: host_sys_call_openat(HostSysFd{number: I64{-100}}, HostSysPath{address: buffer}, I64{524288}, I64{0}, HOST_SYS_PROGRAM)
     if (descriptor < I64{0}) { return descriptor }
-    got: host_sys_read(descriptor, buffer, SCHEDULER_STAT_BYTES)
-    ^_: host_sys_close(descriptor)
+    got: host_sys_call_read(HostSysFd{number: descriptor}, HostSysBuffer{address: buffer, length: SCHEDULER_STAT_BYTES}, HOST_SYS_PROGRAM)
+    ^_: host_sys_call_close(HostSysFd{number: descriptor}, HOST_SYS_PROGRAM)
     got
 }
 
@@ -1977,19 +2015,19 @@ scheduler_monitor_starts: fn(root: I64) -> I64 {
     starts
 }
 
-// The monitor thread (Scheduler232). Asleep until armed; then each tick,
+// The monitor thread. Asleep until armed; then each tick,
 // while it has carriers to watch, it recounts the blocked ones, asks busy
 // fibers for their turns while work waits (and settles the loops' armed word
 // once none does), starts carriers into the room the blocked ones leave and
 // wakes idle carriers past it, which retire. It leaves on shutdown's stop.
-#Export(c) jet_rt_scheduler_monitor: fn(root: I64) -> I64 {
+#Export(c) jet_rt_scheduler_monitor: fn(monitor: I64) -> I64 {
+    root: sync_load(monitor)
     armed: wrapping(root + I64{216})
-    buffer: jet_rt_alloc(SCHEDULER_STAT_BYTES, I64{8})
+    buffer: wrapping(monitor + SCHEDULER_MONITOR_SCRATCH)
     loop {
         sync_thread_lock(root)
         if (sync_load(wrapping(root + I64{144})) != I64{0}) {
             sync_thread_unlock(root)
-            jet_rt_free(buffer, SCHEDULER_STAT_BYTES, I64{8})
             return I64{0}
         }
         if !scheduler_monitor_needed(root) {
@@ -2041,17 +2079,18 @@ scheduler_monitor_starts: fn(root: I64) -> I64 {
     }
 }
 
-// Claims the idle carrier at the idle list's head and stores 1 in its wake
-// word, so it cannot sleep through the claim; 0 when no unclaimed one is
-// left, else its record. The root lock is held; the futex wake
-// (scheduler_kick_idle) goes after the unlock, so the woken carrier does not
-// wake into the held lock.
+// Claims the idle list's head under the root lock. Returns 0 for an empty
+// list, -1 for a claim already delivered to a spinner, else the record to
+// wake (scheduler_kick_idle), normally after the unlock. The exchange sees
+// whether this word's one possible waiter committed to parking; a spinner
+// cannot commit after the exchange (scheduler_carrier_idle).
 scheduler_wake_idle: fn(root: I64) -> I64 {
     record: sync_load(wrapping(root + I64{24}))
     if (record == I64{0}) { return I64{0} }
     scheduler_idle_remove(root, record, I64{0})
-    sync_store(wrapping(record + SCHEDULER_CARRIER_WAKE), I64{1})
+    previous: sync_swap(wrapping(record + SCHEDULER_CARRIER_WAKE), I64{1})
     sync_store(wrapping(root + I64{160}), sync_load(wrapping(root + I64{160})) + I64{1})
+    if (previous == SCHEDULER_IDLE_SPINNING) { return I64{-1} }
     record
 }
 
@@ -2078,10 +2117,10 @@ scheduler_idle_remove: fn(root: I64, record: I64, before: I64) {
     }
 }
 
-// Wakes the carrier of `record`, which scheduler_wake_idle claimed. The
-// record outlives the wake: a retired carrier's is spare until the shutdown.
+// A negative claim needs no kick. A retired carrier's record is spare
+// until shutdown, so it outlives the wake.
 scheduler_kick_idle: fn(record: I64) {
-    sync_futex_wake(wrapping(record + SCHEDULER_CARRIER_WAKE), I64{1})
+    if (record > I64{0}) { sync_futex_wake(wrapping(record + SCHEDULER_CARRIER_WAKE), I64{1}) }
 }
 
 // A fiber timer now first in the heap: unless the watcher already sleeps to
@@ -2264,15 +2303,13 @@ scheduler_rings_waiting: fn(root: I64) -> Bool {
 }
 
 // An idle carrier's wait on its wake word (Carrier128 wake80); the root lock
-// is held on entry and on return. The carrier clears the word and goes on the
-// idle list's head under the lock that found no work, so a wake that claims
-// it later has stored 1 before the futex wait reads the word, which then
-// returns at once: no claim is lost between the unlock and the sleep. Back
-// with the word still 0 (its deadline passed, or a spurious wake), it takes
-// itself off the list. With no carrier watching the fiber timers, it
-// watches them: it sleeps only until the earliest deadline. It spins first
-// (scheduler_idle_spin), `busy_since` the time it last left an idle wait or
-// started. A ring is filled without the lock: counted idle, the carrier
+// is held on entry and on return. Before unlocking, mark the carrier as
+// spinning. Only a successful transition from spinning to 0 permits a wait:
+// an earlier claim prevents it, a later one changes the futex word to 1
+// and kicks the waiter. A timeout or spurious wake leaves an unclaimed
+// carrier to unlink itself. One idle carrier watches the fiber timers by
+// passing the earliest absolute deadline to the wait.
+// A ring is filled without the lock: counted idle, the carrier
 // looks at the rings once more and, should one hold a job, leaves the idle
 // count again to steal it (scheduler_ring_push). Before it sleeps, it returns
 // its cached blocks to their slabs and shelves its kept large mappings
@@ -2281,54 +2318,37 @@ scheduler_rings_waiting: fn(root: I64) -> Bool {
 // running. Held across each quiet spell, they made a process that compiles
 // in turns (`jet repl`) map fresh slabs for every next turn while the
 // pinned ones sat mostly empty.
-scheduler_carrier_idle: fn(root: I64, record: I64, busy_since: I64) {
+scheduler_carrier_idle: fn(root: I64, record: I64) {
     deadline: scheduler_idle_enter(root, record)
     if scheduler_rings_waiting(root) {
         scheduler_idle_leave(root, record, deadline)
         return
     }
-    sync_thread_unlock(root)
     word: wrapping(record + SCHEDULER_CARRIER_WAKE)
-    if !scheduler_idle_spin(word, busy_since, deadline) {
+    sync_store(word, SCHEDULER_IDLE_SPINNING)
+    sync_thread_unlock(root)
+    if !scheduler_idle_spin(word) {
         alloc_carrier_rest()
-        ^_: sync_futex_wait(word, I64{0}, deadline)
+        if (sync_cas(word, SCHEDULER_IDLE_SPINNING, I64{0}) == SCHEDULER_IDLE_SPINNING) {
+            ^_: sync_futex_wait(word, I64{0}, deadline)
+        }
     }
     sync_thread_lock(root)
     scheduler_idle_leave(root, record, deadline)
 }
 
-// The longest an idle carrier spins before it sleeps, in nanoseconds.
-SCHEDULER_IDLE_SPIN_NS: I64{1000000}
-
-// An idle carrier's spin before its futex wait, watching its wake word:
-// whether it ended the wait, claimed (the word 1) or at its deadline (-1:
-// none). A sleeping carrier starts claimed work late: the kernel brings its
-// CPU out of the idle state it chose, which on a quiet x86 host can take
-// 350 us from its deepest state (entered past 700 us idle) before the clock
-// ramps up again, may place the woken thread on a CPU a sibling carrier
-// holds, and a carrier claims the next one only once it runs
-// (scheduler_wake_work), so one late wake delays every task queued behind
-// its claim. A spinning carrier keeps its CPU and sees the claim's store at
-// once. The spin lasts as long as the carrier was busy before it, at most
-// SCHEDULER_IDLE_SPIN_NS: a program's next work tends to come about as
-// often as its last took, and a program that stops costs no more spinning
-// than its last busy stretch, then sleeps, so its idle carriers use no CPU.
-// A claim made past the spin wakes the sleeper as before; the shutdown
-// claims every idle carrier (jet_rt_scheduler_shutdown), so it ends a spin
-// as it ends a sleep.
-scheduler_idle_spin: fn(word: I64, busy_since: I64, deadline: I64) -> Bool {
-    ^now: sync_now_ns()
-    busy: now - busy_since
-    ^stop: now + (if (busy < SCHEDULER_IDLE_SPIN_NS) { busy } else { SCHEDULER_IDLE_SPIN_NS })
-    if (deadline >= I64{0} && deadline < stop) { stop = deadline }
-    loop now < stop {
-        if (sync_load(word) != I64{0}) { return true }
+// Catch back-to-back claims without polling the clock. Stay marked as
+// spinning through allocator cleanup so a claim there also skips the kick.
+scheduler_idle_spin: fn(word: I64) -> Bool {
+    ^spins: I64{0}
+    loop spins < (I64{32}) {
+        if (sync_load(word) != SCHEDULER_IDLE_SPINNING) { return true }
         #Raw("x86 pause only hints that this thread is waiting in a spin loop") {
             os_spin_pause()
         }
-        now = sync_now_ns()
+        spins += I64{1}
     }
-    sync_load(word) != I64{0} || (deadline >= I64{0} && now >= deadline)
+    sync_load(word) != SCHEDULER_IDLE_SPINNING
 }
 
 // The carrier of `record` goes idle (scheduler_carrier_idle): counted
@@ -2361,7 +2381,7 @@ scheduler_idle_enter: fn(root: I64, record: I64) -> I64 {
 // still its own ends it. The root lock is held.
 scheduler_idle_leave: fn(root: I64, record: I64, deadline: I64) {
     sync_store(wrapping(root + I64{120}), sync_load(wrapping(root + I64{120})) - I64{1})
-    if (sync_load(wrapping(record + SCHEDULER_CARRIER_WAKE)) != I64{0}) {
+    if (sync_load(wrapping(record + SCHEDULER_CARRIER_WAKE)) == I64{1}) {
         sync_store(wrapping(root + I64{160}), sync_load(wrapping(root + I64{160})) - I64{1})
     } else { scheduler_idle_unlink(root, record) }
     if (deadline >= I64{0} && sync_load(wrapping(root + I64{32})) == deadline) {
@@ -2403,7 +2423,6 @@ scheduler_idle_unlink: fn(root: I64, record: I64) {
     sync_store(wrapping(thread_base() + THREAD_TCB_INDEX), sync_load(wrapping(record + SCHEDULER_CARRIER_INDEX)))
     sync_store(wrapping(record + I64{32}), thread_tid())
     ^yielded: I64{0}
-    ^busy_since: sync_now_ns()
     loop {
         fiber_timers_fire(root)
         ^task: I64{0}
@@ -2427,9 +2446,8 @@ scheduler_idle_unlink: fn(root: I64, record: I64) {
                     scheduler_carrier_retire(root, record)
                     return I64{0}
                 }
-                scheduler_carrier_idle(root, record, busy_since)
+                scheduler_carrier_idle(root, record)
                 sync_thread_unlock(root)
-                busy_since = sync_now_ns()
                 skip
             }
             // Work still waiting takes the next carrier, as a submit's or a
@@ -2698,9 +2716,9 @@ scheduler_timer_shutdown: fn(root: I64) -> I64 {
     sync_mutex_unlock(wheel)
     // scheduler_timer_root publishes the handle right after the spawn.
     loop sync_load(wrapping(wheel + (I64{40}))) == (I64{0}) {
-        ^_: host_sys_sched_yield()
+        ^_: host_sys_sched_yield(HOST_SYS_PROGRAM)
     }
-    ^_: thread_join_gone(sync_load(wrapping(wheel + I64{40})))
+    scheduler_join_owned(sync_load(wrapping(wheel + I64{40})))
     sync_store(wrapping(root + I64{104}), I64{0})
     jet_rt_free(wheel, I64{48}, I64{8})
     I64{1}
@@ -2763,13 +2781,13 @@ scheduler_timer_shutdown: fn(root: I64) -> I64 {
     sync_futex_wake(wrapping(root + I64{216}), I64{1})
     sync_thread_unlock(root)
     ^joined: timer + scheduler_carrier_list_join(carriers)
-    // scheduler_monitor_kick publishes the handle right after the spawn.
+    // scheduler_monitor_kick publishes the record right after the spawn.
     loop sync_load(wrapping(root + (I64{224}))) == (I64{-1}) {
-        ^_: host_sys_sched_yield()
+        ^_: host_sys_sched_yield(HOST_SYS_PROGRAM)
     }
     monitor: sync_load(wrapping(root + I64{224}))
     if (monitor > I64{0}) {
-        ^_: thread_join_gone(monitor)
+        scheduler_join_owned(sync_load(wrapping(monitor + I64{8})))
         joined += I64{1}
     }
     sync_thread_lock(root)
@@ -2785,12 +2803,13 @@ scheduler_timer_shutdown: fn(root: I64) -> I64 {
     // Every thread that could wake a spare record is joined.
     ^spare: sync_swap(wrapping(root + I64{272}), I64{0})
     sync_thread_unlock(root)
+    if (monitor > I64{0}) { jet_rt_free(monitor, scheduler_monitor_bytes(), I64{8}) }
     loop spare != (I64{0}) {
         record: spare
         spare = sync_load(wrapping(record + SCHEDULER_CARRIER_NEXT))
         retired: sync_load(wrapping(record + I64{8}))
         if (retired != I64{0}) {
-            ^_: thread_join_gone(retired)
+            scheduler_join_owned(retired)
             joined += I64{1}
         }
         scheduler_carrier_free(record)
@@ -2808,14 +2827,16 @@ scheduler_park_duration: fn(wait_kind: I64, duration_ns: I64) -> I64 {
             return jet_scheduler_native_status()
         }
         virtual_slot: sync_park_new()
-        world_park(world, duration_ns, virtual_slot)
+        world_begin_wait(world, virtual_slot, duration_ns, !scheduler_shielded())
         ^status: jet_scheduler_native_propagate()
-        if (status == I64{0}) { status = scheduler_yield(wait_kind, virtual_slot, I64{-1}) }
+        if (status == I64{0}) {
+            status = scheduler_yield(wait_kind, virtual_slot, I64{-1})
+        } else { world_finish_park(world, virtual_slot) }
         sync_park_drop(virtual_slot)
         return status
     }
     if (replay_mode == REPLAY_SCHEDULE && schedule_sleep(duration_ns)) {
-        return jet_scheduler_native_propagate()
+        return scheduler_deadline_check(wait_kind)
     }
     // The park's own timeout ends the sleep; no timer thread is involved.
     slot: sync_park_new()

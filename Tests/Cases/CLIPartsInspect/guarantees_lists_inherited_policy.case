@@ -1,0 +1,55 @@
+# Strictness contributes a gate even when there is no explicit raw row.
+fixture: Fixtures/MixedGuarantees
+env: NO_COLOR=1
+write: hardened/package.jet = "name: \"hardened_app\"\nversion: \"0.1.0\"\nstrictness: .Hardened\nauthority: { allow: [Net, IO], grants: { \"trusted_c\": { deny: [Net] }, \"fenced_c\": [] } }\ndeps: { trusted_c: c@system, fenced_c: c@system }\n"
+step inherited: jet inspect guarantees hardened/main.jet
+exit: 0
+stdout: ~ "Policy: harden=true" # Check effective strictness independently of the dependency table.
+stdout: ~ "Scoped policy: package.raw=.GateOnly" # Strictness supplies the omitted raw rule.
+stdout: ~ "Rule: effective.raw=.GateOnly" # Check resolution separately from the scoped declaration.
+stdout: ~ "Rule: strictness=.Hardened" # Identify the strictness level that supplied the rule.
+stdout: ~ "Grant trusted_c: allow=[inherited: IO, Net], deny=[Net]" # A deny-only grant inherits the package allowance.
+stdout: ~ "Grant fenced_c: allow=[], deny=[]" # An explicit empty grant is not inheritance.
+stdout: ~ "Authority: allow=[IO, Net]" # The allow list must be sorted despite reversed input.
+stdout: ~ "trusted_c  fenced" # A dependency name alone cannot grant trust.
+stdout: ~ "fenced_c  fenced" # The second dependency must also be fenced.
+stdout: !~ "TRUSTED" # No other row may claim a trusted exception.
+step repeated: jet inspect guarantees hardened/main.jet
+exit: 0
+stdout: == inherited
+step structured: jet inspect guarantees --json hardened/main.jet
+exit: 0
+json: stdout doc $.harden = true
+json: stdout doc $.contain = ["fenced_c","trusted_c"]
+json: stdout doc $.policy_raw = ".GateOnly"
+stdout: ~ "\"effective.raw=.GateOnly\"" # Check the resolved rule without freezing unrelated defaults.
+json: stdout doc $.policy_declarations = ["package.raw=.GateOnly"]
+json: stdout doc $.authority_allow = ["IO","Net"]
+json: stdout doc $.authority_grants[0].package = "fenced_c"
+json: stdout doc $.authority_grants[0].allow = []
+json: stdout doc $.authority_grants[0].allow_inherited = false
+json: stdout doc $.authority_grants[1].package = "trusted_c"
+json: stdout doc $.authority_grants[1].allow = ["IO","Net"]
+json: stdout doc $.authority_grants[1].allow_inherited = true
+json: stdout doc $.authority_grants[1].deny = ["Net"]
+json: stdout doc $.dependencies[0].name = "fenced_c"
+json: stdout doc $.dependencies[1].name = "trusted_c"
+json: stdout doc $.dependencies[?posture="fenced"] #= 2
+step repeat_json: jet inspect guarantees --json hardened/main.jet
+exit: 0
+stdout: == structured
+step no_host: jet inspect guarantees --json --target wasm.no-os hardened/main.jet
+exit: 0
+json: stdout doc $.freestanding = true
+json: stdout doc $.harden = true
+json: stdout doc $.dependencies[?posture="TRUSTED"] #= 2
+stdout: ~ "requested containment unavailable on a freestanding target" # The package requests hardening but the target has no hosted sandbox.
+step standalone: jet inspect guarantees --json solo.jet
+exit: 0
+json: stdout doc $.mode = "single-file"
+json: stdout doc $.limits #= 1
+stdout: !~ "GateOnly" # A standalone file must not inherit the sibling package gate.
+step core_only: jet inspect guarantees --json --target wasm.no-os pure_lib/pure_lib.jet
+exit: 0
+json: stdout doc $.freestanding = true
+stdout: ~ "no hosted OS sandbox; runtime containment and sentry isolation are unavailable" # Check the freestanding limit without pinning unrelated report fields.

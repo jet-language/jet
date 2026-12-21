@@ -1064,6 +1064,87 @@ PeekIter: struct<I: Iterator, I.Error == Never> {
     }
 }
 
+// A probe consumes the cursor even when it stops after the first pull.
+// The returned item moves out before the unread suffix is dropped.
+priv iter_first: fn<T>(source: ^^Iter<T>) -> T? {
+    ^it: source
+    it.next()
+}
+
+priv iter_is_empty: fn<T>(source: ^^Iter<T>) -> Bool {
+    ^it: source
+    it.next() == None
+}
+
+// Keep just the preceding key. A mapping computes each key once, including
+// the first one, and a descent drops the cursor without resuming it.
+priv ordered_cursor: fn<I: Iterator, T: Comparable, I.Item == T, I.Error == Never>(source: ^^I) -> Bool {
+    ^it: source
+    ^previous: it.next() ?? return true
+    loop {
+        item: it.next() ?? break
+        if previous > item { return false }
+        previous = item
+    }
+    true
+}
+
+// The right operand is a snapshot of the checked list. Finish the snapshot
+// before pulling the left cursor, then stop at the first differing pair.
+priv iter_compare: fn<T: Comparable>(source: ^^Iter<T>, other: ^^Iter<T>) -> Int {
+    right: other.to_list()
+    ^left: source
+    loop b in right {
+        a: left.next() ?? return -1
+        if a < b { return -1 }
+        if a > b { return 1 }
+    }
+    if left.next() == None { 0 } else { 1 }
+}
+
+// Narrow the index before the first pull, even for an empty cursor. A
+// negative cut puts every item on the right. An oversized cut leaves the
+// right empty. Each item moves to exactly one side.
+priv split_cursor: fn<I: Iterator, T, I.Item == T, I.Error == Never>(source: ^^I, count: Int) -> {left: [T], right: [T]} {
+    ^remaining: I64{count}
+    ^it: source
+    ^left: [T]{}
+    ^right: [T]{}
+    loop {
+        item: it.next() ?? break
+        if remaining > I64{0} {
+            left.push(^^item)
+            remaining -= I64{1}
+        } else { right.push(^^item) }
+    }
+    {left: left, right: right}
+}
+
+// A list is read in place. Start at its end so the first equal item
+// decides the result without copying any rows.
+priv list_last_index_of: fn<T: Equatable>(rows: [T], needle: T) -> Int? {
+    ^at: rows.len()
+    loop at > 0 {
+        at -= 1
+        if rows[at] == needle { return Val(at) }
+    }
+    None
+}
+
+// A cursor can only advance. Keep the index of the latest match while
+// pulling every item exactly once, including those after the last match.
+priv cursor_last_index_of: fn<I: Iterator, T: Equatable, I.Item == T, I.Error == Never>(source: ^^I, needle: T) -> Int? {
+    ^it: source
+    ^at: 0
+    ^found: Int?{None}
+    loop {
+        item: it.next() ?? break
+        if item == needle { found = Val(at) }
+        at += 1
+    }
+    found
+}
+
 // Drain before reducing: a later pull must run before any arithmetic trap.
 // Keep the fixed addition tree for floating sums, in the item's precision.
 priv iter_sum: fn<T: Numeric>(source: ^^Iter<T>) -> T {
@@ -1194,6 +1275,529 @@ priv indexed_source: fn<T>(source: ^^Iter<T>) -> IndexedSource<T> {
     IndexedSource<T>{source: source, offset: 0, stride: 1, limit: -1, emitted: I64{0}}
 }
 
+// A chunk owns the items pulled for it. Yield a short last row once.
+// Neither constructor allocates according to a width the source may never
+// reach. Validate the index before any pull, even on an empty input.
+priv ChunkSource: struct<T> {
+    source: Iter<T>,
+    width: I64,
+    done: Bool,
+
+    impl Iterator {
+        Item: [T],
+
+        next: fn(^self) -> [T]? {
+            if self.done { return None }
+            ^row: [T]{}
+            ^left: self.width
+            loop left > I64{0} {
+                if self.source.next() == .Val(item) {
+                    row.push(^^item)
+                    left -= I64{1}
+                } else {
+                    self.done = true
+                    break
+                }
+            }
+            if row.len() == 0 { return None }
+            Val(row)
+        }
+    }
+}
+
+priv chunks_source: fn<T>(source: ^^Iter<T>, count: Int) -> ChunkSource<T> {
+    width: I64{count}
+    if width <= I64{0} { panic("chunks requires a positive size") }
+    ChunkSource<T>{source: source, width: width, done: false}
+}
+
+// A window keeps the overlapping suffix in input order. Only a complete
+// row yields a value, independent of any later edits to the suffix.
+priv WindowSource: struct<T> {
+    source: Iter<T>,
+    held: [T],
+    needed: I64,
+    done: Bool,
+
+    impl Iterator {
+        Item: [T],
+
+        next: fn(^self) -> [T]? {
+            if self.done { return None }
+            loop self.needed > I64{0} {
+                if self.source.next() == .Val(item) {
+                    self.held.push(^^item)
+                    self.needed -= I64{1}
+                } else {
+                    self.done = true
+                    return None
+                }
+            }
+            row: self.held.copy()
+            _: self.held.remove(0, .Slot)
+            self.needed = I64{1}
+            Val(row)
+        }
+    }
+}
+
+priv windows_source: fn<T>(source: ^^Iter<T>, count: Int) -> WindowSource<T> {
+    width: I64{count}
+    if width <= I64{0} { panic("windows requires a positive size") }
+    WindowSource<T>{source: source, held: [T]{}, needed: width, done: false}
+}
+
+// Predicate, filter, mapping, dedup and intersperse cursors keep one
+// resettable I64 phase word (`state`), zeroed by `cycle()` on each pass
+// restart while lending their upstream for replay and progress metadata.
+priv TakeWhileSource: struct<T> {
+    source: Iter<T>,
+    predicate: fn(T) -> Bool,
+    state: I64,
+
+    impl Iterator {
+        Item: T,
+
+        next: fn(^self) -> T? {
+            if self.state != I64{0} { return None }
+            item: self.source.next() ?? {
+                self.state = I64{1}
+                return None
+            }
+            if !(self.predicate)(item) {
+                self.state = I64{1}
+                return None
+            }
+            Val(item)
+        }
+    }
+}
+
+priv take_while_source: fn<T>(source: ^^Iter<T>, predicate: ^^fn(T) -> Bool) -> TakeWhileSource<T> {
+    TakeWhileSource<T>{source: source, predicate: predicate, state: I64{0}}
+}
+
+priv SkipWhileSource: struct<T> {
+    source: Iter<T>,
+    predicate: fn(T) -> Bool,
+    state: I64,
+
+    impl Iterator {
+        Item: T,
+
+        next: fn(^self) -> T? {
+            if self.state != I64{0} { return self.source.next() }
+            loop {
+                item: self.source.next() ?? {
+                    self.state = I64{1}
+                    return None
+                }
+                if !(self.predicate)(item) {
+                    self.state = I64{1}
+                    return Val(item)
+                }
+            }
+        }
+    }
+}
+
+priv skip_while_source: fn<T>(source: ^^Iter<T>, predicate: ^^fn(T) -> Bool) -> SkipWhileSource<T> {
+    SkipWhileSource<T>{source: source, predicate: predicate, state: I64{0}}
+}
+
+priv FilterSource: struct<T> {
+    source: Iter<T>,
+    predicate: fn(T) -> Bool,
+    state: I64,
+
+    impl Iterator {
+        Item: T,
+
+        next: fn(^self) -> T? {
+            loop {
+                item: self.source.next() ?? return None
+                if (self.predicate)(item) { return Val(item) }
+            }
+        }
+    }
+}
+
+priv filter_source: fn<T>(source: ^^Iter<T>, predicate: ^^fn(T) -> Bool) -> FilterSource<T> {
+    FilterSource<T>{source: source, predicate: predicate, state: I64{0}}
+}
+
+priv MapSource: struct<T, U> {
+    source: Iter<T>,
+    map_fn: fn(T) -> U,
+    state: I64,
+
+    impl Iterator {
+        Item: U,
+
+        next: fn(^self) -> U? {
+            item: self.source.next() ?? return None
+            Val((self.map_fn)(item))
+        }
+    }
+}
+
+priv map_source: fn<T, U>(source: ^^Iter<T>, map_fn: ^^fn(T) -> U) -> MapSource<T, U> {
+    MapSource<T, U>{source: source, map_fn: map_fn, state: I64{0}}
+}
+
+priv FilterMapOptionSource: struct<T, U> {
+    source: Iter<T>,
+    map_fn: fn(T) -> U?,
+
+    impl Iterator {
+        Item: U,
+
+        next: fn(^self) -> U? {
+            loop {
+                item: self.source.next() ?? return None
+                if (self.map_fn)(item) == .Val(mapped) { return Val(mapped) }
+            }
+        }
+    }
+}
+
+priv filter_map_option_source: fn<T, U>(source: ^^Iter<T>, map_fn: ^^fn(T) -> U?) -> FilterMapOptionSource<T, U> {
+    FilterMapOptionSource<T, U>{source: source, map_fn: map_fn}
+}
+
+priv FilterMapResultSource: struct<T, U, E> {
+    source: Iter<T>,
+    map_fn: fn(T) -> U E!,
+
+    impl Iterator {
+        Item: U,
+
+        next: fn(^self) -> U? {
+            loop {
+                item: self.source.next() ?? return None
+                if (self.map_fn)(item) == .Ok(mapped) { return Val(mapped) }
+            }
+        }
+    }
+}
+
+priv filter_map_result_source: fn<T, U, E>(source: ^^Iter<T>, map_fn: ^^fn(T) -> U E!) -> FilterMapResultSource<T, U, E> {
+    FilterMapResultSource<T, U, E>{source: source, map_fn: map_fn}
+}
+
+priv iter_take_option: fn<T>(slot: ^T?) -> T? {
+    held: slot.move()
+    slot = None
+    held.move()
+}
+
+priv DedupSource: struct<T: Equatable> {
+    source: Iter<T>,
+    last: T?,
+    state: I64,
+
+    impl Iterator {
+        Item: T,
+
+        next: fn(^self) -> T? {
+            if self.state == I64{0} {
+                self.last = None
+                self.state = I64{1}
+            }
+            loop {
+                item: self.source.next() ?? return None
+                same: if self.last == .Val(prev) { prev == item } else { false }
+                if !same {
+                    self.last = Val(item.copy())
+                    return Val(item)
+                }
+            }
+        }
+    }
+}
+
+priv dedup_source: fn<T: Equatable>(source: ^^Iter<T>) -> DedupSource<T> {
+    DedupSource<T>{source: source, last: None, state: I64{0}}
+}
+
+priv IntersperseSource: struct<T> {
+    source: Iter<T>,
+    separator: T,
+    pending: T?,
+    state: I64,
+
+    impl Iterator {
+        Item: T,
+
+        next: fn(^self) -> T? {
+            if self.state == I64{0} {
+                self.pending = None
+                self.state = I64{1}
+                return self.source.next()
+            }
+            if self.pending != None { return iter_take_option<T>(^self.pending) }
+            next: self.source.next()
+            if next == None { return None }
+            self.pending = next.move()
+            Val(self.separator.copy())
+        }
+    }
+}
+
+priv intersperse_source: fn<T>(source: ^^Iter<T>, separator: ^^T) -> IntersperseSource<T> {
+    IntersperseSource<T>{source: source, separator: separator, pending: None, state: I64{0}}
+}
+
+priv IntersperseWithSource: struct<T> {
+    source: Iter<T>,
+    factory: fn() -> T,
+    pending: T?,
+    state: I64,
+
+    impl Iterator {
+        Item: T,
+
+        next: fn(^self) -> T? {
+            if self.state == I64{0} {
+                self.pending = None
+                self.state = I64{1}
+                return self.source.next()
+            }
+            if self.pending != None { return iter_take_option<T>(^self.pending) }
+            next: self.source.next()
+            if next == None { return None }
+            self.pending = next.move()
+            Val((self.factory)())
+        }
+    }
+}
+
+priv intersperse_with_source: fn<T>(source: ^^Iter<T>, factory: ^^fn() -> T) -> IntersperseWithSource<T> {
+    IntersperseWithSource<T>{source: source, factory: factory, pending: None, state: I64{0}}
+}
+
+priv IntersperseWithUnitSource: struct {
+    source: Iter<()>,
+    factory: fn(),
+    pending: Int,
+    state: I64,
+
+    impl Iterator {
+        Item: (),
+
+        next: fn(^self) -> ()? {
+            if self.state == I64{0} {
+                self.pending = 0
+                self.state = I64{1}
+                return self.source.next()
+            }
+            if self.pending > 0 {
+                self.pending -= 1
+                return Val(())
+            }
+            _: self.source.next() ?? return None
+            self.pending = 1
+            _: (self.factory)()
+            Val(())
+        }
+    }
+}
+
+priv intersperse_with_unit_source: fn(source: ^^Iter<()>, factory: ^^fn()) -> IntersperseWithUnitSource {
+    IntersperseWithUnitSource{source: source, factory: factory, pending: 0, state: I64{0}}
+}
+
+priv FlatMapSource: struct<T, U> {
+    source: Iter<T>,
+    map_fn: fn(T) -> [U],
+    current: [U],
+
+    impl Iterator {
+        Item: U,
+
+        next: fn(^self) -> U? {
+            loop {
+                if self.current.len() > 0 { return self.current.pop() }
+                item: self.source.next() ?? return None
+                ^row: (self.map_fn)(item)
+                row.reverse()
+                self.current = row.move()
+            }
+        }
+    }
+}
+
+priv flat_map_source: fn<T, U>(source: ^^Iter<T>, map_fn: ^^fn(T) -> [U]) -> FlatMapSource<T, U> {
+    FlatMapSource<T, U>{source: source, map_fn: map_fn, current: [U]{}}
+}
+
+priv ScanSource: struct<T, S> {
+    source: Iter<T>,
+    acc: S,
+    step: fn(S, T) -> S,
+
+    impl Iterator {
+        Item: S,
+
+        next: fn(^self) -> S? {
+            item: self.source.next() ?? return None
+            next_acc: (self.step)(self.acc, item)
+            self.acc = next_acc.move()
+            Val(self.acc.copy())
+        }
+    }
+}
+
+priv scan_source: fn<T, S>(source: ^^Iter<T>, seed: ^^S, step: ^^fn(S, T) -> S) -> ScanSource<T, S> {
+    ScanSource<T, S>{source: source, acc: seed, step: step}
+}
+
+priv ScanUnitSource: struct<T> {
+    source: Iter<T>,
+    step: fn((), T),
+
+    impl Iterator {
+        Item: (),
+
+        next: fn(^self) -> ()? {
+            item: self.source.next() ?? return None
+            _: (self.step)((), item)
+            Val(())
+        }
+    }
+}
+
+priv scan_unit_source: fn<T>(source: ^^Iter<T>, _seed: (), step: ^^fn((), T)) -> ScanUnitSource<T> {
+    ScanUnitSource<T>{source: source, step: step}
+}
+
+// `repeat(n)` (whole rounds) and `cycle(n)` (items) over an erased Iter. The
+// first pass hands each item on as it is pulled and keeps a copy only when
+// a later output replays it. Once the source ends it is dropped and the
+// copies replay. A negative count is zero; a zero count never pulls.
+//
+// A counted cursor keeps its progress extent current in two words the
+// erasure boundary lends with its `source` (JetIR ir_counted_extent,
+// runtime iter_counted_remaining). `extent_ahead` says how the source's
+// rest counts: -1 not at all, the total being `extent_rest` (-1 when
+// unknown); 0 only whether it is empty, the total then being `extent_rest`;
+// 1 item for item, the total being the source's rest plus `extent_rest`.
+// A count past I64 reports no total; it still counts in full.
+priv RepeatSource: struct<T> {
+    // The source until it ends; then an empty Iter, which drops it.
+    source: Iter<T>,
+    reading: Bool,
+    kept: [T],
+    count: Int,
+    index: Int,
+    // True for `repeat`, whose count is rounds; false for `cycle`, items.
+    rounds: Bool,
+    extent_ahead: I64,
+    extent_rest: I64,
+
+    // A cycle that has given an item gives its count less the items given,
+    // whatever its source has left; a repeat's extent never moves.
+    priv lend_one: fn(^self) {
+        if self.rounds { return }
+        self.extent_ahead = I64{-1}
+        if self.extent_rest > I64{0} { self.extent_rest -= I64{1} }
+    }
+
+    impl Iterator {
+        Item: T,
+
+        next: fn(^self) -> T? {
+            if self.reading {
+                if self.rounds && self.count == 0 { return None }
+                if !self.rounds && self.index >= self.count { return None }
+                if self.source.next() == .Val(item) {
+                    at: self.index
+                    self.index += 1
+                    replayed: if self.rounds { self.count > 1 } else { at + 1 < self.count }
+                    if replayed { self.kept.push(item.copy()) }
+                    self.lend_one()
+                    return Val(item)
+                }
+                self.reading = false
+                self.source = [T]{}.lazy()
+                // A cycle that kept nothing has nothing left to give.
+                if !self.rounds && self.kept.len() == 0 {
+                    self.extent_ahead = I64{-1}
+                    self.extent_rest = I64{0}
+                }
+            }
+            length: self.kept.len()
+            if length == 0 { return None }
+            // Dividing, not multiplying, keeps a huge round count from overflowing.
+            done: if self.rounds { self.index /% length >= self.count } else { self.index >= self.count }
+            if done { return None }
+            item: self.kept[self.index % length].copy()
+            self.index += 1
+            self.lend_one()
+            Val(item)
+        }
+    }
+}
+
+priv repeat_source: fn<T>(source: ^^Iter<T>, count: Int) -> RepeatSource<T> {
+    rounds: if count < 0 { 0 } else { count }
+    // A repeat's total waits on rounds it has not read; none repeat nothing.
+    rest: if rounds == 0 { I64{0} } else { I64{-1} }
+    RepeatSource<T>{source: source, reading: true, kept: [T]{}, count: rounds, index: 0, rounds: true, extent_ahead: I64{-1}, extent_rest: rest}
+}
+
+priv cycle_source: fn<T>(source: ^^Iter<T>, count: Int) -> RepeatSource<T> {
+    items: if count < 0 { 0 } else { count }
+    // A cycle gives its count unless its source turns out empty.
+    rest: checked(I64{items}) ?? I64{-1}
+    ahead: if items == 0 || rest < I64{0} { I64{-1} } else { I64{0} }
+    RepeatSource<T>{source: source, reading: true, kept: [T]{}, count: items, index: 0, rounds: false, extent_ahead: ahead, extent_rest: rest}
+}
+
+// `drop_last(n)` over an erased Iter: a ring holds the newest n items read
+// ahead, and each output is the oldest of them, handed on only once the
+// item that replaces it has been pulled. A negative count is zero. Its
+// extent (see RepeatSource) is its source's rest and its ring, less the
+// count.
+priv DropLastSource: struct<T> {
+    source: Iter<T>,
+    ring: [T],
+    count: Int,
+    // The ring slot holding the oldest item.
+    oldest: Int,
+    extent_ahead: I64,
+    extent_rest: I64,
+
+    impl Iterator {
+        Item: T,
+
+        next: fn(^self) -> T? {
+            loop self.ring.len() < self.count {
+                held: self.source.next() ?? return None
+                self.ring.push(^^held)
+                if self.extent_ahead > I64{0} { self.extent_rest += I64{1} }
+            }
+            item: self.source.next() ?? return None
+            if self.count == 0 { return Val(item) }
+            // The newest item takes the oldest one's slot; the oldest goes out.
+            self.ring.push(^^item)
+            self.ring.swap(self.oldest, self.count)
+            out: self.ring.pop() ?? return None
+            self.oldest = (self.oldest + 1) % self.count
+            Val(out)
+        }
+    }
+}
+
+priv drop_last_source: fn<T>(source: ^^Iter<T>, count: Int) -> DropLastSource<T> {
+    held: if count < 0 { 0 } else { count }
+    // The ring starts empty, so the source's rest less the count.
+    limit: checked(I64{held}) ?? I64{-1}
+    ahead: if limit < I64{0} { I64{-1} } else { I64{1} }
+    rest: if limit < I64{0} { I64{-1} } else { -limit }
+    DropLastSource<T>{source: source, ring: [T]{}, count: held, oldest: 0, extent_ahead: ahead, extent_rest: rest}
+}
+
 #Test("indexed restarts the output position with each replay of a slice") {
     ^labels: [String]{}
     loop pair in ["a", "b", "c"].skip(1).indexed().cycle().take(5) {
@@ -1202,20 +1806,166 @@ priv indexed_source: fn<T>(source: ^^Iter<T>) -> IndexedSource<T> {
     assert_eq(labels, ["0b", "1c", "0b", "1c", "0b"])
 }
 
-// The built-in spellings accept erased Iter columns (including lazy lists).
-// Keep them erased only at the boundary; the whole pair tree is one cursor.
-priv ZipSource: struct<T> {
-    source: Iter<T>,
+#Test("repeat_source replays the copies its first pass kept and never pulls for zero rounds") {
+    guard: fn(x: Int) -> Int {
+        if x == 99 { panic("pulled past stop") }
+        x
+    }
+    assert_eq(collect_iter(repeat_source([1, 2].lazy(), 3)), [Int]{1, 2, 1, 2, 1, 2})
+    assert_eq(collect_iter(repeat_source([1, 2].lazy(), 1)), [Int]{1, 2})
+    assert_eq(collect_iter(repeat_source(["a", "b"].lazy(), 2)), ["a", "b", "a", "b"])
+    assert_eq(collect_iter(repeat_source([Int]{}.lazy(), 1000000000)), [Int]{})
+    assert_eq(collect_iter(repeat_source([Int]{99}.lazy().map(guard), 0)), [Int]{})
+    assert_eq(collect_iter(repeat_source([Int]{99}.lazy().map(guard), -2)), [Int]{})
+    // The first pass hands each item on as it is pulled.
+    assert_eq(collect_iter(take_iter(repeat_source([Int]{3, 1, 4, 99}.lazy().map(guard), 2), 3)), [Int]{3, 1, 4})
+    // Later rounds replay copies: the source is pulled once per item.
+    ^pulled: 0
+    counted: [Int]{1, 2}.lazy().map(fn(^pulled, x: Int) {
+        pulled += 1
+        x
+    })
+    assert_eq(collect_iter(repeat_source(^^counted, 3)), [Int]{1, 2, 1, 2, 1, 2})
+    assert_eq(pulled, 2)
+}
+
+#Test("cycle_source yields its count from one pass and pulls no item past it") {
+    guard: fn(x: Int) -> Int {
+        if x == 99 { panic("pulled past stop") }
+        x
+    }
+    assert_eq(collect_iter(cycle_source([1, 2, 3].lazy(), 7)), [Int]{1, 2, 3, 1, 2, 3, 1})
+    assert_eq(collect_iter(take_iter(cycle_source([1, 2, 3].lazy(), 1000000000), 4)), [Int]{1, 2, 3, 1})
+    assert_eq(collect_iter(cycle_source(["x", "y"].lazy(), 3)), ["x", "y", "x"])
+    assert_eq(collect_iter(cycle_source([Int]{1, 2, 99}.lazy().map(guard), 2)), [Int]{1, 2})
+    assert_eq(collect_iter(cycle_source([Int]{}.lazy(), 5)), [Int]{})
+    assert_eq(collect_iter(cycle_source([Int]{99}.lazy().map(guard), 0)), [Int]{})
+    assert_eq(collect_iter(cycle_source([Int]{99}.lazy().map(guard), -1)), [Int]{})
+}
+
+#Test("drop_last_source holds back exactly its count and pulls one item ahead of each it yields") {
+    guard: fn(x: Int) -> Int {
+        if x == 99 { panic("pulled past stop") }
+        x
+    }
+    assert_eq(collect_iter(drop_last_source([1, 2, 3, 4, 5, 6].lazy(), 2)), [Int]{1, 2, 3, 4})
+    assert_eq(collect_iter(drop_last_source(["a", "b", "c", "d", "e"].lazy(), 2)), ["a", "b", "c"])
+    assert_eq(collect_iter(drop_last_source(["a", "b", "c", "d"].lazy(), 3)), ["a"])
+    assert_eq(collect_iter(drop_last_source([1, 2, 3].lazy(), 0)), [Int]{1, 2, 3})
+    assert_eq(collect_iter(drop_last_source([1, 2, 3].lazy(), -4)), [Int]{1, 2, 3})
+    assert_eq(collect_iter(drop_last_source([1, 2].lazy(), 5)), [Int]{})
+    assert_eq(collect_iter(drop_last_source([1, 2, 3].lazy(), 3)), [Int]{})
+    assert_eq(collect_iter(drop_last_source([Int]{}.lazy(), 1)), [Int]{})
+    // take(2) after drop_last(1) reads 3, 1 and 4, never the poisoned tail.
+    assert_eq(collect_iter(take_iter(drop_last_source([Int]{3, 1, 4, 99}.lazy().map(guard), 1), 2)), [Int]{3, 1})
+}
+
+#Test("repeat, cycle and drop_last keep their counts at every boundary") {
+    // repeat counts whole rounds, cycle counts items, drop_last holds back
+    // the newest items. A count at or below zero repeats and holds nothing.
+    assert_eq([1, 2].lazy().repeat(3).to_list(), [Int]{1, 2, 1, 2, 1, 2})
+    assert_eq([1, 2].lazy().repeat(1).to_list(), [Int]{1, 2})
+    assert_eq([1, 2].lazy().repeat(0).to_list(), [Int]{})
+    assert_eq([1, 2].lazy().repeat(-3).to_list(), [Int]{})
+    assert_eq([Int]{}.lazy().repeat(1000000000).to_list(), [Int]{})
+    assert_eq([1, 2].lazy().repeat(1000000000).take(5).to_list(), [Int]{1, 2, 1, 2, 1})
+    assert_eq([1, 2, 3].lazy().cycle(7).to_list(), [Int]{1, 2, 3, 1, 2, 3, 1})
+    assert_eq([1, 2, 3].cycle(2).to_list(), [Int]{1, 2})
+    assert_eq([1, 2, 3].lazy().cycle(3).to_list(), [Int]{1, 2, 3})
+    assert_eq([1, 2, 3].lazy().cycle(0).to_list(), [Int]{})
+    assert_eq([1, 2, 3].lazy().cycle(-1).to_list(), [Int]{})
+    assert_eq([Int]{}.lazy().cycle(5).to_list(), [Int]{})
+    assert_eq([1, 2, 3].lazy().cycle(1000000000).take(4).to_list(), [Int]{1, 2, 3, 1})
+    assert_eq([1, 2, 3, 4].lazy().drop_last(2).to_list(), [Int]{1, 2})
+    assert_eq([1, 2, 3].drop_last(3).to_list(), [Int]{})
+    assert_eq([1, 2, 3].lazy().drop_last(4).to_list(), [Int]{})
+    assert_eq([1, 2, 3].lazy().drop_last(0).to_list(), [Int]{1, 2, 3})
+    assert_eq([1, 2, 3].lazy().drop_last(-2).to_list(), [Int]{1, 2, 3})
+    assert_eq([Int]{}.lazy().drop_last(1).to_list(), [Int]{})
+    assert_eq(["a", "b", "c"].lazy().repeat(2).drop_last(1).cycle(4).to_list(), ["a", "b", "c", "a"])
+}
+
+#Test("repeat, cycle and drop_last pull their source once for each item they need") {
+    ^repeat_pulls: 0
+    repeated: [1, 2, 3].lazy().map(fn(^repeat_pulls, x: Int) {
+        repeat_pulls += 1
+        x
+    })
+    assert_eq(repeated.repeat(4).to_list().len(), 12)
+    assert_eq(repeat_pulls, 3)
+    ^zero_pulls: 0
+    never: [1, 2, 3].lazy().map(fn(^zero_pulls, x: Int) {
+        zero_pulls += 1
+        x
+    })
+    assert_eq(never.repeat(0).to_list().len(), 0)
+    assert_eq(zero_pulls, 0)
+    ^cycle_pulls: 0
+    cycled: [1, 2, 3].lazy().map(fn(^cycle_pulls, x: Int) {
+        cycle_pulls += 1
+        x
+    })
+    assert_eq(cycled.cycle(5).to_list(), [Int]{1, 2, 3, 1, 2})
+    assert_eq(cycle_pulls, 3)
+    ^short_pulls: 0
+    short: [1, 2, 3].lazy().map(fn(^short_pulls, x: Int) {
+        short_pulls += 1
+        x
+    })
+    assert_eq(short.cycle(2).to_list(), [Int]{1, 2})
+    assert_eq(short_pulls, 2)
+    ^held_pulls: 0
+    held: [1, 2, 3].lazy().map(fn(^held_pulls, x: Int) {
+        held_pulls += 1
+        x
+    })
+    assert_eq(held.drop_last(1).take(1).to_list(), [Int]{1})
+    assert_eq(held_pulls, 2)
+}
+
+#Test("repeat, cycle and drop_last drop what they hold when their reader stops early") {
+    words: ["ant", "bee", "cat"]
+    ^seen: [String]{}
+    loop word in words.lazy().repeat(3) {
+        if seen.len() == 4 { break }
+        seen.push(^^word)
+    }
+    assert_eq(seen, ["ant", "bee", "cat", "ant"])
+    // Each cursor below drops here with its kept copies or its ring and
+    // the unread rest of its source.
+    ^cycled: words.lazy().cycle(8)
+    assert_eq(cycled.next(), Val("ant"))
+    assert_eq(cycled.next(), Val("bee"))
+    ^held: words.lazy().drop_last(1)
+    assert_eq(held.next(), Val("ant"))
+    ^replaying: words.lazy().repeat(2)
+    loop _ in 0..<4 { _: replaying.next() }
+    assert_eq(replaying.next(), Val("bee"))
+}
+
+// A list column owns the same snapshot as lazy(), but needs neither an
+// erased node nor element descriptors. Pop transfers ownership of each
+// item; dropping an unfinished cursor releases just the unread suffix.
+priv ListSource: struct<T> {
+    pending: [T],
 
     impl Iterator {
         Item: T,
 
-        next: fn(^self) -> T? { self.source.next() }
+        next: fn(^self) -> T? { self.pending.pop() }
     }
 }
 
-priv zip_source: fn<T>(source: ^^Iter<T>) -> ZipSource<T> {
-    ZipSource<T>{source: source}
+priv list_source: fn<T>(source: ^^[T]) -> ListSource<T> {
+    ^pending: source
+    pending.reverse()
+    ListSource<T>{pending: pending}
+}
+
+// An already erased column is the full positional view of its input.
+// Lists and concrete cursors enter the generic adapters directly.
+priv zip_source: fn<T>(source: ^^Iter<T>) -> IterSlice<T> {
+    skip_source(source, 0)
 }
 
 // A padded pair ends exactly when both sources end. One missing side in a
@@ -1229,11 +1979,11 @@ priv ZipStrictIter: struct<A: Iterator, B: Iterator, A.Error == Never, B.Error =
 
         next: fn(^self) -> {a: A.Item, b: B.Item}? {
             pair: self.pairs.next() ?? return None
-            a: pair.a ?? {
+            a: pair.a.move() ?? {
                 _: (self.mismatch)()
                 return None
             }
-            b: pair.b ?? {
+            b: pair.b.move() ?? {
                 _: (self.mismatch)()
                 return None
             }
@@ -1428,8 +2178,8 @@ unzip_iter: fn<I: Iterator, A, B, I.Item == {a: A, b: B}, I.Error == Never>(sour
     ^right: [B]{}
     loop {
         pair: it.next() ?? break
-        left.push(pair.a)
-        right.push(pair.b)
+        left.push(pair.a.move())
+        right.push(pair.b.move())
     }
     {a: left, b: right}
 }
@@ -1520,6 +2270,55 @@ priv IterRangeStub: struct {
             Val(out)
         }
     }
+}
+
+#Test("literal positional adapters retain order and stop at the take bound") {
+    prefix: [1, 2, 3, 4, 5, 6].lazy().take(5).skip(1).step_by(2).to_list()
+    assert_eq(prefix, [2, 4])
+    assert_eq([1, 2].lazy().take(0).collect().len(), 0)
+}
+
+#Test("zip drains concrete list and adapter columns in order without consuming a borrowed list") {
+    labels: ["first", "second", "third"]
+    pairs: labels.zip_short([1, 2, 3, 4].lazy().filter(fn(x: Int) -> Bool { x % 2 == 0 })).unzip()
+    assert_eq(pairs.a, ["first", "second"])
+    assert_eq(pairs.b, [2, 4])
+    assert_eq(labels, ["first", "second", "third"])
+    ^seen: [String]{}
+    loop pair in labels.zip([1, 2, 3]) {
+        seen.push(pair.a)
+        break
+    }
+    assert_eq(seen, ["first"])
+}
+
+#Test("zip and unzip resume stored cursors at their next unread item") {
+    ^source: ["past", "head", "tail"].lazy()
+    assert_eq(source.next(), Val("past"))
+    ^pairs: source.zip([1, 2])
+    head: pairs.next() ?? panic("missing first pair")
+    rest: pairs.unzip()
+    assert_eq(head.a, "head")
+    assert_eq(head.b, 1)
+    assert_eq(rest.a, ["tail"])
+    assert_eq(rest.b, [2])
+}
+
+#Test("strict zip and unzip transfer one-pass items beyond the lifetime of both cursors") {
+    columns: [[1, 2].lazy()].zip([[3, 4].lazy()]).unzip()
+    ^left: columns.a.move()
+    ^right: columns.b.move()
+    first: left.pop() ?? panic("missing left iterator")
+    second: right.pop() ?? panic("missing right iterator")
+    assert_eq(first.to_list(), [1, 2])
+    assert_eq(second.to_list(), [3, 4])
+}
+
+#Test("unzip preserves named columns across a padded three-way cursor") {
+    columns: zip_pad(left: [1], middle: ["a", "b"], right: [true], fills: {left: 0, middle: "", right: false}).unzip()
+    assert_eq(columns.left, [1, 0])
+    assert_eq(columns.middle, ["a", "b"])
+    assert_eq(columns.right, [true, false])
 }
 
 #Test("monomorphized Iterator and Zip adapters compose through I.Item projections") {

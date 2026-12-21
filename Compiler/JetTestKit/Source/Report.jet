@@ -3,11 +3,30 @@ use {
     files: core.files
 }
 
-kit_report_row: fn(result: KitCaseResult) {
-    print("{result.status}\t{result.case}\t{result.tier}\t{result.detail}")
+priv kit_report_allocation_issue: fn(result: common.CaseResult) -> String {
+    ^seen: common.KitAllocExpected{}
+    loop witness in result.allocations {
+        issue: common.kit_steps_witness_issue(witness)
+        if issue != "" { return issue }
+        if witness == {
+            .Complete(_) -> seen.complete += 1
+            .Fatal -> seen.fatal += 1
+            .Unchecked -> seen.unchecked += 1
+            .Missing(_) -> return "missing allocation witness"
+            .Incomplete -> return "incomplete allocation witness"
+            .Invalid -> return "invalid allocation witness"
+        }
+    }
+    expected: result.allocations_expected
+    if seen.complete != expected.complete || seen.fatal != expected.fatal || seen.unchecked != expected.unchecked {
+        return "allocation witnesses (complete/fatal/unchecked): expected {expected.complete}/{expected.fatal}/{expected.unchecked}, saw {seen.complete}/{seen.fatal}/{seen.unchecked}"
+    }
+    ""
 }
 
-kit_report_count: fn(results: [KitCaseResult], status: String) -> Int {
+priv kit_report_roster_key: fn(suite: String, id: String, tier: String) -> String { "{suite}\n{id}\n{tier}" }
+
+kit_report_count: fn(results: [common.CaseResult], status: String) -> Int {
     ^total: 0
     loop result in results {
         if result.status == status { total += 1 }
@@ -15,7 +34,7 @@ kit_report_count: fn(results: [KitCaseResult], status: String) -> Int {
     total
 }
 
-kit_report_counts: fn(results: [KitCaseResult], suites: [String]) -> String {
+kit_report_counts: fn(results: [common.CaseResult], suites: [String]) -> String {
     pass: kit_report_count(results, "PASS")
     fail: kit_report_count(results, "FAIL")
     unsupported: kit_report_count(results, "UNSUPPORTED")
@@ -30,8 +49,30 @@ kit_report_counts: fn(results: [KitCaseResult], suites: [String]) -> String {
     "{{\"PASS\":{pass},\"FAIL\":{fail},\"KNOWN-FAILING\":{known},\"UNEXPECTED-PASS\":{unexpected},\"UNSUPPORTED\":{unsupported},\"SKIP-HOST\":{skip},\"OPT-IN\":{opt_in},\"REFUSED\":{refused},\"ERROR\":{error},\"TIMEOUT\":{timeout},\"suites\":{names}}}"
 }
 
+// Internal CI evidence only. Only an exit sweep has counters; a fatal
+// control is not a sweep, and no sweep measures double drops or UAF.
+priv kit_report_allocation: fn(witness: common.KitAllocWitness) -> Dyn {
+    ^fields: [String:Dyn]{}
+    status: if witness == {
+        .Unchecked -> "unchecked"
+        .Fatal -> "fatal"
+        .Missing(_) -> "missing"
+        .Incomplete -> "incomplete"
+        .Invalid -> "invalid"
+        .Complete(counts) -> {
+            _: fields.add("owned", Dyn.Int(counts.owned))
+            _: fields.add("unmanaged", Dyn.Int(counts.unmanaged))
+            _: fields.add("handles", Dyn.Int(counts.handles))
+            _: fields.add("cycles", Dyn.Int(counts.cycles))
+            "complete"
+        }
+    }
+    _: fields.add("status", Dyn.Text(status))
+    Dyn.Object(fields)
+}
+
 // One case verdict as its report record.
-kit_report_record: fn(result: KitCaseResult) -> Dyn {
+kit_report_record: fn(result: common.CaseResult, evidence: Bool{false}) -> Dyn {
     ^fields: [String:Dyn]{}
     _: fields.add("suite", Dyn.Text(result.suite.copy()))
     _: fields.add("case", Dyn.Text(result.case.copy()))
@@ -42,10 +83,19 @@ kit_report_record: fn(result: KitCaseResult) -> Dyn {
     _: fields.add("diff", Dyn.Text(result.diff.copy()))
     _: fields.add("wall_ms", Dyn.Int(result.wall_ms))
     _: fields.add("peak_kib", Dyn.Int(result.peak_kib))
+    if evidence && (result.suite == "cases" || result.suite == "golden") {
+        expected: result.allocations_expected
+        _: fields.add("allocations_expected", Dyn.Object([String:Dyn]{
+            "complete": Dyn.Int(expected.complete),
+            "fatal": Dyn.Int(expected.fatal),
+            "unchecked": Dyn.Int(expected.unchecked),
+        }))
+        _: fields.add("allocations", Dyn.Array(result.allocations.map(fn(witness) { kit_report_allocation(witness) })))
+    }
     Dyn.Object(fields)
 }
 
-kit_report_exit_code: fn(results: [KitCaseResult]) -> Int {
+kit_report_exit_code: fn(results: [common.CaseResult]) -> Int {
     if kit_report_count(results, "REFUSED") + kit_report_count(results, "ERROR") + kit_report_count(results, "TIMEOUT") > 0 {
         return 2
     }
@@ -57,19 +107,101 @@ kit_report_exit_code: fn(results: [KitCaseResult]) -> Int {
 
 // One verdict document: the compiler, the counts and every row's record, as
 // `--results` and `jet test`'s `results` setting write it.
-kit_report_document: fn(jet: String, results: [KitCaseResult], suites: [String]) -> String {
-    records: results.map(fn(result) { json.to_string(kit_report_record(result)) !! panic("testkit case report encode: {err:Debug}") }).join(",")
-    compiler: json.to_string(Dyn.Text(jet.copy())) !! panic("testkit compiler report encode: {err:Debug}")
-    "{{\"jet\":{compiler},\"counts\":{kit_report_counts(results, suites)},\"results\":[{records}]}}\n"
+kit_report_document: fn(jet: String, results: [common.CaseResult], suites: [String]) -> String {
+    kit_report_render(jet, results, suites, false)
 }
 
-kit_report_finish: fn(jet: String, results: [KitCaseResult], path: String, suites: [String]) -> Int {
+priv kit_report_render: fn(jet: String, results: [common.CaseResult], suites: [String], evidence: Bool, planned: [common.PlannedRow]?{None}) -> String {
+    records: results.map(fn(result) { json.to_string(kit_report_record(result, evidence)) !! panic("testkit case report encode: {err:Debug}") }).join(",")
+    compiler: json.to_string(Dyn.Text(jet.copy())) !! panic("testkit compiler report encode: {err:Debug}")
+    roster: if evidence && planned == .Val(rows) { ",\"planned\":{kit_report_roster(rows)}" } else { "" }
+    "{{\"jet\":{compiler},\"counts\":{kit_report_counts(results, suites)}{roster},\"results\":[{records}]}}\n"
+}
+
+// Internal CI evidence only: the roster as the records key it.
+priv kit_report_roster: fn(planned: [common.PlannedRow]) -> String {
+    rows: planned.map(fn(row) {
+        Dyn.Object([String:Dyn]{
+            "suite": Dyn.Text(row.suite.copy()),
+            "case": Dyn.Text(row.case.copy()),
+            "tier": Dyn.Text(row.tier.copy()),
+        })
+    })
+    json.to_string(Dyn.Array(rows)) !! panic("testkit roster report encode: {err:Debug}")
+}
+
+common: module {
+// Apply the same gate before streaming and at finalization. A known-failure
+// annotation or a later successful step cannot waive a failed observation.
+kit_report_enforce_witnesses: fn(results: ^[CaseResult]) {
+    loop index in 0..<results.len() {
+        if case_blocks(results[index].status) { skip }
+        issue: kit_report_allocation_issue(results[index])
+        if issue == "" { skip }
+        results[index].status = "ERROR"
+        detail: results[index].detail
+        results[index].detail = if detail == "" { issue } else { "{issue}; {detail}" }
+    }
+}
+
+// Internal CI evidence only: hold a roster suite's rows to `planned`, which the
+// selection fixed before any entry ran. Each planned row reports exactly as
+// often as it is planned. A row past that (a duplicate) or one the plan lacks
+// (a wrong tier or an unselected entry) becomes an ERROR, unless it already
+// blocks; a planned row nobody reported is appended as an ERROR row. Rows of
+// other suites are untouched. Prints each row it changes or adds, and returns
+// each suite with such a row: its run exits 2 even where the row stays FAIL or
+// UNEXPECTED-PASS (kit_execute_finish).
+kit_report_enforce_roster: fn(planned: [PlannedRow], results: ^[CaseResult]) -> [String] {
+    ^violated: [String]{}
+    ^wanted: [String:Int]{}
+    loop row in planned {
+        key: kit_report_roster_key(row.suite, row.case, row.tier)
+        wanted[key] = (wanted.get(key) ?? 0) + 1
+    }
+    ^seen: [String:Int]{}
+    loop index in 0..<results.len() {
+        if !roster_suite(results[index].suite) { skip }
+        key: kit_report_roster_key(results[index].suite, results[index].case, results[index].tier)
+        count: (seen.get(key) ?? 0) + 1
+        seen[key] = count
+        allowed: wanted.get(key) ?? 0
+        issue: if {
+            allowed == 0 -> "unplanned row: the selection planned no {results[index].tier} row for this entry"
+            count > allowed -> "duplicate row: reported {count} times, planned {allowed}"
+            else -> ""
+        }
+        if issue == "" { skip }
+        if !kit_expect_named(violated, results[index].suite) { violated.push(results[index].suite.copy()) }
+        if !case_blocks(results[index].status) { results[index].status = "ERROR" }
+        detail: results[index].detail
+        results[index].detail = if detail == "" { issue } else { "{issue}; {detail}" }
+        kit_report_row(results[index])
+    }
+    loop row in planned {
+        key: kit_report_roster_key(row.suite, row.case, row.tier)
+        reported: seen.get(key) ?? 0
+        if reported >= (wanted.get(key) ?? 0) { skip }
+        seen[key] = reported + 1
+        if !kit_expect_named(violated, row.suite) { violated.push(row.suite.copy()) }
+        results.push(CaseResult{suite: row.suite.copy(), case: row.case.copy(), tier: row.tier.copy(), status: "ERROR", detail: "omitted row: the selection planned this row and the run reported no verdict for it", exit: -1})
+        kit_report_row(results[results.len() - 1])
+    }
+    violated
+}
+
+kit_report_row: fn(result: CaseResult) {
+    print("{result.status}\t{result.case}\t{result.tier}\t{result.detail}")
+}
+
+kit_report_finish: fn(jet: String, results: [CaseResult], path: String, suites: [String], evidence: Bool{false}, planned: [PlannedRow]?{None}) -> Int {
     if path != "" {
-        files.write(path, kit_report_document(jet, results, suites)) !! {
+        files.write(path, kit_report_render(jet, results, suites, evidence, planned)) !! {
             print("ERROR\tresults\t\t{err:Debug}")
             return 2
         }
     }
     print(kit_report_counts(results, suites))
     kit_report_exit_code(results)
+}
 }

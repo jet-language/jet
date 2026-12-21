@@ -5,276 +5,110 @@
 // argument shape: labels, zones, defaults, rest arguments, source order, and
 // the declaration access convention. A Type-derived default is represented by
 // its FunctionDefaultRef; this layer never invents an expression for it.
-use jet_foundation.[
-    ASTTables,
-    AST_EMPTY_CALL_ARG_FLAGS,
-    AccessConvention,
-    BinderRef,
-    CallArg,
-    CallContractRow,
-    CallLabel,
-    Diagnostic,
-    ExprNode,
-    FunctionCallMetadata,
-    FunctionDefaultRef,
-    Interner,
-    InternerDelta,
-    NameTable,
-    ParamZone,
-    Span,
-    TextEdit,
-    Type,
-    TypeID,
-    ast_over_expr_bool,
-    ast_over_expr_char,
-    ast_over_expr_enum_lit,
-    ast_over_expr_field,
-    ast_over_expr_float,
-    ast_over_expr_ident,
-    ast_over_expr_int,
-    ast_over_expr_kind,
-    ast_over_expr_paren,
-    ast_over_expr_str,
-    ast_over_expr_unary,
-    ast_over_name_text,
-    diagnostic_with_edit,
-    name_empty,
-    type_is_none,
-    type_none,
-    types_syntax,
-    types_view,
-]
-
-SemaCallParam: struct {
-    label: String,
-    name: String,
-    zone: ParamZone,
-    default: ExprNode?,
-    default_ref: FunctionDefaultRef?,
-    convention: AccessConvention,
-    ty: TypeID,
-    variadic: Bool,
+use foundation: jet_foundation.common
+use {
+    diagnostic_mod: jet_foundation.diagnostic
+    expressions: jet_foundation.expressions
+    names: jet_foundation.names
+    type_i_ds: jet_foundation.type_i_ds
+    type_nodes: jet_foundation.type_nodes
 }
 
-SemaCallArgSource: enum {
-    Written(index: Int),
-    Default(parameter: Int),
-}
-
-SemaCallConventionDecision: enum {
-    Accepted,
-    NeedsImplicitClone,
-}
-
-SemaCallBinding: struct {
-    // One entry per written source argument. The value is the explicit
-    // parameter slot, or -1 only for an argument that has no slot after an
-    // arity failure is recovered by the caller.
-    slots: [Int],
-    // Declaration/output order. Written indices always refer to the original
-    // source argument list, never to the rewritten list.
-    sources: [SemaCallArgSource],
-    // Defaults carried by Type.Fn but not materializable in this layer. The
-    // owner_key/source_file/span identity is kept intact for a later resolver.
-    default_refs: [FunctionDefaultRef],
-    // True when the result's written values can be evaluated left-to-right
-    // without compiler temporaries: written source indices are increasing and
-    // every supplied value precedes every default.
-    source_ordered: Bool,
-    // True when args was changed to declaration order or a concrete default
-    // was inserted. Unresolved metadata defaults intentionally keep args in
-    // source order and set this false.
-    rewrote: Bool,
-}
-
-sema_call_param_optional: fn(param: SemaCallParam) -> Bool {
+call_param_optional: fn(param: shared3.CallParam) -> Bool {
     param.variadic || param.default != None || param.default_ref != None
 }
 
-sema_call_fn_param_label: fn(contract: [CallContractRow]?, metadata: FunctionCallMetadata?, index: Int, fallback_name: Bool) -> String {
-    if contract == .Val(rows) {
-        if index >= 0 && index < rows.len() && rows[index].label != "" { return rows[index].label.copy() }
-        // An explicitly present contract with an empty label is the
-        // unlabeled function-value ABI. Do not fall through to metadata's
-        // local declaration name and accidentally make it public. A declared
-        // function's either-zone parameter still answers to its own name.
-        either: index >= 0 && index < rows.len() && rows[index].zone == ParamZone.Either
-        if !either || !fallback_name { return "" }
+call_params_from_type_range: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID, offset: Int) -> [shared3.CallParam]? {
+    ^result: [shared3.CallParam]{}
+    if !sema_call_fill_params(type_table, type_delta, ty, offset, ^result) { return None }
+    Val(result.move())
+}
+
+priv sema_call_fill_params: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID, offset: Int, result: ^[shared3.CallParam]) -> Bool {
+    if offset < 0 || foundation.types_kind(type_table, type_delta, ty) != foundation.TypeKind.Fn { return false }
+    count: foundation.types_child_count(type_table, type_delta, ty)
+    if offset > count { return false }
+    if offset == count { return true }
+    ^cursor: type_nodes.types_call_cursor(type_table, type_delta, ty)
+    result.try_reserve(count - offset) !! ()
+    loop index in 0..<count {
+        ^row: type_nodes.types_call_next(type_table, type_delta, ^cursor)
+        if index < offset { skip }
+        result.push(shared3.CallParam{
+            label: row.label.move(),
+            name: row.name.move(),
+            zone: row.zone,
+            default: None,
+            default_ref: row.default_ref.move(),
+            convention: row.convention,
+            ty: type_i_ds.types_child_type(type_table, type_delta, ty, index),
+            variadic: row.variadic,
+        })
     }
-    if fallback_name && metadata == .Val(row) {
-        if index >= 0 && index < row.names.len() { return row.names[index].copy() }
-    }
-    ""
+    true
 }
 
-sema_call_fn_param_name: fn(contract: [CallContractRow]?, metadata: FunctionCallMetadata?, index: Int) -> String {
-    if metadata == .Val(row) {
-        if index >= 0 && index < row.names.len() { return row.names[index].copy() }
-    }
-    if contract == .Val(rows) {
-        if index >= 0 && index < rows.len() { return rows[index].label.copy() }
-    }
-    ""
+call_diag_repeated_label: fn(callee: String, label: String, span: foundation.Span) -> foundation.Diagnostic {
+    shared3.error2("E0765", span, "`{label}:` is written twice in this call to `{callee}`", "each parameter takes exactly one argument", "remove one of the `{label}:` arguments")
 }
 
-sema_call_fn_param_zone: fn(contract: [CallContractRow]?, index: Int) -> ParamZone {
-    if contract == .Val(rows) {
-        if index >= 0 && index < rows.len() { return rows[index].zone }
-    }
-    ParamZone.Either
+call_diag_forbidden_label: fn(callee: String, label: String, span: foundation.Span) -> foundation.Diagnostic {
+    shared3.error2("E0767", span, "`{label}` is a positional-only parameter of `{callee}`", "the `/` in the declaration keeps these parameters positional, so their names stay free to change", "drop the `{label}:` label and pass the value by position")
 }
 
-sema_call_fn_param_default: fn(metadata: FunctionCallMetadata?, index: Int) -> FunctionDefaultRef? {
-    row: metadata.copy() ?? return None
-    if index < 0 || index >= row.defaults.len() { None } else { row.defaults[index].copy() }
+call_diag_ambiguous_positional: fn(callee: String, span: foundation.Span) -> foundation.Diagnostic {
+    shared3.error2("E0768", span, "this argument to `{callee}` follows a labeled one without a label", "labels bind by name, so a bare argument after one has no parameter to fill", "label this argument, or move it before the labeled ones")
 }
 
-sema_call_fn_param_variadic: fn(metadata: FunctionCallMetadata?, index: Int) -> Bool {
-    row: metadata.copy() ?? return false
-    if index < 0 || index >= row.variadic.len() { false } else { row.variadic[index] }
-}
-
-sema_call_fn_param_convention: fn(metadata: FunctionCallMetadata?, index: Int) -> AccessConvention {
-    row: metadata.copy() ?? return AccessConvention.Read
-    if index < 0 || index >= row.conventions.len() { AccessConvention.Read } else { row.conventions[index] }
-}
-
-sema_call_params_from_type_range: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID, offset: Int, fallback_name: Bool) -> [SemaCallParam]? {
-    if offset < 0 { return None }
-    if types_view(type_table, type_delta, ty) == {
-        .Fn(params, _, _, contract, metadata, _) -> {
-            if offset > params.len() { return None }
-            ^result: [SemaCallParam]{}
-            loop index in offset..<params.len() {
-                parameter_ty: params[index]
-                result.push(
-                    SemaCallParam{
-                        label: sema_call_fn_param_label(contract, metadata, index, fallback_name),
-                        name: sema_call_fn_param_name(contract, metadata, index),
-                        zone: sema_call_fn_param_zone(contract, index),
-                        default: None,
-                        default_ref: sema_call_fn_param_default(metadata, index),
-                        convention: sema_call_fn_param_convention(metadata, index),
-                        ty: parameter_ty,
-                        variadic: sema_call_fn_param_variadic(metadata, index),
-                    },
-                )
-            }
-            Val(result)
-        }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
-    }
-}
-
-sema_call_params_from_type: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> [SemaCallParam]? {
-    sema_call_params_from_type_range(type_table, type_delta, ty, 0, true)
-}
-
-// A function read as a value keeps its declaration's call surface: a
-// signature that carries call metadata came from a
-// declaration, so its parameter names stay labels and its defaults stay
-// bound. A written function type or a lambda carries none and binds by
-// its contract alone.
-sema_call_params_from_value_type: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> [SemaCallParam]? {
-    sema_call_params_from_type_range(type_table, type_delta, ty, 0, sema_call_type_from_declaration(type_table, type_delta, ty))
-}
-
-sema_call_type_from_declaration: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
-    if types_view(type_table, type_delta, ty) == .Fn(_, _, _, _, metadata, _) { return metadata != None }
-    false
-}
-
-sema_call_params_from_type_after: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID, offset: Int) -> [SemaCallParam]? {
-    sema_call_params_from_type_range(type_table, type_delta, ty, offset, true)
-}
-
-sema_call_diag_unknown_label: fn(callee: String, label: String, params: [SemaCallParam], span: Span) -> Diagnostic {
-    ^accepted: [String]{}
-    loop parameter in params {
-        if parameter.zone != ParamZone.PositionalOnly && parameter.label != "" {
-            already: loop existing in accepted {
-                if existing == parameter.label {
-                    break true
-                }
-            } ?? false
-            if !already { accepted.push(parameter.label.copy()) }
-        }
-    }
-    fix: if accepted.len() > 0 { "`{callee}` accepts `{accepted.join("`, `")}`" } else { "`{callee}` takes no labeled arguments" }
-    sema_error(
-        "E0764",
-        span,
-        "`{callee}` has no parameter labeled `{label}`",
-        "a label binds an argument to the parameter of that name",
-        fix,
-    )
-}
-
-sema_call_diag_repeated_label: fn(callee: String, label: String, span: Span) -> Diagnostic {
-    sema_error("E0765", span, "`{label}:` is written twice in this call to `{callee}`", "each parameter takes exactly one argument", "remove one of the `{label}:` arguments")
-}
-
-sema_call_diag_missing: fn(callee: String, label: String, span: Span) -> Diagnostic {
-    sema_error("E0766", span, "this call to `{callee}` is missing `{label}`", "`{label}` has no default, so every call has to supply it", "add `{label}: …` to the call")
-}
-
-sema_call_diag_forbidden_label: fn(callee: String, label: String, span: Span) -> Diagnostic {
-    sema_error("E0767", span, "`{label}` is a positional-only parameter of `{callee}`", "the `/` in the declaration keeps these parameters positional, so their names stay free to change", "drop the `{label}:` label and pass the value by position")
-}
-
-sema_call_diag_ambiguous_positional: fn(callee: String, span: Span) -> Diagnostic {
-    sema_error("E0768", span, "this argument to `{callee}` follows a labeled one without a label", "labels bind by name, so a bare argument after one has no parameter to fill", "label this argument, or move it before the labeled ones")
-}
-
-sema_call_arg_preview: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode) -> String {
-    if ast_over_expr_kind(tables, own, expr) == {
+call_arg_preview: fn(ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode) -> String {
+    if foundation.ast_over_expr_kind(tables, own, expr) == {
         .Ident -> {
-            ident_view: ast_over_expr_ident(tables, own, expr)
+            ident_view: foundation.ast_over_expr_ident(tables, own, expr)
             name: ident_view.name
-            ast_over_name_text(ast_names, own, name)
+            foundation.ast_over_name_text(ast_names, own, name)
         }
         .Int -> {
-            int_view: ast_over_expr_int(tables, own, expr)
+            int_view: foundation.ast_over_expr_int(tables, own, expr)
             value: int_view.value
             raw: int_view.raw
-            (if raw != name_empty() { ast_over_name_text(ast_names, own, raw) } else { "{value}" })
+            (if raw != names.name_empty() { foundation.ast_over_name_text(ast_names, own, raw) } else { "{value}" })
         }
         .Float -> {
-            float_view: ast_over_expr_float(tables, own, expr)
+            float_view: foundation.ast_over_expr_float(tables, own, expr)
             value: float_view.value
             raw: float_view.raw
-            (if raw != name_empty() { ast_over_name_text(ast_names, own, raw) } else { "{value}" })
+            (if raw != names.name_empty() { foundation.ast_over_name_text(ast_names, own, raw) } else { "{value}" })
         }
         .Bool -> {
-            bool_view: ast_over_expr_bool(tables, own, expr)
+            bool_view: foundation.ast_over_expr_bool(tables, own, expr)
             value: bool_view.value
             if value { "true" } else { "false" }
         }
         .Char -> {
-            char_view: ast_over_expr_char(tables, own, expr)
+            char_view: foundation.ast_over_expr_char(tables, own, expr)
             value: char_view.value
-            "'{ast_over_name_text(ast_names, own, value)}'"
+            "'{foundation.ast_over_name_text(ast_names, own, value)}'"
         }
         .Str -> {
-            str_view: ast_over_expr_str(tables, own, expr)
+            str_view: foundation.ast_over_expr_str(tables, own, expr)
             parts: str_view.parts
             if parts.len() == 1 {
-                if parts[0] == .Lit(text) { return "\"{ast_over_name_text(ast_names, own, text)}\"" }
+                if parts[0] == .Lit(text) { return "\"{foundation.ast_over_name_text(ast_names, own, text)}\"" }
             }
             "…"
         }
         .Field -> {
-            field_view: ast_over_expr_field(tables, own, expr)
+            field_view: foundation.ast_over_expr_field(tables, own, expr)
             base: field_view.base
             member: field_view.member
-            head: sema_call_arg_preview(ast_names, tables, own, base)
-            if head != "…" { "{head}.{ast_over_name_text(ast_names, own, member)}" } else { "…" }
+            head: call_arg_preview(ast_names, tables, own, base)
+            if head != "…" { "{head}.{foundation.ast_over_name_text(ast_names, own, member)}" } else { "…" }
         }
         .Unary -> {
-            unary_view: ast_over_expr_unary(tables, own, expr)
+            unary_view: foundation.ast_over_expr_unary(tables, own, expr)
             op: unary_view.op
             operand: unary_view.operand
-            inner: sema_call_arg_preview(ast_names, tables, own, operand)
+            inner: call_arg_preview(ast_names, tables, own, operand)
             if inner == "…" { return "…" }
             if op == {
                 .Neg -> "-{inner}"
@@ -283,52 +117,40 @@ sema_call_arg_preview: fn(ast_names: NameTable, tables: ASTTables, own: ASTTable
             }
         }
         .Paren -> {
-            paren_view: ast_over_expr_paren(tables, own, expr)
+            paren_view: foundation.ast_over_expr_paren(tables, own, expr)
             inner: paren_view.value
-            sema_call_arg_preview(ast_names, tables, own, inner)
+            call_arg_preview(ast_names, tables, own, inner)
         }
         .EnumLit -> {
-            enum_lit_view: ast_over_expr_enum_lit(tables, own, expr)
+            enum_lit_view: foundation.ast_over_expr_enum_lit(tables, own, expr)
             enum_name: enum_lit_view.type_name
             variant: enum_lit_view.variant_span
             args: enum_lit_view.args
-            if args.len() == 0 { if enum_name == name_empty() { ".{variant}" } else { "{ast_over_name_text(ast_names, own, enum_name)}.{variant}" } } else { "…" }
+            if args.len() == 0 { if enum_name == names.name_empty() { ".{variant}" } else { "{foundation.ast_over_name_text(ast_names, own, enum_name)}.{variant}" } } else { "…" }
         }
         .Absent -> "None"
         .StrMatchLit | .BinMatchLit | .Unit | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> "…"
     }
 }
 
-sema_call_diag_required_label: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, callee: String, label: String, arg: CallArg) -> Diagnostic {
-    preview: sema_call_arg_preview(ast_names, tables, own, arg.expr)
-    diagnostic: sema_error("E0769", arg.span, "`{label}` is a label-only parameter of `{callee}`", "the `*` in the declaration requires the label, so the call says what the value means", "write `{label}: {preview}` for this argument")
-    diagnostic_with_edit(diagnostic, TextEdit{span: Span{start: arg.span.start, end: arg.span.start}, new_text: "{label}: "})
+call_diag_required_label: fn(ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, callee: String, label: String, arg: foundation.CallArg) -> foundation.Diagnostic {
+    preview: call_arg_preview(ast_names, tables, own, arg.expr)
+    diagnostic: shared3.error2("E0769", arg.span, "`{label}` is a label-only parameter of `{callee}`", "the `*` in the declaration requires the label, so the call says what the value means", "write `{label}: {preview}` for this argument")
+    diagnostic_mod.with_edit(diagnostic, foundation.TextEdit{span: foundation.Span{start: arg.span.start, end: arg.span.start}, new_text: "{label}: "})
 }
 
-sema_call_arity_diagnostic: fn(callee: String, expected: Int, actual: Int, variadic: Bool, span: Span) -> Diagnostic {
-    if {
-        variadic -> sema_error("E0104", span, "`{callee}` expects at least {expected} argument{if expected == 1 { "" } else { "s" }}, got {actual}", "every fixed parameter must receive a value before the variadic tail", "check how many values this function expects")
-        else -> sema_error("E0104", span, "`{callee}` expects {expected} argument{if expected == 1 { "" } else { "s" }}, got {actual}", "every argument must match a parameter", if callee == "this call" { "check how many values this function expects" } else { "check the definition of `{callee}`" })
-    }
+call_diag_spread: fn(callee: String, span: foundation.Span) -> foundation.Diagnostic {
+    shared3.error2("E1312", span, "`{callee}` doesn't accept a spread argument", "call spread `f(...xs)` only works when the callee has a final variadic parameter", "pass arguments individually, or call a function whose last parameter is variadic")
 }
 
-// A Core method's arity names the call, not a user definition.
-sema_call_core_arity_diagnostic: fn(callee: String, expected: Int, actual: Int, span: Span) -> Diagnostic {
-    sema_error("E0104", span, "`{callee}` expects {expected} argument{if expected == 1 { "" } else { "s" }}, got {actual}", "every argument must match a standard library function parameter", "check the call to `{callee}`")
-}
-
-sema_call_diag_spread: fn(callee: String, span: Span) -> Diagnostic {
-    sema_error("E1312", span, "`{callee}` doesn't accept a spread argument", "call spread `f(...xs)` only works when the callee has a final variadic parameter", "pass arguments individually, or call a function whose last parameter is variadic")
-}
-
-sema_call_param_index: fn(params: [SemaCallParam], label: String) -> Int {
+call_param_index: fn(params: [shared3.CallParam], label: String) -> Int {
     loop (index, param) in params {
         if param.label == label { return index }
     }
     -1
 }
 
-sema_call_source_ordered: fn(sources: [SemaCallArgSource]) -> Bool {
+call_source_ordered: fn(sources: [shared3.CallArgSource]) -> Bool {
     ^last: -1
     ^saw_default: false
     loop source in sources {
@@ -343,8 +165,8 @@ sema_call_source_ordered: fn(sources: [SemaCallArgSource]) -> Bool {
     true
 }
 
-sema_call_default_refs: fn(params: [SemaCallParam], sources: [SemaCallArgSource]) -> [FunctionDefaultRef] {
-    ^refs: [FunctionDefaultRef]{}
+call_default_refs: fn(params: [shared3.CallParam], sources: [shared3.CallArgSource]) -> [foundation.FunctionDefaultRef] {
+    ^refs: [foundation.FunctionDefaultRef]{}
     loop source in sources {
         if source == {
             .Default(parameter) -> {
@@ -359,271 +181,26 @@ sema_call_default_refs: fn(params: [SemaCallParam], sources: [SemaCallArgSource]
     refs
 }
 
-sema_call_append_rewritten_written: fn(taken: ^[CallArg?], rewritten: ^[CallArg], sources: ^[SemaCallArgSource], original_index: Int, parameter: Int, params: [SemaCallParam], call_span: Span) {
-    written: taken[original_index] ?? return
-    taken[original_index] = None
-    rewritten.push(sema_call_mark_written(written, original_index, parameter, params[parameter], call_span))
-    sources.push(SemaCallArgSource.Written{index: original_index})
+call_plain_params: fn(params: [shared3.CallParam]) -> Bool {
+    loop param in params { if param.variadic || param.zone == foundation.ParamZone.LabelOnly { return false } }
+    true
 }
 
-sema_call_append_rewritten_default: fn(rewritten: ^[CallArg], sources: ^[SemaCallArgSource], default_arg: CallArg?, parameter: Int) {
-    default_value: default_arg.copy() ?? return
-    rewritten.push(default_value)
-    sources.push(SemaCallArgSource.Default{parameter: parameter})
-}
-
-sema_call_append_rewritten_default_ref: fn(default_refs: ^[FunctionDefaultRef], sources: ^[SemaCallArgSource], default_ref: FunctionDefaultRef?, parameter: Int) {
-    value: default_ref.copy() ?? return
-    default_refs.push(value)
-    sources.push(SemaCallArgSource.Default{parameter: parameter})
-}
-
-sema_call_mark_written: fn(arg: CallArg, source_index: Int, parameter: Int, param: SemaCallParam, call_span: Span) -> CallArg {
-    ^value: arg
-    value.flags.source_index = Val(source_index)
-    value.flags.binder_slot = Val(parameter)
-    value.flags.binder_site = Val(call_span.start)
-    value.flags.binder_label = Val(param.label.copy())
-    value
-}
-
-sema_call_make_default_arg: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, context: ^SemaCheckContext, param: SemaCallParam, parameter: Int, params: [SemaCallParam], call_span: Span) -> CallArg? {
+call_make_default_arg: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ast_names: names.NameTable, context: ^shared3.CheckContext, param: shared3.CallParam, parameter: Int, params: [shared3.CallParam], call_span: foundation.Span) -> foundation.CallArg? {
     default_expr: param.default ?? return None
-    ^flags: AST_EMPTY_CALL_ARG_FLAGS
+    ^flags: expressions.AST_EMPTY_CALL_ARG_FLAGS
     flags.binder_slot = Val(parameter)
     flags.binder_site = Val(call_span.start)
-    ^refs: [BinderRef]{}
+    ^refs: [foundation.BinderRef]{}
     loop earlier in 0..<parameter {
         // copy: `ty` is a payload of read parameter `params`, which keeps the original; field `ty` of the new BinderRef owns this one
-        if !type_is_none(params[earlier].ty) {
+        if !foundation.type_is_none(params[earlier].ty) {
             ty: params[earlier].ty
-            refs.push(BinderRef{name: sema_check_intern_name(ast_names, ^context, params[earlier].name), slot: earlier, ty: types_syntax(type_table, type_delta, ty.copy())})
+            refs.push(foundation.BinderRef{name: shared3.check_intern_name(ast_names, ^context, params[earlier].name), slot: earlier, ty: foundation.types_syntax(type_table, type_delta, ty.copy())})
         }
     }
     flags.binder_refs = refs
-    Val(CallArg{convention: param.convention, expr: default_expr, span: call_span, flags: flags, label: None, spread: false})
-}
-
-sema_call_rewrite_args: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, context: ^SemaCheckContext, params: [SemaCallParam], args: ^[CallArg], slots: [[Int]], call_span: Span) -> SemaCallBinding {
-    // Copy the source list into optional cells so each written expression is
-    // moved at most once. This preserves its original source index even when
-    // labels reorder the declaration slots.
-    ^taken: [CallArg?]{}
-    loop arg in args { taken.push(Val(arg.copy())) }
-    ^rewritten: [CallArg]{}
-    ^sources: [SemaCallArgSource]{}
-    ^default_refs: [FunctionDefaultRef]{}
-    loop position in 0..<params.len() {
-        bound_indices: slots[position]
-        if {
-            bound_indices.len() > 0 -> {
-                loop original_index in bound_indices {
-                    sema_call_append_rewritten_written(^taken, ^rewritten, ^sources, original_index, position, params, call_span)
-                }
-            }
-            else -> {
-                default_arg: sema_call_make_default_arg(type_table, type_delta, ast_names, ^context, params[position], position, params, call_span)
-                if {
-                    default_arg != None -> {
-                        sema_call_append_rewritten_default(^rewritten, ^sources, default_arg, position)
-                    }
-                    params[position].default_ref != None -> {
-                        sema_call_append_rewritten_default_ref(^default_refs, ^sources, params[position].default_ref, position)
-                    }
-                    else -> {}
-                }
-            }
-        }
-    }
-    // Preserve arguments outside the selected declaration shape for caller
-    // recovery; they remain written expressions, never fabricated defaults.
-    loop (source_index, slot) in taken.move() {
-        if slot == .Val(written) {
-            rewritten.push(written)
-            sources.push(SemaCallArgSource.Written{index: source_index})
-        }
-    }
-    loop args.len() > 0 { ^_: args.pop() }
-    loop arg in rewritten { args.push(arg) }
-    SemaCallBinding{slots: [Int]{}, sources: sources.copy(), default_refs: default_refs, source_ordered: sema_call_source_ordered(sources), rewrote: false}
-}
-
-sema_call_bind_args: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, context: ^SemaCheckContext, tables: ASTTables, own: ASTTables, callee: String, params: [SemaCallParam], args: ^[CallArg], call_span: Span, diagnostics: ^[Diagnostic]) -> SemaCallBinding? {
-    ^slots: [[Int]]{}
-    loop _ in params { slots.push([Int]{}) }
-    ^source_slots: [Int]{}
-    loop _ in args { source_slots.push(-1) }
-
-    ^next_positional: 0
-    ^saw_label: false
-    ^failed: false
-    ^ambiguous_reported: false
-    loop source_index in 0..<args.len() {
-        arg: args[source_index]
-        ^parameter_index: -1
-        ^skip_arg: false
-        if {
-            arg.label == None -> {
-                if saw_label {
-                    if !ambiguous_reported {
-                        diagnostics.push(sema_call_diag_ambiguous_positional(callee, arg.span))
-                        ambiguous_reported = true
-                    }
-                    failed = true
-                    skip_arg = true
-                }
-                if !skip_arg {
-                    loop next_positional < params.len() && !params[next_positional].variadic && slots[next_positional].len() > 0 {
-                        next_positional += 1
-                    }
-                    // A label-only parameter is never a positional slot: a bare
-                    // argument fills the next parameter that accepts a position,
-                    // so `f(name, body, viewport: v)` binds `body` past a
-                    // label-only `viewport`. E0769 names a label-only parameter
-                    // only when no position-accepting parameter remains.
-                    ^target: next_positional
-                    loop target < params.len() && (params[target].zone == ParamZone.LabelOnly || (!params[target].variadic && slots[target].len() > 0)) {
-                        target += 1
-                    }
-                    if target < params.len() {
-                        parameter_index = target
-                        next_positional = target
-                        if !params[target].variadic { next_positional += 1 }
-                    }
-                    if target >= params.len() {
-                        // Wrap to an earlier skipped label-only parameter only
-                        // for the call's first failure, so recovery never
-                        // repeats a report. Past every parameter, arity is
-                        // reported by the caller's own check.
-                        ^skipped: -1
-                        ^probe: next_positional
-                        loop skipped < 0 && probe < params.len() {
-                            if params[probe].zone == ParamZone.LabelOnly && slots[probe].len() == 0 {
-                                skipped = probe
-                            }
-                            probe += 1
-                        }
-                        probe = 0
-                        loop skipped < 0 && !failed && probe < next_positional {
-                            if params[probe].zone == ParamZone.LabelOnly && slots[probe].len() == 0 {
-                                skipped = probe
-                            }
-                            probe += 1
-                        }
-                        if skipped >= 0 {
-                            diagnostics.push(sema_call_diag_required_label(ast_names, tables, own, callee, params[skipped].label, arg))
-                            failed = true
-                            if !params[skipped].variadic && next_positional < skipped + 1 {
-                                next_positional = skipped + 1
-                            }
-                        }
-                        skip_arg = true
-                    }
-                }
-            }
-            else -> {
-                saw_label = true
-                label: (arg.label ?? CallLabel{name: name_empty(), span: arg.span}).name
-                parameter_index = sema_call_param_index(params, sema_check_name_text(ast_names, context, label))
-                if parameter_index < 0 {
-                    label_span: (arg.label ?? CallLabel{name: label, span: arg.span}).span
-                    // Positional-only parameters carry no public label, so a
-                    // label naming one is found by the parameter's own name.
-                    positional_only: loop parameter in params {
-                        if parameter.zone == ParamZone.PositionalOnly && parameter.name == sema_check_name_text(ast_names, context, label) {
-                            break true
-                        }
-                    } ?? false
-                    diagnostics.push(if positional_only { sema_call_diag_forbidden_label(callee, sema_check_name_text(ast_names, context, label), label_span) } else { sema_call_diag_unknown_label(callee, sema_check_name_text(ast_names, context, label), params, label_span) })
-                    failed = true
-                    skip_arg = true
-                }
-                if !skip_arg && params[parameter_index].zone == ParamZone.PositionalOnly {
-                    label_span: (arg.label ?? CallLabel{name: label, span: arg.span}).span
-                    diagnostics.push(sema_call_diag_forbidden_label(callee, sema_check_name_text(ast_names, context, label), label_span))
-                    failed = true
-                    skip_arg = true
-                }
-                if !skip_arg && slots[parameter_index].len() > 0 {
-                    label_span: (arg.label ?? CallLabel{name: label, span: arg.span}).span
-                    diagnostics.push(sema_call_diag_repeated_label(callee, sema_check_name_text(ast_names, context, label), label_span))
-                    failed = true
-                    skip_arg = true
-                }
-            }
-        }
-        if !skip_arg && parameter_index >= 0 {
-            if arg.spread && !params[parameter_index].variadic {
-                diagnostics.push(sema_call_diag_spread(callee, arg.span))
-                failed = true
-            }
-            slots[parameter_index].push(source_index)
-            source_slots[source_index] = parameter_index
-        }
-    }
-    if failed { return None }
-
-    missing: [loop (parameter_index, param) in params if slots[parameter_index].len() == 0 && !sema_call_param_optional(param) { parameter_index }]
-    if missing.len() > 0 {
-        if !saw_label {
-            ^positional_recovery: true
-            ^index: 0
-            loop index < missing.len() {
-                if params[missing[index]].zone == ParamZone.LabelOnly { positional_recovery = false }
-                index += 1
-            }
-            if positional_recovery {
-                ^sources: [SemaCallArgSource]{}
-                loop arg_index in 0..<args.len() {
-                    sources.push(SemaCallArgSource.Written{index: arg_index})
-                }
-                return Val(SemaCallBinding{slots: source_slots, sources: sources, default_refs: [FunctionDefaultRef]{}, source_ordered: true, rewrote: false})
-            }
-        }
-        loop parameter in missing {
-            diagnostics.push(sema_call_diag_missing(callee, params[parameter].label, call_span))
-        }
-        return None
-    }
-
-    // L2404 (opt-in): check bare Bool literals passed by position before
-    // rewriting args or returning early on unresolved default refs, using
-    // original source order and spans.
-    if !context.suppress_positional_bool_lint && context.requested_lints.len() > 0 && context.requested_lints.contains("positional_bool_argument") {
-        sema_call_lint_positional_bool(type_table, type_delta, tables, own, callee, params, args, source_slots, ^diagnostics)
-    }
-
-    unresolved: loop (parameter_index, param) in params {
-        if slots[parameter_index].len() == 0 && param.default_ref != None && param.default == None {
-            break true
-        }
-    } ?? false
-    if unresolved {
-        ^sources: [SemaCallArgSource]{}
-        loop (parameter_index, param) in params {
-            loop written_index in slots[parameter_index] {
-                sources.push(SemaCallArgSource.Written{index: written_index})
-            }
-            if slots[parameter_index].len() == 0 && param.default_ref != None {
-                sources.push(SemaCallArgSource.Default{parameter: parameter_index})
-            }
-        }
-        refs: sema_call_default_refs(params, sources)
-        return Val(SemaCallBinding{slots: source_slots.copy(), sources: sources.copy(), default_refs: refs, source_ordered: sema_call_source_ordered(sources), rewrote: false})
-    }
-
-    // Rewrite only after all shape diagnostics have passed. This guarantees
-    // that a failed bind leaves the caller's source AST untouched.
-    ^binding: sema_call_rewrite_args(type_table, type_delta, ast_names, ^context, params, ^args, slots, call_span)
-    binding.slots = source_slots.copy()
-    binding.rewrote = false
-    if binding.sources.len() != args.len() { binding.rewrote = true }
-    if args.len() != source_slots.len() { binding.rewrote = true }
-    loop index in 0..<args.len() {
-        if index >= source_slots.len() || source_slots[index] != index { binding.rewrote = true }
-    }
-    if binding.sources.len() > source_slots.len() { binding.rewrote = true }
-    binding
+    Val(foundation.CallArg{convention: param.convention, expr: default_expr, span: call_span, flags: flags, label: None, spread: false})
 }
 
 // The index of the first bare `Bool` literal argument that binds a concrete
@@ -632,31 +209,31 @@ sema_call_bind_args: fn(type_table: Interner, type_delta: [InternerDelta], ast_n
 // labeled one). None when no qualifying literal exists or any later bare
 // argument cannot take a label (positional-only `/`, variadic `...T`, or no
 // public label / source span).
-SemaCallPositionalBoolPlan: struct {
+CallPositionalBoolPlan: struct {
     first_index: Int,
     first_label: String,
-    edits: [TextEdit],
+    edits: [foundation.TextEdit],
     labels: [String?],
 }
 
-sema_call_positional_bool_plan: fn(type_table: Interner, type_delta: [InternerDelta], tables: ASTTables, own: ASTTables, params: [SemaCallParam], args: [CallArg], source_slots: [Int]) -> SemaCallPositionalBoolPlan? {
+call_positional_bool_plan: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], tables: foundation.ASTTables, own: foundation.ASTTables, params: [shared3.CallParam], args: [foundation.CallArg], source_slots: [Int]) -> CallPositionalBoolPlan? {
     ^first_index: -1
     ^first_label: ""
     loop idx in 0..<args.len() {
         arg: args[idx]
         if arg.label != None || arg.spread || arg.span.start >= arg.span.end { skip }
-        if ast_over_expr_kind(tables, own, arg.expr) != .Bool { skip }
+        if foundation.ast_over_expr_kind(tables, own, arg.expr) != .Bool { skip }
         slot: if idx < source_slots.len() { source_slots[idx] } else { -1 }
         if slot < 0 || slot >= params.len() { skip }
         param: params[slot]
-        if param.zone == ParamZone.PositionalOnly || param.variadic || param.label == "" { skip }
-        if types_view(type_table, type_delta, param.ty) != .Bool { skip }
+        if param.zone == foundation.ParamZone.PositionalOnly || param.variadic || param.label == "" { skip }
+        if foundation.type_is_none(param.ty) || foundation.types_kind(type_table, type_delta, param.ty) != foundation.TypeKind.Bool { skip }
         first_index = idx
         first_label = param.label.copy()
         break
     }
     if first_index < 0 { return None }
-    ^edits: [TextEdit]{}
+    ^edits: [foundation.TextEdit]{}
     ^labels: [String?]{}
     loop idx in 0..<args.len() {
         if idx < first_index {
@@ -672,21 +249,21 @@ sema_call_positional_bool_plan: fn(type_table: Interner, type_delta: [InternerDe
         slot: if idx < source_slots.len() { source_slots[idx] } else { -1 }
         if slot < 0 || slot >= params.len() { return None }
         param: params[slot]
-        if param.zone == ParamZone.PositionalOnly || param.variadic || param.label == "" { return None }
-        edits.push(TextEdit{span: Span{start: arg.span.start, end: arg.span.start}, new_text: "{param.label}: "})
+        if param.zone == foundation.ParamZone.PositionalOnly || param.variadic || param.label == "" { return None }
+        edits.push(foundation.TextEdit{span: foundation.Span{start: arg.span.start, end: arg.span.start}, new_text: "{param.label}: "})
         labels.push(Val(param.label.copy()))
     }
     if edits.len() == 0 { return None }
-    Val(SemaCallPositionalBoolPlan{first_index: first_index, first_label: first_label, edits: edits, labels: labels})
+    Val(CallPositionalBoolPlan{first_index: first_index, first_label: first_label, edits: edits, labels: labels})
 }
 
-priv sema_call_lint_positional_bool: fn(type_table: Interner, type_delta: [InternerDelta], tables: ASTTables, own: ASTTables, callee: String, params: [SemaCallParam], args: [CallArg], source_slots: [Int], diagnostics: ^[Diagnostic]) {
-    plan: sema_call_positional_bool_plan(type_table, type_delta, tables, own, params, args, source_slots) ?? return
+priv sema_call_lint_positional_bool: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], tables: foundation.ASTTables, own: foundation.ASTTables, callee: String, params: [shared3.CallParam], args: [foundation.CallArg], source_slots: [Int], diagnostics: ^[foundation.Diagnostic]) {
+    plan: call_positional_bool_plan(type_table, type_delta, tables, own, params, args, source_slots) ?? return
     what: "Bare `Bool` literal passed by position for `{plan.first_label}` in call to `{callee}`."
     why: "Positional boolean literals are easy to transpose at the call site; argument labels make the intent clear."
     fix: "Label `{plan.first_label}` and any following bare arguments, or run `jet fix --rule positional_bool_argument`."
-    base: sema_lint("L2404", args[plan.first_index].span, what, why, fix)
-    ^diag: diagnostic_with_edit(base, plan.edits[0].copy())
+    base: shared3.lint2("L2404", args[plan.first_index].span, what, why, fix)
+    ^diag: diagnostic_mod.with_edit(base, plan.edits[0].copy())
     loop edit_idx in 1..<plan.edits.len() {
         diag.fix_edits.push(plan.edits[edit_idx].copy())
     }
@@ -695,59 +272,510 @@ priv sema_call_lint_positional_bool: fn(type_table: Interner, type_delta: [Inter
 
 // Build the CallArg list with the planned labels applied to bare arguments,
 // preserving source spans and expressions for overload re-binding checks.
-sema_call_apply_positional_bool_labels: fn(ast_names: NameTable, context: ^SemaCheckContext, args: [CallArg], plan: SemaCallPositionalBoolPlan) -> [CallArg] {
-    ^labeled: [CallArg]{}
+call_apply_positional_bool_labels: fn(ast_names: names.NameTable, context: ^shared3.CheckContext, args: [foundation.CallArg], plan: CallPositionalBoolPlan) -> [foundation.CallArg] {
+    ^labeled: [foundation.CallArg]{}
     loop idx in 0..<args.len() {
         ^arg: args[idx].copy()
         if idx < plan.labels.len() && plan.labels[idx] == .Val(label_text) {
-            arg.label = Val(CallLabel{name: sema_check_intern_name(ast_names, ^context, label_text), span: Span{start: arg.span.start, end: arg.span.start}})
+            arg.label = Val(foundation.CallLabel{name: shared3.check_intern_name(ast_names, ^context, label_text), span: foundation.Span{start: arg.span.start, end: arg.span.start}})
         }
         labeled.push(arg)
     }
     labeled
 }
 
+call_bind_signature: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ast_names: names.NameTable, context: shared3.CheckContext, tables: foundation.ASTTables, own: foundation.ASTTables, callee: String, signature: foundation.TypeID, parameter_offset: Int, args: [foundation.CallArg], call_span: foundation.Span, diagnostics: ^[foundation.Diagnostic]) -> shared3.CallBinding? {
+    params: shared3.call_params_from_type_after(type_table, type_delta, signature, parameter_offset) ?? return None
+    shared3.call_bind_view(type_table, type_delta, ast_names, context, tables, own, callee, params, args, call_span, ^diagnostics)
+}
+
+call_argument_is_bare_name: fn(tables: foundation.ASTTables, own: foundation.ASTTables, arg: foundation.CallArg) -> Bool {
+    if foundation.ast_over_expr_kind(tables, own, arg.expr) == {
+        .Ident -> true
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
+    }
+}
+
+shared3: module {
+CallParam: struct {
+    label: String,
+    name: String,
+    zone: foundation.ParamZone,
+    default: foundation.ExprNode?,
+    default_ref: foundation.FunctionDefaultRef?,
+    convention: foundation.AccessConvention,
+    ty: foundation.TypeID,
+    variadic: Bool,
+}
+
+CallArgSource: enum {
+    Written(index: Int),
+    Default(parameter: Int),
+}
+
+CallConventionDecision: enum {
+    Accepted,
+    NeedsImplicitClone,
+}
+
+CallBinding: struct {
+    // The common full positional binding needs neither mapping array.
+    identity_count: Int{-1},
+    recovery: Bool{false},
+    // One entry per written source argument. The value is the explicit
+    // parameter slot, or -1 only for an argument that has no slot after an
+    // arity failure is recovered by the caller.
+    slots: [Int],
+    // Declaration/output order. Written indices always refer to the original
+    // source argument list, never to the rewritten list.
+    sources: [CallArgSource],
+    // Defaults carried by Type.Fn but not materializable in this layer. The
+    // owner_key/source_file/span identity is kept intact for a later resolver.
+    default_refs: [foundation.FunctionDefaultRef],
+    // True when the result's written values can be evaluated left-to-right
+    // without compiler temporaries: written source indices are increasing and
+    // every supplied value precedes every default.
+    source_ordered: Bool,
+    // True when args was changed to declaration order or a concrete default
+    // was inserted. Unresolved metadata defaults intentionally keep args in
+    // source order and set this false.
+    rewrote: Bool,
+}
+
+call_fn_param_convention: fn(metadata: foundation.FunctionCallMetadata?, index: Int) -> foundation.AccessConvention {
+    if metadata == .Val(row) {
+        if index >= 0 && index < row.conventions.len() { return row.conventions[index] }
+    }
+    foundation.AccessConvention.Read
+}
+
+// Direct-mapped per check, with the backing vectors kept by the worker.
+// Detach the whole entry: nested argument checks can use the same slot,
+// even for a recursive call with exactly the same signature.
+CallParamBuffer: struct {
+    signature: foundation.TypeID{foundation.type_none()},
+    offset: Int{-1},
+    rows: [CallParam]{[CallParam]{}},
+}
+
+call_take_params: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID, offset: Int, context: ^CheckContext) -> CallParamBuffer? {
+    if offset < 0 { return None }
+    slot: Int{ty.id} %% 16
+    loop context.param_buffers.len() <= slot { context.param_buffers.push(CallParamBuffer{}) }
+    ^entry: replace(^context.param_buffers[slot], CallParamBuffer{})
+    // Delta IDs can be recycled on rollback. Only the frozen prefix is
+    // an identity for the lifetime of the enclosing function check.
+    frozen: type_delta.len() == 0 || Int{ty.id} < type_delta[0].base.types
+    if frozen && entry.offset == offset && entry.signature == ty { return Val(entry.move()) }
+    entry.rows.clear()
+    if !sema_call_fill_params(type_table, type_delta, ty, offset, ^entry.rows) { return None }
+    entry.signature = ty
+    entry.offset = if frozen { offset } else { -1 }
+    Val(entry.move())
+}
+
+call_recycle_params: fn(context: ^CheckContext, buffer: ^^CallParamBuffer, generic: Bool) {
+    ^entry: buffer.move()
+    slot: Int{entry.signature.id} %% 16
+    // Inference may have retargeted or replaced the entire parameter list.
+    if generic || entry.offset < 0 {
+        entry.offset = -1
+        entry.rows.clear()
+    }
+    context.param_buffers[slot] = entry.move()
+}
+
+call_params_from_type: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> [CallParam]? {
+    call_params_from_type_range(type_table, type_delta, ty, 0)
+}
+
+// A function read as a value keeps its declaration's call surface: a
+// signature that carries call metadata came from a
+// declaration, so its parameter names stay labels and its defaults stay
+// bound. A written function type or a lambda carries none and binds by
+// its contract alone.
+call_params_from_value_type: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> [CallParam]? {
+    call_params_from_type(type_table, type_delta, ty)
+}
+
+call_params_from_type_after: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID, offset: Int) -> [CallParam]? {
+    call_params_from_type_range(type_table, type_delta, ty, offset)
+}
+
+call_diag_unknown_label: fn(callee: String, label: String, params: [CallParam], span: foundation.Span) -> foundation.Diagnostic {
+    ^accepted: [String]{}
+    loop parameter in params {
+        if parameter.zone != foundation.ParamZone.PositionalOnly && parameter.label != "" {
+            already: loop existing in accepted {
+                if existing == parameter.label {
+                    break true
+                }
+            } ?? false
+            if !already { accepted.push(parameter.label.copy()) }
+        }
+    }
+    fix: if accepted.len() > 0 { "`{callee}` accepts `{accepted.join("`, `")}`" } else { "`{callee}` takes no labeled arguments" }
+    error2(
+        "E0764",
+        span,
+        "`{callee}` has no parameter labeled `{label}`",
+        "a label binds an argument to the parameter of that name",
+        fix,
+    )
+}
+
+call_diag_missing: fn(callee: String, label: String, span: foundation.Span) -> foundation.Diagnostic {
+    error2("E0766", span, "this call to `{callee}` is missing `{label}`", "`{label}` has no default, so every call has to supply it", "add `{label}: …` to the call")
+}
+
+call_arity_diagnostic: fn(callee: String, expected: Int, actual: Int, variadic: Bool, span: foundation.Span) -> foundation.Diagnostic {
+    if {
+        variadic -> error2("E0104", span, "`{callee}` expects at least {expected} argument{if expected == 1 { "" } else { "s" }}, got {actual}", "every fixed parameter must receive a value before the variadic tail", "check how many values this function expects")
+        else -> error2("E0104", span, "`{callee}` expects {expected} argument{if expected == 1 { "" } else { "s" }}, got {actual}", "every argument must match a parameter", if callee == "this call" { "check how many values this function expects" } else { "check the definition of `{callee}`" })
+    }
+}
+
+// A Core method's arity names the call, not a user definition.
+call_core_arity_diagnostic: fn(callee: String, expected: Int, actual: Int, span: foundation.Span) -> foundation.Diagnostic {
+    error2("E0104", span, "`{callee}` expects {expected} argument{if expected == 1 { "" } else { "s" }}, got {actual}", "every argument must match a standard library function parameter", "check the call to `{callee}`")
+}
+
+call_source_count: fn(binding: CallBinding) -> Int {
+    if binding.identity_count >= 0 { binding.identity_count } else { binding.sources.len() }
+}
+
+call_slot_count: fn(binding: CallBinding) -> Int {
+    if binding.identity_count >= 0 { binding.identity_count } else { binding.slots.len() }
+}
+
+call_slot_at: fn(binding: CallBinding, index: Int) -> Int {
+    if binding.identity_count >= 0 { index } else { binding.slots[index] }
+}
+
+call_source_at: fn(binding: CallBinding, index: Int) -> CallArgSource {
+    if binding.identity_count >= 0 { CallArgSource.Written{index: index} } else { binding.sources[index].copy() }
+}
+
+// Substitution normally changes only the parameter and result IDs. Side
+// identity in this interner also certifies the labels, defaults and ABI.
+call_retarget_params: fn(table: foundation.Interner, delta: [foundation.InternerDelta], before: foundation.TypeID, after: foundation.TypeID, offset: Int, params: ^[CallParam]) -> Bool {
+    if foundation.types_kind(table, delta, after) != foundation.TypeKind.Fn || foundation.types_child_count(table, delta, after) != offset + params.len() || type_nodes.types_call_side(table, delta, before) != type_nodes.types_call_side(table, delta, after) { return false }
+    if before == after { return true }
+    loop index in 0..<params.len() {
+        params[index].ty = type_i_ds.types_child_type(table, delta, after, index + offset)
+    }
+    true
+}
+
+call_plain_args: fn(args: [foundation.CallArg]) -> Bool {
+    loop arg in args { if arg.label != None || arg.spread { return false } }
+    true
+}
+
+// The positional binder already proved this for an identity binding.
+// Rewritten calls can also arrive in slot order after defaults and pins;
+// a rest slot still needs packing even when it has exactly one element.
+call_slots_packed: fn(binding: CallBinding, params: [CallParam], slots: [Int]) -> Bool {
+    if binding.identity_count >= 0 { return true }
+    if slots.len() != params.len() { return false }
+    loop index in 0..<slots.len() {
+        if slots[index] != index || params[index].variadic { return false }
+    }
+    true
+}
+
+call_mark_written: fn(value: ^foundation.CallArg, source_index: Int, parameter: Int, param: CallParam, call_span: foundation.Span) {
+    value.flags.source_index = Val(source_index)
+    value.flags.binder_slot = Val(parameter)
+    value.flags.binder_site = Val(call_span.start)
+    value.flags.binder_label = Val(param.label.copy())
+}
+
+// Shape probes borrow arguments. Only a selected call annotates written
+// arguments or constructs a declaration-order vector for a permutation.
+call_bind_args: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ast_names: names.NameTable, context: ^CheckContext, tables: foundation.ASTTables, own: foundation.ASTTables, callee: String, params: [CallParam], args: ^[foundation.CallArg], call_span: foundation.Span, diagnostics: ^[foundation.Diagnostic]) -> CallBinding? {
+    binding: call_bind_view(type_table, type_delta, ast_names, context, tables, own, callee, params, args, call_span, ^diagnostics) ?? return None
+    if binding.recovery || binding.default_refs.len() > 0 { return Val(binding) }
+    if !binding.rewrote {
+        loop index in 0..<args.len() {
+            call_mark_written(^args[index], index, index, params[index], call_span)
+        }
+        return Val(binding)
+    }
+    rewritten: call_working_args(type_table, type_delta, ast_names, ^context, params, binding, args, call_span) ?? return None
+    args = rewritten.move()
+    Val(binding)
+}
+
+// Only the winning signature needs writable flags and lowered operands.
+// Fill one workspace directly in binding order. Outstanding metadata
+// defaults still need the written order until Registration resolves them.
+call_working_args: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ast_names: names.NameTable, context: ^CheckContext, params: [CallParam], binding: CallBinding, args: [foundation.CallArg], call_span: foundation.Span) -> [foundation.CallArg]? {
+    written: binding.recovery || binding.default_refs.len() > 0
+    count: if written || binding.identity_count >= 0 { args.len() } else { binding.sources.len() }
+    if count == 0 { return Val([foundation.CallArg]{}) }
+    ^rewritten: context.call_buffers.pop() ?? [foundation.CallArg]{}
+    rewritten.try_reserve(count) !! ()
+    if written {
+        loop arg in args { rewritten.push(arg.copy()) }
+        return Val(rewritten.move())
+    }
+    if binding.identity_count >= 0 {
+        // Checking still needs writable rows, but there is no source map
+        // to interpret and the written index is also the parameter index.
+        loop (index, arg) in args {
+            ^row: arg.copy()
+            call_mark_written(^row, index, index, params[index], call_span)
+            rewritten.push(^^row)
+        }
+        return Val(rewritten.move())
+    }
+    loop position in 0..<count {
+        source: call_source_at(binding, position)
+        if source == {
+            .Written(index) -> {
+                parameter: call_slot_at(binding, index)
+                ^arg: args[index].copy()
+                if parameter >= 0 { call_mark_written(^arg, index, parameter, params[parameter], call_span) }
+                rewritten.push(^^arg)
+            }
+            .Default(parameter) -> {
+                value: call_make_default_arg(type_table, type_delta, ast_names, ^context, params[parameter], parameter, params, call_span) ?? return None
+                rewritten.push(value)
+            }
+        }
+    }
+    Val(rewritten.move())
+}
+
+call_recycle_args: fn(context: ^CheckContext, buffer: ^^[foundation.CallArg]) {
+    if buffer.len() == 0 { return }
+    ^rows: buffer.move()
+    rows.clear()
+    context.call_buffers.push(^^rows)
+}
+
+call_bind_view: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ast_names: names.NameTable, context: CheckContext, tables: foundation.ASTTables, own: foundation.ASTTables, callee: String, params: [CallParam], args: [foundation.CallArg], call_span: foundation.Span, diagnostics: ^[foundation.Diagnostic]) -> CallBinding? {
+    lint: !context.suppress_positional_bool_lint && context.requested_lints.len() > 0 && context.requested_lints.contains("positional_bool_argument")
+    if !lint && args.len() == params.len() && call_plain_args(args) && call_plain_params(params) {
+        return Val(CallBinding{identity_count: args.len(), slots: [Int]{}, sources: [CallArgSource]{}, default_refs: [foundation.FunctionDefaultRef]{}, source_ordered: true, rewrote: false})
+    }
+    // A slot admits one source or a contiguous positional rest run. A
+    // repeated label and a positional after a label are both errors.
+    ^slots: [loop _ in params { -1 }]
+    ^source_slots: [loop _ in args { -1 }]
+
+    ^next_positional: 0
+    ^saw_label: false
+    ^failed: false
+    ^ambiguous_reported: false
+    loop source_index in 0..<args.len() {
+        arg: args[source_index]
+        ^parameter_index: -1
+        ^skip_arg: false
+        if {
+            arg.label == None -> {
+                if saw_label {
+                    if !ambiguous_reported {
+                        diagnostics.push(call_diag_ambiguous_positional(callee, arg.span))
+                        ambiguous_reported = true
+                    }
+                    failed = true
+                    skip_arg = true
+                }
+                if !skip_arg {
+                    loop next_positional < params.len() && !params[next_positional].variadic && slots[next_positional] >= 0 {
+                        next_positional += 1
+                    }
+                    // A label-only parameter is never a positional slot: a bare
+                    // argument fills the next parameter that accepts a position,
+                    // so `f(name, body, viewport: v)` binds `body` past a
+                    // label-only `viewport`. E0769 names a label-only parameter
+                    // only when no position-accepting parameter remains.
+                    ^target: next_positional
+                    loop target < params.len() && (params[target].zone == foundation.ParamZone.LabelOnly || (!params[target].variadic && slots[target] >= 0)) {
+                        target += 1
+                    }
+                    if target < params.len() {
+                        parameter_index = target
+                        next_positional = target
+                        if !params[target].variadic { next_positional += 1 }
+                    }
+                    if target >= params.len() {
+                        // Wrap to an earlier skipped label-only parameter only
+                        // for the call's first failure, so recovery never
+                        // repeats a report. Past every parameter, arity is
+                        // reported by the caller's own check.
+                        ^skipped: -1
+                        ^probe: next_positional
+                        loop skipped < 0 && probe < params.len() {
+                            if params[probe].zone == foundation.ParamZone.LabelOnly && slots[probe] < 0 {
+                                skipped = probe
+                            }
+                            probe += 1
+                        }
+                        probe = 0
+                        loop skipped < 0 && !failed && probe < next_positional {
+                            if params[probe].zone == foundation.ParamZone.LabelOnly && slots[probe] < 0 {
+                                skipped = probe
+                            }
+                            probe += 1
+                        }
+                        if skipped >= 0 {
+                            diagnostics.push(call_diag_required_label(ast_names, tables, own, callee, params[skipped].label, arg))
+                            failed = true
+                            if !params[skipped].variadic && next_positional < skipped + 1 {
+                                next_positional = skipped + 1
+                            }
+                        }
+                        skip_arg = true
+                    }
+                }
+            }
+            else -> {
+                saw_label = true
+                label: (arg.label ?? foundation.CallLabel{name: names.name_empty(), span: arg.span}).name
+                parameter_index = call_param_index(params, check_name_text(ast_names, context, label))
+                if parameter_index < 0 {
+                    label_span: (arg.label ?? foundation.CallLabel{name: label, span: arg.span}).span
+                    // Positional-only parameters carry no public label, so a
+                    // label naming one is found by the parameter's own name.
+                    positional_only: loop parameter in params {
+                        if parameter.zone == foundation.ParamZone.PositionalOnly && parameter.name == check_name_text(ast_names, context, label) {
+                            break true
+                        }
+                    } ?? false
+                    diagnostics.push(if positional_only { call_diag_forbidden_label(callee, check_name_text(ast_names, context, label), label_span) } else { call_diag_unknown_label(callee, check_name_text(ast_names, context, label), params, label_span) })
+                    failed = true
+                    skip_arg = true
+                }
+                if !skip_arg && params[parameter_index].zone == foundation.ParamZone.PositionalOnly {
+                    label_span: (arg.label ?? foundation.CallLabel{name: label, span: arg.span}).span
+                    diagnostics.push(call_diag_forbidden_label(callee, check_name_text(ast_names, context, label), label_span))
+                    failed = true
+                    skip_arg = true
+                }
+                if !skip_arg && slots[parameter_index] >= 0 {
+                    label_span: (arg.label ?? foundation.CallLabel{name: label, span: arg.span}).span
+                    diagnostics.push(call_diag_repeated_label(callee, check_name_text(ast_names, context, label), label_span))
+                    failed = true
+                    skip_arg = true
+                }
+            }
+        }
+        if !skip_arg && parameter_index >= 0 {
+            if arg.spread && !params[parameter_index].variadic {
+                diagnostics.push(call_diag_spread(callee, arg.span))
+                failed = true
+            }
+            if slots[parameter_index] < 0 { slots[parameter_index] = source_index }
+            source_slots[source_index] = parameter_index
+        }
+    }
+    if failed { return None }
+
+    missing: [loop (parameter_index, param) in params if slots[parameter_index] < 0 && !call_param_optional(param) { parameter_index }]
+    if missing.len() > 0 {
+        if !saw_label {
+            ^positional_recovery: true
+            ^index: 0
+            loop index < missing.len() {
+                if params[missing[index]].zone == foundation.ParamZone.LabelOnly { positional_recovery = false }
+                index += 1
+            }
+            if positional_recovery {
+                ^sources: [CallArgSource]{}
+                loop arg_index in 0..<args.len() {
+                    sources.push(CallArgSource.Written{index: arg_index})
+                }
+                return Val(CallBinding{slots: source_slots, sources: sources, default_refs: [foundation.FunctionDefaultRef]{}, source_ordered: true, rewrote: false, recovery: true})
+            }
+        }
+        loop parameter in missing {
+            diagnostics.push(call_diag_missing(callee, params[parameter].label, call_span))
+        }
+        return None
+    }
+
+    // L2404 (opt-in): check bare Bool literals passed by position before
+    // rewriting args or returning early on unresolved default refs, using
+    // original source order and spans.
+    if lint {
+        sema_call_lint_positional_bool(type_table, type_delta, tables, own, callee, params, args, source_slots, ^diagnostics)
+    }
+
+    unresolved: loop (parameter_index, param) in params {
+        if slots[parameter_index] < 0 && param.default_ref != None && param.default == None {
+            break true
+        }
+    } ?? false
+    ^sources: [CallArgSource]{}
+    sources.try_reserve(args.len()) !! ()
+    loop (position, param) in params {
+        ^index: slots[position]
+        if index >= 0 {
+            loop index < source_slots.len() && source_slots[index] == position {
+                sources.push(CallArgSource.Written{index: index})
+                index += 1
+            }
+        } else {
+            if (unresolved && param.default_ref != None) || (!unresolved && param.default != None) {
+                sources.push(CallArgSource.Default{parameter: position})
+            }
+        }
+    }
+    ^rewrote: false
+    if !unresolved {
+        loop (index, slot) in source_slots {
+            if slot < 0 { sources.push(CallArgSource.Written{index: index}) }
+            if slot != index { rewrote = true }
+        }
+        if sources.len() != args.len() { rewrote = true }
+    }
+    refs: if unresolved { call_default_refs(params, sources) } else { [foundation.FunctionDefaultRef]{} }
+    ordered: call_source_ordered(sources)
+    Val(CallBinding{slots: source_slots.move(), sources: sources.move(), default_refs: refs, source_ordered: ordered, rewrote: rewrote})
+}
+
 // When `positional_bool_argument` is requested and the winning signature would
 // trigger an L2404 edit on `args`, returns the call arguments with those labels
 // attached so overload resolvers can verify that the labeled call still binds
 // the exact same single candidate.
-sema_call_positional_bool_labeled_args: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, context: ^SemaCheckContext, tables: ASTTables, own: ASTTables, callee: String, signature: TypeID, parameter_offset: Int, args: [CallArg], call_span: Span) -> [CallArg]? {
+call_positional_bool_labeled_args: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ast_names: names.NameTable, context: ^CheckContext, tables: foundation.ASTTables, own: foundation.ASTTables, callee: String, signature: foundation.TypeID, parameter_offset: Int, args: [foundation.CallArg], call_span: foundation.Span) -> [foundation.CallArg]? {
     if context.suppress_positional_bool_lint || context.requested_lints.len() == 0 || !context.requested_lints.contains("positional_bool_argument") {
         return None
     }
-    params: sema_call_params_from_type_after(type_table, type_delta, signature, parameter_offset) ?? return None
-    ^probe_args: [CallArg]{}
-    loop arg in args { probe_args.push(arg.copy()) }
-    ^probe_diagnostics: [Diagnostic]{}
+    params: call_params_from_type_after(type_table, type_delta, signature, parameter_offset) ?? return None
+    ^probe_diagnostics: [foundation.Diagnostic]{}
     was_suppressed: context.suppress_positional_bool_lint
     context.suppress_positional_bool_lint = true
-    binding_opt: sema_call_bind_args(type_table, type_delta, ast_names, ^context, tables, own, callee, params, ^probe_args, call_span, ^probe_diagnostics)
+    binding_opt: call_bind_view(type_table, type_delta, ast_names, context, tables, own, callee, params, args, call_span, ^probe_diagnostics)
     context.suppress_positional_bool_lint = was_suppressed
     binding: binding_opt ?? return None
-    plan: sema_call_positional_bool_plan(type_table, type_delta, tables, own, params, args, binding.slots) ?? return None
-    Val(sema_call_apply_positional_bool_labels(ast_names, ^context, args, plan))
+    if binding.identity_count >= 0 {
+        slots: [loop index in 0..<binding.identity_count { index }]
+        plan: call_positional_bool_plan(type_table, type_delta, tables, own, params, args, slots) ?? return None
+        return Val(call_apply_positional_bool_labels(ast_names, ^context, args, plan))
+    }
+    plan: call_positional_bool_plan(type_table, type_delta, tables, own, params, args, binding.slots) ?? return None
+    Val(call_apply_positional_bool_labels(ast_names, ^context, args, plan))
 }
 
-sema_call_bind_signature: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, context: ^SemaCheckContext, tables: ASTTables, own: ASTTables, callee: String, signature: TypeID, parameter_offset: Int, args: ^[CallArg], call_span: Span, diagnostics: ^[Diagnostic]) -> SemaCallBinding? {
-    params: sema_call_params_from_type_after(type_table, type_delta, signature, parameter_offset) ?? return None
-    sema_call_bind_args(type_table, type_delta, ast_names, ^context, tables, own, callee, params, ^args, call_span, ^diagnostics)
+call_bind_direct: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ast_names: names.NameTable, context: CheckContext, tables: foundation.ASTTables, own: foundation.ASTTables, callee: String, signature: foundation.TypeID, args: [foundation.CallArg], call_span: foundation.Span, diagnostics: ^[foundation.Diagnostic]) -> CallBinding? {
+    call_bind_signature(type_table, type_delta, ast_names, context, tables, own, callee, signature, 0, args, call_span, ^diagnostics)
 }
 
-sema_call_bind_direct: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, context: ^SemaCheckContext, tables: ASTTables, own: ASTTables, callee: String, signature: TypeID, args: ^[CallArg], call_span: Span, diagnostics: ^[Diagnostic]) -> SemaCallBinding? {
-    sema_call_bind_signature(type_table, type_delta, ast_names, ^context, tables, own, callee, signature, 0, ^args, call_span, ^diagnostics)
-}
-
-sema_call_bind_value: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, context: ^SemaCheckContext, tables: ASTTables, own: ASTTables, signature: TypeID, args: ^[CallArg], call_span: Span, diagnostics: ^[Diagnostic]) -> SemaCallBinding? {
-    params: sema_call_params_from_value_type(type_table, type_delta, signature) ?? return None
+call_bind_value: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ast_names: names.NameTable, context: ^CheckContext, tables: foundation.ASTTables, own: foundation.ASTTables, signature: foundation.TypeID, args: ^[foundation.CallArg], call_span: foundation.Span, diagnostics: ^[foundation.Diagnostic]) -> CallBinding? {
+    params: call_params_from_value_type(type_table, type_delta, signature) ?? return None
     was_suppressed: context.suppress_positional_bool_lint
     context.suppress_positional_bool_lint = true
-    result: sema_call_bind_args(type_table, type_delta, ast_names, ^context, tables, own, "this function value", params, ^args, call_span, ^diagnostics)
+    result: call_bind_args(type_table, type_delta, ast_names, ^context, tables, own, "this function value", params, ^args, call_span, ^diagnostics)
     context.suppress_positional_bool_lint = was_suppressed
     result
 }
 
-sema_call_bind_method: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, context: ^SemaCheckContext, tables: ASTTables, own: ASTTables, method: String, signature: TypeID, receiver_offset: Int, args: ^[CallArg], call_span: Span, diagnostics: ^[Diagnostic]) -> SemaCallBinding? {
-    sema_call_bind_signature(type_table, type_delta, ast_names, ^context, tables, own, method, signature, receiver_offset, ^args, call_span, ^diagnostics)
+call_bind_method: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ast_names: names.NameTable, context: CheckContext, tables: foundation.ASTTables, own: foundation.ASTTables, method: String, signature: foundation.TypeID, receiver_offset: Int, args: [foundation.CallArg], call_span: foundation.Span, diagnostics: ^[foundation.Diagnostic]) -> CallBinding? {
+    call_bind_signature(type_table, type_delta, ast_names, context, tables, own, method, signature, receiver_offset, args, call_span, ^diagnostics)
 }
 
 // Memory marks live in signatures, so a call passes its
@@ -759,53 +787,38 @@ sema_call_bind_method: fn(type_table: Interner, type_delta: [InternerDelta], ast
 // unmarked argument (a call result, literal, or other temporary) passes: an
 // owning parameter takes it as a move. A field of an owned local stays in its
 // owner, so its copy is written `.copy()` (E0209, sema_copy_site_require_move_mark).
-sema_call_argument_convention: fn(tables: ASTTables, own: ASTTables, param: SemaCallParam, arg: CallArg) -> SemaCallConventionDecision {
+call_argument_convention: fn(tables: foundation.ASTTables, own: foundation.ASTTables, param: CallParam, arg: foundation.CallArg) -> CallConventionDecision {
     if {
-        arg.convention != AccessConvention.Read || !sema_call_argument_is_bare_name(tables, own, arg) -> SemaCallConventionDecision.Accepted
-        param.convention == AccessConvention.Move -> SemaCallConventionDecision.NeedsImplicitClone
-        else -> SemaCallConventionDecision.Accepted
+        arg.convention != foundation.AccessConvention.Read || !call_argument_is_bare_name(tables, own, arg) -> CallConventionDecision.Accepted
+        param.convention == foundation.AccessConvention.Move -> CallConventionDecision.NeedsImplicitClone
+        else -> CallConventionDecision.Accepted
     }
 }
 
 // An unmarked named place (a name plus fields, indexes, or a range) passed to
 // a write parameter: the call writes it as `^place` did, and a range place is
 // a write window (`sort_part(values[0..2])`).
-sema_call_unmarked_write_place: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, param: SemaCallParam, arg: CallArg) -> Bool {
-    arg.convention == AccessConvention.Read && param.convention == AccessConvention.Write && sema_receiver_mark_place_root(ast_names, tables, own, arg.expr) != None
+call_unmarked_write_place: fn(ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, param: CallParam, arg: foundation.CallArg) -> Bool {
+    arg.convention == foundation.AccessConvention.Read && param.convention == foundation.AccessConvention.Write && receiver_mark_place_root(ast_names, tables, own, arg.expr) != None
 }
 
-sema_call_argument_is_bare_name: fn(tables: ASTTables, own: ASTTables, arg: CallArg) -> Bool {
-    if ast_over_expr_kind(tables, own, arg.expr) == {
-        .Ident -> true
-        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
-    }
-}
-
-sema_call_parameter_type: fn(type_table: Interner, type_delta: [InternerDelta], param: SemaCallParam) -> TypeID {
+call_parameter_type: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], param: CallParam) -> foundation.TypeID {
     ty: param.ty
-    if type_is_none(ty) { return type_none() }
+    if foundation.type_is_none(ty) { return foundation.type_none() }
     if !param.variadic { return ty }
-    if types_view(type_table, type_delta, ty) == {
-        .List(element) -> element
-        .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> type_none()
-    }
+    if foundation.types_kind(type_table, type_delta, ty) == foundation.TypeKind.List { type_i_ds.types_a_type(type_table, type_delta, ty) } else { foundation.type_none() }
 }
 
 // The type one written argument must have: a call spread `...xs` into the
 // variadic tail is the whole `[T]` list, every other argument one element.
-sema_call_argument_parameter_type: fn(type_table: Interner, type_delta: [InternerDelta], param: SemaCallParam, arg: CallArg) -> TypeID {
+call_argument_parameter_type: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], param: CallParam, arg: foundation.CallArg) -> foundation.TypeID {
     if arg.spread && param.variadic { return param.ty }
-    sema_call_parameter_type(type_table, type_delta, param)
+    call_parameter_type(type_table, type_delta, param)
 }
 
-sema_call_method_receiver_type: fn(type_table: Interner, type_delta: [InternerDelta], signature: TypeID, receiver_offset: Int) -> TypeID {
-    if receiver_offset <= 0 { return type_none() }
-    if types_view(type_table, type_delta, signature) == {
-        .Fn(params, _, _, _, _, _) -> {
-            receiver_index: receiver_offset - 1
-            if receiver_index < 0 || receiver_index >= params.len() { return type_none() }
-            params[receiver_index]
-        }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> type_none()
-    }
+call_method_receiver_type: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], signature: foundation.TypeID, receiver_offset: Int) -> foundation.TypeID {
+    if receiver_offset <= 0 { return foundation.type_none() }
+    if foundation.types_kind(type_table, type_delta, signature) != foundation.TypeKind.Fn || receiver_offset > foundation.types_child_count(type_table, type_delta, signature) { return foundation.type_none() }
+    type_i_ds.types_child_type(type_table, type_delta, signature, receiver_offset - 1)
+}
 }

@@ -719,7 +719,7 @@ priv HashSetTable: struct<T> {
             }
             if mem.table_word_hash(w) == h {
                 pos: mem.table_word_pos(w)
-                if self.slots.with_at<Bool>(pos, fn(entry: HashSetEntry<T>) -> Bool { mem.__key_equal<T>(entry.value, value) }) {
+                if mem.__key_equal<T>(self.slots.with_at(pos)[0].value, value) {
                     return mem.HashProbe{bucket: idx, entry: pos, insert_bucket: idx}
                 }
             }
@@ -774,7 +774,7 @@ priv HashSetTable: struct<T> {
         last: self.slots.len() - 1
         removed: self.slots.swap_pop(pos)
         if pos < last {
-            moved_h: self.slots.with_at<Int>(pos, fn(entry: HashSetEntry<T>) -> Int { entry.hash })
+            moved_h: self.slots.with_at(pos)[0].hash
             old_word: mem.table_word(moved_h, last)
             new_word: mem.table_word(moved_h, pos)
             ^b: moved_h & mask
@@ -811,7 +811,7 @@ priv HashSetTable: struct<T> {
         found: self.probe(value, h)
         if found.entry < 0 { return None }
         old: self.remove_at(found.bucket, found.entry)
-        Val(old.value)
+        Val(old.value.move())
     }
 
     pop: fn(^self, value: T) -> T? { self.take(value) }
@@ -825,7 +825,7 @@ priv HashSetTable: struct<T> {
         found: self.probe(value, h)
         if found.entry >= 0 {
             old: self.slots.replace_at(found.entry, HashSetEntry<T>{value: value.move(), hash: h})
-            return Val(old.value)
+            return Val(old.value.move())
         }
         _: self.add(^^value)
         None
@@ -838,7 +838,7 @@ priv HashSetTable: struct<T> {
     to_list: fn(self) -> [T] {
         ^out: [T]{}
         loop i in 0..<self.slots.len() {
-            out.push(self.slots.with_at<T>(i, fn(entry: HashSetEntry<T>) -> T { entry.value.copy() }))
+            out.push(self.slots.with_at(i)[0].value.copy())
         }
         out
     }
@@ -851,7 +851,7 @@ priv HashSetTable: struct<T> {
 
     first: fn(self) -> T? {
         if self.slots.len() == 0 { return None }
-        Val(self.slots.with_at<T>(0, fn(entry: HashSetEntry<T>) -> T { entry.value.copy() }))
+        Val(self.slots.with_at(0)[0].value.copy())
     }
 
     least_item: fn(self) -> T? {
@@ -873,8 +873,7 @@ priv HashSetTable: struct<T> {
     equal: fn(self, other: HashSetTable<T>) -> Bool {
         if self.len() != other.len() { return false }
         loop i in 0..<self.slots.len() {
-            present: self.slots.with_at<Bool>(i, fn(entry: HashSetEntry<T>) -> Bool { other.has(entry.value) })
-            if !present { return false }
+            if !other.has(self.slots.with_at(i)[0].value) { return false }
         }
         true
     }
@@ -882,10 +881,10 @@ priv HashSetTable: struct<T> {
     union: fn(self, other: HashSetTable<T>) -> HashSetTable<T> {
         ^out: HashSetTable<T>.new()
         loop i in 0..<self.slots.len() {
-            _: out.add(self.slots.with_at<T>(i, fn(entry: HashSetEntry<T>) -> T { entry.value.copy() }))
+            _: out.add(self.slots.with_at(i)[0].value.copy())
         }
         loop i in 0..<other.slots.len() {
-            _: out.add(other.slots.with_at<T>(i, fn(entry: HashSetEntry<T>) -> T { entry.value.copy() }))
+            _: out.add(other.slots.with_at(i)[0].value.copy())
         }
         out
     }
@@ -893,8 +892,9 @@ priv HashSetTable: struct<T> {
     intersection: fn(self, other: HashSetTable<T>) -> HashSetTable<T> {
         ^out: HashSetTable<T>.new()
         loop i in 0..<self.slots.len() {
-            if self.slots.with_at<Bool>(i, fn(entry: HashSetEntry<T>) -> Bool { other.has(entry.value) }) {
-                _: out.add(self.slots.with_at<T>(i, fn(entry: HashSetEntry<T>) -> T { entry.value.copy() }))
+            v: self.slots.with_at(i)
+            if other.has(v[0].value) {
+                _: out.add(v[0].value.copy())
             }
         }
         out
@@ -903,8 +903,9 @@ priv HashSetTable: struct<T> {
     difference: fn(self, other: HashSetTable<T>) -> HashSetTable<T> {
         ^out: HashSetTable<T>.new()
         loop i in 0..<self.slots.len() {
-            if !self.slots.with_at<Bool>(i, fn(entry: HashSetEntry<T>) -> Bool { other.has(entry.value) }) {
-                _: out.add(self.slots.with_at<T>(i, fn(entry: HashSetEntry<T>) -> T { entry.value.copy() }))
+            v: self.slots.with_at(i)
+            if !other.has(v[0].value) {
+                _: out.add(v[0].value.copy())
             }
         }
         out
@@ -913,13 +914,15 @@ priv HashSetTable: struct<T> {
     symmetric_difference: fn(self, other: HashSetTable<T>) -> HashSetTable<T> {
         ^out: HashSetTable<T>.new()
         loop i in 0..<self.slots.len() {
-            if !self.slots.with_at<Bool>(i, fn(entry: HashSetEntry<T>) -> Bool { other.has(entry.value) }) {
-                _: out.add(self.slots.with_at<T>(i, fn(entry: HashSetEntry<T>) -> T { entry.value.copy() }))
+            v: self.slots.with_at(i)
+            if !other.has(v[0].value) {
+                _: out.add(v[0].value.copy())
             }
         }
         loop i in 0..<other.slots.len() {
-            if !other.slots.with_at<Bool>(i, fn(entry: HashSetEntry<T>) -> Bool { self.has(entry.value) }) {
-                _: out.add(other.slots.with_at<T>(i, fn(entry: HashSetEntry<T>) -> T { entry.value.copy() }))
+            v: other.slots.with_at(i)
+            if !self.has(v[0].value) {
+                _: out.add(v[0].value.copy())
             }
         }
         out
@@ -928,8 +931,7 @@ priv HashSetTable: struct<T> {
     is_subset: fn(self, other: HashSetTable<T>) -> Bool {
         if self.len() > other.len() { return false }
         loop i in 0..<self.slots.len() {
-            present: self.slots.with_at<Bool>(i, fn(entry: HashSetEntry<T>) -> Bool { other.has(entry.value) })
-            if !present { return false }
+            if !other.has(self.slots.with_at(i)[0].value) { return false }
         }
         true
     }
@@ -938,8 +940,7 @@ priv HashSetTable: struct<T> {
 
     is_disjoint: fn(self, other: HashSetTable<T>) -> Bool {
         loop i in 0..<self.slots.len() {
-            present: self.slots.with_at<Bool>(i, fn(entry: HashSetEntry<T>) -> Bool { other.has(entry.value) })
-            if present { return false }
+            if other.has(self.slots.with_at(i)[0].value) { return false }
         }
         true
     }
@@ -955,6 +956,17 @@ priv SetRoleProbe: enum { Read, Write }
     assert_eq(enum_cardinality<SetRoleProbe>(), 2)
     assert_eq(Set<SetRoleProbe>.new().capacity(), 2)
     assert(Set<SetRoleProbe>.from_bits(U64{4}) == None)
+}
+
+#Test("set replacement and take return the stored strings independently of the table") {
+    ^items: Set<String>.new()
+    key: "owned"
+    assert(items.add("{key}-entry"))
+    replaced: items.replace("{key}-entry") ?? panic("missing displaced item")
+    taken: items.take("{key}-entry") ?? panic("missing replacement")
+    assert(items.is_empty())
+    assert_eq(replaced, "owned-entry")
+    assert_eq(taken, "owned-entry")
 }
 
 #Test("Set supports open-addressing operations, algebra, and ascending display") {
@@ -1122,7 +1134,7 @@ Rank: struct<T> {
             if self.vals[cur] == .Val(cv) {
                 if (self.same)(cv, item) {
                     inserted = false
-                    return node
+                    break
                 }
             }
             nxt: self.next_eq[cur]
@@ -1130,7 +1142,7 @@ Rank: struct<T> {
                 added: self.alloc_node(item)
                 self.next_eq[cur] = added
                 inserted = true
-                return node
+                break
             }
             cur = nxt
         }

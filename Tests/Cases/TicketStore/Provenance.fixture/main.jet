@@ -1,0 +1,94 @@
+use desk.[Parcel, Ticket, TicketStore]
+
+// A second write that is not a stamp must keep the whole word, even
+// when the field has the same name as the one in a ticket.
+Receipt: struct {
+    issuer: U64,
+}
+
+Label: struct {
+    code: U64,
+}
+
+Escaped: struct {
+    code: U64,
+}
+
+Echo: struct {
+    code: U64,
+}
+
+Mark: struct<K, V> {
+    key: K,
+    code: U64,
+}
+
+mark: fn<K, V>(key: K, source: ^Lineage<V>) -> Mark<K, V> {
+    Mark<K, V>{key: key, code: source.value()}
+}
+
+overwrite: fn(value: ^U64) {
+    value = U64{4294967297}
+}
+
+width: fn(info: TypeInfo, name: String) -> Int {
+    loop field in info.layout.fields {
+        if field.name == name { return field.size ?? -1 }
+    }
+    -1
+}
+
+sizes: fn(label: String, ticket: TypeInfo, parcel: TypeInfo) {
+    position: width(ticket, "position")
+    issuer: width(ticket, "issuer")
+    seal: width(parcel, "seal")
+    print("{label}: position {position} issuer {issuer} seal {seal}")
+}
+
+run: fn() {
+    // Copying a ticket does not create a second lineage.
+    ^only: TicketStore<Int>.new()
+    first: only.issue(42)
+    duplicate: first.copy()
+    before: only.lookup(duplicate) ?? -1
+    only.remove(first)
+    print("one: {before} then {only.lookup(duplicate) ?? -1}")
+    sizes("one", Ticket<Int>.reflect(), Parcel<Int>.reflect())
+
+    // The constructor runs once. Only the store copy makes this several.
+    ^left: TicketStore<Bool>.new()
+    _: left.issue(false)
+    ^right: left.copy()
+    next: left.issue(true)
+    _: right.issue(true)
+    print("copied: {left.lookup(next) ?? false} {right.lookup(next) ?? false}")
+    sizes("copied", Ticket<Bool>.reflect(), Parcel<Bool>.reflect())
+
+    // The second type parameter selects the lineage, not the first.
+    ^alpha: Lineage<Char>.new()
+    ^beta: Lineage<Char>.new()
+    ^stamped: mark(42, ^alpha)
+    stamped.code = beta.value()
+    bytes_marked: width(Mark<Int, Char>.reflect(), "code")
+    print("second: {stamped.code != alpha.value()} width {bytes_marked}")
+
+    ^source: Lineage<String>.new()
+    ^receipt: Receipt{issuer: source.value()}
+    minted: receipt.issuer != U64{0}
+    receipt.issuer = U64{4294967297}
+    bytes: width(Receipt.reflect(), "issuer")
+    print("mixed: {minted} {receipt.issuer} issuer {bytes}")
+
+    // An immutable forwarding binding carries a stamp, but an escaped
+    // writable field (and anything sourced from it) must keep all 64 bits.
+    forwarded: source.value()
+    ^label: Label{code: forwarded}
+    label.code = source.value()
+    ^escaped: Escaped{code: label.code}
+    overwrite(^escaped.code)
+    echo: Echo{code: escaped.code}
+    narrow: width(Label.reflect(), "code")
+    wide: width(Escaped.reflect(), "code")
+    copied: width(Echo.reflect(), "code")
+    print("escape: {echo.code} widths {narrow} {wide} {copied}")
+}

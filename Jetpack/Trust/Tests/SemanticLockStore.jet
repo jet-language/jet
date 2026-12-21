@@ -1,23 +1,17 @@
 // Claims: the live `.jet/lock` commit path and loading a flake against its
 // semantic lock.
 use {
-    jetpack_trust.[
-        FlakeGraph,
-        LockInput,
-        SemanticLockFile,
-        SemanticRecord,
-        SourceMapEntry,
-        trust_parse_semantic_lock,
-        trust_semantic_lock_atomic_commit,
-        trust_semantic_lock_live_path,
-        trust_semantic_lock_load,
-        trust_semantic_lock_merge_revalidate_commit,
-        trust_strip_semantic_sections,
-        trust_write_semantic_lock,
-    ]
-    jet_pkg_model.[LockedSourceChannel, pkg_lock_parse, pkg_lock_record_source_channel]
+    shared3: jetpack_trust.shared3
+    shared5: jet_pkg_model.shared5
     crypto: core.crypto
     files: core.files
+}
+use {
+    lock_codec: jetpack_trust.lock_codec
+    lock_record: jetpack_trust.lock_record
+    lock_store: jetpack_trust.lock_store
+    record: jet_pkg_model.record
+    semantic_lock
 }
 
 // The project outlives this helper, so it is a `tmpdir`: a `temp_dir` would
@@ -43,15 +37,15 @@ dependencies = ["app"]
 
 #Test("live lock path atomic commit roundtrip preserves machine sections") {
     root: trust_test_project("live")
-    lock_path: trust_semantic_lock_live_path(root)
+    lock_path: lock_store.trust_semantic_lock_live_path(root)
     files.write(lock_path, TRUST_TEST_MACHINE_ONLY_LOCK) !! panic("write machine lock")
-    ^semantic: SemanticLockFile.with_records([SemanticRecord]{trust_test_pkg("app", "core.log", "1.2.3", "sha256-log")})
-    semantic.inputs = [LockInput]{
+    ^semantic: lock_record.SemanticLockFile.with_records([lock_record.SemanticRecord]{semantic_lock.trust_test_pkg("app", "core.log", "1.2.3", "sha256-log")})
+    semantic.inputs = [lock_record.LockInput]{
         {name: "nixpkgs", url: "github:NixOS/nixpkgs/abc", follows: ""},
         {name: "home", url: "github:nix-community/home-manager", follows: "nixpkgs"},
     }
-    semantic.source_maps = [SourceMapEntry]{SourceMapEntry{pattern: "core.*", sources: [String]{"catalog:core.log", "core"}}}
-    trust_semantic_lock_atomic_commit(root, semantic) !! panic("atomic commit")
+    semantic.source_maps = [lock_record.SourceMapEntry]{lock_record.SourceMapEntry{pattern: "core.*", sources: [String]{"catalog:core.log", "core"}}}
+    lock_store.trust_semantic_lock_atomic_commit(root, semantic) !! panic("atomic commit")
     raw: files.read(lock_path) !! panic("read lock")
     assert(raw.contains("[[package]]"))
     assert(raw.contains("name = \"app\""))
@@ -59,10 +53,10 @@ dependencies = ["app"]
     assert(raw.contains("[[lock_input]]"))
     assert(raw.contains("[[source_map]]"))
     assert(raw.contains("follows = \"nixpkgs\""))
-    machine: pkg_lock_parse(raw) !! panic("machine lock parse")
+    machine: shared5.pkg_lock_parse(raw) !! panic("machine lock parse")
     assert_eq(machine.packages.len(), 1)
     assert_eq(machine.packages[0].name, "app")
-    loaded: trust_semantic_lock_load(root) ?? panic("semantic load")
+    loaded: lock_store.trust_semantic_lock_load(root) ?? panic("semantic load")
     assert_eq(loaded.records.len(), 1)
     assert_eq(loaded.inputs.len(), 2)
     assert_eq(loaded.source_maps.len(), 1)
@@ -74,34 +68,34 @@ dependencies = ["app"]
 // Trust's SemanticLock tail through unchanged.
 #Test("machine lock write keeps every semantic block byte-identical") {
     root: trust_test_project("machine-write")
-    lock_path: trust_semantic_lock_live_path(root)
+    lock_path: lock_store.trust_semantic_lock_live_path(root)
     files.write(lock_path, TRUST_TEST_MACHINE_ONLY_LOCK) !! panic("write machine lock")
-    ^semantic: SemanticLockFile.with_records([SemanticRecord]{trust_test_pkg("app", "core.log", "1.2.3", "sha256-log")})
-    semantic.inputs = [LockInput]{
+    ^semantic: lock_record.SemanticLockFile.with_records([lock_record.SemanticRecord]{semantic_lock.trust_test_pkg("app", "core.log", "1.2.3", "sha256-log")})
+    semantic.inputs = [lock_record.LockInput]{
         {name: "nixpkgs", url: "github:NixOS/nixpkgs/abc", follows: ""},
         {name: "home", url: "github:nix-community/home-manager", follows: "nixpkgs"},
     }
-    semantic.source_maps = [SourceMapEntry]{SourceMapEntry{pattern: "core.*", sources: [String]{"catalog:core.log", "core"}}}
-    trust_semantic_lock_atomic_commit(root, semantic) !! panic("atomic commit")
-    tail: trust_write_semantic_lock(semantic)
+    semantic.source_maps = [lock_record.SourceMapEntry]{lock_record.SourceMapEntry{pattern: "core.*", sources: [String]{"catalog:core.log", "core"}}}
+    lock_store.trust_semantic_lock_atomic_commit(root, semantic) !! panic("atomic commit")
+    tail: lock_codec.trust_write_semantic_lock(semantic)
     headers: [String]{"semantic-lock-version", "[[lock_input]]", "[[source_map]]", "[[semantic_record]]", "[[semantic_record.rationale]]"}
     loop header in headers { assert(tail.contains(header), "the fixture covers `{header}`") }
     assert((files.read(lock_path) !! panic("read committed lock")).ends_with("\n\n{tail}"))
 
-    pkg_lock_record_source_channel(root, LockedSourceChannel{name: "releases", channel: "latest", exact: "can1357/oh-my-pi@github#v18.0.4"}) !! panic("machine lock write")
+    record.pkg_lock_record_source_channel(root, shared5.LockedSourceChannel{name: "releases", channel: "latest", exact: "can1357/oh-my-pi@github#v18.0.4"}) !! panic("machine lock write")
     rewritten: files.read(lock_path) !! panic("read rewritten lock")
     assert(rewritten.contains("[[source_channel]]"), "the machine write landed")
     assert(rewritten.ends_with("\n\n{tail}"), "the semantic tail is byte-identical")
     assert_eq(rewritten.split("[[semantic_record]]").to_list().len(), 2)
-    assert_eq((pkg_lock_parse(rewritten) !! panic("rewritten lock parses")).semantic_text, tail)
-    assert_eq(trust_write_semantic_lock(trust_semantic_lock_load(root) ?? panic("semantic load")), tail)
+    assert_eq((shared5.pkg_lock_parse(rewritten) !! panic("rewritten lock parses")).semantic_text, tail)
+    assert_eq(lock_codec.trust_write_semantic_lock(lock_store.trust_semantic_lock_load(root) ?? panic("semantic load")), tail)
 }
 
 #Test("merge revalidate commit rejects conflicts before write") {
     root: trust_test_project("merge-conflict")
-    left: SemanticLockFile.with_records([SemanticRecord]{trust_test_pkg("app", "core.log", "1.2.3", "sha256-a")})
-    right: SemanticLockFile.with_records([SemanticRecord]{trust_test_pkg("app", "core.log", "1.3.0", "sha256-b")})
-    rejected: if trust_semantic_lock_merge_revalidate_commit(root, SemanticLockFile.empty(), left, right) == {
+    left: lock_record.SemanticLockFile.with_records([lock_record.SemanticRecord]{semantic_lock.trust_test_pkg("app", "core.log", "1.2.3", "sha256-a")})
+    right: lock_record.SemanticLockFile.with_records([lock_record.SemanticRecord]{semantic_lock.trust_test_pkg("app", "core.log", "1.3.0", "sha256-b")})
+    rejected: if lock_store.trust_semantic_lock_merge_revalidate_commit(root, lock_record.SemanticLockFile.empty(), left, right) == {
         .Ok(_) -> false
         .Err(error) -> if error == {
             .Rejected(issues) -> issues.len() > 0
@@ -109,19 +103,19 @@ dependencies = ["app"]
         }
     }
     assert(rejected, "a conflicting merge is Rejected")
-    assert(!files.exists(trust_semantic_lock_live_path(root)), "nothing is written")
+    assert(!files.exists(lock_store.trust_semantic_lock_live_path(root)), "nothing is written")
 }
 
 #Test("merge revalidate commit writes when clean") {
     root: trust_test_project("merge-ok")
-    left: SemanticLockFile.with_records([SemanticRecord]{trust_test_pkg("app", "core.log", "1.2.3", "sha256-log")})
-    right: SemanticLockFile.with_records([SemanticRecord]{trust_test_pkg("app", "core.http", "2.0.0", "sha256-http")})
-    merged: trust_semantic_lock_merge_revalidate_commit(root, SemanticLockFile.empty(), left, right) !! panic("clean merge commits")
+    left: lock_record.SemanticLockFile.with_records([lock_record.SemanticRecord]{semantic_lock.trust_test_pkg("app", "core.log", "1.2.3", "sha256-log")})
+    right: lock_record.SemanticLockFile.with_records([lock_record.SemanticRecord]{semantic_lock.trust_test_pkg("app", "core.http", "2.0.0", "sha256-http")})
+    merged: lock_store.trust_semantic_lock_merge_revalidate_commit(root, lock_record.SemanticLockFile.empty(), left, right) !! panic("clean merge commits")
     assert_eq(merged.records.len(), 2)
-    loaded: trust_semantic_lock_load(root) ?? panic("semantic load")
+    loaded: lock_store.trust_semantic_lock_load(root) ?? panic("semantic load")
     assert_eq(loaded.records.len(), 2)
-    raw: files.read(trust_semantic_lock_live_path(root)) !! panic("read lock")
-    machine: trust_strip_semantic_sections(raw)
+    raw: files.read(lock_store.trust_semantic_lock_live_path(root)) !! panic("read lock")
+    machine: lock_codec.trust_strip_semantic_sections(raw)
     assert(!machine.contains("semantic_record"))
     assert(machine.contains("version = 1"))
 }
@@ -131,16 +125,16 @@ dependencies = ["app"]
     flake: files.join(root, "flake.nix")
     source: `{ inputs.nixpkgs.url = "github:NixOS/nixpkgs?rev=0123456789abcdef0123456789abcdef01234567"; }`
     files.write(flake, source) !! panic("write flake")
-    graph: FlakeGraph.parse(flake, source) !! panic("parse flake")
-    lock_body: trust_write_semantic_lock(graph.semantic_lock())
-    files.write(trust_semantic_lock_live_path(root), lock_body) !! panic("write lock")
-    fresh: if FlakeGraph.load(flake) == {
+    graph: shared3.FlakeGraph.parse(flake, source) !! panic("parse flake")
+    lock_body: lock_codec.trust_write_semantic_lock(graph.semantic_lock())
+    files.write(lock_store.trust_semantic_lock_live_path(root), lock_body) !! panic("write lock")
+    fresh: if shared3.FlakeGraph.load(flake) == {
         .Ok(_) -> true
         .Err(_) -> false
     }
     assert(fresh, "an unchanged flake loads through its semantic lock")
     files.write(flake, "{source}\n# changed\n") !! panic("change flake")
-    stale: if FlakeGraph.load(flake) == {
+    stale: if shared3.FlakeGraph.load(flake) == {
         .Ok(_) -> false
         .Err(error) -> if error == {
             .StaleSemanticLock(_) -> true
@@ -148,8 +142,8 @@ dependencies = ["app"]
         }
     }
     assert(stale, "a changed flake is StaleSemanticLock")
-    assert_eq(files.read(trust_semantic_lock_live_path(root)) !! panic("read lock"), lock_body)
-    prior: FlakeGraph.from_semantic_lock("flake.nix", trust_parse_semantic_lock(lock_body)) !! panic("the previous plan stays readable after source drift")
+    assert_eq(files.read(lock_store.trust_semantic_lock_live_path(root)) !! panic("read lock"), lock_body)
+    prior: shared3.FlakeGraph.from_semantic_lock("flake.nix", lock_codec.trust_parse_semantic_lock(lock_body)) !! panic("the previous plan stays readable after source drift")
     assert_eq(prior.source_fingerprint, graph.source_fingerprint)
 }
 
@@ -176,19 +170,19 @@ dependencies = ["app"]
     files.write(module_file, module_source) !! panic("write module")
     files.write(shared, shared_source) !! panic("write shared module")
 
-    graph: FlakeGraph.load(flake) !! panic("load flake")
+    graph: shared3.FlakeGraph.load(flake) !! panic("load flake")
     composition: graph.composition ?? panic("composition")
     expected: [String]{
         "./parts/dev.nix\t{crypto.sha256(module_source.bytes()).hex()}",
         "./shared.nix\t{crypto.sha256(shared_source.bytes()).hex()}",
     }
     assert_eq(composition.module_sources, expected)
-    files.write(trust_semantic_lock_live_path(root), trust_write_semantic_lock(graph.semantic_lock())) !! panic("write lock")
-    reloaded: FlakeGraph.load(flake) !! panic("reload flake")
+    files.write(lock_store.trust_semantic_lock_live_path(root), lock_codec.trust_write_semantic_lock(graph.semantic_lock())) !! panic("write lock")
+    reloaded: shared3.FlakeGraph.load(flake) !! panic("reload flake")
     assert_eq(reloaded, graph)
 
     files.write(shared, "{{ perSystem = {{ }}; }}\n") !! panic("change shared module")
-    stale: if FlakeGraph.load(flake) == {
+    stale: if shared3.FlakeGraph.load(flake) == {
         .Ok(_) -> false
         .Err(error) -> if error == {
             .StaleSemanticLock(reason) -> reason.contains("composition")

@@ -1,0 +1,43 @@
+# Each row is mode, stop point, pulls and yielded items. A stopped upstream
+# must neither publish a partial item nor abandon the replay buffer or ring.
+fixture: CountedCursorStop.fixture
+env: NO_COLOR=1
+step o0: jet run -O0 --checked-alloc main.jet
+exit: 0
+stdout: = "0 1: 1 0\n0 2: 2 1\n1 1: 1 0\n1 2: 2 1\n2 1: 1 0\n2 2: 2 0\n"
+stderr: !~ "live at exit" # the allocator must report no leaked storage even when a caught stop prints a trace
+step o1: jet run -O1 --checked-alloc main.jet
+exit: 0
+stdout: == o0
+stderr: !~ "live at exit" # the allocator must report no leaked storage even when a caught stop prints a trace
+step o2: jet run -O2 --checked-alloc main.jet
+exit: 0
+stdout: == o0
+stderr: !~ "live at exit" # the allocator must report no leaked storage even when a caught stop prints a trace
+write: repeat.jet = "use \"witness\"\n\nCOUNT: #run witness.pull(0, 2, witness.trace())\n\nrun: fn() { print(COUNT) }\n"
+step: jet run repeat.jet
+exit: 1
+stderr: ~ "Error: Jet.ArithmeticOrBoundsFailure: `counted source stopped`" # the selected adapter changes the source location and call stack
+write: cycle.jet = "use \"witness\"\n\nCOUNT: #run witness.pull(1, 2, witness.trace())\n\nrun: fn() { print(COUNT) }\n"
+step: jet run cycle.jet
+exit: 1
+stderr: ~ "Error: Jet.ArithmeticOrBoundsFailure: `counted source stopped`" # the selected adapter changes the source location and call stack
+write: drop_last.jet = "use \"witness\"\n\nCOUNT: #run witness.pull(2, 2, witness.trace())\n\nrun: fn() { print(COUNT) }\n"
+step: jet run drop_last.jet
+exit: 1
+stderr: ~ "Error: Jet.ArithmeticOrBoundsFailure: `counted source stopped`" # the selected adapter changes the source location and call stack
+step value: jet run -O0 --checked-alloc values.jet
+exit: 0
+stdout: = "0\n0\n"
+step: jet run -O1 --checked-alloc values.jet
+exit: 0
+stdout: == value
+step: jet run -O2 --checked-alloc values.jet
+exit: 0
+stdout: == value
+step: jet build --target web values.jet
+exit: 0
+step web: node app.js
+cwd: .jet/build
+exit: 0
+stdout: == value

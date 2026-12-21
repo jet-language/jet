@@ -7,9 +7,9 @@
 // with detach owning its state free.
 ^test_suite_key: I64{0}
 
-// 1 once `test: fn` called `t.run()`: a later `t.<setting>(…)` plan line is
+// Atomic word set once `test: fn` calls `t.run()`: a later `t.<setting>(…)` plan line is
 // marked, and `jet test` refuses it (Registry/TestSettings.jet).
-^test_suite_ran: I64{0}
+priv test_suite_ran_cell: fn() -> I64 { wrapping(alloc_root + STARTUP_TEST_SUITE_RAN) }
 
 rt_test_suite_state_drop_address: fn() -> I64 {
     loop { jet_rt_unreachable(I64{0}, I64{0}) }
@@ -20,11 +20,13 @@ priv jet_rt_test_suite_init: fn() {
     if (test_suite_key != I64{0}) {
         return
     }
+    startup_claim(I64{0})
     closure: jet_rt_alloc(I64{24}, I64{8})
     trap_store(closure, I64{1})
     trap_store(wrapping(closure + I64{8}), rt_test_suite_state_drop_address())
     trap_store(wrapping(closure + I64{16}), I64{0})
     test_suite_key = jet_rt_tls_key_new(closure)
+    startup_release()
 }
 
 test_suite_state: fn() -> I64 { jet_rt_tls_get(test_suite_key) }
@@ -84,9 +86,7 @@ test_suite_state_ensure: fn() -> I64 {
 #Export(c) jet_rt_handle_field_jet_test_suite_result: fn(suite: I64) -> I64 { trap_word(wrapping(suite + I64{8})) }
 
 #Export(c) jet_test_suite_run: fn(suite: I64) -> I64 {
-    #Raw("`test: fn` calls `t.run()` on the harness's main thread, before any test task exists") {
-        test_suite_ran = I64{1}
-    }
+    sync_store(test_suite_ran_cell(), I64{1})
     runner: trap_word(wrapping(suite + I64{16}))
     if (runner == I64{0}) { return jet_rt_int_clone(trap_word(wrapping(suite + I64{8}))) }
     state: test_suite_state_ensure()
@@ -119,7 +119,7 @@ test_suite_state_ensure: fn() -> I64 {
     error: jet_rt_alloc(I64{8}, I64{8})
     trap_store(error, I64{0})
     ^appended: I64{1}
-    if (test_suite_ran != I64{0}) {
+    if (sync_load(test_suite_ran_cell()) != I64{0}) {
         mark: jet_rt_alloc(I64{8}, I64{8})
         trap_store(mark, I64{0x21})
         appended = jet_files_append_bytes_os(path, mark, I64{1}, error)

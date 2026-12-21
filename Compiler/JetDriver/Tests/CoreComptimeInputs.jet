@@ -3,22 +3,14 @@
 // they need no build-input transport, and the program's comptime input lock
 // doesn't record them.
 use {
-    jet_driver.[
-        JET_DRIVER_CORE_SOURCE_ROOT,
-        JetDriverAuthorizedSourceSnapshot,
-        JetDriverBuildInputError,
-        JetDriverCompileRequest,
-        JetDriverComptimeInputRecord,
-        JetDriverCoreSource,
-        JetDriverCoreSourceReader,
-        JetDriverCoreText,
-        JetDriverHostFacts,
-        jet_driver_comptime_inputs_for,
-        jet_driver_core_text,
-        jet_driver_core_text_file,
-    ]
-    jet_eval.[jet_eval_default_config]
-    jet_foundation.[EffectModuleSource, Span, compiler_threads_single]
+    shared4: jet_driver.shared4
+    eval: jet_eval.shared
+    effect_vocabulary: jet_foundation.effect_vocabulary
+}
+use {
+    foundation: jet_foundation.common
+    identity: jet_driver.identity
+    threads: jet_foundation.threads
 }
 
 // A toolchain tree holding one asset at `file`.
@@ -26,36 +18,36 @@ CoreInputsTestReader: struct {
     file: String,
     bytes: [U8],
 
-    impl JetDriverCoreSourceReader {
+    impl shared4.CoreSourceReader {
         read: fn(self, file: String) -[FS.Read]> String? { None }
 
-        read_bytes: fn(self, file: String) -[FS.Read]> [U8] JetDriverBuildInputError! {
+        read_bytes: fn(self, file: String) -[FS.Read]> [U8] shared4.BuildInputError! {
             if file != self.file {
-                return Err(JetDriverBuildInputError{message: "No such file or directory (os error 2)"})
+                return Err(shared4.BuildInputError{message: "No such file or directory (os error 2)"})
             }
             Ok(self.bytes.copy())
         }
 
-        clone_reader: fn(self) -[]> JetDriverCoreSourceReader {
+        clone_reader: fn(self) -[]> shared4.CoreSourceReader {
             CoreInputsTestReader{file: self.file.copy(), bytes: [loop b in self.bytes { b }]}
         }
     }
 }
 
-core_inputs_test_row: fn(path: String, text: ^^JetDriverCoreText) -> JetDriverCoreSource {
-    JetDriverCoreSource{module_name: "core.fixture", alias: "fixture", path: path.copy(), owner: "", owned_members: [String]{}, runtime: false, text: text.move()}
+core_inputs_test_row: fn(path: String, text: ^^identity.CoreText) -> shared4.CoreSource {
+    shared4.CoreSource{module_name: "core.fixture", alias: "fixture", path: path.copy(), owner: "", owned_members: [String]{}, runtime: false, text: text.move()}
 }
 
 // A request with no build-input transport, whose comptime inputs go to `log`.
-core_inputs_test_request: fn(rows: ^^[JetDriverCoreSource], log: Sender<JetDriverComptimeInputRecord>) -> JetDriverCompileRequest {
-    ^request: JetDriverCompileRequest{
-        authorized_sources: JetDriverAuthorizedSourceSnapshot{roots: [], entry_root_identity: "core-inputs", entry_path: "/project/main.jet"},
-        canonical_effects: EffectModuleSource{source: "", line_starts: [], decls: []},
+core_inputs_test_request: fn(rows: ^^[shared4.CoreSource], log: Sender<shared4.ComptimeInputRecord>) -> shared4.CompileRequest {
+    ^request: shared4.CompileRequest{
+        authorized_sources: shared4.AuthorizedSourceSnapshot{roots: [], entry_root_identity: "core-inputs", entry_path: "/project/main.jet"},
+        canonical_effects: effect_vocabulary.EffectModuleSource{source: "", line_starts: [], decls: []},
         core_sources: rows.move(),
-        host_facts: JetDriverHostFacts{target_triple: None, active_os: None, compiler_identity: None},
-        eval_config: jet_eval_default_config(),
+        host_facts: shared4.HostFacts{target_triple: None, active_os: None, compiler_identity: None},
+        eval_config: eval.default_config(),
         trace_sink: None,
-        compiler_threads: compiler_threads_single(),
+        compiler_threads: threads.compiler_threads_single(),
     }
     request.comptime_input_log = Val(log)
     request
@@ -63,14 +55,14 @@ core_inputs_test_request: fn(rows: ^^[JetDriverCoreSource], log: Sender<JetDrive
 
 #Test("a Core file's comptime inputs are read beside it by its Core row's reader and stay out of the program's input lock") {
     asset: [U8]{0x4A, 0x55, 0x00, 0xFF}
-    rows: [JetDriverCoreSource]{
-        core_inputs_test_row("Core/Text/Assets/Fixture.jet", jet_driver_core_text_file("/toolchain/Core/Text/Assets/Fixture.jet", CoreInputsTestReader{file: "/toolchain/Core/Text/Assets/Fixture.bin", bytes: asset.copy()})),
-        core_inputs_test_row("Core/Embedded.jet", jet_driver_core_text("")),
+    rows: [shared4.CoreSource]{
+        core_inputs_test_row("Core/Text/Assets/Fixture.jet", shared4.core_text_file("/toolchain/Core/Text/Assets/Fixture.jet", CoreInputsTestReader{file: "/toolchain/Core/Text/Assets/Fixture.bin", bytes: asset.copy()})),
+        core_inputs_test_row("Core/Embedded.jet", shared4.core_text("")),
     }
-    { sender: log, receiver: logged }: channel<JetDriverComptimeInputRecord>()
+    { sender: log, receiver: logged }: channel<shared4.ComptimeInputRecord>()
     request: core_inputs_test_request(^^rows, log)
-    span: Span{start: 0, end: 1}
-    ^adapter: jet_driver_comptime_inputs_for(request, "{JET_DRIVER_CORE_SOURCE_ROOT}/Core/Text/Assets/Fixture.jet") ?? panic("a Core row read from a toolchain tree has a comptime input host")
+    span: foundation.Span{start: 0, end: 1}
+    ^adapter: shared4.for2(request, "{shared4.CORE_SOURCE_ROOT}/Core/Text/Assets/Fixture.jet") ?? panic("a Core row read from a toolchain tree has a comptime input host")
     if adapter.comptime_input("embed_bytes", "Fixture.bin", span) == {
         .Ok(value) -> {
             if value == .Bytes(bytes) { assert_eq(bytes, asset) } else {
@@ -100,10 +92,10 @@ core_inputs_test_request: fn(rows: ^^[JetDriverCoreSource], log: Sender<JetDrive
     if logged.try_receive() == .Val(_) {
         panic("Core reads stay out of the program's comptime input lock")
     }
-    if jet_driver_comptime_inputs_for(request, "{JET_DRIVER_CORE_SOURCE_ROOT}/Core/Embedded.jet") == .Val(_) {
+    if shared4.for2(request, "{shared4.CORE_SOURCE_ROOT}/Core/Embedded.jet") == .Val(_) {
         panic("a Core row with embedded text has no tree to read beside it")
     }
-    if jet_driver_comptime_inputs_for(request, "/project/main.jet") == .Val(_) {
+    if shared4.for2(request, "/project/main.jet") == .Val(_) {
         panic("a program file still needs the build-input transport")
     }
 }

@@ -29,8 +29,27 @@ cancel_chooser: fn(round: Int) -> Int {
 }
 
 run: fn() {
+    settle_scheduler()
     ^joined: 0
     loop round in 0..<300 { joined += cancel_chooser(round) }
     perf.heap_mark("done")
     print("joined {joined}")
+}
+
+// Makes one wait and one timer before the rounds, so the lists the scheduler
+// keeps for the whole process are not first made at a line under test.
+settle_scheduler: fn() {
+    { sender: tx, receiver: rx }: channel<Int>(capacity: 1)
+    sent: #Task {
+        time.sleep(20ms)
+        if tx.send(1) == .Err(_) { print("the receiver closed first") }
+    }
+    _: rx.receive() !! 0
+    if sent.join() == .Err(_) { print("the sender failed") }
+    { sender: quiet_tx, receiver: quiet_rx }: channel<Int>(capacity: 1)
+    parked: #Task { quiet_rx.receive() !! 0 }
+    time.sleep(20ms)
+    parked.cancel()
+    if parked.join() == .Ok(_) { print("the wait was not canceled") }
+    quiet_tx.close()
 }

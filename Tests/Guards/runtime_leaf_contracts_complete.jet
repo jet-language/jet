@@ -2,7 +2,14 @@
 // argument, zero padding, and no other statements inside a direct raw body.
 // Reject an unfamiliar body rather than treating it as verified. This does
 // not discharge the caller's pointer, extent or ownership obligations.
-use edge_contract_files: core.files
+use {
+    edge_contract_crypto: core.crypto
+    edge_contract_files: core.files
+}
+use {
+    repo_root
+    unsafe_site_ratchet
+}
 
 edge_contract_name: fn(symbol: String) -> String {
     name: symbol.remove_prefix("os_").remove_suffix("_i64")
@@ -12,11 +19,303 @@ edge_contract_name: fn(symbol: String) -> String {
     name.copy()
 }
 
+// Include traced-only calls and the secondary calls in assembly, not just
+// functions which happen to have a direct wrapper in this build.
+edge_contract_arities: fn(constants: String) -> [String:Int] {
+    table: edge_contract_files.read("Compiler/JetBackend/Source/OS/LinuxX64Leaves.jet") !! panic("leaf table")
+    names: edge_contract_files.read("Compiler/JetBackend/Source/OS/LinuxX64SyscallNames.jet") !! panic("syscall names")
+    leaves_sha: edge_contract_crypto.sha256(table.bytes()).hex()
+    header_suffix: " and LinuxX64Leaves.jet sha256 {leaves_sha}; do not edit"
+    assert(constants.lines()[0].ends_with(header_suffix), "LinuxX64Syscalls.jet header sha256 stale")
+    assert(names.lines()[0].ends_with(header_suffix), "LinuxX64SyscallNames.jet header sha256 stale")
+    check: edge_contract_files.read("Compiler/JetRuntime/Source/LeafCheck.jet") !! panic("leaf contracts")
+    frames: [loop line in check.lines() if line.starts_with("// leaf ") { line.remove_prefix("// leaf ").copy() }]
+    rows: [loop line in table.lines() if line.trim().starts_with("{{name: \"") && line.contains("arity: ") { line.copy() }]
+    assert(frames.len() == 175 && rows.len() == frames.len(), "leaf frame inventory")
+    availability: check.partition("linux_leaf_unavailable: fn").tail.partition("\n}}").head
+    ^arities: [String:Int]{}
+    loop (i, frame) in frames {
+        fields: frame.split(" ").to_list()
+        assert(fields.len() >= 2, frame)
+        name: fields[0]
+        key: name.to_ascii_upper()
+        arity: fields.len() - 2
+        assert(arities.get(key) == None, name)
+        arities[key.copy()] = arity
+        row: rows[i]
+        number: row.partition("number: ").tail.partition(",").head
+        assert(row.trim().starts_with("{{name: \"{name}\", number: {number}, arity: {arity},"), frame)
+        assert(constants.contains("\nOS_SYS_{key}: {number}\n"), name)
+        assert(constants.contains("\nOS_LEAF_INJECT_{key}: {i + 1}\n"), name)
+        optional: row.contains("missing: .Fallback,") || row.contains("missing: .Refuse,")
+        assert(optional != row.contains("missing: .Floor,"), name)
+        branch: "if (inject_id == I64{{OS_LEAF_INJECT_{key}}}) {{"
+        assert(optional == availability.contains(branch), name)
+        if optional {
+            unavail_raw: row.partition("unavailable: [Int]{{").tail.partition("}}").head
+            ^terms: [String]{}
+            loop errno in unavail_raw.split(", ") {
+                const_name: errno.remove_prefix("linux_x64_syscalls.")
+                suffix: const_name.remove_prefix("OS_ERRNO_")
+                constant: "OS_UNAVAILABLE_{key}_{suffix}"
+                value: constants.partition("\n{const_name}: ").tail.partition("\n").head
+                assert(value != "" && constants.contains("\n{constant}: {value}\n"), name)
+                terms.push("errno == I64{{{constant}}}")
+            }
+            assert(availability.contains("{branch}\n        return {terms.join(" || ")}\n    }}"), name)
+        }
+        infallible: [String]{"rt_sigreturn", "sched_yield", "getpid", "exit", "umask", "getuid", "getgid", "geteuid", "getegid", "getppid", "getpgrp", "sync", "gettid", "set_tid_address", "exit_group"}.contains(name)
+        errnos_raw: row.partition("errnos: [Int]{{").tail.partition("}}").head.trim()
+        if infallible {
+            assert(errnos_raw == "", "{name}: infallible row must have empty errnos")
+        } else {
+            assert(errnos_raw != "", "{name}: fallible row must document errnos")
+            ^seen_errnos: [String]{}
+            loop errno in errnos_raw.split(", ") {
+                const_name: errno.remove_prefix("linux_x64_syscalls.")
+                assert(!seen_errnos.contains(const_name), "{name}: duplicate errno {const_name}")
+                seen_errnos.push(const_name.copy())
+                value: constants.partition("\n{const_name}: ").tail.partition("\n").head
+                assert(value != "", "{name}: unknown errno {const_name}")
+            }
+            if optional {
+                unavail_check: row.partition("unavailable: [Int]{{").tail.partition("}}").head
+                loop errno in unavail_check.split(", ") {
+                    const_name: errno.remove_prefix("linux_x64_syscalls.")
+                    assert(seen_errnos.contains(const_name), "{name}: unavailable {const_name} missing from errnos")
+                }
+            }
+        }
+        assert(optional == constants.contains("\nOS_UNAVAILABLE_{key}_ENOSYS:"), name)
+    }
+    arities
+}
+
+// The sandbox leaves share one selector-taking entry. Check the entire
+// typed body, not just the selector. Strip comments and reason strings
+// with the same lexer as the raw-site ratchet.
+EDGE_FORWARDED: Regex{\bos_syscall_forwarded_i64\b}
+
+edge_contract_sandbox: fn(host: String) -> Bool {
+    code: unsafe_site_ratchet.EDGE_LITERAL.replace(host, " ")
+    if unsafe_site_ratchet.EDGE_RAW.count(code) != 5 || EDGE_FORWARDED.count(code) != 5 { return false }
+    if code.contains("os_syscall_i64") { return false }
+    calls: [String:String]{
+        "mount_setattr: fn(fd: HostSysFd, empty: HostSysEmptyPath, attr: HostSysMountAttr)": "I64{{442}}, fd.number, empty.address, I64{{4096}}, attr.address, I64{{32}}",
+        "open_tree: fn(source: HostSysFd, empty: HostSysEmptyPath)": "I64{{428}}, source.number, empty.address, I64{{528385}}",
+        "move_mount: fn(tree: HostSysFd, empty: HostSysEmptyPath, destination: HostSysFd)": "I64{{429}}, tree.number, empty.address, destination.number, empty.address, I64{{68}}",
+        "chroot: fn(dot: HostSysPath)": "I64{{161}}, dot.address",
+        "capset: fn(attr: HostSysCapV3)": "I64{{126}}, attr.address, wrapping(attr.address + I64{{8}})",
+    }
+    loop (signature, words) in calls {
+        ^args: words.split(", ").to_list()
+        loop args.len() < 7 { args.push("I64{{0}}") }
+        header: "priv host_sys_call_{signature} -> I64 {{"
+        call: "return os_syscall_forwarded_i64({args.join(", ")})"
+        if !code.contains("\n{header}\n    #Raw( ) {{\n        {call}\n    }}\n}}") { return false }
+    }
+    true
+}
+
+// Every runtime ioctl operation must be one of the 17 vetted typed facades
+// fixing its request code, argument shape, and program/runtime mode.
+EDGE_IOCTL_FACADE: Regex{\bpriv\s+host_sys_ioctl_[a-z0-9_]+\s*:\s*fn\b}
+
+edge_contract_ioctl: fn(host: String) -> Bool {
+    code: unsafe_site_ratchet.EDGE_LITERAL.replace(host, " ")
+    if EDGE_IOCTL_FACADE.count(code) != 17 { return false }
+    facades: [String:String]{
+        "tcgets: fn(fd: HostSysFd, termios: HostSysOutput)": "host_sys_ioctl(fd, I64{{21505}}, HostSysInOut{{address: termios.address}}, HOST_SYS_PROGRAM)",
+        "tcsets: fn(fd: HostSysFd, termios: HostSysInput)": "host_sys_ioctl(fd, I64{{21506}}, HostSysInOut{{address: termios.address}}, HOST_SYS_PROGRAM)",
+        "tiocsctty: fn(fd: HostSysFd, steal: I64)": "host_sys_ioctl(fd, I64{{21518}}, HostSysInOut{{address: steal}}, HOST_SYS_PROGRAM)",
+        "tiocgpgrp: fn(fd: HostSysFd, group: HostSysOutput)": "host_sys_ioctl(fd, I64{{21519}}, HostSysInOut{{address: group.address}}, HOST_SYS_PROGRAM)",
+        "tiocspgrp: fn(fd: HostSysFd, group: HostSysInput)": "host_sys_ioctl(fd, I64{{21520}}, HostSysInOut{{address: group.address}}, HOST_SYS_PROGRAM)",
+        "tiocgwinsz: fn(fd: HostSysFd, size: HostSysOutput)": "host_sys_ioctl(fd, I64{{21523}}, HostSysInOut{{address: size.address}}, HOST_SYS_PROGRAM)",
+        "tiocswinsz: fn(fd: HostSysFd, size: HostSysInput)": "host_sys_ioctl(fd, I64{{21524}}, HostSysInOut{{address: size.address}}, HOST_SYS_PROGRAM)",
+        "tiocsptlck: fn(fd: HostSysFd, lock: HostSysInput)": "host_sys_ioctl(fd, I64{{1074025521}}, HostSysInOut{{address: lock.address}}, HOST_SYS_PROGRAM)",
+        "tiocgptn: fn(fd: HostSysFd, number: HostSysOutput)": "host_sys_ioctl(fd, I64{{2147767344}}, HostSysInOut{{address: number.address}}, HOST_SYS_PROGRAM)",
+        "tiocgptpeer: fn(fd: HostSysFd, flags: I64)": "host_sys_ioctl(fd, I64{{21569}}, HostSysInOut{{address: flags}}, HOST_SYS_PROGRAM)",
+        "siocgifflags: fn(fd: HostSysFd, ifreq: HostSysInOut)": "host_sys_ioctl(fd, I64{{35091}}, ifreq, HOST_SYS_PROGRAM)",
+        "siocsifflags: fn(fd: HostSysFd, ifreq: HostSysInput)": "host_sys_ioctl(fd, I64{{35092}}, HostSysInOut{{address: ifreq.address}}, HOST_SYS_PROGRAM)",
+        "siocgifindex: fn(fd: HostSysFd, ifreq: HostSysInOut)": "host_sys_ioctl(fd, I64{{35123}}, ifreq, HOST_SYS_PROGRAM)",
+        "ficlone: fn(destination: HostSysFd, source: HostSysFd)": "host_sys_ioctl(destination, I64{{1074041865}}, HostSysInOut{{address: source.number}}, HOST_SYS_PROGRAM)",
+        "perf_enable: fn(fd: HostSysFd)": "host_sys_ioctl(fd, I64{{9216}}, HostSysInOut{{address: I64{{0}}}}, HOST_SYS_RUNTIME)",
+        "perf_disable: fn(fd: HostSysFd)": "host_sys_ioctl(fd, I64{{9217}}, HostSysInOut{{address: I64{{0}}}}, HOST_SYS_RUNTIME)",
+        "perf_refresh: fn(fd: HostSysFd, count: I64)": "host_sys_ioctl(fd, I64{{9218}}, HostSysInOut{{address: count}}, HOST_SYS_RUNTIME)",
+    }
+    loop (signature, call) in facades {
+        header: "priv host_sys_ioctl_{signature} -> I64 {{"
+        if !code.contains("\n{header}\n    {call}\n}}") { return false }
+    }
+    true
+}
+
+// One publication, not merely one region of arbitrary extent. Neither
+// leader identification call can use the still-uninitialized program path.
+EDGE_ROOT_WRITE: Regex{\balloc_root\s*=(?!=)}
+
+edge_contract_publication: fn(startup: String) -> Bool {
+    code: unsafe_site_ratchet.EDGE_LITERAL.replace(startup, " ")
+    claim: [String]{
+        "startup_claim: fn(fresh: I64) {{",
+        "    pid: host_sys_getpid(HOST_SYS_RUNTIME)",
+        "    if (host_sys_gettid(HOST_SYS_RUNTIME) != pid) {{ trap_startup_unattached() }}",
+        "    if (fresh != I64{{0}}) {{",
+        "        if (alloc_root != I64{{0}}) {{ trap_startup_unattached() }}",
+        "        perf_state_init(fresh)",
+        "        #Raw( ) {{",
+        "            alloc_root = fresh",
+        "        }}",
+        "        return",
+        "    }}",
+    }.join("\n")
+    unsafe_site_ratchet.EDGE_RAW.count(code) == 1 && EDGE_ROOT_WRITE.count(code) == 1 && code.contains("\n{claim}\n")
+}
+
+// Expand the borrowed arguments in declaration order. The group and
+// affinity calls take the extent before the address, unlike byte spans.
+edge_contract_words: fn(name: String, header: String) -> [String] {
+    ^words: [String]{}
+    loop param in header.partition("fn(").tail.partition(")").head.split(", ") {
+        if param == "" || param == "program: Bool" { skip }
+        arg: param.partition(": ").head
+        kind: param.partition(": ").tail
+        if kind == {
+            "I64" -> words.push(arg.copy())
+            "HostSysFd" -> words.push("{arg}.number")
+            "HostSysHandler" -> words.push("{arg}.entry")
+            "HostSysPath" | "HostSysInput" | "HostSysOutput" | "HostSysInOut" -> words.push("{arg}.address")
+            "HostSysPages" -> {
+                words.push("{arg}.address")
+                words.push("{arg}.size")
+            }
+            "HostSysArray" -> {
+                if name == "getgroups" || name == "setgroups" {
+                    words.push("{arg}.count")
+                    words.push("{arg}.address")
+                } else {
+                    words.push("{arg}.address")
+                    words.push("{arg}.count")
+                }
+            }
+            "HostSysBuffer" | "HostSysBytes" -> {
+                if name == "sched_getaffinity" || name == "sched_setaffinity" {
+                    words.push("{arg}.length")
+                    words.push("{arg}.address")
+                } else {
+                    words.push("{arg}.address")
+                    words.push("{arg}.length")
+                }
+            }
+            else -> panic("unknown argument {name}: {param}")
+        }
+    }
+    words
+}
+
+edge_contract_adapter: fn(name: String, leaf: String) -> Bool {
+    header: leaf.partition("\n").head
+    body: leaf.partition("\n").tail
+    args: edge_contract_words(name, header).join(", ")
+    counted: "    host_sys_{name}({args})"
+    if !header.contains("program: Bool") { return body == counted }
+    target: if name == "mmap" { "map_untracked" } else { name.copy() }
+    body == ("    if !program {{ return os_{target}_i64({args}) }}\n{counted}")
+}
+
+// Compare the kernel call and both ledger projections independently with
+// the signature. Entry sees the first five words, exit four and the result.
+edge_contract_counted: fn(name: String, leaf: String) -> Bool {
+    header: leaf.partition("\n").head
+    key: name.to_ascii_upper()
+    target: if name == "mmap" { "map_untracked" } else { name.copy() }
+    ^args: edge_contract_words(name, header)
+    call: "os_{target}_i64({args.join(", ")})"
+    loop args.len() < 5 { args.push("I64{{0}}") }
+    id: "I64{{OS_LEAF_INJECT_{key}}}"
+    prefix: "{id}, {args[0]}, {args[1]}, {args[2]}, {args[3]}"
+    ^expected: [String]{}
+    if header.contains("program: Bool") { expected.push("if !program {{ return {call} }}") }
+    if name == "recvmsg" { expected.push("^inject_ctrunc: false") }
+    expected.push("if (leaf_check_armed != I64{{0}}) {{")
+    expected.push("injected: leaf_check_before({id})")
+    optional: name == "statx" || name == "openat2" || name == "faccessat2"
+    refusal: if optional { "injected" } else { "leaf_check_floor({id}, injected)" }
+    expected.push("if (injected < I64{{0}}) {{ return {refusal} }}")
+    if name == "recvmsg" { expected.push("if (injected == I64{{1}}) {{ inject_ctrunc = true }}") }
+    expected.push("leaf_ledger_enter({prefix}, {args[4]})")
+    expected.push("}}")
+    expected.push("row: host_sys_count(I64{{OS_SYS_{key}}})")
+    expected.push("began: host_sys_count_began(row)")
+    if name == "recvmsg" {
+        expected.push("^capacity: I64{{0}}")
+        expected.push("if (inject_ctrunc && message != I64{{0}}) {{")
+        expected.push("capacity = rt_text_word(wrapping(message + I64{{40}}))")
+        expected.push("rt_text_store(wrapping(message + I64{{40}}), I64{{0}})")
+        expected.push("}}")
+    }
+    expected.push("result: {call}")
+    if name == "recvmsg" {
+        expected.push("if (inject_ctrunc && message != I64{{0}} && result < I64{{0}}) {{")
+        expected.push("rt_text_store(wrapping(message + I64{{40}}), capacity)")
+        expected.push("}}")
+    }
+    expected.push("perf_syscall_spent(row, began)")
+    expected.push("if (leaf_ledger_live != I64{{0}}) {{")
+    expected.push("leaf_ledger_leave({prefix}, result)")
+    expected.push("}}")
+    checked_results: [String]{"read", "write", "open", "close", "openat", "sendmsg", "recvmsg"}
+    if checked_results.contains(name) {
+        expected.push("if (result < I64{{0}}) {{ return leaf_check_floor({id}, result) }}")
+    }
+    expected.push("result")
+    body: leaf.partition("\n").tail
+    actual: [loop line in body.lines() if !line.trim().starts_with("//") { line.trim().copy() }]
+    actual.join("\n") == expected.join("\n")
+}
+
+#Test("runtime_leaf_contracts_complete: reject argument and publication drift") {
+    repo_root.guards_enter_root()
+    host: edge_contract_files.read("Compiler/JetRuntime/Source/HostSyscalls.jet") !! panic("host calls")
+    assert(edge_contract_sandbox(host))
+    assert(!edge_contract_sandbox(host.replace("attr.address, I64{{32}}", "attr.address, I64{{16}}")))
+    assert(!edge_contract_sandbox(host.replace("empty.address, I64{{68}}", "empty.address, I64{{64}}")))
+    assert(!edge_contract_sandbox(host.replace("destination.number, empty.address", "tree.number, empty.address")))
+    assert(!edge_contract_sandbox(host.replace("wrapping(attr.address + I64{{8}})", "attr.address")))
+    assert(!edge_contract_sandbox(host.replace("dot: HostSysPath", "dot: HostSysInput")))
+    assert(!edge_contract_sandbox("{host}\nos_syscall_forwarded_i64()"))
+    assert(!edge_contract_sandbox("{host}\nos_syscall_i64()"))
+
+    assert(edge_contract_ioctl(host))
+    assert(!edge_contract_ioctl(host.replace("I64{{21569}}", "I64{{21570}}")))
+    assert(!edge_contract_ioctl(host.replace("termios: HostSysOutput", "termios: HostSysInput")))
+    assert(!edge_contract_ioctl("{host}\npriv host_sys_ioctl_extra: fn() -> I64 {{ I64{{0}} }}"))
+
+    adapter: host.partition("\npriv host_sys_call_read:").tail.partition("\n}}").head
+    assert(edge_contract_adapter("read", adapter))
+    assert(!edge_contract_adapter("read", adapter.replace("host_sys_read(fd.number", "host_sys_read(buffer.length")))
+    assert(!edge_contract_adapter("read", adapter.replace("os_read_i64", "os_write_i64")))
+
+    read_leaf: host.partition("\nhost_sys_read:").tail.partition("\n}}").head
+    assert(edge_contract_counted("read", read_leaf))
+    assert(!edge_contract_counted("read", read_leaf.replace("os_read_i64(fd, buffer, count)", "os_read_i64(fd, count, buffer)")))
+    assert(!edge_contract_counted("read", read_leaf.replace("I64{{0}}, result)", "I64{{0}}, fd)")))
+    assert(!edge_contract_counted("read", read_leaf.replace("row: host_sys_count", "return I64{{0}}\n    row: host_sys_count")))
+
+    startup: edge_contract_files.read("Compiler/JetRuntime/Source/HostStartup.jet") !! panic("host startup")
+    assert(edge_contract_publication(startup))
+    assert(!edge_contract_publication(startup.replace("alloc_root != I64{{0}}", "alloc_root == I64{{0}}")))
+    assert(!edge_contract_publication(startup.replace("alloc_root = fresh", "alloc_root = fresh\n            host_argc = fresh")))
+    assert(!edge_contract_publication("{startup}\nalloc_root = fresh"))
+}
+
 #Test("runtime_leaf_contracts_complete: direct forwarding and counted hooks") {
-    guards_enter_root()
+    repo_root.guards_enter_root()
     linux: edge_contract_files.read("Compiler/JetBackend/Source/OS/Linux.jet") !! panic("Linux.jet")
     constants: edge_contract_files.read("Compiler/JetBackend/Source/OS/LinuxX64Syscalls.jet") !! panic("syscall constants")
     host: edge_contract_files.read("Compiler/JetRuntime/Source/HostSyscalls.jet") !! panic("counted calls")
+    arities: edge_contract_arities(constants)
+    ^seen: [String]{}
     lines: linux.lines()
     ^direct: 0
     loop i in 0..<lines.len() {
@@ -27,6 +326,8 @@ edge_contract_name: fn(symbol: String) -> String {
         assert(lines[i - 1].trim().starts_with("#Raw(") && lines[i - 1].ends_with(") {{"), symbol)
         assert(lines[i + 1].trim() == "}}" && lines[i + 2] == "}}", symbol)
         key: edge_contract_name(symbol).to_ascii_upper()
+        assert(!seen.contains(key), symbol)
+        seen.push(key.copy())
         prefix: "OS_SYS_{key}: "
         ^numbers: 0
         loop line in constants.lines() {
@@ -41,6 +342,8 @@ edge_contract_name: fn(symbol: String) -> String {
                     args.push(param.remove_suffix(": I64").copy())
                 }
             }
+            arity: arities.get(key) ?? panic("uncontracted {symbol}")
+            assert(args.len() == (if key == "GETCPU" { 3 } else { arity + 1 }), symbol)
             assert(args.len() <= 7, symbol)
             loop args.len() < 7 { args.push("I64{{0}}") }
             assert(lines[i].trim() == "os_syscall_i64({args.join(", ")})", symbol)
@@ -53,12 +356,43 @@ edge_contract_name: fn(symbol: String) -> String {
     loop block in host.split("\nhost_sys_") {
         if !block.contains("row: host_sys_count(") { skip }
         name: block.partition(":").head
-        key: name.to_ascii_upper()
-        target: if name == "mmap" { "map_untracked" } else { name.copy() }
-        assert(block.contains("leaf_check_before(I64{{OS_LEAF_INJECT_{key}}})"), name)
-        assert(block.contains("row: host_sys_count(I64{{OS_SYS_{key}}})"), name)
-        assert(block.contains("result: os_{target}_i64("), name)
+        assert(edge_contract_counted(name, block.partition(":").tail.partition("\n}}").head), name)
         counted += 1
     }
     assert(counted == 147, "review counted leaf coverage: {counted}")
+
+    ^internal: [String:Bool]{"os_syscall_i64": true, "os_syscall_forwarded_i64": true, "os_seccomp_reissue_i64": true, "os_clone_entry_i64": true, "host_sys_ioctl": true}
+    ^adapters: 0
+    loop block in host.split("\npriv host_sys_call_") {
+        if !block.partition("\n").head.contains(": fn(") { skip }
+        leaf: block.partition(":").tail.partition("\n}}").head
+        if leaf.contains("os_syscall_forwarded_i64(") { skip }
+        name: block.partition(":").head
+        assert(edge_contract_adapter(name, leaf), name)
+        internal["host_sys_{name}"] = true
+        adapters += 1
+    }
+    assert(adapters == 39, "review typed counted adapters: {adapters}")
+
+    // The runtime's callers use the typed entries. Only HostSyscalls may
+    // reach the word hooks or the OS leaves; fixtures are not runtime units.
+    manifest: edge_contract_files.read("Compiler/JetRuntime/sources.list") !! panic("runtime sources")
+    loop path in manifest.lines() {
+        if !path.starts_with("Compiler/JetRuntime/Source/") || path.ends_with("/HostSyscalls.jet") { skip }
+        source: edge_contract_files.read(path) !! panic("read {path}")
+        if !source.contains("os_") && !source.contains("host_sys_") { skip }
+        loop call in unsafe_site_ratchet.EDGE_CALL.matches(unsafe_site_ratchet.EDGE_LITERAL.replace(source, " ")) {
+            symbol: call.groups[0]
+            if !symbol.starts_with("os_") && !symbol.starts_with("host_sys_") { skip }
+            assert(internal.get(symbol) == None, "{path}: bypass of typed wrapper via {symbol}")
+            if symbol.starts_with("os_") && symbol.ends_with("_i64") {
+                assert(arities.get(edge_contract_name(symbol).to_ascii_upper()) == None, "{path}: direct leaf {symbol}")
+            }
+        }
+    }
+
+    // Loader.jet must dispatch its trace helper over an explicit closed allowlist,
+    // never through os_syscall_forwarded_i64.
+    loader: edge_contract_files.read("Compiler/JetBackend/Source/Image/Loader.jet") !! panic("Loader.jet")
+    assert(!unsafe_site_ratchet.EDGE_LITERAL.replace(loader, " ").contains("os_syscall_forwarded_i64"), "Loader.jet must not call os_syscall_forwarded_i64")
 }

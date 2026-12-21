@@ -1,40 +1,32 @@
 // Layout boundary for Core's Set<T>. Small fieldless enums use one 8-byte
 // aggregate instead of the table. Core owns both implementations, including
 // conversion between the dense case order and external flag bits.
-use jet_foundation.[BodyCallArg, MODULE_CORE_PREFIX, Span, TComptimeValue, TYPE_ID_INT, TYPE_ID_U64, TypeID, TypeView, core_role_spellings, jet_layout_one_bit_shift, module_is_core, type_is_none]
+use foundation: jet_foundation.common
+use {
+    core_modules: jet_foundation.core_modules
+    layout: jet_foundation.layout
+    names: jet_foundation.names
+}
 
-IR_ENUM_SET_MODULE: "core.collections.set"
+ENUM_SET_MODULE: "core.collections.set"
 priv ir_enum_set_storage_key_value: fn() -> String {
-    roles: core_role_spellings(embed_file("toolchain:Core/Collections/Set.jet"), [String]{"SetStorage"})
-    "{MODULE_CORE_PREFIX}{IR_ENUM_SET_MODULE}.{roles[0].owner}"
+    roles: core_modules.core_role_spellings(embed_file("toolchain:Core/Collections/Set.jet"), [String]{"SetStorage"})
+    "{names.MODULE_CORE_PREFIX}{ENUM_SET_MODULE}.{roles[0].owner}"
 }
-IR_ENUM_SET_STORAGE_KEY: #run ir_enum_set_storage_key_value()
-
-// Resolve the actual declaration: a local type with the same leaf is not
-// the Core storage role, even if its element would fit in a word.
-ir_enum_set_storage: fn(p: IRProgram, name: String) -> Bool {
-    definition: ir_type_def(p, name) ?? return false
-    module_is_core(p.types[definition].module_identity) && p.types[definition].key == IR_ENUM_SET_STORAGE_KEY
-}
-
-ir_bit_set_def: fn(m: IRModule, p: IRProgram, ty: TypeID) -> Int? {
-    elem: ir_set_element(m, p, ty)
-    if type_is_none(elem) { return None }
-    ir_bit_set_element_def(m, p, elem)
-}
+ENUM_SET_STORAGE_KEY: #run ir_enum_set_storage_key_value()
 
 // Only the storage declaration's own module can supply its representation.
-priv ir_set_layout_declaration: fn(p: IRProgram, row: Int) -> Bool {
+priv ir_set_layout_declaration: fn(p: shared3.Program, row: Int) -> Bool {
     function: p.functions[row]
-    if function.kind != .TopLevel || !module_is_core(function.module_identity) { return false }
-    storage: ir_type_def(p, IR_ENUM_SET_STORAGE_KEY) ?? return false
+    if function.kind != .TopLevel || !names.module_is_core(function.module_identity) { return false }
+    storage: shared3.type_def(p, ENUM_SET_STORAGE_KEY) ?? return false
     function.module_identity == p.types[storage].module_identity
 }
 
-priv ir_bit_set_element_def: fn(m: IRModule, p: IRProgram, elem: TypeID) -> Int? {
-    if ir_type_view(m, p, ir_untag(m, p, elem)) == .Apply(_, _) { return None }
-    enum_name: ir_nominal_name(m, p, ir_untag(m, p, elem)) ?? return None
-    definition: ir_type_def(p, enum_name) ?? return None
+priv ir_bit_set_element_def: fn(m: shared3.Module, p: shared3.Program, elem: foundation.TypeID) -> Int? {
+    if shared3.type_view2(m, p, shared3.untag2(m, p, elem)) == .Apply(_, _) { return None }
+    enum_name: shared3.nominal_name(m, p, shared3.untag2(m, p, elem)) ?? return None
+    definition: shared3.type_def(p, enum_name) ?? return None
     if p.types[definition].generic_params.len() > 0 || p.types[definition].enum_fields.len() > 0 { return None }
     if p.types[definition].kind == .Enum(variants, _) {
         if variants.is_empty() || variants.len() > 64 { return None }
@@ -49,75 +41,92 @@ priv ir_bit_set_element_def: fn(m: IRModule, p: IRProgram, elem: TypeID) -> Int?
     None
 }
 
+shared3: module {
+// Resolve the actual declaration: a local type with the same leaf is not
+// the Core storage role, even if its element would fit in a word.
+enum_set_storage: fn(p: Program, name: String) -> Bool {
+    definition: type_def(p, name) ?? return false
+    names.module_is_core(p.types[definition].module_identity) && p.types[definition].key == ENUM_SET_STORAGE_KEY
+}
+
+bit_set_def: fn(m: Module, p: Program, ty: foundation.TypeID) -> Int? {
+    elem: set_element(m, p, ty)
+    if foundation.type_is_none(elem) { return None }
+    ir_bit_set_element_def(m, p, elem)
+}
+
 // Fold before building either arm: a word has no table field to project.
-ir_enum_set_test: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, row: Int, type_args: [TypeID]) -> Bool? {
+enum_set_test: fn(m: ^Module, p: Program, b: Builder, row: Int, type_args: [foundation.TypeID]) -> Bool? {
     if row < 0 || type_args.len() != 1 { return None }
     if p.functions[row].role != "SetWordLayout" || !ir_set_layout_declaration(p, row) { return None }
-    elem: ir_fact_type(^m, p, b, type_args[0])
-    if type_is_none(elem) { return None }
+    elem: fact_type(^m, p, b, type_args[0])
+    if foundation.type_is_none(elem) { return None }
     Val(ir_bit_set_element_def(m, p, elem) != None)
 }
 
 // Only Core's private layout primitives. In particular, no Set method,
 // constructor or collection role bypasses its checked Core body.
-ir_enum_set_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, type_args: [TypeID], receiver: Int, args: [BodyCallArg], span: Span) -> Int? {
+enum_set_call: fn(m: ^Module, p: Program, b: ^Builder, row: Int, type_args: [foundation.TypeID], receiver: Int, args: [foundation.CallArg2], span: foundation.Span) -> Int? {
     function: p.functions[row]
     if receiver >= 0 || function.role == "" || !ir_set_layout_declaration(p, row) { return None }
     arity: if function.role == {
-        "SetWordLayout" -> return Val(ir_fail_slot(^b, span, "unfolded Set layout test"))
+        "SetWordLayout" -> return Val(fail_slot(^b, span, "unfolded Set layout test"))
         "SetCaseCount" | "SetCaseShifts" -> 0
         "SetReadWord" | "SetWriteWord" | "SetCaseIndex" | "SetCaseAt" -> 1
         else -> return None
     }
-    if type_args.len() != 1 || args.len() != arity { return Val(ir_fail_slot(^b, span, "Set layout primitive {function.name}")) }
+    if type_args.len() != 1 || args.len() != arity { return Val(fail_slot(^b, span, "Set layout primitive {function.name}")) }
     elem: type_args[0]
-    definition: ir_bit_set_element_def(m, p, elem) ?? return Val(ir_type_fail(m, p, ^b, span, elem))
+    definition: ir_bit_set_element_def(m, p, elem) ?? return Val(type_fail(m, p, ^b, span, elem))
     if arity == 0 {
         if p.types[definition].kind == .Enum(variants, _) {
             if function.role == "SetCaseCount" {
-                int_row: ir_value_type(^m, p, TYPE_ID_INT) ?? return Val(ir_type_fail(m, p, ^b, span, TYPE_ID_INT))
-                return Val(ir_int_constant(p, ^m, ^b, int_row, variants.len()))
+                int_row: value_type2(^m, p, foundation.TYPE_ID_INT) ?? return Val(type_fail(m, p, ^b, span, foundation.TYPE_ID_INT))
+                return Val(int_constant(p, ^m, ^b, int_row, variants.len()))
             }
             // Discriminant metadata is immutable data, not a List built on
             // each conversion. Ordinary enums have no remapping.
-            ^shifts: [TComptimeValue]{}
+            ^shifts: [foundation.TComptimeValue]{}
             if p.types[definition].specified {
                 loop variant in variants {
-                    value: variant.discriminant ?? return Val(ir_type_fail(m, p, ^b, span, elem))
-                    shift: jet_layout_one_bit_shift(value) ?? return Val(ir_type_fail(m, p, ^b, span, elem))
-                    shifts.push(TComptimeValue.Int{value: shift})
+                    value: variant.discriminant ?? return Val(type_fail(m, p, ^b, span, elem))
+                    shift: layout.jet_layout_one_bit_shift(value) ?? return Val(type_fail(m, p, ^b, span, elem))
+                    shifts.push(foundation.TComptimeValue.Int{value: shift})
                 }
             }
-            list_ty: ir_type_make(^m, p, TypeView.List{element: TYPE_ID_INT})
-            metadata: ir_static_literal_read(^m, p, ^b, list_ty, TComptimeValue.List{values: shifts.move()})
-            if metadata < 0 { return Val(ir_type_fail(m, p, ^b, span, list_ty)) }
+            list_ty: type_make2(^m, p, foundation.TypeView.List{element: foundation.TYPE_ID_INT})
+            metadata: static_literal_read(^m, p, ^b, list_ty, foundation.TComptimeValue.List{values: shifts.move()})
+            if metadata < 0 { return Val(type_fail(m, p, ^b, span, list_ty)) }
             return Val(metadata)
         }
-        return Val(ir_type_fail(m, p, ^b, span, elem))
+        return Val(type_fail(m, p, ^b, span, elem))
     }
-    value: ir_expr(^m, p, ^b, args[0].value)
-    if ir_failed(b) || value < 0 { return Val(-1) }
+    value: expr2(^m, p, ^b, args[0].value)
+    if failed2(b) || value < 0 { return Val(-1) }
     if function.role == "SetReadWord" {
-        word_row: ir_value_type(^m, p, TYPE_ID_U64) ?? return Val(ir_type_fail(m, p, ^b, span, TYPE_ID_U64))
-        return Val(ir_load_at(m, ^b, value, 0, word_row))
+        word_row: value_type2(^m, p, foundation.TYPE_ID_U64) ?? return Val(type_fail(m, p, ^b, span, foundation.TYPE_ID_U64))
+        return Val(load_at2(m, ^b, value, 0, word_row))
     }
     if function.role == "SetWriteWord" {
-        ty: ir_callee_fact(^m, p, b, row, type_args, function.ret, span)
-        if ir_failed(b) { return Val(-1) }
-        set_row: ir_value_type(^m, p, ty) ?? return Val(ir_type_fail(m, p, ^b, span, ty))
-        set: ir_fresh_temp(m, ^b, set_row)
-        ir_emit(^b.f, IROp.StackAddress, set, 8, 8, -1, b.line)
-        ir_emit(^b.f, IROp.Store, -1, set, 0, value, b.line)
+        made: callee_fact(^m, p, b, row, type_args, function.ret, span)
+        if failed2(b) { return Val(-1) }
+        // The caller reads a plain Set as the success of `Set<E> Never!`.
+        ty: foundation.type_or(never_carrier_success(m, p, made), made)
+        set_row: value_type2(^m, p, ty) ?? return Val(type_fail(m, p, ^b, span, ty))
+        set: fresh_temp(m, ^b, set_row)
+        emit2(^b.f, Op2.StackAddress, set, 8, 8, -1, b.line)
+        emit2(^b.f, Op2.Store, -1, set, 0, value, b.line)
         return Val(set)
     }
     // Fieldless enum tags are case indices. Both directions are inline Ints
     // in 0..63; Core only projects cases from occupied bits of a valid set.
     if function.role == "SetCaseIndex" {
-        int_row: ir_value_type(^m, p, TYPE_ID_INT) ?? return Val(ir_type_fail(m, p, ^b, span, TYPE_ID_INT))
-        return Val(ir_copy_word(m, ^b, value, int_row))
+        int_row: value_type2(^m, p, foundation.TYPE_ID_INT) ?? return Val(type_fail(m, p, ^b, span, foundation.TYPE_ID_INT))
+        return Val(copy_word(m, ^b, value, int_row))
     }
-    elem_row: ir_value_type(^m, p, elem) ?? return Val(ir_type_fail(m, p, ^b, span, elem))
-    index: ir_native_index(^m, p, ^b, value, span)
-    if ir_failed(b) { return Val(-1) }
-    Val(ir_copy_word(m, ^b, index, elem_row))
+    elem_row: value_type2(^m, p, elem) ?? return Val(type_fail(m, p, ^b, span, elem))
+    index: native_index(^m, p, ^b, value, span)
+    if failed2(b) { return Val(-1) }
+    Val(copy_word(m, ^b, index, elem_row))
+}
 }

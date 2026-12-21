@@ -1,0 +1,40 @@
+transfer: fn() -> String {
+    {sender: tx, receiver: rx}: channel<String>(capacity: 1)
+    if rx.try_receive() != None || rx.is_ready() { panic("empty receiver") }
+    tx.try_send("owned payload beyond inline storage") !! panic("initial send")
+    if !rx.is_ready() { panic("queued item missing") }
+    if tx.try_send("second payload beyond inline storage") == {
+        .Err(.Full(item)) -> {
+            if item != "second payload beyond inline storage" { panic("wrong full payload") }
+        }
+        else -> panic("expected a full channel")
+    }
+    accepted: rx.try_receive() ?? panic("missing queued value")
+    if rx.try_receive() != None || rx.is_ready() { panic("duplicate value") }
+    tx.try_send("later") !! panic("empty poll closed the receiver")
+    if rx.try_receive() != Val("later") { panic("later value missing") }
+    rx.close()
+    if !rx.is_canceled() || !rx.is_ready() { panic("missing cancellation") }
+    if tx.try_send("closed payload beyond inline storage") == {
+        .Err(.Closed(item)) -> {
+            if item != "closed payload beyond inline storage" { panic("wrong closed payload") }
+        }
+        else -> panic("expected a closed channel")
+    }
+    accepted
+}
+
+VALUE: #run transfer()
+
+run: fn() {
+    print(VALUE)
+    print(transfer())
+    {sender: tx, receiver: rx}: channel<Int>()
+    tx.try_send(2) !! panic("first")
+    tx.try_send(3) !! panic("second")
+    tx.close()
+    if rx.is_canceled() { panic("sender close canceled the receiver") }
+    ^total: 0
+    loop item in rx { total = total * 10 + item }
+    print(total)
+}

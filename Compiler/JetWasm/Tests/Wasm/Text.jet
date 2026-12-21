@@ -1,25 +1,32 @@
-use jet_wasm.[WasmComponent, WasmCtype, WasmModule, WASM_CT_NONE, wasm_decode_component, wasm_decode_module, wasm_load_component, wasm_prim_name, wasm_text_to_binary, wasm_validate_module]
+use component_mod: jet_wasm.component
+use {
+    decode: jet_wasm.decode
+    fixtures
+    module_mod: jet_wasm.module_mod
+    validate: jet_wasm.validate
+    wasm: jet_wasm.shared
+}
 
 // A value or type reference rendered structurally, so two encodings that
 // number their hoisted types differently still compare equal.
-text_type_ref: fn(space: [WasmCtype], index: Int, depth: Int) -> String {
-    if index == WASM_CT_NONE { return "_" }
-    if index < 0 { return wasm_prim_name(index) }
+type_ref: fn(space: [component_mod.Ctype], index: Int, depth: Int) -> String {
+    if index == component_mod.CT_NONE { return "_" }
+    if index < 0 { return component_mod.prim_name(index) }
     if index >= space.len() || depth > 16 { return "#{index}" }
-    text_ctype(space, space[index], depth + 1)
+    ctype(space, space[index], depth + 1)
 }
 
-text_ctype: fn(space: [WasmCtype], ty: WasmCtype, depth: Int) -> String {
+ctype: fn(space: [component_mod.Ctype], ty: component_mod.Ctype, depth: Int) -> String {
     inner: if ty.inner.len() > 0 { ty.inner.copy() } else { space.copy() }
     ^parts: [String]{}
     loop k in 0..<ty.types.len() {
         name: if k < ty.names.len() { ty.names[k].copy() } else { "" }
-        parts.push("{name}:{text_type_ref(inner, ty.types[k], depth)}")
+        parts.push("{name}:{type_ref(inner, ty.types[k], depth)}")
     }
-    "k{ty.kind}({parts.join(",")} ok={text_type_ref(space, ty.ok, depth)} err={text_type_ref(space, ty.err, depth)})"
+    "k{ty.kind}({parts.join(",")} ok={type_ref(space, ty.ok, depth)} err={type_ref(space, ty.err, depth)})"
 }
 
-text_module: fn(m: WasmModule) -> String {
+module2: fn(m: module_mod.Module) -> String {
     ^lines: [String]{}
     loop ty in m.types { lines.push("type {ty.render()}") }
     loop entry in m.imports {
@@ -45,18 +52,18 @@ text_module: fn(m: WasmModule) -> String {
     lines.join("\n")
 }
 
-text_options: fn(o: jet_wasm.WasmCanonOptions) -> String {
+options: fn(o: component_mod.CanonOptions) -> String {
     "enc={o.encoding} mem={o.memory} realloc={o.realloc} post={o.post_return}"
 }
 
-text_component: fn(c: WasmComponent) -> String {
+component2: fn(c: component_mod.Component) -> String {
     ^lines: [String]{}
-    loop m in c.modules { lines.push("module\n{text_module(m)}") }
+    loop m in c.modules { lines.push("module\n{module2(m)}") }
     loop inst in c.core_instances {
         lines.push("core instance {inst.source} {inst.arg_names} {inst.arg_instances} {inst.export_names} {inst.export_sorts} {inst.export_indexes}")
     }
     loop item in c.core_funcs {
-        lines.push("core func {item.origin} {item.instance} {item.name} {item.target} {text_options(item.options)}")
+        lines.push("core func {item.origin} {item.instance} {item.name} {item.target} {options(item.options)}")
     }
     loop item in c.core_memories {
         lines.push("core memory {item.origin} {item.instance} {item.name}")
@@ -66,33 +73,33 @@ text_component: fn(c: WasmComponent) -> String {
         lines.push("core global {item.origin} {item.instance} {item.name}")
     }
     loop item in c.funcs {
-        ty: if item.type_index >= 0 { text_type_ref(c.types, item.type_index, 0) } else { "-" }
-        lines.push("func {item.origin} {item.target} {ty} {item.instance} {item.name} {text_options(item.options)}")
+        ty: if item.type_index >= 0 { type_ref(c.types, item.type_index, 0) } else { "-" }
+        lines.push("func {item.origin} {item.target} {ty} {item.instance} {item.name} {options(item.options)}")
     }
     loop item in c.instances {
-        lines.push("instance {item.origin} {item.target} {text_type_ref(c.types, item.type_index, 0)}")
+        lines.push("instance {item.origin} {item.target} {type_ref(c.types, item.type_index, 0)}")
     }
     loop entry in c.imports {
-        lines.push("import {entry.name} {entry.kind} {text_type_ref(c.types, entry.type_index, 0)}")
+        lines.push("import {entry.name} {entry.kind} {type_ref(c.types, entry.type_index, 0)}")
     }
     loop entry in c.exports {
-        ty: if c.func_type(entry.index) == .Val(func) { text_ctype(c.types, func, 0) } else { "-" }
+        ty: if c.func_type(entry.index) == .Val(func) { ctype(c.types, func, 0) } else { "-" }
         lines.push("export {entry.name} {entry.sort} {entry.index} {ty}")
     }
     lines.join("\n")
 }
 
 // The rendered component a text artifact encodes to, or its error.
-text_rendered: fn(text: String) -> String {
-    if wasm_text_to_binary(text) == {
-        .Ok(binary) -> if wasm_decode_component(binary) == {
+rendered2: fn(text: String) -> String {
+    if wasm.to_binary(text) == {
+        .Ok(binary) -> if component_mod.decode_component(binary) == {
             .Ok(component) -> {
                 loop core in component.modules {
-                    if wasm_validate_module(core) == .Err(error) {
+                    if validate.module3(core) == .Err(error) {
                         return "validate: {error.render()}"
                     }
                 }
-                text_component(component)
+                component2(component)
             }
             .Err(error) -> "decode: {error.render()}"
         }
@@ -100,29 +107,25 @@ text_rendered: fn(text: String) -> String {
     }
 }
 
-text_binary_rendered: fn(bytes: ^^[U8]) -> String {
-    if wasm_decode_component(bytes) == {
-        .Ok(component) -> text_component(component)
+binary_rendered: fn(bytes: ^^[U8]) -> String {
+    if component_mod.decode_component(bytes) == {
+        .Ok(component) -> component2(component)
         .Err(error) -> "decode: {error.render()}"
     }
 }
 
-text_error: fn(text: String) -> String {
-    if wasm_text_to_binary(text) == {
+error2: fn(text: String) -> String {
+    if wasm.to_binary(text) == {
         .Ok(_) -> "ok"
         .Err(error) -> error.render()
     }
 }
 
-text_fixture: fn(path: String) -[FS, FS.Read, Env]> String {
-    String.from_bytes(fixture(path)) !! panic("fixture {path} is not UTF-8")
-}
-
 #Test("text compiler extensions decode to the same model as their binaries") {
     names: [String]{"lint_no_x", "crash", "fuel_loop", "incompatible", "malformed", "imports_random"}
     loop name in names {
-        text: text_rendered(text_fixture("Tests/Fixtures/CompilerExtension/{name}.wat"))
-        binary: text_binary_rendered(extension(name))
+        text: rendered2(fixtures.text_fixture("Tests/Fixtures/CompilerExtension/{name}.wat"))
+        binary: binary_rendered(fixtures.extension(name))
         assert(text.contains("\ncode ") && text.contains("\nexport "), "{name}: {text}")
         assert_eq(text, binary)
     }
@@ -131,6 +134,7 @@ text_fixture: fn(path: String) -[FS, FS.Read, Env]> String {
 #Test("every shipped text guest converts, decodes and validates") {
     paths: [String]{
         "Examples/Modules/Packages/PluginFailure/failure_guest.wat",
+        fixtures.MATHKIT_SOURCE,
         "Tests/Cases/Authority/PluginBlockingImportBoundedOnAllHostedTiers.fixture/granted/connect.wat",
         "Tests/Cases/Authority/PluginBlockingImportBoundedOnAllHostedTiers.fixture/granted/reader.wat",
         "Tests/Cases/Authority/PluginCallRejectsAnOverlargeArgumentListBeforeGuestExecution.fixture/large_args.wat",
@@ -145,16 +149,16 @@ text_fixture: fn(path: String) -[FS, FS.Read, Env]> String {
         "Tests/Cases/Authority/PluginLoadRejectsASymlinkOutsideTheGrantedReadRoot.fixture/outside/target.wat",
     }
     loop path in paths {
-        rendered: text_rendered(text_fixture(path))
+        rendered: rendered2(fixtures.text_fixture(path))
         assert(!rendered.starts_with("text:") && !rendered.starts_with("decode:") && !rendered.starts_with("validate:"), "{path}: {rendered}")
     }
 }
 
 #Test("a loaded artifact may be text or binary") {
-    text: fixture("Tests/Fixtures/CompilerExtension/lint_no_x.wat")
-    if wasm_load_component(text) == {
+    text: fixtures.fixture("Tests/Fixtures/CompilerExtension/lint_no_x.wat")
+    if wasm.load_component(text) == {
         .Ok(component) -> {
-            assert_eq(text_component(component), text_binary_rendered(extension("lint_no_x")))
+            assert_eq(component2(component), binary_rendered(fixtures.extension("lint_no_x")))
         }
         .Err(error) -> panic("load: {error.render()}")
     }
@@ -163,23 +167,23 @@ text_fixture: fn(path: String) -[FS, FS.Read, Env]> String {
 #Test("core text modules encode plain and folded instructions alike") {
     plain: "(module (func $f (param $x i32) (result i32) block $out local.get $x br_if $out i32.const 7 drop end local.get $x i32.const 1 i32.add))"
     folded: "(module (func $f (param $x i32) (result i32) (block $out (br_if $out (local.get $x)) (drop (i32.const 7))) (i32.add (local.get $x) (i32.const 1))))"
-    plain_bytes: wasm_text_to_binary(plain) !! panic("plain: {err.render()}")
-    folded_bytes: wasm_text_to_binary(folded) !! panic("folded: {err.render()}")
+    plain_bytes: wasm.to_binary(plain) !! panic("plain: {err.render()}")
+    folded_bytes: wasm.to_binary(folded) !! panic("folded: {err.render()}")
     assert_eq(plain_bytes, folded_bytes)
-    decoded: wasm_decode_module(plain_bytes) !! panic("decode: {err.render()}")
+    decoded: decode.module2(plain_bytes) !! panic("decode: {err.render()}")
     assert_eq(decoded.codes[0].op, [Int]{0x02, 0x20, 0x0d, 0x41, 0x1a, 0x0b, 0x20, 0x41, 0x6a, 0x0b})
     assert_eq(decoded.codes[0].a, [Int]{-64, 0, 0, 7, 0, 0, 0, 1, 0, 0})
 }
 
 #Test("bad text reports the construct at its byte offset") {
-    assert_eq(text_error("(module (func i32.frobnicate))"), "unknown instruction `i32.frobnicate` (at byte 14)")
-    assert_eq(text_error("(module (func br $nowhere))"), "unknown label `$nowhere` (at byte 17)")
-    assert_eq(text_error("(module (func (local.get $y)))"), "unknown local `$y` (at byte 25)")
-    assert_eq(text_error("(module (func (call $g)))"), "unknown func `$g` (at byte 20)")
-    assert_eq(text_error("(module (func f32.const 1.5))"), "f32 constants are not supported by the text front end (at byte 24)")
-    assert_eq(text_error("(module (func (i32.const 1))"), "unclosed `(` (at byte 0)")
-    assert_eq(text_error("(module \"x\n\")"), "newline in string (at byte 10)")
-    assert_eq(text_error("(component (component))"), "unsupported component field `(component ...)` (at byte 11)")
-    assert_eq(text_error("(module) (module)"), "expected one `(component ...)` or `(module ...)` form (at byte 0)")
-    assert_eq(text_error("(module (func (param v128)))"), "SIMD (v128) is not supported by the plugin engine (at byte 21)")
+    assert_eq(error2("(module (func i32.frobnicate))"), "unknown instruction `i32.frobnicate` (at byte 14)")
+    assert_eq(error2("(module (func br $nowhere))"), "unknown label `$nowhere` (at byte 17)")
+    assert_eq(error2("(module (func (local.get $y)))"), "unknown local `$y` (at byte 25)")
+    assert_eq(error2("(module (func (call $g)))"), "unknown func `$g` (at byte 20)")
+    assert_eq(error2("(module (func f32.const 1.5))"), "f32 constants are not supported by the text front end (at byte 24)")
+    assert_eq(error2("(module (func (i32.const 1))"), "unclosed `(` (at byte 0)")
+    assert_eq(error2("(module \"x\n\")"), "newline in string (at byte 10)")
+    assert_eq(error2("(component (component))"), "unsupported component field `(component ...)` (at byte 11)")
+    assert_eq(error2("(module) (module)"), "expected one `(component ...)` or `(module ...)` form (at byte 0)")
+    assert_eq(error2("(module (func (param v128)))"), "SIMD (v128) is not supported by the plugin engine (at byte 21)")
 }

@@ -30,7 +30,144 @@ verify_dispatch: fn(id: I64, errno: I64) {
     assert(floor_stops == expected)
     #Raw("one stop counter owned by the single-threaded probe") { floor_stops = I64{0} }
 }
+
+verify_landlock: fn() {
+    assert(linux_landlock_fs_mask(I64{0}) == I64{0} - I64{OS_ERRNO_EOPNOTSUPP})
+    assert(linux_landlock_fs_mask(I64{1}) == I64{8191})
+    assert(linux_landlock_fs_mask(I64{2}) == I64{16383})
+    assert(linux_landlock_fs_mask(I64{3}) == I64{32767})
+    assert(linux_landlock_fs_mask(I64{99}) == I64{32767})
+    ^error: I64{-4095}
+    loop error < I64{0} {
+        assert(linux_landlock_fs_mask(error) == error)
+        unavailable: error == I64{0} - I64{OS_ERRNO_ENOSYS} || error == I64{0} - I64{OS_ERRNO_EOPNOTSUPP}
+        assert(linux_leaf_unavailable(I64{OS_LEAF_INJECT_LANDLOCK_CREATE_RULESET}, error) == unavailable)
+        assert(linux_leaf_unavailable(I64{OS_LEAF_INJECT_LANDLOCK_ADD_RULE}, error) == unavailable)
+        assert(linux_leaf_unavailable(I64{OS_LEAF_INJECT_LANDLOCK_RESTRICT_SELF}, error) == unavailable)
+        assert(!linux_leaf_unavailable(I64{OS_LEAF_INJECT_READ}, error))
+        error += I64{1}
+    }
+    // Exercise the real kernel without restricting the test process. On
+    // ABI 1/2 first demonstrate the unsupported bit, then the fallback.
+    abi: os_landlock_create_ruleset_i64(I64{0}, I64{0}, I64{1})
+    mask: linux_landlock_fs_access()
+    assert(mask == linux_landlock_fs_mask(abi))
+    if (abi < I64{0}) { return }
+    assert(mask > I64{0})
+    attr: jet_rt_alloc(I64{8}, I64{8})
+    if (abi < I64{3}) {
+        sync_store(attr, mask | I64{OS_FLAG_LANDLOCK_ACCESS_FS_TRUNCATE})
+        assert(os_landlock_create_ruleset_i64(attr, I64{8}, I64{0}) == I64{0} - I64{OS_FLAG_UNAVAILABLE_LANDLOCK_ACCESS_FS_TRUNCATE_EINVAL})
+    }
+    sync_store(attr, mask)
+    fd: os_landlock_create_ruleset_i64(attr, I64{8}, I64{0})
+    jet_rt_free(attr, I64{8}, I64{8})
+    assert(fd >= I64{0} && os_close_i64(fd) == I64{0})
+}
+
+// No concurrent users in this executable. Use the actual checked-mode
+// transitions, including the distinction between rejection and retirement.
+sync_thread_lock: fn(p: I64) { assert(sync_load(p) == I64{0}) sync_store(p, I64{1}) }
+sync_thread_unlock: fn(p: I64) { assert(sync_load(p) == I64{1}) sync_store(p, I64{0}) }
+startup_claim: fn(p: I64) {}
+startup_release: fn() {}
+trap_what_r0808_text: fn() -> I64 { I64{808} }
+trap_what_r0809_text: fn() -> I64 { I64{809} }
+trap_what_r0810_text: fn() -> I64 { I64{810} }
+trap_what_r0811_text: fn() -> I64 { I64{811} }
+trap_what_r0812_text: fn() -> I64 { I64{812} }
+trap_what_r0813_text: fn() -> I64 { I64{813} }
+
+verify_ledger: fn() {
+    leaf_ledger_enable_checked()
+    pair: jet_rt_alloc(I64{8}, I64{8})
+    z: I64{0}
+    kind: I64{OS_LEAF_INJECT_PIPE2}
+    leaf_ledger_enter(kind, pair, z, z, z, z)
+    result: os_pipe2_i64(pair, z)
+    assert(result == z)
+    leaf_ledger_leave(kind, pair, z, z, z, result)
+    reader: leaf_ledger_int(pair)
+    writer: leaf_ledger_int(pair + I64{4})
+    assert(leaf_ledger_state(reader) == LEAF_FD_FOREIGN && leaf_ledger_state(writer) == LEAF_FD_FOREIGN)
+    jet_rt_leaf_ledger_record_open(reader, I64{1})
+    leaf_ledger_enter(I64{OS_LEAF_INJECT_DUP2}, writer, reader, z, z, z)
+    leaf_ledger_enter(I64{OS_LEAF_INJECT_CLOSE}, reader, z, z, z, z)
+    assert(floor_stops == I64{2} && leaf_ledger_state(reader) == LEAF_FD_OWNED)
+    jet_rt_leaf_ledger_record_close(reader, z)
+    assert(os_close_i64(reader) == z)
+    leaf_ledger_enter(I64{OS_LEAF_INJECT_READ}, reader, pair, I64{1}, z, z)
+    leaf_ledger_enter(I64{OS_LEAF_INJECT_CLOSE}, reader, z, z, z, z)
+    assert(floor_stops == I64{4})
+    leaf_ledger_enter(I64{OS_LEAF_INJECT_CLOSE}, writer, z, z, z, z)
+    assert(os_close_i64(writer) == z)
+    leaf_ledger_leave(kind, pair, z, z, z, I64{-12})
+    assert(leaf_ledger_state(reader) == LEAF_FD_CLOSED && leaf_ledger_state(writer) == LEAF_FD_CLOSED)
+    wide: I64{4294967295}
+    jet_rt_leaf_ledger_record_open(wide >> I64{1}, z)
+    range_id: I64{OS_LEAF_INJECT_CLOSE_RANGE}
+    leaf_ledger_leave(range_id, z, wide, I64{4}, z, z)
+    assert(leaf_ledger_state(wide >> I64{1}) == LEAF_FD_FOREIGN)
+    leaf_ledger_leave(range_id, z, wide, z, z, z)
+    assert(leaf_ledger_state(wide >> I64{1}) == LEAF_FD_CLOSED)
+    jet_rt_free(pair, I64{8}, I64{8})
+    length: I64{4096}
+    map: I64{OS_LEAF_INJECT_MMAP}
+    unmap: I64{OS_LEAF_INJECT_MUNMAP}
+    leaf_ledger_enter(map, z, length, I64{3}, I64{34}, I64{-1})
+    base: os_map_untracked_i64(z, length, I64{3}, I64{34}, I64{-1}, z)
+    assert(base > z)
+    leaf_ledger_leave(map, z, length, I64{3}, I64{34}, base)
+    assert(leaf_ledger_span(leaf_ledger_live, base + I64{1}, z, length - I64{1}, true) == LEAF_VERDICT_OK)
+    assert(leaf_ledger_span(leaf_ledger_live, base + I64{1}, z, length, true) == LEAF_VERDICT_R0811)
+    leaf_ledger_enter(unmap, base, I64{1}, z, z, z)
+    leaf_ledger_enter(unmap, base, length, z, z, z)
+    leaf_ledger_leave(unmap, base, length, z, z, I64{-12})
+    jet_rt_leaf_ledger_check_shared_write(base, z, length)
+    assert(floor_stops == I64{5})
+    leaf_ledger_enter(unmap, base, length, z, z, z)
+    assert(os_unmap_untracked_i64(base, length) == z)
+    leaf_ledger_leave(unmap, base, length, z, z, z)
+    jet_rt_leaf_ledger_check_shared_write(base, z, I64{1})
+    leaf_ledger_check_exit()
+    assert(floor_stops == I64{6})
+    // Validate msghdr bounds/overflow and ioctl FICLONE/TIOCGPTPEER ledger rules.
+    msg: jet_rt_alloc(I64{56}, I64{8})
+    iov: jet_rt_alloc(I64{16}, I64{8})
+    payload: jet_rt_alloc(I64{16}, I64{8})
+    thread_zero(msg, I64{56})
+    sync_store(iov, payload)
+    sync_store(wrapping(iov + I64{8}), I64{16})
+    sync_store(wrapping(msg + I64{16}), iov)
+    sync_store(wrapping(msg + I64{24}), I64{1})
+    assert(leaf_ledger_msghdr_valid(msg))
+    assert(!leaf_ledger_msghdr_valid(z))
+    sync_store(wrapping(msg + I64{24}), I64{1025})
+    assert(!leaf_ledger_msghdr_valid(msg))
+    sync_store(wrapping(msg + I64{24}), I64{1})
+    sync_store(wrapping(iov + I64{8}), I64{9223372036854775807})
+    assert(!leaf_ledger_msghdr_valid(msg))
+    sync_store(wrapping(iov + I64{8}), I64{-1})
+    assert(!leaf_ledger_msghdr_valid(msg))
+    sync_store(wrapping(iov + I64{8}), I64{16})
+    sync_store(wrapping(msg + I64{40}), I64{2147483648})
+    assert(!leaf_ledger_msghdr_valid(msg))
+    sync_store(wrapping(msg + I64{40}), z)
+    assert(leaf_ledger_msghdr_valid(msg))
+    leaf_ledger_leave(I64{OS_LEAF_INJECT_IOCTL}, I64{10}, I64{21569}, I64{524546}, z, I64{77})
+    assert(leaf_ledger_state(I64{77}) == LEAF_FD_FOREIGN)
+    leaf_ledger_enter(I64{OS_LEAF_INJECT_IOCTL}, I64{77}, I64{1074041865}, reader, z, z)
+    assert(floor_stops == I64{7})
+    jet_rt_leaf_ledger_record_close(I64{77}, z)
+    jet_rt_free(payload, I64{16}, I64{8})
+    jet_rt_free(iov, I64{16}, I64{8})
+    jet_rt_free(msg, I64{56}, I64{8})
+    leaf_ledger_free_table(leaf_ledger_live)
+    #Raw("no other thread or leaf can observe teardown") { leaf_ledger_live = z }
+}
+
 run: fn() {
+    verify_landlock()
     leaf_fault_injection_tests()
     assert(floor_stops == I64{0})
     ^errno: I64{1}
@@ -39,5 +176,6 @@ run: fn() {
         errno += I64{1}
     }
     jet_rt_leaf_fault_clear()
+    verify_ledger()
     print("147 counted leaves and all scheduler rows matched")
 }

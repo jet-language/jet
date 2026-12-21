@@ -1,15 +1,16 @@
 use {
-    jet_foundation.[foundation_parse_protocol_json]
-    jet_devserver.[JET_DEVTOOLS_PROTOCOL, editor_optional_cursor, editor_validate_loopback_url, editor_validate_source_identity]
+    protocol_json: jet_foundation.protocol_json
+    devserver: jet_devserver.shared
 }
+use editor_host: jet_devserver.editor_host
 
 // All six original tests and their real wire fixture.
-editor_test_transport: fn(grants: [String]) -> EditorHostTransport {
-    EditorHostTransport.new("http://127.0.0.1:4312/__jet_devtools", "session-1", "src/main.jet", "src/main.jet", "rev-1", grants) !! panic("transport")
+editor_test_transport: fn(grants: [String]) -> editor_host.Transport {
+    editor_host.Transport.new("http://127.0.0.1:4312/__jet_devtools", "session-1", "src/main.jet", "src/main.jet", "rev-1", grants) !! panic("transport")
 }
 
-editor_test_open_request: fn(host: EditorHost) -> EditorWorkbenchOpenRequest {
-    EditorWorkbenchOpenRequest.new(host, "session-1", "src/main.jet", "src/main.jet", "rev-1")
+editor_test_open_request: fn(host: editor_host.EditorHost) -> editor_host.EditorWorkbenchOpenRequest {
+    editor_host.EditorWorkbenchOpenRequest.new(host, "session-1", "src/main.jet", "src/main.jet", "rev-1")
 }
 
 editor_test_envelope: fn() -> String {
@@ -21,11 +22,11 @@ editor_test_envelope: fn() -> String {
     transport.replace_devtools_json(editor_test_envelope()) !! panic("envelope")
     vscode: transport.open(editor_test_open_request(.VsCode)) !! panic("vscode")
     zed: transport.open(editor_test_open_request(.Zed)) !! panic("zed")
-    assert_eq(vscode.protocol, JET_DEVTOOLS_PROTOCOL)
+    assert_eq(vscode.protocol, devserver.JET_DEVTOOLS_PROTOCOL)
     assert_eq(vscode.events, zed.events)
     assert_eq(vscode.panels, zed.panels)
-    assert_eq(vscode.host, EditorHost.VsCode)
-    assert_eq(zed.host, EditorHost.Zed)
+    assert_eq(vscode.host, editor_host.EditorHost.VsCode)
+    assert_eq(zed.host, editor_host.EditorHost.Zed)
     assert_eq(vscode.events[0].payload, None)
     assert(vscode.events[1].payload != None)
 }
@@ -33,7 +34,7 @@ editor_test_envelope: fn() -> String {
 #Test("reconnect_cursor_is_bounded_and_deterministic") {
     ^transport: editor_test_transport([String]{})
     transport.replace_devtools_json(editor_test_envelope()) !! panic("envelope")
-    request: EditorReconnectRequest.new(.Zed, "session-1", "src/main.jet", "src/main.jet", "rev-1", Val(U64{1}))
+    request: editor_host.EditorReconnectRequest.new(.Zed, "session-1", "src/main.jet", "src/main.jet", "rev-1", Val(U64{1}))
     resumed: transport.reconnect(request) !! panic("resume")
     assert_eq(resumed.resumed_from, Val(U64{1}))
     assert_eq(resumed.cursor, Val(U64{2}))
@@ -52,7 +53,7 @@ editor_test_envelope: fn() -> String {
 }
 
 #Test("commands_require_the_transport_grant") {
-    request: EditorCommandRequest.new(.VsCode, "session-1", "src/main.jet", "src/main.jet", "rev-1", .Build)
+    request: editor_host.EditorCommandRequest.new(.VsCode, "session-1", "src/main.jet", "src/main.jet", "rev-1", .Build)
     denied: editor_test_transport([String]{})
     assert(if denied.command(request) == .Err(.CommandDenied(_, _)) { true } else { false })
     authorized: editor_test_transport([String]{"editor.command:build"})
@@ -62,7 +63,7 @@ editor_test_envelope: fn() -> String {
 
 #Test("source_navigation_is_project_relative_and_loopback") {
     transport: editor_test_transport([String]{})
-    request: EditorSourceNavigationRequest.new(.Zed, "session-1", "src/main.jet", "src/main.jet", "rev-1", U32{4}, U32{2})
+    request: editor_host.EditorSourceNavigationRequest.new(.Zed, "session-1", "src/main.jet", "src/main.jet", "rev-1", U32{4}, U32{2})
     navigation: transport.navigate_source(request) !! panic("navigation")
     assert_eq(navigation.source_url, "http://127.0.0.1:4312/__jet_devtools?source_id=src%2Fmain.jet&line=4&column=2")
 }
@@ -79,7 +80,7 @@ editor_test_envelope: fn() -> String {
 #Test("editor retained ring expires cursors and rejects nonmonotonic events atomically") {
     ^transport: editor_test_transport([String]{})
     loop sequence in 1..<259 {
-        event: EditorStreamEvent.new(U64{sequence}, U64{sequence}, "test", "Build", "main", [String:EditorFactValue]{}, None) !! panic("event")
+        event: editor_host.EditorStreamEvent.new(U64{sequence}, U64{sequence}, "test", "Build", "main", [String:editor_host.EditorFactValue]{}, None) !! panic("event")
         transport.append_event(event) !! panic("append")
     }
     assert_eq(transport.event_count(), 256)
@@ -95,18 +96,18 @@ editor_test_envelope: fn() -> String {
     future: transport.stream_after(Val(U64{18446744073709551615})) !! panic("saturating future")
     assert_eq(future.events.len(), 0)
     assert_eq(future.next_cursor, Val(U64{18446744073709551615}))
-    duplicate: EditorStreamEvent.new(U64{258}, U64{259}, "test", "Build", "main", [String:EditorFactValue]{}, None) !! panic("event")
+    duplicate: editor_host.EditorStreamEvent.new(U64{258}, U64{259}, "test", "Build", "main", [String:editor_host.EditorFactValue]{}, None) !! panic("event")
     assert(if transport.append_event(duplicate) == .Err(.InvalidEnvelope("event sequence must increase monotonically")) { true } else { false })
     assert_eq(transport.latest_cursor(), Val(U64{258}))
 }
 
 #Test("editor validation retains Unicode controls port parsing and grant normalization") {
     c1: String.from_bytes([U8]{194, 128}) !! panic("C1 UTF-8")
-    assert(if EditorFactValue.text(c1) == .Err(.InvalidRequest(_)) { true } else { false })
-    editor_validate_loopback_url("http://[::1]:+4312/__jet_devtools") !! panic("IPv6 loopback")
-    assert(if editor_validate_loopback_url("http://example.com:4312/x") == .Err(.LoopbackViolation(_)) { true } else { false })
-    assert(if editor_validate_loopback_url("http://localhost:65536/x") == .Err(.LoopbackViolation(_)) { true } else { false })
-    assert(if editor_validate_source_identity("src/../main.jet") == .Err(.SourcePathRejected(_)) { true } else { false })
+    assert(if editor_host.EditorFactValue.text(c1) == .Err(.InvalidRequest(_)) { true } else { false })
+    editor_host.editor_validate_loopback_url("http://[::1]:+4312/__jet_devtools") !! panic("IPv6 loopback")
+    assert(if editor_host.editor_validate_loopback_url("http://example.com:4312/x") == .Err(.LoopbackViolation(_)) { true } else { false })
+    assert(if editor_host.editor_validate_loopback_url("http://localhost:65536/x") == .Err(.LoopbackViolation(_)) { true } else { false })
+    assert(if editor_host.editor_validate_source_identity("src/../main.jet") == .Err(.SourcePathRejected(_)) { true } else { false })
     transport: editor_test_transport([String]{"editor.command:test", "editor.command:build", "editor.command:build"})
     assert_eq(transport.grants(), [String]{"editor.command:build", "editor.command:test"})
 }
@@ -129,6 +130,6 @@ editor_test_envelope: fn() -> String {
     ^transport: editor_test_transport([String]{})
     unknown: `{"jsonrpc":"2.0","id":null,"method":"unknown","params":{}}`
     assert(if transport.handle_lsp_json(unknown) == .Err(.UnsupportedMethod("unknown")) { true } else { false })
-    params: foundation_parse_protocol_json(`{"cursor":18446744073709551616.0}`) ?? panic("float fixture")
-    assert_eq(editor_optional_cursor(params) !! panic("Rust saturating float cast"), U64{18446744073709551615})
+    params: protocol_json.parse_protocol_json(`{"cursor":18446744073709551616.0}`) ?? panic("float fixture")
+    assert_eq(editor_host.editor_optional_cursor(params) !! panic("Rust saturating float cast"), U64{18446744073709551615})
 }

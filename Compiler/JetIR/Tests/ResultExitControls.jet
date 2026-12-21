@@ -1,0 +1,425 @@
+// Ownership controls for a named owned Result handed back past an open
+// stopping exit defer. Each case builds a checked two-function program
+// through build_mod.program2 with stop points on and no stops receipt, so
+// every runtime route polls, and checks the lowered body of `relay`:
+//
+//     relay (returns a Result whose success and error are both String) {
+//         #Defer { print(1) }
+//         outcome: Err("kept")        // Ok("kept") for the success case
+//         return outcome              // or `outcome` as the valued tail
+//     }
+//     run (the same Result) { relay() }
+//
+// The defer is declared first or last. Sema lowers `return outcome` and the
+// valued tail to the same Return statement; they differ only in its span,
+// and both lower to the same code. While the defer is open, the return
+// clones `outcome` into a fresh copy, moves that copy into the slot it
+// hands back, and only then unwinds: `outcome` is dropped and the defer's
+// print runs and polls before the Return. Each owner is counted on its own:
+// `outcome` ends exactly once on every path (once on the straight path,
+// or once on a stop edge before its straight drop); the copy is never
+// ended on the straight path, its own stop check leaves it alone, and it
+// is gone once moved; the handed-back slot is never ended on the straight
+// path and is ended exactly once on every stop edge between the Move and
+// the Return. The ownership verifier accepts the body, and removing any
+// of those ends brings back a leak of that slot.
+use {
+    body_mod: jet_foundation.body
+    build_mod: jet_ir.build_mod
+    checked_mod: jet_foundation.checked_mod
+    declarations_mod: jet_foundation.declarations_mod
+    foundation: jet_foundation.common
+    lint: jet_ir.lint
+    names: jet_foundation.names
+    shared3: jet_ir.shared3
+    shared3_mod: jet_sema.shared3
+    threads: jet_foundation.threads
+    types_mod: jet_foundation.types
+}
+
+RXEXIT_RELAY: "function:demo.relay"
+
+RXEXIT_RUN: "function:demo.run"
+
+// No stops receipt: IRChecks' quiet routes and exports stay empty.
+priv rxexit_checks: fn() -> shared3.Checks {
+    shared3.Checks{modules: [U32:Bool]{}, backtrace: build_mod.Backtrace.Off, keep: false}
+}
+
+priv rxexit_node: fn(tree: ^foundation.Tree, kind: foundation.NodeKind, ty: foundation.TypeID, span: foundation.Span) -> Int {
+    id: tree.nodes.len() + 1
+    body_mod.push_node(^tree, body_mod.Node{id: id, kind: kind.copy(), span: span})
+    tree.expr_types.push(foundation.TExprType{id: id, ty: ty})
+    id
+}
+
+// A checked top-level function without parameters whose failure carrier
+// is a Result of String success and String error.
+priv rxexit_fn: fn(name: String, key: String, ret: foundation.TypeID, body: [Int], tree: foundation.Tree) -> foundation.FnBody {
+    foundation.FnBody{
+        name: name.copy(),
+        module_name: "demo",
+        module_identity: names.module_none(),
+        key: key.copy(),
+        source_file: "demo.jet",
+        source_span: foundation.Span{start: 0, end: 1},
+        failure_carrier: foundation.TFailureCarrier.Result{success: foundation.TYPE_ID_STRING, error: foundation.TYPE_ID_STRING},
+        effects: foundation.TEffectFacts{direct: [String]{}, solved: [String]{}, call_edges: [String]{}, maximal: false, direct_spans: [declarations_mod.TEffectSpan]{}},
+        web_bucket: None,
+        web_marker: None,
+        visibility: foundation.NameVisibility.Public,
+        foreign: None,
+        params: [body_mod.Parameter]{},
+        web_param_reconstructions: [foundation.TWebParamReconstruction]{},
+        ret: ret,
+        return_view_provenance: None,
+        generic_params: [foundation.TGenericParam]{},
+        is_main: false,
+        line: 1,
+        synthetic: false,
+        is_unsafe: false,
+        unsafe_gate: None,
+        is_pure: false,
+        memo_bound: None,
+        memo_unbounded: false,
+        is_reactive: false,
+        reactive_upgrades: [String]{},
+        is_inline: false,
+        is_inline_always: false,
+        is_scalar: false,
+        kernel_proof: None,
+        uses_stack_sentry: false,
+        body: body.copy(),
+        kind: foundation.TFuncKind.TopLevel,
+        tree: tree.copy(),
+    }
+}
+
+// The checked program of the header: `outcome` is `Ok` when `success`,
+// else `Err`; it is handed back by an explicit `return` when `explicit`,
+// else as the valued tail; the defer is declared before `outcome` when
+// `defer_first`, else after it.
+priv rxexit_build: fn(success: Bool, explicit: Bool, defer_first: Bool) -> shared3.Result2 {
+    span: foundation.Span{start: 0, end: 1}
+    ^symbols: types_mod.symbol_table()
+    ^decls: types_mod.DeclTable{}
+    ^types: foundation.interner()
+    relay_sym: types_mod.symbol_intern(^symbols, RXEXIT_RELAY)
+    run_sym: types_mod.symbol_intern(^symbols, RXEXIT_RUN)
+    relay_decl: types_mod.decl_table_add(^decls, types_mod.Symbol{id: relay_sym, kind: types_mod.SymbolKind.Function, name: "relay", module_identity: names.module_none(), owner: None, span: span, visibility: 0})
+    _: types_mod.decl_table_add(^decls, types_mod.Symbol{id: run_sym, kind: types_mod.SymbolKind.Function, name: "run", module_identity: names.module_none(), owner: None, span: span, visibility: 0})
+    types_mod.decl_table_index(^decls)
+    result_ty: foundation.type_intern_syntax(^types, foundation.Type.Result{ok: foundation.Type.String, err: foundation.Type.String})
+
+    // Statements of relay, by index: 0 the deferred print, 1 the defer,
+    // 2 the binding of `outcome`, 3 the hand-back.
+    ^relay_tree: body_mod.tree_new()
+    one: rxexit_node(^relay_tree, foundation.NodeKind.IntLit{value: 1, width: None}, foundation.TYPE_ID_INT, span)
+    output: rxexit_node(^relay_tree, foundation.NodeKind.Print{value: one}, foundation.TYPE_ID_UNIT, span)
+    body_mod.push_stmt(^relay_tree, foundation.StmtKind.ExprStmt{value: output, span: span})
+    spec: foundation.TDeferSpec{
+        when: checked_mod.TDeferWhen.Always, scope: checked_mod.TDeferScope.Block, label: "",
+        multiplicity: checked_mod.TDeferMultiplicity.Once, bound: 1, exits_transaction: false,
+        handovers: [checked_mod.TDeferHandover]{}, site_id: 0,
+    }
+    body_mod.push_stmt(^relay_tree, foundation.StmtKind.Defer{spec: spec, body: [Int]{0}, span: span})
+    text: rxexit_node(^relay_tree, foundation.NodeKind.StrLit{parts: [body_mod.StrPart2]{body_mod.StrPart2.Literal{text: "kept"}}}, foundation.TYPE_ID_STRING, span)
+    made: if success {
+        rxexit_node(^relay_tree, foundation.NodeKind.Ok{value: text}, result_ty, span)
+    } else {
+        rxexit_node(^relay_tree, foundation.NodeKind.Err{value: text}, result_ty, span)
+    }
+    outcome: foundation.user_local("outcome", span, result_ty)
+    body_mod.push_stmt(^relay_tree, foundation.StmtKind.Let{local: outcome.copy(), let_ty: foundation.TLetTy.Inferred, init: made, span: span})
+    read: rxexit_node(^relay_tree, foundation.NodeKind.Local{local: outcome}, result_ty, span)
+    // An explicit `return outcome` spans its keyword; the valued tail spans
+    // only the expression.
+    give_span: if explicit { foundation.Span{start: 40, end: 54} } else { foundation.Span{start: 47, end: 54} }
+    body_mod.push_stmt(^relay_tree, foundation.StmtKind.Return{value: Val(read), span: give_span})
+    relay_body: if defer_first { [Int]{1, 2, 3} } else { [Int]{2, 1, 3} }
+    relay_fn: rxexit_fn("relay", RXEXIT_RELAY, result_ty, relay_body, relay_tree)
+
+    ^run_tree: body_mod.tree_new()
+    call: rxexit_node(^run_tree, foundation.NodeKind.Call{callee: relay_decl, type_args: [foundation.TypeID]{}, args: [foundation.CallArg2]{}}, result_ty, span)
+    body_mod.push_stmt(^run_tree, foundation.StmtKind.Return{value: Val(call), span: span})
+    run_fn: rxexit_fn("run", RXEXIT_RUN, result_ty, [Int]{0}, run_tree)
+
+    functions: [foundation.FnBody]{relay_fn, run_fn}
+    type_defs: [foundation.TTypeDef]{}
+    impls: [foundation.TImplDef]{}
+    sources: shared3.SourceTexts{}
+    constants: [foundation.TConstantDef]{}
+    foreign: [shared3_mod.ForeignFunction]{}
+    build_mod.program2(^^functions, decls, ^^symbols, ^^types, ^^type_defs, ^^impls, ^^sources, ^^constants, ^^foreign, RXEXIT_RUN, rxexit_checks(), threads.compiler_threads_single(), None)
+}
+
+priv rxexit_label: fn(success: Bool, explicit: Bool, defer_first: Bool) -> String {
+    ^label: if success { "Ok" } else { "Err" }
+    label = if explicit { "{label} by return" } else { "{label} as tail" }
+    if defer_first { "{label}, defer first" } else { "{label}, defer last" }
+}
+
+priv rxexit_failure_text: fn(failures: [shared3.Failure]) -> String {
+    ^text: ""
+    loop failure in failures { text = "{text}{failure.key}: {failure.message}; " }
+    text
+}
+
+// The function of key `key` in `m`, -1 when none.
+priv rxexit_function: fn(m: shared3.Module, key: String) -> Int {
+    loop (index, f) in m.functions {
+        if shared3.name2(m, f.key) == key { return index }
+    }
+    -1
+}
+
+// Whether instruction `at` of `f` is a stop poll whose answer the next
+// instruction, an If opening the stop edge, branches on.
+priv rxexit_poll: fn(m: shared3.Module, f: shared3.Function, at: Int) -> Bool {
+    if at < 0 || at + 1 >= f.op.len() || f.op[at] != .Call || f.a[at] < 0 || f.a[at] >= m.functions.len() { return false }
+    shared3.stop_key(shared3.name2(m, m.functions[f.a[at]].key)) && f.op[at + 1] == .If && f.a[at + 1] == f.dst[at]
+}
+
+// Per instruction of `f`, whether it lies in a stop edge (a poll's If
+// through its End). The rest is the straight path.
+priv rxexit_in_edges: fn(m: shared3.Module, f: shared3.Function) -> [Bool] {
+    ^inside: [loop _ in 0..<f.op.len() { false }]
+    loop at in 0..<f.op.len() {
+        if !rxexit_poll(m, f, at) { skip }
+        loop k in (at + 1)..<(f.c[at + 1] + 1) { inside[k] = true }
+    }
+    inside
+}
+
+// The stop polls on the straight path of `f` after `from` and before `to`.
+priv rxexit_polls: fn(m: shared3.Module, f: shared3.Function, inside: [Bool], from: Int, to: Int) -> [Int] {
+    ^found: [Int]{}
+    loop at in (from + 1)..<to {
+        if !inside[at] && rxexit_poll(m, f, at) { found.push(at) }
+    }
+    found
+}
+
+// The instructions of `f` that write `slot`.
+priv rxexit_writes: fn(f: shared3.Function, slot: Int) -> Int {
+    ^count: 0
+    loop at in 0..<f.op.len() {
+        if f.dst[at] == slot { count += 1 }
+    }
+    count
+}
+
+// The first instruction of `f` that writes `slot`, -1 when none does.
+priv rxexit_born: fn(f: shared3.Function, slot: Int) -> Int {
+    loop at in 0..<f.op.len() {
+        if f.dst[at] == slot { return at }
+    }
+    -1
+}
+
+// Whether call `at` of `f` passes `slot` as an argument.
+priv rxexit_passes: fn(f: shared3.Function, at: Int, slot: Int) -> Bool {
+    loop k in 0..<f.c[at] {
+        if f.args[f.b[at] + k] == slot { return true }
+    }
+    false
+}
+
+// The written slots of `f` its source names `name`.
+priv rxexit_named: fn(m: shared3.Module, f: shared3.Function, name: String) -> [Int] {
+    ^found: [Int]{}
+    loop s in 0..<f.slot_name.len() {
+        if f.slot_name[s] < 0 || rxexit_writes(f, s) == 0 { skip }
+        if shared3.name_at(m, f.slot_name[s]) == name { found.push(s) }
+    }
+    found
+}
+
+// Whether instruction `at` of `f` ends `slot`: a Drop, a Close, or a free
+// of its heap storage.
+priv rxexit_ends: fn(m: shared3.Module, f: shared3.Function, at: Int, slot: Int) -> Bool {
+    op: f.op[at]
+    if (op == .Drop || op == .Close) && f.a[at] == slot { return true }
+    op == .CallRuntime && shared3.name_at(m, f.a[at]) == "jet_rt_free" && f.c[at] >= 1 && f.args[f.b[at]] == slot
+}
+
+// The ends of `slot` among `from..<to` of `f`.
+priv rxexit_cleanups: fn(m: shared3.Module, f: shared3.Function, slot: Int, from: Int, to: Int) -> Int {
+    ^count: 0
+    loop at in from..<to {
+        if rxexit_ends(m, f, at, slot) { count += 1 }
+    }
+    count
+}
+
+// The ends of `slot` among `from..<to` of `f` on its straight path.
+priv rxexit_straight_cleanups: fn(m: shared3.Module, f: shared3.Function, inside: [Bool], slot: Int, from: Int, to: Int) -> Int {
+    ^count: 0
+    loop at in from..<to {
+        if !inside[at] && rxexit_ends(m, f, at, slot) { count += 1 }
+    }
+    count
+}
+
+// The ownership findings of `f`.
+priv rxexit_findings: fn(m: shared3.Module, f: shared3.Function) -> [shared3.Finding] {
+    context: shared3.context3(m)
+    ^findings: [shared3.Finding]{}
+    shared3.function6(m, context, f, "ir.build", ^findings)
+    findings
+}
+
+// The ownership findings of `f` once every end of `slot` among
+// `from..<to` no longer runs.
+priv rxexit_without_cleanups: fn(m: shared3.Module, f: shared3.Function, slot: Int, from: Int, to: Int) -> [shared3.Finding] {
+    ^broken: f.copy()
+    loop at in from..<to {
+        if rxexit_ends(m, f, at, slot) { broken.op[at] = shared3.Op2.Nop }
+    }
+    rxexit_findings(m, broken)
+}
+
+// The leak findings that name `slot`.
+priv rxexit_leaks: fn(findings: [shared3.Finding], slot: Int) -> Int {
+    ^count: 0
+    loop finding in findings {
+        if finding.rule == shared3.LEAK && finding.message.contains(" s{slot} ") { count += 1 }
+    }
+    count
+}
+
+// Whether `f` and `g` hold the same instructions over the same operands.
+priv rxexit_same_code: fn(f: shared3.Function, g: shared3.Function) -> Bool {
+    if f.op.len() != g.op.len() || f.args.len() != g.args.len() || f.slot_type.len() != g.slot_type.len() { return false }
+    loop at in 0..<f.op.len() {
+        if f.op[at] != g.op[at] || f.dst[at] != g.dst[at] || f.a[at] != g.a[at] || f.b[at] != g.b[at] || f.c[at] != g.c[at] { return false }
+    }
+    loop at in 0..<f.args.len() {
+        if f.args[at] != g.args[at] { return false }
+    }
+    true
+}
+
+// Checks every claim the header makes against `relay` as built in `m`.
+priv rxexit_check: fn(m: shared3.Module, success: Bool, explicit: Bool, defer_first: Bool) {
+    label: rxexit_label(success, explicit, defer_first)
+    assert(m.stop_points, "the case requires stop edges")
+    relay: rxexit_function(m, RXEXIT_RELAY)
+    assert(relay >= 0, "{label}: relay is built")
+    f: m.functions[relay]
+    inside: rxexit_in_edges(m, f)
+
+    // One Return on the straight path hands a value back.
+    ^ret: -1
+    ^returns: 0
+    loop at in 0..<f.op.len() {
+        if inside[at] || f.op[at] != .Return || f.a[at] < 0 { skip }
+        returns += 1
+        if ret < 0 { ret = at }
+    }
+    assert(returns == 1, "{label}: one straight-path Return hands a value back, found {returns}")
+    result: f.a[ret]
+
+    // The handed-back slot is written once, by a Move of a fresh copy of
+    // `outcome` that a clone call made after `outcome` was bound.
+    assert(rxexit_writes(f, result) == 1, "{label}: the handed-back slot s{result} is written once")
+    moved: rxexit_born(f, result)
+    assert(moved >= 0 && moved < ret && !inside[moved] && f.op[moved] == .Move, "{label}: a straight-path Move fills the handed-back slot s{result} before the Return")
+    copied: f.a[moved]
+    named_slots: rxexit_named(m, f, "outcome")
+    assert(named_slots.len() == 1, "{label}: one written slot holds outcome, found {named_slots.len()}")
+    named: named_slots[0]
+    assert(copied >= 0 && copied != named && result != named && copied != result, "{label}: outcome s{named}, its copy s{copied} and the handed-back slot s{result} are three owners")
+    assert(m.types[f.slot_type[named]].drop.id != U32{0}, "{label}: outcome owns its Result box")
+    assert(m.types[f.slot_type[result]].drop.id != U32{0}, "{label}: the handed-back slot owns a Result box")
+    bound: rxexit_born(f, named)
+    assert(bound >= 0 && bound < moved && !inside[bound], "{label}: outcome is bound on the straight path before the hand-back")
+    assert(rxexit_writes(f, copied) == 1, "{label}: the copy s{copied} is written once")
+    copy_at: rxexit_born(f, copied)
+    assert(copy_at > bound && copy_at < moved && !inside[copy_at], "{label}: the copy is made after outcome is bound and before the hand-back")
+    assert((f.op[copy_at] == .Call || f.op[copy_at] == .CallRuntime) && rxexit_passes(f, copy_at, named), "{label}: with the defer open, the return clones outcome instead of taking it")
+
+    // Straight path up to the Return: outcome ends once, after the
+    // hand-back; the copy and the handed-back slot never end there.
+    assert(rxexit_straight_cleanups(m, f, inside, named, 0, ret) == 1, "{label}: outcome s{named} ends once on the straight path")
+    assert(rxexit_straight_cleanups(m, f, inside, copied, 0, ret) == 0, "{label}: the copy s{copied} never ends on the straight path")
+    assert(rxexit_straight_cleanups(m, f, inside, result, 0, ret) == 0, "{label}: the handed-back slot s{result} never ends on the straight path")
+    ^named_end: -1
+    loop at in 0..<ret {
+        if !inside[at] && rxexit_ends(m, f, at, named) { named_end = at }
+    }
+    assert(named_end > moved, "{label}: outcome ends on the way out, after its copy is handed back")
+
+    // The open defer runs on the way out: its print polls between the
+    // hand-back and the Return.
+    polls: rxexit_polls(m, f, inside, -1, ret)
+    ^printed: -1
+    loop at in polls {
+        if at > moved && f.op[at - 1] == .CallRuntime && shared3.name_at(m, f.a[at - 1]) == "jet_term_stdout_line_end" { printed = at }
+    }
+    assert(printed > moved, "{label}: the defer's print polls between the hand-back and the Return")
+
+    // Every stop check before the Return, each owner counted on its own.
+    ^named_guarded: [Int]{}
+    ^result_guarded: [Int]{}
+    loop at in polls {
+        edge_end: f.c[at + 1]
+        named_edge: rxexit_cleanups(m, f, named, at + 2, edge_end)
+        named_owed: if at > bound { 1 } else { 0 }
+        assert(rxexit_straight_cleanups(m, f, inside, named, 0, at) + named_edge == named_owed, "{label}: by the stop edge at {at}, outcome s{named} has ended {named_owed} time(s) in all")
+        if named_edge == 1 { named_guarded.push(at) }
+        copied_owed: if at > copy_at + 1 && at < moved { 1 } else { 0 }
+        assert(rxexit_cleanups(m, f, copied, at + 2, edge_end) == copied_owed, "{label}: the stop edge at {at} ends the copy s{copied} {copied_owed} time(s)")
+        result_owed: if at > moved { 1 } else { 0 }
+        assert(rxexit_cleanups(m, f, result, at + 2, edge_end) == result_owed, "{label}: the stop edge at {at} ends the handed-back slot s{result} {result_owed} time(s)")
+        if at > moved { result_guarded.push(at) }
+    }
+    assert(result_guarded.len() >= 1, "{label}: a stop check lies between the hand-back and the Return")
+    assert(rxexit_cleanups(m, f, result, 0, ret) == result_guarded.len(), "{label}: the handed-back slot s{result} ends only on the stop edges after the hand-back")
+
+    findings: rxexit_findings(m, f)
+    assert(findings.len() == 0, "{label}: ownership of relay after lowering: {lint.text2(findings)}")
+
+    // Controls: the verifier tracks each owner. Without outcome's straight
+    // end, or without any stop edge's end of outcome or of the handed-back
+    // slot, that slot leaks.
+    assert(rxexit_leaks(rxexit_without_cleanups(m, f, named, named_end, named_end + 1), named) >= 1, "{label}: outcome never ended on the straight path must leak")
+    loop at in named_guarded {
+        assert(rxexit_leaks(rxexit_without_cleanups(m, f, named, at + 2, f.c[at + 1]), named) >= 1, "{label}: the stop edge at {at} without its end of outcome must leak it")
+    }
+    loop at in result_guarded {
+        assert(rxexit_leaks(rxexit_without_cleanups(m, f, result, at + 2, f.c[at + 1]), result) >= 1, "{label}: the stop edge at {at} without its end of the handed-back slot must leak it")
+    }
+}
+
+priv rxexit_case: fn(success: Bool) {
+    loop explicit in ([Bool]{true, false}) {
+        loop defer_first in ([Bool]{true, false}) {
+            built: rxexit_build(success, explicit, defer_first)
+            assert(built.failures.len() == 0, "{rxexit_label(success, explicit, defer_first)}: lowering failed: {rxexit_failure_text(built.failures)}")
+            rxexit_check(built.program, success, explicit, defer_first)
+        }
+    }
+}
+
+#Test("Result ownership control: a named Err handed back past a stopping defer ends each owner once") {
+    rxexit_case(false)
+}
+
+#Test("Result ownership control: a named Ok handed back past a stopping defer ends each owner once") {
+    rxexit_case(true)
+}
+
+#Test("Result ownership control: an explicit return and a valued tail of a named Result lower alike") {
+    loop success in ([Bool]{false, true}) {
+        loop defer_first in ([Bool]{true, false}) {
+            by_return: rxexit_build(success, true, defer_first)
+            by_tail: rxexit_build(success, false, defer_first)
+            assert(by_return.failures.len() == 0 && by_tail.failures.len() == 0, "lowering failed: {rxexit_failure_text(by_return.failures)}{rxexit_failure_text(by_tail.failures)}")
+            at_return: rxexit_function(by_return.program, RXEXIT_RELAY)
+            at_tail: rxexit_function(by_tail.program, RXEXIT_RELAY)
+            assert(at_return >= 0 && at_tail >= 0, "relay is built both ways")
+            assert(rxexit_same_code(by_return.program.functions[at_return], by_tail.program.functions[at_tail]), "{rxexit_label(success, true, defer_first)} and its valued tail lower to different code")
+        }
+    }
+}

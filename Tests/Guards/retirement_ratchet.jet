@@ -2,6 +2,10 @@ use {
     s6_ratchet_files: core.files
     s6_ratchet_text: core.text.parse
 }
+use {
+    corpus_policy
+    repo_root
+}
 
 // Retired authority vocabulary stays in fixtures, history or unrelated English.
 // Boundary and allowlist rules are exact; this is not a blanket source grep.
@@ -9,29 +13,22 @@ s6_ratchet_contains_word: fn(text: String, word: String) -> Bool {
     bytes: text.bytes()
     ^offset: 0
     loop {
-        rest: policy_slice_bytes(text, offset, bytes.len())
+        rest: corpus_policy.policy_slice_bytes(text, offset, bytes.len())
         found: s6_ratchet_text.find(rest, word) ?? return false
         start: offset + found
         end: start + word.bytes().len()
         ^before: false
         ^after: false
-        if start > 0 { before = s3_truth_ascii_word_byte(bytes[start - 1]) }
-        if end < bytes.len() { after = s3_truth_ascii_word_byte(bytes[end]) }
+        if start > 0 { before = common.s3_truth_ascii_word_byte(bytes[start - 1]) }
+        if end < bytes.len() { after = common.s3_truth_ascii_word_byte(bytes[end]) }
         if !before && !after { return true }
         offset = end
     }
 }
 
-// Docs/Audits, Docs/Proposals and Docs/Research keep dated evidence: agents
-// may move it intact but never rewrite it, so no guard demands edits there.
-// Every guard that exempts history uses this one definition.
-guards_dated_evidence: fn(path: String) -> Bool {
-    path.starts_with("Docs/Audits/") || path.starts_with("Docs/Proposals/") || path.starts_with("Docs/Research/")
-}
-
 // History and generated snapshots record removed spellings as they were.
 s6_ratchet_history: fn(path: String) -> Bool {
-    path == "Docs/Spec/syntax-decisions.md" || path == "Docs/Spec/Contributing/agent-engineering.md" || path == "Docs/Spec/Reference/prior-art.md" || guards_dated_evidence(path) || path.starts_with("Tools/AgentEval/DomainFoundations/") || path.starts_with("Docs/Site/Dist/")
+    path == "Docs/Spec/syntax-decisions.md" || path == "Docs/Spec/Contributing/agent-engineering.md" || path == "Docs/Spec/Reference/prior-art.md" || common.guards_dated_evidence(path) || path.starts_with("Tools/AgentEval/DomainFoundations/") || path.starts_with("Docs/Site/Dist/")
 }
 
 // Syntax-reconciliation guard and case fixtures spell retired words as data.
@@ -56,6 +53,11 @@ s6_ratchet_producer: fn(path: String, line: String) -> Bool {
 s6_ratchet_unrelated: fn(path: String, line: String) -> Bool {
     if path == {
         "Jetpack/Integrations/Source/CompilerExtension/CompilerExtension.jet" -> return true
+        // The native swap plan's code, data and restart policies, not an authority.
+        "Compiler/JetDevServer/Source/NativeSwap.jet" -> {
+            name: s6_ratchet_concat("Capabil", "ity")
+            return line == ("{name}: struct {{") || line.trim() == ("{name}{{") || line.ends_with(" -> {name} {{") || line.trim() == ("capability: {name},")
+        }
         // Terminal capabilities (terminfo sense), and the vendored, SHA-pinned
         // xkbcommon/libX11 keyboard data and the keymaps xkbcomp compiled from
         // xkeyboard-config (the caps-lock key and level).
@@ -135,6 +137,15 @@ s6_ratchet_authority_vocabulary: fn() {
 }
 
 #Test("retired_authority_vocabulary_stays_in_fixtures_history_or_unrelated_english") {
-    guards_enter_root()
+    repo_root.guards_enter_root()
     s6_ratchet_authority_vocabulary()
+}
+
+common: module {
+// Docs/Audits, Docs/Proposals and Docs/Research keep dated evidence: agents
+// may move it intact but never rewrite it, so no guard demands edits there.
+// Every guard that exempts history uses this one definition.
+guards_dated_evidence: fn(path: String) -> Bool {
+    path.starts_with("Docs/Audits/") || path.starts_with("Docs/Proposals/") || path.starts_with("Docs/Research/")
+}
 }

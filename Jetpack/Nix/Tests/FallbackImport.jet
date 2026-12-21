@@ -1,17 +1,11 @@
 // Fallback import field policy, retained facts and the record walk.
 // Records are built in memory so the claims do not depend on `json.parse`.
 use {
-    jetpack_nix.[
-        NixFallbackCanonical,
-        NixFallbackProjection,
-        nix_fallback_detect,
-        nix_fallback_import_field,
-        nix_fallback_import_record,
-    ]
-    jet_pkg_model.[pkg_sha256_hex]
+    fallback_import: jetpack_nix.fallback_import
+    digest: jet_pkg_model.digest
 }
 
-nix_test_fallback_error: fn(projection: NixFallbackProjection, keys: [String]) -> String {
+nix_test_fallback_error: fn(projection: fallback_import.NixFallbackProjection, keys: [String]) -> String {
     if projection.select(keys) == {
         .Ok(_) -> panic("projection selection must fail closed")
         .Err(error) -> error.message()
@@ -19,7 +13,7 @@ nix_test_fallback_error: fn(projection: NixFallbackProjection, keys: [String]) -
 }
 
 nix_test_fallback_import_error: fn(record: Dyn) -> String {
-    if nix_fallback_import_record(record) == {
+    if fallback_import.nix_fallback_import_record(record) == {
         .Ok(_) -> panic("fallback record must be rejected")
         .Err(error) -> error.message()
     }
@@ -56,27 +50,27 @@ nix_test_criterion8_record: fn() -> Dyn {
 
 #Test("nix fallback projections select exactly one accepted field") {
     keys: [String]{"drvPath", "outputs", "closedGraph", "inputDrvs", "sources", "hashes", "losses", "attestation"}
-    assert_eq((NixFallbackProjection.Graph).select(keys) !! panic("graph"), "closedGraph")
-    assert_eq((NixFallbackProjection.SelectedOutputs).select(keys) !! panic("outputs"), "outputs")
-    assert_eq((NixFallbackProjection.Dependencies).select(keys) !! panic("dependencies"), "inputDrvs")
-    assert_eq((NixFallbackProjection.Proof).select(keys) !! panic("proof"), "attestation")
+    assert_eq((fallback_import.NixFallbackProjection.Graph).select(keys) !! panic("graph"), "closedGraph")
+    assert_eq((fallback_import.NixFallbackProjection.SelectedOutputs).select(keys) !! panic("outputs"), "outputs")
+    assert_eq((fallback_import.NixFallbackProjection.Dependencies).select(keys) !! panic("dependencies"), "inputDrvs")
+    assert_eq((fallback_import.NixFallbackProjection.Proof).select(keys) !! panic("proof"), "attestation")
     assert_eq(nix_test_fallback_error(.SelectedOutputs, [String]{"selectedOutputs", "outputs"}), "fallback document has more than one selected outputs field")
     assert_eq(nix_test_fallback_error(.Graph, [String]{"outputs"}), "fallback document has no closed derivation graph field")
 }
 
 #Test("nix fallback detection ignores the plain nix build shape") {
     plain: [String]{"drvPath", "outputs"}
-    assert(!nix_fallback_detect(plain, plain))
-    assert_eq(nix_fallback_import_field(plain), None)
+    assert(!fallback_import.nix_fallback_detect(plain, plain))
+    assert_eq(fallback_import.nix_fallback_import_field(plain), None)
     wrapped: [String]{"drvPath", "outputs", "jetpackImport", "jetpack"}
-    assert(nix_fallback_detect(wrapped, [String]{"closedGraph"}))
-    assert_eq(nix_fallback_import_field(wrapped), Val("jetpackImport"))
-    assert(nix_fallback_detect(plain, [String]{"outputs", "digests"}))
-    assert(!nix_fallback_detect(plain, [String]{"selectedOutputs"}))
+    assert(fallback_import.nix_fallback_detect(wrapped, [String]{"closedGraph"}))
+    assert_eq(fallback_import.nix_fallback_import_field(wrapped), Val("jetpackImport"))
+    assert(fallback_import.nix_fallback_detect(plain, [String]{"outputs", "digests"}))
+    assert(!fallback_import.nix_fallback_detect(plain, [String]{"selectedOutputs"}))
 }
 
 #Test("nix fallback retains canonical projections and digests") {
-    canonical: NixFallbackCanonical{
+    canonical: fallback_import.NixFallbackCanonical{
         document: `{"proof":{"source":"criterion-8"}}`,
         graph: `{"root":{"dependencies":[]}}`,
         selected_outputs: `{"out":"/store/out"}`,
@@ -92,14 +86,14 @@ nix_test_criterion8_record: fn() -> Dyn {
     assert_eq(facts.get("nix.fallback.schema"), Val("jetpack.nix-fallback.v1"))
     assert_eq(facts.get("nix.fallback.outputs"), Val(`{"out":"/store/out"}`))
     assert_eq(facts.get("nix.fallback.selected_outputs"), Val(`{"out":"/store/out"}`))
-    assert_eq(facts.get("nix.fallback.proof.sha256"), Val(pkg_sha256_hex(`{"source":"criterion-8"}`.bytes())))
+    assert_eq(facts.get("nix.fallback.proof.sha256"), Val(digest.pkg_sha256_hex(`{"source":"criterion-8"}`.bytes())))
     assert_eq(facts.get("nix.fallback.recipe"), Val(`{"kind":"compatibility"}`))
     assert_eq(facts.get("nix.fallback.lock"), None)
     assert_eq(facts.len(), 13)
 }
 
 #Test("nix fallback record import retains the criterion 8 document") {
-    state: if nix_fallback_import_record(nix_test_criterion8_record()) == {
+    state: if fallback_import.nix_fallback_import_record(nix_test_criterion8_record()) == {
         .Ok(found) -> found
         .Err(error) -> panic("criterion 8 record must import")
     }
@@ -107,7 +101,7 @@ nix_test_criterion8_record: fn() -> Dyn {
     document: `{"drvPath":"/nix/store/0fixture00000000000000000000-greet.drv","outputs":{"out":"/staging/greet"},"jetpackImport":{"closedGraph":{"root":{"dependencies":[]}},"selectedOutputs":{"out":"/staging/greet"},"dependencies":[],"sources":[],"hashes":{"out":"output-hash"},"losses":[],"proof":{"source":"criterion-8"},"recipe":{"kind":"compatibility"},"lock":{"system":"x86_64-linux"}}}`
     assert_eq(facts.get("nix.fallback.schema"), Val("jetpack.nix-fallback.v1"))
     assert_eq(facts.get("nix.fallback.document"), Val(document))
-    assert_eq(facts.get("nix.fallback.document.sha256"), Val(pkg_sha256_hex(document.bytes())))
+    assert_eq(facts.get("nix.fallback.document.sha256"), Val(digest.pkg_sha256_hex(document.bytes())))
     assert_eq(facts.get("nix.fallback.graph"), Val(`{"root":{"dependencies":[]}}`))
     assert_eq(facts.get("nix.fallback.selected_outputs"), Val(`{"out":"/staging/greet"}`))
     assert_eq(facts.get("nix.fallback.outputs"), Val(`{"out":"/staging/greet"}`))
@@ -116,7 +110,7 @@ nix_test_criterion8_record: fn() -> Dyn {
     assert_eq(facts.get("nix.fallback.hashes"), Val(`{"out":"output-hash"}`))
     assert_eq(facts.get("nix.fallback.losses"), Val("[]"))
     assert_eq(facts.get("nix.fallback.proof"), Val(`{"source":"criterion-8"}`))
-    assert_eq(facts.get("nix.fallback.proof.sha256"), Val(pkg_sha256_hex(`{"source":"criterion-8"}`.bytes())))
+    assert_eq(facts.get("nix.fallback.proof.sha256"), Val(digest.pkg_sha256_hex(`{"source":"criterion-8"}`.bytes())))
     assert_eq(facts.get("nix.fallback.recipe"), Val(`{"kind":"compatibility"}`))
     assert_eq(facts.get("nix.fallback.lock"), Val(`{"system":"x86_64-linux"}`))
     assert_eq(facts.len(), 14)
@@ -125,12 +119,12 @@ nix_test_criterion8_record: fn() -> Dyn {
 #Test("nix fallback record import reads an unwrapped root and skips the plain build shape") {
     plain: Dyn.Object(["drvPath": Dyn.Text("/nix/store/x-greet.drv"), "outputs": Dyn.Object(["out": Dyn.Text("/nix/store/x-greet")])])
     assert(
-        (if nix_fallback_import_record(plain) == {
+        (if fallback_import.nix_fallback_import_record(plain) == {
             .Ok(found) -> found
             .Err(error) -> panic("plain build shape is not an error")
         }) == None,
     )
-    unwrapped: if nix_fallback_import_record(nix_test_criterion8_import()) == {
+    unwrapped: if fallback_import.nix_fallback_import_record(nix_test_criterion8_import()) == {
         .Ok(found) -> found
         .Err(error) -> panic("unwrapped record must import")
     }

@@ -22,12 +22,10 @@ wait_cycle_test_extended: fn(main: I64, save: I64) {
     // 1. Full-channel send: bounded capacity-1 channel filled; main blocks on
     // WAIT_CYCLE_SEND while a handed Receiver is dropped by another task, then
     // re-arms and finds itself the only Receiver holder left.
-    endpoints: jet_rt_alloc(I64{16}, I64{8})
     cap_one: jet_int_owned_from_i64(I64{1})
-    jet_rt_native_channel(I64{1}, cap_one, endpoints, wrapping(endpoints + I64{8}))
+    tx: channel_open_handle(I64{1}, cap_one)
     jet_rt_int_drop(cap_one)
-    tx: sync_load(endpoints)
-    rx: sync_load(wrapping(endpoints + I64{8}))
+    rx: tx
     sync_mutex_lock(tx)
     sync_store(wrapping(tx + I64{16}), I64{1})
     sync_mutex_unlock(tx)
@@ -60,10 +58,8 @@ wait_cycle_test_extended: fn(main: I64, save: I64) {
 
     // 2. Timerless select: main holds the only Sender for both channels in
     // `select_target`, so WAIT_CYCLE_SELECT closes a cycle of 1.
-    endpoints2: jet_rt_alloc(I64{16}, I64{8})
-    jet_rt_native_channel(I64{0}, I64{0}, endpoints2, wrapping(endpoints2 + I64{8}))
-    tx2: sync_load(endpoints2)
-    rx2: sync_load(wrapping(endpoints2 + I64{8}))
+    tx2: channel_open_handle(I64{0}, I64{0})
+    rx2: tx2
     recv_arr: jet_rt_alloc(I64{16}, I64{8})
     sync_store(recv_arr, rx)
     sync_store(wrapping(recv_arr + I64{8}), rx2)
@@ -80,11 +76,9 @@ wait_cycle_test_extended: fn(main: I64, save: I64) {
     jet_rt_free(recv_arr, I64{16}, I64{8})
     jet_rt_native_sender_drop(tx2)
     jet_rt_native_receiver_drop(rx2)
-    jet_rt_free(endpoints2, I64{16}, I64{8})
     jet_rt_free(node, I64{24}, I64{8})
     jet_rt_native_sender_drop(tx)
     jet_rt_native_receiver_drop(rx)
-    jet_rt_free(endpoints, I64{16}, I64{8})
 
     // 3. Shared read-permit holder, REACQUIRE, and COMMIT.
     cell_a: jet_rt_alloc(I64{64}, I64{8})
@@ -164,11 +158,9 @@ wait_cycle_test_extended: fn(main: I64, save: I64) {
 wait_cycle_tests: fn() {
     main: scheduler_control_current()
     wait_cycle_test_require(main != I64{0} && wait_cycle_lock() != I64{0})
-    endpoints: jet_rt_alloc(I64{16}, I64{8})
     save: jet_rt_alloc(I64{32}, I64{8})
-    jet_rt_native_channel(I64{0}, I64{0}, endpoints, wrapping(endpoints + I64{8}))
-    tx: sync_load(endpoints)
-    rx: sync_load(wrapping(endpoints + I64{8}))
+    tx: channel_open_handle(I64{0}, I64{0})
+    rx: tx
     // The spawn hands the task a clone of the main task's Sender.
     handed: jet_rt_native_sender_clone(tx)
     jet_rt_native_sender_pass(handed)
@@ -208,7 +200,6 @@ wait_cycle_tests: fn() {
     sync_park_drop(slot)
     jet_rt_native_sender_drop(tx)
     jet_rt_native_receiver_drop(rx)
-    jet_rt_free(endpoints, I64{16}, I64{8})
     wait_cycle_test_extended(main, save)
     wait_cycle_test_stm_gate(main, save)
     jet_rt_free(save, I64{32}, I64{8})

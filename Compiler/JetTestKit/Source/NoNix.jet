@@ -15,16 +15,6 @@ kit_no_nix_helper: fn(name: String) -> String? {
     None
 }
 
-kit_no_nix_required: fn() -> KitVerdict? {
-    if sys.name() != "linux" {
-        return Val(kit_expect_verdict("SKIP-HOST", "isolate: no-nix requires Linux"))
-    }
-    if kit_no_nix_helper("unshare") == None {
-        return Val(kit_expect_verdict("SKIP-HOST", "isolate: no-nix requires unshare"))
-    }
-    None
-}
-
 kit_no_nix_matches: fn(bytes: [U8], offset: Int, marker: [U8]) -> Bool {
     if offset + marker.len() > bytes.len() { return false }
     loop i in 0..<marker.len() {
@@ -114,7 +104,7 @@ kit_no_nix_patch: fn(source: String, destination: String) -> String Err! {
 // Build the namespace launcher once per bootstrap directory, from a copy of
 // its package so parallel cases never share one build output. The build runs
 // with the kit's environment, not the step's (an `env-clear` step has no HOME).
-kit_no_nix_launcher: fn(env: KitEnv, bootstrap: String) -> String Err! {
+kit_no_nix_launcher: fn(env: common.Env2, bootstrap: String) -> String Err! {
     directory: files.join(bootstrap, "launcher")
     output: files.join(directory, "bin")
     launcher: files.join(output, "no_nix")
@@ -131,17 +121,28 @@ kit_no_nix_launcher: fn(env: KitEnv, bootstrap: String) -> String Err! {
     // CPU, and the wall-clock guard ten times that.
     build.cpu_limit = Val(600s)
     build.timeout = 6000s
-    result: kit_exec_invoke(build, [env.jet.copy(), "build", files.join(directory, "no_nix.jet"), "--output-dir", output], directory, bootstrap, "")
-    if kit_exec_process_failure(result) == .Val(failure) {
+    result: common.kit_exec_invoke(build, [env.jet.copy(), "build", files.join(directory, "no_nix.jet"), "--output-dir", output], directory, bootstrap, "")
+    if common.kit_exec_process_failure(result) == .Val(failure) {
         return Err("no-nix launcher build: {failure.status} {failure.detail}")
     }
     if result.code != 0 || !files.is_file(launcher) {
-        return Err("no-nix launcher build failed (exit {result.code}): {kit_exec_first_line(result.stderr)}")
+        return Err("no-nix launcher build failed (exit {result.code}): {common.kit_exec_first_line(result.stderr)}")
     }
     Ok(launcher)
 }
 
-kit_no_nix_argv: fn(env: KitEnv, argv: [String], scratch: String, network: String) -> [String] Err! {
+common: module {
+kit_no_nix_required: fn() -> Verdict? {
+    if sys.name() != "linux" {
+        return Val(kit_expect_verdict("SKIP-HOST", "isolate: no-nix requires Linux"))
+    }
+    if kit_no_nix_helper("unshare") == None {
+        return Val(kit_expect_verdict("SKIP-HOST", "isolate: no-nix requires unshare"))
+    }
+    None
+}
+
+kit_no_nix_argv: fn(env: Env2, argv: [String], scratch: String, network: String) -> [String] Err! {
     ^helpers: [String]{}
     // `sh` is staged as the namespace's /bin/sh for the subject; the launcher never runs it.
     loop name in ["unshare", "mount", "umount", "sh", "ldd", "true"] {
@@ -187,7 +188,7 @@ kit_no_nix_argv: fn(env: KitEnv, argv: [String], scratch: String, network: Strin
     Ok(result)
 }
 
-kit_no_nix_failure: fn(step: KitStep, run: KitRun) -> KitVerdict? {
+kit_no_nix_failure: fn(step: Step, run: Run) -> Verdict? {
     if step.isolate == "no-nix" && run.stderr.contains("JET_TESTKIT_NO_NIX_SETUP_FAILED") {
         return Val(kit_expect_verdict("ERROR", "no-nix namespace setup: {run.stderr}"))
     }
@@ -198,10 +199,11 @@ kit_no_nix_failure: fn(step: KitStep, run: KitRun) -> KitVerdict? {
 // own (ProcessSpec.isolate, KitEnv.own_network). SKIP-HOST with the reason
 // when this host can't give it one: a probe run of the tested jet in one is
 // refused.
-kit_netns_required: fn(env: KitEnv) -> KitVerdict? {
+kit_netns_required: fn(env: Env2) -> Verdict? {
     probe: process.cmd([env.jet.copy(), "--version"]).isolate().stdout(.Capture).stderr(.Capture).run() !! return Val(kit_expect_verdict("SKIP-HOST", "host-port: this host refuses a private network namespace: {err:Debug}"))
     if probe.code != 0 {
         return Val(kit_expect_verdict("SKIP-HOST", "host-port: this host refuses a private network namespace: {probe.errors.trim()}"))
     }
     None
+}
 }

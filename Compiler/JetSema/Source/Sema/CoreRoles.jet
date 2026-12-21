@@ -2,170 +2,42 @@
 // Role marker, makes the function, method, trait, struct or enum it marks the
 // one that fills role `AbsF32`. Lowering then finds that declaration through
 // its role (FnBody.role and JetIR ir_core_role_row), never through its name.
-use jet_foundation.[CORE_BUILTINS_MODULE, Diagnostic, InternerDelta, Marker, ModuleID, Span, Symbol, SymbolID, TypeID, TypeView, ast_expr_enum_lit, ast_expr_kind, core_record_leaf, core_record_literal_fields, module_is_core, owned_trait_for_role, type_identity_equal, types_intern_syntax, types_make, types_syntax, types_view]
-
-// The jet_builtins marker that gives a Core function its role.
-SEMA_CORE_ROLE_MARKER: "Role"
-
-// The role that `markers`, written on a function of module
-// `module_identity`, give it: the RoleKind case that `#Builtin.Role(.X)`
-// names, read through that module's AST tables. "" when no role marker marks
-// it. Only a Core function fills a role.
-sema_core_role: fn(markers: [Marker], graph: SemaRegistrationGraph, module_identity: ModuleID) -> String {
-    if !module_is_core(module_identity) { return "" }
-    loop marker in markers {
-        if marker.args.len() != 1 || !sema_core_builtin_marker(marker, graph, module_identity, SEMA_CORE_ROLE_MARKER) {
-            skip
-        }
-        if marker.args[0] == .Expr(value) {
-            index: sema_registration_module_index(graph, module_identity) ?? return ""
-            if ast_expr_kind(graph.modules[index].program.tables, value) == .EnumLit {
-                return "{sema_graph_name_text(graph, ast_expr_enum_lit(graph.modules[index].program.tables, value).variant)}"
-            }
-        }
-    }
-    ""
-}
-
-// Whether `marker`, written in module `module_identity`, applies the
-// jet_builtins marker `name` (`#Builtin.Role`, `#Builtin.Needs`).
-sema_core_builtin_marker: fn(marker: Marker, graph: SemaRegistrationGraph, module_identity: ModuleID, name: String) -> Bool {
-    if marker.negated { return false }
-    if marker.declaration_module == .Val(decl_mod) {
-        decl_index: sema_registration_module_index(graph, decl_mod) ?? return false
-        if graph.modules[decl_index].module_name != CORE_BUILTINS_MODULE { return false }
-    } else {
-        written: sema_graph_name_text(graph, marker.name)
-        if written.contains(".") {
-            // Qualified access `Alias.Member` never renames `Member`.
-            if !written.ends_with(".{name}") { return false }
-        } else if written != name {
-            // Unqualified name differs: only reachable via an alias import of CORE_BUILTINS_MODULE.
-            mod_idx: sema_registration_module_index(graph, module_identity) ?? return false
-            if graph.modules[mod_idx].module_name != CORE_BUILTINS_MODULE {
-                ^imports_builtins: false
-                loop imp in graph.modules[mod_idx].imports {
-                    if sema_registration_module_index(graph, imp.target_module_identity) == .Val(ti) && graph.modules[ti].module_name == CORE_BUILTINS_MODULE {
-                        imports_builtins = true
-                        break
-                    }
-                }
-                if !imports_builtins { return false }
-            }
-        }
-    }
-    resolved: sema_marker_module_resolve_application(graph, module_identity, marker)
-    if resolved.status != "found" { return false }
-    declaration: resolved.declaration ?? return false
-    if sema_graph_name_text(graph, declaration.name) != name { return false }
-    index: sema_registration_module_index(graph, resolved.declaring_module_identity) ?? return false
-    graph.modules[index].module_name == CORE_BUILTINS_MODULE
-}
-
-// A top-level Core function that fills a role: its module and its name.
-SemaCoreRoleFunction: struct {
-    module_identity: ModuleID,
-    name: String,
+use names: jet_foundation.names
+use {
+    core_modules: jet_foundation.core_modules
+    foundation: jet_foundation.common
+    owned_traits: jet_foundation.owned_traits
+    types: jet_foundation.types
 }
 
 // The top-level Core functions that fill one of `roles` (sema_core_role).
-sema_core_role_functions: fn(graph: SemaRegistrationGraph, roles: [String]) -> [SemaCoreRoleFunction] {
-    ^found: [SemaCoreRoleFunction]{}
+core_role_functions: fn(graph: shared3.RegistrationGraph, roles: [String]) -> [shared3.CoreRoleFunction] {
+    ^found: [shared3.CoreRoleFunction]{}
     if roles.len() == 0 { return found }
     loop module_row in graph.modules {
-        if !module_is_core(module_row.module_identity) { skip }
+        if !names.module_is_core(module_row.module_identity) { skip }
         loop function in module_row.functions {
             if function.declaration.markers.len() == 0 { skip }
-            role: sema_core_role(function.declaration.markers, graph, module_row.module_identity)
+            role: shared3.core_role(function.declaration.markers, graph, module_row.module_identity)
             if role != "" && roles.contains(role) {
-                found.push(SemaCoreRoleFunction{module_identity: module_row.module_identity, name: sema_graph_name_text(graph, function.declaration.name)})
+                found.push(shared3.CoreRoleFunction{module_identity: module_row.module_identity, name: shared3.graph_name_text(graph, function.declaration.name)})
             }
         }
     }
     found
 }
 
-// The role of the `text_input` that keeps an `on_drop:` handler's slot.
-SEMA_CORE_ROLE_TEXT_INPUT_DROP: "TextInputDrop"
-
-// The role of the `text_input` that keeps an `on_change:` handler's slot,
-// and an `on_drop:` handler's when it has one.
-SEMA_CORE_ROLE_TEXT_INPUT_CHANGE: "TextInputChange"
-
-// The role of core.encoding's body that publishes `receipt.attach(value)`'s
-// encoded section (Calls/Receipts.jet).
-SEMA_CORE_ROLE_RECEIPT_ATTACH: "ReceiptAttach"
-
 // The roles a Core module fills to give one of its types bracket range windows
 // (`owner[range]`) over a backing list field and `.copy()` back to the owner.
-SEMA_CORE_ROLE_STORAGE_WINDOW: "StorageWindow"
-SEMA_CORE_ROLE_STORAGE_WINDOW_COPY: "StorageWindowCopy"
-
-// One Core type's storage-window provider, discovered from its registered
-// `#Builtin.Role(.StorageWindow)` and `#Builtin.Role(.StorageWindowCopy)`
-// functions and its backing list field of matching type.
-SemaStorageWindowProvider: struct {
-    module_name: String,
-    owner_name: String,
-    owner_ty: TypeID,
-    field_name: String,
-    data_ty: TypeID,
-    window_fn: String,
-    copy_fn: String,
-}
-
-// Resolves a domain-neutral storage-window provider whose `#Builtin.Role(.StorageWindow)`
-// owner parameter accepts `target_ty`, paired with `#Builtin.Role(.StorageWindowCopy)`
-// in the same Core module. Returns None when no loaded Core module provides
-// bracket range windows for `target_ty`.
-sema_core_storage_window_provider: fn(type_delta: ^[InternerDelta], target_ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> SemaStorageWindowProvider? {
-    graph: program.registration_graph
-    unwrapped: sema_expr_unwrap_tag(graph.interner, type_delta, target_ty)
-    is_nominal: if types_view(graph.interner, type_delta, unwrapped) == {
-        .Named(_) | .Apply(_, _) -> true
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
-    }
-    if !is_nominal { return None }
-    loop module_row in graph.modules {
-        if !module_is_core(module_row.module_identity) { skip }
-        ^window_idx: Int?{None}
-        ^copy_idx: Int?{None}
-        loop (fn_idx, function) in module_row.functions {
-            if function.declaration.markers.len() == 0 { skip }
-            role: sema_core_role(function.declaration.markers, graph, module_row.module_identity)
-            if role == SEMA_CORE_ROLE_STORAGE_WINDOW { window_idx = Val(fn_idx) }
-            if role == SEMA_CORE_ROLE_STORAGE_WINDOW_COPY { copy_idx = Val(fn_idx) }
-        }
-        w_idx: window_idx ?? skip
-        c_idx: copy_idx ?? skip
-        w_params: if types_view(graph.interner, type_delta, module_row.functions[w_idx].signature) == .Fn(ps, _, _, _, _, _) { ps } else { [TypeID]{} }
-        c_params: if types_view(graph.interner, type_delta, module_row.functions[c_idx].signature) == .Fn(ps, _, _, _, _, _) { ps } else { [TypeID]{} }
-        if w_params.len() != 2 || c_params.len() != 3 { skip }
-        owner_ty: sema_type_resolve_declared(^type_delta, graph, w_params[0], module_row.module_identity)
-        if sema_call_type_assignable(^type_delta, owner_ty, target_ty, program, environment, check) != Val(true) { skip }
-        data_ty: sema_type_resolve_declared(^type_delta, graph, c_params[2], module_row.module_identity)
-        owner_name: if types_view(graph.interner, type_delta, owner_ty) == .Named(n) { core_record_leaf(n) } else { "" }
-        if owner_name == "" { skip }
-        field_name: sema_core_storage_window_field(^type_delta, graph, module_row, owner_name, data_ty) ?? skip
-        return Val(SemaStorageWindowProvider{
-            module_name: "{module_row.module_name}",
-            owner_name: owner_name,
-            owner_ty: owner_ty,
-            field_name: field_name,
-            data_ty: data_ty,
-            window_fn: sema_graph_name_text(graph, module_row.functions[w_idx].declaration.name),
-            copy_fn: sema_graph_name_text(graph, module_row.functions[c_idx].declaration.name),
-        })
-    }
-    None
-}
+CORE_ROLE_STORAGE_WINDOW: "StorageWindow"
+CORE_ROLE_STORAGE_WINDOW_COPY: "StorageWindowCopy"
 
 // Finds the backing list field on `owner_name` whose type matches `data_ty`.
-priv sema_core_storage_window_field: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, owner_name: String, data_ty: TypeID) -> String? {
-    if core_record_literal_fields(owner_name) == .Val(fields) {
+priv sema_core_storage_window_field: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_row: shared3.RegistrationModule, owner_name: String, data_ty: foundation.TypeID) -> String? {
+    if core_modules.core_record_literal_fields(owner_name) == .Val(fields) {
         loop field in fields {
-            field_ty: types_intern_syntax(graph.interner, ^type_delta, field.ty)
-            if type_identity_equal(types_syntax(graph.interner, type_delta, field_ty), types_syntax(graph.interner, type_delta, data_ty)) {
+            field_ty: foundation.types_intern_syntax(graph.interner, ^type_delta, field.ty)
+            if foundation.type_identity_equal(foundation.types_syntax(graph.interner, type_delta, field_ty), foundation.types_syntax(graph.interner, type_delta, data_ty)) {
                 return Val("{field.name}")
             }
         }
@@ -174,10 +46,10 @@ priv sema_core_storage_window_field: fn(type_delta: ^[InternerDelta], graph: Sem
         if nominal.symbol.name != owner_name { skip }
         if nominal.source == .SourceAST(.Struct(definition)) {
             loop field in definition.fields {
-                interned: types_intern_syntax(graph.interner, ^type_delta, field.ty)
-                field_ty: sema_type_resolve_declared(^type_delta, graph, interned, module_row.module_identity)
-                if type_identity_equal(types_syntax(graph.interner, type_delta, field_ty), types_syntax(graph.interner, type_delta, data_ty)) {
-                    return Val(sema_graph_name_text(graph, field.name))
+                interned: foundation.types_intern_syntax(graph.interner, ^type_delta, field.ty)
+                field_ty: shared3.type_resolve_declared(^type_delta, graph, interned, module_row.module_identity)
+                if foundation.type_identity_equal(foundation.types_syntax(graph.interner, type_delta, field_ty), foundation.types_syntax(graph.interner, type_delta, data_ty)) {
+                    return Val(shared3.graph_name_text(graph, field.name))
                 }
             }
         }
@@ -185,39 +57,372 @@ priv sema_core_storage_window_field: fn(type_delta: ^[InternerDelta], graph: Sem
     None
 }
 
+// The role that `name`, a top-level function of Core module `module_row`,
+// fills, or "" when it fills none.
+core_function_role: fn(graph: shared3.RegistrationGraph, module_row: shared3.RegistrationModule, name: String) -> String {
+    if !names.module_is_core(module_row.module_identity) { return "" }
+    loop function in module_row.functions {
+        if shared3.graph_name_text(graph, function.declaration.name) != name || function.declaration.markers.len() == 0 { skip }
+        return shared3.core_role(function.declaration.markers, graph, module_row.module_identity)
+    }
+    ""
+}
+
+// The jet_builtins enum whose cases are the roles.
+CORE_ROLE_KIND: "RoleKind"
+
+// Where jet_builtins' RoleKind enum is registered: its module row and its
+// nominal row.
+CoreRoleKind: struct {
+    module_index: Int,
+    nominal_index: Int,
+}
+
+// The roles the loaded Core functions fill. `fillers` holds, for each case of
+// RoleKind in case order, the name of the first function that fills it, or ""
+// when none does. `kind` is None when jet_builtins declares no RoleKind.
+CoreRoleFill: struct {
+    kind: CoreRoleKind?,
+    fillers: [String],
+}
+
+// A role problem and the row of the module it is in.
+CoreRoleProblem: struct {
+    module_index: Int,
+    diagnostic: foundation.Diagnostic,
+}
+
+// Where jet_builtins' RoleKind enum is registered, when it is.
+core_role_kind: fn(graph: shared3.RegistrationGraph) -> CoreRoleKind? {
+    loop (module_index, module_row) in graph.modules {
+        if module_row.module_name != names.CORE_BUILTINS_MODULE { skip }
+        loop (nominal_index, nominal) in module_row.nominals {
+            if nominal.kind == shared3.RegistrationNominalKind.Enum && nominal.symbol.name == CORE_ROLE_KIND {
+                return CoreRoleKind{module_index: module_index, nominal_index: nominal_index}
+            }
+        }
+    }
+    None
+}
+
+// The RoleKind case that `role` names: its row among the enum's cases.
+core_role_case: fn(graph: shared3.RegistrationGraph, kind: CoreRoleKind, role: String) -> Int? {
+    loop (index, variant) in graph.modules[kind.module_index].nominals[kind.nominal_index].variants {
+        if variant.symbol.name == role { return index }
+    }
+    None
+}
+
+// The role that the Core nominal at `row` fills, or "" when it fills none.
+core_nominal_row_role: fn(graph: shared3.RegistrationGraph, row: shared3.RegistrationRowRef) -> String {
+    module_row: graph.modules[row.module_index]
+    shared3.core_nominal_role(graph, module_row.module_identity, module_row.nominals[row.row])
+}
+
+// The Core nominal (trait, struct or enum) that fills `role`, or None when
+// no loaded Core nominal fills it.
+core_role_nominal: fn(graph: shared3.RegistrationGraph, role: String) -> shared3.RegistrationRowRef? {
+    if role == "" { return None }
+    loop (module_index, module_row) in graph.modules {
+        if !names.module_is_core(module_row.module_identity) { skip }
+        loop (row, nominal) in module_row.nominals {
+            if shared3.core_nominal_role(graph, module_row.module_identity, nominal) == role {
+                return Val(shared3.RegistrationRowRef{module_index: module_index, row: row})
+            }
+        }
+    }
+    None
+}
+
+// The symbol id of the Core nominal that fills `role`, or None when none does.
+core_role_nominal_symbol: fn(graph: shared3.RegistrationGraph, role: String) -> foundation.SymbolID? {
+    row: core_role_nominal(graph, role) ?? return None
+    Val(graph.modules[row.module_index].nominals[row.row].symbol.id)
+}
+
+// The declared name of the Core nominal that fills `role`, or "" when none does.
+core_role_nominal_name: fn(graph: shared3.RegistrationGraph, role: String) -> String {
+    row: core_role_nominal(graph, role) ?? return ""
+    "{graph.modules[row.module_index].nominals[row.row].symbol.name}"
+}
+
+// The canonical checked spelling of the Core nominal that fills `role`, or ""
+// when no loaded Core nominal fills it.
+core_role_nominal_spelling: fn(graph: shared3.RegistrationGraph, role: String) -> String {
+    row: core_role_nominal(graph, role) ?? return ""
+    if graph.modules[row.module_index].nominals[row.row].compiler_owned {
+        return "{graph.modules[row.module_index].nominals[row.row].symbol.name}"
+    }
+    shared3.registration_nominal_spelling(graph, row)
+}
+
+// The applied type of the Core nominal that fills `role` with type arguments
+// `args`, or None when no loaded Core nominal fills it.
+core_role_apply_type: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, role: String, args: ^^[foundation.TypeID]) -> foundation.TypeID? {
+    spelling: core_role_nominal_spelling(graph, role)
+    if spelling == "" { return None }
+    Val(foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.Apply{name: spelling, args: args}))
+}
+
+// Whether `ty` names the Core nominal that fills `role`, resolved from module
+// row `caller`.
+core_type_has_role: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, ty: foundation.TypeID, role: String, caller: Int) -> Bool {
+    row: shared3.type_resolve_nominal_row_at(^type_delta, graph, ty, caller) ?? return false
+    core_nominal_row_role(graph, row) == role
+}
+
+// Each role is filled at most once: a Core function, method, trait, struct or
+// enum that fills a role an earlier one, or a compiler-owned trait
+// (OWNED_TRAITS `role`, the `#Builtin.Role(.X)` of Compiler/Prelude/Traits.jet),
+// already fills is E1014, at its name. Gives the roles the owned traits and the
+// loaded Core declarations fill, for sema_core_roles_check_filled.
+check4: fn(graph: ^shared3.RegistrationGraph) -> CoreRoleFill {
+    kind: core_role_kind(graph) ?? return CoreRoleFill{kind: None, fillers: [String]{}}
+    ^fillers: [String]{}
+    loop variant in graph.modules[kind.module_index].nominals[kind.nominal_index].variants {
+        fillers.push(core_role_owned_filler(variant.symbol.name))
+    }
+    ^problems: [CoreRoleProblem]{}
+    loop (module_index, module_row) in graph.modules {
+        if !names.module_is_core(module_row.module_identity) { skip }
+        loop function in module_row.functions {
+            if function.declaration.markers.len() == 0 { skip }
+            role: shared3.core_role(function.declaration.markers, graph, module_row.module_identity)
+            if role == "" { skip }
+            core_role_record(graph, kind, role, shared3.graph_name_text(graph, function.declaration.name), function.declaration.name_span, module_index, ^fillers, ^problems)
+        }
+        loop nominal in module_row.nominals {
+            loop method in nominal.methods {
+                if method.declaration.markers.len() == 0 { skip }
+                role: shared3.core_role(method.declaration.markers, graph, module_row.module_identity)
+                if role == "" { skip }
+                core_role_record(graph, kind, role, "{nominal.symbol.name}.{shared3.graph_name_text(graph, method.declaration.name)}", method.declaration.name_span, module_index, ^fillers, ^problems)
+            }
+            if nominal.source == .SourceAST(item) {
+                if item == .Trait(definition) {
+                    if definition.markers.len() > 0 {
+                        role: shared3.core_role(definition.markers, graph, module_row.module_identity)
+                        if role != "" {
+                            core_role_record(graph, kind, role, shared3.graph_name_text(graph, definition.name), definition.name_span, module_index, ^fillers, ^problems)
+                        }
+                    }
+                } else if item == .Struct(definition) {
+                    if definition.type_markers.len() > 0 {
+                        role: shared3.core_role(definition.type_markers, graph, module_row.module_identity)
+                        if role != "" {
+                            core_role_record(graph, kind, role, shared3.graph_name_text(graph, definition.name), definition.name_span, module_index, ^fillers, ^problems)
+                        }
+                    }
+                } else if item == .Enum(definition) {
+                    if definition.type_markers.len() > 0 {
+                        role: shared3.core_role(definition.type_markers, graph, module_row.module_identity)
+                        if role != "" {
+                            core_role_record(graph, kind, role, shared3.graph_name_text(graph, definition.name), definition.name_span, module_index, ^fillers, ^problems)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    loop problem in problems {
+        shared3.registration_push_graph_diagnostic(^graph, problem.module_index, problem.diagnostic.copy())
+    }
+    CoreRoleFill{kind: kind, fillers: fillers}
+}
+
+// `name`, at `span` in module row `module_index`, fills `role`: the role's
+// first filler, else E1014.
+core_role_record: fn(graph: shared3.RegistrationGraph, kind: CoreRoleKind, role: String, name: String, span: foundation.Span, module_index: Int, fillers: ^[String], problems: ^[CoreRoleProblem]) {
+    slot: core_role_case(graph, kind, role) ?? return
+    if {
+        fillers[slot] == "" -> fillers[slot] = name.copy()
+        else -> {
+            problems.push(CoreRoleProblem{module_index: module_index, diagnostic: duplicate_core_role(name, role, fillers[slot], span)})
+        }
+    }
+}
+
+// The compiler-owned trait that fills `role`, or "" when none does.
+core_role_owned_filler: fn(role: String) -> String {
+    owned: owned_traits.owned_trait_for_role(role) ?? return ""
+    owned.name.move()
+}
+
+// With every Core module loaded (`jet check Core` and the Core library's
+// check), each case of jet_builtins' RoleKind that no owned trait and no
+// function fills is E1015, at the case.
+check_filled: fn(graph: ^shared3.RegistrationGraph, fill: CoreRoleFill) {
+    kind: fill.kind ?? return
+    problems: [loop (index, variant) in graph.modules[kind.module_index].nominals[kind.nominal_index].variants if fill.fillers[index] == "" { shared3.missing_core_role(variant.symbol.name, variant.symbol.span) }]
+    loop problem in problems {
+        shared3.registration_push_graph_diagnostic(^graph, kind.module_index, problem)
+    }
+}
+
+// E1014: `name` fills `role`, which `first` already fills.
+duplicate_core_role: fn(name: String, role: String, first: String, span: foundation.Span) -> foundation.Diagnostic {
+    row: shared3.diagnostic_row("E1014")
+    what: row.what.replace("{{name}}", name).replace("{{role}}", role).replace("{{first}}", first)
+    shared3.error2("E1014", span, what, row.why, row.fix.replace("{{role}}", role))
+}
+
+shared3: module {
+// The jet_builtins marker that gives a Core function its role.
+CORE_ROLE_MARKER: "Role"
+
+// The role that `markers`, written on a function of module
+// `module_identity`, give it: the RoleKind case that `#Builtin.Role(.X)`
+// names, read through that module's AST tables. "" when no role marker marks
+// it. Only a Core function fills a role.
+core_role: fn(markers: [foundation.Marker], graph: RegistrationGraph, module_identity: names.ModuleID) -> String {
+    if !names.module_is_core(module_identity) { return "" }
+    loop marker in markers {
+        if marker.args.len() != 1 || !core_builtin_marker(marker, graph, module_identity, CORE_ROLE_MARKER) {
+            skip
+        }
+        if marker.args[0] == .Expr(value) {
+            index: registration_module_index2(graph, module_identity) ?? return ""
+            if foundation.ast_expr_kind(graph.modules[index].program.tables, value) == .EnumLit {
+                return "{graph_name_text(graph, foundation.ast_expr_enum_lit(graph.modules[index].program.tables, value).variant)}"
+            }
+        }
+    }
+    ""
+}
+
+// Whether `marker`, written in module `module_identity`, applies the
+// jet_builtins marker `name` (`#Builtin.Role`, `#Builtin.Needs`).
+core_builtin_marker: fn(marker: foundation.Marker, graph: RegistrationGraph, module_identity: names.ModuleID, name: String) -> Bool {
+    if marker.negated { return false }
+    if marker.declaration_module == .Val(decl_mod) {
+        decl_index: registration_module_index2(graph, decl_mod) ?? return false
+        if graph.modules[decl_index].module_name != names.CORE_BUILTINS_MODULE { return false }
+    } else {
+        written: graph_name_text(graph, marker.name)
+        if written.contains(".") {
+            // Qualified access `Alias.Member` never renames `Member`.
+            if !written.ends_with(".{name}") { return false }
+        } else if written != name {
+            // Unqualified name differs: only reachable via an alias import of CORE_BUILTINS_MODULE.
+            mod_idx: registration_module_index2(graph, module_identity) ?? return false
+            if graph.modules[mod_idx].module_name != names.CORE_BUILTINS_MODULE {
+                ^imports_builtins: false
+                loop imp in graph.modules[mod_idx].imports {
+                    if registration_module_index2(graph, imp.target_module_identity) == .Val(ti) && graph.modules[ti].module_name == names.CORE_BUILTINS_MODULE {
+                        imports_builtins = true
+                        break
+                    }
+                }
+                if !imports_builtins { return false }
+            }
+        }
+    }
+    resolved: marker_module_resolve_application(graph, module_identity, marker)
+    if resolved.status != "found" { return false }
+    declaration: resolved.declaration ?? return false
+    if graph_name_text(graph, declaration.name) != name { return false }
+    index: registration_module_index2(graph, resolved.declaring_module_identity) ?? return false
+    graph.modules[index].module_name == names.CORE_BUILTINS_MODULE
+}
+
+// A top-level Core function that fills a role: its module and its name.
+CoreRoleFunction: struct {
+    module_identity: names.ModuleID,
+    name: String,
+}
+
+// The role of the `text_input` that keeps an `on_drop:` handler's slot.
+CORE_ROLE_TEXT_INPUT_DROP: "TextInputDrop"
+
+// The role of the `text_input` that keeps an `on_change:` handler's slot,
+// and an `on_drop:` handler's when it has one.
+CORE_ROLE_TEXT_INPUT_CHANGE: "TextInputChange"
+
+// The role of core.encoding's body that publishes `receipt.attach(value)`'s
+// encoded section (Calls/Receipts.jet).
+CORE_ROLE_RECEIPT_ATTACH: "ReceiptAttach"
+
+// One Core type's storage-window provider, discovered from its registered
+// `#Builtin.Role(.StorageWindow)` and `#Builtin.Role(.StorageWindowCopy)`
+// functions and its backing list field of matching type.
+StorageWindowProvider: struct {
+    module_name: String,
+    owner_name: String,
+    owner_ty: foundation.TypeID,
+    field_name: String,
+    data_ty: foundation.TypeID,
+    window_fn: String,
+    copy_fn: String,
+}
+
+// Resolves a domain-neutral storage-window provider whose `#Builtin.Role(.StorageWindow)`
+// owner parameter accepts `target_ty`, paired with `#Builtin.Role(.StorageWindowCopy)`
+// in the same Core module. Returns None when no loaded Core module provides
+// bracket range windows for `target_ty`.
+core_storage_window_provider: fn(type_delta: ^[foundation.InternerDelta], target_ty: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: BodyCheck) -> StorageWindowProvider? {
+    graph: program.registration_graph
+    unwrapped: expr_unwrap_tag(graph.interner, type_delta, target_ty)
+    is_nominal: if foundation.types_view(graph.interner, type_delta, unwrapped) == {
+        .Named(_) | .Apply(_, _) -> true
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+    }
+    if !is_nominal { return None }
+    loop module_row in graph.modules {
+        if !names.module_is_core(module_row.module_identity) { skip }
+        ^window_idx: Int?{None}
+        ^copy_idx: Int?{None}
+        loop (fn_idx, function) in module_row.functions {
+            if function.declaration.markers.len() == 0 { skip }
+            role: core_role(function.declaration.markers, graph, module_row.module_identity)
+            if role == CORE_ROLE_STORAGE_WINDOW { window_idx = Val(fn_idx) }
+            if role == CORE_ROLE_STORAGE_WINDOW_COPY { copy_idx = Val(fn_idx) }
+        }
+        w_idx: window_idx ?? skip
+        c_idx: copy_idx ?? skip
+        w_params: if foundation.types_view(graph.interner, type_delta, module_row.functions[w_idx].signature) == .Fn(ps, _, _, _, _, _) { ps } else { [foundation.TypeID]{} }
+        c_params: if foundation.types_view(graph.interner, type_delta, module_row.functions[c_idx].signature) == .Fn(ps, _, _, _, _, _) { ps } else { [foundation.TypeID]{} }
+        if w_params.len() != 2 || c_params.len() != 3 { skip }
+        owner_ty: type_resolve_declared(^type_delta, graph, w_params[0], module_row.module_identity)
+        if call_type_assignable(^type_delta, owner_ty, target_ty, program, environment, check) != Val(true) { skip }
+        data_ty: type_resolve_declared(^type_delta, graph, c_params[2], module_row.module_identity)
+        owner_name: if foundation.types_view(graph.interner, type_delta, owner_ty) == .Named(n) { core_modules.core_record_leaf(n) } else { "" }
+        if owner_name == "" { skip }
+        field_name: sema_core_storage_window_field(^type_delta, graph, module_row, owner_name, data_ty) ?? skip
+        return Val(StorageWindowProvider{
+            module_name: "{module_row.module_name}",
+            owner_name: owner_name,
+            owner_ty: owner_ty,
+            field_name: field_name,
+            data_ty: data_ty,
+            window_fn: graph_name_text(graph, module_row.functions[w_idx].declaration.name),
+            copy_fn: graph_name_text(graph, module_row.functions[c_idx].declaration.name),
+        })
+    }
+    None
+}
+
 // The Core function that fills `role`, for a check that calls it. None when
 // no loaded Core function fills it.
-sema_core_role_function: fn(graph: SemaRegistrationGraph, role: String) -> SemaCoreRoleFunction? {
-    found: sema_core_role_functions(graph, [String]{role})
+core_role_function: fn(graph: RegistrationGraph, role: String) -> CoreRoleFunction? {
+    found: core_role_functions(graph, [String]{role})
     if found.len() == 0 { return None }
     Val(found[0].copy())
 }
 
 // Whether `name` is a top-level function of Core module `module_row` that
 // fills a role (sema_core_role).
-sema_core_role_filler: fn(graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, name: String) -> Bool {
-    sema_core_function_role(graph, module_row, name) != ""
-}
-
-// The role that `name`, a top-level function of Core module `module_row`,
-// fills, or "" when it fills none.
-sema_core_function_role: fn(graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, name: String) -> String {
-    if !module_is_core(module_row.module_identity) { return "" }
-    loop function in module_row.functions {
-        if sema_graph_name_text(graph, function.declaration.name) != name || function.declaration.markers.len() == 0 { skip }
-        return sema_core_role(function.declaration.markers, graph, module_row.module_identity)
-    }
-    ""
+core_role_filler: fn(graph: RegistrationGraph, module_row: RegistrationModule, name: String) -> Bool {
+    core_function_role(graph, module_row, name) != ""
 }
 
 // The role that static `method` of the Core type at nominal row `row` fills:
 // the role of the method it declares by that name, or "" when that fills none.
-sema_core_method_role: fn(graph: SemaRegistrationGraph, row: SemaRegistrationRowRef, method: String) -> String {
+core_method_role: fn(graph: RegistrationGraph, row: RegistrationRowRef, method: String) -> String {
     module_row: graph.modules[row.module_index]
-    if !module_is_core(module_row.module_identity) { return "" }
+    if !names.module_is_core(module_row.module_identity) { return "" }
     loop function in module_row.nominals[row.row].methods {
-        if sema_graph_name_text(graph, function.declaration.name) != method || function.declaration.markers.len() == 0 { skip }
-        return sema_core_role(function.declaration.markers, graph, module_row.module_identity)
+        if graph_name_text(graph, function.declaration.name) != method || function.declaration.markers.len() == 0 { skip }
+        return core_role(function.declaration.markers, graph, module_row.module_identity)
     }
     ""
 }
@@ -226,250 +431,53 @@ sema_core_method_role: fn(graph: SemaRegistrationGraph, row: SemaRegistrationRow
 // declared point (`point`, `hook_point`, `decision_point`), whose call is a
 // module binding's identity: it fills a role whose name ends in `Point`
 // (jet_builtins RoleKind).
-sema_core_point_constructor: fn(graph: SemaRegistrationGraph, row: SemaRegistrationCallableRow) -[]> Bool {
+core_point_constructor: fn(graph: RegistrationGraph, row: RegistrationCallableRow) -[]> Bool {
     if row == .Function(declaring, index) {
         module_row: graph.modules[declaring]
-        if !module_is_core(module_row.module_identity) { return false }
+        if !names.module_is_core(module_row.module_identity) { return false }
         markers: module_row.functions[index].declaration.markers
         if markers.len() == 0 { return false }
-        return sema_core_role(markers, graph, module_row.module_identity).ends_with("Point")
+        return core_role(markers, graph, module_row.module_identity).ends_with("Point")
     }
     false
 }
 
 // The role the top-level Core function `symbol` names fills
 // (sema_core_role); "" for any other callee.
-sema_core_symbol_role: fn(graph: SemaRegistrationGraph, symbol: Symbol) -> String {
-    if !module_is_core(symbol.module_identity) { return "" }
-    row: sema_registration_callable_row(graph, sema_registration_symbol_key(graph, symbol.id)) ?? return ""
+core_symbol_role: fn(graph: RegistrationGraph, symbol: types.Symbol) -> String {
+    if !names.module_is_core(symbol.module_identity) { return "" }
+    row: registration_callable_row(graph, registration_symbol_key(graph, symbol.id)) ?? return ""
     if row == .Function(declaring, index) {
         module_row: graph.modules[declaring]
         markers: module_row.functions[index].declaration.markers
         if markers.len() == 0 { return "" }
-        return sema_core_role(markers, graph, module_row.module_identity)
+        return core_role(markers, graph, module_row.module_identity)
     }
     ""
-}
-
-// The jet_builtins enum whose cases are the roles.
-SEMA_CORE_ROLE_KIND: "RoleKind"
-
-// Where jet_builtins' RoleKind enum is registered: its module row and its
-// nominal row.
-SemaCoreRoleKind: struct {
-    module_index: Int,
-    nominal_index: Int,
-}
-
-// The roles the loaded Core functions fill. `fillers` holds, for each case of
-// RoleKind in case order, the name of the first function that fills it, or ""
-// when none does. `kind` is None when jet_builtins declares no RoleKind.
-SemaCoreRoleFill: struct {
-    kind: SemaCoreRoleKind?,
-    fillers: [String],
-}
-
-// A role problem and the row of the module it is in.
-SemaCoreRoleProblem: struct {
-    module_index: Int,
-    diagnostic: Diagnostic,
-}
-
-// Where jet_builtins' RoleKind enum is registered, when it is.
-sema_core_role_kind: fn(graph: SemaRegistrationGraph) -> SemaCoreRoleKind? {
-    loop (module_index, module_row) in graph.modules {
-        if module_row.module_name != CORE_BUILTINS_MODULE { skip }
-        loop (nominal_index, nominal) in module_row.nominals {
-            if nominal.kind == SemaRegistrationNominalKind.Enum && nominal.symbol.name == SEMA_CORE_ROLE_KIND {
-                return SemaCoreRoleKind{module_index: module_index, nominal_index: nominal_index}
-            }
-        }
-    }
-    None
-}
-
-// The RoleKind case that `role` names: its row among the enum's cases.
-sema_core_role_case: fn(graph: SemaRegistrationGraph, kind: SemaCoreRoleKind, role: String) -> Int? {
-    loop (index, variant) in graph.modules[kind.module_index].nominals[kind.nominal_index].variants {
-        if variant.symbol.name == role { return index }
-    }
-    None
 }
 
 // The role that `nominal` of Core module `module_identity` fills (a trait,
 // struct or enum marked `#Builtin.Role(.X)`), or "" when it fills none.
-sema_core_nominal_role: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, nominal: SemaRegistrationNominal) -> String {
-    if !module_is_core(module_identity) { return "" }
+core_nominal_role: fn(graph: RegistrationGraph, module_identity: names.ModuleID, nominal: RegistrationNominal) -> String {
+    if !names.module_is_core(module_identity) { return "" }
     if nominal.source == .SourceAST(item) {
         if item == .Trait(definition) {
             if definition.markers.len() == 0 { return "" }
-            return sema_core_role(definition.markers, graph, module_identity)
+            return core_role(definition.markers, graph, module_identity)
         } else if item == .Struct(definition) {
             if definition.type_markers.len() == 0 { return "" }
-            return sema_core_role(definition.type_markers, graph, module_identity)
+            return core_role(definition.type_markers, graph, module_identity)
         } else if item == .Enum(definition) {
             if definition.type_markers.len() == 0 { return "" }
-            return sema_core_role(definition.type_markers, graph, module_identity)
+            return core_role(definition.type_markers, graph, module_identity)
         }
     }
     ""
 }
 
-// The role that the Core nominal at `row` fills, or "" when it fills none.
-sema_core_nominal_row_role: fn(graph: SemaRegistrationGraph, row: SemaRegistrationRowRef) -> String {
-    module_row: graph.modules[row.module_index]
-    sema_core_nominal_role(graph, module_row.module_identity, module_row.nominals[row.row])
-}
-
-// The Core nominal (trait, struct or enum) that fills `role`, or None when
-// no loaded Core nominal fills it.
-sema_core_role_nominal: fn(graph: SemaRegistrationGraph, role: String) -> SemaRegistrationRowRef? {
-    if role == "" { return None }
-    loop (module_index, module_row) in graph.modules {
-        if !module_is_core(module_row.module_identity) { skip }
-        loop (row, nominal) in module_row.nominals {
-            if sema_core_nominal_role(graph, module_row.module_identity, nominal) == role {
-                return Val(SemaRegistrationRowRef{module_index: module_index, row: row})
-            }
-        }
-    }
-    None
-}
-
-// The symbol id of the Core nominal that fills `role`, or None when none does.
-sema_core_role_nominal_symbol: fn(graph: SemaRegistrationGraph, role: String) -> SymbolID? {
-    row: sema_core_role_nominal(graph, role) ?? return None
-    Val(graph.modules[row.module_index].nominals[row.row].symbol.id)
-}
-
-// The declared name of the Core nominal that fills `role`, or "" when none does.
-sema_core_role_nominal_name: fn(graph: SemaRegistrationGraph, role: String) -> String {
-    row: sema_core_role_nominal(graph, role) ?? return ""
-    "{graph.modules[row.module_index].nominals[row.row].symbol.name}"
-}
-
-// The canonical checked spelling of the Core nominal that fills `role`, or ""
-// when no loaded Core nominal fills it.
-sema_core_role_nominal_spelling: fn(graph: SemaRegistrationGraph, role: String) -> String {
-    row: sema_core_role_nominal(graph, role) ?? return ""
-    if graph.modules[row.module_index].nominals[row.row].compiler_owned {
-        return "{graph.modules[row.module_index].nominals[row.row].symbol.name}"
-    }
-    sema_registration_nominal_spelling(graph, row)
-}
-
-// The applied type of the Core nominal that fills `role` with type arguments
-// `args`, or None when no loaded Core nominal fills it.
-sema_core_role_apply_type: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, role: String, args: ^^[TypeID]) -> TypeID? {
-    spelling: sema_core_role_nominal_spelling(graph, role)
-    if spelling == "" { return None }
-    Val(types_make(graph.interner, ^type_delta, TypeView.Apply{name: spelling, args: args}))
-}
-
-// Whether `ty` names the Core nominal that fills `role`, resolved from module
-// row `caller`.
-sema_core_type_has_role: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, ty: TypeID, role: String, caller: Int) -> Bool {
-    row: sema_type_resolve_nominal_row_at(^type_delta, graph, ty, caller) ?? return false
-    sema_core_nominal_row_role(graph, row) == role
-}
-
-// Each role is filled at most once: a Core function, method, trait, struct or
-// enum that fills a role an earlier one, or a compiler-owned trait
-// (OWNED_TRAITS `role`, the `#Builtin.Role(.X)` of Compiler/Prelude/Traits.jet),
-// already fills is E1014, at its name. Gives the roles the owned traits and the
-// loaded Core declarations fill, for sema_core_roles_check_filled.
-sema_core_roles_check: fn(graph: ^SemaRegistrationGraph) -> SemaCoreRoleFill {
-    kind: sema_core_role_kind(graph) ?? return SemaCoreRoleFill{kind: None, fillers: [String]{}}
-    ^fillers: [String]{}
-    loop variant in graph.modules[kind.module_index].nominals[kind.nominal_index].variants {
-        fillers.push(sema_core_role_owned_filler(variant.symbol.name))
-    }
-    ^problems: [SemaCoreRoleProblem]{}
-    loop (module_index, module_row) in graph.modules {
-        if !module_is_core(module_row.module_identity) { skip }
-        loop function in module_row.functions {
-            if function.declaration.markers.len() == 0 { skip }
-            role: sema_core_role(function.declaration.markers, graph, module_row.module_identity)
-            if role == "" { skip }
-            sema_core_role_record(graph, kind, role, sema_graph_name_text(graph, function.declaration.name), function.declaration.name_span, module_index, ^fillers, ^problems)
-        }
-        loop nominal in module_row.nominals {
-            loop method in nominal.methods {
-                if method.declaration.markers.len() == 0 { skip }
-                role: sema_core_role(method.declaration.markers, graph, module_row.module_identity)
-                if role == "" { skip }
-                sema_core_role_record(graph, kind, role, "{nominal.symbol.name}.{sema_graph_name_text(graph, method.declaration.name)}", method.declaration.name_span, module_index, ^fillers, ^problems)
-            }
-            if nominal.source == .SourceAST(item) {
-                if item == .Trait(definition) {
-                    if definition.markers.len() > 0 {
-                        role: sema_core_role(definition.markers, graph, module_row.module_identity)
-                        if role != "" {
-                            sema_core_role_record(graph, kind, role, sema_graph_name_text(graph, definition.name), definition.name_span, module_index, ^fillers, ^problems)
-                        }
-                    }
-                } else if item == .Struct(definition) {
-                    if definition.type_markers.len() > 0 {
-                        role: sema_core_role(definition.type_markers, graph, module_row.module_identity)
-                        if role != "" {
-                            sema_core_role_record(graph, kind, role, sema_graph_name_text(graph, definition.name), definition.name_span, module_index, ^fillers, ^problems)
-                        }
-                    }
-                } else if item == .Enum(definition) {
-                    if definition.type_markers.len() > 0 {
-                        role: sema_core_role(definition.type_markers, graph, module_row.module_identity)
-                        if role != "" {
-                            sema_core_role_record(graph, kind, role, sema_graph_name_text(graph, definition.name), definition.name_span, module_index, ^fillers, ^problems)
-                        }
-                    }
-                }
-            }
-        }
-    }
-    loop problem in problems {
-        sema_registration_push_graph_diagnostic(^graph, problem.module_index, problem.diagnostic.copy())
-    }
-    SemaCoreRoleFill{kind: kind, fillers: fillers}
-}
-
-// `name`, at `span` in module row `module_index`, fills `role`: the role's
-// first filler, else E1014.
-sema_core_role_record: fn(graph: SemaRegistrationGraph, kind: SemaCoreRoleKind, role: String, name: String, span: Span, module_index: Int, fillers: ^[String], problems: ^[SemaCoreRoleProblem]) {
-    slot: sema_core_role_case(graph, kind, role) ?? return
-    if {
-        fillers[slot] == "" -> fillers[slot] = name.copy()
-        else -> {
-            problems.push(SemaCoreRoleProblem{module_index: module_index, diagnostic: sema_duplicate_core_role(name, role, fillers[slot], span)})
-        }
-    }
-}
-
-// The compiler-owned trait that fills `role`, or "" when none does.
-sema_core_role_owned_filler: fn(role: String) -> String {
-    owned: owned_trait_for_role(role) ?? return ""
-    owned.name.move()
-}
-
-// With every Core module loaded (`jet check Core` and the Core library's
-// check), each case of jet_builtins' RoleKind that no owned trait and no
-// function fills is E1015, at the case.
-sema_core_roles_check_filled: fn(graph: ^SemaRegistrationGraph, fill: SemaCoreRoleFill) {
-    kind: fill.kind ?? return
-    problems: [loop (index, variant) in graph.modules[kind.module_index].nominals[kind.nominal_index].variants if fill.fillers[index] == "" { sema_missing_core_role(variant.symbol.name, variant.symbol.span) }]
-    loop problem in problems {
-        sema_registration_push_graph_diagnostic(^graph, kind.module_index, problem)
-    }
-}
-
-// E1014: `name` fills `role`, which `first` already fills.
-sema_duplicate_core_role: fn(name: String, role: String, first: String, span: Span) -> Diagnostic {
-    row: sema_diagnostic_row("E1014")
-    what: row.what.replace("{{name}}", name).replace("{{role}}", role).replace("{{first}}", first)
-    sema_error("E1014", span, what, row.why, row.fix.replace("{{role}}", role))
-}
-
 // E1015: no Core function fills `role`.
-sema_missing_core_role: fn(role: String, span: Span) -> Diagnostic {
-    row: sema_diagnostic_row("E1015")
-    sema_error("E1015", span, row.what.replace("{{role}}", role), row.why, row.fix.replace("{{role}}", role))
+missing_core_role: fn(role: String, span: foundation.Span) -> foundation.Diagnostic {
+    row: diagnostic_row("E1015")
+    error2("E1015", span, row.what.replace("{{role}}", role), row.why, row.fix.replace("{{role}}", role))
+}
 }

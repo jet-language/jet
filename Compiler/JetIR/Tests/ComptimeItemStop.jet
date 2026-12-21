@@ -1,0 +1,51 @@
+// A prepared rule column is one checked constant, not a list literal with
+// separate child expressions. A host Type prevents the column from freezing.
+use {
+    foundation: jet_foundation.common
+    shared3: jet_ir.shared3
+}
+use {
+    comptime_mod: jet_foundation.comptime_mod
+    core_records: jet_ir.core_records
+    threads: jet_foundation.threads
+    types: jet_foundation.types
+}
+
+#Test("comptime item stops clean up pending record fields and earlier column elements") {
+    ^table: foundation.interner()
+    handle: shared3.rows_test_struct(^table, "Type", [String]{}, [foundation.TypeTupleField]{})
+    record: shared3.rows_test_struct(^table, "RuleInput", [String]{}, [foundation.TypeTupleField]{
+        foundation.TypeTupleField{name: "flag", ty: foundation.Type.Bool},
+        foundation.TypeTupleField{name: "text", ty: foundation.Type.String},
+        foundation.TypeTupleField{name: "type", ty: foundation.Type.Named{name: "Type"}},
+    })
+    ^p: shared3.program_declared([foundation.TTypeDef]{handle, record}, [foundation.TImplDef]{}, [foundation.TConstantDef]{}, [foundation.FnBody]{}, types.symbol_table(), table)
+    p.comptime_values = true
+    ^m: shared3.module_new()
+    m.stop_points = true
+    m.user_values = true
+    key: core_records.comptime_item_key("test", "column")
+    ^b: shared3.builder_new(shared3.function_new(^m, "__comptime_item", key, "", "column.jet", 1))
+    column: shared3.intern_tid(^m, p, foundation.Type.List{element: foundation.Type.Named{name: "RuleInput"}})
+    // The text clone can stop after the first field; the host read can stop
+    // after the clone. Both happen again while the first record awaits its list.
+    rows: [loop text in [String]{"first", "second"} {
+        foundation.TComptimeValue.Struct{type_name: "RuleInput", fields: [comptime_mod.TComptimeField]{
+            comptime_mod.TComptimeField{name: "flag", value: foundation.TComptimeValue.Bool{value: true}},
+            comptime_mod.TComptimeField{name: "text", value: foundation.TComptimeValue.String{value: text.copy()}},
+            comptime_mod.TComptimeField{name: "type", value: foundation.TComptimeValue.Struct{type_name: "Type", fields: [comptime_mod.TComptimeField]{}}},
+        }}
+    }]
+    literal: shared3.node2(^m, p, ^b, column, foundation.NodeKind.CtLit{value: foundation.TComptimeValue.List{values: rows}}, foundation.Span{start: 0, end: 0})
+    value: shared3.expr2(^m, p, ^b, literal)
+    assert_eq(b.error, "")
+    shared3.release3(m, ^b, value)
+    _: shared3.emit2(^b.f, shared3.Op2.Return, -1, -1, -1, -1, 1)
+    ^polls: 0
+    loop at in 0..<b.f.op.len() {
+        if b.f.op[at] == .Call && shared3.name2(m, m.functions[b.f.a[at]].key) == shared3.STOP_POLL_KEY { polls += 1 }
+    }
+    assert(polls >= 2)
+    m.functions.push(b.f.move())
+    assert_eq(shared3.module4(^m, "ir.build", threads.compiler_threads_single()).len(), 0)
+}

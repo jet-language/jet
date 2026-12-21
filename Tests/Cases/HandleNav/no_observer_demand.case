@@ -1,0 +1,23 @@
+# A local namesake, ordinary handles and a signal without subscribers must
+# not cause the compiler to instrument untracked reads with observer calls.
+fixture: NoObserverDemand.fixture
+env: NO_COLOR=1
+step plain: jet run -O0 plain.jet
+exit: 0
+stdout: = "5 8\n"
+step plain_ir: jet emit --ir plain.jet
+exit: 0
+stdout: ~ "jet_rt_native_shared_new" # exercise real cell creation
+stdout: ~ "jet_rt_native_cell_read" # the untracked read was lowered
+stdout: !~ "core.reactive." # no observer hooks in the entry package
+step signal: jet run -O0 signal.jet
+exit: 0
+stdout: = "9\n"
+step signal_ir: jet emit --ir signal.jet --fn read_counter
+exit: 0
+stdout: ~ "jet_rt_native_cell_read" # same read with the reactive module loaded
+stdout: !~ "core.reactive." # the module alone is not an observer root
+# A descriptor holds a function address, not a named call in the caller's IR.
+step no_publication: jet emit --ir signal.jet --fn reactive_cell_event
+exit: 1
+stderr: ~ "has no function named `reactive_cell_event`" # no publication callback in the lowered program

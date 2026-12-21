@@ -1,0 +1,53 @@
+use {
+    jet_foundation.[
+        POLICY_ALL_KEYS, POLICY_ALL_SCOPES, PolicyDeclaration, PolicyKey,
+        PolicyScope, PolicyValue, Span, policy_key_is_audited_gate, policy_resolve,
+    ]
+}
+
+declaration: fn(key: PolicyKey, scope: PolicyScope, value: PolicyValue) -> PolicyDeclaration {
+    PolicyDeclaration{key: key, scope: scope, value: value.copy(), span: Span{start: 0, end: 1}, target: None, source: "policy.jet"}
+}
+
+run: fn() {
+    scopes: [PolicyScope]{PolicyScope.Organization, PolicyScope.Package, PolicyScope.Module, PolicyScope.Function, PolicyScope.Block}
+    assert_eq(POLICY_ALL_SCOPES, scopes)
+    modes: [PolicyValue]{PolicyValue.Default, PolicyValue.GateOnly, PolicyValue.Allow, PolicyValue.Forbid}
+    ^gates: 0
+    loop key in POLICY_ALL_KEYS {
+        if !policy_key_is_audited_gate(key) { skip }
+        gates += 1
+        loop mode in modes {
+            // Supply the ladder backwards: the resolver owns scope ordering.
+            ^chain: [PolicyDeclaration]{}
+            loop i in 0..<scopes.len() {
+                chain.push(declaration(key, scopes[scopes.len() - 1 - i], mode))
+            }
+            effective: policy_resolve(key, chain) !! panic("gate rejected at a legal scope")
+            resolved: effective ?? panic("missing gate")
+            assert_eq(resolved.value, mode)
+            assert_eq(resolved.provenance.len(), scopes.len())
+            loop i in 0..<scopes.len() {
+                assert_eq(resolved.provenance[i].scope, scopes[i])
+                assert_eq(resolved.provenance[i].value, mode)
+                if i == 0 { skip }
+                loop inner in modes {
+                    pair: [PolicyDeclaration]{declaration(key, scopes[i - 1], mode), declaration(key, scopes[i], inner)}
+                    if mode == PolicyValue.Forbid && inner != PolicyValue.Forbid {
+                        refused: if policy_resolve(key, pair) == {
+                            .Err(.Widening(_, _, _, _, _)) -> true
+                            .Val(_) | .None | .Err(_) -> false
+                        }
+                        assert(refused)
+                    } else {
+                        result: policy_resolve(key, pair) !! panic("legal transition refused")
+                        selected: result ?? panic("missing effective value")
+                        assert_eq(selected.value, inner)
+                    }
+                }
+            }
+        }
+    }
+    assert_eq(gates, 17)
+    print("{gates} audited gates, {scopes.len()} scopes, {modes.len()} modes")
+}

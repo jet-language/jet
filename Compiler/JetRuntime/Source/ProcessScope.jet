@@ -25,14 +25,14 @@ PROCESS_SCOPE_DRAIN_NS: I64{1000000}
 process_scope_read: fn(path: I64) -> I64 {
     name: fd_c_path(path)
     ^file: I64{-4}
-    loop file == (I64{-4}) { file = host_sys_open(name, PROCESS_SCOPE_READ, I64{0}) }
+    loop file == (I64{-4}) { file = host_sys_call_open(HostSysPath{address: name}, PROCESS_SCOPE_READ, I64{0}, HOST_SYS_PROGRAM) }
     fd_c_path_drop(name, path)
     if (file < I64{0}) { return I64{0} }
     scratch: jet_rt_alloc(I64{4096}, I64{1})
     text: jet_rt_string_builder_new()
     ^good: true
     loop {
-        count: host_sys_read(file, scratch, I64{4096})
+        count: host_sys_call_read(HostSysFd{number: file}, HostSysBuffer{address: scratch, length: I64{4096}}, HOST_SYS_PROGRAM)
         if (count == I64{-4}) { skip }
         if (count <= I64{0}) {
             good = count == I64{0}
@@ -52,13 +52,13 @@ process_scope_write: fn(dir: I64, file: I64, value: I64) -> I64 {
     path: scheduler_text_concat(dir, file)
     name: fd_c_path(path)
     ^fd: I64{-4}
-    loop fd == (I64{-4}) { fd = host_sys_open(name, PROCESS_SCOPE_WRITE, I64{0}) }
+    loop fd == (I64{-4}) { fd = host_sys_call_open(HostSysPath{address: name}, PROCESS_SCOPE_WRITE, I64{0}, HOST_SYS_PROGRAM) }
     fd_c_path_drop(name, path)
     jet_rt_string_drop(path)
     if (fd < I64{0}) { return fd }
     ^written: I64{-4}
     loop written == (I64{-4}) {
-        written = host_sys_write(fd, rt_text_data(value), rt_text_len(value))
+        written = host_sys_call_write(HostSysFd{number: fd}, HostSysBytes{address: rt_text_data(value), length: rt_text_len(value)}, HOST_SYS_PROGRAM)
     }
     spawn_close(fd)
     if (written < I64{0}) { written } else { I64{0} }
@@ -68,7 +68,7 @@ process_scope_write: fn(dir: I64, file: I64, value: I64) -> I64 {
 process_scope_mkdir: fn(dir: I64, leaf: I64) -> I64 {
     path: scheduler_text_concat(dir, leaf)
     name: fd_c_path(path)
-    made: host_sys_mkdir(name, I64{493})
+    made: host_sys_call_mkdir(HostSysPath{address: name}, I64{493}, HOST_SYS_PROGRAM)
     fd_c_path_drop(name, path)
     jet_rt_string_drop(path)
     made
@@ -123,7 +123,7 @@ process_scope_open: fn(bytes: I64, high: I64, swap_limit: I64, procs: I64, faile
     dir: jet_rt_string_builder_new()
     jet_rt_string_builder_push(dir, parent)
     jet_rt_string_builder_push(dir, rt_static_text("/jet-scope-"))
-    rt_text_push_number(dir, host_sys_getpid())
+    rt_text_push_number(dir, host_sys_getpid(HOST_SYS_PROGRAM))
     jet_rt_string_builder_push(dir, rt_static_text("-"))
     rt_text_push_number(dir, sync_now_ns())
     made: process_scope_mkdir(dir, rt_static_text(""))
@@ -172,7 +172,7 @@ process_scope_open: fn(bytes: I64, high: I64, swap_limit: I64, procs: I64, faile
         path: scheduler_text_concat(dir, step)
         c_path: fd_c_path(path)
         ^fd: I64{-4}
-        loop fd == (I64{-4}) { fd = host_sys_open(c_path, PROCESS_SCOPE_WRITE, I64{0}) }
+        loop fd == (I64{-4}) { fd = host_sys_call_open(HostSysPath{address: c_path}, PROCESS_SCOPE_WRITE, I64{0}, HOST_SYS_PROGRAM) }
         fd_c_path_drop(c_path, path)
         jet_rt_string_drop(path)
         if (fd >= I64{0}) {
@@ -193,13 +193,13 @@ process_scope_open: fn(bytes: I64, high: I64, swap_limit: I64, procs: I64, faile
 // process is still in it).
 process_scope_remove_tree: fn(parent: I64, name: I64) -> I64 {
     ^fd: I64{-4}
-    loop fd == (I64{-4}) { fd = host_sys_openat(parent, name, FILES_TREE_OPEN, I64{0}) }
+    loop fd == (I64{-4}) { fd = host_sys_call_openat(HostSysFd{number: parent}, HostSysPath{address: name}, FILES_TREE_OPEN, I64{0}, HOST_SYS_PROGRAM) }
     if (fd == I64{-2}) { return I64{0} }
     if (fd < I64{0}) { return fd }
     buffer: jet_rt_alloc(FILES_DIRENT_BYTES, I64{8})
     ^failure: I64{0}
     loop failure == (I64{0}) {
-        count: host_sys_getdents64(fd, buffer, FILES_DIRENT_BYTES)
+        count: host_sys_getdents64(HostSysFd{number: fd}, HostSysBuffer{address: buffer, length: FILES_DIRENT_BYTES}, HOST_SYS_PROGRAM)
         if (count == I64{-4}) { skip }
         if (count == I64{0} || count == I64{-2}) { break }
         if (count < I64{0}) {
@@ -223,7 +223,7 @@ process_scope_remove_tree: fn(parent: I64, name: I64) -> I64 {
     jet_rt_free(buffer, FILES_DIRENT_BYTES, I64{8})
     spawn_close(fd)
     if (failure < I64{0}) { return failure }
-    removed: host_sys_unlinkat(parent, name, I64{512})
+    removed: host_sys_call_unlinkat(HostSysFd{number: parent}, HostSysPath{address: name}, I64{512}, HOST_SYS_PROGRAM)
     if (removed < I64{0} && removed != I64{-2}) { removed } else { I64{0} }
 }
 

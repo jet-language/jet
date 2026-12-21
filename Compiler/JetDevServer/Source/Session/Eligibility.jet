@@ -2,31 +2,35 @@
 // Capture/Consent facts; resident Session/index adapters are C3B. Full
 // composition inherits #4433/#4403/#4393 and #4437/#4444/#4446/#4449; keep the
 // real APIs, never replace consent or Attempt with reduced carriers.
-use jet_pkg_model.[DevCaptureSetting]
+use build_profiles: jet_pkg_model.build_profiles
+use {
+    capture
+    consent_mod: consent
+}
 
 CapturePolicy: struct {
-    mode: CaptureMode,
-    package: PackageCapturePolicy,
-    no_capture: NoCaptureOverrideFact,
+    mode: capture.Mode,
+    package: capture.PackageCapturePolicy,
+    no_capture: capture.NoCaptureOverrideFact,
     explicit_capture: Bool,
 
     default: fn() -> CapturePolicy { CapturePolicy.development() }
 
-    new: fn(mode: CaptureMode, package: PackageCapturePolicy, no_capture: NoCaptureOverrideFact) -> CapturePolicy {
+    new: fn(mode: capture.Mode, package: capture.PackageCapturePolicy, no_capture: capture.NoCaptureOverrideFact) -> CapturePolicy {
         CapturePolicy{mode, package, no_capture, explicit_capture: false}
     }
 
     development: fn() -> CapturePolicy {
-        CapturePolicy.new(CaptureMode.Development, PackageCapturePolicy.new(DevCaptureSetting.Default, CaptureBudget.new_unchecked(DEFAULT_CAPTURE_BUDGET_BYTES)), NoCaptureOverrideFact.none())
+        CapturePolicy.new(capture.Mode.Development, capture.PackageCapturePolicy.new(build_profiles.DevCaptureSetting.Default, capture.Budget.new_unchecked(capture.DEFAULT_CAPTURE_BUDGET_BYTES)), capture.NoCaptureOverrideFact.none())
     }
 
     release: fn() -> CapturePolicy {
-        CapturePolicy.new(CaptureMode.Release, PackageCapturePolicy.new(DevCaptureSetting.Default, CaptureBudget.new_unchecked(DEFAULT_CAPTURE_BUDGET_BYTES)), NoCaptureOverrideFact.none())
+        CapturePolicy.new(capture.Mode.Release, capture.PackageCapturePolicy.new(build_profiles.DevCaptureSetting.Default, capture.Budget.new_unchecked(capture.DEFAULT_CAPTURE_BUDGET_BYTES)), capture.NoCaptureOverrideFact.none())
     }
 
-    budget: fn(self) -> CaptureBudget { self.package.budget }
+    budget: fn(self) -> capture.Budget { self.package.budget }
 
-    consent_scope: fn(self, attempt: CaptureAttempt) -> CaptureConsentScope {
+    consent_scope: fn(self, attempt: consent_mod.CaptureAttempt) -> consent_mod.CaptureConsentScope {
         ^scope: attempt.base_consent_scope()
         scope.mode = self.mode
         scope.byte_limit = self.budget().max_bytes
@@ -34,80 +38,80 @@ CapturePolicy: struct {
         scope
     }
 
-    eligibility: fn(self, attempt: CaptureAttempt) -> CaptureEligibility {
+    eligibility: fn(self, attempt: consent_mod.CaptureAttempt) -> consent_mod.CaptureEligibility {
         if self.no_capture.active {
-            return CaptureEligibility.Skipped{skip: CaptureSkip{reason: CaptureSkipReason.NoCaptureOverride, terminal_available: attempt.terminal_available}}
+            return consent_mod.CaptureEligibility.Skipped{skip: consent_mod.CaptureSkip{reason: consent_mod.CaptureSkipReason.NoCaptureOverride, terminal_available: attempt.terminal_available}}
         }
-        if self.package.capture == DevCaptureSetting.Off {
-            return CaptureEligibility.Skipped{skip: CaptureSkip{reason: CaptureSkipReason.PackagePolicy, terminal_available: attempt.terminal_available}}
+        if self.package.capture == build_profiles.DevCaptureSetting.Off {
+            return consent_mod.CaptureEligibility.Skipped{skip: consent_mod.CaptureSkip{reason: consent_mod.CaptureSkipReason.PackagePolicy, terminal_available: attempt.terminal_available}}
         }
         if self.mode.is_release() && !self.explicit_capture {
-            return CaptureEligibility.Skipped{skip: CaptureSkip{reason: CaptureSkipReason.ReleaseMode, terminal_available: attempt.terminal_available}}
+            return consent_mod.CaptureEligibility.Skipped{skip: consent_mod.CaptureSkip{reason: consent_mod.CaptureSkipReason.ReleaseMode, terminal_available: attempt.terminal_available}}
         }
         // Preserve input order: only the first unsafe source determines the
         // denial anchor. Borrow until denial, then clone only that owned row.
         loop source in attempt.sources {
             if !source.source.requires_sensitive_consent() { skip }
             if !attempt.terminal_available {
-                return CaptureEligibility.Skipped{skip: CaptureSkip{reason: CaptureSkipReason.UnsafeSource{source: source.copy()}, terminal_available: false}}
+                return consent_mod.CaptureEligibility.Skipped{skip: consent_mod.CaptureSkip{reason: consent_mod.CaptureSkipReason.UnsafeSource{source: source.copy()}, terminal_available: false}}
             }
             expected_scope: self.consent_scope(attempt)
             if attempt.consent == {
                 .Val(consent) -> {
                     if consent.matches(attempt.identity, expected_scope) {
-                        return CaptureEligibility.Sensitive{budget: self.budget()}
+                        return consent_mod.CaptureEligibility.Sensitive{budget: self.budget()}
                     }
-                    return CaptureEligibility.Skipped{skip: CaptureSkip{reason: CaptureSkipReason.SensitiveConsentScopeChanged{source: source.copy()}, terminal_available: true}}
+                    return consent_mod.CaptureEligibility.Skipped{skip: consent_mod.CaptureSkip{reason: consent_mod.CaptureSkipReason.SensitiveConsentScopeChanged{source: source.copy()}, terminal_available: true}}
                 }
                 .None -> {
-                    return CaptureEligibility.Skipped{skip: CaptureSkip{reason: CaptureSkipReason.UnsafeSource{source: source.copy()}, terminal_available: true}}
+                    return consent_mod.CaptureEligibility.Skipped{skip: consent_mod.CaptureSkip{reason: consent_mod.CaptureSkipReason.UnsafeSource{source: source.copy()}, terminal_available: true}}
                 }
             }
         }
         // Includes an empty source list; no terminal or grant is needed.
-        CaptureEligibility.SafeClock{budget: self.budget()}
+        consent_mod.CaptureEligibility.SafeClock{budget: self.budget()}
     }
 
-    start_fact: fn(self, attempt: CaptureAttempt) -> CaptureStartFact {
+    start_fact: fn(self, attempt: consent_mod.CaptureAttempt) -> CaptureStartFact {
         CaptureStartFact.new(self, attempt)
     }
 }
 
 // Receipts contain identity and capture outcome, never captured source values.
 CaptureStartFact: struct {
-    identity: CaptureIdentity,
-    mode: CaptureMode,
-    package: PackageCapturePolicy,
-    no_capture: NoCaptureOverrideFact,
+    identity: consent_mod.CaptureIdentity,
+    mode: capture.Mode,
+    package: capture.PackageCapturePolicy,
+    no_capture: capture.NoCaptureOverrideFact,
     explicit_capture: Bool,
-    budget: CaptureBudget,
-    eligibility: CaptureEligibility,
+    budget: capture.Budget,
+    eligibility: consent_mod.CaptureEligibility,
 
-    new: fn(policy: CapturePolicy, attempt: CaptureAttempt) -> CaptureStartFact {
+    new: fn(policy: CapturePolicy, attempt: consent_mod.CaptureAttempt) -> CaptureStartFact {
         CaptureStartFact{identity: attempt.identity.copy(), mode: policy.mode, package: policy.package, no_capture: policy.no_capture, explicit_capture: policy.explicit_capture, budget: policy.budget(), eligibility: policy.eligibility(attempt)}
     }
 
-    capture_kind: fn(self) -> CaptureKind? { self.eligibility.kind() }
+    capture_kind: fn(self) -> capture.Kind? { self.eligibility.kind() }
 
-    fault: fn(self, fault_code: ^^String, location: ^^CaptureLocation?) -> CaptureFaultFact {
+    fault: fn(self, fault_code: ^^String, location: ^^capture.Location?) -> CaptureFaultFact {
         CaptureFaultFact.new(self, fault_code, location)
     }
 }
 
 CaptureFaultFact: struct {
-    identity: CaptureIdentity,
-    mode: CaptureMode,
+    identity: consent_mod.CaptureIdentity,
+    mode: capture.Mode,
     fault_code: String,
-    location: CaptureLocation?,
-    eligibility: CaptureEligibility,
+    location: capture.Location?,
+    eligibility: consent_mod.CaptureEligibility,
 
-    new: fn(start: CaptureStartFact, fault_code: ^^String, location: ^^CaptureLocation?) -> CaptureFaultFact {
+    new: fn(start: CaptureStartFact, fault_code: ^^String, location: ^^capture.Location?) -> CaptureFaultFact {
         CaptureFaultFact{identity: start.identity.copy(), mode: start.mode, fault_code: fault_code.move(), location: location.move(), eligibility: start.eligibility.copy()}
     }
 
     captured: fn(self) -> Bool { self.eligibility.is_allowed() }
 
-    capture_kind: fn(self) -> CaptureKind? { self.eligibility.kind() }
+    capture_kind: fn(self) -> capture.Kind? { self.eligibility.kind() }
 }
 
 // Actual native associated-error contract: implementations mutate their index

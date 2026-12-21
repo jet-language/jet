@@ -1,8 +1,12 @@
-use jet_devserver.[JET_DEVTOOLS_PROTOCOL, TERMINAL_ESC, descriptors, terminal_strip_ansi]
+use devserver: jet_devserver.shared
+use {
+    session: jet_devserver.session
+    terminal_host: jet_devserver.terminal_host
+}
 
-terminal_test_event: fn(sequence: Int, panel_id: JetDevtoolsPanelID, kind: String, entity: String) -> TerminalHostEvent {
-    TerminalHostEvent{
-        protocol: JET_DEVTOOLS_PROTOCOL,
+terminal_test_event: fn(sequence: Int, panel_id: devserver.JetDevtoolsPanelID, kind: String, entity: String) -> terminal_host.HostEvent {
+    terminal_host.HostEvent{
+        protocol: devserver.JET_DEVTOOLS_PROTOCOL,
         session_id: "session",
         revision: "revision-a",
         sequence: sequence,
@@ -11,21 +15,21 @@ terminal_test_event: fn(sequence: Int, panel_id: JetDevtoolsPanelID, kind: Strin
         kind: kind.copy(),
         entity: entity.copy(),
         panel_id: panel_id,
-        facts: [TerminalHostFact]{TerminalHostFact.redacted("value")},
+        facts: [terminal_host.HostFact]{terminal_host.HostFact.redacted("value")},
     }
 }
 
-terminal_test_panel_ids: fn() -> [Int:JetDevtoolsPanelID] {
-    ^ids: [Int:JetDevtoolsPanelID]{}
-    ids[1] = JetDevtoolsPanelID.Build
+terminal_test_panel_ids: fn() -> [Int:devserver.JetDevtoolsPanelID] {
+    ^ids: [Int:devserver.JetDevtoolsPanelID]{}
+    ids[1] = devserver.JetDevtoolsPanelID.Build
     ids
 }
 
-terminal_test_projection: fn() -> DevtoolsProjection {
-    ^envelope: JetDevtoolsEnvelope.new("session", 0)
-    _: envelope.push(JetDevtoolsEvent.from_parts_with_payload(1200, "devserver", "Build", "build", `{"accepted":true}`, Val(`{"output":"ok"}`)) !! panic("devtools event"))
-    DevtoolsProjection{
-        protocol: JET_DEVTOOLS_PROTOCOL,
+terminal_test_projection: fn() -> devserver.DevtoolsProjection {
+    ^envelope: devserver.JetDevtoolsEnvelope.new("session", 0)
+    _: envelope.push(devserver.JetDevtoolsEvent.from_parts_with_payload(1200, "devserver", "Build", "build", `{"accepted":true}`, Val(`{"output":"ok"}`)) !! panic("devtools event"))
+    devserver.DevtoolsProjection{
+        protocol: devserver.JET_DEVTOOLS_PROTOCOL,
         session_id: "session",
         source_id: Val("src/main.jet"),
         build_id: Val("build-42"),
@@ -34,9 +38,9 @@ terminal_test_projection: fn() -> DevtoolsProjection {
         sequence: 1,
         observed_at: 1234,
         panels: envelope.events(),
-        selection: Val(DevtoolsSelectionFact{panel_id: "build", item_key: "event:revision-a:1:Build:build"}),
-        status: DevtoolsStatusFact{
-            state: JetDevtoolsLifecycleState.Ready,
+        selection: Val(devserver.DevtoolsSelectionFact{panel_id: "build", item_key: "event:revision-a:1:Build:build"}),
+        status: devserver.DevtoolsStatusFact{
+            state: devserver.JetDevtoolsLifecycleState.Ready,
             diagnostic_code: Val("E0001"),
             diagnostic: Val("diagnostic"),
             accepted_revision: Val("revision-a"),
@@ -45,8 +49,8 @@ terminal_test_projection: fn() -> DevtoolsProjection {
             run_output: Val("ok"),
             test_state: Val("passed"),
         },
-        command_capabilities: DevtoolsCommandCapabilities{project_rebuild: false, project_rebuild_reason: Val("terminal host test projection has no rebuild executor")},
-        command_receipts: [JetDevtoolsCommandReceipt]{},
+        command_capabilities: session.DevtoolsCommandCapabilities{project_rebuild: false, project_rebuild_reason: Val("terminal host test projection has no rebuild executor")},
+        command_receipts: [devserver.JetDevtoolsCommandReceipt]{},
         reset: true,
         truncation: false,
     }
@@ -63,12 +67,12 @@ terminal_test_columns: fn(text: String) -> Int {
 
 terminal_test_has_escape: fn(text: String) -> Bool {
     loop byte in text.bytes() {
-        if byte == TERMINAL_ESC { return true }
+        if byte == terminal_host.TERMINAL_ESC { return true }
     }
     false
 }
 
-terminal_test_diff_id: fn(operation: TerminalDiffOperation) -> String {
+terminal_test_diff_id: fn(operation: devserver.TerminalDiffOperation) -> String {
     if operation == {
         .Insert(id, _) -> id
         .Remove(id) -> id
@@ -77,8 +81,8 @@ terminal_test_diff_id: fn(operation: TerminalDiffOperation) -> String {
 }
 
 #Test("sync_projection_preserves_canonical_identity_and_status") {
-    capabilities: TerminalHostCapabilities.new(false, false, true, 32, true, false, TerminalHostAccess{local: true, release: false, read_only: true})
-    ^host: TerminalHost.new(TerminalHostConfig.new(TerminalViewport.new(80, 24), capabilities))
+    capabilities: terminal_host.Capabilities.new(false, false, true, 32, true, false, terminal_host.Access{local: true, release: false, read_only: true})
+    ^host: terminal_host.TerminalHost.new(terminal_host.Config.new(terminal_host.TerminalViewport.new(80, 24), capabilities))
     frame: host.sync_projection(terminal_test_projection(), terminal_test_panel_ids()) !! panic("projection syncs")
     assert_eq(frame.session_id, "session")
     assert_eq(frame.source_id, Val("src/main.jet"))
@@ -88,29 +92,29 @@ terminal_test_diff_id: fn(operation: TerminalDiffOperation) -> String {
     assert_eq(frame.cursor, Val(1))
     assert_eq(frame.observed_at, Val(1234))
     status: frame.status ?? panic("projected status")
-    assert_eq(status.state, JetDevtoolsLifecycleState.Ready)
+    assert_eq(status.state, devserver.JetDevtoolsLifecycleState.Ready)
     assert(host.events.len() > 0)
     event: host.events[0]
     assert_eq(event.observed_at, 1200)
-    assert_eq(event.facts[0].value, Val(TerminalFactValue.Text{value: `{"accepted":true}`}))
+    assert_eq(event.facts[0].value, Val(terminal_host.TerminalFactValue.Text{value: `{"accepted":true}`}))
     assert_eq(host.focus.item_key, Val("event:revision-a:1:Build:build"))
-    assert_eq(host.handle_key(TerminalKey.Character{text: "r"}), TerminalAction.Ignored)
-    loop line in frame.lines { assert(terminal_test_columns(terminal_strip_ansi(line)) <= 32) }
+    assert_eq(host.handle_key(devserver.TerminalKey.Character{text: "r"}), devserver.TerminalAction.Ignored)
+    loop line in frame.lines { assert(terminal_test_columns(terminal_host.terminal_strip_ansi(line)) <= 32) }
 }
 
 #Test("quiet_suppresses_text_without_dropping_typed_tree") {
-    capabilities: TerminalHostCapabilities.new(false, false, true, 20, false, true, TerminalHostAccess.interactive())
-    ^host: TerminalHost.new(TerminalHostConfig.new(TerminalViewport.new(80, 24), capabilities))
+    capabilities: terminal_host.Capabilities.new(false, false, true, 20, false, true, terminal_host.Access.interactive())
+    ^host: terminal_host.TerminalHost.new(terminal_host.Config.new(terminal_host.TerminalViewport.new(80, 24), capabilities))
     frame: host.sync_projection(terminal_test_projection(), terminal_test_panel_ids()) !! panic("projection syncs")
     assert_eq(frame.lines.len(), 0)
-    assert_eq(frame.tree.panel_count, descriptors().len())
+    assert_eq(frame.tree.panel_count, devserver.descriptors().len())
 }
 
 #Test("same_facts_keep_nodes_stable_across_capabilities") {
-    ^plain: TerminalHost.new(TerminalHostConfig.new(TerminalViewport.new(80, 24), TerminalHostCapabilities.plain()))
-    ^color: TerminalHost.new(TerminalHostConfig.new(TerminalViewport.new(80, 24), TerminalHostCapabilities.color()))
-    plain.append_event(terminal_test_event(1, JetDevtoolsPanelID.Build, "Build", "build")) !! panic("plain event")
-    color.append_event(terminal_test_event(1, JetDevtoolsPanelID.Build, "Build", "build")) !! panic("color event")
+    ^plain: terminal_host.TerminalHost.new(terminal_host.Config.new(terminal_host.TerminalViewport.new(80, 24), terminal_host.Capabilities.plain()))
+    ^color: terminal_host.TerminalHost.new(terminal_host.Config.new(terminal_host.TerminalViewport.new(80, 24), terminal_host.Capabilities.color()))
+    plain.append_event(terminal_test_event(1, devserver.JetDevtoolsPanelID.Build, "Build", "build")) !! panic("plain event")
+    color.append_event(terminal_test_event(1, devserver.JetDevtoolsPanelID.Build, "Build", "build")) !! panic("color event")
     plain_frame: plain.render()
     color_frame: color.render()
     assert_eq(plain_frame.tree, color_frame.tree)
@@ -120,18 +124,18 @@ terminal_test_diff_id: fn(operation: TerminalDiffOperation) -> String {
 }
 
 #Test("keyboard_paths_update_explicit_focus_and_return_actions") {
-    ^host: TerminalHost.new(TerminalHostConfig.standard())
-    host.append_event(terminal_test_event(1, JetDevtoolsPanelID.Tests, "Tests", "fails")) !! panic("event")
-    assert_eq(host.handle_key(TerminalKey.Enter), TerminalAction.Inspect{panel_id: "tests", item_key: "event:revision-a:1:Tests:fails"})
-    assert_eq(host.handle_key(TerminalKey.Escape), TerminalAction.ReturnToPanel)
+    ^host: terminal_host.TerminalHost.new(terminal_host.Config.standard())
+    host.append_event(terminal_test_event(1, devserver.JetDevtoolsPanelID.Tests, "Tests", "fails")) !! panic("event")
+    assert_eq(host.handle_key(devserver.TerminalKey.Enter), devserver.TerminalAction.Inspect{panel_id: "tests", item_key: "event:revision-a:1:Tests:fails"})
+    assert_eq(host.handle_key(devserver.TerminalKey.Escape), devserver.TerminalAction.ReturnToPanel)
     assert(host.focus.item_key == None)
 }
 
 #Test("diff_operations_are_ordered_and_bounded") {
-    ^host: TerminalHost.new(TerminalHostConfig.standard())
-    host.append_event(terminal_test_event(1, JetDevtoolsPanelID.Build, "Build", "one")) !! panic("first event")
+    ^host: terminal_host.TerminalHost.new(terminal_host.Config.standard())
+    host.append_event(terminal_test_event(1, devserver.JetDevtoolsPanelID.Build, "Build", "one")) !! panic("first event")
     first: host.render()
-    host.append_event(terminal_test_event(2, JetDevtoolsPanelID.Jobs, "Jobs", "two")) !! panic("second event")
+    host.append_event(terminal_test_event(2, devserver.JetDevtoolsPanelID.Jobs, "Jobs", "two")) !! panic("second event")
     second: host.render()
     diff: second.diff(first)
     assert(!diff.is_empty())

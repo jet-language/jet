@@ -3,102 +3,90 @@
 // Inference is deliberately the only owner of substitutions for callable and
 // nominal generic checking. Callers retain the resulting evidence rather than
 // guessing whether a bound was checked.
-use jet_foundation.[
-    ast_name_text,
-    NameTable,
-    ModuleID,
-    Span,
-    TGenericParam,
-    Type,
-    TypeParam,
-    module_none,
-    type_identity_equal,
-    TypeID,
-    Interner,
-    InternerDelta,
-    types_syntax,
-]
+use names: jet_foundation.names
+use foundation: jet_foundation.common
 
-SemaInferenceTypeParam: struct {
+shared3: module {
+InferenceTypeParam: struct {
     name: String,
     bounds: [String],
-    span: Span,
+    span: foundation.Span,
     identity_key: String,
     // The declaring module, where `bounds` name their traits (none: the
     // caller's own declaration or a Core signature's unbounded parameter).
-    bound_module: ModuleID,
+    bound_module: names.ModuleID,
 }
 
-SemaInferenceBinding: struct {
+InferenceBinding: struct {
     name: String,
-    ty: TypeID,
+    ty: foundation.TypeID,
     source: String,
 }
 
-SemaInferenceConflict: struct {
+InferenceConflict: struct {
     param: String,
-    first: TypeID,
+    first: foundation.TypeID,
     first_source: String,
-    second: TypeID,
+    second: foundation.TypeID,
     second_source: String,
 }
 
-SemaInferenceBoundEvidence: struct {
+InferenceBoundEvidence: struct {
     param: String,
-    actual: TypeID,
+    actual: foundation.TypeID,
     bound: String,
     satisfied: Bool,
-    source: Span,
+    source: foundation.Span,
 }
 
 // The registration graph is not part of the context: solver entry points take
 // it as a read parameter, so building a context never copies the graph.
-SemaInferenceContext: struct {
-    caller_module_identity: ModuleID,
+InferenceContext: struct {
+    caller_module_identity: names.ModuleID,
     caller_package_identity: String,
-    type_params: [SemaInferenceTypeParam],
-    lexical_generic_params: [TGenericParam],
-    expected: TypeID,
+    type_params: [InferenceTypeParam],
+    lexical_generic_params: [foundation.TGenericParam],
+    expected: foundation.TypeID,
 }
 
-SemaInferenceResult: struct {
-    substitutions: [SemaInferenceBinding],
-    type_args: [TypeID],
-    parameters: [TypeID],
-    return_type: TypeID,
-    evidence: [SemaInferenceBoundEvidence],
+InferenceResult: struct {
+    substitutions: [InferenceBinding],
+    type_args: [foundation.TypeID],
+    parameters: [foundation.TypeID],
+    return_type: foundation.TypeID,
+    evidence: [InferenceBoundEvidence],
     complete: Bool,
     compatible: Bool,
 }
 
-sema_inference_type_params: fn(ast_names: NameTable, parameters: [TypeParam], bound_module: ModuleID{module_none()}) -> [SemaInferenceTypeParam] {
-    result: [loop parameter in parameters { SemaInferenceTypeParam{name: ast_name_text(ast_names, parameter.name), bounds: parameter.bounds.copy(), span: parameter.name_span, identity_key: "", bound_module: bound_module} }]
+inference_type_params: fn(ast_names: names.NameTable, parameters: [foundation.TypeParam], bound_module: names.ModuleID{names.module_none()}) -> [InferenceTypeParam] {
+    result: [loop parameter in parameters { InferenceTypeParam{name: names.ast_name_text(ast_names, parameter.name), bounds: parameter.bounds.copy(), span: parameter.name_span, identity_key: "", bound_module: bound_module} }]
     result
 }
 
-sema_inference_registration_params: fn(parameters: [SemaRegistrationGenericParam]) -> [SemaInferenceTypeParam] {
-    result: [loop parameter in parameters { SemaInferenceTypeParam{name: parameter.name.copy(), bounds: parameter.bounds.copy(), span: parameter.span, identity_key: parameter.identity_key.copy(), bound_module: parameter.module_identity} }]
+inference_registration_params: fn(parameters: [RegistrationGenericParam]) -> [InferenceTypeParam] {
+    result: [loop parameter in parameters { InferenceTypeParam{name: parameter.name.copy(), bounds: parameter.bounds.copy(), span: parameter.span, identity_key: parameter.identity_key.copy(), bound_module: parameter.module_identity} }]
     result
 }
 
-sema_inference_bindings_for_type_args: fn(parameters: [SemaInferenceTypeParam], type_args: [TypeID]) -> [SemaInferenceBinding] {
-    if parameters.len() != type_args.len() { return [SemaInferenceBinding]{} }
-    result: [loop (index, parameter) in parameters { SemaInferenceBinding{name: parameter.name.copy(), ty: type_args[index], source: "explicit type argument"} }]
+inference_bindings_for_type_args: fn(parameters: [InferenceTypeParam], type_args: [foundation.TypeID]) -> [InferenceBinding] {
+    if parameters.len() != type_args.len() { return [InferenceBinding]{} }
+    result: [loop (index, parameter) in parameters { InferenceBinding{name: parameter.name.copy(), ty: type_args[index], source: "explicit type argument"} }]
     result
 }
 
-sema_inference_context: fn(caller_module_identity: ModuleID, caller_package_identity: String, type_params: [SemaInferenceTypeParam], lexical_generic_params: [TGenericParam], expected: TypeID) -> SemaInferenceContext {
-    SemaInferenceContext{caller_module_identity: caller_module_identity, caller_package_identity: caller_package_identity.copy(), type_params: type_params.copy(), lexical_generic_params: lexical_generic_params.copy(), expected: expected}
+inference_context2: fn(caller_module_identity: names.ModuleID, caller_package_identity: String, type_params: [InferenceTypeParam], lexical_generic_params: [foundation.TGenericParam], expected: foundation.TypeID) -> InferenceContext {
+    InferenceContext{caller_module_identity: caller_module_identity, caller_package_identity: caller_package_identity.copy(), type_params: type_params.copy(), lexical_generic_params: lexical_generic_params.copy(), expected: expected}
 }
 
-sema_inference_binding_at: fn(bindings: [SemaInferenceBinding], name: String) -> SemaInferenceBinding? {
+inference_binding_at: fn(bindings: [InferenceBinding], name: String) -> InferenceBinding? {
     loop binding in bindings {
         if binding.name == name { return Val(binding.copy()) }
     }
     None
 }
 
-sema_inference_bounds_checked: fn(type_table: Interner, type_delta: [InternerDelta], parameters: [SemaInferenceTypeParam], evidence: [SemaInferenceBoundEvidence], substitutions: [SemaInferenceBinding]) -> Bool {
+inference_bounds_checked: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], parameters: [InferenceTypeParam], evidence: [InferenceBoundEvidence], substitutions: [InferenceBinding]) -> Bool {
     ^required_count: 0
     loop parameter in parameters {
         loop bound in parameter.bounds {
@@ -107,11 +95,11 @@ sema_inference_bounds_checked: fn(type_table: Interner, type_delta: [InternerDel
             loop row in evidence {
                 if row.param == parameter.name && row.bound == bound {
                     found = row.satisfied
-                    expected: sema_inference_binding_at(substitutions, parameter.name)
+                    expected: inference_binding_at(substitutions, parameter.name)
                     if expected == {
                         .Val(binding) -> {
                             // A result binding is already resolved (sema_inference_declared_bindings).
-                            if !type_identity_equal(types_syntax(type_table, type_delta, row.actual), types_syntax(type_table, type_delta, binding.ty)) { found = false }
+                            if !foundation.type_identity_equal(foundation.types_syntax(type_table, type_delta, row.actual), foundation.types_syntax(type_table, type_delta, binding.ty)) { found = false }
                         }
                         .None -> { found = false }
                     }
@@ -133,4 +121,5 @@ sema_inference_bounds_checked: fn(type_table: Interner, type_delta: [InternerDel
         if !parameter_found { return false }
     }
     true
+}
 }

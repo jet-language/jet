@@ -579,7 +579,11 @@ AppRoutingFinding: struct {
 }
 
 priv app_routing_is_screen_call: fn(call: AppRoutingSettledCall) -> Bool {
-    call.method == "screen" || call.method == "__screen" || call.callee.ends_with(".screen") || call.callee.ends_with(".__screen")
+    // A recorded method with the same name on another type is not a route.
+    if call.callee == {
+        "app.App.screen" | "method:app.App.screen" | "app.App.__screen" | "method:app.App.__screen" -> true
+        else -> false
+    }
 }
 
 priv app_routing_is_address_call: fn(call: AppRoutingSettledCall) -> Bool {
@@ -628,6 +632,10 @@ priv app_routing_endpoint_marker: fn(name: String) -> String? {
 /// Pure settled validator for cross-route diagnostics (E2805, E2810, E2814,
 /// E2819, E2820, E2821) over extracted types and functions.
 app_routing_findings: fn(types: [AppRoutingSettledType], functions: [AppRoutingSettledFunction]) -> [AppRoutingFinding] {
+    app_routing_package_findings(types, functions, false)
+}
+
+priv app_routing_package_findings: fn(types: [AppRoutingSettledType], functions: [AppRoutingSettledFunction], entry_package: Bool) -> [AppRoutingFinding] {
     ^findings: [AppRoutingFinding]{}
 
     // 1. Validate #App.* markers on service methods (E2819, E2814, E2805).
@@ -708,6 +716,18 @@ app_routing_findings: fn(types: [AppRoutingSettledType], functions: [AppRoutingS
         loop (call_index, call) in function.recorded {
             if app_routing_is_screen_call(call) {
                 if app_routing_state_key_of_call(call) == .Val(state_key) {
+                    if entry_package {
+                        findings.push(AppRoutingFinding{
+                            code: "E2825",
+                            fn_index: function.index,
+                            call_index: call_index,
+                            type_index: -1,
+                            method_index: -1,
+                            primary: routing_type_leaf(state_key),
+                            secondary: "",
+                            tertiary: "",
+                        })
+                    }
                     if opened_screens.get(state_key) != None {
                         findings.push(AppRoutingFinding{
                             code: "E2820",
@@ -884,6 +904,26 @@ priv app_routing_extract_functions: fn(functions: [FunctionInfo]) -> [AppRouting
     out
 }
 
+priv AppScreenInEntryPackageDiag: struct {
+    state: String,
+
+    impl Diagnostic {
+        code: "E2825",
+
+        what: fn(self) -> String {
+            "The `.screen` for `{self.state}` is in an entry package, one an output names."
+        }
+
+        why: fn(self) -> String {
+            "Every output of an app (the web, the desktop and each phone) serves the one graph the shared package builds, and a push's `open:`, a mail link and an app link resolve through that graph's one route set, so a screen only an entry package adds has no address in the others."
+        }
+
+        fix: fn(self) -> String {
+            "Move the `.screen` for `{self.state}` into the package that builds the app graph with `app.new(…)`, and have the entry package only serve that graph."
+        }
+    }
+}
+
 priv AppStateWithoutScreenDiag: struct {
     state: String,
 
@@ -1000,17 +1040,36 @@ priv AppInvalidRouteDiag: struct {
     }
 }
 
+// The settled round contains only the root package's functions. A shared
+// graph can have a main module too: require an actual output entry.
+priv app_routing_has_output_entry: fn(functions: [AppRoutingSettledFunction]) -> Bool {
+    loop function in functions {
+        loop call in function.recorded {
+            if !app_routing_is_screen_call(call) { skip }
+            model: compiler.package() !! return false
+            loop output in model.outputs() {
+                if output.entry() != None { return true }
+            }
+            return false
+        }
+    }
+    false
+}
+
 /// Validates settled cross-route invariants (E2820 duplicate screen state,
-/// E2821 address taken of a state with no registered screen) across
-/// `round.types` and `round.functions`. Declaration- and call-site checks
+/// E2821 address without a screen, E2825 screen in an output entry package).
+/// Declaration- and call-site checks
 /// (E2814, E2819, E2805, E2810) already fire at their source markers/calls.
 #On(compiler.settled) priv app_routing_validate_settled: fn(round: compiler.Round) -> [CompilerRejection] {
     ^found: [CompilerRejection]{}
     if round.functions.len() == 0 && round.types.len() == 0 { return found }
     settled_types: app_routing_extract_types(round.types)
     settled_fns: app_routing_extract_functions(round.functions)
-    loop issue in app_routing_findings(settled_types, settled_fns) {
+    loop issue in app_routing_package_findings(settled_types, settled_fns, app_routing_has_output_entry(settled_fns)) {
         if issue.code == {
+            "E2825" -> {
+                found.push(reject(AppScreenInEntryPackageDiag{state: issue.primary.copy()}, at: round.functions[issue.fn_index].recorded[issue.call_index].name))
+            }
             "E2821" -> {
                 if issue.fn_index >= 0 && issue.call_index >= 0 {
                     found.push(reject(AppStateWithoutScreenDiag{state: issue.primary.copy()}, at: round.functions[issue.fn_index].recorded[issue.call_index]))
@@ -3115,8 +3174,8 @@ priv web_graph_project_round: fn(round: compiler.Round, mode: String) -> String 
                 start: 10,
             },
             AppRoutingSettledCall{
-                callee: "app.App.screen",
-                method: "screen",
+                callee: "method:app.App.__screen",
+                method: "__screen",
                 type_args: [String]{"main.OrderScreen"},
                 arg_texts: [String]{"\"/dup/:id\"", "order_view"},
                 arg_types: [String]{"String", "Fn"},
@@ -3173,7 +3232,15 @@ priv web_graph_project_round: fn(round: compiler.Round, mode: String) -> String 
     assert(codes.contains("E2820"))
     assert(codes.contains("E2810"))
     assert(codes.contains("E2821"))
+    assert(!codes.contains("E2825"))
     assert_eq(findings.len(), 6)
+
+    entry_findings: app_routing_package_findings([AppRoutingSettledType]{}, [AppRoutingSettledFunction]{entry_fn}, true)
+    screens: [loop f in entry_findings if f.code == "E2825" { f }]
+    assert_eq(screens.len(), 2)
+    assert_eq(screens[0].primary, "OrderScreen")
+    assert_eq(screens[0].call_index, 0)
+    assert_eq(screens[1].call_index, 1)
 }
 
 #Test("web-graph JSON builder emits canonical web_app JSON, route table JSON, and text lines") {

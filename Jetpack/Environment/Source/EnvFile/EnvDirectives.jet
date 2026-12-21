@@ -16,19 +16,14 @@
 // The env file stays the declarative front door: add and remove edit this
 // file, never a hidden install database.
 use {
-    jetpack_foundation.[
-        ENV_FILE,
-        JETPACK_PROMPT_LABEL,
-        PACK_DIRECTIVE_PACKAGES,
-        PACK_DIRECTIVE_PROMPT,
-        PACK_DIRECTIVE_SOURCE,
-        REF_PROVIDER_AT,
-        REF_SOURCE_JETPACK,
-        REF_SOURCE_NIXPKGS,
-    ]
-    jet_env_model.[env_file_all_call_args, env_file_list_arg, env_file_quoted_strings, env_file_string_arg]
-    jet_pkg_model.[NamedSourceDecl, ProviderKind, ProviderRef, SourceTable, pkg_is_bare_path]
+    syntax_registry: jetpack_foundation.syntax_registry
+    env_directive_scan: jet_env_model.env_directive_scan
+    ref_spec: jet_pkg_model.ref_spec
     files: core.files
+}
+use {
+    environment_error
+    shared3: jet_pkg_model.shared3
 }
 
 // A named source declaration: `pkg.source("<name>", "<upstream>" [, "<via>"])`.
@@ -59,31 +54,31 @@ EnvFile: struct {
     }
 
     // The prompt label, defaulting to `jetpack`.
-    prompt_label: fn(self) -> String { self.prompt.copy() ?? JETPACK_PROMPT_LABEL }
+    prompt_label: fn(self) -> String { self.prompt.copy() ?? syntax_registry.JETPACK_PROMPT_LABEL }
 
     // The default source label, defaulting to canonical `jetpack`.
     source_label: fn(self) -> String {
-        source: self.default_source ?? return REF_SOURCE_JETPACK
+        source: self.default_source ?? return syntax_registry.REF_SOURCE_JETPACK
         env_file_published_source(source)
     }
 
     // The named-source resolution table for this env.
-    source_table: fn(self) -> SourceTable {
-        ^decls: [NamedSourceDecl]{}
+    source_table: fn(self) -> ref_spec.SourceTable {
+        ^decls: [ref_spec.NamedSourceDecl]{}
         loop source in self.named {
             via: if source.via == {
-                .Val(name) -> ProviderKind.parse(name)
-                .None -> ProviderKind.Nix
+                .Val(name) -> shared3.ProviderKind.parse(name)
+                .None -> shared3.ProviderKind.Nix
             }
-            upstream: if ProviderRef.classify(source.upstream) == {
+            upstream: if ref_spec.ProviderRef.classify(source.upstream) == {
                 .Ok(provider_ref) -> provider_ref.upstream()
                 .Err(_) -> source.upstream.copy()
             }
-            decls.push(NamedSourceDecl{name: source.name.copy(), upstream: upstream, via: via})
+            decls.push(ref_spec.NamedSourceDecl{name: source.name.copy(), upstream: upstream, via: via})
         }
-        ^table: SourceTable.from_decls(decls)
+        ^table: ref_spec.SourceTable.from_decls(decls)
         loop source in self.named {
-            if ProviderRef.classify(source.upstream) == .Ok(provider_ref) {
+            if ref_spec.ProviderRef.classify(source.upstream) == .Ok(provider_ref) {
                 table.set_channel_metadata(source.name, provider_ref.policy, provider_ref.raw)
             }
         }
@@ -94,8 +89,8 @@ EnvFile: struct {
     // source pass through; bare entries take the default.
     entry_ref: fn(self, raw: String) -> String {
         entry: raw.trim()
-        if entry.contains(REF_PROVIDER_AT) || pkg_is_bare_path(entry.copy()) { return entry.copy() }
-        "{entry}{REF_PROVIDER_AT}{self.source_label()}"
+        if entry.contains(syntax_registry.REF_PROVIDER_AT) || ref_spec.pkg_is_bare_path(entry.copy()) { return entry.copy() }
+        "{entry}{syntax_registry.REF_PROVIDER_AT}{self.source_label()}"
     }
 
     // The canonical refs this env declares.
@@ -123,11 +118,11 @@ EnvFile: struct {
         loop package in self.packages { quoted.push(env_file_quote_jet_string(package)) }
         lines.push("        pkg.packages([{quoted.join(", ")}])")
         lines.push("        pkg.prompt({prompt})")
-        "// {ENV_FILE} — a Jetpack project environment\nuse pkg: jetpack\n\nshell: fn() -> [Dyn] {{\n    return [\n{lines.join(",\n")}\n    ]\n}}\n"
+        "// {syntax_registry.ENV_FILE} — a Jetpack project environment\nuse pkg: jetpack\n\nshell: fn() -> [Dyn] {{\n    return [\n{lines.join(",\n")}\n    ]\n}}\n"
     }
 
     // Path to the env file in a project dir.
-    path_in: fn(dir: String) -> String { files.join(dir, ENV_FILE) }
+    path_in: fn(dir: String) -> String { files.join(dir, syntax_registry.ENV_FILE) }
 
     // Load and parse the env file in `dir`, if present.
     load: fn(dir: String) -[FS]> EnvFile? {
@@ -140,8 +135,8 @@ EnvFile: struct {
     // the default source, two or three declare a named source.
     parse: fn(text: String) -> EnvFile {
         ^file: EnvFile.empty()
-        loop call in env_file_all_call_args(text, PACK_DIRECTIVE_SOURCE) {
-            args: env_file_quoted_strings(call)
+        loop call in env_directive_scan.env_file_all_call_args(text, syntax_registry.PACK_DIRECTIVE_SOURCE) {
+            args: env_directive_scan.env_file_quoted_strings(call)
             if args.len() == {
                 0 -> {}
                 1 -> file.default_source = Val(env_file_published_source(args[0]))
@@ -151,19 +146,19 @@ EnvFile: struct {
                 }
             }
         }
-        loop package in env_file_list_arg(text, PACK_DIRECTIVE_PACKAGES) {
+        loop package in env_directive_scan.env_file_list_arg(text, syntax_registry.PACK_DIRECTIVE_PACKAGES) {
             file.packages.push(package.trim())
         }
-        file.prompt = env_file_string_arg(text, PACK_DIRECTIVE_PROMPT)
+        file.prompt = env_directive_scan.env_file_string_arg(text, syntax_registry.PACK_DIRECTIVE_PROMPT)
         file
     }
 
     // Add a package (from a classified ref) to the env file in `dir`,
     // creating the file if absent. Idempotent.
-    add: fn(dir: String, spec: RefSpec) -[FS]> EnvFile EnvironmentError! {
+    add: fn(dir: String, spec: ref_spec.RefSpec) -[FS]> EnvFile environment_error.EnvironmentError! {
         ^file: EnvFile.load(dir) ?? EnvFile.empty()
         // A built-in ref with no default yet becomes the default source.
-        if file.default_source == None && RefSource.is_builtin(spec.source.label()) {
+        if file.default_source == None && shared3.RefSource.is_builtin(spec.source.label()) {
             file.default_source = Val(env_file_published_source(spec.source.label()))
         }
         entry: file.entry_for(spec)
@@ -177,9 +172,9 @@ EnvFile: struct {
 
     // Remove a package from the env file in `dir`. Matches on the resolved
     // ref, so it works whether the entry was stored bare or with its source.
-    remove: fn(dir: String, spec: RefSpec) -[FS]> {file: EnvFile, removed: Bool} EnvironmentError! {
+    remove: fn(dir: String, spec: ref_spec.RefSpec) -[FS]> {file: EnvFile, removed: Bool} environment_error.EnvironmentError! {
         ^file: EnvFile.load(dir) ?? EnvFile.empty()
-        target: "{spec.package}{REF_PROVIDER_AT}{spec.source.label()}"
+        target: "{spec.package}{syntax_registry.REF_PROVIDER_AT}{spec.source.label()}"
         before: file.packages.len()
         ^keep_value: [String]{}
         loop entry in file.packages {
@@ -193,20 +188,20 @@ EnvFile: struct {
 
     // How a ref is stored as a package entry: bare when it matches the
     // default source, otherwise `package@source` so the source survives.
-    entry_for: fn(self, spec: RefSpec) -> String {
+    entry_for: fn(self, spec: ref_spec.RefSpec) -> String {
         source: env_file_published_source(spec.source.label())
         is_default: if spec.source == {
             .Named(_) -> false
             .Jetpack | .Nixpkgs | .Github | .Path | .Cran | .LuaRocks | .RubyGems | .Cpan | .Packagist | .JetRegistry | .Npm | .Cargo | .PyPI | .SwiftPM | .Releases | .Maven | .NuGet | .Conan | .Vcpkg | .Homebrew | .Binary -> source == self.source_label()
         }
         if is_default { return spec.package.copy() }
-        "{spec.package}{REF_PROVIDER_AT}{source}"
+        "{spec.package}{syntax_registry.REF_PROVIDER_AT}{source}"
     }
 }
 
 // The legacy `nixpkgs` token is published as canonical `jetpack`.
 env_file_published_source: fn(source: String) -> String {
-    if source == REF_SOURCE_NIXPKGS { return REF_SOURCE_JETPACK }
+    if source == syntax_registry.REF_SOURCE_NIXPKGS { return syntax_registry.REF_SOURCE_JETPACK }
     source.copy()
 }
 

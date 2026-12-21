@@ -138,21 +138,23 @@ name_slot: fn(table: NameTable, hash: Int, bytes: [U8], start: Int, end: Int) ->
     slot
 }
 
-// Zero-allocation slot probe for a String `text` whose `name_text_hash` is `hash`.
+// Return the id on a hit, or -slot-1 for insertion. Neither caller has to
+// reload the slot. The supplied hash is already a 30-bit name_text_hash.
 name_slot_text: fn(table: NameTable, hash: Int, text: String) -> Int {
     mask: table.mask
-    hash_tag: hash & 0x3fffffff
+    // String equality checks byte lengths before the bytes (jet_rt_string_eq).
+    // text.len() counts scalars and text.bytes() would allocate a list.
     ^slot: hash & mask
     loop {
         entry: table.slots[slot]
         if entry == 0 { break }
-        if (entry >> 32) == hash_tag {
+        if (entry >> 32) == hash {
             id: (entry & 0xffffffff) - 1
-            if table.texts[id] == text { return slot }
+            if table.texts[id] == text { return id }
         }
         slot = (slot + 1) & mask
     }
-    slot
+    -slot - 1
 }
 
 // Gives `bytes[start..<end]` (hash `hash`), whose String is `text`, the
@@ -182,17 +184,15 @@ name_text_hash: fn(text: String) -> Int { Int{text.hash() & U64{0x3fffffff}} }
 
 // The id of `text` when the table holds it; never interns.
 name_find: fn(table: NameTable, text: String) -> Name? {
-    if table.texts.len() <= 1 { return if text == "" { Val(name_empty()) } else { None } }
+    if table.texts.len() <= 1 { return if text.is_empty() { Val(name_empty()) } else { None } }
     name_find_hashed(table, text, name_text_hash(text))
 }
 
 // The id of `text` (whose `name_text_hash` is `hash`) when the table holds it.
 name_find_hashed: fn(table: NameTable, text: String, hash: Int) -> Name? {
-    if table.texts.len() <= 1 { return if text == "" { Val(name_empty()) } else { None } }
-    slot: name_slot_text(table, hash, text)
-    entry: table.slots[slot]
-    if entry == 0 { return None }
-    Val(Name{id: U32{(entry & 0xffffffff) - 1}})
+    id: name_slot_text(table, hash, text)
+    if id < 0 { return None }
+    Val(Name{id: U32{id}})
 }
 
 // The id of `bytes[start..<end]` when the table holds that spelling; never
@@ -209,11 +209,10 @@ name_intern: fn(table: ^NameTable, text: String) -> Name {
 }
 
 name_intern_hashed: fn(table: ^NameTable, text: String, hash: Int) -> Name {
-    slot: name_slot_text(table, hash, text)
-    entry: table.slots[slot]
-    if entry != 0 { return Name{id: U32{(entry & 0xffffffff) - 1}} }
+    id: name_slot_text(table, hash, text)
+    if id >= 0 { return Name{id: U32{id}} }
     bytes: text.bytes()
-    name_insert(^table, slot, hash, bytes, 0, bytes.len(), String.from_bytes(bytes) !! panic("name_intern_hashed: the bytes of a String are UTF-8"))
+    name_insert(^table, -id - 1, hash, bytes, 0, bytes.len(), text.copy())
 }
 
 // The slot of the name pair `first`, `second`: each part's id in `table`,
@@ -322,11 +321,11 @@ name_pool_fold: fn(shared: ^NameTable, own: NameTable) {
 // against the compilation `NameTable` only where a `String` is needed.
 ast_name_text: fn(names: NameTable, name: Name) -> String { name_text(names, name) }
 
-// Whether `name` in `names` spells `text`: `name_find` plus an id compare,
-// with no allocation.
+// A known AST id needs neither a second hash nor a probe for the literal.
+// A worker-local id outside this table is not a match.
 ast_name_is: fn(names: NameTable, name: Name, text: String) -> Bool {
-    found: name_find(names, text) ?? return false
-    found == name
+    row: name_index(name)
+    row < names.texts.len() && names.texts[row] == text
 }
 
 // The read-only match of a unit-local `NameTable` against a frozen compilation
@@ -1090,12 +1089,13 @@ priv name_intern_prelude_literals: fn(table: ^NameTable) {
     "groupable", "$groupable", "Task", "group", "stack", "symbol",
     "Raw",
     "Startup", "order", "if_linked",
+    "Operation timed out.",
     }) {
         _: name_intern(^table, lit)
     }
 }
 
-NAME_WELL_KNOWN_COUNT: 1397
+NAME_WELL_KNOWN_COUNT: 1398
 
 // Adds every spelling of `from` from id `first` on that `into` lacks, in
 // `from`'s id order, and returns each such id's id in `into`, by id - first:

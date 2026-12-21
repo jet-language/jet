@@ -1,0 +1,596 @@
+// Close controls for the `Ok` payload of a Result whose payload closes and
+// has no drop. Both cases build this checked program through
+// build_mod.program2, with stop points on and no stops receipt, and differ
+// only in how `run` hands the payload on:
+//
+//     #Error
+//     Gone: enum { Lost }
+//
+//     Resource: struct {
+//         id: Bool,
+//
+//         impl Close {
+//             close: fn(^^self) { print(1) }
+//         }
+//     }
+//
+//     look: fn(res: Resource) { print(2) }
+//     keep: fn(res: ^^Resource) { look(res) }
+//
+//     run: fn(r: ^^Resource Gone!) {
+//         if r == .Ok(res) { look(res) }      // read-only payload
+//         if r == .Ok(res) { keep(^^res) }    // explicit take
+//     }
+//
+//     drive: fn() { run(Ok(Resource{id: true})) }
+//
+// Close runs through Call instructions into the close glue (BuildOwn.jet
+// ir_close_glue) and never through IROp.Drop, so every check below counts
+// the calls that can reach Resource.close and ignores drops. Resource has no
+// drop, so a take changes no drop at all.
+//
+// - Read-only: `look` closes nothing. `run` closes Resource only through the
+//   Result's close glue, once on its straight path, at r's scope end after
+//   the Ok branch ends, gated by r's armed word, which nothing disarms.
+// - Explicit take: `keep` closes its parameter once on its straight path,
+//   after its body reads it. In `run` the Ok branch sets the payload's part
+//   bit in r's armed word before calling keep, and r's scope-end close is a
+//   partial close whose every call that can reach Resource.close runs only
+//   while that bit is clear. So on the Ok path Resource closes once, in keep,
+//   before the Ok branch ends.
+use {
+    body_mod: jet_foundation.body
+    build_mod: jet_ir.build_mod
+    declarations_mod: jet_foundation.declarations_mod
+    foundation: jet_foundation.common
+    lint: jet_ir.lint
+    names: jet_foundation.names
+    shared3: jet_ir.shared3
+    shared3_mod: jet_sema.shared3
+    threads: jet_foundation.threads
+    types_mod: jet_foundation.types
+}
+
+RXCLOSE_RESOURCE: "type:demo.Resource"
+
+RXCLOSE_GONE: "type:demo.Gone"
+
+RXCLOSE_CLOSE_TRAIT: "trait:core.prelude.Close"
+
+RXCLOSE_METHOD: "function:demo.Resource.close"
+
+RXCLOSE_LOOK: "function:demo.look"
+
+RXCLOSE_KEEP: "function:demo.keep"
+
+RXCLOSE_RUN: "function:demo.run"
+
+RXCLOSE_DRIVE: "function:demo.drive"
+
+// No stops receipt: every runtime route polls.
+priv rxclose_checks: fn() -> shared3.Checks {
+    shared3.Checks{modules: [U32:Bool]{}, backtrace: build_mod.Backtrace.Off, keep: false}
+}
+
+priv rxclose_node: fn(tree: ^foundation.Tree, kind: foundation.NodeKind, ty: foundation.TypeID, span: foundation.Span) -> Int {
+    id: tree.nodes.len() + 1
+    body_mod.push_node(^tree, body_mod.Node{id: id, kind: kind.copy(), span: span})
+    tree.expr_types.push(foundation.TExprType{id: id, ty: ty})
+    id
+}
+
+// Adds `stmt` to `tree`; returns its statement index.
+priv rxclose_stmt: fn(tree: ^foundation.Tree, stmt: foundation.StmtKind) -> Int {
+    at: tree.stmts.len()
+    body_mod.push_stmt(^tree, stmt.copy())
+    at
+}
+
+// `print(value)` as a statement of `tree`.
+priv rxclose_print: fn(tree: ^foundation.Tree, value: Int, span: foundation.Span) -> Int {
+    number: rxclose_node(^tree, foundation.NodeKind.IntLit{value: value, width: None}, foundation.TYPE_ID_INT, span)
+    printed: rxclose_node(^tree, foundation.NodeKind.Print{value: number}, foundation.TYPE_ID_UNIT, span)
+    rxclose_stmt(^tree, foundation.StmtKind.ExprStmt{value: printed, span: span})
+}
+
+// A call argument: `borrow` for a read parameter, else handed to a take
+// parameter.
+priv rxclose_arg: fn(value: Int, borrow: Bool) -> foundation.CallArg2 {
+    foundation.CallArg2{value: value, template_items: [foundation.SymbolID]{}, borrow: borrow, mut_borrow: false, fn_coerce: None, widen_to_vec: false, widen_to_union: foundation.type_none(), box_as_trait: foundation.type_none(), label: None, spread: false}
+}
+
+priv rxclose_param: fn(name: String, ty: foundation.TypeID, convention: foundation.AccessConvention, span: foundation.Span) -> body_mod.Parameter {
+    body_mod.Parameter{local: foundation.user_local(name, span, ty), name: name.copy(), span: span, ty: ty, convention: convention, public_label: name.copy(), zone: foundation.ParamZone.Either, default: None, variadic: false}
+}
+
+priv rxclose_fn: fn(name: String, key: String, params: [body_mod.Parameter], body: [Int], tree: foundation.Tree, kind: foundation.TFuncKind) -> foundation.FnBody {
+    foundation.FnBody{
+        name: name.copy(),
+        module_name: "demo",
+        module_identity: names.module_none(),
+        key: key.copy(),
+        source_file: "demo.jet",
+        source_span: foundation.Span{start: 0, end: 1},
+        failure_carrier: foundation.TFailureCarrier.Infallible,
+        effects: foundation.TEffectFacts{direct: [String]{}, solved: [String]{}, call_edges: [String]{}, maximal: false, direct_spans: [declarations_mod.TEffectSpan]{}},
+        web_bucket: None,
+        web_marker: None,
+        visibility: foundation.NameVisibility.Public,
+        foreign: None,
+        params: params.copy(),
+        web_param_reconstructions: [foundation.TWebParamReconstruction]{},
+        ret: foundation.type_none(),
+        return_view_provenance: None,
+        generic_params: [foundation.TGenericParam]{},
+        is_main: false,
+        line: 1,
+        synthetic: false,
+        is_unsafe: false,
+        unsafe_gate: None,
+        is_pure: false,
+        memo_bound: None,
+        memo_unbounded: false,
+        is_reactive: false,
+        reactive_upgrades: [String]{},
+        is_inline: false,
+        is_inline_always: false,
+        is_scalar: false,
+        kernel_proof: None,
+        uses_stack_sentry: false,
+        body: body.copy(),
+        kind: kind.copy(),
+        tree: tree.copy(),
+    }
+}
+
+// The checked program of the header, entered at `drive`. `run` takes the
+// payload (`keep(^^res)`) when `take`, else only reads it (`look(res)`).
+priv rxclose_build: fn(take: Bool) -> shared3.Result2 {
+    span: foundation.Span{start: 0, end: 1}
+    ^symbols: types_mod.symbol_table()
+    ^decls: types_mod.DeclTable{}
+    ^types: foundation.interner()
+
+    resource_ty: foundation.type_intern_syntax(^types, foundation.Type.Named{name: RXCLOSE_RESOURCE.copy()})
+    result_ty: foundation.type_intern_syntax(^types, foundation.Type.Result{ok: foundation.Type.Named{name: RXCLOSE_RESOURCE.copy()}, err: foundation.Type.Named{name: RXCLOSE_GONE.copy()}})
+
+    resource_sym: types_mod.symbol_intern(^symbols, RXCLOSE_RESOURCE)
+    gone_sym: types_mod.symbol_intern(^symbols, RXCLOSE_GONE)
+    close_trait_sym: types_mod.symbol_intern(^symbols, RXCLOSE_CLOSE_TRAIT)
+    method_sym: types_mod.symbol_intern(^symbols, RXCLOSE_METHOD)
+    look_sym: types_mod.symbol_intern(^symbols, RXCLOSE_LOOK)
+    keep_sym: types_mod.symbol_intern(^symbols, RXCLOSE_KEEP)
+    run_sym: types_mod.symbol_intern(^symbols, RXCLOSE_RUN)
+    drive_sym: types_mod.symbol_intern(^symbols, RXCLOSE_DRIVE)
+    _: types_mod.decl_table_add(^decls, types_mod.Symbol{id: resource_sym, kind: types_mod.SymbolKind.Type, name: "Resource", module_identity: names.module_none(), owner: None, span: span, visibility: 0})
+    _: types_mod.decl_table_add(^decls, types_mod.Symbol{id: gone_sym, kind: types_mod.SymbolKind.Type, name: "Gone", module_identity: names.module_none(), owner: None, span: span, visibility: 0})
+    _: types_mod.decl_table_add(^decls, types_mod.Symbol{id: close_trait_sym, kind: types_mod.SymbolKind.Trait, name: "Close", module_identity: names.module_none(), owner: None, span: span, visibility: 0})
+    _: types_mod.decl_table_add(^decls, types_mod.Symbol{id: method_sym, kind: types_mod.SymbolKind.Function, name: "close", module_identity: names.module_none(), owner: Val(RXCLOSE_RESOURCE.copy()), span: span, visibility: 0})
+    look_decl: types_mod.decl_table_add(^decls, types_mod.Symbol{id: look_sym, kind: types_mod.SymbolKind.Function, name: "look", module_identity: names.module_none(), owner: None, span: span, visibility: 0})
+    keep_decl: types_mod.decl_table_add(^decls, types_mod.Symbol{id: keep_sym, kind: types_mod.SymbolKind.Function, name: "keep", module_identity: names.module_none(), owner: None, span: span, visibility: 0})
+    run_decl: types_mod.decl_table_add(^decls, types_mod.Symbol{id: run_sym, kind: types_mod.SymbolKind.Function, name: "run", module_identity: names.module_none(), owner: None, span: span, visibility: 0})
+    _: types_mod.decl_table_add(^decls, types_mod.Symbol{id: drive_sym, kind: types_mod.SymbolKind.Function, name: "drive", module_identity: names.module_none(), owner: None, span: span, visibility: 0})
+    types_mod.decl_table_index(^decls)
+
+    // Resource.close: fn(^^self) { print(1) }
+    ^close_tree: body_mod.tree_new()
+    close_body: rxclose_print(^close_tree, 1, span)
+    close_fn: rxclose_fn("close", RXCLOSE_METHOD, [body_mod.Parameter]{}, [Int]{close_body}, close_tree, foundation.TFuncKind.TraitMethod{is_unsafe: false, self_convention: Val(foundation.AccessConvention.Move), owner_type: resource_ty, trait_name: close_trait_sym, serde_codec: None})
+
+    // look: fn(res: Resource) { print(2) }
+    ^look_tree: body_mod.tree_new()
+    look_body: rxclose_print(^look_tree, 2, span)
+    look_fn: rxclose_fn("look", RXCLOSE_LOOK, [body_mod.Parameter]{rxclose_param("res", resource_ty, foundation.AccessConvention.Read, span)}, [Int]{look_body}, look_tree, foundation.TFuncKind.TopLevel)
+
+    // keep: fn(res: ^^Resource) { look(res) }
+    ^keep_tree: body_mod.tree_new()
+    kept: rxclose_node(^keep_tree, foundation.NodeKind.Local{local: foundation.user_local("res", span, resource_ty)}, resource_ty, span)
+    kept_read: rxclose_node(^keep_tree, foundation.NodeKind.Call{callee: look_decl, type_args: [foundation.TypeID]{}, args: [foundation.CallArg2]{rxclose_arg(kept, true)}}, foundation.TYPE_ID_UNIT, span)
+    keep_body: rxclose_stmt(^keep_tree, foundation.StmtKind.ExprStmt{value: kept_read, span: span})
+    keep_fn: rxclose_fn("keep", RXCLOSE_KEEP, [body_mod.Parameter]{rxclose_param("res", resource_ty, foundation.AccessConvention.Move, span)}, [Int]{keep_body}, keep_tree, foundation.TFuncKind.TopLevel)
+
+    // run: fn(r: ^^Resource Gone!) { if r == .Ok(res) { look(res) } }, or
+    // `keep(^^res)` in the branch when `take`. Sema marks the take of a
+    // payload of an owned subject as a payload take on the binding's read.
+    ^run_tree: body_mod.tree_new()
+    subject: rxclose_node(^run_tree, foundation.NodeKind.Local{local: foundation.user_local("r", span, result_ty)}, result_ty, span)
+    ^payload: foundation.user_local("res", span, resource_ty)
+    payload.payload_take = take
+    named: rxclose_node(^run_tree, foundation.NodeKind.Local{local: payload}, resource_ty, span)
+    handed: if take {
+        taken: rxclose_node(^run_tree, foundation.NodeKind.Move{value: named}, resource_ty, span)
+        rxclose_node(^run_tree, foundation.NodeKind.Call{callee: keep_decl, type_args: [foundation.TypeID]{}, args: [foundation.CallArg2]{rxclose_arg(taken, false)}}, foundation.TYPE_ID_UNIT, span)
+    } else {
+        rxclose_node(^run_tree, foundation.NodeKind.Call{callee: look_decl, type_args: [foundation.TypeID]{}, args: [foundation.CallArg2]{rxclose_arg(named, true)}}, foundation.TYPE_ID_UNIT, span)
+    }
+    branch: rxclose_stmt(^run_tree, foundation.StmtKind.ExprStmt{value: handed, span: span})
+    pattern: foundation.Pattern{
+        shape: foundation.PatternShape.Ok{binding: "res", binding_span: span, inner: None, span: span},
+        bindings: [foundation.TPatternBindingFact]{foundation.TPatternBindingFact{name: "res", span: span, ty: resource_ty, mutable: false, symbol_id: None}},
+        enum_type: None,
+        position: foundation.TPatternPosition.Binding,
+        mutable: false,
+        boxed: false,
+    }
+    tested: rxclose_stmt(^run_tree, foundation.StmtKind.If{condition: foundation.IfCond.IfLet{pattern: pattern, subj: subject}, then_body: [Int]{branch}, else_body: None, else_is_elseif: false, span: span})
+    run_fn: rxclose_fn("run", RXCLOSE_RUN, [body_mod.Parameter]{rxclose_param("r", result_ty, foundation.AccessConvention.Move, span)}, [Int]{tested}, run_tree, foundation.TFuncKind.TopLevel)
+
+    // drive: fn() { run(Ok(Resource{id: true})) }
+    ^drive_tree: body_mod.tree_new()
+    flag: rxclose_node(^drive_tree, foundation.NodeKind.BoolLit{value: true}, foundation.TYPE_ID_BOOL, span)
+    made: rxclose_node(^drive_tree, foundation.NodeKind.StructLit{fields: [body_mod.StructFieldValue]{body_mod.StructFieldValue{field: foundation.TFieldRef{owner: None, name: "id", ty: foundation.TYPE_ID_BOOL, boxed: false}, value: flag, boxed: false}}}, resource_ty, span)
+    wrapped: rxclose_node(^drive_tree, foundation.NodeKind.Ok{value: made}, result_ty, span)
+    driven: rxclose_node(^drive_tree, foundation.NodeKind.Call{callee: run_decl, type_args: [foundation.TypeID]{}, args: [foundation.CallArg2]{rxclose_arg(wrapped, false)}}, foundation.TYPE_ID_UNIT, span)
+    drive_body: rxclose_stmt(^drive_tree, foundation.StmtKind.ExprStmt{value: driven, span: span})
+    drive_fn: rxclose_fn("drive", RXCLOSE_DRIVE, [body_mod.Parameter]{}, [Int]{drive_body}, drive_tree, foundation.TFuncKind.TopLevel)
+
+    ^resource_def: shared3.rows_test_struct(^types, "Resource", [String]{}, [foundation.TypeTupleField]{foundation.TypeTupleField{name: "id", ty: foundation.Type.Bool}})
+    resource_def.key = RXCLOSE_RESOURCE.copy()
+    ^gone_def: shared3.rows_test_struct(^types, "Gone", [String]{}, [foundation.TypeTupleField]{})
+    gone_def.key = RXCLOSE_GONE.copy()
+    gone_def.kind = declarations_mod.TTypeDefKind.Enum{variants: [declarations_mod.TVariant]{declarations_mod.TVariant{name: "Lost", wire_name: "Lost", span: span, payload: declarations_mod.TVariantPayload.Unit, discriminant: None}}, methods: [String]{}}
+    type_defs: [foundation.TTypeDef]{resource_def, gone_def}
+    impls: [foundation.TImplDef]{
+        foundation.TImplDef{
+            module_identity: names.module_none(),
+            key: "impl:demo.Resource:Close",
+            span: span,
+            self_type: resource_ty,
+            trait_name: Val("Close"),
+            trait_ref: Val(RXCLOSE_CLOSE_TRAIT.copy()),
+            associated_types: [declarations_mod.TAssociatedTypeValue]{},
+            constants: [declarations_mod.TTraitConstantValue]{},
+            methods: [String]{"close"},
+            delegation_field: None,
+            compiler_generated: false,
+            serde: None,
+            operator_rhs: foundation.type_none(),
+            operator_marker: None,
+            target_os: None,
+        },
+    }
+
+    functions: [foundation.FnBody]{close_fn, look_fn, keep_fn, run_fn, drive_fn}
+    constants: [foundation.TConstantDef]{}
+    sources: shared3.SourceTexts{}
+    foreign: [shared3_mod.ForeignFunction]{}
+    build_mod.program2(^^functions, decls, ^^symbols, ^^types, ^^type_defs, ^^impls, ^^sources, ^^constants, ^^foreign, RXCLOSE_DRIVE, rxclose_checks(), threads.compiler_threads_single(), None)
+}
+
+priv rxclose_failure_text: fn(failures: [shared3.Failure]) -> String {
+    ^text: ""
+    loop failure in failures { text = "{text}{failure.key}: {failure.message}; " }
+    text
+}
+
+// The function of key `key` in `m`, -1 when none.
+priv rxclose_function: fn(m: shared3.Module, key: String) -> Int {
+    loop (index, f) in m.functions {
+        if shared3.name2(m, f.key) == key { return index }
+    }
+    -1
+}
+
+// Whether instruction `at` of `f` is a stop poll whose answer the next
+// instruction, an If opening the stop edge, branches on.
+priv rxclose_poll: fn(m: shared3.Module, f: shared3.Function, at: Int) -> Bool {
+    if at < 0 || at + 1 >= f.op.len() || f.op[at] != .Call || f.a[at] < 0 || f.a[at] >= m.functions.len() { return false }
+    shared3.stop_key(shared3.name2(m, m.functions[f.a[at]].key)) && f.op[at + 1] == .If && f.a[at + 1] == f.dst[at]
+}
+
+// Per instruction of `f`, whether it lies in a stop edge (a poll's If
+// through its End). The rest is the straight path.
+priv rxclose_in_edges: fn(m: shared3.Module, f: shared3.Function) -> [Bool] {
+    ^inside: [loop _ in 0..<f.op.len() { false }]
+    loop at in 0..<f.op.len() {
+        if !rxclose_poll(m, f, at) { skip }
+        loop k in (at + 1)..<(f.c[at + 1] + 1) { inside[k] = true }
+    }
+    inside
+}
+
+// The Calls of function `callee` in `f`.
+priv rxclose_calls: fn(f: shared3.Function, callee: Int) -> [Int] {
+    ^found: [Int]{}
+    loop at in 0..<f.op.len() {
+        if f.op[at] == .Call && f.a[at] == callee { found.push(at) }
+    }
+    found
+}
+
+// The Close instructions of `f`: none of the closes checked here may run
+// outside the glue calls counted.
+priv rxclose_close_ops: fn(f: shared3.Function) -> Int {
+    ^count: 0
+    loop at in 0..<f.op.len() {
+        if f.op[at] == .Close { count += 1 }
+    }
+    count
+}
+
+// The slot of parameter `k` of `f`, -1 when it has fewer.
+priv rxclose_param_slot: fn(f: shared3.Function, k: Int) -> Int {
+    ^seen: 0
+    loop slot in 0..<f.slot_kind.len() {
+        if f.slot_kind[slot] == .Param {
+            if seen == k { return slot }
+            seen += 1
+        }
+    }
+    -1
+}
+
+// The instructions of `f` that write `slot`, in order.
+priv rxclose_writes: fn(f: shared3.Function, slot: Int) -> [Int] {
+    ^found: [Int]{}
+    loop at in 0..<f.op.len() {
+        if f.dst[at] == slot { found.push(at) }
+    }
+    found
+}
+
+// The constant the first Const of `f` writes into `slot`, -1 when none does.
+priv rxclose_const: fn(f: shared3.Function, slot: Int) -> Int {
+    loop at in 0..<f.op.len() {
+        if f.op[at] == .Const && f.dst[at] == slot { return f.a[at] }
+    }
+    -1
+}
+
+// Where the branch the If at `at` of `f` takes when its test holds ends: its
+// Else, or its End when it has none.
+priv rxclose_then_end: fn(f: shared3.Function, at: Int) -> Int {
+    if f.b[at] >= 0 { f.b[at] } else { f.c[at] }
+}
+
+// The innermost If outside `inside` whose taken branch holds instruction
+// `at` of `f`, -1 when none does.
+priv rxclose_enclosing_if: fn(f: shared3.Function, inside: [Bool], at: Int) -> Int {
+    ^found: -1
+    loop k in 0..<at {
+        if f.op[k] == .If && !inside[k] && at < rxclose_then_end(f, k) { found = k }
+    }
+    found
+}
+
+// Whether a call of function `callee` of `m` can run Resource.close
+// (`method`): the method itself, or a `#close` glue or partial close that
+// calls one that can.
+priv rxclose_reaches: fn(m: shared3.Module, callee: Int, method: Int, depth: Int) -> Bool {
+    if callee == method { return true }
+    if callee < 0 || callee >= m.functions.len() || depth > 8 { return false }
+    f: m.functions[callee]
+    if !shared3.name2(m, f.key).starts_with("#close") { return false }
+    loop at in 0..<f.op.len() {
+        if f.op[at] == .Call && rxclose_reaches(m, f.a[at], method, depth + 1) { return true }
+    }
+    false
+}
+
+// The calls on the straight path of `f` that can run Resource.close.
+priv rxclose_straight_closes: fn(m: shared3.Module, f: shared3.Function, inside: [Bool], method: Int) -> [Int] {
+    ^found: [Int]{}
+    loop at in 0..<f.op.len() {
+        if !inside[at] && f.op[at] == .Call && rxclose_reaches(m, f.a[at], method, 0) { found.push(at) }
+    }
+    found
+}
+
+// The armed word a scope-end close at `at` of `f` tests: the If right before
+// the call branches on `armed != 0` (BuildOwn.jet ir_close_now). -1 when the
+// call is not so gated.
+priv rxclose_gate_word: fn(f: shared3.Function, at: Int) -> Int {
+    if at < 2 || f.op[at - 1] != .If || f.op[at - 2] != .Ne || f.dst[at - 2] != f.a[at - 1] { return -1 }
+    if rxclose_const(f, f.b[at - 2]) != 0 { return -1 }
+    f.a[at - 2]
+}
+
+// Whether the call at `at` of `f` runs only while the bits `mask` of the
+// armed word `armed` are all clear: an If whose taken branch holds the call
+// tests `(armed & mask) == 0` (BuildOwn.jet ir_close_partial).
+priv rxclose_gated_by: fn(f: shared3.Function, at: Int, armed: Int, mask: Int) -> Bool {
+    loop k in 0..<at {
+        if f.op[k] != .If || at >= rxclose_then_end(f, k) { skip }
+        test: f.a[k]
+        loop t in 0..<k {
+            if f.op[t] != .Eq || f.dst[t] != test { skip }
+            loop s in 0..<t {
+                if f.op[s] != .BitAnd || f.dst[s] != f.a[t] || f.a[s] != armed { skip }
+                if rxclose_const(f, f.b[s]) == mask && rxclose_const(f, f.b[t]) == 0 { return true }
+            }
+        }
+    }
+    false
+}
+
+// The `#close<...>` glues of `m` that call function `callee`.
+priv rxclose_glues_calling: fn(m: shared3.Module, callee: Int) -> [Int] {
+    ^found: [Int]{}
+    loop (index, f) in m.functions {
+        if !shared3.name2(m, f.key).starts_with("#close<") { skip }
+        if rxclose_calls(f, callee).len() > 0 { found.push(index) }
+    }
+    found
+}
+
+// The close functions of `m`: Resource.close, the one glue that runs it
+// (`#close<Resource>`), and the one glue that runs that glue (the Result's),
+// which does so only on its Ok side.
+priv rxclose_glues: fn(m: shared3.Module) -> [Int] {
+    method: rxclose_function(m, RXCLOSE_METHOD)
+    assert(method >= 0, "Resource.close is built")
+    resource_glues: rxclose_glues_calling(m, method)
+    assert_eq(resource_glues.len(), 1)
+    resource: resource_glues[0]
+    assert_eq(rxclose_calls(m.functions[resource], method).len(), 1)
+    assert(rxclose_param_slot(m.functions[resource], 0) >= 0, "#close<Resource> takes the value it closes")
+    result_glues: rxclose_glues_calling(m, resource)
+    assert_eq(result_glues.len(), 1)
+    result: result_glues[0]
+    rf: m.functions[result]
+    calls: rxclose_calls(rf, resource)
+    assert_eq(calls.len(), 1)
+    no_edges: [loop _ in 0..<rf.op.len() { false }]
+    assert(rxclose_enclosing_if(rf, no_edges, calls[0]) >= 0, "the Result's glue closes Resource only on its Ok side")
+    [Int]{method, resource, result}
+}
+
+// `look` reads its parameter, a Resource value with no drop: nothing in its
+// body can run Resource.close.
+priv rxclose_check_reader: fn(m: shared3.Module, look: Int, method: Int) {
+    f: m.functions[look]
+    value: rxclose_param_slot(f, 0)
+    assert(value >= 0, "look takes the value it reads")
+    assert(m.types[f.slot_type[value]].drop.id == U32{0}, "Resource closes and has no drop")
+    ^closing: 0
+    loop at in 0..<f.op.len() {
+        if f.op[at] == .Call && rxclose_reaches(m, f.a[at], method, 0) { closing += 1 }
+    }
+    assert_eq(closing, 0)
+    assert_eq(rxclose_close_ops(f), 0)
+}
+
+priv rxclose_check_read: fn(m: shared3.Module) {
+    glues: rxclose_glues(m)
+    method: glues[0]
+    look: rxclose_function(m, RXCLOSE_LOOK)
+    run_index: rxclose_function(m, RXCLOSE_RUN)
+    assert(look >= 0 && run_index >= 0, "look and run are built")
+    rxclose_check_reader(m, look, method)
+
+    f: m.functions[run_index]
+    inside: rxclose_in_edges(m, f)
+    assert_eq(rxclose_close_ops(f), 0)
+    // The payload binding closes nothing of its own: run never calls
+    // Resource's glue or method directly, on any path.
+    assert_eq(rxclose_calls(f, method).len(), 0)
+    assert_eq(rxclose_calls(f, glues[1]).len(), 0)
+    reads: rxclose_calls(f, look)
+    assert_eq(reads.len(), 1)
+    read: reads[0]
+    assert(!inside[read], "look(res) is on the straight path")
+    ok_if: rxclose_enclosing_if(f, inside, read)
+    assert(ok_if >= 0, "look(res) runs in the Ok branch")
+
+    // Exactly one close on the straight path: the Result's glue on r, after
+    // the Ok branch ends, gated by r's armed word.
+    closes: rxclose_straight_closes(m, f, inside, method)
+    assert_eq(closes.len(), 1)
+    close: closes[0]
+    assert_eq(f.a[close], glues[2])
+    assert_eq(f.c[close], 1)
+    assert_eq(f.args[f.b[close]], rxclose_param_slot(f, 0))
+    assert(close > f.c[ok_if], "r closes at its scope end, after the Ok branch ends")
+    armed: rxclose_gate_word(f, close)
+    assert(armed >= 0, "r's close runs only while r is armed")
+
+    // A read disarms nothing: the only write of the armed word arms r whole
+    // before the Ok test.
+    writes: rxclose_writes(f, armed)
+    assert_eq(writes.len(), 1)
+    assert(f.op[writes[0]] == .Const && f.a[writes[0]] == 1 && writes[0] < ok_if, "r is armed whole before the Ok test")
+}
+
+priv rxclose_check_take: fn(m: shared3.Module) {
+    glues: rxclose_glues(m)
+    method: glues[0]
+    resource_glue: glues[1]
+    look: rxclose_function(m, RXCLOSE_LOOK)
+    keep_index: rxclose_function(m, RXCLOSE_KEEP)
+    run_index: rxclose_function(m, RXCLOSE_RUN)
+    assert(look >= 0 && keep_index >= 0 && run_index >= 0, "look, keep and run are built")
+    rxclose_check_reader(m, look, method)
+
+    // keep owns its parameter: one close on its straight path, of the
+    // parameter, after the body reads it, gated by an armed word nothing
+    // disarms.
+    k: m.functions[keep_index]
+    k_inside: rxclose_in_edges(m, k)
+    assert_eq(rxclose_close_ops(k), 0)
+    k_reads: rxclose_calls(k, look)
+    assert_eq(k_reads.len(), 1)
+    k_closes: rxclose_straight_closes(m, k, k_inside, method)
+    assert_eq(k_closes.len(), 1)
+    k_close: k_closes[0]
+    assert_eq(k.a[k_close], resource_glue)
+    assert_eq(k.c[k_close], 1)
+    assert_eq(k.args[k.b[k_close]], rxclose_param_slot(k, 0))
+    assert(k_close > k_reads[0], "keep closes its parameter after its body reads it")
+    k_armed: rxclose_gate_word(k, k_close)
+    assert(k_armed >= 0, "keep's close runs only while its parameter is armed")
+    assert_eq(rxclose_writes(k, k_armed).len(), 1)
+
+    // run hands the payload to keep from the Ok branch and never closes
+    // Resource directly.
+    f: m.functions[run_index]
+    inside: rxclose_in_edges(m, f)
+    assert_eq(rxclose_close_ops(f), 0)
+    assert_eq(rxclose_calls(f, method).len(), 0)
+    assert_eq(rxclose_calls(f, resource_glue).len(), 0)
+    takes: rxclose_calls(f, keep_index)
+    assert_eq(takes.len(), 1)
+    take: takes[0]
+    assert(!inside[take], "keep(^^res) is on the straight path")
+    ok_if: rxclose_enclosing_if(f, inside, take)
+    assert(ok_if >= 0, "keep(^^res) runs in the Ok branch")
+
+    // r's one straight-path close is a partial close of what is left of r,
+    // the Ok part (selector 1 at byte 8) moved out, after the Ok branch ends.
+    closes: rxclose_straight_closes(m, f, inside, method)
+    assert_eq(closes.len(), 1)
+    close: closes[0]
+    helper: f.a[close]
+    helper_name: shared3.name2(m, m.functions[helper].key)
+    assert(helper != glues[2] && helper_name.starts_with("#close.parts<") && helper_name.contains(":1/8>"), "r's scope end closes only what the Ok payload left, not {helper_name}")
+    assert_eq(f.c[close], 2)
+    assert_eq(f.args[f.b[close]], rxclose_param_slot(f, 0))
+    armed: f.args[f.b[close] + 1]
+    assert_eq(rxclose_gate_word(f, close), armed)
+    assert(close > f.c[ok_if], "r closes at its scope end, after the Ok branch ends")
+
+    // The armed word: armed whole before the Ok test, then the payload's
+    // part bit set in the Ok branch before keep takes it (BuildOwn.jet
+    // ir_close_disarm), and written nowhere else.
+    writes: rxclose_writes(f, armed)
+    assert_eq(writes.len(), 2)
+    assert(f.op[writes[0]] == .Const && f.a[writes[0]] == 1 && writes[0] < ok_if, "r is armed whole before the Ok test")
+    disarm: writes[1]
+    assert(f.op[disarm] == .BitOr && f.a[disarm] == armed, "the take sets a part bit of r's armed word")
+    assert(disarm > ok_if && disarm < take, "the Ok branch disarms the payload before keep takes it")
+    assert(f.op[disarm - 1] == .Mul && f.dst[disarm - 1] == f.b[disarm], "the part bit is set only while r is armed")
+    mask: rxclose_const(f, f.b[disarm - 1])
+    assert(mask >= 2, "the payload's part bit {mask} is not the whole-value bit")
+
+    // Every call of the partial close that can run Resource.close runs only
+    // while that part bit is clear, so the Ok path closes Resource once, in
+    // keep.
+    h: m.functions[helper]
+    h_armed: rxclose_param_slot(h, 1)
+    assert(h_armed >= 0, "the partial close takes r's armed word")
+    ^gated: 0
+    loop at in 0..<h.op.len() {
+        if h.op[at] != .Call || !rxclose_reaches(m, h.a[at], method, 0) { skip }
+        assert(rxclose_gated_by(h, at, h_armed, mask), "the partial close's call at {at} runs only while the Ok payload is still r's")
+        gated += 1
+    }
+    assert_eq(rxclose_calls(h, resource_glue).len(), 1)
+    assert(gated >= 1, "the partial close still closes an Ok payload r kept")
+}
+
+#Test("Result ownership control: a read-only Ok payload of a Close-only value closes once, at the Result's scope end") {
+    ^built: rxclose_build(false)
+    assert(built.failures.len() == 0, "lowering failed: {rxclose_failure_text(built.failures)}")
+    assert(built.program.stop_points, "the case requires stop edges")
+    rxclose_check_read(built.program)
+    findings: shared3.module2(^built.program, "ir.build", threads.compiler_threads_single())
+    assert(findings.len() == 0, "lint after lowering: {lint.text2(findings)}")
+}
+
+#Test("Result ownership control: an explicit take of a Close-only Ok payload closes it once, in the taker, before the branch ends") {
+    ^built: rxclose_build(true)
+    assert(built.failures.len() == 0, "lowering failed: {rxclose_failure_text(built.failures)}")
+    assert(built.program.stop_points, "the case requires stop edges")
+    rxclose_check_take(built.program)
+    findings: shared3.module2(^built.program, "ir.build", threads.compiler_threads_single())
+    assert(findings.len() == 0, "lint after lowering: {lint.text2(findings)}")
+}

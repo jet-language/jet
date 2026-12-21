@@ -1,0 +1,45 @@
+# Each refusal must identify its own boundary, not an effect or option error.
+env: NO_COLOR=1
+env: HOME={work}/home
+env: JETPACK_ROOT={work}/store
+mkdir: home
+mkdir: store
+write: package.jet = "name: \"trusted_effects\"\nversion: \"0.1.0\"\nauthority: { trust: { default: allow } }\n"
+copy: {root}/Tests/UI/field_assignment_type_mismatch.jet main.jet
+step types: jet run -A main.jet
+exit: 1
+stdout: empty
+stderr: ~ "Jet.BindingTypeMismatch"
+remove: main.jet
+copy: {root}/Tests/Cases/MemoryCensus/Move.fixture/unsafe.jet main.jet
+step memory: jet run -A main.jet
+exit: 1
+stdout: empty
+stderr: ~ "Jet.UseAfterMove"
+write: org.jet = "policy: { raw: .Forbid }\n"
+write: main.jet = "run: fn() {\n    #Raw(\"audit still required\") {}\n    print(\"entered\")\n}\n"
+step audited: jet run -A main.jet
+env: JET_ORG_UNSAFE_POLICY={work}/org.jet
+exit: 1
+stdout: empty
+stderr: ~ "Jet.UnsafeForbiddenByPolicy"
+remove: org.jet
+write: main.jet = "run: fn() {}\n"
+step sensitive: jet prove main.jet --capture-sensitive --json
+exit: 1
+stdout: ~ "\"code\":\"E3627\""
+file: .jetproof-replay absent
+remove: main.jet
+write: env.jet = "env.dev: module { packages: [jetpack.fastfetch] }\n"
+write: run.jet = "dev: fn() { print(\"DEV-RAN\") }\n"
+step environment: jet dev --color never
+exit: 2
+stderr: ~ "Jet.UntrustedEnvironment"
+stdout: !~ "DEV-RAN"
+remove: env.jet
+remove: run.jet
+write: main.jet = "run: fn() {}\n"
+write: package.jet = "name: \"trusted_effects\"\nversion: \"0.1.0\"\njet: \"a0.9\"\nauthority: { trust: { default: allow } }\n"
+step toolchain: jet build -A main.jet --offline
+exit: nonzero
+stderr: ~ "Jet.UnlockedToolchainChannel"

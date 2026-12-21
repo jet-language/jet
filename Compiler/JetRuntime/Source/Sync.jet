@@ -61,6 +61,12 @@ priv sync_cas_u32: fn(address: I64, expected: I64, desired: I64) -> I64 {
     }
 }
 
+// The fiber parking lot root held on the allocator state page
+// (HostStartup.jet STARTUP_SYNC_LOT), or 0 before any fiber initializes it.
+sync_lot_load: fn() -> I64 {
+    if (alloc_root == I64{0}) { I64{0} } else { sync_load(wrapping(alloc_root + STARTUP_SYNC_LOT)) }
+}
+
 // Wakes up to `count` waiters on `address`: parked fibers first, then
 // threads on the futex. When the fibers take the whole count the futex is
 // still woken: a thread waiter may be the carrier a woken fiber needs (a task
@@ -68,7 +74,7 @@ priv sync_cas_u32: fn(address: I64, expected: I64, desired: I64) -> I64 {
 // and it would sleep on with the word free while the fiber waits for it.
 // Every count-limited caller rechecks its word or predicate on a spurious wake.
 sync_wake: fn(address: I64, count: I64) {
-    lot: sync_lot
+    lot: sync_lot_load()
     ^remaining: count
     // The locked read orders it after the store this wake publishes.
     if (lot != I64{0} && sync_add(lot, I64{0}) != I64{0}) {
@@ -87,7 +93,7 @@ sync_futex_wake: fn(address: I64, count: I64) {
     if (sync_sole != I64{0}) {
         return
     }
-    ^_: host_sys_futex(address, I64{129}, count, I64{0}, I64{0}, I64{0})
+    ^_: host_sys_futex(HostSysInOut{address: address}, I64{129}, count, HostSysInput{address: I64{0}}, HostSysInOut{address: I64{0}}, I64{0})
 }
 
 // deadline_ns = -1 means unbounded. An absolute monotonic deadline survives
@@ -95,7 +101,7 @@ sync_futex_wake: fn(address: I64, count: I64) {
 sync_wait: fn(address: I64, expected: I64, deadline_ns: I64) -> I64 {
     fiber: fiber_current()
     if (fiber != I64{0}) {
-        return coll_call4(sync_load(wrapping(sync_lot + I64{8})), fiber, address, expected, deadline_ns)
+        return coll_call4(sync_load(wrapping(sync_lot_load() + I64{8})), fiber, address, expected, deadline_ns)
     }
     sync_futex_wait(address, expected, deadline_ns)
 }
@@ -109,14 +115,15 @@ sync_futex_wait: fn(address: I64, expected: I64, deadline_ns: I64) -> I64 {
         return jet_rt_host_wait(address, expected, deadline_ns)
     }
     if (deadline_ns < I64{0}) {
-        return host_sys_futex(address, I64{128}, expected, I64{0}, I64{0}, I64{0})
+        return host_sys_futex(HostSysInOut{address: address}, I64{128}, expected, HostSysInput{address: I64{0}}, HostSysInOut{address: I64{0}}, I64{0})
     }
+    ^timeout: I64{0}
     #Raw("the timed wait's timespec lives in this attached thread's reserved TCB scratch until the syscall returns") {
-        timeout: wrapping(os_tls_base_i64() + I64{216})
+        timeout = wrapping(os_tls_base_i64() + I64{216})
         os_store_i64(timeout, deadline_ns /% I64{1000000000})
         os_store_i64(wrapping(timeout + I64{8}), deadline_ns % I64{1000000000})
-        return host_sys_futex(address, I64{137}, expected, timeout, I64{0}, I64{4294967295})
     }
+    host_sys_futex(HostSysInOut{address: address}, I64{137}, expected, HostSysInput{address: timeout}, HostSysInOut{address: I64{0}}, I64{4294967295})
 }
 
 // The untimed wait on a shared futex word, as the kernel's CHILD_CLEARTID
@@ -124,7 +131,7 @@ sync_futex_wait: fn(address: I64, expected: I64, deadline_ns: I64) -> I64 {
 // host's wait, as in sync_futex_wait.
 sync_futex_wait_shared: fn(address: I64, expected: I64) -> I64 {
     if (jet_rt_host_can_wait() != I64{0}) { return jet_rt_host_wait(address, expected, I64{-1}) }
-    host_sys_futex(address, I64{0}, expected, I64{0}, I64{0}, I64{0})
+    host_sys_futex(HostSysInOut{address: address}, I64{0}, expected, HostSysInput{address: I64{0}}, HostSysInOut{address: I64{0}}, I64{0})
 }
 
 // The host's wait seam (JetIR IR.jet IR_HOST_PROVIDER). A host whose event
@@ -263,7 +270,7 @@ sync_clock_read: fn(clock: I64, timespec: I64) {
         // Not counted (HostSyscalls.jet): perf's sampler handler
         // reads its clock here (PerfSamples.jet perf_samples_read), and so
         // does a counted call where the vDSO has no clock (perf_syscall_now).
-        status = os_clock_gettime_i64(clock, timespec)
+        status = host_sys_clock_gettime(clock, HostSysOutput{address: timespec}, HOST_SYS_RUNTIME)
     }
     if (status != I64{0}) { jet_rt_unreachable(I64{0}, I64{0}) }
 }
@@ -481,29 +488,37 @@ sync_sole_end: fn() {
     if (sync_sole_drained != I64{0}) {
         return
     }
-    #Raw("sync_sole only ever goes from 1 to 0 and sync_sole_drained from 0 to 1, and sync_sole_clearer names the process that cleared it") {
-        pid: host_sys_getpid()
-        if (sync_sole == I64{0}) {
-            loop {
-                if (sync_sole_drained != I64{0}) { break }
-                if (sync_sole_clearer != pid) {
-                    sync_sole_drained = I64{1}
-                    break
-                }
-                ^_: host_sys_sched_yield()
-            }
-            return
-        }
-        sync_sole_clearer = pid
-        sync_sole = I64{0}
-        ^fenced: host_sys_membarrier(I64{16}, I64{0}) == I64{0}
-        if fenced {
-            fenced = host_sys_membarrier(I64{8}, I64{0}) == I64{0}
-        }
-        if !fenced { ^_: host_sys_membarrier(I64{1}, I64{0}) }
+    pid: host_sys_getpid(HOST_SYS_PROGRAM)
+    if (sync_sole == I64{0}) {
         loop {
-            if (sync_sole_inflight == I64{0}) { break }
-            ^_: host_sys_sched_yield()
+            if (sync_sole_drained != I64{0}) { break }
+            if (sync_sole_clearer != pid) {
+                sync_sole_publish(pid, true)
+                break
+            }
+            ^_: host_sys_sched_yield(HOST_SYS_PROGRAM)
+        }
+        return
+    }
+    sync_sole_publish(pid, false)
+    ^fenced: host_sys_membarrier(I64{16}, I64{0}) == I64{0}
+    if fenced {
+        fenced = host_sys_membarrier(I64{8}, I64{0}) == I64{0}
+    }
+    if !fenced { ^_: host_sys_membarrier(I64{1}, I64{0}) }
+    loop {
+        if (sync_sole_inflight == I64{0}) { break }
+        ^_: host_sys_sched_yield(HOST_SYS_PROGRAM)
+    }
+    sync_sole_publish(pid, true)
+}
+
+priv sync_sole_publish: fn(pid: I64, drained: Bool) {
+    #Raw("sync_sole only ever goes from 1 to 0 and sync_sole_drained from 0 to 1, and sync_sole_clearer names the process that cleared it") {
+        if !drained {
+            sync_sole_clearer = pid
+            sync_sole = I64{0}
+            return
         }
         sync_sole_drained = I64{1}
     }
@@ -543,7 +558,7 @@ priv sync_cond_notify_all_in: fn(sequence: I64, sole: Bool) -> Bool {
         return false
     }
     ^_: sync_sole_add(sequence, I64{1}, true)
-    lot: sync_lot
+    lot: sync_lot_load()
     lot != I64{0} && sync_load(lot) != I64{0}
 }
 
@@ -552,7 +567,7 @@ priv sync_cond_notify_all_in: fn(sequence: I64, sole: Bool) -> Bool {
 // carrier thread (Fiber.jet fiber_carrier_first), and sync_sole_end, which
 // that start runs, waits for every elided section on this thread to close.
 sync_cond_wake_fibers: fn(sequence: I64) {
-    lot: sync_lot
+    lot: sync_lot_load()
     ^_: coll_call3(sync_load(wrapping(lot + I64{16})), lot, sequence, I64{2147483647})
 }
 
@@ -577,6 +592,9 @@ sync_park_drop: fn(slot: I64) {
     }
 }
 
+// Observe a pending wake without consuming the parker's notification.
+sync_park_notified: fn(slot: I64) -> Bool { sync_load(slot) == I64{1} }
+
 // Consumes a notification, waiting for one up to timeout_ns (-1 unbounded).
 sync_park: fn(slot: I64, timeout_ns: I64) {
     if (sync_swap(slot, I64{0}) != I64{0}) {
@@ -584,7 +602,7 @@ sync_park: fn(slot: I64, timeout_ns: I64) {
     }
     fiber: fiber_current()
     if (fiber != I64{0}) {
-        ^_: coll_call3(sync_load(wrapping(sync_lot + I64{24})), fiber, slot, timeout_ns)
+        ^_: coll_call3(sync_load(wrapping(sync_lot_load() + I64{24})), fiber, slot, timeout_ns)
         return
     }
     if (sync_cas(slot, I64{0}, I64{2}) != I64{0}) {
@@ -618,12 +636,12 @@ sync_park_wake: fn(slot: I64) { sync_park_wake_as(slot, I64{-1}) }
 // again, and a record written after the wake would then be lost, leaving
 // the wait ended by its timeout.
 sync_park_wake_as: fn(slot: I64, waker: I64) {
-    if (perf_samples_fd >= I64{0} && sync_load(slot) != I64{1}) {
+    if (perf_samples_fd >= I64{0} && !sync_park_notified(slot)) {
         perf_samples_wake(slot, time_host_monotonic_i64(), waker)
     }
     previous: sync_swap(slot, I64{1})
     if (previous == I64{2}) { sync_futex_wake(slot, I64{1}) }
-    if (previous > I64{2}) { ^_: coll_call1(sync_load(wrapping(sync_lot + I64{32})), previous) }
+    if (previous > I64{2}) { ^_: coll_call1(sync_load(wrapping(sync_lot_load() + I64{32})), previous) }
 }
 
 // Once: 0 empty, 1 initializer running, 2 published. The initializer must not

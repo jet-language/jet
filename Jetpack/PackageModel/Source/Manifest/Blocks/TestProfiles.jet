@@ -10,8 +10,14 @@
 // build profile names share one namespace, and `defaults: { test: <profile> }`
 // picks the profile a bare `jet test` runs.
 use {
-    jet_foundation.[JET_TEST_SETTINGS, TestSetting, TestSettingKind, build_stock_profile, test_setting_hint, test_setting_row, test_setting_value, test_settings_get]
-    jet_lexer.[TOKEN_COLON, TOKEN_DOT, TOKEN_IDENT, TOKEN_LPAREN, TOKEN_STRING, lex]
+    shared4_mod: jet_foundation.shared4
+    lexer: jet_lexer.shared
+}
+use {
+    build_options: jet_foundation.build_options
+    shared4.[PackageFacts]
+    terminators: jet_lexer.terminators
+    test_settings: jet_foundation.test_settings
 }
 
 TEST_PROFILE_CTOR: "TestProfile"
@@ -23,17 +29,6 @@ TEST_SUITE_TESTS: "tests"
 
 // The file whose `test: fn` declares the package's code suites.
 TEST_CODE_SUITES_FILE: "test.jet"
-
-// One named test profile declared in `test: { … }`.
-TestProfileDef: struct {
-    name: String,
-    // The suites it runs, in order.
-    suites: [String],
-    // The accepted-failing ledger, relative to package.jet; None is none.
-    baseline: String?{None},
-    // The `jet test` settings it writes, each from `profile `<name>``.
-    settings: [TestSetting]{[TestSetting]{}},
-}
 
 // What a stock suite's corpus holds.
 TestSuiteKind: enum {
@@ -51,67 +46,59 @@ TestSuiteKind: enum {
     }
 }
 
-// One stock suite declared in `suites: { … }`: a corpus directory, relative
-// to package.jet, and what it holds.
-TestSuiteDef: struct {
-    name: String,
-    kind: TestSuiteKind,
-    corpus: String,
-}
-
 // The `{ … }` body of `Ctor{ … }` or of a bare `{ … }`.
-pkg_test_record: fn(value: String, ctor: String, site: String) -> String PackageParseError! {
+pkg_test_record: fn(value: String, ctor: String, site: String) -> String shared4.PackageParseError! {
     text: value.trim()
     rest: if text.starts_with(ctor) { text.removeprefix(ctor).trim() } else { text.copy() }
-    body: pkg_strip_wrapped(rest, "{{", "}}") ?? return Err(PackageParseError.Composition("{site} needs a `{ctor}{{ … }}` value"))
+    body: shared4.pkg_strip_wrapped(rest, "{{", "}}") ?? return Err(shared4.PackageParseError.Composition("{site} needs a `{ctor}{{ … }}` value"))
     Ok(body)
 }
 
 // Every profile of a `test: { … }` body, in declaration order.
-pkg_parse_test_profiles: fn(body: String) -> [TestProfileDef] PackageParseError! {
-    ^profiles: [TestProfileDef]{}
-    loop entry in pkg_key_value_entries(body)! {
+pkg_parse_test_profiles: fn(body: String) -> [shared4.TestProfileDef] shared4.PackageParseError! {
+    ^profiles: [shared4.TestProfileDef]{}
+    loop entry in shared4.pkg_key_value_entries(body)! {
         repeated: entry.key.copy()
         if profiles.any(fn(profile) { profile.name == repeated }) {
-            return Err(PackageParseError.Composition("test profile `{entry.key}` is declared more than once"))
+            return Err(shared4.PackageParseError.Composition("test profile `{entry.key}` is declared more than once"))
         }
         profiles.push(pkg_parse_test_profile(entry.key, entry.value)!)
     }
     Ok(profiles)
 }
 
-pkg_parse_test_profile: fn(name: String, value: String) -> TestProfileDef PackageParseError! {
+pkg_parse_test_profile: fn(name: String, value: String) -> shared4.TestProfileDef shared4.PackageParseError! {
     site: "test profile `{name}`"
     source: "profile `{name}`"
-    ^profile: TestProfileDef{name: name.copy(), suites: [String]{}}
+    ^profile: shared4.TestProfileDef{name: name.copy(), suites: [String]{}}
     ^seen: [String]{}
-    loop field in pkg_key_value_entries(pkg_test_record(value, TEST_PROFILE_CTOR, site)!)! {
+    loop field in shared4.pkg_key_value_entries(pkg_test_record(value, TEST_PROFILE_CTOR, site)!)! {
         if seen.contains(field.key) {
-            return Err(PackageParseError.Composition("{site} declares `{field.key}` more than once"))
+            return Err(shared4.PackageParseError.Composition("{site} declares `{field.key}` more than once"))
         }
         seen.push(field.key.copy())
         if field.key == {
             "suites" -> profile.suites = pkg_test_names(field.value, "{site} field `suites`")!
             "baseline" -> {
-                path: pkg_unquote(field.value)
+                path: shared4.pkg_unquote(field.value)
                 if path == "" {
-                    return Err(PackageParseError.Composition("{site} needs `baseline:` as a quoted ledger path"))
+                    return Err(shared4.PackageParseError.Composition("{site} needs `baseline:` as a quoted ledger path"))
                 }
                 profile.baseline = Val(path)
             }
             else -> {
-                row: test_setting_row(field.key) ?? return Err(PackageParseError.Composition("{site} has an unknown field `{field.key}` (allowed: {pkg_test_profile_fields()})"))
+                row: shared4_mod.test_setting_row(field.key) ?? return Err(shared4.PackageParseError.Composition("{site} has an unknown field `{field.key}` (allowed: {pkg_test_profile_fields()})"))
                 if !row.ported {
-                    return Err(PackageParseError.Composition("{site} field `{field.key}` is not ported to the Jet test runner yet"))
+                    return Err(shared4.PackageParseError.Composition("{site} field `{field.key}` is not ported to the Jet test runner yet"))
                 }
-                raw: if row.kind == TestSettingKind.Text || row.kind == TestSettingKind.Path { pkg_unquote(field.value) } else { field.value.trim() }
-                setting: test_setting_value(row, raw) ?? return Err(PackageParseError.Composition("{site} needs `{field.key}:` as {test_setting_hint(row)}"))
-                profile.settings.push(TestSetting{name: row.name.copy(), value: setting, source: source.copy()})
+                raw: if row.kind == test_settings.TestSettingKind.Text || row.kind == test_settings.TestSettingKind.Path { shared4.pkg_unquote(field.value) } else { field.value.trim() }
+                setting: test_settings.test_setting_value(row, raw) ?? return Err(shared4.PackageParseError.Composition("{site} needs `{field.key}:` as {test_settings.test_setting_hint(row)}"))
+                profile.settings.push(test_settings.TestSetting{name: row.name.copy(), value: setting, source: source.copy()})
             }
         }
     }
     if profile.suites.len() == 0 {
-        return Err(PackageParseError.Composition("{site} needs `suites: [ … ]` naming at least one suite"))
+        return Err(shared4.PackageParseError.Composition("{site} needs `suites: [ … ]` naming at least one suite"))
     }
     Ok(profile)
 }
@@ -119,56 +106,56 @@ pkg_parse_test_profile: fn(name: String, value: String) -> TestProfileDef Packag
 // The fields a `TestProfile{ … }` takes: its own, then each ported setting row.
 pkg_test_profile_fields: fn() -> String {
     ^names: [String]{"suites", "baseline"}
-    loop row in JET_TEST_SETTINGS {
+    loop row in shared4_mod.JET_TEST_SETTINGS {
         if row.ported { names.push(row.name.copy()) }
     }
     names.join(", ")
 }
 
 // The bare names of a `[a, b]` list, each at most once; at least one.
-pkg_test_names: fn(value: String, site: String) -> [String] PackageParseError! {
+pkg_test_names: fn(value: String, site: String) -> [String] shared4.PackageParseError! {
     text: value.trim()
     if !text.starts_with("[") || !text.ends_with("]") {
-        return Err(PackageParseError.Composition("{site} needs a list such as `[tests]`"))
+        return Err(shared4.PackageParseError.Composition("{site} needs a list such as `[tests]`"))
     }
     ^names: [String]{}
-    loop name in pkg_parse_list(text.copy()) {
+    loop name in shared4.pkg_parse_list(text.copy()) {
         if names.contains(name) {
-            return Err(PackageParseError.Composition("{site} lists `{name}` more than once"))
+            return Err(shared4.PackageParseError.Composition("{site} lists `{name}` more than once"))
         }
         names.push(name)
     }
     if names.len() == 0 {
-        return Err(PackageParseError.Composition("{site} needs a list such as `[tests]`"))
+        return Err(shared4.PackageParseError.Composition("{site} needs a list such as `[tests]`"))
     }
     Ok(names)
 }
 
 // Every suite of a `suites: { … }` body, in declaration order.
-pkg_parse_test_suites: fn(body: String) -> [TestSuiteDef] PackageParseError! {
-    ^suites: [TestSuiteDef]{}
-    loop entry in pkg_key_value_entries(body)! {
+pkg_parse_test_suites: fn(body: String) -> [shared4.TestSuiteDef] shared4.PackageParseError! {
+    ^suites: [shared4.TestSuiteDef]{}
+    loop entry in shared4.pkg_key_value_entries(body)! {
         site: "test suite `{entry.key}`"
         if entry.key == TEST_SUITE_TESTS {
-            return Err(PackageParseError.Composition("{site} is built in: it is every #Test of the package, so `suites:` can't declare it"))
+            return Err(shared4.PackageParseError.Composition("{site} is built in: it is every #Test of the package, so `suites:` can't declare it"))
         }
         repeated: entry.key.copy()
         if suites.any(fn(suite) { suite.name == repeated }) {
-            return Err(PackageParseError.Composition("{site} is declared more than once"))
+            return Err(shared4.PackageParseError.Composition("{site} is declared more than once"))
         }
-        ^found: TestSuiteDef?{None}
-        loop field in pkg_key_value_entries(pkg_test_record(entry.value, TEST_SUITE_CTOR, site)!)! {
-            kind: pkg_test_suite_kind(field.key) ?? return Err(PackageParseError.Composition("{site} has an unknown field `{field.key}` (allowed: golden_corpus, ui_corpus, cases_corpus)"))
+        ^found: shared4.TestSuiteDef?{None}
+        loop field in shared4.pkg_key_value_entries(pkg_test_record(entry.value, TEST_SUITE_CTOR, site)!)! {
+            kind: pkg_test_suite_kind(field.key) ?? return Err(shared4.PackageParseError.Composition("{site} has an unknown field `{field.key}` (allowed: golden_corpus, ui_corpus, cases_corpus)"))
             if found != None {
-                return Err(PackageParseError.Composition("{site} declares more than one corpus; a suite is one golden_corpus, ui_corpus or cases_corpus"))
+                return Err(shared4.PackageParseError.Composition("{site} declares more than one corpus; a suite is one golden_corpus, ui_corpus or cases_corpus"))
             }
-            path: pkg_unquote(field.value)
+            path: shared4.pkg_unquote(field.value)
             if path == "" {
-                return Err(PackageParseError.Composition("{site} needs `{field.key}:` as a directory path"))
+                return Err(shared4.PackageParseError.Composition("{site} needs `{field.key}:` as a directory path"))
             }
-            found = Val(TestSuiteDef{name: entry.key.copy(), kind: kind, corpus: path})
+            found = Val(shared4.TestSuiteDef{name: entry.key.copy(), kind: kind, corpus: path})
         }
-        suites.push(found ?? return Err(PackageParseError.Composition("{site} needs `golden_corpus:`, `ui_corpus:` or `cases_corpus:` naming its directory")))
+        suites.push(found ?? return Err(shared4.PackageParseError.Composition("{site} needs `golden_corpus:`, `ui_corpus:` or `cases_corpus:` naming its directory")))
     }
     Ok(suites)
 }
@@ -187,11 +174,11 @@ impl PackageFacts {
     // No test profile shares a name with a build profile. The suites a
     // profile names are checked by `test_suites_refusal`, which also needs
     // the code suites `test: fn` declares in test.jet.
-    validate_test_profiles: fn(self) PackageParseError! {
+    validate_test_profiles: fn(self) shared4.PackageParseError! {
         loop profile in self.test_profiles {
             clash: profile.name.copy()
-            if build_stock_profile(profile.name) || self.build_profiles.any(fn(build) { build.name == clash }) {
-                return Err(PackageParseError.Composition("test profile `{profile.name}` has the name of a build profile; test and build profiles share one namespace, so rename one"))
+            if build_options.build_stock_profile(profile.name) || self.build_profiles.any(fn(build) { build.name == clash }) {
+                return Err(shared4.PackageParseError.Composition("test profile `{profile.name}` has the name of a build profile; test and build profiles share one namespace, so rename one"))
             }
         }
     }
@@ -221,7 +208,7 @@ impl PackageFacts {
     }
 
     // The test profile `name`, if this package declares one.
-    test_profile: fn(self, name: String) -> TestProfileDef? {
+    test_profile: fn(self, name: String) -> shared4.TestProfileDef? {
         loop profile in self.test_profiles {
             if profile.name == name { return Val(profile.copy()) }
         }
@@ -229,7 +216,7 @@ impl PackageFacts {
     }
 
     // The stock suite `name`, if this package declares one.
-    test_suite: fn(self, name: String) -> TestSuiteDef? {
+    test_suite: fn(self, name: String) -> shared4.TestSuiteDef? {
         loop suite in self.test_suites {
             if suite.name == name { return Val(suite.copy()) }
         }
@@ -241,14 +228,14 @@ impl PackageFacts {
 // `.suite("name", …)` call, in source order. Sema refuses a computed name
 // (E0635), so the tokens hold every one without running code.
 pkg_test_code_suites: fn(source: String) -> [String] {
-    lexed: lex(source.bytes())
+    lexed: terminators.lex(source.bytes())
     ^names: [String]{}
     if lexed.tokens.len() < 4 { return names }
     loop index in 1..<lexed.tokens.len() {
         if index + 2 >= lexed.tokens.len() { break }
         method: lexed.tokens[index]
         literal: lexed.tokens[index + 2]
-        if method.kind != TOKEN_IDENT || lexed.tokens[index - 1].kind != TOKEN_DOT || lexed.tokens[index + 1].kind != TOKEN_LPAREN || literal.kind != TOKEN_STRING {
+        if method.kind != lexer.TOKEN_IDENT || lexed.tokens[index - 1].kind != lexer.TOKEN_DOT || lexed.tokens[index + 1].kind != lexer.TOKEN_LPAREN || literal.kind != lexer.TOKEN_STRING {
             skip
         }
         if pkg_test_source_bytes(source, method.span.start, method.span.end) != "suite" { skip }
@@ -262,12 +249,12 @@ pkg_test_code_suites: fn(source: String) -> [String] {
 // a `<t>: Test` parameter, whose name is a setting row. Only such a test.jet
 // runs `jet test`'s plan step (JetCLI TestSettingLayers.jet).
 pkg_test_sets_settings: fn(source: String) -> Bool {
-    lexed: lex(source.bytes())
+    lexed: terminators.lex(source.bytes())
     tokens: lexed.tokens
     ^params: [String]{}
     loop index in 0..<tokens.len() {
         if index + 2 >= tokens.len() { break }
-        if tokens[index].kind != TOKEN_IDENT || tokens[index + 1].kind != TOKEN_COLON || tokens[index + 2].kind != TOKEN_IDENT {
+        if tokens[index].kind != lexer.TOKEN_IDENT || tokens[index + 1].kind != lexer.TOKEN_COLON || tokens[index + 2].kind != lexer.TOKEN_IDENT {
             skip
         }
         if pkg_test_source_bytes(source, tokens[index + 2].span.start, tokens[index + 2].span.end) != "Test" {
@@ -278,13 +265,13 @@ pkg_test_sets_settings: fn(source: String) -> Bool {
     if params.len() == 0 { return false }
     loop index in 0..<tokens.len() {
         if index + 3 >= tokens.len() { break }
-        if tokens[index].kind != TOKEN_IDENT || tokens[index + 1].kind != TOKEN_DOT || tokens[index + 2].kind != TOKEN_IDENT || tokens[index + 3].kind != TOKEN_LPAREN {
+        if tokens[index].kind != lexer.TOKEN_IDENT || tokens[index + 1].kind != lexer.TOKEN_DOT || tokens[index + 2].kind != lexer.TOKEN_IDENT || tokens[index + 3].kind != lexer.TOKEN_LPAREN {
             skip
         }
         if !params.contains(pkg_test_source_bytes(source, tokens[index].span.start, tokens[index].span.end)) {
             skip
         }
-        if test_setting_row(pkg_test_source_bytes(source, tokens[index + 2].span.start, tokens[index + 2].span.end)) != None {
+        if shared4_mod.test_setting_row(pkg_test_source_bytes(source, tokens[index + 2].span.start, tokens[index + 2].span.end)) != None {
             return true
         }
     }
@@ -317,11 +304,11 @@ pkg_test_suites_refusal: fn(body: String) -> String {
     assert_eq(profiles.len(), 2)
     assert_eq(profiles[0].name, "quick")
     assert_eq(profiles[0].suites, [String]{"tests"})
-    assert_eq(test_settings_get(profiles[0].settings, "time_limit") ?? "", "60000ms")
+    assert_eq(test_settings.settings_get(profiles[0].settings, "time_limit") ?? "", "60000ms")
     assert_eq(profiles[0].settings[0].source, "profile `quick`")
-    assert(test_settings_get(profiles[0].settings, "optimize") == None)
+    assert(test_settings.settings_get(profiles[0].settings, "optimize") == None)
     assert_eq(profiles[1].suites, [String]{"tests", "golden"})
-    assert_eq(test_settings_get(profiles[1].settings, "optimize") ?? "", "O0,O2")
+    assert_eq(test_settings.settings_get(profiles[1].settings, "optimize") ?? "", "O0,O2")
 }
 
 #Test("test profile fields refuse unknown fields, bad values and empty suites") {
@@ -340,13 +327,13 @@ pkg_test_suites_refusal: fn(body: String) -> String {
 #Test("test profiles carry a baseline and any setting row") {
     profiles: pkg_parse_test_profiles(`ui: TestProfile{ suites: [ui], jobs: 8, memory: 12gib, filter: "Tests/UI/E01", shard: 2/4, opt_in: true, results: "ui.json", list: true, baseline: "baseline.tsv" }`) !! panic(err.message())
     profile: profiles[0]
-    assert_eq(test_settings_get(profile.settings, "jobs") ?? "", "8")
-    assert_eq(test_settings_get(profile.settings, "memory") ?? "", "{12 * 1073741824}")
-    assert_eq(test_settings_get(profile.settings, "filter") ?? "", "Tests/UI/E01")
-    assert_eq(test_settings_get(profile.settings, "shard") ?? "", "2/4")
-    assert_eq(test_settings_get(profile.settings, "opt_in") ?? "", "true")
-    assert_eq(test_settings_get(profile.settings, "results") ?? "", "ui.json")
-    assert_eq(test_settings_get(profile.settings, "list") ?? "", "true")
+    assert_eq(test_settings.settings_get(profile.settings, "jobs") ?? "", "8")
+    assert_eq(test_settings.settings_get(profile.settings, "memory") ?? "", "{12 * 1073741824}")
+    assert_eq(test_settings.settings_get(profile.settings, "filter") ?? "", "Tests/UI/E01")
+    assert_eq(test_settings.settings_get(profile.settings, "shard") ?? "", "2/4")
+    assert_eq(test_settings.settings_get(profile.settings, "opt_in") ?? "", "true")
+    assert_eq(test_settings.settings_get(profile.settings, "results") ?? "", "ui.json")
+    assert_eq(test_settings.settings_get(profile.settings, "list") ?? "", "true")
     assert_eq(profile.baseline ?? "", "baseline.tsv")
     plain: (pkg_parse_test_profiles(`quick: TestProfile{ suites: [tests] }`) !! panic(err.message()))[0].copy()
     assert_eq(plain.settings.len(), 0)
@@ -387,4 +374,25 @@ pkg_test_suites_refusal: fn(body: String) -> String {
     assert(pkg_test_sets_settings("test: fn(suite: Test) -> Int {{\n    suite.results(\"r.json\")\n    suite.run()\n}}\n"))
     assert(!pkg_test_sets_settings("test: fn(t: Test) -> Int {{\n    xs.filter(fn(x) {{ x > 1 }})\n    t.suite(\"perf\", rows)\n    t.run()\n}}\n"))
     assert(!pkg_test_sets_settings(""))
+}
+
+shared4: module {
+// One named test profile declared in `test: { … }`.
+TestProfileDef: struct {
+    name: String,
+    // The suites it runs, in order.
+    suites: [String],
+    // The accepted-failing ledger, relative to package.jet; None is none.
+    baseline: String?{None},
+    // The `jet test` settings it writes, each from `profile `<name>``.
+    settings: [test_settings.TestSetting]{[test_settings.TestSetting]{}},
+}
+
+// One stock suite declared in `suites: { … }`: a corpus directory, relative
+// to package.jet, and what it holds.
+TestSuiteDef: struct {
+    name: String,
+    kind: TestSuiteKind,
+    corpus: String,
+}
 }

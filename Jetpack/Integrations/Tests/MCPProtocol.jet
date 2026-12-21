@@ -1,33 +1,18 @@
 use {
-    jetpack_integrations.[
-        MCPCapabilities,
-        MCPCodec,
-        MCPCodecError,
-        MCPImplementation,
-        MCPInitializeParams,
-        MCPLifecycleError,
-        MCPLifecycleProfile,
-        MCPLifecycleState,
-        MCPLimits,
-        MCPMessage,
-        MCPNegotiationError,
-        MCPPeer,
-        MCPPolicy,
-        MCPRequest,
-        MCPRequestID,
-        MCPRevision,
-        MCP_PREVIEW_REVISION,
-        MCP_STABLE_REVISION,
-    ]
+    jetpack_integrations_mod: jetpack_integrations.common
     pkg_mcp_test_json: core.encoding.json
     pkg_mcp_test_math: core.math
 }
-
-pkg_test_mcp_list_request: fn(id: Int, params: Dyn) -> MCPMessage {
-    MCPMessage.Request(MCPRequest.new(MCPRequestID.Number(id), "tools/list", Val(params)) !! panic("valid tools/list request"))
+use {
+    mcp_messages: jetpack_integrations.mcp_messages
+    mcp_protocol: jetpack_integrations.mcp_protocol
 }
 
-pkg_test_mcp_codec_error: fn(result: MCPCodecError) -> String {
+pkg_test_mcp_list_request: fn(id: Int, params: Dyn) -> mcp_messages.MCPMessage {
+    mcp_messages.MCPMessage.Request(mcp_messages.MCPRequest.new(mcp_messages.MCPRequestID.Number(id), "tools/list", Val(params)) !! panic("valid tools/list request"))
+}
+
+pkg_test_mcp_codec_error: fn(result: jetpack_integrations_mod.MCPCodecError) -> String {
     if result == {
         .InvalidJSON -> "InvalidJson"
         .InvalidMessage(_) -> "InvalidMessage"
@@ -39,38 +24,38 @@ pkg_test_mcp_codec_error: fn(result: MCPCodecError) -> String {
 }
 
 #Test("stable mcp peer negotiates and completes the session lifecycle") {
-    ^peer: MCPPeer.server(MCPPolicy.stable())
-    selected: peer.negotiate([String]{MCP_PREVIEW_REVISION, MCP_STABLE_REVISION}) !! panic("stable negotiation")
-    assert_eq(selected.revision, MCPRevision.Stable20251125)
-    assert_eq(peer.state(), MCPLifecycleState.Negotiated)
-    client_info: MCPImplementation.new("client", "1") !! panic("client identity")
-    params: MCPInitializeParams.new(MCPRevision.Stable20251125, MCPCapabilities.empty(), Val(client_info))
-    server_info: MCPImplementation.new("server", "1") !! panic("server identity")
-    _: peer.initialize(params, server_info, MCPCapabilities.empty()) !! panic("initialize")
+    ^peer: mcp_protocol.MCPPeer.server(mcp_protocol.MCPPolicy.stable())
+    selected: peer.negotiate([String]{mcp_protocol.MCP_PREVIEW_REVISION, mcp_protocol.MCP_STABLE_REVISION}) !! panic("stable negotiation")
+    assert_eq(selected.revision, jetpack_integrations_mod.MCPRevision.Stable20251125)
+    assert_eq(peer.state(), mcp_protocol.MCPLifecycleState.Negotiated)
+    client_info: jetpack_integrations_mod.MCPImplementation.new("client", "1") !! panic("client identity")
+    params: jetpack_integrations_mod.MCPInitializeParams.new(jetpack_integrations_mod.MCPRevision.Stable20251125, jetpack_integrations_mod.MCPCapabilities.empty(), Val(client_info))
+    server_info: jetpack_integrations_mod.MCPImplementation.new("server", "1") !! panic("server identity")
+    _: peer.initialize(params, server_info, jetpack_integrations_mod.MCPCapabilities.empty()) !! panic("initialize")
     peer.initialized() !! panic("initialized")
     peer.shutdown() !! panic("shutdown")
     peer.exit() !! panic("exit")
-    assert_eq(peer.state(), MCPLifecycleState.Closed)
-    assert_eq(peer.audit_facts().as_map()["mcp.protocol_version"], MCP_STABLE_REVISION)
+    assert_eq(peer.state(), mcp_protocol.MCPLifecycleState.Closed)
+    assert_eq(peer.audit_facts().as_map()["mcp.protocol_version"], mcp_protocol.MCP_STABLE_REVISION)
 }
 
 #Test("mcp stateless preview revision refuses session initialize") {
-    ^preview: MCPPeer.server(MCPPolicy.stable_and([MCPRevision]{MCPRevision.Preview20260728}))
-    _: preview.negotiate([String]{MCP_PREVIEW_REVISION}) !! panic("preview negotiation")
-    server_info: MCPImplementation.new("server", "1") !! panic("server identity")
-    if preview.initialize(MCPInitializeParams.new(MCPRevision.Preview20260728, MCPCapabilities.empty(), None), server_info, MCPCapabilities.empty()) == {
+    ^preview: mcp_protocol.MCPPeer.server(mcp_protocol.MCPPolicy.stable_and([jetpack_integrations_mod.MCPRevision]{jetpack_integrations_mod.MCPRevision.Preview20260728}))
+    _: preview.negotiate([String]{mcp_protocol.MCP_PREVIEW_REVISION}) !! panic("preview negotiation")
+    server_info: jetpack_integrations_mod.MCPImplementation.new("server", "1") !! panic("server identity")
+    if preview.initialize(jetpack_integrations_mod.MCPInitializeParams.new(jetpack_integrations_mod.MCPRevision.Preview20260728, jetpack_integrations_mod.MCPCapabilities.empty(), None), server_info, jetpack_integrations_mod.MCPCapabilities.empty()) == {
         .Ok(_) -> { panic("stateless revisions have no session initialize") }
-        .Err(error) -> assert_eq(error, MCPLifecycleError.StatelessRevision)
+        .Err(error) -> assert_eq(error, mcp_protocol.MCPLifecycleError.StatelessRevision)
     }
     preview.exit() !! panic("stateless exit")
 }
 
 #Test("mcp codecs round trip messages and enforce bounds") {
     request: pkg_test_mcp_list_request(7, Dyn.Object([String:Dyn]{}))
-    codec: MCPCodec.Stable20251125
-    encoded: codec.encode_message(request, MCPLimits.defaults()) !! panic("encode")
-    assert_eq(codec.decode_message(encoded, MCPLimits.defaults()) !! panic("decode"), request)
-    ^tiny: MCPLimits.defaults()
+    codec: jetpack_integrations_mod.MCPCodec.Stable20251125
+    encoded: codec.encode_message(request, jetpack_integrations_mod.MCPLimits.defaults()) !! panic("encode")
+    assert_eq(codec.decode_message(encoded, jetpack_integrations_mod.MCPLimits.defaults()) !! panic("decode"), request)
+    ^tiny: jetpack_integrations_mod.MCPLimits.defaults()
     tiny.max_message_bytes = 1
     if codec.encode_message(request, tiny) == {
         .Ok(_) -> { panic("one byte cannot hold a request") }
@@ -80,25 +65,25 @@ pkg_test_mcp_codec_error: fn(result: MCPCodecError) -> String {
 
 #Test("mcp codec rejects invalid limits and malformed json") {
     request: pkg_test_mcp_list_request(1, Dyn.Object([String:Dyn]{}))
-    codec: MCPCodec.Stable20251125
-    ^zero: MCPLimits.defaults()
+    codec: jetpack_integrations_mod.MCPCodec.Stable20251125
+    ^zero: jetpack_integrations_mod.MCPLimits.defaults()
     zero.max_message_bytes = 0
     if codec.encode_message(request, zero) == {
         .Ok(_) -> { panic("a zero byte limit is invalid") }
         .Err(error) -> assert_eq(pkg_test_mcp_codec_error(error), "InvalidLimit max_message_bytes")
     }
-    if codec.decode_message("{{", MCPLimits.defaults()) == {
+    if codec.decode_message("{{", jetpack_integrations_mod.MCPLimits.defaults()) == {
         .Ok(_) -> { panic("truncated JSON must not decode") }
-        .Err(error) -> assert_eq(error, MCPCodecError.InvalidJSON)
+        .Err(error) -> assert_eq(error, jetpack_integrations_mod.MCPCodecError.InvalidJSON)
     }
 }
 
 #Test("mcp codec rejects nested values beyond the schema bound") {
     nested: Dyn.Object(["nested": Dyn.Object(["value": Dyn.Object([String:Dyn]{})])])
     request: pkg_test_mcp_list_request(2, nested)
-    codec: MCPCodec.Stable20251125
-    encoded: codec.encode_message(request, MCPLimits.defaults()) !! panic("encode")
-    ^shallow: MCPLimits.defaults()
+    codec: jetpack_integrations_mod.MCPCodec.Stable20251125
+    encoded: codec.encode_message(request, jetpack_integrations_mod.MCPLimits.defaults()) !! panic("encode")
+    ^shallow: jetpack_integrations_mod.MCPLimits.defaults()
     shallow.max_schema_depth = 1
     if codec.decode_message(encoded, shallow) == {
         .Ok(_) -> { panic("depth two exceeds a bound of one") }
@@ -107,23 +92,23 @@ pkg_test_mcp_codec_error: fn(result: MCPCodecError) -> String {
 }
 
 #Test("mcp preview requires explicit opt in and uses the stateless profile") {
-    ^stable: MCPPeer.server(MCPPolicy.stable())
-    if stable.negotiate([String]{MCP_PREVIEW_REVISION}) == {
+    ^stable: mcp_protocol.MCPPeer.server(mcp_protocol.MCPPolicy.stable())
+    if stable.negotiate([String]{mcp_protocol.MCP_PREVIEW_REVISION}) == {
         .Ok(_) -> { panic("preview must need opt-in") }
-        .Err(error) -> assert_eq(error, MCPNegotiationError.PreviewRequiresOptIn)
+        .Err(error) -> assert_eq(error, mcp_protocol.MCPNegotiationError.PreviewRequiresOptIn)
     }
-    ^preview: MCPPeer.server(MCPPolicy.stable_and([MCPRevision]{MCPRevision.Preview20260728}))
-    selected: preview.negotiate([String]{MCP_PREVIEW_REVISION}) !! panic("preview negotiation")
-    assert_eq(selected.lifecycle, MCPLifecycleProfile.Stateless)
-    assert_eq(preview.state(), MCPLifecycleState.Ready)
+    ^preview: mcp_protocol.MCPPeer.server(mcp_protocol.MCPPolicy.stable_and([jetpack_integrations_mod.MCPRevision]{jetpack_integrations_mod.MCPRevision.Preview20260728}))
+    selected: preview.negotiate([String]{mcp_protocol.MCP_PREVIEW_REVISION}) !! panic("preview negotiation")
+    assert_eq(selected.lifecycle, mcp_protocol.MCPLifecycleProfile.Stateless)
+    assert_eq(preview.state(), mcp_protocol.MCPLifecycleState.Ready)
     if preview.exit() == {
-        .Ok(_) -> { assert_eq(preview.state(), MCPLifecycleState.Closed) }
+        .Ok(_) -> { assert_eq(preview.state(), mcp_protocol.MCPLifecycleState.Closed) }
         .Err(error) -> panic(error.message())
     }
 }
 
 #Test("mcp rejects unknown revisions and lifecycle before negotiation") {
-    ^peer: MCPPeer.server(MCPPolicy.stable())
+    ^peer: mcp_protocol.MCPPeer.server(mcp_protocol.MCPPolicy.stable())
     if peer.negotiate([String]{"2099-01-01"}) == {
         .Ok(_) -> { panic("unknown revision must not negotiate") }
         .Err(error) -> {
@@ -137,7 +122,7 @@ pkg_test_mcp_codec_error: fn(result: MCPCodecError) -> String {
     }
     if peer.shutdown() == {
         .Ok(_) -> { panic("shutdown needs a negotiated revision") }
-        .Err(error) -> assert_eq(error, MCPLifecycleError.NotNegotiated)
+        .Err(error) -> assert_eq(error, mcp_protocol.MCPLifecycleError.NotNegotiated)
     }
 }
 

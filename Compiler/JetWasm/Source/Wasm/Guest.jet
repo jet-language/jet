@@ -1,0 +1,275 @@
+use {
+    bytes_mod: bytes
+    component
+    module_mod: "Module.jet"
+}
+
+primitive: fn(c: component.Component, index: Int) -> Int {
+    if index < 0 { return index }
+    if index >= c.types.len() || c.types[index].kind != component.CT_PRIMITIVE { return component.CT_NONE }
+    c.types[index].ok
+}
+
+// Exact external names only. A qualified name ending in `read` is not the
+// read adapter. The string result lowers through a trailing return pointer.
+signature2: fn(c: component.Component, entry: component.CompImport) -> module_mod.FuncType bytes_mod.Error! {
+    name: entry.name
+    if entry.kind != component.SORT_FUNC || (name != "read" && name != "write" && name != "connect") {
+        return Err(bytes_mod.Error.new("unknown host import `{name}`", 0))
+    }
+    ty: c.resolve_type(entry.type_index) ?? return Err(bytes_mod.Error.new("missing host import type for `{name}`", 0))
+    result: if name == "read" { component.PRIM_STRING } else { component.PRIM_S64 }
+    valid_result: if name == "write" { ty.ok == component.CT_NONE } else { primitive(c, ty.ok) == result }
+    parameter: if name == "connect" { "address" } else { "path" }
+    if ty.kind != component.CT_FUNC || ty.types.len() != 1 || ty.names.len() != 1 || ty.names[0] != parameter || primitive(c, ty.types[0]) != component.PRIM_STRING || !valid_result {
+        return Err(bytes_mod.Error.new("invalid host import signature for `{name}`", 0))
+    }
+    ^signature: module_mod.FuncType{params: [module_mod.I322, module_mod.I322], results: [Int]{}}
+    if name == "read" { signature.params.push(module_mod.I322) }
+    if name == "connect" { signature.results.push(module_mod.I642) }
+    Ok(signature)
+}
+
+priv wasm_guest_inline_export: fn(instance: component.CoreInstance, name: String, sort: Int) -> Int {
+    loop (k, label) in instance.export_names {
+        if label == name && instance.export_sorts[k] == sort { return instance.export_indexes[k] }
+    }
+    -1
+}
+
+// An in-range alias is not proof that the backing export is a memory.
+priv wasm_guest_memory: fn(c: component.Component, memory: Int) -> Bool {
+    ^index: memory
+    loop index >= 0 && index < c.core_memories.len() {
+        item: c.core_memories[index]
+        if item.origin != component.ORIGIN_ALIAS { return false }
+        source: c.core_instances[item.instance]
+        if source.source >= 0 {
+            wm: c.modules[source.source]
+            export: wm.export_named(item.name) ?? return false
+            return export.kind == module_mod.EXTERN_MEMORY && export.index < wm.memory_count()
+        }
+        index = wasm_guest_inline_export(source, item.name, component.CORE_SORT_MEMORY)
+    }
+    false
+}
+
+// Resolve an instance export through inline aliases. The decoder only admits
+// backward references. Return the host import index, or -1 for a core export
+// (including a re-export whose own import is checked at its instantiation).
+binding2: fn(c: component.Component, instance: Int, name: String, expected: module_mod.FuncType, signatures: [module_mod.FuncType]) -> Int bytes_mod.Error! {
+    ^index: instance
+    ^key: name.copy()
+    loop index >= 0 && index < c.core_instances.len() {
+        source: c.core_instances[index]
+        if source.source >= 0 {
+            wm: c.modules[source.source]
+            export: wm.export_named(key) ?? break
+            if export.kind != module_mod.EXTERN_FUNC { break }
+            ti: wm.function_type(export.index) ?? break
+            if ti < 0 || ti >= wm.types.len() { break }
+            actual: wm.types[ti]
+            if actual.params != expected.params || actual.results != expected.results {
+                return Err(bytes_mod.Error.new("invalid core export signature for `{key}`", 0))
+            }
+            return Ok(-1)
+        }
+        found: wasm_guest_inline_export(source, key, component.CORE_SORT_FUNC)
+        if found < 0 { break }
+        item: c.core_funcs[found]
+        if item.origin == component.ORIGIN_LOWER {
+            target: c.funcs[item.target]
+            if target.origin != component.ORIGIN_IMPORT { break }
+            actual: signatures[target.target]
+            if actual.params != expected.params || actual.results != expected.results {
+                return Err(bytes_mod.Error.new("invalid lowered host import signature for `{target.name}`", 0))
+            }
+            return Ok(target.target)
+        }
+        if item.origin != component.ORIGIN_ALIAS { break }
+        index = item.instance
+        key = item.name.copy()
+    }
+    Err(bytes_mod.Error.new("missing core function `{key}`", 0))
+}
+
+// Component value references are backward edges, not recursive Jet types.
+// Bound expansion as well as depth: a result can reference the same subtree
+// on both sides, doubling the work of each recursive interface traversal.
+value_types: fn(c: component.Component) bytes_mod.Error! {
+    ^depths: [Int]{}
+    ^sizes: [Int]{}
+    loop (index, ty) in c.types {
+        ^depth: 1
+        ^size: 1
+        if ty.kind <= component.CT_RESULT || ty.kind == component.CT_FUNC {
+            ^refs: ty.types.copy()
+            refs.push(ty.ok)
+            refs.push(ty.err)
+            loop child in refs {
+                if child == component.CT_NONE { skip }
+                if child < 0 {
+                    size += 1
+                    skip
+                }
+                if child >= index || c.types[child].kind > component.CT_BORROW {
+                    return Err(bytes_mod.Error.new("invalid guest value type reference {child} in type {index}", 0))
+                }
+                if depths[child] >= depth { depth = depths[child] + 1 }
+                size += sizes[child]
+            }
+        }
+        if depth > 64 || size > 1000000 { return Err(bytes_mod.Error.new("guest value type exceeds interface limits", 0)) }
+        depths.push(depth)
+        sizes.push(size)
+    }
+}
+
+#Test("guest admission checks the import and every use before a trapping start") {
+    source: `(component
+      (type $t (func (param "path" string) (result string)))
+      (import "read" (func $read (type $t)))
+      (core module $mem
+        (memory (export "memory") 1)
+        (func (export "alloc") (param i32 i32 i32 i32) (result i32) (i32.const 4096)))
+      (core instance $a (instantiate $mem))
+      (alias core export $a "memory" (core memory $m))
+      (core func $lower (canon lower (func $read) (memory $m) (realloc (func $a "alloc"))))
+      (core module $b
+        (import "host" "read" (func (param i32 i32 i32)))
+        (func $trap unreachable)
+        (start $trap))
+      (core instance $i (instantiate $b
+        (with "host" (instance (export "read" (func $lower)))))))`
+    binary: shared.to_binary(source) !! panic(err.render())
+    guest: shared.load_component(binary) !! panic(err.render())
+    assert_eq(guest.imports.len(), 1)
+    wasm_guest_expect_refusal(source.replace(`(import "read"`, `(import "other:host/read"`), "unknown host import")
+    declaration: `(import "read" (func $read (type $t)))`
+    duplicate: `(import "read" (func $again (type $t)))`
+    wasm_guest_expect_refusal(source.replace(declaration, "{declaration} {duplicate}"), "duplicate host import")
+    wasm_guest_expect_refusal(source.replace("(result string)", "(result s64)"), "invalid host import signature")
+    wasm_guest_expect_refusal(source.replace(`"path" string`, `"path" s64`), "invalid host import signature")
+    wasm_guest_expect_refusal(source.replace(`"path" string`, `"other" string`), "invalid host import signature")
+    wasm_guest_expect_refusal(source.replace("(memory $m)", ""), "invalid host import memory")
+    wasm_guest_expect_refusal(source.replace(`$a "memory"`, `$a "alloc"`), "invalid host import memory")
+    wasm_guest_expect_refusal(source.replace("(memory $m)", "(memory $m) (memory $m)"), "duplicate canonical option")
+    wasm_guest_expect_refusal(source.replace("(memory $m)", "(memory $m) string-encoding=utf16"), "invalid host import memory")
+    wasm_guest_expect_refusal(source.replace(`(realloc (func $a "alloc"))`, ""), "missing host import realloc")
+    wasm_guest_expect_refusal(source.replace("(param i32 i32 i32 i32)", "(param i32)"), "invalid core export signature")
+    use_read: `(import "host" "read" (func (param i32 i32 i32)))`
+    wasm_guest_expect_refusal(source.replace(use_read, ""), "unbound host import")
+    second: `(import "host" "read" (func (param i32 i32)))`
+    wasm_guest_expect_refusal(source.replace(use_read, "{use_read} {second}"), "invalid lowered host import signature")
+}
+
+priv wasm_guest_expect_refusal: fn(text: String, reason: String) {
+    bytes: shared.to_binary(text) !! panic(err.render())
+    if shared.load_component(bytes) == {
+        .Ok(_) -> panic("guest admitted despite {reason}")
+        .Err(error) -> assert(error.render().contains(reason), error.render())
+    }
+}
+
+#Test("guest value graphs admit a list of records and result but not recursion or exponential expansion") {
+    source: `(component
+      (type $row (record (field "label" string) (field "score" s64)))
+      (type $rows (list $row))
+      (type $answer (result $rows (error string))))`
+    bytes: shared.to_binary(source) !! panic(err.render())
+    guest: shared.load_component(bytes) !! panic(err.render())
+    assert_eq(guest.types[2].kind, component.CT_RESULT)
+    ^cycle: component.Component.empty()
+    ^item: component.Ctype.of(component.CT_LIST)
+    item.ok = 0
+    cycle.types.push(item)
+    if value_types(cycle) == .Err(error) {
+        assert(error.render().contains("invalid guest value type reference"))
+    } else { panic("recursive guest type admitted") }
+    ^large: component.Component.empty()
+    loop k in 0..<22 {
+        ^ty: component.Ctype.of(component.CT_RESULT)
+        ty.ok = if k == 0 { component.PRIM_STRING } else { k - 1 }
+        ty.err = ty.ok
+        large.types.push(ty)
+    }
+    if value_types(large) == .Err(error) {
+        assert(error.render().contains("exceeds interface limits"))
+    } else { panic("exponentially large type admitted") }
+}
+
+#Test("guest component identification and loading agree on the complete version word") {
+    loop index in [Int]{4, 5, 6, 7} {
+        ^binary: shared.to_binary("(component)") !! panic(err.render())
+        assert(component.is_component(binary))
+        binary[index] = U8{255}
+        assert(!component.is_component(binary))
+        if shared.load_component(binary) == {
+            .Ok(_) -> panic("unsupported guest version admitted")
+            .Err(error) -> assert(error.render().contains("unsupported component binary version"))
+        }
+    }
+}
+
+shared: module {
+// Validate the external Component boundary before either interface extraction
+// or translation. This checks shapes, not grants: the host still decides
+// whether a declared operation is authorized and has a runnable adapter.
+validate_guest: fn(c: component.Component) bytes_mod.Error! {
+    value_types(c)!
+    ^names: [String:Bool]{}
+    ^signatures: [module_mod.FuncType]{}
+    loop entry in c.imports {
+        if names.get(entry.name) != None { return Err(bytes_mod.Error.new("duplicate host import `{entry.name}`", 0)) }
+        names[entry.name.copy()] = true
+        signature: signature2(c, entry)!
+        signatures.push(signature)
+    }
+    loop item in c.core_funcs {
+        if item.origin != component.ORIGIN_LOWER { skip }
+        target: c.funcs[item.target]
+        if target.origin != component.ORIGIN_IMPORT {
+            return Err(bytes_mod.Error.new("a host lowering must name a direct function import", 0))
+        }
+        options: item.options
+        if options.encoding != component.ENCODING_UTF8 || !wasm_guest_memory(c, options.memory) {
+            return Err(bytes_mod.Error.new("invalid host import memory or encoding for `{target.name}`", 0))
+        }
+        if target.name == "read" || options.realloc >= 0 {
+            if options.realloc < 0 {
+                return Err(bytes_mod.Error.new("missing host import realloc for `{target.name}`", 0))
+            }
+            alloc: c.core_funcs[options.realloc]
+            if alloc.origin != component.ORIGIN_ALIAS { return Err(bytes_mod.Error.new("invalid host import realloc", 0)) }
+            expected: module_mod.FuncType{params: [module_mod.I322, module_mod.I322, module_mod.I322, module_mod.I322], results: [module_mod.I322]}
+            binding: binding2(c, alloc.instance, alloc.name, expected, signatures)!
+            if binding >= 0 { return Err(bytes_mod.Error.new("a host import cannot supply realloc", 0)) }
+        }
+    }
+    if c.imports.len() == 0 { return }
+
+    // The linker emits a single stub per lowering, typed by its first use.
+    // Check *every* use, and reject imports that would disappear from the
+    // descriptor because no instantiated module ever consumes them.
+    ^used: [Int:Bool]{}
+    loop instance in c.core_instances {
+        if instance.source < 0 { skip }
+        wm: c.modules[instance.source]
+        loop entry in wm.imports {
+            if entry.kind != module_mod.EXTERN_FUNC { skip }
+            ^arg: -1
+            loop (k, name) in instance.arg_names {
+                if name == entry.module_name { arg = instance.arg_instances[k] }
+            }
+            if arg < 0 || entry.type_index < 0 || entry.type_index >= wm.types.len() {
+                return Err(bytes_mod.Error.new("missing core import or type for `{entry.name}`", 0))
+            }
+            binding: binding2(c, arg, entry.name, wm.types[entry.type_index], signatures)!
+            if binding >= 0 { used[binding] = true }
+        }
+    }
+    loop (k, entry) in c.imports {
+        if used.get(k) == None { return Err(bytes_mod.Error.new("unbound host import `{entry.name}`", 0)) }
+    }
+}
+}

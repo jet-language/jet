@@ -11,6 +11,12 @@
 // This is the pure data-reconciliation core. Conflicts are typed
 // `MergeError`s; they become diagnostics when wired into evaluation.
 
+use {
+    byte_text
+    fact_law
+    fact_law.[pkg_fact_resolve]
+}
+
 // A package value (`Pkg`, §5) with its source identity preserved, so
 // de-duplication keeps `default.ripgrep` distinct from `unstable.ripgrep`.
 Pkg: struct {
@@ -71,9 +77,9 @@ Pkg: struct {
 
 // Why a merge could not be reconciled (§6 conflict diagnostics).
 #Error
-MergeError: enum {
+Error3: enum {
     SourceConflict(name: String, a: String, b: String),
-    FactConflict(error: FactError),
+    FactConflict(error: fact_law.FactError),
 }
 
 // Two `sources` declarations share a name but resolve to different refs.
@@ -93,20 +99,20 @@ pkg_merge_split_top_level: fn(body: String) -> [String] {
             41 | 93 | 125 -> depth -= 1
             44 -> {
                 if depth == 0 {
-                    out.push(pkg_bytes_text(raw, start, index))
+                    out.push(byte_text.pkg_bytes_text(raw, start, index))
                     start = index + 1
                 }
             }
             else -> {}
         }
     }
-    if start < raw.len() { out.push(pkg_bytes_text(raw, start, raw.len())) }
+    if start < raw.len() { out.push(byte_text.pkg_bytes_text(raw, start, raw.len())) }
     out
 }
 
 // Merge `sources` maps by key: identical refs de-duplicate; the same name with
 // different refs is a conflict (§6). Each map is read in key order.
-pkg_merge_sources: fn(contribs: [[String:String]]) -> [String:String] MergeError! {
+pkg_merge_sources: fn(contribs: [[String:String]]) -> [String:String] Error3! {
     ^out: [String:String]{}
     loop map in contribs {
         loop name in pkg_merge_sorted_names(map) {
@@ -114,7 +120,7 @@ pkg_merge_sources: fn(contribs: [[String:String]]) -> [String:String] MergeError
             if out.get(name) == {
                 .Val(existing) -> {
                     if existing != reference {
-                        return Err(MergeError.SourceConflict{name: name, a: existing, b: reference.copy()})
+                        return Err(Error3.SourceConflict{name: name, a: existing, b: reference.copy()})
                     }
                 }
                 .None -> out[name] = reference.copy()
@@ -148,7 +154,7 @@ pkg_merge_packages: fn(lists: [[Pkg]]) -> [Pkg] {
 // span, and source.
 EntryContribution: struct {
     packages: [Pkg]{[Pkg]{}},
-    settings: [String:[FactContribution]]{[String:[FactContribution]]{}},
+    settings: [String:[fact_law.FactContribution]]{[String:[fact_law.FactContribution]]{}},
 }
 
 // A fully merged namespace entry: deduped packages + resolved text facts.
@@ -160,20 +166,20 @@ MergedEntry: struct {
 // Merge several contributions to one namespace entry: packages combine and
 // de-duplicate, fact settings reconcile through the one resolver (§6). Only
 // text facts surface as settings.
-pkg_merge_entry: fn(contribs: [EntryContribution]) -> MergedEntry MergeError! {
+pkg_merge_entry: fn(contribs: [EntryContribution]) -> MergedEntry Error3! {
     ^lists: [[Pkg]]{}
     loop contribution in contribs { lists.push(contribution.packages.copy()) }
-    ^by_key: [String:[FactContribution]]{}
+    ^by_key: [String:[fact_law.FactContribution]]{}
     loop contribution in contribs {
         loop key in pkg_merge_sorted_setting_keys(contribution.settings) {
-            ^writers: by_key.get(key) ?? [FactContribution]{}
+            ^writers: by_key.get(key) ?? [fact_law.FactContribution]{}
             loop writer in contribution.settings[key] { writers.push(writer.copy()) }
             by_key[key] = writers
         }
     }
     ^settings: [String:String]{}
     loop key in pkg_merge_sorted_setting_keys(by_key) {
-        if pkg_fact_resolve(FactKey.new(key), by_key[key]) == {
+        if pkg_fact_resolve(fact_law.FactKey.new(key), by_key[key]) == {
             .Ok(resolved) -> {
                 if resolved == {
                     .Val(fact) -> {
@@ -185,13 +191,13 @@ pkg_merge_entry: fn(contribs: [EntryContribution]) -> MergedEntry MergeError! {
                     .None -> {}
                 }
             }
-            .Err(error) -> return Err(MergeError.FactConflict{error: error})
+            .Err(error) -> return Err(Error3.FactConflict{error: error})
         }
     }
     Ok(MergedEntry{packages: pkg_merge_packages(lists), settings: settings})
 }
 
-pkg_merge_sorted_setting_keys: fn(settings: [String:[FactContribution]]) -> [String] {
+pkg_merge_sorted_setting_keys: fn(settings: [String:[fact_law.FactContribution]]) -> [String] {
     ^names: settings.keys().to_list()
     names.sort()
     names

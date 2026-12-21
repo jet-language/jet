@@ -2,13 +2,24 @@
 // to the runtime-only unit: it supplies the contracts, not a dependency on
 // the compiler. Linux itself is an uninterpreted transition, not proved code.
 use {
-    jet_backend.[LINUX_X64_LEAVES, linux_x64_leaf_index]
-    jet_foundation.[sha256_hex_bytes]
-    jet_ir.[IRModule, IRFunction, IROp, ir_name, ir_module_new, ir_name_of, ir_function_named, ir_emit]
+    linux_x64_leaves: jet_backend.linux_x64_leaves
+    shared4: jet_driver.shared4
+    foundation: jet_foundation.common
+    shared3: jet_sema.shared3
+    shared3_mod: jet_ir.shared3
     leaf_crypto: core.crypto
 }
+use {
+    body_mod: jet_foundation.body
+    checked_mod: jet_foundation.checked_mod
+    jet_backend.linux_x64_leaves.[LINUX_X64_LEAVES]
+    names: jet_foundation.names
+    sha256: jet_foundation.sha256
+    type_views: jet_foundation.type_views
+    types_mod: jet_foundation.types
+}
 
-jet_cli_leaf_operand: fn(fields: [String], slot: Int, row: Int) -> Bool {
+leaf_operand: fn(fields: [String], slot: Int, row: Int) -> Bool {
     token: fields[slot + 2]
     shape: LINUX_X64_LEAVES[row].args[slot]
     if shape == .Fd { return [String]{"fd", "consume", "dir", "mapped", "replace", "index", "bound"}.contains(token) }
@@ -30,7 +41,7 @@ jet_cli_leaf_operand: fn(fields: [String], slot: Int, row: Int) -> Bool {
     false
 }
 
-jet_cli_leaf_schema: fn(contracts: [String]) -> Bool {
+leaf_schema: fn(contracts: [String]) -> Bool {
     posts: [String]{"raw", "newfd", "bytes", "retire", "mapping", "word", "noreturn", "selector", "pair", "replace", "lend", "rights", "fork", "exec", "range"}
     if contracts.len() != LINUX_X64_LEAVES.len() { return false }
     loop (i, line) in contracts {
@@ -39,29 +50,246 @@ jet_cli_leaf_schema: fn(contracts: [String]) -> Bool {
         if fields.len() != row.arity + 2 || fields[0] != row.name || row.arity != row.args.len() { return false }
         if !posts.contains(fields[1]) { return false }
         loop slot in 0..<row.arity {
-            if !jet_cli_leaf_operand(fields, slot, i) { return false }
+            if !leaf_operand(fields, slot, i) { return false }
         }
     }
     true
+}
+
+// Given the caller's live, non-wrapping eight-byte output span, Linux
+// writes two descriptors there on success and acquires neither on error.
+// One returned call on the original operands inherits that transition:
+// no intervening arithmetic, stores, calls or control flow are admitted.
+pair_literal: fn(tree: foundation.Tree, id: Int, expected: Int) -> Bool {
+    ^source: id
+    if foundation.node2(tree, id).kind == .NumericMethod(inner, op) {
+        if body_mod.type_id(tree, inner) != foundation.TYPE_ID_INT { return false }
+        if op == .CheckedIntToFixed(host, _) {
+            if host != 3 { return false } // signed 64-bit conversion
+        } else { return false }
+        source = inner
+    }
+    kind: foundation.node2(tree, source).kind
+    if kind == .IntLit(value, _) { return value == expected }
+    if kind == .CtLit(value) && value == .Int(number) { return number == expected }
+    false
+}
+
+// Ordinary functions return an explicit success even when failure is
+// impossible. The inline assembly bridge itself returns a raw scalar.
+priv pair_success: fn(tree: foundation.Tree, value: Int?, ret: foundation.TypeID) -> Int? {
+    id: value ?? return None
+    if body_mod.type_id(tree, id) != ret { return None }
+    if foundation.node2(tree, id).kind == .Ok(payload) && body_mod.type_id(tree, payload) == foundation.TYPE_ID_I64 {
+        return Val(payload)
+    }
+    None
+}
+
+// A statement region returns its call directly. A value region returns
+// through the single generated slot emitted by sema_marked_result_block.
+// Prove the whole transfer before inspecting the call in either form.
+priv pair_result: fn(tree: foundation.Tree, statement: Int, ret: foundation.TypeID) -> Int? {
+    outer: body_mod.stmt2(tree, statement)
+    if outer == .UnsafeBlock(gate, block, _) {
+        if !gate.enabled || block.len() != 1 { return None }
+        if body_mod.stmt2(tree, block[0]) == .Return(value, _) { return pair_success(tree, value, ret) }
+        return None
+    }
+    if outer == .Return(value, _) {
+        id: pair_success(tree, value, ret) ?? return None
+        node: foundation.node2(tree, id)
+        if node.kind == .InlineBlock(rows) && rows.len() == 3 {
+            slot: checked_mod.marked_result_local(node.span, foundation.TYPE_ID_I64)
+            if !pair_slot_init(tree, rows[0], slot) || !pair_slot_move(tree, rows[2], slot) { return None }
+            if body_mod.stmt2(tree, rows[1]) == .UnsafeBlock(gate, block, span) {
+                if !gate.enabled || span != slot.span || block.len() != 1 { return None }
+                if body_mod.stmt2(tree, block[0]) == .Assign(place, op, call, line, _) && place == .Local(target) {
+                    if op == None && line == 0 && target == slot { return Val(call) }
+                }
+            }
+        }
+    }
+    None
+}
+
+priv pair_slot_init: fn(tree: foundation.Tree, statement: Int, slot: foundation.TLocal) -> Bool {
+    if body_mod.stmt2(tree, statement) == .Let(binding, annotation, init, span) {
+        if binding != slot || span != slot.span || body_mod.type_id(tree, init) != slot.ty { return false }
+        if annotation == .Annotated(ty, wrapper) && ty == slot.ty && wrapper == .Plain {
+            initial: foundation.node2(tree, init)
+            return initial.span == span && initial.kind == .Uninit
+        }
+    }
+    false
+}
+
+priv pair_slot_move: fn(tree: foundation.Tree, statement: Int, slot: foundation.TLocal) -> Bool {
+    if body_mod.stmt2(tree, statement) == .ExprStmt(value, span) {
+        if span != slot.span || body_mod.type_id(tree, value) != slot.ty { return false }
+        moved: foundation.node2(tree, value)
+        if moved.span == span && moved.kind == .Move(read) {
+            if body_mod.type_id(tree, read) != slot.ty { return false }
+            source: foundation.node2(tree, read)
+            if source.span == span && source.kind == .Local(local) { return local == slot }
+        }
+    }
+    false
+}
+
+pair_prove: fn(interner: foundation.Interner, f: foundation.FnBody, bridge: foundation.DeclID, row: Int, fields: [String]) -> Bool {
+    spec: LINUX_X64_LEAVES[row]
+    if foundation.type_is_none(f.ret) { return false }
+    if type_views.type_view(interner, f.ret) == .Result(success, failure) {
+        if success != foundation.TYPE_ID_I64 || failure != foundation.TYPE_ID_NEVER { return false }
+    } else { return false }
+    if f.params.len() != spec.arity || spec.arity > 6 { return false }
+    if fields.len() != spec.arity + 2 || fields[0] != spec.name || fields[1] != "pair" { return false }
+    ^outputs: 0
+    ^bindings: [foundation.SymbolID]{}
+    loop (slot, param) in f.params {
+        if param.ty != foundation.TYPE_ID_I64 || param.convention != .Read || param.variadic { return false }
+        symbol: param.local.symbol_id ?? return false
+        if bindings.contains(symbol) { return false }
+        bindings.push(symbol)
+        shape: spec.args[slot]
+        if shape == .Out {
+            if fields[slot + 2] != "w:8" { return false }
+            outputs += 1
+        } else if (shape != .Flags && shape != .Value) || fields[slot + 2] != "v" { return false }
+    }
+    if outputs != 1 || f.body.len() != 1 { return false }
+    id: pair_result(f.tree, f.body[0], f.ret) ?? return false
+    if body_mod.type_id(f.tree, id) != foundation.TYPE_ID_I64 { return false }
+    if foundation.node2(f.tree, id).kind == .Call(callee, types, args) {
+        if callee != bridge || types.len() != 0 || args.len() != 7 { return false }
+        loop (i, arg) in args {
+            if arg.mut_borrow || arg.spread || arg.widen_to_vec || arg.fn_coerce != None || !foundation.type_is_none(arg.widen_to_union) || !foundation.type_is_none(arg.box_as_trait) { return false }
+            if body_mod.type_id(f.tree, arg.value) != foundation.TYPE_ID_I64 { return false }
+            if i == 0 || i > bindings.len() {
+                if !pair_literal(f.tree, arg.value, if i == 0 { spec.number } else { 0 }) { return false }
+            } else if foundation.node2(f.tree, arg.value).kind == .Local(local) {
+                if local.deref || local.symbol_id != (Val(bindings[i - 1])) { return false }
+            } else { return false }
+        }
+        return true
+    }
+    false
+}
+
+pair_signature: fn(row: shared3.ForeignFunction) -> Bool {
+    if row.owner != .Inline || row.language != "asm" || row.asm_contract == None { return false }
+    gate: row.unsafe_gate ?? return false
+    if !gate.enabled || !row.raw_scalar_abi || !row.bridge_eligible || row.abi != "C" { return false }
+    if row.return_type != foundation.TYPE_ID_I64 || row.params.len() != 7 { return false }
+    loop (i, param) in row.params {
+        if param.index != i || param.ty != foundation.TYPE_ID_I64 || param.convention != .Read || param.variadic { return false }
+    }
+    true
+}
+
+pair_proofs: fn(checked: shared4.LoweringInputs, foreign: [shared3.ForeignFunction], contracts: [String], issues: ^[String]) {
+    // The translation check also pins the reviewed contract digest.
+    if !leaf_schema(contracts) {
+        issues.push("runtime leaf contracts: missing, reordered or invalid frame")
+        return
+    }
+    // Inline assembly has no ordinary FnBody. Its foreign key names a
+    // generated wrapper; the symbol indexes the same declaration as Call.
+    ^bridge: foundation.DeclID?{None}
+    loop row in foreign {
+        if row.name != "os_syscall_i64" { skip }
+        if bridge != None {
+            issues.push("duplicate typed syscall bridge")
+            return
+        }
+        if !pair_signature(row) {
+            issues.push("invalid typed syscall bridge")
+            return
+        }
+        bridge = types_mod.decl_table_find_symbol(checked.decls, row.symbol_id)
+        resolved: bridge ?? {
+            issues.push("unresolved typed syscall bridge")
+            return
+        }
+        identity: names.module_text(checked.module_table, row.module_identity)
+        expected: types_mod.symbol_key_text(types_mod.SymbolKind.Function, identity, "", row.name)
+        if types_mod.decl_table_key(checked.decls, checked.symbols, resolved) != expected {
+            issues.push("unresolved typed syscall bridge")
+            return
+        }
+    }
+    target: bridge ?? {
+        issues.push("missing typed syscall bridge")
+        return
+    }
+    // ir_foreign_index keeps the first row of each symbol key, even if
+    // that row carries a different display name. Prove a unique binding.
+    target_key: types_mod.decl_table_key(checked.decls, checked.symbols, target)
+    loop row in foreign {
+        if row.name != "os_syscall_i64" && types_mod.symbol_table_key(checked.symbols, row.symbol_id) == target_key {
+            issues.push("duplicate typed syscall bridge")
+            return
+        }
+    }
+    loop (row, contract) in contracts {
+        fields: contract.split(" ").to_list()
+        if fields[1] != "pair" { skip }
+        ^seen: false
+        loop f in checked.functions {
+            if leaf_row(f.name) != row { skip }
+            if seen || !pair_prove(checked.interner, f, target, row, fields) {
+                issues.push("{f.name}: cannot prove typed descriptor pair transition")
+            }
+            seen = true
+        }
+        if !seen { issues.push("{fields[0]}: missing typed descriptor pair transition") }
+    }
 }
 
 // Nonnegative terms are literals, -1..-7 distinct universally quantified
 // words, -8 dead, -9 a fresh kernel result (including all errors), -10
 // literal SIG_ERR. Each path must make exactly one specified transition
 // on the original operands and return its result without modification.
-jet_cli_leaf_replay: fn(f: IRFunction, bridge: Int, number: Int, arity: Int) -> Bool {
+leaf_replay: fn(f: shared3_mod.Function, bridge: Int, number: Int, arity: Int) -> Bool {
     if number < 0 || arity < 0 || arity > 6 { return false }
     ^args: [Int]{number}
     loop i in 1..<7 { args.push(if i <= arity { -i } else { 0 }) }
-    jet_cli_leaf_path(f, arity, bridge, args, 0, 0)
+    leaf_path(f, arity, bridge, args, 0, 0)
+}
+
+// A malformed branch must not be able to hide an effect by making the
+// replay skip to a different join from the structured IR's actual End.
+leaf_structure: fn(f: shared3_mod.Function) -> Bool {
+    n: f.op.len()
+    if f.a.len() != n || f.b.len() != n || f.c.len() != n || f.dst.len() != n { return false }
+    ^stack: [Int]{}
+    loop (at, op) in f.op {
+        if op == .If {
+            end: f.c[at]
+            part: f.b[at]
+            if end <= at || end >= n || f.op[end] != .End || f.a[end] != at { return false }
+            if part != -1 && (part <= at || part >= end || f.op[part] != .Else) { return false }
+            stack.push(at)
+        } else if op == .Else {
+            if stack.len() == 0 { return false }
+            opener: stack[stack.len() - 1]
+            if f.b[opener] != at || f.a[at] != f.c[opener] { return false }
+        } else if op == .End {
+            opener: stack.pop() ?? return false
+            if f.a[at] != opener || f.c[opener] != at { return false }
+        }
+    }
+    stack.len() == 0
 }
 
 // Only predicates used by these adapters split a symbolic argument. For
 // signal actions the exhaustive partition is SIG_ERR / everything else;
 // for segment bases it is GET_FS / GET_GS / everything else. No sample
 // value substitutes for an unconstrained argument in the call itself.
-jet_cli_leaf_path: fn(f: IRFunction, arity: Int, target: Int, args: [Int], guard: Int, choice: Int) -> Bool {
+leaf_path: fn(f: shared3_mod.Function, arity: Int, target: Int, args: [Int], guard: Int, choice: Int) -> Bool {
     if target < 0 || f.asm || f.param_count != arity || f.slot_type.len() < arity { return false }
+    if !leaf_structure(f) { return false }
     ^terms: [Int]{}
     loop i in 0..<f.slot_type.len() { terms.push(if i < arity { -1 - i } else { -8 }) }
     ^called: false
@@ -103,7 +331,7 @@ jet_cli_leaf_path: fn(f: IRFunction, arity: Int, target: Int, args: [Int], guard
             if op == .Move && a != dst { terms[a] = -8 }
         } else if op == .Call {
             start: f.b[at]
-            if called || a != target || f.c[at] != args.len() || start < 0 || start + args.len() > f.args.len() { return false }
+            if called || a != target || f.c[at] != args.len() || start < 0 || start > f.args.len() - args.len() { return false }
             loop i in 0..<args.len() {
                 arg: f.args[start + i]
                 if arg < 0 || arg >= terms.len() || terms[arg] != args[i] { return false }
@@ -115,26 +343,26 @@ jet_cli_leaf_path: fn(f: IRFunction, arity: Int, target: Int, args: [Int], guard
     false
 }
 
-jet_cli_leaf_adapter: fn(m: IRModule, f: IRFunction, name: String, bridge: Int) -> Bool {
+leaf_adapter: fn(m: shared3_mod.Module, f: shared3_mod.Function, name: String, bridge: Int) -> Bool {
     if name == "os_seccomp_reissue_i64" || name == "os_syscall_forwarded_i64" {
-        return jet_cli_leaf_path(f, 7, bridge, [Int]{-1,-2,-3,-4,-5,-6,-7}, 0, 0)
+        return leaf_path(f, 7, bridge, [Int]{-1,-2,-3,-4,-5,-6,-7}, 0, 0)
     }
     loop (id, callee) in m.functions {
-        target: ir_name(m, callee.name)
+        target: shared3_mod.name2(m, callee.name)
         if name == "os_rt_sigaction_i64" && target == "os_sigaction_stack_i64" {
-            return jet_cli_leaf_path(f, 6, bridge, [Int]{13,-1,0,-6,8,0,0}, -2, -10) &&
-                jet_cli_leaf_path(f, 6, id, [Int]{-1,-2,-3,-4,-5,-6}, -2, 0)
+            return leaf_path(f, 6, bridge, [Int]{13,-1,0,-6,8,0,0}, -2, -10) &&
+                leaf_path(f, 6, id, [Int]{-1,-2,-3,-4,-5,-6}, -2, 0)
         }
         if name == "os_writev_i64" && target == "os_writev_stack_i64" {
-            return jet_cli_leaf_path(f, 5, id, [Int]{-1,-2,-3,-4,-5}, 0, 0)
+            return leaf_path(f, 5, id, [Int]{-1,-2,-3,-4,-5}, 0, 0)
         }
         if name == "os_rt_sigprocmask_i64" && target == "os_sigprocmask_stack_i64" {
-            return jet_cli_leaf_path(f, 2, id, [Int]{-1,-2}, 0, 0)
+            return leaf_path(f, 2, id, [Int]{-1,-2}, 0, 0)
         }
         if name == "os_arch_prctl_i64" && target == "os_arch_prctl_stack_i64" {
-            return jet_cli_leaf_path(f, 2, id, [Int]{-1,-2,1}, -1, 4099) &&
-                jet_cli_leaf_path(f, 2, id, [Int]{-1,-2,1}, -1, 4100) &&
-                jet_cli_leaf_path(f, 2, id, [Int]{-1,-2,0}, -1, 0)
+            return leaf_path(f, 2, id, [Int]{-1,-2,1}, -1, 4099) &&
+                leaf_path(f, 2, id, [Int]{-1,-2,1}, -1, 4100) &&
+                leaf_path(f, 2, id, [Int]{-1,-2,0}, -1, 0)
         }
     }
     false
@@ -143,8 +371,8 @@ jet_cli_leaf_adapter: fn(m: IRModule, f: IRFunction, name: String, bridge: Int) 
 // Reviewed x86-64 template certificates. Compare the entire IR payload,
 // including restoration, not a search for 0f05 or a second invocation of
 // the assembler. The register binding vector is part of the certificate.
-jet_cli_leaf_template: fn(f: IRFunction, name: String) -> Bool {
-    hex: sha256_hex_bytes(f.asm_code)
+leaf_template: fn(f: shared3_mod.Function, name: String) -> Bool {
+    hex: sha256.hex_bytes(f.asm_code)
     regs: [Int]{7, 6, 2, 1, 8, 9, 10}
     if !f.asm || f.param_count != f.asm_regs.len() || f.param_count > regs.len() { return false }
     loop (i, reg) in f.asm_regs { if reg != regs[i] { return false } }
@@ -161,29 +389,99 @@ jet_cli_leaf_template: fn(f: IRFunction, name: String) -> Bool {
     }
 }
 
-jet_cli_leaf_row: fn(name: String) -> Int {
+leaf_row: fn(name: String) -> Int {
     if !name.starts_with("os_") || !name.ends_with("_i64") { return -1 }
     key: name.remove_prefix("os_").remove_suffix("_i64")
-    if key == "map_untracked" { return linux_x64_leaf_index("mmap") }
-    if key == "unmap_untracked" { return linux_x64_leaf_index("munmap") }
-    if key == "remap_untracked" { return linux_x64_leaf_index("mremap") }
+    if key == "map_untracked" { return linux_x64_leaves.linux_x64_leaf_index("mmap") }
+    if key == "unmap_untracked" { return linux_x64_leaves.linux_x64_leaf_index("munmap") }
+    if key == "remap_untracked" { return linux_x64_leaves.linux_x64_leaf_index("mremap") }
     special: [String]{"writev", "rt_sigaction", "rt_sigprocmask", "arch_prctl", "clone"}
     if special.contains(key) { return -1 }
-    linux_x64_leaf_index(key)
+    linux_x64_leaves.linux_x64_leaf_index(key)
+}
+
+leaf_word: fn(m: shared3_mod.Module, tid: Int) -> Bool {
+    tid >= 0 && tid < m.types.len() && m.types[tid].kind == .Word && m.types[tid].size == 8 && m.types[tid].signed
+}
+
+leaf_signature: fn(m: shared3_mod.Module, f: shared3_mod.Function, signal_return: Bool) -> Bool {
+    if f.param_count < 0 || f.param_count > f.slot_type.len() { return false }
+    if signal_return { return f.param_count == 0 && f.result == -1 }
+    if !leaf_word(m, f.result) { return false }
+    loop i in 0..<f.param_count {
+        if !leaf_word(m, f.slot_type[i]) { return false }
+    }
+    true
+}
+
+// The private forwarding adapter preserves all seven words, but unlike
+// seccomp reissue its callers must not choose the syscall dynamically.
+// Replay the selector backwards through the straight-line argument pins.
+leaf_forward: fn(f: shared3_mod.Function, name: String, at: Int) -> Bool {
+    number: if name == {
+        "host_sys_call_mount_setattr" -> 442
+        "host_sys_call_open_tree" -> 428
+        "host_sys_call_move_mount" -> 429
+        "host_sys_call_chroot" -> 161
+        "host_sys_call_capset" -> 126
+        else -> -1
+    }
+    if number < 0 || !leaf_structure(f) || f.c[at] != 7 || f.b[at] < 0 || f.b[at] > f.args.len() - 7 { return false }
+    ^slot: f.args[f.b[at]]
+    ^i: at
+    loop i > 0 {
+        i -= 1
+        if slot < 0 || slot >= f.slot_type.len() { return false }
+        op: f.op[i]
+        if op == .If || op == .Else || op == .End || op == .Loop || op == .Br || op == .BrIf { return false }
+        if f.dst[i] != slot { skip }
+        if op == .Const { return f.a[i] == number }
+        if op != .Copy && op != .Move { return false }
+        slot = f.a[i]
+    }
+    false
+}
+
+// Require the exact reachable set here, before emitting an object, as
+// well as when RuntimePack admits a cached receipt. Count alone would
+// allow a duplicate to displace an unproved leaf.
+leaf_coverage: fn(proved: [String], templates: [String], adapters: [String], issues: ^[String]) {
+    indirect: [String]{"clone3", "set_robust_list", "symlinkat", "set_tid_address", "tkill", "exit", "rseq", "fchmodat", "rt_sigreturn", "clone", "rt_sigaction", "rt_sigprocmask", "writev", "arch_prctl"}
+    unlinked: [String]{"brk", "dup3", "personality", "ptrace", "signalfd4"}
+    ^expected: templates.copy()
+    loop name in adapters { expected.push(name.copy()) }
+    loop spec in LINUX_X64_LEAVES {
+        if indirect.contains(spec.name) || unlinked.contains(spec.name) { skip }
+        stem: if spec.name == {
+            "mmap" -> "map_untracked"
+            "munmap" -> "unmap_untracked"
+            "mremap" -> "remap_untracked"
+            else -> spec.name.copy()
+        }
+        expected.push("os_{stem}_i64")
+    }
+    loop name in unlinked {
+        symbol: "os_{name}_i64"
+        if proved.contains(symbol) { issues.push("{symbol}: unlinked runtime leaf reached linked module") }
+    }
+    loop name in expected {
+        if !proved.contains(name) { issues.push("{name}: missing runtime leaf proof") }
+    }
+    if proved.len() != expected.len() { issues.push("duplicate or unexpected runtime leaf proof") }
 }
 
 // Replay on the actual reachable module every time. No cached receipt is
 // accepted as proof. The receipt identifies the verifier, input and rows
 // discharged; an omitted wrapper cannot masquerade as a proved wrapper.
-jet_cli_leaf_certificates: fn(m: IRModule, contracts: [String], issues: ^[String]) -> [String] {
+leaf_certificates: fn(m: shared3_mod.Module, contracts: [String], issues: ^[String]) -> [String] {
     ^proofs: [String]{}
-    if !jet_cli_leaf_schema(contracts) {
+    if !leaf_schema(contracts) {
         issues.push("runtime leaf contracts: missing, reordered or invalid frame")
         return proofs
     }
     ^bridge: -1
     loop (id, f) in m.functions {
-        if ir_name(m, f.name) == "os_syscall_i64" {
+        if shared3_mod.name2(m, f.name) == "os_syscall_i64" {
             if bridge >= 0 { issues.push("duplicate syscall bridge") }
             bridge = id
         }
@@ -200,21 +498,25 @@ jet_cli_leaf_certificates: fn(m: IRModule, contracts: [String], issues: ^[String
     }
     proofs.push("leaf-word/v1 {digest}")
     templates: [String]{"os_syscall_i64", "os_writev_stack_i64", "os_sigaction_stack_i64", "os_sigprocmask_stack_i64", "os_arch_prctl_stack_i64", "os_clone_i64", "os_signal_return"}
-    ^direct: 0
+    adapters: [String]{"os_seccomp_reissue_i64", "os_syscall_forwarded_i64", "os_rt_sigaction_i64", "os_rt_sigprocmask_i64", "os_arch_prctl_i64", "os_writev_i64"}
+    ^proved: [String]{}
     loop f in m.functions {
-        name: ir_name(m, f.name)
+        name: shared3_mod.name2(m, f.name)
         if templates.contains(name) || f.asm_syscalls.len() > 0 {
-            if !jet_cli_leaf_template(f, name) {
+            if !leaf_signature(m, f, name == "os_signal_return") || !leaf_template(f, name) {
                 issues.push("{name}: missing or stale assembly certificate")
-            } else { proofs.push("asm {name} {leaf_crypto.sha256(f.asm_code).hex()}") }
+            } else {
+                proved.push(name.copy())
+                proofs.push("asm {name} {leaf_crypto.sha256(f.asm_code).hex()}")
+            }
             skip
         }
-        row: jet_cli_leaf_row(name)
-        adapters: [String]{"os_seccomp_reissue_i64", "os_syscall_forwarded_i64", "os_rt_sigaction_i64", "os_rt_sigprocmask_i64", "os_arch_prctl_i64", "os_writev_i64"}
+        row: leaf_row(name)
         if adapters.contains(name) {
-            if !jet_cli_leaf_adapter(m, f, name, bridge) {
+            if !leaf_signature(m, f, false) || !leaf_adapter(m, f, name, bridge) {
                 issues.push("{name}: cannot prove adapter paths")
             } else {
+                proved.push(name.copy())
                 adapter_body: "{f.param_count} {f.result} {f.slot_type:Debug} {f.op:Debug} {f.dst:Debug} {f.a:Debug} {f.b:Debug} {f.c:Debug} {f.args:Debug}"
                 proofs.push("adapter {name} {leaf_crypto.sha256(adapter_body.bytes()).hex()}")
             }
@@ -222,50 +524,101 @@ jet_cli_leaf_certificates: fn(m: IRModule, contracts: [String], issues: ^[String
         }
         if row < 0 {
             loop (at, op) in f.op {
-                if op == .Call && f.a[at] == bridge { issues.push("{name}: uncontracted syscall") }
+                if op != .Call && op != .FunctionAddress { skip }
+                if at >= f.a.len() || f.a[at] < 0 || f.a[at] >= m.functions.len() {
+                    issues.push("{name}: invalid leaf target")
+                    skip
+                }
+                target: shared3_mod.name2(m, m.functions[f.a[at]].name)
+                if target == "os_syscall_i64" || (templates.contains(target) && target.ends_with("_stack_i64")) {
+                    issues.push("{name}: uncontracted syscall")
+                }
+                if target == "os_syscall_forwarded_i64" && (op != .Call || !leaf_forward(f, name, at)) {
+                    issues.push("{name}: unproved forwarded syscall selector")
+                }
+                if target == "os_seccomp_reissue_i64" && (op != .Call || name != "host_sys_reissue") {
+                    issues.push("{name}: uncontracted seccomp reissue")
+                }
             }
             skip
         }
         spec: LINUX_X64_LEAVES[row]
         arity: if spec.name == "getcpu" { 2 } else { spec.arity }
-        ^words: f.result >= 0 && f.result < m.types.len()
-        if words && (m.types[f.result].kind != .Word || m.types[f.result].size != 8 || !m.types[f.result].signed) { words = false }
+        ^words: leaf_word(m, f.result)
         loop tid in f.slot_type {
-            if tid < 0 || tid >= m.types.len() || m.types[tid].kind != .Word || m.types[tid].size != 8 || !m.types[tid].signed { words = false }
+            if !leaf_word(m, tid) { words = false }
         }
-        if !words || !jet_cli_leaf_replay(f, bridge, spec.number, arity) {
+        if !words || !leaf_replay(f, bridge, spec.number, arity) {
             issues.push("{name}: cannot prove word, error or frame preservation")
             skip
         }
         body: "{f.param_count} {f.result} {f.slot_type:Debug} {f.op:Debug} {f.dst:Debug} {f.a:Debug} {f.b:Debug} {f.c:Debug} {f.args:Debug}"
         proofs.push("direct {name} {spec.number} {leaf_crypto.sha256(body.bytes()).hex()} {contracts[row]}")
-        direct += 1
+        proved.push(name.copy())
     }
-    if direct == 0 { issues.push("no syscall leaf proofs") }
+    leaf_coverage(proved, templates, adapters, ^issues)
+    if issues.len() > 0 { return [String]{} }
     proofs
 }
 
 #Test("leaf_contract_proofs: reject permutations, forged results and hidden stores") {
-    ^m: ir_module_new()
-    name: ir_name_of(^m, "probe")
-    ^f: ir_function_named(name, name, name, name, 1)
+    ^m: shared3_mod.module_new()
+    name: shared3_mod.name_of(^m, "probe")
+    ^f: shared3_mod.function_named(name, name, name, name, 1)
     f.param_count = 2
     f.slot_type = [Int]{0, 0, 0, 0, 0}
     f.args = [Int]{2, 0, 1, 3, 3, 3, 3}
-    _: ir_emit(^f, .Const, 2, 19, -1, -1, 1)
-    _: ir_emit(^f, .Const, 3, 0, -1, -1, 1)
-    _: ir_emit(^f, .Call, 4, 7, 0, 7, 1)
-    _: ir_emit(^f, .Return, -1, 4, -1, -1, 1)
-    assert(jet_cli_leaf_replay(f, 7, 19, 2))
-    assert(!jet_cli_leaf_replay(f, 7, 18, 2))
+    _: shared3_mod.emit2(^f, .Const, 2, 19, -1, -1, 1)
+    _: shared3_mod.emit2(^f, .Const, 3, 0, -1, -1, 1)
+    _: shared3_mod.emit2(^f, .Call, 4, 7, 0, 7, 1)
+    _: shared3_mod.emit2(^f, .Return, -1, 4, -1, -1, 1)
+    assert(leaf_replay(f, 7, 19, 2))
+    assert(!leaf_replay(f, 7, 18, 2))
+    assert(!leaf_forward(f, "host_sys_call_chroot", 2))
+    f.a[0] = 161
+    assert(leaf_forward(f, "host_sys_call_chroot", 2))
+    assert(!leaf_forward(f, "host_sys_call_capset", 2))
+    f.a[0] = 19
     f.args[1] = 1
     f.args[2] = 0
-    assert(!jet_cli_leaf_replay(f, 7, 19, 2))
+    assert(!leaf_replay(f, 7, 19, 2))
     f.args[1] = 0
     f.args[2] = 1
     f.a[3] = 0
-    assert(!jet_cli_leaf_replay(f, 7, 19, 2))
+    assert(!leaf_replay(f, 7, 19, 2))
     f.a[3] = 4
-    f.op[0] = IROp.Store
-    assert(!jet_cli_leaf_replay(f, 7, 19, 2))
+    f.b[2] = 9223372036854775807
+    assert(!leaf_replay(f, 7, 19, 2))
+    f.b[2] = 0
+    f.op[0] = shared3_mod.Op2.Else
+    assert(!leaf_replay(f, 7, 19, 2))
+    f.op[0] = shared3_mod.Op2.Store
+    assert(!leaf_replay(f, 7, 19, 2))
+    f.op[0] = shared3_mod.Op2.Const
+    ^_: f.dst.pop()
+    assert(!leaf_replay(f, 7, 19, 2))
+}
+
+#Test("leaf_contract_proofs: reject changed syscall bytes, register bindings and missing coverage") {
+    ^m: shared3_mod.module_new()
+    name: shared3_mod.name_of(^m, "os_syscall_i64")
+    ^f: shared3_mod.function_named(name, name, name, name, 1)
+    f.asm = true
+    f.param_count = 7
+    f.asm_regs = [Int]{7, 6, 2, 1, 8, 9, 10}
+    f.asm_result = 0
+    f.asm_code = [U8]{U8{72}, U8{137}, U8{248}, U8{72}, U8{137}, U8{247}, U8{72}, U8{137}, U8{214},
+        U8{72}, U8{137}, U8{202}, U8{77}, U8{137}, U8{211}, U8{77}, U8{137}, U8{194}, U8{77}, U8{137}, U8{200},
+        U8{77}, U8{137}, U8{217}, U8{15}, U8{5}, U8{72}, U8{137}, U8{192}}
+    assert(leaf_template(f, "os_syscall_i64"))
+    f.asm_regs[6] = 9
+    assert(!leaf_template(f, "os_syscall_i64"))
+    f.asm_regs[6] = 10
+    f.asm_code[25] = U8{4}
+    assert(!leaf_template(f, "os_syscall_i64"))
+    ^issues: [String]{}
+    leaf_coverage([String]{"os_read_i64", "os_read_i64", "os_brk_i64"}, [String]{"os_syscall_i64"}, [String]{}, ^issues)
+    assert(issues.contains("os_syscall_i64: missing runtime leaf proof"))
+    assert(issues.contains("os_write_i64: missing runtime leaf proof"))
+    assert(issues.contains("os_brk_i64: unlinked runtime leaf reached linked module"))
 }

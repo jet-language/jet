@@ -3,9 +3,8 @@ use time: core.time
 
 // Each wrapper's row is exactly the row the blocking core.tasks function
 // declares, so each checks clean: what the function reaches, `Time.Wait`
-// included, fits the row it writes. `SupervisedGroup.spawn` is left out: the
-// worker it takes runs later in its own task, so a caller also reaches
-// whatever that worker may do.
+// included, fits the row it writes. The worker passed to spawn adds no
+// effects of its own.
 after_w: fn() -[Time.Wait]> Receiver<Int> { tasks.after(time.Duration{ns: 1}, 1) }
 
 interval_w: fn() -[Time.Wait]> Receiver<Int> { tasks.interval(time.Duration{ns: 1000000}) }
@@ -14,11 +13,16 @@ send_w: fn(tx: Sender<Int>) -[Time.Wait]> Err! { tx.send(1)! }
 
 receive_w: fn(rx: Receiver<Int>) -[Time.Wait]> Int { rx.receive() !! -1 }
 
+next_w: fn(rx: ^^Receiver<Int>) -[Time.Wait]> Int {
+    loop value in rx { return value }
+    -1
+}
+
 yield_w: fn() -[Time.Wait]> { tasks.yield_now() }
 
 quiesce_w: fn() -[Exec, Time.Wait]> Bool { tasks.quiesce() }
 
-run_w: fn() -[Time.Wait]> Err! { tasks.run()! }
+run_w: fn() -[Time.Wait]> { tasks.run() }
 
 recv_w: fn(rx: Receiver<Int>) -[Time.Wait]> Int? { tasks.recv(rx) }
 
@@ -59,6 +63,8 @@ merge_w: fn(sources: ^^[Stream<Int>]) -[Time.Wait]> {
 batches_w: fn(source: ^^Stream<Int>) -[Time.Wait]> {
     _: tasks.batches(^^source, size: 2, every: 1ms)
 }
+
+spawn_w: fn(group: tasks.SupervisedGroup) -[Time.Wait, State.Replace]> { group.spawn("w", fn() Err! { Ok() }) }
 
 group_cancel_w: fn(group: tasks.SupervisedGroup) -[Time.Wait, State.Replace]> { group.cancel() }
 

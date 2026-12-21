@@ -1,0 +1,69 @@
+# Claim: effect trust (package `trust: { default: allow }` and `-A`) cannot
+# bypass type safety, memory safety, audited Raw policy, sensitive proof
+# consent, independent package trust boundaries, environment trust, or
+# toolchain trust.
+env: NO_COLOR=1
+env: HOME={work}/home
+env: JETPACK_ROOT={work}/store
+mkdir: home
+mkdir: store
+write: package.jet = "name: \"effect_trust_no_bypass\"\nversion: \"0.1.0\"\nauthority: { trust: { default: allow } }\n"
+
+# 1. Type safety stays enforced under trusted effects and -A.
+copy: {root}/Tests/UI/field_assignment_type_mismatch.jet main.jet
+step types: jet run -A main.jet
+exit: 1
+stdout: empty
+stderr: ~ "Jet.BindingTypeMismatch" # type error is not bypassed by effect trust
+remove: main.jet
+
+# 2. Memory safety stays enforced under trusted effects and -A.
+copy: {root}/Tests/Cases/MemoryCensus/Move.fixture/unsafe.jet main.jet
+step memory: jet run -A main.jet
+exit: 1
+stdout: empty
+stderr: ~ "Jet.UseAfterMove" # move safety error is not bypassed by effect trust
+remove: main.jet
+
+# 3. Audited Raw policy stays enforced under trusted effects and -A.
+write: org.jet = "policy: { raw: .Forbid }\n"
+write: main.jet = "run: fn() {\n    #Raw(\"audit still required\") {}\n    print(\"entered\")\n}\n"
+step audited_raw: jet run -A main.jet
+env: JET_ORG_UNSAFE_POLICY={work}/org.jet
+exit: 1
+stdout: empty
+stderr: ~ "Jet.UnsafeForbiddenByPolicy" # Raw audit policy is not bypassed by effect trust
+remove: org.jet
+
+# 4. Sensitive capture consent stays enforced under trusted effects.
+write: main.jet = "run: fn() {}\n"
+step sensitive_consent: jet prove main.jet --capture-sensitive --capture-to sensitive.jetproof-replay --json
+exit: 1
+stdout: ~ "\"code\":\"E3627\"" # sensitive capture still requires explicit consent
+file: sensitive.jetproof-replay absent
+file: .jet/replays absent
+remove: main.jet
+
+# 5. Independent package trust: root trust default does not grant a dependency ungranted effects.
+copy: {root}/Tests/Cases/Authority/TrustDefaultsKeepTheOrganizationDenyAndTheDependencyBoundary.fixture dep_boundary
+step package_boundary: jet check dep_boundary/boundary/main.jet
+exit: 1
+stderr: ~ "Jet.DependencyAuthorityExceeded" # dependency stays bounded by its grants line
+
+# 6. Environment trust stays enforced (role-file project with no package.jet above it).
+remove: package.jet
+mkdir: env_sub
+write: env_sub/env.jet = "env.dev: module { packages: [jetpack.fastfetch] }\n"
+write: env_sub/run.jet = "dev: fn() { print(\"DEV-RAN\") }\n"
+step environment_trust: jet dev --color never
+cwd: env_sub
+exit: 2
+stderr: ~ "Jet.UntrustedEnvironment" # untrusted environment is refused before running
+stdout: !~ "DEV-RAN" # dev body never executes
+
+# 7. Toolchain trust stays enforced under trusted effects and -A.
+write: main.jet = "run: fn() {}\n"
+write: package.jet = "name: \"effect_trust_no_bypass\"\nversion: \"0.1.0\"\njet: \"a0.9\"\nauthority: { trust: { default: allow } }\n"
+step toolchain_trust: jet build -A main.jet --offline
+exit: nonzero
+stderr: ~ "Jet.UnlockedToolchainChannel" # unlocked toolchain channel is refused

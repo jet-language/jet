@@ -1,226 +1,149 @@
 // The expected-type step: a checked expression meets the type its place
 // expects through widening, optional lifts, and trait coercions, or is a
 // mismatch.
-use jet_foundation.[
-    BodyHandleOp,
-    AccessConvention,
-    CallContractRow,
-    Diagnostic,
-    ExprField,
-    ModuleID,
-    ParamZone,
-    Span,
-    Type,
-    sema_collection_kind,
-    type_identity_equal,
-    type_name,
-    ASTTables,
-    TYPE_ID_BOOL,
-    TYPE_ID_NEVER,
-    TypeID,
-    Interner,
-    InternerDelta,
-    interner,
-    type_is_none,
-    type_none,
-    type_syntax,
-    type_view,
-    TypeView,
-    types_intern_syntax,
-    types_make,
-    types_syntax,
-    types_view,
-]
-
-sema_expr_byte_text: fn(value: U8) -> String {
-    byte: Int{value}
-    if byte < 128 { return String.from_bytes([U8]{value}) !! panic("sema_expr_byte_text: an ASCII byte is UTF-8") }
-    first: U8{192 + (byte >> 6)}
-    second: U8{128 + ((byte) & 63)}
-    String.from_bytes([U8]{first, second}) !! panic("sema_expr_byte_text: a two-byte encoding of 128 to 255 is UTF-8")
-}
-
-sema_expr_expected_type: fn(type_delta: ^[InternerDelta], value: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables) -> TypeID {
-    graph: program.registration_graph
-    def_row: if environment.definition_module != "" { sema_registration_module_index_text(graph, environment.definition_module) ?? -1 } else { -1 }
-    sema_type_resolve_declared_recursive(^type_delta, graph, value, sema_scope_caller_row(environment, graph), environment.generic_params, def_row, environment.site_names)
+use foundation: jet_foundation.common
+use {
+    collections: jet_foundation.collections
+    core_heads
+    names: jet_foundation.names
+    type_i_ds: jet_foundation.type_i_ds
+    type_nodes: jet_foundation.type_nodes
+    type_views: jet_foundation.type_views
 }
 
 // An empty `{}` whose expected type is a map or a set is that empty
 // collection, exactly as `[K: V]{}` or `Set<T>{}` spells it.
-sema_expr_empty_brace_collection: fn(type_delta: ^[InternerDelta], literal_type: String, fields: [ExprField], expected: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables) -> TypeID {
-    if literal_type != "" || fields.len() != 0 { return type_none() }
-    wanted: TypeID{id: expected.id}
-    if type_is_none(wanted) { return type_none() }
-    resolved: sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, sema_expr_expected_type(^type_delta, wanted, environment, program))
-    if types_view(program.registration_graph.interner, type_delta, resolved) == .Map(_, _, _) { return resolved }
-    if sema_collection_kind(program.registration_graph.interner, type_delta, resolved) == .Val(.Set(_)) { return resolved }
-    type_none()
+expr_empty_brace_collection: fn(type_delta: ^[foundation.InternerDelta], literal_type: String, fields: [foundation.ExprField], expected: foundation.TypeID, environment: shared3.ScopeEnvironment, program: shared3.ProgramTables) -> foundation.TypeID {
+    if literal_type != "" || fields.len() != 0 { return foundation.type_none() }
+    wanted: foundation.TypeID{id: expected.id}
+    if foundation.type_is_none(wanted) { return foundation.type_none() }
+    resolved: shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, shared3.expr_expected_type(^type_delta, wanted, environment, program))
+    if foundation.types_kind(program.registration_graph.interner, type_delta, resolved) == foundation.TypeKind.Map { return resolved }
+    if collections.sema_collection_kind(program.registration_graph.interner, type_delta, resolved) == .Val(.Set(_)) { return resolved }
+    foundation.type_none()
 }
 
-sema_expr_check_brace_literal: fn(type_delta: ^[InternerDelta], tables: ASTTables, literal_type: String, type_args: [TypeID], fields: [ExprField], inferred: Bool, as_trait: String?, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
-    collection: sema_expr_empty_brace_collection(^type_delta, literal_type, fields, expected, environment, program)
-    if !type_is_none(collection) {
-        return sema_check_typed_literal(^type_delta, tables, collection, TypedLitBody.Empty, span, expected, program, environment, ^check)
-    }
-    sema_expression_struct_literal(^type_delta, tables, literal_type, type_args, fields, inferred, as_trait, span, expected, program, environment, ^check)
-}
-
-// A Core row's type (a builtin Core record's field, a fixed Core call's
-// parameter or result) as the caller's module reads it: its bare nominals
-// stay Core's (sema_type_core_row_form).
-sema_expr_core_row_type: fn(type_delta: ^[InternerDelta], value: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables) -> TypeID {
-    graph: program.registration_graph
-    sema_type_core_row_form(^type_delta, graph, value, sema_scope_caller_row(environment, graph))
-}
-
-sema_expr_expected_assignable: fn(type_delta: ^[InternerDelta], required: TypeID, offered: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool? {
-    graph_value: program.registration_graph
-    sema_type_assignable_in_graph_at(^type_delta, graph_value, required, offered, sema_scope_caller_row(environment, graph_value), environment.generic_params)
-}
-
-sema_expr_trait_box_view_diagnostic: fn(type_table: Interner, type_delta: [InternerDelta], offered: TypeID, required: TypeID, span: Span) -> Diagnostic {
-    offered_shown: type_name(types_syntax(type_table, type_delta, offered))
-    required_shown: type_name(types_syntax(type_table, type_delta, required))
-    sema_error("E0631", span, "`{offered_shown}` cannot be boxed into `{required_shown}` — it holds a view that would lose its borrow lifetime", "erasing a view-holding value into a trait object hides the view's borrow provenance and lets it outlive the storage it borrows from", "copy the view into an owned value before boxing into `{required_shown}`, or pass the concrete type without trait-object erasure")
-}
-
-sema_expr_is_view_head: fn(name: String) -> Bool {
-    name == "View" || name == "ViewMut" || name == "ViewIter" || name == "Pin" || name.ends_with(".View") || name.ends_with(".ViewMut") || name.ends_with(".ViewIter") || name.ends_with(".Pin")
+// Collect direct nominal dependencies instead of descending into them when
+// building the program table. Only the declaration's symbol crosses workers;
+// the caller's type arguments are always checked at the application site.
+priv SemaExprViewWalk: struct {
+    collect: Bool{false},
+    visited: [U64:Bool]{[U64:Bool]{}},
 }
 
 // Whether `ty` directly or transitively holds a borrowed view (`View`, `ViewMut`,
 // `ViewIter`, or `Pin`) through containers, generic arguments, aliases, distinct
 // wrappers, struct fields, or enum shared fields and variant payloads.
-sema_expr_type_holds_view: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_identity: ModuleID, ty: TypeID, seen: ^[U32:Bool]) -> Bool {
-    if type_is_none(ty) { return false }
-    if types_view(graph.interner, type_delta, ty) == {
-        .Apply(name, args) -> {
-            if sema_expr_is_view_head(name) { return true }
-            loop arg in args {
-                if sema_expr_type_holds_view(^type_delta, graph, module_identity, arg, ^seen) { return true }
+expr_type_holds_view: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_identity: names.ModuleID, ty: foundation.TypeID, seen: ^[U32:Bool]) -> Bool {
+    if foundation.type_is_none(ty) || shared3.expr_view_leaf(foundation.types_kind(graph.interner, type_delta, ty), ty) { return false }
+    ^walk: SemaExprViewWalk{}
+    sema_expr_walk_view(^type_delta, graph, module_identity, ty, ^seen, ^walk)
+}
+
+priv sema_expr_walk_view: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_identity: names.ModuleID, ty: foundation.TypeID, seen: ^[U32:Bool], walk: ^SemaExprViewWalk) -> Bool {
+    if foundation.type_is_none(ty) || ty == foundation.TYPE_ID_UNIT { return false }
+    kind: foundation.types_kind(graph.interner, type_delta, ty)
+    if kind == {
+        .Apply | .Tuple | .Union -> {
+            key: (U64{module_identity.id} << 32) | U64{ty.id}
+            if walk.visited.has_key(key) { return false }
+            walk.visited[key] = true
+            if kind == foundation.TypeKind.Apply && shared3.expr_view_application(graph.interner, type_delta, ty) { return true }
+            // Recursion can grow the delta. Keep only IDs, never a borrowed
+            // spelling or child slice, across the call.
+            loop index in 0..<foundation.types_child_count(graph.interner, type_delta, ty) {
+                if !foundation.type_child_is_type(kind, index) { skip }
+                child: type_i_ds.types_child_type(graph.interner, type_delta, ty, index)
+                if sema_expr_walk_view(^type_delta, graph, module_identity, child, ^seen, ^walk) { return true }
             }
+            if kind == foundation.TypeKind.Apply && graph.mode == .Program {
+                return sema_expr_nominal_holds_view(^type_delta, graph, module_identity, ty, ^seen, ^walk)
+            }
+            return false
+        }
+        .Named -> {
             if graph.mode == .Program {
-                return sema_expr_nominal_holds_view(^type_delta, graph, module_identity, ty, ^seen)
+                key: (U64{module_identity.id} << 32) | U64{ty.id}
+                if walk.visited.has_key(key) { return false }
+                walk.visited[key] = true
+                return sema_expr_nominal_holds_view(^type_delta, graph, module_identity, ty, ^seen, ^walk)
             }
             return false
         }
-        .Named(_) | .Never -> {
-            if graph.mode == .Program {
-                return sema_expr_nominal_holds_view(^type_delta, graph, module_identity, ty, ^seen)
+        .Option | .List | .Shared | .Tagged | .FixedList | .Quantity -> {
+            inner: type_i_ds.types_a_type(graph.interner, type_delta, ty)
+            return sema_expr_walk_view(^type_delta, graph, module_identity, inner, ^seen, ^walk)
+        }
+        .Result | .Map | .Case -> {
+            // A case has a name in the first word, not a type.
+            if kind != foundation.TypeKind.Case {
+                first: type_i_ds.types_a_type(graph.interner, type_delta, ty)
+                if sema_expr_walk_view(^type_delta, graph, module_identity, first, ^seen, ^walk) { return true }
             }
-            return false
+            second: type_i_ds.types_b_type(graph.interner, type_delta, ty)
+            return sema_expr_walk_view(^type_delta, graph, module_identity, second, ^seen, ^walk)
         }
-        .Option(inner) | .List(inner) | .Shared(inner) | .Tagged(_, inner) | .Case(_, inner) | .FixedList(inner, _) | .Quantity(inner, _) -> {
-            return sema_expr_type_holds_view(^type_delta, graph, module_identity, inner, ^seen)
-        }
-        .Result(ok, err) -> {
-            if sema_expr_type_holds_view(^type_delta, graph, module_identity, ok, ^seen) { return true }
-            return sema_expr_type_holds_view(^type_delta, graph, module_identity, err, ^seen)
-        }
-        .Map(key, _, value) -> {
-            if sema_expr_type_holds_view(^type_delta, graph, module_identity, key, ^seen) { return true }
-            return sema_expr_type_holds_view(^type_delta, graph, module_identity, value, ^seen)
-        }
-        .Tuple(fields) -> {
-            loop field in fields {
-                if sema_expr_type_holds_view(^type_delta, graph, module_identity, field.ty, ^seen) { return true }
-            }
-            return false
-        }
-        .Union(members) -> {
-            loop member in members {
-                if sema_expr_type_holds_view(^type_delta, graph, module_identity, member, ^seen) { return true }
-            }
-            return false
-        }
-        .Fn(_, _, _, _, _, _) | .Int | .Float | .Bool | .String | .Char | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Measure(_) -> {}
+        .Fn | .Int | .Float | .Bool | .String | .Char | .TraitObject | .IntN | .InlineRange | .Float32 | .Measure | .Never -> {}
     }
     false
 }
 
-priv sema_expr_nominal_holds_view: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_identity: ModuleID, named_id: TypeID, seen: ^[U32:Bool]) -> Bool {
-    nominal_row: sema_type_resolve_nominal_row(^type_delta, graph, named_id, module_identity) ?? return false
-    nominal: graph.modules[nominal_row.module_index].nominals[nominal_row.row]
-    if seen.get(nominal.symbol.id.id) != None { return false }
-    seen[nominal.symbol.id.id] = true
-    if nominal.kind == SemaRegistrationNominalKind.TypeAlias || nominal.kind == SemaRegistrationNominalKind.Distinct {
+priv sema_expr_nominal_holds_view: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_identity: names.ModuleID, named_id: foundation.TypeID, seen: ^[U32:Bool], walk: ^SemaExprViewWalk) -> Bool {
+    nominal_row: shared3.type_resolve_nominal_row(^type_delta, graph, named_id, module_identity) ?? return false
+    id: graph.modules[nominal_row.module_index].nominals[nominal_row.row].symbol.id.id
+    if seen.has_key(id) { return false }
+    seen[id] = true
+    if walk.collect { return false }
+    sema_expr_registered_holds_view(^type_delta, graph, graph.modules[nominal_row.module_index].nominals[nominal_row.row], ^seen, ^walk)
+}
+
+// Borrow the registered row, including its source item and method bodies.
+priv sema_expr_registered_holds_view: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, nominal: shared3.RegistrationNominal, seen: ^[U32:Bool], walk: ^SemaExprViewWalk) -> Bool {
+    if nominal.kind == shared3.RegistrationNominalKind.TypeAlias || nominal.kind == shared3.RegistrationNominalKind.Distinct {
         if nominal.source == .SourceAST(item) {
             if item == {
                 .TypeAlias(definition) -> {
-                    target_id: types_intern_syntax(graph.interner, ^type_delta, definition.target)
-                    return sema_expr_type_holds_view(^type_delta, graph, nominal.symbol.module_identity, target_id, ^seen)
+                    target_id: foundation.types_intern_syntax(graph.interner, ^type_delta, definition.target)
+                    return sema_expr_walk_view(^type_delta, graph, nominal.symbol.module_identity, target_id, ^seen, ^walk)
                 }
                 .Distinct(definition) -> {
-                    base_id: types_intern_syntax(graph.interner, ^type_delta, definition.base)
-                    return sema_expr_type_holds_view(^type_delta, graph, nominal.symbol.module_identity, base_id, ^seen)
+                    base_id: foundation.types_intern_syntax(graph.interner, ^type_delta, definition.base)
+                    return sema_expr_walk_view(^type_delta, graph, nominal.symbol.module_identity, base_id, ^seen, ^walk)
                 }
                 .Func(_) | .Struct(_) | .Enum(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
             }
         }
         return false
     }
-    if nominal.kind == SemaRegistrationNominalKind.Struct || nominal.kind == SemaRegistrationNominalKind.Enum {
+    if nominal.kind == shared3.RegistrationNominalKind.Struct || nominal.kind == shared3.RegistrationNominalKind.Enum {
         loop field in nominal.fields {
-            if sema_expr_type_holds_view(^type_delta, graph, nominal.symbol.module_identity, field.ty, ^seen) {
+            if sema_expr_walk_view(^type_delta, graph, nominal.symbol.module_identity, field.ty, ^seen, ^walk) {
                 return true
             }
         }
     }
-    if nominal.kind == SemaRegistrationNominalKind.Enum {
+    if nominal.kind == shared3.RegistrationNominalKind.Enum {
         loop variant in nominal.variants {
-            if variant.payload == {
-                .Unit -> {}
-                .Single(payload_ty, _) -> {
-                    payload_ty_id: types_intern_syntax(graph.interner, ^type_delta, payload_ty)
-                    if sema_expr_type_holds_view(^type_delta, graph, nominal.symbol.module_identity, payload_ty_id, ^seen) {
-                        return true
-                    }
-                }
-                .Named(fields) -> {
-                    loop field in fields {
-                        ty_id: types_intern_syntax(graph.interner, ^type_delta, field.ty)
-                        if sema_expr_type_holds_view(^type_delta, graph, nominal.symbol.module_identity, ty_id, ^seen) {
-                            return true
-                        }
-                    }
-                }
-            }
+            // Registration already interned the payload, including the
+            // tuple of a named variant. Never rebuild it from syntax here.
+            if sema_expr_walk_view(^type_delta, graph, nominal.symbol.module_identity, variant.payload_type, ^seen, ^walk) { return true }
         }
     }
     false
 }
 
-sema_expr_expected_trait_coercion: fn(type_delta: ^[InternerDelta], value: ^^TExpr, required: TypeID, offered: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables, diagnostics: ^[Diagnostic]) -> TExpr? {
-    ^updated: value
-    if types_view(program.registration_graph.interner, type_delta, required) == {
-        .TraitObject(bounds) -> {
-            if bounds.len() != 1 { return Val(updated) }
-            if types_view(program.registration_graph.interner, type_delta, offered) == .TraitObject(_) { return Val(updated) }
-            ^seen: [U32:Bool]{}
-            if sema_expr_type_holds_view(^type_delta, program.registration_graph, environment.module_identity, offered, ^seen) {
-                diagnostics.push(sema_expr_trait_box_view_diagnostic(program.registration_graph.interner, type_delta, offered, required, updated.span))
-                return None
-            }
-            source: updated.copy()
-            tree_expr_retype(program.registration_graph.interner, type_delta, ^updated, required)
-            updated.kind = TExprKind.TraitBox{value: source, target: required}
-            return Val(updated)
+expr_expected_trait_coercion: fn(type_delta: ^[foundation.InternerDelta], value: ^^shared3.TExpr, required: foundation.TypeID, offered: foundation.TypeID, environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, diagnostics: ^[foundation.Diagnostic]) -> shared3.TExpr? {
+    if foundation.types_kind(program.registration_graph.interner, type_delta, required) == foundation.TypeKind.TraitObject {
+        if foundation.types_child_count(program.registration_graph.interner, type_delta, required) != 1 { return Val(value.move()) }
+        if foundation.types_kind(program.registration_graph.interner, type_delta, offered) == foundation.TypeKind.TraitObject { return Val(value.move()) }
+        if shared3.ownership_program_holds_view(^type_delta, program, environment.module_identity, offered) {
+            diagnostics.push(shared3.expr_trait_box_view_diagnostic(program.registration_graph.interner, type_delta, offered, required, value.span))
+            return None
         }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+        span: value.span
+        return Val(shared3.tree_node(program.registration_graph.interner, type_delta, required, shared3.TExprKind.TraitBox{value: value.move(), target: required}, span))
     }
-    Val(updated)
-}
-
-// A plain `T` fills a slot whose checked type is `T?`. The slot
-// type is already fixed, so the lift never picks a callee or infers a generic;
-// it adds exactly one `Present` last. A value that is already optional or
-// fallible, or that never returns, keeps the ordinary checks (E0108/E0309).
-sema_expr_optional_lift: fn(type_delta: ^[InternerDelta], value: TExpr, required: TypeID, offered: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> TExpr? {
-    lifted_type: sema_expr_optional_lift_type(^type_delta, required, offered, environment, program)
-    if type_is_none(lifted_type) { return None }
-    // copy: the caller keeps its operand; the lifted node owns its own.
-    Val(sema_tree_node(program.registration_graph.interner, type_delta, lifted_type, TExprKind.Present{value: value.copy()}, value.span))
+    Val(value.move())
 }
 
 // Whether a value of `ty` can be None once aliases resolve: an optional, a
@@ -228,19 +151,23 @@ sema_expr_optional_lift: fn(type_delta: ^[InternerDelta], value: TExpr, required
 // (a type parameter, `Dyn`, a union's named case). Every other type is never
 // None: a struct such as `FileLock`, an enum (no variant can be named `None`),
 // a distinct type, a number, a string, a list.
-sema_expr_can_hold_none: fn(type_delta: ^[InternerDelta], ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
-    resolved: sema_expr_expected_type(^type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, ty), environment, program)
-    if types_view(program.registration_graph.interner, type_delta, resolved) == {
-        .Option(_) | .Case(_, _) -> return true
-        .Tagged(_, inner) -> return sema_expr_can_hold_none(^type_delta, inner, program, environment, check)
-        .Union(members) -> {
-            loop member in members {
-                if sema_expr_can_hold_none(^type_delta, member, program, environment, check) { return true }
+expr_can_hold_none: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck) -> Bool {
+    resolved: shared3.expr_expected_type(^type_delta, shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, ty), environment, program)
+    if foundation.types_kind(program.registration_graph.interner, type_delta, resolved) == {
+        .Option | .Case -> return true
+        .Tagged -> {
+            inner: type_i_ds.types_a_type(program.registration_graph.interner, type_delta, resolved)
+            return expr_can_hold_none(^type_delta, inner, program, environment, check)
+        }
+        .Union -> {
+            loop index in 0..<foundation.types_child_count(program.registration_graph.interner, type_delta, resolved) {
+                member: type_i_ds.types_child_type(program.registration_graph.interner, type_delta, resolved, index)
+                if expr_can_hold_none(^type_delta, member, program, environment, check) { return true }
             }
         }
-        .Named(_) | .Never | .Apply(_, _) -> return sema_expr_nominal_can_hold_none(^type_delta, resolved, program, environment, check)
-        .Int | .Float | .Float32 | .Bool | .String | .Char | .IntN(_, _) | .InlineRange(_, _, _) | .Quantity(_, _) | .Measure(_) -> {}
-        .List(_) | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Tuple(_) | .FixedList(_, _) | .TraitObject(_) -> {}
+        .Named | .Never | .Apply -> return expr_nominal_can_hold_none(^type_delta, resolved, program, environment, check)
+        .Int | .Float | .Float32 | .Bool | .String | .Char | .IntN | .InlineRange | .Quantity | .Measure -> {}
+        .List | .Map | .Shared | .Result | .Fn | .Tuple | .FixedList | .TraitObject -> {}
     }
     false
 }
@@ -248,15 +175,11 @@ sema_expr_can_hold_none: fn(type_delta: ^[InternerDelta], ty: TypeID, program: S
 // The nominal side of sema_expr_can_hold_none: a struct, an enum and a
 // distinct type are never None. A type parameter, `Dyn` and a name sema has
 // no struct, enum or distinct row for stay open.
-sema_expr_nominal_can_hold_none: fn(type_delta: ^[InternerDelta], ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
-    if types_view(program.registration_graph.interner, type_delta, ty) == .Named(name) {
-        if sema_type_name_is_generic(environment.generic_params, name) || sema_dyn_is_type(program.registration_graph.interner, type_delta, ty) {
-            return true
-        }
-    }
+expr_nominal_can_hold_none: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck) -> Bool {
     graph: program.registration_graph
-    row: sema_type_resolve_nominal_row_at(^type_delta, graph, ty, sema_scope_caller_row(environment, graph)) ?? return true
-    kind: sema_scope_nominal_kind(graph, row.module_index, row.row) ?? return true
+    if sema_expr_dyn_or_generic(graph.interner, type_delta, ty, environment.generic_params) { return true }
+    row: shared3.type_resolve_nominal_row_at(^type_delta, graph, ty, shared3.scope_caller_row(environment, graph)) ?? return true
+    kind: shared3.scope_nominal_kind(graph, row.module_index, row.row) ?? return true
     if kind == {
         .Struct | .Enum | .Distinct -> return false
         .Func | .Other -> return true
@@ -264,114 +187,18 @@ sema_expr_nominal_can_hold_none: fn(type_delta: ^[InternerDelta], ty: TypeID, pr
     true
 }
 
-// The refusal of `value == None` or `value != None` (`equal` tells which)
-// when `ty` is never None: the comparison answers the same every time. One
-// E0109 for both spellings, whether `== None` reached sema as a pattern test
-// or as a comparison.
-sema_expr_none_comparison_refused: fn(type_delta: ^[InternerDelta], ty: TypeID, equal: Bool, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Diagnostic? {
-    if sema_expr_can_hold_none(^type_delta, ty, program, environment, check) { return None }
-    answer: if equal { "false" } else { "true" }
-    Val(sema_error("E0109", span, "only an optional value can be compared with `None`, but this is {sema_type_show(program.registration_graph.interner, type_delta, ty)}", "a value whose type isn't optional is never None, so this comparison is always {answer}", "remove the comparison, or give the value an optional type such as `{type_name(types_syntax(program.registration_graph.interner, type_delta, ty))}?` if it can be missing"))
+// Only a bare name can be Dyn or a generic parameter. Borrow the spelling
+// for the comparison; ordinary Dyn checks have no parameters in scope here.
+priv sema_expr_dyn_or_generic: fn(table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID, generic_params: [foundation.TGenericParam]{[foundation.TGenericParam]{}}) -> Bool {
+    if foundation.types_kind(table, type_delta, ty) != foundation.TypeKind.Named { return false }
+    head: type_i_ds.types_a_name(table, type_delta, ty)
+    local: type_i_ds.types_name_local(type_delta, head)
+    if local == 0 { return sema_expr_open_name(table.names.texts[Int{head.id}], generic_params) }
+    sema_expr_open_name(type_delta[0].names.texts[local], generic_params)
 }
 
-// The optional type a value of type `offered` lifts to under `required`, or
-// None when it does not lift. Decided from the types alone, so an owning
-// caller moves its value into the lift.
-sema_expr_optional_lift_type: fn(type_delta: ^[InternerDelta], required: TypeID, offered: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables) -> TypeID {
-    normalized: sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, required)
-    ^lifts: false
-    if types_view(program.registration_graph.interner, type_delta, normalized) == {
-        .Option(payload) -> {
-            if types_view(program.registration_graph.interner, type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, offered)) == {
-                .Option(_) | .Result(_, _) | .Never -> return type_none()
-                .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
-            }
-            fits: sema_expr_expected_assignable(^type_delta, payload, offered, environment, program) ?? return type_none()
-            if !fits { return type_none() }
-            lifts = true
-        }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> {}
-    }
-    if lifts { return normalized.move() }
-    type_none()
-}
-
-// `value` as `expected` asks for it: the read form for a caller that keeps
-// reading its value. A caller done with its value passes it to
-// sema_expr_expected_owned instead, which moves it through.
-sema_expr_expected: fn(type_delta: ^[InternerDelta], value: TExpr, expected: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables, diagnostics: ^[Diagnostic]) -> TExpr? {
-    // copy: the caller keeps reading `value`; the result is a value of its own.
-    sema_expr_expected_owned(^type_delta, value.copy(), expected, environment, program, ^diagnostics)
-}
-
-sema_expr_expected_owned: fn(type_delta: ^[InternerDelta], value: ^^TExpr, expected: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables, diagnostics: ^[Diagnostic]) -> TExpr? {
-    owned: value.move()
-    // `expected` is known present below this line.
-    if type_is_none(expected) { return Val(owned.move()) }
-    // A `Never` value never arrives, so it fits every slot whatever its type:
-    // a `??` fallback, an arm or a tail of `process.fail(...)`, `panic(...)`
-    // or a `-> Never Never!` call once its carrier has propagated.
-    if sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, owned.ty) == (TYPE_ID_NEVER) { return Val(owned.move()) }
-    if sema_expr_expected_keeps(program.registration_graph.interner, type_delta, owned.ty, expected) { return Val(owned.move()) }
-    // A value of the very named type expected resolves to the same type on
-    // both sides: no Dyn wrap, lift, zone or trait coercion applies to it.
-    if sema_type_same_named(program.registration_graph.interner, type_delta, expected, owned.ty) { return Val(owned.move()) }
-    required: sema_expr_expected_type(^type_delta, expected, environment, program)
-    offered: sema_expr_expected_type(^type_delta, owned.ty, environment, program)
-    // A Dyn has no truthiness, and a wrappable value placed where a Dyn is
-    // expected wraps into one. A literal map keeps its source order; any other
-    // value goes through its Encode.
-    if required == TYPE_ID_BOOL && sema_dyn_is_type(program.registration_graph.interner, type_delta, offered) {
-        diagnostics.push(sema_dyn_condition_error(owned.span))
-        return None
-    }
-    if sema_dyn_is_type(program.registration_graph.interner, type_delta, required) && !sema_dyn_is_type(program.registration_graph.interner, type_delta, offered) {
-        if !sema_dyn_wrappable(program.registration_graph.interner, type_delta, offered) {
-            diagnostics.push(sema_error("E0172", owned.span, "`{type_name(types_syntax(program.registration_graph.interner, type_delta, offered))}` does not wrap into `Dyn` automatically", "only primitive data and recursively wrappable collections wrap automatically", "write `Dyn.from(value)` (the type must implement `Encode`)"))
-            return None
-        }
-        span: owned.span
-        if owned.kind == .Map(entries) {
-            payload: sema_tree_node(program.registration_graph.interner, type_delta, owned.ty, TExprKind.MapLit{entries: entries}, span)
-            return Val(sema_tree_node(program.registration_graph.interner, type_delta, required, TExprKind.JSONLit{variant: "Object", arg: Val(payload), clone_arg: false}, span))
-        }
-        return Val(sema_tree_node(program.registration_graph.interner, type_delta, required, TExprKind.HandleMethod{receiver: owned.move(), operation: BodyHandleOp.SerdeEncode{stored: false}, args: [TExpr]{}}, span))
-    }
-    lifted_type: sema_expr_optional_lift_type(^type_delta, required, offered, environment, program)
-    if !type_is_none(lifted_type) {
-        span: owned.span
-        return Val(sema_tree_node(program.registration_graph.interner, type_delta, lifted_type, TExprKind.Present{value: owned.move()}, span))
-    }
-    if sema_expr_strict_zone_erased(^type_delta, required, offered, environment, program) {
-        diagnostics.push(sema_error("E0771", owned.span, "this needs {sema_type_show(program.registration_graph.interner, type_delta, required)}, but the function value is {sema_type_show(program.registration_graph.interner, type_delta, offered)}", "public labels and parameter zones are part of a function's callable type", "use `{type_name(types_syntax(program.registration_graph.interner, type_delta, required))}` here"))
-        return None
-    }
-    if sema_expr_write_access_erased(program.registration_graph.interner, type_delta, required, offered) == .Val(param_index) {
-        slot_writes: if types_view(program.registration_graph.interner, type_delta, required) == .Fn(_, _, _, _, required_metadata, _) {
-            sema_call_fn_param_convention(required_metadata, param_index) == AccessConvention.Write
-        } else { false }
-        slot_access: if slot_writes { "writes" } else { "reads" }
-        value_access: if slot_writes { "reads" } else { "writes" }
-        diagnostics.push(sema_error("E0227", owned.span, "this function type {slot_access} parameter {param_index + 1}, but the function value {value_access} it", "a call through a function type passes a `^` parameter's place and any other parameter's value, so a value whose parameter access differs would get the wrong one", "mark parameter {param_index + 1} `^` in both function types or in neither, or pass a lambda that adapts the call"))
-        return None
-    }
-    if sema_expr_unit_coherent_value(^type_delta, owned, required, environment, program) == .Val(coherent) {
-        return Val(coherent.move())
-    }
-    compatible: sema_expr_expected_assignable(^type_delta, required, offered, environment, program) ?? return None
-    if !compatible {
-        widened: sema_expr_numeric_safe_widening(program.registration_graph.interner, type_delta, owned, required, environment, program)
-        if widened != None { return widened }
-        // `#As`: a struct whose `#As` field fills `required` passes as that field.
-        if sema_expression_as_field(^type_delta, offered, required, owned.span, environment, program) == .Val(as_field) {
-            span: owned.span
-            projected: sema_tree_node(program.registration_graph.interner, type_delta, as_field.ty, TExprKind.Field{receiver: owned.move(), field: as_field.field.copy()}, span)
-            return sema_expr_expected_owned(^type_delta, projected, expected, environment, program, ^diagnostics)
-        }
-        diagnostics.push(sema_expr_mismatch_diagnostic(^type_delta, required, offered, owned.span, program))
-        return None
-    }
-    sema_expr_expected_trait_coercion(^type_delta, owned, required, offered, environment, program, ^diagnostics)
+priv sema_expr_open_name: fn(name: String, generic_params: [foundation.TGenericParam]) -> Bool {
+    name == core_heads.CORE_DYN || shared3.type_name_is_generic(generic_params, name)
 }
 
 // Safe widening, the one implicit numeric crossing at a typed slot: a whole
@@ -384,27 +211,29 @@ sema_expr_expected_owned: fn(type_delta: ^[InternerDelta], value: ^^TExpr, expec
 // published rules bound holds only the values they leave it
 // (sema_contract_field_interval): with `#Check(.seats >= 1 && .seats <= 8)`,
 // `b.seats` fills an `Int(1..8)`.
-sema_expr_numeric_safe_widening: fn(type_table: Interner, type_delta: [InternerDelta], value: TExpr, required: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables) -> TExpr? {
-    ^source: sema_expr_integer_safe_range(type_table, type_delta, value.ty) ?? return None
+expr_numeric_safe_widening: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], value: shared3.TExpr, required: foundation.TypeID, environment: shared3.ScopeEnvironment, program: shared3.ProgramTables) -> shared3.TExpr? {
+    ^source: expr_integer_safe_range(type_table, type_delta, value.ty) ?? return None
     if value.kind == .Field(receiver, field) {
-        if sema_contract_field_interval(type_delta, receiver.ty, field.name, program, environment) == .Val(bound) {
+        if shared3.contract_field_interval(type_delta, receiver.ty, field.name, program, environment) == .Val(bound) {
             if bound.lo > source.lo { source.lo = bound.lo }
             if bound.hi < source.hi { source.hi = bound.hi }
         }
     }
-    line: sema_shared_source_line_at(environment.source_segments, value.span) ?? 0
-    if sema_expr_integer_safe_range(type_table, type_delta, required) == .Val(target) {
+    line: shared3.shared_source_line_at(environment.source_segments, value.span) ?? 0
+    if expr_integer_safe_range(type_table, type_delta, required) == .Val(target) {
         if target.lo <= source.lo && source.hi <= target.hi {
-            return sema_expr_numeric_conversion(type_table, type_delta, value, required, value.span, line)
+            return shared3.expr_numeric_conversion(type_table, type_delta, value, required, value.span, line)
         }
         return None
     }
-    if types_view(type_table, type_delta, sema_expr_unwrap_tag(type_table, type_delta, required)) == .Option(payload) {
-        target: sema_expr_integer_safe_range(type_table, type_delta, payload) ?? return None
+    normalized: shared3.expr_unwrap_tag(type_table, type_delta, required)
+    if foundation.types_kind(type_table, type_delta, normalized) == foundation.TypeKind.Option {
+        payload: type_i_ds.types_a_type(type_table, type_delta, normalized)
+        target: expr_integer_safe_range(type_table, type_delta, payload) ?? return None
         if source.lo < target.lo || target.hi < source.hi { return None }
-        widened: sema_expr_numeric_conversion(type_table, type_delta, value, payload, value.span, line) ?? return None
+        widened: shared3.expr_numeric_conversion(type_table, type_delta, value, payload, value.span, line) ?? return None
         span: widened.span
-        return Val(sema_tree_node(type_table, type_delta, sema_expr_unwrap_tag(type_table, type_delta, required), TExprKind.Present{value: widened}, span))
+        return Val(shared3.tree_node(type_table, type_delta, normalized, shared3.TExprKind.Present{value: widened}, span))
     }
     None
 }
@@ -412,17 +241,348 @@ sema_expr_numeric_safe_widening: fn(type_table: Interner, type_delta: [InternerD
 // The values an untagged whole-number type holds, for safe widening. `Int`
 // and `I64` hold every 64-bit signed value. `U64` has no range here: its top
 // half is past `Int`, so it neither widens nor is widened into.
-sema_expr_integer_safe_range: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> SemaIntegerRange? {
-    if types_view(type_table, type_delta, ty) == {
-        .Int -> Val(SemaIntegerRange{lo: Int.MIN, hi: Int.MAX})
-        .IntN(signed, bits) -> {
-            if signed && bits >= 64 { return Val(SemaIntegerRange{lo: Int.MIN, hi: Int.MAX}) }
+expr_integer_safe_range: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> shared3.IntegerRange? {
+    if foundation.types_kind(type_table, type_delta, ty) == {
+        .Int -> Val(shared3.IntegerRange{lo: Int.MIN, hi: Int.MAX})
+        .IntN -> {
+            sign: if type_delta.len() == 0 { foundation.type_a(type_table, ty) } else { foundation.delta_type_a(type_table, type_delta[0], ty) }
+            width: if type_delta.len() == 0 { foundation.type_b(type_table, ty) } else { foundation.delta_type_b(type_table, type_delta[0], ty) }
+            signed: sign != U32{0}
+            bits: Int{width}
+            if signed && bits >= 64 { return Val(shared3.IntegerRange{lo: Int.MIN, hi: Int.MAX}) }
             if bits >= 64 { return None }
-            Val(sema_expr_integer_range(signed, bits))
+            Val(shared3.expr_integer_range(signed, bits))
         }
-        .InlineRange(_, lo, hi) -> Val(SemaIntegerRange{lo: lo, hi: hi})
-        .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
+        .InlineRange -> {
+            side: Int{foundation.types_side(type_table, type_delta, ty)}
+            bounds: if type_delta.len() == 0 || side <= type_delta[0].base.ranges {
+                type_table.ranges.rows[side - 1]
+            } else {
+                type_delta[0].ranges.rows[side - type_delta[0].base.ranges - 1]
+            }
+            Val(shared3.IntegerRange{lo: bounds.lo, hi: bounds.hi})
+        }
+        .Float | .Bool | .String | .Char | .List | .Map | .Shared | .Option | .Result | .Fn | .Named | .Never | .Apply | .TraitObject | .Tuple | .FixedList | .Float32 | .Tagged | .Union | .Case | .Quantity | .Measure -> None
     }
+}
+
+// The scalar leaf types: no name to resolve and nothing nested.
+expr_scalar_leaf: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
+    if foundation.types_kind(type_table, type_delta, ty) == {
+        .Int | .Float | .Bool | .String | .Char | .IntN | .Float32 -> true
+        .List | .Map | .Shared | .Option | .Result | .Fn | .Named | .Never | .Apply | .TraitObject | .Tuple | .FixedList | .InlineRange | .Tagged | .Union | .Case | .Quantity | .Measure -> false
+    }
+}
+
+// The rejection for a value that can't fill `required`: the callable and
+// carrier contracts get their own codes before the plain type mismatch.
+expr_mismatch_diagnostic: fn(type_delta: ^[foundation.InternerDelta], required: foundation.TypeID, offered: foundation.TypeID, span: foundation.Span, program: shared3.ProgramTables) -> foundation.Diagnostic {
+    // E2426: a callable promised to return `Never` can't be a
+    // value-producing function.
+    table: program.registration_graph.interner
+    if foundation.types_kind(table, type_delta, required) == foundation.TypeKind.Fn && foundation.types_kind(table, type_delta, offered) == foundation.TypeKind.Fn {
+        required_ret: type_i_ds.types_a_type(table, type_delta, required)
+        offered_ret: type_i_ds.types_a_type(table, type_delta, offered)
+        if shared3.expr_never_success(table, type_delta, required_ret) && !shared3.expr_never_success(table, type_delta, offered_ret) {
+            return shared3.error2("E2426", span, "Function value does not satisfy `fn() Never`.", "`fn() Never` promises the callable never completes, so a returning function has the wrong contract.", "Pass a function declared `Never`, or change the expected function type.")
+        }
+    }
+    if shared3.plain_carrier_mismatch(program.registration_graph.interner, type_delta, required, offered, span) == .Val(carrier) { return carrier }
+    shared3.type_mismatch(^type_delta, required, offered, span, program)
+}
+
+// Follow only the contract and convention cells, not the parameter names,
+// defaults, effects or provenance. A local chain may have a shared tail.
+priv sema_expr_call_node: fn(table: foundation.Interner, type_delta: [foundation.InternerDelta], row: U32) -> foundation.TypeNode {
+    if type_delta.len() == 0 { return type_nodes.type_node_at(table, table.nodes, type_nodes.type_node_base(table), row) }
+    type_nodes.type_node_at(table, type_delta[0].nodes, type_nodes.delta_node_base(type_delta[0]), row)
+}
+
+// An erased function type carries no proof that it honors a strict
+// positional-only or label-only zone, so it can't cross into one (E0771).
+priv sema_expr_strict_zone_erased: fn(type_delta: ^[foundation.InternerDelta], required: foundation.TypeID, offered: foundation.TypeID, contracts: U32, environment: shared3.ScopeEnvironment, program: shared3.ProgramTables) -> Bool {
+    table: program.registration_graph.interner
+    if !sema_expr_contract_has_strict_zone(table, type_delta, contracts) { return false }
+    // Only a strict-to-erased comparison needs a new signature. Drop the
+    // contract link but keep every other metadata link and the parameter IDs.
+    ^metadata: sema_expr_call_node(table, type_delta, foundation.types_side(table, type_delta, required))
+    metadata.second = U32{0}
+    if type_delta.len() == 0 { type_delta.push(foundation.interner_fork_delta(table)) }
+    side: if metadata.first == 0 && metadata.third == 0 && metadata.fourth == 0 {
+        U32{0}
+    } else {
+        type_nodes.delta_node_put(table, ^type_delta[0], metadata)
+    }
+    ret: type_i_ds.types_a_type(table, type_delta, required)
+    children: [loop index in 0..<foundation.types_child_count(table, type_delta, required) { type_i_ds.types_child(table, type_delta, required, index) }]
+    erased: type_views.types_intern_row(table, ^type_delta, foundation.TypeKind.Fn, ret.id, U32{0}, side, children)
+    shared3.expr_expected_assignable(^type_delta, erased, offered, environment, program) == (Val(true))
+}
+
+// The first parameter whose write access differs between the function types
+// `required` and `offered`: a function value can't cross into a slot that
+// reads (or writes) a parameter it writes (or reads), since the call through
+// the slot passes that argument differently (E0227).
+priv sema_expr_write_access_erased: fn(table: foundation.Interner, type_delta: [foundation.InternerDelta], required: foundation.TypeID, slot: U32, actual: U32) -> {index: Int, slot_writes: Bool}? {
+    ^left: slot
+    ^right: actual
+    loop index in 0..<foundation.types_child_count(table, type_delta, required) {
+        if left == right { break }
+        wants: sema_expr_next_writes(table, type_delta, ^left)
+        has: sema_expr_next_writes(table, type_delta, ^right)
+        if wants != has { return Val({index: index, slot_writes: wants}) }
+    }
+    None
+}
+
+// An absent or exhausted convention column defaults to read.
+priv sema_expr_next_writes: fn(table: foundation.Interner, type_delta: [foundation.InternerDelta], cell: ^U32) -> Bool {
+    if cell == 0 { return false }
+    node: sema_expr_call_node(table, type_delta, cell)
+    cell = node.second
+    type_nodes.type_node_convention(node.value) == foundation.AccessConvention.Write
+}
+
+priv sema_expr_contract_has_strict_zone: fn(table: foundation.Interner, type_delta: [foundation.InternerDelta], contracts: U32) -> Bool {
+    ^cell: contracts
+    loop cell != 0 {
+        node: sema_expr_call_node(table, type_delta, cell)
+        zone: type_nodes.type_node_zone(node.value)
+        if zone == foundation.ParamZone.PositionalOnly || zone == foundation.ParamZone.LabelOnly { return true }
+        cell = node.second
+    }
+    false
+}
+
+shared3: module {
+expr_byte_text: fn(value: U8) -> String {
+    byte: Int{value}
+    if byte < 128 { return String.from_bytes([U8]{value}) !! panic("sema_expr_byte_text: an ASCII byte is UTF-8") }
+    first: U8{192 + (byte >> 6)}
+    second: U8{128 + ((byte) & 63)}
+    String.from_bytes([U8]{first, second}) !! panic("sema_expr_byte_text: a two-byte encoding of 128 to 255 is UTF-8")
+}
+
+expr_expected_type: fn(type_delta: ^[foundation.InternerDelta], value: foundation.TypeID, environment: ScopeEnvironment, program: ProgramTables) -> foundation.TypeID {
+    graph: program.registration_graph
+    def_row: if environment.definition_module != "" { registration_module_index_text(graph, environment.definition_module) ?? -1 } else { -1 }
+    type_resolve_declared_recursive(^type_delta, graph, value, scope_caller_row(environment, graph), environment.generic_params, def_row, environment.site_names)
+}
+
+expr_check_brace_literal: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, literal_type: String, type_args: [foundation.TypeID], fields: [foundation.ExprField], inferred: Bool, as_trait: String?, span: foundation.Span, expected: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> TExpr? {
+    collection: expr_empty_brace_collection(^type_delta, literal_type, fields, expected, environment, program)
+    if !foundation.type_is_none(collection) {
+        return sema_check_typed_literal(^type_delta, tables, collection, foundation.TypedLitBody.Empty, span, expected, program, environment, ^check)
+    }
+    expression_struct_literal(^type_delta, tables, literal_type, type_args, fields, inferred, as_trait, span, expected, program, environment, ^check)
+}
+
+// A Core row's type (a builtin Core record's field, a fixed Core call's
+// parameter or result) as the caller's module reads it: its bare nominals
+// stay Core's (sema_type_core_row_form).
+expr_core_row_type: fn(type_delta: ^[foundation.InternerDelta], value: foundation.TypeID, environment: ScopeEnvironment, program: ProgramTables) -> foundation.TypeID {
+    graph: program.registration_graph
+    type_core_row_form(^type_delta, graph, value, scope_caller_row(environment, graph))
+}
+
+expr_expected_assignable: fn(type_delta: ^[foundation.InternerDelta], required: foundation.TypeID, offered: foundation.TypeID, environment: ScopeEnvironment, program: ProgramTables) -> Bool? {
+    graph_value: program.registration_graph
+    type_assignable_in_graph_at(^type_delta, graph_value, required, offered, scope_caller_row(environment, graph_value), environment.generic_params)
+}
+
+expr_trait_box_view_diagnostic: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], offered: foundation.TypeID, required: foundation.TypeID, span: foundation.Span) -> foundation.Diagnostic {
+    offered_shown: foundation.type_name(foundation.types_syntax(type_table, type_delta, offered))
+    required_shown: foundation.type_name(foundation.types_syntax(type_table, type_delta, required))
+    error2("E0631", span, "`{offered_shown}` cannot be boxed into `{required_shown}` — it holds a view that would lose its borrow lifetime", "erasing a view-holding value into a trait object hides the view's borrow provenance and lets it outlive the storage it borrows from", "copy the view into an owned value before boxing into `{required_shown}`, or pass the concrete type without trait-object erasure")
+}
+
+expr_is_view_head: fn(name: String) -> Bool {
+    name == "View" || name == "ViewMut" || name == "ViewIter" || name == "Pin" || name.ends_with(".View") || name.ends_with(".ViewMut") || name.ends_with(".ViewIter") || name.ends_with(".Pin")
+}
+
+expr_view_application: fn(table: foundation.Interner, delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
+    head: type_i_ds.types_a_name(table, delta, ty)
+    local: type_i_ds.types_name_local(delta, head)
+    if local == 0 { return expr_is_view_head(table.names.texts[Int{head.id}]) }
+    expr_is_view_head(delta[0].names.texts[local])
+}
+
+expr_view_leaf: fn(kind: foundation.TypeKind, ty: foundation.TypeID) -> Bool {
+    if kind == {
+        .Int | .Float | .Bool | .String | .Char | .TraitObject | .IntN | .InlineRange | .Float32 | .Measure | .Never -> true
+        .Named -> ty == foundation.TYPE_ID_UNIT
+        .Fn | .Apply | .Tuple | .Union | .Option | .List | .Shared | .Tagged | .FixedList | .Quantity | .Result | .Map | .Case -> false
+    }
+}
+
+expr_nominal_view_facts: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph) -> [U32:Bool] {
+    ^facts: [U32:Bool]{}
+    if graph.mode != .Program { return facts }
+    ^slots: [U32:Int]{}
+    ^parents: [[U32]]{}
+    ^pending: [U32]{}
+    loop owner in graph.modules {
+        loop nominal in owner.nominals {
+            id: nominal.symbol.id.id
+            ^dependencies: [U32:Bool]{}
+            ^walk: SemaExprViewWalk{collect: true}
+            direct: sema_expr_registered_holds_view(^type_delta, graph, nominal, ^dependencies, ^walk)
+            facts[id] = direct
+            if direct {
+                pending.push(id)
+                skip
+            }
+            loop (child, _) in dependencies {
+                if slots.get(child) == .Val(slot) {
+                    parents[slot].push(id)
+                } else {
+                    slots[child] = parents.len()
+                    parents.push([U32]{id})
+                }
+            }
+        }
+    }
+    // Propagate positives backwards to a fixed point. A back edge in a
+    // recursive group must not publish a premature negative for any member.
+    loop {
+        child: pending.pop() ?? break
+        slot: slots.get(child) ?? skip
+        loop parent in parents[slot] {
+            if facts.get(parent) == (Val(true)) { skip }
+            facts[parent] = true
+            pending.push(parent)
+        }
+    }
+    facts
+}
+
+expr_program_nominal_view: fn(type_delta: ^[foundation.InternerDelta], program: ProgramTables, module_identity: names.ModuleID, ty: foundation.TypeID) -> Bool {
+    graph: program.registration_graph
+    if graph.mode != .Program { return false }
+    row: type_resolve_nominal_row(^type_delta, graph, ty, module_identity) ?? return false
+    id: graph.modules[row.module_index].nominals[row.row].symbol.id.id
+    if program.copy_facts.nominal_views.get(id) == .Val(holds) { return holds }
+    // Before program facts are installed, retain the cycle-safe local walk.
+    ^seen: [U32:Bool]{}
+    seen[id] = true
+    ^walk: SemaExprViewWalk{}
+    sema_expr_registered_holds_view(^type_delta, graph, graph.modules[row.module_index].nominals[row.row], ^seen, ^walk)
+}
+
+// A plain `T` fills a slot whose checked type is `T?`. The slot
+// type is already fixed, so the lift never picks a callee or infers a generic;
+// it adds exactly one `Present` last. A value that is already optional or
+// fallible, or that never returns, keeps the ordinary checks (E0108/E0309).
+expr_optional_lift: fn(type_delta: ^[foundation.InternerDelta], value: TExpr, required: foundation.TypeID, offered: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: BodyCheck) -> TExpr? {
+    lifted_type: expr_optional_lift_type(^type_delta, required, offered, environment, program)
+    if foundation.type_is_none(lifted_type) { return None }
+    // copy: the caller keeps its operand; the lifted node owns its own.
+    Val(tree_node(program.registration_graph.interner, type_delta, lifted_type, TExprKind.Present{value: value.copy()}, value.span))
+}
+
+// The refusal of `value == None` or `value != None` (`equal` tells which)
+// when `ty` is never None: the comparison answers the same every time. One
+// E0109 for both spellings, whether `== None` reached sema as a pattern test
+// or as a comparison.
+expr_none_comparison_refused: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, equal: Bool, span: foundation.Span, program: ProgramTables, environment: ScopeEnvironment, check: BodyCheck) -> foundation.Diagnostic? {
+    if expr_can_hold_none(^type_delta, ty, program, environment, check) { return None }
+    answer: if equal { "false" } else { "true" }
+    Val(error2("E0109", span, "only an optional value can be compared with `None`, but this is {type_show(program.registration_graph.interner, type_delta, ty)}", "a value whose type isn't optional is never None, so this comparison is always {answer}", "remove the comparison, or give the value an optional type such as `{foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, ty))}?` if it can be missing"))
+}
+
+// The optional type a value of type `offered` lifts to under `required`, or
+// None when it does not lift. Decided from the types alone, so an owning
+// caller moves its value into the lift.
+expr_optional_lift_type: fn(type_delta: ^[foundation.InternerDelta], required: foundation.TypeID, offered: foundation.TypeID, environment: ScopeEnvironment, program: ProgramTables) -> foundation.TypeID {
+    normalized: expr_unwrap_tag(program.registration_graph.interner, type_delta, required)
+    if foundation.types_kind(program.registration_graph.interner, type_delta, normalized) != foundation.TypeKind.Option { return foundation.type_none() }
+    source: expr_unwrap_tag(program.registration_graph.interner, type_delta, offered)
+    kind: foundation.types_kind(program.registration_graph.interner, type_delta, source)
+    if kind == foundation.TypeKind.Option || kind == foundation.TypeKind.Result || kind == foundation.TypeKind.Never { return foundation.type_none() }
+    payload: type_i_ds.types_a_type(program.registration_graph.interner, type_delta, normalized)
+    fits: expr_expected_assignable(^type_delta, payload, offered, environment, program) ?? return foundation.type_none()
+    if fits { normalized } else { foundation.type_none() }
+}
+
+// `value` as `expected` asks for it: the read form for a caller that keeps
+// reading its value. A caller done with its value passes it to
+// sema_expr_expected_owned instead, which moves it through.
+expr_expected: fn(type_delta: ^[foundation.InternerDelta], value: TExpr, expected: foundation.TypeID, environment: ScopeEnvironment, program: ProgramTables, diagnostics: ^[foundation.Diagnostic]) -> TExpr? {
+    // copy: the caller keeps reading `value`; the result is a value of its own.
+    expr_expected_owned(^type_delta, value.copy(), expected, environment, program, ^diagnostics)
+}
+
+expr_expected_owned: fn(type_delta: ^[foundation.InternerDelta], value: ^^TExpr, expected: foundation.TypeID, environment: ScopeEnvironment, program: ProgramTables, diagnostics: ^[foundation.Diagnostic]) -> TExpr? {
+    owned: value.move()
+    // `expected` is known present below this line.
+    if foundation.type_is_none(expected) { return Val(owned.move()) }
+    // A `Never` value never arrives, so it fits every slot whatever its type:
+    // a `??` fallback, an arm or a tail of `process.fail(...)`, `panic(...)`
+    // or a `-> Never Never!` call once its carrier has propagated.
+    if expr_unwrap_tag(program.registration_graph.interner, type_delta, owned.ty) == (foundation.TYPE_ID_NEVER) { return Val(owned.move()) }
+    if expr_expected_keeps(program.registration_graph.interner, type_delta, owned.ty, expected) { return Val(owned.move()) }
+    // A value of the very named type expected resolves to the same type on
+    // both sides: no Dyn wrap, lift, zone or trait coercion applies to it.
+    if type_same_named(program.registration_graph.interner, type_delta, expected, owned.ty) { return Val(owned.move()) }
+    required: expr_expected_type(^type_delta, expected, environment, program)
+    offered: expr_expected_type(^type_delta, owned.ty, environment, program)
+    table: program.registration_graph.interner
+    // A Dyn has no truthiness, and a wrappable value placed where a Dyn is
+    // expected wraps into one. A literal map keeps its source order; any other
+    // value goes through its Encode.
+    if required == foundation.TYPE_ID_BOOL && sema_expr_dyn_or_generic(table, type_delta, offered) {
+        diagnostics.push(condition_error(owned.span))
+        return None
+    }
+    if sema_expr_dyn_or_generic(table, type_delta, required) && !sema_expr_dyn_or_generic(table, type_delta, offered) {
+        if !wrappable(program.registration_graph.interner, type_delta, offered) {
+            diagnostics.push(error2("E0172", owned.span, "`{foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, offered))}` does not wrap into `Dyn` automatically", "only primitive data and recursively wrappable collections wrap automatically", "write `Dyn.from(value)` (the type must implement `Encode`)"))
+            return None
+        }
+        span: owned.span
+        if owned.kind == .Map(entries) {
+            payload: tree_node(program.registration_graph.interner, type_delta, owned.ty, TExprKind.MapLit{entries: entries}, span)
+            return Val(tree_node(program.registration_graph.interner, type_delta, required, TExprKind.JSONLit{variant: "Object", arg: Val(payload), clone_arg: false}, span))
+        }
+        return Val(tree_node(program.registration_graph.interner, type_delta, required, TExprKind.HandleMethod{receiver: owned.move(), operation: foundation.HandleOp.SerdeEncode{stored: false}, args: [TExpr]{}}, span))
+    }
+    lifted_type: expr_optional_lift_type(^type_delta, required, offered, environment, program)
+    if !foundation.type_is_none(lifted_type) {
+        span: owned.span
+        return Val(tree_node(program.registration_graph.interner, type_delta, lifted_type, TExprKind.Present{value: owned.move()}, span))
+    }
+    if foundation.types_kind(table, type_delta, required) == foundation.TypeKind.Fn && foundation.types_kind(table, type_delta, offered) == foundation.TypeKind.Fn {
+        slot: type_nodes.types_call_cursor(table, type_delta, required)
+        actual: type_nodes.types_call_cursor(table, type_delta, offered)
+        if slot.has_contract && !actual.has_contract && sema_expr_strict_zone_erased(^type_delta, required, offered, slot.contracts, environment, program) {
+            diagnostics.push(error2("E0771", owned.span, "this needs {type_show(program.registration_graph.interner, type_delta, required)}, but the function value is {type_show(program.registration_graph.interner, type_delta, offered)}", "public labels and parameter zones are part of a function's callable type", "use `{foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, required))}` here"))
+            return None
+        }
+        if sema_expr_write_access_erased(table, type_delta, required, slot.conventions, actual.conventions) == .Val(mismatch) {
+            slot_access: if mismatch.slot_writes { "writes" } else { "reads" }
+            value_access: if mismatch.slot_writes { "reads" } else { "writes" }
+            param_index: mismatch.index
+            diagnostics.push(error2("E0227", owned.span, "this function type {slot_access} parameter {param_index + 1}, but the function value {value_access} it", "a call through a function type passes a `^` parameter's place and any other parameter's value, so a value whose parameter access differs would get the wrong one", "mark parameter {param_index + 1} `^` in both function types or in neither, or pass a lambda that adapts the call"))
+            return None
+        }
+    }
+    if expr_unit_coherent_value(^type_delta, owned, required, environment, program) == .Val(coherent) {
+        return Val(coherent)
+    }
+    compatible: expr_expected_assignable(^type_delta, required, offered, environment, program) ?? return None
+    if !compatible {
+        widened: expr_numeric_safe_widening(program.registration_graph.interner, type_delta, owned, required, environment, program)
+        if widened != None { return widened }
+        // `#As`: a struct whose `#As` field fills `required` passes as that field.
+        if expression_as_field(^type_delta, offered, required, owned.span, environment, program) == .Val(as_field) {
+            span: owned.span
+            projected: tree_node(program.registration_graph.interner, type_delta, as_field.ty, TExprKind.Field{receiver: owned.move(), field: as_field.field.copy()}, span)
+            return expr_expected_owned(^type_delta, ^^projected, expected, environment, program, ^diagnostics)
+        }
+        diagnostics.push(expr_mismatch_diagnostic(^type_delta, required, offered, owned.span, program))
+        return None
+    }
+    expr_expected_trait_coercion(^type_delta, ^^owned, required, offered, environment, program, ^diagnostics)
 }
 
 // Whether sema_expr_expected(value, expected) is `value` itself, decided by
@@ -431,72 +591,26 @@ sema_expr_integer_safe_range: fn(type_table: Interner, type_delta: [InternerDelt
 // itself, with no lift, zone or coercion; most literals, locals and operators
 // land here). A caller that owns the value keeps it instead of passing it in
 // to be copied back out.
-sema_expr_expected_keeps: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID, expected: TypeID) -> Bool {
-    required_leaf: TypeID{id: expected.id}
-    if type_is_none(required_leaf) { return true }
-    sema_expr_scalar_leaf(type_table, type_delta, required_leaf) && type_identity_equal(types_syntax(type_table, type_delta, required_leaf), types_syntax(type_table, type_delta, ty))
-}
-
-// The scalar leaf types: no name to resolve and nothing nested.
-sema_expr_scalar_leaf: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
-    if types_view(type_table, type_delta, ty) == {
-        .Int | .Float | .Bool | .String | .Char | .IntN(_, _) | .Float32 -> true
-        .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
-    }
-}
-
-// The rejection for a value that can't fill `required`: the callable and
-// carrier contracts get their own codes before the plain type mismatch.
-sema_expr_mismatch_diagnostic: fn(type_delta: ^[InternerDelta], required: TypeID, offered: TypeID, span: Span, program: SemaProgramTables) -> Diagnostic {
-    // E2426: a callable promised to return `Never` can't be a
-    // value-producing function.
-    if types_view(program.registration_graph.interner, type_delta, required) == .Fn(_, required_ret, _, _, _, _) && types_view(program.registration_graph.interner, type_delta, offered) == .Fn(_, offered_ret, _, _, _, _) && sema_expr_never_success(program.registration_graph.interner, type_delta, required_ret) && !sema_expr_never_success(program.registration_graph.interner, type_delta, offered_ret) {
-        return sema_error("E2426", span, "Function value does not satisfy `fn() Never`.", "`fn() Never` promises the callable never completes, so a returning function has the wrong contract.", "Pass a function declared `Never`, or change the expected function type.")
-    }
-    if sema_plain_carrier_mismatch(program.registration_graph.interner, type_delta, required, offered, span) == .Val(carrier) { return carrier }
-    sema_type_mismatch(^type_delta, required, offered, span, program)
+expr_expected_keeps: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID, expected: foundation.TypeID) -> Bool {
+    if foundation.type_is_none(expected) { return true }
+    if !expr_scalar_leaf(type_table, type_delta, expected) { return false }
+    if type_delta.len() == 0 { return foundation.type_id_identity_equal(type_table, expected, ty) }
+    type_i_ds.delta_type_id_identity_equal(type_table, type_delta[0], expected, ty)
 }
 
 // `Never`, or a fallible `Never E!`.
-sema_expr_never_success: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
-    value: TypeID{id: ty.id}
-    if type_is_none(value) { return false }
-    never: TYPE_ID_NEVER
-    if types_view(type_table, type_delta, value) == {
-        .Result(ok, _) -> ok == never
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> value == never
-    }
+expr_never_success: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
+    if foundation.type_is_none(ty) { return false }
+    if foundation.types_kind(type_table, type_delta, ty) == foundation.TypeKind.Result { return type_i_ds.types_a_type(type_table, type_delta, ty) == foundation.TYPE_ID_NEVER }
+    ty == foundation.TYPE_ID_NEVER
 }
 
-// An erased function type carries no proof that it honors a strict
-// positional-only or label-only zone, so it can't cross into one (E0771).
-sema_expr_strict_zone_erased: fn(type_delta: ^[InternerDelta], required: TypeID, offered: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
-    if types_view(program.registration_graph.interner, type_delta, required) == .Fn(params, ret, effects, contract, metadata, provenance) && contract == .Val(rows) && types_view(program.registration_graph.interner, type_delta, offered) == .Fn(_, _, _, offered_contract, _, _) && offered_contract == None {
-        if !sema_expr_contract_has_strict_zone(rows) { return false }
-        erased: types_make(program.registration_graph.interner, ^type_delta, TypeView.Fn{params: params, ret: ret, effect_bound: effects, param_contract: None, call_metadata: metadata, return_view_provenance: provenance})
-        return sema_expr_expected_assignable(^type_delta, erased, offered, environment, program) == (Val(true))
-    }
-    false
+// Read just the call flags. Both metadata links are optional.
+expr_call_flags: fn(table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Int {
+    side: foundation.types_side(table, type_delta, ty)
+    if side == 0 { return 0 }
+    call: sema_expr_call_node(table, type_delta, side).third
+    if call == 0 { return 0 }
+    sema_expr_call_node(table, type_delta, call).value
 }
-
-// The first parameter whose write access differs between the function types
-// `required` and `offered`: a function value can't cross into a slot that
-// reads (or writes) a parameter it writes (or reads), since the call through
-// the slot passes that argument differently (E0227).
-sema_expr_write_access_erased: fn(type_table: Interner, type_delta: [InternerDelta], required: TypeID, offered: TypeID) -> Int? {
-    if types_view(type_table, type_delta, required) == .Fn(params, _, _, _, required_metadata, _) && types_view(type_table, type_delta, offered) == .Fn(_, _, _, _, offered_metadata, _) {
-        loop index in 0..<params.len() {
-            wants: sema_call_fn_param_convention(required_metadata, index) == AccessConvention.Write
-            has: sema_call_fn_param_convention(offered_metadata, index) == AccessConvention.Write
-            if wants != has { return Val(index) }
-        }
-    }
-    None
-}
-
-sema_expr_contract_has_strict_zone: fn(rows: [CallContractRow]) -> Bool {
-    loop row in rows {
-        if row.zone == ParamZone.PositionalOnly || row.zone == ParamZone.LabelOnly { return true }
-    }
-    false
 }

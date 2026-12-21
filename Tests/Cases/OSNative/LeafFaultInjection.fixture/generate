@@ -1,37 +1,78 @@
 
-// Keep the actual dispatch, schedule and return path. Fail closed before
-// a missing hook can turn a negative test into an exit or credential change.
+// Invoke the program branch of each production signature. Refuse new
+// parameter shapes until the probe supplies an explicit argument.
+argument: fn(kind: String) -> String {
+    if kind == {
+        "I64" -> "I64{{0}}"
+        "Bool" -> "true"
+        "HostSysFd" -> "HostSysFd{{number: I64{{0}}}}"
+        "HostSysHandler" -> "HostSysHandler{{entry: I64{{0}}}}"
+        "HostSysPages" -> "HostSysPages{{address: I64{{0}}, size: I64{{0}}}}"
+        "HostSysArray" -> "HostSysArray{{address: I64{{0}}, count: I64{{0}}}}"
+        "HostSysBytes" | "HostSysBuffer" -> "{kind}{{address: I64{{0}}, length: I64{{0}}}}"
+        "HostSysInput" | "HostSysOutput" | "HostSysInOut" | "HostSysPath" -> "{kind}{{address: I64{{0}}}}"
+        else -> panic("unknown leaf argument {kind}")
+    }
+}
+
 run: fn() {
-    // The executable already links a runtime defining these C exports.
     check: files.read("check") !! panic("read LeafCheck")
     files.write("local_check", check.replace("#Export(c) ", "")) !! panic("write local hooks")
     source: files.read("host") !! panic("read HostSyscalls")
+    ledger: files.read("ledger") !! panic("read LeafLedger")
+    files.write("local_ledger", ledger.replace("#Export(c) ", "")) !! panic("write local ledger")
     ^out: [String]{}
     ^calls: [String]{}
-    ^replaced: 0
+    ^body: [String]{}
+    ^seen: [String]{}
+    helpers: [String]{"host_sys_count", "host_sys_count_began", "host_sys_call_write", "host_sys_call_openat", "host_sys_call_fcntl", "host_sys_landlock_create_ruleset"}
     loop line in source.lines() {
         if line.trim().starts_with("//") { skip }
-        if line.starts_with("    result: os_") {
-            out.push("    result: unexpected_kernel_entry()")
-            replaced += 1
-            skip
+        if line.starts_with("priv HostSys") || line.starts_with("priv HOST_SYS_") { out.push(line.copy()) }
+        if line.starts_with("host_sys_") || line.starts_with("priv host_sys_") { body = [String]{} }
+        if body.len() == 0 && !line.starts_with("host_sys_") && !line.starts_with("priv host_sys_") { skip }
+        body.push(line.copy())
+        if line != "}}" { skip }
+        header: body[0].remove_prefix("priv ")
+        symbol: header.partition(":").head
+        block: body.join("\n")
+        if helpers.contains(symbol) { out.push(block.copy()) skip }
+        if !block.contains("    row: host_sys_count(") { skip }
+        key: symbol.remove_prefix("host_sys_").to_upper()
+        assert(!seen.contains(key) && block.contains("leaf_check_before(I64{{OS_LEAF_INJECT_{key}}})"))
+        seen.push(key.copy())
+        out.push(block.copy())
+        // Never issue a real credential change, signal, exit, etc. even
+        // if the injection hook or its early return regresses.
+        ^replaced: 0
+        loop text in body {
+            if text.starts_with("    result: os_") {
+                out.push("    result: unexpected_kernel_entry()")
+                replaced += 1
+            } else if text.starts_with("    if !program {{ return os_") {
+                out.push("    if !program {{ return unexpected_kernel_entry() }}")
+            } else {
+                assert(!text.contains("os_"))
+                out.push(text.replace("{symbol}: fn(", "guarded_{symbol}: fn("))
+            }
         }
-        assert(!line.contains("os_"))
-        if line.starts_with("host_sys_") && !line.starts_with("host_sys_count") {
-            symbol: line.partition(":").head
-            key: symbol.remove_prefix("host_sys_").to_upper()
-            ^args: [String]{}
-            loop _ in 1..<line.split(": I64").to_list().len() { args.push("I64{{0}}") }
-            calls.push("    id_{symbol}: I64{{OS_LEAF_INJECT_{key}}}")
-            calls.push("    jet_rt_leaf_fault_arm(id_{symbol}, errno, I64{{1}}, I64{{0}})")
-            calls.push("    leaf_fault_require(guarded_{symbol}({args.join(", ")}) == I64{{0}} - errno)")
-            calls.push("    verify_dispatch(id_{symbol}, errno)")
+        assert(replaced == 1)
+        ^args: [String]{}
+        loop param in header.partition("fn(").tail.partition(")").head.split(", ") {
+            if param != "" { args.push(argument(param.partition(": ").tail)) }
         }
-        out.push(line.replace("host_sys_", "guarded_host_sys_"))
+        calls.push("    id_{symbol}: I64{{OS_LEAF_INJECT_{key}}}")
+        calls.push("    jet_rt_leaf_fault_arm(id_{symbol}, errno, I64{{1}}, I64{{0}})")
+        calls.push("    leaf_fault_require(guarded_{symbol}({args.join(", ")}) == I64{{0}} - errno)")
+        calls.push("    verify_dispatch(id_{symbol}, errno)")
     }
-    assert(replaced == 147 && calls.len() == replaced * 4)
+    assert(seen.len() == 147)
     out.push("counted_faults: fn(errno: I64) {{")
     loop call in calls { out.push(call) }
     out.push("}}")
+    host_io: files.read("host_io") !! panic("read Host")
+    fault: files.read("fault") !! panic("read Fault")
+    out.push("HOST_WRITE_ZERO:{host_io.partition("HOST_WRITE_ZERO:").tail.partition("\n}}").head}\n}}")
+    out.push("trace_open_image:{fault.partition("trace_open_image:").tail.partition("\n}}").head}\n}}")
     files.write("guarded", out.join("\n")) !! panic("write guarded probes")
 }

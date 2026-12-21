@@ -5486,8 +5486,9 @@ priv app_push_test_serve_web: fn(listener: TCPListener, statuses: [Int]) -[Net, 
         ^length: 0
         loop head < 0 || input.len() < head + length {
             buffer.clear()
-            ^read: 0
-            #Deadline(deadline) { read = stream.read_into(^buffer, 8192) !! panic("read: {err:Debug}") }
+            read: (#Deadline(deadline) {
+                stream.read_into(^buffer, 8192) !! panic("read: {err:Debug}")
+            }) !! panic("read timed out")
             if read == 0 { panic("the client closed before its request ended") }
             input.extend(buffer.copy())
             if head < 0 {
@@ -5515,7 +5516,9 @@ priv app_push_test_serve_web: fn(listener: TCPListener, statuses: [Int]) -[Net, 
         reply: "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".bytes()
         ^sent: 0
         loop sent < reply.len() {
-            #Deadline(deadline) { sent += stream.write_some(reply.slice(sent, reply.len())) !! panic("write: {err:Debug}") }
+            sent += (#Deadline(deadline) {
+                stream.write_some(reply.slice(sent, reply.len())) !! panic("write: {err:Debug}")
+            }) !! panic("write timed out")
         }
     }
     seen
@@ -7272,11 +7275,7 @@ priv web_handler_adapter_code: fn(method: String, handler_name: String, handler_
     }
     returns_unit: if info.signature.return_type == .Val(ret) { ret.name == "Unit" } else { true }
     tail_code: if {
-        returns_unit -> #code {
-            #{handler_call}
-            Ok(__jet_app_call.__done())
-        }
-        method == "mount" -> #code {
+        returns_unit || method == "mount" -> #code {
             _: #{handler_call}
             Ok(__jet_app_call.__done())
         }

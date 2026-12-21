@@ -9,14 +9,20 @@ use {
     spec_blocks_json: core.encoding.json
     spec_blocks_process: core.process
 }
+use {
+    decisions
+    machine_doors_unchanged_by_case_law
+    repo_root
+    truthfulness
+}
 
-SPEC_BLOCKS_SPEC_PATH: "Docs/Spec/spec.md"
+SPEC_PATH: "Docs/Spec/spec.md"
 
-SPEC_BLOCKS_REFERENCE_DIR: "Docs/Spec/Reference"
+REFERENCE_DIR: "Docs/Spec/Reference"
 
-SPEC_BLOCKS_MAX_IGNORE: 3
+MAX_IGNORE: 3
 
-SPEC_BLOCKS_CONCURRENCY: 4
+CONCURRENCY: 4
 
 SpecBlockFence: struct {
     info: String,
@@ -46,15 +52,15 @@ SpecBlockSummary: struct {
     errors: [String],
 }
 
-spec_blocks_leading_backticks: fn(text: String) -> Int {
+leading_backticks: fn(text: String) -> Int {
     raw: text.bytes()
     ^count: 0
     loop count < raw.len() && raw[count] == (U8{96}) { count += 1 }
     count
 }
 
-spec_blocks_is_closing_fence: fn(trimmed: String, ticks: Int) -> Bool {
-    found: spec_blocks_leading_backticks(trimmed)
+is_closing_fence: fn(trimmed: String, ticks: Int) -> Bool {
+    found: leading_backticks(trimmed)
     if found < ticks { return false }
     raw: trimmed.bytes()
     loop i in found..<raw.len() {
@@ -64,7 +70,7 @@ spec_blocks_is_closing_fence: fn(trimmed: String, ticks: Int) -> Bool {
     true
 }
 
-spec_blocks_normalize_info: fn(info: String) -> String {
+normalize_info: fn(info: String) -> String {
     ^parts: [String]{}
     loop piece in info.trim().split(" ") {
         sub: piece.trim().copy()
@@ -73,8 +79,8 @@ spec_blocks_normalize_info: fn(info: String) -> String {
     parts.join(" ")
 }
 
-spec_blocks_classify_info: fn(info: String) -> String {
-    norm: spec_blocks_normalize_info(info)
+classify_info: fn(info: String) -> String {
+    norm: normalize_info(info)
     if norm == {
         "jet" -> return "jet"
         "jet ignore" -> return "ignore"
@@ -86,7 +92,7 @@ spec_blocks_classify_info: fn(info: String) -> String {
     "other"
 }
 
-spec_blocks_scan_fences: fn(source: String) -> [SpecBlockFence] {
+scan_fences: fn(source: String) -> [SpecBlockFence] {
     lines: source.split("\n").to_list()
     ^blocks: [SpecBlockFence]{}
     ^in_fence: false
@@ -99,7 +105,7 @@ spec_blocks_scan_fences: fn(source: String) -> [SpecBlockFence] {
         line: if raw_line.ends_with("\r") { raw_line.removesuffix("\r") } else { raw_line.copy() }
         trimmed: line.trim_start().copy()
         if !in_fence {
-            ticks: spec_blocks_leading_backticks(trimmed)
+            ticks: leading_backticks(trimmed)
             if ticks >= 3 {
                 rest: trimmed.bytes()[ticks..<trimmed.bytes().len()]
                 info: String.from_bytes_lossy(rest).trim()
@@ -114,7 +120,7 @@ spec_blocks_scan_fences: fn(source: String) -> [SpecBlockFence] {
             }
             skip
         }
-        if spec_blocks_is_closing_fence(trimmed, fence_ticks) {
+        if is_closing_fence(trimmed, fence_ticks) {
             body: if body_lines.len() == 0 { "" } else { "{body_lines.join("\n")}\n" }
             blocks.push(SpecBlockFence{info: fence_info.copy(), body: body, line: fence_line, closed: true})
             in_fence = false
@@ -133,15 +139,15 @@ spec_blocks_scan_fences: fn(source: String) -> [SpecBlockFence] {
     blocks
 }
 
-spec_blocks_wrap_statement: fn(body: String) -> String { "_spec_block: fn() {{\n{body}\n}}\n" }
+wrap_statement: fn(body: String) -> String { "_spec_block: fn() {{\n{body}\n}}\n" }
 
-spec_blocks_json_text: fn(obj: Dyn, key: String) -> String {
+blocks_json_text: fn(obj: Dyn, key: String) -> String {
     found: obj.get(key) ?? return ""
     if found == .Text(s) { return s.copy() }
     ""
 }
 
-spec_blocks_interpret_receipt: fn(jet: String, receipt: ProcessReceipt) -> SpecBlockParseResult {
+interpret_receipt: fn(jet: String, receipt: ProcessReceipt) -> SpecBlockParseResult {
     if receipt.timed_out {
         return SpecBlockParseResult{ok: false, error: "`{jet} inspect compiler parse` timed out"}
     }
@@ -166,14 +172,14 @@ spec_blocks_interpret_receipt: fn(jet: String, receipt: ProcessReceipt) -> SpecB
     }
     if diags.len() == 0 { return SpecBlockParseResult{ok: true, error: ""} }
     first: diags[0]
-    code: spec_blocks_json_text(first, "code")
-    msg: spec_blocks_json_text(first, "message")
+    code: blocks_json_text(first, "code")
+    msg: blocks_json_text(first, "message")
     summary: if code != "" { "[{code}] {msg}" } else { msg }
     extra: if diags.len() > 1 { " (+{diags.len() - 1} more)" } else { "" }
     SpecBlockParseResult{ok: false, error: "{summary}{extra}"}
 }
 
-spec_blocks_parse_batch: fn(jet: String, scratch: String, prefix: String, sources: [String]) -[Env, Exec, FS, IO, Time, Time.Wait]> [SpecBlockParseResult] {
+parse_batch: fn(jet: String, scratch: String, prefix: String, sources: [String]) -[Env, Exec, FS, IO, Time, Time.Wait]> [SpecBlockParseResult] {
     if sources.len() == 0 { return [SpecBlockParseResult]{} }
     ^specs: [ProcessSpec]{}
     loop i in 0..<sources.len() {
@@ -181,11 +187,11 @@ spec_blocks_parse_batch: fn(jet: String, scratch: String, prefix: String, source
         spec_blocks_files.write(path, sources[i]) !! panic("write scratch file `{path}`: {err}")
         specs.push(spec_blocks_process.cmd([String]{jet.copy(), "inspect", "compiler", "parse", path}).env("NO_COLOR", "1").output_limit(16777216))
     }
-    raw_results: spec_blocks_process.run_all(specs, SPEC_BLOCKS_CONCURRENCY) !! panic("run `{jet} inspect compiler parse`: {err}")
+    raw_results: spec_blocks_process.run_all(specs, CONCURRENCY) !! panic("run `{jet} inspect compiler parse`: {err}")
     ^out: [SpecBlockParseResult]{}
     loop i in 0..<raw_results.len() {
         if raw_results[i] == {
-            .Ok(receipt) -> { out.push(spec_blocks_interpret_receipt(jet, receipt)) }
+            .Ok(receipt) -> { out.push(interpret_receipt(jet, receipt)) }
             .Err(error) -> {
                 out.push(SpecBlockParseResult{ok: false, error: "parser failed to run: {error}"})
             }
@@ -194,28 +200,28 @@ spec_blocks_parse_batch: fn(jet: String, scratch: String, prefix: String, source
     out
 }
 
-spec_blocks_has_jet_fence: fn(text: String) -> Bool {
-    loop fence in spec_blocks_scan_fences(text) {
-        if spec_blocks_classify_info(fence.info) != "other" { return true }
+has_jet_fence: fn(text: String) -> Bool {
+    loop fence in scan_fences(text) {
+        if classify_info(fence.info) != "other" { return true }
     }
     false
 }
 
 // Auto-discover Docs/Spec/spec.md plus every Docs/Spec/Reference/*.md file
 // containing any jet fence, in deterministic sorted order.
-spec_blocks_discover_docs: fn() -[FS]> [String] {
-    ^discovered: [String]{SPEC_BLOCKS_SPEC_PATH}
+discover_docs: fn() -[FS]> [String] {
+    ^discovered: [String]{SPEC_PATH}
     ^refs: [String]{}
-    loop path in s3_truth_md_paths(SPEC_BLOCKS_REFERENCE_DIR) {
+    loop path in truthfulness.s3_truth_md_paths(REFERENCE_DIR) {
         text: spec_blocks_files.read(path) !! panic("read {path}: {err}")
-        if spec_blocks_has_jet_fence(text) { refs.push(path.copy()) }
+        if has_jet_fence(text) { refs.push(path.copy()) }
     }
     refs.sort()
     loop path in refs { discovered.push(path.copy()) }
     discovered
 }
 
-spec_blocks_check_files: fn(jet: String, paths: [String], max_ignore: Int) -[Env, Exec, FS, IO, State, Time, Time.Wait]> SpecBlockSummary {
+check_files: fn(jet: String, paths: [String], max_ignore: Int) -[Env, Exec, FS, IO, State, Time, Time.Wait]> SpecBlockSummary {
     ^errors: [String]{}
     ^candidates: [SpecBlockCandidate]{}
     ^ignored: 0
@@ -232,10 +238,10 @@ spec_blocks_check_files: fn(jet: String, paths: [String], max_ignore: Int) -[Env
             errors.push("{path}: could not read file: {err}")
             skip
         }
-        fences: spec_blocks_scan_fences(text)
+        fences: scan_fences(text)
         ^file_jet_count: 0
         loop fence in fences {
-            kind: spec_blocks_classify_info(fence.info)
+            kind: classify_info(fence.info)
             if kind == "other" { skip }
             if !fence.closed {
                 errors.push("{path}:{fence.line}: unclosed ```{fence.info} fence")
@@ -273,7 +279,7 @@ spec_blocks_check_files: fn(jet: String, paths: [String], max_ignore: Int) -[Env
     scratch_path: "{scratch.path}"
     ^file_sources: [String]{}
     loop b in candidates { file_sources.push(b.body.copy()) }
-    first_pass: spec_blocks_parse_batch(jet, scratch_path, "file", file_sources)
+    first_pass: parse_batch(jet, scratch_path, "file", file_sources)
     ^file_level: 0
     ^retry_indices: [Int]{}
     ^wrapped_sources: [String]{}
@@ -282,11 +288,11 @@ spec_blocks_check_files: fn(jet: String, paths: [String], max_ignore: Int) -[Env
             first_pass[i].ok -> file_level += 1
             else -> {
                 retry_indices.push(i)
-                wrapped_sources.push(spec_blocks_wrap_statement(candidates[i].body))
+                wrapped_sources.push(wrap_statement(candidates[i].body))
             }
         }
     }
-    second_pass: spec_blocks_parse_batch(jet, scratch_path, "wrap", wrapped_sources)
+    second_pass: parse_batch(jet, scratch_path, "wrap", wrapped_sources)
     ^wrapped: 0
     ^failed: 0
     loop j in 0..<retry_indices.len() {
@@ -305,7 +311,7 @@ spec_blocks_check_files: fn(jet: String, paths: [String], max_ignore: Int) -[Env
 }
 
 // Find any stale `spec.md:<digits>` line-number citations in `text`.
-spec_blocks_stale_line_citations: fn(file: String, text: String) -> [String] {
+stale_line_citations: fn(file: String, text: String) -> [String] {
     ^hits: [String]{}
     needle: "spec.md:"
     ^line_no: 0
@@ -316,7 +322,7 @@ spec_blocks_stale_line_citations: fn(file: String, text: String) -> [String] {
         loop pos + needle.bytes().len() < bytes.len() {
             found: raw.slice(pos, raw.len()).find(needle) ?? break
             after: pos + found + needle.bytes().len()
-            if after < bytes.len() && s3_decision_is_digit(bytes[after]) {
+            if after < bytes.len() && decisions.s3_decision_is_digit(bytes[after]) {
                 hits.push("{file}:{line_no}: stale line-number citation `{raw.trim()}` (use a section heading link `spec.md#<heading>`)")
                 break
             }
@@ -327,52 +333,52 @@ spec_blocks_stale_line_citations: fn(file: String, text: String) -> [String] {
 }
 
 #Test("spec_blocks: every fenced jet block in Docs/Spec/spec.md and Docs/Spec/Reference/*.md parses cleanly") {
-    guards_enter_root()
-    jet: md_jet()
-    docs: spec_blocks_discover_docs()
+    repo_root.guards_enter_root()
+    jet: machine_doors_unchanged_by_case_law.md_jet()
+    docs: discover_docs()
     assert(docs.len() >= 2, "spec_blocks discovered fewer than 2 spec files: {docs.join(", ")}")
-    summary: spec_blocks_check_files(jet, docs, SPEC_BLOCKS_MAX_IGNORE)
-    assert(summary.ok, "spec_blocks failures ({summary.failed} failed, {summary.ignored}/{SPEC_BLOCKS_MAX_IGNORE} ignored across {summary.files} files):\n{summary.errors.join("\n")}")
+    summary: check_files(jet, docs, MAX_IGNORE)
+    assert(summary.ok, "spec_blocks failures ({summary.failed} failed, {summary.ignored}/{MAX_IGNORE} ignored across {summary.files} files):\n{summary.errors.join("\n")}")
     assert(summary.file_level + summary.wrapped > 0, "spec_blocks checked zero parseable ```jet blocks")
 }
 
 #Test("spec_blocks: Docs/Spec/ carries no stale spec.md:<line> citations") {
-    guards_enter_root()
+    repo_root.guards_enter_root()
     ^hits: [String]{}
-    loop doc in s3_truth_md_paths("Docs/Spec") {
+    loop doc in truthfulness.s3_truth_md_paths("Docs/Spec") {
         text: spec_blocks_files.read(doc) !! panic("read {doc}: {err}")
-        loop hit in spec_blocks_stale_line_citations(doc, text) { hits.push(hit) }
+        loop hit in stale_line_citations(doc, text) { hits.push(hit) }
     }
     assert(hits.len() == 0, "stale spec.md:<line> citations in Docs/Spec/:\n{hits.join("\n")}")
 }
 
 #Test("spec_blocks: scanner classifies jet fences and rejects broken blocks, unclosed fences, and ignore overflow") {
-    guards_enter_root()
-    jet: md_jet()
+    repo_root.guards_enter_root()
+    jet: machine_doors_unchanged_by_case_law.md_jet()
     sample: "# Title\n\n```text\nhello\n```\n\n```jet\nx: 1\n```\n\n```jet ignore\nbroken {{\n```\n"
-    fences: spec_blocks_scan_fences(sample)
+    fences: scan_fences(sample)
     assert_eq(fences.len(), 3)
-    assert_eq(spec_blocks_classify_info(fences[0].info), "other")
-    assert_eq(spec_blocks_classify_info(fences[1].info), "jet")
-    assert_eq(spec_blocks_classify_info(fences[2].info), "ignore")
-    assert_eq(spec_blocks_classify_info("jet bogus"), "invalid_jet")
+    assert_eq(classify_info(fences[0].info), "other")
+    assert_eq(classify_info(fences[1].info), "jet")
+    assert_eq(classify_info(fences[2].info), "ignore")
+    assert_eq(classify_info("jet bogus"), "invalid_jet")
 
     scratch: spec_blocks_files.temp_dir("jet-spec-blocks-unit-") !! panic("temp dir: {err}")
     broken_path: "{scratch.path}/broken.md"
     spec_blocks_files.write(broken_path, "# Broken\n\n```jet\nf: fn(x: Int -> Int {{ x +\n```\n") !! panic("write: {err}")
-    broken: spec_blocks_check_files(jet, [String]{broken_path}, 1)
+    broken: check_files(jet, [String]{broken_path}, 1)
     assert(!broken.ok)
     assert_eq(broken.failed, 1)
     assert(broken.errors[0].contains(":3:"))
 
     overflow_path: "{scratch.path}/overflow.md"
     spec_blocks_files.write(overflow_path, "# Overflow\n\n```jet\nx: 1\n```\n\n```jet ignore\na\n```\n\n```jet ignore\nb\n```\n") !! panic("write: {err}")
-    overflow: spec_blocks_check_files(jet, [String]{overflow_path}, 1)
+    overflow: check_files(jet, [String]{overflow_path}, 1)
     assert(!overflow.ok)
     assert_eq(overflow.ignored, 2)
 
-    citations: spec_blocks_stale_line_citations("sample.md", "See spec.md#ownership and spec.md:42 here.\n")
+    citations: stale_line_citations("sample.md", "See spec.md#ownership and spec.md:42 here.\n")
     assert_eq(citations.len(), 1)
-    clean_citations: spec_blocks_stale_line_citations("sample.md", "See spec.md#ownership-and-borrowing.\n")
+    clean_citations: stale_line_citations("sample.md", "See spec.md#ownership-and-borrowing.\n")
     assert_eq(clean_citations.len(), 0)
 }

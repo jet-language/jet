@@ -2,7 +2,11 @@
 // `[[source_map]]`, and `[[semantic_record]]` blocks after a version line.
 // Records are written in semantic-key order, inputs and source maps in
 // field order, so equal locks always produce equal bytes.
-use jet_foundation.[Record]
+use record_codec: jet_foundation.record_codec
+use {
+    lock_record
+    trust_text
+}
 
 SEMANTIC_LOCK_VERSION_KEY: "semantic-lock-version"
 
@@ -38,13 +42,13 @@ trust_lock_line: fn(key: String, value: String) -> String {
 }
 
 trust_lock_escape: fn(value: String) -> String {
-    trust_text_replace_all(trust_text_replace_all(value, "\\", "\\\\"), "\"", "\\\"")
+    trust_text.replace_all(trust_text.replace_all(value, "\\", "\\\\"), "\"", "\\\"")
 }
 
 // Source maps in derived order: pattern, then sources. A stable insertion
 // keeps equal entries in their given order.
-trust_lock_sorted_source_maps: fn(maps: [SourceMapEntry]) -> [SourceMapEntry] {
-    ^sorted: [SourceMapEntry]{}
+trust_lock_sorted_source_maps: fn(maps: [lock_record.SourceMapEntry]) -> [lock_record.SourceMapEntry] {
+    ^sorted: [lock_record.SourceMapEntry]{}
     loop map in maps {
         ^at: sorted.len()
         loop at > 0 && trust_lock_source_map_before(map, sorted[at - 1]) { at -= 1 }
@@ -53,9 +57,9 @@ trust_lock_sorted_source_maps: fn(maps: [SourceMapEntry]) -> [SourceMapEntry] {
     sorted
 }
 
-trust_lock_source_map_before: fn(left: SourceMapEntry, right: SourceMapEntry) -> Bool {
+trust_lock_source_map_before: fn(left: lock_record.SourceMapEntry, right: lock_record.SourceMapEntry) -> Bool {
     if left.pattern != right.pattern { return left.pattern < right.pattern }
-    trust_text_compare_lists(left.sources, right.sources) < 0
+    trust_text.compare_lists(left.sources, right.sources) < 0
 }
 
 // The items of a `["a", "b"]` value.
@@ -65,8 +69,8 @@ trust_lock_string_list: fn(raw: String) -> [String] {
     loop inner.ends_with("]") { inner = inner.removesuffix("]") }
     if inner == "" { return [String]{} }
     ^items: [String]{}
-    loop piece in trust_text_split(inner, TRUST_COMMA) {
-        item: trust_text_trim_byte(piece.trim(), TRUST_QUOTE)
+    loop piece in trust_text.split(inner, trust_text.TRUST_COMMA) {
+        item: trust_text.trim_byte(piece.trim(), trust_text.TRUST_QUOTE)
         if item != "" { items.push(item) }
     }
     items
@@ -76,7 +80,7 @@ trust_lock_string_list: fn(raw: String) -> [String] {
 trust_strip_semantic_sections: fn(raw: String) -> String {
     ^out: [String]{}
     ^skipping: false
-    loop line in trust_text_lines(raw) {
+    loop line in trust_text.text_lines(raw) {
         trimmed: line.trim()
         if trimmed.starts_with("[") {
             skipping = SemanticLockSection.from_header(trimmed.copy()) != None
@@ -91,21 +95,21 @@ trust_strip_semantic_sections: fn(raw: String) -> String {
 
 // A record under construction; `finish` requires `kind` and `key`.
 PartialSemanticRecord: struct {
-    kind: LockRecordKind?,
+    kind: lock_record.Kind?,
     key: String?,
     exact: String?,
     hash: String?,
     platform: String?,
-    rationales: [LockRationale],
+    rationales: [lock_record.LockRationale],
     future_fields: [String:String],
 
     empty: fn() -> PartialSemanticRecord {
-        PartialSemanticRecord{kind: None, key: None, exact: None, hash: None, platform: None, rationales: [LockRationale]{}, future_fields: [String:String]{}}
+        PartialSemanticRecord{kind: None, key: None, exact: None, hash: None, platform: None, rationales: [lock_record.LockRationale]{}, future_fields: [String:String]{}}
     }
 
     set: fn(^self, key: String, value: String) {
         if key == {
-            "kind" -> self.kind = Val(LockRecordKind.parse(value))
+            "kind" -> self.kind = Val(lock_record.Kind.parse(value))
             "key" -> self.key = Val(value)
             "exact" -> self.exact = Val(value)
             "hash" -> self.hash = Val(value)
@@ -115,11 +119,11 @@ PartialSemanticRecord: struct {
         }
     }
 
-    finish: fn(self) -> SemanticRecord? {
+    finish: fn(self) -> lock_record.SemanticRecord? {
         kind: self.kind ?? return None
         key: self.key ?? return None
-        identity: LockIdentity{kind: kind.copy(), key: key.copy(), exact: self.exact.copy() ?? "", hash: self.hash.copy() ?? "", platform: self.platform.copy() ?? ""}
-        Val(SemanticRecord{identity: identity, rationales: self.rationales.copy(), future_fields: self.future_fields.copy()})
+        identity: lock_record.LockIdentity{kind: kind.copy(), key: key.copy(), exact: self.exact.copy() ?? "", hash: self.hash.copy() ?? "", platform: self.platform.copy() ?? ""}
+        Val(lock_record.SemanticRecord{identity: identity, rationales: self.rationales.copy(), future_fields: self.future_fields.copy()})
     }
 }
 
@@ -137,9 +141,9 @@ PartialLockInput: struct {
         }
     }
 
-    finish: fn(self) -> LockInput? {
+    finish: fn(self) -> lock_record.LockInput? {
         name: self.name ?? return None
-        Val(LockInput{name: name.copy(), url: self.url.copy() ?? "", follows: self.follows.copy()})
+        Val(lock_record.LockInput{name: name.copy(), url: self.url.copy() ?? "", follows: self.follows.copy()})
     }
 }
 
@@ -156,18 +160,18 @@ PartialSourceMap: struct {
         }
     }
 
-    finish: fn(self) -> SourceMapEntry? {
+    finish: fn(self) -> lock_record.SourceMapEntry? {
         pattern: self.pattern ?? return None
-        Val(SourceMapEntry{pattern: pattern.copy(), sources: self.sources.copy()})
+        Val(lock_record.SourceMapEntry{pattern: pattern.copy(), sources: self.sources.copy()})
     }
 }
 
 // Line-driven reader state. Each `in_*` flag says whether that block is open.
 SemanticLockReader: struct {
-    lock: SemanticLockFile,
+    lock: lock_record.SemanticLockFile,
     record: PartialSemanticRecord,
     in_record: Bool,
-    rationale: LockRationale,
+    rationale: lock_record.LockRationale,
     in_rationale: Bool,
     input: PartialLockInput,
     in_input: Bool,
@@ -176,10 +180,10 @@ SemanticLockReader: struct {
 
     new: fn() -> SemanticLockReader {
         SemanticLockReader{
-            lock: SemanticLockFile.empty(),
+            lock: lock_record.SemanticLockFile.empty(),
             record: PartialSemanticRecord.empty(),
             in_record: false,
-            rationale: LockRationale.empty(),
+            rationale: lock_record.LockRationale.empty(),
             in_rationale: false,
             input: PartialLockInput{name: None, url: None, follows: ""},
             in_input: false,
@@ -192,7 +196,7 @@ SemanticLockReader: struct {
     flush_rationale: fn(^self) {
         if self.in_record && self.in_rationale { self.record.rationales.push(self.rationale.copy()) }
         self.in_rationale = false
-        self.rationale = LockRationale.empty()
+        self.rationale = lock_record.LockRationale.empty()
     }
 
     flush_blocks: fn(^self) {
@@ -259,9 +263,9 @@ SemanticLockReader: struct {
 
 // Blank and `#` lines are skipped, unknown lines ignored, and incomplete blocks
 // dropped.
-trust_parse_semantic_lock: fn(raw: String) -> SemanticLockFile {
+trust_parse_semantic_lock: fn(raw: String) -> lock_record.SemanticLockFile {
     ^reader: SemanticLockReader.new()
-    loop raw_line in trust_text_lines(raw) {
+    loop raw_line in trust_text.text_lines(raw) {
         line: raw_line.trim()
         if line.copy() == "" || line.starts_with("#") { skip }
         if SemanticLockSection.from_header(line.copy()) == {
@@ -271,21 +275,21 @@ trust_parse_semantic_lock: fn(raw: String) -> SemanticLockFile {
             }
             .None -> {}
         }
-        parts: trust_text_split_first(line.copy(), TRUST_EQUALS) ?? skip
+        parts: trust_text.split_first(line.copy(), trust_text.TRUST_EQUALS) ?? skip
         key: parts.before.trim()
-        unquoted: trust_text_trim_byte(parts.after.trim(), TRUST_QUOTE)
-        value: trust_text_replace_all(trust_text_replace_all(unquoted, "\\\"", "\""), "\\\\", "\\")
+        unquoted: trust_text.trim_byte(parts.after.trim(), trust_text.TRUST_QUOTE)
+        value: trust_text.replace_all(trust_text.replace_all(unquoted, "\\\"", "\""), "\\\\", "\\")
         reader.field(key, value)
     }
     reader.flush_blocks()
     reader.lock.copy()
 }
 
-trust_write_semantic_lock: fn(lock: SemanticLockFile) -> String {
+trust_write_semantic_lock: fn(lock: lock_record.SemanticLockFile) -> String {
     ^records: lock.records.copy()
     records.sort_by(fn(record) { record.identity.semantic_key() })
     ^inputs: lock.inputs.copy()
-    inputs.sort_by(fn(left: LockInput, right: LockInput) { (left.name <=> right.name).then(left.url <=> right.url).then(left.follows <=> right.follows) })
+    inputs.sort_by(fn(left: lock_record.LockInput, right: lock_record.LockInput) { (left.name <=> right.name).then(left.url <=> right.url).then(left.follows <=> right.follows) })
     source_maps: trust_lock_sorted_source_maps(lock.source_maps)
     ^out: [String]{"{SEMANTIC_LOCK_VERSION_KEY} = 1\n"}
     loop input in inputs {

@@ -7,9 +7,16 @@
 // bytes its journal recorded. A plan is safe to preview, apply, and fold
 // without timestamps or last-writer-wins behavior.
 use {
-    jetpack_foundation.[env_runtime_lock]
-    jet_pkg_model.[ConfigFacts, PackageFacts, PackageParseError]
+    project_lock: jetpack_foundation.project_lock
+    package_facts: jet_pkg_model.package_facts
     files: core.files
+}
+use {
+    environment_error
+    package_source_edit
+    shared4: jet_pkg_model.shared4
+    transition_journal
+    transition_journal.[env_transition_apply_state, env_transition_read_state]
 }
 
 SplitTarget: enum {
@@ -58,7 +65,7 @@ TransitionResult: struct {
 TransitionPlan: struct {
     root: String,
     operation: String,
-    changes: [TransitionFileChange],
+    changes: [transition_journal.TransitionFileChange],
     journal_path: String,
     journal: [U8],
     before_fingerprint: String,
@@ -82,23 +89,23 @@ TransitionPlan: struct {
     }
 
     // The summary for a `--check` preview, or the applied result.
-    finish: fn(self, check_only: Bool) -[FS, Env, Time, State]> TransitionResult EnvironmentError! {
+    finish: fn(self, check_only: Bool) -[FS, Env, Time, State]> TransitionResult environment_error.EnvironmentError! {
         if check_only { return Ok(TransitionResult{summary: self.summary()}) }
         self.apply()!
     }
 
-    apply: fn(self) -[FS, Env, Time, State]> TransitionResult EnvironmentError! {
-        _held: env_runtime_lock(self.root, "package-transition") !! return Err(env_transition_error("couldn't lock package transition: {err:Debug}"))
+    apply: fn(self) -[FS, Env, Time, State]> TransitionResult environment_error.EnvironmentError! {
+        _held: project_lock.env_runtime_lock(self.root, "package-transition") !! return Err(package_source_edit.env_transition_error("couldn't lock package transition: {err:Debug}"))
         if self.apply_locked() == {
             .Ok(result) -> Ok(result)
-            .Err(error) -> Err(env_transition_error("couldn't lock package transition: {error.message()}"))
+            .Err(error) -> Err(package_source_edit.env_transition_error("couldn't lock package transition: {error.message()}"))
         }
     }
 
-    apply_locked: fn(self) -[FS, Env, State]> TransitionResult EnvironmentError! {
+    apply_locked: fn(self) -[FS, Env, State]> TransitionResult environment_error.EnvironmentError! {
         forward: !self.reverse
         loop change in self.changes {
-            path: env_transition_safe_path(self.root, change.relative)!
+            path: transition_journal.env_transition_safe_path(self.root, change.relative)!
             current: env_transition_read_state(path)!
             // A journal is durable before the first file mutation, so a
             // crash can leave a mix of before and after states; fold may
@@ -106,12 +113,12 @@ TransitionPlan: struct {
             expected: if forward { current == change.before } else { current == change.after || current == change.before }
             if !expected {
                 verb: if self.reverse { "fold" } else { "split" }
-                return Err(env_transition_error("stale transition: {change.relative} changed after the plan was created; rerun jet {verb} --check"))
+                return Err(package_source_edit.env_transition_error("stale transition: {change.relative} changed after the plan was created; rerun jet {verb} --check"))
             }
         }
         ^snapshots: [TransitionSnapshot]{}
         loop change in self.changes {
-            path: env_transition_safe_path(self.root, change.relative)!
+            path: transition_journal.env_transition_safe_path(self.root, change.relative)!
             snapshots.push(TransitionSnapshot{path: path.copy(), state: env_transition_read_state(path)!})
         }
         // Publish the exact recovery record before touching any authored or
@@ -120,10 +127,10 @@ TransitionPlan: struct {
         if forward {
             journal_parent: files.dirname(self.journal_path)
             if journal_parent == "" {
-                return Err(env_transition_error("transition journal has no parent"))
+                return Err(package_source_edit.env_transition_error("transition journal has no parent"))
             }
-            env_transition_create_real_dirs(self.root, journal_parent)!
-            env_transition_write_atomic(self.journal_path, self.journal)!
+            transition_journal.env_transition_create_real_dirs(self.root, journal_parent)!
+            transition_journal.env_transition_write_atomic(self.journal_path, self.journal)!
         }
         if self.apply_changes() == {
             .Err(error) -> return Err(self.rollback(snapshots, error))
@@ -132,20 +139,20 @@ TransitionPlan: struct {
         Ok(TransitionResult{summary: self.summary()})
     }
 
-    apply_changes: fn(self) -[FS, Env, State]> EnvironmentError! {
+    apply_changes: fn(self) -[FS, Env, State]> environment_error.EnvironmentError! {
         loop change in self.changes {
-            path: env_transition_safe_path(self.root, change.relative)!
+            path: transition_journal.env_transition_safe_path(self.root, change.relative)!
             desired: if self.reverse { change.before.copy() } else { change.after.copy() }
             env_transition_apply_state(self.root, path, desired)!
         }
         if self.reverse && files.exists(self.journal_path) {
-            env_transition_remove_regular(self.root, self.journal_path)!
+            transition_journal.env_transition_remove_regular(self.root, self.journal_path)!
         }
     }
 
     // Restore each path this attempt wrote, newest first. A path that holds
     // bytes neither recorded nor written is preserved and reported.
-    rollback: fn(self, snapshots: [TransitionSnapshot], error: EnvironmentError) -[FS, Env, State]> EnvironmentError {
+    rollback: fn(self, snapshots: [TransitionSnapshot], error: environment_error.EnvironmentError) -[FS, Env, State]> environment_error.EnvironmentError {
         ^failures: [String]{}
         count: self.changes.len()
         loop offset in 0..<count {
@@ -173,7 +180,7 @@ TransitionPlan: struct {
             }
         }
         if failures.len() == 0 { return error.copy() }
-        env_transition_error("{error.message()}; rollback was incomplete: {failures.join("; ")}")
+        package_source_edit.env_transition_error("{error.message()}; rollback was incomplete: {failures.join("; ")}")
     }
 }
 
@@ -184,7 +191,7 @@ TransitionSnapshot: struct {
 }
 
 // Plan and apply one of the ratified `jet split` transitions.
-env_transition_split: fn(root: String, target: SplitTarget, check_only: Bool) -[FS, Env, Time, State]> TransitionResult EnvironmentError! {
+env_transition_split: fn(root: String, target: SplitTarget, check_only: Bool) -[FS, Env, Time, State]> TransitionResult environment_error.EnvironmentError! {
     plan: env_transition_split_plan(root, target)!
     plan.finish(check_only)!
 }
@@ -192,42 +199,42 @@ env_transition_split: fn(root: String, target: SplitTarget, check_only: Bool) -[
 // Plan and apply the reverse of a recorded transition. `path` is the
 // generated file named by `jet fold`, relative to the Package root or an
 // absolute path inside it.
-env_transition_fold: fn(root: String, path: String, check_only: Bool) -[FS, Env, Time, State]> TransitionResult EnvironmentError! {
+env_transition_fold: fn(root: String, path: String, check_only: Bool) -[FS, Env, Time, State]> TransitionResult environment_error.EnvironmentError! {
     plan: env_transition_fold_plan(root, path)!
     plan.finish(check_only)!
 }
 
-env_transition_package_error: fn(path: String, error: PackageParseError) -> EnvironmentError {
-    env_transition_error("typed Package {path} is invalid: {error.message()}")
+env_transition_package_error: fn(path: String, error: shared4.PackageParseError) -> environment_error.EnvironmentError {
+    package_source_edit.env_transition_error("typed Package {path} is invalid: {error.message()}")
 }
 
-env_transition_parse_error: fn(path: String, error: PackageParseError) -> EnvironmentError {
-    env_transition_error("Config {path} is not a closed typed contribution: {error.message()}")
+env_transition_parse_error: fn(path: String, error: shared4.PackageParseError) -> environment_error.EnvironmentError {
+    package_source_edit.env_transition_error("Config {path} is not a closed typed contribution: {error.message()}")
 }
 
-env_transition_split_plan: fn(root: String, target: SplitTarget) -[FS, Env]> TransitionPlan EnvironmentError! {
-    canonical: env_transition_canonical_root(root)!
-    package_path: files.join(canonical, TRANSITION_PACKAGE_FILE)
-    package_bytes: env_transition_read_regular(package_path)!
-    package_text: String.from_bytes(package_bytes) !! return Err(env_transition_error("{TRANSITION_PACKAGE_FILE} must be UTF-8"))
-    loaded: if PackageFacts.load(canonical) == {
+env_transition_split_plan: fn(root: String, target: SplitTarget) -[FS, Env]> TransitionPlan environment_error.EnvironmentError! {
+    canonical: transition_journal.env_transition_canonical_root(root)!
+    package_path: files.join(canonical, transition_journal.TRANSITION_PACKAGE_FILE)
+    package_bytes: transition_journal.env_transition_read_regular(package_path)!
+    package_text: String.from_bytes(package_bytes) !! return Err(package_source_edit.env_transition_error("{transition_journal.TRANSITION_PACKAGE_FILE} must be UTF-8"))
+    loaded: if shared4.PackageFacts.load(canonical) == {
         .Ok(found) -> found
         .Err(error) -> {
             return Err(env_transition_package_error(package_path, error))
         }
     }
-    package: loaded ?? return Err(env_transition_error("no {TRANSITION_PACKAGE_FILE} found in {canonical}"))
-    entries: env_transition_source_entries(package_text)
-    ^changes: [TransitionFileChange]{}
+    package: loaded ?? return Err(package_source_edit.env_transition_error("no {transition_journal.TRANSITION_PACKAGE_FILE} found in {canonical}"))
+    entries: package_source_edit.env_transition_source_entries(package_text)
+    ^changes: [transition_journal.TransitionFileChange]{}
     ^root_after: ""
-    ^semantic_before: env_transition_semantic_fingerprint(package)
+    ^semantic_before: package_source_edit.env_transition_semantic_fingerprint(package)
     ^semantic_after: semantic_before.copy()
     if target == {
         .Environment -> {
-            field: env_transition_required_field(entries, "environments", package_path)!
-            names: env_transition_record_names(field.value, "environments")!
+            field: package_source_edit.env_transition_required_field(entries, "environments", package_path)!
+            names: package_source_edit.env_transition_record_names(field.value, "environments")!
             if names.len() == 0 {
-                return Err(env_transition_error("environments is empty; there is no closed fact to split"))
+                return Err(package_source_edit.env_transition_error("environments is empty; there is no closed fact to split"))
             }
             config_name: if {
                 names.len() == 1 -> names[0].copy()
@@ -235,61 +242,61 @@ env_transition_split_plan: fn(root: String, target: SplitTarget) -[FS, Env]> Tra
                 else -> ""
             }
             if config_name == "" {
-                return Err(env_transition_error("jet split env found more than one Environment; name one closed Config first"))
+                return Err(package_source_edit.env_transition_error("jet split env found more than one Environment; name one closed Config first"))
             }
             destination: "package/env.jet"
-            env_transition_ensure_new_file(canonical, destination)!
-            root_after = env_transition_remove_entry(package_text, field.entry)
-            root_after = env_transition_add_config_reference(root_after, package.configs, destination)!
-            config_text: env_transition_render_config(config_name, "environments", field.value)
-            config: ConfigFacts.parse(config_text, destination) !! return Err(env_transition_parse_error(destination, err))
+            transition_journal.env_transition_ensure_new_file(canonical, destination)!
+            root_after = package_source_edit.env_transition_remove_entry(package_text, field.entry)
+            root_after = package_source_edit.env_transition_add_config_reference(root_after, package.configs, destination)!
+            config_text: package_source_edit.env_transition_render_config(config_name, "environments", field.value)
+            config: package_facts.ConfigFacts.parse(config_text, destination) !! return Err(env_transition_parse_error(destination, err))
             env_transition_validate_composed_root(root_after, package, config)!
-            changes.push(TransitionFileChange{relative: destination, before: None, after: Val(config_text.bytes())})
+            changes.push(transition_journal.TransitionFileChange{relative: destination, before: None, after: Val(config_text.bytes())})
         }
         .Package(name) -> {
-            env_transition_validate_name(name, "Package")!
-            existing: package.member_names_in(canonical) !! return Err(env_transition_error(err.message()))
+            package_source_edit.env_transition_validate_name(name, "Package")!
+            existing: package.member_names_in(canonical) !! return Err(package_source_edit.env_transition_error(err.message()))
             if existing.contains(name) {
-                return Err(env_transition_error("member Package name `{name}` is declared more than once"))
+                return Err(package_source_edit.env_transition_error("member Package name `{name}` is declared more than once"))
             }
-            inline: env_transition_required_inline_config(entries, name, package_path)!
+            inline: package_source_edit.env_transition_required_inline_config(entries, name, package_path)!
             destination: "packages/{name}/package.jet"
-            env_transition_ensure_new_file(canonical, destination)!
-            member: env_transition_render_member_package(name, inline.value)
-            PackageFacts.parse(member, destination) !! return Err(env_transition_parse_error(destination, err))
-            member_config: ConfigFacts.parse(inline.value, destination) !! return Err(env_transition_parse_error(destination, err))
-            root_after = env_transition_remove_entry(package_text, inline.entry)
-            root_after = env_transition_add_member_reference(root_after, package.members, destination)!
-            root_after_facts: PackageFacts.parse_uncomposed(root_after, package_path) !! return Err(env_transition_package_error(package_path, err))
-            root_after_facts.validate_members() !! return Err(env_transition_error(err.message()))
+            transition_journal.env_transition_ensure_new_file(canonical, destination)!
+            member: package_source_edit.env_transition_render_member_package(name, inline.value)
+            shared4.PackageFacts.parse(member, destination) !! return Err(env_transition_parse_error(destination, err))
+            member_config: package_facts.ConfigFacts.parse(inline.value, destination) !! return Err(env_transition_parse_error(destination, err))
+            root_after = package_source_edit.env_transition_remove_entry(package_text, inline.entry)
+            root_after = package_source_edit.env_transition_add_member_reference(root_after, package.members, destination)!
+            root_after_facts: shared4.PackageFacts.parse_uncomposed(root_after, package_path) !! return Err(env_transition_package_error(package_path, err))
+            root_after_facts.validate_members() !! return Err(package_source_edit.env_transition_error(err.message()))
             ^composed_after: root_after_facts
-            composed_after.compose([ConfigFacts]{member_config}) !! return Err(env_transition_error(err.message()))
-            semantic_before = env_transition_semantic_fingerprint(package)
-            semantic_after = env_transition_semantic_fingerprint(composed_after)
-            changes.push(TransitionFileChange{relative: destination, before: None, after: Val(member.bytes())})
+            composed_after.compose([package_facts.ConfigFacts]{member_config}) !! return Err(package_source_edit.env_transition_error(err.message()))
+            semantic_before = package_source_edit.env_transition_semantic_fingerprint(package)
+            semantic_after = package_source_edit.env_transition_semantic_fingerprint(composed_after)
+            changes.push(transition_journal.TransitionFileChange{relative: destination, before: None, after: Val(member.bytes())})
         }
     }
     if root_after.bytes() == package_bytes {
-        return Err(env_transition_error("the requested split would not change package.jet"))
+        return Err(package_source_edit.env_transition_error("the requested split would not change package.jet"))
     }
-    changes.push(TransitionFileChange{relative: TRANSITION_PACKAGE_FILE, before: Val(package_bytes), after: Val(root_after.bytes())})
+    changes.push(transition_journal.TransitionFileChange{relative: transition_journal.TRANSITION_PACKAGE_FILE, before: Val(package_bytes), after: Val(root_after.bytes())})
     env_transition_forward_plan(canonical, target.operation(), changes, semantic_before, semantic_after)!
 }
 
-env_transition_fold_plan: fn(root: String, path: String) -[FS, Env]> TransitionPlan EnvironmentError! {
-    canonical: env_transition_canonical_root(root)!
-    relative: env_transition_relative_inside(canonical, path)!
-    if relative == TRANSITION_PACKAGE_FILE {
-        return Err(env_transition_error("jet fold needs the generated file named by a split, not package.jet"))
+env_transition_fold_plan: fn(root: String, path: String) -[FS, Env]> TransitionPlan environment_error.EnvironmentError! {
+    canonical: transition_journal.env_transition_canonical_root(root)!
+    relative: transition_journal.env_transition_relative_inside(canonical, path)!
+    if relative == transition_journal.TRANSITION_PACKAGE_FILE {
+        return Err(package_source_edit.env_transition_error("jet fold needs the generated file named by a split, not package.jet"))
     }
-    journal_dir: files.join(canonical, TRANSITION_JOURNAL_DIR)
-    entries: files.list_dir(journal_dir) !! return Err(env_transition_error("no transition journal for {relative}: {err:Debug}"))
+    journal_dir: files.join(canonical, transition_journal.DIR)
+    entries: files.list_dir(journal_dir) !! return Err(package_source_edit.env_transition_error("no transition journal for {relative}: {err:Debug}"))
     ^matches: [TransitionJournalMatch]{}
     loop entry in entries {
         journal_path: files.join(journal_dir, entry.name)
-        info: files.stat(journal_path) !! return Err(env_transition_error("couldn't read transition journal: {err:Debug}"))
+        info: files.stat(journal_path) !! return Err(package_source_edit.env_transition_error("couldn't read transition journal: {err:Debug}"))
         if info.is_symlink || !info.is_file { skip }
-        journal: env_transition_read_journal(journal_path)!
+        journal: transition_journal.env_transition_read_journal(journal_path)!
         ^records_relative: false
         loop change in journal.changes {
             if change.relative == relative { records_relative = true }
@@ -299,7 +306,7 @@ env_transition_fold_plan: fn(root: String, path: String) -[FS, Env]> TransitionP
         }
     }
     if matches.len() != 1 {
-        return Err(env_transition_error("expected one transition journal for {relative}, found {matches.len()}"))
+        return Err(package_source_edit.env_transition_error("expected one transition journal for {relative}, found {matches.len()}"))
     }
     found: matches[0]
     Ok(TransitionPlan{root: canonical, operation: "fold-{found.journal.operation}", changes: found.journal.changes.copy(), journal_path: found.path.copy(), journal: [U8]{}, before_fingerprint: found.journal.after_fingerprint.copy(), after_fingerprint: found.journal.before_fingerprint.copy(), reverse: true})
@@ -307,14 +314,14 @@ env_transition_fold_plan: fn(root: String, path: String) -[FS, Env]> TransitionP
 
 TransitionJournalMatch: struct {
     path: String,
-    journal: TransitionJournal,
+    journal: transition_journal.TransitionJournal,
 }
 
-env_transition_forward_plan: fn(root: String, operation: String, changes: [TransitionFileChange], before_fingerprint: String, after_fingerprint: String) -> TransitionPlan EnvironmentError! {
-    journal_path: env_transition_journal_path(root, operation, changes)
-    encoded: env_transition_encode_journal(TransitionJournal{operation: operation.copy(), before_fingerprint: before_fingerprint.copy(), after_fingerprint: after_fingerprint.copy(), changes: changes.copy()})
-    if encoded.len() > TRANSITION_MAX_JOURNAL_BYTES {
-        return Err(env_transition_error("transition journal exceeds the {TRANSITION_MAX_JOURNAL_BYTES}-byte limit"))
+env_transition_forward_plan: fn(root: String, operation: String, changes: [transition_journal.TransitionFileChange], before_fingerprint: String, after_fingerprint: String) -> TransitionPlan environment_error.EnvironmentError! {
+    journal_path: transition_journal.env_transition_journal_path(root, operation, changes)
+    encoded: transition_journal.env_transition_encode_journal(transition_journal.TransitionJournal{operation: operation.copy(), before_fingerprint: before_fingerprint.copy(), after_fingerprint: after_fingerprint.copy(), changes: changes.copy()})
+    if encoded.len() > transition_journal.TRANSITION_MAX_JOURNAL_BYTES {
+        return Err(package_source_edit.env_transition_error("transition journal exceeds the {transition_journal.TRANSITION_MAX_JOURNAL_BYTES}-byte limit"))
     }
     Ok(TransitionPlan{root: root.copy(), operation: operation.copy(), changes: changes.copy(), journal_path: journal_path, journal: encoded, before_fingerprint: before_fingerprint.copy(), after_fingerprint: after_fingerprint.copy(), reverse: false})
 }
@@ -322,9 +329,9 @@ env_transition_forward_plan: fn(root: String, operation: String, changes: [Trans
 // `original` is already fully composed by PackageFacts.load and serves as
 // the semantic baseline, so file-backed Configs stay visible while the
 // generated contribution is checked for real conflicts and default errors.
-env_transition_validate_composed_root: fn(root_text: String, original: PackageFacts, config: ConfigFacts) EnvironmentError! {
-    PackageFacts.parse_uncomposed(root_text, TRANSITION_PACKAGE_FILE) !! return Err(env_transition_error(err.message()))
+env_transition_validate_composed_root: fn(root_text: String, original: shared4.PackageFacts, config: package_facts.ConfigFacts) environment_error.EnvironmentError! {
+    shared4.PackageFacts.parse_uncomposed(root_text, transition_journal.TRANSITION_PACKAGE_FILE) !! return Err(package_source_edit.env_transition_error(err.message()))
     ^candidate: original
-    candidate.compose([ConfigFacts]{config}) !! return Err(env_transition_error(err.message()))
-    candidate.validate_defaults() !! return Err(env_transition_error(err.message()))
+    candidate.compose([package_facts.ConfigFacts]{config}) !! return Err(package_source_edit.env_transition_error(err.message()))
+    candidate.validate_defaults() !! return Err(package_source_edit.env_transition_error(err.message()))
 }

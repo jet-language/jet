@@ -1,20 +1,27 @@
 // Controlled metadata-kernel inputs only: none of these rows is checked/run
 // evidence, and this fixture does not activate a Driver/CLI registry producer.
-use jet_foundation.[JobRegistry, JobScope, JobFact, Func, Param, Type, ExprNode, Item, NameTable, ModuleTable, ASTTables, EnumLitArg, Span, StrPart, Marker, MarkerCallArg, ast_add_expr_enum_lit, ast_add_expr_float, ast_add_expr_ident, ast_add_expr_int, ast_add_expr_paren, ast_add_expr_str, ast_func, ast_program, ast_tables, module_table, name_empty, name_intern, name_table]
+use schema: jet_foundation.schema
+use {
+    foundation: jet_foundation.common
+    items: jet_foundation.items
+    names_mod: jet_foundation.names
+    nodes: jet_foundation.nodes
+    views: jet_foundation.views
+}
 
 // A function carrying a written, unbound `#Job(.<scope>)` marker, the form
 // the parser leaves before sema binds it.
-registry_function: fn(names: ^NameTable, tables: ^ASTTables, name: String, scope: JobScope) -> Func {
-    span: Span{start: 0, end: 0}
-    ^function: ast_func(name_intern(^names, name), span, span)
+registry_function: fn(names: ^names_mod.NameTable, tables: ^foundation.ASTTables, name: String, scope: items.JobScope) -> foundation.Func {
+    span: foundation.Span{start: 0, end: 0}
+    ^function: items.ast_func(names_mod.name_intern(^names, name), span, span)
     word: if scope == {
         .Dev -> "Dev"
         .Ship -> "Ship"
         .Internal -> "Internal"
     }
-    ^no_args: [EnumLitArg]{}
-    scope_expr: ast_add_expr_enum_lit(^tables, name_empty(), name_intern(^names, word), Val(span), ^^no_args, true, span, 0)
-    function.markers = [Marker]{Marker{name: name_intern(^names, "Job"), negated: false, name_span: span, args: [MarkerCallArg]{MarkerCallArg.Expr{value: scope_expr}}, arg_labels: [jet_foundation.CallLabel?]{None}, span: span, ct: None}}
+    ^no_args: [foundation.EnumLitArg]{}
+    scope_expr: views.ast_add_expr_enum_lit(^tables, names_mod.name_empty(), names_mod.name_intern(^names, word), Val(span), ^^no_args, true, span, 0)
+    function.markers = [foundation.Marker]{foundation.Marker{name: names_mod.name_intern(^names, "Job"), negated: false, name_span: span, args: [foundation.MarkerCallArg]{foundation.MarkerCallArg.Expr{value: scope_expr}}, arg_labels: [foundation.CallLabel?]{None}, span: span, ct: None}}
     function
 }
 
@@ -26,8 +33,8 @@ RegistryGraphRow: struct {
     parallel: Int,
 }
 
-registry_build: fn(names: NameTable, modules: ModuleTable, tables: ASTTables, functions: [Func], rows: [RegistryGraphRow]) -> JobRegistry {
-    ^registry: JobRegistry.from_items(names, modules, tables, registry_items(functions))
+registry_build: fn(names: names_mod.NameTable, modules: names_mod.ModuleTable, tables: foundation.ASTTables, functions: [foundation.Func], rows: [RegistryGraphRow]) -> schema.JobRegistry {
+    ^registry: schema.JobRegistry.from_items(names, modules, tables, registry_items(functions))
     loop index in 0..<rows.len() {
         registry.jobs[index].after = rows[index].after.copy()
         registry.jobs[index].parallel = rows[index].parallel
@@ -35,28 +42,28 @@ registry_build: fn(names: NameTable, modules: ModuleTable, tables: ASTTables, fu
     registry
 }
 
-registry_items: fn(functions: [Func]) -> [Item] {
-    [loop function in functions { Item.Func{value: function.copy()} }]
+registry_items: fn(functions: [foundation.Func]) -> [foundation.Item] {
+    [loop function in functions { foundation.Item.Func{value: function.copy()} }]
 }
 
-registry_names: fn(rows: [View<JobFact>]) -> String {
+registry_names: fn(rows: [View<schema.JobFact>]) -> String {
     names: [loop row in rows { row[0].name.copy() }]
     names.join(" -> ")
 }
 
-registry_error: fn(registry: JobRegistry, root: String) -> String {
+registry_error: fn(registry: schema.JobRegistry, root: String) -> String {
     registry.dependency_closure(root) !! return err.message
     panic("controlled graph must fail")
 }
 
-registry_validation_error: fn(registry: JobRegistry) -> String {
+registry_validation_error: fn(registry: schema.JobRegistry) -> String {
     registry.validate_graph() !! return err.message
     panic("controlled graph must fail validation")
 }
 
-registry_param: fn(names: ^NameTable, name: String, ty: Type, default: ExprNode?, variadic: Bool) -> Param {
-    span: Span{start: 0, end: 0}
-    Param{convention: .Read, root: false, name: name_intern(^names, name), name_span: span, public_label: None, zone: .Either, ty: ty.copy(), ty_span: span, default: default.copy(), variadic: variadic, variadic_bound_list: None, declared_view_from_names: None, declared_footprint: None}
+registry_param: fn(names: ^names_mod.NameTable, name: String, ty: foundation.Type, default: foundation.ExprNode?, variadic: Bool) -> foundation.Param {
+    span: foundation.Span{start: 0, end: 0}
+    foundation.Param{convention: .Read, root: false, name: names_mod.name_intern(^names, name), name_span: span, public_label: None, zone: .Either, ty: ty.copy(), ty_span: span, default: default.copy(), variadic: variadic, variadic_bound_list: None, declared_view_from_names: None, declared_footprint: None}
 }
 
 registry_optional: fn(value: String?, expected: String) -> Bool {
@@ -65,14 +72,14 @@ registry_optional: fn(value: String?, expected: String) -> Bool {
 }
 
 #Test("job_registry") {
-    ^names: name_table()
-    ^tables: ast_tables()
-    modules: module_table()
+    ^names: names_mod.name_table()
+    ^tables: nodes.ast_tables()
+    modules: names_mod.module_table()
     registry: registry_build(
         names,
         modules,
         tables,
-        [Func]{
+        [foundation.Func]{
             registry_function(^names, ^tables, "root", .Dev),
             registry_function(^names, ^tables, "right", .Ship),
             registry_function(^names, ^tables, "leaf", .Internal),
@@ -96,7 +103,7 @@ registry_optional: fn(value: String?, expected: String) -> Bool {
         names,
         modules,
         tables,
-        [Func]{
+        [foundation.Func]{
             registry_function(^names, ^tables, "shared", .Internal),
             registry_function(^names, ^tables, "shared", .Dev),
             registry_function(^names, ^tables, "later", .Ship),
@@ -112,7 +119,7 @@ registry_optional: fn(value: String?, expected: String) -> Bool {
         names,
         modules,
         tables,
-        [Func]{
+        [foundation.Func]{
             registry_function(^names, ^tables, "root", .Dev),
             registry_function(^names, ^tables, "a", .Dev),
             registry_function(^names, ^tables, "b", .Internal),
@@ -128,7 +135,7 @@ registry_optional: fn(value: String?, expected: String) -> Bool {
         names,
         modules,
         tables,
-        [Func]{
+        [foundation.Func]{
             registry_function(^names, ^tables, "z", .Dev),
             registry_function(^names, ^tables, "a", .Dev),
         },
@@ -140,48 +147,48 @@ registry_optional: fn(value: String?, expected: String) -> Bool {
     assert(registry_error(invalid, "z") == "job `z` declares a zero parallel bound")
     assert(registry_validation_error(invalid) == "job graph references unknown job `missing`")
 
-    ^entry: ast_program()
-    entry.items = registry_items([Func]{registry_function(^names, ^tables, "entry", .Dev)})
-    ^helper: ast_program()
-    helper.items = registry_items([Func]{registry_function(^names, ^tables, "helper", .Dev)})
+    ^entry: items.ast_program()
+    entry.items = registry_items([foundation.Func]{registry_function(^names, ^tables, "entry", .Dev)})
+    ^helper: items.ast_program()
+    helper.items = registry_items([foundation.Func]{registry_function(^names, ^tables, "helper", .Dev)})
     // Each program's expression tables carry its `#Job` scope arguments.
     entry.tables = tables.copy()
     helper.tables = tables.copy()
-    programs: [jet_foundation.Program]{entry, helper}
-    ^selected: JobRegistry.for_entry(names, modules, programs, 0)
+    programs: [foundation.Program]{entry, helper}
+    ^selected: schema.JobRegistry.for_entry(names, modules, programs, 0)
     assert(selected.completion_words().join(" ") == "entry")
     selected.jobs[0].after = [String]{"helper"}
     assert(registry_error(selected, "entry") == "job graph references unknown job `helper`")
-    out_of_range: JobRegistry.for_entry(names, modules, programs, 2)
+    out_of_range: schema.JobRegistry.for_entry(names, modules, programs, 2)
     assert(out_of_range.jobs().len() == 0)
 
     // An unbound qualified marker (`#App.Job`, interned whole) is not the Core
     // `#Job`, so its function lists no job.
-    span: Span{start: 0, end: 0}
-    ^qualified: ast_func(name_intern(^names, "qualified"), span, span)
-    qualified.markers = [Marker]{Marker{name: name_intern(^names, "App.Job"), negated: false, name_span: span, args: [MarkerCallArg]{}, arg_labels: [jet_foundation.CallLabel?]{}, span: span, ct: None}}
-    assert(JobRegistry.from_items(names, modules, tables, registry_items([Func]{qualified})).jobs().len() == 0)
+    span: foundation.Span{start: 0, end: 0}
+    ^qualified: items.ast_func(names_mod.name_intern(^names, "qualified"), span, span)
+    qualified.markers = [foundation.Marker]{foundation.Marker{name: names_mod.name_intern(^names, "App.Job"), negated: false, name_span: span, args: [foundation.MarkerCallArg]{}, arg_labels: [foundation.CallLabel?]{}, span: span, ct: None}}
+    assert(schema.JobRegistry.from_items(names, modules, tables, registry_items([foundation.Func]{qualified})).jobs().len() == 0)
 
-    later: ast_add_expr_ident(^tables, name_intern(^names, "later"), span, 0)
-    seven: ast_add_expr_int(^tables, 7, span, None, name_empty(), 0)
-    wrapped: ast_add_expr_paren(^tables, seven, span, 0)
-    narrow: ast_add_expr_float(^tables, 0.1, span, true, name_empty(), 0)
-    wide: ast_add_expr_float(^tables, 1.0, span, false, name_empty(), 0)
-    doc: ast_add_expr_str(^tables, [StrPart]{StrPart.Lit{text: name_intern(^names, "first doc")}}, span, 0)
+    later: foundation.ast_add_expr_ident(^tables, names_mod.name_intern(^names, "later"), span, 0)
+    seven: views.ast_add_expr_int(^tables, 7, span, None, names_mod.name_empty(), 0)
+    wrapped: views.ast_add_expr_paren(^tables, seven, span, 0)
+    narrow: views.ast_add_expr_float(^tables, 0.1, span, true, names_mod.name_empty(), 0)
+    wide: views.ast_add_expr_float(^tables, 1.0, span, false, names_mod.name_empty(), 0)
+    doc: views.ast_add_expr_str(^tables, [foundation.StrPart]{foundation.StrPart.Lit{text: names_mod.name_intern(^names, "first doc")}}, span, 0)
     ^function: registry_function(^names, ^tables, "args", .Dev)
-    function.params = [Param]{
+    function.params = [foundation.Param]{
         registry_param(^names, "self", .Int, None, false),
         registry_param(^names, "required", .String, None, false),
         registry_param(^names, "flag", .Bool, None, false),
-        registry_param(^names, "optional", Type.Option{inner: .String}, None, false),
+        registry_param(^names, "optional", foundation.Type.Option{inner: .String}, None, false),
         registry_param(^names, "rest", .String, None, true),
         registry_param(^names, "unknown_default", .Int, Val(later), false),
         registry_param(^names, "wrapped", .Int, Val(wrapped), false),
         registry_param(^names, "narrow", .Float32, Val(narrow), false),
         registry_param(^names, "wide", .Float, Val(wide), false),
     }
-    function.markers.push(Marker{name: name_intern(^names, "Doc"), negated: false, name_span: span, args: [MarkerCallArg]{MarkerCallArg.Expr{value: doc}}, arg_labels: [jet_foundation.CallLabel?]{None}, span: span, ct: None})
-    argument_registry: JobRegistry.from_items(names, modules, tables, registry_items([Func]{function}))
+    function.markers.push(foundation.Marker{name: names_mod.name_intern(^names, "Doc"), negated: false, name_span: span, args: [foundation.MarkerCallArg]{foundation.MarkerCallArg.Expr{value: doc}}, arg_labels: [foundation.CallLabel?]{None}, span: span, ct: None})
+    argument_registry: schema.JobRegistry.from_items(names, modules, tables, registry_items([foundation.Func]{function}))
     facts: argument_registry.jobs()
     args: facts[0].arguments
     assert(args.len() == 8 && args[0].required && !args[1].required && !args[2].required && !args[3].required)

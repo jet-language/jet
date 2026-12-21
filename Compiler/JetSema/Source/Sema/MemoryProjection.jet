@@ -1,51 +1,53 @@
 // The memory fact projection. These rows are retained by the same Sema solve
 // that checks E0921; consumers must never repeat the analysis.
-use jet_foundation.[Span, EffectRowEntry]
+use foundation: jet_foundation.common
 
-SemaMemoryProjection: enum {
+CheckedMemoryFacts: struct {
+    declarations: [shared3.MemoryFactDeclaration],
+    projections: [shared3.Row4],
+}
+
+shared3: module {
+MemoryProjection: enum {
     Proven,
     Violated(call_path: [String], operation: String),
     OpenWorld(call_path: [String], reason: String),
 }
 
-SemaMemoryFactDeclaration: struct {
+MemoryFactDeclaration: struct {
     fact: String,
     roots: [String],
-    span: Span,
+    span: foundation.Span,
     source: String,
     provenance: String,
 }
 
-SemaMemoryProjectionRow: struct {
+Row4: struct {
     root: String,
     fact: String,
-    projection: SemaMemoryProjection,
+    projection: MemoryProjection,
 }
 
-SemaCheckedMemoryFacts: struct {
-    declarations: [SemaMemoryFactDeclaration],
-    projections: [SemaMemoryProjectionRow],
+Facts3: struct {
+    declarations: [MemoryFactDeclaration],
+    projections: [Row4],
 }
 
-SemaMemoryProjectionFacts: struct {
-    declarations: [SemaMemoryFactDeclaration],
-    projections: [SemaMemoryProjectionRow],
-}
-
-sema_effect_memory_projection: fn(finding: SemaMemoryFinding) -> SemaMemoryProjection {
+effect_memory_projection: fn(finding: MemoryFinding) -> MemoryProjection {
     if finding.event == .Val(event) {
-        return SemaMemoryProjection.Violated{call_path: finding.path.copy(), operation: event.operation.copy()}
+        return MemoryProjection.Violated{call_path: finding.path.copy(), operation: event.operation.copy()}
     }
     // A finding with neither reads as its E0921 does
     // (sema_effect_memory_violation): a memory proof that is incomplete.
     reason: if finding.open == .Val(open) { open.reason } else { "memory proof is incomplete" }
-    SemaMemoryProjection.OpenWorld{call_path: finding.path.copy(), reason: reason}
+    MemoryProjection.OpenWorld{call_path: finding.path.copy(), reason: reason}
 }
 
-sema_effect_memory_publish: fn(nodes: [SemaEffectNode], root: Int, denial: EffectRowEntry, projection: SemaMemoryProjection, facts: ^SemaMemoryProjectionFacts) {
-    fact: sema_effect_memory_fact(denial.name) ?? return
+effect_memory_publish: fn(nodes: [EffectNode], root: Int, denial: foundation.EffectRowEntry, projection: MemoryProjection, facts: ^Facts3) {
+    fact: effect_memory_fact(denial.name) ?? return
     source: nodes[root].source_display
     key: nodes[root].display_key
-    facts.declarations.push(SemaMemoryFactDeclaration{fact: fact.copy(), roots: [String]{key.copy()}, span: denial.span, source: source.copy(), provenance: "signature denial `-[!{denial.name}]>` in {source}"})
-    facts.projections.push(SemaMemoryProjectionRow{root: key.copy(), fact: fact, projection: projection.copy()})
+    facts.declarations.push(MemoryFactDeclaration{fact: fact.copy(), roots: [String]{key.copy()}, span: denial.span, source: source.copy(), provenance: "signature denial `-[!{denial.name}]>` in {source}"})
+    facts.projections.push(Row4{root: key.copy(), fact: fact, projection: projection.copy()})
+}
 }

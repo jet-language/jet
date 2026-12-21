@@ -6,8 +6,12 @@
 // Organize-imports drops only the rows the check reports unused (L0103).
 use {
     core.encoding.[Dyn]
-    jet_foundation.[NameTable, ast_name_text, Diagnostic, ImportDecl, NameLedger, Span, TextEdit, foundation_byte_text, name_facts_leaf, name_leaf_rows, name_ledger_alias, name_ledger_declaration, name_ledger_visible]
-    jet_driver.[JetDriverDocModule]
+    names: jet_foundation.names
+    shared4: jet_driver.shared4
+}
+use {
+    foundation: jet_foundation.common
+    names_mod: jet_foundation.names_mod
 }
 
 // A module an unresolved name may import from: the one that declares it or
@@ -15,21 +19,21 @@ use {
 // resolves to, as its declaring module's name and its own; `binding` is the
 // position, in the document's imports, of its whole-module import of that
 // module, when it has one.
-LSPImportCandidate: struct {
+ImportCandidate: struct {
     module_index: Int,
     identity: String,
     binding: Int?,
 }
 
 // One import repair: its title and the edits it applies together.
-LSPImportAction: struct {
+ImportAction: struct {
     title: String,
-    edits: [TextEdit],
+    edits: [foundation.TextEdit],
 }
 
 // One `use` of the document: the bytes from `use` to its last row or its
 // block's `}`, and its rows as positions in the module's imports.
-LSPImportStatement: struct {
+ImportStatement: struct {
     start: Int,
     end: Int,
     rows: [Int],
@@ -37,105 +41,74 @@ LSPImportStatement: struct {
 
 // The document's slot in the checked modules, when the check read its
 // current text.
-lsp_import_doc_slot: fn(view: LSPView) -> Int? {
+import_doc_slot: fn(view: shared.View2) -> Int? {
     module_path: view.module_path ?? return None
-    lsp_module_index(view.checked, module_path)
+    shared.module_index2(view.checked, module_path)
 }
 
 // The name an unresolved-name report (E0102 for a call, E0107 for a value)
 // covers in the document.
-lsp_import_unresolved_name: fn(text: String, diagnostic: Diagnostic) -> String? {
+import_unresolved_name: fn(text: String, diagnostic: foundation.Diagnostic) -> String? {
     if diagnostic.code != "E0102" && diagnostic.code != "E0107" { return None }
     span: diagnostic.span ?? return None
     bytes: text.bytes()
     if span.start < 0 || span.end > bytes.len() || span.start >= span.end { return None }
     if bytes[span.start] >= 48 && bytes[span.start] <= 57 { return None }
     loop at in span.start..<span.end {
-        if !lsp_import_word_byte(bytes[at]) { return None }
+        if !import_word_byte(bytes[at]) { return None }
     }
-    Val(foundation_byte_text(bytes, span.start, span.end))
+    Val(foundation.byte_text(bytes, span.start, span.end))
 }
 
-lsp_import_word_byte: fn(byte: U8) -> Bool {
+import_word_byte: fn(byte: U8) -> Bool {
     byte == 95 || (byte >= 48 && byte <= 57) || (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122)
 }
 
 // The modules that offer an unresolved name in the document, when the
 // diagnostic reports one.
-lsp_import_unresolved: fn(view: LSPView, slot: Int, diagnostic: Diagnostic) -> [LSPImportCandidate]? {
-    name: lsp_import_unresolved_name(view.doc.text, diagnostic) ?? return None
+import_unresolved: fn(view: shared.View2, slot: Int, diagnostic: foundation.Diagnostic) -> [ImportCandidate]? {
+    name: import_unresolved_name(view.doc.text, diagnostic) ?? return None
     ledger: view.checked.name_ledger ?? return None
-    Val(lsp_import_candidates(view.checked.modules[slot].ast_names, ledger, view.checked.modules, view.checked.modules[slot].name_module_index, view.checked.modules[slot].imports, name))
-}
-
-// The repairs of one unresolved name: through the document's own binding of
-// a module that offers it, `binding.name`, else a new import row. The titles
-// and rows read the module names from the ledger while it is held.
-lsp_import_actions: fn(view: LSPView, diagnostic: Diagnostic) -> [LSPImportAction] {
-    ^actions: [LSPImportAction]{}
-    span: diagnostic.span ?? return actions
-    slot: lsp_import_doc_slot(view) ?? return actions
-    name: lsp_import_unresolved_name(view.doc.text, diagnostic) ?? return actions
-    ledger: view.checked.name_ledger ?? return actions
-    imports: view.checked.modules[slot].imports
-    ast_names: view.checked.modules[slot].ast_names
-    loop candidate in lsp_import_candidates(ast_names, ledger, view.checked.modules, view.checked.modules[slot].name_module_index, imports, name) {
-        module_alias: ledger.facts.modules[candidate.module_index].alias
-        action: if candidate.binding == {
-            .Val(binding) -> {
-                bound_alias: ast_name_text(ast_names, imports[binding].alias)
-                LSPImportAction{title: "Write `{bound_alias}.{name}` ({candidate.identity})", edits: [TextEdit]{TextEdit{span: span, new_text: "{bound_alias}.{name}"}}}
-            }
-            .None -> LSPImportAction{title: "Import `{name}` from `{module_alias}` ({candidate.identity})", edits: [TextEdit]{lsp_import_row_edit(ast_names, view.doc.text, imports, module_alias, name)}}
-        }
-        actions.push(action)
-    }
-    actions
+    Val(import_candidates(view.checked.modules[slot].ast_names, ledger, view.checked.modules, view.checked.modules[slot].name_module_index, view.checked.modules[slot].imports, name))
 }
 
 // Every module that offers `name` to the module `from`, by identity. A
 // member (`Shape.area`) is reached through its owner and is never offered.
-lsp_import_candidates: fn(ast_names: NameTable, ledger: NameLedger, modules: [JetDriverDocModule], from: Int, imports: [ImportDecl], name: String) -> [LSPImportCandidate] {
-    ^found: [LSPImportCandidate]{}
+import_candidates: fn(ast_names: names.NameTable, ledger: names_mod.NameLedger, modules: [shared4.DocModule], from: Int, imports: [foundation.ImportDecl], name: String) -> [ImportCandidate] {
+    ^found: [ImportCandidate]{}
     if from < 0 || from >= ledger.facts.modules.len() { return found }
-    loop index in name_leaf_rows(ledger.declaration_names, name) {
+    loop index in names_mod.name_leaf_rows(ledger.declaration_names, name) {
         row: ledger.facts.declarations[index]
         if row.name != name { skip }
         identity: "{ledger.facts.modules[row.module_index].alias}.{name}"
-        if lsp_import_offered(found, ledger, from, row.module_index, name, identity) {
-            found.push(LSPImportCandidate{module_index: row.module_index, identity: identity, binding: lsp_import_module_binding(ast_names, ledger, from, imports, row.module_index)})
+        if import_offered(found, ledger, from, row.module_index, name, identity) {
+            found.push(ImportCandidate{module_index: row.module_index, identity: identity, binding: import_module_binding(ast_names, ledger, from, imports, row.module_index)})
         }
     }
-    loop index in name_leaf_rows(ledger.alias_names, name) {
+    loop index in names_mod.name_leaf_rows(ledger.alias_names, name) {
         alias: ledger.facts.aliases[index]
         if alias.name != name { skip }
-        identity: lsp_import_reexport_identity(ledger, modules, alias.module_index, name, alias.target, alias.target_module) ?? skip
-        if lsp_import_offered(found, ledger, from, alias.module_index, name, identity) {
-            found.push(LSPImportCandidate{module_index: alias.module_index, identity: identity, binding: lsp_import_module_binding(ast_names, ledger, from, imports, alias.module_index)})
+        identity: import_reexport_identity(ledger, modules, alias.module_index, name, alias.target, alias.target_module) ?? skip
+        if import_offered(found, ledger, from, alias.module_index, name, identity) {
+            found.push(ImportCandidate{module_index: alias.module_index, identity: identity, binding: import_module_binding(ast_names, ledger, from, imports, alias.module_index)})
         }
     }
-    found.sort_by(fn(a: LSPImportCandidate, b: LSPImportCandidate) { (a.identity <=> b.identity).then(ledger.facts.modules[a.module_index].alias <=> ledger.facts.modules[b.module_index].alias) })
+    found.sort_by(fn(a: ImportCandidate, b: ImportCandidate) { (a.identity <=> b.identity).then(ledger.facts.modules[a.module_index].alias <=> ledger.facts.modules[b.module_index].alias) })
     found
 }
 
 // Whether `name` is offered from the module `module_index` to the module
-// `from`, which must reach it there, and is not yet in `found`. A module of
-// the document's own package namespace is never offered: the package's
-// files already see each other's names, so one they cannot resolve is
-// private. A compiler-generated name or module has no spelling an import
-// could write.
-lsp_import_offered: fn(found: [LSPImportCandidate], ledger: NameLedger, from: Int, module_index: Int, name: String, identity: String) -> Bool {
+// `from`, which must reach it there, and is not yet in `found`. A
+// compiler-generated name or module has no import spelling.
+import_offered: fn(found: [ImportCandidate], ledger: names_mod.NameLedger, from: Int, module_index: Int, name: String, identity: String) -> Bool {
     if module_index == from || module_index < 0 || module_index >= ledger.facts.modules.len() {
         return false
     }
     module_row: ledger.facts.modules[module_index]
-    if module_row.namespace != None && module_row.namespace == ledger.facts.modules[from].namespace {
-        return false
-    }
     if name.starts_with("__") || module_row.alias == "" || module_row.alias.starts_with("__") {
         return false
     }
-    if !name_ledger_visible(ledger, from, module_index, name) { return false }
+    if !names_mod.name_ledger_visible(ledger, from, module_index, name) { return false }
     loop seen in found {
         if seen.module_index == module_index && seen.identity == identity { return false }
     }
@@ -144,10 +117,10 @@ lsp_import_offered: fn(found: [LSPImportCandidate], ledger: NameLedger, from: In
 
 // The position in `imports` of the document's whole-module import of
 // `module_index`.
-lsp_import_module_binding: fn(ast_names: NameTable, ledger: NameLedger, from: Int, imports: [ImportDecl], module_index: Int) -> Int? {
+import_module_binding: fn(ast_names: names.NameTable, ledger: names_mod.NameLedger, from: Int, imports: [foundation.ImportDecl], module_index: Int) -> Int? {
     loop (index, import) in imports {
-        if !lsp_import_plain(import) || import.kind == .Unqualified(_, _, _, _, _) { skip }
-        alias: name_ledger_alias(ledger, from, ast_name_text(ast_names, import.alias)) ?? skip
+        if !import_plain(import) || import.kind == .Unqualified(_, _, _, _, _) { skip }
+        alias: names_mod.name_ledger_alias(ledger, from, names.ast_name_text(ast_names, import.alias)) ?? skip
         if alias.target_module == .Val(target) && target == module_index { return Val(index) }
     }
     None
@@ -157,24 +130,24 @@ lsp_import_module_binding: fn(ast_names: NameTable, ledger: NameLedger, from: In
 // The ledger keeps the module it reaches; the re-exporting module's own row
 // (`name: owner.member`) names the member, which must be a declaration of
 // that module.
-lsp_import_reexport_identity: fn(ledger: NameLedger, modules: [JetDriverDocModule], module_index: Int, name: String, target: String, target_module: Int?) -> String? {
+import_reexport_identity: fn(ledger: names_mod.NameLedger, modules: [shared4.DocModule], module_index: Int, name: String, target: String, target_module: Int?) -> String? {
     owner: target_module.copy() ?? return None
     if owner < 0 || owner >= ledger.facts.modules.len() { return None }
-    if target.contains(".") { return lsp_import_declared(ledger, owner, name_facts_leaf(target)) }
+    if target.contains(".") { return import_declared(ledger, owner, names_mod.name_facts_leaf(target)) }
     loop doc_module in modules {
         if doc_module.name_module_index != module_index { skip }
         loop import in doc_module.imports {
-            if ast_name_text(doc_module.ast_names, import.alias) != name { skip }
+            if names.ast_name_text(doc_module.ast_names, import.alias) != name { skip }
             if import.kind == {
                 .Unqualified(_, _, items, _, _) -> {
                     if items.len() == 1 {
-                        return lsp_import_declared(ledger, owner, ast_name_text(doc_module.ast_names, items[0].original))
+                        return import_declared(ledger, owner, names.ast_name_text(doc_module.ast_names, items[0].original))
                     }
                 }
                 .Module(path, _) -> {
-                    path_text: ast_name_text(doc_module.ast_names, path)
+                    path_text: names.ast_name_text(doc_module.ast_names, path)
                     if path_text.contains(".") {
-                        return lsp_import_declared(ledger, owner, name_facts_leaf(path_text))
+                        return import_declared(ledger, owner, names_mod.name_facts_leaf(path_text))
                     }
                 }
                 .File(_, _) -> {}
@@ -185,15 +158,15 @@ lsp_import_reexport_identity: fn(ledger: NameLedger, modules: [JetDriverDocModul
 }
 
 // The identity of the declaration `member` of the module `owner`.
-lsp_import_declared: fn(ledger: NameLedger, owner: Int, member: String) -> String? {
-    row: name_ledger_declaration(ledger, owner, member) ?? return None
+import_declared: fn(ledger: names_mod.NameLedger, owner: Int, member: String) -> String? {
+    row: names_mod.name_ledger_declaration(ledger, owner, member) ?? return None
     Val("{ledger.facts.modules[owner].alias}.{row.name}")
 }
 
 // A row a `use` writes: not a re-export, which is a declaration, not a
 // build-only `#run use` row, and not the binding the loader adds for a
 // dependency's `use dep.[names]`, which has no width.
-lsp_import_plain: fn(import: ImportDecl) -> Bool {
+import_plain: fn(import: foundation.ImportDecl) -> Bool {
     !import.is_pub && !import.is_package_pub && import.comptime_span == None && import.span.start < import.span.end
 }
 
@@ -202,54 +175,54 @@ lsp_import_plain: fn(import: ImportDecl) -> Bool {
 // else a `module_alias.[name]` row after the last row of the document's last
 // `use { … }` block, its lone last `use` line made a block of two, or a
 // `use` line at the top when the document imports nothing.
-lsp_import_row_edit: fn(ast_names: NameTable, text: String, imports: [ImportDecl], module_alias: String, name: String) -> TextEdit {
+import_row_edit: fn(ast_names: names.NameTable, text: String, imports: [foundation.ImportDecl], module_alias: String, name: String) -> foundation.TextEdit {
     bytes: text.bytes()
     ^last: -1
     loop (index, import) in imports {
-        if !lsp_import_plain(import) { skip }
-        if import.kind == .Unqualified(written, _, items, _, _) && ast_name_text(ast_names, written) == module_alias && items.len() > 0 && import.span.end <= bytes.len() && bytes[import.span.end - 1] == 93 {
-            return TextEdit{span: Span{start: import.span.end - 1, end: import.span.end - 1}, new_text: ", {name}"}
+        if !import_plain(import) { skip }
+        if import.kind == .Unqualified(written, _, items, _, _) && names.ast_name_text(ast_names, written) == module_alias && items.len() > 0 && import.span.end <= bytes.len() && bytes[import.span.end - 1] == 93 {
+            return foundation.TextEdit{span: foundation.Span{start: import.span.end - 1, end: import.span.end - 1}, new_text: ", {name}"}
         }
         if last < 0 || import.span.start > imports[last].span.start { last = index }
     }
     row: "{module_alias}.[{name}]"
-    if last < 0 { return TextEdit{span: Span{start: 0, end: 0}, new_text: "use {row}\n"} }
+    if last < 0 { return foundation.TextEdit{span: foundation.Span{start: 0, end: 0}, new_text: "use {row}\n"} }
     span: imports[last].span
-    if lsp_import_starts_use(bytes, span.start) {
-        return TextEdit{span: span, new_text: "use {{\n    {lsp_import_written(bytes, span)}\n    {row}\n}}"}
+    if import_starts_use(bytes, span.start) {
+        return foundation.TextEdit{span: span, new_text: "use {{\n    {import_written(bytes, span)}\n    {row}\n}}"}
     }
     ^line: span.start
     loop line > 0 && bytes[line - 1] != 10 { line -= 1 }
-    indent: foundation_byte_text(bytes, line, span.start)
+    indent: foundation.byte_text(bytes, line, span.start)
     if indent.trim() == "" && indent.count_bytes() > 0 {
-        return TextEdit{span: Span{start: span.end, end: span.end}, new_text: "\n{indent}{row}"}
+        return foundation.TextEdit{span: foundation.Span{start: span.end, end: span.end}, new_text: "\n{indent}{row}"}
     }
     ^end: span.end
     loop end < bytes.len() && bytes[end] != 10 { end += 1 }
-    TextEdit{span: Span{start: end, end: end}, new_text: "\nuse {row}"}
+    foundation.TextEdit{span: foundation.Span{start: end, end: end}, new_text: "\nuse {row}"}
 }
 
 // Whether the `use` keyword starts at `at`.
-lsp_import_starts_use: fn(bytes: [U8], at: Int) -> Bool {
+import_starts_use: fn(bytes: [U8], at: Int) -> Bool {
     if at < 0 || at + 3 >= bytes.len() { return false }
-    if at > 0 && lsp_import_word_byte(bytes[at - 1]) { return false }
+    if at > 0 && import_word_byte(bytes[at - 1]) { return false }
     if bytes[at] != 117 || bytes[at + 1] != 115 || bytes[at + 2] != 101 { return false }
     after: bytes[at + 3]
     after == 32 || after == 9 || after == 10 || after == 13 || after == 123
 }
 
 // A row as written, without the `use` of a lone `use` line.
-lsp_import_written: fn(bytes: [U8], span: Span) -> String {
+import_written: fn(bytes: [U8], span: foundation.Span) -> String {
     ^start: span.start
-    if lsp_import_starts_use(bytes, start) {
+    if import_starts_use(bytes, start) {
         start += 3
         loop start < span.end && (bytes[start] == 32 || bytes[start] == 9) { start += 1 }
     }
-    foundation_byte_text(bytes, start, span.end)
+    foundation.byte_text(bytes, start, span.end)
 }
 
 // The position of the last byte before `at` that is not white space, or -1.
-lsp_import_back: fn(bytes: [U8], at: Int) -> Int {
+import_back: fn(bytes: [U8], at: Int) -> Int {
     ^back: at - 1
     loop back >= 0 && (bytes[back] == 32 || bytes[back] == 9 || bytes[back] == 10 || bytes[back] == 13) {
         back -= 1
@@ -259,7 +232,7 @@ lsp_import_back: fn(bytes: [U8], at: Int) -> Int {
 
 // The position of the first byte from `at` that is neither white space nor
 // a `;`.
-lsp_import_ahead: fn(bytes: [U8], at: Int) -> Int {
+import_ahead: fn(bytes: [U8], at: Int) -> Int {
     ^ahead: at
     loop ahead < bytes.len() && (bytes[ahead] == 32 || bytes[ahead] == 9 || bytes[ahead] == 10 || bytes[ahead] == 13 || bytes[ahead] == 59) {
         ahead += 1
@@ -270,30 +243,30 @@ lsp_import_ahead: fn(bytes: [U8], at: Int) -> Int {
 // The document's `use` statements, each with its rows. A block with anything
 // but white space between its rows (a comment) is not read, so it stays as
 // written.
-lsp_import_statements: fn(bytes: [U8], imports: [ImportDecl]) -> [LSPImportStatement] {
+import_statements: fn(bytes: [U8], imports: [foundation.ImportDecl]) -> [ImportStatement] {
     ^order: [Int]{}
     loop (index, import) in imports {
-        if lsp_import_plain(import) { order.push(index) }
+        if import_plain(import) { order.push(index) }
     }
     order.sort_by(fn(a: Int, b: Int) { imports[a].span.start <=> imports[b].span.start })
-    ^statements: [LSPImportStatement]{}
+    ^statements: [ImportStatement]{}
     ^at: 0
     loop at < order.len() {
         first: imports[order[at]].span
         at += 1
-        if lsp_import_starts_use(bytes, first.start) {
-            statements.push(LSPImportStatement{start: first.start, end: first.end, rows: [Int]{order[at - 1]}})
+        if import_starts_use(bytes, first.start) {
+            statements.push(ImportStatement{start: first.start, end: first.end, rows: [Int]{order[at - 1]}})
             skip
         }
-        open: lsp_import_back(bytes, first.start)
+        open: import_back(bytes, first.start)
         if open < 0 || bytes[open] != 123 { skip }
-        keyword: lsp_import_back(bytes, open)
-        if !lsp_import_starts_use(bytes, keyword - 2) { skip }
+        keyword: import_back(bytes, open)
+        if !import_starts_use(bytes, keyword - 2) { skip }
         ^rows: [Int]{order[at - 1]}
         ^cursor: first.end
         ^end: -1
         loop {
-            ahead: lsp_import_ahead(bytes, cursor)
+            ahead: import_ahead(bytes, cursor)
             if ahead >= bytes.len() { break }
             if bytes[ahead] == 125 {
                 end = ahead + 1
@@ -304,13 +277,13 @@ lsp_import_statements: fn(bytes: [U8], imports: [ImportDecl]) -> [LSPImportState
             cursor = imports[order[at]].span.end
             at += 1
         }
-        if end >= 0 { statements.push(LSPImportStatement{start: keyword - 2, end: end, rows: rows}) }
+        if end >= 0 { statements.push(ImportStatement{start: keyword - 2, end: end, rows: rows}) }
     }
     statements
 }
 
 // Whether a span the check reports unused (L0103) lies inside `span`.
-lsp_import_reported: fn(diagnostics: [Diagnostic], span: Span) -> Bool {
+import_reported: fn(diagnostics: [foundation.Diagnostic], span: foundation.Span) -> Bool {
     loop diagnostic in diagnostics {
         if diagnostic.code != "L0103" { skip }
         if diagnostic.span == .Val(reported) && reported.start >= span.start && reported.end <= span.end {
@@ -323,7 +296,7 @@ lsp_import_reported: fn(diagnostics: [Diagnostic], span: Span) -> Bool {
 // A row without its unused names: None when none is left, the row as
 // written when every name is used or `needed` holds its position, else its
 // member list without the unused members.
-lsp_import_kept_row: fn(ast_names: NameTable, bytes: [U8], imports: [ImportDecl], index: Int, diagnostics: [Diagnostic], needed: [Int]) -> String? {
+import_kept_row: fn(ast_names: names.NameTable, bytes: [U8], imports: [foundation.ImportDecl], index: Int, diagnostics: [foundation.Diagnostic], needed: [Int]) -> String? {
     import: imports[index]
     if import.kind == .Unqualified(module_alias, _, items, _, _) {
         ^members: ""
@@ -331,36 +304,62 @@ lsp_import_kept_row: fn(ast_names: NameTable, bytes: [U8], imports: [ImportDecl]
         loop (at, item) in items {
             item_span: if at < import.item_spans.len() { import.item_spans[at] } else { import.span }
             local_span: if at < import.local_spans.len() { import.local_spans[at] } else { item_span }
-            if lsp_import_reported(diagnostics, item_span) || lsp_import_reported(diagnostics, local_span) {
+            if import_reported(diagnostics, item_span) || import_reported(diagnostics, local_span) {
                 skip
             }
-            orig_text: ast_name_text(ast_names, item.original)
+            orig_text: names.ast_name_text(ast_names, item.original)
             members += if kept == 0 { orig_text } else { ", {orig_text}" }
             kept += 1
         }
         if kept == 0 { return None }
-        if kept == items.len() { return Val(lsp_import_written(bytes, import.span)) }
-        return Val("{ast_name_text(ast_names, module_alias)}.[{members}]")
+        if kept == items.len() { return Val(import_written(bytes, import.span)) }
+        return Val("{names.ast_name_text(ast_names, module_alias)}.[{members}]")
     }
-    if lsp_import_reported(diagnostics, import.span) && !needed.contains(index) { return None }
-    Val(lsp_import_written(bytes, import.span))
+    if import_reported(diagnostics, import.span) && !needed.contains(index) { return None }
+    Val(import_written(bytes, import.span))
+}
+
+shared: module {
+// The repairs of one unresolved name: through the document's own binding of
+// a module that offers it, `binding.name`, else a new import row. The titles
+// and rows read the module names from the ledger while it is held.
+import_actions: fn(view: View2, diagnostic: foundation.Diagnostic) -> [ImportAction] {
+    ^actions: [ImportAction]{}
+    span: diagnostic.span ?? return actions
+    slot: import_doc_slot(view) ?? return actions
+    name: import_unresolved_name(view.doc.text, diagnostic) ?? return actions
+    ledger: view.checked.name_ledger ?? return actions
+    imports: view.checked.modules[slot].imports
+    ast_names: view.checked.modules[slot].ast_names
+    loop candidate in import_candidates(ast_names, ledger, view.checked.modules, view.checked.modules[slot].name_module_index, imports, name) {
+        module_alias: ledger.facts.modules[candidate.module_index].alias
+        action: if candidate.binding == {
+            .Val(binding) -> {
+                bound_alias: names.ast_name_text(ast_names, imports[binding].alias)
+                ImportAction{title: "Write `{bound_alias}.{name}` ({candidate.identity})", edits: [foundation.TextEdit]{foundation.TextEdit{span: span, new_text: "{bound_alias}.{name}"}}}
+            }
+            .None -> ImportAction{title: "Import `{name}` from `{module_alias}` ({candidate.identity})", edits: [foundation.TextEdit]{import_row_edit(ast_names, view.doc.text, imports, module_alias, name)}}
+        }
+        actions.push(action)
+    }
+    actions
 }
 
 // Organize-imports: each `use` of the document rewritten without the rows
 // and members the check reports unused, every other row kept as written,
 // and a `use` left with no row deleted with the line breaks after it. A row
 // an unresolved name's repair writes through (`binding.name`) stays.
-lsp_organize_imports_edits: fn(view: LSPView, diagnostics: [Diagnostic]) -> [TextEdit] {
-    ^edits: [TextEdit]{}
+organize_imports_edits: fn(view: View2, diagnostics: [foundation.Diagnostic]) -> [foundation.TextEdit] {
+    ^edits: [foundation.TextEdit]{}
     ^reports: false
     loop diagnostic in diagnostics {
         if diagnostic.code == "L0103" && diagnostic.span != None { reports = true }
     }
     if !reports { return edits }
-    slot: lsp_import_doc_slot(view) ?? return edits
+    slot: import_doc_slot(view) ?? return edits
     ^needed: [Int]{}
     loop diagnostic in diagnostics {
-        candidates: lsp_import_unresolved(view, slot, diagnostic) ?? skip
+        candidates: import_unresolved(view, slot, diagnostic) ?? skip
         loop candidate in candidates {
             binding: candidate.binding ?? skip
             if !needed.contains(binding) { needed.push(binding) }
@@ -368,10 +367,10 @@ lsp_organize_imports_edits: fn(view: LSPView, diagnostics: [Diagnostic]) -> [Tex
     }
     bytes: view.doc.text.bytes()
     imports: view.checked.modules[slot].imports
-    loop statement in lsp_import_statements(bytes, imports) {
+    loop statement in import_statements(bytes, imports) {
         ^kept: [String]{}
         loop index in statement.rows {
-            if lsp_import_kept_row(view.checked.modules[slot].ast_names, bytes, imports, index, diagnostics, needed) == .Val(row) {
+            if import_kept_row(view.checked.modules[slot].ast_names, bytes, imports, index, diagnostics, needed) == .Val(row) {
                 kept.push(row)
             }
         }
@@ -380,7 +379,7 @@ lsp_organize_imports_edits: fn(view: LSPView, diagnostics: [Diagnostic]) -> [Tex
             kept.len() == 1 -> "use {kept[0]}"
             else -> "use {{\n    {kept.join("\n    ")}\n}}"
         }
-        if written == foundation_byte_text(bytes, statement.start, statement.end) { skip }
+        if written == foundation.byte_text(bytes, statement.start, statement.end) { skip }
         ^end: statement.end
         if kept.len() == 0 {
             ^breaks: 0
@@ -389,7 +388,7 @@ lsp_organize_imports_edits: fn(view: LSPView, diagnostics: [Diagnostic]) -> [Tex
                 breaks += 1
             }
         }
-        edits.push(TextEdit{span: Span{start: statement.start, end: end}, new_text: written})
+        edits.push(foundation.TextEdit{span: foundation.Span{start: statement.start, end: end}, new_text: written})
     }
     edits
 }
@@ -398,7 +397,7 @@ lsp_organize_imports_edits: fn(view: LSPView, diagnostics: [Diagnostic]) -> [Tex
 // whose `context.only` names kinds asks for those alone, and a kind answers
 // its own request and each of its parents' (`source` asks for
 // `source.organizeImports`). `only` is that member, absent when unnamed.
-lsp_code_action_wanted: fn(only: Dyn?, kind: String) -> Bool {
+code_action_wanted: fn(only: Dyn?, kind: String) -> Bool {
     asked: only.copy() ?? return true
     if asked == .Array(rows) {
         loop row in rows {
@@ -408,4 +407,5 @@ lsp_code_action_wanted: fn(only: Dyn?, kind: String) -> Bool {
         }
     }
     false
+}
 }

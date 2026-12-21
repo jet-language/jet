@@ -10,180 +10,43 @@ use {
     config_export_json: core.encoding.json
     config_export_toml: core.encoding.toml
     config_export_yaml: core.encoding.yaml
-    jet_driver.[
-        JET_DRIVER_EXIT_OK,
-        JET_DRIVER_EXIT_USAGE,
-        JET_DRIVER_EXIT_USER_ERROR,
-        JetDriverVerbOutput,
-        jet_driver_report_problems,
-    ]
-    jet_foundation.[
-        ASTTables,
-        CtEnumArg,
-        CtKey,
-        CtValue,
-        DIAGNOSTIC_ERROR,
-        Diagnostic,
-        DistinctDef,
-        EnumDef,
-        Item,
-        InternerDelta,
-        NamedCtValue,
-        interner,
-        type_syntax,
-        StructDef,
-        Type,
-        TypeAliasDef,
-        Variant,
-        marker_find_text,
-        marker_option_variant_string,
-        marker_option_variant_strings,
-        marker_option_word,
-        marker_option_word_text,
-        marker_unlabeled_word_text,
-        NAME_CODABLE_TAG,
-        NAME_FIELD,
-        NAME_KW_NONE,
-        diagnostic_from_registry,
-        jet_config_value_absent,
-        symbol_key_leaf,
-        symbol_key_names,
-        NameTable,
-        ast_name_text,
-    ]
-    jet_parser.[parse_source]
-    jet_sema.[
-        SemaComptimeItemKind,
-        sema_checked_field_shape_names,
-        sema_checked_rename_case,
-        sema_checked_variant_wire_name,
-        sema_user_template_ct_value,
-    ]
+    verbs: jet_driver.verbs
+    foundation: jet_foundation.common
+    parser: jet_parser.shared
+    shared3: jet_sema.shared3
+}
+use {
+    compiler_service: jet_foundation.compiler_service
+    comptime: jet_foundation.comptime
+    diagnostic_mod: jet_foundation.diagnostic
+    diagnostics: jet_foundation.diagnostics
+    marker_args: jet_foundation.marker_args
+    names_mod: jet_foundation.names
+    status
 }
 
-CONFIG_EXPORT_TYPED_NAME: "CONFIG_EXPORT_TYPED_VALUE"
+TYPED_NAME: "CONFIG_EXPORT_TYPED_VALUE"
 
-CONFIG_EXPORT_SCHEMA_URI: "https://json-schema.org/draft/2020-12/schema"
+SCHEMA_URI: "https://json-schema.org/draft/2020-12/schema"
 
-CONFIG_EXPORT_HELP: "Usage: jet config export <file.jet> [<name>] [--format json|yaml|toml] [--schema]\n\nEvaluate a checked Jet config value at compile time and write it as JSON, YAML, or TOML,\nor write the JSON Schema for its type with `--schema`.\n\nOptions:\n  --format <json|yaml|toml>  Output format (default: json)\n  --value <name>             Named constant or zero-argument function to export\n  --schema                   Write the JSON Schema for the value's checked type\n\nExample:\n  jet config export app.jet APP_CONFIG --format yaml\n"
-
-JetCLIConfigExportSpec: struct {
-    name: String?,
-    format: String,
-    schema: Bool,
-}
+HELP: "Usage: jet config export <file.jet> [<name>] [--format json|yaml|toml] [--schema]\n\nEvaluate a checked Jet config value at compile time and write it as JSON, YAML, or TOML,\nor write the JSON Schema for its type with `--schema`.\n\nOptions:\n  --format <json|yaml|toml>  Output format (default: json)\n  --value <name>             Named constant or zero-argument function to export\n  --schema                   Write the JSON Schema for the value's checked type\n\nExample:\n  jet config export app.jet APP_CONFIG --format yaml\n"
 
 JetConfigExportTarget: enum {
     Found(name: String, expr: String),
     Missing(what: String, fix: String),
 }
 
-// Parse `jet config export ...` arguments and plan host execution.
-jet_cli_config_export: fn(jet_argv: [String], color: Bool, json: Bool) -[FS, Env]> JetCLIPlan {
-    usage: "run `jet config export <file.jet> [<name>] [--format json|yaml|toml] [--schema]`"
-    ^file: ""
-    ^name: String?{None}
-    ^format: "json"
-    ^format_explicit: false
-    ^schema: false
-    ^seen_export: false
-    ^expect_format: false
-    ^expect_value: false
-    ^expect_color: false
-    loop word in jet_argv {
-        if !seen_export {
-            if word == "export" { seen_export = true }
-            skip
-        }
-        if expect_color {
-            expect_color = false
-            skip
-        }
-        if expect_format {
-            normalized: word.to_lower()
-            if normalized != "json" && normalized != "yaml" && normalized != "toml" {
-                return jet_cli_fail("E2104", "`--format` accepts `json`, `yaml`, or `toml`, not `{word}`", jet_cli_why("E2104"), usage, color, JET_DRIVER_EXIT_USAGE)
-            }
-            format = normalized
-            format_explicit = true
-            expect_format = false
-            skip
-        }
-        if expect_value {
-            if word == "" {
-                return jet_cli_fail("E2104", "`--value` needs a config value name", jet_cli_why("E2104"), usage, color, JET_DRIVER_EXIT_USAGE)
-            }
-            name = Val("{word}")
-            expect_value = false
-            skip
-        }
-        if word == {
-            "--help" | "-h" -> return jet_cli_done(CONFIG_EXPORT_HELP, "", JET_DRIVER_EXIT_OK)
-            "--schema" -> {
-                schema = true
-                skip
-            }
-            "--no-schema" -> {
-                schema = false
-                skip
-            }
-            "--format" -> {
-                expect_format = true
-                skip
-            }
-            "--value" -> {
-                expect_value = true
-                skip
-            }
-            "--color" | "--fixtures" -> {
-                expect_color = true
-                skip
-            }
-            "-q" | "--quiet" | "--no-quiet" | "--json" | "--no-json" | "--offline" | "--no-offline" -> skip
-            else -> {}
-        }
-        if word.starts_with("-") {
-            return jet_cli_fail("E2104", "`jet config export` takes no `{word}`", jet_cli_why("E2104"), usage, color, JET_DRIVER_EXIT_USAGE)
-        }
-        if file == "" {
-            file = "{word}"
-            skip
-        }
-        if name == None {
-            name = Val("{word}")
-            skip
-        }
-        return jet_cli_fail("E2104", "unexpected argument `{word}` to `jet config export`", jet_cli_why("E2104"), usage, color, JET_DRIVER_EXIT_USAGE)
-    }
-    if expect_format {
-        return jet_cli_fail("E2104", "`--format` needs one of `json`, `yaml`, or `toml`", jet_cli_why("E2104"), usage, color, JET_DRIVER_EXIT_USAGE)
-    }
-    if expect_value {
-        return jet_cli_fail("E2104", "`--value` needs a config value name", jet_cli_why("E2104"), usage, color, JET_DRIVER_EXIT_USAGE)
-    }
-    if file == "" {
-        return jet_cli_fail("E2104", "`jet config export` needs a `.jet` file", jet_cli_why("E2104"), usage, color, JET_DRIVER_EXIT_USAGE)
-    }
-    if schema && format_explicit && format != "json" {
-        return jet_cli_fail("E2104", "`--schema` writes JSON Schema and cannot be combined with `--format {format}`", jet_cli_why("E2104"), "omit `--format` or pass `--format json` with `--schema`", color, JET_DRIVER_EXIT_USAGE)
-    }
-    source: config_export_files.read(file) !! return jet_cli_fail("E2105", "couldn't read config file `{file}`: {jet_cli_io_error_text(err)}", jet_cli_why("E2105"), "pass a readable `.jet` config file", color, JET_DRIVER_EXIT_USER_ERROR)
-    parent: config_export_files.dirname(file)
-    base_dir: if parent == "" { "." } else { parent }
-    JetCLIPlan.InspectB{plan: JetCLIInspectBPlan.Env{file: file, source: source, base_dir: base_dir, color: color, json: json, export: Val(JetCLIConfigExportSpec{name: name, format: format, schema: schema})}}
-}
-
-jet_config_export_select: fn(ast_names: NameTable, file: String, items: [Item], requested: String?) -> JetConfigExportTarget {
+jet_config_export_select: fn(ast_names: names_mod.NameTable, file: String, items: [foundation.Item], requested: String?) -> JetConfigExportTarget {
     if requested == .Val(wanted) {
         loop item in items {
             if item == {
                 .Const(definition) -> {
-                    if ast_name_text(ast_names, definition.name) == wanted {
+                    if names_mod.ast_name_text(ast_names, definition.name) == wanted {
                         return JetConfigExportTarget.Found{name: wanted.copy(), expr: wanted.copy()}
                     }
                 }
                 .Func(function) -> {
-                    if ast_name_text(ast_names, function.name) == wanted {
+                    if names_mod.ast_name_text(ast_names, function.name) == wanted {
                         if function.params.len() != 0 {
                             return JetConfigExportTarget.Missing{
                                 what: "`{wanted}` in `{file}` takes parameters and cannot be exported as a config value",
@@ -206,20 +69,20 @@ jet_config_export_select: fn(ast_names: NameTable, file: String, items: [Item], 
     loop item in items {
         if item == {
             .Const(definition) -> {
-                def_name: ast_name_text(ast_names, definition.name)
+                def_name: names_mod.ast_name_text(ast_names, definition.name)
                 if def_name == "CONFIG" {
                     return JetConfigExportTarget.Found{name: "CONFIG", expr: "CONFIG"}
                 }
-                candidates.push(ast_name_text(ast_names, definition.name))
+                candidates.push(names_mod.ast_name_text(ast_names, definition.name))
                 candidate_exprs.push(def_name)
             }
             .Func(function) -> {
-                fn_name: ast_name_text(ast_names, function.name)
+                fn_name: names_mod.ast_name_text(ast_names, function.name)
                 if function.params.len() == 0 && fn_name == "config" {
                     return JetConfigExportTarget.Found{name: "config", expr: "config()"}
                 }
                 if function.params.len() == 0 && fn_name != "run" && fn_name != "main" && function.return_type != None {
-                    candidates.push(ast_name_text(ast_names, function.name))
+                    candidates.push(names_mod.ast_name_text(ast_names, function.name))
                     candidate_exprs.push("{fn_name}()")
                 }
             }
@@ -241,133 +104,69 @@ jet_config_export_select: fn(ast_names: NameTable, file: String, items: [Item], 
     }
 }
 
-jet_config_export_failure: fn(code: String, what: String, why: String, fix: String, color: Bool) -> JetDriverVerbOutput {
-    report: diagnostic_from_registry(code, None, what, why, fix)
-    JetDriverVerbOutput{stdout: "", stderr: jet_driver_report_problems("", "", [Diagnostic]{report}, color, true), exit_code: JET_DRIVER_EXIT_USER_ERROR}
-}
-
-// Host execution of `jet config export`: checks and evaluates the config
-// file through `JetDriverCompileMode.Comptime`, refusing any type or check
-// error before writing any output.
-jet_cli_config_export_host: fn(file: String, source: String, base_dir: String, name: String?, format: String, schema: Bool, color: Bool, _json: Bool) -> JetDriverVerbOutput {
-    parsed: parse_source(source.bytes())
-    ^parse_errors: [Diagnostic]{}
-    loop diagnostic in parsed.diagnostics {
-        if diagnostic.severity == DIAGNOSTIC_ERROR { parse_errors.push(diagnostic) }
-    }
-    if parse_errors.len() > 0 {
-        return JetDriverVerbOutput{stdout: "", stderr: jet_driver_report_problems(file, source, parse_errors, color, true), exit_code: JET_DRIVER_EXIT_USER_ERROR}
-    }
-    ^expr: ""
-    if jet_config_export_select(parsed.names, file, parsed.program.items, name) == {
-        .Found(_, found_expr) -> { expr = found_expr }
-        .Missing(what, fix) -> {
-            report: diagnostic_from_registry("E2104", None, what, jet_cli_why("E2104"), fix)
-            return JetDriverVerbOutput{stdout: "", stderr: jet_driver_report_problems("", "", [Diagnostic]{report}, color, true), exit_code: JET_DRIVER_EXIT_USAGE}
-        }
-    }
-    core_sources: if jet_cli_core_sources(base_dir) == {
-        .Loaded(sources) -> sources
-        .Missing(what, fix) -> {
-            return jet_config_export_failure("E2105", what, jet_cli_why("E2105"), fix, color)
-        }
-    }
-    wrapped: "{source}\n\n{CONFIG_EXPORT_TYPED_NAME}: #run {{ {expr} }}\n"
-    result: jet_config_compile(wrapped, core_sources, base_dir) !! return jet_config_export_failure("E2105", "couldn't evaluate config file `{file}`: {err:Debug}", jet_cli_why("E2105"), "check that `{file}` is valid pure Jet", color)
-    ^errors: [Diagnostic]{}
-    source_len: source.bytes().len()
-    loop diagnostic in result.diagnostics {
-        if diagnostic.severity != DIAGNOSTIC_ERROR { skip }
-        kept_span: if diagnostic.span == .Val(span) && span.end <= source_len { diagnostic.span.copy() } else { None }
-        errors.push(diagnostic_from_registry(diagnostic.code, kept_span, diagnostic.what, diagnostic.why, diagnostic.fix))
-    }
-    if errors.len() > 0 {
-        return JetDriverVerbOutput{stdout: "", stderr: jet_driver_report_problems(file, source, errors, color, true), exit_code: JET_DRIVER_EXIT_USER_ERROR}
-    }
-    if result.internal_problem == .Val(problem) { return jet_cli_ice(problem) }
-    loop value in result.comptime_values {
-        if value.kind != SemaComptimeItemKind.Constant || !symbol_key_names(value.key, CONFIG_EXPORT_TYPED_NAME) {
-            skip
-        }
-        cfg_it: result.doc_interner.copy() ?? interner()
-        value_ty: type_syntax(cfg_it, value.ty)
-        if schema {
-            schema_value: jet_config_export_schema_root(parsed.names, parsed.program.tables, value_ty, parsed.program.items)
-            return JetDriverVerbOutput{stdout: "{jet_config_export_pretty_json(schema_value, 0)}\n", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
-        }
-        converted: sema_user_template_ct_value(cfg_it, [InternerDelta]{}, value.value) ?? return jet_config_export_failure("E2105", "config value in `{file}` has a shape that cannot be exported as data", jet_cli_why("E2105"), "export a value made of structs, enums, lists, maps, options, or primitives", color)
-        encoded: jet_config_export_ct_value(parsed.names, parsed.program.tables, converted, value_ty, parsed.program.items, format) ?? return jet_config_export_failure("E2105", "config value in `{file}` has a shape that cannot be encoded as {format}", jet_cli_why("E2105"), "export a value made of structs, enums, lists, maps, options, or primitives", color)
-        if format == {
-            "json" -> return JetDriverVerbOutput{stdout: "{jet_config_export_pretty_json(encoded, 0)}\n", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
-            "yaml" -> return JetDriverVerbOutput{stdout: "{jet_config_export_yaml(encoded, 0)}\n", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
-            else -> {}
-        }
-        wire_json: jet_cli_status_json(encoded)
-        tree: config_export_json.parse(wire_json) !! return jet_config_export_failure("E2105", "couldn't encode config value as {format}: {err.reason}", jet_cli_why("E2105"), "check that every value is valid data for {format}", color)
-        rendered: config_export_toml.to_string(tree)
-        return JetDriverVerbOutput{stdout: "{rendered}\n", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
-    }
-    jet_config_export_failure("E2105", "config value in `{file}` produced no build-time value", jet_cli_why("E2105"), "ensure the exported value is pure and evaluable at compile time", color)
+jet_config_export_failure: fn(code: String, what: String, why: String, fix: String, color: Bool) -> verbs.VerbOutput {
+    report: diagnostics.diagnostic_from_registry(code, None, what, why, fix)
+    verbs.VerbOutput{stdout: "", stderr: verbs.report_problems("", "", [foundation.Diagnostic]{report}, color, true), exit_code: verbs.EXIT_USER_ERROR2}
 }
 
 // Convert a checked compile-time value into its wire tree using the same
 // `#Codable` / `#Rename` metadata as `core.encoding` and `--schema`.
-jet_config_export_ct_value: fn(ast_names: NameTable, tables: ASTTables, value: CtValue, ty: Type, items: [Item], format: String) -> JetCLIStatusValue? {
+jet_config_export_ct_value: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, value: foundation.CtValue, ty: foundation.Type, items: [foundation.Item], format: String) -> status.Value2? {
     if value == {
-        .Int(n) -> Val(jet_cli_status_int(n))
+        .Int(n) -> Val(status.int2(n))
         .Float(f) -> {
             num: if f == {
                 .F32(v) -> v
                 .F64(v) -> v
             }
-            Val(JetCLIStatusValue.Float{text: "{num}"})
+            Val(status.Value2.Float{text: "{num}"})
         }
-        .Bool(b) -> Val(jet_cli_status_bool(b))
-        .Char(c) -> Val(jet_cli_status_text("{c}"))
-        .Str(s) -> Val(jet_cli_status_text("{s}"))
-        .BigInt(s) -> Val(jet_cli_status_text("{s}"))
+        .Bool(b) -> Val(status.bool4(b))
+        .Char(c) -> Val(status.text10("{c}"))
+        .Str(s) -> Val(status.text10("{s}"))
+        .BigInt(s) -> Val(status.text10("{s}"))
         .Bytes(bytes) -> {
-            ^arr: [JetCLIStatusValue]{}
-            loop b in bytes { arr.push(jet_cli_status_int(Int{b})) }
-            Val(jet_cli_status_array(arr))
+            ^arr: [status.Value2]{}
+            loop b in bytes { arr.push(status.int2(Int{b})) }
+            Val(status.array3(arr))
         }
         .List(values) -> {
             elem_ty: if {
                 ty == .List(inner) -> inner
                 ty == .FixedList(inner, _) -> inner
-                else -> Type.String
+                else -> foundation.Type.String
             }
-            ^arr: [JetCLIStatusValue]{}
+            ^arr: [status.Value2]{}
             loop item in values {
                 encoded: jet_config_export_ct_value(ast_names, tables, item, elem_ty, items, format) ?? return None
                 arr.push(encoded)
             }
-            Val(jet_cli_status_array(arr))
+            Val(status.array3(arr))
         }
         .Map(entries) -> {
-            val_ty: if ty == .Map(_, _, v) { v } else { Type.String }
-            ^fields: [JetCLIStatusField]{}
+            val_ty: if ty == .Map(_, _, v) { v } else { foundation.Type.String }
+            ^fields: [status.Field2]{}
             loop entry in entries {
                 key: jet_config_export_ct_key(entry.key) ?? return None
                 encoded: jet_config_export_ct_value(ast_names, tables, entry.value, val_ty, items, format) ?? return None
-                fields.push(jet_cli_status_field(key, encoded))
+                fields.push(status.field4(key, encoded))
             }
-            Val(jet_cli_status_object(fields))
+            Val(status.object3(fields))
         }
         .Struct(type_name, ct_fields) -> {
-            ^out_fields: [JetCLIStatusField]{}
+            ^out_fields: [status.Field2]{}
             if jet_config_export_find_struct(ast_names, items, type_name) == .Val(definition) {
                 if !jet_config_export_ct_struct_fields(ast_names, tables, definition, ct_fields, items, format, ^out_fields) {
                     return None
                 }
-                return Val(jet_cli_status_object(out_fields))
+                return Val(status.object3(out_fields))
             }
             loop field in ct_fields {
-                if jet_config_value_absent(field.value) { skip }
-                encoded: jet_config_export_ct_value(ast_names, tables, field.value, Type.String, items, format) ?? return None
-                out_fields.push(jet_cli_status_field("{field.name}", encoded))
+                if compiler_service.jet_config_value_absent(field.value) { skip }
+                encoded: jet_config_export_ct_value(ast_names, tables, field.value, foundation.Type.String, items, format) ?? return None
+                out_fields.push(status.field4("{field.name}", encoded))
             }
-            Val(jet_cli_status_object(out_fields))
+            Val(status.object3(out_fields))
         }
         .Enum(type_name, variant_name, args) -> jet_config_export_ct_enum(ast_names, tables, type_name, variant_name, args, items, format)
         .Present(inner) -> {
@@ -375,15 +174,15 @@ jet_config_export_ct_value: fn(ast_names: NameTable, tables: ASTTables, value: C
             jet_config_export_ct_value(ast_names, tables, inner, inner_ty, items, format)
         }
         .Failed(report) -> if report == {
-            .Clean(_) -> Val(JetCLIStatusValue.Null)
+            .Clean(_) -> Val(status.Value2.Null)
             .Told(_) -> None
         }
-        .Unit -> Val(JetCLIStatusValue.Null)
+        .Unit -> Val(status.Value2.Null)
         .Closure(_) -> None
     }
 }
 
-jet_config_export_ct_key: fn(key: CtKey) -> String? {
+jet_config_export_ct_key: fn(key: comptime.CtKey) -> String? {
     if key == {
         .Str(s) -> Val("{s}")
         .Int(n) -> Val("{n}")
@@ -395,25 +194,25 @@ jet_config_export_ct_key: fn(key: CtKey) -> String? {
     }
 }
 
-jet_config_export_find_ct_field: fn(ct_fields: [NamedCtValue], name: String) -> CtValue? {
+jet_config_export_find_ct_field: fn(ct_fields: [foundation.NamedCtValue], name: String) -> foundation.CtValue? {
     loop field in ct_fields {
         if field.name == name { return Val(field.value.copy()) }
     }
     None
 }
 
-jet_config_export_wire_name: fn(ast_names: NameTable, tables: ASTTables, definition: StructDef, field_index: Int, format: String) -> String {
-    names: sema_checked_field_shape_names(ast_names, tables, tables, definition, definition.fields[field_index])
+jet_config_export_wire_name: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, definition: foundation.StructDef, field_index: Int, format: String) -> String {
+    names: shared3.field_shape_names(ast_names, tables, tables, definition, definition.fields[field_index])
     names.format_key(format) ?? names.text.copy()
 }
 
-jet_config_export_ct_struct_fields: fn(ast_names: NameTable, tables: ASTTables, definition: StructDef, ct_fields: [NamedCtValue], items: [Item], format: String, out: ^[JetCLIStatusField]) -> Bool {
+jet_config_export_ct_struct_fields: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, definition: foundation.StructDef, ct_fields: [foundation.NamedCtValue], items: [foundation.Item], format: String, out: ^[status.Field2]) -> Bool {
     loop index in 0..<definition.fields.len() {
         field: definition.fields[index]
-        field_form: if marker_find_text(ast_names, field.serde_markers, "Codable") == .Val(cm) { marker_unlabeled_word_text(ast_names, tables, tables, field.serde_markers[cm]) } else { None }
+        field_form: if marker_args.marker_find_text(ast_names, field.serde_markers, "Codable") == .Val(cm) { marker_args.marker_unlabeled_word_text(ast_names, tables, tables, field.serde_markers[cm]) } else { None }
         if field.computed != None || field_form == Val("Skip") { skip }
-        raw: jet_config_export_find_ct_field(ct_fields, ast_name_text(ast_names, field.name)) ?? skip
-        if jet_config_value_absent(raw) { skip }
+        raw: jet_config_export_find_ct_field(ct_fields, names_mod.ast_name_text(ast_names, field.name)) ?? skip
+        if compiler_service.jet_config_value_absent(raw) { skip }
         if field_form == Val("Flatten") {
             if raw == .Struct(flat_name, flat_fields) && jet_config_export_find_struct(ast_names, items, flat_name) == .Val(flat_def) {
                 if !jet_config_export_ct_struct_fields(ast_names, tables, flat_def, flat_fields, items, format, ^out) {
@@ -424,31 +223,31 @@ jet_config_export_ct_struct_fields: fn(ast_names: NameTable, tables: ASTTables, 
         }
         wire_name: jet_config_export_wire_name(ast_names, tables, definition, index, format)
         encoded: jet_config_export_ct_value(ast_names, tables, raw, field.ty, items, format) ?? return false
-        out.push(jet_cli_status_field(wire_name, encoded))
+        out.push(status.field4(wire_name, encoded))
     }
     true
 }
 
-jet_config_export_ct_enum: fn(ast_names: NameTable, tables: ASTTables, type_name: String, variant_name: String, args: [CtEnumArg], items: [Item], format: String) -> JetCLIStatusValue? {
+jet_config_export_ct_enum: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, type_name: String, variant_name: String, args: [foundation.CtEnumArg], items: [foundation.Item], format: String) -> status.Value2? {
     ^wire_name: "{variant_name}"
     ^tag_field: String?{None}
     ^untagged: false
     // The content key of `tag: .Adjacent("t", "c")`; its tag key is `tag_field`.
     ^content_field: String?{None}
-    ^variant_def: Variant?{None}
+    ^variant_def: foundation.Variant?{None}
     if jet_config_export_find_enum(ast_names, items, type_name) == .Val(definition) {
-        style: sema_checked_rename_case(ast_names, tables, tables, definition.serde_markers)
-        if marker_find_text(ast_names, definition.type_markers, "Codable") == .Val(cm) {
-            tag_field = marker_option_variant_string(ast_names, tables, tables, definition.type_markers[cm], NAME_CODABLE_TAG, NAME_FIELD)
-            untagged = marker_option_word(tables, tables, definition.type_markers[cm], NAME_CODABLE_TAG) == Val(NAME_KW_NONE)
-            if marker_option_variant_strings(ast_names, tables, tables, definition.type_markers[cm], NAME_CODABLE_TAG, "Adjacent") == .Val(keys) && keys.len() == 2 {
+        style: shared3.rename_case(ast_names, tables, tables, definition.serde_markers)
+        if marker_args.marker_find_text(ast_names, definition.type_markers, "Codable") == .Val(cm) {
+            tag_field = marker_args.marker_option_variant_string(ast_names, tables, tables, definition.type_markers[cm], names_mod.NAME_CODABLE_TAG, names_mod.NAME_FIELD)
+            untagged = foundation.marker_option_word(tables, tables, definition.type_markers[cm], names_mod.NAME_CODABLE_TAG) == Val(names_mod.NAME_KW_NONE)
+            if marker_args.marker_option_variant_strings(ast_names, tables, tables, definition.type_markers[cm], names_mod.NAME_CODABLE_TAG, "Adjacent") == .Val(keys) && keys.len() == 2 {
                 tag_field = Val("{keys[0]}")
                 content_field = Val("{keys[1]}")
             }
         }
         loop variant in definition.variants {
-            if ast_name_text(ast_names, variant.name) == variant_name {
-                wire_name = sema_checked_variant_wire_name(ast_names, tables, tables, variant, style)
+            if names_mod.ast_name_text(ast_names, variant.name) == variant_name {
+                wire_name = shared3.variant_wire_name(ast_names, tables, tables, variant, style)
                 variant_def = Val(variant)
                 break
             }
@@ -456,149 +255,149 @@ jet_config_export_ct_enum: fn(ast_names: NameTable, tables: ASTTables, type_name
     }
     if args.len() == 0 {
         if tag_field == .Val(tag_key) {
-            return Val(jet_cli_status_object(
-                [JetCLIStatusField]{
-                    jet_cli_status_field("{tag_key}", jet_cli_status_text(wire_name)),
+            return Val(status.object3(
+                [status.Field2]{
+                    status.field4("{tag_key}", status.text10(wire_name)),
                 },
             ))
         }
-        return Val(jet_cli_status_text(wire_name))
+        return Val(status.text10(wire_name))
     }
     if args.len() == 1 && args[0].label == None {
-        single_ty: if variant_def == .Val(v) && v.payload == .Single(t, _) { t } else { Type.String }
+        single_ty: if variant_def == .Val(v) && v.payload == .Single(t, _) { t } else { foundation.Type.String }
         payload: jet_config_export_ct_value(ast_names, tables, args[0].value, single_ty, items, format) ?? return None
         if untagged { return Val(payload) }
         if tag_field == .Val(tag_key) {
-            return Val(jet_cli_status_object(
-                [JetCLIStatusField]{
-                    jet_cli_status_field("{tag_key}", jet_cli_status_text(wire_name)),
-                    jet_cli_status_field(if content_field == .Val(content_key) { "{content_key}" } else { "value" }, payload),
+            return Val(status.object3(
+                [status.Field2]{
+                    status.field4("{tag_key}", status.text10(wire_name)),
+                    status.field4(if content_field == .Val(content_key) { "{content_key}" } else { "value" }, payload),
                 },
             ))
         }
-        return Val(jet_cli_status_object(
-            [JetCLIStatusField]{
-                jet_cli_status_field(wire_name, payload),
+        return Val(status.object3(
+            [status.Field2]{
+                status.field4(wire_name, payload),
             },
         ))
     }
-    ^fields: [JetCLIStatusField]{}
+    ^fields: [status.Field2]{}
     if tag_field == .Val(tag_key) && content_field == None {
-        fields.push(jet_cli_status_field("{tag_key}", jet_cli_status_text("{wire_name}")))
+        fields.push(status.field4("{tag_key}", status.text10("{wire_name}")))
     }
     loop arg in args {
-        if jet_config_value_absent(arg.value) { skip }
+        if compiler_service.jet_config_value_absent(arg.value) { skip }
         label: arg.label ?? return None
-        encoded: jet_config_export_ct_value(ast_names, tables, arg.value, Type.String, items, format) ?? return None
-        fields.push(jet_cli_status_field("{label}", encoded))
+        encoded: jet_config_export_ct_value(ast_names, tables, arg.value, foundation.Type.String, items, format) ?? return None
+        fields.push(status.field4("{label}", encoded))
     }
-    body: jet_cli_status_object(fields)
+    body: status.object3(fields)
     if tag_field == .Val(tag_key) && content_field == .Val(content_key) {
-        return Val(jet_cli_status_object(
-            [JetCLIStatusField]{
-                jet_cli_status_field("{tag_key}", jet_cli_status_text("{wire_name}")),
-                jet_cli_status_field("{content_key}", body),
+        return Val(status.object3(
+            [status.Field2]{
+                status.field4("{tag_key}", status.text10("{wire_name}")),
+                status.field4("{content_key}", body),
             },
         ))
     }
     if untagged || tag_field != None { return Val(body) }
-    Val(jet_cli_status_object(
-        [JetCLIStatusField]{
-            jet_cli_status_field(wire_name, body),
+    Val(status.object3(
+        [status.Field2]{
+            status.field4(wire_name, body),
         },
     ))
 }
 
 // Lookup helpers over the config file's checked declarations.
-jet_config_export_find_struct: fn(ast_names: NameTable, items: [Item], name: String) -> StructDef? {
-    leaf: symbol_key_leaf(name)
+jet_config_export_find_struct: fn(ast_names: names_mod.NameTable, items: [foundation.Item], name: String) -> foundation.StructDef? {
+    leaf: foundation.symbol_key_leaf(name)
     loop item in items {
         if item == .Struct(definition) {
-            def_name: ast_name_text(ast_names, definition.name)
+            def_name: names_mod.ast_name_text(ast_names, definition.name)
             if def_name == name || def_name == leaf { return Val(definition.copy()) }
         }
     }
     None
 }
 
-jet_config_export_find_enum: fn(ast_names: NameTable, items: [Item], name: String) -> EnumDef? {
-    leaf: symbol_key_leaf(name)
+jet_config_export_find_enum: fn(ast_names: names_mod.NameTable, items: [foundation.Item], name: String) -> foundation.EnumDef? {
+    leaf: foundation.symbol_key_leaf(name)
     loop item in items {
         if item == .Enum(definition) {
-            def_name: ast_name_text(ast_names, definition.name)
+            def_name: names_mod.ast_name_text(ast_names, definition.name)
             if def_name == name || def_name == leaf { return Val(definition.copy()) }
         }
     }
     None
 }
 
-jet_config_export_find_distinct: fn(ast_names: NameTable, items: [Item], name: String) -> DistinctDef? {
-    leaf: symbol_key_leaf(name)
+jet_config_export_find_distinct: fn(ast_names: names_mod.NameTable, items: [foundation.Item], name: String) -> foundation.DistinctDef? {
+    leaf: foundation.symbol_key_leaf(name)
     loop item in items {
         if item == .Distinct(definition) {
-            def_name: ast_name_text(ast_names, definition.name)
+            def_name: names_mod.ast_name_text(ast_names, definition.name)
             if def_name == name || def_name == leaf { return Val(definition.copy()) }
         }
     }
     None
 }
 
-jet_config_export_find_alias: fn(ast_names: NameTable, items: [Item], name: String) -> TypeAliasDef? {
-    leaf: symbol_key_leaf(name)
+jet_config_export_find_alias: fn(ast_names: names_mod.NameTable, items: [foundation.Item], name: String) -> foundation.TypeAliasDef? {
+    leaf: foundation.symbol_key_leaf(name)
     loop item in items {
         if item == .TypeAlias(definition) {
-            def_name: ast_name_text(ast_names, definition.name)
+            def_name: names_mod.ast_name_text(ast_names, definition.name)
             if def_name == name || def_name == leaf { return Val(definition.copy()) }
         }
     }
     None
 }
 
-jet_config_export_schema_root: fn(ast_names: NameTable, tables: ASTTables, ty: Type, items: [Item]) -> JetCLIStatusValue {
+jet_config_export_schema_root: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, ty: foundation.Type, items: [foundation.Item]) -> status.Value2 {
     inner: jet_config_export_schema_type(ast_names, tables, ty, items, [String]{})
-    ^fields: [JetCLIStatusField]{
-        jet_cli_status_field("$schema", jet_cli_status_text(CONFIG_EXPORT_SCHEMA_URI)),
+    ^fields: [status.Field2]{
+        status.field4("$schema", status.text10(SCHEMA_URI)),
     }
     if inner == .Object(inner_fields) {
         loop field in inner_fields { fields.push(field) }
-        return jet_cli_status_object(fields)
+        return status.object3(fields)
     }
     inner
 }
 
-jet_config_export_schema_type: fn(ast_names: NameTable, tables: ASTTables, ty: Type, items: [Item], active: [String]) -> JetCLIStatusValue {
+jet_config_export_schema_type: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, ty: foundation.Type, items: [foundation.Item], active: [String]) -> status.Value2 {
     if ty == {
-        .String | .Char -> jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("type", jet_cli_status_text("string"))})
-        .Int | .IntN(_, _) -> jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("type", jet_cli_status_text("integer"))})
-        .InlineRange(_, lo, hi) -> jet_cli_status_object(
-            [JetCLIStatusField]{
-                jet_cli_status_field("type", jet_cli_status_text("integer")),
-                jet_cli_status_field("minimum", jet_cli_status_int(lo)),
-                jet_cli_status_field("maximum", jet_cli_status_int(hi)),
+        .String | .Char -> status.object3([status.Field2]{status.field4("type", status.text10("string"))})
+        .Int | .IntN(_, _) -> status.object3([status.Field2]{status.field4("type", status.text10("integer"))})
+        .InlineRange(_, lo, hi) -> status.object3(
+            [status.Field2]{
+                status.field4("type", status.text10("integer")),
+                status.field4("minimum", status.int2(lo)),
+                status.field4("maximum", status.int2(hi)),
             },
         )
-        .Float | .Float32 -> jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("type", jet_cli_status_text("number"))})
-        .Bool -> jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("type", jet_cli_status_text("boolean"))})
-        .List(element) | .FixedList(element, _) -> jet_cli_status_object(
-            [JetCLIStatusField]{
-                jet_cli_status_field("type", jet_cli_status_text("array")),
-                jet_cli_status_field("items", jet_config_export_schema_type(ast_names, tables, element, items, active)),
+        .Float | .Float32 -> status.object3([status.Field2]{status.field4("type", status.text10("number"))})
+        .Bool -> status.object3([status.Field2]{status.field4("type", status.text10("boolean"))})
+        .List(element) | .FixedList(element, _) -> status.object3(
+            [status.Field2]{
+                status.field4("type", status.text10("array")),
+                status.field4("items", jet_config_export_schema_type(ast_names, tables, element, items, active)),
             },
         )
-        .Map(_, _, value) -> jet_cli_status_object(
-            [JetCLIStatusField]{
-                jet_cli_status_field("type", jet_cli_status_text("object")),
-                jet_cli_status_field("additionalProperties", jet_config_export_schema_type(ast_names, tables, value, items, active)),
+        .Map(_, _, value) -> status.object3(
+            [status.Field2]{
+                status.field4("type", status.text10("object")),
+                status.field4("additionalProperties", jet_config_export_schema_type(ast_names, tables, value, items, active)),
             },
         )
-        .Option(inner) -> jet_cli_status_object(
-            [JetCLIStatusField]{
-                jet_cli_status_field(
+        .Option(inner) -> status.object3(
+            [status.Field2]{
+                status.field4(
                     "anyOf",
-                    jet_cli_status_array(
-                        [JetCLIStatusValue]{
+                    status.array3(
+                        [status.Value2]{
                             jet_config_export_schema_type(ast_names, tables, inner, items, active),
-                            jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("type", jet_cli_status_text("null"))}),
+                            status.object3([status.Field2]{status.field4("type", status.text10("null"))}),
                         },
                     ),
                 ),
@@ -606,42 +405,42 @@ jet_config_export_schema_type: fn(ast_names: NameTable, tables: ASTTables, ty: T
         )
         .Shared(inner) | .Tagged(_, inner) | .Case(_, inner) | .Quantity(inner, _) | .Result(inner, _) -> jet_config_export_schema_type(ast_names, tables, inner, items, active)
         .Tuple(tuple_fields) -> {
-            ^props: [JetCLIStatusField]{}
+            ^props: [status.Field2]{}
             ^req: [String]{}
             loop field in tuple_fields {
-                props.push(jet_cli_status_field("{field.name}", jet_config_export_schema_type(ast_names, tables, field.ty, items, active)))
+                props.push(status.field4("{field.name}", jet_config_export_schema_type(ast_names, tables, field.ty, items, active)))
                 req.push("{field.name}")
             }
-            ^fields: [JetCLIStatusField]{
-                jet_cli_status_field("type", jet_cli_status_text("object")),
-                jet_cli_status_field("properties", jet_cli_status_object(props)),
+            ^fields: [status.Field2]{
+                status.field4("type", status.text10("object")),
+                status.field4("properties", status.object3(props)),
             }
             if req.len() > 0 {
-                fields.push(jet_cli_status_field("required", jet_cli_status_texts(req)))
+                fields.push(status.field4("required", status.texts2(req)))
             }
-            jet_cli_status_object(fields)
+            status.object3(fields)
         }
         .Union(members) -> {
             variants: [loop member in members { jet_config_export_schema_type(ast_names, tables, member, items, active) }]
-            jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("oneOf", jet_cli_status_array(variants))})
+            status.object3([status.Field2]{status.field4("oneOf", status.array3(variants))})
         }
         .Never -> jet_config_export_schema_named(ast_names, tables, "Never", items, active)
         .Named(name) | .Apply(name, _) -> jet_config_export_schema_named(ast_names, tables, name, items, active)
-        .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Measure(_) -> jet_cli_status_object([JetCLIStatusField]{})
+        .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Measure(_) -> status.object3([status.Field2]{})
     }
 }
 
-jet_config_export_schema_named: fn(ast_names: NameTable, tables: ASTTables, name: String, items: [Item], active: [String]) -> JetCLIStatusValue {
-    leaf: symbol_key_leaf(name)
+jet_config_export_schema_named: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, name: String, items: [foundation.Item], active: [String]) -> status.Value2 {
+    leaf: foundation.symbol_key_leaf(name)
     if leaf == {
-        "String" | "Char" -> return jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("type", jet_cli_status_text("string"))})
-        "Int" | "I8" | "I16" | "I32" | "I64" | "U8" | "U16" | "U32" | "U64" | "ISize" | "USize" -> return jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("type", jet_cli_status_text("integer"))})
-        "Float" | "F32" | "F64" -> return jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("type", jet_cli_status_text("number"))})
-        "Bool" -> return jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("type", jet_cli_status_text("boolean"))})
+        "String" | "Char" -> return status.object3([status.Field2]{status.field4("type", status.text10("string"))})
+        "Int" | "I8" | "I16" | "I32" | "I64" | "U8" | "U16" | "U32" | "U64" | "ISize" | "USize" -> return status.object3([status.Field2]{status.field4("type", status.text10("integer"))})
+        "Float" | "F32" | "F64" -> return status.object3([status.Field2]{status.field4("type", status.text10("number"))})
+        "Bool" -> return status.object3([status.Field2]{status.field4("type", status.text10("boolean"))})
         else -> {}
     }
     if active.contains(leaf) {
-        return jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("title", jet_cli_status_text(leaf))})
+        return status.object3([status.Field2]{status.field4("title", status.text10(leaf))})
     }
     ^next_active: [String]{}
     loop seen in active { next_active.push("{seen}") }
@@ -655,23 +454,23 @@ jet_config_export_schema_named: fn(ast_names: NameTable, tables: ASTTables, name
     if jet_config_export_find_distinct(ast_names, items, name) == .Val(definition) {
         base_schema: jet_config_export_schema_type(ast_names, tables, definition.base, items, next_active)
         if definition.range == .Val(range) && base_schema == .Object(base_fields) {
-            ^bounded: [JetCLIStatusField]{}
+            ^bounded: [status.Field2]{}
             loop field in base_fields { bounded.push(field) }
-            bounded.push(jet_cli_status_field("minimum", jet_cli_status_int(range.lo)))
-            bounded.push(jet_cli_status_field("maximum", jet_cli_status_int(range.hi)))
-            return jet_cli_status_object(bounded)
+            bounded.push(status.field4("minimum", status.int2(range.lo)))
+            bounded.push(status.field4("maximum", status.int2(range.hi)))
+            return status.object3(bounded)
         }
         return base_schema
     }
     if jet_config_export_find_alias(ast_names, items, name) == .Val(definition) {
         return jet_config_export_schema_type(ast_names, tables, definition.target, items, next_active)
     }
-    jet_cli_status_object([JetCLIStatusField]{})
+    status.object3([status.Field2]{})
 }
 
-jet_config_export_append_struct_fields: fn(ast_names: NameTable, tables: ASTTables, definition: StructDef, items: [Item], active: [String], props: ^[JetCLIStatusField], required: ^[String]) {
+jet_config_export_append_struct_fields: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, definition: foundation.StructDef, items: [foundation.Item], active: [String], props: ^[status.Field2], required: ^[String]) {
     loop field in definition.fields {
-        field_form: if marker_find_text(ast_names, field.serde_markers, "Codable") == .Val(cm) { marker_unlabeled_word_text(ast_names, tables, tables, field.serde_markers[cm]) } else { None }
+        field_form: if marker_args.marker_find_text(ast_names, field.serde_markers, "Codable") == .Val(cm) { marker_args.marker_unlabeled_word_text(ast_names, tables, tables, field.serde_markers[cm]) } else { None }
         if field.computed != None || field_form == Val("Skip") { skip }
         if field_form == Val("Flatten") {
             if field.ty == .Named(flat_name) && jet_config_export_find_struct(ast_names, items, flat_name) == .Val(flat_def) {
@@ -679,93 +478,93 @@ jet_config_export_append_struct_fields: fn(ast_names: NameTable, tables: ASTTabl
                 skip
             }
         }
-        names: sema_checked_field_shape_names(ast_names, tables, tables, definition, field)
+        names: shared3.field_shape_names(ast_names, tables, tables, definition, field)
         wire_name: names.format_key("json") ?? names.text.copy()
         field_schema: if field.ty == .Option(inner) { jet_config_export_schema_type(ast_names, tables, inner, items, active) } else { jet_config_export_schema_type(ast_names, tables, field.ty, items, active) }
-        props.push(jet_cli_status_field("{wire_name}", field_schema))
+        props.push(status.field4("{wire_name}", field_schema))
         if !(field.ty == .Option(_)) && field.default == None { required.push("{wire_name}") }
     }
 }
 
-jet_config_export_schema_struct: fn(ast_names: NameTable, tables: ASTTables, definition: StructDef, items: [Item], active: [String]) -> JetCLIStatusValue {
-    ^props: [JetCLIStatusField]{}
+jet_config_export_schema_struct: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, definition: foundation.StructDef, items: [foundation.Item], active: [String]) -> status.Value2 {
+    ^props: [status.Field2]{}
     ^required: [String]{}
     jet_config_export_append_struct_fields(ast_names, tables, definition, items, active, ^props, ^required)
-    ^fields: [JetCLIStatusField]{
-        jet_cli_status_field("title", jet_cli_status_text(ast_name_text(ast_names, definition.name))),
-        jet_cli_status_field("type", jet_cli_status_text("object")),
-        jet_cli_status_field("properties", jet_cli_status_object(props)),
+    ^fields: [status.Field2]{
+        status.field4("title", status.text10(names_mod.ast_name_text(ast_names, definition.name))),
+        status.field4("type", status.text10("object")),
+        status.field4("properties", status.object3(props)),
     }
     if required.len() > 0 {
-        fields.push(jet_cli_status_field("required", jet_cli_status_texts(required)))
+        fields.push(status.field4("required", status.texts2(required)))
     }
-    if marker_find_text(ast_names, definition.type_markers, "Codable") == .Val(cm) && marker_option_word_text(ast_names, tables, tables, definition.type_markers[cm], "unknown") == Val("Deny") {
-        fields.push(jet_cli_status_field("additionalProperties", jet_cli_status_bool(false)))
+    if marker_args.marker_find_text(ast_names, definition.type_markers, "Codable") == .Val(cm) && marker_args.marker_option_word_text(ast_names, tables, tables, definition.type_markers[cm], "unknown") == Val("Deny") {
+        fields.push(status.field4("additionalProperties", status.bool4(false)))
     }
-    jet_cli_status_object(fields)
+    status.object3(fields)
 }
 
-jet_config_export_schema_enum: fn(ast_names: NameTable, tables: ASTTables, definition: EnumDef, items: [Item], active: [String]) -> JetCLIStatusValue {
-    style: sema_checked_rename_case(ast_names, tables, tables, definition.serde_markers)
+jet_config_export_schema_enum: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, definition: foundation.EnumDef, items: [foundation.Item], active: [String]) -> status.Value2 {
+    style: shared3.rename_case(ast_names, tables, tables, definition.serde_markers)
     ^all_unit: true
     loop variant in definition.variants {
         if !(variant.payload == .Unit) { all_unit = false }
     }
     if all_unit {
-        labels: [loop variant in definition.variants { sema_checked_variant_wire_name(ast_names, tables, tables, variant, style) }]
-        return jet_cli_status_object(
-            [JetCLIStatusField]{
-                jet_cli_status_field("title", jet_cli_status_text(ast_name_text(ast_names, definition.name))),
-                jet_cli_status_field("type", jet_cli_status_text("string")),
-                jet_cli_status_field("enum", jet_cli_status_texts(labels)),
+        labels: [loop variant in definition.variants { shared3.variant_wire_name(ast_names, tables, tables, variant, style) }]
+        return status.object3(
+            [status.Field2]{
+                status.field4("title", status.text10(names_mod.ast_name_text(ast_names, definition.name))),
+                status.field4("type", status.text10("string")),
+                status.field4("enum", status.texts2(labels)),
             },
         )
     }
-    cm: marker_find_text(ast_names, definition.type_markers, "Codable")
-    ^tag_field: if cm == .Val(m) { marker_option_variant_string(ast_names, tables, tables, definition.type_markers[m], NAME_CODABLE_TAG, NAME_FIELD) } else { None }
+    cm: marker_args.marker_find_text(ast_names, definition.type_markers, "Codable")
+    ^tag_field: if cm == .Val(m) { marker_args.marker_option_variant_string(ast_names, tables, tables, definition.type_markers[m], names_mod.NAME_CODABLE_TAG, names_mod.NAME_FIELD) } else { None }
     ^content_field: String?{None}
-    if cm == .Val(m) && marker_option_variant_strings(ast_names, tables, tables, definition.type_markers[m], NAME_CODABLE_TAG, "Adjacent") == .Val(keys) && keys.len() == 2 {
+    if cm == .Val(m) && marker_args.marker_option_variant_strings(ast_names, tables, tables, definition.type_markers[m], names_mod.NAME_CODABLE_TAG, "Adjacent") == .Val(keys) && keys.len() == 2 {
         tag_field = Val("{keys[0]}")
         content_field = Val("{keys[1]}")
     }
-    untagged: if cm == .Val(m) { marker_option_word(tables, tables, definition.type_markers[m], NAME_CODABLE_TAG) == Val(NAME_KW_NONE) } else { false }
-    ^branches: [JetCLIStatusValue]{}
+    untagged: if cm == .Val(m) { foundation.marker_option_word(tables, tables, definition.type_markers[m], names_mod.NAME_CODABLE_TAG) == Val(names_mod.NAME_KW_NONE) } else { false }
+    ^branches: [status.Value2]{}
     loop variant in definition.variants {
-        wire_name: sema_checked_variant_wire_name(ast_names, tables, tables, variant, style)
+        wire_name: shared3.variant_wire_name(ast_names, tables, tables, variant, style)
         branches.push(jet_config_export_schema_variant(ast_names, tables, variant, wire_name, tag_field, content_field, untagged, items, active))
     }
-    jet_cli_status_object(
-        [JetCLIStatusField]{
-            jet_cli_status_field("title", jet_cli_status_text(ast_name_text(ast_names, definition.name))),
-            jet_cli_status_field("oneOf", jet_cli_status_array(branches)),
+    status.object3(
+        [status.Field2]{
+            status.field4("title", status.text10(names_mod.ast_name_text(ast_names, definition.name))),
+            status.field4("oneOf", status.array3(branches)),
         },
     )
 }
 
 // One enum case's schema; `content_field` is the content key of
 // `tag: .Adjacent`, whose tag key is `tag_field`.
-jet_config_export_schema_variant: fn(ast_names: NameTable, tables: ASTTables, variant: Variant, wire_name: String, tag_field: String?, content_field: String?, untagged: Bool, items: [Item], active: [String]) -> JetCLIStatusValue {
+jet_config_export_schema_variant: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, variant: foundation.Variant, wire_name: String, tag_field: String?, content_field: String?, untagged: Bool, items: [foundation.Item], active: [String]) -> status.Value2 {
     if variant.payload == {
         .Unit -> {
             if tag_field == .Val(tag_key) {
-                return jet_cli_status_object(
-                    [JetCLIStatusField]{
-                        jet_cli_status_field("type", jet_cli_status_text("object")),
-                        jet_cli_status_field(
+                return status.object3(
+                    [status.Field2]{
+                        status.field4("type", status.text10("object")),
+                        status.field4(
                             "properties",
-                            jet_cli_status_object(
-                                [JetCLIStatusField]{
-                                    jet_cli_status_field("{tag_key}", jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("const", jet_cli_status_text(wire_name))})),
+                            status.object3(
+                                [status.Field2]{
+                                    status.field4("{tag_key}", status.object3([status.Field2]{status.field4("const", status.text10(wire_name))})),
                                 },
                             ),
                         ),
-                        jet_cli_status_field("required", jet_cli_status_texts([String]{"{tag_key}"})),
+                        status.field4("required", status.texts2([String]{"{tag_key}"})),
                     },
                 )
             }
-            jet_cli_status_object(
-                [JetCLIStatusField]{
-                    jet_cli_status_field("const", jet_cli_status_text(wire_name)),
+            status.object3(
+                [status.Field2]{
+                    status.field4("const", status.text10(wire_name)),
                 },
             )
         }
@@ -774,87 +573,87 @@ jet_config_export_schema_variant: fn(ast_names: NameTable, tables: ASTTables, va
             if untagged { return payload_schema }
             if tag_field == .Val(tag_key) {
                 payload_key: if content_field == .Val(content_key) { "{content_key}" } else { "value" }
-                return jet_cli_status_object(
-                    [JetCLIStatusField]{
-                        jet_cli_status_field("type", jet_cli_status_text("object")),
-                        jet_cli_status_field(
+                return status.object3(
+                    [status.Field2]{
+                        status.field4("type", status.text10("object")),
+                        status.field4(
                             "properties",
-                            jet_cli_status_object(
-                                [JetCLIStatusField]{
-                                    jet_cli_status_field("{tag_key}", jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("const", jet_cli_status_text(wire_name))})),
-                                    jet_cli_status_field("{payload_key}", payload_schema),
+                            status.object3(
+                                [status.Field2]{
+                                    status.field4("{tag_key}", status.object3([status.Field2]{status.field4("const", status.text10(wire_name))})),
+                                    status.field4("{payload_key}", payload_schema),
                                 },
                             ),
                         ),
-                        jet_cli_status_field("required", jet_cli_status_texts([String]{"{tag_key}", payload_key})),
+                        status.field4("required", status.texts2([String]{"{tag_key}", payload_key})),
                     },
                 )
             }
-            jet_cli_status_object(
-                [JetCLIStatusField]{
-                    jet_cli_status_field("type", jet_cli_status_text("object")),
-                    jet_cli_status_field(
+            status.object3(
+                [status.Field2]{
+                    status.field4("type", status.text10("object")),
+                    status.field4(
                         "properties",
-                        jet_cli_status_object(
-                            [JetCLIStatusField]{
-                                jet_cli_status_field("{wire_name}", payload_schema),
+                        status.object3(
+                            [status.Field2]{
+                                status.field4("{wire_name}", payload_schema),
                             },
                         ),
                     ),
-                    jet_cli_status_field("required", jet_cli_status_texts([String]{"{wire_name}"})),
+                    status.field4("required", status.texts2([String]{"{wire_name}"})),
                 },
             )
         }
         .Named(vfields) -> {
-            ^props: [JetCLIStatusField]{}
+            ^props: [status.Field2]{}
             ^req: [String]{}
             if tag_field == .Val(tag_key) && content_field == None {
-                props.push(jet_cli_status_field("{tag_key}", jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("const", jet_cli_status_text("{wire_name}"))})))
+                props.push(status.field4("{tag_key}", status.object3([status.Field2]{status.field4("const", status.text10("{wire_name}"))})))
                 req.push("{tag_key}")
             }
             loop field in vfields {
                 field_schema: if field.ty == .Option(inner) { jet_config_export_schema_type(ast_names, tables, inner, items, active) } else { jet_config_export_schema_type(ast_names, tables, field.ty, items, active) }
-                props.push(jet_cli_status_field(ast_name_text(ast_names, field.name), field_schema))
-                if !(field.ty == .Option(_)) { req.push("{ast_name_text(ast_names, field.name)}") }
+                props.push(status.field4(names_mod.ast_name_text(ast_names, field.name), field_schema))
+                if !(field.ty == .Option(_)) { req.push("{names_mod.ast_name_text(ast_names, field.name)}") }
             }
-            ^body_fields: [JetCLIStatusField]{
-                jet_cli_status_field("type", jet_cli_status_text("object")),
-                jet_cli_status_field("properties", jet_cli_status_object(props)),
+            ^body_fields: [status.Field2]{
+                status.field4("type", status.text10("object")),
+                status.field4("properties", status.object3(props)),
             }
             if req.len() > 0 {
-                body_fields.push(jet_cli_status_field("required", jet_cli_status_texts(req)))
+                body_fields.push(status.field4("required", status.texts2(req)))
             }
-            body: jet_cli_status_object(body_fields)
+            body: status.object3(body_fields)
             if tag_field == .Val(tag_key) && content_field == .Val(content_key) {
-                return jet_cli_status_object(
-                    [JetCLIStatusField]{
-                        jet_cli_status_field("type", jet_cli_status_text("object")),
-                        jet_cli_status_field(
+                return status.object3(
+                    [status.Field2]{
+                        status.field4("type", status.text10("object")),
+                        status.field4(
                             "properties",
-                            jet_cli_status_object(
-                                [JetCLIStatusField]{
-                                    jet_cli_status_field("{tag_key}", jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("const", jet_cli_status_text("{wire_name}"))})),
-                                    jet_cli_status_field("{content_key}", body),
+                            status.object3(
+                                [status.Field2]{
+                                    status.field4("{tag_key}", status.object3([status.Field2]{status.field4("const", status.text10("{wire_name}"))})),
+                                    status.field4("{content_key}", body),
                                 },
                             ),
                         ),
-                        jet_cli_status_field("required", jet_cli_status_texts([String]{"{tag_key}", "{content_key}"})),
+                        status.field4("required", status.texts2([String]{"{tag_key}", "{content_key}"})),
                     },
                 )
             }
             if untagged || tag_field != None { return body }
-            jet_cli_status_object(
-                [JetCLIStatusField]{
-                    jet_cli_status_field("type", jet_cli_status_text("object")),
-                    jet_cli_status_field(
+            status.object3(
+                [status.Field2]{
+                    status.field4("type", status.text10("object")),
+                    status.field4(
                         "properties",
-                        jet_cli_status_object(
-                            [JetCLIStatusField]{
-                                jet_cli_status_field("{wire_name}", body),
+                        status.object3(
+                            [status.Field2]{
+                                status.field4("{wire_name}", body),
                             },
                         ),
                     ),
-                    jet_cli_status_field("required", jet_cli_status_texts([String]{"{wire_name}"})),
+                    status.field4("required", status.texts2([String]{"{wire_name}"})),
                 },
             )
         }
@@ -867,13 +666,13 @@ jet_config_export_indent: fn(depth: Int) -> String {
     out
 }
 
-jet_config_export_pretty_json: fn(value: JetCLIStatusValue, depth: Int) -> String {
+jet_config_export_pretty_json: fn(value: status.Value2, depth: Int) -> String {
     if value == {
         .Null -> "null"
         .Bool(on) -> if on { "true" } else { "false" }
         .Integer(number) -> "{number}"
         .Float(text) -> "{text}"
-        .Text(text) -> jet_cli_json_string(text)
+        .Text(text) -> status.json_string(text)
         .Array(items) -> {
             if items.len() == 0 { return "[]" }
             pad: jet_config_export_indent(depth + 1)
@@ -885,13 +684,13 @@ jet_config_export_pretty_json: fn(value: JetCLIStatusValue, depth: Int) -> Strin
             if fields.len() == 0 { return "{{}}" }
             pad: jet_config_export_indent(depth + 1)
             close: jet_config_export_indent(depth)
-            parts: [loop field in fields { "{pad}{jet_cli_json_string(field.name)}: {jet_config_export_pretty_json(field.value, depth + 1)}" }]
+            parts: [loop field in fields { "{pad}{status.json_string(field.name)}: {jet_config_export_pretty_json(field.value, depth + 1)}" }]
             "{{\n{parts.join(",\n")}\n{close}}}"
         }
     }
 }
 
-jet_config_export_yaml_is_scalar: fn(value: JetCLIStatusValue) -> Bool {
+jet_config_export_yaml_is_scalar: fn(value: status.Value2) -> Bool {
     if value == {
         .Null | .Bool(_) | .Integer(_) | .Float(_) | .Text(_) -> true
         .Array(items) -> items.len() == 0
@@ -899,7 +698,7 @@ jet_config_export_yaml_is_scalar: fn(value: JetCLIStatusValue) -> Bool {
     }
 }
 
-jet_config_export_yaml_scalar: fn(value: JetCLIStatusValue) -> String {
+jet_config_export_yaml_scalar: fn(value: status.Value2) -> String {
     if value == {
         .Null -> "null"
         .Bool(on) -> if on { "true" } else { "false" }
@@ -911,7 +710,7 @@ jet_config_export_yaml_scalar: fn(value: JetCLIStatusValue) -> String {
     }
 }
 
-jet_config_export_yaml: fn(value: JetCLIStatusValue, depth: Int) -> String {
+jet_config_export_yaml: fn(value: status.Value2, depth: Int) -> String {
     pad: jet_config_export_indent(depth)
     if jet_config_export_yaml_is_scalar(value) {
         return "{pad}{jet_config_export_yaml_scalar(value)}"
@@ -946,4 +745,171 @@ jet_config_export_yaml: fn(value: JetCLIStatusValue, depth: Int) -> String {
         }
         .Null | .Bool(_) | .Integer(_) | .Float(_) | .Text(_) -> "{pad}{jet_config_export_yaml_scalar(value)}"
     }
+}
+
+shared5: module {
+Spec: struct {
+    name: String?,
+    format: String,
+    schema: Bool,
+}
+
+// Parse `jet config export ...` arguments and plan host execution.
+config_export: fn(jet_argv: [String], color: Bool, json: Bool) -[FS, Env]> Plan4 {
+    usage: "run `jet config export <file.jet> [<name>] [--format json|yaml|toml] [--schema]`"
+    ^file: ""
+    ^name: String?{None}
+    ^format: "json"
+    ^format_explicit: false
+    ^schema: false
+    ^seen_export: false
+    ^expect_format: false
+    ^expect_value: false
+    ^expect_color: false
+    loop word in jet_argv {
+        if !seen_export {
+            if word == "export" { seen_export = true }
+            skip
+        }
+        if expect_color {
+            expect_color = false
+            skip
+        }
+        if expect_format {
+            normalized: word.to_lower()
+            if normalized != "json" && normalized != "yaml" && normalized != "toml" {
+                return fail2("E2104", "`--format` accepts `json`, `yaml`, or `toml`, not `{word}`", why3("E2104"), usage, color, verbs.EXIT_USAGE2)
+            }
+            format = normalized
+            format_explicit = true
+            expect_format = false
+            skip
+        }
+        if expect_value {
+            if word == "" {
+                return fail2("E2104", "`--value` needs a config value name", why3("E2104"), usage, color, verbs.EXIT_USAGE2)
+            }
+            name = Val("{word}")
+            expect_value = false
+            skip
+        }
+        if word == {
+            "--help" | "-h" -> return done2(HELP, "", verbs.EXIT_OK2)
+            "--schema" -> {
+                schema = true
+                skip
+            }
+            "--no-schema" -> {
+                schema = false
+                skip
+            }
+            "--format" -> {
+                expect_format = true
+                skip
+            }
+            "--value" -> {
+                expect_value = true
+                skip
+            }
+            "--color" | "--fixtures" -> {
+                expect_color = true
+                skip
+            }
+            "-q" | "--quiet" | "--no-quiet" | "--json" | "--no-json" | "--offline" | "--no-offline" -> skip
+            else -> {}
+        }
+        if word.starts_with("-") {
+            return fail2("E2104", "`jet config export` takes no `{word}`", why3("E2104"), usage, color, verbs.EXIT_USAGE2)
+        }
+        if file == "" {
+            file = "{word}"
+            skip
+        }
+        if name == None {
+            name = Val("{word}")
+            skip
+        }
+        return fail2("E2104", "unexpected argument `{word}` to `jet config export`", why3("E2104"), usage, color, verbs.EXIT_USAGE2)
+    }
+    if expect_format {
+        return fail2("E2104", "`--format` needs one of `json`, `yaml`, or `toml`", why3("E2104"), usage, color, verbs.EXIT_USAGE2)
+    }
+    if expect_value {
+        return fail2("E2104", "`--value` needs a config value name", why3("E2104"), usage, color, verbs.EXIT_USAGE2)
+    }
+    if file == "" {
+        return fail2("E2104", "`jet config export` needs a `.jet` file", why3("E2104"), usage, color, verbs.EXIT_USAGE2)
+    }
+    if schema && format_explicit && format != "json" {
+        return fail2("E2104", "`--schema` writes JSON Schema and cannot be combined with `--format {format}`", why3("E2104"), "omit `--format` or pass `--format json` with `--schema`", color, verbs.EXIT_USAGE2)
+    }
+    source: config_export_files.read(file) !! return fail2("E2105", "couldn't read config file `{file}`: {io_error_text(err)}", why3("E2105"), "pass a readable `.jet` config file", color, verbs.EXIT_USER_ERROR2)
+    parent: config_export_files.dirname(file)
+    base_dir: if parent == "" { "." } else { parent }
+    Plan4.InspectB{plan: Plan2.Env{file: file, source: source, base_dir: base_dir, color: color, json: json, export: Val(Spec{name: name, format: format, schema: schema})}}
+}
+
+// Host execution of `jet config export`: checks and evaluates the config
+// file through `JetDriverCompileMode.Comptime`, refusing any type or check
+// error before writing any output.
+host5: fn(file: String, source: String, base_dir: String, name: String?, format: String, schema: Bool, color: Bool, _json: Bool) -> verbs.VerbOutput {
+    parsed: parser.parse_source(source.bytes())
+    ^parse_errors: [foundation.Diagnostic]{}
+    loop diagnostic in parsed.diagnostics {
+        if diagnostic.severity == diagnostic_mod.ERROR { parse_errors.push(diagnostic) }
+    }
+    if parse_errors.len() > 0 {
+        return verbs.VerbOutput{stdout: "", stderr: verbs.report_problems(file, source, parse_errors, color, true), exit_code: verbs.EXIT_USER_ERROR2}
+    }
+    ^expr: ""
+    if jet_config_export_select(parsed.names, file, parsed.program.items, name) == {
+        .Found(_, found_expr) -> { expr = found_expr }
+        .Missing(what, fix) -> {
+            report: diagnostics.diagnostic_from_registry("E2104", None, what, why3("E2104"), fix)
+            return verbs.VerbOutput{stdout: "", stderr: verbs.report_problems("", "", [foundation.Diagnostic]{report}, color, true), exit_code: verbs.EXIT_USAGE2}
+        }
+    }
+    core_sources: if core_sources2(base_dir) == {
+        .Loaded(sources) -> sources
+        .Missing(what, fix) -> {
+            return jet_config_export_failure("E2105", what, why3("E2105"), fix, color)
+        }
+    }
+    wrapped: "{source}\n\n{TYPED_NAME}: #run {{ {expr} }}\n"
+    result: jet_config_compile(wrapped, core_sources, base_dir) !! return jet_config_export_failure("E2105", "couldn't evaluate config file `{file}`: {err:Debug}", why3("E2105"), "check that `{file}` is valid pure Jet", color)
+    ^errors: [foundation.Diagnostic]{}
+    source_len: source.bytes().len()
+    loop diagnostic in result.diagnostics {
+        if diagnostic.severity != diagnostic_mod.ERROR { skip }
+        kept_span: if diagnostic.span == .Val(span) && span.end <= source_len { diagnostic.span.copy() } else { None }
+        errors.push(diagnostics.diagnostic_from_registry(diagnostic.code, kept_span, diagnostic.what, diagnostic.why, diagnostic.fix))
+    }
+    if errors.len() > 0 {
+        return verbs.VerbOutput{stdout: "", stderr: verbs.report_problems(file, source, errors, color, true), exit_code: verbs.EXIT_USER_ERROR2}
+    }
+    if result.internal_problem == .Val(problem) { return ice2(problem) }
+    loop value in result.comptime_values {
+        if value.kind != shared3.ComptimeItemKind.Constant || !foundation.symbol_key_names(value.key, TYPED_NAME) {
+            skip
+        }
+        cfg_it: result.doc_interner.copy() ?? foundation.interner()
+        value_ty: foundation.type_syntax(cfg_it, value.ty)
+        if schema {
+            schema_value: jet_config_export_schema_root(parsed.names, parsed.program.tables, value_ty, parsed.program.items)
+            return verbs.VerbOutput{stdout: "{jet_config_export_pretty_json(schema_value, 0)}\n", stderr: "", exit_code: verbs.EXIT_OK2}
+        }
+        converted: shared3.user_template_ct_value(cfg_it, [foundation.InternerDelta]{}, value.value) ?? return jet_config_export_failure("E2105", "config value in `{file}` has a shape that cannot be exported as data", why3("E2105"), "export a value made of structs, enums, lists, maps, options, or primitives", color)
+        encoded: jet_config_export_ct_value(parsed.names, parsed.program.tables, converted, value_ty, parsed.program.items, format) ?? return jet_config_export_failure("E2105", "config value in `{file}` has a shape that cannot be encoded as {format}", why3("E2105"), "export a value made of structs, enums, lists, maps, options, or primitives", color)
+        if format == {
+            "json" -> return verbs.VerbOutput{stdout: "{jet_config_export_pretty_json(encoded, 0)}\n", stderr: "", exit_code: verbs.EXIT_OK2}
+            "yaml" -> return verbs.VerbOutput{stdout: "{jet_config_export_yaml(encoded, 0)}\n", stderr: "", exit_code: verbs.EXIT_OK2}
+            else -> {}
+        }
+        wire_json: status.json9(encoded)
+        tree: config_export_json.parse(wire_json) !! return jet_config_export_failure("E2105", "couldn't encode config value as {format}: {err.reason}", why3("E2105"), "check that every value is valid data for {format}", color)
+        rendered: config_export_toml.to_string(tree)
+        return verbs.VerbOutput{stdout: "{rendered}\n", stderr: "", exit_code: verbs.EXIT_OK2}
+    }
+    jet_config_export_failure("E2105", "config value in `{file}` produced no build-time value", why3("E2105"), "ensure the exported value is pure and evaluable at compile time", color)
+}
 }

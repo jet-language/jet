@@ -11,20 +11,16 @@ use {
     session_random: core.crypto.random
     session_time: core.time
     core.time.[Stopwatch]
-    jet_foundation.[foundation_json_quote]
+    json: jet_foundation.json
+}
+use {
+    consent
+    session_recording
 }
 
-SESSION_MAX_CLIENT_ID: Int{128}
+MAX_CLIENTS: Int{256}
 
-SESSION_MAX_CLIENTS: Int{256}
-
-SESSION_CLIENT_TTL_MS: Int{160}
-
-SESSION_MAX_RECEIPTS: Int{128}
-
-SESSION_MAX_RETAINED_VIEW_BYTES: Int{2097152}
-
-SESSION_MAX_GAME_CONTROL_FRAME: Int{32}
+MAX_GAME_CONTROL_FRAME: Int{32}
 
 BROWSER_ASSET_WATCH_MAX_FILES: Int{4096}
 
@@ -41,110 +37,9 @@ LiveLineage: struct {
     world_id: String,
 }
 
-LiveValueFact: struct {
-    value_id: String,
-    type_identity: String,
-    disposition: String,
-    reason: String,
-}
-
-LiveReceipt: struct {
-    lineage: LiveLineage,
-    values: [LiveValueFact],
-}
-
-Receipt: struct {
-    kind: String,
-    status: String,
-    before: String,
-    after: String,
-    client: String,
-    output: String,
-    live: LiveReceipt?,
-}
-
-DebuggerSnapshot: struct {
-    state: String,
-    session_id: String,
-    source_id: String,
-    revision: String,
-    tier: String,
-
-    idle: fn() -> DebuggerSnapshot {
-        DebuggerSnapshot{state: "idle", session_id: "", source_id: "", revision: "", tier: ""}
-    }
-}
-
-RetainedView: struct {
-    revision: String,
-    source_id: String,
-    payload: String,
-}
-
-DevtoolsSelectionFact: struct {
-    panel_id: String,
-    item_key: String,
-}
-
-DevtoolsStatusFact: struct {
-    state: JetDevtoolsLifecycleState,
-    diagnostic_code: String?,
-    diagnostic: String?,
-    accepted_revision: String?,
-    last_good_revision: String?,
-    run_target: String?,
-    run_output: String?,
-    test_state: String?,
-}
-
 DevtoolsCommandCapabilities: struct {
     project_rebuild: Bool,
     project_rebuild_reason: String?,
-}
-
-// What a host renders after `cursor`: identity, the retained events, the
-// selection, status and command facts.
-DevtoolsProjection: struct {
-    protocol: String,
-    session_id: String,
-    source_id: String?,
-    build_id: String?,
-    revision: String,
-    world_id: String?,
-    sequence: Int,
-    observed_at: Int,
-    panels: [JetDevtoolsEvent],
-    selection: DevtoolsSelectionFact?,
-    status: DevtoolsStatusFact,
-    command_capabilities: DevtoolsCommandCapabilities,
-    command_receipts: [JetDevtoolsCommandReceipt],
-    reset: Bool,
-    truncation: Bool,
-}
-
-DevtoolsRecordingDivergence: struct {
-    divergent: Bool,
-    reason: String?,
-    identity: SessionRecordingIdentity,
-    expected_sequence: Int?,
-    actual_sequence: Int?,
-    retained_events: Int,
-    dropped_events: Int,
-    truncation: TruncationFacts,
-}
-
-// The recording, its live cursor, named checkpoints and the first envelope
-// sequence it holds.
-ResidentRecordingState: struct {
-    recording: SessionRecording,
-    cursor: ReplayCursor,
-    checkpoints: [String:SessionCheckpoint],
-    first_sequence: Int?,
-
-    new: fn(recording: SessionRecording, first_sequence: Int?) -> ResidentRecordingState {
-        cursor: recording.replay()
-        ResidentRecordingState{recording: recording.copy(), cursor: cursor, checkpoints: [String:SessionCheckpoint]{}, first_sequence: first_sequence.copy()}
-    }
 }
 
 // One regular file under the game's `assets` directory.
@@ -232,9 +127,9 @@ BrowserAssetWatcher: struct {
             if !change.path.starts_with(prefix) { skip }
             logical: change.path.slice(prefix.len()..<change.path.len())
             if logical == "" { skip }
-            events.push("{{\"root\":{{\"id\":\"game\",\"path\":\".\"}},\"logical_path\":{foundation_json_quote("assets/{logical}")},\"kind\":{foundation_json_quote(change.kind)}}}")
+            events.push("{{\"root\":{{\"id\":\"game\",\"path\":\".\"}},\"logical_path\":{json.quote2("assets/{logical}")},\"kind\":{json.quote2(change.kind)}}}")
         }
-        "{{\"protocol\":{foundation_json_quote(JET_DEVTOOLS_PROTOCOL)},\"session_id\":{foundation_json_quote(session_id)},\"started_at_ms\":{session_unix_ms()},\"direction\":\"host_to_runtime\",\"events\":[{events.join(",")}],\"skipped\":{polled.skipped}}}"
+        "{{\"protocol\":{json.quote2(shared.JET_DEVTOOLS_PROTOCOL)},\"session_id\":{json.quote2(session_id)},\"started_at_ms\":{shared.session_unix_ms()},\"direction\":\"host_to_runtime\",\"events\":[{events.join(",")}],\"skipped\":{polled.skipped}}}"
     }
 }
 
@@ -278,6 +173,116 @@ browser_asset_collect: fn(path: String, files: ^[String:BrowserAssetStamp], skip
     loop child in children {
         browser_asset_collect(child, ^files, ^skipped)
         if files.len() >= BROWSER_ASSET_WATCH_MAX_FILES { break }
+    }
+}
+
+shared: module {
+MAX_CLIENT_ID: Int{128}
+
+CLIENT_TTL_MS: Int{160}
+
+MAX_RECEIPTS: Int{128}
+
+MAX_RETAINED_VIEW_BYTES: Int{2097152}
+
+LiveValueFact: struct {
+    value_id: String,
+    type_identity: String,
+    disposition: String,
+    reason: String,
+}
+
+LiveReceipt: struct {
+    lineage: LiveLineage,
+    values: [LiveValueFact],
+}
+
+Receipt: struct {
+    kind: String,
+    status: String,
+    before: String,
+    after: String,
+    client: String,
+    output: String,
+    live: LiveReceipt?,
+}
+
+DebuggerSnapshot: struct {
+    state: String,
+    session_id: String,
+    source_id: String,
+    revision: String,
+    tier: String,
+
+    idle: fn() -> DebuggerSnapshot {
+        DebuggerSnapshot{state: "idle", session_id: "", source_id: "", revision: "", tier: ""}
+    }
+}
+
+RetainedView: struct {
+    revision: String,
+    source_id: String,
+    payload: String,
+}
+
+DevtoolsSelectionFact: struct {
+    panel_id: String,
+    item_key: String,
+}
+
+DevtoolsStatusFact: struct {
+    state: JetDevtoolsLifecycleState,
+    diagnostic_code: String?,
+    diagnostic: String?,
+    accepted_revision: String?,
+    last_good_revision: String?,
+    run_target: String?,
+    run_output: String?,
+    test_state: String?,
+}
+
+// What a host renders after `cursor`: identity, the retained events, the
+// selection, status and command facts.
+DevtoolsProjection: struct {
+    protocol: String,
+    session_id: String,
+    source_id: String?,
+    build_id: String?,
+    revision: String,
+    world_id: String?,
+    sequence: Int,
+    observed_at: Int,
+    panels: [JetDevtoolsEvent],
+    selection: DevtoolsSelectionFact?,
+    status: DevtoolsStatusFact,
+    command_capabilities: DevtoolsCommandCapabilities,
+    command_receipts: [JetDevtoolsCommandReceipt],
+    reset: Bool,
+    truncation: Bool,
+}
+
+DevtoolsRecordingDivergence: struct {
+    divergent: Bool,
+    reason: String?,
+    identity: session_recording.RecordingIdentity,
+    expected_sequence: Int?,
+    actual_sequence: Int?,
+    retained_events: Int,
+    dropped_events: Int,
+    truncation: session_recording.TruncationFacts,
+}
+
+// The recording, its live cursor, named checkpoints and the first envelope
+// sequence it holds.
+ResidentRecordingState: struct {
+    recording: session_recording.SessionRecording,
+    cursor: session_recording.ReplayCursor,
+    checkpoints: [String:session_recording.SessionCheckpoint],
+    first_sequence: Int?,
+
+    new: fn(recording: session_recording.SessionRecording, first_sequence: Int?) -> ResidentRecordingState {
+        cursor: recording.replay()
+        ResidentRecordingState{recording: recording.copy(), cursor: cursor, checkpoints: [String:session_recording.SessionCheckpoint]{}, first_sequence: first_sequence.copy()}
     }
 }
 
@@ -357,7 +362,7 @@ ResidentDevSession: struct {
             last_good_views: [String:RetainedView]{},
             clients: [String:Int]{},
             receipts: [Receipt]{},
-            devtools: JetDevtoolsEnvelope.new(envelope_id, session_unix_ms()),
+            devtools: JetDevtoolsEnvelope.new(envelope_id, shared.session_unix_ms()),
             commands: JetDevtoolsCommandQueue.new(queue_id),
             browser_game_controls: [JetDevtoolsGameControlRequest]{},
             browser_asset_watcher: BrowserAssetWatcher.for_entry(entry),
@@ -367,19 +372,19 @@ ResidentDevSession: struct {
     }
 
     note_client: fn(^self, client: String) {
-        if !session_client_id_is_valid(client) {
+        if !shared.session_client_id_is_valid(client) {
             return
         }
         now: self.clock.elapsed_millis()
         self.expire_clients(now)
-        if !self.clients.has_key(client) && self.clients.len() >= SESSION_MAX_CLIENTS {
+        if !self.clients.has_key(client) && self.clients.len() >= MAX_CLIENTS {
             return
         }
         self.clients[client] = now
     }
 
     drop_client: fn(^self, client: String) {
-        if !session_client_id_is_valid(client) {
+        if !shared.session_client_id_is_valid(client) {
             return
         }
         self.expire_clients(self.clock.elapsed_millis())
@@ -390,7 +395,7 @@ ResidentDevSession: struct {
         ^kept: [String:Int]{}
         loop client in self.clients.keys().to_list() {
             seen: self.clients[client]
-            if now - seen <= SESSION_CLIENT_TTL_MS { kept[client] = seen }
+            if now - seen <= shared.CLIENT_TTL_MS { kept[client] = seen }
         }
         self.clients = kept
     }
@@ -403,9 +408,9 @@ ResidentDevSession: struct {
     // Up to 32 queued browser game controls as one command frame; on a
     // serialization failure every taken control returns to the queue front.
     browser_game_control_frame: fn(^self) -> String Err! {
-        ^frame: JetDevtoolsCommandEnvelope.new("{self.session_id}", session_unix_ms())
+        ^frame: JetDevtoolsCommandEnvelope.new("{self.session_id}", shared.session_unix_ms())
         ^request_ids: [String]{}
-        loop request_ids.len() < SESSION_MAX_GAME_CONTROL_FRAME && self.browser_game_controls.len() > 0 {
+        loop request_ids.len() < MAX_GAME_CONTROL_FRAME && self.browser_game_controls.len() > 0 {
             request: self.browser_game_controls.remove(0, .Slot) ?? break
             request_ids.push("{request.request_id}")
             frame.enqueue_command(JetDevtoolsCommand.GameControl{request: request.move()})!
@@ -463,23 +468,23 @@ ResidentDevSession: struct {
         }
         status: DevtoolsStatusFact{
             state: envelope.lifecycle,
-            diagnostic_code: session_optional_fact(self.diagnostic_code),
-            diagnostic: session_optional_fact(self.diagnostic),
-            accepted_revision: session_optional_fact(self.accepted_revision),
-            last_good_revision: session_optional_fact(self.last_good_revision),
-            run_target: session_optional_fact(self.selected_target_name),
-            run_output: session_optional_fact(self.selected_output_name),
-            test_state: session_optional_fact(self.test_state),
+            diagnostic_code: shared.session_optional_fact(self.diagnostic_code),
+            diagnostic: shared.session_optional_fact(self.diagnostic),
+            accepted_revision: shared.session_optional_fact(self.accepted_revision),
+            last_good_revision: shared.session_optional_fact(self.last_good_revision),
+            run_target: shared.session_optional_fact(self.selected_target_name),
+            run_output: shared.session_optional_fact(self.selected_output_name),
+            test_state: shared.session_optional_fact(self.test_state),
         }
         DevtoolsProjection{
-            protocol: JET_DEVTOOLS_PROTOCOL,
+            protocol: shared.JET_DEVTOOLS_PROTOCOL,
             session_id: self.session_id.copy(),
             source_id: source_id,
             build_id: build_id,
             revision: revision,
             world_id: world_id,
             sequence: envelope.latest_sequence() ?? 0,
-            observed_at: session_unix_ms(),
+            observed_at: shared.session_unix_ms(),
             panels: envelope.events_since(cursor),
             selection: selection,
             status: status,
@@ -499,7 +504,7 @@ ResidentDevSession: struct {
     }
 
     set_live_lineage: fn(^self, source_id: String, build_id: String, revision: String, world_id: String) Err! {
-        if !session_lineage_part(source_id) || !session_lineage_part(build_id) || !session_lineage_part(revision) || !session_lineage_part(world_id) {
+        if !shared.session_lineage_part(source_id) || !shared.session_lineage_part(build_id) || !shared.session_lineage_part(revision) || !shared.session_lineage_part(world_id) {
             return Err("live lineage is incomplete")
         }
         self.live_lineage = Val(LiveLineage{protocol: "jet.live.v2", session_id: self.session_id.copy(), source_id: source_id.copy(), build_id: build_id.copy(), revision: revision.copy(), world_id: world_id.copy()})
@@ -511,12 +516,12 @@ ResidentDevSession: struct {
     capture_facts: fn(self) -> [CaptureSessionFact] { self.capture_fact_list.copy() }
 
     trim_capture_facts: fn(^self) {
-        loop self.capture_fact_list.len() > SESSION_MAX_RECEIPTS {
+        loop self.capture_fact_list.len() > shared.MAX_RECEIPTS {
             _: self.capture_fact_list.remove(0, .Slot)
         }
     }
 
-    validate_capture_identity: fn(self, identity: CaptureIdentity) CaptureSinkError! {
+    validate_capture_identity: fn(self, identity: consent.CaptureIdentity) CaptureSinkError! {
         if !identity.is_exact() { return Err(CaptureSinkError.IncompleteIdentity) }
         if identity.session_id != self.session_id { return Err(CaptureSinkError.SessionMismatch) }
         lineage: self.live_lineage ?? return Err(CaptureSinkError.NoLiveLineage)
@@ -725,10 +730,10 @@ ResidentDevSession: struct {
                     self.validate_devtools_command_admission(command)!
                     if command == .GameControl(_) { game_count += 1 }
                 }
-                if self.commands.command_count() + total - game_count > JET_DEVTOOLS_MAX_COMMANDS {
+                if self.commands.command_count() + total - game_count > shared.JET_DEVTOOLS_MAX_COMMANDS {
                     return Err("jet.devtools.v1 command queue is full")
                 }
-                if self.browser_game_controls.len() + game_count > JET_DEVTOOLS_MAX_COMMANDS {
+                if self.browser_game_controls.len() + game_count > shared.JET_DEVTOOLS_MAX_COMMANDS {
                     return Err("jet.devtools.v1 browser game command queue is full")
                 }
                 loop command in commands.move() {
@@ -756,4 +761,5 @@ ResidentDevSession: struct {
         }
         Ok(count)
     }
+}
 }

@@ -1,0 +1,30 @@
+use time: core.time
+
+#Deadline(60s) work: fn(ready: Sender<Int>, crash: Bool) -> Int TimeoutError! {
+    ready.send(1) !! panic("ready channel closed")
+    if crash { panic("worker failed") }
+    time.sleep(2s)
+    7
+}
+
+observe: fn(crash: Bool) {
+    { sender: ready, receiver: started }: channel<Int>()
+    worker: #Task { work(ready, crash) !! -1 }
+    // Cancel only after the worker has installed its function deadline.
+    _: started.receive() !! panic("worker never started")
+    if !crash { worker.cancel() }
+    if worker.join() == {
+        .Ok(value) -> print("unexpected value {value}")
+        .Err(.DeadlineBlown) -> print("unexpected deadline")
+        .Err(.Canceled) -> print("canceled")
+        .Err(.Panicked(reason)) -> {
+            original: reason.contains("worker failed")
+            print("panic {original}")
+        }
+    }
+}
+
+run: fn() {
+    observe(true)
+    observe(false)
+}

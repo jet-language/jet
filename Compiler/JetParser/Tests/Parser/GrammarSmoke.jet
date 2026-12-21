@@ -1,35 +1,36 @@
 // Ports of the parser smoke tests from the deleted (#6096).
-use jet_foundation.[ParseResult, ast_expr_bool, ast_expr_kind, ast_stmt_kind, ast_stmt_switch, ast_stmt_val]
+use foundation: jet_foundation.common
+use support
 
-grammar_smoke_parsed: fn(source: String) -> ParseResult { parser_test_parsed(source) }
+smoke_parsed: fn(source: String) -> foundation.ParseResult { support.parser_test_parsed(source) }
 
 // A braced subjectless guard table is the `if` dispatch AST with a synthetic
 // `true` subject spanning the statement; as a value it is an `if` expression.
 #Test("parse_subjectless_guard_tables_reuse_if_dispatch") {
-    program: grammar_smoke_parsed("\nrun: fn() {{\n    ready: false\n    stale: true\n    if {{\n        ready -> print(\"ready\")\n        stale -> print(\"stale\")\n    }}\n    label: if {{\n        ready -> \"ready\"\n        stale -> \"stale\"\n        else -> \"waiting\"\n    }}\n    if ready {{ print(label) }}\n}}\n")
+    program: smoke_parsed("\nrun: fn() {{\n    ready: false\n    stale: true\n    if {{\n        ready -> print(\"ready\")\n        stale -> print(\"stale\")\n    }}\n    label: if {{\n        ready -> \"ready\"\n        stale -> \"stale\"\n        else -> \"waiting\"\n    }}\n    if ready {{ print(label) }}\n}}\n")
     tables: program.program.tables
-    run: parser_test_function(program, "run")
+    run: support.parser_test_function(program, "run")
     assert(run.body.len() == 5, "run keeps five statements")
-    assert(ast_stmt_kind(tables, run.body[2]) == .Switch, "braced statement guards must reuse dispatch AST")
-    guard: ast_stmt_switch(tables, run.body[2])
+    assert(foundation.ast_stmt_kind(tables, run.body[2]) == .Switch, "braced statement guards must reuse dispatch AST")
+    guard: foundation.ast_stmt_switch(tables, run.body[2])
     assert(
-        if ast_expr_kind(tables, guard.subject) == .Bool {
-            subject: ast_expr_bool(tables, guard.subject)
+        if foundation.ast_expr_kind(tables, guard.subject) == .Bool {
+            subject: foundation.ast_expr_bool(tables, guard.subject)
             subject.value && subject.span.start == guard.span.start && subject.span.end == guard.span.end
         } else { false },
         "the guard subject is a synthetic `true` over the statement span",
     )
     assert(guard.arms.len() == 2, "two guard arms")
     assert(guard.else_body == None, "statement guard fallback is optional")
-    assert(ast_stmt_kind(tables, run.body[3]) == .Val && ast_expr_kind(tables, ast_stmt_val(tables, run.body[3]).binding.init) == .If, "a value guard table binds an if expression")
-    assert(ast_stmt_kind(tables, run.body[4]) == .Switch, "a plain braced if is a dispatch statement")
+    assert(foundation.ast_stmt_kind(tables, run.body[3]) == .Val && foundation.ast_expr_kind(tables, foundation.ast_stmt_val(tables, run.body[3]).binding.init) == .If, "a value guard table binds an if expression")
+    assert(foundation.ast_stmt_kind(tables, run.body[4]) == .Switch, "a plain braced if is a dispatch statement")
 }
 
 // `[T]` and `[K:V]` are collection types and a list literal item may end at a
 // line boundary; the item ends at the line break.
 #Test("parse_bracket_collection_types_and_semicolon_list_items") {
-    program: grammar_smoke_parsed("\nshell: fn() -> [Dyn] {{\n    return [\n        Dyn.Null\n    ]\n}}\n\nuse_collections: fn(items: [String], counts: [String:Int]) {{}}\n")
-    shell: parser_test_function(program, "shell")
+    program: smoke_parsed("\nshell: fn() -> [Dyn] {{\n    return [\n        Dyn.Null\n    ]\n}}\n\nuse_collections: fn(items: [String], counts: [String:Int]) {{}}\n")
+    shell: support.parser_test_function(program, "shell")
     assert(
         if shell.return_type == {
             .Val(.List(_)) -> true
@@ -37,7 +38,7 @@ grammar_smoke_parsed: fn(source: String) -> ParseResult { parser_test_parsed(sou
         },
         "`[Dyn]` return type is a list",
     )
-    use_collections: parser_test_function(program, "use_collections")
+    use_collections: support.parser_test_function(program, "use_collections")
     assert(use_collections.params.len() == 2, "two parameters")
     assert(
         if use_collections.params[0].ty == {

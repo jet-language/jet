@@ -1,0 +1,427 @@
+// Ownership controls for the Result boxes build_expr.result_ctor builds (BuildExpr.jet
+// result_lends). shared3.result_box2 acquires the payload of every box but a
+// view Result's Ok, so a box lends only when its payload is an actual loan
+// or an allocator view; naming a place someone else owns does not make the
+// box a loan. Each case lowers checked `Ok(...)`/`Err(...)` nodes through
+// shared3.expr2 with stop points on and no stops receipt, so every allocation and
+// clone route polls, and checks the lowered body:
+//
+// - A synthetic IR loan nested twice, `Ok(Ok(borrowed))`, propagates
+//   the loan flag without cloning or dropping the payload. This control
+//   checks propagation only. It does not prove shell cleanup.
+// - The same nesting around an owning parameter, `Ok(Ok(text))`, lends
+//   neither box. The payload is cloned before the inner box is allocated;
+//   the inner allocation's stop edge ends the pending clone alone, the outer
+//   allocation's ends the inner box alone (which owns the clone), and the
+//   straight path ends only the outer box. The ownership verifier accepts
+//   the body, and deleting any of those ends brings back a leak of that slot.
+// - One view Result `Result<view String, String>`: `Ok(slot)`, with `slot`
+//   bound to an allocator view, lends its box and stores the view and its
+//   storage address with no owner gained; `Err(text)` of a named owning
+//   parameter lends nothing and acquires and guards its payload like any
+//   other box.
+use {
+    build_expr: jet_ir.build_expr
+    foundation: jet_foundation.common
+    lint: jet_ir.lint
+    shared3: jet_ir.shared3
+}
+
+// A String parameter named by `local`, read in place: the caller owns it,
+// so the body borrows it as any read parameter is borrowed.
+priv rxloan_text_param: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, local: foundation.TLocal) -> Int {
+    row: shared3.value_type2(^m, p, local.ty) ?? panic("missing String row")
+    param: shared3.new_slot(^b, row, shared3.SlotKind.Param, shared3.intern_name(^m, local.name))
+    b.f.param_moved.push(false)
+    shared3.bind_alias(^b, local, param)
+    param
+}
+
+// Give both nesting controls the same String row and vary the IR loan
+// flag explicitly. A source-level String return view is rejected by sema.
+priv rxloan_text_loan: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, local: foundation.TLocal) -> Int {
+    row: shared3.value_type2(^m, p, local.ty) ?? panic("missing String row")
+    loaned: shared3.fresh_temp(m, ^b, row)
+    _: shared3.emit2(^b.f, shared3.Op2.StackAddress, loaned, m.types[row].size, 8, -1, b.line)
+    b.lent[loaned] = true
+    shared3.bind_alias(^b, local, loaned)
+    loaned
+}
+
+// `Ok(Ok(local))` of type `Result<Result<String, Bool>, Bool>`, lowered
+// through ir_expr: the outer box.
+priv rxloan_nested_ok: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, local: foundation.TLocal) -> Int {
+    span: foundation.Span{start: 0, end: 0}
+    inner_ty: shared3.type_make2(^m, p, foundation.TypeView.Result{ok: foundation.TYPE_ID_STRING, err: foundation.TYPE_ID_BOOL})
+    outer_ty: shared3.type_make2(^m, p, foundation.TypeView.Result{ok: inner_ty, err: foundation.TYPE_ID_BOOL})
+    named: shared3.node2(^m, p, ^b, foundation.TYPE_ID_STRING, foundation.NodeKind.Local{local: local.copy()}, span)
+    inner: shared3.node2(^m, p, ^b, inner_ty, foundation.NodeKind.Ok{value: named}, span)
+    outer: shared3.node2(^m, p, ^b, outer_ty, foundation.NodeKind.Ok{value: inner}, span)
+    shared3.expr2(^m, p, ^b, outer)
+}
+
+// The runtime route calls of `f` whose symbol starts with `prefix`.
+priv rxloan_routes: fn(m: shared3.Module, f: shared3.Function, prefix: String) -> [Int] {
+    ^found: [Int]{}
+    loop at in 0..<f.op.len() {
+        if f.op[at] == .CallRuntime && shared3.name_at(m, f.a[at]).starts_with(prefix) { found.push(at) }
+    }
+    found
+}
+
+// Whether instruction `at` of `f` is a stop poll whose answer the next
+// instruction, an If opening the stop edge, branches on.
+priv rxloan_poll: fn(m: shared3.Module, f: shared3.Function, at: Int) -> Bool {
+    if at < 0 || at + 1 >= f.op.len() || f.op[at] != .Call || f.a[at] < 0 || f.a[at] >= m.functions.len() { return false }
+    shared3.stop_key(shared3.name2(m, m.functions[f.a[at]].key)) && f.op[at + 1] == .If && f.a[at + 1] == f.dst[at]
+}
+
+// The End of the stop edge of the route call at `at` of `f`: the call's
+// poll follows it, and the If on the poll's answer opens the edge at
+// `at + 3`.
+priv rxloan_edge_end: fn(m: shared3.Module, f: shared3.Function, at: Int) -> Int {
+    assert(rxloan_poll(m, f, at + 1), "the route call at {at} polls next")
+    f.c[at + 2]
+}
+
+// Per instruction of `f`, whether it lies in a stop edge (a poll's If
+// through its End). The rest is the straight path.
+priv rxloan_in_edges: fn(m: shared3.Module, f: shared3.Function) -> [Bool] {
+    ^inside: [loop _ in 0..<f.op.len() { false }]
+    loop at in 0..<f.op.len() {
+        if !rxloan_poll(m, f, at) { skip }
+        loop k in (at + 1)..<(f.c[at + 1] + 1) { inside[k] = true }
+    }
+    inside
+}
+
+// The Drops of `slot` among `from..<to` of `f`.
+priv rxloan_drops: fn(f: shared3.Function, slot: Int, from: Int, to: Int) -> Int {
+    ^count: 0
+    loop at in from..<to {
+        if f.op[at] == .Drop && f.a[at] == slot { count += 1 }
+    }
+    count
+}
+
+// The Drops among `from..<to` of `f` of any slot of type row `row`.
+priv rxloan_row_drops: fn(f: shared3.Function, row: Int, from: Int, to: Int) -> Int {
+    ^count: 0
+    loop at in from..<to {
+        if f.op[at] == .Drop && f.a[at] >= 0 && f.slot_type[f.a[at]] == row { count += 1 }
+    }
+    count
+}
+
+// The Drops of `slot` on the straight path of `f`.
+priv rxloan_straight_drops: fn(f: shared3.Function, inside: [Bool], slot: Int) -> Int {
+    ^count: 0
+    loop at in 0..<f.op.len() {
+        if !inside[at] && f.op[at] == .Drop && f.a[at] == slot { count += 1 }
+    }
+    count
+}
+
+// The raw frees (jet_rt_free) of `slot` among `from..<to` of `f`: storage
+// handed back without ending the value it holds.
+priv rxloan_frees: fn(m: shared3.Module, f: shared3.Function, slot: Int, from: Int, to: Int) -> Int {
+    ^count: 0
+    loop at in from..<to {
+        if f.op[at] == .CallRuntime && shared3.name_at(m, f.a[at]) == "jet_rt_free" && f.c[at] >= 1 && f.args[f.b[at]] == slot { count += 1 }
+    }
+    count
+}
+
+// The value slot the first Store at byte `offset` of `boxed` in `f`
+// writes, -1 when none does.
+priv rxloan_stored: fn(f: shared3.Function, boxed: Int, offset: Int) -> Int {
+    loop at in 0..<f.op.len() {
+        if f.op[at] == .Store && f.a[at] == boxed && f.b[at] == offset { return f.c[at] }
+    }
+    -1
+}
+
+// The constant a Const of `f` writes into `slot`, -1 when none does.
+priv rxloan_const: fn(f: shared3.Function, slot: Int) -> Int {
+    loop at in 0..<f.op.len() {
+        if f.op[at] == .Const && f.dst[at] == slot { return f.a[at] }
+    }
+    -1
+}
+
+// Whether `f` copies the bytes of aggregate `source` to byte `offset` of
+// `boxed` (an Offset of the box, then a CopyBytes into it).
+priv rxloan_copied_in: fn(f: shared3.Function, boxed: Int, offset: Int, source: Int) -> Bool {
+    loop at in 0..<f.op.len() {
+        if f.op[at] != .Offset || f.a[at] != boxed || f.b[at] != offset { skip }
+        loop k in (at + 1)..<f.op.len() {
+            if f.op[k] == .CopyBytes && f.a[k] == f.dst[at] && f.b[k] == source { return true }
+        }
+    }
+    false
+}
+
+// The ownership findings of `f`.
+priv rxloan_findings: fn(m: shared3.Module, f: shared3.Function) -> [shared3.Finding] {
+    ^findings: [shared3.Finding]{}
+    shared3.function6(m, shared3.context3(m), f, "ir.build", ^findings)
+    findings
+}
+
+// The ownership findings of `f` once every Drop of `slot` among
+// `from..<to` no longer runs.
+priv rxloan_without_drop: fn(m: shared3.Module, f: shared3.Function, slot: Int, from: Int, to: Int) -> [shared3.Finding] {
+    ^broken: f.copy()
+    loop at in from..<to {
+        if broken.op[at] == .Drop && broken.a[at] == slot { broken.op[at] = shared3.Op2.Nop }
+    }
+    rxloan_findings(m, broken)
+}
+
+// The leak findings that name `slot`.
+priv rxloan_leaks: fn(findings: [shared3.Finding], slot: Int) -> Int {
+    ^count: 0
+    loop finding in findings {
+        if finding.rule == shared3.LEAK && finding.message.contains(" s{slot} ") { count += 1 }
+    }
+    count
+}
+
+#Test("Result ownership control: a synthetic nested loan lends both boxes and never acquires or ends the borrowed payload") {
+    ^m: shared3.module_new()
+    m.stop_points = true
+    m.user_values = true
+    p: shared3.program_standalone()
+    ^b: shared3.builder_new(shared3.function_new(^m, "nest_loan", "test:rxloan.nest_loan", "", "rxloan.jet", 1))
+    local: foundation.user_local("borrowed", foundation.Span{start: 0, end: 0}, foundation.TYPE_ID_STRING)
+    loaned: rxloan_text_loan(^m, p, ^b, local)
+    outer: rxloan_nested_ok(^m, p, ^b, local)
+    assert_eq(b.error, "")
+    assert_eq(b.failures.len(), 0)
+    row: b.f.slot_type[loaned]
+
+    // The borrowed bytes go into the inner box as they are: no clone.
+    assert_eq(rxloan_routes(m, b.f, "jet_rt_string_clone_into").len(), 0)
+    allocs: rxloan_routes(m, b.f, "jet_rt_alloc")
+    assert_eq(allocs.len(), 2)
+    inner: b.f.dst[allocs[0]]
+    assert_eq(b.f.dst[allocs[1]], outer)
+    assert(rxloan_copied_in(b.f, inner, 8, loaned), "the inner box holds the borrowed payload's bytes")
+    assert_eq(rxloan_stored(b.f, outer, 8), inner)
+
+    // The loan reaches through both levels: the inner box holds a loan, and
+    // the outer box holds a lent box.
+    assert(shared3.lent2(b, inner), "Ok of a borrowed payload lends its box")
+    assert(shared3.lent2(b, outer), "Ok of a lent box lends its box")
+
+    // No stop edge ends what the body does not own: neither allocation's
+    // edge drops the loan, a String, or the lent inner box.
+    loop at in allocs {
+        edge_end: rxloan_edge_end(m, b.f, at)
+        assert(rxloan_drops(b.f, loaned, at + 3, edge_end) == 0, "the stop edge at {at} leaves the loan s{loaned} alone")
+        assert(rxloan_row_drops(b.f, row, at + 3, edge_end) == 0, "the stop edge at {at} ends no String")
+        assert(rxloan_drops(b.f, inner, at + 3, edge_end) == 0, "the stop edge at {at} leaves the lent inner box s{inner} alone")
+        assert(rxloan_drops(b.f, outer, at + 3, edge_end) == 0, "the stop edge at {at} has no outer box s{outer} to end")
+    }
+    assert_eq(rxloan_drops(b.f, loaned, 0, b.f.op.len()), 0)
+}
+
+#Test("Result ownership control: a named owning payload lends neither nested box, and each stop edge ends only what exists") {
+    ^m: shared3.module_new()
+    m.stop_points = true
+    m.user_values = true
+    p: shared3.program_standalone()
+    ^b: shared3.builder_new(shared3.function_new(^m, "nest_own", "test:rxloan.nest_own", "", "rxloan.jet", 1))
+    local: foundation.user_local("text", foundation.Span{start: 0, end: 0}, foundation.TYPE_ID_STRING)
+    text: rxloan_text_param(^m, p, ^b, local)
+    outer: rxloan_nested_ok(^m, p, ^b, local)
+    assert_eq(b.error, "")
+    assert_eq(b.failures.len(), 0)
+    row: b.f.slot_type[text]
+
+    // The payload is acquired (a clone of the parameter written into a
+    // fresh cell) before the inner box is allocated; the inner box holds
+    // the clone, the outer box the inner box.
+    clones: rxloan_routes(m, b.f, "jet_rt_string_clone_into")
+    assert_eq(clones.len(), 1)
+    clone: b.f.args[b.f.b[clones[0]]]
+    assert_eq(b.f.args[b.f.b[clones[0]] + 1], text)
+    allocs: rxloan_routes(m, b.f, "jet_rt_alloc")
+    assert_eq(allocs.len(), 2)
+    inner: b.f.dst[allocs[0]]
+    assert_eq(b.f.dst[allocs[1]], outer)
+    assert(clones[0] < allocs[0], "the payload is acquired before its box is allocated")
+    assert(rxloan_copied_in(b.f, inner, 8, clone), "the inner box holds the clone")
+    assert_eq(rxloan_stored(b.f, outer, 8), inner)
+
+    // Naming a place the caller owns does not make either box a loan.
+    assert(!shared3.lent2(b, inner), "Ok of a named owning payload owns its box")
+    assert(!shared3.lent2(b, outer), "Ok of an owned box owns its box")
+    assert(b.fresh[outer], "the outer box is a fresh value its holder must end")
+
+    // The clone's own stop check may find no clone made.
+    clone_end: rxloan_edge_end(m, b.f, clones[0])
+    assert_eq(rxloan_drops(b.f, clone, clones[0] + 3, clone_end), 0)
+    // A stop at the inner allocation made no inner box: it ends the pending
+    // clone alone.
+    inner_end: rxloan_edge_end(m, b.f, allocs[0])
+    assert_eq(rxloan_drops(b.f, clone, allocs[0] + 3, inner_end), 1)
+    assert_eq(rxloan_drops(b.f, inner, allocs[0] + 3, inner_end), 0)
+    // A stop at the outer allocation made no outer box: it ends the payload,
+    // the inner box, once by its drop (which ends the clone it holds), never
+    // the clone apart from it, never the inner box's storage raw.
+    outer_end: rxloan_edge_end(m, b.f, allocs[1])
+    assert_eq(rxloan_drops(b.f, inner, allocs[1] + 3, outer_end), 1)
+    assert_eq(rxloan_drops(b.f, outer, allocs[1] + 3, outer_end), 0)
+    assert_eq(rxloan_row_drops(b.f, row, allocs[1] + 3, outer_end), 0)
+    assert_eq(rxloan_frees(m, b.f, inner, allocs[1] + 3, outer_end), 0)
+
+    // The straight path ends the outer box alone, which ends both payloads.
+    shared3.release3(m, ^b, outer)
+    _: shared3.emit2(^b.f, shared3.Op2.Return, -1, -1, -1, -1, b.line)
+    inside: rxloan_in_edges(m, b.f)
+    assert_eq(rxloan_straight_drops(b.f, inside, outer), 1)
+    assert_eq(rxloan_straight_drops(b.f, inside, inner), 0)
+    assert_eq(rxloan_straight_drops(b.f, inside, clone), 0)
+    assert_eq(rxloan_drops(b.f, text, 0, b.f.op.len()), 0)
+
+    findings: rxloan_findings(m, b.f)
+    assert(findings.len() == 0, "ownership after lowering: {lint.text2(findings)}")
+
+    // Controls: the verifier tracks each owner apart. Without the inner
+    // allocation edge's drop the clone leaks, without the outer allocation
+    // edge's drop the inner box leaks, and without the straight drop the
+    // outer box leaks.
+    assert(rxloan_leaks(rxloan_without_drop(m, b.f, clone, allocs[0] + 3, inner_end), clone) >= 1, "the inner allocation's edge without its clone drop must leak s{clone}")
+    assert(rxloan_leaks(rxloan_without_drop(m, b.f, inner, allocs[1] + 3, outer_end), inner) >= 1, "the outer allocation's edge without its payload drop must leak s{inner}")
+    assert(rxloan_leaks(rxloan_without_drop(m, b.f, outer, outer_end + 1, b.f.op.len()), outer) >= 1, "the straight path without its outer box drop must leak s{outer}")
+}
+
+#Test("Result ownership control: an allocator-view Ok lends its box while a named Err of the same Result owns its payload") {
+    ^m: shared3.module_new()
+    m.stop_points = true
+    m.user_values = true
+    p: shared3.program_standalone()
+    span: foundation.Span{start: 0, end: 0}
+    view_ty: shared3.type_make2(^m, p, foundation.TypeView.Tagged{marker: foundation.TagMarker.Internal{internal_tag: foundation.InternalTag.AllocatorView}, inner: foundation.TYPE_ID_STRING})
+    carrier: shared3.type_make2(^m, p, foundation.TypeView.Result{ok: view_ty, err: foundation.TYPE_ID_STRING})
+    assert(shared3.view_result(m, p, carrier), "a Result whose Ok is an allocator view is a view Result")
+    tail: shared3.view_result_tail(^m, p, carrier)
+    row: shared3.value_type2(^m, p, view_ty) ?? panic("missing view row")
+
+    // `Ok(slot)`, `slot` bound to a view of storage an allocator keeps.
+    ^b: shared3.builder_new(shared3.function_new(^m, "view_ok", "test:rxloan.view_ok", "", "rxloan.jet", 1))
+    storage: shared3.new_slot(^b, shared3.pointer_row2(^m), shared3.SlotKind.Param, shared3.intern_name(^m, "storage"))
+    b.f.param_moved.push(false)
+    view: shared3.allocator_view(m, ^b, storage, row)
+    b.fresh[view] = false
+    view_local: foundation.user_local("slot", span, view_ty)
+    assert(shared3.bind_view(m, ^b, view_local, view), "the view binds as an alias of its storage")
+    viewed: shared3.node2(^m, p, ^b, view_ty, foundation.NodeKind.Local{local: view_local}, span)
+    ok_node: shared3.node2(^m, p, ^b, carrier, foundation.NodeKind.Ok{value: viewed}, span)
+    ok_box: shared3.expr2(^m, p, ^b, ok_node)
+    assert_eq(b.error, "")
+    assert_eq(b.failures.len(), 0)
+    assert(shared3.lent2(b, ok_box), "a view Ok of a named view lends its box")
+    // The view is held with no owner: no clone, no guard on the box's own
+    // stop edge, no end of the view anywhere.
+    assert_eq(rxloan_routes(m, b.f, "jet_rt_string_clone_into").len(), 0)
+    ok_allocs: rxloan_routes(m, b.f, "jet_rt_alloc")
+    assert_eq(ok_allocs.len(), 1)
+    assert_eq(b.f.dst[ok_allocs[0]], ok_box)
+    ok_end: rxloan_edge_end(m, b.f, ok_allocs[0])
+    assert_eq(rxloan_row_drops(b.f, row, ok_allocs[0] + 3, ok_end), 0)
+    assert_eq(rxloan_drops(b.f, view, 0, b.f.op.len()), 0)
+    // The box keeps the Ok selector, the view's bytes, and the storage's
+    // address past the widest payload; the view still names that storage.
+    assert_eq(rxloan_const(b.f, rxloan_stored(b.f, ok_box, 0)), 1)
+    assert(rxloan_copied_in(b.f, ok_box, 8, view), "the box holds the view's bytes")
+    assert_eq(rxloan_stored(b.f, ok_box, tail), storage)
+    assert_eq(b.views.get(view) ?? -1, storage)
+
+    // `Err(text)` of the same Result, `text` a parameter the caller owns.
+    ^e: shared3.builder_new(shared3.function_new(^m, "named_err", "test:rxloan.named_err", "", "rxloan.jet", 1))
+    text_local: foundation.user_local("text", span, foundation.TYPE_ID_STRING)
+    text: rxloan_text_param(^m, p, ^e, text_local)
+    named: shared3.node2(^m, p, ^e, foundation.TYPE_ID_STRING, foundation.NodeKind.Local{local: text_local}, span)
+    err_node: shared3.node2(^m, p, ^e, carrier, foundation.NodeKind.Err{value: named}, span)
+    err_box: shared3.expr2(^m, p, ^e, err_node)
+    assert_eq(e.error, "")
+    assert_eq(e.failures.len(), 0)
+    assert(!shared3.lent2(e, err_box), "Err of a named owning payload owns its box, view Result or not")
+    clones: rxloan_routes(m, e.f, "jet_rt_string_clone_into")
+    assert_eq(clones.len(), 1)
+    clone: e.f.args[e.f.b[clones[0]]]
+    assert_eq(e.f.args[e.f.b[clones[0]] + 1], text)
+    err_allocs: rxloan_routes(m, e.f, "jet_rt_alloc")
+    assert_eq(err_allocs.len(), 1)
+    assert_eq(e.f.dst[err_allocs[0]], err_box)
+    assert(clones[0] < err_allocs[0], "the Err payload is acquired before its box is allocated")
+    // A stop at the box's allocation ends the pending clone alone.
+    clone_end: rxloan_edge_end(m, e.f, clones[0])
+    assert_eq(rxloan_drops(e.f, clone, clones[0] + 3, clone_end), 0)
+    err_end: rxloan_edge_end(m, e.f, err_allocs[0])
+    assert_eq(rxloan_drops(e.f, clone, err_allocs[0] + 3, err_end), 1)
+    assert_eq(rxloan_drops(e.f, err_box, err_allocs[0] + 3, err_end), 0)
+    // The Err box keeps the Err selector, the clone, and a 0 storage address.
+    assert_eq(rxloan_const(e.f, rxloan_stored(e.f, err_box, 0)), 0)
+    assert(rxloan_copied_in(e.f, err_box, 8, clone), "the Err box holds the clone")
+    assert_eq(rxloan_const(e.f, rxloan_stored(e.f, err_box, tail)), 0)
+
+    shared3.release3(m, ^e, err_box)
+    _: shared3.emit2(^e.f, shared3.Op2.Return, -1, -1, -1, -1, e.line)
+    inside: rxloan_in_edges(m, e.f)
+    assert_eq(rxloan_straight_drops(e.f, inside, err_box), 1)
+    assert_eq(rxloan_straight_drops(e.f, inside, clone), 0)
+    findings: rxloan_findings(m, e.f)
+    assert(findings.len() == 0, "ownership of the Err after lowering: {lint.text2(findings)}")
+    assert(rxloan_leaks(rxloan_without_drop(m, e.f, clone, err_allocs[0] + 3, err_end), clone) >= 1, "the Err allocation's edge without its clone drop must leak s{clone}")
+}
+
+#Test("Result ownership control: a direct return owns the clone of a read parameter") {
+    ^m: shared3.module_new()
+    m.stop_points = true
+    m.user_values = true
+    p: shared3.program_standalone()
+    ^b: shared3.builder_new(shared3.function_new(^m, "direct", "test:rxloan.direct", "", "rxloan.jet", 1))
+    span: foundation.Span{start: 0, end: 0}
+    local: foundation.user_local("text", span, foundation.TYPE_ID_STRING)
+    text: rxloan_text_param(^m, p, ^b, local)
+    carrier: shared3.type_make2(^m, p, foundation.TypeView.Result{ok: foundation.TYPE_ID_STRING, err: foundation.TYPE_ID_BOOL})
+    b.ret = carrier
+    b.f.result = shared3.value_type2(^m, p, carrier) ?? panic("missing result row")
+    named: shared3.node2(^m, p, ^b, local.ty, foundation.NodeKind.Local{local: local.copy()}, span)
+    wrapped: shared3.node2(^m, p, ^b, carrier, foundation.NodeKind.Ok{value: named}, span)
+    build_expr.return2(^m, p, ^b, Val(wrapped), span)
+    assert_eq(b.error, "")
+    assert_eq(b.failures.len(), 0)
+    clones: rxloan_routes(m, b.f, "jet_rt_string_clone_into")
+    assert_eq(clones.len(), 1)
+    assert_eq(b.f.args[b.f.b[clones[0]] + 1], text)
+    allocs: rxloan_routes(m, b.f, "jet_rt_alloc")
+    assert_eq(allocs.len(), 1)
+    boxed: b.f.dst[allocs[0]]
+    assert(rxloan_copied_in(b.f, boxed, 8, b.f.args[b.f.b[clones[0]]]), "the returned box holds the parameter's clone")
+    assert(!shared3.lent2(b, boxed), "the direct return owns its Result box")
+}
+
+#Test("Result ownership control: unfinished boxes of equal width consume their own row on stop") {
+    ^m: shared3.module_new()
+    m.stop_points = true
+    m.user_values = true
+    p: shared3.program_standalone()
+    ^b: shared3.builder_new(shared3.function_new(^m, "unfinished", "test:rxloan.unfinished", "", "rxloan.jet", 1))
+    left: shared3.type_make2(^m, p, foundation.TypeView.Result{ok: foundation.TYPE_ID_STRING, err: foundation.TYPE_ID_BOOL})
+    right: shared3.type_make2(^m, p, foundation.TypeView.Result{ok: foundation.TYPE_ID_BOOL, err: foundation.TYPE_ID_STRING})
+    first: shared3.value_type2(^m, p, left) ?? panic("missing first Result row")
+    second: shared3.value_type2(^m, p, right) ?? panic("missing second Result row")
+    width: shared3.box_bytes2(^m, p, first)
+    other_width: shared3.box_bytes2(^m, p, second)
+    assert(first != second && width == other_width)
+    one: shared3.box_free_helper(^m, p, ^b, first)
+    two: shared3.box_free_helper(^m, p, ^b, second)
+    again: shared3.box_free_helper(^m, p, ^b, first)
+    assert(one >= 0 && two >= 0 && one != two && again == one)
+    assert(m.functions[one].slot_type[0] == first && m.functions[one].param_moved[0])
+    assert(m.functions[two].slot_type[0] == second && m.functions[two].param_moved[0])
+}

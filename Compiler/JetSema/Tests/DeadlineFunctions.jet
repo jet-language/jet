@@ -1,0 +1,25 @@
+use {
+    shared5: jet_cli.shared5
+    shared4: jet_driver.shared4
+    diagnostic_mod: jet_foundation.diagnostic
+}
+use verbs: jet_driver.verbs
+
+#Test("function deadlines require a failure route for TimeoutError") {
+    file: "Compiler/JetSema/Tests/Fixtures/DeadlineFunctions.fixture/DeadlineFunctions.jet"
+    checked: shared5.compile_file(file, false, None, shared4.CompileMode.Program)!
+    ^codes: [String]{}
+    if checked == {
+        .Refused(refusal) -> { panic("{file}: {refusal.stderr}") }
+        .Compiled(result, snapshot) -> {
+            if result.internal_problem != None { panic("{file}: internal compiler failure") }
+            loop diagnostic in verbs.present_diagnostics(result.diagnostics, snapshot, result.generated_source_files) {
+                if diagnostic.severity != diagnostic_mod.ERROR { skip }
+                assert(diagnostic.what.contains("TimeoutError"), diagnostic.what)
+                codes.push(diagnostic.code.move())
+            }
+        }
+    }
+    assert_eq(codes.len(), 2)
+    assert(codes.contains("E2429") && codes.contains("E2404"), codes.join(", "))
+}

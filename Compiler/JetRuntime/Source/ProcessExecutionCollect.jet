@@ -47,18 +47,18 @@ process_execution_sigint_enter: fn(child: I64) -> I64 {
     if (sync_load(sigint) == I64{0}) {
         saved: wrapping(sigint + I64{16})
         probe: wrapping(sigint + I64{64})
-        if (host_sys_rt_sigaction(I64{2}, I64{-1}, I64{0}, I64{0}, I64{0}, probe) < I64{0} || sync_load(probe) != I64{0}) {
+        if (host_sys_rt_sigaction(I64{2}, HostSysHandler{entry: I64{-1}}, I64{0}, I64{0}, I64{0}, probe, HOST_SYS_PROGRAM) < I64{0} || sync_load(probe) != I64{0}) {
             sync_mutex_unlock(wrapping(state + I64{16}))
             return I64{-1}
         }
         before: sync_load(state)
         sync_store(wrapping(sigint + I64{48}), before)
-        if (host_sys_rt_sigaction(I64{2}, rt_process_signal_mark_address(), I64{469762048}, rt_process_signal_restore_address(), I64{0}, saved) < I64{0}) {
+        if (host_sys_rt_sigaction(I64{2}, HostSysHandler{entry: rt_process_signal_mark_address()}, I64{469762048}, rt_process_signal_restore_address(), I64{0}, saved, HOST_SYS_PROGRAM) < I64{0}) {
             sync_mutex_unlock(wrapping(state + I64{16}))
             return I64{-1}
         }
         if (sync_load(saved) != I64{0}) {
-            ^_: host_sys_rt_sigaction(I64{2}, sync_load(saved), sync_load(wrapping(saved + I64{8})), sync_load(wrapping(saved + I64{16})), sync_load(wrapping(saved + I64{24})), I64{0})
+            ^_: host_sys_rt_sigaction(I64{2}, HostSysHandler{entry: sync_load(saved)}, sync_load(wrapping(saved + I64{8})), sync_load(wrapping(saved + I64{16})), sync_load(wrapping(saved + I64{24})), I64{0}, HOST_SYS_PROGRAM)
             sync_mutex_unlock(wrapping(state + I64{16}))
             return I64{-1}
         }
@@ -94,8 +94,8 @@ process_execution_sigint_leave: fn(seen: I64) -> Bool {
         if (was_installed && sync_load(wrapping(state + I64{8})) == I64{0}) {
             probe: wrapping(sigint + I64{64})
             saved: wrapping(sigint + I64{16})
-            if (host_sys_rt_sigaction(I64{2}, I64{-1}, I64{0}, I64{0}, I64{0}, probe) >= I64{0} && sync_load(probe) == rt_process_signal_mark_address()) {
-                ^_: host_sys_rt_sigaction(I64{2}, sync_load(saved), sync_load(wrapping(saved + I64{8})), sync_load(wrapping(saved + I64{16})), sync_load(wrapping(saved + I64{24})), I64{0})
+            if (host_sys_rt_sigaction(I64{2}, HostSysHandler{entry: I64{-1}}, I64{0}, I64{0}, I64{0}, probe, HOST_SYS_PROGRAM) >= I64{0} && sync_load(probe) == rt_process_signal_mark_address()) {
+                ^_: host_sys_rt_sigaction(I64{2}, HostSysHandler{entry: sync_load(saved)}, sync_load(wrapping(saved + I64{8})), sync_load(wrapping(saved + I64{16})), sync_load(wrapping(saved + I64{24})), I64{0}, HOST_SYS_PROGRAM)
                 sync_store(state, sync_load(wrapping(sigint + I64{48})))
                 reraise = interrupted
             }
@@ -114,7 +114,7 @@ process_execution_first_error: fn(child: I64, operation: I64, path: I64, cause: 
 }
 
 process_execution_sweep: fn(child: I64) {
-    result: host_sys_kill(-fd_word(process_execution_native(child), I64{8}), I64{9})
+    result: host_sys_call_kill(-fd_word(process_execution_native(child), I64{8}), I64{9}, HOST_SYS_PROGRAM)
     if (result < I64{0} && result != I64{-3}) {
         process_execution_first_error(child, HOST_IO_OP_CLOSE, rt_static_text("process"), host_errno_cause(-result))
     }
@@ -245,7 +245,7 @@ process_execution_capture: fn(child: I64, native: I64, stream: I64, scratch: I64
     spec: fd_word(child, I64{24})
     limit: fd_word(spec, PROCESS_SPEC_OUTPUT_LIMIT)
     loop {
-        count: host_sys_read(number, scratch, I64{8192})
+        count: host_sys_call_read(HostSysFd{number: number}, HostSysBuffer{address: scratch, length: I64{8192}}, HOST_SYS_PROGRAM)
         if (count == I64{-4}) { skip }
         if (count == I64{-11}) { return false }
         if (count < I64{0} && !(offset == I64{56} && count == I64{-5})) {
@@ -293,8 +293,8 @@ process_execution_capture: fn(child: I64, native: I64, stream: I64, scratch: I64
     loop stream <= (I64{2}) {
         number: fd_word(native, spawn_stream_offset(native, stream))
         if (number >= I64{0}) {
-            flags: host_sys_fcntl(number, I64{3}, I64{0})
-            result: if (flags < I64{0}) { flags } else { host_sys_fcntl(number, I64{4}, flags | I64{2048}) }
+            flags: host_sys_call_fcntl(HostSysFd{number: number}, I64{3}, I64{0}, HOST_SYS_PROGRAM)
+            result: if (flags < I64{0}) { flags } else { host_sys_call_fcntl(HostSysFd{number: number}, I64{4}, flags | I64{2048}, HOST_SYS_PROGRAM) }
             if (result < I64{0}) {
                 process_execution_first_error(child, HOST_IO_OP_READ, if (stream == I64{1}) { rt_static_text("process stdout") } else { rt_static_text("process stderr") }, host_errno_cause(-result))
                 process_execution_stop(child)
@@ -329,7 +329,7 @@ process_execution_capture: fn(child: I64, native: I64, stream: I64, scratch: I64
                     pending_sigint: sync_load(sigint_state)
                     if (pending_sigint > sigint_seen) {
                         sigint_seen = pending_sigint
-                        ^_: host_sys_kill(-fd_word(native, I64{8}), I64{2})
+                        ^_: host_sys_call_kill(-fd_word(native, I64{8}), I64{2}, HOST_SYS_PROGRAM)
                     }
                 }
             }
@@ -443,7 +443,7 @@ process_execution_idle: fn(child: I64, native: I64, pidfd: I64, exited: Bool, ou
         watching_sigint -> I64{10}
         else -> I64{50}
     }
-    ^_: host_sys_poll(fds, count, wait_ms)
+    ^_: host_sys_call_poll(HostSysArray{address: fds, count: count}, wait_ms)
 }
 
 process_execution_wait: fn(child: I64, ok: I64, failure: I64) -> I64 {
@@ -479,7 +479,7 @@ process_execution_wait: fn(child: I64, ok: I64, failure: I64) -> I64 {
             process_execution_stop(child)
             process_execution_await_cleanup(child)
             reraise: process_execution_sigint_leave(sigint_seen)
-            if reraise { ^_: host_sys_tgkill(host_sys_getpid(), host_sys_gettid(), I64{2}) }
+            if reraise { ^_: host_sys_tgkill(host_sys_getpid(HOST_SYS_PROGRAM), host_sys_gettid(HOST_SYS_PROGRAM), I64{2}, HOST_SYS_PROGRAM) }
             return I64{0}
         }
     }
@@ -487,7 +487,7 @@ process_execution_wait: fn(child: I64, ok: I64, failure: I64) -> I64 {
     // Detached spawn/drop does not sweep descendants. Explicit wait does.
     if (sync_load(wrapping(child + I64{120})) & I64{8} == I64{0}) { process_execution_sweep(child) }
     reraise: process_execution_sigint_leave(sigint_seen)
-    if reraise { ^_: host_sys_tgkill(host_sys_getpid(), host_sys_gettid(), I64{2}) }
+    if reraise { ^_: host_sys_tgkill(host_sys_getpid(HOST_SYS_PROGRAM), host_sys_gettid(HOST_SYS_PROGRAM), I64{2}, HOST_SYS_PROGRAM) }
     sync_mutex_lock(child)
     error: fd_word(child, I64{56})
     if (error != I64{0}) {
@@ -533,7 +533,7 @@ process_execution_signal: fn(child: I64, signal: I64, failure: I64) -> I64 {
     native: process_execution_native(child)
     if (sync_load(wrapping(child + I64{120})) & I64{2} != I64{0}) { return I64{1} }
     if (fd_word(native, I64{16}) == I64{1}) { return I64{1} }
-    result: host_sys_kill(-fd_word(native, I64{8}), signal)
+    result: host_sys_call_kill(-fd_word(native, I64{8}), signal, HOST_SYS_PROGRAM)
     // ESRCH: the group has nobody left to signal, because the child already
     // exited and was reaped. Signaling a finished child succeeds.
     if (result == I64{-3}) { return I64{1} }
@@ -712,7 +712,7 @@ process_stdin_write_bytes: fn(stdin: I64, data_value: I64, length: I64, error_va
     ^offset: I64{0}
     ^failure: I64{0}
     loop offset < length {
-        written: host_sys_write(native, wrapping(data_value + offset), length - offset)
+        written: host_sys_call_write(HostSysFd{number: native}, HostSysBytes{address: wrapping(data_value + offset), length: length - offset}, HOST_SYS_PROGRAM)
         if (written == I64{-4}) { skip }
         if (written == I64{0}) {
             failure = I64{32}
@@ -736,8 +736,8 @@ process_stdin_write_bytes: fn(stdin: I64, data_value: I64, length: I64, error_va
     if (packed == I64{-9}) { return process_stdin_closed(failure) }
     if (packed < I64{0}) { return process_stdin_failure(-packed, failure) }
     native: packed & I64{4294967295}
-    ^written: host_sys_write(native, data_value, length)
-    loop written == (I64{-4}) { written = host_sys_write(native, data_value, length) }
+    ^written: host_sys_call_write(HostSysFd{number: native}, HostSysBytes{address: data_value, length: length}, HOST_SYS_PROGRAM)
+    loop written == (I64{-4}) { written = host_sys_call_write(HostSysFd{number: native}, HostSysBytes{address: data_value, length: length}, HOST_SYS_PROGRAM) }
     spawn_close(native)
     if (written < I64{0}) { return process_stdin_failure(-written, failure) }
     rt_text_store(ok, jet_int_owned_from_i64(written))

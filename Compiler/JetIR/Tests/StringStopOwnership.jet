@@ -1,0 +1,186 @@
+// Stop-edge ownership of the fresh String operands handed to a polled
+// runtime call. The String query fast path (`name.ends_with(".{trait}")`)
+// and the String `split` (`pattern.slice(1, n).split("/")`) each take a
+// receiver and one argument, either of which may be a built text; both
+// release them after the call's stop check. A fresh operand therefore ends
+// on every stop edge from its construction through that call: its own
+// building, the building of a later operand (the receiver is built first),
+// and the call's own poll. Each case lowers the checked node through ir_expr
+// with stop points on; a borrowed literal operand is the control, and
+// deleting one such edge drop from the lowered body must bring back exactly
+// one leak of that operand at that edge's return.
+use {
+    body: jet_foundation.body
+    shared3: jet_ir.shared3
+}
+use foundation: jet_foundation.common
+
+// A String operand node: `"{prefix}{name}"`, a text built at run time
+// (fresh), or the static literal `"{prefix}Show"` (borrowed).
+string_stop_text: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, prefix: ^^String, fresh: Bool) -> Int {
+    span: foundation.Span{start: 0, end: 0}
+    if !fresh {
+        return shared3.node2(^m, p, ^b, foundation.TYPE_ID_STRING, foundation.NodeKind.StrLit{parts: [body.StrPart2]{body.StrPart2.Literal{text: "{prefix}Show"}}}, span)
+    }
+    name: shared3.node2(^m, p, ^b, foundation.TYPE_ID_STRING, foundation.NodeKind.StrLit{parts: [body.StrPart2]{body.StrPart2.Literal{text: "Show"}}}, span)
+    shared3.node2(^m, p, ^b, foundation.TYPE_ID_STRING, foundation.NodeKind.StrLit{parts: [body.StrPart2]{body.StrPart2.Literal{text: prefix}, body.StrPart2.Interpolation{value: name, debug: false}}}, span)
+}
+
+// The drops of `slot` among instructions `from..<to` of `f`.
+string_stop_drops: fn(f: shared3.Function, slot: Int, from: Int, to: Int) -> Int {
+    ^count: 0
+    loop at in from..<to {
+        if f.op[at] == .Drop && f.a[at] == slot { count += 1 }
+    }
+    count
+}
+
+// The first instruction of `f` that writes `slot`, -1 when none does.
+string_stop_born: fn(f: shared3.Function, slot: Int) -> Int {
+    loop at in 0..<f.op.len() {
+        if f.dst[at] == slot { return at }
+    }
+    -1
+}
+
+// Whether instruction `at` of `f` is a stop poll whose answer the next
+// instruction, an If opening the stop edge, branches on.
+string_stop_poll: fn(m: shared3.Module, f: shared3.Function, at: Int) -> Bool {
+    if f.op[at] != .Call || f.a[at] < 0 || f.a[at] >= m.functions.len() || at + 1 >= f.op.len() { return false }
+    shared3.name2(m, m.functions[f.a[at]].key) == shared3.STOP_POLL_KEY && f.op[at + 1] == .If && f.a[at + 1] == f.dst[at]
+}
+
+// The ownership findings of `f` once every drop of `slot` among
+// instructions `from..<to` is removed.
+string_stop_without_drop: fn(m: shared3.Module, f: shared3.Function, slot: Int, from: Int, to: Int) -> [shared3.Finding] {
+    ^broken: f.copy()
+    loop at in from..<to {
+        if broken.op[at] == .Drop && broken.a[at] == slot { broken.op[at] = shared3.Op2.Nop }
+    }
+    context: shared3.context3(m)
+    ^missing: [shared3.Finding]{}
+    shared3.function6(m, context, broken, "ir.build", ^missing)
+    missing
+}
+
+#Test("a fresh String operand of a polled ends_with or split is dropped on every stop edge through that call") {
+    loop splitting in ([Bool]{false, true}) {
+        loop fresh_receiver in ([Bool]{false, true}) {
+            loop fresh_argument in ([Bool]{false, true}) {
+                ^m: shared3.module_new()
+                m.stop_points = true
+                m.user_values = true
+                p: shared3.program_standalone()
+                ^b: shared3.builder_new(shared3.function_new(^m, "run", "test:string_stop.run", "", "string_stop.jet", 1))
+                span: foundation.Span{start: 0, end: 0}
+                // ends_with: the receiver queried with the argument; split:
+                // the receiver is the source, cut at the argument separator.
+                receiver_node: string_stop_text(^m, p, ^b, "core.", fresh_receiver)
+                argument_node: string_stop_text(^m, p, ^b, ".", fresh_argument)
+                node: if splitting {
+                    iter: shared3.type_make2(^m, p, foundation.TypeView.Apply{name: "Iter", args: [foundation.TypeID]{foundation.TYPE_ID_STRING}})
+                    shared3.node2(^m, p, ^b, iter, foundation.NodeKind.BuiltinMethod{receiver: receiver_node, operation: foundation.TBuiltinOp.Split, args: [Int]{argument_node}}, span)
+                } else {
+                    shared3.node2(^m, p, ^b, foundation.TYPE_ID_BOOL, foundation.NodeKind.BuiltinMethod{receiver: receiver_node, operation: foundation.TBuiltinOp.EndsWith, args: [Int]{argument_node}}, span)
+                }
+                value: shared3.expr2(^m, p, ^b, node)
+                assert_eq(b.error, "")
+                assert_eq(b.failures.len(), 0)
+                shared3.release3(m, ^b, value)
+                _: shared3.emit2(^b.f, shared3.Op2.Return, -1, -1, -1, -1, 1)
+
+                symbol: if splitting { "jet_rt_native_iter_string_split" } else { "jet_string_ends_with" }
+                ^call: -1
+                loop at in 0..<b.f.op.len() {
+                    if b.f.op[at] == .CallRuntime && shared3.name_at(m, b.f.a[at]) == symbol {
+                        assert_eq(call, -1)
+                        call = at
+                    }
+                }
+                assert(call >= 0)
+                assert_eq(b.f.c[call], if splitting { 3 } else { 2 })
+                assert(b.f.op[call + 1] == .Call && shared3.name2(m, m.functions[b.f.a[call + 1]].key) == shared3.STOP_POLL_KEY)
+                assert(b.f.op[call + 2] == .If)
+                // The call's edge branches on that poll's answer and leaves
+                // by a return.
+                assert_eq(b.f.a[call + 2], b.f.dst[call + 1])
+                edge_end: b.f.c[call + 2]
+                assert(b.f.op[edge_end] == .End)
+                assert(b.f.op[edge_end - 1] == .Return)
+                // The result a stopped call never produced is not dropped there.
+                assert_eq(string_stop_drops(b.f, b.f.dst[call], call + 3, edge_end), 0)
+
+                receiver: b.f.args[b.f.b[call]]
+                argument: b.f.args[b.f.b[call] + 1]
+                receiver_born: string_stop_born(b.f, receiver)
+                argument_born: string_stop_born(b.f, argument)
+                assert(receiver_born >= 0)
+                assert(receiver_born < argument_born)
+                assert(argument_born < call)
+                ^polls: [Int]{}
+                loop at in 0..<call {
+                    if string_stop_poll(m, b.f, at) { polls.push(at) }
+                }
+                // A fresh argument is built after the receiver exists, so its
+                // own stops are the receiver's earlier stops too.
+                ^later: -1
+                loop at in polls {
+                    if at > argument_born && later < 0 { later = at }
+                }
+                if fresh_argument { assert(later > argument_born) }
+
+                loop position in 0..<2 {
+                    operand: if position == 0 { receiver } else { argument }
+                    fresh: if position == 0 { fresh_receiver } else { fresh_argument }
+                    born: if position == 0 { receiver_born } else { argument_born }
+                    // A fresh operand ends once on each stop edge between its
+                    // first write and the call; a borrowed literal never ends.
+                    ^edges: 0
+                    loop at in polls {
+                        if at > born {
+                            assert_eq(string_stop_drops(b.f, operand, at + 2, b.f.c[at + 1]), if fresh { 1 } else { 0 })
+                            edges += 1
+                        }
+                    }
+                    assert_eq(string_stop_drops(b.f, operand, 0, call), if fresh { edges } else { 0 })
+                    edge_drops: string_stop_drops(b.f, operand, call + 3, edge_end)
+                    normal_drops: string_stop_drops(b.f, operand, edge_end + 1, b.f.op.len())
+                    // A fresh operand ends once on each path out of the call;
+                    // a borrowed literal never ends here.
+                    assert_eq(edge_drops, if fresh { 1 } else { 0 })
+                    assert_eq(normal_drops, if fresh { 1 } else { 0 })
+                }
+
+                context: shared3.context3(m)
+                ^findings: [shared3.Finding]{}
+                shared3.function6(m, context, b.f, "ir.build", ^findings)
+                assert_eq(findings.len(), 0)
+
+                loop position in 0..<2 {
+                    operand: if position == 0 { receiver } else { argument }
+                    fresh: if position == 0 { fresh_receiver } else { fresh_argument }
+                    if fresh {
+                        // Without its edge drop the same lowered body leaks
+                        // the operand at that edge's return.
+                        missing: string_stop_without_drop(m, b.f, operand, call + 3, edge_end)
+                        assert_eq(missing.len(), 1)
+                        assert_eq(missing[0].rule, shared3.LEAK)
+                        assert(missing[0].message.contains("s{operand} is still live"))
+                        assert(missing[0].message.contains("at {edge_end - 1} return:"))
+                    }
+                }
+                if fresh_receiver && fresh_argument {
+                    // A stop while the argument is built leaks the receiver
+                    // without its drop on that earlier edge.
+                    earlier_end: b.f.c[later + 1]
+                    assert(b.f.op[earlier_end - 1] == .Return)
+                    missing: string_stop_without_drop(m, b.f, receiver, later + 2, earlier_end)
+                    assert_eq(missing.len(), 1)
+                    assert_eq(missing[0].rule, shared3.LEAK)
+                    assert(missing[0].message.contains("s{receiver} is still live"))
+                    assert(missing[0].message.contains("at {earlier_end - 1} return:"))
+                }
+            }
+        }
+    }
+}

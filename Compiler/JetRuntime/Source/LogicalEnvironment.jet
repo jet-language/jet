@@ -8,7 +8,13 @@
 // bytes, value length].
 ^logical_env_root: I64{0}
 
-LOGICAL_ENVIRONMENT_BYTES: I64{88}
+// Each registration owns its startup snapshot. The seed once at 80 is
+// distinct from the lazy index once in the pending block.
+HOST_ENV_PENDING: I64{88}
+HOST_ENV_ROWS: I64{96}
+HOST_ENV_LENGTH: I64{104}
+HOST_ENV_HANDOFF: I64{112}
+LOGICAL_ENVIRONMENT_BYTES: I64{120}
 
 logical_environment_copy: fn(bytes: I64, length: I64) -> I64 {
     if (length == I64{0}) { return I64{0} }
@@ -70,9 +76,11 @@ logical_environment_append: fn(root: I64, key: I64, key_length: I64, value: I64,
 
 // Appends every startup pair to `root`, in startup order.
 logical_environment_fill: fn(root: I64) {
+    length: host_environment_length()
+    rows: host_environment_rows()
     ^index: I64{0}
-    loop index < host_env_length {
-        row: wrapping(host_env_rows + index * I64{24})
+    loop index < length {
+        row: wrapping(rows + index * I64{24})
         key: rt_text_word(row)
         value: wrapping(key + rt_text_word(wrapping(row + I64{16})))
         logical_environment_append(root, key, rt_text_word(wrapping(row + I64{8})), value, host_startup_byte_length(value))
@@ -102,8 +110,8 @@ logical_environment_drop: fn(root: I64) {}
 // A program that only reads names never needs a copy of the startup index.
 priv logical_environment_startup: fn() {
     root: jet_rt_alloc(LOGICAL_ENVIRONMENT_BYTES, I64{8})
+    thread_zero(root, LOGICAL_ENVIRONMENT_BYTES)
     logical_env_root = root
-    thread_zero(logical_env_root, LOGICAL_ENVIRONMENT_BYTES)
 }
 
 #Export(c) jet_rt_logical_env_seed: fn() {
@@ -125,10 +133,12 @@ logical_environment_startup_row: fn(bytes: I64, length: I64) -> I64 {
     if (logical_env_root == I64{0}) { return I64{-1} }
     host_environment_require()
     if (sync_load(wrapping(logical_env_root + I64{80})) != I64{0}) { return I64{-1} }
+    count: host_environment_length()
+    rows: host_environment_rows()
     ^found: I64{0}
     ^index: I64{0}
-    loop index < host_env_length {
-        row: wrapping(host_env_rows + index * I64{24})
+    loop index < count {
+        row: wrapping(rows + index * I64{24})
         if (rt_text_word(wrapping(row + I64{8})) == length && rt_text_equal_bytes(rt_text_word(row), bytes, length)) {
             found = row
         }

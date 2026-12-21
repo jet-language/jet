@@ -8,39 +8,22 @@
 // and are not part of this port. Source names and canonical identities project
 // the checked name ledger.
 use {
-    jet_driver.[JetDriverDocModule]
-    jet_foundation.[
-        ast_module_is_code,
-        NameLedger,
-        NameTable,
-        ast_name_text,
-        name_empty,
-        BUILTIN_NUMERIC_KINDS,
-        BUILTIN_NUMERIC_SOURCES,
-        DOC_COMMENT_PREFIX,
-        ImportDecl,
-        KEYWORD_NAMES,
-        TYPE_NAMES,
-        Item,
-        Span,
-        Type,
-        builtin_static_numeric_row,
-        builtin_static_rows,
-        type_identity_unqualified_nominals,
-        type_name,
-        access_sigil,
-        marker_decl_signature,
-        name_facts_leaf,
-        name_ledger_declaration,
-        name_ledger_display_path,
-        name_ledger_canonical_path,
-        name_ledger_visible,
-        name_leaf_rows,
-    ]
-    jet_sema.[
-        sema_registration_unit_family_type_names,
-    ]
+    shared4: jet_driver.shared4
+    items_mod: jet_foundation.items
+    shared3: jet_sema.shared3
     semindex_symbol_files: core.files
+}
+use {
+    builtin_statics: jet_foundation.builtin_statics
+    foundation: jet_foundation.common
+    marker_source: jet_foundation.marker_source
+    names: jet_foundation.names
+    names_mod: jet_foundation.names_mod
+    spellings: jet_foundation.spellings
+    syntax_registry: jet_foundation.syntax_registry
+    text
+    types
+    types_mod: jet_foundation.types
 }
 
 SemSymbolKind: enum {
@@ -54,35 +37,13 @@ SemSymbolKind: enum {
     Keyword,
 }
 
-// `SemanticProvenance` (the session and command-registry rows belong to the
-// REPL).
-SemSymbolProvenance: enum {
-    Source(module_path: String),
-    Builtin(module_name: String),
-}
-
 SemSymbolScope: struct {
     identity: String,
     structural_parent: Int,
     structural_slot: String,
-    span: Span,
+    span: foundation.Span,
     depth: Int,
     declaration_offset: Int,
-}
-
-SemSymbol: struct {
-    identity: String,
-    name: String,
-    qualified_name: String,
-    owner: String?,
-    module_path: String,
-    kind: SemSymbolKind,
-    signature: String,
-    summary: String,
-    examples: [String],
-    provenance: SemSymbolProvenance,
-    span: Span?,
-    lexical_scope: SemSymbolScope?,
 }
 
 // One `BUILTIN_METHODS` row; `example` is "" when it has none.
@@ -93,7 +54,7 @@ SemSymbolBuiltin: struct {
     example: String,
 }
 
-SEMINDEX_SYMBOL_BUILTIN_METHODS: [SemSymbolBuiltin]{
+SYMBOL_BUILTIN_METHODS: [SemSymbolBuiltin]{
     {qualified_name: "Duration.milliseconds", signature: "Duration.milliseconds(value: Int | Float) -> Duration RangeError!", summary: "Checked runtime duration in milliseconds.", example: ""},
     {qualified_name: "Duration.seconds", signature: "Duration.seconds(value: Int | Float) -> Duration RangeError!", summary: "Checked runtime duration in seconds.", example: ""},
     {qualified_name: "Duration.minutes", signature: "Duration.minutes(value: Int | Float) -> Duration RangeError!", summary: "Checked runtime duration in minutes.", example: ""},
@@ -159,8 +120,8 @@ SEMINDEX_SYMBOL_BUILTIN_METHODS: [SemSymbolBuiltin]{
     {qualified_name: "String.repeat", signature: "String.repeat(n: Int) -> String", summary: "Concatenates n copies of the string.", example: ""},
 }
 
-semindex_symbol_builtin: fn(identity: String, name: String, qualified_name: String, owner: String?, module_name: String, kind: SemSymbolKind, signature: String, summary: String, examples: [String]) -> SemSymbol {
-    SemSymbol{
+symbol_builtin: fn(identity: String, name: String, qualified_name: String, owner: String?, module_name: String, kind: SemSymbolKind, signature: String, summary: String, examples: [String]) -> shared.SemSymbol {
+    shared.SemSymbol{
         identity: identity.copy(),
         name: name.copy(),
         qualified_name: qualified_name.copy(),
@@ -170,7 +131,7 @@ semindex_symbol_builtin: fn(identity: String, name: String, qualified_name: Stri
         signature: signature.copy(),
         summary: summary.copy(),
         examples: examples.copy(),
-        provenance: SemSymbolProvenance.Builtin{module_name: module_name.copy()},
+        provenance: shared.SemSymbolProvenance.Builtin{module_name: module_name.copy()},
         span: None,
         lexical_scope: None,
     }
@@ -178,20 +139,20 @@ semindex_symbol_builtin: fn(identity: String, name: String, qualified_name: Stri
 
 // The checked return of `owner.method(value)` (`numeric_conversion_return` and
 // its precise rows), or `None`.
-semindex_symbol_conversion_return: fn(owner: String, method: String) -> Type? {
-    rows: builtin_static_rows(owner, method)
+symbol_conversion_return: fn(owner: String, method: String) -> foundation.Type? {
+    rows: builtin_statics.builtin_static_rows(owner, method)
     if rows.len() == 0 { return None }
     Val(rows[0].return_type.copy())
 }
 
 // A distinct type's conversion keeps every row of its base, the
 // whole-number crossings the built-in owner leaves to `T{x}` included.
-semindex_symbol_distinct_conversion_return: fn(base: String, method: String) -> Type? {
-    if builtin_static_numeric_row(base, method) == .Val(row) { return Val(row.return_type.copy()) }
-    semindex_symbol_conversion_return(base, method)
+symbol_distinct_conversion_return: fn(base: String, method: String) -> foundation.Type? {
+    if builtin_statics.builtin_static_numeric_row(base, method) == .Val(row) { return Val(row.return_type.copy()) }
+    symbol_conversion_return(base, method)
 }
 
-semindex_symbol_is_result: fn(ty: Type?) -> Bool {
+symbol_is_result: fn(ty: foundation.Type?) -> Bool {
     value: ty.copy() ?? return false
     if value == .Result(_, _) { return true }
     false
@@ -199,38 +160,38 @@ semindex_symbol_is_result: fn(ty: Type?) -> Bool {
 
 // The one typed compiler fact with a public read type
 // (`CompilerFact.from_member` over Syntax `fact_read_members`) is `$origin`.
-semindex_language_symbols: fn() -> [SemSymbol] {
-    ^symbols: [SemSymbol]{}
+language_symbols: fn() -> [shared.SemSymbol] {
+    ^symbols: [shared.SemSymbol]{}
     no_examples: [String]{}
-    loop ty in TYPE_NAMES {
-        symbols.push(semindex_symbol_builtin("builtin:type:{ty}", ty, ty, None, "core", SemSymbolKind.Type, "type {ty}", "Built-in Jet type.", no_examples))
+    loop ty in spellings.TYPE_NAMES {
+        symbols.push(symbol_builtin("builtin:type:{ty}", ty, ty, None, "core", SemSymbolKind.Type, "type {ty}", "Built-in Jet type.", no_examples))
     }
-    symbols.push(semindex_symbol_builtin("builtin:fact:$origin", "$origin", "$origin", None, "compiler", SemSymbolKind.Member, "$origin: OriginInfo?", "Compiler-owned typed fact.", no_examples))
-    loop keyword in KEYWORD_NAMES {
-        symbols.push(semindex_symbol_builtin("builtin:keyword:{keyword}", keyword, keyword, None, "syntax", SemSymbolKind.Keyword, keyword, "Jet keyword.", no_examples))
+    symbols.push(symbol_builtin("builtin:fact:$origin", "$origin", "$origin", None, "compiler", SemSymbolKind.Member, "$origin: OriginInfo?", "Compiler-owned typed fact.", no_examples))
+    loop keyword in spellings.KEYWORD_NAMES {
+        symbols.push(symbol_builtin("builtin:keyword:{keyword}", keyword, keyword, None, "syntax", SemSymbolKind.Keyword, keyword, "Jet keyword.", no_examples))
     }
-    loop row in SEMINDEX_SYMBOL_BUILTIN_METHODS {
+    loop row in SYMBOL_BUILTIN_METHODS {
         parts: row.qualified_name.split(".").to_list()
         examples: if row.example == "" { [String]{} } else { [String]{row.example.copy()} }
-        symbols.push(semindex_symbol_builtin("builtin:method:{row.qualified_name}", parts[1], row.qualified_name, Val(parts[0]), "core.collections", SemSymbolKind.Member, row.signature, row.summary, examples))
+        symbols.push(symbol_builtin("builtin:method:{row.qualified_name}", parts[1], row.qualified_name, Val(parts[0]), "core.collections", SemSymbolKind.Member, row.signature, row.summary, examples))
     }
-    symbols.push(semindex_symbol_builtin("builtin:method:Int.parse", "parse", "Int.parse", Val("Int"), "core.numeric", SemSymbolKind.Member, "Int.parse(text: String) -> Int ParseError!", "Parses text as an Int.", [String]{"Int.parse(text)"}))
-    symbols.push(semindex_symbol_builtin("builtin:method:Float.parse", "parse", "Float.parse", Val("Float"), "core.numeric", SemSymbolKind.Member, "Float.parse(text: String) -> Float ParseError!", "Parses text as a Float.", [String]{"Float.parse(text)"}))
-    loop source in BUILTIN_NUMERIC_SOURCES {
-        loop kind in BUILTIN_NUMERIC_KINDS {
+    symbols.push(symbol_builtin("builtin:method:Int.parse", "parse", "Int.parse", Val("Int"), "core.numeric", SemSymbolKind.Member, "Int.parse(text: String) -> Int ParseError!", "Parses text as an Int.", [String]{"Int.parse(text)"}))
+    symbols.push(symbol_builtin("builtin:method:Float.parse", "parse", "Float.parse", Val("Float"), "core.numeric", SemSymbolKind.Member, "Float.parse(text: String) -> Float ParseError!", "Parses text as a Float.", [String]{"Float.parse(text)"}))
+    loop source in builtin_statics.BUILTIN_NUMERIC_SOURCES {
+        loop kind in builtin_statics.BUILTIN_NUMERIC_KINDS {
             target: kind.name
-            ret: semindex_symbol_conversion_return(target, source.method) ?? skip
-            result: if semindex_symbol_is_result(Val(ret)) { "{target} String!" } else { target.copy() }
+            ret: symbol_conversion_return(target, source.method) ?? skip
+            result: if symbol_is_result(Val(ret)) { "{target} String!" } else { target.copy() }
             qualified_name: "{target}.{source.method}"
-            symbols.push(semindex_symbol_builtin("builtin:method:{qualified_name}", source.method, qualified_name, Val(target), "core.numeric", SemSymbolKind.Member, "{target}.{source.method}(value: {source.source}) -> {result}", "Converts {source.source} to {target}.", no_examples))
+            symbols.push(symbol_builtin("builtin:method:{qualified_name}", source.method, qualified_name, Val(target), "core.numeric", SemSymbolKind.Member, "{target}.{source.method}(value: {source.source}) -> {result}", "Converts {source.source} to {target}.", no_examples))
         }
     }
     symbols
 }
 
 // `SemanticSymbolIndex.new` (`push` keeps the last row of one identity).
-semindex_symbol_index: fn(symbols: ^^[SemSymbol]) -> [SemSymbol] {
-    ^unique: [SemSymbol]{}
+symbol_index: fn(symbols: ^^[shared.SemSymbol]) -> [shared.SemSymbol] {
+    ^unique: [shared.SemSymbol]{}
     ^positions: [String:Int]{}
     loop symbol in symbols.move() {
         if positions.get(symbol.identity) == {
@@ -242,80 +203,80 @@ semindex_symbol_index: fn(symbols: ^^[SemSymbol]) -> [SemSymbol] {
         }
     }
     // `SemanticSymbolIndex.sort`: qualified name, module, identity.
-    unique.sort_by(fn(left: SemSymbol, right: SemSymbol) { (left.qualified_name <=> right.qualified_name).then(left.module_path <=> right.module_path).then(left.identity <=> right.identity) })
+    unique.sort_by(fn(left: shared.SemSymbol, right: shared.SemSymbol) { (left.qualified_name <=> right.qualified_name).then(left.module_path <=> right.module_path).then(left.identity <=> right.identity) })
     unique
 }
 
 // An integer or float type, through a tag.
-semindex_symbol_is_numeric: fn(ty: Type) -> Bool {
+symbol_is_numeric: fn(ty: foundation.Type) -> Bool {
     if ty == {
         .Int | .Float | .Float32 -> return true
         .IntN(_, _) -> return true
-        .Tagged(_, inner) -> return semindex_symbol_is_numeric(inner)
+        .Tagged(_, inner) -> return symbol_is_numeric(inner)
         .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
     false
 }
 
-semindex_symbol_is_upper: fn(byte: U8) -> Bool {
+symbol_is_upper: fn(byte: U8) -> Bool {
     code: Int{byte}
     code >= 65 && code <= 90
 }
 
-semindex_symbol_is_lower_or_digit: fn(byte: U8) -> Bool {
+symbol_is_lower_or_digit: fn(byte: U8) -> Bool {
     code: Int{byte}
     (code >= 97 && code <= 122) || (code >= 48 && code <= 57)
 }
 
 // `canonical_name_case(_, Snake)` (the mechanical acronym split, `HTTPServer`
 // -> `http_server`).
-semindex_symbol_snake: fn(name: String) -> String {
+symbol_snake: fn(name: String) -> String {
     bytes: name.bytes()
     ^out: [U8]{}
     loop index in 0..<bytes.len() {
         byte: bytes[index]
-        if !semindex_symbol_is_upper(byte) {
+        if !symbol_is_upper(byte) {
             out.push(byte)
             skip
         }
         if index > 0 && bytes[index - 1] != (U8{95}) {
             previous: bytes[index - 1]
             next_code: if index + 1 < bytes.len() { (Int{bytes[index + 1]}) } else { 0 }
-            acronym_end: semindex_symbol_is_upper(previous) && next_code >= 97 && next_code <= 122
-            if semindex_symbol_is_lower_or_digit(previous) || acronym_end { out.push(U8{95}) }
+            acronym_end: symbol_is_upper(previous) && next_code >= 97 && next_code <= 122
+            if symbol_is_lower_or_digit(previous) || acronym_end { out.push(U8{95}) }
         }
         out.push(checked(U8{Int{byte} + 32}) ?? byte)
     }
     String.from_bytes(out) !! name.copy()
 }
 
-semindex_symbol_conversion_method: fn(source: String) -> String {
-    loop row in BUILTIN_NUMERIC_SOURCES {
+symbol_conversion_method: fn(source: String) -> String {
+    loop row in builtin_statics.BUILTIN_NUMERIC_SOURCES {
         if row.source == source { return row.method.copy() }
     }
-    "from_{semindex_symbol_snake(source)}"
+    "from_{symbol_snake(source)}"
 }
 
-semindex_symbol_type_leaf: fn(name: String) -> String {
+symbol_type_leaf: fn(name: String) -> String {
     parts: name.split(".").to_list()
     parts[parts.len() - 1].copy()
 }
 
 // `dsl_error`: the `Error` an `impl owner.DSL` names (when declared),
 // searched through inline and generic module bodies.
-semindex_symbol_dsl_error: fn(ast_names: NameTable, items: [Item], owner: String) -> String? {
+symbol_dsl_error: fn(ast_names: names.NameTable, items: [foundation.Item], owner: String) -> String? {
     loop item in items {
         if item == {
             .Impl(implementation) -> {
-                if semindex_symbol_type_leaf(ast_name_text(ast_names, implementation.type_name)) == owner && ast_name_text(ast_names, implementation.trait_name) == "DSL" {
+                if symbol_type_leaf(names.ast_name_text(ast_names, implementation.type_name)) == owner && names.ast_name_text(ast_names, implementation.trait_name) == "DSL" {
                     loop entry in implementation.assoc_type_impls {
-                        if ast_name_text(ast_names, entry.name) == "Error" { return Val(type_name(entry.ty)) }
+                        if names.ast_name_text(ast_names, entry.name) == "Error" { return Val(foundation.type_name(entry.ty)) }
                     }
                 }
             }
             .Module(code_module) -> {
                 if code_module.body == .Val(body) {
-                    if semindex_symbol_dsl_error(ast_names, body, owner) == .Val(error) {
+                    if symbol_dsl_error(ast_names, body, owner) == .Val(error) {
                         return Val(error)
                     }
                 }
@@ -332,22 +293,22 @@ SemSymbolConversion: struct {
     source: String,
 }
 
-semindex_symbol_distinct_conversions: fn(owner: String, base: Type, ranged: Bool, dsl_error: String?, module_path: String, scope_identity: String, span: Span, lexical_scope: SemSymbolScope?, symbols: ^[SemSymbol]) {
+symbol_distinct_conversions: fn(owner: String, base: foundation.Type, ranged: Bool, dsl_error: String?, module_path: String, scope_identity: String, span: foundation.Span, lexical_scope: SemSymbolScope?, symbols: ^[shared.SemSymbol]) {
     ^conversions: [SemSymbolConversion]{}
-    base_name: type_name(base)
-    if semindex_symbol_is_numeric(base) {
+    base_name: foundation.type_name(base)
+    if symbol_is_numeric(base) {
         // An integer base has no Float source: `Int{f}` converts instead.
         integer_base: base == .Int || base == .IntN(_, _)
-        loop row in BUILTIN_NUMERIC_SOURCES {
+        loop row in builtin_statics.BUILTIN_NUMERIC_SOURCES {
             if integer_base && (row.source == "Float" || row.source == "F32") { skip }
             conversions.push(SemSymbolConversion{method: row.method.copy(), source: row.source.copy()})
         }
     }
-    if !semindex_symbol_is_numeric(base) {
-        conversions.push(SemSymbolConversion{method: semindex_symbol_conversion_method(base_name), source: base_name.copy()})
+    if !symbol_is_numeric(base) {
+        conversions.push(SemSymbolConversion{method: symbol_conversion_method(base_name), source: base_name.copy()})
     }
     loop conversion in conversions {
-        fallible: dsl_error != None || ranged || semindex_symbol_is_result(semindex_symbol_distinct_conversion_return(base_name, conversion.method))
+        fallible: dsl_error != None || ranged || symbol_is_result(symbol_distinct_conversion_return(base_name, conversion.method))
         qualified_name: "{owner}.{conversion.method}"
         failure: if fallible { " String!" } else { "" }
         ^signature: "{owner}.{conversion.method}(value: {conversion.source}) -> {owner}{failure}"
@@ -357,8 +318,8 @@ semindex_symbol_distinct_conversions: fn(owner: String, base: Type, ranged: Bool
             summary = "Validates {conversion.source} through {owner}.DSL."
         }
         symbols.push(
-            SemSymbol{
-                identity: semindex_identity("conversion", scope_identity, qualified_name),
+            shared.SemSymbol{
+                identity: shared.identity3("conversion", scope_identity, qualified_name),
                 name: conversion.method.copy(),
                 qualified_name: qualified_name,
                 owner: Val(owner.copy()),
@@ -367,7 +328,7 @@ semindex_symbol_distinct_conversions: fn(owner: String, base: Type, ranged: Bool
                 signature: signature,
                 summary: summary,
                 examples: [String]{},
-                provenance: SemSymbolProvenance.Source{module_path: module_path.copy()},
+                provenance: shared.SemSymbolProvenance.Source{module_path: module_path.copy()},
                 span: Val(span),
                 lexical_scope: lexical_scope.copy(),
             },
@@ -376,7 +337,7 @@ semindex_symbol_distinct_conversions: fn(owner: String, base: Type, ranged: Bool
 }
 
 // The semindex module definition declared at `name_span`, if any.
-semindex_symbol_module_def: fn(index: SemIndex, module_path: String, name_span: Span) -> String? {
+symbol_module_def: fn(index: types.SemIndex, module_path: String, name_span: foundation.Span) -> String? {
     loop definition in index.definitions {
         def: definition.def
         if def.module_path == module_path && def.def_span.start == name_span.start && def.def_span.end == name_span.end && def.kind == .Module {
@@ -387,8 +348,8 @@ semindex_symbol_module_def: fn(index: SemIndex, module_path: String, name_span: 
 }
 
 // `inline_module_scope`: the lexical scope of an inline module.
-semindex_symbol_module_scope: fn(index: SemIndex, module_path: String, name: String, name_span: Span, span: Span, parent_identity: String, parent_scope: SemSymbolScope?) -> SemSymbolScope {
-    identity: semindex_symbol_module_def(index, module_path, name_span) ?? semindex_module_identity(parent_identity, name)
+symbol_module_scope: fn(index: types.SemIndex, module_path: String, name: String, name_span: foundation.Span, span: foundation.Span, parent_identity: String, parent_scope: SemSymbolScope?) -> SemSymbolScope {
+    identity: symbol_module_def(index, module_path, name_span) ?? shared.module_identity(parent_identity, name)
     ^structural_parent: 0
     loop node in index.nodes {
         if node.module_path == module_path && node.span.start == span.start && node.span.end == span.end && node.class == "item" {
@@ -400,27 +361,27 @@ semindex_symbol_module_scope: fn(index: SemIndex, module_path: String, name: Str
     SemSymbolScope{identity: identity, structural_parent: structural_parent, structural_slot: "items", span: span, depth: depth, declaration_offset: name_span.start}
 }
 
-semindex_symbol_collect_conversions: fn(ast_names: NameTable, index: SemIndex, items: [Item], module_path: String, scope_identity: String, lexical_scope: SemSymbolScope?, symbols: ^[SemSymbol]) {
+symbol_collect_conversions: fn(ast_names: names.NameTable, index: types.SemIndex, items: [foundation.Item], module_path: String, scope_identity: String, lexical_scope: SemSymbolScope?, symbols: ^[shared.SemSymbol]) {
     loop item in items {
         if item == {
             .Distinct(definition) -> {
-                def_name: ast_name_text(ast_names, definition.name)
-                semindex_symbol_distinct_conversions(ast_name_text(ast_names, definition.name), definition.base, definition.range != None, semindex_symbol_dsl_error(ast_names, items, def_name), module_path, scope_identity, definition.name_span, lexical_scope, ^symbols)
+                def_name: names.ast_name_text(ast_names, definition.name)
+                symbol_distinct_conversions(names.ast_name_text(ast_names, definition.name), definition.base, definition.range != None, symbol_dsl_error(ast_names, items, def_name), module_path, scope_identity, definition.name_span, lexical_scope, ^symbols)
             }
             .UnitFamily(family) -> {
                 // Canonical Time is the one fixed-carrier family that mints no
                 // distinct (`UnitFamilyDef.distinct_defs`).
-                canonical_time: ast_name_text(ast_names, family.family) == "Time" && (family.resolved_owner ?? "") == "core.units"
+                canonical_time: names.ast_name_text(ast_names, family.family) == "Time" && (family.resolved_owner ?? "") == "core.units"
                 if !canonical_time {
-                    loop named in sema_registration_unit_family_type_names(ast_names, family) {
-                        semindex_symbol_distinct_conversions(named.name, Type.Float, false, None, module_path, scope_identity, named.span, lexical_scope, ^symbols)
+                    loop named in shared3.registration_unit_family_type_names(ast_names, family) {
+                        symbol_distinct_conversions(named.name, foundation.Type.Float, false, None, module_path, scope_identity, named.span, lexical_scope, ^symbols)
                     }
                 }
             }
             .Module(code_module) -> {
-                if ast_module_is_code(code_module) && code_module.body == .Val(body) {
-                    scope: semindex_symbol_module_scope(index, module_path, ast_name_text(ast_names, code_module.name), code_module.name_span, code_module.span, scope_identity, lexical_scope)
-                    semindex_symbol_collect_conversions(ast_names, index, body, module_path, scope.identity, Val(scope), ^symbols)
+                if items_mod.ast_module_is_code(code_module) && code_module.body == .Val(body) {
+                    scope: symbol_module_scope(index, module_path, names.ast_name_text(ast_names, code_module.name), code_module.name_span, code_module.span, scope_identity, lexical_scope)
+                    symbol_collect_conversions(ast_names, index, body, module_path, scope.identity, Val(scope), ^symbols)
                 }
             }
             .Func(_) | .Struct(_) | .Enum(_) | .TypeAlias(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Comptime(_) -> {}
@@ -428,13 +389,13 @@ semindex_symbol_collect_conversions: fn(ast_names: NameTable, index: SemIndex, i
     }
 }
 
-semindex_symbol_is_lexical_slot: fn(slot: String) -> Bool {
+symbol_is_lexical_slot: fn(slot: String) -> Bool {
     slot == "body" || slot.ends_with("_body") || slot.ends_with("_bodies")
 }
 
 // The smallest node enclosing `start..end` (optionally item nodes only); among
 // equal sizes, the earliest structural node.
-semindex_symbol_smallest: fn(all_nodes: [SemNode], indices: [Int], start: Int, end: Int, items_only: Bool) -> Int? {
+symbol_smallest: fn(all_nodes: [types.SemNode], indices: [Int], start: Int, end: Int, items_only: Bool) -> Int? {
     ^best: Int?{None}
     ^best_size: 0
     loop idx in indices {
@@ -458,20 +419,20 @@ SemSymbolScopes: struct {
     enclosing: [String:Int],
     enclosing_item: [String:Int],
     first_lexical_child: [String:Int],
-    boundaries: [String:Span],
+    boundaries: [String:foundation.Span],
     nodes_by_id: [String:Int],
 }
 
-semindex_symbol_scope_key: fn(module_path: String, start: Int, end: Int) -> String {
+symbol_scope_key: fn(module_path: String, start: Int, end: Int) -> String {
     "{module_path}\n{start}\n{end}"
 }
 
-semindex_symbol_scopes: fn(index: SemIndex) -> SemSymbolScopes {
-    ^scopes: SemSymbolScopes{enclosing: [String:Int]{}, enclosing_item: [String:Int]{}, first_lexical_child: [String:Int]{}, boundaries: [String:Span]{}, nodes_by_id: [String:Int]{}}
+symbol_scopes: fn(index: types.SemIndex) -> SemSymbolScopes {
+    ^scopes: SemSymbolScopes{enclosing: [String:Int]{}, enclosing_item: [String:Int]{}, first_lexical_child: [String:Int]{}, boundaries: [String:foundation.Span]{}, nodes_by_id: [String:Int]{}}
     ^module_paths: [String]{}
     // A module path -> its group in `spans_by_module` and `nodes_by_module`.
     ^groups: [String:Int]{}
-    ^spans_by_module: [[Span]]{}
+    ^spans_by_module: [[foundation.Span]]{}
     ^nodes_by_module: [[Int]]{}
     loop definition in index.definitions {
         def: definition.def
@@ -482,7 +443,7 @@ semindex_symbol_scopes: fn(index: SemIndex) -> SemSymbolScopes {
                     group = module_paths.len()
                     module_paths.push(def.module_path.copy())
                     groups[def.module_path] = group
-                    spans_by_module.push([Span]{})
+                    spans_by_module.push([foundation.Span]{})
                     nodes_by_module.push([Int]{})
                 }
                 spans_by_module[group].push(def.def_span)
@@ -496,7 +457,7 @@ semindex_symbol_scopes: fn(index: SemIndex) -> SemSymbolScopes {
         nodes_by_module[group].push(node_idx)
         if node.parent == .Val(parent) {
             child_key: "{node.module_path}\n{parent}"
-            if semindex_symbol_is_lexical_slot(node.slot) && scopes.first_lexical_child.get(child_key) == None {
+            if symbol_is_lexical_slot(node.slot) && scopes.first_lexical_child.get(child_key) == None {
                 scopes.first_lexical_child[child_key] = node.id
             }
         }
@@ -507,18 +468,18 @@ semindex_symbol_scopes: fn(index: SemIndex) -> SemSymbolScopes {
     }
     loop (group, module_path) in module_paths {
         // Stable: equal spans and equal starts keep their index order.
-        spans_by_module[group].sort_by(fn(left: Span, right: Span) { (left.start <=> right.start).then(left.end <=> right.end) })
+        spans_by_module[group].sort_by(fn(left: foundation.Span, right: foundation.Span) { (left.start <=> right.start).then(left.end <=> right.end) })
         ^keyed_nodes: [loop row in nodes_by_module[group] { {start: index.nodes[row].span.start, row: row} }]
         keyed_nodes.sort_by(fn(left: {start: Int, row: Int}, right: {start: Int, row: Int}) { left.start <=> right.start })
         nodes_by_module[group] = [loop entry in keyed_nodes { entry.row }]
-        semindex_symbol_module_scopes(^scopes, index.nodes, module_path, spans_by_module[group], nodes_by_module[group])
+        symbol_module_scopes(^scopes, index.nodes, module_path, spans_by_module[group], nodes_by_module[group])
     }
     scopes
 }
 
 // The scopes of one module's definition spans (`spans`, in order) among its
 // structural nodes (`nodes`, in start order).
-semindex_symbol_module_scopes: fn(scopes: ^SemSymbolScopes, all_nodes: [SemNode], module_path: String, spans: [Span], nodes: [Int]) {
+symbol_module_scopes: fn(scopes: ^SemSymbolScopes, all_nodes: [types.SemNode], module_path: String, spans: [foundation.Span], nodes: [Int]) {
     ^next_node: 0
     ^active: [Int]{}
     loop span in spans {
@@ -531,26 +492,26 @@ semindex_symbol_module_scopes: fn(scopes: ^SemSymbolScopes, all_nodes: [SemNode]
             if all_nodes[idx].span.end >= span.start { kept.push(idx) }
         }
         active = kept
-        key: semindex_symbol_scope_key(module_path, span.start, span.end)
+        key: symbol_scope_key(module_path, span.start, span.end)
         if {
-            span.end < span.start -> semindex_symbol_enclose(^scopes, all_nodes, key, nodes, span)
-            else -> semindex_symbol_enclose(^scopes, all_nodes, key, active, span)
+            span.end < span.start -> symbol_enclose(^scopes, all_nodes, key, nodes, span)
+            else -> symbol_enclose(^scopes, all_nodes, key, active, span)
         }
     }
 }
 
-semindex_symbol_enclose: fn(scopes: ^SemSymbolScopes, all_nodes: [SemNode], key: String, candidates: [Int], span: Span) {
-    if semindex_symbol_smallest(all_nodes, candidates, span.start, span.end, false) == .Val(found) {
+symbol_enclose: fn(scopes: ^SemSymbolScopes, all_nodes: [types.SemNode], key: String, candidates: [Int], span: foundation.Span) {
+    if symbol_smallest(all_nodes, candidates, span.start, span.end, false) == .Val(found) {
         scopes.enclosing[key] = found
     }
-    if semindex_symbol_smallest(all_nodes, candidates, span.start, span.end, true) == .Val(found) {
+    if symbol_smallest(all_nodes, candidates, span.start, span.end, true) == .Val(found) {
         scopes.enclosing_item[key] = found
     }
 }
 
 // `LexicalScopeIndex.scope`.
-semindex_symbol_scope: fn(scopes: SemSymbolScopes, all_nodes: [SemNode], module_path: String, def_span: Span, is_param: Bool) -> SemSymbolScope? {
-    key: semindex_symbol_scope_key(module_path, def_span.start, def_span.end)
+symbol_scope: fn(scopes: SemSymbolScopes, all_nodes: [types.SemNode], module_path: String, def_span: foundation.Span, is_param: Bool) -> SemSymbolScope? {
+    key: symbol_scope_key(module_path, def_span.start, def_span.end)
     initial: scopes.enclosing.get(key) ?? return None
     ^innermost_parent: Int?{None}
     ^innermost_slot: ""
@@ -564,7 +525,7 @@ semindex_symbol_scope: fn(scopes: SemSymbolScopes, all_nodes: [SemNode], module_
     loop {
         node_idx: scopes.nodes_by_id.get("{module_path}\n{current}") ?? return None
         node: all_nodes[node_idx]
-        if semindex_symbol_is_lexical_slot(node.slot) {
+        if symbol_is_lexical_slot(node.slot) {
             depth += 1
             if innermost_parent == None {
                 parent_id: node.parent ?? return None
@@ -593,69 +554,22 @@ SemSymbolShape: struct {
     signature: String,
 }
 
-semindex_symbol_shape: fn(name: String, kind: SemKind, owner: String?) -> SemSymbolShape {
-    ^shape: SemSymbolShape{kind: SemSymbolKind.Type, signature: ""}
-    if kind == {
-        .Module -> {
-            shape = SemSymbolShape{kind: SemSymbolKind.Module, signature: "{name}: module"}
-        }
-        .Function(callable) -> {
-            params: semindex_parameter_parts(callable.params).join(", ")
-            prefix: if owner == .Val(owner_name) { "{owner_name}.{name}" } else { "{name}: fn" }
-            // A method that writes or takes its receiver shows the marked
-            // `self` first; a read receiver stays implicit.
-            receiver: if owner != None && callable.receiver == .Val(access) { access_sigil(access) } else { "" }
-            listed: if {
-                receiver == "" -> params
-                params == "" -> "{receiver}self"
-                else -> "{receiver}self, {params}"
-            }
-            shape = SemSymbolShape{kind: SemSymbolKind.Function, signature: "{prefix}({listed}){semindex_signature_tail(callable)}"}
-        }
-        .Struct(fields, _) -> {
-            shown: [loop field in fields { "{field.name}: {type_name(field.ty)}" }]
-            shape.signature = "{name}: struct {{ {shown.join(", ")} }}"
-        }
-        .Enum(variants, _) -> { shape.signature = "{name}: enum {{ {variants.join(", ")} }}" }
-        .Trait -> { shape.signature = "{name}: trait" }
-        .Tag -> { shape.signature = "{name}: struct (value tag)" }
-        .Type(_) -> { shape.signature = "type {name}" }
-        .Const -> {
-            shape = SemSymbolShape{kind: SemSymbolKind.Constant, signature: "const {name}"}
-        }
-        .EnumVariant(parent) -> {
-            shape = SemSymbolShape{kind: SemSymbolKind.Member, signature: "{parent}.{name}"}
-        }
-        .Field(ty, parent) -> {
-            shape = SemSymbolShape{kind: SemSymbolKind.Member, signature: "{parent}.{name}: {type_name(ty)}"}
-        }
-        .Local(_, ty) -> {
-            shown: if ty == .Val(value) { type_name(type_identity_unqualified_nominals(value)) } else { "value" }
-            shape = SemSymbolShape{kind: SemSymbolKind.Local, signature: "{name}: {shown}"}
-        }
-        .Param(ty) -> {
-            shape = SemSymbolShape{kind: SemSymbolKind.Parameter, signature: "{name}: {type_name(ty)}"}
-        }
-    }
-    shape
-}
-
 // A marker struct and its rule share one name span, so both definitions show
 // the marker signature: each module's markers by name and span
 // (semindex_symbol_marker_key), the first of each kept.
-semindex_symbol_markers: fn(modules: [JetDriverDocModule]) -> [String:String] {
+symbol_markers: fn(modules: [shared4.DocModule]) -> [String:String] {
     ^markers: [String:String]{}
     loop (position, doc_module) in modules {
         loop item in doc_module.items {
             if item == .Struct(definition) && definition.marker == .Val(declaration) {
-                key: semindex_symbol_marker_key(position, ast_name_text(doc_module.ast_names, declaration.name), declaration.name_span)
+                key: symbol_marker_key(position, names.ast_name_text(doc_module.ast_names, declaration.name), declaration.name_span)
                 if markers.get(key) == None {
-                    markers[key] = marker_decl_signature(doc_module.ast_names, doc_module.tables, declaration, doc_module.source)
+                    markers[key] = marker_source.marker_decl_signature(doc_module.ast_names, doc_module.tables, declaration, doc_module.source)
                 }
             } else if item == .Impl(definition) && definition.derive == .Val(declaration) {
-                key: semindex_symbol_marker_key(position, ast_name_text(doc_module.ast_names, declaration.name), declaration.name_span)
+                key: symbol_marker_key(position, names.ast_name_text(doc_module.ast_names, declaration.name), declaration.name_span)
                 if markers.get(key) == None {
-                    markers[key] = marker_decl_signature(doc_module.ast_names, doc_module.tables, declaration, doc_module.source)
+                    markers[key] = marker_source.marker_decl_signature(doc_module.ast_names, doc_module.tables, declaration, doc_module.source)
                 }
             }
         }
@@ -663,11 +577,11 @@ semindex_symbol_markers: fn(modules: [JetDriverDocModule]) -> [String:String] {
     markers
 }
 
-semindex_symbol_marker_key: fn(position: Int, name: String, span: Span) -> String {
+symbol_marker_key: fn(position: Int, name: String, span: foundation.Span) -> String {
     "{position}\n{name}\n{span.start}:{span.end}"
 }
 
-semindex_symbol_trait_contracts: fn(contracts: [SemTraitContract], declaration: Bool) -> String {
+symbol_trait_contracts: fn(contracts: [types.SemTraitContract], declaration: Bool) -> String {
     prefix: if declaration { "contract" } else { "implements" }
     ^rendered: [String]{}
     loop contract in contracts {
@@ -683,15 +597,9 @@ semindex_symbol_trait_contracts: fn(contracts: [SemTraitContract], declaration: 
     rendered.join("\n")
 }
 
-// `source_docs`: the `///` lines directly above the declaration line, as the
-// first non-empty summary and `Example:` lines.
-semindex_symbol_source_docs: fn(source: String, def_start: Int) -> SemDocComment {
-    semindex_symbol_source_docs_at(source.bytes(), def_start)
-}
-
 // semindex_symbol_source_docs over the source's bytes, read back from the
 // declaration line only.
-semindex_symbol_source_docs_at: fn(bytes: [U8], def_start: Int) -> SemDocComment {
+symbol_source_docs_at: fn(bytes: [U8], def_start: Int) -> text.SemDocComment {
     prefix_end: if def_start < bytes.len() { def_start } else { bytes.len() }
     // The newline that ends the line above the declaration's; the text before
     // it holds the doc lines.
@@ -705,12 +613,12 @@ semindex_symbol_source_docs_at: fn(bytes: [U8], def_start: Int) -> SemDocComment
         loop start > 0 && bytes[start - 1] != (U8{10}) { start -= 1 }
         ^stop: end
         if stop > start && bytes[stop - 1] == (U8{13}) { stop -= 1 }
-        ^doc: semindex_doc_strip_prefix(semindex_doc_text(bytes, start, stop).trim(), DOC_COMMENT_PREFIX) ?? break
+        ^doc: text.doc_strip_prefix(text.doc_text(bytes, start, stop).trim(), syntax_registry.DOC_COMMENT_PREFIX) ?? break
         doc = doc.trim()
         collected.push(doc)
         end = start - 1
     }
-    ^comment: SemDocComment{summary: "", examples: [String]{}}
+    ^comment: text.SemDocComment{summary: "", examples: [String]{}}
     ^position: collected.len() - 1
     loop position >= 0 {
         line: collected[position]
@@ -725,27 +633,27 @@ semindex_symbol_source_docs_at: fn(bytes: [U8], def_start: Int) -> SemDocComment
     comment
 }
 
-semindex_symbol_import_identity: fn(module_path: String, scope: SemSymbolScope?, suffix: String) -> String {
-    if scope == .Val(lexical) { return semindex_identity("import", lexical.identity, suffix) }
+symbol_import_identity: fn(module_path: String, scope: SemSymbolScope?, suffix: String) -> String {
+    if scope == .Val(lexical) { return shared.identity3("import", lexical.identity, suffix) }
     "import:{module_path}.{suffix}"
 }
 
 // The name ledger's `alias_identity` for a binding declared at `span`
 // (Build.jet `semindex_import_alias_defs`).
-semindex_symbol_alias_identity: fn(module_path: String, span: Span) -> String? {
+symbol_alias_identity: fn(module_path: String, span: foundation.Span) -> String? {
     if span.start >= span.end { return None }
     Val("import:{module_path}@{span.start}..{span.end}")
 }
 
 // Match one import candidate against `module_alias` (`File` or `Module` import).
-semindex_symbol_match_import: fn(modules: [JetDriverDocModule], doc_module: JetDriverDocModule, candidate: ImportDecl, module_alias: String) -> {matched: Bool, path: String?} {
-    if ast_name_text(doc_module.ast_names, candidate.alias) != module_alias { return {matched: false, path: None} }
+symbol_match_import: fn(modules: [shared4.DocModule], doc_module: shared4.DocModule, candidate: foundation.ImportDecl, module_alias: String) -> {matched: Bool, path: String?} {
+    if names.ast_name_text(doc_module.ast_names, candidate.alias) != module_alias { return {matched: false, path: None} }
     if candidate.kind == {
         .File(path, _) -> {
             directory: semindex_symbol_files.dirname(doc_module.path)
             parent: if directory == "" { "." } else { directory }
             // `"./helper"`, `"helper"` and `"helper.jet"` name one file.
-            ^name: ast_name_text(doc_module.ast_names, path)
+            ^name: names.ast_name_text(doc_module.ast_names, path)
             loop name.starts_with("./") { name = name.slice(2, name.len()) }
             if !name.ends_with(".jet") { name = "{name}.jet" }
             relative: "{parent}/{name}"
@@ -759,7 +667,7 @@ semindex_symbol_match_import: fn(modules: [JetDriverDocModule], doc_module: JetD
             return {matched: true, path: None}
         }
         .Module(name, _) -> {
-            name_text: ast_name_text(doc_module.ast_names, name)
+            name_text: names.ast_name_text(doc_module.ast_names, name)
             loop other in modules {
                 if other.alias == name_text { return {matched: true, path: Val(other.path.copy())} }
             }
@@ -772,40 +680,40 @@ semindex_symbol_match_import: fn(modules: [JetDriverDocModule], doc_module: JetD
 
 // The module an unqualified import's alias names: its `File` or `Module`
 // import.
-semindex_symbol_imported_module: fn(modules: [JetDriverDocModule], doc_module: JetDriverDocModule, imports: [ImportDecl], module_alias: String) -> String? {
+symbol_imported_module: fn(modules: [shared4.DocModule], doc_module: shared4.DocModule, imports: [foundation.ImportDecl], module_alias: String) -> String? {
     loop candidate in imports {
-        hit: semindex_symbol_match_import(modules, doc_module, candidate, module_alias)
+        hit: symbol_match_import(modules, doc_module, candidate, module_alias)
         if hit.matched { return hit.path.copy() }
     }
     loop candidate in doc_module.imports {
-        hit: semindex_symbol_match_import(modules, doc_module, candidate, module_alias)
+        hit: symbol_match_import(modules, doc_module, candidate, module_alias)
         if hit.matched { return hit.path.copy() }
     }
     None
 }
 
-semindex_symbol_collect_imports: fn(symbols: ^[SemSymbol], modules: [JetDriverDocModule], doc_module: JetDriverDocModule, imports: [ImportDecl], scope: SemSymbolScope?) {
+symbol_collect_imports: fn(symbols: ^[shared.SemSymbol], modules: [shared4.DocModule], doc_module: shared4.DocModule, imports: [foundation.ImportDecl], scope: SemSymbolScope?) {
     loop import in imports {
         if import.kind == {
             .Unqualified(module_alias, _, items, items_span, _) -> {
-                alias_text: ast_name_text(doc_module.ast_names, module_alias)
-                imported: semindex_symbol_imported_module(modules, doc_module, imports, alias_text)
+                alias_text: names.ast_name_text(doc_module.ast_names, module_alias)
+                imported: symbol_imported_module(modules, doc_module, imports, alias_text)
                 loop (item_index, imported_item) in items {
-                    orig_text: ast_name_text(doc_module.ast_names, imported_item.original)
-                    local_name: if imported_item.alias != name_empty() { imported_item.alias } else { imported_item.original }
-                    local: ast_name_text(doc_module.ast_names, local_name)
+                    orig_text: names.ast_name_text(doc_module.ast_names, imported_item.original)
+                    local_name: if imported_item.alias != names.name_empty() { imported_item.alias } else { imported_item.original }
+                    local: names.ast_name_text(doc_module.ast_names, local_name)
                     local_span: if item_index < import.local_spans.len() { import.local_spans[item_index] } else { items_span }
-                    ^symbol: SemSymbol{
+                    ^symbol: shared.SemSymbol{
                         identity: "",
-                        name: ast_name_text(doc_module.ast_names, local_name),
-                        qualified_name: ast_name_text(doc_module.ast_names, local_name),
+                        name: names.ast_name_text(doc_module.ast_names, local_name),
+                        qualified_name: names.ast_name_text(doc_module.ast_names, local_name),
                         owner: None,
                         module_path: doc_module.path.copy(),
                         kind: SemSymbolKind.Local,
-                        signature: ast_name_text(doc_module.ast_names, local_name),
+                        signature: names.ast_name_text(doc_module.ast_names, local_name),
                         summary: "Imported from {alias_text}.",
                         examples: [String]{},
-                        provenance: SemSymbolProvenance.Source{module_path: doc_module.path.copy()},
+                        provenance: shared.SemSymbolProvenance.Source{module_path: doc_module.path.copy()},
                         span: Val(items_span),
                         lexical_scope: scope.copy(),
                     }
@@ -817,22 +725,22 @@ semindex_symbol_collect_imports: fn(symbols: ^[SemSymbol], modules: [JetDriverDo
                             }
                         }
                     }
-                    symbol.identity = semindex_symbol_alias_identity(doc_module.path, local_span) ?? semindex_symbol_import_identity(doc_module.path, scope, "{alias_text}.{orig_text}.{local}")
+                    symbol.identity = symbol_alias_identity(doc_module.path, local_span) ?? symbol_import_identity(doc_module.path, scope, "{alias_text}.{orig_text}.{local}")
                     symbol.name = local.copy()
                     symbol.qualified_name = local
                     symbol.owner = None
                     symbol.module_path = doc_module.path.copy()
-                    symbol.provenance = SemSymbolProvenance.Source{module_path: doc_module.path.copy()}
+                    symbol.provenance = shared.SemSymbolProvenance.Source{module_path: doc_module.path.copy()}
                     symbol.span = Val(items_span)
                     symbol.lexical_scope = scope.copy()
                     symbols.push(symbol)
                 }
             }
             .File(_, _) | .Module(_, _) -> {
-                alias_name: ast_name_text(doc_module.ast_names, import.alias)
+                alias_name: names.ast_name_text(doc_module.ast_names, import.alias)
                 symbols.push(
-                    SemSymbol{
-                        identity: semindex_symbol_alias_identity(doc_module.path, import.alias_span) ?? semindex_symbol_import_identity(doc_module.path, scope, alias_name),
+                    shared.SemSymbol{
+                        identity: symbol_alias_identity(doc_module.path, import.alias_span) ?? symbol_import_identity(doc_module.path, scope, alias_name),
                         name: alias_name.copy(),
                         qualified_name: alias_name.copy(),
                         owner: None,
@@ -841,7 +749,7 @@ semindex_symbol_collect_imports: fn(symbols: ^[SemSymbol], modules: [JetDriverDo
                         signature: "use {alias_name}",
                         summary: "Imported module.",
                         examples: [String]{},
-                        provenance: SemSymbolProvenance.Source{module_path: doc_module.path.copy()},
+                        provenance: shared.SemSymbolProvenance.Source{module_path: doc_module.path.copy()},
                         span: Val(import.alias_span),
                         lexical_scope: scope.copy(),
                     },
@@ -851,21 +759,21 @@ semindex_symbol_collect_imports: fn(symbols: ^[SemSymbol], modules: [JetDriverDo
     }
 }
 
-semindex_symbol_collect_inline_imports: fn(index: SemIndex, symbols: ^[SemSymbol], modules: [JetDriverDocModule], doc_module: JetDriverDocModule, items: [Item], parent_scope: SemSymbolScope?) {
+symbol_collect_inline_imports: fn(index: types.SemIndex, symbols: ^[shared.SemSymbol], modules: [shared4.DocModule], doc_module: shared4.DocModule, items: [foundation.Item], parent_scope: SemSymbolScope?) {
     loop item in items {
-        if item == .Module(code_module) && ast_module_is_code(code_module) {
+        if item == .Module(code_module) && items_mod.ast_module_is_code(code_module) {
             parent_identity: if parent_scope == .Val(parent) { parent.identity } else { "module:{doc_module.path}" }
-            scope: semindex_symbol_module_scope(index, doc_module.path, ast_name_text(doc_module.ast_names, code_module.name), code_module.name_span, code_module.span, parent_identity, parent_scope)
-            semindex_symbol_collect_imports(^symbols, modules, doc_module, code_module.imports, Val(scope))
+            scope: symbol_module_scope(index, doc_module.path, names.ast_name_text(doc_module.ast_names, code_module.name), code_module.name_span, code_module.span, parent_identity, parent_scope)
+            symbol_collect_imports(^symbols, modules, doc_module, code_module.imports, Val(scope))
             if code_module.body == .Val(body) {
-                semindex_symbol_collect_inline_imports(index, ^symbols, modules, doc_module, body, Val(scope))
+                symbol_collect_inline_imports(index, ^symbols, modules, doc_module, body, Val(scope))
             }
         }
     }
 }
 
 // A definition's module path -> the first module of that path or alias.
-semindex_symbol_module_at: fn(modules: [JetDriverDocModule]) -> [String:Int] {
+symbol_module_at: fn(modules: [shared4.DocModule]) -> [String:Int] {
     ^module_at: [String:Int]{}
     loop (position, doc_module) in modules {
         if module_at.get(doc_module.path) == None { module_at[doc_module.path] = position }
@@ -880,19 +788,19 @@ semindex_symbol_module_at: fn(modules: [JetDriverDocModule]) -> [String:Int] {
 // only when another indexed module or visible import alias introduces a
 // competing path — never against unimported Core modules that happen to share
 // a leaf name like `load`, `run`, `parse`, or `Meter`.
-semindex_symbol_scoped_path: fn(ledger: NameLedger, indexed_modules: [Int:Bool], from: Int, name: String) -> String? {
+symbol_scoped_path: fn(ledger: names_mod.NameLedger, indexed_modules: [Int:Bool], from: Int, name: String) -> String? {
     if name.contains(".") || name.starts_with("__jet_") {
-        return name_ledger_display_path(ledger, from, name, Val(from))
+        return names_mod.name_ledger_display_path(ledger, from, name, Val(from))
     }
-    decl: name_ledger_declaration(ledger, from, name) ?? return None
+    decl: names_mod.name_ledger_declaration(ledger, from, name) ?? return None
     if ledger.display_paths.get({module_index: from, path: decl.path.copy()}) == .Val(projected) {
         return Val(projected)
     }
     ^ambiguous: false
-    loop index in name_leaf_rows(ledger.declaration_names, name) {
+    loop index in names_mod.name_leaf_rows(ledger.declaration_names, name) {
         row: ledger.facts.declarations[index]
         if row.module_index == from || !indexed_modules.has_key(row.module_index) { skip }
-        if !name_ledger_visible(ledger, from, row.module_index, name) { skip }
+        if !names_mod.name_ledger_visible(ledger, from, row.module_index, name) { skip }
         other_path: ledger.display_paths.get({module_index: row.module_index, path: "{row.path}"}) ?? "{row.path}"
         if other_path != decl.path {
             ambiguous = true
@@ -900,13 +808,13 @@ semindex_symbol_scoped_path: fn(ledger: NameLedger, indexed_modules: [Int:Bool],
         }
     }
     if !ambiguous {
-        loop index in name_leaf_rows(ledger.alias_names, name) {
+        loop index in names_mod.name_leaf_rows(ledger.alias_names, name) {
             alias: ledger.facts.aliases[index]
             if !indexed_modules.has_key(alias.module_index) { skip }
-            if !name_ledger_visible(ledger, from, alias.module_index, name) { skip }
+            if !names_mod.name_ledger_visible(ledger, from, alias.module_index, name) { skip }
             ^target_path: String?{None}
             if alias.target_module == .Val(target) {
-                if name_ledger_declaration(ledger, target, name_facts_leaf(alias.target)) == .Val(target_row) {
+                if names_mod.name_ledger_declaration(ledger, target, names_mod.name_facts_leaf(alias.target)) == .Val(target_row) {
                     target_path = Val(ledger.display_paths.get({module_index: target, path: target_row.path.copy()}) ?? target_row.path.copy())
                 }
             }
@@ -932,7 +840,7 @@ SemSymbolDeclSpanKey: struct {
 
 // Maps each unique `(module_index, span)` in `ledger.facts.declarations` to
 // its row index, or `-1` when multiple declarations share the same span.
-semindex_symbol_decl_spans: fn(ledger: NameLedger) -> [SemSymbolDeclSpanKey:Int] {
+symbol_decl_spans: fn(ledger: names_mod.NameLedger) -> [SemSymbolDeclSpanKey:Int] {
     ^by_span: [SemSymbolDeclSpanKey:Int]{}
     loop (index, row) in ledger.facts.declarations {
         key: SemSymbolDeclSpanKey{module_index: row.module_index, start: row.span.start, end: row.span.end}
@@ -950,38 +858,38 @@ semindex_symbol_decl_spans: fn(ledger: NameLedger) -> [SemSymbolDeclSpanKey:Int]
 // only when another indexed module or visible import alias introduces a
 // competing path — never against unimported Core modules that happen to share
 // a leaf name like `parse` or `Meter`.
-semindex_symbol_display: fn(modules: [JetDriverDocModule], module_at: [String:Int], indexed_modules: [Int:Bool], module_path: String, name: String, name_ledger: NameLedger?{None}) -> String {
+symbol_display: fn(modules: [shared4.DocModule], module_at: [String:Int], indexed_modules: [Int:Bool], module_path: String, name: String, name_ledger: names_mod.NameLedger?{None}) -> String {
     if name_ledger == .Val(ledger) {
-        return semindex_symbol_display_in(modules, module_at, indexed_modules, module_path, name, ledger)
+        return symbol_display_in(modules, module_at, indexed_modules, module_path, name, ledger)
     }
     // copy: `name` stays with the caller (`name` is a read parameter: no move out of it, E0201) and
     // the returned value owns its own.
     name.copy()
 }
 
-semindex_symbol_display_in: fn(modules: [JetDriverDocModule], module_at: [String:Int], indexed_modules: [Int:Bool], module_path: String, name: String, ledger: NameLedger) -> String {
+symbol_display_in: fn(modules: [shared4.DocModule], module_at: [String:Int], indexed_modules: [Int:Bool], module_path: String, name: String, ledger: names_mod.NameLedger) -> String {
     if module_at.get(module_path) == .Val(position) {
         from: modules[position].name_module_index
-        return semindex_symbol_scoped_path(ledger, indexed_modules, from, name) ?? (name_ledger_display_path(ledger, from, name, Val(from)) ?? "{name}")
+        return symbol_scoped_path(ledger, indexed_modules, from, name) ?? (names_mod.name_ledger_display_path(ledger, from, name, Val(from)) ?? "{name}")
     }
     name.copy()
 }
 
-semindex_symbol_canonical_name: fn(modules: [JetDriverDocModule], module_at: [String:Int], indexed_modules: [Int:Bool], module_path: String, name: String, owner: String?, span: Span, name_ledger: NameLedger?{None}) -> String {
+symbol_canonical_name: fn(modules: [shared4.DocModule], module_at: [String:Int], indexed_modules: [Int:Bool], module_path: String, name: String, owner: String?, span: foundation.Span, name_ledger: names_mod.NameLedger?{None}) -> String {
     fallback: if owner == .Val(value) { "{value}.{name}" } else { name.copy() }
     if name_ledger == .Val(ledger) {
-        decl_by_span: semindex_symbol_decl_spans(ledger)
-        return semindex_symbol_canonical_in(modules, module_at, indexed_modules, decl_by_span, module_path, name, owner, span, ledger)
+        decl_by_span: symbol_decl_spans(ledger)
+        return symbol_canonical_in(modules, module_at, indexed_modules, decl_by_span, module_path, name, owner, span, ledger)
     }
     fallback
 }
 
-semindex_symbol_canonical_in: fn(modules: [JetDriverDocModule], module_at: [String:Int], indexed_modules: [Int:Bool], decl_by_span: [SemSymbolDeclSpanKey:Int], module_path: String, name: String, owner: String?, span: Span, ledger: NameLedger) -> String {
+symbol_canonical_in: fn(modules: [shared4.DocModule], module_at: [String:Int], indexed_modules: [Int:Bool], decl_by_span: [SemSymbolDeclSpanKey:Int], module_path: String, name: String, owner: String?, span: foundation.Span, ledger: names_mod.NameLedger) -> String {
     fallback: if owner == .Val(value) { "{value}.{name}" } else { name.copy() }
     position: module_at.get(module_path) ?? return fallback
     module_index: modules[position].name_module_index
     key: if owner == .Val(value) { "{value}.{name}" } else { name.copy() }
-    ^declaration: name_ledger_declaration(ledger, module_index, key)
+    ^declaration: names_mod.name_ledger_declaration(ledger, module_index, key)
     if declaration == .Val(row) && row.span != span { declaration = None }
     if declaration == None {
         span_key: SemSymbolDeclSpanKey{module_index: module_index, start: span.start, end: span.end}
@@ -991,41 +899,41 @@ semindex_symbol_canonical_in: fn(modules: [JetDriverDocModule], module_at: [Stri
     }
     canonical: if declaration == .Val(row) { Val(ledger.display_paths.get({module_index: module_index, path: row.path.copy()}) ?? row.path.copy()) } else { None }
     if owner == .Val(value) {
-        if semindex_symbol_scoped_path(ledger, indexed_modules, module_index, value) == .Val(path) {
+        if symbol_scoped_path(ledger, indexed_modules, module_index, value) == .Val(path) {
             return "{path}.{name}"
         }
         if canonical == .Val(path) { return path.copy() }
-        path: name_ledger_display_path(ledger, module_index, value, Val(module_index)) ?? (name_ledger_canonical_path(ledger, module_index, value) ?? value.copy())
+        path: names_mod.name_ledger_display_path(ledger, module_index, value, Val(module_index)) ?? (names_mod.name_ledger_canonical_path(ledger, module_index, value) ?? value.copy())
         return "{path}.{name}"
     }
     if declaration == .Val(row) && row.name.starts_with("__jet_") {
         if canonical == .Val(path) { return path.copy() }
     }
-    if semindex_symbol_scoped_path(ledger, indexed_modules, module_index, name) == .Val(path) {
+    if symbol_scoped_path(ledger, indexed_modules, module_index, name) == .Val(path) {
         return path
     }
     if canonical == .Val(path) { return path.copy() }
-    name_ledger_display_path(ledger, module_index, name, Val(module_index)) ?? (name_ledger_canonical_path(ledger, module_index, name) ?? name.copy())
+    names_mod.name_ledger_display_path(ledger, module_index, name, Val(module_index)) ?? (names_mod.name_ledger_canonical_path(ledger, module_index, name) ?? name.copy())
 }
 
 // Canonical name of a non-declaration member (struct field or enum variant)
 // whose parent type `owner_name` may itself carry a ledger display path.
-semindex_symbol_member_canonical_in: fn(modules: [JetDriverDocModule], module_at: [String:Int], indexed_modules: [Int:Bool], module_path: String, name: String, owner_name: String, ledger: NameLedger) -> String {
+symbol_member_canonical_in: fn(modules: [shared4.DocModule], module_at: [String:Int], indexed_modules: [Int:Bool], module_path: String, name: String, owner_name: String, ledger: names_mod.NameLedger) -> String {
     position: module_at.get(module_path) ?? return "{owner_name}.{name}"
     module_index: modules[position].name_module_index
-    if semindex_symbol_scoped_path(ledger, indexed_modules, module_index, owner_name) == .Val(path) {
+    if symbol_scoped_path(ledger, indexed_modules, module_index, owner_name) == .Val(path) {
         return "{path}.{name}"
     }
-    path: name_ledger_display_path(ledger, module_index, owner_name, Val(module_index)) ?? (name_ledger_canonical_path(ledger, module_index, owner_name) ?? owner_name.copy())
+    path: names_mod.name_ledger_display_path(ledger, module_index, owner_name, Val(module_index)) ?? (names_mod.name_ledger_canonical_path(ledger, module_index, owner_name) ?? owner_name.copy())
     "{path}.{name}"
 }
 
 // `build_semantic_symbol_index`: the language catalog plus every definition of
 // the checked index and every import binding, sorted.
-semindex_build_symbols: fn(index: SemIndex, modules: [JetDriverDocModule], name_ledger: NameLedger?{None}) -> [SemSymbol] {
-    ^symbols: semindex_language_symbols()
+build_symbols: fn(index: types.SemIndex, modules: [shared4.DocModule], name_ledger: names_mod.NameLedger?{None}) -> [shared.SemSymbol] {
+    ^symbols: language_symbols()
     loop doc_module in modules {
-        semindex_symbol_collect_conversions(doc_module.ast_names, index, doc_module.items, doc_module.path, "module:{doc_module.path}", None, ^symbols)
+        symbol_collect_conversions(doc_module.ast_names, index, doc_module.items, doc_module.path, "module:{doc_module.path}", None, ^symbols)
     }
     ^owners: [String:String]{}
     ^origin_traits: [String:String]{}
@@ -1037,13 +945,13 @@ semindex_build_symbols: fn(index: SemIndex, modules: [JetDriverDocModule], name_
             }
         }
     }
-    module_at: semindex_symbol_module_at(modules)
+    module_at: symbol_module_at(modules)
     ^indexed_modules: [Int:Bool]{}
     loop doc_module in modules {
         if doc_module.name_module_index >= 0 { indexed_modules[doc_module.name_module_index] = true }
     }
-    decl_by_span: if name_ledger == .Val(ledger) { semindex_symbol_decl_spans(ledger) } else { [SemSymbolDeclSpanKey:Int]{} }
-    markers: semindex_symbol_markers(modules)
+    decl_by_span: if name_ledger == .Val(ledger) { symbol_decl_spans(ledger) } else { [SemSymbolDeclSpanKey:Int]{} }
+    markers: symbol_markers(modules)
     // A module path -> the last module of that path, whose source the docs
     // read; and each module's source bytes, read once.
     ^source_at: [String:Int]{}
@@ -1054,7 +962,7 @@ semindex_build_symbols: fn(index: SemIndex, modules: [JetDriverDocModule], name_
         if path_at.get(doc_module.path) == None { path_at[doc_module.path] = position }
         sources.push(doc_module.source.bytes())
     }
-    scopes: semindex_symbol_scopes(index)
+    scopes: symbol_scopes(index)
     loop definition in index.definitions {
         def: definition.def
         if def.identity.starts_with("import:") { skip }
@@ -1081,14 +989,14 @@ semindex_build_symbols: fn(index: SemIndex, modules: [JetDriverDocModule], name_
             if {
                 name_ledger == .Val(ledger) -> {
                     if !is_field_or_variant {
-                        display_name = semindex_symbol_display_in(modules, module_at, indexed_modules, def.module_path, def.name, ledger)
+                        display_name = symbol_display_in(modules, module_at, indexed_modules, def.module_path, def.name, ledger)
                     }
                     if owner == .Val(value) {
-                        display_owner = Val(semindex_symbol_display_in(modules, module_at, indexed_modules, def.module_path, value, ledger))
+                        display_owner = Val(symbol_display_in(modules, module_at, indexed_modules, def.module_path, value, ledger))
                     }
                     qualified_name = if {
-                        is_field_or_variant && owner == .Val(value) -> semindex_symbol_member_canonical_in(modules, module_at, indexed_modules, def.module_path, def.name, value, ledger)
-                        else -> semindex_symbol_canonical_in(modules, module_at, indexed_modules, decl_by_span, def.module_path, def.name, owner, def.def_span, ledger)
+                        is_field_or_variant && owner == .Val(value) -> symbol_member_canonical_in(modules, module_at, indexed_modules, def.module_path, def.name, value, ledger)
+                        else -> symbol_canonical_in(modules, module_at, indexed_modules, decl_by_span, def.module_path, def.name, owner, def.def_span, ledger)
                     }
                 }
                 owner == .Val(value) -> {
@@ -1096,28 +1004,28 @@ semindex_build_symbols: fn(index: SemIndex, modules: [JetDriverDocModule], name_
                 }
             }
         }
-        shape: semindex_symbol_shape(display_name, def.kind, display_owner)
+        shape: shared.symbol_shape(display_name, def.kind, display_owner)
         ^signature: shape.signature.copy()
         if module_at.get(def.module_path) == .Val(position) {
-            if markers.get(semindex_symbol_marker_key(position, def.name, def.def_span)) == .Val(marker) {
+            if markers.get(symbol_marker_key(position, def.name, def.def_span)) == .Val(marker) {
                 signature = marker
             }
         }
         if definition.nominal_base == .Val(base) {
-            signature = "type {display_name}: distinct {semindex_symbol_display(modules, module_at, indexed_modules, def.module_path, base, name_ledger)}"
+            signature = "type {display_name}: distinct {symbol_display(modules, module_at, indexed_modules, def.module_path, base, name_ledger)}"
         }
         if definition.trait_contracts.len() > 0 {
-            signature = "{signature}\n{semindex_symbol_trait_contracts(definition.trait_contracts, def.kind == .Trait)}"
+            signature = "{signature}\n{symbol_trait_contracts(definition.trait_contracts, def.kind == .Trait)}"
         }
         if origin_traits.get(def.identity) == .Val(trait_name) {
             signature = "{signature}\ntrait: {trait_name}"
         }
         // A lifted type (`M3GeoPoint`) reads as its ledger path, as the
         // symbol names and diagnostics spell it.
-        signature = semindex_display_text(index, signature)
-        ^docs: SemDocComment{summary: "", examples: [String]{}}
+        signature = shared.display_text(index, signature)
+        ^docs: text.SemDocComment{summary: "", examples: [String]{}}
         if source_at.get(def.module_path) == .Val(position) {
-            docs = semindex_symbol_source_docs_at(sources[position], def.def_span.start)
+            docs = symbol_source_docs_at(sources[position], def.def_span.start)
         }
         ^scope: SemSymbolScope?{None}
         if def.kind == {
@@ -1126,21 +1034,21 @@ semindex_build_symbols: fn(index: SemIndex, modules: [JetDriverDocModule], name_
                     docs.summary = if mutable { "mutable binding" } else { "immutable binding" }
                 }
                 if def.local_stage == .Val(stage) {
-                    docs.summary = "{docs.summary}\n\n{semindex_local_stage_text(stage)}"
+                    docs.summary = "{docs.summary}\n\n{shared.local_stage_text(stage)}"
                 }
-                scope = semindex_symbol_scope(scopes, index.nodes, def.module_path, def.def_span, false)
+                scope = symbol_scope(scopes, index.nodes, def.module_path, def.def_span, false)
             }
             .Param(_) -> {
-                if semindex_symbol_alias_shown(modules, path_at, def.module_path, def.def_span.start) == .Val(shown) {
+                if symbol_alias_shown(modules, path_at, def.module_path, def.def_span.start) == .Val(shown) {
                     docs.summary = if docs.summary == "" { "Type: {shown}" } else { "{docs.summary}\n\nType: {shown}" }
                 }
-                scope = semindex_symbol_scope(scopes, index.nodes, def.module_path, def.def_span, true)
+                scope = symbol_scope(scopes, index.nodes, def.module_path, def.def_span, true)
             }
             .Module | .Function(_) | .Struct(_, _) | .Enum(_, _) | .Trait | .Tag | .Type(_) | .Const | .EnumVariant(_) | .Field(_, _) -> {}
         }
         identity: if scope != None { "{def.identity}@{def.def_span.start}" } else { def.identity.copy() }
         symbols.push(
-            SemSymbol{
+            shared.SemSymbol{
                 identity: identity,
                 name: def.name.copy(),
                 qualified_name: qualified_name,
@@ -1150,24 +1058,101 @@ semindex_build_symbols: fn(index: SemIndex, modules: [JetDriverDocModule], name_
                 signature: signature,
                 summary: docs.summary.copy(),
                 examples: docs.examples.copy(),
-                provenance: SemSymbolProvenance.Source{module_path: def.module_path.copy()},
+                provenance: shared.SemSymbolProvenance.Source{module_path: def.module_path.copy()},
                 span: Val(def.def_span),
                 lexical_scope: scope,
             },
         )
     }
     loop doc_module in modules {
-        semindex_symbol_collect_imports(^symbols, modules, doc_module, doc_module.imports, None)
-        semindex_symbol_collect_inline_imports(index, ^symbols, modules, doc_module, doc_module.items, None)
+        symbol_collect_imports(^symbols, modules, doc_module, doc_module.imports, None)
+        symbol_collect_inline_imports(index, ^symbols, modules, doc_module, doc_module.items, None)
     }
-    semindex_symbol_index(^^symbols)
+    symbol_index(^^symbols)
 }
 
 // How hover names a parameter whose written type applies a generic alias
 // (JetDriverDocModule.alias_shown): the alias as written plus its one
 // expansion. None for any other parameter. `path_at` holds each module
 // path's first module.
-semindex_symbol_alias_shown: fn(modules: [JetDriverDocModule], path_at: [String:Int], module_path: String, start: Int) -> String? {
+symbol_alias_shown: fn(modules: [shared4.DocModule], path_at: [String:Int], module_path: String, start: Int) -> String? {
     position: path_at.get(module_path) ?? return None
     modules[position].alias_shown.get(start)
+}
+
+shared: module {
+// `SemanticProvenance` (the session and command-registry rows belong to the
+// REPL).
+SemSymbolProvenance: enum {
+    Source(module_path: String),
+    Builtin(module_name: String),
+}
+
+SemSymbol: struct {
+    identity: String,
+    name: String,
+    qualified_name: String,
+    owner: String?,
+    module_path: String,
+    kind: SemSymbolKind,
+    signature: String,
+    summary: String,
+    examples: [String],
+    provenance: SemSymbolProvenance,
+    span: foundation.Span?,
+    lexical_scope: SemSymbolScope?,
+}
+
+symbol_shape: fn(name: String, kind: types.SemKind, owner: String?) -> SemSymbolShape {
+    ^shape: SemSymbolShape{kind: SemSymbolKind.Type, signature: ""}
+    if kind == {
+        .Module -> {
+            shape = SemSymbolShape{kind: SemSymbolKind.Module, signature: "{name}: module"}
+        }
+        .Function(callable) -> {
+            params: parameter_parts(callable.params).join(", ")
+            prefix: if owner == .Val(owner_name) { "{owner_name}.{name}" } else { "{name}: fn" }
+            // A method that writes or takes its receiver shows the marked
+            // `self` first; a read receiver stays implicit.
+            receiver: if owner != None && callable.receiver == .Val(access) { types_mod.access_sigil(access) } else { "" }
+            listed: if {
+                receiver == "" -> params
+                params == "" -> "{receiver}self"
+                else -> "{receiver}self, {params}"
+            }
+            shape = SemSymbolShape{kind: SemSymbolKind.Function, signature: "{prefix}({listed}){signature_tail(callable)}"}
+        }
+        .Struct(fields, _) -> {
+            shown: [loop field in fields { "{field.name}: {foundation.type_name(field.ty)}" }]
+            shape.signature = "{name}: struct {{ {shown.join(", ")} }}"
+        }
+        .Enum(variants, _) -> { shape.signature = "{name}: enum {{ {variants.join(", ")} }}" }
+        .Trait -> { shape.signature = "{name}: trait" }
+        .Tag -> { shape.signature = "{name}: struct (value tag)" }
+        .Type(_) -> { shape.signature = "type {name}" }
+        .Const -> {
+            shape = SemSymbolShape{kind: SemSymbolKind.Constant, signature: "const {name}"}
+        }
+        .EnumVariant(parent) -> {
+            shape = SemSymbolShape{kind: SemSymbolKind.Member, signature: "{parent}.{name}"}
+        }
+        .Field(ty, parent) -> {
+            shape = SemSymbolShape{kind: SemSymbolKind.Member, signature: "{parent}.{name}: {foundation.type_name(ty)}"}
+        }
+        .Local(_, ty) -> {
+            shown: if ty == .Val(value) { foundation.type_name(foundation.type_identity_unqualified_nominals(value)) } else { "value" }
+            shape = SemSymbolShape{kind: SemSymbolKind.Local, signature: "{name}: {shown}"}
+        }
+        .Param(ty) -> {
+            shape = SemSymbolShape{kind: SemSymbolKind.Parameter, signature: "{name}: {foundation.type_name(ty)}"}
+        }
+    }
+    shape
+}
+
+// `source_docs`: the `///` lines directly above the declaration line, as the
+// first non-empty summary and `Example:` lines.
+symbol_source_docs: fn(source: String, def_start: Int) -> text.SemDocComment {
+    symbol_source_docs_at(source.bytes(), def_start)
+}
 }

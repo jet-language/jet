@@ -7,8 +7,8 @@
 // yields 0 on a thread that has no TCB and the allocator takes its locked
 // path there. Word 208 holds the table of the 32 arenas (256 bytes each,
 // four cache lines: [lock 0][8 available-slab heads 8..64][8 retained-
-// empty-slab counts 72..128][8 live totals 136..192][scratch row 200..208
-// for uncached takes][free-slab stack 216][its count 224][slab batch cursor
+// empty-slab counts 72..128][8 live totals 136..192][unused 200..208]
+// [free-slab stack 216][its count 224][slab batch cursor
 // 232][batch end 240][region-size scratch 248]); the 32 large-block cache
 // shards follow from alloc_root + 12288 (512 bytes each: [lock 0][59 class
 // heads 8..480]), and the cached bytes of every shard and kept row are word
@@ -17,6 +17,7 @@
 // words 232 and 240 are the page map's root and lock (ALLOC_PAGE_MAP); words
 // 776 to 896 are the region window's base, cursor and class stacks
 // (ALLOC_WINDOW).
+// Bytes 3840..3935 hold the checked leak witness state (LeakWitness.jet).
 // Word 4000 serializes finite-limit stack probes with failed heap maps.
 // Word 4008 is the process admission word (HostStartup.jet).
 // Words 4016..4032 are the device lock, directory and list head (World.jet).
@@ -27,10 +28,10 @@
 // (StackSegment.jet STACK_TCB_LIMIT), so its stack never grows.
 // Each 64 KiB slab belongs to one arena and one power-of-two class
 // (32..4096). Slab layout: [next][prev][free][live][head-cell][arena][carve]
-// followed by padding to max(64, class-size), then the blocks. A block that
-// was never handed out is not on the free list: `carve` is the next such
-// block (zero once none is left), so a page is first touched when one of its
-// blocks is first taken. Returned blocks go on the intrusive free list.
+// followed by padding to max(64, class-size), then the blocks. `carve` is
+// the next unreserved block (zero once none is left). Reserving a range
+// does not touch its pages. A returned slot that cannot be rewound goes
+// on the intrusive free list.
 // A live block stores [slab][block-start] immediately before its aligned payload.
 // Large/over-aligned mappings instead store [mapping-base][mapping-length].
 // Every ordinary block uses this two-word (16-byte) header with no reference-count
@@ -39,8 +40,9 @@
 // Only slabs with a block to give (free or still to carve) are linked. An
 // attached thread allocates and frees small blocks through its own cache
 // first (TCB @320, Thread.jet):
-// eight [head][count] rows, one per class, of blocks threaded through their
-// first two words as [next][slab]. The cache needs no atomic: only its owner
+// eight [recycled head][total cached count] rows, one per class. Recycled
+// blocks keep their slab word and link through [slab][next]. Each row also
+// owns an untouched bump range at TCB @864 (alloc_slab_take). Only its owner
 // touches it. It refills with up to 32 blocks of one slab under the arena
 // lock of the thread's own arena (alloc_arena), and when it holds 64 blocks a
 // free first returns 32 of them, each to its own slab under that slab's
@@ -220,11 +222,11 @@ alloc_align: fn(address: I64, align: I64) -> I64 {
 
 // `bytes` of fresh private read-write pages at `hint` (0: anywhere) with mmap
 // `flags`, MAP_PRIVATE|MAP_ANONYMOUS among them: the address, or mmap's
-// negative errno. The memory sentry is not told (os_map_untracked_i64).
+// negative errno. The memory sentry is not told.
 alloc_map_anonymous: fn(hint: I64, bytes: I64, flags: I64) -> I64 {
     // Anonymous private mmap owns fresh writable bytes and cannot alias a live
     // heap block; a failed syscall produces no allocation.
-    return os_map_untracked_i64(hint, bytes, I64{3}, flags, I64{-1}, I64{0})
+    return host_sys_call_mmap(HostSysPages{address: hint, size: bytes}, I64{3}, flags, HostSysFd{number: I64{-1}}, I64{0}, HOST_SYS_RUNTIME)
 }
 
 // A finite-RLIMIT_AS stack attempt can temporarily consume the very last
@@ -255,7 +257,7 @@ alloc_map: fn(bytes: I64, failed_size: I64) -> I64 {
 
 alloc_unmap: fn(address: I64, bytes: I64) {
     // The caller owns this mapping and uses no pointer into it again.
-    ^_: os_unmap_untracked_i64(address, bytes)
+    ^_: host_sys_munmap(HostSysPages{address: address, size: bytes})
 }
 
 // A fresh read/write shared mapping of `bytes` of the open `descriptor`, or
@@ -265,7 +267,7 @@ alloc_unmap: fn(address: I64, bytes: I64) {
 alloc_map_shared: fn(bytes: I64, descriptor: I64) -> I64 {
     // A fresh shared mapping of the descriptor aliases no heap block; a failed
     // syscall maps nothing.
-    return os_map_untracked_i64(I64{0}, bytes, I64{3}, I64{1}, descriptor, I64{0})
+    return host_sys_call_mmap(HostSysPages{address: I64{0}, size: bytes}, I64{3}, I64{1}, HostSysFd{number: descriptor}, I64{0}, HOST_SYS_RUNTIME)
 }
 
 // The open `descriptor`'s first `bytes`, mapped read/write and shared over
@@ -277,12 +279,12 @@ alloc_map_shared: fn(bytes: I64, descriptor: I64) -> I64 {
 alloc_map_shared_at: fn(address: I64, bytes: I64, descriptor: I64) -> I64 {
     // The caller owns the reservation the fixed mapping replaces, and a shared
     // mapping of the descriptor aliases no heap block.
-    return os_map_untracked_i64(address, bytes, I64{3}, I64{17}, descriptor, I64{0})
+    return host_sys_call_mmap(HostSysPages{address: address, size: bytes}, I64{3}, I64{17}, HostSysFd{number: descriptor}, I64{0}, HOST_SYS_RUNTIME)
 }
 
 // Makes `bytes` at the page-aligned `address` of a mapping the caller owns
 // inaccessible, as a stack guard.
-alloc_guard: fn(address: I64, bytes: I64) { ^_: os_mprotect_i64(address, bytes, I64{0}) }
+alloc_guard: fn(address: I64, bytes: I64) { ^_: host_sys_mprotect(HostSysPages{address: address, size: bytes}, I64{0}, HOST_SYS_RUNTIME) }
 
 // `bytes` of fresh inaccessible address space (PROT_NONE with
 // MAP_PRIVATE|MAP_ANONYMOUS|MAP_NORESERVE: nothing is committed until a
@@ -291,16 +293,16 @@ alloc_guard: fn(address: I64, bytes: I64) { ^_: os_mprotect_i64(address, bytes, 
 alloc_map_inaccessible: fn(bytes: I64) -> I64 {
     // A fresh inaccessible NORESERVE mapping aliases no heap block and holds no
     // readable byte; a failed syscall maps nothing.
-    return os_map_untracked_i64(I64{0}, bytes, I64{0}, I64{16418}, I64{-1}, I64{0})
+    return host_sys_call_mmap(HostSysPages{address: I64{0}, size: bytes}, I64{0}, I64{16418}, HostSysFd{number: I64{-1}}, I64{0}, HOST_SYS_RUNTIME)
 }
 
 // Makes `bytes` at the page-aligned `address` of a mapping the caller owns
 // readable and writable; false when the system refuses.
-alloc_open: fn(address: I64, bytes: I64) -> Bool { os_mprotect_i64(address, bytes, I64{3}) == I64{0} }
+alloc_open: fn(address: I64, bytes: I64) -> Bool { host_sys_mprotect(HostSysPages{address: address, size: bytes}, I64{3}, HOST_SYS_RUNTIME) == I64{0} }
 
 // Makes `bytes` at the page-aligned `address` of a mapping the caller owns
 // read-only; false when the system refuses.
-alloc_seal: fn(address: I64, bytes: I64) -> Bool { os_mprotect_i64(address, bytes, I64{1}) == I64{0} }
+alloc_seal: fn(address: I64, bytes: I64) -> Bool { host_sys_mprotect(HostSysPages{address: address, size: bytes}, I64{1}, HOST_SYS_RUNTIME) == I64{0} }
 
 // The page map: every region core.mem.Region.reserve maps
 // is registered by address, so growth and drop find the allocator that
@@ -480,17 +482,17 @@ alloc_window: fn() -> I64 {
     // record units are remapped writable inside it and its span tables mapped
     // before its base is published, and a caller that loses the publication
     // unmaps only its own mapping.
-    mapping: os_map_untracked_i64(I64{0}, bytes, I64{0}, I64{16418}, I64{-1}, I64{0})
+    mapping: host_sys_call_mmap(HostSysPages{address: I64{0}, size: bytes}, I64{0}, I64{16418}, HostSysFd{number: I64{-1}}, I64{0}, HOST_SYS_RUNTIME)
     if (mapping < I64{0}) { return I64{0} }
     base: alloc_align(mapping, ALLOC_PAGE_UNIT)
-    links: os_map_untracked_i64(base, wrapping(ALLOC_WINDOW_LINK_UNITS * ALLOC_PAGE_UNIT), I64{3}, I64{16434}, I64{-1}, I64{0})
+    links: host_sys_call_mmap(HostSysPages{address: base, size: wrapping(ALLOC_WINDOW_LINK_UNITS * ALLOC_PAGE_UNIT)}, I64{3}, I64{16434}, HostSysFd{number: I64{-1}}, I64{0}, HOST_SYS_RUNTIME)
     lock: wrapping(alloc_root + ALLOC_PAGE_LOCK)
     alloc_lock(lock)
     spans: links == base && alloc_page_spans(base, ALLOC_WINDOW_BYTES)
     alloc_unlock(lock)
     won: if spans { sync_cas(word, I64{0}, base) } else { I64{-1} }
     if (won == I64{0}) { return base }
-    ^_: os_unmap_untracked_i64(mapping, bytes)
+    ^_: host_sys_munmap(HostSysPages{address: mapping, size: bytes})
     return if (won == I64{-1}) { I64{0} } else { won }
 }
 
@@ -563,7 +565,7 @@ priv alloc_window_take: fn(bytes: I64) -> I64 {
     // A run the system will not map stays inaccessible and out of the stacks.
     // The fresh run is this caller's alone, inside the window and inaccessible;
     // the fixed mapping replaces only its own units.
-    if (os_map_untracked_i64(address, wrapping(size * ALLOC_PAGE_UNIT), I64{3}, I64{50}, I64{-1}, I64{0}) == address) {
+    if (host_sys_call_mmap(HostSysPages{address: address, size: wrapping(size * ALLOC_PAGE_UNIT)}, I64{3}, I64{50}, HostSysFd{number: I64{-1}}, I64{0}, HOST_SYS_RUNTIME) == address) {
         return address
     }
     I64{0}
@@ -679,7 +681,7 @@ alloc_reservation_unmap: fn(base: I64, bytes: I64) {
         return
     }
     window: sync_load(wrapping(alloc_root + ALLOC_WINDOW))
-    if (os_madvise_i64(base, bytes, I64{4}) != I64{0}) {
+    if (host_sys_madvise(HostSysPages{address: base, size: bytes}, I64{4}, HOST_SYS_RUNTIME) != I64{0}) {
         return
     }
     unit: wrapping(base - window) >> I64{16}
@@ -872,7 +874,7 @@ priv alloc_live_blocks: fn(width: I64) -> I64 {
     data_value: sync_load(wrapping(live + I64{16}))
     ^at: I64{0}
     loop at < count {
-        // A blocked TCB (alloc_cache_sync) caches nothing.
+        // The count includes untouched slots. A blocked TCB caches nothing.
         cached: sync_load(wrapping(sync_load(wrapping(data_value + (at + I64{1}) * I64{8})) + count_offset))
         if (cached != ALLOC_CACHE_BLOCKED) { total = wrapping(total - cached) }
         at += I64{2}
@@ -888,7 +890,7 @@ priv alloc_live_blocks: fn(width: I64) -> I64 {
 // longer stalls every spinner for a whole time slice. No TCB, allocation or
 // Sync state is involved, so the lock works before any thread is attached.
 priv alloc_lock: fn(root: I64) {
-    #Raw("root is an aligned lock word in the process-lifetime state mapping; CAS/xchg acquire all metadata it protects and the futex wait only reads that word") {
+    #Raw("root is an aligned lock word in the process-lifetime state mapping; CAS acquires all metadata it protects") {
         if (os_cas_i64(root, I64{0}, I64{1}) == I64{0}) {
             return
         }
@@ -900,19 +902,18 @@ priv alloc_lock: fn(root: I64) {
             }
             spins = wrapping(spins + I64{1})
         }
-        loop os_swap_i64(root, I64{2}) != (I64{0}) {
-            ^_: host_sys_futex(root, I64{128}, I64{2}, I64{0}, I64{0}, I64{0})
-        }
+    }
+    loop sync_swap(root, I64{2}) != (I64{0}) {
+        ^_: host_sys_futex(HostSysInOut{address: root}, I64{128}, I64{2}, HostSysInput{address: I64{0}}, HostSysInOut{address: I64{0}}, I64{0})
     }
 }
 
 priv alloc_try_lock: fn(root: I64) -> Bool { sync_cas(root, I64{0}, I64{1}) == I64{0} }
 
 alloc_unlock: fn(root: I64) {
-    #Raw("the calling thread holds this lock; xchg publishes its completed metadata updates and reports sleepers, and the futex wake only names the word") {
-        if (os_swap_i64(root, I64{0}) == I64{2}) {
-            ^_: host_sys_futex(root, I64{129}, I64{1}, I64{0}, I64{0}, I64{0})
-        }
+    // Publish the protected metadata before waking any sleepers.
+    if (sync_swap(root, I64{0}) == I64{2}) {
+        ^_: host_sys_futex(HostSysInOut{address: root}, I64{129}, I64{1}, HostSysInput{address: I64{0}}, HostSysInOut{address: I64{0}}, I64{0})
     }
 }
 
@@ -1070,6 +1071,21 @@ priv alloc_slab_steal: fn(root: I64) -> I64 {
     I64{0}
 }
 
+// A racing mapper publishes one descriptor in the first slab of its spare
+// extent, not one link per slab. Under the region lock consume the descriptor
+// before returning that same slab to an arena, including on the OOM retry.
+ALLOC_REGION_SPARES: I64{1000}
+
+priv alloc_region_resume: fn(cursor: I64, end: I64) {
+    if (sync_load(cursor) != sync_load(end)) { return }
+    stack: wrapping(alloc_root + ALLOC_REGION_SPARES)
+    spare: sync_load(stack)
+    if (spare == I64{0}) { return }
+    sync_store(stack, sync_load(spare))
+    sync_store(end, sync_load(wrapping(spare + I64{8})))
+    sync_store(cursor, spare)
+}
+
 // A slab's 64 KiB for arena `root`, whose lock the caller holds: off the
 // arena's stack, else out of its batch, else (under the slab-region lock)
 // off the shared stack, moving up to ALLOC_ARENA_FREE_SLAB_BATCH - 1 more to
@@ -1114,6 +1130,7 @@ alloc_slab_map: fn(root: I64) -> I64 {
         sync_store(own_count, wrapping(sync_load(own_count) + moved))
         return top
     }
+    alloc_region_resume(cursor, end)
     at: sync_load(cursor)
     left: wrapping(sync_load(end) - at)
     if (left != I64{0}) {
@@ -1140,6 +1157,7 @@ alloc_slab_map: fn(root: I64) -> I64 {
             alloc_unlock(lock)
             return again
         }
+        alloc_region_resume(cursor, end)
         again_at: sync_load(cursor)
         if (again_at != sync_load(end)) {
             sync_store(cursor, wrapping(again_at + ALLOC_SLAB_BYTES))
@@ -1154,17 +1172,12 @@ alloc_slab_map: fn(root: I64) -> I64 {
     if (sync_load(cursor) == sync_load(end)) {
         sync_store(cursor, wrapping(region + carve))
         sync_store(end, wrapping(region + size))
-    } else {
-        // Another arena mapped a region meanwhile: the slabs past this
-        // arena's batch go on the shared stack, so none is lost.
-        ^spare: wrapping(region + carve)
-        ^head: sync_load(stack)
-        loop spare < wrapping(region + size) {
-            sync_store(spare, head)
-            head = spare
-            spare = wrapping(spare + ALLOC_SLAB_BYTES)
-        }
-        sync_store(stack, head)
+    } else if (size > carve) {
+        spares: wrapping(alloc_root + ALLOC_REGION_SPARES)
+        spare: wrapping(region + carve)
+        sync_store(spare, sync_load(spares))
+        sync_store(wrapping(spare + I64{8}), wrapping(region + size))
+        sync_store(spares, spare)
     }
     alloc_unlock(lock)
     sync_store(own_cursor, wrapping(region + ALLOC_SLAB_BYTES))
@@ -1210,7 +1223,7 @@ priv alloc_slab_retire: fn(root: I64, slab: I64) {
 alloc_region_map: fn(bytes: I64) -> I64 {
     region: alloc_map_try(bytes)
     if (region == I64{0}) { return I64{0} }
-    ^_: os_madvise_i64(region, bytes, I64{15})
+    ^_: host_sys_madvise(HostSysPages{address: region, size: bytes}, I64{15}, HOST_SYS_RUNTIME)
     region
 }
 
@@ -1257,14 +1270,23 @@ priv alloc_arena_retained: fn(root: I64) -> I64 {
     total
 }
 
-// Take up to `limit` free blocks of the class's head slab under the held
-// arena lock and thread them, as [next][slab], onto the cache row `row`
-// ([head][count]); returns how many were taken: zero only when no slab can
-// be mapped. The blocks count as live in the slab; the arena's live total
-// grows with them; a retained-empty slab leaves the class's retained count
-// (a fresh slab was never counted); an emptied slab is unlinked.
-priv alloc_slab_take: fn(root: I64, head: I64, slot: I64, row: I64, limit: I64) -> I64 {
-    #Raw("the held arena lock protects the class list, the slab's free links, carve word and live count, the retained count and the arena live total; row is the caller's exclusive cache row; the blocks leave the slab before any caller sees them") {
+// TCB offsets (Thread.jet). Each row's total includes its recycled chain
+// and its [fresh slab][fresh cursor] range. Eight byte counts fit in one
+// word: at most 32 slots per range. Only a nonzero count licenses access
+// to the corresponding pair.
+ALLOC_CACHE_ROWS: I64{320}
+
+ALLOC_FRESH_ROWS: I64{1064}
+
+ALLOC_FRESH_REMAINING: I64{1192}
+
+// Reserve up to 32 blocks in an empty TCB row, recycled first. Without a
+// TCB take just one, directly. Return the first block (zero on map failure);
+// for a refill it still belongs to the row until popped after unlocking.
+// Both kinds of slots count as live in the slab and arena. A retained-empty
+// slab leaves the retained count; an exhausted slab leaves the class list.
+priv alloc_slab_take: fn(root: I64, head: I64, slot: I64, tcb: I64) -> I64 {
+    #Raw("the held arena lock protects the class list, slab metadata and arena totals; a nonzero TCB owns the empty row exclusively; an uncached take owns its single block") {
         ^slab: os_load_i64(head)
         ^fresh: false
         if (slab == I64{0}) {
@@ -1272,28 +1294,49 @@ priv alloc_slab_take: fn(root: I64, head: I64, slot: I64, row: I64, limit: I64) 
             fresh = true
         }
         if (slab == I64{0}) { return I64{0} }
-        ^free: os_load_i64(wrapping(slab + I64{16}))
+        // Head cells 8..64 select rows 0..7 and slots 2^5..2^12.
+        index: wrapping((wrapping(head - root) >> I64{3}) - I64{1})
+        limit: if (tcb == I64{0}) { I64{1} } else { I64{32} }
+        list: os_load_i64(wrapping(slab + I64{16}))
+        ^free: list
         ^carve: os_load_i64(wrapping(slab + I64{48}))
-        end: wrapping(slab + I64{65536})
-        ^list: os_load_i64(row)
+        first: if (list != I64{0}) { list } else { carve }
+        ^tail: I64{0}
         ^taken: I64{0}
-        loop taken < limit {
-            ^block: free
-            if (block != I64{0}) { free = os_load_i64(block) } else {
-                if (carve == I64{0}) { break }
-                block = carve
-                carve = wrapping(carve + slot)
-                if (wrapping(carve + slot) > end) { carve = I64{0} }
-            }
-            os_store_i64(block, list)
-            os_store_i64(wrapping(block + I64{8}), slab)
-            list = block
+        loop free != (I64{0}) && taken < limit {
+            tail = free
+            free = os_load_i64(wrapping(free + I64{8}))
             taken = wrapping(taken + I64{1})
         }
-        os_store_i64(row, list)
-        os_store_i64(wrapping(row + I64{8}), wrapping(os_load_i64(wrapping(row + I64{8})) + taken))
-        os_store_i64(wrapping(slab + I64{16}), free)
-        os_store_i64(wrapping(slab + I64{48}), carve)
+        // Cut a cached prefix only if the slab keeps a suffix. An
+        // uncached take overwrites its own link with the live header.
+        if (tail != I64{0}) {
+            if (free != I64{0} && tcb != I64{0}) { os_store_i64(wrapping(tail + I64{8}), I64{0}) }
+            os_store_i64(wrapping(slab + I64{16}), free)
+        }
+        if (carve != I64{0} && taken < limit) {
+            end: wrapping(slab + ALLOC_SLAB_BYTES)
+            left: wrapping(end - carve) >> wrapping(I64{5} + index)
+            room: wrapping(limit - taken)
+            n: if (left < room) { left } else { room }
+            after: wrapping(carve + wrapping(n * slot))
+            if (tcb == I64{0}) {
+                os_store_i64(carve, slab)
+            } else {
+                range: wrapping(tcb + ALLOC_FRESH_ROWS + (index << I64{4}))
+                os_store_i64(range, slab)
+                os_store_i64(wrapping(range + I64{8}), carve)
+                os_store_u8(wrapping(tcb + ALLOC_FRESH_REMAINING + index), n)
+            }
+            carve = if (after == end) { I64{0} } else { after }
+            os_store_i64(wrapping(slab + I64{48}), carve)
+            taken = wrapping(taken + n)
+        }
+        if (tcb != I64{0}) {
+            row: wrapping(tcb + ALLOC_CACHE_ROWS + (index << I64{4}))
+            os_store_i64(row, list)
+            os_store_i64(wrapping(row + I64{8}), taken)
+        }
         live: os_load_i64(wrapping(slab + I64{24}))
         if (live == I64{0} && !fresh) {
             retained: wrapping(head + I64{64})
@@ -1303,26 +1346,31 @@ priv alloc_slab_take: fn(root: I64, head: I64, slot: I64, row: I64, limit: I64) 
         total: wrapping(head + I64{128})
         os_store_i64(total, wrapping(os_load_i64(total) + taken))
         if (free == I64{0} && carve == I64{0}) { alloc_unlink(slab) }
-        return taken
+        return first
     }
 }
 
-// Return one block to its slab. Caller holds the slab's arena lock. The slab
-// is linked again when it had no block left to give (an empty free list and
+// Return a single-slab chain or rewind an untouched suffix under its arena lock.
+// The slab is linked again when it had no block left to give (an empty free list and
 // nothing left to carve); a slab whose last block returns stays linked as one
 // of its arena's retained empty slabs (ALLOC_RETAINED_EMPTY_SLABS across the
 // arena's classes) or goes on the arena's free-slab stack.
-priv alloc_slab_return: fn(slab: I64, block: I64) {
-    #Raw("the held arena lock protects the slab's free links, carve word, live count, class list, retained count and live total; the block is no longer any payload or cache entry") {
+priv alloc_slab_return: fn(slab: I64, block: I64, tail: I64, count: I64, rewind: Bool) {
+    #Raw("the arena lock protects the slab and class metadata; the entire run has left the caller's exclusive row or payload") {
         free: os_load_i64(wrapping(slab + I64{16}))
-        live: wrapping(os_load_i64(wrapping(slab + I64{24})) - I64{1})
-        os_store_i64(block, free)
-        os_store_i64(wrapping(slab + I64{16}), block)
+        carve: os_load_i64(wrapping(slab + I64{48}))
+        live: wrapping(os_load_i64(wrapping(slab + I64{24})) - count)
+        if rewind {
+            os_store_i64(wrapping(slab + I64{48}), block)
+        } else {
+            os_store_i64(wrapping(tail + I64{8}), free)
+            os_store_i64(wrapping(slab + I64{16}), block)
+        }
         os_store_i64(wrapping(slab + I64{24}), live)
         head: os_load_i64(wrapping(slab + I64{32}))
         total: wrapping(head + I64{128})
-        os_store_i64(total, wrapping(os_load_i64(total) - I64{1}))
-        if (free == I64{0} && os_load_i64(wrapping(slab + I64{48})) == I64{0}) {
+        os_store_i64(total, wrapping(os_load_i64(total) - count))
+        if (free == I64{0} && carve == I64{0}) {
             alloc_link(slab, head)
         }
         if (live == I64{0}) {
@@ -1342,34 +1390,19 @@ priv alloc_slab_return: fn(slab: I64, block: I64) {
 // from the arena's head slab.
 priv alloc_small: fn(root: I64, size: I64, align: I64, slot: I64) -> I64 {
     head: alloc_head(root, slot)
-    // The arena's scratch row (root + 200) is exclusive under its lock.
-    scratch: wrapping(root + I64{200})
-    ^block: I64{0}
     alloc_lock(root)
-    #Raw("the held arena lock makes the arena's scratch row exclusive; it is emptied again before the lock is released") {
-        ^_: alloc_slab_take(root, head, slot, scratch, I64{1})
-        block = os_load_i64(scratch)
-        os_store_i64(scratch, I64{0})
-        os_store_i64(wrapping(scratch + I64{8}), I64{0})
-    }
+    block: alloc_slab_take(root, head, slot, I64{0})
     alloc_unlock(root)
-    if (block == I64{0}) { return I64{0} }
-    pointer: alloc_align(wrapping(block + alloc_header(align)), align)
-    #Raw("block is this caller's exclusive block; its two cached words are read before the payload header overwrites them") {
-        slab: os_load_i64(wrapping(block + I64{8}))
-        os_store_i64(wrapping(pointer - I64{16}), slab)
-        os_store_i64(wrapping(pointer - I64{8}), block)
-    }
-    pointer
+    alloc_small_payload(block, align)
 }
 
-// The calling thread's cache row [head][count] for a class, or zero when the
+// The calling thread's cache row [recycled head][total] for a class, or zero when the
 // thread has no TCB (TCB @320 + 16 per class, Thread.jet) or its rows are
 // blocked (alloc_cache_sync).
 alloc_cache_row: fn(slot: I64) -> I64 {
     base: thread_base()
     if (base == I64{0}) { return I64{0} }
-    row: wrapping(base + wrapping(I64{304} + wrapping(alloc_head(I64{0}, slot) * I64{2})))
+    row: wrapping(base + ALLOC_CACHE_ROWS + (alloc_row(slot) << I64{4}))
     #Raw("row is this thread's private cache row") {
         if (os_load_i64(wrapping(row + I64{8})) == ALLOC_CACHE_BLOCKED) { return I64{0} }
     }
@@ -1384,78 +1417,142 @@ alloc_cache_row: fn(slot: I64) -> I64 {
 // uncached path anyway (alloc_cache_row).
 ^alloc_cache_linked: I64{0}
 
-// Refill this thread's cache row with up to 32 blocks of one slab of the
-// stack band's arena. False when no slab can be mapped or the row is blocked
-// (alloc_cache_sync).
-alloc_cache_refill: fn(row: I64, slot: I64) -> Bool {
-    #Raw("row is this thread's private cache row; the flag is idempotent: every writer stores the same 1") {
-        if (os_load_i64(wrapping(row + I64{8})) == ALLOC_CACHE_BLOCKED) { return false }
+// Refill only after both the recycled chain and the fresh range run out.
+priv alloc_cache_refill: fn(tcb: I64, slot: I64) -> Bool {
+    #Raw("the caller owns an unblocked empty cache row; the flag is idempotent: every writer stores the same 1") {
         alloc_cache_linked = I64{1}
     }
     root: alloc_arena()
     alloc_lock(root)
-    taken: alloc_slab_take(root, alloc_head(root, slot), slot, row, I64{32})
+    first: alloc_slab_take(root, alloc_head(root, slot), slot, tcb)
     alloc_unlock(root)
-    taken != I64{0}
+    first != I64{0}
 }
 
-// Hand out the cached head block of a row as a payload of `align`, writing
-// the same [slab][block-start] header an uncached allocation writes.
-priv alloc_cache_pop: fn(row: I64, block: I64, align: I64) -> I64 {
+// Return a block with its slab word in place. Zero means empty or blocked.
+// Only the fresh path touches the reservation; neither path takes a lock.
+#Inline(Always) priv alloc_cache_pop: fn(tcb: I64, index: I64) -> I64 {
+    row: wrapping(tcb + ALLOC_CACHE_ROWS + (index << I64{4}))
+    #Raw("this attached TCB exclusively owns the row; a nonzero head names a recycled block and a blocked row has neither head nor reservation") {
+        block: os_load_i64(row)
+        if (block != I64{0}) {
+            os_store_i64(row, os_load_i64(wrapping(block + I64{8})))
+            os_store_i64(wrapping(row + I64{8}), wrapping(os_load_i64(wrapping(row + I64{8})) - I64{1}))
+            return block
+        }
+    }
+    #Raw("a nonempty reservation pins its slab and owns every slot from the cursor up to the reserved end; initialize only the slot taken") {
+        cell: wrapping(tcb + ALLOC_FRESH_REMAINING + index)
+        fresh_remaining: os_load_u8(cell)
+        if (fresh_remaining == I64{0}) { return I64{0} }
+        range: wrapping(tcb + ALLOC_FRESH_ROWS + (index << I64{4}))
+        cursor: wrapping(range + I64{8})
+        fresh_cursor: os_load_i64(cursor)
+        os_store_i64(cursor, wrapping(fresh_cursor + (I64{32} << index)))
+        left: wrapping(fresh_remaining - I64{1})
+        os_store_u8(cell, left)
+        // No recycled blocks: the range is the entire cache row.
+        os_store_i64(wrapping(row + I64{8}), left)
+        os_store_i64(fresh_cursor, os_load_i64(range))
+        return fresh_cursor
+    }
+}
+
+priv alloc_small_payload: fn(block: I64, align: I64) -> I64 {
+    if (block == I64{0}) { return I64{0} }
     pointer: alloc_align(wrapping(block + alloc_header(align)), align)
-    #Raw("row is this thread's private cache row and block its cached head; both cached words are read before the payload header overwrites them") {
-        os_store_i64(row, os_load_i64(block))
-        os_store_i64(wrapping(row + I64{8}), wrapping(os_load_i64(wrapping(row + I64{8})) - I64{1}))
-        slab: os_load_i64(wrapping(block + I64{8}))
-        os_store_i64(wrapping(pointer - I64{16}), slab)
+    #Raw("block is exclusive; preserve its slab word even when alignment moves the live header forward") {
+        if (pointer != wrapping(block + I64{16})) { os_store_i64(wrapping(pointer - I64{16}), os_load_i64(block)) }
         os_store_i64(wrapping(pointer - I64{8}), block)
     }
     pointer
 }
 
+// The caller holds the owning arena lock. Only rewind if no later carve
+// stands between the reservation and the slab's current tail. Otherwise
+// link just these untouched slots, leaving the final link to alloc_slab_return.
+priv alloc_fresh_return: fn(slab: I64, first: I64, slot: I64, count: I64) {
+    #Raw("the reservation pins the slab and owns count whole slots starting at first; the arena lock stabilizes carve") {
+        after: wrapping(first + wrapping(count * slot))
+        last: wrapping(after - slot)
+        carve: os_load_i64(wrapping(slab + I64{48}))
+        rewind: after == (if (carve == I64{0}) { wrapping(slab + ALLOC_SLAB_BYTES) } else { carve })
+        if !rewind {
+            ^at: first
+            loop at < last {
+                os_store_i64(at, slab)
+                os_store_i64(wrapping(at + I64{8}), wrapping(at + slot))
+                at = wrapping(at + slot)
+            }
+            os_store_i64(last, slab)
+        }
+        alloc_slab_return(slab, first, last, count, rewind)
+    }
+}
+
 // Return the first `count` cached blocks of a row to their slabs, each under
 // its own slab's arena lock; consecutive blocks of one arena share a hold.
-priv alloc_cache_drain: fn(row: I64, count: I64) {
+// A partial drain takes 32 of 64, necessarily all recycled (fresh <= 32).
+// Only a full flush reaches the reservation, and then returns it whole.
+priv alloc_cache_drain: fn(tcb: I64, index: I64, count: I64) {
+    if (count == I64{0} || count == ALLOC_CACHE_BLOCKED) { return }
+    row: wrapping(tcb + ALLOC_CACHE_ROWS + (index << I64{4}))
     ^held: I64{0}
     ^remaining: count
     #Raw("row is this thread's private cache row; each cached block's slab is live while the block is cached, so its arena word is readable, and the block returns under that arena's lock") {
         ^block: os_load_i64(row)
-        loop remaining > (I64{0}) && block != (I64{0}) {
-            next_block: os_load_i64(block)
-            slab: os_load_i64(wrapping(block + I64{8}))
+        loop remaining > (I64{0}) {
+            range: wrapping(tcb + ALLOC_FRESH_ROWS + (index << I64{4}))
+            slab: if (block == I64{0}) { os_load_i64(range) } else { os_load_i64(block) }
             root: os_load_i64(wrapping(slab + I64{40}))
             if (root != held) {
                 if (held != I64{0}) { alloc_unlock(held) }
                 alloc_lock(root)
                 held = root
             }
-            alloc_slab_return(slab, block)
-            block = next_block
-            remaining = wrapping(remaining - I64{1})
+            if (block == I64{0}) {
+                first: os_load_i64(wrapping(range + I64{8}))
+                os_store_u8(wrapping(tcb + ALLOC_FRESH_REMAINING + index), I64{0})
+                alloc_fresh_return(slab, first, I64{32} << index, remaining)
+                remaining = I64{0}
+            } else {
+                first: block
+                ^tail: block
+                ^n: I64{0}
+                loop {
+                    tail = block
+                    n = wrapping(n + I64{1})
+                    block = os_load_i64(wrapping(block + I64{8}))
+                    if (n == remaining || block == I64{0}) { break }
+                    if (os_load_i64(block) != slab) { break }
+                }
+                alloc_slab_return(slab, first, tail, n, false)
+                remaining = wrapping(remaining - n)
+            }
         }
         os_store_i64(row, block)
-        os_store_i64(wrapping(row + I64{8}), wrapping(os_load_i64(wrapping(row + I64{8})) - wrapping(count - remaining)))
+        os_store_i64(wrapping(row + I64{8}), wrapping(os_load_i64(wrapping(row + I64{8})) - count))
     }
     if (held != I64{0}) { alloc_unlock(held) }
 }
 
-// Return every cached block of the calling thread: thread exit, a carrier
-// going to sleep (alloc_carrier_rest), and the fixtures that inspect slab
-// metadata. A thread without a TCB holds none.
-alloc_cache_flush: fn() {
-    base: thread_base()
-    if (base == I64{0}) {
-        return
-    }
-    ^row: wrapping(base + I64{320})
+// The running TCB or a fiber just switched out, still exclusively owned.
+priv alloc_cache_flush_tcb: fn(tcb: I64) {
+    ^row: wrapping(tcb + ALLOC_CACHE_ROWS)
     ^index: I64{0}
     loop index < (I64{8}) {
         #Raw("row is one of this thread's eight private cache rows") {
-            alloc_cache_drain(row, os_load_i64(wrapping(row + I64{8})))
+            alloc_cache_drain(tcb, index, os_load_i64(wrapping(row + I64{8})))
         }
         row = wrapping(row + I64{16})
         index = wrapping(index + I64{1})
     }
+}
+
+// Thread exit, fiber teardown, carrier idle and slab inspection.
+alloc_cache_flush: fn() {
+    base: thread_base()
+    if (base != I64{0}) { alloc_cache_flush_tcb(base) }
 }
 
 // A pool carrier about to sleep (Scheduler.jet scheduler_carrier_idle):
@@ -1467,20 +1564,21 @@ alloc_carrier_rest: fn() {
     alloc_large_rows_flush()
 }
 
-// A blocked row's count: its head is 0, so the fast allocation finds no
-// block, and the count is past 64, so the fast free finds it full.
+// A blocked row has no recycled head or reservation, so a fast allocation
+// misses; its count is past 64, so a fast free finds it full.
 ALLOC_CACHE_BLOCKED: I64{4611686018427387904}
 
 // Whether the TCB `tcb`'s rows are blocked (its first row stands for all).
 priv alloc_cache_blocked: fn(tcb: I64) -> Bool {
     #Raw("tcb is a live TCB whose eight cache rows start at @320") {
-        return os_load_i64(wrapping(tcb + I64{328})) == ALLOC_CACHE_BLOCKED
+        return os_load_i64(wrapping(tcb + ALLOC_CACHE_ROWS + I64{8})) == ALLOC_CACHE_BLOCKED
     }
 }
 
-// Sets every cache row of `tcb` to `head` and `count`.
+// Reset an already drained TCB, invalidating all reservation pairs.
 priv alloc_cache_set: fn(tcb: I64, head: I64, count: I64) {
-    ^row: wrapping(tcb + I64{320})
+    sync_store(wrapping(tcb + ALLOC_FRESH_REMAINING), I64{0})
+    ^row: wrapping(tcb + ALLOC_CACHE_ROWS)
     loop row < wrapping(tcb + I64{448}) {
         #Raw("row is one of the TCB's eight cache rows, which only the thread running on it touches") {
             os_store_i64(row, head)
@@ -1505,13 +1603,7 @@ priv alloc_cache_sync: fn(tcb: I64) {
         return
     }
     if wanted {
-        ^row: wrapping(tcb + I64{320})
-        loop row < wrapping(tcb + I64{448}) {
-            #Raw("row is one of the running TCB's eight private cache rows") {
-                alloc_cache_drain(row, os_load_i64(wrapping(row + I64{8})))
-            }
-            row = wrapping(row + I64{16})
-        }
+        alloc_cache_flush_tcb(tcb)
         alloc_cache_set(tcb, I64{0}, ALLOC_CACHE_BLOCKED)
         return
     }
@@ -1548,24 +1640,33 @@ priv alloc_cache_reclaim: fn(fiber_tcb: I64, tcb: I64) {
         alloc_cache_move(fiber_tcb, tcb)
         return
     }
-    ^row: wrapping(fiber_tcb + I64{320})
-    loop row < wrapping(fiber_tcb + I64{448}) {
-        #Raw("row is one of the switched-out fiber's eight cache rows, which no thread runs on now") {
-            alloc_cache_drain(row, os_load_i64(wrapping(row + I64{8})))
-        }
-        row = wrapping(row + I64{16})
-    }
+    alloc_cache_flush_tcb(fiber_tcb)
 }
 
-// Moves the cache rows from one TCB to another, emptying the source: a
-// cached block is reachable from exactly one TCB.
+// Move both halves of the cache. Only the nonempty reservations have
+// meaningful slab/cursor pairs; clearing their counts disowns them all.
 alloc_cache_move: fn(from: I64, to: I64) {
-    ^at: I64{320}
+    ^at: ALLOC_CACHE_ROWS
     loop at < (I64{448}) {
         sync_store(wrapping(to + at), sync_load(wrapping(from + at)))
         sync_store(wrapping(from + at), I64{0})
         at += I64{8}
     }
+    // On x86 the low byte is class 32. Every byte is <= 32, so the
+    // packed word is nonnegative and shifts to zero in at most eight steps.
+    counts: sync_load(wrapping(from + ALLOC_FRESH_REMAINING))
+    ^pending: counts
+    ^offset: ALLOC_FRESH_ROWS
+    loop pending != (I64{0}) {
+        if ((pending & I64{255}) != I64{0}) {
+            sync_store(wrapping(to + offset), sync_load(wrapping(from + offset)))
+            sync_store(wrapping(to + offset + I64{8}), sync_load(wrapping(from + offset + I64{8})))
+        }
+        pending = pending >> I64{8}
+        offset = wrapping(offset + I64{16})
+    }
+    sync_store(wrapping(from + ALLOC_FRESH_REMAINING), I64{0})
+    sync_store(wrapping(to + ALLOC_FRESH_REMAINING), counts)
 }
 
 // Large size classes in pages: 2, 3, then four steps per doubling from 4
@@ -1622,7 +1723,8 @@ ALLOC_MEDIUM_REGION: I64{33554432}
 
 ALLOC_MEDIUM_BATCH: I64{1048576}
 
-// State page words (alloc_root + 960..999, between window stacks and the
+// State page words (alloc_root + 960..1015, including the slab spare stack
+// at 1000, between window stacks and the
 // stack-limit zero word at 1024; 1088 sits on its own cache line away from
 // the read-mostly tracker count 200 and page-map root 232).
 ALLOC_MEDIUM_LOCK: I64{960}
@@ -1635,6 +1737,8 @@ ALLOC_MEDIUM_NEXT: I64{984}
 
 ALLOC_LARGE_ACTIVE_SHARDS: I64{992}
 
+ALLOC_LARGE_REUSE_BYTES: I64{1008}
+
 ALLOC_LARGE_CACHED_BYTES: I64{1088}
 
 // Per-shard trailing words (bytes 480..503 of each 512-byte large shard,
@@ -1645,9 +1749,10 @@ ALLOC_SHARD_BATCH_END: I64{488}
 
 ALLOC_SHARD_SEEN: I64{496}
 
-// Base bound on cached large mappings (16 MiB), plus ALLOC_LARGE_CACHE_PER_SHARD
-// per active shard (up to 32 shards), so single-threaded programs keep a small
-// cache while multi-threaded workloads scale without kernel mmap_lock thrashing.
+// Base bound on cached large mappings (16 MiB), plus 4 MiB per active
+// shard. Only reuse of purged mappings earns further space for <= 1 MiB
+// classes, up to a row set per active shard. Cold bursts earn none. All
+// rows and shelves still charge one total, bounded at 400 MiB (32 shards).
 ALLOC_LARGE_CACHE_BYTES: I64{16777216}
 
 ALLOC_LARGE_CACHE_PER_SHARD: I64{4194304}
@@ -1686,10 +1791,26 @@ priv alloc_large_shard_mark: fn(shard: I64) {
     }
 }
 
-// Current resident cache budget across all shards and TCB rows.
-priv alloc_large_cache_limit: fn() -> I64 {
+// A purged hit would fault its pages back in. Allow that much more hot
+// storage on subsequent frees. A lost race merely delays growth; never
+// spin or hold a shard lock while adjusting this admission heuristic.
+priv alloc_large_note_reuse: fn(bytes: I64) {
+    cell: wrapping(alloc_root + ALLOC_LARGE_REUSE_BYTES)
+    old: sync_load(cell)
     active: sync_load(wrapping(alloc_root + ALLOC_LARGE_ACTIVE_SHARDS))
-    wrapping(ALLOC_LARGE_CACHE_BYTES + wrapping(active * ALLOC_LARGE_CACHE_PER_SHARD))
+    cap: wrapping(active * wrapping(ALLOC_LARGE_ROW_COUNT * ALLOC_LARGE_ROW_LIMIT))
+    if (old < cap) {
+        grown: wrapping(old + bytes)
+        ^_: sync_cas(cell, old, if (grown < cap) { grown } else { cap })
+    }
+}
+
+// Current resident admission limit across all shards and TCB rows.
+priv alloc_large_cache_limit: fn(bytes: I64) -> I64 {
+    active: sync_load(wrapping(alloc_root + ALLOC_LARGE_ACTIVE_SHARDS))
+    base: wrapping(ALLOC_LARGE_CACHE_BYTES + wrapping(active * ALLOC_LARGE_CACHE_PER_SHARD))
+    if (bytes > ALLOC_LARGE_ROW_LIMIT) { return base }
+    wrapping(base + sync_load(wrapping(alloc_root + ALLOC_LARGE_REUSE_BYTES)))
 }
 
 // The calling thread's first kept-mapping row, or zero without a TCB.
@@ -1702,7 +1823,7 @@ alloc_large_rows: fn() -> I64 {
 // Counts `bytes` more cached bytes; false, counting nothing, when that
 // would pass the current cache limit.
 alloc_large_count: fn(bytes: I64) -> Bool {
-    limit: alloc_large_cache_limit()
+    limit: alloc_large_cache_limit(bytes)
     total: wrapping(alloc_root + ALLOC_LARGE_CACHED_BYTES)
     if (bytes > limit || sync_load(total) > wrapping(limit - bytes)) { return false }
     held: sync_add(total, bytes)
@@ -1970,6 +2091,7 @@ priv alloc_large_cached: fn(class: I64) -> I64 {
             }
             step = wrapping(step + I64{1})
         }
+        if (mapping != I64{0}) { alloc_large_note_reuse(bytes) }
     }
     mapping
 }
@@ -1992,7 +2114,7 @@ alloc_large_free: fn(mapping: I64, bytes: I64) {
             return
         }
         if (class <= ALLOC_MEDIUM_MAX_CLASS) {
-            ^_: os_madvise_i64(wrapping(mapping + I64{4096}), wrapping(bytes - I64{4096}), I64{4})
+            ^_: host_sys_madvise(HostSysPages{address: wrapping(mapping + I64{4096}), size: wrapping(bytes - I64{4096})}, I64{4}, HOST_SYS_RUNTIME)
             alloc_large_shelve_purged(idx, shard, mapping, class)
             return
         }
@@ -2042,29 +2164,28 @@ priv alloc_grow_large: fn(pointer: I64, size: I64, grown: I64) -> I64 {
     }
     // A served block (the page map) grows from its allocator, never by mremap.
     if (alloc_page_region(pointer) != I64{0}) { return I64{0} }
-    #Raw("pointer is a live direct allocation of exactly `size` bytes at align 1 whose two header words name its mapping and the mapping's bytes; the mode and tracked-count words are aligned words read atomically on x86, as alloc_reserve and alloc_untrack read them; a refused mremap leaves the mapping as it was") {
-        if (os_load_i64(wrapping(alloc_root + I64{144})) != I64{0} || os_load_i64(wrapping(alloc_root + I64{200})) != I64{0}) {
-            return I64{0}
-        }
-        mapping: os_load_i64(wrapping(pointer - I64{16}))
-        bytes: os_load_i64(wrapping(pointer - I64{8}))
-        offset: wrapping(pointer - mapping)
-        if (grown > wrapping(wrapping(I64{9223372036854775807} - I64{4095}) - offset)) {
-            return I64{0}
-        }
-        needed: alloc_align(wrapping(grown + offset), I64{4096})
-        if (needed <= bytes) { return pointer }
-        // Carved medium blocks share a contiguous region and must not be mremapped.
-        if (bytes <= ALLOC_MEDIUM_LIMIT) { return I64{0} }
-        class: alloc_large_class(needed)
-        target: if (class < I64{0}) { needed } else { wrapping(alloc_large_class_pages(class) * I64{4096}) }
-        moved: os_remap_untracked_i64(mapping, bytes, target, I64{1})
-        if (moved < I64{0}) { return I64{0} }
-        result: wrapping(moved + offset)
-        os_store_i64(wrapping(result - I64{16}), moved)
-        os_store_i64(wrapping(result - I64{8}), target)
-        return result
+    if (sync_load(wrapping(alloc_root + I64{144})) != I64{0} || sync_load(wrapping(alloc_root + I64{200})) != I64{0}) {
+        return I64{0}
     }
+    // The two aligned header words name the direct allocation and its extent.
+    mapping: sync_load(wrapping(pointer - I64{16}))
+    bytes: sync_load(wrapping(pointer - I64{8}))
+    offset: wrapping(pointer - mapping)
+    if (grown > wrapping(wrapping(I64{9223372036854775807} - I64{4095}) - offset)) {
+        return I64{0}
+    }
+    needed: alloc_align(wrapping(grown + offset), I64{4096})
+    if (needed <= bytes) { return pointer }
+    // Carved medium blocks share a contiguous region and must not be mremapped.
+    if (bytes <= ALLOC_MEDIUM_LIMIT) { return I64{0} }
+    class: alloc_large_class(needed)
+    target: if (class < I64{0}) { needed } else { wrapping(alloc_large_class_pages(class) * I64{4096}) }
+    moved: host_sys_mremap(HostSysPages{address: mapping, size: bytes}, target, I64{1})
+    if (moved < I64{0}) { return I64{0} }
+    result: wrapping(moved + offset)
+    sync_store(wrapping(result - I64{16}), moved)
+    sync_store(wrapping(result - I64{8}), target)
+    result
 }
 
 // Session reserve is nullable on bad layout/OOM; every successful allocation
@@ -2078,17 +2199,16 @@ priv alloc_try_validated: fn(size: I64, align: I64) -> I64 {
         if (alloc_class_limit == I64{0}) { return coll_call2(alloc_check_take_code, size, align) }
         return alloc_large(size, align)
     }
-    row: alloc_cache_row(slot)
-    ^pointer: I64{0}
-    if (row == I64{0}) { pointer = alloc_small(alloc_arena(), size, align, slot) } else {
-        ^block: I64{0}
-        #Raw("row is this thread's private cache row") {
-            block = os_load_i64(row)
-            if (block == I64{0} && alloc_cache_refill(row, slot)) { block = os_load_i64(row) }
-        }
-        if (block != I64{0}) { pointer = alloc_cache_pop(row, block, align) }
+    base: thread_base()
+    if (base == I64{0}) { return alloc_small(alloc_arena(), size, align, slot) }
+    index: alloc_row(slot)
+    row: wrapping(base + ALLOC_CACHE_ROWS + (index << I64{4}))
+    #Raw("the attached TCB owns this row; a blocked row bypasses both the recycled list and the reservation") {
+        count: os_load_i64(wrapping(row + I64{8}))
+        if (count == ALLOC_CACHE_BLOCKED) { return alloc_small(alloc_arena(), size, align, slot) }
+        if (count == I64{0} && !alloc_cache_refill(base, slot)) { return I64{0} }
     }
-    pointer
+    alloc_small_payload(alloc_cache_pop(base, index), align)
 }
 
 // The independent policy lock is never held over heap allocation/deallocation.
@@ -2814,9 +2934,9 @@ alloc_grow_bytes: fn(old: I64, size: I64) -> I64 {
 // The allocation fast path (#5476): jet_rt_alloc, jet_rt_alloc_try and
 // jet_rt_free serve a small request of a plainly valid layout (size below
 // alloc_class_limit, align 1, 2, 4 or 8) on the calling thread's cache row,
-// calling nothing, so it needs no saved registers: an empty row takes the
-// full path, whose alloc_try_validated refills it. It writes the block,
-// header and count word alloc_try_validated writes (an align-8 block's
+// popping a recycled block or bumping the cursor inline. Only an empty
+// row needs a refill, via alloc_try_validated on the full path.
+// It writes the header and count word alloc_try_validated writes (an align-8 block's
 // slab word already sits where its payload header wants it), and makes the
 // push alloc_free_validated makes. The class row is alloc_row's. The checks
 // that stay on it:
@@ -2842,15 +2962,11 @@ alloc_grow_bytes: fn(old: I64, size: I64) -> I64 {
     if (size >= I64{0} && size < alloc_class_limit && align > I64{0} && align <= I64{8} && align & wrapping(align - I64{1}) == I64{0}) {
         index: alloc_row(wrapping((if (size == I64{0}) { I64{1} } else { size }) + I64{16}))
         if (index < I64{8}) {
-            #Raw("GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); the aligned mode word is read atomically on x86, as alloc_reserve reads it; row is this thread's private cache row (TCB @320 + 16 per class, alloc_cache_row) and block its cached head, whose two cached words are read before the payload header overwrites them; an align <= 8 payload at block + 16 is aligned because blocks start 32-aligned") {
+            #Raw("GS:0 is the TCB or a readable zero word; the aligned mode word is atomic on x86; a popped block is exclusive and block + 16 is aligned for align <= 8") {
                 base: os_tls_base_i64()
                 if (base != I64{0} && os_load_i64(wrapping(alloc_root + I64{144})) == I64{0}) {
-                    row: wrapping(base + wrapping(I64{320} + (index << I64{4})))
-                    block: os_load_i64(row)
+                    block: alloc_cache_pop(base, index)
                     if (block != I64{0}) {
-                        os_store_i64(row, os_load_i64(block))
-                        os_store_i64(wrapping(row + I64{8}), wrapping(os_load_i64(wrapping(row + I64{8})) - I64{1}))
-                        os_store_i64(block, os_load_i64(wrapping(block + I64{8})))
                         os_store_i64(wrapping(block + I64{8}), block)
                         return wrapping(block + I64{16})
                     }
@@ -2911,15 +3027,11 @@ alloc_need: fn(size: I64, align: I64) -> I64 {
     if (fault_allocation_check_code == I64{0} && size >= I64{0} && size < alloc_class_limit && align > I64{0} && align <= I64{8} && align & wrapping(align - I64{1}) == I64{0}) {
         index: alloc_row(wrapping((if (size == I64{0}) { I64{1} } else { size }) + I64{16}))
         if (index < I64{8}) {
-            #Raw("as in jet_rt_alloc: GS:0 is the attached thread's TCB or the readable zero word; the aligned mode word is read atomically on x86; row is this thread's private cache row and block its cached head, whose two cached words are read before the payload header overwrites them; an align <= 8 payload at block + 16 is aligned because blocks start 32-aligned") {
+            #Raw("as in jet_rt_alloc: GS:0 is the TCB or a readable zero word; the aligned mode word is atomic on x86; a popped block is exclusive and block + 16 is aligned for align <= 8") {
                 base: os_tls_base_i64()
                 if (base != I64{0} && os_load_i64(wrapping(alloc_root + I64{144})) == I64{0}) {
-                    row: wrapping(base + wrapping(I64{320} + (index << I64{4})))
-                    block: os_load_i64(row)
+                    block: alloc_cache_pop(base, index)
                     if (block != I64{0}) {
-                        os_store_i64(row, os_load_i64(block))
-                        os_store_i64(wrapping(row + I64{8}), wrapping(os_load_i64(wrapping(row + I64{8})) - I64{1}))
-                        os_store_i64(block, os_load_i64(wrapping(block + I64{8})))
                         os_store_i64(wrapping(block + I64{8}), block)
                         return wrapping(block + I64{16})
                     }
@@ -2942,16 +3054,14 @@ alloc_need: fn(size: I64, align: I64) -> I64 {
         }
         index: alloc_row(wrapping((if (size == I64{0}) { I64{1} } else { size }) + I64{16}))
         if (index < I64{8}) {
-            #Raw("GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); the tracked count and the page-map root are aligned words read atomically, as alloc_untrack and alloc_page_region read them; row is this thread's private cache row; the lowering frees exactly once with the allocation's original layout, so the payload header is read before the block's cached words overwrite it") {
+            #Raw("GS:0 is the TCB or a readable zero word; the tracked count and page-map root are read atomically; the original layout puts the exclusive block at pointer - 16, so only its second word becomes the cache link") {
                 base: os_tls_base_i64()
                 if (base != I64{0} && os_load_i64(wrapping(alloc_root + I64{200})) == I64{0} && (os_load_i64(wrapping(alloc_root + ALLOC_PAGE_MAP)) == I64{0} || alloc_page_region(pointer) == I64{0})) {
-                    row: wrapping(base + wrapping(I64{320} + (index << I64{4})))
+                    row: wrapping(base + ALLOC_CACHE_ROWS + (index << I64{4}))
                     count: os_load_i64(wrapping(row + I64{8}))
                     if (count < I64{64}) {
-                        block: os_load_i64(wrapping(pointer - I64{8}))
-                        slab: os_load_i64(wrapping(pointer - I64{16}))
-                        os_store_i64(block, os_load_i64(row))
-                        os_store_i64(wrapping(block + I64{8}), slab)
+                        block: wrapping(pointer - I64{16})
+                        os_store_i64(wrapping(block + I64{8}), os_load_i64(row))
                         os_store_i64(row, block)
                         os_store_i64(wrapping(row + I64{8}), wrapping(count + I64{1}))
                         return
@@ -2967,6 +3077,13 @@ alloc_need: fn(size: I64, align: I64) -> I64 {
 // stays a leaf.
 alloc_give: fn(pointer: I64, size: I64, align: I64) {
     if !alloc_layout_valid(size, align) {
+        // A raw block's size is a word inside it (JetIR core_free_raw), which
+        // the checked heap's first free overwrote: that heap's canary tells
+        // the second free from a bad layout.
+        if (alloc_class_limit == I64{0}) {
+            ^_: coll_call3(alloc_check_give_code, pointer, size, align)
+            return
+        }
         rt_trap_invalid_box_layout()
         return
     }
@@ -2995,17 +3112,12 @@ alloc_give: fn(pointer: I64, size: I64, align: I64) {
         if (size < alloc_class_limit) {
             index: alloc_row(wrapping(size + I64{16}))
             if (index < I64{8}) {
-                offset: wrapping(I64{320} + (index << I64{4}))
-                #Raw("GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); the aligned mode word is read atomically on x86, as alloc_reserve reads it; row is this thread's private cache row of the size's class and block its cached head, whose two cached words are read before the payload header overwrites them; the payload at block + 16 is 8-aligned because blocks start 32-aligned") {
+                #Raw("GS:0 is the TCB or a readable zero word; the aligned mode word is atomic on x86; a popped block is exclusive and block + 16 is 8-aligned") {
                     base: os_tls_base_i64()
                     if (base != I64{0}) {
                         if (os_load_i64(wrapping(alloc_root + I64{144})) == I64{0}) {
-                            row: wrapping(base + offset)
-                            block: os_load_i64(row)
+                            block: alloc_cache_pop(base, index)
                             if (block != I64{0}) {
-                                os_store_i64(row, os_load_i64(block))
-                                os_store_i64(wrapping(row + I64{8}), wrapping(os_load_i64(wrapping(row + I64{8})) - I64{1}))
-                                os_store_i64(block, os_load_i64(wrapping(block + I64{8})))
                                 os_store_i64(wrapping(block + I64{8}), block)
                                 return wrapping(block + I64{16})
                             }
@@ -3027,18 +3139,16 @@ alloc_give: fn(pointer: I64, size: I64, align: I64) {
                 }
                 index: alloc_row(wrapping(size + I64{16}))
                 if (index < I64{8}) {
-                    offset: wrapping(I64{320} + (index << I64{4}))
-                    #Raw("GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); the tracked count and the page-map root are aligned words read atomically, as alloc_untrack and alloc_page_region read them; row is this thread's private cache row of the size's class; the lowering frees exactly once with the allocation's original layout, so both payload header words are read before the block's cached words overwrite them") {
+                    offset: wrapping(ALLOC_CACHE_ROWS + (index << I64{4}))
+                    #Raw("GS:0 is the TCB or a readable zero word; the tracked count and page-map root are read atomically; the original layout puts the exclusive block at pointer - 16, so only its second word becomes the cache link") {
                         base: os_tls_base_i64()
                         if (base != I64{0}) {
                             if (os_load_i64(wrapping(alloc_root + I64{200})) == I64{0} && (os_load_i64(wrapping(alloc_root + ALLOC_PAGE_MAP)) == I64{0} || alloc_page_region(pointer) == I64{0})) {
                                 row: wrapping(base + offset)
                                 count: os_load_i64(wrapping(row + I64{8}))
                                 if (count < I64{64}) {
-                                    block: os_load_i64(wrapping(pointer - I64{8}))
-                                    slab: os_load_i64(wrapping(pointer - I64{16}))
-                                    os_store_i64(block, os_load_i64(row))
-                                    os_store_i64(wrapping(block + I64{8}), slab)
+                                    block: wrapping(pointer - I64{16})
+                                    os_store_i64(wrapping(block + I64{8}), os_load_i64(row))
                                     os_store_i64(row, block)
                                     os_store_i64(wrapping(row + I64{8}), wrapping(count + I64{1}))
                                     return
@@ -3065,15 +3175,11 @@ alloc_give: fn(pointer: I64, size: I64, align: I64) {
     if (size >= I64{0} && size < alloc_class_limit && align > I64{0} && align <= I64{8} && align & wrapping(align - I64{1}) == I64{0}) {
         index: alloc_row(wrapping((if (size == I64{0}) { I64{1} } else { size }) + I64{16}))
         if (index < I64{8}) {
-            #Raw("GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); the aligned mode word is read atomically on x86, as alloc_reserve reads it; row is this thread's private cache row (TCB @320 + 16 per class, alloc_cache_row) and block its cached head, whose two cached words are read before the payload header overwrites them; an align <= 8 payload at block + 16 is aligned because blocks start 32-aligned") {
+            #Raw("GS:0 is the TCB or a readable zero word; the aligned mode word is atomic on x86; a popped block is exclusive and block + 16 is aligned for align <= 8") {
                 base: os_tls_base_i64()
                 if (base != I64{0} && os_load_i64(wrapping(alloc_root + I64{144})) == I64{0}) {
-                    row: wrapping(base + wrapping(I64{320} + (index << I64{4})))
-                    block: os_load_i64(row)
+                    block: alloc_cache_pop(base, index)
                     if (block != I64{0}) {
-                        os_store_i64(row, os_load_i64(block))
-                        os_store_i64(wrapping(row + I64{8}), wrapping(os_load_i64(wrapping(row + I64{8})) - I64{1}))
-                        os_store_i64(block, os_load_i64(wrapping(block + I64{8})))
                         os_store_i64(wrapping(block + I64{8}), block)
                         return wrapping(block + I64{16})
                     }
@@ -3104,17 +3210,12 @@ alloc_value_need: fn(size: I64, align: I64) -> I64 {
         if (size < alloc_class_limit) {
             index: alloc_row(wrapping(size + I64{16}))
             if (index < I64{8}) {
-                offset: wrapping(I64{320} + (index << I64{4}))
-                #Raw("GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); the aligned mode word is read atomically on x86, as alloc_reserve reads it; row is this thread's private cache row of the size's class and block its cached head, whose two cached words are read before the payload header overwrites them; the payload at block + 16 is 8-aligned because blocks start 32-aligned") {
+                #Raw("GS:0 is the TCB or a readable zero word; the aligned mode word is atomic on x86; a popped block is exclusive and block + 16 is 8-aligned") {
                     base: os_tls_base_i64()
                     if (base != I64{0}) {
                         if (os_load_i64(wrapping(alloc_root + I64{144})) == I64{0}) {
-                            row: wrapping(base + offset)
-                            block: os_load_i64(row)
+                            block: alloc_cache_pop(base, index)
                             if (block != I64{0}) {
-                                os_store_i64(row, os_load_i64(block))
-                                os_store_i64(wrapping(row + I64{8}), wrapping(os_load_i64(wrapping(row + I64{8})) - I64{1}))
-                                os_store_i64(block, os_load_i64(wrapping(block + I64{8})))
                                 os_store_i64(wrapping(block + I64{8}), block)
                                 return wrapping(block + I64{16})
                             }
@@ -3147,16 +3248,11 @@ priv alloc_bytes: fn(size: I64) -> I64 {
     if (size >= I64{0} && size < alloc_class_limit) {
         index: alloc_row(wrapping(size + I64{16}))
         if (index < I64{8}) {
-            offset: wrapping(I64{320} + (index << I64{4}))
-            #Raw("GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); the aligned mode word is read atomically on x86, as alloc_reserve reads it; row is this thread's private cache row of the size's class and block its cached head, whose two cached words are read before the payload header overwrites them; an align-1 payload at block + 16 needs no alignment") {
+            #Raw("GS:0 is the TCB or a readable zero word; the aligned mode word is atomic on x86; a popped block is exclusive and bytes require no alignment") {
                 base: os_tls_base_i64()
                 if (base != I64{0} && os_load_i64(wrapping(alloc_root + I64{144})) == I64{0}) {
-                    row: wrapping(base + offset)
-                    block: os_load_i64(row)
+                    block: alloc_cache_pop(base, index)
                     if (block != I64{0}) {
-                        os_store_i64(row, os_load_i64(block))
-                        os_store_i64(wrapping(row + I64{8}), wrapping(os_load_i64(wrapping(row + I64{8})) - I64{1}))
-                        os_store_i64(block, os_load_i64(wrapping(block + I64{8})))
                         os_store_i64(wrapping(block + I64{8}), block)
                         return wrapping(block + I64{16})
                     }
@@ -3175,17 +3271,15 @@ priv free_bytes: fn(pointer: I64, size: I64) {
         }
         index: alloc_row(wrapping(size + I64{16}))
         if (index < I64{8}) {
-            offset: wrapping(I64{320} + (index << I64{4}))
-            #Raw("GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); the tracked count and the page-map root are aligned words read atomically, as alloc_untrack and alloc_page_region read them; row is this thread's private cache row of the size's class; the caller frees exactly once with the allocation's original layout, so the payload header is read before the block's cached words overwrite it") {
+            offset: wrapping(ALLOC_CACHE_ROWS + (index << I64{4}))
+            #Raw("GS:0 is the TCB or a readable zero word; the tracked count and page-map root are read atomically; the original layout puts the exclusive block at pointer - 16, so only its second word becomes the cache link") {
                 base: os_tls_base_i64()
                 if (base != I64{0} && os_load_i64(wrapping(alloc_root + I64{200})) == I64{0} && (os_load_i64(wrapping(alloc_root + ALLOC_PAGE_MAP)) == I64{0} || alloc_page_region(pointer) == I64{0})) {
                     row: wrapping(base + offset)
                     count: os_load_i64(wrapping(row + I64{8}))
                     if (count < I64{64}) {
-                        block: os_load_i64(wrapping(pointer - I64{8}))
-                        slab: os_load_i64(wrapping(pointer - I64{16}))
-                        os_store_i64(block, os_load_i64(row))
-                        os_store_i64(wrapping(block + I64{8}), slab)
+                        block: wrapping(pointer - I64{16})
+                        os_store_i64(wrapping(block + I64{8}), os_load_i64(row))
                         os_store_i64(row, block)
                         os_store_i64(wrapping(row + I64{8}), wrapping(count + I64{1}))
                         return
@@ -3214,12 +3308,10 @@ priv alloc_free_validated: fn(pointer: I64, size: I64, align: I64) {
     if (row != I64{0}) {
         // A row holding 64 blocks first returns its 32 most recently pushed
         // ones to their slabs, then takes this block.
-        #Raw("row is this thread's private cache row; the lowering frees exactly once with the allocation's original layout, so the payload header is read before the block's cached words overwrite it") {
-            if (os_load_i64(wrapping(row + I64{8})) >= I64{64}) { alloc_cache_drain(row, I64{32}) }
-            slab: os_load_i64(wrapping(pointer - I64{16}))
+        #Raw("the word at pointer - 8 names the exclusive block; even a shifted live header left the slab word at block start intact") {
+            if (os_load_i64(wrapping(row + I64{8})) >= I64{64}) { alloc_cache_drain(thread_base(), alloc_row(slot), I64{32}) }
             block: os_load_i64(wrapping(pointer - I64{8}))
-            os_store_i64(block, os_load_i64(row))
-            os_store_i64(wrapping(block + I64{8}), slab)
+            os_store_i64(wrapping(block + I64{8}), os_load_i64(row))
             os_store_i64(row, block)
             os_store_i64(wrapping(row + I64{8}), wrapping(os_load_i64(wrapping(row + I64{8})) + I64{1}))
         }
@@ -3248,7 +3340,8 @@ priv alloc_arena_give: fn(pointer: I64) {
     }
     alloc_lock(root)
     #Raw("the lowering frees exactly once with the allocation's original layout; its slab remains live until this last payload is returned under its arena's lock") {
-        alloc_slab_return(slab, os_load_i64(wrapping(pointer - I64{8})))
+        block: os_load_i64(wrapping(pointer - I64{8}))
+        alloc_slab_return(slab, block, block, I64{1}, false)
     }
     alloc_unlock(root)
 }
@@ -3336,11 +3429,10 @@ alloc_frames_start: fn() {
         return
     }
     stub: alloc_map(I64{4096}, I64{4096})
-    #Raw("the fresh stub page is private until its address is stored; it becomes read+execute before any call") {
-        os_store_i64(stub, I64{3286796616})
-        if (os_mprotect_i64(stub, I64{4096}, I64{5}) == I64{0}) {
-            os_store_i64(wrapping(alloc_root + I64{56}), stub)
-        }
+    // Publish the private stub only after it becomes read+execute.
+    sync_store(stub, I64{3286796616})
+    if (host_sys_mprotect(HostSysPages{address: stub, size: I64{4096}}, I64{5}, HOST_SYS_RUNTIME) == I64{0}) {
+        sync_store(wrapping(alloc_root + I64{56}), stub)
     }
 }
 
@@ -3474,17 +3566,24 @@ alloc_check_notify: fn(observer: I64, pointer: I64, size: I64, align: I64) {
     }
     lock: wrapping(alloc_root + I64{16})
     ^canary: I64{0}
+    // A second free's own layout may be the first free's fill, so its report
+    // names the one the header recorded.
+    ^freed_size: size
+    ^freed_align: align
     alloc_lock(lock)
     #Raw("a checked payload's canary word precedes it; the quarantine lock orders racing frees of one block and guards the live list") {
         canary = os_load_i64(wrapping(pointer - I64{8}))
         if (canary == pointer ~ ALLOC_CHECK_LIVE) {
             os_store_i64(wrapping(pointer - I64{8}), pointer ~ ALLOC_CHECK_FREED)
             alloc_check_untrack(pointer)
+        } else if (canary == pointer ~ ALLOC_CHECK_FREED) {
+            freed_size = os_load_i64(wrapping(pointer - I64{32}))
+            freed_align = os_load_i64(wrapping(pointer - I64{40}))
         }
     }
     alloc_unlock(lock)
     if (canary == pointer ~ ALLOC_CHECK_FREED) {
-        alloc_check_fail(I64{1}, pointer, size, align, I64{0})
+        alloc_check_fail(I64{1}, pointer, freed_size, freed_align, I64{0})
     }
     if (canary != pointer ~ ALLOC_CHECK_LIVE) {
         alloc_check_fail(I64{2}, pointer, size, align, I64{0})
@@ -3567,6 +3666,7 @@ alloc_check_track_start: fn() -> Bool {
 // block of the list's (alloc_check_untrack).
 alloc_check_track_entry: fn() {
     ^_: sync_cas(alloc_check_tracking(), I64{2}, I64{1})
+    if alloc_check_witness_on() { ^_: leak_witness_state() }
 }
 
 // Whether the live list links blocks: the entry has started it.
@@ -3893,6 +3993,9 @@ priv alloc_check_quarantine_inspect: fn() {
     }
     if (root != I64{0}) {
         task_live_witness(root)
+        // Live tasks can still mutate the heap. Exit skips the sweep, so
+        // report that fact without claiming a resource failure or zero leaks.
+        alloc_check_record_incomplete(alloc_check_result_path())
         return I64{0}
     }
     alloc_check_quarantine_inspect()
@@ -3911,11 +4014,11 @@ priv alloc_check_test_sweep_run: fn() -> I64 {
     if (!alloc_check_witness_on()) {
         return I64{-1}
     }
-    image: alloc_check_image()
+    ^image: alloc_check_image()
+    bias: alloc_check_bias(^image)
     if (image == I64{0}) {
         return I64{-1}
     }
-    bias: alloc_check_bias(image)
     root_0: sync_load(wrapping(alloc_root + ALLOC_CHECK_TEST_OUTCOME))
     root_1: sync_load(wrapping(alloc_root + ALLOC_CHECK_TEST_ROOT_A))
     root_2: sync_load(wrapping(alloc_root + ALLOC_CHECK_TEST_ROOT_B))
@@ -3928,30 +4031,22 @@ priv alloc_check_test_sweep_run: fn() -> I64 {
         count = wrapping(count + I64{1})
         block = rt_text_word(wrapping(block - I64{128}))
     }
-    if (count == I64{0}) {
-        if (jet_rt_leak_handle_live_count() > I64{0}) {
-            ebuf: alloc_map_try(ALLOC_CHECK_TEST_REPORT_CAP)
-            if (ebuf != I64{0}) {
-                eused: jet_rt_leak_witness_format_extra(image, bias, I64{0}, I64{0}, ebuf, ALLOC_CHECK_TEST_REPORT_CAP, I64{0})
-                alloc_check_track_release()
-                if (registry != I64{0}) { sync_thread_unlock(registry) }
-                extra_report: if (eused > I64{0}) { rt_text_copy(ebuf, eused) } else { I64{0} }
-                alloc_unmap(ebuf, ALLOC_CHECK_TEST_REPORT_CAP)
-                return extra_report
-            }
-        }
+    leaked_handles: jet_rt_leak_handle_live_count()
+    if (leaked_handles < I64{0} || (count == I64{0} && leaked_handles == I64{0})) {
         alloc_check_track_release()
         if (registry != I64{0}) { sync_thread_unlock(registry) }
-        return I64{0}
+        return leaked_handles
     }
     index_bytes: wrapping(count * I64{32})
-    sorted: alloc_map_try(index_bytes)
-    if (sorted == I64{0}) {
+    sorted: if (count == I64{0}) { I64{0} } else { alloc_map_try(index_bytes) }
+    if (count > I64{0} && sorted == I64{0}) {
         alloc_check_track_release()
         if (registry != I64{0}) { sync_thread_unlock(registry) }
         return I64{-1}
     }
-    alloc_check_witness_walk(image, bias, registry, sorted, count, root_0, root_1, root_2)
+    if (count > I64{0}) {
+        alloc_check_witness_walk(image, bias, registry, sorted, count, root_0, root_1, root_2)
+    }
     marks: wrapping(sorted + wrapping(count * I64{16}))
     ^leaked: I64{0}
     ^index: I64{0}
@@ -3961,7 +4056,6 @@ priv alloc_check_test_sweep_run: fn() -> I64 {
         }
         index = wrapping(index + I64{1})
     }
-    leaked_handles: jet_rt_leak_handle_live_count()
     if (leaked == I64{0} && leaked_handles == I64{0}) {
         alloc_unmap(sorted, index_bytes)
         alloc_check_track_release()
@@ -3978,20 +4072,20 @@ priv alloc_check_test_sweep_run: fn() -> I64 {
         used = jet_rt_leak_witness_format_extra(image, bias, sorted, count, buf, ALLOC_CHECK_TEST_REPORT_CAP, used)
     }
     index = I64{0}
-    loop index < count {
+    loop used > I64{0} && index < count {
         if (rt_text_word(wrapping(marks + (index << I64{3}))) != I64{1}) {
             leaked_block: rt_text_word(wrapping(sorted + (index << I64{4})))
             rt_text_store(wrapping(leaked_block - I64{144}), ALLOC_CHECK_LINKED_REPORTED)
         }
         index = wrapping(index + I64{1})
     }
-    alloc_unmap(sorted, index_bytes)
+    if (sorted != I64{0}) { alloc_unmap(sorted, index_bytes) }
     alloc_check_track_release()
     if (registry != I64{0}) { sync_thread_unlock(registry) }
     if (buf == I64{0}) {
         return I64{-1}
     }
-    report: if (used > I64{0}) { rt_text_copy(buf, used) } else { I64{0} }
+    report: if (used > I64{0}) { rt_text_copy(buf, used) } else { I64{-1} }
     alloc_unmap(buf, ALLOC_CHECK_TEST_REPORT_CAP)
     report
 }
@@ -4011,6 +4105,28 @@ priv alloc_check_result_path: fn() -> I64 {
     path
 }
 
+priv alloc_check_record_write: fn(path: I64, buf: I64, used: I64) {
+    if (path == I64{0}) { return }
+    // O_WRONLY | O_CREAT | O_EXCL: never replace an earlier child's record.
+    fd: host_sys_call_open(HostSysPath{address: path}, I64{193}, I64{384}, HOST_SYS_RUNTIME)
+    if (fd < I64{0}) { return }
+    ^_: host_sys_call_write(HostSysFd{number: fd}, HostSysBytes{address: buf, length: used}, HOST_SYS_RUNTIME)
+    ^_: host_sys_call_close(HostSysFd{number: fd}, HOST_SYS_RUNTIME)
+}
+
+priv alloc_check_record_text: fn(path: I64, text: I64) {
+    alloc_check_record_write(path, rt_text_data(text), rt_text_len(text))
+}
+
+priv alloc_check_record_incomplete: fn(path: I64) {
+    alloc_check_record_text(path, rt_static_text("checked-alloc 1 incomplete\n"))
+}
+
+priv alloc_check_incomplete: fn(path: I64) {
+    alloc_check_say(rt_static_text("jet checked allocator: incomplete leak witness (capacity or resource failure)\n"))
+    alloc_check_record_incomplete(path)
+}
+
 priv alloc_check_result_write: fn(path: I64, counts: I64) {
     buf: wrapping(counts + I64{32})
     cap: I64{4064}
@@ -4018,17 +4134,16 @@ priv alloc_check_result_write: fn(path: I64, counts: I64) {
     ^idx: I64{0}
     loop idx < I64{4} {
         value: rt_text_word(wrapping(counts + (idx << I64{3})))
-        if (value < I64{0}) { return }
+        if (value < I64{0}) {
+            alloc_check_incomplete(path)
+            return
+        }
         used = alloc_check_buf_byte(buf, cap, used, I64{32})
         used = alloc_check_buf_size(buf, cap, used, value)
         idx = wrapping(idx + I64{1})
     }
     used = alloc_check_buf_byte(buf, cap, used, I64{10})
-    // O_WRONLY | O_CREAT | O_EXCL: never replace an earlier child's record.
-    fd: os_open_i64(path, I64{193}, I64{384})
-    if (fd < I64{0}) { return }
-    ^_: os_write_i64(fd, buf, used)
-    ^_: os_close_i64(fd)
+    alloc_check_record_write(path, buf, used)
 }
 
 // The leak witness of a checked build, at Main's normal return once every
@@ -4045,13 +4160,14 @@ alloc_check_witness: fn() {
     if (!alloc_check_witness_on()) {
         return
     }
-    image: alloc_check_image()
+    path: alloc_check_result_path()
+    ^image: alloc_check_image()
+    bias: alloc_check_bias(^image)
     if (image == I64{0}) {
+        alloc_check_incomplete(path)
         return
     }
-    path: alloc_check_result_path()
     counts: if (path == I64{0}) { I64{0} } else { alloc_map_try(I64{4096}) }
-    bias: alloc_check_bias(image)
     // Pending output goes first, so the report follows what the program wrote.
     host_stdout_drain()
     // The thread registry before the live list: a thread that registers
@@ -4080,15 +4196,17 @@ alloc_check_witness: fn() {
             jet_rt_leak_witness_full_report(image, bias, sorted, count)
             alloc_unmap(sorted, index_bytes)
         }
-        else -> jet_rt_leak_witness_full_report(image, bias, I64{0}, I64{0})
+        else -> jet_rt_leak_witness_full_report(image, bias, I64{0}, count)
     }
     alloc_check_track_release()
     if (registry != I64{0}) { sync_thread_unlock(registry) }
-    if (counts != I64{0}) {
+    if (leak_witness_incomplete() || (count > I64{0} && sorted == I64{0}) || (path != I64{0} && counts == I64{0})) {
+        alloc_check_incomplete(path)
+    } else if (counts != I64{0}) {
         if (count == I64{0}) { jet_rt_leak_witness_summary_counts(I64{0}, I64{0}, counts) }
-        if (count == I64{0} || sorted != I64{0}) { alloc_check_result_write(path, counts) }
-        alloc_unmap(counts, I64{4096})
+        alloc_check_result_write(path, counts)
     }
+    if (counts != I64{0}) { alloc_unmap(counts, I64{4096}) }
 }
 
 // Mark every block of the witness's index of the held live list of `count`
@@ -4162,7 +4280,10 @@ priv alloc_check_witness_walk: fn(image: I64, bias: I64, registry: I64, sorted: 
     }
     sentry_witness_restore(saved_sentry)
     // These program roots live in anonymous pages, not writable image
-    // segments: the device directory/list and the UI scene and slot buffers.
+    // segments: the comptime serve frame, the fiber parking lot, the device
+    // directory/list and the UI scene and slot buffers.
+    depth = alloc_check_witness_words(sorted, count, wrapping(alloc_root + STARTUP_COMPTIME_ROOT), I64{8}, depth)
+    depth = alloc_check_witness_words(sorted, count, wrapping(alloc_root + STARTUP_SYNC_LOT), I64{8}, depth)
     depth = alloc_check_witness_words(sorted, count, wrapping(alloc_root + I64{4024}), I64{16}, depth)
     if (host_root != I64{0}) {
         depth = alloc_check_witness_words(sorted, count, ui_web_scene(), I64{8}, depth)
@@ -4586,8 +4707,9 @@ alloc_check_witness_tasks: fn(count: I64) -> I64 {
 
 // One abandoned task's lines: the code it runs (the word at `body`) and
 // where it was started, its checked state block `state`'s allocating chain.
-alloc_check_witness_task: fn(image: I64, body: I64, state: I64) {
-    bias: alloc_check_bias(image)
+alloc_check_witness_task: fn(mapping: I64, body: I64, state: I64) {
+    ^image: mapping
+    bias: alloc_check_bias(^image)
     alloc_check_say(rt_static_text("  task running:\n"))
     alloc_check_chain(image, bias, body, I64{1})
     alloc_check_say(rt_static_text("  started at:\n"))
@@ -4597,7 +4719,7 @@ alloc_check_witness_task: fn(image: I64, body: I64, state: I64) {
 alloc_check_write: fn(data_value: I64, length: I64) {
     ^at: I64{0}
     loop at < length {
-        written: host_sys_write(I64{2}, wrapping(data_value + at), wrapping(length - at))
+        written: host_sys_call_write(HostSysFd{number: I64{2}}, HostSysBytes{address: wrapping(data_value + at), length: wrapping(length - at)}, HOST_SYS_PROGRAM)
         if (written == I64{-4}) { skip }
         if (written <= I64{0}) {
             return
@@ -4639,15 +4761,15 @@ alloc_check_image: fn() -> I64 {
         // "/proc/self/exe\0", little-endian.
         os_store_i64(path, I64{7310238724270485551})
         os_store_i64(wrapping(path + I64{8}), I64{111567768086124})
-        fd: host_sys_openat(I64{-100}, path, I64{524288}, I64{0})
-        if (fd >= I64{0}) {
-            length: host_sys_lseek(fd, I64{0}, I64{2})
-            if (length > I64{64}) {
-                mapped: os_map_untracked_i64(I64{0}, length, I64{1}, I64{2}, fd, I64{0})
-                if (mapped > I64{0}) { image = mapped }
-            }
-            ^_: host_sys_close(fd)
+    }
+    fd: host_sys_call_openat(HostSysFd{number: I64{-100}}, HostSysPath{address: path}, I64{524288}, I64{0}, HOST_SYS_PROGRAM)
+    if (fd >= I64{0}) {
+        length: host_sys_call_lseek(HostSysFd{number: fd}, I64{0}, I64{2}, HOST_SYS_PROGRAM)
+        if (length > I64{64}) {
+            mapped: host_sys_call_mmap(HostSysPages{address: I64{0}, size: length}, I64{1}, I64{2}, HostSysFd{number: fd}, I64{0}, HOST_SYS_RUNTIME)
+            if (mapped > I64{0}) { image = mapped }
         }
+        ^_: host_sys_call_close(HostSysFd{number: fd}, HOST_SYS_PROGRAM)
     }
     alloc_unmap(path, I64{4096})
     if (image != I64{0} && alloc_root != I64{0}) {
@@ -4658,8 +4780,10 @@ alloc_check_image: fn() -> I64 {
 
 // The load bias of a position-independent executable (ET_DYN): the
 // start stack's AT_PHDR minus the program headers' link-time address.
-// A fixed-address executable (every Jet program) has bias 0.
-priv alloc_check_bias: fn(image: I64) -> I64 {
+// A fixed-address executable has bias 0. If a PIE cannot be located,
+// clear the caller's image view. Walkers and symbol readers then take
+// their normal no-image path. The owner keeps the mapping itself.
+priv alloc_check_bias: fn(image: ^I64) -> I64 {
     if (image == I64{0}) { return I64{0} }
     ^phdr_address: I64{0}
     #Raw("image is a read-only private mapping of this executable's ELF64 file; its program header table lies inside it") {
@@ -4681,8 +4805,12 @@ priv alloc_check_bias: fn(image: I64) -> I64 {
             index = wrapping(index + I64{1})
         }
     }
-    // AT_PHDR
-    wrapping(host_getauxval(I64{3}) - phdr_address)
+    mapped: host_getauxval(I64{3}) // AT_PHDR
+    if (mapped == I64{0} || phdr_address == I64{0}) {
+        image = I64{0}
+        return I64{0}
+    }
+    wrapping(mapped - phdr_address)
 }
 
 // Print the .symtab symbol whose range holds address (less the load bias), as
@@ -4763,8 +4891,8 @@ alloc_check_layout: fn(size: I64, align: I64) {
 // the payload or tail (at byte `offset`), 6 write after free over the header.
 priv alloc_check_fail: fn(kind: I64, pointer: I64, size: I64, align: I64, offset: I64) {
     host_stdout_drain()
-    image: alloc_check_image()
-    bias: alloc_check_bias(image)
+    ^image: alloc_check_image()
+    bias: alloc_check_bias(^image)
     alloc_check_say(rt_static_text("jet checked allocator: "))
     if (kind == I64{1}) {
         alloc_check_say(rt_static_text("double free of "))
@@ -4816,6 +4944,16 @@ priv alloc_check_fail: fn(kind: I64, pointer: I64, size: I64, align: I64, offset
         alloc_check_say(rt_static_text("  allocated at:\n"))
         alloc_check_chain(image, bias, wrapping(pointer - I64{120}), I64{10})
     }
+    // A checked trap cannot return through the normal exit sweep. Never
+    // represent it as a clean result, or mask an earlier tracking failure.
+    if alloc_check_witness_on() {
+        path: alloc_check_result_path()
+        if leak_witness_incomplete() {
+            alloc_check_incomplete(path)
+        } else {
+            alloc_check_record_text(path, rt_static_text("checked-alloc 1 fatal\n"))
+        }
+    }
     alloc_abort()
 }
 
@@ -4831,7 +4969,7 @@ alloc_write_word: fn(word: I64, count: I64) {
     ^bytes: word
     // remaining is in 1..=8; a short write advances within the word.
     loop remaining > (I64{0}) {
-        written: os_writev_i64(I64{2}, I64{0}, I64{0}, bytes, remaining)
+        written: host_sys_writev(HostSysFd{number: I64{2}}, HostSysBytes{address: I64{0}, length: I64{0}}, bytes, remaining, HOST_SYS_RUNTIME)
         if (written == I64{-4}) { skip }
         if (written <= I64{0}) {
             return
@@ -4897,13 +5035,13 @@ alloc_abort: fn() {
     // which may come from any thread in any state. The by-value signal calls
     // need no heap: unblock SIGABRT and, if necessary, restore its default
     // disposition before raising it again.
-    pid: os_getpid_i64()
-    tid: os_gettid_i64()
-    ^_: os_rt_sigprocmask_i64(I64{1}, I64{32})
-    ^_: os_tgkill_i64(pid, tid, I64{6})
-    ^_: os_rt_sigaction_i64(I64{6}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
-    ^_: os_tgkill_i64(pid, tid, I64{6})
-    ^_: os_exit_group_i64(I64{127})
+    pid: host_sys_getpid(HOST_SYS_RUNTIME)
+    tid: host_sys_gettid(HOST_SYS_RUNTIME)
+    ^_: host_sys_rt_sigprocmask(I64{1}, I64{32}, HOST_SYS_RUNTIME)
+    ^_: host_sys_tgkill(pid, tid, I64{6}, HOST_SYS_RUNTIME)
+    ^_: host_sys_signal_default(I64{6})
+    ^_: host_sys_tgkill(pid, tid, I64{6}, HOST_SYS_RUNTIME)
+    ^_: host_sys_call_exit_group(I64{127}, HOST_SYS_RUNTIME)
     loop {
 
     }

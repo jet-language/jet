@@ -17,8 +17,10 @@ extern W jet_rt_native_shared_new(W, W);
 extern void jet_rt_native_shared_read(W, W, W, W);
 extern void jet_rt_native_shared_edit(W, W, W, W);
 extern void jet_rt_native_shared_drop(W);
-extern void jet_rt_native_channel(W, W, W, W);
-extern W jet_rt_native_sender_send(W, W, W);
+extern W jet_rt_native_channel_open(W, W);
+extern W jet_rt_native_sender_send_into(W, W, W, W);
+extern W jet_int_owned_from_i64(W);
+extern W jet_int_owned_to_i64(W);
 extern W jet_rt_native_receiver_clone(W);
 extern void jet_rt_native_sender_drop(W);
 extern void jet_rt_native_receiver_drop(W);
@@ -27,7 +29,7 @@ extern void jet_rt_native_atexit(W);
 extern void jet_rt_task_exit_handlers(void);
 extern W jet_rt_native_iter_from_list(W, W, W);
 extern W jet_rt_native_iter_progress(W, JetString *, JetString *);
-extern W jet_rt_native_iter_next(W);
+extern W jet_rt_native_iter_pull(W, W);
 extern void jet_rt_native_iter_drop(W);
 static const Meta word_meta = {8,0,0,0,0,0,2,0,0};
 static W addr(const void *p) { return (W)(uintptr_t)p; }
@@ -78,9 +80,12 @@ int main(int argc, char **argv, char **envp) {
     jet_rt_native_shared_drop(shared);
     puts("shared read=7 edit=8 read=8");
 
-    W tx = 0, rx = 0, payload = 42, arm = -99, selected = 0;
-    jet_rt_native_channel(0, 0, addr(&tx), addr(&rx));
-    jet_rt_native_sender_send(tx, addr(&payload), addr(&word_meta));
+    W tx = jet_int_owned_to_i64(jet_rt_native_channel_open(0, 0)), rx = tx;
+    W payload = 42, arm = -99, selected = 0, fill = 1;
+    W sent = jet_rt_native_sender_send_into(jet_int_owned_from_i64(tx),
+        jet_int_owned_from_i64(addr(&payload)), jet_int_owned_from_i64(addr(&fill)),
+        jet_int_owned_from_i64(addr(&word_meta)));
+    assert(sent == 1 && fill == 0);
     Header recvs = receiver_list(rx), timers = {0};
     jet_rt_native_select_wait(addr(&recvs), addr(&timers), 0, addr(&arm), addr(&selected));
     assert(arm == 0 && selected && *(W *)(uintptr_t)selected == 42);
@@ -107,12 +112,12 @@ int main(int argc, char **argv, char **envp) {
     W iter = jet_rt_native_iter_from_list(addr(&source), addr(&word_meta), 1);
     Text description = {(unsigned char *)"work",4,0}, format = {(unsigned char *)"",0,0};
     W progress = jet_rt_native_iter_progress(iter, JET_STRING_ARG(addr(&description)), JET_STRING_ARG(addr(&format)));
+    W slot = 0;
     for (W expected = 4; expected <= 5; ++expected) {
-        W slot = jet_rt_native_iter_next(progress);
-        assert(slot && *(W *)(uintptr_t)slot == expected);
-        jet_rt_free(slot, 8, 8);
+        assert(jet_rt_native_iter_pull(progress, addr(&slot)) == 1);
+        assert(slot == expected);
     }
-    assert(jet_rt_native_iter_next(progress) == 0);
+    assert(jet_rt_native_iter_pull(progress, addr(&slot)) == 0);
     jet_rt_native_iter_drop(progress);
     assert(source.len == 0 && source.cap == 0 && source.data == 0);
     puts("progress=4,5 none=1");

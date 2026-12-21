@@ -10,7 +10,7 @@ sandbox_parent_alive: fn(block: I64, parent: I64) -> Bool {
     // A parent outside this PID namespace has no visible PID. The pidfd
     // was opened before clone and this poll follows PR_SET_PDEATHSIG.
     fd_put(block, I64{208}, fd_word(block, I64{200}) | I64{4294967296})
-    host_sys_poll(wrapping(block + I64{208}), I64{1}, I64{0}) == I64{0}
+    host_sys_call_poll(HostSysArray{address: wrapping(block + I64{208}), count: I64{1}}, I64{0}) == I64{0}
 }
 
 sandbox_literal: fn(block: I64, offset: I64, text: I64) -> I64 {
@@ -26,7 +26,13 @@ sandbox_pin: fn(block: I64, path: I64) -> I64 {
     fd_put(how, I64{0}, I64{2621440})
     fd_put(how, I64{8}, I64{0})
     fd_put(how, I64{16}, I64{4})
-    host_sys_openat2(I64{-100}, path, how, I64{24})
+    host_sys_call_openat2(HostSysFd{number: I64{-100}}, HostSysPath{address: path}, HostSysBytes{address: how, length: I64{24}})
+}
+
+priv sandbox_empty_path: fn(block: I64) -> HostSysEmptyPath {
+    address: wrapping(block + I64{416})
+    rt_text_put(address, I64{0})
+    HostSysEmptyPath{address: address}
 }
 
 sandbox_attributes: fn(block: I64, fd: I64, bits: I64) -> I64 {
@@ -35,7 +41,7 @@ sandbox_attributes: fn(block: I64, fd: I64, bits: I64) -> I64 {
     fd_put(attr, I64{8}, I64{0})
     fd_put(attr, I64{16}, I64{0})
     fd_put(attr, I64{24}, I64{0})
-    host_sys_mount_setattr(fd, wrapping(block + I64{416}), attr)
+    host_sys_call_mount_setattr(HostSysFd{number: fd}, sandbox_empty_path(block), HostSysMountAttr{address: attr})
 }
 
 // Clone only this mount (no recursive import of undisclosed submounts).
@@ -43,17 +49,23 @@ sandbox_attributes: fn(block: I64, fd: I64, bits: I64) -> I64 {
 // including when a nested grant is mounted below an already attached tree.
 sandbox_attach: fn(block: I64, source: I64, target: I64, bits: I64) -> I64 {
     destination: sandbox_pin(block, target)
-    if (destination < I64{0}) { return destination }
-    empty: wrapping(block + I64{416})
-    tree: host_sys_open_tree(source, empty)
-    if (tree < I64{0}) { return tree }
-    result: sandbox_attributes(block, tree, bits)
-    if (result < I64{0}) { return result }
-    moved: host_sys_move_mount(tree, empty, destination)
-    spawn_close(tree)
+    if (destination < I64{0}) {
+        spawn_close(source)
+        return destination
+    }
+    empty: sandbox_empty_path(block)
+    tree: host_sys_call_open_tree(HostSysFd{number: source}, empty)
+    ^result: tree
+    if (tree >= I64{0}) {
+        result = sandbox_attributes(block, tree, bits)
+        if (result >= I64{0}) {
+            result = host_sys_call_move_mount(HostSysFd{number: tree}, empty, HostSysFd{number: destination})
+        }
+        spawn_close(tree)
+    }
     spawn_close(destination)
     spawn_close(source)
-    moved
+    result
 }
 
 // Create all placeholders on the fresh tmpfs before attaching any caller
@@ -63,18 +75,18 @@ sandbox_placeholder: fn(path: I64, directory: Bool) -> I64 {
     loop rt_text_byte(end) != I64{0} {
         if (rt_text_byte(end) == I64{47}) {
             rt_text_put(end, I64{0})
-            made: host_sys_mkdir(path, I64{493})
+            made: host_sys_call_mkdir(HostSysPath{address: path}, I64{493}, HOST_SYS_PROGRAM)
             rt_text_put(end, I64{47})
             if (made < I64{0} && made != I64{-17}) { return made }
         }
         end = wrapping(end + I64{1})
     }
     if directory {
-        result: host_sys_mkdir(path, I64{493})
+        result: host_sys_call_mkdir(HostSysPath{address: path}, I64{493}, HOST_SYS_PROGRAM)
         if (result == I64{-17}) { return I64{0} }
         return result
     }
-    fd: host_sys_open(path, I64{524481}, I64{384})
+    fd: host_sys_call_open(HostSysPath{address: path}, I64{524481}, I64{384}, HOST_SYS_PROGRAM)
     if (fd < I64{0}) { return fd }
     spawn_close(fd)
     I64{0}
@@ -86,7 +98,10 @@ sandbox_device: fn(block: I64, text: I64) -> I64 {
     source: sandbox_pin(block, host)
     if (source < I64{0}) { return source }
     made: sandbox_placeholder(guest, false)
-    if (made < I64{0}) { return made }
+    if (made < I64{0}) {
+        spawn_close(source)
+        return made
+    }
     sandbox_attach(block, source, guest, I64{10})
 }
 
@@ -103,24 +118,25 @@ sandbox_mounts: fn(block: I64) -> I64 {
     }
     // Pin even sources below /tmp before covering it with our new root.
     tmp: sandbox_literal(block, I64{448}, rt_static_text("/tmp"))
-    kind: sandbox_literal(block, I64{464}, rt_static_text("tmpfs"))
+    kind: HostSysPath{address: sandbox_literal(block, I64{464}, rt_static_text("tmpfs"))}
     options: sandbox_literal(block, I64{480}, rt_static_text("size=67108864,mode=755"))
-    ^result: host_sys_mount(kind, tmp, kind, I64{6}, options)
+    ^result: host_sys_call_mount(kind, HostSysPath{address: tmp}, kind, I64{6}, HostSysInput{address: options})
     if (result < I64{0}) { return result }
-    result = host_sys_chdir(tmp)
+    result = host_sys_call_chdir(HostSysPath{address: tmp})
     if (result < I64{0}) { return result }
-    result = host_sys_mkdir(wrapping(tmp + I64{1}), I64{493})
+    guest_tmp: HostSysPath{address: wrapping(tmp + I64{1})}
+    result = host_sys_call_mkdir(guest_tmp, I64{493}, HOST_SYS_PROGRAM)
     if (result < I64{0}) { return result }
-    result = host_sys_mount(kind, wrapping(tmp + I64{1}), kind, I64{6}, sandbox_literal(block, I64{512}, rt_static_text("size=67108864,mode=1777")))
+    result = host_sys_call_mount(kind, guest_tmp, kind, I64{6}, HostSysInput{address: sandbox_literal(block, I64{512}, rt_static_text("size=67108864,mode=1777"))})
     if (result < I64{0}) { return result }
-    result = host_sys_mkdir(sandbox_literal(block, I64{560}, rt_static_text("work")), I64{493})
+    result = host_sys_call_mkdir(HostSysPath{address: sandbox_literal(block, I64{560}, rt_static_text("work"))}, I64{493}, HOST_SYS_PROGRAM)
     if (result < I64{0}) { return result }
-    result = host_sys_mkdir(sandbox_literal(block, I64{720}, rt_static_text("homeless-shelter")), I64{493})
+    result = host_sys_call_mkdir(HostSysPath{address: sandbox_literal(block, I64{720}, rt_static_text("homeless-shelter"))}, I64{493}, HOST_SYS_PROGRAM)
     if (result < I64{0}) { return result }
-    proc: sandbox_literal(block, I64{576}, rt_static_text("proc"))
-    result = host_sys_mkdir(proc, I64{493})
+    proc: HostSysPath{address: sandbox_literal(block, I64{576}, rt_static_text("proc"))}
+    result = host_sys_call_mkdir(proc, I64{493}, HOST_SYS_PROGRAM)
     if (result < I64{0}) { return result }
-    result = host_sys_mount(proc, proc, proc, I64{15}, I64{0})
+    result = host_sys_call_mount(proc, proc, proc, I64{15}, HostSysInput{address: I64{0}})
     if (result < I64{0}) { return result }
     result = sandbox_device(block, rt_static_text("/dev/null"))
     if (result < I64{0}) { return result }
@@ -139,7 +155,7 @@ sandbox_mounts: fn(block: I64) -> I64 {
     loop at < count {
         row: wrapping(pairs + at * I64{16})
         stat: wrapping(block + I64{224})
-        result = host_sys_fstat(fd_word(row, I64{0}), stat)
+        result = host_sys_call_fstat(HostSysFd{number: fd_word(row, I64{0})}, HostSysOutput{address: stat}, HOST_SYS_PROGRAM)
         if (result < I64{0}) { return result }
         mode: fd_word(stat, I64{24}) & I64{61440}
         if (mode != I64{16384} && mode != I64{32768}) { return I64{-13} }
@@ -166,35 +182,40 @@ sandbox_mounts: fn(block: I64) -> I64 {
     result = sandbox_attributes(block, root, I64{7})
     spawn_close(root)
     if (result < I64{0}) { return result }
-    result = host_sys_chroot(dot)
+    result = host_sys_call_chroot(HostSysPath{address: dot})
     if (result < I64{0}) { return result }
-    host_sys_chdir(fd_word(block, I64{176}))
+    host_sys_call_chdir(HostSysPath{address: fd_word(block, I64{176})})
 }
 
 sandbox_landlock_path: fn(block: I64, rules: I64, path: I64, allowed: I64) -> I64 {
     fd: sandbox_pin(block, path)
     if (fd < I64{0}) { return fd }
     attr: wrapping(block + I64{224})
-    result: host_sys_fstat(fd, attr)
-    if (result < I64{0}) { return result }
+    result: host_sys_call_fstat(HostSysFd{number: fd}, HostSysOutput{address: attr}, HOST_SYS_PROGRAM)
+    if (result < I64{0}) {
+        spawn_close(fd)
+        return result
+    }
     directory: fd_word(attr, I64{24}) & I64{61440} == I64{16384}
     fd_put(attr, I64{0}, if directory { allowed } else { allowed & I64{16391} })
     fd_put(attr, I64{8}, fd)
-    added: os_landlock_add_rule_i64(rules, I64{1}, attr, I64{0})
+    added: host_sys_landlock_add_rule(HostSysFd{number: rules}, I64{1}, HostSysInput{address: attr}, I64{0})
     spawn_close(fd)
     added
 }
 
 sandbox_landlock: fn(block: I64) -> I64 {
-    // Require ABI 3 (including REFER and TRUNCATE). Read/execute within
-    // the new root, mutation only beneath writable projections and tmp.
+    // ABI 1 and 2 cannot mediate truncation. The root and every read-only
+    // projection must still be mounted read-only before entering Landlock.
+    access: linux_landlock_fs_access()
+    if (access < I64{0}) { return access }
     attr: wrapping(block + I64{224})
-    fd_put(attr, I64{0}, I64{32767})
-    rules: os_landlock_create_ruleset_i64(attr, I64{8}, I64{0})
+    fd_put(attr, I64{0}, access)
+    rules: host_sys_landlock_create_ruleset(HostSysBytes{address: attr, length: I64{8}}, I64{0})
     if (rules < I64{0}) { return rules }
     ^result: sandbox_landlock_path(block, rules, fd_word(block, I64{176}), I64{13})
     if (result < I64{0}) { return result }
-    result = sandbox_landlock_path(block, rules, sandbox_literal(block, I64{688}, rt_static_text("/tmp")), I64{32767})
+    result = sandbox_landlock_path(block, rules, sandbox_literal(block, I64{688}, rt_static_text("/tmp")), access)
     if (result < I64{0}) { return result }
     result = sandbox_landlock_path(block, rules, sandbox_literal(block, I64{704}, rt_static_text("/dev")), I64{2})
     if (result < I64{0}) { return result }
@@ -202,12 +223,12 @@ sandbox_landlock: fn(block: I64) -> I64 {
     loop at < fd_word(block, I64{88}) {
         tagged: fd_word(fd_word(block, I64{96}), wrapping(at * I64{16} + I64{8}))
         if (rt_text_byte(wrapping(tagged + I64{1})) == I64{119}) {
-            result = sandbox_landlock_path(block, rules, wrapping(tagged + I64{2}), I64{32767})
+            result = sandbox_landlock_path(block, rules, wrapping(tagged + I64{2}), access)
             if (result < I64{0}) { return result }
         }
         at = wrapping(at + I64{1})
     }
-    result = os_landlock_restrict_self_i64(rules, I64{0})
+    result = host_sys_landlock_restrict_self(HostSysFd{number: rules}, I64{0})
     spawn_close(rules)
     result
 }
@@ -269,32 +290,37 @@ sandbox_filter: fn(block: I64) -> I64 {
     fd_put(next, I64{0}, (I64{2147418112} << I64{32}) | I64{6})
     fd_put(program, I64{0}, wrapping((next - start) /% I64{8} + I64{1}))
     fd_put(program, I64{8}, start)
-    host_sys_seccomp(I64{1}, I64{0}, program)
+    host_sys_call_seccomp(I64{1}, I64{0}, HostSysInput{address: program})
 }
 
 sandbox_enter: fn(block: I64) -> I64 {
     fd_put(block, I64{184}, I64{17})
     ^result: sandbox_mounts(block)
     if (result < I64{0}) { return result }
-    result = os_close_range_i64(I64{3}, I64{4294967295}, I64{4})
+    result = host_sys_close_range(HostSysFd{number: I64{3}}, HostSysFd{number: I64{4294967295}}, I64{4})
     if (result < I64{0}) { return result }
-    result = host_sys_prctl(I64{38}, I64{1}, I64{0}, I64{0}, I64{0})
+    result = host_sys_call_prctl(I64{38}, I64{1}, I64{0}, I64{0}, I64{0}, HOST_SYS_PROGRAM)
     if (result < I64{0}) { return result }
     // SECBIT_NOROOT | SECBIT_NOROOT_LOCKED, then clear effective,
     // permitted and inheritable capabilities before installing the filter.
-    result = host_sys_prctl(I64{28}, I64{3}, I64{0}, I64{0}, I64{0})
+    result = host_sys_call_prctl(I64{28}, I64{3}, I64{0}, I64{0}, I64{0}, HOST_SYS_PROGRAM)
     if (result < I64{0}) { return result }
     attr: wrapping(block + I64{224})
     fd_put(attr, I64{0}, I64{537396514})
     fd_put(attr, I64{8}, I64{0})
     fd_put(attr, I64{16}, I64{0})
     fd_put(attr, I64{24}, I64{0})
-    result = host_sys_capset(attr)
+    result = host_sys_call_capset(HostSysCapV3{address: attr})
     if (result < I64{0}) { return result }
     result = sandbox_landlock(block)
     if (result < I64{0}) { return result }
     result = sandbox_filter(block)
     if (result < I64{0}) { return result }
-    if (fd_word(block, I64{192}) & PROCESS_ISOLATE_PROBE != I64{0}) { ^_: host_sys_exit_group(I64{0}) }
+    if (fd_word(block, I64{192}) & PROCESS_ISOLATE_PROBE != I64{0}) {
+        result = host_sys_call_exit_group(I64{0}, HOST_SYS_PROGRAM)
+        // Even a refused exit must not let a probe continue to exec.
+        if (result < I64{0}) { return result }
+        return I64{-1}
+    }
     I64{0}
 }

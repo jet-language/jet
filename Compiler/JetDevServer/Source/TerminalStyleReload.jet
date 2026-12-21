@@ -1,7 +1,14 @@
 // Style facts only; widget trees, focus, cursor and application model remain with the host.
 use {
-    jet_foundation.[COMMENT_PREFIX, foundation_json_escape, foundation_parse_protocol_json_with_limit, sha256_bytes, sha256_hex, sha256_hex_bytes]
-    jetpack_foundation.[ColorChoice]
+    syntax_registry: jet_foundation.syntax_registry
+    terminal: jetpack_foundation.terminal
+}
+use {
+    json: jet_foundation.json
+    protocol_json: jet_foundation.protocol_json
+    session_recording
+    sha256: jet_foundation.sha256
+    shared.[TerminalStyleChangeKind, TerminalStyleDependencyKind, TerminalStyleErrorCode, TerminalStyleHostUnavailableReason, TerminalStyleRestartReason, TerminalStyleRole]
 }
 
 TERMINAL_STYLE_PROTOCOL: String{"jet.devtools.v1"}
@@ -50,11 +57,11 @@ TerminalStyleFactError: struct {
 }
 
 terminal_style_fact_error: fn(code: TerminalStyleErrorCode, message: String) -> TerminalStyleFactError {
-    TerminalStyleFactError{code: code, message: terminal_style_bounded_text(message, MAX_TERMINAL_STYLE_ERROR_BYTES)}
+    TerminalStyleFactError{code: code, message: shared.terminal_style_bounded_text(message, MAX_TERMINAL_STYLE_ERROR_BYTES)}
 }
 
 // The wire text of a color profile; `ASCII` is the no-color profile.
-terminal_color_profile_text: fn(profile: TerminalColorProfile) -> String {
+terminal_color_profile_text: fn(profile: shared.TerminalColorProfile) -> String {
     if profile == {
         .ASCII -> "monochrome"
         .ANSI16 -> "ansi16"
@@ -63,7 +70,7 @@ terminal_color_profile_text: fn(profile: TerminalColorProfile) -> String {
     }
 }
 
-terminal_color_choice_text: fn(choice: ColorChoice) -> String {
+terminal_color_choice_text: fn(choice: terminal.ColorChoice) -> String {
     if choice == {
         .Auto -> "auto"
         .Always -> "always"
@@ -72,13 +79,13 @@ terminal_color_choice_text: fn(choice: ColorChoice) -> String {
 }
 
 TerminalCapabilityFacts: struct {
-    profile: TerminalColorProfile,
-    mode: ColorChoice,
+    profile: shared.TerminalColorProfile,
+    mode: terminal.ColorChoice,
     is_tty: Bool,
     term_is_dumb: Bool,
     no_color: Bool,
 
-    from_environment: fn(term: String?, colorterm: String?, is_tty: Bool, no_color: Bool, mode: ColorChoice) -> TerminalCapabilityFacts {
+    from_environment: fn(term: String?, colorterm: String?, is_tty: Bool, no_color: Bool, mode: terminal.ColorChoice) -> TerminalCapabilityFacts {
         term_name: (term ?? "").trim().to_ascii_lower()
         colorterm_name: (colorterm ?? "").trim().to_ascii_lower()
         term_is_dumb: term_name == "dumb"
@@ -87,7 +94,7 @@ TerminalCapabilityFacts: struct {
             .Never -> false
             .Auto -> is_tty && !term_is_dumb && !no_color
         }
-        ^profile: TerminalColorProfile.ANSI16
+        ^profile: shared.TerminalColorProfile.ANSI16
         if {
             !enabled -> { profile = .ASCII }
             colorterm_name == "truecolor" || colorterm_name == "24bit" -> { profile = .TrueColor }
@@ -203,7 +210,7 @@ TerminalStyleFingerprintFacts: struct {
         }
         terminal_style_validate_fingerprint_text(layout_fingerprint, "layout fingerprint")!
         terminal_style_validate_fingerprint_text(type_fingerprint, "value-type fingerprint")!
-        source_fingerprint: sha256_hex(source)
+        source_fingerprint: sha256.hex2(source)
         ^canonical: [U8]{}
         canonical.extend("terminal-style-facts-v1".bytes())
         canonical.push(0)
@@ -299,7 +306,7 @@ TerminalStyleEdit: struct {
         if bytes.len() <= MAX_TERMINAL_STYLE_SOURCE_BYTES { return edit_value }
         ^end: 0
         loop end < bytes.len() {
-            next_end: end + terminal_style_char_len(bytes[end])
+            next_end: end + shared.terminal_style_char_len(bytes[end])
             if next_end > MAX_TERMINAL_STYLE_SOURCE_BYTES { break }
             end = next_end
         }
@@ -375,7 +382,7 @@ TerminalStyleDocument: struct {
         loop raw_line in source.split("\n").to_list() {
             line_number += 1
             line: raw_line.trim()
-            if line.copy() == "" || line.starts_with("#") || line.starts_with(COMMENT_PREFIX) { skip }
+            if line.copy() == "" || line.starts_with("#") || line.starts_with(syntax_registry.COMMENT_PREFIX) { skip }
             pair: raw_line.split_once("=") ?? return Err(terminal_style_parse_error(line_number, .InvalidStyle, "expected role=value"))
             role: TerminalStyleRole.parse(pair.before.trim()) ?? return Err(terminal_style_parse_error(line_number, .InvalidStyle, "unknown semantic style role"))
             if roles.get(role.as_str()) != None {
@@ -413,7 +420,7 @@ TerminalStyleParseError: struct {
 }
 
 terminal_style_parse_error: fn(line: Int, code: TerminalStyleErrorCode, message: String) -> TerminalStyleParseError {
-    TerminalStyleParseError{line: line, code: code, message: terminal_style_bounded_text(message, MAX_TERMINAL_STYLE_ERROR_BYTES)}
+    TerminalStyleParseError{line: line, code: code, message: shared.terminal_style_bounded_text(message, MAX_TERMINAL_STYLE_ERROR_BYTES)}
 }
 
 #Error
@@ -538,7 +545,7 @@ TerminalStyleErrorFact: struct {
     }
 }
 
-TerminalStyleReloadReceipt: struct {
+ReloadReceipt: struct {
     revision: Int,
     change: TerminalStyleChangeKind,
     snapshot: TerminalStyleSnapshot?,
@@ -561,7 +568,7 @@ TerminalStyleReloadReceipt: struct {
     rejected: fn(self) -> Bool { self.change == .Invalid }
 }
 
-TerminalStyleReloadNotification: struct {
+Notification: struct {
     revision: Int,
     change: TerminalStyleChangeKind,
     prior_fingerprint: String?,
@@ -587,19 +594,19 @@ TerminalStyleReload: struct {
     last_error: TerminalStyleErrorFact?,
     next_subscriber: Int,
     // Mailboxes by subscriber id, each oldest first and bounded by MAX_TERMINAL_STYLE_NOTIFICATIONS.
-    subscribers: [Int:[TerminalStyleReloadNotification]],
+    subscribers: [Int:[Notification]],
 
     new: fn() -> TerminalStyleReload {
-        TerminalStyleReload{current: None, pending: None, last_error: None, next_subscriber: 1, subscribers: [Int:[TerminalStyleReloadNotification]]{}}
+        TerminalStyleReload{current: None, pending: None, last_error: None, next_subscriber: 1, subscribers: [Int:[Notification]]{}}
     }
 
-    reload: fn(^self, edit_value: TerminalStyleEdit) -> TerminalStyleReloadReceipt {
+    reload: fn(^self, edit_value: TerminalStyleEdit) -> ReloadReceipt {
         self.apply(edit_value.bound_source())
     }
 
     enqueue: fn(^self, edit_value: TerminalStyleEdit) { self.pending = Val(edit_value.bound_source()) }
 
-    flush: fn(^self) -> TerminalStyleReloadReceipt? {
+    flush: fn(^self) -> ReloadReceipt? {
         edit_value: self.pending ?? return None
         self.pending = None
         Val(self.apply(edit_value))
@@ -616,13 +623,13 @@ TerminalStyleReload: struct {
         }
         id: TerminalStyleSubscriberID{value: self.next_subscriber}
         self.next_subscriber += 1
-        self.subscribers[id.value] = [TerminalStyleReloadNotification]{}
+        self.subscribers[id.value] = [Notification]{}
         id
     }
 
     unsubscribe: fn(^self, id: TerminalStyleSubscriberID) -> Bool {
         if self.subscribers.get(id.value) == None { return false }
-        ^remaining: [Int:[TerminalStyleReloadNotification]]{}
+        ^remaining: [Int:[Notification]]{}
         loop (key, mailbox) in self.subscribers {
             if key != id.value { remaining[key] = mailbox.copy() }
         }
@@ -630,9 +637,9 @@ TerminalStyleReload: struct {
         true
     }
 
-    drain_notifications: fn(^self, id: TerminalStyleSubscriberID) -> [TerminalStyleReloadNotification] {
-        mailbox: self.subscribers.get(id.value) ?? return [TerminalStyleReloadNotification]{}
-        self.subscribers[id.value] = [TerminalStyleReloadNotification]{}
+    drain_notifications: fn(^self, id: TerminalStyleSubscriberID) -> [Notification] {
+        mailbox: self.subscribers.get(id.value) ?? return [Notification]{}
+        self.subscribers[id.value] = [Notification]{}
         mailbox
     }
 
@@ -642,8 +649,8 @@ TerminalStyleReload: struct {
         self.last_error = None
     }
 
-    notify: fn(^self, notification: TerminalStyleReloadNotification) {
-        ^next: [Int:[TerminalStyleReloadNotification]]{}
+    notify: fn(^self, notification: Notification) {
+        ^next: [Int:[Notification]]{}
         loop (id, kept) in self.subscribers {
             ^mailbox: kept.copy()
             if mailbox.len() >= MAX_TERMINAL_STYLE_NOTIFICATIONS {
@@ -656,11 +663,11 @@ TerminalStyleReload: struct {
         self.subscribers = next
     }
 
-    reject: fn(^self, fact: TerminalStyleErrorFact, candidate_fingerprint: String?) -> TerminalStyleReloadReceipt {
+    reject: fn(^self, fact: TerminalStyleErrorFact, candidate_fingerprint: String?) -> ReloadReceipt {
         revision: self.revision()
         self.last_error = Val(fact)
-        self.notify(TerminalStyleReloadNotification{revision: revision, change: .Invalid, prior_fingerprint: self.current_fingerprint(), candidate_fingerprint: candidate_fingerprint.copy(), error: Val(fact.copy())})
-        TerminalStyleReloadReceipt{revision: revision, change: .Invalid, snapshot: self.current.copy(), error: Val(fact.copy())}
+        self.notify(Notification{revision: revision, change: .Invalid, prior_fingerprint: self.current_fingerprint(), candidate_fingerprint: candidate_fingerprint.copy(), error: Val(fact.copy())})
+        ReloadReceipt{revision: revision, change: .Invalid, snapshot: self.current.copy(), error: Val(fact.copy())}
     }
 
     current_fingerprint: fn(self) -> String? {
@@ -669,19 +676,19 @@ TerminalStyleReload: struct {
     }
 
     // A failed candidate never replaces the last valid snapshot.
-    apply: fn(^self, edit_value: TerminalStyleEdit) -> TerminalStyleReloadReceipt {
+    apply: fn(^self, edit_value: TerminalStyleEdit) -> ReloadReceipt {
         revision: self.revision()
         ^attempted_fingerprint: String?{None}
         if edit_value.source.bytes().len() <= MAX_TERMINAL_STYLE_SOURCE_BYTES {
-            attempted_fingerprint = Val(sha256_hex(edit_value.source))
+            attempted_fingerprint = Val(sha256.hex2(edit_value.source))
         }
         ^candidate: terminal_style_build_snapshot(edit_value) !! return self.reject(
             TerminalStyleErrorFact{
                 code: err.code(),
-                source_id: terminal_style_bounded_text(edit_value.source_id, MAX_TERMINAL_STYLE_ID_BYTES),
+                source_id: shared.terminal_style_bounded_text(edit_value.source_id, MAX_TERMINAL_STYLE_ID_BYTES),
                 attempted_fingerprint: attempted_fingerprint.copy(),
                 revision: revision,
-                message: terminal_style_bounded_text(err.message(), MAX_TERMINAL_STYLE_ERROR_BYTES),
+                message: shared.terminal_style_bounded_text(err.message(), MAX_TERMINAL_STYLE_ERROR_BYTES),
             },
             attempted_fingerprint,
         )
@@ -689,19 +696,19 @@ TerminalStyleReload: struct {
         if change == {
             .Unchanged -> {
                 self.last_error = None
-                TerminalStyleReloadReceipt{revision: revision, change: change, snapshot: self.current.copy(), error: None}
+                ReloadReceipt{revision: revision, change: change, snapshot: self.current.copy(), error: None}
             }
             .RestartRequired(_) -> {
                 self.last_error = None
-                self.notify(TerminalStyleReloadNotification{revision: revision, change: change.copy(), prior_fingerprint: self.current_fingerprint(), candidate_fingerprint: Val(candidate.facts.fingerprint.copy()), error: None})
-                TerminalStyleReloadReceipt{revision: revision, change: change, snapshot: self.current.copy(), error: None}
+                self.notify(Notification{revision: revision, change: change.copy(), prior_fingerprint: self.current_fingerprint(), candidate_fingerprint: Val(candidate.facts.fingerprint.copy()), error: None})
+                ReloadReceipt{revision: revision, change: change, snapshot: self.current.copy(), error: None}
             }
             .Initial | .StyleOnly | .CapabilityOnly -> {
                 if revision >= MAX_TERMINAL_STYLE_REVISION {
                     return self.reject(
                         TerminalStyleErrorFact{
                             code: .RevisionOverflow,
-                            source_id: terminal_style_bounded_text(edit_value.source_id, MAX_TERMINAL_STYLE_ID_BYTES),
+                            source_id: shared.terminal_style_bounded_text(edit_value.source_id, MAX_TERMINAL_STYLE_ID_BYTES),
                             attempted_fingerprint: attempted_fingerprint.copy(),
                             revision: revision,
                             message: "style revision counter exhausted",
@@ -713,8 +720,8 @@ TerminalStyleReload: struct {
                 candidate.revision = revision + 1
                 self.current = Val(candidate)
                 self.last_error = None
-                self.notify(TerminalStyleReloadNotification{revision: candidate.revision, change: change.copy(), prior_fingerprint: prior_fingerprint, candidate_fingerprint: Val(candidate.facts.fingerprint.copy()), error: None})
-                TerminalStyleReloadReceipt{revision: candidate.revision, change: change, snapshot: Val(candidate), error: None}
+                self.notify(Notification{revision: candidate.revision, change: change.copy(), prior_fingerprint: prior_fingerprint, candidate_fingerprint: Val(candidate.facts.fingerprint.copy()), error: None})
+                ReloadReceipt{revision: candidate.revision, change: change, snapshot: Val(candidate), error: None}
             }
             .Invalid -> panic("candidate parsing produced invalid change")
         }
@@ -752,7 +759,7 @@ terminal_style_identity_problem: fn(value: String) -> String? {
     if value.bytes().len() > MAX_TERMINAL_STYLE_ID_BYTES {
         return Val("style identity exceeds {MAX_TERMINAL_STYLE_ID_BYTES} bytes")
     }
-    if terminal_style_bounded_text(value, MAX_TERMINAL_STYLE_ID_BYTES) != value {
+    if shared.terminal_style_bounded_text(value, MAX_TERMINAL_STYLE_ID_BYTES) != value {
         return Val("style identity contains a control character")
     }
     None
@@ -768,7 +775,7 @@ terminal_style_is_sha256: fn(value: String) -> Bool {
 }
 
 terminal_style_validate_fingerprint_text: fn(value: String, label: String) TerminalStyleFactError! {
-    if value.bytes().len() > MAX_TERMINAL_STYLE_ID_BYTES || terminal_style_bounded_text(value, MAX_TERMINAL_STYLE_ID_BYTES) != value {
+    if value.bytes().len() > MAX_TERMINAL_STYLE_ID_BYTES || shared.terminal_style_bounded_text(value, MAX_TERMINAL_STYLE_ID_BYTES) != value {
         return Err(terminal_style_fact_error(.InvalidFingerprint, "{label} is not a bounded stable string"))
     }
 }
@@ -776,39 +783,12 @@ terminal_style_validate_fingerprint_text: fn(value: String, label: String) Termi
 terminal_style_flag: fn(value: Bool) -> Int { if value { 1 } else { 0 } }
 
 terminal_style_digest: fn(bytes: [U8]) -> String {
-    sha256_hex_bytes(sha256_bytes(bytes))
+    sha256.hex_bytes(sha256.bytes2(bytes))
 }
 
 // `<byte length>:<value>;`, so adjacent fields cannot run together.
 terminal_style_frame: fn(output: ^[U8], value: String) {
     output.extend("{value.bytes().len()}:{value};".bytes())
-}
-
-// The UTF-8 sequence length a lead byte starts.
-terminal_style_char_len: fn(lead: U8) -> Int {
-    if lead < 128 { return 1 }
-    if lead < 224 { return 2 }
-    if lead < 240 { return 3 }
-    4
-}
-
-// `value` without control characters (C0, DEL, C1), cut at a character boundary to `max_bytes`.
-terminal_style_bounded_text: fn(value: String, max_bytes: Int) -> String {
-    bytes: value.bytes()
-    ^out: [U8]{}
-    ^index: 0
-    loop index < bytes.len() {
-        lead: bytes[index]
-        width: terminal_style_char_len(lead)
-        end: if index + width > bytes.len() { bytes.len() } else { index + width }
-        control: (width == 1 && (lead < 32 || lead == 127)) || (width == 2 && lead == 194 && end > index + 1 && bytes[index + 1] < 160)
-        if !control {
-            if out.len() + (end - index) > max_bytes { break }
-            loop position in index..<end { out.push(bytes[position]) }
-        }
-        index = end
-    }
-    String.from_bytes(out) !! panic("terminal_style_bounded_text: whole characters of UTF-8 text are UTF-8")
 }
 
 TerminalStyleHostSource: struct {
@@ -834,20 +814,8 @@ impl TerminalStyleHostUnavailableReason {
     }
 }
 
-TerminalStyleHostRejection: enum {
-    Invalid(fact: TerminalStyleErrorFact),
-    RestartRequired(reason: TerminalStyleRestartReason),
-
-    code: fn(self) -> String {
-        if self == {
-            .Invalid(fact) -> fact.code.as_str()
-            .RestartRequired(reason) -> reason.as_str()
-        }
-    }
-}
-
 // The typed outcome and its jet.devtools.v1 event JSON.
-TerminalStyleHostResponse: struct { outcome: TerminalStyleHostOutcome, event: String }
+TerminalStyleHostResponse: struct { outcome: shared.TerminalStyleHostOutcome, event: String }
 
 TerminalStyleHostAdapter: struct {
     reload: TerminalStyleReload,
@@ -880,24 +848,24 @@ TerminalStyleHostAdapter: struct {
     }
 }
 
-terminal_style_response: fn(outcome: TerminalStyleHostOutcome, snapshot: TerminalStyleSnapshot?) -> TerminalStyleHostResponse {
+terminal_style_response: fn(outcome: shared.TerminalStyleHostOutcome, snapshot: TerminalStyleSnapshot?) -> TerminalStyleHostResponse {
     TerminalStyleHostResponse{outcome: outcome.copy(), event: terminal_style_outcome_json(outcome, snapshot)}
 }
 
-terminal_style_parse_request: fn(body: String, source: TerminalStyleHostSource, revision: Int) -> TerminalStyleEdit TerminalStyleHostOutcome! {
-    malformed: TerminalStyleHostOutcome.Unavailable{reason: .MalformedRequest}
-    value: foundation_parse_protocol_json_with_limit(body, MAX_TERMINAL_STYLE_REQUEST_BYTES) ?? return Err(malformed)
-    fields: recording_object_fields(value) ?? return Err(malformed)
-    source_value: recording_lookup(fields, "source") ?? return Err(TerminalStyleHostOutcome.Unavailable{reason: .MissingSource})
-    style_source: recording_text(source_value) ?? return Err(TerminalStyleHostOutcome.Unavailable{reason: .MissingSource})
+terminal_style_parse_request: fn(body: String, source: TerminalStyleHostSource, revision: Int) -> TerminalStyleEdit shared.TerminalStyleHostOutcome! {
+    malformed: shared.TerminalStyleHostOutcome.Unavailable{reason: .MalformedRequest}
+    value: protocol_json.parse_protocol_json_with_limit(body, MAX_TERMINAL_STYLE_REQUEST_BYTES) ?? return Err(malformed)
+    fields: session_recording.recording_object_fields(value) ?? return Err(malformed)
+    source_value: session_recording.recording_lookup(fields, "source") ?? return Err(shared.TerminalStyleHostOutcome.Unavailable{reason: .MissingSource})
+    style_source: session_recording.recording_text(source_value) ?? return Err(shared.TerminalStyleHostOutcome.Unavailable{reason: .MissingSource})
     ^edit_value: TerminalStyleEdit.new(source.source_id, style_source).with_capabilities(source.capabilities)
-    if recording_lookup(fields, "layout_fingerprint") == .Val(layout) {
-        if recording_text(layout) == .Val(text) { edit_value = edit_value.with_layout_fingerprint(text) }
+    if session_recording.recording_lookup(fields, "layout_fingerprint") == .Val(layout) {
+        if session_recording.recording_text(layout) == .Val(text) { edit_value = edit_value.with_layout_fingerprint(text) }
     }
-    if recording_lookup(fields, "type_fingerprint") == .Val(value_type) {
-        if recording_text(value_type) == .Val(text) { edit_value = edit_value.with_type_fingerprint(text) }
+    if session_recording.recording_lookup(fields, "type_fingerprint") == .Val(value_type) {
+        if session_recording.recording_text(value_type) == .Val(text) { edit_value = edit_value.with_type_fingerprint(text) }
     }
-    entries_value: recording_lookup(fields, "dependencies") ?? return edit_value
+    entries_value: session_recording.recording_lookup(fields, "dependencies") ?? return edit_value
     entries: if entries_value == {
         .Array(items) -> items
         .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Object(_) -> {
@@ -906,20 +874,20 @@ terminal_style_parse_request: fn(body: String, source: TerminalStyleHostSource, 
     }
     ^dependencies: [TerminalStyleDependency]{}
     loop entry in entries {
-        entry_fields: recording_object_fields(entry) ?? return Err(malformed)
-        kind_value: recording_lookup(entry_fields, "kind") ?? return Err(malformed)
-        kind_text: recording_text(kind_value) ?? return Err(malformed)
+        entry_fields: session_recording.recording_object_fields(entry) ?? return Err(malformed)
+        kind_value: session_recording.recording_lookup(entry_fields, "kind") ?? return Err(malformed)
+        kind_text: session_recording.recording_text(kind_value) ?? return Err(malformed)
         kind: TerminalStyleDependencyKind.parse(kind_text) ?? return Err(malformed)
-        id_value: recording_lookup(entry_fields, "id") ?? return Err(malformed)
-        id: recording_text(id_value) ?? return Err(malformed)
-        fingerprint_value: recording_lookup(entry_fields, "fingerprint") ?? return Err(malformed)
-        fingerprint: recording_text(fingerprint_value) ?? return Err(malformed)
+        id_value: session_recording.recording_lookup(entry_fields, "id") ?? return Err(malformed)
+        id: session_recording.recording_text(id_value) ?? return Err(malformed)
+        fingerprint_value: session_recording.recording_lookup(entry_fields, "fingerprint") ?? return Err(malformed)
+        fingerprint: session_recording.recording_text(fingerprint_value) ?? return Err(malformed)
         dependency: TerminalStyleDependency.new(kind, id, fingerprint) !! return Err(
-            TerminalStyleHostOutcome.Rejected{
+            shared.TerminalStyleHostOutcome.Rejected{
                 rejection: .Invalid{
                     fact: TerminalStyleErrorFact{
                         code: err.code.copy(),
-                        source_id: terminal_style_bounded_text(source.source_id, MAX_TERMINAL_STYLE_ID_BYTES),
+                        source_id: shared.terminal_style_bounded_text(source.source_id, MAX_TERMINAL_STYLE_ID_BYTES),
                         attempted_fingerprint: None,
                         revision: revision,
                         message: err.message.copy(),
@@ -932,29 +900,29 @@ terminal_style_parse_request: fn(body: String, source: TerminalStyleHostSource, 
     edit_value.with_dependencies(dependencies)
 }
 
-terminal_style_host_outcome: fn(receipt: TerminalStyleReloadReceipt) -> TerminalStyleHostOutcome {
+terminal_style_host_outcome: fn(receipt: ReloadReceipt) -> shared.TerminalStyleHostOutcome {
     if receipt.change == {
-        .Initial | .StyleOnly | .CapabilityOnly | .Unchanged -> TerminalStyleHostOutcome.Applied{revision: receipt.revision, change: receipt.change.copy()}
-        .RestartRequired(reason) -> TerminalStyleHostOutcome.Rejected{rejection: .RestartRequired{reason: reason}}
+        .Initial | .StyleOnly | .CapabilityOnly | .Unchanged -> shared.TerminalStyleHostOutcome.Applied{revision: receipt.revision, change: receipt.change.copy()}
+        .RestartRequired(reason) -> shared.TerminalStyleHostOutcome.Rejected{rejection: .RestartRequired{reason: reason}}
         .Invalid -> {
             fact: receipt.error.copy() ?? TerminalStyleErrorFact{code: .InvalidStyle, source_id: "", attempted_fingerprint: None, revision: receipt.revision, message: "style candidate was rejected"}
-            TerminalStyleHostOutcome.Rejected{rejection: .Invalid{fact: fact}}
+            shared.TerminalStyleHostOutcome.Rejected{rejection: .Invalid{fact: fact}}
         }
     }
 }
 
-terminal_style_outcome_json: fn(outcome: TerminalStyleHostOutcome, snapshot: TerminalStyleSnapshot?) -> String {
+terminal_style_outcome_json: fn(outcome: shared.TerminalStyleHostOutcome, snapshot: TerminalStyleSnapshot?) -> String {
     body: if outcome == {
         .Applied(revision, change) -> {
             fingerprint: if {
-                snapshot == .Val(applied) -> ",\"fingerprint\":\"{foundation_json_escape(applied.facts.fingerprint)}\""
+                snapshot == .Val(applied) -> ",\"fingerprint\":\"{json.escape2(applied.facts.fingerprint)}\""
                 else -> ""
             }
             ",\"outcome\":\"applied\",\"revision\":{revision},\"change\":\"{change.as_str()}\"{fingerprint}"
         }
         .Rejected(rejection) -> {
             message: if {
-                rejection == .Invalid(fact) -> ",\"message\":\"{foundation_json_escape(fact.message)}\""
+                rejection == .Invalid(fact) -> ",\"message\":\"{json.escape2(fact.message)}\""
                 else -> ""
             }
             ",\"outcome\":\"rejected\",\"code\":\"{rejection.code()}\"{message}"
@@ -962,4 +930,45 @@ terminal_style_outcome_json: fn(outcome: TerminalStyleHostOutcome, snapshot: Ter
         .Unavailable(reason) -> ",\"outcome\":\"unavailable\",\"reason\":\"{reason.as_str()}\""
     }
     "{{\"protocol\":\"{TERMINAL_STYLE_PROTOCOL}\"{body}}}"
+}
+
+shared: module {
+// The UTF-8 sequence length a lead byte starts.
+terminal_style_char_len: fn(lead: U8) -> Int {
+    if lead < 128 { return 1 }
+    if lead < 224 { return 2 }
+    if lead < 240 { return 3 }
+    4
+}
+
+// `value` without control characters (C0, DEL, C1), cut at a character boundary to `max_bytes`.
+terminal_style_bounded_text: fn(value: String, max_bytes: Int) -> String {
+    bytes: value.bytes()
+    ^out: [U8]{}
+    ^index: 0
+    loop index < bytes.len() {
+        lead: bytes[index]
+        width: terminal_style_char_len(lead)
+        end: if index + width > bytes.len() { bytes.len() } else { index + width }
+        control: (width == 1 && (lead < 32 || lead == 127)) || (width == 2 && lead == 194 && end > index + 1 && bytes[index + 1] < 160)
+        if !control {
+            if out.len() + (end - index) > max_bytes { break }
+            loop position in index..<end { out.push(bytes[position]) }
+        }
+        index = end
+    }
+    String.from_bytes(out) !! panic("terminal_style_bounded_text: whole characters of UTF-8 text are UTF-8")
+}
+
+TerminalStyleHostRejection: enum {
+    Invalid(fact: TerminalStyleErrorFact),
+    RestartRequired(reason: TerminalStyleRestartReason),
+
+    code: fn(self) -> String {
+        if self == {
+            .Invalid(fact) -> fact.code.as_str()
+            .RestartRequired(reason) -> reason.as_str()
+        }
+    }
+}
 }

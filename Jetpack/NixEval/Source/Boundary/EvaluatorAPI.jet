@@ -8,6 +8,98 @@
 
 NIXEVAL_INPUT_BYTES: 1048576
 
+NIXEVAL_LATENCY_MICROS: 1000000
+
+NixEvalBudget: struct {
+    input_bytes: Int,
+    tokens: Int,
+    expression_steps: Int,
+    imports: Int,
+    string_bytes: Int,
+}
+
+nixeval_budget: fn() -> NixEvalBudget {
+    NixEvalBudget{
+        input_bytes: NIXEVAL_INPUT_BYTES,
+        tokens: shared.NIXEVAL_TOKEN_LIMIT,
+        expression_steps: shared.NIXEVAL_EXPRESSION_LIMIT,
+        imports: shared.NIXEVAL_IMPORT_LIMIT,
+        string_bytes: shared.NIXEVAL_STRING_BYTES,
+    }
+}
+
+nixeval_required_systems: fn() -> [String] {
+    [String]{"aarch64-darwin", "aarch64-linux", "x86_64-darwin", "x86_64-linux"}
+}
+
+// One output requested by the bounded native derivation primitive. Store
+// paths are assigned later by Jetpack's private materializer.
+NixEvalDerivationOutput: struct {
+    name: String,
+    method_algo: String,
+    hash_hex: String,
+}
+
+nixeval_check_request: fn(source: String, system: String) shared.NixEvalError! {
+    if source.bytes().len() > NIXEVAL_INPUT_BYTES { return Err(shared.NixEvalError.InputTooLarge) }
+    if !shared.nixeval_is_required_system(system) { return Err(shared.NixEvalError.UnsupportedSystem(system.copy())) }
+}
+
+// Evaluate the bounded native devShell surface without filesystem authority.
+nixeval_evaluate_devshell: fn(source: String, system: String) -> shared.NixEvalDevShell shared.NixEvalError! {
+    nixeval_evaluate_devshell_output_authorized(source, system, "default", None)!
+}
+
+// Evaluate one named devShell output (a flake output attribute path).
+nixeval_evaluate_devshell_output: fn(source: String, system: String, output: String) -> shared.NixEvalDevShell shared.NixEvalError! {
+    nixeval_evaluate_devshell_output_authorized(source, system, output, None)!
+}
+
+// Evaluate the devShell surface with explicit, read-only project-root authority.
+nixeval_evaluate_devshell_authorized: fn(source: String, system: String, authority: ^^shared.NixEvalAuthority?) -> shared.NixEvalDevShell shared.NixEvalError! {
+    nixeval_evaluate_devshell_output_authorized(source, system, "default", authority)!
+}
+
+nixeval_evaluate_devshell_output_authorized: fn(source: String, system: String, output: String, authority: ^^shared.NixEvalAuthority?) -> shared.NixEvalDevShell shared.NixEvalError! {
+    nixeval_check_request(source, system)!
+    if output == "" || nixeval_has_empty_segment(output) {
+        return Err(shared.NixEvalError.Invalid("devShell output selector must be a non-empty attribute path"))
+    }
+    ^evaluator: shared.NixEvaluator.new(system, authority)
+    evaluator.devshell(source, output)!
+}
+
+// Evaluate the bounded pure `builtins.derivation` surface. It never executes
+// a builder, reads the host store, or shells out to Nix.
+nixeval_evaluate_derivation: fn(source: String, system: String) -> shared.NixEvalDerivation shared.NixEvalError! {
+    nixeval_evaluate_derivation_authorized(source, system, None)!
+}
+
+nixeval_evaluate_derivation_authorized: fn(source: String, system: String, authority: ^^shared.NixEvalAuthority?) -> shared.NixEvalDerivation shared.NixEvalError! {
+    nixeval_check_request(source, system)!
+    ^evaluator: shared.NixEvaluator.new(system, authority)
+    evaluator.derivation(source)!
+}
+
+// Evaluate one bounded packages.<system>.<attribute> derivation output.
+nixeval_evaluate_derivation_output: fn(source: String, system: String, attribute: String) -> shared.NixEvalDerivation shared.NixEvalError! {
+    nixeval_evaluate_derivation_output_authorized(source, system, attribute, None)!
+}
+
+nixeval_evaluate_derivation_output_authorized: fn(source: String, system: String, attribute: String, authority: ^^shared.NixEvalAuthority?) -> shared.NixEvalDerivation shared.NixEvalError! {
+    nixeval_check_request(source, system)!
+    ^evaluator: shared.NixEvaluator.new(system, authority)
+    evaluator.derivation_output(source, attribute)!
+}
+
+nixeval_has_empty_segment: fn(path: String) -> Bool {
+    loop segment in path.split(".") {
+        if segment == "" { return true }
+    }
+    false
+}
+
+shared: module {
 NIXEVAL_TOKEN_LIMIT: 65536
 
 NIXEVAL_EXPRESSION_LIMIT: 256
@@ -17,8 +109,6 @@ NIXEVAL_IMPORT_LIMIT: 64
 NIXEVAL_STRING_BYTES: 1048576
 
 NIXEVAL_MEMORY_BYTES: 16777216
-
-NIXEVAL_LATENCY_MICROS: 1000000
 
 // The one failure carrier of the NixEval area. Public evaluation entry points
 // return only `InputTooLarge`, `UnsupportedSystem`, `Unsupported`, `Invalid`
@@ -131,28 +221,6 @@ NixEvalRequest: enum {
     }
 }
 
-NixEvalBudget: struct {
-    input_bytes: Int,
-    tokens: Int,
-    expression_steps: Int,
-    imports: Int,
-    string_bytes: Int,
-}
-
-nixeval_budget: fn() -> NixEvalBudget {
-    NixEvalBudget{
-        input_bytes: NIXEVAL_INPUT_BYTES,
-        tokens: NIXEVAL_TOKEN_LIMIT,
-        expression_steps: NIXEVAL_EXPRESSION_LIMIT,
-        imports: NIXEVAL_IMPORT_LIMIT,
-        string_bytes: NIXEVAL_STRING_BYTES,
-    }
-}
-
-nixeval_required_systems: fn() -> [String] {
-    [String]{"aarch64-darwin", "aarch64-linux", "x86_64-darwin", "x86_64-linux"}
-}
-
 nixeval_is_required_system: fn(system: String) -> Bool {
     loop required in nixeval_required_systems() {
         if required == system { return true }
@@ -170,14 +238,6 @@ NixEvalDevShell: struct {
     unsupported: [String],
 }
 
-// One output requested by the bounded native derivation primitive. Store
-// paths are assigned later by Jetpack's private materializer.
-NixEvalDerivationOutput: struct {
-    name: String,
-    method_algo: String,
-    hash_hex: String,
-}
-
 // Pure, bounded input to the private Nix derivation materializer.
 NixEvalDerivation: struct {
     name: String,
@@ -188,62 +248,4 @@ NixEvalDerivation: struct {
     input_sources: [String],
     outputs: [NixEvalDerivationOutput],
 }
-
-nixeval_check_request: fn(source: String, system: String) NixEvalError! {
-    if source.bytes().len() > NIXEVAL_INPUT_BYTES { return Err(NixEvalError.InputTooLarge) }
-    if !nixeval_is_required_system(system) { return Err(NixEvalError.UnsupportedSystem(system.copy())) }
-}
-
-// Evaluate the bounded native devShell surface without filesystem authority.
-nixeval_evaluate_devshell: fn(source: String, system: String) -> NixEvalDevShell NixEvalError! {
-    nixeval_evaluate_devshell_output_authorized(source, system, "default", None)!
-}
-
-// Evaluate one named devShell output (a flake output attribute path).
-nixeval_evaluate_devshell_output: fn(source: String, system: String, output: String) -> NixEvalDevShell NixEvalError! {
-    nixeval_evaluate_devshell_output_authorized(source, system, output, None)!
-}
-
-// Evaluate the devShell surface with explicit, read-only project-root authority.
-nixeval_evaluate_devshell_authorized: fn(source: String, system: String, authority: ^^NixEvalAuthority?) -> NixEvalDevShell NixEvalError! {
-    nixeval_evaluate_devshell_output_authorized(source, system, "default", authority)!
-}
-
-nixeval_evaluate_devshell_output_authorized: fn(source: String, system: String, output: String, authority: ^^NixEvalAuthority?) -> NixEvalDevShell NixEvalError! {
-    nixeval_check_request(source, system)!
-    if output == "" || nixeval_has_empty_segment(output) {
-        return Err(NixEvalError.Invalid("devShell output selector must be a non-empty attribute path"))
-    }
-    ^evaluator: NixEvaluator.new(system, authority)
-    evaluator.devshell(source, output)!
-}
-
-// Evaluate the bounded pure `builtins.derivation` surface. It never executes
-// a builder, reads the host store, or shells out to Nix.
-nixeval_evaluate_derivation: fn(source: String, system: String) -> NixEvalDerivation NixEvalError! {
-    nixeval_evaluate_derivation_authorized(source, system, None)!
-}
-
-nixeval_evaluate_derivation_authorized: fn(source: String, system: String, authority: ^^NixEvalAuthority?) -> NixEvalDerivation NixEvalError! {
-    nixeval_check_request(source, system)!
-    ^evaluator: NixEvaluator.new(system, authority)
-    evaluator.derivation(source)!
-}
-
-// Evaluate one bounded packages.<system>.<attribute> derivation output.
-nixeval_evaluate_derivation_output: fn(source: String, system: String, attribute: String) -> NixEvalDerivation NixEvalError! {
-    nixeval_evaluate_derivation_output_authorized(source, system, attribute, None)!
-}
-
-nixeval_evaluate_derivation_output_authorized: fn(source: String, system: String, attribute: String, authority: ^^NixEvalAuthority?) -> NixEvalDerivation NixEvalError! {
-    nixeval_check_request(source, system)!
-    ^evaluator: NixEvaluator.new(system, authority)
-    evaluator.derivation_output(source, attribute)!
-}
-
-nixeval_has_empty_segment: fn(path: String) -> Bool {
-    loop segment in path.split(".") {
-        if segment == "" { return true }
-    }
-    false
 }

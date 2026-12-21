@@ -1,0 +1,37 @@
+// A generic struct used at `T = ()` has a zero-byte member. Its initializer
+// still runs, a write to it still evaluates the value, and the struct keeps
+// its other members. A channel of `()` refuses a send after close and hands
+// the value back in such a struct.
+Tagged: struct<T> {
+    value: T,
+    count: Int,
+}
+
+noted: fn<T>(value: ^^T, count: Int) -> T {
+    print("evaluated {count}")
+    value
+}
+
+tag: fn<T>(value: ^^T, count: Int) -> Tagged<T> {
+    Tagged<T>{value: noted(^^value, count), count: count}
+}
+
+retag: fn<T>(held: ^^Tagged<T>, value: ^^T) -> Tagged<T> {
+    ^changed: held
+    changed.count += 1
+    changed.value = noted(^^value, changed.count)
+    changed
+}
+
+run: fn() {
+    unit: tag((), 1)
+    print("unit count {unit.count}")
+    number: tag(7, 2)
+    print("number {number.value} count {number.count}")
+    again: retag(^^unit, ())
+    print("retagged count {again.count}")
+    { sender: tx, receiver: _rx }: channel<()>()
+    tx.close()
+    tx.send(()) !! print("unit send after close refused")
+    tx.try_send(()) !! print("unit try_send after close refused")
+}

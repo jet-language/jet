@@ -1,0 +1,66 @@
+use {
+    foundation: jet_foundation.common
+    parser: jet_parser.shared
+    shared3: jet_sema.shared3
+}
+use derives: jet_sema.derives
+
+priv derive_marker_field: fn(argument: foundation.CtValue) -> foundation.CtValue {
+    row: derives.derive_ct_struct("MarkerArgInfo", [foundation.NamedCtValue]{
+        derives.derive_ct_str("name", "value"),
+        foundation.NamedCtValue{name: "value", value: argument.copy()},
+    })
+    marker: derives.derive_ct_struct("MarkerInfo", [foundation.NamedCtValue]{
+        derives.derive_ct_str("name", "Setting"),
+        foundation.NamedCtValue{name: "args", value: foundation.CtValue.List{values: [foundation.CtValue]{row}}},
+    })
+    derives.derive_ct_struct("FieldInfo", [foundation.NamedCtValue]{
+        foundation.NamedCtValue{name: "markers", value: foundation.CtValue.List{values: [foundation.CtValue]{marker}}},
+    })
+}
+
+priv derive_marker_read: fn(field: foundation.CtValue, expression: String) -> foundation.CtValue? {
+    parsed: parser.parse_source("probe: fn() {{\n    result: {expression}\n}}\n".bytes())
+    assert(!shared3.has_error_since(parsed.diagnostics, 0))
+    if parsed.program.items[0] == .Func(method) {
+        init: foundation.ast_stmt_val(parsed.program.tables, method.body[0]).binding.init
+        expansion: shared3.DeriveExpansion{scope: [foundation.NamedCtValue]{foundation.NamedCtValue{name: "field", value: field.copy()}}}
+        ^delta: [foundation.InternerDelta]{}
+        return shared3.derive_static_value(foundation.interner(), ^delta, parsed.names, parsed.program.tables, expansion, init)
+    }
+    panic("expected a template function")
+}
+
+#Test("field marker arguments expose the same variant and payload in lazy and full reflection") {
+    mode: foundation.CtValue.Enum{type_name: "Mode", variant: "Limit", args: [foundation.CtEnumArg]{foundation.CtEnumArg{label: None, value: foundation.CtValue.Int{value: 7}}}}
+    loop argument in [foundation.CtValue]{mode.copy(), foundation.CtValue.Present{value: mode}} {
+        field: derive_marker_field(argument)
+        variant: derive_marker_read(field, "field.markers[0].args[0].value.variant()")
+        payload: derive_marker_read(field, "field.markers[0].args[0].value.args()[0]")
+        assert(if variant == .Val(.Str(name)) { name == "Limit" } else { false })
+        assert(if payload == .Val(.Int(limit)) { limit == 7 } else { false })
+    }
+}
+
+#Test("typed marker lookup preserves optional arguments and omitted arguments stay absent") {
+    field: derive_marker_field(foundation.CtValue.Present{value: foundation.CtValue.Int{value: 7}})
+    if derive_marker_read(field, "field.marker(Setting)") == .Val(.Present(setting)) {
+        value: derive_marker_read(setting, "field.value")
+        assert(if value == .Val(.Present(.Int(limit))) { limit == 7 } else { false })
+    } else {
+        panic("expected a typed marker")
+    }
+    omitted: derive_marker_field(foundation.CtValue.Failed{report: foundation.CtReport.Clean{ty: foundation.Type.Int}})
+    value: derive_marker_read(omitted, "field.markers[0].args[0].value")
+    assert(if value == .Val(.Failed(.Clean(_))) { true } else { false })
+}
+
+#Test("an omitted argument equals no written value and names no variant") {
+    omitted: derive_marker_field(foundation.CtValue.Failed{report: foundation.CtReport.Clean{ty: foundation.Type.Int}})
+    loop expression in [String]{"value == \"Standard\"", "value == true", "value == .Limit", "value == .Limit(_)", "value.variant() == \"Limit\""} {
+        read: derive_marker_read(omitted, "field.markers[0].args[0].{expression}")
+        assert(if read == .Val(.Bool(equal)) { !equal } else { false })
+    }
+    unequal: derive_marker_read(omitted, "field.markers[0].args[0].value != \"Standard\"")
+    assert(if unequal == .Val(.Bool(differs)) { differs } else { false })
+}

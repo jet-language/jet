@@ -1,136 +1,46 @@
 // Effect types: a struct's or enum's `impl Effect { … }` block.
 use {
-    jet_foundation.[
-        ast_module_is_code,
-        AccessConvention,
-        BinOp,
-        Diagnostic,
-        EFFECT_VOCABULARY_ROWS,
-        EffectAccess,
-        EffectEntry,
-        EffectImpl,
-        Func,
-        ImplDef,
-        Item,
-        NamedSpan,
-        Span,
-        Variant,
-        diagnostic_from_registry,
-        effect_access_max,
-        ExprNode,
-        ast_expr_binary,
-        ast_expr_bool,
-        ast_expr_enum_lit,
-        ast_expr_field,
-        ast_expr_if,
-        ast_expr_kind,
-        ast_expr_paren,
-        ast_expr_span,
-        ASTTables,
-        ast_expr_pattern_test,
-        ast_pattern_kind,
-        ast_pattern_variant,
-        ast_stmt_expr,
-        ast_stmt_kind,
-        NAME_SELF,
-        NAME_ACCESS,
-        NAME_EXPERT,
-        NAME_IRREVERSIBLE,
-        NAME_ADDS,
-        NAME_EFFECT,
-        NAME_EFFECT_ACCESS,
-        NAME_PARENT,
-        NAME_READS,
-        NAME_REPLACES,
-        Name,
-        NameTable,
-        ast_name_text,
-        name_intern,
-    ]
-    jet_lexer.[
-        TOKEN_COLON,
-        TOKEN_DOT,
-        TOKEN_EOF,
-        TOKEN_IDENT,
-        TOKEN_LBRACE,
-        TOKEN_RBRACE,
-        TokenTables,
-        token_name_text,
-        token_intern_name,
-    ]
+    items_mod: jet_foundation.items
+    lexer: jet_lexer.shared
 }
-
-// `impl Effect { … }` in a struct or enum body: empty, the method
-// `irreversible: fn(self) -> Bool { … }` whose body is `true`, `false`,
-// `self == .Case` or an `||` of those, a toolchain effect's `expert` method
-// of the same form, and a package effect's one setting `parent: Name`. The
-// effect names are built when the type closes (parser_finish_effect_type),
-// once an enum's cases are known. A `repeated` block is reported and parsed
-// for recovery; it yields None so the type keeps its first block.
-parser_parse_effect_impl: fn(state: ^JetParserState, type_name_value: String, repeated: Bool) -> EffectImpl? {
-    start: parser_bump(^state)
-    if repeated { parser_add_report(^state, parser_effect_repeated_report(start.span, type_name_value)) }
-    parser_bump(^state)
-    parser_expect(^state, TOKEN_LBRACE, "`{{` to open the `impl Effect` body")
-    ^declared: EffectImpl{span: start.span.copy(), irreversible: None, method_span: None, decls: [EffectEntry]{}}
-    loop parser_current_kind(^state) != TOKEN_RBRACE && parser_current_kind(^state) != TOKEN_EOF && !parser_aborting(^state) {
-        parser_skip_semicolons(^state)
-        if parser_current_kind(^state) == TOKEN_RBRACE { break }
-        token: parser_current(^state)
-        if token.kind == TOKEN_IDENT && parser_kind_at(^state, 1) == TOKEN_COLON && !parser_method_starts_here(^state) {
-            written: parser_parse_effect_setting(^state) ?? skip
-            if declared.parent != None {
-                parser_add_report(^state, parser_effect_parent_twice_report(written.span))
-                skip
-            }
-            declared.parent = Val(written)
-            skip
-        }
-        if !parser_method_starts_here(^state) {
-            found: parser_describe_token(state, token)
-            parser_add_error(^state, token.span, "expected `irreversible: fn` or `parent:` in `impl Effect`, found {found}", "an `impl Effect` block is empty or holds the method `irreversible: fn(self) -> Bool` and a package effect's `parent: Name`", "write `irreversible: fn(self) -> Bool {{ true }}`, write `parent: Log` for a kind of `Log`, or leave the block empty for an effect a rollback can undo")
-            break
-        }
-        method: parser_parse_type_method(^state)
-        ^reports: [Diagnostic]{}
-        parser_effect_method_take(state.tables[0], state.ast[0], ^declared, method, type_name_value, ^reports)
-        loop report in reports { parser_add_report(^state, report) }
-    }
-    parser_expect(^state, TOKEN_RBRACE, "`}}` to close the `impl Effect` body")
-    if repeated { return None }
-    Val(declared)
+use {
+    diagnostics: jet_foundation.diagnostics
+    effect_vocabulary: jet_foundation.effect_vocabulary
+    foundation: jet_foundation.common
+    names_mod: jet_foundation.names
+    tokens: jet_lexer.tokens
 }
 
 // One method of `impl Effect` joins `declared`: the `irreversible`, `expert`,
 // or `access` fact, each once, or a report.
-parser_effect_method_take: fn(tok_tables: TokenTables, tables: ASTTables, declared: ^EffectImpl, method: Func, type_name_value: String, reports: ^[Diagnostic]) {
-    if parser_effect_method_problem(tok_tables, method) == .Val(problem) {
+effect_method_take: fn(tok_tables: lexer.TokenTables, tables: foundation.ASTTables, declared: ^foundation.EffectImpl, method: foundation.Func, type_name_value: String, reports: ^[foundation.Diagnostic]) {
+    if effect_method_problem(tok_tables, method) == .Val(problem) {
         reports.push(problem)
         return
     }
-    if method.name == NAME_ACCESS {
+    if method.name == names_mod.NAME_ACCESS {
         if declared.access_span != None {
-            reports.push(parser_effect_method_twice_report(method.name_span, token_name_text(tok_tables, method.name)))
+            reports.push(effect_method_twice_report(method.name_span, lexer.token_name_text(tok_tables, method.name)))
             return
         }
         declared.access_span = Val(method.span)
-        body: parser_effect_method_body(tables, method) ?? {
-            reports.push(parser_effect_access_report(method.name_span, type_name_value))
+        body: effect_method_body(tables, method) ?? {
+            reports.push(effect_access_report(method.name_span, type_name_value))
             return
         }
         declared.access = Val(body)
         return
     }
-    expert: method.name == NAME_EXPERT
+    expert: method.name == names_mod.NAME_EXPERT
     if (expert && declared.expert_span != None) || (!expert && declared.method_span != None) {
-        reports.push(parser_effect_method_twice_report(method.name_span, token_name_text(tok_tables, method.name)))
+        reports.push(effect_method_twice_report(method.name_span, lexer.token_name_text(tok_tables, method.name)))
         return
     }
     if expert { declared.expert_span = Val(method.span) } else {
         declared.method_span = Val(method.span)
     }
-    body: parser_effect_method_body(tables, method) ?? {
-        reports.push(parser_effect_body_report(method.name_span, type_name_value, token_name_text(tok_tables, method.name)))
+    body: effect_method_body(tables, method) ?? {
+        reports.push(effect_body_report(method.name_span, type_name_value, lexer.token_name_text(tok_tables, method.name)))
         return
     }
     if expert { declared.expert = Val(body) } else { declared.irreversible = Val(body) }
@@ -138,106 +48,92 @@ parser_effect_method_take: fn(tok_tables: TokenTables, tables: ASTTables, declar
 
 // `name: value` in `impl Effect`: the one setting `parent: Name`, a dotted
 // name as a row writes it. None, reported, for any other setting.
-parser_parse_effect_setting: fn(state: ^JetParserState) -> NamedSpan? {
-    key_token: parser_bump(^state)
-    parser_bump(^state)
-    key: parser_value(state, key_token)
+parse_effect_setting: fn(state: ^shared.State) -> foundation.NamedSpan? {
+    key_token: shared.bump(^state)
+    shared.bump(^state)
+    key: shared.value2(state, key_token)
     if key != "parent" {
-        ^_: parser_parse_expression(^state, 1, 0)
-        parser_finish_data_member(^state, "setting")
-        parser_add_report(^state, parser_effect_setting_report(key_token.span, key))
+        ^_: shared.parse_expression(^state, 1, 0)
+        shared.finish_data_member(^state, "setting")
+        shared.add_report(^state, effect_setting_report(key_token.span, key))
         return None
     }
-    first: parser_expect_name(^state, "for the parent effect after `parent:`")
-    ^name: parser_value(state, first)
+    first: shared.expect_name(^state, "for the parent effect after `parent:`")
+    ^name: shared.value2(state, first)
     ^end: first.span.copy()
-    loop parser_current_kind(^state) == TOKEN_DOT {
-        parser_bump(^state)
-        segment: parser_expect_name(^state, "for an effect path segment after `.`")
-        name = "{name}.{parser_value(state, segment)}"
+    loop shared.current_kind(^state) == lexer.TOKEN_DOT {
+        shared.bump(^state)
+        segment: shared.expect_name(^state, "for an effect path segment after `.`")
+        name = "{name}.{shared.value2(state, segment)}"
         end = segment.span.copy()
     }
-    parser_finish_data_member(^state, "setting")
-    Val(NamedSpan{name: parser_intern(^state, name), span: parser_cover(first.span, end)})
+    shared.finish_data_member(^state, "setting")
+    Val(foundation.NamedSpan{name: shared.intern(^state, name), span: shared.cover(first.span, end)})
 }
 
-parser_effect_body_report: fn(span: Span, type_name_value: String, method: String) -> Diagnostic {
-    diagnostic_from_registry("E0633", Val(span), "this `{method}: fn` body is not an effect fact", "the compiler reads `{method}` without running it, so its body is `true`, `false`, `self == .Case` or an `||` of those, naming cases of `{type_name_value}`", "write `{{ true }}`, `{{ false }}` or `{{ self == .Write }}`")
+effect_body_report: fn(span: foundation.Span, type_name_value: String, method: String) -> foundation.Diagnostic {
+    diagnostics.diagnostic_from_registry("E0633", Val(span), "this `{method}: fn` body is not an effect fact", "the compiler reads `{method}` without running it, so its body is `true`, `false`, `self == .Case` or an `||` of those, naming cases of `{type_name_value}`", "write `{{ true }}`, `{{ false }}` or `{{ self == .Write }}`")
 }
 
-parser_effect_access_report: fn(span: Span, type_name_value: String) -> Diagnostic {
-    diagnostic_from_registry("E0633", Val(span), "this `access: fn` body is not an effect access fact", "the compiler reads `access` without running it, so its body is `.Reads`, `.Adds`, `.Replaces`, or an `if self == .Case {{ … }} else {{ … }}` chain naming cases of `{type_name_value}`", "write `{{ .Reads }}`, `{{ .Adds }}`, `{{ .Replaces }}`, or `{{ if self == .Read {{ .Reads }} else {{ .Replaces }} }}`")
-}
-
-// `report`, unless the parser is abandoning the item it is in.
-parser_add_report: fn(state: ^JetParserState, report: ^^Diagnostic) {
-    if !parser_aborting(^state) { state.diagnostics.push(^^report) }
+effect_access_report: fn(span: foundation.Span, type_name_value: String) -> foundation.Diagnostic {
+    diagnostics.diagnostic_from_registry("E0633", Val(span), "this `access: fn` body is not an effect access fact", "the compiler reads `access` without running it, so its body is `.Reads`, `.Adds`, `.Replaces`, or an `if self == .Case {{ … }} else {{ … }}` chain naming cases of `{type_name_value}`", "write `{{ .Reads }}`, `{{ .Adds }}`, `{{ .Replaces }}`, or `{{ if self == .Read {{ .Reads }} else {{ .Replaces }} }}`")
 }
 
 // The report for a second `impl Effect` block of `type_name` at `span`.
-parser_effect_repeated_report: fn(span: Span, type_name_value: String) -> Diagnostic {
-    diagnostic_from_registry("E0908", Val(span), "`{type_name_value}` has a second `impl Effect` block", "a type declares one effect, so its methods share one block", "move these members into the first `impl Effect` block")
+effect_repeated_report: fn(span: foundation.Span, type_name_value: String) -> foundation.Diagnostic {
+    diagnostics.diagnostic_from_registry("E0908", Val(span), "`{type_name_value}` has a second `impl Effect` block", "a type declares one effect, so its methods share one block", "move these members into the first `impl Effect` block")
 }
 
 // The report for a method of `impl Effect` that is not `irreversible: fn(self)
 // -> Bool`, `expert: fn(self) -> Bool`, or `access: fn(self) -> EffectAccess`,
 // or None for one of those.
-parser_effect_method_problem: fn(tok_tables: TokenTables, method: Func) -> Diagnostic? {
+effect_method_problem: fn(tok_tables: lexer.TokenTables, method: foundation.Func) -> foundation.Diagnostic? {
     ^returns_bool: false
     if method.return_type == .Val(returned) && returned == .Bool { returns_bool = true }
     if method.return_type == .Val(returned) && returned == .Named(returned_name) && returned_name == "Bool" {
         returns_bool = true
     }
     returns_access: if method.return_type == .Val(returned) && returned == .Named(returned_name) { returned_name == "EffectAccess" } else { false }
-    known: method.name == NAME_IRREVERSIBLE || method.name == NAME_EXPERT || method.name == NAME_ACCESS
-    return_ok: if method.name == NAME_ACCESS { returns_access } else { returns_bool }
-    shaped: known && method.type_params.len() == 0 && method.params.len() == 1 && method.params[0].name == NAME_SELF && method.params[0].convention == AccessConvention.Read && return_ok && method.declared_effects == None
+    known: method.name == names_mod.NAME_IRREVERSIBLE || method.name == names_mod.NAME_EXPERT || method.name == names_mod.NAME_ACCESS
+    return_ok: if method.name == names_mod.NAME_ACCESS { returns_access } else { returns_bool }
+    shaped: known && method.type_params.len() == 0 && method.params.len() == 1 && method.params[0].name == names_mod.NAME_SELF && method.params[0].convention == foundation.AccessConvention.Read && return_ok && method.declared_effects == None
     if shaped { return None }
-    method_text: token_name_text(tok_tables, method.name)
+    method_text: lexer.token_name_text(tok_tables, method.name)
     what: if known { "`{method_text}: fn` doesn't match the `Effect` contract" } else { "`{method_text}` is not a method of `Effect`" }
-    Val(diagnostic_from_registry("E0907", Val(method.name_span), what, "`impl Effect` accepts `irreversible: fn(self) -> Bool` and `access: fn(self) -> EffectAccess`", "write `irreversible: fn(self) -> Bool {{ … }}` or `access: fn(self) -> EffectAccess {{ … }}`"))
+    Val(diagnostics.diagnostic_from_registry("E0907", Val(method.name_span), what, "`impl Effect` accepts `irreversible: fn(self) -> Bool` and `access: fn(self) -> EffectAccess`", "write `irreversible: fn(self) -> Bool {{ … }}` or `access: fn(self) -> EffectAccess {{ … }}`"))
 }
 
-parser_effect_method_twice_report: fn(span: Span, method: String) -> Diagnostic {
-    diagnostic_from_registry("E0105", Val(span), "`{method}: fn` is defined twice in `impl Effect`", "an effect states each of its facts once", "remove one of the definitions")
+effect_method_twice_report: fn(span: foundation.Span, method: String) -> foundation.Diagnostic {
+    diagnostics.diagnostic_from_registry("E0105", Val(span), "`{method}: fn` is defined twice in `impl Effect`", "an effect states each of its facts once", "remove one of the definitions")
 }
 
-parser_effect_parent_twice_report: fn(span: Span) -> Diagnostic {
-    diagnostic_from_registry("E0105", Val(span), "`parent` is given twice in `impl Effect`", "a package effect is a kind of one effect", "remove one `parent: …`")
+effect_parent_twice_report: fn(span: foundation.Span) -> foundation.Diagnostic {
+    diagnostics.diagnostic_from_registry("E0105", Val(span), "`parent` is given twice in `impl Effect`", "a package effect is a kind of one effect", "remove one `parent: …`")
 }
 
-parser_effect_setting_report: fn(span: Span, key: String) -> Diagnostic {
-    diagnostic_from_registry("E0907", Val(span), "`{key}` is not a setting of `Effect`", "an `impl Effect` block gives one setting, a package effect's `parent`, beside its `irreversible: fn(self) -> Bool` method", "remove `{key}`, or write `parent: Log` to make this effect a kind of `Log`")
+effect_setting_report: fn(span: foundation.Span, key: String) -> foundation.Diagnostic {
+    diagnostics.diagnostic_from_registry("E0907", Val(span), "`{key}` is not a setting of `Effect`", "an `impl Effect` block gives one setting, a package effect's `parent`, beside its `irreversible: fn(self) -> Bool` method", "remove `{key}`, or write `parent: Log` to make this effect a kind of `Log`")
 }
 
 // The one expression an `irreversible` body holds, or None.
-parser_effect_method_body: fn(tables: ASTTables, method: Func) -> ExprNode? {
-    if method.body.len() != 1 || ast_stmt_kind(tables, method.body[0]) != .Expr { return None }
-    Val(ast_stmt_expr(tables, method.body[0]).expr)
-}
-
-// At the type's close the effect names are built (parser_effect_type_decls).
-parser_finish_effect_type: fn(state: ^JetParserState, type_name_value: String, name_span: Span, effect_impl: EffectImpl?, cases: [Variant]) -> EffectImpl? {
-    declared: effect_impl.copy() ?? return None
-    ^reports: [Diagnostic]{}
-    finished: parser_effect_type_decls(state.tables[0], state.ast[0], type_name_value, name_span, declared, cases, ^reports)
-    loop report in reports { parser_add_report(^state, report) }
-    Val(finished)
+effect_method_body: fn(tables: foundation.ASTTables, method: foundation.Func) -> foundation.ExprNode? {
+    if method.body.len() != 1 || foundation.ast_stmt_kind(tables, method.body[0]) != .Expr { return None }
+    Val(foundation.ast_stmt_expr(tables, method.body[0]).expr)
 }
 
 // The effect names a type declares: a struct declares its own name; an enum
 // declares each case `T.Case` and its root `T`, which is irreversible when
 // any case is. A package effect with a Prelude parent and no `irreversible`
 // body is irreversible when its parent is.
-parser_effect_type_decls: fn(tok_tables: TokenTables, tables: ASTTables, type_name_value: String, name_span: Span, effect_impl: EffectImpl, cases: [Variant], reports: ^[Diagnostic]) -> EffectImpl {
+effect_type_decls: fn(tok_tables: lexer.TokenTables, tables: foundation.ASTTables, type_name_value: String, name_span: foundation.Span, effect_impl: foundation.EffectImpl, cases: [foundation.Variant], reports: ^[foundation.Diagnostic]) -> foundation.EffectImpl {
     ^declared: effect_impl
     // A toolchain family under a declared case: its cases are that case's
     // children (EffectVocabulary.jet), and it declares no name of its own.
     ^nested: String?{None}
     if cases.len() > 0 && declared.parent == .Val(written) {
-        written_text: token_name_text(tok_tables, written.name)
-        if parser_effect_vocabulary_children(tok_tables, written_text, cases) { nested = Val(written_text) } else {
-            reports.push(diagnostic_from_registry("E0907", Val(written.span), "the effect family `{type_name_value}` names a parent", "a package effect that is a kind of another effect is a struct; an enum family's cases are the kinds of the family itself", "remove `parent: {written_text}`, or declare `{type_name_value}` as a struct with `impl Effect {{ parent: {written_text} }}`"))
+        written_text: lexer.token_name_text(tok_tables, written.name)
+        if effect_vocabulary_children(tok_tables, written_text, cases) { nested = Val(written_text) } else {
+            reports.push(diagnostics.diagnostic_from_registry("E0907", Val(written.span), "the effect family `{type_name_value}` names a parent", "a package effect that is a kind of another effect is a struct; an enum family's cases are the kinds of the family itself", "remove `parent: {written_text}`, or declare `{type_name_value}` as a struct with `impl Effect {{ parent: {written_text} }}`"))
             declared.parent = None
         }
     }
@@ -246,65 +142,65 @@ parser_effect_type_decls: fn(tok_tables: TokenTables, tables: ASTTables, type_na
     loop member in cases {
         ^unit: false
         if member.payload == .Unit { unit = true }
-        member_text: token_name_text(tok_tables, member.name)
+        member_text: lexer.token_name_text(tok_tables, member.name)
         if !unit {
-            reports.push(diagnostic_from_registry("E0634", Val(member.name_span), "the effect family case `{type_name_value}.{member_text}` carries a payload", "an effect family's cases are effect names, which a row writes as `-[{prefix}.{member_text}]>`; a name carries no value", "remove the payload from `{member_text}`"))
+            reports.push(diagnostics.diagnostic_from_registry("E0634", Val(member.name_span), "the effect family case `{type_name_value}.{member_text}` carries a payload", "an effect family's cases are effect names, which a row writes as `-[{prefix}.{member_text}]>`; a name carries no value", "remove the payload from `{member_text}`"))
             skip
         }
         names.push(member_text)
     }
     ^body: declared.irreversible.copy()
-    if body == .Val(value) && parser_effect_fact_problem(tok_tables, tables, value, names, cases.len() > 0) == .Val(span) {
-        reports.push(parser_effect_body_report(span, type_name_value, "irreversible"))
-        body = ExprNode?{None}
+    if body == .Val(value) && effect_fact_problem(tok_tables, tables, value, names, cases.len() > 0) == .Val(span) {
+        reports.push(effect_body_report(span, type_name_value, "irreversible"))
+        body = foundation.ExprNode?{None}
     }
     if declared.expert == .Val(value) {
         if {
-            parser_effect_fact_problem(tok_tables, tables, value, names, cases.len() > 0) == .Val(span) -> {
-                reports.push(parser_effect_body_report(span, type_name_value, "expert"))
+            effect_fact_problem(tok_tables, tables, value, names, cases.len() > 0) == .Val(span) -> {
+                reports.push(effect_body_report(span, type_name_value, "expert"))
                 declared.expert = None
             }
-            !parser_effect_vocabulary_declares(type_name_value, nested, names) -> {
-                reports.push(diagnostic_from_registry("E0907", Val(declared.expert_span ?? name_span), "`expert: fn` is not a method of a package's `Effect`", "only the toolchain's own effects are expert, which only the main package holds by naming them", "remove `expert: fn`"))
+            !effect_vocabulary_declares(type_name_value, nested, names) -> {
+                reports.push(diagnostics.diagnostic_from_registry("E0907", Val(declared.expert_span ?? name_span), "`expert: fn` is not a method of a package's `Effect`", "only the toolchain's own effects are expert, which only the main package holds by naming them", "remove `expert: fn`"))
                 declared.expert = None
             }
         }
     }
     ^access_body: declared.access.copy()
-    if access_body == .Val(value) && parser_effect_access_problem(tok_tables, tables, value, names, cases.len() > 0) == .Val(span) {
-        reports.push(parser_effect_access_report(span, type_name_value))
-        access_body = ExprNode?{None}
+    if access_body == .Val(value) && effect_access_problem(tok_tables, tables, value, names, cases.len() > 0) == .Val(span) {
+        reports.push(effect_access_report(span, type_name_value))
+        access_body = foundation.ExprNode?{None}
     }
-    ^parent_access: EffectAccess.Reads
+    ^parent_access: foundation.EffectAccess.Reads
     if access_body == None && declared.parent == .Val(written) {
-        loop row in EFFECT_VOCABULARY_ROWS {
-            if row.name == token_name_text(tok_tables, written.name) { parent_access = row.access.copy() }
+        loop row in foundation.VOCABULARY_ROWS {
+            if row.name == lexer.token_name_text(tok_tables, written.name) { parent_access = row.access.copy() }
         }
     }
-    ^case_decls: [EffectEntry]{}
+    ^case_decls: [foundation.EffectEntry]{}
     ^any: false
-    ^root_access: EffectAccess.Reads
+    ^root_access: foundation.EffectAccess.Reads
     loop member in cases {
-        member_text: token_name_text(tok_tables, member.name)
+        member_text: lexer.token_name_text(tok_tables, member.name)
         if !names.contains(member_text) { skip }
-        irreversible: parser_effect_fact_value(tok_tables, tables, body, Val(member_text))
+        irreversible: effect_fact_value(tok_tables, tables, body, Val(member_text))
         if irreversible { any = true }
-        case_access: if access_body == None && declared.parent != None { parent_access } else { parser_effect_access_value(tok_tables, tables, access_body, Val(member_text)) }
-        root_access = effect_access_max(root_access, case_access)
-        case_decls.push(EffectEntry{name: "{prefix}.{member_text}", name_span: member.name_span, irreversible: irreversible, span: member.name_span, access: case_access})
+        case_access: if access_body == None && declared.parent != None { parent_access } else { effect_access_value(tok_tables, tables, access_body, Val(member_text)) }
+        root_access = effect_vocabulary.effect_access_max(root_access, case_access)
+        case_decls.push(foundation.EffectEntry{name: "{prefix}.{member_text}", name_span: member.name_span, irreversible: irreversible, span: member.name_span, access: case_access})
     }
-    ^root: if cases.len() == 0 { parser_effect_fact_value(tok_tables, tables, body, None) } else { any }
+    ^root: if cases.len() == 0 { effect_fact_value(tok_tables, tables, body, None) } else { any }
     if cases.len() == 0 {
-        root_access = if access_body == None && declared.parent != None { parent_access } else { parser_effect_access_value(tok_tables, tables, access_body, None) }
+        root_access = if access_body == None && declared.parent != None { parent_access } else { effect_access_value(tok_tables, tables, access_body, None) }
     }
     if body == None && nested == None && declared.parent == .Val(written) {
-        loop row in EFFECT_VOCABULARY_ROWS {
-            if row.name == token_name_text(tok_tables, written.name) { root = row.irreversible }
+        loop row in foundation.VOCABULARY_ROWS {
+            if row.name == lexer.token_name_text(tok_tables, written.name) { root = row.irreversible }
         }
     }
-    ^decls: [EffectEntry]{}
+    ^decls: [foundation.EffectEntry]{}
     if nested == None {
-        decls.push(EffectEntry{name: type_name_value.copy(), name_span: name_span, irreversible: root, span: name_span, access: root_access})
+        decls.push(foundation.EffectEntry{name: type_name_value.copy(), name_span: name_span, irreversible: root, span: name_span, access: root_access})
     }
     loop declaration in case_decls { decls.push(declaration) }
     declared.decls = decls
@@ -315,9 +211,9 @@ parser_effect_type_decls: fn(tok_tables: TokenTables, tables: ASTTables, type_na
 
 // Whether the toolchain's vocabulary declares each of `cases` as a child of
 // the case `parent` (`Meta.Code.Raw` for `parent: Meta.Code`).
-parser_effect_vocabulary_children: fn(tok_tables: TokenTables, parent: String, cases: [Variant]) -> Bool {
+effect_vocabulary_children: fn(tok_tables: lexer.TokenTables, parent: String, cases: [foundation.Variant]) -> Bool {
     loop member in cases {
-        if !parser_effect_vocabulary_has("{parent}.{token_name_text(tok_tables, member.name)}") { return false }
+        if !effect_vocabulary_has("{parent}.{lexer.token_name_text(tok_tables, member.name)}") { return false }
     }
     true
 }
@@ -325,20 +221,326 @@ parser_effect_vocabulary_children: fn(tok_tables: TokenTables, parent: String, c
 // Whether the toolchain's vocabulary declares the effect `type_name` (or,
 // under `nested`, the children) with the cases `names`: the toolchain's own
 // declaration, the one place an `expert` fact is written.
-parser_effect_vocabulary_declares: fn(type_name_value: String, nested: String?, names: [String]) -> Bool {
-    if nested == None && !parser_effect_vocabulary_has(type_name_value) { return false }
+effect_vocabulary_declares: fn(type_name_value: String, nested: String?, names: [String]) -> Bool {
+    if nested == None && !effect_vocabulary_has(type_name_value) { return false }
     prefix: nested.copy() ?? type_name_value.copy()
     loop name in names {
-        if !parser_effect_vocabulary_has("{prefix}.{name}") { return false }
+        if !effect_vocabulary_has("{prefix}.{name}") { return false }
     }
     true
 }
 
-parser_effect_vocabulary_has: fn(name: String) -> Bool {
-    loop row in EFFECT_VOCABULARY_ROWS {
+effect_vocabulary_has: fn(name: String) -> Bool {
+    loop row in foundation.VOCABULARY_ROWS {
         if row.name == name { return true }
     }
     false
+}
+
+// Whether `definition` is an `impl Name.Effect` block of a struct or enum
+// `items` declare.
+effect_impl_joins: fn(items: [foundation.Item], definition: foundation.ImplDef) -> Bool {
+    if definition.trait_name != names_mod.NAME_EFFECT || definition.type_params.len() > 0 { return false }
+    loop item in items {
+        if item == .Struct(declared) && declared.name == definition.type_name { return true }
+        if item == .Enum(declared) && declared.name == definition.type_name { return true }
+    }
+    false
+}
+
+// The effect the outside blocks at `pending` (indexes into `items`) give the
+// type `type_name`, with its effect names; None when no block names the type.
+// A block beside one the body wrote (`own`), or beside an earlier outside
+// block, is E0908.
+joined_effect_impl: fn(tok_tables: ^lexer.TokenTables, tables: foundation.ASTTables, type_name_value: names_mod.Name, name_span: foundation.Span, own: foundation.EffectImpl?, cases: [foundation.Variant], items: [foundation.Item], pending: [Int], reports: ^[foundation.Diagnostic]) -> foundation.EffectImpl? {
+    ^found: foundation.EffectImpl?{None}
+    loop index in pending {
+        if items[index] == .Impl(definition) && definition.type_name == type_name_value {
+            if own != None || found != None {
+                reports.push(effect_repeated_report(definition.trait_span ?? definition.type_span, lexer.token_name_text(tok_tables, type_name_value)))
+                skip
+            }
+            found = Val(effect_impl_from(^tok_tables, tables, definition, lexer.token_name_text(tok_tables, type_name_value), ^reports))
+        }
+    }
+    written: found ?? return None
+    Val(effect_type_decls(tok_tables, tables, lexer.token_name_text(tok_tables, type_name_value), name_span, written, cases, ^reports))
+}
+
+// An outside `impl Name.Effect` block read as the block a type body holds:
+// the methods `irreversible: fn(self) -> Bool` and `expert`, and the setting
+// `parent`.
+effect_impl_from: fn(tok_tables: ^lexer.TokenTables, tables: foundation.ASTTables, definition: foundation.ImplDef, type_name_value: String, reports: ^[foundation.Diagnostic]) -> foundation.EffectImpl {
+    ^declared: foundation.EffectImpl{span: definition.span, irreversible: None, method_span: None, decls: [foundation.EffectEntry]{}}
+    ^parent: foundation.NamedSpan?{None}
+    loop assoc in definition.assoc_type_impls {
+        reports.push(effect_setting_report(assoc.span, lexer.token_name_text(tok_tables, assoc.name)))
+    }
+    loop constant in definition.constants {
+        if constant.name != names_mod.NAME_PARENT {
+            reports.push(effect_setting_report(constant.name_span, lexer.token_name_text(tok_tables, constant.name)))
+            skip
+        }
+        value_span: foundation.ast_expr_span(tables, constant.value)
+        if parent != None {
+            reports.push(effect_parent_twice_report(value_span))
+            skip
+        }
+        name: effect_parent_name(tok_tables, tables, constant.value) ?? {
+            reports.push(diagnostics.diagnostic_from_registry("E0907", Val(value_span), "`parent` names no effect", "a package effect's `parent` is the effect it is a kind of, written as a name like `Log` or `Log.Audit`", "write `parent: Log` to make this effect a kind of `Log`"))
+            skip
+        }
+        parent = Val(foundation.NamedSpan{name: tokens.token_intern_name(^tok_tables, name), span: value_span})
+    }
+    loop method in definition.methods {
+        effect_method_take(tok_tables, tables, ^declared, method, type_name_value, ^reports)
+    }
+    declared.parent = parent
+    declared
+}
+
+// The dotted name `Log` or `Log.Audit` a `parent:` value spells, or None.
+effect_parent_name: fn(tok_tables: lexer.TokenTables, tables: foundation.ASTTables, value: foundation.ExprNode) -> String? {
+    if shared.ident_view2(tables, tables, value) == .Val(word) { return Val(lexer.token_name_text(tok_tables, word.name)) }
+    if foundation.ast_expr_kind(tables, value) == .Field {
+        field_view: foundation.ast_expr_field(tables, value)
+        base: field_view.base
+        member: field_view.member
+        head: effect_parent_name(tok_tables, tables, base) ?? return None
+        return Val("{head}.{lexer.token_name_text(tok_tables, member)}")
+    }
+    None
+}
+
+// A written body's value for one case; no body says the effect's work can be
+// rolled back.
+effect_fact_value: fn(tok_tables: lexer.TokenTables, tables: foundation.ASTTables, body: foundation.ExprNode?, member: String?) -> Bool {
+    value: body.copy() ?? return false
+    effect_fact_holds(tok_tables, tables, value, member)
+}
+
+// The first part of an `irreversible` body outside the effect fact form, or
+// None when the whole body is `true`, `false`, `self == .Case` (a case of
+// this enum) or an `||` of those.
+effect_fact_problem: fn(tok_tables: lexer.TokenTables, tables: foundation.ASTTables, expr: foundation.ExprNode, cases: [String], family: Bool) -> foundation.Span? {
+    if foundation.ast_expr_kind(tables, expr) == {
+        .Bool -> return None
+        .Paren -> {
+            paren_view: foundation.ast_expr_paren(tables, expr)
+            value: paren_view.value
+            return effect_fact_problem(tok_tables, tables, value, cases, family)
+        }
+        .Binary -> {
+            binary_view: foundation.ast_expr_binary(tables, expr)
+            op: binary_view.op
+            left: binary_view.left
+            right: binary_view.right
+            if op == foundation.BinOp.Or {
+                if effect_fact_problem(tok_tables, tables, left, cases, family) == .Val(span) { return Val(span) }
+                return effect_fact_problem(tok_tables, tables, right, cases, family)
+            }
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> {}
+    }
+    named: effect_fact_case(tok_tables, tables, expr) ?? return Val(foundation.ast_expr_span(tables, expr))
+    if !family || !cases.contains(named) { return Val(foundation.ast_expr_span(tables, expr)) }
+    None
+}
+
+// The case `self == .Case` names; the parser reads that comparison as a
+// pattern test of `self` against the case.
+effect_fact_case: fn(tok_tables: lexer.TokenTables, tables: foundation.ASTTables, expr: foundation.ExprNode) -> String? {
+    if foundation.ast_expr_kind(tables, expr) != .PatternTest { return None }
+    test_view: foundation.ast_expr_pattern_test(tables, expr)
+    if foundation.ast_pattern_kind(tables, test_view.pattern) != .Variant { return None }
+    variant_view: foundation.ast_pattern_variant(tables, test_view.pattern)
+    vtext: lexer.token_name_text(tok_tables, variant_view.variant)
+    if variant_view.leading_dot && variant_view.bindings.len() == 0 && !vtext.contains(".") {
+        if shared.ident_view2(tables, tables, test_view.subject) == .Val(word) && word.name == names_mod.NAME_SELF { return Val(vtext) }
+    }
+    None
+}
+
+// The body's value for one case (None for a struct); the body has passed
+// parser_effect_fact_problem.
+effect_fact_holds: fn(tok_tables: lexer.TokenTables, tables: foundation.ASTTables, expr: foundation.ExprNode, member: String?) -> Bool {
+    if foundation.ast_expr_kind(tables, expr) == {
+        .Bool -> {
+            bool_view: foundation.ast_expr_bool(tables, expr)
+            value: bool_view.value
+            return value
+        }
+        .Paren -> {
+            paren_view: foundation.ast_expr_paren(tables, expr)
+            value: paren_view.value
+            return effect_fact_holds(tok_tables, tables, value, member)
+        }
+        .Binary -> {
+            binary_view: foundation.ast_expr_binary(tables, expr)
+            op: binary_view.op
+            left: binary_view.left
+            right: binary_view.right
+            if op == foundation.BinOp.Or {
+                return effect_fact_holds(tok_tables, tables, left, member) || effect_fact_holds(tok_tables, tables, right, member)
+            }
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> {}
+    }
+    named: effect_fact_case(tok_tables, tables, expr) ?? return false
+    if member == .Val(case_name) { return case_name == named }
+    false
+}
+
+// The EffectAccess case `.Reads`, `.Adds`, `.Replaces`, or `EffectAccess.*`
+// spelled by `expr`, or None.
+effect_access_literal: fn(tables: foundation.ASTTables, expr: foundation.ExprNode) -> foundation.EffectAccess? {
+    if foundation.ast_expr_kind(tables, expr) == {
+        .Paren -> {
+            paren_view: foundation.ast_expr_paren(tables, expr)
+            inner: paren_view.value
+            return effect_access_literal(tables, inner)
+        }
+        .EnumLit -> {
+            enum_lit_view: foundation.ast_expr_enum_lit(tables, expr)
+            type_name: enum_lit_view.type_name
+            variant: enum_lit_view.variant
+            args: enum_lit_view.args
+            leading_dot: enum_lit_view.leading_dot
+            if args.len() != 0 { return None }
+            if !leading_dot && type_name != names_mod.NAME_EFFECT_ACCESS { return None }
+            if {
+                variant == names_mod.NAME_READS -> return Val(foundation.EffectAccess.Reads)
+                variant == names_mod.NAME_ADDS -> return Val(foundation.EffectAccess.Adds)
+                variant == names_mod.NAME_REPLACES -> return Val(foundation.EffectAccess.Replaces)
+                else -> return None
+            }
+        }
+        .Field -> {
+            field_view: foundation.ast_expr_field(tables, expr)
+            base: field_view.base
+            member: field_view.member
+            if shared.ident_view2(tables, tables, base) == .Val(word) && word.name == names_mod.NAME_EFFECT_ACCESS {
+                if {
+                    member == names_mod.NAME_READS -> return Val(foundation.EffectAccess.Reads)
+                    member == names_mod.NAME_ADDS -> return Val(foundation.EffectAccess.Adds)
+                    member == names_mod.NAME_REPLACES -> return Val(foundation.EffectAccess.Replaces)
+                    else -> return None
+                }
+            }
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> {}
+    }
+    None
+}
+
+// The first part of an `access` body outside `.Reads`/`.Adds`/`.Replaces` or
+// an `if self == .Case { … } else { … }` chain, or None when valid.
+effect_access_problem: fn(tok_tables: lexer.TokenTables, tables: foundation.ASTTables, expr: foundation.ExprNode, cases: [String], family: Bool) -> foundation.Span? {
+    if effect_access_literal(tables, expr) != None { return None }
+    if foundation.ast_expr_kind(tables, expr) == {
+        .Paren -> {
+            paren_view: foundation.ast_expr_paren(tables, expr)
+            inner: paren_view.value
+            return effect_access_problem(tok_tables, tables, inner, cases, family)
+        }
+        .If -> {
+            if_view: foundation.ast_expr_if(tables, expr)
+            cond: if_view.cond
+            then_body: if_view.then_body
+            then_value: if_view.then_value
+            else_body: if_view.else_body
+            else_value: if_view.else_value
+            span: if_view.span
+            if !family || then_body.len() != 0 || else_body.len() != 0 { return Val(span) }
+            if effect_fact_problem(tok_tables, tables, cond, cases, family) == .Val(problem) { return Val(problem) }
+            if effect_access_literal(tables, then_value) == None { return Val(foundation.ast_expr_span(tables, then_value)) }
+            return effect_access_problem(tok_tables, tables, else_value, cases, family)
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> {}
+    }
+    Val(foundation.ast_expr_span(tables, expr))
+}
+
+effect_access_value: fn(tok_tables: lexer.TokenTables, tables: foundation.ASTTables, body: foundation.ExprNode?, member: String?) -> foundation.EffectAccess {
+    value: body.copy() ?? return foundation.EffectAccess.Reads
+    effect_access_eval(tok_tables, tables, value, member)
+}
+
+effect_access_eval: fn(tok_tables: lexer.TokenTables, tables: foundation.ASTTables, expr: foundation.ExprNode, member: String?) -> foundation.EffectAccess {
+    if effect_access_literal(tables, expr) == .Val(direct) { return direct }
+    if foundation.ast_expr_kind(tables, expr) == {
+        .Paren -> {
+            paren_view: foundation.ast_expr_paren(tables, expr)
+            inner: paren_view.value
+            return effect_access_eval(tok_tables, tables, inner, member)
+        }
+        .If -> {
+            if_view: foundation.ast_expr_if(tables, expr)
+            cond: if_view.cond
+            then_value: if_view.then_value
+            else_value: if_view.else_value
+            if effect_fact_holds(tok_tables, tables, cond, member) { return effect_access_eval(tok_tables, tables, then_value, member) }
+            return effect_access_eval(tok_tables, tables, else_value, member)
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> {}
+    }
+    foundation.EffectAccess.Reads
+}
+
+shared: module {
+// `impl Effect { … }` in a struct or enum body: empty, the method
+// `irreversible: fn(self) -> Bool { … }` whose body is `true`, `false`,
+// `self == .Case` or an `||` of those, a toolchain effect's `expert` method
+// of the same form, and a package effect's one setting `parent: Name`. The
+// effect names are built when the type closes (parser_finish_effect_type),
+// once an enum's cases are known. A `repeated` block is reported and parsed
+// for recovery; it yields None so the type keeps its first block.
+parse_effect_impl: fn(state: ^State, type_name_value: String, repeated: Bool) -> foundation.EffectImpl? {
+    start: bump(^state)
+    if repeated { add_report(^state, effect_repeated_report(start.span, type_name_value)) }
+    bump(^state)
+    expect(^state, lexer.TOKEN_LBRACE, "`{{` to open the `impl Effect` body")
+    ^declared: foundation.EffectImpl{span: start.span.copy(), irreversible: None, method_span: None, decls: [foundation.EffectEntry]{}}
+    loop current_kind(^state) != lexer.TOKEN_RBRACE && current_kind(^state) != lexer.TOKEN_EOF && !aborting(^state) {
+        skip_semicolons(^state)
+        if current_kind(^state) == lexer.TOKEN_RBRACE { break }
+        token: current2(^state)
+        if token.kind == lexer.TOKEN_IDENT && kind_at(^state, 1) == lexer.TOKEN_COLON && !method_starts_here(^state) {
+            written: parse_effect_setting(^state) ?? skip
+            if declared.parent != None {
+                add_report(^state, effect_parent_twice_report(written.span))
+                skip
+            }
+            declared.parent = Val(written)
+            skip
+        }
+        if !method_starts_here(^state) {
+            found: describe_token(state, token)
+            add_error(^state, token.span, "expected `irreversible: fn` or `parent:` in `impl Effect`, found {found}", "an `impl Effect` block is empty or holds the method `irreversible: fn(self) -> Bool` and a package effect's `parent: Name`", "write `irreversible: fn(self) -> Bool {{ true }}`, write `parent: Log` for a kind of `Log`, or leave the block empty for an effect a rollback can undo")
+            break
+        }
+        method: parse_type_method(^state)
+        ^reports: [foundation.Diagnostic]{}
+        effect_method_take(state.tables[0], state.ast[0], ^declared, method, type_name_value, ^reports)
+        loop report in reports { add_report(^state, report) }
+    }
+    expect(^state, lexer.TOKEN_RBRACE, "`}}` to close the `impl Effect` body")
+    if repeated { return None }
+    Val(declared)
+}
+
+// `report`, unless the parser is abandoning the item it is in.
+add_report: fn(state: ^State, report: ^^foundation.Diagnostic) {
+    if !aborting(^state) { state.diagnostics.push(^^report) }
+}
+
+// At the type's close the effect names are built (parser_effect_type_decls).
+finish_effect_type: fn(state: ^State, type_name_value: String, name_span: foundation.Span, effect_impl: foundation.EffectImpl?, cases: [foundation.Variant]) -> foundation.EffectImpl? {
+    declared: effect_impl.copy() ?? return None
+    ^reports: [foundation.Diagnostic]{}
+    finished: effect_type_decls(state.tables[0], state.ast[0], type_name_value, name_span, declared, cases, ^reports)
+    loop report in reports { add_report(^state, report) }
+    Val(finished)
 }
 
 // An `impl Name.Effect { … }` block written outside `Name`, in the file or
@@ -347,37 +549,37 @@ parser_effect_vocabulary_has: fn(name: String) -> Bool {
 // block, and a second block is E0908. A block whose type is declared
 // elsewhere stays an ordinary impl. The items change in place: each joined
 // type gains its effect, its effect names follow it, and its blocks leave.
-parser_attach_effect_impls: fn(tok_tables: ^TokenTables, tables: ASTTables, items: ^[Item], reports: ^[Diagnostic]) {
+attach_effect_impls: fn(tok_tables: ^lexer.TokenTables, tables: foundation.ASTTables, items: ^[foundation.Item], reports: ^[foundation.Diagnostic]) {
     ^pending: [Int]{}
     loop (index, item) in items {
-        if item == .Impl(definition) && definition.derive == None && parser_effect_impl_joins(items, definition) {
+        if item == .Impl(definition) && definition.derive == None && effect_impl_joins(items, definition) {
             pending.push(index)
         }
     }
     loop index in 0..<items.len() {
-        ^replaced: Item?{None}
+        ^replaced: foundation.Item?{None}
         if items[index] == .Struct(definition) {
-            attached: parser_joined_effect_impl(^tok_tables, tables, definition.name, definition.name_span, definition.effect_impl, [Variant]{}, items, pending, ^reports)
+            attached: joined_effect_impl(^tok_tables, tables, definition.name, definition.name_span, definition.effect_impl, [foundation.Variant]{}, items, pending, ^reports)
             if attached != None {
                 ^updated: definition.copy()
                 updated.effect_impl = attached
-                replaced = Val(Item.Struct{value: updated})
+                replaced = Val(foundation.Item.Struct{value: updated})
             }
         }
         if items[index] == .Enum(definition) {
-            attached: parser_joined_effect_impl(^tok_tables, tables, definition.name, definition.name_span, definition.effect_impl, definition.variants, items, pending, ^reports)
+            attached: joined_effect_impl(^tok_tables, tables, definition.name, definition.name_span, definition.effect_impl, definition.variants, items, pending, ^reports)
             if attached != None {
                 ^updated: definition.copy()
                 updated.effect_impl = attached
-                replaced = Val(Item.Enum{value: updated})
+                replaced = Val(foundation.Item.Enum{value: updated})
             }
         }
-        if items[index] == .Module(definition) && ast_module_is_code(definition) && definition.body == .Val(inner) {
+        if items[index] == .Module(definition) && items_mod.ast_module_is_code(definition) && definition.body == .Val(inner) {
             ^body: inner.copy()
-            parser_attach_effect_impls(^tok_tables, tables, ^body, ^reports)
+            attach_effect_impls(^tok_tables, tables, ^body, ^reports)
             ^updated: definition.copy()
             updated.body = Val(body)
-            replaced = Val(Item.Module{value: updated})
+            replaced = Val(foundation.Item.Module{value: updated})
         }
         item: replaced ?? skip
         items[index] = item
@@ -392,264 +594,15 @@ parser_attach_effect_impls: fn(tok_tables: ^TokenTables, tables: ASTTables, item
     }
 }
 
-// Whether `definition` is an `impl Name.Effect` block of a struct or enum
-// `items` declare.
-parser_effect_impl_joins: fn(items: [Item], definition: ImplDef) -> Bool {
-    if definition.trait_name != NAME_EFFECT || definition.type_params.len() > 0 { return false }
-    loop item in items {
-        if item == .Struct(declared) && declared.name == definition.type_name { return true }
-        if item == .Enum(declared) && declared.name == definition.type_name { return true }
-    }
-    false
-}
-
 // Whether `items`, or an inline module body among them, hold an `impl
 // Name.Effect` block that joins its type (parser_attach_effect_impls).
-parser_effect_impls_outside: fn(items: [Item]) -> Bool {
+effect_impls_outside: fn(items: [foundation.Item]) -> Bool {
     loop item in items {
-        if item == .Impl(definition) && parser_effect_impl_joins(items, definition) { return true }
-        if item == .Module(definition) && ast_module_is_code(definition) && definition.body == .Val(inner) && parser_effect_impls_outside(inner) {
+        if item == .Impl(definition) && effect_impl_joins(items, definition) { return true }
+        if item == .Module(definition) && items_mod.ast_module_is_code(definition) && definition.body == .Val(inner) && effect_impls_outside(inner) {
             return true
         }
     }
     false
 }
-
-// The effect the outside blocks at `pending` (indexes into `items`) give the
-// type `type_name`, with its effect names; None when no block names the type.
-// A block beside one the body wrote (`own`), or beside an earlier outside
-// block, is E0908.
-parser_joined_effect_impl: fn(tok_tables: ^TokenTables, tables: ASTTables, type_name_value: Name, name_span: Span, own: EffectImpl?, cases: [Variant], items: [Item], pending: [Int], reports: ^[Diagnostic]) -> EffectImpl? {
-    ^found: EffectImpl?{None}
-    loop index in pending {
-        if items[index] == .Impl(definition) && definition.type_name == type_name_value {
-            if own != None || found != None {
-                reports.push(parser_effect_repeated_report(definition.trait_span ?? definition.type_span, token_name_text(tok_tables, type_name_value)))
-                skip
-            }
-            found = Val(parser_effect_impl_from(^tok_tables, tables, definition, token_name_text(tok_tables, type_name_value), ^reports))
-        }
-    }
-    written: found ?? return None
-    Val(parser_effect_type_decls(tok_tables, tables, token_name_text(tok_tables, type_name_value), name_span, written, cases, ^reports))
-}
-
-// An outside `impl Name.Effect` block read as the block a type body holds:
-// the methods `irreversible: fn(self) -> Bool` and `expert`, and the setting
-// `parent`.
-parser_effect_impl_from: fn(tok_tables: ^TokenTables, tables: ASTTables, definition: ImplDef, type_name_value: String, reports: ^[Diagnostic]) -> EffectImpl {
-    ^declared: EffectImpl{span: definition.span, irreversible: None, method_span: None, decls: [EffectEntry]{}}
-    ^parent: NamedSpan?{None}
-    loop assoc in definition.assoc_type_impls {
-        reports.push(parser_effect_setting_report(assoc.span, token_name_text(tok_tables, assoc.name)))
-    }
-    loop constant in definition.constants {
-        if constant.name != NAME_PARENT {
-            reports.push(parser_effect_setting_report(constant.name_span, token_name_text(tok_tables, constant.name)))
-            skip
-        }
-        value_span: ast_expr_span(tables, constant.value)
-        if parent != None {
-            reports.push(parser_effect_parent_twice_report(value_span))
-            skip
-        }
-        name: parser_effect_parent_name(tok_tables, tables, constant.value) ?? {
-            reports.push(diagnostic_from_registry("E0907", Val(value_span), "`parent` names no effect", "a package effect's `parent` is the effect it is a kind of, written as a name like `Log` or `Log.Audit`", "write `parent: Log` to make this effect a kind of `Log`"))
-            skip
-        }
-        parent = Val(NamedSpan{name: token_intern_name(^tok_tables, name), span: value_span})
-    }
-    loop method in definition.methods {
-        parser_effect_method_take(tok_tables, tables, ^declared, method, type_name_value, ^reports)
-    }
-    declared.parent = parent
-    declared
-}
-
-// The dotted name `Log` or `Log.Audit` a `parent:` value spells, or None.
-parser_effect_parent_name: fn(tok_tables: TokenTables, tables: ASTTables, value: ExprNode) -> String? {
-    if parser_ident_view(tables, tables, value) == .Val(word) { return Val(token_name_text(tok_tables, word.name)) }
-    if ast_expr_kind(tables, value) == .Field {
-        field_view: ast_expr_field(tables, value)
-        base: field_view.base
-        member: field_view.member
-        head: parser_effect_parent_name(tok_tables, tables, base) ?? return None
-        return Val("{head}.{token_name_text(tok_tables, member)}")
-    }
-    None
-}
-
-// A written body's value for one case; no body says the effect's work can be
-// rolled back.
-parser_effect_fact_value: fn(tok_tables: TokenTables, tables: ASTTables, body: ExprNode?, member: String?) -> Bool {
-    value: body.copy() ?? return false
-    parser_effect_fact_holds(tok_tables, tables, value, member)
-}
-
-// The first part of an `irreversible` body outside the effect fact form, or
-// None when the whole body is `true`, `false`, `self == .Case` (a case of
-// this enum) or an `||` of those.
-parser_effect_fact_problem: fn(tok_tables: TokenTables, tables: ASTTables, expr: ExprNode, cases: [String], family: Bool) -> Span? {
-    if ast_expr_kind(tables, expr) == {
-        .Bool -> return None
-        .Paren -> {
-            paren_view: ast_expr_paren(tables, expr)
-            value: paren_view.value
-            return parser_effect_fact_problem(tok_tables, tables, value, cases, family)
-        }
-        .Binary -> {
-            binary_view: ast_expr_binary(tables, expr)
-            op: binary_view.op
-            left: binary_view.left
-            right: binary_view.right
-            if op == BinOp.Or {
-                if parser_effect_fact_problem(tok_tables, tables, left, cases, family) == .Val(span) { return Val(span) }
-                return parser_effect_fact_problem(tok_tables, tables, right, cases, family)
-            }
-        }
-        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> {}
-    }
-    named: parser_effect_fact_case(tok_tables, tables, expr) ?? return Val(ast_expr_span(tables, expr))
-    if !family || !cases.contains(named) { return Val(ast_expr_span(tables, expr)) }
-    None
-}
-
-// The case `self == .Case` names; the parser reads that comparison as a
-// pattern test of `self` against the case.
-parser_effect_fact_case: fn(tok_tables: TokenTables, tables: ASTTables, expr: ExprNode) -> String? {
-    if ast_expr_kind(tables, expr) != .PatternTest { return None }
-    test_view: ast_expr_pattern_test(tables, expr)
-    if ast_pattern_kind(tables, test_view.pattern) != .Variant { return None }
-    variant_view: ast_pattern_variant(tables, test_view.pattern)
-    vtext: token_name_text(tok_tables, variant_view.variant)
-    if variant_view.leading_dot && variant_view.bindings.len() == 0 && !vtext.contains(".") {
-        if parser_ident_view(tables, tables, test_view.subject) == .Val(word) && word.name == NAME_SELF { return Val(vtext) }
-    }
-    None
-}
-
-// The body's value for one case (None for a struct); the body has passed
-// parser_effect_fact_problem.
-parser_effect_fact_holds: fn(tok_tables: TokenTables, tables: ASTTables, expr: ExprNode, member: String?) -> Bool {
-    if ast_expr_kind(tables, expr) == {
-        .Bool -> {
-            bool_view: ast_expr_bool(tables, expr)
-            value: bool_view.value
-            return value
-        }
-        .Paren -> {
-            paren_view: ast_expr_paren(tables, expr)
-            value: paren_view.value
-            return parser_effect_fact_holds(tok_tables, tables, value, member)
-        }
-        .Binary -> {
-            binary_view: ast_expr_binary(tables, expr)
-            op: binary_view.op
-            left: binary_view.left
-            right: binary_view.right
-            if op == BinOp.Or {
-                return parser_effect_fact_holds(tok_tables, tables, left, member) || parser_effect_fact_holds(tok_tables, tables, right, member)
-            }
-        }
-        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> {}
-    }
-    named: parser_effect_fact_case(tok_tables, tables, expr) ?? return false
-    if member == .Val(case_name) { return case_name == named }
-    false
-}
-
-// The EffectAccess case `.Reads`, `.Adds`, `.Replaces`, or `EffectAccess.*`
-// spelled by `expr`, or None.
-parser_effect_access_literal: fn(tables: ASTTables, expr: ExprNode) -> EffectAccess? {
-    if ast_expr_kind(tables, expr) == {
-        .Paren -> {
-            paren_view: ast_expr_paren(tables, expr)
-            inner: paren_view.value
-            return parser_effect_access_literal(tables, inner)
-        }
-        .EnumLit -> {
-            enum_lit_view: ast_expr_enum_lit(tables, expr)
-            type_name: enum_lit_view.type_name
-            variant: enum_lit_view.variant
-            args: enum_lit_view.args
-            leading_dot: enum_lit_view.leading_dot
-            if args.len() != 0 { return None }
-            if !leading_dot && type_name != NAME_EFFECT_ACCESS { return None }
-            if {
-                variant == NAME_READS -> return Val(EffectAccess.Reads)
-                variant == NAME_ADDS -> return Val(EffectAccess.Adds)
-                variant == NAME_REPLACES -> return Val(EffectAccess.Replaces)
-                else -> return None
-            }
-        }
-        .Field -> {
-            field_view: ast_expr_field(tables, expr)
-            base: field_view.base
-            member: field_view.member
-            if parser_ident_view(tables, tables, base) == .Val(word) && word.name == NAME_EFFECT_ACCESS {
-                if {
-                    member == NAME_READS -> return Val(EffectAccess.Reads)
-                    member == NAME_ADDS -> return Val(EffectAccess.Adds)
-                    member == NAME_REPLACES -> return Val(EffectAccess.Replaces)
-                    else -> return None
-                }
-            }
-        }
-        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> {}
-    }
-    None
-}
-
-// The first part of an `access` body outside `.Reads`/`.Adds`/`.Replaces` or
-// an `if self == .Case { … } else { … }` chain, or None when valid.
-parser_effect_access_problem: fn(tok_tables: TokenTables, tables: ASTTables, expr: ExprNode, cases: [String], family: Bool) -> Span? {
-    if parser_effect_access_literal(tables, expr) != None { return None }
-    if ast_expr_kind(tables, expr) == {
-        .Paren -> {
-            paren_view: ast_expr_paren(tables, expr)
-            inner: paren_view.value
-            return parser_effect_access_problem(tok_tables, tables, inner, cases, family)
-        }
-        .If -> {
-            if_view: ast_expr_if(tables, expr)
-            cond: if_view.cond
-            then_body: if_view.then_body
-            then_value: if_view.then_value
-            else_body: if_view.else_body
-            else_value: if_view.else_value
-            span: if_view.span
-            if !family || then_body.len() != 0 || else_body.len() != 0 { return Val(span) }
-            if parser_effect_fact_problem(tok_tables, tables, cond, cases, family) == .Val(problem) { return Val(problem) }
-            if parser_effect_access_literal(tables, then_value) == None { return Val(ast_expr_span(tables, then_value)) }
-            return parser_effect_access_problem(tok_tables, tables, else_value, cases, family)
-        }
-        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> {}
-    }
-    Val(ast_expr_span(tables, expr))
-}
-
-parser_effect_access_value: fn(tok_tables: TokenTables, tables: ASTTables, body: ExprNode?, member: String?) -> EffectAccess {
-    value: body.copy() ?? return EffectAccess.Reads
-    parser_effect_access_eval(tok_tables, tables, value, member)
-}
-
-parser_effect_access_eval: fn(tok_tables: TokenTables, tables: ASTTables, expr: ExprNode, member: String?) -> EffectAccess {
-    if parser_effect_access_literal(tables, expr) == .Val(direct) { return direct }
-    if ast_expr_kind(tables, expr) == {
-        .Paren -> {
-            paren_view: ast_expr_paren(tables, expr)
-            inner: paren_view.value
-            return parser_effect_access_eval(tok_tables, tables, inner, member)
-        }
-        .If -> {
-            if_view: ast_expr_if(tables, expr)
-            cond: if_view.cond
-            then_value: if_view.then_value
-            else_value: if_view.else_value
-            if parser_effect_fact_holds(tok_tables, tables, cond, member) { return parser_effect_access_eval(tok_tables, tables, then_value, member) }
-            return parser_effect_access_eval(tok_tables, tables, else_value, member)
-        }
-        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> {}
-    }
-    EffectAccess.Reads
 }

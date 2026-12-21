@@ -6,7 +6,15 @@ use {
     textparse: core.text.parse
     editor_json: core.encoding.json
     core.encoding.[Dyn]
-    jet_foundation.[effect_vocabulary_view_count, foundation_json_append, foundation_json_integer, foundation_json_quote, foundation_parse_protocol_json_with_limit]
+    foundation: jet_foundation.common
+}
+use {
+    decode
+    json: jet_foundation.json
+    panel_catalog_mod: panel_catalog
+    protocol
+    protocol_json: jet_foundation.protocol_json
+    terminal_host
 }
 
 EDITOR_PROTOCOL_VERSION: U32{1}
@@ -38,11 +46,11 @@ EditorHost: enum {
         }
     }
 
-    parse: fn(value: String) -> EditorHost EditorHostError! {
+    parse: fn(value: String) -> EditorHost Error2! {
         if value == {
             "vscode" -> Ok(.VsCode)
             "zed" -> Ok(.Zed)
-            else -> Err(EditorHostError.UnsupportedEditor(value.copy()))
+            else -> Err(Error2.UnsupportedEditor(value.copy()))
         }
     }
 
@@ -78,14 +86,14 @@ EditorCommand: enum {
         }
     }
 
-    parse: fn(value: String) -> EditorCommand EditorHostError! {
+    parse: fn(value: String) -> EditorCommand Error2! {
         if value == {
             "check" -> Ok(.Check)
             "build" -> Ok(.Build)
             "test" -> Ok(.Test)
             "run" -> Ok(.Run)
             "debug" -> Ok(.Debug)
-            else -> Err(EditorHostError.UnsupportedCommand(value.copy()))
+            else -> Err(Error2.UnsupportedCommand(value.copy()))
         }
     }
 
@@ -95,7 +103,7 @@ EditorCommand: enum {
 }
 
 #Error
-EditorHostError: enum {
+Error2: enum {
     InvalidRequest(String),
     InvalidEnvelope(String),
     UnsupportedEditor(String),
@@ -135,7 +143,7 @@ EditorSessionIdentity: struct {
     source_path: String,
     revision: String,
 
-    new: fn(session_id: ^^String, source_id: ^^String, source_path: ^^String, revision: ^^String) -> EditorSessionIdentity EditorHostError! {
+    new: fn(session_id: ^^String, source_id: ^^String, source_path: ^^String, revision: ^^String) -> EditorSessionIdentity Error2! {
         editor_validate_stable_text(session_id, "session_id")!
         editor_validate_source_identity(source_id)!
         editor_validate_source_path(source_path)!
@@ -153,7 +161,7 @@ EditorFactValue: enum {
     Array([EditorFactValue]),
     Object([String:EditorFactValue]),
 
-    text: fn(value: ^^String) -> EditorFactValue EditorHostError! {
+    text: fn(value: ^^String) -> EditorFactValue Error2! {
         editor_validate_stable_text(value, "fact text")!
         Ok(.Text(value))
     }
@@ -182,7 +190,7 @@ EditorFactValue: enum {
 // `Integer` is the wire shape's `Int`. While the compiler builds,
 // EDITOR_FACT_VALUE_COUNT stops the build naming any other case
 // SerdeWireShape lacks.
-EDITOR_FACT_VALUE_COUNT: #run effect_vocabulary_view_count("EditorHost.jet", embed_file("EditorHost.jet"), "EditorFactValue", "AST/Items.jet", embed_file("toolchain:Compiler/JetFoundation/Source/AST/Items.jet"), "SerdeWireShape", [String]{"Integer"})
+EDITOR_FACT_VALUE_COUNT: #run foundation.view_count("EditorHost.jet", embed_file("EditorHost.jet"), "EditorFactValue", "AST/Items.jet", embed_file("toolchain:Compiler/JetFoundation/Source/AST/Items.jet"), "SerdeWireShape", [String]{"Integer"})
 
 EditorStreamEvent: struct {
     sequence: U64,
@@ -193,15 +201,15 @@ EditorStreamEvent: struct {
     fields: [String:EditorFactValue],
     payload: [String:EditorFactValue]?,
 
-    new: fn(sequence: U64, timestamp_ms: U64, source: ^^String, kind: ^^String, entity: ^^String, fields: ^^[String:EditorFactValue], payload: ^^[String:EditorFactValue]?) -> EditorStreamEvent EditorHostError! {
+    new: fn(sequence: U64, timestamp_ms: U64, source: ^^String, kind: ^^String, entity: ^^String, fields: ^^[String:EditorFactValue], payload: ^^[String:EditorFactValue]?) -> EditorStreamEvent Error2! {
         event: EditorStreamEvent{sequence, timestamp_ms, source: source, kind: kind, entity: entity, fields: fields, payload: payload.move()}
         event.validate()!
         Ok(event)
     }
 
-    validate: fn(self) EditorHostError! {
+    validate: fn(self) Error2! {
         if self.sequence == (U64{0}) {
-            return Err(EditorHostError.InvalidEnvelope("event sequence must be greater than zero"))
+            return Err(Error2.InvalidEnvelope("event sequence must be greater than zero"))
         }
         editor_validate_stable_text(self.source, "event source")!
         editor_validate_stable_text(self.kind, "event kind")!
@@ -258,9 +266,9 @@ EditorWorkbenchSnapshot: struct {
     workbench_url: String,
     identity: EditorSessionIdentity,
     started_at_ms: U64,
-    panels: [JetDevtoolsPanelDescriptor],
-    panel_availability: [JetDevtoolsPanelAvailability],
-    selection: JetDevtoolsSelection,
+    panels: [panel_catalog_mod.JetDevtoolsPanelDescriptor],
+    panel_availability: [shared.JetDevtoolsPanelAvailability],
+    selection: shared.JetDevtoolsSelection,
     events: [EditorStreamEvent],
     resumed_from: U64?,
     cursor: U64?,
@@ -346,11 +354,11 @@ EditorCommandReceipt: struct {
     }
 }
 
-EditorHostResponse: enum {
+Response: enum {
     Workbench(EditorWorkbenchSnapshot),
     Stream(EditorStreamSnapshot),
     Navigation(EditorSourceNavigation),
-    Selection(JetDevtoolsSelection),
+    Selection(shared.JetDevtoolsSelection),
     Command(EditorCommandReceipt),
 
     serialize: fn(self) -> String {
@@ -448,7 +456,7 @@ EditorCommandRequest: struct {
 }
 
 // Ring slots move on insertion/eviction, never shift the retained event payloads.
-EditorHostTransport: struct {
+Transport: struct {
     workbench: String,
     session_identity: EditorSessionIdentity,
     grant_set: [String:Bool],
@@ -457,9 +465,9 @@ EditorHostTransport: struct {
     count: Int,
     next_sequence: U64,
     started_at_ms: U64,
-    shared_view: JetDevtoolsViewState,
+    shared_view: protocol.JetDevtoolsViewState,
 
-    new: fn(workbench_url: ^^String, session_id: ^^String, source_id: ^^String, source_path: ^^String, revision: ^^String, grants: [String]) -> EditorHostTransport EditorHostError! {
+    new: fn(workbench_url: ^^String, session_id: ^^String, source_id: ^^String, source_path: ^^String, revision: ^^String, grants: [String]) -> Transport Error2! {
         editor_validate_loopback_url(workbench_url)!
         identity: EditorSessionIdentity.new(session_id, source_id, source_path, revision)!
         ^set: [String:Bool]{}
@@ -468,7 +476,7 @@ EditorHostTransport: struct {
             set[grant] = true
         }
         slots: editor_empty_ring()
-        Ok(EditorHostTransport{workbench: workbench_url.move(), session_identity: identity, grant_set: set, events: slots, head: 0, count: 0, next_sequence: U64{1}, started_at_ms: U64{0}, shared_view: JetDevtoolsViewState.new(Val(JetDevtoolsSelection.new("build", None)), None)})
+        Ok(Transport{workbench: workbench_url.move(), session_identity: identity, grant_set: set, events: slots, head: 0, count: 0, next_sequence: U64{1}, started_at_ms: U64{0}, shared_view: protocol.JetDevtoolsViewState.new(Val(shared.JetDevtoolsSelection.new("build", None)), None)})
     }
 
     identity: fn(self) -> EditorSessionIdentity { self.session_identity.copy() }
@@ -506,11 +514,11 @@ EditorHostTransport: struct {
         editor_ring_push(^self.events, ^self.head, ^self.count, event)
     }
 
-    append_event: fn(^self, event: ^^EditorStreamEvent) EditorHostError! {
+    append_event: fn(^self, event: ^^EditorStreamEvent) Error2! {
         event.validate()!
         if self.latest_cursor() == .Val(previous) {
             if event.sequence <= previous {
-                return Err(EditorHostError.InvalidEnvelope("event sequence must increase monotonically"))
+                return Err(Error2.InvalidEnvelope("event sequence must increase monotonically"))
             }
         }
         self.next_sequence = editor_saturating_next(event.sequence)
@@ -518,12 +526,12 @@ EditorHostTransport: struct {
         self.push_event(event)
     }
 
-    stream_after: fn(self, cursor: U64?) -> EditorStreamSnapshot EditorHostError! {
+    stream_after: fn(self, cursor: U64?) -> EditorStreamSnapshot Error2! {
         if cursor == .Val(requested) {
             if self.count != 0 {
                 oldest: self.sequence_at(0)
                 if editor_saturating_next(requested) < oldest {
-                    return Err(EditorHostError.CursorExpired{requested: requested, oldest: oldest})
+                    return Err(Error2.CursorExpired{requested: requested, oldest: oldest})
                 }
             }
         }
@@ -542,39 +550,39 @@ EditorHostTransport: struct {
         Ok(EditorStreamSnapshot{events, resumed_from: cursor.copy(), next_cursor})
     }
 
-    panel_catalog: fn(self) -> [JetDevtoolsPanelDescriptor] { descriptors() }
+    panel_catalog: fn(self) -> [panel_catalog_mod.JetDevtoolsPanelDescriptor] { shared.descriptors() }
 
-    panel_availability: fn(self) -> [JetDevtoolsPanelAvailability] {
-        ^grants: [JetDevtoolsPanelCapability]{}
-        loop capability in JetDevtoolsPanelCapability.all() {
+    panel_availability: fn(self) -> [shared.JetDevtoolsPanelAvailability] {
+        ^grants: [shared.JetDevtoolsPanelCapability]{}
+        loop capability in shared.JetDevtoolsPanelCapability.all() {
             if self.grant_set.has_key(capability.grant()) { grants.push(capability) }
         }
-        panel_availability(JetDevtoolsHostKind.Editor, grants)
+        terminal_host.panel_availability(shared.JetDevtoolsHostKind.Editor, grants)
     }
 
-    view: fn(self) -> JetDevtoolsViewState { self.shared_view.copy() }
+    view: fn(self) -> protocol.JetDevtoolsViewState { self.shared_view.copy() }
 
-    validate_request: fn(self, session_id: String, source_id: String, source_path: String, revision: String) EditorHostError! {
+    validate_request: fn(self, session_id: String, source_id: String, source_path: String, revision: String) Error2! {
         editor_validate_stable_text(session_id, "session_id")!
         editor_validate_source_identity(source_id)!
         editor_validate_source_path(source_path)!
         editor_validate_stable_text(revision, "revision")!
         expected: self.session_identity
         if session_id != expected.session_id {
-            return Err(EditorHostError.SessionMismatch{expected: expected.session_id.copy(), actual: session_id.copy()})
+            return Err(Error2.SessionMismatch{expected: expected.session_id.copy(), actual: session_id.copy()})
         }
         if source_id != expected.source_id {
-            return Err(EditorHostError.SourceMismatch{expected: expected.source_id.copy(), actual: source_id.copy()})
+            return Err(Error2.SourceMismatch{expected: expected.source_id.copy(), actual: source_id.copy()})
         }
         if source_path != expected.source_path {
-            return Err(EditorHostError.SourceMismatch{expected: expected.source_path.copy(), actual: source_path.copy()})
+            return Err(Error2.SourceMismatch{expected: expected.source_path.copy(), actual: source_path.copy()})
         }
         if revision != expected.revision {
-            return Err(EditorHostError.RevisionMismatch{expected: expected.revision.copy(), actual: revision.copy()})
+            return Err(Error2.RevisionMismatch{expected: expected.revision.copy(), actual: revision.copy()})
         }
     }
 
-    open: fn(^self, request: EditorWorkbenchOpenRequest) -> EditorWorkbenchSnapshot EditorHostError! {
+    open: fn(^self, request: EditorWorkbenchOpenRequest) -> EditorWorkbenchSnapshot Error2! {
         self.validate_request(request.session_id, request.source_id, request.source_path, request.revision)!
         stream: self.stream_after(request.cursor)!
         canonical: if {
@@ -594,51 +602,51 @@ EditorHostTransport: struct {
                 if self.shared_view.selection == .Val(selection) { item = selection.item_key.copy() }
             }
         }
-        self.shared_view.selection = Val(JetDevtoolsSelection.new(canonical, item))
+        self.shared_view.selection = Val(shared.JetDevtoolsSelection.new(canonical, item))
         Ok(self.snapshot(request.host, stream))
     }
 
-    reconnect: fn(self, request: EditorReconnectRequest) -> EditorWorkbenchSnapshot EditorHostError! {
+    reconnect: fn(self, request: EditorReconnectRequest) -> EditorWorkbenchSnapshot Error2! {
         self.validate_request(request.session_id, request.source_id, request.source_path, request.revision)!
         stream: self.stream_after(request.cursor)!
         Ok(self.snapshot(request.host, stream))
     }
 
-    navigate_source: fn(self, request: EditorSourceNavigationRequest) -> EditorSourceNavigation EditorHostError! {
+    navigate_source: fn(self, request: EditorSourceNavigationRequest) -> EditorSourceNavigation Error2! {
         self.validate_request(request.session_id, request.source_id, request.source_path, request.revision)!
         Ok(EditorSourceNavigation{host: request.host, identity: self.session_identity.copy(), line: request.line, column: request.column, source_url: editor_source_url(self.workbench, self.session_identity.source_id, request.line, request.column)})
     }
 
-    select_panel: fn(^self, request: EditorPanelSelectionRequest) -> JetDevtoolsSelection EditorHostError! {
+    select_panel: fn(^self, request: EditorPanelSelectionRequest) -> shared.JetDevtoolsSelection Error2! {
         self.validate_request(request.session_id, request.source_id, request.source_path, request.revision)!
         panel: editor_ensure_panel(request.panel_id)!
         if request.item_key == .Val(value) {
             editor_validate_stable_text(value, "selection item_key")!
         }
-        selection: JetDevtoolsSelection.new(panel, request.item_key.copy())
+        selection: shared.JetDevtoolsSelection.new(panel, request.item_key.copy())
         self.shared_view.selection = Val(selection)
         Ok(selection)
     }
 
-    command: fn(self, request: EditorCommandRequest) -> EditorCommandReceipt EditorHostError! {
+    command: fn(self, request: EditorCommandRequest) -> EditorCommandReceipt Error2! {
         self.validate_request(request.session_id, request.source_id, request.source_path, request.revision)!
         loop argument in request.arguments {
             editor_validate_stable_text(argument, "command argument")!
         }
         grant: request.command.required_grant()
         if !self.grant_set.has_key(grant) {
-            return Err(EditorHostError.CommandDenied{command: request.command, required_grant: grant})
+            return Err(Error2.CommandDenied{command: request.command, required_grant: grant})
         }
         Ok(EditorCommandReceipt{host: request.host, identity: self.session_identity.copy(), command: request.command, required_grant: grant})
     }
 
     snapshot: fn(self, host: EditorHost, stream: ^^EditorStreamSnapshot) -> EditorWorkbenchSnapshot {
-        EditorWorkbenchSnapshot{host, protocol: JET_DEVTOOLS_PROTOCOL, protocol_version: EDITOR_PROTOCOL_VERSION, workbench_url: self.workbench.copy(), identity: self.session_identity.copy(), started_at_ms: self.started_at_ms, panels: self.panel_catalog(), panel_availability: self.panel_availability(), selection: self.shared_view.selection.copy() ?? JetDevtoolsSelection.new("build", None), events: stream.events.move(), resumed_from: stream.resumed_from.move(), cursor: stream.next_cursor.move(), time_cursor: editor_wire_cursor(self.shared_view.cursor)}
+        EditorWorkbenchSnapshot{host, protocol: shared.JET_DEVTOOLS_PROTOCOL, protocol_version: EDITOR_PROTOCOL_VERSION, workbench_url: self.workbench.copy(), identity: self.session_identity.copy(), started_at_ms: self.started_at_ms, panels: self.panel_catalog(), panel_availability: self.panel_availability(), selection: self.shared_view.selection.copy() ?? shared.JetDevtoolsSelection.new("build", None), events: stream.events.move(), resumed_from: stream.resumed_from.move(), cursor: stream.next_cursor.move(), time_cursor: editor_wire_cursor(self.shared_view.cursor)}
     }
 
-    replace_projection: fn(^self, projection: DevtoolsProjection) EditorHostError! {
-        if projection.protocol != JET_DEVTOOLS_PROTOCOL {
-            return Err(EditorHostError.InvalidEnvelope("projection protocol does not match jet.devtools.v1"))
+    replace_projection: fn(^self, projection: shared.DevtoolsProjection) Error2! {
+        if projection.protocol != shared.JET_DEVTOOLS_PROTOCOL {
+            return Err(Error2.InvalidEnvelope("projection protocol does not match jet.devtools.v1"))
         }
         self.check_projection_identity(projection.session_id, projection.source_id, Val(projection.revision))!
         // Construct a temporary ring so failed conversion cannot mutate self.
@@ -652,62 +660,62 @@ EditorHostTransport: struct {
         self.head = head
         self.count = count
         self.next_sequence = if self.latest_cursor() == .Val(sequence) { editor_saturating_next(sequence) } else { U64{1} }
-        self.started_at_ms = checked(U64{projection.observed_at}) ?? return Err(EditorHostError.InvalidEnvelope("projection observed_at must be nonnegative"))
+        self.started_at_ms = checked(U64{projection.observed_at}) ?? return Err(Error2.InvalidEnvelope("projection observed_at must be nonnegative"))
         self.shared_view.cursor = if projection.sequence != 0 { Val(projection.sequence) } else { None }
-        self.shared_view.selection = Val(JetDevtoolsSelection.new("build", None))
+        self.shared_view.selection = Val(shared.JetDevtoolsSelection.new("build", None))
         if projection.selection == .Val(selection) {
             if editor_canonical_panel_id(selection.panel_id) == .Val(panel) {
                 item: if selection.item_key.len() != 0 { Val(selection.item_key.copy()) } else { None }
-                self.shared_view.selection = Val(JetDevtoolsSelection.new(panel, item))
+                self.shared_view.selection = Val(shared.JetDevtoolsSelection.new(panel, item))
             }
         }
     }
 
-    check_projection_identity: fn(self, session_id: String, source_id: String?, revision: String?) EditorHostError! {
+    check_projection_identity: fn(self, session_id: String, source_id: String?, revision: String?) Error2! {
         if session_id != self.session_identity.session_id {
-            return Err(EditorHostError.SessionMismatch{expected: self.session_identity.session_id.copy(), actual: session_id.copy()})
+            return Err(Error2.SessionMismatch{expected: self.session_identity.session_id.copy(), actual: session_id.copy()})
         }
         if revision == .Val(value) {
             if value.len() != 0 && value != self.session_identity.revision {
-                return Err(EditorHostError.RevisionMismatch{expected: self.session_identity.revision.copy(), actual: value.copy()})
+                return Err(Error2.RevisionMismatch{expected: self.session_identity.revision.copy(), actual: value.copy()})
             }
         }
         if source_id == .Val(value) {
             if value != self.session_identity.source_id {
-                return Err(EditorHostError.SourceMismatch{expected: self.session_identity.source_id.copy(), actual: value.copy()})
+                return Err(Error2.SourceMismatch{expected: self.session_identity.source_id.copy(), actual: value.copy()})
             }
         }
     }
 
-    sync_session: fn(^self, session: ResidentDevSession) EditorHostError! {
+    sync_session: fn(^self, session: shared.ResidentDevSession) Error2! {
         if session.id() != self.session_identity.session_id {
-            return Err(EditorHostError.SessionMismatch{expected: self.session_identity.session_id.copy(), actual: session.id()})
+            return Err(Error2.SessionMismatch{expected: self.session_identity.session_id.copy(), actual: session.id()})
         }
         projection: session.devtools_events_since(.None)
         self.replace_projection(projection)!
     }
 
-    replace_devtools_json: fn(^self, payload: String) EditorHostError! {
+    replace_devtools_json: fn(^self, payload: String) Error2! {
         // Sole wire decoder belongs to WebHost/Foundation, not this transport.
-        decoded: decode_devtools_envelope(payload) !! return Err(EditorHostError.InvalidEnvelope("{err}"))
+        decoded: decode.devtools_envelope(payload) !! return Err(Error2.InvalidEnvelope("{err}"))
         if decoded == {
             .Commands(_) -> {
-                return Err(EditorHostError.InvalidEnvelope("editor host accepts runtime event envelopes, not command envelopes"))
+                return Err(Error2.InvalidEnvelope("editor host accepts runtime event envelopes, not command envelopes"))
             }
             .Events(envelope) -> {
                 if envelope.session_id != self.session_identity.session_id {
-                    return Err(EditorHostError.SessionMismatch{expected: self.session_identity.session_id.copy(), actual: envelope.session_id.move()})
+                    return Err(Error2.SessionMismatch{expected: self.session_identity.session_id.copy(), actual: envelope.session_id.move()})
                 }
                 if envelope.source_identity == .Val(identity) {
                     // Wire precedence is source before revision (projection is opposite).
                     if identity.source_id == .Val(source) {
                         if source != self.session_identity.source_id {
-                            return Err(EditorHostError.SourceMismatch{expected: self.session_identity.source_id.copy(), actual: source})
+                            return Err(Error2.SourceMismatch{expected: self.session_identity.source_id.copy(), actual: source})
                         }
                     }
                     if identity.revision == .Val(revision) {
                         if revision.len() != 0 && revision != self.session_identity.revision {
-                            return Err(EditorHostError.RevisionMismatch{expected: self.session_identity.revision.copy(), actual: revision})
+                            return Err(Error2.RevisionMismatch{expected: self.session_identity.revision.copy(), actual: revision})
                         }
                     }
                 }
@@ -721,45 +729,45 @@ EditorHostTransport: struct {
                 self.head = head
                 self.count = count
                 self.next_sequence = if self.latest_cursor() == .Val(sequence) { editor_saturating_next(sequence) } else { U64{1} }
-                self.started_at_ms = checked(U64{envelope.started_at_ms}) ?? return Err(EditorHostError.InvalidEnvelope("envelope started_at_ms must be nonnegative"))
+                self.started_at_ms = checked(U64{envelope.started_at_ms}) ?? return Err(Error2.InvalidEnvelope("envelope started_at_ms must be nonnegative"))
                 self.shared_view.cursor = envelope.cursor()
-                self.shared_view.selection = Val(JetDevtoolsSelection.new("build", None))
+                self.shared_view.selection = Val(shared.JetDevtoolsSelection.new("build", None))
                 if envelope.selection() == .Val(selection) {
                     if editor_canonical_panel_id(selection.panel_id) == .Val(panel) {
-                        self.shared_view.selection = Val(JetDevtoolsSelection.new(panel, selection.item_key.move()))
+                        self.shared_view.selection = Val(shared.JetDevtoolsSelection.new(panel, selection.item_key.move()))
                     }
                 }
             }
         }
     }
 
-    handle_lsp_json: fn(^self, payload: String) -> String EditorHostError! {
-        root: foundation_parse_protocol_json_with_limit(payload, EDITOR_MAX_TEXT_BYTES) ?? return Err(EditorHostError.InvalidRequest("request is not valid bounded JSON"))
+    handle_lsp_json: fn(^self, payload: String) -> String Error2! {
+        root: protocol_json.parse_protocol_json_with_limit(payload, EDITOR_MAX_TEXT_BYTES) ?? return Err(Error2.InvalidRequest("request is not valid bounded JSON"))
         if !editor_is_object(root) {
-            return Err(EditorHostError.InvalidRequest("JSON-RPC request must be an object"))
+            return Err(Error2.InvalidRequest("JSON-RPC request must be an object"))
         }
         version: root.field("jsonrpc") !! Dyn.Null
         if version != .Text("2.0") {
-            return Err(EditorHostError.InvalidRequest("JSON-RPC version must be `2.0`"))
+            return Err(Error2.InvalidRequest("JSON-RPC version must be `2.0`"))
         }
-        id: root.field("id") !! return Err(EditorHostError.InvalidRequest("JSON-RPC request requires an id"))
+        id: root.field("id") !! return Err(Error2.InvalidRequest("JSON-RPC request requires an id"))
         if !editor_valid_request_id(id) {
-            return Err(EditorHostError.InvalidRequest("JSON-RPC id must be null, a string, or a number"))
+            return Err(Error2.InvalidRequest("JSON-RPC id must be null, a string, or a number"))
         }
-        method_value: root.field("method") !! return Err(EditorHostError.InvalidRequest("JSON-RPC request requires a method"))
+        method_value: root.field("method") !! return Err(Error2.InvalidRequest("JSON-RPC request requires a method"))
         method: if {
             method_value == .Text(value) -> { value }
             else -> {
-                return Err(EditorHostError.InvalidRequest("JSON-RPC request requires a method"))
+                return Err(Error2.InvalidRequest("JSON-RPC request requires a method"))
             }
         }
-        params: root.field("params") !! return Err(EditorHostError.InvalidRequest("JSON-RPC request requires an object params value"))
+        params: root.field("params") !! return Err(Error2.InvalidRequest("JSON-RPC request requires an object params value"))
         if !editor_is_object(params) {
-            return Err(EditorHostError.InvalidRequest("JSON-RPC request requires an object params value"))
+            return Err(Error2.InvalidRequest("JSON-RPC request requires an object params value"))
         }
         // Unsupported methods do not read common fields.
         if method != EDITOR_WORKBENCH_METHOD && method != EDITOR_RECONNECT_METHOD && method != EDITOR_NAVIGATE_METHOD && method != EDITOR_SELECT_METHOD && method != EDITOR_COMMAND_METHOD {
-            return Err(EditorHostError.UnsupportedMethod(method))
+            return Err(Error2.UnsupportedMethod(method))
         }
         host: EditorHost.parse(editor_field_text(params, "editor")!)!
         session: editor_field_text(params, "session_id")!
@@ -772,28 +780,28 @@ EditorHostTransport: struct {
                 request.panel_id = editor_optional_text(params, "panel_id")!
                 request.item_key = editor_optional_text(params, "item_key")!
                 request.cursor = editor_optional_cursor(params)!
-                EditorHostResponse.Workbench(self.open(request)!)
+                Response.Workbench(self.open(request)!)
             }
-            EDITOR_RECONNECT_METHOD -> EditorHostResponse.Workbench(self.reconnect(EditorReconnectRequest.new(host, session, source, path, revision, editor_optional_cursor(params)!))!)
+            EDITOR_RECONNECT_METHOD -> Response.Workbench(self.reconnect(EditorReconnectRequest.new(host, session, source, path, revision, editor_optional_cursor(params)!))!)
             EDITOR_NAVIGATE_METHOD -> {
                 line: editor_field_u64(params, "line")!
                 column: editor_field_u64(params, "column")!
                 if line > (U64{4294967295}) {
-                    return Err(EditorHostError.InvalidRequest("editor navigation line is out of range"))
+                    return Err(Error2.InvalidRequest("editor navigation line is out of range"))
                 }
                 if column > (U64{4294967295}) {
-                    return Err(EditorHostError.InvalidRequest("editor navigation column is out of range"))
+                    return Err(Error2.InvalidRequest("editor navigation column is out of range"))
                 }
-                EditorHostResponse.Navigation(self.navigate_source(EditorSourceNavigationRequest.new(host, session, source, path, revision, checked(U32{line}) ?? panic("checked line"), checked(U32{column}) ?? panic("checked column")))!)
+                Response.Navigation(self.navigate_source(EditorSourceNavigationRequest.new(host, session, source, path, revision, checked(U32{line}) ?? panic("checked line"), checked(U32{column}) ?? panic("checked column")))!)
             }
-            EDITOR_SELECT_METHOD -> EditorHostResponse.Selection(self.select_panel(EditorPanelSelectionRequest{host, session_id: session, source_id: source, source_path: path, revision, panel_id: editor_field_text(params, "panel_id")!, item_key: editor_optional_text(params, "item_key")!})!)
+            EDITOR_SELECT_METHOD -> Response.Selection(self.select_panel(EditorPanelSelectionRequest{host, session_id: session, source_id: source, source_path: path, revision, panel_id: editor_field_text(params, "panel_id")!, item_key: editor_optional_text(params, "item_key")!})!)
             else -> {
                 command: EditorCommand.parse(editor_field_text(params, "command")!)!
                 arguments: editor_command_arguments(params)!
-                EditorHostResponse.Command(self.command(EditorCommandRequest{host, session_id: session, source_id: source, source_path: path, revision, command, arguments})!)
+                Response.Command(self.command(EditorCommandRequest{host, session_id: session, source_id: source, source_path: path, revision, command, arguments})!)
             }
         }
-        id_json: editor_json.dumps(id) !! return Err(EditorHostError.InvalidRequest("JSON-RPC id cannot be rendered"))
+        id_json: editor_json.dumps(id) !! return Err(Error2.InvalidRequest("JSON-RPC id cannot be rendered"))
         Ok("{{\"jsonrpc\":\"2.0\",\"id\":{id_json},\"result\":{response.serialize()}}}")
     }
 }
@@ -827,9 +835,9 @@ editor_has_control: fn(value: String) -> Bool {
     false
 }
 
-editor_validate_stable_text: fn(value: String, label: String) EditorHostError! {
+editor_validate_stable_text: fn(value: String, label: String) Error2! {
     if value.bytes().len() == 0 || value.bytes().len() > EDITOR_MAX_TEXT_BYTES || editor_has_control(value) {
-        return Err(EditorHostError.InvalidRequest("{label} must be nonempty, bounded, and free of control characters"))
+        return Err(Error2.InvalidRequest("{label} must be nonempty, bounded, and free of control characters"))
     }
 }
 
@@ -843,34 +851,34 @@ editor_rejected_path_shape: fn(value: String) -> Bool {
     false
 }
 
-editor_validate_source_identity: fn(value: String) EditorHostError! {
+editor_validate_source_identity: fn(value: String) Error2! {
     editor_validate_stable_text(value, "source_id")!
     if editor_rejected_path_shape(value) {
-        return Err(EditorHostError.SourcePathRejected(value.copy()))
+        return Err(Error2.SourcePathRejected(value.copy()))
     }
 }
 
-editor_validate_source_path: fn(value: String) EditorHostError! {
+editor_validate_source_path: fn(value: String) Error2! {
     if value.bytes().len() == 0 || value.bytes().len() > EDITOR_MAX_TEXT_BYTES || editor_has_control(value) || editor_rejected_path_shape(value) || !value.ends_with(".jet") {
-        return Err(EditorHostError.SourcePathRejected(value.copy()))
+        return Err(Error2.SourcePathRejected(value.copy()))
     }
 }
 
-editor_validate_loopback_url: fn(value: String) EditorHostError! {
+editor_validate_loopback_url: fn(value: String) Error2! {
     ^whitespace: false
     loop byte in value.bytes() {
         code: Int{byte}
         if code == 32 || (code >= 9 && code <= 13) { whitespace = true }
     }
     if value.bytes().len() == 0 || value.bytes().len() > EDITOR_MAX_TEXT_BYTES || editor_has_control(value) || whitespace {
-        return Err(EditorHostError.LoopbackViolation("URL must be bounded and contain no whitespace"))
+        return Err(Error2.LoopbackViolation("URL must be bounded and contain no whitespace"))
     }
     if !value.starts_with("http://") {
-        return Err(EditorHostError.LoopbackViolation("only an http loopback URL is accepted"))
+        return Err(Error2.LoopbackViolation("only an http loopback URL is accepted"))
     }
     rest: value.slice(7, value.len())  // #4303
     if rest.contains("?") || rest.contains("#") || rest.contains("@") {
-        return Err(EditorHostError.LoopbackViolation("workbench URL cannot contain query, fragment, or userinfo"))
+        return Err(Error2.LoopbackViolation("workbench URL cannot contain query, fragment, or userinfo"))
     }
     slash: textparse.find(rest, "/") ?? rest.len()
     authority: rest.slice(0, slash)  // #4303
@@ -886,42 +894,42 @@ editor_validate_loopback_url: fn(value: String) EditorHostError! {
             loop (index, byte) in authority.bytes() {
                 if byte == (U8{58}) { colon = Val(index) }
             }
-            index: colon ?? return Err(EditorHostError.LoopbackViolation("URL must include a loopback port"))
+            index: colon ?? return Err(Error2.LoopbackViolation("URL must include a loopback port"))
             host = authority.slice(0, index)
             port = authority.slice(index + 1, authority.len())
         }
     }
     if host != "127.0.0.1" && host != "localhost" && host != "[::1]" {
-        return Err(EditorHostError.LoopbackViolation("host `{host}` is not loopback"))
+        return Err(Error2.LoopbackViolation("host `{host}` is not loopback"))
     }
     // A port accepts a leading +, but not whitespace or negatives.
     ^digits: port  // #4303
     if digits.starts_with("+") { digits = digits.slice(1, digits.len()) }
     ^number: 0
     if digits.len() == 0 {
-        return Err(EditorHostError.LoopbackViolation("URL port must be an integer from 1 to 65535"))
+        return Err(Error2.LoopbackViolation("URL port must be an integer from 1 to 65535"))
     }
     loop byte in digits.bytes() {
         digit: Int{byte} - 48
         if digit < 0 || digit > 9 || number > 6553 || (number == 6553 && digit > 5) {
-            return Err(EditorHostError.LoopbackViolation("URL port must be an integer from 1 to 65535"))
+            return Err(Error2.LoopbackViolation("URL port must be an integer from 1 to 65535"))
         }
         number = number * 10 + digit
     }
     if number == 0 {
-        return Err(EditorHostError.LoopbackViolation("URL port must be greater than zero"))
+        return Err(Error2.LoopbackViolation("URL port must be greater than zero"))
     }
     // Exclude the first separator: the path starts after that separator.
     if slash < rest.len() {
         tail: rest.slice(slash + 1, rest.len())
         if tail.contains("//") {
-            return Err(EditorHostError.LoopbackViolation("workbench URL path must be canonical"))
+            return Err(Error2.LoopbackViolation("workbench URL path must be canonical"))
         }
     }
 }
 
 editor_canonical_panel_id: fn(panel_id: String) -> String? {
-    loop panel in descriptors() {
+    loop panel in shared.descriptors() {
         // The canonical catalog owns these spellings; no host-local vocabulary.
         name: panel.id.as_str()
         if name == panel_id { return Val(name) }
@@ -929,11 +937,11 @@ editor_canonical_panel_id: fn(panel_id: String) -> String? {
     None
 }
 
-editor_ensure_panel: fn(panel_id: String) -> String EditorHostError! {
-    Ok(editor_canonical_panel_id(panel_id) ?? return Err(EditorHostError.PanelNotFound(panel_id.copy())))
+editor_ensure_panel: fn(panel_id: String) -> String Error2! {
+    Ok(editor_canonical_panel_id(panel_id) ?? return Err(Error2.PanelNotFound(panel_id.copy())))
 }
 
-editor_event_from_event: fn(event: JetDevtoolsEvent) -> EditorStreamEvent EditorHostError! {
+editor_event_from_event: fn(event: shared.JetDevtoolsEvent) -> EditorStreamEvent Error2! {
     ^fields: [String:EditorFactValue]{}
     fields["fields"] = EditorFactValue.text(event.fields_json())!
     ^payload: [String:EditorFactValue]?{None}
@@ -942,8 +950,8 @@ editor_event_from_event: fn(event: JetDevtoolsEvent) -> EditorStreamEvent Editor
         values["payload"] = EditorFactValue.text(text)!
         payload = Val(values)
     }
-    sequence: checked(U64{event.sequence()}) ?? return Err(EditorHostError.InvalidEnvelope("devtools event sequence must be nonnegative"))
-    timestamp_ms: checked(U64{event.timestamp_ms}) ?? return Err(EditorHostError.InvalidEnvelope("devtools event timestamp must be nonnegative"))
+    sequence: checked(U64{event.sequence()}) ?? return Err(Error2.InvalidEnvelope("devtools event sequence must be nonnegative"))
+    timestamp_ms: checked(U64{event.timestamp_ms}) ?? return Err(Error2.InvalidEnvelope("devtools event timestamp must be nonnegative"))
     EditorStreamEvent.new(sequence, timestamp_ms, event.source(), event.kind(), event.entity(), fields, payload)!
 }
 
@@ -978,9 +986,9 @@ editor_percent_encode: fn(value: String, out: ^[U8]) {
 
 editor_hex_digit: fn(value: Int) -> U8 { "0123456789ABCDEF".bytes()[value] }
 
-editor_validate_fact_object: fn(values: [String:EditorFactValue], label: String) EditorHostError! {
+editor_validate_fact_object: fn(values: [String:EditorFactValue], label: String) Error2! {
     if values.len() > EDITOR_MAX_HISTORY {
-        return Err(EditorHostError.InvalidEnvelope("{label} exceeds the bounded field limit"))
+        return Err(Error2.InvalidEnvelope("{label} exceeds the bounded field limit"))
     }
     // Preserve BTreeMap's sorted error precedence.
     keys: editor_fact_keys(values)
@@ -990,17 +998,17 @@ editor_validate_fact_object: fn(values: [String:EditorFactValue], label: String)
     }
 }
 
-editor_validate_fact_value: fn(value: EditorFactValue) EditorHostError! {
+editor_validate_fact_value: fn(value: EditorFactValue) Error2! {
     if value == {
         .Float(number) -> {
             if !number.is_finite() {
-                return Err(EditorHostError.InvalidEnvelope("fact value contains a non-finite number"))
+                return Err(Error2.InvalidEnvelope("fact value contains a non-finite number"))
             }
         }
         .Text(text) -> { editor_validate_stable_text(text, "fact text")! }
         .Array(values) -> {
             if values.len() > EDITOR_MAX_HISTORY {
-                return Err(EditorHostError.InvalidEnvelope("fact array exceeds the bounded history limit"))
+                return Err(Error2.InvalidEnvelope("fact array exceeds the bounded history limit"))
             }
             loop child in values { editor_validate_fact_value(child)! }
         }
@@ -1009,25 +1017,25 @@ editor_validate_fact_value: fn(value: EditorFactValue) EditorHostError! {
     }
 }
 
-editor_field_text: fn(params: Dyn, key: String) -> String EditorHostError! {
-    value: params.field(key) !! return Err(EditorHostError.InvalidRequest("editor request field `{key}` must be text"))
+editor_field_text: fn(params: Dyn, key: String) -> String Error2! {
+    value: params.field(key) !! return Err(Error2.InvalidRequest("editor request field `{key}` must be text"))
     if value == .Text(text) { return Ok(text) }
-    Err(EditorHostError.InvalidRequest("editor request field `{key}` must be text"))
+    Err(Error2.InvalidRequest("editor request field `{key}` must be text"))
 }
 
-editor_optional_text: fn(params: Dyn, key: String) -> String? EditorHostError! {
+editor_optional_text: fn(params: Dyn, key: String) -> String? Error2! {
     value: params.field(key) !! return Ok(None)
     if value == {
         .Null -> Ok(None)
         .Text(text) -> Ok(Val(text))
-        .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> Err(EditorHostError.InvalidRequest("editor request field `{key}` must be text or null"))
+        .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> Err(Error2.InvalidRequest("editor request field `{key}` must be text or null"))
     }
 }
 
-editor_field_u64: fn(params: Dyn, key: String) -> U64 EditorHostError! {
-    value: params.field(key) !! return Err(EditorHostError.InvalidRequest("editor request field `{key}` must be a nonnegative integer"))
+editor_field_u64: fn(params: Dyn, key: String) -> U64 Error2! {
+    value: params.field(key) !! return Err(Error2.InvalidRequest("editor request field `{key}` must be a nonnegative integer"))
     if {
-        foundation_json_integer(value) == .Val(number) -> {
+        protocol_json.json_integer(value) == .Val(number) -> {
             if number >= 0 {
                 if checked(U64{number}) == .Val(result) { return Ok(result) }
             }
@@ -1047,10 +1055,10 @@ editor_field_u64: fn(params: Dyn, key: String) -> U64 EditorHostError! {
             }
         }
     }
-    Err(EditorHostError.InvalidRequest("editor request field `{key}` must be a nonnegative integer"))
+    Err(Error2.InvalidRequest("editor request field `{key}` must be a nonnegative integer"))
 }
 
-editor_optional_cursor: fn(params: Dyn) -> U64? EditorHostError! {
+editor_optional_cursor: fn(params: Dyn) -> U64? Error2! {
     value: params.field("cursor") !! return Ok(None)
     if value == .Null { return Ok(None) }
     Ok(Val(editor_field_u64(params, "cursor")!))
@@ -1065,7 +1073,7 @@ editor_finish: fn(out: ^^[U8]) -> String {
 }
 
 editor_render_string: fn(value: String, out: ^[U8]) {
-    foundation_json_append(^out, foundation_json_quote(value))
+    json.append2(^out, json.quote2(value))
 }
 
 editor_render_optional_string: fn(value: String?, out: ^[U8]) {
@@ -1073,18 +1081,18 @@ editor_render_optional_string: fn(value: String?, out: ^[U8]) {
 }
 
 // Missing `arguments` means none; present, it must be an array of text.
-editor_command_arguments: fn(params: Dyn) -> [String] EditorHostError! {
+editor_command_arguments: fn(params: Dyn) -> [String] Error2! {
     value: params.field("arguments") !! return Ok([String]{})
     values: if {
         value == .Array(items) -> { items }
         else -> {
-            return Err(EditorHostError.InvalidRequest("editor command arguments must be an array"))
+            return Err(Error2.InvalidRequest("editor command arguments must be an array"))
         }
     }
     ^arguments: [String]{}
     loop argument in values {
         if argument == .Text(text) { arguments.push(text) } else {
-            return Err(EditorHostError.InvalidRequest("editor command arguments must be text"))
+            return Err(Error2.InvalidRequest("editor command arguments must be text"))
         }
     }
     arguments
@@ -1138,7 +1146,7 @@ editor_render_fact_object: fn(values: [String:EditorFactValue], out: ^[U8]) {
     out.push(U8{125})
 }
 
-editor_render_selection: fn(selection: JetDevtoolsSelection, out: ^[U8]) {
+editor_render_selection: fn(selection: shared.JetDevtoolsSelection, out: ^[U8]) {
     editor_append(^out, `{"panel_id":`)
     editor_render_string(selection.panel_id, ^out)
     editor_append(^out, ",\"item_key\":")
@@ -1170,7 +1178,7 @@ editor_render_identity: fn(identity: EditorSessionIdentity, include_path: Bool, 
 
 editor_render_response_context: fn(host: EditorHost, identity: EditorSessionIdentity, include_path: Bool, out: ^[U8]) {
     editor_append(^out, `{"protocol":`)
-    editor_render_string(JET_DEVTOOLS_PROTOCOL, ^out)
+    editor_render_string(shared.JET_DEVTOOLS_PROTOCOL, ^out)
     editor_append(^out, ",\"editor\":")
     editor_render_string(host.wire_name(), ^out)
     editor_render_identity(identity, include_path, ^out)
@@ -1188,3 +1196,5 @@ editor_render_request_context: fn(host: EditorHost, session_id: String, source_i
     editor_append(^out, ",\"revision\":")
     editor_render_string(revision, ^out)
 }
+
+shared: module {}

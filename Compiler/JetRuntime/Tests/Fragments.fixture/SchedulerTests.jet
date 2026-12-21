@@ -100,6 +100,29 @@ scheduler_test_env: fn(log: I64, mode: I64, value: I64) -> I64 {
             if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
             sync_store(record, I64{3})
         }
+        (mode >= I64{6}) -> {
+            frame: jet_rt_alloc(I64{24}, I64{8})
+            jet_ctx_push_deadline_after_ns(I64{7}, frame)
+            if (mode == I64{6}) {
+                jet_task_sleep_duration_ns_defaulted(I64{100})
+            } else {
+                slot: sync_park_new()
+                kind: scheduler_msg_join()
+                if (mode == I64{7}) {
+                    ^_: scheduler_yield(kind, slot, I64{-1})
+                } else {
+                    // A join wakes at the bound but decides the winner itself.
+                    scheduler_test_require(scheduler_yield_policy(kind, slot, I64{7}, false, I64{0}) == I64{0})
+                    ^_: scheduler_deadline_check(kind)
+                }
+                jet_rt_string_drop(kind)
+                sync_park_drop(slot)
+            }
+            scheduler_test_require(!scheduler_virtual_wait() && deadline_wait_budget_ns() == I64{0})
+            jet_ctx_pop_deadline(frame)
+            scheduler_test_require(jet_ctx_deadline_catch(frame))
+            jet_rt_free(frame, I64{24}, I64{8})
+        }
     }
     sync_store(out, sync_load(env + I64{16}))
     I64{0}
@@ -264,6 +287,187 @@ scheduler_test_rings: fn() {
     jet_rt_free(sync_load(thief + SCHEDULER_CARRIER_RING), ring_bytes, I64{8})
     jet_rt_free(records, SCHEDULER_CARRIER_BYTES * I64{2}, I64{8})
     jet_rt_free(root, SCHEDULER_ROOT_BYTES, I64{8})
+}
+
+// Move the World's wall origin without advancing its monotonic clock, then
+// advance by nanoseconds. Neither an early stop nor an extra tick is allowed.
+scheduler_test_deadline_clock: fn() {
+    world: jet_rt_world_new()
+    scope: jet_rt_alloc(I64{32}, I64{8})
+    outer: jet_rt_alloc(I64{48}, I64{8})
+    inner: outer + I64{24}
+    jet_rt_world_enter(world, scope)
+    sync_store(world + I64{32}, I64{1000})
+    jet_ctx_push_deadline_after_ns(I64{2000001}, outer)
+    scheduler_test_require(jet_ctx_deadline_ms() == I64{1002})
+    sync_store(world + I64{32}, I64{3000})
+    scheduler_test_require(jet_deadline_remaining_ms() == I64{3})
+    sync_store(world + I64{32}, I64{0})
+    scheduler_test_require(deadline_wait_budget_ns() == I64{2000001})
+    sync_store(world + I64{32}, I64{1000})
+    jet_ctx_push_deadline_at_ns(I64{2000001}, inner)
+    scheduler_test_require(sync_load(inner + I64{16}) == I64{0})
+    jet_ctx_pop_deadline(inner)
+    // Both project to the same wall millisecond. Only the earlier owns it.
+    jet_ctx_push_deadline_at_ns(I64{2000000}, inner)
+    scheduler_test_require(sync_load(inner + I64{16}) != I64{0})
+    sync_store(world + I64{24}, I64{1999999})
+    scheduler_test_require(deadline_wait_budget_ns() == I64{1} && jet_deadline_remaining_ms() == I64{1})
+    sync_store(world + I64{24}, I64{2000000})
+    scheduler_check_loop_deadline(scheduler_control_current())
+    scheduler_test_require(!jet_ctx_deadline_owns_stop(outer) && jet_ctx_deadline_catch(inner))
+    jet_ctx_pop_deadline(inner)
+    scheduler_test_require(deadline_wait_budget_ns() == I64{1} && jet_ctx_deadline_ms() == I64{1002})
+    sync_store(world + I64{24}, I64{2000001})
+    scheduler_check_loop_deadline(scheduler_control_current())
+    scheduler_test_require(jet_ctx_deadline_catch(outer))
+    jet_ctx_pop_deadline(outer)
+    jet_ctx_push_deadline(I64{1005}, outer)
+    scheduler_test_require(jet_ctx_deadline_ms() == I64{1005})
+    sync_store(world + I64{32}, I64{4000})
+    scheduler_test_require(deadline_wait_budget_ns() == I64{2999999})
+    net_route_deadline_push(I64{1}, inner)
+    scheduler_test_require(deadline_wait_budget_ns() == I64{1000000})
+    jet_ctx_pop_deadline(inner)
+    scheduler_test_require(deadline_wait_budget_ns() == I64{2999999})
+    jet_ctx_pop_deadline(outer)
+    jet_ctx_push_deadline_after_ns(I64{-1}, outer)
+    scheduler_test_require(jet_deadline_remaining_ms() == I64{0})
+    jet_ctx_pop_deadline(outer)
+    jet_ctx_push_deadline_after_ns(I64{9223372036854775807}, outer)
+    scheduler_test_require(deadline_wait_budget_ns() == I64{9223372036852775806})
+    jet_ctx_pop_deadline(outer)
+    // Generated cleanup pops before catching. Both deadlines have passed;
+    // taking the inner stop must not clear the restored outer watch.
+    jet_ctx_push_deadline_after_ns(I64{2}, outer)
+    jet_ctx_push_deadline_after_ns(I64{1}, inner)
+    sync_store(world + I64{24}, I64{2000003})
+    scheduler_check_loop_deadline(scheduler_control_current())
+    jet_ctx_pop_deadline(inner)
+    scheduler_test_require(!jet_ctx_deadline_owns_stop(outer) && jet_ctx_deadline_catch(inner))
+    scheduler_check_loop_deadline(scheduler_control_current())
+    jet_ctx_pop_deadline(outer)
+    scheduler_test_require(jet_ctx_deadline_catch(outer))
+    // A shorter wait's timeout must not disarm even the last nanosecond.
+    jet_ctx_push_deadline_after_ns(I64{1}, outer)
+    scheduler_deadline_reported()
+    sync_store(world + I64{24}, I64{2000004})
+    scheduler_check_loop_deadline(scheduler_control_current())
+    scheduler_test_require(jet_ctx_deadline_catch(outer))
+    scheduler_deadline_reported()
+    jet_ctx_push_deadline(jet_ctx_deadline_ms(), inner)
+    jet_ctx_pop_deadline(inner)
+    scheduler_check_loop_deadline(scheduler_control_current())
+    scheduler_test_require(jet_scheduler_native_propagate() == I64{0})
+    jet_ctx_pop_deadline(outer)
+    jet_rt_world_leave(scope)
+    jet_rt_free(outer, I64{48}, I64{8})
+    jet_rt_free(scope, I64{32}, I64{8})
+    jet_rt_world_drop(world)
+}
+
+scheduler_test_virtual_deadlines: fn(callbacks: I64, meta: I64, log: I64, out: I64) {
+    world: jet_rt_world_new()
+    scope: jet_rt_alloc(I64{32}, I64{8})
+    jet_rt_world_enter(world, scope)
+    ^mode: I64{6}
+    loop mode <= (I64{8}) {
+        child: scheduler_test_spawn(callbacks, meta, log, mode, mode)
+        jet_world_wait_idle(world)
+        scheduler_test_require(sync_load(world + I64{80}) == I64{3})
+        ^_: jet_world_advance(world, I64{6})
+        scheduler_test_require(sync_load(world + I64{56}) == I64{1})
+        ^_: jet_world_advance(world, I64{1})
+        scheduler_test_require(sync_load(world + I64{56}) == I64{0} && sync_load(world + I64{80}) == I64{0})
+        scheduler_test_require(jet_rt_native_task_join(child, I64{0}, out) == I64{1} && sync_load(out) == mode)
+        mode += I64{1}
+    }
+    jet_rt_world_leave(scope)
+    jet_rt_world_drop(world)
+    scheduler_test_require(jet_rt_scheduler_shutdown() >= I64{0})
+    id: scheduler_control_current() + I64{192}
+    previous: sync_swap(id, I64{1})
+    state: schedule_begin()
+    schedule_run_begin(state)
+    jet_ctx_push_deadline_after_ns(I64{7}, scope)
+    jet_task_sleep_duration_ns_defaulted(I64{100})
+    jet_ctx_pop_deadline(scope)
+    scheduler_test_require(deadline_now_ns() == I64{7} && jet_ctx_deadline_catch(scope))
+    jet_ctx_push_deadline_after_ns(I64{3}, scope)
+    scheduler_test_require(!schedule_block(REPLAY_RECEIVE, I64{2}))
+    scheduler_test_require(!schedule_free(state) && deadline_now_ns() == I64{10})
+    kind: scheduler_msg_join()
+    slot: sync_park_new()
+    scheduler_test_require(scheduler_yield(kind, slot, I64{-1}) != I64{0})
+    sync_park_drop(slot)
+    jet_rt_string_drop(kind)
+    jet_ctx_pop_deadline(scope)
+    scheduler_test_require(jet_ctx_deadline_catch(scope))
+    jet_ctx_push_deadline_after_ns(I64{4}, scope)
+    scheduler_test_require(schedule_block(REPLAY_JOIN, I64{2}) && deadline_now_ns() == I64{14})
+    jet_ctx_pop_deadline(scope)
+    jet_ctx_push_deadline_after_ns(I64{1}, scope)
+    jet_rt_session_shield_enter()
+    jet_task_sleep_duration_ns_defaulted(I64{5})
+    scheduler_test_require(deadline_now_ns() == I64{19} && jet_scheduler_native_propagate() == I64{0})
+    jet_rt_session_shield_leave()
+    scheduler_check_loop_deadline(scheduler_control_current())
+    jet_ctx_pop_deadline(scope)
+    scheduler_test_require(jet_ctx_deadline_catch(scope))
+    schedule_end(state)
+    sync_store(id, previous)
+    jet_rt_free(scope, I64{32}, I64{8})
+}
+
+scheduler_test_replay_deadlines: fn() {
+    frame: jet_rt_alloc(I64{24}, I64{8})
+    ^_: deadline_time_fixed()
+    fixed: sync_swap(time_host_root + I64{40}, I64{1})
+    jet_ctx_push_deadline_after_ns(I64{1}, frame)
+    slot: sync_park_new()
+    sync_park(slot, I64{1000000})
+    sync_park_drop(slot)
+    scheduler_test_require(deadline_wait_budget_ns() == I64{0})
+    jet_ctx_pop_deadline(frame)
+    sync_store(time_host_root + I64{40}, fixed)
+    // A recorded Instant in a different process epoch. Polls must leave
+    // the next program clock sample untouched.
+    events: jet_rt_alloc(REPLAY_EVENT_BYTES * I64{2}, I64{8})
+    root: replay_root_new(events, I64{0})
+    id: scheduler_control_current() + I64{192}
+    previous: sync_swap(id, I64{1})
+    old_turn: replay_turn_code
+    #Raw("the fixture owns the replay log while no other task runs") {
+        replay_root = root
+        replay_turn_code = rt_replay_take_turn_address()
+        replay_mode = REPLAY_RECORD
+    }
+    jet_ctx_push_deadline_at_ns(I64{0}, frame)
+    jet_ctx_pop_deadline(frame)
+    scheduler_test_require(sync_load(root) == I64{1})
+    sync_store(events + I64{16}, I64{1000000})
+    sync_store(events + I64{24}, I64{20})
+    replay_append(I64{1}, REPLAY_CLOCK, I64{1000000}, I64{33})
+    sync_store(root + I64{16}, I64{2})
+    sync_store(root, I64{0})
+    #Raw("publish the two fixture samples") { replay_mode = REPLAY_REPLAY }
+    jet_ctx_push_deadline_at_ns(I64{1000000000000019}, frame)
+    scheduler_test_require(deadline_wait_budget_ns() == I64{0} && jet_deadline_remaining_ms() == I64{0})
+    jet_ctx_pop_deadline(frame)
+    // With no recorded deadline boundary the next clock word belongs
+    // solely to the program, not a second Instant or a scheduler poll.
+    jet_ctx_push_deadline_at_ns(I64{0}, frame)
+    jet_ctx_pop_deadline(frame)
+    scheduler_test_require(sync_load(root) == I64{1} && time_raw_host_monotonic_i64() == I64{1000000000000033})
+    #Raw("release the fixture log before freeing its storage") {
+        replay_mode = REPLAY_OFF
+        replay_turn_code = old_turn
+        replay_root = I64{0}
+    }
+    sync_store(id, previous)
+    jet_rt_free(root, I64{64}, I64{8})
+    jet_rt_free(events, REPLAY_EVENT_BYTES * I64{2}, I64{8})
+    jet_rt_free(frame, I64{24}, I64{8})
 }
 
 #Export(c) jet_rt_scheduler_fixture_run: fn(callbacks: I64) -> I64 {
@@ -453,10 +657,15 @@ scheduler_test_rings: fn() {
     jet_rt_string_drop(reason)
     jet_rt_free(reason, I64{24}, I64{8})
     jet_rt_handle_drop_jet_task_failure(panic_failure)
+    scheduler_test_deadline_clock()
+    scheduler_test_virtual_deadlines(callbacks, meta, log, out)
+    scheduler_test_replay_deadlines()
     // Save/restore two nested deadlines, including exact i64 minimum parsing.
     deadline_save: jet_rt_alloc(I64{32}, I64{8})
-    jet_ctx_push_deadline(deadline_wall_now_ms() + I64{10000}, deadline_save)
+    absolute: deadline_wall_now_ms() + I64{10000}
+    jet_ctx_push_deadline(absolute, deadline_save)
     first: jet_ctx_deadline_ms()
+    scheduler_test_require(first == absolute)
     jet_ctx_push_deadline(first + I64{1000}, deadline_save + I64{16})
     jet_ctx_pop_deadline(deadline_save + I64{16})
     scheduler_test_require(jet_ctx_deadline_ms() == first)
@@ -539,8 +748,8 @@ scheduler_test_rings: fn() {
     jet_rt_free(offsets, I64{16}, I64{8})
     // Every environment released exactly once: the 10000 joined tasks, then
     // the canceled, shielded-sleep, five asleep-in-shield, panicked,
-    // detached, rejected and two group tasks.
-    scheduler_test_require(sync_load(log) == I64{10012})
+    // three World waits, detached, rejected and two group tasks.
+    scheduler_test_require(sync_load(log) == I64{10015})
     // No fiber stays parked, and the 10000 tasks ran on at most the pool's
     // carriers: a waiting task holds no thread of its own.
     stats: jet_rt_alloc(I64{24}, I64{8})

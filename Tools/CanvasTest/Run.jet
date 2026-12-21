@@ -147,6 +147,12 @@ use {
     json: core.encoding.json
     process: core.process
     core.encoding.[Dyn]
+    canvas_driver.[Driver, Failure, alive, at, deadline, driver_close, driver_eval, driver_launch, driver_navigate, fail_with, int, is_null, items, js, keys, obj, short_text, sleep_ms, text, truthy]
+    harness.[CanvasPosted, Ctx, canvas_post, canvas_session, debug_request, url_origin]
+    debug_scenarios.[breakpoint_gestures, debug_compiled_session_round_trip, debug_disconnect_not_live, debug_first_paint, debug_live_session_round_trip, debug_overlay, debug_paused_locals, debug_values_at_breakpoint]
+    edit_scenarios.[collapse_extract_inline, details_editor_refuses_invalid, details_no_dead_controls, details_refusal_paths, exec_wire_reorder, structural_write_inline_expr, structural_write_link, structural_write_palette, structural_write_promote, structural_write_rails, structural_write_rename, structural_write_wire, typed_pin_authoring]
+    doc_scenarios.[node_doc_hover]
+    loop_scenarios.[loop_scenario]
 }
 
 run: fn() {
@@ -2095,22 +2101,6 @@ locals_of: fn(overlay: Dyn) -> [String] {
     locals
 }
 
-// A schema 1 Canvas debug request of `source_id` at `revision`: its text
-// members `texts`, line breakpoints and commands.
-debug_request: fn(revision: String, source_id: String, texts: [{key: String, value: String}], breakpoints: [Int], commands: [String]) -> String {
-    ^fields: [{key: String, value: Dyn}]{{key: "schema_version", value: Dyn.Int(1)}, {key: "revision", value: Dyn.Text(revision.copy())}, {key: "source_id", value: Dyn.Text(source_id.copy())}}
-    loop member in texts {
-        fields.push({key: member.key.copy(), value: Dyn.Text(member.value.copy())})
-    }
-    ^lines: [Dyn]{}
-    loop line in breakpoints { lines.push(Dyn.Int(line)) }
-    fields.push({key: "breakpoints", value: Dyn.Array(lines)})
-    ^said: [Dyn]{}
-    loop command in commands { said.push(Dyn.Text(command.copy())) }
-    fields.push({key: "commands", value: Dyn.Array(said)})
-    js(obj(fields))
-}
-
 // A schema 1 Canvas profile request of main.jet at `revision`: the entry
 // profiled, or `trace` over `from`..`to`, at most `width` marks a lane,
 // with the instructions of the function or line `instructions` names.
@@ -2129,23 +2119,8 @@ profile_request: fn(revision: String, trace: String?, from: Int?, to: Int?, widt
 edit_request: fn(op: String, revision: String, source: String?, client: String{"native-edit"}, undo: Bool{false}) -> String {
     ^fields: [{key: String, value: Dyn}]{{key: "schema_version", value: Dyn.Int(1)}, {key: "op", value: Dyn.Text(op.copy())}, {key: "revision", value: Dyn.Text(revision.copy())}, {key: "client_id", value: Dyn.Text("{client}")}}
     if undo { fields.push({key: "undo_restore", value: Dyn.Bool(true)}) }
-    if source == .Val(text) { fields.push({key: "source", value: Dyn.Text(text.copy())}) }
+    if source == .Val(written) { fields.push({key: "source", value: Dyn.Text(written.copy())}) }
     js(obj(fields))
-}
-
-CanvasPosted: struct {
-    status: Int,
-    body: String,
-    tree: Dyn,
-}
-
-// POST `body` from the Canvas origin with `token` as the Bearer secret; any
-// status, and the body's JSON (Null when it is not JSON).
-canvas_post: fn(url: String, token: String, body: String) -> CanvasPosted Failure! {
-    s: canvas_session([http.Header{name: "Origin", value: url_origin(url)}, http.Header{name: "Authorization", value: "Bearer {token}"}])!
-    response: client.session_post(s, url, body) !! return Err(fail_with("{url} request failed: {err:Debug}"))
-    text: response.text(16777216) !! return Err(fail_with("{url} body is not text: {err:Debug}"))
-    Ok(CanvasPosted{status: response.status(), tree: json.parse(text) !! Dyn.Null, body: text})
 }
 
 CanvasReply: struct {
@@ -2211,14 +2186,6 @@ dev_url: fn(canvas_url: String, path: String) -> String {
     "{url_origin(canvas_url)}{path}?session={url_param(canvas_url, "session")}"
 }
 
-url_origin: fn(url: String) -> String {
-    scheme: url.partition("://")
-    if scheme.sep == "" { return url.copy() }
-    host: scheme.tail.partition("/")
-    if host.sep == "" { return url.copy() }
-    "{scheme.head}://{host.head}"
-}
-
 url_param: fn(url: String, name: String) -> String {
     query: url.partition("?")
     if query.sep == "" { return "" }
@@ -2238,11 +2205,6 @@ authorized_get: fn(url: String) -> Dyn Failure! {
     body: response.text(1048576) !! return Err(fail_with("{url} body is not text: {err:Debug}"))
     tree: json.parse(body) !! return Err(fail_with("{url} body is not JSON: {err:Debug}"))
     Ok(tree)
-}
-
-// A session sending `headers`; a header that is not one field fails.
-canvas_session: fn(headers: [http.Header]) -> client.Session Failure! {
-    Ok(client.session(headers: headers) !! return Err(fail_with("a request header is no header field: {err:Debug}")))
 }
 
 wait_status: fn(url: String) -> Dyn Failure! {

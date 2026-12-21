@@ -117,7 +117,7 @@ REPLAY_INPUT: I64{304}
 // had a byte in time, 0 when the wait ran out.
 REPLAY_INPUT_WAIT: I64{320}
 
-// A cooperative task yield (`task.yield()`).
+// A cooperative task yield (`core.tasks.yield_now()`).
 REPLAY_YIELD: I64{336}
 
 // A virtual-clock sleep under `#Test(reruns:)` (TestSchedule.jet).
@@ -163,8 +163,6 @@ rt_replay_output_verify_address: fn() -> I64 {
 // stopped48 (the first divergence's claim), exited56.
 ^replay_root: I64{0}
 
-^replay_started: I64{0}
-
 replay_event: fn(turn: I64) -> I64 {
     wrapping(sync_load(wrapping(replay_root + I64{8})) + turn * REPLAY_EVENT_BYTES)
 }
@@ -186,12 +184,7 @@ replay_replaying: fn() -> Bool { replay_mode == REPLAY_REPLAY }
 // with the exit step that writes the recording or checks that the replay
 // reached its end (Observe.jet jet_rt_observe_exit).
 replay_start: fn() {
-    if (replay_started != I64{0}) {
-        return
-    }
-    #Raw("the observation start runs on the main thread before any task") {
-        replay_started = I64{1}
-    }
+    if (sync_cas(wrapping(alloc_root + STARTUP_REPLAY_STARTED), I64{0}, I64{1}) != I64{0}) { return }
     record: rt_env_get(env_name_jet_record())
     if (record != I64{0} && rt_text_len(record) != I64{0}) {
         replay_record_start(record)
@@ -224,36 +217,32 @@ replay_record_start: fn(path: I64) {
     }
     root: replay_root_new(events, data_value)
     sync_store(wrapping(root + I64{40}), path)
-    #Raw("the observation start runs on the main thread before any task") {
-        replay_root = root
-        replay_mode = REPLAY_RECORD
-    }
-    observe_exit_install()
+    replay_publish(REPLAY_RECORD, root, I64{0}, I64{0})
 }
 
 // The whole recording, read into one mapping: its header checked, and its
 // events and data sized to fill the file exactly.
 replay_replay_start: fn(path: I64) {
     name: fd_c_path(path)
-    fd: host_sys_open(name, I64{524288}, I64{0})
+    fd: host_sys_call_open(HostSysPath{address: name}, I64{524288}, I64{0}, HOST_SYS_PROGRAM)
     fd_c_path_drop(name, path)
     if (fd < I64{0}) {
         replay_refuse(rt_static_text("replay: cannot open the recording "), path)
         return
     }
-    size: host_sys_lseek(fd, I64{0}, I64{2})
-    ^_: host_sys_lseek(fd, I64{0}, I64{0})
+    size: host_sys_call_lseek(HostSysFd{number: fd}, I64{0}, I64{2}, HOST_SYS_PROGRAM)
+    ^_: host_sys_call_lseek(HostSysFd{number: fd}, I64{0}, I64{0}, HOST_SYS_PROGRAM)
     region: if (size >= REPLAY_HEADER_BYTES) { alloc_map_try(size) } else { I64{0} }
     ^got: I64{0}
     if (region != I64{0}) {
         loop got < size {
-            read: host_sys_read(fd, wrapping(region + got), wrapping(size - got))
+            read: host_sys_call_read(HostSysFd{number: fd}, HostSysBuffer{address: wrapping(region + got), length: wrapping(size - got)}, HOST_SYS_PROGRAM)
             if (read == I64{-4}) { skip }
             if (read <= I64{0}) { break }
             got = wrapping(got + read)
         }
     }
-    ^_: host_sys_close(fd)
+    ^_: host_sys_call_close(HostSysFd{number: fd}, HOST_SYS_PROGRAM)
     whole: region != I64{0} && got == size
     count: if whole { rt_text_word(wrapping(region + I64{16})) } else { I64{-1} }
     bytes: if whole { rt_text_word(wrapping(region + I64{24})) } else { I64{-1} }
@@ -268,28 +257,37 @@ replay_replay_start: fn(path: I64) {
     sync_store(wrapping(root + I64{16}), count)
     sync_store(wrapping(root + I64{32}), bytes)
     jet_rt_string_drop(path)
-    #Raw("the observation start runs on the main thread before any task") {
-        replay_turn_code = rt_replay_take_turn_address()
-        replay_verify_code = rt_replay_output_verify_address()
-        replay_root = root
-        replay_mode = REPLAY_REPLAY
+    replay_publish(REPLAY_REPLAY, root, rt_replay_take_turn_address(), rt_replay_output_verify_address())
+}
+
+// The debugger reads the mode word directly. Install every dependency
+// before enabling its readers; a test schedule can also replace the turn
+// hook between tests, long after process admission has closed.
+priv replay_publish: fn(mode: I64, root: I64, turn: I64, verify: I64) {
+    uses_log: mode == REPLAY_RECORD || mode == REPLAY_REPLAY
+    if uses_log {
+        startup_claim(I64{0})
+        observe_exit_install()
     }
-    observe_exit_install()
+    #Raw("one observation writer or the quiescent test harness installs the log and code words before publishing the debugger-visible mode") {
+        if uses_log {
+            replay_root = root
+            replay_verify_code = verify
+        }
+        if (mode != REPLAY_OFF) { replay_turn_code = turn }
+        replay_mode = mode
+    }
+    if uses_log { startup_release() }
 }
 
 // The reruns of one test (TestSchedule.jet schedule_begin): each sync
 // point is a pause point, and its turn the schedule's.
 replay_schedule_start: fn() {
-    #Raw("the test harness runs one test at a time, with no task of it left") {
-        replay_turn_code = rt_replay_take_turn_address()
-        replay_mode = REPLAY_SCHEDULE
-    }
+    replay_publish(REPLAY_SCHEDULE, I64{0}, rt_replay_take_turn_address(), I64{0})
 }
 
 replay_schedule_end: fn() {
-    #Raw("the test harness runs one test at a time, with no task of it left") {
-        replay_mode = REPLAY_OFF
-    }
+    replay_publish(REPLAY_OFF, I64{0}, I64{0}, I64{0})
 }
 
 // A control's replay id: 1 for a root, 0 for a context that has none.
@@ -679,12 +677,12 @@ replay_write: fn() {
     name: wrapping(header + REPLAY_HEADER_BYTES)
     rt_text_bytes_copy(name, rt_text_data(path), length)
     // O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, owner-only.
-    fd: host_sys_open(name, I64{524865}, I64{384})
+    fd: host_sys_call_open(HostSysPath{address: name}, I64{524865}, I64{384}, HOST_SYS_PROGRAM)
     if (fd >= I64{0}) {
         ^_: host_write_all(fd, header, REPLAY_HEADER_BYTES)
         ^_: host_write_all(fd, replay_event(I64{0}), count * REPLAY_EVENT_BYTES)
         ^_: host_write_all(fd, replay_data(), bytes)
-        ^_: host_sys_close(fd)
+        ^_: host_sys_call_close(HostSysFd{number: fd}, HOST_SYS_PROGRAM)
     }
     alloc_unmap(header, size)
 }

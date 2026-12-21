@@ -5,11 +5,15 @@
 // package and toolchain sections. Human rationale never enters the machine
 // identity key.
 use {
-    jet_pkg_model.[WorkspaceMember, pkg_overlay_sorted_unique]
-    jet_foundation.[Variant]
+    ref_spec: jet_pkg_model.ref_spec
+    foundation: jet_foundation.common
+}
+use {
+    overlay_policy: jet_pkg_model.overlay_policy
+    trust_text
 }
 
-LockRecordKind: enum {
+Kind: enum {
     Package,
     SourceRef,
     WorkspaceMember,
@@ -53,31 +57,31 @@ LockRecordKind: enum {
         }
     }
 
-    parse: fn(raw: String) -> LockRecordKind {
+    parse: fn(raw: String) -> Kind {
         if raw == {
-            "package" -> LockRecordKind.Package
-            "source-ref" -> LockRecordKind.SourceRef
-            "workspace-member" -> LockRecordKind.WorkspaceMember
-            "adapter-output" -> LockRecordKind.AdapterOutput
-            "source-build" -> LockRecordKind.SourceBuild
-            "cache-object" -> LockRecordKind.CacheObject
-            "toolchain" -> LockRecordKind.Toolchain
-            "secret-reference" -> LockRecordKind.SecretReference
-            "service-package" -> LockRecordKind.ServicePackage
-            "image-input" -> LockRecordKind.ImageInput
-            "replacement-overlay" -> LockRecordKind.ReplacementOverlay
-            "package-overlay" -> LockRecordKind.PackageOverlay
-            "flake-composition" -> LockRecordKind.FlakeComposition
-            "flake-unsupported" -> LockRecordKind.FlakeUnsupported
-            "flake-evaluator" -> LockRecordKind.FlakeEvaluator
-            "variant" -> LockRecordKind.Variant
-            else -> LockRecordKind.Future(raw.copy())
+            "package" -> Kind.Package
+            "source-ref" -> Kind.SourceRef
+            "workspace-member" -> Kind.WorkspaceMember
+            "adapter-output" -> Kind.AdapterOutput
+            "source-build" -> Kind.SourceBuild
+            "cache-object" -> Kind.CacheObject
+            "toolchain" -> Kind.Toolchain
+            "secret-reference" -> Kind.SecretReference
+            "service-package" -> Kind.ServicePackage
+            "image-input" -> Kind.ImageInput
+            "replacement-overlay" -> Kind.ReplacementOverlay
+            "package-overlay" -> Kind.PackageOverlay
+            "flake-composition" -> Kind.FlakeComposition
+            "flake-unsupported" -> Kind.FlakeUnsupported
+            "flake-evaluator" -> Kind.FlakeEvaluator
+            "variant" -> Kind.Variant
+            else -> Kind.Future(raw.copy())
         }
     }
 }
 
 LockIdentity: struct {
-    kind: LockRecordKind,
+    kind: Kind,
     key: String,
     exact: String,
     hash: String,
@@ -169,7 +173,7 @@ SemanticLockFile: struct {
     }
 
     // Drop every record of `kind` whose key is `key`.
-    remove_records: fn(^self, kind: LockRecordKind, key: String) {
+    remove_records: fn(^self, kind: Kind, key: String) {
         ^kept: [SemanticRecord]{}
         loop record in self.records {
             if record.identity.kind == kind && record.identity.key == key { skip }
@@ -206,13 +210,13 @@ SemanticLockFile: struct {
     // Record a selected typed variant (E4-JP15). `platform` holds the
     // canonical `PackageVariant::identity_key()`.
     record_selected_variant: fn(^self, package: String, variant_identity: String, hash: String, reason: String) {
-        identity: LockIdentity{kind: LockRecordKind.Variant, key: package.copy(), exact: variant_identity.copy(), hash: hash.copy(), platform: variant_identity.copy()}
+        identity: LockIdentity{kind: Kind.Variant, key: package.copy(), exact: variant_identity.copy(), hash: hash.copy(), platform: variant_identity.copy()}
         ^rationale: LockRationale.empty()
         rationale.owner_package = package.copy()
         rationale.reason = reason.copy()
         rationale.provider = "native"
         rationale.exact_output = variant_identity.copy()
-        self.remove_records(LockRecordKind.Variant, package)
+        self.remove_records(Kind.Variant, package)
         self.records.push(SemanticRecord.new(identity, rationale))
     }
 
@@ -220,15 +224,15 @@ SemanticLockFile: struct {
     locked_variant_domains: fn(self) -> [String] {
         ^domains: [String]{}
         loop record in self.records {
-            if record.identity.kind == LockRecordKind.Variant { domains.push(record.identity.exact.copy()) }
+            if record.identity.kind == Kind.Variant { domains.push(record.identity.exact.copy()) }
         }
-        pkg_overlay_sorted_unique(domains)
+        overlay_policy.pkg_overlay_sorted_unique(domains)
     }
 
     // Record a workspace catalog selection (E4-JP13).
     record_catalog_selection: fn(^self, owner: String, logical_name: String, provider_ref: String, hash: String, platform: String, rationale: String) {
-        identity: LockIdentity{kind: LockRecordKind.Package, key: logical_name.copy(), exact: provider_ref.copy(), hash: hash.copy(), platform: platform.copy()}
-        provider: if trust_text_split_first(provider_ref, TRUST_COLON) == {
+        identity: LockIdentity{kind: Kind.Package, key: logical_name.copy(), exact: provider_ref.copy(), hash: hash.copy(), platform: platform.copy()}
+        provider: if trust_text.split_first(provider_ref, trust_text.TRUST_COLON) == {
             .Val(parts) -> parts.before
             .None -> provider_ref.copy()
         }
@@ -240,7 +244,7 @@ SemanticLockFile: struct {
         why.exact_output = provider_ref.copy()
         why.adapter_id = "workspace.catalog"
         why.update_command = "jet update {logical_name}"
-        self.remove_records(LockRecordKind.Package, logical_name)
+        self.remove_records(Kind.Package, logical_name)
         self.records.push(SemanticRecord.new(identity, why))
     }
 }

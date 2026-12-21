@@ -1137,7 +1137,7 @@ priv build_send: fn(wire: ^BuildWire, bytes: [U8]) -[Net, Time.Wait, State.Repla
         rest: build_slice(bytes, at, bytes.len())
         ^failed: ""
         ^message: ""
-        #Deadline(Duration{ns: remaining}) {
+        _: (#Deadline(Duration{ns: remaining}) {
             if wire.tls == {
                 .Val(stream) -> {
                     if build_tls.write_state(stream.state, rest) == .Err(err) {
@@ -1167,7 +1167,8 @@ priv build_send: fn(wire: ^BuildWire, bytes: [U8]) -[Net, Time.Wait, State.Repla
                     }
                 }
             }
-        }
+            ()
+        }) !! return Err(build_tape_fail(^wire, "timed_out", "timed out"))
         if failed != "" { return Err(build_tape_fail(^wire, failed, message)) }
     }
     if wire.end_ns - rt.clock_mono_ns() <= 0 {
@@ -1203,7 +1204,7 @@ priv build_fill: fn(wire: ^BuildWire) -[Net, Time.Wait, State.Replace]> Int __Bu
     ^count: 0
     ^failed: ""
     ^message: ""
-    #Deadline(Duration{ns: remaining}) {
+    _: (#Deadline(Duration{ns: remaining}) {
         if wire.tls == {
             .Val(stream) -> {
                 if build_tls.read_state_into(stream.state, ^wire.buffer, C_BUILD_READ_BYTES) == {
@@ -1229,7 +1230,8 @@ priv build_fill: fn(wire: ^BuildWire) -[Net, Time.Wait, State.Replace]> Int __Bu
                 }
             }
         }
-    }
+        ()
+    }) !! return Err(build_tape_fail(^wire, "timed_out", "timed out"))
     if failed != "" { return Err(build_tape_fail(^wire, failed, message)) }
     if wire.prove == C_CLIENT_PROVE_CAPTURE {
         wire.taped.extend(wire.buffer.copy())
@@ -3181,23 +3183,19 @@ priv live_fill: fn(live: ^LiveBody) -[Net, State.Replace]> Int HTTPError! {
     wait: Duration{ns: live.read_ns}
     if live.tls == .Val(stream) {
         guard_ns: if live.read_ns > C_BUILD_INT_MAX - 1000000000 { C_BUILD_INT_MAX } else { live.read_ns + 1000000000 }
-        #Deadline(Duration{ns: guard_ns}) {
+        count: (#Deadline(Duration{ns: guard_ns}) {
             if stream.ready(.Read, deadline: wait) == .Err(error) {
                 return Err(live_tls_error(error))
             }
-            if build_tls.read_state_into(stream.state, ^live.buffer, C_BUILD_READ_BYTES) == {
-                .Ok(count) -> return Ok(count)
-                .Err(error) -> return Err(live_tls_error(error))
-            }
-        }
+            build_tls.read_state_into(stream.state, ^live.buffer, C_BUILD_READ_BYTES) !! return Err(live_tls_error(err))
+        }) !! return Err(.Timeout{phase: "transport"})
+        return Ok(count)
     }
     if live.tcp.len() > 0 {
-        #Deadline(wait) {
-            if net_rt.tcp_read_into(live.tcp[0], ^live.buffer, C_BUILD_READ_BYTES) == {
-                .Ok(count) -> return Ok(count)
-                .Err(error) -> return Err(live_error(error))
-            }
-        }
+        count: (#Deadline(wait) {
+            net_rt.tcp_read_into(live.tcp[0], ^live.buffer, C_BUILD_READ_BYTES) !! return Err(live_error(err))
+        }) !! return Err(.Timeout{phase: "transport"})
+        return Ok(count)
     }
     Ok(0)
 }
@@ -4171,7 +4169,7 @@ priv client_h2_pending: fn(link: Shared<H2Link>) -[Net, State.Replace]> Bool {
 priv client_h2_read: fn(link: Shared<H2Link>, slice_ns: Int, buffer: ^[U8]) -[Net, State.Replace]> Int HTTPError! {
     guard: link.guard_read()
     wait: Duration{ns: slice_ns}
-    #Deadline(wait) {
+    _: (#Deadline(wait) {
         if guard.value.tls == .Val(stream) {
             if build_tls.read_state_into(stream.state, ^buffer, C_H2_READ_BYTES) == {
                 .Ok(count) -> return Ok(count)
@@ -4190,7 +4188,8 @@ priv client_h2_read: fn(link: Shared<H2Link>, slice_ns: Int, buffer: ^[U8]) -[Ne
                 }
             }
         }
-    }
+        ()
+    }) !! return Ok(-1)
     Ok(0)
 }
 
@@ -4198,13 +4197,14 @@ priv client_h2_read: fn(link: Shared<H2Link>, slice_ns: Int, buffer: ^[U8]) -[Ne
 priv client_h2_write: fn(link: Shared<H2Link>, bytes: [U8], write_ns: Int) -[Net, State.Replace]> HTTPError? {
     guard: link.guard_read()
     wait: Duration{ns: write_ns}
-    #Deadline(wait) {
+    _: (#Deadline(wait) {
         if guard.value.tls == .Val(stream) {
             if build_tls.write_state(stream.state, bytes) == .Err(error) { return Val(live_tls_error(error)) }
         } else if guard.value.tcp == .Val(stream) {
             if net_rt.tcp_write_all_bytes(stream, bytes) == .Err(error) { return Val(live_error(error)) }
         }
-    }
+        ()
+    }) !! return Val(HTTPError.Timeout{phase: "transport"})
     None
 }
 
@@ -4743,8 +4743,9 @@ priv client_test_h2_serve: fn(listener: build_net.TCPListener) -[Net, Time.Wait]
     ^ended: false
     loop !ended {
         buffer.clear()
-        ^read: 0
-        #Deadline(deadline) { read = stream.read_into(^buffer, C_BUILD_READ_BYTES) !! panic("read: {err:Debug}") }
+        read: (#Deadline(deadline) {
+            stream.read_into(^buffer, C_BUILD_READ_BYTES) !! panic("read: {err:Debug}")
+        }) !! panic("read timed out")
         if read == 0 { panic("the client closed before its request ended") }
         input.extend(buffer.copy())
         loop !ended && at + 9 <= input.len() {
@@ -4768,7 +4769,9 @@ priv client_test_h2_serve: fn(listener: build_net.TCPListener) -[Net, Time.Wait]
     h2.h2_frame(^reply, h2.H2_DATA, h2.H2_END_STREAM, 1, "sent".bytes())
     ^sent: 0
     loop sent < reply.len() {
-        #Deadline(deadline) { sent += stream.write_some(reply.slice(sent, reply.len())) !! panic("write: {err:Debug}") }
+        sent += (#Deadline(deadline) {
+            stream.write_some(reply.slice(sent, reply.len())) !! panic("write: {err:Debug}")
+        }) !! panic("write timed out")
     }
     "{request_text}{String.from_bytes(body) !! panic("core.http.client.client_test_h2_serve: Core-built text is not UTF-8")}"
 }
@@ -4808,8 +4811,9 @@ priv client_test_h2_frame: fn(stream: ^TCPStream, input: ^[U8], at: ^Int) -[Net,
             }
         }
         ^buffer: [U8]{}
-        ^read: 0
-        #Deadline(Duration{ns: 10000000000}) { read = stream.read_into(^buffer, C_BUILD_READ_BYTES) !! panic("read: {err:Debug}") }
+        read: (#Deadline(Duration{ns: 10000000000}) {
+            stream.read_into(^buffer, C_BUILD_READ_BYTES) !! panic("read: {err:Debug}")
+        }) !! panic("read timed out")
         if read == 0 { panic("the client closed the connection") }
         input.extend(buffer)
     }
@@ -4820,7 +4824,9 @@ priv client_test_h2_accept: fn(listener: build_net.TCPListener) -[Net, Time.Wait
     ^stream: build_net.tcp_accept(listener) !! panic("accept: {err:Debug}")
     ^settings: [U8]{}
     h2.h2_frame(^settings, h2.H2_SETTINGS, 0, 0, [U8]{})
-    #Deadline(Duration{ns: 10000000000}) { stream.write_bytes(settings) !! panic("write: {err:Debug}") }
+    _: (#Deadline(Duration{ns: 10000000000}) {
+        stream.write_bytes(settings) !! panic("write: {err:Debug}")
+    }) !! panic("write timed out")
     stream
 }
 
@@ -4838,7 +4844,9 @@ priv client_test_h2_answer: fn(stream: ^TCPStream, id: Int, block: [U8], body: S
     ^out: [U8]{}
     h2.h2_frame(^out, h2.H2_HEADERS, h2.H2_END_HEADERS, id, block)
     h2.h2_frame(^out, h2.H2_DATA, h2.H2_END_STREAM, id, body.bytes())
-    #Deadline(Duration{ns: 10000000000}) { stream.write_bytes(out) !! panic("write: {err:Debug}") }
+    (#Deadline(Duration{ns: 10000000000}) {
+        stream.write_bytes(out) !! panic("write: {err:Debug}")
+    }) !! panic("write timed out")
 }
 
 // A fake HTTP/2 server for the test below: on one connection it answers a
@@ -4953,7 +4961,7 @@ priv client_test_h2_closed: fn(stream: ^TCPStream) -[Net, Time.Wait]> Bool {
     ^buffer: [U8]{}
     loop {
         buffer.clear()
-        #Deadline(Duration{ns: 10000000000}) {
+        _: (#Deadline(Duration{ns: 10000000000}) {
             if stream.read_into(^buffer, C_BUILD_READ_BYTES) == {
                 .Ok(count) -> { if count == 0 { return true } }
                 .Err(error) -> {
@@ -4961,7 +4969,8 @@ priv client_test_h2_closed: fn(stream: ^TCPStream) -[Net, Time.Wait]> Bool {
                     return true
                 }
             }
-        }
+            ()
+        }) !! return false
     }
 }
 
@@ -4974,9 +4983,9 @@ priv client_test_h2_flood: fn(stream: ^TCPStream, id: Int, count: Int) -[Net, Ti
     h2.h2_frame(^frame, h2.H2_DATA, 0, id, chunk)
     ^sent: 0
     loop sent < count {
-        #Deadline(Duration{ns: 10000000000}) {
-            if stream.write_bytes(frame) == .Err(_) { return sent }
-        }
+        _: (#Deadline(Duration{ns: 10000000000}) {
+            stream.write_bytes(frame) !! return sent
+        }) !! return sent
         sent += 1
     }
     sent
@@ -4992,11 +5001,15 @@ priv client_test_h2_flood_serve: fn(listener: build_net.TCPListener) -[Net, Time
     ok: h2.hpack_encode([h2.H2Header]{h2.H2Header{name: ":status", value: "200"}})
     ^heads: [U8]{}
     h2.h2_frame(^heads, h2.H2_HEADERS, h2.H2_END_HEADERS, client_test_h2_request(^stream, ^input, ^at), ok)
-    #Deadline(Duration{ns: 10000000000}) { stream.write_bytes(heads) !! panic("write: {err:Debug}") }
+    _: (#Deadline(Duration{ns: 10000000000}) {
+        stream.write_bytes(heads) !! panic("write: {err:Debug}")
+    }) !! panic("write timed out")
     heads.clear()
     second: client_test_h2_request(^stream, ^input, ^at)
     h2.h2_frame(^heads, h2.H2_HEADERS, h2.H2_END_HEADERS, second, ok)
-    #Deadline(Duration{ns: 10000000000}) { stream.write_bytes(heads) !! panic("write: {err:Debug}") }
+    _: (#Deadline(Duration{ns: 10000000000}) {
+        stream.write_bytes(heads) !! panic("write: {err:Debug}")
+    }) !! panic("write timed out")
     _: client_test_h2_flood(^stream, second, 64)
     closed: client_test_h2_closed(^stream)
     closed
@@ -5031,11 +5044,15 @@ priv client_test_h2_overrun_serve: fn(listener: build_net.TCPListener) -[Net, Ti
     id: client_test_h2_request(^stream, ^input, ^at)
     ^head: [U8]{}
     h2.h2_frame(^head, h2.H2_HEADERS, h2.H2_END_HEADERS, id, h2.hpack_encode([h2.H2Header]{h2.H2Header{name: ":status", value: "200"}}))
-    #Deadline(Duration{ns: 10000000000}) { stream.write_bytes(head) !! panic("write: {err:Debug}") }
+    _: (#Deadline(Duration{ns: 10000000000}) {
+        stream.write_bytes(head) !! panic("write: {err:Debug}")
+    }) !! panic("write timed out")
     sent: client_test_h2_flood(^stream, id, 1024)
     ^last: [U8]{}
     h2.h2_frame(^last, h2.H2_DATA, 0, id, "x".bytes())
-    #Deadline(Duration{ns: 10000000000}) { stream.write_bytes(last) !! panic("write: {err:Debug}") }
+    _: (#Deadline(Duration{ns: 10000000000}) {
+        stream.write_bytes(last) !! panic("write: {err:Debug}")
+    }) !! panic("write timed out")
     loop {
         frame: client_test_h2_frame(^stream, ^input, ^at)
         if frame.kind == h2.H2_RST_STREAM && frame.id == id { break }
@@ -5244,8 +5261,9 @@ priv client_test_read: fn(stream: ^TCPStream, input: ^[U8], until_x: Int) -[Net,
         end: client_test_head_end(input)
         if until_x > 0 && end > 0 && client_test_count(input.slice(end, input.len()), 120) >= until_x { return false }
         ^buffer: [U8]{}
-        ^read: 0
-        #Deadline(Duration{ns: 10000000000}) { read = stream.read_into(^buffer, C_BUILD_READ_BYTES) !! panic("read: {err:Debug}") }
+        read: (#Deadline(Duration{ns: 10000000000}) {
+            stream.read_into(^buffer, C_BUILD_READ_BYTES) !! panic("read: {err:Debug}")
+        }) !! panic("read timed out")
         if read == 0 { panic("the client closed before its request ended") }
         input.extend(buffer)
     }
@@ -5264,7 +5282,9 @@ priv client_test_seen: fn(input: [U8]) -> String {
 
 // Answers on `stream` and closes it.
 priv client_test_reply: fn(stream: ^TCPStream, head: String, body: String) -[Net, Time.Wait]> {
-    #Deadline(Duration{ns: 10000000000}) { stream.write_bytes("{head}\r\nContent-Length: {body.len()}\r\nConnection: close\r\n\r\n{body}".bytes()) !! panic("write: {err:Debug}") }
+    _: (#Deadline(Duration{ns: 10000000000}) {
+        stream.write_bytes("{head}\r\nContent-Length: {body.len()}\r\nConnection: close\r\n\r\n{body}".bytes()) !! panic("write: {err:Debug}")
+    }) !! panic("write timed out")
     client_close_tcp(stream)
 }
 

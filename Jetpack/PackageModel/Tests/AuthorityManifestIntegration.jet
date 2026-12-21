@@ -1,21 +1,17 @@
 // Authority manifest source and predicate claims.
 // Reuses actual PackageModel parser/policy; no fake parser, bridge, or new production API.
 use {
-    jet_foundation.[Diagnostic, Span, policy_key_name]
-    jet_pkg_model.[
-        ClaimsGrade,
-        EffectBudgetWitness,
-        Manifest,
-        PackageEffects,
-        PackageFacts,
-        PackagePolicy,
-        ProvenanceRequirement,
-        pkg_effect_enforce,
-    ]
+    foundation: jet_foundation.common
+    shared4: jet_pkg_model.shared4
+}
+use {
+    authority: jet_pkg_model.authority
+    effect_budget: jet_pkg_model.effect_budget
+    policy: jet_foundation.policy
 }
 
-s1_authority_manifest_error: fn(text: String) -> Diagnostic {
-    if Manifest.parse("package.jet", text) == {
+s1_authority_manifest_error: fn(text: String) -> foundation.Diagnostic {
+    if shared4.Manifest.parse("package.jet", text) == {
         .Err(error) -> error.diagnostic
         .Ok(_) -> panic("malformed package must fail")
     }
@@ -32,7 +28,7 @@ s1_authority_manifest_error: fn(text: String) -> Diagnostic {
 }
 
 #Test("authority allow takes a scoped grant as jet run --allow does") {
-    facts: PackageFacts.parse("name: \"demo\"\nversion: \"0.1.0\"\nauthority: {{ allow: [IO, FS.Read(\"data/\"), Net(\"api.example.com\")], deny: [FS.Read(\"data/private/\"), Mem.Alloc(above: 65536)] }}\n", "package.jet") !! panic("scoped allow parses")
+    facts: shared4.PackageFacts.parse("name: \"demo\"\nversion: \"0.1.0\"\nauthority: {{ allow: [IO, FS.Read(\"data/\"), Net(\"api.example.com\")], deny: [FS.Read(\"data/private/\"), Mem.Alloc(above: 65536)] }}\n", "package.jet") !! panic("scoped allow parses")
     assert_eq(facts.effects_allow, Val([String]{"IO", "FS.Read(\"data/\")", "Net(\"api.example.com\")"}))
     assert_eq(facts.effects_deny, Val([String]{"FS.Read(\"data/private/\")", "Mem.Alloc(above: 65536)"}))
     unquoted: s1_authority_manifest_error("name: \"demo\"\nversion: \"0.1.0\"\nauthority: {{ allow: [FS.Read(data)] }}\n")
@@ -48,9 +44,9 @@ s1_authority_manifest_error: fn(text: String) -> Diagnostic {
 // its byte bound, a plain `Mem.Alloc` stays plain, and a bound that is no
 // positive byte count is refused.
 #Test("manifest_deny_mem_alloc_bound") {
-    bounded: PackageFacts.parse("name: \"demo\"\nversion: \"0.1.0\"\nauthority: {{ deny: [Mem.Alloc(above: 65536)] }}\n", "package.jet") !! panic("a bounded memory denial parses")
+    bounded: shared4.PackageFacts.parse("name: \"demo\"\nversion: \"0.1.0\"\nauthority: {{ deny: [Mem.Alloc(above: 65536)] }}\n", "package.jet") !! panic("a bounded memory denial parses")
     assert_eq(bounded.effects_deny, Val([String]{"Mem.Alloc(above: 65536)"}))
-    plain: PackageFacts.parse("name: \"demo\"\nversion: \"0.1.0\"\nauthority: {{ deny: [Mem.Alloc] }}\n", "package.jet") !! panic("a plain memory denial parses")
+    plain: shared4.PackageFacts.parse("name: \"demo\"\nversion: \"0.1.0\"\nauthority: {{ deny: [Mem.Alloc] }}\n", "package.jet") !! panic("a plain memory denial parses")
     assert_eq(plain.effects_deny, Val([String]{"Mem.Alloc"}))
     loop bad in [String]{"Mem.Alloc(above: 0)", "Mem.Alloc(above: big)", "Mem.Alloc(below: 64)"} {
         diagnostic: s1_authority_manifest_error("name: \"demo\"\nversion: \"0.1.0\"\nauthority: {{ deny: [{bad}] }}\n")
@@ -66,7 +62,7 @@ s1_authority_manifest_error: fn(text: String) -> Diagnostic {
         assert(diagnostic.why.contains("`{right}` is deny-only"), diagnostic.why)
         assert(diagnostic.why.contains("delete it from `authority.allow`"), diagnostic.why)
     }
-    facts: PackageFacts.parse("name: \"demo\"\nversion: \"0.1.0\"\nauthority: {{ allow: [IO], deny: [Mem.Alloc, Panic, Time.Wait, Raw] }}\n", "package.jet") !! panic("deny-only rights parse in deny")
+    facts: shared4.PackageFacts.parse("name: \"demo\"\nversion: \"0.1.0\"\nauthority: {{ allow: [IO], deny: [Mem.Alloc, Panic, Time.Wait, Raw] }}\n", "package.jet") !! panic("deny-only rights parse in deny")
     assert_eq(facts.effects_deny, Val([String]{"Mem.Alloc", "Panic", "Time.Wait", "Raw"}))
 }
 
@@ -81,12 +77,12 @@ s1_authority_manifest_error: fn(text: String) -> Diagnostic {
 }
 
 #Test("policy_keeps_unsafe_mode_and_package_floors") {
-    facts: PackageFacts.parse("\nname: \"demo\"\nversion: \"0.1.0\"\npolicy: {{ raw: .Deny, explicit_units: true }}\nauthority: {{ deny: [Mem.Alloc] }}\n", "package.jet") !! panic("policy floors")
+    facts: shared4.PackageFacts.parse("\nname: \"demo\"\nversion: \"0.1.0\"\npolicy: {{ raw: .Deny, explicit_units: true }}\nauthority: {{ deny: [Mem.Alloc] }}\n", "package.jet") !! panic("policy floors")
     // `unsafe:` is a package-only field: `.Deny` is an empty path list beside
     // the source policy declarations, never one of them.
     assert_eq(facts.policy.unsafe_paths, Val([String]{}))
     ^keys: [String]{}
-    loop declaration in facts.policy.declarations { keys.push(policy_key_name(declaration.key)) }
+    loop declaration in facts.policy.declarations { keys.push(policy.key_name2(declaration.key)) }
     assert_eq(keys, [String]{"explicit_units"})
     assert_eq(facts.authority.deny, Val([String]{"Mem.Alloc"}))
     assert_eq(facts.authority.trust, None)
@@ -110,9 +106,9 @@ s1_authority_manifest_error: fn(text: String) -> Diagnostic {
 }
 
 #Test("e1220_keeps_dependency_and_effect_provenance_after_key_move") {
-    manifest: PackageFacts.parse("name: \"demo\"\nversion: \"0.1.0\"\nauthority: {{ allow: [FS] }}\n", "package.jet") !! panic("authority holds")
-    entries: [PackageEffects]{PackageEffects{name: "netdep", effects: [String]{"Net"}, effect_chains: [String:[String]]{}, effect_witnesses: [String:EffectBudgetWitness]{}, panic_sites: [String]{}, boundary_span: Val(Span{start: 4, end: 12})}}
-    diagnostics: pkg_effect_enforce(entries, manifest)
+    manifest: shared4.PackageFacts.parse("name: \"demo\"\nversion: \"0.1.0\"\nauthority: {{ allow: [FS] }}\n", "package.jet") !! panic("authority holds")
+    entries: [effect_budget.PackageEffects]{effect_budget.PackageEffects{name: "netdep", effects: [String]{"Net"}, effect_chains: [String:[String]]{}, effect_witnesses: [String:effect_budget.Witness]{}, panic_sites: [String]{}, boundary_span: Val(foundation.Span{start: 4, end: 12})}}
+    diagnostics: effect_budget.pkg_effect_enforce(entries, manifest)
     assert_eq(diagnostics.len(), 1)
     diagnostic: diagnostics[0]
     assert_eq(diagnostic.code, "E1220")
@@ -125,21 +121,21 @@ s1_authority_manifest_error: fn(text: String) -> Diagnostic {
 }
 
 #Test("i9_parser_reads_one_authority_block") {
-    facts: PackageFacts.parse("\nname: \"authority_tiers\"\nversion: \"0.1.0\"\nauthority: {{\n    allow: [IO], deny: [Exec],\n    grants: {{ \"image-codec\": [FS.Read] }},\n    trust: {{ default: prompt, ci: {{ prompt: deny }}, services: {{ stripe: allow }}, require: none }},\n    providers: {{ nix: {{ registry: \"nixpkgs\", deny: [\"openssl-1.0\"] }} }},\n}}\n", "package.jet") !! panic("authority")
+    facts: shared4.PackageFacts.parse("\nname: \"authority_tiers\"\nversion: \"0.1.0\"\nauthority: {{\n    allow: [IO], deny: [Exec],\n    grants: {{ \"image-codec\": [FS.Read] }},\n    trust: {{ default: prompt, ci: {{ prompt: deny }}, services: {{ stripe: allow }}, require: none }},\n    providers: {{ nix: {{ registry: \"nixpkgs\", deny: [\"openssl-1.0\"] }} }},\n}}\n", "package.jet") !! panic("authority")
     assert_eq(facts.authority.allow, Val([String]{"IO"}))
     assert_eq(facts.authority.grants.len(), 1)
-    ^requirement: ProvenanceRequirement?{None}
+    ^requirement: authority.ProvenanceRequirement?{None}
     if facts.authority.trust == {
         .Val(trust) -> { requirement = trust.require.copy() }
         .None -> {}
     }
     // Actual PackageModel enum: no requirement is Jet Unrequired (Authority.jet43).
-    assert_eq(requirement, Val(ProvenanceRequirement.Unrequired))
+    assert_eq(requirement, Val(authority.ProvenanceRequirement.Unrequired))
     assert_eq(facts.authority.providers.len(), 1)
 }
 
 #Test("package_guarantees_are_tighten_only") {
-    ^weak: PackagePolicy.default()
+    ^weak: shared4.PackagePolicy.default()
     weak.contain.push("libxml")
     ^strong: weak.copy()
     strong.contain.push("libz")
@@ -155,23 +151,23 @@ s1_authority_manifest_error: fn(text: String) -> Diagnostic {
 }
 
 #Test("a member inherits or raises its root's claims floor and never lowers it") {
-    ^root: PackagePolicy.default()
-    root.claims_min = Val(ClaimsGrade.Examples(2))
-    unset: PackagePolicy.default()
-    ^raised: PackagePolicy.default()
-    raised.claims_min = Val(ClaimsGrade.Proved)
-    ^lowered: PackagePolicy.default()
-    lowered.claims_min = Val(ClaimsGrade.Examples(1))
+    ^root: shared4.PackagePolicy.default()
+    root.claims_min = Val(shared4.ClaimsGrade.Examples(2))
+    unset: shared4.PackagePolicy.default()
+    ^raised: shared4.PackagePolicy.default()
+    raised.claims_min = Val(shared4.ClaimsGrade.Proved)
+    ^lowered: shared4.PackagePolicy.default()
+    lowered.claims_min = Val(shared4.ClaimsGrade.Examples(1))
     inherited: if root.member_claims_floor(unset) == {
         .Ok(found) -> found
         .Err(error) -> panic("an unset member inherits: {error.message}")
     }
-    assert_eq(inherited, Val(ClaimsGrade.Examples(2)))
+    assert_eq(inherited, Val(shared4.ClaimsGrade.Examples(2)))
     tightened: if root.member_claims_floor(raised) == {
         .Ok(found) -> found
         .Err(error) -> panic("a member may raise the floor: {error.message}")
     }
-    assert_eq(tightened, Val(ClaimsGrade.Proved))
+    assert_eq(tightened, Val(shared4.ClaimsGrade.Proved))
     if root.member_claims_floor(lowered) == {
         .Err(error) -> {
             assert(error.message.contains("cannot weaken from `examples(2)` to `examples(1)`"))
@@ -183,19 +179,19 @@ s1_authority_manifest_error: fn(text: String) -> Diagnostic {
         .Ok(found) -> found
         .Err(error) -> panic("no root floor: {error.message}")
     }
-    assert_eq(own, Val(ClaimsGrade.Examples(1)))
+    assert_eq(own, Val(shared4.ClaimsGrade.Examples(1)))
 }
 
 #Test("multiline authority accepts a memory bound only in deny") {
     ok_src: "name: \"mem_bound\"\nversion: \"0.1.0\"\nauthority: {{\n    deny: [Mem.Alloc(above: 65536)]\n}}\n"
-    if PackageFacts.parse(ok_src, "package.jet") == {
+    if shared4.PackageFacts.parse(ok_src, "package.jet") == {
         .Ok(facts) -> {
             assert_eq(facts.effects_deny, Val([String]{"Mem.Alloc(above: 65536)"}))
         }
         .Err(err) -> assert(false, "deny: [Mem.Alloc(above: 65536)] must parse: {err.message()}")
     }
     bad_src: "name: \"mem_bound_bad\"\nversion: \"0.1.0\"\nauthority: {{\n    allow: [Mem.Alloc(above: 65536)]\n}}\n"
-    if PackageFacts.parse(bad_src, "package.jet") == {
+    if shared4.PackageFacts.parse(bad_src, "package.jet") == {
         .Ok(_) -> assert(false, "allow: [Mem.Alloc(above: 65536)] must be refused")
         .Err(err) -> assert(err.message().contains("authority.deny"), err.message())
     }

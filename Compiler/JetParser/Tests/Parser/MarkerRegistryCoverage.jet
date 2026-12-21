@@ -1,21 +1,26 @@
 // The catalog-wide matrix lives in Tests/Guards/MarkerCoverage.
 use {
-    jet_foundation.[PolicyKey, PolicyScope, RuleSite, ast_name_text]
-    jet_sema.[sema_marker_rules_applications]
+    statements: jet_foundation.statements
+    shared3: jet_sema.shared3
+}
+use {
+    items: jet_foundation.items
+    names: jet_foundation.names
+    support
 }
 
 #Test("shadowed_task_and_off_keep_their_declared_sites") {
     source: "run: fn() {{\n    a: #Off(1) 2\n    b: #Task(1) 2\n    #Task(.Group) {{ print(\"ok\") }}\n    g: #Task(.Group) {{ 1 }}\n    #On(.Deep) #Off(1) work()\n}}\nOff: struct {{\n    n: Int,\n    impl Marker {{ sites: [.Expression] }}\n}}\nTask: struct {{\n    mode: Value,\n    impl Marker {{ sites: [.Expression, .Block] }}\n}}\n"
-    parsed: parser_test_parsed(source)
+    parsed: support.parser_test_parsed(source)
     ^off_values: 0
     ^task_values: 0
     ^task_blocks: 0
-    loop application in sema_marker_rules_applications(parsed.names, parsed.program) {
+    loop application in shared3.applications2(parsed.names, parsed.program) {
         if application.target == None { skip }
-        name: ast_name_text(parsed.names, application.marker.name)
-        if name == "Off" && application.site == Val(RuleSite.Expression) { off_values += 1 }
-        if name == "Task" && application.site == Val(RuleSite.Expression) { task_values += 1 }
-        if name == "Task" && application.site == Val(RuleSite.Block) { task_blocks += 1 }
+        name: names.ast_name_text(parsed.names, application.marker.name)
+        if name == "Off" && application.site == Val(items.RuleSite.Expression) { off_values += 1 }
+        if name == "Task" && application.site == Val(items.RuleSite.Expression) { task_values += 1 }
+        if name == "Task" && application.site == Val(items.RuleSite.Block) { task_blocks += 1 }
     }
     assert_eq(off_values, 2)
     assert_eq(task_values, 1)
@@ -24,22 +29,22 @@ use {
 
 #Test("value_block_policies_follow_marker_resolution") {
     source: "run: fn() {{\n    a: #Policy(explicit_units) {{ 1 }}\n    b: #Runtime(.NoEager) {{ 2 }}\n}}\n"
-    builtin: parser_test_parsed(source)
+    builtin: support.parser_test_parsed(source)
     declarations: builtin.program.policy_declarations
     assert_eq(declarations.len(), 2)
-    assert_eq(declarations[0].key, PolicyKey.ExplicitUnits)
-    assert_eq(declarations[1].key, PolicyKey.Runtime)
+    assert_eq(declarations[0].key, statements.PolicyKey.ExplicitUnits)
+    assert_eq(declarations[1].key, statements.PolicyKey.Runtime)
     loop declaration in declarations {
-        assert_eq(declaration.scope, PolicyScope.Block)
+        assert_eq(declaration.scope, statements.PolicyScope.Block)
         assert(declaration.target != None, "a block policy needs its value target")
     }
 
-    shadowed: parser_test_parsed("{source}Policy: struct {{\n    mode: Value,\n    impl Marker {{ sites: [.Block] }}\n}}\nRuntime: struct {{\n    mode: Value,\n    impl Marker {{ sites: [.Block] }}\n}}\n")
+    shadowed: support.parser_test_parsed("{source}Policy: struct {{\n    mode: Value,\n    impl Marker {{ sites: [.Block] }}\n}}\nRuntime: struct {{\n    mode: Value,\n    impl Marker {{ sites: [.Block] }}\n}}\n")
     assert(shadowed.program.policy_declarations.is_empty(), "local markers must not change compiler policy")
     ^blocks: [String]{}
-    loop application in sema_marker_rules_applications(shadowed.names, shadowed.program) {
-        if application.site == Val(RuleSite.Block) && application.target != None {
-            blocks.push(ast_name_text(shadowed.names, application.marker.name))
+    loop application in shared3.applications2(shadowed.names, shadowed.program) {
+        if application.site == Val(items.RuleSite.Block) && application.target != None {
+            blocks.push(names.ast_name_text(shadowed.names, application.marker.name))
         }
     }
     assert_eq(blocks.join(", "), "Policy, Runtime")

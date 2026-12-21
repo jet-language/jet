@@ -4,9 +4,16 @@
 // server reads only its result: diagnostics, the checked modules, and the
 // semantic index over them.
 use {
-    jet_foundation.[Interner, interner, Diagnostic, DiagnosticFixApplicability, NameLedger, Span, TextEdit]
-    jet_driver.[JetDriverDocModule, JetDriverSourceDocument, JetDriverToolStageItem]
-    jet_semindex.[SemDeclared, SemIndex, SemSymbol]
+    foundation: jet_foundation.common
+    shared4: jet_driver.shared4
+    declared: jet_semindex.declared
+}
+use {
+    names_mod: jet_foundation.names_mod
+    semindex: jet_semindex.shared
+    source_documents: jet_driver.source_documents
+    tool_stages: jet_driver.tool_stages
+    types: jet_semindex.types
 }
 
 // One check of an entry with the open documents overlaid. `index` and
@@ -30,20 +37,20 @@ use {
 // `toolchain_mismatch` says the workspace selects another toolchain than
 // the server's: `diagnostics` hold the one diagnostic naming both, and
 // nothing was checked.
-LSPChecked: struct {
-    diagnostics: [Diagnostic],
-    modules: [JetDriverDocModule],
-    name_ledger: NameLedger?{None},
-    index: SemIndex?,
-    symbols: [SemSymbol],
-    producer: LSPProducer?{None},
-    choices: [LSPChoice]{[LSPChoice]{}},
+Checked: struct {
+    diagnostics: [foundation.Diagnostic],
+    modules: [shared4.DocModule],
+    name_ledger: names_mod.NameLedger?{None},
+    index: types.SemIndex?,
+    symbols: [semindex.SemSymbol],
+    producer: Producer?{None},
+    choices: [Choice]{[Choice]{}},
     reports: [String]{[String]{}},
-    declared: [SemDeclared]{[SemDeclared]{}},
-    declared_files: [LSPDeclaredFile]{[LSPDeclaredFile]{}},
-    markers_file: LSPDeclaredFile?{None},
-    marker_sources: [LSPDeclaredFile]{[LSPDeclaredFile]{}},
-    interner: Interner{interner()},
+    declared: [declared.SemDeclared]{[declared.SemDeclared]{}},
+    declared_files: [DeclaredFile]{[DeclaredFile]{}},
+    markers_file: DeclaredFile?{None},
+    marker_sources: [DeclaredFile]{[DeclaredFile]{}},
+    interner: foundation.Interner{foundation.interner()},
     toolchain_mismatch: Bool{false},
     // True when this check ran diagnostics-only (without Doc/SemIndex/symbols);
     // semantic requests hydrate it on demand via `LSPChecker.check`.
@@ -58,7 +65,7 @@ LSPChecked: struct {
 // A Core source file `declared` rows were read from: the module it holds,
 // its path, and its text, which those rows' spans index. Core read from a
 // toolchain tree has a file; the Core built into jet has none.
-LSPDeclaredFile: struct {
+DeclaredFile: struct {
     module_name: String,
     path: String,
     source: String,
@@ -71,7 +78,7 @@ LSPDeclaredFile: struct {
 // made it), the handoffs of the `Compiler` value that led there, root
 // first, the `Meta` effect it was made under and the dependency whose
 // consent it used.
-LSPProducer: struct {
+Producer: struct {
     name: String,
     identity: String,
     made_by: String,
@@ -83,7 +90,7 @@ LSPProducer: struct {
 // An automatic choice the compiler made in the checked module at
 // `module_path`, at its 1-based `line`: its kind and what was chosen with
 // its reason.
-LSPChoice: struct {
+Choice: struct {
     module_path: String,
     line: Int,
     kind: String,
@@ -98,43 +105,43 @@ LSPChoice: struct {
 // open documents overlaid: the answer rows of the call on each of `bodies`,
 // in call order. `sources` gives the saved `.jet` files below a workspace
 // folder, in path order.
-LSPChecker: trait {
-    check: fn(self, entry: String, overlays: [JetDriverSourceDocument]) -[FS, Env, Exec, IO, Time, Net, FFI, Rand, State, Context.Read]> LSPChecked,
-    check_diagnostics: fn(self, entry: String, overlays: [JetDriverSourceDocument]) -[FS, Env, Exec, IO, Time, Net, FFI, Rand, State, Context.Read]> LSPChecked {
+Checker: trait {
+    check: fn(self, entry: String, overlays: [source_documents.SourceDocument]) -[FS, Env, Exec, IO, Time, Net, FFI, Rand, State, Context.Read]> Checked,
+    check_diagnostics: fn(self, entry: String, overlays: [source_documents.SourceDocument]) -[FS, Env, Exec, IO, Time, Net, FFI, Rand, State, Context.Read]> Checked {
         self.check(entry, overlays)
     }
-    stage: fn(self, entry: String, overlays: ^^[JetDriverSourceDocument], stage: String, bodies: [Span], program: ^^String) -[FS, Env, Exec, IO, Time, Net, FFI, Rand, State, Context.Read]> [[JetDriverToolStageItem]],
-    sources: fn(self, root: String) -[FS]> [JetDriverSourceDocument],
+    stage: fn(self, entry: String, overlays: ^^[source_documents.SourceDocument], stage: String, bodies: [foundation.Span], program: ^^String) -[FS, Env, Exec, IO, Time, Net, FFI, Rand, State, Context.Read]> [[tool_stages.ToolStageItem]],
+    sources: fn(self, root: String) -[FS]> [source_documents.SourceDocument],
 }
 
 // A quick fix a diagnostic offers: its primary edit, then each alternative.
 // `edits` are the primary fix's other edits, applied with it.
-LSPFix: struct {
+Fix: struct {
     title: String,
-    edit: TextEdit,
-    applicability: DiagnosticFixApplicability,
+    edit: foundation.TextEdit,
+    applicability: foundation.FixApplicability,
     safety: DiagnosticFixSafety,
-    edits: [TextEdit]{[TextEdit]{}},
+    edits: [foundation.TextEdit]{[foundation.TextEdit]{}},
 }
 
 // A fix whose edits reach another file than the diagnostic's own, or that
 // sema left pending, is no code action: an action edits the one document.
-lsp_fixes_from_diagnostics: fn(diagnostics: ^^[Diagnostic]) -> [LSPFix] {
-    ^fixes: [LSPFix]{}
+fixes_from_diagnostics: fn(diagnostics: ^^[foundation.Diagnostic]) -> [Fix] {
+    ^fixes: [Fix]{}
     loop diagnostic in diagnostics.move() {
         applicability: diagnostic.applicability ?? skip
         safety: diagnostic.safety ?? skip
-        if diagnostic.fix_calls == None && lsp_fix_in_document(diagnostic) {
+        if diagnostic.fix_calls == None && fix_in_document(diagnostic) {
             if diagnostic.edit.move() == .Val(edit) {
-                ^own: [TextEdit]{}
-                loop other in diagnostic.fix_edits.move() { own.push(lsp_fix_unnamed(^^other)) }
-                fixes.push(LSPFix{title: diagnostic.fix.copy(), edit: lsp_fix_unnamed(^^edit), applicability: applicability, safety: safety, edits: own.move()})
+                ^own: [foundation.TextEdit]{}
+                loop other in diagnostic.fix_edits.move() { own.push(fix_unnamed(^^other)) }
+                fixes.push(Fix{title: diagnostic.fix.copy(), edit: fix_unnamed(^^edit), applicability: applicability, safety: safety, edits: own.move()})
             }
         }
         if diagnostic.structured == .Val(structured) {
             if structured == .SuggestedEdits(alternatives) {
                 loop edit in alternatives {
-                    fixes.push(LSPFix{title: diagnostic.fix.copy(), edit: edit, applicability: applicability, safety: safety})
+                    fixes.push(Fix{title: diagnostic.fix.copy(), edit: edit, applicability: applicability, safety: safety})
                 }
             }
         }
@@ -143,29 +150,29 @@ lsp_fixes_from_diagnostics: fn(diagnostics: ^^[Diagnostic]) -> [LSPFix] {
 }
 
 // Whether every edit of the diagnostic's fix is of its own file.
-lsp_fix_in_document: fn(diagnostic: Diagnostic) -> Bool {
+fix_in_document: fn(diagnostic: foundation.Diagnostic) -> Bool {
     if diagnostic.edit == .Val(edit) {
-        if !lsp_fix_names_origin(diagnostic, edit) { return false }
+        if !fix_names_origin(diagnostic, edit) { return false }
     }
     loop other in diagnostic.fix_edits {
-        if !lsp_fix_names_origin(diagnostic, other) { return false }
+        if !fix_names_origin(diagnostic, other) { return false }
     }
     true
 }
 
-lsp_fix_names_origin: fn(diagnostic: Diagnostic, edit: TextEdit) -> Bool {
+fix_names_origin: fn(diagnostic: foundation.Diagnostic, edit: foundation.TextEdit) -> Bool {
     named: edit.path ?? return true
     origin: diagnostic.origin ?? return false
     named == origin.path
 }
 
 // `edit` as an edit of the document, without the path it names.
-lsp_fix_unnamed: fn(edit: ^^TextEdit) -> TextEdit {
-    TextEdit{span: edit.span.copy(), new_text: edit.new_text.move()}
+fix_unnamed: fn(edit: ^^foundation.TextEdit) -> foundation.TextEdit {
+    foundation.TextEdit{span: edit.span.copy(), new_text: edit.new_text.move()}
 }
 
 // The checked module at `path` (a file path), when exactly one matches.
-lsp_checked_module_at: fn(checked: LSPChecked, path: String) -> Int? {
+checked_module_at: fn(checked: Checked, path: String) -> Int? {
     ^found: Int?{None}
     loop (index, module_ref) in checked.modules {
         if module_ref.physical_path != path && module_ref.path != path { skip }

@@ -3,101 +3,94 @@
 // re-resolved. Fixed keys keep their order, map keys sort, list rows keep
 // theirs, an absent value is `null`, and a dependency's source is the
 // model's redacted display.
-use jet_pkg_model.[
-    ConfigFacts,
-    DepSource,
-    EnvironmentFact,
-    MemberRef,
-    OutputFact,
-    OutputPayload,
-    OverlayPolicy,
-    PackageAuthority,
-    PackageFacts,
-    ServiceFact,
-    TrustDecision,
-    pkg_dep_display_redacted,
-]
+use package_facts: jet_pkg_model.package_facts
+use {
+    dependencies: jet_pkg_model.dependencies
+    overlay_policy_mod: jet_pkg_model.overlay_policy
+    shared4: jet_pkg_model.shared4
+    status
+}
 
 // The keys of a map, sorted.
-jet_cli_sem_pkg_keys: fn<V>(values: [String:V]) -> [String] {
+sem_pkg_keys: fn<V>(values: [String:V]) -> [String] {
     ^names: values.keys().to_list()
     names.sort()
     names
 }
 
-jet_cli_sem_pkg_optional_strings: fn(values: [String]?) -> String {
+sem_pkg_optional_strings: fn(values: [String]?) -> String {
     strings: values.copy() ?? return "null"
-    jet_cli_sem_json_strings(strings)
+    shared5.sem_json_strings(strings)
 }
 
-jet_cli_sem_pkg_string_map: fn(values: [String:String]) -> String {
-    parts: [loop name in jet_cli_sem_pkg_keys(values) { "{jet_cli_json_string(name)}:{jet_cli_json_string(values[name])}" }]
+sem_pkg_string_map: fn(values: [String:String]) -> String {
+    parts: [loop name in sem_pkg_keys(values) { "{status.json_string(name)}:{status.json_string(values[name])}" }]
     "{{{parts.join(",")}}}"
 }
 
-jet_cli_sem_pkg_trust: fn(decision: TrustDecision) -> String {
+sem_pkg_trust: fn(decision: shared4.TrustDecision) -> String {
     name: if decision == {
         .Allow -> "allow"
         .Prompt -> "prompt"
         .Deny -> "deny"
     }
-    jet_cli_json_string(name)
+    status.json_string(name)
 }
 
-jet_cli_sem_pkg_optional_trust: fn(decision: TrustDecision?) -> String {
+sem_pkg_optional_trust: fn(decision: shared4.TrustDecision?) -> String {
     value: decision.copy() ?? return "null"
-    jet_cli_sem_pkg_trust(value)
+    sem_pkg_trust(value)
 }
 
-jet_cli_sem_pkg_authority: fn(authority: PackageAuthority) -> String {
+sem_pkg_authority: fn(authority: shared4.PackageAuthority) -> String {
     // A grant line projects as the manifest writes it: the list shorthand,
     // or the record `{ allow, deny }` (`allow` null when the line has none).
     grants: [loop grant in authority.grants {
-        line: if grant.allow == .Val(allow) && grant.deny.len() == 0 { jet_cli_sem_json_strings(allow) } else { "{{\"allow\":{jet_cli_sem_pkg_optional_strings(grant.allow)},\"deny\":{jet_cli_sem_json_strings(grant.deny)}}}" }
-        "{jet_cli_json_string(grant.package)}:{line}"
+        line: if grant.allow == .Val(allow) && grant.deny.len() == 0 { shared5.sem_json_strings(allow) } else { "{{\"allow\":{sem_pkg_optional_strings(grant.allow)},\"deny\":{shared5.sem_json_strings(grant.deny)}}}" }
+        "{status.json_string(grant.package)}:{line}"
     }]
     ^trust: "null"
     if authority.trust == .Val(policy) {
-        services: [loop service in policy.services { "{jet_cli_json_string(service.service)}:{jet_cli_sem_pkg_trust(service.decision)}" }]
-        require: if policy.require == .Val(floor) { jet_cli_json_string(floor.label()) } else { "null" }
-        trust = "{{\"default\":{jet_cli_sem_pkg_optional_trust(policy.default)},\"ci\":{jet_cli_sem_pkg_optional_trust(policy.ci_prompt)},\"services\":{{{services.join(",")}}},\"require\":{require}}}"
+        services: [loop service in policy.services { "{status.json_string(service.service)}:{sem_pkg_trust(service.decision)}" }]
+        require: if policy.require == .Val(floor) { status.json_string(floor.label()) } else { "null" }
+        trust = "{{\"default\":{sem_pkg_optional_trust(policy.default)},\"ci\":{sem_pkg_optional_trust(policy.ci_prompt)},\"services\":{{{services.join(",")}}},\"require\":{require}}}"
     }
-    providers: [loop provider in authority.providers { "{jet_cli_json_string(provider.provider)}:{{\"registry\":{jet_cli_json_string(provider.registry)},\"allow\":{jet_cli_sem_json_strings(provider.allow)},\"deny\":{jet_cli_sem_json_strings(provider.deny)}}}" }]
-    "{{\"allow\":{jet_cli_sem_pkg_optional_strings(authority.allow)},\"deny\":{jet_cli_sem_pkg_optional_strings(authority.deny)},\"grants\":{{{grants.join(",")}}},\"trust\":{trust},\"providers\":{{{providers.join(",")}}}}}"
+    providers: [loop provider in authority.providers { "{status.json_string(provider.provider)}:{{\"registry\":{status.json_string(provider.registry)},\"allow\":{shared5.sem_json_strings(provider.allow)},\"deny\":{shared5.sem_json_strings(provider.deny)}}}" }]
+    "{{\"allow\":{sem_pkg_optional_strings(authority.allow)},\"deny\":{sem_pkg_optional_strings(authority.deny)},\"grants\":{{{grants.join(",")}}},\"trust\":{trust},\"providers\":{{{providers.join(",")}}}}}"
 }
 
-jet_cli_sem_pkg_services: fn(values: [String:ServiceFact]) -> String {
+sem_pkg_services: fn(values: [String:shared4.ServiceFact]) -> String {
     ^parts: [String]{}
-    loop name in jet_cli_sem_pkg_keys(values) {
+    loop name in sem_pkg_keys(values) {
         service: values[name]
         ports: [loop port in service.ports { "{port}" }]
-        parts.push("{jet_cli_json_string(name)}:{{\"enable\":{jet_cli_sem_json_bool(service.enable)},\"ports\":[{ports.join(",")}],\"ready\":{jet_cli_sem_json_optional(service.ready)},\"fields\":{jet_cli_sem_pkg_string_map(service.fields)}}}")
+        parts.push("{status.json_string(name)}:{{\"enable\":{shared5.sem_json_bool(service.enable)},\"ports\":[{ports.join(",")}],\"ready\":{shared5.sem_json_optional(service.ready)},\"fields\":{sem_pkg_string_map(service.fields)}}}")
     }
     "{{{parts.join(",")}}}"
 }
 
-jet_cli_sem_pkg_environments: fn(values: [String:EnvironmentFact]) -> String {
+sem_pkg_environments: fn(values: [String:shared4.EnvironmentFact]) -> String {
     ^parts: [String]{}
-    loop name in jet_cli_sem_pkg_keys(values) {
+    loop name in sem_pkg_keys(values) {
         environment: values[name]
-        parts.push("{jet_cli_json_string(name)}:{{\"name\":{jet_cli_json_string(environment.name)},\"tools\":{jet_cli_sem_json_strings(environment.tools)},\"services\":{jet_cli_sem_pkg_services(environment.services)},\"secrets\":{jet_cli_sem_pkg_string_map(environment.secrets)},\"fields\":{jet_cli_sem_pkg_string_map(environment.fields)}}}")
+        parts.push("{status.json_string(name)}:{{\"name\":{status.json_string(environment.name)},\"tools\":{shared5.sem_json_strings(environment.tools)},\"services\":{sem_pkg_services(environment.services)},\"secrets\":{sem_pkg_string_map(environment.secrets)},\"fields\":{sem_pkg_string_map(environment.fields)}}}")
     }
     "{{{parts.join(",")}}}"
 }
 
 // An output's checked payload. A number keeps the spelling the model checked.
-jet_cli_sem_pkg_payload: fn(value: OutputPayload) -> String {
+sem_pkg_payload: fn(value: shared4.OutputPayload) -> String {
     if value == {
         .Null -> "null"
-        .Bool(flag) -> jet_cli_sem_json_bool(flag)
+        .Bool(flag) -> shared5.sem_json_bool(flag)
         .Number(text) -> text
-        .String(text) -> jet_cli_json_string(text)
+        .String(text) -> status.json_string(text)
         .Array(values) -> {
-            parts: [loop child in values { jet_cli_sem_pkg_payload(child) }]
+            parts: [loop child in values { sem_pkg_payload(child) }]
             "[{parts.join(",")}]"
         }
         .Object(values) -> {
-            parts: [loop name in jet_cli_sem_pkg_keys(values) { "{jet_cli_json_string(name)}:{jet_cli_sem_pkg_payload(values[name])}" }]
+            parts: [loop name in sem_pkg_keys(values) { "{status.json_string(name)}:{sem_pkg_payload(values[name])}" }]
             "{{{parts.join(",")}}}"
         }
     }
@@ -105,60 +98,62 @@ jet_cli_sem_pkg_payload: fn(value: OutputPayload) -> String {
 
 // The outputs, by name. Each carries the provenance of `outputs.<name>`, or
 // an empty list.
-jet_cli_sem_pkg_outputs: fn(values: [String:OutputFact], provenance: [String:[String]]) -> String {
+sem_pkg_outputs: fn(values: [String:shared4.OutputFact], provenance: [String:[String]]) -> String {
     ^parts: [String]{}
-    loop name in jet_cli_sem_pkg_keys(values) {
+    loop name in sem_pkg_keys(values) {
         output: values[name]
         origins: provenance.get("outputs.{name}") ?? [String]{}
-        parts.push("{{\"name\":{jet_cli_json_string(output.name)},\"kind\":{jet_cli_json_string(output.kind.debug_name().to_lower())},\"entry\":{jet_cli_sem_json_optional(output.entry)},\"fields\":{jet_cli_sem_pkg_string_map(output.fields)},\"payload\":{jet_cli_sem_pkg_payload(output.payload)},\"provenance\":{jet_cli_sem_json_strings(origins)}}}")
+        parts.push("{{\"name\":{status.json_string(output.name)},\"kind\":{status.json_string(output.kind.debug_name().to_lower())},\"entry\":{shared5.sem_json_optional(output.entry)},\"fields\":{sem_pkg_string_map(output.fields)},\"payload\":{sem_pkg_payload(output.payload)},\"provenance\":{shared5.sem_json_strings(origins)}}}")
     }
     "[{parts.join(",")}]"
 }
 
-jet_cli_sem_pkg_deps: fn(values: [String:DepSource]) -> String {
-    parts: [loop name in jet_cli_sem_pkg_keys(values) { "{{\"name\":{jet_cli_json_string(name)},\"source\":{jet_cli_json_string(pkg_dep_display_redacted(values[name]))}}}" }]
+sem_pkg_deps: fn(values: [String:shared4.DepSource]) -> String {
+    parts: [loop name in sem_pkg_keys(values) { "{{\"name\":{status.json_string(name)},\"source\":{status.json_string(dependencies.pkg_dep_display_redacted(values[name]))}}}" }]
     "[{parts.join(",")}]"
 }
 
-jet_cli_sem_pkg_config: fn(value: ConfigFacts) -> String {
-    "{{\"name\":{jet_cli_sem_json_optional(value.name)},\"version\":{jet_cli_sem_json_optional(value.version)},\"source\":{jet_cli_sem_json_optional(value.source)},\"deps\":{jet_cli_sem_pkg_deps(value.deps)},\"services\":{jet_cli_sem_pkg_services(value.services)},\"outputs\":{jet_cli_sem_pkg_outputs(value.outputs, [String:[String]]{})},\"environments\":{jet_cli_sem_pkg_environments(value.environments)},\"defaults\":{jet_cli_sem_pkg_string_map(value.defaults)},\"origin\":{jet_cli_json_string(value.origin)}}}"
+sem_pkg_config: fn(value: package_facts.ConfigFacts) -> String {
+    "{{\"name\":{shared5.sem_json_optional(value.name)},\"version\":{shared5.sem_json_optional(value.version)},\"source\":{shared5.sem_json_optional(value.source)},\"deps\":{sem_pkg_deps(value.deps)},\"services\":{sem_pkg_services(value.services)},\"outputs\":{sem_pkg_outputs(value.outputs, [String:[String]]{})},\"environments\":{sem_pkg_environments(value.environments)},\"defaults\":{sem_pkg_string_map(value.defaults)},\"origin\":{status.json_string(value.origin)}}}"
 }
 
-jet_cli_sem_pkg_member: fn(member: MemberRef) -> String {
+sem_pkg_member: fn(member: shared4.MemberRef) -> String {
     if member == {
-        .Path(path) -> "{{\"kind\":\"path\",\"path\":{jet_cli_json_string(path)}}}"
-        .Find(path) -> "{{\"kind\":\"find\",\"path\":{jet_cli_json_string(path)}}}"
+        .Path(path) -> "{{\"kind\":\"path\",\"path\":{status.json_string(path)}}}"
+        .Find(path) -> "{{\"kind\":\"find\",\"path\":{status.json_string(path)}}}"
     }
 }
 
+shared5: module {
 // `package_facts`: the composed facts of the entry's package and the
 // model's semantic digest of them.
-jet_cli_sem_json_package_facts: fn(facts: PackageFacts?) -> String {
+sem_json_package_facts: fn(facts: shared4.PackageFacts?) -> String {
     package: facts.copy() ?? return "null"
-    configs: [loop name in jet_cli_sem_pkg_keys(package.inline_configs) { "{jet_cli_json_string(name)}:{jet_cli_sem_pkg_config(package.inline_configs[name])}" }]
-    members: [loop member in package.members { jet_cli_sem_pkg_member(member) }]
-    provenance: [loop name in jet_cli_sem_pkg_keys(package.provenance) { "{jet_cli_json_string(name)}:{jet_cli_sem_json_strings(package.provenance[name])}" }]
-    "{{\"name\":{jet_cli_json_string(package.name)},\"version\":{jet_cli_sem_json_optional(package.version)},\"jet\":{jet_cli_sem_json_optional(package.jet)},\"source\":{jet_cli_sem_json_optional(package.source)},\"deps\":{jet_cli_sem_pkg_deps(package.deps)},\"services\":{jet_cli_sem_pkg_services(package.services)},\"outputs\":{jet_cli_sem_pkg_outputs(package.outputs, package.provenance)},\"environments\":{jet_cli_sem_pkg_environments(package.environments)},\"defaults\":{jet_cli_sem_pkg_string_map(package.defaults)},\"configs\":{jet_cli_sem_json_strings(package.configs)},\"resolved_config_paths\":{jet_cli_sem_json_strings(package.resolved_config_paths)},\"inline_configs\":{{{configs.join(",")}}},\"members\":[{members.join(",")}],\"provenance\":{{{provenance.join(",")}}},\"authority\":{jet_cli_sem_pkg_authority(package.authority)},\"origin\":{jet_cli_json_string(package.origin)},\"semantic_digest\":{jet_cli_json_string(package.semantic_digest())}}}"
+    configs: [loop name in sem_pkg_keys(package.inline_configs) { "{status.json_string(name)}:{sem_pkg_config(package.inline_configs[name])}" }]
+    members: [loop member in package.members { sem_pkg_member(member) }]
+    provenance: [loop name in sem_pkg_keys(package.provenance) { "{status.json_string(name)}:{sem_json_strings(package.provenance[name])}" }]
+    "{{\"name\":{status.json_string(package.name)},\"version\":{sem_json_optional(package.version)},\"jet\":{sem_json_optional(package.jet)},\"source\":{sem_json_optional(package.source)},\"deps\":{sem_pkg_deps(package.deps)},\"services\":{sem_pkg_services(package.services)},\"outputs\":{sem_pkg_outputs(package.outputs, package.provenance)},\"environments\":{sem_pkg_environments(package.environments)},\"defaults\":{sem_pkg_string_map(package.defaults)},\"configs\":{sem_json_strings(package.configs)},\"resolved_config_paths\":{sem_json_strings(package.resolved_config_paths)},\"inline_configs\":{{{configs.join(",")}}},\"members\":[{members.join(",")}],\"provenance\":{{{provenance.join(",")}}},\"authority\":{sem_pkg_authority(package.authority)},\"origin\":{status.json_string(package.origin)},\"semantic_digest\":{status.json_string(package.semantic_digest())}}}"
 }
 
 // `workspace_overlays`: the overlay policy the workspace lock records, as
 // recorded.
-jet_cli_sem_json_workspace_overlays: fn(policy: OverlayPolicy?) -> String {
+sem_json_workspace_overlays: fn(policy: overlay_policy_mod.OverlayPolicy?) -> String {
     overlay_policy: policy.copy() ?? return "null"
-    grants: [loop grant in overlay_policy.build_grants { "{{\"package\":{jet_cli_json_string(grant.subject)},\"effects\":{jet_cli_sem_json_strings(grant.effects)}}}" }]
+    grants: [loop grant in overlay_policy.build_grants { "{{\"package\":{status.json_string(grant.subject)},\"effects\":{sem_json_strings(grant.effects)}}}" }]
     ^overlays: [String]{}
     loop overlay in overlay_policy.overlays {
         ^provider: "null"
         if overlay.provider == .Val(value) {
-            provider = "{{\"provider\":{jet_cli_json_string(value.provider)},\"channel\":{jet_cli_sem_json_optional(value.channel)}}}"
+            provider = "{{\"provider\":{status.json_string(value.provider)},\"channel\":{sem_json_optional(value.channel)}}}"
         }
         ^packages: [String]{}
         loop package in overlay.packages {
-            env: [loop entry in package.env { "[{jet_cli_json_string(entry.key)},{jet_cli_json_string(entry.value)}]" }]
-            priorities: [loop field in jet_cli_sem_pkg_keys(package.field_priorities) { "{jet_cli_json_string(field)}:{package.field_priorities[field]}" }]
-            packages.push("{{\"package\":{jet_cli_json_string(package.package)},\"source\":{jet_cli_sem_json_optional(package.source)},\"version\":{jet_cli_sem_json_optional(package.version)},\"flags\":{jet_cli_sem_json_strings(package.flags)},\"priority\":{package.priority},\"field_priorities\":{{{priorities.join(",")}}},\"env\":[{env.join(",")}],\"patches\":{jet_cli_sem_json_strings(package.patches)},\"allow_unfree\":{jet_cli_sem_json_bool(package.allow_unfree)}}}")
+            env: [loop entry in package.env { "[{status.json_string(entry.key)},{status.json_string(entry.value)}]" }]
+            priorities: [loop field in sem_pkg_keys(package.field_priorities) { "{status.json_string(field)}:{package.field_priorities[field]}" }]
+            packages.push("{{\"package\":{status.json_string(package.package)},\"source\":{sem_json_optional(package.source)},\"version\":{sem_json_optional(package.version)},\"flags\":{sem_json_strings(package.flags)},\"priority\":{package.priority},\"field_priorities\":{{{priorities.join(",")}}},\"env\":[{env.join(",")}],\"patches\":{sem_json_strings(package.patches)},\"allow_unfree\":{sem_json_bool(package.allow_unfree)}}}")
         }
-        overlays.push("{{\"name\":{jet_cli_json_string(overlay.name)},\"provider\":{provider},\"packages\":[{packages.join(",")}]}}")
+        overlays.push("{{\"name\":{status.json_string(overlay.name)},\"provider\":{provider},\"packages\":[{packages.join(",")}]}}")
     }
-    "{{\"allow_unfree\":{jet_cli_sem_json_strings(overlay_policy.allow_unfree)},\"build_deny\":{jet_cli_sem_json_strings(overlay_policy.build_deny)},\"build_grants\":[{grants.join(",")}],\"overlays\":[{overlays.join(",")}]}}"
+    "{{\"allow_unfree\":{sem_json_strings(overlay_policy.allow_unfree)},\"build_deny\":{sem_json_strings(overlay_policy.build_deny)},\"build_grants\":[{grants.join(",")}],\"overlays\":[{overlays.join(",")}]}}"
+}
 }

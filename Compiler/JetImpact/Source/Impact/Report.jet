@@ -1,10 +1,10 @@
 // Impact report records over SemIndex facts.
 use {
-    jet_semindex.[SemIndex, SemDefinition, SemRef, SemCall]
-    jet_foundation.[foundation_json_quote]
+    types: jet_semindex.types
+    json: jet_foundation.json
 }
 
-ImpactEdge: struct {
+Edge: struct {
     depth: Int,
     caller: String,
     callee: String,
@@ -13,7 +13,7 @@ ImpactEdge: struct {
     span_end: Int,
 }
 
-ImpactRef: struct {
+Ref: struct {
     depth: Int,
     name: String,
     module_path: String,
@@ -21,35 +21,35 @@ ImpactRef: struct {
     span_end: Int,
 }
 
-ImpactReport: struct {
+Report: struct {
     symbol: String,
     found: Bool,
     depth_limit: Int,
     definition_module: String?,
-    references: [ImpactRef],
-    call_sites: [ImpactEdge],
-    upstream_callers: [ImpactEdge],
-    downstream_callees: [ImpactEdge],
+    references: [Ref],
+    call_sites: [Edge],
+    upstream_callers: [Edge],
+    downstream_callees: [Edge],
 
     // Analyze one checked program's index.
-    analyze: fn(index: SemIndex, symbol: String, depth_limit: Int) -> ImpactReport {
-        impact_report(index.definitions, index.references, index.calls, symbol, depth_limit)
+    analyze: fn(index: types.SemIndex, symbol: String, depth_limit: Int) -> Report {
+        report(index.definitions, index.references, index.calls, symbol, depth_limit)
     }
 
     // The report JSON with its nested edge and ref objects. Strings share
     // Foundation's exact quote contract, including DEL/C1 controls and
     // lowercase \u0008/\u000c rather than debug quoting.
     to_json: fn(self) -> String {
-        refs: [loop reference in self.references { impact_ref_json(reference) }]
-        sites: [loop edge in self.call_sites { impact_edge_json(edge) }]
-        upstream: [loop edge in self.upstream_callers { impact_edge_json(edge) }]
-        downstream: [loop edge in self.downstream_callees { impact_edge_json(edge) }]
+        refs: [loop reference in self.references { ref_json(reference) }]
+        sites: [loop edge in self.call_sites { edge_json(edge) }]
+        upstream: [loop edge in self.upstream_callers { edge_json(edge) }]
+        downstream: [loop edge in self.downstream_callees { edge_json(edge) }]
         definition_module: if self.definition_module == {
-            .Val(module_path) -> foundation_json_quote(module_path)
+            .Val(module_path) -> json.quote2(module_path)
             .None -> "null"
         }
         found: if self.found { "true" } else { "false" }
-        "{{\"symbol\":{foundation_json_quote(self.symbol)},\"found\":{found},\"depth_limit\":{self.depth_limit},\"definition_module\":{definition_module},\"references\":[{refs.join(",")}],\"call_sites\":[{sites.join(",")}],\"upstream_callers\":[{upstream.join(",")}],\"downstream_callees\":[{downstream.join(",")}]}}"
+        "{{\"symbol\":{json.quote2(self.symbol)},\"found\":{found},\"depth_limit\":{self.depth_limit},\"definition_module\":{definition_module},\"references\":[{refs.join(",")}],\"call_sites\":[{sites.join(",")}],\"upstream_callers\":[{upstream.join(",")}],\"downstream_callees\":[{downstream.join(",")}]}}"
     }
 
     // Preserve ordering and whitespace.
@@ -96,24 +96,24 @@ ImpactReport: struct {
 // The report over an index's definition, reference and call rows. All
 // queries retain the original name, even when qualified resolution finds a
 // definition by its leaf spelling; depth zero still reports direct uses.
-impact_report: fn(definitions: [SemDefinition], references: [SemRef], calls: [SemCall], symbol: String, depth_limit: Int) -> ImpactReport {
-    definition_module: impact_resolve_module(definitions, symbol)
+report: fn(definitions: [types.SemDefinition], references: [types.SemRef], calls: [types.SemCall], symbol: String, depth_limit: Int) -> Report {
+    definition_module: resolve_module(definitions, symbol)
     found: definition_module != None
-    ^direct_references: [ImpactRef]{}
+    ^direct_references: [Ref]{}
     loop reference in references {
-        if reference.name == symbol { direct_references.push(impact_ref_to_impact(reference, 1)) }
+        if reference.name == symbol { direct_references.push(ref_to_impact(reference, 1)) }
     }
-    ^call_sites: [ImpactEdge]{}
+    ^call_sites: [Edge]{}
     loop call in calls {
-        if call.callee == symbol { call_sites.push(impact_edge_to_impact(call, 1)) }
+        if call.callee == symbol { call_sites.push(edge_to_impact(call, 1)) }
     }
-    ^upstream_callers: [ImpactEdge]{}
-    ^downstream_callees: [ImpactEdge]{}
+    ^upstream_callers: [Edge]{}
+    ^downstream_callees: [Edge]{}
     if found {
-        upstream_callers = impact_transitive_edges(calls, symbol, depth_limit, true)
-        downstream_callees = impact_transitive_edges(calls, symbol, depth_limit, false)
+        upstream_callers = transitive_edges(calls, symbol, depth_limit, true)
+        downstream_callees = transitive_edges(calls, symbol, depth_limit, false)
     }
-    ImpactReport{
+    Report{
         symbol: symbol.copy(),
         found: found,
         depth_limit: depth_limit,
@@ -128,7 +128,7 @@ impact_report: fn(definitions: [SemDefinition], references: [SemRef], calls: [Se
 // Split at the last `.`; the first definition whose module is that prefix, or
 // ends with it, is the symbol. An unqualified query is the first definition of
 // that name.
-impact_resolve_module: fn(definitions: [SemDefinition], query: String) -> String? {
+resolve_module: fn(definitions: [types.SemDefinition], query: String) -> String? {
     bytes: query.bytes()
     ^separator: -1
     loop position in 0..<bytes.len() {
@@ -153,12 +153,12 @@ impact_resolve_module: fn(definitions: [SemDefinition], query: String) -> String
 // Seen (caller, callee) identity and a queue frontier. Named records avoid
 // tuple Debug/Show emission defect #4357; no location is part of identity.
 // Queue is Core's ring buffer, not a shifting front removal.
-ImpactEdgeKey: struct {
+EdgeKey: struct {
     caller: String,
     callee: String,
 }
 
-ImpactFrontier: struct {
+Frontier: struct {
     name: String,
     depth: Int,
 }
@@ -166,32 +166,32 @@ ImpactFrontier: struct {
 // Breadth-first over the call rows from `start`: `upstream` follows calls into
 // the frontier name (its callers), otherwise calls out of it (its callees).
 // Each (caller, callee) pair is reported once, at its shortest depth.
-impact_transitive_edges: fn(calls: [SemCall], start: String, depth_limit: Int, upstream: Bool) -> [ImpactEdge] {
-    ^out: [ImpactEdge]{}
-    ^seen_edges: [ImpactEdgeKey:Bool]{}
-    ^frontier: Queue<ImpactFrontier>.new()
-    frontier.push_back(ImpactFrontier{name: start.copy(), depth: 0})
+transitive_edges: fn(calls: [types.SemCall], start: String, depth_limit: Int, upstream: Bool) -> [Edge] {
+    ^out: [Edge]{}
+    ^seen_edges: [EdgeKey:Bool]{}
+    ^frontier: Queue<Frontier>.new()
+    frontier.push_back(Frontier{name: start.copy(), depth: 0})
     loop {
         current: (frontier.pop_front()) ?? break
         if current.depth >= depth_limit { skip }
         loop call in calls {
             if upstream && call.callee != current.name { skip }
             if !upstream && call.caller != current.name { skip }
-            key: ImpactEdgeKey{caller: call.caller.copy(), callee: call.callee.copy()}
+            key: EdgeKey{caller: call.caller.copy(), callee: call.callee.copy()}
             if seen_edges.has_key(key) { skip }
             seen_edges[key] = true
             next_depth: current.depth + 1
-            out.push(impact_edge_to_impact(call, next_depth))
+            out.push(edge_to_impact(call, next_depth))
             reached: if upstream { call.caller.copy() } else { call.callee.copy() }
-            frontier.push_back(ImpactFrontier{name: reached, depth: next_depth})
+            frontier.push_back(Frontier{name: reached, depth: next_depth})
         }
     }
     out
 }
 
 // Byte spans are never re-sliced.
-impact_ref_to_impact: fn(reference: SemRef, depth: Int) -> ImpactRef {
-    ImpactRef{
+ref_to_impact: fn(reference: types.SemRef, depth: Int) -> Ref {
+    Ref{
         depth: depth,
         name: reference.name.copy(),
         module_path: reference.module_path.copy(),
@@ -200,8 +200,8 @@ impact_ref_to_impact: fn(reference: SemRef, depth: Int) -> ImpactRef {
     }
 }
 
-impact_edge_to_impact: fn(call: SemCall, depth: Int) -> ImpactEdge {
-    ImpactEdge{
+edge_to_impact: fn(call: types.SemCall, depth: Int) -> Edge {
+    Edge{
         depth: depth,
         caller: call.caller.copy(),
         callee: call.callee.copy(),
@@ -211,10 +211,10 @@ impact_edge_to_impact: fn(call: SemCall, depth: Int) -> ImpactEdge {
     }
 }
 
-impact_edge_json: fn(edge: ImpactEdge) -> String {
-    "{{\"depth\":{edge.depth},\"caller\":{foundation_json_quote(edge.caller)},\"callee\":{foundation_json_quote(edge.callee)},\"module_path\":{foundation_json_quote(edge.module_path)},\"span\":{{\"start\":{edge.span_start},\"end\":{edge.span_end}}}}}"
+edge_json: fn(edge: Edge) -> String {
+    "{{\"depth\":{edge.depth},\"caller\":{json.quote2(edge.caller)},\"callee\":{json.quote2(edge.callee)},\"module_path\":{json.quote2(edge.module_path)},\"span\":{{\"start\":{edge.span_start},\"end\":{edge.span_end}}}}}"
 }
 
-impact_ref_json: fn(reference: ImpactRef) -> String {
-    "{{\"depth\":{reference.depth},\"name\":{foundation_json_quote(reference.name)},\"module_path\":{foundation_json_quote(reference.module_path)},\"span\":{{\"start\":{reference.span_start},\"end\":{reference.span_end}}}}}"
+ref_json: fn(reference: Ref) -> String {
+    "{{\"depth\":{reference.depth},\"name\":{json.quote2(reference.name)},\"module_path\":{json.quote2(reference.module_path)},\"span\":{{\"start\":{reference.span_start},\"end\":{reference.span_end}}}}}"
 }

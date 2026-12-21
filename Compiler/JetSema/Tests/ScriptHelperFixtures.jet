@@ -5,69 +5,64 @@
 // probe finds which `^` script parameters a function's body writes
 // (sema_script_helper_writes).
 use {
-    jet_foundation.[InternerDelta, NameTable, Span, Type, compiler_threads_single, effect_vocabulary_module, interner, jet_target_machine_hosted, module_intern, module_table, type_name, type_unqualified_nominals]
-    jet_parser.[parse_source]
-    jet_driver.[jet_driver_canonical_effect_module]
-    jet_sema.[
-        SemaBuildFacts,
-        SemaComptimeDeclarationStage,
-        SemaForeignProviderInput,
-        SemaRegistrationForeignHandleFacts,
-        SemaRegistrationImportEdge,
-        SemaRegistrationModuleInput,
-        SemaRegistrationPackagePolicy,
-        SemaScriptVariable,
-        SemaSourceOrigin,
-        SemaSourceSegment,
-        sema_collect_comptime_declarations,
-        sema_registration_prepare_graph,
-        sema_script_entry,
-        sema_script_entry_local_types,
-        sema_script_helper_writes,
-    ]
+    foundation: jet_foundation.common
+    parser: jet_parser.shared
+    shared4: jet_driver.shared4
+    shared3: jet_sema.shared3
+}
+use {
+    comptime_items: jet_sema.comptime_items
+    effect_vocabulary: jet_foundation.effect_vocabulary
+    items: jet_sema.items
+    names_mod: jet_foundation.names
+    script_entries: jet_sema.script_entries
+    script_helpers: jet_sema.script_helpers
+    target_machine: jet_foundation.target_machine
+    threads: jet_foundation.threads
+    types_mod: jet_foundation.types
 }
 
 ScriptHelperProbe: struct {
-    stage: SemaComptimeDeclarationStage,
+    stage: shared3.ComptimeDeclarationStage,
     names: [String],
-    ast_names: NameTable,
+    ast_names: names_mod.NameTable,
 }
 
 script_helper_probe: fn(source: String) -> ScriptHelperProbe {
-    parsed: parse_source(source.bytes())
+    parsed: parser.parse_source(source.bytes())
     if parsed.diagnostics.len() != 0 { panic("script fixture did not parse: {source}") }
     ^program: parsed.program.move()
-    ^type_delta: [InternerDelta]{}
-    sema_script_entry(interner(), ^type_delta, parsed.names, ^program)
+    ^type_delta: [foundation.InternerDelta]{}
+    script_entries.script_entry(foundation.interner(), ^type_delta, parsed.names, ^program)
     // copy: registration reads the program's own list too
     names: program.entry_locals.copy()
-    ^table: module_table()
-    script_id: module_intern(^table, "user/script")
-    effects: jet_driver_canonical_effect_module(effect_vocabulary_module("IO: struct {{\n    impl Effect {{}}\n}}\nPanic: struct {{\n    impl Effect {{}}\n}}\n"), ^table) ?? panic("canonical effect module declares no effects")
+    ^table: names_mod.module_table()
+    script_id: names_mod.module_intern(^table, "user/script")
+    effects: shared4.canonical_effect_module2(effect_vocabulary.vocabulary_module("IO: struct {{\n    impl Effect {{}}\n}}\nPanic: struct {{\n    impl Effect {{}}\n}}\n"), ^table) ?? panic("canonical effect module declares no effects")
     effects_id: effects.module_identity
     file: "user/script.jet"
-    facts: SemaBuildFacts{package_name: "user", package_version: "0.1.0", os: "linux", profile: "dev", stamp_git: None, stamp_dirty: false, stamp_toolchain: "fixture", stamp_at: ""}
-    segment: SemaSourceSegment{generated: Span{start: 0, end: source.len()}, source_file: file.copy(), source_start: 0, line_starts: [Int]{0}, origin: SemaSourceOrigin.Snapshot}
-    input: SemaRegistrationModuleInput{package_identity: "user", module_identity: script_id, module_name: "script", core_source_alias: "", module_path: "script.jet", source_file: file, source_segments: [SemaSourceSegment]{segment}, source_origin: SemaSourceOrigin.Snapshot, program: program.move(), foreign_handles: [SemaRegistrationForeignHandleFacts]{}, source: source.copy()}
+    facts: shared3.BuildFacts{package_name: "user", package_version: "0.1.0", os: "linux", profile: "dev", stamp_git: None, stamp_dirty: false, stamp_toolchain: "fixture", stamp_at: ""}
+    segment: shared3.SourceSegment{generated: foundation.Span{start: 0, end: source.len()}, source_file: file.copy(), source_start: 0, line_starts: [Int]{0}, origin: shared3.SourceOrigin.Snapshot}
+    input: shared3.RegistrationModuleInput{package_identity: "user", module_identity: script_id, module_name: "script", core_source_alias: "", module_path: "script.jet", source_file: file, source_segments: [shared3.SourceSegment]{segment}, source_origin: shared3.SourceOrigin.Snapshot, program: program.move(), foreign_handles: [shared3.RegistrationForeignHandleFacts]{}, source: source.copy()}
     // copy: the probe keeps the parse's names beside the graph's
-    graph: sema_registration_prepare_graph([SemaRegistrationModuleInput]{input, effects}, [SemaRegistrationImportEdge]{}, "user", script_id, effects_id, table, [SemaForeignProviderInput]{}, jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, compiler_threads_single(), compilation_names: parsed.names.copy()) !! panic("registration failed {err:Debug}: {source}")
-    stage: sema_collect_comptime_declarations(^type_delta, graph, [SemaRegistrationPackagePolicy]{}, compiler_threads_single(), None) !! panic("declaration checking failed {err:Debug}: {source}")
+    graph: items.registration_prepare_graph([shared3.RegistrationModuleInput]{input, effects}, [shared3.RegistrationImportEdge]{}, "user", script_id, effects_id, table, [shared3.ForeignProviderInput]{}, target_machine.jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, threads.compiler_threads_single(), compilation_names: parsed.names.copy()) !! panic("registration failed {err:Debug}: {source}")
+    stage: comptime_items.collect_comptime_declarations(^type_delta, graph, [shared3.RegistrationPackagePolicy]{}, threads.compiler_threads_single(), None) !! panic("declaration checking failed {err:Debug}: {source}")
     ScriptHelperProbe{stage: stage, names: names, ast_names: parsed.names.move()}
 }
 
 ScriptHelperTypes: struct {
     names: [String],
-    variables: [SemaScriptVariable?],
+    variables: [script_helpers.ScriptVariable?],
 }
 
 script_helper_types: fn(source: String) -> ScriptHelperTypes {
     probe: script_helper_probe(source)
-    ^type_delta: [InternerDelta]{}
-    variables: sema_script_entry_local_types(^type_delta, probe.ast_names, probe.stage.move(), probe.names)
+    ^type_delta: [foundation.InternerDelta]{}
+    variables: script_helpers.script_entry_local_types(^type_delta, probe.ast_names, probe.stage.move(), probe.names)
     ScriptHelperTypes{names: probe.names.move(), variables: variables}
 }
 
-script_helper_variable: fn(types: ScriptHelperTypes, name: String) -> SemaScriptVariable {
+script_helper_variable: fn(types: ScriptHelperTypes, name: String) -> script_helpers.ScriptVariable {
     loop (row, candidate) in types.names {
         if candidate == name { return types.variables[row].copy() ?? panic("the probe did not type `{name}`") }
     }
@@ -96,9 +91,9 @@ print("done: {count}")
 `,
     )
     assert_eq(script_helper_typed(counted), 2)
-    assert(script_helper_variable(counted, "limit").ty == Type.Int, "`limit: 3` is an Int")
+    assert(script_helper_variable(counted, "limit").ty == foundation.Type.Int, "`limit: 3` is an Int")
     assert(!script_helper_variable(counted, "limit").mutable, "`limit: 3` is fixed")
-    assert(script_helper_variable(counted, "count").ty == Type.Int, "`^count: 0` is an Int")
+    assert(script_helper_variable(counted, "count").ty == foundation.Type.Int, "`^count: 0` is an Int")
     assert(script_helper_variable(counted, "count").mutable, "`^count: 0` may change")
 
     shaped: script_helper_types(
@@ -111,11 +106,11 @@ show: fn() { print("{origin.x} {words.len()} {ratio}") }
 show()
 `,
     )
-    assert_eq(type_name(type_unqualified_nominals(script_helper_variable(shaped, "origin").ty)), "Point")
-    assert_eq(type_name(type_unqualified_nominals(script_helper_variable(shaped, "words").ty)), "[String]")
+    assert_eq(foundation.type_name(types_mod.type_unqualified_nominals(script_helper_variable(shaped, "origin").ty)), "Point")
+    assert_eq(foundation.type_name(types_mod.type_unqualified_nominals(script_helper_variable(shaped, "words").ty)), "[String]")
     assert(script_helper_variable(shaped, "words").mutable, "`^words: …` may change")
     // An untyped decimal literal checks as an exact Decimal.
-    assert_eq(type_name(script_helper_variable(shaped, "ratio").ty), "Decimal")
+    assert_eq(foundation.type_name(script_helper_variable(shaped, "ratio").ty), "Decimal")
 }
 
 #Test("a function's `^` script parameters stay `^` only where its body writes them") {
@@ -141,8 +136,8 @@ own: fn(*, count: ^Int) {
     )
     functions: [String]{"note", "show", "own"}
     candidates: [[String]]{[String]{"count", "words"}, [String]{"count", "words"}, [String]{"count"}}
-    ^type_delta: [InternerDelta]{}
-    written: sema_script_helper_writes(^type_delta, probe.ast_names, probe.stage.move(), functions, candidates)
+    ^type_delta: [foundation.InternerDelta]{}
+    written: script_helpers.script_helper_writes(^type_delta, probe.ast_names, probe.stage.move(), functions, candidates)
     noted: written[0] ?? panic("`note` was not checked")
     assert(noted.len() == 2 && noted.contains("count") && noted.contains("words"), "`count += 1` and `words.push` write")
     shown: written[1] ?? panic("`show` was not checked")

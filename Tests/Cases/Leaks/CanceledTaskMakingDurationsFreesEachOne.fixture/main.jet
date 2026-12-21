@@ -1,0 +1,37 @@
+// A task canceled while it makes durations, 300 times. A cancel can land
+// when a Duration is made but the task's next step has not run yet: the
+// unwind frees that Duration as it frees any other value the task made.
+use time: core.time
+
+make: fn(n: Int) -> Int {
+    first: Duration.milliseconds(n % 7) !! return 0
+    second: Duration.milliseconds(n % 5) !! return 0
+    if first > second { 1 } else { 0 }
+}
+
+busy: fn(turns: Atomic<Int>) -> Int {
+    ^n: 1
+    loop n > 0 {
+        n += make(n) + 1
+        turns.store(n)
+    }
+    n
+}
+
+run: fn() {
+    ^canceled: 0
+    loop _ in 0..<300 {
+        turns: Atomic<Int>.try_new(0) !! return
+        workers: #Task(.Group) {
+            worker: #Task busy(turns)
+            loop turns.load() == 0 { time.sleep(10us) }
+            worker.cancel()
+            if worker.join() == {
+                .Err(.Canceled) -> canceled += 1
+                .Err(_) -> print("another failure")
+                .Ok(_) -> print("finished")
+            }
+        }
+    }
+    print("canceled {canceled}")
+}

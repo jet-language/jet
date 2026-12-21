@@ -11,13 +11,13 @@
 fs_directory_kind: fn(fd: I64, entry: I64) -> I64 {
     kind: rt_text_byte(wrapping(entry + I64{18}))
     if (kind != I64{0}) { return if (kind == I64{4}) { I64{1} } else { I64{0} } }
-    probe: host_sys_openat(fd, entry + I64{19}, I64{2752512}, I64{0})
+    probe: host_sys_call_openat(HostSysFd{number: fd}, HostSysPath{address: entry + I64{19}}, I64{2752512}, I64{0}, HOST_SYS_PROGRAM)
     if (probe < I64{0}) { return probe }
     stat: jet_rt_alloc(I64{144}, I64{8})
     // The owned descriptor and full Linux stat buffer live through fstat and
     // close.
-    status: host_sys_fstat(probe, stat)
-    ^_: host_sys_close(probe)
+    status: host_sys_call_fstat(HostSysFd{number: probe}, HostSysOutput{address: stat}, HOST_SYS_PROGRAM)
+    ^_: host_sys_call_close(HostSysFd{number: probe}, HOST_SYS_PROGRAM)
     result: if (status < I64{0}) { status } else if ((rt_text_word(wrapping(stat + I64{24}))) & I64{61440} == I64{16384}) { I64{1} } else { I64{0} }
     jet_rt_free(stat, I64{144}, I64{8})
     result
@@ -143,12 +143,12 @@ fs_directory_scan: fn(fd: I64, scratch: I64, got: I64, table: I64, whole: Bool) 
     ^failure: I64{0}
     loop failure == (I64{0}) {
         // An owned fresh directory descriptor and writable getdents64 buffer.
-        got: host_sys_getdents64(fd, scratch, I64{8192})
+        got: host_sys_getdents64(HostSysFd{number: fd}, HostSysBuffer{address: scratch, length: I64{8192}}, HOST_SYS_PROGRAM)
         if (got < I64{0}) { failure = -got }
         if (got <= I64{0}) { break }
         failure = fs_directory_scan(fd, scratch, got, table, true)
     }
-    ^_: host_sys_close(fd)
+    ^_: host_sys_call_close(HostSysFd{number: fd}, HOST_SYS_PROGRAM)
     jet_rt_free(scratch, I64{8192}, I64{8})
     if (failure != I64{0}) {
         fs_directory_table_drop(table)
@@ -176,7 +176,7 @@ fs_directory_scan: fn(fd: I64, scratch: I64, got: I64, table: I64, whole: Bool) 
     ^failure: I64{0}
     loop failure == (I64{0}) && rt_text_word(wrapping(table + I64{8})) == (I64{0}) {
         // The retained held descriptor and writable getdents64 buffer.
-        got: host_sys_getdents64(fd, scratch, I64{8192})
+        got: host_sys_getdents64(HostSysFd{number: fd}, HostSysBuffer{address: scratch, length: I64{8192}}, HOST_SYS_PROGRAM)
         if (got < I64{0}) { failure = -got }
         if (got <= I64{0}) { break }
         ^_: fs_directory_scan(fd, scratch, got, table, false)

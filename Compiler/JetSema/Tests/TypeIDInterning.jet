@@ -2,70 +2,49 @@
 // module qualification, generic_bindings, function signatures, and
 // BuildAdapter's frozen JetCompilerServicesTypeTable.
 use {
-    jet_sema.[
-        SemaBuildFacts,
-        SemaForeignProviderInput,
-        SemaRegistrationForeignHandleFacts,
-        SemaRegistrationGraph,
-        SemaRegistrationImportEdge,
-        SemaRegistrationModuleInput,
-        SemaSourceOrigin,
-        SemaSourceSegment,
-        sema_comptime_reflection_type_id,
-        sema_has_error_since,
-        sema_registration_prepare_graph,
-    ]
-    jet_eval.[jet_eval_compiler_services_type_table]
-    jet_driver.[jet_driver_canonical_effect_module, jet_driver_remap_parsed_program]
-    jet_parser.[parse_source]
-    jet_foundation.[
-        CompilerThreads,
-        InternerDelta,
-        NameTable,
-        Program,
-        TComptimeValue,
-        Type,
-        ast_name_text,
-        compiler_threads_single,
-        effect_vocabulary_module,
-        interner_fork,
-        jet_target_machine_hosted,
-        module_intern,
-        module_table,
-        name_column_get,
-        name_table_compilation,
-        type_syntax,
-        types_intern_syntax,
-    ]
+    shared3: jet_sema.shared3
+    compiler_services: jet_eval.compiler_services
+    shared4: jet_driver.shared4
+    parser: jet_parser.shared
+    threads_mod: jet_foundation.threads
+}
+use {
+    effect_vocabulary: jet_foundation.effect_vocabulary
+    foundation: jet_foundation.common
+    items: jet_sema.items
+    names_mod: jet_foundation.names
+    pipeline: jet_driver.pipeline
+    target_machine: jet_foundation.target_machine
+    type_i_ds: jet_foundation.type_i_ds
 }
 
 // `source` parsed, its names interned in the compilation's `names` as the
 // loader merges each source's.
-type_id_test_parse: fn(names: ^NameTable, name: String, source: String) -> Program {
-    parsed: parse_source(source.bytes())
-    if sema_has_error_since(parsed.diagnostics, 0) {
+type_id_test_parse: fn(names: ^names_mod.NameTable, name: String, source: String) -> foundation.Program {
+    parsed: parser.parse_source(source.bytes())
+    if shared3.has_error_since(parsed.diagnostics, 0) {
         panic("parse failed for {name}: {parsed.diagnostics:Debug}")
     }
-    jet_driver_remap_parsed_program(^names, parsed.names, parsed.program.move())
+    pipeline.remap_parsed_program(^names, parsed.names, parsed.program.move())
 }
 
-type_id_test_graph: fn(names: [String], sources: [String], threads: CompilerThreads{compiler_threads_single()}) -> SemaRegistrationGraph Err! {
-    ^inputs: [SemaRegistrationModuleInput]{}
-    ^edges: [SemaRegistrationImportEdge]{}
-    ^table: module_table()
-    ^ast_names: name_table_compilation()
+type_id_test_graph: fn(names: [String], sources: [String], threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) -> shared3.RegistrationGraph Err! {
+    ^inputs: [shared3.RegistrationModuleInput]{}
+    ^edges: [shared3.RegistrationImportEdge]{}
+    ^table: names_mod.module_table()
+    ^ast_names: names_mod.name_table_compilation()
     loop (index, source) in sources {
         program: type_id_test_parse(^ast_names, names[index], source)
         pkg_id: "pkg-{names[index]}"
-        identity: module_intern(^table, "{pkg_id}.{names[index]}")
+        identity: names_mod.module_intern(^table, "{pkg_id}.{names[index]}")
         ^import_parse: type_id_test_parse(^ast_names, names[index], source)
         loop import_parse.imports.len() > 0 {
             declaration: import_parse.imports.pop() ?? break
             ^target_name: ""
             if declaration.kind == {
-                .Module(name, _) -> target_name = ast_name_text(ast_names, name)
-                .Unqualified(module_alias, _, _, _, _) -> target_name = ast_name_text(ast_names, module_alias)
-                .File(path, _) -> target_name = ast_name_text(ast_names, path)
+                .Module(name, _) -> target_name = names_mod.ast_name_text(ast_names, name)
+                .Unqualified(module_alias, _, _, _, _) -> target_name = names_mod.ast_name_text(ast_names, module_alias)
+                .File(path, _) -> target_name = names_mod.ast_name_text(ast_names, path)
             }
             ^target: Int?{None}
             loop (candidate, name) in names {
@@ -77,9 +56,9 @@ type_id_test_graph: fn(names: [String], sources: [String], threads: CompilerThre
             target_index: target ?? panic("missing import target `{target_name}`")
             target_pkg: "pkg-{names[target_index]}"
             edges.push(
-                SemaRegistrationImportEdge{
+                shared3.RegistrationImportEdge{
                     source_module_identity: identity,
-                    target_module_identity: module_intern(^table, "{target_pkg}.{names[target_index]}"),
+                    target_module_identity: names_mod.module_intern(^table, "{target_pkg}.{names[target_index]}"),
                     target_package_identity: target_pkg,
                     foreign_binding: None,
                     declaration: declaration,
@@ -87,41 +66,41 @@ type_id_test_graph: fn(names: [String], sources: [String], threads: CompilerThre
             )
         }
         inputs.push(
-            SemaRegistrationModuleInput{
+            shared3.RegistrationModuleInput{
                 package_identity: pkg_id,
                 module_identity: identity,
                 module_name: "{names[index]}",
                 core_source_alias: "",
                 module_path: "{names[index]}.jet",
                 source_file: "{names[index]}.jet",
-                source_segments: [SemaSourceSegment]{},
-                source_origin: SemaSourceOrigin.Snapshot,
+                source_segments: [shared3.SourceSegment]{},
+                source_origin: shared3.SourceOrigin.Snapshot,
                 program: program,
-                foreign_handles: [SemaRegistrationForeignHandleFacts]{},
+                foreign_handles: [shared3.RegistrationForeignHandleFacts]{},
                 source: "{source}",
             },
         )
     }
-    canonical: jet_driver_canonical_effect_module(effect_vocabulary_module("IO: struct {{\n    impl Effect {{}}\n}}\n"), ^table) ?? panic("canonical effect module failed")
+    canonical: shared4.canonical_effect_module2(effect_vocabulary.vocabulary_module("IO: struct {{\n    impl Effect {{}}\n}}\n"), ^table) ?? panic("canonical effect module failed")
     effect_identity: canonical.module_identity
     inputs.push(canonical)
     main_pkg: "pkg-{names[0]}"
-    facts: SemaBuildFacts{package_name: "{main_pkg}", package_version: "0.1.0", os: "linux", profile: "dev", stamp_git: None, stamp_dirty: false, stamp_toolchain: "fixture", stamp_at: ""}
-    main_id: module_intern(^table, "{main_pkg}.{names[0]}")
-    graph: sema_registration_prepare_graph(inputs, edges, main_pkg, main_id, effect_identity, table, [SemaForeignProviderInput]{}, jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, threads, compilation_names: ^^ast_names)!
-    if !graph.complete || graph.internal_problem != None || sema_has_error_since(graph.diagnostics, 0) {
+    facts: shared3.BuildFacts{package_name: "{main_pkg}", package_version: "0.1.0", os: "linux", profile: "dev", stamp_git: None, stamp_dirty: false, stamp_toolchain: "fixture", stamp_at: ""}
+    main_id: names_mod.module_intern(^table, "{main_pkg}.{names[0]}")
+    graph: items.registration_prepare_graph(inputs, edges, main_pkg, main_id, effect_identity, table, [shared3.ForeignProviderInput]{}, target_machine.jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, threads, compilation_names: ^^ast_names)!
+    if !graph.complete || graph.internal_problem != None || shared3.has_error_since(graph.diagnostics, 0) {
         panic("registration failed: {graph.diagnostics:Debug}")
     }
     graph
 }
 
-type_id_test_struct_field_id: fn(graph: SemaRegistrationGraph, delta: ^[InternerDelta], module_index: Int, struct_name: String, field_name: String) -> TComptimeValue {
+type_id_test_struct_field_id: fn(graph: shared3.RegistrationGraph, delta: ^[foundation.InternerDelta], module_index: Int, struct_name: String, field_name: String) -> foundation.TComptimeValue {
     loop item in graph.modules[module_index].program.items {
-        if item == .Struct(definition) && ast_name_text(graph.interner.names, definition.name) == struct_name {
+        if item == .Struct(definition) && names_mod.ast_name_text(graph.interner.names, definition.name) == struct_name {
             loop field in definition.fields {
-                if ast_name_text(graph.interner.names, field.name) == field_name {
-                    field_type: types_intern_syntax(graph.interner, ^delta, field.ty)
-                    return sema_comptime_reflection_type_id(graph, ^delta, module_index, field_type)
+                if names_mod.ast_name_text(graph.interner.names, field.name) == field_name {
+                    field_type: foundation.types_intern_syntax(graph.interner, ^delta, field.ty)
+                    return shared3.comptime_reflection_type_id(graph, ^delta, module_index, field_type)
                 }
             }
         }
@@ -129,7 +108,7 @@ type_id_test_struct_field_id: fn(graph: SemaRegistrationGraph, delta: ^[Interner
     panic("missing field `{struct_name}.{field_name}`")
 }
 
-type_id_test_string: fn(value: TComptimeValue, name: String) -> String {
+type_id_test_string: fn(value: foundation.TComptimeValue, name: String) -> String {
     if value == .Struct(_, fields) {
         loop field in fields {
             if field.name == name {
@@ -141,7 +120,7 @@ type_id_test_string: fn(value: TComptimeValue, name: String) -> String {
     panic("missing struct field `{name}`")
 }
 
-type_id_test_int: fn(value: TComptimeValue, name: String) -> Int {
+type_id_test_int: fn(value: foundation.TComptimeValue, name: String) -> Int {
     if value == .Struct(_, fields) {
         loop field in fields {
             if field.name == name {
@@ -153,7 +132,7 @@ type_id_test_int: fn(value: TComptimeValue, name: String) -> Int {
     panic("missing struct field `{name}`")
 }
 
-type_id_test_assert_binding: fn(type_id: TComptimeValue, index: Int, expected_param: String, expected_name: String, expected_identity: String, expected_handle: Int?) {
+type_id_test_assert_binding: fn(type_id: foundation.TComptimeValue, index: Int, expected_param: String, expected_name: String, expected_identity: String, expected_handle: Int?) {
     if type_id == .Struct(_, fields) {
         loop field in fields {
             if field.name == "generic_bindings" {
@@ -179,7 +158,7 @@ type_id_test_assert_binding: fn(type_id: TComptimeValue, index: Int, expected_pa
     panic("missing generic_bindings[{index}]")
 }
 
-type_id_test_assert_signature: fn(type_id: TComptimeValue, expected_param0: String, expected_ret: String) {
+type_id_test_assert_signature: fn(type_id: foundation.TComptimeValue, expected_param0: String, expected_ret: String) {
     if type_id == .Struct(_, fields) {
         loop field in fields {
             if field.name == "signature" {
@@ -231,7 +210,7 @@ Outer: struct {
 }
 `
     graph: type_id_test_graph([String]{"main"}, [String]{source})!
-    ^delta: [InternerDelta]{}
+    ^delta: [foundation.InternerDelta]{}
     point_id: type_id_test_struct_field_id(graph, ^delta, 0, "Outer", "point")
     point_id_again: type_id_test_struct_field_id(graph, ^delta, 0, "Outer", "point")
     pair_id: type_id_test_struct_field_id(graph, ^delta, 0, "Outer", "pair")
@@ -242,9 +221,9 @@ Outer: struct {
     assert_eq(point_handle, type_id_test_int(point_id_again, "handle"))
     assert_eq(type_id_test_string(pair_id, "name"), "Pair<geo.Point, Int>")
     type_id_test_assert_binding(pair_id, 0, "A", "geo.Point", "main.geo.Point", Val(point_handle))
-    table: jet_eval_compiler_services_type_table(graph, interner_fork(graph.interner))
-    assert(name_column_get(table.root_names, table.roots, "geo.Point") != None, "inline path geo.Point should resolve in type table")
-    assert(name_column_get(table.root_names, table.roots, "Point") == None, "bare Point should not resolve inline geo.Point")
+    table: compiler_services.type_table2(graph, type_i_ds.interner_fork(graph.interner))
+    assert(names_mod.name_column_get(table.root_names, table.roots, "geo.Point") != None, "inline path geo.Point should resolve in type table")
+    assert(names_mod.name_column_get(table.root_names, table.roots, "Point") == None, "bare Point should not resolve inline geo.Point")
 }
 
 #Test("type_id_foreign_module_qualifies_name_while_local_uses_leaf") {
@@ -269,12 +248,12 @@ Carrier: struct {
 }
 `
     graph: type_id_test_graph([String]{"main", "geo", "secret"}, [String]{main_source, geo_source, secret_source})!
-    ^delta: [InternerDelta]{}
+    ^delta: [foundation.InternerDelta]{}
     at_id: type_id_test_struct_field_id(graph, ^delta, 0, "Carrier", "at")
     many_id: type_id_test_struct_field_id(graph, ^delta, 0, "Carrier", "many")
     local_id: type_id_test_struct_field_id(graph, ^delta, 0, "Carrier", "local")
-    token_type: types_intern_syntax(graph.interner, ^delta, Type.Named{name: "Token"})
-    secret_id: sema_comptime_reflection_type_id(graph, ^delta, 2, token_type)
+    token_type: foundation.types_intern_syntax(graph.interner, ^delta, foundation.Type.Named{name: "Token"})
+    secret_id: shared3.comptime_reflection_type_id(graph, ^delta, 2, token_type)
     assert_eq(type_id_test_string(at_id, "name"), "geo.Point")
     assert_eq(type_id_test_string(at_id, "identity"), "geo.Point")
     assert_eq(type_id_test_string(many_id, "name"), "[geo.Point]")
@@ -283,11 +262,11 @@ Carrier: struct {
     assert_eq(type_id_test_string(local_id, "identity"), "main.Local")
     assert_eq(type_id_test_string(secret_id, "name"), "secret.Token")
     assert_eq(type_id_test_string(secret_id, "identity"), "secret.Token")
-    table: jet_eval_compiler_services_type_table(graph, interner_fork(graph.interner))
-    assert(name_column_get(table.root_names, table.roots, "geo.Point") != None, "imported geo.Point should resolve in type table")
-    assert(name_column_get(table.root_names, table.roots, "Local") != None, "local type should resolve in type table")
-    assert(name_column_get(table.root_names, table.roots, "Point") == None, "unimported bare foreign Point must not leak into type table")
-    assert(name_column_get(table.root_names, table.roots, "Token") == None, "unimported secret Token must not leak into type table")
+    table: compiler_services.type_table2(graph, type_i_ds.interner_fork(graph.interner))
+    assert(names_mod.name_column_get(table.root_names, table.roots, "geo.Point") != None, "imported geo.Point should resolve in type table")
+    assert(names_mod.name_column_get(table.root_names, table.roots, "Local") != None, "local type should resolve in type table")
+    assert(names_mod.name_column_get(table.root_names, table.roots, "Point") == None, "unimported bare foreign Point must not leak into type table")
+    assert(names_mod.name_column_get(table.root_names, table.roots, "Token") == None, "unimported secret Token must not leak into type table")
 }
 
 #Test("type_id_explicit_and_aliased_imports_plus_generic_bindings_and_signature") {
@@ -321,7 +300,7 @@ Holder: struct {
 }
 `
     graph: type_id_test_graph([String]{"main", "geo"}, [String]{main_source, geo_source})!
-    ^delta: [InternerDelta]{}
+    ^delta: [foundation.InternerDelta]{}
     world_id: type_id_test_struct_field_id(graph, ^delta, 0, "Holder", "world")
     meter_id: type_id_test_struct_field_id(graph, ^delta, 0, "Holder", "meter")
     tx_id: type_id_test_struct_field_id(graph, ^delta, 0, "Holder", "tx")
@@ -334,19 +313,19 @@ Holder: struct {
     type_id_test_assert_binding(tx_id, 0, "From", "Screen", "main.Screen", None)
     type_id_test_assert_binding(tx_id, 1, "To", "g.World", "geo.World", None)
     type_id_test_assert_signature(apply_id, "Screen", "g.World")
-    table: jet_eval_compiler_services_type_table(graph, interner_fork(graph.interner))
-    assert(name_column_get(table.root_names, table.roots, "g.World") != None, "aliased g.World should resolve in type table")
-    assert(name_column_get(table.root_names, table.roots, "Meter") != None, "explicitly imported Meter should resolve in type table")
-    assert(name_column_get(table.root_names, table.roots, "World") == None, "bare foreign World must not leak into type table")
+    table: compiler_services.type_table2(graph, type_i_ds.interner_fork(graph.interner))
+    assert(names_mod.name_column_get(table.root_names, table.roots, "g.World") != None, "aliased g.World should resolve in type table")
+    assert(names_mod.name_column_get(table.root_names, table.roots, "Meter") != None, "explicitly imported Meter should resolve in type table")
+    assert(names_mod.name_column_get(table.root_names, table.roots, "World") == None, "bare foreign World must not leak into type table")
 }
 
-type_id_test_signature_rows: fn(graph: SemaRegistrationGraph) -> [String] {
+type_id_test_signature_rows: fn(graph: shared3.RegistrationGraph) -> [String] {
     ^rows: [String]{}
     loop module_row in graph.modules {
         loop f in module_row.functions {
-            sig: "{type_syntax(graph.interner, f.signature):Debug}"
-            params: [loop p in f.parameters { "{type_syntax(graph.interner, p.ty):Debug}" }]
-            rows.push("{module_row.module_name}:{ast_name_text(graph.interner.names, f.declaration.name)}={sig}|{params.join(",")}")
+            sig: "{foundation.type_syntax(graph.interner, f.signature):Debug}"
+            params: [loop p in f.parameters { "{foundation.type_syntax(graph.interner, p.ty):Debug}" }]
+            rows.push("{module_row.module_name}:{names_mod.ast_name_text(graph.interner.names, f.declaration.name)}={sig}|{params.join(",")}")
         }
         loop s in module_row.symbols {
             if s.ty == .Val(ty) {
@@ -404,8 +383,10 @@ id_shadow: fn<Shadow>(x: Shadow) -> Shadow {
     x
 }
 `
-    one: type_id_test_graph([String]{"main", "alpha", "beta", "util"}, [String]{main_source, alpha_source, beta_source, util_source}, compiler_threads_single())!
-    four: type_id_test_graph([String]{"main", "alpha", "beta", "util"}, [String]{main_source, alpha_source, beta_source, util_source}, CompilerThreads{cap: Val(4), cores: 4, memory_available: None})!
+    module_names: [String]{"main", "alpha", "beta", "util"}
+    module_sources: [String]{main_source, alpha_source, beta_source, util_source}
+    one: type_id_test_graph(module_names, module_sources, threads_mod.compiler_threads_single())!
+    four: type_id_test_graph(module_names, module_sources, threads_mod.CompilerThreads{cap: Val(4), cores: 4, memory_available: None})!
     rows_one: type_id_test_signature_rows(one)
     rows_four: type_id_test_signature_rows(four)
     assert_eq(rows_one, rows_four)

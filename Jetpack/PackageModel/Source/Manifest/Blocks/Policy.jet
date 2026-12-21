@@ -1,103 +1,80 @@
 // `policy: { … }` and the standalone organization policy document.
 use {
     policy_core_math: core.math
-    jet_foundation.[
-        POLICY_FIELD_RAW,
-        PolicyDeclaration,
-        PolicyKey,
-        PolicyScope,
-        PolicyValue,
-        Span,
-        lint_parse_policy_lints,
-        policy_key_name,
-        policy_key_parse,
-        policy_parse_value,
-        policy_resolve,
-        policy_rules,
-    ]
-    jetpack_foundation.[
-        MANIFEST_BLOCK_AUTHORITY,
-        MANIFEST_BLOCK_POLICY,
-        POLICY_EXCEPTION_FIELD_EXPIRES,
-        POLICY_EXCEPTION_FIELD_ID,
-        POLICY_EXCEPTION_FIELD_REASON,
-        POLICY_EXCEPTION_FIELD_SCOPE,
-        POLICY_EXCEPTION_TYPE,
-        POLICY_FIELD_CLAIMS,
-        POLICY_FIELD_CONTAIN,
-        POLICY_FIELD_DEPS,
-        POLICY_FIELD_EXCEPTIONS,
-        POLICY_FIELD_EXPERT,
-        POLICY_FIELD_HARDEN,
-        POLICY_FIELD_LICENSES,
-        POLICY_FIELD_LINTS,
-        POLICY_FIELD_MEMORY,
-        POLICY_FIELD_SOURCES,
-    ]
+    syntax_registry: jet_foundation.syntax_registry
+    syntax_registry_mod: jetpack_foundation.syntax_registry
+}
+use {
+    binder_tools
+    byte_text
+    foundation: jet_foundation.common
+    lint_policy: jet_foundation.lint_policy
+    policy: jet_foundation.policy
+    statements: jet_foundation.statements
 }
 
-pkg_bad_mem: fn(detail: String) -> PackageParseError {
-    PackageParseError.BadMemoryPolicy{detail: detail.copy()}
+pkg_bad_mem: fn(detail: String) -> shared4.PackageParseError {
+    shared4.PackageParseError.BadMemoryPolicy{detail: detail.copy()}
 }
 
-pkg_bad_guarantee: fn(detail: String) -> PackageParseError {
-    PackageParseError.BadGuaranteePolicy{detail: detail.copy()}
+pkg_bad_guarantee: fn(detail: String) -> shared4.PackageParseError {
+    shared4.PackageParseError.BadGuaranteePolicy{detail: detail.copy()}
 }
 
-pkg_bad_policy: fn(detail: String) -> PackageParseError {
-    PackageParseError.BadPackagePolicy{detail: detail.copy()}
+pkg_bad_policy: fn(detail: String) -> shared4.PackageParseError {
+    shared4.PackageParseError.BadPackagePolicy{detail: detail.copy()}
 }
 
 // `policy.lints.deny`. `None` means no `lints:` block.
-pkg_parse_lints_policy: fn(body: String) -> [String]? PackageParseError! {
-    if lint_parse_policy_lints(body) == {
+pkg_parse_lints_policy: fn(body: String) -> [String]? shared4.PackageParseError! {
+    if lint_policy.lint_parse_policy_lints(body) == {
         .Ok(lints) -> Ok(lints)
         .Err(error) -> {
             if error.code == .Val(code) && error.name == .Val(name) {
-                return Err(PackageParseError.LintPolicyCode{code: code, name: name})
+                return Err(shared4.PackageParseError.LintPolicyCode{code: code, name: name})
             }
-            Err(PackageParseError.Composition(error.detail.copy()))
+            Err(shared4.PackageParseError.Composition(error.detail.copy()))
         }
     }
 }
 
 // The source-level policy declarations of a `policy:` body. Package-only
 // fields are skipped when `package_only_fields` is set.
-pkg_parse_policy: fn(body: String, package_only_fields: Bool) -> [PolicyDeclaration] PackageParseError! {
-    ^out: [PolicyDeclaration]{}
-    ^seen: [PolicyKey]{}
-    loop entry in pkg_key_value_entries(body)! {
+pkg_parse_policy: fn(body: String, package_only_fields: Bool) -> [foundation.PolicyDeclaration] shared4.PackageParseError! {
+    ^out: [foundation.PolicyDeclaration]{}
+    ^seen: [statements.PolicyKey]{}
+    loop entry in shared4.pkg_key_value_entries(body)! {
         name: entry.key
         raw: entry.value
         if name == "trust" || name == "providers" {
-            return Err(PackageParseError.RetiredAuthorityField{field: "policy.{name}", replacement: "authority.{name}"})
+            return Err(shared4.PackageParseError.RetiredAuthorityField{field: "policy.{name}", replacement: "authority.{name}"})
         }
-        if package_only_fields && (name == POLICY_FIELD_EXPERT || name == POLICY_FIELD_DEPS || name == POLICY_FIELD_CLAIMS || name == POLICY_FIELD_MEMORY) {
+        if package_only_fields && (name == syntax_registry_mod.POLICY_FIELD_EXPERT || name == syntax_registry_mod.POLICY_FIELD_DEPS || name == syntax_registry_mod.POLICY_FIELD_CLAIMS || name == syntax_registry_mod.POLICY_FIELD_MEMORY) {
             skip
         }
-        if package_only_fields && name == POLICY_FIELD_RAW && pkg_is_unsafe_path_value(raw) {
+        if package_only_fields && name == syntax_registry.POLICY_FIELD_RAW && pkg_is_unsafe_path_value(raw) {
             skip
         }
-        if policy_key_parse(name) == None {
+        if policy.key_parse(name) == None {
             pkg_policy_unknown_key(name, raw, package_only_fields)!
             skip
         }
-        key: policy_key_parse(name) ?? skip
+        key: policy.key_parse(name) ?? skip
         if seen.contains(key) {
             return Err(pkg_bad_mem("package policy `{name}` is declared more than once"))
         }
         seen.push(key.copy())
-        value: if policy_parse_value(key, raw) == {
+        value: if policy.parse_value(key, raw) == {
             .Ok(parsed) -> parsed
             .Err(error) -> {
                 return Err(pkg_bad_mem(error.message()))
             }
         }
-        out.push(PolicyDeclaration{key: key, value: value, scope: PolicyScope.Package, span: Span{start: 0, end: 0}, target: None, source: "package.jet"})
+        out.push(foundation.PolicyDeclaration{key: key, value: value, scope: statements.PolicyScope.Package, span: foundation.Span{start: 0, end: 0}, target: None, source: "package.jet"})
     }
-    loop rule in policy_rules() {
-        if policy_resolve(rule.key, out) == .Err(error) {
-            return Err(pkg_bad_mem("conflicting `{policy_key_name(rule.key)}` declarations: {error.debug()}"))
+    loop rule in policy.rules2() {
+        if policy.resolve2(rule.key, out) == .Err(error) {
+            return Err(pkg_bad_mem("conflicting `{policy.key_name2(rule.key)}` declarations: {error.debug()}"))
         }
     }
     Ok(out)
@@ -105,47 +82,41 @@ pkg_parse_policy: fn(body: String, package_only_fields: Bool) -> [PolicyDeclarat
 
 // A `policy:` name outside the source PolicyKey ladder: a retired memory
 // floor, a package-only field (accepted elsewhere), or an unregistered policy.
-pkg_policy_unknown_key: fn(name: String, raw: String, package_only_fields: Bool) PackageParseError! {
+pkg_policy_unknown_key: fn(name: String, raw: String, package_only_fields: Bool) shared4.PackageParseError! {
     replacement: if name == {
         "no_alloc" -> Val("`authority: {{ deny: [Mem.Alloc] }}`")
         "zero_rc" -> Val("`authority: {{ deny: [Mem.Rc] }}`")
-        "arena_bounded" -> if pkg_parse_u64(raw) == .Val(bytes) && bytes > 0 { Val("`authority: {{ deny: [Mem.Alloc(above: {bytes})] }}`") } else { None }
+        "arena_bounded" -> if shared4.pkg_parse_u64(raw) == .Val(bytes) && bytes > 0 { Val("`authority: {{ deny: [Mem.Alloc(above: {bytes})] }}`") } else { None }
         else -> None
     }
     if replacement == .Val(text) {
         return Err(pkg_bad_mem("`{name}` is not a memory floor; write the denial {text}"))
     }
-    if name == POLICY_FIELD_LINTS || name == "build_options" {
+    if name == syntax_registry_mod.POLICY_FIELD_LINTS || name == "build_options" {
         return
     }
-    if package_only_fields && (name == POLICY_FIELD_CONTAIN || name == POLICY_FIELD_HARDEN || name == POLICY_FIELD_LICENSES || name == POLICY_FIELD_SOURCES || name == POLICY_FIELD_EXCEPTIONS || name == POLICY_FIELD_CLAIMS) {
+    if package_only_fields && (name == syntax_registry_mod.POLICY_FIELD_CONTAIN || name == syntax_registry_mod.POLICY_FIELD_HARDEN || name == syntax_registry_mod.POLICY_FIELD_LICENSES || name == syntax_registry_mod.POLICY_FIELD_SOURCES || name == syntax_registry_mod.POLICY_FIELD_EXCEPTIONS || name == syntax_registry_mod.POLICY_FIELD_CLAIMS) {
         return
     }
     return Err(pkg_bad_mem("`{name}` is not a registered package policy; memory floors belong in `authority.deny`"))
 }
 
-// One `policy.sources` rule: a package pattern and its allowed sources.
-PolicySourceMap: struct {
-    pattern: String,
-    sources: [String],
-}
-
 // The package-policy fields that govern package metadata and team ceilings.
 PackagePolicySurface: struct {
     licenses: [String]?,
-    source_maps: [PolicySourceMap],
-    exceptions: [PackagePolicyException],
+    source_maps: [shared4.SourceMap],
+    exceptions: [shared4.PackagePolicyException],
     unsafe_paths: [String]?,
     // `None`: no `memory:` field, so the package has no kernel files;
     // otherwise the `.Kernel([...])` paths.
     memory_kernel: [String]?,
     expert: Bool?,
     deps: [String]?,
-    claims_min: ClaimsGrade?,
+    claims_min: shared4.ClaimsGrade?,
 }
 
-pkg_parse_package_policy_surface: fn(body: String) -> PackagePolicySurface PackageParseError! {
-    ^surface: PackagePolicySurface{licenses: None, source_maps: [PolicySourceMap]{}, exceptions: [PackagePolicyException]{}, unsafe_paths: None, memory_kernel: None, expert: None, deps: None, claims_min: None}
+pkg_parse_package_policy_surface: fn(body: String) -> PackagePolicySurface shared4.PackageParseError! {
+    ^surface: PackagePolicySurface{licenses: None, source_maps: [shared4.SourceMap]{}, exceptions: [shared4.PackagePolicyException]{}, unsafe_paths: None, memory_kernel: None, expert: None, deps: None, claims_min: None}
     ^seen_sources: [String]{}
     ^sources_seen: false
     ^exceptions_seen: false
@@ -154,10 +125,10 @@ pkg_parse_package_policy_surface: fn(body: String) -> PackagePolicySurface Packa
     ^expert_seen: false
     ^deps_seen: false
     ^claims_seen: false
-    loop entry in pkg_key_value_entries(body)! {
+    loop entry in shared4.pkg_key_value_entries(body)! {
         raw: entry.value
         if entry.key == {
-            POLICY_FIELD_RAW -> {
+            syntax_registry.POLICY_FIELD_RAW -> {
                 if unsafe_seen {
                     return Err(pkg_bad_policy("`policy.raw` is declared more than once"))
                 }
@@ -167,20 +138,20 @@ pkg_parse_package_policy_surface: fn(body: String) -> PackagePolicySurface Packa
                     value.copy() == ".Deny" -> surface.unsafe_paths = Val([String]{})
                     pkg_is_unsafe_mode_value(value.copy()) -> {}
                     else -> {
-                        list: pkg_strip_wrapped(value.copy(), ".Paths(", ")") ?? return Err(pkg_bad_policy("`policy.raw` must be `.Forbid`, `.Default`, `.GateOnly`, `.Deny`, or `.Paths([\"src/audited\"])`"))
+                        list: shared4.pkg_strip_wrapped(value.copy(), ".Paths(", ")") ?? return Err(pkg_bad_policy("`policy.raw` must be `.Forbid`, `.Default`, `.GateOnly`, `.Deny`, or `.Paths([\"src/audited\"])`"))
                         surface.unsafe_paths = Val(pkg_parse_policy_path_list(list, "policy.raw")!)
                     }
                 }
             }
-            POLICY_FIELD_MEMORY -> {
+            syntax_registry_mod.POLICY_FIELD_MEMORY -> {
                 if memory_seen {
                     return Err(pkg_bad_policy("`policy.memory` is declared more than once"))
                 }
                 memory_seen = true
-                list: pkg_strip_wrapped(raw.trim(), ".Kernel(", ")") ?? return Err(pkg_bad_policy("`policy.memory` must be `.Kernel([\"src/kernel\"])`"))
+                list: shared4.pkg_strip_wrapped(raw.trim(), ".Kernel(", ")") ?? return Err(pkg_bad_policy("`policy.memory` must be `.Kernel([\"src/kernel\"])`"))
                 surface.memory_kernel = Val(pkg_parse_policy_path_list(list, "policy.memory")!)
             }
-            POLICY_FIELD_EXPERT -> {
+            syntax_registry_mod.POLICY_FIELD_EXPERT -> {
                 if expert_seen {
                     return Err(pkg_bad_policy("`policy.expert` is declared more than once"))
                 }
@@ -191,21 +162,21 @@ pkg_parse_package_policy_surface: fn(body: String) -> PackagePolicySurface Packa
                     else -> return Err(pkg_bad_policy("`policy.expert` must be `.Deny` or `.Allow`"))
                 }
             }
-            POLICY_FIELD_DEPS -> {
+            syntax_registry_mod.POLICY_FIELD_DEPS -> {
                 if deps_seen {
                     return Err(pkg_bad_policy("`policy.deps` is declared more than once"))
                 }
                 deps_seen = true
-                list: pkg_strip_wrapped(raw.trim(), ".List(", ")") ?? return Err(pkg_bad_policy("`policy.deps` must use the canonical `.List([\"dependency\"])` allow-list"))
+                list: shared4.pkg_strip_wrapped(raw.trim(), ".List(", ")") ?? return Err(pkg_bad_policy("`policy.deps` must use the canonical `.List([\"dependency\"])` allow-list"))
                 surface.deps = Val(pkg_parse_dependency_policy_list(list)!)
             }
-            POLICY_FIELD_CLAIMS -> {
+            syntax_registry_mod.POLICY_FIELD_CLAIMS -> {
                 if claims_seen {
                     return Err(pkg_bad_policy("`policy.claims` is declared more than once"))
                 }
                 claims_seen = true
                 ^min_seen: false
-                loop field in pkg_key_value_entries(pkg_record_value_body(raw, "policy.claims")!)! {
+                loop field in shared4.pkg_key_value_entries(pkg_record_value_body(raw, "policy.claims")!)! {
                     if field.key != "min" {
                         return Err(pkg_bad_policy("`policy.claims` has unknown field `{field.key}`; use `min`"))
                     }
@@ -213,16 +184,16 @@ pkg_parse_package_policy_surface: fn(body: String) -> PackagePolicySurface Packa
                         return Err(pkg_bad_policy("`policy.claims.min` is declared more than once"))
                     }
                     min_seen = true
-                    surface.claims_min = Val(ClaimsGrade.parse(field.value) ?? return Err(pkg_bad_policy("`policy.claims.min` must be `.Unchecked`, `.Checked`, `examples(n)`, `generated(n)`, or `.Proved`")))
+                    surface.claims_min = Val(shared4.ClaimsGrade.parse(field.value) ?? return Err(pkg_bad_policy("`policy.claims.min` must be `.Unchecked`, `.Checked`, `examples(n)`, `generated(n)`, or `.Proved`")))
                 }
                 if !min_seen { return Err(pkg_bad_policy("`policy.claims` requires `min`")) }
             }
-            POLICY_FIELD_LICENSES -> {
+            syntax_registry_mod.POLICY_FIELD_LICENSES -> {
                 if surface.licenses != None {
                     return Err(pkg_bad_policy("`policy.licenses` is declared more than once"))
                 }
-                list: pkg_strip_wrapped(raw.trim(), ".Allow(", ")") ?? return Err(pkg_bad_policy("`policy.licenses` must use `.Allow([\"MIT\", \"Apache-2.0\"])`"))
-                values: pkg_parse_string_list(list) ?? return Err(pkg_bad_policy("`policy.licenses` must contain a non-empty string list"))
+                list: shared4.pkg_strip_wrapped(raw.trim(), ".Allow(", ")") ?? return Err(pkg_bad_policy("`policy.licenses` must use `.Allow([\"MIT\", \"Apache-2.0\"])`"))
+                values: shared4.pkg_parse_string_list(list) ?? return Err(pkg_bad_policy("`policy.licenses` must contain a non-empty string list"))
                 if values.len() == 0 || pkg_policy_any_blank(values) {
                     return Err(pkg_bad_policy("`policy.licenses` must contain a non-empty string list"))
                 }
@@ -231,15 +202,15 @@ pkg_parse_package_policy_surface: fn(body: String) -> PackagePolicySurface Packa
                 }
                 surface.licenses = Val(values)
             }
-            POLICY_FIELD_SOURCES -> {
+            syntax_registry_mod.POLICY_FIELD_SOURCES -> {
                 if sources_seen {
                     return Err(pkg_bad_policy("`policy.sources` is declared more than once"))
                 }
                 sources_seen = true
-                source_body: pkg_strip_wrapped(raw.trim(), "{{", "}}") ?? return Err(pkg_bad_policy("`policy.sources` must be a record"))
-                loop rule in pkg_key_value_entries(source_body)! {
-                    pattern: pkg_unquote(rule.key)
-                    stars: pkg_text_count(pattern, "*")
+                source_body: shared4.pkg_strip_wrapped(raw.trim(), "{{", "}}") ?? return Err(pkg_bad_policy("`policy.sources` must be a record"))
+                loop rule in shared4.pkg_key_value_entries(source_body)! {
+                    pattern: shared4.pkg_unquote(rule.key)
+                    stars: shared4.pkg_text_count(pattern, "*")
                     if pattern.trim() == "" || (pattern.contains("*") && !pattern.ends_with("*")) || stars > 1 {
                         return Err(pkg_bad_policy("`policy.sources` patterns must be exact names or one trailing `*`"))
                     }
@@ -247,17 +218,17 @@ pkg_parse_package_policy_surface: fn(body: String) -> PackagePolicySurface Packa
                         return Err(pkg_bad_policy("`policy.sources.{pattern}` is declared more than once"))
                     }
                     seen_sources.push(pattern.copy())
-                    sources: pkg_parse_string_list(rule.value.trim()) ?? return Err(pkg_bad_policy("`policy.sources.{pattern}` must contain a non-empty source list"))
+                    sources: shared4.pkg_parse_string_list(rule.value.trim()) ?? return Err(pkg_bad_policy("`policy.sources.{pattern}` must contain a non-empty source list"))
                     if sources.len() == 0 || pkg_policy_any_blank(sources) {
                         return Err(pkg_bad_policy("`policy.sources.{pattern}` must contain a non-empty source list"))
                     }
                     if pkg_policy_has_repeat(sources) {
                         return Err(pkg_bad_policy("`policy.sources.{pattern}` cannot repeat a source authority"))
                     }
-                    surface.source_maps.push(PolicySourceMap{pattern: pattern, sources: sources})
+                    surface.source_maps.push(shared4.SourceMap{pattern: pattern, sources: sources})
                 }
             }
-            POLICY_FIELD_EXCEPTIONS -> {
+            syntax_registry_mod.POLICY_FIELD_EXCEPTIONS -> {
                 if exceptions_seen {
                     return Err(pkg_bad_policy("`policy.exceptions` is declared more than once"))
                 }
@@ -287,26 +258,26 @@ pkg_policy_has_repeat: fn(values: [String]) -> Bool {
 }
 
 // The body of a `{ … }` record value with nothing after it.
-pkg_record_value_body: fn(raw: String, field: String) -> String PackageParseError! {
+pkg_record_value_body: fn(raw: String, field: String) -> String shared4.PackageParseError! {
     value: raw.trim()
-    open: pkg_text_find_byte(value.copy(), 123) ?? return Err(pkg_bad_policy("`{field}` must be a record"))
-    close: pkg_text_rfind_byte(value.copy(), 125) ?? return Err(pkg_bad_policy("`{field}` is missing `}}`"))
-    head: pkg_binder_slice(value.copy(), 0, open).trim()
+    open: shared4.pkg_text_find_byte(value.copy(), 123) ?? return Err(pkg_bad_policy("`{field}` must be a record"))
+    close: shared4.pkg_text_rfind_byte(value.copy(), 125) ?? return Err(pkg_bad_policy("`{field}` is missing `}}`"))
+    head: binder_tools.pkg_binder_slice(value.copy(), 0, open).trim()
     if head != "" { return Err(pkg_bad_policy("`{field}` must be a record")) }
-    if pkg_binder_tail(value.copy(), close + 1).trim() != "" {
+    if binder_tools.pkg_binder_tail(value.copy(), close + 1).trim() != "" {
         return Err(pkg_bad_policy("`{field}` has trailing content"))
     }
-    Ok(pkg_binder_slice(value.copy(), open + 1, close))
+    Ok(binder_tools.pkg_binder_slice(value.copy(), open + 1, close))
 }
 
 // A quoted project-relative path normalized to `/`-joined components (`.`
 // for the root); `..`, absolute paths, and control characters are refused.
-pkg_parse_policy_path: fn(input: String, field: String) -> String PackageParseError! {
+pkg_parse_policy_path: fn(input: String, field: String) -> String shared4.PackageParseError! {
     raw: input.trim()
     if raw.bytes().len() < 2 || !raw.starts_with("\"") || !raw.ends_with("\"") {
         return Err(pkg_bad_policy("`{field}` paths must be quoted project-relative paths"))
     }
-    value: pkg_unquote(raw.copy())
+    value: shared4.pkg_unquote(raw.copy())
     if value == "" || value.contains("\\") || value.contains("*") || value.contains("?") {
         return Err(pkg_bad_policy("`{field}` contains an invalid project-relative path"))
     }
@@ -320,7 +291,7 @@ pkg_parse_policy_path: fn(input: String, field: String) -> String PackageParseEr
             ".." -> return Err(pkg_bad_policy("`{field}` must stay within the project root"))
             else -> {}
         }
-        if pkg_text_has_control(component) {
+        if byte_text.pkg_text_has_control(component) {
             return Err(pkg_bad_policy("`{field}` contains an invalid project-relative path"))
         }
         components.push(component)
@@ -329,54 +300,54 @@ pkg_parse_policy_path: fn(input: String, field: String) -> String PackageParseEr
     Ok(components.join("/"))
 }
 
-pkg_parse_policy_path_list: fn(raw: String, field: String) -> [String] PackageParseError! {
-    inner: pkg_strip_wrapped(raw.trim(), "[", "]") ?? return Err(pkg_bad_policy("`{field}` must contain a path list"))
+pkg_parse_policy_path_list: fn(raw: String, field: String) -> [String] shared4.PackageParseError! {
+    inner: shared4.pkg_strip_wrapped(raw.trim(), "[", "]") ?? return Err(pkg_bad_policy("`{field}` must contain a path list"))
     ^paths: [String]{}
-    loop piece in pkg_top_level_commas(inner) {
+    loop piece in shared4.pkg_top_level_commas(inner) {
         entry: piece.trim()
         if entry.copy() == "" { return Err(pkg_bad_policy("`{field}` cannot contain an empty path")) }
         path: pkg_parse_policy_path(entry.copy(), field)!
         if !paths.contains(path) { paths.push(path) }
     }
-    Ok(pkg_manifest_sorted(paths))
+    Ok(shared4.pkg_manifest_sorted(paths))
 }
 
-pkg_parse_dependency_policy_list: fn(raw: String) -> [String] PackageParseError! {
-    inner: pkg_strip_wrapped(raw.trim(), "[", "]") ?? return Err(pkg_bad_policy("`policy.deps` must contain a dependency-name list"))
+pkg_parse_dependency_policy_list: fn(raw: String) -> [String] shared4.PackageParseError! {
+    inner: shared4.pkg_strip_wrapped(raw.trim(), "[", "]") ?? return Err(pkg_bad_policy("`policy.deps` must contain a dependency-name list"))
     ^dependencies: [String]{}
-    loop piece in pkg_top_level_commas(inner) {
+    loop piece in shared4.pkg_top_level_commas(inner) {
         entry: piece.trim()
         if entry.copy() == "" {
             return Err(pkg_bad_policy("`policy.deps` cannot contain an empty dependency"))
         }
-        dependency: pkg_unquote(entry.copy())
-        if !pkg_validate_dependency_name(dependency) {
+        dependency: shared4.pkg_unquote(entry.copy())
+        if !shared4.pkg_validate_dependency_name(dependency) {
             return Err(pkg_bad_policy("`policy.deps` name `{dependency}` must be one safe path component"))
         }
         if !dependencies.contains(dependency) { dependencies.push(dependency) }
     }
-    Ok(pkg_manifest_sorted(dependencies))
+    Ok(shared4.pkg_manifest_sorted(dependencies))
 }
 
-pkg_parse_policy_exceptions: fn(raw: String) -> [PackagePolicyException] PackageParseError! {
-    inner: pkg_strip_wrapped(raw.trim(), "[", "]") ?? return Err(pkg_bad_policy("`policy.exceptions` must be a list of PolicyException records"))
-    ^exceptions: [PackagePolicyException]{}
+pkg_parse_policy_exceptions: fn(raw: String) -> [shared4.PackagePolicyException] shared4.PackageParseError! {
+    inner: shared4.pkg_strip_wrapped(raw.trim(), "[", "]") ?? return Err(pkg_bad_policy("`policy.exceptions` must be a list of PolicyException records"))
+    ^exceptions: [shared4.PackagePolicyException]{}
     ^seen_ids: [String]{}
     ^seen_scopes: [String]{}
-    loop piece in pkg_top_level_commas(inner) {
+    loop piece in shared4.pkg_top_level_commas(inner) {
         entry: piece.trim()
         if entry.copy() == "" { skip }
-        body: pkg_strip_wrapped(entry.copy(), "{POLICY_EXCEPTION_TYPE}{{", "}}") ?? return Err(pkg_bad_policy("`policy.exceptions` entries must use `PolicyException{{ id: \"…\", scope: \"package#version\", reason: \"…\", expires: … }}`"))
+        body: shared4.pkg_strip_wrapped(entry.copy(), "{syntax_registry_mod.POLICY_EXCEPTION_TYPE}{{", "}}") ?? return Err(pkg_bad_policy("`policy.exceptions` entries must use `PolicyException{{ id: \"…\", scope: \"package#version\", reason: \"…\", expires: … }}`"))
         ^id_value: String?{None}
         ^scope_value: String?{None}
         ^reason_value: String?{None}
         ^expires_value: String?{None}
-        loop field in pkg_key_value_entries(body)! {
+        loop field in shared4.pkg_key_value_entries(body)! {
             duplicate: if field.key == {
-                POLICY_EXCEPTION_FIELD_ID -> id_value != None
-                POLICY_EXCEPTION_FIELD_SCOPE -> scope_value != None
-                POLICY_EXCEPTION_FIELD_REASON -> reason_value != None
-                POLICY_EXCEPTION_FIELD_EXPIRES -> expires_value != None
+                syntax_registry_mod.POLICY_EXCEPTION_FIELD_ID -> id_value != None
+                syntax_registry_mod.POLICY_EXCEPTION_FIELD_SCOPE -> scope_value != None
+                syntax_registry_mod.POLICY_EXCEPTION_FIELD_REASON -> reason_value != None
+                syntax_registry_mod.POLICY_EXCEPTION_FIELD_EXPIRES -> expires_value != None
                 else -> {
                     return Err(pkg_bad_policy("unknown `PolicyException` field `{field.key}`"))
                 }
@@ -385,15 +356,15 @@ pkg_parse_policy_exceptions: fn(raw: String) -> [PackagePolicyException] Package
                 return Err(pkg_bad_policy("`PolicyException.{field.key}` is declared more than once"))
             }
             if field.key == {
-                POLICY_EXCEPTION_FIELD_ID -> id_value = Val(field.value.copy())
-                POLICY_EXCEPTION_FIELD_SCOPE -> scope_value = Val(field.value.copy())
-                POLICY_EXCEPTION_FIELD_REASON -> reason_value = Val(field.value.copy())
+                syntax_registry_mod.POLICY_EXCEPTION_FIELD_ID -> id_value = Val(field.value.copy())
+                syntax_registry_mod.POLICY_EXCEPTION_FIELD_SCOPE -> scope_value = Val(field.value.copy())
+                syntax_registry_mod.POLICY_EXCEPTION_FIELD_REASON -> reason_value = Val(field.value.copy())
                 else -> expires_value = Val(field.value.copy())
             }
         }
-        id: pkg_exception_string(id_value, POLICY_EXCEPTION_FIELD_ID)!
-        scope: pkg_exception_string(scope_value, POLICY_EXCEPTION_FIELD_SCOPE)!
-        reason: pkg_exception_string(reason_value, POLICY_EXCEPTION_FIELD_REASON)!
+        id: pkg_exception_string(id_value, syntax_registry_mod.POLICY_EXCEPTION_FIELD_ID)!
+        scope: pkg_exception_string(scope_value, syntax_registry_mod.POLICY_EXCEPTION_FIELD_SCOPE)!
+        reason: pkg_exception_string(reason_value, syntax_registry_mod.POLICY_EXCEPTION_FIELD_REASON)!
         expires_raw: expires_value ?? return Err(pkg_bad_policy("`PolicyException.expires` is required"))
         expires: pkg_parse_policy_expiry(expires_raw)!
         pkg_validate_exception_text("id", id)!
@@ -410,32 +381,32 @@ pkg_parse_policy_exceptions: fn(raw: String) -> [PackagePolicyException] Package
             return Err(pkg_bad_policy("`policy.exceptions` repeats exact scope `{scope}`"))
         }
         seen_scopes.push(scope.copy())
-        exceptions.push(PackagePolicyException{id: id, scope: scope, reason: reason, expires_at: expires})
+        exceptions.push(shared4.PackagePolicyException{id: id, scope: scope, reason: reason, expires_at: expires})
     }
     Ok(exceptions)
 }
 
-pkg_exception_string: fn(value: String?, field: String) -> String PackageParseError! {
+pkg_exception_string: fn(value: String?, field: String) -> String shared4.PackageParseError! {
     raw: value.copy() ?? return Err(pkg_bad_policy("`PolicyException.{field}` is required"))
-    text: pkg_unquote(raw)
+    text: shared4.pkg_unquote(raw)
     if text.trim() == "" {
         return Err(pkg_bad_policy("`PolicyException.{field}` must not be empty"))
     }
     Ok(text)
 }
 
-pkg_validate_exception_text: fn(field: String, value: String) PackageParseError! {
-    if pkg_text_has_control(value) || value.contains(";") || value.contains("|") {
+pkg_validate_exception_text: fn(field: String, value: String) shared4.PackageParseError! {
+    if byte_text.pkg_text_has_control(value) || value.contains(";") || value.contains("|") {
         return Err(pkg_bad_policy("`PolicyException.{field}` cannot contain control, `;`, or `|` characters"))
     }
 }
 
 pkg_is_exact_exception_scope: fn(scope: String) -> Bool {
     parts: scope.split_once("#") ?? return false
-    if parts.before == "" || parts.after == "" || scope.contains("@") || pkg_text_count(scope, "#") != 1 {
+    if parts.before == "" || parts.after == "" || scope.contains("@") || shared4.pkg_text_count(scope, "#") != 1 {
         return false
     }
-    if pkg_text_has_space(parts.before) || pkg_text_has_space(parts.after) { return false }
+    if shared4.pkg_text_has_space(parts.before) || shared4.pkg_text_has_space(parts.after) { return false }
     loop byte in parts.after.bytes() {
         if (Int{byte}) == {
             42 | 94 | 60 | 62 | 61 | 126 | 124 | 44 -> return false
@@ -447,12 +418,12 @@ pkg_is_exact_exception_scope: fn(scope: String) -> Bool {
 
 // A Unix timestamp, or `Date.parse("YYYY-MM-DD")?` / a quoted date, as
 // seconds since 1970-01-01.
-pkg_parse_policy_expiry: fn(raw: String) -> Int PackageParseError! {
+pkg_parse_policy_expiry: fn(raw: String) -> Int shared4.PackageParseError! {
     value: raw.trim()
-    if pkg_parse_u64(value.copy()) == .Val(timestamp) { return Ok(timestamp) }
+    if shared4.pkg_parse_u64(value.copy()) == .Val(timestamp) { return Ok(timestamp) }
     ^date: String?{None}
-    if pkg_strip_wrapped(value.copy(), "Date.parse(\"", "\")?") == .Val(inner) { date = Val(inner) } else {
-        unquoted: pkg_unquote(value.copy())
+    if shared4.pkg_strip_wrapped(value.copy(), "Date.parse(\"", "\")?") == .Val(inner) { date = Val(inner) } else {
+        unquoted: shared4.pkg_unquote(value.copy())
         if unquoted != value.copy() { date = Val(unquoted) }
     }
     text: date ?? return Err(pkg_bad_policy("`PolicyException.expires` must be a Unix timestamp or `Date.parse(\"YYYY-MM-DD\")?`"))
@@ -463,14 +434,14 @@ pkg_parse_policy_expiry: fn(raw: String) -> Int PackageParseError! {
     if parts.len() < 3 {
         return Err(pkg_bad_policy("`PolicyException.expires` has an invalid calendar date"))
     }
-    year: pkg_parse_i64(parts[0]) ?? return Err(pkg_bad_policy("`PolicyException.expires` has an invalid calendar date"))
-    month: pkg_parse_i64(parts[1]) ?? return Err(pkg_bad_policy("`PolicyException.expires` has an invalid calendar date"))
-    day: pkg_parse_i64(parts[2]) ?? return Err(pkg_bad_policy("`PolicyException.expires` has an invalid calendar date"))
+    year: shared4.pkg_parse_i64(parts[0]) ?? return Err(pkg_bad_policy("`PolicyException.expires` has an invalid calendar date"))
+    month: shared4.pkg_parse_i64(parts[1]) ?? return Err(pkg_bad_policy("`PolicyException.expires` has an invalid calendar date"))
+    day: shared4.pkg_parse_i64(parts[2]) ?? return Err(pkg_bad_policy("`PolicyException.expires` has an invalid calendar date"))
     if month < 1 || month > 12 || day < 1 || day > pkg_days_in_month(year, month) {
         return Err(pkg_bad_policy("`PolicyException.expires` has an invalid calendar date"))
     }
     days: pkg_days_from_civil(year, month, day)
-    if days < 0 || days > PKG_MAX_U64_IN_INT /% 86400 {
+    if days < 0 || days > shared4.PKG_MAX_U64_IN_INT /% 86400 {
         return Err(pkg_bad_policy("`PolicyException.expires` is outside the supported date range"))
     }
     Ok(days * 86400)
@@ -502,18 +473,18 @@ GuaranteePolicy: struct {
     harden: Bool,
 }
 
-pkg_parse_guarantee_policy: fn(body: String) -> GuaranteePolicy PackageParseError! {
+pkg_parse_guarantee_policy: fn(body: String) -> GuaranteePolicy shared4.PackageParseError! {
     ^contain: [String]{}
     ^contain_seen: false
     ^harden_seen: false
     ^harden: false
-    loop entry in pkg_key_value_entries(body)! {
-        if entry.key == POLICY_FIELD_CONTAIN {
+    loop entry in shared4.pkg_key_value_entries(body)! {
+        if entry.key == syntax_registry_mod.POLICY_FIELD_CONTAIN {
             if contain_seen {
                 return Err(pkg_bad_guarantee("`policy.contain` may be declared once"))
             }
             contain_seen = true
-            values: pkg_parse_string_list(entry.value.trim()) ?? return Err(pkg_bad_guarantee("`policy.contain` must be a list like `[\"libxml\"]`"))
+            values: shared4.pkg_parse_string_list(entry.value.trim()) ?? return Err(pkg_bad_guarantee("`policy.contain` must be a list like `[\"libxml\"]`"))
             loop dependency in values {
                 if dependency.trim() == "" {
                     return Err(pkg_bad_guarantee("`policy.contain` cannot name an empty dependency"))
@@ -523,7 +494,7 @@ pkg_parse_guarantee_policy: fn(body: String) -> GuaranteePolicy PackageParseErro
                 }
                 contain.push(dependency)
             }
-        } else if entry.key == POLICY_FIELD_HARDEN {
+        } else if entry.key == syntax_registry_mod.POLICY_FIELD_HARDEN {
             if harden_seen { return Err(pkg_bad_guarantee("`policy.harden` may be declared once")) }
             harden_seen = true
             if entry.value.trim() == {
@@ -533,36 +504,36 @@ pkg_parse_guarantee_policy: fn(body: String) -> GuaranteePolicy PackageParseErro
             }
         }
     }
-    Ok(GuaranteePolicy{contain: pkg_manifest_sorted(contain), harden: harden})
+    Ok(GuaranteePolicy{contain: shared4.pkg_manifest_sorted(contain), harden: harden})
 }
 
 // A standalone organization policy file (`JET_ORG_UNSAFE_POLICY`): its
 // `policy: { … }` audited-gate floor and the effects its
 // `authority: { deny: [...] }` denies every package of the build.
 PackageOrganizationDocument: struct {
-    declarations: [PolicyDeclaration],
+    declarations: [foundation.PolicyDeclaration],
     deny: [String],
 }
 
 // Parse a standalone organization policy file: a `policy: { … }` block, an
 // `authority: { deny: [...] }` block, or both. The organization's authority
 // only narrows, so `deny` is its one field.
-pkg_parse_organization_document: fn(text: String) -> PackageOrganizationDocument PackageParseError! {
-    ^document: PackageOrganizationDocument{declarations: [PolicyDeclaration]{}, deny: [String]{}}
+pkg_parse_organization_document: fn(text: String) -> PackageOrganizationDocument shared4.PackageParseError! {
+    ^document: PackageOrganizationDocument{declarations: [foundation.PolicyDeclaration]{}, deny: [String]{}}
     ^seen: [String]{}
-    loop entry in pkg_key_value_entries(pkg_strip_comments(text).trim())! {
+    loop entry in shared4.pkg_key_value_entries(shared4.pkg_strip_comments(text).trim())! {
         if seen.contains(entry.key) {
             return Err(pkg_bad_mem("organization policy `{entry.key}` is declared more than once"))
         }
         seen.push(entry.key.copy())
-        if entry.key == MANIFEST_BLOCK_POLICY {
+        if entry.key == syntax_registry_mod.MANIFEST_BLOCK_POLICY {
             value: entry.value.trim()
             if !value.starts_with("{{") || !value.ends_with("}}") {
                 return Err(pkg_bad_mem("organization `policy:` must be one record `{{ … }}`"))
             }
-            document.declarations = pkg_parse_policy(pkg_binder_slice(value, 1, value.len() - 1), false)!
-        } else if entry.key == MANIFEST_BLOCK_AUTHORITY {
-            authority: pkg_parse_authority_value(entry.value)!
+            document.declarations = pkg_parse_policy(binder_tools.pkg_binder_slice(value, 1, value.len() - 1), false)!
+        } else if entry.key == syntax_registry_mod.MANIFEST_BLOCK_AUTHORITY {
+            authority: shared4.pkg_parse_authority_value(entry.value)!
             if authority.allow != None || authority.needs.len() > 0 || authority.grants.len() > 0 || authority.trust != None || authority.providers.len() > 0 {
                 return Err(pkg_bad_mem("organization `authority:` holds only `deny: [...]`; the organization narrows every package and grants nothing"))
             }
@@ -594,20 +565,28 @@ pkg_is_unsafe_mode_value: fn(raw: String) -> Bool {
 
 #Test("package policy.raw accepts gate modes and path restrictions") {
     spellings: [String]{".GateOnly", ".Forbid", ".Default"}
-    expected: [PolicyValue]{PolicyValue.GateOnly, PolicyValue.Forbid, PolicyValue.Default}
+    expected: [statements.PolicyValue]{statements.PolicyValue.GateOnly, statements.PolicyValue.Forbid, statements.PolicyValue.Default}
     loop (index, spelling) in spellings {
-        parsed: PackageFacts.parse("name: \"demo\"\nversion: \"0.1.0\"\npolicy: {{ raw: {spelling} }}\n", "package.jet") !! panic("mode {spelling} should parse")
+        parsed: shared4.PackageFacts.parse("name: \"demo\"\nversion: \"0.1.0\"\npolicy: {{ raw: {spelling} }}\n", "package.jet") !! panic("mode {spelling} should parse")
         assert_eq(parsed.policy.unsafe_paths, None)
         assert_eq(parsed.policy.declarations.len(), 1)
-        assert_eq(parsed.policy.declarations[0].key, PolicyKey.Unsafe)
+        assert_eq(parsed.policy.declarations[0].key, statements.PolicyKey.Unsafe)
         assert_eq(parsed.policy.declarations[0].value, expected[index])
     }
 
-    denied: PackageFacts.parse("name: \"demo\"\nversion: \"0.1.0\"\npolicy: {{ raw: .Deny }}\n", "package.jet") !! panic(".Deny should parse")
+    denied: shared4.PackageFacts.parse("name: \"demo\"\nversion: \"0.1.0\"\npolicy: {{ raw: .Deny }}\n", "package.jet") !! panic(".Deny should parse")
     assert_eq(denied.policy.unsafe_paths, Val([String]{}))
     assert_eq(denied.policy.declarations.len(), 0)
 
-    scoped: PackageFacts.parse("name: \"demo\"\nversion: \"0.1.0\"\npolicy: {{ raw: .Paths([\"src/audited\"]) }}\n", "package.jet") !! panic(".Paths should parse")
+    scoped: shared4.PackageFacts.parse("name: \"demo\"\nversion: \"0.1.0\"\npolicy: {{ raw: .Paths([\"src/audited\"]) }}\n", "package.jet") !! panic(".Paths should parse")
     assert_eq(scoped.policy.unsafe_paths, Val([String]{"src/audited"}))
     assert_eq(scoped.policy.declarations.len(), 0)
+}
+
+shared4: module {
+// One `policy.sources` rule: a package pattern and its allowed sources.
+SourceMap: struct {
+    pattern: String,
+    sources: [String],
+}
 }

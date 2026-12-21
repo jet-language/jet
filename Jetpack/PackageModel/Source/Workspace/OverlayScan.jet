@@ -4,7 +4,8 @@
 // evaluator runs, so these scanners find words, balanced blocks, and
 // top-level separators while stepping over string literals and comments.
 // Offsets are UTF-8 byte offsets; every delimiter is ASCII.
-use jetpack_foundation.[KW_MODULE, NS_WORKSPACE]
+use syntax_registry: jetpack_foundation.syntax_registry
+use byte_text
 
 OVERLAY_QUOTE: 34
 
@@ -73,7 +74,7 @@ pkg_overlay_skip_block_comment: fn(raw: [U8], at: Int) -> Int {
 
 // Whether `at` starts a word: the preceding byte is not an identifier byte.
 pkg_overlay_word_boundary_before: fn(raw: [U8], at: Int) -> Bool {
-    at == 0 || !pkg_bytes_is_word(pkg_bytes_code(raw, at - 1))
+    at == 0 || !byte_text.pkg_bytes_is_word(byte_text.pkg_bytes_code(raw, at - 1))
 }
 
 // The first offset at or after `start` where `word` occurs as a whole word
@@ -84,13 +85,13 @@ pkg_overlay_find_word: fn(raw: [U8], word: String, start: Int) -> Int? {
     loop cursor < raw.len() {
         at: cursor.copy()
         code: Int{raw[at]}
-        peek: pkg_bytes_code(raw, at + 1)
+        peek: byte_text.pkg_bytes_code(raw, at + 1)
         cursor += 1
         if {
             code == OVERLAY_QUOTE -> cursor = pkg_overlay_skip_quoted(raw, cursor)
             code == OVERLAY_SLASH && peek == OVERLAY_SLASH -> cursor = pkg_overlay_skip_line_comment(raw, at + 2)
             code == OVERLAY_SLASH && peek == OVERLAY_STAR -> cursor = pkg_overlay_skip_block_comment(raw, at + 2)
-            pkg_bytes_starts_with(raw, at, needle) && pkg_overlay_word_boundary_before(raw, at) && !pkg_bytes_is_word(pkg_bytes_code(raw, at + needle.len())) -> return Val(at)
+            byte_text.pkg_bytes_starts_with(raw, at, needle) && pkg_overlay_word_boundary_before(raw, at) && !byte_text.pkg_bytes_is_word(byte_text.pkg_bytes_code(raw, at + needle.len())) -> return Val(at)
             else -> {}
         }
     }
@@ -104,7 +105,7 @@ pkg_overlay_find_char: fn(raw: [U8], start: Int, wanted: Int) -> Int? {
     loop cursor < raw.len() {
         at: cursor.copy()
         code: Int{raw[at]}
-        peek: pkg_bytes_code(raw, at + 1)
+        peek: byte_text.pkg_bytes_code(raw, at + 1)
         cursor += 1
         if {
             code == OVERLAY_QUOTE -> cursor = pkg_overlay_skip_quoted(raw, cursor)
@@ -132,7 +133,7 @@ pkg_overlay_balanced: fn(raw: [U8], start: Int) -> {body: String, consumed: Int}
     loop cursor < raw.len() {
         byte: raw[cursor]
         code: Int{byte}
-        peek: pkg_bytes_code(raw, cursor + 1)
+        peek: byte_text.pkg_bytes_code(raw, cursor + 1)
         cursor += 1
         if line_comment {
             out.push(byte)
@@ -191,7 +192,7 @@ pkg_overlay_code_depth_at: fn(raw: [U8], stop: Int) -> Int? {
     ^cursor: 0
     loop cursor < raw.len() && cursor < stop {
         code: Int{raw[cursor]}
-        peek: pkg_bytes_code(raw, cursor + 1)
+        peek: byte_text.pkg_bytes_code(raw, cursor + 1)
         cursor += 1
         if comment {
             if code == OVERLAY_NEWLINE { comment = false }
@@ -239,7 +240,7 @@ pkg_overlay_split_colon: fn(value: String) -> {before: String, after: String}? {
             code == OVERLAY_QUOTE -> quoted = true
             pkg_overlay_is_open(code) -> depth += 1
             pkg_overlay_is_close(code) -> depth -= 1
-            code == OVERLAY_COLON && depth == 0 -> return Val({after: pkg_bytes_text(raw, index + 1, raw.len()), before: pkg_bytes_text(raw, 0, index)})
+            code == OVERLAY_COLON && depth == 0 -> return Val({after: byte_text.pkg_bytes_text(raw, index + 1, raw.len()), before: byte_text.pkg_bytes_text(raw, 0, index)})
             else -> {}
         }
     }
@@ -262,7 +263,7 @@ pkg_overlay_top_level_commas: fn(body: String) -> [String] {
     loop cursor < raw.len() {
         byte: raw[cursor]
         code: Int{byte}
-        peek: pkg_bytes_code(raw, cursor + 1)
+        peek: byte_text.pkg_bytes_code(raw, cursor + 1)
         cursor += 1
         if line_comment {
             current.push(byte)
@@ -350,7 +351,7 @@ pkg_overlay_top_level_statements: fn(source: String) -> [String] {
     loop cursor < raw.len() {
         byte: raw[cursor]
         code: Int{byte}
-        peek: pkg_bytes_code(raw, cursor + 1)
+        peek: byte_text.pkg_bytes_code(raw, cursor + 1)
         cursor += 1
         if line_comment {
             if code == OVERLAY_NEWLINE {
@@ -416,12 +417,12 @@ pkg_overlay_top_level_statements: fn(source: String) -> [String] {
 // An identifier at `at`: an ASCII letter or `_`, then letters, digits, `_`,
 // or `-`. Returns the identifier and the offset after it.
 pkg_overlay_read_ident: fn(raw: [U8], at: Int) -> {ident: String, end: Int}? {
-    first: pkg_bytes_code(raw, at)
+    first: byte_text.pkg_bytes_code(raw, at)
     starts: (first >= 65 && first <= 90) || (first >= 97 && first <= 122) || first == 95
     if !starts { return None }
     ^end: at + 1
-    loop end < raw.len() && (pkg_bytes_is_word(Int{raw[end]}) || Int{raw[end]} == 45) { end += 1 }
-    Val({end: end, ident: pkg_bytes_text(raw, at, end)})
+    loop end < raw.len() && (byte_text.pkg_bytes_is_word(Int{raw[end]}) || Int{raw[end]} == 45) { end += 1 }
+    Val({end: end, ident: byte_text.pkg_bytes_text(raw, at, end)})
 }
 
 // Trim, drop trailing commas, and strip one pair of surrounding quotes.
@@ -453,13 +454,13 @@ pkg_overlay_strip_wrapped: fn(text: String, prefix: String, suffix: String) -> S
 // Locate the `{` that opens the `workspace: module { … }` body.
 pkg_overlay_find_workspace_body_start: fn(src: String) -> Int? {
     raw: src.bytes()
-    namespace: NS_WORKSPACE.bytes()
+    namespace: syntax_registry.NS_WORKSPACE.bytes()
     ^search: 0
-    keyword: KW_MODULE.bytes()
+    keyword: syntax_registry.KW_MODULE.bytes()
     loop {
-        at: pkg_overlay_find_word(raw, NS_WORKSPACE, search) ?? return None
-        head: pkg_bytes_colon_keyword_end(raw, at + namespace.len(), keyword)
-        if head >= 0 && pkg_bytes_code(raw, at - 1) != 46 {
+        at: pkg_overlay_find_word(raw, syntax_registry.NS_WORKSPACE, search) ?? return None
+        head: byte_text.pkg_bytes_colon_keyword_end(raw, at + namespace.len(), keyword)
+        if head >= 0 && byte_text.pkg_bytes_code(raw, at - 1) != 46 {
             return pkg_overlay_find_char(raw, head, OVERLAY_OPEN_BRACE)
         }
         search = at + namespace.len()

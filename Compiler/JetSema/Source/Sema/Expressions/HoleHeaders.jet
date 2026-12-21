@@ -11,104 +11,60 @@
 // the `<>` gets a new value for each arm, so no name can hold it: its fix
 // shows the arms as plain tests.
 use {
-    jet_foundation.[
-        ast_over_name_text,
-        NameTable,
-        AccessConvention,
-        Diagnostic,
-        Span,
-        TextEdit,
-        ast_program,
-        diagnostic_with_edit,
-        expr_source_end,
-        ASTTables,
-        ExprNode,
-        ast_over_expr_call,
-        ast_over_expr_kind,
-        ast_over_expr_method_call,
-        ast_over_expr_source_end,
-        ast_over_expr_source_start,
-        ast_over_expr_span,
-    ]
-    jet_lexer.[Token]
-    jet_parser.[jfmt_fmt_expr, jfmt_new, jfmt_out_text]
+    foundation: jet_foundation.common
+    lexer: jet_lexer.shared
+    parser: jet_parser.shared
+}
+use {
+    diagnostic_mod: jet_foundation.diagnostic
+    items: jet_foundation.items
+    names: jet_foundation.names
+    nodes: jet_foundation.nodes
+    overlay: jet_foundation.overlay
 }
 
-// A call `expr` checked (as `checked`) while a hole table's header is: the
-// call's facts take its fix, and a call that changes a value is refused here,
-// once for the header however many arms check it.
-sema_expr_hole_header_call: fn(tables: ASTTables, own: ASTTables, expr: ExprNode, checked: TExpr?, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: SemaScopeTable, state: SemaOwnershipState, context: ^SemaCheckContext, diagnostics: ^[Diagnostic]) -> TExpr? {
-    value: checked.copy() ?? return None
-    span: ast_over_expr_span(tables, own, expr)
-    if !sema_expr_in_hole_header(scopes, span) { return Val(value) }
-    change: sema_expr_hole_call_change(tables, own, expr, value, state)
-    ^fix: sema_expr_hole_header_fix(tables, own, expr, environment, program, scopes)
-    fix.reported = change != ""
-    // The call's facts are spanned at its name, as `span` is.
-    loop index in 0..<context.call_facts.len() {
-        if context.call_facts[index].span != span { skip }
-        ^detail: sema_call_site_detail(context.call_facts[index])
-        if detail.hole_header == None { skip }
-        detail.hole_header = Val(fix)
-        context.call_facts[index].detail = sema_call_site_detail_of(detail)
-    }
-    if change == "" || sema_expr_hole_header_reported(diagnostics, span) { return Val(value) }
-    diagnostics.push(sema_expr_hole_header_diagnostic(sema_expr_hole_call_name(program.registration_graph.interner.names, tables, own, expr), change, fix, span))
-    Val(value)
-}
-
-// E0442 for the call `name` at `span`, which `action` (has an effect,
-// changes a value), with its fix and the edits that apply it.
-sema_expr_hole_header_diagnostic: fn(name: String, action: String, fix: SemaHoleHeaderFix, span: Span) -> Diagnostic {
-    ^diagnostic: sema_error("E0442", span, "this `if` table header calls `{name}`, which {action}", "a hole table runs its header once for each arm it tries, so `{name}` would run again for every arm", fix.fix)
-    if fix.edits.len() == 0 { return diagnostic }
-    diagnostic = diagnostic_with_edit(diagnostic, fix.edits[0])
-    loop index in 1..<fix.edits.len() { diagnostic.fix_edits.push(fix.edits[index].copy()) }
-    diagnostic
-}
-
-sema_expr_hole_header_reported: fn(diagnostics: [Diagnostic], span: Span) -> Bool {
+expr_hole_header_reported: fn(diagnostics: [foundation.Diagnostic], span: foundation.Span) -> Bool {
     loop diagnostic in diagnostics {
         if diagnostic.code == "E0442" && diagnostic.span == (Val(span)) { return true }
     }
     false
 }
 
-sema_expr_hole_call_name: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode) -> String {
-    if ast_over_expr_kind(tables, own, expr) == .MethodCall { return ast_over_name_text(ast_names, own, ast_over_expr_method_call(tables, own, expr).method) }
-    if ast_over_expr_kind(tables, own, expr) == .Call { return ast_over_name_text(ast_names, own, ast_over_expr_call(tables, own, expr).call.name) }
+expr_hole_call_name: fn(ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode) -> String {
+    if foundation.ast_over_expr_kind(tables, own, expr) == .MethodCall { return foundation.ast_over_name_text(ast_names, own, foundation.ast_over_expr_method_call(tables, own, expr).method) }
+    if foundation.ast_over_expr_kind(tables, own, expr) == .Call { return foundation.ast_over_name_text(ast_names, own, foundation.ast_over_expr_call(tables, own, expr).call.name) }
     ""
 }
 
 // What the checked call changes, as E0442 says it, or "" when it changes
 // nothing: a `^self` method writes the value it is called on, and a `^`
 // parameter the value it is given.
-sema_expr_hole_call_change: fn(tables: ASTTables, own: ASTTables, expr: ExprNode, value: TExpr, state: SemaOwnershipState) -> String {
-    if ast_over_expr_kind(tables, own, expr) == .MethodCall {
-        method_call_view: ast_over_expr_method_call(tables, own, expr)
+expr_hole_call_change: fn(tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode, value: shared3.TExpr, state: shared3.OwnershipState) -> String {
+    if foundation.ast_over_expr_kind(tables, own, expr) == .MethodCall {
+        method_call_view: foundation.ast_over_expr_method_call(tables, own, expr)
         receiver: method_call_view.receiver
-        if sema_ownership_walk_receiver_access(tables, own, state, receiver) == AccessConvention.Write {
+        if shared3.ownership_walk_receiver_access(tables, own, state, receiver) == foundation.AccessConvention.Write {
             return "changes the value it is called on"
         }
     }
-    if sema_expr_hole_call_writes_argument(value) { return "changes a value it is given" }
+    if expr_hole_call_writes_argument(value) { return "changes a value it is given" }
     ""
 }
 
-sema_expr_hole_call_writes_argument: fn(value: TExpr) -> Bool {
-    if value.kind == .Call(_, _, args) { return sema_expr_hole_args_write(args) }
-    if value.kind == .IndirectCall(_, _, args, _) { return sema_expr_hole_args_write(args) }
-    if value.kind == .MethodCall(_, _, _, args) { return sema_expr_hole_args_write(args) }
+expr_hole_call_writes_argument: fn(value: shared3.TExpr) -> Bool {
+    if value.kind == .Call(_, _, args) { return expr_hole_args_write(args) }
+    if value.kind == .IndirectCall(_, _, args, _) { return expr_hole_args_write(args) }
+    if value.kind == .MethodCall(_, _, _, args) { return expr_hole_args_write(args) }
     // A call behind its generated argument pins is the block's value.
     if value.kind == .InlineBlock(body) {
         if body.len() > 0 && body[body.len() - 1] == .ExprStmt(tail, _) {
-            return sema_expr_hole_call_writes_argument(tail)
+            return expr_hole_call_writes_argument(tail)
         }
     }
     false
 }
 
-sema_expr_hole_args_write: fn(args: [TCallArg]) -> Bool {
+expr_hole_args_write: fn(args: [shared3.TCallArg]) -> Bool {
     loop arg in args {
         if arg.mut_borrow { return true }
     }
@@ -116,55 +72,90 @@ sema_expr_hole_args_write: fn(args: [TCallArg]) -> Bool {
 }
 
 // The fix for the call `expr` in the header being checked.
-sema_expr_hole_header_fix: fn(tables: ASTTables, own: ASTTables, expr: ExprNode, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: SemaScopeTable) -> SemaHoleHeaderFix {
-    ^shown: SemaHoleHeaderFix{fix: "name the value on the line above the table, then read the name in the header", edits: [TextEdit]{}, reported: false}
+expr_hole_header_fix: fn(tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode, environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, scopes: shared3.ScopeTable) -> shared3.HoleHeaderFix {
+    ^shown: shared3.HoleHeaderFix{fix: "name the value on the line above the table, then read the name in the header", edits: [foundation.TextEdit]{}, reported: false}
     header: scopes.hole_header ?? return shown
     graph: program.registration_graph
-    caller: sema_scope_caller_index(environment, graph) ?? return shown
+    caller: shared3.scope_caller_index(environment, graph) ?? return shown
     raw: graph.modules[caller].source.bytes()
-    start: ast_over_expr_source_start(tables, own, expr)
-    end: ast_over_expr_source_end(tables, own, expr) ?? return shown
-    call: sema_stmt_source_text(raw, Span{start: start, end: end}) ?? return shown
+    start: overlay.ast_over_expr_source_start(tables, own, expr)
+    end: overlay.ast_over_expr_source_end(tables, own, expr) ?? return shown
+    call: shared3.stmt_source_text(raw, foundation.Span{start: start, end: end}) ?? return shown
     if call.contains("<>") {
-        written: sema_stmt_source_text(raw, header) ?? return shown
-        ^formatter: jfmt_new(program.registration_graph.interner.names, ast_program(), "", [Token]{}, false)
-        jfmt_fmt_expr(tables, own, ^formatter, expr, 0)
-        test: written.replace(call, jfmt_out_text(formatter))
+        written: shared3.stmt_source_text(raw, header) ?? return shown
+        ^formatter: parser.jfmt_new(program.registration_graph.interner.names, items.ast_program(), "", [lexer.Token]{}, false)
+        parser.jfmt_fmt_expr(tables, own, ^formatter, expr, 0)
+        test: written.replace(call, parser.jfmt_out_text(formatter))
         shown.fix = "this call holds the `<>`, so its value can't be named first: write the arms as plain tests, as `if {{ {test} -> … }}`"
         return shown
     }
-    name: sema_expr_hole_value_name(program.registration_graph.interner.names, tables, own, expr, scopes)
+    name: shared3.expr_hole_value_name(program.registration_graph.interner.names, tables, own, expr, scopes)
     shown.fix = "name the value first: `{name}: {call}` on the line above, then read `{name}` in the header"
-    indent_span: sema_expr_hole_table_indent(raw, header.start) ?? return shown
-    indent: if indent_span.start == indent_span.end { "" } else { sema_stmt_source_text(raw, indent_span) ?? return shown }
-    shown.edits = [TextEdit]{
-        TextEdit{span: Span{start: indent_span.start, end: indent_span.start}, new_text: "{indent}{name}: {call}\n"},
-        TextEdit{span: Span{start: start, end: end}, new_text: name},
+    indent_span: expr_hole_table_indent(raw, header.start) ?? return shown
+    indent: if indent_span.start == indent_span.end { "" } else { shared3.stmt_source_text(raw, indent_span) ?? return shown }
+    shown.edits = [foundation.TextEdit]{
+        foundation.TextEdit{span: foundation.Span{start: indent_span.start, end: indent_span.start}, new_text: "{indent}{name}: {call}\n"},
+        foundation.TextEdit{span: foundation.Span{start: start, end: end}, new_text: name},
     }
     shown
-}
-
-// The called method's name, or `value` for another call, with a number
-// added while a binding in scope has it (sema_scope_unused_name).
-sema_expr_hole_value_name: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode, scopes: SemaScopeTable) -> String {
-    if ast_over_expr_kind(tables, own, expr) == .MethodCall { return sema_scope_unused_name(scopes, ast_over_name_text(ast_names, own, ast_over_expr_method_call(tables, own, expr).method)) }
-    sema_scope_unused_name(scopes, "value")
 }
 
 // The blanks before the `if` of the table whose header starts at
 // `header_start`, when that `if` starts its line, and so its statement: a
 // line above the table can then name a value. None otherwise.
-sema_expr_hole_table_indent: fn(raw: [U8], header_start: Int) -> Span? {
+expr_hole_table_indent: fn(raw: [U8], header_start: Int) -> foundation.Span? {
     ^position: header_start
-    loop position > 0 && sema_expr_hole_blank(raw[position - 1]) { position -= 1 }
+    loop position > 0 && expr_hole_blank(raw[position - 1]) { position -= 1 }
     if position < 2 || raw[position - 2] != (U8{105}) || raw[position - 1] != (U8{102}) {
         return None
     }
     keyword: position - 2
     ^line_start: keyword
-    loop line_start > 0 && sema_expr_hole_blank(raw[line_start - 1]) { line_start -= 1 }
+    loop line_start > 0 && expr_hole_blank(raw[line_start - 1]) { line_start -= 1 }
     if line_start > 0 && raw[line_start - 1] != (U8{10}) { return None }
-    Val(Span{start: line_start, end: keyword})
+    Val(foundation.Span{start: line_start, end: keyword})
 }
 
-sema_expr_hole_blank: fn(byte: U8) -> Bool { byte == (U8{32}) || byte == (U8{9}) }
+expr_hole_blank: fn(byte: U8) -> Bool { byte == (U8{32}) || byte == (U8{9}) }
+
+shared3: module {
+// A call `expr` checked (as `checked`) while a hole table's header is: the
+// call's facts take its fix, and a call that changes a value is refused here,
+// once for the header however many arms check it.
+expr_hole_header_call: fn(tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode, checked: TExpr?, environment: ScopeEnvironment, program: ProgramTables, scopes: ScopeTable, state: OwnershipState, context: ^CheckContext, diagnostics: ^[foundation.Diagnostic]) -> TExpr? {
+    value: checked.copy() ?? return None
+    span: overlay.ast_over_expr_span(tables, own, expr)
+    if !expr_in_hole_header(scopes, span) { return Val(value) }
+    change: expr_hole_call_change(tables, own, expr, value, state)
+    ^fix: expr_hole_header_fix(tables, own, expr, environment, program, scopes)
+    fix.reported = change != ""
+    // The call's facts are spanned at its name, as `span` is.
+    loop index in 0..<context.call_facts.len() {
+        if context.call_facts[index].span != span { skip }
+        ^detail: call_site_detail(context.call_facts[index])
+        if detail.hole_header == None { skip }
+        detail.hole_header = Val(fix)
+        context.call_facts[index].detail = call_site_detail_of(detail)
+    }
+    if change == "" || expr_hole_header_reported(diagnostics, span) { return Val(value) }
+    diagnostics.push(expr_hole_header_diagnostic(expr_hole_call_name(program.registration_graph.interner.names, tables, own, expr), change, fix, span))
+    Val(value)
+}
+
+// E0442 for the call `name` at `span`, which `action` (has an effect,
+// changes a value), with its fix and the edits that apply it.
+expr_hole_header_diagnostic: fn(name: String, action: String, fix: HoleHeaderFix, span: foundation.Span) -> foundation.Diagnostic {
+    ^diagnostic: error2("E0442", span, "this `if` table header calls `{name}`, which {action}", "a hole table runs its header once for each arm it tries, so `{name}` would run again for every arm", fix.fix)
+    if fix.edits.len() == 0 { return diagnostic }
+    diagnostic = diagnostic_mod.with_edit(diagnostic, fix.edits[0])
+    loop index in 1..<fix.edits.len() { diagnostic.fix_edits.push(fix.edits[index].copy()) }
+    diagnostic
+}
+
+// The called method's name, or `value` for another call, with a number
+// added while a binding in scope has it (sema_scope_unused_name).
+expr_hole_value_name: fn(ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode, scopes: ScopeTable) -> String {
+    if foundation.ast_over_expr_kind(tables, own, expr) == .MethodCall { return scope_unused_name(scopes, foundation.ast_over_name_text(ast_names, own, foundation.ast_over_expr_method_call(tables, own, expr).method)) }
+    scope_unused_name(scopes, "value")
+}
+}

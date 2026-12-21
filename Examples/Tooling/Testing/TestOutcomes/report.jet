@@ -1,0 +1,28 @@
+// Run an example that deliberately produces a non-passing test verdict.
+// Each child writes its own test evidence in a fresh directory.
+use {
+    files: core.files
+    process: core.process
+    sys: core.sys
+}
+
+capture: fn(source: String, code: Int) -> String Err! {
+    work: files.temp_dir("test-report")!
+    files.write(files.join(work.path, "subject.jet"), source)!
+    jet: process.env_nonempty("JET") ?? panic("jet test must supply the running compiler")
+    ^args: [String]{jet, "test", "--show-default", "--capture", "all", "--serial", "--threads", "1", "subject.jet"}
+    profile: #build.profile
+    if profile != "dev" { args.extend([String]{"--profile", profile}) }
+
+    // A filter or record path belongs to this test's harness, never the child's.
+    ^spec: process.cmd(args).cwd(work.path).env("NO_COLOR", "1").stdout(.Capture).stderr(.Capture)
+    names: sys.vars()!
+    loop name in names {
+        if name.starts_with("JET_TEST_") || name.starts_with("JET_NATIVE_TEST_") || name == "JET_LAUNCH_HANDOFF" {
+            spec = spec.env_remove(name)
+        }
+    }
+    child: spec.run()!
+    assert(process.exited(child) && child.code == code, "wanted exit {code}, got {child.code}: {child.errors}")
+    child.output.copy()
+}

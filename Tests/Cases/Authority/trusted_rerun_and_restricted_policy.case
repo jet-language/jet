@@ -1,0 +1,84 @@
+# Claim: an unchanged program runs without prompting again after its persistent
+# consent is recorded, while a one-shot `-A` skips the prompt without recording
+# persistent consent. Under restricted policy (invocation `--deny`, organization
+# `authority.deny`, and package `authority.allow` ceiling), the same unannotated
+# program is admitted when covered and refused before running when denied or
+# outside the ceiling — even after persistent trust or `-A`.
+fixture: TrustedRerunAndRestrictedPolicy.fixture
+requires: os:unix
+env: NO_COLOR=1
+env: JETPACK_ROOT={work}/jetpack
+env: XDG_STATE_HOME={work}/state
+env: JET_INLINE_DEPS_FIXTURES={work}/deps
+
+# 1. One-shot `-A` runs once without recording persistent consent.
+step once_flag_runs: jet run -A probe
+exit: 0
+stdout: = "probe ran\n"
+stderr: !~ "Jet.RemoteRunNeedsConsent" # -A acknowledges effects for this run only
+step still_untrusted_after_once: jet run probe
+exit: 1
+stdout: empty
+stderr: ~ "Jet.RemoteRunNeedsConsent" # one-shot -A did not persist trust
+
+# 2. Answering yes on a terminal persists trust; unchanged reruns never ask again.
+step always_trust_accept: jet run probe
+pty: true
+stdin: yes.stdin
+exit: 0
+stdout: ~ "probe 1.0.0 from the registry (sha256 " # pty prompt names target and hash
+stdout: ~ "It reads the clock" # pty prompt names inferred effect
+stdout: ~ "Run it? [y/N]" # pty prompt asks before first run
+stdout: ~ "probe ran" # program ran after yes
+entries: state/jet/remote >= 1 # consent pin is persisted
+step unchanged_rerun_silent_tty: jet run probe
+pty: true
+exit: 0
+stdout: !~ "Run it?" # unchanged target does not prompt again
+stdout: ~ "probe ran" # program ran silently
+step unchanged_rerun_locked_non_tty: jet run --locked probe
+exit: 0
+stdout: = "probe ran\n"
+stderr: = ""
+
+# 3. Restricted policy still refuses the trusted program (invocation & org deny).
+step restricted_invocation_deny: jet run --deny Time probe
+exit: 1
+stdout: empty
+stderr: ~ "Jet.ApplicationAuthorityDenied" # invocation --deny refuses even after trust
+stderr: !~ "Run it?" # refusal stops before consent
+step restricted_org_deny: jet run -A probe
+env: JET_ORG_UNSAFE_POLICY={work}/org-deny-time.jet
+exit: 1
+stdout: empty
+stderr: ~ "Jet.ProhibitedEffectReached" # organization deny overrides trust and -A
+
+# 4. Restricted package ceiling admits when covered and refuses when omitted.
+step restricted_package_refused: jet run restricted_refused/run.jet
+exit: 1
+stdout: empty
+stderr: ~ "Jet.ProhibitedEffectReached" # inferred Time exceeds package allow ceiling
+stderr: ~ "authority.allow" # diagnostic names package allow row
+step restricted_package_allow_all_refused: jet run -A restricted_refused/run.jet
+exit: 1
+stdout: empty
+stderr: ~ "Jet.ProhibitedEffectReached" # -A cannot widen package allow ceiling
+step restricted_package_admitted: jet run restricted_admitted/run.jet
+exit: 0
+stdout: = "admitted ran\n"
+stderr: = ""
+
+# 5. Unmanifested local entry persists its noticed set so unchanged reruns are silent.
+step local_first_notice: jet run local_tool.jet
+exit: 0
+stdout: = "local ran\n"
+stderr: = "note: local_tool.jet reads the clock (-A hides this)\n"
+entries: state/jet/effects >= 1 # noticed set persisted for entry
+step local_unchanged_silent: jet run local_tool.jet
+exit: 0
+stdout: = "local ran\n"
+stderr: = ""
+step local_restricted_deny: jet run --deny Time local_tool.jet
+exit: 1
+stdout: empty
+stderr: ~ "Jet.ApplicationAuthorityDenied" # invocation --deny refuses previously noticed entry

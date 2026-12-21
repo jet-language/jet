@@ -3,12 +3,20 @@
 // found it. The pass records the row, traps or skips that function, and keeps
 // going; once every phase has reported, the command exits 101 with every row.
 use {
-    jet_foundation.[ModuleTable]
-    jet_sema.[SemaGraphModuleResult, SemaTotalityRow, sema_totality_rows]
+    names: jet_foundation.names
+    shared3: jet_sema.shared3
+}
+use totality: jet_sema.totality
+
+// The row as one keep-going census line (jet_driver_keep_going_row's TSV
+// shape: phase, item, code, message, span), with code ICE.
+keep_going_row: fn(row: shared4.Row) -> String {
+    "{row.pass}\t{shared4.keep_going_field(row.function)}\tICE\t{shared4.keep_going_field("{row.rule}: {row.message}")}\t-"
 }
 
+shared4: module {
 // One compiler fault.
-JetDriverIceRow: struct {
+Row: struct {
     // "name [key]" of the faulty function, or "-" when no one function owns
     // the fault (a module-wide stop, the link).
     function: String,
@@ -21,27 +29,21 @@ JetDriverIceRow: struct {
     message: String,
 }
 
-jet_driver_ice_record: fn(rows: ^[JetDriverIceRow], function: String, pass: String, rule: String, message: String) {
-    rows.push(JetDriverIceRow{function: function.copy(), pass: pass.copy(), rule: rule.copy(), message: message.copy()})
+record2: fn(rows: ^[Row], function: String, pass: String, rule: String, message: String) {
+    rows.push(Row{function: function.copy(), pass: pass.copy(), rule: rule.copy(), message: message.copy()})
 }
 
 // The ICE report body: a count, then one line per row in recorded order.
-jet_driver_ice_text: fn(rows: [JetDriverIceRow]) -> String {
+text2: fn(rows: [Row]) -> String {
     noun: if rows.len() == 1 { "fault" } else { "faults" }
     ^lines: [String]{"{rows.len()} compiler {noun}:"}
     loop row in rows { lines.push("  {row.pass} {row.rule}: {row.function}: {row.message}") }
     lines.join("\n")
 }
 
-// The row as one keep-going census line (jet_driver_keep_going_row's TSV
-// shape: phase, item, code, message, span), with code ICE.
-jet_driver_ice_keep_going_row: fn(row: JetDriverIceRow) -> String {
-    "{row.pass}\t{jet_driver_keep_going_field(row.function)}\tICE\t{jet_driver_keep_going_field("{row.rule}: {row.message}")}\t-"
-}
-
 // A totality row's function as an ICE row names it: the function and its
 // module, or the module alone for a module-wide cause.
-jet_driver_totality_function: fn(row: SemaTotalityRow) -> String {
+totality_function: fn(row: totality.Row5) -> String {
     if row.function == "-" { return "module {row.owner}" }
     "{row.function} in {row.owner}"
 }
@@ -49,10 +51,11 @@ jet_driver_totality_function: fn(row: SemaTotalityRow) -> String {
 // The ICE report of a sema stop that broke totality (sema_totality_rows of
 // `modules`, whose identities `table` holds): `summary`, then one `totality`
 // row of `pass` per recorded cause of each incomplete function.
-jet_driver_totality_problem: fn(summary: String, pass: String, modules: [SemaGraphModuleResult], table: ModuleTable) -> String {
-    ^rows: [JetDriverIceRow]{}
-    loop row in sema_totality_rows(modules, table) {
-        jet_driver_ice_record(^rows, jet_driver_totality_function(row), pass, "totality", row.reason)
+totality_problem2: fn(summary: String, pass: String, modules: [shared3.GraphModuleResult], table: names.ModuleTable) -> String {
+    ^rows: [Row]{}
+    loop row in totality.rows2(modules, table) {
+        record2(^rows, totality_function(row), pass, "totality", row.reason)
     }
-    "{summary}: {jet_driver_ice_text(rows)}"
+    "{summary}: {text2(rows)}"
+}
 }

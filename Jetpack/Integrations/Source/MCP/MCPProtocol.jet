@@ -4,7 +4,7 @@
 // Protocol revisions, revision negotiation, bounds, and the lifecycle state
 // machine. There is no transport or authorization code: tooling puts any
 // transport on top of `McpPeer` without a second protocol implementation.
-use jet_pkg_model.[pkg_text_has_control]
+use byte_text: jet_pkg_model.byte_text
 
 // Stable MCP revision selected by default.
 MCP_STABLE_REVISION: "2025-11-25"
@@ -30,88 +30,26 @@ MCP_MAX_CAPABILITY_ENTRIES: 256
 // negotiation.
 MCP_MAX_PEER_VERSION_COUNT: 32
 
-MCP_MAX_REVISION_BYTES: 64
-
 // Maximum implementation identity field length.
 MCP_MAX_IMPLEMENTATION_FIELD_BYTES: 256
-
-// MCP protocol revisions known to this SDK.
-MCPRevision: enum {
-    Stable20251125,
-    Preview20260728,
-
-    // Session-oriented stable MCP revision.
-    // Stateless release-candidate MCP revision.
-
-    // The wire spelling.
-    as_str: fn(self) -> String {
-        if self == {
-            .Stable20251125 -> MCP_STABLE_REVISION
-            .Preview20260728 -> MCP_PREVIEW_REVISION
-        }
-    }
-
-    // Parse a wire revision; unknown revisions stay unselected.
-    parse: fn(value: String) -> MCPRevision? {
-        if value == {
-            MCP_STABLE_REVISION -> Val(MCPRevision.Stable20251125)
-            MCP_PREVIEW_REVISION -> Val(MCPRevision.Preview20260728)
-            else -> None
-        }
-    }
-
-    is_preview: fn(self) -> Bool {
-        if self == {
-            .Stable20251125 -> false
-            .Preview20260728 -> true
-        }
-    }
-
-    codec: fn(self) -> MCPCodec {
-        if self == {
-            .Stable20251125 -> MCPCodec.Stable20251125
-            .Preview20260728 -> MCPCodec.Preview20260728
-        }
-    }
-
-    lifecycle_profile: fn(self) -> MCPLifecycleProfile {
-        if self == {
-            .Stable20251125 -> MCPLifecycleProfile.Session
-            .Preview20260728 -> MCPLifecycleProfile.Stateless
-        }
-    }
-}
-
-// Revision-specific JSON codec profile.
-MCPCodec: enum {
-    Stable20251125,
-    Preview20260728,
-
-    revision: fn(self) -> MCPRevision {
-        if self == {
-            .Stable20251125 -> MCPRevision.Stable20251125
-            .Preview20260728 -> MCPRevision.Preview20260728
-        }
-    }
-}
 
 // Local revision selection policy.
 MCPVersionPolicy: enum {
     Stable,
-    Exact(MCPRevision),
-    StableAnd([MCPRevision]),
+    Exact(common.MCPRevision),
+    StableAnd([common.MCPRevision]),
 
     // Stable MCP only (the default).
     // One exact revision; selecting the preview revision is explicit.
     // Stable plus explicitly listed revisions.
 
     // Supported revisions in preference order, stable first.
-    supported: fn(self) -> [MCPRevision] {
+    supported: fn(self) -> [common.MCPRevision] {
         if self == {
-            .Stable -> [MCPRevision]{MCPRevision.Stable20251125}
-            .Exact(revision) -> [MCPRevision]{revision}
+            .Stable -> [common.MCPRevision]{common.MCPRevision.Stable20251125}
+            .Exact(revision) -> [common.MCPRevision]{revision}
             .StableAnd(extra) -> {
-                ^supported: [MCPRevision]{MCPRevision.Stable20251125}
+                ^supported: [common.MCPRevision]{common.MCPRevision.Stable20251125}
                 loop revision in extra {
                     if !supported.contains(revision) { supported.push(revision.copy()) }
                 }
@@ -128,56 +66,29 @@ MCPVersionPolicy: enum {
     }
 }
 
-// Bounds applied by every MCP codec and structured initialize value.
-MCPLimits: struct {
-    // Maximum encoded UTF-8 JSON message size.
-    max_message_bytes: Int,
-    // Maximum JSON nesting depth for params, results, and capabilities.
-    max_schema_depth: Int,
-    // Maximum capability entries in one initialize value.
-    max_capability_entries: Int,
-
-    defaults: fn() -> MCPLimits {
-        MCPLimits{max_message_bytes: MCP_DEFAULT_MAX_MESSAGE_BYTES, max_schema_depth: MCP_MAX_SCHEMA_DEPTH, max_capability_entries: MCP_DEFAULT_MAX_CAPABILITY_ENTRIES}
-    }
-
-    // Every configured bound is positive and within its hard cap.
-    validate: fn(self) MCPCodecError! {
-        if self.max_message_bytes == 0 || self.max_message_bytes > MCP_MAX_MESSAGE_BYTES {
-            return Err(MCPCodecError.InvalidLimit{name: "max_message_bytes", value: self.max_message_bytes, maximum: MCP_MAX_MESSAGE_BYTES})
-        }
-        if self.max_schema_depth == 0 || self.max_schema_depth > MCP_MAX_SCHEMA_DEPTH {
-            return Err(MCPCodecError.InvalidLimit{name: "max_schema_depth", value: self.max_schema_depth, maximum: MCP_MAX_SCHEMA_DEPTH})
-        }
-        if self.max_capability_entries == 0 || self.max_capability_entries > MCP_MAX_CAPABILITY_ENTRIES {
-            return Err(MCPCodecError.InvalidLimit{name: "max_capability_entries", value: self.max_capability_entries, maximum: MCP_MAX_CAPABILITY_ENTRIES})
-        }
-    }
-}
-
 // One local MCP protocol policy.
 MCPPolicy: struct {
     // Revisions this peer may negotiate.
     versions: MCPVersionPolicy,
     // Wire and structured-value bounds.
-    limits: MCPLimits,
+    limits: common.MCPLimits,
 
     // Stable-by-default policy.
     stable: fn() -> MCPPolicy {
-        MCPPolicy{versions: MCPVersionPolicy.Stable, limits: MCPLimits.defaults()}
+        MCPPolicy{versions: MCPVersionPolicy.Stable, limits: common.MCPLimits.defaults()}
     }
 
     // Exact revision policy; preview selection is explicit at this call.
-    exact: fn(revision: MCPRevision) -> MCPPolicy {
-        MCPPolicy{versions: MCPVersionPolicy.Exact(revision), limits: MCPLimits.defaults()}
+    exact: fn(revision: common.MCPRevision) -> MCPPolicy {
+        MCPPolicy{versions: MCPVersionPolicy.Exact(revision), limits: common.MCPLimits.defaults()}
     }
 
     // Stable plus explicit additional revisions.
-    stable_and: fn(revisions: [MCPRevision]) -> MCPPolicy {
-        MCPPolicy{versions: MCPVersionPolicy.StableAnd(revisions.copy()), limits: MCPLimits.defaults()}
+    stable_and: fn(revisions: [common.MCPRevision]) -> MCPPolicy {
+        MCPPolicy{versions: MCPVersionPolicy.StableAnd(revisions.copy()), limits: common.MCPLimits.defaults()}
     }
 
-    supported_revisions: fn(self) -> [MCPRevision] { self.versions.supported() }
+    supported_revisions: fn(self) -> [common.MCPRevision] { self.versions.supported() }
 
     // Negotiate one revision against the other peer's wire offers,
     // preferring this policy's order (stable first).
@@ -190,13 +101,13 @@ MCPPolicy: struct {
             return Err(MCPNegotiationError.PeerVersionListTooLarge{actual: peer_versions.len(), maximum: MCP_MAX_PEER_VERSION_COUNT})
         }
         loop version in peer_versions {
-            if version.bytes().len() > MCP_MAX_REVISION_BYTES {
-                return Err(MCPNegotiationError.PeerVersionTooLong(MCP_MAX_REVISION_BYTES))
+            if version.bytes().len() > common.MCP_MAX_REVISION_BYTES {
+                return Err(MCPNegotiationError.PeerVersionTooLong(common.MCP_MAX_REVISION_BYTES))
             }
         }
-        ^peer_revisions: [MCPRevision]{}
+        ^peer_revisions: [common.MCPRevision]{}
         loop version in peer_versions {
-            if MCPRevision.parse(version) == {
+            if common.MCPRevision.parse(version) == {
                 .Val(revision) -> { peer_revisions.push(revision) }
                 .None -> {}
             }
@@ -216,7 +127,7 @@ MCPPolicy: struct {
         }
         if self.versions == {
             .Exact(requested) -> {
-                if requested.is_preview() && peer_revisions.contains(MCPRevision.Stable20251125) {
+                if requested.is_preview() && peer_revisions.contains(common.MCPRevision.Stable20251125) {
                     return Err(MCPNegotiationError.DowngradeRefused{requested: requested, offered: peer_revisions})
                 }
             }
@@ -224,7 +135,7 @@ MCPPolicy: struct {
         }
         ^redacted: [String]{}
         loop version in peer_versions {
-            if MCPRevision.parse(version) == {
+            if common.MCPRevision.parse(version) == {
                 .Val(revision) -> { redacted.push(revision.as_str()) }
                 .None -> redacted.push("<unknown>")
             }
@@ -291,27 +202,9 @@ MCPPeerRole: enum {
 
 // Result of successful revision negotiation.
 MCPNegotiatedProtocol: struct {
-    revision: MCPRevision,
-    codec: MCPCodec,
+    revision: common.MCPRevision,
+    codec: common.MCPCodec,
     lifecycle: MCPLifecycleProfile,
-}
-
-// An implementation identity: non-empty, bounded, control-free fields.
-MCPImplementation: struct {
-    name: String,
-    version: String,
-
-    new: fn(name: String, version: String) -> MCPImplementation MCPCodecError! {
-        implementation: MCPImplementation{name: name.copy(), version: version.copy()}
-        implementation.validate()!
-        Ok(implementation)
-    }
-
-    validate: fn(self) MCPCodecError! {
-        if self.name == "" || self.version == "" || self.name.bytes().len() > MCP_MAX_IMPLEMENTATION_FIELD_BYTES || self.version.bytes().len() > MCP_MAX_IMPLEMENTATION_FIELD_BYTES || pkg_text_has_control(self.name) || pkg_text_has_control(self.version) {
-            return Err(MCPCodecError.InvalidMessage("implementation name and version must be non-empty bounded text"))
-        }
-    }
 }
 
 // Revision negotiation failure.
@@ -321,8 +214,8 @@ MCPNegotiationError: enum {
     PreviewRequiresOptIn,
     PeerVersionListTooLarge(actual: Int, maximum: Int),
     PeerVersionTooLong(Int),
-    DowngradeRefused(requested: MCPRevision, offered: [MCPRevision]),
-    NoCommonRevision(local: [MCPRevision], peer: [String]),
+    DowngradeRefused(requested: common.MCPRevision, offered: [common.MCPRevision]),
+    NoCommonRevision(local: [common.MCPRevision], peer: [String]),
     AlreadyNegotiated,
 
     message: fn(self) -> String {
@@ -345,7 +238,7 @@ MCPLifecycleError: enum {
     NotNegotiated,
     StatelessRevision,
     InvalidInitialize,
-    ProtocolVersionMismatch(expected: MCPRevision, received: String),
+    ProtocolVersionMismatch(expected: common.MCPRevision, received: String),
 
     message: fn(self) -> String {
         if self == {
@@ -358,33 +251,11 @@ MCPLifecycleError: enum {
     }
 }
 
-// Codec and structured-value failure.
-#Error
-MCPCodecError: enum {
-    InvalidJSON,
-    InvalidMessage(String),
-    MessageTooLarge(actual: Int, maximum: Int),
-    SchemaTooDeep(Int),
-    CapabilityLimitExceeded(actual: Int, maximum: Int),
-    InvalidLimit(name: String, value: Int, maximum: Int),
-
-    message: fn(self) -> String {
-        if self == {
-            .InvalidJSON -> "invalid MCP JSON message"
-            .InvalidMessage(detail) -> detail
-            .MessageTooLarge(actual, maximum) -> "MCP message exceeds {maximum} bytes ({actual})"
-            .SchemaTooDeep(maximum) -> "MCP value exceeds schema depth limit {maximum}"
-            .CapabilityLimitExceeded(actual, maximum) -> "MCP capability count exceeds {maximum} entries ({actual})"
-            .InvalidLimit(name, value, maximum) -> "MCP limit {name}={value} exceeds maximum {maximum}"
-        }
-    }
-}
-
 // Redacted, structured facts suitable for a dossier or trace.
 MCPAuditFacts: struct {
     role: MCPPeerRole,
-    negotiated_revision: MCPRevision?,
-    codec: MCPCodec?,
+    negotiated_revision: common.MCPRevision?,
+    codec: common.MCPCodec?,
     lifecycle: MCPLifecycleState,
 
     // Stable, secret-free key/value fields.
@@ -424,11 +295,11 @@ MCPPeer: struct {
 
     state: fn(self) -> MCPLifecycleState { self.lifecycle }
 
-    limits: fn(self) -> MCPLimits { self.policy.limits }
+    limits: fn(self) -> common.MCPLimits { self.policy.limits }
 
-    revision: fn(self) -> MCPRevision? { self.negotiated?.revision.copy() }
+    revision: fn(self) -> common.MCPRevision? { self.negotiated?.revision.copy() }
 
-    codec: fn(self) -> MCPCodec? { self.negotiated?.codec.copy() }
+    codec: fn(self) -> common.MCPCodec? { self.negotiated?.codec.copy() }
 
     lifecycle_profile: fn(self) -> MCPLifecycleProfile? { self.negotiated?.lifecycle.copy() }
 
@@ -445,7 +316,7 @@ MCPPeer: struct {
     }
 
     // Process the stable-session `initialize` and produce the typed result.
-    initialize: fn(^self, params: MCPInitializeParams, server_info: MCPImplementation, server_capabilities: MCPCapabilities) -> MCPInitializeResult MCPLifecycleError! {
+    initialize: fn(^self, params: common.MCPInitializeParams, server_info: common.MCPImplementation, server_capabilities: common.MCPCapabilities) -> common.MCPInitializeResult MCPLifecycleError! {
         protocol: self.negotiated ?? return Err(MCPLifecycleError.NotNegotiated)
         if protocol.lifecycle != MCPLifecycleProfile.Session {
             return Err(MCPLifecycleError.StatelessRevision)
@@ -454,13 +325,13 @@ MCPPeer: struct {
             return Err(MCPLifecycleError.InvalidState{operation: "initialize", lifecycle: self.lifecycle})
         }
         if params.protocol_version != protocol.revision.as_str() {
-            return Err(MCPLifecycleError.ProtocolVersionMismatch{expected: protocol.revision, received: pkg_mcp_redacted_revision(params.protocol_version)})
+            return Err(MCPLifecycleError.ProtocolVersionMismatch{expected: protocol.revision, received: common.pkg_mcp_redacted_revision(params.protocol_version)})
         }
         if params.to_json_tree(self.policy.limits) == {
             .Ok(_) -> {}
             .Err(_) -> return Err(MCPLifecycleError.InvalidInitialize)
         }
-        result: MCPInitializeResult.new(protocol.revision, server_capabilities, server_info)
+        result: common.MCPInitializeResult.new(protocol.revision, server_capabilities, server_info)
         if result.to_json_tree(self.policy.limits) == {
             .Ok(_) -> {}
             .Err(_) -> return Err(MCPLifecycleError.InvalidInitialize)
@@ -514,4 +385,135 @@ MCPPeer: struct {
     audit_facts: fn(self) -> MCPAuditFacts {
         MCPAuditFacts{role: self.peer_role, negotiated_revision: self.revision(), codec: self.codec(), lifecycle: self.lifecycle}
     }
+}
+
+common: module {
+MCP_MAX_REVISION_BYTES: 64
+
+// MCP protocol revisions known to this SDK.
+MCPRevision: enum {
+    Stable20251125,
+    Preview20260728,
+
+    // Session-oriented stable MCP revision.
+    // Stateless release-candidate MCP revision.
+
+    // The wire spelling.
+    as_str: fn(self) -> String {
+        if self == {
+            .Stable20251125 -> MCP_STABLE_REVISION
+            .Preview20260728 -> MCP_PREVIEW_REVISION
+        }
+    }
+
+    // Parse a wire revision; unknown revisions stay unselected.
+    parse: fn(value: String) -> MCPRevision? {
+        if value == {
+            MCP_STABLE_REVISION -> Val(MCPRevision.Stable20251125)
+            MCP_PREVIEW_REVISION -> Val(MCPRevision.Preview20260728)
+            else -> None
+        }
+    }
+
+    is_preview: fn(self) -> Bool {
+        if self == {
+            .Stable20251125 -> false
+            .Preview20260728 -> true
+        }
+    }
+
+    codec: fn(self) -> MCPCodec {
+        if self == {
+            .Stable20251125 -> MCPCodec.Stable20251125
+            .Preview20260728 -> MCPCodec.Preview20260728
+        }
+    }
+
+    lifecycle_profile: fn(self) -> MCPLifecycleProfile {
+        if self == {
+            .Stable20251125 -> MCPLifecycleProfile.Session
+            .Preview20260728 -> MCPLifecycleProfile.Stateless
+        }
+    }
+}
+
+// Revision-specific JSON codec profile.
+MCPCodec: enum {
+    Stable20251125,
+    Preview20260728,
+
+    revision: fn(self) -> MCPRevision {
+        if self == {
+            .Stable20251125 -> MCPRevision.Stable20251125
+            .Preview20260728 -> MCPRevision.Preview20260728
+        }
+    }
+}
+
+// Bounds applied by every MCP codec and structured initialize value.
+MCPLimits: struct {
+    // Maximum encoded UTF-8 JSON message size.
+    max_message_bytes: Int,
+    // Maximum JSON nesting depth for params, results, and capabilities.
+    max_schema_depth: Int,
+    // Maximum capability entries in one initialize value.
+    max_capability_entries: Int,
+
+    defaults: fn() -> MCPLimits {
+        MCPLimits{max_message_bytes: MCP_DEFAULT_MAX_MESSAGE_BYTES, max_schema_depth: MCP_MAX_SCHEMA_DEPTH, max_capability_entries: MCP_DEFAULT_MAX_CAPABILITY_ENTRIES}
+    }
+
+    // Every configured bound is positive and within its hard cap.
+    validate: fn(self) MCPCodecError! {
+        if self.max_message_bytes == 0 || self.max_message_bytes > MCP_MAX_MESSAGE_BYTES {
+            return Err(MCPCodecError.InvalidLimit{name: "max_message_bytes", value: self.max_message_bytes, maximum: MCP_MAX_MESSAGE_BYTES})
+        }
+        if self.max_schema_depth == 0 || self.max_schema_depth > MCP_MAX_SCHEMA_DEPTH {
+            return Err(MCPCodecError.InvalidLimit{name: "max_schema_depth", value: self.max_schema_depth, maximum: MCP_MAX_SCHEMA_DEPTH})
+        }
+        if self.max_capability_entries == 0 || self.max_capability_entries > MCP_MAX_CAPABILITY_ENTRIES {
+            return Err(MCPCodecError.InvalidLimit{name: "max_capability_entries", value: self.max_capability_entries, maximum: MCP_MAX_CAPABILITY_ENTRIES})
+        }
+    }
+}
+
+// An implementation identity: non-empty, bounded, control-free fields.
+MCPImplementation: struct {
+    name: String,
+    version: String,
+
+    new: fn(name: String, version: String) -> MCPImplementation MCPCodecError! {
+        implementation: MCPImplementation{name: name.copy(), version: version.copy()}
+        implementation.validate()!
+        Ok(implementation)
+    }
+
+    validate: fn(self) MCPCodecError! {
+        if self.name == "" || self.version == "" || self.name.bytes().len() > MCP_MAX_IMPLEMENTATION_FIELD_BYTES || self.version.bytes().len() > MCP_MAX_IMPLEMENTATION_FIELD_BYTES || byte_text.pkg_text_has_control(self.name) || byte_text.pkg_text_has_control(self.version) {
+            return Err(MCPCodecError.InvalidMessage("implementation name and version must be non-empty bounded text"))
+        }
+    }
+}
+
+// Codec and structured-value failure.
+#Error
+MCPCodecError: enum {
+    InvalidJSON,
+    InvalidMessage(String),
+    MessageTooLarge(actual: Int, maximum: Int),
+    SchemaTooDeep(Int),
+    CapabilityLimitExceeded(actual: Int, maximum: Int),
+    InvalidLimit(name: String, value: Int, maximum: Int),
+
+    message: fn(self) -> String {
+        if self == {
+            .InvalidJSON -> "invalid MCP JSON message"
+            .InvalidMessage(detail) -> detail
+            .MessageTooLarge(actual, maximum) -> "MCP message exceeds {maximum} bytes ({actual})"
+            .SchemaTooDeep(maximum) -> "MCP value exceeds schema depth limit {maximum}"
+            .CapabilityLimitExceeded(actual, maximum) -> "MCP capability count exceeds {maximum} entries ({actual})"
+            .InvalidLimit(name, value, maximum) -> "MCP limit {name}={value} exceeds maximum {maximum}"
+        }
+    }
+}
 }

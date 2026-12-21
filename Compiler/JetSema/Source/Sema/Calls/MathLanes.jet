@@ -1,63 +1,54 @@
 // SIMD lane checks. Every math type is a Core declaration and keeps its own
 // source methods; a lane `v[i]` reads its `lanes` array.
-use jet_foundation.[
-    ast_over_name_text,
-    NameTable,
-    name_empty,
-    CallArg,
-    Diagnostic,
-    Span,
-    Type,
-    core_enum_cases,
-    type_simd_lane_arity,
-    ASTTables,
-    ast_over_expr_enum_lit,
-    ast_over_expr_kind,
-    TypeID,
-    Interner,
-    InternerDelta,
-]
-
-SEMA_MATH_REDUCE_OP_TYPE: "ReduceOp"
-
-sema_call_math_is_lane: fn(name: String) -> Bool { type_simd_lane_arity(name) != None }
-
-// The SIMD lane type `ty` names (`F32x4`), bare or as the Core declaration's
-// canonical identity (`core.math.F32x4`).
-sema_call_math_lane_name: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> String? {
-    name: sema_expr_math_leaf_name(type_table, type_delta, ty) ?? return None
-    if sema_call_math_is_lane(name) { Val(name) } else { None }
+use foundation: jet_foundation.common
+use {
+    core_modules: jet_foundation.core_modules
+    names: jet_foundation.names
+    types: jet_foundation.types
 }
 
-sema_call_math_reduce_error: fn(span: Span, what: String, why: String, fix: String) -> Diagnostic {
-    sema_error("E2510", span, what, why, fix)
+MATH_REDUCE_OP_TYPE: "ReduceOp"
+
+call_math_is_lane: fn(name: String) -> Bool { types.type_simd_lane_arity(name) != None }
+
+call_math_reduce_error: fn(span: foundation.Span, what: String, why: String, fix: String) -> foundation.Diagnostic {
+    shared3.error2("E2510", span, what, why, fix)
+}
+
+shared3: module {
+// The SIMD lane type `ty` names (`F32x4`), bare or as the Core declaration's
+// canonical identity (`core.math.F32x4`).
+call_math_lane_name: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> String? {
+    name: expr_math_leaf_name(type_table, type_delta, ty) ?? return None
+    if call_math_is_lane(name) { Val(name) } else { None }
 }
 
 // `v.reduce(.Op)` on a SIMD lane takes one Core `ReduceOp`
 // value. A written value that names no `ReduceOp` case is E2510 before the
 // Core `reduce` method checks the call; true when it was.
-sema_call_math_lane_reduce_rejected: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, receiver: TypeID, method: String, args: [CallArg], diagnostics: ^[Diagnostic]) -> Bool {
-    if method != "reduce" || args.len() != 1 || sema_call_math_lane_name(type_table, type_delta, receiver) == None {
+call_math_lane_reduce_rejected: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, receiver: foundation.TypeID, method: String, args: [foundation.CallArg], diagnostics: ^[foundation.Diagnostic]) -> Bool {
+    if method != "reduce" || args.len() != 1 || call_math_lane_name(type_table, type_delta, receiver) == None {
         return false
     }
-    if ast_over_expr_kind(tables, own, args[0].expr) == {
+    if foundation.ast_over_expr_kind(tables, own, args[0].expr) == {
         .EnumLit -> {
-            enum_lit_view: ast_over_expr_enum_lit(tables, own, args[0].expr)
+            enum_lit_view: foundation.ast_over_expr_enum_lit(tables, own, args[0].expr)
             enum_type: enum_lit_view.type_name
             variant: enum_lit_view.variant
             payload: enum_lit_view.args
             value_span: enum_lit_view.span
-            cases: core_enum_cases(SEMA_MATH_REDUCE_OP_TYPE) ?? [String]{}
-            if (enum_type == name_empty() || ast_over_name_text(ast_names, own, enum_type) == SEMA_MATH_REDUCE_OP_TYPE) && payload.len() == 0 && cases.contains(ast_over_name_text(ast_names, own, variant)) {
+            cases: core_modules.core_enum_cases(MATH_REDUCE_OP_TYPE) ?? [String]{}
+            if (enum_type == names.name_empty() || foundation.ast_over_name_text(ast_names, own, enum_type) == MATH_REDUCE_OP_TYPE) && payload.len() == 0 && cases.contains(foundation.ast_over_name_text(ast_names, own, variant)) {
                 return false
             }
             ^spelled: [loop case_name in cases { "`.{case_name}`" }]
             last: spelled.pop() ?? ""
             menu: if spelled.len() == 0 { last } else { "{spelled.join(", ")}, or {last}" }
-            diagnostics.push(sema_call_math_reduce_error(value_span, "this value is not a `ReduceOp`", "`reduce` accepts {menu}", "use a Core `ReduceOp` value"))
+            diagnostics.push(call_math_reduce_error(value_span, "this value is not a `ReduceOp`", "`reduce` accepts {menu}", "use a Core `ReduceOp` value"))
             return true
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
     }
     false
+}
 }

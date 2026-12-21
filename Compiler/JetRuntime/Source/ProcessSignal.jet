@@ -37,7 +37,7 @@ rt_process_signal_interrupts_address: fn() -> I64 {
 // guard. The handler is this runtime's one-word C-ABI export and the
 // restorer its rt_sigreturn rail. -1 when the kernel refuses.
 process_signal_install: fn(signal: I64, handler: I64) -> I64 {
-    status: os_rt_sigaction_i64(signal, handler, I64{469762048}, rt_process_signal_restore_address(), I64{0}, I64{0})
+    status: host_sys_rt_sigaction(signal, HostSysHandler{entry: handler}, I64{469762048}, rt_process_signal_restore_address(), I64{0}, I64{0}, HOST_SYS_RUNTIME)
     if (status < I64{0}) { I64{-1} } else { I64{0} }
 }
 
@@ -142,7 +142,7 @@ process_signal_cancel_process: fn() {
         trap_store(interval_value, I64{0})
         trap_store(wrapping(interval_value + I64{8}), I64{10000000})
         loop {
-            slept: host_sys_nanosleep(interval_value, interval_value)
+            slept: host_sys_nanosleep(HostSysInput{address: interval_value}, HostSysOutput{address: interval_value})
             if (slept != I64{-4}) { break }
         }
         interrupts: process_signal_interrupt_code
@@ -340,13 +340,13 @@ signal_hub_find: fn(hub: I64, id: I64) -> I64 {
 // negative errno when it refuses.
 signal_hub_install: fn(hub: I64, number: I64) -> I64 {
     saved: wrapping(sync_load(wrapping(hub + I64{48})) + (number - I64{1}) * I64{32})
-    host_sys_rt_sigaction(number, rt_signal_mark_address(), I64{469762048}, rt_process_signal_restore_address(), I64{0}, saved)
+    host_sys_rt_sigaction(number, HostSysHandler{entry: rt_signal_mark_address()}, I64{469762048}, rt_process_signal_restore_address(), I64{0}, saved, HOST_SYS_PROGRAM)
 }
 
 // Under the hub lock: the action saved by signal_hub_install again.
 signal_hub_restore: fn(hub: I64, number: I64) {
     saved: wrapping(sync_load(wrapping(hub + I64{48})) + (number - I64{1}) * I64{32})
-    ^_: host_sys_rt_sigaction(number, sync_load(saved), sync_load(wrapping(saved + I64{8})), sync_load(wrapping(saved + I64{16})), sync_load(wrapping(saved + I64{24})), I64{0})
+    ^_: host_sys_rt_sigaction(number, HostSysHandler{entry: sync_load(saved)}, sync_load(wrapping(saved + I64{8})), sync_load(wrapping(saved + I64{16})), sync_load(wrapping(saved + I64{24})), I64{0}, HOST_SYS_PROGRAM)
 }
 
 // Started once, by the first subscribed signal; a failed start is kept and
@@ -434,7 +434,7 @@ signal_hub_dispatch: fn(hub: I64) {
         trap_store(interval_value, I64{0})
         trap_store(wrapping(interval_value + I64{8}), I64{10000000})
         loop {
-            slept: host_sys_nanosleep(interval_value, interval_value)
+            slept: host_sys_nanosleep(HostSysInput{address: interval_value}, HostSysOutput{address: interval_value})
             if (slept != I64{-4}) { break }
         }
         signal_hub_dispatch(hub)
@@ -591,7 +591,7 @@ signal_hub_dispatch: fn(hub: I64) {
     sync_mutex_lock(wrapping(hub + I64{8}))
     status: if (sync_load(wrapping(sync_load(wrapping(hub + I64{40})) + (native - I64{1}) * I64{8})) == I64{0}) {
         // SIG_IGN or SIG_DFL.
-        os_rt_sigaction_i64(native, handler, I64{0}, I64{0}, I64{0}, I64{0})
+        host_sys_rt_sigaction(native, HostSysHandler{entry: handler}, I64{0}, I64{0}, I64{0}, I64{0}, HOST_SYS_RUNTIME)
     } else {
         I64{-16}
     }

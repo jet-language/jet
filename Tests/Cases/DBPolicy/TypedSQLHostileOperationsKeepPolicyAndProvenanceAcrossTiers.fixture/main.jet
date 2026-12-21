@@ -9,7 +9,23 @@ TaskError: enum {
     Read,
 }
 
-task_bodies: fn(scope: db.DBScope) -[DB.Read, State]> String TaskError! {
+// The scope the live query reads through. A live argument is encoded into its
+// binding's key, and a scope is an authority with no encoding, so the query
+// function reaches it here instead of taking it.
+Store: struct {
+    tasks: db.DBScope?,
+}
+
+STORE: Shared{Store{tasks: None}}
+
+remember: fn(tasks: db.DBScope) {
+    ^store: STORE.guard_edit()
+    store.value.tasks = Val(tasks.copy())
+}
+
+task_bodies: fn() -[DB.Read, State]> String TaskError! {
+    store: STORE.guard_read()
+    scope: store.value.tasks ?? return Err(TaskError.Read)
     rows: scope.query(SQL{SELECT body FROM tasks}) !! return Err(TaskError.Read)
     ^bodies: [String]{}
     loop row in rows {
@@ -64,7 +80,8 @@ run: fn() {
         .Err(_error) -> { print("authority:rejected") }
     }
 
-    live: reactive.live(task_bodies, scoped.copy())
+    remember(scoped)
+    live: reactive.live(task_bodies)
     live_before: live_text(live)
     print("live-before:{live_before.contains(payload)}")
     updated: "updated"

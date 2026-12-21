@@ -1,0 +1,99 @@
+use {
+    pipeline: jet_driver.pipeline
+    foundation: jet_foundation.common
+    shared3: jet_sema.shared3
+}
+use {
+    body: jet_foundation.body
+    comptime_functions: jet_sema.comptime_functions
+    comptime_items: jet_sema.comptime_items
+    cost_projection
+    declarations_mod: jet_foundation.declarations_mod
+    type_id_ops: jet_foundation.type_id_ops
+}
+
+// Keep a checked function's header but supply the exact row order under test.
+priv impurity_probe: fn() -> foundation.FnBody Err! {
+    held: cost_projection.projection_held("probe: fn() -> Int {{ 1 }}\n")!
+    loop function in held.functions.move() {
+        if function.name == "probe" {
+            ^probe: function
+            probe.tree = body.tree_new()
+            probe.tree.node_base = 17
+            probe.tree.stmt_base = 41
+            return probe
+        }
+    }
+    panic("missing checked probe")
+}
+
+#Test("comptime closure prefers named context reads to call facts, intrinsics and raw addresses") {
+    graph: shared3.registration_graph_snapshot()
+    ^function: impurity_probe()!
+    span: function.source_span
+    ^checked: comptime_functions.comptime_function_unresolved(function.module_identity, function.key, "fixture")
+    body.push_node(^function.tree, body.Node{id: 17, kind: foundation.NodeKind.SelectStart, span: span})
+    body.push_node(^function.tree, body.Node{id: 18, kind: foundation.NodeKind.HostCall{call: foundation.BodyHostCall.Method{receiver: 17, method: "other", args: [Int]{17}}}, span: span})
+    body.push_node(^function.tree, body.Node{id: 19, kind: foundation.NodeKind.RawAddressOf{place: foundation.Place.Expr{value: 17}}, span: span})
+    body.push_node(^function.tree, body.Node{id: 20, kind: foundation.NodeKind.SelectWait{builder: 17, nonblocking: false}, span: span})
+    raw: "it calls `probe()`, which takes a raw address only the running program has"
+    assert_eq(pipeline.comptime_row_impurity(graph, checked, function, false) ?? "", raw)
+    function.name = "rt_static_text"
+    assert_eq(pipeline.comptime_row_impurity(graph, checked, function, false) ?? "", "it calls `rt_static_text`, a runtime intrinsic the build lowers as its own operation")
+    checked.call_facts.push(shared3.CallSiteFact{span: span, caller_key: "probe", callee: None, facts: shared3.CallSiteFacts{effect_bound: None}, discarded: false})
+    assert_eq(pipeline.comptime_row_impurity(graph, checked, function, false) ?? "", "it calls a function value, which doesn't run while building")
+    body.push_node(^function.tree, body.Node{id: 21, kind: foundation.NodeKind.HostCall{call: foundation.BodyHostCall.ContextGet{key: "scale", default: 17, equatable: true}}, span: span})
+    reason: "it calls `probe()`, which reads `context`, the task context of the code that runs it"
+    assert_eq(pipeline.comptime_row_impurity(graph, checked, function, false) ?? "", reason)
+    assert_eq(comptime_items.comptime_body_unfoldable(graph, function, false) ?? "", raw)
+    body.set_kind(^function.tree, 2, foundation.NodeKind.Unit)
+    assert_eq(comptime_items.comptime_body_unfoldable(graph, function, false) ?? "", reason)
+    body.set_kind(^function.tree, 4, foundation.NodeKind.HostCall{call: foundation.BodyHostCall.ContextRead{field: "trace"}})
+    assert_eq(pipeline.comptime_row_impurity(graph, checked, function, true) ?? "", reason)
+    body.set_kind(^function.tree, 4, foundation.NodeKind.Unit)
+    assert(!comptime_items.comptime_tree_reads_context(function.tree), "only the unrelated host call remains")
+    if function.tree.wide_nodes[0] == .HostCall(call) && call == .Method(_, method, args) {
+        assert_eq(method, "other")
+        assert_eq(args, [Int]{17})
+    } else { panic("the reader must leave the payload in place") }
+}
+
+#Test("comptime closure retypes a pointer by expression id but refuses numeric and missing addresses in row order") {
+    ^graph: shared3.registration_graph_snapshot()
+    ptr: type_id_ops.type_id_apply(^graph.interner, "Ptr", [foundation.TypeID]{foundation.TYPE_ID_INT})
+    ^function: impurity_probe()!
+    function.tree.node_base = 0
+    span: function.source_span
+    body.push_node(^function.tree, body.Node{id: 34, kind: foundation.NodeKind.Unit, span: span})
+    body.push_node(^function.tree, body.Node{id: 56, kind: foundation.NodeKind.PtrFromAddr{address: 34, element: foundation.TYPE_ID_INT}, span: span})
+    pointer: "it calls `probe()`, which makes a pointer only the running program can follow"
+    assert_eq(comptime_items.comptime_body_unfoldable(graph, function, false) ?? "", pointer)
+    function.tree.expr_types.push(foundation.TExprType{id: 34, ty: ptr})
+    assert(comptime_items.comptime_body_unfoldable(graph, function, true) == None, "retyping a pointer is allowed")
+    body.push_node(^function.tree, body.Node{id: 78, kind: foundation.NodeKind.RawOf{value: 56}, span: span})
+    assert_eq(comptime_items.comptime_body_unfoldable(graph, function, true) ?? "", "it calls `probe()`, which takes a raw address only the running program has")
+    function.tree.expr_types[0].ty = foundation.TYPE_ID_INT
+    assert_eq(comptime_items.comptime_body_unfoldable(graph, function, true) ?? "", pointer)
+}
+
+#Test("comptime closure checks unsafe blocks before phase and storage only for local values") {
+    graph: shared3.registration_graph_snapshot()
+    ^function: impurity_probe()!
+    span: function.source_span
+    gate: fn() -> foundation.TUnsafeGate { foundation.TUnsafeGate{file: "probe.jet", line: 1, reason: "fixture", enabled: true, fenced: false} }
+    function.effects.module_state.reads.push(declarations_mod.TEffectSpan{name: "state", span: span, storage: true})
+    assert_eq(comptime_items.comptime_body_unfoldable(graph, function, true) ?? "", "it calls `probe()`, which reads module state `state`, which the running program can change")
+    body.push_node(^function.tree, body.Node{id: 17, kind: foundation.NodeKind.CopyPhase{owner: foundation.symbol_none(), preparation: foundation.symbol_none(), build: foundation.symbol_none(), runtime: foundation.symbol_none()}, span: span})
+    body.push_stmt(^function.tree, foundation.StmtKind.ExprStmt{value: 17, span: span})
+    assert_eq(comptime_items.comptime_body_unfoldable(graph, function, true) ?? "", "it calls `probe()`, which reads `#phase`, the phase of the copy that runs it")
+    body.push_stmt(^function.tree, foundation.StmtKind.Unsafe{gate: gate(), body: [Int]{41}})
+    block: "it calls `probe()`, which runs a `#Raw` block"
+    assert_eq(comptime_items.comptime_body_unfoldable(graph, function, true) ?? "", block)
+    body.set_stmt(^function.tree, 1, foundation.StmtKind.UnsafeBlock{gate: gate(), body: [Int]{41}, span: span})
+    assert_eq(comptime_items.comptime_body_unfoldable(graph, function, true) ?? "", block)
+    function.memo_unbounded = true
+    assert_eq(comptime_items.comptime_body_unfoldable(graph, function, true) ?? "", "it calls `probe()`, whose `#Memo` result store the program reads")
+    function.is_unsafe = true
+    assert_eq(comptime_items.comptime_body_unfoldable(graph, function, true) ?? "", "it calls `probe()`, which is `#Raw` code")
+    assert(comptime_items.comptime_body_unfoldable(graph, function, false) == None, "module values skip the local-only refusals")
+}

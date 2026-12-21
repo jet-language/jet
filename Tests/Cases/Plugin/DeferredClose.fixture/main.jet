@@ -1,0 +1,57 @@
+use plugin: core.plugin
+
+run: fn() {
+    policy: Authority.from_rights(["FS.Read(\".\")"])
+    guest: plugin.load("guest.wat", policy)
+    input: "host string beyond inline capacity: {41 + 1}"
+    first: guest.echo(input) !! panic("initial call failed")
+    // A plain drop releases one reference, not the shared instance.
+    if first == input {
+        plain: guest.copy()
+        seen: plain.echo(input) !! panic("copy failed")
+        if seen != input { panic("copy changed input") }
+    }
+    after_drop: guest.echo(input) !! panic("plain drop closed the instance")
+    print("live after drop: {after_drop == input}")
+    if after_drop == input {
+        other: guest.copy()
+        #Defer { close(other) }
+        live: guest.echo(input) !! panic("closed at registration")
+        print("live before exit: {live == input}")
+    }
+    if guest.echo(input) == {
+        .Ok(_) -> panic("deferred close left the instance open")
+        .Err(error) -> if error == {
+            .Defect(fault) -> print("closed after exit: {fault.export == "echo" && fault.message.ends_with("plugin handle is closed")}")
+            .Budget(_, _) | .Denied(_) | .Guest(_) -> panic("wrong stale kind")
+        }
+    }
+    close(guest)
+
+    // No survivor can mask an extra release or compensate for a missing one.
+    if first == input {
+        sole: plugin.load("guest.wat", policy)
+        echo: sole.echo(input) !! panic("sole load failed")
+        #Defer { close(sole) }
+        if echo != input { panic("sole echo changed input") }
+    }
+    print("sole owner exited")
+
+    // A multi-statement cleanup lowers its close as an ordinary call.
+    survivor: plugin.load("guest.wat", policy)
+    if (survivor.echo(input) !! panic("compound load failed")) == input {
+        compound: survivor.copy()
+        #Defer {
+            close(compound)
+            if survivor.echo(input) == {
+                .Ok(_) -> print("compound still open")
+                .Err(error) -> if error == {
+                    .Defect(fault) -> print("compound closed: {fault.export == "echo" && fault.message.ends_with("plugin handle is closed")}")
+                    .Budget(_, _) | .Denied(_) | .Guest(_) -> print("wrong stale kind")
+                }
+            }
+        }
+        if (survivor.echo(input) !! panic("compound closed early")) != input { panic("echo changed") }
+    }
+    close(survivor)
+}

@@ -1,0 +1,110 @@
+// repeat(n), cycle(n) and drop_last(n) hold items a reader can watch end:
+// the unread rest of their source, the copies repeat and cycle keep for a
+// replay, and the ring drop_last reads ahead into. Every item here is a
+// handle on one shared Token, so the token's strong count is the number of
+// items alive at once. A cursor that stops early, in its first pass or
+// partway through a replay, and a traversal that runs to its end, give back
+// every handle they still hold; the token closes once, after its last one.
+Token: struct {
+    _id: Int,
+
+    impl Close {
+        close: fn(^^self) { print("token closed") }
+    }
+}
+
+// A fresh list of `n` more handles on the token.
+handles: fn(token: Shared<Token>, n: Int) -> [Shared<Token>] {
+    ^made: [Shared<Token>]{}
+    loop _ in 0..<n { made.push(token.copy()) }
+    made
+}
+
+// Two of five read: the unread third item, the two copies kept for the
+// replay, and the item in hand are alive beside the caller's handle.
+cycle_first_pass: fn(token: Shared<Token>) -> Int {
+    ^cycled: handles(token, 3).lazy().cycle(5)
+    cycled.next()
+    current: cycled.next() ?? return -1
+    current.strong_count()
+}
+
+// The third of five replays the first item: the ended source is gone, and
+// the two kept copies and the replayed one are alive.
+cycle_replay: fn(token: Shared<Token>) -> Int {
+    ^cycled: handles(token, 3).lazy().take(2).cycle(5)
+    loop _ in 0..<2 { _: cycled.next() }
+    replayed: cycled.next() ?? return -1
+    replayed.strong_count()
+}
+
+// A loop that breaks on the first replayed item of three rounds: the two
+// kept copies and the item in hand are alive.
+repeat_break: fn(token: Shared<Token>) -> Int {
+    ^live: 0
+    ^seen: 0
+    loop item in handles(token, 3).lazy().take(2).repeat(3) {
+        seen += 1
+        if seen == 3 {
+            live = item.strong_count()
+            break
+        }
+    }
+    live
+}
+
+// One of four read with two held back: the ring holds two, the source one
+// more, and the item in hand is alive.
+ring_early: fn(token: Shared<Token>) -> Int {
+    ^held: handles(token, 4).lazy().drop_last(2)
+    oldest: held.next() ?? return -1
+    oldest.strong_count()
+}
+
+// A source shorter than the count: the ring takes all of it and yields
+// nothing.
+ring_short: fn(token: Shared<Token>) -> Int {
+    ^held: handles(token, 2).lazy().drop_last(3)
+    if held.next() == .Val(_) { return -1 }
+    token.strong_count()
+}
+
+// cycle(2) of three stops before the third item and keeps one copy; both end
+// with the traversal, so only the two collected items stay alive.
+cycle_cut: fn(token: Shared<Token>) -> String {
+    out: handles(token, 3).lazy().cycle(2).to_list()
+    "{out.len()} out, {token.strong_count()} live"
+}
+
+// take(3) stops two rounds of two on a replayed copy; the two kept copies
+// end with the traversal.
+repeat_take: fn(token: Shared<Token>) -> String {
+    out: handles(token, 2).lazy().repeat(2).take(3).to_list()
+    "{out.len()} out, {token.strong_count()} live"
+}
+
+// The item the ring held back ends with the traversal.
+ring_drained: fn(token: Shared<Token>) -> String {
+    out: handles(token, 3).lazy().drop_last(1).to_list()
+    "{out.len()} out, {token.strong_count()} live"
+}
+
+run: fn() {
+    token: Shared{Token{_id: 1}}
+    first_pass: cycle_first_pass(token)
+    print("cycle(5), two read: {first_pass} live, {token.strong_count()} after")
+    replaying: cycle_replay(token)
+    print("cycle(5), replaying: {replaying} live, {token.strong_count()} after")
+    rounds: repeat_break(token)
+    print("repeat(3), break on a replay: {rounds} live, {token.strong_count()} after")
+    ring: ring_early(token)
+    print("drop_last(2), one read: {ring} live, {token.strong_count()} after")
+    short: ring_short(token)
+    print("drop_last(3), short source: {short} live, {token.strong_count()} after")
+    cut: cycle_cut(token)
+    print("cycle(2).to_list(): {cut}, {token.strong_count()} after")
+    taken: repeat_take(token)
+    print("repeat(2).take(3).to_list(): {taken}, {token.strong_count()} after")
+    drained: ring_drained(token)
+    print("drop_last(1).to_list(): {drained}, {token.strong_count()} after")
+}

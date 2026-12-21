@@ -1,52 +1,56 @@
 // Adapted from the existing origin/port/compiler port. Score checked parser
 // nodes, never source heuristics.
-use jet_foundation.[ASTTables, ExprNode, Func, Item, Program, Span, StmtNode, SwitchArm, ast_expr_binary, ast_expr_call, ast_expr_if, ast_expr_kind, ast_expr_lambda, ast_expr_paren, ast_expr_span, ast_stmt_authority_scope, ast_stmt_comptime_block, ast_stmt_comptime_if, ast_stmt_comptime_switch, ast_stmt_defer, ast_stmt_kind, ast_stmt_loop, ast_stmt_marked, ast_stmt_scope_member, ast_stmt_switch, ast_stmt_task_group, ast_visit_body, ast_visit_expr, ast_visit_statement, Name, NameTable, ast_name_text]
+use foundation: jet_foundation.common
+use {
+    names: jet_foundation.names
+    walk: jet_foundation.walk
+}
 
-JetCLIComplexityReport: struct {
+ComplexityReport: struct {
     name: String,
-    span: Span,
+    span: foundation.Span,
     score: Int,
 }
 
-jet_cli_complexity_reports: fn(ast_names: NameTable, program: Program) -> [JetCLIComplexityReport] {
-    ^reports: [JetCLIComplexityReport]{}
-    jet_cli_complexity_items(ast_names, program.tables, program.items, ^reports)
+complexity_reports: fn(ast_names: names.NameTable, program: foundation.Program) -> [ComplexityReport] {
+    ^reports: [ComplexityReport]{}
+    complexity_items(ast_names, program.tables, program.items, ^reports)
     // Descending score, then source position, then name: a stable order.
-    reports.sort_by(fn(left: JetCLIComplexityReport, right: JetCLIComplexityReport) { (right.score <=> left.score).then(left.span.start <=> right.span.start).then(left.name <=> right.name) })
+    reports.sort_by(fn(left: ComplexityReport, right: ComplexityReport) { (right.score <=> left.score).then(left.span.start <=> right.span.start).then(left.name <=> right.name) })
     reports
 }
 
-jet_cli_complexity_items: fn(ast_names: NameTable, tables: ASTTables, items: [Item], reports: ^[JetCLIComplexityReport]) {
+complexity_items: fn(ast_names: names.NameTable, tables: foundation.ASTTables, items: [foundation.Item], reports: ^[ComplexityReport]) {
     loop item in items {
         if item == {
-            .Func(function) -> { jet_cli_complexity_function(ast_names, tables, function, ^reports) }
+            .Func(function) -> { complexity_function(ast_names, tables, function, ^reports) }
             .Impl(implementation) -> {
                 loop method in implementation.methods {
-                    jet_cli_complexity_function(ast_names, tables, method, ^reports)
+                    complexity_function(ast_names, tables, method, ^reports)
                 }
             }
             .Struct(definition) -> {
                 loop method in definition.methods {
-                    jet_cli_complexity_function(ast_names, tables, method, ^reports)
+                    complexity_function(ast_names, tables, method, ^reports)
                 }
                 loop implementation in definition.trait_impls {
                     loop method in implementation.methods {
-                        jet_cli_complexity_function(ast_names, tables, method, ^reports)
+                        complexity_function(ast_names, tables, method, ^reports)
                     }
                 }
             }
             .Enum(definition) -> {
                 loop method in definition.methods {
-                    jet_cli_complexity_function(ast_names, tables, method, ^reports)
+                    complexity_function(ast_names, tables, method, ^reports)
                 }
                 loop implementation in definition.trait_impls {
                     loop method in implementation.methods {
-                        jet_cli_complexity_function(ast_names, tables, method, ^reports)
+                        complexity_function(ast_names, tables, method, ^reports)
                     }
                 }
             }
             .Module(code_module) -> {
-                if code_module.body == .Val(body) { jet_cli_complexity_items(ast_names, tables, body, ^reports) }
+                if code_module.body == .Val(body) { complexity_items(ast_names, tables, body, ^reports) }
             }
             .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Comptime(_) -> {}
         }
@@ -56,36 +60,36 @@ jet_cli_complexity_items: fn(ast_names: NameTable, tables: ASTTables, items: [It
 // The expression half of one function's complexity walk: `ast_visit_statement`
 // reports every expression here, which records its controls, nesting, mixed
 // boolean chains and direct recursion.
-JetCLIComplexityVisitor: struct {
-    function_name: Name,
-    controls: [Span],
-    nesting: [Span],
+ComplexityVisitor: struct {
+    function_name: names.Name,
+    controls: [foundation.Span],
+    nesting: [foundation.Span],
     mixed: Int,
     recursive: Bool,
 
-    visit: fn(^self, tables: ASTTables, expression: ExprNode) -[Mem.Alloc, Mem.Rc, Time.Wait]> {
-        if ast_expr_kind(tables, expression) == {
+    visit: fn(^self, tables: foundation.ASTTables, expression: foundation.ExprNode) -[Mem.Alloc, Mem.Rc, Time.Wait]> {
+        if foundation.ast_expr_kind(tables, expression) == {
             .If -> {
-                span: ast_expr_if(tables, expression).span
+                span: foundation.ast_expr_if(tables, expression).span
                 self.controls.push(span)
-                self.nesting.push(Span{start: span.start, end: jet_cli_complexity_extent(tables, expression, span.end)})
+                self.nesting.push(foundation.Span{start: span.start, end: complexity_extent(tables, expression, span.end)})
             }
             .Lambda -> {
-                lambda: ast_expr_lambda(tables, expression).lambda
+                lambda: foundation.ast_expr_lambda(tables, expression).lambda
                 self.nesting.push(lambda.span)
                 if lambda.body == .Block(body) {
                     loop nested in body {
-                        jet_cli_complexity_statement(tables, nested, ^self.controls, ^self.nesting)
+                        complexity_statement(tables, nested, ^self.controls, ^self.nesting)
                     }
                 }
             }
             .Call -> {
-                if ast_expr_call(tables, expression).call.name == self.function_name { self.recursive = true }
+                if foundation.ast_expr_call(tables, expression).call.name == self.function_name { self.recursive = true }
             }
             .Binary -> {
-                op: ast_expr_binary(tables, expression).op
+                op: foundation.ast_expr_binary(tables, expression).op
                 if op == .And || op == .Or {
-                    operators: jet_cli_complexity_boolean_operators(tables, expression)
+                    operators: complexity_boolean_operators(tables, expression)
                     if operators == 3 { self.mixed += 1 }
                 }
             }
@@ -96,33 +100,33 @@ JetCLIComplexityVisitor: struct {
 
 // A control node's span covers its head only (`if`, `loop`): its nesting
 // scope runs to the end of the furthest expression under it, at least `end`.
-jet_cli_complexity_extent: fn(tables: ASTTables, expression: ExprNode, end: Int) -> Int {
-    ^exprs: [ExprNode]{}
-    ast_visit_expr(tables, tables, expression, fn(^exprs, inner: ExprNode) { exprs.push(inner) })
+complexity_extent: fn(tables: foundation.ASTTables, expression: foundation.ExprNode, end: Int) -> Int {
+    ^exprs: [foundation.ExprNode]{}
+    walk.ast_visit_expr(tables, tables, expression, fn(^exprs, inner: foundation.ExprNode) { exprs.push(inner) })
     ^ends: [Int]{end}
-    loop inner in exprs { ends.push(ast_expr_span(tables, inner).end) }
-    jet_cli_complexity_furthest(ends)
+    loop inner in exprs { ends.push(foundation.ast_expr_span(tables, inner).end) }
+    complexity_furthest(ends)
 }
 
-jet_cli_complexity_body_extent: fn(tables: ASTTables, body: [StmtNode], end: Int) -> Int {
-    ^exprs: [ExprNode]{}
-    ast_visit_body(tables, tables, body, fn(^exprs, inner: ExprNode) { exprs.push(inner) }, true)
+complexity_body_extent: fn(tables: foundation.ASTTables, body: [foundation.StmtNode], end: Int) -> Int {
+    ^exprs: [foundation.ExprNode]{}
+    walk.ast_visit_body(tables, tables, body, fn(^exprs, inner: foundation.ExprNode) { exprs.push(inner) }, true)
     ^ends: [Int]{end}
-    loop inner in exprs { ends.push(ast_expr_span(tables, inner).end) }
-    jet_cli_complexity_furthest(ends)
+    loop inner in exprs { ends.push(foundation.ast_expr_span(tables, inner).end) }
+    complexity_furthest(ends)
 }
 
-jet_cli_complexity_body_view_extent: fn(tables: ASTTables, body: View<StmtNode>, end: Int) -> Int {
-    ^exprs: [ExprNode]{}
+complexity_body_view_extent: fn(tables: foundation.ASTTables, body: View<foundation.StmtNode>, end: Int) -> Int {
+    ^exprs: [foundation.ExprNode]{}
     loop statement in body {
-        ast_visit_statement(tables, tables, statement, fn(^exprs, inner: ExprNode) { exprs.push(inner) }, true)
+        walk.ast_visit_statement(tables, tables, statement, fn(^exprs, inner: foundation.ExprNode) { exprs.push(inner) }, true)
     }
     ^ends: [Int]{end}
-    loop inner in exprs { ends.push(ast_expr_span(tables, inner).end) }
-    jet_cli_complexity_furthest(ends)
+    loop inner in exprs { ends.push(foundation.ast_expr_span(tables, inner).end) }
+    complexity_furthest(ends)
 }
 
-jet_cli_complexity_furthest: fn(ends: [Int]) -> Int {
+complexity_furthest: fn(ends: [Int]) -> Int {
     ^furthest: ends[0]
     loop value in ends {
         if value > furthest { furthest = value }
@@ -130,12 +134,12 @@ jet_cli_complexity_furthest: fn(ends: [Int]) -> Int {
     furthest
 }
 
-jet_cli_complexity_function: fn(ast_names: NameTable, tables: ASTTables, function: Func, reports: ^[JetCLIComplexityReport]) {
-    ^visitor: JetCLIComplexityVisitor{function_name: function.name, controls: [Span]{}, nesting: [Span]{}, mixed: 0, recursive: false}
+complexity_function: fn(ast_names: names.NameTable, tables: foundation.ASTTables, function: foundation.Func, reports: ^[ComplexityReport]) {
+    ^visitor: ComplexityVisitor{function_name: function.name, controls: [foundation.Span]{}, nesting: [foundation.Span]{}, mixed: 0, recursive: false}
     loop statement in function.body {
-        jet_cli_complexity_statement(tables, statement, ^visitor.controls, ^visitor.nesting)
-        ^visit_exprs_137: [ExprNode]{}
-        ast_visit_statement(tables, tables, statement, fn(^visit_exprs_137, expression: ExprNode) { visit_exprs_137.push(expression) }, false)
+        complexity_statement(tables, statement, ^visitor.controls, ^visitor.nesting)
+        ^visit_exprs_137: [foundation.ExprNode]{}
+        walk.ast_visit_statement(tables, tables, statement, fn(^visit_exprs_137, expression: foundation.ExprNode) { visit_exprs_137.push(expression) }, false)
         loop expression in visit_exprs_137 { visitor.visit(tables, expression) }
     }
     ^score: visitor.mixed + if visitor.recursive { 1 } else { 0 }
@@ -145,94 +149,94 @@ jet_cli_complexity_function: fn(ast_names: NameTable, tables: ASTTables, functio
             if outer.start < inner.start && inner.start < outer.end { score += 1 }
         }
     }
-    reports.push(JetCLIComplexityReport{name: ast_name_text(ast_names, function.name), span: function.span, score: score})
+    reports.push(ComplexityReport{name: names.ast_name_text(ast_names, function.name), span: function.span, score: score})
 }
 
-jet_cli_complexity_boolean_operators: fn(tables: ASTTables, expression: ExprNode) -> Int {
-    if ast_expr_kind(tables, expression) == {
+complexity_boolean_operators: fn(tables: foundation.ASTTables, expression: foundation.ExprNode) -> Int {
+    if foundation.ast_expr_kind(tables, expression) == {
         .Binary -> {
-            binary_view: ast_expr_binary(tables, expression)
+            binary_view: foundation.ast_expr_binary(tables, expression)
             if binary_view.op != .And && binary_view.op != .Or { return 0 }
             own: if binary_view.op == .And { 1 } else { 2 }
-            own | jet_cli_complexity_boolean_operators(tables, binary_view.left) | jet_cli_complexity_boolean_operators(tables, binary_view.right)
+            own | complexity_boolean_operators(tables, binary_view.left) | complexity_boolean_operators(tables, binary_view.right)
         }
-        .Paren -> jet_cli_complexity_boolean_operators(tables, ast_expr_paren(tables, expression).value)
+        .Paren -> complexity_boolean_operators(tables, foundation.ast_expr_paren(tables, expression).value)
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> 0
     }
 }
 
-jet_cli_complexity_body: fn(tables: ASTTables, body: View<StmtNode>, controls: ^[Span], nesting: ^[Span]) {
-    loop statement in body { jet_cli_complexity_statement(tables, statement, ^controls, ^nesting) }
+complexity_body: fn(tables: foundation.ASTTables, body: View<foundation.StmtNode>, controls: ^[foundation.Span], nesting: ^[foundation.Span]) {
+    loop statement in body { complexity_statement(tables, statement, ^controls, ^nesting) }
 }
 
-jet_cli_complexity_body_list: fn(tables: ASTTables, body: [StmtNode], controls: ^[Span], nesting: ^[Span]) {
-    loop statement in body { jet_cli_complexity_statement(tables, statement, ^controls, ^nesting) }
+complexity_body_list: fn(tables: foundation.ASTTables, body: [foundation.StmtNode], controls: ^[foundation.Span], nesting: ^[foundation.Span]) {
+    loop statement in body { complexity_statement(tables, statement, ^controls, ^nesting) }
 }
 
-jet_cli_complexity_statement: fn(tables: ASTTables, statement: StmtNode, controls: ^[Span], nesting: ^[Span]) {
-    if ast_stmt_kind(tables, statement) == {
+complexity_statement: fn(tables: foundation.ASTTables, statement: foundation.StmtNode, controls: ^[foundation.Span], nesting: ^[foundation.Span]) {
+    if foundation.ast_stmt_kind(tables, statement) == {
         .Loop -> {
-            loop_view: ast_stmt_loop(tables, statement)
+            loop_view: foundation.ast_stmt_loop(tables, statement)
             if loop_view.head == .Counted(_, _, step) {
                 controls.push(loop_view.span)
                 nesting.push(loop_view.span)
-                if step == .Val(value) { jet_cli_complexity_statement(tables, value, ^controls, ^nesting) }
-                jet_cli_complexity_body(tables, loop_view.body, ^controls, ^nesting)
+                if step == .Val(value) { complexity_statement(tables, value, ^controls, ^nesting) }
+                complexity_body(tables, loop_view.body, ^controls, ^nesting)
             } else {
-                jet_cli_complexity_loop(tables, loop_view.body, loop_view.span, ^controls, ^nesting)
+                complexity_loop(tables, loop_view.body, loop_view.span, ^controls, ^nesting)
             }
         }
         .Switch -> {
-            switch_view: ast_stmt_switch(tables, statement)
-            jet_cli_complexity_switch(tables, switch_view.arms, switch_view.else_body, switch_view.span, ^controls, ^nesting)
+            switch_view: foundation.ast_stmt_switch(tables, statement)
+            complexity_switch(tables, switch_view.arms, switch_view.else_body, switch_view.span, ^controls, ^nesting)
         }
         .ComptimeSwitch -> {
-            switch_view: ast_stmt_comptime_switch(tables, statement)
-            jet_cli_complexity_switch(tables, switch_view.arms, switch_view.else_body, switch_view.span, ^controls, ^nesting)
+            switch_view: foundation.ast_stmt_comptime_switch(tables, statement)
+            complexity_switch(tables, switch_view.arms, switch_view.else_body, switch_view.span, ^controls, ^nesting)
         }
         .ComptimeIf -> {
-            comptime_if_view: ast_stmt_comptime_if(tables, statement)
+            comptime_if_view: foundation.ast_stmt_comptime_if(tables, statement)
             span: comptime_if_view.span
             controls.push(span)
-            jet_cli_complexity_body(tables, comptime_if_view.then_body, ^controls, ^nesting)
-            then_end: jet_cli_complexity_body_view_extent(tables, comptime_if_view.then_body, span.end)
+            complexity_body(tables, comptime_if_view.then_body, ^controls, ^nesting)
+            then_end: complexity_body_view_extent(tables, comptime_if_view.then_body, span.end)
             end: if comptime_if_view.else_body == .Val(body) {
-                jet_cli_complexity_body(tables, body, ^controls, ^nesting)
-                jet_cli_complexity_body_view_extent(tables, body, then_end)
+                complexity_body(tables, body, ^controls, ^nesting)
+                complexity_body_view_extent(tables, body, then_end)
             } else {
                 then_end
             }
-            nesting.push(Span{start: span.start, end: end})
+            nesting.push(foundation.Span{start: span.start, end: end})
         }
-        .Marked -> jet_cli_complexity_body(tables, ast_stmt_marked(tables, statement).body, ^controls, ^nesting)
-        .Defer -> jet_cli_complexity_body(tables, ast_stmt_defer(tables, statement).body, ^controls, ^nesting)
-        .TaskGroup -> jet_cli_complexity_body(tables, ast_stmt_task_group(tables, statement).body, ^controls, ^nesting)
-        .AuthorityScope -> jet_cli_complexity_body(tables, ast_stmt_authority_scope(tables, statement).body, ^controls, ^nesting)
-        .ComptimeBlock -> jet_cli_complexity_body(tables, ast_stmt_comptime_block(tables, statement).body, ^controls, ^nesting)
-        .ScopeMember -> jet_cli_complexity_body(tables, ast_stmt_scope_member(tables, statement).body, ^controls, ^nesting)
+        .Marked -> complexity_body(tables, foundation.ast_stmt_marked(tables, statement).body, ^controls, ^nesting)
+        .Defer -> complexity_body(tables, foundation.ast_stmt_defer(tables, statement).body, ^controls, ^nesting)
+        .TaskGroup -> complexity_body(tables, foundation.ast_stmt_task_group(tables, statement).body, ^controls, ^nesting)
+        .AuthorityScope -> complexity_body(tables, foundation.ast_stmt_authority_scope(tables, statement).body, ^controls, ^nesting)
+        .ComptimeBlock -> complexity_body(tables, foundation.ast_stmt_comptime_block(tables, statement).body, ^controls, ^nesting)
+        .ScopeMember -> complexity_body(tables, foundation.ast_stmt_scope_member(tables, statement).body, ^controls, ^nesting)
         .Expr | .Val | .Assign | .Return | .Jump | .Emit | .DeferClose -> {}
     }
 }
 
 // `while`, `for` and `loop`: one control whose nesting scope is its head.
-jet_cli_complexity_loop: fn(tables: ASTTables, body: View<StmtNode>, span: Span, controls: ^[Span], nesting: ^[Span]) {
+complexity_loop: fn(tables: foundation.ASTTables, body: View<foundation.StmtNode>, span: foundation.Span, controls: ^[foundation.Span], nesting: ^[foundation.Span]) {
     controls.push(span)
     nesting.push(span)
-    jet_cli_complexity_body(tables, body, ^controls, ^nesting)
+    complexity_body(tables, body, ^controls, ^nesting)
 }
 
 // `switch` and comptime `switch`: one control whose nesting scope runs to the
 // end of its furthest arm.
-jet_cli_complexity_switch: fn(tables: ASTTables, arms: View<SwitchArm>, else_body: View<StmtNode>?, span: Span, controls: ^[Span], nesting: ^[Span]) {
+complexity_switch: fn(tables: foundation.ASTTables, arms: View<foundation.SwitchArm>, else_body: View<foundation.StmtNode>?, span: foundation.Span, controls: ^[foundation.Span], nesting: ^[foundation.Span]) {
     controls.push(span)
     ^end: span.end
     loop arm in arms {
-        jet_cli_complexity_body_list(tables, arm.body, ^controls, ^nesting)
-        end = jet_cli_complexity_body_extent(tables, arm.body, end)
+        complexity_body_list(tables, arm.body, ^controls, ^nesting)
+        end = complexity_body_extent(tables, arm.body, end)
     }
     if else_body == .Val(body) {
-        jet_cli_complexity_body(tables, body, ^controls, ^nesting)
-        end = jet_cli_complexity_body_view_extent(tables, body, end)
+        complexity_body(tables, body, ^controls, ^nesting)
+        end = complexity_body_view_extent(tables, body, end)
     }
-    nesting.push(Span{start: span.start, end: end})
+    nesting.push(foundation.Span{start: span.start, end: end})
 }

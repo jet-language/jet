@@ -1,4 +1,9 @@
 use effect_name_files: core.files
+use {
+    closed_lists
+    corpus_policy
+    repo_root
+}
 
 // The stray effect name guard. An effect exists exactly when one of the three
 // effect sources declares it (the machine effects, Core's service effects,
@@ -102,9 +107,9 @@ effect_name_shaped: fn(name: String) -> Bool {
     if parts.len() > 2 { return false }
     loop part in parts {
         bytes: part.bytes()
-        if bytes.len() == 0 || !closed_list_upper_byte(bytes[0]) { return false }
+        if bytes.len() == 0 || !closed_lists.closed_list_upper_byte(bytes[0]) { return false }
         loop byte in bytes {
-            if !closed_list_ident_byte(byte) { return false }
+            if !closed_lists.closed_list_ident_byte(byte) { return false }
         }
     }
     true
@@ -126,7 +131,7 @@ effect_name_list_at: fn(text: String, start: Int) -> [String]? {
             if bytes[end] == 92 || bytes[end] == 123 || bytes[end] == 10 { return None }
             end += 1
         }
-        members.push(policy_slice_bytes(text, at + 1, end))
+        members.push(corpus_policy.policy_slice_bytes(text, at + 1, end))
         at = end + 1
         loop {
             if at >= bytes.len() || (bytes[at] != 32 && bytes[at] != 10) { break }
@@ -216,7 +221,7 @@ effect_name_strays: fn(lists: [EffectNameList], vocabulary: [String], not_effect
 }
 
 #Test("every effect list names only effects the effect sources declare") {
-    guards_enter_root()
+    repo_root.guards_enter_root()
     vocabulary: effect_name_vocabulary()
     assert(vocabulary.contains("Net") && vocabulary.contains("FS.Read") && vocabulary.contains("DB"), "the effect sources declare no Net, FS.Read or DB")
     ^lists: [EffectNameList]{}
@@ -371,7 +376,7 @@ effect_list_homes: fn(path: String, out: ^[String]) -[FS.Read]> {
 }
 
 #Test("effect_list_documents_every_root") {
-    guards_enter_root()
+    repo_root.guards_enter_root()
     ^roots: [String]{}
     loop path in EFFECT_NAME_SOURCES {
         text: effect_name_files.read(path) !! panic("read the effect source {path}: {err}")
@@ -400,15 +405,16 @@ effect_list_homes: fn(path: String, out: ^[String]) -[FS.Read]> {
 }
 
 #Test("authority_effect_action reads from EffectVocabulary with no shadow prose switch") {
-    guards_enter_root()
+    repo_root.guards_enter_root()
     authority: effect_name_files.read("Compiler/JetFoundation/Source/Policy/Authority.jet") !! panic("read Authority.jet: {err}")
-    assert(authority.contains("effect_vocabulary_action("), "Authority.jet must delegate authority_effect_action to effect_vocabulary_action")
-    assert(!authority.contains("\"reads and writes files\""), "Authority.jet must not duplicate effect action prose from Prelude/Effects.jet")
-    assert(!authority.contains("\"reads the clock\""), "Authority.jet must not duplicate effect action prose from Prelude/Effects.jet")
+    action: authority.partition("effect_action: fn(").tail.partition("\n}}").head
+    assert(action.contains("common.vocabulary_action("), "Authority.jet must delegate effect_action to common.vocabulary_action")
+    assert(!authority.contains("\"reads and writes files\""), "Authority.jet must not duplicate effect action prose from Core/Effects/Providers.jet")
+    assert(!authority.contains("\"reads the clock\""), "Authority.jet must not duplicate effect action prose from Core/Effects/Providers.jet")
 }
 
 #Test("target provider binding and machine facts stay consolidated with zero drift switches") {
-    guards_enter_root()
+    repo_root.guards_enter_root()
     assert(!effect_name_files.exists("Compiler/JetDriver/Source/Driver/SchedulerProvider.jet"), "SchedulerProvider.jet must remain deleted in favor of table-driven TargetProviders.jet")
     target_providers: effect_name_files.read("Compiler/JetDriver/Source/Driver/TargetProviders.jet") !! panic("read TargetProviders.jet: {err}")
     assert(target_providers.contains("JET_DRIVER_TARGET_PROVIDER_BINDINGS"), "TargetProviders.jet must drive target provider binding from a single table")

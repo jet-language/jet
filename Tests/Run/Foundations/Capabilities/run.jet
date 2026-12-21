@@ -1,11 +1,13 @@
-// One host program exercises three authority boundaries:
-// a sandbox Component with a resource-scoped FS.Read import, typed Component
-// values, and an OS process started under an exact Exec right.  The plugin
-// calls use the named exports the compiler reads from the guest Component.
 use {
     plugin: core.plugin
     fs: core.files
 }
+use {
+    service
+    service_mod_file: "service.jet"
+}
+
+service_mod: service_mod_file
 
 #Codable
 Row: struct {
@@ -13,50 +15,82 @@ Row: struct {
     score: Int,
 }
 
+CapabilityGuest: trait {
+    greet: fn(self, name: String) -> String,
+    scale: fn(self, value: Float, factor: Float) -> Float,
+    index: fn(self, rows: [Row]) -> Int,
+    read: fn(self, path: String) -> String String!,
+}
+
+// A refused path or a malformed artifact cannot supply a literal interface.
+probe: fn(path: String, policy: Authority, denied: Bool) {
+    guest: plugin.load<CapabilityGuest>(path, policy)
+    if guest.greet("Ada") == {
+        .Ok(_) -> panic("unexpected admission: {path}")
+        .Err(error) -> if error == {
+            .Guest(fault) -> {
+                assert(!denied && fault.export == "load" && fault.frames.len() == 0)
+                assert(fault.message.contains("magic header not detected"), fault.message)
+                print("plugin:malformed-rejected")
+            }
+            .Denied(fault) -> {
+                assert(denied && fault.export == "load" && fault.frames.len() == 0)
+                assert(fault.message.contains("outside the granted FS.Read roots"), fault.message)
+                print("plugin:out-of-root-rejected")
+            }
+            .Budget(_, _) | .Defect(_) -> panic("unexpected host failure")
+        }
+    }
+    close(guest)
+}
+
 run: fn() {
-    #FX(FS.Read, IO, Exec, Time.Wait) {
-        // The guest's core.files.read is serviced by the host through this
-        // resource-scoped grant; the host does not hold broad FS authority.
-        root_policy: Authority.from_rights(["FS.Read(\"Tests/Run/Foundations/Capabilities\")"])
-        // The trusted host narrows ordinary file access once;
-        // the FileScope carries the same resource-qualified grant to every
-        // read without restoring ambient or package-wide FS authority.
-        host_files: fs.scope(root_policy)
-        host_inside: host_files.read("inputs/allowed.txt") !! panic("host scoped read failed")
+    #FX(FS.Read, IO, Exec) {
+        policy: Authority.from_rights([`FS.Read("inputs")`, `FS.Read("guest/hostile")`, `FS.Read("guest/.jet/build")`])
+        host_files: fs.scope(Authority.from_rights([`FS.Read("inputs")`]))
+        host_inside: host_files.read("allowed.txt") !! panic("host scoped read: {err}")
         print("host:inside={host_inside.trim()}")
-        _host_outside: host_files.read("/etc/passwd") !! {
-            print("host:outside-denied {err}")
-            ""
+        if host_files.read("../inputs-outside.txt") == {
+            .Ok(_) -> panic("host read escaped the grant")
+            .Err(error) -> if error == .PermissionDenied(_) { print("host:outside-denied") } else { panic("{error}") }
         }
-        guest: plugin.load("guest/build/capability_guest.wasm", root_policy)
-        greeting: guest.greet("Ada") ?? panic("plugin greeting failed")
+
+        probe("guest/hostile/capability_guest.wasm", policy, false)
+        probe("/etc/capability_guest.wasm", policy, true)
+        path: "guest/.jet/build/capability_guest.wasm"
+        guest: plugin.load<CapabilityGuest>(path, policy)
+        greeting: guest.greet("Ada") !! panic("plugin greeting failed")
         print("plugin:greeting={greeting}")
-        scaled: guest.scale(6.0, 7.0) ?? panic("plugin scale failed")
+        scaled: guest.scale(6.0, 7.0) !! panic("plugin scale failed")
         print("plugin:scale={scaled}")
-
         rows: [Row]{{label: "first", score: 12}, {label: "second", score: 30}}
-        indexed: guest.index(rows) ?? panic("plugin index failed")
+        indexed: guest.index(rows) !! panic("plugin index failed")
         print("plugin:index={indexed}")
+        empty: guest.index([Row]{}) !! panic("empty index failed")
+        assert(empty == 0)
 
-        inside: guest.read("inputs/allowed.txt") ?? panic("scoped host read failed")
+        // A guest Err is a successful invocation. A denied host import is not.
+        read_result: guest.read("inputs/allowed.txt") !! panic("guest call failed")
+        inside: read_result !! panic("guest read failed: {err}")
+        assert(inside == host_inside)
         print("plugin:inside={inside.trim()}")
-        _guest_outside: guest.read("/etc/passwd") ?? {
-            print("plugin:outside-denied {err}")
-            ""
+        rejected: guest.read("") !! panic("guest error escaped the result")
+        if rejected == {
+            .Ok(_) -> panic("guest accepted an empty path")
+            .Err(reason) -> assert(reason == "empty path")
         }
-
-        malformed: plugin.load("guest/hostile/capability_guest.wasm", root_policy)
-        _malformed_probe: malformed.greet("Ada") ?? {
-            print("plugin:malformed-rejected")
-            "rejected"
+        print("plugin:guest-error=empty path")
+        if guest.read("inputs-outside.txt") == {
+            .Ok(_) -> panic("outside read did not trap")
+            .Err(error) -> if error == {
+                .Denied(fault) -> assert(fault.export == "read")
+                .Guest(_) | .Budget(_, _) | .Defect(_) -> panic("wrong import failure")
+            }
         }
-
-        out_of_root: plugin.load("/etc/capability_guest.wasm", root_policy)
-        _out_of_root_probe: out_of_root.greet("Ada") ?? {
-            print("plugin:out-of-root-rejected")
-            "rejected"
-        }
-
-        lifecycle()
+        close(guest)
+        print("plugin:outside-denied")
+    }
+    #FX(FS, Env, IO, Exec, Time.Wait) {
+        service.lifecycle()
     }
 }

@@ -1,0 +1,19 @@
+# A dependency's budget counts its calls, not the larger allocation of a
+# sibling with its own budget. Tightening only the sibling's budget must fail.
+env: NO_COLOR=1
+write: app/package.jet = "name: \"app\"\nversion: \"0.1.0\"\ndeps: {\n    small: ../small\n    large: ../large\n}\n"
+write: app/main.jet = "use small\nuse large\n\nrun: fn() {\n    print(small.reserve_small())\n    print(large.reserve_large())\n}\n"
+write: small/package.jet = "name: \"small\"\nversion: \"0.1.0\"\nauthority: { deny: [Mem.Alloc(above: 16)] }\n"
+write: small/small.jet = "use mem: core.mem\n\nreserve_small: fn() -> Int {\n    arena: mem.Arena.new(capacity: 8)\n    close(arena)\n    8\n}\n"
+write: large/package.jet = "name: \"large\"\nversion: \"0.1.0\"\nauthority: { deny: [Mem.Alloc(above: 64)] }\n"
+write: large/large.jet = "use mem: core.mem\n\nreserve_large: fn() -> Int {\n    arena: mem.Arena.new(capacity: 32)\n    close(arena)\n    32\n}\n"
+step separate: jet run app/main.jet
+exit: 0
+stdout: = "8\n32\n"
+write: large/package.jet = "name: \"large\"\nversion: \"0.1.0\"\nauthority: { deny: [Mem.Alloc(above: 16)] }\n"
+step tightened: jet check app/main.jet
+exit: 1
+stderr: ~ "Jet.MemoryDenialViolated"
+stderr: ~ "the proven path total is 32 bytes"
+stderr: ~ "declaration provenance: dependency `large` manifest denial"
+stderr: !~ "dependency `small` manifest denial"

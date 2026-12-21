@@ -4,16 +4,29 @@
 // segments and functions. Every offset is relative to the descriptor start.
 // Header words 23-24 are the loading package's `authority.needs`, one right
 // per line: the rights the guest's host imports may use.
-use jet_wasm.[wasm_put_fixed]
+// Word 25 carries the descriptor producer's toolchain fingerprint. This
+// checks compatibility, not authenticity of the source Component.
+use bytes_mod: jet_wasm.bytes
+use component
 
 PLUG_DESC_VERSION: 2
 
 PLUG_DESC_HEADER: 26
 
+// Same byte fold as PG_PRODUCER in the runtime. Never take this from the
+// artifact, the loading package's version or a guest-controlled custom section.
+PLUG_PRODUCER: #run plug_producer(#build.stamp.toolchain)
+
+priv plug_producer: fn(stamp: String) -> Int {
+    ^id: I64{0}
+    loop byte in stamp.bytes() { id = wrapping(wrapping(id * I64{257}) + I64{byte}) }
+    Int{id}
+}
+
 PlugDesc: struct {
     out: [U8],
 
-    word: fn(^self, value: Int) { wasm_put_fixed(^self.out, value, 8) }
+    word: fn(^self, value: Int) { bytes_mod.put_fixed(^self.out, value, 8) }
 
     // Appends `bytes` padded to a word; returns their offset.
     bytes: fn(^self, bytes: [U8]) -> Int {
@@ -47,6 +60,7 @@ plug_desc_new: fn(name: String, artifact: [U8]) -> PlugDesc {
     ^d: PlugDesc{out: [U8]{}}
     loop _ in 0..<PLUG_DESC_HEADER { d.word(0) }
     d.set(0, PLUG_DESC_VERSION)
+    d.set(25, PLUG_PRODUCER)
     d.text(3, name)
     at: d.bytes(artifact)
     d.set(5, at)
@@ -69,7 +83,7 @@ plug_thunk_op: fn(thunks: [Int:Int], fid: Int) -> Int {
 // The descriptor of flat instance `flat`: `thunks` maps a function to its
 // entry op, `sigs` gives each function's signature class, `needs` the
 // loading package's `authority.needs`.
-plug_descriptor: fn(flat: PlugFlat, name: String, artifact: [U8], thunks: [Int:Int], sigs: [Int], needs: [String], result_words: Int) -> [U8] {
+plug_descriptor: fn(flat: component.PlugFlat, name: String, artifact: [U8], thunks: [Int:Int], sigs: [Int], needs: [String], result_words: Int) -> [U8] {
     ^d: plug_desc_new(name, artifact)
     d.text(23, needs.join("\n"))
     ^export_names: [Int]{}
@@ -135,7 +149,9 @@ plug_descriptor: fn(flat: PlugFlat, name: String, artifact: [U8], thunks: [Int:I
         d.word(entry.result)
         d.word(entry.memory)
         d.word(plug_thunk_op(thunks, entry.realloc))
-        d.word(0)
+        // The exact WIT import determines the declared adapter family.
+        // Unknown imports never receive a usable authority declaration.
+        d.word(if entry.name == "read" { 1 } else if entry.name == "write" { 2 } else if entry.name == "connect" { 3 } else { 0 })
     }
     d.set(11, flat.memories.len())
     d.set(12, d.out.len())

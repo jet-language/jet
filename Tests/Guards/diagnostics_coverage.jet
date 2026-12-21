@@ -3,6 +3,7 @@
 // the Rust sources; these scan the Jet compiler sources that replaced them, and
 // read the registry rows from their committed homes.
 use dc_files: core.files
+use repo_root
 
 // rustc's codes, kept only to classify foreign compiler output. The
 // diagnostic census (Tests/Guards/diagnostic_census.jet) never counts them as
@@ -15,6 +16,455 @@ DC_RUSTC_CODES: [String]{"E0061", "E0277", "E0425"}
 // are the registry, not an emission site.
 DC_REGISTRY_FILES: [String]{"Compiler/JetFoundation/Source/Registry/DiagnosticRows.jet", "Compiler/Prelude/Diagnostics.jet"}
 
+// Every `.jet` file under `directory`, skipping test packages, fixtures and
+// dot directories: the deleted gate scanned compiler sources, not their tests,
+// and a dot directory such as `.jet/` holds build output (the packages suite
+// assembles the whole Jetpack engine, tests included, under
+// Jetpack/Bootstrap/.jet/test), so the scan must not depend on what ran first.
+dc_walk: fn(directory: String, out: ^[String]) {
+    if !dc_files.exists(directory) {
+        return
+    }
+    loop child in (dc_files.list_dir(directory) !! panic("list {directory}: {err}")) {
+        if child.is_dir {
+            if child.name != "Tests" && child.name != "Fixtures" && child.name != "fixtures" && !child.name.starts_with(".") {
+                dc_walk(child.path, ^out)
+            }
+        } else if child.name.ends_with(".jet") && !shared3.dc_has(DC_REGISTRY_FILES, child.path) {
+            out.push(child.path.copy())
+        }
+    }
+}
+
+// The compiler, package manager and Core library sources: the Jet successors
+// of the Rust gate's `Source/` and `crates/` roots (the Rust Prelude/Core lived
+// under `crates/`). Like the Rust gate, only the implementation language is
+// scanned, not the shipped JavaScript or C runtime support.
+dc_source_paths: fn() -> [String] {
+    ^paths: [String]{}
+    loop root in ["Compiler", "Jetpack", "Core"] { dc_walk(root, ^paths) }
+    paths.sort()
+    paths
+}
+
+dc_registered_codes: fn() -> [String] { shared3.dc_registered_rows().map(fn(row) { row.code }) }
+
+dc_contains_any: fn(text: String, needles: [String]) -> Bool {
+    loop needle in needles {
+        if text.contains(needle) { return true }
+    }
+    false
+}
+
+// `line` with any whole-line or inline comment (`#` for `.case`, `//` for
+// `.jet`) outside string literals stripped, keeping leading indentation.
+dc_strip_comment_line: fn(line: String, comment: String) -> String {
+    if line.trim().starts_with(comment) { return "" }
+    bytes: line.bytes()
+    ^quote: 0
+    ^escape: false
+    loop (i, byte) in bytes {
+        c: Int{byte}
+        if quote != 0 {
+            if escape {
+                escape = false
+            } else if c == 92 {
+                escape = true
+            } else if c == quote {
+                quote = 0
+            }
+        } else if comment == "#" {
+            if c == 34 || c == 39 {
+                quote = c
+            } else if c == 35 && i > 0 && (bytes[i - 1] == (U8{32}) || bytes[i - 1] == (U8{9})) {
+                // Cardinality operators (#=, #>, #<, #distinct=) are not comments.
+                if i + 1 < bytes.len() && (bytes[i + 1] == (U8{61}) || bytes[i + 1] == (U8{62}) || bytes[i + 1] == (U8{60}) || shared3.dc_slice(line, i, bytes.len()).starts_with("#distinct=")) {
+                    skip
+                }
+                return shared3.dc_slice(line, 0, i)
+            }
+        } else if comment == "//" {
+            if c == 34 {
+                quote = c
+            } else if c == 47 && i + 1 < bytes.len() && bytes[i + 1] == (U8{47}) {
+                return shared3.dc_slice(line, 0, i)
+            }
+        }
+    }
+    line.copy()
+}
+
+// Whether a `.case` file carries a header (`opt-in:`, `refused:`, or
+// `repo-cwd:`) that prevents JetTestKit from executing its steps on default
+// runs, so it never counts as a live snapshot producer.
+dc_case_is_non_live: fn(code: String) -> Bool {
+    loop line in code.split("\n") {
+        trimmed: line.trim()
+        if trimmed.starts_with("opt-in:") || trimmed.starts_with("refused:") || trimmed.starts_with("repo-cwd:") {
+            return true
+        }
+    }
+    false
+}
+
+// Directory part of a `/`-separated path, or `""` when it holds no separator.
+dc_dirname: fn(path: String) -> String {
+    bytes: path.bytes()
+    ^last: -1
+    loop (i, byte) in bytes {
+        if byte == (U8{47}) { last = i }
+    }
+    if last < 0 { return "" }
+    shared3.dc_slice(path, 0, last)
+}
+
+// Normalize a `/`-separated relative path by collapsing `.` and `..`.
+dc_normalize_path: fn(path: String) -> String {
+    ^parts: [String]{}
+    loop raw in path.split("/") {
+        if raw == {
+            "" | "." -> skip
+            ".." -> {
+                if parts.len() > 0 && parts[parts.len() - 1] != ".." {
+                    _: parts.pop()
+                } else {
+                    parts.push("..")
+                }
+            }
+            else -> parts.push(raw.copy())
+        }
+    }
+    parts.join("/")
+}
+
+// Join `base` and `rel` with `/` and normalize `.` / `..`.
+dc_resolve_rel: fn(base: String, rel: String) -> String {
+    if base == "" { return dc_normalize_path(rel) }
+    dc_normalize_path("{base}/{rel}")
+}
+
+// Optional `fixture:` header directory of a `.case` file, or `""`.
+dc_case_fixture: fn(code: String) -> String {
+    loop line in code.split("\n") {
+        trimmed: line.trim()
+        if trimmed.starts_with("fixture:") {
+            return shared3.dc_slice(trimmed, 8, trimmed.count_bytes()).trim().copy()
+        }
+    }
+    ""
+}
+
+// Unquoted whitespace-delimited words on a `.case` line. Quoted strings
+// (such as substring patterns in `stderr: ~ "..."`) are skipped so literal
+// text cannot pose as a snapshot path.
+dc_case_unquoted_words: fn(line: String) -> [String] {
+    bytes: line.bytes()
+    ^words: [String]{}
+    ^i: 0
+    loop i < bytes.len() {
+        if bytes[i] == (U8{32}) || bytes[i] == (U8{9}) {
+            i += 1
+            skip
+        }
+        first: Int{bytes[i]}
+        start: i
+        ^quote: 0
+        ^escape: false
+        if first == 34 || first == 39 {
+            quote = first
+            i += 1
+        }
+        loop i < bytes.len() {
+            c: Int{bytes[i]}
+            if quote != 0 {
+                if escape {
+                    escape = false
+                } else if c == 92 {
+                    escape = true
+                } else if c == quote {
+                    quote = 0
+                }
+            } else if c == 32 || c == 9 {
+                break
+            } else if c == 34 || c == 39 {
+                quote = c
+            }
+            i += 1
+        }
+        if first != 34 && first != 39 { words.push(shared3.dc_slice(line, start, i)) }
+    }
+    words
+}
+
+// Whether a `.case` producer compares the repo-relative snapshot `target`
+// (`"{directory}/{name}"`). Snapshot paths in a `.case` resolve relative to
+// `dirname(producer.path)` (or its `fixture:` directory when not beside the
+// case, matching JetTestKit).
+dc_case_checks_snapshot: fn(producer: shared3.DcProducer, target: String, name: String) -> Bool {
+    if !producer.code.contains(name) || dc_case_is_non_live(producer.code) { return false }
+    case_dir: dc_dirname(producer.path)
+    fixture: dc_case_fixture(producer.code)
+    loop line in producer.code.split("\n") {
+        if !line.contains(name) { skip }
+        loop word in dc_case_unquoted_words(line) {
+            raw: if word.ends_with(".trim") {
+                shared3.dc_slice(word, 0, word.count_bytes() - 5)
+            } else {
+                word
+            }
+            if raw != name && !raw.ends_with("/{name}") { skip }
+            beside: dc_resolve_rel(case_dir, raw)
+            if beside == target { return true }
+            if fixture != "" && !dc_files.exists(beside) {
+                if dc_resolve_rel(dc_resolve_rel(case_dir, fixture), raw) == target { return true }
+            }
+        }
+    }
+    false
+}
+
+// Whether a `.jet` test producer names the repo-relative path `target`
+// (`"{directory}/{name}"`) inside a string literal (directly or after an
+// interpolated root prefix such as `"{root}/Tests/CLI/foo.txt"`).
+dc_jet_checks_snapshot: fn(code: String, target: String) -> Bool {
+    code.contains("\"{target}\"") || code.contains("}}/{target}\"")
+}
+
+// The producers under `directory`: every default-run `.case` (excluding
+// `opt-in:`, `refused:`, and `repo-cwd:` cases) and every `.jet` under a
+// package's `Tests` directory (its package suite runs each), skipping dot
+// directories.
+dc_producer_walk: fn(directory: String, tests: Bool, out: ^[shared3.DcProducer]) {
+    if !dc_files.exists(directory) {
+        return
+    }
+    loop child in (dc_files.list_dir(directory) !! panic("list {directory}: {err}")) {
+        if {
+            child.is_dir -> {
+                if !child.name.starts_with(".") {
+                    dc_producer_walk(child.path, tests || child.name == "Tests", ^out)
+                }
+            }
+            child.name.ends_with(".case") -> {
+                code: shared3.dc_code_lines(shared3.dc_read(child.path), "#")
+                if !dc_case_is_non_live(code) {
+                    out.push(shared3.DcProducer{path: child.path.copy(), code: code})
+                }
+            }
+            tests && child.name.ends_with(".jet") -> {
+                out.push(shared3.DcProducer{path: child.path.copy(), code: shared3.dc_code_lines(shared3.dc_read(child.path), "//")})
+            }
+            else -> {}
+        }
+    }
+}
+
+// The test package a producer belongs to: its path through `/Tests/`, or ""
+// for a case.
+dc_producer_package: fn(path: String) -> String {
+    at: path.index("/Tests/") ?? return ""
+    shared3.dc_slice(path, 0, at + 7)
+}
+
+// Whether `byte` can appear inside a Jet identifier (`[A-Za-z0-9_]`).
+dc_ident_byte: fn(byte: U8) -> Bool {
+    (byte >= (U8{48}) && byte <= (U8{57})) || (byte >= (U8{65}) && byte <= (U8{90})) || (byte >= (U8{97}) && byte <= (U8{122})) || byte == (U8{95})
+}
+
+// Top-level helper function names in `code` whose body builds a path from
+// `template` (`"{directory}/{"`).
+dc_template_checkers: fn(code: String, template: String) -> [String] {
+    ^helpers: [String]{}
+    ^current: ""
+    loop line in code.split("\n") {
+        if !line.starts_with(" ") && !line.starts_with("\t") {
+            if line.contains(": fn(") {
+                colon: line.index(": fn(") ?? -1
+                if colon > 0 {
+                    name: shared3.dc_slice(line, 0, colon).trim().copy()
+                    if name != "" && name.bytes().all(fn(byte) { dc_ident_byte(byte) }) {
+                        current = name
+                    }
+                }
+            } else if line.trim() != "" {
+                current = ""
+            }
+        }
+        if current != "" && line.contains(template) { shared3.dc_add(^helpers, current) }
+    }
+    helpers
+}
+
+// Whether `code` calls `helper` with `stem` as its first string argument
+// (`helper("stem"`), honoring an identifier boundary before `helper`.
+dc_calls_helper: fn(code: String, helper: String, stem: String) -> Bool {
+    needle: "{helper}(\"{stem}\""
+    needle_len: needle.count_bytes()
+    ^rest: code
+    loop {
+        at: rest.index(needle) ?? return false
+        bytes: rest.bytes()
+        if at == 0 || !dc_ident_byte(bytes[at - 1]) { return true }
+        rest = shared3.dc_slice(rest, at + needle_len, rest.count_bytes())
+    }
+}
+
+// The report fixture directories whose files a producer compares by name: the
+// ones diagnostics_snapshots.jet lists, and the lint-style case corpus.
+dc_report_fixture_dirs: fn() -> [{directory: String, suffix: String}] {
+    ^dirs: [{directory: String, suffix: String}]{{directory: "Tests/Cases/UILintStyle", suffix: ".warn"}}
+    loop row in shared3.DS_REPORT_FIXTURE_DIRS { dirs.push(row.copy()) }
+    dirs
+}
+
+// (I2): rustc codes never become Jet
+// diagnostics, neither at a raise site nor as a rendered report opener.
+#Test("i2_rustc_codes_do_not_leak_as_jet_diagnostics") {
+    repo_root.guards_enter_root()
+    ^failures: [String]{}
+    loop path in dc_source_paths() {
+        text: shared3.dc_read(path)
+        if !dc_contains_any(text, DC_RUSTC_CODES) { skip }
+        loop (index, line) in text.split("\n").to_list() {
+            loop code in DC_RUSTC_CODES {
+                if line.contains("\"{code}\"") && (line.contains("diagnostic_from_registry(") || line.contains("Diagnostic{{")) {
+                    failures.push("{path}:{index + 1} raises rustc code {code}")
+                }
+            }
+        }
+    }
+    loop snapshot in shared3.dc_snapshot_texts() {
+        loop code in shared3.dc_report_codes(snapshot.text) {
+            if shared3.dc_has(DC_RUSTC_CODES, code) {
+                failures.push("{snapshot.path} opens a report with rustc code [{code}]")
+            }
+        }
+    }
+    assert_eq(failures.join("\n"), "")
+}
+
+// rendered diagnostics never leak host
+// runtime or backend voice. `ffi_bad_path.stderr` keeps the backend's own
+// rejection by design.
+#Test("diagnostic_snapshots_do_not_leak_runtime_or_backend_voice") {
+    repo_root.guards_enter_root()
+    ^failures: [String]{}
+    loop snapshot in shared3.dc_snapshot_texts() {
+        loop needle in
+            ["thread 'main' panicked", "panicked at", "stack backtrace:", "target/debug", ".rs:", "rustc rejected generated code"] {
+            allowed: snapshot.path.ends_with("ffi_bad_path.stderr") && (needle == ".rs:" || needle == "rustc rejected generated code")
+            if snapshot.text.contains(needle) && !allowed {
+                failures.push("{snapshot.path} contains `{needle}`")
+            }
+        }
+    }
+    assert_eq(failures.join("\n"), "")
+}
+
+// placeholder consumer text
+// raw byte offsets, and the lexer's synthetic terminator never render.
+#Test("diagnostic_snapshots_never_render_placeholders_offsets_or_synthetic_terminators") {
+    repo_root.guards_enter_root()
+    ^failures: [String]{}
+    loop snapshot in shared3.dc_snapshot_texts() {
+        loop needle in ["the earlier consuming operation", "source bytes", "found `;`"] {
+            if snapshot.text.contains(needle) {
+                failures.push("{snapshot.path} contains `{needle}`")
+            }
+        }
+    }
+    assert_eq(failures.join("\n"), "")
+}
+
+// `panic("E` followed by a digit: a raw panic carrying a Jet error code, not a
+// word such as `panic("EOF")`.
+dc_raw_code_panic: fn(line: String) -> Bool {
+    ^rest: line
+    loop {
+        at: rest.index("panic(\"E") ?? return false
+        after: shared3.dc_slice(rest, at + 8, rest.count_bytes())
+        bytes: after.bytes()
+        if bytes.len() > 0 && bytes[0] >= (U8{48}) && bytes[0] <= (U8{57}) { return true }
+        rest = after
+    }
+}
+
+// the runtime library reports Jet error
+// codes through Jet-owned report helpers, never a raw panic carrying the code.
+// The Rust gate scanned the Rust Prelude; its replacement is Jet source.
+#Test("runtime_user_error_codes_use_jet_panic_voice") {
+    repo_root.guards_enter_root()
+    ^paths: [String]{}
+    dc_walk("Compiler/Prelude", ^paths)
+    dc_walk("Compiler/JetRuntime", ^paths)
+    dc_walk("Core", ^paths)
+    assert(paths.len() > 10, "the runtime library sources must be readable")
+    ^failures: [String]{}
+    loop path in paths {
+        text: shared3.dc_read(path)
+        if !text.contains("panic(\"E") { skip }
+        loop (index, line) in text.split("\n").to_list() {
+            if dc_raw_code_panic(line) {
+                failures.push("{path}:{index + 1} uses raw panic for a Jet error code")
+            }
+        }
+    }
+    assert_eq(failures.join("\n"), "")
+}
+
+// Jet test fixture.
+dc_marker_literal_offenders: fn(sources: [{path: String, text: String}], names: [String]) -> [String] {
+    ^offenders: [String]{}
+    loop source in sources {
+        loop (index, line) in source.text.split("\n").to_list() {
+            code: line.split("//").to_list()[0].copy()
+            // The registry module qualifier is not a marker-name lookup.
+            if !dc_contains_any(code.replace("marker_names.", ""), ["marker_name", "marker.name", "attr_name", "rule_name", "marker_head"]) {
+                skip
+            }
+            loop name in names {
+                if code.contains("\"{name}\"") {
+                    offenders.push("{source.path}:{index + 1} contains marker name `{name}`")
+                }
+            }
+        }
+    }
+    offenders
+}
+
+// The active marker structs, read from the one marker declaration source.
+dc_marker_names: fn() -> [String] {
+    ^names: [String]{}
+    loop line in shared3.dc_read("Compiler/Prelude/Markers.jet").split("\n") {
+        if line.starts_with(" ") || !line.contains(": struct") { skip }
+        colon: line.index(": struct") ?? line.count_bytes()
+        names.push(shared3.dc_slice(line, 0, colon).trim().copy())
+    }
+    assert(names.len() > 20, "the marker declaration source must be readable")
+    names
+}
+
+// (D-VERDICT-1455-1): the lexer, parser
+// and checker ask the registry about markers; they grow no second string
+// vocabulary of marker names.
+#Test("marker_name_literals_stay_in_the_registry") {
+    repo_root.guards_enter_root()
+    names: dc_marker_names()
+    ^paths: [String]{}
+    loop directory in
+        ["Compiler/JetLexer/Source", "Compiler/JetParser/Source", "Compiler/JetSema/Source"] {
+        dc_walk(directory, ^paths)
+    }
+    assert(paths.len() > 10, "the compiler front-end sources must be readable")
+    ^sources: [{path: String, text: String}]{}
+    loop path in paths { sources.push({path: path, text: shared3.dc_read(path)}) }
+    assert_eq(dc_marker_literal_offenders(sources, names).join("\n"), "")
+    seeded: dc_marker_literal_offenders([{path: String, text: String}]{{path: "synthetic.jet", text: "if name == marker_names.MARKER_FFI || name == \"Inline\" {{}}\nif marker_name == marker_names.MARKER_FFI || marker_name == \"Inline\" {{}}"}}, ["Inline"])
+    assert_eq(seeded.len(), 1)
+    assert_eq(seeded[0], "synthetic.jet:2 contains marker name `Inline`")
+}
+
+shared3: module {
 dc_read: fn(path: String) -> String { dc_files.read(path) !! panic("read {path}: {err}") }
 
 dc_has: fn(values: [String], value: String) -> Bool {
@@ -32,37 +482,6 @@ dc_slice: fn(text: String, start: Int, end: Int) -> String {
     raw: text.bytes()
     if start >= end { return "" }
     String.from_bytes(raw[start..(end - 1)]) !! panic("diagnostic scan slice must end on UTF-8 boundaries")
-}
-
-// Every `.jet` file under `directory`, skipping test packages, fixtures and
-// dot directories: the deleted gate scanned compiler sources, not their tests,
-// and a dot directory such as `.jet/` holds build output (the packages suite
-// assembles the whole Jetpack engine, tests included, under
-// Jetpack/Bootstrap/.jet/test), so the scan must not depend on what ran first.
-dc_walk: fn(directory: String, out: ^[String]) {
-    if !dc_files.exists(directory) {
-        return
-    }
-    loop child in (dc_files.list_dir(directory) !! panic("list {directory}: {err}")) {
-        if child.is_dir {
-            if child.name != "Tests" && child.name != "Fixtures" && child.name != "fixtures" && !child.name.starts_with(".") {
-                dc_walk(child.path, ^out)
-            }
-        } else if child.name.ends_with(".jet") && !dc_has(DC_REGISTRY_FILES, child.path) {
-            out.push(child.path.copy())
-        }
-    }
-}
-
-// The compiler, package manager and Core library sources: the Jet successors
-// of the Rust gate's `Source/` and `crates/` roots (the Rust Prelude/Core lived
-// under `crates/`). Like the Rust gate, only the implementation language is
-// scanned, not the shipped JavaScript or C runtime support.
-dc_source_paths: fn() -> [String] {
-    ^paths: [String]{}
-    loop root in ["Compiler", "Jetpack", "Core"] { dc_walk(root, ^paths) }
-    paths.sort()
-    paths
 }
 
 // `Explain::is_code`: a letter code (`E0001`, `L0516`, `R0801`, `JT0001`) or
@@ -110,59 +529,12 @@ dc_registered_rows: fn() -> [DcRow] {
     rows
 }
 
-dc_registered_codes: fn() -> [String] { dc_registered_rows().map(fn(row) { row.code }) }
-
-dc_contains_any: fn(text: String, needles: [String]) -> Bool {
-    loop needle in needles {
-        if text.contains(needle) { return true }
-    }
-    false
-}
-
 // A test source that compares a committed snapshot with a live run, as its
 // code lines: whole-line and inline comments check nothing, so they are
 // dropped.
 DcProducer: struct {
     path: String,
     code: String,
-}
-
-// `line` with any whole-line or inline comment (`#` for `.case`, `//` for
-// `.jet`) outside string literals stripped, keeping leading indentation.
-dc_strip_comment_line: fn(line: String, comment: String) -> String {
-    if line.trim().starts_with(comment) { return "" }
-    bytes: line.bytes()
-    ^quote: 0
-    ^escape: false
-    loop (i, byte) in bytes {
-        c: Int{byte}
-        if quote != 0 {
-            if escape {
-                escape = false
-            } else if c == 92 {
-                escape = true
-            } else if c == quote {
-                quote = 0
-            }
-        } else if comment == "#" {
-            if c == 34 || c == 39 {
-                quote = c
-            } else if c == 35 && i > 0 && (bytes[i - 1] == (U8{32}) || bytes[i - 1] == (U8{9})) {
-                // Cardinality operators (#=, #>, #<, #distinct=) are not comments.
-                if i + 1 < bytes.len() && (bytes[i + 1] == (U8{61}) || bytes[i + 1] == (U8{62}) || bytes[i + 1] == (U8{60}) || dc_slice(line, i, bytes.len()).starts_with("#distinct=")) {
-                    skip
-                }
-                return dc_slice(line, 0, i)
-            }
-        } else if comment == "//" {
-            if c == 34 {
-                quote = c
-            } else if c == 47 && i + 1 < bytes.len() && bytes[i + 1] == (U8{47}) {
-                return dc_slice(line, 0, i)
-            }
-        }
-    }
-    line.copy()
 }
 
 // `text` without its whole-line or inline comments (`comment` opens one).
@@ -175,171 +547,6 @@ dc_code_lines: fn(text: String, comment: String) -> String {
     kept.join("\n")
 }
 
-// Whether a `.case` file carries a header (`opt-in:`, `refused:`, or
-// `repo-cwd:`) that prevents JetTestKit from executing its steps on default
-// runs, so it never counts as a live snapshot producer.
-dc_case_is_non_live: fn(code: String) -> Bool {
-    loop line in code.split("\n") {
-        trimmed: line.trim()
-        if trimmed.starts_with("opt-in:") || trimmed.starts_with("refused:") || trimmed.starts_with("repo-cwd:") {
-            return true
-        }
-    }
-    false
-}
-
-// Directory part of a `/`-separated path, or `""` when it holds no separator.
-dc_dirname: fn(path: String) -> String {
-    bytes: path.bytes()
-    ^last: -1
-    loop (i, byte) in bytes {
-        if byte == (U8{47}) { last = i }
-    }
-    if last < 0 { return "" }
-    dc_slice(path, 0, last)
-}
-
-// Normalize a `/`-separated relative path by collapsing `.` and `..`.
-dc_normalize_path: fn(path: String) -> String {
-    ^parts: [String]{}
-    loop raw in path.split("/") {
-        if raw == {
-            "" | "." -> skip
-            ".." -> {
-                if parts.len() > 0 && parts[parts.len() - 1] != ".." {
-                    _: parts.pop()
-                } else {
-                    parts.push("..")
-                }
-            }
-            else -> parts.push(raw.copy())
-        }
-    }
-    parts.join("/")
-}
-
-// Join `base` and `rel` with `/` and normalize `.` / `..`.
-dc_resolve_rel: fn(base: String, rel: String) -> String {
-    if base == "" { return dc_normalize_path(rel) }
-    dc_normalize_path("{base}/{rel}")
-}
-
-// Optional `fixture:` header directory of a `.case` file, or `""`.
-dc_case_fixture: fn(code: String) -> String {
-    loop line in code.split("\n") {
-        trimmed: line.trim()
-        if trimmed.starts_with("fixture:") {
-            return dc_slice(trimmed, 8, trimmed.count_bytes()).trim().copy()
-        }
-    }
-    ""
-}
-
-// Unquoted whitespace-delimited words on a `.case` line. Quoted strings
-// (such as substring patterns in `stderr: ~ "..."`) are skipped so literal
-// text cannot pose as a snapshot path.
-dc_case_unquoted_words: fn(line: String) -> [String] {
-    bytes: line.bytes()
-    ^words: [String]{}
-    ^i: 0
-    loop i < bytes.len() {
-        if bytes[i] == (U8{32}) || bytes[i] == (U8{9}) {
-            i += 1
-            skip
-        }
-        first: Int{bytes[i]}
-        start: i
-        ^quote: 0
-        ^escape: false
-        if first == 34 || first == 39 {
-            quote = first
-            i += 1
-        }
-        loop i < bytes.len() {
-            c: Int{bytes[i]}
-            if quote != 0 {
-                if escape {
-                    escape = false
-                } else if c == 92 {
-                    escape = true
-                } else if c == quote {
-                    quote = 0
-                }
-            } else if c == 32 || c == 9 {
-                break
-            } else if c == 34 || c == 39 {
-                quote = c
-            }
-            i += 1
-        }
-        if first != 34 && first != 39 { words.push(dc_slice(line, start, i)) }
-    }
-    words
-}
-
-// Whether a `.case` producer compares the repo-relative snapshot `target`
-// (`"{directory}/{name}"`). Snapshot paths in a `.case` resolve relative to
-// `dirname(producer.path)` (or its `fixture:` directory when not beside the
-// case, matching JetTestKit).
-dc_case_checks_snapshot: fn(producer: DcProducer, target: String, name: String) -> Bool {
-    if !producer.code.contains(name) || dc_case_is_non_live(producer.code) { return false }
-    case_dir: dc_dirname(producer.path)
-    fixture: dc_case_fixture(producer.code)
-    loop line in producer.code.split("\n") {
-        if !line.contains(name) { skip }
-        loop word in dc_case_unquoted_words(line) {
-            raw: if word.ends_with(".trim") {
-                dc_slice(word, 0, word.count_bytes() - 5)
-            } else {
-                word
-            }
-            if raw != name && !raw.ends_with("/{name}") { skip }
-            beside: dc_resolve_rel(case_dir, raw)
-            if beside == target { return true }
-            if fixture != "" && !dc_files.exists(beside) {
-                if dc_resolve_rel(dc_resolve_rel(case_dir, fixture), raw) == target { return true }
-            }
-        }
-    }
-    false
-}
-
-// Whether a `.jet` test producer names the repo-relative path `target`
-// (`"{directory}/{name}"`) inside a string literal (directly or after an
-// interpolated root prefix such as `"{root}/Tests/CLI/foo.txt"`).
-dc_jet_checks_snapshot: fn(code: String, target: String) -> Bool {
-    code.contains("\"{target}\"") || code.contains("}}/{target}\"")
-}
-
-// The producers under `directory`: every default-run `.case` (excluding
-// `opt-in:`, `refused:`, and `repo-cwd:` cases) and every `.jet` under a
-// package's `Tests` directory (its package suite runs each), skipping dot
-// directories.
-dc_producer_walk: fn(directory: String, tests: Bool, out: ^[DcProducer]) {
-    if !dc_files.exists(directory) {
-        return
-    }
-    loop child in (dc_files.list_dir(directory) !! panic("list {directory}: {err}")) {
-        if {
-            child.is_dir -> {
-                if !child.name.starts_with(".") {
-                    dc_producer_walk(child.path, tests || child.name == "Tests", ^out)
-                }
-            }
-            child.name.ends_with(".case") -> {
-                code: dc_code_lines(dc_read(child.path), "#")
-                if !dc_case_is_non_live(code) {
-                    out.push(DcProducer{path: child.path.copy(), code: code})
-                }
-            }
-            tests && child.name.ends_with(".jet") -> {
-                out.push(DcProducer{path: child.path.copy(), code: dc_code_lines(dc_read(child.path), "//")})
-            }
-            else -> {}
-        }
-    }
-}
-
 // Every live producer: the Tests/Cases cases and the compiler's and package
 // manager's package tests.
 dc_producers: fn() -> [DcProducer] {
@@ -347,56 +554,6 @@ dc_producers: fn() -> [DcProducer] {
     loop root in ["Tests/Cases", "Compiler", "Jetpack"] { dc_producer_walk(root, false, ^out) }
     assert(out.len() > 1000, "the snapshot producers must be readable")
     out
-}
-
-// The test package a producer belongs to: its path through `/Tests/`, or ""
-// for a case.
-dc_producer_package: fn(path: String) -> String {
-    at: path.index("/Tests/") ?? return ""
-    dc_slice(path, 0, at + 7)
-}
-
-// Whether `byte` can appear inside a Jet identifier (`[A-Za-z0-9_]`).
-dc_ident_byte: fn(byte: U8) -> Bool {
-    (byte >= (U8{48}) && byte <= (U8{57})) || (byte >= (U8{65}) && byte <= (U8{90})) || (byte >= (U8{97}) && byte <= (U8{122})) || byte == (U8{95})
-}
-
-// Top-level helper function names in `code` whose body builds a path from
-// `template` (`"{directory}/{"`).
-dc_template_checkers: fn(code: String, template: String) -> [String] {
-    ^helpers: [String]{}
-    ^current: ""
-    loop line in code.split("\n") {
-        if !line.starts_with(" ") && !line.starts_with("\t") {
-            if line.contains(": fn(") {
-                colon: line.index(": fn(") ?? -1
-                if colon > 0 {
-                    name: dc_slice(line, 0, colon).trim().copy()
-                    if name != "" && name.bytes().all(fn(byte) { dc_ident_byte(byte) }) {
-                        current = name
-                    }
-                }
-            } else if line.trim() != "" {
-                current = ""
-            }
-        }
-        if current != "" && line.contains(template) { dc_add(^helpers, current) }
-    }
-    helpers
-}
-
-// Whether `code` calls `helper` with `stem` as its first string argument
-// (`helper("stem"`), honoring an identifier boundary before `helper`.
-dc_calls_helper: fn(code: String, helper: String, stem: String) -> Bool {
-    needle: "{helper}(\"{stem}\""
-    needle_len: needle.count_bytes()
-    ^rest: code
-    loop {
-        at: rest.index(needle) ?? return false
-        bytes: rest.bytes()
-        if at == 0 || !dc_ident_byte(bytes[at - 1]) { return true }
-        rest = dc_slice(rest, at + needle_len, rest.count_bytes())
-    }
 }
 
 // Whether a live producer compares the report fixture `name` in `directory`:
@@ -428,14 +585,6 @@ dc_producer_checked: fn(producers: [DcProducer], directory: String, name: String
         }
     }
     false
-}
-
-// The report fixture directories whose files a producer compares by name: the
-// ones diagnostics_snapshots.jet lists, and the lint-style case corpus.
-dc_report_fixture_dirs: fn() -> [{directory: String, suffix: String}] {
-    ^dirs: [{directory: String, suffix: String}]{{directory: "Tests/Cases/UILintStyle", suffix: ".warn"}}
-    loop row in DS_REPORT_FIXTURE_DIRS { dirs.push(row.copy()) }
-    dirs
 }
 
 // Every user-facing rendered snapshot a live producer checks: each UI and
@@ -485,148 +634,4 @@ dc_report_codes: fn(text: String) -> [String] {
     }
     codes
 }
-
-// (I2): rustc codes never become Jet
-// diagnostics, neither at a raise site nor as a rendered report opener.
-#Test("i2_rustc_codes_do_not_leak_as_jet_diagnostics") {
-    guards_enter_root()
-    ^failures: [String]{}
-    loop path in dc_source_paths() {
-        text: dc_read(path)
-        if !dc_contains_any(text, DC_RUSTC_CODES) { skip }
-        loop (index, line) in text.split("\n").to_list() {
-            loop code in DC_RUSTC_CODES {
-                if line.contains("\"{code}\"") && (line.contains("diagnostic_from_registry(") || line.contains("Diagnostic{{")) {
-                    failures.push("{path}:{index + 1} raises rustc code {code}")
-                }
-            }
-        }
-    }
-    loop snapshot in dc_snapshot_texts() {
-        loop code in dc_report_codes(snapshot.text) {
-            if dc_has(DC_RUSTC_CODES, code) {
-                failures.push("{snapshot.path} opens a report with rustc code [{code}]")
-            }
-        }
-    }
-    assert_eq(failures.join("\n"), "")
-}
-
-// rendered diagnostics never leak host
-// runtime or backend voice. `ffi_bad_path.stderr` keeps the backend's own
-// rejection by design.
-#Test("diagnostic_snapshots_do_not_leak_runtime_or_backend_voice") {
-    guards_enter_root()
-    ^failures: [String]{}
-    loop snapshot in dc_snapshot_texts() {
-        loop needle in
-            ["thread 'main' panicked", "panicked at", "stack backtrace:", "target/debug", ".rs:", "rustc rejected generated code"] {
-            allowed: snapshot.path.ends_with("ffi_bad_path.stderr") && (needle == ".rs:" || needle == "rustc rejected generated code")
-            if snapshot.text.contains(needle) && !allowed {
-                failures.push("{snapshot.path} contains `{needle}`")
-            }
-        }
-    }
-    assert_eq(failures.join("\n"), "")
-}
-
-// placeholder consumer text
-// raw byte offsets, and the lexer's synthetic terminator never render.
-#Test("diagnostic_snapshots_never_render_placeholders_offsets_or_synthetic_terminators") {
-    guards_enter_root()
-    ^failures: [String]{}
-    loop snapshot in dc_snapshot_texts() {
-        loop needle in ["the earlier consuming operation", "source bytes", "found `;`"] {
-            if snapshot.text.contains(needle) {
-                failures.push("{snapshot.path} contains `{needle}`")
-            }
-        }
-    }
-    assert_eq(failures.join("\n"), "")
-}
-
-// `panic("E` followed by a digit: a raw panic carrying a Jet error code, not a
-// word such as `panic("EOF")`.
-dc_raw_code_panic: fn(line: String) -> Bool {
-    ^rest: line
-    loop {
-        at: rest.index("panic(\"E") ?? return false
-        after: dc_slice(rest, at + 8, rest.count_bytes())
-        bytes: after.bytes()
-        if bytes.len() > 0 && bytes[0] >= (U8{48}) && bytes[0] <= (U8{57}) { return true }
-        rest = after
-    }
-}
-
-// the runtime library reports Jet error
-// codes through Jet-owned report helpers, never a raw panic carrying the code.
-// The Rust gate scanned the Rust Prelude; its replacement is Jet source.
-#Test("runtime_user_error_codes_use_jet_panic_voice") {
-    guards_enter_root()
-    ^paths: [String]{}
-    dc_walk("Compiler/Prelude", ^paths)
-    dc_walk("Compiler/JetRuntime", ^paths)
-    dc_walk("Core", ^paths)
-    assert(paths.len() > 10, "the runtime library sources must be readable")
-    ^failures: [String]{}
-    loop path in paths {
-        text: dc_read(path)
-        if !text.contains("panic(\"E") { skip }
-        loop (index, line) in text.split("\n").to_list() {
-            if dc_raw_code_panic(line) {
-                failures.push("{path}:{index + 1} uses raw panic for a Jet error code")
-            }
-        }
-    }
-    assert_eq(failures.join("\n"), "")
-}
-
-// Jet test fixture.
-dc_marker_literal_offenders: fn(sources: [{path: String, text: String}], names: [String]) -> [String] {
-    ^offenders: [String]{}
-    loop source in sources {
-        loop (index, line) in source.text.split("\n").to_list() {
-            code: line.split("//").to_list()[0].copy()
-            if !dc_contains_any(code, ["marker_name", "marker.name", "attr_name", "rule_name", "marker_head"]) {
-                skip
-            }
-            loop name in names {
-                if code.contains("\"{name}\"") {
-                    offenders.push("{source.path}:{index + 1} contains marker name `{name}`")
-                }
-            }
-        }
-    }
-    offenders
-}
-
-// The active marker structs, read from the one marker declaration source.
-dc_marker_names: fn() -> [String] {
-    ^names: [String]{}
-    loop line in dc_read("Compiler/Prelude/Markers.jet").split("\n") {
-        if line.starts_with(" ") || !line.contains(": struct") { skip }
-        colon: line.index(": struct") ?? line.count_bytes()
-        names.push(dc_slice(line, 0, colon).trim().copy())
-    }
-    assert(names.len() > 20, "the marker declaration source must be readable")
-    names
-}
-
-// (D-VERDICT-1455-1): the lexer, parser
-// and checker ask the registry about markers; they grow no second string
-// vocabulary of marker names.
-#Test("marker_name_literals_stay_in_the_registry") {
-    guards_enter_root()
-    names: dc_marker_names()
-    ^paths: [String]{}
-    loop directory in
-        ["Compiler/JetLexer/Source", "Compiler/JetParser/Source", "Compiler/JetSema/Source"] {
-        dc_walk(directory, ^paths)
-    }
-    assert(paths.len() > 10, "the compiler front-end sources must be readable")
-    ^sources: [{path: String, text: String}]{}
-    loop path in paths { sources.push({path: path, text: dc_read(path)}) }
-    assert_eq(dc_marker_literal_offenders(sources, names).join("\n"), "")
-    seeded: dc_marker_literal_offenders([{path: String, text: String}]{{path: "synthetic.jet", text: "if marker_name == \"Inline\" {{}}"}}, ["Inline"])
-    assert_eq(seeded.len(), 1)
 }

@@ -159,6 +159,8 @@ priv x509w_string_value: fn(text: [U8], at: ^Int) -> [U8] x509.X509Error! {
     loop at < text.len() {
         b: text[at]
         if b == U8{0x2C} || b == U8{0x2B} { break }
+        // Text includes room for its terminator; a DER value does not.
+        if out.len() >= x509.X509_MAX_DN_NAME_SIZE - 1 { return Err(.InvalidName(None)) }
         if b == U8{0x22} || b == U8{0x3B} || b == U8{0x3C} || b == U8{0x3E} { return Err(.InvalidName(None)) }
         if b != U8{0x5C} {
             out.push(b)
@@ -176,7 +178,7 @@ priv x509w_string_value: fn(text: [U8], at: ^Int) -> [U8] x509.X509Error! {
         out.push(text[at + 1])
         at += 2
     }
-    if out.len() > x509.X509_MAX_DN_NAME_SIZE { return Err(.InvalidName(None)) }
+    if out.is_empty() { return Err(.InvalidName(None)) }
     Ok(out)
 }
 
@@ -199,6 +201,18 @@ priv x509w_hex_value: fn(text: [U8], at: ^Int) -> X509NameValue x509.X509Error! 
     len: asn1.get_len(der, ^p, der.len()) !! return Err(.InvalidName(Val(err)))
     if p + len != der.len() { return Err(.InvalidName(Val(.LengthMismatch))) }
     if len > x509.X509_MAX_DN_NAME_SIZE { return Err(.InvalidName(None)) }
+    // Reject a NUL character, not zero octets in binary or wide strings.
+    if asn1.is_string_tag(tag) {
+        width: if tag == asn1.ASN1_BMP_STRING { 2 } else if tag == asn1.ASN1_UNIVERSAL_STRING { 4 } else { 1 }
+        if len %% width != 0 { return Err(.InvalidName(None)) }
+        loop i in 0..<(len /% width) {
+            ^zero: true
+            loop j in 0..<width {
+                if der[p + i * width + j] != U8{0} { zero = false }
+            }
+            if zero { return Err(.InvalidName(None)) }
+        }
+    }
     Ok(X509NameValue{tag: tag, val: cipher.bytes_of(der, p, len)})
 }
 
@@ -213,17 +227,18 @@ priv x509w_attr_value: fn(text: [U8], at: ^Int, tag: Int) -> X509NameValue x509.
     if tag == 0 { return Err(.InvalidName(None)) }
     val: x509w_string_value(text, ^at)!
     loop b in val {
+        if b == U8{0} { return Err(.InvalidName(None)) }
         if tag == asn1.ASN1_PRINTABLE_STRING && !x509w_printable(b) { return Err(.InvalidName(None)) }
         if tag == asn1.ASN1_IA5_STRING && b >= U8{0x80} { return Err(.InvalidName(None)) }
     }
     Ok(X509NameValue{tag: tag, val: val})
 }
 
-// The bytes of `text` before its first NUL.
+// Allow a final terminator, but never silently discard a suffix.
 priv x509w_text: fn(text: String) -> [U8] {
     bytes: text.bytes()
-    loop i in 0..<bytes.len() {
-        if bytes[i] == U8{0} { return cipher.bytes_of(bytes, 0, i) }
+    if !bytes.is_empty() && bytes[bytes.len() - 1] == U8{0} {
+        return cipher.bytes_of(bytes, 0, bytes.len() - 1)
     }
     bytes
 }
@@ -267,8 +282,8 @@ priv x509w_names_from_text: fn(text: [U8]) -> [asn1.NamedData] x509.X509Error! {
 /// `\` escapes, or `#` and the hexadecimal DER of one item, which an OID
 /// type requires. `,` separates RDNs and `+` joins the attributes of a
 /// multi-valued RDN; spaces before a type are skipped. A repeated type
-/// outside a multi-valued RDN replaces the earlier value. The text ends at
-/// its first NUL. BadInput when `head` holds names; InvalidName for text
+/// outside a multi-valued RDN replaces the earlier value. A single final
+/// NUL is allowed. BadInput when `head` holds names; InvalidName for text
 /// that is malformed, holds no attribute, or puts a character outside its
 /// attribute's string type.
 x509_string_to_names: fn(head: ^[asn1.NamedData], name: String) x509.X509Error! {
@@ -967,6 +982,10 @@ priv x509w_test_open: fn(der: [U8]) -> {tbs: [U8], sig: [U8], alg: x509.X509SigA
     assert(x509_string_to_names(^fresh, "2.5.4.3=a") == .Err(.InvalidName(_)), "an OID type needs a hexadecimal value")
     assert(x509_string_to_names(^fresh, "C=N!") == .Err(.InvalidName(_)), "a PrintableString takes no !")
     assert(x509_string_to_names(^fresh, "CN=#0C05") == .Err(.InvalidName(_)), "a DER item longer than its text")
+    assert(x509_string_to_names(^fresh, "CN=") == .Err(.InvalidName(_)), "empty text value")
+    assert(x509_string_to_names(^fresh, "CN=a\\00b") == .Err(.InvalidName(_)), "escaped NUL")
+    assert(x509_string_to_names(^fresh, "CN=#0C0100") == .Err(.InvalidName(_)), "DER string NUL")
+    assert(x509_string_to_names(^fresh, "CN=#0C016100") == .Err(.InvalidName(Val(.LengthMismatch))), "trailing DER data")
     assert(x509_string_to_names(^fresh, "CN=a;b") == .Err(.InvalidName(_)), "an unescaped ;")
 }
 

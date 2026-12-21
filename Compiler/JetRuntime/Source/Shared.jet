@@ -5,8 +5,9 @@
 // condition sequence16, readers24, writer32, writers-waiting40, revision48,
 // owned descriptor56, payload64, lifetime physical borrows72 (even suspended),
 // monomorphized payload drop function80, weak refs88, replay id96
-// (RecordReplay.jet). The collective weak is
-// retained until both halves of refs0 reach zero; pins alone never upgrade.
+// (RecordReplay.jet; outside replay modes, shared_guard_barrier instead).
+// The collective weak is retained until both halves of refs0 reach zero;
+// pins alone never upgrade.
 // writer is 0 while no edit permit is held, else the holding task's control,
 // retained until the release (WaitCycle.jet wait_cycle_writer), or 1 for a
 // holder outside any task or of a confined cell (shared_writer). A guard
@@ -34,6 +35,24 @@ SHARED_CELL_OFF_WRITER: I64{32}
 SHARED_CELL_OFF_META: I64{56}
 
 SHARED_CELL_OFF_PAYLOAD: I64{64}
+
+// A native edit guard can suspend in Condition.jet. Its reacquire moves
+// from waiting to holding under the mutex, with both words briefly zero.
+// Exclude fast reads for the root's whole lifetime, including suspension.
+// An unheld root has no kind tag, so count failed acquisitions of either
+// kind too. Replay and test scheduling always serialize admission instead.
+// LogicalEnvironment uses just the prefix (refs == 0), with no guard or id.
+priv shared_admission_word: fn(cell: I64) -> I64 {
+    if sync_load(cell) == I64{0} { return I64{0} }
+    sync_load(wrapping(cell + I64{96}))
+}
+
+priv shared_guard_barrier: fn(cell: I64, delta: I64) {
+    if replay_mode != REPLAY_OFF { return }
+    sole: sync_sole_try()
+    ^_: sync_sole_add(wrapping(cell + I64{96}), delta, sole)
+    if sole { sync_sole_leave() }
+}
 
 // `sole`: the caller is inside an elided section (sync_sole_enter on the
 // cell's mutex, or sync_sole_try), or the cell is confined, where the count
@@ -162,9 +181,72 @@ shared_acquire_until: fn(shared: I64, editable: Bool, deadline_ns: I64, checked:
     shared_acquire_until_kind(shared, editable, deadline_ns, checked, confined, default_kind)
 }
 
+// A writer closes admission before testing readers, then publishes its
+// holder before withdrawing its claim. Check the claim before the holder.
+// The first check avoids feeding a waiting writer more reservations; only
+// the check after the locked add grants access. Once counted, a reader can
+// race only a writer which already saw zero (including a condition resume
+// covered by shared_guard_barrier), never one that tests the count later.
+priv shared_read_open: fn(shared: I64) -> Bool {
+    if shared_admission_word(shared) != I64{0} { return false }
+    sync_load(wrapping(shared + I64{40})) == I64{0} && sync_load(wrapping(shared + I64{32})) == I64{0}
+}
+
+// The locked decrement releases the payload (or retracts a reservation).
+// If we miss a writer's locked increment, it must see our decrement at
+// its predicate check. Otherwise the last reader takes the same mutex
+// before notifying, after the waiter has sampled the condition sequence.
+priv shared_read_release: fn(shared: I64) {
+    if sync_add(wrapping(shared + SHARED_CELL_OFF_READERS), I64{-1}) != I64{1} { return }
+    if sync_load(wrapping(shared + I64{40})) == I64{0} { return }
+    mutex: wrapping(shared + I64{8})
+    sync_mutex_lock(mutex)
+    at: perf_samples_lock_release()
+    sync_cond_notify_all(wrapping(shared + I64{16}))
+    sync_mutex_unlock(mutex)
+    if at != I64{0} { perf_samples_wake(wrapping(shared + I64{16}), at, I64{-1}) }
+}
+
+// A walk racing a rejected reservation can see an unnamed reader and
+// conservatively decline to deliver a cycle. Revisit those armed writers
+// after rollback, never under the cell mutex (wait lock comes first).
+priv shared_read_rollback: fn(shared: I64) {
+    shared_read_release(shared)
+    if sync_load(wrapping(shared + I64{40})) == I64{0} || sync_load(shared) == I64{0} { return }
+    lock: wait_cycle_lock()
+    if lock == I64{0} { return }
+    sync_mutex_lock(lock)
+    header: wait_cycle_armed()
+    entries: sync_load(wrapping(header + I64{16}))
+    ^at: I64{0}
+    loop at < sync_load(header) {
+        control: sync_load(wrapping(entries + at * I64{8}))
+        kind: sync_load(wrapping(control + I64{160}))
+        if (kind == WAIT_CYCLE_EDIT || kind == WAIT_CYCLE_COMMIT || kind == WAIT_CYCLE_REACQUIRE) && sync_load(wrapping(control + I64{168})) == shared {
+            walk: wait_cycle_find(control)
+            if walk != I64{0} {
+                wait_cycle_deliver(walk)
+                wait_cycle_walk_drop(walk)
+            }
+        }
+        at += I64{1}
+    }
+    sync_mutex_unlock(lock)
+}
+
 shared_acquire_until_kind: fn(shared: I64, editable: Bool, deadline_ns: I64, checked: Bool, confined: Bool, wait_kind: I64) -> Bool {
+    if !editable && !confined && sync_sole == I64{0} && replay_mode == REPLAY_OFF && shared_read_open(shared) {
+        ^_: sync_add(wrapping(shared + SHARED_CELL_OFF_READERS), I64{1})
+        if shared_read_open(shared) {
+            wait_cycle_read_hold_add(scheduler_control_current(), shared)
+            return true
+        }
+        // Never spin, arm a wait or inspect the payload with a speculative
+        // count. A writer may already have parked on this reservation.
+        shared_read_rollback(shared)
+    }
     family: if editable { REPLAY_EDIT } else { REPLAY_READ }
-    object: sync_load(wrapping(shared + I64{96}))
+    object: if replay_mode == REPLAY_OFF { I64{0} } else { shared_admission_word(shared) }
     ticket: replay_take(family, object)
     if (ticket == family + REPLAY_FAILED) {
         replay_give(ticket)
@@ -222,17 +304,18 @@ shared_acquire_wait: fn(shared: I64, editable: Bool, deadline_ns: I64, checked: 
         if available {
             if {
                 editable -> {
-                    ^_: sync_add(wrapping(shared + I64{40}), I64{-1})
                     sync_store(wrapping(shared + I64{32}), shared_writer(confined))
+                    ^_: sync_add(wrapping(shared + I64{40}), I64{-1})
                 }
                 else -> {
                     ^_: sync_add(wrapping(shared + I64{24}), I64{1})
-                    if !confined { wait_cycle_read_hold_add(scheduler_control_current(), shared) }
                 }
             }
             replay_log(family, object)
             sync_mutex_unlock(mutex)
             if armed { wait_cycle_leave(cycle) }
+            // A queued writer must not see this new holder still waiting to read.
+            if !editable && !confined { wait_cycle_read_hold_add(scheduler_control_current(), shared) }
             perf_samples_lock_wait(wrapping(shared + I64{16}), began)
             return true
         }
@@ -328,7 +411,65 @@ shared_acquire_wait: fn(shared: I64, editable: Bool, deadline_ns: I64, checked: 
     }
 }
 
+priv shared_stm_current: fn() -> I64 {
+    if stm_key == I64{0} { return I64{0} }
+    jet_rt_tls_get(stm_key)
+}
+
+// The owned slot descriptor has two private trailing words: a static
+// publication hook and the last published slot. The cell ABI stays unchanged.
+priv shared_event: fn(cell: I64, meta: I64, kind: I64) {
+    if meta == I64{0} { return }
+    hook: sync_load(wrapping(meta + I64{72}))
+    if hook != I64{0} { coll_call2_unit(hook, cell, kind) }
+}
+
+// Only successful outer STM publication exchanges the slot. In particular
+// acquiring and releasing a write permit during failed prepare isn't a write.
+// Record the exchange while still exclusive, never call out under a permit.
+shared_note_publish: fn(cell: I64, published: I64) -> I64 {
+    meta: sync_load(wrapping(cell + I64{56}))
+    if meta == I64{0} || sync_load(wrapping(meta + I64{72})) == I64{0} { return published }
+    slot: sync_load(wrapping(cell + I64{64}))
+    if sync_load(wrapping(meta + I64{80})) == slot { return published }
+    sync_store(wrapping(meta + I64{80}), slot)
+    if !shared_count_retain_unlocked(cell, false) { return published }
+    entry: jet_rt_alloc(I64{16}, I64{8})
+    sync_store(entry, published)
+    sync_store(wrapping(entry + I64{8}), cell)
+    entry
+}
+
+// The commit owns this chain across participant cleanup and reentrant calls.
+shared_finish_publish: fn(published: I64) {
+    ^entry: published
+    if entry == I64{0} { return }
+    held: sync_load(wrapping(stm_root + I64{16})) == I64{1}
+    if held { stm_gate_leave() }
+    loop entry != I64{0} {
+        next: sync_load(entry)
+        owner: sync_load(wrapping(entry + I64{8}))
+        jet_rt_free(entry, I64{16}, I64{8})
+        shared_event(owner, sync_load(wrapping(owner + I64{56})), if next == I64{0} { I64{1} } else { I64{2} })
+        shared_count_release(owner, false, false)
+        entry = next
+    }
+    if held {
+        // stm_finish owes exactly one leave even if a callback stopped.
+        jet_scheduler_shield_enter()
+        ^_: stm_gate_enter()
+        jet_scheduler_shield_leave()
+    }
+}
+
 shared_release: fn(shared: I64, editable: Bool) {
+    if !editable {
+        wait_cycle_read_hold_remove(scheduler_control_current(), shared)
+        if sync_sole == I64{0} && replay_mode == REPLAY_OFF {
+            shared_read_release(shared)
+            return
+        }
+    }
     // Elided while one thread runs Jet code, as in shared_acquire_wait: the
     // permit and the broadcast are then plain stores, and fibers parked on
     // the condition are woken once the section has closed.
@@ -336,10 +477,7 @@ shared_release: fn(shared: I64, editable: Bool) {
     ^writer: I64{0}
     if {
         editable -> writer = sync_sole_swap(wrapping(shared + I64{32}), I64{0}, sole)
-        else -> {
-            wait_cycle_read_hold_remove(scheduler_control_current(), shared)
-            ^_: sync_sole_add(wrapping(shared + I64{24}), I64{-1}, sole)
-        }
+        else -> { ^_: sync_sole_add(wrapping(shared + I64{24}), I64{-1}, sole) }
     }
     at: perf_samples_lock_release()
     fibers: sync_cond_notify_all_in(wrapping(shared + I64{16}), sole)
@@ -347,8 +485,7 @@ shared_release: fn(shared: I64, editable: Bool) {
     if fibers { sync_cond_wake_fibers(wrapping(shared + I64{16})) }
     wait_cycle_writer_drop(writer)
     if (at != I64{0}) { perf_samples_wake(wrapping(shared + I64{16}), at, I64{-1}) }
-    if (replay_mode == REPLAY_SCHEDULE) { schedule_released(sync_load(wrapping(shared + I64{96}))) }
-    if editable { reactive_stm_note_commit(shared) }
+    if (replay_mode == REPLAY_SCHEDULE) { schedule_released(shared_admission_word(shared)) }
 }
 
 shared_revision_stop: fn() {
@@ -364,8 +501,13 @@ shared_revision_stop: fn() {
 #Export(c) jet_rt_native_shared_new: fn(slot: I64, meta: I64, drop_code: I64) -> I64 {
     shared: jet_rt_alloc(I64{104}, I64{8})
     thread_zero(shared, I64{104})
-    owned_meta: coll_meta_copy(meta)
+    owned_meta: jet_rt_alloc(I64{88}, I64{8})
+    coll_copy(meta, owned_meta, I64{56})
+    trap_store(wrapping(owned_meta + I64{56}), coll_meta_copy(trap_word(wrapping(meta + I64{56}))))
+    trap_store(wrapping(owned_meta + I64{64}), coll_meta_copy(trap_word(wrapping(meta + I64{64}))))
+    sync_store(wrapping(owned_meta + I64{72}), I64{0})
     payload: coll_slot_new(owned_meta)
+    sync_store(wrapping(owned_meta + I64{80}), payload)
     coll_copy(slot, payload, coll_payload(owned_meta))
     sync_store(shared, I64{1})
     sync_store(wrapping(shared + I64{56}), owned_meta)
@@ -379,12 +521,26 @@ shared_revision_stop: fn() {
     shared
 }
 
+priv shared_copy_out: fn(shared: I64, payload: I64, out: I64) {
+    if payload == I64{0} || out == I64{0} { return }
+    meta: sync_load(wrapping(shared + I64{56}))
+    if trap_word(wrapping(meta + I64{8})) == I64{0} {
+        coll_copy(payload, out, coll_payload(meta))
+    } else {
+        coll_slot_clone(payload, out, meta)
+    }
+}
+
 #Export(c) jet_rt_native_shared_read: fn(shared: I64, env: I64, invoke: I64, out: I64) {
-    stm_state: reactive_stm_current()
-    if (stm_state != I64{0}) {
-        pushed: reactive_active_cell_push(shared)
+    stm_state: shared_stm_current()
+    if stm_state != I64{0} && invoke == I64{0} {
+        staged: stm_staged(stm_state, shared)
+        if staged != I64{0} {
+            shared_copy_out(shared, staged, out)
+            return
+        }
+    } else if stm_state != I64{0} {
         jet_rt_native_shared_read_txn(shared, stm_state, env, invoke, out)
-        if pushed { reactive_active_cell_pop() }
         return
     }
     if !shared_borrow_pin(shared) {
@@ -394,20 +550,23 @@ shared_revision_stop: fn() {
         shared_borrow_unpin(shared)
         return
     }
-    pushed: reactive_active_cell_push(shared)
-    ^_: coll_call3(invoke, env, sync_load(wrapping(shared + I64{64})), out)
-    if pushed { reactive_active_cell_pop() }
+    payload: sync_load(wrapping(shared + I64{64}))
+    if invoke == I64{0} {
+        shared_copy_out(shared, payload, out)
+    } else {
+        ^_: coll_call3(invoke, env, payload, out)
+    }
     // No output is inspected here: a stopped callback leaves it uninitialized.
     shared_release(shared, false)
     shared_borrow_unpin(shared)
 }
 
 #Export(c) jet_rt_native_shared_edit: fn(shared: I64, env: I64, invoke: I64, out: I64) {
-    stm_state: reactive_stm_current()
+    stm_state: shared_stm_current()
     if (stm_state != I64{0}) {
-        pushed: reactive_active_cell_push(shared)
+        // An ordinary call can enter a transaction through its caller.
+        shared_event(shared, sync_load(wrapping(shared + I64{56})), I64{3})
         jet_rt_native_shared_edit_txn(shared, stm_state, env, invoke, out)
-        if pushed { reactive_active_cell_pop() }
         return
     }
     if !shared_borrow_pin(shared) {
@@ -424,9 +583,7 @@ shared_revision_stop: fn() {
         shared_revision_stop()
         return
     }
-    pushed: reactive_active_cell_push(shared)
     ^_: coll_call3(invoke, env, sync_load(wrapping(shared + I64{64})), out)
-    if pushed { reactive_active_cell_pop() }
     if (jet_rt_session_propagate() == I64{0}) {
         sync_store(wrapping(shared + I64{48}), wrapping(revision + I64{1}))
     }
@@ -562,16 +719,23 @@ shared_guard_payload: fn(guard: I64) -> I64 {
     token | I64{2}
 }
 
-// A wait that closed a wait cycle stopped the task: the guard comes back
-// unheld, its owner kept until its drop.
+// A wait that stopped the task releases its retain and returns 0: the caller's
+// immediate stop check unwinds without dropping the return value.
 #Export(c) jet_rt_native_shared_guard_read: fn(shared: I64) -> I64 {
     shared_retain(shared)
-    if shared_acquire_checked(shared, false) { shared } else { shared | I64{1} }
+    if shared_acquire_checked(shared, false) { return shared }
+    jet_rt_native_shared_drop(shared)
+    I64{0}
 }
 
 #Export(c) jet_rt_native_shared_guard_edit: fn(shared: I64) -> I64 {
     shared_retain(shared)
-    if shared_acquire_checked(shared, true) { shared } else { shared | I64{1} }
+    if shared_acquire_checked(shared, true) {
+        shared_guard_barrier(shared, I64{1})
+        return shared
+    }
+    jet_rt_native_shared_drop(shared)
+    I64{0}
 }
 
 // `try_guard_read()`/`try_guard_edit()`: writes the guard to `out` and
@@ -583,6 +747,7 @@ shared_guard_payload: fn(guard: I64) -> I64 {
         jet_rt_native_shared_drop(shared)
         return false
     }
+    if editable != I64{0} { shared_guard_barrier(shared, I64{1}) }
     sync_store(out, shared)
     true
 }
@@ -621,7 +786,10 @@ shared_guard_payload: fn(guard: I64) -> I64 {
         return
     }
     cell: shared_guard_cell(root)
-    if shared_guard_held(root) { shared_release(cell, false) }
+    if {
+        shared_guard_held(root) -> shared_release(cell, false)
+        else -> shared_guard_barrier(cell, I64{-1})
+    }
     jet_rt_native_shared_drop(cell)
 }
 
@@ -631,20 +799,18 @@ shared_guard_payload: fn(guard: I64) -> I64 {
         return
     }
     cell: shared_guard_cell(root)
+    shared_guard_barrier(cell, I64{-1})
     if !shared_guard_held(root) {
         jet_rt_native_shared_drop(cell)
         return
     }
     revision: sync_load(wrapping(cell + I64{48}))
     exhausted: revision == I64{-1}
-    payload: sync_load(wrapping(cell + I64{64}))
-    meta: sync_load(wrapping(cell + I64{56}))
-    payload_size: if (meta != I64{0}) { coll_size(meta) } else { I64{0} }
     // An edit guard is dirty from acquisition: even a
     // read-only edit guard, or a drop on a delivered stop rail, commits once.
     if !exhausted { sync_store(wrapping(cell + I64{48}), wrapping(revision + I64{1})) }
     shared_release(cell, true)
-    if !exhausted { reactive_notify_guard_commit(cell, payload, payload_size, false) }
+    if !exhausted { shared_event(cell, sync_load(wrapping(cell + I64{56})), I64{1}) }
     jet_rt_native_shared_drop(cell)
     // The payload's final drop glue may reenter Shared. The permit and guard
     // owner must already be released before generation exhaustion is delivered.
@@ -656,6 +822,7 @@ shared_guard_payload: fn(guard: I64) -> I64 {
 // it; a read permit leaves that word 0 until it is released. A Cell guard's
 // root is tagged (SHARED_GUARD_CONFINED) and takes cell_guard_drop.
 #Export(c) jet_rt_native_shared_guard_drop: fn(guard: I64) {
+    if guard == (I64{0}) { return }
     root: shared_guard_root(guard)
     if shared_guard_confined(root) {
         cell_guard_drop(guard)
@@ -757,9 +924,7 @@ cell_reentry_panic: fn(editable: Bool) {
         cell_owner_release(cell)
         return
     }
-    pushed: reactive_active_cell_push(cell)
     ^_: coll_call3(invoke, env, sync_load(wrapping(cell + SHARED_CELL_OFF_PAYLOAD)), out)
-    if pushed { reactive_active_cell_pop() }
     cell_permit_give(cell, editable)
     cell_owner_release(cell)
 }
@@ -773,11 +938,12 @@ cell_reentry_panic: fn(editable: Bool) {
 }
 
 // `cell.guard_read()`/`cell.guard_edit()`: a SharedGuard root tagged
-// SHARED_GUARD_CONFINED, unheld (bit 0) when the wait stopped the task.
+// SHARED_GUARD_CONFINED, or 0 after releasing the retain when the wait stopped.
 #Inline(Always) cell_guard: fn(cell: I64, editable: Bool) -> I64 {
     cell_owner_retain(cell)
-    guard: cell | SHARED_GUARD_CONFINED
-    if cell_permit_acquire(cell, editable) { guard } else { guard | I64{1} }
+    if cell_permit_acquire(cell, editable) { return cell | SHARED_GUARD_CONFINED }
+    cell_owner_release(cell)
+    I64{0}
 }
 
 #Export(c) jet_rt_native_cell_guard_read: fn(cell: I64) -> I64 { cell_guard(cell, false) }
@@ -805,11 +971,8 @@ cell_guard_drop: fn(guard: I64) {
     cell: shared_guard_cell(root)
     if shared_guard_held(root) {
         editing: sync_load(wrapping(cell + SHARED_CELL_OFF_WRITER)) != I64{0}
-        payload: if editing { sync_load(wrapping(cell + SHARED_CELL_OFF_PAYLOAD)) } else { I64{0} }
-        meta: if editing { sync_load(wrapping(cell + SHARED_CELL_OFF_META)) } else { I64{0} }
-        payload_size: if (meta != I64{0}) { coll_size(meta) } else { I64{0} }
         cell_permit_give(cell, editing)
-        if editing { reactive_notify_guard_commit(cell, payload, payload_size, true) }
+        if editing { shared_event(cell, sync_load(wrapping(cell + SHARED_CELL_OFF_META)), I64{1}) }
     }
     cell_owner_release(cell)
 }
@@ -829,6 +992,21 @@ cell_guard_drop: fn(guard: I64) {
 // updated with plain stores, as in shared_borrow_pin; a confined cell's
 // (cell_owner_release) always are, with no mutex.
 shared_count_release: fn(shared: I64, pin: Bool, confined: Bool) {
+    // A successful CAS that leaves a logical owner cannot retire either
+    // payload or cell. Do not touch the cell again after that CAS: another
+    // drop can immediately retire it. Last-owner and pin-only transitions
+    // still serialize with shared_borrow_pin below.
+    if !confined && sync_sole == I64{0} {
+        ^current: sync_load(shared)
+        step: if pin { I64{4294967296} } else { I64{1} }
+        loop {
+            owners: current & I64{4294967295}
+            if owners == I64{0} || (!pin && owners == I64{1}) || (pin && current < step) { break }
+            previous: sync_cas(shared, current, current - step)
+            if previous == current { return }
+            current = previous
+        }
+    }
     sole: confined || sync_sole_enter(wrapping(shared + I64{8}))
     ^refs: sync_load(shared)
     ^next: refs
@@ -864,10 +1042,12 @@ shared_count_release: fn(shared: I64, pin: Bool, confined: Bool) {
     if temporary_weak { ^_: sync_sole_add(wrapping(shared + I64{88}), I64{1}, sole) }
     if !confined { sync_sole_exit(wrapping(shared + I64{8}), sole) }
     if meta != (I64{0}) {
-        reactive_source_retire(shared, payload, coll_size(meta))
+        shared_event(shared, meta, I64{0})
         if drop_code != (I64{0}) { ^_: coll_call1(drop_code, payload) }
         jet_rt_free(payload, coll_size(meta), I64{8})
-        coll_meta_drop(meta)
+        coll_meta_drop(trap_word(wrapping(meta + I64{56})))
+        coll_meta_drop(trap_word(wrapping(meta + I64{64})))
+        jet_rt_free(meta, I64{88}, I64{8})
     }
     if next == (I64{0}) { shared_weak_release(shared, confined) }
     if temporary_weak { shared_weak_release(shared, confined) }
@@ -876,7 +1056,6 @@ shared_count_release: fn(shared: I64, pin: Bool, confined: Bool) {
 #Export(c) jet_rt_native_shared_drop: fn(shared: I64) {
     if shared != (I64{0}) {
         shared_count_release(shared, false, false)
-        reactive_stm_on_drop(shared)
     }
 }
 
@@ -1143,17 +1322,17 @@ shared_physical_guard_release: fn(guard: I64, commit: Bool) {
         available: sync_load(wrapping(cell + I64{32})) == I64{0} && (if editable { sync_load(wrapping(cell + I64{24})) == I64{0} } else { sync_load(wrapping(cell + I64{40})) == I64{0} })
         if available {
             if editable {
-                ^_: sync_add(wrapping(cell + I64{40}), I64{-1})
                 sync_store(wrapping(cell + I64{32}), wait_cycle_writer())
+                ^_: sync_add(wrapping(cell + I64{40}), I64{-1})
             } else {
                 ^_: sync_add(wrapping(cell + I64{24}), I64{1})
-                wait_cycle_read_hold_add(scheduler_control_current(), cell)
             }
             // Native payloads are already canonical; refreshing means read the live slot after reacquisition.
             sentry_sync()
             sync_store(wrapping(guard + I64{16}), I64{1})
             sync_mutex_unlock(mutex)
             if armed { wait_cycle_leave(cycle) }
+            if !editable { wait_cycle_read_hold_add(scheduler_control_current(), cell) }
             perf_samples_lock_wait(wrapping(cell + I64{16}), began)
             return true
         }

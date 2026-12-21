@@ -1,0 +1,185 @@
+// Components of the registered import graph. A component's importers have
+// smaller numbers, so one descending pass delivers changes to all of them.
+// The edges are not a call graph: recursive effects follow resolved calls.
+use threads: jet_foundation.threads
+use task_graph: jet_foundation.task_graph
+
+ModuleSchedule: struct {
+    component: [Int],
+    importers: [[Int]],
+}
+
+// Iterative DFS in both directions: even an import chain the length of the
+// entire graph uses no compiler stack per module. Keep parallel edges; they
+// cost one max/mark each and require no sets or hash iteration order.
+priv sema_module_components: fn(targets: [[Int]]) -> ModuleSchedule {
+    ^sources: [loop _ in targets { [Int]{} }]
+    loop (source, dependencies) in targets {
+        loop target in dependencies { sources[target].push(source) }
+    }
+    ^next: [loop _ in targets { -1 }]
+    ^stack: [Int]{}
+    ^finished: [Int]{}
+    loop root in 0..<targets.len() {
+        if next[root] >= 0 { skip }
+        next[root] = 0
+        stack.push(root)
+        loop stack.len() > 0 {
+            row: stack[stack.len() - 1]
+            cursor: next[row]
+            if cursor == targets[row].len() {
+                ^_: stack.pop()
+                finished.push(row)
+                skip
+            }
+            next[row] = cursor + 1
+            child: targets[row][cursor]
+            if next[child] < 0 {
+                next[child] = 0
+                stack.push(child)
+            }
+        }
+    }
+    ^component: [loop _ in targets { -1 }]
+    ^importers: [[Int]]{}
+    loop finished.len() > 0 {
+        root: finished.pop() ?? break
+        if component[root] >= 0 { skip }
+        id: importers.len()
+        importers.push([Int]{})
+        component[root] = id
+        stack.push(root)
+        loop stack.len() > 0 {
+            row: stack.pop() ?? break
+            loop source in sources[row] {
+                owner: component[source]
+                if owner < 0 {
+                    component[source] = id
+                    stack.push(source)
+                } else if owner != id {
+                    importers[id].push(owner)
+                }
+            }
+        }
+    }
+    ModuleSchedule{component: component.move(), importers: importers.move()}
+}
+
+#Test("module schedule closes cycles and diamonds for invalidation") {
+    schedule: sema_module_components([[Int]]{[Int]{1, 2}, [Int]{3, 3}, [Int]{3}, [Int]{4}, [Int]{3}, [Int]{5}})
+    assert_eq(shared3.module_dirty_closure(schedule, [Int]{4, 3, 4}), [Int]{0, 1, 2, 3, 4})
+    assert_eq(shared3.module_dirty_closure(schedule, [Int]{1}), [Int]{0, 1})
+    assert_eq(shared3.module_dirty_closure(schedule, [Int]{}), [Int]{})
+    assert_eq(shared3.module_ready_order(schedule, [Int]{0, 2, 4, 1, 5, 3}, [Int]{99, 6, 7, 8, 4, 9}), [Int]{5, 2, 4, 3, 1, 0})
+    assert_eq(shared3.module_ready_order(schedule, [Int]{0, 4}, [Int]{99, 1}), [Int]{1, 0})
+}
+
+#Test("module preparation follows its own completion past a blocked credit frontier") {
+    ^run: shared3.sema_module_body_schedule(3, 3)
+    assert_eq(shared3.sema_module_body_ready(run, 3, 0), false)
+    first: task_graph.compiler_task_schedule_next(^run) ?? panic("missing declaration")
+    second: task_graph.compiler_task_schedule_next(^run) ?? panic("missing declaration")
+    assert_eq(first.node, 0)
+    assert_eq(second.node, 1)
+    assert_eq(shared3.sema_module_body_ready(run, 3, 2), false)
+    task_graph.compiler_task_schedule_finish(^run, second)
+    assert_eq(shared3.sema_module_body_ready(run, 3, 2), true)
+    prep: task_graph.compiler_task_schedule_next(^run) ?? panic("missing preparation")
+    assert_eq(prep.node, 4)
+    task_graph.compiler_task_schedule_finish(^run, prep)
+    assert_eq(shared3.sema_module_body_ready(run, 3, 2), false)
+    task_graph.compiler_task_schedule_finish(^run, first)
+    ^rest: [Int]{}
+    loop shared3.sema_module_body_ready(run, 3, 3) {
+        start: task_graph.compiler_task_schedule_next(^run) ?? panic("missing ready node")
+        rest.push(start.node)
+        task_graph.compiler_task_schedule_finish(^run, start)
+    }
+    assert_eq(rest, [Int]{3, 2, 5})
+    assert_eq(task_graph.compiler_task_schedule_done(run), true)
+}
+
+shared3: module {
+// Owned by a single unstamped finalization. Its registration imports are
+// immutable across waves; the caller indexes are replaced with the bodies.
+ModuleWaveState: struct {
+    schedule: ModuleSchedule{ModuleSchedule{component: [Int]{}, importers: [[Int]]{}}},
+    body_calls: [Int:EffectModuleCalls]{[Int:EffectModuleCalls]{}},
+}
+
+module_schedule: fn(graph: RegistrationGraph) -> ModuleSchedule {
+    ^targets: [[Int]]{}
+    loop row in graph.modules {
+        ^dependencies: [Int]{}
+        loop edge in row.imports {
+            target: registration_module_index2(graph, edge.target_module_identity) ?? skip
+            dependencies.push(target)
+        }
+        targets.push(dependencies)
+    }
+    sema_module_components(targets)
+}
+
+// Replacement is by module index, never discovery or completion order.
+module_dirty_closure: fn(schedule: ModuleSchedule, changed: [Int]) -> [Int] {
+    ^dirty: [loop _ in schedule.importers { false }]
+    loop row in changed { dirty[schedule.component[row]] = true }
+    ^id: dirty.len()
+    loop id > 0 {
+        id -= 1
+        if !dirty[id] { skip }
+        loop owner in schedule.importers[id] { dirty[owner] = true }
+    }
+    ^selected: [Int]{}
+    loop (row, group) in schedule.component {
+        if dirty[group] { selected.push(row) }
+    }
+    selected
+}
+
+// Priority only for already-ready demand work. Depth is not a fact or a
+// dependency: every selected row may run concurrently with its importers.
+module_ready_order: fn(schedule: ModuleSchedule, selected: [Int], weights: [Int]) -> [Int] {
+    ^active: [loop _ in schedule.importers { false }]
+    loop row in selected { active[schedule.component[row]] = true }
+    ^depth: [loop _ in schedule.importers { 0 }]
+    ^id: depth.len()
+    loop id > 0 {
+        id -= 1
+        ready: depth[id] + if active[id] { 1 } else { 0 }
+        loop owner in schedule.importers[id] {
+            if ready > depth[owner] { depth[owner] = ready }
+        }
+    }
+    ^frontiers: [[Int]]{}
+    loop position in threads.compiler_threads_heaviest_first(weights) {
+        level: depth[schedule.component[selected[position]]]
+        loop frontiers.len() <= level { frontiers.push([Int]{}) }
+        frontiers[level].push(position)
+    }
+    ^order: [Int]{}
+    loop frontier in frontiers {
+        loop position in frontier { order.push(position) }
+    }
+    order
+}
+
+// Import SCCs determine invalidation, not execution dependencies. Headers
+// are stable here. Only preparation s + count reads declaration packet s.
+// Equal-weight roots follow byte admission order (lower slot first). A
+// released preparation must outrank even a root still awaiting credit.
+priv(package) sema_module_body_schedule: fn(count: Int, workers: Int) -> task_graph.CompilerTaskSchedule {
+    ^graph: task_graph.compiler_task_graph(count * 2)
+    loop slot in 0..<count {
+        task_graph.compiler_task_graph_wait(^graph, count + slot, slot)
+        task_graph.compiler_task_graph_weigh(^graph, count + slot, 2)
+    }
+    task_graph.compiler_task_schedule_on(^^graph, workers)
+}
+
+priv(package) sema_module_body_ready: fn(schedule: task_graph.CompilerTaskSchedule, count: Int, admitted: Int) -> Bool {
+    if schedule.ready.len() == 0 || schedule.idle.len() == 0 { return false }
+    node: schedule.ready[0]
+    node >= count || node < admitted
+}
+}

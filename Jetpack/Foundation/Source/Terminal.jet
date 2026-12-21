@@ -6,11 +6,15 @@
 // Areas below the CLI (Environment, Store, Provider) render through this
 // Theme, so it lives in Foundation.
 use {
-    jet_foundation.[diagnostic_from_registry, diagnostic_render]
+    diagnostics: jet_foundation.diagnostics
     sys: core.sys
     term: core.term
     core_text: core.text
     time: core.time
+}
+use {
+    render_mod: jet_foundation.render
+    syntax_registry
 }
 
 // ── Palette roles (jet_foundation::Terminal::Theme) ──
@@ -32,22 +36,22 @@ BORDER_SGR: "90"
 BOLD_SGR: "1"
 
 // The lint severity in the Compiler `Diagnostic.severity` encoding.
-TERMINAL_LINT_SEVERITY: 2
+LINT_SEVERITY: 2
 
 // Byte counts below this redraw a live progress line only on a structural
 // change.
-TERMINAL_BYTE_REDRAW_THRESHOLD: 1000000
+BYTE_REDRAW_THRESHOLD: 1000000
 
 // The largest Int; a byte counter that would pass it has overflowed.
-TERMINAL_INT_MAX: 9223372036854775807
+INT_MAX: 9223372036854775807
 
-TERMINAL_SIZE_UNITS: [String]{"B", "KB", "MB", "GB", "TB"}
+SIZE_UNITS: [String]{"B", "KB", "MB", "GB", "TB"}
 
-TERMINAL_SPINNER_FRAMES: [String]{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
+SPINNER_FRAMES: [String]{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
 
 // ESC, which opens every ANSI control sequence. Jet string literals have no
 // hex escape, so the byte is built here once.
-terminal_esc: fn() -> String { String.from_bytes([U8]{U8{27}}) !! panic("terminal_esc: ESC is ASCII") }
+esc2: fn() -> String { String.from_bytes([U8]{U8{27}}) !! panic("terminal_esc: ESC is ASCII") }
 
 // The explicit color choice a user made on the command line.
 ColorChoice: enum {
@@ -69,14 +73,14 @@ ColorChoice: enum {
         if self == {
             .Always -> true
             .Never -> false
-            .Auto -> terminal_auto_color(is_tty)
+            .Auto -> auto_color(is_tty)
         }
     }
 }
 
 // THE `auto` color ladder (jet_foundation::Outcome::jet_terminal_auto_color):
 // a present `NO_COLOR` wins, then a present `FORCE_COLOR`, then the stream.
-terminal_auto_color: fn(is_tty: Bool) -[Env]> Bool {
+auto_color: fn(is_tty: Bool) -[Env]> Bool {
     if sys.get("NO_COLOR") != None { return false }
     if sys.get("FORCE_COLOR") != None { return true }
     is_tty
@@ -84,18 +88,18 @@ terminal_auto_color: fn(is_tty: Bool) -[Env]> Bool {
 
 // One palette vocabulary shared by every terminal surface. Plain mode is
 // byte-stable: every role returns its text unchanged.
-TerminalPalette: struct {
+Palette: struct {
     color: Bool,
 
-    new: fn(color: Bool) -> TerminalPalette { TerminalPalette{color: color} }
+    new: fn(color: Bool) -> Palette { Palette{color: color} }
 
-    resolve: fn(choice: ColorChoice, is_tty: Bool) -[Env, State]> TerminalPalette {
-        TerminalPalette.new(choice.resolve(is_tty))
+    resolve: fn(choice: ColorChoice, is_tty: Bool) -[Env, State]> Palette {
+        Palette.new(choice.resolve(is_tty))
     }
 
     paint: fn(self, sgr: String, text: String) -> String {
         if !self.color { return text.copy() }
-        esc: terminal_esc()
+        esc: esc2()
         "{esc}[{sgr}m{text}{esc}[0m"
     }
 
@@ -176,7 +180,7 @@ DiagnosticCollector: struct {
             rendered = "{rendered}{theme.render_diagnostic_group(group.code, group.what, group.why, group.fix, group.count)}"
         }
         if repeated_root_causes > 0 {
-            rendered = "{rendered}{terminal_next_step_line(self.groups.len() > 1)}"
+            rendered = "{rendered}{next_step_line(self.groups.len() > 1)}"
         }
         rendered
     }
@@ -200,32 +204,32 @@ DiagnosticInvocation: struct {
             collector: self.collector
             permit: collector.guard_read()
             rendered: permit.value.render()
-            if rendered != "" { terminal_write_output(rendered) }
+            if rendered != "" { write_output(rendered) }
         }
     }
 }
 
-terminal_begin_invocation: fn() -> DiagnosticInvocation {
+begin_invocation: fn() -> DiagnosticInvocation {
     DiagnosticInvocation{collector: Shared{DiagnosticCollector.new()}}
 }
 
-terminal_repeat_count_line: fn(count: Int) -> String {
+repeat_count_line: fn(count: Int) -> String {
     extra: if count > 1 { count - 1 } else { 0 }
     noun: if extra == 1 { "object" } else { "objects" }
     "  {extra} more {noun} failed with the same cause.\n"
 }
 
-terminal_next_step_line: fn(multiple: Bool) -> String {
+next_step_line: fn(multiple: Bool) -> String {
     if multiple { return "Next: resolve the root causes above, then retry the command.\n" }
     "Next: resolve the root cause above, then retry the command.\n"
 }
 
-terminal_live_output_enabled: fn(color: Bool, is_terminal: Bool, ci: Bool) -> Bool {
+live_output_enabled: fn(color: Bool, is_terminal: Bool, ci: Bool) -> Bool {
     color && is_terminal && !ci
 }
 
 // `COLUMNS` as a positive integer, else 80.
-terminal_columns: fn() -[Env]> Int {
+columns2: fn() -[Env]> Int {
     columns: sys.get("COLUMNS") ?? return 80
     value: Int.parse(columns.trim()) !! return 80
     if value > 0 { value } else { 80 }
@@ -234,66 +238,66 @@ terminal_columns: fn() -[Env]> Int {
 // The status region at the bottom of a terminal: the live lines drawn
 // under every permanent line, each fitted to one row and ending in a
 // newline, and how many rows they take. No rows: nothing is drawn.
-TerminalRegion: struct {
+Region: struct {
     text: String,
     rows: Int,
 }
 
 // What one stderr write puts out, and the region it leaves drawn.
-TerminalRegionWrite: struct {
+RegionWrite: struct {
     output: String,
-    region: TerminalRegion,
+    region: Region,
 }
 
 // Permanent `text` under the lines before it and above `region`: the
 // region is erased, `text` follows, and the region is drawn again under
 // it. A `text` that leaves its line open (a prompt) ends the region, so
 // what is typed next follows it.
-terminal_region_print: fn(region: TerminalRegion, text: String) -> TerminalRegionWrite {
-    if region.rows == 0 { return TerminalRegionWrite{output: text.copy(), region: region.copy()} }
-    erase: terminal_erase_lines(region.rows)
+region_print: fn(region: Region, text: String) -> RegionWrite {
+    if region.rows == 0 { return RegionWrite{output: text.copy(), region: region.copy()} }
+    erase: erase_lines(region.rows)
     // A text that leaves its line open ends the region.
-    ended: TerminalRegion{text: "", rows: 0}
-    if !text.ends_with("\n") { return TerminalRegionWrite{output: "{erase}{text}", region: ended} }
-    TerminalRegionWrite{output: "{erase}{text}{region.text}", region: region.copy()}
+    ended: Region{text: "", rows: 0}
+    if !text.ends_with("\n") { return RegionWrite{output: "{erase}{text}", region: ended} }
+    RegionWrite{output: "{erase}{text}{region.text}", region: region.copy()}
 }
 
 // `lines` drawn as the region in place of `region`; no lines erase it.
-terminal_region_replace: fn(region: TerminalRegion, lines: [String]) -> TerminalRegionWrite {
+region_replace: fn(region: Region, lines: [String]) -> RegionWrite {
     ^text: ""
     loop line in lines { text = "{text}{line}\n" }
-    erase: if region.rows == 0 { "" } else { terminal_erase_lines(region.rows) }
-    TerminalRegionWrite{output: "{erase}{text}", region: TerminalRegion{text: text, rows: lines.len()}}
+    erase: if region.rows == 0 { "" } else { erase_lines(region.rows) }
+    RegionWrite{output: "{erase}{text}", region: Region{text: text, rows: lines.len()}}
 }
 
 // The region stderr shows now. Every Jetpack stderr write takes it, so a
 // diagnostic or row printed while progress is drawn lands whole above the
 // progress, never inside it, and a redraw erases only the region.
-priv TERMINAL_REGION: Shared{TerminalRegion{text: "", rows: 0}}
+priv TERMINAL_REGION: Shared{Region{text: "", rows: 0}}
 
 // Writes permanent `text` to stderr in one write, above the status region
 // when one is drawn (`terminal_region_print`); it may wait for IO.
-terminal_write_output: fn(text: String) -[IO, Time.Wait, State]> {
+write_output: fn(text: String) -[IO, Time.Wait, State]> {
     held: TERMINAL_REGION.guard_edit()
-    write: terminal_region_print(held.value, text)
+    write: region_print(held.value, text)
     held.value = write.region.copy()
     terminal_write_stderr(write.output)
 }
 
 // Draws `lines` as the status region, in place of the one drawn; no lines
 // erase it. The caller fits each line to one row.
-terminal_region_show: fn(lines: [String]) -[IO, Time.Wait, State]> {
+region_show: fn(lines: [String]) -[IO, Time.Wait, State]> {
     held: TERMINAL_REGION.guard_edit()
-    write: terminal_region_replace(held.value, lines)
+    write: region_replace(held.value, lines)
     held.value = write.region.copy()
     if write.output != "" { terminal_write_stderr(write.output) }
 }
 
 // Erases the status region and puts permanent `text` where it was, in one
 // write.
-terminal_region_end: fn(text: String) -[IO, Time.Wait, State]> {
+region_end: fn(text: String) -[IO, Time.Wait, State]> {
     held: TERMINAL_REGION.guard_edit()
-    write: terminal_region_replace(held.value, [String]{})
+    write: region_replace(held.value, [String]{})
     held.value = write.region.copy()
     output: "{write.output}{text}"
     if output != "" { terminal_write_stderr(output) }
@@ -305,10 +309,10 @@ priv terminal_write_stderr: fn(text: String) -[IO, Time.Wait]> {
 }
 
 // The indent under the gutter that detail and ledger rows share.
-terminal_pad: fn() -> String { " ".repeat(JETPACK_PROMPT_LABEL.len() + 4) }
+pad2: fn() -> String { " ".repeat(syntax_registry.JETPACK_PROMPT_LABEL.len() + 4) }
 
 // Pad with spaces to `width` scalars.
-terminal_pad_end: fn(text: String, width: Int) -> String {
+pad_end: fn(text: String, width: Int) -> String {
     ^scalars: 0
     loop _ in text.chars() { scalars += 1 }
     if scalars >= width { return text.copy() }
@@ -316,7 +320,7 @@ terminal_pad_end: fn(text: String, width: Int) -> String {
 }
 
 // The UTF-8 length of the scalar whose lead byte is `lead`.
-terminal_utf8_length: fn(lead: Int) -> Int {
+utf8_length: fn(lead: Int) -> Int {
     if {
         lead < 0x80 -> 1
         lead < 0xE0 -> 2
@@ -325,14 +329,14 @@ terminal_utf8_length: fn(lead: Int) -> Int {
     }
 }
 
-terminal_bytes_text: fn(raw: [U8], start: Int, end: Int) -> String {
+bytes_text: fn(raw: [U8], start: Int, end: Int) -> String {
     if end <= start { return "" }
     String.from_bytes(raw[start..<end]) !! panic("terminal_bytes_text: slice {start}..<{end} splits a UTF-8 sequence")
 }
 
 // The byte after the ANSI control sequence starting at `start`: CSI ends at
 // its final byte, OSC at BEL or ST, and any other escape after one byte.
-terminal_ansi_sequence_end: fn(raw: [U8], start: Int) -> Int {
+ansi_sequence_end: fn(raw: [U8], start: Int) -> Int {
     if start + 1 >= raw.len() { return raw.len() }
     kind: Int{raw[start + 1]}
     if kind == {
@@ -357,24 +361,24 @@ terminal_ansi_sequence_end: fn(raw: [U8], start: Int) -> Int {
         }
         else -> {
             // A two-byte escape's second half is one whole scalar (Meta + `é`).
-            end: start + 1 + terminal_utf8_length(kind)
+            end: start + 1 + utf8_length(kind)
             if end < raw.len() { end } else { raw.len() }
         }
     }
 }
 
 // Terminal columns of `input`; control sequences take none.
-terminal_ansi_visible_width: fn(input: String) -> Int {
+ansi_visible_width: fn(input: String) -> Int {
     raw: input.bytes()
     ^index: 0
     ^width: 0
     loop index < raw.len() {
         if (Int{raw[index]}) == 0x1B {
-            index = terminal_ansi_sequence_end(raw, index)
+            index = ansi_sequence_end(raw, index)
             skip
         }
-        end: index + terminal_utf8_length(Int{raw[index]})
-        width += core_text.display_width(terminal_bytes_text(raw, index, end))
+        end: index + utf8_length(Int{raw[index]})
+        width += core_text.display_width(bytes_text(raw, index, end))
         index = end
     }
     width
@@ -382,9 +386,9 @@ terminal_ansi_visible_width: fn(input: String) -> Int {
 
 // Keep a live line on one physical terminal row. Control sequences take no
 // columns, and a reset is restored when an active style is cut.
-terminal_fit_line: fn(input: String, width: Int) -> String {
+fit_line: fn(input: String, width: Int) -> String {
     if width <= 0 { return "" }
-    if terminal_ansi_visible_width(input) <= width { return input.copy() }
+    if ansi_visible_width(input) <= width { return input.copy() }
     content_width: width - 1
     raw: input.bytes()
     ^index: 0
@@ -392,13 +396,13 @@ terminal_fit_line: fn(input: String, width: Int) -> String {
     ^output: [U8]{}
     loop index < raw.len() {
         if (Int{raw[index]}) == 0x1B {
-            end: terminal_ansi_sequence_end(raw, index)
+            end: ansi_sequence_end(raw, index)
             loop byte in raw[index..<end] { output.push(byte) }
             index = end
             skip
         }
-        end: index + terminal_utf8_length(Int{raw[index]})
-        character_width: core_text.display_width(terminal_bytes_text(raw, index, end))
+        end: index + utf8_length(Int{raw[index]})
+        character_width: core_text.display_width(bytes_text(raw, index, end))
         if visible + character_width > content_width { break }
         loop byte in raw[index..<end] { output.push(byte) }
         visible += character_width
@@ -406,19 +410,19 @@ terminal_fit_line: fn(input: String, width: Int) -> String {
     }
     ^fitted: String.from_bytes(output) !! panic("terminal_fit_line: whole scalars and escapes keep UTF-8 valid")
     fitted = "{fitted}…"
-    esc: terminal_esc()
+    esc: esc2()
     if input.contains(esc) { fitted = "{fitted}{esc}[0m" }
     fitted
 }
 
-terminal_fit_live_line: fn(input: String, columns: Int) -> String {
-    pad: JETPACK_PROMPT_LABEL.len() + 4
+fit_live_line: fn(input: String, columns: Int) -> String {
+    pad: syntax_registry.JETPACK_PROMPT_LABEL.len() + 4
     available: columns - (pad + 1)
-    terminal_fit_line(input, if available > 1 { available } else { 1 })
+    fit_line(input, if available > 1 { available } else { 1 })
 }
 
 // `q` rounded half to even, as an exact decimal value is formatted.
-terminal_round_half_even: fn(numerator: Int, denominator: Int) -> Int {
+round_half_even: fn(numerator: Int, denominator: Int) -> Int {
     quotient: numerator /% denominator
     twice_remainder: (numerator % denominator) * 2
     if {
@@ -430,23 +434,23 @@ terminal_round_half_even: fn(numerator: Int, denominator: Int) -> Int {
 
 // `240 MB` / `1.3 GB` / `512 B`: decimal units. Bytes and any value of 100 or
 // more print whole; everything else keeps one decimal place.
-terminal_human_size: fn(bytes: Int) -> String {
+human_size: fn(bytes: Int) -> String {
     ^unit: 0
     ^divisor: 1
-    loop bytes >= divisor * 1000 && unit < TERMINAL_SIZE_UNITS.len() - 1 {
+    loop bytes >= divisor * 1000 && unit < SIZE_UNITS.len() - 1 {
         divisor *= 1000
         unit += 1
     }
-    name: TERMINAL_SIZE_UNITS[unit]
+    name: SIZE_UNITS[unit]
     if unit == 0 || bytes >= divisor * 100 {
-        return "{terminal_round_half_even(bytes, divisor)} {name}"
+        return "{round_half_even(bytes, divisor)} {name}"
     }
-    tenths: terminal_round_half_even(bytes * 10, divisor)
+    tenths: round_half_even(bytes * 10, divisor)
     "{tenths /% 10}.{tenths % 10} {name}"
 }
 
 // A short human duration for the ledger's `built 42s` / `built 2m 03s` tag.
-terminal_human_duration: fn(duration: time.Duration) -> String {
+human_duration: fn(duration: time.Duration) -> String {
     seconds: duration.ns /% 1000000000
     if seconds >= 60 {
         remainder: seconds % 60
@@ -489,7 +493,7 @@ Theme: struct {
         theme
     }
 
-    palette: fn(self) -> TerminalPalette { TerminalPalette.new(self.color) }
+    palette: fn(self) -> Palette { Palette.new(self.color) }
 
     bold: fn(self, text: String) -> String { self.palette().bold(text) }
 
@@ -506,20 +510,20 @@ Theme: struct {
     border: fn(self, text: String) -> String { self.palette().border(text) }
 
     live_enabled: fn(self) -[IO, Env]> Bool {
-        terminal_live_output_enabled(self.color, term.stderr().is_terminal(), sys.get("CI") != None)
+        live_output_enabled(self.color, term.stderr().is_terminal(), sys.get("CI") != None)
     }
 
     // The aligned `jetpack` gutter every status line shares.
-    gutter: fn(self) -> String { self.cyan(JETPACK_PROMPT_LABEL) }
+    gutter: fn(self) -> String { self.cyan(syntax_registry.JETPACK_PROMPT_LABEL) }
 
     // A primary status line: `  jetpack  <msg>`.
     status: fn(self, msg: String) -[IO, Time.Wait, State]> {
-        terminal_write_output("  {self.gutter()}  {msg}\n")
+        write_output("  {self.gutter()}  {msg}\n")
     }
 
     // A secondary, indented detail line: `           ▸ <msg>`.
     detail: fn(self, msg: String) -[IO, Time.Wait, State]> {
-        terminal_write_output("{terminal_pad()}{self.gray("▸")} {msg}\n")
+        write_output("{pad2()}{self.gray("▸")} {msg}\n")
     }
 
     graph_identity: fn(self, identity: String) -[IO, Time.Wait, State]> {
@@ -528,23 +532,23 @@ Theme: struct {
 
     // A success line ending in a green check.
     ok: fn(self, msg: String) -[IO, Time.Wait, State]> {
-        terminal_write_output("  {self.gutter()}  {msg} {self.green("✓")}\n")
+        write_output("  {self.gutter()}  {msg} {self.green("✓")}\n")
     }
 
     // A plain note without the gutter, e.g. the trust-prompt preamble.
     note: fn(self, msg: String) -[IO, Time.Wait, State]> {
-        terminal_write_output("\n  {self.gray(msg)}\n")
+        write_output("\n  {self.gray(msg)}\n")
     }
 
     // One aligned ledger row: `✓ <name> <version> <state>`. An unknown
     // version renders as `—` so the state column stays put.
     render_row: fn(self, name: String, name_w: Int, version: String, state: String) -> String {
         shown: if version == "" { "—" } else { version.copy() }
-        "{self.green("✓")} {self.bold(terminal_pad_end(name, name_w))}  {self.gray(terminal_pad_end(shown, 8))}  {self.gray(state)}"
+        "{self.green("✓")} {self.bold(pad_end(name, name_w))}  {self.gray(pad_end(shown, 8))}  {self.gray(state)}"
     }
 
     row: fn(self, name: String, name_w: Int, version: String, state: String) -[IO, Time.Wait, State]> {
-        terminal_write_output("{terminal_pad()}{self.render_row(name, name_w, version, state)}\n")
+        write_output("{pad2()}{self.render_row(name, name_w, version, state)}\n")
     }
 
     render_plan_row: fn(self, mark: PlanMark, name: String, name_w: Int, from: String, to: String) -> String {
@@ -553,13 +557,13 @@ Theme: struct {
             .Remove -> self.red(mark.symbol())
             .Change -> self.yellow(mark.symbol())
         }
-        "{symbol} {self.bold(terminal_pad_end(name, name_w))}  {self.gray(from)} -> {self.gray(to)}"
+        "{symbol} {self.bold(pad_end(name, name_w))}  {self.gray(from)} -> {self.gray(to)}"
     }
 
     // A mutation plan row. Color carries the mark on a TTY; plain output
     // keeps the same + / - / ~ symbols.
     plan_row: fn(self, mark: PlanMark, name: String, name_w: Int, from: String, to: String) -[IO, Time.Wait, State]> {
-        terminal_write_output("{terminal_pad()}{self.render_plan_row(mark, name, name_w, from, to)}\n")
+        write_output("{pad2()}{self.render_plan_row(mark, name, name_w, from, to)}\n")
     }
 
     render_progress_chain: fn(self, phase: String, done: Int, total: Int, node: String, edge: String) -> String {
@@ -585,29 +589,29 @@ Theme: struct {
         noun: if resolving { "packages" } else { "objects" }
         shown_total: if total == 0 { "?" } else { "{total}" }
         shown_transferred: if transferred == {
-            .Val(bytes) -> terminal_human_size(bytes)
+            .Val(bytes) -> human_size(bytes)
             .None -> "?"
         }
         shown_bytes: if total_bytes == {
-            .Val(bytes) -> terminal_human_size(bytes)
+            .Val(bytes) -> human_size(bytes)
             .None -> "?"
         }
-        "{terminal_pad_end(phase, 12)} {done}/{shown_total} {noun}  {shown_transferred} / {shown_bytes}"
+        "{pad_end(phase, 12)} {done}/{shown_total} {noun}  {shown_transferred} / {shown_bytes}"
     }
 
     // Dependency-chain progress for long phases; the plain ledger floor.
     progress_chain: fn(self, phase: String, done: Int, total: Int, node: String, edge: String) -[IO, Time.Wait, State]> {
-        terminal_write_output("{terminal_pad()}{self.render_progress_chain(phase, done, total, node, edge)}\n")
+        write_output("{pad2()}{self.render_progress_chain(phase, done, total, node, edge)}\n")
     }
 
     // `✓ <name>  <version>`, with no state column (tier 1).
     render_ready_row: fn(self, name: String, name_w: Int, version: String) -> String {
         shown: if version == "" { "—" } else { version.copy() }
-        "{self.green("✓")} {self.bold(terminal_pad_end(name, name_w))}  {self.gray(shown)}"
+        "{self.green("✓")} {self.bold(pad_end(name, name_w))}  {self.gray(shown)}"
     }
 
     ready_row: fn(self, name: String, name_w: Int, version: String) -[IO, Time.Wait, State]> {
-        terminal_write_output("{terminal_pad()}{self.render_ready_row(name, name_w, version)}\n")
+        write_output("{pad2()}{self.render_ready_row(name, name_w, version)}\n")
     }
 
     // `N Packages Ready ✓` / `1 Package Ready ✓`.
@@ -617,7 +621,7 @@ Theme: struct {
     }
 
     ready_summary: fn(self, count: Int) -[IO, Time.Wait, State]> {
-        terminal_write_output("  {self.gutter()}  {self.render_ready_summary(count)}\n")
+        write_output("  {self.gutter()}  {self.render_ready_summary(count)}\n")
     }
 
     // A `done/total` bar of `width` characters: solid blocks for done, light
@@ -642,7 +646,7 @@ Theme: struct {
 
     // `Download <human size>`, e.g. `Download 240 MB`.
     render_download_line: fn(bytes: Int) -> String {
-        "Download {terminal_human_size(bytes)}"
+        "Download {human_size(bytes)}"
     }
 
     download_line: fn(self, bytes: Int) -[IO, Time.Wait, State]> {
@@ -660,7 +664,7 @@ Theme: struct {
             self.status("plan only; pass -y or --yes to apply in a non-interactive shell.")
             return false
         }
-        terminal_write_output("  {self.gutter()}  Apply? [y/N] ")
+        write_output("  {self.gutter()}  Apply? [y/N] ")
         answer: term.readline() !! {
             self.status("plan canceled.")
             return false
@@ -687,7 +691,7 @@ Theme: struct {
                 self.error_coded("E1340", "the detected local catalog needs approval and cannot prompt here", "local-unofficial catalogs require an explicit first-use choice", "rerun in a terminal, pass -y, or pass --local-nix-catalog <dir>")
                 return None
             }
-            terminal_write_output("  {self.gutter()}  Use and remember this catalog for this project? [Y/n] ")
+            write_output("  {self.gutter()}  Use and remember this catalog for this project? [Y/n] ")
             answer: term.readline() !! {
                 self.status("catalog setup canceled.")
                 return None
@@ -697,7 +701,7 @@ Theme: struct {
             self.status("catalog setup canceled.")
             return None
         }
-        terminal_write_output("  {self.gutter()}  Local catalog directory: ")
+        write_output("  {self.gutter()}  Local catalog directory: ")
         answer: term.readline() !! {
             self.status("catalog setup canceled.")
             return None
@@ -738,7 +742,7 @@ Theme: struct {
         ^line: "{self.border("──")} {self.cyan(label)} "
         if tail != "" { line = "{line}{self.border("─")} {self.gray(tail)} " }
         line = "{line}{self.border(fill)}"
-        terminal_write_output("\n  {line}\n")
+        write_output("\n  {line}\n")
     }
 
     // A live spinner while a package realizes. It spins only on an
@@ -749,19 +753,19 @@ Theme: struct {
         if !self.live_enabled() { return Spinner{stop: None, running: None} }
         stop: Shared{SpinnerState{stop: false}}
         flag: stop.copy()
-        pad: terminal_pad()
-        columns: terminal_columns()
-        esc: terminal_esc()
+        pad: pad2()
+        columns: columns2()
+        esc: esc2()
         running: #Task {
             ^frame: 0
             loop !flag.stop {
-                glyph: TERMINAL_SPINNER_FRAMES[frame % TERMINAL_SPINNER_FRAMES.len()]
-                frame_line: terminal_fit_live_line("{esc}[{ACCENT_SGR}m{glyph}{esc}[0m {msg}", columns)
-                terminal_region_show(["{pad}{frame_line}"])
+                glyph: SPINNER_FRAMES[frame % SPINNER_FRAMES.len()]
+                frame_line: fit_live_line("{esc}[{ACCENT_SGR}m{glyph}{esc}[0m {msg}", columns)
+                region_show(["{pad}{frame_line}"])
                 frame += 1
                 time.sleep(time.duration_ms(80))
             }
-            terminal_region_show([String]{})
+            region_show([String]{})
         }
         Spinner{stop: Val(stop), running: Val(running.move())}
     }
@@ -774,20 +778,20 @@ Theme: struct {
     }
 
     render_error_coded: fn(self, code: String, what: String, why: String, fix: String) -> String {
-        diagnostic: diagnostic_from_registry(code, None, what, why, fix)
-        diagnostic_render(diagnostic, "", "", self.color)
+        diagnostic: diagnostics.diagnostic_from_registry(code, None, what, why, fix)
+        render_mod.diagnostic_render(diagnostic, "", "", self.color)
     }
 
     render_diagnostic_group: fn(self, code: String, what: String, why: String, fix: String, count: Int) -> String {
         rendered: self.render_error_coded(code, what, why, fix)
-        if count > 1 { return "{rendered}{terminal_repeat_count_line(count)}" }
+        if count > 1 { return "{rendered}{repeat_count_line(count)}" }
         rendered
     }
 
     // One collapsed diagnostic card and its invocation next step.
     render_collapsed_error: fn(self, code: String, what: String, why: String, fix: String, count: Int) -> String {
         rendered: self.render_diagnostic_group(code, what, why, fix, count)
-        if count > 1 { return "{rendered}{terminal_next_step_line(false)}" }
+        if count > 1 { return "{rendered}{next_step_line(false)}" }
         rendered
     }
 
@@ -803,14 +807,14 @@ Theme: struct {
             permit.value.record(self.color, code, root_cause_key, headline, why, fix)
             return
         }
-        terminal_write_output(self.render_error_coded(code, headline, why, fix))
+        write_output(self.render_error_coded(code, headline, why, fix))
     }
 
     // A coded Jetpack warning through the shared renderer.
     warning_coded: fn(self, code: String, headline: String, why: String, fix: String) -[IO, Time.Wait, State]> {
-        ^diagnostic: diagnostic_from_registry(code, None, headline, why, fix)
-        diagnostic.severity = TERMINAL_LINT_SEVERITY
-        terminal_write_output(diagnostic_render(diagnostic, "", "", self.color))
+        ^diagnostic: diagnostics.diagnostic_from_registry(code, None, headline, why, fix)
+        diagnostic.severity = LINT_SEVERITY
+        write_output(render_mod.diagnostic_render(diagnostic, "", "", self.color))
     }
 }
 
@@ -897,8 +901,8 @@ ByteProgressState: struct {
 }
 
 // The cursor-up + clear-to-end control that erases `lines` drawn lines.
-terminal_erase_lines: fn(lines: Int) -> String {
-    esc: terminal_esc()
+erase_lines: fn(lines: Int) -> String {
+    esc: esc2()
     "{esc}[{lines}F{esc}[0J"
 }
 
@@ -924,11 +928,11 @@ ByteProgress: struct {
     render: fn(self) -> String {
         snapshot: self.facts()
         transferred: if snapshot.transferred == {
-            .Val(bytes) -> terminal_human_size(bytes)
+            .Val(bytes) -> human_size(bytes)
             .None -> "?"
         }
         total: if snapshot.total == {
-            .Val(bytes) -> terminal_human_size(bytes)
+            .Val(bytes) -> human_size(bytes)
             .None -> "?"
         }
         "{transferred} / {total}"
@@ -945,7 +949,7 @@ ByteProgress: struct {
         if permit.value.total_overflowed { return false }
         if permit.value.total == {
             .Val(total) -> {
-                if total > TERMINAL_INT_MAX - bytes {
+                if total > INT_MAX - bytes {
                     permit.value.total_overflowed = true
                     permit.value.total = None
                 } else { permit.value.total = Val(total + bytes) }
@@ -964,7 +968,7 @@ ByteProgress: struct {
         state: self.state
         permit: state.guard_edit()
         permit.value.transferred = if permit.value.transferred == {
-            .Val(transferred) -> if transferred > TERMINAL_INT_MAX - bytes { None } else { Val(transferred + bytes) }
+            .Val(transferred) -> if transferred > INT_MAX - bytes { None } else { Val(transferred + bytes) }
             .None -> None
         }
     }
@@ -1029,11 +1033,11 @@ ByteProgress: struct {
         byte_delta: if current.transferred == {
             .Val(now) -> if current.last_rendered_transferred == {
                 .Val(previous) -> if now > previous { now - previous } else { 0 }
-                .None -> TERMINAL_BYTE_REDRAW_THRESHOLD
+                .None -> BYTE_REDRAW_THRESHOLD
             }
-            .None -> if current.last_rendered_transferred == None { 0 } else { TERMINAL_BYTE_REDRAW_THRESHOLD }
+            .None -> if current.last_rendered_transferred == None { 0 } else { BYTE_REDRAW_THRESHOLD }
         }
-        byte_redraw: byte_delta >= TERMINAL_BYTE_REDRAW_THRESHOLD || (current.total == current.transferred && current.transferred != Val(0))
+        byte_redraw: byte_delta >= BYTE_REDRAW_THRESHOLD || (current.total == current.transferred && current.transferred != Val(0))
         if !(structural || byte_redraw) {
             return
         }
@@ -1049,8 +1053,8 @@ ByteProgress: struct {
             return
         }
         line: renderer.theme.render_aggregate_progress(current.phase, current.package_done, current.package_total, current.object_done, current.object_total, current.transferred, current.total)
-        shown: "{terminal_pad()}{terminal_fit_live_line(line, terminal_columns())}"
-        if renderer.tty { terminal_region_show([shown]) } else { terminal_write_output("{shown}\n") }
+        shown: "{pad2()}{fit_live_line(line, columns2())}"
+        if renderer.tty { region_show([shown]) } else { write_output("{shown}\n") }
     }
 }
 
@@ -1068,15 +1072,15 @@ LiveRegion: struct {
     // a diagnostic.
     clear: fn(self) -[IO, Time.Wait, State]> {
         self.progress.clear_renderer()
-        if self.tty { terminal_region_show([String]{}) }
+        if self.tty { region_show([String]{}) }
     }
 
     // Promote one finished row: erase the region, then print the row
     // permanently. On non-TTY this is the whole deterministic ledger.
     finish: fn(self, line: String) -[IO, Env, Time.Wait, State]> {
         self.progress.clear_renderer()
-        row: "{terminal_pad()}{terminal_fit_live_line(line, terminal_columns())}\n"
-        if self.tty { terminal_region_end(row) } else { terminal_write_output(row) }
+        row: "{pad2()}{fit_live_line(line, columns2())}\n"
+        if self.tty { region_end(row) } else { write_output(row) }
     }
 
     // Redraw the status lines in place; inert on non-TTY.
@@ -1085,10 +1089,10 @@ LiveRegion: struct {
             return
         }
         self.progress.clear_renderer()
-        columns: terminal_columns()
+        columns: columns2()
         ^drawn: [String]{}
-        loop line in lines { drawn.push("{terminal_pad()}{terminal_fit_live_line(line, columns)}") }
-        terminal_region_show(drawn)
+        loop line in lines { drawn.push("{pad2()}{fit_live_line(line, columns)}") }
+        region_show(drawn)
     }
 
     // Start or advance the aggregate realization line with the package-level
@@ -1105,7 +1109,7 @@ LiveRegion: struct {
         base_line: self.theme.render_dependency_status(phase, completed, total, source, node, state)
         line: if self.progress.has_facts() { "{base_line}  {self.theme.gray(self.progress.render())}" } else { base_line }
         if !self.tty {
-            terminal_write_output("{terminal_pad()}{line}\n")
+            write_output("{pad2()}{line}\n")
             return
         }
         self.set_status([String]{line, "{Theme.render_progress_bar(completed, total, 14)}  {self.theme.gray(state)}"})
@@ -1114,8 +1118,8 @@ LiveRegion: struct {
     // Close the region into one final summary line.
     collapse: fn(self, summary: String) -[IO, Env, Time.Wait, State]> {
         self.progress.clear_renderer()
-        fitted: terminal_fit_line("  {self.theme.gutter()}  {summary}", terminal_columns())
+        fitted: fit_line("  {self.theme.gutter()}  {summary}", columns2())
         line: "{fitted}\n"
-        if self.tty { terminal_region_end(line) } else { terminal_write_output(line) }
+        if self.tty { region_end(line) } else { write_output(line) }
     }
 }

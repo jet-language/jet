@@ -1,14 +1,80 @@
 // Complete checked top-level functions into backend-neutral IR.
 use {
-    jet_foundation.[AccessConvention, Interner, FunctionCallMetadata, FunctionDefaultRef, ModuleID, NameVisibility, Span, TEffectFacts, TEffectSpan, TFailureCarrier, FnBody, TFuncKind, TGenericParam, BodyLambda, BodyParameter, TWebParamReconstruction, Type, body_tree_new, type_identity_key, body_type, TypeID, TypeView, type_is_none, type_syntax]
-    jet_sema.[
-        SemaComptimeItemRequest,
-    ]
+    foundation: jet_foundation.common
+    shared3_mod: jet_sema.shared3
+}
+use {
+    body: jet_foundation.body
+    declarations_mod: jet_foundation.declarations_mod
+    names: jet_foundation.names
 }
 
+// The synthetic function a comptime item lowers as, with an empty body the
+// caller fills with the item's expression.
+comptime_item_shell: fn(module_identity: names.ModuleID, module_name: String, key: String, source_file: String, span: foundation.Span, result_type: foundation.TypeID) -> foundation.FnBody {
+    foundation.FnBody{
+        name: "__comptime_item",
+        module_name: module_name.copy(),
+        module_identity: module_identity,
+        key: key.copy(),
+        source_file: source_file.copy(),
+        source_span: span,
+        failure_carrier: foundation.TFailureCarrier.Infallible,
+        effects: foundation.TEffectFacts{direct: [String]{}, solved: [String]{}, call_edges: [String]{}, maximal: false, direct_spans: [declarations_mod.TEffectSpan]{}},
+        web_bucket: None,
+        web_marker: None,
+        visibility: foundation.NameVisibility.Private,
+        foreign: None,
+        params: [body.Parameter]{},
+        web_param_reconstructions: [foundation.TWebParamReconstruction]{},
+        ret: result_type,
+        return_view_provenance: None,
+        generic_params: [foundation.TGenericParam]{},
+        is_main: false,
+        line: 0,
+        synthetic: true,
+        is_unsafe: false,
+        unsafe_gate: None,
+        is_pure: false,
+        memo_bound: None,
+        memo_unbounded: false,
+        is_reactive: false,
+        reactive_upgrades: [String]{},
+        is_inline: false,
+        is_inline_always: false,
+        is_scalar: false,
+        kernel_proof: None,
+        uses_stack_sentry: false,
+        body: [Int]{},
+        kind: foundation.TFuncKind.TopLevel,
+        tree: body.tree_new(),
+    }
+}
+
+// `module_name` is the item's module identity text: the function's module
+// name and its key's prefix.
+comptime_item_function: fn(interner: foundation.Interner, request: shared3_mod.ComptimeItemRequest, module_name: String) -> foundation.FnBody {
+    ^result_type: body.type(interner, request.expression.tree, request.expression.root)
+    if !foundation.type_is_none(request.expected_type) {
+        expected: request.expected_type
+        if foundation.type_identity_key(foundation.type_syntax(interner, expected)) != foundation.type_identity_key(foundation.type_syntax(interner, result_type)) {
+            panic("checked comptime item result disagrees with its expected type")
+        }
+        result_type = expected
+    }
+    comptime_item_shell(request.module_identity, module_name, comptime_item_key(module_name, request.key), request.source_file, request.span, result_type)
+}
+
+// The key of the item function of comptime item `key` in module
+// `module_name` (ir_comptime_item_function).
+comptime_item_key: fn(module_name: String, key: String) -> String {
+    "{module_name}.__comptime_item.{key}"
+}
+
+shared3: module {
 // The method leaf of an impl method key, without an operator `<Rhs>` suffix:
 // what follows the key's last `.` or `:` (symbol_key_text).
-ir_impl_method_leaf: fn(key: String) -> String {
+impl_method_leaf: fn(key: String) -> String {
     bytes: key.bytes()
     ^end: bytes.len()
     if end > 0 && (Int{bytes[end - 1]}) == 62 {
@@ -40,84 +106,23 @@ ir_impl_method_leaf: fn(key: String) -> String {
 }
 
 
-ir_lambda_function_type: fn(m: ^IRModule, p: IRProgram, lambda: BodyLambda) -> TypeID {
-    ^metadata: FunctionCallMetadata?{None}
+lambda_function_type: fn(m: ^Module, p: Program, lambda: foundation.Lambda2) -> foundation.TypeID {
+    ^metadata: foundation.FunctionCallMetadata?{None}
     if lambda.host_param_conventions != None {
-        conventions: lambda.host_param_conventions.copy() ?? [AccessConvention]{}
-        metadata = Val(FunctionCallMetadata{
+        conventions: lambda.host_param_conventions.copy() ?? [foundation.AccessConvention]{}
+        metadata = Val(foundation.FunctionCallMetadata{
             names: [String]{},
-            defaults: [FunctionDefaultRef?]{},
+            defaults: [foundation.FunctionDefaultRef?]{},
             variadic: [Bool]{},
             conventions: conventions,
         })
     }
-    ir_type_make(^m, p, TypeView.Fn{params: lambda.param_types.copy(), ret: lambda.ret, effect_bound: None, param_contract: None, call_metadata: metadata, return_view_provenance: None})
-}
-
-// The synthetic function a comptime item lowers as, with an empty body the
-// caller fills with the item's expression.
-ir_comptime_item_shell: fn(module_identity: ModuleID, module_name: String, key: String, source_file: String, span: Span, result_type: TypeID) -> FnBody {
-    FnBody{
-        name: "__comptime_item",
-        module_name: module_name.copy(),
-        module_identity: module_identity,
-        key: key.copy(),
-        source_file: source_file.copy(),
-        source_span: span,
-        failure_carrier: TFailureCarrier.Infallible,
-        effects: TEffectFacts{direct: [String]{}, solved: [String]{}, call_edges: [String]{}, maximal: false, direct_spans: [TEffectSpan]{}},
-        web_bucket: None,
-        web_marker: None,
-        visibility: NameVisibility.Private,
-        foreign: None,
-        params: [BodyParameter]{},
-        web_param_reconstructions: [TWebParamReconstruction]{},
-        ret: result_type,
-        return_view_provenance: None,
-        generic_params: [TGenericParam]{},
-        is_main: false,
-        line: 0,
-        synthetic: true,
-        is_unsafe: false,
-        unsafe_gate: None,
-        is_pure: false,
-        memo_bound: None,
-        memo_unbounded: false,
-        is_reactive: false,
-        reactive_upgrades: [String]{},
-        is_inline: false,
-        is_inline_always: false,
-        is_scalar: false,
-        kernel_proof: None,
-        uses_stack_sentry: false,
-        body: [Int]{},
-        kind: TFuncKind.TopLevel,
-        tree: body_tree_new(),
-    }
-}
-
-// `module_name` is the item's module identity text: the function's module
-// name and its key's prefix.
-ir_comptime_item_function: fn(interner: Interner, request: SemaComptimeItemRequest, module_name: String) -> FnBody {
-    ^result_type: body_type(interner, request.expression.tree, request.expression.root)
-    if !type_is_none(request.expected_type) {
-        expected: request.expected_type
-        if type_identity_key(type_syntax(interner, expected)) != type_identity_key(type_syntax(interner, result_type)) {
-            panic("checked comptime item result disagrees with its expected type")
-        }
-        result_type = expected
-    }
-    ir_comptime_item_shell(request.module_identity, module_name, ir_comptime_item_key(module_name, request.key), request.source_file, request.span, result_type)
-}
-
-// The key of the item function of comptime item `key` in module
-// `module_name` (ir_comptime_item_function).
-ir_comptime_item_key: fn(module_name: String, key: String) -> String {
-    "{module_name}.__comptime_item.{key}"
+    type_make2(^m, p, foundation.TypeView.Fn{params: lambda.param_types.copy(), ret: lambda.ret, effect_bound: None, param_contract: None, call_metadata: metadata, return_view_provenance: None})
 }
 
 // The next unclaimed part of a dynamically scheduled lowering, taken with
 // one atomic add; every claiming thread reads the queue in place.
-IRPartQueue: struct {
+PartQueue: struct {
     next: Atomic<Int>,
+}
 }

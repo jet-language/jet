@@ -36,78 +36,32 @@
 use {
     inc_pkg_files: core.files
     inc_pkg_sys: core.sys
-    jet_driver.[
-        JetDriverCheckedDeclarations,
-        JetDriverCompanion,
-        JetDriverCompileResult,
-        JetDriverIceRow,
-        JetDriverLoweringInputs,
-    ]
-    jet_foundation.[
-        AccessConvention,
-        BuildOptions,
-        CEnumTag,
-        CompilerThreads,
-        FnBody,
-        Interner,
-        NameVisibility,
-        StructLayout,
-        SymbolTable,
-        TComptimeKey,
-        TComptimeValue,
-        TConstantDef,
-        TFailureCarrier,
-        TField,
-        TFuncKind,
-        TImplDef,
-        TTypeDef,
-        TypeID,
-        build_options_value,
-        compiler_take_rows,
-        comptime_type_id_row,
-        interner_empty,
-        sha256_bytes,
-        sha256_hex,
-        sha256_hex_bytes,
-        symbol_table,
-        symbol_table_key,
-        type_carrier_identity,
-        type_is_none,
-        type_syntax,
-    ]
-    jet_ir.[
-        IRBuildResult,
-        IRChecks,
-        IRCoreExport,
-        IRModule,
-        IROptOptions,
-        IRPackageBatch,
-        IRPackageUnitSpec,
-        IRSourceTexts,
-        IRX64IncrementalConfig,
-        IR_CORE_DATA,
-        IR_CORE_FUNCTION_PREFIX,
-        ir_build_program_from,
-        ir_function_row,
-        ir_name_of,
-        ir_opt_runtime_called,
-        ir_package_batch_build_unit,
-        ir_package_batch_finish,
-        ir_package_batch_prepare,
-        ir_program_body_scan_digest,
-        ir_program_for_packages,
-        ir_program_reclaim_interner,
-        ir_source_row,
-        ir_source_text,
-        ir_x64_cgu_object,
-        ir_x64_compile_module_incremental,
-    ]
-    jet_sema.[SemaCheckedForeignFunction]
+    pipeline: jet_driver.pipeline
+    foundation: jet_foundation.common
+    shared3: jet_ir.shared3
+    shared3_mod: jet_sema.shared3
+}
+use {
+    build_core: jet_ir.build_core
+    build_mod: jet_ir.build_mod
+    build_options: jet_foundation.build_options
+    comptime_mod: jet_foundation.comptime_mod
+    declarations_mod: jet_foundation.declarations_mod
+    expand_source: jet_driver.expand_source
+    incremental_x64: jet_ir.incremental_x64
+    layout_mod: jet_foundation.layout
+    opt_inline: jet_ir.opt_inline
+    sha256: jet_foundation.sha256
+    shared4: jet_driver.shared4
+    threads_mod: jet_foundation.threads
+    type_i_ds: jet_foundation.type_i_ds
+    types: jet_foundation.types
+    x64_module: jet_ir.x64_module
 }
 
-JET_INC_PKG_MAGIC: "JET-INC-PKG-V2"
+JET_INC_PKG_MAGIC: "JET-INC-PKG-V3"
 
-JET_INC_PKG_KEY_VERSION: "jet-inc-pkg-v2"
+JET_INC_PKG_KEY_VERSION: "jet-inc-pkg-v3"
 
 // Packages with more than this many modules (such as `jet_cli` with 206 files)
 // are deterministically sharded into `JET_INC_CGU_SHARDS` CGUs by stable
@@ -119,23 +73,6 @@ JET_INC_CGU_SHARDS: 24
 // Minimum modules in a root package to enable root-package CGU sharding when
 // no dependency packages exist.
 JET_INC_CGU_ROOT_MIN_MODULES: 4
-
-// Result of preparing sealed CGU `.o` objects before lowering the small
-// entry/residual unit. When `built` is Val, one or more cache misses built the
-// shared IRProgram and lowered the entry/residual unit via
-// `ir_build_program_from`; when `built` is None, all eligible CGUs hit on disk
-// (or caching was skipped) and `Host.jet` runs `ir_build_program` with
-// `extra_held_symbols` installed on `checks`.
-JetCLIIncPkgPrepared: struct {
-    built: IRBuildResult?{None},
-    extra_held_symbols: [String]{[String]{}},
-    bound_symbols: [String]{[String]{}},
-    extra_names: [String]{[String]{}},
-    extra_bytes: [[U8]]{[[U8]]{}},
-    hits: Int{0},
-    misses: Int{0},
-    skipped: Int{0},
-}
 
 // One CGU partition (either a whole small package or one deterministic shard
 // of a large package such as `jet_cli`).
@@ -167,7 +104,7 @@ priv JetCLIIncPkgLoaded: struct {
 priv JetCLIIncPkgBuilt: struct {
     pkg_key: String,
     unit_id: String,
-    rows: [IRCoreExport],
+    rows: [shared3.CoreExport],
     export_rows: [String],
     export_symbols: [String],
     bound_symbols: [String],
@@ -184,30 +121,17 @@ priv JetCLIIncPkgRoutesCheck: struct {
 
 // Stable deterministic shard index in `0..<shard_count` derived from the
 // module's name and source path (immune to adding/removing sibling files).
-jet_cli_inc_cgu_shard: fn(module_tag: String, shard_count: Int) -> Int {
+inc_cgu_shard: fn(module_tag: String, shard_count: Int) -> Int {
     if shard_count <= 1 { return 0 }
-    digest: sha256_bytes(module_tag.bytes())
+    digest: sha256.bytes2(module_tag.bytes())
     word: Int{digest[0]} * 16777216 + Int{digest[1]} * 65536 + Int{digest[2]} * 256 + Int{digest[3]}
     word % shard_count
-}
-
-// Quick check before foreign/bind planning: whether `checked.modules` has at
-// least one eligible dependency package or a multi-module root package.
-jet_cli_inc_pkg_has_candidates: fn(result: JetDriverCompileResult, checked: JetDriverLoweringInputs) -> Bool {
-    ^root_modules: 0
-    loop graph_module in checked.modules {
-        pkg_id: graph_module.package_identity
-        if !pkg_id.starts_with("package:") { skip }
-        if pkg_id != result.package_identity { return true }
-        root_modules += 1
-    }
-    result.package_identity.starts_with("package:") && root_modules >= JET_INC_CGU_ROOT_MIN_MODULES
 }
 
 // Deterministic CGU cache key covering compiler, target, profile, codegen
 // flags, global interface/comptime/inline signature, unit identity, CGU
 // sources, comptime inputs, and any required dependency keys.
-jet_cli_inc_pkg_key: fn(
+inc_pkg_key: fn(
     compiler_identity: String,
     target: String,
     profile: String,
@@ -228,14 +152,14 @@ jet_cli_inc_pkg_key: fn(
     sorted_deps.sort()
     dbg_flag: if debug_info { "1" } else { "0" }
     dbg_part: if debug_info { "{debug_dir}" } else { "" }
-    material: "{JET_INC_PKG_KEY_VERSION}\n{compiler_identity}\n{target}\n{profile}\n{opt_level}\n{dbg_flag}\n{dbg_part}\n{codegen_sig}\n{package_identity}\nS:{sorted_sources.join("\n")}\nC:{sorted_comptime.join("\n")}\nD:{sorted_deps.join("\n")}"
-    sha256_hex(material)
+    material: "{JET_INC_PKG_KEY_VERSION}\n{layout_mod.JET_TARGET_LAYOUT_FACT_VERSION}\n{compiler_identity}\n{target}\n{profile}\n{opt_level}\n{dbg_flag}\n{dbg_part}\n{codegen_sig}\n{package_identity}\nS:{sorted_sources.join("\n")}\nC:{sorted_comptime.join("\n")}\nD:{sorted_deps.join("\n")}"
+    sha256.hex2(material)
 }
 
 // Topological sort over dependency package identities (leaves first),
 // deterministic by lexicographical identity tie-breaking. Any package involved
 // in a cycle is omitted (fail-closed: skipped from caching).
-jet_cli_inc_pkg_topo_order: fn(identities: [String], deps_by_pkg: [String:[String]]) -> [String] {
+inc_pkg_topo_order: fn(identities: [String], deps_by_pkg: [String:[String]]) -> [String] {
     ^sorted_ids: [loop id in identities { "{id}" }]
     sorted_ids.sort()
     ^known: [String:Bool]{}
@@ -285,14 +209,14 @@ jet_cli_inc_pkg_topo_order: fn(identities: [String], deps_by_pkg: [String:[Strin
 // Encodes `.syms` metadata file for a sealed CGU `.o`, including exported
 // symbols (`exp`), external CGU imports (`imp`), and locally-lowered external
 // function/file dependency digests (`dep_fn`, `dep_file`).
-jet_cli_inc_pkg_encode_syms: fn(
+inc_pkg_encode_syms: fn(
     pkg_key: String,
     compiler_identity: String,
     package_identity: String,
     obj_len: Int,
     obj_sha256: String,
     req_keys: [String],
-    rows: [IRCoreExport],
+    rows: [shared3.CoreExport],
     imports: [String]{[String]{}},
     dep_fns: [String]{[String]{}},
     dep_files: [String]{[String]{}},
@@ -351,7 +275,7 @@ priv jet_cli_inc_pkg_parse_nonneg_int: fn(text: String) -> Int? {
 
 // Parses and validates `.syms` text against expected identity, required keys,
 // and ELF integrity, returning None fail-closed on any mismatch or corruption.
-jet_cli_inc_pkg_parse_syms: fn(
+inc_pkg_parse_syms: fn(
     text: String,
     expected_key: String,
     expected_compiler: String,
@@ -418,7 +342,7 @@ jet_cli_inc_pkg_parse_syms: fn(
                 if p2.sep == "" || p2.head == "" || p2.tail == "" { return None }
                 export_rows.push("{p1.head}\t{p2.head}\t{p2.tail}")
                 export_symbols.push("{p1.head}")
-                if p2.tail != IR_CORE_DATA {
+                if p2.tail != shared3.CORE_DATA {
                     bound_symbols.push("{p1.head}")
                 }
             }
@@ -431,7 +355,7 @@ jet_cli_inc_pkg_parse_syms: fn(
     if got_obj_len != raw_obj.len() || export_rows.len() == 0 {
         return None
     }
-    if sha256_hex_bytes(raw_obj) != got_obj_sha {
+    if sha256.hex_bytes(raw_obj) != got_obj_sha {
         return None
     }
     Val(JetCLIIncPkgLoaded{
@@ -482,7 +406,7 @@ priv jet_cli_inc_pkg_try_load: fn(
     obj_path: "{dir}/{pkg_key}.o"
     syms_text: inc_pkg_files.read(syms_path) !! return None
     obj_bytes: inc_pkg_files.read_bytes(obj_path) !! return None
-    jet_cli_inc_pkg_parse_syms(syms_text, pkg_key, compiler_identity, package_identity, active_keys, ^^obj_bytes)
+    inc_pkg_parse_syms(syms_text, pkg_key, compiler_identity, package_identity, active_keys, ^^obj_bytes)
 }
 
 // Writes `<key>.o` first and `<key>.syms` second atomically so a visible `.syms`
@@ -493,7 +417,7 @@ priv jet_cli_inc_pkg_store: fn(
     compiler_identity: String,
     package_identity: String,
     req_keys: [String],
-    rows: [IRCoreExport],
+    rows: [shared3.CoreExport],
     imports: [String],
     dep_fns: [String],
     dep_files: [String],
@@ -507,19 +431,19 @@ priv jet_cli_inc_pkg_store: fn(
     if !jet_cli_inc_pkg_write_atomic_bytes(dir, obj_path, "{pkg_key}.{pid}.o", obj_bytes) {
         return false
     }
-    obj_sha: sha256_hex_bytes(obj_bytes)
-    syms_text: jet_cli_inc_pkg_encode_syms(pkg_key, compiler_identity, package_identity, obj_bytes.len(), obj_sha, req_keys, rows, imports, dep_fns, dep_files)
+    obj_sha: sha256.hex_bytes(obj_bytes)
+    syms_text: inc_pkg_encode_syms(pkg_key, compiler_identity, package_identity, obj_bytes.len(), obj_sha, req_keys, rows, imports, dep_fns, dep_files)
     jet_cli_inc_pkg_write_atomic_text(dir, syms_path, "{pkg_key}.{pid}.syms", syms_text)
 }
 
 // --- Fail-closed canonical signature, comptime, and body hashing helpers ---
 
-priv jet_cli_inc_type_sig: fn(interner: Interner, tid: TypeID) -> String {
-    if type_is_none(tid) { return "-" }
-    type_carrier_identity(type_syntax(interner, tid))
+priv jet_cli_inc_type_sig: fn(interner: foundation.Interner, tid: foundation.TypeID) -> String {
+    if foundation.type_is_none(tid) { return "-" }
+    foundation.type_carrier_identity(foundation.type_syntax(interner, tid))
 }
 
-priv jet_cli_inc_access_sig: fn(conv: AccessConvention) -> String {
+priv jet_cli_inc_access_sig: fn(conv: foundation.AccessConvention) -> String {
     if conv == {
         .Read -> "R"
         .Write -> "W"
@@ -527,7 +451,7 @@ priv jet_cli_inc_access_sig: fn(conv: AccessConvention) -> String {
     }
 }
 
-priv jet_cli_inc_vis_sig: fn(vis: NameVisibility) -> String {
+priv jet_cli_inc_vis_sig: fn(vis: foundation.NameVisibility) -> String {
     if vis == {
         .Private -> "priv"
         .Package -> "pkg"
@@ -539,13 +463,13 @@ priv jet_cli_inc_bool_sig: fn(v: Bool) -> String {
     if v { "1" } else { "0" }
 }
 
-priv jet_cli_inc_field_sig: fn(interner: Interner, f: TField) -> String {
+priv jet_cli_inc_field_sig: fn(interner: foundation.Interner, f: declarations_mod.TField) -> String {
     db_s: f.shape_names.db.copy() ?? ""
     lay_s: f.shape_names.layout.copy() ?? ""
     "{f.name}:{jet_cli_inc_type_sig(interner, f.ty)}:{jet_cli_inc_bool_sig(f.skip)}:{jet_cli_inc_bool_sig(f.public)}:{jet_cli_inc_bool_sig(f.package_public)}:{jet_cli_inc_bool_sig(f.computed)}:{jet_cli_inc_bool_sig(f.has_default)}:{jet_cli_inc_bool_sig(f.redact)}:{f.shape_names.text}:{f.shape_names.args}:{f.shape_names.env}:{db_s}:{lay_s}"
 }
 
-priv jet_cli_inc_struct_layout_sig: fn(layout: StructLayout?) -> String {
+priv jet_cli_inc_struct_layout_sig: fn(layout: foundation.StructLayout?) -> String {
     if layout == {
         .None -> "-"
         .Val(v) -> if v == {
@@ -556,7 +480,7 @@ priv jet_cli_inc_struct_layout_sig: fn(layout: StructLayout?) -> String {
     }
 }
 
-priv jet_cli_inc_c_tag_sig: fn(tag: CEnumTag?) -> String {
+priv jet_cli_inc_c_tag_sig: fn(tag: foundation.CEnumTag?) -> String {
     if tag == {
         .None -> "-"
         .Val(v) -> if v == {
@@ -573,11 +497,11 @@ priv jet_cli_inc_c_tag_sig: fn(tag: CEnumTag?) -> String {
     }
 }
 
-priv jet_cli_inc_comptime_key_sig: fn(key: TComptimeKey) -> String {
+priv jet_cli_inc_comptime_key_sig: fn(key: comptime_mod.TComptimeKey) -> String {
     if key == {
         .Int(v) -> "I:{v}"
         .BigInt(d) -> "B:{d}"
-        .String(s) -> "S:{s.len()}:{sha256_hex(s)}"
+        .String(s) -> "S:{s.len()}:{sha256.hex2(s)}"
         .Bool(v) -> "Z:{jet_cli_inc_bool_sig(v)}"
         .Char(v) -> "C:{v}"
         .Tuple(fs) -> {
@@ -592,8 +516,8 @@ priv jet_cli_inc_comptime_key_sig: fn(key: TComptimeKey) -> String {
     }
 }
 
-priv jet_cli_inc_comptime_val_sig: fn(interner: Interner, val: TComptimeValue) -> String {
-    if comptime_type_id_row(val) == .Val(tid) {
+priv jet_cli_inc_comptime_val_sig: fn(interner: foundation.Interner, val: foundation.TComptimeValue) -> String {
+    if comptime_mod.type_id_row(val) == .Val(tid) {
         return "Ty:{jet_cli_inc_type_sig(interner, tid)}"
     }
     if val == {
@@ -601,24 +525,24 @@ priv jet_cli_inc_comptime_val_sig: fn(interner: Interner, val: TComptimeValue) -
         .Float(_, bits) -> "F:{bits}"
         .Bool(v) -> "Z:{jet_cli_inc_bool_sig(v)}"
         .Char(v) -> "C:{v}"
-        .String(s) -> "S:{s.len()}:{sha256_hex(s)}"
+        .String(s) -> "S:{s.len()}:{sha256.hex2(s)}"
         .BigInt(d) -> "B:{d}"
-        .Bytes(bs) -> "By:{bs.len()}:{sha256_hex_bytes(bs)}"
+        .Bytes(bs) -> "By:{bs.len()}:{sha256.hex_bytes(bs)}"
         .List(vs) -> {
             parts: [loop v in vs { jet_cli_inc_comptime_val_sig(interner, v) }]
-            "L:{vs.len()}:{sha256_hex(parts.join("\n"))}"
+            "L:{vs.len()}:{sha256.hex2(parts.join("\n"))}"
         }
         .Map(es) -> {
             parts: [loop e in es { "{jet_cli_inc_comptime_key_sig(e.key)}={jet_cli_inc_comptime_val_sig(interner, e.value)}" }]
-            "M:{es.len()}:{sha256_hex(parts.join("\n"))}"
+            "M:{es.len()}:{sha256.hex2(parts.join("\n"))}"
         }
         .Struct(tn, fs) -> {
             parts: [loop f in fs { "{f.name}={jet_cli_inc_comptime_val_sig(interner, f.value)}" }]
-            "St:{tn}:{sha256_hex(parts.join("\n"))}"
+            "St:{tn}:{sha256.hex2(parts.join("\n"))}"
         }
         .Enum(tn, var, args) -> {
             parts: [loop a in args { "{a.name ?? ""}={jet_cli_inc_comptime_val_sig(interner, a.value)}" }]
-            "E:{tn}.{var}:{sha256_hex(parts.join("\n"))}"
+            "E:{tn}.{var}:{sha256.hex2(parts.join("\n"))}"
         }
         .Present(v) -> "P:{jet_cli_inc_comptime_val_sig(interner, v)}"
         .Failed(rep) -> if rep == {
@@ -630,7 +554,7 @@ priv jet_cli_inc_comptime_val_sig: fn(interner: Interner, val: TComptimeValue) -
     }
 }
 
-priv jet_cli_inc_failure_sig: fn(interner: Interner, f: TFailureCarrier) -> String {
+priv jet_cli_inc_failure_sig: fn(interner: foundation.Interner, f: foundation.TFailureCarrier) -> String {
     if f == {
         .Infallible -> "inf"
         .Result(s, e) -> "res({jet_cli_inc_type_sig(interner, s)},{jet_cli_inc_type_sig(interner, e)})"
@@ -639,7 +563,7 @@ priv jet_cli_inc_failure_sig: fn(interner: Interner, f: TFailureCarrier) -> Stri
     }
 }
 
-priv jet_cli_inc_fn_kind_sig: fn(interner: Interner, symbols: SymbolTable, kind: TFuncKind) -> String {
+priv jet_cli_inc_fn_kind_sig: fn(interner: foundation.Interner, symbols: types.SymbolTable, kind: foundation.TFuncKind) -> String {
     if kind == {
         .TopLevel -> "top"
         .Method(sc, owner) -> {
@@ -648,7 +572,7 @@ priv jet_cli_inc_fn_kind_sig: fn(interner: Interner, symbols: SymbolTable, kind:
         }
         .TraitMethod(iu, sc, owner, trait_sym, _) -> {
             s_acc: if sc == .Val(c) { jet_cli_inc_access_sig(c) } else { "static" }
-            t_key: symbol_table_key(symbols, trait_sym)
+            t_key: types.symbol_table_key(symbols, trait_sym)
             "tm:{jet_cli_inc_bool_sig(iu)}:{s_acc}:{jet_cli_inc_type_sig(interner, owner)}:{t_key}"
         }
     }
@@ -656,18 +580,18 @@ priv jet_cli_inc_fn_kind_sig: fn(interner: Interner, symbols: SymbolTable, kind:
 
 // Deterministic hash of one function's body independent of byte offsets
 // shifted by edits to sibling functions in the same file.
-priv jet_cli_inc_fn_body_hash: fn(function: FnBody, src_bytes: [U8]?, debug_info: Bool) -> String {
+priv jet_cli_inc_fn_body_hash: fn(function: foundation.FnBody, src_bytes: [U8]?, debug_info: Bool) -> String {
     line_part: if debug_info && function.is_inline_always { "|L{function.line}" } else { "" }
     tree_summary: "{function.tree.nodes.len()}:{function.tree.stmts.len()}:{function.body.len()}:{function.tree.expr_types.len()}"
     if src_bytes == .Val(bytes) {
         if !function.synthetic && function.source_span.start >= 0 && function.source_span.end <= bytes.len() && function.source_span.start < function.source_span.end {
-            slice_sha: sha256_hex_bytes(bytes[function.source_span.start..<function.source_span.end])
-            return sha256_hex("S|{slice_sha}|{tree_summary}{line_part}")
+            slice_sha: sha256.hex_bytes(bytes[function.source_span.start..<function.source_span.end])
+            return sha256.hex2("S|{slice_sha}|{tree_summary}{line_part}")
         }
-        file_sha: sha256_hex_bytes(bytes)
-        return sha256_hex("F|{file_sha}|{tree_summary}{line_part}")
+        file_sha: sha256.hex_bytes(bytes)
+        return sha256.hex2("F|{file_sha}|{tree_summary}{line_part}")
     }
-    sha256_hex("M|{function.key}|{tree_summary}{line_part}")
+    sha256.hex2("M|{function.key}|{tree_summary}{line_part}")
 }
 
 // Computes the fail-closed global interface digest covering ALL module types,
@@ -676,16 +600,16 @@ priv jet_cli_inc_fn_body_hash: fn(function: FnBody, src_bytes: [U8]?, debug_info
 // Intentionally excludes `span`/`line` and non-inline function bodies so a
 // body-only edit in one normal function leaves this digest bit-for-bit stable.
 priv jet_cli_inc_pkg_global_iface_sig: fn(
-    checked: JetDriverLoweringInputs,
-    declarations: JetDriverCheckedDeclarations,
-    threads: CompilerThreads,
+    checked: shared4.LoweringInputs,
+    declarations: pipeline.CheckedDeclarations,
+    threads: threads_mod.CompilerThreads,
     debug_info: Bool,
 ) -> String {
     ^sig_lines: [String]{}
     // 1. All type definitions.
     loop td in declarations.type_defs {
         gparams: [loop gp in td.generic_params {
-            bkeys: [loop b in gp.bounds { symbol_table_key(checked.symbols, b) }]
+            bkeys: [loop b in gp.bounds { types.symbol_table_key(checked.symbols, b) }]
             "{gp.name}:{jet_cli_inc_bool_sig(gp.number)}:{bkeys.join("+")}:{gp.constraints.join("&")}"
         }]
         efields: [loop ef in td.enum_fields { jet_cli_inc_field_sig(checked.interner, ef) }]
@@ -718,7 +642,7 @@ priv jet_cli_inc_pkg_global_iface_sig: fn(
             .Alias(target) -> "Al:{jet_cli_inc_type_sig(checked.interner, target)}"
             .UnitFamily(members, base) -> "Uf:{members.join(",")}:{base ?? "-"}"
         }
-        sig_lines.push("T|{td.key}|{td.name}|{jet_cli_inc_bool_sig(td.public)}|{jet_cli_inc_bool_sig(td.package_public)}|{jet_cli_inc_bool_sig(td.linear)}|{jet_cli_inc_bool_sig(td.must_use)}|{jet_cli_inc_bool_sig(td.specified)}|{td.shown}|{td.path}|{jet_cli_inc_struct_layout_sig(td.layout)}|{jet_cli_inc_c_tag_sig(td.c_layout_tag)}|{align_s}|{builtin_s}|{td.boxed_edges.join(",")}|{gparams.join(",")}|{efields.join(";")}|{kind_s}")
+        sig_lines.push("T|{td.key}|{td.name}|{jet_cli_inc_bool_sig(td.public)}|{jet_cli_inc_bool_sig(td.package_public)}|{jet_cli_inc_bool_sig(td.linear)}|{jet_cli_inc_bool_sig(td.must_use)}|{jet_cli_inc_bool_sig(td.specified)}|{td.shown}|{td.path}|{jet_cli_inc_struct_layout_sig(td.layout)}|{jet_cli_inc_c_tag_sig(td.c_layout_tag)}|{td.enum_inline_bytes}|{jet_cli_inc_bool_sig(td.enum_inline_drop)}|{align_s}|{builtin_s}|{td.boxed_edges.join(",")}|{gparams.join(",")}|{efields.join(";")}|{kind_s}")
     }
     // 2. All impl definitions.
     loop im in declarations.impls {
@@ -747,13 +671,13 @@ priv jet_cli_inc_pkg_global_iface_sig: fn(
     loop f in checked.functions {
         params_s: [loop p in f.params { "{jet_cli_inc_access_sig(p.convention)}:{jet_cli_inc_type_sig(checked.interner, p.ty)}" }]
         gparams_s: [loop gp in f.generic_params {
-            bkeys: [loop b in gp.bounds { symbol_table_key(checked.symbols, b) }]
+            bkeys: [loop b in gp.bounds { types.symbol_table_key(checked.symbols, b) }]
             "{gp.name}:{jet_cli_inc_bool_sig(gp.number)}:{bkeys.join("+")}:{gp.constraints.join("&")}"
         }]
         memo_s: if f.memo_bound == .Val(b) { "{b}" } else { "-" }
         sig_lines.push("F|{f.key}|{f.name}|{f.module_name}|{jet_cli_inc_fn_kind_sig(checked.interner, checked.symbols, f.kind)}|({params_s.join(",")})->{jet_cli_inc_type_sig(checked.interner, f.ret)}|{jet_cli_inc_failure_sig(checked.interner, f.failure_carrier)}|g={gparams_s.join(",")}|m={jet_cli_inc_bool_sig(f.is_main)}|c={jet_cli_inc_bool_sig(f.is_cold)}|te={jet_cli_inc_bool_sig(f.toolchain_entry)}|p={jet_cli_inc_bool_sig(f.is_pure)}|mb={memo_s}|mu={jet_cli_inc_bool_sig(f.memo_unbounded)}|rx={jet_cli_inc_bool_sig(f.is_reactive)}|il={jet_cli_inc_bool_sig(f.is_inline)}|ia={jet_cli_inc_bool_sig(f.is_inline_always)}|sc={jet_cli_inc_bool_sig(f.is_scalar)}|ss={jet_cli_inc_bool_sig(f.uses_stack_sentry)}|fb={f.frame_bound}|md={f.max_depth}|si={jet_cli_inc_bool_sig(f.stand_in)}|r={f.role}|es={f.effect_scope}|rv={jet_cli_inc_bool_sig(f.return_view_provenance != None)}|ft={f.fixed_tags.join(",")}|fg={jet_cli_inc_bool_sig(f.foreign != None)}")
         if f.is_inline_always {
-            src_bytes: if ir_source_text(checked.sources, f.source_file) == .Val(t) { Val(t.bytes()) } else { None }
+            src_bytes: if build_mod.source_text2(checked.sources, f.source_file) == .Val(t) { Val(t.bytes()) } else { None }
             inline_lines.push("{f.key}|{jet_cli_inc_fn_body_hash(f, src_bytes, debug_info)}")
         }
     }
@@ -765,11 +689,11 @@ priv jet_cli_inc_pkg_global_iface_sig: fn(
     sig_lines.sort()
     inline_lines.sort()
     const_lines.sort()
-    all_sig_hash: sha256_hex(sig_lines.join("\n"))
-    all_inline_hash: sha256_hex(inline_lines.join("\n"))
-    all_const_hash: sha256_hex(const_lines.join("\n"))
-    scan_hash: sha256_hex(ir_program_body_scan_digest(checked.functions, checked.interner, threads))
-    sha256_hex("S:{all_sig_hash}\nI:{all_inline_hash}\nC:{all_const_hash}\nB:{scan_hash}")
+    all_sig_hash: sha256.hex2(sig_lines.join("\n"))
+    all_inline_hash: sha256.hex2(inline_lines.join("\n"))
+    all_const_hash: sha256.hex2(const_lines.join("\n"))
+    scan_hash: sha256.hex2(build_mod.program_body_scan_digest(checked.functions, checked.interner, threads))
+    sha256.hex2("S:{all_sig_hash}\nI:{all_inline_hash}\nC:{all_const_hash}\nB:{scan_hash}")
 }
 
 // Partitions BOTH dependency packages AND eligible root-package modules into
@@ -777,9 +701,9 @@ priv jet_cli_inc_pkg_global_iface_sig: fn(
 // (such as `jet_cli`) are sharded into up to `JET_INC_CGU_SHARDS` CGUs by
 // stable content-name hash so a 1-line body edit touches only one CGU.
 priv jet_cli_inc_pkg_collect_units: fn(
-    result: JetDriverCompileResult,
-    checked: JetDriverLoweringInputs,
-    declarations: JetDriverCheckedDeclarations,
+    result: shared4.CompileResult,
+    checked: shared4.LoweringInputs,
+    declarations: pipeline.CheckedDeclarations,
 ) -> [JetCLIIncPkgNode] {
     ^pkg_mod_indices: [String:[Int]]{}
     loop (idx, graph_module) in checked.modules {
@@ -830,8 +754,8 @@ priv jet_cli_inc_pkg_collect_units: fn(
                 if gm.source_file != "" {
                     if node.source_files.get(gm.source_file) == None {
                         node.source_files[gm.source_file] = true
-                        if ir_source_text(checked.sources, gm.source_file) == .Val(src_text) {
-                            node.source_hashes.push("{gm.module_name}|{gm.source_file}|{sha256_hex(src_text)}")
+                        if build_mod.source_text2(checked.sources, gm.source_file) == .Val(src_text) {
+                            node.source_hashes.push("{gm.module_name}|{gm.source_file}|{sha256.hex2(src_text)}")
                         } else {
                             node.has_missing_source = true
                         }
@@ -845,7 +769,7 @@ priv jet_cli_inc_pkg_collect_units: fn(
             ^buckets: [[Int]]{}
             loop _ in 0..<JET_INC_CGU_SHARDS { buckets.push([Int]{}) }
             loop item in tagged {
-                shard: jet_cli_inc_cgu_shard(item.tag, JET_INC_CGU_SHARDS)
+                shard: inc_cgu_shard(item.tag, JET_INC_CGU_SHARDS)
                 buckets[shard].push(item.idx)
             }
             loop shard in 0..<JET_INC_CGU_SHARDS {
@@ -867,8 +791,8 @@ priv jet_cli_inc_pkg_collect_units: fn(
                     if gm.source_file != "" {
                         if node.source_files.get(gm.source_file) == None {
                             node.source_files[gm.source_file] = true
-                            if ir_source_text(checked.sources, gm.source_file) == .Val(src_text) {
-                                node.source_hashes.push("{gm.module_name}|{gm.source_file}|{sha256_hex(src_text)}")
+                            if build_mod.source_text2(checked.sources, gm.source_file) == .Val(src_text) {
+                                node.source_hashes.push("{gm.module_name}|{gm.source_file}|{sha256.hex2(src_text)}")
                             } else {
                                 node.has_missing_source = true
                             }
@@ -905,16 +829,16 @@ priv jet_cli_inc_pkg_collect_units: fn(
     units
 }
 
-priv jet_cli_inc_pkg_threads: fn(t: CompilerThreads) -> CompilerThreads {
+priv jet_cli_inc_pkg_threads: fn(t: threads_mod.CompilerThreads) -> threads_mod.CompilerThreads {
     cap: if t.cap == .Val(n) { Val(n) } else { None }
     mem: if t.memory_available == .Val(m) { Val(m) } else { None }
-    CompilerThreads{cap: cap, cores: t.cores, memory_available: mem}
+    threads_mod.CompilerThreads{cap: cap, cores: t.cores, memory_available: mem}
 }
 
-priv jet_cli_inc_pkg_threads_mem: fn(t: CompilerThreads, mem: Int?) -> CompilerThreads {
+priv jet_cli_inc_pkg_threads_mem: fn(t: threads_mod.CompilerThreads, mem: Int?) -> threads_mod.CompilerThreads {
     cap: if t.cap == .Val(n) { Val(n) } else { None }
     owned_mem: if mem == .Val(m) { Val(m) } else { None }
-    CompilerThreads{cap: cap, cores: t.cores, memory_available: owned_mem}
+    threads_mod.CompilerThreads{cap: cap, cores: t.cores, memory_available: owned_mem}
 }
 
 // Verifies every `CallRuntime` symbol in a compiled CGU module is satisfied
@@ -923,15 +847,15 @@ priv jet_cli_inc_pkg_threads_mem: fn(t: CompilerThreads, mem: Int?) -> CompilerT
 // plugins stay verified and linked in the entry unit). Also returns the exact
 // list of external CGU symbols referenced via `CallRuntime`.
 priv jet_cli_inc_pkg_routes_sound_cgu: fn(
-    m: IRModule,
-    runtime: JetCLIRuntimeExports,
+    m: shared3.Module,
+    runtime: shared5.RuntimeExports,
     closure_symbols: [String:Bool],
     all_pre_bound: [String:Bool],
     base_core_syms: [String:Bool],
-    threads: CompilerThreads,
+    threads: threads_mod.CompilerThreads,
 ) -> JetCLIIncPkgRoutesCheck {
     if runtime.failure != None { return JetCLIIncPkgRoutesCheck{ok: false, cgu_imports: [String]{}} }
-    called: ir_opt_runtime_called(m, threads)
+    called: opt_inline.opt_runtime_called(m, threads)
     ^needed_runtime: [String:Bool]{}
     ^cgu_imports: [String]{}
     loop (row, is_called) in called {
@@ -943,13 +867,13 @@ priv jet_cli_inc_pkg_routes_sound_cgu: fn(
         if {
             base_core_syms.get(name) != None -> skip
             all_pre_bound.get(name) != None -> cgu_imports.push("{name}")
-            runtime.core != None && name.starts_with(IR_CORE_FUNCTION_PREFIX) -> skip
+            runtime.core != None && name.starts_with(build_core.CORE_FUNCTION_PREFIX) -> skip
             closure_symbols.get(name) != None -> skip
             else -> needed_runtime[name] = false
         }
     }
     if needed_runtime.len() > 0 {
-        jet_cli_runtime_exports_mark(runtime.exports, ^needed_runtime)
+        shared5.runtime_exports_mark(runtime.exports, ^needed_runtime)
         loop ok in needed_runtime.values() {
             if !ok { return JetCLIIncPkgRoutesCheck{ok: false, cgu_imports: [String]{}} }
         }
@@ -963,7 +887,7 @@ priv jet_cli_inc_pkg_routes_sound_cgu: fn(
 // hashes). Returns false fail-closed on any missing or changed dependency.
 priv jet_cli_inc_pkg_deps_match: fn(
     loaded: JetCLIIncPkgLoaded,
-    checked: JetDriverLoweringInputs,
+    checked: shared4.LoweringInputs,
     fn_index_by_key: [String:Int],
     fn_hash_cache: ^[String:String],
     file_hash_cache: ^[String:String],
@@ -979,7 +903,7 @@ priv jet_cli_inc_pkg_deps_match: fn(
         } else {
             fn_idx: fn_index_by_key.get(fn_key) ?? return false
             f: checked.functions[fn_idx]
-            src_bytes: if ir_source_text(checked.sources, f.source_file) == .Val(t) { Val(t.bytes()) } else { None }
+            src_bytes: if build_mod.source_text2(checked.sources, f.source_file) == .Val(t) { Val(t.bytes()) } else { None }
             computed: jet_cli_inc_fn_body_hash(f, src_bytes, debug_info)
             fn_hash_cache[fn_key] = computed.copy()
             computed
@@ -994,8 +918,8 @@ priv jet_cli_inc_pkg_deps_match: fn(
         got_hash: if file_hash_cache.get(path) == .Val(cached) {
             cached
         } else {
-            text: ir_source_text(checked.sources, path) ?? return false
-            computed: sha256_hex(text)
+            text: build_mod.source_text2(checked.sources, path) ?? return false
+            computed: sha256.hex2(text)
             file_hash_cache[path] = computed.copy()
             computed
         }
@@ -1046,7 +970,7 @@ priv jet_cli_inc_pkg_find_missing: fn(
 // any CGU importing a symbol not defined by any surviving CGU or `runtime.core`
 // is dropped so the entry/residual unit lowers those callees normally and
 // linking can never fail with an undefined CGU symbol. Returns count pruned.
-jet_cli_inc_pkg_prune_unsatisfied: fn(
+inc_pkg_prune_unsatisfied: fn(
     loaded_units: ^[JetCLIIncPkgLoaded?],
     built_units: ^[JetCLIIncPkgBuilt?],
     base_core_syms: [String:Bool],
@@ -1093,7 +1017,7 @@ jet_cli_inc_pkg_prune_unsatisfied: fn(
     pruned
 }
 
-priv jet_cli_inc_pkg_base_core_syms: fn(runtime: JetCLIRuntimeExports) -> [String:Bool] {
+priv jet_cli_inc_pkg_base_core_syms: fn(runtime: shared5.RuntimeExports) -> [String:Bool] {
     ^syms: [String:Bool]{}
     if runtime.core == .Val(image) {
         text: String.from_bytes(image.exports) !! ""
@@ -1110,29 +1034,49 @@ priv jet_cli_inc_pkg_base_core_syms: fn(runtime: JetCLIRuntimeExports) -> [Strin
 // the updated `batch` and optional `JetCLIIncPkgBuilt`. Reclaims `batch.program.interner`
 // cleanly on every exit path.
 priv JetCLIIncPkgCompileOne: struct {
-    batch: IRPackageBatch,
+    batch: build_mod.PackageBatch,
     built: JetCLIIncPkgBuilt?,
+    census: [shared4.Row]{[shared4.Row]{}},
+}
+
+// A missing build asks the host to lower again. An empty module with build
+// failures instead stops the native route and reports one ICE per finding.
+// Keep the original census details in the message: the host labels all
+// build failures as unlowered and has no CGU functions to look up here.
+priv jet_cli_inc_pkg_faults: fn(unit_id: String, census: [shared4.Row]) -> shared5.IncPkgPrepared? {
+    if census.len() == 0 { return None }
+    ^failures: [shared3.Failure]{}
+    loop row in census {
+        failures.push(shared3.Failure{
+            key: "",
+            name: row.function.copy(),
+            message: "{row.pass} {row.rule}: {row.function}: {row.message}",
+            source_file: unit_id.copy(),
+            span: foundation.Span{start: 0, end: 0},
+        })
+    }
+    Val(shared5.IncPkgPrepared{built: Val(shared3.Result2{program: shared3.module_new(), failures: failures.move()})})
 }
 
 priv jet_cli_inc_pkg_compile_one: fn(
-    batch_in: ^^IRPackageBatch,
+    batch_in: ^^build_mod.PackageBatch,
     unit_index: Int,
     unit_key: String,
     node: JetCLIIncPkgNode,
     excluded_symbols: [String:Bool],
-    runtime: JetCLIRuntimeExports,
+    runtime: shared5.RuntimeExports,
     closure_symbols: [String:Bool],
     all_pre_bound: [String:Bool],
     base_core_syms: [String:Bool],
-    checked_companions: [JetDriverCompanion],
-    opt_options: IROptOptions,
+    checked_companions: [expand_source.Companion],
+    opt_options: shared3.Options,
     level: Int,
     debug_info: Bool,
     debug_dir: String,
-    threads: CompilerThreads,
-    x64_inc: IRX64IncrementalConfig,
+    threads: threads_mod.CompilerThreads,
+    x64_inc: incremental_x64.IRX64IncrementalConfig,
 ) -[FS, Env, Time, Exec.Args, State]> JetCLIIncPkgCompileOne {
-    unit: ir_package_batch_build_unit(batch_in, unit_index, node.owned_keys, excluded_symbols, threads, None)
+    unit: build_mod.package_batch_build_unit(batch_in, unit_index, node.owned_keys, excluded_symbols, threads, None)
     ^batch: unit.batch.move()
     if !unit.ok {
         return JetCLIIncPkgCompileOne{batch: batch.move(), built: None}
@@ -1140,48 +1084,48 @@ priv jet_cli_inc_pkg_compile_one: fn(
     ^pkg_mod: unit.module.move()
     routes: jet_cli_inc_pkg_routes_sound_cgu(pkg_mod, runtime, closure_symbols, all_pre_bound, base_core_syms, threads)
     if !routes.ok {
-        ir_program_reclaim_interner(^batch.program, ^pkg_mod, unit.interner_start)
+        build_mod.program_reclaim_interner(^batch.program, ^pkg_mod, unit.interner_start)
         return JetCLIIncPkgCompileOne{batch: batch.move(), built: None}
     }
     if checked_companions.len() > 0 {
-        jet_cli_companions_place(^pkg_mod, checked_companions)
+        shared5.place2(^pkg_mod, checked_companions)
     }
-    ^pkg_census: [JetDriverIceRow]{}
-    opt_threads: jet_cli_inc_pkg_threads_mem(threads, jet_cli_memory_available())
-    jet_cli_native_optimize(^pkg_mod, opt_options, opt_threads, ^pkg_census, None)
+    ^pkg_census: [shared4.Row]{}
+    opt_threads: jet_cli_inc_pkg_threads_mem(threads, shared5.memory_available2())
+    shared5.native_optimize(^pkg_mod, opt_options, opt_threads, ^pkg_census, None)
     if pkg_census.len() > 0 {
-        ir_program_reclaim_interner(^batch.program, ^pkg_mod, unit.interner_start)
-        return JetCLIIncPkgCompileOne{batch: batch.move(), built: None}
+        build_mod.program_reclaim_interner(^batch.program, ^pkg_mod, unit.interner_start)
+        return JetCLIIncPkgCompileOne{batch: batch.move(), built: None, census: pkg_census.move()}
     }
     // Sealed CGUs always use atomic RC updates so they remain sound when linked
     // into multi-threaded executables.
     pkg_mod.single_thread = false
-    pkg_mod.debug_directory = ir_name_of(^pkg_mod, debug_dir)
+    pkg_mod.debug_directory = shared3.name_of(^pkg_mod, debug_dir)
     pkg_mod.debug_level = level
     pkg_mod.fast_o0 = level <= 0 && !opt_options.verify && !opt_options.stress
-    x64_threads: jet_cli_inc_pkg_threads_mem(threads, jet_cli_memory_available())
-    ^compiled: ir_x64_compile_module_incremental(^^pkg_mod, x64_threads, [String]{}, None, x64_inc)
+    x64_threads: jet_cli_inc_pkg_threads_mem(threads, shared5.memory_available2())
+    ^compiled: incremental_x64.x64_compile_module_incremental(^^pkg_mod, x64_threads, [String]{}, None, x64_inc)
     // Emit `.o` via `ir_x64_cgu_object` (`own_sections: true`) BEFORE reclaiming
     // the shared interner so DWARF glue names resolve cleanly, then reclaim
     // `compiled.program.interner` immediately afterward.
-    object: ir_x64_cgu_object(^compiled, unit.exports, unit.data, debug_info)
-    ir_program_reclaim_interner(^batch.program, ^compiled.program, unit.interner_start)
+    object: x64_module.x64_cgu_object(^compiled, unit.exports, unit.data, debug_info)
+    build_mod.program_reclaim_interner(^batch.program, ^compiled.program, unit.interner_start)
     if compiled.errors.len() > 0 || object.errors.len() > 0 || !jet_cli_inc_pkg_is_elf(object.bytes) {
         return JetCLIIncPkgCompileOne{batch: batch.move(), built: None}
     }
     // Compute exact external function/file body hashes from `batch.program`.
     ^dep_fns: [String]{}
     loop fn_key in unit.ext_dep_fn_keys {
-        if ir_function_row(batch.program, fn_key) == .Val(fn_row) {
+        if shared3.function_row2(batch.program, fn_key) == .Val(fn_row) {
             f: batch.program.functions[fn_row]
-            src_bytes: if ir_source_row(batch.program, f.source_file) == .Val(sr) { Val(batch.program.source_bytes[sr].copy()) } else { None }
+            src_bytes: if shared3.source_row2(batch.program, f.source_file) == .Val(sr) { Val(batch.program.source_bytes[sr].copy()) } else { None }
             dep_fns.push("{fn_key}\t{jet_cli_inc_fn_body_hash(f, src_bytes, debug_info)}")
         }
     }
     ^dep_files: [String]{}
     loop path in unit.ext_dep_files {
-        if ir_source_row(batch.program, path) == .Val(sr) {
-            dep_files.push("{path}\t{sha256_hex_bytes(batch.program.source_bytes[sr])}")
+        if shared3.source_row2(batch.program, path) == .Val(sr) {
+            dep_files.push("{path}\t{sha256.hex_bytes(batch.program.source_bytes[sr])}")
         }
     }
     // Deduplicate & sort all external CGU imports (CallRuntime + m.core_cells).
@@ -1206,7 +1150,7 @@ priv jet_cli_inc_pkg_compile_one: fn(
     loop row in unit.rows {
         export_rows.push("{row.symbol}\t{row.key}\t{row.signature}")
         export_symbols.push("{row.symbol}")
-        if row.signature != IR_CORE_DATA {
+        if row.signature != shared3.CORE_DATA {
             bound_symbols.push("{row.symbol}")
         }
     }
@@ -1227,46 +1171,191 @@ priv jet_cli_inc_pkg_compile_one: fn(
     }
 }
 
+#Test("incremental CGU lowering faults stop preparation rather than becoming cache misses") {
+    ^census: [shared4.Row]{}
+    assert(jet_cli_inc_pkg_faults("unit", census) == None)
+    findings: [shared3.Finding]{
+        shared3.Finding{function: "render [f]", key: "f", pass: "ir.build", rule: "own.leak", message: "live owner"},
+        shared3.Finding{function: "-", key: "", pass: "ir.build", rule: "internal", message: "module fault"},
+    }
+    assert(shared5.lowering_faults(findings, ^census))
+    stopped: jet_cli_inc_pkg_faults("unit", census) ?? panic("expected preparation to stop")
+    built: stopped.built ?? panic("missing build would trigger fallback")
+    assert_eq(built.program.functions.len(), 0)
+    assert_eq(built.failures.len(), 2)
+    assert_eq(built.failures[0].source_file, "unit")
+    assert_eq(built.failures[0].message, "ir.build own.leak: render [f]: live owner")
+    assert_eq(built.failures[1].message, "ir.build internal: -: module fault")
+    assert_eq(stopped.extra_bytes.len(), 0)
+}
+
+#Test("incremental package key is deterministic and changes on every input dimension") {
+    k0: inc_pkg_key("cid1", "x86_64-linux-gnu", "dev", 0, true, "/dir", "sig", "package:3:foo:0.1", [String]{"a|f.jet|111", "b|g.jet|222"}, [String]{}, [String]{"dep1"})
+    k0_reordered: inc_pkg_key("cid1", "x86_64-linux-gnu", "dev", 0, true, "/dir", "sig", "package:3:foo:0.1", [String]{"b|g.jet|222", "a|f.jet|111"}, [String]{}, [String]{"dep1"})
+    assert_eq(k0, k0_reordered)
+    assert(k0 != inc_pkg_key("cid2", "x86_64-linux-gnu", "dev", 0, true, "/dir", "sig", "package:3:foo:0.1", [String]{"a|f.jet|111", "b|g.jet|222"}, [String]{}, [String]{"dep1"}))
+    assert(k0 != inc_pkg_key("cid1", "aarch64-linux-gnu", "dev", 0, true, "/dir", "sig", "package:3:foo:0.1", [String]{"a|f.jet|111", "b|g.jet|222"}, [String]{}, [String]{"dep1"}))
+    assert(k0 != inc_pkg_key("cid1", "x86_64-linux-gnu", "release", 0, true, "/dir", "sig", "package:3:foo:0.1", [String]{"a|f.jet|111", "b|g.jet|222"}, [String]{}, [String]{"dep1"}))
+    assert(k0 != inc_pkg_key("cid1", "x86_64-linux-gnu", "dev", 2, true, "/dir", "sig", "package:3:foo:0.1", [String]{"a|f.jet|111", "b|g.jet|222"}, [String]{}, [String]{"dep1"}))
+    assert(k0 != inc_pkg_key("cid1", "x86_64-linux-gnu", "dev", 0, false, "/dir", "sig", "package:3:foo:0.1", [String]{"a|f.jet|111", "b|g.jet|222"}, [String]{}, [String]{"dep1"}))
+    assert(k0 != inc_pkg_key("cid1", "x86_64-linux-gnu", "dev", 0, true, "/dir", "sig", "package:3:foo:0.1", [String]{"a|f.jet|111", "b|g.jet|333"}, [String]{}, [String]{"dep1"}))
+    assert(k0 != inc_pkg_key("cid1", "x86_64-linux-gnu", "dev", 0, true, "/dir", "sig", "package:3:foo:0.1", [String]{"a|f.jet|111", "b|g.jet|222"}, [String]{}, [String]{"dep2"}))
+}
+
+#Test("topological package ordering emits leaves before dependents and omits cycles fail-closed") {
+    ^deps: [String:[String]]{}
+    deps["pkg_c"] = [String]{"pkg_b", "pkg_a"}
+    deps["pkg_b"] = [String]{"pkg_a"}
+    deps["pkg_a"] = [String]{}
+    order: inc_pkg_topo_order([String]{"pkg_c", "pkg_a", "pkg_b"}, deps)
+    assert_eq(order.join(","), "pkg_a,pkg_b,pkg_c")
+
+    ^cyclic: [String:[String]]{}
+    cyclic["p1"] = [String]{"p2"}
+    cyclic["p2"] = [String]{"p1"}
+    cyclic["leaf"] = [String]{}
+    partial: inc_pkg_topo_order([String]{"p1", "p2", "leaf"}, cyclic)
+    assert_eq(partial.join(","), "leaf")
+}
+
+#Test("syms encode/parse validates magic, identity, imports, dep hashes, required deps, and ELF integrity fail-closed") {
+    ^fake_elf: [U8]{U8{127}, U8{69}, U8{76}, U8{70}}
+    loop _ in 0..<60 { fake_elf.push(U8{0}) }
+    sha: sha256.hex_bytes(fake_elf)
+    rows: [shared3.CoreExport]{
+        shared3.CoreExport{symbol: "jet_core_fn_a_11111111", key: "pkg.a.run", signature: "(8/8/Integer)->8/8/Integer"},
+        shared3.CoreExport{symbol: "jet_core_cell_c_22222222", key: "storage:pkg.a.cell", signature: shared3.CORE_DATA},
+    }
+    text: inc_pkg_encode_syms(
+        "k1",
+        "cid1",
+        "package:1:a:0.1#cgu3",
+        fake_elf.len(),
+        sha,
+        [String]{"dep_k"},
+        rows,
+        [String]{"jet_core_fn_b_33333333"},
+        [String]{"pkg.b.gen\tabc123"},
+        [String]{"src/b.jet\tdef456"},
+    )
+    ^active: [String:Bool]{}
+    active["dep_k"] = true
+    hit: inc_pkg_parse_syms(text, "k1", "cid1", "package:1:a:0.1#cgu3", active, fake_elf.slice(0, fake_elf.len())) ?? panic("expected valid syms")
+    assert_eq(hit.export_rows.len(), 2)
+    assert_eq(hit.bound_symbols.len(), 1)
+    assert_eq(hit.bound_symbols[0], "jet_core_fn_a_11111111")
+    assert_eq(hit.imported_symbols.len(), 1)
+    assert_eq(hit.imported_symbols[0], "jet_core_fn_b_33333333")
+    assert_eq(hit.dep_fns.len(), 1)
+    assert_eq(hit.dep_fns[0], "pkg.b.gen\tabc123")
+    assert_eq(hit.dep_files.len(), 1)
+    assert_eq(hit.dep_files[0], "src/b.jet\tdef456")
+    // Missing required dependency fails closed.
+    assert(inc_pkg_parse_syms(text, "k1", "cid1", "package:1:a:0.1#cgu3", [String:Bool]{}, fake_elf.slice(0, fake_elf.len())) == None)
+    // Wrong compiler identity fails closed.
+    assert(inc_pkg_parse_syms(text, "k1", "cid2", "package:1:a:0.1#cgu3", active, fake_elf.slice(0, fake_elf.len())) == None)
+    // Tampered ELF bytes fail closed.
+    ^tampered: fake_elf.slice(0, fake_elf.len())
+    tampered[63] = U8{9}
+    assert(inc_pkg_parse_syms(text, "k1", "cid1", "package:1:a:0.1#cgu3", active, ^^tampered) == None)
+    // Truncated syms (missing END) fails closed.
+    assert(inc_pkg_parse_syms(text.removesuffix("END\n"), "k1", "cid1", "package:1:a:0.1#cgu3", active, fake_elf.slice(0, fake_elf.len())) == None)
+}
+
+#Test("CGU shard assignment is deterministic, bounded, and stable") {
+    s1: inc_cgu_shard("jet_cli.host|Compiler/JetCLI/Source/CLI/Host.jet", JET_INC_CGU_SHARDS)
+    s2: inc_cgu_shard("jet_cli.host|Compiler/JetCLI/Source/CLI/Host.jet", JET_INC_CGU_SHARDS)
+    assert_eq(s1, s2)
+    assert(s1 >= 0 && s1 < JET_INC_CGU_SHARDS)
+}
+
+#Test("unsatisfied CGU import pruning removes cascading missing symbols to a fixed point") {
+    ^loaded: [JetCLIIncPkgLoaded?]{
+        Val(JetCLIIncPkgLoaded{pkg_key: "ka", unit_id: "u0", export_rows: [String]{"sA\ta\t()->void"}, export_symbols: [String]{"sA"}, bound_symbols: [String]{"sA"}, imported_symbols: [String]{"sMissing"}, dep_fns: [String]{}, dep_files: [String]{}, bytes: [U8]{}}),
+        Val(JetCLIIncPkgLoaded{pkg_key: "kb", unit_id: "u1", export_rows: [String]{"sB\tb\t()->void"}, export_symbols: [String]{"sB"}, bound_symbols: [String]{"sB"}, imported_symbols: [String]{"sA"}, dep_fns: [String]{}, dep_files: [String]{}, bytes: [U8]{}}),
+        Val(JetCLIIncPkgLoaded{pkg_key: "kc", unit_id: "u2", export_rows: [String]{"sC\tc\t()->void"}, export_symbols: [String]{"sC"}, bound_symbols: [String]{"sC"}, imported_symbols: [String]{"sCore"}, dep_fns: [String]{}, dep_files: [String]{}, bytes: [U8]{}}),
+    }
+    ^built: [JetCLIIncPkgBuilt?]{None, None, None}
+    ^base_core: [String:Bool]{}
+    base_core["sCore"] = true
+    pruned: inc_pkg_prune_unsatisfied(^loaded, ^built, base_core)
+    assert_eq(pruned, 2)
+    assert(loaded[0] == None)
+    assert(loaded[1] == None)
+    assert(loaded[2] != None)
+}
+
+shared5: module {
+// Result of preparing sealed CGU `.o` objects before lowering the small
+// entry/residual unit. When `built` is Val, one or more cache misses built the
+// shared IRProgram and lowered the entry/residual unit via
+// `ir_build_program_from`; when `built` is None, all eligible CGUs hit on disk
+// (or caching was skipped) and `Host.jet` runs `ir_build_program` with
+// `extra_held_symbols` installed on `checks`.
+IncPkgPrepared: struct {
+    built: shared3.Result2?{None},
+    extra_held_symbols: [String]{[String]{}},
+    bound_symbols: [String]{[String]{}},
+    extra_names: [String]{[String]{}},
+    extra_bytes: [[U8]]{[[U8]]{}},
+    hits: Int{0},
+    misses: Int{0},
+    skipped: Int{0},
+}
+
+// Quick check before foreign/bind planning: whether `checked.modules` has at
+// least one eligible dependency package or a multi-module root package.
+inc_pkg_has_candidates: fn(result: shared4.CompileResult, checked: shared4.LoweringInputs) -> Bool {
+    ^root_modules: 0
+    loop graph_module in checked.modules {
+        pkg_id: graph_module.package_identity
+        if !pkg_id.starts_with("package:") { skip }
+        if pkg_id != result.package_identity { return true }
+        root_modules += 1
+    }
+    result.package_identity.starts_with("package:") && root_modules >= JET_INC_CGU_ROOT_MIN_MODULES
+}
+
 // Prepares sealed split-CGU `.o` objects for an incremental dev/O0 native
 // build. Returns an empty `JetCLIIncPkgPrepared` immediately when incremental
 // mode is OFF, when building at O1/O2/release/hardened, or when any
 // disqualifying build option is active.
-jet_cli_inc_pkg_prepare: fn(
-    result: JetDriverCompileResult,
-    checked: ^JetDriverLoweringInputs,
-    declarations: ^JetDriverCheckedDeclarations,
-    checks: IRChecks,
-    options: BuildOptions,
-    runtime: JetCLIRuntimeExports,
+inc_pkg_prepare: fn(
+    result: shared4.CompileResult,
+    checked: ^shared4.LoweringInputs,
+    declarations: ^pipeline.CheckedDeclarations,
+    checks: shared3.Checks,
+    options: build_options.BuildOptions,
+    runtime: RuntimeExports,
     closure_symbols: [String:Bool],
     file: String,
     root: String,
     entry_source: String,
-) -[FS, Env, Time, Exec.Args, State]> JetCLIIncPkgPrepared {
-    inc_dir: jet_cli_incremental_dir(root)
-    if inc_dir == "" { return JetCLIIncPkgPrepared{} }
-    compiler_id: jet_cli_incremental_compiler_id()
-    if compiler_id == "" || runtime.failure != None { return JetCLIIncPkgPrepared{} }
+) -[FS, Env, Time, Exec.Args, State]> IncPkgPrepared {
+    inc_dir: dir2(root)
+    if inc_dir == "" { return IncPkgPrepared{} }
+    compiler_id: compiler_id2()
+    if compiler_id == "" || runtime.failure != None { return IncPkgPrepared{} }
     if checks.keep || checks.dev_state || checked.deep_checks.len() > 0 || checked.pool_pins.len() > 0 || checks.roots.len() > 0 {
-        return JetCLIIncPkgPrepared{}
+        return IncPkgPrepared{}
     }
-    level: jet_cli_native_level(options)
+    level: native_level(options)
     // Strictly keep O1/O2 codegen and release/hardened builds untouched.
     if level > 0 || checks.release || checks.harden {
-        return JetCLIIncPkgPrepared{}
+        return IncPkgPrepared{}
     }
-    opt_options: jet_cli_opt_options(level, options)
+    opt_options: opt_options2(level, options)
     if opt_options.verify || opt_options.stress || opt_options.dump != "" {
-        return JetCLIIncPkgPrepared{}
+        return IncPkgPrepared{}
     }
     units: jet_cli_inc_pkg_collect_units(result, checked, declarations)
-    if units.len() == 0 { return JetCLIIncPkgPrepared{} }
+    if units.len() == 0 { return IncPkgPrepared{} }
 
     threads: jet_cli_inc_pkg_threads(result.compiler_threads)
-    target: if options.target_machine != "" { "{options.target_machine}" } else { jet_cli_host_triple(inc_pkg_sys.arch(), inc_pkg_sys.name()) }
-    debug_info: build_options_value(options, "debug_info") != "false"
-    debug_dir: jet_cli_debug_directory(file, entry_source, inc_pkg_files.cwd() !! "")
-    bt: build_options_value(options, "backtrace")
+    target: if options.target_machine != "" { "{options.target_machine}" } else { host_triple(inc_pkg_sys.arch(), inc_pkg_sys.name()) }
+    debug_info: build_options.options_value(options, "debug_info") != "false"
+    debug_dir: debug_directory(file, entry_source, inc_pkg_files.cwd() !! "")
+    bt: build_options.options_value(options, "backtrace")
     with_core_flag: if runtime.core != None { "1" } else { "0" }
     unchk_flag: if checks.unchecked { "1" } else { "0" }
     chkalloc_flag: if checks.checked_alloc { "1" } else { "0" }
@@ -1276,7 +1365,7 @@ jet_cli_inc_pkg_prepare: fn(
     small_flag: if opt_options.small { "1" } else { "0" }
     comp_sig: if checked.companions.len() > 0 {
         cparts: [loop c in checked.companions { "{c.path}:{c.text.len()}" }]
-        sha256_hex(cparts.join("\n"))
+        sha256.hex2(cparts.join("\n"))
     } else { "0" }
     global_iface_sig: jet_cli_inc_pkg_global_iface_sig(checked, declarations, threads, debug_info)
     codegen_sig: "bt={bt}|u={unchk_flag}|ca={chkalloc_flag}|z={zones_flag}|r={rel_flag}|h={hard_flag}|sm={small_flag}|ti={checks.type_info}|rk={runtime.key}|wc={with_core_flag}|cp={comp_sig}|od={opt_options.disabled.join(",")}|gi={global_iface_sig}"
@@ -1289,7 +1378,7 @@ jet_cli_inc_pkg_prepare: fn(
             unit_eligible.push(false)
             unit_keys.push("")
         } else {
-            key: jet_cli_inc_pkg_key(
+            key: inc_pkg_key(
                 compiler_id,
                 target,
                 options.profile,
@@ -1348,7 +1437,7 @@ jet_cli_inc_pkg_prepare: fn(
     base_core_syms: jet_cli_inc_pkg_base_core_syms(runtime)
     trace_sink: result.trace_sink
     if missed_indices.len() == 0 {
-        pruned: jet_cli_inc_pkg_prune_unsatisfied(^loaded_units, ^built_units, base_core_syms)
+        pruned: inc_pkg_prune_unsatisfied(^loaded_units, ^built_units, base_core_syms)
         if pruned == 0 {
             ^active_held_rows: [String]{}
             ^bound_symbols: [String]{}
@@ -1366,7 +1455,7 @@ jet_cli_inc_pkg_prepare: fn(
                 sink.progress("counters.inc.pkg.hits", hits, -1)
                 sink.progress("counters.inc.pkg.misses", 0, -1)
             }
-            return JetCLIIncPkgPrepared{
+            return IncPkgPrepared{
                 built: None,
                 extra_held_symbols: active_held_rows.move(),
                 bound_symbols: bound_symbols.move(),
@@ -1395,22 +1484,22 @@ jet_cli_inc_pkg_prepare: fn(
     // `ir_lineage_facts` + cross-CGU symbol pre-registration ONCE, lower all
     // missed CGUs, verify `NEEDED ⊆ DEFINED`, persist valid CGUs, and lower
     // the small entry/residual unit on the final wave.
-    x64_inc: jet_cli_x64_incremental(root, options)
-    empty_syms: symbol_table()
-    empty_interner: interner_empty()
-    empty_sources: IRSourceTexts{}
-    owned_functions: compiler_take_rows<FnBody>(^checked.functions)
-    owned_type_defs: compiler_take_rows<TTypeDef>(^declarations.type_defs)
-    owned_impls: compiler_take_rows<TImplDef>(^declarations.impls)
-    owned_constants: compiler_take_rows<TConstantDef>(^declarations.constants)
-    owned_foreign: compiler_take_rows<SemaCheckedForeignFunction>(^declarations.foreign)
+    x64_inc: x64_incremental(root, options)
+    empty_syms: types.symbol_table()
+    empty_interner: type_i_ds.interner_empty()
+    empty_sources: shared3.SourceTexts{}
+    owned_functions: foundation.compiler_take_rows<foundation.FnBody>(^checked.functions)
+    owned_type_defs: foundation.compiler_take_rows<foundation.TTypeDef>(^declarations.type_defs)
+    owned_impls: foundation.compiler_take_rows<foundation.TImplDef>(^declarations.impls)
+    owned_constants: foundation.compiler_take_rows<foundation.TConstantDef>(^declarations.constants)
+    owned_foreign: foundation.compiler_take_rows<shared3_mod.ForeignFunction>(^declarations.foreign)
     owned_symbols: checked.symbols.move()
     checked.symbols = empty_syms
     owned_interner: checked.interner.move()
     checked.interner = empty_interner
     owned_sources: checked.sources.move()
     checked.sources = empty_sources
-    shared_program: ir_program_for_packages(
+    shared_program: build_mod.program_for_packages(
         ^^owned_functions,
         checked.decls,
         ^^owned_symbols,
@@ -1423,7 +1512,7 @@ jet_cli_inc_pkg_prepare: fn(
         threads,
     )
 
-    ^unit_specs: [IRPackageUnitSpec]{}
+    ^unit_specs: [build_mod.PackageUnitSpec]{}
     ^hit_rows: [[String]]{}
     loop u in 0..<units.len() {
         ^mc: [U32:Bool]{}
@@ -1432,7 +1521,7 @@ jet_cli_inc_pkg_prepare: fn(
         loop (sf, _) in units[u].source_files { sc[sf] = true }
         ^oc: [String:Bool]{}
         loop (ok, _) in units[u].owned_keys { oc[ok] = true }
-        unit_specs.push(IRPackageUnitSpec{modules: mc.move(), source_files: sc.move(), owned_keys: oc.move()})
+        unit_specs.push(build_mod.PackageUnitSpec{modules: mc.move(), source_files: sc.move(), owned_keys: oc.move()})
         if loaded_units[u] == .Val(hit) {
             hit_rows.push([loop r in hit.export_rows { "{r}" }])
         } else {
@@ -1440,19 +1529,19 @@ jet_cli_inc_pkg_prepare: fn(
         }
     }
 
-    ^batch: ir_package_batch_prepare(^^shared_program, unit_specs, hit_rows, checked.entry_key ?? "", checks)
+    ^batch: build_mod.package_batch_prepare(^^shared_program, unit_specs, hit_rows, checked.entry_key ?? "", checks)
     if !batch.ok {
         // Pools or reactive layout detected: fail-closed bypass of split-CGU
         // caching, building the whole program normally from the shared IRProgram.
-        final_prog: ir_package_batch_finish(^^batch)
+        final_prog: build_mod.package_batch_finish(^^batch)
         if trace_sink == .Val(sink) {
             sink.progress("counters.inc.pkg.hits", 0, -1)
             sink.progress("counters.inc.pkg.misses", 0, -1)
             sink.begin("ir.build", "", -1, -1)
         }
-        built: ir_build_program_from(^^final_prog, checked.entry_key ?? "", checks, threads, trace_sink)
+        built: build_mod.program_from(^^final_prog, checked.entry_key ?? "", checks, threads, trace_sink)
         if trace_sink == .Val(sink) { sink.end("ir.build", built.program.functions.len()) }
-        return JetCLIIncPkgPrepared{built: Val(built)}
+        return IncPkgPrepared{built: Val(built)}
     }
 
     ^all_pre_bound: [String:Bool]{}
@@ -1480,6 +1569,7 @@ jet_cli_inc_pkg_prepare: fn(
             x64_inc,
         )
         batch = step.batch.move()
+        if jet_cli_inc_pkg_faults(units[u].identity, step.census) == .Val(stopped) { return stopped }
         if step.built.move() == .Val(made) {
             built_units[u] = Val(made)
         } else {
@@ -1524,10 +1614,11 @@ jet_cli_inc_pkg_prepare: fn(
                 x64_inc,
             )
             batch = step.batch.move()
+            if jet_cli_inc_pkg_faults(units[u].identity, step.census) == .Val(stopped) { return stopped }
             built_units[u] = step.built.move()
         }
     }
-    _: jet_cli_inc_pkg_prune_unsatisfied(^loaded_units, ^built_units, base_core_syms)
+    _: inc_pkg_prune_unsatisfied(^loaded_units, ^built_units, base_core_syms)
 
     // Persist every surviving newly built CGU atomically and assemble all
     // active CGU exports and object buffers for `ir_build_program_from` and
@@ -1573,14 +1664,14 @@ jet_cli_inc_pkg_prepare: fn(
     // Build the small entry/residual unit from the shared IRProgram with all
     // surviving CGUs held (`release_program: true` drops checked ASTs in
     // parallel during the final wave merge).
-    final_program: ir_package_batch_finish(^^batch)
+    final_program: build_mod.package_batch_finish(^^batch)
     ^final_checks: checks
     final_checks.extra_held_symbols = active_held_rows.move()
     if trace_sink == .Val(sink) { sink.begin("ir.build", "", -1, -1) }
-    built: ir_build_program_from(^^final_program, checked.entry_key ?? "", final_checks, threads, trace_sink)
+    built: build_mod.program_from(^^final_program, checked.entry_key ?? "", final_checks, threads, trace_sink)
     if trace_sink == .Val(sink) { sink.end("ir.build", built.program.functions.len()) }
 
-    JetCLIIncPkgPrepared{
+    IncPkgPrepared{
         built: Val(built),
         extra_held_symbols: [String]{},
         bound_symbols: bound_symbols.move(),
@@ -1591,99 +1682,4 @@ jet_cli_inc_pkg_prepare: fn(
         skipped: skipped,
     }
 }
-
-#Test("incremental package key is deterministic and changes on every input dimension") {
-    k0: jet_cli_inc_pkg_key("cid1", "x86_64-linux-gnu", "dev", 0, true, "/dir", "sig", "package:3:foo:0.1", [String]{"a|f.jet|111", "b|g.jet|222"}, [String]{}, [String]{"dep1"})
-    k0_reordered: jet_cli_inc_pkg_key("cid1", "x86_64-linux-gnu", "dev", 0, true, "/dir", "sig", "package:3:foo:0.1", [String]{"b|g.jet|222", "a|f.jet|111"}, [String]{}, [String]{"dep1"})
-    assert_eq(k0, k0_reordered)
-    assert(k0 != jet_cli_inc_pkg_key("cid2", "x86_64-linux-gnu", "dev", 0, true, "/dir", "sig", "package:3:foo:0.1", [String]{"a|f.jet|111", "b|g.jet|222"}, [String]{}, [String]{"dep1"}))
-    assert(k0 != jet_cli_inc_pkg_key("cid1", "aarch64-linux-gnu", "dev", 0, true, "/dir", "sig", "package:3:foo:0.1", [String]{"a|f.jet|111", "b|g.jet|222"}, [String]{}, [String]{"dep1"}))
-    assert(k0 != jet_cli_inc_pkg_key("cid1", "x86_64-linux-gnu", "release", 0, true, "/dir", "sig", "package:3:foo:0.1", [String]{"a|f.jet|111", "b|g.jet|222"}, [String]{}, [String]{"dep1"}))
-    assert(k0 != jet_cli_inc_pkg_key("cid1", "x86_64-linux-gnu", "dev", 2, true, "/dir", "sig", "package:3:foo:0.1", [String]{"a|f.jet|111", "b|g.jet|222"}, [String]{}, [String]{"dep1"}))
-    assert(k0 != jet_cli_inc_pkg_key("cid1", "x86_64-linux-gnu", "dev", 0, false, "/dir", "sig", "package:3:foo:0.1", [String]{"a|f.jet|111", "b|g.jet|222"}, [String]{}, [String]{"dep1"}))
-    assert(k0 != jet_cli_inc_pkg_key("cid1", "x86_64-linux-gnu", "dev", 0, true, "/dir", "sig", "package:3:foo:0.1", [String]{"a|f.jet|111", "b|g.jet|333"}, [String]{}, [String]{"dep1"}))
-    assert(k0 != jet_cli_inc_pkg_key("cid1", "x86_64-linux-gnu", "dev", 0, true, "/dir", "sig", "package:3:foo:0.1", [String]{"a|f.jet|111", "b|g.jet|222"}, [String]{}, [String]{"dep2"}))
-}
-
-#Test("topological package ordering emits leaves before dependents and omits cycles fail-closed") {
-    ^deps: [String:[String]]{}
-    deps["pkg_c"] = [String]{"pkg_b", "pkg_a"}
-    deps["pkg_b"] = [String]{"pkg_a"}
-    deps["pkg_a"] = [String]{}
-    order: jet_cli_inc_pkg_topo_order([String]{"pkg_c", "pkg_a", "pkg_b"}, deps)
-    assert_eq(order.join(","), "pkg_a,pkg_b,pkg_c")
-
-    ^cyclic: [String:[String]]{}
-    cyclic["p1"] = [String]{"p2"}
-    cyclic["p2"] = [String]{"p1"}
-    cyclic["leaf"] = [String]{}
-    partial: jet_cli_inc_pkg_topo_order([String]{"p1", "p2", "leaf"}, cyclic)
-    assert_eq(partial.join(","), "leaf")
-}
-
-#Test("syms encode/parse validates magic, identity, imports, dep hashes, required deps, and ELF integrity fail-closed") {
-    ^fake_elf: [U8]{U8{127}, U8{69}, U8{76}, U8{70}}
-    loop _ in 0..<60 { fake_elf.push(U8{0}) }
-    sha: sha256_hex_bytes(fake_elf)
-    rows: [IRCoreExport]{
-        IRCoreExport{symbol: "jet_core_fn_a_11111111", key: "pkg.a.run", signature: "(8/8/Integer)->8/8/Integer"},
-        IRCoreExport{symbol: "jet_core_cell_c_22222222", key: "storage:pkg.a.cell", signature: IR_CORE_DATA},
-    }
-    text: jet_cli_inc_pkg_encode_syms(
-        "k1",
-        "cid1",
-        "package:1:a:0.1#cgu3",
-        fake_elf.len(),
-        sha,
-        [String]{"dep_k"},
-        rows,
-        [String]{"jet_core_fn_b_33333333"},
-        [String]{"pkg.b.gen\tabc123"},
-        [String]{"src/b.jet\tdef456"},
-    )
-    ^active: [String:Bool]{}
-    active["dep_k"] = true
-    hit: jet_cli_inc_pkg_parse_syms(text, "k1", "cid1", "package:1:a:0.1#cgu3", active, fake_elf.slice(0, fake_elf.len())) ?? panic("expected valid syms")
-    assert_eq(hit.export_rows.len(), 2)
-    assert_eq(hit.bound_symbols.len(), 1)
-    assert_eq(hit.bound_symbols[0], "jet_core_fn_a_11111111")
-    assert_eq(hit.imported_symbols.len(), 1)
-    assert_eq(hit.imported_symbols[0], "jet_core_fn_b_33333333")
-    assert_eq(hit.dep_fns.len(), 1)
-    assert_eq(hit.dep_fns[0], "pkg.b.gen\tabc123")
-    assert_eq(hit.dep_files.len(), 1)
-    assert_eq(hit.dep_files[0], "src/b.jet\tdef456")
-    // Missing required dependency fails closed.
-    assert(jet_cli_inc_pkg_parse_syms(text, "k1", "cid1", "package:1:a:0.1#cgu3", [String:Bool]{}, fake_elf.slice(0, fake_elf.len())) == None)
-    // Wrong compiler identity fails closed.
-    assert(jet_cli_inc_pkg_parse_syms(text, "k1", "cid2", "package:1:a:0.1#cgu3", active, fake_elf.slice(0, fake_elf.len())) == None)
-    // Tampered ELF bytes fail closed.
-    ^tampered: fake_elf.slice(0, fake_elf.len())
-    tampered[63] = U8{9}
-    assert(jet_cli_inc_pkg_parse_syms(text, "k1", "cid1", "package:1:a:0.1#cgu3", active, ^^tampered) == None)
-    // Truncated syms (missing END) fails closed.
-    assert(jet_cli_inc_pkg_parse_syms(text.removesuffix("END\n"), "k1", "cid1", "package:1:a:0.1#cgu3", active, fake_elf.slice(0, fake_elf.len())) == None)
-}
-
-#Test("CGU shard assignment is deterministic, bounded, and stable") {
-    s1: jet_cli_inc_cgu_shard("jet_cli.host|Compiler/JetCLI/Source/CLI/Host.jet", JET_INC_CGU_SHARDS)
-    s2: jet_cli_inc_cgu_shard("jet_cli.host|Compiler/JetCLI/Source/CLI/Host.jet", JET_INC_CGU_SHARDS)
-    assert_eq(s1, s2)
-    assert(s1 >= 0 && s1 < JET_INC_CGU_SHARDS)
-}
-
-#Test("unsatisfied CGU import pruning removes cascading missing symbols to a fixed point") {
-    ^loaded: [JetCLIIncPkgLoaded?]{
-        Val(JetCLIIncPkgLoaded{pkg_key: "ka", unit_id: "u0", export_rows: [String]{"sA\ta\t()->void"}, export_symbols: [String]{"sA"}, bound_symbols: [String]{"sA"}, imported_symbols: [String]{"sMissing"}, dep_fns: [String]{}, dep_files: [String]{}, bytes: [U8]{}}),
-        Val(JetCLIIncPkgLoaded{pkg_key: "kb", unit_id: "u1", export_rows: [String]{"sB\tb\t()->void"}, export_symbols: [String]{"sB"}, bound_symbols: [String]{"sB"}, imported_symbols: [String]{"sA"}, dep_fns: [String]{}, dep_files: [String]{}, bytes: [U8]{}}),
-        Val(JetCLIIncPkgLoaded{pkg_key: "kc", unit_id: "u2", export_rows: [String]{"sC\tc\t()->void"}, export_symbols: [String]{"sC"}, bound_symbols: [String]{"sC"}, imported_symbols: [String]{"sCore"}, dep_fns: [String]{}, dep_files: [String]{}, bytes: [U8]{}}),
-    }
-    ^built: [JetCLIIncPkgBuilt?]{None, None, None}
-    ^base_core: [String:Bool]{}
-    base_core["sCore"] = true
-    pruned: jet_cli_inc_pkg_prune_unsatisfied(^loaded, ^built, base_core)
-    assert_eq(pruned, 2)
-    assert(loaded[0] == None)
-    assert(loaded[1] == None)
-    assert(loaded[2] != None)
 }

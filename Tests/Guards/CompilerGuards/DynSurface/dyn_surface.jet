@@ -3,11 +3,12 @@
 // historical line. Identifiers come from the Jet lexer, never a text search.
 use {
     dyn_surface_files: core.files
-    jet_lexer.[lex, Token, TokenTables, TOKEN_IDENT, STRING_PART_INTERPOLATION, token_decoded]
-    guards.[guards_enter_root]
+    terminators: jet_lexer.terminators
+    repo_root: guards.repo_root
 }
+use lexer: jet_lexer.shared
 
-DYN_SURFACE_PATHS: [String]{
+PATHS: [String]{
     "Docs/Spec/syntax-decisions.md",
     "Docs/Spec/encoding-decisions.md",
     "Docs/Spec/Reference/core-library.md",
@@ -17,38 +18,38 @@ DYN_SURFACE_PATHS: [String]{
     "Examples/Data/EncodingBaseExpert/run.jet",
 }
 
-DYN_SURFACE_HISTORICAL_LABELS: [String]{"retired `Data`", "old `Data`", "former `Data`", "historical `Data`", "pre-`Dyn`", "edition 2026"}
+HISTORICAL_LABELS: [String]{"retired `Data`", "old `Data`", "former `Data`", "historical `Data`", "pre-`Dyn`", "edition 2026"}
 
-DynSurfaceLine: struct {
+SurfaceLine: struct {
     line: Int,
     text: String,
 }
 
-DynSurfaceFence: struct {
+SurfaceFence: struct {
     marker: Int,
     width: Int,
     rest: String,
 }
 
-dyn_surface_slice: fn(bytes: [U8], start: Int, end: Int) -> String {
+surface_slice: fn(bytes: [U8], start: Int, end: Int) -> String {
     String.from_bytes((bytes[start..<end]).copy()) !! panic("fence and backtick runs split UTF-8 at ASCII bytes")
 }
 
 // A segment of a file path (`Core/Data/Plot.jet`) lexes as an identifier too;
 // an identifier touching `/` names a directory or file, never the type.
-dyn_surface_path_segment: fn(bytes: [U8], start: Int, end: Int) -> Bool {
+path_segment: fn(bytes: [U8], start: Int, end: Int) -> Bool {
     (start > 0 && Int{bytes[start - 1]} == 47) || (end < bytes.len() && Int{bytes[end]} == 47)
 }
 
-dyn_surface_collect: fn(bytes: [U8], tables: TokenTables, tokens: [Token], identifier: String, offsets: ^[Int]) {
+collect: fn(bytes: [U8], tables: lexer.TokenTables, tokens: [lexer.Token], identifier: String, offsets: ^[Int]) {
     loop token in tokens {
-        if token.kind == TOKEN_IDENT && token_decoded(tables, token) == identifier && !dyn_surface_path_segment(bytes, token.span.start, token.span.end) {
+        if token.kind == lexer.TOKEN_IDENT && lexer.token_decoded(tables, token) == identifier && !path_segment(bytes, token.span.start, token.span.end) {
             offsets.push(token.span.start)
         }
         if token.literal < 0 { skip }
         loop part in tables.literals[token.literal].string_parts {
-            if part.kind == STRING_PART_INTERPOLATION {
-                dyn_surface_collect(bytes, tables, part.tokens, identifier, ^offsets)
+            if part.kind == lexer.STRING_PART_INTERPOLATION {
+                collect(bytes, tables, part.tokens, identifier, ^offsets)
             }
         }
     }
@@ -56,15 +57,15 @@ dyn_surface_collect: fn(bytes: [U8], tables: TokenTables, tokens: [Token], ident
 
 // Byte offsets of `identifier` written as source identifiers, interpolations
 // included; comments and string text never count.
-dyn_surface_source_offsets: fn(source: String, identifier: String) -> [Int] {
+source_offsets: fn(source: String, identifier: String) -> [Int] {
     bytes: source.bytes()
-    lexed: lex(source.bytes())
+    lexed: terminators.lex(source.bytes())
     ^offsets: [Int]{}
-    dyn_surface_collect(bytes, lexed.tables, lexed.tokens, identifier, ^offsets)
+    collect(bytes, lexed.tables, lexed.tokens, identifier, ^offsets)
     offsets
 }
 
-dyn_surface_line_of: fn(source: String, offset: Int) -> Int {
+surface_line_of: fn(source: String, offset: Int) -> Int {
     bytes: source.bytes()
     ^line: 1
     loop index in 0..<offset {
@@ -73,7 +74,7 @@ dyn_surface_line_of: fn(source: String, offset: Int) -> Int {
     line
 }
 
-dyn_surface_fence: fn(line: String) -> DynSurfaceFence? {
+fence2: fn(line: String) -> SurfaceFence? {
     bytes: line.bytes()
     ^at: 0
     loop at < bytes.len() && (Int{bytes[at]} == 32 || Int{bytes[at]} == 9) { at += 1 }
@@ -83,10 +84,10 @@ dyn_surface_fence: fn(line: String) -> DynSurfaceFence? {
     ^end: at
     loop end < bytes.len() && (Int{bytes[end]}) == marker { end += 1 }
     if end - at < 3 { return None }
-    Val(DynSurfaceFence{marker: marker, width: end - at, rest: dyn_surface_slice(bytes, end, bytes.len())})
+    Val(SurfaceFence{marker: marker, width: end - at, rest: surface_slice(bytes, end, bytes.len())})
 }
 
-dyn_surface_inline_code_has: fn(line: String, identifier: String) -> Bool {
+inline_code_has: fn(line: String, identifier: String) -> Bool {
     bytes: line.bytes()
     ^at: 0
     loop at < bytes.len() {
@@ -107,7 +108,7 @@ dyn_surface_inline_code_has: fn(line: String, identifier: String) -> Bool {
             ^run: 0
             loop close + run < bytes.len() && (Int{bytes[close + run]}) == 96 { run += 1 }
             if run == delimiter {
-                if dyn_surface_source_offsets(dyn_surface_slice(bytes, content_start, close), identifier).len() > 0 {
+                if source_offsets(surface_slice(bytes, content_start, close), identifier).len() > 0 {
                     return true
                 }
                 at = close + run
@@ -121,29 +122,29 @@ dyn_surface_inline_code_has: fn(line: String, identifier: String) -> Bool {
     false
 }
 
-dyn_surface_fence_lines: fn(source: String, start_line: Int, source_lines: [String], identifier: String, out: ^[DynSurfaceLine]) {
-    loop offset in dyn_surface_source_offsets(source, identifier) {
-        line_no: start_line + dyn_surface_line_of(source, offset) - 1
+surface_fence_lines: fn(source: String, start_line: Int, source_lines: [String], identifier: String, out: ^[SurfaceLine]) {
+    loop offset in source_offsets(source, identifier) {
+        line_no: start_line + surface_line_of(source, offset) - 1
         ^seen: false
         loop existing in out {
             if existing.line == line_no { seen = true }
         }
-        if !seen { out.push(DynSurfaceLine{line: line_no, text: source_lines[line_no - 1].copy()}) }
+        if !seen { out.push(SurfaceLine{line: line_no, text: source_lines[line_no - 1].copy()}) }
     }
 }
 
 // Lines of a Markdown document that write `identifier` as source: inside an
 // inline code span or a fenced block. An unclosed fence runs to the end.
-dyn_surface_markdown_lines: fn(text: String, identifier: String) -> [DynSurfaceLine] {
+surface_markdown_lines: fn(text: String, identifier: String) -> [SurfaceLine] {
     source_lines: text.lines()
-    ^out: [DynSurfaceLine]{}
+    ^out: [SurfaceLine]{}
     ^open: false
     ^open_marker: 0
     ^open_width: 0
     ^start_line: 0
     ^fenced: [String]{}
     loop (index, line) in source_lines {
-        fence: dyn_surface_fence(line)
+        fence: fence2(line)
         if open {
             closes: if fence == {
                 .Val(found) -> found.marker == open_marker && found.width >= open_width && found.rest.trim().is_empty()
@@ -153,7 +154,7 @@ dyn_surface_markdown_lines: fn(text: String, identifier: String) -> [DynSurfaceL
                 fenced.push(line)
                 skip
             }
-            dyn_surface_fence_lines("{fenced.join("\n")}\n", start_line, source_lines, identifier, ^out)
+            surface_fence_lines("{fenced.join("\n")}\n", start_line, source_lines, identifier, ^out)
             open = false
             skip
         }
@@ -165,45 +166,45 @@ dyn_surface_markdown_lines: fn(text: String, identifier: String) -> [DynSurfaceL
             fenced = [String]{}
             skip
         }
-        if dyn_surface_inline_code_has(line, identifier) {
-            out.push(DynSurfaceLine{line: index + 1, text: line})
+        if inline_code_has(line, identifier) {
+            out.push(SurfaceLine{line: index + 1, text: line})
         }
     }
     if open {
-        dyn_surface_fence_lines("{fenced.join("\n")}\n", start_line, source_lines, identifier, ^out)
+        surface_fence_lines("{fenced.join("\n")}\n", start_line, source_lines, identifier, ^out)
     }
     out
 }
 
-dyn_surface_line_numbers: fn(lines: [DynSurfaceLine]) -> [Int] {
+line_numbers: fn(lines: [SurfaceLine]) -> [Int] {
     ^numbers: [Int]{}
     loop line in lines { numbers.push(line.line) }
     numbers
 }
 
-dyn_surface_historical: fn(line: String) -> Bool {
-    loop label in DYN_SURFACE_HISTORICAL_LABELS {
+historical: fn(line: String) -> Bool {
+    loop label in HISTORICAL_LABELS {
         if line.contains(label) { return true }
     }
     false
 }
 
 #Test("dynamic_encoding_surface_uses_dyn_name") {
-    guards_enter_root()
+    repo_root.guards_enter_root()
     ^failures: [String]{}
-    loop path in DYN_SURFACE_PATHS {
+    loop path in PATHS {
         text: dyn_surface_files.read(path) !! panic("cannot read Dyn inventory surface {path}")
         if path.ends_with(".md") {
-            loop found in dyn_surface_markdown_lines(text, "Data") {
-                if !dyn_surface_historical(found.text) {
+            loop found in surface_markdown_lines(text, "Data") {
+                if !historical(found.text) {
                     failures.push("{path}:{found.line}: {found.text.trim()}")
                 }
             }
             skip
         }
         lines: text.lines()
-        loop offset in dyn_surface_source_offsets(text, "Data") {
-            line_no: dyn_surface_line_of(text, offset)
+        loop offset in source_offsets(text, "Data") {
+            line_no: surface_line_of(text, offset)
             failures.push("{path}:{line_no}: {lines[line_no - 1].trim()}")
         }
     }
@@ -211,25 +212,25 @@ dyn_surface_historical: fn(line: String) -> Bool {
 }
 
 #Test("dyn_name_check_distinguishes_prose_and_type_names") {
-    guards_enter_root()
+    repo_root.guards_enter_root()
     lawful_rows: [String]{"| `conn.send_text(text)` | Data frames; client frames are masked |", "| Data ownership | Official UCD inputs are checked in. |"}
     loop lawful in lawful_rows {
-        assert(dyn_surface_markdown_lines(lawful, "Data").is_empty(), lawful)
+        assert(surface_markdown_lines(lawful, "Data").is_empty(), lawful)
     }
     prohibited_spans: [String]{"`Data.Object`", "`[Data]`", "`Data?`"}
     loop prohibited in prohibited_spans {
-        assert_eq(dyn_surface_markdown_lines(prohibited, "Data").len(), 1)
+        assert_eq(surface_markdown_lines(prohibited, "Data").len(), 1)
     }
-    assert_eq(dyn_surface_line_numbers(dyn_surface_markdown_lines("~~~jet\nvalue: Data\n~~~", "Data")), [Int]{2})
+    assert_eq(line_numbers(surface_markdown_lines("~~~jet\nvalue: Data\n~~~", "Data")), [Int]{2})
     // A shorter inner fence line does not close the block. Jet lexes a backtick
     // run as raw text, so the width rule is pinned with tilde fences.
-    assert_eq(dyn_surface_line_numbers(dyn_surface_markdown_lines("~~~~jet\nvalue: Data\n~~~\nother: Data\n~~~~", "Data")), [Int]{2, 4})
-    assert(dyn_surface_markdown_lines("[`Core/Data/Plot.jet`](../Core/Data/Plot.jet) and `Compiler/JetFoundation/Data/Syntax/`", "Data").is_empty())
+    assert_eq(line_numbers(surface_markdown_lines("~~~~jet\nvalue: Data\n~~~\nother: Data\n~~~~", "Data")), [Int]{2, 4})
+    assert(surface_markdown_lines("[`Core/Data/Plot.jet`](../Core/Data/Plot.jet) and `Compiler/JetFoundation/Data/Syntax/`", "Data").is_empty())
     multiline: "```jet\n/*\nData in a comment\n*/\ntext: \"\"\"\nData in text\n\"\"\"\nvalue: Data\n```"
-    assert_eq(dyn_surface_line_numbers(dyn_surface_markdown_lines(multiline, "Data")), [Int]{8})
-    assert_eq(dyn_surface_line_numbers(dyn_surface_markdown_lines("```jet\nvalue: Data", "Data")), [Int]{2})
-    assert(dyn_surface_source_offsets("// Data is retired\ntext: \"Data\"\n/* Data */\nvalue: Dyn", "Data").is_empty())
-    assert_eq(dyn_surface_source_offsets("value: Data", "Data").len(), 1)
-    assert(dyn_surface_source_offsets("text: \"{{{{Data}}}}\"", "Data").is_empty())
-    assert_eq(dyn_surface_source_offsets("text: \"{{Data.of(1)}}\"", "Data").len(), 1)
+    assert_eq(line_numbers(surface_markdown_lines(multiline, "Data")), [Int]{8})
+    assert_eq(line_numbers(surface_markdown_lines("```jet\nvalue: Data", "Data")), [Int]{2})
+    assert(source_offsets("// Data is retired\ntext: \"Data\"\n/* Data */\nvalue: Dyn", "Data").is_empty())
+    assert_eq(source_offsets("value: Data", "Data").len(), 1)
+    assert(source_offsets("text: \"{{{{Data}}}}\"", "Data").is_empty())
+    assert_eq(source_offsets("text: \"{{Data.of(1)}}\"", "Data").len(), 1)
 }

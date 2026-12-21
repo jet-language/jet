@@ -3,57 +3,50 @@
 use {
     math: core.math
     json: core.encoding.json
-    jet_foundation.[
-        ComparisonIdentity,
-        ComparisonObservation,
-        ComparisonSample,
-        ComparisonStatus,
-        ObservationRelation,
-        observation_relation_as_str,
-        testing_compare_samples_with_discarded,
-    ]
+    testing_comparison: jet_foundation.testing_comparison
+}
+use comparison_verdict: jet_foundation.comparison_verdict
+
+equality_observation: fn(value: Dyn) -> testing_comparison.ComparisonObservation {
+    testing_comparison.ComparisonObservation{raw: "{value}", typed_failure: None, mutation: None, ordered_effects: [String]{}, cleanup: [String]{}}
 }
 
-comparison_equality_observation: fn(value: Dyn) -> ComparisonObservation {
-    ComparisonObservation{raw: "{value}", typed_failure: None, mutation: None, ordered_effects: [String]{}, cleanup: [String]{}}
-}
-
-comparison_equality_sample: fn(reference: Dyn, candidate: Dyn) -> ComparisonSample {
-    ComparisonSample{
-        identity: ComparisonIdentity{case_id: "checked", input_id: "input-checked", seed: None, source: "fixture", tool: "test", target: "host"},
-        reference: comparison_equality_observation(reference),
-        candidate: comparison_equality_observation(candidate),
+equality_sample: fn(reference: Dyn, candidate: Dyn) -> testing_comparison.ComparisonSample {
+    testing_comparison.ComparisonSample{
+        identity: testing_comparison.ComparisonIdentity{case_id: "checked", input_id: "input-checked", seed: None, source: "fixture", tool: "test", target: "host"},
+        reference: equality_observation(reference),
+        candidate: equality_observation(candidate),
         reference_replay: None,
         candidate_replay: None,
         declared_equal: Val(reference.equal_unordered(candidate)),
     }
 }
 
-comparison_equality_require: fn(ok: Bool, reason: String) {
+equality_require: fn(ok: Bool, reason: String) {
     if !ok { panic("comparison equality: {reason}") }
 }
 
-comparison_equality_status: fn(relation: ObservationRelation, reference: Dyn, candidate: Dyn) -> ComparisonStatus {
-    sample: comparison_equality_sample(reference, candidate)
-    testing_compare_samples_with_discarded(relation, [ComparisonSample]{sample}, 0).status
+equality_status: fn(relation: testing_comparison.ObservationRelation, reference: Dyn, candidate: Dyn) -> testing_comparison.ComparisonStatus {
+    sample: equality_sample(reference, candidate)
+    comparison_verdict.testing_compare_samples_with_discarded(relation, [testing_comparison.ComparisonSample]{sample}, 0).status
 }
 
 // Every relation takes the observed values' equality from the checked fact:
 // two NaN observations render the same text and still mismatch, and two
 // signed zeros or reordered objects render differently and still match.
 #Test("comparison_equality") {
-    relations: [ObservationRelation]{ObservationRelation.TypedEquality, ObservationRelation.OrderedEffects, ObservationRelation.TypedFailure, ObservationRelation.Custom{name: "domain"}}
+    relations: [testing_comparison.ObservationRelation]{testing_comparison.ObservationRelation.TypedEquality, testing_comparison.ObservationRelation.OrderedEffects, testing_comparison.ObservationRelation.TypedFailure, testing_comparison.ObservationRelation.Custom{name: "domain"}}
     left: json.parse("{{\"a\":1,\"b\":2}}") !! panic("left object")
     right: json.parse("{{\"b\":2,\"a\":1}}") !! panic("right object")
     loop relation in relations {
-        name: observation_relation_as_str(relation)
-        comparison_equality_require(comparison_equality_status(relation, Dyn.Float(math.NAN), Dyn.Float(math.NAN)) == ComparisonStatus.Mismatch, "NaN never equals NaN under {name}")
-        comparison_equality_require(comparison_equality_status(relation, Dyn.Float(-0.0), Dyn.Float(0.0)) == ComparisonStatus.Matched, "signed zeros compare equal under {name}")
-        comparison_equality_require(comparison_equality_status(relation, left, right) == ComparisonStatus.Matched, "objects ignore insertion order under {name}")
-        comparison_equality_require(comparison_equality_status(relation, Dyn.Int(1), Dyn.Float(1.0)) == ComparisonStatus.Mismatch, "numeric variants remain distinct under {name}")
-        ^missing: comparison_equality_sample(Dyn.Int(1), Dyn.Int(1))
+        name: testing_comparison.observation_relation_as_str(relation)
+        equality_require(equality_status(relation, Dyn.Float(math.NAN), Dyn.Float(math.NAN)) == testing_comparison.ComparisonStatus.Mismatch, "NaN never equals NaN under {name}")
+        equality_require(equality_status(relation, Dyn.Float(-0.0), Dyn.Float(0.0)) == testing_comparison.ComparisonStatus.Matched, "signed zeros compare equal under {name}")
+        equality_require(equality_status(relation, left, right) == testing_comparison.ComparisonStatus.Matched, "objects ignore insertion order under {name}")
+        equality_require(equality_status(relation, Dyn.Int(1), Dyn.Float(1.0)) == testing_comparison.ComparisonStatus.Mismatch, "numeric variants remain distinct under {name}")
+        ^missing: equality_sample(Dyn.Int(1), Dyn.Int(1))
         missing.declared_equal = None
-        missing_record: testing_compare_samples_with_discarded(relation, [ComparisonSample]{missing}, 0)
-        comparison_equality_require(missing_record.status == ComparisonStatus.InvalidOracle, "a missing fact cannot pass under {name}")
+        missing_record: comparison_verdict.testing_compare_samples_with_discarded(relation, [testing_comparison.ComparisonSample]{missing}, 0)
+        equality_require(missing_record.status == testing_comparison.ComparisonStatus.InvalidOracle, "a missing fact cannot pass under {name}")
     }
 }

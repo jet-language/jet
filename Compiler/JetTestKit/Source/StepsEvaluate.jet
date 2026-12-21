@@ -8,7 +8,27 @@ kit_steps_path_tokens: fn(value: String) -> Bool {
     value.contains("{{work}}") || value.contains("{{root}}") || value.contains("{{scratch}}") || value.contains("{{tmp}}") || value.contains("{{jet}}") || value.contains("{{jetpack}}")
 }
 
-kit_steps_history_stream: fn(reference: String, subject: String, history: [KitCapturedStep], raw: Bool) -> String? {
+kit_steps_exit_test: fn(assertion: common.Assertion, state: common.StepState) -> common.Verdict {
+    actual: if state.last.signal == None { Val(state.last.code) } else { None }
+    if assertion.mode == "==" {
+        ^index: state.history.len()
+        loop index > 0 {
+            index -= 1
+            saved: state.history[index]
+            if saved.label != assertion.value { skip }
+            return if actual == saved.code { common.kit_expect_verdict("PASS", "") } else { common.kit_expect_verdict("FAIL", "exit differs from {assertion.value}") }
+        }
+        return common.kit_expect_verdict("ERROR", "exit label missing: {assertion.value}")
+    }
+    if assertion.mode == "status" { return common.kit_steps_exit_status(assertion.value, state.last.code) }
+    loop code in assertion.alternatives {
+        if actual == common.kit_steps_integer(code) { return common.kit_expect_verdict("PASS", "") }
+    }
+    common.kit_expect_verdict("FAIL", "exit is not in the expected integer list")
+}
+
+common: module {
+kit_steps_history_stream: fn(reference: String, subject: String, history: [CapturedStep], raw: Bool) -> String? {
     label: kit_steps_relation_label(reference)
     selected: kit_steps_relation_stream(reference, subject)
     ^index: history.len()
@@ -25,7 +45,7 @@ kit_steps_history_stream: fn(reference: String, subject: String, history: [KitCa
     None
 }
 
-kit_steps_line_count_target: fn(target: String, assertion: KitAssertion, history: [KitCapturedStep]) -> Int? {
+kit_steps_line_count_target: fn(target: String, assertion: Assertion, history: [CapturedStep]) -> Int? {
     reference: kit_steps_count_label(target)
     if reference == "" { return kit_steps_numeric(target) }
     factor: Int.parse(kit_steps_byte_slice(target, 0, kit_steps_byte_index(target, "*") ?? 0)) !! return None
@@ -38,7 +58,7 @@ kit_steps_first_line: fn(text: String, needle: String) -> String? {
     kit_steps_line_value(text, "", needle, false)
 }
 
-kit_steps_check_assertion: fn(assertion: KitAssertion, context: KitStepCtx, state: KitStepState, source_name: String, allow_bless: Bool) -> KitVerdict {
+kit_steps_check_assertion: fn(assertion: Assertion, context: StepCtx, state: StepState, source_name: String, allow_bless: Bool) -> Verdict {
     if kit_steps_build_target_conditions(assertion.conditions) {
         return kit_expect_verdict("REFUSED", "build-target")
     }
@@ -211,7 +231,7 @@ kit_steps_check_assertion: fn(assertion: KitAssertion, context: KitStepCtx, stat
             snapshot: kit_steps_snapshot_path(context.snapshots, context.plan.fixture, value)
             expected: if files.exists(snapshot) { Val(files.read_bytes(snapshot) !! return kit_expect_verdict("ERROR", "read byte snapshot: {err:Debug}")) } else { None }
             bytes: if exists { files.read_bytes(path) !! return kit_expect_verdict("ERROR", "read assertion bytes: {err:Debug}") } else { [U8]{} }
-            bless: if allow_bless { context.bless.copy() } else { KitBless{ids: [], all: false, reason: "", allow_shrink: [], first_tier: context.bless.first_tier} }
+            bless: if allow_bless { context.bless.copy() } else { Bless{ids: [], all: false, reason: "", allow_shrink: [], first_tier: context.bless.first_tier} }
             return kit_expect_exact_bytes(context.id, snapshot, expected, bytes, bless)
         }
         actual = if exists { files.read(path) !! return kit_expect_verdict("ERROR", "read assertion file: {err:Debug}") } else { "" }
@@ -254,7 +274,7 @@ kit_steps_check_assertion: fn(assertion: KitAssertion, context: KitStepCtx, stat
         transformed: kit_steps_transform(expected, transformation) ?? return kit_expect_verdict("FAIL", "prior subject transform failed")
         return if (actual == transformed) == (assertion.mode == "==") { kit_expect_verdict("PASS", "") } else { kit_expect_verdict("FAIL", "stream relation with {value} failed") }
     }
-    bless: if allow_bless { context.bless.copy() } else { KitBless{ids: [], all: false, reason: "", allow_shrink: [], first_tier: context.bless.first_tier} }
+    bless: if allow_bless { context.bless.copy() } else { Bless{ids: [], all: false, reason: "", allow_shrink: [], first_tier: context.bless.first_tier} }
     if assertion.rhs_literal && (assertion.mode == "=" || assertion.mode == "!=") {
         return if (actual == value) == (assertion.mode == "=") { kit_expect_verdict("PASS", "") } else { kit_expect_verdict("FAIL", "literal stream differs") }
     }
@@ -329,22 +349,4 @@ kit_steps_check_assertion: fn(assertion: KitAssertion, context: KitStepCtx, stat
     } else { return kit_expect_verdict("REFUSED", "unsupported assertion: {assertion.mode}") }
     if matches { kit_expect_verdict("PASS", "") } else { kit_expect_verdict("FAIL", "stream predicate {assertion.mode} failed{compared}") }
 }
-
-kit_steps_exit_test: fn(assertion: KitAssertion, state: KitStepState) -> KitVerdict {
-    actual: if state.last.signal == None { Val(state.last.code) } else { None }
-    if assertion.mode == "==" {
-        ^index: state.history.len()
-        loop index > 0 {
-            index -= 1
-            saved: state.history[index]
-            if saved.label != assertion.value { skip }
-            return if actual == saved.code { kit_expect_verdict("PASS", "") } else { kit_expect_verdict("FAIL", "exit differs from {assertion.value}") }
-        }
-        return kit_expect_verdict("ERROR", "exit label missing: {assertion.value}")
-    }
-    if assertion.mode == "status" { return kit_steps_exit_status(assertion.value, state.last.code) }
-    loop code in assertion.alternatives {
-        if actual == kit_steps_integer(code) { return kit_expect_verdict("PASS", "") }
-    }
-    kit_expect_verdict("FAIL", "exit is not in the expected integer list")
 }

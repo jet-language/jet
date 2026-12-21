@@ -62,7 +62,8 @@ sandbox_cover: fn(rows: I64, path: I64) -> I64 {
 
 sandbox_translate: fn(rows: I64, path: I64) -> I64 {
     row: sandbox_cover(rows, path)
-    if (row == I64{0}) { return jet_rt_string_clone(path) }
+    // A row path is a String value, which owner-handle clones reject.
+    if (row == I64{0}) { return rt_text_hold(path) }
     tail: rt_text_copy(wrapping(rt_text_data(path) + rt_text_len(row)), rt_text_len(path) - rt_text_len(row))
     result: scheduler_text_concat(wrapping(row + PROCESS_ENV_ROW_TEXT), tail)
     jet_rt_string_drop(tail)
@@ -125,7 +126,7 @@ sandbox_bind: fn(prepared: I64, host: I64, guest: I64, mode: I64) {
     jet_rt_string_drop(tagged)
 }
 
-sandbox_workspace: fn(spec: I64, prepared: I64, rights: I64, failure: I64) -> Bool {
+sandbox_workspace: fn(spec: I64, prepared: I64, rights: I64, launch: Bool, failure: I64) -> Bool {
     read: process_authority_has(rights, process_grant_workspace_read())
     write: process_authority_has(rights, process_grant_workspace_write())
     if (!read && !write) {
@@ -138,7 +139,8 @@ sandbox_workspace: fn(spec: I64, prepared: I64, rights: I64, failure: I64) -> Bo
     if read { sandbox_bind(prepared, source, work, rt_static_text("/r")) }
     ^_: jet_process_spec_cwd(prepared, if read { work } else { rt_static_text("/work") })
     if write {
-        output: process_authority_output_directory(spec, source, failure)
+        // Planning checks the destination without creating host directories.
+        output: if launch { process_authority_output_directory(spec, source, failure) } else { scheduler_text_concat(source, rt_static_text("/.jet/build")) }
         if (output == I64{0}) {
             jet_rt_string_drop(source)
             return false
@@ -151,7 +153,7 @@ sandbox_workspace: fn(spec: I64, prepared: I64, rights: I64, failure: I64) -> Bo
     true
 }
 
-sandbox_prepare: fn(spec: I64, identity: I64, failure: I64) -> I64 {
+sandbox_prepare: fn(spec: I64, identity: I64, launch: Bool, failure: I64) -> I64 {
     rights: process_authority_rights(spec)
     prepared: jet_rt_handle_clone_process_spec(spec)
     jet_rt_string_drop(fd_word(prepared, PROCESS_SPEC_POLICY_WIRE))
@@ -169,7 +171,7 @@ sandbox_prepare: fn(spec: I64, identity: I64, failure: I64) -> I64 {
     env: fd_word(prepared, PROCESS_SPEC_ENV_SET)
     if (process_execution_env_get(env, rt_static_text("HOME")) == I64{0}) { process_execution_env_set(env, rt_static_text("HOME"), rt_static_text("/homeless-shelter")) }
     if (process_execution_env_get(env, rt_static_text("PATH")) == I64{0}) { process_execution_env_set(env, rt_static_text("PATH"), rt_static_text("/nix/store")) }
-    if !sandbox_workspace(spec, prepared, rights, failure) {
+    if !sandbox_workspace(spec, prepared, rights, launch, failure) {
         process_text_list_drop(rights, false)
         jet_rt_handle_drop_process_spec(prepared)
         return I64{0}
@@ -200,7 +202,7 @@ sandbox_prepare: fn(spec: I64, identity: I64, failure: I64) -> I64 {
     first: process_execution_first(prepared)
     jet_rt_string_drop(first)
     rt_text_settle(first, sandbox_translate(maps, identity))
-    if !sandbox_order(prepared) {
+    if !sandbox_order(prepared, identity) {
         jet_rt_handle_drop_process_spec(prepared)
         return compiler_fs_error(HOST_IO_KIND_PERMISSION_DENIED, HOST_IO_OP_RESOLVE, rt_static_text("sandbox"), I64{0}, rt_static_text("conflicting sandbox mount destinations"), failure)
     }
@@ -210,12 +212,26 @@ sandbox_prepare: fn(spec: I64, identity: I64, failure: I64) -> I64 {
 // Parent directories before descendants, irrespective of grant spelling or
 // remap order. Reject aliases that could shadow an unrelated executable or
 // turn a granted read-only destination into a writable one.
-sandbox_order: fn(prepared: I64) -> Bool {
+sandbox_order: fn(prepared: I64, identity: I64) -> Bool {
     rows: fd_word(prepared, PROCESS_SPEC_BINDS)
+    executable: process_execution_first(prepared)
+    ^covered: I64{0}
+    ^matches: sandbox_beneath(executable, rt_static_text("/nix/store")) && jet_rt_string_eq(executable, identity)
     ^at: I64{0}
     loop at < sandbox_count(rows) {
         tagged: wrapping(sandbox_row(rows, at) + PROCESS_ENV_ROW_TEXT)
         name: rt_text_copy(wrapping(rt_text_data(tagged) + I64{2}), rt_text_len(tagged) - I64{2})
+        writable: rt_text_byte(wrapping(rt_text_data(tagged) + I64{1})) == I64{119}
+        // The deepest guest mount wins. Resolve argv[0] back through it so
+        // another input cannot replace the executable authorized on the host.
+        if (rt_text_len(name) > covered && sandbox_beneath(executable, name)) {
+            covered = rt_text_len(name)
+            tail: rt_text_copy(wrapping(rt_text_data(executable) + covered), rt_text_len(executable) - covered)
+            resolved: scheduler_text_concat(sandbox_row(rows, at), tail)
+            matches = jet_rt_string_eq(resolved, identity)
+            jet_rt_string_drop(resolved)
+            jet_rt_string_drop(tail)
+        }
         ^prior: I64{0}
         ^position: at
         ^valid: true
@@ -223,6 +239,9 @@ sandbox_order: fn(prepared: I64) -> Bool {
             previous: wrapping(sandbox_row(rows, prior) + PROCESS_ENV_ROW_TEXT)
             target: rt_text_copy(wrapping(rt_text_data(previous) + I64{2}), rt_text_len(previous) - I64{2})
             if jet_rt_string_eq(name, target) { valid = false }
+            prior_writable: rt_text_byte(wrapping(rt_text_data(previous) + I64{1})) == I64{119}
+            if (writable && !prior_writable && sandbox_beneath(name, target)) { valid = false }
+            if (prior_writable && !writable && sandbox_beneath(target, name)) { valid = false }
             if (rt_text_len(target) > rt_text_len(name) && position == at) { position = prior }
             jet_rt_string_drop(target)
             prior += I64{1}
@@ -247,5 +266,5 @@ sandbox_order: fn(prepared: I64) -> Bool {
         }
         at += I64{1}
     }
-    true
+    matches
 }

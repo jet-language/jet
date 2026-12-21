@@ -524,22 +524,22 @@ priv __remote_arg: fn<A: Encode>(value: A) -> String {
     live_json.to_string<A>(value) !! "null"
 }
 
-priv __remote_call: fn<S, R: [Encode, Decode], E: [Encode, Decode]>(remote: Remote<S>, method: String, args: [String], direct: fn(S) -> R E!, fail: fn(CallError) -> R E!) -[Net, Time, Rand, Env.Read, FS.Read, State]> R E! {
-    value: remote.__call<R, E>(method, args, direct, fail)!
+priv __remote_call: fn<S, R: [Encode, Decode], E: [Encode, Decode]>(remote_target: Remote<S>, method: String, args: [String], direct: fn(S) -> R E!, fail: fn(CallError) -> R E!) -[Net, Time, Rand, Env.Read, FS.Read, State]> R E! {
+    value: remote_target.__call<R, E>(method, args, direct, fail)!
     Ok(value)
 }
 
-priv __remote_call_value: fn<S, R: [Encode, Decode]>(remote: Remote<S>, method: String, args: [String], direct: fn(S) -> R) -[Net, Time, Rand, Env.Read, FS.Read, State]> R CallError! {
-    value: remote.__call_value<R>(method, args, direct)!
+priv __remote_call_value: fn<S, R: [Encode, Decode]>(remote_target: Remote<S>, method: String, args: [String], direct: fn(S) -> R) -[Net, Time, Rand, Env.Read, FS.Read, State]> R CallError! {
+    value: remote_target.__call_value<R>(method, args, direct)!
     Ok(value)
 }
 
-priv __remote_write: fn<S, E: [Encode, Decode]>(remote: Remote<S>, method: String, args: [String], direct: fn(S) E!, fail: fn(CallError) E!) -[Net, Time, Rand, Env.Read, FS.Read, State]> E! {
-    remote.__write<E>(method, args, direct, fail)!
+priv __remote_write: fn<S, E: [Encode, Decode]>(remote_target: Remote<S>, method: String, args: [String], direct: fn(S) E!, fail: fn(CallError) E!) -[Net, Time, Rand, Env.Read, FS.Read, State]> E! {
+    remote_target.__write<E>(method, args, direct, fail)!
 }
 
-priv __remote_write_value: fn<S>(remote: Remote<S>, method: String, args: [String], direct: fn(S)) -[Net, Time, Rand, Env.Read, FS.Read, State]> CallError! {
-    remote.__write_value(method, args, direct)!
+priv __remote_write_value: fn<S>(remote_target: Remote<S>, method: String, args: [String], direct: fn(S)) -[Net, Time, Rand, Env.Read, FS.Read, State]> CallError! {
+    remote_target.__write_value(method, args, direct)!
 }
 
 // A call that `direct` runs on `service`, the service a Remote holds, as one
@@ -1741,12 +1741,12 @@ priv app_install_live_hooks: fn() {
         caller_tag: fn() -[State]> String { acting_tag(acting_now(tasks.current_task())) },
         on_read: fn(id: Int) -[State]> { resume_note(id) },
         on_wake: fn(ids: [Int]) -[State]> { app_window_wake(ids) },
-        on_run_begin: fn(caller: String) -[State]> {
-            acting_begin_raw(tasks.current_task(), acting_from_tag(caller))
+        on_run_begin: fn(caller_tag: String) -[State]> {
+            acting_begin_raw(tasks.current_task(), acting_from_tag(caller_tag))
         },
-        on_run_end: fn(id: Int, caller: String, asked: [String]) -[State]> {
+        on_run_end: fn(id: Int, caller_tag: String, asked: [String]) -[State]> {
             acting_end(tasks.current_task())
-            live_presence_settle(id, acting_from_tag(caller), asked)
+            live_presence_settle(id, acting_from_tag(caller_tag), asked)
         },
     )
 }
@@ -1910,8 +1910,8 @@ priv resume_decode_reads: fn(text: String) -> [AppResumed]? {
     tree: live_json.parse(text) !! return None
     if tree == .Array(items) {
         ^reads: [AppResumed]{}
-        loop item in items {
-            if item == .Object(fields) {
+        loop entry in items {
+            if entry == .Object(fields) {
                 source: app_json_req_text(fields, "source") ?? return None
                 key: app_json_req_text(fields, "key") ?? return None
                 value: app_json_req_text(fields, "value") ?? return None
@@ -2701,7 +2701,7 @@ App: struct {
     cache: fn<V>(self, _policy: CachePolicy) -> App { self.copy() }
 
     /// Registers a screen opening at `path` rendered by `view`.
-    screen: fn<F>(self, _path: String, _view: F, signed_in: Bool{false}) -> App { self.copy() }
+    screen: fn<F>(self, _path: String, _view: F, signed_in requires_sign_in: Bool{false}) -> App { self.copy() }
 
     /// Registers a sitemap provider function listing public screen states.
     sitemap: fn<F>(self, _list: F) -> App { self.copy() }
@@ -7545,12 +7545,12 @@ priv app_window_tree: fn(now: AppCurrent?) -[FS.Read, Net, State]> UINode {
     app_drops_clear()
     app_context_menus_clear()
     app_drags_clear()
-    current: now.copy() ?? return ui.box([UINode]{})
-    screen: app_screen(current.state) ?? return ui.box([UINode]{})
+    active_screen: now.copy() ?? return ui.box([UINode]{})
+    screen: app_screen(active_screen.state) ?? return ui.box([UINode]{})
     me: tasks.current_task()
     resume_begin(me)
-    ui.saved_scope_begin(app_saved_scope_key(current))
-    shown: App{title: app_graph_title()}.__open(screen, current.fields)
+    ui.saved_scope_begin(app_saved_scope_key(active_screen))
+    shown: App{title: app_graph_title()}.__open(screen, active_screen.fields)
     ui.saved_scope_end()
     reactive.live_registry.drop_ids(app_graph_route_data(resume_end(me)))
     shown ?? ui.box([UINode]{})
@@ -7558,17 +7558,17 @@ priv app_window_tree: fn(now: AppCurrent?) -[FS.Read, Net, State]> UINode {
 
 // A stable key for the screen and route fields currently shown, so `ui.saved`
 // state stays bound to the screen (for example, each task's comment box).
-priv app_saved_scope_key: fn(current: AppCurrent) -> String {
-    if current.fields.len() == 0 { return current.state.copy() }
+priv app_saved_scope_key: fn(active_screen: AppCurrent) -> String {
+    if active_screen.fields.len() == 0 { return active_screen.state.copy() }
     ^names: [String]{}
-    loop name in current.fields.keys() { names.push(name.copy()) }
+    loop name in active_screen.fields.keys() { names.push(name.copy()) }
     names.sort()
     ^parts: [String]{}
     loop name in names {
-        value: current.fields.get(name) ?? ""
+        value: active_screen.fields.get(name) ?? ""
         parts.push("{name}={value}")
     }
-    "{current.state}?{parts.join("&")}"
+    "{active_screen.state}?{parts.join("&")}"
 }
 
 // Keeps a notice that the window couldn't be shown or kept, and why.
@@ -7747,8 +7747,8 @@ priv app_window_paste: fn() -[Env, Net, Time, State]> String? {
 // The window, and whether this task is the one its frames run in.
 priv app_window_shown: fn() -> {window: ui.Window?, mine: Bool} {
     held: APP_WINDOW_WAKE.guard_read()
-    current: tasks.current_task()
-    mine: if held.value.task == .Val(task) { task == current } else { false }
+    task_id: tasks.current_task()
+    mine: if held.value.task == .Val(task) { task == task_id } else { false }
     {window: held.value.window.copy(), mine: mine}
 }
 
@@ -9034,8 +9034,8 @@ priv __enqueue_arg: fn<A: Encode>(source: String, index: Int, value: A) -> Strin
 
 priv __enqueue_strict: fn(name: String, args: [String LiveKeyError!], retries: Int, run: ^^fn(RemoteArgs) -> String [FieldError]!) {
     ^encoded: [String]{}
-    loop item in args {
-        text: item.copy() !! return
+    loop argument in args {
+        text: argument.copy() !! return
         encoded.push(text)
     }
     __enqueue(name, encoded, retries, run)
@@ -10346,28 +10346,28 @@ sync: fn(doc_show: String, over: String) -> String {
             if entries[index].session == over { found = index }
         }
         ^generation: 0
-        ^current: document.copy()
+        ^current_document: document.copy()
         if found >= 0 {
             stored: sync_session_decode(entries[found].value) ?? return "SyncError(session registry is unavailable)"
             generation = stored.generation
-            current = stored.document.copy()
+            current_document = stored.document.copy()
         } else if entries.len() >= SYNC_MAX_ENTRIES { return "SyncError(session limit exceeded)" }
         ^changed: false
-        if current != document {
-            merged: sync_document_merge(current, document) ?? return "SyncError(document merge denied)"
-            if merged != current {
+        if current_document != document {
+            merged: sync_document_merge(current_document, document) ?? return "SyncError(document merge denied)"
+            if merged != current_document {
                 if generation >= SYNC_MAX_INT { return "SyncError(session generation exhausted)" }
                 generation += 1
-                current = merged
+                current_document = merged
                 changed = true
             }
         } else if generation == 0 {
             generation = 1
             changed = true
         }
-        receipt: "SyncOver(session={over}, generation={generation}, doc={current})"
+        receipt: "SyncOver(session={over}, generation={generation}, doc={current_document})"
         if !changed { return receipt }
-        value: "{generation}:{current}"
+        value: "{generation}:{current_document}"
         if found >= 0 { entries[found].value = value } else {
             entries.push(SyncEntry{session: over.copy(), value: value})
         }
@@ -10806,22 +10806,22 @@ priv app_settled_owns_root: fn(node: AppSettledFunction, root: String) -> Bool {
     false
 }
 
-priv app_settled_reach_root: fn(nodes: [AppSettledFunction], callers: [[Int]], root: String) -> [Bool] {
+priv app_settled_reach_root: fn(nodes: [AppSettledFunction], caller_rows: [[Int]], root: String) -> [Bool] {
     ^reached: [Bool]{}
-    ^pending: [Int]{}
+    ^worklist: [Int]{}
     loop (at, node) in nodes {
         own: app_settled_owns_root(node, root)
         reached.push(own)
-        if own { pending.push(at) }
+        if own { worklist.push(at) }
     }
     ^cursor: 0
-    loop cursor < pending.len() {
-        callee: pending[cursor]
+    loop cursor < worklist.len() {
+        callee: worklist[cursor]
         cursor += 1
-        loop caller in callers[callee] {
-            if reached[caller] { skip }
-            reached[caller] = true
-            pending.push(caller)
+        loop caller_row in caller_rows[callee] {
+            if reached[caller_row] { skip }
+            reached[caller_row] = true
+            worklist.push(caller_row)
         }
     }
     reached
@@ -10846,20 +10846,20 @@ priv app_placement_findings: fn(nodes: [AppSettledFunction]) -> [AppPlacementFin
         by_id[node.identity.copy()] = at
     }
     if !any_js && !any_server { return findings }
-    ^callers: [[Int]]{}
-    loop _ in 0..<nodes.len() { callers.push([Int]{}) }
+    ^caller_rows: [[Int]]{}
+    loop _ in 0..<nodes.len() { caller_rows.push([Int]{}) }
     loop (caller_at, node) in nodes {
         loop callee_id in node.callees {
             if by_id.get(callee_id) == .Val(callee_at) {
-                callers[callee_at].push(caller_at)
+                caller_rows[callee_at].push(caller_at)
             }
         }
     }
-    reaches_browser: app_settled_reach_root(nodes, callers, "Browser")
+    reaches_browser: app_settled_reach_root(nodes, caller_rows, "Browser")
     ^server_reaches: [[Bool]]{}
     if active && any_js {
         loop resource in APP_SERVER_RESOURCES {
-            server_reaches.push(app_settled_reach_root(nodes, callers, resource))
+            server_reaches.push(app_settled_reach_root(nodes, caller_rows, resource))
         }
     }
     ^reached_resource: [String]{}
@@ -10946,10 +10946,10 @@ priv app_settled_call_inside_as_caller: fn(call: AppSettledCall, recorded: [AppS
     false
 }
 
-priv app_settled_caller_walk_root: fn(nodes: [AppSettledFunction], rows: [String:Int], signed_in: [String:Bool], row: Int, account: AppCallerAccount, walk: ^AppCallerWalk) {
+priv app_settled_caller_walk_root: fn(nodes: [AppSettledFunction], rows: [String:Int], protected_routes: [String:Bool], row: Int, account: AppCallerAccount, walk: ^AppCallerWalk) {
     node: nodes[row]
     walk.root = "`{app_settled_display_name(node.is_test, node.mod_name, node.identity, node.name)}`"
-    app_settled_caller_walk_fn(nodes, rows, signed_in, row, account, ^walk)
+    app_settled_caller_walk_fn(nodes, rows, protected_routes, row, account, ^walk)
 }
 
 // Walks each function once per account certainty (`Uncertain` vs `Certain`).
@@ -10960,7 +10960,7 @@ priv app_settled_caller_walk_root: fn(nodes: [AppSettledFunction], rows: [String
 // `app.as_caller` span and callees recorded on its lambda argument (or, when
 // lambda callees are absent, outgoing callees of a body calling
 // `app.as_caller`) are treated as `Certain`.
-priv app_settled_caller_walk_fn: fn(nodes: [AppSettledFunction], rows: [String:Int], signed_in: [String:Bool], row: Int, account: AppCallerAccount, walk: ^AppCallerWalk) {
+priv app_settled_caller_walk_fn: fn(nodes: [AppSettledFunction], rows: [String:Int], protected_routes: [String:Bool], row: Int, account: AppCallerAccount, walk: ^AppCallerWalk) {
     node: nodes[row]
     if account == {
         .Certain -> {
@@ -10996,13 +10996,13 @@ priv app_settled_caller_walk_fn: fn(nodes: [AppSettledFunction], rows: [String:I
     loop callee_id in node.callees {
         callee_row: rows.get(callee_id) ?? skip
         callee_account: if {
-            signed_in.get(callee_id) != None -> AppCallerAccount.Certain
+            protected_routes.get(callee_id) != None -> AppCallerAccount.Certain
             account == .Certain -> AppCallerAccount.Certain
             as_caller_lambda_callees.len() > 0 && as_caller_lambda_callees.contains(callee_id) -> AppCallerAccount.Certain
             has_as_caller && as_caller_lambda_callees.len() == 0 -> AppCallerAccount.Certain
             else -> AppCallerAccount.Uncertain
         }
-        app_settled_caller_walk_fn(nodes, rows, signed_in, callee_row, callee_account, ^walk)
+        app_settled_caller_walk_fn(nodes, rows, protected_routes, callee_row, callee_account, ^walk)
     }
     _: walk.path.pop()
 }
@@ -11032,7 +11032,7 @@ priv app_caller_findings: fn(nodes: [AppSettledFunction]) -> [AppCallerFinding] 
             if rows.get(callee_id) != None { called[callee_id.copy()] = true }
         }
     }
-    ^signed_in: [String:Bool]{}
+    ^protected_routes: [String:Bool]{}
     ^signed_in_rows: [Int]{}
     ^marked_rows: [Int]{}
     loop (at, node) in nodes {
@@ -11046,11 +11046,11 @@ priv app_caller_findings: fn(nodes: [AppSettledFunction]) -> [AppCallerFinding] 
             }
         }
         if is_signed_in {
-            signed_in[node.identity.copy()] = true
+            protected_routes[node.identity.copy()] = true
             signed_in_rows.push(at)
             if app_settled_upload_check_target(node) == .Val(target_id) {
                 if rows.get(target_id) == .Val(check_row) {
-                    signed_in[target_id.copy()] = true
+                    protected_routes[target_id.copy()] = true
                     signed_in_rows.push(check_row)
                 }
             }
@@ -11060,15 +11060,15 @@ priv app_caller_findings: fn(nodes: [AppSettledFunction]) -> [AppCallerFinding] 
     }
     ^walk: AppCallerWalk{visited: [String:Bool]{}, certain_visited: [String:Bool]{}, root: "", path: [String]{}, reports: [AppCallerFinding]{}}
     loop row in marked_rows {
-        app_settled_caller_walk_root(nodes, rows, signed_in, row, AppCallerAccount.Uncertain, ^walk)
+        app_settled_caller_walk_root(nodes, rows, protected_routes, row, AppCallerAccount.Uncertain, ^walk)
     }
     loop row in signed_in_rows {
-        app_settled_caller_walk_root(nodes, rows, signed_in, row, AppCallerAccount.Certain, ^walk)
+        app_settled_caller_walk_root(nodes, rows, protected_routes, row, AppCallerAccount.Certain, ^walk)
     }
     loop row in 0..<nodes.len() {
         identity: nodes[row].identity
-        if called.get(identity) != None || signed_in.get(identity) != None { skip }
-        app_settled_caller_walk_root(nodes, rows, signed_in, row, AppCallerAccount.Uncertain, ^walk)
+        if called.get(identity) != None || protected_routes.get(identity) != None { skip }
+        app_settled_caller_walk_root(nodes, rows, protected_routes, row, AppCallerAccount.Uncertain, ^walk)
     }
     walk.reports.move()
 }
@@ -11638,8 +11638,8 @@ priv app_rule_job_retries: fn(marker: MarkerInfo) -> Code {
 priv app_rule_string_list_code: fn(items: [String]) -> Code {
     if items.len() == 0 { return #code { [String]{} } }
     ^elems: [Code]{}
-    loop item in items {
-        elems.push(#code { #{item} })
+    loop literal in items {
+        elems.push(#code { #{literal} })
     }
     #code { [String]{ #{elems} } }
 }

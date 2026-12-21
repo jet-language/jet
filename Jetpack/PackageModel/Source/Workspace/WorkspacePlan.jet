@@ -4,25 +4,142 @@
 // (EnvModel `WorkspaceFile`) and the read-only lock reader share one
 // definition without depending on each other.
 use {
-    jet_foundation.[Diagnostic, diagnostic_from_registry]
-    jetpack_foundation.[MODULE_FIELD_MEMBERS, NS_WORKSPACE, WORKSPACE_FILE]
-    jet_lexer.[
-        TOKEN_BLOCK_COMMENT,
-        TOKEN_COLON,
-        TOKEN_DOT,
-        TOKEN_IDENT,
-        TOKEN_KW_MODULE,
-        TOKEN_LBRACE,
-        TOKEN_LINE_COMMENT,
-        TOKEN_RBRACE,
-        Token,
-        TokenTables,
-        lex,
-        token_text,
-    ]
+    foundation: jet_foundation.common
+    syntax_registry: jetpack_foundation.syntax_registry
+    lexer: jet_lexer.shared
     files: core.files
 }
+use {
+    diagnostics: jet_foundation.diagnostics
+    overlay_policy
+    terminators: jet_lexer.terminators
+}
 
+// The result of evaluating a workspace declaration.
+WorkspacePlan: struct {
+    // Member packages in source order (the order `members:` produced them).
+    members: [Member],
+    // Tier-1: content-addressed inputs a `members:` expression
+    // pulled in during evaluation, recorded so the index is reproducible.
+    comptime_inputs: [shared5.ComptimeInput],
+    // Reviewed overlay/override policy from the workspace
+    // declaration; commands may draft this source but never hide override
+    // state.
+    overlay_policy: overlay_policy.OverlayPolicy,
+    // Digest of the workspace source that produced this plan; a lock is
+    // reusable only while the source bytes keep this identity.
+    source_digest: String,
+
+    empty: fn() -> WorkspacePlan {
+        WorkspacePlan{members: [Member]{}, comptime_inputs: [shared5.ComptimeInput]{}, overlay_policy: overlay_policy.OverlayPolicy.empty(), source_digest: ""}
+    }
+}
+
+// One workspace member package.
+Member: struct {
+    // Package name read from the member's `package.jet` (or its path).
+    name: String,
+    // Package directory relative to the workspace root.
+    path: String,
+    // Checkout-relative canonical directory identity used by the workspace
+    // lock, so a committed lock stays portable after a checkout moves.
+    canonical_path: String,
+}
+
+// A workspace source that could not be resolved, as its registered
+// diagnostic.
+#Error
+WorkspaceSourceError: struct {
+    diagnostic: foundation.Diagnostic,
+
+    message: fn(self) -> String { self.diagnostic.what.copy() }
+}
+
+// Resolve the one top-level `.jet` source that declares `workspace: module`.
+// The filename and declaration jointly select the role: a declared
+// `workspace.jet` is the strict index; a workspace module in
+// another top-level file is an authority boundary evaluated only for
+// policy. Candidates are inspected in filename order; more than one usable
+// declaration is E1239, and any discovery I/O failure is an error rather
+// than an absent workspace, so callers never fall through to an outer
+// authority or a stale lock. A missing directory is no workspace.
+// The caller shares `cache` with every other discovery scan in its session.
+pkg_resolve_workspace_source: fn(cache: ^shared5.WorkspaceDeclarationCache, dir: String) -[FS, Env]> shared5.WorkspaceSource? WorkspaceSourceError! {
+    resolver: shared5.AuthorityResolver.open(dir) !! {
+        if err.is_missing() { return Ok(None) }
+        return Err(WorkspaceSourceError{diagnostic: err.workspace_diagnostic()})
+    }
+    if resolver.resolve_workspace_source(^cache) == {
+        .Ok(source) -> Ok(source)
+        .Err(error) -> Err(WorkspaceSourceError{diagnostic: error.workspace_diagnostic()})
+    }
+}
+
+// What one lex of a workspace candidate source says about its declaration.
+WorkspaceDeclarationProbe: struct {
+    // A top-level `workspace: module` declaration is present.
+    declares_module: Bool,
+    // That declaration's source also names the `members:` index field.
+    declares_members: Bool,
+}
+
+pkg_workspace_head_possible: fn(src: String) -> Bool {
+    if !src.contains(syntax_registry.NS_WORKSPACE) { return false }
+    ^head: true
+    loop part in src.split(syntax_registry.NS_WORKSPACE) {
+        if head {
+            head = false
+            skip
+        }
+        rest: part.trim_start()
+        if rest.starts_with(":") || rest.starts_with("/") { return true }
+    }
+    false
+}
+
+// Lex `src` once; both declaration facts come from the same comment-free
+// token list.
+pkg_lex_workspace_declaration: fn(src: [U8]) -> WorkspaceDeclarationProbe {
+    lexed: terminators.lex(src)
+    ^tokens: [lexer.Token]{}
+    loop token in lexed.tokens {
+        if token.kind == lexer.TOKEN_LINE_COMMENT || token.kind == lexer.TOKEN_BLOCK_COMMENT { skip }
+        tokens.push(token)
+    }
+    declares_module: pkg_workspace_tokens_declare_module(tokens, lexed.tables)
+    WorkspaceDeclarationProbe{declares_module: declares_module, declares_members: declares_module && pkg_workspace_tokens_name_members(tokens, lexed.tables)}
+}
+
+// A top-level `workspace: module` head (not after a `.`).
+pkg_workspace_tokens_declare_module: fn(tokens: [lexer.Token], tables: lexer.TokenTables) -> Bool {
+    ^depth: 0
+    loop index in 0..<tokens.len() {
+        kind: tokens[index].kind
+        if {
+            kind == lexer.TOKEN_LBRACE -> depth += 1
+            kind == lexer.TOKEN_RBRACE -> depth -= 1
+            kind == lexer.TOKEN_IDENT && depth == 0 && index + 2 < tokens.len() -> {
+                if tokens[index + 1].kind == lexer.TOKEN_COLON && tokens[index + 2].kind == lexer.TOKEN_KW_MODULE && lexer.token_text(tables, tokens[index]) == syntax_registry.NS_WORKSPACE && (index == 0 || tokens[index - 1].kind != lexer.TOKEN_DOT) {
+                    return true
+                }
+            }
+            else -> {}
+        }
+    }
+    false
+}
+
+// The `members:` field name appears among the tokens.
+pkg_workspace_tokens_name_members: fn(tokens: [lexer.Token], tables: lexer.TokenTables) -> Bool {
+    loop token in tokens {
+        if token.kind == lexer.TOKEN_IDENT && lexer.token_text(tables, token) == syntax_registry.MODULE_FIELD_MEMBERS {
+            return true
+        }
+    }
+    false
+}
+
+shared5: module {
 // The role of a declaration-resolved workspace source. `workspace.jet` is
 // the index; another top-level declaration establishes an
 // authority boundary but is not a workspace index.
@@ -40,84 +157,16 @@ WorkspaceSource: struct {
     checked: CheckedFile,
 }
 
-// The result of evaluating a workspace declaration.
-WorkspacePlan: struct {
-    // Member packages in source order (the order `members:` produced them).
-    members: [WorkspacePlanMember],
-    // Tier-1: content-addressed inputs a `members:` expression
-    // pulled in during evaluation, recorded so the index is reproducible.
-    comptime_inputs: [ComptimeInput],
-    // Reviewed overlay/override policy from the workspace
-    // declaration; commands may draft this source but never hide override
-    // state.
-    overlay_policy: OverlayPolicy,
-    // Digest of the workspace source that produced this plan; a lock is
-    // reusable only while the source bytes keep this identity.
-    source_digest: String,
-
-    empty: fn() -> WorkspacePlan {
-        WorkspacePlan{members: [WorkspacePlanMember]{}, comptime_inputs: [ComptimeInput]{}, overlay_policy: OverlayPolicy.empty(), source_digest: ""}
-    }
-}
-
-// One workspace member package.
-WorkspacePlanMember: struct {
-    // Package name read from the member's `package.jet` (or its path).
-    name: String,
-    // Package directory relative to the workspace root.
-    path: String,
-    // Checkout-relative canonical directory identity used by the workspace
-    // lock, so a committed lock stays portable after a checkout moves.
-    canonical_path: String,
-}
-
-// A workspace source that could not be resolved, as its registered
-// diagnostic.
-#Error
-WorkspaceSourceError: struct {
-    diagnostic: Diagnostic,
-
-    message: fn(self) -> String { self.diagnostic.what.copy() }
-}
-
-// Resolve the one top-level `.jet` source that declares `workspace: module`.
-// The filename and declaration jointly select the role: a declared
-// `workspace.jet` is the strict index; a workspace module in
-// another top-level file is an authority boundary evaluated only for
-// policy. Candidates are inspected in filename order; more than one usable
-// declaration is E1239, and any discovery I/O failure is an error rather
-// than an absent workspace, so callers never fall through to an outer
-// authority or a stale lock. A missing directory is no workspace.
-// The caller shares `cache` with every other discovery scan in its session.
-pkg_resolve_workspace_source: fn(cache: ^WorkspaceDeclarationCache, dir: String) -[FS, Env]> WorkspaceSource? WorkspaceSourceError! {
-    resolver: AuthorityResolver.open(dir) !! {
-        if err.is_missing() { return Ok(None) }
-        return Err(WorkspaceSourceError{diagnostic: err.workspace_diagnostic()})
-    }
-    if resolver.resolve_workspace_source(^cache) == {
-        .Ok(source) -> Ok(source)
-        .Err(error) -> Err(WorkspaceSourceError{diagnostic: error.workspace_diagnostic()})
-    }
-}
-
 // E0995: the canonical workspace source is present but has no workspace
 // declaration. Shared so discovery and evaluation cannot drift.
-pkg_e0995_no_workspace_module: fn() -> Diagnostic {
-    diagnostic_from_registry(
+pkg_e0995_no_workspace_module: fn() -> foundation.Diagnostic {
+    diagnostics.diagnostic_from_registry(
         "E0995",
         None,
-        "`{WORKSPACE_FILE}` must declare `{NS_WORKSPACE}: module {{ … }}`",
-        "`{WORKSPACE_FILE}` is the monorepo workspace index; it must contain exactly one `{NS_WORKSPACE}: module {{ members: … }}` body",
-        "write `{NS_WORKSPACE}: module {{ members: find(\"./packages\") }}` in `{WORKSPACE_FILE}`",
+        "`{syntax_registry.WORKSPACE_FILE}` must declare `{syntax_registry.NS_WORKSPACE}: module {{ … }}`",
+        "`{syntax_registry.WORKSPACE_FILE}` is the monorepo workspace index; it must contain exactly one `{syntax_registry.NS_WORKSPACE}: module {{ members: … }}` body",
+        "write `{syntax_registry.NS_WORKSPACE}: module {{ members: find(\"./packages\") }}` in `{syntax_registry.WORKSPACE_FILE}`",
     )
-}
-
-// What one lex of a workspace candidate source says about its declaration.
-WorkspaceDeclarationProbe: struct {
-    // A top-level `workspace: module` declaration is present.
-    declares_module: Bool,
-    // That declaration's source also names the `members:` index field.
-    declares_members: Bool,
 }
 
 // Root discovery shares this owned cache across its workspace-source probes;
@@ -147,7 +196,7 @@ WorkspaceDeclarationCache: struct {
     // per session. A failure is never remembered.
     has_candidate: fn(^self, root: String) -[FS, Env]> Bool AuthorityError! {
         if self.candidates.get(root) == .Val(held) { return Ok(held) }
-        held: pkg_authority_has_candidate(root)!
+        held: shared5.pkg_authority_has_candidate(root)!
         self.listings += 1
         self.candidates[root.copy()] = held
         Ok(held)
@@ -190,62 +239,6 @@ pkg_workspace_declaration_probe: fn(cache: ^WorkspaceDeclarationCache, src: Stri
     probe
 }
 
-pkg_workspace_head_possible: fn(src: String) -> Bool {
-    if !src.contains(NS_WORKSPACE) { return false }
-    ^head: true
-    loop part in src.split(NS_WORKSPACE) {
-        if head {
-            head = false
-            skip
-        }
-        rest: part.trim_start()
-        if rest.starts_with(":") || rest.starts_with("/") { return true }
-    }
-    false
-}
-
-// Lex `src` once; both declaration facts come from the same comment-free
-// token list.
-pkg_lex_workspace_declaration: fn(src: [U8]) -> WorkspaceDeclarationProbe {
-    lexed: lex(src)
-    ^tokens: [Token]{}
-    loop token in lexed.tokens {
-        if token.kind == TOKEN_LINE_COMMENT || token.kind == TOKEN_BLOCK_COMMENT { skip }
-        tokens.push(token)
-    }
-    declares_module: pkg_workspace_tokens_declare_module(tokens, lexed.tables)
-    WorkspaceDeclarationProbe{declares_module: declares_module, declares_members: declares_module && pkg_workspace_tokens_name_members(tokens, lexed.tables)}
-}
-
-// A top-level `workspace: module` head (not after a `.`).
-pkg_workspace_tokens_declare_module: fn(tokens: [Token], tables: TokenTables) -> Bool {
-    ^depth: 0
-    loop index in 0..<tokens.len() {
-        kind: tokens[index].kind
-        if {
-            kind == TOKEN_LBRACE -> depth += 1
-            kind == TOKEN_RBRACE -> depth -= 1
-            kind == TOKEN_IDENT && depth == 0 && index + 2 < tokens.len() -> {
-                if tokens[index + 1].kind == TOKEN_COLON && tokens[index + 2].kind == TOKEN_KW_MODULE && token_text(tables, tokens[index]) == NS_WORKSPACE && (index == 0 || tokens[index - 1].kind != TOKEN_DOT) {
-                    return true
-                }
-            }
-            else -> {}
-        }
-    }
-    false
-}
-
-// The `members:` field name appears among the tokens.
-pkg_workspace_tokens_name_members: fn(tokens: [Token], tables: TokenTables) -> Bool {
-    loop token in tokens {
-        if token.kind == TOKEN_IDENT && token_text(tables, token) == MODULE_FIELD_MEMBERS {
-            return true
-        }
-    }
-    false
-}
-
 // Cheap token probe for a top-level `workspace: module` declaration. Full
 // parsing stays in the EnvModel workspace evaluator.
 pkg_declares_workspace_module: fn(cache: ^WorkspaceDeclarationCache, src: String) -> Bool {
@@ -261,17 +254,18 @@ pkg_declares_workspace_members: fn(cache: ^WorkspaceDeclarationCache, src: Strin
 
 // E1239: the workspace authority must have one declaration source. Each
 // path is shown by its file name.
-pkg_e1239_ambiguous_workspace: fn(paths: [String]) -> Diagnostic {
+pkg_e1239_ambiguous_workspace: fn(paths: [String]) -> foundation.Diagnostic {
     ^names: [String]{}
     loop path in paths {
         name: files.basename(path)
         names.push(if name == "" { path.copy() } else { name })
     }
-    diagnostic_from_registry(
+    diagnostics.diagnostic_from_registry(
         "E1239",
         None,
         "`workspace: module` is declared in more than one file: `{names.join("`, `")}`",
         "the workspace authority is discovered by declaration, so exactly one file may declare `workspace: module {{ … }}`",
         "keep one declaration and delete the others",
     )
+}
 }

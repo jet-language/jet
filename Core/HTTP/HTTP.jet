@@ -598,19 +598,18 @@ priv HTTPStream: struct {
     // the stream.
     read_into: fn(self, limit: Int, deadline: Duration) -[Net, Time.Wait, State.Replace]> Int IOError! {
         ^guard: self.staged.guard_edit()
-        ^count: 0
-        #Deadline(deadline) {
+        count: (#Deadline(deadline) {
             if self.transport == {
                 .Plain(socket) -> {
                     plain: socket.guard_read()
-                    count = net_rt.tcp_read_into(plain.value, ^guard.value, limit) !! return Err(stream_io_error(.Read, err))
+                    net_rt.tcp_read_into(plain.value, ^guard.value, limit) !! return Err(stream_io_error(.Read, err))
                 }
                 .Secure(session) -> {
                     secure: session.guard_read()
-                    count = http_tls.read_state_into(secure.value.state, ^guard.value, limit)!
+                    http_tls.read_state_into(secure.value.state, ^guard.value, limit)!
                 }
             }
-        }
+        }) !! return Err(stream_timeout(self.transport, .Read))
         Ok(count)
     }
 
@@ -628,7 +627,7 @@ priv HTTPStream: struct {
 
     // Sends every byte within the deadline.
     write_all: fn(self, bytes: [U8], deadline: Duration) -[Net, Time.Wait, State.Replace]> IOError! {
-        #Deadline(deadline) {
+        _: (#Deadline(deadline) {
             if self.transport == {
                 .Plain(socket) -> {
                     plain: socket.guard_read()
@@ -639,7 +638,8 @@ priv HTTPStream: struct {
                     http_tls.write_state(secure.value.state, bytes)!
                 }
             }
-        }
+            ()
+        }) !! return Err(stream_timeout(self.transport, .Write))
         Ok()
     }
 
@@ -677,6 +677,14 @@ priv plain_stream: fn(socket: ^^Shared<TCPStream>) -> HTTPStream {
 // The stream over a TLS session; it closes once, through `close`.
 priv secure_stream: fn(secure: ^^TLSStream) -> HTTPStream {
     HTTPStream{transport: .Secure(Shared{secure.move()}), staged: Shared{[U8]{}}}
+}
+
+priv stream_timeout: fn(transport: HTTPTransport, operation: IOOperation) -> IOError {
+    resource: if transport == {
+        .Plain(_) -> "TCP stream"
+        .Secure(_) -> "TLS stream"
+    }
+    IOError.TimedOut(IOContext{operation: operation, resource: Val(resource), os_code: None, cause: Val("timed out")})
 }
 
 // A socket failure in the words a TLS stream reports its own: a reset or

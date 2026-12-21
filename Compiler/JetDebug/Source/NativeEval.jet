@@ -19,233 +19,21 @@
 // (NativeEvaluator.unchanged).
 use {
     native_eval_files: core.files
-    jet_backend.[X64DebugEncoding, X64Trace, X64TraceResume, X64_DEBUG_EVAL_STORAGE, X64_TRACE_EVENT_EXIT, X64_TRACE_GS_BASE, X64_TRACE_ORIG_RAX, X64_TRACE_RAX, X64_TRACE_RDI, X64_TRACE_RDX, X64_TRACE_RIP, X64_TRACE_RSI, X64_TRACE_RSP, x64_debug_eval_symbols, x64_jetline_find, x64_jetline_line, x64_trace_read, x64_trace_registers, x64_trace_resume, x64_trace_resume_to_syscall, x64_trace_set_debug_register, x64_trace_set_registers, x64_trace_signal, x64_trace_stop, x64_trace_wait_for, x64_trace_wait_within, x64_trace_write]
-    jet_foundation.[RUNTIME_C_EXPORTS]
+    emission: jet_backend.emission
+    runtime_c_exports: jet_foundation.runtime_c_exports
+}
+use {
+    jetline: jet_backend.jetline
+    loader: jet_backend.loader
+    runtime_object: jet_backend.runtime_object
 }
 
-// Why an expression can't be evaluated, as the console shows it after
-// `Can't evaluate `x`: `.
-#Error
-NativeEvalRefused: struct {
-    message: String,
-}
-
-// What compiles an expression for a session (JetCLI DebugCompile.jet): `text`
-// checked before the node at line `line` and character column `column` of
-// the source `path` (column 0: the line's first node), compiled with the
-// program, or why it can't be. `binders` are the variables of the selected
-// frame's function the text's names may read there (NativeSession
-// eval_binders); None when the session asks with no stopped frame or where
-// the image can't list them (an inlined run). `owned` is whether the
-// image's `main` owns the program's run (native_eval_owned): the compile
-// owns its main only then, so its functions' code is the image's.
-// `running` is the sha256 of each source the program's code was compiled
-// from, by path (NativeImage.sources, which a `fix` replaces): the compile
-// refuses an expression that reaches an item of a source that reads
-// otherwise now, whose code the program doesn't run.
-// `unchanged`: whether the program's sources read as they did at the last
-// ask; the first ask, while nothing is kept, may take them as the
-// evaluator last read them, and one that finds them changed takes them as
-// they read now. Code compiled before a change may not be what the source
-// says now, so the session drops the code it kept then.
-// `source`: the text of the source `path` names, a stop's as the line table
-// names it (NativeSession.source_at, NativeFrame.path), as the compile reads
-// it: a Core source's is the Core the program compiles with, never a file
-// under the working directory. None when it can't be read.
-// `runtime`: the bytes of the runtime pack the program's image linked its
-// runtime from, which an evaluation places the runtime functions the image
-// lacks from (NativeFixPack.jet). None when it can't be read.
-NativeEvaluator: trait {
-    compile: fn(self, path: String, line: Int, column: Int, text: String, binders: [NativeEvalBinder]?, owned: Bool, running: [String:[U8]]) -[FS, Env, Exec, IO, Net, Time, FFI, Rand, State, Context.Read]> NativeEval NativeEvalRefused!,
-    unchanged: fn(self) -[FS, Env, Exec, IO, Net, Time, FFI, State.Replace]> Bool,
-    source: fn(self, path: String) -[FS, Env]> String?,
-    runtime: fn(self) -[FS, Env]> [U8]?,
-}
-
-// A variable a name of an evaluated expression may read at the stop: its
-// name, its type as the image's debug types spell it in Jet
-// (native_type_name), and whether its location covers the stop (`live`).
-NativeEvalBinder: struct {
-    name: String,
-    type_name: String,
-    live: Bool,
-}
-
-// A value an evaluation passes or returns: a capture by the name of the
-// local it reads, the result by its Jet type's spelling; its size in bytes,
-// whether its bytes are the value itself (`inline`, an aggregate), rather
-// than a word, its type's row in the compile's debug types
-// (NativeEval.edit's object.debug.types, -1: none), which shows a value of a
-// type the program's image has no DWARF for, and whether its value is a
-// word of its own (`word`: a number, Bool or Char).
-NativeEvalPart: struct {
-    name: String,
-    size: Int,
-    inline: Bool,
-    ty: Int{-1},
-    word: Bool{false},
-}
-
-// A compiled expression: its text, and the program compiled again with it
-// (`edit`), whose function `entry` is called as `entry(cell, captures...)`,
-// or, with more than NATIVE_EVAL_CAPTURES captures, as `entry(cell,
-// table)`, `table` the captures' addresses in order. Each capture is passed
-// as the address of its bytes, and the result is stored at `cell`, an
-// aggregate's bytes, else its word. `drop`, when not "", names the function
-// `drop(cell)` that drops a result whose type has a drop, which an
-// evaluation in the program calls once the result is read. `plan` places
-// it; it is made at the first evaluation, against the `planned` fixes the
-// program then held. An evaluation in the program places it once per run
-// of the program (`placed_in`, NativeSession.eval_runs) at `placed` (0:
-// not yet), whose bytes were `region`. `refusal` says why, as a
-// breakpoint's condition, it can't run in the program itself (JetIR
-// EvalPlace.jet), "" when it can (NativePlace.jet). A `held` evaluation was
-// built alone against the program's held check (JetCLI DebugCompile.jet
-// jet_cli_debug_eval_held_build), calling the functions the image holds
-// there. The held check answers only while it read the sources the image
-// was built from.
-NativeEval: struct {
-    text: String,
-    edit: NativeFixEdit,
-    entry: String,
-    captures: [NativeEvalPart],
-    result: NativeEvalPart,
-    refusal: String{"nothing checked what it writes"},
-    plan: NativeFixPlan?{None},
-    planned: Int{-1},
-    held: Bool{false},
-    drop: String{""},
-    placed: Int{0},
-    placed_in: Int{-1},
-    region: [U8]{[U8]{}},
-}
-
-// An evaluated value: as Jet shows it (a String quoted), its Jet type, its
-// text as interpolation shows it (a String's own text), and whether it is
-// a true Bool.
-NativeEvalValue: struct {
-    shown: String,
-    type_name: String,
-    text: String,
-    truth: Bool,
-}
-
-// The image's code facts an evaluation places code against, read once:
-// its sized symbols, its `.text`, whether its `main` owns the program's
-// run (native_eval_owned), and the runtime pack the evaluation places the
-// runtime functions the image lacks from (NativeFixPack.jet; None when it
-// can't be read).
-NativeEvalImage: struct {
-    symbols: NativeFixSymbols,
-    code: NativeCode,
-    owned: Bool,
-    pack: NativeFixPack?{None},
-}
-
-// A read of the image's code facts on a task of its own
-// (NativeSession.read_facts): `cell` holds them once `done` wakes the
-// session waiting for them (NativeSession.eval_facts).
-NativeEvalRead: struct {
-    cell: Shared<NativeEvalFacts>,
-    done: Condition,
-}
-
-// The image's code facts, None when the read couldn't read the image, and
-// whether the read is under way.
-NativeEvalFacts: struct {
-    image: Shared<NativeEvalImage>?{None},
-    reading: Bool{true},
-}
-
-// The captures a call passes in its registers: one register of a call's six
-// holds the result's cell. More go by a table of their addresses.
-NATIVE_EVAL_CAPTURES: 5
-
-native_eval_refused: fn(message: String) -> NativeEvalRefused {
-    NativeEvalRefused{message: message.copy()}
-}
-
-// Whether the image's `main` (`symbols` and `code` its sized symbols and
-// `.text`) owns the program's run (JetIR EntryOwned.jet): its leading calls
-// (JetBackend x64_object_main) reach jet_rt_main_owned_start, where a rooted
-// main hands the entry to jet_rt_main. An owned program's functions keep no
-// stop points, no cleanup scopes and no session propagation, so a build
-// that owns its main where the image doesn't (or the reverse) differs from
-// the image in every function. Both symbols are present in an image whose
-// runtime keeps its dead code, so the code decides.
-native_eval_owned: fn(symbols: NativeFixSymbols, code: NativeCode) -> Bool {
-    main: native_fix_runtime_address(symbols, "main")
-    start: native_fix_runtime_address(symbols, "jet_rt_main_owned_start")
-    // `push rbx`, then a `call rel32` each.
-    ^at: main - code.address + 1
-    if main == 0 || start == 0 || at < 1 || at > code.bytes.len() || code.bytes[at - 1] != 0x53 {
-        return false
-    }
-    loop at + 5 <= code.bytes.len() && code.bytes[at] == 0xE8 {
-        if code.address + at + 5 + native_number(code.bytes, at + 1, 4, X64DebugEncoding.Signed) == start {
-            return true
-        }
-        at += 5
-    }
-    false
-}
-
-// Whether `text` is one name, as a local's: letters, digits and `_` (any
-// non-ASCII byte a letter), not starting with a digit.
-native_eval_is_name: fn(text: String) -> Bool {
-    bytes: text.bytes()
-    if bytes.len() == 0 || (bytes[0] >= 48 && bytes[0] <= 57) { return false }
-    loop byte in bytes {
-        if !((byte >= 97 && byte <= 122) || (byte >= 65 && byte <= 90) || (byte >= 48 && byte <= 57) || byte == 95 || byte >= 128) {
-            return false
-        }
-    }
-    true
-}
-
-// The names `text` spells, each once, in order: runs of letters, digits
-// and `_` (any non-ASCII byte a letter) that don't start with a digit. A
-// field's or a string's words count too, which only keeps more apart
-// (NativeSession.eval_scope).
-native_eval_names: fn(text: String) -> [String] {
-    bytes: text.bytes()
-    ^names: [String]{}
-    ^at: 0
-    loop at < bytes.len() {
-        start: at
-        loop at < bytes.len() && native_eval_name_byte(bytes[at]) { at += 1 }
-        if at == start {
-            at += 1
-            skip
-        }
-        if bytes[start] >= 48 && bytes[start] <= 57 { skip }
-        name: String.from_bytes(bytes[start..<at]) !! skip
-        if !names.contains(name) { names.push(name) }
-    }
-    names
-}
-
-native_eval_name_byte: fn(byte: U8) -> Bool {
+name_byte: fn(byte: U8) -> Bool {
     (byte >= 97 && byte <= 122) || (byte >= 65 && byte <= 90) || (byte >= 48 && byte <= 57) || byte == 95 || byte >= 128
 }
 
-// Whether every capture of `compiled` is a word of its own: a number, Bool
-// or Char, which no move empties.
-native_eval_word_captures: fn(compiled: Shared<NativeEval>) -> Bool {
-    held: compiled.guard_read()
-    loop capture in held.value.captures {
-        if !capture.word { return false }
-    }
-    true
-}
-
-// The offset in the plan's region of the expression's entry.
-native_eval_entry: fn(code: NativeEval, plan: NativeFixPlan) -> Int? {
-    native_eval_offset(code, plan, code.entry)
-}
-
 // The offset in the plan's region of the compiled function `name`.
-native_eval_offset: fn(code: NativeEval, plan: NativeFixPlan, name: String) -> Int? {
+eval_offset: fn(code: shared.NativeEval, plan: shared.Plan, name: String) -> Int? {
     loop piece in plan.pieces {
         if piece.function >= 0 && code.edit.functions[piece.function].name == name {
             return Val(piece.offset)
@@ -283,211 +71,101 @@ native_eval_offset: fn(code: NativeEval, plan: NativeFixPlan, name: String) -> I
 // goes to the room's take and give, as checked mode routes them to the
 // checked heap, and a recording or a replay pauses: an evaluation neither
 // adds to the recording nor takes from it.
-NATIVE_EVAL_ROOM_TAKE: 512
+ROOM_TAKE: 512
 
-NATIVE_EVAL_ROOM_GIVE: 768
+ROOM_GIVE: 768
 
-NATIVE_EVAL_ROOM_READ: 1024
+ROOM_READ: 1024
 
-NATIVE_EVAL_ROOM_DROP: 1088
+ROOM_DROP: 1088
 
-NATIVE_EVAL_ROOM_GUARD: 1152
+ROOM_GUARD: 1152
 
-NATIVE_EVAL_ROOM_UNGUARD: 1216
+ROOM_UNGUARD: 1216
 
-NATIVE_EVAL_ROOM_NONE: 1280
+ROOM_NONE: 1280
 
-NATIVE_EVAL_ROOM_XSAVE: 4096
+ROOM_DATA: 20480
 
-NATIVE_EVAL_ROOM_DATA: 20480
+ROOM_PASS: 20608
 
-NATIVE_EVAL_ROOM_PASS: 20608
+ROOM_ARENA: 131072
 
-NATIVE_EVAL_ROOM_ARENA: 131072
+KEPT: 24
 
-NATIVE_EVAL_ROOM_SIZE: 4325376
+STATE: 32
 
-// The code space mapped after the room's NATIVE_EVAL_ROOM_SIZE bytes, where
-// each expression's code goes, a whole number of pages each
-// (NativeSession.eval_space); full, it starts over from its first page.
-NATIVE_EVAL_CODE_ROOM: 16777216
+CALL: 40
 
-// The call's words, by offset from NATIVE_EVAL_ROOM_DATA: the arena's next
-// free byte, its end and its start, the count of the program's blocks the
-// evaluation gave back, the call's state (0: not begun; 1: the thread's
-// state saved; 2: the entry running; 3: the result's drop running), the
-// entry, the result's drop (0: none), the result's cell, and the
-// NATIVE_EVAL_WORDS words the entry is called with.
-NATIVE_EVAL_CURSOR: 0
+DROP: 48
 
-NATIVE_EVAL_END: 8
+CELL: 56
 
-NATIVE_EVAL_BASE: 16
-
-NATIVE_EVAL_KEPT: 24
-
-NATIVE_EVAL_STATE: 32
-
-NATIVE_EVAL_CALL: 40
-
-NATIVE_EVAL_DROP: 48
-
-NATIVE_EVAL_CELL: 56
-
-NATIVE_EVAL_ARGS: 64
+ARGS: 64
 
 // The words a call passes in registers: rdi, rsi, rdx, rcx, r8, r9.
-NATIVE_EVAL_WORDS: 6
+WORDS: 6
 
 // How long an evaluation's call may run with no stop before it is stopped
 // and reported.
-NATIVE_EVAL_BUDGET_MS: 2000
+BUDGET_MS: 2000
 
 // The bytes of a DebugView's result, a [DebugItem] list's header.
-NATIVE_EVAL_ITEMS: 32
+ITEMS: 32
 
 // `mov eax, -1; mov edx, -1`: every state component, for xsave and xrstor.
-NATIVE_EVAL_ALL_STATE: [Int]{0xb8, 0xff, 0xff, 0xff, 0xff, 0xba, 0xff, 0xff, 0xff, 0xff}
+ALL_STATE: [Int]{0xb8, 0xff, 0xff, 0xff, 0xff, 0xba, 0xff, 0xff, 0xff, 0xff}
 
 // The bytes below the stopped thread's red zone the call's stack starts
 // under.
-NATIVE_EVAL_STACK_GAP: 256
+STACK_GAP: 256
 
 // The flags word among the trace's registers, and its trap and direction
 // flags, cleared for the call.
-NATIVE_EVAL_EFLAGS: 18
+EFLAGS: 18
 
-NATIVE_EVAL_FLAGS_CLEARED: 0x500
+FLAGS_CLEARED: 0x500
 
-NATIVE_EVAL_SYS_WRITE: 1
+SYS_WRITE: 1
 
 // The most text of the evaluation's writes to the standard output and
 // error (a panic's message) the failure shows.
-NATIVE_EVAL_TEXT: 4096
+TEXT: 4096
 
 // The most stops an evaluation's run may make: trap bytes of the
 // program's it steps over, writes it keeps.
-NATIVE_EVAL_MOST_STOPS: 10000
+MOST_STOPS: 10000
 
 // The signals of a fault of the evaluation's own code.
-NATIVE_EVAL_FAULTS: [Int]{4, 7, 8, 11}
+FAULTS: [Int]{4, 7, 8, 11}
 
 // The room's code and where in it the call stops: before the result's
 // drop (`middle`), and at its end (`end`); `tail` puts the thread's state
 // back, as far as the call's state says it got.
-NativeEvalCode: struct {
+EvalCode: struct {
     bytes: [U8],
     middle: Int,
     tail: Int,
     end: Int,
 }
 
-// `mov r11, word`.
-native_eval_r11: fn(out: ^[U8], word: Int) {
-    native_place_emit(^out, [Int]{0x49, 0xbb})
-    native_place_word(^out, word, 8)
-}
-
-// The code of the room mapped at `room`: the call, then the take and the
-// give, each at its offset, the gaps int3.
-native_eval_room_code: fn(room: Int) -> NativeEvalCode {
-    data: room + NATIVE_EVAL_ROOM_DATA
-    xsave: room + NATIVE_EVAL_ROOM_XSAVE
-    ^code: [U8]{}
-    // xsave64 [r11]; state 1.
-    native_eval_r11(^code, xsave)
-    native_place_emit(^code, NATIVE_EVAL_ALL_STATE)
-    native_place_emit(^code, [Int]{0x49, 0x0f, 0xae, 0x23})
-    native_eval_r11(^code, data)
-    native_place_emit(^code, [Int]{0x41, 0xc6, 0x43, NATIVE_EVAL_STATE, 1})
-    // State 2: the entry runs.
-    native_place_emit(^code, [Int]{0x41, 0xc6, 0x43, NATIVE_EVAL_STATE, 2})
-    // The six words into rdi, rsi, rdx, rcx, r8, r9; call [entry]; state 3.
-    native_place_emit(^code, [Int]{0x49, 0x8b, 0x7b, NATIVE_EVAL_ARGS, 0x49, 0x8b, 0x73, NATIVE_EVAL_ARGS + 8, 0x49, 0x8b, 0x53, NATIVE_EVAL_ARGS + 16, 0x49, 0x8b, 0x4b, NATIVE_EVAL_ARGS + 24, 0x4d, 0x8b, 0x43, NATIVE_EVAL_ARGS + 32, 0x4d, 0x8b, 0x4b, NATIVE_EVAL_ARGS + 40})
-    native_place_emit(^code, [Int]{0x41, 0xff, 0x53, NATIVE_EVAL_CALL})
-    native_eval_r11(^code, data)
-    native_place_emit(^code, [Int]{0x41, 0xc6, 0x43, NATIVE_EVAL_STATE, 3})
-    // With a drop: int3 (the middle stop), then drop(cell).
-    dropping: [Int]{0xcc, 0x49, 0x8b, 0x7b, NATIVE_EVAL_CELL, 0xff, 0xd0}
-    native_place_emit(^code, [Int]{0x49, 0x8b, 0x43, NATIVE_EVAL_DROP, 0x48, 0x85, 0xc0, 0x74, dropping.len()})
-    middle: code.len()
-    native_place_emit(^code, dropping)
-    // The tail: from state 1 on, xrstor64 [r11].
-    tail: code.len()
-    native_eval_r11(^code, data)
-    ^saved: [U8]{}
-    native_eval_r11(^saved, xsave)
-    native_place_emit(^saved, NATIVE_EVAL_ALL_STATE)
-    native_place_emit(^saved, [Int]{0x49, 0x0f, 0xae, 0x2b})
-    native_place_emit(^code, [Int]{0x41, 0x80, 0x7b, NATIVE_EVAL_STATE, 1, 0x72, saved.len()})
-    code.extend(saved)
-    end: code.len()
-    code.push(U8{NATIVE_DEBUG_TRAP})
-    loop code.len() < NATIVE_EVAL_ROOM_TAKE { code.push(U8{NATIVE_DEBUG_TRAP}) }
-    code.extend(native_eval_take_code(data))
-    loop code.len() < NATIVE_EVAL_ROOM_GIVE { code.push(U8{NATIVE_DEBUG_TRAP}) }
-    code.extend(native_eval_give_code(data))
-    loop code.len() < NATIVE_EVAL_ROOM_READ { code.push(U8{NATIVE_DEBUG_TRAP}) }
-    code.extend(native_eval_read_code())
-    loop code.len() < NATIVE_EVAL_ROOM_DROP { code.push(U8{NATIVE_DEBUG_TRAP}) }
-    code.extend(native_eval_drop_code())
-    loop code.len() < NATIVE_EVAL_ROOM_GUARD { code.push(U8{NATIVE_DEBUG_TRAP}) }
-    code.extend(native_eval_guard_code())
-    loop code.len() < NATIVE_EVAL_ROOM_UNGUARD { code.push(U8{NATIVE_DEBUG_TRAP}) }
-    code.extend(native_eval_unguard_code())
-    loop code.len() < NATIVE_EVAL_ROOM_NONE { code.push(U8{NATIVE_DEBUG_TRAP}) }
-    code.extend(native_eval_none_code())
-    NativeEvalCode{bytes: code, middle: middle, tail: tail, end: end}
-}
-
-// The take, `take(size, align) -> payload` (0: no room), the call's words
-// at `data`: the payload at the arena's next free byte past a 32-byte
-// prefix, aligned to the larger of `align` and 16, its prefix's last three
-// words the reference count (1 for an `align` of 8 or more, as the
-// runtime's heap starts a counted payload), the block's start and 0; an
-// `align` past 64 KiB has no room. It uses only rax, rcx, rdx, rsi, r8,
-// r9, r10 and r11, which a call may clobber.
-native_eval_take_code: fn(data: Int) -> [U8] {
-    ^stub: [U8]{}
-    native_eval_r11(^stub, data)
-    // rcx = cursor; size > end - cursor fails.
-    native_place_emit(^stub, [Int]{0x49, 0x8b, 0x0b, 0x49, 0x8b, 0x43, NATIVE_EVAL_END, 0x48, 0x29, 0xc8, 0x48, 0x39, 0xc7, 0x77, 0})
-    ^fails: [Int]{stub.len() - 1}
-    // align > 0x10000 fails.
-    native_place_emit(^stub, [Int]{0x48, 0x81, 0xfe, 0, 0, 1, 0, 0x77, 0})
-    fails.push(stub.len() - 1)
-    // r10 = align; rsi = max(align, 16); rdx = payload, aligned past
-    // cursor + 32; r9 = the next cursor, past the payload, 16-aligned;
-    // past the end fails.
-    native_place_emit(^stub, [Int]{0x49, 0x89, 0xf2, 0x48, 0x83, 0xfe, 0x10, 0x73, 0x05, 0xbe, 0x10, 0, 0, 0, 0x48, 0x8d, 0x51, 0x20, 0x4c, 0x8d, 0x46, 0xff, 0x4c, 0x01, 0xc2, 0x49, 0xf7, 0xd0, 0x4c, 0x21, 0xc2, 0x4c, 0x8d, 0x0c, 0x3a, 0x49, 0x83, 0xc1, 0x0f, 0x49, 0x83, 0xe1, 0xf0, 0x4d, 0x3b, 0x4b, NATIVE_EVAL_END, 0x77, 0})
-    fails.push(stub.len() - 1)
-    // cursor = r9; the prefix: [rdx-24] = align >= 8 ? 1 : 0, [rdx-16] =
-    // the block, [rdx-8] = 0; return rdx.
-    native_place_emit(^stub, [Int]{0x4d, 0x89, 0x0b, 0x48, 0xc7, 0x42, 0xe8, 0, 0, 0, 0, 0x49, 0x83, 0xfa, 0x08, 0x72, 0x08, 0x48, 0xc7, 0x42, 0xe8, 1, 0, 0, 0, 0x48, 0x89, 0x4a, 0xf0, 0x48, 0xc7, 0x42, 0xf8, 0, 0, 0, 0, 0x48, 0x89, 0xd0, 0xc3})
-    fail: stub.len()
-    loop at in fails { stub[at] = U8{fail - at - 1} }
-    // xor eax, eax; ret.
-    native_place_emit(^stub, [Int]{0x31, 0xc0, 0xc3})
-    stub
-}
-
 // The give, `give(pointer, size, align) -> 0`, the call's words at
 // `data`: a payload of the arena is left be; any other is counted
 // (NATIVE_EVAL_KEPT) and left allocated.
-native_eval_give_code: fn(data: Int) -> [U8] {
+give_code: fn(data: Int) -> [U8] {
     ^stub: [U8]{}
-    native_eval_r11(^stub, data)
+    shared.r11(^stub, data)
     // pointer < base or pointer >= end is the program's.
-    native_place_emit(^stub, [Int]{0x49, 0x3b, 0x7b, NATIVE_EVAL_BASE, 0x72, 0})
+    shared.emit(^stub, [Int]{0x49, 0x3b, 0x7b, shared.BASE, 0x72, 0})
     below: stub.len() - 1
-    native_place_emit(^stub, [Int]{0x49, 0x3b, 0x7b, NATIVE_EVAL_END, 0x73, 0})
+    shared.emit(^stub, [Int]{0x49, 0x3b, 0x7b, shared.END, 0x73, 0})
     past: stub.len() - 1
-    native_place_emit(^stub, [Int]{0x31, 0xc0, 0xc3})
+    shared.emit(^stub, [Int]{0x31, 0xc0, 0xc3})
     kept: stub.len()
     stub[below] = U8{kept - below - 1}
     stub[past] = U8{kept - past - 1}
     // inc qword [r11 + kept]; xor eax, eax; ret.
-    native_place_emit(^stub, [Int]{0x49, 0xff, 0x43, NATIVE_EVAL_KEPT, 0x31, 0xc0, 0xc3})
+    shared.emit(^stub, [Int]{0x49, 0xff, 0x43, KEPT, 0x31, 0xc0, 0xc3})
     stub
 }
 
@@ -497,9 +175,9 @@ native_eval_give_code: fn(data: Int) -> [U8] {
 // `invoke(env, payload, out)` on the value's payload (the cell's word at 64)
 // without taking the value's permit or an owner of the cell:
 // mov rax,rdx; mov rdx,rcx; mov r8,[rdi+64]; mov rdi,rsi; mov rsi,r8; jmp rax.
-native_eval_read_code: fn() -> [U8] {
+read_code: fn() -> [U8] {
     ^stub: [U8]{}
-    native_place_emit(^stub, [Int]{0x48, 0x89, 0xd0, 0x48, 0x89, 0xca, 0x4c, 0x8b, 0x47, 0x40, 0x48, 0x89, 0xf7, 0x4c, 0x89, 0xc6, 0xff, 0xe0})
+    shared.emit(^stub, [Int]{0x48, 0x89, 0xd0, 0x48, 0x89, 0xca, 0x4c, 0x8b, 0x47, 0x40, 0x48, 0x89, 0xf7, 0x4c, 0x89, 0xc6, 0xff, 0xe0})
     stub
 }
 
@@ -512,13 +190,13 @@ native_eval_read_code: fn() -> [U8] {
 // NATIVE_EVAL_DROP_HELD bytes in, which refuses the evaluation:
 // test rdi,rdi; je ret; mov eax,[rdi]; cmp eax,1; jbe trap;
 // lock sub qword [rdi],1; ret; int3.
-native_eval_drop_code: fn() -> [U8] {
+drop_code: fn() -> [U8] {
     ^stub: [U8]{}
-    native_place_emit(^stub, [Int]{0x48, 0x85, 0xff, 0x74, 0x0c, 0x8b, 0x07, 0x83, 0xf8, 0x01, 0x76, 0x06, 0xf0, 0x48, 0x83, 0x2f, 0x01, 0xc3, NATIVE_DEBUG_TRAP})
+    shared.emit(^stub, [Int]{0x48, 0x85, 0xff, 0x74, 0x0c, 0x8b, 0x07, 0x83, 0xf8, 0x01, 0x76, 0x06, 0xf0, 0x48, 0x83, 0x2f, 0x01, 0xc3, shared.TRAP})
     stub
 }
 
-NATIVE_EVAL_DROP_HELD: 18
+DROP_HELD: 18
 
 // A read guard of a Shared or Cell value, `guard_read(shared) -> guard` as
 // jet_rt_native_shared_guard_read and jet_rt_native_cell_guard_read take it:
@@ -528,9 +206,9 @@ NATIVE_EVAL_DROP_HELD: 18
 // `frame(error, …) -> error` as
 // jet_err_with_context_frame adds it, is the error as it was, with no
 // journey of the thread's to add the frame to: mov rax,rdi; ret.
-native_eval_guard_code: fn() -> [U8] {
+guard_code: fn() -> [U8] {
     ^stub: [U8]{}
-    native_place_emit(^stub, [Int]{0x48, 0x89, 0xf8, 0xc3})
+    shared.emit(^stub, [Int]{0x48, 0x89, 0xf8, 0xc3})
     stub
 }
 
@@ -540,13 +218,13 @@ native_eval_guard_code: fn() -> [U8] {
 // (bit 1 set: a token the runtime made of a guard) stops at the trap
 // NATIVE_EVAL_UNGUARD_HELD bytes in, which refuses the evaluation:
 // test dil,2; jnz trap; ret; int3.
-native_eval_unguard_code: fn() -> [U8] {
+unguard_code: fn() -> [U8] {
     ^stub: [U8]{}
-    native_place_emit(^stub, [Int]{0x40, 0xf6, 0xc7, 0x02, 0x75, 0x01, 0xc3, NATIVE_DEBUG_TRAP})
+    shared.emit(^stub, [Int]{0x40, 0xf6, 0xc7, 0x02, 0x75, 0x01, 0xc3, shared.TRAP})
     stub
 }
 
-NATIVE_EVAL_UNGUARD_HELD: 7
+UNGUARD_HELD: 7
 
 // The answer of an entry that would give the program's scheduler a turn,
 // deliver, publish or capture a stop, shield a cleanup, grow the stack or
@@ -556,19 +234,19 @@ NATIVE_EVAL_UNGUARD_HELD: 7
 // written, which the drive reads as its text, and an `Err` the evaluation
 // returns leaves no hop in the journey the thread keeps (or makes, on its
 // first error) for the program's own report: xor eax,eax; ret.
-native_eval_none_code: fn() -> [U8] {
+none_code: fn() -> [U8] {
     ^stub: [U8]{}
-    native_place_emit(^stub, [Int]{0x31, 0xc0, 0xc3})
+    shared.emit(^stub, [Int]{0x31, 0xc0, 0xc3})
     stub
 }
 
 // Where the room's code at `route` stops for what it can't do without a
 // lock (NATIVE_EVAL_DROP_HELD, NATIVE_EVAL_UNGUARD_HELD), an offset into
 // it; -1 for none.
-native_eval_held: fn(route: Int) -> Int {
+eval_held: fn(route: Int) -> Int {
     if {
-        route == NATIVE_EVAL_ROOM_DROP -> NATIVE_EVAL_DROP_HELD
-        route == NATIVE_EVAL_ROOM_UNGUARD -> NATIVE_EVAL_UNGUARD_HELD
+        route == ROOM_DROP -> DROP_HELD
+        route == ROOM_UNGUARD -> UNGUARD_HELD
         else -> -1
     }
 }
@@ -581,7 +259,7 @@ native_eval_held: fn(route: Int) -> Int {
 // lock, or, for -1, trap there, which refuses the evaluation before the
 // entry changes anything. The runtime's functions start 16 bytes apart at
 // least, so the jump's five bytes stay in the entry's own.
-NativeEvalLock: struct {
+Lock: struct {
     name: String,
     address: Int,
     route: Int,
@@ -600,7 +278,7 @@ NativeEvalLock: struct {
 // would otherwise hold blocks of the evaluation's arena after it. Each is
 // one of the runtime's C exports (RUNTIME_C_EXPORTS), which
 // NATIVE_EVAL_STAND_INS_CHECKED holds it to.
-NATIVE_EVAL_STAND_INS: [String]{
+STAND_INS: [String]{
     "jet_rt_native_shared_read",
     "jet_rt_native_shared_drop",
     "jet_rt_native_shared_guard_read",
@@ -630,37 +308,37 @@ NATIVE_EVAL_STAND_INS: [String]{
     "jet_err_with_context_frame",
 }
 
-NATIVE_EVAL_STAND_INS_CHECKED: #run native_eval_exports_checked("NATIVE_EVAL_STAND_INS", NATIVE_EVAL_STAND_INS, RUNTIME_C_EXPORTS)!
+STAND_INS_CHECKED: #run shared.exports_checked("NATIVE_EVAL_STAND_INS", STAND_INS, runtime_c_exports.RUNTIME_C_EXPORTS)!
 
 // The room's code each of NATIVE_EVAL_STAND_INS jumps to.
-NATIVE_EVAL_STAND_IN_CODE: [Int]{
-    NATIVE_EVAL_ROOM_READ,
-    NATIVE_EVAL_ROOM_DROP,
-    NATIVE_EVAL_ROOM_GUARD,
-    NATIVE_EVAL_ROOM_READ,
-    NATIVE_EVAL_ROOM_DROP,
-    NATIVE_EVAL_ROOM_GUARD,
-    NATIVE_EVAL_ROOM_UNGUARD,
-    NATIVE_EVAL_ROOM_UNGUARD,
-    NATIVE_EVAL_ROOM_NONE,
-    NATIVE_EVAL_ROOM_NONE,
-    NATIVE_EVAL_ROOM_NONE,
-    NATIVE_EVAL_ROOM_NONE,
-    NATIVE_EVAL_ROOM_NONE,
-    NATIVE_EVAL_ROOM_NONE,
-    NATIVE_EVAL_ROOM_NONE,
-    NATIVE_EVAL_ROOM_NONE,
-    NATIVE_EVAL_ROOM_NONE,
-    NATIVE_EVAL_ROOM_NONE,
-    NATIVE_EVAL_ROOM_NONE,
-    NATIVE_EVAL_ROOM_NONE,
-    NATIVE_EVAL_ROOM_NONE,
-    NATIVE_EVAL_ROOM_NONE,
-    NATIVE_EVAL_ROOM_NONE,
-    NATIVE_EVAL_ROOM_NONE,
-    NATIVE_EVAL_ROOM_NONE,
-    NATIVE_EVAL_ROOM_NONE,
-    NATIVE_EVAL_ROOM_GUARD,
+STAND_IN_CODE: [Int]{
+    ROOM_READ,
+    ROOM_DROP,
+    ROOM_GUARD,
+    ROOM_READ,
+    ROOM_DROP,
+    ROOM_GUARD,
+    ROOM_UNGUARD,
+    ROOM_UNGUARD,
+    ROOM_NONE,
+    ROOM_NONE,
+    ROOM_NONE,
+    ROOM_NONE,
+    ROOM_NONE,
+    ROOM_NONE,
+    ROOM_NONE,
+    ROOM_NONE,
+    ROOM_NONE,
+    ROOM_NONE,
+    ROOM_NONE,
+    ROOM_NONE,
+    ROOM_NONE,
+    ROOM_NONE,
+    ROOM_NONE,
+    ROOM_NONE,
+    ROOM_NONE,
+    ROOM_NONE,
+    ROOM_GUARD,
 }
 
 // The runtime's entries an evaluation is refused at: those that take a
@@ -671,7 +349,7 @@ NATIVE_EVAL_STAND_IN_CODE: [Int]{
 // yield and release; a fiber's park and wake; a host wait; a realtime
 // stream's cancel and deadline. Each is one of the runtime's C exports
 // (RUNTIME_C_EXPORTS), which NATIVE_EVAL_LOCKING_CHECKED holds it to.
-NATIVE_EVAL_LOCKING: [String]{
+LOCKING: [String]{
     "jet_rt_native_shared_edit",
     "jet_rt_native_shared_try_replace",
     "jet_rt_native_shared_guard_edit",
@@ -706,19 +384,12 @@ NATIVE_EVAL_LOCKING: [String]{
     "jet_rt_native_task_all_tuple",
     "jet_rt_native_atexit",
     "jet_rt_native_para_walk",
-    "jet_rt_native_channel",
     "jet_rt_native_channel_open",
-    "jet_rt_native_sender_send",
     "jet_rt_native_sender_send_into",
-    "jet_rt_native_sender_try_send",
     "jet_rt_native_sender_try_send_into",
-    "jet_rt_native_receiver_receive",
     "jet_rt_native_receiver_receive_into",
-    "jet_rt_native_receiver_try_receive",
     "jet_rt_native_receiver_try_receive_into",
-    "jet_rt_native_receiver_iter",
     "jet_rt_native_select_wait",
-    "jet_rt_native_iter_channel_release",
     "jet_rt_native_generator_pull",
     "jet_rt_native_generator_yield",
     "jet_rt_native_generator_release",
@@ -732,14 +403,14 @@ NATIVE_EVAL_LOCKING: [String]{
     "jet_rt_next_deadline",
 }
 
-NATIVE_EVAL_LOCKING_CHECKED: #run native_eval_exports_checked("NATIVE_EVAL_LOCKING", NATIVE_EVAL_LOCKING, RUNTIME_C_EXPORTS)!
+LOCKING_CHECKED: #run shared.exports_checked("NATIVE_EVAL_LOCKING", LOCKING, runtime_c_exports.RUNTIME_C_EXPORTS)!
 
 // The runtime's own lock, wait, park and yield, refused too: every other
 // path that would take a lock or wait reaches them where it doesn't inline
 // them (an iterator over a channel or a generator, a registry's first
 // entry). They are the runtime unit's local functions, no export, so the
 // image names them `unit.<name>`.
-NATIVE_EVAL_UNIT_LOCKING: [String]{
+UNIT_LOCKING: [String]{
     "unit.sync_mutex_lock",
     "unit.sync_thread_lock",
     "unit.sync_sole_enter",
@@ -750,55 +421,16 @@ NATIVE_EVAL_UNIT_LOCKING: [String]{
     "unit.scheduler_yield",
 }
 
-// The number of names in `view` (the list `name`), once each is one of
-// the runtime's C exports `exports`; else the build stops naming the
-// strays.
-native_eval_exports_checked: fn(name: String, view: [String], exports: [String]) -> Int {
-    ^known: [String:Bool]{}
-    loop export in exports { known[export] = true }
-    ^strays: ""
-    loop entry in view {
-        if !(known.get(entry) ?? false) { strays = "{strays}, {entry}" }
-    }
-    if strays != "" {
-        panic("{name} names {strays.slice(2..<strays.len())}, which the runtime's C exports (RUNTIME_C_EXPORTS) do not hold")
-    }
-    view.len()
-}
-
-// The locking entries of the image whose symbols are `symbols`
-// (NativeEvalLock): NATIVE_EVAL_STAND_INS, routed to the room's code, then
-// NATIVE_EVAL_LOCKING and NATIVE_EVAL_UNIT_LOCKING, refused; an entry its
-// runtime doesn't have is left out.
-native_eval_locks: fn(symbols: NativeFixSymbols) -> [NativeEvalLock] {
-    ^locks: [NativeEvalLock]{}
-    loop (k, name) in NATIVE_EVAL_STAND_INS {
-        address: native_fix_runtime_address(symbols, name)
-        if address != 0 {
-            locks.push(NativeEvalLock{name: name, address: address, route: NATIVE_EVAL_STAND_IN_CODE[k]})
-        }
-    }
-    loop name in NATIVE_EVAL_LOCKING {
-        address: native_fix_runtime_address(symbols, name)
-        if address != 0 { locks.push(NativeEvalLock{name: name, address: address, route: -1}) }
-    }
-    loop name in NATIVE_EVAL_UNIT_LOCKING {
-        address: native_fix_runtime_address(symbols, name)
-        if address != 0 { locks.push(NativeEvalLock{name: name, address: address, route: -1}) }
-    }
-    locks
-}
-
 // Why an evaluation stopped at the start of the locking entry `name`.
-native_eval_locking: fn(name: String) -> String {
+eval_locking: fn(name: String) -> String {
     "the evaluation would take a lock of the program's or wait on another of its threads in {name}, which a thread the debugger stopped may hold or never end; an evaluation reads a Shared or Cell value (`shared.field`, `shared.read(…)`, `shared.guard_read()`) without its lock, and runs no edit, edit guard, task, channel, generator, memo or transaction"
 }
 
 // What an evaluation in the program found: its value, and how many of the
 // program's blocks it gave back that it should only have borrowed, which
 // stay allocated (NATIVE_EVAL_KEPT; any is a debugger fault).
-NativeEvalHere: struct {
-    value: NativeEvalValue,
+Here: struct {
+    value: shared.EvalValue,
     kept: Int,
 }
 
@@ -808,7 +440,7 @@ NativeEvalHere: struct {
 // that result at the middle stop. A `fresh` call empties the arena first
 // (an evaluation's first call); a later one hands out blocks past the ones
 // the evaluation's earlier calls took, whose values are still live.
-NativeEvalCall: struct {
+Call: struct {
     entry: Int,
     words: [Int],
     drop: Int,
@@ -830,30 +462,30 @@ NativeEvalCall: struct {
 // meanwhile (`held`), which it gets once the calls are done, and the
 // thread's TLS as it was at the stop (`tls`, native_eval_tls), put back
 // after.
-NativeEvalRoom: struct {
+Room: struct {
     room: Int,
-    layout: NativeEvalCode,
+    layout: EvalCode,
     saved: [Int],
     top: Int,
     traps: [Int:Int],
-    lifted: [NativeCode],
+    lifted: [shared.NativeCode],
     locking: [Int:String],
     was: [Int],
     watched: Bool,
     kept: Int{0},
     held: [Int]{[Int]{}},
-    tls: [NativeCode]{[NativeCode]{}},
+    tls: [shared.NativeCode]{[shared.NativeCode]{}},
 }
 
 // Thread.jet's TLS: the word of a thread's TCB (thread_base, the word at
 // its GS base) that holds its slot table, and the table's header, its slot
 // count, capacity and slots. NATIVE_EVAL_TLS_SLOTS bounds the slots the
 // debugger keeps.
-NATIVE_EVAL_TLS_TABLE: 208
+TLS_TABLE: 208
 
-NATIVE_EVAL_TLS_HEADER: 24
+TLS_HEADER: 24
 
-NATIVE_EVAL_TLS_SLOTS: 65536
+TLS_SLOTS: 65536
 
 // The stopped thread's TLS, its GS base `base` (0, or a 0 TCB there, for
 // a thread with none), as native_eval_leave writes it back: the TCB's word
@@ -862,23 +494,23 @@ NATIVE_EVAL_TLS_SLOTS: 65536
 // table or make it, each from the evaluation's arena; with the bytes
 // written back the thread finds its TLS as it left it, and the
 // evaluation's blocks unreached.
-native_eval_tls: fn(trace: X64Trace, base: Int) -> [NativeCode] {
-    ^kept: [NativeCode]{}
+eval_tls: fn(trace: loader.X64Trace, base: Int) -> [shared.NativeCode] {
+    ^kept: [shared.NativeCode]{}
     if base == 0 { return kept }
-    tcb: native_debug_word(trace, base) ?? return kept
+    tcb: shared.word2(trace, base) ?? return kept
     if tcb == 0 { return kept }
-    at: tcb + NATIVE_EVAL_TLS_TABLE
-    table: native_debug_word(trace, at) ?? return kept
-    kept.push(NativeCode{address: at, bytes: native_word_bytes(table)})
+    at: tcb + TLS_TABLE
+    table: shared.word2(trace, at) ?? return kept
+    kept.push(shared.NativeCode{address: at, bytes: shared.word_bytes(table)})
     if table == 0 { return kept }
-    header: x64_trace_read(trace, table, NATIVE_EVAL_TLS_HEADER) ?? return kept
-    if header.len() != NATIVE_EVAL_TLS_HEADER { return kept }
-    kept.push(NativeCode{address: table, bytes: header.copy()})
-    capacity: native_number(header, 8, 8, X64DebugEncoding.Signed)
-    slots: native_number(header, 16, 8, X64DebugEncoding.Signed)
-    if slots == 0 || capacity <= 0 || capacity > NATIVE_EVAL_TLS_SLOTS { return kept }
-    held: x64_trace_read(trace, slots, capacity * 8) ?? return kept
-    if held.len() == capacity * 8 { kept.push(NativeCode{address: slots, bytes: held}) }
+    header: loader.x64_trace_read(trace, table, TLS_HEADER) ?? return kept
+    if header.len() != TLS_HEADER { return kept }
+    kept.push(shared.NativeCode{address: table, bytes: header.copy()})
+    capacity: shared.number2(header, 8, 8, emission.X64DebugEncoding.Signed)
+    slots: shared.number2(header, 16, 8, emission.X64DebugEncoding.Signed)
+    if slots == 0 || capacity <= 0 || capacity > TLS_SLOTS { return kept }
+    held: loader.x64_trace_read(trace, slots, capacity * 8) ?? return kept
+    if held.len() == capacity * 8 { kept.push(shared.NativeCode{address: slots, bytes: held}) }
     kept
 }
 
@@ -892,7 +524,7 @@ native_eval_tls: fn(trace: X64Trace, base: Int) -> [NativeCode] {
 // system call kept from the kernel (`exiting`), whether the budget's
 // SIGSTOP is on its way (`stopping`), whether the tail runs (`failing`),
 // and the text the call wrote to the standard output and error.
-NativeEvalRun: struct {
+Run: struct {
     failure: String{""},
     faulted: Bool{false},
     state: Int{0},
@@ -903,6 +535,1042 @@ NativeEvalRun: struct {
     stopping: Bool{false},
     failing: Bool{false},
     text: [U8]{[U8]{}},
+}
+
+// One call of the DebugView at `view` from the `entered` room, on the value
+// at `self_at`, which it borrows as `self`: its [DebugItem] list at `list`
+// (`passed` is written there first), read at the call's middle stop as the
+// value of type `ty` shows (native_debug_view_shown), then given back by
+// the image's drop of a view's items at `items`. `shown` is None when the
+// view failed (a system call, a fault, a trap or its budget; one that
+// failed part way may keep values of the program's alive that it took
+// references to) or its items can't be read. `fresh` as NativeEvalCall's.
+eval_view: fn(image: shared.NativeImage, trace: loader.X64Trace, entered: ^Room, view: Int, ty: Int, items: Int, list: Int, passed: [U8], self_at: Int, fresh: Bool) -> {run: Run, shown: String?} {
+    ^run: eval_start(image, trace, ^entered, Call{entry: view, words: [Int]{list, self_at}, drop: items, cell: list, fresh: fresh}, passed, None, 0)
+    ^shown: String?{None}
+    if run.middle {
+        shown = shared.view_shown(image, shared.Memory{trace: Val(trace.copy()), blocks: [shared.Block]{}}, ty, list)
+        run.middle = false
+        drive(image, trace, ^entered, None, 0, ^run)
+    }
+    if run.failure != "" { shown = None }
+    {run: run, shown: shown}
+}
+
+// Enter the room mapped at `room` on the stopped thread of the program
+// `trace` stops: its registers read, the runtime's words at `words`
+// (X64_DEBUG_EVAL_STORAGE) routed to the room (native_eval_routed), the
+// program's trap bytes `sites` and a reverse command's probes `probes` to
+// step over, the jumps of the conditions `placed` puts in the program's
+// code taken out, and the runtime's locking entries `locks` jumping to the
+// room's code that does their work without the lock, or trapped, which
+// refuses the evaluation before it takes a lock (NativeEvalLock): no lock
+// of the program's changes, whether the evaluation fails or not.
+enter: fn(trace: loader.X64Trace, room: Int, words: [Int], placed: [shared.NativePlaced], locks: [Lock], sites: [Int:Int], probes: [Int:Int], watched: Bool) -> Room shared.EvalRefused! {
+    saved: loader.x64_trace_registers(trace) ?? return Err(shared.eval_refused("couldn't read the program's registers"))
+    ^traps: [Int:Int]{}
+    loop (address, byte) in sites { traps[address] = byte }
+    // A probe where a breakpoint traps replaced the breakpoint's trap byte.
+    loop (address, byte) in probes {
+        if !traps.has_key(address) { traps[address] = byte }
+    }
+    was: eval_swap(trace, words, routed(room)) ?? return Err(shared.eval_refused("couldn't route the program's allocations to the evaluation's heap"))
+    // A placed condition's jump would run the condition in the call: the
+    // program's own instructions go back while it runs.
+    ^lifted: [shared.NativeCode]{}
+    loop row in placed {
+        if row.live && !eval_change(trace, ^lifted, row.address, row.bytes) {
+            loop back in lifted { ^_: loader.x64_trace_write(trace, back.address, back.bytes) }
+            ^_: eval_swap(trace, words, was)
+            return Err(shared.eval_refused("couldn't take a placed condition's jump out of the program's code"))
+        }
+    }
+    // A thread the debugger stopped may hold a lock the evaluation would
+    // wait on, and an evaluation refused part way through taking one would
+    // leave it taken: a locking entry jumps to the room's lockless code
+    // (jmp rel32) or traps before it runs.
+    ^locking: [Int:String]{}
+    loop lock in locks {
+        rel: room + lock.route - (lock.address + 5)
+        ^bytes: [U8]{U8{shared.TRAP}}
+        if {
+            lock.route >= 0 && rel >= -2147483648 && rel < 2147483648 -> {
+                bytes = [U8]{U8{0xe9}}
+                loop k in 0..<4 { bytes.push(U8{(rel >> (8 * k)) & 0xff}) }
+            }
+            else -> { locking[lock.address] = lock.name.copy() }
+        }
+        held: eval_held(lock.route)
+        if held >= 0 { locking[room + lock.route + held] = lock.name.copy() }
+        if !eval_change(trace, ^lifted, lock.address, bytes) {
+            loop back in lifted { ^_: loader.x64_trace_write(trace, back.address, back.bytes) }
+            ^_: eval_swap(trace, words, was)
+            return Err(shared.eval_refused("couldn't keep the evaluation from the program's locks: {lock.name} can't be changed"))
+        }
+    }
+    below: saved[loader.X64_TRACE_RSP] - shared.RED_ZONE - STACK_GAP
+    top: below - below % 16
+    tls: eval_tls(trace, saved[loader.X64_TRACE_GS_BASE])
+    Ok(Room{room: room, layout: shared.room_code(room), saved: saved, top: top, traps: traps, lifted: lifted, locking: locking, was: was, watched: watched, tls: tls})
+}
+
+// Write `bytes` at `address` in the stopped program's code, the bytes it
+// held pushed on `lifted`: false when they couldn't be read or written.
+eval_change: fn(trace: loader.X64Trace, lifted: ^[shared.NativeCode], address: Int, bytes: [U8]) -> Bool {
+    now: loader.x64_trace_read(trace, address, bytes.len()) ?? [U8]{}
+    if now.len() != bytes.len() || !loader.x64_trace_write(trace, address, bytes) { return false }
+    lifted.push(shared.NativeCode{address: address, bytes: now})
+    true
+}
+
+// Leave the `entered` room: the program's code put back (the placed
+// conditions' jumps, the runtime's locking entries), the thread's TLS and
+// the runtime's words at `words` as they were, the thread's registers as
+// they were at the stop, then the signals that came for the program
+// meanwhile sent again. Why the program can't go on ("" when it can): the
+// TLS, the words or the registers couldn't be put back.
+leave: fn(trace: loader.X64Trace, words: [Int], entered: Room) -> String {
+    loop back in entered.lifted { ^_: loader.x64_trace_write(trace, back.address, back.bytes) }
+    ^kept: true
+    loop back in entered.tls {
+        if !loader.x64_trace_write(trace, back.address, back.bytes) { kept = false }
+    }
+    unrouted: eval_swap(trace, words, entered.was) != None
+    restored: loader.x64_trace_set_registers(trace, entered.saved)
+    loop signal in entered.held { ^_: loader.x64_trace_signal(trace, signal) }
+    if !restored { return "couldn't put back the program's registers" }
+    if !unrouted {
+        return "couldn't put back the program's allocator words, so the program can't go on safely"
+    }
+    if !kept { return "couldn't put back the thread's TLS, so the program can't go on safely" }
+    ""
+}
+
+// What the runtime's words (X64_DEBUG_EVAL_STORAGE, in its order) hold while
+// an evaluation is in the room at `room`: a 0 class limit, so every
+// allocation and free leaves the class path for the code words, the room's
+// take and give in those, the record/replay mode off, and stdout direct, so
+// a print is a write the drive keeps from the kernel rather than bytes left
+// in the program's stdout buffer.
+routed: fn(room: Int) -> [Int] {
+    [Int]{0, room + ROOM_TAKE, room + ROOM_GIVE, 0, 1}
+}
+
+// Write each of `values` at the stopped program's word at the address of
+// the same place in `words`: the words as they were, or None when one
+// couldn't be read or written, with every word as it was.
+eval_swap: fn(trace: loader.X64Trace, words: [Int], values: [Int]) -> [Int]? {
+    ^was: [Int]{}
+    loop address in words { was.push(shared.word2(trace, address) ?? return None) }
+    loop (k, address) in words {
+        if !loader.x64_trace_write(trace, address, shared.word_bytes(values[k])) {
+            loop j in 0..<k { ^_: loader.x64_trace_write(trace, words[j], shared.word_bytes(was[j])) }
+            return None
+        }
+    }
+    Val(was)
+}
+
+// Make `call` from the `entered` room, with `passed` (the call's cell, then
+// the bytes its words address) written at its cell: the call's words
+// written, the thread sent to the room's code at the stack's top, and
+// driven (native_eval_drive) to its middle stop or its end. `plan` and
+// `base` place the evaluation's code, which names the runtime function a
+// trap of its own stands for (native_fix_absent_at).
+eval_start: fn(image: shared.NativeImage, trace: loader.X64Trace, entered: ^Room, call: Call, passed: [U8], plan: shared.Plan?, base: Int) -> Run {
+    ^run: Run{done: true}
+    room: entered.room
+    arena: room + ROOM_ARENA
+    // A later call leaves the arena's next free byte as it is.
+    first: if call.fresh { shared.CURSOR } else { shared.END }
+    head: [Int]{arena, room + shared.ROOM_SIZE, arena, 0, 0, call.entry, call.drop, call.cell}
+    ^words: [U8]{}
+    loop k in (first >> 3)..<head.len() { words.extend(shared.word_bytes(head[k])) }
+    loop k in 0..<WORDS {
+        words.extend(shared.word_bytes(if k < call.words.len() { call.words[k] } else { 0 }))
+    }
+    // A cell at the pass area's start is written with the words, at once.
+    joined: call.cell == room + ROOM_PASS
+    if joined {
+        loop words.len() < ROOM_PASS - ROOM_DATA - first {
+            words.push(U8{0})
+        }
+        loop byte in passed { words.push(byte) }
+    }
+    if !loader.x64_trace_write(trace, room + ROOM_DATA + first, words) || (!joined && passed.len() > 0 && !loader.x64_trace_write(trace, call.cell, passed)) {
+        run.failure = "couldn't write the evaluation's words in the program"
+        return run
+    }
+    ^registers: [loop word in entered.saved { word }]
+    registers[loader.X64_TRACE_RIP] = room
+    registers[loader.X64_TRACE_RSP] = entered.top
+    registers[loader.X64_TRACE_RAX] = 0
+    registers[loader.X64_TRACE_ORIG_RAX] = -1
+    registers[EFLAGS] = entered.saved[EFLAGS] - (entered.saved[EFLAGS] & FLAGS_CLEARED)
+    if !loader.x64_trace_set_registers(trace, registers) {
+        run.failure = "couldn't set the program's registers"
+        return run
+    }
+    run.done = false
+    drive(image, trace, ^entered, plan, base, ^run)
+    run
+}
+
+// A call's run in the program from the `entered` room (native_eval_start),
+// under PTRACE_SYSCALL: each system call stops at its entry, before the
+// kernel runs it. A write to the standard output or error is kept from
+// them and its text read (a panic's message), as though it was written;
+// any other call, a fault, or the budget's end (NATIVE_EVAL_BUDGET_MS of
+// no stop) fails the call, which then runs the room's tail from the
+// stack's top, as does a stop at the trap of a locking entry the room
+// keeps it from (`locking`), before the entry takes its lock. A stop at a
+// trap byte of the room's `traps` steps over it; a watch's leaves the
+// watch's debug status clear. It returns at the middle stop
+// (`run.middle`), where the caller reads the call's result and drives it
+// on, and once the call is done, failed or the program ended.
+drive: fn(image: shared.NativeImage, trace: loader.X64Trace, entered: ^Room, plan: shared.Plan?, base: Int, run: ^Run) {
+    room: entered.room
+    loop _ in 0..<MOST_STOPS {
+        // The tail makes no system call.
+        resumed: if run.failing { loader.x64_trace_resume(trace, loader.X64TraceResume.Run, 0) } else { loader.x64_trace_resume_to_syscall(trace, 0) }
+        if !resumed {
+            run.failure = "the program can't be resumed"
+            return
+        }
+        waited: loader.x64_trace_wait_within(trace, trace.thread, BUDGET_MS)
+        if waited == None {
+            if run.stopping || run.failing {
+                run.failure = "the evaluation can't be stopped"
+                return
+            }
+            run.stopping = true
+            ^_: loader.x64_trace_stop(trace, trace.thread)
+        }
+        status: waited ?? loader.x64_trace_wait_for(trace, trace.thread)
+        if status < 0 || status & 0xff != 0x7f || ((status >> 8) & 0xff == shared.SIGTRAP && (status >> 16) == loader.X64_TRACE_EVENT_EXIT) {
+            run.failure = "the program ended while the evaluation ran"
+            run.ended = true
+            return
+        }
+        signal: (status >> 8) & 0xff
+        ^registers: loader.x64_trace_registers(trace) ?? {
+            run.failure = "couldn't read the program's registers"
+            return
+        }
+        pc: registers[loader.X64_TRACE_RIP]
+        trapped: signal == shared.SIGTRAP
+        ^why: ""
+        if {
+            trapped && run.exiting -> {
+                run.exiting = false
+                skip
+            }
+            trapped && registers[loader.X64_TRACE_ORIG_RAX] >= 0 -> {
+                number: registers[loader.X64_TRACE_ORIG_RAX]
+                output: registers[loader.X64_TRACE_RDI]
+                if number == SYS_WRITE && (output == 1 || output == 2) {
+                    room_left: TEXT - run.text.len()
+                    count: if registers[loader.X64_TRACE_RDX] < room_left { registers[loader.X64_TRACE_RDX] } else { room_left }
+                    if count > 0 {
+                        run.text.extend(loader.x64_trace_read(trace, registers[loader.X64_TRACE_RSI], count) ?? [U8]{})
+                    }
+                    registers[loader.X64_TRACE_ORIG_RAX] = -1
+                    registers[loader.X64_TRACE_RAX] = registers[loader.X64_TRACE_RDX]
+                    if !loader.x64_trace_set_registers(trace, registers) {
+                        run.failure = "couldn't set the program's registers"
+                        return
+                    }
+                    run.exiting = true
+                    skip
+                }
+                why = if run.text.len() > 0 { "the evaluation failed: {eval_text(run.text)}" } else { "the evaluation made system call {number}, which an evaluation may not make, at {eval_place(image, pc)}" }
+            }
+            trapped && pc - 1 == room + entered.layout.middle -> {
+                run.middle = true
+                return
+            }
+            trapped && pc - 1 == room + entered.layout.end -> {
+                kept: loader.x64_trace_read(trace, room + ROOM_DATA + KEPT, 8) ?? [U8]{0, 0, 0, 0, 0, 0, 0, 0}
+                entered.kept += shared.number2(kept, 0, 8, emission.X64DebugEncoding.Signed)
+                run.done = true
+                if run.stopping { absorb(trace, ^entered) }
+                return
+            }
+            trapped && entered.locking.has_key(pc - 1) -> {
+                why = eval_locking(entered.locking.get(pc - 1) ?? "the runtime")
+            }
+            trapped && entered.traps.has_key(pc - 1) -> {
+                why = eval_step_over(image, trace, pc - 1, entered.traps.get(pc - 1) ?? shared.TRAP, ^entered, ^run)
+                if run.ended {
+                    return
+                }
+                if why == "" { skip }
+            }
+            trapped && entered.watched -> {
+                // A watch's trap: the call wrote a watched place.
+                ^_: loader.x64_trace_set_debug_register(trace, 6, 0)
+                skip
+            }
+            trapped -> {
+                why = "the evaluation stopped at a trap at {eval_place(image, pc - 1)}"
+            }
+            signal == shared.SIGSTOP && run.stopping -> {
+                run.stopping = false
+                if run.failing { skip }
+                why = "the evaluation ran past its {BUDGET_MS /% 1000} s budget, at {eval_place(image, pc)}"
+            }
+            FAULTS.contains(signal) -> {
+                ^absent: String?{None}
+                if plan == .Val(placed) { absent = shared.absent_at(placed, base, pc) }
+                why = absent ?? "the evaluation stopped with {shared.signal_name(signal)} at {eval_place(image, pc)}"
+            }
+            else -> {
+                // A signal for the program: it gets it once the calls are
+                // done.
+                entered.held.push(signal)
+                skip
+            }
+        }
+        if run.failing {
+            run.failure = "{run.failure}; then, putting the program's state back, {why}"
+            return
+        }
+        // The tail puts the heap and the thread's state back.
+        run.failing = true
+        run.faulted = true
+        state: loader.x64_trace_read(trace, room + ROOM_DATA + STATE, 1) ?? [U8]{U8{3}}
+        run.state = Int{state[0]}
+        registers[loader.X64_TRACE_RIP] = room + entered.layout.tail
+        registers[loader.X64_TRACE_RSP] = entered.top
+        registers[loader.X64_TRACE_ORIG_RAX] = -1
+        if !loader.x64_trace_set_registers(trace, registers) {
+            run.failure = "{why}; and couldn't set the program's registers"
+            return
+        }
+        run.failure = why.move()
+    }
+    run.failure = "the evaluation stopped at the debugger's traps more than {MOST_STOPS} times"
+}
+
+// The text an evaluation wrote, as its failure shows it.
+eval_text: fn(text: [U8]) -> String {
+    shown: String.from_bytes(text) !! "{text.len()} bytes of output"
+    "{shown.trim()}"
+}
+
+// The result in the cell at `cell` (`size` bytes) of the program `trace`
+// stops in its evaluation, shown through the image's debug types, else
+// those of the compile that made `code`.
+here_value: fn(image: shared.NativeImage, trace: loader.X64Trace, code: shared.NativeEval, typed: [Int], cell: Int, size: Int) -> shared.EvalValue shared.EvalRefused! {
+    memory: shared.Memory{trace: Val(trace.copy()), blocks: [shared.Block]{}}
+    held: shared.bytes2(memory, cell, size) ?? return Err(shared.eval_refused("couldn't read the expression's value"))
+    ty: shared.type(image, typed, code.result.name)
+    value: show(image, memory, code.result, ty, held) ?? show_compiled(code, memory, held) ?? return Err(shared.eval_refused("the image has no debug type to show a `{code.result.name}` with"))
+    Ok(value)
+}
+
+// Step the stopped thread over the trap byte at `address`, whose original
+// byte is `original`, and plant the trap again: "" when the instruction
+// ran, else why the evaluation fails there. A `syscall` there is the
+// call's system call, which the step would make.
+eval_step_over: fn(image: shared.NativeImage, trace: loader.X64Trace, address: Int, original: Int, entered: ^Room, run: ^Run) -> String {
+    ^registers: loader.x64_trace_registers(trace) ?? return "couldn't read the program's registers"
+    if !loader.x64_trace_write(trace, address, [U8]{U8{original}}) {
+        return "couldn't step over a breakpoint at {eval_place(image, address)}"
+    }
+    ^why: if shared.is_syscall(trace, address) { "the evaluation made system call {registers[loader.X64_TRACE_RAX]}, which an evaluation may not make, at {eval_place(image, address)}" } else { "" }
+    registers[loader.X64_TRACE_RIP] = address
+    if why == "" && !loader.x64_trace_set_registers(trace, registers) {
+        why = "couldn't set the program's registers"
+    }
+    ^stepped: false
+    loop _ in 0..<8 {
+        if why != "" || stepped { break }
+        if !loader.x64_trace_resume(trace, loader.X64TraceResume.Step, 0) {
+            why = "the program can't be resumed"
+            break
+        }
+        status: loader.x64_trace_wait_for(trace, trace.thread)
+        if status < 0 || status & 0xff != 0x7f {
+            run.failure = "the program ended while the evaluation ran"
+            run.ended = true
+            return run.failure.copy()
+        }
+        signal: (status >> 8) & 0xff
+        if {
+            signal == shared.SIGTRAP -> stepped = true
+            FAULTS.contains(signal) -> {
+                why = "the evaluation stopped with {shared.signal_name(signal)} at {eval_place(image, address)}"
+            }
+            else -> entered.held.push(signal)
+        }
+    }
+    if why == "" && !stepped {
+        why = "the evaluation couldn't step over a breakpoint at {eval_place(image, address)}"
+    }
+    ^_: loader.x64_trace_write(trace, address, [U8]{U8{shared.TRAP}})
+    why
+}
+
+// Take the budget's SIGSTOP, which came after the call ended, so the
+// program doesn't stop on it: it stops the thread before any instruction
+// runs. Any other signal on its way is held for the program.
+absorb: fn(trace: loader.X64Trace, entered: ^Room) {
+    loop _ in 0..<8 {
+        if !loader.x64_trace_resume(trace, loader.X64TraceResume.Run, 0) {
+            return
+        }
+        status: loader.x64_trace_wait_for(trace, trace.thread)
+        if status < 0 || status & 0xff != 0x7f {
+            return
+        }
+        signal: (status >> 8) & 0xff
+        if signal == shared.SIGSTOP || signal == shared.SIGTRAP {
+            return
+        }
+        entered.held.push(signal)
+    }
+}
+
+// Where the image's code ends, and the first `syscall` bytes (0f 05) it
+// holds, 0 when none: what maps the evaluation's room as the program
+// starts, before anything reads the image's code facts.
+Reach: struct {
+    end: Int,
+    syscall: Int,
+}
+
+// Where `pc` is, in Jet terms when the line table knows it.
+eval_place: fn(image: shared.NativeImage, pc: Int) -> String {
+    index: jetline.x64_jetline_find(image.lines, pc)
+    if index < 0 { return shared.hex2(pc) }
+    function: image.lines.functions[index]
+    "{function.name}() at {native_eval_files.basename(function.file)}:{jetline.x64_jetline_line(image.lines, function, pc) ?? 0}"
+}
+
+// The value whose cell holds `held`, of the type `result` names, as the
+// image's debug type `found` shows it. A word whose type is bigger than a
+// word addresses the value's bytes.
+show: fn(image: shared.NativeImage, memory: shared.Memory, result: shared.Part, found: Int?, held: [U8]) -> shared.EvalValue? {
+    name: result.name
+    word: shared.number2(held, 0, 8, emission.X64DebugEncoding.Signed)
+    ^shown: String?{None}
+    if found == .Val(ty) {
+        size: shared.type_size(image, ty)
+        shown = if !result.inline && size > 8 { shared.render(image, memory, ty, shared.bytes2(memory, word, size) ?? return None, 0, 0) } else { shared.render(image, memory, ty, held, 0, 0) }
+    }
+    if shown == None {
+        shown = if name == {
+            "Int" -> if shared.int(word, memory) == .Val(number) { Val("{number}") } else { None }
+            "Bool" -> Val(if word & 255 != 0 { "true" } else { "false" })
+            "String" -> shared.string(word, memory)
+            else -> None
+        }
+    }
+    value: shown ?? return None
+    text: if name == "String" { shared.text2(word, memory) ?? value } else { value.copy() }
+    Val(shared.EvalValue{shown: value, type_name: name.copy(), text: text, truth: name == "Bool" && word & 255 != 0})
+}
+
+// The result `held` as the compile that made `code` describes its type
+// (NativeEvalPart.ty); None when it describes none.
+show_compiled: fn(code: shared.NativeEval, memory: shared.Memory, held: [U8]) -> shared.EvalValue? {
+    if code.result.ty < 0 || code.result.ty >= code.edit.object.debug.types.len() { return None }
+    show(shared.native_image_of_types(code.edit.object.debug), memory, code.result, Val(code.result.ty), held)
+}
+
+// The image's debug type Jet spells `name`, a typedef first (the language's
+// named types); None when the image has none.
+native_type_named: fn(image: shared.NativeImage, name: String) -> Int? {
+    spelled: shared.jet_spelling(name)
+    ^best: Int?{None}
+    loop (id, found) in image.types {
+        if found.tag == shared.NATIVE_TAG_POINTER || found.name == "" { skip }
+        if shared.jet_spelling(found.name) != spelled { skip }
+        if found.tag == shared.NATIVE_TAG_TYPEDEF { return Val(id) }
+        if best == None { best = Val(id) }
+    }
+    best
+}
+
+#Test("a logpoint message is one string expression") {
+    assert_eq(shared.eval_message("total is {{total}}"), "\"total is {{total}}\"")
+    assert_eq(shared.eval_message("say \"hi\""), "\"say \\\"hi\\\"\"")
+}
+
+#Test("a logpoint's message splits into its text and its parts") {
+    split: shared.native_log_split("i={{i}} and {{{{literal}}}} {{ a + b }}") ?? panic("split")
+    assert_eq(split.texts.len(), 3)
+    assert_eq(split.texts[0], "i=")
+    assert_eq(split.texts[1], " and {{literal}} ")
+    assert_eq(split.texts[2], "")
+    assert_eq(split.holes[0], "i")
+    assert_eq(split.holes[1], "a + b")
+    assert(shared.native_log_split("open {{i") == None)
+    plain: shared.native_log_split("no parts") ?? panic("plain")
+    assert_eq(plain.texts[0], "no parts")
+    assert_eq(plain.holes.len(), 0)
+}
+
+#Test("a part runs in the program only when its value is a word of its own or a String local") {
+    assert(shared.native_log_word(shared.Part{name: "Int", size: 8, inline: false, word: true}))
+    assert(shared.native_log_word(shared.Part{name: "Bool", size: 1, inline: false, word: true}))
+    assert(!shared.native_log_word(shared.Part{name: "String", size: 8, inline: false}))
+    assert(!shared.native_log_word(shared.Part{name: "Point", size: 16, inline: true}))
+    assert(shared.native_log_text(shared.Part{name: "String", size: 8, inline: false}, "word"))
+    assert(!shared.native_log_text(shared.Part{name: "String", size: 8, inline: false}, "word.trim()"))
+    assert(!shared.native_log_text(shared.Part{name: "Int", size: 8, inline: false, word: true}, "i"))
+}
+
+#Test("a String part shows the text its slot kept, cut at a whole character") {
+    ^slot: shared.word_bytes(4)
+    loop byte in "even".bytes() { slot.push(byte) }
+    loop slot.len() < 8 + shared.PLACE_TEXT { slot.push(U8{0}) }
+    assert_eq(shared.native_log_text_shown(slot, 0, 8), "even")
+    ^long: shared.word_bytes(shared.PLACE_TEXT + 5)
+    loop _ in 0..<shared.PLACE_TEXT - 1 { long.push(U8{97}) }
+    // é is two bytes; the slot keeps only its first.
+    long.extend("é".bytes()[0..<1])
+    shown: shared.native_log_text_shown(long, 0, 8)
+    assert_eq(shown.bytes().len(), shared.PLACE_TEXT - 1 + "…".bytes().len())
+    assert(shown.ends_with("a…"))
+    assert_eq(shared.native_log_text_shown(slot[0..<8], 0, 8), "<a String the debugger can't show>")
+}
+
+#Test("a local's own name reads as `locals` shows it, an expression compiles") {
+    names: [String]{"total", "_a", "x2", "größe"}
+    loop name in names { assert(shared.is_name(name)) }
+    expressions: [String]{"", "2x", "a.b", "a + 1", "f()", "xs[0]", "a b"}
+    loop text in expressions { assert(!shared.is_name(text)) }
+}
+
+#Test("an image's main owns its program's run when its leading calls reach the owned start") {
+    ^symbols: shared.Symbols{slots: [String:Int]{}, named: [[shared.Symbol]]{}}
+    shared.symbol_add(^symbols, "main", shared.Symbol{address: 0x1000, size: 32})
+    // push rbx; two calls; the call to jet_rt_main_owned_start at 0x3000.
+    owned: [U8]{0x53, 0xE8, 0, 0, 0, 0, 0xE8, 0, 0, 0, 0, 0xE8, 0xF0, 0x1F, 0, 0, 0xC3}
+    // push rbx; two calls; lea rdi; a call to the same address.
+    rooted: [U8]{0x53, 0xE8, 0, 0, 0, 0, 0xE8, 0, 0, 0, 0, 0x48, 0x8D, 0x3D, 0, 0, 0, 0, 0xE8, 0xE9, 0x1F, 0, 0, 0xC3}
+    assert(!shared.eval_owned(symbols, shared.NativeCode{address: 0x1000, bytes: owned.copy()}))
+    shared.symbol_add(^symbols, "jet_rt_main_owned_start", shared.Symbol{address: 0x3000, size: 16})
+    assert(shared.eval_owned(symbols, shared.NativeCode{address: 0x1000, bytes: owned.copy()}))
+    assert(!shared.eval_owned(symbols, shared.NativeCode{address: 0x1000, bytes: rooted}))
+    assert(!shared.eval_owned(symbols, shared.NativeCode{address: 0x2000, bytes: owned}))
+}
+
+#Test("an expression's names are its words that don't start with a digit, each once") {
+    assert_eq(shared.eval_names("f_1(total) + total * 2"), [String]{"f_1", "total"})
+    assert_eq(shared.eval_names("xs[0].len() + 2x"), [String]{"xs", "len"})
+    assert_eq(shared.eval_names("größe - 1"), [String]{"größe"})
+    assert_eq(shared.eval_names("1 + 2"), [String]{})
+}
+
+#Test("the room's code stops at its middle and its end, before its take, give and stand-ins") {
+    layout: shared.room_code(0x7000_0000_0000)
+    assert(layout.middle < layout.tail && layout.tail < layout.end && layout.end < ROOM_TAKE)
+    assert_eq(Int{layout.bytes[layout.middle]}, shared.TRAP)
+    assert_eq(Int{layout.bytes[layout.end]}, shared.TRAP)
+    // Without a drop, the call goes on at the tail.
+    assert_eq(layout.middle + Int{layout.bytes[layout.middle - 1]}, layout.tail)
+    assert(ROOM_TAKE + shared.take_code(0).len() <= ROOM_GIVE)
+    assert(ROOM_GIVE + give_code(0).len() <= ROOM_READ)
+    assert(ROOM_READ + read_code().len() <= ROOM_DROP)
+    assert(ROOM_DROP + drop_code().len() <= ROOM_GUARD)
+    assert(ROOM_GUARD + guard_code().len() <= ROOM_UNGUARD)
+    assert(ROOM_UNGUARD + unguard_code().len() <= ROOM_NONE)
+    assert_eq(layout.bytes.len(), ROOM_NONE + none_code().len())
+    assert_eq(layout.bytes[ROOM_READ..<ROOM_READ + read_code().len()], read_code())
+    assert_eq(Int{layout.bytes[ROOM_DROP + DROP_HELD]}, shared.TRAP)
+    assert_eq(Int{layout.bytes[ROOM_UNGUARD + UNGUARD_HELD]}, shared.TRAP)
+    assert_eq(layout.bytes[ROOM_NONE..<layout.bytes.len()], [U8]{0x31, 0xc0, 0xc3})
+    assert(layout.bytes.len() <= shared.ROOM_XSAVE)
+}
+
+#Test("the room reads a Shared value's payload and drops a shared owner without the cell's lock") {
+    // invoke(env, payload at [shared + 64], out), a tail call.
+    assert_eq(read_code(), [U8]{0x48, 0x89, 0xd0, 0x48, 0x89, 0xca, 0x4c, 0x8b, 0x47, 0x40, 0x48, 0x89, 0xf7, 0x4c, 0x89, 0xc6, 0xff, 0xe0})
+    drop: drop_code()
+    // je over the drop lands on its ret; jbe on the last owner on the trap.
+    assert_eq(drop[3..<5], [U8]{0x74, 0x0c})
+    assert_eq(5 + Int{drop[4]}, DROP_HELD - 1)
+    assert_eq(Int{drop[DROP_HELD - 1]}, 0xc3)
+    assert_eq(drop[10..<12], [U8]{0x76, 0x06})
+    assert_eq(12 + Int{drop[11]}, DROP_HELD)
+    assert_eq(Int{drop[DROP_HELD]}, shared.TRAP)
+    assert_eq(drop.len(), DROP_HELD + 1)
+}
+
+#Test("the room's read guard is the cell itself, and a guard's drop gives back nothing but traps a projected one") {
+    assert_eq(guard_code(), [U8]{0x48, 0x89, 0xf8, 0xc3})
+    unguard: unguard_code()
+    // test dil, 2; jnz to the trap over the ret.
+    assert_eq(unguard[0..<4], [U8]{0x40, 0xf6, 0xc7, 0x02})
+    assert_eq(unguard[4..<6], [U8]{0x75, 0x01})
+    assert_eq(6 + Int{unguard[5]}, UNGUARD_HELD)
+    assert_eq(Int{unguard[UNGUARD_HELD - 1]}, 0xc3)
+    assert_eq(Int{unguard[UNGUARD_HELD]}, shared.TRAP)
+    assert_eq(unguard.len(), UNGUARD_HELD + 1)
+    assert_eq(eval_held(ROOM_DROP), DROP_HELD)
+    assert_eq(eval_held(ROOM_UNGUARD), UNGUARD_HELD)
+    assert_eq(eval_held(ROOM_NONE), -1)
+}
+
+#Test("an image's locking entries route its Shared reads, guards, drops and stop polls to the room and trap the rest") {
+    assert_eq(STAND_INS.len(), STAND_IN_CODE.len())
+    ^symbols: shared.Symbols{slots: [String:Int]{}, named: [[shared.Symbol]]{}}
+    assert_eq(shared.eval_locks(symbols).len(), 0)
+    shared.symbol_add(^symbols, "jet_rt_native_shared_read", shared.Symbol{address: 0x1000, size: 64})
+    shared.symbol_add(^symbols, "jet_rt_native_shared_drop", shared.Symbol{address: 0x1100, size: 64})
+    shared.symbol_add(^symbols, "jet_rt_native_shared_edit", shared.Symbol{address: 0x1200, size: 64})
+    shared.symbol_add(^symbols, "jet_rt_native_shared_guard_read", shared.Symbol{address: 0x1300, size: 64})
+    shared.symbol_add(^symbols, "jet_rt_native_shared_guard_drop", shared.Symbol{address: 0x1400, size: 64})
+    shared.symbol_add(^symbols, "jet_rt_session_turn", shared.Symbol{address: 0x1500, size: 64})
+    shared.symbol_add(^symbols, "jet_rt_native_task_join", shared.Symbol{address: 0x1600, size: 64})
+    shared.symbol_add(^symbols, "unit.sync_wait", shared.Symbol{address: 0x1700, size: 64})
+    locks: shared.eval_locks(symbols)
+    assert_eq(locks.len(), 8)
+    assert_eq(locks[0].address, 0x1000)
+    assert_eq(locks[0].route, ROOM_READ)
+    assert_eq(locks[1].address, 0x1100)
+    assert_eq(locks[1].route, ROOM_DROP)
+    assert_eq(locks[2].address, 0x1300)
+    assert_eq(locks[2].route, ROOM_GUARD)
+    assert_eq(locks[3].address, 0x1400)
+    assert_eq(locks[3].route, ROOM_UNGUARD)
+    assert_eq(locks[4].address, 0x1500)
+    assert_eq(locks[4].route, ROOM_NONE)
+    assert_eq(locks[5].name, "jet_rt_native_shared_edit")
+    assert_eq(locks[5].route, -1)
+    assert_eq(locks[6].name, "jet_rt_native_task_join")
+    assert_eq(locks[6].route, -1)
+    assert_eq(locks[7].name, "unit.sync_wait")
+    assert_eq(locks[7].route, -1)
+    assert(eval_locking("jet_rt_native_shared_edit").contains("jet_rt_native_shared_edit"))
+}
+
+#Test("an error's journey adds nothing while an evaluation runs, and a context frame keeps its error") {
+    ^symbols: shared.Symbols{slots: [String:Int]{}, named: [[shared.Symbol]]{}}
+    shared.symbol_add(^symbols, "jet_journey_origin", shared.Symbol{address: 0x2000, size: 64})
+    shared.symbol_add(^symbols, "jet_err_with_context_frame", shared.Symbol{address: 0x2100, size: 64})
+    locks: shared.eval_locks(symbols)
+    assert_eq(locks.len(), 2)
+    assert_eq(locks[0].name, "jet_journey_origin")
+    assert_eq(locks[0].route, ROOM_NONE)
+    assert_eq(locks[1].name, "jet_err_with_context_frame")
+    assert_eq(locks[1].route, ROOM_GUARD)
+    // The guard's code hands back its first word: mov rax,rdi; ret.
+    assert_eq(guard_code(), [U8]{0x48, 0x89, 0xf8, 0xc3})
+}
+
+#Test("an evaluation routes the class limit to 0, the code words to the room's take and give, the replay mode off and stdout direct") {
+    room: 0x7000_0000_0000
+    assert_eq(routed(room), [Int]{0, room + ROOM_TAKE, room + ROOM_GIVE, 0, 1})
+    assert_eq(routed(room).len(), runtime_object.X64_DEBUG_EVAL_STORAGE.len())
+}
+
+#Test("the take's and the give's branches land on their ends") {
+    stub: shared.take_code(0)
+    ^jumps: 0
+    loop at in 0..<stub.len() - 1 {
+        if stub[at] != 0x77 { skip }
+        jumps += 1
+        assert_eq(at + 2 + Int{stub[at + 1]}, stub.len() - 3)
+    }
+    assert_eq(jumps, 3)
+    assert_eq(stub[stub.len() - 3..<stub.len()], [U8]{0x31, 0xc0, 0xc3})
+    give: give_code(0)
+    kept: give.len() - 7
+    assert_eq(give[kept..<give.len()], [U8]{0x49, 0xff, 0x43, U8{KEPT}, 0x31, 0xc0, 0xc3})
+    // mov r11, data; cmp rdi, [r11 + base]; jb; cmp rdi, [r11 + end]; jae.
+    assert_eq(give[14..<16], [U8]{0x72, U8{kept - 16}})
+    assert_eq(give[20..<22], [U8]{0x73, U8{kept - 22}})
+}
+
+#Test("a mapping's size is whole pages, so the next one's hint starts a page") {
+    assert_eq(shared.eval_pages(0), 0)
+    assert_eq(shared.eval_pages(1), shared.PAGE)
+    assert_eq(shared.eval_pages(shared.PAGE), shared.PAGE)
+    assert_eq(shared.eval_pages(shared.PAGE + 1), 2 * shared.PAGE)
+    // The room and its code space map as one, and the code space starts a page.
+    assert_eq(shared.eval_pages(shared.ROOM_SIZE), shared.ROOM_SIZE)
+    assert_eq(shared.eval_pages(shared.CODE_ROOM), shared.CODE_ROOM)
+}
+
+#Test("the image's code says where it ends and where its first system call is") {
+    codes: [shared.NativeCode]{shared.NativeCode{address: 0x401000, bytes: [U8]{0x90, 0x0f, 0x90, 0x05}}, shared.NativeCode{address: 0x402000, bytes: [U8]{0x55, 0x0f, 0x05, 0xc3, 0x0f, 0x05}}}
+    text: shared.eval_reach(codes)
+    assert_eq(text.end, 0x402006)
+    assert_eq(text.syscall, 0x402001)
+    none: shared.eval_reach([shared.NativeCode]{shared.NativeCode{address: 0x401000, bytes: [U8]{0x0f}}})
+    assert_eq(none.end, 0x401001)
+    assert_eq(none.syscall, 0)
+}
+
+shared: module {
+// Why an expression can't be evaluated, as the console shows it after
+// `Can't evaluate `x`: `.
+#Error
+EvalRefused: struct {
+    message: String,
+}
+
+// What compiles an expression for a session (JetCLI DebugCompile.jet): `text`
+// checked before the node at line `line` and character column `column` of
+// the source `path` (column 0: the line's first node), compiled with the
+// program, or why it can't be. `binders` are the variables of the selected
+// frame's function the text's names may read there (NativeSession
+// eval_binders); None when the session asks with no stopped frame or where
+// the image can't list them (an inlined run). `owned` is whether the
+// image's `main` owns the program's run (native_eval_owned): the compile
+// owns its main only then, so its functions' code is the image's.
+// `running` is the sha256 of each source the program's code was compiled
+// from, by path (NativeImage.sources, which a `fix` replaces): the compile
+// refuses an expression that reaches an item of a source that reads
+// otherwise now, whose code the program doesn't run.
+// `unchanged`: whether the program's sources read as they did at the last
+// ask; the first ask, while nothing is kept, may take them as the
+// evaluator last read them, and one that finds them changed takes them as
+// they read now. Code compiled before a change may not be what the source
+// says now, so the session drops the code it kept then.
+// `source`: the text of the source `path` names, a stop's as the line table
+// names it (NativeSession.source_at, NativeFrame.path), as the compile reads
+// it: a Core source's is the Core the program compiles with, never a file
+// under the working directory. None when it can't be read.
+// `runtime`: the bytes of the runtime pack the program's image linked its
+// runtime from, which an evaluation places the runtime functions the image
+// lacks from (NativeFixPack.jet). None when it can't be read.
+NativeEvaluator: trait {
+    compile: fn(self, path: String, line: Int, column: Int, text: String, binders: [Binder]?, owned: Bool, running: [String:[U8]]) -[FS, Env, Exec, IO, Net, Time, FFI, Rand, State, Context.Read]> NativeEval EvalRefused!,
+    unchanged: fn(self) -[FS, Env, Exec, IO, Net, Time, FFI, State.Replace]> Bool,
+    source: fn(self, path: String) -[FS, Env]> String?,
+    runtime: fn(self) -[FS, Env]> [U8]?,
+}
+
+// A variable a name of an evaluated expression may read at the stop: its
+// name, its type as the image's debug types spell it in Jet
+// (native_type_name), and whether its location covers the stop (`live`).
+Binder: struct {
+    name: String,
+    type_name: String,
+    live: Bool,
+}
+
+// A value an evaluation passes or returns: a capture by the name of the
+// local it reads, the result by its Jet type's spelling; its size in bytes,
+// whether its bytes are the value itself (`inline`, an aggregate), rather
+// than a word, its type's row in the compile's debug types
+// (NativeEval.edit's object.debug.types, -1: none), which shows a value of a
+// type the program's image has no DWARF for, and whether its value is a
+// word of its own (`word`: a number, Bool or Char).
+Part: struct {
+    name: String,
+    size: Int,
+    inline: Bool,
+    ty: Int{-1},
+    word: Bool{false},
+}
+
+// A compiled expression: its text, and the program compiled again with it
+// (`edit`), whose function `entry` is called as `entry(cell, captures...)`,
+// or, with more than NATIVE_EVAL_CAPTURES captures, as `entry(cell,
+// table)`, `table` the captures' addresses in order. Each capture is passed
+// as the address of its bytes, and the result is stored at `cell`, an
+// aggregate's bytes, else its word. `drop`, when not "", names the function
+// `drop(cell)` that drops a result whose type has a drop, which an
+// evaluation in the program calls once the result is read. `plan` places
+// it; it is made at the first evaluation, against the `planned` fixes the
+// program then held. An evaluation in the program places it once per run
+// of the program (`placed_in`, NativeSession.eval_runs) at `placed` (0:
+// not yet), whose bytes were `region`. `refusal` says why, as a
+// breakpoint's condition, it can't run in the program itself (JetIR
+// EvalPlace.jet), "" when it can (NativePlace.jet). A `held` evaluation was
+// built alone against the program's held check (JetCLI DebugCompile.jet
+// jet_cli_debug_eval_held_build), calling the functions the image holds
+// there. The held check answers only while it read the sources the image
+// was built from.
+NativeEval: struct {
+    text: String,
+    edit: Edit,
+    entry: String,
+    captures: [Part],
+    result: Part,
+    refusal: String{"nothing checked what it writes"},
+    plan: Plan?{None},
+    planned: Int{-1},
+    held: Bool{false},
+    drop: String{""},
+    placed: Int{0},
+    placed_in: Int{-1},
+    region: [U8]{[U8]{}},
+}
+
+// An evaluated value: as Jet shows it (a String quoted), its Jet type, its
+// text as interpolation shows it (a String's own text), and whether it is
+// a true Bool.
+EvalValue: struct {
+    shown: String,
+    type_name: String,
+    text: String,
+    truth: Bool,
+}
+
+// The image's code facts an evaluation places code against, read once:
+// its sized symbols, its `.text`, whether its `main` owns the program's
+// run (native_eval_owned), and the runtime pack the evaluation places the
+// runtime functions the image lacks from (NativeFixPack.jet; None when it
+// can't be read).
+Image: struct {
+    symbols: Symbols,
+    code: NativeCode,
+    owned: Bool,
+    pack: NativeFixPack?{None},
+}
+
+// A read of the image's code facts on a task of its own
+// (NativeSession.read_facts): `cell` holds them once `done` wakes the
+// session waiting for them (NativeSession.eval_facts).
+Read: struct {
+    cell: Shared<Facts>,
+    done: Condition,
+}
+
+// The image's code facts, None when the read couldn't read the image, and
+// whether the read is under way.
+Facts: struct {
+    image: Shared<Image>?{None},
+    reading: Bool{true},
+}
+
+// The captures a call passes in its registers: one register of a call's six
+// holds the result's cell. More go by a table of their addresses.
+CAPTURES: 5
+
+eval_refused: fn(message: String) -> EvalRefused {
+    EvalRefused{message: message.copy()}
+}
+
+// Whether the image's `main` (`symbols` and `code` its sized symbols and
+// `.text`) owns the program's run (JetIR EntryOwned.jet): its leading calls
+// (JetBackend x64_object_main) reach jet_rt_main_owned_start, where a rooted
+// main hands the entry to jet_rt_main. An owned program's functions keep no
+// stop points, no cleanup scopes and no session propagation, so a build
+// that owns its main where the image doesn't (or the reverse) differs from
+// the image in every function. Both symbols are present in an image whose
+// runtime keeps its dead code, so the code decides.
+eval_owned: fn(symbols: Symbols, code: NativeCode) -> Bool {
+    main: runtime_address(symbols, "main")
+    start: runtime_address(symbols, "jet_rt_main_owned_start")
+    // `push rbx`, then a `call rel32` each.
+    ^at: main - code.address + 1
+    if main == 0 || start == 0 || at < 1 || at > code.bytes.len() || code.bytes[at - 1] != 0x53 {
+        return false
+    }
+    loop at + 5 <= code.bytes.len() && code.bytes[at] == 0xE8 {
+        if code.address + at + 5 + number2(code.bytes, at + 1, 4, emission.X64DebugEncoding.Signed) == start {
+            return true
+        }
+        at += 5
+    }
+    false
+}
+
+// Whether `text` is one name, as a local's: letters, digits and `_` (any
+// non-ASCII byte a letter), not starting with a digit.
+is_name: fn(text: String) -> Bool {
+    bytes: text.bytes()
+    if bytes.len() == 0 || (bytes[0] >= 48 && bytes[0] <= 57) { return false }
+    loop byte in bytes {
+        if !((byte >= 97 && byte <= 122) || (byte >= 65 && byte <= 90) || (byte >= 48 && byte <= 57) || byte == 95 || byte >= 128) {
+            return false
+        }
+    }
+    true
+}
+
+// The names `text` spells, each once, in order: runs of letters, digits
+// and `_` (any non-ASCII byte a letter) that don't start with a digit. A
+// field's or a string's words count too, which only keeps more apart
+// (NativeSession.eval_scope).
+eval_names: fn(text: String) -> [String] {
+    bytes: text.bytes()
+    ^names: [String]{}
+    ^at: 0
+    loop at < bytes.len() {
+        start: at
+        loop at < bytes.len() && name_byte(bytes[at]) { at += 1 }
+        if at == start {
+            at += 1
+            skip
+        }
+        if bytes[start] >= 48 && bytes[start] <= 57 { skip }
+        name: String.from_bytes(bytes[start..<at]) !! skip
+        if !names.contains(name) { names.push(name) }
+    }
+    names
+}
+
+// Whether every capture of `compiled` is a word of its own: a number, Bool
+// or Char, which no move empties.
+word_captures: fn(compiled: Shared<NativeEval>) -> Bool {
+    held: compiled.guard_read()
+    loop capture in held.value.captures {
+        if !capture.word { return false }
+    }
+    true
+}
+
+// The offset in the plan's region of the expression's entry.
+eval_entry: fn(code: NativeEval, plan: Plan) -> Int? {
+    eval_offset(code, plan, code.entry)
+}
+
+ROOM_XSAVE: 4096
+
+ROOM_SIZE: 4325376
+
+// The code space mapped after the room's NATIVE_EVAL_ROOM_SIZE bytes, where
+// each expression's code goes, a whole number of pages each
+// (NativeSession.eval_space); full, it starts over from its first page.
+CODE_ROOM: 16777216
+
+// The call's words, by offset from NATIVE_EVAL_ROOM_DATA: the arena's next
+// free byte, its end and its start, the count of the program's blocks the
+// evaluation gave back, the call's state (0: not begun; 1: the thread's
+// state saved; 2: the entry running; 3: the result's drop running), the
+// entry, the result's drop (0: none), the result's cell, and the
+// NATIVE_EVAL_WORDS words the entry is called with.
+CURSOR: 0
+
+END: 8
+
+BASE: 16
+
+// `mov r11, word`.
+r11: fn(out: ^[U8], word: Int) {
+    emit(^out, [Int]{0x49, 0xbb})
+    place_word(^out, word, 8)
+}
+
+// The code of the room mapped at `room`: the call, then the take and the
+// give, each at its offset, the gaps int3.
+room_code: fn(room: Int) -> EvalCode {
+    data: room + ROOM_DATA
+    xsave: room + ROOM_XSAVE
+    ^code: [U8]{}
+    // xsave64 [r11]; state 1.
+    r11(^code, xsave)
+    emit(^code, ALL_STATE)
+    emit(^code, [Int]{0x49, 0x0f, 0xae, 0x23})
+    r11(^code, data)
+    emit(^code, [Int]{0x41, 0xc6, 0x43, STATE, 1})
+    // State 2: the entry runs.
+    emit(^code, [Int]{0x41, 0xc6, 0x43, STATE, 2})
+    // The six words into rdi, rsi, rdx, rcx, r8, r9; call [entry]; state 3.
+    emit(^code, [Int]{0x49, 0x8b, 0x7b, ARGS, 0x49, 0x8b, 0x73, ARGS + 8, 0x49, 0x8b, 0x53, ARGS + 16, 0x49, 0x8b, 0x4b, ARGS + 24, 0x4d, 0x8b, 0x43, ARGS + 32, 0x4d, 0x8b, 0x4b, ARGS + 40})
+    emit(^code, [Int]{0x41, 0xff, 0x53, CALL})
+    r11(^code, data)
+    emit(^code, [Int]{0x41, 0xc6, 0x43, STATE, 3})
+    // With a drop: int3 (the middle stop), then drop(cell).
+    dropping: [Int]{0xcc, 0x49, 0x8b, 0x7b, CELL, 0xff, 0xd0}
+    emit(^code, [Int]{0x49, 0x8b, 0x43, DROP, 0x48, 0x85, 0xc0, 0x74, dropping.len()})
+    middle: code.len()
+    emit(^code, dropping)
+    // The tail: from state 1 on, xrstor64 [r11].
+    tail: code.len()
+    r11(^code, data)
+    ^saved: [U8]{}
+    r11(^saved, xsave)
+    emit(^saved, ALL_STATE)
+    emit(^saved, [Int]{0x49, 0x0f, 0xae, 0x2b})
+    emit(^code, [Int]{0x41, 0x80, 0x7b, STATE, 1, 0x72, saved.len()})
+    code.extend(saved)
+    end: code.len()
+    code.push(U8{TRAP})
+    loop code.len() < ROOM_TAKE { code.push(U8{TRAP}) }
+    code.extend(take_code(data))
+    loop code.len() < ROOM_GIVE { code.push(U8{TRAP}) }
+    code.extend(give_code(data))
+    loop code.len() < ROOM_READ { code.push(U8{TRAP}) }
+    code.extend(read_code())
+    loop code.len() < ROOM_DROP { code.push(U8{TRAP}) }
+    code.extend(drop_code())
+    loop code.len() < ROOM_GUARD { code.push(U8{TRAP}) }
+    code.extend(guard_code())
+    loop code.len() < ROOM_UNGUARD { code.push(U8{TRAP}) }
+    code.extend(unguard_code())
+    loop code.len() < ROOM_NONE { code.push(U8{TRAP}) }
+    code.extend(none_code())
+    EvalCode{bytes: code, middle: middle, tail: tail, end: end}
+}
+
+// The take, `take(size, align) -> payload` (0: no room), the call's words
+// at `data`: the payload at the arena's next free byte past a 32-byte
+// prefix, aligned to the larger of `align` and 16, its prefix's last three
+// words the reference count (1 for an `align` of 8 or more, as the
+// runtime's heap starts a counted payload), the block's start and 0; an
+// `align` past 64 KiB has no room. It uses only rax, rcx, rdx, rsi, r8,
+// r9, r10 and r11, which a call may clobber.
+take_code: fn(data: Int) -> [U8] {
+    ^stub: [U8]{}
+    r11(^stub, data)
+    // rcx = cursor; size > end - cursor fails.
+    emit(^stub, [Int]{0x49, 0x8b, 0x0b, 0x49, 0x8b, 0x43, END, 0x48, 0x29, 0xc8, 0x48, 0x39, 0xc7, 0x77, 0})
+    ^fails: [Int]{stub.len() - 1}
+    // align > 0x10000 fails.
+    emit(^stub, [Int]{0x48, 0x81, 0xfe, 0, 0, 1, 0, 0x77, 0})
+    fails.push(stub.len() - 1)
+    // r10 = align; rsi = max(align, 16); rdx = payload, aligned past
+    // cursor + 32; r9 = the next cursor, past the payload, 16-aligned;
+    // past the end fails.
+    emit(^stub, [Int]{0x49, 0x89, 0xf2, 0x48, 0x83, 0xfe, 0x10, 0x73, 0x05, 0xbe, 0x10, 0, 0, 0, 0x48, 0x8d, 0x51, 0x20, 0x4c, 0x8d, 0x46, 0xff, 0x4c, 0x01, 0xc2, 0x49, 0xf7, 0xd0, 0x4c, 0x21, 0xc2, 0x4c, 0x8d, 0x0c, 0x3a, 0x49, 0x83, 0xc1, 0x0f, 0x49, 0x83, 0xe1, 0xf0, 0x4d, 0x3b, 0x4b, END, 0x77, 0})
+    fails.push(stub.len() - 1)
+    // cursor = r9; the prefix: [rdx-24] = align >= 8 ? 1 : 0, [rdx-16] =
+    // the block, [rdx-8] = 0; return rdx.
+    emit(^stub, [Int]{0x4d, 0x89, 0x0b, 0x48, 0xc7, 0x42, 0xe8, 0, 0, 0, 0, 0x49, 0x83, 0xfa, 0x08, 0x72, 0x08, 0x48, 0xc7, 0x42, 0xe8, 1, 0, 0, 0, 0x48, 0x89, 0x4a, 0xf0, 0x48, 0xc7, 0x42, 0xf8, 0, 0, 0, 0, 0x48, 0x89, 0xd0, 0xc3})
+    fail: stub.len()
+    loop at in fails { stub[at] = U8{fail - at - 1} }
+    // xor eax, eax; ret.
+    emit(^stub, [Int]{0x31, 0xc0, 0xc3})
+    stub
+}
+
+// The number of names in `view` (the list `name`), once each is one of
+// the runtime's C exports `exports`; else the build stops naming the
+// strays.
+exports_checked: fn(name: String, view: [String], exports: [String]) -> Int {
+    ^known: [String:Bool]{}
+    loop export in exports { known[export] = true }
+    ^strays: ""
+    loop entry in view {
+        if !(known.get(entry) ?? false) { strays = "{strays}, {entry}" }
+    }
+    if strays != "" {
+        panic("{name} names {strays.slice(2..<strays.len())}, which the runtime's C exports (RUNTIME_C_EXPORTS) do not hold")
+    }
+    view.len()
+}
+
+// The locking entries of the image whose symbols are `symbols`
+// (NativeEvalLock): NATIVE_EVAL_STAND_INS, routed to the room's code, then
+// NATIVE_EVAL_LOCKING and NATIVE_EVAL_UNIT_LOCKING, refused; an entry its
+// runtime doesn't have is left out.
+eval_locks: fn(symbols: Symbols) -> [Lock] {
+    ^locks: [Lock]{}
+    loop (k, name) in STAND_INS {
+        address: runtime_address(symbols, name)
+        if address != 0 {
+            locks.push(Lock{name: name, address: address, route: STAND_IN_CODE[k]})
+        }
+    }
+    loop name in LOCKING {
+        address: runtime_address(symbols, name)
+        if address != 0 { locks.push(Lock{name: name, address: address, route: -1}) }
+    }
+    loop name in UNIT_LOCKING {
+        address: runtime_address(symbols, name)
+        if address != 0 { locks.push(Lock{name: name, address: address, route: -1}) }
+    }
+    locks
 }
 
 // Run `code` in the program `trace` stops, on its stopped thread, every
@@ -920,18 +1588,18 @@ NativeEvalRun: struct {
 // value shows by its fields when the view fails. The thread's registers,
 // its state, the program's heap, its locks and its code read as they did
 // before.
-native_eval_here: fn(image: NativeImage, trace: X64Trace, room: Int, words: [Int], items: Int, code: NativeEval, plan: NativeFixPlan, base: Int, captures: [[U8]], typed: [Int], placed: [NativePlaced], locks: [NativeEvalLock], sites: [Int:Int], probes: [Int:Int], watched: Bool) -> NativeEvalHere NativeEvalRefused! {
-    entry: native_eval_offset(code, plan, code.entry) ?? return Err(native_eval_refused("the compiled expression has no entry"))
+eval_here: fn(image: NativeImage, trace: loader.X64Trace, room: Int, words: [Int], items: Int, code: NativeEval, plan: Plan, base: Int, captures: [[U8]], typed: [Int], placed: [NativePlaced], locks: [Lock], sites: [Int:Int], probes: [Int:Int], watched: Bool) -> Here EvalRefused! {
+    entry: eval_offset(code, plan, code.entry) ?? return Err(eval_refused("the compiled expression has no entry"))
     ^drop: 0
     if code.drop != "" {
-        at: native_eval_offset(code, plan, code.drop) ?? return Err(native_eval_refused("the compiled expression has no drop for its result"))
+        at: eval_offset(code, plan, code.drop) ?? return Err(eval_refused("the compiled expression has no drop for its result"))
         drop = base + at
     }
     // The result's cell, then each capture's bytes, then a table of their
     // addresses for more than a call's registers hold.
     least: if code.result.size > 8 { code.result.size } else { 8 }
     size: ((least + 7) >> 3) << 3
-    cell: room + NATIVE_EVAL_ROOM_PASS
+    cell: room + ROOM_PASS
     ^passed: [loop _ in 0..<size { U8{0} }]
     ^arguments: [Int]{cell}
     loop bytes in captures {
@@ -939,47 +1607,47 @@ native_eval_here: fn(image: NativeImage, trace: X64Trace, room: Int, words: [Int
         arguments.push(cell + passed.len())
         loop byte in bytes { passed.push(byte) }
     }
-    if captures.len() > NATIVE_EVAL_CAPTURES {
+    if captures.len() > CAPTURES {
         loop passed.len() % 16 != 0 { passed.push(U8{0}) }
         table: cell + passed.len()
-        loop k in 1..<arguments.len() { passed.extend(native_word_bytes(arguments[k])) }
+        loop k in 1..<arguments.len() { passed.extend(word_bytes(arguments[k])) }
         arguments = [Int]{cell, table}
     }
-    if NATIVE_EVAL_ROOM_PASS + passed.len() > NATIVE_EVAL_ROOM_ARENA {
-        return Err(native_eval_refused("its captures take more than the {NATIVE_EVAL_ROOM_ARENA - NATIVE_EVAL_ROOM_PASS} bytes an evaluation passes"))
+    if ROOM_PASS + passed.len() > ROOM_ARENA {
+        return Err(eval_refused("its captures take more than the {ROOM_ARENA - ROOM_PASS} bytes an evaluation passes"))
     }
-    ty: native_eval_type(image, typed, code.result.name)
+    ty: type(image, typed, code.result.name)
     ^view: 0
     ^viewed_type: -1
     if ty == .Val(id) && items != 0 {
-        view = native_debug_view_at(image, id) ?? 0
+        view = view_at(image, id) ?? 0
         viewed_type = id
     }
-    ^entered: native_eval_enter(trace, room, words, placed, locks, sites, probes, watched: watched) !! return Err(err)
+    ^entered: enter(trace, room, words, placed, locks, sites, probes, watched: watched) !! return Err(err)
     // With a view, the result's drop waits until the view has run on it.
-    ^run: native_eval_start(image, trace, ^entered, NativeEvalCall{entry: base + entry, words: arguments, drop: if view != 0 { 0 } else { drop }, cell: cell, fresh: true}, passed, code.plan, base)
-    ^value: NativeEvalValue?{None}
+    ^run: eval_start(image, trace, ^entered, Call{entry: base + entry, words: arguments, drop: if view != 0 { 0 } else { drop }, cell: cell, fresh: true}, passed, code.plan, base)
+    ^value: EvalValue?{None}
     ^unread: "couldn't read the expression's value"
     if run.middle || (run.done && run.failure == "") {
-        if native_eval_here_value(image, trace, code, typed, cell, size) == {
+        if here_value(image, trace, code, typed, cell, size) == {
             .Ok(shown) -> { value = Val(shown) }
             .Err(refused) -> { unread = refused.message.copy() }
         }
     }
     if run.middle {
         run.middle = false
-        native_eval_drive(image, trace, ^entered, code.plan, base, ^run)
+        drive(image, trace, ^entered, code.plan, base, ^run)
     }
     ^viewed: String?{None}
     if view != 0 && run.done && run.failure == "" {
         // The view borrows the result: the cell's bytes, or the bytes its
         // word addresses.
         ^self_at: cell
-        if !code.result.inline && native_type_size(image, viewed_type) > 8 {
-            self_at = native_number(x64_trace_read(trace, cell, 8) ?? [U8]{0, 0, 0, 0, 0, 0, 0, 0}, 0, 8, X64DebugEncoding.Signed)
+        if !code.result.inline && type_size(image, viewed_type) > 8 {
+            self_at = number2(loader.x64_trace_read(trace, cell, 8) ?? [U8]{0, 0, 0, 0, 0, 0, 0, 0}, 0, 8, emission.X64DebugEncoding.Signed)
         }
         list: cell + (((size + 15) >> 4) << 4)
-        looked: native_eval_view(image, trace, ^entered, view, viewed_type, items, list, [loop _ in 0..<NATIVE_EVAL_ITEMS { U8{0} }], self_at, fresh: false)
+        looked: eval_view(image, trace, ^entered, view, viewed_type, items, list, [loop _ in 0..<ITEMS { U8{0} }], self_at, fresh: false)
         viewed = looked.shown.copy()
         if {
             looked.run.ended || !looked.run.done -> {
@@ -988,7 +1656,7 @@ native_eval_here: fn(image: NativeImage, trace: X64Trace, room: Int, words: [Int
                 run.failure = "its DebugView {looked.run.failure}"
             }
             drop != 0 -> {
-                dropped: native_eval_start(image, trace, ^entered, NativeEvalCall{entry: drop, words: [Int]{cell}, drop: 0, cell: cell, fresh: false}, [U8]{}, code.plan, base)
+                dropped: eval_start(image, trace, ^entered, Call{entry: drop, words: [Int]{cell}, drop: 0, cell: cell, fresh: false}, [U8]{}, code.plan, base)
                 if dropped.failure != "" || !dropped.done {
                     run.ended = dropped.ended
                     run.done = dropped.done
@@ -999,20 +1667,20 @@ native_eval_here: fn(image: NativeImage, trace: X64Trace, room: Int, words: [Int
             }
         }
     }
-    left: native_eval_leave(trace, words, entered)
-    if run.ended { return Err(native_eval_refused(run.failure)) }
-    if left != "" { return Err(native_eval_refused(left)) }
+    left: leave(trace, words, entered)
+    if run.ended { return Err(eval_refused(run.failure)) }
+    if left != "" { return Err(eval_refused(left)) }
     if !run.done {
-        return Err(native_eval_refused("{run.failure}; the evaluation couldn't put back the thread's state, so the program can't go on safely"))
+        return Err(eval_refused("{run.failure}; the evaluation couldn't put back the thread's state, so the program can't go on safely"))
     }
-    kept: if entered.kept > 0 { "\n{native_eval_kept(entered.kept)}" } else { "" }
+    kept: if entered.kept > 0 { "\n{eval_kept(entered.kept)}" } else { "" }
     if run.failure != "" {
         stopped: if run.faulted && run.state >= 2 { "{run.failure}; the program may keep values alive that the evaluation took references to and could not give back" } else { run.failure.copy() }
-        return Err(native_eval_refused("{stopped}{kept}"))
+        return Err(eval_refused("{stopped}{kept}"))
     }
-    ^shown: value ?? return Err(native_eval_refused("{unread}{kept}"))
+    ^shown: value ?? return Err(eval_refused("{unread}{kept}"))
     if viewed == .Val(text) { shown.shown = text }
-    Ok(NativeEvalHere{value: shown, kept: entered.kept})
+    Ok(Here{value: shown, kept: entered.kept})
 }
 
 // The value whose bytes are `value`, of struct type `ty`, as its DebugView
@@ -1023,432 +1691,37 @@ native_eval_here: fn(image: NativeImage, trace: X64Trace, room: Int, words: [Int
 // fields. `kept` as NativeEvalHere's. Err when the view couldn't put back
 // the program's state, its runtime's words or its registers, or the program
 // ended.
-native_eval_view_here: fn(image: NativeImage, trace: X64Trace, room: Int, words: [Int], items: Int, view: Int, ty: Int, value: [U8], placed: [NativePlaced], locks: [NativeEvalLock], sites: [Int:Int], probes: [Int:Int], watched: Bool) -> {shown: String?, kept: Int} NativeEvalRefused! {
-    if NATIVE_EVAL_ITEMS + value.len() > NATIVE_EVAL_ROOM_ARENA - NATIVE_EVAL_ROOM_PASS {
+view_here: fn(image: NativeImage, trace: loader.X64Trace, room: Int, words: [Int], items: Int, view: Int, ty: Int, value: [U8], placed: [NativePlaced], locks: [Lock], sites: [Int:Int], probes: [Int:Int], watched: Bool) -> {shown: String?, kept: Int} EvalRefused! {
+    if ITEMS + value.len() > ROOM_ARENA - ROOM_PASS {
         return Ok({shown: None, kept: 0})
     }
-    ^entered: native_eval_enter(trace, room, words, placed, locks, sites, probes, watched: watched) !! return Err(err)
-    list: room + NATIVE_EVAL_ROOM_PASS
-    ^passed: [loop _ in 0..<NATIVE_EVAL_ITEMS { U8{0} }]
+    ^entered: enter(trace, room, words, placed, locks, sites, probes, watched: watched) !! return Err(err)
+    list: room + ROOM_PASS
+    ^passed: [loop _ in 0..<ITEMS { U8{0} }]
     loop byte in value { passed.push(byte) }
-    looked: native_eval_view(image, trace, ^entered, view, ty, items, list, passed, list + NATIVE_EVAL_ITEMS, fresh: true)
-    left: native_eval_leave(trace, words, entered)
-    if looked.run.ended { return Err(native_eval_refused(looked.run.failure)) }
-    if left != "" { return Err(native_eval_refused(left)) }
+    looked: eval_view(image, trace, ^entered, view, ty, items, list, passed, list + ITEMS, fresh: true)
+    left: leave(trace, words, entered)
+    if looked.run.ended { return Err(eval_refused(looked.run.failure)) }
+    if left != "" { return Err(eval_refused(left)) }
     if !looked.run.done {
-        return Err(native_eval_refused("its DebugView {looked.run.failure}; the view couldn't put back the thread's state, so the program can't go on safely"))
+        return Err(eval_refused("its DebugView {looked.run.failure}; the view couldn't put back the thread's state, so the program can't go on safely"))
     }
     Ok({shown: looked.shown.copy(), kept: entered.kept})
-}
-
-// One call of the DebugView at `view` from the `entered` room, on the value
-// at `self_at`, which it borrows as `self`: its [DebugItem] list at `list`
-// (`passed` is written there first), read at the call's middle stop as the
-// value of type `ty` shows (native_debug_view_shown), then given back by
-// the image's drop of a view's items at `items`. `shown` is None when the
-// view failed (a system call, a fault, a trap or its budget; one that
-// failed part way may keep values of the program's alive that it took
-// references to) or its items can't be read. `fresh` as NativeEvalCall's.
-native_eval_view: fn(image: NativeImage, trace: X64Trace, entered: ^NativeEvalRoom, view: Int, ty: Int, items: Int, list: Int, passed: [U8], self_at: Int, fresh: Bool) -> {run: NativeEvalRun, shown: String?} {
-    ^run: native_eval_start(image, trace, ^entered, NativeEvalCall{entry: view, words: [Int]{list, self_at}, drop: items, cell: list, fresh: fresh}, passed, None, 0)
-    ^shown: String?{None}
-    if run.middle {
-        shown = native_debug_view_shown(image, NativeMemory{trace: Val(trace.copy()), blocks: [NativeBlock]{}}, ty, list)
-        run.middle = false
-        native_eval_drive(image, trace, ^entered, None, 0, ^run)
-    }
-    if run.failure != "" { shown = None }
-    {run: run, shown: shown}
-}
-
-// Enter the room mapped at `room` on the stopped thread of the program
-// `trace` stops: its registers read, the runtime's words at `words`
-// (X64_DEBUG_EVAL_STORAGE) routed to the room (native_eval_routed), the
-// program's trap bytes `sites` and a reverse command's probes `probes` to
-// step over, the jumps of the conditions `placed` puts in the program's
-// code taken out, and the runtime's locking entries `locks` jumping to the
-// room's code that does their work without the lock, or trapped, which
-// refuses the evaluation before it takes a lock (NativeEvalLock): no lock
-// of the program's changes, whether the evaluation fails or not.
-native_eval_enter: fn(trace: X64Trace, room: Int, words: [Int], placed: [NativePlaced], locks: [NativeEvalLock], sites: [Int:Int], probes: [Int:Int], watched: Bool) -> NativeEvalRoom NativeEvalRefused! {
-    saved: x64_trace_registers(trace) ?? return Err(native_eval_refused("couldn't read the program's registers"))
-    ^traps: [Int:Int]{}
-    loop (address, byte) in sites { traps[address] = byte }
-    // A probe where a breakpoint traps replaced the breakpoint's trap byte.
-    loop (address, byte) in probes {
-        if !traps.has_key(address) { traps[address] = byte }
-    }
-    was: native_eval_swap(trace, words, native_eval_routed(room)) ?? return Err(native_eval_refused("couldn't route the program's allocations to the evaluation's heap"))
-    // A placed condition's jump would run the condition in the call: the
-    // program's own instructions go back while it runs.
-    ^lifted: [NativeCode]{}
-    loop row in placed {
-        if row.live && !native_eval_change(trace, ^lifted, row.address, row.bytes) {
-            loop back in lifted { ^_: x64_trace_write(trace, back.address, back.bytes) }
-            ^_: native_eval_swap(trace, words, was)
-            return Err(native_eval_refused("couldn't take a placed condition's jump out of the program's code"))
-        }
-    }
-    // A thread the debugger stopped may hold a lock the evaluation would
-    // wait on, and an evaluation refused part way through taking one would
-    // leave it taken: a locking entry jumps to the room's lockless code
-    // (jmp rel32) or traps before it runs.
-    ^locking: [Int:String]{}
-    loop lock in locks {
-        rel: room + lock.route - (lock.address + 5)
-        ^bytes: [U8]{U8{NATIVE_DEBUG_TRAP}}
-        if {
-            lock.route >= 0 && rel >= -2147483648 && rel < 2147483648 -> {
-                bytes = [U8]{U8{0xe9}}
-                loop k in 0..<4 { bytes.push(U8{(rel >> (8 * k)) & 0xff}) }
-            }
-            else -> { locking[lock.address] = lock.name.copy() }
-        }
-        held: native_eval_held(lock.route)
-        if held >= 0 { locking[room + lock.route + held] = lock.name.copy() }
-        if !native_eval_change(trace, ^lifted, lock.address, bytes) {
-            loop back in lifted { ^_: x64_trace_write(trace, back.address, back.bytes) }
-            ^_: native_eval_swap(trace, words, was)
-            return Err(native_eval_refused("couldn't keep the evaluation from the program's locks: {lock.name} can't be changed"))
-        }
-    }
-    below: saved[X64_TRACE_RSP] - NATIVE_DEBUG_RED_ZONE - NATIVE_EVAL_STACK_GAP
-    top: below - below % 16
-    tls: native_eval_tls(trace, saved[X64_TRACE_GS_BASE])
-    Ok(NativeEvalRoom{room: room, layout: native_eval_room_code(room), saved: saved, top: top, traps: traps, lifted: lifted, locking: locking, was: was, watched: watched, tls: tls})
-}
-
-// Write `bytes` at `address` in the stopped program's code, the bytes it
-// held pushed on `lifted`: false when they couldn't be read or written.
-native_eval_change: fn(trace: X64Trace, lifted: ^[NativeCode], address: Int, bytes: [U8]) -> Bool {
-    now: x64_trace_read(trace, address, bytes.len()) ?? [U8]{}
-    if now.len() != bytes.len() || !x64_trace_write(trace, address, bytes) { return false }
-    lifted.push(NativeCode{address: address, bytes: now})
-    true
-}
-
-// Leave the `entered` room: the program's code put back (the placed
-// conditions' jumps, the runtime's locking entries), the thread's TLS and
-// the runtime's words at `words` as they were, the thread's registers as
-// they were at the stop, then the signals that came for the program
-// meanwhile sent again. Why the program can't go on ("" when it can): the
-// TLS, the words or the registers couldn't be put back.
-native_eval_leave: fn(trace: X64Trace, words: [Int], entered: NativeEvalRoom) -> String {
-    loop back in entered.lifted { ^_: x64_trace_write(trace, back.address, back.bytes) }
-    ^kept: true
-    loop back in entered.tls {
-        if !x64_trace_write(trace, back.address, back.bytes) { kept = false }
-    }
-    unrouted: native_eval_swap(trace, words, entered.was) != None
-    restored: x64_trace_set_registers(trace, entered.saved)
-    loop signal in entered.held { ^_: x64_trace_signal(trace, signal) }
-    if !restored { return "couldn't put back the program's registers" }
-    if !unrouted {
-        return "couldn't put back the program's allocator words, so the program can't go on safely"
-    }
-    if !kept { return "couldn't put back the thread's TLS, so the program can't go on safely" }
-    ""
 }
 
 // The addresses of the runtime's words an evaluation routes
 // (x64_debug_eval_symbols) in the image whose symbols are `symbols`, or None
 // when its runtime doesn't export one of them.
-native_eval_words: fn(symbols: NativeFixSymbols) -> [Int]? {
-    words: [loop symbol in x64_debug_eval_symbols() { native_fix_runtime_address(symbols, symbol) }]
+eval_words: fn(symbols: Symbols) -> [Int]? {
+    words: [loop symbol in runtime_object.x64_debug_eval_symbols() { runtime_address(symbols, symbol) }]
     if words.contains(0) { return None }
     Val(words)
 }
 
-// What the runtime's words (X64_DEBUG_EVAL_STORAGE, in its order) hold while
-// an evaluation is in the room at `room`: a 0 class limit, so every
-// allocation and free leaves the class path for the code words, the room's
-// take and give in those, the record/replay mode off, and stdout direct, so
-// a print is a write the drive keeps from the kernel rather than bytes left
-// in the program's stdout buffer.
-native_eval_routed: fn(room: Int) -> [Int] {
-    [Int]{0, room + NATIVE_EVAL_ROOM_TAKE, room + NATIVE_EVAL_ROOM_GIVE, 0, 1}
-}
-
-// Write each of `values` at the stopped program's word at the address of
-// the same place in `words`: the words as they were, or None when one
-// couldn't be read or written, with every word as it was.
-native_eval_swap: fn(trace: X64Trace, words: [Int], values: [Int]) -> [Int]? {
-    ^was: [Int]{}
-    loop address in words { was.push(native_debug_word(trace, address) ?? return None) }
-    loop (k, address) in words {
-        if !x64_trace_write(trace, address, native_word_bytes(values[k])) {
-            loop j in 0..<k { ^_: x64_trace_write(trace, words[j], native_word_bytes(was[j])) }
-            return None
-        }
-    }
-    Val(was)
-}
-
-// Make `call` from the `entered` room, with `passed` (the call's cell, then
-// the bytes its words address) written at its cell: the call's words
-// written, the thread sent to the room's code at the stack's top, and
-// driven (native_eval_drive) to its middle stop or its end. `plan` and
-// `base` place the evaluation's code, which names the runtime function a
-// trap of its own stands for (native_fix_absent_at).
-native_eval_start: fn(image: NativeImage, trace: X64Trace, entered: ^NativeEvalRoom, call: NativeEvalCall, passed: [U8], plan: NativeFixPlan?, base: Int) -> NativeEvalRun {
-    ^run: NativeEvalRun{done: true}
-    room: entered.room
-    arena: room + NATIVE_EVAL_ROOM_ARENA
-    // A later call leaves the arena's next free byte as it is.
-    first: if call.fresh { NATIVE_EVAL_CURSOR } else { NATIVE_EVAL_END }
-    head: [Int]{arena, room + NATIVE_EVAL_ROOM_SIZE, arena, 0, 0, call.entry, call.drop, call.cell}
-    ^words: [U8]{}
-    loop k in (first >> 3)..<head.len() { words.extend(native_word_bytes(head[k])) }
-    loop k in 0..<NATIVE_EVAL_WORDS {
-        words.extend(native_word_bytes(if k < call.words.len() { call.words[k] } else { 0 }))
-    }
-    // A cell at the pass area's start is written with the words, at once.
-    joined: call.cell == room + NATIVE_EVAL_ROOM_PASS
-    if joined {
-        loop words.len() < NATIVE_EVAL_ROOM_PASS - NATIVE_EVAL_ROOM_DATA - first {
-            words.push(U8{0})
-        }
-        loop byte in passed { words.push(byte) }
-    }
-    if !x64_trace_write(trace, room + NATIVE_EVAL_ROOM_DATA + first, words) || (!joined && passed.len() > 0 && !x64_trace_write(trace, call.cell, passed)) {
-        run.failure = "couldn't write the evaluation's words in the program"
-        return run
-    }
-    ^registers: [loop word in entered.saved { word }]
-    registers[X64_TRACE_RIP] = room
-    registers[X64_TRACE_RSP] = entered.top
-    registers[X64_TRACE_RAX] = 0
-    registers[X64_TRACE_ORIG_RAX] = -1
-    registers[NATIVE_EVAL_EFLAGS] = entered.saved[NATIVE_EVAL_EFLAGS] - (entered.saved[NATIVE_EVAL_EFLAGS] & NATIVE_EVAL_FLAGS_CLEARED)
-    if !x64_trace_set_registers(trace, registers) {
-        run.failure = "couldn't set the program's registers"
-        return run
-    }
-    run.done = false
-    native_eval_drive(image, trace, ^entered, plan, base, ^run)
-    run
-}
-
 // The line that says an evaluation gave back `count` of the program's
 // blocks (NATIVE_EVAL_KEPT).
-native_eval_kept: fn(count: Int) -> String {
+eval_kept: fn(count: Int) -> String {
     "The evaluation gave back {count} of the program's own heap blocks, which it should only have borrowed; they stay allocated (a fault of the debugger's)"
-}
-
-// A call's run in the program from the `entered` room (native_eval_start),
-// under PTRACE_SYSCALL: each system call stops at its entry, before the
-// kernel runs it. A write to the standard output or error is kept from
-// them and its text read (a panic's message), as though it was written;
-// any other call, a fault, or the budget's end (NATIVE_EVAL_BUDGET_MS of
-// no stop) fails the call, which then runs the room's tail from the
-// stack's top, as does a stop at the trap of a locking entry the room
-// keeps it from (`locking`), before the entry takes its lock. A stop at a
-// trap byte of the room's `traps` steps over it; a watch's leaves the
-// watch's debug status clear. It returns at the middle stop
-// (`run.middle`), where the caller reads the call's result and drives it
-// on, and once the call is done, failed or the program ended.
-native_eval_drive: fn(image: NativeImage, trace: X64Trace, entered: ^NativeEvalRoom, plan: NativeFixPlan?, base: Int, run: ^NativeEvalRun) {
-    room: entered.room
-    loop _ in 0..<NATIVE_EVAL_MOST_STOPS {
-        // The tail makes no system call.
-        resumed: if run.failing { x64_trace_resume(trace, X64TraceResume.Run, 0) } else { x64_trace_resume_to_syscall(trace, 0) }
-        if !resumed {
-            run.failure = "the program can't be resumed"
-            return
-        }
-        waited: x64_trace_wait_within(trace, trace.thread, NATIVE_EVAL_BUDGET_MS)
-        if waited == None {
-            if run.stopping || run.failing {
-                run.failure = "the evaluation can't be stopped"
-                return
-            }
-            run.stopping = true
-            ^_: x64_trace_stop(trace, trace.thread)
-        }
-        status: waited ?? x64_trace_wait_for(trace, trace.thread)
-        if status < 0 || status & 0xff != 0x7f || ((status >> 8) & 0xff == NATIVE_DEBUG_SIGTRAP && (status >> 16) == X64_TRACE_EVENT_EXIT) {
-            run.failure = "the program ended while the evaluation ran"
-            run.ended = true
-            return
-        }
-        signal: (status >> 8) & 0xff
-        ^registers: x64_trace_registers(trace) ?? {
-            run.failure = "couldn't read the program's registers"
-            return
-        }
-        pc: registers[X64_TRACE_RIP]
-        trapped: signal == NATIVE_DEBUG_SIGTRAP
-        ^why: ""
-        if {
-            trapped && run.exiting -> {
-                run.exiting = false
-                skip
-            }
-            trapped && registers[X64_TRACE_ORIG_RAX] >= 0 -> {
-                number: registers[X64_TRACE_ORIG_RAX]
-                output: registers[X64_TRACE_RDI]
-                if number == NATIVE_EVAL_SYS_WRITE && (output == 1 || output == 2) {
-                    room_left: NATIVE_EVAL_TEXT - run.text.len()
-                    count: if registers[X64_TRACE_RDX] < room_left { registers[X64_TRACE_RDX] } else { room_left }
-                    if count > 0 {
-                        run.text.extend(x64_trace_read(trace, registers[X64_TRACE_RSI], count) ?? [U8]{})
-                    }
-                    registers[X64_TRACE_ORIG_RAX] = -1
-                    registers[X64_TRACE_RAX] = registers[X64_TRACE_RDX]
-                    if !x64_trace_set_registers(trace, registers) {
-                        run.failure = "couldn't set the program's registers"
-                        return
-                    }
-                    run.exiting = true
-                    skip
-                }
-                why = if run.text.len() > 0 { "the evaluation failed: {native_eval_text(run.text)}" } else { "the evaluation made system call {number}, which an evaluation may not make, at {native_eval_place(image, pc)}" }
-            }
-            trapped && pc - 1 == room + entered.layout.middle -> {
-                run.middle = true
-                return
-            }
-            trapped && pc - 1 == room + entered.layout.end -> {
-                kept: x64_trace_read(trace, room + NATIVE_EVAL_ROOM_DATA + NATIVE_EVAL_KEPT, 8) ?? [U8]{0, 0, 0, 0, 0, 0, 0, 0}
-                entered.kept += native_number(kept, 0, 8, X64DebugEncoding.Signed)
-                run.done = true
-                if run.stopping { native_eval_absorb(trace, ^entered) }
-                return
-            }
-            trapped && entered.locking.has_key(pc - 1) -> {
-                why = native_eval_locking(entered.locking.get(pc - 1) ?? "the runtime")
-            }
-            trapped && entered.traps.has_key(pc - 1) -> {
-                why = native_eval_step_over(image, trace, pc - 1, entered.traps.get(pc - 1) ?? NATIVE_DEBUG_TRAP, ^entered, ^run)
-                if run.ended {
-                    return
-                }
-                if why == "" { skip }
-            }
-            trapped && entered.watched -> {
-                // A watch's trap: the call wrote a watched place.
-                ^_: x64_trace_set_debug_register(trace, 6, 0)
-                skip
-            }
-            trapped -> {
-                why = "the evaluation stopped at a trap at {native_eval_place(image, pc - 1)}"
-            }
-            signal == NATIVE_DEBUG_SIGSTOP && run.stopping -> {
-                run.stopping = false
-                if run.failing { skip }
-                why = "the evaluation ran past its {NATIVE_EVAL_BUDGET_MS /% 1000} s budget, at {native_eval_place(image, pc)}"
-            }
-            NATIVE_EVAL_FAULTS.contains(signal) -> {
-                ^absent: String?{None}
-                if plan == .Val(placed) { absent = native_fix_absent_at(placed, base, pc) }
-                why = absent ?? "the evaluation stopped with {native_debug_signal_name(signal)} at {native_eval_place(image, pc)}"
-            }
-            else -> {
-                // A signal for the program: it gets it once the calls are
-                // done.
-                entered.held.push(signal)
-                skip
-            }
-        }
-        if run.failing {
-            run.failure = "{run.failure}; then, putting the program's state back, {why}"
-            return
-        }
-        // The tail puts the heap and the thread's state back.
-        run.failing = true
-        run.faulted = true
-        state: x64_trace_read(trace, room + NATIVE_EVAL_ROOM_DATA + NATIVE_EVAL_STATE, 1) ?? [U8]{U8{3}}
-        run.state = Int{state[0]}
-        registers[X64_TRACE_RIP] = room + entered.layout.tail
-        registers[X64_TRACE_RSP] = entered.top
-        registers[X64_TRACE_ORIG_RAX] = -1
-        if !x64_trace_set_registers(trace, registers) {
-            run.failure = "{why}; and couldn't set the program's registers"
-            return
-        }
-        run.failure = why.move()
-    }
-    run.failure = "the evaluation stopped at the debugger's traps more than {NATIVE_EVAL_MOST_STOPS} times"
-}
-
-// The text an evaluation wrote, as its failure shows it.
-native_eval_text: fn(text: [U8]) -> String {
-    shown: String.from_bytes(text) !! "{text.len()} bytes of output"
-    "{shown.trim()}"
-}
-
-// The result in the cell at `cell` (`size` bytes) of the program `trace`
-// stops in its evaluation, shown through the image's debug types, else
-// those of the compile that made `code`.
-native_eval_here_value: fn(image: NativeImage, trace: X64Trace, code: NativeEval, typed: [Int], cell: Int, size: Int) -> NativeEvalValue NativeEvalRefused! {
-    memory: NativeMemory{trace: Val(trace.copy()), blocks: [NativeBlock]{}}
-    held: native_debug_bytes(memory, cell, size) ?? return Err(native_eval_refused("couldn't read the expression's value"))
-    ty: native_eval_type(image, typed, code.result.name)
-    value: native_eval_show(image, memory, code.result, ty, held) ?? native_eval_show_compiled(code, memory, held) ?? return Err(native_eval_refused("the image has no debug type to show a `{code.result.name}` with"))
-    Ok(value)
-}
-
-// Step the stopped thread over the trap byte at `address`, whose original
-// byte is `original`, and plant the trap again: "" when the instruction
-// ran, else why the evaluation fails there. A `syscall` there is the
-// call's system call, which the step would make.
-native_eval_step_over: fn(image: NativeImage, trace: X64Trace, address: Int, original: Int, entered: ^NativeEvalRoom, run: ^NativeEvalRun) -> String {
-    ^registers: x64_trace_registers(trace) ?? return "couldn't read the program's registers"
-    if !x64_trace_write(trace, address, [U8]{U8{original}}) {
-        return "couldn't step over a breakpoint at {native_eval_place(image, address)}"
-    }
-    ^why: if native_eval_is_syscall(trace, address) { "the evaluation made system call {registers[X64_TRACE_RAX]}, which an evaluation may not make, at {native_eval_place(image, address)}" } else { "" }
-    registers[X64_TRACE_RIP] = address
-    if why == "" && !x64_trace_set_registers(trace, registers) {
-        why = "couldn't set the program's registers"
-    }
-    ^stepped: false
-    loop _ in 0..<8 {
-        if why != "" || stepped { break }
-        if !x64_trace_resume(trace, X64TraceResume.Step, 0) {
-            why = "the program can't be resumed"
-            break
-        }
-        status: x64_trace_wait_for(trace, trace.thread)
-        if status < 0 || status & 0xff != 0x7f {
-            run.failure = "the program ended while the evaluation ran"
-            run.ended = true
-            return run.failure.copy()
-        }
-        signal: (status >> 8) & 0xff
-        if {
-            signal == NATIVE_DEBUG_SIGTRAP -> stepped = true
-            NATIVE_EVAL_FAULTS.contains(signal) -> {
-                why = "the evaluation stopped with {native_debug_signal_name(signal)} at {native_eval_place(image, address)}"
-            }
-            else -> entered.held.push(signal)
-        }
-    }
-    if why == "" && !stepped {
-        why = "the evaluation couldn't step over a breakpoint at {native_eval_place(image, address)}"
-    }
-    ^_: x64_trace_write(trace, address, [U8]{U8{NATIVE_DEBUG_TRAP}})
-    why
-}
-
-// Take the budget's SIGSTOP, which came after the call ended, so the
-// program doesn't stop on it: it stops the thread before any instruction
-// runs. Any other signal on its way is held for the program.
-native_eval_absorb: fn(trace: X64Trace, entered: ^NativeEvalRoom) {
-    loop _ in 0..<8 {
-        if !x64_trace_resume(trace, X64TraceResume.Run, 0) {
-            return
-        }
-        status: x64_trace_wait_for(trace, trace.thread)
-        if status < 0 || status & 0xff != 0x7f {
-            return
-        }
-        signal: (status >> 8) & 0xff
-        if signal == NATIVE_DEBUG_SIGSTOP || signal == NATIVE_DEBUG_SIGTRAP {
-            return
-        }
-        entered.held.push(signal)
-    }
 }
 
 // The first `syscall` instruction (0f 05) of the image's `code`, found in
@@ -1456,34 +1729,26 @@ native_eval_absorb: fn(trace: X64Trace, entered: ^NativeEvalRoom) {
 // breakpoint byte doesn't match): one read of the program per candidate,
 // not a scan of its code. None when none is found. Its bytes run as
 // `syscall` wherever they sit in an instruction.
-native_eval_syscall_at: fn(trace: X64Trace, code: NativeCode) -> Int? {
+syscall_at: fn(trace: loader.X64Trace, code: NativeCode) -> Int? {
     if code.bytes.len() < 2 { return None }
     loop k in 0..<code.bytes.len() - 1 {
         first: Int{code.bytes[k]}
         second: Int{code.bytes[k + 1]}
         if first != 0x0f || second != 0x05 { skip }
-        if native_eval_is_syscall(trace, code.address + k) { return Val(code.address + k) }
+        if is_syscall(trace, code.address + k) { return Val(code.address + k) }
     }
     None
 }
 
 // Whether the stopped program's code at `address` reads `syscall` now.
-native_eval_is_syscall: fn(trace: X64Trace, address: Int) -> Bool {
-    bytes: x64_trace_read(trace, address, 2) ?? return false
+is_syscall: fn(trace: loader.X64Trace, address: Int) -> Bool {
+    bytes: loader.x64_trace_read(trace, address, 2) ?? return false
     bytes.len() == 2 && Int{bytes[0]} == 0x0f && Int{bytes[1]} == 0x05
 }
 
-// Where the image's code ends, and the first `syscall` bytes (0f 05) it
-// holds, 0 when none: what maps the evaluation's room as the program
-// starts, before anything reads the image's code facts.
-NativeEvalReach: struct {
-    end: Int,
-    syscall: Int,
-}
-
 // The NativeEvalReach of the image's code `codes`, read from its file.
-native_eval_reach: fn(codes: [NativeCode]) -> NativeEvalReach {
-    ^text: NativeEvalReach{end: 0, syscall: 0}
+eval_reach: fn(codes: [NativeCode]) -> Reach {
+    ^text: Reach{end: 0, syscall: 0}
     loop code in codes {
         end: code.address + code.bytes.len()
         if end > text.end { text.end = end }
@@ -1499,18 +1764,10 @@ native_eval_reach: fn(codes: [NativeCode]) -> NativeEvalReach {
     text
 }
 
-// Where `pc` is, in Jet terms when the line table knows it.
-native_eval_place: fn(image: NativeImage, pc: Int) -> String {
-    index: x64_jetline_find(image.lines, pc)
-    if index < 0 { return native_debug_hex(pc) }
-    function: image.lines.functions[index]
-    "{function.name}() at {native_eval_files.basename(function.file)}:{x64_jetline_line(image.lines, function, pc) ?? 0}"
-}
-
 // `size` bytes rounded up to whole pages (NATIVE_FIX_PAGE): mmap(2) maps
 // whole pages, and refuses a hint off a page's start.
-native_eval_pages: fn(size: Int) -> Int {
-    (size + NATIVE_FIX_PAGE - 1).div_nonneg(NATIVE_FIX_PAGE) * NATIVE_FIX_PAGE
+eval_pages: fn(size: Int) -> Int {
+    (size + PAGE - 1).div_nonneg(PAGE) * PAGE
 }
 
 // Map `size` bytes of code and data at `hint` in the program `trace`
@@ -1518,120 +1775,70 @@ native_eval_pages: fn(size: Int) -> Int {
 // thread: the address mapped, or -errno. The thread's registers are put
 // back after; a signal that was pending on it, which the injected step
 // met, is sent again so the program still gets it.
-native_eval_map: fn(trace: X64Trace, syscall: Int, hint: Int, size: Int) -> Int NativeDebugError! {
-    saved: x64_trace_registers(trace) ?? return Err(NativeDebugError{detail: "couldn't read the program's registers"})
+map2: fn(trace: loader.X64Trace, syscall: Int, hint: Int, size: Int) -> Int Error! {
+    saved: loader.x64_trace_registers(trace) ?? return Err(Error{detail: "couldn't read the program's registers"})
     ^injected: [loop word in saved { word }]
-    injected[X64_TRACE_RAX] = NATIVE_FIX_MMAP
-    injected[X64_TRACE_RDI] = hint
-    injected[X64_TRACE_RSI] = size
-    injected[X64_TRACE_RDX] = NATIVE_FIX_PROTECTION
-    injected[NATIVE_FIX_R10] = NATIVE_FIX_FLAGS
-    injected[NATIVE_FIX_R8] = -1
-    injected[NATIVE_FIX_R9] = 0
-    injected[X64_TRACE_RIP] = syscall
+    injected[loader.X64_TRACE_RAX] = MMAP
+    injected[loader.X64_TRACE_RDI] = hint
+    injected[loader.X64_TRACE_RSI] = size
+    injected[loader.X64_TRACE_RDX] = PROTECTION
+    injected[R10] = FLAGS
+    injected[R8] = -1
+    injected[R9] = 0
+    injected[loader.X64_TRACE_RIP] = syscall
     // Not a syscall the kernel restarts: the thread may have stopped in one.
-    injected[X64_TRACE_ORIG_RAX] = -1
+    injected[loader.X64_TRACE_ORIG_RAX] = -1
     ^pending: [Int]{}
     ^mapped: 0
     ^failure: ""
-    if !x64_trace_set_registers(trace, injected) { failure = "couldn't set the program's registers" }
+    if !loader.x64_trace_set_registers(trace, injected) { failure = "couldn't set the program's registers" }
     loop _ in 0..<64 {
         if failure != "" { break }
-        if !x64_trace_resume(trace, X64TraceResume.Step, 0) {
+        if !loader.x64_trace_resume(trace, loader.X64TraceResume.Step, 0) {
             failure = "the program can't be resumed"
             break
         }
-        status: x64_trace_wait_for(trace, trace.thread)
+        status: loader.x64_trace_wait_for(trace, trace.thread)
         if status < 0 || status & 0xff != 0x7f {
             failure = "the program ended while the debugger mapped its evaluation room"
             break
         }
         signal: (status >> 8) & 0xff
-        if signal == NATIVE_DEBUG_SIGTRAP {
-            after: x64_trace_registers(trace) ?? [Int]{}
-            mapped = if after.len() > X64_TRACE_RAX { after[X64_TRACE_RAX] } else { -1 }
+        if signal == SIGTRAP {
+            after: loader.x64_trace_registers(trace) ?? [Int]{}
+            mapped = if after.len() > loader.X64_TRACE_RAX { after[loader.X64_TRACE_RAX] } else { -1 }
             break
         }
-        if signal != NATIVE_DEBUG_SIGSTOP { pending.push(signal) }
+        if signal != SIGSTOP { pending.push(signal) }
     }
-    restored: x64_trace_set_registers(trace, saved)
-    loop signal in pending { ^_: x64_trace_signal(trace, signal) }
+    restored: loader.x64_trace_set_registers(trace, saved)
+    loop signal in pending { ^_: loader.x64_trace_signal(trace, signal) }
     if !restored {
-        return Err(NativeDebugError{detail: "couldn't put back the program's registers"})
+        return Err(Error{detail: "couldn't put back the program's registers"})
     }
-    if failure != "" { return Err(NativeDebugError{detail: failure}) }
+    if failure != "" { return Err(Error{detail: failure}) }
     Ok(mapped)
-}
-
-// The value whose cell holds `held`, of the type `result` names, as the
-// image's debug type `found` shows it. A word whose type is bigger than a
-// word addresses the value's bytes.
-native_eval_show: fn(image: NativeImage, memory: NativeMemory, result: NativeEvalPart, found: Int?, held: [U8]) -> NativeEvalValue? {
-    name: result.name
-    word: native_number(held, 0, 8, X64DebugEncoding.Signed)
-    ^shown: String?{None}
-    if found == .Val(ty) {
-        size: native_type_size(image, ty)
-        shown = if !result.inline && size > 8 { native_render(image, memory, ty, native_debug_bytes(memory, word, size) ?? return None, 0, 0) } else { native_render(image, memory, ty, held, 0, 0) }
-    }
-    if shown == None {
-        shown = if name == {
-            "Int" -> if native_debug_int(word, memory) == .Val(number) { Val("{number}") } else { None }
-            "Bool" -> Val(if word & 255 != 0 { "true" } else { "false" })
-            "String" -> native_debug_string(word, memory)
-            else -> None
-        }
-    }
-    value: shown ?? return None
-    text: if name == "String" { native_debug_text(word, memory) ?? value } else { value.copy() }
-    Val(NativeEvalValue{shown: value, type_name: name.copy(), text: text, truth: name == "Bool" && word & 255 != 0})
-}
-
-// The result `held` as the compile that made `code` describes its type
-// (NativeEvalPart.ty); None when it describes none.
-native_eval_show_compiled: fn(code: NativeEval, memory: NativeMemory, held: [U8]) -> NativeEvalValue? {
-    if code.result.ty < 0 || code.result.ty >= code.edit.object.debug.types.len() { return None }
-    native_eval_show(native_image_of_types(code.edit.object.debug), memory, code.result, Val(code.result.ty), held)
 }
 
 // The debug type of a result Jet spells `name`: a capture's of that type
 // in `typed`, as `locals` names it, else the image's of that name.
-native_eval_type: fn(image: NativeImage, typed: [Int], name: String) -> Int? {
-    spelled: native_jet_spelling(name)
+type: fn(image: NativeImage, typed: [Int], name: String) -> Int? {
+    spelled: jet_spelling(name)
     loop ty in typed {
-        if native_type_name(image, ty) == spelled { return Val(ty) }
+        if type_name2(image, ty) == spelled { return Val(ty) }
     }
     native_type_named(image, name)
 }
 
-// The image's debug type Jet spells `name`, a typedef first (the language's
-// named types); None when the image has none.
-native_type_named: fn(image: NativeImage, name: String) -> Int? {
-    spelled: native_jet_spelling(name)
-    ^best: Int?{None}
-    loop (id, found) in image.types {
-        if found.tag == NATIVE_TAG_POINTER || found.name == "" { skip }
-        if native_jet_spelling(found.name) != spelled { skip }
-        if found.tag == NATIVE_TAG_TYPEDEF { return Val(id) }
-        if best == None { best = Val(id) }
-    }
-    best
-}
-
 // A logpoint's message as the String expression whose `{…}` parts fill it
 // in.
-native_eval_message: fn(message: String) -> String { "\"{message.replace("\"", "\\\"")}\"" }
-
-#Test("a logpoint message is one string expression") {
-    assert_eq(native_eval_message("total is {{total}}"), "\"total is {{total}}\"")
-    assert_eq(native_eval_message("say \"hi\""), "\"say \\\"hi\\\"\"")
-}
+eval_message: fn(message: String) -> String { "\"{message.replace("\"", "\\\"")}\"" }
 
 // Whether a part whose value is `result` may run in the program: its value
 // is a word of its own, which its code writes whole, so the message shows
 // the value at the hit with nothing the program may change before the
 // debugger reads it (but the digits of an Int too big for its word).
-native_log_word: fn(result: NativeEvalPart) -> Bool {
+native_log_word: fn(result: Part) -> Bool {
     result.word && !result.inline && result.size <= 8
 }
 
@@ -1639,8 +1846,8 @@ native_log_word: fn(result: NativeEvalPart) -> Bool {
 // local's own name, which a placed logpoint reads at the hit rather than
 // runs (NativePlace.jet): its trampoline copies the String's length and up
 // to NATIVE_PLACE_TEXT bytes of its text into the hit's slot.
-native_log_text: fn(result: NativeEvalPart, hole: String) -> Bool {
-    result.name == "String" && native_eval_is_name(hole)
+native_log_text: fn(result: Part, hole: String) -> Bool {
+    result.name == "String" && is_name(hole)
 }
 
 // A String part's text as a logpoint's message shows it, from the hit's
@@ -1648,11 +1855,11 @@ native_log_text: fn(result: NativeEvalPart, hole: String) -> Bool {
 // `text`. A longer one than NATIVE_PLACE_TEXT shows the bytes the slot
 // kept, cut back to a whole character, then `…`.
 native_log_text_shown: fn(bytes: [U8], at: Int, text: Int) -> String {
-    length: native_number(bytes, at, 8, X64DebugEncoding.Signed)
-    if length < 0 || text + NATIVE_PLACE_TEXT > bytes.len() {
+    length: number2(bytes, at, 8, emission.X64DebugEncoding.Signed)
+    if length < 0 || text + PLACE_TEXT > bytes.len() {
         return "<a String the debugger can't show>"
     }
-    ^kept: if length < NATIVE_PLACE_TEXT { length } else { NATIVE_PLACE_TEXT }
+    ^kept: if length < PLACE_TEXT { length } else { PLACE_TEXT }
     // A cut inside a character moves back to its first byte: the last
     // lead byte kept (not 10xxxxxx) says how many bytes its character
     // takes.
@@ -1720,220 +1927,13 @@ native_log_split: fn(message: String) -> {texts: [String], holes: [String]}? {
 // A part's value as a logpoint's message shows it, of the type `result`
 // names (`ty`, its debug type), from the word at `at` of `bytes` its code
 // wrote in the ring: an Int or a Bool straight from the word.
-native_log_shown: fn(image: NativeImage, memory: NativeMemory, result: NativeEvalPart, ty: Int?, bytes: [U8], at: Int) -> String {
-    word: native_number(bytes, at, 8, X64DebugEncoding.Signed)
+native_log_shown: fn(image: NativeImage, memory: Memory, result: Part, ty: Int?, bytes: [U8], at: Int) -> String {
+    word: number2(bytes, at, 8, emission.X64DebugEncoding.Signed)
     if result.name == "Int" && word >= -4611686018427387904 && word < 4611686018427387904 {
         return "{word}"
     }
     if result.name == "Bool" { return if word & 255 != 0 { "true" } else { "false" } }
-    value: native_eval_show(image, memory, result, ty, bytes[at..<at + 8]) ?? return "<a {result.name} the debugger can't show>"
+    value: show(image, memory, result, ty, bytes[at..<at + 8]) ?? return "<a {result.name} the debugger can't show>"
     "{value.text}"
 }
-
-#Test("a logpoint's message splits into its text and its parts") {
-    split: native_log_split("i={{i}} and {{{{literal}}}} {{ a + b }}") ?? panic("split")
-    assert_eq(split.texts.len(), 3)
-    assert_eq(split.texts[0], "i=")
-    assert_eq(split.texts[1], " and {{literal}} ")
-    assert_eq(split.texts[2], "")
-    assert_eq(split.holes[0], "i")
-    assert_eq(split.holes[1], "a + b")
-    assert(native_log_split("open {{i") == None)
-    plain: native_log_split("no parts") ?? panic("plain")
-    assert_eq(plain.texts[0], "no parts")
-    assert_eq(plain.holes.len(), 0)
-}
-
-#Test("a part runs in the program only when its value is a word of its own or a String local") {
-    assert(native_log_word(NativeEvalPart{name: "Int", size: 8, inline: false, word: true}))
-    assert(native_log_word(NativeEvalPart{name: "Bool", size: 1, inline: false, word: true}))
-    assert(!native_log_word(NativeEvalPart{name: "String", size: 8, inline: false}))
-    assert(!native_log_word(NativeEvalPart{name: "Point", size: 16, inline: true}))
-    assert(native_log_text(NativeEvalPart{name: "String", size: 8, inline: false}, "word"))
-    assert(!native_log_text(NativeEvalPart{name: "String", size: 8, inline: false}, "word.trim()"))
-    assert(!native_log_text(NativeEvalPart{name: "Int", size: 8, inline: false, word: true}, "i"))
-}
-
-#Test("a String part shows the text its slot kept, cut at a whole character") {
-    ^slot: native_word_bytes(4)
-    loop byte in "even".bytes() { slot.push(byte) }
-    loop slot.len() < 8 + NATIVE_PLACE_TEXT { slot.push(U8{0}) }
-    assert_eq(native_log_text_shown(slot, 0, 8), "even")
-    ^long: native_word_bytes(NATIVE_PLACE_TEXT + 5)
-    loop _ in 0..<NATIVE_PLACE_TEXT - 1 { long.push(U8{97}) }
-    // é is two bytes; the slot keeps only its first.
-    long.extend("é".bytes()[0..<1])
-    shown: native_log_text_shown(long, 0, 8)
-    assert_eq(shown.bytes().len(), NATIVE_PLACE_TEXT - 1 + "…".bytes().len())
-    assert(shown.ends_with("a…"))
-    assert_eq(native_log_text_shown(slot[0..<8], 0, 8), "<a String the debugger can't show>")
-}
-
-#Test("a local's own name reads as `locals` shows it, an expression compiles") {
-    names: [String]{"total", "_a", "x2", "größe"}
-    loop name in names { assert(native_eval_is_name(name)) }
-    expressions: [String]{"", "2x", "a.b", "a + 1", "f()", "xs[0]", "a b"}
-    loop text in expressions { assert(!native_eval_is_name(text)) }
-}
-
-#Test("an image's main owns its program's run when its leading calls reach the owned start") {
-    ^symbols: NativeFixSymbols{slots: [String:Int]{}, named: [[NativeFixSymbol]]{}}
-    native_fix_symbol_add(^symbols, "main", NativeFixSymbol{address: 0x1000, size: 32})
-    // push rbx; two calls; the call to jet_rt_main_owned_start at 0x3000.
-    owned: [U8]{0x53, 0xE8, 0, 0, 0, 0, 0xE8, 0, 0, 0, 0, 0xE8, 0xF0, 0x1F, 0, 0, 0xC3}
-    // push rbx; two calls; lea rdi; a call to the same address.
-    rooted: [U8]{0x53, 0xE8, 0, 0, 0, 0, 0xE8, 0, 0, 0, 0, 0x48, 0x8D, 0x3D, 0, 0, 0, 0, 0xE8, 0xE9, 0x1F, 0, 0, 0xC3}
-    assert(!native_eval_owned(symbols, NativeCode{address: 0x1000, bytes: owned.copy()}))
-    native_fix_symbol_add(^symbols, "jet_rt_main_owned_start", NativeFixSymbol{address: 0x3000, size: 16})
-    assert(native_eval_owned(symbols, NativeCode{address: 0x1000, bytes: owned.copy()}))
-    assert(!native_eval_owned(symbols, NativeCode{address: 0x1000, bytes: rooted}))
-    assert(!native_eval_owned(symbols, NativeCode{address: 0x2000, bytes: owned}))
-}
-
-#Test("an expression's names are its words that don't start with a digit, each once") {
-    assert_eq(native_eval_names("f_1(total) + total * 2"), [String]{"f_1", "total"})
-    assert_eq(native_eval_names("xs[0].len() + 2x"), [String]{"xs", "len"})
-    assert_eq(native_eval_names("größe - 1"), [String]{"größe"})
-    assert_eq(native_eval_names("1 + 2"), [String]{})
-}
-
-#Test("the room's code stops at its middle and its end, before its take, give and stand-ins") {
-    layout: native_eval_room_code(0x7000_0000_0000)
-    assert(layout.middle < layout.tail && layout.tail < layout.end && layout.end < NATIVE_EVAL_ROOM_TAKE)
-    assert_eq(Int{layout.bytes[layout.middle]}, NATIVE_DEBUG_TRAP)
-    assert_eq(Int{layout.bytes[layout.end]}, NATIVE_DEBUG_TRAP)
-    // Without a drop, the call goes on at the tail.
-    assert_eq(layout.middle + Int{layout.bytes[layout.middle - 1]}, layout.tail)
-    assert(NATIVE_EVAL_ROOM_TAKE + native_eval_take_code(0).len() <= NATIVE_EVAL_ROOM_GIVE)
-    assert(NATIVE_EVAL_ROOM_GIVE + native_eval_give_code(0).len() <= NATIVE_EVAL_ROOM_READ)
-    assert(NATIVE_EVAL_ROOM_READ + native_eval_read_code().len() <= NATIVE_EVAL_ROOM_DROP)
-    assert(NATIVE_EVAL_ROOM_DROP + native_eval_drop_code().len() <= NATIVE_EVAL_ROOM_GUARD)
-    assert(NATIVE_EVAL_ROOM_GUARD + native_eval_guard_code().len() <= NATIVE_EVAL_ROOM_UNGUARD)
-    assert(NATIVE_EVAL_ROOM_UNGUARD + native_eval_unguard_code().len() <= NATIVE_EVAL_ROOM_NONE)
-    assert_eq(layout.bytes.len(), NATIVE_EVAL_ROOM_NONE + native_eval_none_code().len())
-    assert_eq(layout.bytes[NATIVE_EVAL_ROOM_READ..<NATIVE_EVAL_ROOM_READ + native_eval_read_code().len()], native_eval_read_code())
-    assert_eq(Int{layout.bytes[NATIVE_EVAL_ROOM_DROP + NATIVE_EVAL_DROP_HELD]}, NATIVE_DEBUG_TRAP)
-    assert_eq(Int{layout.bytes[NATIVE_EVAL_ROOM_UNGUARD + NATIVE_EVAL_UNGUARD_HELD]}, NATIVE_DEBUG_TRAP)
-    assert_eq(layout.bytes[NATIVE_EVAL_ROOM_NONE..<layout.bytes.len()], [U8]{0x31, 0xc0, 0xc3})
-    assert(layout.bytes.len() <= NATIVE_EVAL_ROOM_XSAVE)
-}
-
-#Test("the room reads a Shared value's payload and drops a shared owner without the cell's lock") {
-    // invoke(env, payload at [shared + 64], out), a tail call.
-    assert_eq(native_eval_read_code(), [U8]{0x48, 0x89, 0xd0, 0x48, 0x89, 0xca, 0x4c, 0x8b, 0x47, 0x40, 0x48, 0x89, 0xf7, 0x4c, 0x89, 0xc6, 0xff, 0xe0})
-    drop: native_eval_drop_code()
-    // je over the drop lands on its ret; jbe on the last owner on the trap.
-    assert_eq(drop[3..<5], [U8]{0x74, 0x0c})
-    assert_eq(5 + Int{drop[4]}, NATIVE_EVAL_DROP_HELD - 1)
-    assert_eq(Int{drop[NATIVE_EVAL_DROP_HELD - 1]}, 0xc3)
-    assert_eq(drop[10..<12], [U8]{0x76, 0x06})
-    assert_eq(12 + Int{drop[11]}, NATIVE_EVAL_DROP_HELD)
-    assert_eq(Int{drop[NATIVE_EVAL_DROP_HELD]}, NATIVE_DEBUG_TRAP)
-    assert_eq(drop.len(), NATIVE_EVAL_DROP_HELD + 1)
-}
-
-#Test("the room's read guard is the cell itself, and a guard's drop gives back nothing but traps a projected one") {
-    assert_eq(native_eval_guard_code(), [U8]{0x48, 0x89, 0xf8, 0xc3})
-    unguard: native_eval_unguard_code()
-    // test dil, 2; jnz to the trap over the ret.
-    assert_eq(unguard[0..<4], [U8]{0x40, 0xf6, 0xc7, 0x02})
-    assert_eq(unguard[4..<6], [U8]{0x75, 0x01})
-    assert_eq(6 + Int{unguard[5]}, NATIVE_EVAL_UNGUARD_HELD)
-    assert_eq(Int{unguard[NATIVE_EVAL_UNGUARD_HELD - 1]}, 0xc3)
-    assert_eq(Int{unguard[NATIVE_EVAL_UNGUARD_HELD]}, NATIVE_DEBUG_TRAP)
-    assert_eq(unguard.len(), NATIVE_EVAL_UNGUARD_HELD + 1)
-    assert_eq(native_eval_held(NATIVE_EVAL_ROOM_DROP), NATIVE_EVAL_DROP_HELD)
-    assert_eq(native_eval_held(NATIVE_EVAL_ROOM_UNGUARD), NATIVE_EVAL_UNGUARD_HELD)
-    assert_eq(native_eval_held(NATIVE_EVAL_ROOM_NONE), -1)
-}
-
-#Test("an image's locking entries route its Shared reads, guards, drops and stop polls to the room and trap the rest") {
-    assert_eq(NATIVE_EVAL_STAND_INS.len(), NATIVE_EVAL_STAND_IN_CODE.len())
-    ^symbols: NativeFixSymbols{slots: [String:Int]{}, named: [[NativeFixSymbol]]{}}
-    assert_eq(native_eval_locks(symbols).len(), 0)
-    native_fix_symbol_add(^symbols, "jet_rt_native_shared_read", NativeFixSymbol{address: 0x1000, size: 64})
-    native_fix_symbol_add(^symbols, "jet_rt_native_shared_drop", NativeFixSymbol{address: 0x1100, size: 64})
-    native_fix_symbol_add(^symbols, "jet_rt_native_shared_edit", NativeFixSymbol{address: 0x1200, size: 64})
-    native_fix_symbol_add(^symbols, "jet_rt_native_shared_guard_read", NativeFixSymbol{address: 0x1300, size: 64})
-    native_fix_symbol_add(^symbols, "jet_rt_native_shared_guard_drop", NativeFixSymbol{address: 0x1400, size: 64})
-    native_fix_symbol_add(^symbols, "jet_rt_session_turn", NativeFixSymbol{address: 0x1500, size: 64})
-    native_fix_symbol_add(^symbols, "jet_rt_native_task_join", NativeFixSymbol{address: 0x1600, size: 64})
-    native_fix_symbol_add(^symbols, "unit.sync_wait", NativeFixSymbol{address: 0x1700, size: 64})
-    locks: native_eval_locks(symbols)
-    assert_eq(locks.len(), 8)
-    assert_eq(locks[0].address, 0x1000)
-    assert_eq(locks[0].route, NATIVE_EVAL_ROOM_READ)
-    assert_eq(locks[1].address, 0x1100)
-    assert_eq(locks[1].route, NATIVE_EVAL_ROOM_DROP)
-    assert_eq(locks[2].address, 0x1300)
-    assert_eq(locks[2].route, NATIVE_EVAL_ROOM_GUARD)
-    assert_eq(locks[3].address, 0x1400)
-    assert_eq(locks[3].route, NATIVE_EVAL_ROOM_UNGUARD)
-    assert_eq(locks[4].address, 0x1500)
-    assert_eq(locks[4].route, NATIVE_EVAL_ROOM_NONE)
-    assert_eq(locks[5].name, "jet_rt_native_shared_edit")
-    assert_eq(locks[5].route, -1)
-    assert_eq(locks[6].name, "jet_rt_native_task_join")
-    assert_eq(locks[6].route, -1)
-    assert_eq(locks[7].name, "unit.sync_wait")
-    assert_eq(locks[7].route, -1)
-    assert(native_eval_locking("jet_rt_native_shared_edit").contains("jet_rt_native_shared_edit"))
-}
-
-#Test("an error's journey adds nothing while an evaluation runs, and a context frame keeps its error") {
-    ^symbols: NativeFixSymbols{slots: [String:Int]{}, named: [[NativeFixSymbol]]{}}
-    native_fix_symbol_add(^symbols, "jet_journey_origin", NativeFixSymbol{address: 0x2000, size: 64})
-    native_fix_symbol_add(^symbols, "jet_err_with_context_frame", NativeFixSymbol{address: 0x2100, size: 64})
-    locks: native_eval_locks(symbols)
-    assert_eq(locks.len(), 2)
-    assert_eq(locks[0].name, "jet_journey_origin")
-    assert_eq(locks[0].route, NATIVE_EVAL_ROOM_NONE)
-    assert_eq(locks[1].name, "jet_err_with_context_frame")
-    assert_eq(locks[1].route, NATIVE_EVAL_ROOM_GUARD)
-    // The guard's code hands back its first word: mov rax,rdi; ret.
-    assert_eq(native_eval_guard_code(), [U8]{0x48, 0x89, 0xf8, 0xc3})
-}
-
-#Test("an evaluation routes the class limit to 0, the code words to the room's take and give, the replay mode off and stdout direct") {
-    room: 0x7000_0000_0000
-    assert_eq(native_eval_routed(room), [Int]{0, room + NATIVE_EVAL_ROOM_TAKE, room + NATIVE_EVAL_ROOM_GIVE, 0, 1})
-    assert_eq(native_eval_routed(room).len(), X64_DEBUG_EVAL_STORAGE.len())
-}
-
-#Test("the take's and the give's branches land on their ends") {
-    stub: native_eval_take_code(0)
-    ^jumps: 0
-    loop at in 0..<stub.len() - 1 {
-        if stub[at] != 0x77 { skip }
-        jumps += 1
-        assert_eq(at + 2 + Int{stub[at + 1]}, stub.len() - 3)
-    }
-    assert_eq(jumps, 3)
-    assert_eq(stub[stub.len() - 3..<stub.len()], [U8]{0x31, 0xc0, 0xc3})
-    give: native_eval_give_code(0)
-    kept: give.len() - 7
-    assert_eq(give[kept..<give.len()], [U8]{0x49, 0xff, 0x43, U8{NATIVE_EVAL_KEPT}, 0x31, 0xc0, 0xc3})
-    // mov r11, data; cmp rdi, [r11 + base]; jb; cmp rdi, [r11 + end]; jae.
-    assert_eq(give[14..<16], [U8]{0x72, U8{kept - 16}})
-    assert_eq(give[20..<22], [U8]{0x73, U8{kept - 22}})
-}
-
-#Test("a mapping's size is whole pages, so the next one's hint starts a page") {
-    assert_eq(native_eval_pages(0), 0)
-    assert_eq(native_eval_pages(1), NATIVE_FIX_PAGE)
-    assert_eq(native_eval_pages(NATIVE_FIX_PAGE), NATIVE_FIX_PAGE)
-    assert_eq(native_eval_pages(NATIVE_FIX_PAGE + 1), 2 * NATIVE_FIX_PAGE)
-    // The room and its code space map as one, and the code space starts a page.
-    assert_eq(native_eval_pages(NATIVE_EVAL_ROOM_SIZE), NATIVE_EVAL_ROOM_SIZE)
-    assert_eq(native_eval_pages(NATIVE_EVAL_CODE_ROOM), NATIVE_EVAL_CODE_ROOM)
-}
-
-#Test("the image's code says where it ends and where its first system call is") {
-    codes: [NativeCode]{NativeCode{address: 0x401000, bytes: [U8]{0x90, 0x0f, 0x90, 0x05}}, NativeCode{address: 0x402000, bytes: [U8]{0x55, 0x0f, 0x05, 0xc3, 0x0f, 0x05}}}
-    text: native_eval_reach(codes)
-    assert_eq(text.end, 0x402006)
-    assert_eq(text.syscall, 0x402001)
-    none: native_eval_reach([NativeCode]{NativeCode{address: 0x401000, bytes: [U8]{0x0f}}})
-    assert_eq(none.end, 0x401001)
-    assert_eq(none.syscall, 0)
 }

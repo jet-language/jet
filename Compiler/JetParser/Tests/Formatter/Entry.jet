@@ -1,11 +1,17 @@
 // Composed formatter proofs require the complete formatter SCC, not mocks.
 use {
-    jet_parser.[jet_format_library_source, jet_format_redundant_grouping, jet_format_source, jfmt_format_program_with_tokens, parse_source]
-    jet_lexer.[Token, lex]
-    jet_foundation.[AST_NODE_GENERATED, Item, TryConvert, ast_add_expr_try, ast_add_stmt_expr, ast_expr_span, ast_stmt_expr, ast_stmt_kind]
+    formatter: jet_parser.formatter
+    lexer: jet_lexer.shared
+    foundation: jet_foundation.common
+}
+use {
+    parser: jet_parser.shared
+    support
+    terminators: jet_lexer.terminators
+    views: jet_foundation.views
 }
 
-fmt_core_ok: fn(source: String) -> String { parser_test_format(source) }
+fmt_core_ok: fn(source: String) -> String { support.parser_test_format(source) }
 
 fmt_core_stable: fn(source: String) -> String {
     formatted: fmt_core_ok(source)
@@ -21,14 +27,14 @@ fmt_core_stable: fn(source: String) -> String {
 }
 `
     formatted: fmt_core_stable(source)
-    comment: parser_test_find(formatted, "// both land, or neither")
-    close: parser_test_rfind(formatted, "}}")
+    comment: support.parser_test_find(formatted, "// both land, or neither")
+    close: support.parser_test_rfind(formatted, "}}")
     assert(comment < close)
 }
 
 #Test("inner_comment_stays_before_enclosing_block_close") {
     formatted: fmt_core_stable("run: fn() {{\n    if ready {{ launch() /* go */ }}\n}}\n")
-    assert(parser_test_find(formatted, "/* go */") < parser_test_find(formatted, "}}"))
+    assert(support.parser_test_find(formatted, "/* go */") < support.parser_test_find(formatted, "}}"))
 }
 
 #Test("inferred_braces_and_blocks_round_trip") {
@@ -92,12 +98,12 @@ run: fn() {
     fragment: "^compact: [Point{{x: 1}}, Point{{x: 2}}]"
     assert(plain.contains(fragment))
     assert(!plain.contains("^compact: [Point]"))
-    simplified_result: jet_format_source(source, true)
+    simplified_result: parser.jet_format_source(source, true)
     assert(simplified_result.ok)
     simplified: simplified_result.text
     assert(simplified.contains(fragment))
     assert(!simplified.contains("^compact: [Point]"))
-    assert_eq(jet_format_source(simplified, true).text, simplified)
+    assert_eq(parser.jet_format_source(simplified, true).text, simplified)
 }
 
 // `--simplify` gives a table of returns its default return as an `else` arm
@@ -119,10 +125,10 @@ run: fn() {
     }
 }
 `
-    simplified: jet_format_source(source, true)
+    simplified: parser.jet_format_source(source, true)
     assert(simplified.ok)
     assert_eq(simplified.text, expected)
-    assert_eq(jet_format_source(expected, true).text, expected)
+    assert_eq(parser.jet_format_source(expected, true).text, expected)
 }
 
 // Plain formatting and `--simplify` both keep a value block's final `return`
@@ -135,10 +141,10 @@ run: fn() {
 }
 `
     assert_eq(fmt_core_ok(source), source)
-    simplified: jet_format_source(source, true)
+    simplified: parser.jet_format_source(source, true)
     assert(simplified.ok)
     assert_eq(simplified.text, source)
-    assert_eq(jet_format_source(source, true).text, source)
+    assert_eq(parser.jet_format_source(source, true).text, source)
 }
 
 #Test("failure_formatter_keeps_prefix_and_contextual_roles") {
@@ -146,20 +152,20 @@ run: fn() {
     assert(formatted.contains("load: fn() -> Int? IOError!"))
     assert(formatted.contains("read()!(\"loading\")"))
     source: "load: fn() -> Int IOError! {{ read() }}\n"
-    lexed: lex(source.bytes())
+    lexed: terminators.lex(source.bytes())
     assert(lexed.diagnostics.len() == 0)
-    parsed: parse_source(source.bytes())
+    parsed: parser.parse_source(source.bytes())
     ^program: parsed.program.copy()
     if program.items[0] == .Func(function) {
         ^updated: function.copy()
-        if ast_stmt_kind(program.tables, updated.body[0]) != .Expr { panic("expected expression body") }
-        inner: ast_stmt_expr(program.tables, updated.body[0]).expr
-        span: ast_expr_span(program.tables, inner)
-        tried: ast_add_expr_try(^program.tables, inner.move(), span, TryConvert.NoConversion, None, true, AST_NODE_GENERATED)
-        updated.body[0] = ast_add_stmt_expr(^program.tables, tried.move())
-        program.items[0] = Item.Func{value: updated}
+        if foundation.ast_stmt_kind(program.tables, updated.body[0]) != .Expr { panic("expected expression body") }
+        inner: foundation.ast_stmt_expr(program.tables, updated.body[0]).expr
+        span: foundation.ast_expr_span(program.tables, inner)
+        tried: views.ast_add_expr_try(^program.tables, inner.move(), span, foundation.TryConvert.NoConversion, None, true, foundation.AST_NODE_GENERATED)
+        updated.body[0] = views.ast_add_stmt_expr(^program.tables, tried.move())
+        program.items[0] = foundation.Item.Func{value: updated}
     } else { panic("expected load function") }
-    rendered: jfmt_format_program_with_tokens(parsed.names, program, source, [Token]{}, false)
+    rendered: formatter.jfmt_format_program_with_tokens(parsed.names, program, source, [lexer.Token]{}, false)
     assert(rendered.contains("read()"))
     assert(!rendered.contains("read()!"))
     assert(fmt_core_ok(rendered) == rendered)
@@ -202,10 +208,10 @@ run: fn() {
     if (ok) { print("{(a + b)}") }
 }
 `
-    spans: jet_format_redundant_grouping(source) ?? panic("census parses its source")
+    spans: formatter.jet_format_redundant_grouping(source) ?? panic("census parses its source")
     found: ([loop span in spans { source.slice(span.start..<span.end) }])
     assert_eq(found, [String]{"(a * b)", "(a - b)", "(xs.len())", "((c))", "(c)", "([loop item in xs {{ item + a }}])", "(ok)", "(a + b)"})
-    assert(jet_format_redundant_grouping("run: fn() {{ x: ( }}\n") == None)
+    assert(formatter.jet_format_redundant_grouping("run: fn() {{ x: ( }}\n") == None)
 }
 
 // The `#!` launch line is no token; it prints byte for byte.
@@ -312,10 +318,10 @@ run: fn() {
 // format in the reserved lane, and a user source with the same text is E0067.
 #Test("library_sources_format_in_the_reserved_lane") {
     source: "// A Core library source may spell reserved names.\n__probe_value: 1\n\nprobe: fn() -> Int {{ __probe_value }}\n"
-    library: jet_format_library_source(source, false)
+    library: formatter.jet_format_library_source(source, false)
     assert(library.ok, "a library source formats: {library.diagnostics:Debug}")
     assert_eq(library.text, source)
-    user: jet_format_source(source, false)
+    user: parser.jet_format_source(source, false)
     assert(!user.ok, "a user source may not spell a reserved name")
     ^reserved: false
     loop diagnostic in user.diagnostics {
@@ -328,10 +334,10 @@ run: fn() {
 // holds only a comment keeps the comment.
 #Test("empty_type_bodies_stay_on_the_header_line") {
     source: "Meter: struct {{}}\n\nPer: struct<A, B> {{}}\n\nNothing: enum {{}}\n\nNoted: struct {{\n    // filled in later\n}}\n"
-    formatted: jet_format_source(source, false)
+    formatted: parser.jet_format_source(source, false)
     assert(formatted.ok, "the source formats: {formatted.diagnostics:Debug}")
     assert_eq(formatted.text, source)
-    spread: jet_format_source("Meter: struct {{\n\n}}\nNothing: enum {{\n}}\n", false)
+    spread: parser.jet_format_source("Meter: struct {{\n\n}}\nNothing: enum {{\n}}\n", false)
     assert_eq(spread.text, "Meter: struct {{}}\n\nNothing: enum {{}}\n")
 }
 
@@ -381,9 +387,9 @@ g: fn() -> String {
 `
     formatted: fmt_core_stable(source)
     assert(formatted.contains("// Sets a field from text.") && formatted.contains("// The current field names."))
-    assert(parser_test_find(formatted, "// Sets a field from text.") < parser_test_find(formatted, "set: fn"))
-    assert(parser_test_find(formatted, "set: fn") < parser_test_find(formatted, "// The current field names."))
-    assert(parser_test_find(formatted, "// The current field names.") < parser_test_find(formatted, "names: fn"))
+    assert(support.parser_test_find(formatted, "// Sets a field from text.") < support.parser_test_find(formatted, "set: fn"))
+    assert(support.parser_test_find(formatted, "set: fn") < support.parser_test_find(formatted, "// The current field names."))
+    assert(support.parser_test_find(formatted, "// The current field names.") < support.parser_test_find(formatted, "names: fn"))
 }
 
 #Test("a marker setting written twice keeps both rows") {

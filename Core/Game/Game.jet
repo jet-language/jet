@@ -672,30 +672,49 @@ priv FrameScheduleConflictDiagnostic: struct {
 
 /// Checks frame-schedule system registrations for ordering and access conflicts at compile time.
 priv FrameScheduleCheck: struct {
+    // One prepared value per heard call. The ordinary check also works
+    // directly when no consumer needs the successful schedule.
+    prepared: FrameScheduleBuild?{None},
+
+    prepare: fn(self, call: CompilerCall) -> FrameScheduleCheck {
+        FrameScheduleCheck{prepared: Val(frame_check_call(call))}
+    }
+
+    schedule: fn(self) -> FrameSchedule? {
+        if self.prepared == .Val(built) { return built.schedule.copy() }
+        None
+    }
+
     impl Marker {
         sites: [.Method],
 
         check: fn(self, call: CompilerCall) {
-            if call.args.len() < 1 { return None }
-            callback_expr: call.args[0].expr ?? return None
-            if callback_expr.kind != .Lambda { return None }
-            detail: frame_check_expr(callback_expr) ?? return None
-            reject(FrameScheduleConflictDiagnostic{detail: detail}, at: call.args[0])
+            refusal: if self.prepared == .Val(built) { built.error.copy() } else { frame_check_call(call).error }
+            detail: refusal ?? return None
+            reject(FrameScheduleConflictDiagnostic{detail: detail.copy()}, at: call.args[0])
         }
     }
 }
 
-priv frame_check_expr: fn(callback: ExprInfo) -> String? {
-    if callback.kind != .Lambda || callback.args.len() == 0 { return None }
+priv frame_check_call: fn(call: CompilerCall) -> FrameScheduleBuild {
+    if call.args.len() == 0 { return FrameScheduleBuild{schedule: None, error: None} }
+    callback: call.args[0].expr ?? return FrameScheduleBuild{schedule: None, error: None}
+    frame_check_expr(callback)
+}
+
+priv frame_check_expr: fn(callback: ExprInfo) -> FrameScheduleBuild {
+    if callback.kind != .Lambda || callback.args.len() == 0 {
+        return FrameScheduleBuild{schedule: None, error: None}
+    }
     body: callback.args[callback.args.len() - 1]
     ^scan: FrameCallScan{operations: [FrameOperation]{}, refusal: None, refusal_index: -1}
     frame_scan_expr(body, ^scan)
-    if scan.refusal != None { return scan.refusal.copy() }
-    if scan.operations.len() == 0 { return None }
+    if scan.refusal != None || scan.operations.len() == 0 {
+        return FrameScheduleBuild{schedule: None, error: scan.refusal.move()}
+    }
     ^operations: scan.operations.move()
     frame_sort_operations(^operations)
-    built: frame_schedule_build(operations)
-    built.error.move()
+    frame_schedule_build(operations)
 }
 
 priv frame_scan_expr: fn(node: ExprInfo, scan: ^FrameCallScan) {
@@ -1497,7 +1516,9 @@ priv TestSeen: struct {
         frame_test_expr(.Param, "frame", int_ty, span, [ExprInfo]{}),
         frame_test_expr(.Block, "", int_ty, span, [ExprInfo]{foreign_call}),
     })
-    assert_eq(frame_check_expr(bad_lambda) ?? "", "foreign or unknown frame primitive `c.scale` has resource accesses but no checked completion token")
+    refused: frame_check_expr(bad_lambda)
+    assert(refused.schedule == None)
+    assert_eq(refused.error ?? "", "foreign or unknown frame primitive `c.scale` has resource accesses but no checked completion token")
 
     // Foreign primitive with only literal argument has no resource access and is accepted.
     lit_foreign: frame_test_expr(.Method, "scale", int_ty, span, [ExprInfo]{
@@ -1509,7 +1530,12 @@ priv TestSeen: struct {
         frame_test_expr(.Param, "frame", int_ty, span, [ExprInfo]{}),
         frame_test_expr(.Block, "", int_ty, span, [ExprInfo]{lit_foreign}),
     })
-    assert(frame_check_expr(ok_lambda) == None)
+    accepted: frame_check_expr(ok_lambda)
+    assert(accepted.error == None)
+    scheduled: accepted.schedule ?? panic("the callback lost its checked schedule")
+    assert_eq(scheduled.operations.len(), 1)
+    assert_eq(scheduled.operations[0].name, "c.scale")
+    assert_eq(scheduled.operations[0].source_index, span.start)
 
     // Schedule solver builds write->read dependency, cross-device transfer, and reuse.
     gpu_layout: Val(FrameResourceLayout{size: 64, align: 16, layout: "rgba8", device: "gpu0"})

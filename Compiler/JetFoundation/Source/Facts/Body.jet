@@ -8,62 +8,48 @@
 // tree; statement fields are indices into BodyTree.stmts. Every variant keeps
 // its TExprKind name and payload order.
 
-// One function's (or one standalone expression's) flat rows: nodes and the
-// expression-type column sorted by id, statements in post order. Each
-// expression-type row names its type by its interned `TypeID` in the
-// compilation's `Interner`.
-BodyTree: struct {
-    nodes: [BodyNode],
-    stmts: [StmtKind],
-    expr_types: [TExprType],
-    // A nested check's arena continues its enclosing check's rows: its first
-    // node row is index `node_base` and its first statement row `stmt_base`,
-    // and every row index into it subtracts them. Every other tree starts at 0.
-    node_base: Int{0},
-    stmt_base: Int{0},
-    // The keys of the body's own symbol ids (SYMBOL_LOCAL_BIT): its locals
-    // and the keys it minted that no registration holds (symbol_key).
-    symbols: SymbolLocalKeys{SymbolLocalKeys{bytes: [U8]{}, ends: [Int]{0}, hashes: [Int]{NAME_EMPTY_HASH}, slots: [Int]{}, mask: 0}},
-}
+use names: "../AST/Names.jet"
 
 // One expression: its node id, its checked form and its source span. Its type
 // is the tree's expression-type row (body_type_id).
-BodyNode: struct {
+Node: struct {
     id: Int,
-    kind: NodeKind,
-    span: Span,
+    kind: common.NodeKind,
+    span: common.Span,
 }
 
 // A standalone checked expression (a comptime request) and its tree.
-BodyExpr: struct {
+Expr: struct {
     root: Int,
-    tree: BodyTree,
+    tree: common.Tree,
 }
 
-body_tree_new: fn() -> BodyTree {
-    BodyTree{nodes: [BodyNode]{}, stmts: [StmtKind]{}, expr_types: [TExprType]{}}
+tree_new: fn() -> common.Tree {
+    common.Tree{nodes: [NodeRow]{}, stmts: [StmtRow]{}, expr_types: [common.TExprType]{}}
 }
 
 // A checked body's tree, sealed (body_flat_function): its rows stop growing,
 // so each row list moves to a buffer of exactly its length and the symbol
 // keys drop their slots (symbol_local_keys_seal).
-body_tree_sealed: fn(tree: ^^BodyTree, nodes_fitted: Bool{false}, stmts_fitted: Bool{false}) -> BodyTree {
+tree_sealed: fn(tree: ^^common.Tree, nodes_fitted: Bool{false}, stmts_fitted: Bool{false}) -> common.Tree {
     ^sealed: tree
     if !nodes_fitted {
-        sealed.nodes = body_rows_fitted(sealed.nodes.move())
-        sealed.expr_types = body_rows_fitted(sealed.expr_types.move())
+        sealed.nodes = rows_fitted(sealed.nodes.move())
+        sealed.expr_types = rows_fitted(sealed.expr_types.move())
     }
-    if !stmts_fitted { sealed.stmts = body_rows_fitted(sealed.stmts.move()) }
-    sealed.symbols.bytes = body_rows_fitted(sealed.symbols.bytes.move())
-    sealed.symbols.ends = body_rows_fitted(sealed.symbols.ends.move())
+    if !stmts_fitted { sealed.stmts = rows_fitted(sealed.stmts.move()) }
+    sealed.wide_nodes = rows_fitted(sealed.wide_nodes.move())
+    sealed.wide_stmts = rows_fitted(sealed.wide_stmts.move())
+    sealed.symbols.bytes = rows_fitted(sealed.symbols.bytes.move())
+    sealed.symbols.ends = rows_fitted(sealed.symbols.ends.move())
     sealed.symbols.hashes = [Int]{}
-    symbol_local_keys_seal(^sealed.symbols)
+    common.symbol_local_keys_seal(^sealed.symbols)
     sealed
 }
 
 // `rows` in a buffer of exactly their count: reserving from empty takes
 // exactly the room asked for. `rows` itself when the buffer can't be had.
-body_rows_fitted: fn<T>(rows: ^^[T]) -> [T] {
+rows_fitted: fn<T>(rows: ^^[T]) -> [T] {
     if rows.len() == 0 { return rows }
     ^fitted: [T]{}
     fitted.try_reserve(rows.len()) !! return rows
@@ -75,7 +61,7 @@ body_rows_fitted: fn<T>(rows: ^^[T]) -> [T] {
 // unbroken to its last row, so the row as far from the end as `id` is from
 // the last id is tried first: it is the answer when it holds `id` and no
 // row before it does. Otherwise the rows are searched.
-body_node_index: fn(tree: BodyTree, id: Int) -> Int {
+node_index: fn(tree: common.Tree, id: Int) -> Int {
     count: tree.nodes.len()
     if count > 0 {
         last_idx: count - 1
@@ -96,215 +82,727 @@ body_node_index: fn(tree: BodyTree, id: Int) -> Int {
     panic("body tree has no node {id}")
 }
 
-// The row of node `id`.
-body_node: fn(tree: BodyTree, id: Int) -> BodyNode { tree.nodes[body_node_index(tree, id)].copy() }
-
 #Test("a node and its type row are found by id across gaps in the ids") {
-    ^tree: body_tree_new()
+    ^tree: tree_new()
     ids: [Int]{-9, -5, 3, 4, 5, 9, 10, 11}
     loop (index, id) in ids {
-        tree.nodes.push(BodyNode{id: id, kind: NodeKind.IntLit{value: index, width: None}, span: Span{start: index, end: index + 1}})
-        tree.expr_types.push(TExprType{id: id, ty: TypeID{id: U32{index + 1}}})
+        push_node(^tree, Node{id: id, kind: common.NodeKind.IntLit{value: index, width: None}, span: common.Span{start: index, end: index + 1}})
+        tree.expr_types.push(common.TExprType{id: id, ty: common.TypeID{id: U32{index + 1}}})
     }
     loop (index, id) in ids {
-        assert(body_node(tree, id).kind == NodeKind.IntLit{value: index, width: None})
-        assert_eq(body_type_id(tree, id), TypeID{id: U32{index + 1}})
+        assert(common.node2(tree, id).kind == common.NodeKind.IntLit{value: index, width: None})
+        assert_eq(type_id(tree, id), common.TypeID{id: U32{index + 1}})
     }
-    assert(checked_expr_type_id(tree.expr_types, 6) == None)
-    assert(checked_expr_type_id(tree.expr_types, 12) == None)
-    assert(checked_expr_type_id(tree.expr_types, -20) == None)
+    assert(common.expr_type_id(tree.expr_types, 6) == None)
+    assert(common.expr_type_id(tree.expr_types, 12) == None)
+    assert(common.expr_type_id(tree.expr_types, -20) == None)
 }
 
 #Test("a sealed tree keeps its rows and finds its nodes and symbol keys") {
-    ^tree: body_tree_new()
-    local: symbol_local_keys_intern(^tree.symbols, "local:m:f:x")
+    ^tree: tree_new()
+    local: common.symbol_local_keys_intern(^tree.symbols, "local:m:f:x")
     loop id in 0..<9 {
-        tree.nodes.push(BodyNode{id: id, kind: NodeKind.IntLit{value: id, width: None}, span: Span{start: id, end: id + 1}})
-        tree.expr_types.push(TExprType{id: id, ty: TYPE_ID_INT})
+        push_node(^tree, Node{id: id, kind: common.NodeKind.IntLit{value: id, width: None}, span: common.Span{start: id, end: id + 1}})
+        tree.expr_types.push(common.TExprType{id: id, ty: common.TYPE_ID_INT})
     }
-    tree = body_tree_sealed(tree)
+    tree = tree_sealed(tree)
     assert_eq(tree.nodes.len(), 9)
-    assert(body_node(tree, 8).kind == NodeKind.IntLit{value: 8, width: None})
-    assert_eq(body_type_id(tree, 8), TYPE_ID_INT)
-    assert_eq(Int{(symbol_local_keys_find(tree.symbols, "local:m:f:x") ?? symbol_none()).id}, Int{local.id})
+    assert(common.node2(tree, 8).kind == common.NodeKind.IntLit{value: 8, width: None})
+    assert_eq(type_id(tree, 8), common.TYPE_ID_INT)
+    assert_eq(Int{(common.symbol_local_keys_find(tree.symbols, "local:m:f:x") ?? common.symbol_none()).id}, Int{local.id})
 }
 
 // The written checked type of node `id` from `table`.
-body_type: fn(table: Interner, tree: BodyTree, id: Int) -> TypeID {
-    body_type_id(tree, id)
+type: fn(table: common.Interner, tree: common.Tree, id: Int) -> common.TypeID {
+    type_id(tree, id)
 }
 
 // The interned `TypeID` of node `id`.
-body_type_id: fn(tree: BodyTree, id: Int) -> TypeID {
-    checked_expr_type_id(tree.expr_types, id) ?? panic("body tree has no expression-type row for node {id}")
-}
-
-// Renumbers every worker-local TypeID in `tree.expr_types` through `remap`,
-// and every Type handle a compile-time literal holds
-// (comptime_value_remap_types).
-body_tree_remap_types: fn(tree: ^BodyTree, remap: InternerRemap) {
-    if remap.types.len() == 0 && remap.names.len() == 0 {
-        return
-    }
-    if remap.types.len() > 0 {
-        mark: remap.marks.types
-        loop i in 0..<tree.expr_types.len() {
-            row_id: Int{tree.expr_types[i].ty.id}
-            if row_id >= mark { tree.expr_types[i].ty = remap.types[row_id - mark] }
-        }
-    }
-    body_tree_remap_nodes_and_stmts(^tree, remap)
+type_id: fn(tree: common.Tree, id: Int) -> common.TypeID {
+    common.expr_type_id(tree.expr_types, id) ?? panic("body tree has no expression-type row for node {id}")
 }
 
 // Statement `index`.
-body_stmt: fn(tree: BodyTree, index: Int) -> StmtKind { tree.stmts[index - tree.stmt_base].copy() }
+stmt2: fn(tree: common.Tree, index: Int) -> common.StmtKind { stmt_at(tree, index - tree.stmt_base) }
 
-BodyStrPart: enum {
+// Storage only. Keep NodeKind and the generated StmtKind as the exhaustive
+// checked values (including on the wire). The expression column budgets 40
+// payload bytes plus the native tag; statements allow 56 for While and Match.
+// Both avoid wrapped members and unprovable layouts such as DeclID's Row.
+NodeRow: struct {
+    id: Int,
+    kind: NodeKind2,
+    span: common.Span,
+}
+
+NodeKind2: enum {
+    IntLit(value: Int, width: common.TIntegerWidth?),
+    FloatLit(value: Float),
+    BoolLit(value: Bool),
+    CharLit(value: Int),
+    StrLit(parts: [StrPart2]),
+    Unit,
+    InlineBlock(body: [Int]),
+    Uninit,
+    ConstRef(symbol: common.SymbolID),
+    NumberParam(param: common.TypeID),
+    CopyPhase(owner: common.SymbolID, preparation: common.SymbolID, build: common.SymbolID, runtime: common.SymbolID),
+    DistinctCtor(argument: Int),
+    TraitBox(value: Int, target: common.TypeID),
+    Print(value: Int),
+    Drop(value: Int),
+    Close(value: Int),
+    Move(value: Int),
+    Binary(op: common.BinOp, overflow: Bool, line: Int, lhs: Int, rhs: Int),
+    Unary(op: common.TUnaryOp, operand: Int),
+    StructLit(fields: [StructFieldValue]),
+    Range(start: Int, end: Int, exclusive: Bool),
+    Tuple(values: [Int]),
+    List(values: [Int], trait_coercion: common.TypeID),
+    Map(entries: [MapEntry]),
+    Borrow(place: Int, access: common.AccessConvention),
+    Deref(value: Int),
+    PtrFromAddr(address: Int, element: common.TypeID),
+    LayoutLiteral(value: Int),
+    LayoutCompare(op: common.BinOp, lhs: Int, rhs: Int),
+    SharedGuardValue(guard: Int),
+    SharedGuardMap(guard: Int, path: [common.TFieldRef], editable: Bool),
+    ConditionNotify(condition: Int, all: Bool),
+    JSONLit(variant: String, arg: Int?, clone_arg: Bool),
+    ListLit(values: [Int]),
+    ListSpread(parts: [ListSpreadPart]),
+    MapLit(entries: [MapEntry]),
+    Clone(value: Int, fact: common.CopyFact),
+    ExplicitCopy(value: Int),
+    MaterializeView(value: Int),
+    DecodeUnder(segment: Int, inner: Int),
+    RawOf(value: Int),
+    InvariantViolation(construct: String, span: common.Span),
+    DistinctRaw(value: Int),
+    Present(value: Int),
+    Absent,
+    Ok(value: Int),
+    Err(value: Int),
+    OptField(base: Int, member: String, flatten: Bool),
+    OptionLift2(function: Int, left: Int, right: Int),
+    ClosureMethod(receiver: Int, operation: common.TClosureOp, args: [Int]),
+    TaskGroupAll(tasks: Int),
+    TaskGroupRace(tasks: Int),
+    TaskGroupAny(tasks: Int),
+    SelectStart,
+    SelectRecv(builder: Int, channel: Int),
+    SelectAfter(builder: Int, duration: Int, value: Int?),
+    SelectWait(builder: Int, nonblocking: Bool),
+    Never(reason: String, line: Int),
+    TypeTest(subject: common.TypeID, target: common.TypeID),
+    TypePath(ty: common.TypeID),
+    Wide(slot: Int),
+}
+
+StmtRow: enum {
+    ExprStmt(value: Int, span: common.Span),
+    Return(value: Int?, span: common.Span),
+    DeferClose(close: Int, resource: common.SymbolID, span: common.Span),
+    Loop(label: String?, body: [Int], span: common.Span),
+    While(label: String?, condition: Int, body: [Int], span: common.Span),
+    Break(label: String?, span: common.Span),
+    BreakValue(label: String?, value: Int, span: common.Span),
+    Continue(label: String?, span: common.Span),
+    Match(subject: Int, arms: [common.MatchArm], exhaustive: Bool, span: common.Span),
+    Inline(body: [Int], span: common.Span),
+    DebugOnly(body: [Int], span: common.Span),
+    DeepCheck(body: [Int], span: common.Span),
+    Impure(body: [Int], span: common.Span),
+    Region(body: [Int], span: common.Span),
+    Live(body: [Int], span: common.Span),
+    Shield(body: [Int], span: common.Span),
+    Wide(slot: Int),
+}
+
+// Take narrow payloads directly out of the owned value. All remaining
+// cases (wide records, indirect enums and target-dependent layouts) move
+// intact into a single side column, not one list per rare variant.
+priv body_pack_kind: fn(wide: ^[common.NodeKind], kind: ^^common.NodeKind, reuse: Int) -> NodeKind2 {
+    if kind == {
+        .IntLit(value, width) -> { return NodeKind2.IntLit{value: value, width: width.move()} }
+        .FloatLit(value) -> { return NodeKind2.FloatLit{value: value} }
+        .BoolLit(value) -> { return NodeKind2.BoolLit{value: value} }
+        .CharLit(value) -> { return NodeKind2.CharLit{value: value} }
+        .StrLit(parts) -> { return NodeKind2.StrLit{parts: parts.move()} }
+        .Unit -> { return NodeKind2.Unit }
+        .InlineBlock(body) -> { return NodeKind2.InlineBlock{body: body.move()} }
+        .Uninit -> { return NodeKind2.Uninit }
+        .ConstRef(symbol) -> { return NodeKind2.ConstRef{symbol: symbol} }
+        .NumberParam(param) -> { return NodeKind2.NumberParam{param: param} }
+        .CopyPhase(owner, preparation, build, runtime) -> { return NodeKind2.CopyPhase{owner: owner, preparation: preparation, build: build, runtime: runtime} }
+        .DistinctCtor(argument) -> { return NodeKind2.DistinctCtor{argument: argument} }
+        .TraitBox(value, target) -> { return NodeKind2.TraitBox{value: value, target: target} }
+        .Print(value) -> { return NodeKind2.Print{value: value} }
+        .Drop(value) -> { return NodeKind2.Drop{value: value} }
+        .Close(value) -> { return NodeKind2.Close{value: value} }
+        .Move(value) -> { return NodeKind2.Move{value: value} }
+        .Binary(op, overflow, line, lhs, rhs) -> { return NodeKind2.Binary{op: op, overflow: overflow, line: line, lhs: lhs, rhs: rhs} }
+        .Unary(op, operand) -> { return NodeKind2.Unary{op: op, operand: operand} }
+        .StructLit(fields) -> { return NodeKind2.StructLit{fields: fields.move()} }
+        .Range(start, end, exclusive) -> { return NodeKind2.Range{start: start, end: end, exclusive: exclusive} }
+        .Tuple(values) -> { return NodeKind2.Tuple{values: values.move()} }
+        .List(values, trait_coercion) -> { return NodeKind2.List{values: values.move(), trait_coercion: trait_coercion} }
+        .Map(entries) -> { return NodeKind2.Map{entries: entries.move()} }
+        .Borrow(place, access) -> { return NodeKind2.Borrow{place: place, access: access} }
+        .Deref(value) -> { return NodeKind2.Deref{value: value} }
+        .PtrFromAddr(address, element) -> { return NodeKind2.PtrFromAddr{address: address, element: element} }
+        .LayoutLiteral(value) -> { return NodeKind2.LayoutLiteral{value: value} }
+        .LayoutCompare(op, lhs, rhs) -> { return NodeKind2.LayoutCompare{op: op, lhs: lhs, rhs: rhs} }
+        .SharedGuardValue(guard) -> { return NodeKind2.SharedGuardValue{guard: guard} }
+        .SharedGuardMap(guard, path, editable) -> { return NodeKind2.SharedGuardMap{guard: guard, path: path.move(), editable: editable} }
+        .ConditionNotify(condition, all) -> { return NodeKind2.ConditionNotify{condition: condition, all: all} }
+        .JSONLit(variant, arg, clone_arg) -> { return NodeKind2.JSONLit{variant: variant.move(), arg: arg.move(), clone_arg: clone_arg} }
+        .ListLit(values) -> { return NodeKind2.ListLit{values: values.move()} }
+        .ListSpread(parts) -> { return NodeKind2.ListSpread{parts: parts.move()} }
+        .MapLit(entries) -> { return NodeKind2.MapLit{entries: entries.move()} }
+        .Clone(value, fact) -> { return NodeKind2.Clone{value: value, fact: fact} }
+        .ExplicitCopy(value) -> { return NodeKind2.ExplicitCopy{value: value} }
+        .MaterializeView(value) -> { return NodeKind2.MaterializeView{value: value} }
+        .DecodeUnder(segment, inner) -> { return NodeKind2.DecodeUnder{segment: segment, inner: inner} }
+        .RawOf(value) -> { return NodeKind2.RawOf{value: value} }
+        .InvariantViolation(construct, span) -> { return NodeKind2.InvariantViolation{construct: construct.move(), span: span} }
+        .DistinctRaw(value) -> { return NodeKind2.DistinctRaw{value: value} }
+        .Present(value) -> { return NodeKind2.Present{value: value} }
+        .Absent -> { return NodeKind2.Absent }
+        .Ok(value) -> { return NodeKind2.Ok{value: value} }
+        .Err(value) -> { return NodeKind2.Err{value: value} }
+        .OptField(base, member, flatten) -> { return NodeKind2.OptField{base: base, member: member.move(), flatten: flatten} }
+        .OptionLift2(function, left, right) -> { return NodeKind2.OptionLift2{function: function, left: left, right: right} }
+        .ClosureMethod(receiver, operation, args) -> { return NodeKind2.ClosureMethod{receiver: receiver, operation: operation, args: args.move()} }
+        .TaskGroupAll(tasks) -> { return NodeKind2.TaskGroupAll{tasks: tasks} }
+        .TaskGroupRace(tasks) -> { return NodeKind2.TaskGroupRace{tasks: tasks} }
+        .TaskGroupAny(tasks) -> { return NodeKind2.TaskGroupAny{tasks: tasks} }
+        .SelectStart -> { return NodeKind2.SelectStart }
+        .SelectRecv(builder, channel_id) -> { return NodeKind2.SelectRecv{builder: builder, channel: channel_id} }
+        .SelectAfter(builder, duration, value) -> { return NodeKind2.SelectAfter{builder: builder, duration: duration, value: value.move()} }
+        .SelectWait(builder, nonblocking) -> { return NodeKind2.SelectWait{builder: builder, nonblocking: nonblocking} }
+        .Never(reason, line) -> { return NodeKind2.Never{reason: reason.move(), line: line} }
+        .TypeTest(subject, target) -> { return NodeKind2.TypeTest{subject: subject, target: target} }
+        .TypePath(ty) -> { return NodeKind2.TypePath{ty: ty} }
+        .Local(_) | .CtLit(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) -> {}
+        .DistinctConvert(_, _, _, _, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .RequireStop(_, _, _) -> {}
+        .CompareChain(_, _, _) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) -> {}
+        .Lambda(_) | .RawAddressOf(_) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) -> {}
+        .PoolSlot(_, _, _, _, _, _) | .StaticCall(_, _, _, _, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .OrFallback(_, _, _) -> {}
+        .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) -> {}
+        .HandleMethod(_, _, _) | .CoreClosureCall(_) | .FnValue(_) -> {}
+    }
+    if reuse >= 0 {
+        wide[reuse] = kind.move()
+        return NodeKind2.Wide{slot: reuse}
+    }
+    slot: wide.len()
+    wide.push(^^kind)
+    NodeKind2.Wide{slot: slot}
+}
+
+priv body_unpack_kind: fn(kind: ^^NodeKind2) -> common.NodeKind {
+    if kind.move() == {
+        .IntLit(value, width) -> common.NodeKind.IntLit{value: value, width: width}
+        .FloatLit(value) -> common.NodeKind.FloatLit{value: value}
+        .BoolLit(value) -> common.NodeKind.BoolLit{value: value}
+        .CharLit(value) -> common.NodeKind.CharLit{value: value}
+        .StrLit(parts) -> common.NodeKind.StrLit{parts: parts}
+        .Unit -> common.NodeKind.Unit
+        .InlineBlock(body) -> common.NodeKind.InlineBlock{body: body}
+        .Uninit -> common.NodeKind.Uninit
+        .ConstRef(symbol) -> common.NodeKind.ConstRef{symbol: symbol}
+        .NumberParam(param) -> common.NodeKind.NumberParam{param: param}
+        .CopyPhase(owner, preparation, build, runtime) -> common.NodeKind.CopyPhase{owner: owner, preparation: preparation, build: build, runtime: runtime}
+        .DistinctCtor(argument) -> common.NodeKind.DistinctCtor{argument: argument}
+        .TraitBox(value, target) -> common.NodeKind.TraitBox{value: value, target: target}
+        .Print(value) -> common.NodeKind.Print{value: value}
+        .Drop(value) -> common.NodeKind.Drop{value: value}
+        .Close(value) -> common.NodeKind.Close{value: value}
+        .Move(value) -> common.NodeKind.Move{value: value}
+        .Binary(op, overflow, line, lhs, rhs) -> common.NodeKind.Binary{op: op, overflow: overflow, line: line, lhs: lhs, rhs: rhs}
+        .Unary(op, operand) -> common.NodeKind.Unary{op: op, operand: operand}
+        .StructLit(fields) -> common.NodeKind.StructLit{fields: fields}
+        .Range(start, end, exclusive) -> common.NodeKind.Range{start: start, end: end, exclusive: exclusive}
+        .Tuple(values) -> common.NodeKind.Tuple{values: values}
+        .List(values, trait_coercion) -> common.NodeKind.List{values: values, trait_coercion: trait_coercion}
+        .Map(entries) -> common.NodeKind.Map{entries: entries}
+        .Borrow(place, access) -> common.NodeKind.Borrow{place: place, access: access}
+        .Deref(value) -> common.NodeKind.Deref{value: value}
+        .PtrFromAddr(address, element) -> common.NodeKind.PtrFromAddr{address: address, element: element}
+        .LayoutLiteral(value) -> common.NodeKind.LayoutLiteral{value: value}
+        .LayoutCompare(op, lhs, rhs) -> common.NodeKind.LayoutCompare{op: op, lhs: lhs, rhs: rhs}
+        .SharedGuardValue(guard) -> common.NodeKind.SharedGuardValue{guard: guard}
+        .SharedGuardMap(guard, path, editable) -> common.NodeKind.SharedGuardMap{guard: guard, path: path, editable: editable}
+        .ConditionNotify(condition, all) -> common.NodeKind.ConditionNotify{condition: condition, all: all}
+        .JSONLit(variant, arg, clone_arg) -> common.NodeKind.JSONLit{variant: variant, arg: arg, clone_arg: clone_arg}
+        .ListLit(values) -> common.NodeKind.ListLit{values: values}
+        .ListSpread(parts) -> common.NodeKind.ListSpread{parts: parts}
+        .MapLit(entries) -> common.NodeKind.MapLit{entries: entries}
+        .Clone(value, fact) -> common.NodeKind.Clone{value: value, fact: fact}
+        .ExplicitCopy(value) -> common.NodeKind.ExplicitCopy{value: value}
+        .MaterializeView(value) -> common.NodeKind.MaterializeView{value: value}
+        .DecodeUnder(segment, inner) -> common.NodeKind.DecodeUnder{segment: segment, inner: inner}
+        .RawOf(value) -> common.NodeKind.RawOf{value: value}
+        .InvariantViolation(construct, span) -> common.NodeKind.InvariantViolation{construct: construct, span: span}
+        .DistinctRaw(value) -> common.NodeKind.DistinctRaw{value: value}
+        .Present(value) -> common.NodeKind.Present{value: value}
+        .Absent -> common.NodeKind.Absent
+        .Ok(value) -> common.NodeKind.Ok{value: value}
+        .Err(value) -> common.NodeKind.Err{value: value}
+        .OptField(base, member, flatten) -> common.NodeKind.OptField{base: base, member: member, flatten: flatten}
+        .OptionLift2(function, left, right) -> common.NodeKind.OptionLift2{function: function, left: left, right: right}
+        .ClosureMethod(receiver, operation, args) -> common.NodeKind.ClosureMethod{receiver: receiver, operation: operation, args: args}
+        .TaskGroupAll(tasks) -> common.NodeKind.TaskGroupAll{tasks: tasks}
+        .TaskGroupRace(tasks) -> common.NodeKind.TaskGroupRace{tasks: tasks}
+        .TaskGroupAny(tasks) -> common.NodeKind.TaskGroupAny{tasks: tasks}
+        .SelectStart -> common.NodeKind.SelectStart
+        .SelectRecv(builder, channel_id) -> common.NodeKind.SelectRecv{builder: builder, channel: channel_id}
+        .SelectAfter(builder, duration, value) -> common.NodeKind.SelectAfter{builder: builder, duration: duration, value: value}
+        .SelectWait(builder, nonblocking) -> common.NodeKind.SelectWait{builder: builder, nonblocking: nonblocking}
+        .Never(reason, line) -> common.NodeKind.Never{reason: reason, line: line}
+        .TypeTest(subject, target) -> common.NodeKind.TypeTest{subject: subject, target: target}
+        .TypePath(ty) -> common.NodeKind.TypePath{ty: ty}
+        .Wide(_) -> panic("a wide body node needs its owning tree")
+    }
+}
+
+priv body_pack_stmt: fn(wide: ^[common.StmtKind], stmt: ^^common.StmtKind, reuse: Int) -> StmtRow {
+    if stmt == {
+        .ExprStmt(value, span) -> { return StmtRow.ExprStmt{value: value, span: span} }
+        .Return(value, span) -> { return StmtRow.Return{value: value.move(), span: span} }
+        .DeferClose(close, resource, span) -> { return StmtRow.DeferClose{close: close, resource: resource, span: span} }
+        .Loop(label, body, span) -> { return StmtRow.Loop{label: label.move(), body: body.move(), span: span} }
+        .While(label, condition, body, span) -> { return StmtRow.While{label: label.move(), condition: condition, body: body.move(), span: span} }
+        .Break(label, span) -> { return StmtRow.Break{label: label.move(), span: span} }
+        .BreakValue(label, value, span) -> { return StmtRow.BreakValue{label: label.move(), value: value, span: span} }
+        .Continue(label, span) -> { return StmtRow.Continue{label: label.move(), span: span} }
+        .Match(subject, arms, exhaustive, span) -> { return StmtRow.Match{subject: subject, arms: arms.move(), exhaustive: exhaustive, span: span} }
+        .Inline(body, span) -> { return StmtRow.Inline{body: body.move(), span: span} }
+        .DebugOnly(body, span) -> { return StmtRow.DebugOnly{body: body.move(), span: span} }
+        .DeepCheck(body, span) -> { return StmtRow.DeepCheck{body: body.move(), span: span} }
+        .Impure(body, span) -> { return StmtRow.Impure{body: body.move(), span: span} }
+        .Region(body, span) -> { return StmtRow.Region{body: body.move(), span: span} }
+        .Live(body, span) -> { return StmtRow.Live{body: body.move(), span: span} }
+        .Shield(body, span) -> { return StmtRow.Shield{body: body.move(), span: span} }
+        .Contract(_) | .ContractScope(_, _, _, _, _) | .Let(_, _, _, _) | .RefutableBind(_, _, _, _) -> {}
+        .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .Assign(_, _, _, _, _) -> {}
+        .CountedLoop(_, _, _, _, _, _, _) | .ForRange(_, _, _, _, _, _, _, _, _) | .Range(_, _, _, _, _, _, _, _, _, _) -> {}
+        .TaskGroup(_, _, _, _) | .If(_, _, _, _, _) | .EnumMatch(_, _, _, _, _) | .RangeSwitch(_, _, _, _) | .ForIn(_, _, _, _, _, _, _, _, _, _, _, _) -> {}
+        .MixedSwitch(_, _, _, _, _) | .Unsafe(_, _) | .UnsafeBlock(_, _, _) | .Reactive(_, _) | .Layout(_, _, _, _) -> {}
+        .ContextBlock(_, _, _) | .Defer(_, _, _) | .ScopeMember(_, _, _) | .Transact(_, _, _, _) -> {}
+    }
+    if reuse >= 0 {
+        wide[reuse] = stmt.move()
+        return StmtRow.Wide{slot: reuse}
+    }
+    slot: wide.len()
+    wide.push(^^stmt)
+    StmtRow.Wide{slot: slot}
+}
+
+priv body_unpack_stmt: fn(stmt: ^^StmtRow) -> common.StmtKind {
+    if stmt.move() == {
+        .ExprStmt(value, span) -> common.StmtKind.ExprStmt{value: value, span: span}
+        .Return(value, span) -> common.StmtKind.Return{value: value, span: span}
+        .DeferClose(close, resource, span) -> common.StmtKind.DeferClose{close: close, resource: resource, span: span}
+        .Loop(label, body, span) -> common.StmtKind.Loop{label: label, body: body, span: span}
+        .While(label, condition, body, span) -> common.StmtKind.While{label: label, condition: condition, body: body, span: span}
+        .Break(label, span) -> common.StmtKind.Break{label: label, span: span}
+        .BreakValue(label, value, span) -> common.StmtKind.BreakValue{label: label, value: value, span: span}
+        .Continue(label, span) -> common.StmtKind.Continue{label: label, span: span}
+        .Match(subject, arms, exhaustive, span) -> common.StmtKind.Match{subject: subject, arms: arms, exhaustive: exhaustive, span: span}
+        .Inline(body, span) -> common.StmtKind.Inline{body: body, span: span}
+        .DebugOnly(body, span) -> common.StmtKind.DebugOnly{body: body, span: span}
+        .DeepCheck(body, span) -> common.StmtKind.DeepCheck{body: body, span: span}
+        .Impure(body, span) -> common.StmtKind.Impure{body: body, span: span}
+        .Region(body, span) -> common.StmtKind.Region{body: body, span: span}
+        .Live(body, span) -> common.StmtKind.Live{body: body, span: span}
+        .Shield(body, span) -> common.StmtKind.Shield{body: body, span: span}
+        .Wide(_) -> panic("a wide body statement needs its owning tree")
+    }
+}
+
+// Physical rows below are zero-based even in a nested arena. Only the
+// logical lookup functions body_node and body_stmt translate ids/indices.
+push_node: fn(tree: ^common.Tree, node: ^^Node) {
+    id: node.id
+    span: node.span
+    kind: body_pack_kind(^tree.wide_nodes, node.kind.move(), -1)
+    tree.nodes.push(NodeRow{id: id, kind: kind, span: span})
+}
+
+push_stmt: fn(tree: ^common.Tree, stmt: ^^common.StmtKind) {
+    row: body_pack_stmt(^tree.wide_stmts, ^^stmt, -1)
+    tree.stmts.push(row)
+}
+
+node_at: fn(tree: common.Tree, row: Int) -> Node {
+    Node{id: tree.nodes[row].id, kind: kind_at(tree, row), span: tree.nodes[row].span}
+}
+
+// Read directly into the owned result. Copying the compact enum first
+// would stage even scalar rows through a second owned tag and payload.
+// The take path instead consumes the displaced row in body_unpack_kind.
+kind_at: fn(tree: common.Tree, row: Int) -> common.NodeKind {
+    if tree.nodes[row].kind == {
+        .IntLit(value, width) -> common.NodeKind.IntLit{value: value, width: width.copy()}
+        .FloatLit(value) -> common.NodeKind.FloatLit{value: value}
+        .BoolLit(value) -> common.NodeKind.BoolLit{value: value}
+        .CharLit(value) -> common.NodeKind.CharLit{value: value}
+        .StrLit(parts) -> common.NodeKind.StrLit{parts: parts.copy()}
+        .Unit -> common.NodeKind.Unit
+        .InlineBlock(body) -> common.NodeKind.InlineBlock{body: body.copy()}
+        .Uninit -> common.NodeKind.Uninit
+        .ConstRef(symbol) -> common.NodeKind.ConstRef{symbol: symbol}
+        .NumberParam(param) -> common.NodeKind.NumberParam{param: param}
+        .CopyPhase(owner, preparation, build, runtime) -> common.NodeKind.CopyPhase{owner: owner, preparation: preparation, build: build, runtime: runtime}
+        .DistinctCtor(argument) -> common.NodeKind.DistinctCtor{argument: argument}
+        .TraitBox(value, target) -> common.NodeKind.TraitBox{value: value, target: target}
+        .Print(value) -> common.NodeKind.Print{value: value}
+        .Drop(value) -> common.NodeKind.Drop{value: value}
+        .Close(value) -> common.NodeKind.Close{value: value}
+        .Move(value) -> common.NodeKind.Move{value: value}
+        .Binary(op, overflow, line, lhs, rhs) -> common.NodeKind.Binary{op: op, overflow: overflow, line: line, lhs: lhs, rhs: rhs}
+        .Unary(op, operand) -> common.NodeKind.Unary{op: op, operand: operand}
+        .StructLit(fields) -> common.NodeKind.StructLit{fields: fields.copy()}
+        .Range(start, end, exclusive) -> common.NodeKind.Range{start: start, end: end, exclusive: exclusive}
+        .Tuple(values) -> common.NodeKind.Tuple{values: values.copy()}
+        .List(values, trait_coercion) -> common.NodeKind.List{values: values.copy(), trait_coercion: trait_coercion}
+        .Map(entries) -> common.NodeKind.Map{entries: entries.copy()}
+        .Borrow(place, access) -> common.NodeKind.Borrow{place: place, access: access}
+        .Deref(value) -> common.NodeKind.Deref{value: value}
+        .PtrFromAddr(address, element) -> common.NodeKind.PtrFromAddr{address: address, element: element}
+        .LayoutLiteral(value) -> common.NodeKind.LayoutLiteral{value: value}
+        .LayoutCompare(op, lhs, rhs) -> common.NodeKind.LayoutCompare{op: op, lhs: lhs, rhs: rhs}
+        .SharedGuardValue(guard) -> common.NodeKind.SharedGuardValue{guard: guard}
+        .SharedGuardMap(guard, path, editable) -> common.NodeKind.SharedGuardMap{guard: guard, path: path.copy(), editable: editable}
+        .ConditionNotify(condition, all) -> common.NodeKind.ConditionNotify{condition: condition, all: all}
+        .JSONLit(variant, arg, clone_arg) -> common.NodeKind.JSONLit{variant: variant.copy(), arg: arg.copy(), clone_arg: clone_arg}
+        .ListLit(values) -> common.NodeKind.ListLit{values: values.copy()}
+        .ListSpread(parts) -> common.NodeKind.ListSpread{parts: parts.copy()}
+        .MapLit(entries) -> common.NodeKind.MapLit{entries: entries.copy()}
+        .Clone(value, fact) -> common.NodeKind.Clone{value: value, fact: fact}
+        .ExplicitCopy(value) -> common.NodeKind.ExplicitCopy{value: value}
+        .MaterializeView(value) -> common.NodeKind.MaterializeView{value: value}
+        .DecodeUnder(segment, inner) -> common.NodeKind.DecodeUnder{segment: segment, inner: inner}
+        .RawOf(value) -> common.NodeKind.RawOf{value: value}
+        .InvariantViolation(construct, span) -> common.NodeKind.InvariantViolation{construct: construct.copy(), span: span}
+        .DistinctRaw(value) -> common.NodeKind.DistinctRaw{value: value}
+        .Present(value) -> common.NodeKind.Present{value: value}
+        .Absent -> common.NodeKind.Absent
+        .Ok(value) -> common.NodeKind.Ok{value: value}
+        .Err(value) -> common.NodeKind.Err{value: value}
+        .OptField(base, member, flatten) -> common.NodeKind.OptField{base: base, member: member.copy(), flatten: flatten}
+        .OptionLift2(function, left, right) -> common.NodeKind.OptionLift2{function: function, left: left, right: right}
+        .ClosureMethod(receiver, operation, args) -> common.NodeKind.ClosureMethod{receiver: receiver, operation: operation, args: args.copy()}
+        .TaskGroupAll(tasks) -> common.NodeKind.TaskGroupAll{tasks: tasks}
+        .TaskGroupRace(tasks) -> common.NodeKind.TaskGroupRace{tasks: tasks}
+        .TaskGroupAny(tasks) -> common.NodeKind.TaskGroupAny{tasks: tasks}
+        .SelectStart -> common.NodeKind.SelectStart
+        .SelectRecv(builder, channel_id) -> common.NodeKind.SelectRecv{builder: builder, channel: channel_id}
+        .SelectAfter(builder, duration, value) -> common.NodeKind.SelectAfter{builder: builder, duration: duration, value: value.copy()}
+        .SelectWait(builder, nonblocking) -> common.NodeKind.SelectWait{builder: builder, nonblocking: nonblocking}
+        .Never(reason, line) -> common.NodeKind.Never{reason: reason.copy(), line: line}
+        .TypeTest(subject, target) -> common.NodeKind.TypeTest{subject: subject, target: target}
+        .TypePath(ty) -> common.NodeKind.TypePath{ty: ty}
+        .Wide(slot) -> tree.wide_nodes[slot].copy()
+    }
+}
+
+stmt_at: fn(tree: common.Tree, row: Int) -> common.StmtKind {
+    if tree.stmts[row] == {
+        .ExprStmt(value, span) -> common.StmtKind.ExprStmt{value: value, span: span}
+        .Return(value, span) -> common.StmtKind.Return{value: value.copy(), span: span}
+        .DeferClose(close, resource, span) -> common.StmtKind.DeferClose{close: close, resource: resource, span: span}
+        .Loop(label, body, span) -> common.StmtKind.Loop{label: label.copy(), body: body.copy(), span: span}
+        .While(label, condition, body, span) -> common.StmtKind.While{label: label.copy(), condition: condition, body: body.copy(), span: span}
+        .Break(label, span) -> common.StmtKind.Break{label: label.copy(), span: span}
+        .BreakValue(label, value, span) -> common.StmtKind.BreakValue{label: label.copy(), value: value, span: span}
+        .Continue(label, span) -> common.StmtKind.Continue{label: label.copy(), span: span}
+        .Match(subject, arms, exhaustive, span) -> common.StmtKind.Match{subject: subject, arms: arms.copy(), exhaustive: exhaustive, span: span}
+        .Inline(body, span) -> common.StmtKind.Inline{body: body.copy(), span: span}
+        .DebugOnly(body, span) -> common.StmtKind.DebugOnly{body: body.copy(), span: span}
+        .DeepCheck(body, span) -> common.StmtKind.DeepCheck{body: body.copy(), span: span}
+        .Impure(body, span) -> common.StmtKind.Impure{body: body.copy(), span: span}
+        .Region(body, span) -> common.StmtKind.Region{body: body.copy(), span: span}
+        .Live(body, span) -> common.StmtKind.Live{body: body.copy(), span: span}
+        .Shield(body, span) -> common.StmtKind.Shield{body: body.copy(), span: span}
+        .Wide(slot) -> tree.wide_stmts[slot].copy()
+    }
+}
+
+// A take leaves the same neutral value as the publisher's last-use
+// replacement. Retain a wide row's slot for a subsequent in-place edit.
+take_kind: fn(tree: ^common.Tree, row: Int) -> common.NodeKind {
+    if tree.nodes[row].kind == .Wide(slot) { return replace(^tree.wide_nodes[slot], common.NodeKind.Unit) }
+    body_unpack_kind(replace(^tree.nodes[row].kind, NodeKind2.Unit))
+}
+
+take_stmt: fn(tree: ^common.Tree, row: Int) -> common.StmtKind {
+    span: common.Span{start: 0, end: 0}
+    if tree.stmts[row] == .Wide(slot) {
+        return replace(^tree.wide_stmts[slot], common.StmtKind.Break{label: None, span: span})
+    }
+    body_unpack_stmt(replace(^tree.stmts[row], StmtRow.Break{label: None, span: span}))
+}
+
+set_kind: fn(tree: ^common.Tree, row: Int, kind: ^^common.NodeKind) {
+    reuse: if tree.nodes[row].kind == .Wide(slot) { slot } else { -1 }
+    next: body_pack_kind(^tree.wide_nodes, ^^kind, reuse)
+    // Width-changing edits are exceptional. Keep the side column dense
+    // without charging every row for a back pointer.
+    if reuse >= 0 && !(next == .Wide(_)) {
+        last: tree.wide_nodes.pop() ?? panic("missing wide node")
+        end: tree.wide_nodes.len()
+        if reuse != end {
+            tree.wide_nodes[reuse] = last.move()
+            loop i in 0..<tree.nodes.len() {
+                if tree.nodes[i].kind.in_place() == .Wide(index) {
+                    if index == end {
+                        index = reuse
+                        break
+                    }
+                }
+            }
+        }
+    }
+    tree.nodes[row].kind = next.move()
+}
+
+set_stmt: fn(tree: ^common.Tree, row: Int, stmt: ^^common.StmtKind) {
+    reuse: if tree.stmts[row] == .Wide(slot) { slot } else { -1 }
+    next: body_pack_stmt(^tree.wide_stmts, ^^stmt, reuse)
+    if reuse >= 0 && !(next == .Wide(_)) {
+        last: tree.wide_stmts.pop() ?? panic("missing wide statement")
+        end: tree.wide_stmts.len()
+        if reuse != end {
+            tree.wide_stmts[reuse] = last.move()
+            loop i in 0..<tree.stmts.len() {
+                if tree.stmts[i].in_place() == .Wide(index) {
+                    if index == end {
+                        index = reuse
+                        break
+                    }
+                }
+            }
+        }
+    }
+    tree.stmts[row] = next.move()
+}
+
+// Permute a standalone tree's unique winners. Discard the losing side
+// payloads with their rows instead of retaining them in the result.
+tree_reorder_nodes: fn(tree: ^common.Tree, order: [Int], kept: Int) {
+    ^nodes: [NodeRow]{}
+    ^types: [common.TExprType]{}
+    ^wide: [common.NodeKind]{}
+    nodes.try_reserve(kept) !! ()
+    types.try_reserve(kept) !! ()
+    loop index in 0..<kept {
+        row: order[index]
+        ^kind: replace(^tree.nodes[row].kind, NodeKind2.Unit)
+        if kind.in_place() == .Wide(slot) {
+            value: replace(^tree.wide_nodes[slot], common.NodeKind.Unit)
+            slot = wide.len()
+            wide.push(value)
+        }
+        nodes.push(NodeRow{id: tree.nodes[row].id, kind: kind.move(), span: tree.nodes[row].span})
+        types.push(tree.expr_types[row])
+    }
+    tree.nodes = nodes.move()
+    tree.expr_types = types.move()
+    tree.wide_nodes = wide.move()
+}
+
+// The nested arena already minted absolute child indices using its row
+// bases. Only the private side slots need shifting, by side counts (not
+// row counts). The caller owns symbol and syntax columns separately.
+tree_append_stmts: fn(tree: ^common.Tree, nested: ^common.Tree) {
+    base: tree.wide_stmts.len()
+    if base > 0 && nested.wide_stmts.len() > 0 {
+        loop i in 0..<nested.stmts.len() {
+            if nested.stmts[i].in_place() == .Wide(slot) { slot += base }
+        }
+    }
+    common.compiler_transfer_rows<common.StmtKind>(^tree.wide_stmts, ^nested.wide_stmts)
+    common.compiler_transfer_rows<StmtRow>(^tree.stmts, ^nested.stmts)
+}
+
+tree_append_rows: fn(tree: ^common.Tree, nested: ^common.Tree) {
+    base: tree.wide_nodes.len()
+    if base > 0 && nested.wide_nodes.len() > 0 {
+        loop i in 0..<nested.nodes.len() {
+            if nested.nodes[i].kind.in_place() == .Wide(slot) { slot += base }
+        }
+    }
+    common.compiler_transfer_rows<common.NodeKind>(^tree.wide_nodes, ^nested.wide_nodes)
+    common.compiler_transfer_rows<NodeRow>(^tree.nodes, ^nested.nodes)
+    common.compiler_transfer_rows<common.TExprType>(^tree.expr_types, ^nested.expr_types)
+    tree_append_stmts(^tree, ^nested)
+}
+
+#Test("native body row enums store the tag and payload inline") {
+    node_size: #run { NodeKind2.reflect().layout.size ?? -1 }
+    stmt_size: #run { StmtRow.reflect().layout.size ?? -1 }
+    assert_eq(node_size, 48)
+    assert_eq(stmt_size, 64)
+}
+
+#Test("compact reads agree with takes and survive replacement of their rows") {
+    span: common.Span{start: 3, end: 8}
+    ^tree: tree_new()
+    tree.node_base = 41
+    tree.stmt_base = 17
+    push_node(^tree, Node{id: -9, span: span, kind: common.NodeKind.IntLit{value: 5, width: Val(common.TIntegerWidth{signed: true, bits: 32})}})
+    push_node(^tree, Node{id: 3, span: span, kind: common.NodeKind.StrLit{parts: [StrPart2]{StrPart2.Literal{text: "x"}, StrPart2.Interpolation{value: -9, debug: true}}}})
+    push_node(^tree, Node{id: 8, span: span, kind: common.NodeKind.CompareChain{operands: [Int]{-9, -9}, operators: [common.BinOp]{common.BinOp.Eq}, hooks: [Bool]{false}}})
+    push_node(^tree, Node{id: 14, span: span, kind: common.NodeKind.Binary{op: common.BinOp.And, overflow: false, line: 7, lhs: 8, rhs: 8}})
+    push_stmt(^tree, common.StmtKind.Return{value: Val(3), span: span})
+    push_stmt(^tree, common.StmtKind.ContextBlock{guards: [common.ContextGuard]{}, body: [Int]{17}, span: span})
+    push_stmt(^tree, common.StmtKind.While{label: Val("again"), condition: 14, body: [Int]{18}, span: span})
+    loop row in 0..<tree.nodes.len() {
+        saved: node_at(tree, row)
+        assert(common.node2(tree, saved.id) == saved)
+        taken: take_kind(^tree, row)
+        assert(kind_at(tree, row) == common.NodeKind.Unit)
+        assert(saved.kind == taken)
+    }
+    loop row in 0..<tree.stmts.len() {
+        saved: stmt_at(tree, row)
+        assert(stmt2(tree, tree.stmt_base + row) == saved)
+        taken: take_stmt(^tree, row)
+        assert(stmt_at(tree, row) == common.StmtKind.Break{label: None, span: common.Span{start: 0, end: 0}})
+        assert(saved == taken)
+    }
+}
+
+#Test("nested body rows shift side slots independently of logical indices") {
+    span: common.Span{start: 2, end: 8}
+    ^outer: tree_new()
+    outer.node_base = 11
+    outer.stmt_base = 20
+    push_node(^outer, Node{id: 1, span: span, kind: common.NodeKind.Unit})
+    push_node(^outer, Node{id: 2, span: span, kind: common.NodeKind.CompareChain{operands: [Int]{1, 1}, operators: [common.BinOp]{common.BinOp.Eq}, hooks: [Bool]{false}}})
+    outer.expr_types.push(common.TExprType{id: 1, ty: common.TYPE_ID_INT})
+    outer.expr_types.push(common.TExprType{id: 2, ty: common.TYPE_ID_BOOL})
+    push_stmt(^outer, common.StmtKind.ExprStmt{value: 1, span: span})
+    push_stmt(^outer, common.StmtKind.Let{local: common.user_local("a", span, common.TYPE_ID_BOOL), let_ty: common.TLetTy.Inferred, init: 2, span: span})
+    push_stmt(^outer, common.StmtKind.Let{local: common.user_local("b", span, common.TYPE_ID_INT), let_ty: common.TLetTy.Inferred, init: 1, span: span})
+
+    ^inner: tree_new()
+    inner.node_base = 13
+    inner.stmt_base = 23
+    conversion: common.NodeKind.UnitConvert{argument: 1, scale: "2", offset: "1", rounding: None, fallible: false, relative_uncertainty: None, file: "units", line: 9}
+    push_node(^inner, Node{id: 3, span: span, kind: conversion.copy()})
+    inner.expr_types.push(common.TExprType{id: 3, ty: common.TYPE_ID_INT})
+    push_stmt(^inner, common.StmtKind.Let{local: common.user_local("c", span, common.TYPE_ID_INT), let_ty: common.TLetTy.Inferred, init: 3, span: span})
+    push_stmt(^inner, common.StmtKind.While{label: Val("loop"), condition: 2, body: [Int]{23}, span: span})
+    assert(stmt2(inner, 24) == common.StmtKind.While{label: Val("loop"), condition: 2, body: [Int]{23}, span: span})
+    tree_append_rows(^outer, ^inner)
+    assert_eq(inner.nodes.len() + inner.stmts.len() + inner.expr_types.len() + inner.wide_nodes.len() + inner.wide_stmts.len(), 0)
+    assert_eq(outer.wide_nodes.len(), 2)
+    assert_eq(outer.wide_stmts.len(), 3)
+    assert(outer.nodes[2].kind == NodeKind2.Wide{slot: 1})
+    assert(outer.stmts[3] == StmtRow.Wide{slot: 2})
+    assert(common.node2(outer, 3).kind == conversion)
+    assert_eq(type_id(outer, 3), common.TYPE_ID_INT)
+    assert(stmt2(outer, 24) == common.StmtKind.While{label: Val("loop"), condition: 2, body: [Int]{23}, span: span})
+
+    saved: tree_sealed(outer.copy())
+    kind: take_kind(^outer, 2)
+    stmt: take_stmt(^outer, 3)
+    assert(kind_at(outer, 2) == common.NodeKind.Unit)
+    assert(stmt_at(outer, 3) == common.StmtKind.Break{label: None, span: common.Span{start: 0, end: 0}})
+    set_kind(^outer, 2, ^^kind)
+    set_stmt(^outer, 3, ^^stmt)
+    set_kind(^outer, 1, common.NodeKind.BoolLit{value: true})
+    set_stmt(^outer, 1, common.StmtKind.Return{value: Val(2), span: span})
+    assert_eq(outer.wide_nodes.len(), 1)
+    assert_eq(outer.wide_stmts.len(), 2)
+    assert(kind_at(outer, 2) == conversion)
+    assert(stmt2(outer, 23) == stmt2(saved, 23))
+    assert(kind_at(saved, 1) == common.NodeKind.CompareChain{operands: [Int]{1, 1}, operators: [common.BinOp]{common.BinOp.Eq}, hooks: [Bool]{false}})
+    assert(stmt2(saved, 21) == common.StmtKind.Let{local: common.user_local("a", span, common.TYPE_ID_BOOL), let_ty: common.TLetTy.Inferred, init: 2, span: span})
+}
+
+#Test("body remap visits inline, side and contract result types once after reordering") {
+    ^tree: tree_new()
+    span: common.Span{start: 0, end: 1}
+    old: common.TypeID{id: U32{100}}
+    mapped: common.TypeID{id: U32{101}}
+    local: common.user_local("result", span, old)
+    push_node(^tree, Node{id: 4, span: span, kind: common.NodeKind.Local{local: local.copy()}})
+    push_node(^tree, Node{id: 3, span: span, kind: common.NodeKind.List{values: [Int]{4}, trait_coercion: old}})
+    push_node(^tree, Node{id: 4, span: span, kind: common.NodeKind.TraitConst{owner: old, trait_name: "T", name: "unused"}})
+    ids: [Int]{4, 3, 4}
+    loop id in ids { tree.expr_types.push(common.TExprType{id: id, ty: old}) }
+    tree_reorder_nodes(^tree, [Int]{1, 0, 2}, 2)
+    assert_eq(tree.wide_nodes.len(), 1)
+    result: common.TContractResult{carrier_ty: old, binding_ty: old, carrier_local: local.copy(), binding_local: local.copy(), mode: common.TContractResultMode.Direct}
+    push_stmt(^tree, common.StmtKind.ContractScope{pre: [common.Contract]{}, body: [Int]{}, post: [common.Contract]{}, result: result, span: span})
+    saved: tree.copy()
+    remap: common.InternerRemap{marks: common.InternerMarks{types: 100}, names: [names.Name]{}, types: [common.TypeID]{mapped, common.TYPE_ID_BOOL}}
+    common.tree_remap_types(^tree, remap)
+    assert_eq(type_id(tree, 3), mapped)
+    assert(common.node2(tree, 3).kind == common.NodeKind.List{values: [Int]{4}, trait_coercion: mapped})
+    assert(common.node2(tree, 4).kind == common.NodeKind.Local{local: common.user_local("result", span, mapped)})
+    assert(common.node2(saved, 4).kind == common.NodeKind.Local{local: local.copy()})
+    if stmt2(tree, 0) == .ContractScope(_, _, _, facts, _) {
+        assert_eq(facts.carrier_ty, mapped)
+        assert_eq(facts.binding_ty, mapped)
+        assert_eq(facts.carrier_local.ty, mapped)
+        assert_eq(facts.binding_local.ty, mapped)
+    } else { panic("lost contract result") }
+    if stmt2(saved, 0) == .ContractScope(_, _, _, original, _) {
+        assert_eq(original.carrier_local.ty, old)
+    } else { panic("lost original contract result") }
+}
+
+StrPart2: enum {
     Literal(text: String),
     // `debug`: the value shows its Debug text, else its Display text.
     Interpolation(value: Int, debug: Bool),
 }
 
 // A unit conversion's rounding: its mode and the digits expression's node.
-BodyUnitRounding: struct {
-    mode: TUnitRoundingMode,
+UnitRounding: struct {
+    mode: common.TUnitRoundingMode,
     digits: Int,
 }
 
-BodyCallArg: struct {
-    value: Int,
-    template_items: [SymbolID],
-    borrow: Bool,
-    mut_borrow: Bool,
-    fn_coerce: TFnCoerce?,
-    widen_to_vec: Bool,
-    widen_to_union: TypeID,
-    box_as_trait: TypeID,
-    label: String?,
-    spread: Bool,
-}
-
-BodyEnumArg: struct {
+EnumArg: struct {
     value: Int,
 }
 
-BodyEnumPayload: enum {
+EnumPayload: enum {
     Unit,
-    Positional(args: [BodyEnumArg]),
-    Named(fields: [BodyNamedEnumArg]),
+    Positional(args: [EnumArg]),
+    Named(fields: [NamedEnumArg]),
 }
 
-BodyNamedEnumArg: struct {
+NamedEnumArg: struct {
     name: String,
-    value: BodyEnumArg,
+    value: EnumArg,
 }
-
-BodyPatternShape: enum {
-    Variant(variant: String, bindings: [BodyPatternBinding], leading_dot: Bool, span: Span),
-    Present(binding: String, binding_span: Span, inner: BodyNestedPattern?, span: Span),
-    Absent(span: Span),
-    Ok(binding: String, binding_span: Span, inner: BodyNestedPattern?, span: Span),
-    Err(binding: String, binding_span: Span, inner: BodyNestedPattern?, span: Span),
-    Range(lo: Int, hi: Int, span: Span),
-    Or(alternatives: [BodyPatternShape], span: Span),
-    Struct(fields: [BodyPatternField], span: Span),
-    List(items: [BodyPatternBinding], rest: TListPatternRest?, span: Span),
-    Map(entries: [BodyMapPatternEntry], rest: Bool, span: Span),
-    Text(parts: [TTextPatternPart], span: Span),
-    Binary(parts: [TBinaryPatternPart], span: Span),
-}
-
-// S31: `inner` is a nested payload pattern (`.Val(.Rect(w, h))`).
 
 // S31: a checked nested payload pattern with the payload type's owner.
-BodyNestedPattern: struct {
-    shape: BodyPatternShape,
-    enum_type: SymbolID?,
+NestedPattern: struct {
+    shape: common.PatternShape,
+    enum_type: common.SymbolID?,
 }
 
-BodyPattern: struct {
-    shape: BodyPatternShape,
-    bindings: [TPatternBindingFact],
-    enum_type: SymbolID?,
-    position: TPatternPosition,
-    mutable: Bool,
-    boxed: Bool,
+PatternField: enum {
+    Bind(field: String, local: String, span: common.Span),
+    Value(field: String, value: Int, span: common.Span),
+    Nested(field: String, pattern: NestedPattern, span: common.Span),
 }
 
-BodyPatternBinding: enum {
-    Wildcard,
-    Bind(name: String, span: Span),
-    Range(lo: Int, hi: Int),
-    Nested(pattern: BodyNestedPattern),
-    Value(value: Int),
-}
-
-BodyPatternField: enum {
-    Bind(field: String, local: String, span: Span),
-    Value(field: String, value: Int, span: Span),
-    Nested(field: String, pattern: BodyNestedPattern, span: Span),
-}
-
-BodyMapPatternEntry: struct {
+MapPatternEntry: struct {
     key: Int,
     optional: Bool,
-    slot: BodyPatternBinding,
-    span: Span,
-}
-
-BodyMatchArm: struct {
-    pattern: BodyPattern,
-    body: [Int],
-}
-
-BodyIfCond: enum {
-    Plain(value: Int),
-    And(left: BodyIfCond, right: BodyIfCond),
-    IfLet(pattern: BodyPattern, subj: Int),
-}
-
-BodyContract: struct {
-    kind: TContractKind,
-    condition: Int,
-    message: Int,
-    file: String,
-    line: Int,
-    span: Span,
-    disposition: TContractDisposition,
-    site: TContractSite,
-}
-
-// `g: #Task(.Group, limit: n, stack: bytes)`'s argument node ids.
-BodyTaskGroupArgs: struct {
-    limit: Int?,
-    stack: Int?,
-}
-
-BodyRangeArm: struct {
-    lo: Int,
-    hi: Int,
-    body: [Int],
-}
-
-BodyMixedArm: struct {
-    condition: Int,
-    body: [Int],
-}
-
-// One `#Context` guard: a context field (`allocator`, or a `#Deadline`
-// block's `deadline_after_ns` or `deadline_at_ns`, and a value-position
-// one's CONTEXT_DEADLINE_CATCH_FIELD), or with
-// `key` set a value on the task's key chain, `key` being a `#ContextKey`
-// constant's SymbolID key text, CONTEXT_ON_STOP_KEY or CONTEXT_PRINT_KEY.
-BodyContextGuard: struct {
-    field: String,
-    value: Int,
-    key: String{""},
-    effect_trait: String{""},
-    effect_token: String{""},
-    borrowed: Bool{false},
-    concrete_type: TypeID{TypeID{id: U32{0}}},
-    handler_methods: [String]{[String]{}},
+    slot: common.PatternBinding,
+    span: common.Span,
 }
 
 // The guard field a value-position `#Deadline(limit) { … }` block adds after
@@ -352,8 +850,8 @@ TYPE_REFLECTION_TRAIT: "reflect"
 
 // The constant key of the TypeInfo record `concrete.reflect()` folds to,
 // which a `T.reflect()` read at an instance whose `T` is `concrete` reads.
-type_reflection_constant_key: fn(type_table: Interner, type_delta: [InternerDelta], concrete: TypeID) -> String {
-    "reflect:{type_carrier_identity(types_syntax(type_table, type_delta, concrete))}"
+type_reflection_constant_key: fn(type_table: common.Interner, type_delta: [common.InternerDelta], concrete: common.TypeID) -> String {
+    "reflect:{common.type_carrier_identity(common.types_syntax(type_table, type_delta, concrete))}"
 }
 
 // The trait name of a TraitConst node that reads `Type{T}` over a type
@@ -364,8 +862,8 @@ TYPE_ID_TRAIT: "type_id"
 
 // The constant key of the Type of `concrete`, which a `Type{T}` read at
 // an instance whose `T` is `concrete` reads.
-type_id_constant_key: fn(type_table: Interner, type_delta: [InternerDelta], concrete: TypeID) -> String {
-    "type_id:{type_carrier_identity(types_syntax(type_table, type_delta, concrete))}"
+type_id_constant_key: fn(type_table: common.Interner, type_delta: [common.InternerDelta], concrete: common.TypeID) -> String {
+    "type_id:{common.type_carrier_identity(common.types_syntax(type_table, type_delta, concrete))}"
 }
 
 // The trait name of a TraitConst node that reads the value a compile-time
@@ -378,8 +876,880 @@ COMPTIME_SITE_TRAIT: "run"
 
 // The constant key of the value site `site` takes at the instance whose
 // type parameters the site reads are the arguments of `concrete`.
-comptime_site_constant_key: fn(type_table: Interner, type_delta: [InternerDelta], site: String, concrete: TypeID) -> String {
-    "run:{site}:{type_carrier_identity(types_syntax(type_table, type_delta, concrete))}"
+comptime_site_constant_key: fn(type_table: common.Interner, type_delta: [common.InternerDelta], site: String, concrete: common.TypeID) -> String {
+    "run:{site}:{common.type_carrier_identity(common.types_syntax(type_table, type_delta, concrete))}"
+}
+
+StructFieldValue: struct {
+    field: common.TFieldRef,
+    value: Int,
+    boxed: Bool,
+}
+
+MapEntry: struct {
+    key: Int,
+    value: Int,
+}
+
+ListSpreadPart: enum {
+    Element(value: Int),
+    Spread(value: Int),
+}
+
+OrFallback2: enum {
+    Value(value: Int),
+    Return(value: Int?),
+    Panic(message: Int, location: common.TPanicLoc),
+    Break,
+    Continue,
+    BreakLabel(label: String),
+    ContinueLabel(label: String),
+}
+
+// The prefix of a comptime input named in the toolchain tree the compile takes
+// Core from (`embed_file("toolchain:Compiler/Prelude/Effects.jet")`), not
+// beside the file doing the embedding.
+JET_COMPTIME_TOOLCHAIN_PREFIX: "toolchain:"
+
+RequireKind: enum {
+    Require(cond: Int, msg: Int?),
+    RequireEq(left: Int, right: Int, hook: common.TMethodRef?),
+    Panic(msg: Int),
+    ZipLengthMismatch,
+}
+
+// `hook`: the authored `equal`/`compare` the sides compare through.
+
+LambdaBody2: enum {
+    Expr(value: Int),
+    Block(body: [Int]),
+}
+
+// One `#FX(…)` block's effect-scope frame (FnBody.effect_scope_regions): the
+// block's span and its descriptor, spelled as a function's is.
+EffectScopeRegion: struct {
+    span: common.Span,
+    descriptor: String,
+}
+
+// Whether a body of `functions` holds a `timing: .Fixed` value
+// (FnBody.fixed_tags): a package that sets `policy.harden` admits such a
+// program only on a host its vendor confirms (core.sys.timing_host).
+fixed_timing: fn(functions: [common.FnBody]) -> Bool {
+    loop function in functions {
+        if function.fixed_tags.len() > 0 { return true }
+    }
+    false
+}
+
+Parameter: struct {
+    local: common.TLocal,
+    name: String,
+    span: common.Span,
+    ty: common.TypeID,
+    convention: common.AccessConvention,
+    public_label: String,
+    zone: common.ParamZone,
+    default: Int?,
+    variadic: Bool,
+}
+
+// Child walkers: each visits the node id of every expression reachable from
+// the value without passing through another expression (statement blocks are
+// entered), in field order, as sema's Tree.jet walkers visit child TExprs.
+each_str_part_child: fn(_tree: common.Tree, value: StrPart2, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
+    if value == {
+        .Interpolation(f0, _) -> { visit(f0) }
+        .Literal(_) -> {}
+    }
+}
+
+each_call_arg_child: fn(_tree: common.Tree, value: common.CallArg2, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
+    visit(value.value)
+}
+
+each_enum_arg_child: fn(_tree: common.Tree, value: EnumArg, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
+    visit(value.value)
+}
+
+each_enum_payload_child: fn(tree: common.Tree, value: EnumPayload, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
+    if value == {
+        .Positional(f0) -> {
+            loop item in f0 { each_enum_arg_child(tree, item, visit) }
+        }
+        .Named(f0) -> {
+            loop item in f0 { each_named_enum_arg_child(tree, item, visit) }
+        }
+        .Unit -> {}
+    }
+}
+
+each_named_enum_arg_child: fn(tree: common.Tree, value: NamedEnumArg, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
+    each_enum_arg_child(tree, value.value, visit)
+}
+
+each_pattern_shape_child: fn(tree: common.Tree, value: common.PatternShape, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
+    if value == {
+        .Variant(_, f1, _, _) -> {
+            loop item in f1 { each_pattern_binding_child(tree, item, visit) }
+        }
+        .Present(_, _, f2, _) -> {
+            if f2 == .Val(inner) { each_nested_pattern_child(tree, inner, visit) }
+        }
+        .Ok(_, _, f2, _) -> {
+            if f2 == .Val(inner) { each_nested_pattern_child(tree, inner, visit) }
+        }
+        .Err(_, _, f2, _) -> {
+            if f2 == .Val(inner) { each_nested_pattern_child(tree, inner, visit) }
+        }
+        .Or(f0, _) -> {
+            loop item in f0 { each_pattern_shape_child(tree, item, visit) }
+        }
+        .Struct(f0, _) -> {
+            loop item in f0 { each_pattern_field_child(tree, item, visit) }
+        }
+        .List(f0, _, _) -> {
+            loop item in f0 { each_pattern_binding_child(tree, item, visit) }
+        }
+        .Map(f0, _, _) -> {
+            loop item in f0 { each_map_pattern_entry_child(tree, item, visit) }
+        }
+        .Absent(_) | .Range(_, _, _) | .Text(_, _) | .Binary(_, _) -> {}
+    }
+}
+
+each_nested_pattern_child: fn(tree: common.Tree, value: NestedPattern, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
+    each_pattern_shape_child(tree, value.shape, visit)
+}
+
+each_pattern_child: fn(tree: common.Tree, value: common.Pattern, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
+    each_pattern_shape_child(tree, value.shape, visit)
+}
+
+each_pattern_binding_child: fn(tree: common.Tree, value: common.PatternBinding, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
+    if value == {
+        .Nested(f0) -> { each_nested_pattern_child(tree, f0, visit) }
+        .Value(f0) -> { visit(f0) }
+        .Wildcard | .Bind(_, _) | .Range(_, _) -> {}
+    }
+}
+
+each_pattern_field_child: fn(tree: common.Tree, value: PatternField, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
+    if value == {
+        .Value(_, f1, _) -> { visit(f1) }
+        .Nested(_, f1, _) -> { each_nested_pattern_child(tree, f1, visit) }
+        .Bind(_, _, _) -> {}
+    }
+}
+
+each_map_pattern_entry_child: fn(tree: common.Tree, value: MapPatternEntry, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
+    visit(value.key)
+    each_pattern_binding_child(tree, value.slot, visit)
+}
+
+each_match_arm_child: fn(tree: common.Tree, value: common.MatchArm, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
+    each_pattern_child(tree, value.pattern, visit)
+    loop item in value.body { each_stmt_index_child(tree, item, visit) }
+}
+
+each_if_cond_child: fn(tree: common.Tree, value: common.IfCond, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
+    if value == {
+        .Plain(f0) -> { visit(f0) }
+        .And(f0, f1) -> {
+            each_if_cond_child(tree, f0, visit)
+            each_if_cond_child(tree, f1, visit)
+        }
+        .IfLet(f0, f1) -> {
+            each_pattern_child(tree, f0, visit)
+            visit(f1)
+        }
+    }
+}
+
+each_contract_child: fn(_tree: common.Tree, value: common.Contract, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
+    visit(value.condition)
+    visit(value.message)
+}
+
+// Walk by borrow: a statement block can contain further blocks, so don't
+// materialize a canonical copy of every list on the way down.
+each_stmt_index_child: fn(tree: common.Tree, index: Int, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
+    if tree.stmts[index - tree.stmt_base] == {
+        .Wide(slot) -> { each_stmt_child(tree, tree.wide_stmts[slot], visit) }
+        .ExprStmt(value, _) | .DeferClose(value, _, _) | .BreakValue(_, value, _) -> { visit(value) }
+        .Return(value, _) -> { if value == .Val(inner) { visit(inner) } }
+        .Loop(_, body, _) | .Inline(body, _) | .DebugOnly(body, _) | .DeepCheck(body, _) | .Impure(body, _) | .Region(body, _) | .Live(body, _) | .Shield(body, _) -> {
+            loop item in body { each_stmt_index_child(tree, item, visit) }
+        }
+        .While(_, condition, body, _) -> {
+            visit(condition)
+            loop item in body { each_stmt_index_child(tree, item, visit) }
+        }
+        .Match(subject, arms, _, _) -> {
+            visit(subject)
+            loop arm in arms { each_match_arm_child(tree, arm, visit) }
+        }
+        .Break(_, _) | .Continue(_, _) -> {}
+    }
+}
+
+each_stmt_child: fn(tree: common.Tree, value: common.StmtKind, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
+    if value == {
+        .Contract(f0) -> { each_contract_child(tree, f0, visit) }
+        .ContractScope(f0, f1, f2, _, _) -> {
+            loop item in f0 { each_contract_child(tree, item, visit) }
+            loop item in f1 { each_stmt_index_child(tree, item, visit) }
+            loop item in f2 { each_contract_child(tree, item, visit) }
+        }
+        .Let(_, _, f2, _) -> { visit(f2) }
+        .RefutableBind(f0, f1, f2, _) -> {
+            each_pattern_child(tree, f0, visit)
+            visit(f1)
+            loop item in f2 { each_stmt_index_child(tree, item, visit) }
+        }
+        .TupleDestructure(_, f1, _, _, _) -> { visit(f1) }
+        .StructDestructure(_, f1, _, _, _) -> { visit(f1) }
+        .ListDestructure(_, f1, _, _, _, _) -> { visit(f1) }
+        .Assign(f0, _, f2, _, _) -> {
+            each_place_child(tree, f0, visit)
+            visit(f2)
+        }
+        .CountedLoop(_, f1, f2, f3, _, f5, _) -> {
+            each_stmt_index_child(tree, f1, visit)
+            visit(f2)
+            if f3 == .Val(inner) {
+                each_stmt_index_child(tree, inner, visit)
+            }
+            loop item in f5 { each_stmt_index_child(tree, item, visit) }
+        }
+        .ForRange(_, _, f2, f3, f4, _, f6, _, _) -> {
+            visit(f2)
+            visit(f3)
+            if f4 == .Val(inner) { visit(inner) }
+            loop item in f6 { each_stmt_index_child(tree, item, visit) }
+        }
+        .Range(_, _, f2, f3, f4, f5, _, _, f8, _) -> {
+            if f2 == .Val(inner) { visit(inner) }
+            visit(f3)
+            visit(f4)
+            if f5 == .Val(inner) { visit(inner) }
+            loop item in f8 { each_stmt_index_child(tree, item, visit) }
+        }
+        .ExprStmt(f0, _) -> { visit(f0) }
+        .Return(f0, _) -> {
+            if f0 == .Val(inner) { visit(inner) }
+        }
+        .TaskGroup(_, f1, f2, _) -> {
+            if f1.limit == .Val(inner) { visit(inner) }
+            if f1.stack == .Val(inner) { visit(inner) }
+            loop item in f2 { each_stmt_index_child(tree, item, visit) }
+        }
+        .DeferClose(f0, _, _) -> { visit(f0) }
+        .If(f0, f1, f2, _, _) -> {
+            each_if_cond_child(tree, f0, visit)
+            loop item in f1 { each_stmt_index_child(tree, item, visit) }
+            if f2 == .Val(inner) {
+                loop item in inner {
+                    each_stmt_index_child(tree, item, visit)
+                }
+            }
+        }
+        .Loop(_, f1, _) -> {
+            loop item in f1 { each_stmt_index_child(tree, item, visit) }
+        }
+        .While(_, f1, f2, _) -> {
+            visit(f1)
+            loop item in f2 { each_stmt_index_child(tree, item, visit) }
+        }
+        .BreakValue(_, f1, _) -> { visit(f1) }
+        .Match(f0, f1, _, _) -> {
+            visit(f0)
+            loop item in f1 { each_match_arm_child(tree, item, visit) }
+        }
+        .EnumMatch(f0, f1, f2, _, _) -> {
+            visit(f0)
+            loop item in f1 { each_match_arm_child(tree, item, visit) }
+            if f2 == .Val(inner) {
+                loop item in inner {
+                    each_stmt_index_child(tree, item, visit)
+                }
+            }
+        }
+        .RangeSwitch(f0, f1, f2, _) -> {
+            visit(f0)
+            loop item in f1 { each_range_arm_child(tree, item, visit) }
+            loop item in f2 { each_stmt_index_child(tree, item, visit) }
+        }
+        .ForIn(_, _, _, f3, f4, f5, _, _, _, _, f10, _) -> {
+            visit(f3)
+            visit(f4)
+            if f5 == .Val(inner) { visit(inner) }
+            loop item in f10 {
+                each_stmt_index_child(tree, item, visit)
+            }
+        }
+        .Inline(f0, _) -> {
+            loop item in f0 { each_stmt_index_child(tree, item, visit) }
+        }
+        .DebugOnly(f0, _) | .DeepCheck(f0, _) -> {
+            loop item in f0 { each_stmt_index_child(tree, item, visit) }
+        }
+        .MixedSwitch(f0, _, f2, f3, _) -> {
+            visit(f0)
+            loop item in f2 { each_mixed_arm_child(tree, item, visit) }
+            if f3 == .Val(inner) {
+                loop item in inner {
+                    each_stmt_index_child(tree, item, visit)
+                }
+            }
+        }
+        .Unsafe(_, f1) -> {
+            loop item in f1 { each_stmt_index_child(tree, item, visit) }
+        }
+        .UnsafeBlock(_, f1, _) -> {
+            loop item in f1 { each_stmt_index_child(tree, item, visit) }
+        }
+        .Impure(f0, _) -> {
+            loop item in f0 { each_stmt_index_child(tree, item, visit) }
+        }
+        .Reactive(f0, _) -> { each_lambda_child(tree, f0, visit) }
+        .Region(f0, _) -> {
+            loop item in f0 { each_stmt_index_child(tree, item, visit) }
+        }
+        .Layout(_, _, f2, _) -> {
+            loop item in f2 { each_stmt_index_child(tree, item, visit) }
+        }
+        .ContextBlock(f0, f1, _) -> {
+            loop item in f0 { each_context_guard_child(tree, item, visit) }
+            loop item in f1 { each_stmt_index_child(tree, item, visit) }
+        }
+        .Live(f0, _) -> {
+            loop item in f0 { each_stmt_index_child(tree, item, visit) }
+        }
+        .Shield(f0, _) | .Defer(_, f0, _) -> {
+            loop item in f0 { each_stmt_index_child(tree, item, visit) }
+        }
+        .ScopeMember(f0, f1, _) -> {
+            each_scope_member_kind_child(tree, f0, visit)
+            loop item in f1 { each_stmt_index_child(tree, item, visit) }
+        }
+        .Transact(_, _, f3, _) -> {
+            loop item in f3 { each_stmt_index_child(tree, item, visit) }
+        }
+        .Break(_, _) | .Continue(_, _) -> {}
+    }
+}
+
+each_range_arm_child: fn(tree: common.Tree, value: common.RangeArm, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
+    loop item in value.body { each_stmt_index_child(tree, item, visit) }
+}
+
+each_mixed_arm_child: fn(tree: common.Tree, value: common.MixedArm, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
+    visit(value.condition)
+    loop item in value.body { each_stmt_index_child(tree, item, visit) }
+}
+
+each_context_guard_child: fn(_tree: common.Tree, value: common.ContextGuard, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
+    visit(value.value)
+}
+
+each_node_kind_child: fn(tree: common.Tree, value: common.NodeKind, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
+    if value == {
+        .StrLit(f0) -> {
+            loop item in f0 { each_str_part_child(tree, item, visit) }
+        }
+        .InlineBlock(f0) -> {
+            loop item in f0 { each_stmt_index_child(tree, item, visit) }
+        }
+        .Call(_, _, f2) -> {
+            loop item in f2 { each_call_arg_child(tree, item, visit) }
+        }
+        .IndirectCall(f0, _, f2, _) -> {
+            visit(f0)
+            loop item in f2 { each_call_arg_child(tree, item, visit) }
+        }
+        .MethodCall(f0, _, _, f3) -> {
+            visit(f0)
+            loop item in f3 { each_call_arg_child(tree, item, visit) }
+        }
+        .DistinctCtor(f0) -> { visit(f0) }
+        .DistinctConvert(_, f1, _, _, _) -> { visit(f1) }
+        .TraitBox(f0, _) -> { visit(f0) }
+        .UnitConvert(f0, _, _, f3, _, _, _, _) -> {
+            visit(f0)
+            if f3 == .Val(rounding) { visit(rounding.digits) }
+        }
+        .MathBuiltin(_, _, f2) -> {
+            loop item in f2 { visit(item) }
+        }
+        .PreciseBuiltin(_, _, f2) -> {
+            loop item in f2 { visit(item) }
+        }
+        .Print(f0) -> { visit(f0) }
+        .Drop(f0) -> { visit(f0) }
+        .Close(f0) -> { visit(f0) }
+        .Move(f0) -> { visit(f0) }
+        .RequireStop(f0, _, _) -> { each_require_kind_child(tree, f0, visit) }
+        .Binary(_, _, _, f3, f4) -> {
+            visit(f3)
+            visit(f4)
+        }
+        .CompareChain(f0, _, _) -> {
+            loop item in f0 { visit(item) }
+        }
+        .Unary(_, f1) -> { visit(f1) }
+        .StructLit(f0) -> {
+            loop item in f0 { each_struct_field_value_child(tree, item, visit) }
+        }
+        .Field(f0, _) -> { visit(f0) }
+        .Index(f0, f1, _, _, _, _) -> {
+            visit(f0)
+            visit(f1)
+        }
+        .Slice(f0, f1, f2, f3, _) -> {
+            visit(f0)
+            visit(f1)
+            visit(f2)
+            if f3 == .Val(inner) { visit(inner) }
+        }
+        .Range(f0, f1, _) -> {
+            visit(f0)
+            visit(f1)
+        }
+        .Tuple(f0) -> {
+            loop item in f0 { visit(item) }
+        }
+        .List(f0, _) -> {
+            loop item in f0 { visit(item) }
+        }
+        .Map(f0) -> {
+            loop item in f0 { each_map_entry_child(tree, item, visit) }
+        }
+        .EnumCtor(_, _, f2) -> { each_enum_payload_child(tree, f2, visit) }
+        .Try(f0, _, _) -> { visit(f0) }
+        .TryWithContext(f0, f1, _, _, _, _) -> {
+            visit(f0)
+            if f1 == .Val(inner) { visit(inner) }
+        }
+        .Lambda(f0) -> { each_lambda_child(tree, f0, visit) }
+        .Borrow(f0, _) -> { visit(f0) }
+        .RawAddressOf(f0) -> { each_place_child(tree, f0, visit) }
+        .Deref(f0) -> { visit(f0) }
+        .PtrFromAddr(f0, _) -> { visit(f0) }
+        .LayoutLiteral(f0) -> { visit(f0) }
+        .LayoutCompare(_, f1, f2) -> {
+            visit(f1)
+            visit(f2)
+        }
+        .SharedGuardValue(f0) -> { visit(f0) }
+        .SharedGuardMap(f0, _, _) -> { visit(f0) }
+        .SharedGuardSplit(f0, _, _, _) -> { visit(f0) }
+        .SharedGuardWait(f0, f1, f2) -> {
+            visit(f0)
+            visit(f1)
+            each_lambda_child(tree, f2, visit)
+        }
+        .ConditionNotify(f0, _) -> { visit(f0) }
+        .HostCall(f0) -> { each_host_call_child(tree, f0, visit) }
+        .AllocNew(_, f1) -> {
+            loop item in f1 { each_call_arg_child(tree, item, visit) }
+        }
+        .EnumLit(_, _, f2) -> { each_enum_payload_child(tree, f2, visit) }
+        .JSONLit(_, f1, _) -> {
+            if f1 == .Val(inner) { visit(inner) }
+        }
+        .ListLit(f0) -> {
+            loop item in f0 { visit(item) }
+        }
+        .ListSpread(f0) -> {
+            loop item in f0 { each_list_spread_part_child(tree, item, visit) }
+        }
+        .MapLit(f0) -> {
+            loop item in f0 { each_map_entry_child(tree, item, visit) }
+        }
+        .PoolSlot(f0, f1, _, _, _, _) -> {
+            visit(f0)
+            visit(f1)
+        }
+        .Clone(f0, _) -> { visit(f0) }
+        .ExplicitCopy(f0) -> { visit(f0) }
+        .MaterializeView(f0) -> { visit(f0) }
+        .StaticCall(_, _, _, _, f4) -> {
+            loop item in f4 { each_call_arg_child(tree, item, visit) }
+        }
+        .DecodeUnder(f0, f1) -> {
+            visit(f0)
+            visit(f1)
+        }
+        .BuiltinMethod(f0, _, f2) -> {
+            visit(f0)
+            loop item in f2 { visit(item) }
+        }
+        .IfExpr(f0, f1, f2, f3, f4) -> {
+            each_if_cond_child(tree, f0, visit)
+            loop item in f1 { each_stmt_index_child(tree, item, visit) }
+            visit(f2)
+            loop item in f3 { each_stmt_index_child(tree, item, visit) }
+            visit(f4)
+        }
+        .RawOf(f0) -> { visit(f0) }
+        .DistinctRaw(f0) -> { visit(f0) }
+        .Present(f0) -> { visit(f0) }
+        .Ok(f0) -> { visit(f0) }
+        .Err(f0) -> { visit(f0) }
+        .OrFallback(f0, f1, _) -> {
+            visit(f0)
+            each_or_fallback_child(tree, f1, visit)
+        }
+        .OptField(f0, _, _) -> { visit(f0) }
+        .OptMethodCall(f0, _, f2, _) -> {
+            visit(f0)
+            visit(f2)
+        }
+        .PatternMatches(f0, f1) -> {
+            visit(f0)
+            each_pattern_child(tree, f1, visit)
+        }
+        .OptionLift2(f0, f1, f2) -> {
+            visit(f0)
+            visit(f1)
+            visit(f2)
+        }
+        .ClosureMethod(f0, _, f2) -> {
+            visit(f0)
+            loop item in f2 { visit(item) }
+        }
+        .NumericMethod(f0, _) -> { visit(f0) }
+        .NumericBinaryMethod(f0, _, f2) -> {
+            visit(f0)
+            visit(f2)
+        }
+        .OverflowOpt(_, _, _, f3, f4) -> {
+            visit(f3)
+            visit(f4)
+        }
+        .HandleMethod(f0, _, f2) -> {
+            visit(f0)
+            loop item in f2 { visit(item) }
+        }
+        .CoreClosureCall(f0) -> { each_core_closure_kind_child(tree, f0, visit) }
+        .TaskGroupAll(f0) -> { visit(f0) }
+        .TaskGroupRace(f0) -> { visit(f0) }
+        .TaskGroupAny(f0) -> { visit(f0) }
+        .SelectRecv(f0, f1) -> {
+            visit(f0)
+            visit(f1)
+        }
+        .SelectAfter(f0, f1, f2) -> {
+            visit(f0)
+            visit(f1)
+            if f2 == .Val(inner) { visit(inner) }
+        }
+        .SelectWait(f0, _) -> { visit(f0) }
+        .FnValue(f0) -> { each_fn_value_kind_child(tree, f0, visit) }
+        .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .Local(_) | .Unit | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .InvariantViolation(_, _) | .Absent | .SelectStart | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> {}
+    }
+}
+
+each_expr_child: fn(tree: common.Tree, value: Node, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
+    each_node_kind_child(tree, value.kind, visit)
+}
+
+each_struct_field_value_child: fn(_tree: common.Tree, value: StructFieldValue, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
+    visit(value.value)
+}
+
+each_map_entry_child: fn(_tree: common.Tree, value: MapEntry, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
+    visit(value.key)
+    visit(value.value)
+}
+
+each_list_spread_part_child: fn(_tree: common.Tree, value: ListSpreadPart, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
+    if value == {
+        .Element(f0) -> { visit(f0) }
+        .Spread(f0) -> { visit(f0) }
+    }
+}
+
+each_scope_member_kind_child: fn(_tree: common.Tree, value: common.ScopeMemberKind, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
+    if value == {
+        .Timeout(f0) -> { visit(f0) }
+        .Setup | .ExpectFail(_, _) | .Measure | .Skip -> {}
+    }
+}
+
+each_or_fallback_child: fn(_tree: common.Tree, value: OrFallback2, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
+    if value == {
+        .Value(f0) -> { visit(f0) }
+        .Return(f0) -> {
+            if f0 == .Val(inner) { visit(inner) }
+        }
+        .Panic(f0, _) -> { visit(f0) }
+        .Break | .Continue | .BreakLabel(_) | .ContinueLabel(_) -> {}
+    }
+}
+
+each_host_call_child: fn(_tree: common.Tree, value: common.BodyHostCall, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
+    if value == {
+        .Method(f0, _, f2) -> {
+            visit(f0)
+            loop item in f2 { visit(item) }
+        }
+        .OptionProbe(f0, _) -> { visit(f0) }
+        .TupleIndex(f0, _) -> { visit(f0) }
+        .YieldSend(f0) -> { visit(f0) }
+        .ComptimeInput(_, f1, _) -> { visit(f1) }
+        .DebugTrace(f0) -> { visit(f0) }
+        .ContextGet(_, f1, _) -> { visit(f1) }
+        .EffectCall(_, _, _, _, _, _, f6) -> {
+            loop item in f6 { visit(item.value) }
+        }
+        .SwitchSubjectValue | .NumericBounds(_, _) | .MemoStats(_, _) | .ContextRead(_) -> {}
+    }
+}
+
+each_core_closure_kind_child: fn(tree: common.Tree, value: common.CoreClosureKind, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
+    if value == {
+        .Spawn(f0, _, _, f3) -> {
+            if f0 == .Val(inner) { visit(inner) }
+            each_lambda_child(tree, f3, visit)
+        }
+        .UIClickSlot(f0) -> { each_lambda_child(tree, f0, visit) }
+        .UIDropSlot(f0) -> { each_lambda_child(tree, f0, visit) }
+        .ReactiveDerived(f0) -> { each_lambda_child(tree, f0, visit) }
+        .ReactiveEffect(f0) -> { each_lambda_child(tree, f0, visit) }
+        .UIReactiveRender(f0) -> { each_lambda_child(tree, f0, visit) }
+    }
+}
+
+each_fn_value_kind_child: fn(tree: common.Tree, value: common.FnValueKind, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
+    if value == {
+        .NamedFn(_, f1) -> {
+            if f1 == .Val(inner) { each_lambda_child(tree, inner, visit) }
+        }
+        .Call(f0, f1) -> {
+            visit(f0)
+            loop item in f1 { each_call_arg_child(tree, item, visit) }
+        }
+        .Send(f0) -> { visit(f0) }
+    }
+}
+
+each_require_kind_child: fn(_tree: common.Tree, value: RequireKind, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
+    if value == {
+        .Require(f0, f1) -> {
+            visit(f0)
+            if f1 == .Val(inner) { visit(inner) }
+        }
+        .RequireEq(f0, f1, _) -> {
+            visit(f0)
+            visit(f1)
+        }
+        .Panic(f0) -> { visit(f0) }
+        .ZipLengthMismatch -> {}
+    }
+}
+
+each_lambda_child: fn(tree: common.Tree, value: common.Lambda2, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
+    each_lambda_body_child(tree, value.executable, visit)
+}
+
+each_lambda_body_child: fn(tree: common.Tree, value: LambdaBody2, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
+    if value == {
+        .Expr(f0) -> { visit(f0) }
+        .Block(f0) -> {
+            loop item in f0 { each_stmt_index_child(tree, item, visit) }
+        }
+    }
+}
+
+each_place_child: fn(_tree: common.Tree, value: common.Place, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
+    if value == {
+        .Expr(f0) -> { visit(f0) }
+        .Local(_) -> {}
+    }
+}
+
+common: module {
+// One function's (or one standalone expression's) flat rows: nodes and the
+// expression-type column sorted by id, statements in post order. Each
+// expression-type row names its type by its interned `TypeID` in the
+// compilation's `Interner`.
+Tree: struct {
+    nodes: [NodeRow],
+    stmts: [StmtRow],
+    // Slots are local to these two columns, never node ids or statement
+    // indices. Copy the tree, not a raw row, to preserve their ownership.
+    wide_nodes: [NodeKind]{[NodeKind]{}},
+    wide_stmts: [StmtKind]{[StmtKind]{}},
+    expr_types: [TExprType],
+    // A nested check's arena continues its enclosing check's rows: its first
+    // node row is index `node_base` and its first statement row `stmt_base`,
+    // and every row index into it subtracts them. Every other tree starts at 0.
+    node_base: Int{0},
+    stmt_base: Int{0},
+    // The keys of the body's own symbol ids (SYMBOL_LOCAL_BIT): its locals
+    // and the keys it minted that no registration holds (symbol_key).
+    symbols: SymbolLocalKeys{SymbolLocalKeys{bytes: [U8]{}, ends: [Int]{0}, hashes: [Int]{names.NAME_EMPTY_HASH}, slots: [Int]{}, mask: 0}},
+}
+
+// The row of node `id`.
+node2: fn(tree: Tree, id: Int) -> Node { node_at(tree, node_index(tree, id)) }
+
+// Renumbers every worker-local TypeID in `tree.expr_types` through `remap`,
+// and every Type handle a compile-time literal holds
+// (comptime_value_remap_types).
+tree_remap_types: fn(tree: ^Tree, remap: InternerRemap) {
+    if remap.types.len() == 0 && remap.names.len() == 0 {
+        return
+    }
+    if remap.types.len() > 0 {
+        mark: remap.marks.types
+        loop i in 0..<tree.expr_types.len() {
+            row_id: Int{tree.expr_types[i].ty.id}
+            if row_id >= mark { tree.expr_types[i].ty = remap.types[row_id - mark] }
+        }
+    }
+    body_tree_remap_nodes_and_stmts(^tree, remap)
+}
+
+// Remap stored facts once, without rebuilding canonical values. In
+// particular a side slot isn't a TypeID and must not itself be remapped.
+remap_rows: fn(tree: ^Tree, remap: InternerRemap) {
+    loop i in 0..<tree.wide_nodes.len() { node_kind(^tree.wide_nodes[i], remap) }
+    loop i in 0..<tree.wide_stmts.len() { stmt_kind(^tree.wide_stmts[i], remap) }
+    loop i in 0..<tree.nodes.len() {
+        if tree.nodes[i].kind.in_place() == {
+            .NumberParam(param) -> { param = type_id_remap(param, remap) }
+            .TraitBox(_, target) -> { target = type_id_remap(target, remap) }
+            .StructLit(fields) -> {
+                loop j in 0..<fields.len() { field_ref(^fields[j].field, remap) }
+            }
+            .List(_, trait_coercion) -> { trait_coercion = type_id_remap(trait_coercion, remap) }
+            .PtrFromAddr(_, element) -> { element = type_id_remap(element, remap) }
+            .SharedGuardMap(_, path, _) -> {
+                loop j in 0..<path.len() { field_ref(^path[j], remap) }
+            }
+            .TypeTest(subject, target) -> {
+                subject = type_id_remap(subject, remap)
+                target = type_id_remap(target, remap)
+            }
+            .TypePath(ty) -> { ty = type_id_remap(ty, remap) }
+            .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Unit | .InlineBlock(_) | .Uninit | .ConstRef(_) | .CopyPhase(_, _, _, _) -> {}
+            .DistinctCtor(_) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .Binary(_, _, _, _, _) | .Unary(_, _) | .Range(_, _, _) | .Tuple(_) | .Map(_) -> {}
+            .Borrow(_, _) | .Deref(_) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .ConditionNotify(_, _) | .JSONLit(_, _, _) -> {}
+            .ListLit(_) | .ListSpread(_) | .MapLit(_) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .DecodeUnder(_, _) | .RawOf(_) -> {}
+            .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OptField(_, _, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) -> {}
+            .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .Never(_, _) | .Wide(_) -> {}
+        }
+    }
+    loop i in 0..<tree.stmts.len() {
+        if tree.stmts[i].in_place() == .Match(_, arms, _, _) {
+            loop j in 0..<arms.len() { remap_pattern(^arms[j].pattern, remap) }
+        }
+    }
+}
+
+CallArg2: struct {
+    value: Int,
+    template_items: [SymbolID],
+    borrow: Bool,
+    mut_borrow: Bool,
+    fn_coerce: TFnCoerce?,
+    widen_to_vec: Bool,
+    widen_to_union: TypeID,
+    box_as_trait: TypeID,
+    label: String?,
+    spread: Bool,
+}
+
+PatternShape: enum {
+    Variant(variant: String, bindings: [PatternBinding], leading_dot: Bool, span: Span),
+    Present(binding: String, binding_span: Span, inner: NestedPattern?, span: Span),
+    Absent(span: Span),
+    Ok(binding: String, binding_span: Span, inner: NestedPattern?, span: Span),
+    Err(binding: String, binding_span: Span, inner: NestedPattern?, span: Span),
+    Range(lo: Int, hi: Int, span: Span),
+    Or(alternatives: [PatternShape], span: Span),
+    Struct(fields: [PatternField], span: Span),
+    List(items: [PatternBinding], rest: TListPatternRest?, span: Span),
+    Map(entries: [MapPatternEntry], rest: Bool, span: Span),
+    Text(parts: [TTextPatternPart], span: Span),
+    Binary(parts: [TBinaryPatternPart], span: Span),
+}
+
+// S31: `inner` is a nested payload pattern (`.Val(.Rect(w, h))`).
+
+Pattern: struct {
+    shape: PatternShape,
+    bindings: [TPatternBindingFact],
+    enum_type: SymbolID?,
+    position: TPatternPosition,
+    mutable: Bool,
+    boxed: Bool,
+}
+
+PatternBinding: enum {
+    Wildcard,
+    Bind(name: String, span: Span),
+    Range(lo: Int, hi: Int),
+    Nested(pattern: NestedPattern),
+    Value(value: Int),
+}
+
+MatchArm: struct {
+    pattern: Pattern,
+    body: [Int],
+}
+
+IfCond: enum {
+    Plain(value: Int),
+    And(left: IfCond, right: IfCond),
+    IfLet(pattern: Pattern, subj: Int),
+}
+
+Contract: struct {
+    kind: TContractKind,
+    condition: Int,
+    message: Int,
+    file: String,
+    line: Int,
+    span: Span,
+    disposition: TContractDisposition,
+    site: TContractSite,
+}
+
+// `g: #Task(.Group, limit: n, stack: bytes)`'s argument node ids.
+TaskGroupArgs2: struct {
+    limit: Int?,
+    stack: Int?,
+}
+
+RangeArm: struct {
+    lo: Int,
+    hi: Int,
+    body: [Int],
+}
+
+MixedArm: struct {
+    condition: Int,
+    body: [Int],
+}
+
+// One `#Context` guard: a context field (`allocator`, or a `#Deadline`
+// block's `deadline_after_ns` or `deadline_at_ns`, and a value-position
+// one's CONTEXT_DEADLINE_CATCH_FIELD), or with
+// `key` set a value on the task's key chain, `key` being a `#ContextKey`
+// constant's SymbolID key text, CONTEXT_ON_STOP_KEY or CONTEXT_PRINT_KEY.
+ContextGuard: struct {
+    field: String,
+    value: Int,
+    key: String{""},
+    effect_trait: String{""},
+    effect_token: String{""},
+    borrowed: Bool{false},
+    concrete_type: TypeID{TypeID{id: U32{0}}},
+    handler_methods: [String]{[String]{}},
 }
 
 NodeKind: enum {
@@ -387,7 +1757,7 @@ NodeKind: enum {
     FloatLit(value: Float),
     BoolLit(value: Bool),
     CharLit(value: Int),
-    StrLit(parts: [BodyStrPart]),
+    StrLit(parts: [StrPart2]),
     Local(local: TLocal),
     Unit,
     InlineBlock(body: [Int]),
@@ -398,37 +1768,37 @@ NodeKind: enum {
     NumberParam(param: TypeID),
     CopyPhase(owner: SymbolID, preparation: SymbolID, build: SymbolID, runtime: SymbolID),
     GlobalShared(initializer: DeclID, lifetime: SharedLifetime),
-    Call(callee: DeclID, type_args: [TypeID], args: [BodyCallArg]),
-    IndirectCall(callee: Int, type_args: [TypeID], args: [BodyCallArg], signature: TypeID),
-    MethodCall(receiver: Int, method: TMethodRef, type_args: [TypeID], args: [BodyCallArg]),
+    Call(callee: DeclID, type_args: [TypeID], args: [CallArg2]),
+    IndirectCall(callee: Int, type_args: [TypeID], args: [CallArg2], signature: TypeID),
+    MethodCall(receiver: Int, method: TMethodRef, type_args: [TypeID], args: [CallArg2]),
     DistinctCtor(argument: Int),
     DistinctConvert(owner: SymbolID, argument: Int, operation: TNumericOp, range: TIntegerBounds?, fallible: Bool),
     TraitBox(value: Int, target: TypeID),
-    UnitConvert(argument: Int, scale: String, offset: String, rounding: BodyUnitRounding?, fallible: Bool, relative_uncertainty: Float?, file: String, line: Int),
+    UnitConvert(argument: Int, scale: String, offset: String, rounding: UnitRounding?, fallible: Bool, relative_uncertainty: Float?, file: String, line: Int),
     MathBuiltin(type_name: String, function: String, args: [Int]),
     PreciseBuiltin(type_name: String, function: String, args: [Int]),
     Print(value: Int),
     Drop(value: Int),
     Close(value: Int),
     Move(value: Int),
-    RequireStop(kind: BodyRequireKind, location: TPanicLoc, always_stops: Bool),
+    RequireStop(kind: RequireKind, location: TPanicLoc, always_stops: Bool),
     Binary(op: BinOp, overflow: Bool, line: Int, lhs: Int, rhs: Int),
     CompareChain(operands: [Int], operators: [BinOp], hooks: [Bool]),
     Unary(op: TUnaryOp, operand: Int),
-    StructLit(fields: [BodyStructFieldValue]),
+    StructLit(fields: [StructFieldValue]),
     Field(receiver: Int, field: TFieldRef),
     Index(base: Int, index: Int, kind: TIndexKind, access: AccessConvention, checked_call: SymbolID?, location: TPanicLoc),
     Slice(base: Int, start: Int, end: Int, range: Int?, location: TPanicLoc),
     Range(start: Int, end: Int, exclusive: Bool),
     Tuple(values: [Int]),
     List(values: [Int], trait_coercion: TypeID),
-    Map(entries: [BodyMapEntry]),
-    EnumCtor(owner: SymbolID, variant: SymbolID, payload: BodyEnumPayload),
+    Map(entries: [MapEntry]),
+    EnumCtor(owner: SymbolID, variant: SymbolID, payload: EnumPayload),
     Try(value: Int, conversion: TTryConvert, failure: TFailureCarrier),
     TryWithContext(inner: Int, note: Int?, convert: TTryConvert, file: String, line: Int, function: String),
-    Lambda(value: BodyLambda),
+    Lambda(value: Lambda2),
     Borrow(place: Int, access: AccessConvention),
-    RawAddressOf(place: BodyPlace),
+    RawAddressOf(place: Place),
     Deref(value: Int),
     PtrFromAddr(address: Int, element: TypeID),
     LayoutLiteral(value: Int),
@@ -436,23 +1806,23 @@ NodeKind: enum {
     SharedGuardValue(guard: Int),
     SharedGuardMap(guard: Int, path: [TFieldRef], editable: Bool),
     SharedGuardSplit(guard: Int, first: [TFieldRef], second: [TFieldRef], editable: Bool),
-    SharedGuardWait(guard: Int, condition: Int, predicate: BodyLambda),
+    SharedGuardWait(guard: Int, condition: Int, predicate: Lambda2),
     ConditionNotify(condition: Int, all: Bool),
     HostCall(call: BodyHostCall),
-    AllocNew(ctor: TAllocCtor, args: [BodyCallArg]),
-    EnumLit(enum_type: String, variant: String, payload: BodyEnumPayload),
+    AllocNew(ctor: TAllocCtor, args: [CallArg2]),
+    EnumLit(enum_type: String, variant: String, payload: EnumPayload),
     JSONLit(variant: String, arg: Int?, clone_arg: Bool),
     ListLit(values: [Int]),
-    ListSpread(parts: [BodyListSpreadPart]),
-    MapLit(entries: [BodyMapEntry]),
+    ListSpread(parts: [ListSpreadPart]),
+    MapLit(entries: [MapEntry]),
     PoolSlot(pool: Int, id: Int, mutable: Bool, field: String?, line: Int, source_line: String),
     Clone(value: Int, fact: CopyFact),
     ExplicitCopy(value: Int),
     MaterializeView(value: Int),
-    StaticCall(owner: TStaticOwner, owner_type: TypeID, method: TMethodRef, type_args: [TypeID], args: [BodyCallArg]),
+    StaticCall(owner: TStaticOwner, owner_type: TypeID, method: TMethodRef, type_args: [TypeID], args: [CallArg2]),
     DecodeUnder(segment: Int, inner: Int),
     BuiltinMethod(receiver: Int, operation: TBuiltinOp, args: [Int]),
-    IfExpr(cond: BodyIfCond, then_body: [Int], then_value: Int, else_body: [Int], else_value: Int),
+    IfExpr(cond: IfCond, then_body: [Int], then_value: Int, else_body: [Int], else_value: Int),
     RawOf(value: Int),
     InvariantViolation(construct: String, span: Span),
     DistinctRaw(value: Int),
@@ -460,17 +1830,17 @@ NodeKind: enum {
     Absent,
     Ok(value: Int),
     Err(value: Int),
-    OrFallback(value: Int, fallback: BodyOrFallback, ambient_err: TLocal?),
+    OrFallback(value: Int, fallback: OrFallback2, ambient_err: TLocal?),
     OptField(base: Int, member: String, flatten: Bool),
     OptMethodCall(base: Int, binding: TLocal, call: Int, flatten: Bool),
-    PatternMatches(subject: Int, pattern: BodyPattern),
+    PatternMatches(subject: Int, pattern: Pattern),
     OptionLift2(function: Int, left: Int, right: Int),
     ClosureMethod(receiver: Int, operation: TClosureOp, args: [Int]),
     NumericMethod(receiver: Int, operation: TNumericOp),
     NumericBinaryMethod(receiver: Int, operation: TNumericOp, argument: Int),
     OverflowOpt(prefix: String, operation: String, line: Int, lhs: Int, rhs: Int),
-    HandleMethod(receiver: Int, operation: BodyHandleOp, args: [Int]),
-    CoreClosureCall(kind: BodyCoreClosureKind),
+    HandleMethod(receiver: Int, operation: HandleOp, args: [Int]),
+    CoreClosureCall(kind: CoreClosureKind),
     TaskGroupAll(tasks: Int),
     TaskGroupRace(tasks: Int),
     TaskGroupAny(tasks: Int),
@@ -478,7 +1848,7 @@ NodeKind: enum {
     SelectRecv(builder: Int, channel: Int),
     SelectAfter(builder: Int, duration: Int, value: Int?),
     SelectWait(builder: Int, nonblocking: Bool),
-    FnValue(kind: BodyFnValueKind),
+    FnValue(kind: FnValueKind),
     Never(reason: String, line: Int),
     TypeTest(subject: TypeID, target: TypeID),
     TypePath(ty: TypeID),
@@ -501,23 +1871,7 @@ NodeKind: enum {
 // exactly `target` in the instance being built. Only an `if` condition
 // holds one, and the IR folds that `if` to the arm its instance keeps.
 
-BodyStructFieldValue: struct {
-    field: TFieldRef,
-    value: Int,
-    boxed: Bool,
-}
-
-BodyMapEntry: struct {
-    key: Int,
-    value: Int,
-}
-
-BodyListSpreadPart: enum {
-    Element(value: Int),
-    Spread(value: Int),
-}
-
-BodyScopeMemberKind: enum {
+ScopeMemberKind: enum {
     Setup,
     ExpectFail(code: String?, message: String?),
     Timeout(duration: Int),
@@ -525,37 +1879,22 @@ BodyScopeMemberKind: enum {
     Skip,
 }
 
-BodyOrFallback: enum {
-    Value(value: Int),
-    Return(value: Int?),
-    Panic(message: Int, location: TPanicLoc),
-    Break,
-    Continue,
-    BreakLabel(label: String),
-    ContinueLabel(label: String),
+CoreClosureKind: enum {
+    Spawn(group: Int?, site: Int, label: String?, executable: Lambda2),
+    UIClickSlot(executable: Lambda2),
+    UIDropSlot(executable: Lambda2),
+    ReactiveDerived(executable: Lambda2),
+    ReactiveEffect(executable: Lambda2),
+    UIReactiveRender(executable: Lambda2),
 }
 
-// The prefix of a comptime input named in the toolchain tree the compile takes
-// Core from (`embed_file("toolchain:Compiler/Prelude/Effects.jet")`), not
-// beside the file doing the embedding.
-JET_COMPTIME_TOOLCHAIN_PREFIX: "toolchain:"
-
-BodyCoreClosureKind: enum {
-    Spawn(group: Int?, site: Int, label: String?, executable: BodyLambda),
-    UIClickSlot(executable: BodyLambda),
-    UIDropSlot(executable: BodyLambda),
-    ReactiveDerived(executable: BodyLambda),
-    ReactiveEffect(executable: BodyLambda),
-    UIReactiveRender(executable: BodyLambda),
-}
-
-BodyFnValueKind: enum {
-    NamedFn(function: DeclID?, lambda: BodyLambda?),
-    Call(callee: Int, args: [BodyCallArg]),
+FnValueKind: enum {
+    NamedFn(function: DeclID?, lambda: Lambda2?),
+    Call(callee: Int, args: [CallArg2]),
     Send(value: Int),
 }
 
-BodyHandleOp: enum {
+HandleOp: enum {
     DurationNew(unit: Int, float: Bool),
     LinesIter,
     DataStreamNext,
@@ -654,17 +1993,8 @@ BodyHandleOp: enum {
 // `value.encode_stored()`, which keeps the `#Secret` fields the wire codec
 // skips.
 
-BodyRequireKind: enum {
-    Require(cond: Int, msg: Int?),
-    RequireEq(left: Int, right: Int, hook: TMethodRef?),
-    Panic(msg: Int),
-    ZipLengthMismatch,
-}
-
-// `hook`: the authored `equal`/`compare` the sides compare through.
-
-BodyLambda: struct {
-    executable: BodyLambdaBody,
+Lambda2: struct {
+    executable: LambdaBody2,
     source_span: Span,
     frame_schedule: FrameSchedule?,
     // The record the frame scheduler made for `frame_schedule`; the semantic
@@ -690,15 +2020,10 @@ BodyLambda: struct {
     effect_scope: String{""},
 }
 
-BodyLambdaBody: enum {
-    Expr(value: Int),
-    Block(body: [Int]),
-}
-
 FnBody: struct {
     name: String,
     module_name: String,
-    module_identity: ModuleID,
+    module_identity: names.ModuleID,
     key: String,
     source_file: String,
     source_span: Span,
@@ -726,7 +2051,7 @@ FnBody: struct {
     role: String{""},
     visibility: NameVisibility,
     foreign: TForeignProvenance?,
-    params: [BodyParameter],
+    params: [Parameter],
     web_param_reconstructions: [TWebParamReconstruction],
     ret: TypeID,
     return_view_provenance: ViewProvenanceMap?,
@@ -775,7 +2100,7 @@ FnBody: struct {
     // The fixed-list indexes sema proved in range, and the function's checked
     // `#Requires` clauses; only the solver reads them.
     index_proofs: [TIndexProof]{[TIndexProof]{}},
-    pre: [BodyContract]{[BodyContract]{}},
+    pre: [Contract]{[Contract]{}},
     // The rules the function's `#Requires` and `#Ensures` clauses publish, in source
     // order (JetSema Contracts.jet sema_contract_check_function): property
     // testgen draws each integer parameter inside the range they leave it.
@@ -803,7 +2128,7 @@ FnBody: struct {
     // The frames of the body's `#FX(…)` blocks whose caps scope FS or Net,
     // each keyed by its block's span (the lowered region's): the IR builder
     // enters one around its block (JetIR ir_effect_scope_region).
-    effect_scope_regions: [BodyEffectScopeRegion]{[BodyEffectScopeRegion]{}},
+    effect_scope_regions: [EffectScopeRegion]{[EffectScopeRegion]{}},
     // The spans of the body's `#Unchecked(bounds)` blocks (the lowered
     // regions'): on O1 and O2 the IR builder drops the list bounds checks of
     // each (JetIR ir_effect_scope_region); O0 and compile-time runs keep them.
@@ -819,633 +2144,11 @@ FnBody: struct {
     local_obligations: [LocalObligationPoint]{[LocalObligationPoint]{}},
     local_obligations_truncated: Bool{false},
     // The function's nodes, statements and expression-type column.
-    tree: BodyTree,
+    tree: Tree,
 }
 
-// One `#FX(…)` block's effect-scope frame (FnBody.effect_scope_regions): the
-// block's span and its descriptor, spelled as a function's is.
-BodyEffectScopeRegion: struct {
-    span: Span,
-    descriptor: String,
-}
-
-// Whether a body of `functions` holds a `timing: .Fixed` value
-// (FnBody.fixed_tags): a package that sets `policy.harden` admits such a
-// program only on a host its vendor confirms (core.sys.timing_host).
-body_fixed_timing: fn(functions: [FnBody]) -> Bool {
-    loop function in functions {
-        if function.fixed_tags.len() > 0 { return true }
-    }
-    false
-}
-
-BodyParameter: struct {
-    local: TLocal,
-    name: String,
-    span: Span,
-    ty: TypeID,
-    convention: AccessConvention,
-    public_label: String,
-    zone: ParamZone,
-    default: Int?,
-    variadic: Bool,
-}
-
-BodyPlace: enum {
+Place: enum {
     Local(local: TLocal),
     Expr(value: Int),
 }
-
-// Child walkers: each visits the node id of every expression reachable from
-// the value without passing through another expression (statement blocks are
-// entered), in field order, as sema's Tree.jet walkers visit child TExprs.
-body_each_str_part_child: fn(_tree: BodyTree, value: BodyStrPart, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
-    if value == {
-        .Interpolation(f0, _) -> { visit(f0) }
-        .Literal(_) -> {}
-    }
-}
-
-body_each_call_arg_child: fn(_tree: BodyTree, value: BodyCallArg, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
-    visit(value.value)
-}
-
-body_each_enum_arg_child: fn(_tree: BodyTree, value: BodyEnumArg, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
-    visit(value.value)
-}
-
-body_each_enum_payload_child: fn(tree: BodyTree, value: BodyEnumPayload, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
-    if value == {
-        .Positional(f0) -> {
-            loop item in f0 { body_each_enum_arg_child(tree, item, visit) }
-        }
-        .Named(f0) -> {
-            loop item in f0 { body_each_named_enum_arg_child(tree, item, visit) }
-        }
-        .Unit -> {}
-    }
-}
-
-body_each_named_enum_arg_child: fn(tree: BodyTree, value: BodyNamedEnumArg, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
-    body_each_enum_arg_child(tree, value.value, visit)
-}
-
-body_each_pattern_shape_child: fn(tree: BodyTree, value: BodyPatternShape, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
-    if value == {
-        .Variant(_, f1, _, _) -> {
-            loop item in f1 { body_each_pattern_binding_child(tree, item, visit) }
-        }
-        .Present(_, _, f2, _) -> {
-            if f2 == .Val(inner) { body_each_nested_pattern_child(tree, inner, visit) }
-        }
-        .Ok(_, _, f2, _) -> {
-            if f2 == .Val(inner) { body_each_nested_pattern_child(tree, inner, visit) }
-        }
-        .Err(_, _, f2, _) -> {
-            if f2 == .Val(inner) { body_each_nested_pattern_child(tree, inner, visit) }
-        }
-        .Or(f0, _) -> {
-            loop item in f0 { body_each_pattern_shape_child(tree, item, visit) }
-        }
-        .Struct(f0, _) -> {
-            loop item in f0 { body_each_pattern_field_child(tree, item, visit) }
-        }
-        .List(f0, _, _) -> {
-            loop item in f0 { body_each_pattern_binding_child(tree, item, visit) }
-        }
-        .Map(f0, _, _) -> {
-            loop item in f0 { body_each_map_pattern_entry_child(tree, item, visit) }
-        }
-        .Absent(_) | .Range(_, _, _) | .Text(_, _) | .Binary(_, _) -> {}
-    }
-}
-
-body_each_nested_pattern_child: fn(tree: BodyTree, value: BodyNestedPattern, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
-    body_each_pattern_shape_child(tree, value.shape, visit)
-}
-
-body_each_pattern_child: fn(tree: BodyTree, value: BodyPattern, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
-    body_each_pattern_shape_child(tree, value.shape, visit)
-}
-
-body_each_pattern_binding_child: fn(tree: BodyTree, value: BodyPatternBinding, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
-    if value == {
-        .Nested(f0) -> { body_each_nested_pattern_child(tree, f0, visit) }
-        .Value(f0) -> { visit(f0) }
-        .Wildcard | .Bind(_, _) | .Range(_, _) -> {}
-    }
-}
-
-body_each_pattern_field_child: fn(tree: BodyTree, value: BodyPatternField, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
-    if value == {
-        .Value(_, f1, _) -> { visit(f1) }
-        .Nested(_, f1, _) -> { body_each_nested_pattern_child(tree, f1, visit) }
-        .Bind(_, _, _) -> {}
-    }
-}
-
-body_each_map_pattern_entry_child: fn(tree: BodyTree, value: BodyMapPatternEntry, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
-    visit(value.key)
-    body_each_pattern_binding_child(tree, value.slot, visit)
-}
-
-body_each_match_arm_child: fn(tree: BodyTree, value: BodyMatchArm, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
-    body_each_pattern_child(tree, value.pattern, visit)
-    loop item in value.body { body_each_stmt_child(tree, tree.stmts[item - tree.stmt_base], visit) }
-}
-
-body_each_if_cond_child: fn(tree: BodyTree, value: BodyIfCond, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
-    if value == {
-        .Plain(f0) -> { visit(f0) }
-        .And(f0, f1) -> {
-            body_each_if_cond_child(tree, f0, visit)
-            body_each_if_cond_child(tree, f1, visit)
-        }
-        .IfLet(f0, f1) -> {
-            body_each_pattern_child(tree, f0, visit)
-            visit(f1)
-        }
-    }
-}
-
-body_each_contract_child: fn(_tree: BodyTree, value: BodyContract, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
-    visit(value.condition)
-    visit(value.message)
-}
-
-body_each_stmt_child: fn(tree: BodyTree, value: StmtKind, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
-    if value == {
-        .Contract(f0) -> { body_each_contract_child(tree, f0, visit) }
-        .ContractScope(f0, f1, f2, _, _) -> {
-            loop item in f0 { body_each_contract_child(tree, item, visit) }
-            loop item in f1 { body_each_stmt_child(tree, tree.stmts[item - tree.stmt_base], visit) }
-            loop item in f2 { body_each_contract_child(tree, item, visit) }
-        }
-        .Let(_, _, f2, _) -> { visit(f2) }
-        .RefutableBind(f0, f1, f2, _) -> {
-            body_each_pattern_child(tree, f0, visit)
-            visit(f1)
-            loop item in f2 { body_each_stmt_child(tree, tree.stmts[item - tree.stmt_base], visit) }
-        }
-        .TupleDestructure(_, f1, _, _, _) -> { visit(f1) }
-        .StructDestructure(_, f1, _, _, _) -> { visit(f1) }
-        .ListDestructure(_, f1, _, _, _, _) -> { visit(f1) }
-        .Assign(f0, _, f2, _, _) -> {
-            body_each_place_child(tree, f0, visit)
-            visit(f2)
-        }
-        .CountedLoop(_, f1, f2, f3, _, f5, _) -> {
-            body_each_stmt_child(tree, tree.stmts[f1 - tree.stmt_base], visit)
-            visit(f2)
-            if f3 == .Val(inner) {
-                body_each_stmt_child(tree, tree.stmts[inner - tree.stmt_base], visit)
-            }
-            loop item in f5 { body_each_stmt_child(tree, tree.stmts[item - tree.stmt_base], visit) }
-        }
-        .ForRange(_, _, f2, f3, f4, _, f6, _, _) -> {
-            visit(f2)
-            visit(f3)
-            if f4 == .Val(inner) { visit(inner) }
-            loop item in f6 { body_each_stmt_child(tree, tree.stmts[item - tree.stmt_base], visit) }
-        }
-        .Range(_, _, f2, f3, f4, f5, _, _, f8, _) -> {
-            if f2 == .Val(inner) { visit(inner) }
-            visit(f3)
-            visit(f4)
-            if f5 == .Val(inner) { visit(inner) }
-            loop item in f8 { body_each_stmt_child(tree, tree.stmts[item - tree.stmt_base], visit) }
-        }
-        .ExprStmt(f0, _) -> { visit(f0) }
-        .Return(f0, _) -> {
-            if f0 == .Val(inner) { visit(inner) }
-        }
-        .TaskGroup(_, f1, f2, _) -> {
-            if f1.limit == .Val(inner) { visit(inner) }
-            if f1.stack == .Val(inner) { visit(inner) }
-            loop item in f2 { body_each_stmt_child(tree, tree.stmts[item - tree.stmt_base], visit) }
-        }
-        .DeferClose(f0, _, _) -> { visit(f0) }
-        .If(f0, f1, f2, _, _) -> {
-            body_each_if_cond_child(tree, f0, visit)
-            loop item in f1 { body_each_stmt_child(tree, tree.stmts[item - tree.stmt_base], visit) }
-            if f2 == .Val(inner) {
-                loop item in inner {
-                    body_each_stmt_child(tree, tree.stmts[item - tree.stmt_base], visit)
-                }
-            }
-        }
-        .Loop(_, f1, _) -> {
-            loop item in f1 { body_each_stmt_child(tree, tree.stmts[item - tree.stmt_base], visit) }
-        }
-        .While(_, f1, f2, _) -> {
-            visit(f1)
-            loop item in f2 { body_each_stmt_child(tree, tree.stmts[item - tree.stmt_base], visit) }
-        }
-        .BreakValue(_, f1, _) -> { visit(f1) }
-        .Match(f0, f1, _, _) -> {
-            visit(f0)
-            loop item in f1 { body_each_match_arm_child(tree, item, visit) }
-        }
-        .EnumMatch(f0, f1, f2, _, _) -> {
-            visit(f0)
-            loop item in f1 { body_each_match_arm_child(tree, item, visit) }
-            if f2 == .Val(inner) {
-                loop item in inner {
-                    body_each_stmt_child(tree, tree.stmts[item - tree.stmt_base], visit)
-                }
-            }
-        }
-        .RangeSwitch(f0, f1, f2, _) -> {
-            visit(f0)
-            loop item in f1 { body_each_range_arm_child(tree, item, visit) }
-            loop item in f2 { body_each_stmt_child(tree, tree.stmts[item - tree.stmt_base], visit) }
-        }
-        .ForIn(_, _, _, f3, f4, f5, _, _, _, _, f10, _) -> {
-            visit(f3)
-            visit(f4)
-            if f5 == .Val(inner) { visit(inner) }
-            loop item in f10 {
-                body_each_stmt_child(tree, tree.stmts[item - tree.stmt_base], visit)
-            }
-        }
-        .Inline(f0, _) -> {
-            loop item in f0 { body_each_stmt_child(tree, tree.stmts[item - tree.stmt_base], visit) }
-        }
-        .DebugOnly(f0, _) | .DeepCheck(f0, _) -> {
-            loop item in f0 { body_each_stmt_child(tree, tree.stmts[item - tree.stmt_base], visit) }
-        }
-        .MixedSwitch(f0, _, f2, f3, _) -> {
-            visit(f0)
-            loop item in f2 { body_each_mixed_arm_child(tree, item, visit) }
-            if f3 == .Val(inner) {
-                loop item in inner {
-                    body_each_stmt_child(tree, tree.stmts[item - tree.stmt_base], visit)
-                }
-            }
-        }
-        .Unsafe(_, f1) -> {
-            loop item in f1 { body_each_stmt_child(tree, tree.stmts[item - tree.stmt_base], visit) }
-        }
-        .UnsafeBlock(_, f1, _) -> {
-            loop item in f1 { body_each_stmt_child(tree, tree.stmts[item - tree.stmt_base], visit) }
-        }
-        .Impure(f0, _) -> {
-            loop item in f0 { body_each_stmt_child(tree, tree.stmts[item - tree.stmt_base], visit) }
-        }
-        .Reactive(f0, _) -> { body_each_lambda_child(tree, f0, visit) }
-        .Region(f0, _) -> {
-            loop item in f0 { body_each_stmt_child(tree, tree.stmts[item - tree.stmt_base], visit) }
-        }
-        .Layout(_, _, f2, _) -> {
-            loop item in f2 { body_each_stmt_child(tree, tree.stmts[item - tree.stmt_base], visit) }
-        }
-        .ContextBlock(f0, f1, _) -> {
-            loop item in f0 { body_each_context_guard_child(tree, item, visit) }
-            loop item in f1 { body_each_stmt_child(tree, tree.stmts[item - tree.stmt_base], visit) }
-        }
-        .Live(f0, _) -> {
-            loop item in f0 { body_each_stmt_child(tree, tree.stmts[item - tree.stmt_base], visit) }
-        }
-        .Shield(f0, _) | .Defer(_, f0, _) -> {
-            loop item in f0 { body_each_stmt_child(tree, tree.stmts[item - tree.stmt_base], visit) }
-        }
-        .ScopeMember(f0, f1, _) -> {
-            body_each_scope_member_kind_child(tree, f0, visit)
-            loop item in f1 { body_each_stmt_child(tree, tree.stmts[item - tree.stmt_base], visit) }
-        }
-        .Transact(_, _, f3, _) -> {
-            loop item in f3 { body_each_stmt_child(tree, tree.stmts[item - tree.stmt_base], visit) }
-        }
-        .Break(_, _) | .Continue(_, _) -> {}
-    }
-}
-
-body_each_range_arm_child: fn(tree: BodyTree, value: BodyRangeArm, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
-    loop item in value.body { body_each_stmt_child(tree, tree.stmts[item - tree.stmt_base], visit) }
-}
-
-body_each_mixed_arm_child: fn(tree: BodyTree, value: BodyMixedArm, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
-    visit(value.condition)
-    loop item in value.body { body_each_stmt_child(tree, tree.stmts[item - tree.stmt_base], visit) }
-}
-
-body_each_context_guard_child: fn(_tree: BodyTree, value: BodyContextGuard, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
-    visit(value.value)
-}
-
-body_each_node_kind_child: fn(tree: BodyTree, value: NodeKind, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
-    if value == {
-        .StrLit(f0) -> {
-            loop item in f0 { body_each_str_part_child(tree, item, visit) }
-        }
-        .InlineBlock(f0) -> {
-            loop item in f0 { body_each_stmt_child(tree, tree.stmts[item - tree.stmt_base], visit) }
-        }
-        .Call(_, _, f2) -> {
-            loop item in f2 { body_each_call_arg_child(tree, item, visit) }
-        }
-        .IndirectCall(f0, _, f2, _) -> {
-            visit(f0)
-            loop item in f2 { body_each_call_arg_child(tree, item, visit) }
-        }
-        .MethodCall(f0, _, _, f3) -> {
-            visit(f0)
-            loop item in f3 { body_each_call_arg_child(tree, item, visit) }
-        }
-        .DistinctCtor(f0) -> { visit(f0) }
-        .DistinctConvert(_, f1, _, _, _) -> { visit(f1) }
-        .TraitBox(f0, _) -> { visit(f0) }
-        .UnitConvert(f0, _, _, f3, _, _, _, _) -> {
-            visit(f0)
-            if f3 == .Val(rounding) { visit(rounding.digits) }
-        }
-        .MathBuiltin(_, _, f2) -> {
-            loop item in f2 { visit(item) }
-        }
-        .PreciseBuiltin(_, _, f2) -> {
-            loop item in f2 { visit(item) }
-        }
-        .Print(f0) -> { visit(f0) }
-        .Drop(f0) -> { visit(f0) }
-        .Close(f0) -> { visit(f0) }
-        .Move(f0) -> { visit(f0) }
-        .RequireStop(f0, _, _) -> { body_each_require_kind_child(tree, f0, visit) }
-        .Binary(_, _, _, f3, f4) -> {
-            visit(f3)
-            visit(f4)
-        }
-        .CompareChain(f0, _, _) -> {
-            loop item in f0 { visit(item) }
-        }
-        .Unary(_, f1) -> { visit(f1) }
-        .StructLit(f0) -> {
-            loop item in f0 { body_each_struct_field_value_child(tree, item, visit) }
-        }
-        .Field(f0, _) -> { visit(f0) }
-        .Index(f0, f1, _, _, _, _) -> {
-            visit(f0)
-            visit(f1)
-        }
-        .Slice(f0, f1, f2, f3, _) -> {
-            visit(f0)
-            visit(f1)
-            visit(f2)
-            if f3 == .Val(inner) { visit(inner) }
-        }
-        .Range(f0, f1, _) -> {
-            visit(f0)
-            visit(f1)
-        }
-        .Tuple(f0) -> {
-            loop item in f0 { visit(item) }
-        }
-        .List(f0, _) -> {
-            loop item in f0 { visit(item) }
-        }
-        .Map(f0) -> {
-            loop item in f0 { body_each_map_entry_child(tree, item, visit) }
-        }
-        .EnumCtor(_, _, f2) -> { body_each_enum_payload_child(tree, f2, visit) }
-        .Try(f0, _, _) -> { visit(f0) }
-        .TryWithContext(f0, f1, _, _, _, _) -> {
-            visit(f0)
-            if f1 == .Val(inner) { visit(inner) }
-        }
-        .Lambda(f0) -> { body_each_lambda_child(tree, f0, visit) }
-        .Borrow(f0, _) -> { visit(f0) }
-        .RawAddressOf(f0) -> { body_each_place_child(tree, f0, visit) }
-        .Deref(f0) -> { visit(f0) }
-        .PtrFromAddr(f0, _) -> { visit(f0) }
-        .LayoutLiteral(f0) -> { visit(f0) }
-        .LayoutCompare(_, f1, f2) -> {
-            visit(f1)
-            visit(f2)
-        }
-        .SharedGuardValue(f0) -> { visit(f0) }
-        .SharedGuardMap(f0, _, _) -> { visit(f0) }
-        .SharedGuardSplit(f0, _, _, _) -> { visit(f0) }
-        .SharedGuardWait(f0, f1, f2) -> {
-            visit(f0)
-            visit(f1)
-            body_each_lambda_child(tree, f2, visit)
-        }
-        .ConditionNotify(f0, _) -> { visit(f0) }
-        .HostCall(f0) -> { body_each_host_call_child(tree, f0, visit) }
-        .AllocNew(_, f1) -> {
-            loop item in f1 { body_each_call_arg_child(tree, item, visit) }
-        }
-        .EnumLit(_, _, f2) -> { body_each_enum_payload_child(tree, f2, visit) }
-        .JSONLit(_, f1, _) -> {
-            if f1 == .Val(inner) { visit(inner) }
-        }
-        .ListLit(f0) -> {
-            loop item in f0 { visit(item) }
-        }
-        .ListSpread(f0) -> {
-            loop item in f0 { body_each_list_spread_part_child(tree, item, visit) }
-        }
-        .MapLit(f0) -> {
-            loop item in f0 { body_each_map_entry_child(tree, item, visit) }
-        }
-        .PoolSlot(f0, f1, _, _, _, _) -> {
-            visit(f0)
-            visit(f1)
-        }
-        .Clone(f0, _) -> { visit(f0) }
-        .ExplicitCopy(f0) -> { visit(f0) }
-        .MaterializeView(f0) -> { visit(f0) }
-        .StaticCall(_, _, _, _, f4) -> {
-            loop item in f4 { body_each_call_arg_child(tree, item, visit) }
-        }
-        .DecodeUnder(f0, f1) -> {
-            visit(f0)
-            visit(f1)
-        }
-        .BuiltinMethod(f0, _, f2) -> {
-            visit(f0)
-            loop item in f2 { visit(item) }
-        }
-        .IfExpr(f0, f1, f2, f3, f4) -> {
-            body_each_if_cond_child(tree, f0, visit)
-            loop item in f1 { body_each_stmt_child(tree, tree.stmts[item - tree.stmt_base], visit) }
-            visit(f2)
-            loop item in f3 { body_each_stmt_child(tree, tree.stmts[item - tree.stmt_base], visit) }
-            visit(f4)
-        }
-        .RawOf(f0) -> { visit(f0) }
-        .DistinctRaw(f0) -> { visit(f0) }
-        .Present(f0) -> { visit(f0) }
-        .Ok(f0) -> { visit(f0) }
-        .Err(f0) -> { visit(f0) }
-        .OrFallback(f0, f1, _) -> {
-            visit(f0)
-            body_each_or_fallback_child(tree, f1, visit)
-        }
-        .OptField(f0, _, _) -> { visit(f0) }
-        .OptMethodCall(f0, _, f2, _) -> {
-            visit(f0)
-            visit(f2)
-        }
-        .PatternMatches(f0, f1) -> {
-            visit(f0)
-            body_each_pattern_child(tree, f1, visit)
-        }
-        .OptionLift2(f0, f1, f2) -> {
-            visit(f0)
-            visit(f1)
-            visit(f2)
-        }
-        .ClosureMethod(f0, _, f2) -> {
-            visit(f0)
-            loop item in f2 { visit(item) }
-        }
-        .NumericMethod(f0, _) -> { visit(f0) }
-        .NumericBinaryMethod(f0, _, f2) -> {
-            visit(f0)
-            visit(f2)
-        }
-        .OverflowOpt(_, _, _, f3, f4) -> {
-            visit(f3)
-            visit(f4)
-        }
-        .HandleMethod(f0, _, f2) -> {
-            visit(f0)
-            loop item in f2 { visit(item) }
-        }
-        .CoreClosureCall(f0) -> { body_each_core_closure_kind_child(tree, f0, visit) }
-        .TaskGroupAll(f0) -> { visit(f0) }
-        .TaskGroupRace(f0) -> { visit(f0) }
-        .TaskGroupAny(f0) -> { visit(f0) }
-        .SelectRecv(f0, f1) -> {
-            visit(f0)
-            visit(f1)
-        }
-        .SelectAfter(f0, f1, f2) -> {
-            visit(f0)
-            visit(f1)
-            if f2 == .Val(inner) { visit(inner) }
-        }
-        .SelectWait(f0, _) -> { visit(f0) }
-        .FnValue(f0) -> { body_each_fn_value_kind_child(tree, f0, visit) }
-        .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .Local(_) | .Unit | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .InvariantViolation(_, _) | .Absent | .SelectStart | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> {}
-    }
-}
-
-body_each_expr_child: fn(tree: BodyTree, value: BodyNode, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
-    body_each_node_kind_child(tree, value.kind, visit)
-}
-
-body_each_struct_field_value_child: fn(_tree: BodyTree, value: BodyStructFieldValue, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
-    visit(value.value)
-}
-
-body_each_map_entry_child: fn(_tree: BodyTree, value: BodyMapEntry, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
-    visit(value.key)
-    visit(value.value)
-}
-
-body_each_list_spread_part_child: fn(_tree: BodyTree, value: BodyListSpreadPart, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
-    if value == {
-        .Element(f0) -> { visit(f0) }
-        .Spread(f0) -> { visit(f0) }
-    }
-}
-
-body_each_scope_member_kind_child: fn(_tree: BodyTree, value: BodyScopeMemberKind, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
-    if value == {
-        .Timeout(f0) -> { visit(f0) }
-        .Setup | .ExpectFail(_, _) | .Measure | .Skip -> {}
-    }
-}
-
-body_each_or_fallback_child: fn(_tree: BodyTree, value: BodyOrFallback, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
-    if value == {
-        .Value(f0) -> { visit(f0) }
-        .Return(f0) -> {
-            if f0 == .Val(inner) { visit(inner) }
-        }
-        .Panic(f0, _) -> { visit(f0) }
-        .Break | .Continue | .BreakLabel(_) | .ContinueLabel(_) -> {}
-    }
-}
-
-body_each_host_call_child: fn(_tree: BodyTree, value: BodyHostCall, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
-    if value == {
-        .Method(f0, _, f2) -> {
-            visit(f0)
-            loop item in f2 { visit(item) }
-        }
-        .OptionProbe(f0, _) -> { visit(f0) }
-        .TupleIndex(f0, _) -> { visit(f0) }
-        .YieldSend(f0) -> { visit(f0) }
-        .ComptimeInput(_, f1, _) -> { visit(f1) }
-        .DebugTrace(f0) -> { visit(f0) }
-        .ContextGet(_, f1, _) -> { visit(f1) }
-        .EffectCall(_, _, _, _, _, _, f6) -> {
-            loop item in f6 { visit(item.value) }
-        }
-        .SwitchSubjectValue | .NumericBounds(_, _) | .MemoStats(_, _) | .ContextRead(_) -> {}
-    }
-}
-
-body_each_core_closure_kind_child: fn(tree: BodyTree, value: BodyCoreClosureKind, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
-    if value == {
-        .Spawn(f0, _, _, f3) -> {
-            if f0 == .Val(inner) { visit(inner) }
-            body_each_lambda_child(tree, f3, visit)
-        }
-        .UIClickSlot(f0) -> { body_each_lambda_child(tree, f0, visit) }
-        .UIDropSlot(f0) -> { body_each_lambda_child(tree, f0, visit) }
-        .ReactiveDerived(f0) -> { body_each_lambda_child(tree, f0, visit) }
-        .ReactiveEffect(f0) -> { body_each_lambda_child(tree, f0, visit) }
-        .UIReactiveRender(f0) -> { body_each_lambda_child(tree, f0, visit) }
-    }
-}
-
-body_each_fn_value_kind_child: fn(tree: BodyTree, value: BodyFnValueKind, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
-    if value == {
-        .NamedFn(_, f1) -> {
-            if f1 == .Val(inner) { body_each_lambda_child(tree, inner, visit) }
-        }
-        .Call(f0, f1) -> {
-            visit(f0)
-            loop item in f1 { body_each_call_arg_child(tree, item, visit) }
-        }
-        .Send(f0) -> { visit(f0) }
-    }
-}
-
-body_each_require_kind_child: fn(_tree: BodyTree, value: BodyRequireKind, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
-    if value == {
-        .Require(f0, f1) -> {
-            visit(f0)
-            if f1 == .Val(inner) { visit(inner) }
-        }
-        .RequireEq(f0, f1, _) -> {
-            visit(f0)
-            visit(f1)
-        }
-        .Panic(f0) -> { visit(f0) }
-        .ZipLengthMismatch -> {}
-    }
-}
-
-body_each_lambda_child: fn(tree: BodyTree, value: BodyLambda, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
-    body_each_lambda_body_child(tree, value.executable, visit)
-}
-
-body_each_lambda_body_child: fn(tree: BodyTree, value: BodyLambdaBody, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
-    if value == {
-        .Expr(f0) -> { visit(f0) }
-        .Block(f0) -> {
-            loop item in f0 { body_each_stmt_child(tree, tree.stmts[item - tree.stmt_base], visit) }
-        }
-    }
-}
-
-body_each_place_child: fn(_tree: BodyTree, value: BodyPlace, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
-    if value == {
-        .Expr(f0) -> { visit(f0) }
-        .Local(_) -> {}
-    }
 }

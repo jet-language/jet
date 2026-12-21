@@ -91,23 +91,26 @@ SENTRY_MODE_READ_WRITE: I64{4}
 
 ^sentry_root: I64{0}
 
-// Nonzero under the hardened profile; read without the lock by every
-// synchronization hook, so a build without it pays one load and branch.
-^sentry_watch: I64{0}
+// The hardened bit already lives in the root. Do not publish a second,
+// unlocked copy when the entry selects a profile.
+sentry_watching: fn() -> Bool {
+    root: sentry_root
+    root != I64{0} && sync_load(wrapping(root + I64{8})) != I64{0}
+}
 
 #[Export(c), Startup(4, if_linked: [sentry_root])]
 priv jet_rt_sentry_init: fn() {
     if (sentry_root != I64{0}) {
         return
     }
-    alloc_check_own_enter()
-    root: jet_rt_alloc(SENTRY_ROOT_BYTES, I64{8})
-    alloc_check_own_leave()
-    #Raw("runtime-init runs before any other thread exists") { sentry_root = root }
-    thread_zero(sentry_root, SENTRY_ROOT_BYTES)
-    sync_store(wrapping(sentry_root + I64{24}), I64{1})
-    sync_store(wrapping(sentry_root + SENTRY_REVOKE_EPOCH), I64{1})
-    sync_store(wrapping(sentry_root + SENTRY_PRNG_STATE), I64{-7046029254386353131})
+    startup_claim(I64{0})
+    root: wrapping(alloc_root + STARTUP_SENTRY)
+    thread_zero(root, SENTRY_ROOT_BYTES)
+    sync_store(wrapping(root + I64{24}), I64{1})
+    sync_store(wrapping(root + SENTRY_REVOKE_EPOCH), I64{1})
+    sync_store(wrapping(root + SENTRY_PRNG_STATE), I64{-7046029254386353131})
+    sentry_root = root
+    startup_release()
 }
 
 // Publishes a new revocation epoch with a full atomic barrier so no thread's
@@ -386,21 +389,17 @@ priv sentry_tcb_cache_put: fn(base: I64, epoch: I64, begin: I64, limit: I64) {
     sync_store(wrapping(slot + I64{16}), limit)
 }
 
-// The leak witness (Alloc.jet alloc_check_witness_walk) hides sentry_root
-// while scanning writable segments so sentry's bookkeeping tables do not
-// keep leaked user allocations reachable.
+// During the quiescent segment scan suspend watching, as when no root
+// was installed. The root itself stays frozen: it points into the
+// allocator page, which is neither an image segment nor a live payload
+// the witness can traverse to reach Sentry's bookkeeping tables.
 sentry_witness_hide: fn() -> I64 {
-    saved: sentry_root
-    #Raw("the leak witness runs once every task has ended and puts sentry_root back right after the segment scan") {
-        sentry_root = I64{0}
-    }
-    saved
+    if (sentry_root == I64{0}) { return I64{0} }
+    sync_swap(wrapping(sentry_root + I64{8}), I64{0})
 }
 
 sentry_witness_restore: fn(saved: I64) {
-    #Raw("restores sentry_root taken by sentry_witness_hide") {
-        sentry_root = saved
-    }
+    if (saved != I64{0}) { sync_store(wrapping(sentry_root + I64{8}), saved) }
 }
 
 sentry_available: fn() -> Bool {
@@ -409,7 +408,6 @@ sentry_available: fn() -> Bool {
 
 #Export(c) jet_rt_sentry_set_hardened: fn(enabled: I64) {
     ^_: sync_swap(wrapping(sentry_root + I64{8}), enabled)
-    #Raw("the entry sets it before the program starts any task; every later access only reads it") { sentry_watch = enabled }
 }
 
 // A synchronization event the running task takes part in (a spawn, a task's
@@ -417,7 +415,7 @@ sentry_available: fn() -> Bool {
 // condition notified, an atomic operation) under the hardened profile: the
 // next event of the global order, and the task's newest.
 sentry_sync: fn() {
-    if (sentry_watch != I64{0}) { sentry_sync_as(sentry_actor()) }
+    if sentry_watching() { sentry_sync_as(sentry_actor()) }
 }
 
 #Export(c) jet_rt_sentry_sync: fn() { sentry_sync() }
@@ -738,7 +736,7 @@ sentry_register: fn(owner: I64, frame: I64, start: I64, bytes: I64) {
 // little memory for the shadow leaves the storage unwatched.
 #Export(c) jet_rt_sentry_register_raw: fn(start: I64, bytes: I64) {
     sentry_register(I64{0}, I64{0}, start, bytes)
-    if (sentry_watch == I64{0} || !sentry_available() || start == I64{0} || bytes <= I64{0}) {
+    if (!sentry_watching() || !sentry_available() || start == I64{0} || bytes <= I64{0}) {
         return
     }
     granules: wrapping(bytes + I64{7}) >> I64{3}
@@ -764,7 +762,7 @@ sentry_register: fn(owner: I64, frame: I64, start: I64, bytes: I64) {
 // Drops the shadow rows of storage that starts in `start ..< end`, which is
 // released or unmapped. Each shadow block is freed outside the lock.
 sentry_shadow_drop: fn(start: I64, end: I64) {
-    if (sentry_watch == I64{0}) {
+    if !sentry_watching() {
         return
     }
     loop {
@@ -794,7 +792,7 @@ sentry_shadow_drop: fn(start: I64, end: I64) {
 // in: a view made over raw storage (`mem.window`) and a foreign call's
 // pointer may write it where no raw access is seen.
 #Export(c) jet_rt_sentry_initialize: fn(start: I64, bytes: I64) {
-    if (sentry_watch == I64{0} || start == I64{0} || bytes <= I64{0}) {
+    if (!sentry_watching() || start == I64{0} || bytes <= I64{0}) {
         return
     }
     end: sentry_range_end(start, bytes)
@@ -938,7 +936,7 @@ sentry_shadow_mark: fn(row: I64, start: I64, end: I64) {
 // hardened profile, or with no memory for the ring, the block is released
 // at once.
 #Export(c) jet_rt_sentry_park: fn(pointer: I64, size: I64, align: I64) {
-    if (sentry_watch == I64{0} || pointer == I64{0}) {
+    if (!sentry_watching() || pointer == I64{0}) {
         jet_rt_free(pointer, size, align)
         return
     }
@@ -1243,7 +1241,7 @@ sentry_checked_fault: fn(fault: I64, start: I64, alignment: I64) -> I64 {
         sentry_stop(fault, start, alignment, I64{0}, false, rt_text_copy(operation, operation_len), site, site_file, site_file_len)
         return I64{0}
     }
-    if (sentry_watch == I64{0}) { return start }
+    if !sentry_watching() { return start }
     frame: sentry_current_frame()
     id: if (frame == I64{0}) { I64{0} } else { sync_load(frame) }
     actor: sentry_actor()
@@ -1263,7 +1261,7 @@ sentry_checked_fault: fn(fault: I64, start: I64, alignment: I64) -> I64 {
 // The statement at `depth` of the running frame ends: the lends this task
 // took in it, and in the statements inside it, end with it.
 #Export(c) jet_rt_sentry_lend_end: fn(depth: I64) {
-    if (sentry_watch == I64{0} || sync_load(wrapping(sentry_root + I64{136})) == I64{0}) {
+    if (!sentry_watching() || sync_load(wrapping(sentry_root + I64{136})) == I64{0}) {
         return
     }
     frame: sentry_current_frame()
@@ -1298,7 +1296,7 @@ sentry_checked_fault: fn(fault: I64, start: I64, alignment: I64) -> I64 {
 sentry_guard: fn(start: I64, bytes: I64, alignment: I64, strict: I64, mode: I64) -> I64 {
     ^fault: sentry_classify(start, bytes, alignment, strict)
     if (fault == I64{2} && mode == SENTRY_MODE_RELEASE && sentry_released_at(start)) { fault = I64{6} }
-    if (fault == I64{0} && sentry_watch != I64{0}) { fault = sentry_watch_access(start, bytes, mode) }
+    if (fault == I64{0} && sentry_watching()) { fault = sentry_watch_access(start, bytes, mode) }
     sentry_checked_fault(fault, start, alignment)
 }
 

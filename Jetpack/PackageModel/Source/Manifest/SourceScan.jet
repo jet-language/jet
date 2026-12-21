@@ -2,43 +2,175 @@
 // compiler-owned `build: fn` shape, and the in-project import graph that output
 // references follow. Paths are `/`-separated strings.
 use {
-    jet_foundation.[BLOCK_COMMENT_CLOSE, BLOCK_COMMENT_OPEN, COMMENT_PREFIX, NameTable, ast_name_text, name_table_compilation, Func, ImportDecl, ImportKind, Program, Type]
-    jetpack_foundation.[BUILD_ENTRY_FN, PACKAGE_FILE, TYPE_BUILD_CONTEXT]
-    jet_lexer.[lex]
-    jet_parser.[parse_lexed]
+    syntax_registry: jet_foundation.syntax_registry
+    syntax: jetpack_foundation.syntax
+    terminators: jet_lexer.terminators
+    entry: jet_parser.entry
+}
+use {
+    binder_tools
+    byte_text
+    foundation: jet_foundation.common
+    inline_package
+    names: jet_foundation.names
+    syntax_registry_mod: jetpack_foundation.syntax_registry
 }
 
-PKG_SCAN_LINE_COMMENT_FIRST: #run { Int{COMMENT_PREFIX.bytes()[0]} }
+PKG_SCAN_LINE_COMMENT_FIRST: #run { Int{syntax_registry.COMMENT_PREFIX.bytes()[0]} }
 
-PKG_SCAN_LINE_COMMENT_SECOND: #run { Int{COMMENT_PREFIX.bytes()[1]} }
+PKG_SCAN_LINE_COMMENT_SECOND: #run { Int{syntax_registry.COMMENT_PREFIX.bytes()[1]} }
 
-PKG_SCAN_BLOCK_OPEN_FIRST: #run { Int{BLOCK_COMMENT_OPEN.bytes()[0]} }
+PKG_SCAN_BLOCK_OPEN_FIRST: #run { Int{syntax_registry.BLOCK_COMMENT_OPEN.bytes()[0]} }
 
-PKG_SCAN_BLOCK_OPEN_SECOND: #run { Int{BLOCK_COMMENT_OPEN.bytes()[1]} }
+PKG_SCAN_BLOCK_OPEN_SECOND: #run { Int{syntax_registry.BLOCK_COMMENT_OPEN.bytes()[1]} }
 
-PKG_SCAN_BLOCK_CLOSE_FIRST: #run { Int{BLOCK_COMMENT_CLOSE.bytes()[0]} }
+PKG_SCAN_BLOCK_CLOSE_FIRST: #run { Int{syntax_registry.BLOCK_COMMENT_CLOSE.bytes()[0]} }
 
-PKG_SCAN_BLOCK_CLOSE_SECOND: #run { Int{BLOCK_COMMENT_CLOSE.bytes()[1]} }
+PKG_SCAN_BLOCK_CLOSE_SECOND: #run { Int{syntax_registry.BLOCK_COMMENT_CLOSE.bytes()[1]} }
 
 // One parsed package source file.
 ParsedSource: struct {
     path: String,
-    program: Program,
-    names: NameTable{name_table_compilation()},
+    program: foundation.Program,
+    names: names.NameTable{names.name_table_compilation()},
 }
 
+// `ImportDecl::import_alias`: the written alias, else the default derived
+// from the import kind.
+pkg_import_alias: fn(ast_names: names.NameTable, import: foundation.ImportDecl) -> String {
+    alias_text: names.ast_name_text(ast_names, import.alias)
+    if alias_text != "" { return alias_text }
+    if import.kind == {
+        .File(path, _) -> {
+            path_text: names.ast_name_text(ast_names, path)
+            path_text.cut_last("/")?.after ?? path_text
+        }
+        .Module(name, _) -> names.ast_name_text(ast_names, name)
+        .Unqualified(module_alias, _, _, _, _) -> names.ast_name_text(ast_names, module_alias)
+    }
+}
+
+pkg_import_is_unqualified: fn(import: foundation.ImportDecl) -> Bool {
+    if import.kind == {
+        .Unqualified(_, _, _, _, _) -> true
+        .File(_, _) | .Module(_, _) -> false
+    }
+}
+
+pkg_path_join: fn(base: String, tail: String) -> String {
+    if tail.starts_with("/") { return tail.copy() }
+    if base == "" { return tail.copy() }
+    if base.ends_with("/") { return "{base}{tail}" }
+    "{base}/{tail}"
+}
+
+// `path` normalized under `root`, refusing any `..` component or segment.
+pkg_normalize_safe_import_path: fn(root: String, path: String) -> String? {
+    base: shared5.pkg_normalize_discovery_path(root)
+    prefix: if base.ends_with("/") { base.copy() } else { "{base}/" }
+    if path != base && !path.starts_with(prefix) { return None }
+    relative: if path == base { "" } else { path.removeprefix(prefix) }
+    ^normalized: base
+    loop part in relative.split("/") {
+        if part == "" || part == "." { skip }
+        if part.contains("..") { return None }
+        normalized = pkg_path_join(normalized, part)
+    }
+    Val(normalized)
+}
+
+// Candidate files for one import: the base path, `<base>.jet` when it has no
+// `.jet` extension, and `<base>/module.jet`, sorted and deduplicated.
+pkg_import_target_paths: fn(ast_names: names.NameTable, root: String, importer: String, kind: foundation.ImportKind) -> [String] {
+    base: if kind == {
+        .File(path, _) -> pkg_path_join(shared5.pkg_path_parent(importer), names.ast_name_text(ast_names, path))
+        .Module(name, _) -> pkg_path_join(root, names.ast_name_text(ast_names, name).split(".").to_list().join("/"))
+        .Unqualified(_, _, _, _, _) -> {
+            return [String]{}
+        }
+    }
+    ^paths: [String]{base.copy()}
+    if !shared5.pkg_path_file_name(base).ends_with(".jet") {
+        paths.push("{pkg_path_without_extension(base)}.jet")
+    }
+    paths.push(pkg_path_join(base, "module.jet"))
+    ^out: [String]{}
+    loop path in shared4.pkg_manifest_sorted(paths) {
+        if !out.contains(path) { out.push(path) }
+    }
+    out
+}
+
+// `Path::with_extension`'s stem: the path without its final `.ext`.
+pkg_path_without_extension: fn(path: String) -> String {
+    name: shared5.pkg_path_file_name(path)
+    dot: name.cut_last(".") ?? return path
+    if dot.before == "" { return path.copy() }
+    stem: binder_tools.pkg_binder_slice(path, 0, path.bytes().len() - name.bytes().len())
+    "{stem}{dot.before}"
+}
+
+pkg_resolved_import_targets: fn(root: String, source: ParsedSource, kind: foundation.ImportKind, sources: [ParsedSource]) -> [String] {
+    ^out: [String]{}
+    loop candidate in pkg_import_target_paths(source.names, root, source.path, kind) {
+        safe: pkg_normalize_safe_import_path(root, candidate) ?? skip
+        loop other in sources {
+            if shared5.pkg_normalize_discovery_path(other.path) == safe {
+                out.push(other.path.copy())
+                break
+            }
+        }
+    }
+    out
+}
+
+pkg_find_parsed_source: fn(sources: [ParsedSource], path: String) -> ParsedSource? {
+    loop source in sources {
+        if source.path == path { return Val(source.copy()) }
+    }
+    None
+}
+
+// The byte width of the UTF-8 scalar at `at`.
+pkg_scalar_width: fn(raw: [U8], at: Int) -> Int {
+    lead: Int{raw[at]}
+    if {
+        lead >= 240 -> 4
+        lead >= 224 -> 3
+        lead >= 192 -> 2
+        else -> 1
+    }
+}
+
+// `Sema::is_build_entry`: `build: fn(b: Build)`.
+pkg_is_build_entry: fn(ast_names: names.NameTable, function: foundation.Func) -> Bool {
+    names.ast_name_text(ast_names, function.name) == syntax.BUILD_ENTRY_FN && function.params.len() == 1 && function.params[0].ty == foundation.Type.Named{name: syntax_registry_mod.TYPE_BUILD_CONTEXT}
+}
+
+pkg_source_line_at: fn(source: String, offset: Int) -> Int {
+    raw: source.bytes()
+    ^count: 1
+    loop index in 0..<offset {
+        if index < raw.len() && (Int{raw[index]}) == 10 { count += 1 }
+    }
+    count
+}
+
+shared4: module {}
+
+shared5: module {
 // Parse every checked source file with the compiler front end (inline
 // package carriers masked); None when any file fails to read, lex, or parse.
 // A listing's `package.jet` is the manifest, not a source, and is skipped.
 pkg_parse_sources: fn(source_files: [CheckedFile]) -> [ParsedSource]? {
     ^out: [ParsedSource]{}
     loop file in source_files {
-        if pkg_path_file_name(file.relative) == PACKAGE_FILE { skip }
+        if pkg_path_file_name(file.relative) == syntax_registry_mod.PACKAGE_FILE { skip }
         text: file.text() !! return None
-        masked: pkg_mask_inline_package_source(text) !! return None
-        lexed: lex(masked.source.bytes())
+        masked: inline_package.pkg_mask_inline_package_source(text) !! return None
+        lexed: terminators.lex(masked.source.bytes())
         if lexed.diagnostics.len() > 0 { return None }
-        parsed: parse_lexed(lexed)
+        parsed: entry.parse_lexed(lexed)
         if parsed.diagnostics.len() > 0 { return None }
         out.push(ParsedSource{path: file.path.copy(), program: parsed.program.copy(), names: parsed.names.copy()})
     }
@@ -46,38 +178,16 @@ pkg_parse_sources: fn(source_files: [CheckedFile]) -> [ParsedSource]? {
 }
 
 // The one top-level function named `wanted`, or None when absent or repeated.
-pkg_unique_top_level_function: fn(ast_names: NameTable, program: Program, wanted: String) -> Func? {
-    ^found: Func?{None}
+pkg_unique_top_level_function: fn(ast_names: names.NameTable, program: foundation.Program, wanted: String) -> foundation.Func? {
+    ^found: foundation.Func?{None}
     loop item in program.items {
         if item == .Func(function) {
-            if ast_name_text(ast_names, function.name) != wanted { skip }
+            if names.ast_name_text(ast_names, function.name) != wanted { skip }
             if found != None { return None }
             found = Val(function.copy())
         }
     }
     found
-}
-
-// `ImportDecl::import_alias`: the written alias, else the default derived
-// from the import kind.
-pkg_import_alias: fn(ast_names: NameTable, import: ImportDecl) -> String {
-    alias_text: ast_name_text(ast_names, import.alias)
-    if alias_text != "" { return alias_text }
-    if import.kind == {
-        .File(path, _) -> {
-            path_text: ast_name_text(ast_names, path)
-            path_text.cut_last("/")?.after ?? path_text
-        }
-        .Module(name, _) -> ast_name_text(ast_names, name)
-        .Unqualified(module_alias, _, _, _, _) -> ast_name_text(ast_names, module_alias)
-    }
-}
-
-pkg_import_is_unqualified: fn(import: ImportDecl) -> Bool {
-    if import.kind == {
-        .Unqualified(_, _, _, _, _) -> true
-        .File(_, _) | .Module(_, _) -> false
-    }
 }
 
 // The parent directory of a `/` path (`Path::parent`), "" for a bare name.
@@ -90,13 +200,6 @@ pkg_path_parent: fn(path: String) -> String {
 pkg_path_file_name: fn(path: String) -> String {
     parts: path.cut_last("/") ?? return path
     parts.after.copy()
-}
-
-pkg_path_join: fn(base: String, tail: String) -> String {
-    if tail.starts_with("/") { return tail.copy() }
-    if base == "" { return tail.copy() }
-    if base.ends_with("/") { return "{base}{tail}" }
-    "{base}/{tail}"
 }
 
 // Lexical normalization: drop `.`, resolve `..` by popping.
@@ -117,66 +220,6 @@ pkg_normalize_discovery_path: fn(path: String) -> String {
     joined: parts.join("/")
     if absolute { return "/{joined}" }
     joined
-}
-
-// `path` normalized under `root`, refusing any `..` component or segment.
-pkg_normalize_safe_import_path: fn(root: String, path: String) -> String? {
-    base: pkg_normalize_discovery_path(root)
-    prefix: if base.ends_with("/") { base.copy() } else { "{base}/" }
-    if path != base && !path.starts_with(prefix) { return None }
-    relative: if path == base { "" } else { path.removeprefix(prefix) }
-    ^normalized: base
-    loop part in relative.split("/") {
-        if part == "" || part == "." { skip }
-        if part.contains("..") { return None }
-        normalized = pkg_path_join(normalized, part)
-    }
-    Val(normalized)
-}
-
-// Candidate files for one import: the base path, `<base>.jet` when it has no
-// `.jet` extension, and `<base>/module.jet`, sorted and deduplicated.
-pkg_import_target_paths: fn(ast_names: NameTable, root: String, importer: String, kind: ImportKind) -> [String] {
-    base: if kind == {
-        .File(path, _) -> pkg_path_join(pkg_path_parent(importer), ast_name_text(ast_names, path))
-        .Module(name, _) -> pkg_path_join(root, ast_name_text(ast_names, name).split(".").to_list().join("/"))
-        .Unqualified(_, _, _, _, _) -> {
-            return [String]{}
-        }
-    }
-    ^paths: [String]{base.copy()}
-    if !pkg_path_file_name(base).ends_with(".jet") {
-        paths.push("{pkg_path_without_extension(base)}.jet")
-    }
-    paths.push(pkg_path_join(base, "module.jet"))
-    ^out: [String]{}
-    loop path in pkg_manifest_sorted(paths) {
-        if !out.contains(path) { out.push(path) }
-    }
-    out
-}
-
-// `Path::with_extension`'s stem: the path without its final `.ext`.
-pkg_path_without_extension: fn(path: String) -> String {
-    name: pkg_path_file_name(path)
-    dot: name.cut_last(".") ?? return path
-    if dot.before == "" { return path.copy() }
-    stem: pkg_binder_slice(path, 0, path.bytes().len() - name.bytes().len())
-    "{stem}{dot.before}"
-}
-
-pkg_resolved_import_targets: fn(root: String, source: ParsedSource, kind: ImportKind, sources: [ParsedSource]) -> [String] {
-    ^out: [String]{}
-    loop candidate in pkg_import_target_paths(source.names, root, source.path, kind) {
-        safe: pkg_normalize_safe_import_path(root, candidate) ?? skip
-        loop other in sources {
-            if pkg_normalize_discovery_path(other.path) == safe {
-                out.push(other.path.copy())
-                break
-            }
-        }
-    }
-    out
 }
 
 // Every import target whose alias is `wanted`, following the in-project
@@ -205,17 +248,10 @@ pkg_reachable_import_module_targets: fn(root: String, wanted: String, sources: [
         }
     }
     ^out: [String]{}
-    loop target in pkg_manifest_sorted(targets) {
+    loop target in shared4.pkg_manifest_sorted(targets) {
         if !out.contains(target) { out.push(target) }
     }
     out
-}
-
-pkg_find_parsed_source: fn(sources: [ParsedSource], path: String) -> ParsedSource? {
-    loop source in sources {
-        if source.path == path { return Val(source.copy()) }
-    }
-    None
 }
 
 // Every file transitively imported by `source`, normalized and sorted.
@@ -241,7 +277,7 @@ pkg_imported_source_paths: fn(root: String, source: ParsedSource, sources: [Pars
             }
         }
     }
-    pkg_manifest_sorted(imported)
+    shared4.pkg_manifest_sorted(imported)
 }
 
 // 1-based lines of every top-level `<wanted>: fn`, skipping strings and
@@ -309,7 +345,7 @@ pkg_top_level_function_lines: fn(source: String, wanted: String) -> [Int] {
             skip
         }
         if code == 123 { depth += 1 } else if code == 125 { depth -= 1 }
-        if pkg_bytes_is_word(code) {
+        if byte_text.pkg_bytes_is_word(code) {
             if token_start < 0 {
                 token_start = current
                 token_line = line
@@ -317,7 +353,7 @@ pkg_top_level_function_lines: fn(source: String, wanted: String) -> [Int] {
             skip
         }
         if token_start >= 0 {
-            token: pkg_bytes_text(raw, token_start, current)
+            token: byte_text.pkg_bytes_text(raw, token_start, current)
             if depth == 0 && candidate && colon_seen && token == "fn" {
                 matches.push(candidate_line)
             }
@@ -335,31 +371,15 @@ pkg_top_level_function_lines: fn(source: String, wanted: String) -> [Int] {
     matches
 }
 
-// The byte width of the UTF-8 scalar at `at`.
-pkg_scalar_width: fn(raw: [U8], at: Int) -> Int {
-    lead: Int{raw[at]}
-    if {
-        lead >= 240 -> 4
-        lead >= 224 -> 3
-        lead >= 192 -> 2
-        else -> 1
-    }
-}
-
-// `Sema::is_build_entry`: `build: fn(b: Build)`.
-pkg_is_build_entry: fn(ast_names: NameTable, function: Func) -> Bool {
-    ast_name_text(ast_names, function.name) == BUILD_ENTRY_FN && function.params.len() == 1 && function.params[0].ty == Type.Named{name: TYPE_BUILD_CONTEXT}
-}
-
 // Narrow structural `build` candidates to the compiler-owned build-entry shape;
 // None when the source does not lex (the Driver reports it). The check-mode
 // parse keeps its recovered program even with parser diagnostics.
 pkg_real_build_entry_lines: fn(source: String, candidates: [Int]) -> [Int]? {
-    masked: pkg_mask_inline_package_source(source) !! return None
+    masked: inline_package.pkg_mask_inline_package_source(source) !! return None
     text: masked.source
-    lexed: lex(text.bytes())
+    lexed: terminators.lex(text.bytes())
     if lexed.diagnostics.len() > 0 { return None }
-    parsed: parse_lexed(lexed)
+    parsed: entry.parse_lexed(lexed)
     ^real: [Int]{}
     loop item in parsed.program.items {
         if item == .Func(function) {
@@ -374,12 +394,4 @@ pkg_real_build_entry_lines: fn(source: String, candidates: [Int]) -> [Int]? {
     }
     Val(out)
 }
-
-pkg_source_line_at: fn(source: String, offset: Int) -> Int {
-    raw: source.bytes()
-    ^count: 1
-    loop index in 0..<offset {
-        if index < raw.len() && (Int{raw[index]}) == 10 { count += 1 }
-    }
-    count
 }

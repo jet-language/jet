@@ -5,17 +5,19 @@
 // like a count is never enough evidence to remove an argument or claim a
 // borrowed view.
 
+use bridge_identity
+
 // The requested generated surface. `Automatic` is a checked facade; `Native`
 // retains the foreign declaration's arity while keeping boundary checks.
 BindingShape: enum {
     Automatic,
     Native,
 
-    parse: fn(value: String) -> BindingShape BindingPlanError! {
+    parse: fn(value: String) -> BindingShape PlanError! {
         if value == {
             "automatic" | "auto" -> Ok(BindingShape.Automatic)
             "native" -> Ok(BindingShape.Native)
-            else -> Err(BindingPlanError.InvalidInput("unknown binding shape `{value}`; use `automatic` or `native`"))
+            else -> Err(PlanError.InvalidInput("unknown binding shape `{value}`; use `automatic` or `native`"))
         }
     }
 
@@ -32,11 +34,11 @@ BindingPolicy: enum {
     Automatic,
     Frozen,
 
-    parse: fn(value: String) -> BindingPolicy BindingPlanError! {
+    parse: fn(value: String) -> BindingPolicy PlanError! {
         if value == {
             "automatic" | "auto" -> Ok(BindingPolicy.Automatic)
             "frozen" -> Ok(BindingPolicy.Frozen)
-            else -> Err(BindingPlanError.InvalidInput("unknown binding policy `{value}`; use `automatic` or `frozen`"))
+            else -> Err(PlanError.InvalidInput("unknown binding policy `{value}`; use `automatic` or `frozen`"))
         }
     }
 
@@ -122,12 +124,12 @@ PointerCountFact: struct {
         }
     }
 
-    validate_names: fn(self) BindingPlanError! {
+    validate_names: fn(self) PlanError! {
         if self.pointer_parameter.trim() == "" || self.count_parameter.trim() == "" {
-            return Err(BindingPlanError.InvalidInput("pointer/count evidence needs both parameter names"))
+            return Err(PlanError.InvalidInput("pointer/count evidence needs both parameter names"))
         }
         if self.pointer_parameter == self.count_parameter {
-            return Err(BindingPlanError.InvalidInput("pointer/count evidence names the same parameter twice"))
+            return Err(PlanError.InvalidInput("pointer/count evidence names the same parameter twice"))
         }
     }
 }
@@ -207,7 +209,7 @@ BindingInputs: struct {
         out
     }
 
-    validate: fn(self) BindingPlanError! {
+    validate: fn(self) PlanError! {
         fields: [{name: String, value: String}]{
             {name: "target", value: self.target.copy()},
             {name: "generator", value: self.generator.copy()},
@@ -215,13 +217,13 @@ BindingInputs: struct {
         }
         loop field in fields {
             if field.value.trim() == "" {
-                return Err(BindingPlanError.InvalidInput("binding input `{field.name}` is empty"))
+                return Err(PlanError.InvalidInput("binding input `{field.name}` is empty"))
             }
         }
     }
 
     digest: fn(self) -> String {
-        ^identity: ForeignIdentityBuilder.new(FOREIGN_BOUNDARY_SCHEMA)
+        ^identity: bridge_identity.ForeignIdentityBuilder.new(bridge_identity.FOREIGN_BOUNDARY_SCHEMA)
         identity.field("target", self.target.bytes())
         identity.field("generator", self.generator.bytes())
         identity.field("artifact", self.artifact.bytes())
@@ -257,14 +259,14 @@ BindingPlan: struct {
     // automatic adaptation requires a complete artifact identity and
     // guarantee-level evidence for the affected obligations. Unknown evidence
     // produces one actionable refusal instead of a best-effort projection.
-    resolve: fn(contract: ForeignBoundaryContract, operation: BindingOperation, inputs: BindingInputs, shape: BindingShape) -> BindingPlan BindingPlanError! {
+    resolve: fn(contract: shared7.ForeignBoundaryContract, operation: BindingOperation, inputs: BindingInputs, shape: BindingShape) -> BindingPlan PlanError! {
         if contract.validate() == {
-            .Err(error) -> return Err(BindingPlanError.Contract(error.message.copy()))
+            .Err(error) -> return Err(PlanError.Contract(error.message.copy()))
             .Ok(_) -> {}
         }
         inputs.validate()!
         if operation.name.trim() == "" {
-            return Err(BindingPlanError.InvalidInput("binding operation needs a name"))
+            return Err(PlanError.InvalidInput("binding operation needs a name"))
         }
         if operation.pointer_count == {
             .Val(pointer_count) -> { pointer_count.validate_names()! }
@@ -290,7 +292,7 @@ BindingPlan: struct {
                 .Automatic -> contract.permits_guarantee(obligation)
             }
             if !admitted {
-                return Err(BindingPlanError.Refused(BindingRefusal.missing(operation.name, obligation)))
+                return Err(PlanError.Refused(BindingRefusal.missing(operation.name, obligation)))
             }
         }
         if operation.pointer_count == {
@@ -298,7 +300,7 @@ BindingPlan: struct {
                 width: pointer_count.native_width_bits
                 if width == 0 || width > 64 || width % 8 != 0 {
                     return Err(
-                        BindingPlanError.Refused(
+                        PlanError.Refused(
                             BindingRefusal{
                                 operation: operation.name.copy(),
                                 obligation: "width",
@@ -310,7 +312,7 @@ BindingPlan: struct {
                 if shape == BindingShape.Automatic {
                     if !pointer_count.unit.known() || pointer_count.meaning == CountMeaning.Unknown {
                         return Err(
-                            BindingPlanError.Refused(
+                            PlanError.Refused(
                                 BindingRefusal{
                                     operation: operation.name.copy(),
                                     obligation: "count-unit",
@@ -321,7 +323,7 @@ BindingPlan: struct {
                     }
                     if pointer_count.retention != PointerRetention.BorrowedForCall {
                         return Err(
-                            BindingPlanError.Refused(
+                            PlanError.Refused(
                                 BindingRefusal{
                                     operation: operation.name.copy(),
                                     obligation: "lifetime",
@@ -367,12 +369,12 @@ BindingPlan: struct {
 
     // The native count for a view: the requested prefix, or the whole view.
     // It must fit both the view and the pinned native width; nothing narrows.
-    checked_count: fn(self, view_len: Int, requested: Int?) -> Int BindingPlanError! {
-        pointer_count: self.operation.pointer_count ?? return Err(BindingPlanError.InvalidInput("checked count requested for an operation without pointer/count evidence"))
+    checked_count: fn(self, view_len: Int, requested: Int?) -> Int PlanError! {
+        pointer_count: self.operation.pointer_count ?? return Err(PlanError.InvalidInput("checked count requested for an operation without pointer/count evidence"))
         count: requested.copy() ?? view_len
         if count < 0 || count > view_len {
             return Err(
-                BindingPlanError.Refused(
+                PlanError.Refused(
                     BindingRefusal{
                         operation: self.operation.name.copy(),
                         obligation: "extent",
@@ -384,7 +386,7 @@ BindingPlan: struct {
         // A width of 63 or 64 bits holds every non-negative Int.
         if pointer_count.native_width_bits < 63 && count > (1 << pointer_count.native_width_bits) - 1 {
             return Err(
-                BindingPlanError.Refused(
+                PlanError.Refused(
                     BindingRefusal{
                         operation: self.operation.name.copy(),
                         obligation: "width",
@@ -451,11 +453,11 @@ BindingPlan: struct {
         }.join("")
     }
 
-    frozen_drift: fn(self, recorded_digest: String) BindingPlanError! {
+    frozen_drift: fn(self, recorded_digest: String) PlanError! {
         if self.digest == recorded_digest {
             return
         }
-        return Err(BindingPlanError.FrozenDrift{recorded: recorded_digest.copy(), candidate: self.digest.copy()})
+        return Err(PlanError.FrozenDrift{recorded: recorded_digest.copy(), candidate: self.digest.copy()})
     }
 }
 
@@ -481,7 +483,7 @@ BindingRefusal: struct {
 
 // Errors from plan resolution, extent checks, and frozen-plan checks.
 #Error
-BindingPlanError: enum {
+PlanError: enum {
     InvalidInput(String),
     Contract(String),
     Refused(BindingRefusal),
@@ -498,12 +500,12 @@ BindingPlanError: enum {
 }
 
 // Resolve a plan without making callers spell the plan type.
-pkg_resolve_plan: fn(contract: ForeignBoundaryContract, operation: BindingOperation, inputs: BindingInputs, shape: BindingShape) -> BindingPlan BindingPlanError! {
+pkg_resolve_plan: fn(contract: shared7.ForeignBoundaryContract, operation: BindingOperation, inputs: BindingInputs, shape: BindingShape) -> BindingPlan PlanError! {
     BindingPlan.resolve(contract, operation, inputs, shape)!
 }
 
 // Native plans need a recorded, non-unknown evidence row for the obligation.
-pkg_plan_obligation_known: fn(contract: ForeignBoundaryContract, obligation: String) -> Bool {
+pkg_plan_obligation_known: fn(contract: shared7.ForeignBoundaryContract, obligation: String) -> Bool {
     row: contract.obligation(obligation) ?? return false
     !row.basis.is_unknown()
 }
@@ -525,7 +527,7 @@ pkg_plan_sorted_strings: fn(values: [String]) -> [String] {
 }
 
 pkg_plan_digest: fn(operation: BindingOperation, library: String, shape: BindingShape, boundary_digest: String, input_digest: String, checked_obligations: [String], semantics: PlanSemantics) -> String {
-    ^identity: ForeignIdentityBuilder.new(FOREIGN_BOUNDARY_SCHEMA)
+    ^identity: bridge_identity.ForeignIdentityBuilder.new(bridge_identity.FOREIGN_BOUNDARY_SCHEMA)
     identity.field("library", library.bytes())
     identity.field("operation", operation.name.bytes())
     identity.field("native-signature", operation.native_signature.bytes())
@@ -553,3 +555,5 @@ pkg_plan_digest: fn(operation: BindingOperation, library: String, shape: Binding
     }
     identity.finish()
 }
+
+shared7: module {}

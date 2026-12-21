@@ -1,33 +1,171 @@
 // Runtime-root purity: check_pure_program_root e3401, adapted to checked flat
 // bodies and the canonical effect facts. No source-text name resolution
 // participates in this check.
-use jet_foundation.[
-    DeclTable,
-    decl_table_key,
-    Diagnostic,
-    FnBody,
-    Span,
-    SymbolTable,
-    body_each_expr_child,
-    body_each_stmt_child,
-    body_node,
-    diagnostic_with_rights,
-    name_text_hash,
-    symbol_find,
-    symbol_is_local,
-    symbol_is_none,
-    symbol_key,
-]
+use body: jet_foundation.body
+use {
+    diagnostic_mod: jet_foundation.diagnostic
+    foundation: jet_foundation.common
+    names_mod: jet_foundation.names
+    types: jet_foundation.types
+}
 
 // Where a function of the walk is: its module and its row there. The walk's
 // call index keys each function by its key (`node_by_key`), whose node is
 // the function's row in the walk's `places`.
-SemaPureRootPosition: struct {
+Position: struct {
     module_index: Int,
     function_index: Int,
 }
 
-sema_pure_root_diagnostic: fn(root: String, call: ^^String, path: ^[String], span: Span) -> Diagnostic {
+// Whether a row in `names` makes a call impure for the walk. `State` and
+// `Context` need no grant: a pure (`-[]>`) function's reach of them is the
+// row check's E0740 (`shallow`), and `jet eval --pure` runs its root under
+// the probe ceiling `State.Read, Context.Read`.
+impure2: fn(names: [String], shallow: Bool) -> Bool {
+    if shallow { return shared3.effect_uncovered(names, [String]{"State", "Context"}).len() > 0 }
+    shared3.effect_uncovered(names, shared3.CEILING).len() > 0
+}
+
+// `module_index` is the module of `owner`, whose call facts the walk reads.
+expr5: fn(root: String, modules: [shared3.GraphModuleResult], decls: types.DeclTable, symbols: types.SymbolTable, places: [Position], calls: shared3.EffectCallIndex, owner: foundation.FnBody, module_index: Int, expression: Int, shallow: Bool, visited: ^[Bool], path: ^[String]) -> foundation.Diagnostic? {
+    node: foundation.node2(owner.tree, expression)
+    if node.kind == .HostCall(host) && host == .DebugTrace(_) {
+        return None
+    }
+    pure_builtin: if node.kind == .BuiltinMethod(_, op, _) { !shared3.effect_builtin_may_have_effect(op) } else { false }
+    if !pure_builtin && shared3.effect_is_call(node.kind) {
+        // The call fact is read in place from its module (the call index
+        // keeps positions in the same order as `call_facts`).
+        fact: shared3.effect_find_fact(calls, modules[module_index].call_facts, shared3.effect_caller_slot(calls, module_index, owner.key), node.span)
+        ^callee_at_opt: Int?{None}
+        ^has_fact_callee: false
+        if fact == .Val(at) {
+            if modules[module_index].call_facts[at].callee == .Val(callee) {
+                if !types.symbol_is_none(callee) {
+                    has_fact_callee = true
+                    if !types.symbol_is_local(callee) {
+                        callee_at_opt = shared3.effect_node_index_symbol(calls.node_by_key, callee)
+                    } else {
+                        callee_at_opt = shared3.effect_node_index(calls.node_by_key, types.symbol_key(symbols, owner.tree.symbols, callee))
+                    }
+                }
+            }
+        }
+        if !has_fact_callee && node.kind == .Call(callee, _, _) {
+            callee_at_opt = shared3.effect_node_index(calls.node_by_key, types.decl_table_key(decls, symbols, callee))
+        }
+        if callee_at_opt == .Val(callee_at) {
+            position: places[callee_at]
+            callee_body: modules[position.module_index].functions[position.function_index]
+            if !shallow {
+                found: function5(root, modules, decls, symbols, places, calls, callee_body, callee_at, true, shallow, ^visited, ^path)
+                if found != None { return found }
+            } else {
+                // A callee outside the checked modules (a Core body or
+                // method) has no stamped row; its call fact carries its
+                // declared one.
+                ^impure: impure2(callee_body.effects.solved, shallow)
+                if !impure && fact == .Val(at) {
+                    if modules[module_index].call_facts[at].facts.effect_bound == .Val(row) {
+                        names: [loop entry in row { entry.name.copy() }]
+                        impure = impure2(names, shallow)
+                    }
+                }
+                call: if node.kind == {
+                    .Call(_, _, _) -> shared3.effect_decl_label(calls.node_by_key.keys[callee_at])
+                    .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Local(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> shared3.effect_node_call_api(decls, symbols, node.kind)
+                }
+                if impure { return Val(shared3.diagnostic4(root, call, ^path, node.span)) }
+            }
+        } else {
+            ^denied: false
+            if fact == .Val(at) {
+                if modules[module_index].call_facts[at].facts.effect_bound == .Val(row) {
+                    names: [loop entry in row { entry.name.copy() }]
+                    denied = impure2(names, shallow)
+                } else {
+                    // A written lambda's call is its body, walked where the
+                    // lambda is written; a pass-through callback or trait-value
+                    // call inside a helper whose own solved row is pure has its
+                    // concrete effects charged to its caller.
+                    pass_pure: (node.kind == .IndirectCall(_, _, _, _) || node.kind == .MethodCall(_, _, _, _)) && !impure2(owner.effects.solved, shallow)
+                    denied = !shared3.effect_is_compiler_intrinsic(node.kind) && !shared3.effect_local_lambda_call(owner.tree, node.kind) && !pass_pure
+                }
+            } else {
+                // Use the source witnesses already published by the one effect
+                // solver, rather than maintaining another builtin-effect list.
+                loop witness in owner.effects.direct_spans {
+                    if shared3.effect_span_contains(node.span, witness.span) && impure2([String]{witness.name.copy()}, shallow) {
+                        denied = true
+                        break
+                    }
+                }
+            }
+            if denied {
+                call: if node.kind == {
+                    .Print(_) -> "print"
+                    .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Local(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> shared3.effect_node_call_api(decls, symbols, node.kind)
+                }
+                return Val(shared3.diagnostic4(root, call, ^path, node.span))
+            }
+        }
+    }
+    ^found: foundation.Diagnostic?{None}
+    ^walk_children_131: [Int]{}
+    body.each_expr_child(owner.tree, node, fn(^walk_children_131, child: Int) { walk_children_131.push(child) })
+    loop child in walk_children_131 { visit4(root, modules, decls, symbols, places, calls, owner, module_index, child, shallow, ^visited, ^path, ^found) }
+    found
+}
+
+// One child of a pure-root walk; stops descending once a diagnostic is found.
+// The visitor closures stay expression-bodied: they only re-borrow the walk's
+// write parameters, the shape every other body child visitor uses.
+visit4: fn(root: String, modules: [shared3.GraphModuleResult], decls: types.DeclTable, symbols: types.SymbolTable, places: [Position], calls: shared3.EffectCallIndex, owner: foundation.FnBody, module_index: Int, child: Int, shallow: Bool, visited: ^[Bool], path: ^[String], found: ^foundation.Diagnostic?) {
+    if found == None {
+        found = expr5(root, modules, decls, symbols, places, calls, owner, module_index, child, shallow, ^visited, ^path)
+    }
+}
+
+// The first diagnostic under one statement of a pure root's body. Its own
+// function, not a walk inline in sema_pure_root_function's loop, so the
+// visitor closure's write captures (`visited`, `path`) end with this call: the
+// next iteration's closure and the `path.pop()` after the loop are not
+// rejected (E0499), because the walk is the last use of those parameters.
+statement2: fn(root: String, modules: [shared3.GraphModuleResult], decls: types.DeclTable, symbols: types.SymbolTable, places: [Position], calls: shared3.EffectCallIndex, function: foundation.FnBody, module_index: Int, statement: Int, shallow: Bool, visited: ^[Bool], path: ^[String]) -> foundation.Diagnostic? {
+    ^found: foundation.Diagnostic?{None}
+    ^walk_children_151: [Int]{}
+    body.each_stmt_child(function.tree, body.stmt_at(function.tree, statement), fn(^walk_children_151, child: Int) { walk_children_151.push(child) })
+    loop expression in walk_children_151 { visit4(root, modules, decls, symbols, places, calls, function, module_index, expression, shallow, ^visited, ^path, ^found) }
+    found
+}
+
+// `at` is the function's row in `places`, which `visited` marks once the
+// walk enters it. Only the root is not `nested`: every other function is
+// entered from a call in a walked body.
+function5: fn(root: String, modules: [shared3.GraphModuleResult], decls: types.DeclTable, symbols: types.SymbolTable, places: [Position], calls: shared3.EffectCallIndex, function: foundation.FnBody, at: Int, nested: Bool, shallow: Bool, visited: ^[Bool], path: ^[String]) -> foundation.Diagnostic? {
+    if visited[at] { return None }
+    visited[at] = true
+    if nested { path.push(function.name.copy()) }
+    loop statement in function.body {
+        found: statement2(root, modules, decls, symbols, places, calls, function, places[at].module_index, statement, shallow, ^visited, ^path)
+        if found != None { return found }
+    }
+    if nested { _: path.pop() }
+    None
+}
+
+// `decls` is the run's declaration table, which direct callees name, and
+// `symbols` its symbol table, which call facts name. A runtime root follows
+// its whole call chain.
+check_pure_program_root: fn(entry_key: String, modules: [shared3.GraphModuleResult], decls: types.DeclTable, symbols: types.SymbolTable) -> [foundation.Diagnostic] {
+    if shared3.find2(entry_key, modules, decls, symbols, false) == .Val(diagnostic) {
+        return [foundation.Diagnostic]{diagnostic}
+    }
+    [foundation.Diagnostic]{}
+}
+
+shared3: module {
+diagnostic4: fn(root: String, call: ^^String, path: ^[String], span: foundation.Span) -> foundation.Diagnostic {
     what: "`{root}` calls the impure function `{call}`"
     why: if path.len() == 0 { "`{call}` is impure, but `{root}` declares `-[]>`" } else { "{path.join(" → ")} calls `{call}`, which is impure — the whole call chain must be pure inside `{root}`" }
     fix: if path.len() == 0 { "remove the call from `{root}`, or drop the `-[]>` bound from `{root}` so its effects are inferred" } else { "remove the call to `{call}`, or drop the `-[]>` bound from `{root}` so its effects are inferred" }
@@ -39,162 +177,15 @@ sema_pure_root_diagnostic: fn(root: String, call: ^^String, path: ^[String], spa
         if chain[chain.len() - 1] != component { chain.push(component) }
     }
     if chain[chain.len() - 1] != call { chain.push(call) }
-    diagnostic_with_rights(sema_error("E3401", span, what, why, fix), "pure", chain, [String]{}, None)
-}
-
-// Whether a row in `names` makes a call impure for the walk. `State` and
-// `Context` need no grant: a pure (`-[]>`) function's reach of them is the
-// row check's E0740 (`shallow`), and `jet eval --pure` runs its root under
-// the probe ceiling `State.Read, Context.Read`.
-sema_pure_root_impure: fn(names: [String], shallow: Bool) -> Bool {
-    if shallow { return sema_effect_uncovered(names, [String]{"State", "Context"}).len() > 0 }
-    sema_effect_uncovered(names, SEMA_EVAL_PROBE_CEILING).len() > 0
-}
-
-// `module_index` is the module of `owner`, whose call facts the walk reads.
-sema_pure_root_expr: fn(root: String, modules: [SemaGraphModuleResult], decls: DeclTable, symbols: SymbolTable, places: [SemaPureRootPosition], calls: SemaEffectCallIndex, owner: FnBody, module_index: Int, expression: Int, shallow: Bool, visited: ^[Bool], path: ^[String]) -> Diagnostic? {
-    node: body_node(owner.tree, expression)
-    if node.kind == .HostCall(host) && host == .DebugTrace(_) {
-        return None
-    }
-    pure_builtin: if node.kind == .BuiltinMethod(_, op, _) { !sema_effect_builtin_may_have_effect(op) } else { false }
-    if !pure_builtin && sema_effect_is_call(node.kind) {
-        // The call fact is read in place from its module (the call index
-        // keeps positions in the same order as `call_facts`).
-        fact: sema_effect_find_fact(calls, modules[module_index].call_facts, sema_effect_caller_slot(calls, module_index, owner.key), node.span)
-        ^callee_at_opt: Int?{None}
-        ^has_fact_callee: false
-        if fact == .Val(at) {
-            if modules[module_index].call_facts[at].callee == .Val(callee) {
-                if !symbol_is_none(callee) {
-                    has_fact_callee = true
-                    if !symbol_is_local(callee) {
-                        callee_at_opt = sema_effect_node_index_symbol(calls.node_by_key, callee)
-                    } else {
-                        callee_at_opt = sema_effect_node_index(calls.node_by_key, symbol_key(symbols, owner.tree.symbols, callee))
-                    }
-                }
-            }
-        }
-        if !has_fact_callee && node.kind == .Call(callee, _, _) {
-            callee_at_opt = sema_effect_node_index(calls.node_by_key, decl_table_key(decls, symbols, callee))
-        }
-        if callee_at_opt == .Val(callee_at) {
-            position: places[callee_at]
-            callee_body: modules[position.module_index].functions[position.function_index]
-            if !shallow {
-                found: sema_pure_root_function(root, modules, decls, symbols, places, calls, callee_body, callee_at, true, shallow, ^visited, ^path)
-                if found != None { return found }
-            } else {
-                // A callee outside the checked modules (a Core body or
-                // method) has no stamped row; its call fact carries its
-                // declared one.
-                ^impure: sema_pure_root_impure(callee_body.effects.solved, shallow)
-                if !impure && fact == .Val(at) {
-                    if modules[module_index].call_facts[at].facts.effect_bound == .Val(row) {
-                        names: [loop entry in row { entry.name.copy() }]
-                        impure = sema_pure_root_impure(names, shallow)
-                    }
-                }
-                call: if node.kind == {
-                    .Call(_, _, _) -> sema_effect_decl_label(calls.node_by_key.keys[callee_at])
-                    .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Local(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> sema_effect_node_call_api(decls, symbols, node.kind)
-                }
-                if impure { return Val(sema_pure_root_diagnostic(root, call, ^path, node.span)) }
-            }
-        } else {
-            ^denied: false
-            if fact == .Val(at) {
-                if modules[module_index].call_facts[at].facts.effect_bound == .Val(row) {
-                    names: [loop entry in row { entry.name.copy() }]
-                    denied = sema_pure_root_impure(names, shallow)
-                } else {
-                    // A written lambda's call is its body, walked where the
-                    // lambda is written; a pass-through callback or trait-value
-                    // call inside a helper whose own solved row is pure has its
-                    // concrete effects charged to its caller.
-                    pass_pure: (node.kind == .IndirectCall(_, _, _, _) || node.kind == .MethodCall(_, _, _, _)) && !sema_pure_root_impure(owner.effects.solved, shallow)
-                    denied = !sema_effect_is_compiler_intrinsic(node.kind) && !sema_effect_local_lambda_call(owner.tree, node.kind) && !pass_pure
-                }
-            } else {
-                // Use the source witnesses already published by the one effect
-                // solver, rather than maintaining another builtin-effect list.
-                loop witness in owner.effects.direct_spans {
-                    if sema_effect_span_contains(node.span, witness.span) && sema_pure_root_impure([String]{witness.name.copy()}, shallow) {
-                        denied = true
-                        break
-                    }
-                }
-            }
-            if denied {
-                call: if node.kind == {
-                    .Print(_) -> "print"
-                    .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Local(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> sema_effect_node_call_api(decls, symbols, node.kind)
-                }
-                return Val(sema_pure_root_diagnostic(root, call, ^path, node.span))
-            }
-        }
-    }
-    ^found: Diagnostic?{None}
-    ^walk_children_131: [Int]{}
-    body_each_expr_child(owner.tree, node, fn(^walk_children_131, child: Int) { walk_children_131.push(child) })
-    loop child in walk_children_131 { sema_pure_root_visit(root, modules, decls, symbols, places, calls, owner, module_index, child, shallow, ^visited, ^path, ^found) }
-    found
-}
-
-// One child of a pure-root walk; stops descending once a diagnostic is found.
-// The visitor closures stay expression-bodied: they only re-borrow the walk's
-// write parameters, the shape every other body child visitor uses.
-sema_pure_root_visit: fn(root: String, modules: [SemaGraphModuleResult], decls: DeclTable, symbols: SymbolTable, places: [SemaPureRootPosition], calls: SemaEffectCallIndex, owner: FnBody, module_index: Int, child: Int, shallow: Bool, visited: ^[Bool], path: ^[String], found: ^Diagnostic?) {
-    if found == None {
-        found = sema_pure_root_expr(root, modules, decls, symbols, places, calls, owner, module_index, child, shallow, ^visited, ^path)
-    }
-}
-
-// The first diagnostic under one statement of a pure root's body. Its own
-// function, not a walk inline in sema_pure_root_function's loop, so the
-// visitor closure's write captures (`visited`, `path`) end with this call: the
-// next iteration's closure and the `path.pop()` after the loop are not
-// rejected (E0499), because the walk is the last use of those parameters.
-sema_pure_root_statement: fn(root: String, modules: [SemaGraphModuleResult], decls: DeclTable, symbols: SymbolTable, places: [SemaPureRootPosition], calls: SemaEffectCallIndex, function: FnBody, module_index: Int, statement: Int, shallow: Bool, visited: ^[Bool], path: ^[String]) -> Diagnostic? {
-    ^found: Diagnostic?{None}
-    ^walk_children_151: [Int]{}
-    body_each_stmt_child(function.tree, function.tree.stmts[statement], fn(^walk_children_151, child: Int) { walk_children_151.push(child) })
-    loop expression in walk_children_151 { sema_pure_root_visit(root, modules, decls, symbols, places, calls, function, module_index, expression, shallow, ^visited, ^path, ^found) }
-    found
-}
-
-// `at` is the function's row in `places`, which `visited` marks once the
-// walk enters it. Only the root is not `nested`: every other function is
-// entered from a call in a walked body.
-sema_pure_root_function: fn(root: String, modules: [SemaGraphModuleResult], decls: DeclTable, symbols: SymbolTable, places: [SemaPureRootPosition], calls: SemaEffectCallIndex, function: FnBody, at: Int, nested: Bool, shallow: Bool, visited: ^[Bool], path: ^[String]) -> Diagnostic? {
-    if visited[at] { return None }
-    visited[at] = true
-    if nested { path.push(function.name.copy()) }
-    loop statement in function.body {
-        found: sema_pure_root_statement(root, modules, decls, symbols, places, calls, function, places[at].module_index, statement, shallow, ^visited, ^path)
-        if found != None { return found }
-    }
-    if nested { _: path.pop() }
-    None
-}
-
-// `decls` is the run's declaration table, which direct callees name, and
-// `symbols` its symbol table, which call facts name. A runtime root follows
-// its whole call chain.
-check_pure_program_root: fn(entry_key: String, modules: [SemaGraphModuleResult], decls: DeclTable, symbols: SymbolTable) -> [Diagnostic] {
-    if sema_pure_root_find(entry_key, modules, decls, symbols, false) == .Val(diagnostic) {
-        return [Diagnostic]{diagnostic}
-    }
-    [Diagnostic]{}
+    diagnostic_mod.with_rights(error2("E3401", span, what, why, fix), "pure", chain, [String]{}, None)
 }
 
 // The first impure call a pure function reaches, named with its call chain;
 // None when no single call site carries the impurity. A `shallow` walk stays
 // in the function's own body and names the first direct call whose callee is
 // impure, as a declared `-[]>` bound reports it.
-sema_pure_root_find: fn(entry_key: String, modules: [SemaGraphModuleResult], decls: DeclTable, symbols: SymbolTable, shallow: Bool) -> Diagnostic? {
-    ^places: [SemaPureRootPosition]{}
+find2: fn(entry_key: String, modules: [GraphModuleResult], decls: types.DeclTable, symbols: types.SymbolTable, shallow: Bool) -> foundation.Diagnostic? {
+    ^places: [Position]{}
     ^keys: [String]{}
     ^node_symbols: [U32]{}
     ^key_hashes: [Int]{}
@@ -203,20 +194,21 @@ sema_pure_root_find: fn(entry_key: String, modules: [SemaGraphModuleResult], dec
             key: modules[module_index].functions[function_index].key
             keys.push(key.copy())
             ^sym_id: U32{0}
-            if symbol_find(symbols, key) == .Val(sid) && !symbol_is_local(sid) {
+            if types.symbol_find(symbols, key) == .Val(sid) && !types.symbol_is_local(sid) {
                 sym_id = sid.id
             }
             node_symbols.push(sym_id)
-            key_hashes.push(name_text_hash(key))
-            places.push(SemaPureRootPosition{module_index: module_index, function_index: function_index})
+            key_hashes.push(names_mod.name_text_hash(key))
+            places.push(Position{module_index: module_index, function_index: function_index})
         }
     }
-    node_by_key: sema_effect_node_key_table_built(^^keys, node_symbols, ^^key_hashes)
+    node_by_key: effect_node_key_table_built(^^keys, node_symbols, ^^key_hashes)
     // One call index serves every module; each lookup names its module.
-    calls: SemaEffectCallIndex{modules: [loop module_row in modules { sema_effect_module_calls(module_row.call_facts) }], node_by_key: node_by_key}
-    at: sema_effect_node_index(calls.node_by_key, entry_key) ?? return None
+    calls: EffectCallIndex{modules: [loop module_row in modules { effect_module_calls(module_row.call_facts) }], node_by_key: node_by_key}
+    at: effect_node_index(calls.node_by_key, entry_key) ?? return None
     root: modules[places[at].module_index].functions[places[at].function_index]
     ^visited: [loop _ in places { false }]
     ^path: [String]{}
-    sema_pure_root_function(root.name, modules, decls, symbols, places, calls, root, at, false, shallow, ^visited, ^path)
+    function5(root.name, modules, decls, symbols, places, calls, root, at, false, shallow, ^visited, ^path)
+}
 }

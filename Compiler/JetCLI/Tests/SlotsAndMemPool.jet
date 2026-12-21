@@ -3,31 +3,27 @@
 // pass IR lint, and close/drop cleanly in the same module (including when
 // `use core.mem.Pool` brings `Pool` into scope unqualified).
 use {
-    jet_cli.[jet_cli_builtin_core_rows, jet_cli_driver_request]
-    jet_driver.[
-        JetDriverAuthorizedSourceFile,
-        JetDriverAuthorizedSourceRoot,
-        JetDriverAuthorizedSourceSnapshot,
-        JetDriverCompileMode,
-        jet_driver_checked_declarations,
-        jet_driver_compile,
-        jet_driver_has_errors,
-        jet_driver_lowering_inputs,
-        jet_driver_runtime_interface_sources,
-    ]
-    jet_foundation.[compiler_threads_single]
-    jet_ir.[ir_build_program, ir_checks_stock, ir_lint_module, ir_lint_text]
+    shared5: jet_cli.shared5
+    shared4: jet_driver.shared4
+    threads: jet_foundation.threads
+    build_mod: jet_ir.build_mod
+}
+use {
+    lint: jet_ir.lint
+    pipeline: jet_driver.pipeline
+    runtime_interface: jet_driver.runtime_interface
+    shared3: jet_ir.shared3
 }
 
-priv slots_pool_snapshot: fn(source: String) -> JetDriverAuthorizedSourceSnapshot {
-    JetDriverAuthorizedSourceSnapshot{
-        roots: [JetDriverAuthorizedSourceRoot]{
-            JetDriverAuthorizedSourceRoot{
+priv slots_pool_snapshot: fn(source: String) -> shared4.AuthorizedSourceSnapshot {
+    shared4.AuthorizedSourceSnapshot{
+        roots: [shared4.AuthorizedSourceRoot]{
+            shared4.AuthorizedSourceRoot{
                 canonical_path: "/slots-mem-pool",
                 identity: "slots-mem-pool-root",
                 allow_hardlinks: false,
-                files: [JetDriverAuthorizedSourceFile]{
-                    JetDriverAuthorizedSourceFile{
+                files: [shared4.AuthorizedSourceFile]{
+                    shared4.AuthorizedSourceFile{
                         path: "/slots-mem-pool/main.jet",
                         relative_path: "main.jet",
                         identity: "slots-mem-pool-file",
@@ -42,24 +38,24 @@ priv slots_pool_snapshot: fn(source: String) -> JetDriverAuthorizedSourceSnapsho
 }
 
 priv slots_pool_build_and_lint: fn(source: String) Err! {
-    ^core_rows: jet_cli_builtin_core_rows()
-    core_rows.extend(jet_driver_runtime_interface_sources())
-    request: jet_cli_driver_request(slots_pool_snapshot(source), core_rows, Val(1), JetDriverCompileMode.Program)
-    front: jet_driver_lowering_inputs(request, None)!
+    ^core_rows: shared5.builtin_core_rows()
+    core_rows.extend(runtime_interface.sources2())
+    request: shared5.driver_request(slots_pool_snapshot(source), core_rows, Val(1), shared4.CompileMode.Program)
+    front: pipeline.lowering_inputs(request, None)!
     ^errors: [String]{}
     loop diagnostic in front.compile.diagnostics {
         if diagnostic.severity == 1 { errors.push("{diagnostic.code}: {diagnostic.what}") }
     }
-    assert(!jet_driver_has_errors(front.compile.diagnostics), "sema errors: {errors.join("; ")}")
+    assert(!shared4.has_errors2(front.compile.diagnostics), "sema errors: {errors.join("; ")}")
     assert(front.compile.internal_problem == None, "internal problem: {front.compile.internal_problem:Debug}")
     ^checked: front.inputs.copy() ?? panic("expected lowering inputs")
-    declarations: jet_driver_checked_declarations(^checked)
-    ^built: ir_build_program(checked.functions.move(), checked.decls, checked.symbols.move(), checked.interner.move(), declarations.type_defs.move(), declarations.impls.move(), checked.sources.move(), declarations.constants.move(), declarations.foreign.move(), checked.entry_key ?? "", ir_checks_stock(), compiler_threads_single(), None)
+    declarations: shared4.checked_declarations(^checked)
+    ^built: build_mod.program2(checked.functions.move(), checked.decls, checked.symbols.move(), checked.interner.move(), declarations.type_defs.move(), declarations.impls.move(), checked.sources.move(), declarations.constants.move(), declarations.foreign.move(), checked.entry_key ?? "", build_mod.checks_stock(), threads.compiler_threads_single(), None)
     ^failures: [String]{}
     loop failure in built.failures { failures.push("{failure.name}: {failure.message}") }
     assert(failures.len() == 0, "IR lowering failures: {failures.join("; ")}")
-    findings: ir_lint_module(^built.program, "build", compiler_threads_single())
-    assert(findings.len() == 0, "IR lint findings:\n{ir_lint_text(findings)}")
+    findings: shared3.module2(^built.program, "build", threads.compiler_threads_single())
+    assert(findings.len() == 0, "IR lint findings:\n{lint.text2(findings)}")
 }
 
 #Test("Slots<T> and mem.Pool coexist and lower cleanly with close and drop") {
@@ -132,10 +128,10 @@ priv slots_pool_build_and_lint: fn(source: String) Err! {
         "}}",
         "",
     }
-    ^core_rows: jet_cli_builtin_core_rows()
-    core_rows.extend(jet_driver_runtime_interface_sources())
-    request: jet_cli_driver_request(slots_pool_snapshot(source.join("\n")), core_rows, Val(1), JetDriverCompileMode.Check)
-    result: jet_driver_compile(request)!
+    ^core_rows: shared5.builtin_core_rows()
+    core_rows.extend(runtime_interface.sources2())
+    request: shared5.driver_request(slots_pool_snapshot(source.join("\n")), core_rows, Val(1), shared4.CompileMode.Check)
+    result: pipeline.compile2(request)!
     ^saw_fix: false
     loop diagnostic in result.diagnostics {
         if diagnostic.code == "E0205" && diagnostic.fix.contains("world: ^Slots<Player>") {
@@ -157,9 +153,9 @@ priv slots_pool_build_and_lint: fn(source: String) Err! {
         "}}",
         "",
     }
-    ^core_rows: jet_cli_builtin_core_rows()
-    core_rows.extend(jet_driver_runtime_interface_sources())
-    request: jet_cli_driver_request(slots_pool_snapshot(source.join("\n")), core_rows, Val(1), JetDriverCompileMode.Check)
-    result: jet_driver_compile(request)!
-    assert(jet_driver_has_errors(result.diagnostics), "expected Pool<Player>.new() to be rejected after renaming to Slots<T>")
+    ^core_rows: shared5.builtin_core_rows()
+    core_rows.extend(runtime_interface.sources2())
+    request: shared5.driver_request(slots_pool_snapshot(source.join("\n")), core_rows, Val(1), shared4.CompileMode.Check)
+    result: pipeline.compile2(request)!
+    assert(shared4.has_errors2(result.diagnostics), "expected Pool<Player>.new() to be rejected after renaming to Slots<T>")
 }

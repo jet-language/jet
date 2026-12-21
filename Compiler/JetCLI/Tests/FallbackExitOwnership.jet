@@ -1,0 +1,525 @@
+// A `??` fallback that never reaches the merge must not leave the present
+// path's owners behind a per-path ownership flag. Each case goes source ->
+// sema -> IR lowering -> ownership verification on one checked program:
+// - before lowering takes the program, the checked `??` on the `T? Never!`
+//   carrier is an Option-route recovery around a Result-route recovery, and
+//   both still fall back to the block that returns `out`, typed Never: a
+//   Result route lifted to `Val(block)` or lost is caught here, since the
+//   Option route alone would still lower clean;
+// - a bare terminating fallback (`?? return out`), a block fallback whose
+//   every path leaves (`?? { ...; return out }`), and that block on the
+//   `T? Never!` carrier join with no flag copied from a branch test, no
+//   flag-guarded drop of `out`, no shared `#copy` of `out` where a move fits,
+//   and verify clean;
+// - a fallback block that really continues keeps `out` unflagged when it
+//   moves nothing, and keeps its guard when it takes `out` (`^^out`), as a
+//   two-arm `if` whose other arm only reads `out` does: the flag comes from
+//   that fork's own test, copied where the then arm keeps `out` and negated
+//   where it takes it, and a drop of `out` is nested in an If on that very
+//   flag's slot. Removing just the drops under that slot must make the
+//   verifier report a leak of exactly `out`'s slot and nothing else, and
+//   putting them back must make it clean again.
+use {
+    shared5: jet_cli.shared5
+    shared4: jet_driver.shared4
+    body: jet_foundation.body
+    shared3: jet_ir.shared3
+    shared3_mod: jet_sema.shared3
+}
+use {
+    build_mod: jet_ir.build_mod
+    foundation: jet_foundation.common
+    pipeline: jet_driver.pipeline
+    runtime_interface: jet_driver.runtime_interface
+    threads: jet_foundation.threads
+    type_i_ds: jet_foundation.type_i_ds
+    types: jet_foundation.types
+}
+
+FALLBACK_EXIT_SOURCE: `keep: fn(items: ^^[String]) -> Int {
+    items.len()
+}
+
+bare_exit: fn(x: Int?) -> [String] {
+    ^out: [String]{}
+    out.push("missing")
+    n: x ?? return out
+    out.push("{n}")
+    out
+}
+
+block_exit: fn(x: Int?) -> [String] {
+    ^out: [String]{}
+    n: x ?? {
+        out.push("missing")
+        return out
+    }
+    out.push("{n}")
+    out
+}
+
+continuing_value: fn(x: Int?) -> [String] {
+    ^out: [String]{}
+    n: x ?? {
+        out.push("missing")
+        0
+    }
+    out.push("{n}")
+    out
+}
+
+continuing_take: fn(x: Int?) -> Int {
+    out: [String]{"seed"}
+    n: x ?? {
+        taken: keep(^^out)
+        taken + 1
+    }
+    n
+}
+
+mixed_source: fn(x: Int?) -> Int? Never! {
+    x
+}
+
+mixed_exit: fn(x: Int?) -> [String] {
+    ^out: [String]{}
+    n: mixed_source(x) ?? {
+        out.push("missing")
+        return out
+    }
+    out.push("{n}")
+    out
+}
+
+if_take: fn(flag: Bool) -> Int {
+    out: [String]{"seed"}
+    ^n: 1
+    if flag {
+        n = keep(^^out)
+    } else {
+        n += out.len()
+    }
+    n
+}
+
+run: fn() {
+    print(bare_exit(None).len())
+    print(bare_exit(Val(1)).len())
+    print(block_exit(None).len())
+    print(block_exit(Val(2)).len())
+    print(mixed_exit(None).len())
+    print(mixed_exit(Val(5)).len())
+    print(continuing_value(None).len())
+    print(continuing_value(Val(3)).len())
+    print(continuing_take(None))
+    print(continuing_take(Val(4)))
+    print(if_take(true))
+    print(if_take(false))
+}
+`
+
+// What one lowered function does with its local `out`.
+priv FallbackExitScan: struct {
+    index: Int,
+    key: String,
+    text: String,
+    out: Int,
+    // Bool temps copied or negated from a slot some If tests: the per-path
+    // ownership flags a join of two paths makes.
+    flags: Int,
+    // The slots of those copied (`Copy`) or negated (`Not`) from the test of
+    // an If with an Else arm: the flag the join of that fork's arms makes,
+    // copied where its then arm keeps the owner and negated where it moves it.
+    fork_copies: [Int],
+    fork_nots: [Int],
+    // Drops of `out` nested in an If on such a flag.
+    guarded_drops: [Int],
+    // Each drop of `out` nested in an If on a fork's flag, with that flag's
+    // slot (once per enclosing If on one).
+    fork_guards: [FallbackExitGuard],
+    // Returns of `out` nested in an If: a leaving arm that moves it out.
+    arm_returns: Int,
+    // Ifs with an Else arm: a two-path fork such as a `??`.
+    forks: Int,
+    // `#copy` calls on `out` or on bytes copied out of it.
+    shared_copies: Int,
+}
+
+// A Drop of `out` at op `drop`, nested in an If that tests the fork flag in
+// slot `flag`.
+priv FallbackExitGuard: struct {
+    drop: Int,
+    flag: Int,
+}
+
+priv fallback_exit_snapshot: fn(source: String) -> shared4.AuthorizedSourceSnapshot {
+    shared4.AuthorizedSourceSnapshot{
+        roots: [shared4.AuthorizedSourceRoot]{
+            shared4.AuthorizedSourceRoot{
+                canonical_path: "/fallback-exit",
+                identity: "fallback-exit-root",
+                allow_hardlinks: false,
+                files: [shared4.AuthorizedSourceFile]{
+                    shared4.AuthorizedSourceFile{
+                        path: "/fallback-exit/main.jet",
+                        relative_path: "main.jet",
+                        identity: "fallback-exit-file",
+                        source: source.copy(),
+                    },
+                },
+            },
+        },
+        entry_root_identity: "fallback-exit-root",
+        entry_path: "/fallback-exit/main.jet",
+    }
+}
+
+priv fallback_exit_build: fn(problems: ^[String]) -> shared3.Result2 Err! {
+    ^core_rows: shared5.builtin_core_rows()
+    core_rows.extend(runtime_interface.sources2())
+    request: shared5.driver_request(fallback_exit_snapshot(FALLBACK_EXIT_SOURCE), core_rows, Val(1), shared4.CompileMode.Program)
+    ^front: pipeline.lowering_inputs(request, None)!
+    ^errors: [String]{}
+    loop diagnostic in front.compile.diagnostics {
+        if diagnostic.severity == 1 { errors.push("{diagnostic.code}: {diagnostic.what}") }
+    }
+    assert(!shared4.has_errors2(front.compile.diagnostics), "sema errors: {errors.join("; ")}")
+    assert(front.compile.internal_problem == None, "internal problem: {front.compile.internal_problem:Debug}")
+    ^checked: replace(^front.inputs, None) ?? panic("expected lowering inputs")
+    // Read the checked tree while the program still holds it: lowering may
+    // drop a route the checker kept.
+    fallback_exit_mixed_routes(checked.functions, "mixed_exit", ^problems)
+    ^declarations: shared4.checked_declarations(^checked)
+    owned_functions: replace(^checked.functions, [foundation.FnBody]{})
+    owned_symbols: replace(^checked.symbols, types.symbol_table())
+    owned_interner: replace(^checked.interner, type_i_ds.interner_empty())
+    owned_sources: replace(^checked.sources, shared3.SourceTexts{})
+    owned_type_defs: replace(^declarations.type_defs, [foundation.TTypeDef]{})
+    owned_impls: replace(^declarations.impls, [foundation.TImplDef]{})
+    owned_constants: replace(^declarations.constants, [foundation.TConstantDef]{})
+    owned_foreign: replace(^declarations.foreign, [shared3_mod.ForeignFunction]{})
+    built: build_mod.program2(
+        ^^owned_functions,
+        checked.decls,
+        ^^owned_symbols,
+        ^^owned_interner,
+        ^^owned_type_defs,
+        ^^owned_impls,
+        ^^owned_sources,
+        ^^owned_constants,
+        ^^owned_foreign,
+        checked.entry_key ?? "",
+        build_mod.checks_stock(),
+        threads.compiler_threads_single(),
+        None,
+    )
+    ^failures: [String]{}
+    loop failure in built.failures { failures.push("{failure.name}: {failure.message}") }
+    assert(failures.len() == 0, "IR lowering failures: {failures.join("; ")}")
+    built
+}
+
+priv fallback_exit_scan: fn(m: shared3.Module, target: String) -> FallbackExitScan {
+    ^index: -1
+    ^matches: 0
+    loop (at, f) in m.functions {
+        if shared3.name2(m, f.name) == target {
+            index = at
+            matches += 1
+        }
+    }
+    assert(matches == 1, "expected exactly one lowered function `{target}`, found {matches}")
+    fallback_exit_scan_body(m, m.functions[index], index, target)
+}
+
+priv fallback_exit_scan_body: fn(m: shared3.Module, f: shared3.Function, index: Int, target: String) -> FallbackExitScan {
+    text: shared3.function_text2(m, f)
+    ^out: -1
+    loop slot in 0..<f.slot_type.len() {
+        if f.slot_name[slot] >= 0 && shared3.name_at(m, f.slot_name[slot]) == "out" { out = slot }
+    }
+    assert(out >= 0, "`{target}` lowered with no slot named `out`:\n{text}")
+    ^tested: [loop _ in 0..<f.slot_type.len() { false }]
+    ^fork_tested: [loop _ in 0..<f.slot_type.len() { false }]
+    loop at in 0..<f.op.len() {
+        if f.op[at] == .If && f.a[at] >= 0 {
+            tested[f.a[at]] = true
+            if f.b[at] >= 0 { fork_tested[f.a[at]] = true }
+        }
+    }
+    ^flag: [loop _ in 0..<f.slot_type.len() { false }]
+    ^fork_flag: [loop _ in 0..<f.slot_type.len() { false }]
+    ^flags: 0
+    ^fork_copies: [Int]{}
+    ^fork_nots: [Int]{}
+    loop at in 0..<f.op.len() {
+        op: f.op[at]
+        if (op == .Copy || op == .Not) && f.dst[at] >= 0 && f.a[at] >= 0 && tested[f.a[at]] && f.slot_kind[f.dst[at]] == .Temp {
+            if !flag[f.dst[at]] { flags += 1 }
+            flag[f.dst[at]] = true
+            if fork_tested[f.a[at]] {
+                fork_flag[f.dst[at]] = true
+                // Every direction a fork flag's slot is written with: a slot
+                // written both ways has no one direction.
+                if op == .Copy {
+                    if !fork_copies.contains(f.dst[at]) { fork_copies.push(f.dst[at]) }
+                } else if !fork_nots.contains(f.dst[at]) { fork_nots.push(f.dst[at]) }
+            }
+        }
+    }
+    ^open: [Int]{}
+    ^guarded: [Int]{}
+    ^fork_guards: [FallbackExitGuard]{}
+    ^arm_returns: 0
+    ^forks: 0
+    ^shared: 0
+    loop at in 0..<f.op.len() {
+        op: f.op[at]
+        if op == .End {
+            ^_: open.pop()
+            skip
+        }
+        if op == .Drop && f.a[at] == out && fallback_exit_under_flag(f, open, flag) {
+            guarded.push(at)
+            loop opener in open {
+                if f.op[opener] == .If && f.a[opener] >= 0 && fork_flag[f.a[opener]] {
+                    fork_guards.push(FallbackExitGuard{drop: at, flag: f.a[opener]})
+                }
+            }
+        }
+        if op == .Return && f.a[at] == out && fallback_exit_under_if(f, open) { arm_returns += 1 }
+        if op == .Call && fallback_exit_copies(m, f, at, out) { shared += 1 }
+        if op == .If && f.b[at] >= 0 { forks += 1 }
+        if op == .Block || op == .Loop || op == .If { open.push(at) }
+    }
+    FallbackExitScan{
+        index: index,
+        key: shared3.name2(m, f.key),
+        text: text,
+        out: out,
+        flags: flags,
+        fork_copies: fork_copies,
+        fork_nots: fork_nots,
+        guarded_drops: guarded,
+        fork_guards: fork_guards,
+        arm_returns: arm_returns,
+        forks: forks,
+        shared_copies: shared,
+    }
+}
+
+priv fallback_exit_under_if: fn(f: shared3.Function, open: [Int]) -> Bool {
+    loop opener in open {
+        if f.op[opener] == .If { return true }
+    }
+    false
+}
+
+priv fallback_exit_under_flag: fn(f: shared3.Function, open: [Int], flag: [Bool]) -> Bool {
+    loop opener in open {
+        if f.op[opener] == .If && f.a[opener] >= 0 && flag[f.a[opener]] { return true }
+    }
+    false
+}
+
+// Whether the Call at `at` is a `#copy` glue call on `out`, directly or on
+// bytes a CopyBytes moved out of it.
+priv fallback_exit_copies: fn(m: shared3.Module, f: shared3.Function, at: Int, out: Int) -> Bool {
+    callee: f.a[at]
+    if callee < 0 || callee >= m.functions.len() { return false }
+    key: shared3.name2(m, m.functions[callee].key)
+    if !key.starts_with("#copy<") { return false }
+    loop index in f.b[at]..<(f.b[at] + f.c[at]) {
+        arg: f.args[index]
+        if arg == out { return true }
+        loop before in 0..<at {
+            if f.op[before] == .CopyBytes && f.a[before] == arg && f.b[before] == out { return true }
+        }
+    }
+    false
+}
+
+priv fallback_exit_findings: fn(m: ^shared3.Module, key: String) -> [shared3.Finding] {
+    ^hits: [shared3.Finding]{}
+    loop finding in shared3.module4(^m, "ir.build", threads.compiler_threads_single()) {
+        if finding.key == key { hits.push(finding.copy()) }
+    }
+    hits
+}
+
+priv fallback_exit_finding_text: fn(findings: [shared3.Finding]) -> String {
+    lines: [loop finding in findings { "{finding.rule}: {finding.message}" }]
+    lines.join("; ")
+}
+
+// A fallback whose every path leaves: the merge keeps the present path's
+// ownership as is.
+priv fallback_exit_leaves_clean: fn(built: ^shared3.Result2, target: String, problems: ^[String]) {
+    scan: fallback_exit_scan(built.program, target)
+    if scan.arm_returns == 0 {
+        problems.push("`{target}`: no If arm returns `out` (s{scan.out}), so the leaving `??` fallback was not exercised:\n{scan.text}")
+        return
+    }
+    if scan.flags > 0 || scan.guarded_drops.len() > 0 || scan.shared_copies > 0 {
+        problems.push("`{target}`: a leaving fallback still joins as if it continued: {scan.flags} ownership flag(s) copied from a branch test, drops of `out` (s{scan.out}) under a flag at {scan.guarded_drops:Debug}, {scan.shared_copies} shared `#copy` of `out`:\n{scan.text}")
+    }
+    findings: fallback_exit_findings(^built.program, scan.key)
+    if findings.len() > 0 {
+        problems.push("`{target}`: ownership verifier findings: {fallback_exit_finding_text(findings)}")
+    }
+}
+
+// Whether `finding` is the leak of `out`'s own slot: the verifier labels a
+// slot `<kind> s<slot> (<name>)` at the start of the message.
+priv fallback_exit_leaks_out: fn(finding: shared3.Finding, out: Int) -> Bool {
+    finding.rule == shared3.LEAK && finding.message.contains(" s{out} (out) ")
+}
+
+// Whether the fork flag in `slot` is made from its fork's test with `join_op`
+// only: a slot also written the other way has no one direction.
+priv fallback_exit_directed: fn(scan: FallbackExitScan, join_op: shared3.Op2, slot: Int) -> Bool {
+    copied: scan.fork_copies.contains(slot)
+    negated: scan.fork_nots.contains(slot)
+    if join_op == .Not { negated && !copied } else { copied && !negated }
+}
+
+priv fallback_exit_guard_text: fn(guards: [FallbackExitGuard]) -> String {
+    lines: [loop entry in guards { "op {entry.drop} under s{entry.flag}" }]
+    "[{lines.join(", ")}]"
+}
+
+// A take of `out` on one arm of a two-arm fork only: `out` stays owned behind
+// the flag that fork's join makes from its own test with `join_op` (`Not` when
+// the then arm takes `out`, `Copy` when the else arm does), and the drops of
+// `out` nested in an If on that flag's own slot are what keep the other arm
+// from leaking it. Only those drops are removed: a drop under a flag of the
+// other direction, or of no fork, stays, so the leak is that flag's.
+priv fallback_exit_guard_holds: fn(built: ^shared3.Result2, target: String, join_op: shared3.Op2, problems: ^[String]) {
+    scan: fallback_exit_scan(built.program, target)
+    direction: if join_op == .Not { "negated" } else { "copied" }
+    ^directed: [Int]{}
+    ^drops: [Int]{}
+    loop entry in scan.fork_guards {
+        if !fallback_exit_directed(scan, join_op, entry.flag) { skip }
+        if !directed.contains(entry.flag) { directed.push(entry.flag) }
+        if !drops.contains(entry.drop) { drops.push(entry.drop) }
+    }
+    if scan.forks == 0 || drops.len() == 0 {
+        problems.push("`{target}`: the one-path take of `out` (s{scan.out}) lost its ownership guard: no drop of `out` is nested in an If on a flag {direction} from a fork's test; {scan.forks} two-arm fork(s), fork flags copied at slots {scan.fork_copies:Debug} and negated at slots {scan.fork_nots:Debug}, {scan.flags} flag(s) from any branch test, drops of `out` under a fork's flag {fallback_exit_guard_text(scan.fork_guards)}, under any flag at {scan.guarded_drops:Debug}:\n{scan.text}")
+        return
+    }
+    clean: fallback_exit_findings(^built.program, scan.key)
+    if clean.len() > 0 {
+        problems.push("`{target}`: ownership verifier findings with the guard intact: {fallback_exit_finding_text(clean)}")
+        return
+    }
+    // Remove the drops of `out` under the flag of the expected direction, read
+    // the verdict, and put them back before anything else reads the module.
+    loop at in drops { built.program.functions[scan.index].op[at] = shared3.Op2.Nop }
+    broken: fallback_exit_findings(^built.program, scan.key)
+    loop at in drops { built.program.functions[scan.index].op[at] = shared3.Op2.Drop }
+    restored: fallback_exit_findings(^built.program, scan.key)
+    ^leaks: 0
+    ^others: [shared3.Finding]{}
+    loop finding in broken {
+        if fallback_exit_leaks_out(finding, scan.out) { leaks += 1 } else { others.push(finding.copy()) }
+    }
+    if leaks == 0 || others.len() > 0 {
+        problems.push("`{target}`: with the drops of `out` (s{scan.out}) at {drops:Debug} under the flag(s) {direction} at slots {directed:Debug} removed, the ownership verifier must report a {shared3.LEAK} of `out` and nothing else: {leaks} such leak(s), other findings: {fallback_exit_finding_text(others)}")
+    }
+    if restored.len() > 0 {
+        problems.push("`{target}`: with the drops of `out` (s{scan.out}) at {drops:Debug} under the flag(s) {direction} at slots {directed:Debug} put back, the ownership verifier still reports: {fallback_exit_finding_text(restored)}")
+    }
+}
+
+// The checked `??` of `target` on its `T? Never!` carrier, read before
+// lowering: an OrFallback (the Option route) whose value is an OrFallback (the
+// Result route), each falling back to a block typed Never. A Result route
+// lifted to `Val(block)` is typed as the optional instead, and a lost one
+// leaves no nested pair.
+priv fallback_exit_mixed_routes: fn(functions: [foundation.FnBody], target: String, problems: ^[String]) {
+    ^index: -1
+    ^matches: 0
+    loop (at, function) in functions {
+        if function.name == target {
+            index = at
+            matches += 1
+        }
+    }
+    if matches != 1 {
+        problems.push("expected exactly one checked function `{target}`, found {matches}")
+        return
+    }
+    fallback_exit_mixed_body(functions[index], target, ^problems)
+}
+
+priv fallback_exit_mixed_body: fn(function: foundation.FnBody, target: String, problems: ^[String]) {
+    ^nested: 0
+    ^result_never: false
+    ^option_never: false
+    ^result_text: ""
+    ^option_text: ""
+    loop node in function.tree.nodes {
+        if node.kind == .OrFallback(value, option_route, _) {
+            if foundation.node2(function.tree, value).kind == .OrFallback(_, result_route, _) {
+                nested += 1
+                result_never = fallback_exit_never_block(function.tree, result_route)
+                option_never = fallback_exit_never_block(function.tree, option_route)
+                result_text = fallback_exit_route_text(function.tree, result_route)
+                option_text = fallback_exit_route_text(function.tree, option_route)
+            }
+        }
+    }
+    if nested != 1 {
+        problems.push("`{target}`: the checked `??` on the `Int? Never!` carrier is not one Option-route recovery around one Result-route recovery: {nested} nested pair(s)")
+        return
+    }
+    if !result_never || !option_never {
+        never_id: Int{foundation.TYPE_ID_NEVER.id}
+        problems.push("`{target}`: the checked `??` on the `Int? Never!` carrier lost a Never block (type {never_id}) before lowering: the Result route falls back to {result_text}, the Option route to {option_text}")
+    }
+}
+
+// Whether `route` falls back to a block typed Never: one that leaves.
+priv fallback_exit_never_block: fn(tree: foundation.Tree, route: body.OrFallback2) -> Bool {
+    if route == .Value(value) {
+        return foundation.node2(tree, value).kind == .InlineBlock(_) && body.type_id(tree, value) == (foundation.TYPE_ID_NEVER)
+    }
+    false
+}
+
+priv fallback_exit_route_text: fn(tree: foundation.Tree, route: body.OrFallback2) -> String {
+    if route == .Value(value) {
+        shape: if foundation.node2(tree, value).kind == .InlineBlock(_) { "a block" } else { "a non-block value" }
+        type_row: Int{body.type_id(tree, value).id}
+        return "{shape} (node {value}) of type {type_row}"
+    }
+    "a route with no value"
+}
+
+#Test("a terminating ?? fallback, bare or block, joins with no ownership flag or shared copy") {
+    ^problems: [String]{}
+    ^built: fallback_exit_build(^problems)!
+    fallback_exit_leaves_clean(^built, "bare_exit", ^problems)
+    fallback_exit_leaves_clean(^built, "block_exit", ^problems)
+    fallback_exit_leaves_clean(^built, "mixed_exit", ^problems)
+    assert(problems.len() == 0, problems.join("\n\n"))
+}
+
+#Test("a continuing ?? fallback merges, and a one-path take keeps its ownership guard") {
+    ^problems: [String]{}
+    ^built: fallback_exit_build(^problems)!
+    kept: fallback_exit_scan(built.program, "continuing_value")
+    if kept.forks == 0 || kept.arm_returns > 0 {
+        problems.push("`continuing_value`: the continuing fallback did not lower as a fork that reaches the merge ({kept.forks} fork(s), {kept.arm_returns} return(s) of `out` in an arm):\n{kept.text}")
+    } else if kept.flags > 0 || kept.guarded_drops.len() > 0 || kept.shared_copies > 0 {
+        problems.push("`continuing_value`: a fallback that moves nothing flagged `out` (s{kept.out}): {kept.flags} flag(s), drops under a flag at {kept.guarded_drops:Debug}, {kept.shared_copies} shared `#copy`:\n{kept.text}")
+    }
+    kept_findings: fallback_exit_findings(^built.program, kept.key)
+    if kept_findings.len() > 0 {
+        problems.push("`continuing_value`: ownership verifier findings: {fallback_exit_finding_text(kept_findings)}")
+    }
+    fallback_exit_guard_holds(^built, "continuing_take", shared3.Op2.Copy, ^problems)
+    fallback_exit_guard_holds(^built, "if_take", shared3.Op2.Not, ^problems)
+    assert(problems.len() == 0, problems.join("\n\n"))
+}

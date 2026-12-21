@@ -6,49 +6,277 @@
 // `jet inspect digest` (InspectB.jet) reuses these same section builders so
 // there is one canonical source of agent primer text in the CLI.
 use {
-    jet_driver.[
-        JET_DRIVER_EXIT_OK,
-        JET_DRIVER_EXIT_USAGE,
-        JET_DRIVER_EXIT_USER_ERROR,
-        JET_DRIVER_RESERVED_ROOTS,
-    ]
-    jet_foundation.[
-        CORE_MODULE_EXPORTS,
-        core_module_toolchain_only,
-        EFFECT_VOCABULARY_ROOTS,
-        EFFECT_VOCABULARY_ROWS,
-        KEYWORD_NAMES,
-        SYNTAX_LEXICAL_LEDGER,
-        SyntaxLexicalEntry,
-        TYPE_NAMES,
-        TAppliedRule,
-        applied_rule_declaration_render,
-        registration_marker_rules,
-    ]
-    jet_lexer.[LEXER_KEYWORD_SPELLINGS]
+    verbs: jet_driver.verbs
+    core_modules: jet_foundation.core_modules
+    keyword_spans: jet_lexer.keyword_spans
+}
+use {
+    applied_rules: jet_foundation.applied_rules
+    foundation: jet_foundation.common
+    lexical_ledger: jet_foundation.lexical_ledger
+    loader: jet_driver.loader
+    marker_source: jet_foundation.marker_source
+    registration_facts: jet_foundation.registration_facts
+    spellings: jet_foundation.spellings
+    status
+    syntax_dictionary_data
 }
 
-JET_CLI_PRIMER_MIN_TOKENS: 8000
+MIN_TOKENS: 8000
 
-JET_CLI_PRIMER_MAX_TOKENS: 16000
+MAX_TOKENS: 16000
 
-JET_CLI_PRIMER_CORE_FN_PREVIEW: 2
+CORE_FN_PREVIEW: 2
 
-JetCLIPrimerSection: struct {
+Section: struct {
     name: String,
     title: String,
     body: String,
 }
 
-jet_cli_primer_section: fn(title: String, body: String) -> String {
-    "## {title}\n\n{body.trim()}\n"
-}
-
-jet_cli_primer_estimate_tokens: fn(text: String) -> Int {
+estimate_tokens: fn(text: String) -> Int {
     (text.count_bytes() + 3) /% 4
 }
 
-jet_cli_primer_first_program: fn() -> String {
+priv jet_cli_primer_ledger_is_retired: fn(meaning: String) -> Bool {
+    meaning.starts_with("retired ") || meaning.starts_with("unclaimed ") || meaning.starts_with("compiler-only ")
+}
+
+// The meaning of the SYNTAX_LEXICAL_LEDGER form `spelling`: its row's
+// meaning, or for a row that writes none, its syntax dictionary token's.
+priv jet_cli_primer_meaning: fn(spelling: String) -> String? {
+    loop entry in lexical_ledger.SYNTAX_LEXICAL_LEDGER {
+        if entry.spelling == spelling { return jet_cli_primer_entry_meaning(entry) }
+    }
+    None
+}
+
+// A ledger row's meaning: the one it writes, else its syntax dictionary
+// token's meanings on one line, each as `position: text`.
+priv jet_cli_primer_entry_meaning: fn(entry: lexical_ledger.SyntaxLexicalEntry) -> String? {
+    if entry.meaning != "" { return Val(entry.meaning.copy()) }
+    loop row in syntax_dictionary_data.SYNTAX_ROWS {
+        if row.token != entry.spelling || row.meanings.len() == 0 { skip }
+        ^parts: [String]{}
+        loop meaning in row.meanings {
+            parts.push(if meaning.position == "" { meaning.text.copy() } else { "{meaning.position}: {meaning.text}" })
+        }
+        return Val(parts.join(" "))
+    }
+    None
+}
+
+// Full active syntax and semantics ledger projected from
+// Compiler/JetFoundation/Data/Syntax/Spellings.jet, each token's meaning
+// from its syntax dictionary row.
+syntax_ledger: fn() -> String {
+    ^lines: [String]{}
+    loop entry in lexical_ledger.SYNTAX_LEXICAL_LEDGER {
+        if jet_cli_primer_ledger_is_retired(entry.meaning) { skip }
+        meaning: jet_cli_primer_entry_meaning(entry) ?? skip
+        lines.push("- `{entry.spelling}`: {meaning}")
+    }
+    lines.join("\n")
+}
+
+priv jet_cli_primer_unique_join: fn(values: [String]) -> String {
+    ^unique: [String]{}
+    loop value in values {
+        if !unique.contains(value) { unique.push("{value}") }
+    }
+    unique.join(", ")
+}
+
+keywords_and_types: fn() -> String {
+    ^contextual: [String]{}
+    loop word in spellings.KEYWORD_NAMES {
+        if !keyword_spans.KEYWORD_SPELLINGS.contains(word) && !contextual.contains(word) {
+            contextual.push("{word}")
+        }
+    }
+    lines: [String]{
+        "- Reserved keywords: {jet_cli_primer_unique_join(keyword_spans.KEYWORD_SPELLINGS)}",
+        "- Contextual keywords: {contextual.join(", ")}",
+        "- Built-in types: {jet_cli_primer_unique_join(spellings.TYPE_NAMES)}",
+        "- Reserved first-party roots: {jet_cli_primer_unique_join(loader.RESERVED_ROOTS)}",
+    }
+    lines.join("\n")
+}
+
+// Effect roots and their leaves grouped directly from EFFECT_VOCABULARY_ROWS.
+effects_text: fn() -> String {
+    ^lines: [String]{
+        "Write pure functions as `-[]>` and effectful functions as `-[Root, Root.Leaf]>`. Declared effects:",
+        "",
+    }
+    loop root in foundation.ROOTS {
+        prefix: "{root}."
+        ^leaves: [String]{}
+        loop row in foundation.VOCABULARY_ROWS {
+            if row.name.starts_with(prefix) {
+                leaf: row.name.slice(prefix.len()..<row.name.len())
+                if !leaves.contains(leaf) { leaves.push(leaf) }
+            }
+        }
+        if {
+            leaves.len() == 0 -> lines.push("- `{root}`")
+            else -> lines.push("- `{root}`: {leaves.join(", ")}")
+        }
+    }
+    lines.join("\n")
+}
+
+priv jet_cli_primer_starts_upper: fn(name: String) -> Bool {
+    bytes: name.bytes()
+    if bytes.len() == 0 { return false }
+    code: Int{bytes[0]}
+    code >= 65 && code <= 90
+}
+
+// Budgeted Core library index projected from CORE_MODULE_EXPORTS:
+// every Core module a user may import (no `priv(toolchain)` one), all exported
+// PascalCase types, and up to
+// JET_CLI_PRIMER_CORE_FN_PREVIEW functions plus remaining count.
+// Full per-module lists stay on demand via `jet inspect digest --topic <module>`.
+core_index: fn() -> String {
+    ^lines: [String]{
+        "Import with `use alias: core.<module>` (or one `use {{ ... }}` block for two or more). Use `jet inspect digest --topic core.<module>` for every exported symbol of a module.",
+        "",
+        "```text",
+        "module\texports (types + leading functions)",
+    }
+    loop module_row in core_modules.CORE_MODULE_EXPORTS {
+        if core_modules.core_module_toolchain_only(module_row.module_name) { skip }
+        ^types: [String]{}
+        ^fns: [String]{}
+        loop item in module_row.members {
+            if {
+                jet_cli_primer_starts_upper(item) -> {
+                    if !types.contains(item) { types.push("{item}") }
+                }
+                else -> {
+                    if !fns.contains(item) { fns.push("{item}") }
+                }
+            }
+        }
+        ^shown: [String]{}
+        loop t in types { shown.push(t) }
+        ^fn_count: 0
+        loop f in fns {
+            if fn_count < CORE_FN_PREVIEW {
+                shown.push(f)
+                fn_count += 1
+            }
+        }
+        remaining: fns.len() - fn_count
+        if remaining > 0 { shown.push("(+{remaining} more)") }
+        rendered: if shown.len() == 0 { "(namespace)" } else { shown.join(", ") }
+        lines.push("{module_row.module_name}\t{rendered}")
+    }
+    lines.push("```")
+    lines.join("\n")
+}
+
+sections2: fn() -> [Section] {
+    marker_text: shared5.marker_text2(registration_facts.registration_marker_rules())
+    marker_body: "User marker spelling is `#Name(arguments)`; rows below come directly from the compiler marker registry.\n\n```text\n{marker_text}\n```"
+    [Section]{
+        Section{name: "first-program", title: "First program", body: shared5.first_program()},
+        Section{name: "idioms", title: "Canonical idiom suites", body: shared5.idiom_suites()},
+        Section{name: "syntax", title: "Syntax and semantics ledger", body: syntax_ledger()},
+        Section{name: "keywords", title: "Keywords, built-in types, and reserved roots", body: keywords_and_types()},
+        Section{name: "effects", title: "Effect vocabulary", body: effects_text()},
+        Section{name: "markers", title: "Markers", body: marker_body},
+        Section{name: "core", title: "Core library index", body: core_index()},
+    }
+}
+
+document3: fn() -> String {
+    ^parts: [String]{
+        "# Jet agent primer",
+        "",
+        "Generated directly from the Jet syntax registry (`Compiler/JetFoundation/Data/Syntax/`), effect vocabulary, marker registry, and `Core/` exports. Do not maintain a checked-in copy.",
+        "On-demand deep lookup: `jet explain <NAME|TOKEN>` for diagnostics and syntax tokens; `jet inspect digest --topic core.<module>` for complete Core module member lists.",
+        "",
+    }
+    loop section in sections2() {
+        parts.push(shared5.section2(section.title, section.body))
+    }
+    "{shared5.inspect_trim_end(parts.join("\n"))}\n"
+}
+
+// Drift and token-budget gate (`jet primer --check`).
+drift_problems: fn() -> [String] {
+    ^problems: [String]{}
+    first: document3()
+    second: document3()
+    if first != second {
+        problems.push("primer output is not deterministic across repeated renders")
+    }
+    tokens: estimate_tokens(first)
+    if tokens < MIN_TOKENS || tokens > MAX_TOKENS {
+        problems.push("primer estimated tokens {tokens} ({first.count_bytes()} bytes) outside target band [{MIN_TOKENS}, {MAX_TOKENS}]")
+    }
+    sections: sections2()
+    loop section in sections {
+        if section.body.trim() == "" { problems.push("primer section `{section.name}` is empty") }
+    }
+    loop entry in lexical_ledger.SYNTAX_LEXICAL_LEDGER {
+        // A token's meaning has one home: its syntax dictionary row when the
+        // dictionary explains the token, else its ledger row.
+        ^explained: false
+        loop row in syntax_dictionary_data.SYNTAX_ROWS {
+            if row.token == entry.spelling && row.meanings.len() > 0 { explained = true }
+        }
+        if explained && entry.meaning != "" {
+            problems.push("`{entry.spelling}` is explained by its syntax dictionary row, so its SYNTAX_LEXICAL_LEDGER row writes no meaning")
+        }
+        if !explained && entry.meaning == "" {
+            problems.push("`{entry.spelling}` writes no meaning in SYNTAX_LEXICAL_LEDGER, and no syntax dictionary row explains it")
+        }
+        if jet_cli_primer_ledger_is_retired(entry.meaning) { skip }
+        if !first.contains("`{entry.spelling}`") {
+            problems.push("primer syntax section is missing SYNTAX_LEXICAL_LEDGER entry `{entry.spelling}`")
+        }
+    }
+    loop word in spellings.KEYWORD_NAMES {
+        if !first.contains(word) { problems.push("primer keywords section is missing `{word}`") }
+    }
+    loop ty in spellings.TYPE_NAMES {
+        if !first.contains(ty) { problems.push("primer types section is missing `{ty}`") }
+    }
+    loop root in foundation.ROOTS {
+        if !first.contains("`{root}`") { problems.push("primer effects section is missing effect root `{root}`") }
+    }
+    loop rule in registration_facts.registration_marker_rules() {
+        if !first.contains("\n{rule.name}\t") { problems.push("primer markers section is missing marker `{rule.name}`") }
+    }
+    loop module_row in core_modules.CORE_MODULE_EXPORTS {
+        if core_modules.core_module_toolchain_only(module_row.module_name) { skip }
+        if !first.contains("\n{module_row.module_name}\t") {
+            problems.push("primer core index is missing module `{module_row.module_name}`")
+        }
+    }
+    problems
+}
+
+priv jet_cli_primer_emit_text: fn(text: String, section_names: [String], json: Bool) -> shared5.Plan4 {
+    if !json { return shared5.done2(text, "", verbs.EXIT_OK2) }
+    payload: status.object3([status.Field2]{
+        status.field4("value", status.text10(text)),
+        status.field4("bytes", status.int2(text.count_bytes())),
+        status.field4("estimated_tokens", status.int2(estimate_tokens(text))),
+        status.field4("sections", status.texts2(section_names)),
+    })
+    shared5.done2("{status.render10("primer", true, [status.Field2]{status.field4("primer", payload)})}\n", "", verbs.EXIT_OK2)
+}
+
+shared5: module {
+section2: fn(title: String, body: String) -> String {
+    "## {title}\n\n{body.trim()}\n"
+}
+
+first_program: fn() -> String {
     lines: [String]{
         "A source file ends with one `run: fn()` entry. `print` is a built-in.",
         "",
@@ -64,7 +292,7 @@ jet_cli_primer_first_program: fn() -> String {
     lines.join("\n")
 }
 
-jet_cli_primer_idiom_suites: fn() -> String {
+idiom_suites: fn() -> String {
     copy_op: "copy"
     lines: [String]{
         "Each idiom has one executable, golden-backed source of truth under `Examples/Apps/Programs/`.",
@@ -78,14 +306,10 @@ jet_cli_primer_idiom_suites: fn() -> String {
     lines.join("\n")
 }
 
-priv jet_cli_primer_ledger_is_retired: fn(meaning: String) -> Bool {
-    meaning.starts_with("retired ") || meaning.starts_with("unclaimed ") || meaning.starts_with("compiler-only ")
-}
-
 // Concise core source rules: each key spelling's meaning, from
 // SYNTAX_LEXICAL_LEDGER for a written form and from the syntax dictionary for
 // a token (shared with `jet inspect digest --topic core.source-rules`).
-jet_cli_primer_core_rules: fn() -> String {
+core_rules: fn() -> String {
     copy_op: "copy"
     key_spellings: [String]{
         ":",
@@ -111,243 +335,14 @@ jet_cli_primer_core_rules: fn() -> String {
     lines.join("\n")
 }
 
-// The meaning of the SYNTAX_LEXICAL_LEDGER form `spelling`: its row's
-// meaning, or for a row that writes none, its syntax dictionary token's.
-priv jet_cli_primer_meaning: fn(spelling: String) -> String? {
-    loop entry in SYNTAX_LEXICAL_LEDGER {
-        if entry.spelling == spelling { return jet_cli_primer_entry_meaning(entry) }
-    }
-    None
-}
-
-// A ledger row's meaning: the one it writes, else its syntax dictionary
-// token's meanings on one line, each as `position: text`.
-priv jet_cli_primer_entry_meaning: fn(entry: SyntaxLexicalEntry) -> String? {
-    if entry.meaning != "" { return Val(entry.meaning.copy()) }
-    loop row in JET_CLI_SYNTAX_ROWS {
-        if row.token != entry.spelling || row.meanings.len() == 0 { skip }
-        ^parts: [String]{}
-        loop meaning in row.meanings {
-            parts.push(if meaning.position == "" { meaning.text.copy() } else { "{meaning.position}: {meaning.text}" })
-        }
-        return Val(parts.join(" "))
-    }
-    None
-}
-
-// Full active syntax and semantics ledger projected from
-// Compiler/JetFoundation/Data/Syntax/Spellings.jet, each token's meaning
-// from its syntax dictionary row.
-jet_cli_primer_syntax_ledger: fn() -> String {
-    ^lines: [String]{}
-    loop entry in SYNTAX_LEXICAL_LEDGER {
-        if jet_cli_primer_ledger_is_retired(entry.meaning) { skip }
-        meaning: jet_cli_primer_entry_meaning(entry) ?? skip
-        lines.push("- `{entry.spelling}`: {meaning}")
-    }
-    lines.join("\n")
-}
-
-priv jet_cli_primer_unique_join: fn(values: [String]) -> String {
-    ^unique: [String]{}
-    loop value in values {
-        if !unique.contains(value) { unique.push("{value}") }
-    }
-    unique.join(", ")
-}
-
-jet_cli_primer_keywords_and_types: fn() -> String {
-    ^contextual: [String]{}
-    loop word in KEYWORD_NAMES {
-        if !LEXER_KEYWORD_SPELLINGS.contains(word) && !contextual.contains(word) {
-            contextual.push("{word}")
-        }
-    }
-    lines: [String]{
-        "- Reserved keywords: {jet_cli_primer_unique_join(LEXER_KEYWORD_SPELLINGS)}",
-        "- Contextual keywords: {contextual.join(", ")}",
-        "- Built-in types: {jet_cli_primer_unique_join(TYPE_NAMES)}",
-        "- Reserved first-party roots: {jet_cli_primer_unique_join(JET_DRIVER_RESERVED_ROOTS)}",
-    }
-    lines.join("\n")
-}
-
-// Effect roots and their leaves grouped directly from EFFECT_VOCABULARY_ROWS.
-jet_cli_primer_effects_text: fn() -> String {
-    ^lines: [String]{
-        "Write pure functions as `-[]>` and effectful functions as `-[Root, Root.Leaf]>`. Declared effects:",
-        "",
-    }
-    loop root in EFFECT_VOCABULARY_ROOTS {
-        prefix: "{root}."
-        ^leaves: [String]{}
-        loop row in EFFECT_VOCABULARY_ROWS {
-            if row.name.starts_with(prefix) {
-                leaf: row.name.slice(prefix.len()..<row.name.len())
-                if !leaves.contains(leaf) { leaves.push(leaf) }
-            }
-        }
-        if {
-            leaves.len() == 0 -> lines.push("- `{root}`")
-            else -> lines.push("- `{root}`: {leaves.join(", ")}")
-        }
-    }
-    lines.join("\n")
-}
-
-jet_cli_primer_marker_text: fn(rules: [TAppliedRule]) -> String {
+marker_text2: fn(rules: [applied_rules.TAppliedRule]) -> String {
     ^out: "name\tregistered declaration"
-    loop rule in rules { out = "{out}\n{rule.name}\t{applied_rule_declaration_render(rule)}" }
+    loop rule in rules { out = "{out}\n{rule.name}\t{marker_source.applied_rule_declaration_render(rule)}" }
     out
 }
 
-priv jet_cli_primer_starts_upper: fn(name: String) -> Bool {
-    bytes: name.bytes()
-    if bytes.len() == 0 { return false }
-    code: Int{bytes[0]}
-    code >= 65 && code <= 90
-}
-
-// Budgeted Core library index projected from CORE_MODULE_EXPORTS:
-// every Core module a user may import (no `priv(toolchain)` one), all exported
-// PascalCase types, and up to
-// JET_CLI_PRIMER_CORE_FN_PREVIEW functions plus remaining count.
-// Full per-module lists stay on demand via `jet inspect digest --topic <module>`.
-jet_cli_primer_core_index: fn() -> String {
-    ^lines: [String]{
-        "Import with `use alias: core.<module>` (or one `use {{ ... }}` block for two or more). Use `jet inspect digest --topic core.<module>` for every exported symbol of a module.",
-        "",
-        "```text",
-        "module\texports (types + leading functions)",
-    }
-    loop module_row in CORE_MODULE_EXPORTS {
-        if core_module_toolchain_only(module_row.module_name) { skip }
-        ^types: [String]{}
-        ^fns: [String]{}
-        loop item in module_row.members {
-            if {
-                jet_cli_primer_starts_upper(item) -> {
-                    if !types.contains(item) { types.push("{item}") }
-                }
-                else -> {
-                    if !fns.contains(item) { fns.push("{item}") }
-                }
-            }
-        }
-        ^shown: [String]{}
-        loop t in types { shown.push(t) }
-        ^fn_count: 0
-        loop f in fns {
-            if fn_count < JET_CLI_PRIMER_CORE_FN_PREVIEW {
-                shown.push(f)
-                fn_count += 1
-            }
-        }
-        remaining: fns.len() - fn_count
-        if remaining > 0 { shown.push("(+{remaining} more)") }
-        rendered: if shown.len() == 0 { "(namespace)" } else { shown.join(", ") }
-        lines.push("{module_row.module_name}\t{rendered}")
-    }
-    lines.push("```")
-    lines.join("\n")
-}
-
-jet_cli_primer_sections: fn() -> [JetCLIPrimerSection] {
-    marker_text: jet_cli_primer_marker_text(registration_marker_rules())
-    marker_body: "User marker spelling is `#Name(arguments)`; rows below come directly from the compiler marker registry.\n\n```text\n{marker_text}\n```"
-    [JetCLIPrimerSection]{
-        JetCLIPrimerSection{name: "first-program", title: "First program", body: jet_cli_primer_first_program()},
-        JetCLIPrimerSection{name: "idioms", title: "Canonical idiom suites", body: jet_cli_primer_idiom_suites()},
-        JetCLIPrimerSection{name: "syntax", title: "Syntax and semantics ledger", body: jet_cli_primer_syntax_ledger()},
-        JetCLIPrimerSection{name: "keywords", title: "Keywords, built-in types, and reserved roots", body: jet_cli_primer_keywords_and_types()},
-        JetCLIPrimerSection{name: "effects", title: "Effect vocabulary", body: jet_cli_primer_effects_text()},
-        JetCLIPrimerSection{name: "markers", title: "Markers", body: marker_body},
-        JetCLIPrimerSection{name: "core", title: "Core library index", body: jet_cli_primer_core_index()},
-    }
-}
-
-jet_cli_primer_document: fn() -> String {
-    ^parts: [String]{
-        "# Jet agent primer",
-        "",
-        "Generated directly from the Jet syntax registry (`Compiler/JetFoundation/Data/Syntax/`), effect vocabulary, marker registry, and `Core/` exports. Do not maintain a checked-in copy.",
-        "On-demand deep lookup: `jet explain <NAME|TOKEN>` for diagnostics and syntax tokens; `jet inspect digest --topic core.<module>` for complete Core module member lists.",
-        "",
-    }
-    loop section in jet_cli_primer_sections() {
-        parts.push(jet_cli_primer_section(section.title, section.body))
-    }
-    "{jet_cli_inspect_trim_end(parts.join("\n"))}\n"
-}
-
-// Drift and token-budget gate (`jet primer --check`).
-jet_cli_primer_drift_problems: fn() -> [String] {
-    ^problems: [String]{}
-    first: jet_cli_primer_document()
-    second: jet_cli_primer_document()
-    if first != second {
-        problems.push("primer output is not deterministic across repeated renders")
-    }
-    tokens: jet_cli_primer_estimate_tokens(first)
-    if tokens < JET_CLI_PRIMER_MIN_TOKENS || tokens > JET_CLI_PRIMER_MAX_TOKENS {
-        problems.push("primer estimated tokens {tokens} ({first.count_bytes()} bytes) outside target band [{JET_CLI_PRIMER_MIN_TOKENS}, {JET_CLI_PRIMER_MAX_TOKENS}]")
-    }
-    sections: jet_cli_primer_sections()
-    loop section in sections {
-        if section.body.trim() == "" { problems.push("primer section `{section.name}` is empty") }
-    }
-    loop entry in SYNTAX_LEXICAL_LEDGER {
-        // A token's meaning has one home: its syntax dictionary row when the
-        // dictionary explains the token, else its ledger row.
-        ^explained: false
-        loop row in JET_CLI_SYNTAX_ROWS {
-            if row.token == entry.spelling && row.meanings.len() > 0 { explained = true }
-        }
-        if explained && entry.meaning != "" {
-            problems.push("`{entry.spelling}` is explained by its syntax dictionary row, so its SYNTAX_LEXICAL_LEDGER row writes no meaning")
-        }
-        if !explained && entry.meaning == "" {
-            problems.push("`{entry.spelling}` writes no meaning in SYNTAX_LEXICAL_LEDGER, and no syntax dictionary row explains it")
-        }
-        if jet_cli_primer_ledger_is_retired(entry.meaning) { skip }
-        if !first.contains("`{entry.spelling}`") {
-            problems.push("primer syntax section is missing SYNTAX_LEXICAL_LEDGER entry `{entry.spelling}`")
-        }
-    }
-    loop word in KEYWORD_NAMES {
-        if !first.contains(word) { problems.push("primer keywords section is missing `{word}`") }
-    }
-    loop ty in TYPE_NAMES {
-        if !first.contains(ty) { problems.push("primer types section is missing `{ty}`") }
-    }
-    loop root in EFFECT_VOCABULARY_ROOTS {
-        if !first.contains("`{root}`") { problems.push("primer effects section is missing effect root `{root}`") }
-    }
-    loop rule in registration_marker_rules() {
-        if !first.contains("\n{rule.name}\t") { problems.push("primer markers section is missing marker `{rule.name}`") }
-    }
-    loop module_row in CORE_MODULE_EXPORTS {
-        if core_module_toolchain_only(module_row.module_name) { skip }
-        if !first.contains("\n{module_row.module_name}\t") {
-            problems.push("primer core index is missing module `{module_row.module_name}`")
-        }
-    }
-    problems
-}
-
-priv jet_cli_primer_emit_text: fn(text: String, section_names: [String], json: Bool) -> JetCLIPlan {
-    if !json { return jet_cli_done(text, "", JET_DRIVER_EXIT_OK) }
-    payload: jet_cli_status_object([JetCLIStatusField]{
-        jet_cli_status_field("value", jet_cli_status_text(text)),
-        jet_cli_status_field("bytes", jet_cli_status_int(text.count_bytes())),
-        jet_cli_status_field("estimated_tokens", jet_cli_status_int(jet_cli_primer_estimate_tokens(text))),
-        jet_cli_status_field("sections", jet_cli_status_texts(section_names)),
-    })
-    jet_cli_done("{jet_cli_status_render("primer", true, [JetCLIStatusField]{jet_cli_status_field("primer", payload)})}\n", "", JET_DRIVER_EXIT_OK)
-}
-
 // `options` are the words after `primer`.
-jet_cli_primer: fn(options: [String], color: Bool, json: Bool) -> JetCLIPlan {
+primer: fn(options: [String], color: Bool, json: Bool) -> Plan4 {
     ^section: String?{None}
     ^list_sections: false
     ^check_only: false
@@ -360,7 +355,7 @@ jet_cli_primer: fn(options: [String], color: Bool, json: Bool) -> JetCLIPlan {
             "--list-sections" -> list_sections = true
             "--section" -> {
                 if index + 1 >= options.len() || options[index + 1].starts_with("-") {
-                    return jet_cli_inspect_b_fail("E2104", "`--section` needs a value", "write `--section <name>`; use `--list-sections` to discover names", color, json, JET_DRIVER_EXIT_USAGE)
+                    return fail3("E2104", "`--section` needs a value", "write `--section <name>`; use `--list-sections` to discover names", color, json, verbs.EXIT_USAGE2)
                 }
                 section = Val(options[index + 1].copy())
                 index += 1
@@ -369,65 +364,66 @@ jet_cli_primer: fn(options: [String], color: Bool, json: Bool) -> JetCLIPlan {
                 if index + 1 < options.len() { index += 1 }
             }
             else -> {
-                return jet_cli_inspect_b_fail("E2104", "unexpected argument `{argument}` for `jet primer`", "run `jet primer [--json] [--check] [--list-sections] [--section <name>]`", color, json, JET_DRIVER_EXIT_USAGE)
+                return fail3("E2104", "unexpected argument `{argument}` for `jet primer`", "run `jet primer [--json] [--check] [--list-sections] [--section <name>]`", color, json, verbs.EXIT_USAGE2)
             }
         }
         index += 1
     }
-    sections: jet_cli_primer_sections()
+    sections: sections2()
     names: [loop item in sections { item.name.copy() }]
     if check_only {
         if list_sections || section != None {
-            return jet_cli_inspect_b_fail("E2104", "`--check` cannot be combined with `--list-sections` or `--section`", "run `jet primer --check` by itself", color, json, JET_DRIVER_EXIT_USAGE)
+            return fail3("E2104", "`--check` cannot be combined with `--list-sections` or `--section`", "run `jet primer --check` by itself", color, json, verbs.EXIT_USAGE2)
         }
-        problems: jet_cli_primer_drift_problems()
-        doc: jet_cli_primer_document()
-        tokens: jet_cli_primer_estimate_tokens(doc)
+        problems: drift_problems()
+        doc: document3()
+        tokens: estimate_tokens(doc)
         ok: problems.len() == 0
         if json {
-            payload: jet_cli_status_object([JetCLIStatusField]{
-                jet_cli_status_field("ok", jet_cli_status_bool(ok)),
-                jet_cli_status_field("bytes", jet_cli_status_int(doc.count_bytes())),
-                jet_cli_status_field("estimated_tokens", jet_cli_status_int(tokens)),
-                jet_cli_status_field("sections", jet_cli_status_texts(names)),
-                jet_cli_status_field("problems", jet_cli_status_texts(problems)),
+            payload: status.object3([status.Field2]{
+                status.field4("ok", status.bool4(ok)),
+                status.field4("bytes", status.int2(doc.count_bytes())),
+                status.field4("estimated_tokens", status.int2(tokens)),
+                status.field4("sections", status.texts2(names)),
+                status.field4("problems", status.texts2(problems)),
             })
-            code: if ok { JET_DRIVER_EXIT_OK } else { JET_DRIVER_EXIT_USER_ERROR }
-            return jet_cli_done("{jet_cli_status_render("primer.check", ok, [JetCLIStatusField]{jet_cli_status_field("primer", payload)})}\n", "", code)
+            code: if ok { verbs.EXIT_OK2 } else { verbs.EXIT_USER_ERROR2 }
+            return done2("{status.render10("primer.check", ok, [status.Field2]{status.field4("primer", payload)})}\n", "", code)
         }
         if !ok {
-            return jet_cli_done("", "Primer drift detected:\n- {problems.join("\n- ")}\n", JET_DRIVER_EXIT_USER_ERROR)
+            return done2("", "Primer drift detected:\n- {problems.join("\n- ")}\n", verbs.EXIT_USER_ERROR2)
         }
-        summary: "Primer ok: {doc.count_bytes()} bytes (~{tokens} tokens), {sections.len()} sections, {SYNTAX_LEXICAL_LEDGER.len()} syntax rows, {EFFECT_VOCABULARY_ROOTS.len()} effect roots, {registration_marker_rules().len()} markers, {CORE_MODULE_EXPORTS.len()} core modules\n"
-        return jet_cli_done(summary, "", JET_DRIVER_EXIT_OK)
+        summary: "Primer ok: {doc.count_bytes()} bytes (~{tokens} tokens), {sections.len()} sections, {lexical_ledger.SYNTAX_LEXICAL_LEDGER.len()} syntax rows, {foundation.ROOTS.len()} effect roots, {registration_facts.registration_marker_rules().len()} markers, {core_modules.CORE_MODULE_EXPORTS.len()} core modules\n"
+        return done2(summary, "", verbs.EXIT_OK2)
     }
     if list_sections {
         if section != None {
-            return jet_cli_inspect_b_fail("E2104", "`--list-sections` cannot be combined with `--section`", "use `jet primer --list-sections` or `jet primer --section <name>`", color, json, JET_DRIVER_EXIT_USAGE)
+            return fail3("E2104", "`--list-sections` cannot be combined with `--section`", "use `jet primer --list-sections` or `jet primer --section <name>`", color, json, verbs.EXIT_USAGE2)
         }
         if json {
-            payload: jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("sections", jet_cli_status_texts(names))})
-            return jet_cli_done("{jet_cli_status_render("primer", true, [JetCLIStatusField]{jet_cli_status_field("primer", payload)})}\n", "", JET_DRIVER_EXIT_OK)
+            payload: status.object3([status.Field2]{status.field4("sections", status.texts2(names))})
+            return done2("{status.render10("primer", true, [status.Field2]{status.field4("primer", payload)})}\n", "", verbs.EXIT_OK2)
         }
-        return jet_cli_done("{names.join("\n")}\n", "", JET_DRIVER_EXIT_OK)
+        return done2("{names.join("\n")}\n", "", verbs.EXIT_OK2)
     }
     if section == .Val(wanted) {
         loop item in sections {
             if item.name == wanted {
-                rendered: "{jet_cli_inspect_trim_end(jet_cli_primer_section(item.title, item.body))}\n"
+                rendered: "{inspect_trim_end(section2(item.title, item.body))}\n"
                 return jet_cli_primer_emit_text(rendered, [String]{item.name.copy()}, json)
             }
         }
         ^closest: "syntax"
         ^best: -1
         loop item in sections {
-            distance: jet_cli_inspect_edit_distance(wanted, item.name)
-            if best < 0 || distance < best || (distance == best && jet_cli_inspect_less(item.name, closest)) {
+            distance: inspect_edit_distance(wanted, item.name)
+            if best < 0 || distance < best || (distance == best && inspect_less(item.name, closest)) {
                 best = distance
                 closest = item.name.copy()
             }
         }
-        return jet_cli_inspect_b_fail("E2104", "unknown primer section `{wanted}`", "use `--section {closest}`, or list sections with `jet primer --list-sections`", color, json, JET_DRIVER_EXIT_USAGE)
+        return fail3("E2104", "unknown primer section `{wanted}`", "use `--section {closest}`, or list sections with `jet primer --list-sections`", color, json, verbs.EXIT_USAGE2)
     }
-    jet_cli_primer_emit_text(jet_cli_primer_document(), names, json)
+    jet_cli_primer_emit_text(document3(), names, json)
+}
 }

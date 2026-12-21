@@ -1,20 +1,25 @@
 // Pure binder metadata, JavaScript inference, and Python conversion. All source searches
 // use byte offsets; no filesystem or source execution.
 
+use {
+    import_expressions
+    import_headers
+}
+
 // A collected foreign body; a named row, not a tuple (#4357).
-JetCLIImportCollectedBody: struct {
-    body: [JetCLIImportBodyLine],
+ImportCollectedBody: struct {
+    body: [import_headers.ImportBodyLine],
     end: Int,
 }
 
 // JavaScript doc types. Map ordering is immaterial: only keyed lookup.
-JetCLIImportJavaScriptDocs: struct {
+ImportJavaScriptDocs: struct {
     params: [String:String],
     result: String?,
     error: String?,
 }
 
-jet_cli_import_foreign_binder_root: fn(language: String) -> String {
+import_foreign_binder_root: fn(language: String) -> String {
     if language == {
         "csharp" -> "cs"
         "ts" | "js" -> "js"
@@ -22,30 +27,30 @@ jet_cli_import_foreign_binder_root: fn(language: String) -> String {
     }
 }
 
-jet_cli_import_collect_foreign_body: fn(lines: [String], open_line: Int) -> JetCLIImportCollectedBody JetCLIImportTextError! {
+import_collect_foreign_body: fn(lines: [String], open_line: Int) -> ImportCollectedBody shared4.ImportTextError! {
     if open_line < 0 || open_line >= lines.len() {
-        return Err(jet_cli_import_text_error("function body is missing"))
+        return Err(shared4.import_text_error("function body is missing"))
     }
-    open: jet_cli_import_find_unquoted(lines[open_line], "{{") ?? return Err(jet_cli_import_text_error("function body needs `{{`"))
+    open: import_expressions.import_find_unquoted(lines[open_line], "{{") ?? return Err(shared4.import_text_error("function body needs `{{`"))
     ^level: 0
-    ^body: [JetCLIImportBodyLine]{}
+    ^body: [import_headers.ImportBodyLine]{}
     loop index in open_line..<lines.len() {
         raw: lines[index]
         before: level
-        delta: if index == open_line { jet_cli_import_brace_delta(jet_cli_import_byte_slice(raw.bytes(), open + 1, raw.bytes().len())) } else { jet_cli_import_brace_delta(raw) }
-        stripped: if index == open_line { jet_cli_import_strip_unquoted_braces(jet_cli_import_byte_slice(raw.bytes(), open + 1, raw.bytes().len())) } else { jet_cli_import_strip_unquoted_braces(raw) }
+        delta: if index == open_line { import_expressions.import_brace_delta(shared4.import_byte_slice(raw.bytes(), open + 1, raw.bytes().len())) } else { import_expressions.import_brace_delta(raw) }
+        stripped: if index == open_line { import_expressions.import_strip_unquoted_braces(shared4.import_byte_slice(raw.bytes(), open + 1, raw.bytes().len())) } else { import_expressions.import_strip_unquoted_braces(raw) }
         content: stripped.trim()
         if !content.is_empty() && (index != open_line || before > 0 || delta < 0) {
-            body.push(JetCLIImportBodyLine{line: index + 1, text: content.copy()})
+            body.push(import_headers.ImportBodyLine{line: index + 1, text: content.copy()})
         }
         level += delta
         if index == open_line { level += 1 }
-        if level == 0 { return Ok(JetCLIImportCollectedBody{body: body, end: index}) }
+        if level == 0 { return Ok(ImportCollectedBody{body: body, end: index}) }
     }
-    Err(jet_cli_import_text_error("function body has unmatched braces"))
+    Err(shared4.import_text_error("function body has unmatched braces"))
 }
 
-jet_cli_import_foreign_ignored_line: fn(language: String, line: String) -> Bool {
+import_foreign_ignored_line: fn(language: String, line: String) -> Bool {
     if line == "{{" || line == "}}" || line == ");" || line == ")" { return true }
     if language == {
         "java" -> line.starts_with("package ")
@@ -55,7 +60,7 @@ jet_cli_import_foreign_ignored_line: fn(language: String, line: String) -> Bool 
     }
 }
 
-jet_cli_import_foreign_import_line: fn(language: String, line: String) -> Bool {
+import_foreign_import_line: fn(language: String, line: String) -> Bool {
     if language == {
         "java" -> line.starts_with("import ")
         "csharp" -> line.starts_with("using ")
@@ -65,7 +70,7 @@ jet_cli_import_foreign_import_line: fn(language: String, line: String) -> Bool {
     }
 }
 
-jet_cli_import_foreign_supported_import: fn(language: String, line: String) -> Bool {
+import_foreign_supported_import: fn(language: String, line: String) -> Bool {
     if language == {
         "csharp" -> line == "using System;"
         "go" -> line == "import (" || line == "import \"fmt\"" || line == "\"fmt\""
@@ -73,43 +78,43 @@ jet_cli_import_foreign_supported_import: fn(language: String, line: String) -> B
     }
 }
 
-jet_cli_import_foreign_structural_line: fn(line: String) -> Bool {
-    trimmed: jet_cli_import_trim_edge_bytes(line, U8{123}, U8{125})
+import_foreign_structural_line: fn(line: String) -> Bool {
+    trimmed: import_trim_edge_bytes(line, U8{123}, U8{125})
     structural: [String]{"package", "namespace", "class", "interface", "struct", "enum", "record"}
-    loop token in jet_cli_import_words(trimmed) {
+    loop token in shared4.import_words(trimmed) {
         if structural.contains(token) { return true }
     }
     line == "{{" || line == "}}"
 }
 
-jet_cli_import_trim_edge_bytes: fn(raw: String, first: U8, second: U8) -> String {
+import_trim_edge_bytes: fn(raw: String, first: U8, second: U8) -> String {
     bytes: raw.bytes()
     ^start: 0
     ^end: bytes.len()
     loop start < end && (bytes[start] == first || bytes[start] == second) { start += 1 }
     loop end > start && (bytes[end - 1] == first || bytes[end - 1] == second) { end -= 1 }
-    jet_cli_import_byte_slice(bytes, start, end)
+    shared4.import_byte_slice(bytes, start, end)
 }
 
 // JavaScript doc types. Scan comment block forward after locating it.
-jet_cli_import_javascript_doc_types: fn(lines: [String], at: Int) -> JetCLIImportJavaScriptDocs {
+import_javascript_doc_types: fn(lines: [String], at: Int) -> ImportJavaScriptDocs {
     ^cursor: at
     loop cursor > 0 {
         line: lines[cursor - 1].trim()
-        if line.is_empty() || !jet_cli_import_foreign_comment_line(line) { break }
+        if line.is_empty() || !import_headers.import_foreign_comment_line(line) { break }
         cursor -= 1
     }
-    ^docs: JetCLIImportJavaScriptDocs{params: [String:String]{}, result: None, error: None}
+    ^docs: ImportJavaScriptDocs{params: [String:String]{}, result: None, error: None}
     param_tags: [String]{"@param", "@arg", "@argument"}
     return_tags: [String]{"@returns", "@return"}
     loop index in cursor..<at {
         line: lines[index].trim()
         loop doc_tag in param_tags {
-            position: jet_cli_import_find_bytes(line.bytes(), doc_tag, false) ?? skip
-            rest: jet_cli_import_byte_slice(line.bytes(), position + doc_tag.bytes().len(), line.bytes().len())
+            position: shared4.import_find_bytes(line.bytes(), doc_tag, false) ?? skip
+            rest: shared4.import_byte_slice(line.bytes(), position + doc_tag.bytes().len(), line.bytes().len())
             if {
-                jet_cli_import_parse_javascript_param_doc(rest) == .Val(param) -> {
-                    if jet_cli_import_map_javascript_doc_type(param.ty) == {
+                import_parse_javascript_param_doc(rest) == .Val(param) -> {
+                    if import_map_javascript_doc_type(param.ty) == {
                         .Ok(mapped) -> { docs.params[param.name] = mapped }
                         .Err(error) -> docs.error = Val(error.message.copy())
                     }
@@ -119,15 +124,15 @@ jet_cli_import_javascript_doc_types: fn(lines: [String], at: Int) -> JetCLIImpor
             break
         }
         loop doc_tag in return_tags {
-            position: jet_cli_import_find_bytes(line.bytes(), doc_tag, false) ?? skip
-            rest: jet_cli_import_trimmed_slice(line.bytes(), position + doc_tag.bytes().len(), line.bytes().len())
-            close: if rest.starts_with("{{") { jet_cli_import_find_bytes(rest.bytes(), "}}", false) } else { None }
+            position: shared4.import_find_bytes(line.bytes(), doc_tag, false) ?? skip
+            rest: shared4.import_trimmed_slice(line.bytes(), position + doc_tag.bytes().len(), line.bytes().len())
+            close: if rest.starts_with("{{") { shared4.import_find_bytes(rest.bytes(), "}}", false) } else { None }
             end: close ?? {
                 docs.error = Val("JavaScript return JSDoc needs a type")
                 break
             }
-            ty: jet_cli_import_trimmed_slice(rest.bytes(), 1, end)
-            if jet_cli_import_map_javascript_doc_type(ty) == {
+            ty: shared4.import_trimmed_slice(rest.bytes(), 1, end)
+            if import_map_javascript_doc_type(ty) == {
                 .Ok(mapped) -> { docs.result = Val(mapped) }
                 .Err(error) -> docs.error = Val(error.message.copy())
             }
@@ -137,19 +142,19 @@ jet_cli_import_javascript_doc_types: fn(lines: [String], at: Int) -> JetCLIImpor
     docs
 }
 
-jet_cli_import_parse_javascript_param_doc: fn(raw: String) -> {ty: String, name: String}? {
+import_parse_javascript_param_doc: fn(raw: String) -> {ty: String, name: String}? {
     text: raw.trim()
     if !text.starts_with("{{") { return None }
-    close: jet_cli_import_find_bytes(text.bytes(), "}}", false) ?? return None
-    ty: jet_cli_import_trimmed_slice(text.bytes(), 1, close)
-    words: jet_cli_import_words(jet_cli_import_byte_slice(text.bytes(), close + 1, text.bytes().len()))
+    close: shared4.import_find_bytes(text.bytes(), "}}", false) ?? return None
+    ty: shared4.import_trimmed_slice(text.bytes(), 1, close)
+    words: shared4.import_words(shared4.import_byte_slice(text.bytes(), close + 1, text.bytes().len()))
     if words.is_empty() { return None }
-    name: jet_cli_import_trim_edge_bytes(words[0], U8{91}, U8{93})
-    if !jet_cli_import_identifier(name) { return None }
+    name: import_trim_edge_bytes(words[0], U8{91}, U8{93})
+    if !shared4.import_identifier(name) { return None }
     Val({ty: ty, name: name})
 }
 
-jet_cli_import_map_javascript_doc_type: fn(raw: String) -> String JetCLIImportTextError! {
+import_map_javascript_doc_type: fn(raw: String) -> String shared4.ImportTextError! {
     ty: raw.trim()
     if ty.copy() == {
         "number" -> Ok("Float")
@@ -157,13 +162,13 @@ jet_cli_import_map_javascript_doc_type: fn(raw: String) -> String JetCLIImportTe
         "boolean" | "bool" -> Ok("Bool")
         "string" -> Ok("String")
         "void" | "undefined" -> Ok("()")
-        else -> Err(jet_cli_import_text_error("JavaScript JSDoc type `{ty}` has no proven Jet mapping"))
+        else -> Err(shared4.import_text_error("JavaScript JSDoc type `{ty}` has no proven Jet mapping"))
     }
 }
 
 // Infer JavaScript types. Mutate in declaration order, including before errors.
-jet_cli_import_infer_javascript_types: fn(function: ^JetCLIImportFunction, docs: JetCLIImportJavaScriptDocs) JetCLIImportTextError! {
-    if docs.error == .Val(error) { return Err(jet_cli_import_text_error(error)) }
+import_infer_javascript_types: fn(function: ^shared4.ImportFunction, docs: ImportJavaScriptDocs) shared4.ImportTextError! {
+    if docs.error == .Val(error) { return Err(shared4.import_text_error(error)) }
     ^body_bytes: [U8]{}
     loop index in 0..<function.body.len() {
         if index > 0 { body_bytes.push(U8{32}) }
@@ -174,13 +179,13 @@ jet_cli_import_infer_javascript_types: fn(function: ^JetCLIImportFunction, docs:
     loop index in 0..<function.params.len() {
         name: function.params[index].name
         if function.params[index].ty == "__js__" {
-            mapped: docs.params.get(name) ?? (jet_cli_import_infer_javascript_parameter_type(body, name) ?? "__js__")
+            mapped: docs.params.get(name) ?? (import_infer_javascript_parameter_type(body, name) ?? "__js__")
             function.params[index].ty = mapped.move()
         }
         ty: function.params[index].ty
         if ty != "__js__" {
             if ty == "()" {
-                return Err(jet_cli_import_text_error("JavaScript parameter `{name}` cannot have unit type"))
+                return Err(shared4.import_text_error("JavaScript parameter `{name}` cannot have unit type"))
             }
             known[name.copy()] = ty.copy()
         }
@@ -192,8 +197,8 @@ jet_cli_import_infer_javascript_types: fn(function: ^JetCLIImportFunction, docs:
                 loop statement in body.split(";") {
                     trimmed: statement.trim()
                     if trimmed.starts_with("return ") {
-                        expression: jet_cli_import_byte_slice(trimmed.bytes(), 7, trimmed.bytes().len())
-                        result = Val(jet_cli_import_infer_javascript_value_type(expression, known) ?? "__js__")
+                        expression: shared4.import_byte_slice(trimmed.bytes(), 7, trimmed.bytes().len())
+                        result = Val(import_infer_javascript_value_type(expression, known) ?? "__js__")
                         break
                     }
                 }
@@ -203,28 +208,28 @@ jet_cli_import_infer_javascript_types: fn(function: ^JetCLIImportFunction, docs:
         else -> {
             if docs.result == .Val(result) {
                 if result != function.result {
-                    return Err(jet_cli_import_text_error("JavaScript JSDoc return type conflicts with the declaration"))
+                    return Err(shared4.import_text_error("JavaScript JSDoc return type conflicts with the declaration"))
                 }
             }
         }
     }
     loop param in function.params {
         if param.ty == "__js__" {
-            return Err(jet_cli_import_text_error("JavaScript value type is ambiguous"))
+            return Err(shared4.import_text_error("JavaScript value type is ambiguous"))
         }
     }
     if function.result == "__js__" {
-        return Err(jet_cli_import_text_error("JavaScript value type is ambiguous"))
+        return Err(shared4.import_text_error("JavaScript value type is ambiguous"))
     }
 }
 
-jet_cli_import_infer_javascript_parameter_type: fn(body: String, name: String) -> String? {
+import_infer_javascript_parameter_type: fn(body: String, name: String) -> String? {
     pieces: body.split("+").to_list()
     // Same any(other != piece && quote(other)) contract, linear rather than nested split.
     ^quoted_index: -1
     ^different_quotes: false
     loop (index, piece) in pieces {
-        if jet_cli_import_contains_quote(piece) {
+        if import_contains_quote(piece) {
             if {
                 quoted_index >= 0 -> {
                     if piece != pieces[quoted_index] { different_quotes = true }
@@ -236,7 +241,7 @@ jet_cli_import_infer_javascript_parameter_type: fn(body: String, name: String) -
     if quoted_index >= 0 {
         first: pieces[quoted_index]
         loop piece in pieces {
-            if jet_cli_import_contains_identifier(piece, name) {
+            if import_contains_identifier(piece, name) {
                 if different_quotes || piece != first { return Val("String") }
             }
         }
@@ -249,13 +254,13 @@ jet_cli_import_infer_javascript_parameter_type: fn(body: String, name: String) -
 }
 
 // Whether `text` contains the identifier, ASCII tokens only.
-jet_cli_import_contains_identifier: fn(text: String, wanted: String) -> Bool {
+import_contains_identifier: fn(text: String, wanted: String) -> Bool {
     bytes: text.bytes()
     wanted_bytes: wanted.bytes()
     ^start: 0
     loop at in 0..<bytes.len() + 1 {
-        if at == bytes.len() || (!jet_cli_import_alpha(bytes[at]) && !jet_cli_import_digit(bytes[at]) && bytes[at] != (U8{95})) {
-            if at - start == wanted_bytes.len() && jet_cli_import_byte_match(bytes, start, wanted_bytes) {
+        if at == bytes.len() || (!import_expressions.import_alpha(bytes[at]) && !import_expressions.import_digit(bytes[at]) && bytes[at] != (U8{95})) {
+            if at - start == wanted_bytes.len() && import_expressions.import_byte_match(bytes, start, wanted_bytes) {
                 return true
             }
             start = at + 1
@@ -264,12 +269,12 @@ jet_cli_import_contains_identifier: fn(text: String, wanted: String) -> Bool {
     false
 }
 
-jet_cli_import_infer_javascript_value_type: fn(raw: String, known: [String:String]) -> String? {
-    no_semi: jet_cli_import_trim_suffix(raw.trim(), ";")
+import_infer_javascript_value_type: fn(raw: String, known: [String:String]) -> String? {
+    no_semi: shared4.import_trim_suffix(raw.trim(), ";")
     expression: no_semi.trim().replace("!==", "!=").replace("===", "==")
     found: known.get(expression)
     if found != None { return found }
-    tokens: jet_cli_import_lex(expression) !! return None
+    tokens: import_expressions.import_lex(expression) !! return None
     ^saw_value: false
     ^has_numeric: false
     ^has_float: false
@@ -331,12 +336,12 @@ jet_cli_import_infer_javascript_value_type: fn(raw: String, known: [String:Strin
     None
 }
 
-jet_cli_import_contains_quote: fn(value: String) -> Bool {
+import_contains_quote: fn(value: String) -> Bool {
     value.contains("\"") || value.contains("'")
 }
 
 // The enterprise unit name. Path text follows the POSIX file stem.
-jet_cli_import_enterprise_unit_name: fn(language: String, raw: String, source: String) -> String? {
+import_enterprise_unit_name: fn(language: String, raw: String, source: String) -> String? {
     if language == "ts" || language == "js" {
         // Path components ignore repeated separators and terminal '.', but '..' has no stem.
         ^name: String?{None}
@@ -345,9 +350,9 @@ jet_cli_import_enterprise_unit_name: fn(language: String, raw: String, source: S
         }
         file: name ?? return None
         if file == ".." { return None }
-        dot: jet_cli_import_find_bytes(file.bytes(), ".", true)
-        stem: if dot == .Val(at) && at > 0 { jet_cli_import_byte_slice(file.bytes(), 0, at) } else { file.move() }
-        if jet_cli_import_identifier(stem) { return Val(stem) }
+        dot: shared4.import_find_bytes(file.bytes(), ".", true)
+        stem: if dot == .Val(at) && at > 0 { shared4.import_byte_slice(file.bytes(), 0, at) } else { file.move() }
+        if shared4.import_identifier(stem) { return Val(stem) }
         return None
     }
     keyword: if language == {
@@ -362,35 +367,35 @@ jet_cli_import_enterprise_unit_name: fn(language: String, raw: String, source: S
         if line.starts_with("//") || line.starts_with("/*") || line.starts_with("*") || !line.starts_with(keyword) {
             skip
         }
-        rest: jet_cli_import_byte_slice(line.bytes(), keyword.bytes().len(), line.bytes().len())
+        rest: shared4.import_byte_slice(line.bytes(), keyword.bytes().len(), line.bytes().len())
         bytes: rest.bytes()
-        if bytes.is_empty() || !jet_cli_import_space_at(bytes, 0, jet_cli_import_utf8_width(bytes[0])) {
+        if bytes.is_empty() || !import_expressions.import_space_at(bytes, 0, import_expressions.import_utf8_width(bytes[0])) {
             skip
         }
-        raw_tail: jet_cli_import_trim_suffix(jet_cli_import_trim_suffix(rest.trim(), ";"), "{{")
+        raw_tail: shared4.import_trim_suffix(shared4.import_trim_suffix(rest.trim(), ";"), "{{")
         tail: raw_tail.trim()
         bytes_tail: tail.bytes()
         ^end: 0
-        loop end < bytes_tail.len() && (jet_cli_import_alpha(bytes_tail[end]) || jet_cli_import_digit(bytes_tail[end]) || bytes_tail[end] == (U8{95}) || bytes_tail[end] == (U8{46})) {
+        loop end < bytes_tail.len() && (import_expressions.import_alpha(bytes_tail[end]) || import_expressions.import_digit(bytes_tail[end]) || bytes_tail[end] == (U8{95}) || bytes_tail[end] == (U8{46})) {
             end += 1
         }
-        name: jet_cli_import_byte_slice(bytes_tail, 0, end)
-        dot: jet_cli_import_find_bytes(name.bytes(), ".", true)
-        last: if dot == .Val(at) { jet_cli_import_byte_slice(name.bytes(), at + 1, name.bytes().len()) } else { name.move() }
+        name: shared4.import_byte_slice(bytes_tail, 0, end)
+        dot: shared4.import_find_bytes(name.bytes(), ".", true)
+        last: if dot == .Val(at) { shared4.import_byte_slice(name.bytes(), at + 1, name.bytes().len()) } else { name.move() }
         if !last.is_empty() { return Val(last) }
     }
     None
 }
 
-jet_cli_import_header: fn(language: String) -> String {
+import_header: fn(language: String) -> String {
     "// Generated by jet import {language}. Editable Jet source.\n"
 }
 
-jet_cli_import_binder_header: fn(language: String) -> String {
+import_binder_header: fn(language: String) -> String {
     "// Prepared by jet import {language}. Binder-only/manual migration; semantic source conversion is unavailable.\n"
 }
 
-jet_cli_import_ascii_lower: fn(raw: String) -> String {
+import_ascii_lower: fn(raw: String) -> String {
     ^bytes: [U8]{}
     loop byte in raw.bytes() {
         bytes.push(if byte >= (U8{65}) && byte <= (U8{90}) { checked(U8{Int{byte} + 32}) ?? panic("ASCII lower") } else { byte })
@@ -398,102 +403,102 @@ jet_cli_import_ascii_lower: fn(raw: String) -> String {
     String.from_bytes(bytes) !! panic("ASCII lower UTF-8")
 }
 
-jet_cli_import_first_ascii_identifier_part: fn(raw: String) -> String {
+import_first_ascii_identifier_part: fn(raw: String) -> String {
     bytes: raw.bytes()
     ^end: 0
-    loop end < bytes.len() && (jet_cli_import_alpha(bytes[end]) || jet_cli_import_digit(bytes[end]) || bytes[end] == (U8{95})) {
+    loop end < bytes.len() && (import_expressions.import_alpha(bytes[end]) || import_expressions.import_digit(bytes[end]) || bytes[end] == (U8{95})) {
         end += 1
     }
-    jet_cli_import_byte_slice(bytes, 0, end)
+    shared4.import_byte_slice(bytes, 0, end)
 }
 
-jet_cli_import_pascal_library_name: fn(raw: String) -> String? {
+import_pascal_library_name: fn(raw: String) -> String? {
     loop raw_line in raw.lines() {
-        line: jet_cli_import_trimmed_start(raw_line)
+        line: import_expressions.import_trimmed_start(raw_line)
         if line.starts_with("//") || line.starts_with("{{") || line.starts_with("(*") { skip }
-        lower: jet_cli_import_ascii_lower(line)
+        lower: import_ascii_lower(line)
         if !lower.starts_with("library ") { skip }
-        name: jet_cli_import_first_ascii_identifier_part(jet_cli_import_byte_slice(lower.bytes(), 8, lower.bytes().len()))
-        if !jet_cli_import_identifier(name) { return None }
+        name: import_first_ascii_identifier_part(shared4.import_byte_slice(lower.bytes(), 8, lower.bytes().len()))
+        if !shared4.import_identifier(name) { return None }
         return Val(name)
     }
     None
 }
 
-jet_cli_import_ada_package_name: fn(raw: String) -> String? {
+import_ada_package_name: fn(raw: String) -> String? {
     loop raw_line in raw.lines() {
-        line: jet_cli_import_trimmed_start(raw_line)
+        line: import_expressions.import_trimmed_start(raw_line)
         if line.starts_with("--") { skip }
-        lower: jet_cli_import_ascii_lower(line)
+        lower: import_ascii_lower(line)
         if !lower.starts_with("package ") { skip }
-        tail: jet_cli_import_byte_slice(lower.bytes(), 8, lower.bytes().len())
+        tail: shared4.import_byte_slice(lower.bytes(), 8, lower.bytes().len())
         if tail.starts_with("body ") || tail.starts_with("renames ") { skip }
-        name: jet_cli_import_first_ascii_identifier_part(tail)
-        if !jet_cli_import_identifier(name) { return None }
+        name: import_first_ascii_identifier_part(tail)
+        if !shared4.import_identifier(name) { return None }
         return Val(name)
     }
     None
 }
 
 // Parse a header; the signature is returned as a shared Function with an empty body.
-jet_cli_import_parse_header: fn(line: String) -> JetCLIImportFunction JetCLIImportTextError! {
+import_parse_header: fn(line: String) -> shared4.ImportFunction shared4.ImportTextError! {
     if !line.starts_with("def ") || !line.ends_with(":") {
-        return Err(jet_cli_import_text_error("expected def name(args) -> Type:"))
+        return Err(shared4.import_text_error("expected def name(args) -> Type:"))
     }
-    body: jet_cli_import_byte_slice(line.bytes(), 4, line.bytes().len() - 1)
-    open: jet_cli_import_find_bytes(body.bytes(), "(", false) ?? return Err(jet_cli_import_text_error("function needs ("))
-    close: jet_cli_import_find_bytes(body.bytes(), ")", true) ?? return Err(jet_cli_import_text_error("function needs )"))
-    raw_name: jet_cli_import_trimmed_slice(body.bytes(), 0, open)
-    if close < open || !jet_cli_import_identifier(raw_name) {
-        return Err(jet_cli_import_text_error("function name is not a safe Jet identifier"))
+    body: shared4.import_byte_slice(line.bytes(), 4, line.bytes().len() - 1)
+    open: shared4.import_find_bytes(body.bytes(), "(", false) ?? return Err(shared4.import_text_error("function needs ("))
+    close: shared4.import_find_bytes(body.bytes(), ")", true) ?? return Err(shared4.import_text_error("function needs )"))
+    raw_name: shared4.import_trimmed_slice(body.bytes(), 0, open)
+    if close < open || !shared4.import_identifier(raw_name) {
+        return Err(shared4.import_text_error("function name is not a safe Jet identifier"))
     }
-    name: jet_cli_import_canonical_identifier(raw_name)
-    suffix: jet_cli_import_trimmed_slice(body.bytes(), close + 1, body.bytes().len())
+    name: import_expressions.import_canonical_identifier(raw_name)
+    suffix: shared4.import_trimmed_slice(body.bytes(), close + 1, body.bytes().len())
     if !suffix.starts_with("->") {
-        return Err(jet_cli_import_text_error("function needs a return annotation"))
+        return Err(shared4.import_text_error("function needs a return annotation"))
     }
-    result: jet_cli_import_map_type(jet_cli_import_trimmed_slice(suffix.bytes(), 2, suffix.bytes().len()))!
+    result: import_map_type(shared4.import_trimmed_slice(suffix.bytes(), 2, suffix.bytes().len()))!
     ^params: [{name: String, ty: String}]{}
-    raw_params: jet_cli_import_trimmed_slice(body.bytes(), open + 1, close)
+    raw_params: shared4.import_trimmed_slice(body.bytes(), open + 1, close)
     if !raw_params.is_empty() {
-        loop raw in jet_cli_import_split_commas(raw_params) {
-            colon: jet_cli_import_find_bytes(raw.bytes(), ":", false) ?? return Err(jet_cli_import_text_error("parameter {raw} needs a type annotation"))
-            param: jet_cli_import_trimmed_slice(raw.bytes(), 0, colon)
-            if !jet_cli_import_identifier(param) || param == "self" || param.contains("=") {
-                return Err(jet_cli_import_text_error("parameter {param} has no safe importer mapping"))
+        loop raw in shared4.import_split_commas(raw_params) {
+            colon: shared4.import_find_bytes(raw.bytes(), ":", false) ?? return Err(shared4.import_text_error("parameter {raw} needs a type annotation"))
+            param: shared4.import_trimmed_slice(raw.bytes(), 0, colon)
+            if !shared4.import_identifier(param) || param == "self" || param.contains("=") {
+                return Err(shared4.import_text_error("parameter {param} has no safe importer mapping"))
             }
-            ty: jet_cli_import_map_type(jet_cli_import_trimmed_slice(raw.bytes(), colon + 1, raw.bytes().len()))!
-            params.push({name: jet_cli_import_canonical_identifier(param), ty: ty})
+            ty: import_map_type(shared4.import_trimmed_slice(raw.bytes(), colon + 1, raw.bytes().len()))!
+            params.push({name: import_expressions.import_canonical_identifier(param), ty: ty})
         }
     }
-    Ok(JetCLIImportFunction{name: name, params: params, result: result, body: []})
+    Ok(shared4.ImportFunction{name: name, params: params, result: result, body: []})
 }
 
-jet_cli_import_map_type: fn(ty: String) -> String JetCLIImportTextError! {
+import_map_type: fn(ty: String) -> String shared4.ImportTextError! {
     if ty == {
         "int" -> Ok("Int")
         "float" -> Ok("Float")
         "str" -> Ok("String")
         "bool" -> Ok("Bool")
         "None" -> Ok("()")
-        else -> Err(jet_cli_import_text_error("Python type {ty} has no proven Jet mapping"))
+        else -> Err(shared4.import_text_error("Python type {ty} has no proven Jet mapping"))
     }
 }
 
-jet_cli_import_translate_body: fn(function: JetCLIImportFunction) -> [String] JetCLIImportBodyError! {
+import_translate_body: fn(function: shared4.ImportFunction) -> [String] import_expressions.ImportBodyError! {
     if function.body.is_empty() {
-        return Err(JetCLIImportBodyError{line: 1, message: "function body is empty"})
+        return Err(import_expressions.ImportBodyError{line: 1, message: "function body is empty"})
     }
-    ^base: jet_cli_import_indentation(function.body[0].text)
+    ^base: import_expressions.import_indentation(function.body[0].text)
     loop row in function.body {
-        width: jet_cli_import_indentation(row.text)
+        width: import_expressions.import_indentation(row.text)
         if width < base { base = width }
     }
     ^previous: function.body[0].line
     loop row in function.body {
-        width: jet_cli_import_indentation(row.text)
+        width: import_expressions.import_indentation(row.text)
         if width > base {
-            return Err(JetCLIImportBodyError{line: previous, message: "nested control flow has no proven equivalent in this importer"})
+            return Err(import_expressions.ImportBodyError{line: previous, message: "nested control flow has no proven equivalent in this importer"})
         }
         if width == base { previous = row.line }
     }
@@ -504,9 +509,9 @@ jet_cli_import_translate_body: fn(function: JetCLIImportFunction) -> [String] Je
         line: row.text.trim()
         if line == "pass" && function.result == "()" { skip }
         if line.starts_with("return ") {
-            source_value: jet_cli_import_byte_slice(line.bytes(), 7, line.bytes().len())
-            value: jet_cli_import_parse_expression(source_value) !! return Err(JetCLIImportBodyError{line: row.line, message: err.message.move()})
-            materialized: jet_cli_import_materialize_borrowed_string(function, source_value, value)
+            source_value: shared4.import_byte_slice(line.bytes(), 7, line.bytes().len())
+            value: import_expressions.import_parse_expression(source_value) !! return Err(import_expressions.ImportBodyError{line: row.line, message: err.message.move()})
+            materialized: import_expressions.import_materialize_borrowed_string(function, source_value, value)
             output.push("return {materialized}")
             skip
         }
@@ -515,34 +520,34 @@ jet_cli_import_translate_body: fn(function: JetCLIImportFunction) -> [String] Je
             skip
         }
         if line.starts_with("assert ") {
-            value: jet_cli_import_byte_slice(line.bytes(), 7, line.bytes().len())
-            pair: jet_cli_import_split_top(value, "==") ?? return Err(JetCLIImportBodyError{line: row.line, message: "only equality assertions have a proven Jet test mapping"})
-            left: jet_cli_import_parse_expression(pair.left) !! return Err(JetCLIImportBodyError{line: row.line, message: err.message.move()})
-            right: jet_cli_import_parse_expression(pair.right) !! return Err(JetCLIImportBodyError{line: row.line, message: err.message.move()})
+            value: shared4.import_byte_slice(line.bytes(), 7, line.bytes().len())
+            pair: import_expressions.import_split_top(value, "==") ?? return Err(import_expressions.ImportBodyError{line: row.line, message: "only equality assertions have a proven Jet test mapping"})
+            left: import_expressions.import_parse_expression(pair.left) !! return Err(import_expressions.ImportBodyError{line: row.line, message: err.message.move()})
+            right: import_expressions.import_parse_expression(pair.right) !! return Err(import_expressions.ImportBodyError{line: row.line, message: err.message.move()})
             output.push("assert_eq({left}, {right})")
             skip
         }
-        if jet_cli_import_assignment(line) == .Val(pair) {
-            name: jet_cli_import_canonical_identifier(pair.left)
-            if !jet_cli_import_identifier(name) {
-                return Err(JetCLIImportBodyError{line: row.line, message: "assignment target is not a local name"})
+        if import_expressions.import_assignment(line) == .Val(pair) {
+            name: import_expressions.import_canonical_identifier(pair.left)
+            if !shared4.import_identifier(name) {
+                return Err(import_expressions.ImportBodyError{line: row.line, message: "assignment target is not a local name"})
             }
-            value: jet_cli_import_parse_expression(pair.right) !! return Err(JetCLIImportBodyError{line: row.line, message: err.message.move()})
-            materialized: jet_cli_import_materialize_borrowed_string(function, pair.right, value)
+            value: import_expressions.import_parse_expression(pair.right) !! return Err(import_expressions.ImportBodyError{line: row.line, message: err.message.move()})
+            materialized: import_expressions.import_materialize_borrowed_string(function, pair.right, value)
             target: if bindings.has_key(name) { "{name} =" } else { "^{name}:" }
             bindings[name.move()] = true
             output.push("{target} {materialized}")
             skip
         }
-        output.push(jet_cli_import_parse_expression(line) !! return Err(JetCLIImportBodyError{line: row.line, message: err.message.move()}))
+        output.push(import_expressions.import_parse_expression(line) !! return Err(import_expressions.ImportBodyError{line: row.line, message: err.message.move()}))
     }
     Ok(output)
 }
 
 // Render one function. One output buffer, no repeated whole-output copies.
-jet_cli_import_render_function: fn(marker: String, function: JetCLIImportFunction, body: [String]) -> String {
+import_render_function: fn(marker: String, function: shared4.ImportFunction, body: [String]) -> String {
     ^output: [U8]{}
-    loop byte in "{marker}{jet_cli_import_canonical_identifier(function.name)}: fn(".bytes() {
+    loop byte in "{marker}{import_expressions.import_canonical_identifier(function.name)}: fn(".bytes() {
         output.push(byte)
     }
     loop index in 0..<function.params.len() {
@@ -551,7 +556,7 @@ jet_cli_import_render_function: fn(marker: String, function: JetCLIImportFunctio
             output.push(U8{32})
         }
         param: function.params[index]
-        loop byte in "{jet_cli_import_canonical_identifier(param.name)}: {param.ty}".bytes() {
+        loop byte in "{import_expressions.import_canonical_identifier(param.name)}: {param.ty}".bytes() {
             output.push(byte)
         }
     }
@@ -570,7 +575,9 @@ jet_cli_import_render_function: fn(marker: String, function: JetCLIImportFunctio
 }
 
 // Shorten to 48 Unicode scalars, never bytes.
-jet_cli_import_shorten: fn(value: String) -> String {
+import_shorten: fn(value: String) -> String {
     if value.len() <= 48 { return value.copy() }
     "{value.slice(0, 48)}..."
 }
+
+shared4: module {}

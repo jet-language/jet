@@ -8,55 +8,40 @@
 // - `Char`, user `Display`, `:Debug`, string views, pure `-[]>`, and `#Memo`
 //   all check cleanly with zero errors
 use {
-    jet_foundation.[
-        InternerDelta,
-        Span,
-        compiler_threads_single,
-        effect_vocabulary_module,
-        jet_target_machine_hosted,
-        module_intern,
-        module_table,
-    ]
-    jet_parser.[parse_generated_source]
-    jet_driver.[jet_driver_canonical_effect_module]
-    jet_sema.[
-        SemaBuildFacts,
-        SemaComptimeFunctionResult,
-        SemaComptimeItemValue,
-        SemaForeignProviderInput,
-        SemaGraphResult,
-        SemaRegistrationForeignHandleFacts,
-        SemaRegistrationHostHooks,
-        SemaRegistrationImportEdge,
-        SemaRegistrationModuleInput,
-        SemaRegistrationPackagePolicy,
-        SemaSourceOrigin,
-        SemaSourceSegment,
-        SemaUnitConversion,
-        sema_collect_comptime_declarations,
-        sema_finalize_registration_graph,
-        sema_registration_prepare_graph,
-    ]
+    body: jet_foundation.body
+    entry: jet_parser.entry
+    shared4: jet_driver.shared4
+    shared3: jet_sema.shared3
+}
+use {
+    comptime_items: jet_sema.comptime_items
+    effect_vocabulary: jet_foundation.effect_vocabulary
+    finalize: jet_sema.finalize
+    foundation: jet_foundation.common
+    items: jet_sema.items
+    names: jet_foundation.names
+    target_machine: jet_foundation.target_machine
+    threads: jet_foundation.threads
 }
 
-priv interp_indent_check: fn(source: String) -> SemaGraphResult {
-    parsed: parse_generated_source(source.bytes())
+priv interp_indent_check: fn(source: String) -> shared3.GraphResult {
+    parsed: entry.parse_generated_source(source.bytes())
     if parsed.diagnostics.len() != 0 { panic("fixture did not parse: {source}") }
-    ^table: module_table()
-    module_id: module_intern(^table, "user/interp_indent")
-    effects: jet_driver_canonical_effect_module(effect_vocabulary_module("IO: struct {{\n    impl Effect {{}}\n}}\nPanic: struct {{\n    impl Effect {{}}\n}}\n"), ^table) ?? panic("canonical effect module declares no effects")
+    ^table: names.module_table()
+    module_id: names.module_intern(^table, "user/interp_indent")
+    effects: shared4.canonical_effect_module2(effect_vocabulary.vocabulary_module("IO: struct {{\n    impl Effect {{}}\n}}\nPanic: struct {{\n    impl Effect {{}}\n}}\n"), ^table) ?? panic("canonical effect module declares no effects")
     effects_id: effects.module_identity
-    facts: SemaBuildFacts{package_name: "user", package_version: "0.1.0", os: "linux", profile: "dev", stamp_git: None, stamp_dirty: false, stamp_toolchain: "fixture", stamp_at: ""}
-    segment: SemaSourceSegment{generated: Span{start: 0, end: source.len()}, source_file: "user/interp_indent/fixture.jet", source_start: 0, line_starts: [Int]{0}, origin: SemaSourceOrigin.Snapshot}
-    input: SemaRegistrationModuleInput{package_identity: "user", module_identity: module_id, module_name: "fixture", core_source_alias: "", module_path: "fixture.jet", source_file: "user/interp_indent/fixture.jet", source_segments: [SemaSourceSegment]{segment}, source_origin: SemaSourceOrigin.Snapshot, program: parsed.program.move(), foreign_handles: [SemaRegistrationForeignHandleFacts]{}, source: "{source}"}
-    graph: sema_registration_prepare_graph([SemaRegistrationModuleInput]{input, effects}, [SemaRegistrationImportEdge]{}, "user", module_id, effects_id, table, [SemaForeignProviderInput]{}, jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, compiler_threads_single(), compilation_names: parsed.names.move()) !! panic("registration failed {err:Debug}")
-    hooks: SemaRegistrationHostHooks{unit_conversion: SemaUnitConversion.Unavailable}
-    ^type_delta: [InternerDelta]{}
-    ^stage: sema_collect_comptime_declarations(^type_delta, graph, [SemaRegistrationPackagePolicy]{}, compiler_threads_single(), None) !! panic("declaration checking failed {err:Debug}")
+    facts: shared3.BuildFacts{package_name: "user", package_version: "0.1.0", os: "linux", profile: "dev", stamp_git: None, stamp_dirty: false, stamp_toolchain: "fixture", stamp_at: ""}
+    segment: shared3.SourceSegment{generated: foundation.Span{start: 0, end: source.len()}, source_file: "user/interp_indent/fixture.jet", source_start: 0, line_starts: [Int]{0}, origin: shared3.SourceOrigin.Snapshot}
+    input: shared3.RegistrationModuleInput{package_identity: "user", module_identity: module_id, module_name: "fixture", core_source_alias: "", module_path: "fixture.jet", source_file: "user/interp_indent/fixture.jet", source_segments: [shared3.SourceSegment]{segment}, source_origin: shared3.SourceOrigin.Snapshot, program: parsed.program.move(), foreign_handles: [shared3.RegistrationForeignHandleFacts]{}, source: "{source}"}
+    graph: items.registration_prepare_graph([shared3.RegistrationModuleInput]{input, effects}, [shared3.RegistrationImportEdge]{}, "user", module_id, effects_id, table, [shared3.ForeignProviderInput]{}, target_machine.jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, threads.compiler_threads_single(), compilation_names: parsed.names.move()) !! panic("registration failed {err:Debug}")
+    hooks: shared3.RegistrationHostHooks{unit_conversion: shared3.UnitConversion.Unavailable}
+    ^type_delta: [foundation.InternerDelta]{}
+    ^stage: comptime_items.collect_comptime_declarations(^type_delta, graph, [shared3.RegistrationPackagePolicy]{}, threads.compiler_threads_single(), None) !! panic("declaration checking failed {err:Debug}")
     declared: stage.graph.move()
     stage.graph = None
     registration: declared.move() ?? panic("declaration pass lost registration graph")
-    checked: sema_finalize_registration_graph(^type_delta, registration, None, stage, [SemaComptimeItemValue]{}, [SemaComptimeFunctionResult]{}, hooks, compiler_threads_single(), None) !! panic("finalization failed {err:Debug}")
+    checked: finalize.registration_graph(^type_delta, registration, None, stage, [shared3.ComptimeItemValue]{}, [shared3.ComptimeFunctionResult]{}, hooks, threads.compiler_threads_single(), None) !! panic("finalization failed {err:Debug}")
     loop diagnostic in checked.diagnostics {
         if diagnostic.code.starts_with("E") {
             panic("unexpected error {diagnostic.code}: {diagnostic.what}")
@@ -66,14 +51,15 @@ priv interp_indent_check: fn(source: String) -> SemaGraphResult {
 }
 
 // Collects the `"\n<indent>"` prefixes emitted by `StringIndent` in function `fn_name`.
-priv interp_indent_prefixes: fn(checked: SemaGraphResult, fn_name: String) -> [String] {
+priv interp_indent_prefixes: fn(checked: shared3.GraphResult, fn_name: String) -> [String] {
     ^found: [String]{}
     loop mod_row in checked.modules {
         loop func in mod_row.functions {
             if func.name != fn_name { skip }
             // Each wrapped hole binds `__jet_interp_raw_*` and appends `"\n<indent>"`
             // inside its else branch.
-            loop stmt in func.tree.stmts {
+            loop stmt_row in 0..<func.tree.stmts.len() {
+                stmt: body.stmt_at(func.tree, stmt_row)
                 if stmt == .Let(local, _, _, _) {
                     if local.name.starts_with("__jet_interp_raw_") { found.push("WRAP") }
                 }

@@ -3,18 +3,18 @@
 // `Machine` profile's `MachineFacts` literal and `jet_driver_bind_target_providers`
 // binds registered target hooks (`scheduler` -> `core.tasks.Scheduler`).
 use {
-    jet_driver.[
-        jet_driver_bind_target_providers,
-        jet_driver_profile_providers,
-        jet_driver_target_provider_binding,
-    ]
-    jet_foundation.[ast_stmt_marked, ast_stmt_kind, name_text]
-    jet_parser.[parse_source]
+    shared4: jet_driver.shared4
+    foundation: jet_foundation.common
+    parser: jet_parser.shared
+}
+use {
+    names_mod: jet_foundation.names
+    target_providers: jet_driver.target_providers
 }
 
 #Test("target providers table reads MachineFacts providers and binds scheduler hooks") {
-    assert(jet_driver_target_provider_binding("scheduler") != None)
-    assert(jet_driver_target_provider_binding("unknown_service") == None)
+    assert(target_providers.target_provider_binding("scheduler") != None)
+    assert(target_providers.target_provider_binding("unknown_service") == None)
     src: `use core.target.[Machine, MachineFacts, MachineLayout]
 
 LifoBoard: struct {
@@ -29,11 +29,11 @@ LifoBoard: struct {
     }
 }
 `
-    parsed: parse_source(src.bytes())
+    parsed: parser.parse_source(src.bytes())
     assert_eq(parsed.diagnostics.len(), 0)
     ^names: parsed.names.move()
     ^program: parsed.program.move()
-    providers: jet_driver_profile_providers(names, program.tables, program.items, "LifoBoard")
+    providers: target_providers.profile_providers(names, program.tables, program.items, "LifoBoard")
     ^found_scheduler: ""
     ^found_allocator: ""
     loop selection in providers {
@@ -43,23 +43,23 @@ LifoBoard: struct {
     assert_eq(found_scheduler, "Lifo")
     assert_eq(found_allocator, "system")
 
-    bound: jet_driver_bind_target_providers(^names, ^program, "LifoBoard")
+    bound: shared4.bind_target_providers(^names, ^program, "LifoBoard")
     assert_eq(bound, [String]{"scheduler"})
     ^has_push: false
     ^has_pop: false
     loop item in program.items {
         if item == .Func(func) {
-            if name_text(names, func.name) == "jet_rt_scheduler_queue_push" { has_push = true }
-            if name_text(names, func.name) == "jet_rt_scheduler_queue_pop" { has_pop = true }
+            if names_mod.name_text(names, func.name) == "jet_rt_scheduler_queue_push" { has_push = true }
+            if names_mod.name_text(names, func.name) == "jet_rt_scheduler_queue_pop" { has_pop = true }
         }
     }
     assert(has_push && has_pop, "expected table-driven target provider binding to emit scheduler hooks")
 }
 
 #Test("target providers table binds Core #Effect struct providers on entry and skips lowercase host tokens") {
-    assert(jet_driver_target_provider_binding("wall_clock") != None)
-    assert(jet_driver_target_provider_binding("files") != None)
-    assert(jet_driver_target_provider_binding("log") != None)
+    assert(target_providers.target_provider_binding("wall_clock") != None)
+    assert(target_providers.target_provider_binding("files") != None)
+    assert(target_providers.target_provider_binding("log") != None)
     src: `use core.target.[Machine, MachineFacts, MachineLayout]
 
 SensorBoard: struct {
@@ -81,21 +81,21 @@ run: fn() {
     print("ok")
 }
 `
-    parsed: parse_source(src.bytes())
+    parsed: parser.parse_source(src.bytes())
     assert_eq(parsed.diagnostics.len(), 0)
     ^names: parsed.names.move()
     ^program: parsed.program.move()
-    bound: jet_driver_bind_target_providers(^names, ^program, "SensorBoard")
+    bound: shared4.bind_target_providers(^names, ^program, "SensorBoard")
     assert_eq(bound, [String]{"wall_clock", "files", "log"})
     ^wrapped_fields: [String]{}
     loop item in program.items {
-        if item == .Func(func) && name_text(names, func.name) == "run" {
+        if item == .Func(func) && names_mod.name_text(names, func.name) == "run" {
             assert_eq(func.body.len(), 1)
-            assert(ast_stmt_kind(program.tables, func.body[0]) == .Marked, "expected run body to be wrapped in #Context")
-            view: ast_stmt_marked(program.tables, func.body[0])
+            assert(foundation.ast_stmt_kind(program.tables, func.body[0]) == .Marked, "expected run body to be wrapped in #Context")
+            view: foundation.ast_stmt_marked(program.tables, func.body[0])
             view.kind == .ContextBlock(fields) ?? panic("expected run body to be wrapped in #Context")
             loop field in fields {
-                wrapped_fields.push(name_text(names, field.name))
+                wrapped_fields.push(names_mod.name_text(names, field.name))
             }
         }
     }

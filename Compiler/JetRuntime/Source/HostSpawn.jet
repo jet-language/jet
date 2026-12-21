@@ -159,17 +159,17 @@ SPAWN_SPEC_BYTES: I64{264}
 // target before any fork or dup2. scratch borrows one eight-byte pipe2 output.
 spawn_pipe: fn(scratch: I64, minimum: I64, read_out: I64, write_out: I64) -> I64 {
     fd_put(scratch, I64{0}, I64{0})
-    result: host_sys_pipe2(scratch, I64{524288})
+    result: host_sys_call_pipe2(HostSysOutput{address: scratch}, I64{524288})
     if (result < I64{0}) { return result }
     packed: fd_word(scratch, I64{0})
     a: packed & I64{4294967295}
     b: (packed >> I64{32}) & I64{4294967295}
-    x: host_sys_fcntl(a, I64{1030}, minimum)
-    y: if (x < I64{0}) { x } else { host_sys_fcntl(b, I64{1030}, minimum) }
-    ^_: host_sys_close(a)
-    ^_: host_sys_close(b)
+    x: host_sys_call_fcntl(HostSysFd{number: a}, I64{1030}, minimum, HOST_SYS_PROGRAM)
+    y: if (x < I64{0}) { x } else { host_sys_call_fcntl(HostSysFd{number: b}, I64{1030}, minimum, HOST_SYS_PROGRAM) }
+    ^_: host_sys_call_close(HostSysFd{number: a}, HOST_SYS_PROGRAM)
+    ^_: host_sys_call_close(HostSysFd{number: b}, HOST_SYS_PROGRAM)
     if (y < I64{0}) {
-        if (x >= I64{0}) { ^_: host_sys_close(x) }
+        if (x >= I64{0}) { ^_: host_sys_call_close(HostSysFd{number: x}, HOST_SYS_PROGRAM) }
         return y
     }
     fd_put(read_out, I64{0}, x)
@@ -179,13 +179,13 @@ spawn_pipe: fn(scratch: I64, minimum: I64, read_out: I64, write_out: I64) -> I64
 
 spawn_dup_above: fn(state: I64, minimum: I64) -> I64 {
     fd_lock(state)
-    result: if (fd_word(state, I64{16}) != I64{0}) { I64{-9} } else { host_sys_fcntl(fd_word(state, I64{8}), I64{1030}, minimum) }
+    result: if (fd_word(state, I64{16}) != I64{0}) { I64{-9} } else { host_sys_call_fcntl(HostSysFd{number: fd_word(state, I64{8})}, I64{1030}, minimum, HOST_SYS_PROGRAM) }
     fd_unlock(state)
     result
 }
 
 spawn_close: fn(number: I64) {
-    if (number >= I64{0}) { ^_: host_sys_close(number) }
+    if (number >= I64{0}) { ^_: host_sys_call_close(HostSysFd{number: number}, HOST_SYS_PROGRAM) }
 }
 
 SPAWN_CHILD_BYTES: I64{104}
@@ -228,25 +228,25 @@ spawn_pty: fn(terminal: I64, scratch: I64, minimum: I64, child: I64) -> I64 {
     fd_put(scratch, I64{64}, I64{9})
     fd_put(scratch, I64{96}, I64{7887052196584711215})
     fd_put(scratch, I64{104}, I64{120})
-    master: host_sys_open(wrapping(scratch + I64{96}), I64{524546}, I64{0})
+    master: host_sys_call_open(HostSysPath{address: wrapping(scratch + I64{96})}, I64{524546}, I64{0}, HOST_SYS_PROGRAM)
     if (master < I64{0}) { return master }
     fd_put(scratch, I64{0}, I64{0})
     fd_put(scratch, I64{64}, I64{10})
-    ^result: host_sys_ioctl(master, I64{1074025521}, scratch)
+    ^result: host_sys_ioctl_tiocsptlck(HostSysFd{number: master}, HostSysInput{address: scratch})
     ^slave: I64{-1}
     if (result == I64{0}) {
         fd_put(scratch, I64{64}, I64{11})
-        slave = host_sys_ioctl(master, I64{21569}, I64{524546})
+        slave = host_sys_ioctl_tiocgptpeer(HostSysFd{number: master}, I64{524546})
         if (slave < I64{0}) { result = slave }
     }
     if (result == I64{0}) {
         fd_put(scratch, I64{64}, I64{12})
         fd_put(scratch, I64{0}, (fd_word(terminal, I64{8}) & I64{65535}) | ((fd_word(terminal, I64{0}) & I64{65535}) << I64{16}))
-        result = host_sys_ioctl(slave, I64{21524}, scratch)
+        result = host_sys_ioctl_tiocswinsz(HostSysFd{number: slave}, HostSysInput{address: scratch})
     }
     if (result == I64{0}) {
         fd_put(scratch, I64{64}, I64{13})
-        result = host_sys_ioctl(slave, I64{21505}, scratch)
+        result = host_sys_ioctl_tcgets(HostSysFd{number: slave}, HostSysOutput{address: scratch})
         if (result == I64{0}) {
             if (fd_word(terminal, I64{16}) == HOST_TERMINAL_MODE_RAW) {
                 input_output: fd_word(scratch, I64{0})
@@ -259,12 +259,12 @@ spawn_pty: fn(terminal: I64, scratch: I64, minimum: I64, child: I64) -> I64 {
                 rt_text_put(wrapping(scratch + I64{22}), I64{0})
             }
             fd_put(scratch, I64{64}, I64{14})
-            result = host_sys_ioctl(slave, I64{21506}, scratch)
+            result = host_sys_ioctl_tcsets(HostSysFd{number: slave}, HostSysInput{address: scratch})
         }
     }
     if (result == I64{0}) { fd_put(scratch, I64{64}, I64{1}) }
-    copied_master: if (result < I64{0}) { result } else { host_sys_fcntl(master, I64{1030}, minimum) }
-    copied_slave: if (copied_master < I64{0}) { copied_master } else { host_sys_fcntl(slave, I64{1030}, minimum) }
+    copied_master: if (result < I64{0}) { result } else { host_sys_call_fcntl(HostSysFd{number: master}, I64{1030}, minimum, HOST_SYS_PROGRAM) }
+    copied_slave: if (copied_master < I64{0}) { copied_master } else { host_sys_call_fcntl(HostSysFd{number: slave}, I64{1030}, minimum, HOST_SYS_PROGRAM) }
     spawn_close(master)
     spawn_close(slave)
     if (copied_slave < I64{0}) {
@@ -315,9 +315,9 @@ SPAWN_STAGE_BIND: I64{32}
 // 0 or a negative errno. Child-safe: raw syscalls only.
 spawn_isolation_write: fn(path: I64, data_value: I64, length: I64) -> I64 {
     // O_WRONLY | O_CLOEXEC
-    fd: host_sys_open(path, I64{524289}, I64{0})
+    fd: host_sys_call_open(HostSysPath{address: path}, I64{524289}, I64{0}, HOST_SYS_PROGRAM)
     if (fd < I64{0}) { return fd }
-    written: host_sys_write(fd, data_value, length)
+    written: host_sys_call_write(HostSysFd{number: fd}, HostSysBytes{address: data_value, length: length}, HOST_SYS_PROGRAM)
     spawn_close(fd)
     if (written < I64{0}) { return written }
     if (written != length) { return I64{-5} }
@@ -342,7 +342,7 @@ spawn_isolate: fn(block: I64) -> I64 {
     if (result < I64{0}) { return result }
     fd_put(block, I64{184}, I64{17})
     // MS_REC | MS_PRIVATE: no mount made below propagates back to the host.
-    result = host_sys_mount(I64{0}, fd_word(block, I64{176}), I64{0}, I64{278528}, I64{0})
+    result = host_sys_call_mount(HostSysPath{address: I64{0}}, HostSysPath{address: fd_word(block, I64{176})}, HostSysPath{address: I64{0}}, I64{278528}, HostSysInput{address: I64{0}})
     if (result < I64{0}) { return result }
     if sandbox_enabled(block) {
         result = spawn_loopback(block)
@@ -354,7 +354,7 @@ spawn_isolate: fn(block: I64) -> I64 {
     loop at < fd_word(block, I64{88}) {
         fd_put(block, I64{184}, wrapping(SPAWN_STAGE_BIND + at))
         // MS_BIND | MS_REC
-        result = host_sys_mount(fd_word(pairs, wrapping(at * I64{16})), fd_word(pairs, wrapping(at * I64{16} + I64{8})), I64{0}, I64{20480}, I64{0})
+        result = host_sys_call_mount(HostSysPath{address: fd_word(pairs, wrapping(at * I64{16}))}, HostSysPath{address: fd_word(pairs, wrapping(at * I64{16} + I64{8}))}, HostSysPath{address: I64{0}}, I64{20480}, HostSysInput{address: I64{0}})
         if (result < I64{0}) { return result }
         at = wrapping(at + I64{1})
     }
@@ -370,10 +370,10 @@ spawn_loopback: fn(block: I64) -> I64 {
     if (probe < I64{0}) { return probe }
     ifreq: wrapping(block + I64{112})
     // SIOCGIFFLAGS, then SIOCSIFFLAGS with IFF_UP set in the flags short.
-    result = host_sys_ioctl(probe, I64{35091}, ifreq)
+    result = host_sys_ioctl_siocgifflags(HostSysFd{number: probe}, HostSysInOut{address: ifreq})
     if (result >= I64{0}) {
         fd_put(ifreq, I64{16}, fd_word(ifreq, I64{16}) | I64{1})
-        result = host_sys_ioctl(probe, I64{35092}, ifreq)
+        result = host_sys_ioctl_siocsifflags(HostSysFd{number: probe}, HostSysInput{address: ifreq})
     }
     spawn_close(probe)
     if (result < I64{0}) { return result }
@@ -398,7 +398,7 @@ spawn_exec_child: fn(plan: I64, count: I64, child: I64, scratch: I64, err_read: 
         source: fd_word(plan, wrapping(at * I64{16}))
         target: fd_word(plan, wrapping(at * I64{16} + I64{8}))
         if (source >= I64{0} && target >= I64{0}) {
-            result = host_sys_dup2(source, target)
+            result = host_sys_call_dup2(HostSysFd{number: source}, HostSysFd{number: target})
         }
         if (result < I64{0}) { break }
         at = wrapping(at + I64{1})
@@ -410,16 +410,16 @@ spawn_exec_child: fn(plan: I64, count: I64, child: I64, scratch: I64, err_read: 
     }
     if (result >= I64{0} && cwd != I64{0}) {
         stage = I64{3}
-        result = host_sys_chdir(cwd)
+        result = host_sys_call_chdir(HostSysPath{address: cwd})
     }
     // Parent death (process.run_all): PR_SET_PDEATHSIG(SIGKILL), then a parent
     // that already exited between clone and prctl left this child orphaned,
     // so it stops itself rather than run unowned.
     if (result >= I64{0} && parent != I64{0}) {
         stage = I64{5}
-        result = host_sys_prctl(I64{1}, I64{9}, I64{0}, I64{0}, I64{0})
+        result = host_sys_call_prctl(I64{1}, I64{9}, I64{0}, I64{0}, I64{0}, HOST_SYS_PROGRAM)
         if (result >= I64{0} && !sandbox_parent_alive(isolation, parent)) {
-            ^_: host_sys_exit_group(I64{127})
+            ^_: host_sys_call_exit_group(I64{127}, HOST_SYS_PROGRAM)
         }
     }
     if (result >= I64{0}) {
@@ -427,7 +427,7 @@ spawn_exec_child: fn(plan: I64, count: I64, child: I64, scratch: I64, err_read: 
         if !session { result = host_sys_setpgid(I64{0}, I64{0}) }
         if (result >= I64{0}) {
             // std do_exec resets SIGPIPE after fd/cwd/process-group actions.
-            result = os_rt_sigaction_i64(I64{13}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+            result = host_sys_signal_default(I64{13})
         }
     }
     // Held-directory pre_exec was registered first: each dup2 then its fchdir,
@@ -438,12 +438,12 @@ spawn_exec_child: fn(plan: I64, count: I64, child: I64, scratch: I64, err_read: 
             stage = I64{4}
             source: fd_word(plan, wrapping(at * I64{16}))
             target: fd_word(plan, wrapping(at * I64{16} + I64{8}))
-            result = host_sys_dup2(source, target)
+            result = host_sys_call_dup2(HostSysFd{number: source}, HostSysFd{number: target})
             if (result < I64{0}) { break }
             row: wrapping(fd_word(dirs, I64{16}) + (at - I64{3}) * I64{24})
             if (fd_word(row, I64{16}) != I64{0}) {
                 stage = I64{3}
-                result = host_sys_fchdir(source)
+                result = host_sys_fchdir(HostSysFd{number: source})
                 if (result < I64{0}) { break }
             }
             at = wrapping(at + I64{1})
@@ -451,15 +451,15 @@ spawn_exec_child: fn(plan: I64, count: I64, child: I64, scratch: I64, err_read: 
     }
     if (result >= I64{0}) {
         stage = I64{6}
-        if cpu { result = host_sys_setrlimit(I64{0}, wrapping(scratch + I64{16})) }
+        if cpu { result = host_sys_call_setrlimit(I64{0}, HostSysInput{address: wrapping(scratch + I64{16})}) }
         if (result >= I64{0} && memory) {
-            result = host_sys_setrlimit(I64{9}, wrapping(scratch + I64{32}))
+            result = host_sys_call_setrlimit(I64{9}, HostSysInput{address: wrapping(scratch + I64{32})})
         }
         if (result >= I64{0} && files_value) {
-            result = host_sys_setrlimit(I64{7}, wrapping(scratch + I64{48}))
+            result = host_sys_call_setrlimit(I64{7}, HostSysInput{address: wrapping(scratch + I64{48})})
         }
         if (result >= I64{0} && affinity != I64{0}) {
-            result = host_sys_sched_setaffinity(I64{0}, PROCESS_CPU_SET_BYTES, affinity)
+            result = host_sys_sched_setaffinity(I64{0}, HostSysBytes{address: affinity, length: PROCESS_CPU_SET_BYTES})
         }
         // ioprio_set(IOPRIO_WHO_PROCESS, this process, ioprio).
         if (result >= I64{0} && ioprio != I64{0}) {
@@ -467,14 +467,14 @@ spawn_exec_child: fn(plan: I64, count: I64, child: I64, scratch: I64, err_read: 
         }
         // Joins the memory_scope's main leaf: "0" names the writer.
         if (result >= I64{0} && scope >= I64{0}) {
-            result = host_sys_write(scope, rt_text_data(rt_static_text("0")), I64{1})
+            result = host_sys_call_write(HostSysFd{number: scope}, HostSysBytes{address: rt_text_data(rt_static_text("0")), length: I64{1}}, HOST_SYS_PROGRAM)
         }
     }
     if (result >= I64{0}) {
         stage = I64{5}
         if session { result = host_sys_setsid() }
         if (result >= I64{0} && terminal) {
-            result = host_sys_ioctl(I64{0}, I64{21518}, I64{0})
+            result = host_sys_ioctl_tiocsctty(HostSysFd{number: I64{0}}, I64{0})
         }
     }
     spawn_plan_close(plan, count)
@@ -485,10 +485,10 @@ spawn_exec_child: fn(plan: I64, count: I64, child: I64, scratch: I64, err_read: 
         at = I64{0}
         loop at < fd_word(candidates, I64{0}) {
             name: fd_word(fd_word(candidates, I64{8}), wrapping(at * I64{8}))
-            result = host_sys_execve(name, argv, envp)
+            result = host_sys_call_execve(HostSysPath{address: name}, HostSysInput{address: argv}, HostSysInput{address: envp})
             if (result == I64{-8} && fallback_argv != I64{0} && !sandbox_enabled(isolation)) {
                 fd_put(fallback_argv, I64{8}, name)
-                result = host_sys_execve(wrapping(scratch + I64{96}), fallback_argv, envp)
+                result = host_sys_call_execve(HostSysPath{address: wrapping(scratch + I64{96})}, HostSysInput{address: fallback_argv}, HostSysInput{address: envp})
             }
             class: spawn_exec_errno_class(result)
             if (class == I64{0}) { break }
@@ -501,12 +501,12 @@ spawn_exec_child: fn(plan: I64, count: I64, child: I64, scratch: I64, err_read: 
     fd_put(scratch, I64{72}, wrapping(I64{0} - result))
     at = I64{0}
     loop at < (I64{16}) {
-        sent: host_sys_write(err_write, wrapping(scratch + I64{64} + at), wrapping(I64{16} - at))
+        sent: host_sys_call_write(HostSysFd{number: err_write}, HostSysBytes{address: wrapping(scratch + I64{64} + at), length: wrapping(I64{16} - at)}, HOST_SYS_PROGRAM)
         if (sent == I64{-4}) { skip }
         if (sent <= I64{0}) { break }
         at = wrapping(at + sent)
     }
-    ^_: host_sys_exit_group(I64{127})
+    ^_: host_sys_call_exit_group(I64{127}, HOST_SYS_PROGRAM)
 }
 
 // The vfork child's own stack; its lowest page is the guard.
@@ -533,15 +533,15 @@ SPAWN_BLOCK_BYTES: I64{216}
         if (signal != I64{9} && signal != I64{19}) {
             // SIG_DFL in, the old action out to the block; an ignored or
             // default one goes back as it was. Every signal is blocked here.
-            swapped: host_sys_rt_sigaction(signal, I64{0}, I64{0}, I64{0}, I64{0}, action)
+            swapped: host_sys_rt_sigaction(signal, HostSysHandler{entry: I64{0}}, I64{0}, I64{0}, I64{0}, action, HOST_SYS_PROGRAM)
             handler: fd_word(action, I64{0})
             if (swapped == I64{0} && (handler == I64{0} || handler == I64{1})) {
-                ^_: os_rt_sigaction_i64(signal, handler, fd_word(action, I64{8}), fd_word(action, I64{16}), fd_word(action, I64{24}), I64{0})
+                ^_: host_sys_rt_sigaction(signal, HostSysHandler{entry: handler}, fd_word(action, I64{8}), fd_word(action, I64{16}), fd_word(action, I64{24}), I64{0}, HOST_SYS_RUNTIME)
             }
         }
         signal = wrapping(signal + I64{1})
     }
-    ^_: host_sys_rt_sigprocmask(I64{2}, fd_word(block, I64{0}))
+    ^_: host_sys_rt_sigprocmask(I64{2}, fd_word(block, I64{0}), HOST_SYS_PROGRAM)
     args: wrapping(block + SPAWN_BLOCK_ARGS)
     spawn_exec_child(fd_word(args, I64{0}), fd_word(args, I64{8}), fd_word(args, I64{16}), fd_word(args, I64{24}), fd_word(args, I64{32}), fd_word(args, I64{40}), fd_word(args, I64{48}), fd_word(args, I64{56}), fd_word(args, I64{64}), fd_word(args, I64{72}), fd_word(args, I64{80}), fd_word(args, I64{88}), fd_word(args, I64{96}) != I64{0}, fd_word(args, I64{104}) != I64{0}, fd_word(args, I64{112}) != I64{0}, fd_word(args, I64{120}) != I64{0}, fd_word(args, I64{128}) != I64{0}, fd_word(args, I64{136}), fd_word(args, I64{144}), fd_word(args, I64{152}), fd_word(args, I64{160}), fd_word(args, I64{168}))
     I64{0}
@@ -582,7 +582,7 @@ spawn_vfork: fn(plan: I64, count: I64, child: I64, scratch: I64, err_read: I64, 
     fd_put(args, I64{112}, spawn_flag_word(cpu))
     fd_put(args, I64{120}, spawn_flag_word(memory))
     fd_put(args, I64{128}, spawn_flag_word(files_value))
-    fd_put(args, I64{136}, if (parent_death || sandbox_enabled(isolation)) { host_sys_getpid() } else { I64{0} })
+    fd_put(args, I64{136}, if (parent_death || sandbox_enabled(isolation)) { host_sys_getpid(HOST_SYS_PROGRAM) } else { I64{0} })
     fd_put(args, I64{144}, affinity)
     fd_put(args, I64{152}, ioprio)
     fd_put(args, I64{160}, scope)
@@ -597,24 +597,24 @@ spawn_vfork: fn(plan: I64, count: I64, child: I64, scratch: I64, err_read: I64, 
     jet_rt_sentry_unmap(stack, I64{4096})
     // The child starts with every signal blocked and restores the parent's
     // mask from the block.
-    mask: host_sys_rt_sigprocmask(I64{2}, I64{-1})
+    mask: host_sys_rt_sigprocmask(I64{2}, I64{-1}, HOST_SYS_PROGRAM)
     fd_put(block, I64{0}, mask)
     if sandbox_enabled(isolation) {
         // NEWPID takes effect at clone, not unshare. Use a private address
         // space: setup rewrites the child copy of the mount table in place.
-        owner: host_sys_pidfd_open(host_sys_getpid(), I64{0})
+        owner: host_sys_pidfd_open(host_sys_getpid(HOST_SYS_PROGRAM), I64{0})
         if (owner < I64{0}) {
             pid = owner
         } else {
             fd_put(isolation, I64{200}, owner)
             // CLONE_NEWPID | CLONE_NEWIPC | CLONE_NEWUTS | SIGCHLD
-            pid = os_clone_entry_i64(fd_word(isolation, I64{0}) | I64{738197521}, entry, I64{0}, I64{0})
+            pid = host_sys_clone_entry(fd_word(isolation, I64{0}) | I64{738197521}, HostSysInOut{address: entry}, HostSysOutput{address: I64{0}}, HostSysOutput{address: I64{0}})
             spawn_close(owner)
         }
     } else {
-        pid = os_clone_entry_i64(I64{16657}, entry, I64{0}, I64{0})
+        pid = host_sys_clone_entry(I64{16657}, HostSysInOut{address: entry}, HostSysOutput{address: I64{0}}, HostSysOutput{address: I64{0}})
     }
-    ^_: host_sys_rt_sigprocmask(I64{2}, mask)
+    ^_: host_sys_rt_sigprocmask(I64{2}, mask, HOST_SYS_PROGRAM)
     jet_rt_free(block, SPAWN_BLOCK_BYTES, I64{8})
     trap_unmap(stack, SPAWN_CHILD_STACK)
     pid
@@ -658,8 +658,8 @@ spawn_vfork: fn(plan: I64, count: I64, child: I64, scratch: I64, err_read: I64, 
         if (slave < I64{0}) { failure = slave } else {
             fd_put(plan, I64{0}, slave)
             fd_put(plan, I64{8}, I64{0})
-            second: host_sys_fcntl(slave, I64{1030}, minimum)
-            third: if (second < I64{0}) { second } else { host_sys_fcntl(slave, I64{1030}, minimum) }
+            second: host_sys_call_fcntl(HostSysFd{number: slave}, I64{1030}, minimum, HOST_SYS_PROGRAM)
+            third: if (second < I64{0}) { second } else { host_sys_call_fcntl(HostSysFd{number: slave}, I64{1030}, minimum, HOST_SYS_PROGRAM) }
             if (third < I64{0}) {
                 failure = third
                 if (second >= I64{0}) { spawn_close(second) }
@@ -680,8 +680,8 @@ spawn_vfork: fn(plan: I64, count: I64, child: I64, scratch: I64, err_read: I64, 
             if ((index == I64{0} && fd_word(spec, I64{56}) == I64{0}) || mode == PROCESS_STREAM_NULL) {
                 fd_put(scratch, I64{96}, I64{7815273878500238383})
                 fd_put(scratch, I64{104}, I64{108})
-                null_fd: host_sys_open(wrapping(scratch + I64{96}), I64{524288} | (if (index == I64{0}) { I64{0} } else { I64{1} }), I64{0})
-                copied: if (null_fd < I64{0}) { null_fd } else { host_sys_fcntl(null_fd, I64{1030}, minimum) }
+                null_fd: host_sys_call_open(HostSysPath{address: wrapping(scratch + I64{96})}, I64{524288} | (if (index == I64{0}) { I64{0} } else { I64{1} }), I64{0}, HOST_SYS_PROGRAM)
+                copied: if (null_fd < I64{0}) { null_fd } else { host_sys_call_fcntl(HostSysFd{number: null_fd}, I64{1030}, minimum, HOST_SYS_PROGRAM) }
                 spawn_close(null_fd)
                 if (copied < I64{0}) {
                     failure = copied
@@ -695,7 +695,7 @@ spawn_vfork: fn(plan: I64, count: I64, child: I64, scratch: I64, err_read: I64, 
                 // stdout plan entry's descriptor, else the inherited fd 1, so
                 // both streams share one file description in write order.
                 stdout_source: fd_word(plan, I64{16})
-                copied: host_sys_fcntl(if (stdout_source >= I64{0}) { stdout_source } else { I64{1} }, I64{1030}, minimum)
+                copied: host_sys_call_fcntl(HostSysFd{number: if (stdout_source >= I64{0}) { stdout_source } else { I64{1} }}, I64{1030}, minimum, HOST_SYS_PROGRAM)
                 if (copied < I64{0}) {
                     failure = copied
                     break
@@ -783,7 +783,7 @@ spawn_vfork: fn(plan: I64, count: I64, child: I64, scratch: I64, err_read: I64, 
             fd_put(child, I64{8}, pid)
             ^got: I64{0}
             loop got < (I64{16}) {
-                read_count: host_sys_read(err_read, wrapping(scratch + I64{64} + got), wrapping(I64{16} - got))
+                read_count: host_sys_call_read(HostSysFd{number: err_read}, HostSysBuffer{address: wrapping(scratch + I64{64} + got), length: wrapping(I64{16} - got)}, HOST_SYS_PROGRAM)
                 if (read_count == I64{-4}) { skip }
                 if (read_count < I64{0}) {
                     failure = read_count
@@ -812,9 +812,9 @@ spawn_vfork: fn(plan: I64, count: I64, child: I64, scratch: I64, err_read: I64, 
     jet_rt_free(plan, plan_size, I64{8})
     if (failure != I64{0}) {
         if (pid > I64{0}) {
-            if (stage == I64{8}) { ^_: host_sys_kill(pid, I64{9}) }
+            if (stage == I64{8}) { ^_: host_sys_call_kill(pid, I64{9}, HOST_SYS_PROGRAM) }
             loop {
-                reaped: host_sys_wait4(pid, wrapping(scratch + I64{80}), I64{0}, I64{0})
+                reaped: host_sys_call_wait4(pid, HostSysOutput{address: wrapping(scratch + I64{80})}, I64{0}, HostSysOutput{address: I64{0}}, HOST_SYS_PROGRAM)
                 if (reaped != I64{-4}) { break }
             }
         }
@@ -888,7 +888,7 @@ spawn_vfork: fn(plan: I64, count: I64, child: I64, scratch: I64, err_read: I64, 
         usage: jet_rt_alloc(I64{144}, I64{8})
         ^result: I64{0}
         loop {
-            result = host_sys_wait4(pid, status, if nohang { I64{1} } else { I64{0} }, usage)
+            result = host_sys_call_wait4(pid, HostSysOutput{address: status}, if nohang { I64{1} } else { I64{0} }, HostSysOutput{address: usage}, HOST_SYS_PROGRAM)
             if (result != I64{-4}) { break }
         }
         // The reaping thread alone holds the scope (reaped is -1): the
@@ -916,7 +916,7 @@ spawn_vfork: fn(plan: I64, count: I64, child: I64, scratch: I64, err_read: I64, 
         if (result > I64{0} && peak_kib < I64{0}) {
             own: jet_rt_alloc(I64{144}, I64{8})
             thread_zero(own, I64{144})
-            peak_kib = if (host_sys_getrusage(I64{0}, own) == I64{0} && fd_word(usage, I64{32}) > fd_word(own, I64{32})) { fd_word(usage, I64{32}) } else { I64{-2} }
+            peak_kib = if (host_sys_getrusage(I64{0}, HostSysOutput{address: own}, HOST_SYS_PROGRAM) == I64{0} && fd_word(usage, I64{32}) > fd_word(own, I64{32})) { fd_word(usage, I64{32}) } else { I64{-2} }
             jet_rt_free(own, I64{144}, I64{8})
         }
         sync_mutex_lock(child)
@@ -944,7 +944,7 @@ spawn_vfork: fn(plan: I64, count: I64, child: I64, scratch: I64, err_read: I64, 
     pid: fd_word(child, I64{8})
     // std.process.Child.kill succeeds after its cached reap. Explicit
     // group signaling can still clean descendants after their leader exits.
-    result: if (!group && fd_word(child, I64{16}) == I64{1}) { I64{0} } else { host_sys_kill(if group { wrapping(I64{0} - pid) } else { pid }, native_signal) }
+    result: if (!group && fd_word(child, I64{16}) == I64{1}) { I64{0} } else { host_sys_call_kill(if group { wrapping(I64{0} - pid) } else { pid }, native_signal, HOST_SYS_PROGRAM) }
     sync_mutex_unlock(child)
     ^_: fd_error(result, error)
 }
@@ -959,7 +959,7 @@ spawn_stream_dup: fn(child: I64, stream: I64) -> I64 {
     sync_mutex_lock(child)
     offset: spawn_stream_offset(child, stream)
     original: fd_word(child, offset)
-    result: if (original < I64{0}) { I64{-9} } else { host_sys_fcntl(original, I64{1030}, I64{3}) }
+    result: if (original < I64{0}) { I64{-9} } else { host_sys_call_fcntl(HostSysFd{number: original}, I64{1030}, I64{3}, HOST_SYS_PROGRAM) }
     sync_mutex_unlock(child)
     if (result >= I64{0} && offset == I64{56}) { result | I64{4294967296} } else { result }
 }
@@ -974,7 +974,7 @@ spawn_stream_io: fn(child: I64, stream: I64, bytes: I64, length: I64, reading: B
     native: packed & I64{4294967295}
     ^result: I64{0}
     loop {
-        result = if reading { host_sys_read(native, bytes, requested) } else { host_sys_write(native, bytes, requested) }
+        result = if reading { host_sys_call_read(HostSysFd{number: native}, HostSysBuffer{address: bytes, length: requested}, HOST_SYS_PROGRAM) } else { host_sys_call_write(HostSysFd{number: native}, HostSysBytes{address: bytes, length: requested}, HOST_SYS_PROGRAM) }
         if (result != I64{-4}) { break }
     }
     spawn_close(native)
@@ -1003,7 +1003,7 @@ spawn_stream_io: fn(child: I64, stream: I64, bytes: I64, length: I64, reading: B
     offset: spawn_stream_offset(child, index)
     native: fd_word(child, offset)
     fd_put(child, offset, I64{-1})
-    result: if (native < I64{0}) { I64{0} } else { host_sys_close(native) }
+    result: if (native < I64{0}) { I64{0} } else { host_sys_call_close(HostSysFd{number: native}, HOST_SYS_PROGRAM) }
     sync_mutex_unlock(child)
     ^_: fd_error(result, error)
 }
@@ -1103,7 +1103,7 @@ process_realpath_resolve: fn(path: I64, length: I64, stack: I64, output: I64) ->
                     // readlink borrows the NUL-terminated output path and
                     // writes at most p (or the one dummy) bytes of the owned
                     // stack.
-                    linked = host_sys_readlink(output, target, if (p == I64{0}) { I64{1} } else { p })
+                    linked = host_sys_readlink(HostSysPath{address: output}, HostSysBuffer{address: target, length: if (p == I64{0}) { I64{1} } else { p }}, HOST_SYS_PROGRAM)
                     if (p == I64{0} && linked > I64{0}) { linked = I64{0} }
                     if (linked == p) { return I64{36} }
                     if (linked == I64{0}) { return I64{2} }
@@ -1142,7 +1142,7 @@ process_realpath_resolve: fn(path: I64, length: I64, stack: I64, output: I64) ->
     if (process_byte(output, I64{0}) == I64{47}) { return I64{0} }
     // A relative result joins the working directory, less its leading `..`s.
     // getcwd writes at most 4097 bytes of the owned stack.
-    cwd: host_sys_getcwd(stack, I64{4097})
+    cwd: host_sys_getcwd(HostSysBuffer{address: stack, length: I64{4097}})
     if (cwd < I64{0}) { return -cwd }
     if (cwd == I64{0} || process_byte(stack, I64{0}) != I64{47}) { return I64{2} }
     ^l: I64{0}
@@ -1199,7 +1199,7 @@ process_move_up: fn(target: I64, source: I64, count: I64) {
 #Export(c) jet_process_path_stat_raw: fn(path: I64, facts: I64, error: I64) {
     // `path` is a NUL-terminated raw path, non-Unicode bytes included.
     cell: stat_cell()
-    ^_: fd_error(stat_facts(cell, host_sys_stat(path, cell), facts), error)
+    ^_: fd_error(stat_facts(cell, host_sys_stat(HostSysPath{address: path}, HostSysOutput{address: cell}), facts), error)
 }
 
 // Returns a compact byte buffer owned by the caller: length excludes NUL,
@@ -1242,7 +1242,7 @@ process_move_up: fn(target: I64, source: I64, count: I64) {
     ^failure: I64{0}
     if (master >= I64{0} && index < I64{2}) {
         if (fd_word(child, offset) != I64{-2}) {
-            number = host_sys_fcntl(master, I64{1030}, I64{3})
+            number = host_sys_call_fcntl(HostSysFd{number: master}, I64{1030}, I64{3}, HOST_SYS_PROGRAM)
             if (number < I64{0}) { failure = number } else { fd_put(child, offset, I64{-2}) }
         }
     } else {

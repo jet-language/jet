@@ -5,58 +5,24 @@
 // cut, or whose types differ from those the record was made from, takes
 // what the record holds of its types and expands the rest.
 use {
-    jet_sema.[
-        SEMA_CORE_DERIVE_KEY,
-        SemaBuildFacts,
-        SemaCoreBodies,
-        SemaCoreBodiesCache,
-        SemaCoreBody,
-        SemaDeriveCapture,
-        SemaDeriveImports,
-        SemaDeriveMemo,
-        SemaForeignProviderInput,
-        SemaRegistrationForeignHandleFacts,
-        SemaRegistrationGraph,
-        SemaRegistrationHostHooks,
-        SemaRegistrationImportEdge,
-        SemaRegistrationModuleInput,
-        SemaSourceOrigin,
-        SemaSourceSegment,
-        SemaUnitConversion,
-        sema_core_bodies_bytes,
-        sema_core_bodies_position,
-        sema_core_bodies_problem,
-        sema_core_bodies_read,
-        sema_core_derive_read,
-        sema_core_module_bodies,
-        sema_derive_expand_builtin_items,
-        sema_derive_expand_builtin_items_with,
-        sema_derive_memo_capture,
-        sema_has_error_since,
-        sema_registration_prepare_graph,
-        sema_registration_prepare_graph_with_hooks,
-    ]
-    jet_parser.[parse_source]
-    jet_driver.[jet_driver_canonical_effect_module]
-    jet_codec.[body_codec_out]
-    jet_foundation.[
-        Diagnostic,
-        InternerDelta,
-        Item,
-        ParseResult,
-        interner,
-        Span,
-        compiler_threads_single,
-        effect_vocabulary_module,
-        jet_target_machine_hosted,
-        module_intern,
-        module_table,
-    ]
+    core_bodies: jet_sema.core_bodies
+    parser: jet_parser.shared
+    shared4: jet_driver.shared4
+    body_codec_rows: jet_codec.body_codec_rows
+    foundation: jet_foundation.common
+}
+use {
+    effect_vocabulary: jet_foundation.effect_vocabulary
+    items: jet_sema.items
+    names: jet_foundation.names
+    shared3: jet_sema.shared3
+    target_machine: jet_foundation.target_machine
+    threads: jet_foundation.threads
 }
 
 // Types whose derives registration expands: an enum with payloads, a struct
 // with `point_fields`, and a payload-free enum, then `extra`.
-derive_record_source: fn(point_fields: String, extra: String) -> String {
+record_source: fn(point_fields: String, extra: String) -> String {
     lines: [String]{
         "Shape: enum {{",
         "    Circle(radius: Float),",
@@ -78,69 +44,69 @@ derive_record_source: fn(point_fields: String, extra: String) -> String {
 }
 
 // The fields of `Point` in derive_record_source.
-DERIVE_RECORD_POINT: "    x: Int,\n    y: Int,"
+POINT: "    x: Int,\n    y: Int,"
 
 // Two more types derive_record_source can add.
-DERIVE_RECORD_EXTRA: "Size: struct {{\n    width: Int,\n}}\n\nMode: enum {{\n    On,\n    Off,\n}}\n"
+EXTRA: "Size: struct {{\n    width: Int,\n}}\n\nMode: enum {{\n    On,\n    Off,\n}}\n"
 
 // `source` as parsed, with the spellings its names intern.
-derive_record_parsed: fn(source: String) -> ParseResult {
-    parsed: parse_source(source.bytes())
-    if sema_has_error_since(parsed.diagnostics, 0) {
+record_parsed: fn(source: String) -> foundation.ParseResult {
+    parsed: parser.parse_source(source.bytes())
+    if shared3.has_error_since(parsed.diagnostics, 0) {
         panic("DeriveRecord: the source does not parse: {parsed.diagnostics:Debug}")
     }
     parsed
 }
 
 // The bodies file of `bodies`, read back whole.
-derive_record_file: fn(bodies: ^^[SemaCoreBody]) -> SemaCoreBodies {
-    bytes: sema_core_bodies_bytes(interner(), [InternerDelta]{}, ^^bodies, "derive-record")
-    if sema_core_bodies_problem(bytes) == .Val(problem) {
+record_file: fn(bodies: ^^[shared3.CoreBody]) -> shared3.CoreBodies {
+    bytes: core_bodies.bytes2(foundation.interner(), [foundation.InternerDelta]{}, ^^bodies, "derive-record")
+    if core_bodies.problem2(bytes) == .Val(problem) {
         panic("DeriveRecord: the bodies file does not read back: {problem}")
     }
-    sema_core_bodies_read(bytes) ?? panic("DeriveRecord: the bodies file has no header")
+    core_bodies.read3(bytes) ?? panic("DeriveRecord: the bodies file has no header")
 }
 
 // The memo of the expansions of `source`'s derives, recorded as the Core
 // library's check records a Core module's, written to a bodies file and
 // read back as a compile handed that file reads it.
-derive_record_memo: fn(source: String) -> SemaDeriveMemo {
-    ^parsed: derive_record_parsed(source)
-    ^diagnostics: [Diagnostic]{}
-    ^out: body_codec_out()
+record_memo: fn(source: String) -> shared3.DeriveMemo {
+    ^parsed: record_parsed(source)
+    ^diagnostics: [foundation.Diagnostic]{}
+    ^out: body_codec_rows.body_codec_out()
     out.indexed = true
-    ^memo: SemaDeriveMemo{capture: Val(out.move())}
-    ^imports: SemaDeriveImports{}
-    ^type_delta: [InternerDelta]{}
-    sema_derive_expand_builtin_items_with(interner(), ^type_delta, ^parsed.names, ^parsed.program.tables, ^parsed.program.items, ^diagnostics, ^memo, ^imports)
-    ^captures: [SemaDeriveCapture]{}
-    sema_derive_memo_capture(^^memo, ^captures)
+    ^memo: shared3.DeriveMemo{capture: Val(out.move())}
+    ^imports: shared3.DeriveImports{}
+    ^type_delta: [foundation.InternerDelta]{}
+    shared3.derive_expand_builtin_items_with(foundation.interner(), ^type_delta, ^parsed.names, ^parsed.program.tables, ^parsed.program.items, ^diagnostics, ^memo, ^imports)
+    ^captures: [shared3.DeriveCapture]{}
+    shared3.derive_memo_capture(^^memo, ^captures)
     capture: captures.pop() ?? panic("DeriveRecord: the expansion made no record: {diagnostics:Debug}")
     if !"{parsed.program.items:Debug}".contains("Equatable") || !"{parsed.program.items:Debug}".contains("Comparable") {
         panic("DeriveRecord: the fixture's types derived neither Equatable nor Comparable")
     }
-    key: "{SEMA_CORE_DERIVE_KEY}fixture"
-    file: derive_record_file([SemaCoreBody]{SemaCoreBody{key: key.copy(), bytes: capture.bytes.move(), symbols: [String]{}, decls: [String]{}, modules: [String]{}, strings: capture.strings.move()}})
-    position: sema_core_bodies_position(Val(file), key) ?? panic("DeriveRecord: the bodies file has no record keyed `{key}`")
+    key: "{core_bodies.CORE_DERIVE_KEY}fixture"
+    file: record_file([shared3.CoreBody]{shared3.CoreBody{key: key.copy(), bytes: capture.bytes.move(), symbols: [String]{}, decls: [String]{}, modules: [String]{}, strings: capture.strings.move()}})
+    position: core_bodies.position2(Val(file), key) ?? panic("DeriveRecord: the bodies file has no record keyed `{key}`")
     ^read: 0
     ^unread: [String]{}
-    record: sema_core_derive_read(Val(file), None, module_table(), position, ^read, ^unread) ?? panic("DeriveRecord: the record does not read: {unread:Debug}")
+    record: core_bodies.core_derive_read(Val(file), None, names.module_table(), position, ^read, ^unread) ?? panic("DeriveRecord: the record does not read: {unread:Debug}")
     if read == 0 { panic("DeriveRecord: reading the record counted no bytes") }
     record
 }
 
 // How many expansions the items of `source` take from `memo`, whose
 // expansion must give the items expanding without it gives.
-derive_record_apply: fn(source: String, memo: ^SemaDeriveMemo) -> Int {
-    ^diagnostics: [Diagnostic]{}
-    ^parsed: derive_record_parsed(source)
-    ^imports: SemaDeriveImports{}
-    ^type_delta: [InternerDelta]{}
-    sema_derive_expand_builtin_items_with(interner(), ^type_delta, ^parsed.names, ^parsed.program.tables, ^parsed.program.items, ^diagnostics, ^memo, ^imports)
-    ^expected_parsed: derive_record_parsed(source)
-    ^expected_imports: SemaDeriveImports{}
-    ^expected_delta: [InternerDelta]{}
-    sema_derive_expand_builtin_items(interner(), ^expected_delta, ^expected_parsed.names, ^expected_parsed.program.tables, ^expected_parsed.program.items, ^diagnostics, ^expected_imports)
+record_apply: fn(source: String, memo: ^shared3.DeriveMemo) -> Int {
+    ^diagnostics: [foundation.Diagnostic]{}
+    ^parsed: record_parsed(source)
+    ^imports: shared3.DeriveImports{}
+    ^type_delta: [foundation.InternerDelta]{}
+    shared3.derive_expand_builtin_items_with(foundation.interner(), ^type_delta, ^parsed.names, ^parsed.program.tables, ^parsed.program.items, ^diagnostics, ^memo, ^imports)
+    ^expected_parsed: record_parsed(source)
+    ^expected_imports: shared3.DeriveImports{}
+    ^expected_delta: [foundation.InternerDelta]{}
+    shared3.derive_expand_builtin_items(foundation.interner(), ^expected_delta, ^expected_parsed.names, ^expected_parsed.program.tables, ^expected_parsed.program.items, ^diagnostics, ^expected_imports)
     if diagnostics.len() > 0 { panic("DeriveRecord: the expansion reported {diagnostics:Debug}") }
     if "{parsed.program.items:Debug}" != "{expected_parsed.program.items:Debug}" {
         panic("DeriveRecord: the items the record gives differ from those the expansion gives")
@@ -149,24 +115,24 @@ derive_record_apply: fn(source: String, memo: ^SemaDeriveMemo) -> Int {
 }
 
 #Test("a derive record read back from a bodies file gives the items the expansion gives") {
-    source: derive_record_source(DERIVE_RECORD_POINT, "")
-    ^memo: derive_record_memo(source)
+    source: record_source(POINT, "")
+    ^memo: record_memo(source)
     count: memo.keys.len()
     assert(count >= 3)
-    assert_eq(derive_record_apply(source, ^memo), count)
+    assert_eq(record_apply(source, ^memo), count)
 }
 
 #Test("a module whose items a load cut takes the expansions of the types it keeps") {
-    ^memo: derive_record_memo(derive_record_source(DERIVE_RECORD_POINT, DERIVE_RECORD_EXTRA))
-    kept: derive_record_source(DERIVE_RECORD_POINT, "")
-    count: derive_record_memo(kept).keys.len()
+    ^memo: record_memo(record_source(POINT, EXTRA))
+    kept: record_source(POINT, "")
+    count: record_memo(kept).keys.len()
     assert(count < memo.keys.len())
-    assert_eq(derive_record_apply(kept, ^memo), count)
+    assert_eq(record_apply(kept, ^memo), count)
 }
 
 #Test("a type that differs from the one a derive record was made from expands its own") {
-    ^memo: derive_record_memo(derive_record_source(DERIVE_RECORD_POINT, ""))
-    taken: derive_record_apply(derive_record_source("    x: Int,\n    y: Int,\n    z: Int,", ""), ^memo)
+    ^memo: record_memo(record_source(POINT, ""))
+    taken: record_apply(record_source("    x: Int,\n    y: Int,\n    z: Int,", ""), ^memo)
     assert(taken > 0)
     assert(taken < memo.keys.len())
 }
@@ -176,12 +142,12 @@ derive_record_apply: fn(source: String, memo: ^SemaDeriveMemo) -> Int {
 // the expansion counts in SemaDeriveMemo.unread, the compile's census row
 // (CoreBodies.jet sema_core_bodies_unread).
 #Test("a derive record expansion that does not read expands from its template and is counted") {
-    source: derive_record_source(DERIVE_RECORD_POINT, "")
-    ^memo: derive_record_memo(source)
+    source: record_source(POINT, "")
+    ^memo: record_memo(source)
     count: memo.keys.len()
     assert(count >= 3)
     memo.bytes = memo.bytes.slice(0, memo.starts[0])
-    assert_eq(derive_record_apply(source, ^memo), 0)
+    assert_eq(record_apply(source, ^memo), 0)
     assert_eq(memo.unread, count)
 }
 
@@ -189,35 +155,38 @@ derive_record_apply: fn(source: String, memo: ^SemaDeriveMemo) -> Int {
 // `<corelib>/derive-record`, beside the canonical effect module: recording
 // each module's derive expansions with `capture`, and taking those of the
 // bodies file `hooks` lends.
-derive_record_graph: fn(hooks: SemaRegistrationHostHooks, core_cache: ^SemaCoreBodiesCache, attach: Bool, capture: Bool{false}) -> SemaRegistrationGraph Err! {
-    source: derive_record_source(DERIVE_RECORD_POINT, DERIVE_RECORD_EXTRA)
-    parsed: parse_source(source.bytes())
-    if sema_has_error_since(parsed.diagnostics, 0) {
+record_graph: fn(hooks: shared3.RegistrationHostHooks, core_cache: ^shared3.CoreBodiesCache, attach: Bool, capture: Bool{false}) -> shared3.RegistrationGraph Err! {
+    derive_record_graph_from(hooks, ^core_cache, attach, capture, record_source(POINT, EXTRA))!
+}
+
+priv derive_record_graph_from: fn(hooks: shared3.RegistrationHostHooks, core_cache: ^shared3.CoreBodiesCache, attach: Bool, capture: Bool, source: ^^String) -> shared3.RegistrationGraph Err! {
+    parsed: parser.parse_source(source.bytes())
+    if shared3.has_error_since(parsed.diagnostics, 0) {
         panic("DeriveRecord: the source does not parse: {parsed.diagnostics:Debug}")
     }
-    ^table: module_table()
-    main_id: module_intern(^table, "<corelib>/derive-record")
-    canonical: jet_driver_canonical_effect_module(effect_vocabulary_module("IO: struct {{\n    impl Effect {{}}\n}}\n"), ^table) ?? panic("DeriveRecord: the canonical effect module declares no effects")
+    ^table: names.module_table()
+    main_id: names.module_intern(^table, "<corelib>/derive-record")
+    canonical: shared4.canonical_effect_module2(effect_vocabulary.vocabulary_module("IO: struct {{\n    impl Effect {{}}\n}}\n"), ^table) ?? panic("DeriveRecord: the canonical effect module declares no effects")
     canonical_id: canonical.module_identity
-    facts: SemaBuildFacts{package_name: "derive-record", package_version: "0.1.0", os: "linux", profile: "dev", stamp_git: None, stamp_dirty: false, stamp_toolchain: "fixture", stamp_at: ""}
-    segment: SemaSourceSegment{generated: Span{start: 0, end: source.len()}, source_file: "main.jet", source_start: 0, line_starts: [Int]{0}, origin: SemaSourceOrigin.Snapshot}
-    input: SemaRegistrationModuleInput{package_identity: "core", module_identity: main_id, module_name: "main", core_source_alias: "", module_path: "main.jet", source_file: "main.jet", source_segments: [SemaSourceSegment]{segment}, source_origin: SemaSourceOrigin.Snapshot, program: parsed.program.move(), foreign_handles: [SemaRegistrationForeignHandleFacts]{}, source: source}
-    sema_registration_prepare_graph_with_hooks([SemaRegistrationModuleInput]{input, canonical}, [SemaRegistrationImportEdge]{}, "core", main_id, canonical_id, table, [SemaForeignProviderInput]{}, jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, compiler_threads_single(), compilation_names: parsed.names.move(), derive_hooks: hooks, core_cache: ^core_cache, attach_derives: attach, capture_derives: capture)!
+    facts: shared3.BuildFacts{package_name: "derive-record", package_version: "0.1.0", os: "linux", profile: "dev", stamp_git: None, stamp_dirty: false, stamp_toolchain: "fixture", stamp_at: ""}
+    segment: shared3.SourceSegment{generated: foundation.Span{start: 0, end: source.len()}, source_file: "main.jet", source_start: 0, line_starts: [Int]{0}, origin: shared3.SourceOrigin.Snapshot}
+    input: shared3.RegistrationModuleInput{package_identity: "core", module_identity: main_id, module_name: "main", core_source_alias: "", module_path: "main.jet", source_file: "main.jet", source_segments: [shared3.SourceSegment]{segment}, source_origin: shared3.SourceOrigin.Snapshot, program: parsed.program.move(), foreign_handles: [shared3.RegistrationForeignHandleFacts]{}, source: source}
+    items.registration_prepare_graph_with_hooks([shared3.RegistrationModuleInput]{input, canonical}, [shared3.RegistrationImportEdge]{}, "core", main_id, canonical_id, table, [shared3.ForeignProviderInput]{}, target_machine.jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, threads.compiler_threads_single(), compilation_names: parsed.names.move(), derive_hooks: hooks, core_cache: ^core_cache, attach_derives: attach, capture_derives: capture)!
 }
 
 #Test("a Core module registered with its recorded derive expansions registers as one that expands them") {
-    no_hooks: SemaRegistrationHostHooks{unit_conversion: SemaUnitConversion.Unavailable}
-    ^capture_cache: SemaCoreBodiesCache{}
-    ^captured: derive_record_graph(no_hooks, ^capture_cache, false, capture: true)!
-    ^bodies: [SemaCoreBody]{}
-    sema_core_module_bodies(^captured, ^bodies)
+    no_hooks: shared3.RegistrationHostHooks{unit_conversion: shared3.UnitConversion.Unavailable}
+    ^capture_cache: shared3.CoreBodiesCache{}
+    ^captured: record_graph(no_hooks, ^capture_cache, false, capture: true)!
+    ^bodies: [shared3.CoreBody]{}
+    shared3.core_module_bodies(^captured, ^bodies)
     assert(bodies.len() > 0)
-    hooks: SemaRegistrationHostHooks{unit_conversion: SemaUnitConversion.Unavailable, core_bodies: Val(derive_record_file(^^bodies))}
-    ^load_cache: SemaCoreBodiesCache{}
-    loaded: derive_record_graph(hooks, ^load_cache, true, capture: false)!
+    hooks: shared3.RegistrationHostHooks{unit_conversion: shared3.UnitConversion.Unavailable, core_bodies: Val(record_file(^^bodies))}
+    ^load_cache: shared3.CoreBodiesCache{}
+    loaded: record_graph(hooks, ^load_cache, true, capture: false)!
     assert(load_cache.read > 0)
-    ^expand_cache: SemaCoreBodiesCache{}
-    expanded: derive_record_graph(no_hooks, ^expand_cache, false, capture: false)!
+    ^expand_cache: shared3.CoreBodiesCache{}
+    expanded: record_graph(no_hooks, ^expand_cache, false, capture: false)!
     assert_eq(loaded.modules.len(), expanded.modules.len())
     ^failures: [String]{}
     loop (position, row) in expanded.modules {
@@ -239,4 +208,89 @@ derive_record_graph: fn(hooks: SemaRegistrationHostHooks, core_cache: ^SemaCoreB
         failures.push("the diagnostics differ")
     }
     assert_eq(failures, [String]{})
+}
+
+#Test("a Core rule reflects an enum field without a union wrapper") {
+    lines: [String]{
+        "CaseMenu: struct {{",
+        "    impl Marker {{",
+        "        sites: [.Type],",
+        "        expand: fn(self, target: Target) {{",
+        "            #loop field in target.reflect().fields {{",
+        "                info: field.type.reflect()",
+        "                #if info.identity.identity == field.type.identity && info.cases.len() == 2 {{",
+        "                    binary_menu: fn() -> Bool {{ true }}",
+        "                }}",
+        "            }}",
+        "        }}",
+        "    }}",
+        "}}",
+        "#CaseMenu",
+        "Panel: struct {{ level: Level, }}",
+    }
+    source: record_source(POINT, "{lines.join("\n")}\n")
+    hooks: shared3.RegistrationHostHooks{unit_conversion: shared3.UnitConversion.Unavailable}
+    ^cache: shared3.CoreBodiesCache{}
+    graph: derive_record_graph_from(hooks, ^cache, false, false, source)!
+    assert(!shared3.has_error_since(graph.diagnostics, 0))
+    ^matches: 0
+    loop row in graph.modules {
+        loop implementation in row.impls {
+            if implementation.target_type_name != "Panel" { skip }
+            loop method in implementation.methods {
+                if names.ast_name_text(graph.interner.names, method.declaration.name) == "binary_menu" { matches += 1 }
+            }
+        }
+    }
+    assert_eq(matches, 1)
+}
+
+// A pending header and an absent implementation have different meanings.
+// The refusal must propagate to its enclosing type even when it comes last.
+priv record_codec_pending: fn(graph: shared3.RegistrationGraph, target: String, direction: String) -> Bool? {
+    ^result: Bool?{None}
+    loop row_ref in shared3.registration_impl_rows_named(graph, target) {
+        implementation: graph.modules[row_ref.module_index].impls[row_ref.row]
+        if implementation.trait_name != Val(direction) || !implementation.declaration.is_lazy_derive { skip }
+        assert(result == None, "duplicate {target} {direction}")
+        assert(implementation.methods.len() > 0)
+        result = Val(shared3.codec_impl_pending(implementation))
+    }
+    result
+}
+
+#Test("lazy codec headers follow structural refusal and fill only the requested direction and its fields") {
+    source: `Envelope: struct { payload: Payload, }
+Unrelated: struct { id: Int, }
+Unavailable: struct { value: Refused, }
+Payload: struct { id: Int, }
+#!Codable
+Refused: struct { id: Int, }
+`
+    hooks: shared3.RegistrationHostHooks{unit_conversion: shared3.UnitConversion.Unavailable}
+    ^cache: shared3.CoreBodiesCache{}
+    ^graph: derive_record_graph_from(hooks, ^cache, false, false, source)!
+    assert(!shared3.has_error_since(graph.diagnostics, 0), "{graph.diagnostics:Debug}")
+    loop direction in ([String]{"Encode", "Decode"}) {
+        loop target in ([String]{"Envelope", "Payload", "Unrelated"}) {
+            assert(record_codec_pending(graph, target, direction) == Val(true), "expected {target} {direction} header")
+        }
+        assert(record_codec_pending(graph, "Refused", direction) == None)
+        assert(record_codec_pending(graph, "Unavailable", direction) == None)
+    }
+    ^delta: [foundation.InternerDelta]{}
+    ^trail: shared3.graph_trail_init()
+    assert_eq(shared3.codec_fill_demanded(^delta, ^graph, ^trail).len(), 0)
+    request: foundation.types_intern_syntax(graph.interner, ^delta, foundation.Type.Named{name: "Envelope"})
+    shared3.codec_demand_type(graph, delta, "Encode", request)
+    shared3.codec_demand_type(graph, delta, "Encode", request)
+    assert_eq(shared3.codec_fill_demanded(^delta, ^graph, ^trail).len(), 1)
+    assert_eq(graph.codec_wave_rows.len(), 2)
+    loop target in ([String]{"Envelope", "Payload"}) {
+        assert(record_codec_pending(graph, target, "Encode") == Val(false))
+        assert(record_codec_pending(graph, target, "Decode") == Val(true))
+    }
+    assert(record_codec_pending(graph, "Unrelated", "Encode") == Val(true))
+    assert(record_codec_pending(graph, "Unrelated", "Decode") == Val(true))
+    assert_eq(shared3.codec_fill_demanded(^delta, ^graph, ^trail).len(), 0)
 }

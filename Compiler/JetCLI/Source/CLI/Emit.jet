@@ -1,108 +1,27 @@
 // `jet emit`. `--ast` and `--ir` print one EmitTree (EmitTree.jet): text by
 // default, the `emit` status under --json.
 use {
-    jet_driver.[
-        JetDriverAuthorizedSourceSnapshot,
-        JetDriverCompileResult,
-        JetDriverLoweringInputs,
-        JetDriverIceRow,
-        JetDriverVerbOutput,
-        JET_DRIVER_EXIT_OK,
-        JET_DRIVER_EXIT_USER_ERROR,
-        jet_driver_ice_record,
-        jet_driver_ice_text,
-        jet_driver_checked_declarations,
-        jet_driver_is_a11y_lint,
-        jet_driver_present_diagnostics,
-        jet_driver_report_problems,
-    ]
-    jet_foundation.[Diagnostic, diagnostic_from_registry, diagnostic_render_all, symbol_key_names]
-    jet_ir.[IRBuildResult, IRFunction, ir_build_all, ir_build_program, ir_checks_stock, ir_function_text, ir_lint_module]
-    jet_parser.[parse_source]
+    shared4: jet_driver.shared4
+    foundation: jet_foundation.common
+    shared3: jet_ir.shared3
+    parser: jet_parser.shared
 }
-
-jet_cli_emit_check_failure: fn(file: String, source: String, errors: [Diagnostic], color: Bool, json: Bool) -[FS, Env]> JetDriverVerbOutput {
-    if json {
-        return JetDriverVerbOutput{stdout: jet_cli_reports_status_json("diagnostics", false, jet_cli_report_base(file), file, source, errors), stderr: "", exit_code: JET_DRIVER_EXIT_USER_ERROR}
-    }
-    JetDriverVerbOutput{stdout: "", stderr: jet_driver_report_problems(file, source, errors, color, true), exit_code: JET_DRIVER_EXIT_USER_ERROR}
+use {
+    build_mod: jet_ir.build_mod
+    diagnostics_mod: jet_foundation.diagnostics
+    emit_tree
+    render: jet_foundation.render
+    verbs: jet_driver.verbs
 }
 
 // `--fn NAME` named no function of the tier.
-jet_cli_emit_missing_function: fn(file: String, source: String, tier: String, name: String, color: Bool, json: Bool) -[FS, Env]> JetDriverVerbOutput {
-    report: diagnostic_from_registry("E2104", None, "`{file}` has no function named `{name}`", "`--fn` selects a function the file declares", "check the spelling, or run `jet emit --{tier} {file}` without `--fn` to see every function")
-    jet_cli_emit_check_failure(file, source, [Diagnostic]{report}, color, json)
+missing_function: fn(file: String, source: String, tier: String, name: String, color: Bool, json: Bool) -[FS, Env]> verbs.VerbOutput {
+    report: diagnostics_mod.diagnostic_from_registry("E2104", None, "`{file}` has no function named `{name}`", "`--fn` selects a function the file declares", "check the spelling, or run `jet emit --{tier} {file}` without `--fn` to see every function")
+    shared5.check_failure(file, source, [foundation.Diagnostic]{report}, color, json)
 }
 
-jet_cli_emit_printed: fn(tier: String, file: String, function: String?, json: Bool, nodes: [JetCLIEmitNode], stderr: String) -> JetDriverVerbOutput {
-    JetDriverVerbOutput{stdout: jet_cli_emit_tree_output(tier, file, function, json, nodes), stderr: stderr.copy(), exit_code: JET_DRIVER_EXIT_OK}
-}
-
-// `jet emit --ast <file>`: the parsed entry file. Parsing is the whole tier,
-// so a syntax error stops it and nothing is checked.
-jet_cli_emit_ast: fn(file: String, source: String, color: Bool, json: Bool, function: String?) -[FS, Env]> JetDriverVerbOutput {
-    parsed: parse_source(source.bytes())
-    errors: jet_cli_errors(parsed.diagnostics)
-    if errors.len() > 0 { return jet_cli_emit_check_failure(file, source, errors, color, json) }
-    nodes: jet_cli_emit_ast_program(parsed.names, parsed.program, function)
-    if function == .Val(name) {
-        if nodes.len() == 0 {
-            return jet_cli_emit_missing_function(file, source, "ast", name, color, json)
-        }
-    }
-    jet_cli_emit_printed("ast", file, function, json, nodes, "")
-}
-
-// `jet emit --ir <file>`: the file checks in Run mode (errors stop it,
-// visible lints go to stderr); it prints the slot IR `jet build` builds from
-// the checked functions (every checked function for a program without an
-// entry), one `fn` node per function of the entry package, or the functions
-// `--fn` names. IR Lint checks the built module as `jet build` does at O0
-// (`ir.build`): its findings are an internal compiler error after the
-// printed IR.
-jet_cli_emit_ir_result: fn(file: String, source: String, color: Bool, json: Bool, function: String?, result: JetDriverCompileResult, inputs: ^^JetDriverLoweringInputs?, snapshot: JetDriverAuthorizedSourceSnapshot) -> JetDriverVerbOutput {
-    // Sema reports a program that selects no entry (E0101) among them.
-    diagnostics: jet_driver_present_diagnostics(result.diagnostics, snapshot, result.generated_source_files)
-    errors: jet_cli_errors(diagnostics)
-    if errors.len() > 0 { return jet_cli_emit_check_failure(file, source, errors, color, json) }
-    if result.internal_problem == .Val(problem) { return jet_cli_ice(problem) }
-    if !result.complete { return jet_cli_ice("the Jet compiler stopped before finishing `{file}`") }
-    ^lints: [Diagnostic]{}
-    loop diagnostic in diagnostics {
-        if !jet_driver_is_a11y_lint(diagnostic.code) { lints.push(diagnostic) }
-    }
-    stderr: if lints.len() > 0 { diagnostic_render_all(file, source, lints, color) } else { "" }
-    ^checked: inputs.move() ?? return jet_cli_ice("the Jet compiler finished `{file}` without its checked functions")
-    declarations: jet_driver_checked_declarations(^checked)
-    // A stop poll follows the runtime routes `jet build` polls after: those
-    // the runtime's stops receipt does not prove quiet.
-    ^checks: ir_checks_stock()
-    checks.quiet_routes = jet_cli_runtime_quiet_routes(jet_cli_runtime_exports(jet_cli_runtime_dir()))
-    checks.pool_pins = checked.pool_pins.move()
-    ^built: if checked.entry_key == .Val(entry_key) { ir_build_program(checked.functions.move(), checked.decls, checked.symbols.move(), checked.interner.move(), declarations.type_defs.move(), declarations.impls.move(), checked.sources.move(), declarations.constants.move(), declarations.foreign.move(), entry_key, checks, result.compiler_threads, None) } else { ir_build_all(checked.functions.move(), checked.decls, checked.symbols.move(), checked.interner.move(), declarations.type_defs.move(), declarations.impls.move(), checked.sources.move(), declarations.constants.move(), declarations.foreign.move(), result.compiler_threads) }
-    if built.failures.len() > 0 {
-        ^census: [JetDriverIceRow]{}
-        loop failure in built.failures {
-            jet_driver_ice_record(^census, "{failure.name} [{failure.key}]", "ir.build", "unlowered", "{failure.message} at {failure.source_file}:{failure.span.start}..{failure.span.end}")
-        }
-        return jet_cli_ice("the Jet backend failed on `{file}`: {jet_driver_ice_text(census)}")
-    }
-    selected: jet_cli_emit_ir_selected(built, result.package_identity, function)
-    if function == .Val(name) {
-        if selected.len() == 0 {
-            return jet_cli_emit_missing_function(file, source, "ir", name, color, json)
-        }
-    }
-    nodes: [loop row in selected { jet_cli_emit_ir_function(built, built.program.functions[row]) }]
-    printed: jet_cli_emit_printed("ir", file, function, json, nodes, stderr)
-    found: ir_lint_module(^built.program, "ir.build", result.compiler_threads)
-    if found.len() == 0 { return printed }
-    ^census: [JetDriverIceRow]{}
-    loop finding in found {
-        jet_driver_ice_record(^census, finding.function, finding.pass, finding.rule, finding.message)
-    }
-    ice: jet_cli_ice("IR Lint found `{file}`'s IR breaks its contract: {jet_driver_ice_text(census)}")
-    JetDriverVerbOutput{stdout: printed.stdout.copy(), stderr: "{stderr}{ice.stderr}", exit_code: ice.exit_code}
+printed2: fn(tier: String, file: String, function: String?, json: Bool, nodes: [emit_tree.EmitNode], stderr: String) -> verbs.VerbOutput {
+    verbs.VerbOutput{stdout: emit_tree.output4(tier, file, function, json, nodes), stderr: stderr.copy(), exit_code: verbs.EXIT_OK2}
 }
 
 // The rows of the functions an emit prints: with `function`, those named so
@@ -110,7 +29,7 @@ jet_cli_emit_ir_result: fn(file: String, source: String, color: Bool, json: Bool
 // entry package has none); otherwise every function the entry package
 // declares. A function's key starts with its package's `function:` prefix
 // (jet_driver_module_identity under the package identity).
-jet_cli_emit_ir_selected: fn(built: IRBuildResult, package: String, function: String?) -> [Int] {
+ir_selected: fn(built: shared3.Result2, package: String, function: String?) -> [Int] {
     prefix: "function:module:{package.len()}:{package}:"
     ^selected: [Int]{}
     ^others: [Int]{}
@@ -120,7 +39,7 @@ jet_cli_emit_ir_selected: fn(built: IRBuildResult, package: String, function: St
         if function == .Val(name) {
             // The function's own name or the last segment of its key
             // (`Type.method`, `module.function`).
-            if texts[Int{candidate.name.id}] != name && !symbol_key_names(key, name) { skip }
+            if texts[Int{candidate.name.id}] != name && !foundation.symbol_key_names(key, name) { skip }
         }
         if key.starts_with(prefix) { selected.push(row) } else { others.push(row) }
     }
@@ -130,12 +49,89 @@ jet_cli_emit_ir_selected: fn(built: IRBuildResult, package: String, function: St
 
 // One `fn` node: ir_function_text's header line, each later line a child
 // (the tree's two-space indent is the text's own first level).
-jet_cli_emit_ir_function: fn(built: IRBuildResult, ir_function: IRFunction) -> JetCLIEmitNode {
-    lines: ir_function_text(built.program, ir_function).split("\n").to_list()
-    ^children: [JetCLIEmitNode]{}
+ir_function2: fn(built: shared3.Result2, ir_function: shared3.Function) -> emit_tree.EmitNode {
+    lines: shared3.function_text2(built.program, ir_function).split("\n").to_list()
+    ^children: [emit_tree.EmitNode]{}
     loop index in 1..<lines.len() {
         line: lines[index]
-        children.push(jet_cli_emit_leaf("ir", if line.starts_with("  ") { String.from_bytes_lossy(line.bytes()[2..<line.bytes().len()]) } else { line }))
+        children.push(emit_tree.emit_leaf("ir", if line.starts_with("  ") { String.from_bytes_lossy(line.bytes()[2..<line.bytes().len()]) } else { line }))
     }
-    jet_cli_emit_node("fn", if lines.len() > 0 { lines[0] } else { "" }, children)
+    emit_tree.emit_node("fn", if lines.len() > 0 { lines[0] } else { "" }, children)
+}
+
+shared5: module {
+check_failure: fn(file: String, source: String, errors: [foundation.Diagnostic], color: Bool, json: Bool) -[FS, Env]> verbs.VerbOutput {
+    if json {
+        return verbs.VerbOutput{stdout: reports_status_json("diagnostics", false, base2(file), file, source, errors), stderr: "", exit_code: verbs.EXIT_USER_ERROR2}
+    }
+    verbs.VerbOutput{stdout: "", stderr: verbs.report_problems(file, source, errors, color, true), exit_code: verbs.EXIT_USER_ERROR2}
+}
+
+// `jet emit --ast <file>`: the parsed entry file. Parsing is the whole tier,
+// so a syntax error stops it and nothing is checked.
+ast: fn(file: String, source: String, color: Bool, json: Bool, function: String?) -[FS, Env]> verbs.VerbOutput {
+    parsed: parser.parse_source(source.bytes())
+    errors: errors2(parsed.diagnostics)
+    if errors.len() > 0 { return check_failure(file, source, errors, color, json) }
+    nodes: program2(parsed.names, parsed.program, function)
+    if function == .Val(name) {
+        if nodes.len() == 0 {
+            return missing_function(file, source, "ast", name, color, json)
+        }
+    }
+    printed2("ast", file, function, json, nodes, "")
+}
+
+// `jet emit --ir <file>`: the file checks in Run mode (errors stop it,
+// visible lints go to stderr); it prints the slot IR `jet build` builds from
+// the checked functions (every checked function for a program without an
+// entry), one `fn` node per function of the entry package, or the functions
+// `--fn` names. IR Lint checks the built module as `jet build` does at O0
+// (`ir.build`): its findings are an internal compiler error after the
+// printed IR.
+ir_result: fn(file: String, source: String, color: Bool, json: Bool, function: String?, result: shared4.CompileResult, inputs: ^^shared4.LoweringInputs?, snapshot: shared4.AuthorizedSourceSnapshot) -> verbs.VerbOutput {
+    // Sema reports a program that selects no entry (E0101) among them.
+    diagnostics: verbs.present_diagnostics(result.diagnostics, snapshot, result.generated_source_files)
+    errors: errors2(diagnostics)
+    if errors.len() > 0 { return check_failure(file, source, errors, color, json) }
+    if result.internal_problem == .Val(problem) { return ice2(problem) }
+    if !result.complete { return ice2("the Jet compiler stopped before finishing `{file}`") }
+    ^lints: [foundation.Diagnostic]{}
+    loop diagnostic in diagnostics {
+        if !verbs.is_a11y_lint(diagnostic.code) { lints.push(diagnostic) }
+    }
+    stderr: if lints.len() > 0 { render.diagnostic_render_all(file, source, lints, color) } else { "" }
+    ^checked: inputs.move() ?? return ice2("the Jet compiler finished `{file}` without its checked functions")
+    declarations: shared4.checked_declarations(^checked)
+    // A stop poll follows the runtime routes `jet build` polls after: those
+    // the runtime's stops receipt does not prove quiet.
+    ^checks: build_mod.checks_stock()
+    checks.quiet_routes = runtime_quiet_routes(runtime_exports2(runtime_dir2()))
+    checks.pool_pins = checked.pool_pins.move()
+    ^built: if checked.entry_key == .Val(entry_key) { build_mod.program2(checked.functions.move(), checked.decls, checked.symbols.move(), checked.interner.move(), declarations.type_defs.move(), declarations.impls.move(), checked.sources.move(), declarations.constants.move(), declarations.foreign.move(), entry_key, checks, result.compiler_threads, None) } else { build_mod.all2(checked.functions.move(), checked.decls, checked.symbols.move(), checked.interner.move(), declarations.type_defs.move(), declarations.impls.move(), checked.sources.move(), declarations.constants.move(), declarations.foreign.move(), result.compiler_threads) }
+    if built.failures.len() > 0 {
+        ^census: [shared4.Row]{}
+        loop failure in built.failures {
+            shared4.record2(^census, "{failure.name} [{failure.key}]", "ir.build", "unlowered", "{failure.message} at {failure.source_file}:{failure.span.start}..{failure.span.end}")
+        }
+        return ice2("the Jet backend failed on `{file}`: {shared4.text2(census)}")
+    }
+    selected: ir_selected(built, result.package_identity, function)
+    if function == .Val(name) {
+        if selected.len() == 0 {
+            return missing_function(file, source, "ir", name, color, json)
+        }
+    }
+    nodes: [loop row in selected { ir_function2(built, built.program.functions[row]) }]
+    printed: printed2("ir", file, function, json, nodes, stderr)
+    ^found: shared3.module2(^built.program, "ir.build", result.compiler_threads)
+    found.extend(shared3.module4(^built.program, "ir.build", result.compiler_threads))
+    if found.len() == 0 { return printed }
+    ^census: [shared4.Row]{}
+    loop finding in found {
+        shared4.record2(^census, finding.function, finding.pass, finding.rule, finding.message)
+    }
+    ice: ice2("IR Lint found `{file}`'s IR breaks its contract: {shared4.text2(census)}")
+    verbs.VerbOutput{stdout: printed.stdout.copy(), stderr: "{stderr}{ice.stderr}", exit_code: ice.exit_code}
+}
 }

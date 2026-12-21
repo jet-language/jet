@@ -4,6 +4,124 @@ use {
     sys: core.sys
 }
 
+kit_steps_tree_bytes: fn(directory: String) -> Int Err! {
+    ^total: 0
+    entries: files.list_dir(directory) !! return Err("tree bytes directory: {err:Debug}")
+    loop entry in entries {
+        info: files.stat(entry.path) !! return Err("tree bytes stat: {err:Debug}")
+        if info.is_symlink { skip }
+        if info.is_file { total += info.size } else if info.is_dir {
+            total += kit_steps_tree_bytes(entry.path) !! return Err(err)
+        }
+    }
+    Ok(total)
+}
+
+kit_steps_capture_result: fn(value: String) -> common.SubjectResult {
+    common.SubjectResult{value: common.CapturedValue.Text(value.copy()), verdict: common.kit_expect_verdict("PASS", "")}
+}
+
+kit_steps_capture_failure: fn(status: String, detail: String) -> common.SubjectResult {
+    common.SubjectResult{verdict: common.kit_expect_verdict(status, detail)}
+}
+
+// A name may join disjoint branches only for immutable host facts, or for
+// complementary literal tests of the SAME completed named-history producer.
+// Mutable files/env/captures/probes and unnamed streams are not evidence of
+// exclusion. Loop-local declarations disappear at their existing scope end;
+// += never grants permission to redeclare a capture.
+kit_steps_capture_guards: fn(plan: common.Plan, before: Int, inline: [String]) -> [String] {
+    ^guards: [String]{}
+    ^frames: [Int]{}
+    loop index in 0..<before {
+        step: plan.steps[index]
+        if step.action == "when" {
+            frames.push(guards.len())
+            loop condition in step.conditions { guards.push(condition.copy()) }
+            guards.push(step.argv[0].copy())
+        } else if step.action == "end when" {
+            guards = guards.slice(0, frames[frames.len() - 1])
+            frames = frames.slice(0, frames.len() - 1)
+        }
+    }
+    loop condition in inline { guards.push(condition.copy()) }
+    guards
+}
+
+kit_steps_capture_history_owner: fn(plan: common.Plan, subject: String, before: Int) -> Int {
+    label: if subject.ends_with(".stdout+stderr") { common.kit_steps_byte_slice(subject, 0, subject.count_bytes() - 14) } else { common.kit_steps_relation_label(subject) }
+    ^owner: -1
+    loop index in 0..<before {
+        step: plan.steps[index]
+        if label != "" && step.label == label && common.kit_expect_named(["", "wait", "close", "poll"], step.action) {
+            owner = index
+        }
+    }
+    owner
+}
+
+kit_steps_capture_guard_disjoint: fn(plan: common.Plan, left: String, left_before: Int, right: String, right_before: Int) -> Bool {
+    a: common.kit_steps_tokens(common.kit_steps_body(left)) ?? return false
+    b: common.kit_steps_tokens(common.kit_steps_body(right)) ?? return false
+    if a.len() != b.len() || a.len() < 2 || a[0].text != b[0].text { return false }
+    if a.len() == 2 && common.kit_expect_named(["os", "os-name", "arch"], a[0].text) {
+        loop token in [a[1].text.copy(), b[1].text.copy()] {
+            if token.starts_with("!") || token.contains("|") || token.contains("{{") { return false }
+        }
+        return a[1].text != b[1].text
+    }
+    if a.len() != 3 || !common.kit_expect_named(["=", "!="], a[1].text) || !common.kit_expect_named(["=", "!="], b[1].text) || a[1].text == b[1].text || a[2].text != b[2].text || a[2].text.contains("{{") {
+        return false
+    }
+    subject: a[0].text
+    if !subject.ends_with(".stdout") && !subject.ends_with(".stderr") && !subject.ends_with(".stdout+stderr") {
+        return false
+    }
+    left_raw: common.kit_steps_byte_slice(left, a[2].start, a[2].end)
+    right_raw: common.kit_steps_byte_slice(right, b[2].start, b[2].end)
+    if (!left_raw.starts_with("\"") && !left_raw.starts_with("'")) || (!right_raw.starts_with("\"") && !right_raw.starts_with("'")) {
+        return false
+    }
+    owner: kit_steps_capture_history_owner(plan, subject, left_before)
+    owner >= 0 && owner == kit_steps_capture_history_owner(plan, subject, right_before)
+}
+
+kit_steps_range_capture_name: fn(word: String) -> String? {
+    if !word.starts_with("{{cap:") || !word.ends_with("}}") { return None }
+    name: common.kit_steps_byte_slice(word, 5, word.count_bytes() - 1)
+    if !common.kit_steps_env_name(name) { return None }
+    Val(name)
+}
+
+kit_steps_range_bound_valid: fn(word: String) -> Bool {
+    kit_steps_range_capture_name(word) != None || (Int.parse(word) !! -1) >= 0
+}
+
+// A whole `{cap:name}` word reads that capture; any other word is literal.
+kit_steps_range_word: fn(word: String, captures: [common.Capture]) -> String? {
+    name: kit_steps_range_capture_name(word) ?? return Val(word)
+    common.kit_steps_captured_subject(name, captures)
+}
+
+kit_steps_tree_contents: fn(directory: String, root: String, recursive: Bool) -> [common.TreeItem] Err! {
+    ^result: [common.TreeItem]{}
+    entries: files.list_dir(directory) !! return Err("tree-contents directory: {err:Debug}")
+    loop entry in entries {
+        info: files.stat(entry.path) !! return Err("tree-contents stat: {err:Debug}")
+        if info.is_symlink { skip }
+        if info.is_file {
+            bytes: files.read_bytes(entry.path) !! return Err("tree-contents read: {err:Debug}")
+            result.push(common.TreeItem{path: files.relative(entry.path, root), bytes: bytes})
+        } else if info.is_dir && recursive {
+            nested: kit_steps_tree_contents(entry.path, root, recursive) !! return Err(err)
+            loop item in nested { result.push(item) }
+        }
+    }
+    result.sort_by(fn(item) { item.path })
+    Ok(result)
+}
+
+common: module {
 kit_steps_capture_valid: fn(words: [String], original: String) -> Bool {
     if words.len() < 3 || words[0] == "" { return false }
     if words[1] == "=" {
@@ -60,7 +178,7 @@ kit_steps_capture_valid: fn(words: [String], original: String) -> Bool {
     false
 }
 
-kit_steps_capture_subject: fn(selector: String, path: String, context: KitStepCtx, state: KitStepState) -> String Err! {
+kit_steps_capture_subject: fn(selector: String, path: String, context: StepCtx, state: StepState) -> String Err! {
     subject: kit_steps_subject(selector)
     ^text: kit_steps_select_stream(state.last.stdout, state.last.stderr, subject)
     if subject.starts_with("cap:") {
@@ -76,89 +194,7 @@ kit_steps_capture_subject: fn(selector: String, path: String, context: KitStepCt
     Ok(kit_steps_transform(text, kit_steps_subject_transform(selector)) ?? return Err("capture subject transform failed"))
 }
 
-kit_steps_tree_bytes: fn(directory: String) -> Int Err! {
-    ^total: 0
-    entries: files.list_dir(directory) !! return Err("tree bytes directory: {err:Debug}")
-    loop entry in entries {
-        info: files.stat(entry.path) !! return Err("tree bytes stat: {err:Debug}")
-        if info.is_symlink { skip }
-        if info.is_file { total += info.size } else if info.is_dir {
-            total += kit_steps_tree_bytes(entry.path) !! return Err(err)
-        }
-    }
-    Ok(total)
-}
-
-kit_steps_capture_result: fn(value: String) -> KitSubjectResult {
-    KitSubjectResult{value: KitCapturedValue.Text(value.copy()), verdict: kit_expect_verdict("PASS", "")}
-}
-
-kit_steps_capture_failure: fn(status: String, detail: String) -> KitSubjectResult {
-    KitSubjectResult{verdict: kit_expect_verdict(status, detail)}
-}
-
-// A name may join disjoint branches only for immutable host facts, or for
-// complementary literal tests of the SAME completed named-history producer.
-// Mutable files/env/captures/probes and unnamed streams are not evidence of
-// exclusion. Loop-local declarations disappear at their existing scope end;
-// += never grants permission to redeclare a capture.
-kit_steps_capture_guards: fn(plan: KitPlan, before: Int, inline: [String]) -> [String] {
-    ^guards: [String]{}
-    ^frames: [Int]{}
-    loop index in 0..<before {
-        step: plan.steps[index]
-        if step.action == "when" {
-            frames.push(guards.len())
-            loop condition in step.conditions { guards.push(condition.copy()) }
-            guards.push(step.argv[0].copy())
-        } else if step.action == "end when" {
-            guards = guards.slice(0, frames[frames.len() - 1])
-            frames = frames.slice(0, frames.len() - 1)
-        }
-    }
-    loop condition in inline { guards.push(condition.copy()) }
-    guards
-}
-
-kit_steps_capture_history_owner: fn(plan: KitPlan, subject: String, before: Int) -> Int {
-    label: if subject.ends_with(".stdout+stderr") { kit_steps_byte_slice(subject, 0, subject.count_bytes() - 14) } else { kit_steps_relation_label(subject) }
-    ^owner: -1
-    loop index in 0..<before {
-        step: plan.steps[index]
-        if label != "" && step.label == label && kit_expect_named(["", "wait", "close", "poll"], step.action) {
-            owner = index
-        }
-    }
-    owner
-}
-
-kit_steps_capture_guard_disjoint: fn(plan: KitPlan, left: String, left_before: Int, right: String, right_before: Int) -> Bool {
-    a: kit_steps_tokens(kit_steps_body(left)) ?? return false
-    b: kit_steps_tokens(kit_steps_body(right)) ?? return false
-    if a.len() != b.len() || a.len() < 2 || a[0].text != b[0].text { return false }
-    if a.len() == 2 && kit_expect_named(["os", "os-name", "arch"], a[0].text) {
-        loop token in [a[1].text.copy(), b[1].text.copy()] {
-            if token.starts_with("!") || token.contains("|") || token.contains("{{") { return false }
-        }
-        return a[1].text != b[1].text
-    }
-    if a.len() != 3 || !kit_expect_named(["=", "!="], a[1].text) || !kit_expect_named(["=", "!="], b[1].text) || a[1].text == b[1].text || a[2].text != b[2].text || a[2].text.contains("{{") {
-        return false
-    }
-    subject: a[0].text
-    if !subject.ends_with(".stdout") && !subject.ends_with(".stderr") && !subject.ends_with(".stdout+stderr") {
-        return false
-    }
-    left_raw: kit_steps_byte_slice(left, a[2].start, a[2].end)
-    right_raw: kit_steps_byte_slice(right, b[2].start, b[2].end)
-    if (!left_raw.starts_with("\"") && !left_raw.starts_with("'")) || (!right_raw.starts_with("\"") && !right_raw.starts_with("'")) {
-        return false
-    }
-    owner: kit_steps_capture_history_owner(plan, subject, left_before)
-    owner >= 0 && owner == kit_steps_capture_history_owner(plan, subject, right_before)
-}
-
-kit_steps_capture_duplicate_valid: fn(plan: KitPlan, name: String, conditions: [String]) -> Bool {
+kit_steps_capture_duplicate_valid: fn(plan: Plan, name: String, conditions: [String]) -> Bool {
     ^active: [Int]{}
     ^scopes: [Int]{}
     loop (index, step) in plan.steps {
@@ -193,7 +229,7 @@ kit_steps_capture_duplicate_valid: fn(plan: KitPlan, name: String, conditions: [
     true
 }
 
-kit_steps_captured_subject: fn(name: String, captures: [KitCapture]) -> String? {
+kit_steps_captured_subject: fn(name: String, captures: [Capture]) -> String? {
     loop capture in captures {
         if capture.name != name { skip }
         if capture.value == {
@@ -210,7 +246,7 @@ kit_steps_captured_subject: fn(name: String, captures: [KitCapture]) -> String? 
 }
 
 // A `cap:NAME` subject reads the innermost loop binding of that name, else the capture.
-kit_steps_state_named: fn(name: String, state: KitStepState) -> KitCapturedValue? {
+kit_steps_state_named: fn(name: String, state: StepState) -> CapturedValue? {
     count: state.bindings.len()
     loop offset in 0..<count {
         binding: state.bindings[count - 1 - offset]
@@ -219,7 +255,7 @@ kit_steps_state_named: fn(name: String, state: KitStepState) -> KitCapturedValue
     kit_steps_capture_named(name, state.captures)
 }
 
-kit_steps_state_subject: fn(name: String, state: KitStepState) -> String? {
+kit_steps_state_subject: fn(name: String, state: StepState) -> String? {
     count: state.bindings.len()
     loop offset in 0..<count {
         binding: state.bindings[count - 1 - offset]
@@ -232,24 +268,7 @@ kit_steps_state_subject: fn(name: String, state: KitStepState) -> String? {
     kit_steps_captured_subject(name, state.captures)
 }
 
-kit_steps_range_capture_name: fn(word: String) -> String? {
-    if !word.starts_with("{{cap:") || !word.ends_with("}}") { return None }
-    name: kit_steps_byte_slice(word, 5, word.count_bytes() - 1)
-    if !kit_steps_env_name(name) { return None }
-    Val(name)
-}
-
-kit_steps_range_bound_valid: fn(word: String) -> Bool {
-    kit_steps_range_capture_name(word) != None || (Int.parse(word) !! -1) >= 0
-}
-
-// A whole `{cap:name}` word reads that capture; any other word is literal.
-kit_steps_range_word: fn(word: String, captures: [KitCapture]) -> String? {
-    name: kit_steps_range_capture_name(word) ?? return Val(word)
-    kit_steps_captured_subject(name, captures)
-}
-
-kit_steps_capture_value: fn(words: [String], context: KitStepCtx, state: KitStepState) -> KitSubjectResult {
+kit_steps_capture_value: fn(words: [String], context: StepCtx, state: StepState) -> SubjectResult {
     if words[1] == "=" {
         kind: words[2]
         if kind == {
@@ -276,7 +295,7 @@ kit_steps_capture_value: fn(words: [String], context: KitStepCtx, state: KitStep
                     _: child.wait() !! return kit_steps_capture_failure("ERROR", "first-spawnable wait: {err:Debug}")
                     return kit_steps_capture_result(argv[0])
                 }
-                return KitSubjectResult{value: KitCapturedValue.Absent, verdict: kit_expect_verdict("PASS", "")}
+                return SubjectResult{value: CapturedValue.Absent, verdict: kit_expect_verdict("PASS", "")}
             }
             "prefixed" -> {
                 source: kit_steps_capture_subject(words[3], "", context, state) !! return kit_steps_capture_failure("ERROR", "{err:Debug}")
@@ -301,7 +320,7 @@ kit_steps_capture_value: fn(words: [String], context: KitStepCtx, state: KitStep
                         loop line in kit_steps_rust_lines(source) {
                             numbers.push(Int.parse(line) !! return kit_steps_capture_failure("FAIL", "list transform produced a non-integer"))
                         }
-                        return KitSubjectResult{value: KitCapturedValue.Numbers(numbers), verdict: kit_expect_verdict("PASS", "")}
+                        return SubjectResult{value: CapturedValue.Numbers(numbers), verdict: kit_expect_verdict("PASS", "")}
                     }
                 }
                 return kit_steps_capture_result(if kind == "text" { source } else { "{kit_steps_lines(source)}" })
@@ -339,7 +358,7 @@ kit_steps_capture_value: fn(words: [String], context: KitStepCtx, state: KitStep
             }
             "tree-contents" -> {
                 items: kit_steps_tree_contents(directory, directory, words.len() == 5) !! return kit_steps_capture_failure("ERROR", "{err:Debug}")
-                return KitSubjectResult{value: KitCapturedValue.Tree(items), verdict: kit_expect_verdict("PASS", "")}
+                return SubjectResult{value: CapturedValue.Tree(items), verdict: kit_expect_verdict("PASS", "")}
             }
             "concat-files" -> {
                 ^entries: files.list_dir(directory) !! return kit_steps_capture_failure("ERROR", "concat-files directory: {err:Debug}")
@@ -409,27 +428,10 @@ kit_steps_path_is_file: fn(path: String) -> Bool {
     info.is_file
 }
 
-kit_steps_tree_contents: fn(directory: String, root: String, recursive: Bool) -> [KitTreeItem] Err! {
-    ^result: [KitTreeItem]{}
-    entries: files.list_dir(directory) !! return Err("tree-contents directory: {err:Debug}")
-    loop entry in entries {
-        info: files.stat(entry.path) !! return Err("tree-contents stat: {err:Debug}")
-        if info.is_symlink { skip }
-        if info.is_file {
-            bytes: files.read_bytes(entry.path) !! return Err("tree-contents read: {err:Debug}")
-            result.push(KitTreeItem{path: files.relative(entry.path, root), bytes: bytes})
-        } else if info.is_dir && recursive {
-            nested: kit_steps_tree_contents(entry.path, root, recursive) !! return Err(err)
-            loop item in nested { result.push(item) }
-        }
-    }
-    result.sort_by(fn(item) { item.path })
-    Ok(result)
-}
-
-kit_steps_capture_named: fn(name: String, captures: [KitCapture]) -> KitCapturedValue? {
+kit_steps_capture_named: fn(name: String, captures: [Capture]) -> CapturedValue? {
     loop capture in captures {
         if capture.name == name { return Val(capture.value.copy()) }
     }
     None
+}
 }

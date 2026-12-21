@@ -21,8 +21,10 @@ extern int64_t jet_rt_root_begin(int64_t);
 extern void jet_rt_host_arguments(int64_t, int64_t, int64_t);
 extern void jet_rt_scheduler_control_retain(int64_t);
 extern int64_t jet_rt_native_task_spawn(int64_t, Text *, int64_t, int64_t, int64_t, int64_t);
-extern void jet_rt_native_channel(int64_t, int64_t, int64_t, int64_t);
-extern int64_t jet_rt_native_sender_send(int64_t, int64_t, int64_t);
+extern int64_t jet_rt_native_channel_open(int64_t, int64_t);
+extern int64_t jet_rt_native_sender_send_into(int64_t, int64_t, int64_t, int64_t);
+extern int64_t jet_int_owned_from_i64(int64_t);
+extern int64_t jet_int_owned_to_i64(int64_t);
 extern void jet_rt_native_sender_drop(int64_t);
 extern void jet_rt_native_receiver_drop(int64_t);
 extern int64_t jet_rt_native_task_join(int64_t, int64_t, int64_t);
@@ -168,10 +170,13 @@ static void central_drop(int64_t root) {
      * recursively owned child descriptors. Both child pointers are absent. */
     int64_t metadata[9] = {8, WORD(task_clone), WORD(slot_drop), 0, 0, 0, INT64_C(274877906946), 0, 0};
     _Static_assert(sizeof metadata == 72, "canonical NativeMeta width");
-    int64_t sender = 0, receiver = 0, value = 42;
-    jet_rt_native_channel(0, 0, WORD(&sender), WORD(&receiver));
-    assert(sender && receiver && sender == receiver);
-    jet_rt_native_sender_send(sender, WORD(&value), WORD(metadata));
+    int64_t sender = jet_int_owned_to_i64(jet_rt_native_channel_open(0, 0));
+    int64_t receiver = sender, value = 42, fill = 1;
+    assert(sender);
+    int64_t sent = jet_rt_native_sender_send_into(jet_int_owned_from_i64(sender),
+        jet_int_owned_from_i64(WORD(&value)), jet_int_owned_from_i64(WORD(&fill)),
+        jet_int_owned_from_i64(WORD(metadata)));
+    assert(sent == 1 && fill == 0);
     assert(slot_drops == 0 && jet_rt_session_status() == 0);
     assert(jet_rt_root_publish_rendered(WORD(report), sizeof report - 1, 73));
     jet_rt_native_sender_drop(sender);

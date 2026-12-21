@@ -1,0 +1,38 @@
+use condition_tasks: core.tasks
+use condition_testing: core.testing
+use condition_time: core.time
+
+#Test("a World child times out on an empty semaphore and leaves it usable") {
+    condition_testing.world(fn(world: condition_testing.DeterministicWorld) {
+        units: condition_tasks.Semaphore.new(0)
+        child: #Task {
+            start: condition_time.instant()
+            expired: (#Deadline(condition_time.Duration{ns: 7}) { units.acquire() }) == .Err(_)
+            expired && start.elapsed().ns == 7
+        }
+        world.wait_idle()
+        ^_: world.advance(condition_time.Duration{ns: 7})
+        assert(child.join() !! false)
+        units.release()
+        assert(units.try_acquire())
+    })
+}
+
+#Test("condition reruns time out, wake early and cancel on virtual time", reruns: 3) {
+    units: condition_tasks.Semaphore.new(0)
+    start: condition_time.instant()
+    assert((#Deadline(condition_time.Duration{ns: 7}) { units.acquire() }) == .Err(_))
+    assert_eq(start.elapsed().ns, 7)
+    helper: #Task {
+        condition_time.sleep(condition_time.Duration{ns: 3})
+        units.release()
+    }
+    assert((#Deadline(condition_time.Duration{ns: 7}) { units.acquire() }) !! false)
+    helper.join() !! panic("the releasing task failed")
+    assert_eq(start.elapsed().ns, 10)
+    waiter: #Task units.acquire()
+    condition_time.sleep(condition_time.Duration{ns: 1})
+    waiter.cancel()
+    assert(waiter.join() == .Err(.Canceled))
+    assert_eq(start.elapsed().ns, 11)
+}

@@ -43,13 +43,22 @@ leaf_check_arm: fn(bit: I64) {
 // (`OS_LEAF_INJECT_*`), injecting positive `errno` (returned as `-errno`) on
 // the `fail_nth`-th matching call (`fail_nth < 0` faults every call).
 #Export(c) jet_rt_leaf_fault_arm: fn(inject_id: I64, errno: I64, fail_nth: I64, flags: I64) {
+    // Apply the same domain at both entry points. A rejected arm must
+    // not replace a live schedule or reinterpret a flag as a success.
+    if (inject_id < I64{1} || inject_id > I64{OS_LEAF_INJECT_LANDLOCK_RESTRICT_SELF} || fail_nth == I64{0}) { return }
+    if (flags == LEAF_FAULT_FLAG_MSG_CTRUNC) {
+        if (inject_id != I64{OS_LEAF_INJECT_RECVMSG} || errno != I64{0}) { return }
+    } else {
+        if (flags != I64{0} || errno < I64{1} || errno > I64{4095}) { return }
+    }
     slot: leaf_fault_slot_ensure()
-    sync_store(slot, inject_id)
+    sync_store(slot, I64{0})
     sync_store(wrapping(slot + I64{8}), errno)
     sync_store(wrapping(slot + I64{16}), fail_nth)
     sync_store(wrapping(slot + I64{24}), flags)
     sync_store(wrapping(slot + I64{32}), I64{0})
     sync_store(wrapping(slot + I64{40}), I64{0})
+    sync_store(slot, inject_id)
     leaf_check_arm(I64{2})
 }
 
@@ -135,11 +144,6 @@ leaf_fault_parse: fn(bytes: I64, end: I64, next_cell: I64) {
         flags = leaf_parse_dec(bytes, p3 + I64{1}, end, next_cell)
         if (sync_load(next_cell) != end) { return }
     }
-    if (flags == LEAF_FAULT_FLAG_MSG_CTRUNC) {
-        if (inject_id != I64{OS_LEAF_INJECT_RECVMSG} || errno != I64{0}) { return }
-    } else {
-        if (flags != I64{0} || errno == I64{0}) { return }
-    }
     jet_rt_leaf_fault_arm(inject_id, errno, fail_nth, flags)
 }
 
@@ -163,22 +167,72 @@ leaf_check_before: fn(inject_id: I64) -> I64 {
     I64{0}
 }
 
-// True for Linux 5.14 floor rows (all rows except the 12 declared .Fallback /
-// .Refuse rows in LinuxX64Leaves.jet).
+// LANDLOCK_CREATE_RULESET_VERSION returns the enabled ABI, not the kernel
+// release. Preserve refusals (including disabled LSM and seccomp denial).
+// ABI 1 handles bits 0..12 and always denies cross-directory reparenting;
+// ABI 2 adds REFER. Only ABI 3 and up can mediate TRUNCATE. Older ABIs
+// still require read-only mounts for paths where truncation is forbidden.
+linux_landlock_fs_mask: fn(abi: I64) -> I64 {
+    if (abi < I64{0}) { return abi }
+    if (abi == I64{0}) { return I64{0} - I64{OS_ERRNO_EOPNOTSUPP} }
+    if (abi == I64{1}) { return I64{8191} }
+    if (abi == I64{2}) { return I64{16383} }
+    I64{16383} | I64{OS_FLAG_LANDLOCK_ACCESS_FS_TRUNCATE}
+}
+
+// Use the same positive mask for handled_access_fs and as the ceiling
+// on every path rule. Never retry a failed rule with reduced protection.
+linux_landlock_fs_access: fn() -> I64 {
+    linux_landlock_fs_mask(host_sys_landlock_create_ruleset(HostSysBytes{address: I64{0}, length: I64{0}}, I64{1}))
+}
+
+// Only the generated unavailable errnos select a row's fallback or
+// refusal. This is not permission to retry a .Refuse operation. Flag
+// fallbacks (notably TRUNCATE) are separate from syscall availability.
+linux_leaf_unavailable: fn(inject_id: I64, result: I64) -> Bool {
+    if (result >= I64{0} || result < I64{-4095}) { return false }
+    errno: wrapping(I64{0} - result)
+    if (inject_id == I64{OS_LEAF_INJECT_STATFS}) {
+        return errno == I64{OS_UNAVAILABLE_STATFS_ENOSYS}
+    }
+    if (inject_id == I64{OS_LEAF_INJECT_FADVISE64}) {
+        return errno == I64{OS_UNAVAILABLE_FADVISE64_ENOSYS} || errno == I64{OS_UNAVAILABLE_FADVISE64_ESPIPE}
+    }
+    if (inject_id == I64{OS_LEAF_INJECT_FALLOCATE}) {
+        return errno == I64{OS_UNAVAILABLE_FALLOCATE_ENOSYS} || errno == I64{OS_UNAVAILABLE_FALLOCATE_EOPNOTSUPP}
+    }
+    if (inject_id == I64{OS_LEAF_INJECT_SYNCFS}) {
+        return errno == I64{OS_UNAVAILABLE_SYNCFS_ENOSYS}
+    }
+    if (inject_id == I64{OS_LEAF_INJECT_RENAMEAT2}) {
+        return errno == I64{OS_UNAVAILABLE_RENAMEAT2_ENOSYS} || errno == I64{OS_UNAVAILABLE_RENAMEAT2_EINVAL}
+    }
+    if (inject_id == I64{OS_LEAF_INJECT_COPY_FILE_RANGE}) {
+        return errno == I64{OS_UNAVAILABLE_COPY_FILE_RANGE_ENOSYS} || errno == I64{OS_UNAVAILABLE_COPY_FILE_RANGE_EXDEV} || errno == I64{OS_UNAVAILABLE_COPY_FILE_RANGE_EINVAL} || errno == I64{OS_UNAVAILABLE_COPY_FILE_RANGE_EOPNOTSUPP}
+    }
+    if (inject_id == I64{OS_LEAF_INJECT_STATX}) {
+        return errno == I64{OS_UNAVAILABLE_STATX_ENOSYS}
+    }
+    if (inject_id == I64{OS_LEAF_INJECT_OPENAT2}) {
+        return errno == I64{OS_UNAVAILABLE_OPENAT2_ENOSYS}
+    }
+    if (inject_id == I64{OS_LEAF_INJECT_FACCESSAT2}) {
+        return errno == I64{OS_UNAVAILABLE_FACCESSAT2_ENOSYS} || errno == I64{OS_UNAVAILABLE_FACCESSAT2_EPERM}
+    }
+    if (inject_id == I64{OS_LEAF_INJECT_LANDLOCK_CREATE_RULESET}) {
+        return errno == I64{OS_UNAVAILABLE_LANDLOCK_CREATE_RULESET_ENOSYS} || errno == I64{OS_UNAVAILABLE_LANDLOCK_CREATE_RULESET_EOPNOTSUPP}
+    }
+    if (inject_id == I64{OS_LEAF_INJECT_LANDLOCK_ADD_RULE}) {
+        return errno == I64{OS_UNAVAILABLE_LANDLOCK_ADD_RULE_ENOSYS} || errno == I64{OS_UNAVAILABLE_LANDLOCK_ADD_RULE_EOPNOTSUPP}
+    }
+    if (inject_id == I64{OS_LEAF_INJECT_LANDLOCK_RESTRICT_SELF}) {
+        return errno == I64{OS_UNAVAILABLE_LANDLOCK_RESTRICT_SELF_ENOSYS} || errno == I64{OS_UNAVAILABLE_LANDLOCK_RESTRICT_SELF_EOPNOTSUPP}
+    }
+    false
+}
+
 leaf_is_floor_row: fn(inject_id: I64) -> Bool {
-    if (inject_id == I64{OS_LEAF_INJECT_STATFS}) { return false }
-    if (inject_id == I64{OS_LEAF_INJECT_FADVISE64}) { return false }
-    if (inject_id == I64{OS_LEAF_INJECT_FALLOCATE}) { return false }
-    if (inject_id == I64{OS_LEAF_INJECT_SYNCFS}) { return false }
-    if (inject_id == I64{OS_LEAF_INJECT_RENAMEAT2}) { return false }
-    if (inject_id == I64{OS_LEAF_INJECT_COPY_FILE_RANGE}) { return false }
-    if (inject_id == I64{OS_LEAF_INJECT_STATX}) { return false }
-    if (inject_id == I64{OS_LEAF_INJECT_OPENAT2}) { return false }
-    if (inject_id == I64{OS_LEAF_INJECT_FACCESSAT2}) { return false }
-    if (inject_id == I64{OS_LEAF_INJECT_LANDLOCK_CREATE_RULESET}) { return false }
-    if (inject_id == I64{OS_LEAF_INJECT_LANDLOCK_ADD_RULE}) { return false }
-    if (inject_id == I64{OS_LEAF_INJECT_LANDLOCK_RESTRICT_SELF}) { return false }
-    true
+    !linux_leaf_unavailable(inject_id, I64{0} - I64{OS_ERRNO_ENOSYS})
 }
 
 // Post-call Linux 5.14 floor check: if a required `.Floor` row returns

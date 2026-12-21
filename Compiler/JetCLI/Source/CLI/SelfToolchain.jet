@@ -5,45 +5,88 @@ use {
     cli_sys: core.sys
     cli_files: core.files
     cli_process: core.process
-    jet_foundation.[diagnostic_render_all, effect_vocabulary_enum_names, effect_vocabulary_list_view_count, effect_vocabulary_lowered]
-    jet_pkg_model.[JET_VERSION, WorkspaceDeclarationCache]
-    jet_driver.[JetDriverVerbOutput, JET_DRIVER_EXIT_USER_ERROR]
-    jetpack_foundation.[TOOLCHAIN_EXEC_MARKER_ENV]
-    jetpack_trust.[trust_core_pin_check, trust_pin_declared, trust_pin_decide, trust_pin_handoff_line, trust_pin_other, trust_pin_realized_binary, trust_pin_report]
+    render: jet_foundation.render
+    shared4: jet_pkg_model.shared4
+    verbs: jet_driver.verbs
+    syntax_registry: jetpack_foundation.syntax_registry
+    pin: jetpack_trust.jet_pin
 }
-
-// The manifest-driven verbs a version-pinned project hands to its pinned `jet`.
-CLI_PINNED_VERBS: [String]{"run", "build", "test", "check", "fill", "jobs"}
+use {
+    foundation: jet_foundation.common
+    pin_read: jetpack_trust.pin_read
+    project_root.[find_package_root_checked]
+    shared5_mod: jet_pkg_model.shared5
+}
 
 // Each pinned verb runs a JetCLIPlan of its name; CLI_PINNED_VERB_COUNT
 // stops the build naming any verb that is not one.
-CLI_PINNED_VERB_COUNT: #run effect_vocabulary_list_view_count("CLI/SelfToolchain.jet", CLI_PINNED_VERBS, "CLI_PINNED_VERBS", effect_vocabulary_lowered(effect_vocabulary_enum_names("CLI/Front.jet", embed_file("Front.jet"), "JetCLIPlan")), "`JetCLIPlan` in CLI/Front.jet", [String]{})
+PINNED_VERB_COUNT: #run foundation.list_view_count("CLI/SelfToolchain.jet", shared5.PINNED_VERBS, "CLI_PINNED_VERBS", foundation.lowered(foundation.enum_names("CLI/Front.jet", embed_file("Front.jet"), "Plan4")), "`JetCLIPlan` in CLI/Front.jet", [String]{})
 
 // The jet a toolchain tree's compiler build writes (Compiler/build.jet, the
 // core-embed step's outputs) and the IDENTITY file beside it, relative to
 // the tree.
-JET_CLI_TREE_JET: "Compiler/JetCLI/.jet/build/jet"
-JET_CLI_TREE_IDENTITY: "Compiler/JetCLI/.jet/build/IDENTITY"
+TREE_JET: "Compiler/JetCLI/.jet/build/jet"
+// `binary`, unless it is the running jet's own executable.
+other_jet: fn(binary: String) -[FS, Env]> String? {
+    own: cli_files.realpath(cli_sys.executable()) !! cli_sys.executable()
+    if (cli_files.realpath(binary) !! binary) == own { return None }
+    Val(binary)
+}
+
+// A Jet toolchain tree's toolchain: the jet its compiler build wrote, with
+// that jet's identity, or how to build it.
+tree_toolchain_report: fn(tree: String) -[FS]> String {
+    ^out: [String]{"Tree:     {tree}\n"}
+    binary: shared5.authority_path(tree, TREE_JET)
+    if !cli_files.is_file(binary) {
+        out.push("State:    not built (run `jet build Compiler` in `{tree}`)\n")
+        return out.join("")
+    }
+    out.push("State:    built\n")
+    out.push("Binary:   {binary}\n")
+    if shared5.identity_file2(shared5.authority_path(tree, shared5.TREE_IDENTITY)) == .Val(identity) {
+        out.push("Identity: {identity}\n")
+    }
+    out.join("")
+}
+
+// The pinned binary runs the same argv on inherited stdio, marked so it runs
+// natively; its exit status is this run's (a signal-ended child exits 1).
+pinned_exec: fn(binary: String, release_channel: String, version: String, raw: [String], quiet: Bool) -> verbs.VerbOutput {
+    if !quiet { shared5.write_notice("{pin.trust_pin_handoff_line(release_channel, version, shared4.JET_VERSION)}\n") }
+    ^command: [String]{binary}
+    loop argument in raw { command.push(argument.copy()) }
+    receipt: cli_process.cmd(command).env(syntax_registry.TOOLCHAIN_EXEC_MARKER_ENV, version).stdin(.Inherit).stdout(.Inherit).stderr(.Inherit).run() !! return shared5.report_output("", "E2105", "couldn't exec the pinned toolchain `{binary}`: {shared5.io_error_text(err)}", shared5.why3("E2105"), "correct the named problem, then run the command again", false, verbs.EXIT_USER_ERROR2)
+    ^exit_code: receipt.code
+    if receipt.signal != None { exit_code = verbs.EXIT_USER_ERROR2 }
+    verbs.VerbOutput{stdout: "", stderr: "", exit_code: exit_code}
+}
+
+shared5: module {
+// The manifest-driven verbs a version-pinned project hands to its pinned `jet`.
+PINNED_VERBS: [String]{"run", "build", "test", "check", "fill", "jobs"}
+
+TREE_IDENTITY: "Compiler/JetCLI/.jet/build/IDENTITY"
 
 // The project's pin report, or, in a Jet toolchain tree where no project
 // pins a toolchain, the tree's: the jet its compiler build wrote is the
 // toolchain that tree selects. Either report's `binary:` line is the jet
 // `jet self lsp` hands the workspace's language server to
 // (jet_cli_selected_jet).
-jet_cli_self_toolchain: fn(json: Bool) -[FS, Env]> JetCLIPlan {
+self_toolchain: fn(json: Bool) -[FS, Env]> Plan4 {
     cwd: cli_files.cwd() !! "."
-    ^cache: WorkspaceDeclarationCache.new()
+    ^cache: shared5_mod.WorkspaceDeclarationCache.new()
     ^root: String?{None}
-    if jet_cli_find_package_root_checked(^cache, cwd) == {
+    if find_package_root_checked(^cache, cwd) == {
         .Ok(found) -> root = found
-        .Err(error) -> return jet_cli_done("", diagnostic_render_all(JET_CLI_PACKAGE_FILE, "", [error.diagnostic.copy()], false), JET_DRIVER_EXIT_USER_ERROR)
+        .Err(error) -> return done2("", render.diagnostic_render_all(PACKAGE_FILE2, "", [error.diagnostic.copy()], false), verbs.EXIT_USER_ERROR2)
     }
     if root == .Val(path) {
-        if trust_pin_declared(path) { return jet_cli_renderable(trust_pin_report(path), json) }
+        if pin_read.trust_pin_declared(path) { return renderable(pin_read.trust_pin_report(path), json) }
     }
-    if jet_cli_enclosing_toolchain(cwd) == .Val(tree) { return jet_cli_renderable(jet_cli_tree_toolchain_report(tree), json) }
-    if root == .Val(path) { return jet_cli_renderable(trust_pin_report(path), json) }
-    jet_cli_done("", "Error: `jet self toolchain` needs a project — no `package.jet` found here or above\n", JET_DRIVER_EXIT_USER_ERROR)
+    if enclosing_toolchain(cwd) == .Val(tree) { return renderable(tree_toolchain_report(tree), json) }
+    if root == .Val(path) { return renderable(pin_read.trust_pin_report(path), json) }
+    done2("", "Error: `jet self toolchain` needs a project — no `package.jet` found here or above\n", verbs.EXIT_USER_ERROR2)
 }
 
 // The jet the workspace at `directory` selects, as `jet self toolchain`
@@ -52,45 +95,21 @@ jet_cli_self_toolchain: fn(json: Bool) -[FS, Env]> JetCLIPlan {
 // (trust_pin_other), else the jet the enclosing toolchain tree's compiler
 // build wrote. None when the workspace selects this jet, or names one that
 // is not there to run.
-jet_cli_selected_jet: fn(directory: String) -[FS, Env]> String? {
-    ^cache: WorkspaceDeclarationCache.new()
-    if jet_cli_find_package_root_checked(^cache, directory) == .Ok(found) {
+selected_jet: fn(directory: String) -[FS, Env]> String? {
+    ^cache: shared5_mod.WorkspaceDeclarationCache.new()
+    if find_package_root_checked(^cache, directory) == .Ok(found) {
         if found == .Val(root) {
-            if trust_pin_declared(root) {
-                other: trust_pin_other(root, JET_VERSION) ?? return None
+            if pin_read.trust_pin_declared(root) {
+                other: pin.trust_pin_other(root, shared4.JET_VERSION) ?? return None
                 if other.version == None { return None }
-                return jet_cli_other_jet(trust_pin_realized_binary() ?? return None)
+                return other_jet(pin_read.trust_pin_realized_binary() ?? return None)
             }
         }
     }
-    tree: jet_cli_enclosing_toolchain(directory) ?? return None
-    binary: jet_cli_authority_path(tree, JET_CLI_TREE_JET)
+    tree: enclosing_toolchain(directory) ?? return None
+    binary: authority_path(tree, TREE_JET)
     if !cli_files.is_file(binary) { return None }
-    jet_cli_other_jet(binary)
-}
-
-// `binary`, unless it is the running jet's own executable.
-jet_cli_other_jet: fn(binary: String) -[FS, Env]> String? {
-    own: cli_files.realpath(cli_sys.executable()) !! cli_sys.executable()
-    if (cli_files.realpath(binary) !! binary) == own { return None }
-    Val(binary)
-}
-
-// A Jet toolchain tree's toolchain: the jet its compiler build wrote, with
-// that jet's identity, or how to build it.
-jet_cli_tree_toolchain_report: fn(tree: String) -[FS]> String {
-    ^out: [String]{"Tree:     {tree}\n"}
-    binary: jet_cli_authority_path(tree, JET_CLI_TREE_JET)
-    if !cli_files.is_file(binary) {
-        out.push("State:    not built (run `jet build Compiler` in `{tree}`)\n")
-        return out.join("")
-    }
-    out.push("State:    built\n")
-    out.push("Binary:   {binary}\n")
-    if jet_cli_identity_file(jet_cli_authority_path(tree, JET_CLI_TREE_IDENTITY)) == .Val(identity) {
-        out.push("Identity: {identity}\n")
-    }
-    out.join("")
+    other_jet(binary)
 }
 
 // A pinned project runs the verb on its pinned toolchain: None when this `jet`
@@ -103,46 +122,35 @@ jet_cli_tree_toolchain_report: fn(tree: String) -[FS]> String {
 // compiles with is refused (E1365), and one whose pin is not an exact Core
 // version by the manifest's own E1215. `cache` is the command's discovery
 // cache, which its run receipt walks again.
-jet_cli_pinned_toolchain: fn(cache: ^WorkspaceDeclarationCache, raw: [String], target: String?, color: Bool, quiet: Bool) -> JetCLIPlan? {
+pinned_toolchain: fn(cache: ^shared5_mod.WorkspaceDeclarationCache, raw: [String], target: String?, color: Bool, quiet: Bool) -> Plan4? {
     start: if target == {
-        .Val(path) -> if cli_files.is_dir(path) { path } else { jet_cli_parent(path) ?? "." }
+        .Val(path) -> if cli_files.is_dir(path) { path } else { parent2(path) ?? "." }
         .None -> cli_files.cwd() !! "."
     }
     ^found: String?{None}
-    if jet_cli_find_package_root_checked(^cache, start) == {
+    if find_package_root_checked(^cache, start) == {
         .Ok(value) -> found = value
         // A verb naming a source file loads no manifest of its own, so when
         // the owning manifest doesn't check, its Core pin is still refused
         // here (E1215 or E1365) as it is for a manifest that checks.
         .Err(_) -> {
             if target == .Val(path) && !cli_files.is_dir(path) {
-                root: jet_cli_manifest_root(start) ?? return None
-                core_pin: trust_core_pin_check(root, jet_cli_selected_core_version(path)) ?? return None
-                return Val(JetCLIPlan.Refused{report: core_pin, color: color, exit_code: JET_DRIVER_EXIT_USER_ERROR, notice: ""})
+                root: manifest_root(start) ?? return None
+                core_pin: pin.trust_core_pin_check(root, selected_core_version(path)) ?? return None
+                return Val(Plan4.Refused{report: core_pin, color: color, exit_code: verbs.EXIT_USER_ERROR2, notice: ""})
             }
             return None
         }
     }
     root: found ?? return None
     offline: raw.contains("--offline") || raw.contains("--locked")
-    if trust_pin_decide(root, JET_VERSION, offline) == {
+    if pin.trust_pin_decide(root, shared4.JET_VERSION, offline) == {
         .RunNative -> {
-            core_pin: trust_core_pin_check(root, jet_cli_selected_core_version(target ?? start)) ?? return None
-            Val(JetCLIPlan.Refused{report: core_pin, color: color, exit_code: JET_DRIVER_EXIT_USER_ERROR, notice: ""})
+            core_pin: pin.trust_core_pin_check(root, selected_core_version(target ?? start)) ?? return None
+            Val(Plan4.Refused{report: core_pin, color: color, exit_code: verbs.EXIT_USER_ERROR2, notice: ""})
         }
-        .Report(diagnostic) -> Val(JetCLIPlan.Refused{report: diagnostic, color: color, exit_code: JET_DRIVER_EXIT_USER_ERROR, notice: ""})
-        .ReExec(binary, chan, version) -> Val(JetCLIPlan.Done{output: jet_cli_pinned_exec(binary, chan, version, raw, quiet)})
+        .Report(diagnostic) -> Val(Plan4.Refused{report: diagnostic, color: color, exit_code: verbs.EXIT_USER_ERROR2, notice: ""})
+        .ReExec(binary, chan, version) -> Val(Plan4.Done{output: pinned_exec(binary, chan, version, raw, quiet)})
     }
 }
-
-// The pinned binary runs the same argv on inherited stdio, marked so it runs
-// natively; its exit status is this run's (a signal-ended child exits 1).
-jet_cli_pinned_exec: fn(binary: String, release_channel: String, version: String, raw: [String], quiet: Bool) -> JetDriverVerbOutput {
-    if !quiet { jet_cli_write_notice("{trust_pin_handoff_line(release_channel, version, JET_VERSION)}\n") }
-    ^command: [String]{binary}
-    loop argument in raw { command.push(argument.copy()) }
-    receipt: cli_process.cmd(command).env(TOOLCHAIN_EXEC_MARKER_ENV, version).stdin(.Inherit).stdout(.Inherit).stderr(.Inherit).run() !! return jet_cli_report_output("", "E2105", "couldn't exec the pinned toolchain `{binary}`: {jet_cli_io_error_text(err)}", jet_cli_why("E2105"), "correct the named problem, then run the command again", false, JET_DRIVER_EXIT_USER_ERROR)
-    ^exit_code: receipt.code
-    if receipt.signal != None { exit_code = JET_DRIVER_EXIT_USER_ERROR }
-    JetDriverVerbOutput{stdout: "", stderr: "", exit_code: exit_code}
 }

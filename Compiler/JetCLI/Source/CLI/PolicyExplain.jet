@@ -1,36 +1,26 @@
 // run_explain_policy/run_explain_marker over the canonical authorized load-only
 // query. No semantic check is used for these essays.
 use {
-    jet_driver.[JetDriverSourceQueryResult, JET_DRIVER_EXIT_USER_ERROR]
-    jet_foundation.[DiagnosticExplanation, PolicyDeclaration, PolicyKey, PolicyScope, PolicySourceText, diagnostic_source_text, foundation_byte_text, policy_explain, policy_key_name, policy_resolve]
+    shared4: jet_driver.shared4
+    explain: jet_foundation.explain
+}
+use {
+    foundation: jet_foundation.common
+    policy: jet_foundation.policy
+    statements: jet_foundation.statements
+    status_read
+    verbs: jet_driver.verbs
 }
 
-JetCLIMarkerSite: struct {
+MarkerSite: struct {
     file: String,
     line: U64,
 }
 
-jet_cli_explain_marker_site: fn(site: String) -> JetCLIMarkerSite JetCLIReadError! {
-    bytes: site.bytes()
-    ^cut: bytes.len()
-    loop cut > 0 {
-        cut -= 1
-        if (bytes[cut] == U8{58}) {
-            text: foundation_byte_text(bytes, cut + 1, bytes.len())
-            line: jet_cli_remote_unsigned(text) ?? return Err(jet_cli_read_error("marker line must be a positive number"))
-            if (line == U64{0}) {
-                return Err(jet_cli_read_error("marker line must be a positive number"))
-            }
-            return Ok(JetCLIMarkerSite{file: foundation_byte_text(bytes, 0, cut), line: line})
-        }
-    }
-    Err(jet_cli_read_error("marker site must be `<file>:<line>`"))
-}
-
 // `sources` holds the text of the files the declarations name, so the chain
 // reads `file:line:col`.
-jet_cli_explain_policy_lookup: fn(key: PolicyKey, declarations: [PolicyDeclaration], sources: [PolicySourceText]) -> DiagnosticExplanation? {
-    effective: if policy_resolve(key, declarations) == {
+explain_policy_lookup: fn(key: statements.PolicyKey, declarations: [foundation.PolicyDeclaration], sources: [policy.SourceText]) -> explain.DiagnosticExplanation? {
+    effective: if policy.resolve2(key, declarations) == {
         .Val(value) -> value
         .None -> {
             return None
@@ -39,19 +29,19 @@ jet_cli_explain_policy_lookup: fn(key: PolicyKey, declarations: [PolicyDeclarati
             return None
         }
     }
-    name: policy_key_name(key)
-    Val(DiagnosticExplanation{
+    name: policy.key_name2(key)
+    Val(explain.DiagnosticExplanation{
         code: name.copy(),
         stage: "policy",
         meaning: "effective scoped policy `{name}`",
-        what: Val(policy_explain(effective, sources)),
+        what: Val(policy.explain(effective, sources)),
         why: Val("the nearest applicable declaration wins subject to the registry's tightening and conflict rules"),
         fix: Val("change the nearest declaration, or remove it to inherit the next outer value"),
         example: None,
     })
 }
 
-jet_cli_explain_marker_offset: fn(source: String, line: U64) -> Int {
+explain_marker_offset: fn(source: String, line: U64) -> Int {
     // A user `--line 0` names no line after the first; `line - 1` on U64 would trap.
     if (line <= U64{1}) { return 0 }
     ^remaining: line - U64{1}
@@ -63,21 +53,39 @@ jet_cli_explain_marker_offset: fn(source: String, line: U64) -> Int {
     source.bytes().len()
 }
 
-jet_cli_explain_loaded_policy: fn(key: PolicyKey, loaded: JetDriverSourceQueryResult, site: String?, line: U64?, color: Bool, json: Bool) -> JetCLIPlan {
+shared5: module {
+explain_marker_site: fn(site: String) -> MarkerSite status_read.ReadError! {
+    bytes: site.bytes()
+    ^cut: bytes.len()
+    loop cut > 0 {
+        cut -= 1
+        if (bytes[cut] == U8{58}) {
+            text: foundation.byte_text(bytes, cut + 1, bytes.len())
+            line: unsigned(text) ?? return Err(status_read.read_error("marker line must be a positive number"))
+            if (line == U64{0}) {
+                return Err(status_read.read_error("marker line must be a positive number"))
+            }
+            return Ok(MarkerSite{file: foundation.byte_text(bytes, 0, cut), line: line})
+        }
+    }
+    Err(status_read.read_error("marker site must be `<file>:<line>`"))
+}
+
+explain_loaded_policy: fn(key: statements.PolicyKey, loaded: shared4.SourceQueryResult, site: String?, line: U64?, color: Bool, json: Bool) -> Plan4 {
     if !loaded.complete {
         ^stderr: ""
         loop diagnostic in loaded.diagnostics { stderr = "{stderr}{diagnostic.what}\n" }
-        return jet_cli_done("", stderr, JET_DRIVER_EXIT_USER_ERROR)
+        return done2("", stderr, verbs.EXIT_USER_ERROR2)
     }
-    ^declarations: [PolicyDeclaration]{}
+    ^declarations: [foundation.PolicyDeclaration]{}
     if {
         line == .Val(number) -> {
             // Marker-site selection intentionally sees only the entry module.
             source_module: loaded.modules[0]
-            offset: jet_cli_explain_marker_offset(source_module.source, number)
+            offset: explain_marker_offset(source_module.source, number)
             loop declaration in source_module.program.policy_declarations {
                 if declaration.key != key { skip }
-                if declaration.scope == PolicyScope.Function || declaration.scope == PolicyScope.Block {
+                if declaration.scope == statements.PolicyScope.Function || declaration.scope == statements.PolicyScope.Block {
                     target: declaration.target ?? skip
                     if offset < target.start || offset > target.end { skip }
                 }
@@ -93,7 +101,7 @@ jet_cli_explain_loaded_policy: fn(key: PolicyKey, loaded: JetDriverSourceQueryRe
             }
         }
     }
-    ^sources: [PolicySourceText]{}
+    ^sources: [policy.SourceText]{}
     loop source_module in loaded.modules {
         named: loop declaration in declarations {
             if declaration.source == source_module.path {
@@ -101,15 +109,16 @@ jet_cli_explain_loaded_policy: fn(key: PolicyKey, loaded: JetDriverSourceQueryRe
             }
         } ?? false
         if named {
-            sources.push(PolicySourceText{path: source_module.path.copy(), text: diagnostic_source_text(source_module.source)})
+            sources.push(policy.SourceText{path: source_module.path.copy(), text: foundation.diagnostic_source_text(source_module.source)})
         }
     }
-    explanation: jet_cli_explain_policy_lookup(key, declarations, sources) ?? {
-        name: policy_key_name(key)
+    explanation: explain_policy_lookup(key, declarations, sources) ?? {
+        name: policy.key_name2(key)
         if site == .Val(location) {
-            return jet_cli_fail("E2104", "`{name}` has no effective declaration at {location}", jet_cli_why("E2104"), "correct the named argument or input, then run the command again", color, JET_DRIVER_EXIT_USER_ERROR)
+            return fail2("E2104", "`{name}` has no effective declaration at {location}", why3("E2104"), "correct the named argument or input, then run the command again", color, verbs.EXIT_USER_ERROR2)
         }
-        return jet_cli_fail("E2104", "policy `{name}` has no effective declaration", "the policy has no applicable writer at this source site", "add one registered policy declaration or explain a concrete marker site", color, JET_DRIVER_EXIT_USER_ERROR)
+        return fail2("E2104", "policy `{name}` has no effective declaration", "the policy has no applicable writer at this source site", "add one registered policy declaration or explain a concrete marker site", color, verbs.EXIT_USER_ERROR2)
     }
-    jet_cli_explanation_output(explanation, color, json)
+    explanation_output(explanation, color, json)
+}
 }

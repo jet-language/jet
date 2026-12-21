@@ -1,0 +1,42 @@
+use {
+    files: core.files
+    process: core.process
+}
+
+run: fn() {
+    path: process.which("sleep") ?? panic("no sleep on PATH")
+    program: files.canonicalize(path) !! panic("cannot resolve sleep: {err}")
+    assert(program.starts_with("/") && !program.contains("\"") && !program.contains("\n"))
+    argv: if program.ends_with("/coreutils") {
+        [String]{program.copy(), "--coreutils-prog=sleep", "30"}
+    } else if program.ends_with("/busybox") || program.ends_with("/toybox") {
+        [String]{program.copy(), "sleep", "30"}
+    } else {
+        [String]{program.copy(), "30"}
+    }
+    // The command may be resolved through PATH, but a grant may not.
+    bare: Authority.from_rights([`Exec("sleep")`])
+    if process.cmd(argv).stdout(.Capture).stderr(.Capture).under(bare).plan() == {
+        .Ok(_) -> panic("bare program grant admitted")
+        .Err(error) -> {
+            text: "{error:Debug}"
+            assert(text.contains("authority policy does not grant the resolved executable"), text)
+        }
+    }
+    policy: Authority.from_rights(["Exec(\"{program}\")"])
+    spec: process.cmd(argv).stdout(.Capture).stderr(.Capture).under(policy)
+    plan: spec.plan() !! panic("cannot plan sleep: {err}")
+    assert(plan.executable_identity == program)
+    child: spec.spawn() !! panic("cannot start sleep: {err}")
+    print("service:started")
+    before: child.exited() !! panic("cannot poll sleep: {err}")
+    print("service:exited-before={before}")
+    child.terminate() !! panic("cannot terminate sleep: {err}")
+    waited: child.wait() !! panic("cannot reap sleep: {err}")
+    assert(waited.executable_identity == program && waited.policy_digest == plan.policy_digest)
+    assert(process.exit_status(waited) == 143)
+    print("service:stopped")
+    after: child.exited() !! panic("cannot poll reaped child: {err}")
+    print("service:exited-after={after}")
+    print("service:exit-success={waited.success}")
+}

@@ -51,9 +51,9 @@ rt_fault_print: fn(_signal: I64, _info: I64, _context: I64, _backtrace: I64, _im
     loop { jet_rt_unreachable(I64{0}, I64{0}) }
 }
 
-// The main thread's alternate stack (fault_stack_start); its word 24 is the
-// claim of the one report a process prints.
-^fault_main_stack: I64{0}
+// The process page holds the main thread's alternate stack address; its
+// word 24 is the claim of the one report a process prints.
+priv fault_main_stack_cell: fn() -> I64 { wrapping(alloc_root + STARTUP_FAULT_STACK) }
 
 // The `backtrace` build option of the running image (0 full, 1 brief, 2 off;
 // JetIR IRBacktrace): what a report prints after its first line. Full lists
@@ -63,10 +63,11 @@ rt_fault_print: fn(_signal: I64, _info: I64, _context: I64, _backtrace: I64, _im
 
 // The image's entry passes a `brief` or `off` backtrace before it runs
 // anything else (JetIR ir_entry_function).
-#Export(c) jet_rt_fault_backtrace: fn(mode: I64) {
-    #Raw("the image's entry calls this before it starts any other thread") {
-        fault_backtrace = mode
-    }
+#[Export(c), Startup]
+priv jet_rt_fault_backtrace: fn(mode: I64) {
+    startup_claim(I64{0})
+    fault_backtrace = mode
+    startup_release()
 }
 
 // `backtrace: off`: a stop's report (Trap.jet trap_context) is its first
@@ -82,10 +83,11 @@ fault_frames_full: fn() -> Bool { fault_backtrace == I64{0} }
 // alternate stack. jet_rt_main calls it once per entry; a loaded-image host
 // running another entry on the same thread keeps the first stack.
 fault_start: fn() {
-    if (fault_main_stack == I64{0}) {
-        #Raw("jet_rt_main calls this on the main thread before the entry runs") {
-            fault_main_stack = fault_stack_start()
-        }
+    cell: fault_main_stack_cell()
+    if (sync_load(cell) == I64{0}) {
+        startup_claim(I64{0})
+        sync_store(cell, fault_stack_start())
+        startup_release()
     }
     handler: rt_fault_signal_address()
     fault_action(I64{11}, handler)
@@ -106,40 +108,45 @@ fault_start: fn() {
 // The handler is this runtime's C-ABI export with the (signal, info,
 // context) signature.
 fault_action: fn(signal: I64, handler: I64) {
-    ^_: os_rt_sigaction_i64(signal, handler, I64{1275068420}, rt_process_signal_restore_address(), I64{0}, I64{0})
+    ^_: host_sys_rt_sigaction(signal, HostSysHandler{entry: handler}, I64{1275068420}, rt_process_signal_restore_address(), I64{0}, I64{0}, HOST_SYS_RUNTIME)
 }
 
-// Map a fresh 256 KiB alternate signal stack before thread spawn, or 0 on
-// OOM so a refused carrier never enters a thread with no alt stack.
-fault_stack_map: fn() -> I64 {
-    alloc_map_try(I64{262144})
+FAULT_STACK_BYTES: I64{262144}
+
+// The main thread needs its signal stack at startup. A speculative spawn
+// must leave room for the running pool's heap even before its normal stack.
+fault_stack_map: fn(probe: Bool) -> I64 {
+    if !probe { return alloc_map_try(FAULT_STACK_BYTES) }
+    stack: thread_stack_map_anonymous(FAULT_STACK_BYTES, I64{34}, true)
+    if (stack < I64{0}) { I64{0} } else { stack }
 }
 
 // Register a previously mapped 256 KiB alternate signal stack on the current
-// thread; unmaps and returns 0 if sigaltstack refuses it.
+// thread. After clone there is no rollback to the spawner: fail closed
+// before starting a sampler or restoring the signal mask. Use the same
+// allocation-free abort path as an unrecoverable stack mapping failure.
 priv fault_stack_register: fn(stack: I64) -> I64 {
-    if (stack == I64{0}) { return I64{0} }
-    ^status: I64{0}
+    if (stack == I64{0}) { loop { alloc_abort() } }
     #Raw("stack is a fresh private mapping; sigaltstack copies its first three words (ss_sp, ss_flags, ss_size)") {
         os_store_i64(stack, stack)
         os_store_i64(wrapping(stack + I64{8}), I64{0})
-        os_store_i64(wrapping(stack + I64{16}), I64{262144})
+        os_store_i64(wrapping(stack + I64{16}), FAULT_STACK_BYTES)
         os_store_i64(wrapping(stack + I64{24}), I64{0})
-        status = host_sys_sigaltstack(stack, I64{0})
     }
+    status: host_sys_sigaltstack(HostSysInput{address: stack}, HostSysOutput{address: I64{0}})
     if (status < I64{0}) {
-        alloc_unmap(stack, I64{262144})
-        return I64{0}
+        alloc_unmap(stack, FAULT_STACK_BYTES)
+        loop { alloc_abort() }
     }
     stack
 }
 
 // Map and register this thread's 256 KiB alternate signal stack; its lowest
-// words hold the stack_t that sigaltstack copies. 0 when either call fails.
+// words hold the stack_t that sigaltstack copies.
 // Untracked: the mapping is made where allocating is not allowed, and only
 // the fault handler's frames run on it.
 fault_stack_start: fn() -> I64 {
-    fault_stack_register(fault_stack_map())
+    fault_stack_register(fault_stack_map(false))
 }
 
 // Unregister (SS_DISABLE) and unmap a thread's alternate stack before the
@@ -150,9 +157,11 @@ priv fault_stack_end: fn(stack: I64) {
     }
     #Raw("stack is this thread's registered alternate stack, unused outside a handler; sigaltstack copies its first three words") {
         os_store_i64(wrapping(stack + I64{8}), I64{2})
-        ^_: host_sys_sigaltstack(stack, I64{0})
     }
-    alloc_unmap(stack, I64{262144})
+    status: host_sys_sigaltstack(HostSysInput{address: stack}, HostSysOutput{address: I64{0}})
+    // The kernel may still use this mapping until thread exit.
+    if (status < I64{0}) { loop { alloc_abort() } }
+    alloc_unmap(stack, FAULT_STACK_BYTES)
 }
 
 // ---------------------------------------------------------------------------
@@ -169,9 +178,10 @@ priv fault_stack_end: fn(stack: I64) {
     // One report per process, claimed by the reporting thread's id: another
     // faulting thread waits for the end, and the reporting thread faulting
     // again, inside its report or observe step, ends the process now.
-    if (fault_main_stack != I64{0}) {
-        me: host_sys_gettid()
-        holder: sync_cas(wrapping(fault_main_stack + I64{24}), I64{0}, me)
+    stack: sync_load(fault_main_stack_cell())
+    if (stack != I64{0}) {
+        me: host_sys_gettid(HOST_SYS_PROGRAM)
+        holder: sync_cas(wrapping(stack + I64{24}), I64{0}, me)
         if (holder == me) { fault_raise(signal) }
         if (holder != I64{0}) {
             loop { ^_: host_sys_pause() }
@@ -181,8 +191,9 @@ priv fault_stack_end: fn(stack: I64) {
     // even if the report itself faults.
     secret_scrub()
     host_stdout_flush_fault()
-    image: alloc_check_image()
-    status: rt_fault_print(signal, info, context, fault_backtrace, image, alloc_check_bias(image))
+    ^image: alloc_check_image()
+    bias: alloc_check_bias(^image)
+    status: rt_fault_print(signal, info, context, fault_backtrace, image, bias)
     // The observe step, installed by a program with a task, a recording or
     // an observer (Main.jet main_observe_exit_code), takes the fault's
     // context in place of a stop's 1.
@@ -199,10 +210,10 @@ priv fault_stack_end: fn(stack: I64) {
 // HostProcess.jet's gate: only the fault handler runs this, and a handler's
 // own calls are not counted.
 fault_raise: fn(signal: I64) {
-    ^_: os_rt_sigaction_i64(signal, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
-    process_value: os_getpid_i64()
-    thread: os_gettid_i64()
-    ^_: os_tgkill_i64(process_value, thread, signal)
+    ^_: host_sys_signal_default(signal)
+    process_value: host_sys_getpid(HOST_SYS_RUNTIME)
+    thread: host_sys_gettid(HOST_SYS_RUNTIME)
+    ^_: host_sys_tgkill(process_value, thread, signal, HOST_SYS_RUNTIME)
     trap_defect_exit(wrapping(I64{128} + signal))
 }
 
@@ -267,7 +278,7 @@ priv trace_frame_stub: fn() -> I64 {
     if (stub == I64{0}) { return I64{0} }
     #Raw("stub is a fresh private page that holds `mov rax, rbp; ret` and becomes read+execute before the call") {
         os_store_i64(stub, I64{3286796616})
-        if (os_mprotect_i64(stub, I64{4096}, I64{5}) == I64{0}) {
+        if (host_sys_mprotect(HostSysPages{address: stub, size: I64{4096}}, I64{5}, HOST_SYS_RUNTIME) == I64{0}) {
             return stub
         }
     }
@@ -332,6 +343,14 @@ trace_backtrace_walk: fn(inlined: I64, inlined_len: I64) {
     ^_: trace_walk(mode, true)
 }
 
+// At most one retry: a transient interruption should not lose the
+// backtrace, but a persistent fault must never stall the reporter.
+trace_open_image: fn(path: I64) -> I64 {
+    fd: host_sys_call_openat(HostSysFd{number: I64{-100}}, HostSysPath{address: path}, I64{524288}, I64{0}, HOST_SYS_PROGRAM)
+    if (fd != I64{0} - I64{OS_ERRNO_EINTR}) { return fd }
+    host_sys_call_openat(HostSysFd{number: I64{-100}}, HostSysPath{address: path}, I64{524288}, I64{0}, HOST_SYS_PROGRAM)
+}
+
 // Read the image's location table as trace_frames does: the chain from
 // `frame`, or with no frame (0) the one function whose code holds runtime
 // address `address`. The image is the loader's mapping under `jet run`
@@ -347,24 +366,25 @@ trace_image: fn(lines: I64, frame: I64, address: I64, with_function: Bool) -> Bo
             // "/proc/self/exe\0", little-endian.
             os_store_i64(path, I64{7310238724270485551})
             os_store_i64(wrapping(path + I64{8}), I64{111567768086124})
-            fd: host_sys_openat(I64{-100}, path, I64{524288}, I64{0})
-            if (fd >= I64{0}) {
-                size: host_sys_lseek(fd, I64{0}, I64{2})
-                if (size > I64{64}) {
-                    mapped: os_map_untracked_i64(I64{0}, size, I64{1}, I64{2}, fd, I64{0})
-                    if (mapped > I64{0}) {
-                        image = mapped
-                        length = size
-                    }
+        }
+        fd: trace_open_image(path)
+        if (fd >= I64{0}) {
+            size: host_sys_call_lseek(HostSysFd{number: fd}, I64{0}, I64{2}, HOST_SYS_PROGRAM)
+            if (size > I64{64}) {
+                mapped: host_sys_call_mmap(HostSysPages{address: I64{0}, size: size}, I64{1}, I64{2}, HostSysFd{number: fd}, I64{0}, HOST_SYS_RUNTIME)
+                if (mapped > I64{0}) {
+                    image = mapped
+                    length = size
                 }
-                ^_: host_sys_close(fd)
             }
+            ^_: host_sys_call_close(HostSysFd{number: fd}, HOST_SYS_PROGRAM)
         }
         trace_unmap(path, I64{4096})
     }
-    if (image == I64{0}) { return false }
-    found: trace_frames(lines, image, alloc_check_bias(image), frame, address, with_function)
-    if (length > I64{0}) { trace_unmap(image, length) }
+    mapping: image
+    bias: alloc_check_bias(^image)
+    found: image != I64{0} && trace_frames(lines, image, bias, frame, address, with_function)
+    if (length > I64{0}) { trace_unmap(mapping, length) }
     found
 }
 
@@ -471,7 +491,7 @@ trace_lines_number: fn(lines: I64, value: I64) {
 // of the executable or the text form's lines.
 trace_unmap: fn(address: I64, bytes: I64) {
     // The trace made this mapping and holds no pointer into it past this call.
-    ^_: os_unmap_untracked_i64(address, bytes)
+    ^_: host_sys_munmap(HostSysPages{address: address, size: bytes})
 }
 
 // The calling chain's Jet frames as the host reports them, innermost first,

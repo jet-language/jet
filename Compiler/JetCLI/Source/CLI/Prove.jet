@@ -5,146 +5,55 @@
 use {
     cli_files: core.files
     cli_sys: core.sys
-    jet_driver.[JetDriverVerbOutput, JET_DRIVER_EXIT_USAGE, JET_DRIVER_EXIT_USER_ERROR]
-    jet_foundation.[Diagnostic, EvidenceFacet, diagnostic_from_registry, diagnostic_render_all, evidence_facet_name]
-    jet_pkg_model.[pkg_authority_source_walk_skips]
+    verbs: jet_driver.verbs
+    foundation: jet_foundation.common
+    shared5_mod: jet_pkg_model.shared5
+}
+use {
+    diagnostics: jet_foundation.diagnostics
+    evidence: jet_foundation.evidence
+    evidence_report: jet_foundation.evidence_report
+    render: jet_foundation.render
+    status
+    status_read
 }
 
 // The `--lens` values, in report order: the evidence facets' names.
-jet_cli_proof_lenses: fn() -> [String] {
+proof_lenses: fn() -> [String] {
     ^names: [String]{}
     loop {
-        facet: EvidenceFacet.from_int(names.len()) !! break
-        names.push(evidence_facet_name(facet))
+        facet: evidence.Facet.from_int(names.len()) !! break
+        names.push(evidence_report.evidence_facet_name(facet))
     }
     names
 }
 
 // Authority files a directory target never counts as proof members: the
 // reserved source names (Entry.jet), then the build file.
-JET_CLI_PROVE_AUTHORITY_FILES: #run JET_CLI_RESERVED_SOURCE_NAMES.concat([String]{"build.jet"})
-
-// One `jet prove` refusal: the report, and the exit class it ends with.
-#Error
-JetCLIProveRefusal: struct {
-    code: String,
-    what: String,
-    why: String,
-    fix: String,
-    exit_code: Int,
-    // Plain lines printed after Fix, such as the file a refusal is about.
-    detail: String?{None},
-}
-
-jet_cli_prove_refusal: fn(code: String, what: String, fix: String, exit_code: Int) -> JetCLIProveRefusal {
-    JetCLIProveRefusal{code: code.copy(), what: what.copy(), why: jet_cli_why(code), fix: fix.copy(), exit_code: exit_code}
-}
-
-// `--capture[=ARTIFACT]` or `--capture-sensitive[=ARTIFACT]`.
-JetCLIProveCapture: struct {
-    path: String?,
-    sensitive: Bool,
-}
+AUTHORITY_FILES: #run shared5.RESERVED_SOURCE_NAMES.concat([String]{"build.jet"})
 
 // The parsed invocation: one target word and the flags that shape the run.
-JetCLIProveRequest: struct {
+Request3: struct {
     target: String,
     lenses: [String],
-    capture: JetCLIProveCapture?,
+    capture: shared5.Capture?,
     replay: String?,
     save: String?,
     unsave: String?,
 }
 
-// The resolved target: `kind` is file, package or workspace; `members` are
-// the normalized `.jet` paths in UTF-8 byte order.
-JetCLIProveTarget: struct {
-    kind: String,
-    root: String,
-    members: [String],
-}
-
-// `jet prove` after the front: `words` are the argv words after `prove`.
-jet_cli_prove: fn(words: [String], color: Bool, json: Bool) -[FS, Env]> JetCLIPlan {
-    request: jet_cli_prove_parse(words) !! return jet_cli_prove_fail(err, color, json)
-    target: jet_cli_prove_resolve(request.target) !! return jet_cli_prove_fail(err, color, json)
-    if (request.save != None || request.unsave != None) && (request.capture != None || request.replay != None) {
-        return jet_cli_prove_fail(jet_cli_prove_refusal("E2104", "`jet prove` can't combine `--save` or `--unsave` with capture or replay", "run the save or unsave alone, then capture or replay in a second command", JET_DRIVER_EXIT_USAGE), color, json)
-    }
-    if (request.capture != None || request.replay != None || request.save != None || request.unsave != None) && target.members.len() != 1 {
-        // Members are shown as the user names files, without the `./` a
-        // package under `.` keeps in report paths.
-        shown: [loop member in target.members { member.removeprefix("./") }]
-        listed: if shown.len() == 0 { "none" } else { shown.join(", ") }
-        refusal: JetCLIProveRefusal{
-            code: "E3624",
-            what: "replay target cardinality is not one",
-            why: "the selected {target.kind} resolved {target.members.len()} runnable targets: {listed}",
-            fix: "select one runnable file or package target before capture or replay",
-            exit_code: JET_DRIVER_EXIT_USER_ERROR,
-        }
-        return jet_cli_prove_fail(refusal, color, json)
-    }
-    // Lenses only choose what the human report shows; `solver` is the one
-    // producer lens, and it runs inside the same report. Capture and replay
-    // run their preflight inside it too.
-    JetCLIPlan.Prove{target: target, lenses: request.lenses.move(), capture: request.capture.move(), replay: request.replay.move(), save: request.save.move(), unsave: request.unsave.move(), color: color, json: json}
-}
-
-// No lens shows every facet; `all` shows every facet but the solver's;
-// otherwise a facet shows when its lens was named.
-jet_cli_prove_lens_shows: fn(lenses: [String], facet: String) -> Bool {
-    if lenses.len() == 0 { return true }
-    if lenses.contains("all") { return facet != "solver" }
-    lenses.contains(facet)
-}
-
-// The CHECKED line belongs to the front end's facets.
-jet_cli_prove_lens_checked: fn(lenses: [String]) -> Bool {
-    jet_cli_prove_lens_shows(lenses, "refinements") || jet_cli_prove_lens_shows(lenses, "effects") || jet_cli_prove_lens_shows(lenses, "taint")
-}
-
-// The named lenses once each, in vocabulary order; `all` stands for every lens
-// it already shows.
-jet_cli_prove_lens_names: fn(lenses: [String]) -> [String] {
-    if lenses.contains("all") {
-        return if lenses.contains("solver") { [String]{"all", "solver"} } else { [String]{"all"} }
-    }
-    ^names: [String]{}
-    loop lens in jet_cli_proof_lenses() {
-        if lenses.contains(lens) { names.push(lens.copy()) }
-    }
-    names
-}
-
 // A refusal as the human report on stderr, or with `--json` as the one failed
 // `prove` status line on stdout.
-jet_cli_prove_fail: fn(refusal: JetCLIProveRefusal, color: Bool, json: Bool) -> JetCLIPlan {
-    JetCLIPlan.Done{output: jet_cli_prove_refused(refusal, color, json)}
-}
-
-jet_cli_prove_refused: fn(refusal: JetCLIProveRefusal, color: Bool, json: Bool) -> JetDriverVerbOutput {
-    report: jet_cli_prove_refusal_report(refusal)
-    if !json {
-        return JetDriverVerbOutput{stdout: "", stderr: diagnostic_render_all("", "", [Diagnostic]{report}, color), exit_code: refusal.exit_code}
-    }
-    report_json: jet_cli_report_json(report, None, "", "", 0)
-    JetDriverVerbOutput{stdout: "{jet_cli_status_render_with_reports("prove", false, [String]{report_json}, [JetCLIStatusField]{})}\n", stderr: "", exit_code: refusal.exit_code}
-}
-
-// The registered diagnostic a refusal reports.
-jet_cli_prove_refusal_report: fn(refusal: JetCLIProveRefusal) -> Diagnostic {
-    ^report: diagnostic_from_registry(refusal.code, None, refusal.what, refusal.why, refusal.fix)
-    report.detail = refusal.detail.copy()
-    report
+fail5: fn(refusal: shared5.Refusal, color: Bool, json: Bool) -> shared5.Plan4 {
+    shared5.Plan4.Done{output: shared5.refused3(refusal, color, json)}
 }
 
 // The closed grammar. The output flags the front already read are skipped;
 // every other `-` word is a flag `jet prove` must know.
-jet_cli_prove_parse: fn(words: [String]) -> JetCLIProveRequest JetCLIProveRefusal! {
+parse6: fn(words: [String]) -> Request3 shared5.Refusal! {
     ^positionals: [String]{}
     ^lenses: [String]{}
-    ^capture: JetCLIProveCapture?{None}
+    ^capture: shared5.Capture?{None}
     ^replay: String?{None}
     ^save: String?{None}
     ^unsave: String?{None}
@@ -160,16 +69,16 @@ jet_cli_prove_parse: fn(words: [String]) -> JetCLIProveRequest JetCLIProveRefusa
             if has_value { index += 1 }
             skip
         }
-        if CLI_GLOBAL_FLAGS.contains(word) || word == "--no-json" || word == "--no-quiet" { skip }
+        if shared5.GLOBAL_FLAGS.contains(word) || word == "--no-json" || word == "--no-quiet" { skip }
         if word == {
             "--capture-replay" | "--capture-sensitive" -> {
                 if replay != None {
-                    return Err(jet_cli_prove_one_of(word, "--replay"))
+                    return Err(one_of(word, "--replay"))
                 }
                 if capture != None {
-                    return Err(jet_cli_prove_one_of("--capture-replay", "--capture-sensitive"))
+                    return Err(one_of("--capture-replay", "--capture-sensitive"))
                 }
-                capture = Val(JetCLIProveCapture{path: None, sensitive: word == "--capture-sensitive"})
+                capture = Val(shared5.Capture{path: None, sensitive: word == "--capture-sensitive"})
                 skip
             }
             "--no-capture-replay" -> {
@@ -182,10 +91,10 @@ jet_cli_prove_parse: fn(words: [String]) -> JetCLIProveRequest JetCLIProveRefusa
             }
             "--capture-to" -> {
                 if replay != None {
-                    return Err(jet_cli_prove_one_of("--capture-to", "--replay"))
+                    return Err(one_of("--capture-to", "--replay"))
                 }
                 if !has_value {
-                    return Err(jet_cli_prove_refusal("E2104", "`--capture-to` needs a `.jetproof-replay` artifact path", "write `jet prove TARGET --capture-to path/to/run.jetproof-replay`", JET_DRIVER_EXIT_USAGE))
+                    return Err(shared5.refusal5("E2104", "`--capture-to` needs a `.jetproof-replay` artifact path", "write `jet prove TARGET --capture-to path/to/run.jetproof-replay`", verbs.EXIT_USAGE2))
                 }
                 capture_to = Val(next_word)
                 index += 1
@@ -193,10 +102,10 @@ jet_cli_prove_parse: fn(words: [String]) -> JetCLIProveRequest JetCLIProveRefusa
             }
             "--replay" -> {
                 if capture != None || capture_to != None || replay != None {
-                    return Err(jet_cli_prove_one_of("--capture-replay", "--replay"))
+                    return Err(one_of("--capture-replay", "--replay"))
                 }
                 if !has_value {
-                    return Err(jet_cli_prove_refusal("E2104", "`--replay` needs a `.jetproof-replay` artifact path", "write `jet prove TARGET --replay path/to/run.jetproof-replay`", JET_DRIVER_EXIT_USAGE))
+                    return Err(shared5.refusal5("E2104", "`--replay` needs a `.jetproof-replay` artifact path", "write `jet prove TARGET --replay path/to/run.jetproof-replay`", verbs.EXIT_USAGE2))
                 }
                 replay = Val(next_word)
                 index += 1
@@ -207,10 +116,10 @@ jet_cli_prove_parse: fn(words: [String]) -> JetCLIProveRequest JetCLIProveRefusa
                 if has_value { index += 1 }
                 if value == "" {
                     needs: if word == "--save" { "a replay artifact id or path" } else { "a replay artifact id" }
-                    return Err(jet_cli_prove_refusal("E2104", "`{word}` needs {needs}", "write `jet prove TARGET {word} ARTIFACT`", JET_DRIVER_EXIT_USAGE))
+                    return Err(shared5.refusal5("E2104", "`{word}` needs {needs}", "write `jet prove TARGET {word} ARTIFACT`", verbs.EXIT_USAGE2))
                 }
                 if save != None || unsave != None {
-                    return Err(jet_cli_prove_one_of("--save", "--unsave"))
+                    return Err(one_of("--save", "--unsave"))
                 }
                 if {
                     word == "--save" -> save = Val(value)
@@ -221,15 +130,15 @@ jet_cli_prove_parse: fn(words: [String]) -> JetCLIProveRequest JetCLIProveRefusa
             "--lens" -> {
                 value: next_word
                 if has_value { index += 1 }
-                if !jet_cli_proof_lenses().contains(value) {
+                if !proof_lenses().contains(value) {
                     target: if positionals.len() > 0 { positionals[0].copy() } else { "TARGET" }
                     return Err(
-                        JetCLIProveRefusal{
+                        shared5.Refusal{
                             code: "E2941",
                             what: "unknown proof lens `{value}`",
-                            why: "`jet prove` accepts {jet_cli_proof_lenses().join(", ")}",
+                            why: "`jet prove` accepts {proof_lenses().join(", ")}",
                             fix: "try `jet prove {target} --lens tests`",
-                            exit_code: JET_DRIVER_EXIT_USAGE,
+                            exit_code: verbs.EXIT_USAGE2,
                         },
                     )
                 }
@@ -239,99 +148,95 @@ jet_cli_prove_parse: fn(words: [String]) -> JetCLIProveRequest JetCLIProveRefusa
             else -> {}
         }
         if word.starts_with("-") {
-            return Err(jet_cli_prove_refusal("E2102", "unknown `jet prove` flag `{word}`", "run `jet prove --help` to see the flags it accepts", JET_DRIVER_EXIT_USAGE))
+            return Err(shared5.refusal5("E2102", "unknown `jet prove` flag `{word}`", "run `jet prove --help` to see the flags it accepts", verbs.EXIT_USAGE2))
         }
         positionals.push(word)
     }
     if positionals.len() != 1 {
-        return Err(jet_cli_prove_refusal("E2104", "`jet prove` needs exactly one file, package, or workspace target", "run `jet prove path/to/program.jet`", JET_DRIVER_EXIT_USAGE))
+        return Err(shared5.refusal5("E2104", "`jet prove` needs exactly one file, package, or workspace target", "run `jet prove path/to/program.jet`", verbs.EXIT_USAGE2))
     }
     // `--capture-to PATH` captures at PATH, sensitive with `--capture-sensitive`.
     if capture_to.move() == .Val(path) {
         sensitive: if capture == .Val(found) { found.sensitive } else { false }
-        capture = Val(JetCLIProveCapture{path: Val(path), sensitive: sensitive})
+        capture = Val(shared5.Capture{path: Val(path), sensitive: sensitive})
     }
-    Ok(JetCLIProveRequest{target: positionals[0].copy(), lenses: lenses, capture: capture, replay: replay, save: save, unsave: unsave})
+    Ok(Request3{target: positionals[0].copy(), lenses: lenses, capture: capture, replay: replay, save: save, unsave: unsave})
 }
 
-jet_cli_prove_one_of: fn(first: String, second: String) -> JetCLIProveRefusal {
-    jet_cli_prove_refusal("E2104", "`jet prove` accepts at most one of `{first}` / `{second}`", "keep `{first}` or `{second}`, not both", JET_DRIVER_EXIT_USAGE)
+one_of: fn(first: String, second: String) -> shared5.Refusal {
+    shared5.refusal5("E2104", "`jet prove` accepts at most one of `{first}` / `{second}`", "keep `{first}` or `{second}`, not both", verbs.EXIT_USAGE2)
 }
 
 // `resolve_target`: a `.jet` file, or a directory that is a package (it holds
 // `package.jet`) or else a workspace. Neither the target nor any ancestor may
 // be a symlink. Every failure is E2105, exit 1.
-jet_cli_prove_resolve: fn(raw: String) -[FS, Env]> JetCLIProveTarget JetCLIProveRefusal! {
+resolve2: fn(raw: String) -[FS, Env]> shared5.Target shared5.Refusal! {
     info: cli_files.stat(raw) !! {
-        if jet_cli_rooted_missing(err) {
-            return Err(jet_cli_prove_target_refusal("can't find proof target `{raw}`"))
+        if shared5.rooted_missing(err) {
+            return Err(shared5.target_refusal("can't find proof target `{raw}`"))
         }
-        return Err(jet_cli_prove_target_refusal("can't inspect proof target `{raw}`: {jet_cli_io_error_text(err)}"))
+        return Err(shared5.target_refusal("can't inspect proof target `{raw}`: {shared5.io_error_text(err)}"))
     }
     if info.is_symlink {
-        return Err(jet_cli_prove_target_refusal("proof target `{raw}` must not be a symlink"))
+        return Err(shared5.target_refusal("proof target `{raw}` must not be a symlink"))
     }
-    cwd: cli_sys.current_dir() !! return Err(jet_cli_prove_target_refusal("couldn't resolve the current directory: {jet_cli_io_error_text(err)}"))
-    jet_cli_prove_reject_symlink_ancestors(raw, cwd)!
-    root: jet_cli_prove_normalized(raw, cwd)
+    cwd: cli_sys.current_dir() !! return Err(shared5.target_refusal("couldn't resolve the current directory: {shared5.io_error_text(err)}"))
+    reject_symlink_ancestors(raw, cwd)!
+    root: shared5.normalized3(raw, cwd)
     if info.is_file {
-        name: jet_cli_file_name(root)
+        name: shared5.file_name2(root)
         if !name.ends_with(".jet") || name == ".jet" {
-            return Err(jet_cli_prove_target_refusal("proof target `{raw}` is not a .jet file"))
+            return Err(shared5.target_refusal("proof target `{raw}` is not a .jet file"))
         }
-        return Ok(JetCLIProveTarget{kind: "file", root: root.copy(), members: [String]{root}})
+        return Ok(shared5.Target{kind: "file", root: root.copy(), members: [String]{root}})
     }
     if !info.is_dir {
-        return Err(jet_cli_prove_target_refusal("proof target `{raw}` is not a file or directory"))
+        return Err(shared5.target_refusal("proof target `{raw}` is not a file or directory"))
     }
     ^kind: "workspace"
-    manifest: jet_cli_rooted_join(raw, "package.jet")
+    manifest: shared5.rooted_join(raw, "package.jet")
     if cli_files.stat(manifest) == {
         .Ok(manifest_info) -> {
             if manifest_info.is_symlink {
-                return Err(jet_cli_prove_target_refusal("proof manifest `{manifest}` is a symlink"))
+                return Err(shared5.target_refusal("proof manifest `{manifest}` is a symlink"))
             }
             if manifest_info.is_file { kind = "package" }
         }
         .Err(error) -> {
-            if !jet_cli_rooted_missing(error) {
-                return Err(jet_cli_prove_target_refusal("couldn't inspect proof manifest `{manifest}`: {jet_cli_io_error_text(error)}"))
+            if !shared5.rooted_missing(error) {
+                return Err(shared5.target_refusal("couldn't inspect proof manifest `{manifest}`: {shared5.io_error_text(error)}"))
             }
         }
     }
     ^found: [String]{}
-    if jet_cli_prove_collect(raw, ^found) == .Err(problem) {
-        return Err(jet_cli_prove_target_refusal(problem.message))
+    if collect(raw, ^found) == .Err(problem) {
+        return Err(shared5.target_refusal(problem.message))
     }
     if found.len() == 0 {
-        return Err(jet_cli_prove_target_refusal("proof target `{raw}` contains no .jet files"))
+        return Err(shared5.target_refusal("proof target `{raw}` contains no .jet files"))
     }
-    ^members: [loop path in found { jet_cli_prove_normalized(path, cwd) }]
+    ^members: [loop path in found { shared5.normalized3(path, cwd) }]
     members.sort()
-    Ok(JetCLIProveTarget{kind: kind, root: root, members: members})
-}
-
-jet_cli_prove_target_refusal: fn(what: String) -> JetCLIProveRefusal {
-    jet_cli_prove_refusal("E2105", what, "check the path, then point `jet prove` at a real `.jet` file or project folder", JET_DRIVER_EXIT_USER_ERROR)
+    Ok(shared5.Target{kind: kind, root: root, members: members})
 }
 
 // `reject_symlink_ancestors`: walk the absolute path one component at a time.
-jet_cli_prove_reject_symlink_ancestors: fn(raw: String, cwd: String) -[FS]> JetCLIProveRefusal! {
-    absolute: if raw.starts_with("/") { raw.copy() } else { jet_cli_rooted_join(cwd, raw) }
+reject_symlink_ancestors: fn(raw: String, cwd: String) -[FS]> shared5.Refusal! {
+    absolute: if raw.starts_with("/") { raw.copy() } else { shared5.rooted_join(cwd, raw) }
     ^current: "/"
     loop part in absolute.split("/").to_list() {
         if part == {
             "" | "." -> skip
             ".." -> {
-                current = jet_cli_parent(current) ?? "/"
+                current = shared5.parent2(current) ?? "/"
                 skip
             }
             else -> {}
         }
-        current = jet_cli_rooted_join(current, part)
-        info: cli_files.stat(current) !! return Err(jet_cli_prove_target_refusal("couldn't inspect proof target ancestor `{current}`: {jet_cli_io_error_text(err)}"))
+        current = shared5.rooted_join(current, part)
+        info: cli_files.stat(current) !! return Err(shared5.target_refusal("couldn't inspect proof target ancestor `{current}`: {shared5.io_error_text(err)}"))
         if info.is_symlink {
-            return Err(jet_cli_prove_target_refusal("proof target `{raw}` must not pass through symlink `{current}`"))
+            return Err(shared5.target_refusal("proof target `{raw}` must not pass through symlink `{current}`"))
         }
     }
 }
@@ -340,30 +245,144 @@ jet_cli_prove_reject_symlink_ancestors: fn(raw: String, cwd: String) -[FS]> JetC
 // `jet_cli_walk_held_sources`): a directory link is skipped, any other link
 // refused; dot names and build output stay out; nested packages stay in, so
 // a workspace reaches its members.
-jet_cli_prove_collect: fn(directory: String, found: ^[String]) -[FS]> JetCLIReadError! {
-    listed: cli_files.list_dir(directory) !! return Err(jet_cli_read_error("couldn't read `{directory}`: {jet_cli_io_error_text(err)}"))
+collect: fn(directory: String, found: ^[String]) -[FS]> status_read.ReadError! {
+    listed: cli_files.list_dir(directory) !! return Err(status_read.read_error("couldn't read `{directory}`: {shared5.io_error_text(err)}"))
     loop entry in listed {
-        path: jet_cli_rooted_join(directory, entry.name)
-        info: cli_files.stat(path) !! return Err(jet_cli_read_error("couldn't inspect `{path}`: {jet_cli_io_error_text(err)}"))
+        path: shared5.rooted_join(directory, entry.name)
+        info: cli_files.stat(path) !! return Err(status_read.read_error("couldn't inspect `{path}`: {shared5.io_error_text(err)}"))
         if info.is_symlink {
             if cli_files.is_dir(path) { skip }
-            return Err(jet_cli_read_error("proof target contains symlink `{path}`"))
+            return Err(status_read.read_error("proof target contains symlink `{path}`"))
         }
-        if pkg_authority_source_walk_skips(entry.name) { skip }
+        if shared5_mod.pkg_authority_source_walk_skips(entry.name) { skip }
         if info.is_dir {
-            jet_cli_prove_collect(path, ^found)!
+            collect(path, ^found)!
             skip
         }
-        if info.is_file && entry.name.ends_with(".jet") && !JET_CLI_PROVE_AUTHORITY_FILES.contains(entry.name) {
+        if info.is_file && entry.name.ends_with(".jet") && !AUTHORITY_FILES.contains(entry.name) {
             found.push(path)
         }
     }
 }
 
+#Test("proof lenses name each lens once in vocabulary order and all hides only the solver") {
+    assert_eq(shared5.lens_names2([String]{"budgets", "tests", "budgets"}), [String]{"tests", "budgets"})
+    assert_eq(shared5.lens_names2([String]{"all", "tests"}), [String]{"all"})
+    assert(shared5.lens_shows([String]{}, "solver"))
+    assert(!shared5.lens_shows([String]{"all"}, "solver"))
+    assert(shared5.lens_shows([String]{"all"}, "contracts"))
+    assert(!shared5.lens_checked([String]{"contracts"}))
+    assert(shared5.lens_checked([String]{"taint"}))
+}
+
+shared5: module {
+// One `jet prove` refusal: the report, and the exit class it ends with.
+#Error
+Refusal: struct {
+    code: String,
+    what: String,
+    why: String,
+    fix: String,
+    exit_code: Int,
+    // Plain lines printed after Fix, such as the file a refusal is about.
+    detail: String?{None},
+}
+
+refusal5: fn(code: String, what: String, fix: String, exit_code: Int) -> Refusal {
+    Refusal{code: code.copy(), what: what.copy(), why: why3(code), fix: fix.copy(), exit_code: exit_code}
+}
+
+// `--capture[=ARTIFACT]` or `--capture-sensitive[=ARTIFACT]`.
+Capture: struct {
+    path: String?,
+    sensitive: Bool,
+}
+
+// The resolved target: `kind` is file, package or workspace; `members` are
+// the normalized `.jet` paths in UTF-8 byte order.
+Target: struct {
+    kind: String,
+    root: String,
+    members: [String],
+}
+
+// `jet prove` after the front: `words` are the argv words after `prove`.
+prove: fn(words: [String], color: Bool, json: Bool) -[FS, Env]> Plan4 {
+    request: parse6(words) !! return fail5(err, color, json)
+    target: resolve2(request.target) !! return fail5(err, color, json)
+    if (request.save != None || request.unsave != None) && (request.capture != None || request.replay != None) {
+        return fail5(refusal5("E2104", "`jet prove` can't combine `--save` or `--unsave` with capture or replay", "run the save or unsave alone, then capture or replay in a second command", verbs.EXIT_USAGE2), color, json)
+    }
+    if (request.capture != None || request.replay != None || request.save != None || request.unsave != None) && target.members.len() != 1 {
+        // Members are shown as the user names files, without the `./` a
+        // package under `.` keeps in report paths.
+        shown: [loop member in target.members { member.removeprefix("./") }]
+        listed: if shown.len() == 0 { "none" } else { shown.join(", ") }
+        refusal: Refusal{
+            code: "E3624",
+            what: "replay target cardinality is not one",
+            why: "the selected {target.kind} resolved {target.members.len()} runnable targets: {listed}",
+            fix: "select one runnable file or package target before capture or replay",
+            exit_code: verbs.EXIT_USER_ERROR2,
+        }
+        return fail5(refusal, color, json)
+    }
+    // Lenses only choose what the human report shows; `solver` is the one
+    // producer lens, and it runs inside the same report. Capture and replay
+    // run their preflight inside it too.
+    Plan4.Prove{target: target, lenses: request.lenses.move(), capture: request.capture.move(), replay: request.replay.move(), save: request.save.move(), unsave: request.unsave.move(), color: color, json: json}
+}
+
+// No lens shows every facet; `all` shows every facet but the solver's;
+// otherwise a facet shows when its lens was named.
+lens_shows: fn(lenses: [String], facet: String) -> Bool {
+    if lenses.len() == 0 { return true }
+    if lenses.contains("all") { return facet != "solver" }
+    lenses.contains(facet)
+}
+
+// The CHECKED line belongs to the front end's facets.
+lens_checked: fn(lenses: [String]) -> Bool {
+    lens_shows(lenses, "refinements") || lens_shows(lenses, "effects") || lens_shows(lenses, "taint")
+}
+
+// The named lenses once each, in vocabulary order; `all` stands for every lens
+// it already shows.
+lens_names2: fn(lenses: [String]) -> [String] {
+    if lenses.contains("all") {
+        return if lenses.contains("solver") { [String]{"all", "solver"} } else { [String]{"all"} }
+    }
+    ^names: [String]{}
+    loop lens in proof_lenses() {
+        if lenses.contains(lens) { names.push(lens.copy()) }
+    }
+    names
+}
+
+refused3: fn(refusal: Refusal, color: Bool, json: Bool) -> verbs.VerbOutput {
+    report: refusal_report(refusal)
+    if !json {
+        return verbs.VerbOutput{stdout: "", stderr: render.diagnostic_render_all("", "", [foundation.Diagnostic]{report}, color), exit_code: refusal.exit_code}
+    }
+    report_json: json7(report, None, "", "", 0)
+    verbs.VerbOutput{stdout: "{status.render_with_reports("prove", false, [String]{report_json}, [status.Field2]{})}\n", stderr: "", exit_code: refusal.exit_code}
+}
+
+// The registered diagnostic a refusal reports.
+refusal_report: fn(refusal: Refusal) -> foundation.Diagnostic {
+    ^report: diagnostics.diagnostic_from_registry(refusal.code, None, refusal.what, refusal.why, refusal.fix)
+    report.detail = refusal.detail.copy()
+    report
+}
+
+target_refusal: fn(what: String) -> Refusal {
+    refusal5("E2105", what, "check the path, then point `jet prove` at a real `.jet` file or project folder", verbs.EXIT_USER_ERROR2)
+}
+
 // `normalized`: a path under the current directory is shown relative to it;
 // empty and inner `.` components drop. A leading `.` stays: `jet prove .` shows
 // `./a.jet`.
-jet_cli_prove_normalized: fn(path: String, cwd: String) -> String {
+normalized3: fn(path: String, cwd: String) -> String {
     ^text: path
     prefix: if cwd.ends_with("/") { cwd.copy() } else { "{cwd}/" }
     stripped: text.starts_with(prefix)
@@ -378,13 +397,4 @@ jet_cli_prove_normalized: fn(path: String, cwd: String) -> String {
     if joined == "" { return "." }
     joined
 }
-
-#Test("proof lenses name each lens once in vocabulary order and all hides only the solver") {
-    assert_eq(jet_cli_prove_lens_names([String]{"budgets", "tests", "budgets"}), [String]{"tests", "budgets"})
-    assert_eq(jet_cli_prove_lens_names([String]{"all", "tests"}), [String]{"all"})
-    assert(jet_cli_prove_lens_shows([String]{}, "solver"))
-    assert(!jet_cli_prove_lens_shows([String]{"all"}, "solver"))
-    assert(jet_cli_prove_lens_shows([String]{"all"}, "contracts"))
-    assert(!jet_cli_prove_lens_checked([String]{"contracts"}))
-    assert(jet_cli_prove_lens_checked([String]{"taint"}))
 }

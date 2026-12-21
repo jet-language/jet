@@ -673,10 +673,8 @@ channel_receive_into: fn(channel_value: I64, out: I64, fill: I64) -> Bool {
     received
 }
 
-channel_receive: fn(channel_value: I64, out: I64) -> Bool {
-    channel_receive_into(channel_value, out, I64{0})
-}
-
+// A bounded caller supplies a positive capacity. Core rejects invalid
+// capacities before opening; the scheduler only converts the native word.
 channel_open_handle: fn(bounded: I64, capacity: I64) -> I64 {
     ^bound: I64{-1}
     if ((bounded & I64{255}) != I64{0}) {
@@ -684,9 +682,6 @@ channel_open_handle: fn(bounded: I64, capacity: I64) -> I64 {
         if (jet_scheduler_native_propagate() != I64{0}) {
             return I64{0}
         }
-        // Public bound validation is owned by the current Core channel body;
-        // the scheduler reference itself defaults capacity.max(1).
-        if (bound < I64{1}) { bound = I64{1} }
     }
     channel_value: channel_new(bound, I64{0}, I64{0})
     sync_store(wrapping(channel_value + I64{120}), I64{1})
@@ -697,17 +692,27 @@ channel_open_handle: fn(bounded: I64, capacity: I64) -> I64 {
     channel_value
 }
 
-#Export(c) jet_rt_native_channel: fn(bounded: I64, capacity: I64, tx: I64, rx: I64) {
-    channel_value: channel_open_handle(bounded, capacity)
-    if (channel_value == I64{0}) { return }
-    sync_store(tx, channel_value)
-    sync_store(rx, channel_value)
-}
-
 #Export(c) jet_rt_native_channel_open: fn(bounded: I64, capacity: I64) -> I64 {
     channel_value: channel_open_handle(bounded, capacity)
     if (channel_value == I64{0}) { return I64{0} }
     jet_int_owned_from_i64(channel_value)
+}
+
+// Both send paths commit ownership at the same point under the mutex.
+// 2 (closed) wins over 0 (full); only 1 (enqueued) clears the caller's slot.
+channel_offer_locked: fn(channel_value: I64, slot: I64, fill: I64, meta: I64) -> I64 {
+    if (sync_load(wrapping(channel_value + I64{88})) != I64{0} || sync_load(wrapping(channel_value + I64{128})) == I64{0}) {
+        return I64{2}
+    }
+    channel_ledger_use(channel_value, false)
+    bound: sync_load(wrapping(channel_value + I64{48}))
+    length: sync_load(wrapping(channel_value + I64{16}))
+    reserved: sync_load(wrapping(channel_value + I64{80}))
+    if (bound >= I64{0} && length + reserved >= bound) { return I64{0} }
+    channel_ensure_meta_and_grow(channel_value, meta, length + reserved + I64{1})
+    channel_push_locked(channel_value, slot, meta)
+    if (fill != I64{0}) { sync_store(fill, I64{0}) }
+    I64{1}
 }
 
 // 1 when the channel took the value at `slot`, else 0: the receivers are
@@ -729,24 +734,12 @@ channel_sender_send_core: fn(channel_value: I64, slot: I64, fill: I64, meta: I64
             break
         }
         sync_mutex_lock(channel_value)
-        if (sync_load(wrapping(channel_value + I64{88})) != I64{0} || sync_load(wrapping(channel_value + I64{128})) == I64{0}) {
+        verdict: channel_offer_locked(channel_value, slot, fill, meta)
+        if (verdict != I64{0}) {
             channel_update(channel_value)
-            replay_log(REPLAY_SEND + REPLAY_FAILED, object)
+            replay_log(if (verdict == I64{1}) { REPLAY_SEND } else { REPLAY_SEND + REPLAY_FAILED }, object)
             sync_mutex_unlock(channel_value)
-            break
-        }
-        channel_ledger_use(channel_value, false)
-        bound: sync_load(wrapping(channel_value + I64{48}))
-        length: sync_load(wrapping(channel_value + I64{16}))
-        reserved: sync_load(wrapping(channel_value + I64{80}))
-        if (bound < I64{0} || length + reserved < bound) {
-            channel_ensure_meta_and_grow(channel_value, meta, length + reserved + I64{1})
-            channel_push_locked(channel_value, slot, meta)
-            if (fill != I64{0}) { sync_store(fill, I64{0}) }
-            channel_update(channel_value)
-            replay_log(REPLAY_SEND, object)
-            sync_mutex_unlock(channel_value)
-            accepted = I64{1}
+            if (verdict == I64{1}) { accepted = I64{1} }
             break
         }
         if (channel_park_step(channel_value, true, I64{1}, REPLAY_SEND, object, ^park, ^node, ^reason) != I64{0}) { break }
@@ -755,10 +748,6 @@ channel_sender_send_core: fn(channel_value: I64, slot: I64, fill: I64, meta: I64
     channel_park_cleanup(park, node, reason)
     replay_give(ticket)
     accepted
-}
-
-#Export(c) jet_rt_native_sender_send: fn(channel_value: I64, slot: I64, meta: I64) -> I64 {
-    channel_sender_send_core(channel_value, slot, I64{0}, meta)
 }
 
 #Export(c) jet_rt_native_sender_send_into: fn(channel_int: I64, slot_int: I64, fill_int: I64, meta_int: I64) -> I64 {
@@ -770,46 +759,18 @@ channel_sender_send_core: fn(channel_value: I64, slot: I64, fill: I64, meta: I64
     jet_int_owned_from_i64(channel_sender_send_core(channel_value, slot, fill, meta))
 }
 
-// Non-blocking send on `channel_value`. Takes effect at one atomic point under the
-// channel mutex, never parks, and returns:
-//   1: enqueued in FIFO order (channel now owns the value at `slot`)
-//   0: bounded queue is full (channel kept nothing; caller keeps `slot` for SendRefused.Full)
-//   2: channel is closed or all receivers are gone (Closed wins over Full; caller keeps `slot` for SendRefused.Closed)
+// A non-blocking send returns the locked offer's verdict without parking.
 channel_sender_try_send_core: fn(channel_value: I64, slot: I64, fill: I64, meta: I64) -> I64 {
     sentry_sync()
     object: sync_load(wrapping(channel_value + I64{160}))
     ticket: replay_take(REPLAY_SEND, object)
     sync_mutex_lock(channel_value)
-    if (sync_load(wrapping(channel_value + I64{88})) != I64{0} || sync_load(wrapping(channel_value + I64{128})) == I64{0}) {
-        channel_update(channel_value)
-        replay_log(REPLAY_SEND + REPLAY_FAILED, object)
-        sync_mutex_unlock(channel_value)
-        replay_give(ticket)
-        return I64{2}
-    }
-    channel_ledger_use(channel_value, false)
-    bound: sync_load(wrapping(channel_value + I64{48}))
-    length: sync_load(wrapping(channel_value + I64{16}))
-    reserved: sync_load(wrapping(channel_value + I64{80}))
-    if (bound < I64{0} || length + reserved < bound) {
-        channel_ensure_meta_and_grow(channel_value, meta, length + reserved + I64{1})
-        channel_push_locked(channel_value, slot, meta)
-        if (fill != I64{0}) { sync_store(fill, I64{0}) }
-        channel_update(channel_value)
-        replay_log(REPLAY_SEND, object)
-        sync_mutex_unlock(channel_value)
-        replay_give(ticket)
-        return I64{1}
-    }
+    verdict: channel_offer_locked(channel_value, slot, fill, meta)
     channel_update(channel_value)
-    replay_log(REPLAY_SEND + REPLAY_FAILED, object)
+    replay_log(if (verdict == I64{1}) { REPLAY_SEND } else { REPLAY_SEND + REPLAY_FAILED }, object)
     sync_mutex_unlock(channel_value)
     replay_give(ticket)
-    I64{0}
-}
-
-#Export(c) jet_rt_native_sender_try_send: fn(channel_value: I64, slot: I64, meta: I64) -> I64 {
-    channel_sender_try_send_core(channel_value, slot, I64{0}, meta)
+    verdict
 }
 
 #Export(c) jet_rt_native_sender_try_send_into: fn(channel_int: I64, slot_int: I64, fill_int: I64, meta_int: I64) -> I64 {
@@ -821,8 +782,6 @@ channel_sender_try_send_core: fn(channel_value: I64, slot: I64, fill: I64, meta:
     jet_int_owned_from_i64(channel_sender_try_send_core(channel_value, slot, fill, meta))
 }
 
-#Export(c) jet_rt_native_sender_close: fn(channel_value: I64) { channel_close(channel_value, false) }
-
 #Export(c) jet_rt_native_sender_close_raw: fn(channel_int: I64) {
     channel_value: jet_int_owned_to_i64(channel_int)
     if (jet_scheduler_native_propagate() != I64{0}) { return }
@@ -831,8 +790,6 @@ channel_sender_try_send_core: fn(channel_value: I64, slot: I64, fill: I64, meta:
 
 // Closing from the receiving end is the cancellation (tasks.cancel): it marks
 // canceled96 as well, so `is_canceled` tells it from a close by the senders.
-#Export(c) jet_rt_native_receiver_close: fn(channel_value: I64) { channel_close(channel_value, true) }
-
 #Export(c) jet_rt_native_receiver_close_raw: fn(channel_int: I64) {
     channel_value: jet_int_owned_to_i64(channel_int)
     if (jet_scheduler_native_propagate() != I64{0}) { return }
@@ -912,17 +869,13 @@ channel_sender_try_send_core: fn(channel_value: I64, slot: I64, fill: I64, meta:
     channel_release(channel_value)
 }
 
-#Export(c) jet_rt_native_receiver_is_ready: fn(channel_value: I64) -> I64 {
+#Export(c) jet_rt_native_receiver_is_ready_raw: fn(channel_int: I64) -> I64 {
+    channel_value: jet_int_owned_to_i64(channel_int)
+    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     sync_mutex_lock(channel_value)
     ready: sync_load(wrapping(channel_value + I64{16})) != I64{0} || sync_load(wrapping(channel_value + I64{88})) != I64{0}
     sync_mutex_unlock(channel_value)
     if ready { I64{1} } else { I64{0} }
-}
-
-#Export(c) jet_rt_native_receiver_is_ready_raw: fn(channel_int: I64) -> I64 {
-    channel_value: jet_int_owned_to_i64(channel_int)
-    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    jet_rt_native_receiver_is_ready(channel_value)
 }
 
 // Receiver metadata: kind104 (1 timer, 2 interval), canceled96 and the
@@ -934,65 +887,32 @@ channel_word: fn(channel_value: I64, offset: I64) -> I64 {
     value
 }
 
-#Export(c) jet_rt_native_receiver_is_timer: fn(channel_value: I64) -> I64 {
-    if (channel_word(channel_value, I64{104}) == I64{1}) { I64{1} } else { I64{0} }
-}
-
 #Export(c) jet_rt_native_receiver_is_timer_raw: fn(channel_int: I64) -> I64 {
     channel_value: jet_int_owned_to_i64(channel_int)
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    jet_rt_native_receiver_is_timer(channel_value)
-}
-
-#Export(c) jet_rt_native_receiver_is_interval: fn(channel_value: I64) -> I64 {
-    if (channel_word(channel_value, I64{104}) == I64{2}) { I64{1} } else { I64{0} }
+    if (channel_word(channel_value, I64{104}) == I64{1}) { I64{1} } else { I64{0} }
 }
 
 #Export(c) jet_rt_native_receiver_is_interval_raw: fn(channel_int: I64) -> I64 {
     channel_value: jet_int_owned_to_i64(channel_int)
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    jet_rt_native_receiver_is_interval(channel_value)
-}
-
-#Export(c) jet_rt_native_receiver_is_canceled: fn(channel_value: I64) -> I64 {
-    if (channel_word(channel_value, I64{96}) != I64{0}) { I64{1} } else { I64{0} }
+    if (channel_word(channel_value, I64{104}) == I64{2}) { I64{1} } else { I64{0} }
 }
 
 #Export(c) jet_rt_native_receiver_is_canceled_raw: fn(channel_int: I64) -> I64 {
     channel_value: jet_int_owned_to_i64(channel_int)
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    jet_rt_native_receiver_is_canceled(channel_value)
-}
-
-#Export(c) jet_rt_native_receiver_delay_ms: fn(channel_value: I64) -> I64 {
-    jet_int_owned_from_i64(channel_word(channel_value, I64{112}))
+    if (channel_word(channel_value, I64{96}) != I64{0}) { I64{1} } else { I64{0} }
 }
 
 #Export(c) jet_rt_native_receiver_delay_ms_raw: fn(channel_int: I64) -> I64 {
     channel_value: jet_int_owned_to_i64(channel_int)
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    jet_rt_native_receiver_delay_ms(channel_value)
+    jet_int_owned_from_i64(channel_word(channel_value, I64{112}))
 }
 
 // Under `jet debug --replay` a recorded empty answer stays empty, though a
 // value may already be there (RecordReplay.jet).
-#Export(c) jet_rt_native_receiver_try_receive: fn(channel_value: I64, meta: I64) -> I64 {
-    object: sync_load(wrapping(channel_value + I64{160}))
-    ticket: replay_take(REPLAY_TRY_RECEIVE, object)
-    sync_mutex_lock(channel_value)
-    channel_ledger_use(channel_value, true)
-    ^result: I64{0}
-    if (ticket != REPLAY_TRY_RECEIVE + REPLAY_FAILED && sync_load(wrapping(channel_value + I64{16})) != I64{0}) {
-        result = coll_slot_new(meta)
-        ^_: channel_pop_locked(channel_value, result)
-    }
-    channel_update(channel_value)
-    replay_log(if (result == I64{0}) { REPLAY_TRY_RECEIVE + REPLAY_FAILED } else { REPLAY_TRY_RECEIVE }, object)
-    sync_mutex_unlock(channel_value)
-    replay_give(ticket)
-    result
-}
-
 #Export(c) jet_rt_native_receiver_try_receive_into: fn(channel_int: I64, out_int: I64, fill_int: I64) -> I64 {
     channel_value: jet_int_owned_to_i64(channel_int)
     out: jet_int_owned_to_i64(out_int)
@@ -1001,26 +921,17 @@ channel_word: fn(channel_value: I64, offset: I64) -> I64 {
     object: sync_load(wrapping(channel_value + I64{160}))
     ticket: replay_take(REPLAY_TRY_RECEIVE, object)
     sync_mutex_lock(channel_value)
-    ^got: I64{0}
-    if (ticket != REPLAY_TRY_RECEIVE + REPLAY_FAILED && sync_load(wrapping(channel_value + I64{16})) != I64{0}) {
-        if channel_pop_locked(channel_value, out) {
-            if (fill != I64{0}) { sync_store(fill, I64{1}) }
-            got = I64{1}
-        }
-    }
+    channel_ledger_use(channel_value, true)
+    // Transfer directly into Core's frame and publish ownership before
+    // unlocking. An empty or replayed miss leaves both words untouched.
+    available: ticket != REPLAY_TRY_RECEIVE + REPLAY_FAILED && sync_load(wrapping(channel_value + I64{16})) != I64{0}
+    received: available && channel_pop_locked(channel_value, out)
+    if received { sync_store(fill, I64{1}) }
     channel_update(channel_value)
-    replay_log(if (got == I64{0}) { REPLAY_TRY_RECEIVE + REPLAY_FAILED } else { REPLAY_TRY_RECEIVE }, object)
+    replay_log(if received { REPLAY_TRY_RECEIVE } else { REPLAY_TRY_RECEIVE + REPLAY_FAILED }, object)
     sync_mutex_unlock(channel_value)
     replay_give(ticket)
-    jet_int_owned_from_i64(got)
-}
-
-#Export(c) jet_rt_native_receiver_receive: fn(channel_value: I64, out: I64) -> I64 {
-    if channel_receive(channel_value, out) { return I64{1} }
-    if (jet_rt_session_propagate() != I64{0}) { return I64{0} }
-    // Closed is zero-sized: preserve Box<Closed>'s non-null dangling owner.
-    sync_store(out, I64{1})
-    I64{0}
+    jet_int_owned_from_i64(if received { I64{1} } else { I64{0} })
 }
 
 #Export(c) jet_rt_native_receiver_receive_into: fn(channel_int: I64, out_int: I64, fill_int: I64) -> I64 {
@@ -1030,13 +941,6 @@ channel_word: fn(channel_value: I64, offset: I64) -> I64 {
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     if channel_receive_into(channel_value, out, fill) { return jet_int_owned_from_i64(I64{1}) }
     jet_int_owned_from_i64(I64{0})
-}
-
-channel_iter_pull: fn(channel_value: I64, out: I64) -> Bool { channel_receive(channel_value, out) }
-
-#Export(c) jet_rt_native_receiver_iter: fn(channel_value: I64, by_value: I64, meta: I64) -> I64 {
-    receiver: if ((by_value & I64{255}) != I64{0}) { channel_value } else { jet_rt_native_receiver_clone(channel_value) }
-    iter_channel_new(receiver, meta)
 }
 
 // Prepared Source sends reserve before extracting an owned payload. The

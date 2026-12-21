@@ -1,6 +1,13 @@
 // Executable command metadata carriers. Defaults in a decoded record are the
 // canonical recorded Display text, not evaluator values.
 
+use {
+    items_mod: items
+    marker_names
+    names_mod: "../AST/Names.jet"
+    spellings
+}
+
 CLIValueKind: enum {
     Bool,
     Int,
@@ -23,7 +30,7 @@ CLIValueKind: enum {
 // value is a Jet scalar type, or `Path`, a file system path. While the
 // compiler builds, CLI_VALUE_KIND_COUNT stops the build naming any other case
 // TYPE_NAMES lacks.
-CLI_VALUE_KIND_COUNT: #run effect_vocabulary_enum_view_count("CLISchema/Schema.jet", embed_file("Schema.jet"), "CLIValueKind", TYPE_NAMES, "TYPE_NAMES", [String]{"Path"})!
+CLI_VALUE_KIND_COUNT: #run common.enum_view_count("CLISchema/Schema.jet", embed_file("Schema.jet"), "CLIValueKind", spellings.TYPE_NAMES, "TYPE_NAMES", [String]{"Path"})!
 
 CLIDefault: enum {
     TypeDefault,
@@ -87,7 +94,7 @@ JobArgumentSchema: struct {
     required: Bool,
     default: String?,
     variadic: Bool,
-    zone: ParamZone,
+    zone: common.ParamZone,
 
     display: fn(self) -> String {
         "{self.label}: {if self.variadic { "..." } else { "" }}{self.ty}"
@@ -96,7 +103,7 @@ JobArgumentSchema: struct {
 
 JobFact: struct {
     name: String,
-    scope: JobScope,
+    scope: items_mod.JobScope,
     doc: String?,
     arguments: [JobArgumentSchema],
     after: [String],
@@ -104,10 +111,10 @@ JobFact: struct {
     cwd: String?,
     inputs: [String],
     outputs: [String],
-    skip: JobSkip?,
-    cache: JobCachePolicy,
+    skip: items_mod.JobSkip?,
+    cache: items_mod.JobCachePolicy,
     parallel: Int,
-    limits: [StringMapEntry],
+    limits: [items_mod.StringMapEntry],
     schedule: String?,
 
     scope_name: fn(self) -> String {
@@ -118,8 +125,8 @@ JobFact: struct {
         }
     }
 
-    metadata: fn(self) -> JobMetadata {
-        JobMetadata{scope: self.scope, after: self.after.copy(), packages: self.packages.copy(), cwd: self.cwd.copy(), inputs: self.inputs.copy(), outputs: self.outputs.copy(), skip: self.skip.copy(), cache: self.cache, parallel: Val(self.parallel), limits: self.limits.copy()}
+    metadata: fn(self) -> items_mod.JobMetadata {
+        items_mod.JobMetadata{scope: self.scope, after: self.after.copy(), packages: self.packages.copy(), cwd: self.cwd.copy(), inputs: self.inputs.copy(), outputs: self.outputs.copy(), skip: self.skip.copy(), cache: self.cache, parallel: Val(self.parallel), limits: self.limits.copy()}
     }
 }
 
@@ -134,21 +141,21 @@ CLIJobGraphError: struct {
 JobRegistry: struct {
     jobs: [JobFact],
 
-    from_items: fn(names: NameTable, modules: ModuleTable, tables: ASTTables, items: [Item]) -> JobRegistry {
+    from_items: fn(names: names_mod.NameTable, modules: names_mod.ModuleTable, tables: common.ASTTables, items: [common.Item]) -> JobRegistry {
         ^jobs: [JobFact]{}
         loop item in items {
             if item == .Func(function) {
-                if ast_func_marker(names, modules, function, MARKER_JOB) != None { jobs.push(cli_schema_job_fact(names, modules, tables, function)) }
+                if items_mod.ast_func_marker(names, modules, function, marker_names.MARKER_JOB) != None { jobs.push(cli_schema_job_fact(names, modules, tables, function)) }
             }
         }
         JobRegistry{jobs: jobs.move()}
     }
 
-    from_program: fn(names: NameTable, modules: ModuleTable, program: Program) -> JobRegistry {
+    from_program: fn(names: names_mod.NameTable, modules: names_mod.ModuleTable, program: common.Program) -> JobRegistry {
         JobRegistry.from_items(names, modules, program.tables, program.items)
     }
 
-    for_entry: fn(names: NameTable, modules: ModuleTable, programs: [Program], entry: Int) -> JobRegistry {
+    for_entry: fn(names: names_mod.NameTable, modules: names_mod.ModuleTable, programs: [common.Program], entry: Int) -> JobRegistry {
         if entry < 0 || entry >= programs.len() { return JobRegistry{jobs: [JobFact]{}} }
         JobRegistry.from_program(names, modules, programs[entry])
     }
@@ -212,11 +219,11 @@ JobRegistry: struct {
 
     completion_words: fn(self) -> [String] {
         ^words: [String]{}
-        ^seen_names: name_column_table(self.jobs.len())
-        ^seen: name_column(self.jobs.len())
+        ^seen_names: names_mod.name_column_table(self.jobs.len())
+        ^seen: names_mod.name_column(self.jobs.len())
         loop job in self.jobs {
-            if job.scope == .Internal || name_column_get(seen_names, seen, job.name) != None { skip }
-            name_column_set(^seen_names, ^seen, job.name, 0)
+            if job.scope == .Internal || names_mod.name_column_get(seen_names, seen, job.name) != None { skip }
+            names_mod.name_column_set(^seen_names, ^seen, job.name, 0)
             words.push(job.name.copy())
         }
         words.move()
@@ -231,27 +238,27 @@ CLIJobVisit: struct {
 // Each job's row by its name, -1 for a name two jobs declare: a name's id in
 // `names` binds its row in `rows`. `keys` lists each name once.
 CLIJobIndex: struct {
-    names: NameTable,
+    names: names_mod.NameTable,
     rows: [Int],
     keys: [String],
 }
 
 cli_schema_job_index: fn(jobs: [JobFact]) -> CLIJobIndex {
-    ^index: CLIJobIndex{names: name_column_table(jobs.len()), rows: name_column(jobs.len()), keys: [String]{}}
+    ^index: CLIJobIndex{names: names_mod.name_column_table(jobs.len()), rows: names_mod.name_column(jobs.len()), keys: [String]{}}
     loop (row, job) in jobs {
         if {
-            name_column_value(index.names, index.rows, job.name) == None -> {
-                name_column_set(^index.names, ^index.rows, job.name, row)
+            names_mod.name_column_value(index.names, index.rows, job.name) == None -> {
+                names_mod.name_column_set(^index.names, ^index.rows, job.name, row)
                 index.keys.push(job.name.copy())
             }
-            else -> { name_column_set(^index.names, ^index.rows, job.name, -1) }
+            else -> { names_mod.name_column_set(^index.names, ^index.rows, job.name, -1) }
         }
     }
     index.move()
 }
 
 cli_schema_job_enter: fn(jobs: [JobFact], index: CLIJobIndex, name: String, state: ^[Int], stack: ^[CLIJobVisit]) CLIJobGraphError! {
-    row: name_column_value(index.names, index.rows, name) ?? return Err(CLIJobGraphError{message: "job graph references unknown job `{name}`"})
+    row: names_mod.name_column_value(index.names, index.rows, name) ?? return Err(CLIJobGraphError{message: "job graph references unknown job `{name}`"})
     if row < 0 { return Err(CLIJobGraphError{message: "job `{name}` has an ambiguous declaration"}) }
     if state[row] == 2 { return Ok() }
     if state[row] == 1 {
@@ -292,7 +299,7 @@ cli_schema_job_finish: fn(jobs: [JobFact], index: CLIJobIndex, state: ^[Int], st
     Ok(None)
 }
 
-cli_schema_job_argument: fn(names: NameTable, tables: ASTTables, param: Param) -> JobArgumentSchema {
+cli_schema_job_argument: fn(names: names_mod.NameTable, tables: common.ASTTables, param: common.Param) -> JobArgumentSchema {
     optional: if param.ty == {
         .Option(_) -> true
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
@@ -302,31 +309,31 @@ cli_schema_job_argument: fn(names: NameTable, tables: ASTTables, param: Param) -
         .Int | .Float | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
     label: if param.public_label == {
-        .Val(value) -> ast_name_text(names, value.name)
-        .None -> ast_name_text(names, param.name)
+        .Val(value) -> names_mod.ast_name_text(names, value.name)
+        .None -> names_mod.ast_name_text(names, param.name)
     }
     ^default: String?{None}
     if param.default == .Val(value) { default = cli_schema_job_default(names, tables, value) }
-    JobArgumentSchema{name: ast_name_text(names, param.name), label: label, ty: type_name(param.ty), required: !param.variadic && !optional && !boolean && param.default == None, default: default, variadic: param.variadic, zone: param.zone}
+    JobArgumentSchema{name: names_mod.ast_name_text(names, param.name), label: label, ty: common.type_name(param.ty), required: !param.variadic && !optional && !boolean && param.default == None, default: default, variadic: param.variadic, zone: param.zone}
 }
 
-cli_schema_job_default: fn(names: NameTable, tables: ASTTables, expression: ExprNode) -> String? {
-    kind: ast_expr_kind(tables, expression)
+cli_schema_job_default: fn(names: names_mod.NameTable, tables: common.ASTTables, expression: common.ExprNode) -> String? {
+    kind: common.ast_expr_kind(tables, expression)
     if {
-        kind == .Paren -> cli_schema_job_default(names, tables, ast_expr_paren(tables, expression).value)
-        kind == .Int -> Val("{ast_expr_int(tables, expression).value}")
+        kind == .Paren -> cli_schema_job_default(names, tables, common.ast_expr_paren(tables, expression).value)
+        kind == .Int -> Val("{common.ast_expr_int(tables, expression).value}")
         kind == .Float -> {
-            v: ast_expr_float(tables, expression)
+            v: common.ast_expr_float(tables, expression)
             if v.is_f32 { Val("{F32{v.value}}") } else { Val("{v.value}") }
         }
         // The typed constructor performs the actual width conversion;
         // widening a Float carrier tagged F32 would lose its display law.
-        kind == .Bool -> Val(if ast_expr_bool(tables, expression).value { "true" } else { "false" })
+        kind == .Bool -> Val(if common.ast_expr_bool(tables, expression).value { "true" } else { "false" })
         kind == .Str -> {
-            v: ast_expr_str(tables, expression)
+            v: common.ast_expr_str(tables, expression)
             parts: v.parts
             if parts.len() == 1 {
-                if parts[0] == .Lit(text) { return Val(ast_name_text(names, text)) }
+                if parts[0] == .Lit(text) { return Val(names_mod.ast_name_text(names, text)) }
             }
             None
         }
@@ -334,16 +341,16 @@ cli_schema_job_default: fn(names: NameTable, tables: ASTTables, expression: Expr
     }
 }
 
-cli_schema_job_doc: fn(names: NameTable, tables: ASTTables, function: Func) -> String? {
+cli_schema_job_doc: fn(names: names_mod.NameTable, tables: common.ASTTables, function: common.Func) -> String? {
     loop marker in function.markers {
-        if marker.name != NAME_DOC { skip }
+        if marker.name != names_mod.NAME_DOC { skip }
         if marker.args.len() == 0 { return None }
         if marker.args[0] == .Expr(value) {
-            if ast_expr_kind(tables, value) == .Str {
-                v: ast_expr_str(tables, value)
+            if common.ast_expr_kind(tables, value) == .Str {
+                v: common.ast_expr_str(tables, value)
                 parts: v.parts
                 if parts.len() == 1 {
-                    if parts[0] == .Lit(text) { return Val(ast_name_text(names, text)) }
+                    if parts[0] == .Lit(text) { return Val(names_mod.ast_name_text(names, text)) }
                 }
             }
         }
@@ -352,13 +359,13 @@ cli_schema_job_doc: fn(names: NameTable, tables: ASTTables, function: Func) -> S
     None
 }
 
-cli_schema_job_fact: fn(names: NameTable, modules: ModuleTable, tables: ASTTables, function: Func) -> JobFact {
-    metadata: ast_func_job_metadata(names, modules, tables, function) ?? ast_job_metadata()
+cli_schema_job_fact: fn(names: names_mod.NameTable, modules: names_mod.ModuleTable, tables: common.ASTTables, function: common.Func) -> JobFact {
+    metadata: items_mod.ast_func_job_metadata(names, modules, tables, function) ?? items_mod.ast_job_metadata()
     ^arguments: [JobArgumentSchema]{}
     loop param in function.params {
-        if param.name != NAME_SELF { arguments.push(cli_schema_job_argument(names, tables, param)) }
+        if param.name != names_mod.NAME_SELF { arguments.push(cli_schema_job_argument(names, tables, param)) }
     }
-    JobFact{name: ast_name_text(names, function.name), scope: metadata.scope.copy(), doc: cli_schema_job_doc(names, tables, function), arguments: arguments.move(), after: metadata.after.copy(), packages: metadata.packages.copy(), cwd: metadata.cwd.copy(), inputs: metadata.inputs.copy(), outputs: metadata.outputs.copy(), skip: metadata.skip.copy(), cache: metadata.cache.copy(), parallel: metadata.parallel ?? 1, limits: metadata.limits.copy(), schedule: None}
+    JobFact{name: names_mod.ast_name_text(names, function.name), scope: metadata.scope.copy(), doc: cli_schema_job_doc(names, tables, function), arguments: arguments.move(), after: metadata.after.copy(), packages: metadata.packages.copy(), cwd: metadata.cwd.copy(), inputs: metadata.inputs.copy(), outputs: metadata.outputs.copy(), skip: metadata.skip.copy(), cache: metadata.cache.copy(), parallel: metadata.parallel ?? 1, limits: metadata.limits.copy(), schedule: None}
 }
 
 CLICommandSchema: struct {
@@ -390,14 +397,14 @@ CLICommandSchema: struct {
     job_completion_words: fn(self) -> [String] {
         ^words: [String]{}
         loop job in self.jobs {
-            if job.scope != JobScope.Internal { words.push(job.name.copy()) }
+            if job.scope != items_mod.JobScope.Internal { words.push(job.name.copy()) }
         }
         words
     }
 
     job: fn(self, name: String) -> JobFact? {
         loop job in self.jobs {
-            if job.name == name && job.scope != JobScope.Internal { return Val(job.copy()) }
+            if job.name == name && job.scope != items_mod.JobScope.Internal { return Val(job.copy()) }
         }
         None
     }
@@ -432,3 +439,5 @@ cli_schema_input_words: fn(inputs: [CLIInputSchema]) -> [String] {
     }
     words
 }
+
+common: module {}

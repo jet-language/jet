@@ -31,13 +31,13 @@ pkg_is_excluded_xattr: fn(name: String) -> Bool {
 }
 
 // The xattr names on `path`, without following a final link.
-pkg_list_xattr_names: fn(path: String) -[FS]> [String] EnvelopeError! {
-    names: files.extended_attribute_names(path) !! return Err(EnvelopeError.Xattr("cannot inspect xattrs on `{path}`: {err:Debug}"))
+pkg_list_xattr_names: fn(path: String) -[FS]> [String] shared6.EnvelopeError! {
+    names: files.extended_attribute_names(path) !! return Err(shared6.EnvelopeError.Xattr("cannot inspect xattrs on `{path}`: {err:Debug}"))
     Ok(names)
 }
 
 // The semantic (non-excluded) xattr names on `path`, sorted.
-pkg_semantic_xattr_names: fn(path: String) -[FS]> [String] EnvelopeError! {
+pkg_semantic_xattr_names: fn(path: String) -[FS]> [String] shared6.EnvelopeError! {
     ^semantic: [String]{}
     loop name in pkg_list_xattr_names(path)! {
         if !pkg_is_excluded_xattr(name) { semantic.push(name) }
@@ -46,13 +46,13 @@ pkg_semantic_xattr_names: fn(path: String) -[FS]> [String] EnvelopeError! {
     Ok(semantic)
 }
 
-pkg_semantic_xattr_rejection: fn(path: String, names: [String]) -> EnvelopeError {
-    EnvelopeError.Xattr("unsupported semantic xattr(s) on `{path}`: {names.join(", ")} — set an explicit platform artifact kind to keep them")
+pkg_semantic_xattr_rejection: fn(path: String, names: [String]) -> shared6.EnvelopeError {
+    shared6.EnvelopeError.Xattr("unsupported semantic xattr(s) on `{path}`: {names.join(", ")} — set an explicit platform artifact kind to keep them")
 }
 
 // Reject semantic xattrs unless an explicit platform artifact kind allows
 // them. Excluded security/quarantine names are ignored.
-pkg_check_xattrs: fn(path: String, allow_semantic_xattrs: Bool) -[FS]> EnvelopeError! {
+pkg_check_xattrs: fn(path: String, allow_semantic_xattrs: Bool) -[FS]> shared6.EnvelopeError! {
     ^names: [String]{}
     loop name in pkg_list_xattr_names(path)! {
         if !pkg_is_excluded_xattr(name) { names.push(name) }
@@ -63,6 +63,17 @@ pkg_check_xattrs: fn(path: String, allow_semantic_xattrs: Bool) -[FS]> EnvelopeE
     return Err(pkg_semantic_xattr_rejection(path, names))
 }
 
+pkg_xattr_value: fn(path: String, name: String) -[FS]> [U8] shared6.EnvelopeError! {
+    if files.extended_attribute(path, name: name) == {
+        .Ok(found) -> {
+            value: found ?? return Err(shared6.EnvelopeError.Xattr("lgetxattr `{name}` failed: the attribute is absent"))
+            Ok(value)
+        }
+        .Err(error) -> Err(shared6.EnvelopeError.Xattr("lgetxattr `{name}` failed: {error:Debug}"))
+    }
+}
+
+shared6: module {
 // Append every allowed semantic xattr of `path` to the canonical archive:
 // `X`, then the length-prefixed name and value, in name order.
 pkg_encode_semantic_xattrs: fn(path: String, envelope_archive: ^EnvelopeArchive, allow_semantic_xattrs: Bool) -[FS]> EnvelopeError! {
@@ -79,16 +90,6 @@ pkg_encode_semantic_xattrs: fn(path: String, envelope_archive: ^EnvelopeArchive,
     }
 }
 
-pkg_xattr_value: fn(path: String, name: String) -[FS]> [U8] EnvelopeError! {
-    if files.extended_attribute(path, name: name) == {
-        .Ok(found) -> {
-            value: found ?? return Err(EnvelopeError.Xattr("lgetxattr `{name}` failed: the attribute is absent"))
-            Ok(value)
-        }
-        .Err(error) -> Err(EnvelopeError.Xattr("lgetxattr `{name}` failed: {error:Debug}"))
-    }
-}
-
 // Sparse-file policy (JP1): whether a regular file has unallocated holes.
 // Holes never change the digest; the probe only reports policy. Linux only,
 // as in the reference; other hosts report no holes.
@@ -98,4 +99,5 @@ pkg_file_has_sparse_holes: fn(path: String) -[FS, Env]> Bool EnvelopeError! {
     info: reader.stat() !! return Err(EnvelopeError.SparseStat{path: path.copy(), detail: "{err:Debug}"})
     if info.size == 0 { return Ok(false) }
     Ok(info.size_on_disk < info.size)
+}
 }

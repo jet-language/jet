@@ -88,6 +88,10 @@ perf_ring_throttle: fn(data: I64, at: I64, kind: I64, time: I64) -> I64 {
 }
 
 perf_ring_tests: fn() {
+    // An unopened spans file must not alias descriptor zero (stdin).
+    perf_ring_require(perf_spans_fd() == I64{-1} && perf_spans_buffer() == I64{0}, rt_static_text("perf ring: spans active before publication"))
+    perf_spans_fd_set(I64{-1})
+    perf_ring_require(perf_spans_fd() == I64{-1} && perf_spans_buffer() == I64{0}, rt_static_text("perf ring: failed open published spans"))
     name: jet_rt_alloc(I64{8}, I64{8})
     // "r", NUL-ended: memfd_create(name, MFD_CLOEXEC).
     rt_text_store(name, I64{114})
@@ -105,12 +109,10 @@ perf_ring_tests: fn() {
     rt_text_store(clock, I64{2})
     rt_text_store(wrapping(clock + I64{8}), I64{1})
     rt_text_store(wrapping(clock + I64{16}), I64{500})
-    #Raw("the test runs on one thread and arms no sampler, so no handler reads these") {
-        perf_samples_fd = fd
-        perf_samples_buffer = buffer
-        perf_precise_rings = rings
-        perf_zone_clock = clock
-    }
+    perf_state_store(PERF_WORD_SAMPLES_BUFFER, buffer)
+    perf_state_store(PERF_WORD_PRECISE_RINGS, rings)
+    perf_state_store(PERF_WORD_ZONE_CLOCK, clock)
+    perf_samples_publish(fd)
     ring_bytes: perf_precise_ring_bytes()
     ring: jet_rt_alloc(ring_bytes, I64{8})
     thread_zero(ring, ring_bytes)
@@ -173,7 +175,7 @@ perf_ring_tests: fn() {
         kind: (head >> PERF_SAMPLES_KIND_BITS) & I64{31}
         if (kind == I64{0}) {
             perf_ring_require(samples < PERF_RING_SAMPLES, rt_static_text("perf ring: more samples in the file than the ring held"))
-            perf_ring_require((head & PERF_SAMPLES_ADDRESS_MASK) == (wrapping(I64{4198400} - perf_samples_bias) & PERF_SAMPLES_ADDRESS_MASK), rt_static_text("perf ring: a sample's address is not the one the kernel took"))
+            perf_ring_require((head & PERF_SAMPLES_ADDRESS_MASK) == (wrapping(I64{4198400} - perf_state_load(PERF_WORD_SAMPLES_BIAS)) & PERF_SAMPLES_ADDRESS_MASK), rt_static_text("perf ring: a sample's address is not the one the kernel took"))
             perf_ring_require(words == wrapping(I64{1} + PERF_SAMPLES_TIMED), rt_static_text("perf ring: a sample with no callers holds more than its address and timed words"))
             stamp: wrapping(record + wrapping(wrapping(words - PERF_SAMPLES_TIMED) * I64{8}))
             perf_ring_require(rt_text_word(stamp) == rt_text_word(wrapping(times + wrapping(samples * I64{8}))), rt_static_text("perf ring: a sample's time is not the kernel's from the epoch"))
@@ -194,12 +196,10 @@ perf_ring_tests: fn() {
     }
     perf_ring_require(samples == PERF_RING_SAMPLES, rt_static_text("perf ring: the file lacks a sample the ring held"))
     perf_ring_require(throttles == PERF_RING_THROTTLES, rt_static_text("perf ring: the file lacks a throttle record the ring held"))
-    #Raw("the test runs on one thread and arms no sampler, so no handler reads these") {
-        perf_samples_fd = I64{-1}
-        perf_samples_buffer = I64{0}
-        perf_precise_rings = I64{0}
-        perf_zone_clock = I64{0}
-    }
+    perf_samples_publish(I64{-1})
+    perf_state_store(PERF_WORD_SAMPLES_BUFFER, I64{0})
+    perf_state_store(PERF_WORD_PRECISE_RINGS, I64{0})
+    perf_state_store(PERF_WORD_ZONE_CLOCK, I64{0})
     ^_: os_close_i64(fd)
     jet_rt_free(bytes, length, I64{8})
     jet_rt_free(times, I64{32}, I64{8})
@@ -209,5 +209,35 @@ perf_ring_tests: fn() {
     jet_rt_free(clock, I64{24}, I64{8})
     jet_rt_free(rings, PERF_PRECISE_TABLE_BYTES, I64{8})
     jet_rt_free(buffer, buffer_bytes, I64{8})
+    perf_ring_late_attach(name)
     jet_rt_free(name, I64{8}, I64{8})
+}
+
+// Force publication between enter and close, without racing a worker.
+// The runtime keeps the published descriptor through its exit flush.
+perf_ring_late_attach: fn(name: I64) {
+    fd: os_memfd_create_i64(name, I64{1})
+    perf_ring_require(fd >= I64{0}, rt_static_text("perf ring: spans memfd failed"))
+    span: jet_rt_record_new_log_span(jet_int_owned_from_i64(I64{7}), rt_static_text("late"))
+    slot: wrapping(context_current() + CONTEXT_VALUES)
+    before: sync_load(slot)
+    jet_ring_log_enter(span)
+    frame: sync_load(slot)
+    perf_ring_require(frame != before && rt_text_word(wrapping(frame + CONTEXT_FRAME_START)) == I64{-1}, rt_static_text("perf ring: expected an untimed log frame"))
+    perf_spans_fd_set(fd)
+    jet_ring_log_close(span)
+    perf_ring_require(sync_load(slot) == before, rt_static_text("perf ring: late attach left a log frame open"))
+    perf_spans_flush(false)
+    perf_ring_require(os_lseek_i64(fd, I64{0}, I64{2}) == I64{0}, rt_static_text("perf ring: late attach emitted an untimed span"))
+
+    // The same span entered after publication must still produce one row.
+    jet_ring_log_enter(span)
+    timed: sync_load(slot)
+    perf_ring_require(timed != before && sync_load(wrapping(timed + CONTEXT_FRAME_START)) >= I64{0}, rt_static_text("perf ring: expected a timed log frame"))
+    // Force the earliest valid reading without depending on clock resolution.
+    sync_store(wrapping(timed + CONTEXT_FRAME_START), I64{0})
+    jet_ring_log_close(span)
+    perf_spans_flush(false)
+    perf_ring_require(os_lseek_i64(fd, I64{0}, I64{2}) == I64{36}, rt_static_text("perf ring: expected one timed log row"))
+    jet_rt_handle_drop_log_span(span)
 }

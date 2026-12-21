@@ -76,7 +76,7 @@ extern int64_t jet_rt_record_new_encoding_limits(int64_t, int64_t, int64_t, int6
 extern int64_t jet_rt_record_new_log_span(int64_t, JetString *);
 extern int64_t jet_rt_record_new_plugin_frame(JetString *, JetString *, int64_t);
 extern void jet_string_repeat_into(JetString *, JetString *, int64_t);
-extern void jet_rt_native_channel(int64_t, int64_t, int64_t, int64_t);
+extern int64_t jet_rt_native_channel_open(int64_t, int64_t);
 extern int64_t jet_rt_native_receiver_clone(int64_t);
 extern void jet_rt_native_receiver_drop(int64_t);
 extern void jet_rt_native_sender_drop(int64_t);
@@ -229,10 +229,10 @@ static void run_int_stop(int64_t test) {
         /* 54 to 58: the start, the end, the line, both bounds, the end and the line past the host range. */
         else jet_string_slice_into(&out, JET_STRING_ARG(WORD(&key)), test == 54 || test == 57 ? big : 0, test == 55 || test >= 57 ? big : 1, JET_STRING_ARG(WORD(&key)), test == 56 || test == 58 ? big : 0);
         assert(jet_string_is_inline(&out) && jet_string_len(&out) == 0);
-    } else if (test == 59) jet_rt_native_channel(1, big, a, b);
+    } else if (test == 59) assert(jet_rt_native_channel_open(1, big) == 0);
     else if (test >= 60 && test <= 62) {
-        int64_t tx = 0, rx = 0;
-        jet_rt_native_channel(0, 0, WORD(&tx), WORD(&rx));
+        int64_t tx = jet_int_owned_to_i64(jet_rt_native_channel_open(0, 0));
+        int64_t rx = tx;
         int64_t *receivers = (int64_t *)(uintptr_t)jet_rt_alloc(8, 8);
         receivers[0] = jet_rt_native_receiver_clone(rx);
         int64_t *durations = (int64_t *)(uintptr_t)jet_rt_alloc(24, 8);

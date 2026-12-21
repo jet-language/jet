@@ -18,56 +18,41 @@
 //   E0996: `members:` evaluated to something other than a list of strings
 //   E0997: `find("…")` in `members:` points at a missing directory
 use {
-    jet_pkg_model.[
-        AuthorityError,
-        AuthorityResolver,
-        ComptimeInput,
-        OverlayError,
-        OverlayPolicy,
-        WorkspaceDeclarationCache,
-        WorkspacePlan,
-        WorkspacePlanMember,
-        WorkspaceSource,
-        WorkspaceSourceRole,
-        pkg_e0995_no_workspace_module,
-        pkg_parse_workspace_policy,
-        pkg_sha256_hex,
-        pkg_strip_overlay_policy,
-    ]
-    jet_foundation.[
-        ast_module_is_code,
-        NameTable, ast_name_text,
-        CtValue,
-        Diagnostic,
-        Item,
-        ModuleConfig,
-        Span,
-        comptime_walk_calls,
-        diagnostic_from_registry,
-        ASTTables,
-        ExprNode,
-        ast_expr_kind,
-        ast_expr_span,
-        ast_expr_str,
-        ast_expr_call,
-        ast_expr_list_lit,
-    ]
-    jet_lexer.[lex]
-    jet_parser.[parse_lexed_with_source, parser_line_starts]
-    jetpack_foundation.[BUILTIN_FIND, NS_WORKSPACE, PACKAGE_FILE]
+    shared5: jet_pkg_model.shared5
+    items_mod: jet_foundation.items
+    terminators: jet_lexer.terminators
+    entry: jet_parser.entry
+    syntax_registry: jetpack_foundation.syntax_registry
     files: core.files
+}
+use {
+    comptime: jet_foundation.comptime
+    computed_fields
+    diagnostics
+    diagnostics.[EvalError]
+    diagnostics_mod: jet_foundation.diagnostics
+    digest: jet_pkg_model.digest
+    fact_readers
+    foundation: jet_foundation.common
+    module_eval
+    names: jet_foundation.names
+    overlay_parse: jet_pkg_model.overlay_parse
+    overlay_policy_mod: jet_pkg_model.overlay_policy
+    parser: jet_parser.shared
+    value_program
+    workspace_plan: jet_pkg_model.workspace_plan
 }
 
 // A workspace source and the plan evaluated from its still-open snapshot.
 WorkspaceSnapshot: struct {
-    source: WorkspaceSource,
-    plan: WorkspacePlan,
+    source: shared5.WorkspaceSource,
+    plan: workspace_plan.WorkspacePlan,
 }
 
 // Authority failures surface as their own diagnostic.
-impl EnvModelEvalError.From(AuthorityError) {
-    from: fn(error: AuthorityError) -> EnvModelEvalError {
-        return EnvModelEvalError{diagnostic: error.diagnostic()}
+impl EvalError.From(shared5.AuthorityError) {
+    from: fn(error: shared5.AuthorityError) -> EvalError {
+        return EvalError{diagnostic: error.diagnostic()}
     }
 }
 
@@ -81,7 +66,7 @@ impl EnvModelEvalError.From(AuthorityError) {
 // declaration and may live in any top-level `.jet` file. The shared resolver
 // owns candidate scanning, ambiguity, and source I/O diagnostics.
 // The caller owns the session cache and shares it with discovery and lock I/O.
-envmodel_workspace_load: fn(cache: ^WorkspaceDeclarationCache, dir: String) -[FS, Env, Exec, Net, Time.Wait, State]> WorkspacePlan? EnvModelEvalError! {
+envmodel_workspace_load: fn(cache: ^shared5.WorkspaceDeclarationCache, dir: String) -[FS, Env, Exec, Net, Time.Wait, State]> workspace_plan.WorkspacePlan? EvalError! {
     loaded: envmodel_workspace_load_checked(^cache, dir)!
     snapshot: loaded ?? return Ok(None)
     Ok(Val(snapshot.plan.copy()))
@@ -89,12 +74,12 @@ envmodel_workspace_load: fn(cache: ^WorkspaceDeclarationCache, dir: String) -[FS
 
 // Load the source and retain the checked authority snapshot through
 // evaluation. This is the only workspace read path that may produce a plan.
-envmodel_workspace_load_checked: fn(cache: ^WorkspaceDeclarationCache, dir: String) -[FS, Env, Exec, Net, Time.Wait, State]> WorkspaceSnapshot? EnvModelEvalError! {
-    resolver: if AuthorityResolver.open(dir) == {
+envmodel_workspace_load_checked: fn(cache: ^shared5.WorkspaceDeclarationCache, dir: String) -[FS, Env, Exec, Net, Time.Wait, State]> WorkspaceSnapshot? EvalError! {
+    resolver: if shared5.AuthorityResolver.open(dir) == {
         .Ok(opened) -> opened
         .Err(error) -> {
             if error.is_missing() { return Ok(None) }
-            return Err(EnvModelEvalError{diagnostic: error.workspace_diagnostic()})
+            return Err(EvalError{diagnostic: error.workspace_diagnostic()})
         }
     }
     envmodel_workspace_load_checked_via_resolver(^cache, resolver)!
@@ -103,25 +88,25 @@ envmodel_workspace_load_checked: fn(cache: ^WorkspaceDeclarationCache, dir: Stri
 // Load and evaluate the index selected by an already-open authority root. The
 // resolver and source snapshot cross the evaluation boundary together; this
 // never reopens the selected source by pathname.
-envmodel_workspace_load_checked_via_resolver: fn(cache: ^WorkspaceDeclarationCache, resolver: AuthorityResolver) -[FS, Env, Exec, Net, Time.Wait, State]> WorkspaceSnapshot? EnvModelEvalError! {
+envmodel_workspace_load_checked_via_resolver: fn(cache: ^shared5.WorkspaceDeclarationCache, resolver: shared5.AuthorityResolver) -[FS, Env, Exec, Net, Time.Wait, State]> WorkspaceSnapshot? EvalError! {
     resolved: if resolver.resolve_workspace_source(^cache) == {
         .Ok(found) -> found
         .Err(error) -> {
-            return Err(EnvModelEvalError{diagnostic: error.workspace_diagnostic()})
+            return Err(EvalError{diagnostic: error.workspace_diagnostic()})
         }
     }
     source: resolved ?? return Ok(None)
     resolver.revalidate_source(source)!
-    if source.role != WorkspaceSourceRole.Index { return Ok(None) }
+    if source.role != shared5.WorkspaceSourceRole.Index { return Ok(None) }
     Ok(Val(envmodel_workspace_load_checked_source(resolver, source)!))
 }
 
 // Evaluate an index from the same checked source snapshot selected by a
 // caller. The caller transfers the snapshot after selecting it; no second
 // authority read can silently replace its path, bytes, role, or identity.
-envmodel_workspace_load_checked_source: fn(resolver: AuthorityResolver, expected: ^^WorkspaceSource) -[FS, Env, Exec, Net, Time.Wait, State]> WorkspaceSnapshot EnvModelEvalError! {
-    if expected.role != WorkspaceSourceRole.Index {
-        return Err(EnvModelEvalError{diagnostic: envmodel_changed_workspace_source_diagnostic(resolver.root)})
+envmodel_workspace_load_checked_source: fn(resolver: shared5.AuthorityResolver, expected: ^^shared5.WorkspaceSource) -[FS, Env, Exec, Net, Time.Wait, State]> WorkspaceSnapshot EvalError! {
+    if expected.role != shared5.WorkspaceSourceRole.Index {
+        return Err(EvalError{diagnostic: envmodel_changed_workspace_source_diagnostic(resolver.root)})
     }
     resolver.revalidate_source(expected)!
     plan: envmodel_workspace_evaluate_checked_source(expected, resolver)!
@@ -132,21 +117,21 @@ envmodel_workspace_load_checked_source: fn(resolver: AuthorityResolver, expected
 // Project Package membership into the historical workspace-plan read model.
 // The Package parser and checked member resolver remain the sole authority;
 // this is a view for callers that still need member ordering/selection.
-envmodel_workspace_evaluate_package_source: fn(source: WorkspaceSource, resolver: AuthorityResolver) -[FS, Env]> WorkspacePlan EnvModelEvalError! {
+envmodel_workspace_evaluate_package_source: fn(source: shared5.WorkspaceSource, resolver: shared5.AuthorityResolver) -[FS, Env]> workspace_plan.WorkspacePlan EvalError! {
     package: resolver.checked_package(".")!
     checked_members: package.facts.checked_members_in(resolver, package.member.directory)!
-    ^members: [WorkspacePlanMember]{}
+    ^members: [workspace_plan.Member]{}
     loop member in checked_members {
         resolver.revalidate_member(member.member)!
         canonical_path: resolver.relative_identity(member.member.directory)!
-        members.push(WorkspacePlanMember{name: member.facts.name.copy(), path: canonical_path.copy(), canonical_path: canonical_path})
+        members.push(workspace_plan.Member{name: member.facts.name.copy(), path: canonical_path.copy(), canonical_path: canonical_path})
     }
     resolver.revalidate_source(source)!
-    Ok(WorkspacePlan{members: members, comptime_inputs: [ComptimeInput]{}, overlay_policy: OverlayPolicy.empty(), source_digest: pkg_sha256_hex(source.source.bytes())})
+    Ok(workspace_plan.WorkspacePlan{members: members, comptime_inputs: [shared5.ComptimeInput]{}, overlay_policy: overlay_policy_mod.OverlayPolicy.empty(), source_digest: digest.pkg_sha256_hex(source.source.bytes())})
 }
 
-envmodel_changed_workspace_source_diagnostic: fn(dir: String) -> Diagnostic {
-    diagnostic_from_registry(
+envmodel_changed_workspace_source_diagnostic: fn(dir: String) -> foundation.Diagnostic {
+    diagnostics_mod.diagnostic_from_registry(
         "E1334",
         None,
         "workspace authority changed during resolution",
@@ -162,34 +147,34 @@ envmodel_workspace_has_build_entry: fn(src: String) -> Bool {
     // Workspace policy is an evaluated overlay, not a Jet item. Keep this
     // probe on the same source shape as `evaluate`, otherwise a valid
     // workspace build entry disappears as soon as policy is present.
-    source: pkg_strip_overlay_policy(src)
-    lexed: lex(source.bytes())
+    source: overlay_parse.pkg_strip_overlay_policy(src)
+    lexed: terminators.lex(source.bytes())
     if lexed.diagnostics.len() > 0 { return false }
-    parsed: parse_lexed_with_source(lexed, source.bytes(), parser_line_starts(source.bytes()))
+    parsed: entry.parse_lexed_with_source(lexed, source.bytes(), parser.line_starts2(source.bytes()))
     if parsed.diagnostics.len() > 0 { return false }
     loop item in parsed.program.items {
-        if item == .Func(func) && ast_name_text(parsed.names, func.name) == "build" { return true }
+        if item == .Func(func) && names.ast_name_text(parsed.names, func.name) == "build" { return true }
     }
     false
 }
 
 // Evaluate a resolved workspace source string to a `WorkspacePlan`.
-envmodel_workspace_evaluate: fn(src: String, base_dir: String) -[FS, Env, Exec, Net, Time.Wait, State]> WorkspacePlan EnvModelEvalError! {
-    envmodel_workspace_evaluate_source(src, base_dir, WorkspaceSourceRole.Index)!
+envmodel_workspace_evaluate: fn(src: String, base_dir: String) -[FS, Env, Exec, Net, Time.Wait, State]> workspace_plan.WorkspacePlan EvalError! {
+    envmodel_workspace_evaluate_source(src, base_dir, shared5.WorkspaceSourceRole.Index)!
 }
 
 // Evaluate a resolved source according to its classified role. Arbitrary
 // authority modules contribute policy and a boundary only; they never become
 // the member index.
-envmodel_workspace_evaluate_source: fn(src: String, base_dir: String, role: WorkspaceSourceRole) -[FS, Env, Exec, Net, Time.Wait, State]> WorkspacePlan EnvModelEvalError! {
-    resolver: AuthorityResolver.open(base_dir)!
+envmodel_workspace_evaluate_source: fn(src: String, base_dir: String, role: shared5.WorkspaceSourceRole) -[FS, Env, Exec, Net, Time.Wait, State]> workspace_plan.WorkspacePlan EvalError! {
+    resolver: shared5.AuthorityResolver.open(base_dir)!
     envmodel_workspace_evaluate_via_resolver(src, base_dir, role, resolver)!
 }
 
 // Evaluate an already-resolved source without reopening it by pathname.
-envmodel_workspace_evaluate_checked_source: fn(source: WorkspaceSource, resolver: AuthorityResolver) -[FS, Env, Exec, Net, Time.Wait, State]> WorkspacePlan EnvModelEvalError! {
+envmodel_workspace_evaluate_checked_source: fn(source: shared5.WorkspaceSource, resolver: shared5.AuthorityResolver) -[FS, Env, Exec, Net, Time.Wait, State]> workspace_plan.WorkspacePlan EvalError! {
     resolver.revalidate_source(source)!
-    plan: if envmodel_workspace_file_name(source.path) == PACKAGE_FILE { envmodel_workspace_evaluate_package_source(source, resolver)! } else { envmodel_workspace_evaluate_via_resolver(source.source, resolver.root, source.role, resolver)! }
+    plan: if envmodel_workspace_file_name(source.path) == syntax_registry.PACKAGE_FILE { envmodel_workspace_evaluate_package_source(source, resolver)! } else { envmodel_workspace_evaluate_via_resolver(source.source, resolver.root, source.role, resolver)! }
     resolver.revalidate_source(source)!
     Ok(plan)
 }
@@ -202,21 +187,21 @@ envmodel_workspace_file_name: fn(path: String) -> String {
     parts.after.copy()
 }
 
-envmodel_workspace_evaluate_via_resolver: fn(src: String, base_dir: String, role: WorkspaceSourceRole, resolver: AuthorityResolver) -[FS, Env, Exec, Net, Time.Wait, State]> WorkspacePlan EnvModelEvalError! {
-    overlay_policy: if pkg_parse_workspace_policy(src) == {
+envmodel_workspace_evaluate_via_resolver: fn(src: String, base_dir: String, role: shared5.WorkspaceSourceRole, resolver: shared5.AuthorityResolver) -[FS, Env, Exec, Net, Time.Wait, State]> workspace_plan.WorkspacePlan EvalError! {
+    overlay_policy: if overlay_parse.pkg_parse_workspace_policy(src) == {
         .Ok(policy) -> policy
         .Err(error) -> {
-            return Err(EnvModelEvalError{diagnostic: envmodel_workspace_policy_diagnostic(error)})
+            return Err(EvalError{diagnostic: envmodel_workspace_policy_diagnostic(error)})
         }
     }
-    eval_src: pkg_strip_overlay_policy(src)
-    lexed: lex(eval_src.bytes())
+    eval_src: overlay_parse.pkg_strip_overlay_policy(src)
+    lexed: terminators.lex(eval_src.bytes())
     if lexed.diagnostics.len() > 0 {
-        return Err(EnvModelEvalError{diagnostic: lexed.diagnostics[0].copy()})
+        return Err(EvalError{diagnostic: lexed.diagnostics[0].copy()})
     }
-    parsed: parse_lexed_with_source(lexed, eval_src.bytes(), parser_line_starts(eval_src.bytes()))
+    parsed: entry.parse_lexed_with_source(lexed, eval_src.bytes(), parser.line_starts2(eval_src.bytes()))
     if parsed.diagnostics.len() > 0 {
-        return Err(EnvModelEvalError{diagnostic: parsed.diagnostics[parsed.diagnostics.len() - 1].copy()})
+        return Err(EvalError{diagnostic: parsed.diagnostics[parsed.diagnostics.len() - 1].copy()})
     }
     program: parsed.program
 
@@ -228,62 +213,62 @@ envmodel_workspace_evaluate_via_resolver: fn(src: String, base_dir: String, role
     ^code_workspace: false
     ^workspace_declarations: 0
     loop item in program.items {
-        if item == .Module(declaration) && ast_name_text(parsed.names, declaration.name) == NS_WORKSPACE && declaration.config == .Val(config) && config.auto_discovered {
+        if item == .Module(declaration) && names.ast_name_text(parsed.names, declaration.name) == syntax_registry.NS_WORKSPACE && declaration.config == .Val(config) && config.auto_discovered {
             workspace_declarations += 1
         }
-        if item == .Module(declaration) && ast_module_is_code(declaration) && ast_name_text(parsed.names, declaration.name) == NS_WORKSPACE {
+        if item == .Module(declaration) && items_mod.ast_module_is_code(declaration) && names.ast_name_text(parsed.names, declaration.name) == syntax_registry.NS_WORKSPACE {
             workspace_declarations += 1
             if declaration.body != None { code_workspace = true }
         }
     }
 
-    if role == WorkspaceSourceRole.Authority {
+    if role == shared5.WorkspaceSourceRole.Authority {
         if workspace_declarations != 1 || (ws_module == None && !code_workspace) {
-            return Err(EnvModelEvalError{diagnostic: pkg_e0995_no_workspace_module()})
+            return Err(EvalError{diagnostic: shared5.pkg_e0995_no_workspace_module()})
         }
-        return Ok(WorkspacePlan{members: [WorkspacePlanMember]{}, comptime_inputs: [ComptimeInput]{}, overlay_policy: overlay_policy, source_digest: pkg_sha256_hex(src.bytes())})
+        return Ok(workspace_plan.WorkspacePlan{members: [workspace_plan.Member]{}, comptime_inputs: [shared5.ComptimeInput]{}, overlay_policy: overlay_policy, source_digest: digest.pkg_sha256_hex(src.bytes())})
     }
 
     if workspace_declarations != 1 {
-        return Err(EnvModelEvalError{diagnostic: pkg_e0995_no_workspace_module()})
+        return Err(EvalError{diagnostic: shared5.pkg_e0995_no_workspace_module()})
     }
-    workspace_module: ws_module ?? return Err(EnvModelEvalError{diagnostic: pkg_e0995_no_workspace_module()})
+    workspace_module: ws_module ?? return Err(EvalError{diagnostic: shared5.pkg_e0995_no_workspace_module()})
     if workspace_module.members.len() == 0 {
-        return Err(EnvModelEvalError{diagnostic: pkg_e0995_no_workspace_module()})
+        return Err(EvalError{diagnostic: shared5.pkg_e0995_no_workspace_module()})
     }
 
     // A `members:` expression is computed with the workspace file's own
     // top-level `fn`s and module values (envmodel_compute_values), so it can
     // compose a sibling `PACKAGES: […]` or call a local helper `fn`, not only
     // inline literals and the `find("./dir")` fast path.
-    ^scope: ModuleEvalScope{base_dir: base_dir.copy(), source: eval_src.copy(), values: [Int:CtValue]{}, names: parsed.names.copy()}
-    constants: envmodel_module_constants(parsed.names, program.tables, program.items, [String:CtValue]{})
-    ^value_plan: envmodel_value_program(parsed.names, eval_src, [String:CtValue]{})
+    ^scope: computed_fields.ModuleEvalScope{base_dir: base_dir.copy(), source: eval_src.copy(), values: [Int:foundation.CtValue]{}, names: parsed.names.copy()}
+    constants: module_eval.envmodel_module_constants(parsed.names, program.tables, program.items, [String:foundation.CtValue]{})
+    ^value_plan: value_program.envmodel_value_program(parsed.names, eval_src, [String:foundation.CtValue]{})
     loop expr in workspace_module.members {
         envmodel_workspace_plan_members(program.tables, ^value_plan, expr, constants.globals)!
     }
-    computed: envmodel_compute_values(program.items, scope, [String:CtValue]{}, value_plan, constants)!
+    computed: module_eval.envmodel_compute_values(program.items, scope, [String:foundation.CtValue]{}, value_plan, constants)!
     scope.values = computed.values.copy()
 
     // Evaluate each `members:` expression (typically just one).
-    ^members: [WorkspacePlanMember]{}
-    ^comptime_inputs: [ComptimeInput]{}
+    ^members: [workspace_plan.Member]{}
+    ^comptime_inputs: [shared5.ComptimeInput]{}
     loop expr in workspace_module.members {
         evaluated: envmodel_workspace_eval_members_expr(program.tables, expr, resolver, scope)!
         comptime_inputs.extend(evaluated.inputs.copy())
         loop member_path in evaluated.paths {
             identity: envmodel_workspace_validate_member_path(member_path.path, resolver, members, Val(member_path.span))!
-            members.push(WorkspacePlanMember{name: identity.name.copy(), path: member_path.path.copy(), canonical_path: identity.canonical_path.copy()})
+            members.push(workspace_plan.Member{name: identity.name.copy(), path: member_path.path.copy(), canonical_path: identity.canonical_path.copy()})
         }
     }
 
-    Ok(WorkspacePlan{members: members, comptime_inputs: comptime_inputs, overlay_policy: overlay_policy, source_digest: pkg_sha256_hex(src.bytes())})
+    Ok(workspace_plan.WorkspacePlan{members: members, comptime_inputs: comptime_inputs, overlay_policy: overlay_policy, source_digest: digest.pkg_sha256_hex(src.bytes())})
 }
 
 // The first auto-discovered `workspace: module { … }` declaration.
-envmodel_workspace_module: fn(ast_names: NameTable, items: [Item]) -> ModuleConfig? {
+envmodel_workspace_module: fn(ast_names: names.NameTable, items: [foundation.Item]) -> foundation.ModuleConfig? {
     loop item in items {
-        if item == .Module(declaration) && ast_name_text(ast_names, declaration.name) == NS_WORKSPACE && declaration.config == .Val(config) && config.auto_discovered {
+        if item == .Module(declaration) && names.ast_name_text(ast_names, declaration.name) == syntax_registry.NS_WORKSPACE && declaration.config == .Val(config) && config.auto_discovered {
             return Val(config.copy())
         }
     }
@@ -292,7 +277,7 @@ envmodel_workspace_module: fn(ast_names: NameTable, items: [Item]) -> ModuleConf
 
 // Workspace policy failures: an unsupported field or a malformed `policy.deny`
 // is the E3503 build-authority diagnostic; any other overlay fault is E0998.
-envmodel_workspace_policy_diagnostic: fn(error: OverlayError) -> Diagnostic {
+envmodel_workspace_policy_diagnostic: fn(error: overlay_policy_mod.OverlayError) -> foundation.Diagnostic {
     unsupported_policy: if error == {
         .UnsupportedPolicy(_) -> true
         .Malformed(_) | .Conflict(_, _, _, _, _, _, _) | .IO(_) | .Patch(_) -> false
@@ -302,21 +287,21 @@ envmodel_workspace_policy_diagnostic: fn(error: OverlayError) -> Diagnostic {
         .UnsupportedPolicy(_) | .Conflict(_, _, _, _, _, _, _) | .IO(_) | .Patch(_) -> false
     }
     if {
-        malformed_build_policy -> diagnostic_from_registry(
+        malformed_build_policy -> diagnostics_mod.diagnostic_from_registry(
             "E3503",
             None,
             "This root build asks for authority missing from its declaration, `#Impure` gate, or effective policy.",
             error.message(),
             "Declare the effect, gate the ambient operation with `#Impure(\"reason\")`, and grant the effect through CLI/package/workspace policy.",
         )
-        unsupported_policy -> diagnostic_from_registry(
+        unsupported_policy -> diagnostics_mod.diagnostic_from_registry(
             "E3503",
             None,
             "workspace build policy contains an unsupported field",
             error.message(),
             "use `policy: {{ deny: #(…) }}` or subject-scoped `policy: {{ grants: {{ \"package\": #(…) }} }}`",
         )
-        else -> diagnostic_from_registry(
+        else -> diagnostics_mod.diagnostic_from_registry(
             "E0998",
             None,
             "workspace overlay policy is malformed",
@@ -334,10 +319,10 @@ WorkspaceMemberIdentity: struct {
 
 // Membership law: member paths are physical identities inside the root,
 // names are unique, and a member cannot introduce another member list.
-envmodel_workspace_validate_member_path: fn(rel_path: String, resolver: AuthorityResolver, members: [WorkspacePlanMember], span: Span?) -[FS, Env]> WorkspaceMemberIdentity EnvModelEvalError! {
+envmodel_workspace_validate_member_path: fn(rel_path: String, resolver: shared5.AuthorityResolver, members: [workspace_plan.Member], span: foundation.Span?) -[FS, Env]> WorkspaceMemberIdentity EvalError! {
     if envmodel_workspace_escapes_root(rel_path) {
         return Err(
-            envmodel_error(
+            diagnostics.envmodel_error(
                 "E1322",
                 "workspace member `{rel_path}` escapes the workspace root",
                 "Package membership is rooted in the workspace and cannot follow an absolute or `..` path",
@@ -367,7 +352,7 @@ envmodel_workspace_validate_member_path: fn(rel_path: String, resolver: Authorit
     loop existing in members {
         if existing.canonical_path == canonical_path {
             return Err(
-                envmodel_error(
+                diagnostics.envmodel_error(
                     "E1324",
                     "workspace member `{rel_path}` has the same physical identity as another member",
                     "a workspace member is identified by its real directory, not by two spelling variants",
@@ -379,7 +364,7 @@ envmodel_workspace_validate_member_path: fn(rel_path: String, resolver: Authorit
     }
     if has_members {
         return Err(
-            envmodel_error(
+            diagnostics.envmodel_error(
                 "E1323",
                 "member package `{rel_path}` at `{path}` declares `members`",
                 "Package membership has depth cap one: only the workspace root may list members; the declaration comes from `{path}`",
@@ -391,7 +376,7 @@ envmodel_workspace_validate_member_path: fn(rel_path: String, resolver: Authorit
     loop existing in members {
         if existing.name == name {
             return Err(
-                envmodel_error(
+                diagnostics.envmodel_error(
                     "E1325",
                     "workspace member name `{name}` is declared more than once",
                     "Package references use a stable name; two physical members cannot claim the same name",
@@ -407,17 +392,17 @@ envmodel_workspace_validate_member_path: fn(rel_path: String, resolver: Authorit
 // An absolute path, or one with a `..` component.
 envmodel_workspace_escapes_root: fn(path: String) -> Bool {
     if path.starts_with("/") { return true }
-    loop component in envmodel_path_components(path) {
+    loop component in fact_readers.envmodel_path_components(path) {
         if component == .ParentDir { return true }
     }
     false
 }
 
 // The authority diagnostic re-anchored at the `members:` span.
-envmodel_workspace_authority_error: fn(error: AuthorityError, span: Span?) -> EnvModelEvalError {
+envmodel_workspace_authority_error: fn(error: shared5.AuthorityError, span: foundation.Span?) -> EvalError {
     ^diagnostic: error.diagnostic()
     diagnostic.span = span.copy()
-    EnvModelEvalError{diagnostic: diagnostic}
+    EvalError{diagnostic: diagnostic}
 }
 
 // ── Expression evaluation ──
@@ -425,35 +410,35 @@ envmodel_workspace_authority_error: fn(error: AuthorityError, span: Span?) -> En
 // One member path and the source span that produced it.
 WorkspaceMemberPath: struct {
     path: String,
-    span: Span,
+    span: foundation.Span,
 }
 
 WorkspaceMembersValue: struct {
     paths: [WorkspaceMemberPath],
-    inputs: [ComptimeInput],
+    inputs: [shared5.ComptimeInput],
 }
 
 // Plan a `members:` expression that is computed: not a `find(…)` call, not
 // `[]`, and reading no build-time input (see envmodel_workspace_eval_members_expr).
-envmodel_workspace_plan_members: fn(tables: ASTTables, plan: ^EnvValueProgram, expr: ExprNode, globals: [String:CtValue]) EnvModelEvalError! {
-    if ast_expr_kind(tables, expr) == .Call && ast_name_text(plan.names, ast_expr_call(tables, expr).call.name) == BUILTIN_FIND {
+envmodel_workspace_plan_members: fn(tables: foundation.ASTTables, plan: ^value_program.EnvValueProgram, expr: foundation.ExprNode, globals: [String:foundation.CtValue]) EvalError! {
+    if foundation.ast_expr_kind(tables, expr) == .Call && names.ast_name_text(plan.names, foundation.ast_expr_call(tables, expr).call.name) == syntax_registry.BUILTIN_FIND {
         return
     }
-    if ast_expr_kind(tables, expr) == .ListLit && ast_expr_list_lit(tables, expr).elements.len() == 0 {
+    if foundation.ast_expr_kind(tables, expr) == .ListLit && foundation.ast_expr_list_lit(tables, expr).elements.len() == 0 {
         return
     }
     if envmodel_workspace_locked_input(plan.names, tables, expr) != None {
         return
     }
-    envmodel_value_plan(tables, ^plan, expr, [String:String]{}, globals)!
+    value_program.envmodel_value_plan(tables, ^plan, expr, [String:String]{}, globals)!
 }
 
 // The first build-time input (`embed_file`, `embed_bytes`, `find`, `fetch`)
 // `expr` calls, which the workspace lock cannot record yet.
-envmodel_workspace_locked_input: fn(ast_names: NameTable, tables: ASTTables, expr: ExprNode) -> {name: String, span: Span}? {
-    loop site in comptime_walk_calls(tables, tables, expr) {
-        site_name: ast_name_text(ast_names, site.name)
-        if site_name == "embed_file" || site_name == "embed_bytes" || site_name == BUILTIN_FIND || site_name == "fetch" {
+envmodel_workspace_locked_input: fn(ast_names: names.NameTable, tables: foundation.ASTTables, expr: foundation.ExprNode) -> {name: String, span: foundation.Span}? {
+    loop site in comptime.walk_calls(tables, tables, expr) {
+        site_name: names.ast_name_text(ast_names, site.name)
+        if site_name == "embed_file" || site_name == "embed_bytes" || site_name == syntax_registry.BUILTIN_FIND || site_name == "fetch" {
             return Val({name: site_name, span: site.span.copy()})
         }
     }
@@ -464,17 +449,17 @@ envmodel_workspace_locked_input: fn(ast_names: NameTable, tables: ASTTables, exp
 // any Tier-1 comptime inputs it recorded. `find("./dir")` is the fast path (no
 // comptime inputs); anything else is the value the compiler computed with the
 // workspace file's top-level `fn`s and module values.
-envmodel_workspace_eval_members_expr: fn(tables: ASTTables, expr: ExprNode, resolver: AuthorityResolver, scope: ModuleEvalScope) -[FS, Env, Exec, Time.Wait]> WorkspaceMembersValue EnvModelEvalError! {
+envmodel_workspace_eval_members_expr: fn(tables: foundation.ASTTables, expr: foundation.ExprNode, resolver: shared5.AuthorityResolver, scope: computed_fields.ModuleEvalScope) -[FS, Env, Exec, Time.Wait]> WorkspaceMembersValue EvalError! {
     // Fast path: workspace `find("./dir")` scans for package directories. This
     // manifest helper is separate from comptime `find(glob) -> [String]`,
     // which records matched file hashes for ordinary Jet comptime bindings.
-    if ast_expr_kind(tables, expr) == .Call && ast_name_text(scope.names, ast_expr_call(tables, expr).call.name) == BUILTIN_FIND {
-        call_view: ast_expr_call(tables, expr)
+    if foundation.ast_expr_kind(tables, expr) == .Call && names.ast_name_text(scope.names, foundation.ast_expr_call(tables, expr).call.name) == syntax_registry.BUILTIN_FIND {
+        call_view: foundation.ast_expr_call(tables, expr)
         call: call_view.call.move()
         span: call.name_span
         if call.args.len() == 0 {
             return Err(
-                envmodel_error(
+                diagnostics.envmodel_error(
                     "E0996",
                     "`find` in `members:` needs a path argument",
                     "Write `find(\"./packages\")` to discover all packages under that directory",
@@ -488,19 +473,19 @@ envmodel_workspace_eval_members_expr: fn(tables: ASTTables, expr: ExprNode, reso
         // computed path, which the lock can't record: E2104 below.
         if envmodel_workspace_literal_string(scope.names, tables, arg.expr) == .Val(dir) {
             scan_dir: envmodel_workspace_validate_find_scan_dir(dir, resolver, span)!
-            arg_span: ast_expr_span(tables, arg.expr)
+            arg_span: foundation.ast_expr_span(tables, arg.expr)
             ^paths: [WorkspaceMemberPath]{}
             loop found in envmodel_workspace_find_package_dirs(scan_dir, resolver, span)! {
                 paths.push(WorkspaceMemberPath{path: found, span: arg_span})
             }
-            return Ok(WorkspaceMembersValue{paths: paths, inputs: [ComptimeInput]{}})
+            return Ok(WorkspaceMembersValue{paths: paths, inputs: [shared5.ComptimeInput]{}})
         }
     }
     // `members: []` names no member. Typed Jet needs the element type of an
     // empty list, which only this field knows (member paths are strings),
     // so it never reaches the compiler, where `[]` alone is E0501.
-    if ast_expr_kind(tables, expr) == .ListLit && ast_expr_list_lit(tables, expr).elements.len() == 0 {
-        return Ok(WorkspaceMembersValue{paths: [WorkspaceMemberPath]{}, inputs: [ComptimeInput]{}})
+    if foundation.ast_expr_kind(tables, expr) == .ListLit && foundation.ast_expr_list_lit(tables, expr).elements.len() == 0 {
+        return Ok(WorkspaceMembersValue{paths: [WorkspaceMemberPath]{}, inputs: [shared5.ComptimeInput]{}})
     }
 
     // General case: the computed value, a list of strings. The workspace
@@ -508,19 +493,19 @@ envmodel_workspace_eval_members_expr: fn(tables: ASTTables, expr: ExprNode, reso
     // `fetch`) the expression reads, and computing it does not report its
     // reads yet, so an expression that reaches one is refused rather than
     // locked without its inputs.
-    span: ast_expr_span(tables, expr)
+    span: foundation.ast_expr_span(tables, expr)
     if envmodel_workspace_locked_input(scope.names, tables, expr) == .Val(site) {
-        return Err(envmodel_error("E2104", "`members:` reads the build-time input `{site.name}`, which the workspace lock cannot record yet", "the workspace lock pins every file or URL a `members:` expression reads, and this evaluator does not report those reads", "list the member paths directly, or use the `find(\"./dir\")` fast path", Val(site.span)))
+        return Err(diagnostics.envmodel_error("E2104", "`members:` reads the build-time input `{site.name}`, which the workspace lock cannot record yet", "the workspace lock pins every file or URL a `members:` expression reads, and this evaluator does not report those reads", "list the member paths directly, or use the `find(\"./dir\")` fast path", Val(site.span)))
     }
-    value: envmodel_value_of(tables, expr, scope)!
+    value: value_program.envmodel_value_of(tables, expr, scope)!
     ^paths: [WorkspaceMemberPath]{}
     loop path in envmodel_workspace_string_list(value, span)! {
         paths.push(WorkspaceMemberPath{path: path, span: span})
     }
-    Ok(WorkspaceMembersValue{paths: paths, inputs: [ComptimeInput]{}})
+    Ok(WorkspaceMembersValue{paths: paths, inputs: [shared5.ComptimeInput]{}})
 }
 
-envmodel_workspace_member_path_string: fn(value: CtValue) -> String? {
+envmodel_workspace_member_path_string: fn(value: foundation.CtValue) -> String? {
     if value == {
         .Str(text) -> Val(text)
         .Present(inner) -> envmodel_workspace_member_path_string(inner)
@@ -533,10 +518,10 @@ envmodel_workspace_member_path_string: fn(value: CtValue) -> String? {
 }
 
 // A plain string literal with no interpolation.
-envmodel_workspace_literal_string: fn(ast_names: NameTable, tables: ASTTables, expr: ExprNode) -> String? {
-    parts: if ast_expr_kind(tables, expr) == {
+envmodel_workspace_literal_string: fn(ast_names: names.NameTable, tables: foundation.ASTTables, expr: foundation.ExprNode) -> String? {
+    parts: if foundation.ast_expr_kind(tables, expr) == {
         .Str -> {
-            str_view: ast_expr_str(tables, expr)
+            str_view: foundation.ast_expr_str(tables, expr)
             literal_parts: str_view.parts.copy()
             literal_parts
         }
@@ -547,7 +532,7 @@ envmodel_workspace_literal_string: fn(ast_names: NameTable, tables: ASTTables, e
     ^text: [String]{}
     loop part in parts {
         if part == {
-            .Lit(literal) -> { text.push(ast_name_text(ast_names, literal)) }
+            .Lit(literal) -> { text.push(names.ast_name_text(ast_names, literal)) }
             .Interp(_, _) | .Byte(_) -> { return None }
         }
     }
@@ -555,12 +540,12 @@ envmodel_workspace_literal_string: fn(ast_names: NameTable, tables: ASTTables, e
 }
 
 // `[String]` from a comptime list of strings; any other value is E0996.
-envmodel_workspace_string_list: fn(value: CtValue, span: Span) -> [String] EnvModelEvalError! {
+envmodel_workspace_string_list: fn(value: foundation.CtValue, span: foundation.Span) -> [String] EvalError! {
     items: if value == {
         .List(values) -> values
         .Int(_) | .Float(_) | .Bool(_) | .Char(_) | .Str(_) | .BigInt(_) | .Bytes(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit | .Closure(_) -> {
             return Err(
-                envmodel_error(
+                diagnostics.envmodel_error(
                     "E0996",
                     "`members:` must evaluate to a list of package paths",
                     "The `members:` value must evaluate to a `[String]` — a list of relative package directory paths",
@@ -573,7 +558,7 @@ envmodel_workspace_string_list: fn(value: CtValue, span: Span) -> [String] EnvMo
     ^out: [String]{}
     loop item in items {
         path: envmodel_workspace_member_path_string(item) ?? return Err(
-            envmodel_error(
+            diagnostics.envmodel_error(
                 "E0996",
                 "`members:` list must contain strings (package paths)",
                 "Each element should be a relative path to a package directory",
@@ -588,10 +573,10 @@ envmodel_workspace_string_list: fn(value: CtValue, span: Span) -> [String] EnvMo
 
 // ── find("./dir"): package discovery ──
 
-envmodel_workspace_validate_find_scan_dir: fn(raw: String, resolver: AuthorityResolver, span: Span) -[FS, Env]> String EnvModelEvalError! {
+envmodel_workspace_validate_find_scan_dir: fn(raw: String, resolver: shared5.AuthorityResolver, span: foundation.Span) -[FS, Env]> String EvalError! {
     if raw == "" || envmodel_workspace_escapes_root(raw) {
         return Err(
-            envmodel_error(
+            diagnostics.envmodel_error(
                 "E1322",
                 "`find` path `{raw}` escapes the workspace root",
                 "workspace discovery follows only relative paths below the workspace root; absolute and `..` paths are rejected",
@@ -605,7 +590,7 @@ envmodel_workspace_validate_find_scan_dir: fn(raw: String, resolver: AuthorityRe
         .Ok(directory) -> Ok(directory.path)
         .Err(error) -> {
             if error.is_missing() {
-                return Err(EnvModelEvalError{diagnostic: envmodel_workspace_e0997_find_dir_missing(files.join(resolver.root, relative), span)})
+                return Err(EvalError{diagnostic: envmodel_workspace_e0997_find_dir_missing(files.join(resolver.root, relative), span)})
             }
             Err(envmodel_workspace_authority_error(error, Val(span)))
         }
@@ -614,8 +599,8 @@ envmodel_workspace_validate_find_scan_dir: fn(raw: String, resolver: AuthorityRe
 
 // `Path::strip_prefix("./")`: drop one leading `.` component, else unchanged.
 envmodel_workspace_strip_cur_dir: fn(raw: String) -> String {
-    components: envmodel_path_components(raw)
-    if components.len() == 0 || components[0] != EnvPathComponent.CurDir { return raw.copy() }
+    components: fact_readers.envmodel_path_components(raw)
+    if components.len() == 0 || components[0] != fact_readers.EnvPathComponent.CurDir { return raw.copy() }
     ^rest: [String]{}
     loop component in components {
         if component == .Normal(segment) { rest.push(segment) }
@@ -625,7 +610,7 @@ envmodel_workspace_strip_cur_dir: fn(raw: String) -> String {
 
 // Immediate subdirectories of `scan_dir` holding a canonical `package.jet`,
 // as workspace-relative paths in the resolver's deterministic order.
-envmodel_workspace_find_package_dirs: fn(scan_dir: String, resolver: AuthorityResolver, span: Span) -[FS, Env]> [String] EnvModelEvalError! {
+envmodel_workspace_find_package_dirs: fn(scan_dir: String, resolver: shared5.AuthorityResolver, span: foundation.Span) -[FS, Env]> [String] EvalError! {
     discovered: if resolver.discover_members(scan_dir) == {
         .Ok(found) -> found
         .Err(error) -> {
@@ -640,8 +625,8 @@ envmodel_workspace_find_package_dirs: fn(scan_dir: String, resolver: AuthorityRe
 // ── Diagnostics ──
 
 // E0997: `find("…")` in `members:` points at a directory that doesn't exist.
-envmodel_workspace_e0997_find_dir_missing: fn(dir: String, span: Span) -> Diagnostic {
-    diagnostic_from_registry(
+envmodel_workspace_e0997_find_dir_missing: fn(dir: String, span: foundation.Span) -> foundation.Diagnostic {
+    diagnostics_mod.diagnostic_from_registry(
         "E0997",
         Val(span),
         "`find` can't read the directory `{dir}`",

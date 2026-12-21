@@ -17,7 +17,12 @@
 // tick does. There are no threads, locks or atomics, and a publication
 // (web_host_publish) holds the state's edit guard, so no static read sees a
 // half-swapped output root.
-use jet_foundation.[JetReleaseDevtoolsDeployment, JetReleaseDevtoolsNetwork, JetReleaseDevtoolsPolicy, diagnostic_display_name, foundation_json_quote]
+use release_devtools: jet_foundation.release_devtools
+use {
+    browser_trace
+    foundation: jet_foundation.common
+    json_mod: jet_foundation.json
+}
 
 // `jet dev` scans these application ports when none is given.
 APPLICATION_PORT_FIRST: 8080
@@ -30,30 +35,28 @@ LIVE_RELOAD_POLL_MS: 40
 MAX_STATIC_RESPONSE_BYTES: 67108864
 
 // The most client notes, envelopes or trace rows one tick takes in.
-WEB_HOST_MAX_QUEUED: 256
+MAX_QUEUED: 256
 
-WEB_HOST_BIND: "127.0.0.1"
+BIND: "127.0.0.1"
 
-WEB_HOST_TEXT: "text/plain; charset=utf-8"
+TEXT: "text/plain; charset=utf-8"
 
-WEB_HOST_JSON: "application/json; charset=utf-8"
-
-SOURCE_TOOLS_OFF_REASON: "This host runs without Canvas, so source is read and edited elsewhere."
+JSON: "application/json; charset=utf-8"
 
 #Error
-WebHostError: struct { message: String }
+Error4: struct { message: String }
 
 // The status line's state word and the words after it.
-WebHostWords: struct { word: String, rest: String }
+Words: struct { word: String, rest: String }
 
 // A frame the tick prepared for a handler to hand out: 200 with the frame,
 // or 500 with why it couldn't be made.
-WebHostFrame: struct { status: Int, body: String }
+Frame: struct { status: Int, body: String }
 
 // What the status line and the page's status poll report. Revisions count
 // builds: `version` is the last published one, `candidate` the one a build
 // in flight or a failed build would publish.
-WebHostFacts: struct {
+Facts: struct {
     file: String,
     port: Int,
     state: String,
@@ -102,9 +105,9 @@ WebHostFacts: struct {
         if self.candidate == None { self.candidate = Val(self.next_candidate()) }
     }
 
-    words: fn(self) -> WebHostWords {
+    words: fn(self) -> Words {
         if self.reconnecting {
-            return WebHostWords{word: "reconnecting", rest: "waiting for connection"}
+            return Words{word: "reconnecting", rest: "waiting for connection"}
         }
         header_words(self.state, self.file, self.code, self.port, self.clients, self.last_build_ms)
     }
@@ -113,14 +116,14 @@ WebHostFacts: struct {
     json: fn(self) -> String {
         words: self.words()
         message: "{words.word} · {words.rest}"
-        accepted: web_host_int_json(self.accepted())
-        "{{\"version\":{self.version},\"state\":{foundation_json_quote(words.word)},\"message\":{foundation_json_quote(message)},\"file\":{foundation_json_quote(self.file)},\"code\":{foundation_json_quote(self.code)},\"diagnostic\":{foundation_json_quote(self.diagnostic)},\"clients\":{self.clients},\"last_build_ms\":{self.last_build_ms},\"candidate\":{web_host_int_json(self.candidate)},\"diagnostic_revision\":{web_host_int_json(self.diagnostic_revision())},\"accepted_revision\":{accepted},\"last_good_revision\":{accepted}}}"
+        accepted: int_json(self.accepted())
+        "{{\"version\":{self.version},\"state\":{json_mod.quote2(words.word)},\"message\":{json_mod.quote2(message)},\"file\":{json_mod.quote2(self.file)},\"code\":{json_mod.quote2(self.code)},\"diagnostic\":{json_mod.quote2(self.diagnostic)},\"clients\":{self.clients},\"last_build_ms\":{self.last_build_ms},\"candidate\":{int_json(self.candidate)},\"diagnostic_revision\":{int_json(self.diagnostic_revision())},\"accepted_revision\":{accepted},\"last_good_revision\":{accepted}}}"
     }
 }
 
 // The facts before the first build: version 1, nothing published yet.
-web_host_facts: fn(file: String, port: Int) -> WebHostFacts {
-    WebHostFacts{
+host_facts: fn(file: String, port: Int) -> Facts {
+    Facts{
         file: "{file}",
         port: port,
         state: "ready",
@@ -135,21 +138,21 @@ web_host_facts: fn(file: String, port: Int) -> WebHostFacts {
     }
 }
 
-web_host_int_json: fn(value: Int?) -> String {
+int_json: fn(value: Int?) -> String {
     if value == .Val(number) { "{number}" } else { "null" }
 }
 
 // Building names the watched file, an error its diagnostic's name, ready the address and
 // the last build's time.
-header_words: fn(state: String, file: String, code: String, port: Int, clients: Int, last_build_ms: Int) -> WebHostWords {
+header_words: fn(state: String, file: String, code: String, port: Int, clients: Int, last_build_ms: Int) -> Words {
     plural: if clients == 1 { "" } else { "s" }
     if state == {
-        "building" -> return WebHostWords{word: "building", rest: "{file} · {clients} client{plural}"}
-        "error" -> return WebHostWords{word: "error", rest: "{diagnostic_display_name(code)} · {clients} client{plural}"}
+        "building" -> return Words{word: "building", rest: "{file} · {clients} client{plural}"}
+        "error" -> return Words{word: "error", rest: "{foundation.diagnostic_display_name(code)} · {clients} client{plural}"}
         else -> {}
     }
     built: if last_build_ms > 0 { " · built {format_build_time(last_build_ms)}" } else { "" }
-    WebHostWords{word: "ready", rest: "localhost:{port} · {clients} client{plural}{built}"}
+    Words{word: "ready", rest: "localhost:{port} · {clients} client{plural}{built}"}
 }
 
 // Seconds with one decimal, rounded half up.
@@ -159,8 +162,8 @@ format_build_time: fn(ms: Int) -> String {
 }
 
 // The development policy: no release inspect endpoint.
-web_host_development_policy: fn() -> JetReleaseDevtoolsPolicy {
-    JetReleaseDevtoolsPolicy{
+development_policy: fn() -> release_devtools.JetReleaseDevtoolsPolicy {
+    release_devtools.JetReleaseDevtoolsPolicy{
         inspect: None,
         endpoint: .Absent,
         authentication: .BearerToken,
@@ -169,42 +172,42 @@ web_host_development_policy: fn() -> JetReleaseDevtoolsPolicy {
         local_rail: true,
         panel_code: true,
         stream_code: true,
-        deployment: JetReleaseDevtoolsDeployment{enabled: false, token: None, allowlist: [JetReleaseDevtoolsNetwork]{}},
+        deployment: release_devtools.JetReleaseDevtoolsDeployment{enabled: false, token: None, allowlist: [release_devtools.JetReleaseDevtoolsNetwork]{}},
     }
 }
 
 // One host: the status facts, the resident session the tick owns, the
 // handlers' inbox and the frames the tick prepared for them.
-WebHostState: struct {
-    facts: WebHostFacts,
-    session: ResidentDevSession,
+HostState: struct {
+    facts: Facts,
+    session: shared.ResidentDevSession,
     session_id: String,
     root: String,
     secret: String,
-    policy: JetReleaseDevtoolsPolicy,
+    policy: release_devtools.JetReleaseDevtoolsPolicy,
     color: Bool,
     // stderr is a terminal and the status block redraws in place.
     pinned: Bool,
     verbose: Bool,
     trace_enabled: Bool,
     // The browser-trace relay of the current build, at most one.
-    relays: [BrowserTraceRelay],
+    relays: [browser_trace.Relay],
     // The relay's nonce, "" when none is open.
     nonce: String,
     // The handlers' inbox, which the tick empties.
     noted: [String],
     dropped: [String],
     beacons: [[U8]],
-    envelopes: [JetDevtoolsDecodedEnvelope],
+    envelopes: [shared.JetDevtoolsDecodedEnvelope],
     // Selection bodies the handlers checked, which the tick applies to the
     // session.
     selections: [String],
     // The browser devtools view: the tick syncs it from the session, and the
     // page, state, reconnect and action routes answer from it.
-    browser: BrowserWebState,
+    browser: common.BrowserWebState,
     requests: [String],
     // Take-once frames the tick refills.
-    commands: WebHostFrame?,
+    commands: Frame?,
     assets: String?,
     recording: String,
     // Ticks the recording is refreshed for after a page asked for it.
@@ -217,3 +220,9 @@ WebHostState: struct {
 
     is_release: fn(self) -> Bool { self.policy.inspect != None }
 }
+
+common: module {
+SOURCE_TOOLS_OFF_REASON: "This host runs without Canvas, so source is read and edited elsewhere."
+}
+
+shared: module {}

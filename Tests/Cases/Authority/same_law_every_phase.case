@@ -1,0 +1,105 @@
+# Claim: every execution path and phase (run, dev, test, prep and AOT build)
+# applies the same effect facts and authority law, while keeping effect
+# provenance separate across prep, AOT build and application execution.
+fixture: SameLawEveryPhase.fixture
+env: NO_COLOR=1
+
+# 1. Separate provenance: prep reaches FS.Read.Include while runtime reaches IO only.
+step prep_explain: jet explain effects main.jet:3
+cwd: allowed
+exit: 0
+stdout: ~ "Effects at main.jet:3, in `prep_label`, nearest first" # prep helper owns the comptime read
+stdout: ~ "Reaches: FS.Read.Include (main.jet:3)" # prep provenance records FS.Read.Include
+step allowed_check: jet check main.jet
+cwd: allowed
+exit: 0
+step allowed_build_json: jet build --json main.jet
+cwd: allowed
+exit: 0
+json: stdout doc $.required_effects has "IO"
+stdout: !~ "FS.Read" # prep FS.Read.Include stays out of application required_effects
+step allowed_built_run: {work}/allowed/.jet/build/main
+exit: 0
+stdout: = "prepared\n"
+step allowed_run: jet run main.jet
+cwd: allowed
+exit: 0
+stdout: = "prepared\n"
+stderr: = ""
+step allowed_dev: jet dev --no-watch main.jet
+cwd: allowed
+exit: 0
+stdout: = "prepared\n"
+step allowed_test: jet test main.jet
+cwd: allowed
+exit: 0
+
+# 2. Organization policy denies prep FS.Read.Include identically across every phase.
+step org_deny_prep_check: jet check main.jet
+cwd: allowed
+env: JET_ORG_UNSAFE_POLICY={work}/org-deny-fs.jet
+exit: 1
+stderr: ~ "Jet.ProhibitedEffectReached" # check enforces org denial on prep helper
+stderr: ~ "`prep_label` reaches the `FS.Read.Include` effect" # prep helper is named
+step org_deny_prep_build: jet build main.jet
+cwd: allowed
+env: JET_ORG_UNSAFE_POLICY={work}/org-deny-fs.jet
+exit: 1
+stderr: ~ "Jet.ProhibitedEffectReached" # build enforces the same org denial on prep
+stderr: ~ "`prep_label` reaches the `FS.Read.Include` effect" # same provenance
+step org_deny_prep_run: jet run -A main.jet
+cwd: allowed
+env: JET_ORG_UNSAFE_POLICY={work}/org-deny-fs.jet
+exit: 1
+stderr: ~ "Jet.ProhibitedEffectReached" # run enforces the same org denial even under -A
+step org_deny_prep_dev: jet dev --no-watch -A main.jet
+cwd: allowed
+env: JET_ORG_UNSAFE_POLICY={work}/org-deny-fs.jet
+exit: 1
+stderr: ~ "Jet.ProhibitedEffectReached" # dev enforces the same org denial
+step org_deny_prep_test: jet test main.jet
+cwd: allowed
+env: JET_ORG_UNSAFE_POLICY={work}/org-deny-fs.jet
+exit: 1
+stderr: ~ "Jet.ProhibitedEffectReached" # test enforces the same org denial
+
+# 3. Package authority denial governs build: fn, run: fn, dev, test and shared helpers identically.
+step denied_build: jet build
+cwd: denied
+exit: 1
+stderr: ~ "`build` reaches the `Net` effect, which the package denies with `authority: { deny: [Net] }`" # AOT build procedure refused
+stderr: ~ "`run` reaches the `Net` effect, which the package denies with `authority: { deny: [Net] }`" # runtime entry refused with same law
+stderr: ~ "`port_is_free` reaches the `Net` effect, which the package denies with `authority: { deny: [Net] }`" # shared helper refused
+file: denied/.jet/build/app absent
+step denied_build_allow_flag: jet build --allow Net
+cwd: denied
+exit: 1
+stderr: ~ "Jet.ProhibitedEffectReached" # CLI --allow cannot lift package deny on build
+step denied_run: jet run -A app.jet
+cwd: denied
+exit: 1
+stderr: ~ "Jet.ProhibitedEffectReached" # -A cannot lift package deny on run
+step denied_dev: jet dev --no-watch -A app.jet
+cwd: denied
+exit: 1
+stderr: ~ "Jet.ProhibitedEffectReached" # -A cannot lift package deny on dev
+step denied_test: jet test app.jet
+cwd: denied
+exit: 1
+stderr: ~ "Jet.ProhibitedEffectReached" # test enforces the same package deny
+
+# 4. Invocation --deny refuses run, dev and build with the same E1803 authority error.
+step clock_run_deny: jet run -A --deny Time run.jet
+cwd: clock
+exit: 1
+stdout: empty
+stderr: ~ "Jet.ApplicationAuthorityDenied" # invocation --deny refuses run
+step clock_dev_deny: jet dev --no-watch -A --deny Time run.jet
+cwd: clock
+exit: 1
+stdout: empty
+stderr: ~ "Jet.ApplicationAuthorityDenied" # invocation --deny refuses dev
+step clock_build_deny: jet build -A --deny Time run.jet
+cwd: clock
+exit: 1
+stderr: ~ "Jet.ApplicationAuthorityDenied" # invocation --deny refuses build

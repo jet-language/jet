@@ -13,10 +13,12 @@ extern void jet_rt_string_drop(int64_t);
 extern void jet_stdio_stdout_write_raw(int64_t, _Bool, int64_t, int64_t);
 extern void jet_stdio_stderr_write_raw(int64_t, _Bool, int64_t, int64_t);
 extern void jet_rt_native_atexit(int64_t);
-extern void jet_rt_native_channel(int64_t, int64_t, int64_t, int64_t);
+extern int64_t jet_rt_native_channel_open(int64_t, int64_t);
+extern int64_t jet_int_owned_from_i64(int64_t);
+extern int64_t jet_int_owned_to_i64(int64_t);
 extern int64_t jet_rt_native_task_spawn(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
 extern void jet_rt_native_task_detach(int64_t);
-extern int64_t jet_rt_native_receiver_receive(int64_t, int64_t);
+extern int64_t jet_rt_native_receiver_receive_into(int64_t, int64_t, int64_t);
 extern void jet_rt_native_receiver_drop(int64_t);
 extern _Bool jet_rt_observe_has_parked_tasks(void);
 extern void jet_rt_process_exit_begin(int64_t), jet_rt_process_exit_finish(void);
@@ -47,8 +49,10 @@ static void register_exit(int n) {
 }
 static int64_t blocked_body(int64_t env, int64_t output) {
     (void)output;
-    int64_t slot = 0;
-    (void)jet_rt_native_receiver_receive(env, word(&slot));
+    int64_t slot = 99, fill = 0;
+    int64_t got = jet_rt_native_receiver_receive_into(jet_int_owned_from_i64(env),
+        jet_int_owned_from_i64(word(&slot)), jet_int_owned_from_i64(word(&fill)));
+    assert(got == 0 && slot == 99 && fill == 0);
     return 0;
 }
 static int64_t blocked_drop(int64_t env) { jet_rt_native_receiver_drop(env); return 0; }
@@ -87,8 +91,8 @@ static void entry(void) {
         for (;;) sched_yield(); /* main never wins a normal-return claim */
     }
     if (strcmp(mode, "parked") == 0) {
-        int64_t tx = 0, rx = 0;
-        jet_rt_native_channel(0, 0, word(&tx), word(&rx));
+        int64_t tx = jet_int_owned_to_i64(jet_rt_native_channel_open(0, 0));
+        int64_t rx = tx;
         /* Hold tx through process exit: the real child waits on a live sender. */
         int64_t meta[9] = {8, 0, 0, 0, 0, 0, 11, 0, 0}; /* Unit result */
         int64_t label = jet_rt_string_from_static(word("main-child"), 10);

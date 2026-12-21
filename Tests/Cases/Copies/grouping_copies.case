@@ -1,0 +1,34 @@
+fixture: GroupingCopies.fixture
+env: NO_COLOR=1
+step direct: jet check direct.jet
+exit: 1
+stderr: count "Error: Jet.CopyNotSupported:" = 2 # one refusal per direct call
+stderr: ~ "Error: Jet.CopyNotSupported: `.group_by(…)` reads this List in place, so it gives a copy of each `Slot`" # a borrowed item would enter the group
+stderr: ~ "Error: Jet.CopyNotSupported: `.counts()` reads this List in place, so it gives a copy of each `Slot`" # a borrowed item would enter the map as a key
+step generic: jet check generic.jet
+exit: 1
+stderr: count "Error: Jet.CopyNotSupported:" = 4 # one refusal per concrete call, including the forwarded calls
+stderr: ~ "Error: Jet.CopyNotSupported: `groups` copies a `T` value, and here `T` is `Slot`, which can't be copied" # the grouping obligation at its caller
+stderr: ~ "Error: Jet.CopyNotSupported: `histogram` copies a `T` value, and here `T` is `Slot`, which can't be copied" # the key obligation at its caller
+stderr: ~ "Error: Jet.CopyNotSupported: `forward_groups` copies a `U` value in `groups`, and here `U` is `Slot`, which can't be copied" # the grouping obligation crosses a generic call
+stderr: ~ "Error: Jet.CopyNotSupported: `forward_histogram` copies a `U` value in `histogram`, and here `U` is `Slot`, which can't be copied" # the key obligation crosses a generic call
+step check: jet check main.jet
+exit: 0
+step o0: jet run -O0 --checked-alloc main.jet
+exit: 0
+stdout: = "2112\n2112\n"
+stderr: !~ "live at exit" # transferred rows and repeated keys must be released
+step: jet run -O1 --checked-alloc main.jet
+exit: 0
+stdout: == o0
+stderr: !~ "live at exit" # transferred rows and repeated keys must be released
+step: jet run -O2 --checked-alloc main.jet
+exit: 0
+stdout: == o0
+stderr: !~ "live at exit" # transferred rows and repeated keys must be released
+step: jet build --target web main.jet
+exit: 0
+step web: node app.js
+cwd: .jet/build
+exit: 0
+stdout: == o0

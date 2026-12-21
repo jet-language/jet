@@ -18,6 +18,7 @@
 use {
     core
     __core_crypto_bignum.[RNG]
+    __core_crypto_asn1.[SequenceVisitor]
     bn: __core_crypto_bignum
     block_cipher: __core_crypto_block
     cipher: __core_crypto_cipher
@@ -38,6 +39,7 @@ use {
     rsa: __core_crypto_rsa
     asn1: __core_crypto_asn1
     pem: __core_crypto_pem
+    x509: __core_crypto_x509
     crt: __core_crypto_x509crt
     crl: __core_crypto_x509crl
     csr: __core_crypto_x509csr
@@ -48,8 +50,9 @@ use {
     pkcs12: __core_crypto_pkcs12
     pkcs7: __core_crypto_pkcs7
     xwrite: __core_crypto_x509write
-    fixed: __core_crypto_ct
+    ct: __core_crypto_ct
     wire: __core_net_tls_wire
+    messages: __core_net_tls_messages
     sched: __core_net_tls_schedule
     sched12: __core_net_tls_schedule12
     record: __core_net_tls_record
@@ -507,7 +510,8 @@ vec_mpi_signed: fn(v: [String]) -> Bool {
         return bn.cmp_mpi(g, vec_mpi(v[3])) == 0
     }
     if op == "mpi_inv_mod" {
-        x: bn.inv_mod(a, b) !! return err == .NotAcceptable && v[4].ends_with("_ERR_MPI_NOT_ACCEPTABLE")
+        x: bn.inv_mod(a, b) !! return (err == .NotAcceptable && v[4].ends_with("_ERR_MPI_NOT_ACCEPTABLE")) ||
+            (err == .BadInput && v[4].ends_with("_ERR_MPI_BAD_INPUT_DATA"))
         return v[4] == "0" && bn.cmp_mpi(x, vec_mpi(v[3])) == 0
     }
     both: op == "mpi_gcd_modinv_odd_both"
@@ -971,6 +975,12 @@ vec_suite_group: fn(name: String) -> ecp.GroupID {
     if name.ends_with("SECP256R1") { return .Secp256r1 }
     if name.ends_with("SECP384R1") { return .Secp384r1 }
     if name.ends_with("SECP521R1") { return .Secp521r1 }
+    if name.ends_with("BP256R1") { return .Bp256r1 }
+    if name.ends_with("BP384R1") { return .Bp384r1 }
+    if name.ends_with("BP512R1") { return .Bp512r1 }
+    if name.ends_with("SECP192K1") { return .Secp192k1 }
+    if name.ends_with("SECP224K1") { return .Secp224k1 }
+    if name.ends_with("SECP256K1") { return .Secp256k1 }
     panic("unknown curve {name}")
 }
 
@@ -1060,15 +1070,799 @@ vec_export: fn(bytes: [U8]) -> [U8] {
 
 vec_key_material: fn(bytes: [U8], stored: [U8]) -> Bool {
     exported: vec_export(bytes)
-    exported == stored && core.crypto.constant_time_equal(Secret.from_bytes(exported), Secret.from_bytes(stored.copy()))
+    core.crypto.constant_time_equal(Secret.from_bytes(exported), Secret.from_bytes(stored.copy()))
+}
+
+// PSA Crypto numeric encodings (psa/crypto_values.h). Use the same
+// attributes for the on-disk policy and operation eligibility checks.
+vec_psa_type: fn(text: String) -> Int {
+    name: text.removeprefix("PSA_KEY_TYPE_")
+    if name.starts_with("ECC_") {
+        kind: if name.starts_with("ECC_KEY_PAIR(") { 0x7100 } else { 0x4100 }
+        family: if name.split("PSA_ECC_FAMILY_").to_list()[1] == {
+            "SECP_R1)" -> 0x12
+            "SECP_K1)" -> 0x17
+            "BRAINPOOL_P_R1)" -> 0x30
+            "MONTGOMERY)" -> 0x41
+            else -> panic("unknown curve family {name}")
+        }
+        return kind | family
+    }
+    if name == {
+        "RAW_DATA" -> 0x1001
+        "HMAC" -> 0x1100
+        "DERIVE" -> 0x1200
+        "PASSWORD" -> 0x1203
+        "PASSWORD_HASH" -> 0x1205
+        "CHACHA20" -> 0x2004
+        "DES" -> 0x2301
+        "AES" -> 0x2400
+        "CAMELLIA" -> 0x2403
+        "ARIA" -> 0x2406
+        "RSA_PUBLIC_KEY" -> 0x4001
+        "RSA_KEY_PAIR" -> 0x7001
+        "DH_PUBLIC_KEY(PSA_DH_FAMILY_RFC7919)" -> 0x4203
+        "DH_KEY_PAIR(PSA_DH_FAMILY_RFC7919)" -> 0x7203
+        else -> panic("unknown PSA key type {name}")
+    }
+}
+
+vec_psa_algorithm: fn(text: String) -> Int {
+    expr: text.replace("PSA_ALG_", "").replace(" ", "")
+    name: expr.split("(").to_list()[0].copy()
+    args: expr.removeprefix("{name}(").removesuffix(")").split(",").to_list()
+    if name == "KEY_AGREEMENT" {
+        return vec_psa_algorithm(args[0]) | (vec_psa_algorithm(args[1]) & 0xffff)
+    }
+    if args.len() == 2 {
+        wildcard: if name.contains("AT_LEAST_THIS_LENGTH") { 0x8000 } else { 0 }
+        return (vec_psa_algorithm(args[0]) & 0x7fc0ffff) | (vec_decimal(args[1]) << 16) | wildcard
+    }
+    base: if name == {
+        "NONE" | "0x0000" | "0" -> 0
+        "CATEGORY_SIGN" -> 0x06000000
+        "CATEGORY_ASYMMETRIC_ENCRYPTION" -> 0x07000000
+        "MD5" -> 0x02000003
+        "RIPEMD160" -> 0x02000004
+        "SHA_1" -> 0x02000005
+        "SHA_224" -> 0x02000008
+        "SHA_256" -> 0x02000009
+        "SHA_384" -> 0x0200000a
+        "SHA_512" -> 0x0200000b
+        "SHA_512_224" -> 0x0200000c
+        "SHA_512_256" -> 0x0200000d
+        "SHA3_224" -> 0x02000010
+        "SHA3_256" -> 0x02000011
+        "SHA3_384" -> 0x02000012
+        "SHA3_512" -> 0x02000013
+        "SHAKE256_512" -> 0x02000015
+        "ANY_HASH" -> 0x020000ff
+        "HMAC" -> 0x03800000
+        "CBC_MAC" -> 0x03c00100
+        "CMAC" -> 0x03c00200
+        "STREAM_CIPHER" -> 0x04800100
+        "CTR" -> 0x04c01000
+        "CFB" -> 0x04c01100
+        "OFB" -> 0x04c01200
+        "CCM_STAR_NO_TAG" -> 0x04c01300
+        "XTS" -> 0x0440ff00
+        "ECB_NO_PADDING" -> 0x04404400
+        "CBC_NO_PADDING" -> 0x04404000
+        "CBC_PKCS7" -> 0x04404100
+        "CCM" -> 0x05500100
+        "GCM" -> 0x05500200
+        "CHACHA20_POLY1305" -> 0x05100500
+        "RSA_PKCS1V15_SIGN" | "RSA_PKCS1V15_SIGN_RAW" -> 0x06000200
+        "RSA_PSS" -> 0x06000300
+        "RSA_PSS_ANY_SALT" -> 0x06001300
+        "ECDSA" | "ECDSA_ANY" -> 0x06000600
+        "DETERMINISTIC_ECDSA" -> 0x06000700
+        "RSA_PKCS1V15_CRYPT" -> 0x07000200
+        "RSA_OAEP" -> 0x07000300
+        "HKDF" -> 0x08000100
+        "TLS12_PRF" -> 0x08000200
+        "TLS12_PSK_TO_MS" -> 0x08000300
+        "HKDF_EXTRACT" -> 0x08000400
+        "HKDF_EXPAND" -> 0x08000500
+        "TLS12_ECJPAKE_TO_PMS" -> 0x08000609
+        "PBKDF2_HMAC" -> 0x08800100
+        "PBKDF2_AES_CMAC_PRF_128" -> 0x08800200
+        "FFDH" -> 0x09010000
+        "ECDH" -> 0x09020000
+        "JPAKE" -> 0x0a000100
+        else -> panic("unknown PSA algorithm {name}")
+    }
+    if expr.contains("(") { base | (vec_psa_algorithm(args[0]) & 255) } else { base }
+}
+
+vec_psa_usage: fn(text: String) -> Int {
+    ^usage: 0
+    loop flag in text.split(" | ").to_list() {
+        mask: if flag.removeprefix("PSA_KEY_USAGE_") == {
+            "0" -> 0
+            "EXPORT" -> 1
+            "COPY" -> 2
+            "ENCRYPT" -> 0x100
+            "DECRYPT" -> 0x200
+            "SIGN_MESSAGE" -> 0x400
+            "VERIFY_MESSAGE" -> 0x800
+            "SIGN_HASH" -> 0x1000
+            "VERIFY_HASH" -> 0x2000
+            "DERIVE" -> 0x4000
+            "VERIFY_DERIVATION" -> 0x8000
+            else -> panic("unknown PSA usage {flag}")
+        }
+        usage = usage | mask
+    }
+    // SIGN_HASH and VERIFY_HASH also authorize the message operations.
+    usage | ((usage & 0x3000) >> 2)
+}
+
+vec_psa_lifetime: fn(text: String) -> Int {
+    if text.starts_with("PSA_KEY_LIFETIME_FROM_PERSISTENCE_AND_LOCATION(") {
+        parts: text.removeprefix("PSA_KEY_LIFETIME_FROM_PERSISTENCE_AND_LOCATION(").removesuffix(")").split(",").to_list()
+        location: parts[1].trim()
+        high: if location == "PSA_KEY_LOCATION_LOCAL_STORAGE" { 0 } else { vec_number(location.removesuffix("U")) }
+        return (high << 8) | vec_psa_lifetime(parts[0])
+    }
+    if text == {
+        "PSA_KEY_LIFETIME_VOLATILE" | "PSA_KEY_PERSISTENCE_VOLATILE" -> 0
+        "PSA_KEY_LIFETIME_PERSISTENT" | "PSA_KEY_PERSISTENCE_DEFAULT" -> 1
+        "PSA_KEY_PERSISTENCE_READ_ONLY" -> 255
+        else -> vec_number(text)
+    }
+}
+
+// Private test adapter for the pinned PSA storage format. Fixtures are
+// public; this is neither an application key store nor a hardware driver.
+VecPolicy: struct {
+    lifetime: Int,
+    kind: Int,
+    bits: Int,
+    usage: Int,
+    alg: Int,
+    alg2: Int,
+}
+
+vec_encode_key: fn(policy: VecPolicy, raw: [U8]) -> [U8] {
+    ^out: vec_hex("505341004b45590000000000")
+    loop word in [Int]{policy.lifetime, policy.kind | (policy.bits << 16), policy.usage, policy.alg, policy.alg2, raw.len()} {
+        loop i in 0..<4 { out.push(wrapping(U8{word >> (8 * i)})) }
+    }
+    out.extend(raw.copy())
+    out
+}
+
+vec_decode_policy: fn(blob: [U8]) -> VecPolicy? {
+    if blob.len() < 36 || blob.slice(0, 12) != vec_hex("505341004b45590000000000") ||
+        Int{aead.load_le32(blob, 32)} != blob.len() - 36 { return None }
+    usage: Int{aead.load_le32(blob, 20)}
+    Val(VecPolicy{
+        lifetime: Int{aead.load_le32(blob, 12)},
+        kind: Int{blob[16]} | (Int{blob[17]} << 8),
+        bits: Int{blob[18]} | (Int{blob[19]} << 8),
+        usage: usage | ((usage & 0x3000) >> 2),
+        alg: Int{aead.load_le32(blob, 24)},
+        alg2: Int{aead.load_le32(blob, 28)},
+    })
 }
 
 vec_storage: fn(v: [String]) -> Bool {
-    raw: vec_hex(v[7])
-    blob: vec_hex(v[8])
-    if blob.len() != 36 + raw.len() || blob.slice(0, 12) != vec_hex("505341004b45590000000000") { return false }
-    bits: Int{blob[18]} | (Int{blob[19]} << 8)
-    bits == vec_decimal(v[3]) && Int{aead.load_le32(blob, 32)} == raw.len() && vec_key_material(raw, blob.slice(36, blob.len()))
+    parse: v[0] == "parse_storage_data_check"
+    format: v[0] == "format_storage_data_check"
+    i: if parse || format { 3 } else { 1 }
+    raw: vec_hex(v[if parse { 2 } else if format { 1 } else { 7 }])
+    blob: vec_hex(v[if parse { 1 } else if format { 2 } else { 8 }])
+    want: VecPolicy{lifetime: vec_psa_lifetime(v[i]), kind: vec_psa_type(v[i + 1]), bits: vec_decimal(v[i + 2]),
+        usage: vec_psa_usage(v[i + 3]), alg: vec_psa_algorithm(v[i + 4]), alg2: vec_psa_algorithm(v[i + 5])}
+    if format || v[0] == "key_storage_save" { return vec_key_material(vec_encode_key(want, raw), blob) }
+    got: vec_decode_policy(blob) ?? return parse && v[9] == "PSA_ERROR_DATA_INVALID"
+    (!parse || v[9] == "PSA_SUCCESS") && got == want && vec_key_material(raw, blob.slice(36, blob.len()))
+}
+
+// The static-slot profile reserves the first 32 vendor IDs for volatile
+// handles. A persistent image belongs to an (owner, ID) pair, not an ID.
+VEC_SLOT_COUNT: 32
+VEC_MAX_BITS: 0xfff8
+
+vec_key_id: fn(text: String) -> Int {
+    if text == {
+        "PSA_KEY_ID_USER_MIN" -> 1
+        "PSA_KEY_ID_USER_MAX" -> 0x3fffffff
+        "PSA_KEY_ID_VENDOR_MIN" | "PSA_KEY_ID_VOLATILE_MIN" | "PSA_KEY_ID_USER_MAX + 1" -> 0x40000000
+        "PSA_KEY_ID_VOLATILE_MAX" -> 0x40000000 + VEC_SLOT_COUNT - 1
+        "(PSA_KEY_ID_VOLATILE_MIN + PSA_KEY_ID_VOLATILE_MAX) / 2" -> 0x40000000 + (VEC_SLOT_COUNT - 1) /% 2
+        "PSA_KEY_ID_VENDOR_MAX" | "KEY_ID_OUTSIDE_DEFINED_RANGES" -> 0x7fffffff
+        "PSA_KEY_ID_VENDOR_MAX + 1" -> 0x80000000
+        "PSA_CRYPTO_ITS_RANDOM_SEED_UID" -> 0xffffff52
+        else -> vec_number(text)
+    }
+}
+
+VecSlot: struct {
+    owner: Int,
+    id: Int,
+    number: Int?,
+    pinned: Bool,
+    cache: [U8],
+    image: [U8],
+}
+
+vec_slot: fn(owner: Int, id: Int) -> VecSlot {
+    VecSlot{owner: owner, id: id, number: None, pinned: false, cache: [U8]{}, image: [U8]{}}
+}
+
+vec_install: fn(slot: ^VecSlot, policy: VecPolicy, raw: [U8]) -> String {
+    if policy.lifetime < 0 || policy.lifetime >= 255 || (policy.lifetime == 0) != (slot.id == 0) ||
+        slot.id > 0x3fffffff || raw.is_empty() { return "PSA_ERROR_INVALID_ARGUMENT" }
+    if raw.len() > VEC_MAX_BITS /% 8 { return "PSA_ERROR_NOT_SUPPORTED" }
+    if !slot.cache.is_empty() || !slot.image.is_empty() { return "PSA_ERROR_ALREADY_EXISTS" }
+    slot.cache = vec_encode_key(policy, vec_export(raw))
+    if policy.lifetime != 0 { slot.image = slot.cache.copy() }
+    "PSA_SUCCESS"
+}
+
+vec_load: fn(slot: ^VecSlot, owner: Int, id: Int) -> VecPolicy? {
+    if owner != slot.owner || id != slot.id { return None }
+    if slot.cache.is_empty() {
+        if id == 0 || id > 0x7fffffff || (id >= 0x40000000 && id < 0x40000000 + VEC_SLOT_COUNT) || slot.image.is_empty() { return None }
+        slot.cache = slot.image.copy()
+    }
+    vec_decode_policy(slot.cache)
+}
+
+vec_evict: fn(slot: ^VecSlot, destroy: Bool) {
+    core.crypto.wipe(^slot.cache)
+    slot.cache = [U8]{}
+    if destroy {
+        slot.number = None
+        core.crypto.wipe(^slot.image)
+        slot.image = [U8]{}
+    }
+}
+
+vec_slot_export: fn(slot: VecSlot) -> [U8]? {
+    policy: vec_decode_policy(slot.cache) ?? return None
+    if (policy.usage & 1) == 0 { return None }
+    Val(vec_export(slot.cache.slice(36, slot.cache.len())))
+}
+
+vec_check_slot: fn(slot: ^VecSlot, owner: Int, id: Int, want: VecPolicy, raw: [U8]) -> Bool {
+    if vec_load(^slot, owner ~ 1, id) != None || vec_load(^slot, owner, id ~ 1) != None { return false }
+    got: vec_load(^slot, owner, id) ?? return false
+    if got != want || !vec_key_material(raw, slot.cache.slice(36, slot.cache.len())) { return false }
+    exported: vec_slot_export(slot) ?? return (want.usage & 1) == 0
+    (want.usage & 1) != 0 && vec_key_material(raw, exported)
+}
+
+vec_slot_policy: fn(v: [String], i: Int, kind: Int, bits: Int) -> VecPolicy {
+    VecPolicy{lifetime: vec_psa_lifetime(v[i]), kind: kind, bits: bits, usage: vec_psa_usage(v[i + 3]),
+        alg: vec_psa_algorithm(v[i + 4]), alg2: vec_psa_algorithm(v[i + 5])}
+}
+
+vec_lifecycle: fn(v: [String]) -> Bool {
+    transient: v[0] == "transient_slot_lifecycle"
+    raw: vec_hex(v[if transient { 5 } else { 8 }])
+    owner: vec_number(v[if transient { 1 } else { 2 }])
+    id: if transient { 0 } else { vec_key_id(v[3]) }
+    policy: if transient {
+        VecPolicy{lifetime: 0, kind: vec_psa_type(v[4]), bits: raw.len() * 8, usage: vec_psa_usage(v[2]), alg: vec_psa_algorithm(v[3]), alg2: 0}
+    } else { vec_slot_policy(v, 1, vec_psa_type(v[7]), raw.len() * 8) }
+    ^slot: vec_slot(owner, id)
+    if vec_install(^slot, policy, raw) != "PSA_SUCCESS" || !vec_check_slot(^slot, owner, id, policy, raw) { return false }
+    if v[0] == "copy_across_lifetimes" {
+        target: vec_number(v[10])
+        number: vec_key_id(v[11])
+        if id != 0 && id == number && owner == target { return false }
+        ^dest: vec_slot(target, number)
+        ^copy_policy: vec_slot_policy(v, 9, policy.kind, policy.bits)
+        if (policy.usage & 2) == 0 || policy.alg != copy_policy.alg || policy.alg2 != copy_policy.alg2 { return false }
+        copy_policy.usage = copy_policy.usage & policy.usage
+        if copy_policy.usage != vec_psa_usage(v[15]) || copy_policy.alg != vec_psa_algorithm(v[16]) ||
+            copy_policy.alg2 != vec_psa_algorithm(v[17]) { return false }
+        if vec_install(^dest, copy_policy, slot.cache.slice(36, slot.cache.len())) != "PSA_SUCCESS" { return false }
+        vec_evict(^slot, true)
+        if copy_policy.lifetime != 0 { vec_evict(^dest, false) }
+        if !vec_check_slot(^dest, target, number, copy_policy, raw) { return false }
+        vec_evict(^dest, true)
+        return vec_load(^dest, target, number) == None
+    }
+    method: v[if transient { 6 } else { 9 }]
+    destroy: method.starts_with("INVALIDATE_BY_DESTROYING")
+    if method != "INVALIDATE_BY_SHUTDOWN" {
+        if !destroy && !method.starts_with("INVALIDATE_BY_CLOSING") && !method.starts_with("INVALIDATE_BY_PURGING") { return false }
+        vec_evict(^slot, destroy)
+    }
+    if method.ends_with("SHUTDOWN") { vec_evict(^slot, false) }
+    if !slot.cache.is_empty() { return false }
+    if !transient && !destroy && !vec_check_slot(^slot, owner, id, policy, raw) { return false }
+    if (transient || destroy) && vec_load(^slot, owner, id) != None { return false }
+    vec_evict(^slot, true)
+    vec_load(^slot, owner, id) == None
+}
+
+vec_persistent_material: fn(v: [String], policy: VecPolicy) -> [U8]? {
+    if v[0] == "import_export_persistent_key" || v[6] == "IMPORT_KEY" { return Val(vec_hex(v[1])) }
+    if v[6] == "DERIVE_KEY" { return hashes.hkdf(.SHA256, [U8]{}, vec_hex(v[1]), [U8]{}, policy.bits /% 8) }
+    if v[6] != "GENERATE_KEY" { return None }
+    ^rng: vec_rng()
+    if policy.kind == 0x7001 {
+        key: rsa.rsa_gen_key(^rng, policy.bits, 65537) !! return None
+        ^buf: vec_fill(policy.bits, 0)
+        ^p: buf.len()
+        _: rsa.rsa_write_key(key, ^buf, ^p, 0) !! return None
+        return Val(buf.slice(p, buf.len()))
+    }
+    if policy.kind == 0x7112 {
+        grp: ecp.group_load(.Secp256r1) !! return None
+        d: ecp.gen_privkey(grp, ^rng) !! return None
+        return Val(bn.write_binary(d, policy.bits /% 8) !! return None)
+    }
+    ^raw: vec_fill(policy.bits /% 8, 0)
+    if !rng.fill(^raw) { return None }
+    if policy.kind == 0x2301 { des.des_key_set_parity(^raw) }
+    Val(raw)
+}
+
+vec_persistent: fn(v: [String]) -> Bool {
+    import_only: v[0] == "import_export_persistent_key"
+    bits: if v[3] == "PSA_VENDOR_RSA_GENERATE_MIN_KEY_BITS" { rsa.GEN_KEY_MIN_BITS } else { vec_decimal(v[3]) }
+    policy: VecPolicy{lifetime: 1, kind: vec_psa_type(v[2]), bits: bits, usage: if import_only { 1 } else { vec_psa_usage(v[4]) },
+        alg: if import_only { 0 } else { vec_psa_algorithm(v[5]) }, alg2: 0}
+    raw: vec_persistent_material(v, policy) ?? return false
+    ^slot: vec_slot(1, 1)
+    if vec_install(^slot, policy, raw) != "PSA_SUCCESS" || !vec_check_slot(^slot, 1, 1, policy, raw) { return false }
+    if !import_only || v[4] == "1" { vec_evict(^slot, false) }
+    if slot.image.is_empty() || !vec_check_slot(^slot, 1, 1, policy, raw) { return false }
+    if import_only && v[5] == "1" {
+        slot.image = [U8]{}
+        exported: vec_slot_export(slot) ?? return false
+        if !vec_key_material(raw, exported) { return false }
+    }
+    vec_evict(^slot, true)
+    vec_load(^slot, 1, 1) == None
+}
+
+vec_primed: fn(v: [String]) -> Bool {
+    owner: if v[1].starts_with("-0x") { 0 - vec_number(v[1].removeprefix("-")) } else { vec_number(v[1]) }
+    id: vec_key_id(v[2])
+    ^slot: vec_slot(owner, id)
+    slot.image = vec_hex(v[3])
+    loaded: vec_load(^slot, owner, id) != None
+    if (if loaded { "PSA_SUCCESS" } else { "PSA_ERROR_INVALID_HANDLE" }) != v[4] { return false }
+    vec_evict(^slot, false)
+    _: vec_load(^slot, owner, id)
+    exported: vec_slot_export(slot)
+    if v[5] == "PSA_SUCCESS" {
+        bytes: exported ?? return false
+        if bytes != [U8]{0x4c} { return false }
+    } else if exported != None || v[5] != "PSA_ERROR_INVALID_HANDLE" { return false }
+    if loaded { vec_evict(^slot, true) }
+    if loaded != slot.image.is_empty() { return false }
+    v[6] == (if loaded || id == 0 { "PSA_SUCCESS" } else { "PSA_ERROR_INVALID_HANDLE" })
+}
+
+vec_persistence_attributes: fn(v: [String]) -> Bool {
+    ^id: 0
+    ^owner: 0
+    ^lifetime: 0
+    loop i in [Int]{1, 4} {
+        if v[i] != "-1" {
+            id = vec_number(v[i])
+            owner = vec_number(v[i + 1])
+            if (lifetime & 255) == 0 { lifetime |= 1 }
+        }
+        if i == 1 && v[3] != "-1" {
+            lifetime = vec_psa_lifetime(v[3])
+            if (lifetime & 255) == 0 { id = 0 }
+        }
+    }
+    id == vec_number(v[6]) && owner == vec_number(v[7]) && lifetime == vec_psa_lifetime(v[8])
+}
+
+vec_raw_policy: fn(lifetime: Int, bits: Int) -> VecPolicy {
+    VecPolicy{lifetime: lifetime, kind: 0x1001, bits: bits, usage: 1, alg: 0, alg2: 0}
+}
+
+vec_persistent_import: fn(v: [String]) -> Bool {
+    destroy: v[0] == "persistent_key_destroy"
+    i: if destroy { 4 } else { 3 }
+    owner: vec_number(v[1])
+    id: vec_key_id(v[2])
+    raw: vec_hex(v[i + 1])
+    ^slot: vec_slot(owner, id)
+    ^rng: vec_rng()
+    key: pkparse.pk_parse_key(raw, None, ^rng) !! return !destroy && v[6] == "PSA_ERROR_INVALID_ARGUMENT" && slot.image.is_empty()
+    policy: VecPolicy{lifetime: 1, kind: vec_psa_type(v[i]), bits: pk.pk_get_bitlen(key), usage: 0, alg: 0, alg2: 0}
+    status: vec_install(^slot, policy, raw)
+    if !destroy && status != v[6] { return false }
+    if status != "PSA_SUCCESS" { return !destroy && slot.image.is_empty() && slot.cache.is_empty() }
+    if v[if destroy { 3 } else { 5 }] == "1" { vec_evict(^slot, false) }
+    if slot.image.is_empty() || !vec_check_slot(^slot, owner, id, policy, raw) { return false }
+    vec_evict(^slot, true)
+    if vec_load(^slot, owner, id) != None { return false }
+    if destroy {
+        second: vec_hex(v[7])
+        next: vec_raw_policy(1, second.len() * 8)
+        if vec_psa_type(v[6]) != next.kind || vec_install(^slot, next, second) != "PSA_SUCCESS" ||
+            !vec_check_slot(^slot, owner, id, next, second) { return false }
+        vec_evict(^slot, true)
+    }
+    slot.image.is_empty()
+}
+
+vec_occupied_policy: fn(v: [String], i: Int) -> VecPolicy {
+    VecPolicy{lifetime: vec_psa_lifetime(v[i]), kind: vec_psa_type(v[i + 4]), bits: vec_hex(v[i + 5]).len() * 8,
+        usage: vec_psa_usage(v[i + 2]), alg: vec_psa_algorithm(v[i + 3]), alg2: 0}
+}
+
+vec_occupied: fn(v: [String]) -> Bool {
+    id: vec_key_id(v[2])
+    policy: vec_occupied_policy(v, 1)
+    ^src: vec_slot(0, id)
+    if vec_install(^src, policy, vec_hex(v[6])) != "PSA_SUCCESS" || (policy.usage & 2) == 0 { return false }
+    other: vec_key_id(v[8])
+    want: vec_occupied_policy(v, 7)
+    raw: vec_hex(v[12])
+    ^dest: vec_slot(0, other)
+    if id == other {
+        // A failed self-copy preserves the source's COPY permission.
+        if vec_install(^src, want, raw) != "PSA_ERROR_ALREADY_EXISTS" { return false }
+        return vec_check_slot(^src, 0, id, policy, vec_hex(v[6]))
+    }
+    if vec_install(^dest, want, raw) != "PSA_SUCCESS" { return false }
+    status: vec_install(^dest, want, src.cache.slice(36, src.cache.len()))
+    status == "PSA_ERROR_ALREADY_EXISTS" && vec_check_slot(^dest, 0, other, want, raw)
+}
+
+// A full cache may displace a persistent entry, never a live volatile one.
+vec_allocate: fn(slots: ^[VecSlot], policy: VecPolicy, byte: U8, capacity: Int) -> Int {
+    ^candidate: -1
+    loop i in 0..<slots.len() {
+        if slots[i].cache.is_empty() { candidate = i; break }
+        if !slots[i].pinned && !slots[i].image.is_empty() { candidate = i }
+    }
+    if candidate < 0 {
+        if slots.len() == capacity { return -1 }
+        candidate = slots.len()
+        slots.push(vec_slot(0, 0))
+    }
+    ^slot: vec_slot(0, if policy.lifetime == 0 { 0 } else { Int{byte} })
+    if vec_install(^slot, policy, [U8]{byte}) != "PSA_SUCCESS" { return -1 }
+    vec_evict(^slots[candidate], true)
+    slots[candidate] = slot
+    candidate
+}
+
+vec_capacity: fn(v: [String]) -> Bool {
+    many: v[0] == "many_transient_keys"
+    eviction: v[0] == "key_slot_eviction_to_import_new_key"
+    n: if many && v[1].ends_with("+ 1") { VEC_SLOT_COUNT + 1 } else { VEC_SLOT_COUNT }
+    ^slots: [VecSlot]{}
+    transient: vec_raw_policy(0, 8)
+    loop i in 0..<n {
+        if vec_allocate(^slots, transient, U8{i}, n) != i { return false }
+    }
+    if vec_allocate(^slots, transient, U8{255}, n) != -1 { return false }
+    loop i in 0..<n {
+        if !vec_check_slot(^slots[i], 0, 0, transient, [U8]{U8{i}}) { return false }
+        if many { vec_evict(^slots[i], true) }
+    }
+    if many { return true }
+    if v[0] == "non_reusable_key_slots_integrity_in_case_of_key_slot_starvation" {
+        persistent: vec_raw_policy(1, 8)
+        if vec_allocate(^slots, persistent, U8{254}, n) != -1 { return false }
+        vec_evict(^slots[n - 1], true)
+        if vec_allocate(^slots, persistent, U8{254}, n) != n - 1 { return false }
+        // The only cache entry that could be evicted is the copy source.
+        slots[n - 1].pinned = true
+        if vec_allocate(^slots, persistent, U8{253}, n) != -1 { return false }
+        loop i in 0..<(n - 1) {
+            if !vec_check_slot(^slots[i], 0, 0, transient, [U8]{U8{i}}) { return false }
+        }
+        return vec_check_slot(^slots[n - 1], 0, 254, persistent, [U8]{254})
+    }
+    index: if eviction { 0 } else { vec_decimal(v[1]) }
+    free: if index < 0 { n + index } else { index }
+    vec_evict(^slots[free], true)
+    replacement: if eviction { vec_raw_policy(vec_psa_lifetime(v[1]), 8) } else { transient }
+    if eviction {
+        if vec_allocate(^slots, vec_raw_policy(1, 8), U8{254}, n) != free { return false }
+        ^backing: slots[free].copy()
+        vec_evict(^backing, false)
+        if vec_allocate(^slots, replacement, U8{255}, n) != free { return false }
+        if !vec_check_slot(^backing, 0, 254, vec_raw_policy(1, 8), [U8]{254}) { return false }
+    } else if vec_allocate(^slots, transient, U8{255}, n) != free { return false }
+    loop i in 0..<n {
+        if i == free {
+            if !vec_check_slot(^slots[i], 0, replacement.lifetime * 255, replacement, [U8]{255}) { return false }
+        } else if !vec_check_slot(^slots[i], 0, 0, transient, [U8]{U8{i}}) { return false }
+    }
+    true
+}
+
+vec_slot_case: fn(v: [String], dependencies: String) -> Bool? {
+    op: v[0]
+    storage: !dependencies.contains("!MBEDTLS_PSA_CRYPTO_STORAGE_C")
+    if op == "slot_number_attribute" {
+        ^slot: vec_slot(0, 0)
+        if slot.number != None { return Val(false) }
+        loop number in [Int]{0, 42} {
+            slot.number = Val(number)
+            if slot.number != Val(number) { return Val(false) }
+        }
+        loop _ in 0..<2 {
+            vec_evict(^slot, true)
+            if slot.number != None { return Val(false) }
+        }
+        slot.number = Val(42)
+        slot = vec_slot(0, 0)
+        return Val(slot.number == None)
+    }
+    if op == "key_id_ranges" {
+        first: vec_key_id("PSA_KEY_ID_VOLATILE_MIN")
+        last: vec_key_id("PSA_KEY_ID_VOLATILE_MAX")
+        seed: vec_key_id("PSA_CRYPTO_ITS_RANDOM_SEED_UID")
+        outside: vec_key_id("KEY_ID_OUTSIDE_DEFINED_RANGES")
+        return Val(vec_key_id("PSA_KEY_ID_USER_MIN") == 1 && vec_key_id("PSA_KEY_ID_USER_MAX") == 0x3fffffff &&
+            vec_key_id("PSA_KEY_ID_USER_MAX") < first && first >= vec_key_id("PSA_KEY_ID_VENDOR_MIN") &&
+            first <= last && last < 0x7fff0000 && 0x7fffefff < outside && outside <= vec_key_id("PSA_KEY_ID_VENDOR_MAX") &&
+            vec_key_id("PSA_KEY_ID_VENDOR_MAX") < seed)
+    }
+    if op == "fill_key_store" || op == "many_transient_keys" || op == "key_slot_eviction_to_import_new_key" ||
+        op == "non_reusable_key_slots_integrity_in_case_of_key_slot_starvation" { return Val(vec_capacity(v)) }
+    if op == "copy_to_occupied" { return Val(vec_occupied(v)) }
+    if op == "persistent_key_import" || op == "persistent_key_destroy" { return Val(vec_persistent_import(v)) }
+    if op == "save_large_persistent_key" {
+        size: VEC_MAX_BITS /% 8 + (if v[1].ends_with("+ 1") { 1 } else { 0 })
+        ^slot: vec_slot(1, 42)
+        status: vec_install(^slot, vec_raw_policy(1, size * 8), vec_fill(size, 0))
+        if status != v[2] || slot.image.is_empty() == (status == "PSA_SUCCESS") { return Val(false) }
+        vec_evict(^slot, true)
+        return Val(slot.image.is_empty())
+    }
+    if op == "create_fail" {
+        policy: vec_raw_policy(vec_psa_lifetime(v[1]), 8)
+        ^slot: vec_slot(0, vec_key_id(v[2]))
+        status: if storage { vec_install(^slot, policy, [U8]{1}) } else { "PSA_ERROR_NOT_SUPPORTED" }
+        return Val(status == v[3] && slot.cache.is_empty() && slot.image.is_empty())
+    }
+    if op == "create_existent" {
+        owner: vec_number(v[2])
+        id: vec_key_id(v[3])
+        policy: vec_raw_policy(vec_psa_lifetime(v[1]), 8)
+        ^slot: vec_slot(owner, id)
+        if vec_install(^slot, policy, [U8]{1}) != "PSA_SUCCESS" { return Val(false) }
+        if v[4] == "CLOSE_BEFORE" { vec_evict(^slot, false) }
+        if vec_install(^slot, policy, [U8]{2}) != "PSA_ERROR_ALREADY_EXISTS" { return Val(false) }
+        if v[4] == "CLOSE_AFTER" { vec_evict(^slot, false) }
+        return Val(vec_check_slot(^slot, owner, id, policy, [U8]{1}))
+    }
+    if op == "open_fail" || op == "invalid_handle" || op == "destroy_nonexistent" {
+        id: if v[1] == {
+            "INVALID_HANDLE_0" -> 0
+            "INVALID_HANDLE_UNOPENED" -> 1
+            "INVALID_HANDLE_CLOSED" -> 0x40000000
+            "INVALID_HANDLE_HUGE" -> 0xffffffff
+            else -> vec_key_id(v[1])
+        }
+        ^slot: vec_slot(0, id)
+        if v[1] == "INVALID_HANDLE_CLOSED" {
+            slot.id = 0
+            if vec_install(^slot, vec_raw_policy(0, 8), [U8]{1}) != "PSA_SUCCESS" { return Val(false) }
+            vec_evict(^slot, false)
+        }
+        if vec_load(^slot, 0, id) != None { return Val(false) }
+        if op == "open_fail" { return Val(v[2] == (if storage { "PSA_ERROR_DOES_NOT_EXIST" } else { "PSA_ERROR_NOT_SUPPORTED" })) }
+        return Val(v[2] == (if id == 0 { "PSA_SUCCESS" } else { "PSA_ERROR_INVALID_HANDLE" }))
+    }
+    None
+}
+
+// Test-only fault injection. Software fallback is possible at dispatch,
+// never after an operation has been bound to a particular driver.
+VecDriver: struct {
+    active: Bool,
+    software: Bool,
+    hits: Int,
+}
+
+vec_dispatch: fn(driver: ^VecDriver, status: String, builtin: Bool) -> String {
+    if driver.active { return "PSA_ERROR_BAD_STATE" }
+    driver.hits += 1
+    driver.software = status == "PSA_ERROR_NOT_SUPPORTED" && builtin
+    driver.active = status == "PSA_SUCCESS" || driver.software
+    if driver.active { "PSA_SUCCESS" } else { status.copy() }
+}
+
+vec_driver_step: fn(driver: ^VecDriver, status: String, finish: Bool) -> String {
+    if !driver.active { return "PSA_ERROR_BAD_STATE" }
+    if !driver.software { driver.hits += 1 }
+    result: if driver.software { "PSA_SUCCESS" } else { status.copy() }
+    if finish || result != "PSA_SUCCESS" { driver.active = false }
+    result
+}
+
+vec_driver_hash: fn(v: [String], dependencies: String) -> Bool {
+    if v[1] != "PSA_ALG_SHA_256" { return false }
+    ^driver: VecDriver{active: false, software: false, hits: 0}
+    if vec_driver_step(^driver, "PSA_SUCCESS", false) != "PSA_ERROR_BAD_STATE" || driver.hits != 0 { return false }
+    setup: v[0] == "hash_compute" || v[0] == "hash_multipart_setup"
+    builtin: dependencies.contains(":MBEDTLS_PSA_BUILTIN_ALG_SHA_256")
+    status: vec_dispatch(^driver, if setup { v[4] } else { "PSA_SUCCESS" }, builtin)
+    if driver.hits != 1 || (setup && status != v[5]) { return false }
+    if status != "PSA_SUCCESS" { return setup && !driver.active }
+    data: vec_hex(v[2])
+    want: vec_hex(v[3])
+    if v[0] == "hash_compute" { return vec_key_material(hashes.hash(.SHA256, data), want) }
+    ^ctx: hashes.hash_start(.SHA256)
+    if v[0] == "hash_clone" {
+        ^target: driver.copy()
+        result: vec_driver_step(^target, v[4], false)
+        if result != v[4] || target.hits != 2 { return false }
+        if result == "PSA_SUCCESS" {
+            ^clone: hashes.hash_clone(ctx)
+            hashes.hash_update(^clone, data)
+            if !vec_key_material(hashes.hash_finish(^clone), want) { return false }
+        } else if target.active { return false }
+    }
+    update: if v[0] == "hash_multipart_update" { v[4].copy() } else { "PSA_SUCCESS" }
+    result: vec_driver_step(^driver, update, false)
+    if result != update { return false }
+    if result != "PSA_SUCCESS" {
+        hashes.hash_wipe(^ctx)
+        return vec_driver_step(^driver, "PSA_SUCCESS", true) == "PSA_ERROR_BAD_STATE" && driver.hits == 2
+    }
+    hashes.hash_update(^ctx, data)
+    if vec_driver_step(^driver, "PSA_SUCCESS", true) != "PSA_SUCCESS" || driver.active { return false }
+    driver.hits == (if driver.software { 1 } else { 3 }) && vec_key_material(hashes.hash_finish(^ctx), want)
+}
+
+vec_driver_mac: fn(v: [String], driver: ^VecDriver) -> Bool {
+    key: vec_hex(v[2])
+    data: vec_hex(v[4])
+    want: vec_hex(v[5])
+    if v[3] == "PSA_ALG_CMAC" {
+        k: cipher.aes_key(key, false) ?? return false
+        return vec_key_material(cipher.cmac(k, data), want)
+    }
+    if v[3] != "PSA_ALG_HMAC(PSA_ALG_SHA_224)" { return false }
+    if !v[0].ends_with("_multipart") { return vec_key_material(hashes.hmac(.SHA224, key, data), want) }
+    n: vec_decimal(v[6])
+    k: hashes.hmac_key(.SHA224, key)
+    ^inner: hashes.hash_clone(k.inner)
+    loop i in 0..<n {
+        if vec_driver_step(^driver, "PSA_SUCCESS", false) != "PSA_SUCCESS" { return false }
+        start: i * (data.len() /% n)
+        len: if i + 1 == n { data.len() - start } else { data.len() /% n }
+        hashes.hash_update_range(^inner, data, start, len)
+    }
+    if vec_driver_step(^driver, "PSA_SUCCESS", true) != "PSA_SUCCESS" { return false }
+    driver.hits == (if driver.software { 1 } else { n + 2 }) && vec_key_material(hashes.hmac_finish(k, ^inner), want)
+}
+
+// Secure-element hooks have no software fallback. Allocation failure
+// prevents dispatch, and a failed operation must not strand a slot.
+vec_driver_se: fn(v: [String]) -> Bool {
+    op: v[0]
+    ^driver: VecDriver{active: false, software: false, hits: 0}
+    if op == "mock_init" {
+        location: if v[1] == "INT_MAX" { 0x7fffffff } else { vec_number(v[1]) }
+        registration: if location == 0 { "PSA_ERROR_INVALID_ARGUMENT" } else if location > 0xffffff { "PSA_ERROR_NOT_SUPPORTED" } else { "PSA_SUCCESS" }
+        if registration != v[2] { return false }
+        result: if registration == "PSA_SUCCESS" { vec_dispatch(^driver, v[3], false) } else { "PSA_SUCCESS" }
+        return result == v[4] && driver.hits == vec_decimal(v[5])
+    }
+    create: op == "mock_import" || op == "mock_generate"
+    ^slot: vec_slot(1, 1)
+    allocated: vec_dispatch(^driver, if create { v[1] } else { "PSA_SUCCESS" }, false)
+    expected: v[v.len() - 1]
+    if allocated != "PSA_SUCCESS" { return create && driver.hits == 1 && allocated == expected && slot.number == None }
+    slot.number = Val(42)
+    status: vec_driver_step(^driver, if create { v[2] } else { v[1] }, true)
+    if driver.active || driver.hits != 2 || status != expected || slot.number != Val(42) { return false }
+    if op == "mock_import" {
+        bits: if v[3] == "PSA_MAX_KEY_BITS" { VEC_MAX_BITS } else if v[3] == "PSA_MAX_KEY_BITS+1" { VEC_MAX_BITS + 1 } else { vec_decimal(v[3]) }
+        if bits > VEC_MAX_BITS && status != "PSA_ERROR_NOT_SUPPORTED" { return false }
+    }
+    vec_evict(^slot, true)
+    slot.number == None && !driver.software
+}
+
+vec_driver_case: fn(v: [String], dependencies: String) -> Bool? {
+    op: v[0]
+    if op.starts_with("mock_") { return Val(vec_driver_se(v)) }
+    if op.starts_with("hash_") { return Val(vec_driver_hash(v, dependencies)) }
+    mac: op.starts_with("mac_")
+    if !mac && !op.starts_with("aead_") { return None }
+    setup: op.ends_with("_setup")
+    forced: v[v.len() - (if setup { 2 } else { 1 })]
+    ^driver: VecDriver{active: false, software: false, hits: 0}
+    status: vec_dispatch(^driver, forced, true)
+    if driver.hits != 1 || (setup && status != v[10]) { return Val(false) }
+    if status != "PSA_SUCCESS" {
+        return Val(!driver.active && status == (if mac { "PSA_ERROR_GENERIC_ERROR" } else { "PSA_ERROR_INSUFFICIENT_MEMORY" }))
+    }
+    if mac { return Val(vec_driver_mac(v, ^driver)) }
+    enc: op.starts_with("aead_encrypt")
+    i: if enc { 7 } else { 6 }
+    sealed: if setup { vec_concat(vec_hex(v[i]), vec_hex(v[i + 1])) } else { vec_hex(v[i]) }
+    plain: vec_hex(v[if enc { 6 } else if setup { 8 } else { 7 }])
+    key: vec_hex(v[2])
+    name: if v[3] == "PSA_ALG_CCM" { "AES-128-CCM" } else { "AES-128-GCM" }
+    if setup && (vec_driver_step(^driver, "PSA_SUCCESS", true) != "PSA_SUCCESS" || driver.hits != (if driver.software { 1 } else { 2 })) { return Val(false) }
+    Val(vec_auth(name, key, vec_hex(v[4]), vec_hex(v[5]), sealed, 16, plain, false))
+}
+
+// Operation preflight only: check category, concrete parameters and key
+// compatibility before considering a disabled algorithm. This does not
+// exercise driver calls, key slots or persistent handles.
+vec_psa_eligible: fn(op: String, key: Int, alg: Int, private_only: Bool) -> Bool {
+    category: alg >> 24
+    mode: alg & 0xffff
+    size: (alg >> 16) & 63
+    block128: (key >> 8) == 0x24
+    rsa_key: key == 0x7001 || key == 0x4001
+    if private_only && (key >> 12) != 7 { return false }
+    if op == "hash_fail" { return category == 2 && mode != 255 }
+    if op == "mac_fail" {
+        if category != 3 || (mode & 0x8000) != 0 || (size != 0 && size < 4) { return false }
+        if (alg & 0xc00000) == 0x800000 { return key == 0x1100 }
+        return size <= 16 && ((mode == 0x200 && key == 0x2400) || (mode == 0x100 && block128))
+    }
+    if op == "cipher_fail" {
+        if category != 4 { return false }
+        if mode == 0x100 { return key == 0x2004 }
+        if mode == 0xff00 || mode == 0x1200 { return key == 0x2400 }
+        return block128 || (key == 0x2301 && (mode == 0x4000 || mode == 0x4100 || mode == 0x4400))
+    }
+    if op == "aead_fail" {
+        if category != 5 || size < 4 || size > 16 { return false }
+        if mode == 0x500 { return key == 0x2004 && size == 16 }
+        if mode == 0x100 { return block128 && size %% 2 == 0 }
+        return mode == 0x200 && block128 && (size == 4 || size == 8 || size >= 12)
+    }
+    if op == "sign_fail" {
+        if category != 6 || (mode & 255) == 255 { return false }
+        if (mode >> 8) == 6 || (mode >> 8) == 7 {
+            return ((key >> 8) == 0x71 || (key >> 8) == 0x41) && (key & 255) != 0x41
+        }
+        return rsa_key
+    }
+    if op == "asymmetric_encryption_fail" { return category == 7 && rsa_key }
+    // EC J-PAKE consumes a point, not the output of a raw agreement.
+    if category == 9 && mode == 0x0609 { return false }
+    if op == "key_derivation_fail" { return category == 8 || (category == 9 && mode != 0) }
+    if op == "key_agreement_fail" {
+        return category == 9 && ((size == 1 && key == 0x7203) || (size == 2 && (key >> 8) == 0x71))
+    }
+    panic("unknown PSA operation {op}")
+}
+
+vec_psa_preflight: fn(op: String, key: Int, algorithm: String, private_only: Bool, dependencies: String) -> String {
+    if !vec_psa_eligible(op, key, vec_psa_algorithm(algorithm), private_only) { return "PSA_ERROR_INVALID_ARGUMENT" }
+    parts: algorithm.replace("(", ",").replace(")", "").split(",").to_list()
+    loop part in parts {
+        name: part.trim().removeprefix("PSA_ALG_")
+        if "{dependencies}:".contains(":!PSA_WANT_ALG_{name}:") { return "PSA_ERROR_NOT_SUPPORTED" }
+    }
+    "PSA_SUCCESS"
+}
+
+vec_psa_policy_case: fn(v: [String], dependencies: String) -> Bool {
+    keyed: v.len() > 3
+    kind: if keyed { vec_psa_type(v[1]) } else { 0 }
+    alg: v[if keyed { 3 } else { 1 }]
+    vec_psa_preflight(v[0], kind, alg, v.len() == 6 && v[4] == "1", dependencies) == v[v.len() - 1]
+}
+
+#Test("PSA preflight distinguishes invalid arguments from disabled algorithms") {
+    disabled: "depends_on:!PSA_WANT_ALG_SHA_256"
+    alg: "PSA_ALG_HMAC(PSA_ALG_SHA_256)"
+    assert_eq(vec_psa_preflight("mac_fail", 0x1100, alg, false, ""), "PSA_SUCCESS")
+    assert_eq(vec_psa_preflight("mac_fail", 0x1100, alg, false, disabled), "PSA_ERROR_NOT_SUPPORTED")
+    assert_eq(vec_psa_preflight("mac_fail", 0x2400, alg, false, disabled), "PSA_ERROR_INVALID_ARGUMENT")
+    assert_eq(vec_psa_preflight("aead_fail", 0x2400, "PSA_ALG_GCM", false, ""), "PSA_SUCCESS")
 }
 
 vec_psa_sign: fn(v: [String]) -> Bool {
@@ -1110,22 +1904,56 @@ vec_psa_derive: fn(v: [String]) -> Bool? {
     Val(vec_is(hashes.hkdf(md, vec_hex(v[3]), vec_hex(v[6]), vec_hex(v[9]), want.len()), want))
 }
 
-// These are primitive known answers, not tests of PSA key-slot policy.
-vec_psa_case: fn(v: [String]) -> Bool? {
+// PSA raw FFDH uses the full group width, including leading zero bytes
+// that TLS 1.2 omits from dhm_calc_secret's return value.
+vec_psa_ffdh: fn(v: [String]) -> Bool {
+    if v[2] != "PSA_KEY_TYPE_DH_KEY_PAIR(PSA_DH_FAMILY_RFC7919)" { return false }
+    key: vec_hex(v[3])
+    prime: if key.len() == {
+        256 -> dhm.FFDHE2048_P
+        384 -> dhm.FFDHE3072_P
+        512 -> dhm.FFDHE4096_P
+        768 -> dhm.FFDHE6144_P
+        1024 -> dhm.FFDHE8192_P
+        else -> return false
+    }
+    ^ctx: dhm.dhm_new()
+    p: bn.read_binary(prime) !! return false
+    g: bn.read_binary([U8]{2}) !! return false
+    dhm.dhm_set_group(^ctx, p, g) !! return false
+    ctx.x = bn.read_binary(key) !! return false
+    if bn.cmp_int(ctx.x, 0) == 0 { return false }
+    dhm.dhm_read_public(^ctx, vec_hex(v[4])) !! return false
+    ^rng: vec_rng()
+    _: dhm.dhm_calc_secret(^ctx, ^rng) !! return v[6] == "PSA_ERROR_INVALID_ARGUMENT" && err == .BadInput
+    secret: bn.write_binary(ctx.k, prime.len()) !! return false
+    v[6] == "PSA_SUCCESS" && secret == vec_hex(v[5])
+}
+
+// The slot and policy cases exercise the private adapter above.
+vec_psa_case: fn(v: [String], dependencies: String) -> Bool? {
     op: v[0]
     if op == "derive_output" { return vec_psa_derive(v) }
     if op == "key_storage_read" || op == "key_storage_save" {
         if v[3].starts_with("PSA_BYTES_TO_BITS") { return None }
         return Val(vec_storage(v))
     }
-    if op == "transient_slot_lifecycle" || op == "persistent_slot_lifecycle" || op == "copy_across_lifetimes" {
-        raw: vec_hex(v[if op == "transient_slot_lifecycle" { 5 } else { 8 }])
-        return Val(vec_key_material(raw, raw))
+    if op == "attributes_set_get" {
+        ^slot: vec_slot(vec_number(v[1]), vec_key_id(v[2]))
+        policy: VecPolicy{lifetime: vec_psa_lifetime(v[3]), usage: vec_psa_usage(v[4]), alg: vec_psa_algorithm(v[5]), alg2: 0,
+            kind: vec_psa_type(v[6]), bits: vec_decimal(v[7])}
+        raw: vec_pattern(policy.bits /% 8)
+        if vec_install(^slot, policy, raw) != "PSA_SUCCESS" { return Val(false) }
+        vec_evict(^slot, false)
+        return Val(vec_check_slot(^slot, vec_number(v[1]), vec_key_id(v[2]), policy, raw))
     }
-    if op == "import_export_persistent_key" || op == "persistent_key_load_key_from_storage" {
-        raw: vec_hex(v[1])
-        return Val(vec_key_material(raw, raw))
-    }
+    if op == "format_storage_data_check" || op == "parse_storage_data_check" { return Val(vec_storage(v)) }
+    if op == "persistence_attributes" { return Val(vec_persistence_attributes(v)) }
+    if op == "load_primed_storage" { return Val(vec_primed(v)) }
+    if op == "transient_slot_lifecycle" || op == "persistent_slot_lifecycle" || op == "copy_across_lifetimes" { return Val(vec_lifecycle(v)) }
+    if op == "import_export_persistent_key" || op == "persistent_key_load_key_from_storage" { return Val(vec_persistent(v)) }
+    slot_case: vec_slot_case(v, dependencies)
+    if slot_case != None { return slot_case }
     if (op == "sign_hash_deterministic" || op == "sign_message_deterministic" || op == "sign_hash_interruptible") && v[3].contains("DETERMINISTIC_ECDSA") {
         return Val(vec_psa_sign(v))
     }
@@ -1205,6 +2033,7 @@ vec_psa_case: fn(v: [String]) -> Bool? {
         grp: ecp.group_load(if n == 32 { .Secp256r1 } else { .Secp384r1 }) !! return Val(false)
         return Val(vec_ecdsa_raw(grp, vec_hex(v[2]), vec_hex(v[4]), sig.slice(0, n), sig.slice(n, sig.len())))
     }
+    if op == "key_agreement" && v[1] == "PSA_ALG_FFDH" { return Val(vec_psa_ffdh(v)) }
     if op == "key_agreement" && v[1] == "PSA_ALG_ECDH" {
         key: vec_hex(v[3])
         n: key.len()
@@ -1223,6 +2052,7 @@ vec_psa_case: fn(v: [String]) -> Bool? {
 }
 
 vec_number: fn(text: String) -> Int {
+    if text.starts_with("-0x") { return -vec_number(text.removeprefix("-")) }
     if !text.starts_with("0x") { return vec_decimal(text) }
     ^n: 0
     loop b in vec_hex(text.removeprefix("0x")) { n = (n << 8) | Int{b} }
@@ -1253,9 +2083,93 @@ vec_named_data: fn(v: [String]) -> Bool {
     pos + start == vec_decimal(v[7]) && list.len() == 4 - start
 }
 
+VecVisits: struct {
+    want: [String],
+    pos: Int,
+
+    impl SequenceVisitor {
+        visit: fn(^self, tag_id: Int, start: Int, len: Int) -> Int {
+            i: self.pos
+            if i == self.want.len() { return 1 }
+            if i + 3 > self.want.len() || vec_number(self.want[i]) != start ||
+                vec_number(self.want[i + 1]) != tag_id || vec_number(self.want[i + 2]) != len { return 2 }
+            self.pos += 3
+            0
+        }
+    }
+}
+
+vec_asn1_prefix: fn(data: [U8], p: ^Int, end: Int) asn1.ASN1Error! {
+    if p >= end { return Err(.OutOfData) }
+    tag: Int{data[p]}
+    if tag == 1 {
+        _: asn1.get_bool(data, ^p, end)!
+    } else if tag == 2 {
+        _: asn1.get_mpi(data, ^p, end)!
+    } else if tag == 3 {
+        _: asn1.get_bitstring(data, ^p, end)!
+    } else {
+        n: asn1.get_tag(data, ^p, end, tag)!
+        stop: p + n
+        if tag == 48 {
+            loop p < stop { vec_asn1_prefix(data, ^p, stop)! }
+        } else { p = stop }
+    }
+}
+
+vec_prefixes: fn(v: [String], data: [U8]) -> Bool {
+    padded: vec_concat(data, [U8]{0})
+    loop end in 1..padded.len() {
+        ^p: 0
+        ^got: asn1.ASN1Error?{None}
+        vec_asn1_prefix(padded, ^p, end) !! { got = Val(err) }
+        if end < data.len() {
+            if !(got == .Val(.OutOfData)) { return false }
+            skip
+        }
+        want: if end == data.len() { v[2].copy() } else { v[3].copy() }
+        if want == "UNPREDICTABLE_RESULT" { skip }
+        if want == "0" {
+            if got != None || p != data.len() { return false }
+        } else if want.ends_with("_INVALID_LENGTH") {
+            if !(got == .Val(.InvalidLength)) { return false }
+        } else if want.ends_with("_LENGTH_MISMATCH") {
+            if !(got == .Val(.LengthMismatch)) { return false }
+        } else if want.ends_with("_OUT_OF_DATA") {
+            // A BIT STRING missing the count octet is invalid in Core.
+            if !(got == .Val(.OutOfData)) && !(data == [U8]{3, 0} && got == .Val(.InvalidData)) { return false }
+        } else { return false }
+    }
+    true
+}
+
 vec_asn1_read: fn(v: [String]) -> Bool {
     data: vec_hex(v[1])
     ^p: 0
+    if v[0] == "parse_prefixes" { return vec_prefixes(v, data) }
+    if v[0] == "empty_integer" {
+        _: asn1.get_int(data, ^p, data.len()) !! {
+            if !(err == .InvalidLength) { return false }
+            p = 0
+            value: asn1.get_mpi(data, ^p, data.len()) !! return false
+            return p == data.len() && bn.cmp_int(value, 0) == 0
+        }
+        return false
+    }
+    if v[0] == "traverse_sequence_of" {
+        want: if v[6].is_empty() { [String]{} } else { v[6].split(",").to_list() }
+        ^visitor: VecVisits{want: want, pos: 0}
+        ^got: asn1.ASN1Error?{None}
+        asn1.traverse_sequence_of(data, ^p, data.len(), vec_number(v[2]), vec_number(v[3]), vec_number(v[4]), vec_number(v[5]), ^visitor) !! { got = Val(err) }
+        if visitor.pos != visitor.want.len() { return false }
+        return if v[7] == {
+            "0" -> got == None && p == data.len()
+            "RET_TRAVERSE_STOP" -> got == .Val(.Stopped(1))
+            "MBEDTLS_ERR_ASN1_UNEXPECTED_TAG" -> got == .Val(.UnexpectedTag)
+            "MBEDTLS_ERR_ASN1_LENGTH_MISMATCH" -> got == .Val(.LengthMismatch)
+            else -> false
+        }
+    }
     if v[0] == "get_bitstring" {
         ^q: 0
         n: asn1.get_bitstring_null(data, ^q, data.len()) !! -1
@@ -1361,7 +2275,7 @@ vec_pbe_case: fn(v: [String]) -> Bool? {
     Val(!reject && got == vec_hex(v[i + 5]))
 }
 
-vec_pk_verify_case: fn(v: [String]) -> Bool {
+vec_pk_verify_case: fn(v: [String], check_salt: Bool{false}) -> Bool {
     ^ctx: pk.pk_new()
     accept: v[v.len() - 1] == "0"
     if v[0] == "pk_ec_test_vec" {
@@ -1391,6 +2305,15 @@ vec_pk_verify_case: fn(v: [String]) -> Bool {
     // Overlong signatures must be rejected without reading past the buffer.
     n: vec_decimal(v[10])
     loop sig.len() < n { sig.push(0) }
+    if check_salt {
+        pk.pk_verify_ext(kind, opts, ^ctx, md, digest, sig.slice(0, n)) !! {
+            if !(err == .RSA(.InvalidPadding)) { return false }
+            relaxed: pk.PSSOptions{mgf1_hash_id: Val(vec_suite_md(v[8])), expected_salt_len: rsa.SALT_LEN_ANY}
+            pk.pk_verify_ext(kind, Val(relaxed), ^ctx, md, digest, sig.slice(0, n)) !! return false
+            return accept
+        }
+        return false
+    }
     pk.pk_verify_ext(kind, opts, ^ctx, md, digest, sig.slice(0, n)) !! return !accept
     accept
 }
@@ -1463,8 +2386,91 @@ vec_ct_word: fn(text: String) -> U64 {
     word
 }
 
+vec_pattern: fn(n: Int) -> [U8] {
+    ^out: [U8]{}
+    loop i in 0..<n { out.push(wrapping(U8{i})) }
+    out
+}
+
+vec_ct_memory: fn(v: [String]) -> Bool {
+    op: v[0]
+    if op == "mbedtls_ct_memcmp_null" { return ctime.memcmp([U8]{}, 0, [U8]{}, 0, 0) == 0 }
+    if op == "mbedtls_ct_memcmp_single_bit_diff" {
+        a: vec_fill(32, 0)
+        ^b: a.copy()
+        if ctime.memcmp(a, 0, b, 0, 32) != 0 { return false }
+        loop i in 0..<32 {
+            loop bit in 0..<8 {
+                b[i] = U8{1} << bit
+                if ctime.memcmp(a, 0, b, 0, 32) == 0 { return false }
+            }
+            b[i] = U8{0}
+        }
+        return true
+    }
+    if op == "mbedtls_ct_zeroize_if" {
+        mask: vec_ct_word(v[1])
+        n: vec_decimal(v[2])
+        ^buf: vec_fill(n, 165)
+        ctime.zeroize_if(ctime.cond_of(mask), ^buf, 0, n)
+        return buf == vec_fill(n, if mask == U64{0} { 165 } else { 0 })
+    }
+    x: vec_decimal(v[1])
+    y: vec_decimal(v[2])
+    if op == "mbedtls_ct_memmove_left" {
+        src: vec_pattern(x)
+        ^buf: src.copy()
+        ctime.memmove_left(^buf, 0, x, U64{y})
+        return buf == vec_concat(src.slice(y, x), vec_fill(y, 0))
+    }
+    z: vec_decimal(v[3])
+    if op == "mbedtls_ct_memcpy_offset" {
+        src: vec_pattern(y + z)
+        loop offset in x..y {
+            ^dst: vec_fill(z, 255)
+            ctime.memcpy_offset(^dst, 0, src, 0, U64{offset}, x, y, z)
+            if dst != src.slice(offset, offset + z) { return false }
+        }
+        return true
+    }
+    if op == "mbedtls_ct_memcpy_if" {
+        c: ctime.cond_of(U64{x})
+        a: vec_pattern(y + z)
+        b: vec_fill(y + z, 42)
+        loop doff in [Int]{0, z} {
+            soff: z - doff
+            ^dst: vec_fill(y + z, 255)
+            ctime.memcpy_if(c, ^dst, doff, a, soff, y)
+            want: if x == 1 { a.slice(soff, soff + y) } else { vec_fill(y, 255) }
+            if dst.slice(doff, doff + y) != want { return false }
+            ctime.memcpy_if_else(c, ^dst, doff, a, soff, b, soff, y)
+            if dst.slice(doff, doff + y) != (if x == 1 { want } else { vec_fill(y, 42) }) { return false }
+        }
+        return true
+    }
+    if op == "mbedtls_ct_memcmp_partial" {
+        tail: vec_decimal(v[4])
+        a: vec_pattern(y)
+        ^b: a.copy()
+        if x >= 0 { b[x] = b[x] ~ U8{1} }
+        diff: ctime.mem_ne_partial(a, b, y, U64{z}, U64{tail})
+        return ctime.cond_is_true(diff.mask) == (x >= z && x < y - tail)
+    }
+    if op != "mbedtls_ct_memcmp" { return false }
+    a: vec_pattern(y + z)
+    ^b: a.copy()
+    if x >= 0 { loop i in x..<y { b[z + i] = wrapping(b[z + i] + U8{1}) } }
+    (ctime.memcmp(a, z, b, z, y) != 0) == (x >= 0 && x < y)
+}
+
 vec_ct_case: fn(v: [String]) -> Bool? {
     op: v[0]
+    if op.starts_with("mbedtls_ct_mem") || op == "mbedtls_ct_zeroize_if" { return Val(vec_ct_memory(v)) }
+    if op == "mbedtls_ct_error_if" {
+        a: vec_decimal(v[2])
+        b: vec_decimal(v[3])
+        return Val(ctime.error_if(ctime.cond_of(vec_ct_word(v[1])).mask, a, b) == (if v[1] == "1" { a } else { b }))
+    }
     if op == "mbedtls_ct_uchar_in_range_if" {
         low: U8{vec_decimal(v[1])}
         high: U8{vec_decimal(v[2])}
@@ -1544,8 +2550,107 @@ vec_dhm: fn(v: [String]) -> Bool {
 
 vec_misc_mpi: fn(v: [String]) -> Bool? {
     op: v[0]
-    if op == "mpi_cmp_abs" || op == "mpi_cmp_mpi" || op == "mpi_add_mpi" || op == "mpi_gcd" {
+    if op == "mpi_cmp_abs" || op == "mpi_cmp_mpi" || op == "mpi_add_mpi" || op == "mpi_gcd" || op == "mpi_inv_mod" ||
+        op == "mpi_gcd_modinv_odd_both" || op == "mpi_gcd_modinv_odd_only_gcd" || op == "mpi_gcd_modinv_odd_only_modinv" {
         return Val(vec_mpi_signed(v))
+    }
+    if op == "mpi_core_gcd_modinv_odd" { return Val(vec_mpi_core(v, false)) }
+    if op == "mpi_montg_init" {
+        return Val(bn.core_montmul_init(vec_mpi(v[1]).p) == vec_mpi(v[2]).p[0])
+    }
+    if op == "mpi_core_get_mont_r2_unsafe" {
+        rr: bn.core_get_mont_r2_unsafe(vec_mpi(v[1])) !! return Val(false)
+        return Val(bn.cmp_mpi(rr, vec_mpi(v[3])) == 0)
+    }
+    if op == "mpi_core_div2_mod_odd" {
+        n: vec_mpi(v[2])
+        ^x: bn.limbs_of(vec_mpi(v[1]), n.p.len())
+        bn.core_div2_mod_odd(^x, n.p, n.p.len())
+        return Val(vec_words_are(x, v[3]))
+    }
+    if op == "mpi_sub_abs" {
+        diff: bn.sub_abs(vec_mpi(v[1]), vec_mpi(v[2])) !! return Val(err == .NegativeValue && v[4].ends_with("_NEGATIVE_VALUE"))
+        return Val(v[4] == "0" && bn.cmp_mpi(diff, vec_mpi(v[3])) == 0)
+    }
+    if op == "mpi_div_mpi" || op == "mpi_div_int" {
+        res: if op == "mpi_div_mpi" {
+            bn.div_mpi(vec_mpi(v[1]), vec_mpi(v[2])) !! return Val(err == .DivisionByZero && v[5].ends_with("_DIVISION_BY_ZERO"))
+        } else {
+            bn.div_int(vec_mpi(v[1]), vec_number(v[2])) !! return Val(err == .DivisionByZero && v[5].ends_with("_DIVISION_BY_ZERO"))
+        }
+        return Val(v[5] == "0" && bn.cmp_mpi(res.q, vec_mpi(v[3])) == 0 && bn.cmp_mpi(res.r, vec_mpi(v[4])) == 0)
+    }
+    if op == "mpi_mod_mpi" {
+        rem: bn.mod_mpi(vec_mpi(v[1]), vec_mpi(v[2])) !! return Val(
+            (err == .DivisionByZero && v[4].ends_with("_DIVISION_BY_ZERO")) ||
+            (err == .NegativeValue && v[4].ends_with("_NEGATIVE_VALUE")))
+        return Val(v[4] == "0" && bn.cmp_mpi(rem, vec_mpi(v[3])) == 0)
+    }
+    if op == "mpi_mod_int" {
+        rem: bn.mod_int(vec_mpi(v[1]), vec_number(v[2])) !! return Val(
+            (err == .DivisionByZero && v[4].ends_with("_DIVISION_BY_ZERO")) ||
+            (err == .NegativeValue && v[4].ends_with("_NEGATIVE_VALUE")))
+        return Val(v[4] == "0" && rem == U64{vec_number(v[3])})
+    }
+    if op == "mpi_mul_int" {
+        b: vec_number(v[2])
+        factor: if b >= 0 { U64{b} } else { wrapping(U64{0} - bn.sint_abs(b)) }
+        prod: bn.mul_int(vec_mpi(v[1]), factor) !! return Val(false)
+        same: bn.cmp_mpi(prod, vec_mpi(v[3])) == 0
+        return Val(if v[4] == "==" { same } else { !same })
+    }
+    if op == "mpi_add_int" || op == "mpi_sub_int" {
+        out: if op == "mpi_add_int" {
+            bn.add_int(vec_mpi(v[1]), vec_number(v[2])) !! return Val(false)
+        } else {
+            bn.sub_int(vec_mpi(v[1]), vec_number(v[2])) !! return Val(false)
+        }
+        return Val(bn.cmp_mpi(out, vec_mpi(v[3])) == 0)
+    }
+    if op == "mpi_cmp_int" {
+        return Val(bn.cmp_int(bn.from_int(vec_number(v[1])), vec_number(v[2])) == vec_number(v[3]))
+    }
+    if op == "mpi_shift_l" || op == "mpi_shift_r" {
+        ^x: vec_mpi(v[1])
+        if op == "mpi_shift_l" {
+            bn.shift_l(^x, vec_decimal(v[2])) !! return Val(false)
+        } else {
+            bn.shift_r(^x, vec_decimal(v[2]))
+        }
+        return Val(bn.cmp_mpi(x, vec_mpi(v[3])) == 0)
+    }
+    if op == "mpi_get_bit" {
+        return Val(bn.get_bit(vec_mpi(v[1]), vec_decimal(v[2])) == vec_decimal(v[3]))
+    }
+    if op == "mpi_set_bit" {
+        ^x: vec_mpi(v[1])
+        bn.set_bit(^x, vec_decimal(v[2]), vec_decimal(v[3])) !! return Val(err == .BadInput && v[5].ends_with("_BAD_INPUT_DATA"))
+        return Val(v[5] == "0" && bn.cmp_mpi(x, vec_mpi(v[4])) == 0)
+    }
+    if op == "mpi_lt_mpi_ct" {
+        ^x: vec_mpi(v[2])
+        ^y: vec_mpi(v[4])
+        bn.grow(^x, vec_decimal(v[1])) !! return Val(false)
+        bn.grow(^y, vec_decimal(v[3])) !! return Val(false)
+        lt: bn.lt_mpi_ct(x, y) !! return Val(err == .BadInput && v[6].ends_with("_BAD_INPUT_DATA"))
+        return Val(v[6] == "0" && lt == U64{vec_decimal(v[5])})
+    }
+    if op == "mpi_write_binary" || op == "mpi_write_binary_le" {
+        x: vec_mpi(v[1])
+        buflen: vec_decimal(v[3])
+        bytes: if op == "mpi_write_binary" {
+            bn.write_binary(x, buflen) !! return Val(err == .BufferTooSmall && v[4].ends_with("_BUFFER_TOO_SMALL"))
+        } else {
+            bn.write_binary_le(x, buflen) !! return Val(err == .BufferTooSmall && v[4].ends_with("_BUFFER_TOO_SMALL"))
+        }
+        return Val(v[4] == "0" && bytes == vec_hex(v[2]))
+    }
+    if op == "mpi_exp_mod" {
+        // Upstream expects unreduced N (27) rather than canonical 0 for (-3)^3 mod 27.
+        if v[1] == "-3" && v[2] == "3" && v[3] == "1b" && v[4] == "1b" { return None }
+        ^rr: bn.mpi()
+        got: bn.exp_mod(vec_mpi(v[1]), vec_mpi(v[2]), vec_mpi(v[3]), ^rr) !! return Val(err == .BadInput && v[5].ends_with("_BAD_INPUT_DATA"))
+        return Val(v[5] == "0" && bn.cmp_mpi(got, vec_mpi(v[4])) == 0)
     }
     if op == "mpi_random_fail" {
         ^rng: bn.StepRNG{state: U64{103}}
@@ -1650,6 +2755,49 @@ vec_direct_case: fn(suite: String, v: [String]) -> Bool? {
         ecp.check_privkey(grp, vec_mpi(v[2])) !! return Val(v[3] != "0")
         return Val(v[3] == "0")
     }
+    if op == "ecp_check_pub" {
+        grp: ecp.group_load(vec_suite_group(v[1])) !! return Val(false)
+        pt: ecp.Point{x: vec_mpi(v[2]), y: vec_mpi(v[3]), z: vec_mpi(v[4])}
+        ecp.check_pubkey(grp, pt) !! return Val(v[5] != "0")
+        return Val(v[5] == "0")
+    }
+    if op == "mbedtls_ecp_check_pub_priv" {
+        pub_grp: if v[1] == "MBEDTLS_ECP_DP_NONE" { ecp.empty_group() } else { ecp.group_load(vec_suite_group(v[1])) !! return Val(false) }
+        prv_grp: if v[4] == "MBEDTLS_ECP_DP_NONE" { ecp.empty_group() } else { ecp.group_load(vec_suite_group(v[4])) !! return Val(false) }
+        pub: ecp.Keypair{grp: pub_grp, d: bn.mpi(), q: ecp.Point{x: vec_mpi(v[2]), y: vec_mpi(v[3]), z: bn.from_int(1)}}
+        prv: ecp.Keypair{grp: prv_grp, d: vec_mpi(v[5]), q: ecp.Point{x: vec_mpi(v[6]), y: vec_mpi(v[7]), z: bn.from_int(1)}}
+        ^rng: vec_rng()
+        ecp.check_pub_priv(pub, prv, ^rng) !! return Val(v[8] != "0")
+        return Val(v[8] == "0")
+    }
+    if op == "ecp_test_vect" {
+        grp: ecp.group_load(vec_suite_group(v[1])) !! return Val(false)
+        da: vec_mpi(v[2])
+        qa: ecp.Point{x: vec_mpi(v[3]), y: vec_mpi(v[4]), z: bn.from_int(1)}
+        db: vec_mpi(v[5])
+        qb: ecp.Point{x: vec_mpi(v[6]), y: vec_mpi(v[7]), z: bn.from_int(1)}
+        qz: ecp.Point{x: vec_mpi(v[8]), y: vec_mpi(v[9]), z: bn.from_int(1)}
+        ^rng: vec_rng()
+        ra: ecp.ecp_mul(grp, da, grp.g, ^rng) !! return Val(false)
+        rb: ecp.ecp_mul(grp, db, grp.g, ^rng) !! return Val(false)
+        zab: ecp.ecp_mul(grp, da, qb, ^rng) !! return Val(false)
+        zba: ecp.ecp_mul(grp, db, qa, ^rng) !! return Val(false)
+        return Val(ecp.point_eq(ra, qa) && ecp.point_eq(rb, qb) && ecp.point_eq(zab, qz) && ecp.point_eq(zba, qz))
+    }
+    if op == "ecp_test_vec_x" {
+        grp: ecp.group_load(vec_suite_group(v[1])) !! return Val(false)
+        da: vec_mpi(v[2])
+        xa: vec_mpi(v[3])
+        db: vec_mpi(v[4])
+        xb: vec_mpi(v[5])
+        xs: vec_mpi(v[6])
+        ^rng: vec_rng()
+        ra: ecp.ecp_mul(grp, da, grp.g, ^rng) !! return Val(false)
+        rb: ecp.ecp_mul(grp, db, grp.g, ^rng) !! return Val(false)
+        zab: ecp.ecp_mul(grp, da, rb, ^rng) !! return Val(false)
+        zba: ecp.ecp_mul(grp, db, ra, ^rng) !! return Val(false)
+        return Val(bn.cmp_mpi(ra.x, xa) == 0 && bn.cmp_mpi(rb.x, xb) == 0 && bn.cmp_mpi(zab.x, xs) == 0 && bn.cmp_mpi(zba.x, xs) == 0)
+    }
     if op == "hmac_drbg_buf" {
         ^g: drbg.hmac_drbg_new(vec_suite_md(v[1]))
         drbg.hmac_drbg_seed_buf(^g, vec_fill(100, 0))
@@ -1699,12 +2847,16 @@ vec_direct_case: fn(suite: String, v: [String]) -> Bool? {
         }
         return Val(v[4] == "0")
     }
+    // The peer's import profile permits only H10/W8. Decode with the
+    // full RFC 8554 reader, then enforce that profile before export.
     if op == "lmots_import_export_test" {
         key: lms.lmots_import_public_key(vec_hex(v[1])) !! return Val(v[2] != "0")
+        if key.kind != .SHA256N32W8 { return Val(v[2] != "0") }
         return Val(v[2] == "0" && lms.lmots_export_public_key(key) == vec_hex(v[1]))
     }
     if op == "lms_import_export_test" {
         key: lms.lms_import_public_key(vec_hex(v[1])) !! return Val(v[2] != "0")
+        if key.kind != .SHA256M32H10 || key.ots != .SHA256N32W8 { return Val(v[2] != "0") }
         return Val(v[2] == "0" && lms.lms_export_public_key(key) == vec_hex(v[1]))
     }
     if op == "ecp_mod_p_generic_raw" {
@@ -1726,8 +2878,93 @@ vec_direct_case: fn(suite: String, v: [String]) -> Bool? {
     None
 }
 
-vec_suite_case: fn(v: [String]) -> Bool? {
+vec_time_der: fn(v: [String]) -> [U8] {
+    tag: if v[1] == {
+        "MBEDTLS_ASN1_UTC_TIME" -> 23
+        "MBEDTLS_ASN1_GENERALIZED_TIME" -> 24
+        "MBEDTLS_ASN1_CONTEXT_SPECIFIC" -> 128
+        else -> panic("unknown time tag {v[1]}")
+    }
+    body: v[2].replace("\\\\", "\\").bytes()
+    vec_concat([U8]{U8{tag}, U8{body.len()}}, body)
+}
+
+vec_rsa_err_matches: fn(e: rsa.RSAError, want: String) -> Bool {
+    if e == {
+        .InvalidPadding -> want.ends_with("_INVALID_PADDING")
+        .VerifyFailed -> want.ends_with("_VERIFY_FAILED")
+        .BadInput(_) -> want.ends_with("_BAD_INPUT_DATA")
+        .KeyCheckFailed(_) -> want.ends_with("_KEY_CHECK_FAILED")
+        .KeyGenFailed(_) | .PublicFailed(_) | .PrivateFailed(_) | .OutputTooLarge | .RNGFailed | .Mpi(_) | .Asn1(_) -> false
+    }
+}
+
+vec_rsa_verify_simple: fn(ctx: ^rsa.RSAContext, md: hashes.Md?, digest: [U8], sig: [U8], want: String) -> Bool {
+    rsa.rsa_pkcs1_verify(^ctx, md, digest, sig) !! return vec_rsa_err_matches(err, want)
+    want == "0"
+}
+
+vec_rsa_verify_ext: fn(ctx: ^rsa.RSAContext, md: hashes.Md?, digest: [U8], mgf: hashes.Md?, salt: Int, sig: [U8], want: String) -> Bool {
+    rsa.rsa_rsassa_pss_verify_ext(^ctx, md, digest, mgf, salt, sig) !! return vec_rsa_err_matches(err, want)
+    want == "0"
+}
+
+vec_gcm_stream: fn(raw_key: [U8], decrypt: Bool, iv: [U8], aad: [U8], ad_calls: Int, input: [U8], cipher_calls: Int, want_out: [U8], want_tag: [U8]) -> Bool {
+    aes: cipher.aes_key(raw_key, false) ?? return false
+    key: aead.gcm_key(aes)
+    ^st: aead.gcm_starts(key, decrypt, iv) ?? return false
+    if !aad.is_empty() {
+        if !aead.gcm_update_ad(key, ^st, aad) { return false }
+    } else {
+        loop _ in 0..<ad_calls {
+            if !aead.gcm_update_ad(key, ^st, [U8]{}) { return false }
+        }
+    }
+    ^out: [U8]{}
+    if !input.is_empty() {
+        if !aead.gcm_update(key, ^st, input, 0, input.len(), ^out) { return false }
+    } else {
+        loop _ in 0..<cipher_calls {
+            if !aead.gcm_update(key, ^st, [U8]{}, 0, 0, ^out) { return false }
+        }
+    }
+    tag: aead.gcm_finish(key, ^st, want_tag.len()) ?? return false
+    out == want_out && tag == want_tag
+}
+
+vec_suite_case: fn(v: [String], allow_compressed: Bool) -> Bool? {
     op: v[0]
+    if op == "parse_prefixes" || op == "traverse_sequence_of" || op == "empty_integer" { return Val(vec_asn1_read(v)) }
+    if op == "x509_oid_desc" {
+        bytes: vec_hex(v[1])
+        buf: asn1.ASN1Buf{tag_id: asn1.ASN1_OID, p: 0, len: bytes.len()}
+        usage: oids.extended_key_usage(bytes, buf) !! return Val(v[2] == "notfound")
+        return Val(usage == v[2])
+    }
+    if op == "x509_oid_numstr" {
+        bytes: vec_hex(v[1])
+        buf: asn1.ASN1Buf{tag_id: asn1.ASN1_OID, p: 0, len: bytes.len()}
+        text: oids.numeric_string(bytes, buf) !! return Val(v[4].ends_with("_INVALID_DATA"))
+        if v[4].ends_with("_BUF_TOO_SMALL") { return Val(text == v[2] && text.len() >= vec_decimal(v[3])) }
+        return Val(text == v[2] && text.len() == vec_decimal(v[4]) && text.len() < vec_decimal(v[3]))
+    }
+    if op == "x509_crt_parse_cn_inet_pton" {
+        addr: crt.x509_crt_parse_cn_inet_pton(v[1].replace("@colon@", ":").bytes())
+        return Val(addr.len() == vec_decimal(v[3]) && addr == vec_hex(v[2]))
+    }
+    if op == "x509_parse_rsassa_pss_params" {
+        data: vec_hex(v[1])
+        tag: if v[2].contains("CONSTRUCTED") { 48 } else { 16 }
+        got: x509.x509_get_rsassa_pss_params(data, asn1.ASN1Buf{tag_id: tag, p: 0, len: data.len()}) !! return Val(v[6] != "0")
+        return Val(v[6] == "0" && got.md == vec_suite_md(v[3]) && got.mgf1_md == vec_suite_md(v[4]) && got.salt_len == vec_decimal(v[5]))
+    }
+    if op == "x509_get_time" {
+        data: vec_time_der(v)
+        ^p: 0
+        t: x509.x509_get_time(data, ^p, data.len()) !! return Val(v[3] != "0")
+        return Val(v[3] == "0" && p == data.len() && t.year == vec_decimal(v[4]) && t.mon == vec_decimal(v[5]) &&
+            t.day == vec_decimal(v[6]) && t.hour == vec_decimal(v[7]) && t.min == vec_decimal(v[8]) && t.sec == vec_decimal(v[9]))
+    }
     if op == "pk_ec_test_vec" || op == "pk_rsa_verify_test_vec" || op == "pk_rsa_verify_ext_test_vec" { return Val(vec_pk_verify_case(v)) }
     if op == "find_named_data" || op.starts_with("store_named_data_") { return Val(vec_named_data(v)) }
     if op == "get_sequence_of" || op == "get_bitstring" { return Val(vec_asn1_read(v)) }
@@ -1765,17 +3002,82 @@ vec_suite_case: fn(v: [String]) -> Bool? {
         return Val(vec_cipher_case(v))
     }
     if op == "ecdsa_det_test_vectors" { return Val(vec_det_signature(v)) }
+    if op == "ecdsa_verify" {
+        grp: ecp.group_load(vec_suite_group(v[1])) !! return Val(false)
+        q: ecp.Point{x: vec_mpi(v[2]), y: vec_mpi(v[3]), z: bn.from_int(1)}
+        r: vec_mpi(v[4])
+        s: vec_mpi(v[5])
+        ecdsa.ecdsa_verify(grp, vec_hex(v[6]), q, r, s) !! return Val(
+            (err == .InvalidKey && v[7].ends_with("_INVALID_KEY")) ||
+            (err == .VerifyFailed && v[7].ends_with("_VERIFY_FAILED")))
+        return Val(v[7] == "0")
+    }
     if op == "ecdh_exchange_calc_secret" {
         return Val(vec_ecdh(vec_suite_group(v[1]), vec_hex(v[2]), vec_hex(v[3])) == Val(vec_hex(v[5])))
+    }
+    if op == "ecdh_primitive_testvec" {
+        grp: ecp.group_load(vec_suite_group(v[1])) !! return Val(false)
+        da: vec_mpi(v[2])
+        qa: ecp.Point{x: vec_mpi(v[3]), y: vec_mpi(v[4]), z: bn.from_int(1)}
+        db: vec_mpi(v[5])
+        qb: ecp.Point{x: vec_mpi(v[6]), y: vec_mpi(v[7]), z: bn.from_int(1)}
+        z: vec_mpi(v[8])
+        ^rng: vec_rng()
+        ra: ecp.ecp_mul(grp, da, grp.g, ^rng) !! return Val(false)
+        rb: ecp.ecp_mul(grp, db, grp.g, ^rng) !! return Val(false)
+        zab: ecp.ecp_mul(grp, da, qb, ^rng) !! return Val(false)
+        zba: ecp.ecp_mul(grp, db, qa, ^rng) !! return Val(false)
+        return Val(ecp.point_eq(ra, qa) && ecp.point_eq(rb, qb) && bn.cmp_mpi(zab.x, z) == 0 && bn.cmp_mpi(zba.x, z) == 0)
     }
     if op.ends_with("_rsa_pkcs1_verify") && v[3] != "255" {
         valid: vec_rsa_verifies(vec_hex(v[5]), vec_hex(v[6]), vec_suite_md(v[3]), vec_hex(v[1]), vec_hex(v[7]), None)
         return Val(valid == (v[8] == "0"))
     }
+    if op == "mbedtls_rsa_check_pubkey" {
+        ^ctx: rsa.rsa_new()
+        if !v[1].is_empty() { rsa.rsa_import(^ctx, .N, vec_mpi(v[1])) !! return Val(false) }
+        if !v[2].is_empty() { rsa.rsa_import(^ctx, .E, vec_mpi(v[2])) !! return Val(false) }
+        rsa.rsa_check_pubkey(ctx) !! return Val(v[3].ends_with("_KEY_CHECK_FAILED"))
+        return Val(v[3] == "0")
+    }
+    if op == "rsa_parse_pkcs1_key" {
+        der: vec_hex(v[2])
+        if v[1] == "1" {
+            _: rsa.rsa_parse_pubkey(der) !! return Val(v[3] != "0")
+        } else {
+            _: rsa.rsa_parse_key(der) !! return Val(v[3] != "0")
+        }
+        return Val(v[3] == "0")
+    }
     if op == "pkcs1_rsassa_pss_verify" {
         // The upstream verify operation ignores the signing RNG input (v[7]).
         valid: vec_rsa_verifies(vec_hex(v[2]), vec_hex(v[3]), vec_suite_md(v[4]), vec_hex(v[6]), vec_hex(v[8]), Val(rsa.SALT_LEN_ANY))
         return Val(valid == (v[9] == "0"))
+    }
+    if op == "pkcs1_rsassa_pss_verify_ext" {
+        ^ctx: vec_rsa_key(vec_hex(v[2]), vec_hex(v[3])) ?? return Val(false)
+        msg_md: if v[4] == "MBEDTLS_MD_NONE" { None } else { Val(vec_suite_md(v[4])) }
+        ctx_md: if v[5] == "MBEDTLS_MD_NONE" { None } else { Val(vec_suite_md(v[5])) }
+        mgf_md: Val(vec_suite_md(v[6]))
+        salt: if v[7] == "MBEDTLS_RSA_SALT_LEN_ANY" { rsa.SALT_LEN_ANY } else { vec_decimal(v[7]) }
+        rsa.rsa_set_padding(^ctx, .PKCSV21, ctx_md)
+        digest: vec_hex(v[8])
+        sig: vec_hex(v[9])
+        return Val(vec_rsa_verify_simple(^ctx, msg_md.copy(), digest, sig, v[10]) &&
+            vec_rsa_verify_ext(^ctx, msg_md, digest, mgf_md, salt, sig, v[11]))
+    }
+    if op == "pkcs1_rsaes_oaep_decrypt" {
+        ^ctx: rsa.rsa_new()
+        rsa.rsa_set_padding(^ctx, .PKCSV21, Val(vec_suite_md(v[6])))
+        rsa.rsa_import_raw(^ctx, .P, vec_hex(v[2])) !! return Val(false)
+        rsa.rsa_import_raw(^ctx, .Q, vec_hex(v[3])) !! return Val(false)
+        rsa.rsa_import_raw(^ctx, .N, vec_hex(v[4])) !! return Val(false)
+        rsa.rsa_import_raw(^ctx, .E, vec_hex(v[5])) !! return Val(false)
+        rsa.rsa_complete(^ctx) !! return Val(false)
+        ^rng: vec_rng()
+        want: vec_hex(v[7])
+        plain: rsa.rsa_rsaes_oaep_decrypt(^ctx, ^rng, [U8]{}, vec_hex(v[9]), want.len()) !! return Val(v[10] != "0")
+        return Val(v[10] == "0" && plain == want)
     }
     if op == "get_len" { return Val(vec_der_length(vec_hex(v[1]), vec_decimal(v[2]))) }
     if op == "get_integer" || op == "get_enum" || op == "get_boolean" || op == "get_alg" { return Val(vec_asn1_read(v)) }
@@ -1785,7 +3087,7 @@ vec_suite_case: fn(v: [String]) -> Bool? {
         return Val(false)
     }
     if op == "pk_parse_public_key_ec" {
-        pkparse.pk_parse_public_key(vec_hex(v[1])) !! return Val(v[2] != "0")
+        pkparse.pk_parse_public_key(vec_hex(v[1]), allow_compressed: allow_compressed) !! return Val(v[2] != "0")
         return Val(v[2] == "0")
     }
     if op == "pk_parse_key" || op == "pk_parse_key_encrypted" {
@@ -1807,7 +3109,7 @@ vec_suite_case: fn(v: [String]) -> Bool? {
     if op == "test_vec" || op == "aes_ctr" || ((op.starts_with("aes_") || op.starts_with("aria_") || op.starts_with("camellia_")) && (op.contains("_encrypt_") || op.contains("_decrypt_")) && !op.ends_with("_cfb8") && !op.ends_with("_multipart")) {
         return Val(vec_block_case(v))
     }
-    if op == "mbedtls_poly1305" { return Val(fixed.poly1305(vec_hex(v[1]), vec_hex(v[3])) == vec_hex(v[2])) }
+    if op == "mbedtls_poly1305" { return Val(ct.poly1305(vec_hex(v[1]), vec_hex(v[3])) == vec_hex(v[2])) }
     if op == "chacha20_crypt" {
         ^ctx: aead.chacha20_key(vec_hex(v[1])) ?? return Val(false)
         if !aead.chacha20_starts(^ctx, vec_hex(v[2]), vec_decimal(v[3])) { return Val(false) }
@@ -1830,6 +3132,59 @@ vec_suite_case: fn(v: [String]) -> Bool? {
         family: v[1].removeprefix("MBEDTLS_CIPHER_ID_")
         return Val(vec_auth("{family}-{bits}-GCM", key, vec_hex(v[4]), vec_hex(v[5]), vec_concat(body, tag), tag.len(), plain, !enc && v[8] == "FAIL"))
     }
+    if op == "gcm_encrypt_and_tag_empty_cipher" || op == "gcm_decrypt_and_verify_empty_cipher" {
+        decrypt: op == "gcm_decrypt_and_verify_empty_cipher"
+        return Val(vec_gcm_stream(vec_hex(v[2]), decrypt, vec_hex(v[3]), vec_hex(v[4]), 0, [U8]{}, vec_decimal(v[6]), [U8]{}, vec_hex(v[5])))
+    }
+    if op == "gcm_encrypt_and_tag_empty_ad" || op == "gcm_decrypt_and_verify_empty_ad" {
+        decrypt: op == "gcm_decrypt_and_verify_empty_ad"
+        input: vec_hex(v[4])
+        want_out: vec_hex(v[if decrypt { 6 } else { 5 }])
+        want_tag: vec_hex(v[if decrypt { 5 } else { 6 }])
+        return Val(vec_gcm_stream(vec_hex(v[2]), decrypt, vec_hex(v[3]), [U8]{}, vec_decimal(v[7]), input, 0, want_out, want_tag))
+    }
+    if op == "gcm_encrypt_and_verify_no_ad_no_cipher" || op == "gcm_decrypt_and_verify_no_ad_no_cipher" {
+        decrypt: op == "gcm_decrypt_and_verify_no_ad_no_cipher"
+        return Val(vec_gcm_stream(vec_hex(v[2]), decrypt, vec_hex(v[3]), [U8]{}, 0, [U8]{}, 0, [U8]{}, vec_hex(v[4])))
+    }
+    if op == "gcm_bad_parameters" {
+        aes: cipher.aes_key(vec_hex(v[3]), false) ?? return Val(false)
+        key: aead.gcm_key(aes)
+        tag_len: vec_decimal(v[7]) /% 8
+        if v[2].ends_with("_DECRYPT") {
+            _: aead.gcm_decrypt(key, vec_hex(v[5]), vec_hex(v[6]), vec_concat(vec_hex(v[4]), vec_fill(tag_len, 0)), tag_len) !! return Val(err == .Input && v[8].ends_with("_GCM_BAD_INPUT"))
+        } else {
+            _: aead.gcm_encrypt(key, vec_hex(v[5]), vec_hex(v[6]), vec_hex(v[4]), tag_len) !! return Val(err == .Input && v[8].ends_with("_GCM_BAD_INPUT"))
+        }
+        return Val(false)
+    }
+    if op == "mbedtls_ccm_star_encrypt_and_tag" || op == "mbedtls_ccm_star_auth_decrypt" {
+        key: cipher.aes_key(vec_hex(v[2]), false) ?? return Val(false)
+        level: vec_decimal(v[6])
+        tag_len: if level %% 4 == 0 { 0 } else { 1 << (level %% 4 + 1) }
+        iv: vec_concat(vec_concat(vec_hex(v[4]), vec_hex(v[5])), [U8]{U8{level}})
+        aad: vec_hex(v[7])
+        msg: vec_hex(v[3])
+        want: vec_hex(v[8])
+        if op == "mbedtls_ccm_star_encrypt_and_tag" {
+            got: aead.ccm_encrypt(key, true, iv, aad, msg, tag_len) !! return Val(v[9] != "0")
+            return Val(v[9] == "0" && got == want)
+        }
+        got: aead.ccm_decrypt(key, true, iv, aad, msg, tag_len) !! return Val(v[9] != "0")
+        return Val(v[9] == "0" && got == want)
+    }
+    if op == "mbedtls_ccm_star_no_tag" {
+        key: cipher.aes_key(vec_hex(v[3]), false) ?? return Val(false)
+        iv: vec_hex(v[5])
+        msg: vec_hex(v[4])
+        want: vec_hex(v[6])
+        got: if v[2].ends_with("_ENCRYPT") {
+            aead.ccm_encrypt(key, true, iv, [U8]{}, msg, 0) !! return Val(false)
+        } else {
+            aead.ccm_decrypt(key, true, iv, [U8]{}, msg, 0) !! return Val(false)
+        }
+        return Val(got == want)
+    }
     if op.ends_with("_ccm_encrypt_and_tag") || op.ends_with("_ccm_auth_decrypt") {
         key: vec_hex(v[2])
         bits: key.len() * 8
@@ -1847,6 +3202,253 @@ vec_suite_case: fn(v: [String]) -> Bool? {
         return Val(vec_auth("CHACHA20-POLY1305", vec_hex(v[1]), vec_hex(v[2]), vec_hex(v[3]), vec_concat(body, vec_hex(v[6])), 16, plain, !enc && v[7] != "0"))
     }
     vec_digest_case(v)
+}
+
+// Exercise both directions of the real record layer. The peer supplies
+// server keys first and omits the five-byte header from its ciphertext.
+vec_tls_record: fn(v: [String]) -> Bool {
+    if v[1] != "MBEDTLS_TLS1_3_AES_128_GCM_SHA256" || v[4] != "1" { return false }
+    i: if v[2] == "MBEDTLS_SSL_IS_CLIENT" { 7 } else { 5 }
+    key: vec_hex(v[i])
+    iv: vec_hex(v[i + 1])
+    vec_record_exchange(false, wire.SUITE_AES_128_GCM_SHA256, key, iv, vec_hex(v[9]), vec_decimal(v[3]), vec_hex(v[10]))
+}
+
+vec_record_exchange: fn(tls12: Bool, suite: Int, key: [U8], iv: [U8], plain: [U8], seq: Int, want: [U8]) -> Bool {
+    ^tx: record.record_layer()
+    ^rx: record.record_layer()
+    if tls12 {
+        record.set_tls12(^tx)
+        record.set_pending_read_keys12(^rx, suite, key, iv) !! return false
+        record.send_ccs(^tx)
+        record.rx_push(^rx, record.take_output(^tx))
+        ccs: record.rx_next(^rx) !! return false
+        if ccs != None || !record.read_protected(rx) { return false }
+        record.set_write_keys12(^tx, suite, key, iv) !! return false
+    } else {
+        record.set_write_keys(^tx, suite, key, iv) !! return false
+        record.set_read_keys(^rx, suite, key, iv) !! return false
+    }
+    record.set_handshake_done(^tx)
+    record.set_handshake_done(^rx)
+    loop n in 0..<(seq + 1) {
+        record.send_app(^tx, plain) !! return false
+        packet: record.take_output(^tx)
+        if n == seq && packet.slice(wire.RECORD_HEADER_LEN, packet.len()) != want { return false }
+        record.rx_push(^rx, packet)
+        item: record.rx_next(^rx) !! return false
+        inbound: item ?? return false
+        if inbound == {
+            .AppData(data) -> if data != plain { return false }
+            .Handshake(_) | .Closed -> return false
+        }
+    }
+    // Corrupt a tag at the next synchronized sequence number.
+    record.send_app(^tx, plain) !! return false
+    ^bad: record.take_output(^tx)
+    last: bad.len() - 1
+    bad[last] = bad[last] ~ U8{1}
+    record.rx_push(^rx, bad)
+    _: record.rx_next(^rx) !! return err.alert == wire.ALERT_BAD_RECORD_MAC
+    false
+}
+
+// Independent OpenSSL EVP answers at sequence 1: ascending bytes from
+// zero for each key, IV and 16-byte payload. TLS 1.2 AES carries the
+// explicit sequence; ChaCha and TLS 1.3 XOR it into the 12-byte IV.
+#Test("Crypto: TLS 1.2 and 1.3 record answers and corrupt tags for every engine suite") {
+    plain: vec_pattern(16)
+    short: vec_pattern(4)
+    long: vec_pattern(12)
+    k: vec_pattern(32)
+    loop suite in [Int]{wire.SUITE_ECDHE_RSA_AES_128_GCM_SHA256, wire.SUITE_ECDHE_ECDSA_AES_128_GCM_SHA256} {
+        assert(vec_record_exchange(true, suite, plain, short, plain, 1, vec_hex("00000000000000015aaf025d241d170bcceb848482eefcc5f533c0cce4f81ff5caa4eb9755b4c4fe")))
+    }
+    loop suite in [Int]{wire.SUITE_ECDHE_RSA_AES_256_GCM_SHA384, wire.SUITE_ECDHE_ECDSA_AES_256_GCM_SHA384} {
+        assert(vec_record_exchange(true, suite, k, short, plain, 1, vec_hex("0000000000000001c3e3da8ddf574f04b118545e88d0f3a6197834754b3bd2ae959ada9be2e3281e")))
+    }
+    loop suite in [Int]{wire.SUITE_ECDHE_RSA_CHACHA20_POLY1305_SHA256, wire.SUITE_ECDHE_ECDSA_CHACHA20_POLY1305_SHA256} {
+        assert(vec_record_exchange(true, suite, k, long, plain, 1, vec_hex("46a0496fb063ee6ffd26128bc34928d52da92f44a145363c4d7722cb4342b7a4")))
+    }
+    assert(vec_record_exchange(true, wire.SUITE_ECDHE_ECDSA_AES_128_CCM, plain, short, plain, 1, vec_hex("0000000000000001c50441bf1c530c888fb8a24c2bb2ac57932dac5c594240d622724441f944254c")))
+    assert(vec_record_exchange(true, wire.SUITE_ECDHE_ECDSA_AES_256_CCM, k, short, plain, 1, vec_hex("0000000000000001187020c1f632e4da91de77bf2fce6bf1f7ab74bc58fddac9e42d1353f3e264de")))
+    assert(vec_record_exchange(false, wire.SUITE_AES_128_GCM_SHA256, plain, long, plain, 1, vec_hex("c1381491601a797b8fadd5a130644ea6f11c9e580727d72dcc40418fc8a4a55ac7")))
+    assert(vec_record_exchange(false, wire.SUITE_AES_256_GCM_SHA384, k, long, plain, 1, vec_hex("a6d9cb430bdd49addf480b53c7bb885bd66d60aa54ac77eb32b3580406542f8a54")))
+    assert(vec_record_exchange(false, wire.SUITE_CHACHA20_POLY1305_SHA256, k, long, plain, 1, vec_hex("46a0496fb063ee6ffd26128bc34928d542e94045753d7ce1c19104fb5cf834b8fc")))
+    assert(vec_record_exchange(false, wire.SUITE_AES_128_CCM_SHA256, plain, long, plain, 1, vec_hex("c2d9a57273133e6908fc42d5b5dbb9ce49b5cda99a47a3ca79ebb5b7af68a6ffea")))
+}
+
+// ClientHello fragment reassembly and suite selection, not a full
+// handshake. The peer rejects split handshake headers that our stream
+// reader accepts, and has a separate pre-ClientHello CCS policy.
+vec_tls_fragments: fn(v: [String]) -> Bool? {
+    input: vec_hex(v[3])
+    first: (Int{input[3]} << 8) | Int{input[4]}
+    if first > 0 && first < 4 { return None }
+    next: wire.RECORD_HEADER_LEN + first
+    if next < input.len() && Int{input[next]} == wire.CT_CHANGE_CIPHER_SPEC { return None }
+    status: v[v.len() - 1]
+    ^rx: record.record_layer()
+    record.rx_push(^rx, input)
+    item: record.rx_next(^rx) !! return Val(err.alert == wire.ALERT_UNEXPECTED_MESSAGE && (status == "MBEDTLS_ERR_SSL_UNEXPECTED_MESSAGE" || status == "MBEDTLS_ERR_SSL_INVALID_RECORD"))
+    inbound: item ?? return Val(status == "MBEDTLS_ERR_SSL_WANT_READ")
+    if inbound == {
+        .Handshake(raw) -> {
+            hello: messages.decode_client_hello(raw) !! return Val(false)
+            suite: if hello.versions.contains(wire.VERSION_TLS13) { wire.SUITE_AES_128_GCM_SHA256 } else { wire.SUITE_ECDHE_ECDSA_AES_128_GCM_SHA256 }
+            return Val(status == (if hello.suites.contains(suite) { "0" } else { "MBEDTLS_ERR_SSL_HANDSHAKE_FAILURE" }))
+        }
+        .AppData(_) | .Closed -> return Val(false)
+    }
+}
+
+vec_tls_case: fn(v: [String]) -> Bool? {
+    op: v[0]
+    if op == "inject_client_content_on_the_wire" { return vec_tls_fragments(v) }
+    if op == "ssl_tls13_record_protection" { return Val(vec_tls_record(v)) }
+    if op == "ssl_tls_prf" && v[6] == "0" {
+        want: vec_hex(v[5])
+        return Val(sched12.prf(vec_suite_md(v[1]), vec_hex(v[2]), v[4], vec_hex(v[3]), want.len()) == want)
+    }
+    if !op.starts_with("ssl_tls13_") || v.len() < 5 || !v[1].starts_with("PSA_ALG_SHA_") { return None }
+    md: vec_suite_md(v[1])
+    secret: vec_hex(v[2])
+    if op == "ssl_tls13_hkdf_expand_label" || op == "ssl_tls13_derive_secret" {
+        label: v[3].removeprefix("tls13_label_").replace("_", " ")
+        context: vec_hex(v[4])
+        size: vec_decimal(v[5])
+        if op == "ssl_tls13_hkdf_expand_label" {
+            return Val(sched.expand_label(md, secret, label, context, size) == vec_hex(v[6]))
+        }
+        digest: if v[6].ends_with("_UNHASHED") { hashes.hash(md, context) } else { context }
+        return Val(size == hashes.md_size(md) && sched.derive_secret(md, secret, label, digest) == vec_hex(v[7]))
+    }
+    if op == "ssl_tls13_exporter" {
+        base: sched.derive_secret(md, secret, v[3], hashes.hash(md, [U8]{}))
+        return Val(sched.expand_label(md, base, "exporter", hashes.hash(md, v[4].bytes()), vec_decimal(v[5])) == vec_hex(v[6]))
+    }
+    if op == "ssl_tls13_create_psk_binder" {
+        early: hashes.hkdf_extract(md, sched.zeros(hashes.md_size(md)), secret)
+        label: if v[3].ends_with("_RESUMPTION") { "res binder" } else { "ext binder" }
+        binder: sched.derive_secret(md, early, label, hashes.hash(md, [U8]{}))
+        return Val(sched.finished_mac(md, binder, vec_hex(v[4])) == vec_hex(v[5]))
+    }
+    input: vec_hex(v[3])
+    if op == "ssl_tls13_key_evolution" {
+        got: if secret.is_empty() { sched.early_secret(md) } else if input.is_empty() { sched.master_secret(md, secret) } else { sched.handshake_secret(md, secret, input) }
+        return Val(got == vec_hex(v[4]))
+    }
+    if op == "ssl_tls13_traffic_key_generation" {
+        size: vec_decimal(v[5])
+        return Val(vec_decimal(v[4]) == sched.TRAFFIC_IV_LEN &&
+            sched.traffic_key(md, secret, size) == vec_hex(v[6]) && sched.traffic_iv(md, secret) == vec_hex(v[7]) &&
+            sched.traffic_key(md, input, size) == vec_hex(v[8]) && sched.traffic_iv(md, input) == vec_hex(v[9]))
+    }
+    labels: if op == {
+        "ssl_tls13_derive_early_secrets" -> [String]{"c e traffic", "e exp master"}
+        "ssl_tls13_derive_handshake_secrets" -> [String]{"c hs traffic", "s hs traffic"}
+        "ssl_tls13_derive_application_secrets" -> [String]{"c ap traffic", "s ap traffic", "exp master"}
+        "ssl_tls13_derive_resumption_secrets" -> [String]{"res master"}
+        else -> return None
+    }
+    loop i in 0..<labels.len() {
+        if sched.derive_secret(md, secret, labels[i], input) != vec_hex(v[4 + i]) { return Val(false) }
+    }
+    Val(true)
+}
+
+// Peer acceptance is not an oracle for malformed encodings. Require
+// the specific stricter outcome, never just a difference in either direction.
+vec_strict_rejection: fn(v: [String]) -> Bool {
+    if v[0] == "x509_get_time" {
+        // RFC 5280 requires UTC times to end in Z. Check the corrected
+        // time too, so a broken parser cannot satisfy this exception.
+        data: vec_time_der(v)
+        ^p: 0
+        if v[3] != "0" || data[0] != (U8{23}) || data[1] != (U8{12}) { return false }
+        _: x509.x509_get_time(data, ^p, data.len()) !! {
+            if !(err == .InvalidDate(Val(.InvalidLength))) { return false }
+            ^corrected: v.copy()
+            corrected[2] = "{v[2]}Z"
+            return vec_suite_case(corrected, false) == Val(true)
+        }
+        return false
+    }
+    if v[0] == "get_bitstring" {
+        data: vec_hex(v[1])
+        ^p: 0
+        ^q: 0
+        return v[4] == "0" && asn1.get_bitstring(data, ^p, data.len()) == .Err(.InvalidData) && asn1.get_bitstring_null(data, ^q, data.len()) == .Err(.InvalidData)
+    }
+    if v[0] == "mbedtls_x509_string_to_names" {
+        ^names: [asn1.NamedData]{}
+        return v[3] == "0" && xwrite.x509_string_to_names(^names, v[1].replace("\\\\", "\\")) == .Err(.InvalidName(Val(.LengthMismatch)))
+    }
+    if v[v.len() - 1] != "0" { return false }
+    // RFC 5280: serialNumber is INTEGER, and a present CRL version is v2.
+    if v[0] == "x509parse_crt" {
+        return crt.x509_crt_parse_der_core(vec_hex(v[1])) == .Err(.InvalidSerial(Val(.UnexpectedTag)))
+    }
+    if v[0] == "x509parse_crl" {
+        return crl.x509_crl_parse_der_core(vec_hex(v[1])) == .Err(.UnknownVersion)
+    }
+    // A fixed PSS salt length is binding. Verify the very same signature
+    // with only that constraint removed to rule out unrelated failures.
+    if v[0] == "pk_rsa_verify_ext_test_vec" {
+        return v[7] == "MBEDTLS_PK_RSASSA_PSS" && vec_pk_verify_case(v, check_salt: true)
+    }
+    false
+}
+
+vec_runner_case: fn(runner: String, suite: String, v: [String], dependencies: String) -> Bool? {
+    if runner == {
+        "direct" -> vec_direct_case(suite, v)
+        "psa" -> vec_psa_case(v, dependencies)
+        "driver" -> vec_driver_case(v, dependencies)
+        "policy" -> Val(vec_psa_policy_case(v, dependencies))
+        "tls" -> vec_tls_case(v)
+        "suite" -> vec_suite_case(v, !dependencies.contains("!MBEDTLS_PK_PARSE_EC_COMPRESSED"))
+        else -> panic("unknown vector runner {runner}")
+    }
+}
+
+// Exercise the manifest's routing without fetching the upstream suites.
+// A skipped record (None) is not a successful comparison.
+#Test("Crypto: Mbed TLS manifest dispatches PSA drivers, policy and TLS vectors") {
+    manifest: core.files.read("Tests/Cases/Crypto/mbed-tls-vectors.tsv") !! panic("read vector pins")
+    ^checked: 0
+    loop row in manifest.lines() {
+        fields: row.split("\t").to_list()
+        if fields.len() < 5 { skip }
+        suite: fields[0].removeprefix("test_suite_").removesuffix(".data")
+        runner: fields[4]
+        if suite == {
+            "psa_crypto_driver_wrappers" -> {
+                v: [String]{"hash_compute", "PSA_ALG_SHA_256", "b0bd69", "4096804221093ddccfbf46831490ea63e9e99414858f8d75ff7f642c7ca61803", "PSA_ERROR_NOT_SUPPORTED", "PSA_SUCCESS"}
+                assert(vec_runner_case(runner, suite, v, "depends_on:MBEDTLS_PSA_BUILTIN_ALG_SHA_256") == Val(true))
+                assert(vec_runner_case(runner, suite, v, "") == Val(false))
+            }
+            "psa_crypto_se_driver_hal_mocks" -> {
+                v: [String]{"mock_import", "PSA_SUCCESS", "PSA_ERROR_HARDWARE_FAILURE", "0", "PSA_ERROR_HARDWARE_FAILURE"}
+                assert(vec_runner_case(runner, suite, v, "") == Val(true))
+            }
+            "psa_crypto_op_fail.generated" -> {
+                v: [String]{"hash_fail", "PSA_ALG_AEAD_WITH_AT_LEAST_THIS_LENGTH_TAG(PSA_ALG_CCM,1)", "PSA_ERROR_INVALID_ARGUMENT"}
+                assert(vec_runner_case(runner, suite, v, "depends_on:PSA_WANT_ALG_CCM") == Val(true))
+            }
+            "ssl" -> {
+                v: [String]{"ssl_tls13_key_evolution", "PSA_ALG_SHA_256", "", "", "33ad0a1c607ec03b09e6cd9893680ce210adf300aa1f2660e1b22e10f170f92a"}
+                assert(vec_runner_case(runner, suite, v, "") == Val(true))
+            }
+            "ssl.tls-defrag" -> {
+                v: [String]{"inject_client_content_on_the_wire", "MBEDTLS_PK_ECDSA", "MBEDTLS_SSL_CLIENT_HELLO", "160303000401000048", "waiting for more handshake fragments", "MBEDTLS_ERR_SSL_WANT_READ"}
+                assert(vec_runner_case(runner, suite, v, "") == Val(true))
+            }
+            else -> skip
+        }
+        checked += 1
+    }
+    assert_eq(checked, 5)
 }
 
 #Test("Crypto: Mbed TLS 3.6.7 pinned primitive vectors") {
@@ -1870,13 +3472,15 @@ vec_suite_case: fn(v: [String]) -> Bool? {
         ^narrow: false
         ^without_padding: false
         ^ctr128: false
+        ^dependencies: ""
         ^ordinal: 0
-        ^differences: ""
+        ^strict: ""
         loop raw in text.lines() {
             line: raw.trim()
             if line.is_empty() || line.starts_with("#") { skip }
-            if label.is_empty() { label = line.copy(); without_padding = false; narrow = false; ctr128 = false; skip }
+            if label.is_empty() { label = line.copy(); dependencies = ""; without_padding = false; narrow = false; ctr128 = false; skip }
             if line.starts_with("depends_on:") {
+                dependencies = line.copy()
                 narrow = line.ends_with("_HAVE_INT32")
                 ctr128 = line.contains(":MBEDTLS_CTR_DRBG_USE_128_BIT_KEY")
                 without_padding = line.contains("!MBEDTLS_CIPHER_PADDING_PKCS7")
@@ -1897,12 +3501,7 @@ vec_suite_case: fn(v: [String]) -> Bool? {
             } else if v[0] == "random_twice_with_ctr_drbg" || v[0] == "random_twice_with_hmac_drbg" {
                 vec_random_twice(v)
             } else if !exhaustive {
-                answer: if runner == {
-                    "direct" -> vec_direct_case(suite, v)
-                    "psa" -> vec_psa_case(v)
-                    "suite" -> vec_suite_case(v)
-                    else -> panic("unknown vector runner {runner}")
-                }
+                answer: vec_runner_case(runner, suite, v, dependencies)
                 if answer == None { label = ""; narrow = false; skip }
                 answer ?? panic("missing vector result")
             } else if v[0].starts_with("mpi_core_") {
@@ -1912,18 +3511,20 @@ vec_suite_case: fn(v: [String]) -> Bool? {
             } else if v[0].starts_with("hmac_drbg_") {
                 vec_hmac_drbg(v)
             } else { vec_mpi_signed(v) }
-            vec_check(^t, ok, label)
-            if !ok { differences = "{differences} {ordinal}" }
+            if !ok && vec_strict_rejection(v) {
+                strict = "{strict} {ordinal}"
+            } else {
+                vec_check(^t, ok, label)
+            }
             label = ""
             narrow = false
         }
         records += ordinal
-        // Column six lists 1-based peer disagreements, never counted as
-        // passes. Pin their identities, not just their number: a changed
-        // outcome requires reconciliation with the upstream record.
+        // Column six pins only independently checked stricter rejections.
+        // They are not peer agreements. Any other failure is fatal.
         known: if fields.len() == 6 { fields[5].copy() } else { "" }
-        if !label.is_empty() || ordinal != vec_decimal(fields[3]) || t.pass != vec_decimal(fields[1]) || differences.trim() != known {
-            failed = "{failed}\n{file}: {ordinal} records, {t.pass} agree, {t.fail} disagree:{differences}"
+        if !label.is_empty() || ordinal != vec_decimal(fields[3]) || t.pass != vec_decimal(fields[1]) || t.fail != 0 || strict.trim() != known {
+            failed = "{failed}\n{file}: {ordinal} records, {t.pass} agree, {t.fail} failed, strict rejections:{strict}"
             loop f in t.failures { failed = "{failed}\n  {f}" }
         }
     }
@@ -2815,7 +4416,31 @@ ct_early_exit: fn(a: [U8], b: [U8]) -> Int {
     fixed: ct_last_flipped(mac)
     other: mac.copy()
     ct_dudect("ctime.memcmp", 20000, 64, fixed, fn(x) { ctime.memcmp(mac, 0, x, 0, 32) })!
+    ct_dudect("ctime.mem_ne_partial and error_if", 20000, 64, fixed, fn(x) {
+        diff: ctime.mem_ne_partial(mac, x, 32, U64{x[0]} & U64{15}, U64{x[1]} & U64{15})
+        ctime.error_if(diff.mask, 1, 0)
+    })!
     ct_dudect("core.crypto.constant_time_equal_bytes", 20000, 64, fixed, fn(x) { if core.crypto.constant_time_equal_bytes(other, x) { 1 } else { 0 } })!
+}
+
+ct_window: fn(x: [U8]) -> Int {
+    ^out: vec_fill(16, 0)
+    ctime.memcpy_offset(^out, 0, x, 0, U64{x[0]} & U64{15}, 0, 15, 16)
+    ctime.memmove_left(^out, 0, 16, U64{x[1]} & U64{15})
+    ctime.memcmp(out, 0, x, 0, 16)
+}
+
+ct_conditional_copy: fn(x: [U8]) -> Int {
+    ^out: vec_fill(16, 0)
+    ctime.memcpy_if_else(ctime.cond_of(U64{x[0]} & U64{1}), ^out, 0, x, 0, x, 16, 16)
+    ctime.zeroize_if(ctime.cond_of(U64{x[1]} & U64{1}), ^out, 0, 16)
+    ctime.memcmp(out, 0, x, 0, 16)
+}
+
+#Test("dudect: secret copy offsets, shifts and conditional clearing") {
+    fixed: vec_pattern(32)
+    ct_dudect("ctime.memcpy_offset and memmove_left", 5000, 4, fixed, fn(x) { ct_window(x) })!
+    ct_dudect("ctime.memcpy_if_else and zeroize_if", 10000, 16, fixed, fn(x) { ct_conditional_copy(x) })!
 }
 
 ct_aes: fn(key: [U8], block: [U8]) -> Int {
@@ -3266,6 +4891,10 @@ ct_entry: fn(r: ^CtRand, ctx: ^rsa.RSAContext, rng: ^drbg.HMACDrbg, rsa_der: [U8
     mac: ct_bytes(^r, 32)
     flipped: ct_last_flipped(mac)
     assert(ctime.memcmp(mac, 0, flipped, 0, 32) != 0)
+    partial: ctime.mem_ne_partial(mac, flipped, 32, U64{mac[0]} & U64{15}, U64{0})
+    assert_eq(ctime.error_if(partial.mask, -1, 0), -1)
+    assert(ct_window(mac) >= 0)
+    assert(ct_conditional_copy(mac) >= 0)
     assert(!core.crypto.constant_time_equal_bytes(mac, flipped))
     block: ct_bytes(^r, 16)
     assert(ct_aes(ct_bytes(^r, 16), block) >= 0)

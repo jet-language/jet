@@ -1,20 +1,22 @@
 ;; D-PLUGIN-FAILURE1=A: four real Component exports and one scoped host import.
 ;; wasm-tools parse failure_guest.wat -o failure_guest.wasm
 (component
-  (type $read-type (func (param "path" string) (result s64)))
+  (type $read-type (func (param "path" string) (result string)))
   (import "read" (func $read (type $read-type)))
   (core module $memory-module
     (memory (export "memory") 1)
+    (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32) (i32.const 4096))
     (data (i32.const 0) "/etc/passwd"))
   (core instance $memory-instance (instantiate $memory-module))
   (alias core export $memory-instance "memory" (core memory $memory))
-  (core func $read-lowered (canon lower (func $read) (memory $memory)))
+  (core func $read-lowered (canon lower (func $read) (memory $memory) (realloc (func $memory-instance "cabi_realloc"))))
   (core module $failure_guest
-    (import "host" "read" (func $read (param i32 i32) (result i64)))
+    (import "host" "read" (func $read (param i32 i32 i32)))
     (import "host" "memory" (memory 1))
     (func $trap (export "trap") (result i64) unreachable)
     (func $read-folder (export "read") (result i64)
-      (call $read (i32.const 0) (i32.const 11)))
+      (call $read (i32.const 0) (i32.const 11) (i32.const 64))
+      (i64.extend_i32_u (i32.load (i32.const 68))))
     (func $spin (export "spin") (result i64)
       (loop (br 0)) (i64.const 0))
     (func $normal (export "normal") (result i64) (i64.const 42)))

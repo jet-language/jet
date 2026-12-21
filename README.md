@@ -33,7 +33,7 @@ Args: struct {
 
 count_words: fn(text: String) -> [String:Int] {
     ^counts: [String:Int]{}
-    loop word in text.to_lower().replace("\n", " ").split(" ") {
+    loop word in text.lower().replace("\n", " ").split(" ") {
         if word != "" { counts[word] = (counts.get(word) ?? 0) + 1 }
     }
     counts
@@ -160,12 +160,12 @@ the greeting stays stable: pass
 
 One `jet` command does the whole job: `run`, `build`, `test`, `check`, `fmt`,
 `doc`, `debug`, `repl`, `explain`, `fix`, dependency management through the
-built-in package manager, and more (`jet help --all` lists them all).
+built-in package manager, and more (`jet help` lists them all).
 
 The core library is written in Jet and covers files, processes, networking and
 HTTP, JSON and other formats, time, text, collections, concurrency, terminal
 interfaces and more. Interop with C and C++ goes through checked boundaries.
-Low-level code that needs it can open an `#Raw("reason") { … }` block, which
+Low-level code that needs it can open an `#Unsafe("reason") { … }` block, which
 tools list and audit; nothing outside one can corrupt memory or leak it.
 
 ## Where it's headed
@@ -177,8 +177,6 @@ flight:
 - **A clean hand-off.** Anyone can clone Jet, fetch the latest release, and
   build, test and ship it with no private setup. That includes a release
   binary that carries its own library.
-- **Self-hosting with no Rust left.** The compiler, package manager and tools
-  are already written in Jet; the last tools and tests are moving over.
 - **The language as a library.** The core library declares its own runtime
   functions instead of leaning on compiler tables, so any package can do what
   Core does.

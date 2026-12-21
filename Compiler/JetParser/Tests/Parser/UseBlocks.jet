@@ -1,27 +1,31 @@
 // #6542: `use { … }` blocks and `alias: path` rows.
-use jet_foundation.[ImportDecl, NameTable, ParseResult, ast_name_text, name_empty]
+use foundation: jet_foundation.common
+use {
+    names_mod: jet_foundation.names
+    support
+}
 
-use_test_import: fn(parsed: ParseResult, index: Int) -> ImportDecl {
+use_test_import: fn(parsed: foundation.ParseResult, index: Int) -> foundation.ImportDecl {
     assert(index < parsed.program.imports.len(), "expected import {index}")
     parsed.program.imports[index].copy()
 }
 
-use_test_module: fn(names: NameTable, import: ImportDecl) -> String {
-    if import.kind == .Module(name, _) { return ast_name_text(names, name) }
+use_test_module: fn(names: names_mod.NameTable, import: foundation.ImportDecl) -> String {
+    if import.kind == .Module(name, _) { return names_mod.ast_name_text(names, name) }
     panic("expected a module import")
 }
 
-use_test_member: fn(names: NameTable, import: ImportDecl) -> String {
+use_test_member: fn(names: names_mod.NameTable, import: foundation.ImportDecl) -> String {
     if import.kind == .Unqualified(module_alias, _, items, _, _) {
         assert_eq(items.len(), 1)
-        local: if items[0].alias == name_empty() { items[0].original } else { items[0].alias }
-        return "{ast_name_text(names, module_alias)}.[{ast_name_text(names, items[0].original)} as {ast_name_text(names, local)}]"
+        local: if items[0].alias == names_mod.name_empty() { items[0].original } else { items[0].alias }
+        return "{names_mod.ast_name_text(names, module_alias)}.[{names_mod.ast_name_text(names, items[0].original)} as {names_mod.ast_name_text(names, local)}]"
     }
     panic("expected a member import")
 }
 
 #Test("a use block reads one import per row in source order") {
-    program: parser_test_parsed(
+    program: support.parser_test_parsed(
         `use {
     core.files
     fs: core.files
@@ -38,22 +42,22 @@ run: fn() {}
     assert_eq(program.program.imports.len(), 6)
     assert_eq(use_test_member(names, use_test_import(program, 0)), "core.[files as files]")
     assert_eq(use_test_module(names, use_test_import(program, 1)), "core.files")
-    assert_eq(ast_name_text(names, use_test_import(program, 1).alias), "fs")
+    assert_eq(names_mod.ast_name_text(names, use_test_import(program, 1).alias), "fs")
     assert_eq(use_test_module(names, use_test_import(program, 2)), "c.math")
-    assert_eq(ast_name_text(names, use_test_import(program, 2).alias), "m")
-    if use_test_import(program, 3).kind == .File(path, _) { assert_eq(ast_name_text(names, path), "./helper") } else {
+    assert_eq(names_mod.ast_name_text(names, use_test_import(program, 2).alias), "m")
+    if use_test_import(program, 3).kind == .File(path, _) { assert_eq(names_mod.ast_name_text(names, path), "./helper") } else {
         panic("expected a file import")
     }
-    assert_eq(ast_name_text(names, use_test_import(program, 3).alias), "helper")
+    assert_eq(names_mod.ast_name_text(names, use_test_import(program, 3).alias), "helper")
     if use_test_import(program, 4).kind == .Unqualified(module_alias, _, items, _, _) {
-        assert_eq(ast_name_text(names, module_alias), "core.math")
+        assert_eq(names_mod.ast_name_text(names, module_alias), "core.math")
         assert_eq(items.len(), 2)
     } else { panic("expected a member list") }
     assert_eq(use_test_module(names, use_test_import(program, 5)), "pkg")
 }
 
 #Test("alias rows bind a module, a member path, a file or a package") {
-    program: parser_test_parsed(
+    program: support.parser_test_parsed(
         `use plot: js.plotly
 use biggest: core.math.max
 use h: "./helper"
@@ -64,16 +68,16 @@ run: fn() {}
     )
     names: program.names
     assert_eq(use_test_module(names, use_test_import(program, 0)), "js.plotly")
-    assert_eq(ast_name_text(names, use_test_import(program, 0).alias), "plot")
+    assert_eq(names_mod.ast_name_text(names, use_test_import(program, 0).alias), "plot")
     assert_eq(use_test_module(names, use_test_import(program, 1)), "core.math.max")
-    assert_eq(ast_name_text(names, use_test_import(program, 1).alias), "biggest")
-    assert_eq(ast_name_text(names, use_test_import(program, 2).alias), "h")
+    assert_eq(names_mod.ast_name_text(names, use_test_import(program, 1).alias), "biggest")
+    assert_eq(names_mod.ast_name_text(names, use_test_import(program, 2).alias), "h")
     assert_eq(use_test_module(names, use_test_import(program, 3)), "pkg")
-    assert_eq(ast_name_text(names, use_test_import(program, 3).alias), "p")
+    assert_eq(names_mod.ast_name_text(names, use_test_import(program, 3).alias), "p")
 }
 
 #Test("several use blocks, re-export declarations and an inline module block all parse") {
-    program: parser_test_program(
+    program: support.parser_test_program(
         `use {
     core.files
     core.term
@@ -105,19 +109,19 @@ run: fn() {}
 }
 
 #Test("an empty use block is an error") {
-    diagnostic: parser_test_errors("use {{\n}}\n\nrun: fn() {{}}\n")[0].copy()
+    diagnostic: support.parser_test_errors("use {{\n}}\n\nrun: fn() {{}}\n")[0].copy()
     assert(diagnostic.what.contains("cannot be empty"), diagnostic.what)
 }
 
 #Test("an alias row takes no second alias and no member list") {
-    second: parser_test_errors("use a: core.files frob b\n\nrun: fn() {{}}\n")
+    second: support.parser_test_errors("use a: core.files frob b\n\nrun: fn() {{}}\n")
     assert(!second.is_empty())
-    list: parser_test_errors("use a: core.math.[max]\n\nrun: fn() {{}}\n")[0].copy()
+    list: support.parser_test_errors("use a: core.math.[max]\n\nrun: fn() {{}}\n")[0].copy()
     assert(list.what.contains("takes no `a:` alias"), list.what)
 }
 
 #Test("fmt writes a block for two or more imports and alias rows") {
-    formatted: parser_test_stable(
+    formatted: support.parser_test_stable(
         `use fs: core.files
 use core.term
 use plot: js.plotly
@@ -148,13 +152,13 @@ run: fn() {}
 }
 
 #Test("fmt keeps a lone import on one line") {
-    assert_eq(parser_test_stable("use fs: core.files\n\nrun: fn() {{}}\n"), "use fs: core.files\n\nrun: fn() {{}}\n")
-    assert_eq(parser_test_stable("use core.term\n\nrun: fn() {{}}\n"), "use core.term\n\nrun: fn() {{}}\n")
-    assert_eq(parser_test_stable("use biggest: core.math.max\n\nrun: fn() {{}}\n"), "use biggest: core.math.max\n\nrun: fn() {{}}\n")
+    assert_eq(support.parser_test_stable("use fs: core.files\n\nrun: fn() {{}}\n"), "use fs: core.files\n\nrun: fn() {{}}\n")
+    assert_eq(support.parser_test_stable("use core.term\n\nrun: fn() {{}}\n"), "use core.term\n\nrun: fn() {{}}\n")
+    assert_eq(support.parser_test_stable("use biggest: core.math.max\n\nrun: fn() {{}}\n"), "use biggest: core.math.max\n\nrun: fn() {{}}\n")
 }
 
 #Test("fmt writes an inline module's imports as a block") {
-    formatted: parser_test_stable(
+    formatted: support.parser_test_stable(
         `inner: module {
     use core.files
     use io: core.term

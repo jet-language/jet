@@ -4,7 +4,7 @@
 //   Unconditional subexpression values stay in their existing IR slots across
 //   the `if !condition` check; conditional subexpressions (RHS of `&&`/`||`,
 //   `IfExpr`, `OrFallback`, `CompareChain` tail) record into frame cells
-//   guarded by 1-word `reached` flags so SSA dominance holds across O0/O1/O2.
+//   guarded by `reached` flags so SSA dominance holds across O0/O1/O2.
 // - Failing `assert`: renders reached subexpressions with `ir_render(..., Debug)`
 //   strictly inside `if !condition` and formats the aligned waterfall via
 //   `jet_rt_assert_diagram_into`.
@@ -13,49 +13,14 @@
 //   inside `if !equal`, delegating text diffs to `jet_rt_assert_diff_text`.
 
 use {
-    jet_foundation.[
-        BodyCallArg,
-        Span,
-        TPanicLoc,
-        Type,
-        TYPE_ID_BOOL,
-        TYPE_ID_UNIT,
-        TypeID,
-        type_is_none,
-    ]
+    foundation: jet_foundation.common
 }
 
-IR_ASSERT_MAX_CAPTURES: 24
-IR_ASSERT_DIFF_LIMIT: 32
+ASSERT_MAX_CAPTURES: 24
+ASSERT_DIFF_LIMIT: 32
 
-// One subexpression scheduled for capture during `assert(condition)` lowering.
-IRAssertCapture: struct {
-    node: Int,
-    col: Int,
-    ty: TypeID,
-    conditional: Bool,
-    // For unconditional captures: SSA slot written when `node` finishes (-1 if not reached).
-    slot: Int{-1},
-    // For conditional captures: pre-allocated frame flag (8 bytes, 0/1) and storage cell.
-    flag_addr: Int{-1},
-    cell_addr: Int{-1},
-    cell_row: Int{-1},
-    // Whether the captured conditional cell holds a fresh owned value that must be
-    // released on the passing path when `flag_addr == 1`.
-    cell_owns: Bool{false},
-}
-
-// One fresh temporary kept alive across `if !condition` for power-assert display
-// and released immediately after the passing branch resumes.
-IRAssertHeld: struct {
-    slot: Int,
-    flag_addr: Int{-1},
-    cell_addr: Int{-1},
-    cell_row: Int{-1},
-}
-
-ir_assert_line_bounds: fn(p: IRProgram, path: String, line: Int) -> {row: Int, start: Int, end: Int}? {
-    row: ir_source_row(p, path) ?? return None
+assert_line_bounds: fn(p: shared3.Program, path: String, line: Int) -> {row: Int, start: Int, end: Int}? {
+    row: shared3.source_row2(p, path) ?? return None
     if line < 1 || line > p.source_lines[row].len() { return None }
     start: p.source_lines[row][line - 1]
     ^end: start
@@ -65,7 +30,7 @@ ir_assert_line_bounds: fn(p: IRProgram, path: String, line: Int) -> {row: Int, s
     Val({row: row, start: start, end: end})
 }
 
-ir_assert_col_of: fn(p: IRProgram, row: Int, line_start: Int, offset: Int) -> Int {
+assert_col_of: fn(p: shared3.Program, row: Int, line_start: Int, offset: Int) -> Int {
     ^col: 1
     ^at: line_start
     limit: if offset < p.source_bytes[row].len() { offset } else { p.source_bytes[row].len() }
@@ -77,7 +42,7 @@ ir_assert_col_of: fn(p: IRProgram, row: Int, line_start: Int, offset: Int) -> In
     col
 }
 
-ir_assert_scan_byte: fn(p: IRProgram, row: Int, from: Int, to: Int, target: U8) -> Int? {
+assert_scan_byte: fn(p: shared3.Program, row: Int, from: Int, to: Int, target: U8) -> Int? {
     ^at: if from < 0 { 0 } else { from }
     limit: if to < p.source_bytes[row].len() { to } else { p.source_bytes[row].len() }
     loop at < limit {
@@ -87,7 +52,7 @@ ir_assert_scan_byte: fn(p: IRProgram, row: Int, from: Int, to: Int, target: U8) 
     None
 }
 
-ir_assert_scan_non_space: fn(p: IRProgram, row: Int, from: Int, to: Int) -> Int? {
+assert_scan_non_space: fn(p: shared3.Program, row: Int, from: Int, to: Int) -> Int? {
     ^at: if from < 0 { 0 } else { from }
     limit: if to < p.source_bytes[row].len() { to } else { p.source_bytes[row].len() }
     loop at < limit {
@@ -98,43 +63,43 @@ ir_assert_scan_non_space: fn(p: IRProgram, row: Int, from: Int, to: Int) -> Int?
     None
 }
 
-ir_assert_is_plain_scalar: fn(m: IRModule, p: IRProgram, ty: TypeID) -> Bool {
-    untagged: ir_untag(m, p, ty)
-    ir_type_view(m, p, untagged) == .Int || ir_type_view(m, p, untagged) == .IntN(_, _) || ir_type_view(m, p, untagged) == .Float || ir_type_view(m, p, untagged) == .Float32 || ir_type_view(m, p, untagged) == .Bool || ir_type_view(m, p, untagged) == .Char
+assert_is_plain_scalar: fn(m: shared3.Module, p: shared3.Program, ty: foundation.TypeID) -> Bool {
+    untagged: shared3.untag2(m, p, ty)
+    shared3.type_view2(m, p, untagged) == .Int || shared3.type_view2(m, p, untagged) == .IntN(_, _) || shared3.type_view2(m, p, untagged) == .Float || shared3.type_view2(m, p, untagged) == .Float32 || shared3.type_view2(m, p, untagged) == .Bool || shared3.type_view2(m, p, untagged) == .Char
 }
 
-ir_assert_type_renderable: fn(m: ^IRModule, p: IRProgram, ty: TypeID, visited: ^[Int:Bool]) -> Bool {
-    untagged: ir_untag(m, p, ty)
-    if ir_unit_type(m, p, untagged) || ir_never_type(m, p, untagged) { return false }
-    if ir_type_view(m, p, untagged) == .Fn(_, _, _, _, _, _) || ir_type_view(m, p, untagged) == .Measure(_) || ir_type_view(m, p, untagged) == .TraitObject(_) { return false }
-    if ir_native_carrier(^m, p, untagged) { return false }
-    row: ir_value_type(^m, p, ty) ?? return false
-    if ir_is_handle(m, row) && !ir_carrier_type(m, p, ty) {
-        return ir_render_handle_symbol(m, p, ty, IRRender.Debug) != None
+assert_type_renderable: fn(m: ^shared3.Module, p: shared3.Program, ty: foundation.TypeID, visited: ^[Int:Bool]) -> Bool {
+    untagged: shared3.untag2(m, p, ty)
+    if shared3.unit_type(m, p, untagged) || shared3.never_type(m, p, untagged) { return false }
+    if shared3.type_view2(m, p, untagged) == .Fn(_, _, _, _, _, _) || shared3.type_view2(m, p, untagged) == .Measure(_) || shared3.type_view2(m, p, untagged) == .TraitObject(_) { return false }
+    if shared3.native_carrier(^m, p, untagged) { return false }
+    row: shared3.value_type2(^m, p, ty) ?? return false
+    if shared3.is_handle2(m, row) && !shared3.carrier_type(m, p, ty) {
+        return shared3.render_handle_symbol(m, p, ty, shared3.Render.Debug) != None
     }
-    if m.types[row].kind == .Pointer && !ir_carrier_type(m, p, ty) && !ir_is_handle(m, row) { return false }
+    if m.types[row].kind == .Pointer && !shared3.carrier_type(m, p, ty) && !shared3.is_handle2(m, row) && !shared3.enum_boxed(m, p, row) { return false }
     if visited.get(row) != None { return true }
     visited[row] = true
-    if ir_type_view(m, p, untagged) == {
-        .Option(inner) -> return ir_assert_type_renderable(^m, p, inner, ^visited)
-        .Result(ok_ty, err_ty) -> return ir_assert_type_renderable(^m, p, ok_ty, ^visited) && ir_assert_type_renderable(^m, p, err_ty, ^visited)
-        .List(elem) -> return ir_assert_type_renderable(^m, p, elem, ^visited)
-        .Map(k, _, v) -> return ir_assert_type_renderable(^m, p, k, ^visited) && ir_assert_type_renderable(^m, p, v, ^visited)
+    if shared3.type_view2(m, p, untagged) == {
+        .Option(inner) -> return assert_type_renderable(^m, p, inner, ^visited)
+        .Result(ok_ty, err_ty) -> return assert_type_renderable(^m, p, ok_ty, ^visited) && assert_type_renderable(^m, p, err_ty, ^visited)
+        .List(elem) -> return assert_type_renderable(^m, p, elem, ^visited)
+        .Map(k, _, v) -> return assert_type_renderable(^m, p, k, ^visited) && assert_type_renderable(^m, p, v, ^visited)
         .Tuple(fields) -> {
             loop f in fields {
-                if !ir_assert_type_renderable(^m, p, f.ty, ^visited) { return false }
+                if !assert_type_renderable(^m, p, f.ty, ^visited) { return false }
             }
             return true
         }
         .Named(_) | .Never | .Apply(_, _) -> {
-            if ir_carrier_type(m, p, ty) { return true }
-            if ir_enum_def(m, p, row) == .Val(def_row) {
+            if shared3.carrier_type(m, p, ty) { return true }
+            if shared3.enum_def(m, p, row) == .Val(def_row) {
                 if p.types[def_row].kind == .Enum(variants, _) {
                     loop (variant_index, _) in variants {
-                        if ir_variant_members(^m, p, def_row, ir_type_args(m, p, ty), variant_index) == .Val(v_members) {
+                        if shared3.variant_members(^m, p, def_row, shared3.type_args2(m, p, ty), variant_index) == .Val(v_members) {
                             loop vm in v_members {
-                                vm_ty: ir_row_ty(m, p, vm.ty)
-                                if !ir_assert_type_renderable(^m, p, vm_ty, ^visited) { return false }
+                                vm_ty: shared3.row_ty2(m, p, vm.ty)
+                                if !assert_type_renderable(^m, p, vm_ty, ^visited) { return false }
                             }
                         }
                     }
@@ -142,12 +107,12 @@ ir_assert_type_renderable: fn(m: ^IRModule, p: IRProgram, ty: TypeID, visited: ^
                 }
                 return false
             }
-            if ir_nominal_name(m, p, ty) == .Val(name) {
-                if ir_type_def(p, name) == .Val(def_row) {
-                    members: ir_struct_members(^m, p, def_row, ir_type_args(m, p, ty)) ?? return false
+            if shared3.nominal_name(m, p, ty) == .Val(name) {
+                if shared3.type_def(p, name) == .Val(def_row) {
+                    members: shared3.struct_members(^m, p, def_row, shared3.type_args2(m, p, ty)) ?? return false
                     loop member in members {
-                        member_ty: ir_row_ty(m, p, member.ty)
-                        if !ir_assert_type_renderable(^m, p, member_ty, ^visited) { return false }
+                        member_ty: shared3.row_ty2(m, p, member.ty)
+                        if !assert_type_renderable(^m, p, member_ty, ^visited) { return false }
                     }
                     return true
                 }
@@ -159,49 +124,49 @@ ir_assert_type_renderable: fn(m: ^IRModule, p: IRProgram, ty: TypeID, visited: ^
     true
 }
 
-ir_assert_can_capture_type: fn(m: ^IRModule, p: IRProgram, ty: TypeID) -> Bool {
+assert_can_capture_type: fn(m: ^shared3.Module, p: shared3.Program, ty: foundation.TypeID) -> Bool {
     ^visited: [Int:Bool]{}
-    ir_assert_type_renderable(^m, p, ty, ^visited)
+    assert_type_renderable(^m, p, ty, ^visited)
 }
 
-ir_assert_anchor_offset: fn(p: IRProgram, b: IRBuilder, src_row: Int, line_start: Int, line_end: Int, node_idx: Int) -> Int? {
-    node: ir_body_node(p, b, node_idx)
+assert_anchor_offset: fn(p: shared3.Program, b: shared3.Builder, src_row: Int, line_start: Int, line_end: Int, node_idx: Int) -> Int? {
+    node: shared3.body_node2(p, b, node_idx)
     sp: node.span
     if sp.start < line_start || sp.start >= line_end { return None }
     offset: if node.kind == {
         .Local(_) | .Unary(_, _) | .Call(_, _, _) | .StaticCall(_, _, _, _, _) | .IndirectCall(_, _, _, _) | .StructLit(_) | .List(_, _) | .ListLit(_) | .Map(_) | .MapLit(_) | .Tuple(_) | .EnumLit(_, _, _) | .EnumCtor(_, _, _) | .Present(_) | .Ok(_) | .Err(_) | .ConstRef(_) -> sp.start
         .Field(recv, _) | .OptField(recv, _, _) -> {
-            recv_sp: ir_body_node(p, b, recv).span
-            dot_at: ir_assert_scan_byte(p, src_row, recv_sp.end, sp.end, U8{46}) ?? sp.start
+            recv_sp: shared3.body_node2(p, b, recv).span
+            dot_at: assert_scan_byte(p, src_row, recv_sp.end, sp.end, U8{46}) ?? sp.start
             if dot_at + 1 < sp.end { dot_at + 1 } else { dot_at }
         }
         .MethodCall(recv, _, _, _) | .BuiltinMethod(recv, _, _) | .NumericMethod(recv, _) | .NumericBinaryMethod(recv, _, _) | .HandleMethod(recv, _, _) | .ClosureMethod(recv, _, _) | .OptMethodCall(recv, _, _, _) -> {
-            recv_sp: ir_body_node(p, b, recv).span
-            dot_at: ir_assert_scan_byte(p, src_row, recv_sp.end, sp.end, U8{46}) ?? sp.start
+            recv_sp: shared3.body_node2(p, b, recv).span
+            dot_at: assert_scan_byte(p, src_row, recv_sp.end, sp.end, U8{46}) ?? sp.start
             if dot_at + 1 < sp.end { dot_at + 1 } else { dot_at }
         }
         .Binary(_, _, _, lhs, rhs) -> {
-            lhs_sp: ir_body_node(p, b, lhs).span
-            rhs_sp: ir_body_node(p, b, rhs).span
-            ir_assert_scan_non_space(p, src_row, lhs_sp.end, rhs_sp.start) ?? sp.start
+            lhs_sp: shared3.body_node2(p, b, lhs).span
+            rhs_sp: shared3.body_node2(p, b, rhs).span
+            assert_scan_non_space(p, src_row, lhs_sp.end, rhs_sp.start) ?? sp.start
         }
         .CompareChain(operands, _, _) -> if {
             operands.len() >= 2 -> {
-                a_sp: ir_body_node(p, b, operands[0]).span
-                b_sp: ir_body_node(p, b, operands[1]).span
-                ir_assert_scan_non_space(p, src_row, a_sp.end, b_sp.start) ?? sp.start
+                a_sp: shared3.body_node2(p, b, operands[0]).span
+                b_sp: shared3.body_node2(p, b, operands[1]).span
+                assert_scan_non_space(p, src_row, a_sp.end, b_sp.start) ?? sp.start
             }
             else -> sp.start
         }
         .Index(base, idx, _, _, _, _) -> {
-            base_sp: ir_body_node(p, b, base).span
-            idx_sp: ir_body_node(p, b, idx).span
-            ir_assert_scan_byte(p, src_row, base_sp.end, idx_sp.start, U8{91}) ?? sp.start
+            base_sp: shared3.body_node2(p, b, base).span
+            idx_sp: shared3.body_node2(p, b, idx).span
+            assert_scan_byte(p, src_row, base_sp.end, idx_sp.start, U8{91}) ?? sp.start
         }
         .OrFallback(value, fallback, _) -> {
-            v_sp: ir_body_node(p, b, value).span
-            end_at: if fallback == .Value(fb_node) { ir_body_node(p, b, fb_node).span.start } else { sp.end }
-            ir_assert_scan_byte(p, src_row, v_sp.end, end_at, U8{63}) ?? sp.start
+            v_sp: shared3.body_node2(p, b, value).span
+            end_at: if fallback == .Value(fb_node) { shared3.body_node2(p, b, fb_node).span.start } else { sp.end }
+            assert_scan_byte(p, src_row, v_sp.end, end_at, U8{63}) ?? sp.start
         }
         .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .TraitConst(_, _, _) | .NumberParam(_) | .CopyPhase(_, _, _, _) | .GlobalShared(_, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .JSONLit(_, _, _) | .ListSpread(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .DecodeUnder(_, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Absent | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .OverflowOpt(_, _, _, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) -> return None
     }
@@ -209,90 +174,711 @@ ir_assert_anchor_offset: fn(p: IRProgram, b: IRBuilder, src_row: Int, line_start
     Val(offset)
 }
 
-ir_assert_collect_args: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, src_row: Int, line_start: Int, line_end: Int, args: [BodyCallArg], conditional: Bool, out: ^[IRAssertCapture]) {
+assert_collect_args: fn(m: ^shared3.Module, p: shared3.Program, b: shared3.Builder, src_row: Int, line_start: Int, line_end: Int, args: [foundation.CallArg2], conditional: Bool, out: ^[shared3.AssertCapture]) {
     loop arg in args {
         moved: !arg.borrow && !arg.mut_borrow
-        ir_assert_collect(^m, p, b, src_row, line_start, line_end, arg.value, conditional, moved, ^out)
+        assert_collect(^m, p, b, src_row, line_start, line_end, arg.value, conditional, moved, ^out)
     }
 }
 
-ir_assert_collect: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, src_row: Int, line_start: Int, line_end: Int, node_idx: Int, conditional: Bool, moved: Bool, out: ^[IRAssertCapture]) {
-    if node_idx < 0 || out.len() >= IR_ASSERT_MAX_CAPTURES { return }
-    node: ir_body_node(p, b, node_idx)
+assert_collect: fn(m: ^shared3.Module, p: shared3.Program, b: shared3.Builder, src_row: Int, line_start: Int, line_end: Int, node_idx: Int, conditional: Bool, moved: Bool, out: ^[shared3.AssertCapture]) {
+    if node_idx < 0 || out.len() >= ASSERT_MAX_CAPTURES { return }
+    node: shared3.body_node2(p, b, node_idx)
     // Recurse into children first (left-to-right, post-order), respecting short-circuit branches.
     if node.kind == {
         .Binary(op, _, _, lhs, rhs) -> {
-            ir_assert_collect(^m, p, b, src_row, line_start, line_end, lhs, conditional, false, ^out)
+            assert_collect(^m, p, b, src_row, line_start, line_end, lhs, conditional, false, ^out)
             rhs_cond: conditional || op == .And || op == .Or
-            ir_assert_collect(^m, p, b, src_row, line_start, line_end, rhs, rhs_cond, false, ^out)
+            assert_collect(^m, p, b, src_row, line_start, line_end, rhs, rhs_cond, false, ^out)
         }
         .CompareChain(operands, _, _) -> {
             loop (idx, op_node) in operands {
-                ir_assert_collect(^m, p, b, src_row, line_start, line_end, op_node, conditional || idx > 1, false, ^out)
+                assert_collect(^m, p, b, src_row, line_start, line_end, op_node, conditional || idx > 1, false, ^out)
             }
         }
         .Unary(_, inner) | .Present(inner) | .Ok(inner) | .Err(inner) -> {
-            ir_assert_collect(^m, p, b, src_row, line_start, line_end, inner, conditional, false, ^out)
+            assert_collect(^m, p, b, src_row, line_start, line_end, inner, conditional, false, ^out)
         }
         .Move(inner) -> {
-            ir_assert_collect(^m, p, b, src_row, line_start, line_end, inner, conditional, true, ^out)
+            assert_collect(^m, p, b, src_row, line_start, line_end, inner, conditional, true, ^out)
             return
         }
         .Borrow(inner, _) | .Clone(inner, _) | .ExplicitCopy(inner) | .MaterializeView(inner) | .DistinctCtor(inner) | .DistinctRaw(inner) | .DistinctConvert(_, inner, _, _, _) | .RawOf(inner) -> {
-            ir_assert_collect(^m, p, b, src_row, line_start, line_end, inner, conditional, moved, ^out)
+            assert_collect(^m, p, b, src_row, line_start, line_end, inner, conditional, moved, ^out)
             return
         }
         .Field(recv, _) | .OptField(recv, _, _) -> {
-            ir_assert_collect(^m, p, b, src_row, line_start, line_end, recv, conditional, false, ^out)
+            assert_collect(^m, p, b, src_row, line_start, line_end, recv, conditional, false, ^out)
         }
         .Index(base, idx, _, _, _, _) -> {
-            ir_assert_collect(^m, p, b, src_row, line_start, line_end, base, conditional, false, ^out)
-            ir_assert_collect(^m, p, b, src_row, line_start, line_end, idx, conditional, false, ^out)
+            assert_collect(^m, p, b, src_row, line_start, line_end, base, conditional, false, ^out)
+            assert_collect(^m, p, b, src_row, line_start, line_end, idx, conditional, false, ^out)
         }
         .Call(_, _, args) | .StaticCall(_, _, _, _, args) -> {
-            ir_assert_collect_args(^m, p, b, src_row, line_start, line_end, args, conditional, ^out)
+            assert_collect_args(^m, p, b, src_row, line_start, line_end, args, conditional, ^out)
         }
         .IndirectCall(callee, _, args, _) -> {
-            ir_assert_collect(^m, p, b, src_row, line_start, line_end, callee, conditional, false, ^out)
-            ir_assert_collect_args(^m, p, b, src_row, line_start, line_end, args, conditional, ^out)
+            assert_collect(^m, p, b, src_row, line_start, line_end, callee, conditional, false, ^out)
+            assert_collect_args(^m, p, b, src_row, line_start, line_end, args, conditional, ^out)
         }
         .MethodCall(recv, _, _, args) -> {
-            ir_assert_collect(^m, p, b, src_row, line_start, line_end, recv, conditional, false, ^out)
-            ir_assert_collect_args(^m, p, b, src_row, line_start, line_end, args, conditional, ^out)
+            assert_collect(^m, p, b, src_row, line_start, line_end, recv, conditional, false, ^out)
+            assert_collect_args(^m, p, b, src_row, line_start, line_end, args, conditional, ^out)
         }
         .BuiltinMethod(recv, _, args) | .HandleMethod(recv, _, args) | .ClosureMethod(recv, _, args) -> {
-            ir_assert_collect(^m, p, b, src_row, line_start, line_end, recv, conditional, false, ^out)
-            loop a in args { ir_assert_collect(^m, p, b, src_row, line_start, line_end, a, conditional, false, ^out) }
+            assert_collect(^m, p, b, src_row, line_start, line_end, recv, conditional, false, ^out)
+            loop a in args { assert_collect(^m, p, b, src_row, line_start, line_end, a, conditional, false, ^out) }
         }
         .NumericMethod(recv, _) -> {
-            ir_assert_collect(^m, p, b, src_row, line_start, line_end, recv, conditional, false, ^out)
+            assert_collect(^m, p, b, src_row, line_start, line_end, recv, conditional, false, ^out)
         }
         .NumericBinaryMethod(recv, _, arg) -> {
-            ir_assert_collect(^m, p, b, src_row, line_start, line_end, recv, conditional, false, ^out)
-            ir_assert_collect(^m, p, b, src_row, line_start, line_end, arg, conditional, false, ^out)
+            assert_collect(^m, p, b, src_row, line_start, line_end, recv, conditional, false, ^out)
+            assert_collect(^m, p, b, src_row, line_start, line_end, arg, conditional, false, ^out)
         }
         .OrFallback(value, fallback, _) -> {
-            ir_assert_collect(^m, p, b, src_row, line_start, line_end, value, conditional, false, ^out)
+            assert_collect(^m, p, b, src_row, line_start, line_end, value, conditional, false, ^out)
             if fallback == .Value(fb_node) {
-                ir_assert_collect(^m, p, b, src_row, line_start, line_end, fb_node, true, false, ^out)
+                assert_collect(^m, p, b, src_row, line_start, line_end, fb_node, true, false, ^out)
             }
         }
         .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Unit | .Absent | .CtLit(_) | .Uninit | .Never(_, _) | .NumberParam(_) | .TypePath(_) | .Lambda(_) | .FnValue(_) | .InlineBlock(_) | .IfExpr(_, _, _, _, _) -> return
         .Local(_) | .ConstRef(_) | .TraitConst(_, _, _) | .CopyPhase(_, _, _, _) | .GlobalShared(_, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .RequireStop(_, _, _) | .StructLit(_) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .DecodeUnder(_, _) | .InvariantViolation(_, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .OverflowOpt(_, _, _, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .TypeTest(_, _) -> {}
     }
-    if out.len() >= IR_ASSERT_MAX_CAPTURES { return }
-    ty: ir_ty(^m, p, b, node_idx)
-    if moved && !ir_assert_is_plain_scalar(m, p, ty) { return }
-    if !ir_assert_can_capture_type(^m, p, ty) { return }
-    offset: ir_assert_anchor_offset(p, b, src_row, line_start, line_end, node_idx) ?? return
-    col: ir_assert_col_of(p, src_row, line_start, offset)
-    out.push(IRAssertCapture{node: node_idx, col: col, ty: ty, conditional: conditional})
+    if out.len() >= ASSERT_MAX_CAPTURES { return }
+    ty: shared3.ty2(^m, p, b, node_idx)
+    if moved && !assert_is_plain_scalar(m, p, ty) { return }
+    if !assert_can_capture_type(^m, p, ty) { return }
+    offset: assert_anchor_offset(p, b, src_row, line_start, line_end, node_idx) ?? return
+    col: assert_col_of(p, src_row, line_start, offset)
+    out.push(shared3.AssertCapture{node: node_idx, col: col, ty: ty, conditional: conditional})
+}
+
+// Give a conditional value a definition before the branch. The reached flag
+// controls rendering. A zeroable word starts with its inert drop value, so
+// an owner can end on every exit even when the branch was skipped.
+assert_cell: fn(m: shared3.Module, b: ^shared3.Builder, row: Int, inert: Bool{false}) -> Int {
+    cell: shared3.temp2(m, ^b, row)
+    if m.types[row].kind == .Aggregate {
+        size: if m.types[row].size > 0 { m.types[row].size } else { 8 }
+        align: if m.types[row].align > 0 { m.types[row].align } else { 8 }
+        shared3.emit2(^b.f, shared3.Op2.StackAddress, cell, size, align, -1, b.line)
+    } else if !inert && shared3.has_drop2(m, b, cell) {
+        // A word without a safe empty value only borrows a placeholder.
+        empty: shared3.temp2(m, ^b, row)
+        shared3.emit2(^b.f, shared3.Op2.Const, empty, 0, -1, -1, b.line)
+        assert_fill_cell(m, ^b, cell, empty)
+    } else { shared3.emit2(^b.f, shared3.Op2.Const, cell, 0, -1, -1, b.line) }
+    cell
+}
+
+// A cell takes a fresh owner or snapshots a borrow. In particular a borrowed
+// exact Int must not be cloned by a scalar Copy.
+assert_fill_cell: fn(m: shared3.Module, b: ^shared3.Builder, cell: Int, value: Int) {
+    row: b.f.slot_type[value]
+    if m.types[row].kind == .Aggregate {
+        copied: shared3.emit2(^b.f, shared3.Op2.CopyBytes, -1, cell, value, m.types[row].size, b.line)
+        shared3.copy_bytes_ownership(^b.f, copied, if b.fresh[value] { shared3.CopyOwnership.Transfer } else { shared3.CopyOwnership.Borrow })
+    } else if shared3.has_drop2(m, b, value) {
+        moved: shared3.emit2(^b.f, shared3.Op2.Move, cell, value, -1, -1, b.line)
+        if !b.fresh[value] { b.f.borrow_moves.push(moved) }
+    } else { shared3.emit2(^b.f, shared3.Op2.Copy, cell, value, -1, -1, b.line) }
+}
+
+assert_failure: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, condition: Int, message: Int?, report: foundation.TPanicLoc, always_stops: Bool, span: foundation.Span, captures: [shared3.AssertCapture], mark: Int) {
+    // The message and power-assert diagram run on the stopping path only:
+    // a variable the message moves still owns its value where the condition holds.
+    before: shared3.own_states(b, b.bindings.len())
+    if !always_stops {
+        bool_row: shared3.type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
+        failed: shared3.temp2(m, ^b, bool_row)
+        shared3.emit2(^b.f, shared3.Op2.Not, failed, condition, -1, -1, b.line)
+        shared3.open_if(^b.f, failed, b.line)
+    }
+    ^text: -1
+    if message == .Val(value) {
+        text = shared3.stop_message(^m, p, ^b, value, span)
+    } else {
+        string_row: shared3.string_row2(^m)
+        text = shared3.temp2(m, ^b, string_row)
+        shared3.emit2(^b.f, shared3.Op2.ConstText, text, shared3.intern_text(^m, "condition failed"), -1, -1, b.line)
+    }
+    if shared3.failed2(b) { return }
+    message_guard: shared3.guard_operand(^m, p, ^b, text, span)
+    renders: b.bindings.len()
+    diagram: assert_build_diagram(^m, p, ^b, captures, report.line, span)
+    // The diagram has finished borrowing the rendered strings.
+    if !shared3.failed2(b) { shared3.drop_bindings(^m, ^b, renders) }
+    shared3.truncate_bindings(^b, renders)
+    shared3.unguard_lent_handle_base(^b, message_guard)
+    if shared3.failed2(b) { return }
+    // End the captures before the terminal call, even without a stop poll.
+    // Disarm them for caught and propagating stops; the passing arm restores
+    // its own state below. Earlier stops use ordinary binding unwind.
+    top: mark + captures.len()
+    shared3.drop_bindings_outcome(^m, ^b, mark, top, 0, -1)
+    loop index in mark..<top { b.bindings[index].owned = false }
+    null: shared3.word_const(^m, ^b, 0)
+    shared3.stop3(^m, p, ^b, 0, text, diagram, null, report)
+    if !always_stops {
+        shared3.end2(^b.f, b.line)
+        shared3.set_own_states(^b, before)
+    }
+}
+
+// Render all reached captured subexpressions strictly inside the failure branch
+// and call `jet_rt_assert_diagram_into(out, line, count, cols_addr, texts_addr)`.
+assert_build_diagram: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, captures: [shared3.AssertCapture], line_no: Int, span: foundation.Span) -> Int {
+    ^active: [Int]{}
+    loop i in 0..<captures.len() {
+        if captures[i].slot >= 0 { active.push(i) }
+    }
+    if active.len() == 0 { return shared3.word_const(^m, ^b, 0) }
+    pointer_row: shared3.pointer_row2(^m)
+    string_row: shared3.string_row2(^m)
+    count: active.len()
+    table_bytes: count * 8
+    cols_addr: shared3.temp2(m, ^b, pointer_row)
+    shared3.emit2(^b.f, shared3.Op2.StackAddress, cols_addr, table_bytes, 8, -1, b.line)
+    texts_addr: shared3.temp2(m, ^b, pointer_row)
+    shared3.emit2(^b.f, shared3.Op2.StackAddress, texts_addr, table_bytes, 8, -1, b.line)
+    zero: shared3.word_const(^m, ^b, 0)
+    loop (idx, cap_i) in active {
+        c: captures[cap_i]
+        offset: idx * 8
+        col_word: shared3.word_const(^m, ^b, c.col)
+        shared3.emit2(^b.f, shared3.Op2.Store, -1, cols_addr, offset, col_word, b.line)
+        shared3.emit2(^b.f, shared3.Op2.Store, -1, texts_addr, offset, zero, b.line)
+        // A conditional String needs storage dominating the later renders
+        // and the diagram call. Only a completed render arms its binding.
+        ^cell: -1
+        if c.conditional {
+            cell = assert_cell(m, ^b, string_row)
+            shared3.open_if(^b.f, c.reached, b.line)
+        }
+        rendered: shared3.render2(^m, p, ^b, c.ty, c.slot, shared3.Render.Debug, span)
+        if shared3.failed2(b) { return -1 }
+        if c.conditional { assert_fill_cell(m, ^b, cell, rendered) } else { cell = rendered }
+        if b.fresh[rendered] {
+            b.fresh[rendered] = false
+            b.bindings.push(shared3.Binding{name: "", slot: cell, owned: true, live: c.reached})
+        }
+        word: shared3.raw_address_result(m, ^b, pointer_row, cell)
+        shared3.emit2(^b.f, shared3.Op2.Store, -1, texts_addr, offset, word, b.line)
+        if c.conditional { shared3.end2(^b.f, b.line) }
+    }
+    line_word: shared3.word_const(^m, ^b, line_no)
+    count_word: shared3.word_const(^m, ^b, count)
+    shared3.runtime3(^m, ^b, "jet_rt_assert_diagram_into", [Int]{line_word, count_word, cols_addr, texts_addr}, string_row)
+}
+
+// ============================================================================
+// Structural diff for `assert_eq(got, expected)` (#7013 n3)
+// ============================================================================
+
+diff_is_structured: fn(m: ^shared3.Module, p: shared3.Program, row: Int) -> Bool {
+    if row < 0 || row >= m.types.len() { return false }
+    if shared3.text_row2(m, row) { return true }
+    ty: shared3.untag2(m, p, shared3.row_ty2(m, p, row))
+    if shared3.is_handle2(m, row) || shared3.native_carrier(^m, p, ty) { return false }
+    if shared3.map_args2(m, p, ty) != None { return true }
+    if !foundation.type_is_none(shared3.sequence_element(m, p, ty)) || !foundation.type_is_none(shared3.view_element(m, p, ty)) { return true }
+    if shared3.type_view2(m, p, ty) == .Tuple(_) { return true }
+    if shared3.type_view2(m, p, ty) == .Option(inner) {
+        if shared3.value_type2(^m, p, inner) == .Val(inner_row) { return diff_is_structured(^m, p, inner_row) }
+        return false
+    }
+    if shared3.type_view2(m, p, ty) == .Result(ok_ty, err_ty) {
+        if shared3.value_type2(^m, p, ok_ty) == .Val(ok_row) && diff_is_structured(^m, p, ok_row) { return true }
+        if shared3.value_type2(^m, p, err_ty) == .Val(err_row) && diff_is_structured(^m, p, err_row) { return true }
+        return false
+    }
+    if shared3.nominal_name(m, p, ty) == .Val(name) {
+        if shared3.type_def(p, name) == .Val(def_row) {
+            if p.types[def_row].kind == .Struct(_, _) { return true }
+            if shared3.enum_has_storage(m, p, row) { return true }
+        }
+    }
+    false
+}
+
+diff_join_field: fn(p: shared3.Program, m: ^shared3.Module, b: ^shared3.Builder, path: Int, field_name: String) -> Int {
+    string_row: shared3.string_row2(^m)
+    child_builder: shared3.text_builder(p, ^m, ^b)
+    b.fresh[child_builder] = false
+    word_row: shared3.word_row2(^m)
+    path_len: shared3.runtime3(^m, ^b, "jet_rt_string_byte_len", [Int]{path}, word_row)
+    zero: shared3.word_const(^m, ^b, 0)
+    non_empty: shared3.bool_op(p, ^m, ^b, shared3.Op2.Gt, path_len, zero)
+    shared3.open_if(^b.f, non_empty, b.line)
+    _: shared3.runtime3(^m, ^b, "jet_rt_string_builder_push", [Int]{child_builder, path}, -1)
+    shared3.push_static(p, ^m, ^b, child_builder, ".{field_name}")
+    shared3.else2(^b.f, b.line)
+    shared3.push_static(p, ^m, ^b, child_builder, field_name)
+    shared3.end2(^b.f, b.line)
+    shared3.runtime3(^m, ^b, "jet_rt_string_builder_finish_into", [Int]{child_builder}, string_row)
+}
+
+diff_join_index: fn(p: shared3.Program, m: ^shared3.Module, b: ^shared3.Builder, path: Int, index_word: Int) -> Int {
+    string_row: shared3.string_row2(^m)
+    child_builder: shared3.text_builder(p, ^m, ^b)
+    b.fresh[child_builder] = false
+    _: shared3.runtime3(^m, ^b, "jet_rt_string_builder_push", [Int]{child_builder, path}, -1)
+    shared3.push_static(p, ^m, ^b, child_builder, "[")
+    _: shared3.runtime3(^m, ^b, "jet_rt_string_builder_push_i64", [Int]{child_builder, index_word}, -1)
+    shared3.push_static(p, ^m, ^b, child_builder, "]")
+    shared3.runtime3(^m, ^b, "jet_rt_string_builder_finish_into", [Int]{child_builder}, string_row)
+}
+
+diff_join_key: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, path: Int, key_slot: Int, span: foundation.Span) -> Int {
+    string_row: shared3.string_row2(^m)
+    child_builder: shared3.text_builder(p, ^m, ^b)
+    b.fresh[child_builder] = false
+    _: shared3.runtime3(^m, ^b, "jet_rt_string_builder_push", [Int]{child_builder, path}, -1)
+    shared3.push_static(p, ^m, ^b, child_builder, "[")
+    key_ty: if key_slot < 0 { foundation.TYPE_ID_UNIT } else { shared3.row_ty2(m, p, b.f.slot_type[key_slot]) }
+    key_text: shared3.render2(^m, p, ^b, key_ty, key_slot, shared3.Render.Debug, span)
+    if !shared3.failed2(b) && key_text >= 0 {
+        guard: if key_text != key_slot { shared3.guard_operand(^m, p, ^b, key_text, span) } else { -1 }
+        _: shared3.runtime3(^m, ^b, "jet_rt_string_builder_push", [Int]{child_builder, key_text}, -1)
+        shared3.unguard_lent_handle_base(^b, guard)
+        if key_text != key_slot { shared3.release3(m, ^b, key_text) }
+    }
+    shared3.push_static(p, ^m, ^b, child_builder, "]")
+    shared3.runtime3(^m, ^b, "jet_rt_string_builder_finish_into", [Int]{child_builder}, string_row)
+}
+
+// Guard a single diff line with the 32-entry cap (`count_addr`).
+diff_open_cap: fn(p: shared3.Program, m: ^shared3.Module, b: ^shared3.Builder, builder: Int, count_addr: Int) {
+    c: shared3.load_word(p, ^m, ^b, count_addr, 0)
+    limit: shared3.word_const(^m, ^b, ASSERT_DIFF_LIMIT)
+    under: shared3.bool_op(p, ^m, ^b, shared3.Op2.Lt, c, limit)
+    shared3.open_if(^b.f, under, b.line)
+    one: shared3.word_const(^m, ^b, 1)
+    next_c: shared3.word_op(p, ^m, ^b, shared3.Op2.Add, c, one)
+    _: shared3.emit2(^b.f, shared3.Op2.Store, -1, count_addr, 0, next_c, b.line)
+}
+
+diff_close_cap: fn(p: shared3.Program, m: ^shared3.Module, b: ^shared3.Builder, builder: Int, count_addr: Int) {
+    shared3.else2(^b.f, b.line)
+    c: shared3.load_word(p, ^m, ^b, count_addr, 0)
+    limit: shared3.word_const(^m, ^b, ASSERT_DIFF_LIMIT)
+    at_limit: shared3.bool_op(p, ^m, ^b, shared3.Op2.Eq, c, limit)
+    shared3.open_if(^b.f, at_limit, b.line)
+    over: shared3.word_const(^m, ^b, ASSERT_DIFF_LIMIT + 1)
+    shared3.emit2(^b.f, shared3.Op2.Store, -1, count_addr, 0, over, b.line)
+    shared3.push_static(p, ^m, ^b, builder, "  ... (more differences omitted)\n")
+    shared3.end2(^b.f, b.line)
+    shared3.end2(^b.f, b.line)
+}
+
+diff_emit_leaf: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, builder: Int, path: Int, left: Int, right: Int, count_addr: Int, span: foundation.Span) {
+    word_row: shared3.word_row2(^m)
+    path_len: shared3.runtime3(^m, ^b, "jet_rt_string_byte_len", [Int]{path}, word_row)
+    zero: shared3.word_const(^m, ^b, 0)
+    has_path: shared3.bool_op(p, ^m, ^b, shared3.Op2.Gt, path_len, zero)
+    shared3.open_if(^b.f, has_path, b.line)
+    diff_open_cap(p, ^m, ^b, builder, count_addr)
+    shared3.push_static(p, ^m, ^b, builder, "  ")
+    _: shared3.runtime3(^m, ^b, "jet_rt_string_builder_push", [Int]{builder, path}, -1)
+    shared3.push_static(p, ^m, ^b, builder, ": expected ")
+    right_ty: shared3.row_ty2(m, p, b.f.slot_type[right])
+    right_text: shared3.render2(^m, p, ^b, right_ty, right, shared3.Render.Debug, span)
+    if !shared3.failed2(b) && right_text >= 0 {
+        guard: if right_text != right { shared3.guard_operand(^m, p, ^b, right_text, span) } else { -1 }
+        _: shared3.runtime3(^m, ^b, "jet_rt_string_builder_push", [Int]{builder, right_text}, -1)
+        shared3.unguard_lent_handle_base(^b, guard)
+        if right_text != right { shared3.release3(m, ^b, right_text) }
+    }
+    shared3.push_static(p, ^m, ^b, builder, ", got ")
+    left_ty: shared3.row_ty2(m, p, b.f.slot_type[left])
+    left_text: shared3.render2(^m, p, ^b, left_ty, left, shared3.Render.Debug, span)
+    if !shared3.failed2(b) && left_text >= 0 {
+        guard: if left_text != left { shared3.guard_operand(^m, p, ^b, left_text, span) } else { -1 }
+        _: shared3.runtime3(^m, ^b, "jet_rt_string_builder_push", [Int]{builder, left_text}, -1)
+        shared3.unguard_lent_handle_base(^b, guard)
+        if left_text != left { shared3.release3(m, ^b, left_text) }
+    }
+    shared3.push_static(p, ^m, ^b, builder, "\n")
+    diff_close_cap(p, ^m, ^b, builder, count_addr)
+    shared3.end2(^b.f, b.line)
+}
+
+diff_emit_extra: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, builder: Int, path: Int, value: Int, count_addr: Int, span: foundation.Span) {
+    diff_open_cap(p, ^m, ^b, builder, count_addr)
+    shared3.push_static(p, ^m, ^b, builder, "  ")
+    _: shared3.runtime3(^m, ^b, "jet_rt_string_builder_push", [Int]{builder, path}, -1)
+    shared3.push_static(p, ^m, ^b, builder, ": extra ")
+    val_ty: if value < 0 { foundation.TYPE_ID_UNIT } else { shared3.row_ty2(m, p, b.f.slot_type[value]) }
+    val_text: shared3.render2(^m, p, ^b, val_ty, value, shared3.Render.Debug, span)
+    if !shared3.failed2(b) && val_text >= 0 {
+        guard: if val_text != value { shared3.guard_operand(^m, p, ^b, val_text, span) } else { -1 }
+        _: shared3.runtime3(^m, ^b, "jet_rt_string_builder_push", [Int]{builder, val_text}, -1)
+        shared3.unguard_lent_handle_base(^b, guard)
+        if val_text != value { shared3.release3(m, ^b, val_text) }
+    }
+    shared3.push_static(p, ^m, ^b, builder, "\n")
+    diff_close_cap(p, ^m, ^b, builder, count_addr)
+}
+
+diff_emit_missing: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, builder: Int, path: Int, expected: Int, count_addr: Int, span: foundation.Span) {
+    diff_open_cap(p, ^m, ^b, builder, count_addr)
+    shared3.push_static(p, ^m, ^b, builder, "  ")
+    _: shared3.runtime3(^m, ^b, "jet_rt_string_builder_push", [Int]{builder, path}, -1)
+    shared3.push_static(p, ^m, ^b, builder, ": missing (expected ")
+    exp_ty: if expected < 0 { foundation.TYPE_ID_UNIT } else { shared3.row_ty2(m, p, b.f.slot_type[expected]) }
+    exp_text: shared3.render2(^m, p, ^b, exp_ty, expected, shared3.Render.Debug, span)
+    if !shared3.failed2(b) && exp_text >= 0 {
+        guard: if exp_text != expected { shared3.guard_operand(^m, p, ^b, exp_text, span) } else { -1 }
+        _: shared3.runtime3(^m, ^b, "jet_rt_string_builder_push", [Int]{builder, exp_text}, -1)
+        shared3.unguard_lent_handle_base(^b, guard)
+        if exp_text != expected { shared3.release3(m, ^b, exp_text) }
+    }
+    shared3.push_static(p, ^m, ^b, builder, ")\n")
+    diff_close_cap(p, ^m, ^b, builder, count_addr)
+}
+
+diff_members: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, members: [shared3.Member], builder: Int, path: Int, left: Int, right: Int, count_addr: Int, span: foundation.Span) {
+    loop member in members {
+        if shared3.failed2(b) { return }
+        if member.redact { skip }
+        left_member: shared3.member_value(^m, ^b, left, member)
+        right_member: shared3.member_value(^m, ^b, right, member)
+        field: shared3.name2(m, member.name)
+        child_path: diff_join_field(p, ^m, ^b, path, field)
+        path_guard: shared3.guard_operand(^m, p, ^b, child_path, span)
+        diff_push(^m, p, ^b, member.ty, builder, child_path, left_member, right_member, count_addr, false, span)
+        shared3.unguard_lent_handle_base(^b, path_guard)
+        shared3.release3(m, ^b, child_path)
+    }
+}
+
+diff_push: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: Int, builder: Int, path: Int, left: Int, right: Int, count_addr: Int, outer: Bool, span: foundation.Span) {
+    if row < 0 || row >= m.types.len() || left < 0 || right < 0 { return }
+    kind: m.types[row].kind
+    if kind == .Unit { return }
+    ty: shared3.untag2(m, p, shared3.row_ty2(m, p, row))
+    // String: delegate directly to `jet_rt_assert_diff_text`.
+    if shared3.text_row2(m, row) {
+        _: shared3.runtime3(^m, ^b, "jet_rt_assert_diff_text", [Int]{builder, path, left, right, count_addr}, -1)
+        return
+    }
+    // Scalar leaf: compare with `==` and emit only when unequal.
+    if kind == .Int || (kind == .Word && !shared3.option_inline(m, row) && !shared3.type_handle(m, p, ty)) || kind == .Bool || kind == .Char || kind == .Float || kind == .Float32 {
+        same: shared3.bool_op(p, ^m, ^b, shared3.Op2.Eq, left, right)
+        diff: shared3.temp_like(m, ^b, same)
+        shared3.emit2(^b.f, shared3.Op2.Not, diff, same, -1, -1, b.line)
+        shared3.open_if(^b.f, diff, b.line)
+        diff_emit_leaf(^m, p, ^b, builder, path, left, right, count_addr, span)
+        shared3.end2(^b.f, b.line)
+        return
+    }
+    if shared3.is_handle2(m, row) || shared3.native_carrier(^m, p, ty) {
+        if shared3.is_handle2(m, row) {
+            if shared3.equal_handle_symbol(m, p, ty) == .Val(symbol) {
+                bool_row: shared3.type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
+                same: shared3.runtime3(^m, ^b, symbol, [Int]{left, right}, bool_row)
+                diff: shared3.temp_like(m, ^b, same)
+                shared3.emit2(^b.f, shared3.Op2.Not, diff, same, -1, -1, b.line)
+                shared3.open_if(^b.f, diff, b.line)
+                diff_emit_leaf(^m, p, ^b, builder, path, left, right, count_addr, span)
+                shared3.end2(^b.f, b.line)
+            }
+        }
+        return
+    }
+    // Option<T>: recurse into payload when both are Val; leaf when presence differs.
+    if shared3.type_view2(m, p, ty) == .Option(inner) {
+        payload: shared3.value_type2(^m, p, inner) ?? return
+        left_some: shared3.option_is_some(p, ^m, ^b, left)
+        right_some: shared3.option_is_some(p, ^m, ^b, right)
+        same_tag: shared3.bool_op(p, ^m, ^b, shared3.Op2.Eq, left_some, right_some)
+        shared3.open_if(^b.f, same_tag, b.line)
+        shared3.open_if(^b.f, left_some, b.line)
+        lp: shared3.option_payload(m, ^b, left, payload)
+        rp: shared3.option_payload(m, ^b, right, payload)
+        diff_push(^m, p, ^b, payload, builder, path, lp, rp, count_addr, false, span)
+        shared3.end2(^b.f, b.line)
+        shared3.else2(^b.f, b.line)
+        diff_emit_leaf(^m, p, ^b, builder, path, left, right, count_addr, span)
+        shared3.end2(^b.f, b.line)
+        return
+    }
+    // Result<T, E>: recurse into payload when both are Ok or both are Err.
+    if shared3.type_view2(m, p, ty) == .Result(ok_ty, err_ty) {
+        ok_row: shared3.value_type2(^m, p, ok_ty) ?? return
+        err_row: shared3.value_type2(^m, p, err_ty) ?? return
+        left_ok: shared3.result_is_ok(p, ^m, ^b, left)
+        right_ok: shared3.result_is_ok(p, ^m, ^b, right)
+        same_tag: shared3.bool_op(p, ^m, ^b, shared3.Op2.Eq, left_ok, right_ok)
+        shared3.open_if(^b.f, same_tag, b.line)
+        shared3.open_if(^b.f, left_ok, b.line)
+        lv: shared3.load_at2(m, ^b, left, 8, ok_row)
+        rv: shared3.load_at2(m, ^b, right, 8, ok_row)
+        diff_push(^m, p, ^b, ok_row, builder, path, lv, rv, count_addr, false, span)
+        shared3.else2(^b.f, b.line)
+        le: shared3.load_at2(m, ^b, left, 8, err_row)
+        re: shared3.load_at2(m, ^b, right, 8, err_row)
+        diff_push(^m, p, ^b, err_row, builder, path, le, re, count_addr, false, span)
+        shared3.end2(^b.f, b.line)
+        shared3.else2(^b.f, b.line)
+        diff_emit_leaf(^m, p, ^b, builder, path, left, right, count_addr, span)
+        shared3.end2(^b.f, b.line)
+        return
+    }
+    // Map [K:V]: walk ordered keys of left (extra / changed) and ordered keys of right (missing).
+    if shared3.map_args2(m, p, ty) != None {
+        layout: shared3.map_storage_layout(^m, p, ty) ?? return shared3.fail(^b, span, "missing map diff layout")
+        entry_row: shared3.word_row2(^m)
+        value_row: layout.value.ty
+        // Pass 1: keys in `left` (got).
+        left_ord: shared3.map_order(^m, p, ^b, left, layout, span)
+        if shared3.failed2(b) || left_ord < 0 { return }
+        left_guard: shared3.guard_until_release(^m, p, ^b, left_ord, span)
+        l_walk: shared3.walk_open(p, ^m, ^b, left_ord, entry_row)
+        l_key: shared3.member_read(^m, ^b, l_walk.item, layout.key)
+        l_val: shared3.member_read(^m, ^b, l_walk.item, layout.value)
+        found_r: shared3.map_find(^m, p, ^b, right, l_key, span)
+        if shared3.failed2(b) { return }
+        in_right: shared3.option_is_some(p, ^m, ^b, found_r)
+        shared3.open_if(^b.f, in_right, b.line)
+        r_val: shared3.option_payload(m, ^b, found_r, value_row)
+        child_path: diff_join_key(^m, p, ^b, path, l_key, span)
+        path_guard: shared3.guard_operand(^m, p, ^b, child_path, span)
+        diff_push(^m, p, ^b, value_row, builder, child_path, l_val, r_val, count_addr, false, span)
+        shared3.unguard_lent_handle_base(^b, path_guard)
+        shared3.release3(m, ^b, child_path)
+        shared3.else2(^b.f, b.line)
+        extra_path: diff_join_key(^m, p, ^b, path, l_key, span)
+        extra_guard: shared3.guard_operand(^m, p, ^b, extra_path, span)
+        diff_emit_extra(^m, p, ^b, builder, extra_path, l_val, count_addr, span)
+        shared3.unguard_lent_handle_base(^b, extra_guard)
+        shared3.release3(m, ^b, extra_path)
+        shared3.end2(^b.f, b.line)
+        shared3.walk_close(p, ^m, ^b, l_walk)
+        shared3.unguard_lent_handle_base(^b, left_guard)
+        shared3.release3(m, ^b, left_ord)
+        // Pass 2: keys in `right` (expected) missing from `left` (got).
+        right_ord: shared3.map_order(^m, p, ^b, right, layout, span)
+        if shared3.failed2(b) || right_ord < 0 { return }
+        right_guard: shared3.guard_until_release(^m, p, ^b, right_ord, span)
+        r_walk: shared3.walk_open(p, ^m, ^b, right_ord, entry_row)
+        r_key: shared3.member_read(^m, ^b, r_walk.item, layout.key)
+        found_l: shared3.map_position(^m, p, ^b, left, r_key, span)
+        if shared3.failed2(b) { return }
+        zero: shared3.word_const(^m, ^b, 0)
+        in_left: shared3.bool_op(p, ^m, ^b, shared3.Op2.Ge, found_l, zero)
+        shared3.open_if(^b.f, in_left, b.line)
+        shared3.else2(^b.f, b.line)
+        r_val2: shared3.member_read(^m, ^b, r_walk.item, layout.value)
+        miss_path: diff_join_key(^m, p, ^b, path, r_key, span)
+        miss_guard: shared3.guard_operand(^m, p, ^b, miss_path, span)
+        diff_emit_missing(^m, p, ^b, builder, miss_path, r_val2, count_addr, span)
+        shared3.unguard_lent_handle_base(^b, miss_guard)
+        shared3.release3(m, ^b, miss_path)
+        shared3.end2(^b.f, b.line)
+        shared3.walk_close(p, ^m, ^b, r_walk)
+        shared3.unguard_lent_handle_base(^b, right_guard)
+        shared3.release3(m, ^b, right_ord)
+        return
+    }
+    // Lists, fixed lists, and views: element-by-element diff + trailing extra/missing.
+    seq_el: shared3.sequence_element(m, p, ty)
+    elem_opt: if !foundation.type_is_none(seq_el) { seq_el } else { shared3.view_element(m, p, ty) }
+    if !foundation.type_is_none(elem_opt) {
+        elem_ty: elem_opt
+        elem_row: shared3.value_type2(^m, p, elem_ty) ?? return
+        stride: shared3.list_stride(m, elem_row)
+        l_len: shared3.list_length(p, ^m, ^b, left)
+        r_len: shared3.list_length(p, ^m, ^b, right)
+        l_data: shared3.list_data2(p, ^m, ^b, left)
+        r_data: shared3.list_data2(p, ^m, ^b, right)
+        // Shared prefix 0..<min(l_len, r_len).
+        shorter_left: shared3.bool_op(p, ^m, ^b, shared3.Op2.Lt, l_len, r_len)
+        min_cell: shared3.temp2(m, ^b, shared3.pointer_row2(^m))
+        shared3.emit2(^b.f, shared3.Op2.StackAddress, min_cell, 8, 8, -1, b.line)
+        shared3.open_if(^b.f, shorter_left, b.line)
+        shared3.emit2(^b.f, shared3.Op2.Store, -1, min_cell, 0, l_len, b.line)
+        shared3.else2(^b.f, b.line)
+        shared3.emit2(^b.f, shared3.Op2.Store, -1, min_cell, 0, r_len, b.line)
+        shared3.end2(^b.f, b.line)
+        min_len: shared3.load_word(p, ^m, ^b, min_cell, 0)
+        one: shared3.word_const(^m, ^b, 1)
+        cap_word: shared3.word_const(^m, ^b, ASSERT_DIFF_LIMIT)
+        index: shared3.word_const(^m, ^b, 0)
+        done_common: shared3.open2(^b.f, shared3.Op2.Block, b.line)
+        _: shared3.open2(^b.f, shared3.Op2.Loop, b.line)
+        more_common: shared3.bool_op(p, ^m, ^b, shared3.Op2.Lt, index, min_len)
+        shared3.exit_unless(m, ^b, more_common, done_common)
+        cur_count: shared3.load_word(p, ^m, ^b, count_addr, 0)
+        under_cap: shared3.bool_op(p, ^m, ^b, shared3.Op2.Le, cur_count, cap_word)
+        shared3.exit_unless(m, ^b, under_cap, done_common)
+        l_at: shared3.element_address(p, ^m, ^b, l_data, index, stride)
+        r_at: shared3.element_address(p, ^m, ^b, r_data, index, stride)
+        l_elem: shared3.load_at2(m, ^b, l_at, 0, elem_row)
+        r_elem: shared3.load_at2(m, ^b, r_at, 0, elem_row)
+        child_path: diff_join_index(p, ^m, ^b, path, index)
+        path_guard: shared3.guard_operand(^m, p, ^b, child_path, span)
+        diff_push(^m, p, ^b, elem_row, builder, child_path, l_elem, r_elem, count_addr, false, span)
+        shared3.unguard_lent_handle_base(^b, path_guard)
+        shared3.release3(m, ^b, child_path)
+        shared3.emit2(^b.f, shared3.Op2.Add, index, index, one, shared3.OVERFLOW_WRAP, b.line)
+        shared3.emit2(^b.f, shared3.Op2.Br, -1, 0, -1, -1, b.line)
+        shared3.end2(^b.f, b.line)
+        shared3.end2(^b.f, b.line)
+        // Extra elements in `left` (got).
+        extra_i: shared3.load_word(p, ^m, ^b, min_cell, 0)
+        done_extra: shared3.open2(^b.f, shared3.Op2.Block, b.line)
+        _: shared3.open2(^b.f, shared3.Op2.Loop, b.line)
+        more_extra: shared3.bool_op(p, ^m, ^b, shared3.Op2.Lt, extra_i, l_len)
+        shared3.exit_unless(m, ^b, more_extra, done_extra)
+        cur_c2: shared3.load_word(p, ^m, ^b, count_addr, 0)
+        under_c2: shared3.bool_op(p, ^m, ^b, shared3.Op2.Le, cur_c2, cap_word)
+        shared3.exit_unless(m, ^b, under_c2, done_extra)
+        e_at: shared3.element_address(p, ^m, ^b, l_data, extra_i, stride)
+        e_val: shared3.load_at2(m, ^b, e_at, 0, elem_row)
+        e_path: diff_join_index(p, ^m, ^b, path, extra_i)
+        e_guard: shared3.guard_operand(^m, p, ^b, e_path, span)
+        diff_emit_extra(^m, p, ^b, builder, e_path, e_val, count_addr, span)
+        shared3.unguard_lent_handle_base(^b, e_guard)
+        shared3.release3(m, ^b, e_path)
+        shared3.emit2(^b.f, shared3.Op2.Add, extra_i, extra_i, one, shared3.OVERFLOW_WRAP, b.line)
+        shared3.emit2(^b.f, shared3.Op2.Br, -1, 0, -1, -1, b.line)
+        shared3.end2(^b.f, b.line)
+        shared3.end2(^b.f, b.line)
+        // Missing elements from `right` (expected).
+        miss_i: shared3.load_word(p, ^m, ^b, min_cell, 0)
+        done_miss: shared3.open2(^b.f, shared3.Op2.Block, b.line)
+        _: shared3.open2(^b.f, shared3.Op2.Loop, b.line)
+        more_miss: shared3.bool_op(p, ^m, ^b, shared3.Op2.Lt, miss_i, r_len)
+        shared3.exit_unless(m, ^b, more_miss, done_miss)
+        cur_c3: shared3.load_word(p, ^m, ^b, count_addr, 0)
+        under_c3: shared3.bool_op(p, ^m, ^b, shared3.Op2.Le, cur_c3, cap_word)
+        shared3.exit_unless(m, ^b, under_c3, done_miss)
+        m_at: shared3.element_address(p, ^m, ^b, r_data, miss_i, stride)
+        m_val: shared3.load_at2(m, ^b, m_at, 0, elem_row)
+        m_path: diff_join_index(p, ^m, ^b, path, miss_i)
+        m_guard: shared3.guard_operand(^m, p, ^b, m_path, span)
+        diff_emit_missing(^m, p, ^b, builder, m_path, m_val, count_addr, span)
+        shared3.unguard_lent_handle_base(^b, m_guard)
+        shared3.release3(m, ^b, m_path)
+        shared3.emit2(^b.f, shared3.Op2.Add, miss_i, miss_i, one, shared3.OVERFLOW_WRAP, b.line)
+        shared3.emit2(^b.f, shared3.Op2.Br, -1, 0, -1, -1, b.line)
+        shared3.end2(^b.f, b.line)
+        shared3.end2(^b.f, b.line)
+        return
+    }
+    // Tuple / named record.
+    if shared3.type_view2(m, p, ty) == .Tuple(fields) {
+        members: shared3.tuple_members2(^m, p, fields) ?? return
+        loop (idx, member) in members {
+            if shared3.failed2(b) { return }
+            lm: shared3.member_value(^m, ^b, left, member)
+            rm: shared3.member_value(^m, ^b, right, member)
+            fname: if fields[idx].name != "" { fields[idx].name.copy() } else { "{idx}" }
+            c_path: diff_join_field(p, ^m, ^b, path, fname)
+            c_guard: shared3.guard_operand(^m, p, ^b, c_path, span)
+            diff_push(^m, p, ^b, member.ty, builder, c_path, lm, rm, count_addr, false, span)
+            shared3.unguard_lent_handle_base(^b, c_guard)
+            shared3.release3(m, ^b, c_path)
+        }
+        return
+    }
+    // Nominal struct / enum: delegate nested types to a keyed helper `#diff<row>`
+    // so recursive types terminate cleanly and share one helper body per type.
+    name: shared3.nominal_name(m, p, ty) ?? return
+    def_row: shared3.type_def(p, name) ?? return
+    if !outer {
+        helper: diff_helper(^m, p, ^b, row, span)
+        if helper < 0 { return }
+        start: shared3.args2(^b.f, [Int]{builder, path, left, right, count_addr})
+        shared3.emit2(^b.f, shared3.Op2.Call, -1, helper, start, 5, b.line)
+        shared3.stop_check(^m, ^b)
+        return
+    }
+    if p.types[def_row].kind == .Struct(_, _) {
+        members: shared3.struct_members(^m, p, def_row, shared3.type_args2(m, p, ty)) ?? return
+        diff_members(^m, p, ^b, members, builder, path, left, right, count_addr, span)
+        return
+    }
+    if shared3.enum_has_storage(m, p, row) && p.types[def_row].kind == .Enum(variants, _) {
+        left_tag: shared3.enum_tag_of(p, ^m, ^b, left)
+        right_tag: shared3.enum_tag_of(p, ^m, ^b, right)
+        same_tag: shared3.bool_op(p, ^m, ^b, shared3.Op2.Eq, left_tag, right_tag)
+        shared3.open_if(^b.f, same_tag, b.line)
+        loop v_idx in 0..<variants.len() {
+            members: shared3.variant_members(^m, p, def_row, shared3.type_args2(m, p, ty), v_idx) ?? skip
+            if members.len() == 0 { skip }
+            v_word: shared3.word_const(^m, ^b, v_idx)
+            selected: shared3.bool_op(p, ^m, ^b, shared3.Op2.Eq, left_tag, v_word)
+            shared3.open_if(^b.f, selected, b.line)
+            diff_members(^m, p, ^b, members, builder, path, left, right, count_addr, span)
+            shared3.end2(^b.f, b.line)
+        }
+        shared3.else2(^b.f, b.line)
+        diff_emit_leaf(^m, p, ^b, builder, path, left, right, count_addr, span)
+        shared3.end2(^b.f, b.line)
+    }
+}
+
+// Per-type IR helper `#diff<row>(builder, path, left, right, count_addr)` for
+// nominal structs and payload enums (built once per type row).
+diff_helper: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: Int, span: foundation.Span) -> Int {
+    helper_key: "#diff<{shared3.row_key2(m, row)}>"
+    known: shared3.keyed_function(m, helper_key) ?? -1
+    if known >= 0 { return known }
+    id: m.functions.len()
+    template: shared3.hashed_function(^m, "diff", helper_key, "jet_ir_diff_", "", 0)
+    placeholder: shared3.hashed_function(^m, "diff", helper_key, "jet_ir_diff_", "", 0)
+    m.functions.push(placeholder)
+    shared3.function_bind(^m, helper_key, id)
+    ^a: shared3.builder_new(template)
+    pointer_row: shared3.pointer_row2(^m)
+    string_row: shared3.string_row2(^m)
+    builder: shared3.new_slot(^a, pointer_row, shared3.SlotKind.Param, shared3.intern_name(^m, "builder"))
+    path: shared3.new_slot(^a, string_row, shared3.SlotKind.Param, shared3.intern_name(^m, "path"))
+    left: shared3.new_slot(^a, row, shared3.SlotKind.Param, shared3.intern_name(^m, "left"))
+    right: shared3.new_slot(^a, row, shared3.SlotKind.Param, shared3.intern_name(^m, "right"))
+    count_addr: shared3.new_slot(^a, pointer_row, shared3.SlotKind.Param, shared3.intern_name(^m, "count_addr"))
+    diff_push(^m, p, ^a, row, builder, path, left, right, count_addr, true, span)
+    if a.error != "" {
+        shared3.emit2(^a.f, shared3.Op2.Unreachable, -1, -1, -1, -1, a.line)
+        m.functions[id] = a.f.move()
+        shared3.function_bind(^m, helper_key, -1)
+        shared3.fail(^b, span, a.error)
+        return -1
+    }
+    shared3.emit2(^a.f, shared3.Op2.Return, -1, -1, -1, -1, a.line)
+    loop call in a.deferred {
+        b.deferred.push(shared3.DeferredCall{at: call.at, key: call.key.copy(), function: if call.function >= 0 { call.function } else { id }, args: call.args.copy()})
+    }
+    m.functions[id] = a.f.move()
+    id
+}
+
+shared3: module {
+// One subexpression scheduled for capture during `assert(condition)` lowering.
+AssertCapture: struct {
+    node: Int,
+    col: Int,
+    ty: foundation.TypeID,
+    conditional: Bool,
+    // Original slot for an unconditional value, dominating cell otherwise.
+    slot: Int{-1},
+    // Conditional captures publish their frame cell only after writing it.
+    reached: Int{-1},
+}
+
+// Base of the current assertion's hidden bindings, one per capture. Reserve
+// them outside the test so a fallback's inner scope cannot end them early.
+AssertHeld: struct {
+    mark: Int,
 }
 
 // Called at the end of `ir_expr` (and intermediate `ir_binary_chain` levels) only
 // when `b.assert_captures.len() > 0`. Records the evaluated slot with zero
 // string formatting and zero heap allocation on the passing path.
-ir_assert_capture_record: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, node_idx: Int, slot: Int) {
+assert_capture_record: fn(m: ^Module, p: Program, b: ^Builder, node_idx: Int, slot: Int) {
     if slot < 0 || b.assert_captures.len() == 0 { return }
     ^found: -1
     loop i in 0..<b.assert_captures.len() {
@@ -302,678 +888,113 @@ ir_assert_capture_record: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, node_idx
         }
     }
     if found < 0 { return }
-    // Record once per node; keep fresh temporaries alive until after `if !cond`.
-    if !b.assert_captures[found].conditional {
-        b.assert_captures[found].slot = slot
-        if b.fresh[slot] {
-            b.fresh[slot] = false
-            b.assert_held_fresh.push(IRAssertHeld{slot: slot})
+    c: b.assert_captures[found]
+    if c.conditional {
+        if c.reached < 0 { return }
+        assert_fill_cell(m, ^b, c.slot, slot)
+        if b.fresh[slot] && has_drop2(m, b, slot) {
+            // The cell took the owner; the enclosing expression still reads
+            // the original slot, now as a borrow of that cell.
+            borrowed: emit2(^b.f, Op2.Move, slot, c.slot, -1, -1, b.line)
+            b.f.borrow_moves.push(borrowed)
         }
-        return
-    }
-    flag_addr: b.assert_captures[found].flag_addr
-    cell_addr: b.assert_captures[found].cell_addr
-    cell_row: b.assert_captures[found].cell_row
-    if flag_addr < 0 || cell_addr < 0 || cell_row < 0 { return }
-    kind: ir_kind_of(m, b, slot)
-    if kind == .Aggregate {
-        size: m.types[b.f.slot_type[slot]].size
-        ir_emit(^b.f, IROp.CopyBytes, -1, cell_addr, slot, size, b.line)
+        live_set(^b, c.reached, OwnState{owned: true})
     } else {
-        ir_emit(^b.f, IROp.Store, -1, cell_addr, 0, slot, b.line)
+        b.assert_captures[found].slot = slot
     }
-    one: ir_word_const(^m, ^b, 1)
-    ir_emit(^b.f, IROp.Store, -1, flag_addr, 0, one, b.line)
-    if b.fresh[slot] {
-        b.fresh[slot] = false
-        b.assert_captures[found].cell_owns = true
-        b.assert_held_fresh.push(IRAssertHeld{slot: -1, flag_addr: flag_addr, cell_addr: cell_addr, cell_row: cell_row})
-    }
-}
-
-ir_assert_release_held: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, held: [IRAssertHeld]) {
-    loop item in held {
-        if item.slot >= 0 {
-            if ir_has_drop(m, b, item.slot) {
-                ir_emit(^b.f, IROp.Drop, -1, item.slot, -1, -1, b.line)
-            }
-            skip
-        }
-        if item.flag_addr >= 0 && item.cell_addr >= 0 && item.cell_row >= 0 {
-            flag: ir_load_word(p, ^m, ^b, item.flag_addr, 0)
-            zero: ir_word_const(^m, ^b, 0)
-            reached: ir_bool_op(p, ^m, ^b, IROp.Ne, flag, zero)
-            ir_open_if(^b.f, reached, b.line)
-            loaded: ir_load_at(m, ^b, item.cell_addr, 0, item.cell_row)
-            if loaded >= 0 && ir_has_drop(m, b, loaded) {
-                ir_emit(^b.f, IROp.Drop, -1, loaded, -1, -1, b.line)
-            }
-            ir_end(^b.f, b.line)
-        }
+    // The enclosing expression now borrows the capture. Normal scope unwind
+    // sees its owner even if the next operand, message or renderer stops.
+    if !b.fresh[slot] { return }
+    b.fresh[slot] = false
+    if !has_drop2(m, b, slot) { return }
+    mark: b.assert_held_fresh[b.assert_held_fresh.len() - 1].mark
+    if c.conditional {
+        // Attach only the owner. A borrowed snapshot never acquires a drop.
+        b.bindings[mark + found].slot = c.slot
+    } else {
+        b.bindings[mark + found] = Binding{name: "", slot: slot, owned: true}
     }
 }
 
 // Lower `assert(test[, message])` with power-assert subexpression capture.
-ir_assert_require: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, test: Int, message: Int?, report: TPanicLoc, always_stops: Bool, span: Span) -> Int {
-    ^captures: [IRAssertCapture]{}
+assert_require: fn(m: ^Module, p: Program, b: ^Builder, test: Int, message: Int?, report: foundation.TPanicLoc, always_stops: Bool, span: foundation.Span) -> Int {
+    ^captures: [AssertCapture]{}
     if report.source_line != "" && report.line >= 1 {
-        if ir_assert_line_bounds(p, report.file, report.line) == .Val(bounds) {
-            ir_assert_collect(^m, p, b, bounds.row, bounds.start, bounds.end, test, false, false, ^captures)
+        if assert_line_bounds(p, report.file, report.line) == .Val(bounds) {
+            assert_collect(^m, p, b, bounds.row, bounds.start, bounds.end, test, false, false, ^captures)
         }
     }
     // Pre-allocate frame flags & storage cells for conditional captures so SSA
     // dominance holds on the failure block across O0/O1/O2.
-    pointer_row: ir_pointer_row(^m)
-    zero_word: if captures.len() > 0 { ir_word_const(^m, ^b, 0) } else { -1 }
+    mark: b.bindings.len()
     loop i in 0..<captures.len() {
+        b.bindings.push(Binding{name: "", slot: -1})
         if !captures[i].conditional { skip }
-        row: ir_value_type(^m, p, captures[i].ty) ?? skip
-        flag_addr: ir_temp(m, ^b, pointer_row)
-        ir_emit(^b.f, IROp.StackAddress, flag_addr, 8, 8, -1, b.line)
-        ir_emit(^b.f, IROp.Store, -1, flag_addr, 0, zero_word, b.line)
-        size: if m.types[row].kind == .Aggregate { m.types[row].size } else { 8 }
-        align: if m.types[row].kind == .Aggregate && m.types[row].align > 0 { m.types[row].align } else { 8 }
-        cell_size: if size > 0 { size } else { 8 }
-        cell_addr: ir_temp(m, ^b, pointer_row)
-        ir_emit(^b.f, IROp.StackAddress, cell_addr, cell_size, align, -1, b.line)
-        captures[i].flag_addr = flag_addr
-        captures[i].cell_addr = cell_addr
-        captures[i].cell_row = row
+        row: value_type2(^m, p, captures[i].ty) ?? skip
+        if m.types[row].kind == .Unit { skip }
+        bool_row: type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
+        reached: temp2(m, ^b, bool_row)
+        live_set(^b, reached, OwnState{owned: false})
+        inert: m.types[row].kind != .Aggregate && zeroable(^m, p, row)
+        captures[i].slot = assert_cell(m, ^b, row, inert)
+        captures[i].reached = reached
+        // Reserve the cleanup policy before any short-circuit fork. Binding
+        // snapshots then agree across nested joins and never replace the
+        // capture's own flag with a new flag for each enclosing branch.
+        // The slot stays absent until the expression hands over an owner.
+        if has_drop2(m, b, captures[i].slot) {
+            b.bindings[mark + i] = Binding{name: "", slot: -1, owned: true, live: if inert { -1 } else { reached }}
+        }
     }
     // Save outer capture state in case of nested asserts.
     prev_captures: b.assert_captures
-    prev_held: b.assert_held_fresh
     b.assert_captures = captures
-    b.assert_held_fresh = [IRAssertHeld]{}
-    condition: ir_expr(^m, p, ^b, test)
+    b.assert_held_fresh.push(AssertHeld{mark: mark})
+    condition: expr2(^m, p, ^b, test)
     finished_captures: b.assert_captures
-    held_fresh: b.assert_held_fresh
+    _: b.assert_held_fresh.pop()
     b.assert_captures = prev_captures.copy()
-    b.assert_held_fresh = prev_held.copy()
-    if ir_failed(b) || condition < 0 { return -1 }
-    // The message and power-assert diagram run on the stopping path only:
-    // a variable the message moves still owns its value where the condition holds.
-    before: ir_own_states(b, b.bindings.len())
-    if !always_stops {
-        bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
-        failed: ir_temp(m, ^b, bool_row)
-        ir_emit(^b.f, IROp.Not, failed, condition, -1, -1, b.line)
-        ir_open_if(^b.f, failed, b.line)
+    if !failed2(b) && condition >= 0 {
+        assert_failure(^m, p, ^b, condition, message, report, always_stops, span, finished_captures, mark)
+        if !always_stops && !failed2(b) { drop_bindings(^m, ^b, mark) }
     }
-    ^text: -1
-    if message == .Val(value) {
-        text = ir_stop_message(^m, p, ^b, value, span)
-    } else {
-        string_row: ir_string_row(^m)
-        text = ir_temp(m, ^b, string_row)
-        ir_emit(^b.f, IROp.ConstText, text, ir_intern_text(^m, "condition failed"), -1, -1, b.line)
-    }
-    if ir_failed(b) { return -1 }
-    message_guard: ir_guard_operand(^m, p, ^b, text, span)
-    diagram: ir_assert_build_diagram(^m, p, ^b, finished_captures, report.line, span)
-    ir_unguard_lent_handle_base(^b, message_guard)
-    if ir_failed(b) { return -1 }
-    null: ir_word_const(^m, ^b, 0)
-    ir_stop(^m, p, ^b, 0, text, diagram, null, report)
-    if !always_stops {
-        ir_end(^b.f, b.line)
-        ir_set_own_states(^b, before)
-        ir_assert_release_held(p, ^m, ^b, held_fresh)
-    }
-    -1
-}
-
-// Render all reached captured subexpressions strictly inside the failure branch
-// and call `jet_rt_assert_diagram_into(out, line, count, cols_addr, texts_addr)`.
-ir_assert_build_diagram: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, captures: [IRAssertCapture], line_no: Int, span: Span) -> Int {
-    ^active: [Int]{}
-    loop i in 0..<captures.len() {
-        c: captures[i]
-        if (!c.conditional && c.slot >= 0) || (c.conditional && c.flag_addr >= 0 && c.cell_addr >= 0 && c.cell_row >= 0) {
-            active.push(i)
-        }
-    }
-    if active.len() == 0 { return ir_word_const(^m, ^b, 0) }
-    pointer_row: ir_pointer_row(^m)
-    string_row: ir_string_row(^m)
-    count: active.len()
-    table_bytes: count * 8
-    cols_addr: ir_temp(m, ^b, pointer_row)
-    ir_emit(^b.f, IROp.StackAddress, cols_addr, table_bytes, 8, -1, b.line)
-    texts_addr: ir_temp(m, ^b, pointer_row)
-    ir_emit(^b.f, IROp.StackAddress, texts_addr, table_bytes, 8, -1, b.line)
-    zero: ir_word_const(^m, ^b, 0)
-    loop (idx, cap_i) in active {
-        c: captures[cap_i]
-        offset: idx * 8
-        col_word: ir_word_const(^m, ^b, c.col)
-        ir_emit(^b.f, IROp.Store, -1, cols_addr, offset, col_word, b.line)
-        ir_emit(^b.f, IROp.Store, -1, texts_addr, offset, zero, b.line)
-        // The table borrows each rendered String by its value's address.
-        if !c.conditional {
-            rendered: ir_render(^m, p, ^b, c.ty, c.slot, IRRender.Debug, span)
-            if ir_failed(b) { return -1 }
-            word: ir_raw_address_result(m, ^b, pointer_row, rendered)
-            ir_emit(^b.f, IROp.Store, -1, texts_addr, offset, word, b.line)
-        } else {
-            flag: ir_load_word(p, ^m, ^b, c.flag_addr, 0)
-            reached: ir_bool_op(p, ^m, ^b, IROp.Ne, flag, zero)
-            ir_open_if(^b.f, reached, b.line)
-            val_slot: ir_load_at(m, ^b, c.cell_addr, 0, c.cell_row)
-            if val_slot >= 0 {
-                rendered: ir_render(^m, p, ^b, c.ty, val_slot, IRRender.Debug, span)
-                if !ir_failed(b) {
-                    word: ir_raw_address_result(m, ^b, pointer_row, rendered)
-                    ir_emit(^b.f, IROp.Store, -1, texts_addr, offset, word, b.line)
-                }
-            }
-            ir_end(^b.f, b.line)
-            if ir_failed(b) { return -1 }
-        }
-    }
-    line_word: ir_word_const(^m, ^b, line_no)
-    count_word: ir_word_const(^m, ^b, count)
-    ir_runtime(^m, ^b, "jet_rt_assert_diagram_into", [Int]{line_word, count_word, cols_addr, texts_addr}, string_row)
-}
-
-// ============================================================================
-// Structural diff for `assert_eq(got, expected)` (#7013 n3)
-// ============================================================================
-
-ir_diff_is_structured: fn(m: ^IRModule, p: IRProgram, row: Int) -> Bool {
-    if row < 0 || row >= m.types.len() { return false }
-    kind: m.types[row].kind
-    if ir_text_row(m, row) { return true }
-    ty: ir_untag(m, p, ir_row_ty(m, p, row))
-    if ir_is_handle(m, row) || ir_native_carrier(^m, p, ty) { return false }
-    if ir_map_args(m, p, ty) != None { return true }
-    if !type_is_none(ir_sequence_element(m, p, ty)) || !type_is_none(ir_view_element(m, p, ty)) { return true }
-    if ir_type_view(m, p, ty) == .Tuple(_) { return true }
-    if ir_type_view(m, p, ty) == .Option(inner) {
-        if ir_value_type(^m, p, inner) == .Val(inner_row) { return ir_diff_is_structured(^m, p, inner_row) }
-        return false
-    }
-    if ir_type_view(m, p, ty) == .Result(ok_ty, err_ty) {
-        if ir_value_type(^m, p, ok_ty) == .Val(ok_row) && ir_diff_is_structured(^m, p, ok_row) { return true }
-        if ir_value_type(^m, p, err_ty) == .Val(err_row) && ir_diff_is_structured(^m, p, err_row) { return true }
-        return false
-    }
-    if ir_nominal_name(m, p, ty) == .Val(name) {
-        if ir_type_def(p, name) == .Val(def_row) {
-            if p.types[def_row].kind == .Struct(_, _) { return true }
-            if kind == .Pointer && p.types[def_row].kind == .Enum(_, _) { return true }
-        }
-    }
-    false
+    truncate_bindings(^b, mark)
+    return -1
 }
 
 // Entry point called inside `if !equal` of `ir_require_stop(.RequireEq)`.
 // Returns a String handle containing `"diff:\n..."` or 0 (`null`) for plain
 // top-level scalars (or when no structural paths were emitted).
-ir_assert_eq_diff: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, left: Int, right: Int, span: Span) -> Int {
-    if left < 0 || right < 0 { return ir_word_const(^m, ^b, 0) }
+assert_eq_diff: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, left: Int, right: Int, span: foundation.Span) -> Int {
+    if left < 0 || right < 0 { return word_const(^m, ^b, 0) }
     row: b.f.slot_type[left]
-    if !ir_diff_is_structured(^m, p, row) { return ir_word_const(^m, ^b, 0) }
-    pointer_row: ir_pointer_row(^m)
-    string_row: ir_string_row(^m)
+    if !diff_is_structured(^m, p, row) { return word_const(^m, ^b, 0) }
+    pointer_row: pointer_row2(^m)
+    string_row: string_row2(^m)
     // The diff is a String handle (or 0), so its builder is a handle too
     // (JetRuntime AssertDiff.jet jet_rt_assert_diff_text writes into it).
-    builder: ir_runtime(^m, ^b, if m.user_values { "jet_rt_string_builder_value" } else { "jet_rt_string_builder_new" }, [Int]{}, pointer_row)
+    builder: runtime3(^m, ^b, if m.user_values { "jet_rt_string_builder_value" } else { "jet_rt_string_builder_new" }, [Int]{}, pointer_row)
     b.fresh[builder] = false
-    ir_push_static(p, ^m, ^b, builder, "diff:\n")
-    count_addr: ir_temp(m, ^b, pointer_row)
-    ir_emit(^b.f, IROp.StackAddress, count_addr, 8, 8, -1, b.line)
-    zero: ir_word_const(^m, ^b, 0)
-    ir_emit(^b.f, IROp.Store, -1, count_addr, 0, zero, b.line)
-    empty_path: ir_temp(m, ^b, string_row)
-    ir_emit(^b.f, IROp.ConstText, empty_path, ir_intern_text(^m, ""), -1, -1, b.line)
-    ir_diff_push(^m, p, ^b, row, builder, empty_path, left, right, count_addr, true, span)
-    if ir_failed(b) { return -1 }
-    result_cell: ir_temp(m, ^b, pointer_row)
-    ir_emit(^b.f, IROp.StackAddress, result_cell, 8, 8, -1, b.line)
-    ir_emit(^b.f, IROp.Store, -1, result_cell, 0, zero, b.line)
-    emitted: ir_load_word(p, ^m, ^b, count_addr, 0)
-    has_diff: ir_bool_op(p, ^m, ^b, IROp.Gt, emitted, zero)
-    ir_open_if(^b.f, has_diff, b.line)
+    push_static(p, ^m, ^b, builder, "diff:\n")
+    count_addr: temp2(m, ^b, pointer_row)
+    emit2(^b.f, Op2.StackAddress, count_addr, 8, 8, -1, b.line)
+    zero: word_const(^m, ^b, 0)
+    emit2(^b.f, Op2.Store, -1, count_addr, 0, zero, b.line)
+    empty_path: temp2(m, ^b, string_row)
+    emit2(^b.f, Op2.ConstText, empty_path, intern_text(^m, ""), -1, -1, b.line)
+    diff_push(^m, p, ^b, row, builder, empty_path, left, right, count_addr, true, span)
+    if failed2(b) { return -1 }
+    result_cell: temp2(m, ^b, pointer_row)
+    emit2(^b.f, Op2.StackAddress, result_cell, 8, 8, -1, b.line)
+    emit2(^b.f, Op2.Store, -1, result_cell, 0, zero, b.line)
+    emitted: load_word(p, ^m, ^b, count_addr, 0)
+    has_diff: bool_op(p, ^m, ^b, Op2.Gt, emitted, zero)
+    open_if(^b.f, has_diff, b.line)
     // The builder is the finished handle the diff answers.
-    ir_emit(^b.f, IROp.Store, -1, result_cell, 0, builder, b.line)
-    ir_else(^b.f, b.line)
-    _: ir_runtime(^m, ^b, "jet_rt_string_drop", [Int]{builder}, -1)
-    ir_end(^b.f, b.line)
-    ir_load_word(p, ^m, ^b, result_cell, 0)
+    emit2(^b.f, Op2.Store, -1, result_cell, 0, builder, b.line)
+    else2(^b.f, b.line)
+    _: runtime3(^m, ^b, "jet_rt_string_drop", [Int]{builder}, -1)
+    end2(^b.f, b.line)
+    load_word(p, ^m, ^b, result_cell, 0)
 }
-
-ir_diff_join_field: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, path: Int, field_name: String) -> Int {
-    string_row: ir_string_row(^m)
-    child_builder: ir_text_builder(p, ^m, ^b)
-    b.fresh[child_builder] = false
-    word_row: ir_word_row(^m)
-    path_len: ir_runtime(^m, ^b, "jet_rt_string_byte_len", [Int]{path}, word_row)
-    zero: ir_word_const(^m, ^b, 0)
-    non_empty: ir_bool_op(p, ^m, ^b, IROp.Gt, path_len, zero)
-    ir_open_if(^b.f, non_empty, b.line)
-    _: ir_runtime(^m, ^b, "jet_rt_string_builder_push", [Int]{child_builder, path}, -1)
-    ir_push_static(p, ^m, ^b, child_builder, ".{field_name}")
-    ir_else(^b.f, b.line)
-    ir_push_static(p, ^m, ^b, child_builder, field_name)
-    ir_end(^b.f, b.line)
-    ir_runtime(^m, ^b, "jet_rt_string_builder_finish_into", [Int]{child_builder}, string_row)
-}
-
-ir_diff_join_index: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, path: Int, index_word: Int) -> Int {
-    string_row: ir_string_row(^m)
-    child_builder: ir_text_builder(p, ^m, ^b)
-    b.fresh[child_builder] = false
-    _: ir_runtime(^m, ^b, "jet_rt_string_builder_push", [Int]{child_builder, path}, -1)
-    ir_push_static(p, ^m, ^b, child_builder, "[")
-    _: ir_runtime(^m, ^b, "jet_rt_string_builder_push_i64", [Int]{child_builder, index_word}, -1)
-    ir_push_static(p, ^m, ^b, child_builder, "]")
-    ir_runtime(^m, ^b, "jet_rt_string_builder_finish_into", [Int]{child_builder}, string_row)
-}
-
-ir_diff_join_key: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, path: Int, key_slot: Int, span: Span) -> Int {
-    string_row: ir_string_row(^m)
-    child_builder: ir_text_builder(p, ^m, ^b)
-    b.fresh[child_builder] = false
-    _: ir_runtime(^m, ^b, "jet_rt_string_builder_push", [Int]{child_builder, path}, -1)
-    ir_push_static(p, ^m, ^b, child_builder, "[")
-    key_ty: if key_slot < 0 { TYPE_ID_UNIT } else { ir_row_ty(m, p, b.f.slot_type[key_slot]) }
-    key_text: ir_render(^m, p, ^b, key_ty, key_slot, IRRender.Debug, span)
-    if !ir_failed(b) && key_text >= 0 {
-        _: ir_runtime(^m, ^b, "jet_rt_string_builder_push", [Int]{child_builder, key_text}, -1)
-        if key_text != key_slot { ir_release(m, ^b, key_text) }
-    }
-    ir_push_static(p, ^m, ^b, child_builder, "]")
-    ir_runtime(^m, ^b, "jet_rt_string_builder_finish_into", [Int]{child_builder}, string_row)
-}
-
-// Guard a single diff line with the 32-entry cap (`count_addr`).
-ir_diff_open_cap: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, builder: Int, count_addr: Int) {
-    c: ir_load_word(p, ^m, ^b, count_addr, 0)
-    limit: ir_word_const(^m, ^b, IR_ASSERT_DIFF_LIMIT)
-    under: ir_bool_op(p, ^m, ^b, IROp.Lt, c, limit)
-    ir_open_if(^b.f, under, b.line)
-    one: ir_word_const(^m, ^b, 1)
-    next_c: ir_word_op(p, ^m, ^b, IROp.Add, c, one)
-    _: ir_emit(^b.f, IROp.Store, -1, count_addr, 0, next_c, b.line)
-}
-
-ir_diff_close_cap: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, builder: Int, count_addr: Int) {
-    ir_else(^b.f, b.line)
-    c: ir_load_word(p, ^m, ^b, count_addr, 0)
-    limit: ir_word_const(^m, ^b, IR_ASSERT_DIFF_LIMIT)
-    at_limit: ir_bool_op(p, ^m, ^b, IROp.Eq, c, limit)
-    ir_open_if(^b.f, at_limit, b.line)
-    over: ir_word_const(^m, ^b, IR_ASSERT_DIFF_LIMIT + 1)
-    ir_emit(^b.f, IROp.Store, -1, count_addr, 0, over, b.line)
-    ir_push_static(p, ^m, ^b, builder, "  ... (more differences omitted)\n")
-    ir_end(^b.f, b.line)
-    ir_end(^b.f, b.line)
-}
-
-ir_diff_emit_leaf: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, builder: Int, path: Int, left: Int, right: Int, count_addr: Int, span: Span) {
-    word_row: ir_word_row(^m)
-    path_len: ir_runtime(^m, ^b, "jet_rt_string_byte_len", [Int]{path}, word_row)
-    zero: ir_word_const(^m, ^b, 0)
-    has_path: ir_bool_op(p, ^m, ^b, IROp.Gt, path_len, zero)
-    ir_open_if(^b.f, has_path, b.line)
-    ir_diff_open_cap(p, ^m, ^b, builder, count_addr)
-    ir_push_static(p, ^m, ^b, builder, "  ")
-    _: ir_runtime(^m, ^b, "jet_rt_string_builder_push", [Int]{builder, path}, -1)
-    ir_push_static(p, ^m, ^b, builder, ": expected ")
-    right_ty: ir_row_ty(m, p, b.f.slot_type[right])
-    right_text: ir_render(^m, p, ^b, right_ty, right, IRRender.Debug, span)
-    if !ir_failed(b) && right_text >= 0 {
-        guard: if right_text != right { ir_guard_operand(^m, p, ^b, right_text, span) } else { -1 }
-        _: ir_runtime(^m, ^b, "jet_rt_string_builder_push", [Int]{builder, right_text}, -1)
-        ir_unguard_lent_handle_base(^b, guard)
-        if right_text != right { ir_release(m, ^b, right_text) }
-    }
-    ir_push_static(p, ^m, ^b, builder, ", got ")
-    left_ty: ir_row_ty(m, p, b.f.slot_type[left])
-    left_text: ir_render(^m, p, ^b, left_ty, left, IRRender.Debug, span)
-    if !ir_failed(b) && left_text >= 0 {
-        guard: if left_text != left { ir_guard_operand(^m, p, ^b, left_text, span) } else { -1 }
-        _: ir_runtime(^m, ^b, "jet_rt_string_builder_push", [Int]{builder, left_text}, -1)
-        ir_unguard_lent_handle_base(^b, guard)
-        if left_text != left { ir_release(m, ^b, left_text) }
-    }
-    ir_push_static(p, ^m, ^b, builder, "\n")
-    ir_diff_close_cap(p, ^m, ^b, builder, count_addr)
-    ir_end(^b.f, b.line)
-}
-
-ir_diff_emit_extra: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, builder: Int, path: Int, value: Int, count_addr: Int, span: Span) {
-    ir_diff_open_cap(p, ^m, ^b, builder, count_addr)
-    ir_push_static(p, ^m, ^b, builder, "  ")
-    _: ir_runtime(^m, ^b, "jet_rt_string_builder_push", [Int]{builder, path}, -1)
-    ir_push_static(p, ^m, ^b, builder, ": extra ")
-    val_ty: if value < 0 { TYPE_ID_UNIT } else { ir_row_ty(m, p, b.f.slot_type[value]) }
-    val_text: ir_render(^m, p, ^b, val_ty, value, IRRender.Debug, span)
-    if !ir_failed(b) && val_text >= 0 {
-        guard: if val_text != value { ir_guard_operand(^m, p, ^b, val_text, span) } else { -1 }
-        _: ir_runtime(^m, ^b, "jet_rt_string_builder_push", [Int]{builder, val_text}, -1)
-        ir_unguard_lent_handle_base(^b, guard)
-        if val_text != value { ir_release(m, ^b, val_text) }
-    }
-    ir_push_static(p, ^m, ^b, builder, "\n")
-    ir_diff_close_cap(p, ^m, ^b, builder, count_addr)
-}
-
-ir_diff_emit_missing: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, builder: Int, path: Int, expected: Int, count_addr: Int, span: Span) {
-    ir_diff_open_cap(p, ^m, ^b, builder, count_addr)
-    ir_push_static(p, ^m, ^b, builder, "  ")
-    _: ir_runtime(^m, ^b, "jet_rt_string_builder_push", [Int]{builder, path}, -1)
-    ir_push_static(p, ^m, ^b, builder, ": missing (expected ")
-    exp_ty: if expected < 0 { TYPE_ID_UNIT } else { ir_row_ty(m, p, b.f.slot_type[expected]) }
-    exp_text: ir_render(^m, p, ^b, exp_ty, expected, IRRender.Debug, span)
-    if !ir_failed(b) && exp_text >= 0 {
-        guard: if exp_text != expected { ir_guard_operand(^m, p, ^b, exp_text, span) } else { -1 }
-        _: ir_runtime(^m, ^b, "jet_rt_string_builder_push", [Int]{builder, exp_text}, -1)
-        ir_unguard_lent_handle_base(^b, guard)
-        if exp_text != expected { ir_release(m, ^b, exp_text) }
-    }
-    ir_push_static(p, ^m, ^b, builder, ")\n")
-    ir_diff_close_cap(p, ^m, ^b, builder, count_addr)
-}
-
-ir_diff_members: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, members: [IRMember], builder: Int, path: Int, left: Int, right: Int, count_addr: Int, span: Span) {
-    loop member in members {
-        if ir_failed(b) { return }
-        left_member: ir_member_value(^m, ^b, left, member)
-        right_member: ir_member_value(^m, ^b, right, member)
-        field: ir_name(m, member.name)
-        child_path: ir_diff_join_field(p, ^m, ^b, path, field)
-        ir_diff_push(^m, p, ^b, member.ty, builder, child_path, left_member, right_member, count_addr, false, span)
-        ir_release(m, ^b, child_path)
-    }
-}
-
-ir_diff_push: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, builder: Int, path: Int, left: Int, right: Int, count_addr: Int, outer: Bool, span: Span) {
-    if row < 0 || row >= m.types.len() || left < 0 || right < 0 { return }
-    kind: m.types[row].kind
-    if kind == .Unit { return }
-    ty: ir_untag(m, p, ir_row_ty(m, p, row))
-    // String: delegate directly to `jet_rt_assert_diff_text`.
-    if ir_text_row(m, row) {
-        _: ir_runtime(^m, ^b, "jet_rt_assert_diff_text", [Int]{builder, path, left, right, count_addr}, -1)
-        return
-    }
-    // Scalar leaf: compare with `==` and emit only when unequal.
-    if kind == .Int || (kind == .Word && !ir_option_inline(m, row) && !ir_type_handle(m, p, ty)) || kind == .Bool || kind == .Char || kind == .Float || kind == .Float32 {
-        same: ir_bool_op(p, ^m, ^b, IROp.Eq, left, right)
-        diff: ir_temp_like(m, ^b, same)
-        ir_emit(^b.f, IROp.Not, diff, same, -1, -1, b.line)
-        ir_open_if(^b.f, diff, b.line)
-        ir_diff_emit_leaf(^m, p, ^b, builder, path, left, right, count_addr, span)
-        ir_end(^b.f, b.line)
-        return
-    }
-    if ir_is_handle(m, row) || ir_native_carrier(^m, p, ty) {
-        if ir_is_handle(m, row) {
-            if ir_equal_handle_symbol(m, p, ty) == .Val(symbol) {
-                bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
-                same: ir_runtime(^m, ^b, symbol, [Int]{left, right}, bool_row)
-                diff: ir_temp_like(m, ^b, same)
-                ir_emit(^b.f, IROp.Not, diff, same, -1, -1, b.line)
-                ir_open_if(^b.f, diff, b.line)
-                ir_diff_emit_leaf(^m, p, ^b, builder, path, left, right, count_addr, span)
-                ir_end(^b.f, b.line)
-            }
-        }
-        return
-    }
-    // Option<T>: recurse into payload when both are Val; leaf when presence differs.
-    if ir_type_view(m, p, ty) == .Option(inner) {
-        payload: ir_value_type(^m, p, inner) ?? return
-        left_some: ir_option_is_some(p, ^m, ^b, left)
-        right_some: ir_option_is_some(p, ^m, ^b, right)
-        same_tag: ir_bool_op(p, ^m, ^b, IROp.Eq, left_some, right_some)
-        ir_open_if(^b.f, same_tag, b.line)
-        ir_open_if(^b.f, left_some, b.line)
-        lp: ir_option_payload(m, ^b, left, payload)
-        rp: ir_option_payload(m, ^b, right, payload)
-        ir_diff_push(^m, p, ^b, payload, builder, path, lp, rp, count_addr, false, span)
-        ir_end(^b.f, b.line)
-        ir_else(^b.f, b.line)
-        ir_diff_emit_leaf(^m, p, ^b, builder, path, left, right, count_addr, span)
-        ir_end(^b.f, b.line)
-        return
-    }
-    // Result<T, E>: recurse into payload when both are Ok or both are Err.
-    if ir_type_view(m, p, ty) == .Result(ok_ty, err_ty) {
-        ok_row: ir_value_type(^m, p, ok_ty) ?? return
-        err_row: ir_value_type(^m, p, err_ty) ?? return
-        left_ok: ir_result_is_ok(p, ^m, ^b, left)
-        right_ok: ir_result_is_ok(p, ^m, ^b, right)
-        same_tag: ir_bool_op(p, ^m, ^b, IROp.Eq, left_ok, right_ok)
-        ir_open_if(^b.f, same_tag, b.line)
-        ir_open_if(^b.f, left_ok, b.line)
-        lv: ir_load_at(m, ^b, left, 8, ok_row)
-        rv: ir_load_at(m, ^b, right, 8, ok_row)
-        ir_diff_push(^m, p, ^b, ok_row, builder, path, lv, rv, count_addr, false, span)
-        ir_else(^b.f, b.line)
-        le: ir_load_at(m, ^b, left, 8, err_row)
-        re: ir_load_at(m, ^b, right, 8, err_row)
-        ir_diff_push(^m, p, ^b, err_row, builder, path, le, re, count_addr, false, span)
-        ir_end(^b.f, b.line)
-        ir_else(^b.f, b.line)
-        ir_diff_emit_leaf(^m, p, ^b, builder, path, left, right, count_addr, span)
-        ir_end(^b.f, b.line)
-        return
-    }
-    // Map [K:V]: walk ordered keys of left (extra / changed) and ordered keys of right (missing).
-    if ir_map_args(m, p, ty) != None {
-        layout: ir_map_storage_layout(^m, p, ty) ?? return ir_fail(^b, span, "missing map diff layout")
-        entry_row: ir_word_row(^m)
-        value_row: layout.value.ty
-        // Pass 1: keys in `left` (got).
-        left_ord: ir_map_order(^m, p, ^b, left, layout, span)
-        if ir_failed(b) || left_ord < 0 { return }
-        left_guard: ir_guard_until_release(^m, p, ^b, left_ord, span)
-        l_walk: ir_walk_open(p, ^m, ^b, left_ord, entry_row)
-        l_key: ir_member_read(^m, ^b, l_walk.item, layout.key)
-        l_val: ir_member_read(^m, ^b, l_walk.item, layout.value)
-        found_r: ir_map_find(^m, p, ^b, right, l_key, span)
-        if ir_failed(b) { return }
-        in_right: ir_option_is_some(p, ^m, ^b, found_r)
-        ir_open_if(^b.f, in_right, b.line)
-        r_val: ir_option_payload(m, ^b, found_r, value_row)
-        child_path: ir_diff_join_key(^m, p, ^b, path, l_key, span)
-        ir_diff_push(^m, p, ^b, value_row, builder, child_path, l_val, r_val, count_addr, false, span)
-        ir_release(m, ^b, child_path)
-        ir_else(^b.f, b.line)
-        extra_path: ir_diff_join_key(^m, p, ^b, path, l_key, span)
-        ir_diff_emit_extra(^m, p, ^b, builder, extra_path, l_val, count_addr, span)
-        ir_release(m, ^b, extra_path)
-        ir_end(^b.f, b.line)
-        ir_walk_close(p, ^m, ^b, l_walk)
-        ir_unguard_lent_handle_base(^b, left_guard)
-        ir_release(m, ^b, left_ord)
-        // Pass 2: keys in `right` (expected) missing from `left` (got).
-        right_ord: ir_map_order(^m, p, ^b, right, layout, span)
-        if ir_failed(b) || right_ord < 0 { return }
-        right_guard: ir_guard_until_release(^m, p, ^b, right_ord, span)
-        r_walk: ir_walk_open(p, ^m, ^b, right_ord, entry_row)
-        r_key: ir_member_read(^m, ^b, r_walk.item, layout.key)
-        found_l: ir_map_position(^m, p, ^b, left, r_key, span)
-        if ir_failed(b) { return }
-        zero: ir_word_const(^m, ^b, 0)
-        in_left: ir_bool_op(p, ^m, ^b, IROp.Ge, found_l, zero)
-        ir_open_if(^b.f, in_left, b.line)
-        ir_else(^b.f, b.line)
-        r_val2: ir_member_read(^m, ^b, r_walk.item, layout.value)
-        miss_path: ir_diff_join_key(^m, p, ^b, path, r_key, span)
-        ir_diff_emit_missing(^m, p, ^b, builder, miss_path, r_val2, count_addr, span)
-        ir_release(m, ^b, miss_path)
-        ir_end(^b.f, b.line)
-        ir_walk_close(p, ^m, ^b, r_walk)
-        ir_unguard_lent_handle_base(^b, right_guard)
-        ir_release(m, ^b, right_ord)
-        return
-    }
-    // Lists, fixed lists, and views: element-by-element diff + trailing extra/missing.
-    seq_el: ir_sequence_element(m, p, ty)
-    elem_opt: if !type_is_none(seq_el) { seq_el } else { ir_view_element(m, p, ty) }
-    if !type_is_none(elem_opt) {
-        elem_ty: elem_opt
-        elem_row: ir_value_type(^m, p, elem_ty) ?? return
-        stride: ir_list_stride(m, elem_row)
-        l_len: ir_list_length(p, ^m, ^b, left)
-        r_len: ir_list_length(p, ^m, ^b, right)
-        l_data: ir_list_data(p, ^m, ^b, left)
-        r_data: ir_list_data(p, ^m, ^b, right)
-        // Shared prefix 0..<min(l_len, r_len).
-        shorter_left: ir_bool_op(p, ^m, ^b, IROp.Lt, l_len, r_len)
-        min_cell: ir_temp(m, ^b, ir_pointer_row(^m))
-        ir_emit(^b.f, IROp.StackAddress, min_cell, 8, 8, -1, b.line)
-        ir_open_if(^b.f, shorter_left, b.line)
-        ir_emit(^b.f, IROp.Store, -1, min_cell, 0, l_len, b.line)
-        ir_else(^b.f, b.line)
-        ir_emit(^b.f, IROp.Store, -1, min_cell, 0, r_len, b.line)
-        ir_end(^b.f, b.line)
-        min_len: ir_load_word(p, ^m, ^b, min_cell, 0)
-        one: ir_word_const(^m, ^b, 1)
-        cap_word: ir_word_const(^m, ^b, IR_ASSERT_DIFF_LIMIT)
-        index: ir_word_const(^m, ^b, 0)
-        done_common: ir_open(^b.f, IROp.Block, b.line)
-        _: ir_open(^b.f, IROp.Loop, b.line)
-        more_common: ir_bool_op(p, ^m, ^b, IROp.Lt, index, min_len)
-        ir_exit_unless(m, ^b, more_common, done_common)
-        cur_count: ir_load_word(p, ^m, ^b, count_addr, 0)
-        under_cap: ir_bool_op(p, ^m, ^b, IROp.Le, cur_count, cap_word)
-        ir_exit_unless(m, ^b, under_cap, done_common)
-        l_at: ir_element_address(p, ^m, ^b, l_data, index, stride)
-        r_at: ir_element_address(p, ^m, ^b, r_data, index, stride)
-        l_elem: ir_load_at(m, ^b, l_at, 0, elem_row)
-        r_elem: ir_load_at(m, ^b, r_at, 0, elem_row)
-        child_path: ir_diff_join_index(p, ^m, ^b, path, index)
-        ir_diff_push(^m, p, ^b, elem_row, builder, child_path, l_elem, r_elem, count_addr, false, span)
-        ir_release(m, ^b, child_path)
-        ir_emit(^b.f, IROp.Add, index, index, one, IR_OVERFLOW_WRAP, b.line)
-        ir_emit(^b.f, IROp.Br, -1, 0, -1, -1, b.line)
-        ir_end(^b.f, b.line)
-        ir_end(^b.f, b.line)
-        // Extra elements in `left` (got).
-        extra_i: ir_load_word(p, ^m, ^b, min_cell, 0)
-        done_extra: ir_open(^b.f, IROp.Block, b.line)
-        _: ir_open(^b.f, IROp.Loop, b.line)
-        more_extra: ir_bool_op(p, ^m, ^b, IROp.Lt, extra_i, l_len)
-        ir_exit_unless(m, ^b, more_extra, done_extra)
-        cur_c2: ir_load_word(p, ^m, ^b, count_addr, 0)
-        under_c2: ir_bool_op(p, ^m, ^b, IROp.Le, cur_c2, cap_word)
-        ir_exit_unless(m, ^b, under_c2, done_extra)
-        e_at: ir_element_address(p, ^m, ^b, l_data, extra_i, stride)
-        e_val: ir_load_at(m, ^b, e_at, 0, elem_row)
-        e_path: ir_diff_join_index(p, ^m, ^b, path, extra_i)
-        ir_diff_emit_extra(^m, p, ^b, builder, e_path, e_val, count_addr, span)
-        ir_release(m, ^b, e_path)
-        ir_emit(^b.f, IROp.Add, extra_i, extra_i, one, IR_OVERFLOW_WRAP, b.line)
-        ir_emit(^b.f, IROp.Br, -1, 0, -1, -1, b.line)
-        ir_end(^b.f, b.line)
-        ir_end(^b.f, b.line)
-        // Missing elements from `right` (expected).
-        miss_i: ir_load_word(p, ^m, ^b, min_cell, 0)
-        done_miss: ir_open(^b.f, IROp.Block, b.line)
-        _: ir_open(^b.f, IROp.Loop, b.line)
-        more_miss: ir_bool_op(p, ^m, ^b, IROp.Lt, miss_i, r_len)
-        ir_exit_unless(m, ^b, more_miss, done_miss)
-        cur_c3: ir_load_word(p, ^m, ^b, count_addr, 0)
-        under_c3: ir_bool_op(p, ^m, ^b, IROp.Le, cur_c3, cap_word)
-        ir_exit_unless(m, ^b, under_c3, done_miss)
-        m_at: ir_element_address(p, ^m, ^b, r_data, miss_i, stride)
-        m_val: ir_load_at(m, ^b, m_at, 0, elem_row)
-        m_path: ir_diff_join_index(p, ^m, ^b, path, miss_i)
-        ir_diff_emit_missing(^m, p, ^b, builder, m_path, m_val, count_addr, span)
-        ir_release(m, ^b, m_path)
-        ir_emit(^b.f, IROp.Add, miss_i, miss_i, one, IR_OVERFLOW_WRAP, b.line)
-        ir_emit(^b.f, IROp.Br, -1, 0, -1, -1, b.line)
-        ir_end(^b.f, b.line)
-        ir_end(^b.f, b.line)
-        return
-    }
-    // Tuple / named record.
-    if ir_type_view(m, p, ty) == .Tuple(fields) {
-        members: ir_tuple_members(^m, p, fields) ?? return
-        loop (idx, member) in members {
-            if ir_failed(b) { return }
-            lm: ir_member_value(^m, ^b, left, member)
-            rm: ir_member_value(^m, ^b, right, member)
-            fname: if fields[idx].name != "" { fields[idx].name.copy() } else { "{idx}" }
-            c_path: ir_diff_join_field(p, ^m, ^b, path, fname)
-            ir_diff_push(^m, p, ^b, member.ty, builder, c_path, lm, rm, count_addr, false, span)
-            ir_release(m, ^b, c_path)
-        }
-        return
-    }
-    // Nominal struct / enum: delegate nested types to a keyed helper `#diff<row>`
-    // so recursive types terminate cleanly and share one helper body per type.
-    name: ir_nominal_name(m, p, ty) ?? return
-    def_row: ir_type_def(p, name) ?? return
-    if !outer {
-        helper: ir_diff_helper(^m, p, ^b, row, span)
-        if helper < 0 { return }
-        start: ir_args(^b.f, [Int]{builder, path, left, right, count_addr})
-        ir_emit(^b.f, IROp.Call, -1, helper, start, 5, b.line)
-        ir_stop_check(^m, ^b)
-        return
-    }
-    if p.types[def_row].kind == .Struct(_, _) {
-        members: ir_struct_members(^m, p, def_row, ir_type_args(m, p, ty)) ?? return
-        ir_diff_members(^m, p, ^b, members, builder, path, left, right, count_addr, span)
-        return
-    }
-    if kind == .Pointer && p.types[def_row].kind == .Enum(variants, _) {
-        left_tag: ir_load_word(p, ^m, ^b, left, 0)
-        right_tag: ir_load_word(p, ^m, ^b, right, 0)
-        same_tag: ir_bool_op(p, ^m, ^b, IROp.Eq, left_tag, right_tag)
-        ir_open_if(^b.f, same_tag, b.line)
-        loop v_idx in 0..<variants.len() {
-            members: ir_variant_members(^m, p, def_row, ir_type_args(m, p, ty), v_idx) ?? skip
-            if members.len() == 0 { skip }
-            v_word: ir_word_const(^m, ^b, v_idx)
-            selected: ir_bool_op(p, ^m, ^b, IROp.Eq, left_tag, v_word)
-            ir_open_if(^b.f, selected, b.line)
-            ir_diff_members(^m, p, ^b, members, builder, path, left, right, count_addr, span)
-            ir_end(^b.f, b.line)
-        }
-        ir_else(^b.f, b.line)
-        ir_diff_emit_leaf(^m, p, ^b, builder, path, left, right, count_addr, span)
-        ir_end(^b.f, b.line)
-    }
-}
-
-// Per-type IR helper `#diff<row>(builder, path, left, right, count_addr)` for
-// nominal structs and payload enums (built once per type row).
-ir_diff_helper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, span: Span) -> Int {
-    helper_key: "#diff<{ir_row_key(m, row)}>"
-    known: ir_keyed_function(m, helper_key) ?? -1
-    if known >= 0 { return known }
-    id: m.functions.len()
-    template: ir_hashed_function(^m, "diff", helper_key, "jet_ir_diff_", "", 0)
-    placeholder: ir_hashed_function(^m, "diff", helper_key, "jet_ir_diff_", "", 0)
-    m.functions.push(placeholder)
-    ir_function_bind(^m, helper_key, id)
-    ^a: ir_builder_new(template)
-    pointer_row: ir_pointer_row(^m)
-    string_row: ir_string_row(^m)
-    builder: ir_new_slot(^a, pointer_row, IRSlotKind.Param, ir_intern_name(^m, "builder"))
-    path: ir_new_slot(^a, string_row, IRSlotKind.Param, ir_intern_name(^m, "path"))
-    left: ir_new_slot(^a, row, IRSlotKind.Param, ir_intern_name(^m, "left"))
-    right: ir_new_slot(^a, row, IRSlotKind.Param, ir_intern_name(^m, "right"))
-    count_addr: ir_new_slot(^a, pointer_row, IRSlotKind.Param, ir_intern_name(^m, "count_addr"))
-    ir_diff_push(^m, p, ^a, row, builder, path, left, right, count_addr, true, span)
-    if a.error != "" {
-        ir_emit(^a.f, IROp.Unreachable, -1, -1, -1, -1, a.line)
-        m.functions[id] = a.f.move()
-        ir_function_bind(^m, helper_key, -1)
-        ir_fail(^b, span, a.error)
-        return -1
-    }
-    ir_emit(^a.f, IROp.Return, -1, -1, -1, -1, a.line)
-    loop call in a.deferred {
-        b.deferred.push(IRDeferredCall{at: call.at, key: call.key.copy(), function: if call.function >= 0 { call.function } else { id }, args: call.args.copy()})
-    }
-    m.functions[id] = a.f.move()
-    id
 }

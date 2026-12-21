@@ -1,14 +1,9 @@
-// The marker vocabulary: one struct with an `impl Marker` block per rule,
-// Compiler/Prelude/Markers.jet, read while the compiler builds. A marker
-// exists exactly when it is written there; every reader of the rule rows
-// (parser, sema, `jet inspect`, `jet explain`) reads this one text or the
-// rows parsed from it ahead of time (JetSema PreludeRows.jet).
-MARKER_SOURCE: #run embed_file("toolchain:Compiler/Prelude/Markers.jet")
+use names_mod: "../AST/Names.jet"
 
 // Local and imported declarations carry their defining module. Only the
 // Prelude declaration has this interned identity and no defining module.
-marker_is_startup: fn(marker: Marker) -> Bool {
-    marker.declaration_module == None && !marker.negated && marker.name == NAME_STARTUP
+marker_is_startup: fn(marker: common.Marker) -> Bool {
+    marker.declaration_module == None && !marker.negated && marker.name == names_mod.NAME_STARTUP
 }
 
 // An omitted order is a direct entry, never priority zero. Keep the source
@@ -16,16 +11,16 @@ marker_is_startup: fn(marker: Marker) -> Bool {
 // the runtime inventory reads the written order from the same argument.
 StartupArguments: struct {
     order_index: Int?,
-    guards: [Name],
+    guards: [names_mod.Name],
 }
 
-startup_arguments: fn(names: NameTable, tables: ASTTables, own: ASTTables, marker: Marker) -> StartupArguments? {
+startup_arguments: fn(names: names_mod.NameTable, tables: common.ASTTables, own: common.ASTTables, marker: common.Marker) -> StartupArguments? {
     if marker.args.len() != marker.arg_labels.len() { return None }
     ^order: Int?{None}
     ^linked: false
-    ^guards: [Name]{}
+    ^guards: [names_mod.Name]{}
     loop (index, argument) in marker.args {
-        label: if marker.arg_labels[index] == .Val(word) { ast_over_name_text(names, own, word.name) } else { "" }
+        label: if marker.arg_labels[index] == .Val(word) { common.ast_over_name_text(names, own, word.name) } else { "" }
         if label == "order" || (label == "" && index == 0) {
             if order != None { return None }
             order = Val(index)
@@ -34,10 +29,10 @@ startup_arguments: fn(names: NameTable, tables: ASTTables, own: ASTTables, marke
         if label != "if_linked" || linked { return None }
         linked = true
         if argument == .Expr(value) {
-            if ast_over_expr_kind(tables, own, value) != .ListLit { return None }
-            loop element in ast_view_owned(ast_over_expr_list_lit(tables, own, value).elements) {
-                if ast_over_expr_kind(tables, own, element) != .Ident { return None }
-                name: ast_over_expr_ident(tables, own, element).name
+            if common.ast_over_expr_kind(tables, own, value) != .ListLit { return None }
+            loop element in common.ast_view_owned(common.ast_over_expr_list_lit(tables, own, value).elements) {
+                if common.ast_over_expr_kind(tables, own, element) != .Ident { return None }
+                name: common.ast_over_expr_ident(tables, own, element).name
                 if guards.contains(name) { return None }
                 guards.push(name)
             }
@@ -127,10 +122,15 @@ RUNTIME_FUNCTION_ADDRESSES: [RuntimeFunctionAddress]{
     {name: "rt_mapped_lease_break_address", symbol: "jet_rt_mapped_lease_break", arity: 3},
     {name: "rt_perf_samples_signal_address", symbol: "jet_rt_perf_samples_signal", arity: 3},
     {name: "rt_perf_zone_turn_address", symbol: "jet_rt_perf_zone_turn", arity: 1},
-    {name: "rt_iter_channel_pull_address", symbol: "jet_rt_native_iter_channel_pull", arity: 2},
-    {name: "rt_iter_channel_release_address", symbol: "jet_rt_native_iter_channel_release", arity: 1},
     {name: "rt_iter_progress_pull_address", symbol: "jet_rt_native_iter_progress_pull", arity: 2},
     {name: "rt_iter_progress_release_address", symbol: "jet_rt_native_iter_progress_release", arity: 1},
     {name: "rt_generator_pull_address", symbol: "jet_rt_native_generator_pull", arity: 2},
     {name: "rt_generator_release_address", symbol: "jet_rt_native_generator_release", arity: 1},
+}
+
+common: module {
+// Source for the Prelude's own marker declarations and rules. Core markers
+// retain their defining modules even when Compiler/Prelude/Intrinsics.rows
+// exposes their names through `bare_markers`.
+MARKER_SOURCE: #run embed_file("toolchain:Compiler/Prelude/Markers.jet")
 }

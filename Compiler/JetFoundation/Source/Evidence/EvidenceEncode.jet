@@ -2,27 +2,35 @@
 // EvidenceCodec; both use EvidenceCodecTables and EvidenceReport. Native runtime
 // composes this encoder without decoder/Core JSON dependencies.
 
+use {
+    derivation_store
+    derivations
+    evidence
+    evidence.[record_validate]
+    evidence_report
+}
+
 evidence_put_number: fn(out: ^[U8], value: U64, width: Int) {
     loop index in 0..<width { out.push(U8{Int{(value >> ((width - index - 1) * 8)) & U64{255}}}) }
 }
 
-evidence_put_string: fn(out: ^[U8], text: String) EvidenceCodecError! {
+evidence_put_string: fn(out: ^[U8], text: String) shared3.EvidenceCodecError! {
     bytes: text.bytes()
     if bytes.len() > 1048576 {
-        return Err(evidence_codec_error("evidence report field exceeds the 1 MiB limit"))
+        return Err(shared3.evidence_codec_error("evidence report field exceeds the 1 MiB limit"))
     }
     evidence_put_number(^out, U64{bytes.len()}, 8)
     loop byte in bytes { out.push(byte) }
     return
 }
 
-evidence_put_len: fn(out: ^[U8], length: Int) EvidenceCodecError! {
-    if length > 10000 { return Err(evidence_codec_error("evidence report collection is too large")) }
+evidence_put_len: fn(out: ^[U8], length: Int) shared3.EvidenceCodecError! {
+    if length > 10000 { return Err(shared3.evidence_codec_error("evidence report collection is too large")) }
     evidence_put_number(^out, U64{length}, 4)
     return
 }
 
-evidence_put_optional: fn(out: ^[U8], value: String?) EvidenceCodecError! {
+evidence_put_optional: fn(out: ^[U8], value: String?) shared3.EvidenceCodecError! {
     if value == {
         .None -> { out.push(U8{0}) }
         .Val(text) -> {
@@ -33,37 +41,37 @@ evidence_put_optional: fn(out: ^[U8], value: String?) EvidenceCodecError! {
     return
 }
 
-evidence_attachment_indices: fn(values: [EvidenceAttachment]) -> [Int] {
+evidence_attachment_indices: fn(values: [evidence.Attachment]) -> [Int] {
     ^indices: [Int]{}
     loop index in 0..<values.len() { indices.push(index) }
-    indices.sort_by(fn(left: Int, right: Int) { evidence_attachment_order(values[left], values[right]) })
+    indices.sort_by(fn(left: Int, right: Int) { evidence_report.evidence_attachment_order(values[left], values[right]) })
     indices
 }
 
-evidence_diagnostic_indices: fn(values: [EvidenceDiagnostic]) -> [Int] {
+evidence_diagnostic_indices: fn(values: [evidence.Diagnostic2]) -> [Int] {
     ^indices: [Int]{}
     loop index in 0..<values.len() { indices.push(index) }
-    indices.sort_by(fn(left: Int, right: Int) { evidence_diagnostic_order(values[left], values[right]) })
+    indices.sort_by(fn(left: Int, right: Int) { evidence_report.evidence_diagnostic_order(values[left], values[right]) })
     indices
 }
 
-evidence_chain_indices: fn(values: [EvidenceChainLink]) -> [Int] {
+evidence_chain_indices: fn(values: [evidence.ChainLink]) -> [Int] {
     ^indices: [Int]{}
     loop index in 0..<values.len() { indices.push(index) }
-    indices.sort_by(fn(left: Int, right: Int) { evidence_chain_order(values[left], values[right]) })
+    indices.sort_by(fn(left: Int, right: Int) { evidence_report.evidence_chain_order(values[left], values[right]) })
     indices
 }
 
-evidence_encode_record_body: fn(record: EvidenceRecord, out: ^[U8]) EvidenceCodecError! {
-    if evidence_record_validate(record) == {
-        .Err(error) -> return Err(evidence_codec_error(evidence_expectation_error_text(error)))
+record_body: fn(record: evidence.Record2, out: ^[U8]) shared3.EvidenceCodecError! {
+    if record_validate(record) == {
+        .Err(error) -> return Err(shared3.evidence_codec_error(evidence.expectation_error_text(error)))
         .Ok(_) -> {}
     }
     out.push(U8{record.kind.to_int()})
     out.push(U8{record.producer.to_int()})
     out.push(U8{record.facet.to_int()})
-    out.push(U8{record.outcome.to_int() | (evidence_expectation_code(record.expectation) * 128)})
-    out.push(U8{evidence_completeness_code(record.completeness)})
+    out.push(U8{record.outcome.to_int() | (evidence_report.evidence_expectation_code(record.expectation) * 128)})
+    out.push(U8{evidence_report.evidence_completeness_code(record.completeness)})
     evidence_put_number(^out, record.count, 8)
     evidence_put_number(^out, U64{Int{record.source.line}}, 4)
     evidence_put_number(^out, U64{Int{record.source.column}}, 4)
@@ -105,7 +113,7 @@ evidence_encode_record_body: fn(record: EvidenceRecord, out: ^[U8]) EvidenceCode
         evidence_put_string(^out, value.evidence_id)!
         evidence_put_string(^out, value.relation)!
     }
-    evidence_put_string(^out, evidence_completeness_reason(record.completeness) ?? "")!
+    evidence_put_string(^out, evidence_report.evidence_completeness_reason(record.completeness) ?? "")!
     ^reference: ""
     if record.derivation == {
         .Val(value) -> { reference = value.id.copy() }
@@ -115,31 +123,31 @@ evidence_encode_record_body: fn(record: EvidenceRecord, out: ^[U8]) EvidenceCode
     return
 }
 
-evidence_encode_record: fn(record: EvidenceRecord, out: ^[U8]) EvidenceCodecError! {
+record2: fn(record: evidence.Record2, out: ^[U8]) shared3.EvidenceCodecError! {
     if record.derivation != None {
-        return Err(evidence_codec_error("evidence record has a derivation; encode with its canonical definition"))
+        return Err(shared3.evidence_codec_error("evidence record has a derivation; encode with its canonical definition"))
     }
-    evidence_encode_record_body(record, ^out)!
+    record_body(record, ^out)!
     out.push(U8{0})
     return
 }
 
-evidence_encode_record_with_derivation: fn(record: EvidenceRecord, derivation: DerivationRecord, out: ^[U8]) EvidenceCodecError! {
-    if evidence_record_validate(record) == {
-        .Err(error) -> return Err(evidence_codec_error(evidence_expectation_error_text(error)))
+record_with_derivation: fn(record: evidence.Record2, derivation: common.DerivationRecord, out: ^[U8]) shared3.EvidenceCodecError! {
+    if record_validate(record) == {
+        .Err(error) -> return Err(shared3.evidence_codec_error(evidence.expectation_error_text(error)))
         .Ok(_) -> {}
     }
-    if record.derivation != Val(derivation_record_reference(derivation)) {
-        return Err(evidence_codec_error("evidence record {record.identity.evidence_id} does not reference derivation {derivation.id}"))
+    if record.derivation != Val(derivations.derivation_record_reference(derivation)) {
+        return Err(shared3.evidence_codec_error("evidence record {record.identity.evidence_id} does not reference derivation {derivation.id}"))
     }
-    evidence_encode_record_body(record, ^out)!
+    record_body(record, ^out)!
     out.push(U8{1})
-    evidence_encode_derivation(derivation, ^out)!
+    encode_derivation(derivation, ^out)!
 }
 
-evidence_encode_derivation: fn(value: DerivationRecord, out: ^[U8]) EvidenceCodecError! {
-    if !derivation_record_validate(value) {
-        return Err(evidence_codec_error("derivation {value.id} has a non-canonical identity"))
+encode_derivation: fn(value: common.DerivationRecord, out: ^[U8]) shared3.EvidenceCodecError! {
+    if !derivations.derivation_record_validate(value) {
+        return Err(shared3.evidence_codec_error("derivation {value.id} has a non-canonical identity"))
     }
     evidence_put_string(^out, value.id)!
     evidence_put_string(^out, value.subject)!
@@ -170,7 +178,7 @@ evidence_encode_derivation: fn(value: DerivationRecord, out: ^[U8]) EvidenceCode
             if payload == {
                 .FrameSchedule(_) -> {
                     out.push(U8{1})
-                    evidence_put_string(^out, derivation_payload_json(payload))!
+                    evidence_put_string(^out, derivations.derivation_payload_json(payload))!
                 }
                 .BuildFactChain(writers) -> {
                     out.push(U8{2})
@@ -183,19 +191,19 @@ evidence_encode_derivation: fn(value: DerivationRecord, out: ^[U8]) EvidenceCode
     return
 }
 
-evidence_report_encode: fn(report: EvidenceReport) -> [U8] EvidenceCodecError! {
-    ^out: EVIDENCE_REPORT_MAGIC.bytes()
-    evidence_put_number(^out, U64{EVIDENCE_REPORT_VERSION}, 2)
+evidence_report_encode: fn(report: evidence_report.EvidenceReport) -> [U8] shared3.EvidenceCodecError! {
+    ^out: evidence_report.MAGIC.bytes()
+    evidence_put_number(^out, U64{evidence_report.REPORT_VERSION}, 2)
     loop record in report.records {
         if record.derivation == {
-            .None -> { evidence_encode_record(record, ^out)! }
+            .None -> { record2(record, ^out)! }
             .Val(reference) -> {
-                derivation: evidence_report_derivation(report, reference) ?? return Err(evidence_codec_error("evidence record {record.identity.evidence_id} references missing derivation {reference.id}"))
-                evidence_encode_record_with_derivation(record, derivation, ^out)!
+                derivation: evidence_report.report_derivation(report, reference) ?? return Err(shared3.evidence_codec_error("evidence record {record.identity.evidence_id} references missing derivation {reference.id}"))
+                record_with_derivation(record, derivation, ^out)!
             }
         }
         if out.len() > 16777216 {
-            return Err(evidence_codec_error("evidence report exceeds the 16 MiB limit"))
+            return Err(shared3.evidence_codec_error("evidence report exceeds the 16 MiB limit"))
         }
     }
     Ok(out)
@@ -205,9 +213,13 @@ DERIVATION_STORE_MAGIC: "JETDRV01"
 
 // The derivation relation's bytes: the magic, the record count, then each
 // record in row order as `evidence_encode_derivation` writes one.
-derivation_store_encode: fn(store: DerivationStore) -> [U8] EvidenceCodecError! {
+derivation_store_encode: fn(store: derivation_store.DerivationStore) -> [U8] shared3.EvidenceCodecError! {
     ^out: DERIVATION_STORE_MAGIC.bytes()
     evidence_put_number(^out, U64{store.records.len()}, 4)
-    loop record in store.records { evidence_encode_derivation(record, ^out)! }
+    loop record in store.records { encode_derivation(record, ^out)! }
     Ok(out)
 }
+
+common: module {}
+
+shared3: module {}

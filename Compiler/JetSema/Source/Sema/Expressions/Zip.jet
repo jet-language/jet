@@ -1,64 +1,16 @@
 // Shared checker and checked-tree producer for the zip family.
-use jet_foundation.[
-    AccessConvention,
-    Call,
-    CallArg,
-    Diagnostic,
-    Span,
-    SymbolKind,
-    BodyHandleOp,
-    SymbolID,
-    TCapture,
-    TCaptureFacts,
-    TEffectFacts,
-    TEffectSpan,
-    TFailureCarrier,
-    TLetTy,
-    checked_generated_local,
-    TBuiltinOp,
-    type_name,
-    ExprNode,
-    ASTTables,
-    ast_over_expr_ident,
-    ast_over_expr_kind,
-    ast_over_expr_span,
-    TYPE_ID_INT,
-    TYPE_ID_NEVER,
-    TYPE_ID_UNIT,
-    TypeID, TypeIDTupleField,
-    Interner,
-    InternerDelta,
-    interner,
-    type_is_none,
-    type_none,
-    type_syntax,
-    type_view,
-    TypeView,
-    types_make,
-    types_syntax,
-    types_view,
-    sema_collection_is_iter,
-    sema_collection_iter_element,
-]
-
-sema_expression_zip_family_name: fn(name: String) -> Bool {
-    name == "zip" || name == "zip_short" || name == "zip_pad"
+use foundation: jet_foundation.common
+use {
+    body_mod: jet_foundation.body
+    checked_mod: jet_foundation.checked_mod
+    collections: jet_foundation.collections
+    declarations_mod: jet_foundation.declarations_mod
+    overlay: jet_foundation.overlay
+    type_views: jet_foundation.type_views
+    types_mod: jet_foundation.types
 }
 
-sema_expression_zip_sequence_elem: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> TypeID {
-    if types_view(type_table, type_delta, ty) == {
-        .Tagged(_, inner) -> return sema_expression_zip_sequence_elem(type_table, type_delta, inner)
-        // copy: `inner` is a payload of read parameter `ty`, which keeps the original; the Val carrier owns this one
-        .List(inner) -> return inner.copy()
-        // copy: `inner` is a payload of read parameter `ty`, which keeps the original; the Val carrier owns this one
-        .FixedList(inner, _) -> return inner.copy()
-        .Apply(_, _) -> return sema_collection_iter_element(type_table, type_delta, ty)
-        .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
-    }
-    type_none()
-}
-
-sema_expression_zip_field_name: fn(index: Int, label: String?) -> String {
+expression_zip_field_name: fn(index: Int, label: String?) -> String {
     if label == .Val(name) { return name.copy() }
     if index == {
         0 -> return "a"
@@ -72,41 +24,41 @@ sema_expression_zip_field_name: fn(index: Int, label: String?) -> String {
     "column_{index}"
 }
 
-sema_expression_zip_type_error: fn(message: String, span: Span, diagnostics: ^[Diagnostic]) {
-    diagnostics.push(sema_error("E0112", span, message, "zip inputs and fill values must have one statically known column type", "pass lists or iterators with matching element types, or use a typed fill value"))
+expression_zip_type_error: fn(message: String, span: foundation.Span, diagnostics: ^[foundation.Diagnostic]) {
+    diagnostics.push(shared3.error2("E0112", span, message, "zip inputs and fill values must have one statically known column type", "pass lists or iterators with matching element types, or use a typed fill value"))
 }
 
-sema_expression_zip_cloneable: fn(type_delta: ^[InternerDelta], ty: TypeID, span: Span, message: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
-    facts: sema_copy_classify(^type_delta, ty, SemaCopyIntent.Clone, environment, program, environment.generic_params, false)
+expression_zip_cloneable: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, span: foundation.Span, message: String, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) {
+    facts: shared3.classify(^type_delta, ty, shared3.Intent.Clone, environment, program, environment.generic_params, false)
     if facts.complete && !facts.accepted {
-        sema_expression_zip_type_error(message, span, ^check.diagnostics)
+        expression_zip_type_error(message, span, ^check.diagnostics)
     }
 }
 
 // `literal` is the fill's value when it is an untyped whole-number literal,
 // which takes any fixed-width column it fits (a fill of `0` on a `[U8]`).
-sema_expression_zip_numeric_fill: fn(type_table: Interner, type_delta: [InternerDelta], fill: TypeID, literal: Int?, element: TypeID, common: Bool, field: String, index: Int, span: Span, check: ^SemaBodyCheck) {
+expression_zip_numeric_fill: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], fill: foundation.TypeID, literal: Int?, element: foundation.TypeID, common: Bool, field: String, index: Int, span: foundation.Span, check: ^shared3.BodyCheck) {
     if fill == element {
         return
     }
-    if literal == .Val(number) && types_view(type_table, type_delta, element) == .IntN(signed, bits) && sema_expr_integer_fits(number, signed, bits) {
+    if literal == .Val(number) && foundation.types_view(type_table, type_delta, element) == .IntN(signed, bits) && shared3.expr_integer_fits(number, signed, bits) {
         return
     }
     if {
-        sema_expr_numeric_widening_to(type_table, type_delta, fill, element) == None -> {
+        shared3.expr_numeric_widening_to(type_table, type_delta, fill, element) == None -> {
             if {
                 common -> {
-                    sema_expression_zip_type_error("common zip fill `{type_name(types_syntax(type_table, type_delta, fill))}` does not fit column `{type_name(types_syntax(type_table, type_delta, element))}`", span, ^check.diagnostics)
+                    expression_zip_type_error("common zip fill `{foundation.type_name(foundation.types_syntax(type_table, type_delta, fill))}` does not fit column `{foundation.type_name(foundation.types_syntax(type_table, type_delta, element))}`", span, ^check.diagnostics)
                 }
                 else -> {
-                    sema_expression_zip_type_error("fill `{field}` does not fit column {index + 1}", span, ^check.diagnostics)
+                    expression_zip_type_error("fill `{field}` does not fit column {index + 1}", span, ^check.diagnostics)
                 }
             }
         }
         else -> {
-            if types_view(type_table, type_delta, fill) == {
+            if foundation.types_view(type_table, type_delta, fill) == {
                 .InlineRange(_, _, _) -> {
-                    ^_: sema_scope_require_knowledge_gate(^check, SemaKnowledgePlane.Range, SemaKnowledgeGate.BoundedArithmetic, span)
+                    ^_: shared3.scope_require_knowledge_gate(^check, shared3.KnowledgePlane.Range, shared3.KnowledgeGate.BoundedArithmetic, span)
                 }
                 .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
             }
@@ -114,32 +66,299 @@ sema_expression_zip_numeric_fill: fn(type_table: Interner, type_delta: [Interner
     }
 }
 
-// Use the ordinary lazy conversion for every list column, including a
-// one-column identity. Iterator inputs already have their checked item type.
-sema_expression_zip_source: fn(type_table: Interner, type_delta: ^[InternerDelta], input: ^^TExpr, element: TypeID, span: Span) -> TExpr {
-    if sema_collection_is_iter(type_table, type_delta, input.ty) { return input }
-    ty: types_make(type_table, ^type_delta, TypeView.Apply{name: "Iter", args: [TypeID]{element}})
-    sema_tree_node(type_table, type_delta, ty, TExprKind.BuiltinMethod{receiver: input, operation: TBuiltinOp.ListLazy, args: [TExpr]{}}, span)
+// A List column becomes an Iter through the checked List-to-Iter
+// constructor (sema_call_collections_lent_items, Calls/Collections.jet):
+// a column read in place lends the Iter a copy of each item, so items that
+// can't be copied are E0211 at `span`, and a List the call owns hands its
+// items over. `owned_calls` says no call in the column returned a view
+// (sema_call_collections_calls_owned). Every column takes this path, a
+// one-column identity included; an Iter input already has its checked item
+// type and passes as itself.
+expression_zip_source: fn(type_delta: ^[foundation.InternerDelta], input: ^^shared3.TExpr, element: foundation.TypeID, owned_calls: Bool, method: String, span: foundation.Span, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
+    type_table: program.registration_graph.interner
+    if collections.sema_collection_is_iter(type_table, type_delta, input.ty) { return Val(input) }
+    if !shared3.call_collections_lent_items(^type_delta, input, owned_calls, "{method}(…)", false, span, program, environment, ^check) { return None }
+    ty: foundation.types_make(type_table, ^type_delta, foundation.TypeView.Apply{name: "Iter", args: [foundation.TypeID]{element}})
+    Val(shared3.tree_node(type_table, type_delta, ty, shared3.TExprKind.BuiltinMethod{receiver: input, operation: foundation.TBuiltinOp.ListLazy, args: [shared3.TExpr]{}}, span))
+}
+
+// A written column (the receiver or an argument `expr`) as its Iter, made
+// where the column is written so its own call evidence decides whether it
+// is the call's own, and each column read in place is refused on its own.
+// A refused column sets `refused` and gives None; an input that is no List
+// passes as itself for sema_expression_zip_family to report.
+priv sema_expression_zip_written_column: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, expr: foundation.ExprNode, value: ^^shared3.TExpr, method: String, refused: ^Bool, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
+    type_table: program.registration_graph.interner
+    element: shared3.expression_zip_sequence_elem(type_table, type_delta, value.ty)
+    if foundation.type_is_none(element) || collections.sema_collection_is_iter(type_table, type_delta, value.ty) { return Val(value) }
+    column: expression_zip_source(^type_delta, ^^value, element, shared3.call_collections_calls_owned(tables, expr, program, check), method, overlay.ast_over_expr_span(tables, check.tables_own, expr), program, environment, ^check)
+    if column == None { refused = true }
+    column
+}
+
+// Both generated callbacks are closed: the Core cursor owns all state.
+priv sema_zip_callback: fn(context: ^shared3.CheckContext, table: foundation.Interner, type_delta: ^[foundation.InternerDelta], names: ^^[String], params: ^^[foundation.TypeID], ret: foundation.TypeID, body: ^^shared3.TExpr, span: foundation.Span) -> shared3.TExpr {
+    ty: foundation.types_make(table, ^type_delta, foundation.TypeView.Fn{params: params.copy(), ret: ret, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
+    body_row: shared3.arena_adopt(table, ^context, body)
+    lambda: foundation.Lambda2{
+        executable: body_mod.LambdaBody2.Expr{value: body_row}, source_span: span,
+        frame_schedule: None, frame_schedule_derivation: None,
+        capture_facts: foundation.TCaptureFacts{escapes: true, needs_fn_mut: false, mutable: [String]{}, cloned: [String]{}, frozen: [String]{}, materialized: [String]{}, moved: [String]{}, lent: [Int]{}},
+        failure_carrier: foundation.TFailureCarrier.Infallible,
+        effects: foundation.TEffectFacts{direct: [String]{}, solved: [String]{}, call_edges: [String]{}, maximal: false, direct_spans: [declarations_mod.TEffectSpan]{}},
+        host_param_conventions: None, source_params: names, source_param_symbols: [foundation.SymbolID]{}, param_types: params, ret: ret,
+        is_move: true, boxed: false, rc: false, captures: [foundation.TCapture]{}, materialized_captures: [String]{}, frozen_captures: [String]{}, uses_stack_sentry: false,
+    }
+    shared3.node2(table, ^context, ty, foundation.NodeKind.Lambda{value: lambda}, span)
+}
+
+// The cursor decides when exhaustion differs. Its closed callback owns only
+// the checked stop site, not the inputs or the enclosing frame's locals.
+priv sema_zip_mismatch: fn(context: ^shared3.CheckContext, type_delta: ^[foundation.InternerDelta], span: foundation.Span, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, scopes: shared3.ScopeTable) -> shared3.TExpr {
+    location: shared3.expression_panic_location(environment, program, scopes, span)
+    stop: shared3.node2(program.registration_graph.interner, ^context, foundation.TYPE_ID_NEVER, foundation.NodeKind.RequireStop{kind: body_mod.RequireKind.ZipLengthMismatch, location: location, always_stops: true}, span)
+    sema_zip_callback(^context, program.registration_graph.interner, ^type_delta, [String]{}, [foundation.TypeID]{}, foundation.type_none(), ^^stop, span)
+}
+
+// A missing padded prefix means every child is absent. Its members already
+// have one padding option, so only flatten the prefix, not an optional item.
+priv sema_zip_member: fn(context: ^shared3.CheckContext, table: foundation.Interner, type_delta: [foundation.InternerDelta], base: ^^shared3.TExpr, name: String, span: foundation.Span) -> shared3.TExpr? {
+    ty: if foundation.types_view(table, type_delta, base.ty) == .Option(inner) { inner } else { base.ty }
+    if foundation.types_view(table, type_delta, ty) == .Tuple(fields) {
+        loop field in fields {
+            if field.name != name { skip }
+            row: shared3.arena_adopt(table, ^context, base)
+            if ty != base.ty {
+                return Val(shared3.node2(table, ^context, field.ty, foundation.NodeKind.OptField{base: row, member: name.copy(), flatten: true}, span))
+            }
+            return Val(shared3.node2(table, ^context, field.ty, foundation.NodeKind.Field{receiver: row, field: shared3.expression_tuple_field_ref(name, field.ty)}, span))
+        }
+    }
+    None
+}
+
+// Unpack ((a,b),c) from the outside in, binding each prefix once. Output
+// labels come from the call, not the binary adapters' internal field names.
+priv sema_zip_project: fn(context: ^shared3.CheckContext, type_delta: ^[foundation.InternerDelta], item: foundation.TypeID, fields: [foundation.TypeIDTupleField], result: foundation.TypeID, fill: foundation.TypeID, columns: Bool, span: foundation.Span, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment) -> shared3.TExpr? {
+    table: program.registration_graph.interner
+    ^names: [String]{"__zip_pair"}
+    ^params: [foundation.TypeID]{item}
+    if !foundation.type_is_none(fill) {
+        names.push("__zip_fill")
+        params.push(fill)
+    }
+    ^pair_ty: item
+    ^pair_name: names[0].copy()
+    ^body: [shared3.TStmt]{}
+    ^reversed: [shared3.TExpr]{}
+    ^index: fields.len() - 1
+    loop index > 0 {
+        pair: shared3.node2(table, ^context, pair_ty, foundation.NodeKind.Local{local: checked_mod.generated_local(pair_name, span, pair_ty)}, span)
+        right: sema_zip_member(^context, table, type_delta, pair.copy(), "b", span) ?? return None
+        reversed.push(right)
+        left: sema_zip_member(^context, table, type_delta, ^^pair, "a", span) ?? return None
+        if index == 1 {
+            reversed.push(left)
+        } else {
+            pair_name = "__zip_prefix_{index}"
+            pair_ty = left.ty
+            local: checked_mod.generated_local(pair_name, span, pair_ty)
+            body.push(shared3.TStmt.Let{local: local, let_ty: foundation.TLetTy.Inferred, init: left, span: span})
+        }
+        index -= 1
+    }
+    ^values: [shared3.TExpr]{}
+    loop field in fields {
+        ^value: reversed.pop() ?? return None
+        if !foundation.type_is_none(fill) {
+            ^fallback: shared3.node2(table, ^context, fill, foundation.NodeKind.Local{local: checked_mod.generated_local(names[1], span, fill)}, span)
+            if columns { fallback = sema_zip_member(^context, table, type_delta, ^^fallback, field.name, span) ?? return None }
+            if fallback.ty != field.ty {
+                fallback = shared3.expr_numeric_conversion(table, type_delta, fallback, field.ty, span, shared3.shared_source_line_at(environment.source_segments, span) ?? 0) ?? return None
+            } else {
+                read: shared3.arena_adopt(table, ^context, fallback)
+                fallback = shared3.node2(table, ^context, field.ty, foundation.NodeKind.ExplicitCopy{value: read}, span)
+            }
+            subject_row: shared3.arena_adopt(table, ^context, value)
+            fallback_row: shared3.arena_adopt(table, ^context, fallback)
+            value = shared3.node2(table, ^context, field.ty, foundation.NodeKind.OrFallback{value: subject_row, fallback: body_mod.OrFallback2.Value{value: fallback_row}, ambient_err: None}, span)
+        }
+        values.push(value)
+    }
+    rows: shared3.body_flat_list_expr(table, type_delta, values, ^context.arena)
+    ^row: shared3.node2(table, ^context, result, foundation.NodeKind.Tuple{values: rows}, span)
+    if body.len() > 0 {
+        body.push(shared3.TStmt.ExprStmt{value: row, span: span})
+        row = shared3.expr_inline_node(table, ^context, result, body, span)
+    }
+    Val(sema_zip_callback(^context, table, ^type_delta, ^^names, ^^params, result, ^^row, span))
+}
+
+priv sema_zip_facts: fn(type_delta: ^[foundation.InternerDelta], cursor: foundation.TypeID, span: foundation.Span, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.IteratorFacts? {
+    facts: shared3.iterator_facts(^type_delta, program, environment, cursor) ?? {
+        check.diagnostics.push(shared3.error2("E0902", span, "zip adapter has no checked Iterator implementation", "the cursor must supply Item and next", "load the matching core.collections.iter source"))
+        return None
+    }
+    Val(facts)
+}
+
+// Only peel stages at a consuming boundary. A stored Iter must still carry
+// its replay, progress and validation metadata. In particular, never turn
+// a dynamic (or invalid) slice argument into a clamping Core adapter.
+priv sema_iter_stage: fn(type_delta: ^[foundation.InternerDelta], source: shared3.TExpr, element: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
+    table: program.registration_graph.interner
+    span: source.span
+    if source.kind == .BuiltinMethod(list, operation, _) && operation == .ListLazy && foundation.types_view(table, type_delta, list.ty) == .List(item) && item == element {
+        if list.kind == .List(_, _) || list.kind == .ListLit(_) || list.kind == .Move(_) || list.kind == .ExplicitCopy(_) {
+            return shared3.iter_cursor_value(^type_delta, "list_source", [foundation.TypeID]{item}, [shared3.TExpr]{list.copy()}, span, program, environment, ^check)
+        }
+        if list.kind == .Local(_) || list.kind == .Field(_, _) {
+            facts: shared3.classify(^type_delta, item, shared3.Intent.Clone, environment, program, environment.generic_params, false)
+            if facts.complete && facts.accepted {
+                snapshot: shared3.tree_node(table, type_delta, list.ty, shared3.TExprKind.ExplicitCopy{value: list.copy()}, list.span)
+                return shared3.iter_cursor_value(^type_delta, "list_source", [foundation.TypeID]{item}, [shared3.TExpr]{snapshot}, span, program, environment, ^check)
+            }
+        }
+    }
+    if source.kind == .HandleMethod(cursor, operation, flags) && operation == .IteratorIter(_) {
+        unvalidated: if flags.len() == 0 { true } else if flags.len() == 1 && flags[0].kind == .IntLit(flag, _) { flag >= 2 } else { false }
+        if unvalidated {
+            if cursor.kind == .Call(_, _, _) || cursor.kind == .Try(_, _, _) || cursor.kind == .Move(_) { return Val(cursor.copy()) }
+            return None
+        }
+        if flags.len() == 1 && cursor.kind == .Try(call, _, _) {
+            return sema_iter_slice_stage(^type_delta, cursor, call, element, span, program, environment, ^check)
+        }
+        if flags.len() == 1 { return sema_iter_slice_stage(^type_delta, cursor, cursor, element, span, program, environment, ^check) }
+    }
+    // A closed, read-only callback has exactly the Core fn convention.
+    // Captures, mutable callbacks and carried failures keep their own route.
+    if source.kind == .ClosureMethod(base, operation, args) && args.len() == 1 && args[0].kind == .Lambda(callback) && callback.captures.len() == 0 && !callback.capture_facts.needs_fn_mut && callback.host_param_conventions == None {
+        if !collections.sema_collection_is_iter(table, type_delta, base.ty) || callback.failure_carrier == .Result(_, _) || callback.failure_carrier == .Diverges(_) { return None }
+        input: shared3.expression_zip_sequence_elem(table, type_delta, base.ty)
+        if foundation.type_is_none(input) || callback.param_types.len() != 1 || callback.param_types[0] != input { return None }
+        member: if {
+            operation == .Map && callback.ret == element -> "map_iter"
+            operation == .FilterMap && foundation.types_view(table, type_delta, callback.ret) == .Option(out) && out == element -> "filter_map_iter"
+            operation == .Filter && input == element && callback.ret == foundation.TYPE_ID_BOOL -> "filter_iter"
+            operation == .TakeWhile && input == element && callback.ret == foundation.TYPE_ID_BOOL -> "take_while_iter"
+            operation == .SkipWhile && input == element && callback.ret == foundation.TYPE_ID_BOOL -> "skip_while_iter"
+            else -> return None
+        }
+        inner: sema_iter_column(^type_delta, base.copy(), input, span, program, environment, ^check) ?? return None
+        ^types: [foundation.TypeID]{inner.ty}
+        if operation == .Map || operation == .FilterMap { types.push(element) }
+        return shared3.iter_cursor_value(^type_delta, member, ^^types, [shared3.TExpr]{inner, args[0].copy()}, span, program, environment, ^check)
+    }
+    None
+}
+
+priv sema_iter_slice_stage: fn(type_delta: ^[foundation.InternerDelta], cursor: shared3.TExpr, call: shared3.TExpr, element: foundation.TypeID, span: foundation.Span, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
+    // Indexed has no count argument to validate. Its row uses `idx`, not
+    // the `index` label of enumerate_iter, so keep the checked projection.
+    if call.kind == .Call(_, _, args) && args.len() == 1 { return Val(cursor.copy()) }
+    if call.kind == .Call(callee, types, args) && types.len() == 1 && types[0] == element && args.len() == 2 && args[1].value.kind == .IntLit(count, _) {
+        graph: program.registration_graph
+        identity: shared3.call_core_module_identity(environment, program, "core.collections.iter") ?? return None
+        index: shared3.registration_module_index2(graph, identity) ?? return None
+        symbol: graph.decls.rows[callee.row].symbol
+        member: if {
+            count >= 0 && shared3.registration_direct_symbol(graph.interner.names, graph.modules[index], "take_source") == .Val(taken) && taken.symbol.id == symbol -> "take_iter"
+            count >= 0 && shared3.registration_direct_symbol(graph.interner.names, graph.modules[index], "skip_source") == .Val(skipped) && skipped.symbol.id == symbol -> "skip_iter"
+            count > 0 && shared3.registration_direct_symbol(graph.interner.names, graph.modules[index], "step_by_source") == .Val(stepped) && stepped.symbol.id == symbol -> "step_by_iter"
+            else -> return None
+        }
+        inner: sema_iter_column(^type_delta, args[0].value.copy(), element, span, program, environment, ^check) ?? return None
+        return shared3.iter_cursor_value(^type_delta, member, [foundation.TypeID]{inner.ty}, [shared3.TExpr]{inner, args[1].value.copy()}, span, program, environment, ^check)
+    }
+    None
+}
+
+// `input` is an Iter: every List column became one through
+// sema_expression_zip_source before it reaches a cursor.
+priv sema_iter_column: fn(type_delta: ^[foundation.InternerDelta], input: ^^shared3.TExpr, element: foundation.TypeID, span: foundation.Span, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
+    source: expression_zip_source(^type_delta, ^^input, element, false, "zip", span, program, environment, ^check) ?? return None
+    if sema_iter_stage(^type_delta, source, element, program, environment, ^check) == .Val(stage) { return Val(stage) }
+    shared3.iter_cursor_value(^type_delta, "zip_source", [foundation.TypeID]{element}, [shared3.TExpr]{source}, span, program, environment, ^check)
+}
+
+expression_zip_infer_arg: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, argument: foundation.CallArg, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
+    shared3.check_expression(^type_delta, tables, argument.expr, foundation.type_none(), program, environment, ^check)
+}
+
+// A written input: an Iter is taken, and a List becomes its Iter where it is
+// written (sema_expression_zip_written_column), which sets `refused` when
+// the List's items can't be lent.
+priv sema_expression_zip_input: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, argument: foundation.CallArg, method: String, refused: ^Bool, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
+    checked: expression_zip_infer_arg(^type_delta, tables, argument, program, environment, ^check) ?? return None
+    if collections.sema_collection_is_iter(program.registration_graph.interner, type_delta, checked.ty) {
+        if !shared3.expression_zip_consume_receiver(^type_delta, tables, argument.expr, checked.ty, method, program, environment, ^check) { return None }
+        return Val(checked)
+    }
+    sema_expression_zip_written_column(^type_delta, tables, argument.expr, ^^checked, method, ^refused, program, environment, ^check)
+}
+
+// finish_option_zip: `a: T?`.zip(`b: U?`) is `{a: T, b: U}?`, present only when
+// both are.
+expression_option_zip: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, receiver_value: shared3.TExpr, args: [foundation.CallArg], span: foundation.Span, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.MethodSpecialCheck {
+    failed: shared3.MethodSpecialCheck{handled: true, value: None}
+    if args.len() != 1 {
+        check.diagnostics.push(shared3.error2("E0104", span, "`.zip()` takes one optional argument, got {args.len()}", "`.zip(other)` pairs this optional with another: present only when both are", "call `a.zip(b)` with exactly one `T?` argument"))
+        loop argument in args { ^_: expression_zip_infer_arg(^type_delta, tables, argument, program, environment, ^check) }
+        return failed
+    }
+    other: expression_zip_infer_arg(^type_delta, tables, args[0], program, environment, ^check) ?? return failed
+    ^fields: [foundation.TypeIDTupleField]{}
+    if foundation.types_view(program.registration_graph.interner, type_delta, receiver_value.ty) == .Option(left) && foundation.types_view(program.registration_graph.interner, type_delta, other.ty) == .Option(right) {
+        fields = [foundation.TypeIDTupleField]{foundation.TypeIDTupleField{name: "a", ty: left}, foundation.TypeIDTupleField{name: "b", ty: right}}
+    }
+    if fields.len() == 0 {
+        check.diagnostics.push(shared3.error2("E0108", overlay.ast_over_expr_span(tables, check.tables_own, args[0].expr), "`.zip()` needs an optional argument, got {shared3.type_show(program.registration_graph.interner, type_delta, other.ty)}", "`.zip(other)` combines two optionals into one paired optional", "pass a `T?` value"))
+        return failed
+    }
+    pair: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Tuple{fields: fields})
+    // copy: the operation names the pair type the result's Option also owns
+    operation: foundation.TBuiltinOp.OptionZip{elem_ty: pair.copy()}
+    value: shared3.tree_node(program.registration_graph.interner, type_delta, foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Option{inner: pair}), shared3.TExprKind.BuiltinMethod{receiver: receiver_value.copy(), operation: operation, args: [shared3.TExpr]{other}}, span)
+    shared3.MethodSpecialCheck{handled: true, value: shared3.expr_expected_owned(^type_delta, value, expected, environment, program, ^check.diagnostics)}
+}
+
+shared3: module {
+expression_zip_family_name: fn(name: String) -> Bool {
+    name == "zip" || name == "zip_short" || name == "zip_pad"
+}
+
+expression_zip_sequence_elem: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> foundation.TypeID {
+    if foundation.types_view(type_table, type_delta, ty) == {
+        .Tagged(_, inner) -> return expression_zip_sequence_elem(type_table, type_delta, inner)
+        // copy: `inner` is a payload of read parameter `ty`, which keeps the original; the Val carrier owns this one
+        .List(inner) -> return inner.copy()
+        // copy: `inner` is a payload of read parameter `ty`, which keeps the original; the Val carrier owns this one
+        .FixedList(inner, _) -> return inner.copy()
+        .Apply(_, _) -> return collections.sema_collection_iter_element(type_table, type_delta, ty)
+        .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+    }
+    foundation.type_none()
 }
 
 // Resolve even the private constructors in their owning Core module. The
 // resulting tree contains ordinary calls with concrete generic arguments.
-sema_iter_cursor_call: fn(type_delta: ^[InternerDelta], member: String, type_args: ^^[TypeID], values: ^^[TExpr], span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
-    identity: sema_call_core_module_identity(environment, program, "core.collections.iter") ?? {
-        check.diagnostics.push(sema_error("E0902", span, "`{member}` has no checked iterator module", "this operation runs a Core iterator adapter", "load core.collections.iter"))
+iter_cursor_call: fn(type_delta: ^[foundation.InternerDelta], member: String, type_args: ^^[foundation.TypeID], values: ^^[TExpr], span: foundation.Span, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> TExpr? {
+    identity: call_core_module_identity(environment, program, "core.collections.iter") ?? {
+        check.diagnostics.push(error2("E0902", span, "`{member}` has no checked iterator module", "this operation runs a Core iterator adapter", "load core.collections.iter"))
         return None
     }
-    target: sema_call_core_source_target(^type_delta, environment, program, identity, member, type_args, span, true, ^check.diagnostics) ?? {
-        check.diagnostics.push(sema_error("E0902", span, "no checked target for `{member}`", "this operation runs a Core iterator adapter", "load the matching core.collections.iter source"))
+    target: call_core_source_target(^type_delta, environment, program, identity, member, type_args, span, true, ^check.diagnostics) ?? {
+        check.diagnostics.push(error2("E0902", span, "no checked target for `{member}`", "this operation runs a Core iterator adapter", "load the matching core.collections.iter source"))
         return None
     }
-    result: sema_call_signature_return(program.registration_graph.interner, type_delta, target.signature)
-    params: sema_call_params_from_type(program.registration_graph.interner, type_delta, target.signature) ?? return None
-    if params.len() != values.len() || type_is_none(result) {
-        check.diagnostics.push(sema_error("E0902", span, "wrong iterator adapter signature for `{member}`", "the constructor must return a cursor and accept every argument", "load the matching core.collections.iter source"))
+    result: call_signature_return(program.registration_graph.interner, type_delta, target.signature)
+    params: call_params_from_type(program.registration_graph.interner, type_delta, target.signature) ?? return None
+    if params.len() != values.len() || foundation.type_is_none(result) {
+        check.diagnostics.push(error2("E0902", span, "wrong iterator adapter signature for `{member}`", "the constructor must return a cursor and accept every argument", "load the matching core.collections.iter source"))
         return None
     }
-    callee: sema_call_callee_decl(program, target.symbol.id, span, ^check.diagnostics) ?? return None
+    callee: call_callee_decl(program, target.symbol.id, span, ^check.diagnostics) ?? return None
     // These are already the constructor's concrete types, not source
     // arguments requiring coercion. Move the accumulated tree into the next
     // pair rather than copying every preceding column at each step.
@@ -148,125 +367,103 @@ sema_iter_cursor_call: fn(type_delta: ^[InternerDelta], member: String, type_arg
     ^args: [TCallArg]{}
     loop param in params {
         value: pending.pop() ?? return None
-        borrow: param.convention == AccessConvention.Read && !sema_call_is_scalar(program.registration_graph.interner, type_delta, value.ty)
+        borrow: param.convention == foundation.AccessConvention.Read && !call_is_scalar(program.registration_graph.interner, type_delta, value.ty)
         args.push(TCallArg{
-            value: value, template_items: [SymbolID]{}, borrow: borrow, mut_borrow: false, fn_coerce: None,
-            widen_to_vec: false, widen_to_union: type_none(), box_as_trait: type_none(), label: None, spread: false,
+            value: value, template_items: [foundation.SymbolID]{}, borrow: borrow, mut_borrow: false, fn_coerce: None,
+            widen_to_vec: false, widen_to_union: foundation.type_none(), box_as_trait: foundation.type_none(), label: None, spread: false,
         })
     }
-    Val(sema_tree_node(program.registration_graph.interner, type_delta, result, TExprKind.Call{callee: callee, type_args: type_args, args: args}, span))
+    Val(tree_node(program.registration_graph.interner, type_delta, result, TExprKind.Call{callee: callee, type_args: type_args, args: args}, span))
 }
 
-// Both generated callbacks are closed: the Core cursor owns all state.
-priv sema_zip_callback: fn(table: Interner, type_delta: ^[InternerDelta], names: ^^[String], params: ^^[TypeID], ret: TypeID, body: ^^TExpr, span: Span) -> TExpr {
-    ty: types_make(table, ^type_delta, TypeView.Fn{params: params.copy(), ret: ret, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
-    lambda: TLambda{
-        executable: TLambdaBody.Expr{value: body}, source_span: span,
-        frame_schedule: None, frame_schedule_derivation: None,
-        capture_facts: TCaptureFacts{escapes: true, needs_fn_mut: false, mutable: [String]{}, cloned: [String]{}, frozen: [String]{}, materialized: [String]{}, moved: [String]{}, lent: [Int]{}},
-        failure_carrier: TFailureCarrier.Infallible,
-        effects: TEffectFacts{direct: [String]{}, solved: [String]{}, call_edges: [String]{}, maximal: false, direct_spans: [TEffectSpan]{}},
-        host_param_conventions: None, source_params: names, source_param_symbols: [SymbolID]{}, param_types: params, ret: ret,
-        is_move: true, boxed: false, rc: false, captures: [TCapture]{}, materialized_captures: [String]{}, frozen_captures: [String]{}, uses_stack_sentry: false,
-    }
-    sema_tree_node(table, type_delta, ty, TExprKind.Lambda{value: lambda}, span)
+// A key projection uses the same checked map as a written adapter. The
+// column selector keeps closed readers concrete and preserves the callback
+// and failure conventions of every other mapping.
+iter_ordered: fn(type_delta: ^[foundation.InternerDelta], source: ^^TExpr, item: foundation.TypeID, span: foundation.Span, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> TExpr? {
+    cursor: sema_iter_column(^type_delta, ^^source, item, span, program, environment, ^check) ?? return None
+    iter_cursor_value(^type_delta, "ordered_cursor", [foundation.TypeID]{cursor.ty, item}, [TExpr]{cursor}, span, program, environment, ^check)
 }
 
-// The cursor decides when exhaustion differs. Its closed callback owns only
-// the checked stop site, not the inputs or the enclosing frame's locals.
-priv sema_zip_mismatch: fn(type_delta: ^[InternerDelta], span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, scopes: SemaScopeTable) -> TExpr {
-    location: sema_expression_panic_location(environment, program, scopes, span)
-    stop: sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_NEVER, TExprKind.RequireStop{kind: TRequireKind.ZipLengthMismatch, location: location, always_stops: true}, span)
-    sema_zip_callback(program.registration_graph.interner, ^type_delta, [String]{}, [TypeID]{}, type_none(), ^^stop, span)
+iter_split: fn(type_delta: ^[foundation.InternerDelta], source: ^^TExpr, item: foundation.TypeID, count: ^^TExpr, span: foundation.Span, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> TExpr? {
+    cursor: sema_iter_column(^type_delta, ^^source, item, span, program, environment, ^check) ?? return None
+    iter_cursor_value(^type_delta, "split_cursor", [foundation.TypeID]{cursor.ty, item}, [TExpr]{cursor, count}, span, program, environment, ^check)
 }
 
-// A missing padded prefix means every child is absent. Its members already
-// have one padding option, so only flatten the prefix, not an optional item.
-priv sema_zip_member: fn(table: Interner, type_delta: [InternerDelta], base: ^^TExpr, name: String, span: Span) -> TExpr? {
-    ty: if types_view(table, type_delta, base.ty) == .Option(inner) { inner } else { base.ty }
-    if types_view(table, type_delta, ty) == .Tuple(fields) {
-        loop field in fields {
-            if field.name != name { skip }
-            if ty != base.ty {
-                return Val(sema_tree_node(table, type_delta, field.ty, TExprKind.OptField{base: base, member: name.copy(), flatten: true}, span))
-            }
-            return Val(sema_tree_node(table, type_delta, field.ty, TExprKind.Field{receiver: base, field: sema_expression_tuple_field_ref(name, field.ty)}, span))
+iter_measure: fn(type_delta: ^[foundation.InternerDelta], source: ^^TExpr, item: foundation.TypeID, span: foundation.Span, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> TExpr? {
+    cursor: sema_iter_column(^type_delta, ^^source, item, span, program, environment, ^check) ?? return None
+    iter_cursor_value(^type_delta, "count_iter", [foundation.TypeID]{cursor.ty}, [TExpr]{cursor}, span, program, environment, ^check)
+}
+
+iter_lookup: fn(type_delta: ^[foundation.InternerDelta], source: ^^TExpr, item: foundation.TypeID, needle: ^^TExpr, span: foundation.Span, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> TExpr? {
+    cursor: sema_iter_column(^type_delta, ^^source, item, span, program, environment, ^check) ?? return None
+    iter_cursor_value(^type_delta, "cursor_last_index_of", [foundation.TypeID]{cursor.ty, item}, [TExpr]{cursor, needle}, span, program, environment, ^check)
+}
+
+// Called after the ordinary collection checker has established the receiver
+// access, result shape and effects. Keep the cursor concrete through its last
+// pull. Plain list and opaque iterator walks need no Core module lookup.
+iter_terminal: fn(type_delta: ^[foundation.InternerDelta], operation: ^^foundation.TBuiltinOp, source: ^^TExpr, result: foundation.TypeID, span: foundation.Span, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> TExpr? {
+    table: program.registration_graph.interner
+    item: expression_zip_sequence_elem(table, type_delta, source.ty)
+    ^collection: source
+    ^method: foundation.TForInMethod?{None}
+    if !foundation.type_is_none(item) && collections.sema_collection_is_iter(table, type_delta, collection.ty) && call_core_module_identity(environment, program, "core.collections.iter") != None {
+        if operation == .Unzip && foundation.types_view(table, type_delta, item) == .Tuple(fields) && fields.len() == 2 && fields[0].name == "a" && fields[1].name == "b" {
+            pair: sema_iter_column(^type_delta, ^^collection, item, span, program, environment, ^check) ?? return None
+            return iter_cursor_value(^type_delta, "unzip_iter", [foundation.TypeID]{pair.ty, fields[0].ty, fields[1].ty}, [TExpr]{pair}, span, program, environment, ^check)
         }
+        if sema_iter_stage(^type_delta, collection, item, program, environment, ^check) == .Val(cursor) {
+            if operation != .Unzip {
+                call: iter_cursor_value(^type_delta, "collect_iter", [foundation.TypeID]{cursor.ty}, [TExpr]{cursor}, span, program, environment, ^check) ?? return None
+                // The checked element is the concrete projection of I.Item.
+                return Val(tree_node(table, type_delta, result, call.kind.copy(), span))
+            }
+            facts: sema_zip_facts(^type_delta, cursor.ty, span, program, environment, ^check) ?? return None
+            method = Val(foundation.TForInMethod.Iterable{coll_type: facts.identity.copy(), iter_type: facts.identity.copy(), iter_symbol: "", next_symbol: facts.next_key.copy(), item_type: item, failure: foundation.TTryConvert.Never})
+            collection = cursor
+        }
+    }
+    if operation != .Unzip {
+        return Val(tree_node(table, type_delta, result, TExprKind.BuiltinMethod{receiver: collection, operation: operation, args: [TExpr]{}}, span))
+    }
+    // Arbitrary labels and arities are a tuple-shape expansion, not a
+    // second iterator implementation. One ordinary loop pushes each row's
+    // fields into distinct output lists, without a temporary list of rows.
+    if foundation.types_view(table, type_delta, result) == .Tuple(columns) {
+        row: checked_mod.generated_local("__jet_unzip_row_{span.start}", span, item)
+        ^body: [TStmt]{}
+        ^append: [TStmt]{}
+        ^values: [TExpr]{}
+        loop (index, field) in columns {
+            ^local: checked_mod.generated_local("__jet_unzip_{span.start}_{index}", span, field.ty)
+            local.mutable = true
+            empty: tree_node(table, type_delta, field.ty, TExprKind.List{values: [TExpr]{}, trait_coercion: foundation.type_none()}, span)
+            body.push(TStmt.Let{local: local.copy(), let_ty: foundation.TLetTy.Inferred, init: empty, span: span})
+            column: tree_node(table, type_delta, field.ty, TExprKind.Local{local: local}, span)
+            value: tree_node(table, type_delta, item, TExprKind.Local{local: row.copy()}, span)
+            member: sema_zip_member(^check.context, table, type_delta, ^^value, field.name, span) ?? return None
+            push: tree_node(table, type_delta, foundation.TYPE_ID_UNIT, TExprKind.BuiltinMethod{receiver: column.copy(), operation: foundation.TBuiltinOp.Push, args: [TExpr]{member}}, span)
+            append.push(TStmt.ExprStmt{value: push, span: span})
+            values.push(tree_node(table, type_delta, field.ty, TExprKind.Move{value: column}, span))
+        }
+        body.push(TStmt.ForIn{label: None, variable: row, variable_two: None, source: collection.copy(), collection: collection, step: None, method_kind: method, columnar: false, by_value: false, source_stable: false, body: append, span: span})
+        tuple: tree_node(table, type_delta, result, TExprKind.Tuple{values: values}, span)
+        body.push(TStmt.ExprStmt{value: tuple, span: span})
+        return Val(tree_node(table, type_delta, result, TExprKind.InlineBlock{body: body}, span))
     }
     None
 }
 
-// Unpack ((a,b),c) from the outside in, binding each prefix once. Output
-// labels come from the call, not the binary adapters' internal field names.
-priv sema_zip_project: fn(type_delta: ^[InternerDelta], item: TypeID, fields: [TypeIDTupleField], result: TypeID, fill: TypeID, columns: Bool, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment) -> TExpr? {
-    table: program.registration_graph.interner
-    ^names: [String]{"__zip_pair"}
-    ^params: [TypeID]{item}
-    if !type_is_none(fill) {
-        names.push("__zip_fill")
-        params.push(fill)
-    }
-    ^pair_ty: item
-    ^pair_name: names[0].copy()
-    ^body: [TStmt]{}
-    ^reversed: [TExpr]{}
-    ^index: fields.len() - 1
-    loop index > 0 {
-        pair: sema_tree_node(table, type_delta, pair_ty, TExprKind.Local{local: checked_generated_local(pair_name, span, pair_ty)}, span)
-        right: sema_zip_member(table, type_delta, pair.copy(), "b", span) ?? return None
-        reversed.push(right)
-        left: sema_zip_member(table, type_delta, ^^pair, "a", span) ?? return None
-        if index == 1 {
-            reversed.push(left)
-        } else {
-            pair_name = "__zip_prefix_{index}"
-            pair_ty = left.ty
-            local: checked_generated_local(pair_name, span, pair_ty)
-            body.push(TStmt.Let{local: local, let_ty: TLetTy.Inferred, init: left, span: span})
-        }
-        index -= 1
-    }
-    ^values: [TExpr]{}
-    loop field in fields {
-        ^value: reversed.pop() ?? return None
-        if !type_is_none(fill) {
-            ^fallback: sema_tree_node(table, type_delta, fill, TExprKind.Local{local: checked_generated_local(names[1], span, fill)}, span)
-            if columns { fallback = sema_zip_member(table, type_delta, ^^fallback, field.name, span) ?? return None }
-            if fallback.ty != field.ty {
-                fallback = sema_expr_numeric_conversion(table, type_delta, fallback, field.ty, span, sema_shared_source_line_at(environment.source_segments, span) ?? 0) ?? return None
-            } else {
-                fallback = sema_tree_node(table, type_delta, field.ty, TExprKind.ExplicitCopy{value: fallback}, span)
-            }
-            value = sema_tree_node(table, type_delta, field.ty, TExprKind.OrFallback{value: value, fallback: TOrFallback.Value{value: fallback}, ambient_err: None}, span)
-        }
-        values.push(value)
-    }
-    ^row: sema_tree_node(table, type_delta, result, TExprKind.Tuple{values: values}, span)
-    if body.len() > 0 {
-        body.push(TStmt.ExprStmt{value: row, span: span})
-        row = sema_tree_node(table, type_delta, result, TExprKind.InlineBlock{body: body}, span)
-    }
-    Val(sema_zip_callback(table, ^type_delta, ^^names, ^^params, result, ^^row, span))
-}
-
-priv sema_zip_facts: fn(type_delta: ^[InternerDelta], cursor: TypeID, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaIteratorFacts? {
-    facts: sema_iterator_facts(^type_delta, program, environment, cursor) ?? {
-        check.diagnostics.push(sema_error("E0902", span, "zip adapter has no checked Iterator implementation", "the cursor must supply Item and next", "load the matching core.collections.iter source"))
-        return None
-    }
-    Val(facts)
-}
-
-sema_expression_zip_family: fn(type_delta: ^[InternerDelta], method: String, inputs: ^^[TExpr], names: [String], common_fill_index: Int, column_fills_index: Int, fill_args: ^^[TExpr], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+expression_zip_family: fn(type_delta: ^[foundation.InternerDelta], method: String, inputs: ^^[TExpr], names: [String], common_fill_index: Int, column_fills_index: Int, fill_args: ^^[TExpr], span: foundation.Span, expected: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> TExpr? {
     before: check.diagnostics.len()
-    ^elements: [TypeID]{}
+    ^elements: [foundation.TypeID]{}
     loop input in inputs {
-        element: sema_expression_zip_sequence_elem(program.registration_graph.interner, type_delta, input.ty)
-        if !type_is_none(element) {
+        element: expression_zip_sequence_elem(program.registration_graph.interner, type_delta, input.ty)
+        if !foundation.type_is_none(element) {
             elements.push(element)
         } else {
-            sema_expression_zip_type_error("`{method}` expects a list or `Iter`, got `{type_name(types_syntax(program.registration_graph.interner, type_delta, input.ty))}`", span, ^check.diagnostics)
-            elements.push(TYPE_ID_INT)
+            expression_zip_type_error("`{method}` expects a list or `Iter`, got `{foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, input.ty))}`", span, ^check.diagnostics)
+            elements.push(foundation.TYPE_ID_INT)
         }
     }
 
@@ -274,7 +471,7 @@ sema_expression_zip_family: fn(type_delta: ^[InternerDelta], method: String, inp
     loop name in names {
         if {
             seen.contains(name) -> {
-                check.diagnostics.push(sema_error("E0765", span, "zip output field `{name}` is repeated", "each input column needs one distinct row-field name", "rename the repeated input label"))
+                check.diagnostics.push(error2("E0765", span, "zip output field `{name}` is repeated", "each input column needs one distinct row-field name", "rename the repeated input label"))
             }
             else -> { seen.push(name.copy()) }
         }
@@ -282,33 +479,38 @@ sema_expression_zip_family: fn(type_delta: ^[InternerDelta], method: String, inp
 
     // Zero columns yield Iter<Unit>; one column is the identity sequence.
     if inputs.len() == 0 {
-        empty: sema_tree_node(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.List{element: TYPE_ID_UNIT}), TExprKind.List{values: [TExpr]{}, trait_coercion: type_none()}, span)
-        value: sema_expression_zip_source(program.registration_graph.interner, ^type_delta, ^^empty, TYPE_ID_UNIT, span)
-        return sema_expr_expected_owned(^type_delta, value, expected, environment, program, ^check.diagnostics)
+        empty: node2(program.registration_graph.interner, ^check.context, foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.List{element: foundation.TYPE_ID_UNIT}), foundation.NodeKind.List{values: [Int]{}, trait_coercion: foundation.type_none()}, span)
+        value: expression_zip_source(^type_delta, ^^empty, foundation.TYPE_ID_UNIT, false, method, span, program, environment, ^check) ?? return None
+        return expr_expected_owned(^type_delta, value, expected, environment, program, ^check.diagnostics)
     }
     ^pending: inputs
     pending.reverse()
+    // Each column becomes its Iter before the one-column identity returns.
+    // A written column already did where it was written
+    // (sema_expression_zip_written_column); a List made for the call (a
+    // parallel pass's result) has no written call to show, so only its own
+    // shape is evidence.
     first: pending.pop() ?? return None
-    receiver: sema_expression_zip_source(program.registration_graph.interner, ^type_delta, ^^first, elements[0], span)
+    receiver: expression_zip_source(^type_delta, ^^first, elements[0], false, method, span, program, environment, ^check) ?? return None
     if pending.len() == 0 {
-        return sema_expr_expected_owned(^type_delta, receiver, expected, environment, program, ^check.diagnostics)
+        return expr_expected_owned(^type_delta, receiver, expected, environment, program, ^check.diagnostics)
     }
 
     if method == "zip_pad" {
         if common_fill_index >= 0 && column_fills_index >= 0 {
-            sema_expression_zip_type_error("`zip_pad` accepts either `fill:` or `fills:`, not both", span, ^check.diagnostics)
+            expression_zip_type_error("`zip_pad` accepts either `fill:` or `fills:`, not both", span, ^check.diagnostics)
         }
         if common_fill_index >= 0 {
             fill: fill_args[common_fill_index]
-            fill_ty_name: type_name(types_syntax(program.registration_graph.interner, type_delta, fill.ty))
-            sema_expression_zip_cloneable(^type_delta, fill.ty, span, "zip fill type `{fill_ty_name}` is not cloneable", program, environment, ^check)
+            fill_ty_name: foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, fill.ty))
+            expression_zip_cloneable(^type_delta, fill.ty, span, "zip fill type `{fill_ty_name}` is not cloneable", program, environment, ^check)
             loop element in elements {
-                sema_expression_zip_numeric_fill(program.registration_graph.interner, type_delta, fill.ty, sema_expr_integer_literal_value(fill), element, true, "", 0, span, ^check)
+                expression_zip_numeric_fill(program.registration_graph.interner, type_delta, fill.ty, expr_integer_literal_value(fill), element, true, "", 0, span, ^check)
             }
         }
         if column_fills_index >= 0 {
             fills: fill_args[column_fills_index]
-            if types_view(program.registration_graph.interner, type_delta, fills.ty) == {
+            if foundation.types_view(program.registration_graph.interner, type_delta, fills.ty) == {
                 .Tuple(fill_fields) -> {
                     loop (index, element) in elements {
                         field_name: names[index]
@@ -317,19 +519,19 @@ sema_expression_zip_family: fn(type_delta: ^[InternerDelta], method: String, inp
                             if candidate.name != field_name { skip }
                             found = true
                             fill_type: candidate.ty
-                            sema_expression_zip_cloneable(^type_delta, fill_type, span, "zip fill `{field_name}` has non-cloneable type `{type_name(types_syntax(program.registration_graph.interner, type_delta, fill_type))}`", program, environment, ^check)
+                            expression_zip_cloneable(^type_delta, fill_type, span, "zip fill `{field_name}` has non-cloneable type `{foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, fill_type))}`", program, environment, ^check)
                             ^literal: Int?{None}
                             if fills.kind == .Tuple(values) && position < values.len() {
-                                literal = sema_expr_integer_literal_value(values[position])
+                                literal = expr_integer_literal_value(values[position])
                             }
-                            sema_expression_zip_numeric_fill(program.registration_graph.interner, type_delta, fill_type, literal, element, false, field_name, index, span, ^check)
+                            expression_zip_numeric_fill(program.registration_graph.interner, type_delta, fill_type, literal, element, false, field_name, index, span, ^check)
                             break
                         }
-                        if !found { sema_expression_zip_type_error("per-column fills omit `{field_name}`", span, ^check.diagnostics) }
+                        if !found { expression_zip_type_error("per-column fills omit `{field_name}`", span, ^check.diagnostics) }
                     }
                 }
                 .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
-                    sema_expression_zip_type_error("`fills:` expects a named tuple of column values", span, ^check.diagnostics)
+                    expression_zip_type_error("`fills:` expects a named tuple of column values", span, ^check.diagnostics)
                 }
             }
         }
@@ -338,73 +540,65 @@ sema_expression_zip_family: fn(type_delta: ^[InternerDelta], method: String, inp
     if check.diagnostics.len() != before { return None }
     optional: method == "zip_pad" && common_fill_index < 0 && column_fills_index < 0
     tuple_fields: [loop (index, element) in elements {
-        ty: if optional { types_make(program.registration_graph.interner, ^type_delta, TypeView.Option{inner: element}) } else { element }
-        TypeIDTupleField{name: names[index].copy(), ty: ty}
+        ty: if optional { foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Option{inner: element}) } else { element }
+        foundation.TypeIDTupleField{name: names[index].copy(), ty: ty}
     }]
-    tuple_ty: types_make(program.registration_graph.interner, ^type_delta, TypeView.Tuple{fields: tuple_fields.copy()})
-    result_ty: types_make(program.registration_graph.interner, ^type_delta, TypeView.Apply{name: "Iter", args: [TypeID]{tuple_ty}})
+    tuple_ty: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Tuple{fields: tuple_fields.copy()})
+    result_ty: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Apply{name: "Iter", args: [foundation.TypeID]{tuple_ty}})
     constructor: if method == "zip" { "zip_strict_iter" } else if method == "zip_pad" { "zip_pad_none_iter" } else { "zip_iter" }
-    ^cursor: sema_iter_cursor_value(^type_delta, "zip_source", [TypeID]{elements[0]}, [TExpr]{receiver}, span, program, environment, ^check) ?? return None
+    ^cursor: sema_iter_column(^type_delta, ^^receiver, elements[0], span, program, environment, ^check) ?? return None
     loop index in 1..<elements.len() {
         input: pending.pop() ?? return None
-        source: sema_expression_zip_source(program.registration_graph.interner, ^type_delta, ^^input, elements[index], span)
-        right: sema_iter_cursor_value(^type_delta, "zip_source", [TypeID]{elements[index]}, [TExpr]{source}, span, program, environment, ^check) ?? return None
-        types: [TypeID]{cursor.ty, right.ty}
+        column: expression_zip_source(^type_delta, ^^input, elements[index], false, method, span, program, environment, ^check) ?? return None
+        right: sema_iter_column(^type_delta, ^^column, elements[index], span, program, environment, ^check) ?? return None
+        types: [foundation.TypeID]{cursor.ty, right.ty}
         ^args: [TExpr]{cursor, right}
-        if method == "zip" { args.push(sema_zip_mismatch(^type_delta, span, program, environment, check.scopes)) }
-        cursor = sema_iter_cursor_value(^type_delta, constructor, ^^types, ^^args, span, program, environment, ^check) ?? return None
+        if method == "zip" { args.push(sema_zip_mismatch(^check.context, ^type_delta, span, program, environment, check.scopes)) }
+        cursor = iter_cursor_value(^type_delta, constructor, ^^types, ^^args, span, program, environment, ^check) ?? return None
     }
     ^facts: sema_zip_facts(^type_delta, cursor.ty, span, program, environment, ^check) ?? return None
     fill_index: if column_fills_index >= 0 { column_fills_index } else { common_fill_index }
     if facts.item != tuple_ty || fill_index >= 0 {
-        fill_ty: if fill_index >= 0 { fill_args[fill_index].ty } else { type_none() }
-        project: sema_zip_project(^type_delta, facts.item, tuple_fields, tuple_ty, fill_ty, column_fills_index >= 0, span, program, environment) ?? {
-            check.diagnostics.push(sema_error("E0902", span, "zip adapter has an incompatible row", "the pair tree must supply each checked column", "load the matching core.collections.iter source"))
+        fill_ty: if fill_index >= 0 { fill_args[fill_index].ty } else { foundation.type_none() }
+        project: sema_zip_project(^check.context, ^type_delta, facts.item, tuple_fields, tuple_ty, fill_ty, column_fills_index >= 0, span, program, environment) ?? {
+            check.diagnostics.push(error2("E0902", span, "zip adapter has an incompatible row", "the pair tree must supply each checked column", "load the matching core.collections.iter source"))
             return None
         }
         if fill_index >= 0 {
             ^fills: fill_args
             fill: fills.pop() ?? return None
-            cursor = sema_iter_cursor_value(^type_delta, "zip_filled_iter", [TypeID]{cursor.ty, fill_ty, tuple_ty}, [TExpr]{cursor, fill, project}, span, program, environment, ^check) ?? return None
+            cursor = iter_cursor_value(^type_delta, "zip_filled_iter", [foundation.TypeID]{cursor.ty, fill_ty, tuple_ty}, [TExpr]{cursor, fill, project}, span, program, environment, ^check) ?? return None
         } else {
-            cursor = sema_iter_cursor_value(^type_delta, "map_iter", [TypeID]{cursor.ty, tuple_ty}, [TExpr]{cursor, project}, span, program, environment, ^check) ?? return None
+            cursor = iter_cursor_value(^type_delta, "map_iter", [foundation.TypeID]{cursor.ty, tuple_ty}, [TExpr]{cursor, project}, span, program, environment, ^check) ?? return None
         }
         facts = sema_zip_facts(^type_delta, cursor.ty, span, program, environment, ^check) ?? return None
     }
-    value: sema_tree_node(program.registration_graph.interner, type_delta, result_ty, TExprKind.HandleMethod{receiver: cursor, operation: BodyHandleOp.IteratorIter{next: facts.next_key.copy()}, args: [TExpr]{}}, span)
-    return sema_expr_expected_owned(^type_delta, value, expected, environment, program, ^check.diagnostics)
+    value: tree_node(program.registration_graph.interner, type_delta, result_ty, TExprKind.HandleMethod{receiver: cursor, operation: foundation.HandleOp.IteratorIter{next: facts.next_key.copy()}, args: [TExpr]{}}, span)
+    return expr_expected_owned(^type_delta, value, expected, environment, program, ^check.diagnostics)
 }
 
-sema_expression_zip_infer_arg: fn(type_delta: ^[InternerDelta], tables: ASTTables, argument: CallArg, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
-    sema_check_expression(^type_delta, tables, argument.expr, type_none(), program, environment, ^check)
-}
-
-priv sema_expression_zip_input: fn(type_delta: ^[InternerDelta], tables: ASTTables, argument: CallArg, method: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
-    checked: sema_expression_zip_infer_arg(^type_delta, tables, argument, program, environment, ^check) ?? return None
-    if sema_collection_is_iter(program.registration_graph.interner, type_delta, checked.ty) && !sema_expression_zip_consume_receiver(^type_delta, tables, argument.expr, checked.ty, method, program, environment, ^check) {
-        return None
-    }
-    Val(checked)
-}
-
-sema_expression_zip_free_call: fn(type_delta: ^[InternerDelta], tables: ASTTables, call: Call, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
-    if !sema_expression_zip_family_name(sema_name_text(program, check.context, call.name)) || sema_scope_resolve_index(check.scopes, sema_name_text(program, check.context, call.name)) != None {
+expression_zip_free_call: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, call: foundation.Call, expected: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> TExpr? {
+    if !expression_zip_family_name(name_text2(program, check.context, call.name)) || scope_resolve_index(check.scopes, name_text2(program, check.context, call.name)) != None {
         return None
     }
     method: call.name
-    is_pad: sema_name_is(program, check.context, method, "zip_pad")
+    is_pad: name_is(program, check.context, method, "zip_pad")
     ^inputs: [TExpr]{}
+    ^refused: false
     ^fields: [String]{}
     loop arg_index in 0..<call.args.len() {
         label: if call.args[arg_index].label == {
             .Val(value) -> Val(value.name)
             .None -> None
         }
-        interned_name_240_0: sema_intern_name(program, ^check.context, "fills")
-        if is_pad && (label == (Val(sema_intern_name(program, ^check.context, "fill"))) || label == (Val(interned_name_240_0))) { skip }
-        checked: sema_expression_zip_input(^type_delta, tables, call.args[arg_index], sema_name_text(program, check.context, method), program, environment, ^check) ?? return None
-        fields.push(sema_expression_zip_field_name(inputs.len(), if label == .Val(n) { Val(sema_name_text(program, check.context, n)) } else { None }))
-        inputs.push(checked)
+        interned_name_240_0: intern_name(program, ^check.context, "fills")
+        if is_pad && (label == (Val(intern_name(program, ^check.context, "fill"))) || label == (Val(interned_name_240_0))) { skip }
+        if sema_expression_zip_input(^type_delta, tables, call.args[arg_index], name_text2(program, check.context, method), ^refused, program, environment, ^check) == .Val(checked) {
+            fields.push(expression_zip_field_name(inputs.len(), if label == .Val(n) { Val(name_text2(program, check.context, n)) } else { None }))
+            inputs.push(^^checked)
+        } else if !refused {
+            return None
+        }
     }
 
     ^common_fill_index: -1
@@ -416,50 +610,54 @@ sema_expression_zip_free_call: fn(type_delta: ^[InternerDelta], tables: ASTTable
             .None -> None
         }
         if {
-            is_pad && label == (Val(sema_intern_name(program, ^check.context, "fill"))) -> {
-                checked: sema_expression_zip_infer_arg(^type_delta, tables, call.args[arg_index], program, environment, ^check) ?? return None
+            is_pad && label == (Val(intern_name(program, ^check.context, "fill"))) -> {
+                checked: expression_zip_infer_arg(^type_delta, tables, call.args[arg_index], program, environment, ^check) ?? return None
                 common_fill_index = fill_args.len()
                 fill_args.push(checked)
             }
-            is_pad && label == (Val(sema_intern_name(program, ^check.context, "fills"))) -> {
-                checked: sema_expression_zip_infer_arg(^type_delta, tables, call.args[arg_index], program, environment, ^check) ?? return None
+            is_pad && label == (Val(intern_name(program, ^check.context, "fills"))) -> {
+                checked: expression_zip_infer_arg(^type_delta, tables, call.args[arg_index], program, environment, ^check) ?? return None
                 column_fills_index = fill_args.len()
                 fill_args.push(checked)
             }
         }
     }
-    sema_expression_zip_family(^type_delta, sema_name_text(program, check.context, method), ^^inputs, fields, common_fill_index, column_fills_index, ^^fill_args, call.name_span, expected, program, environment, ^check)
+    if refused { return None }
+    expression_zip_family(^type_delta, name_text2(program, check.context, method), ^^inputs, fields, common_fill_index, column_fills_index, ^^fill_args, call.name_span, expected, program, environment, ^check)
 }
 
-sema_expression_zip_consume_receiver: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_type: TypeID, method: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
-    if ast_over_expr_kind(tables, check.tables_own, receiver) == {
+expression_zip_consume_receiver: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, receiver: foundation.ExprNode, receiver_type: foundation.TypeID, method: String, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> Bool {
+    if foundation.ast_over_expr_kind(tables, check.tables_own, receiver) == {
         .Ident -> {
-            ident_view: ast_over_expr_ident(tables, check.tables_own, receiver)
+            ident_view: foundation.ast_over_expr_ident(tables, check.tables_own, receiver)
             name: ident_view.name
             receiver_span: ident_view.span
-            index: sema_scope_resolve_index(check.scopes, sema_name_text(program, check.context, name)) ?? return true
+            index: scope_resolve_index(check.scopes, name_text2(program, check.context, name)) ?? return true
             binding: check.scopes.bindings[index]
-            if binding.symbol.kind == SymbolKind.Parameter && !sema_copy_scope_type_is_copy(^type_delta, receiver_type, environment, program) && (binding.access == AccessConvention.Read || binding.access == AccessConvention.Write) {
-                check.diagnostics.push(sema_error("E0120", receiver_span, "`{sema_name_text(program, check.context, name)}` was not moved here, so `.{method}()` can't take it", "this function has read access only and does not own the value", "call it on a copy, or take ownership: `{sema_name_text(program, check.context, name)}: ^^{type_name(types_syntax(program.registration_graph.interner, type_delta, receiver_type))}`"))
+            if binding.symbol.kind == types_mod.SymbolKind.Parameter && !scope_type_is_copy(^type_delta, receiver_type, environment, program) && (binding.access == foundation.AccessConvention.Read || binding.access == foundation.AccessConvention.Write) {
+                check.diagnostics.push(error2("E0120", receiver_span, "`{name_text2(program, check.context, name)}` was not moved here, so `.{method}()` can't take it", "this function has read access only and does not own the value", "call it on a copy, or take ownership: `{name_text2(program, check.context, name)}: ^^{foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, receiver_type))}`"))
                 return false
             }
-            return sema_ownership_check_method_receiver(^type_delta, tables, program, environment, ^check, receiver, AccessConvention.Move, method, receiver_span)
+            return ownership_check_method_receiver(^type_delta, tables, program, environment, ^check, receiver, foundation.AccessConvention.Move, method, receiver_span)
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
     }
     true
 }
 
-sema_expression_zip_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
-    if method == "zip" && types_view(program.registration_graph.interner, type_delta, receiver_value.ty) == .Option(_) {
-        return sema_expression_option_zip(^type_delta, tables, receiver_value, args, span, expected, program, environment, ^check)
+expression_zip_method: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, receiver: foundation.ExprNode, receiver_value: TExpr, method: String, args: [foundation.CallArg], span: foundation.Span, expected: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> MethodSpecialCheck {
+    if method == "zip" && foundation.types_view(program.registration_graph.interner, type_delta, receiver_value.ty) == .Option(_) {
+        return expression_option_zip(^type_delta, tables, receiver_value, args, span, expected, program, environment, ^check)
     }
-    if !sema_expression_zip_family_name(method) || type_is_none(sema_expression_zip_sequence_elem(program.registration_graph.interner, type_delta, receiver_value.ty)) {
-        return SemaMethodSpecialCheck{handled: false, value: None}
+    if !expression_zip_family_name(method) || foundation.type_is_none(expression_zip_sequence_elem(program.registration_graph.interner, type_delta, receiver_value.ty)) {
+        return MethodSpecialCheck{handled: false, value: None}
     }
     is_pad: method == "zip_pad"
-    ^inputs: [TExpr]{receiver_value}
-    ^fields: [String]{sema_expression_zip_field_name(0, None)}
+    // The receiver is the first column, made an Iter where it is written.
+    ^refused: false
+    ^inputs: [TExpr]{}
+    if sema_expression_zip_written_column(^type_delta, tables, receiver, receiver_value.copy(), method, ^refused, program, environment, ^check) == .Val(column) { inputs.push(^^column) }
+    ^fields: [String]{expression_zip_field_name(0, None)}
     ^common_fill_index: -1
     ^column_fills_index: -1
     ^fill_args: [TExpr]{}
@@ -469,55 +667,35 @@ sema_expression_zip_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
             .None -> None
         }
         if {
-            is_pad && label == (Val(sema_intern_name(program, ^check.context, "fill"))) -> {
-                checked: sema_expression_zip_infer_arg(^type_delta, tables, arg, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+            is_pad && label == (Val(intern_name(program, ^check.context, "fill"))) -> {
+                checked: expression_zip_infer_arg(^type_delta, tables, arg, program, environment, ^check) ?? return MethodSpecialCheck{handled: true, value: None}
                 common_fill_index = fill_args.len()
                 fill_args.push(checked)
             }
-            is_pad && label == (Val(sema_intern_name(program, ^check.context, "fills"))) -> {
-                checked: sema_expression_zip_infer_arg(^type_delta, tables, arg, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+            is_pad && label == (Val(intern_name(program, ^check.context, "fills"))) -> {
+                checked: expression_zip_infer_arg(^type_delta, tables, arg, program, environment, ^check) ?? return MethodSpecialCheck{handled: true, value: None}
                 column_fills_index = fill_args.len()
                 fill_args.push(checked)
             }
             else -> {
-                checked: sema_expression_zip_input(^type_delta, tables, arg, method, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
-                // Only free calls name columns. Method rows and their fills
-                // use positional fields, starting with the receiver at `a`.
-                fields.push(sema_expression_zip_field_name(inputs.len(), None))
-                inputs.push(checked)
+                if sema_expression_zip_input(^type_delta, tables, arg, method, ^refused, program, environment, ^check) == .Val(checked) {
+                    // Only free calls name columns. Method rows and their fills
+                    // use positional fields, starting with the receiver at `a`.
+                    fields.push(expression_zip_field_name(inputs.len(), None))
+                    inputs.push(^^checked)
+                } else if !refused {
+                    return MethodSpecialCheck{handled: true, value: None}
+                }
             }
         }
     }
-    if sema_collection_is_iter(program.registration_graph.interner, type_delta, receiver_value.ty) {
-        if !sema_expression_zip_consume_receiver(^type_delta, tables, receiver, receiver_value.ty, method, program, environment, ^check) {
-            return SemaMethodSpecialCheck{handled: true, value: None}
+    if collections.sema_collection_is_iter(program.registration_graph.interner, type_delta, receiver_value.ty) {
+        if !expression_zip_consume_receiver(^type_delta, tables, receiver, receiver_value.ty, method, program, environment, ^check) {
+            return MethodSpecialCheck{handled: true, value: None}
         }
     }
-    value: sema_expression_zip_family(^type_delta, method, ^^inputs, fields, common_fill_index, column_fills_index, ^^fill_args, span, expected, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
-    SemaMethodSpecialCheck{handled: true, value: Val(value)}
+    if refused { return MethodSpecialCheck{handled: true, value: None} }
+    value: expression_zip_family(^type_delta, method, ^^inputs, fields, common_fill_index, column_fills_index, ^^fill_args, span, expected, program, environment, ^check) ?? return MethodSpecialCheck{handled: true, value: None}
+    MethodSpecialCheck{handled: true, value: Val(value)}
 }
-
-// finish_option_zip: `a: T?`.zip(`b: U?`) is `{a: T, b: U}?`, present only when
-// both are.
-sema_expression_option_zip: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver_value: TExpr, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
-    failed: SemaMethodSpecialCheck{handled: true, value: None}
-    if args.len() != 1 {
-        check.diagnostics.push(sema_error("E0104", span, "`.zip()` takes one optional argument, got {args.len()}", "`.zip(other)` pairs this optional with another: present only when both are", "call `a.zip(b)` with exactly one `T?` argument"))
-        loop argument in args { ^_: sema_expression_zip_infer_arg(^type_delta, tables, argument, program, environment, ^check) }
-        return failed
-    }
-    other: sema_expression_zip_infer_arg(^type_delta, tables, args[0], program, environment, ^check) ?? return failed
-    ^fields: [TypeIDTupleField]{}
-    if types_view(program.registration_graph.interner, type_delta, receiver_value.ty) == .Option(left) && types_view(program.registration_graph.interner, type_delta, other.ty) == .Option(right) {
-        fields = [TypeIDTupleField]{TypeIDTupleField{name: "a", ty: left}, TypeIDTupleField{name: "b", ty: right}}
-    }
-    if fields.len() == 0 {
-        check.diagnostics.push(sema_error("E0108", ast_over_expr_span(tables, check.tables_own, args[0].expr), "`.zip()` needs an optional argument, got {sema_type_show(program.registration_graph.interner, type_delta, other.ty)}", "`.zip(other)` combines two optionals into one paired optional", "pass a `T?` value"))
-        return failed
-    }
-    pair: types_make(program.registration_graph.interner, ^type_delta, TypeView.Tuple{fields: fields})
-    // copy: the operation names the pair type the result's Option also owns
-    operation: TBuiltinOp.OptionZip{elem_ty: pair.copy()}
-    value: sema_tree_node(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.Option{inner: pair}), TExprKind.BuiltinMethod{receiver: receiver_value.copy(), operation: operation, args: [TExpr]{other}}, span)
-    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected_owned(^type_delta, value, expected, environment, program, ^check.diagnostics)}
 }

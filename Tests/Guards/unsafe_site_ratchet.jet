@@ -2,21 +2,206 @@
 // Require a reduction to lower its ceiling in the same change: an unbanked
 // reduction would let a later addition silently spend the slack.
 use edge_site_files: core.files
+use repo_root
+
+// The runtime is one unit. Count each written promise once, then count
+// every direct call to a reasoned function, including repeated and generic
+// calls. A marker on a block is not a declaration. Do not count names in
+// reasons, templates or comments. Assembly syscall instructions are a
+// separate edge, not a count of distinct literal syscall numbers.
+EDGE_LITERAL: Regex{[/][/][^\n]*|[/]\*[\s\S]*?\*[/]|\"(?:\\.|[^\"\\])*\"}
+EDGE_DECL: Regex{#\s*(?:\[[^\]\n]*?\b)?(?:Raw|Unsafe)\s*\(\s*(?:reason\s*:\s*)?\)\s*(?:,[^\]\n]*\]|\])?\s*(?:priv\s+)?(\w+)\s*:\s*fn\b}
+EDGE_DUTY: Regex{\b(\w+)\s*:\s*fn\b[^\n]*?-\[[^\]\n]*\bRaw\b[^\]\n]*\]>}
+EDGE_CALL: Regex{(?<!#)\b([A-Za-z_]\w*)\s*(?:<[^()<>]*>)?\s*\(}
+EDGE_RAW: Regex{#\s*(?:\[[^\]\n]*?\b)?Raw\s*\(}
+EDGE_UNSAFE: Regex{#\s*(?:\[[^\]\n]*?\b)?Unsafe\s*\(}
+EDGE_ASM: Regex{\bFFI\s*\(\s*asm\s*\)}
+EDGE_RT_TEXT: Regex{\brt_text_(?:word|store|byte|put)\s*\(}
+EDGE_HOST_SYS: Regex{\bhost_sys_[a-z0-9_]+\s*\(}
+EDGE_OS_I64: Regex{\bos_[a-z0-9_]+_i64\s*\(}
+EDGE_KERNEL_FIELD: Regex{\bmemory\s*:\s*\.\s*Kernel\s*\(\s*\[([^\]]*)\]}
+EDGE_QUOTED_PATH: Regex{\"([^\"]*)\"}
+
+edge_calls: fn(code: String, declared: [String:Bool]) -> Int {
+    ^count: 0
+    loop call in EDGE_CALL.matches(code) {
+        if declared.get(call.groups[0]) ?? false { count += 1 }
+    }
+    count
+}
+
+edge_walk: fn(path: String, out: ^[String]) {
+    loop child in (edge_site_files.list_dir(path) !! panic("list {path}: {err}")) {
+        if child.is_dir {
+            edge_walk(child.path, ^out)
+        } else if child.name.ends_with(".jet") {
+            out.push(child.path.copy())
+        }
+    }
+}
+
+edge_runtime_kernels: fn(manifest_text: String) -> [String:Bool] {
+    ^kernels: [String:Bool]{}
+    field: EDGE_KERNEL_FIELD.match(manifest_text) ?? return kernels
+    loop found in EDGE_QUOTED_PATH.matches(field.groups[0]) {
+        raw_path: found.groups[0]
+        trimmed: if raw_path.starts_with("./") { raw_path.remove_prefix("./") } else { raw_path.copy() }
+        clean: if trimmed.ends_with("/") { trimmed.remove_suffix("/") } else { trimmed }
+        kernels["Compiler/JetRuntime/{clean}"] = true
+    }
+    kernels
+}
+
+edge_leaf_stem: fn(symbol: String) -> String {
+    stem: symbol.remove_prefix("os_").remove_suffix("_i64")
+    if stem == "map_untracked" { return "mmap" }
+    if stem == "unmap_untracked" { return "munmap" }
+    if stem == "remap_untracked" { return "mremap" }
+    if stem == "clone_entry" { return "clone" }
+    stem.copy()
+}
+
+edge_raw_leaf_names: fn(leaves_text: String) -> [String:Bool] {
+    ^names: [String:Bool]{}
+    loop line in leaves_text.lines() {
+        trimmed: line.trim()
+        if !trimmed.starts_with("{{name: \"") || !trimmed.contains("use: .Raw,") { skip }
+        name: trimmed.partition("{{name: \"").tail.partition("\"").head
+        names[name.copy()] = true
+    }
+    names
+}
+
+// Count non-private safe-signature OS wrappers matching `.Raw` leaf rows.
+edge_safe_raw_wrappers: fn(linux_text: String, raw_leaves: [String:Bool]) -> Int {
+    lines: linux_text.lines()
+    ^count: 0
+    loop i in 0..<lines.len() {
+        line: lines[i]
+        if !line.starts_with("os_") || !line.contains("_i64: fn(") || !line.ends_with(") -> I64 {{") { skip }
+        if i > 0 && lines[i - 1].trim().starts_with("#") { skip }
+        symbol: line.partition(":").head
+        if raw_leaves.get(edge_leaf_stem(symbol)) ?? false { count += 1 }
+    }
+    count
+}
+
+// Count non-private safe-signature functions in OS/Linux.jet that forward a
+// dynamic syscall number to `os_syscall_i64` (neither `priv` nor marked
+// `#Raw`/`#Unsafe`/`-[Raw]>`). Must stay 0.
+edge_safe_dynamic_forwarders: fn(linux_text: String) -> Int {
+    lines: linux_text.lines()
+    ^count: 0
+    ^current_safe: false
+    loop i in 0..<lines.len() {
+        line: lines[i]
+        if !line.starts_with(" ") && !line.starts_with("\t") && line.contains(": fn(") {
+            marked: i > 0 && lines[i - 1].trim().starts_with("#")
+            current_safe = !line.starts_with("priv ") && !marked && !line.contains("-[")
+            skip
+        }
+        trimmed: line.trim()
+        if current_safe && !trimmed.starts_with("//") && trimmed.contains("os_syscall_i64(") && !trimmed.contains("os_syscall_i64(I64{{") {
+            count += 1
+        }
+    }
+    count
+}
 
 #Test("unsafe_site_ratchet") {
-    guards_enter_root()
+    repo_root.guards_enter_root()
     manifest: edge_site_files.read("Compiler/JetRuntime/sources.list") !! panic("runtime sources")
     ^raw: 0
     ^unsafe_count: 0
     ^assembly: 0
+    ^instructions: 0
+    ^declared: [String:Bool]{}
+    ^units: [String]{}
     loop path in manifest.lines() {
         if path.starts_with("#") || !path.ends_with(".jet") { skip }
         source: edge_site_files.read(path) !! panic("read {path}")
-        raw += source.split("Raw(").to_list().len() - 1
-        unsafe_count += source.split("Unsafe(").to_list().len() - 1
-        assembly += source.split("FFI(asm)").to_list().len() - 1
+        code: EDGE_LITERAL.replace(source, " ")
+        raw += EDGE_RAW.count(code)
+        unsafe_count += EDGE_UNSAFE.count(code)
+        assembly += EDGE_ASM.count(code)
+        loop line in source.lines() {
+            if line.trim() == "syscall" { instructions += 1 }
+        }
+        loop declaration in EDGE_DECL.matches(code) {
+            declared[declaration.groups[0].copy()] = true
+        }
+        loop duty in EDGE_DUTY.matches(code) {
+            declared[duty.groups[0].copy()] = true
+        }
+        units.push(code)
     }
-    assert(raw == 594, "runtime Raw sites: {raw}; only lower the baseline")
-    assert(unsafe_count == 9, "runtime Unsafe sites: {unsafe_count}; only lower the baseline")
-    assert(assembly == 86, "runtime asm sites: {assembly}; only lower the baseline")
+    ^crossings: 0
+    loop code in units { crossings += edge_calls(code, declared) }
+    assert(raw == 545, "runtime Raw promises: {raw}; only lower the baseline")
+    assert(unsafe_count == 9, "runtime Unsafe promises: {unsafe_count}; only lower the baseline")
+    assert(assembly == 84, "runtime asm sites: {assembly}; only lower the baseline")
+    assert(crossings == 741, "runtime direct raw crossings: {crossings}; only lower the baseline")
+    assert(instructions == 8, "runtime syscall instructions: {instructions}; only lower the baseline")
+
+    // Monotonic call-edge ratchet for raw-contract helpers outside kernel files
+    // and cross-package OS/Linux.jet boundaries.
+    runtime_pkg: edge_site_files.read("Compiler/JetRuntime/package.jet") !! panic("runtime package")
+    kernels: edge_runtime_kernels(runtime_pkg)
+    ^rt_paths: [String]{}
+    edge_walk("Compiler/JetRuntime/Source", ^rt_paths)
+    ^rt_text_outside: 0
+    ^host_sys_outside: 0
+    ^os_i64_runtime: 0
+    loop path in rt_paths {
+        source: edge_site_files.read(path) !! panic("read {path}")
+        code: EDGE_LITERAL.replace(source, " ")
+        if !(kernels.get(path) ?? false) { rt_text_outside += EDGE_RT_TEXT.count(code) }
+        if path != "Compiler/JetRuntime/Source/HostSyscalls.jet" { host_sys_outside += EDGE_HOST_SYS.count(code) }
+        os_i64_runtime += EDGE_OS_I64.count(code)
+    }
+    ^cli_paths: [String]{}
+    edge_walk("Compiler/JetCLI/Source", ^cli_paths)
+    ^os_i64_cli: 0
+    loop path in cli_paths {
+        source: edge_site_files.read(path) !! panic("read {path}")
+        code: EDGE_LITERAL.replace(source, " ")
+        os_i64_cli += EDGE_OS_I64.count(code)
+    }
+    assert(rt_text_outside == 6038, "rt_text_* outside runtime kernel: {rt_text_outside}; only lower the baseline")
+    assert(host_sys_outside == 1038, "host_sys_* outside HostSyscalls.jet: {host_sys_outside}; only lower the baseline")
+    assert(os_i64_runtime == 695, "os_*_i64 in JetRuntime/Source: {os_i64_runtime}; only lower the baseline")
+    assert(os_i64_cli == 26, "os_*_i64 in JetCLI/Source: {os_i64_cli}; only lower the baseline")
+
+    linux_text: edge_site_files.read("Compiler/JetBackend/Source/OS/Linux.jet") !! panic("Linux.jet")
+    leaves_text: edge_site_files.read("Compiler/JetBackend/Source/OS/LinuxX64Leaves.jet") !! panic("LinuxX64Leaves.jet")
+    raw_leaves: edge_raw_leaf_names(leaves_text)
+    safe_raw: edge_safe_raw_wrappers(linux_text, raw_leaves)
+    assert(safe_raw == 151, "safe-signature .Raw wrappers in OS/Linux.jet: {safe_raw}; only lower the baseline")
+    dynamic_safe: edge_safe_dynamic_forwarders(linux_text)
+    assert(dynamic_safe == 0, "non-private safe dynamic syscall forwarders in OS/Linux.jet: {dynamic_safe}")
+}
+
+#Test("a second raw call is another crossing without another written promise") {
+    source: "#[Raw(\"leaf()\"), FFI(asm)]\nleaf: fn() {{}}\n#Unsafe(\"reason\") {{ leaf() leaf() }} // leaf()\n/* leaf() */\nword: fn() -[Raw]> Int {{ 0 }}"
+    code: EDGE_LITERAL.replace(source, " ")
+    assert_eq(EDGE_RAW.count(code), 1)
+    assert_eq(EDGE_UNSAFE.count(code), 1)
+    assert_eq(EDGE_DECL.count(code), 1)
+    assert_eq(EDGE_DUTY.count(code), 1)
+    ^declared: [String:Bool]{}
+    declared["leaf"] = true
+    assert_eq(edge_calls(code, declared), 2)
+}
+
+#Test("raw-contract edge and dynamic-syscall boundary checks catch regressions") {
+    code: EDGE_LITERAL.replace("rt_text_word(a) // rt_text_store(b)\n\"host_sys_read(1)\"\nhost_sys_write(1)\nos_read_i64(0)", " ")
+    assert_eq(EDGE_RT_TEXT.count(code), 1)
+    assert_eq(EDGE_HOST_SYS.count(code), 1)
+    assert_eq(EDGE_OS_I64.count(code), 1)
+    safe_fwd: "os_bad_i64: fn(number: I64) -> I64 {{\n    os_syscall_i64(number, I64{{0}})\n}}"
+    priv_fwd: "priv os_ok_i64: fn(number: I64) -> I64 {{\n    os_syscall_i64(number, I64{{0}})\n}}"
+    raw_fwd: "#Unsafe(\"forward\")\nos_ok2_i64: fn(number: I64) -> I64 {{\n    os_syscall_i64(number, I64{{0}})\n}}"
+    assert_eq(edge_safe_dynamic_forwarders(safe_fwd), 1)
+    assert_eq(edge_safe_dynamic_forwarders(priv_fwd), 0)
+    assert_eq(edge_safe_dynamic_forwarders(raw_fwd), 0)
 }

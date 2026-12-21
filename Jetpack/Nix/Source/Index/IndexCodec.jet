@@ -3,6 +3,8 @@
 // writes raw blocks so frames are deterministic; the reader accepts exactly
 // the raw/RLE subset and bounds the decoded size before copying.
 
+use index_wire
+
 NIX_INDEX_ZSTD_MAGIC: 4247762216
 
 NIX_INDEX_ZSTD_BLOCK_BYTES: 131072
@@ -72,21 +74,21 @@ nix_index_zstd_encode: fn(bytes: [U8]) -> [U8] {
 }
 
 // Decode every frame; the decoded size may not exceed `limit`.
-nix_index_zstd_decode_bounded: fn(bytes: [U8], limit: Int) -> [U8] NixIndexError! {
+nix_index_zstd_decode_bounded: fn(bytes: [U8], limit: Int) -> [U8] index_wire.NixIndexError! {
     ^input: 0
     ^output: [U8]{}
     loop input < bytes.len() {
         if (nix_read_le(bytes, input, 4) ?? -1) != NIX_INDEX_ZSTD_MAGIC {
-            return Err(NixIndexError.Invalid("nix index target is not a Zstandard frame"))
+            return Err(index_wire.NixIndexError.Invalid("nix index target is not a Zstandard frame"))
         }
         input += 4
         if input >= bytes.len() {
-            return Err(NixIndexError.Invalid("truncated nix index Zstandard header"))
+            return Err(index_wire.NixIndexError.Invalid("truncated nix index Zstandard header"))
         }
         descriptor: Int{bytes[input]}
         input += 1
         if (descriptor) & 27 != 0 || (descriptor) & 32 == 0 || (descriptor) & 4 == 0 {
-            return Err(NixIndexError.Invalid("nix index Zstandard frame must be single-segment and checksummed"))
+            return Err(index_wire.NixIndexError.Invalid("nix index Zstandard frame must be single-segment and checksummed"))
         }
         fcs_size: if descriptor >> 6 == {
             0 -> 1
@@ -94,36 +96,36 @@ nix_index_zstd_decode_bounded: fn(bytes: [U8], limit: Int) -> [U8] NixIndexError
             2 -> 4
             else -> 8
         }
-        declared: nix_read_le(bytes, input, fcs_size) ?? return Err(NixIndexError.Invalid("truncated nix index Zstandard content size"))
+        declared: nix_read_le(bytes, input, fcs_size) ?? return Err(index_wire.NixIndexError.Invalid("truncated nix index Zstandard content size"))
         input += fcs_size
         expected: if fcs_size == 2 { declared + 256 } else { declared }
         if expected > limit {
-            return Err(NixIndexError.Invalid("nix index decoded bytes exceed bound"))
+            return Err(index_wire.NixIndexError.Invalid("nix index decoded bytes exceed bound"))
         }
         frame_start: output.len()
         loop {
-            header: nix_read_le(bytes, input, 3) ?? return Err(NixIndexError.Invalid("truncated nix index Zstandard block"))
+            header: nix_read_le(bytes, input, 3) ?? return Err(index_wire.NixIndexError.Invalid("truncated nix index Zstandard block"))
             input += 3
             last: (header) & 1 != 0
             kind: ((header >> 1)) & 3
             size: header >> 3
             if kind > 1 || size > NIX_INDEX_ZSTD_BLOCK_BYTES {
-                return Err(NixIndexError.Invalid("nix index uses an unsupported Zstandard block"))
+                return Err(index_wire.NixIndexError.Invalid("nix index uses an unsupported Zstandard block"))
             }
             if output.len() + size > limit {
-                return Err(NixIndexError.Invalid("nix index decoded bytes exceed bound"))
+                return Err(index_wire.NixIndexError.Invalid("nix index decoded bytes exceed bound"))
             }
             if {
                 kind == 0 -> {
                     if input + size > bytes.len() {
-                        return Err(NixIndexError.Invalid("truncated nix index Zstandard block"))
+                        return Err(index_wire.NixIndexError.Invalid("truncated nix index Zstandard block"))
                     }
                     loop index in input..<(input + size) { output.push(bytes[index]) }
                     input += size
                 }
                 else -> {
                     if input >= bytes.len() {
-                        return Err(NixIndexError.Invalid("truncated nix index RLE block"))
+                        return Err(index_wire.NixIndexError.Invalid("truncated nix index RLE block"))
                     }
                     value: bytes[input]
                     input += 1
@@ -133,23 +135,23 @@ nix_index_zstd_decode_bounded: fn(bytes: [U8], limit: Int) -> [U8] NixIndexError
             if last { break }
         }
         if output.len() - frame_start != expected {
-            return Err(NixIndexError.Invalid("nix index Zstandard content size disagrees"))
+            return Err(index_wire.NixIndexError.Invalid("nix index Zstandard content size disagrees"))
         }
-        checksum: nix_read_le(bytes, input, 4) ?? return Err(NixIndexError.Invalid("truncated nix index Zstandard checksum"))
+        checksum: nix_read_le(bytes, input, 4) ?? return Err(index_wire.NixIndexError.Invalid("truncated nix index Zstandard checksum"))
         input += 4
         if checksum != (nix_xxh64(output[frame_start..<output.len()])) & NIX_U32_MASK {
-            return Err(NixIndexError.Invalid("nix index Zstandard checksum failed"))
+            return Err(index_wire.NixIndexError.Invalid("nix index Zstandard checksum failed"))
         }
     }
-    if output.len() == 0 { return Err(NixIndexError.Invalid("nix index Zstandard stream is empty")) }
+    if output.len() == 0 { return Err(index_wire.NixIndexError.Invalid("nix index Zstandard stream is empty")) }
     Ok(output)
 }
 
 // The decoded bytes of a compressed target, or `bytes` unchanged when they
 // do not start a Zstandard frame.
-nix_index_maybe_decode: fn(bytes: [U8]) -> [U8] NixIndexError! {
+nix_index_maybe_decode: fn(bytes: [U8]) -> [U8] index_wire.NixIndexError! {
     if !nix_has_zstd_magic(bytes) { return Ok(bytes.copy()) }
-    nix_index_zstd_decode_bounded(bytes, NIX_INDEX_MAX_DECODED_BYTES)!
+    nix_index_zstd_decode_bounded(bytes, index_wire.NIX_INDEX_MAX_DECODED_BYTES)!
 }
 
 nix_u64_rotl: fn(value: Int, count: Int) -> Int {

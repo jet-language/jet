@@ -6,14 +6,15 @@ use {
     splice_files: core.files
     splice_process: core.process
     splice_sys: core.sys
-    jet_cli.[JetCLITraceSink, JetCLITraceSpan, JetCLITraceState, JetCLITraceUsage, jet_cli_trace_moved, jet_cli_trace_opening_lanes, jet_cli_trace_splice]
+    shared5: jet_cli.shared5
 }
+use request: jet_cli.request
 
 // A file sink whose trace opened at wall clock 1000000 µs as process 500,
 // holding only its `[` header.
-splice_test_sink: fn(path: String) -> JetCLITraceSink {
+splice_test_sink: fn(path: String) -> shared5.TraceSink {
     splice_files.write(path, "[\n") !! panic("write the trace header: {err:Debug}")
-    JetCLITraceSink{
+    shared5.TraceSink{
         target: path.copy(),
         human: false,
         start_us: 70,
@@ -21,14 +22,14 @@ splice_test_sink: fn(path: String) -> JetCLITraceSink {
         pid: 500,
         functions: false,
         phase_counters: false,
-        state: Shared{JetCLITraceState{
+        state: Shared{request.TraceState{
             writing: true,
             writer: splice_files.append(path) !! panic("open the trace: {err:Debug}"),
-            stacks: [Int:[JetCLITraceSpan]]{},
-            lanes: jet_cli_trace_opening_lanes(),
+            stacks: [Int:[request.TraceSpan2]]{},
+            lanes: request.trace_opening_lanes(),
             progress_at: [String:Int]{},
             progress_calls: [String:Int]{},
-            process: JetCLITraceUsage{cpu_ns: -1, proc_cpu_ns: -1, majflt: -1},
+            process: request.TraceUsage{cpu_ns: -1, proc_cpu_ns: -1, majflt: -1},
             memory: None,
             process_ms: -1,
             spliced: 0,
@@ -52,20 +53,20 @@ splice_test_child: fn(name: String, clock: Int?) -> String {
 }
 
 #Test("an event moves to its process, its lanes and the trace's clock") {
-    assert_eq(jet_cli_trace_moved("{{\"name\":\"a\",\"ph\":\"B\",\"ts\":250000,\"pid\":2,\"tid\":3}},", 501, 1000000, 2500000) ?? "", "{{\"name\":\"a\",\"ph\":\"B\",\"ts\":2750000,\"pid\":501,\"tid\":1000003}},\n")
+    assert_eq(request.trace_moved("{{\"name\":\"a\",\"ph\":\"B\",\"ts\":250000,\"pid\":2,\"tid\":3}},", 501, 1000000, 2500000) ?? "", "{{\"name\":\"a\",\"ph\":\"B\",\"ts\":2750000,\"pid\":501,\"tid\":1000003}},\n")
     // A metadata event has no time; it keeps the rest.
-    assert_eq(jet_cli_trace_moved("{{\"name\":\"thread_name\",\"ph\":\"M\",\"pid\":2,\"tid\":1,\"args\":{{\"name\":\"task 1\"}}}},", 501, 1000000, 9) ?? "", "{{\"name\":\"thread_name\",\"ph\":\"M\",\"pid\":501,\"tid\":1000001,\"args\":{{\"name\":\"task 1\"}}}},\n")
+    assert_eq(request.trace_moved("{{\"name\":\"thread_name\",\"ph\":\"M\",\"pid\":2,\"tid\":1,\"args\":{{\"name\":\"task 1\"}}}},", 501, 1000000, 9) ?? "", "{{\"name\":\"thread_name\",\"ph\":\"M\",\"pid\":501,\"tid\":1000001,\"args\":{{\"name\":\"task 1\"}}}},\n")
     // A label holding the text of a field is escaped, so it is never taken for one.
-    assert_eq(jet_cli_trace_moved("{{\"name\":\"x\\\"ts\\\":7\",\"ph\":\"B\",\"ts\":1,\"pid\":2,\"tid\":1}},", 501, 0, 10) ?? "", "{{\"name\":\"x\\\"ts\\\":7\",\"ph\":\"B\",\"ts\":11,\"pid\":501,\"tid\":1}},\n")
-    assert(jet_cli_trace_moved("[", 501, 0, 0) == None)
+    assert_eq(request.trace_moved("{{\"name\":\"x\\\"ts\\\":7\",\"ph\":\"B\",\"ts\":1,\"pid\":2,\"tid\":1}},", 501, 0, 10) ?? "", "{{\"name\":\"x\\\"ts\\\":7\",\"ph\":\"B\",\"ts\":11,\"pid\":501,\"tid\":1}},\n")
+    assert(request.trace_moved("[", 501, 0, 0) == None)
 }
 
 #Test("each spliced trace is its own named process, and one with no clock origin adds nothing") {
     path: "{splice_sys.temp_dir()}/jet-trace-splice-{splice_process.current_pid()}.json"
     sink: splice_test_sink(path)
-    jet_cli_trace_splice(sink, "core-embed", splice_test_child("jet-bare", Val(3500000)))
-    jet_cli_trace_splice(sink, "lexer-keywords", splice_test_child("jet", None))
-    jet_cli_trace_splice(sink, "runtime", splice_test_child("jet", Val(1200000)))
+    shared5.trace_splice(sink, "core-embed", splice_test_child("jet-bare", Val(3500000)))
+    shared5.trace_splice(sink, "lexer-keywords", splice_test_child("jet", None))
+    shared5.trace_splice(sink, "runtime", splice_test_child("jet", Val(1200000)))
     written: splice_files.read(path) !! panic("read the trace: {err:Debug}")
     splice_files.remove(path).drop("the test's trace file")
     expected: [String]{

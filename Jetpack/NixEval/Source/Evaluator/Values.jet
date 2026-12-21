@@ -2,9 +2,42 @@
 // arguments hold thunk indices into the evaluator's thunk table, so values
 // stay acyclic and sharing is explicit.
 
-NIXEVAL_MAX_PATH_BYTES: 4096
+use text_mod: text
 
 NIXEVAL_MAX_PACKAGE_NAME_BYTES: 128
+
+// True when `text` names the last attribute segment of `package`.
+nixeval_package_named: fn(package: String, text: String?) -> Bool {
+    name: text.copy() ?? return false
+    text_mod.nixeval_last_segment(package, "./:") == name
+}
+
+nixeval_same_text: fn(text: String?, expected: String) -> Bool {
+    value: text.copy() ?? return false
+    value == expected
+}
+
+nixeval_package_name: fn(raw: String) -> String shared.NixEvalError! {
+    name: text_mod.nixeval_last_segment(raw, "./")
+    if name == "" || name.bytes().len() > NIXEVAL_MAX_PACKAGE_NAME_BYTES {
+        return Err(shared.NixEvalError.Unsupported("invalid package name `{raw}`"))
+    }
+    Ok(name)
+}
+
+nixeval_cross_package_name: fn(raw: String) -> String? {
+    identity: text_mod.nixeval_strip_prefix(raw, "cross:") ?? return None
+    bytes: identity.bytes()
+    colon: text_mod.nixeval_first_byte(bytes, 58)
+    if colon < 0 { return None }
+    target: text_mod.nixeval_slice(bytes, 0, colon)
+    package: text_mod.nixeval_last_segment(text_mod.nixeval_slice(bytes, colon + 1, bytes.len()), "./:")
+    if target == "" || package == "" { return None }
+    Val("{target}/{package}")
+}
+
+shared: module {
+NIXEVAL_MAX_PATH_BYTES: 4096
 
 // A package namespace. `overlay` names a shared, mutable override table once
 // the namespace has been merged or overlaid; a plain namespace has none.
@@ -164,7 +197,7 @@ NixEvalValue: enum {
             .Package(name) -> return Ok(name.copy())
             .Contextual(_, contexts) -> {
                 loop context in contexts {
-                    if nixeval_has_prefix(context, "path:") {
+                    if text_mod.nixeval_has_prefix(context, "path:") {
                         return Err(NixEvalError.Unsupported("path string contexts are not devShell packages"))
                     }
                 }
@@ -213,17 +246,6 @@ NixEvalValue: enum {
     }
 }
 
-// True when `text` names the last attribute segment of `package`.
-nixeval_package_named: fn(package: String, text: String?) -> Bool {
-    name: text.copy() ?? return false
-    nixeval_last_segment(package, "./:") == name
-}
-
-nixeval_same_text: fn(text: String?, expected: String) -> Bool {
-    value: text.copy() ?? return false
-    value == expected
-}
-
 // A coerced string and its contexts (`package:<name>` or `path:<path>`).
 NixEvalText: struct {
     value: String,
@@ -251,39 +273,21 @@ NixEvalFrame: struct {
     base_path: String,
 }
 
-nixeval_package_name: fn(raw: String) -> String NixEvalError! {
-    name: nixeval_last_segment(raw, "./")
-    if name == "" || name.bytes().len() > NIXEVAL_MAX_PACKAGE_NAME_BYTES {
-        return Err(NixEvalError.Unsupported("invalid package name `{raw}`"))
-    }
-    Ok(name)
-}
-
-nixeval_cross_package_name: fn(raw: String) -> String? {
-    identity: nixeval_strip_prefix(raw, "cross:") ?? return None
-    bytes: identity.bytes()
-    colon: nixeval_first_byte(bytes, 58)
-    if colon < 0 { return None }
-    target: nixeval_slice(bytes, 0, colon)
-    package: nixeval_last_segment(nixeval_slice(bytes, colon + 1, bytes.len()), "./:")
-    if target == "" || package == "" { return None }
-    Val("{target}/{package}")
-}
-
 nixeval_is_store_path: fn(path: String) -> Bool {
-    name: nixeval_strip_prefix(path, "/nix/store/") ?? return false
+    name: text_mod.nixeval_strip_prefix(path, "/nix/store/") ?? return false
     bytes: name.bytes()
-    if nixeval_first_byte(bytes, 45) != 32 || bytes.len() <= 33 { return false }
+    if text_mod.nixeval_first_byte(bytes, 45) != 32 || bytes.len() <= 33 { return false }
     alphabet: "0123456789abcdfghijklmnpqrsvwxyz".bytes()
     loop index in 0..<32 {
-        if nixeval_first_byte(alphabet, Int{bytes[index]}) < 0 { return false }
+        if text_mod.nixeval_first_byte(alphabet, Int{bytes[index]}) < 0 { return false }
     }
     label_marks: "+._?=-".bytes()
     loop index in 33..<bytes.len() {
         byte: Int{bytes[index]}
-        if !nixeval_is_ascii_alphanumeric(byte) && nixeval_first_byte(label_marks, byte) < 0 {
+        if !text_mod.nixeval_is_ascii_alphanumeric(byte) && text_mod.nixeval_first_byte(label_marks, byte) < 0 {
             return false
         }
     }
     true
+}
 }

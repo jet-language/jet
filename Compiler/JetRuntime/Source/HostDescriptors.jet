@@ -218,7 +218,7 @@ host_descriptor_release: fn(token: I64) {
         alloc_unmap(address, size)
     }
     // close is not retried: Linux releases the descriptor even when it reports EINTR.
-    if (descriptor >= I64{0}) { ^_: host_sys_close(descriptor) }
+    if (descriptor >= I64{0}) { ^_: host_sys_call_close(HostSysFd{number: descriptor}, HOST_SYS_RUNTIME) }
 }
 
 host_descriptor_closed: fn(operation: I64, error: I64) -> I64 {
@@ -252,7 +252,7 @@ host_descriptor_range: fn(operation: I64, error: I64) -> I64 {
     loop count == (I64{-4}) {
         // bytes owns cap writable bytes; pread retains no pointer and the
         // pin keeps the descriptor open until after the syscall returns.
-        count = host_sys_pread64(pin.descriptor, bytes, cap, at)
+        count = host_sys_pread64(HostSysFd{number: pin.descriptor}, HostSysBuffer{address: bytes, length: cap}, at, HOST_SYS_PROGRAM)
     }
     host_descriptor_unpin(pin.index)
     if (count < I64{0}) {
@@ -271,7 +271,7 @@ host_descriptor_range: fn(operation: I64, error: I64) -> I64 {
     if (pin.index < I64{0}) { return host_descriptor_closed(HOST_IO_OP_READ, error) }
     stat: jet_rt_alloc(I64{144}, I64{8})
     ^result: I64{-4}
-    loop result == (I64{-4}) { result = host_sys_fstat(pin.descriptor, stat) }
+    loop result == (I64{-4}) { result = host_sys_call_fstat(HostSysFd{number: pin.descriptor}, HostSysOutput{address: stat}, HOST_SYS_PROGRAM) }
     host_descriptor_unpin(pin.index)
     size: net_word(stat, I64{48})
     jet_rt_free(stat, I64{144}, I64{8})
@@ -288,12 +288,12 @@ host_descriptor_range: fn(operation: I64, error: I64) -> I64 {
     pin: host_descriptor_pin(native)
     if (pin.index < I64{0}) { return host_descriptor_closed(HOST_IO_OP_READ, error) }
     ^copied: I64{-4}
-    loop copied == (I64{-4}) { copied = host_sys_fcntl(pin.descriptor, I64{1030}, I64{3}) }
+    loop copied == (I64{-4}) { copied = host_sys_call_fcntl(HostSysFd{number: pin.descriptor}, I64{1030}, I64{3}, HOST_SYS_PROGRAM) }
     host_descriptor_unpin(pin.index)
     if (copied < I64{0}) { return compiler_fs_errno(HOST_IO_OP_READ, I64{0}, -copied, error) }
     filed: host_descriptor_insert(copied, I64{0}, I64{0})
     if (filed < I64{0}) {
-        ^_: host_sys_close(copied)
+        ^_: host_sys_call_close(HostSysFd{number: copied}, HOST_SYS_PROGRAM)
         return compiler_fs_errno(HOST_IO_OP_READ, I64{0}, I64{24}, error)
     }
     rt_text_store(output, jet_int_owned_from_i64(filed))
@@ -309,7 +309,7 @@ host_descriptor_range: fn(operation: I64, error: I64) -> I64 {
     if (pin.index < I64{0}) { return host_descriptor_closed(HOST_IO_OP_READ, error) }
     group: jet_rt_alloc(I64{8}, I64{8})
     thread_zero(group, I64{8})
-    result: host_sys_ioctl(pin.descriptor, I64{21519}, group)
+    result: host_sys_ioctl_tiocgpgrp(HostSysFd{number: pin.descriptor}, HostSysOutput{address: group})
     host_descriptor_unpin(pin.index)
     value: net_load_uint(group, I64{4})
     jet_rt_free(group, I64{8}, I64{8})
@@ -332,7 +332,7 @@ host_descriptor_range: fn(operation: I64, error: I64) -> I64 {
     cell: jet_rt_alloc(I64{8}, I64{8})
     thread_zero(cell, I64{8})
     net_store_uint(cell, I64{4}, wanted)
-    result: host_sys_ioctl(pin.descriptor, I64{21520}, cell)
+    result: host_sys_ioctl_tiocspgrp(HostSysFd{number: pin.descriptor}, HostSysInput{address: cell})
     host_descriptor_unpin(pin.index)
     jet_rt_free(cell, I64{8}, I64{8})
     if (result < I64{0}) { return compiler_fs_errno(HOST_IO_OP_WRITE, I64{0}, -result, error) }
@@ -348,7 +348,7 @@ host_descriptor_range: fn(operation: I64, error: I64) -> I64 {
     ends: jet_rt_alloc(I64{8}, I64{8})
     thread_zero(ends, I64{8})
     ^made: I64{-4}
-    loop made == (I64{-4}) { made = host_sys_pipe2(ends, I64{524288}) }
+    loop made == (I64{-4}) { made = host_sys_call_pipe2(HostSysOutput{address: ends}, I64{524288}) }
     reader: net_load_uint(ends, I64{4})
     writer: net_load_uint(wrapping(ends + I64{4}), I64{4})
     jet_rt_free(ends, I64{8}, I64{8})
@@ -362,7 +362,7 @@ host_descriptor_range: fn(operation: I64, error: I64) -> I64 {
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     ends: jet_rt_alloc(I64{8}, I64{8})
     thread_zero(ends, I64{8})
-    made: host_sys_socketpair(I64{1}, I64{524289}, I64{0}, ends)
+    made: host_sys_call_socketpair(I64{1}, I64{524289}, I64{0}, HostSysOutput{address: ends}, HOST_SYS_PROGRAM)
     first: net_load_uint(ends, I64{4})
     second: net_load_uint(wrapping(ends + I64{4}), I64{4})
     jet_rt_free(ends, I64{8}, I64{8})
@@ -381,20 +381,20 @@ host_descriptor_range: fn(operation: I64, error: I64) -> I64 {
     thread_zero(scratch, I64{24})
     net_store_uint(scratch, I64{8}, I64{7887052196584711215})
     net_store_uint(wrapping(scratch + I64{8}), I64{8}, I64{120})
-    primary: host_sys_openat(I64{-100}, scratch, I64{524546}, I64{0})
+    primary: host_sys_call_openat(HostSysFd{number: I64{-100}}, HostSysPath{address: scratch}, I64{524546}, I64{0}, HOST_SYS_PROGRAM)
     if (primary < I64{0}) {
         jet_rt_free(scratch, I64{24}, I64{8})
         return compiler_fs_errno(HOST_IO_OP_READ, I64{0}, -primary, error)
     }
-    ^result: host_sys_ioctl(primary, I64{1074025521}, wrapping(scratch + I64{16}))
+    ^result: host_sys_ioctl_tiocsptlck(HostSysFd{number: primary}, HostSysInput{address: wrapping(scratch + I64{16})})
     if (result == I64{0}) {
-        result = host_sys_ioctl(primary, I64{2147767344}, wrapping(scratch + I64{16}))
+        result = host_sys_ioctl_tiocgptn(HostSysFd{number: primary}, HostSysOutput{address: wrapping(scratch + I64{16})})
     }
     number: net_load_uint(wrapping(scratch + I64{16}), I64{4})
     jet_rt_free(scratch, I64{24}, I64{8})
-    secondary: if (result < I64{0}) { result } else { host_sys_ioctl(primary, I64{21569}, I64{524546}) }
+    secondary: if (result < I64{0}) { result } else { host_sys_ioctl_tiocgptpeer(HostSysFd{number: primary}, I64{524546}) }
     if (secondary < I64{0}) {
-        ^_: host_sys_close(primary)
+        ^_: host_sys_call_close(HostSysFd{number: primary}, HOST_SYS_PROGRAM)
         return compiler_fs_errno(HOST_IO_OP_READ, I64{0}, -secondary, error)
     }
     host_descriptor_pair_take(primary, secondary, number, I64{3}, output, length, error)
@@ -406,14 +406,14 @@ host_descriptor_range: fn(operation: I64, error: I64) -> I64 {
 host_descriptor_pair_take: fn(first: I64, second: I64, extra: I64, words: I64, output: I64, length: I64, error: I64) -> I64 {
     first_token: host_descriptor_insert(first, I64{0}, I64{0})
     if (first_token < I64{0}) {
-        ^_: host_sys_close(first)
-        ^_: host_sys_close(second)
+        ^_: host_sys_call_close(HostSysFd{number: first}, HOST_SYS_PROGRAM)
+        ^_: host_sys_call_close(HostSysFd{number: second}, HOST_SYS_PROGRAM)
         return compiler_fs_errno(HOST_IO_OP_READ, I64{0}, I64{24}, error)
     }
     second_token: host_descriptor_insert(second, I64{0}, I64{0})
     if (second_token < I64{0}) {
         host_descriptor_release(first_token)
-        ^_: host_sys_close(second)
+        ^_: host_sys_call_close(HostSysFd{number: second}, HOST_SYS_PROGRAM)
         return compiler_fs_errno(HOST_IO_OP_READ, I64{0}, I64{24}, error)
     }
     size: words * I64{8}
@@ -453,7 +453,7 @@ host_descriptor_wait: fn(descriptor: I64, events: I64, limit: I64) -> I64 {
         net_put(scratch, I64{0}, descriptor & I64{4294967295} | events << I64{32})
         // scratch lends the pollfd and timespec and ppoll retains neither; the
         // caller's Fd keeps the descriptor open.
-        ready = host_sys_ppoll(scratch, I64{1}, if (left < I64{0}) { I64{0} } else { wrapping(scratch + I64{8}) }, I64{0}, I64{8})
+        ready = host_sys_ppoll(HostSysArray{address: scratch, count: I64{1}}, HostSysInOut{address: if (left < I64{0}) { I64{0} } else { wrapping(scratch + I64{8}) }}, HostSysBytes{address: I64{0}, length: I64{8}})
     }
     jet_rt_free(scratch, I64{40}, I64{8})
     if (ready > I64{0}) { I64{1} } else { ready }
@@ -483,7 +483,7 @@ host_descriptor_wait: fn(descriptor: I64, events: I64, limit: I64) -> I64 {
     cap: if (requested < HOST_READ_MAX) { requested } else { HOST_READ_MAX }
     bytes: jet_rt_alloc_8(cap)
     ^count: I64{-4}
-    loop count == (I64{-4}) { count = host_sys_read(pin.descriptor, bytes, cap) }
+    loop count == (I64{-4}) { count = host_sys_call_read(HostSysFd{number: pin.descriptor}, HostSysBuffer{address: bytes, length: cap}, HOST_SYS_PROGRAM) }
     host_descriptor_unpin(pin.index)
     count = replay_read(bytes, cap, count)
     if (count < I64{0}) {
@@ -523,7 +523,7 @@ host_descriptor_wait: fn(descriptor: I64, events: I64, limit: I64) -> I64 {
     packed: if (RT_HOST_U8_STRIDE == I64{1}) { data_value } else { jet_rt_alloc(count, I64{8}) }
     if (RT_HOST_U8_STRIDE != I64{1}) { net_copy_packed(data_value, count, packed) }
     ^wrote: I64{-4}
-    loop wrote == (I64{-4}) { wrote = host_sys_write(pin.descriptor, packed, count) }
+    loop wrote == (I64{-4}) { wrote = host_sys_call_write(HostSysFd{number: pin.descriptor}, HostSysBytes{address: packed, length: count}, HOST_SYS_PROGRAM) }
     host_descriptor_unpin(pin.index)
     if (RT_HOST_U8_STRIDE != I64{1}) { jet_rt_free(packed, count, I64{8}) }
     // EAGAIN: another writer filled the pipe since it polled writable.
@@ -549,16 +549,16 @@ host_descriptor_wait: fn(descriptor: I64, events: I64, limit: I64) -> I64 {
     rt_text_store(name, I64{8241983636957848938})
     rt_text_store(wrapping(name + I64{8}), I64{25701})
     ^descriptor: I64{-4}
-    loop descriptor == (I64{-4}) { descriptor = host_sys_memfd_create(name, I64{3}) }
+    loop descriptor == (I64{-4}) { descriptor = host_sys_call_memfd_create(HostSysPath{address: name}, I64{3}, HOST_SYS_PROGRAM) }
     jet_rt_free(name, I64{16}, I64{8})
     if (descriptor < I64{0}) {
         return compiler_fs_errno(HOST_IO_OP_WRITE, I64{0}, -descriptor, error)
     }
     ^failure: I64{-4}
-    loop failure == (I64{-4}) { failure = host_sys_ftruncate(descriptor, bytes) }
+    loop failure == (I64{-4}) { failure = host_sys_ftruncate(HostSysFd{number: descriptor}, bytes, HOST_SYS_PROGRAM) }
     if (failure >= I64{0}) {
         failure = I64{-4}
-        loop failure == (I64{-4}) { failure = host_sys_fcntl(descriptor, I64{1033}, I64{6}) }
+        loop failure == (I64{-4}) { failure = host_sys_call_fcntl(HostSysFd{number: descriptor}, I64{1033}, I64{6}, HOST_SYS_PROGRAM) }
     }
     ^address: I64{0}
     if (failure >= I64{0}) {
@@ -571,14 +571,14 @@ host_descriptor_wait: fn(descriptor: I64, events: I64, limit: I64) -> I64 {
         }
     }
     if (failure < I64{0}) {
-        ^_: host_sys_close(descriptor)
+        ^_: host_sys_call_close(HostSysFd{number: descriptor}, HOST_SYS_PROGRAM)
         return compiler_fs_errno(HOST_IO_OP_WRITE, I64{0}, -failure, error)
     }
     filed: host_descriptor_insert(descriptor, address, bytes)
     if (filed < I64{0}) {
         // The mapping made above was never filed, so this is its only owner.
         alloc_unmap(address, bytes)
-        ^_: host_sys_close(descriptor)
+        ^_: host_sys_call_close(HostSysFd{number: descriptor}, HOST_SYS_PROGRAM)
         return compiler_fs_errno(HOST_IO_OP_WRITE, I64{0}, I64{24}, error)
     }
     rt_text_store(output, jet_int_owned_from_i64(filed))

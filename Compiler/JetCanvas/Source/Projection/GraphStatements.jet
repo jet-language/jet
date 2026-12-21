@@ -1,30 +1,28 @@
 // One graph node, region, or nested block per statement of a function body.
 use {
     textparse: core.text.parse
-    jet_foundation.[ast_name_text, name_empty, ASTTables, ExprNode, PatternNode, Span, StmtNode, SwitchArm, ast_expr_span, foundation_byte_text, policy_key_name, ast_pattern_absent, ast_pattern_bin_match, ast_pattern_err, ast_pattern_kind, ast_pattern_list, ast_pattern_map, ast_pattern_ok, ast_pattern_or, ast_pattern_present, ast_pattern_range, ast_pattern_str_match, ast_pattern_struct, ast_pattern_variant, ast_stmt_assign, ast_stmt_authority_scope, ast_stmt_comptime_block, ast_stmt_comptime_if, ast_stmt_comptime_switch, ast_stmt_defer, ast_stmt_defer_close, ast_stmt_expr, ast_stmt_jump, ast_stmt_kind, ast_stmt_loop, ast_stmt_marked, ast_stmt_return, ast_stmt_scope_member, ast_stmt_switch, ast_stmt_task_group, ast_stmt_val, ast_stmt_emit, ast_expr_kind, ast_expr_list_lit, ast_expr_pattern_test, ast_lvalue, ast_list_owned, ast_view_owned]
-    jet_parser.[jfmt_is_subjectless_guard, jfmt_uses_classic_if_spelling]
-    jet_semindex.[SemIndex]
+    names_mod: jet_foundation.names
+    expressions: jet_parser.expressions
+    types: jet_semindex.types
 }
-
-project_stmt_block: fn(g: ^GraphBuilder, index: SemIndex, src: String, stmts: [StmtNode], base: Int, x: Int, y: Int) {
-    ^cursor_y: y
-    loop (i, stmt) in stmts {
-        project_stmt(^g, index, src, stmt, base + i + 1, x, cursor_y)
-        cursor_y += stmt_row_step(g.tables, stmt)
-    }
+use {
+    foundation: jet_foundation.common
+    policy: jet_foundation.policy
+    statements: jet_parser.statements
+    views: jet_foundation.views
 }
 
 // A list initializer's multi-input body grows with item count; retain enough
 // spacing for its data providers before the next sibling statement.
-stmt_row_step: fn(tables: ASTTables, stmt: StmtNode) -> Int {
-    items: if ast_stmt_kind(tables, stmt) == {
+stmt_row_step: fn(tables: foundation.ASTTables, stmt: foundation.StmtNode) -> Int {
+    items: if foundation.ast_stmt_kind(tables, stmt) == {
         .Val -> {
-            val_view: ast_stmt_val(tables, stmt)
+            val_view: foundation.ast_stmt_val(tables, stmt)
             b: val_view.binding
             multi_input_item_count(tables, b.init)
         }
         .Assign -> {
-            assign_view: ast_stmt_assign(tables, stmt)
+            assign_view: foundation.ast_stmt_assign(tables, stmt)
             value: assign_view.value
             multi_input_item_count(tables, value)
         }
@@ -34,447 +32,438 @@ stmt_row_step: fn(tables: ASTTables, stmt: StmtNode) -> Int {
     130 + extra * 55
 }
 
-multi_input_item_count: fn(tables: ASTTables, expr: ExprNode) -> Int {
-    if ast_expr_kind(tables, expr) == .ListLit { return ast_expr_list_lit(tables, expr).elements.len() }
+multi_input_item_count: fn(tables: foundation.ASTTables, expr: foundation.ExprNode) -> Int {
+    if foundation.ast_expr_kind(tables, expr) == .ListLit { return foundation.ast_expr_list_lit(tables, expr).elements.len() }
     0
 }
 
-project_stmt: fn(g: ^GraphBuilder, index: SemIndex, src: String, stmt: StmtNode, ordinal: Int, x: Int, y: Int) {
-    if ast_stmt_kind(g.tables, stmt) == {
+project_stmt: fn(g: ^shared.GraphBuilder, index: types.SemIndex, src: String, stmt: foundation.StmtNode, ordinal: Int, x: Int, y: Int) {
+    if foundation.ast_stmt_kind(g.tables, stmt) == {
         .Val -> {
-            val_view: ast_stmt_val(g.tables, stmt)
+            val_view: foundation.ast_stmt_val(g.tables, stmt)
             b: val_view.binding
-            bname: ast_name_text(g.ast_names, b.name)
+            bname: names_mod.ast_name_text(g.ast_names, b.name)
             node_id: "{g.graph_id}:stmt:{ordinal}:binding"
-            ty: binding_type(g, index, bname, b)
-            binding_span: binding_source_span(g.tables, src, b)
-            add_node(^g, node_id, "binding", ast_name_text(g.ast_names, b.name), binding_span, x, y, [String]{"local"}, [String]{"rename_binding", "edit_inline_expr", "source_jump"})
-            meta: meta_attr_json(g.ast_names, g.tables, b.meta)
-            set_node_meta(^g, node_id, meta)
-            input_pin: add_pin(^g, node_id, "value", "input", ty, "", false)
-            output_pin: add_pin(^g, node_id, ast_name_text(g.ast_names, b.name), "output", ty, "", false)
+            ty: shared.binding_type(g, index, bname, b)
+            binding_span: shared.binding_source_span(g.tables, src, b)
+            shared.add_node(^g, node_id, "binding", names_mod.ast_name_text(g.ast_names, b.name), binding_span, x, y, [String]{"local"}, [String]{"rename_binding", "edit_inline_expr", "source_jump"})
+            meta: shared.meta_attr_json(g.ast_names, g.tables, b.meta)
+            shared.set_node_meta(^g, node_id, meta)
+            input_pin: shared.add_pin(^g, node_id, "value", "input", ty, "", false)
+            output_pin: shared.add_pin(^g, node_id, names_mod.ast_name_text(g.ast_names, b.name), "output", ty, "", false)
             g.local_pins[bname] = output_pin
             g.local_types[bname] = ty
-            record_channel_halves(^g, index, b)
-            init_span: if b.pattern == None { binding_init_span(g.tables, src, b) } else { ast_expr_span(g.tables, b.init) }
-            connect_expr_to_input_with_span(^g, index, src, b.init, init_span, ordinal, "init", node_id, input_pin, x - 220, y)
+            shared.record_channel_halves(^g, index, b)
+            init_span: if b.pattern == None { shared.binding_init_span(g.tables, src, b) } else { foundation.ast_expr_span(g.tables, b.init) }
+            shared.connect_expr_to_input_with_span(^g, index, src, b.init, init_span, ordinal, "init", node_id, input_pin, x - 220, y)
         }
         .Assign -> {
-            assign_view: ast_stmt_assign(g.tables, stmt)
-            target: ast_lvalue(g.tables, assign_view.place)
+            assign_view: foundation.ast_stmt_assign(g.tables, stmt)
+            target: foundation.ast_lvalue(g.tables, assign_view.place)
             op: assign_view.op
             value: assign_view.value
             node_id: "{g.graph_id}:stmt:{ordinal}:assign"
-            ty: lvalue_type(g, target)
-            add_node(^g, node_id, "assignment", assignment_title(g.ast_names, target, op), lvalue_span(target), x, y, [String]{"write"}, [String]{"edit_inline_expr", "source_jump"})
-            input: add_pin(^g, node_id, "value", "input", ty, "", false)
-            output: add_pin(^g, node_id, "target", "output", ty, "^", false)
-            connect_expr_to_input(^g, index, src, value, ordinal, "value", node_id, input, x - 220, y)
+            ty: shared.lvalue_type(g, target)
+            shared.add_node(^g, node_id, "assignment", shared.assignment_title(g.ast_names, target, op), shared.lvalue_span(target), x, y, [String]{"write"}, [String]{"edit_inline_expr", "source_jump"})
+            input: shared.add_pin(^g, node_id, "value", "input", ty, "", false)
+            output: shared.add_pin(^g, node_id, "target", "output", ty, "^", false)
+            shared.connect_expr_to_input(^g, index, src, value, ordinal, "value", node_id, input, x - 220, y)
             if target == .Local(name, _) {
-                lname: ast_name_text(g.ast_names, name)
+                lname: names_mod.ast_name_text(g.ast_names, name)
                 g.local_pins[lname] = output
                 g.local_types[lname] = ty
             }
         }
         .Expr -> {
-            expr_view: ast_stmt_expr(g.tables, stmt)
+            expr_view: foundation.ast_stmt_expr(g.tables, stmt)
             e: expr_view.expr
-            _: project_expr_node(^g, index, src, e, ordinal, x, y, ExprPlacement.Exec)
+            _: shared.project_expr_node(^g, index, src, e, ordinal, x, y, shared.ExprPlacement.Exec)
         }
         .DeferClose -> {
-            defer_close_view: ast_stmt_defer_close(g.tables, stmt)
+            defer_close_view: foundation.ast_stmt_defer_close(g.tables, stmt)
             close: defer_close_view.close
             span: defer_close_view.span
             node_id: "{g.graph_id}:stmt:{ordinal}:defer_close"
-            add_node(^g, node_id, "defer_close", "defer close", span, x, y, [String]{"cleanup"}, [String]{"source_jump"})
-            close_span: ast_expr_span(g.tables, close)
-            add_inline(^g, node_id, ordinal, "close", src, close_span)
+            shared.add_node(^g, node_id, "defer_close", "defer close", span, x, y, [String]{"cleanup"}, [String]{"source_jump"})
+            close_span: foundation.ast_expr_span(g.tables, close)
+            shared.add_inline(^g, node_id, ordinal, "close", src, close_span)
         }
         .Return -> {
-            return_view: ast_stmt_return(g.tables, stmt)
+            return_view: foundation.ast_stmt_return(g.tables, stmt)
             value: return_view.value
             span: return_view.span
             node_id: "{g.graph_id}:stmt:{ordinal}:return"
-            add_node(^g, node_id, "return", "return", span, x, y, [String]{"exit"}, [String]{"source_jump"})
+            shared.add_node(^g, node_id, "return", "return", span, x, y, [String]{"exit"}, [String]{"source_jump"})
             if value == .Val(e) {
-                ty: expr_type(g, index, e)
-                input: add_pin(^g, node_id, "value", "input", ty, "", false)
-                connect_expr_to_input(^g, index, src, e, ordinal, "value", node_id, input, x - 220, y)
+                ty: shared.expr_type(g, index, e)
+                input: shared.add_pin(^g, node_id, "value", "input", ty, "", false)
+                shared.connect_expr_to_input(^g, index, src, e, ordinal, "value", node_id, input, x - 220, y)
             }
         }
         .Loop -> {
-            loop_view: ast_stmt_loop(g.tables, stmt)
+            loop_view: foundation.ast_stmt_loop(g.tables, stmt)
             head: loop_view.head.copy()
-            body: ast_view_owned(loop_view.body)
+            body: foundation.ast_view_owned(loop_view.body)
             span: loop_view.span
             if head == {
                 .While(cond) -> {
                     node_id: "{g.graph_id}:stmt:{ordinal}:loop"
-                    add_node(^g, node_id, "loop", "loop", span, x, y, [String]{"control"}, [String]{"edit_inline_expr", "source_jump"})
-                    cond_span: ast_expr_span(g.tables, cond)
-                    add_inline(^g, node_id, ordinal, "cond", src, cond_span)
-                    project_stmt_block(^g, index, src, body, ordinal * 100 + 15, x + 230, y + 70)
+                    shared.add_node(^g, node_id, "loop", "loop", span, x, y, [String]{"control"}, [String]{"edit_inline_expr", "source_jump"})
+                    cond_span: foundation.ast_expr_span(g.tables, cond)
+                    shared.add_inline(^g, node_id, ordinal, "cond", src, cond_span)
+                    shared.project_stmt_block(^g, index, src, body, ordinal * 100 + 15, x + 230, y + 70)
                 }
                 .Forever -> {
                     node_id: "{g.graph_id}:stmt:{ordinal}:loop"
-                    add_node(^g, node_id, "loop", "loop", span, x, y, [String]{"control"}, [String]{"source_jump"})
-                    project_stmt_block(^g, index, src, body, ordinal * 100 + 20, x + 230, y + 70)
+                    shared.add_node(^g, node_id, "loop", "loop", span, x, y, [String]{"control"}, [String]{"source_jump"})
+                    shared.project_stmt_block(^g, index, src, body, ordinal * 100 + 20, x + 230, y + 70)
                 }
                 .Counted(init, cond, step) -> {
                     node_id: "{g.graph_id}:stmt:{ordinal}:counted_loop"
-                    add_node(^g, node_id, "loop", "counted loop", span, x, y, [String]{"control"}, [String]{"add_pattern_arm", "edit_inline_expr", "source_jump"})
-                    initializer_span: Span{start: init.name_span.start, end: ast_expr_span(g.tables, init.init).end}
-                    init_pin: add_pin(^g, node_id, "initializer", "input", "Value", "", false)
-                    connect_expr_to_input_with_span(^g, index, src, init.init, initializer_span, ordinal * 10, "initializer", node_id, init_pin, x - 220, y)
-                    cond_pin: add_pin(^g, node_id, "condition", "input", "Bool", "", false)
-                    connect_expr_to_input(^g, index, src, cond, ordinal * 10 + 1, "condition", node_id, cond_pin, x - 220, y + 30)
-                    cond_span: ast_expr_span(g.tables, cond)
-                    add_inline(^g, node_id, ordinal, "cond", src, cond_span)
+                    shared.add_node(^g, node_id, "loop", "counted loop", span, x, y, [String]{"control"}, [String]{"add_pattern_arm", "edit_inline_expr", "source_jump"})
+                    initializer_span: foundation.Span{start: init.name_span.start, end: foundation.ast_expr_span(g.tables, init.init).end}
+                    init_pin: shared.add_pin(^g, node_id, "initializer", "input", "Value", "", false)
+                    shared.connect_expr_to_input_with_span(^g, index, src, init.init, initializer_span, ordinal * 10, "initializer", node_id, init_pin, x - 220, y)
+                    cond_pin: shared.add_pin(^g, node_id, "condition", "input", "Bool", "", false)
+                    shared.connect_expr_to_input(^g, index, src, cond, ordinal * 10 + 1, "condition", node_id, cond_pin, x - 220, y + 30)
+                    cond_span: foundation.ast_expr_span(g.tables, cond)
+                    shared.add_inline(^g, node_id, ordinal, "cond", src, cond_span)
                     if step == .Val(step_stmt) {
-                        if ast_stmt_kind(g.tables, step_stmt) == {
+                        if foundation.ast_stmt_kind(g.tables, step_stmt) == {
                             .Assign -> {
-                                assign_view_2: ast_stmt_assign(g.tables, step_stmt)
-                                target: ast_lvalue(g.tables, assign_view_2.place)
+                                assign_view_2: foundation.ast_stmt_assign(g.tables, step_stmt)
+                                target: foundation.ast_lvalue(g.tables, assign_view_2.place)
                                 value: assign_view_2.value
-                                pin: add_pin(^g, node_id, "afterthought", "input", "Value", "", false)
-                                afterthought_span: Span{start: lvalue_span(target).start, end: expr_source_end(g.tables, value)}
-                                connect_expr_to_input_with_span(^g, index, src, value, afterthought_span, ordinal * 10 + 2, "afterthought", node_id, pin, x - 220, y + 60)
+                                pin: shared.add_pin(^g, node_id, "afterthought", "input", "Value", "", false)
+                                afterthought_span: foundation.Span{start: shared.lvalue_span(target).start, end: shared.expr_source_end(g.tables, value)}
+                                shared.connect_expr_to_input_with_span(^g, index, src, value, afterthought_span, ordinal * 10 + 2, "afterthought", node_id, pin, x - 220, y + 60)
                             }
                             .Expr -> {
-                                expr_view_2: ast_stmt_expr(g.tables, step_stmt)
+                                expr_view_2: foundation.ast_stmt_expr(g.tables, step_stmt)
                                 value: expr_view_2.expr
-                                pin: add_pin(^g, node_id, "afterthought", "input", "Value", "", false)
-                                value_span: ast_expr_span(g.tables, value)
-                                connect_expr_to_input_with_span(^g, index, src, value, value_span, ordinal * 10 + 2, "afterthought", node_id, pin, x - 220, y + 60)
+                                pin: shared.add_pin(^g, node_id, "afterthought", "input", "Value", "", false)
+                                value_span: foundation.ast_expr_span(g.tables, value)
+                                shared.connect_expr_to_input_with_span(^g, index, src, value, value_span, ordinal * 10 + 2, "afterthought", node_id, pin, x - 220, y + 60)
                             }
                             .Val | .Return | .Switch | .Jump | .Loop | .Marked | .Defer | .TaskGroup | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .Emit | .ScopeMember | .DeferClose -> {}
                         }
                     }
-                    project_stmt_block(^g, index, src, body, ordinal * 100 + 30, x + 230, y + 200)
+                    shared.project_stmt_block(^g, index, src, body, ordinal * 100 + 30, x + 230, y + 200)
                 }
                 .For(var, _, var2, kind, _) -> {
                     node_id: "{g.graph_id}:stmt:{ordinal}:for"
-                    vname: ast_name_text(g.ast_names, var)
-                    add_node(^g, node_id, "loop", "loop {vname}", span, x, y, [String]{"control"}, [String]{"source_jump"})
+                    vname: names_mod.ast_name_text(g.ast_names, var)
+                    shared.add_node(^g, node_id, "loop", "loop {vname}", span, x, y, [String]{"control"}, [String]{"source_jump"})
                     iter_ty: if kind == {
                         .Range(_, _, _, _) -> "Int"
                         .In(_, _, _) | .InMut(_, _, _) -> "iterable"
                     }
-                    output: add_pin(^g, node_id, ast_name_text(g.ast_names, var), "output", iter_ty, "", false)
+                    output: shared.add_pin(^g, node_id, names_mod.ast_name_text(g.ast_names, var), "output", iter_ty, "", false)
                     g.local_pins[vname] = output
                     g.local_types[vname] = iter_ty.copy()
                     if var2 == .Val(second) {
-                        sname: ast_name_text(g.ast_names, second.name)
-                        second_output: add_pin(^g, node_id, ast_name_text(g.ast_names, second.name), "output", iter_ty, "", false)
+                        sname: names_mod.ast_name_text(g.ast_names, second.name)
+                        second_output: shared.add_pin(^g, node_id, names_mod.ast_name_text(g.ast_names, second.name), "output", iter_ty, "", false)
                         g.local_pins[sname] = second_output
                         g.local_types[sname] = iter_ty
                     }
                     if kind == {
                         .Range(start, end, stride, _) -> {
-                            start_pin: add_pin(^g, node_id, "range_start", "input", "Int", "", false)
-                            connect_expr_to_input(^g, index, src, start, ordinal * 10, "range_start", node_id, start_pin, x - 220, y)
-                            end_pin: add_pin(^g, node_id, "range_end", "input", "Int", "", false)
-                            connect_expr_to_input(^g, index, src, end, ordinal * 10 + 1, "range_end", node_id, end_pin, x - 220, y + 30)
+                            start_pin: shared.add_pin(^g, node_id, "range_start", "input", "Int", "", false)
+                            shared.connect_expr_to_input(^g, index, src, start, ordinal * 10, "range_start", node_id, start_pin, x - 220, y)
+                            end_pin: shared.add_pin(^g, node_id, "range_end", "input", "Int", "", false)
+                            shared.connect_expr_to_input(^g, index, src, end, ordinal * 10 + 1, "range_end", node_id, end_pin, x - 220, y + 30)
                             if stride == .Val(value) {
-                                stride_pin: add_pin(^g, node_id, "stride", "input", "Int", "", false)
-                                connect_expr_to_input(^g, index, src, value, ordinal * 10 + 2, "stride", node_id, stride_pin, x - 220, y + 60)
+                                stride_pin: shared.add_pin(^g, node_id, "stride", "input", "Int", "", false)
+                                shared.connect_expr_to_input(^g, index, src, value, ordinal * 10 + 2, "stride", node_id, stride_pin, x - 220, y + 60)
                             }
                         }
                         .In(collection, stride, _) | .InMut(collection, stride, _) -> {
-                            source_pin: add_pin(^g, node_id, "source", "input", "Iterable", "", false)
-                            connect_expr_to_input(^g, index, src, collection, ordinal * 10, "source", node_id, source_pin, x - 220, y)
+                            source_pin: shared.add_pin(^g, node_id, "source", "input", "Iterable", "", false)
+                            shared.connect_expr_to_input(^g, index, src, collection, ordinal * 10, "source", node_id, source_pin, x - 220, y)
                             if stride == .Val(value) {
-                                stride_pin: add_pin(^g, node_id, "stride", "input", "Int", "", false)
-                                connect_expr_to_input(^g, index, src, value, ordinal * 10 + 1, "stride", node_id, stride_pin, x - 220, y + 30)
+                                stride_pin: shared.add_pin(^g, node_id, "stride", "input", "Int", "", false)
+                                shared.connect_expr_to_input(^g, index, src, value, ordinal * 10 + 1, "stride", node_id, stride_pin, x - 220, y + 30)
                             }
                         }
                     }
-                    project_stmt_block(^g, index, src, body, ordinal * 100 + 40, x + 230, y + 70)
+                    shared.project_stmt_block(^g, index, src, body, ordinal * 100 + 40, x + 230, y + 70)
                 }
             }
         }
         .Switch -> {
-            subject: ast_stmt_switch(g.tables, stmt).subject
-            arms: ast_view_owned(ast_stmt_switch(g.tables, stmt).arms)
-            else_body: ast_list_owned(ast_stmt_switch(g.tables, stmt).else_body)
-            span: ast_stmt_switch(g.tables, stmt).span
+            subject: foundation.ast_stmt_switch(g.tables, stmt).subject
+            arms: foundation.ast_view_owned(foundation.ast_stmt_switch(g.tables, stmt).arms)
+            else_body: views.ast_list_owned(foundation.ast_stmt_switch(g.tables, stmt).else_body)
+            span: foundation.ast_stmt_switch(g.tables, stmt).span
             project_switch(^g, index, src, SwitchStmt{subject: subject, arms: arms, else_body: else_body, span: span}, ordinal, x, y)
         }
         .ComptimeSwitch -> {
-            subject: ast_stmt_comptime_switch(g.tables, stmt).subject
-            arms: ast_view_owned(ast_stmt_comptime_switch(g.tables, stmt).arms)
-            else_body: ast_list_owned(ast_stmt_comptime_switch(g.tables, stmt).else_body)
-            span: ast_stmt_comptime_switch(g.tables, stmt).span
+            subject: foundation.ast_stmt_comptime_switch(g.tables, stmt).subject
+            arms: foundation.ast_view_owned(foundation.ast_stmt_comptime_switch(g.tables, stmt).arms)
+            else_body: views.ast_list_owned(foundation.ast_stmt_comptime_switch(g.tables, stmt).else_body)
+            span: foundation.ast_stmt_comptime_switch(g.tables, stmt).span
             project_switch(^g, index, src, SwitchStmt{subject: subject, arms: arms, else_body: else_body, span: span}, ordinal, x, y)
         }
         .Jump -> {
-            jump_view: ast_stmt_jump(g.tables, stmt)
+            jump_view: foundation.ast_stmt_jump(g.tables, stmt)
             span: jump_view.span
             node_id: "{g.graph_id}:stmt:{ordinal}:flow"
             if jump_view.value == .Val(value) {
-                add_node(^g, node_id, "flow", "break", span, x, y, [String]{"control"}, [String]{"source_jump"})
-                ty: expr_type(g, index, value)
-                input: add_pin(^g, node_id, "value", "input", ty, "", false)
-                connect_expr_to_input(^g, index, src, value, ordinal, "value", node_id, input, x - 220, y)
+                shared.add_node(^g, node_id, "flow", "break", span, x, y, [String]{"control"}, [String]{"source_jump"})
+                ty: shared.expr_type(g, index, value)
+                input: shared.add_pin(^g, node_id, "value", "input", ty, "", false)
+                shared.connect_expr_to_input(^g, index, src, value, ordinal, "value", node_id, input, x - 220, y)
             } else {
-                add_node(^g, node_id, "flow", snippet(src, span), span, x, y, [String]{"control"}, [String]{"source_jump"})
+                shared.add_node(^g, node_id, "flow", shared.snippet(src, span), span, x, y, [String]{"control"}, [String]{"source_jump"})
             }
         }
         .Marked -> {
-            marked_view: ast_stmt_marked(g.tables, stmt)
+            marked_view: foundation.ast_stmt_marked(g.tables, stmt)
             kind: marked_view.kind.copy()
-            body: ast_view_owned(marked_view.body)
+            body: foundation.ast_view_owned(marked_view.body)
             span: marked_view.span
             if kind == {
                 .Unsafe(audit, _) -> {
-                    add_region(^g, ordinal, "unsafe", if audit != name_empty() { ast_name_text(g.ast_names, audit) } else { "#Raw" }, span)
-                    project_stmt_block(^g, index, src, body, ordinal * 100 + 95, x + 230, y + 70)
+                    shared.add_region(^g, ordinal, "unsafe", if audit != names_mod.name_empty() { names_mod.ast_name_text(g.ast_names, audit) } else { "#Raw" }, span)
+                    shared.project_stmt_block(^g, index, src, body, ordinal * 100 + 95, x + 230, y + 70)
                 }
                 .Impure(reason, _) -> {
-                    add_region(^g, ordinal, "impure", if reason != name_empty() { ast_name_text(g.ast_names, reason) } else { "#Impure" }, span)
-                    project_stmt_block(^g, index, src, body, ordinal * 100 + 100, x + 230, y + 70)
+                    shared.add_region(^g, ordinal, "impure", if reason != names_mod.name_empty() { names_mod.ast_name_text(g.ast_names, reason) } else { "#Impure" }, span)
+                    shared.project_stmt_block(^g, index, src, body, ordinal * 100 + 100, x + 230, y + 70)
                 }
                 .Reactive -> {
-                    add_region(^g, ordinal, "reactive", "#Reactive", span)
-                    project_stmt_block(^g, index, src, body, ordinal * 100 + 110, x + 230, y + 70)
+                    shared.add_region(^g, ordinal, "reactive", "#Reactive", span)
+                    shared.project_stmt_block(^g, index, src, body, ordinal * 100 + 110, x + 230, y + 70)
                 }
                 .Shield -> {
-                    add_region(^g, ordinal, "shield", "#Shield", span)
-                    project_stmt_block(^g, index, src, body, ordinal * 100 + 115, x + 230, y + 70)
+                    shared.add_region(^g, ordinal, "shield", "#Shield", span)
+                    shared.project_stmt_block(^g, index, src, body, ordinal * 100 + 115, x + 230, y + 70)
                 }
                 .Switched(marker) -> {
                     node_id: "{g.graph_id}:stmt:{ordinal}:switched"
                     // `#Off(.Release)` names the condition menu's one entry.
-                    badge: if marker.args.len() > 0 { "#{ast_name_text(g.ast_names, marker.name)}(.Release)" } else { "#{ast_name_text(g.ast_names, marker.name)}" }
-                    add_node(^g, node_id, "switched", badge, span, x, y, [String]{badge.copy()}, [String]{"toggle_switch_state", "source_jump"})
-                    project_stmt_block(^g, index, src, body, ordinal * 100 + 125, x + 230, y + 70)
+                    badge: if marker.args.len() > 0 { "#{names_mod.ast_name_text(g.ast_names, marker.name)}(.Release)" } else { "#{names_mod.ast_name_text(g.ast_names, marker.name)}" }
+                    shared.add_node(^g, node_id, "switched", badge, span, x, y, [String]{badge.copy()}, [String]{"toggle_switch_state", "source_jump"})
+                    shared.project_stmt_block(^g, index, src, body, ordinal * 100 + 125, x + 230, y + 70)
                 }
                 .Region(name, _) -> {
-                    add_region(^g, ordinal, "region", ast_name_text(g.ast_names, name), span)
-                    project_stmt_block(^g, index, src, body, ordinal * 100 + 130, x + 230, y + 70)
+                    shared.add_region(^g, ordinal, "region", names_mod.ast_name_text(g.ast_names, name), span)
+                    shared.project_stmt_block(^g, index, src, body, ordinal * 100 + 130, x + 230, y + 70)
                 }
                 .Policy(declarations) -> {
-                    keys: [loop declaration in declarations { policy_key_name(declaration.key) }]
-                    add_region(^g, ordinal, "policy", "#Policy({keys.join(", ")})", span)
-                    project_stmt_block(^g, index, src, body, ordinal * 100 + 135, x + 230, y + 70)
+                    keys: [loop declaration in declarations { policy.key_name2(declaration.key) }]
+                    shared.add_region(^g, ordinal, "policy", "#Policy({keys.join(", ")})", span)
+                    shared.project_stmt_block(^g, index, src, body, ordinal * 100 + 135, x + 230, y + 70)
                 }
                 .Layout(name, _) -> {
-                    add_region(^g, ordinal, "layout", ast_name_text(g.ast_names, name), span)
-                    project_stmt_block(^g, index, src, body, ordinal * 100 + 150, x + 230, y + 70)
+                    shared.add_region(^g, ordinal, "layout", names_mod.ast_name_text(g.ast_names, name), span)
+                    shared.project_stmt_block(^g, index, src, body, ordinal * 100 + 150, x + 230, y + 70)
                 }
                 .ContextBlock(fields) -> {
-                    ^deadline: ExprNode?{None}
+                    ^deadline: foundation.ExprNode?{None}
                     ^names: [String]{}
                     loop field in fields {
-                        fname: ast_name_text(g.ast_names, field.name)
+                        fname: names_mod.ast_name_text(g.ast_names, field.name)
                         if fname == "deadline" { deadline = Val(field.value.copy()) }
                         names.push(fname)
                     }
                     if deadline == {
                         .Val(budget) -> {
-                            add_region(^g, ordinal, "deadline", "#Deadline", span)
+                            shared.add_region(^g, ordinal, "deadline", "#Deadline", span)
                             node_id: "{g.graph_id}:stmt:{ordinal}:deadline"
-                            budget_span: ast_expr_span(g.tables, budget)
-                            add_node(^g, node_id, "deadline", "#Deadline({snippet(src, budget_span)})", span, x, y, [String]{"task"}, [String]{"edit_inline_expr", "source_jump"})
-                            add_inline(^g, node_id, ordinal, "budget", src, budget_span)
+                            budget_span: foundation.ast_expr_span(g.tables, budget)
+                            shared.add_node(^g, node_id, "deadline", "#Deadline({shared.snippet(src, budget_span)})", span, x, y, [String]{"task"}, [String]{"edit_inline_expr", "source_jump"})
+                            shared.add_inline(^g, node_id, ordinal, "budget", src, budget_span)
                         }
-                        .None -> add_region(^g, ordinal, "context", if names.contains("frame") { "#Frame" } else { "#Context({names.join(", ")})" }, span)
+                        .None -> shared.add_region(^g, ordinal, "context", if names.contains("frame") { "#Frame" } else { "#Context({names.join(", ")})" }, span)
                     }
-                    project_stmt_block(^g, index, src, body, ordinal * 100 + 200, x + 230, y + 70)
+                    shared.project_stmt_block(^g, index, src, body, ordinal * 100 + 200, x + 230, y + 70)
                 }
                 .Live -> {
-                    add_region(^g, ordinal, "live", "#Live", span)
-                    project_stmt_block(^g, index, src, body, ordinal * 100 + 200, x + 230, y + 70)
+                    shared.add_region(^g, ordinal, "live", "#Live", span)
+                    shared.project_stmt_block(^g, index, src, body, ordinal * 100 + 200, x + 230, y + 70)
                 }
                 .AssumeDet(_, _) -> {
-                    add_region(^g, ordinal, "assume_det", "#AssumeDet", span)
-                    project_stmt_block(^g, index, src, body, ordinal * 100 + 200, x + 230, y + 70)
+                    shared.add_region(^g, ordinal, "assume_det", "#AssumeDet", span)
+                    shared.project_stmt_block(^g, index, src, body, ordinal * 100 + 200, x + 230, y + 70)
                 }
                 .Transact(_) -> {
-                    add_region(^g, ordinal, "transact", "transact", span)
-                    project_stmt_block(^g, index, src, body, ordinal * 100 + 200, x + 230, y + 70)
+                    shared.add_region(^g, ordinal, "transact", "transact", span)
+                    shared.project_stmt_block(^g, index, src, body, ordinal * 100 + 200, x + 230, y + 70)
                 }
             }
         }
         .Defer -> {
-            body: ast_view_owned(ast_stmt_defer(g.tables, stmt).body)
-            span: ast_stmt_defer(g.tables, stmt).span
-            add_region(^g, ordinal, "defer", "defer", span)
-            project_stmt_block(^g, index, src, body, ordinal * 100 + 115, x + 230, y + 70)
+            body: foundation.ast_view_owned(foundation.ast_stmt_defer(g.tables, stmt).body)
+            span: foundation.ast_stmt_defer(g.tables, stmt).span
+            shared.add_region(^g, ordinal, "defer", "defer", span)
+            shared.project_stmt_block(^g, index, src, body, ordinal * 100 + 115, x + 230, y + 70)
         }
         .TaskGroup -> {
-            name: ast_stmt_task_group(g.tables, stmt).name
-            body: ast_view_owned(ast_stmt_task_group(g.tables, stmt).body)
-            span: ast_stmt_task_group(g.tables, stmt).span
-            add_region(^g, ordinal, "#Task(.Group)", ast_name_text(g.ast_names, name), span)
-            project_stmt_block(^g, index, src, body, ordinal * 100 + 140, x + 230, y + 70)
+            name: foundation.ast_stmt_task_group(g.tables, stmt).name
+            body: foundation.ast_view_owned(foundation.ast_stmt_task_group(g.tables, stmt).body)
+            span: foundation.ast_stmt_task_group(g.tables, stmt).span
+            shared.add_region(^g, ordinal, "#Task(.Group)", names_mod.ast_name_text(g.ast_names, name), span)
+            shared.project_stmt_block(^g, index, src, body, ordinal * 100 + 140, x + 230, y + 70)
         }
         .AuthorityScope -> {
-            caps: ast_view_owned(ast_stmt_authority_scope(g.tables, stmt).caps)
-            binding: ast_stmt_authority_scope(g.tables, stmt).binding
-            body: ast_view_owned(ast_stmt_authority_scope(g.tables, stmt).body)
-            span: ast_stmt_authority_scope(g.tables, stmt).span
-            granted: [loop cap in caps { ast_name_text(g.ast_names, cap.name) }]
-            binding_name: if binding == .Val(handle) { Val(ast_name_text(g.ast_names, handle.name)) } else { String?{None} }
-            add_authority_region(^g, ordinal, "authority: {granted.join(", ")}", [String]{}, granted, [String]{}, binding_name, span)
-            project_stmt_block(^g, index, src, body, ordinal * 100 + 160, x + 230, y + 70)
+            caps: foundation.ast_view_owned(foundation.ast_stmt_authority_scope(g.tables, stmt).caps)
+            binding: foundation.ast_stmt_authority_scope(g.tables, stmt).binding
+            body: foundation.ast_view_owned(foundation.ast_stmt_authority_scope(g.tables, stmt).body)
+            span: foundation.ast_stmt_authority_scope(g.tables, stmt).span
+            granted: [loop cap in caps { names_mod.ast_name_text(g.ast_names, cap.name) }]
+            binding_name: if binding == .Val(handle) { Val(names_mod.ast_name_text(g.ast_names, handle.name)) } else { String?{None} }
+            shared.add_authority_region(^g, ordinal, "authority: {granted.join(", ")}", [String]{}, granted, [String]{}, binding_name, span)
+            shared.project_stmt_block(^g, index, src, body, ordinal * 100 + 160, x + 230, y + 70)
         }
         .ComptimeIf -> {
-            cond: ast_stmt_comptime_if(g.tables, stmt).cond
-            then_body: ast_view_owned(ast_stmt_comptime_if(g.tables, stmt).then_body)
-            else_body: ast_list_owned(ast_stmt_comptime_if(g.tables, stmt).else_body)
-            span: ast_stmt_comptime_if(g.tables, stmt).span
-            add_region(^g, ordinal, "comptime_if", "#if", span)
+            cond: foundation.ast_stmt_comptime_if(g.tables, stmt).cond
+            then_body: foundation.ast_view_owned(foundation.ast_stmt_comptime_if(g.tables, stmt).then_body)
+            else_body: views.ast_list_owned(foundation.ast_stmt_comptime_if(g.tables, stmt).else_body)
+            span: foundation.ast_stmt_comptime_if(g.tables, stmt).span
+            shared.add_region(^g, ordinal, "comptime_if", "#if", span)
             node_id: "{g.graph_id}:stmt:{ordinal}:comptime_if"
-            add_node(^g, node_id, "branch", "#if", span, x, y, [String]{"comptime"}, [String]{"edit_inline_expr", "source_jump"})
-            cond_span: ast_expr_span(g.tables, cond)
-            add_inline(^g, node_id, ordinal, "cond", src, cond_span)
-            project_stmt_block(^g, index, src, then_body, ordinal * 100 + 170, x + 230, y + 70)
+            shared.add_node(^g, node_id, "branch", "#if", span, x, y, [String]{"comptime"}, [String]{"edit_inline_expr", "source_jump"})
+            cond_span: foundation.ast_expr_span(g.tables, cond)
+            shared.add_inline(^g, node_id, ordinal, "cond", src, cond_span)
+            shared.project_stmt_block(^g, index, src, then_body, ordinal * 100 + 170, x + 230, y + 70)
             if else_body == .Val(body) {
-                project_stmt_block(^g, index, src, body, ordinal * 100 + 180, x + 460, y + 70)
+                shared.project_stmt_block(^g, index, src, body, ordinal * 100 + 180, x + 460, y + 70)
             }
         }
         .ComptimeBlock -> {
-            body: ast_view_owned(ast_stmt_comptime_block(g.tables, stmt).body)
-            span: ast_stmt_comptime_block(g.tables, stmt).span
-            add_region(^g, ordinal, "comptime", "comptime", span)
-            project_stmt_block(^g, index, src, body, ordinal * 100 + 190, x + 230, y + 70)
+            body: foundation.ast_view_owned(foundation.ast_stmt_comptime_block(g.tables, stmt).body)
+            span: foundation.ast_stmt_comptime_block(g.tables, stmt).span
+            shared.add_region(^g, ordinal, "comptime", "comptime", span)
+            shared.project_stmt_block(^g, index, src, body, ordinal * 100 + 190, x + 230, y + 70)
         }
         .Emit -> {
-            yield_view: ast_stmt_emit(g.tables, stmt)
+            yield_view: foundation.ast_stmt_emit(g.tables, stmt)
             value: yield_view.value
             span: yield_view.span
             node_id: "{g.graph_id}:stmt:{ordinal}:yield"
-            add_node(^g, node_id, "yield", "yield", span, x, y, [String]{"stream"}, [String]{"source_jump"})
-            ty: expr_type(g, index, value)
-            input: add_pin(^g, node_id, "value", "input", ty, "", false)
-            connect_expr_to_input(^g, index, src, value, ordinal, "value", node_id, input, x - 220, y)
+            shared.add_node(^g, node_id, "yield", "yield", span, x, y, [String]{"stream"}, [String]{"source_jump"})
+            ty: shared.expr_type(g, index, value)
+            input: shared.add_pin(^g, node_id, "value", "input", ty, "", false)
+            shared.connect_expr_to_input(^g, index, src, value, ordinal, "value", node_id, input, x - 220, y)
         }
         .ScopeMember -> {
-            name: ast_stmt_scope_member(g.tables, stmt).name
-            args: ast_view_owned(ast_stmt_scope_member(g.tables, stmt).args)
-            body: ast_view_owned(ast_stmt_scope_member(g.tables, stmt).body)
-            span: ast_stmt_scope_member(g.tables, stmt).span
-            node_id: "{g.graph_id}:stmt:{ordinal}:scope_member:{ast_name_text(g.ast_names, name)}"
-            add_node(^g, node_id, "function_exec", ".{ast_name_text(g.ast_names, name)}", span, x, y, [String]{"scope"}, [String]{"source_jump"})
+            name: foundation.ast_stmt_scope_member(g.tables, stmt).name
+            args: foundation.ast_view_owned(foundation.ast_stmt_scope_member(g.tables, stmt).args)
+            body: foundation.ast_view_owned(foundation.ast_stmt_scope_member(g.tables, stmt).body)
+            span: foundation.ast_stmt_scope_member(g.tables, stmt).span
+            node_id: "{g.graph_id}:stmt:{ordinal}:scope_member:{names_mod.ast_name_text(g.ast_names, name)}"
+            shared.add_node(^g, node_id, "function_exec", ".{names_mod.ast_name_text(g.ast_names, name)}", span, x, y, [String]{"scope"}, [String]{"source_jump"})
             loop (i, arg) in args {
-                arg_span: ast_expr_span(g.tables, arg)
-                add_inline(^g, node_id, ordinal, "arg{i + 1}", src, arg_span)
+                arg_span: foundation.ast_expr_span(g.tables, arg)
+                shared.add_inline(^g, node_id, ordinal, "arg{i + 1}", src, arg_span)
             }
-            project_stmt_block(^g, index, src, body, ordinal * 100 + 210, x + 230, y + 70)
-        }
-    }
-}
-
-set_node_meta: fn(g: ^GraphBuilder, node_id: String, meta_json: String?) {
-    loop i in 0..<g.nodes.len() {
-        if g.nodes[i].id == node_id {
-            g.nodes[i].meta_json = meta_json.copy()
-            return
+            shared.project_stmt_block(^g, index, src, body, ordinal * 100 + 210, x + 230, y + 70)
         }
     }
 }
 
 // The parts of a `Switch` or comptime switch statement the projection reads.
 SwitchStmt: struct {
-    subject: ExprNode,
-    arms: [SwitchArm],
-    else_body: [StmtNode]?,
-    span: Span,
+    subject: foundation.ExprNode,
+    arms: [foundation.SwitchArm],
+    else_body: [foundation.StmtNode]?,
+    span: foundation.Span,
 }
 
-project_switch: fn(g: ^GraphBuilder, index: SemIndex, src: String, switch: SwitchStmt, ordinal: Int, x: Int, y: Int) {
-    subjectless: jfmt_is_subjectless_guard(g.tables, g.tables, switch.subject, switch.span)
+project_switch: fn(g: ^shared.GraphBuilder, index: types.SemIndex, src: String, switch: SwitchStmt, ordinal: Int, x: Int, y: Int) {
+    subjectless: expressions.jfmt_is_subjectless_guard(g.tables, g.tables, switch.subject, switch.span)
     if subjectless && switch_was_classic_if(g.tables, src, switch.arms, switch.span) {
         arm: switch.arms[0]
         node_id: "{g.graph_id}:stmt:{ordinal}:branch"
         pattern_test: is_pattern_test(g.tables, arm.cond)
         ^affordances: [String]{"edit_inline_expr", "source_jump"}
         if pattern_test { affordances.push("add_pattern_arm") }
-        add_node(^g, node_id, "branch", if pattern_test { "if ==" } else { "if" }, switch.span, x, y, [String]{"control"}, affordances)
+        shared.add_node(^g, node_id, "branch", if pattern_test { "if ==" } else { "if" }, switch.span, x, y, [String]{"control"}, affordances)
         if pattern_subject_type(g, index, arm.cond) == .Val(pattern_type) {
             set_pattern_node_type(^g, node_id, pattern_type)
         }
-        cond: add_pin(^g, node_id, "cond", "input", "Bool", "", false)
+        cond: shared.add_pin(^g, node_id, "cond", "input", "Bool", "", false)
         if pattern_test {
             label: pattern_pin_label(g.tables, src, arm.cond)
             edit_span: pattern_arm_edit_span(g.tables, src, arm.cond)
-            _: add_arm_pin(^g, node_id, "arm1", label, edit_span)
+            _: shared.add_arm_pin(^g, node_id, "arm1", label, edit_span)
         }
-        connect_expr_to_input(^g, index, src, arm.cond, ordinal, "cond", node_id, cond, x - 220, y)
-        project_stmt_block(^g, index, src, arm.body, ordinal * 100 + 10, x + 230, y + 70)
+        shared.connect_expr_to_input(^g, index, src, arm.cond, ordinal, "cond", node_id, cond, x - 220, y)
+        shared.project_stmt_block(^g, index, src, arm.body, ordinal * 100 + 10, x + 230, y + 70)
         if switch.else_body == .Val(body) {
             project_classic_switch_else(^g, index, src, body, ordinal, x + 460, y + 70)
         }
         return
     }
     node_id: "{g.graph_id}:stmt:{ordinal}:dispatch"
-    add_node(^g, node_id, "dispatch", if subjectless { "if guards" } else { "if ==" }, switch.span, x, y, [String]{"control"}, [String]{"add_pattern_arm", "edit_inline_expr", "source_jump"})
+    shared.add_node(^g, node_id, "dispatch", if subjectless { "if guards" } else { "if ==" }, switch.span, x, y, [String]{"control"}, [String]{"add_pattern_arm", "edit_inline_expr", "source_jump"})
     ^pattern_type: String?{None}
     if {
-        !subjectless -> { pattern_type = Val(expr_type(g, index, switch.subject)) }
+        !subjectless -> { pattern_type = Val(shared.expr_type(g, index, switch.subject)) }
         switch.arms.len() > 0 -> {
             pattern_type = pattern_subject_type(g, index, switch.arms[0].cond)
         }
     }
     if pattern_type == .Val(ty) { set_pattern_node_type(^g, node_id, ty) }
     if !subjectless {
-        subject_type: expr_type(g, index, switch.subject)
-        subject_pin: add_pin(^g, node_id, "subject", "input", subject_type, "", false)
-        connect_expr_to_input(^g, index, src, switch.subject, ordinal, "subject", node_id, subject_pin, x - 220, y)
+        subject_type: shared.expr_type(g, index, switch.subject)
+        subject_pin: shared.add_pin(^g, node_id, "subject", "input", subject_type, "", false)
+        shared.connect_expr_to_input(^g, index, src, switch.subject, ordinal, "subject", node_id, subject_pin, x - 220, y)
     }
     loop (i, arm) in switch.arms {
         label: dispatch_arm_pattern_label(g.tables, src, arm.cond)
         head_span: dispatch_arm_pattern_span(g.tables, src, arm.cond)
-        _: add_arm_pin(^g, node_id, "arm{i + 1}", label, head_span)
-        arm_span: ast_expr_span(g.tables, arm.cond)
-        add_inline(^g, node_id, ordinal, "arm{i + 1}", src, arm_span)
-        project_stmt_block(^g, index, src, arm.body, ordinal * 100 + 50 + i * 20, x + 230 + i * 180, y + 100)
+        _: shared.add_arm_pin(^g, node_id, "arm{i + 1}", label, head_span)
+        arm_span: foundation.ast_expr_span(g.tables, arm.cond)
+        shared.add_inline(^g, node_id, ordinal, "arm{i + 1}", src, arm_span)
+        shared.project_stmt_block(^g, index, src, arm.body, ordinal * 100 + 50 + i * 20, x + 230 + i * 180, y + 100)
     }
     if switch.else_body == .Val(body) {
-        project_stmt_block(^g, index, src, body, ordinal * 100 + 90, x + 460, y + 230)
+        shared.project_stmt_block(^g, index, src, body, ordinal * 100 + 90, x + 460, y + 230)
     }
 }
 
 // An `else if` chain: a lone classic `if` in the else body projects as the
 // next branch rather than as a nested block.
-project_classic_switch_else: fn(g: ^GraphBuilder, index: SemIndex, src: String, body: [StmtNode], ordinal: Int, x: Int, y: Int) {
+project_classic_switch_else: fn(g: ^shared.GraphBuilder, index: types.SemIndex, src: String, body: [foundation.StmtNode], ordinal: Int, x: Int, y: Int) {
     if body.len() == 1 {
-        if ast_stmt_kind(g.tables, body[0]) == .Switch {
+        if foundation.ast_stmt_kind(g.tables, body[0]) == .Switch {
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            if jfmt_is_subjectless_guard(g.tables, g.tables, ast_stmt_switch(g.tables, body[0]).subject, ast_stmt_switch(g.tables, body[0]).span) && switch_was_classic_if(g.tables, src, ast_view_owned(ast_stmt_switch(g.tables, body[0]).arms), ast_stmt_switch(g.tables, body[0]).span) {
+            if expressions.jfmt_is_subjectless_guard(g.tables, g.tables, foundation.ast_stmt_switch(g.tables, body[0]).subject, foundation.ast_stmt_switch(g.tables, body[0]).span) && switch_was_classic_if(g.tables, src, foundation.ast_view_owned(foundation.ast_stmt_switch(g.tables, body[0]).arms), foundation.ast_stmt_switch(g.tables, body[0]).span) {
                 project_stmt(^g, index, src, body[0], ordinal * 100 + 60, x, y)
                 return
             }
         }
     }
-    project_stmt_block(^g, index, src, body, ordinal * 100 + 70, x, y)
+    shared.project_stmt_block(^g, index, src, body, ordinal * 100 + 70, x, y)
 }
 
-switch_was_classic_if: fn(tables: ASTTables, src: String, arms: [SwitchArm], span: Span) -> Bool {
+switch_was_classic_if: fn(tables: foundation.ASTTables, src: String, arms: [foundation.SwitchArm], span: foundation.Span) -> Bool {
     if arms.len() == 0 { return false }
-    jfmt_uses_classic_if_spelling(src.bytes(), span, ast_expr_span(tables, arms[0].cond))
+    statements.jfmt_uses_classic_if_spelling(src.bytes(), span, foundation.ast_expr_span(tables, arms[0].cond))
 }
 
-is_pattern_test: fn(tables: ASTTables, expr: ExprNode) -> Bool {
-    if ast_expr_kind(tables, expr) == .PatternTest { return true }
+is_pattern_test: fn(tables: foundation.ASTTables, expr: foundation.ExprNode) -> Bool {
+    if foundation.ast_expr_kind(tables, expr) == .PatternTest { return true }
     false
 }
 
-pattern_subject_type: fn(g: GraphBuilder, index: SemIndex, cond: ExprNode) -> String? {
-    if ast_expr_kind(g.tables, cond) == .PatternTest {
-        subject: ast_expr_pattern_test(g.tables, cond).subject
-        return Val(expr_type(g, index, subject))
+pattern_subject_type: fn(g: shared.GraphBuilder, index: types.SemIndex, cond: foundation.ExprNode) -> String? {
+    if foundation.ast_expr_kind(g.tables, cond) == .PatternTest {
+        subject: foundation.ast_expr_pattern_test(g.tables, cond).subject
+        return Val(shared.expr_type(g, index, subject))
     }
     None
 }
 
-set_pattern_node_type: fn(g: ^GraphBuilder, node_id: String, pattern_type: String) {
-    set_node_meta(^g, node_id, Val("{{\"pattern_type\":{json_str(pattern_type)}}}"))
+set_pattern_node_type: fn(g: ^shared.GraphBuilder, node_id: String, pattern_type: String) {
+    shared.set_node_meta(^g, node_id, Val("{{\"pattern_type\":{shared.str(pattern_type)}}}"))
 }
 
-pattern_pin_label: fn(tables: ASTTables, src: String, expr: ExprNode) -> String {
-    balanced: balance_closing_parens(snippet(src, ast_expr_span(tables, expr)))
+pattern_pin_label: fn(tables: foundation.ASTTables, src: String, expr: foundation.ExprNode) -> String {
+    balanced: balance_closing_parens(shared.snippet(src, foundation.ast_expr_span(tables, expr)))
     if is_pattern_test(tables, expr) {
         if balanced.index_of("==") == .Val(pos) { return balanced.slice(pos, balanced.len()).trim() }
         return "== {balanced.trim()}"
@@ -483,17 +472,17 @@ pattern_pin_label: fn(tables: ASTTables, src: String, expr: ExprNode) -> String 
 }
 
 // Dispatch arm labels omit the leading enum-variant dot and carry no ==.
-dispatch_arm_pattern_label: fn(tables: ASTTables, src: String, expr: ExprNode) -> String {
+dispatch_arm_pattern_label: fn(tables: foundation.ASTTables, src: String, expr: foundation.ExprNode) -> String {
     fragment: dispatch_arm_pattern_fragment(tables, src, expr)
     balanced: balance_closing_parens(fragment.text.trim())
     if balanced.starts_with(".") { return balanced.remove_prefix(".") }
     balanced
 }
 
-dispatch_arm_pattern_span: fn(tables: ASTTables, src: String, expr: ExprNode) -> Span {
+dispatch_arm_pattern_span: fn(tables: foundation.ASTTables, src: String, expr: foundation.ExprNode) -> foundation.Span {
     fragment: dispatch_arm_pattern_fragment(tables, src, expr)
-    start: ast_expr_span(tables, expr).start + fragment.offset
-    Span{start: start, end: start + fragment.text.count_bytes()}
+    start: foundation.ast_expr_span(tables, expr).start + fragment.offset
+    foundation.Span{start: start, end: start + fragment.text.count_bytes()}
 }
 
 // The pattern text of one dispatch arm and its byte offset in the arm's
@@ -503,15 +492,15 @@ PatternFragment: struct {
     offset: Int,
 }
 
-dispatch_arm_pattern_fragment: fn(tables: ASTTables, src: String, expr: ExprNode) -> PatternFragment {
-    span: ast_expr_span(tables, expr)
+dispatch_arm_pattern_fragment: fn(tables: foundation.ASTTables, src: String, expr: foundation.ExprNode) -> PatternFragment {
+    span: foundation.ast_expr_span(tables, expr)
     bytes: src.bytes()
-    source: if span.start >= 0 && span.end <= bytes.len() && span.start <= span.end { foundation_byte_text(bytes, span.start, span.end) } else { "" }
+    source: if span.start >= 0 && span.end <= bytes.len() && span.start <= span.end { foundation.byte_text(bytes, span.start, span.end) } else { "" }
     ^fragment: source.trim_start()
     ^offset: source.count_bytes() - fragment.count_bytes()
     ^opened: false
     if textparse.find(fragment, "==") == .Val(pos) {
-        ^after_cmp: foundation_byte_text(fragment.bytes(), pos + 2, fragment.count_bytes())
+        ^after_cmp: foundation.byte_text(fragment.bytes(), pos + 2, fragment.count_bytes())
         spaced: after_cmp.count_bytes()
         after_cmp = after_cmp.trim_start()
         if after_cmp.starts_with("{{") {
@@ -532,9 +521,9 @@ dispatch_arm_pattern_fragment: fn(tables: ASTTables, src: String, expr: ExprNode
         offset += 1 + spaced - fragment.count_bytes()
     }
     if textparse.rfind(fragment, "->") == .Val(arrow) {
-        after_arrow: foundation_byte_text(fragment.bytes(), arrow + 2, fragment.count_bytes())
+        after_arrow: foundation.byte_text(fragment.bytes(), arrow + 2, fragment.count_bytes())
         if textparse.rfind(after_arrow, "}}") == .Val(close) {
-            ^after_body: foundation_byte_text(after_arrow.bytes(), close + 1, after_arrow.count_bytes())
+            ^after_body: foundation.byte_text(after_arrow.bytes(), close + 1, after_arrow.count_bytes())
             offset += arrow + 2 + close + 1 + after_body.count_bytes()
             after_body = after_body.trim_start()
             offset -= after_body.count_bytes()
@@ -545,73 +534,73 @@ dispatch_arm_pattern_fragment: fn(tables: ASTTables, src: String, expr: ExprNode
     PatternFragment{text: fragment, offset: offset}
 }
 
-pattern_arm_edit_span: fn(tables: ASTTables, src: String, expr: ExprNode) -> Span {
-    if ast_expr_kind(tables, expr) == .PatternTest {
-        pattern: ast_expr_pattern_test(tables, expr).pattern
-        return span_through_closing_parens(src, pattern_span(tables, pattern))
+pattern_arm_edit_span: fn(tables: foundation.ASTTables, src: String, expr: foundation.ExprNode) -> foundation.Span {
+    if foundation.ast_expr_kind(tables, expr) == .PatternTest {
+        pattern: foundation.ast_expr_pattern_test(tables, expr).pattern
+        return shared.span_through_closing_parens(src, pattern_span(tables, pattern))
     }
-    ast_expr_span(tables, expr)
+    foundation.ast_expr_span(tables, expr)
 }
 
-pattern_span: fn(tables: ASTTables, pattern: PatternNode) -> Span {
-    if ast_pattern_kind(tables, pattern) == {
+pattern_span: fn(tables: foundation.ASTTables, pattern: foundation.PatternNode) -> foundation.Span {
+    if foundation.ast_pattern_kind(tables, pattern) == {
         .Variant -> {
-            variant_view: ast_pattern_variant(tables, pattern)
+            variant_view: foundation.ast_pattern_variant(tables, pattern)
             span: variant_view.span
             span
         }
         .Present -> {
-            present_view: ast_pattern_present(tables, pattern)
+            present_view: foundation.ast_pattern_present(tables, pattern)
             span: present_view.span
             span
         }
         .Absent -> {
-            absent_view: ast_pattern_absent(tables, pattern)
+            absent_view: foundation.ast_pattern_absent(tables, pattern)
             span: absent_view.span
             span
         }
         .Ok -> {
-            ok_view: ast_pattern_ok(tables, pattern)
+            ok_view: foundation.ast_pattern_ok(tables, pattern)
             span: ok_view.span
             span
         }
         .Err -> {
-            err_view: ast_pattern_err(tables, pattern)
+            err_view: foundation.ast_pattern_err(tables, pattern)
             span: err_view.span
             span
         }
         .Range -> {
-            range_view: ast_pattern_range(tables, pattern)
+            range_view: foundation.ast_pattern_range(tables, pattern)
             span: range_view.span
             span
         }
         .Or -> {
-            or_view: ast_pattern_or(tables, pattern)
+            or_view: foundation.ast_pattern_or(tables, pattern)
             span: or_view.span
             span
         }
         .Struct -> {
-            struct_view: ast_pattern_struct(tables, pattern)
+            struct_view: foundation.ast_pattern_struct(tables, pattern)
             span: struct_view.span
             span
         }
         .List -> {
-            list_view: ast_pattern_list(tables, pattern)
+            list_view: foundation.ast_pattern_list(tables, pattern)
             span: list_view.span
             span
         }
         .Map -> {
-            map_view: ast_pattern_map(tables, pattern)
+            map_view: foundation.ast_pattern_map(tables, pattern)
             span: map_view.span
             span
         }
         .StrMatch -> {
-            str_match_view: ast_pattern_str_match(tables, pattern)
+            str_match_view: foundation.ast_pattern_str_match(tables, pattern)
             span: str_match_view.span
             span
         }
         .BinMatch -> {
-            bin_match_view: ast_pattern_bin_match(tables, pattern)
+            bin_match_view: foundation.ast_pattern_bin_match(tables, pattern)
             span: bin_match_view.span
             span
         }
@@ -632,4 +621,23 @@ balance_closing_parens: fn(text: String) -> String {
     ^closing: ""
     loop _ in closes..<opens { closing = "{closing})" }
     "{text}{closing}"
+}
+
+shared: module {
+project_stmt_block: fn(g: ^GraphBuilder, index: types.SemIndex, src: String, stmts: [foundation.StmtNode], base: Int, x: Int, y: Int) {
+    ^cursor_y: y
+    loop (i, stmt) in stmts {
+        project_stmt(^g, index, src, stmt, base + i + 1, x, cursor_y)
+        cursor_y += stmt_row_step(g.tables, stmt)
+    }
+}
+
+set_node_meta: fn(g: ^GraphBuilder, node_id: String, meta_json: String?) {
+    loop i in 0..<g.nodes.len() {
+        if g.nodes[i].id == node_id {
+            g.nodes[i].meta_json = meta_json.copy()
+            return
+        }
+    }
+}
 }

@@ -1,48 +1,56 @@
 // A reflection record folded into a program value keeps the members its Core
 // record rows declare and the ones the compiler answers from: a Type's
-// handle and table, which name the type row it is read back by.
+// handle and table, which name the type row it is read back by. A Range keeps
+// every member its IR record lays out.
 use {
-    jet_sema.[sema_fact_declared_value]
-    jet_foundation.[TComptimeField, TComptimeValue, comptime_type_id_row]
+    shared3: jet_sema.shared3
+    comptime_mod: jet_foundation.comptime_mod
 }
+use foundation: jet_foundation.common
 
 // A Type of row `handle` in the compile's own table, with every declared
 // member present.
-fact_declared_type_id: fn(handle: Int) -> TComptimeValue {
-    TComptimeValue.Struct{
+fact_declared_type_id: fn(handle: Int) -> foundation.TComptimeValue {
+    foundation.TComptimeValue.Struct{
         type_name: "Type",
-        fields: [TComptimeField]{
-            TComptimeField{name: "identity", value: TComptimeValue.String{value: "geo.Point"}},
-            TComptimeField{name: "name", value: TComptimeValue.String{value: "Point"}},
-            TComptimeField{name: "generic_bindings", value: TComptimeValue.List{values: [TComptimeValue]{}}},
-            TComptimeField{name: "handle", value: TComptimeValue.Int{value: handle}},
-            TComptimeField{name: "table", value: TComptimeValue.Int{value: 0}},
+        fields: [comptime_mod.TComptimeField]{
+            comptime_mod.TComptimeField{name: "identity", value: foundation.TComptimeValue.String{value: "geo.Point"}},
+            comptime_mod.TComptimeField{name: "name", value: foundation.TComptimeValue.String{value: "Point"}},
+            comptime_mod.TComptimeField{name: "generic_bindings", value: foundation.TComptimeValue.List{values: [foundation.TComptimeValue]{}}},
+            comptime_mod.TComptimeField{name: "handle", value: foundation.TComptimeValue.Int{value: handle}},
+            comptime_mod.TComptimeField{name: "table", value: foundation.TComptimeValue.Int{value: 0}},
         },
     }
 }
 
 #Test("a folded Type keeps the handle and table it is read back by") {
-    folded: sema_fact_declared_value(fact_declared_type_id(40))
-    row: comptime_type_id_row(folded) ?? panic("the folded Type names no row: {folded:Debug}")
+    folded: shared3.fact_declared_value(fact_declared_type_id(40))
+    row: comptime_mod.type_id_row(folded) ?? panic("the folded Type names no row: {folded:Debug}")
     assert_eq(Int{row.id}, 40)
 }
 
 #Test("a Type nested in a folded record keeps its handle") {
-    field: TComptimeValue.Struct{
+    field: foundation.TComptimeValue.Struct{
         type_name: "LayoutField",
-        fields: [TComptimeField]{
-            TComptimeField{name: "name", value: TComptimeValue.String{value: "x"}},
-            TComptimeField{name: "type", value: fact_declared_type_id(41)},
+        fields: [comptime_mod.TComptimeField]{
+            comptime_mod.TComptimeField{name: "name", value: foundation.TComptimeValue.String{value: "x"}},
+            comptime_mod.TComptimeField{name: "type", value: fact_declared_type_id(41)},
         },
     }
-    folded: sema_fact_declared_value(TComptimeValue.List{values: [TComptimeValue]{field}})
+    folded: shared3.fact_declared_value(foundation.TComptimeValue.List{values: [foundation.TComptimeValue]{field}})
     ^kept: -1
     if folded == .List(values) && values.len() == 1 && values[0] == .Struct(_, fields) {
         loop member in fields {
-            if member.name == "type" && comptime_type_id_row(member.value) == .Val(row) {
+            if member.name == "type" && comptime_mod.type_id_row(member.value) == .Val(row) {
                 kept = Int{row.id}
             }
         }
     }
     assert_eq(kept, 41)
+}
+
+#Test("a folded Range keeps every member its IR record lays out") {
+    range: shared3.comptime_reflection_range(1, 9)
+    folded: shared3.fact_declared_value(foundation.TComptimeValue.Present{value: range.copy()})
+    assert(folded == (foundation.TComptimeValue.Present{value: range}))
 }

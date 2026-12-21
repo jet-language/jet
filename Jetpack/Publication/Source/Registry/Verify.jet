@@ -6,32 +6,20 @@
 // Actual focused Sign/Index/Diagnostic closure is gated by #4303: borrowed
 // trim returns &str where generated String.bytes expects &String. No copy shim.
 use {
-    jet_foundation.[Diagnostic, diagnostic_from_registry]
-    jet_pkg_model.[PublicationRegistryConfig, publication_redact_registry_url]
-    jetpack_foundation.[PACKAGE_FILE]
+    foundation: jet_foundation.common
+    registry_identity: jet_pkg_model.registry_identity
+    syntax_registry: jetpack_foundation.syntax_registry
+}
+use {
+    diagnostics: jet_foundation.diagnostics
+    resolve
+    sign
+    tier
 }
 
 PublicationVerifiedEntries: struct {
-    entries: [PublicationIndexEntry],
+    entries: [shared.PublicationIndexEntry],
     warnings: [String],
-}
-
-publication_verify_index_entry: fn(all: [PublicationIndexEntry], entry: PublicationIndexEntry, require_signed: Bool, registry_name: String) -> [String] PublicationDiagnosticError! {
-    takeover: publication_is_takeover(all, entry)
-    if entry.signature.trim() == "" {
-        if require_signed || takeover {
-            return Err(PublicationDiagnosticError{diagnostic: publication_e1247(registry_name, entry.name, entry.version)})
-        }
-        return Ok([String]{})
-    }
-    // Do not manufacture a pin from the candidate: all is every recorded line,
-    // including yanks, and the first nonempty key establishes release authority.
-    pin: publication_pinned_public_key(all) ?? return Err(PublicationDiagnosticError{diagnostic: publication_e1246(entry.name, entry.version)})
-    verification_key: if takeover { entry.public_key.trim() } else { pin }
-    if !publication_verify(verification_key, entry.content_hash, entry.signature)! {
-        return Err(PublicationDiagnosticError{diagnostic: publication_e1246(entry.name, entry.version)})
-    }
-    Ok([String]{})
 }
 
 // Resolve and verify all. PublicationRegistryConfig and the protected
@@ -39,13 +27,13 @@ publication_verify_index_entry: fn(all: [PublicationIndexEntry], entry: Publicat
 // JP-PUB-REG-TRUST-CACHE seams (#4262/#3593/#3594), not a checkout here.
 // Closure: DNS=Net, git=Exec, lock sleep=Time.Wait, suffix=Time/Env,
 // descriptor-relative clone installation=FS; TUF also uses FS/Env/Time.
-publication_resolve_and_verify_all: fn(registry: PublicationRegistryConfig, name: String) -[FS, Env, Time, Time.Wait, Exec, Net, State]> PublicationVerifiedEntries PublicationDiagnosticError! {
-    repo: publication_ensure_index_clone(registry)!
-    all: publication_verify_registry_package(repo, registry.name, name)!
+publication_resolve_and_verify_all: fn(registry: registry_identity.PublicationRegistryConfig, name: String) -[FS, Env, Time, Time.Wait, Exec, Net, State]> PublicationVerifiedEntries resolve.PublicationDiagnosticError! {
+    repo: shared.publication_ensure_index_clone(registry)!
+    all: shared.publication_verify_registry_package(repo, registry.name, name)!
     ^warnings: [String]{}
     loop entry in all {
         publication_verify_entry_tier(entry)!
-        retained: publication_verify_index_entry(all, entry, registry.require_signed || entry.tier == .Community, registry.name)!
+        retained: shared.publication_verify_index_entry(all, entry, registry.require_signed || entry.tier == .Community, registry.name)!
         warnings.extend(retained)
     }
     Ok(PublicationVerifiedEntries{entries: all, warnings: warnings})
@@ -53,9 +41,9 @@ publication_resolve_and_verify_all: fn(registry: PublicationRegistryConfig, name
 
 // Filter only AFTER all recorded entries have passed TUF, tier and signature
 // verification. A yank never invalidates an exact lock.
-publication_resolve_and_verify: fn(registry: PublicationRegistryConfig, name: String) -[FS, Env, Time, Time.Wait, Exec, Net, State]> PublicationVerifiedEntries PublicationDiagnosticError! {
+publication_resolve_and_verify: fn(registry: registry_identity.PublicationRegistryConfig, name: String) -[FS, Env, Time, Time.Wait, Exec, Net, State]> PublicationVerifiedEntries resolve.PublicationDiagnosticError! {
     verified: publication_resolve_and_verify_all(registry, name)!
-    ^live: [PublicationIndexEntry]{}
+    ^live: [shared.PublicationIndexEntry]{}
     loop entry in verified.entries {
         if !entry.yanked { live.push(entry) }
     }
@@ -64,14 +52,14 @@ publication_resolve_and_verify: fn(registry: PublicationRegistryConfig, name: St
 
 // Publication/Policy owns the canonical community refusal; verification supplies
 // the recorded gate evidence directly, with no Registry-local diagnostic alias.
-publication_verify_entry_tier: fn(entry: PublicationIndexEntry) PublicationDiagnosticError! {
-    if entry.tier == .Community && !publication_community_open(entry.gate_status) {
-        return Err(PublicationDiagnosticError{diagnostic: publication_community_gate_error(entry.name, entry.version, entry.gate_status)})
+publication_verify_entry_tier: fn(entry: shared.PublicationIndexEntry) resolve.PublicationDiagnosticError! {
+    if entry.tier == .Community && !tier.publication_community_open(entry.gate_status) {
+        return Err(resolve.PublicationDiagnosticError{diagnostic: shared.publication_community_gate_error(entry.name, entry.version, entry.gate_status)})
     }
 }
 
-publication_e1246: fn(name: String, version: String) -> Diagnostic {
-    diagnostic_from_registry(
+publication_e1246: fn(name: String, version: String) -> foundation.Diagnostic {
+    diagnostics.diagnostic_from_registry(
         "E1246",
         None,
         "signature verification failed for `{name}` {version}: the signature doesn't match the recorded public key",
@@ -80,8 +68,8 @@ publication_e1246: fn(name: String, version: String) -> Diagnostic {
     )
 }
 
-publication_e1247: fn(registry: String, name: String, version: String) -> Diagnostic {
-    diagnostic_from_registry(
+publication_e1247: fn(registry: String, name: String, version: String) -> foundation.Diagnostic {
+    diagnostics.diagnostic_from_registry(
         "E1247",
         None,
         "registry `{registry}` requires signed packages (`require_signed: true`) but `{name}` {version} has no signature",
@@ -90,26 +78,46 @@ publication_e1247: fn(registry: String, name: String, version: String) -> Diagno
     )
 }
 
-publication_e1234: fn(name: String, version: String) -> Diagnostic {
-    diagnostic_from_registry(
+publication_e1234: fn(name: String, version: String) -> foundation.Diagnostic {
+    diagnostics.diagnostic_from_registry(
         "E1234",
         None,
         "`{name}` {version} is already reserved in the registry index",
         "published versions are immutable — a version can never be overwritten or reused after a yank, so anyone who already locked it keeps building the exact same bytes.",
-        "bump the version in `{PACKAGE_FILE}` and publish again, or `jet registry yank {version}` the existing one first if it was a mistake (yanking hides it from new resolution; it does not free the version number for reuse).",
+        "bump the version in `{syntax_registry.PACKAGE_FILE}` and publish again, or `jet registry yank {version}` the existing one first if it was a mistake (yanking hides it from new resolution; it does not free the version number for reuse).",
     )
 }
 
 // RegistryTransport supplies publication_redact_registry_url to this unit.
 // Never expose git's raw detail; credentials have one canonical redactor.
 
-publication_e1235: fn(url: String, detail: String) -> Diagnostic {
-    safe_url: publication_redact_registry_url(url)
-    diagnostic_from_registry(
+shared: module {
+publication_verify_index_entry: fn(all: [PublicationIndexEntry], entry: PublicationIndexEntry, require_signed: Bool, registry_name: String) -> [String] resolve.PublicationDiagnosticError! {
+    takeover: publication_is_takeover(all, entry)
+    if entry.signature.trim() == "" {
+        if require_signed || takeover {
+            return Err(resolve.PublicationDiagnosticError{diagnostic: publication_e1247(registry_name, entry.name, entry.version)})
+        }
+        return Ok([String]{})
+    }
+    // Do not manufacture a pin from the candidate: all is every recorded line,
+    // including yanks, and the first nonempty key establishes release authority.
+    pin: publication_pinned_public_key(all) ?? return Err(resolve.PublicationDiagnosticError{diagnostic: publication_e1246(entry.name, entry.version)})
+    verification_key: if takeover { entry.public_key.trim() } else { pin }
+    if !sign.publication_verify(verification_key, entry.content_hash, entry.signature)! {
+        return Err(resolve.PublicationDiagnosticError{diagnostic: publication_e1246(entry.name, entry.version)})
+    }
+    Ok([String]{})
+}
+
+publication_e1235: fn(url: String, detail: String) -> foundation.Diagnostic {
+    safe_url: registry_identity.publication_redact_registry_url(url)
+    diagnostics.diagnostic_from_registry(
         "E1235",
         None,
         "couldn't reach the registry index at `{safe_url}`",
         "the git operation against the registry failed (network, auth, or a stale local clone)",
         "check network access and credentials for `{safe_url}`, or set `JET_REGISTRY_URL` to a reachable mirror.",
     )
+}
 }

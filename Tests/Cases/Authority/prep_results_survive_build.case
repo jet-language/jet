@@ -1,0 +1,71 @@
+# Claim: prep is available without running a build, AOT preparation results
+# survive into built artifacts without rerunning prep at startup, and build
+# stays the entry for executables, libraries and linkable objects.
+env: NO_COLOR=1
+write: input.txt = "first"
+write: direct.jet = "#Export(c) measure: fn() -> Int { embed_file(\"input.txt\").len() }\nSIZE: #run measure()\nrun: fn() { print(SIZE) }\n"
+write: helper.jet = "load: fn() -> String { embed_file(\"input.txt\") }\n#Export(c) measure: fn() -> Int { load().len() }\nSIZE: #run measure()\nrun: fn() { print(SIZE) }\n"
+write: prep.jet = "load: fn() -> String { embed_file(\"input.txt\") }\nTEXT: #run load()\n#Export(c) measure: fn() -> Int { TEXT.len() }\nrun: fn() {\n    print(TEXT)\n    print(measure())\n}\n"
+write: prep_trace.jet = "load: fn() -> String {\n    debug(\"prepared input\")\n    embed_file(\"input.txt\")\n}\nTEXT: #run load()\nrun: fn() { print(TEXT) }\n"
+
+# 1. Prep-only boundary checks run without building.
+step direct_refused: jet check direct.jet
+exit: 1
+stderr: ~ "Jet.ComptimeConstructNotSupported" # exported runtime entry cannot call embed_file directly
+stderr: ~ "a host can call `measure` at run time" # diagnostic explains host entry boundary
+step transitive_refused: jet check helper.jet
+exit: 1
+stderr: ~ "Jet.ComptimeConstructNotSupported" # exported runtime entry cannot reach embed_file transitively
+stderr: ~ "`load` calls `embed_file`, and the running program reaches `load` from `measure`" # call chain named
+
+# 2. Prep is available without running a build (check, run, dev).
+step prep_check: jet check prep.jet
+exit: 0
+file: .jet/build absent
+step prep_run_no_build: jet run --trace prep_trace.jet
+exit: 0
+stdout: = "first\n"
+stderr: count "[debug] prep_trace.jet:2 \"prepared input\"" = 1 # prep runs once during jet run without building
+file: .jet/build/prep_trace absent
+step prep_dev_no_build: jet dev prep.jet --no-watch
+exit: 0
+stdout: = "first\n5\n"
+file: .jet/build/prep absent
+
+# 3. Build stays the entry for executables, libraries and linkable objects.
+step build_exe: jet build prep.jet
+exit: 0
+file: .jet/build/prep is-file
+step build_lib: jet build --lib --json --output-dir lib prep.jet
+exit: 0
+stdout: !~ "FS.Read" # exported library function inherits no prep FS.Read.Include effect
+file: lib/libprep.a is-file
+file: lib/prep.h is-file
+file: lib/prep.h ~ "measure(void);" # generated C header declares exported measure
+step build_obj: jet build --output-kind object --output-name prep_obj prep.jet
+exit: 0
+file: .jet/build/prep_obj.o is-file
+step build_check_only: jet build --output-kind check_only prep.jet
+exit: 0
+
+# 4. AOT preparation results survive into artifacts without rerunning prep.
+write: input.txt = "second"
+step changed_input: {work}/.jet/build/prep
+exit: 0
+stdout: = "first\n5\n"
+stderr: = ""
+remove: input.txt
+step removed_input: {work}/.jet/build/prep
+exit: 0
+stdout: == changed_input
+stderr: = ""
+
+# 5. Non-build execution paths rerun prep against the updated input.
+write: input.txt = "second"
+step fresh_dev: jet dev prep.jet --no-watch
+exit: 0
+stdout: = "second\n6\n"
+step fresh_run: jet run --trace prep_trace.jet
+exit: 0
+stdout: = "second\n"
+stderr: count "[debug] prep_trace.jet:2 \"prepared input\"" = 1 # fresh run re-evaluates prep against updated input

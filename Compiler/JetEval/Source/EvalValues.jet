@@ -2,83 +2,29 @@
 // carriers. Compile-time code runs natively in a child of the compiler
 // (IR/Native.jet); values are the shared Foundation carrier TComptimeValue.
 use {
-    jet_foundation.[
-        Diagnostic,
-        Span,
-        TComptimeValue,
-        diagnostic_from_registry,
-    ]
-    jet_sema.[
-        sema_checked_const_char,
-    ]
+    foundation: jet_foundation.common
+    fold: jet_sema.fold
 }
-
-JetEvalErrorKind: enum {
-    Source,
-    Compiler,
-    Unsupported,
-    Fuel,
-    Ownership,
-    Effect,
-    ComptimePanic,
-}
-
-JetEvalInternalProblem: struct {
-    span: Span?,
-    message: String,
-}
-
-JetEvalStopFrame: struct {
-    function: String,
-    file: String,
-    line: Int,
-    column: Int,
-}
-
-JetEvalError: struct {
-    kind: JetEvalErrorKind,
-    diagnostic: Diagnostic,
-    stop_frames: [JetEvalStopFrame]{[JetEvalStopFrame]{}},
+use {
+    body_mod: jet_foundation.body
+    diagnostics: jet_foundation.diagnostics
+    shared3: jet_sema.shared3
+    types: jet_foundation.types
 }
 
 // Installed only for a checked fn-build or fn-dev invocation, which the IR
 // machine runs (IR/Host.jet). The ordinary comptime evaluation deliberately
 // cannot acquire network or wait rights.
-JetEvalBuildHostAdapter: trait {
+BuildHostAdapter: trait {
     // Build host method `member` (`Build.add_executable`, `BuildPlan.graph`,
     // `Dev.watch`) on `args`, the receiver first; `fallible` when the checked
     // call returns a Result, `impure` when it sits in an `#Impure` block;
     // `span` the call's, in source file `file`. None: no method of this
     // host.
-    build_call: fn(^self, member: String, args: [TComptimeValue], fallible: Bool, impure: Bool, span: Span, file: String) -[FS.Read, Net, Time.Wait]> JetEvalBuildReply?,
+    build_call: fn(^self, member: String, args: [foundation.TComptimeValue], fallible: Bool, impure: Bool, span: foundation.Span, file: String) -[FS.Read, Net, Time.Wait]> shared.BuildReply?,
     // Releases any invocation-owned session held by the adapter once the
     // native call ends.
     finish_adapter: fn(^self) -[]>,
-}
-
-// A host method's answer (a build host's, a compiler query host's): its
-// value (a fallible method's success as Present, its typed failure as a
-// told Failed), or the diagnostic that stops the evaluation.
-JetEvalBuildReply: enum {
-    Value(value: TComptimeValue),
-    Failure(diagnostic: Diagnostic),
-}
-
-// The compiler's answer to a Tier-1 comptime input (`embed_file`,
-// `embed_bytes`, `find`) named by a checked literal path relative to the
-// source file being compiled, and to the pinned `net.fetch(url, sha256:)`.
-// The driver installs it for comptime evaluation: it owns the rooted,
-// no-follow read, the bounded fetch, their bounds and the input record. A
-// failure is the diagnostic the read (E0955) or the fetch (E3413, E3414)
-// reports.
-#Error
-JetEvalComptimeInputError: struct {
-    diagnostic: Diagnostic,
-}
-
-JetEvalComptimeInputAdapter: trait {
-    comptime_input: fn(^self, builtin: String, path: String, span: Span) -[FS.Read]> TComptimeValue JetEvalComptimeInputError!,
-    comptime_fetch: fn(self, url: String, sha256: String, span: Span) -[FS.Read, Net, Time, Rand, Env.Read, State.Replace]> TComptimeValue JetEvalComptimeInputError!,
 }
 
 // The compiler's answer to a `core.compiler` query (`compiler.lex(source)`,
@@ -90,13 +36,226 @@ JetEvalComptimeInputAdapter: trait {
 // the profile view evaluates `env.jet`, whose compile-time expressions run
 // through the compiler service (Exec, Time.Wait); a check's trace spans read
 // the task CPU clock (Time).
-JetEvalCompilerQueryHost: trait {
+CompilerQueryHost: trait {
     // Query `query` on `args`: its typed Result (Present, or a told Failed
     // CompilerError). None: no query of this host.
-    compiler_query: fn(self, query: String, args: [TComptimeValue], span: Span) -[Env, Exec, FFI, FS, Net, Time, Rand, State, Context.Read]> JetEvalBuildReply?,
+    compiler_query: fn(self, query: String, args: [foundation.TComptimeValue], span: foundation.Span) -[Env, Exec, FFI, FS, Net, Time, Rand, State, Context.Read]> shared.BuildReply?,
 }
 
-JetEvalConfig: struct {
+// Read-fork a fresh runtime configuration before an owning request is moved.
+runtime_config: fn(config: shared.Config) -> shared.Config {
+    shared.Config{
+        fuel: config.fuel,
+        max_call_depth: config.max_call_depth,
+        max_collection_len: config.max_collection_len,
+        runtime_execution: true,
+        build_host_adapter: None,
+        native: config.native.copy(),
+    }
+}
+
+// Comptime Char data carries the Unicode scalar value, as sema's checked
+// constants do.
+char_value: fn(character: Char) -> foundation.TComptimeValue {
+    code: shared3.const_char("{character}") ?? panic("a Char always encodes one UTF-8 scalar")
+    foundation.TComptimeValue.Char{value: code}
+}
+
+priv jet_eval_fold_bind: fn(body: ^foundation.Tree, binding: foundation.TLocal, value: foundation.TComptimeValue) -> Bool {
+    if binding.mutable || binding.deref || binding.symbol_id == None || binding.uninit_scalar || binding.uninit_fixed { return false }
+    loop at in 0..<body.nodes.len() {
+        if body.nodes[at].kind == .Wide(slot) && body.wide_nodes[slot] == .Local(local) && local.symbol_id == binding.symbol_id {
+            if local.deref || local.mutable || local.ty != binding.ty { return false }
+            body_mod.set_kind(^body, at, foundation.NodeKind.CtLit{value: value.copy()})
+        }
+    }
+    true
+}
+
+// The budget bounds speculative expansion, not language fuel. Only an
+// acyclic stack of helpers with immutable initializers and a final return
+// can succeed; loops, recursive calls and contracts stay on the fuel path.
+priv JetEvalInline: struct {
+    by_decl: [Int:Int]{[Int:Int]{}},
+    remaining: Int{128},
+    limit: Int,
+}
+
+priv jet_eval_fold_call: fn(program: shared3.ProgramTables, checked: [shared3.ComptimeFunctionResult], values: [shared3.ComptimeItemValue], rows: ^fold.ComptimeFoldRows, state: ^JetEvalInline, tree: foundation.Tree, at: Int, function: foundation.FnBody) -> foundation.TComptimeValue? {
+    if function.kind != .TopLevel || function.failure_carrier != .Infallible || function.role != "" || function.is_unsafe || function.foreign != None || function.stand_in || function.synthetic || function.is_reactive { return None }
+    if function.pre.len() != 0 || function.generic_params.len() != 0 || function.body.len() == 0 || function.tree.stmts.len() != function.body.len() || function.effect_scope != "" || function.max_depth != 0 { return None }
+    if function.predicates.len() != 0 || function.effect_scope_regions.len() != 0 || function.memo_bound != None || function.memo_unbounded || function.fixed_tags.len() > 0 { return None }
+    if foundation.expr_type_id(tree.expr_types, tree.nodes[at].id) != Val(function.ret) { return None }
+    if tree.nodes[at].kind == .Wide(slot) && tree.wide_nodes[slot] == .Call(_, type_args, args) {
+        if type_args.len() != 0 || args.len() != function.params.len() { return None }
+        ^bindings: [foundation.TComptimeValue]{}
+        loop (position, arg) in args {
+            param: function.params[position]
+            if param.variadic || param.default != None || param.local.ty != param.ty || foundation.expr_type_id(tree.expr_types, arg.value) != Val(param.ty) { return None }
+            if arg.label != None || arg.spread || arg.borrow || arg.mut_borrow || arg.fn_coerce != None || arg.widen_to_vec || !foundation.type_is_none(arg.widen_to_union) || !foundation.type_is_none(arg.box_as_trait) || arg.template_items.len() > 0 { return None }
+            value: fold.comptime_fold_landed_in(^rows, program, tree, arg.value, values) ?? return None
+            if !fold.comptime_fold_data(value, limit: state.limit) { return None }
+            bindings.push(value)
+        }
+        if args.len() == 0 && function.body.len() == 1 && state.by_decl.len() == 1 && function.tree.stmts[0] == .Return(returned, _) {
+            result: returned ?? return None
+            if body_mod.type_id(function.tree, result) != function.ret { return None }
+            return fold.comptime_fold_landed_in(^rows, program, function.tree, result, values)
+        }
+        ^body: function.tree.copy()
+        loop (position, param) in function.params {
+            if !jet_eval_fold_bind(^body, param.local, bindings[position]) { return None }
+        }
+        loop (position, stmt) in function.body {
+            statement: body_mod.stmt2(function.tree, stmt)
+            if statement == .Return(returned, _) {
+                result: returned ?? return None
+                if position + 1 != function.body.len() || body_mod.type_id(body, result) != function.ret { return None }
+                return jet_eval_fold_expression(program, checked, values, ^rows, ^state, ^body, result)
+            }
+            if statement == .Let(local, let_ty, init, _) {
+                if let_ty != .Inferred || local.ty != body_mod.type_id(body, init) || local.persist_key != None { return None }
+                value: jet_eval_fold_expression(program, checked, values, ^rows, ^state, ^body, init) ?? return None
+                if !fold.comptime_fold_data(value, limit: state.limit) || !jet_eval_fold_bind(^body, local, value) { return None }
+            } else { return None }
+        }
+    }
+    None
+}
+
+priv jet_eval_fold_expression: fn(program: shared3.ProgramTables, checked: [shared3.ComptimeFunctionResult], values: [shared3.ComptimeItemValue], rows: ^fold.ComptimeFoldRows, state: ^JetEvalInline, tree: ^foundation.Tree, root: Int) -> foundation.TComptimeValue? {
+    loop {
+        if fold.comptime_fold_landed_in(^rows, program, tree, root, values) == .Val(value) { return Val(value) }
+        if state.remaining == 0 { return None }
+        // Node ids aren't evaluation order. Retry parents only after a
+        // child became data; never guess the value of an unresolved call.
+        ^progress: false
+        loop at in 0..<tree.nodes.len() {
+            if tree.nodes[at].kind == .Wide(slot) && tree.wide_nodes[slot] == .Call(callee, _, _) {
+                row: state.by_decl.get(types.decl_id_index(callee)) ?? skip
+                if checked[row].function == .Val(function) {
+                    if state.remaining == 0 { break }
+                    state.remaining -= 1
+                    folded: jet_eval_fold_call(program, checked, values, ^rows, ^state, tree, at, function)
+                    if folded == .Val(value) && fold.comptime_fold_data(value, limit: state.limit) {
+                        body_mod.set_kind(^tree, at, foundation.NodeKind.CtLit{value: value})
+                        progress = true
+                    }
+                }
+            }
+        }
+        if !progress { return None }
+    }
+}
+
+// Fuel is spent on entry to a recursive body, even if a particular
+// invocation takes a nonrecursive branch. Admit a declaration only after
+// all its call edges, including those in untaken branches, are admitted.
+priv jet_eval_fold_order: fn(program: shared3.ProgramTables, checked: [shared3.ComptimeFunctionResult], ready: [Int], state: ^JetEvalInline) -> Bool {
+    graph: program.registration_graph
+    ^known: [String:Bool]{}
+    loop known.len() < ready.len() {
+        before: known.len()
+        loop row in ready {
+            if known.has_key(checked[row].function_key) { skip }
+            blocked: loop call in checked[row].calls {
+                if !known.has_key(call.callee_key) { break true }
+            } ?? false
+            if blocked { skip }
+            if checked[row].function == .Val(function) {
+                if function.tree.stmts.len() != function.body.len() { return false }
+                loop stmt in function.tree.stmts {
+                    if stmt == .Wide(slot) && function.tree.wide_stmts[slot] == .Let(_, _, _, _) { skip }
+                    if stmt == .Return(_, _) { skip }
+                    return false
+                }
+                unresolved: loop node in function.tree.nodes {
+                    if node.kind == .Wide(slot) && function.tree.wide_nodes[slot] == .Call(callee, _, _) && !state.by_decl.has_key(types.decl_id_index(callee)) { break true }
+                } ?? false
+                if unresolved { skip }
+            } else { return false }
+            decl: types.decl_table_find(graph.decls, graph.symbols, checked[row].function_key) ?? return false
+            if state.by_decl.has_key(types.decl_id_index(decl)) { return false }
+            state.by_decl[types.decl_id_index(decl)] = row
+            known[checked[row].function_key.copy()] = true
+        }
+        if before == known.len() { return false }
+    }
+    true
+}
+
+// Inline straight-line data helpers into the ordinary Sema fold. If it
+// can't prove a binding or result, the original tree remains available
+// for native evaluation.
+fold_helpers: fn(program: shared3.ProgramTables, checked: [shared3.ComptimeFunctionResult], ready: [Int], values: [shared3.ComptimeItemValue], rows: ^fold.ComptimeFoldRows, limit: Int, tree: foundation.Tree, root: Int) -> foundation.TComptimeValue? {
+    ^state: JetEvalInline{limit: limit}
+    if !jet_eval_fold_order(program, checked, ready, ^state) { return None }
+    // Preserve the no-copy root path for an ordinary leaf call.
+    at: body_mod.node_index(tree, root)
+    if ready.len() == 1 && tree.nodes[at].kind == .Wide(slot) && tree.wide_nodes[slot] == .Call(callee, _, args) && args.len() == 0 && state.by_decl.has_key(types.decl_id_index(callee)) {
+        if checked[ready[0]].function == .Val(function) {
+            return jet_eval_fold_call(program, checked, values, ^rows, ^state, tree, at, function)
+        }
+    }
+    ^body: tree.copy()
+    jet_eval_fold_expression(program, checked, values, ^rows, ^state, ^body, root)
+}
+
+shared: module {
+ErrorKind: enum {
+    Source,
+    Compiler,
+    Unsupported,
+    Fuel,
+    Ownership,
+    Effect,
+    ComptimePanic,
+}
+
+InternalProblem: struct {
+    span: foundation.Span?,
+    message: String,
+}
+
+StopFrame: struct {
+    function: String,
+    file: String,
+    line: Int,
+    column: Int,
+}
+
+Error: struct {
+    kind: ErrorKind,
+    diagnostic: foundation.Diagnostic,
+    stop_frames: [StopFrame]{[StopFrame]{}},
+}
+
+// A host method's answer (a build host's, a compiler query host's): its
+// value (a fallible method's success as Present, its typed failure as a
+// told Failed), or the diagnostic that stops the evaluation.
+BuildReply: enum {
+    Value(value: foundation.TComptimeValue),
+    Failure(diagnostic: foundation.Diagnostic),
+}
+
+// The compiler's answer to a Tier-1 comptime input (`embed_file`,
+// `embed_bytes`, `find`) named by a checked literal path relative to the
+// source file being compiled, and to the pinned `net.fetch(url, sha256:)`.
+// The driver installs it for comptime evaluation: it owns the rooted,
+// no-follow read, the bounded fetch, their bounds and the input record. A
+// failure is the diagnostic the read (E0955) or the fetch (E3413, E3414)
+// reports.
+#Error
+ComptimeInputError: struct {
+    diagnostic: foundation.Diagnostic,
+}
+
+ComptimeInputAdapter: trait {
+    comptime_input: fn(^self, builtin: String, path: String, span: foundation.Span) -[FS.Read, State.Replace]> foundation.TComptimeValue ComptimeInputError!,
+    comptime_fetch: fn(self, url: String, sha256: String, span: foundation.Span) -[FS.Read, Net, Time, Rand, Env.Read, State.Replace]> foundation.TComptimeValue ComptimeInputError!,
+}
+
+Config: struct {
     // Budget for one compile-time call, its step limit: each loop iteration
     // and each recursive body's entry is a step (IR/Native.jet). A
     // binding's `#StepLimit(n)` sets it to n for its value. Build-time code
@@ -107,14 +266,14 @@ JetEvalConfig: struct {
     max_call_depth: Int,
     max_collection_len: Int,
     runtime_execution: Bool,
-    build_host_adapter: JetEvalBuildHostAdapter?{None},
-    comptime_input_adapter: JetEvalComptimeInputAdapter?{None},
-    compiler_query_host: JetEvalCompilerQueryHost?{None},
+    build_host_adapter: BuildHostAdapter?{None},
+    comptime_input_adapter: ComptimeInputAdapter?{None},
+    compiler_query_host: CompilerQueryHost?{None},
     // The compile session's native children over the runtime image
     // (IR/Native.jet), asked of the one task that owns them; a config copy
     // asks the same task. None: this toolchain has no runtime image, so
     // compile-time code can't run.
-    native: JetEvalNativeSession?{None},
+    native: Session?{None},
     // `jet eval`'s `run`: an ambient effect is refused as the evaluator mode
     // refuses it (E3401, jet_eval_effect_fail), not as a comptime effect a
     // gate admits (E3410).
@@ -135,50 +294,32 @@ JetEvalConfig: struct {
     // On-demand `FunctionInfo` records for lightweight `CallTargetRef`
     // lookups (`target.function_info()`), keyed by canonical wire identity
     // (`module.name` or `module.Owner.method`).
-    target_functions: [String: TComptimeValue]{[String: TComptimeValue]{}},
+    target_functions: [String: foundation.TComptimeValue]{[String: foundation.TComptimeValue]{}},
     // On-demand `TypeInfo` records for `Type.type_info()` lookups inside
     // call-site rules, keyed by canonical type identity (`module.Name`).
-    target_types: [String: TComptimeValue]{[String: TComptimeValue]{}},
+    target_types: [String: foundation.TComptimeValue]{[String: foundation.TComptimeValue]{}},
 }
 
-jet_eval_default_config: fn() -> JetEvalConfig {
-    JetEvalConfig{fuel: 10000000, max_call_depth: 1024, max_collection_len: 1000000, runtime_execution: false}
+default_config: fn() -> Config {
+    Config{fuel: 10000000, max_call_depth: 1024, max_collection_len: 1000000, runtime_execution: false}
 }
 
-// Read-fork a fresh runtime configuration before an owning request is moved.
-jet_eval_runtime_config: fn(config: JetEvalConfig) -> JetEvalConfig {
-    JetEvalConfig{
-        fuel: config.fuel,
-        max_call_depth: config.max_call_depth,
-        max_collection_len: config.max_collection_len,
-        runtime_execution: true,
-        build_host_adapter: None,
-        native: config.native.copy(),
-    }
-}
-
-jet_eval_diagnostic: fn(kind: JetEvalErrorKind, span: Span, what: String, why: String, fix: String) -> JetEvalError {
+diagnostic2: fn(kind: ErrorKind, span: foundation.Span, what: String, why: String, fix: String) -> Error {
     ^code: "E0956"
-    if kind == JetEvalErrorKind.Fuel { code = "E0952" }
-    if kind == JetEvalErrorKind.Effect { code = "E3401" }
-    if kind == JetEvalErrorKind.ComptimePanic { code = "E0953" }
-    JetEvalError{kind: kind, diagnostic: diagnostic_from_registry(code, Val(span), what, why, fix)}
+    if kind == ErrorKind.Fuel { code = "E0952" }
+    if kind == ErrorKind.Effect { code = "E3401" }
+    if kind == ErrorKind.ComptimePanic { code = "E0953" }
+    Error{kind: kind, diagnostic: diagnostics.diagnostic_from_registry(code, Val(span), what, why, fix)}
 }
 
 // A source failure is the program's own stop (E3010). Running a program, it
 // names the runtime result; computing a compile-time value, it is the same
 // stop the program would make at run time, reported once in the registry's
 // words, with no compile-time cascade.
-jet_eval_source_error: fn(runtime_execution: Bool, span: Span, what: String) -> JetEvalError {
+source_error: fn(runtime_execution: Bool, span: foundation.Span, what: String) -> Error {
     if !runtime_execution {
-        return JetEvalError{kind: JetEvalErrorKind.Source, diagnostic: diagnostic_from_registry("E3010", Val(span), "`{what}`", "the operands or position do not produce a valid result, so the safe runtime stops instead of returning corrupted data — with Jet file and line.", "check the operands or bounds before the operation, or use a checked operation that returns an outcome.")}
+        return Error{kind: ErrorKind.Source, diagnostic: diagnostics.diagnostic_from_registry("E3010", Val(span), "`{what}`", "the operands or position do not produce a valid result, so the safe runtime stops instead of returning corrupted data — with Jet file and line.", "check the operands or bounds before the operation, or use a checked operation that returns an outcome.")}
     }
-    JetEvalError{kind: JetEvalErrorKind.Source, diagnostic: diagnostic_from_registry("E3010", Val(span), what, "the operands or position do not produce a valid runtime result", "check the operands or bounds before the operation")}
+    Error{kind: ErrorKind.Source, diagnostic: diagnostics.diagnostic_from_registry("E3010", Val(span), what, "the operands or position do not produce a valid runtime result", "check the operands or bounds before the operation")}
 }
-
-// Comptime Char data carries the Unicode scalar value, as sema's checked
-// constants do.
-jet_eval_char_value: fn(character: Char) -> TComptimeValue {
-    code: sema_checked_const_char("{character}") ?? panic("a Char always encodes one UTF-8 scalar")
-    TComptimeValue.Char{value: code}
 }

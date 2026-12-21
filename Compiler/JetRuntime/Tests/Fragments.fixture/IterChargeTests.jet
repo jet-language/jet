@@ -1,22 +1,37 @@
 // Link beside the real runtime unit; runtime initializers attach the thread.
 // An exhausted budget publishes a Budget stop: the control's status is the
 // stop kind, 3 (Comptime.jet comptime_publish_locked).
+// Five pulls of small indexes cover the real charge path. The items fit
+// in one word, with no owned payload or secondary callback charges.
 #Export(c) jet_rt_iter_charge_fixture: fn() -> I64 {
-    if (jet_rt_iter_charge() != I64{0}) { return I64{1} }
+    meta: jet_rt_alloc(I64{72}, I64{8})
+    coll_zero(meta, I64{72})
+    trap_store(meta, I64{8})
+    source: jet_rt_native_iter_indexes(I64{5}, meta)
+    slot: coll_slot_new(meta)
+    status: iter_charge_cases(source, slot)
+    jet_rt_free_8(slot, coll_size(meta))
+    jet_rt_native_iter_drop(source)
+    coll_meta_drop(meta)
+    status
+}
+
+iter_charge_cases: fn(source: I64, slot: I64) -> I64 {
+    if (jet_rt_native_iter_pull(source, slot) != I64{1}) { return I64{1} }
     if !jet_rt_comptime_begin(I64{1}, I64{8}) { return I64{2} }
-    if (jet_rt_iter_charge() != I64{0}) { return I64{3} }
+    if (jet_rt_native_iter_pull(source, slot) != I64{1}) { return I64{3} }
     if (sync_load(comptime_root + I64{16}) != I64{0}) { return I64{4} }
-    if (jet_rt_iter_charge() != I64{1} || jet_scheduler_native_status() != I64{3}) { return I64{5} }
+    if (jet_rt_native_iter_pull(source, slot) != I64{0} || jet_scheduler_native_status() != I64{3}) { return I64{5} }
     jet_rt_comptime_end()
     if !jet_rt_comptime_begin(I64{0}, I64{8}) { return I64{6} }
-    shield: thread_base() + I64{24}
-    sync_store(shield, sync_load(shield) + I64{1})
-    charged: jet_rt_iter_charge()
-    sync_store(shield, sync_load(shield) - I64{1})
-    if (charged != I64{0} || jet_scheduler_native_status() != I64{3}) { return I64{7} }
+    // Check the charge itself before the C boundary polls a pending stop.
+    jet_rt_session_shield_enter()
+    present: iter_pull(source, slot)
+    jet_rt_session_shield_leave()
+    if (!present || jet_scheduler_native_status() != I64{3}) { return I64{7} }
     jet_rt_comptime_end()
     if !jet_rt_comptime_begin(I64{-1}, I64{8}) { return I64{8} }
-    if (jet_rt_iter_charge() != I64{0} || sync_load(comptime_root + I64{16}) != I64{-2}) {
+    if (jet_rt_native_iter_pull(source, slot) != I64{1} || sync_load(comptime_root + I64{16}) != I64{-2}) {
         return I64{9}
     }
     jet_rt_comptime_end()

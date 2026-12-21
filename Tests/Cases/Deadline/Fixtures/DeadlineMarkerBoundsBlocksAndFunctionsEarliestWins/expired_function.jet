@@ -1,10 +1,40 @@
 use time: core.time
 
-// The function's deadline passes during its sleep. A deadline already passed
-// at entry would be taken by the stop check before the wait instead.
-#Deadline(20ms) nap: fn() { time.sleep(2000ms) }
+#Deadline(20ms) nap: fn() TimeoutError! {
+    #Defer { print("nap cleanup") }
+    time.sleep(2000ms)
+    print("unreachable")
+}
+
+#Deadline(10s) slow: fn() -> Int TimeoutError! {
+    #Defer { print("slow cleanup") }
+    time.sleep(2000ms)
+    7
+}
+
+// The shorter budget belongs to outer. Even if its expiry is delivered
+// again on return, entering the inner recovery arm must fail this test.
+#Deadline(100ms) outer: fn(closed: Bool) -> Int (Closed | TimeoutError)! {
+    if closed { return Err(Closed{}) }
+    slow() !! panic("slow caught its caller's deadline")
+}
+
+report: fn(closed: Bool) {
+    if outer(closed) == {
+        .Ok(value) -> print("unexpected value {value}")
+        .Err(failure) -> {
+            if failure == {
+                .Closed(_) -> print("closed")
+                .TimeoutError(error) -> print("outer {error}")
+            }
+        }
+    }
+}
 
 run: fn() {
-    nap()
-    print("unreachable")
+    nap() !! print("caught {err} transient {err.transient()}")
+    print("restored {context.deadline ?? -1}")
+    report(true)
+    report(false)
+    print("restored {context.deadline ?? -1}")
 }

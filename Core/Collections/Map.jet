@@ -266,9 +266,7 @@ priv map_missing_key: fn<K>(key: K) -> Never {
 // the compound `m[key] op= value` and the write-back of a `^m[key]` place
 // (MapSet after the read); the literal `[k: v, ...]` (MapLiteral); the
 // consuming entry walk (MapEntries); borrowed walks order slot addresses;
-// empty map construction (MapNew); and
-// in-place `group_by` / `count_by` / `counts` updates (MapGroupPush,
-// MapCountBump).
+// empty map construction (MapNew).
 #Builtin.Role(.MapIndex) priv __map_index: fn<K, V>(map: Map<K, V>, key: K) -> V {
     map.table.get(key) ?? map_missing_key<K>(key)
 }
@@ -326,18 +324,73 @@ priv map_missing_key: fn<K>(key: K) -> Never {
 }
 
 // Appends `item` to `map[key]` in place, inserting `[item]` when `key` is new
-// (List `group_by`).
-#Builtin.Role(.MapGroupPush) priv __map_group_push: fn<K, T>(map: ^Map<K, [T]>, key: ^^K, item: ^^T) {
+// for `group_by`.
+priv append_group: fn<K, T>(map: ^Map<K, [T]>, key: ^^K, item: ^^T) {
     ^group: map.table.remove(key) ?? [T]{}
     group.push(^^item)
     _: map.table.insert(^^key, ^^group)
 }
 
 // Increments `map[key]` by 1 in place, inserting `1` when `key` is new
-// (List `count_by` and `counts`).
-#Builtin.Role(.MapCountBump) priv __map_count_bump: fn<K>(map: ^Map<K, Int>, key: ^^K) {
+// for `count_by` and `counts`.
+priv increment_count: fn<K>(map: ^Map<K, Int>, key: ^^K) {
     next: (map.table.get(key) ?? 0) + 1
     _: map.table.insert(^^key, next)
+}
+
+// A list lends its items. Only the results that keep an item need a copy.
+// A consumed cursor hands over one owned item at a time. Call the selector
+// once before taking the item, so the selector can read it in place.
+#Builtin.Role(.ListGroupBy) priv __list_group_by: fn<T, K>(items: [T], key_of: fn(T) -> K) -> Map<K, [T]> {
+    ^out: Map<K, [T]>{table: HashMapTable<K, [T]>.new()}
+    loop item in items {
+        key: key_of(item)
+        append_group(^out, ^^key, item.copy())
+    }
+    out
+}
+
+#Builtin.Role(.IterGroupBy) priv __iter_group_by: fn<T, K>(source: ^^Iter<T>, key_of: fn(T) -> K) -> Map<K, [T]> {
+    ^out: Map<K, [T]>{table: HashMapTable<K, [T]>.new()}
+    ^it: source
+    loop {
+        item: it.next() ?? break
+        key: key_of(item)
+        append_group(^out, ^^key, ^^item)
+    }
+    out
+}
+
+#Builtin.Role(.ListCountBy) priv __list_count_by: fn<T, K>(items: [T], key_of: fn(T) -> K) -> Map<K, Int> {
+    ^out: Map<K, Int>{table: HashMapTable<K, Int>.new()}
+    loop item in items { increment_count(^out, key_of(item)) }
+    out
+}
+
+#Builtin.Role(.IterCountBy) priv __iter_count_by: fn<T, K>(source: ^^Iter<T>, key_of: fn(T) -> K) -> Map<K, Int> {
+    ^out: Map<K, Int>{table: HashMapTable<K, Int>.new()}
+    ^it: source
+    loop {
+        item: it.next() ?? break
+        increment_count(^out, key_of(item))
+    }
+    out
+}
+
+#Builtin.Role(.ListCounts) priv __list_counts: fn<T>(items: [T]) -> Map<T, Int> {
+    ^out: Map<T, Int>{table: HashMapTable<T, Int>.new()}
+    loop item in items { increment_count(^out, item.copy()) }
+    out
+}
+
+#Builtin.Role(.IterCounts) priv __iter_counts: fn<T>(source: ^^Iter<T>) -> Map<T, Int> {
+    ^out: Map<T, Int>{table: HashMapTable<T, Int>.new()}
+    ^it: source
+    loop {
+        item: it.next() ?? break
+        increment_count(^out, ^^item)
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -386,7 +439,7 @@ priv HashMapTable: struct<K, V> {
             }
             w: self.slots.trailer_get(hit)
             pos: Int{w & U64{4294967295}} - 1
-            if self.slots.with_at<Bool>(pos, fn(entry: HashMapEntry<K, V>) -> Bool { mem.__key_equal<K>(entry.key, key) }) {
+            if mem.__key_equal<K>(self.slots.with_at(pos)[0].key, key) {
                 return mem.HashProbe{bucket: hit, entry: pos, insert_bucket: hit}
             }
             idx = (hit + 1) & mask
@@ -445,7 +498,7 @@ priv HashMapTable: struct<K, V> {
         last: self.slots.len() - 1
         removed: self.slots.swap_pop(pos)
         if pos < last {
-            moved_h: self.slots.with_at<Int>(pos, fn(entry: HashMapEntry<K, V>) -> Int { entry.hash })
+            moved_h: self.slots.with_at(pos)[0].hash
             old_word: (U64{moved_h} << U64{32}) | U64{last + 1}
             new_word: (U64{moved_h} << U64{32}) | U64{pos + 1}
             ^b: moved_h & mask
@@ -527,7 +580,7 @@ priv HashMapTable: struct<K, V> {
         found: self.probe(key, h)
         if found.entry < 0 { return None }
         old: self.remove_at(found.bucket, found.entry)
-        Val(old.value)
+        Val(old.value.move())
     }
 
     pop: fn(^self, key: K) -> V? {
@@ -536,14 +589,14 @@ priv HashMapTable: struct<K, V> {
 
     pop_first: fn(^self) -> {key: K, value: V}? {
         if self.slots.len() == 0 { return None }
-        h0: self.slots.with_at<Int>(0, fn(entry: HashMapEntry<K, V>) -> Int { entry.hash })
+        h0: self.slots.with_at(0)[0].hash
         mask: self.slots.index_len() - 1
         target: mem.table_word(h0, 0)
         ^b: h0 & mask
         loop {
             if self.slots.trailer_get(b) == target {
                 old: self.remove_at(b, 0)
-                return Val({key: old.key, value: old.value})
+                return Val({key: old.key.move(), value: old.value.move()})
             }
             b = (b + 1) & mask
         }
@@ -553,7 +606,7 @@ priv HashMapTable: struct<K, V> {
         h: mem.table_hash<K>(key)
         found: self.probe(key, h)
         if found.entry < 0 { return None }
-        Val(self.slots.with_at<R>(found.entry, fn(entry: HashMapEntry<K, V>) -> R { f(entry.value) }))
+        Val(f(self.slots.with_at(found.entry)[0].value))
     }
 
     edit_value: fn<R>(^self, key: K, f: fn(^V) -> R) -> R? {
@@ -567,7 +620,7 @@ priv HashMapTable: struct<K, V> {
         h: mem.table_hash<K>(key)
         found: self.probe(key, h)
         if found.entry < 0 { return None }
-        Val(self.slots.with_at<V>(found.entry, fn(entry: HashMapEntry<K, V>) -> V { entry.value.copy() }))
+        Val(self.slots.with_at(found.entry)[0].value.copy())
     }
 
     clear: fn(^self) {
@@ -576,16 +629,15 @@ priv HashMapTable: struct<K, V> {
 
     each_entry: fn(self, visit: fn(K, V)) {
         loop i in 0..<self.slots.len() {
-            self.slots.with_at<Unit>(i, fn(entry: HashMapEntry<K, V>) {
-                visit(entry.key, entry.value)
-            })
+            v: self.slots.with_at(i)
+            visit(v[0].key, v[0].value)
         }
     }
 
     keys_list: fn(self) -> [K] {
         ^out: [K]{}
         loop i in 0..<self.slots.len() {
-            out.push(self.slots.with_at<K>(i, fn(entry: HashMapEntry<K, V>) -> K { entry.key.copy() }))
+            out.push(self.slots.with_at(i)[0].key.copy())
         }
         out
     }
@@ -593,7 +645,7 @@ priv HashMapTable: struct<K, V> {
     values_list: fn(self) -> [V] {
         ^out: [V]{}
         loop i in 0..<self.slots.len() {
-            out.push(self.slots.with_at<V>(i, fn(entry: HashMapEntry<K, V>) -> V { entry.value.copy() }))
+            out.push(self.slots.with_at(i)[0].value.copy())
         }
         out
     }
@@ -601,16 +653,15 @@ priv HashMapTable: struct<K, V> {
     entries_list: fn(self) -> [{key: K, value: V}] {
         ^out: [{key: K, value: V}]{}
         loop i in 0..<self.slots.len() {
-            out.push(self.slots.with_at<{key: K, value: V}>(i, fn(entry: HashMapEntry<K, V>) -> {key: K, value: V} {
-                {key: entry.key.copy(), value: entry.value.copy()}
-            }))
+            v: self.slots.with_at(i)
+            out.push({key: v[0].key.copy(), value: v[0].value.copy()})
         }
         out
     }
 
     first_key: fn(self) -> K? {
         if self.slots.len() == 0 { return None }
-        Val(self.slots.with_at<K>(0, fn(entry: HashMapEntry<K, V>) -> K { entry.key.copy() }))
+        Val(self.slots.with_at(0)[0].key.copy())
     }
 
     // The least key, by one pass over the entries; None when empty.
@@ -799,6 +850,26 @@ priv TableCloseItem: struct {
     }
     assert_eq(table_close_read(2), 7)
     assert_eq(table_close_read(3), 7)
+}
+
+#Test("cache displacement and slot removal transfer Close values to the caller") {
+    table_close_reset(4)
+    if true {
+        ^cache: Cache<String, TableCloseItem>.new(1)
+        assert(cache.add("k", TableCloseItem{id: 1, label: "first", counter_slot: 4}) == None)
+        old: cache.add("k", TableCloseItem{id: 2, label: "second", counter_slot: 4}) ?? panic("missing displaced value")
+        next: cache.remove("k") ?? panic("missing replacement")
+        assert(cache.is_empty())
+        ^slots: Slots<TableCloseItem>.new()
+        id: slots.add(^^old)
+        removed: slots.remove(id) ?? panic("missing slot")
+        assert(!slots.has(id))
+        assert(slots.remove(id) == None)
+        assert_eq(removed.id, 1)
+        assert_eq(next.id, 2)
+        assert_eq(table_close_read(4), 0)
+    }
+    assert_eq(table_close_read(4), 2)
 }
 
 #Test("Map reads, writes and iterates in ascending key order") {

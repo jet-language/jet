@@ -1,13 +1,15 @@
-// Task deadlines are an absolute wall-millisecond budget in the current Context record
-// (Context.jet). Its present word is 0 for none, else the deadline's owner
-// token: the fresh one deadline_token_fresh minted when a `#Deadline` block
-// strictly tightened the deadline in force, or 1 for a
-// route's own bound (jet_ctx_push_deadline), which no block owns. A save
-// slot is {present, ms}; a `#Deadline` block's 24B slot adds the token it
+// Task deadlines are monotonic nanosecond targets in the current Context
+// record (Context.jet). Its present word is 0 for none, else the deadline's owner
+// token: a fresh one when a `#Deadline` block strictly tightened the
+// deadline in force, or 1 for a route's own bound (jet_ctx_push_deadline),
+// which no block owns. A save
+// slot is {present, ns}; a `#Deadline` block's 24B slot adds the token it
 // owns @16 (0: the block kept the enclosing deadline, so it owns none). No
 // ownership transfer.
 
-// The next owner token (deadline_token_fresh); 0 until jet_rt_deadline_init.
+// Next owner token@0, SyncOnce@8 and the host monotonic epoch in wall
+// milliseconds@16. Mutex@24 protects the replay Instant list@32.
+// Expiry never needs a wall sample.
 ^deadline_tokens: I64{0}
 
 #[Export(c), Startup(3, if_linked: [deadline_tokens])]
@@ -15,7 +17,8 @@ priv jet_rt_deadline_init: fn() {
     if (deadline_tokens != I64{0}) {
         return
     }
-    counter: jet_rt_alloc(I64{8}, I64{8})
+    counter: jet_rt_alloc(I64{56}, I64{8})
+    thread_zero(counter, I64{56})
     sync_store(counter, I64{2})
     deadline_tokens = counter
 }
@@ -33,35 +36,86 @@ deadline_ms_to_ns: fn(ms: I64) -> I64 {
     if (ms > I64{9223372036854}) { I64{9223372036854775807} } else { ms * I64{1000000} }
 }
 
-// `context.deadline` reads these two words (THostCall.ContextRead, Sema
-// Expressions/Places.jet sema_expression_context_read).
+// `context.deadline` exposes absolute wall milliseconds, not the clock
+// used by the scheduler. The projection is shared by inheriting tasks.
 #Export(c) jet_ctx_deadline_present: fn() -> Bool {
     sync_load(wrapping(context_current() + CONTEXT_DEADLINE_PRESENT)) != I64{0}
 }
 
+deadline_target_ns: fn() -> I64 {
+    sync_load(wrapping(context_current() + CONTEXT_DEADLINE_NS))
+}
+
 #Export(c) jet_ctx_deadline_ms: fn() -> I64 {
-    sync_load(wrapping(context_current() + CONTEXT_DEADLINE_MS))
+    if !jet_ctx_deadline_present() { return I64{0} }
+    deadline_to_wall_ms(deadline_target_ns())
+}
+
+deadline_to_wall_ms: fn(target_ns: I64) -> I64 {
+    jet_i64_saturating_add(deadline_wall_origin_ms(), target_ns /% I64{1000000})
+}
+
+// Convert an absolute wall bound only at entry. Negative targets name
+// instants before the monotonic epoch and are already expired.
+deadline_from_wall_ms: fn(deadline_ms: I64) -> I64 {
+    delta: deadline_until(deadline_ms, deadline_wall_origin_ms())
+    if (delta < I64{-9223372036854}) { return I64{-9223372036854775808} }
+    if (delta > I64{9223372036854}) { return I64{9223372036854775807} }
+    delta * I64{1000000}
 }
 
 deadline_save: fn(save: I64) {
     record: context_current()
     sync_store(save, sync_load(wrapping(record + CONTEXT_DEADLINE_PRESENT)))
-    sync_store(wrapping(save + I64{8}), sync_load(wrapping(record + CONTEXT_DEADLINE_MS)))
+    sync_store(wrapping(save + I64{8}), sync_load(wrapping(record + CONTEXT_DEADLINE_NS)))
 }
 
-// A route's own bound (NetRoutes.jet net_route_deadline_push,
-// SharedTransactions.jet): `deadline_ms` is in force until
-// jet_ctx_pop_deadline. It keeps the owner token in force when it names the
-// same instant, so a `#Deadline` block still owns its expiry inside the
-// route; any other instant is the route's, owned by no block.
+// A route's explicit absolute bound may replace the one in force. Passing
+// back the installed wall value keeps its precise target and owner.
 #Export(c) jet_ctx_push_deadline: fn(deadline_ms: I64, save: I64) {
     deadline_save(save)
+    if jet_ctx_deadline_present() && jet_ctx_deadline_ms() == deadline_ms {
+        return
+    }
+    deadline_install(deadline_from_wall_ms(deadline_ms), I64{1})
+}
+
+deadline_install: fn(target_ns: I64, owner: I64) {
     record: context_current()
-    present: sync_load(wrapping(record + CONTEXT_DEADLINE_PRESENT))
-    kept: present != I64{0} && sync_load(wrapping(record + CONTEXT_DEADLINE_MS)) == deadline_ms
-    sync_store(wrapping(record + CONTEXT_DEADLINE_PRESENT), if kept { present } else { I64{1} })
-    sync_store(wrapping(record + CONTEXT_DEADLINE_MS), deadline_ms)
+    sync_store(wrapping(record + CONTEXT_DEADLINE_PRESENT), owner)
+    sync_store(wrapping(record + CONTEXT_DEADLINE_NS), target_ns)
     scheduler_deadline_attend()
+}
+
+// Keep the signed distance, including the order of already expired targets.
+deadline_rebase: fn(target: I64, old_now: I64, new_now: I64) -> I64 {
+    jet_i64_saturating_add(target, deadline_until(new_now, old_now))
+}
+
+// scheduler_deadline_reported clears both the wheel node and attention bit.
+deadline_watch_active: fn(control: I64) -> Bool {
+    control != I64{0} && (sync_load(wrapping(control + I64{216})) != I64{0} || (sync_load(wrapping(control + I64{24})) & SCHEDULER_ATTEND_DEADLINE) != I64{0})
+}
+
+// Move the watch between host timers and controlled-clock polls without
+// reviving a reported timeout. An unbounded future target may have no node.
+deadline_retarget: fn(target: I64, previous_ns: I64) {
+    expired: deadline_target_ns() <= previous_ns
+    sync_store(wrapping(context_current() + CONTEXT_DEADLINE_NS), target)
+    control: scheduler_control_current()
+    if (control == I64{0} || (expired && !deadline_watch_active(control))) { return }
+    scheduler_deadline_leave()
+    scheduler_deadline_attend()
+}
+
+deadline_clock_depart: fn() -> I64 {
+    if jet_ctx_deadline_present() { deadline_now_ns() } else { I64{0} }
+}
+
+deadline_clock_arrive: fn(previous: I64) {
+    if jet_ctx_deadline_present() {
+        deadline_retarget(deadline_rebase(deadline_target_ns(), previous, deadline_now_ns()), previous)
+    }
 }
 
 // A restored deadline is watched again (Scheduler.jet
@@ -71,8 +125,12 @@ deadline_save: fn(save: I64) {
 // token. With none restored, the watch ends. Reads the slot's first 16B.
 #Export(c) jet_ctx_pop_deadline: fn(save: I64) {
     record: context_current()
+    // A transparent frame must not undo a clock translation of its owner
+    // or re-arm a reported timeout. Only routes can reuse 1 for a new bound.
+    owner: sync_load(save)
+    if (owner == sync_load(wrapping(record + CONTEXT_DEADLINE_PRESENT)) && (owner != I64{1} || sync_load(wrapping(save + I64{8})) == deadline_target_ns())) { return }
     sync_store(wrapping(record + CONTEXT_DEADLINE_PRESENT), sync_load(save))
-    sync_store(wrapping(record + CONTEXT_DEADLINE_MS), sync_load(wrapping(save + I64{8})))
+    sync_store(wrapping(record + CONTEXT_DEADLINE_NS), sync_load(wrapping(save + I64{8})))
     if (sync_load(save) != I64{0}) { scheduler_deadline_attend() } else {
         scheduler_deadline_leave()
     }
@@ -82,38 +140,130 @@ deadline_save: fn(save: I64) {
 // one in force (or none is), under a fresh owner token; an equal or later
 // one leaves the deadline and its token alone.
 #Export(c) jet_ctx_set_deadline_min: fn(deadline_ms: I64) {
-    if !jet_ctx_deadline_present() || deadline_ms < jet_ctx_deadline_ms() {
-        sync_store(wrapping(context_current() + CONTEXT_DEADLINE_PRESENT), deadline_token_fresh())
-        sync_store(wrapping(context_current() + CONTEXT_DEADLINE_MS), deadline_ms)
-        scheduler_deadline_attend()
-    }
+    if jet_ctx_deadline_present() && deadline_ms == jet_ctx_deadline_ms() { return }
+    deadline_set_min_ns(deadline_from_wall_ms(deadline_ms))
 }
 
-// The deadline now plus `nanos`' whole milliseconds, if earlier than the
-// installed one; a negative delay counts as none.
-deadline_after_ns: fn(nanos: I64) {
-    millis: if (nanos <= I64{0}) { I64{0} } else { nanos /% I64{1000000} }
-    now: jet_std_time_now()
-    jet_ctx_set_deadline_min(if (now > I64{9223372036854775807} - millis) { I64{9223372036854775807} } else { now + millis })
+deadline_set_min_ns: fn(target_ns: I64) {
+    if !jet_ctx_deadline_present() || target_ns < deadline_target_ns() {
+        deadline_install(target_ns, deadline_token_fresh())
+    }
 }
 
 // `#Deadline(limit) { … }` with a `Duration`: the deadline in force for the
 // body is the earlier of the enclosing one, saved in the block's 24B slot
-// for jet_ctx_pop_deadline, and now plus the limit's whole milliseconds.
+// for jet_ctx_pop_deadline, and now plus the nonnegative limit.
 #Export(c) jet_ctx_push_deadline_after_ns: fn(nanos: I64, save: I64) {
     deadline_save(save)
-    deadline_after_ns(nanos)
+    now: deadline_now_ns()
+    deadline_set_min_ns(if (nanos <= I64{0}) { now } else { jet_i64_saturating_add(now, nanos) })
     deadline_frame_own(save)
 }
 
-// `#Deadline(limit) { … }` with an `Instant`: as above, the limit being the
-// time left until that monotonic nanosecond (none once it has passed).
-#Export(c) jet_ctx_push_deadline_at_ns: fn(instant_ns: I64, save: I64) {
-    now: deadline_monotonic_ns(save)
+// A clock outcome reserved for the deadline boundary. replay_take checks
+// only the family, so first check this task's next event without moving the
+// cursor. An ordinary clock sample must remain the program's own input.
+deadline_sample_pending: fn(id: I64, kind: I64) -> Bool {
+    ^turn: sync_load(replay_root)
+    count: replay_count()
+    loop turn < count {
+        event_value: replay_event(turn)
+        if (sync_load(event_value) == id) { return sync_load(wrapping(event_value + I64{8})) == kind }
+        turn += I64{1}
+    }
+    false
+}
+
+// An Instant names the process epoch that produced it. At this deterministic
+// boundary record/replay one monotonic sample, never one per poll or wake.
+// Return the borrowed replay sample or zero for a native target.
+deadline_instant_sample: fn() -> I64 {
+    if (replay_mode != REPLAY_RECORD && replay_mode != REPLAY_REPLAY) { return I64{0} }
+    if (world_current() != I64{0} || rt_time_monotonic_provider_get() != I64{0}) { return I64{0} }
+    id: replay_task(scheduler_control_current())
+    kind: REPLAY_CLOCK + I64{2}
+    if (id == I64{0} || (replay_mode == REPLAY_REPLAY && !deadline_sample_pending(id, kind))) { return I64{0} }
+    words: time_host_monotonic_sample()
+    replay_words(kind, words)
+    if (replay_mode == REPLAY_REPLAY) { words } else { I64{0} }
+}
+
+// Negative tokens index the recorded Instants of strictly tightening replay
+// frames. Like the log, entries live across task migration and parent pop:
+// a child can still carry the token. At most one word per tagged event.
+deadline_replay_owner: fn(instant: I64) -> I64 {
+    if (deadline_tokens == I64{0}) { return I64{1} }
+    mutex: wrapping(deadline_tokens + I64{24})
+    values: wrapping(deadline_tokens + I64{32})
+    sync_mutex_lock(mutex)
+    scheduler_words_push(values, instant)
+    owner: I64{0} - sync_load(values)
+    sync_mutex_unlock(mutex)
+    owner
+}
+
+deadline_replay_instant: fn(owner: I64) -> I64 {
+    mutex: wrapping(deadline_tokens + I64{24})
+    sync_mutex_lock(mutex)
+    data_value: sync_load(wrapping(deadline_tokens + I64{48}))
+    instant: sync_load(wrapping(data_value + (I64{-1} - owner) * I64{8}))
+    sync_mutex_unlock(mutex)
+    instant
+}
+
+deadline_push_replay_instant: fn(instant: I64, sample: I64, now: I64, save: I64) {
+    // Use this event's anchor for both Instants. A recording that advanced
+    // faster may shorten the outer budget, but never extend it or let an
+    // equal inner Instant catch its expiry. Save the updated outer target.
+    owner: sync_load(wrapping(context_current() + CONTEXT_DEADLINE_PRESENT))
+    if (owner < I64{0}) {
+        outer: deadline_rebase(deadline_replay_instant(owner), sample, now)
+        if (outer < deadline_target_ns()) { deadline_retarget(outer, now) }
+    }
     deadline_save(save)
-    remaining: if (now > I64{0} && instant_ns < I64{-9223372036854775808} + now) { I64{-9223372036854775808} } else if (now < I64{0} && instant_ns > I64{9223372036854775807} + now) { I64{9223372036854775807} } else { instant_ns - now }
-    deadline_after_ns(remaining)
+    target: deadline_rebase(instant, sample, now)
+    if (owner == I64{0} || target < deadline_target_ns()) {
+        deadline_install(target, deadline_replay_owner(instant))
+    }
     deadline_frame_own(save)
+}
+
+#Export(c) jet_ctx_push_deadline_at_ns: fn(instant_ns: I64, save: I64) {
+    words: deadline_instant_sample()
+    if (words != I64{0}) {
+        // Read the recorded words before the local clock reuses the scratch.
+        sample: time_host_sample_i64(words)
+        deadline_push_replay_instant(instant_ns, sample, time_host_monotonic_i64(), save)
+        return
+    }
+    deadline_save(save)
+    deadline_set_min_ns(instant_ns)
+    deadline_frame_own(save)
+}
+
+#Test("each replay deadline uses its own anchor without stealing an equal Instant") {
+    outer: jet_rt_alloc(I64{48}, I64{8})
+    inner: wrapping(outer + I64{24})
+    // The recording advances two seconds while replay advances only 100ms.
+    target: I64{2900000000}
+    deadline_push_replay_instant(target, I64{1000000000}, I64{100000000}, outer)
+    first: deadline_target_ns()
+    deadline_push_replay_instant(target, I64{3000000000}, I64{200000000}, inner)
+    equal_owner: sync_load(wrapping(inner + I64{16}))
+    expired: deadline_target_ns()
+    jet_ctx_pop_deadline(inner)
+    restored: deadline_target_ns()
+    jet_ctx_pop_deadline(outer)
+    deadline_push_replay_instant(target, I64{3000000000}, I64{200000000}, outer)
+    separate: deadline_target_ns()
+    deadline_push_replay_instant(target - I64{1}, I64{3000000000}, I64{200000000}, inner)
+    earlier_owner: sync_load(wrapping(inner + I64{16}))
+    jet_ctx_pop_deadline(inner)
+    jet_ctx_pop_deadline(outer)
+    jet_rt_free(outer, I64{48}, I64{8})
+    assert(first == I64{2000000000})
+    assert(expired == I64{100000000} && restored == expired && separate == expired)
+    assert(equal_owner == I64{0} && earlier_owner != I64{0})
 }
 
 // The token a `#Deadline` block owns (@16 of its slot): the one its push
@@ -150,20 +300,29 @@ deadline_owned_stop: fn(control: I64, own: I64, take: Bool) -> Bool {
     deadline_owned_stop(scheduler_control_current(), sync_load(wrapping(save + I64{16})), false)
 }
 
-// A `#Deadline` block's boundary, after its body's drops and before
-// jet_ctx_pop_deadline: takes this block's own expiry, pending from a caught
-// stop edge or from a wait the body ended on, and answers whether it timed
-// out. Any other stop stays pending for the enclosing code.
+// A `#Deadline` block's boundary, after its body's drops and the pop of
+// the saved pair: the token at +16 still identifies this block's expiry,
+// pending from a caught stop edge or a wait. Take only that stop, leaving
+// the restored enclosing watch and every other stop alone.
 #Export(c) jet_ctx_deadline_catch: fn(save: I64) -> Bool {
     deadline_owned_stop(scheduler_control_current(), sync_load(wrapping(save + I64{16})), true)
 }
 
 // The clock an `Instant` counts on (Core civil_monotonic_ns): a controlled
-// provider, then the world clock, then the host. scratch lends one writable
-// word.
+// provider, then the World, a test schedule's virtual epoch, or the host.
+// Scratch lends two writable words. Internal polls consume no replay events.
 deadline_monotonic_ns: fn(scratch: I64) -> I64 {
     if controlled_monotonic_ns(scratch) || world_monotonic_ns(scratch) { return sync_load(scratch) }
+    if (replay_mode == REPLAY_SCHEDULE && schedule_state != I64{0}) {
+        schedule_virtual_clock(scratch)
+        return time_host_sample_i64(scratch)
+    }
     time_host_monotonic_i64()
+}
+
+// A fixed wall override changes the projection, not elapsed time.
+deadline_now_ns: fn() -> I64 {
+    deadline_monotonic_ns(wrapping(thread_base() + I64{232}))
 }
 
 // No whitespace trimming; one leading '+' is accepted, and signed parsing also
@@ -238,14 +397,31 @@ deadline_time_fixed: fn() -> Bool {
     sync_load(wrapping(root + I64{40})) != I64{0}
 }
 
-jet_std_time_now: fn() -> I64 {
+// A cleanup constructs an absolute bound from this reading. Use the same
+// projection in both directions so a host wall adjustment cannot change
+// the length of that budget.
+jet_std_time_now: fn() -> I64 { deadline_to_wall_ms(deadline_now_ns()) }
+
+// Anchor the public projection once, not at every read (including reads
+// from another task). A World supplies its own wall origin; the schedule's
+// virtual wall and monotonic clocks start together.
+deadline_wall_origin_ms: fn() -> I64 {
     world: world_current()
-    if (world != I64{0}) { return world_now(world) }
+    if (world != I64{0}) { return sync_load(wrapping(world + I64{32})) }
+    if (replay_mode == REPLAY_SCHEDULE && schedule_state != I64{0}) { return I64{0} }
     if deadline_time_fixed() { return sync_load(wrapping(time_host_root + I64{48})) }
-    deadline_wall_now_ms()
+    if (deadline_tokens == I64{0}) { return deadline_until(deadline_wall_now_ms(), time_host_monotonic_i64() /% I64{1000000}) }
+    once: wrapping(deadline_tokens + I64{8})
+    origin: wrapping(deadline_tokens + I64{16})
+    if sync_once_enter(once) {
+        now: time_host_monotonic_i64()
+        sync_store(origin, deadline_until(deadline_wall_now_ns(), now) /% I64{1000000})
+        sync_once_complete(once)
+    }
+    sync_load(origin)
 }
 
-// `deadline` minus `now` in milliseconds, saturated.
+// `deadline` minus `now` in the same units, saturated.
 deadline_until: fn(deadline: I64, now: I64) -> I64 {
     if (now > I64{0} && deadline < I64{-9223372036854775808} + now) {
         return I64{-9223372036854775808}
@@ -256,29 +432,17 @@ deadline_until: fn(deadline: I64, now: I64) -> I64 {
     deadline - now
 }
 
+// Only millisecond consumers round, and only up: a positive fraction
+// must never deliver a stop before the nanosecond target.
 jet_deadline_remaining_ms: fn() -> I64 {
     if !jet_ctx_deadline_present() { return I64{9223372036854775807} }
-    deadline_until(jet_ctx_deadline_ms(), jet_std_time_now())
+    remaining: deadline_remaining_ns(deadline_target_ns())
+    if (remaining == I64{0}) { I64{0} } else { I64{1} + (remaining - I64{1}) /% I64{1000000} }
 }
 
-// The time left until the wall-millisecond `deadline_ms` in nanoseconds, on
-// the clock jet_std_time_now reads: 0 once it has passed there, and the
-// largest I64 for one that never passes. A world's clock counts whole
-// milliseconds. A fixed replay or epoch time never moves, so a deadline it
-// has not reached never passes. The host's wall clock counts to the
-// nanosecond, so a watch for the time left (Scheduler.jet
-// scheduler_deadline_watch) ends at the millisecond tick at which
-// jet_deadline_remaining_ms reaches 0, not before it.
-deadline_remaining_ns: fn(deadline_ms: I64) -> I64 {
-    world: world_current()
-    if (world != I64{0}) { return deadline_ms_to_ns(deadline_until(deadline_ms, world_now(world))) }
-    if deadline_time_fixed() {
-        return if (deadline_until(deadline_ms, sync_load(wrapping(time_host_root + I64{48}))) <= I64{0}) { I64{0} } else { I64{9223372036854775807} }
-    }
-    if (deadline_ms > I64{9223372036854}) { return I64{9223372036854775807} }
-    if (deadline_ms <= I64{0}) { return I64{0} }
-    remaining: deadline_ms * I64{1000000} - deadline_wall_now_ns()
-    if remaining <= (I64{0}) { I64{0} } else { remaining }
+deadline_remaining_ns: fn(target_ns: I64) -> I64 {
+    remaining: deadline_until(target_ns, deadline_now_ns())
+    if (remaining <= I64{0}) { I64{0} } else { remaining }
 }
 
 scheduler_deadline_message: fn(wait_kind: I64) -> I64 {
@@ -302,12 +466,10 @@ scheduler_deliver_deadline: fn(wait_kind: I64) {
 }
 
 // The time a wait the ambient deadline bounds may still take, in
-// nanoseconds: -1 when no deadline bounds it (none in force, a shield, or a
-// World's virtual clock), 0 once it has passed, the largest I64 for one that
-// never passes.
+// nanoseconds: -1 when no deadline bounds it, 0 once it has passed.
 deadline_wait_budget_ns: fn() -> I64 {
-    if (scheduler_shielded() || scheduler_virtual_wait() || !jet_ctx_deadline_present()) { return I64{-1} }
-    deadline_remaining_ns(jet_ctx_deadline_ms())
+    if (scheduler_shielded() || !jet_ctx_deadline_present()) { return I64{-1} }
+    deadline_remaining_ns(deadline_target_ns())
 }
 
 scheduler_deadline_check: fn(wait_kind: I64) -> I64 {

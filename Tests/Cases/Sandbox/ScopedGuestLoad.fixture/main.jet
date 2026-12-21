@@ -1,0 +1,49 @@
+use {
+    files: core.files
+    plugin: core.plugin
+}
+
+Analyzer: trait {
+    analyze: fn(self, value: Int) -> Int,
+}
+
+// A malformed artifact cannot supply a literal interface. Ask for a typed
+// run-time contract and distinguish a guest format error from policy denial.
+probe: fn(path: String, policy: Authority, denied: Bool) {
+    guest: plugin.load<Analyzer>(path, policy)
+    if guest.analyze(41) == {
+        .Ok(_) -> panic("unexpected guest admission: {path}")
+        .Err(error) -> if error == {
+            .Guest(fault) -> {
+                assert(!denied && fault.export == "load" && fault.frames.len() == 0)
+                assert(fault.message.contains("magic header not detected"), fault.message)
+                print("plugin:malformed-rejected")
+            }
+            .Denied(fault) -> {
+                assert(denied && fault.export == "load" && fault.frames.len() == 0)
+                assert(fault.message.contains("outside the granted FS.Read roots"), fault.message)
+                print("plugin:out-of-root-rejected")
+            }
+            .Budget(_, _) | .Defect(_) -> panic("unexpected host failure")
+        }
+    }
+    close(guest)
+}
+
+run: fn() {
+    policy: Authority.from_rights([`FS.Read("granted")`])
+    scope: files.scope(policy)
+    inside: scope.read("allowed.txt") !! panic("host scoped read: {err}")
+    print("host:inside={inside.trim()}")
+    if scope.read("../outside.txt") == {
+        .Ok(_) -> panic("sibling read escaped the grant")
+        .Err(error) -> if error == .PermissionDenied(_) { print("host:outside-denied") } else { panic("{error}") }
+    }
+    probe("granted/hostile.wasm", policy, false)
+    probe("outside.wasm", policy, true)
+    path: "granted/good.wasm"
+    guest: plugin.load<Analyzer>(path, policy)
+    answer: guest.analyze(41) !! panic("valid guest failed after denied loads")
+    close(guest)
+    print("plugin:recovered={answer}")
+}

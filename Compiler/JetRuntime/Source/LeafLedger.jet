@@ -108,12 +108,11 @@ leaf_ledger_map_slot: fn(table: I64, index: I64) -> I64 {
 // Pure transition: record an open descriptor (`owned`: true for runtime-owned
 // handles, false for foreign/raw descriptors). Returns LEAF_VERDICT_OK.
 leaf_ledger_model_open: fn(table: I64, fd: I64, owned: Bool) -> I64 {
-    if (table == I64{0} || fd < I64{0}) { return LEAF_VERDICT_OK }
+    if (table == I64{0} || fd < I64{0} || fd > I64{2147483647}) { return LEAF_VERDICT_R0808 }
     slot: leaf_ledger_fd_state(table, fd, true)
     prev: sync_load(slot)
-    if (prev == LEAF_FD_OWNED) {
-        sync_store(wrapping(table + I64{16}), wrapping(sync_load(wrapping(table + I64{16})) - I64{1}))
-    }
+    // Adoption may upgrade a borrowed descriptor. Never erase an owner.
+    if (prev == LEAF_FD_OWNED) { return LEAF_VERDICT_R0810 }
     state: if owned { LEAF_FD_OWNED } else { LEAF_FD_FOREIGN }
     sync_store(slot, state)
     if owned {
@@ -123,13 +122,13 @@ leaf_ledger_model_open: fn(table: I64, fd: I64, owned: Bool) -> I64 {
 }
 
 // Pure transition: check a descriptor use (read/write/stat/ioctl).
-// Returns LEAF_VERDICT_R0808 when `fd` was previously closed.
+// Neither never-registered nor retired numbers are live descriptors.
 leaf_ledger_model_use: fn(table: I64, fd: I64) -> I64 {
-    if (table == I64{0} || fd < I64{0}) { return LEAF_VERDICT_OK }
+    if (table == I64{0} || fd < I64{0} || fd > I64{2147483647}) { return LEAF_VERDICT_R0808 }
     slot: leaf_ledger_fd_state(table, fd, false)
-    if (slot == I64{0}) { return LEAF_VERDICT_OK }
+    if (slot == I64{0}) { return LEAF_VERDICT_R0808 }
     state: sync_load(slot)
-    if (state == LEAF_FD_CLOSED) { return LEAF_VERDICT_R0808 }
+    if (state != LEAF_FD_OWNED && state != LEAF_FD_FOREIGN) { return LEAF_VERDICT_R0808 }
     LEAF_VERDICT_OK
 }
 
@@ -138,10 +137,9 @@ leaf_ledger_model_use: fn(table: I64, fd: I64) -> I64 {
 // Returns LEAF_VERDICT_R0809 on double close, LEAF_VERDICT_R0810 on raw close
 // of an owned fd, else LEAF_VERDICT_OK.
 leaf_ledger_model_close: fn(table: I64, fd: I64, raw_close: Bool) -> I64 {
-    if (table == I64{0} || fd < I64{0}) { return LEAF_VERDICT_OK }
-    slot: leaf_ledger_fd_state(table, fd, true)
+    if (leaf_ledger_model_use(table, fd) != LEAF_VERDICT_OK) { return LEAF_VERDICT_R0809 }
+    slot: leaf_ledger_fd_state(table, fd, false)
     state: sync_load(slot)
-    if (state == LEAF_FD_CLOSED) { return LEAF_VERDICT_R0809 }
     if (raw_close && state == LEAF_FD_OWNED) { return LEAF_VERDICT_R0810 }
     if (state == LEAF_FD_OWNED) {
         sync_store(wrapping(table + I64{16}), wrapping(sync_load(wrapping(table + I64{16})) - I64{1}))
@@ -152,23 +150,34 @@ leaf_ledger_model_close: fn(table: I64, fd: I64, raw_close: Bool) -> I64 {
 
 // Pure transition: record a mapping `[base, base + length)`.
 leaf_ledger_model_map: fn(table: I64, base: I64, length: I64, owned: Bool) -> I64 {
-    if (table == I64{0} || base == I64{0} || length <= I64{0}) { return LEAF_VERDICT_OK }
+    if (table == I64{0} || base <= I64{0} || length <= I64{0} || length > I64{9223372036854775807} - base) {
+        return LEAF_VERDICT_R0812
+    }
+    // A hole in an earlier page must not hide a later overlapping extent.
+    ^free_slot: I64{0}
+    ^last: table
     ^page: table
     loop page != I64{0} {
         ^i: I64{0}
         loop i < LEAF_LEDGER_MAX_MAPS {
             entry: leaf_ledger_map_slot(page, i)
             if (sync_load(wrapping(entry + I64{16})) == LEAF_MAP_FREE) {
-                sync_store(entry, base)
-                sync_store(wrapping(entry + I64{8}), length)
-                sync_store(wrapping(entry + I64{16}), if owned { LEAF_MAP_OWNED } else { LEAF_MAP_FOREIGN })
-                return LEAF_VERDICT_OK
+                if (free_slot == I64{0}) { free_slot = entry }
+            } else {
+                start: sync_load(entry)
+                if (start < base + length && base < start + sync_load(wrapping(entry + I64{8}))) {
+                    return LEAF_VERDICT_R0812
+                }
             }
             i += I64{1}
         }
-        following: sync_load(wrapping(page + I64{24}))
-        page = if (following != I64{0}) { following } else { leaf_ledger_extend(page, I64{-1}) }
+        last = page
+        page = sync_load(wrapping(page + I64{24}))
     }
+    if (free_slot == I64{0}) { free_slot = leaf_ledger_map_slot(leaf_ledger_extend(last, I64{-1}), I64{0}) }
+    sync_store(free_slot, base)
+    sync_store(wrapping(free_slot + I64{8}), length)
+    sync_store(wrapping(free_slot + I64{16}), if owned { LEAF_MAP_OWNED } else { LEAF_MAP_FOREIGN })
     LEAF_VERDICT_OK
 }
 
@@ -176,17 +185,28 @@ leaf_ledger_model_map: fn(table: I64, base: I64, length: I64, owned: Bool) -> I6
 // inside the mapping starting at `base`. Returns LEAF_VERDICT_R0811 when out
 // of bounds or overflowing.
 leaf_ledger_model_shared_write: fn(table: I64, base: I64, offset: I64, length: I64) -> I64 {
-    if (table == I64{0}) { return LEAF_VERDICT_OK }
-    if (offset < I64{0} || length < I64{0}) { return LEAF_VERDICT_R0811 }
+    leaf_ledger_span(table, base, offset, length, false)
+}
+
+// A VM operation can start on an interior page; a shared-write handle
+// must name the original base. Never form an untrusted end address.
+leaf_ledger_span: fn(table: I64, base: I64, offset: I64, length: I64, interior: Bool) -> I64 {
+    if (table == I64{0} || offset < I64{0} || length < I64{0}) { return LEAF_VERDICT_R0811 }
     ^page: table
     loop page != I64{0} {
         ^i: I64{0}
         loop i < LEAF_LEDGER_MAX_MAPS {
             entry: leaf_ledger_map_slot(page, i)
             owner: sync_load(wrapping(entry + I64{16}))
-            if (owner != LEAF_MAP_FREE && sync_load(entry) == base) {
-                mapped_len: sync_load(wrapping(entry + I64{8}))
-                if (offset > mapped_len || length > wrapping(mapped_len - offset)) {
+            start: sync_load(entry)
+            if (owner == LEAF_MAP_OWNED && base >= start && (interior || base == start)) {
+                size: sync_load(wrapping(entry + I64{8}))
+                if (base - start >= size) {
+                    i += I64{1}
+                    skip
+                }
+                available: size - (base - start)
+                if (offset > available || length > available - offset) {
                     return LEAF_VERDICT_R0811
                 }
                 return LEAF_VERDICT_OK
@@ -201,6 +221,10 @@ leaf_ledger_model_shared_write: fn(table: I64, base: I64, offset: I64, length: I
 // Pure transition: unmap `[base, base + length)`. Requires an exact match on
 // an owned mapping; returns LEAF_VERDICT_R0812 on partial or foreign unmap.
 leaf_ledger_model_unmap: fn(table: I64, base: I64, length: I64) -> I64 {
+    leaf_ledger_exact_map(table, base, length, true)
+}
+
+leaf_ledger_exact_map: fn(table: I64, base: I64, length: I64, retire: Bool) -> I64 {
     if (table == I64{0} || length <= I64{0}) { return LEAF_VERDICT_R0812 }
     ^page: table
     loop page != I64{0} {
@@ -213,7 +237,7 @@ leaf_ledger_model_unmap: fn(table: I64, base: I64, length: I64) -> I64 {
                 elen: sync_load(wrapping(entry + I64{8}))
                 if (ebase == base && elen == length) {
                     if (owner != LEAF_MAP_OWNED) { return LEAF_VERDICT_R0812 }
-                    sync_store(wrapping(entry + I64{16}), LEAF_MAP_FREE)
+                    if retire { sync_store(wrapping(entry + I64{16}), LEAF_MAP_FREE) }
                     return LEAF_VERDICT_OK
                 }
             }
@@ -299,8 +323,9 @@ leaf_ledger_check_exit: fn() {
     table: leaf_ledger_live
     if (table == I64{0}) { return }
     sync_thread_lock(table)
-    ^_: leaf_ledger_model_open(table, fd, owned != I64{0})
+    verdict: leaf_ledger_model_open(table, fd, owned != I64{0})
     sync_thread_unlock(table)
+    if (verdict != LEAF_VERDICT_OK) { leaf_ledger_stop(verdict) }
 }
 
 #Export(c) jet_rt_leaf_ledger_record_close: fn(fd: I64, raw_close: I64) {
@@ -315,9 +340,9 @@ leaf_ledger_check_exit: fn() {
 #Export(c) jet_rt_leaf_ledger_check_use: fn(fd: I64) {
     table: leaf_ledger_live
     if (table == I64{0}) { return }
-    sync_thread_lock(table)
+    // Published pages are append-only until shutdown. Reads must not take
+    // the ledger lock on signal-handler write paths.
     verdict: leaf_ledger_model_use(table, fd)
-    sync_thread_unlock(table)
     if (verdict != LEAF_VERDICT_OK) { leaf_ledger_stop(verdict) }
 }
 
@@ -325,8 +350,9 @@ leaf_ledger_check_exit: fn() {
     table: leaf_ledger_live
     if (table == I64{0}) { return }
     sync_thread_lock(table)
-    ^_: leaf_ledger_model_map(table, base, length, owned != I64{0})
+    verdict: leaf_ledger_model_map(table, base, length, owned != I64{0})
     sync_thread_unlock(table)
+    if (verdict != LEAF_VERDICT_OK) { leaf_ledger_stop(verdict) }
 }
 
 #Export(c) jet_rt_leaf_ledger_check_shared_write: fn(base: I64, offset: I64, length: I64) {
@@ -345,4 +371,249 @@ leaf_ledger_check_exit: fn() {
     verdict: leaf_ledger_model_unmap(table, base, length)
     sync_thread_unlock(table)
     if (verdict != LEAF_VERDICT_OK) { leaf_ledger_stop(verdict) }
+}
+
+// A descriptor inherited at exec has no acquisition event. Only the
+// never-seen state permits an uncounted F_GETFD probe: a retired number
+// cannot be resurrected by a use. Do not allocate or lock for stdio writes.
+leaf_ledger_state: fn(fd: I64) -> I64 {
+    if (fd < I64{0} || fd > I64{2147483647}) { return LEAF_FD_CLOSED }
+    slot: leaf_ledger_fd_state(leaf_ledger_live, fd, false)
+    if (slot == I64{0}) { return LEAF_FD_NONE }
+    sync_load(slot)
+}
+
+leaf_ledger_inherited: fn(fd: I64) -> Bool {
+    leaf_ledger_state(fd) == LEAF_FD_NONE && host_sys_call_fcntl(HostSysFd{number: fd}, I64{1}, I64{0}, HOST_SYS_RUNTIME) >= I64{0}
+}
+
+leaf_ledger_use: fn(fd: I64) {
+    if !leaf_ledger_inherited(fd) { jet_rt_leaf_ledger_check_use(fd) }
+}
+
+leaf_ledger_directory: fn(fd: I64, path: I64) {
+    // Linux ignores dirfd for an absolute path.
+    if (fd == I64{-100} || (path != I64{0} && host_u8_get(path, I64{0}) == I64{47})) { return }
+    leaf_ledger_use(fd)
+}
+
+// Linux pollfd, pipe and SCM_RIGHTS use 32-bit ints, not native words.
+leaf_ledger_int: fn(p: I64) -> I64 {
+    host_u8_get(p, I64{0}) | (host_u8_get(p, I64{1}) << I64{8}) | (host_u8_get(p, I64{2}) << I64{16}) | (host_u8_get(p, I64{3}) << I64{24})
+}
+
+// Validate Linux x86-64 struct msghdr (56 bytes), its nested iovec array
+// (at most UIO_MAXIOV = 1024 entries), and its ancillary control buffer
+// without signed address or length overflow before entering sendmsg/recvmsg.
+leaf_ledger_msghdr_valid: fn(message: I64) -> Bool {
+    max_addr: I64{9223372036854775807}
+    if (message <= I64{0} || message > max_addr - I64{56}) { return false }
+    name: rt_text_word(message)
+    namelen: leaf_ledger_int(wrapping(message + I64{8}))
+    if (namelen < I64{0} || namelen > I64{2147483647}) { return false }
+    if (namelen > I64{0} && (name <= I64{0} || name > max_addr - namelen)) { return false }
+    iov: rt_text_word(wrapping(message + I64{16}))
+    iovlen: rt_text_word(wrapping(message + I64{24}))
+    if (iovlen < I64{0} || iovlen > I64{1024}) { return false }
+    if (iovlen > I64{0}) {
+        iov_bytes: iovlen * I64{16}
+        if (iov <= I64{0} || iov > max_addr - iov_bytes) { return false }
+        ^total: I64{0}
+        ^i: I64{0}
+        loop i < iovlen {
+            entry: wrapping(iov + i * I64{16})
+            base: rt_text_word(entry)
+            length: rt_text_word(wrapping(entry + I64{8}))
+            if (length < I64{0} || length > max_addr - total) { return false }
+            if (length > I64{0} && (base <= I64{0} || base > max_addr - length)) { return false }
+            total += length
+            i += I64{1}
+        }
+    }
+    control: rt_text_word(wrapping(message + I64{32}))
+    controllen: rt_text_word(wrapping(message + I64{40}))
+    if (controllen < I64{0} || controllen > I64{2147483647}) { return false }
+    if (controllen > I64{0} && (control <= I64{0} || control > max_addr - controllen)) { return false }
+    true
+}
+
+leaf_ledger_rights: fn(message: I64, receive: Bool) {
+    max_addr: I64{9223372036854775807}
+    if (message <= I64{0} || message > max_addr - I64{56}) { return }
+    ^p: rt_text_word(wrapping(message + I64{32}))
+    ^left: rt_text_word(wrapping(message + I64{40}))
+    if (p <= I64{0} || left <= I64{0} || left > I64{2147483647} || p > max_addr - left) { return }
+    loop left >= I64{16} {
+        size: rt_text_word(p)
+        if (size < I64{16} || size > left) { return }
+        if (leaf_ledger_int(wrapping(p + I64{8})) == I64{1} && leaf_ledger_int(wrapping(p + I64{12})) == I64{1}) {
+            ^offset: I64{16}
+            loop offset <= size - I64{4} {
+                fd: leaf_ledger_int(wrapping(p + offset))
+                if receive { jet_rt_leaf_ledger_record_open(fd, I64{0}) } else { leaf_ledger_use(fd) }
+                offset += I64{4}
+            }
+        }
+        step: (size + I64{7}) & I64{-8}
+        if (step > left) { return }
+        p = wrapping(p + step)
+        left -= step
+    }
+}
+
+// close_range commonly ends at UINT_MAX: visit populated pages only.
+// CLOEXEC changes flags, not lifetimes. Reject owner replacement before
+// entry; retire borrowed descriptors only after a successful close.
+leaf_ledger_close_range: fn(first: I64, last: I64, flags: I64, commit: Bool) {
+    if ((flags & I64{4}) != I64{0}) { return }
+    low: first & I64{4294967295}
+    high: last & I64{4294967295}
+    table: leaf_ledger_live
+    sync_thread_lock(table)
+    ^page: table
+    loop page != I64{0} {
+        base: sync_load(wrapping(page + I64{8}))
+        ^i: I64{0}
+        loop base >= I64{0} && i < LEAF_LEDGER_MAX_FDS && base + i <= high {
+            if (base + i >= low) {
+                slot: leaf_ledger_fd_slot(page, i)
+                state: sync_load(slot)
+                if (state == LEAF_FD_OWNED) {
+                    sync_thread_unlock(table)
+                    leaf_ledger_stop(LEAF_VERDICT_R0810)
+                    return
+                }
+                if (commit && state == LEAF_FD_FOREIGN) { sync_store(slot, LEAF_FD_CLOSED) }
+            }
+            i += I64{1}
+        }
+        page = sync_load(wrapping(page + I64{24}))
+    }
+    sync_thread_unlock(table)
+}
+
+// Program leaves only. Pass the first five kernel arguments, zero
+// padded, AFTER any injected failure and before entering the kernel.
+// No ledger lock spans a syscall. Linux releases the fd early in close,
+// even if a later flush reports an error; retire before number reuse.
+leaf_ledger_enter: fn(id: I64, a: I64, b: I64, c: I64, d: I64, e: I64) {
+    table: leaf_ledger_live
+    if (table == I64{0}) { return }
+    if (id == I64{OS_LEAF_INJECT_CLOSE_RANGE}) {
+        leaf_ledger_close_range(a, b, c, false)
+        return
+    }
+    if (id == I64{OS_LEAF_INJECT_CLOSE}) {
+        if leaf_ledger_inherited(a) { jet_rt_leaf_ledger_record_open(a, I64{0}) }
+        jet_rt_leaf_ledger_record_close(a, I64{1})
+        return
+    }
+    if (id == I64{OS_LEAF_INJECT_READ} || id == I64{OS_LEAF_INJECT_WRITE} || id == I64{OS_LEAF_INJECT_FSTAT} ||
+        id == I64{OS_LEAF_INJECT_LSEEK} || id == I64{OS_LEAF_INJECT_PREAD64} || id == I64{OS_LEAF_INJECT_PWRITE64} ||
+        id == I64{OS_LEAF_INJECT_WRITEV} || id == I64{OS_LEAF_INJECT_CONNECT} || id == I64{OS_LEAF_INJECT_SENDTO} ||
+        id == I64{OS_LEAF_INJECT_RECVFROM} || id == I64{OS_LEAF_INJECT_SHUTDOWN} || id == I64{OS_LEAF_INJECT_BIND} ||
+        id == I64{OS_LEAF_INJECT_LISTEN} || id == I64{OS_LEAF_INJECT_GETSOCKNAME} || id == I64{OS_LEAF_INJECT_GETPEERNAME} ||
+        id == I64{OS_LEAF_INJECT_SETSOCKOPT} || id == I64{OS_LEAF_INJECT_GETSOCKOPT} || id == I64{OS_LEAF_INJECT_FLOCK} ||
+        id == I64{OS_LEAF_INJECT_FSYNC} || id == I64{OS_LEAF_INJECT_FDATASYNC} || id == I64{OS_LEAF_INJECT_FTRUNCATE} ||
+        id == I64{OS_LEAF_INJECT_FCHDIR} || id == I64{OS_LEAF_INJECT_FCHMOD} || id == I64{OS_LEAF_INJECT_FCHOWN} ||
+        id == I64{OS_LEAF_INJECT_FSTATFS} || id == I64{OS_LEAF_INJECT_GETDENTS64} || id == I64{OS_LEAF_INJECT_FADVISE64} ||
+        id == I64{OS_LEAF_INJECT_EPOLL_WAIT} || id == I64{OS_LEAF_INJECT_FALLOCATE} || id == I64{OS_LEAF_INJECT_SYNCFS} ||
+        id == I64{OS_LEAF_INJECT_LANDLOCK_ADD_RULE} || id == I64{OS_LEAF_INJECT_LANDLOCK_RESTRICT_SELF} ||
+        id == I64{OS_LEAF_INJECT_FCNTL} || id == I64{OS_LEAF_INJECT_ACCEPT4}) {
+        leaf_ledger_use(a)
+        return
+    }
+    if (id == I64{OS_LEAF_INJECT_IOCTL}) {
+        leaf_ledger_use(a)
+        // FICLONE (0x40049409) passes a source descriptor in argument 3.
+        if (b == I64{1074041865}) { leaf_ledger_use(c) }
+        return
+    }
+    if (id == I64{OS_LEAF_INJECT_RECVMSG}) {
+        leaf_ledger_use(a)
+        if !leaf_ledger_msghdr_valid(b) { leaf_ledger_stop(LEAF_VERDICT_R0811) }
+        return
+    }
+    if (id == I64{OS_LEAF_INJECT_DUP2} || id == I64{OS_LEAF_INJECT_DUP3}) {
+        leaf_ledger_use(a)
+        if (a != b && leaf_ledger_state(b) == LEAF_FD_OWNED) { leaf_ledger_stop(LEAF_VERDICT_R0810) }
+    } else if (id == I64{OS_LEAF_INJECT_SENDFILE}) {
+        leaf_ledger_use(a)
+        leaf_ledger_use(b)
+    } else if (id == I64{OS_LEAF_INJECT_EPOLL_CTL} || id == I64{OS_LEAF_INJECT_COPY_FILE_RANGE}) {
+        leaf_ledger_use(a)
+        leaf_ledger_use(c)
+    } else if (id == I64{OS_LEAF_INJECT_SENDMSG}) {
+        leaf_ledger_use(a)
+        if !leaf_ledger_msghdr_valid(b) {
+            leaf_ledger_stop(LEAF_VERDICT_R0811)
+            return
+        }
+        leaf_ledger_rights(b, false)
+    } else if (id == I64{OS_LEAF_INJECT_OPENAT} || id == I64{OS_LEAF_INJECT_OPENAT2} || id == I64{OS_LEAF_INJECT_MKDIRAT} ||
+               id == I64{OS_LEAF_INJECT_NEWFSTATAT} || id == I64{OS_LEAF_INJECT_UNLINKAT} || id == I64{OS_LEAF_INJECT_READLINKAT} ||
+               id == I64{OS_LEAF_INJECT_FCHMODAT} || id == I64{OS_LEAF_INJECT_FACCESSAT} || id == I64{OS_LEAF_INJECT_UTIMENSAT} ||
+               id == I64{OS_LEAF_INJECT_STATX} || id == I64{OS_LEAF_INJECT_FACCESSAT2}) {
+        leaf_ledger_directory(a, b)
+    } else if (id == I64{OS_LEAF_INJECT_RENAMEAT} || id == I64{OS_LEAF_INJECT_RENAMEAT2} || id == I64{OS_LEAF_INJECT_LINKAT}) {
+        leaf_ledger_directory(a, b)
+        leaf_ledger_directory(c, d)
+    } else if (id == I64{OS_LEAF_INJECT_SYMLINKAT}) {
+        leaf_ledger_directory(b, c)
+    } else if (id == I64{OS_LEAF_INJECT_POLL} || id == I64{OS_LEAF_INJECT_PPOLL}) {
+        ^i: I64{0}
+        loop a != I64{0} && i < b && b <= I64{2147483647} {
+            fd: leaf_ledger_int(wrapping(a + i * I64{8}))
+            if (fd <= I64{2147483647}) { leaf_ledger_use(fd) }
+            i += I64{1}
+        }
+    } else if (id == I64{OS_LEAF_INJECT_MMAP}) {
+        if ((d & I64{32}) == I64{0}) { leaf_ledger_use(e) }
+        // MAP_FIXED could silently destroy another owner's mapping.
+        if ((d & I64{16}) != I64{0}) { leaf_ledger_stop(LEAF_VERDICT_R0812) }
+    } else if (id == I64{OS_LEAF_INJECT_MPROTECT} || id == I64{OS_LEAF_INJECT_MSYNC} ||
+               id == I64{OS_LEAF_INJECT_MADVISE} || id == I64{OS_LEAF_INJECT_MLOCK}) {
+        sync_thread_lock(table)
+        verdict: leaf_ledger_span(table, a, I64{0}, b, true)
+        sync_thread_unlock(table)
+        if (verdict != LEAF_VERDICT_OK) { leaf_ledger_stop(verdict) }
+    } else if (id == I64{OS_LEAF_INJECT_MUNMAP} || id == I64{OS_LEAF_INJECT_MREMAP}) {
+        sync_thread_lock(table)
+        verdict: leaf_ledger_exact_map(table, a, b, false)
+        sync_thread_unlock(table)
+        if (verdict != LEAF_VERDICT_OK) { leaf_ledger_stop(verdict) }
+    } else if (id == I64{OS_LEAF_INJECT_PERF_EVENT_OPEN} && d >= I64{0}) {
+        leaf_ledger_use(d)
+    } else if (id == I64{OS_LEAF_INJECT_SIGNALFD4} && a >= I64{0}) {
+        leaf_ledger_use(a)
+    }
+}
+
+// Only successful acquisitions publish new lifetimes. In particular,
+// never inspect output buffers after an injected or real negative errno.
+leaf_ledger_leave: fn(id: I64, a: I64, b: I64, c: I64, d: I64, result: I64) {
+    if (leaf_ledger_live == I64{0} || result < I64{0}) { return }
+    if (id == I64{OS_LEAF_INJECT_OPEN} || id == I64{OS_LEAF_INJECT_OPENAT} || id == I64{OS_LEAF_INJECT_OPENAT2} ||
+        id == I64{OS_LEAF_INJECT_SOCKET} || id == I64{OS_LEAF_INJECT_ACCEPT4} || id == I64{OS_LEAF_INJECT_EPOLL_CREATE1} ||
+        id == I64{OS_LEAF_INJECT_PERF_EVENT_OPEN} || id == I64{OS_LEAF_INJECT_MEMFD_CREATE} || id == I64{OS_LEAF_INJECT_PIDFD_OPEN} ||
+        (id == I64{OS_LEAF_INJECT_LANDLOCK_CREATE_RULESET} && c == I64{0}) ||
+        (id == I64{OS_LEAF_INJECT_SIGNALFD4} && a == I64{-1}) ||
+        (id == I64{OS_LEAF_INJECT_FCNTL} && (b == I64{0} || b == I64{1030})) ||
+        (id == I64{OS_LEAF_INJECT_IOCTL} && b == I64{21569}) ||
+        ((id == I64{OS_LEAF_INJECT_DUP2} || id == I64{OS_LEAF_INJECT_DUP3}) && a != b)) {
+        jet_rt_leaf_ledger_record_open(result, I64{0})
+    } else if (id == I64{OS_LEAF_INJECT_CLOSE_RANGE}) {
+        leaf_ledger_close_range(a, b, c, true)
+    } else if (id == I64{OS_LEAF_INJECT_PIPE} || id == I64{OS_LEAF_INJECT_PIPE2} || id == I64{OS_LEAF_INJECT_SOCKETPAIR}) {
+        pair: if (id == I64{OS_LEAF_INJECT_SOCKETPAIR}) { d } else { a }
+        jet_rt_leaf_ledger_record_open(leaf_ledger_int(pair), I64{0})
+        jet_rt_leaf_ledger_record_open(leaf_ledger_int(wrapping(pair + I64{4})), I64{0})
+    } else if (id == I64{OS_LEAF_INJECT_RECVMSG}) {
+        leaf_ledger_rights(b, true)
+    } else if (id == I64{OS_LEAF_INJECT_MMAP}) {
+        jet_rt_leaf_ledger_record_map(result, b, I64{1})
+    } else if (id == I64{OS_LEAF_INJECT_MUNMAP} || id == I64{OS_LEAF_INJECT_MREMAP}) {
+        jet_rt_leaf_ledger_check_unmap(a, b)
+        if (id == I64{OS_LEAF_INJECT_MREMAP}) { jet_rt_leaf_ledger_record_map(result, c, I64{1}) }
+    }
 }

@@ -2,11 +2,52 @@
 // modules and fact contributions are not part of the build surface (see
 // Model.jet), so they encode in their empty form.
 use {
-    jetpack_foundation.[BuildEffect]
-    jet_pkg_model.[JET_VERSION]
+    build_effect: jetpack_foundation.build_effect
+    shared4: jet_pkg_model.shared4
     crypto: core.crypto
 }
+use {
+    build_types
+    files
+    model
+}
 
+// The whole env map when the allowlist is empty.
+build_allowlisted_env: fn(action: model.HermeticBuildAction) -> [String:String] {
+    if action.env_allowlist.len() == 0 { return action.env.copy() }
+    ^out: [String:String]{}
+    loop key in action.env.keys() {
+        if action.env_allowlist.contains(key) { out[key] = action.env[key].copy() }
+    }
+    out
+}
+
+// Outputs and inputs of every dependency target of the owning target, plus
+// their actions' outputs, sorted and unique.
+build_declared_dep_outputs: fn(plan: common.HermeticBuildPlan, action: model.HermeticBuildAction) -> [String] {
+    owner: plan.action_targets().get(action.id) ?? return [String]{}
+    target: plan.targets.get(owner) ?? return [String]{}
+    ^outs: [String]{}
+    loop dep in target.deps {
+        dep_target: plan.targets.get(dep.id) ?? skip
+        loop path in dep_target.outputs { model.build_insert_sorted_text(^outs, path) }
+        loop path in dep_target.inputs { model.build_insert_sorted_text(^outs, path) }
+        loop dep_action in dep_target.actions {
+            found: plan.actions.get(dep_action.id) ?? skip
+            loop path in found.outputs { model.build_insert_sorted_text(^outs, path) }
+        }
+    }
+    outs
+}
+
+// Canonical order, each effect once.
+build_effect_set: fn(effects: [build_effect.BuildEffect]) -> [build_effect.BuildEffect] {
+    ^out: [build_effect.BuildEffect]{}
+    loop ability in effects { model.build_insert_effect(^out, ability) }
+    out
+}
+
+common: module {
 // U64 big-endian lengths, raw bytes, one-byte booleans.
 BuildKeyWriter: struct {
     bytes: [U8],
@@ -48,7 +89,7 @@ BuildKeyWriter: struct {
     finish: fn(self) -> String { "act-sha256:{crypto.sha256(self.bytes).hex()}" }
 }
 
-build_canonical_action_key: fn(plan: HermeticBuildPlan, action: HermeticBuildAction, inputs: [ActionInputSnapshot]) -> String {
+build_canonical_action_key: fn(plan: HermeticBuildPlan, action: model.HermeticBuildAction, inputs: [files.ActionInputSnapshot]) -> String {
     ^w: BuildKeyWriter.new()
     w.text("jet.action-key.v2")
     w.text("kind")
@@ -66,7 +107,7 @@ build_canonical_action_key: fn(plan: HermeticBuildPlan, action: HermeticBuildAct
     w.texts(action.inputs)
     w.text("input-snapshots")
     ^snapshots: inputs
-    snapshots.sort_by(fn(left: ActionInputSnapshot, right: ActionInputSnapshot) { left.path <=> right.path })
+    snapshots.sort_by(fn(left: files.ActionInputSnapshot, right: files.ActionInputSnapshot) { left.path <=> right.path })
     if observes {
         // Every declared input contributes a digest when the action surface
         // can observe source.
@@ -95,7 +136,7 @@ build_canonical_action_key: fn(plan: HermeticBuildPlan, action: HermeticBuildAct
     // The running Jet version: a new version never reuses an older one's
     // action results.
     w.text("compiler-version")
-    w.text(JET_VERSION)
+    w.text(shared4.JET_VERSION)
     w.text("helper-versions")
     w.map(action.helper_versions)
     w.text("generated-modules")
@@ -165,7 +206,7 @@ build_canonical_action_key: fn(plan: HermeticBuildPlan, action: HermeticBuildAct
 build_complete_recipe_fingerprint: fn(plan: HermeticBuildPlan) -> String {
     ^keys: [String]{}
     loop action in plan.actions {
-        keys.push(build_canonical_action_key(plan, action, [ActionInputSnapshot]{}))
+        keys.push(build_canonical_action_key(plan, action, [files.ActionInputSnapshot]{}))
     }
     keys.sort()
     ^bytes: "jet.plan-fingerprint.v1".bytes()
@@ -195,38 +236,10 @@ build_fact_digest: fn(w: BuildKeyWriter) -> String {
     "sha256:{crypto.sha256(w.bytes).hex()}"
 }
 
-// The whole env map when the allowlist is empty.
-build_allowlisted_env: fn(action: HermeticBuildAction) -> [String:String] {
-    if action.env_allowlist.len() == 0 { return action.env.copy() }
-    ^out: [String:String]{}
-    loop key in action.env.keys() {
-        if action.env_allowlist.contains(key) { out[key] = action.env[key].copy() }
-    }
-    out
-}
-
-// Outputs and inputs of every dependency target of the owning target, plus
-// their actions' outputs, sorted and unique.
-build_declared_dep_outputs: fn(plan: HermeticBuildPlan, action: HermeticBuildAction) -> [String] {
-    owner: plan.action_targets().get(action.id) ?? return [String]{}
-    target: plan.targets.get(owner) ?? return [String]{}
-    ^outs: [String]{}
-    loop dep in target.deps {
-        dep_target: plan.targets.get(dep.id) ?? skip
-        loop path in dep_target.outputs { build_insert_sorted_text(^outs, path) }
-        loop path in dep_target.inputs { build_insert_sorted_text(^outs, path) }
-        loop dep_action in dep_target.actions {
-            found: plan.actions.get(dep_action.id) ?? skip
-            loop path in found.outputs { build_insert_sorted_text(^outs, path) }
-        }
-    }
-    outs
-}
-
 // The canonical key plus the effective grants, resolved executable digest, the
 // digests of the found programs it is passed (`programs`, in argument order)
 // and actual probe facts, which name each found program's path.
-build_canonical_effective_action_key: fn(plan: HermeticBuildPlan, action: HermeticBuildAction, inputs: [ActionInputSnapshot], grants: [BuildEffect], executable_digest: ContentDigest, programs: [ContentDigest], probe_facts: [BuildProbeFact]) -> String {
+build_canonical_effective_action_key: fn(plan: HermeticBuildPlan, action: model.HermeticBuildAction, inputs: [files.ActionInputSnapshot], grants: [build_effect.BuildEffect], executable_digest: build_types.ContentDigest, programs: [build_types.ContentDigest], probe_facts: [BuildProbeFact]) -> String {
     base: build_canonical_action_key(plan, action, inputs)
     ^w: BuildKeyWriter.new()
     w.text("jet.effective-action-key.v1")
@@ -252,20 +265,13 @@ build_canonical_effective_action_key: fn(plan: HermeticBuildPlan, action: Hermet
         w.text(fact.toolchain_provenance.as_str())
     }
     w.text("compiler-identity")
-    w.text("jet@{JET_VERSION}")
+    w.text("jet@{shared4.JET_VERSION}")
     w.finish()
 }
 
-// Canonical order, each effect once.
-build_effect_set: fn(effects: [BuildEffect]) -> [BuildEffect] {
-    ^out: [BuildEffect]{}
-    loop ability in effects { build_insert_effect(^out, ability) }
-    out
-}
-
-hermetic_build_key_toolchain: fn(w: ^BuildKeyWriter, toolchain: HermeticBuildToolchain) {
+hermetic_build_key_toolchain: fn(w: ^BuildKeyWriter, toolchain: model.HermeticBuildToolchain) {
     w.text(toolchain.name)
-    w.text(if toolchain.role == ToolchainRole.Host { "host" } else { "target" })
+    w.text(if toolchain.role == model.ToolchainRole.Host { "host" } else { "target" })
     w.text(toolchain.host_triple)
     w.text(toolchain.target_triple)
     if toolchain.sdk == {
@@ -297,7 +303,7 @@ hermetic_build_key_toolchain: fn(w: ^BuildKeyWriter, toolchain: HermeticBuildToo
     w.text("tools")
     w.map(toolchain.tools)
     w.text("resolution")
-    w.text(if toolchain.resolution == ToolchainResolution.Ambient { "ambient" } else { "declared-only" })
+    w.text(if toolchain.resolution == model.ToolchainResolution.Ambient { "ambient" } else { "declared-only" })
     w.text("mounts")
     loop mount in toolchain.mounts {
         w.text(mount.destination)
@@ -312,7 +318,7 @@ hermetic_build_key_toolchain: fn(w: ^BuildKeyWriter, toolchain: HermeticBuildToo
     build_key_provenance(^w, toolchain.provenance)
 }
 
-hermetic_build_key_probe: fn(w: ^BuildKeyWriter, plan: HermeticBuildPlan, probe: HermeticBuildProbe) {
+hermetic_build_key_probe: fn(w: ^BuildKeyWriter, plan: HermeticBuildPlan, probe: model.HermeticBuildProbe) {
     w.text(probe.name)
     if probe.kind == {
         .FindProgram(program) -> {
@@ -345,12 +351,12 @@ hermetic_build_key_probe: fn(w: ^BuildKeyWriter, plan: HermeticBuildPlan, probe:
             w.text(code)
         }
     }
-    w.text(if probe.reproducibility == ReproducibilityClass.Reproducible { "reproducible" } else { "ambient" })
+    w.text(if probe.reproducibility == model.ReproducibilityClass.Reproducible { "reproducible" } else { "ambient" })
     build_key_provenance(^w, probe.provenance)
     hermetic_build_key_toolchain(^w, plan.toolchains[probe.toolchain.id])
 }
 
-build_key_provenance: fn(w: ^BuildKeyWriter, provenance: BuildProvenance) {
+build_key_provenance: fn(w: ^BuildKeyWriter, provenance: model.BuildProvenance) {
     if provenance.source == {
         .InferredHost -> { w.text("inferred-host") }
         .JetpackDependency(dep) -> {
@@ -374,4 +380,5 @@ build_key_provenance: fn(w: ^BuildKeyWriter, provenance: BuildProvenance) {
         }
         .None -> w.flag(false)
     }
+}
 }

@@ -1,96 +1,337 @@
 // Sema emits the shared Lexer Diagnostic value; it does not define a second
 // diagnostic payload or rebase the aggregate UTF-8 byte spans.
-use jet_foundation.[
-        ast_over_name_is,
-        ast_over_name_text,
-    NameTable,
-    DIAGNOSTIC_ERROR,
-    Diagnostic,
-    DiagnosticRegistryRow,
-    InternalTag,
-    SourceFile,
-    Span,
-    TagMarker,
-    TextEdit,
-    Type,
-    core_exact_number,
-    core_module_export,
-    core_module_for_alias,
-    dead_key_circumflex_base,
-    dead_key_circumflex_fix,
-    dead_key_circumflex_why,
-    diagnostic_caused_by,
-    diagnostic_from_registry,
-    diagnostic_registry_row_of,
-    diagnostic_with_edit,
-    diagnostic_with_label,
-    diagnostic_without_fix,
-    diagnostic_with_source_mapping,
-    dimension_display_name,
-    measure_expression,
-    sha256_hex,
-    type_identity_equal,
-    type_name,
-    type_unqualified_name,
-    type_written_head,
-    ViewSourcePath,
-    ASTTables,
-    ExprNode,
-    ast_over_expr_field,
-    ast_over_expr_ident,
-    ast_over_expr_kind,
-    TYPE_ID_FLOAT,
-    TYPE_ID_INT,
-    TYPE_ID_NEVER,
-    TYPE_ID_STRING,
-    TypeID,
-    Interner,
-    InternerDelta,
-    interner,
-    type_syntax,
-    type_view,
-    TypeView,
-    types_make,
-    types_syntax,
-    types_view,
-    type_is_none,
-]
+use overlay: jet_foundation.overlay
+use {
+    core_modules: jet_foundation.core_modules
+    diagnostic_mod: jet_foundation.diagnostic
+    diagnostics_mod: jet_foundation.diagnostics
+    foundation: jet_foundation.common
+    names_mod: jet_foundation.names
+    sha256: jet_foundation.sha256
+    source_file: jet_foundation.source_file
+    spellings: jet_foundation.spellings
+    type_views: jet_foundation.type_views
+    types: jet_foundation.types
+}
 
-SemaSourceOrigin: enum {
+SourceLocation2: struct {
+    source_path: String,
+    aggregate_start: Int,
+    source_start: Int,
+    origin: shared3.SourceOrigin,
+}
+
+// A `$` name is a compiler fact, which no declaration can make, so its fix
+// names the fact forms instead of a declaration. A name another language
+// spells for a built-in Jet value or type gets the Jet spelling.
+unknown_name_declare_fix: fn(name: String) -> String {
+    if name.starts_with("$") {
+        return "read a fact root such as `#build.target.os`, or read the fact on its subject, such as `T.reflect().fields`"
+    }
+    if unknown_name_jet_spelling(name) == .Val(spelling) {
+        return unknown_name_jet_spelling_fix(name, spelling)
+    }
+    "declare it first: `{name}: ...`"
+}
+
+// The Jet spelling of a built-in value or type that other languages name
+// differently: no value is `None`, the Bool values are lower case, `Int`
+// is exact at any size, and a loop's next pass is `skip`.
+unknown_name_jet_spelling: fn(name: String) -> String? {
+    if name == {
+        "null" | "nil" | "undefined" | "NULL" | "nullptr" -> Val("None")
+        "True" | "TRUE" -> Val("true")
+        "False" | "FALSE" -> Val("false")
+        "BigInt" | "BigInteger" | "bigint" -> Val("Int")
+        "next" | "continue" -> Val("skip")
+        else -> None
+    }
+}
+
+unknown_name_jet_spelling_fix: fn(name: String, spelling: String) -> String {
+    if spelling == {
+        "None" -> "Jet writes no value as `None`: replace `{name}` with `None`"
+        "Int" -> "Jet's `Int` is exact at any size: replace `{name}` with `Int`, as in `Int.parse(text)`"
+        "skip" -> "Jet's loop word for the next pass is `skip` (`skip(name)` for a named loop): replace `{name}` with `skip`"
+        else -> "Jet writes this Bool value as `{spelling}`: replace `{name}` with `{spelling}`"
+    }
+}
+
+// The span of the `core` a dotted path `core.a.b` opens with; None for any
+// other expression.
+core_path_root: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode) -> foundation.Span? {
+    if foundation.ast_over_expr_kind(tables, own, expr) == .Ident {
+        ident_view: foundation.ast_over_expr_ident(tables, own, expr)
+        name: ident_view.name
+        span: ident_view.span
+        if overlay.ast_over_name_is(ast_names, own, name, "core") { return Val(span) }
+        return None
+    }
+    if foundation.ast_over_expr_kind(tables, own, expr) == .Field { return core_path_root(ast_names, tables, own, foundation.ast_over_expr_field(tables, own, expr).base) }
+    None
+}
+
+// The dotted text of a path sema_core_path_root accepts, `core.a.b`.
+core_path_text: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode) -> String {
+    if foundation.ast_over_expr_kind(tables, own, expr) == .Field {
+        field_view: foundation.ast_over_expr_field(tables, own, expr)
+        return "{core_path_text(ast_names, tables, own, field_view.base)}.{foundation.ast_over_name_text(ast_names, own, field_view.member)}"
+    }
+    "core"
+}
+
+// E0113: a `#!Copy fn(...)` value cannot be copied, so it cannot fill a plain
+// copyable `fn(...)` type.
+unique_fn_mismatch: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], required: foundation.TypeID, offered: foundation.TypeID, span: foundation.Span) -> foundation.Diagnostic? {
+    if !shared3.type_unique_fn_gap(type_table, type_delta, required, offered) { return None }
+    Val(shared3.error2(
+        "E0113",
+        span,
+        "this needs {shared3.type_show(type_table, type_delta, required)}, but the value is {shared3.type_show(type_table, type_delta, offered)}",
+        "a `#!Copy` function value cannot be copied, so it cannot fill a plain `fn(...)` type that promises copying",
+        "mark the expected function type `#!Copy fn(...)` or `#Once fn(...)`, or pass a function whose captures all copy",
+    ))
+}
+
+fn_failure_form_error: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], required: foundation.TypeID, required_form: String, offered_form: String, span: foundation.Span) -> foundation.Diagnostic {
+    row: shared3.diagnostic_row("E0638")
+    what: row.what.replace("{{required}}", foundation.type_name(foundation.types_syntax(type_table, type_delta, required))).replace("{{required_form}}", required_form).replace("{{offered_form}}", offered_form)
+    shared3.error2("E0638", span, what, row.why, row.fix)
+}
+
+// The return-view `from` clause written after function type `ty`
+// (` from _0`, ` from (head: _0 | _1)`), its parameters by their `_N` index
+// since function types keep no parameter names; "" when it names no owner.
+type_view_from_text: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> String {
+    if foundation.types_view(type_table, type_delta, ty) == .Fn(_, _, _, _, _, views) {
+        map: views ?? return ""
+        if map.entries.len() == 1 && map.entries[0].slot.len() == 0 {
+            owners: view_owners_text(map.entries[0].value.sources)
+            return if owners == "" { "" } else { " from {owners}" }
+        }
+        if map.entries.len() > 0 {
+            slots: [loop entry in map.entries { "{entry.slot.join(".")}: {view_owners_text(entry.value.sources)}" }]
+            return " from ({slots.join(", ")})"
+        }
+    }
+    ""
+}
+
+// The owners views at `sources` borrow from, each once, joined as a `from`
+// clause joins them.
+view_owners_text: fn(sources: [foundation.ViewSourcePath]) -> String {
+    ^owners: [String]{}
+    loop path in sources {
+        owner: if path.source == {
+            .Receiver -> "self"
+            .Parameter(parameter) -> "_{parameter}"
+            .Static(module_path, name) -> if module_path.len() > 0 { "static.{module_path}.{name}" } else { "static.{name}" }
+        }
+        if !owners.contains(owner) { owners.push(owner) }
+    }
+    owners.join(" | ")
+}
+
+type_int_range_text: fn(signed: Bool, bits: Int) -> String {
+    if bits == 64 && signed { return "-9223372036854775808 to 9223372036854775807" }
+    if bits == 64 { return "0 to 18446744073709551615" }
+    if bits == 128 && signed {
+        return "-170141183460469231731687303715884105728 to 170141183460469231731687303715884105727"
+    }
+    if bits == 128 { return "0 to 340282366920938463463374607431768211455" }
+    span: 1 << bits
+    if signed { return "{0 - span / 2} to {span / 2 - 1}" }
+    "0 to {span - 1}"
+}
+
+// The leaf of a canonical Core nominal declared by `module_name`
+// (`core.crypto`), keyed strictly by its `<corelib>/<module_name>` owner.
+core_canonical_leaf: fn(name: String, module_name: String) -> String? {
+    if !name.starts_with("<corelib>/") { return None }
+    parts: name.split(".").to_list()
+    if parts.len() < 2 { return None }
+    leaf: parts[parts.len() - 1]
+    owner: parts.slice(0, parts.len() - 1).join(".")
+    core_owner: "<corelib>/{module_name}"
+    if owner == core_owner {
+        return Val(leaf.copy())
+    }
+    None
+}
+
+core_crypto_leaf: fn(name: String) -> String? {
+    core_canonical_leaf(name, "core.crypto")
+}
+
+expiring_secret_leaf: fn(leaf: String) -> Bool {
+    shared3.CRYPTO_VAULT_SECRET_TYPES.contains(leaf)
+}
+
+// Where a public diagnostic's span points: the checked text it indexes,
+// named by its path (None for text a query was handed), and that text's
+// SHA-256. A result hashes each text its diagnostics name once, however many
+// diagnostics name it, and only the texts some diagnostic names. A
+// diagnostic the driver already placed in its file keeps that origin's
+// digest, which the placing hashed once for the whole result.
+// The origin of every diagnostic whose file key is `file`: its
+// `source_path` ("" for none), or the canonical path of the file the driver
+// placed it in.
+DiagnosticOrigin2: struct {
+    file: String,
+    path: String?,
+    digest: String,
+}
+
+source_digest2: fn(source: String) -> String { sha256.hex2(source) }
+
+// The file key of a diagnostic's origin row; None for a source-free one.
+diagnostic_origin_file: fn(diagnostic: foundation.Diagnostic) -> String? {
+    if diagnostic.span == None { return None }
+    if diagnostic.origin == .Val(placed) { return Val("{placed.path}") }
+    Val("{diagnostic.source_path ?? ""}")
+}
+
+// The row of `origins` that holds `diagnostic`'s origin; -1 for a
+// source-free diagnostic or one whose text no snapshot holds.
+diagnostic_origin_row: fn(origins: [DiagnosticOrigin2], diagnostic: foundation.Diagnostic) -> Int {
+    file: diagnostic_origin_file(diagnostic) ?? return -1
+    diagnostic_origin_file_row(origins, file)
+}
+
+diagnostic_origin_file_row: fn(origins: [DiagnosticOrigin2], file: String) -> Int {
+    loop index in 0..<origins.len() {
+        if origins[index].file == file { return index }
+    }
+    -1
+}
+
+// The entry's path as an origin row holds it: its own text of `entry_path`.
+diagnostic_entry_path: fn(entry_path: String?) -> String? {
+    named: entry_path.copy() ?? return None
+    Val("{named}")
+}
+
+// A placed diagnostic's origin: the entry's (`entry_path`) when its file is
+// the entry (`entry_file`, as the driver displays it), else its file.
+diagnostic_placed_origin: fn(diagnostic: foundation.Diagnostic, entry_file: String, entry_path: String?) -> DiagnosticOrigin2? {
+    if diagnostic.origin == .Val(placed) {
+        path: if placed.display == entry_file { diagnostic_entry_path(entry_path) } else { String?{Val("{placed.display}")} }
+        return Val(DiagnosticOrigin2{file: "{placed.path}", path: path, digest: "{placed.revision}"})
+    }
+    None
+}
+
+// The origins of diagnostics over the entry text of a query (`entry_source`,
+// which the loader displays as `entry_file`) and the `files` it loaded beside
+// it, as it read them. `entry_path` is the path the entry's origin names: the
+// file the caller read it from, or None for text handed to the query.
+diagnostic_loaded_origins: fn(diagnostics: [foundation.Diagnostic], files: [source_file.SourceFile], entry_file: String, entry_source: String, entry_path: String?) -> [DiagnosticOrigin2] {
+    ^origins: [DiagnosticOrigin2]{}
+    // The entry text may be named both ways; it is hashed once.
+    ^entry_digest: ""
+    loop diagnostic in diagnostics {
+        file: diagnostic_origin_file(diagnostic) ?? skip
+        if diagnostic_origin_file_row(origins, file) >= 0 { skip }
+        if diagnostic_placed_origin(diagnostic, entry_file, entry_path) == .Val(placed) {
+            if diagnostic.origin == .Val(entry) {
+                if entry.display == entry_file { entry_digest = "{placed.digest}" }
+            }
+            origins.push(placed)
+            skip
+        }
+        if file == "" || file == entry_file {
+            if entry_digest == "" { entry_digest = sha256.hex2(entry_source) }
+            origins.push(DiagnosticOrigin2{file: "{file}", path: diagnostic_entry_path(entry_path), digest: "{entry_digest}"})
+            skip
+        }
+        loop loaded in files {
+            if loaded.path != file { skip }
+            origins.push(DiagnosticOrigin2{file: "{file}", path: Val("{file}"), digest: sha256.hex2(loaded.source)})
+            break
+        }
+    }
+    origins
+}
+
+// The origins of a checked result's diagnostics, read from the modules the
+// check held: each module's own source under the file its spans name. The
+// entry's origin names `entry_path` (None for text handed to the query), and
+// `entry_digest` is the digest the caller already took of it. In a module
+// stitched from several files, a file that starts at its first byte is that
+// file's own slice of the module source.
+diagnostic_checked_origins: fn(diagnostics: [foundation.Diagnostic], registration: shared3.RegistrationGraph, entry_digest: String, entry_path: String?) -> [DiagnosticOrigin2] {
+    ^entry_file: ""
+    loop row in registration.modules {
+        if row.module_identity == registration.entry_module_identity {
+            entry_file = "{row.source_file}"
+        }
+    }
+    ^origins: [DiagnosticOrigin2]{}
+    loop diagnostic in diagnostics {
+        file: diagnostic_origin_file(diagnostic) ?? skip
+        if diagnostic_origin_file_row(origins, file) >= 0 { skip }
+        if diagnostic_placed_origin(diagnostic, entry_file, entry_path) == .Val(placed) {
+            origins.push(placed)
+            skip
+        }
+        if file == "" || file == entry_file {
+            origins.push(DiagnosticOrigin2{file: "{file}", path: diagnostic_entry_path(entry_path), digest: "{entry_digest}"})
+            skip
+        }
+        if diagnostic_module_origin(registration, file) == .Val(origin) { origins.push(origin) }
+    }
+    origins
+}
+
+diagnostic_module_origin: fn(registration: shared3.RegistrationGraph, file: String) -> DiagnosticOrigin2? {
+    loop row in registration.modules {
+        if row.source_segments.len() <= 1 {
+            if row.source_file == file {
+                return Val(DiagnosticOrigin2{file: "{file}", path: Val("{file}"), digest: sha256.hex2(row.source)})
+            }
+            skip
+        }
+        bytes: row.source.bytes()
+        loop segment in row.source_segments {
+            if segment.source_file != file || segment.source_start != 0 || segment.generated.start >= segment.generated.end || segment.generated.end > bytes.len() {
+                skip
+            }
+            text: String.from_bytes(bytes[segment.generated.start..segment.generated.end - 1]) !! skip
+            return Val(DiagnosticOrigin2{file: "{file}", path: Val("{file}"), digest: sha256.hex2(text)})
+        }
+    }
+    None
+}
+
+shared3: module {
+SourceOrigin: enum {
     Snapshot,
     CompilerGenerated,
 }
 
-sema_module_is_core_source: fn(module_identity: String) -> Bool {
+module_is_core_source: fn(module_identity: String) -> Bool {
     module_identity.starts_with("<corelib>/")
 }
 
-SemaSourceSegment: struct {
-    generated: Span,
+SourceSegment: struct {
+    generated: foundation.Span,
     source_file: String,
     source_start: Int,
     line_starts: [Int],
-    origin: SemaSourceOrigin,
+    origin: SourceOrigin,
     source_hash: String{""},
 }
 
-sema_source_file_at: fn(segments: [SemaSourceSegment], fallback: String, fallback_origin: SemaSourceOrigin, site: Span) -> String {
+source_file_at: fn(segments: [SourceSegment], fallback: String, fallback_origin: SourceOrigin, site: foundation.Span) -> String {
     loop segment in segments {
         if site.start >= segment.generated.start && site.start < segment.generated.end {
             return segment.source_file.copy()
         }
     }
-    if fallback_origin == SemaSourceOrigin.Snapshot { fallback.copy() } else { "" }
+    if fallback_origin == SourceOrigin.Snapshot { fallback.copy() } else { "" }
 }
 
-SemaSourceLocation: struct {
-    source_path: String,
-    aggregate_start: Int,
-    source_start: Int,
-    origin: SemaSourceOrigin,
-}
-
-sema_source_location_at: fn(segments: [SemaSourceSegment], site: Span) -> SemaSourceLocation? {
+source_location_at: fn(segments: [SourceSegment], site: foundation.Span) -> SourceLocation2? {
     if site.end < site.start || segments.len() == 0 { return None }
     ^candidate: -1
     ^matches: 0
@@ -135,23 +376,23 @@ sema_source_location_at: fn(segments: [SemaSourceSegment], site: Span) -> SemaSo
     if segment.source_file == "" || segment.generated.start < 0 || segment.source_start < 0 {
         return None
     }
-    Val(SemaSourceLocation{source_path: segment.source_file.copy(), aggregate_start: segment.generated.start, source_start: segment.source_start, origin: segment.origin})
+    Val(SourceLocation2{source_path: segment.source_file.copy(), aggregate_start: segment.generated.start, source_start: segment.source_start, origin: segment.origin})
 }
 
 // `edit`, an edit of the aggregate source `segments` cover, as an edit of
 // the one authored file it falls in: that file's path and span. None when
 // it falls in no one file, or in compiler-generated source.
-sema_source_edit_at: fn(segments: [SemaSourceSegment], edit: TextEdit) -> TextEdit? {
-    location: sema_source_location_at(segments, edit.span) ?? return None
-    if location.origin == SemaSourceOrigin.CompilerGenerated { return None }
+source_edit_at: fn(segments: [SourceSegment], edit: foundation.TextEdit) -> foundation.TextEdit? {
+    location: source_location_at(segments, edit.span) ?? return None
+    if location.origin == SourceOrigin.CompilerGenerated { return None }
     shift: location.source_start - location.aggregate_start
-    Val(TextEdit{span: Span{start: edit.span.start + shift, end: edit.span.end + shift}, new_text: edit.new_text.copy(), path: Val(location.source_path.copy())})
+    Val(foundation.TextEdit{span: foundation.Span{start: edit.span.start + shift, end: edit.span.end + shift}, new_text: edit.new_text.copy(), path: Val(location.source_path.copy())})
 }
 
-sema_diagnostic_with_source_location: fn(diagnostic: ^^Diagnostic, segments: [SemaSourceSegment]) -> Diagnostic {
+diagnostic_with_source_location: fn(diagnostic: ^^foundation.Diagnostic, segments: [SourceSegment]) -> foundation.Diagnostic {
     ^updated: diagnostic
     span: updated.span ?? return updated
-    location: sema_source_location_at(segments, span) ?? {
+    location: source_location_at(segments, span) ?? {
         updated.source_path = None
         updated.source_offset = None
         updated.source_start = None
@@ -159,7 +400,7 @@ sema_diagnostic_with_source_location: fn(diagnostic: ^^Diagnostic, segments: [Se
     }
     // An edit that names its file is already that file's (sema_source_edit_at).
     if updated.edit == .Val(edit) && edit.path == None {
-        edit_location: sema_source_location_at(segments, edit.span) ?? {
+        edit_location: source_location_at(segments, edit.span) ?? {
             updated.source_path = None
             updated.source_offset = None
             updated.source_start = None
@@ -174,8 +415,8 @@ sema_diagnostic_with_source_location: fn(diagnostic: ^^Diagnostic, segments: [Se
     }
     // Compiler-generated source has no author to edit it: its diagnostic keeps
     // the report but proposes no source edit (the codec rejects one).
-    if location.origin == SemaSourceOrigin.CompilerGenerated {
-        updated = diagnostic_without_fix(updated)
+    if location.origin == SourceOrigin.CompilerGenerated {
+        updated = diagnostic_mod.without_fix(updated)
     }
     if updated.source_path != None {
         if updated.source_path != Val(location.source_path) || updated.source_offset != Val(location.aggregate_start) || updated.source_start != Val(location.source_start) {
@@ -185,12 +426,12 @@ sema_diagnostic_with_source_location: fn(diagnostic: ^^Diagnostic, segments: [Se
         }
         return updated
     }
-    diagnostic_with_source_mapping(updated, location.source_path, location.aggregate_start, location.source_start)
+    diagnostic_mod.with_source_mapping(updated, location.source_path, location.aggregate_start, location.source_start)
 }
 
-sema_attach_diagnostic_source_locations: fn(diagnostics: ^[Diagnostic], start: Int, segments: [SemaSourceSegment]) {
+attach_diagnostic_source_locations: fn(diagnostics: ^[foundation.Diagnostic], start: Int, segments: [SourceSegment]) {
     loop index in start..<diagnostics.len() {
-        diagnostics[index] = sema_diagnostic_with_source_location(diagnostics[index].copy(), segments)
+        diagnostics[index] = diagnostic_with_source_location(diagnostics[index].copy(), segments)
     }
 }
 
@@ -199,11 +440,11 @@ sema_attach_diagnostic_source_locations: fn(diagnostics: ^[Diagnostic], start: I
 // and an unsettled pending failure obligation (carrying the obligation or
 // stale-mark prefix before FailureSolve discharges or strips it) must not
 // abort statement checking early.
-sema_has_error_since: fn(diagnostics: [Diagnostic], start: Int) -> Bool {
-    mark: sema_failure_obligation_mark()
-    stale: sema_failure_marks_stale_mark()
+has_error_since: fn(diagnostics: [foundation.Diagnostic], start: Int) -> Bool {
+    mark: failure_obligation_mark()
+    stale: stale_mark2()
     loop index in start..<diagnostics.len() {
-        if diagnostics[index].severity != DIAGNOSTIC_ERROR { skip }
+        if diagnostics[index].severity != diagnostic_mod.ERROR { skip }
         detail: diagnostics[index].detail.copy() ?? ""
         if detail.starts_with(mark) || detail.starts_with(stale) { skip }
         return true
@@ -213,9 +454,9 @@ sema_has_error_since: fn(diagnostics: [Diagnostic], start: Int) -> Bool {
 
 // Whether any diagnostic from `start` on is an unresolved-name error, a name
 // (E0107) or a function or method (E0102) that exists nowhere in scope.
-sema_has_unresolved_name_since: fn(diagnostics: [Diagnostic], start: Int) -> Bool {
+has_unresolved_name_since: fn(diagnostics: [foundation.Diagnostic], start: Int) -> Bool {
     loop index in start..<diagnostics.len() {
-        if diagnostics[index].severity == DIAGNOSTIC_ERROR && (diagnostics[index].code == "E0102" || diagnostics[index].code == "E0107") {
+        if diagnostics[index].severity == diagnostic_mod.ERROR && (diagnostics[index].code == "E0102" || diagnostics[index].code == "E0107") {
             return true
         }
     }
@@ -223,10 +464,10 @@ sema_has_unresolved_name_since: fn(diagnostics: [Diagnostic], start: Int) -> Boo
 }
 
 // How many diagnostics from `start` on are errors.
-sema_error_count_since: fn(diagnostics: [Diagnostic], start: Int) -> Int {
+error_count_since: fn(diagnostics: [foundation.Diagnostic], start: Int) -> Int {
     ^count: 0
     loop index in start..<diagnostics.len() {
-        if diagnostics[index].severity == DIAGNOSTIC_ERROR { count += 1 }
+        if diagnostics[index].severity == diagnostic_mod.ERROR { count += 1 }
     }
     count
 }
@@ -234,25 +475,25 @@ sema_error_count_since: fn(diagnostics: [Diagnostic], start: Int) -> Int {
 // Whether the registration graph holds an error that stops checking. An
 // identifier-casing error (E0357) is reported but never changes what a name
 // resolves to, so bodies are still checked beside it.
-sema_registration_blocking_error: fn(diagnostics: [Diagnostic]) -> Bool {
+registration_blocking_error: fn(diagnostics: [foundation.Diagnostic]) -> Bool {
     loop diagnostic in diagnostics {
-        if sema_registration_blocking_diagnostic(diagnostic) { return true }
+        if registration_blocking_diagnostic(diagnostic) { return true }
     }
     false
 }
 
 // Whether one registration diagnostic stops checking
 // (sema_registration_blocking_error).
-sema_registration_blocking_diagnostic: fn(diagnostic: Diagnostic) -> Bool {
-    diagnostic.severity == DIAGNOSTIC_ERROR && diagnostic.code != "E0357"
+registration_blocking_diagnostic: fn(diagnostic: foundation.Diagnostic) -> Bool {
+    diagnostic.severity == diagnostic_mod.ERROR && diagnostic.code != "E0357"
 }
 
 // Names the first error in `root_start..<start` as the cause of every report
 // from `start` on; nothing changes when that range has no error.
-sema_link_reports_to_first_error: fn(diagnostics: ^[Diagnostic], root_start: Int, start: Int) {
+link_reports_to_first_error: fn(diagnostics: ^[foundation.Diagnostic], root_start: Int, start: Int) {
     ^root: -1
     loop index in root_start..<start {
-        if diagnostics[index].severity == DIAGNOSTIC_ERROR {
+        if diagnostics[index].severity == diagnostic_mod.ERROR {
             root = index
             break
         }
@@ -260,13 +501,13 @@ sema_link_reports_to_first_error: fn(diagnostics: ^[Diagnostic], root_start: Int
     if root < 0 {
         return
     }
-    ^tail: [Diagnostic]{}
+    ^tail: [foundation.Diagnostic]{}
     loop diagnostics.len() > start {
         if diagnostics.pop() == .Val(item) { tail.push(item) }
     }
     loop tail.len() > 0 {
         item: tail.pop() ?? break
-        diagnostics.push(diagnostic_caused_by(item, diagnostics[root]))
+        diagnostics.push(diagnostic_mod.caused_by(item, diagnostics[root]))
     }
 }
 
@@ -274,21 +515,21 @@ sema_link_reports_to_first_error: fn(diagnostics: ^[Diagnostic], root_start: Int
 // site past the end of the unit reads the final line. That case is real: a
 // derive expanded from `Prelude/Derives.jet` keeps that template's offsets,
 // which can run past a small file's end.
-sema_source_line_at: fn(segments: [SemaSourceSegment], site: Span) -> Int? {
+source_line_at: fn(segments: [SourceSegment], site: foundation.Span) -> Int? {
     ^last_index: -1
     loop (index, segment) in segments {
         if site.start >= segment.generated.start && site.start < segment.generated.end {
-            return sema_source_segment_line(segment, site.start - segment.generated.start)
+            return source_segment_line(segment, site.start - segment.generated.start)
         }
         if last_index < 0 || segment.generated.end > segments[last_index].generated.end {
             last_index = index
         }
     }
     if last_index < 0 || site.start < segments[last_index].generated.end { return None }
-    sema_source_segment_line(segments[last_index], segments[last_index].generated.end - segments[last_index].generated.start)
+    source_segment_line(segments[last_index], segments[last_index].generated.end - segments[last_index].generated.start)
 }
 
-sema_source_segment_line: fn(segment: SemaSourceSegment, local_offset: Int) -> Int? {
+source_segment_line: fn(segment: SourceSegment, local_offset: Int) -> Int? {
     if segment.line_starts.len() == 0 { return None }
     ^low: 0
     ^high: segment.line_starts.len()
@@ -305,8 +546,8 @@ sema_source_segment_line: fn(segment: SemaSourceSegment, local_offset: Int) -> I
 
 // The 1-based column of `site` in its source line. Segments carry line starts,
 // not text, so this counts bytes, which agree with characters on ASCII lines.
-sema_source_column_at: fn(segments: [SemaSourceSegment], site: Span) -> Int? {
-    line: sema_source_line_at(segments, site) ?? return None
+source_column_at: fn(segments: [SourceSegment], site: foundation.Span) -> Int? {
+    line: source_line_at(segments, site) ?? return None
     loop segment in segments {
         if site.start >= segment.generated.start && site.start < segment.generated.end {
             return Val(site.start - segment.generated.start - segment.line_starts[line - 1] + 1)
@@ -315,36 +556,36 @@ sema_source_column_at: fn(segments: [SemaSourceSegment], site: Span) -> Int? {
     None
 }
 
-sema_shared_source_file_at: fn(segments: Shared<[SemaSourceSegment]>, fallback: String, fallback_origin: SemaSourceOrigin, site: Span) -> String {
+shared_source_file_at: fn(segments: Shared<[SourceSegment]>, fallback: String, fallback_origin: SourceOrigin, site: foundation.Span) -> String {
     guard: segments.guard_read()
-    sema_source_file_at(guard.value, fallback, fallback_origin, site)
+    source_file_at(guard.value, fallback, fallback_origin, site)
 }
 
-sema_shared_source_line_at: fn(segments: Shared<[SemaSourceSegment]>, site: Span) -> Int? {
+shared_source_line_at: fn(segments: Shared<[SourceSegment]>, site: foundation.Span) -> Int? {
     guard: segments.guard_read()
-    sema_source_line_at(guard.value, site)
+    source_line_at(guard.value, site)
 }
 
-sema_shared_source_column_at: fn(segments: Shared<[SemaSourceSegment]>, site: Span) -> Int? {
+shared_source_column_at: fn(segments: Shared<[SourceSegment]>, site: foundation.Span) -> Int? {
     guard: segments.guard_read()
-    sema_source_column_at(guard.value, site)
+    source_column_at(guard.value, site)
 }
 
-sema_shared_attach_diagnostic_source_locations: fn(diagnostics: ^[Diagnostic], from_index: Int, segments: Shared<[SemaSourceSegment]>) {
+shared_attach_diagnostic_source_locations: fn(diagnostics: ^[foundation.Diagnostic], from_index: Int, segments: Shared<[SourceSegment]>) {
     guard: segments.guard_read()
-    sema_attach_diagnostic_source_locations(^diagnostics, from_index, guard.value)
+    attach_diagnostic_source_locations(^diagnostics, from_index, guard.value)
 }
 
-sema_error_optional: fn(code: String, span: Span?, what: String, why: String, fix: String) -> Diagnostic {
-    diagnostic_from_registry(code, span, what, why, fix)
+error_optional: fn(code: String, span: foundation.Span?, what: String, why: String, fix: String) -> foundation.Diagnostic {
+    diagnostics_mod.diagnostic_from_registry(code, span, what, why, fix)
 }
 
-sema_error: fn(code: String, span: Span, what: String, why: String, fix: String) -> Diagnostic {
-    sema_error_optional(code, Val(span), what, why, fix)
+error2: fn(code: String, span: foundation.Span, what: String, why: String, fix: String) -> foundation.Diagnostic {
+    error_optional(code, Val(span), what, why, fix)
 }
 
-sema_lint: fn(code: String, span: Span, what: String, why: String, fix: String) -> Diagnostic {
-    diagnostic_from_registry(code, Val(span), what, why, fix)
+lint2: fn(code: String, span: foundation.Span, what: String, why: String, fix: String) -> foundation.Diagnostic {
+    diagnostics_mod.diagnostic_from_registry(code, Val(span), what, why, fix)
 }
 
 // The row of `code`, which every caller writes as a quoted literal
@@ -352,51 +593,51 @@ sema_lint: fn(code: String, span: Span, what: String, why: String, fix: String) 
 // Tests/Guards/diagnostic_census.jet counts each quoted code in a compiler
 // source as an emission, and fails on an emitted code with no row, so the
 // registry holds every code a caller can name.
-sema_diagnostic_row: fn(code: String) -> DiagnosticRegistryRow { diagnostic_registry_row_of(code) }
+diagnostic_row: fn(code: String) -> foundation.DiagnosticRegistryRow { foundation.diagnostic_registry_row_of(code) }
 
 // E0454: `#Unchecked(…)` outside an `#Unsafe` block or function.
-sema_unchecked_outside_unsafe: fn(span: Span) -> Diagnostic {
-    row: sema_diagnostic_row("E0454")
-    sema_error("E0454", span, row.what, row.why, row.fix)
+unchecked_outside_unsafe: fn(span: foundation.Span) -> foundation.Diagnostic {
+    row: diagnostic_row("E0454")
+    error2("E0454", span, row.what, row.why, row.fix)
 }
 
 // E0455: `#Unchecked(check)` whose check is not `bounds`.
-sema_unchecked_unknown_check: fn(check: String, span: Span) -> Diagnostic {
-    row: sema_diagnostic_row("E0455")
-    sema_error("E0455", span, row.what.replace("{{check}}", check), row.why.replace("{{check}}", check), row.fix.replace("{{check}}", check))
+unchecked_unknown_check: fn(check: String, span: foundation.Span) -> foundation.Diagnostic {
+    row: diagnostic_row("E0455")
+    error2("E0455", span, row.what.replace("{{check}}", check), row.why.replace("{{check}}", check), row.fix.replace("{{check}}", check))
 }
 
 // E0610: `use alias.item` whose alias names no module in scope.
-sema_unknown_module_alias: fn(module_alias: String, span: Span) -> Diagnostic {
-    row: sema_diagnostic_row("E0610")
-    sema_error("E0610", span, row.what.replace("{{alias}}", module_alias), row.why.replace("{{alias}}", module_alias), row.fix.replace("{{alias}}", module_alias))
+unknown_module_alias: fn(module_alias: String, span: foundation.Span) -> foundation.Diagnostic {
+    row: diagnostic_row("E0610")
+    error2("E0610", span, row.what.replace("{{alias}}", module_alias), row.why.replace("{{alias}}", module_alias), row.fix.replace("{{alias}}", module_alias))
 }
 
 // E0628: `name.member` where `name` is the item this module takes from its
 // file module `name` (`wrap: module` with `wrap: wrap.wrap`).
-sema_taken_over_file_member: fn(name: String, member: String, span: Span) -> Diagnostic {
-    row: sema_diagnostic_row("E0628")
-    sema_error("E0628", span, row.what.replace("{{name}}", name).replace("{{member}}", member), row.why.replace("{{name}}", name).replace("{{member}}", member), row.fix.replace("{{name}}", name).replace("{{member}}", member))
+taken_over_file_member: fn(name: String, member: String, span: foundation.Span) -> foundation.Diagnostic {
+    row: diagnostic_row("E0628")
+    error2("E0628", span, row.what.replace("{{name}}", name).replace("{{member}}", member), row.why.replace("{{name}}", name).replace("{{member}}", member), row.fix.replace("{{name}}", name).replace("{{member}}", member))
 }
 
 // E0636: a type (`Rock`, a type parameter) read where a value is expected.
-sema_type_used_as_value: fn(name: String, span: Span) -> Diagnostic {
-    row: sema_diagnostic_row("E0636")
-    sema_error("E0636", span, row.what.replace("{{name}}", name), row.why, row.fix.replace("{{name}}", name))
+type_used_as_value: fn(name: String, span: foundation.Span) -> foundation.Diagnostic {
+    row: diagnostic_row("E0636")
+    error2("E0636", span, row.what.replace("{{name}}", name), row.why, row.fix.replace("{{name}}", name))
 }
 
 // E0639: a function outside a type body or `impl` declares `self`.
-sema_self_outside_method: fn(name: String, span: Span) -> Diagnostic {
-    row: sema_diagnostic_row("E0639")
-    sema_error("E0639", span, row.what.replace("{{name}}", name), row.why, row.fix.replace("{{name}}", name))
+self_outside_method: fn(name: String, span: foundation.Span) -> foundation.Diagnostic {
+    row: diagnostic_row("E0639")
+    error2("E0639", span, row.what.replace("{{name}}", name), row.why, row.fix.replace("{{name}}", name))
 }
 
-sema_defined_twice_optional: fn(name: String, why: String, span: Span?) -> Diagnostic {
-    sema_error_optional("E0105", span, "`{name}` is defined twice", why, "rename or remove one of the definitions")
+defined_twice_optional: fn(name: String, why: String, span: foundation.Span?) -> foundation.Diagnostic {
+    error_optional("E0105", span, "`{name}` is defined twice", why, "rename or remove one of the definitions")
 }
 
-sema_already_defined: fn(name: String, span: Span) -> Diagnostic {
-    sema_error(
+already_defined: fn(name: String, span: foundation.Span) -> foundation.Diagnostic {
+    error2(
         "E0118",
         span,
         "the name `{name}` is already taken here",
@@ -407,62 +648,26 @@ sema_already_defined: fn(name: String, span: Span) -> Diagnostic {
 
 // A lifted inline-module member is named as written
 // (`__jet_pricing_dtotal` -> `total`), as its body's own diagnostics are.
-sema_defined_twice: fn(name: String, why: String, span: Span) -> Diagnostic {
-    sema_error("E0105", span, "`{sema_inline_member_source_name(name)}` is defined twice", why, "rename or remove one of the definitions")
+defined_twice: fn(name: String, why: String, span: foundation.Span) -> foundation.Diagnostic {
+    error2("E0105", span, "`{inline_member_source_name(name)}` is defined twice", why, "rename or remove one of the definitions")
 }
 
-sema_field_defined_twice: fn(name: String, owner: String, span: Span) -> Diagnostic {
-    sema_error("E0105", span, "field `{name}` is defined twice in `{owner}`", "each field name may appear only once", "rename or remove the duplicate field")
+field_defined_twice: fn(name: String, owner: String, span: foundation.Span) -> foundation.Diagnostic {
+    error2("E0105", span, "field `{name}` is defined twice in `{owner}`", "each field name may appear only once", "rename or remove the duplicate field")
 }
 
-sema_method_defined_twice: fn(name: String, owner: String, span: Span) -> Diagnostic {
-    sema_error("E0105", span, "method `{name}` is defined twice on `{owner}`", "each method name may appear only once on a type", "rename or remove one of the definitions")
+method_defined_twice: fn(name: String, owner: String, span: foundation.Span) -> foundation.Diagnostic {
+    error2("E0105", span, "method `{name}` is defined twice on `{owner}`", "each method name may appear only once on a type", "rename or remove one of the definitions")
 }
 
-sema_unknown_name: fn(name: String, span: Span) -> Diagnostic {
-    sema_error(
+unknown_name: fn(name: String, span: foundation.Span) -> foundation.Diagnostic {
+    error2(
         "E0107",
         span,
         "nothing named `{name}` exists here",
         "a name must be declared before it's used",
-        sema_unknown_name_declare_fix(name),
+        unknown_name_declare_fix(name),
     )
-}
-
-// A `$` name is a compiler fact, which no declaration can make, so its fix
-// names the fact forms instead of a declaration. A name another language
-// spells for a built-in Jet value or type gets the Jet spelling.
-sema_unknown_name_declare_fix: fn(name: String) -> String {
-    if name.starts_with("$") {
-        return "read a fact root such as `#build.target.os`, or read the fact on its subject, such as `T.reflect().fields`"
-    }
-    if sema_unknown_name_jet_spelling(name) == .Val(spelling) {
-        return sema_unknown_name_jet_spelling_fix(name, spelling)
-    }
-    "declare it first: `{name}: ...`"
-}
-
-// The Jet spelling of a built-in value or type that other languages name
-// differently: no value is `None`, the Bool values are lower case, `Int`
-// is exact at any size, and a loop's next pass is `skip`.
-sema_unknown_name_jet_spelling: fn(name: String) -> String? {
-    if name == {
-        "null" | "nil" | "undefined" | "NULL" | "nullptr" -> Val("None")
-        "True" | "TRUE" -> Val("true")
-        "False" | "FALSE" -> Val("false")
-        "BigInt" | "BigInteger" | "bigint" -> Val("Int")
-        "next" | "continue" -> Val("skip")
-        else -> None
-    }
-}
-
-sema_unknown_name_jet_spelling_fix: fn(name: String, spelling: String) -> String {
-    if spelling == {
-        "None" -> "Jet writes no value as `None`: replace `{name}` with `None`"
-        "Int" -> "Jet's `Int` is exact at any size: replace `{name}` with `Int`, as in `Int.parse(text)`"
-        "skip" -> "Jet's loop word for the next pass is `skip` (`skip(name)` for a named loop): replace `{name}` with `skip`"
-        else -> "Jet writes this Bool value as `{spelling}`: replace `{name}` with `{spelling}`"
-    }
 }
 
 // E0107 with the most useful fix: the Core import a module-style name
@@ -472,26 +677,26 @@ sema_unknown_name_jet_spelling_fix: fn(name: String, spelling: String) -> String
 // function name carries one), or declaring it. `_` is never a name, and `<>`
 // read here is outside a pipe step and an `if` table header, the two places
 // it has a value (E0437).
-sema_unknown_name_in: fn(name: String, span: Span, scopes: SemaScopeTable) -> Diagnostic {
+unknown_name_in: fn(name: String, span: foundation.Span, scopes: ScopeTable) -> foundation.Diagnostic {
     if name == {
-        "_" -> return sema_error("E0107", span, "`_` is not a name, so it has no value to read", "`_` throws a value away where a binding would go; it never names one", "to throw a value away write `_: value`; to read it, bind it to a name and read that name")
-        "<>" -> return sema_error("E0437", span, "`<>` is outside a pipe step or an `if` table header", "`<>` is the value a `|> step` receives from the line above, or the place each arm's candidate takes in an `if` table header; here it is neither", "move it into a step such as `value |> f(<>)`, or write the value itself")
+        "_" -> return error2("E0107", span, "`_` is not a name, so it has no value to read", "`_` throws a value away where a binding would go; it never names one", "to throw a value away write `_: value`; to read it, bind it to a name and read that name")
+        "<>" -> return error2("E0437", span, "`<>` is outside a pipe step or an `if` table header", "`<>` is the value a `|> step` receives from the line above, or the place each arm's candidate takes in an `if` table header; here it is neither", "move it into a step such as `value |> f(<>)`, or write the value itself")
         else -> {}
     }
     what: "nothing named `{name}` exists here"
     why: "a name must be declared before it's used"
-    if core_module_for_alias(name) == .Val(owner) {
-        return sema_error("E0107", span, what, why, "add `use {name}: {owner}`")
+    if core_modules.core_module_for_alias(name) == .Val(owner) {
+        return error2("E0107", span, what, why, "add `use {name}: {owner}`")
     }
-    if sema_unknown_name_jet_spelling(name) == .Val(spelling) {
-        return diagnostic_with_edit(sema_error("E0107", span, what, why, sema_unknown_name_jet_spelling_fix(name, spelling)), TextEdit{span: span, new_text: spelling})
+    if unknown_name_jet_spelling(name) == .Val(spelling) {
+        return diagnostic_mod.with_edit(error2("E0107", span, what, why, unknown_name_jet_spelling_fix(name, spelling)), foundation.TextEdit{span: span, new_text: spelling})
     }
-    if dead_key_circumflex_base(name) == .Val(base) && sema_scope_resolve_index(scopes, base) != None {
-        return diagnostic_with_edit(sema_error("E0107", span, what, dead_key_circumflex_why(name, "^{base}"), dead_key_circumflex_fix("^{base}")), TextEdit{span: span, new_text: "^{base}"})
+    if spellings.dead_key_circumflex_base(name) == .Val(base) && scope_resolve_index(scopes, base) != None {
+        return diagnostic_mod.with_edit(error2("E0107", span, what, spellings.dead_key_circumflex_why(name, "^{base}"), spellings.dead_key_circumflex_fix("^{base}")), foundation.TextEdit{span: span, new_text: "^{base}"})
     }
-    ^near: sema_scope_near_visible_names(scopes, name)
+    ^near: scope_near_visible_names(scopes, name)
     if near.len() == 0 {
-        return sema_error("E0107", span, what, why, sema_unknown_name_declare_fix(name))
+        return error2("E0107", span, what, why, unknown_name_declare_fix(name))
     }
     ^names: ""
     loop (index, candidate) in near {
@@ -503,7 +708,7 @@ sema_unknown_name_in: fn(name: String, span: Span, scopes: SemaScopeTable) -> Di
     }
     near.reverse()
     first: near.pop() ?? ""
-    diagnostic_with_edit(sema_error("E0107", span, what, why, "did you mean {names}?"), TextEdit{span: span, new_text: first})
+    diagnostic_mod.with_edit(error2("E0107", span, what, why, "did you mean {names}?"), foundation.TextEdit{span: span, new_text: first})
 }
 
 // E0107 for a `core.<module>.<item>` path where nothing is named `core`: a
@@ -514,45 +719,22 @@ sema_unknown_name_in: fn(name: String, span: Span, scopes: SemaScopeTable) -> Di
 // path, and `call` is what follows it in the fix: `(...)` for a call, else
 // empty. None when the path doesn't open with `core`, something in scope is
 // named `core`, or no prefix is a Core module.
-sema_core_path_unimported: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, base: ExprNode, member: String, call: String, scopes: SemaScopeTable) -> Diagnostic? {
-    root: sema_core_path_root(ast_names, tables, own, base) ?? return None
-    if sema_scope_resolve_index(scopes, "core") != None { return None }
-    names: "{sema_core_path_text(ast_names, tables, own, base)}.{member}".split(".").to_list()
+core_path_unimported: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, base: foundation.ExprNode, member: String, call: String, scopes: ScopeTable) -> foundation.Diagnostic? {
+    root: core_path_root(ast_names, tables, own, base) ?? return None
+    if scope_resolve_index(scopes, "core") != None { return None }
+    names: "{core_path_text(ast_names, tables, own, base)}.{member}".split(".").to_list()
     // The index of the last name of the longest prefix that is a Core module.
     ^module_end: 0
     ^prefix: "core"
     loop index in 1..<names.len() {
         prefix = "{prefix}.{names[index]}"
-        if core_module_export(prefix) != None { module_end = index }
+        if core_modules.core_module_export(prefix) != None { module_end = index }
     }
     if module_end == 0 { return None }
     owner: names.slice(0, module_end + 1).join(".")
     written: names.slice(module_end, names.len()).join(".")
     whole: names.join(".")
-    sema_error("E0107", root, "nothing named `core` exists here", "a Core module is reached through a `use` import, and `core` alone names nothing", "add `use core` to keep writing `{whole}{call}`, or add `use {names[module_end]}: {owner}` and write `{written}{call}`")
-}
-
-// The span of the `core` a dotted path `core.a.b` opens with; None for any
-// other expression.
-sema_core_path_root: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode) -> Span? {
-    if ast_over_expr_kind(tables, own, expr) == .Ident {
-        ident_view: ast_over_expr_ident(tables, own, expr)
-        name: ident_view.name
-        span: ident_view.span
-        if ast_over_name_is(ast_names, own, name, "core") { return Val(span) }
-        return None
-    }
-    if ast_over_expr_kind(tables, own, expr) == .Field { return sema_core_path_root(ast_names, tables, own, ast_over_expr_field(tables, own, expr).base) }
-    None
-}
-
-// The dotted text of a path sema_core_path_root accepts, `core.a.b`.
-sema_core_path_text: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode) -> String {
-    if ast_over_expr_kind(tables, own, expr) == .Field {
-        field_view: ast_over_expr_field(tables, own, expr)
-        return "{sema_core_path_text(ast_names, tables, own, field_view.base)}.{ast_over_name_text(ast_names, own, field_view.member)}"
-    }
-    "core"
+    error2("E0107", root, "nothing named `core` exists here", "a Core module is reached through a `use` import, and `core` alone names nothing", "add `use core` to keep writing `{whole}{call}`, or add `use {names[module_end]}: {owner}` and write `{written}{call}`")
 }
 
 // E0107 for a name an unresolved read or write spells in a function of an
@@ -563,122 +745,109 @@ sema_core_path_text: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables,
 // bindings above it, so there the binding is below the use and the cause is
 // the order. In a body comptime site's staged check, a run-time local or
 // parameter of the function around the site is E0640 instead.
-sema_unknown_name_at: fn(name: String, span: Span, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: SemaScopeTable) -> Diagnostic {
+unknown_name_at: fn(name: String, span: foundation.Span, environment: ScopeEnvironment, program: ProgramTables, scopes: ScopeTable) -> foundation.Diagnostic {
     if scopes.comptime_runtime_locals.contains(name) {
-        return sema_comptime_reads_runtime_value(name, span)
+        return comptime_reads_runtime_value(name, span)
     }
     graph: program.registration_graph
-    if sema_registration_module_index(graph, environment.module_identity) == .Val(index) {
+    if registration_module_index2(graph, environment.module_identity) == .Val(index) {
         if graph.modules[index].program.entry_locals.contains(name) {
             items: graph.modules[index].program.items
-            if sema_script_lines_hold(items, span) {
-                if sema_script_binding_span(program.registration_graph.interner.names, graph.modules[index].program.tables, items, name) == .Val(bound) {
-                    line: sema_shared_source_line_at(environment.source_segments, bound) ?? 0
-                    report: sema_error("E0107", span, "`{name}` is used here before the script sets it on line {line}", "the script's lines run in order, and this use comes before line {line}, which sets `{name}`", "move this use below line {line}, or set `{name}` above it")
-                    return diagnostic_with_label(report, bound, "`{name}` is set here")
+            if script_lines_hold(items, span) {
+                if script_binding_span(program.registration_graph.interner.names, graph.modules[index].program.tables, items, name) == .Val(bound) {
+                    line: shared_source_line_at(environment.source_segments, bound) ?? 0
+                    report: error2("E0107", span, "`{name}` is used here before the script sets it on line {line}", "the script's lines run in order, and this use comes before line {line}, which sets `{name}`", "move this use below line {line}, or set `{name}` above it")
+                    return diagnostic_mod.with_label(report, bound, "`{name}` is set here")
                 }
             }
-            return sema_error("E0107", span, "`{name}` is a local of this file's top-level statements, which a function can't see", "a file's top-level statements are its entry, and the names they bind are that entry's locals", "pass `{name}` as a parameter")
+            return error2("E0107", span, "`{name}` is a local of this file's top-level statements, which a function can't see", "a file's top-level statements are its entry, and the names they bind are that entry's locals", "pass `{name}` as a parameter")
         }
     }
-    sema_unknown_name_in(name, span, scopes)
+    unknown_name_in(name, span, scopes)
 }
 
 // E0640: compile-time code reads a run-time local or parameter.
-sema_comptime_reads_runtime_value: fn(name: String, span: Span) -> Diagnostic {
-    row: sema_diagnostic_row("E0640")
-    sema_error("E0640", span, row.what.replace("{{name}}", name), row.why.replace("{{name}}", name), row.fix.replace("{{name}}", name))
+comptime_reads_runtime_value: fn(name: String, span: foundation.Span) -> foundation.Diagnostic {
+    row: diagnostic_row("E0640")
+    error2("E0640", span, row.what.replace("{{name}}", name), row.why.replace("{{name}}", name), row.fix.replace("{{name}}", name))
 }
 
 // E0642: a call writes an argument for a parameter whose default is `#run`.
-sema_run_default_written: fn(name: String, span: Span) -> Diagnostic {
-    row: sema_diagnostic_row("E0642")
-    sema_error("E0642", span, row.what.replace("{{name}}", name), row.why.replace("{{name}}", name), row.fix.replace("{{name}}", name))
+run_default_written: fn(name: String, span: foundation.Span) -> foundation.Diagnostic {
+    row: diagnostic_row("E0642")
+    error2("E0642", span, row.what.replace("{{name}}", name), row.why.replace("{{name}}", name), row.fix.replace("{{name}}", name))
 }
 
 // E0648: `operator` gives a plain `name` fallback on a `try_alloc` view whose
 // stored `name` holds a resource or has no clone.
-sema_try_alloc_plain_fallback: fn(name: String, operator: String, span: Span) -> Diagnostic {
-    row: sema_diagnostic_row("E0648")
-    sema_error("E0648", span, row.what.replace("{{name}}", name).replace("{{operator}}", operator), row.why.replace("{{name}}", name), row.fix.replace("{{name}}", name))
+try_alloc_plain_fallback: fn(name: String, operator: String, span: foundation.Span) -> foundation.Diagnostic {
+    row: diagnostic_row("E0648")
+    error2("E0648", span, row.what.replace("{{name}}", name).replace("{{operator}}", operator), row.why.replace("{{name}}", name), row.fix.replace("{{name}}", name))
 }
 
 // E1018: a compile-time value named `name` holds the runtime handle `handle`
 // (sema_comptime_value_runtime_handle).
-sema_comptime_runtime_handle_diagnostic: fn(name: String, handle: String, span: Span) -> Diagnostic {
-    row: sema_diagnostic_row("E1018")
+comptime_runtime_handle_diagnostic: fn(name: String, handle: String, span: foundation.Span) -> foundation.Diagnostic {
+    row: diagnostic_row("E1018")
     what: row.what.replace("{{name}}", name).replace("{{type}}", handle)
     why: row.why.replace("{{type}}", handle)
     fix: row.fix.replace("{{type}}", handle)
-    sema_error("E1018", span, what, why, fix)
+    error2("E1018", span, what, why, fix)
 }
 
-sema_comptime_method_runtime_call_diagnostic: fn(name: String, span: Span) -> Diagnostic {
-    row: sema_diagnostic_row("E1019")
-    sema_error("E1019", span, row.what.replace("{{name}}", name), row.why, row.fix.replace("{{name}}", name))
+comptime_method_runtime_call_diagnostic: fn(name: String, span: foundation.Span) -> foundation.Diagnostic {
+    row: diagnostic_row("E1019")
+    error2("E1019", span, row.what.replace("{{name}}", name), row.why, row.fix.replace("{{name}}", name))
 }
 
 // E1022: `subject` (compile-time code calling a marked function, or a
 // `#run`, `#if` or `#run` block inside `#Runtime(.Only)` code) would run
 // `#Runtime(.Only)` code while building.
-sema_runtime_only_build_time_diagnostic: fn(subject: String, span: Span) -> Diagnostic {
-    row: sema_diagnostic_row("E1022")
-    sema_error("E1022", span, row.what.replace("{{subject}}", subject), row.why, row.fix)
+runtime_only_build_time_diagnostic: fn(subject: String, span: foundation.Span) -> foundation.Diagnostic {
+    row: diagnostic_row("E1022")
+    error2("E1022", span, row.what.replace("{{subject}}", subject), row.why, row.fix)
 }
 
 // E0113: a `#Once` function promises at most one call, so it cannot fill a
 // repeatable function type that may call it more than once.
-sema_once_fn_mismatch: fn(type_table: Interner, type_delta: [InternerDelta], required: TypeID, offered: TypeID, span: Span) -> Diagnostic? {
-    if !sema_type_once_fn_gap(type_table, type_delta, required, offered) { return None }
-    Val(sema_error(
+once_fn_mismatch: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], required: foundation.TypeID, offered: foundation.TypeID, span: foundation.Span) -> foundation.Diagnostic? {
+    if !type_once_fn_gap(type_table, type_delta, required, offered) { return None }
+    Val(error2(
         "E0113",
         span,
-        "this needs {sema_type_show(type_table, type_delta, required)}, but the value is {sema_type_show(type_table, type_delta, offered)}",
+        "this needs {type_show(type_table, type_delta, required)}, but the value is {type_show(type_table, type_delta, offered)}",
         "a `#Once` function promises at most one call, so it cannot fill a repeatable function type that may call it again",
         "mark the expected function type `#Once`, or pass a repeatable function that does not move its captures",
     ))
 }
 
-// E0113: a `#!Copy fn(...)` value cannot be copied, so it cannot fill a plain
-// copyable `fn(...)` type.
-sema_unique_fn_mismatch: fn(type_table: Interner, type_delta: [InternerDelta], required: TypeID, offered: TypeID, span: Span) -> Diagnostic? {
-    if !sema_type_unique_fn_gap(type_table, type_delta, required, offered) { return None }
-    Val(sema_error(
-        "E0113",
-        span,
-        "this needs {sema_type_show(type_table, type_delta, required)}, but the value is {sema_type_show(type_table, type_delta, offered)}",
-        "a `#!Copy` function value cannot be copied, so it cannot fill a plain `fn(...)` type that promises copying",
-        "mark the expected function type `#!Copy fn(...)` or `#Once fn(...)`, or pass a function whose captures all copy",
-    ))
-}
-
-sema_type_mismatch: fn(type_delta: ^[InternerDelta], required: TypeID, offered: TypeID, span: Span, program: SemaProgramTables) -> Diagnostic {
-    if sema_once_fn_mismatch(program.registration_graph.interner, type_delta, required, offered, span) == .Val(once_fn) {
+type_mismatch: fn(type_delta: ^[foundation.InternerDelta], required: foundation.TypeID, offered: foundation.TypeID, span: foundation.Span, program: ProgramTables) -> foundation.Diagnostic {
+    if once_fn_mismatch(program.registration_graph.interner, type_delta, required, offered, span) == .Val(once_fn) {
         return once_fn
     }
-    if sema_unique_fn_mismatch(program.registration_graph.interner, type_delta, required, offered, span) == .Val(unique_fn) {
+    if unique_fn_mismatch(program.registration_graph.interner, type_delta, required, offered, span) == .Val(unique_fn) {
         return unique_fn
     }
-    if sema_nested_fn_failure_mismatch(program.registration_graph.interner, ^type_delta, required, offered, span) == .Val(nested_fn) {
+    if nested_fn_failure_mismatch(program.registration_graph.interner, ^type_delta, required, offered, span) == .Val(nested_fn) {
         return nested_fn
     }
-    if sema_typed_text_mismatch(^type_delta, required, offered, span, program) == .Val(typed_text) {
+    if typed_text_mismatch(^type_delta, required, offered, span, program) == .Val(typed_text) {
         return typed_text
     }
     // A plain value offered to a `T?` slot is a payload mismatch.
-    if types_view(program.registration_graph.interner, type_delta, required) == .Option(payload) {
-        offered_optional: types_view(program.registration_graph.interner, type_delta, offered) == .Option(_)
+    if foundation.types_view(program.registration_graph.interner, type_delta, required) == .Option(payload) {
+        offered_optional: foundation.types_view(program.registration_graph.interner, type_delta, offered) == .Option(_)
         if !offered_optional {
-            fix: if type_identity_equal(types_syntax(program.registration_graph.interner, type_delta, payload), types_syntax(program.registration_graph.interner, type_delta, offered)) { "this position does not lift a plain value; write `Val(...)`" } else { sema_type_fix_hint(program.registration_graph.interner, type_delta, payload, offered) }
-            return sema_error("E0108", span, "this needs {sema_type_show(program.registration_graph.interner, type_delta, required)}, but the value is {sema_type_show(program.registration_graph.interner, type_delta, offered)}", "`{type_name(types_syntax(program.registration_graph.interner, type_delta, required))}` means a `{type_name(types_syntax(program.registration_graph.interner, type_delta, payload))}` or `None`", fix)
+            fix: if foundation.type_identity_equal(foundation.types_syntax(program.registration_graph.interner, type_delta, payload), foundation.types_syntax(program.registration_graph.interner, type_delta, offered)) { "this position does not lift a plain value; write `Val(...)`" } else { type_fix_hint(program.registration_graph.interner, type_delta, payload, offered) }
+            return error2("E0108", span, "this needs {type_show(program.registration_graph.interner, type_delta, required)}, but the value is {type_show(program.registration_graph.interner, type_delta, offered)}", "`{foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, required))}` means a `{foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, payload))}` or `None`", fix)
         }
     }
-    required_name: type_name(types_syntax(program.registration_graph.interner, type_delta, required))
-    offered_name: type_name(types_syntax(program.registration_graph.interner, type_delta, offered))
+    required_name: foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, required))
+    offered_name: foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, offered))
     // `/` of two whole numbers is an exact Fraction; storing it in an Int
     // most often wants floor division.
-    fix: if required == TYPE_ID_INT && sema_type_nominal_leaf(program.registration_graph.interner, type_delta, offered) == "Fraction" { "use `/%` to divide and round down, or convert the Fraction explicitly" } else { sema_integer_narrowing_fix(program.registration_graph.interner, type_delta, required, offered) ?? "use a value of the required type or convert it explicitly" }
-    sema_error(
+    fix: if required == foundation.TYPE_ID_INT && type_nominal_leaf(program.registration_graph.interner, type_delta, offered) == "Fraction" { "use `/%` to divide and round down, or convert the Fraction explicitly" } else { integer_narrowing_fix(program.registration_graph.interner, type_delta, required, offered) ?? "use a value of the required type or convert it explicitly" }
+    error2(
         "E0108",
         span,
         "this needs {required_name}, but the value is {offered_name}",
@@ -690,15 +859,15 @@ sema_type_mismatch: fn(type_delta: ^[InternerDelta], required: TypeID, offered: 
 // A carrier offered where its plain payload is required: an unchecked fallible
 // result (E0401) or an optional value (E0310) must be tested before its value
 // is used.
-sema_plain_carrier_mismatch: fn(type_table: Interner, type_delta: [InternerDelta], required: TypeID, offered: TypeID, span: Span) -> Diagnostic? {
-    if types_view(type_table, type_delta, offered) == .Result(ok, _) {
-        if !(types_view(type_table, type_delta, required) == .Result(_, _)) && type_identity_equal(types_syntax(type_table, type_delta, ok), types_syntax(type_table, type_delta, required)) {
-            return Val(sema_error("E0401", span, "this needs {sema_type_show(type_table, type_delta, required)}, but the value is {sema_type_show(type_table, type_delta, offered)}", "a fallible result must be checked before its value is used", "use `!`, `!!`, or test with `== Ok(...)` / `== Err(...)`"))
+plain_carrier_mismatch: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], required: foundation.TypeID, offered: foundation.TypeID, span: foundation.Span) -> foundation.Diagnostic? {
+    if foundation.types_view(type_table, type_delta, offered) == .Result(ok, _) {
+        if !(foundation.types_view(type_table, type_delta, required) == .Result(_, _)) && foundation.type_identity_equal(foundation.types_syntax(type_table, type_delta, ok), foundation.types_syntax(type_table, type_delta, required)) {
+            return Val(error2("E0401", span, "this needs {type_show(type_table, type_delta, required)}, but the value is {type_show(type_table, type_delta, offered)}", "a fallible result must be checked before its value is used", "use `!`, `!!`, or test with `== Ok(...)` / `== Err(...)`"))
         }
     }
-    if types_view(type_table, type_delta, offered) == .Option(inner) {
-        if !(types_view(type_table, type_delta, required) == .Option(_)) && type_identity_equal(types_syntax(type_table, type_delta, inner), types_syntax(type_table, type_delta, required)) {
-            return Val(sema_error("E0310", span, "this needs {sema_type_show(type_table, type_delta, required)}, but the value is {sema_type_show(type_table, type_delta, offered)}", "a plain value is required here, not an optional one", "test with `== Val(...)` or `== None` first, e.g. `if x == Val(n) {{ ... }}`"))
+    if foundation.types_view(type_table, type_delta, offered) == .Option(inner) {
+        if !(foundation.types_view(type_table, type_delta, required) == .Option(_)) && foundation.type_identity_equal(foundation.types_syntax(type_table, type_delta, inner), foundation.types_syntax(type_table, type_delta, required)) {
+            return Val(error2("E0310", span, "this needs {type_show(type_table, type_delta, required)}, but the value is {type_show(type_table, type_delta, offered)}", "a plain value is required here, not an optional one", "test with `== Val(...)` or `== None` first, e.g. `if x == Val(n) {{ ... }}`"))
         }
     }
     None
@@ -708,23 +877,23 @@ sema_plain_carrier_mismatch: fn(type_table: Interner, type_delta: [InternerDelta
 // value names (an argument, a list item) is the missing implementation, not a
 // type mismatch. A closure gets the same report: no impl can name its type.
 // So does a value of another trait: it meets only the traits it carries.
-sema_trait_value_unimplemented: fn(type_table: Interner, type_delta: [InternerDelta], required: TypeID, offered: TypeID, span: Span) -> Diagnostic? {
-    if types_view(type_table, type_delta, required) == .TraitObject(bounds) {
+trait_value_unimplemented: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], required: foundation.TypeID, offered: foundation.TypeID, span: foundation.Span) -> foundation.Diagnostic? {
+    if foundation.types_view(type_table, type_delta, required) == .TraitObject(bounds) {
         if bounds.len() == 1 {
-            bound: type_unqualified_name(bounds[0])
-            ^name: type_name(types_syntax(type_table, type_delta, offered))
-            closure: types_view(type_table, type_delta, offered) == .Fn(_, _, _, _, _, _)
+            bound: types.type_unqualified_name(bounds[0])
+            ^name: foundation.type_name(foundation.types_syntax(type_table, type_delta, offered))
+            closure: foundation.types_view(type_table, type_delta, offered) == .Fn(_, _, _, _, _, _)
             ^why: if closure { "a closure has no declared type, so no impl can make it `{bound}`" } else { "`{name}` would need to implement `{bound}` before it can be used here" }
-            ^fix: if closure { "pass a value of a type that implements `{bound}`" } else { sema_trait_impl_fix(name, bound) }
-            if types_view(type_table, type_delta, offered) == .TraitObject(carried) {
-                leaves: [loop trait_name in carried { type_unqualified_name(trait_name) }]
+            ^fix: if closure { "pass a value of a type that implements `{bound}`" } else { trait_impl_fix(name, bound) }
+            if foundation.types_view(type_table, type_delta, offered) == .TraitObject(carried) {
+                leaves: [loop trait_name in carried { types.type_unqualified_name(trait_name) }]
                 if leaves.contains(bound) { return None }
                 name = leaves.join(" + ")
                 why = "a `{name}` value carries only `{name}`; the type inside it isn't known here, so no impl can make it `{bound}`"
                 fix = "pass the value before it becomes a `{name}` value, if its type implements `{bound}`"
             }
-            row: sema_diagnostic_row("E0905")
-            return Val(sema_error("E0905", span, row.what.replace("{{type}}", name).replace("{{bound}}", bound), row.why.replace("{{why_text}}", why), row.fix.replace("{{fix_text}}", fix)))
+            row: diagnostic_row("E0905")
+            return Val(error2("E0905", span, row.what.replace("{{type}}", name).replace("{{bound}}", bound), row.why.replace("{{why_text}}", why), row.fix.replace("{{fix_text}}", fix)))
         }
     }
     None
@@ -733,14 +902,14 @@ sema_trait_value_unimplemented: fn(type_table: Interner, type_delta: [InternerDe
 // The impl that makes `name` meet trait `bound`. An exact number (`2.5` is a
 // Decimal) is core.math's type, which a program implements through that
 // import (`impl math.Decimal.Shown`); a bare `impl Decimal.Shown` is E0301.
-sema_trait_impl_fix: fn(name: String, bound: String) -> String {
-    if sema_type_to_bound_target(bound) == .Val(target) {
+trait_impl_fix: fn(name: String, bound: String) -> String {
+    if type_to_bound_target(bound) == .Val(target) {
         return "write `impl {target}.From({name}) {{ … }}`"
     }
-    if sema_type_from_bound_source(bound) == .Val(source) {
+    if type_from_bound_source(bound) == .Val(source) {
         return "write `impl {name}.From({source}) {{ … }}`"
     }
-    if core_exact_number(name) {
+    if foundation.core_exact_number(name) {
         return "write `use core.math`, then `impl math.{name}.{bound} {{ … }}` with every required method"
     }
     "write `impl {name}.{bound} {{ … }}` with every required method"
@@ -748,46 +917,46 @@ sema_trait_impl_fix: fn(name: String, bound: String) -> String {
 
 // E0108: a write whose value doesn't fit the binding or field it lands in;
 // `holder` is "binding" or "field".
-sema_slot_holds_mismatch: fn(type_table: Interner, type_delta: ^[InternerDelta], slot: String, holder: String, required: TypeID, offered: TypeID, span: Span) -> Diagnostic {
-    if sema_once_fn_mismatch(type_table, type_delta, required, offered, span) == .Val(once_fn) {
+slot_holds_mismatch: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], slot: String, holder: String, required: foundation.TypeID, offered: foundation.TypeID, span: foundation.Span) -> foundation.Diagnostic {
+    if once_fn_mismatch(type_table, type_delta, required, offered, span) == .Val(once_fn) {
         return once_fn
     }
-    if sema_unique_fn_mismatch(type_table, type_delta, required, offered, span) == .Val(unique_fn) {
+    if unique_fn_mismatch(type_table, type_delta, required, offered, span) == .Val(unique_fn) {
         return unique_fn
     }
-    if sema_nested_fn_failure_mismatch(type_table, ^type_delta, required, offered, span) == .Val(nested_fn) {
+    if nested_fn_failure_mismatch(type_table, ^type_delta, required, offered, span) == .Val(nested_fn) {
         return nested_fn
     }
-    fix: if required == TYPE_ID_INT && sema_type_nominal_leaf(type_table, type_delta, offered) == "Fraction" { "use `/%` to divide and round down (`/%=` in place), or make the {holder} a Float" } else { sema_type_fix_hint(type_table, type_delta, required, offered) }
-    sema_error("E0108", span, "{slot} holds {sema_type_show(type_table, type_delta, required)}, but this value is {sema_type_show(type_table, type_delta, offered)}", "a {holder} keeps one type for its whole life", fix)
+    fix: if required == foundation.TYPE_ID_INT && type_nominal_leaf(type_table, type_delta, offered) == "Fraction" { "use `/%` to divide and round down (`/%=` in place), or make the {holder} a Float" } else { type_fix_hint(type_table, type_delta, required, offered) }
+    error2("E0108", span, "{slot} holds {type_show(type_table, type_delta, required)}, but this value is {type_show(type_table, type_delta, offered)}", "a {holder} keeps one type for its whole life", fix)
 }
 
 // The repair for a whole number where a narrower fixed width is required
 // (`Int` or `I64` into `U8`): narrowing is never implicit, and `checked(T{x})`
 // is the fallible conversion.
-sema_integer_narrowing_fix: fn(type_table: Interner, type_delta: [InternerDelta], want: TypeID, got: TypeID) -> String? {
-    fixed: if types_view(type_table, type_delta, want) == {
+integer_narrowing_fix: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], want: foundation.TypeID, got: foundation.TypeID) -> String? {
+    fixed: if foundation.types_view(type_table, type_delta, want) == {
         .IntN(_, _) -> true
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
     if !fixed { return None }
-    target: type_name(types_syntax(type_table, type_delta, want))
+    target: foundation.type_name(foundation.types_syntax(type_table, type_delta, want))
     fix: "convert it with `checked({target}{{value}}) ?? fallback`; the conversion is `None` when the value doesn't fit in {target}"
-    if types_view(type_table, type_delta, got) == .IntN(_, _) { return Val(fix) }
-    if got == TYPE_ID_INT { return Val(fix) }
+    if foundation.types_view(type_table, type_delta, got) == .IntN(_, _) { return Val(fix) }
+    if got == foundation.TYPE_ID_INT { return Val(fix) }
     None
 }
 
 // A runtime `String` never becomes a type whose declared `DSL` impl makes it
 // a compile-checked DSL sink (`SQL`, `HTML`, `Sh`, `Regex`, `Path`, `URL`, `DateTime`, ...).
-sema_typed_text_mismatch: fn(type_delta: ^[InternerDelta], required: TypeID, offered: TypeID, span: Span, program: SemaProgramTables) -> Diagnostic? {
-    if types_view(program.registration_graph.interner, type_delta, required) == .Named(name) && offered == TYPE_ID_STRING {
-        head: sema_call_reflection_leaf_name(name)
+typed_text_mismatch: fn(type_delta: ^[foundation.InternerDelta], required: foundation.TypeID, offered: foundation.TypeID, span: foundation.Span, program: ProgramTables) -> foundation.Diagnostic? {
+    if foundation.types_view(program.registration_graph.interner, type_delta, required) == .Named(name) && offered == foundation.TYPE_ID_STRING {
+        head: call_reflection_leaf_name(name)
         graph: program.registration_graph
-        raw: sema_type_graph_dsl_raw(^type_delta, graph, head) ?? return None
+        raw: type_graph_dsl_raw(^type_delta, graph, head) ?? return None
         why: "`{head}` is a `DSL` type, built only from checked `{head}{{...}}` literals whose holes its `DSL` impl encodes, so untrusted text can't change its meaning"
         fix: if raw { "write `{head}{{...}}` with `{{value}}` holes, or use `{head}.raw(\"…\")` inside `#Raw` if you have audited the text" } else { "write `{head}{{...}}` directly, or construct `{head}` through one of its checked constructors" }
-        return Val(sema_error("E0149", span, "a runtime `String` can't be used as `{head}`", why, fix))
+        return Val(error2("E0149", span, "a runtime `String` can't be used as `{head}`", why, fix))
     }
     None
 }
@@ -796,79 +965,40 @@ sema_typed_text_mismatch: fn(type_delta: ^[InternerDelta], required: TypeID, off
 // inside a collection or a function type, which differ from the slot's in
 // whether they can fail in a direction their place doesn't allow
 // (sema_type_nested_fn_failure_gap).
-sema_nested_fn_failure_mismatch: fn(type_table: Interner, type_delta: ^[InternerDelta], required: TypeID, offered: TypeID, span: Span) -> Diagnostic? {
-    if !sema_type_carrier_compatible(type_table, type_delta, sema_type_fn_failure_blind(type_table, ^type_delta, required), sema_type_fn_failure_blind(type_table, ^type_delta, offered)) { return None }
-    required_fails: sema_type_nested_fn_failure_gap(type_table, type_delta, required, offered, false) ?? return None
+nested_fn_failure_mismatch: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], required: foundation.TypeID, offered: foundation.TypeID, span: foundation.Span) -> foundation.Diagnostic? {
+    if !type_carrier_compatible(type_table, type_delta, type_fn_failure_blind(type_table, ^type_delta, required), type_fn_failure_blind(type_table, ^type_delta, offered)) { return None }
+    required_fails: type_nested_fn_failure_gap(type_table, type_delta, required, offered, false) ?? return None
     required_form: if required_fails { "can fail" } else { "cannot fail" }
     offered_form: if required_fails { "cannot fail" } else { "can fail" }
-    Val(sema_fn_failure_form_error(type_table, type_delta, required, required_form, offered_form, span))
+    Val(fn_failure_form_error(type_table, type_delta, required, required_form, offered_form, span))
 }
 
 // E0638 for a place lent to a written parameter (`f: ^fn() -> Int Err!`):
 // the callee reads and replaces the place, so the failure contract of the
 // function type it holds, and of the functions inside it, keeps its form
 // (sema_type_written_fn_failure_gap).
-sema_written_fn_failure_mismatch: fn(type_table: Interner, type_delta: [InternerDelta], required: TypeID, offered: TypeID, span: Span) -> Diagnostic? {
-    required_fails: sema_type_written_fn_failure_gap(type_table, type_delta, required, offered) ?? return None
+written_fn_failure_mismatch: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], required: foundation.TypeID, offered: foundation.TypeID, span: foundation.Span) -> foundation.Diagnostic? {
+    required_fails: type_written_fn_failure_gap(type_table, type_delta, required, offered) ?? return None
     required_form: if required_fails { "can fail" } else { "cannot fail" }
     offered_form: if required_fails { "cannot fail" } else { "can fail" }
-    Val(sema_fn_failure_form_error(type_table, type_delta, required, required_form, offered_form, span))
-}
-
-sema_fn_failure_form_error: fn(type_table: Interner, type_delta: [InternerDelta], required: TypeID, required_form: String, offered_form: String, span: Span) -> Diagnostic {
-    row: sema_diagnostic_row("E0638")
-    what: row.what.replace("{{required}}", type_name(types_syntax(type_table, type_delta, required))).replace("{{required_form}}", required_form).replace("{{offered_form}}", offered_form)
-    sema_error("E0638", span, what, row.why, row.fix)
+    Val(fn_failure_form_error(type_table, type_delta, required, required_form, offered_form, span))
 }
 
 // A function value offered for a function type whose return-view `from`
 // clause it does not keep: it prints like the required type, so the message
 // shows both with their `from` clauses, the offered one naming the arguments
 // its returned view borrows from.
-sema_view_from_fn_mismatch: fn(type_table: Interner, type_delta: [InternerDelta], callee: String, index: Int, required: TypeID, offered: TypeID, span: Span) -> Diagnostic? {
-    shown: type_name(types_syntax(type_table, type_delta, required))
-    if shown != type_name(types_syntax(type_table, type_delta, offered)) { return None }
-    required_from: sema_type_view_from_text(type_table, type_delta, required)
+view_from_fn_mismatch: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], callee: String, index: Int, required: foundation.TypeID, offered: foundation.TypeID, span: foundation.Span) -> foundation.Diagnostic? {
+    shown: foundation.type_name(foundation.types_syntax(type_table, type_delta, required))
+    if shown != foundation.type_name(foundation.types_syntax(type_table, type_delta, offered)) { return None }
+    required_from: type_view_from_text(type_table, type_delta, required)
     if required_from == "" { return None }
-    Val(sema_error("E0112", span, "`{callee}` wants {shown}{required_from} for argument {index + 1}, but this is {shown}{sema_type_view_from_text(type_table, type_delta, offered)}", "a function value's returned view may borrow only from the arguments its parameter type names after `from`", "return a view of an argument named after `from`, or widen the `from` clause of the parameter's function type"))
-}
-
-// The return-view `from` clause written after function type `ty`
-// (` from _0`, ` from (head: _0 | _1)`), its parameters by their `_N` index
-// since function types keep no parameter names; "" when it names no owner.
-sema_type_view_from_text: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> String {
-    if types_view(type_table, type_delta, ty) == .Fn(_, _, _, _, _, views) {
-        map: views ?? return ""
-        if map.entries.len() == 1 && map.entries[0].slot.len() == 0 {
-            owners: sema_view_owners_text(map.entries[0].value.sources)
-            return if owners == "" { "" } else { " from {owners}" }
-        }
-        if map.entries.len() > 0 {
-            slots: [loop entry in map.entries { "{entry.slot.join(".")}: {sema_view_owners_text(entry.value.sources)}" }]
-            return " from ({slots.join(", ")})"
-        }
-    }
-    ""
-}
-
-// The owners views at `sources` borrow from, each once, joined as a `from`
-// clause joins them.
-sema_view_owners_text: fn(sources: [ViewSourcePath]) -> String {
-    ^owners: [String]{}
-    loop path in sources {
-        owner: if path.source == {
-            .Receiver -> "self"
-            .Parameter(parameter) -> "_{parameter}"
-            .Static(module_path, name) -> if module_path.len() > 0 { "static.{module_path}.{name}" } else { "static.{name}" }
-        }
-        if !owners.contains(owner) { owners.push(owner) }
-    }
-    owners.join(" | ")
+    Val(error2("E0112", span, "`{callee}` wants {shown}{required_from} for argument {index + 1}, but this is {shown}{type_view_from_text(type_table, type_delta, offered)}", "a function value's returned view may borrow only from the arguments its parameter type names after `from`", "return a view of an argument named after `from`, or widen the `from` clause of the parameter's function type"))
 }
 
 // A slot whose check reports its own mismatch wording finds the generic
 // E0108 its value's check reported at the value, from `start` on.
-sema_value_mismatch_index: fn(diagnostics: [Diagnostic], start: Int, span: Span) -> Int? {
+value_mismatch_index: fn(diagnostics: [foundation.Diagnostic], start: Int, span: foundation.Span) -> Int? {
     ^index: start
     loop index < diagnostics.len() {
         if diagnostics[index].code == "E0108" && diagnostics[index].span == (Val(span)) {
@@ -881,14 +1011,14 @@ sema_value_mismatch_index: fn(diagnostics: [Diagnostic], start: Int, span: Span)
 
 // `wrong_core_arity`: a standard-library method or function called with the
 // wrong number of arguments.
-sema_wrong_core_arity: fn(name: String, expected: Int, actual: Int, span: Span) -> Diagnostic {
-    sema_error("E0104", span, "`{name}` expects {expected} argument{if expected == 1 { "" } else { "s" }}, got {actual}", "every argument must match a standard library function parameter", "check the call to `{name}`")
+wrong_core_arity: fn(name: String, expected: Int, actual: Int, span: foundation.Span) -> foundation.Diagnostic {
+    error2("E0104", span, "`{name}` expects {expected} argument{if expected == 1 { "" } else { "s" }}, got {actual}", "every argument must match a standard library function parameter", "check the call to `{name}`")
 }
 
 // The plain-words type name diagnostics print: scalars carry a gloss and
 // nominal names are quoted.
-sema_type_show: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> String {
-    if types_view(type_table, type_delta, ty) == {
+type_show: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> String {
+    if foundation.types_view(type_table, type_delta, ty) == {
         .Int -> "Int (a whole number)"
         .Float -> "Float (an approximate binary number)"
         .Bool -> "Bool (true or false)"
@@ -896,34 +1026,34 @@ sema_type_show: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID
         .Char -> "Char (one character)"
         .Never -> "`Never`"
         .Named(name) -> if name == "Decimal" { "Decimal (an exact base-10 number)" } else { "`{name}`" }
-        .Measure(measure) -> "{measure_expression(measure)} (a compile-time measure)"
+        .Measure(measure) -> "{foundation.measure_expression(measure)} (a compile-time measure)"
         .Apply(name, args) -> {
-            if name == "Ptr" && args.len() == 1 { return "`*{type_name(types_syntax(type_table, type_delta, args[0]))}`" }
-            names: [loop arg in args { type_name(types_syntax(type_table, type_delta, arg)) }]
+            if name == "Ptr" && args.len() == 1 { return "`*{foundation.type_name(foundation.types_syntax(type_table, type_delta, args[0]))}`" }
+            names: [loop arg in args { foundation.type_name(foundation.types_syntax(type_table, type_delta, arg)) }]
             "`{name}<{names.join(", ")}>`"
         }
-        .Quantity(_, dimension) -> "{dimension_display_name(dimension)} (a physical quantity)"
+        .Quantity(_, dimension) -> "{foundation.dimension_display_name(dimension)} (a physical quantity)"
         .TraitObject(bounds) -> "`{bounds.join(" + ")}` (a trait value)"
         .IntN(signed, bits) -> {
             spelling: if signed { "I{bits}" } else { "U{bits}" }
             article: if bits == 8 { "an" } else { "a" }
-            "{spelling} ({article} {bits}-bit whole number, {sema_type_int_range_text(signed, bits)})"
+            "{spelling} ({article} {bits}-bit whole number, {type_int_range_text(signed, bits)})"
         }
-        .InlineRange(base, lo, hi) -> "{type_name(types_syntax(type_table, type_delta, base))} (a whole number from {lo} to {hi})"
+        .InlineRange(base, lo, hi) -> "{foundation.type_name(foundation.types_syntax(type_table, type_delta, base))} (a whole number from {lo} to {hi})"
         .Float32 -> "F32 (a 32-bit approximate binary number)"
         .Tagged(marker, inner) -> if marker == {
-            .User(name) -> "#{name} {sema_type_show(type_table, type_delta, inner)}"
-            .Internal(_) -> sema_type_show(type_table, type_delta, inner)
+            .User(name) -> "#{name} {type_show(type_table, type_delta, inner)}"
+            .Internal(_) -> type_show(type_table, type_delta, inner)
         }
-        .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Tuple(_) | .FixedList(_, _) | .Union(_) | .Case(_, _) -> type_name(types_syntax(type_table, type_delta, ty))
+        .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Tuple(_) | .FixedList(_, _) | .Union(_) | .Case(_, _) -> foundation.type_name(foundation.types_syntax(type_table, type_delta, ty))
     }
 }
 
 // sema_type_show after its indefinite article: "an Int (a whole number)",
 // "a `Port`", "an `Order`". The article follows the first letter, past an
 // opening backtick; "a U8" and "a `User`" read with a consonant sound.
-sema_type_show_with_article: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> String {
-    shown: sema_type_show(type_table, type_delta, ty)
+type_show_with_article: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> String {
+    shown: type_show(type_table, type_delta, ty)
     loop vowel in ["A", "E", "I", "O"] {
         if shown.starts_with(vowel) || shown.starts_with("`{vowel}") { return "an {shown}" }
     }
@@ -933,36 +1063,24 @@ sema_type_show_with_article: fn(type_table: Interner, type_delta: [InternerDelta
 // sema_type_show inside one pair of backticks: a nominal type is its name
 // with its arguments (`Wrap<Plain>`) and a trait value its bounds, never
 // quoted twice.
-sema_type_show_quoted: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> String {
-    if types_view(type_table, type_delta, ty) == {
+type_show_quoted: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> String {
+    if foundation.types_view(type_table, type_delta, ty) == {
         .Named(_) | .Never -> {
-            name: type_written_head(types_syntax(type_table, type_delta, ty))
+            name: foundation.type_written_head(foundation.types_syntax(type_table, type_delta, ty))
             if name != "Decimal" { return "`{name}`" }
         }
-        .Apply(_, _) -> return "`{type_name(types_syntax(type_table, type_delta, ty))}`"
+        .Apply(_, _) -> return "`{foundation.type_name(foundation.types_syntax(type_table, type_delta, ty))}`"
         .TraitObject(bounds) -> return "`{bounds.join(" + ")}`"
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
-    "`{sema_type_show(type_table, type_delta, ty)}`"
-}
-
-sema_type_int_range_text: fn(signed: Bool, bits: Int) -> String {
-    if bits == 64 && signed { return "-9223372036854775808 to 9223372036854775807" }
-    if bits == 64 { return "0 to 18446744073709551615" }
-    if bits == 128 && signed {
-        return "-170141183460469231731687303715884105728 to 170141183460469231731687303715884105727"
-    }
-    if bits == 128 { return "0 to 340282366920938463463374607431768211455" }
-    span: 1 << bits
-    if signed { return "{0 - span / 2} to {span / 2 - 1}" }
-    "0 to {span - 1}"
+    "`{type_show(type_table, type_delta, ty)}`"
 }
 
 // The last path segment of a nominal type, or "" for any other type.
-sema_type_nominal_leaf: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> String {
-    if types_view(type_table, type_delta, ty) == {
+type_nominal_leaf: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> String {
+    if foundation.types_view(type_table, type_delta, ty) == {
         .Named(_) | .Never -> {
-            name: type_written_head(types_syntax(type_table, type_delta, ty))
+            name: foundation.type_written_head(foundation.types_syntax(type_table, type_delta, ty))
             ^parts: name.split(".").to_list()
             if parts.len() < 2 { parts = name.split(".").to_list() }
             parts[parts.len() - 1].copy()
@@ -973,33 +1091,33 @@ sema_type_nominal_leaf: fn(type_table: Interner, type_delta: [InternerDelta], ty
 
 // The repair for a value of type `got` where `want` is required. A fix never
 // prescribes what was written.
-sema_type_fix_hint: fn(type_table: Interner, type_delta: [InternerDelta], want: TypeID, got: TypeID) -> String {
-    want_show: sema_type_show(type_table, type_delta, want)
-    if want_show == sema_type_show(type_table, type_delta, got) {
+type_fix_hint: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], want: foundation.TypeID, got: foundation.TypeID) -> String {
+    want_show: type_show(type_table, type_delta, want)
+    if want_show == type_show(type_table, type_delta, got) {
         return "these are two different declarations that both print as {want_show}; make both sides name the same one (import it once and use that name)"
     }
     // Every spelling of one declaration is one type (type_identity_equal), so
     // a shared leaf here is two declarations (`json.Codec`, `csv.Codec`).
-    want_leaf: sema_type_nominal_leaf(type_table, type_delta, want)
-    if want_leaf != "" && want_leaf == sema_type_nominal_leaf(type_table, type_delta, got) {
+    want_leaf: type_nominal_leaf(type_table, type_delta, want)
+    if want_leaf != "" && want_leaf == type_nominal_leaf(type_table, type_delta, got) {
         return "these are two different declarations named `{want_leaf}`; use a value of the declaration required here"
     }
-    if sema_integer_narrowing_fix(type_table, type_delta, want, got) == .Val(narrowing) { return narrowing }
-    if types_view(type_table, type_delta, want) == {
+    if integer_narrowing_fix(type_table, type_delta, want, got) == .Val(narrowing) { return narrowing }
+    if foundation.types_view(type_table, type_delta, want) == {
         .Float -> {
-            if got == TYPE_ID_INT { return "write the number with a decimal part, like `2.0`" }
-            if sema_type_nominal_leaf(type_table, type_delta, got) == "Decimal" {
+            if got == foundation.TYPE_ID_INT { return "write the number with a decimal part, like `2.0`" }
+            if type_nominal_leaf(type_table, type_delta, got) == "Decimal" {
                 return "convert it with `Float{{value}}`, or keep Decimal on both sides"
             }
         }
         .Int -> {
-            if got == TYPE_ID_FLOAT { return "drop the decimal part, like `2`" }
-            if types_view(type_table, type_delta, got) == .IntN(_, _) { return "widen it explicitly with `Int{{value}}`" }
-            if sema_type_nominal_leaf(type_table, type_delta, got) == "Fraction" { return "use `/%` to divide and round down, or convert the Fraction explicitly" }
+            if got == foundation.TYPE_ID_FLOAT { return "drop the decimal part, like `2`" }
+            if foundation.types_view(type_table, type_delta, got) == .IntN(_, _) { return "widen it explicitly with `Int{{value}}`" }
+            if type_nominal_leaf(type_table, type_delta, got) == "Fraction" { return "use `/%` to divide and round down, or convert the Fraction explicitly" }
         }
         .String -> return "put the value in text with interpolation: \"{{x}}\""
         .Named(_) | .Never -> {
-            name: type_written_head(types_syntax(type_table, type_delta, want))
+            name: foundation.type_written_head(foundation.types_syntax(type_table, type_delta, want))
             if name.ends_with(".RNG") { return "use RNG here" }
         }
         .Bool | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
@@ -1010,34 +1128,34 @@ sema_type_fix_hint: fn(type_table: Interner, type_delta: [InternerDelta], want: 
 // (owner ruling): with a written return type, a mismatched value
 // is taught as a fault in the value itself (its conversion or wrap), never as
 // a prompt to change the declared return type.
-sema_return_value_fix: fn(type_table: Interner, type_delta: [InternerDelta], want: TypeID, got: TypeID) -> String {
+return_value_fix: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], want: foundation.TypeID, got: foundation.TypeID) -> String {
     // The written result may still carry an open error rail here; a whole
     // number narrowed into its fixed-width success is taught as the
     // fallible conversion.
-    success: if types_view(type_table, type_delta, sema_expr_unwrap_tag(type_table, type_delta, want)) == .Result(ok, _) { sema_expr_unwrap_tag(type_table, type_delta, ok) } else { sema_expr_unwrap_tag(type_table, type_delta, want) }
-    offered: sema_expr_unwrap_tag(type_table, type_delta, got)
-    if sema_integer_narrowing_fix(type_table, type_delta, success, offered) == .Val(narrowing) { return narrowing }
+    success: if foundation.types_view(type_table, type_delta, expr_unwrap_tag(type_table, type_delta, want)) == .Result(ok, _) { expr_unwrap_tag(type_table, type_delta, ok) } else { expr_unwrap_tag(type_table, type_delta, want) }
+    offered: expr_unwrap_tag(type_table, type_delta, got)
+    if integer_narrowing_fix(type_table, type_delta, success, offered) == .Val(narrowing) { return narrowing }
     // The checker hands over the types as written and as inferred: a written
     // `Int` may still be the name `Int` and a Core `Fraction` its qualified
     // name, so the shapes below compare by name, not by representation.
-    if type_name(types_syntax(type_table, type_delta, success)) == "Int" && sema_type_nominal_leaf(type_table, type_delta, offered) == "Fraction" {
+    if foundation.type_name(foundation.types_syntax(type_table, type_delta, success)) == "Int" && type_nominal_leaf(type_table, type_delta, offered) == "Fraction" {
         return "`/` on whole numbers makes an exact Fraction; divide with `/%` to get a whole number rounded down"
     }
-    if types_view(type_table, type_delta, success) == .List(item) && type_name(types_syntax(type_table, type_delta, item)) == type_name(types_syntax(type_table, type_delta, offered)) {
+    if foundation.types_view(type_table, type_delta, success) == .List(item) && foundation.type_name(foundation.types_syntax(type_table, type_delta, item)) == foundation.type_name(foundation.types_syntax(type_table, type_delta, offered)) {
         return "wrap the value in a list: `[value]`"
     }
-    if types_view(type_table, type_delta, offered) == .List(item) && type_name(types_syntax(type_table, type_delta, item)) == type_name(types_syntax(type_table, type_delta, success)) {
+    if foundation.types_view(type_table, type_delta, offered) == .List(item) && foundation.type_name(foundation.types_syntax(type_table, type_delta, item)) == foundation.type_name(foundation.types_syntax(type_table, type_delta, success)) {
         return "this is a whole list; hand back one element, or combine the elements into one value"
     }
-    if types_view(type_table, type_delta, offered) == .Option(item) && type_name(types_syntax(type_table, type_delta, item)) == type_name(types_syntax(type_table, type_delta, success)) {
+    if foundation.types_view(type_table, type_delta, offered) == .Option(item) && foundation.type_name(foundation.types_syntax(type_table, type_delta, item)) == foundation.type_name(foundation.types_syntax(type_table, type_delta, success)) {
         return "the value may be missing; supply a fallback with `?? default`, or leave early when it is `None`"
     }
-    if type_name(types_syntax(type_table, type_delta, success)) == "String" {
+    if foundation.type_name(foundation.types_syntax(type_table, type_delta, success)) == "String" {
         return "put the value in text with interpolation: \"{{value}}\""
     }
-    hint: sema_type_fix_hint(type_table, type_delta, want, got)
+    hint: type_fix_hint(type_table, type_delta, want, got)
     if hint.starts_with("use ") && hint.ends_with(" here") {
-        return "hand back a {type_name(types_syntax(type_table, type_delta, want))} value: convert this value to {type_name(types_syntax(type_table, type_delta, want))}, or return the value you meant"
+        return "hand back a {foundation.type_name(foundation.types_syntax(type_table, type_delta, want))} value: convert this value to {foundation.type_name(foundation.types_syntax(type_table, type_delta, want))}, or return the value you meant"
     }
     hint
 }
@@ -1046,235 +1164,77 @@ sema_return_value_fix: fn(type_table: Interner, type_delta: [InternerDelta], wan
 // in its body leaves) does not match its return type `want`. A named
 // function's return type written as a generic alias is named as written
 // (`want_alias`, the check context's return_alias), with its expansion.
-sema_return_value_mismatch: fn(type_table: Interner, type_delta: ^[InternerDelta], function: String?, want: TypeID, want_alias: String?, got: TypeID, span: Span) -> Diagnostic {
+return_value_mismatch: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], function: String?, want: foundation.TypeID, want_alias: String?, got: foundation.TypeID, span: foundation.Span) -> foundation.Diagnostic {
     // The failure solver wraps even a written infallible result in
     // `T Never!`. That erased error rail is not part of the value contract,
     // and must not hide the concrete conversion/wrapping advice for T.
-    required: if types_view(type_table, type_delta, want) == .Result(success, error) && sema_expr_unwrap_tag(type_table, type_delta, error) == (TYPE_ID_NEVER) { success } else { want }
-    if sema_once_fn_mismatch(type_table, type_delta, required, got, span) == .Val(once_fn) { return once_fn }
-    if sema_nested_fn_failure_mismatch(type_table, ^type_delta, required, got, span) == .Val(nested_fn) { return nested_fn }
-    want_name: type_name(types_syntax(type_table, type_delta, required))
-    name: function.copy() ?? return sema_error("E0113", span, "this value is {sema_type_show(type_table, type_delta, got)}, but this lambda returns {want_name}", "this lambda's result is {want_name}, so the value it hands back must be {want_name}", sema_return_value_fix(type_table, type_delta, required, got))
+    required: if foundation.types_view(type_table, type_delta, want) == .Result(success, error) && expr_unwrap_tag(type_table, type_delta, error) == (foundation.TYPE_ID_NEVER) { success } else { want }
+    if once_fn_mismatch(type_table, type_delta, required, got, span) == .Val(once_fn) { return once_fn }
+    if nested_fn_failure_mismatch(type_table, ^type_delta, required, got, span) == .Val(nested_fn) { return nested_fn }
+    want_name: foundation.type_name(foundation.types_syntax(type_table, type_delta, required))
+    name: function.copy() ?? return error2("E0113", span, "this value is {type_show(type_table, type_delta, got)}, but this lambda returns {want_name}", "this lambda's result is {want_name}, so the value it hands back must be {want_name}", return_value_fix(type_table, type_delta, required, got))
     // The alias names the written success, so it stands for a result whose
     // surface shows only that success (the default `Err` rail).
-    sema_error("E0113", span, "this value is {sema_type_show(type_table, type_delta, got)}, but `{name}` returns {if types_view(type_table, type_delta, required) == .Result(ok, _) && type_name(types_syntax(type_table, type_delta, ok)) != want_name { want_name } else { want_alias ?? want_name }}", "`{name}` declares {want_name} as its result, so the value it hands back must be {want_name}", sema_return_value_fix(type_table, type_delta, required, got))
-}
-
-// The leaf of a canonical Core nominal declared by `module_name`
-// (`core.crypto`), keyed strictly by its `<corelib>/<module_name>` owner.
-sema_core_canonical_leaf: fn(name: String, module_name: String) -> String? {
-    if !name.starts_with("<corelib>/") { return None }
-    parts: name.split(".").to_list()
-    if parts.len() < 2 { return None }
-    leaf: parts[parts.len() - 1]
-    owner: parts.slice(0, parts.len() - 1).join(".")
-    core_owner: "<corelib>/{module_name}"
-    if owner == core_owner {
-        return Val(leaf.copy())
-    }
-    None
-}
-
-sema_core_crypto_leaf: fn(name: String) -> String? {
-    sema_core_canonical_leaf(name, "core.crypto")
+    error2("E0113", span, "this value is {type_show(type_table, type_delta, got)}, but `{name}` returns {if foundation.types_view(type_table, type_delta, required) == .Result(ok, _) && foundation.type_name(foundation.types_syntax(type_table, type_delta, ok)) != want_name { want_name } else { want_alias ?? want_name }}", "`{name}` declares {want_name} as its result, so the value it hands back must be {want_name}", return_value_fix(type_table, type_delta, required, got))
 }
 
 // The one closed secret-lifetime wrapper, by its bare name or its canonical
 // source identity.
-sema_is_expiring_secret_name: fn(name: String) -> Bool {
-    name == "ExpiringSecret" || sema_core_canonical_leaf(name, "core.crypto.vault") == (Val("ExpiringSecret"))
+is_expiring_secret_name: fn(name: String) -> Bool {
+    name == "ExpiringSecret" || core_canonical_leaf(name, "core.crypto.vault") == (Val("ExpiringSecret"))
 }
 
 // The read loan `ExpiringSecret.with` lends its callback: `T` under the
 // compiler-only loan tag, which source can neither name nor store.
-sema_expiring_secret_loan_type: fn(type_table: Interner, type_delta: ^[InternerDelta], ty: TypeID) -> TypeID {
-    types_make(type_table, ^type_delta, TypeView.Tagged{marker: TagMarker.Internal{internal_tag: InternalTag.ExpiringSecretLoan}, inner: ty})
+expiring_secret_loan_type: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID) -> foundation.TypeID {
+    foundation.types_make(type_table, ^type_delta, foundation.TypeView.Tagged{marker: foundation.TagMarker.Internal{internal_tag: foundation.InternalTag.ExpiringSecretLoan}, inner: ty})
 }
 
 // The closed family `ExpiringSecret<T>` may own: Secret, SigningKey and
 // X25519SecretKey, as a crypto nominal or a canonical `core.crypto` name.
-sema_is_expiring_secret_member_type: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
-    if types_view(type_table, type_delta, ty) == {
+is_expiring_secret_member_type: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
+    if foundation.types_view(type_table, type_delta, ty) == {
         .Tagged(marker, inner) -> {
-            if marker != (TagMarker.Internal{internal_tag: InternalTag.CoreCryptoNominal}) {
+            if marker != (foundation.TagMarker.Internal{internal_tag: foundation.InternalTag.CoreCryptoNominal}) {
                 return false
             }
-            if types_view(type_table, type_delta, inner) == .Named(name) { return sema_expiring_secret_leaf(name) }
+            if foundation.types_view(type_table, type_delta, inner) == .Named(name) { return expiring_secret_leaf(name) }
             false
         }
-        .Never -> sema_expiring_secret_leaf(sema_core_crypto_leaf("Never") ?? "")
-        .Named(name) -> sema_expiring_secret_leaf(sema_core_crypto_leaf(name) ?? "")
+        .Never -> expiring_secret_leaf(core_crypto_leaf("Never") ?? "")
+        .Named(name) -> expiring_secret_leaf(core_crypto_leaf(name) ?? "")
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
 }
 
-sema_expiring_secret_leaf: fn(leaf: String) -> Bool {
-    SEMA_CRYPTO_VAULT_SECRET_TYPES.contains(leaf)
-}
-
 // Whether a value of `ty` carries an ExpiringSecret loan anywhere a store,
 // return or escape could keep it.
-sema_contains_expiring_secret_loan: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
-    if types_view(type_table, type_delta, ty) == {
-        .Tagged(marker, inner) -> marker == (TagMarker.Internal{internal_tag: InternalTag.ExpiringSecretLoan}) || sema_contains_expiring_secret_loan(type_table, type_delta, inner)
-        .Option(inner) | .List(inner) | .Shared(inner) | .FixedList(inner, _) -> sema_contains_expiring_secret_loan(type_table, type_delta, inner)
-        .Result(ok, err) -> sema_contains_expiring_secret_loan(type_table, type_delta, ok) || sema_contains_expiring_secret_loan(type_table, type_delta, err)
-        .Map(key, _, value) -> sema_contains_expiring_secret_loan(type_table, type_delta, key) || sema_contains_expiring_secret_loan(type_table, type_delta, value)
+contains_expiring_secret_loan: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
+    if foundation.types_view(type_table, type_delta, ty) == {
+        .Tagged(marker, inner) -> marker == (foundation.TagMarker.Internal{internal_tag: foundation.InternalTag.ExpiringSecretLoan}) || contains_expiring_secret_loan(type_table, type_delta, inner)
+        .Option(inner) | .List(inner) | .Shared(inner) | .FixedList(inner, _) -> contains_expiring_secret_loan(type_table, type_delta, inner)
+        .Result(ok, err) -> contains_expiring_secret_loan(type_table, type_delta, ok) || contains_expiring_secret_loan(type_table, type_delta, err)
+        .Map(key, _, value) -> contains_expiring_secret_loan(type_table, type_delta, key) || contains_expiring_secret_loan(type_table, type_delta, value)
         .Fn(params, ret, _, _, _, _) -> {
             loop param in params {
-                if sema_contains_expiring_secret_loan(type_table, type_delta, param) { return true }
+                if contains_expiring_secret_loan(type_table, type_delta, param) { return true }
             }
-            if !type_is_none(ret) { return sema_contains_expiring_secret_loan(type_table, type_delta, ret) }
+            if !foundation.type_is_none(ret) { return contains_expiring_secret_loan(type_table, type_delta, ret) }
             false
         }
         .Tuple(fields) -> {
             loop field in fields {
-                if sema_contains_expiring_secret_loan(type_table, type_delta, field.ty) { return true }
+                if contains_expiring_secret_loan(type_table, type_delta, field.ty) { return true }
             }
             false
         }
         .Apply(_, args) -> {
             loop arg in args {
-                if sema_contains_expiring_secret_loan(type_table, type_delta, arg) { return true }
+                if contains_expiring_secret_loan(type_table, type_delta, arg) { return true }
             }
             false
         }
         .Int | .Float | .Bool | .String | .Char | .Named(_) | .Never | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
 }
-
-// Where a public diagnostic's span points: the checked text it indexes,
-// named by its path (None for text a query was handed), and that text's
-// SHA-256. A result hashes each text its diagnostics name once, however many
-// diagnostics name it, and only the texts some diagnostic names. A
-// diagnostic the driver already placed in its file keeps that origin's
-// digest, which the placing hashed once for the whole result.
-// The origin of every diagnostic whose file key is `file`: its
-// `source_path` ("" for none), or the canonical path of the file the driver
-// placed it in.
-SemaDiagnosticOrigin: struct {
-    file: String,
-    path: String?,
-    digest: String,
-}
-
-sema_source_digest: fn(source: String) -> String { sha256_hex(source) }
-
-// The file key of a diagnostic's origin row; None for a source-free one.
-sema_diagnostic_origin_file: fn(diagnostic: Diagnostic) -> String? {
-    if diagnostic.span == None { return None }
-    if diagnostic.origin == .Val(placed) { return Val("{placed.path}") }
-    Val("{diagnostic.source_path ?? ""}")
-}
-
-// The row of `origins` that holds `diagnostic`'s origin; -1 for a
-// source-free diagnostic or one whose text no snapshot holds.
-sema_diagnostic_origin_row: fn(origins: [SemaDiagnosticOrigin], diagnostic: Diagnostic) -> Int {
-    file: sema_diagnostic_origin_file(diagnostic) ?? return -1
-    sema_diagnostic_origin_file_row(origins, file)
-}
-
-sema_diagnostic_origin_file_row: fn(origins: [SemaDiagnosticOrigin], file: String) -> Int {
-    loop index in 0..<origins.len() {
-        if origins[index].file == file { return index }
-    }
-    -1
-}
-
-// The entry's path as an origin row holds it: its own text of `entry_path`.
-sema_diagnostic_entry_path: fn(entry_path: String?) -> String? {
-    named: entry_path.copy() ?? return None
-    Val("{named}")
-}
-
-// A placed diagnostic's origin: the entry's (`entry_path`) when its file is
-// the entry (`entry_file`, as the driver displays it), else its file.
-sema_diagnostic_placed_origin: fn(diagnostic: Diagnostic, entry_file: String, entry_path: String?) -> SemaDiagnosticOrigin? {
-    if diagnostic.origin == .Val(placed) {
-        path: if placed.display == entry_file { sema_diagnostic_entry_path(entry_path) } else { String?{Val("{placed.display}")} }
-        return Val(SemaDiagnosticOrigin{file: "{placed.path}", path: path, digest: "{placed.revision}"})
-    }
-    None
-}
-
-// The origins of diagnostics over the entry text of a query (`entry_source`,
-// which the loader displays as `entry_file`) and the `files` it loaded beside
-// it, as it read them. `entry_path` is the path the entry's origin names: the
-// file the caller read it from, or None for text handed to the query.
-sema_diagnostic_loaded_origins: fn(diagnostics: [Diagnostic], files: [SourceFile], entry_file: String, entry_source: String, entry_path: String?) -> [SemaDiagnosticOrigin] {
-    ^origins: [SemaDiagnosticOrigin]{}
-    // The entry text may be named both ways; it is hashed once.
-    ^entry_digest: ""
-    loop diagnostic in diagnostics {
-        file: sema_diagnostic_origin_file(diagnostic) ?? skip
-        if sema_diagnostic_origin_file_row(origins, file) >= 0 { skip }
-        if sema_diagnostic_placed_origin(diagnostic, entry_file, entry_path) == .Val(placed) {
-            if diagnostic.origin == .Val(entry) {
-                if entry.display == entry_file { entry_digest = "{placed.digest}" }
-            }
-            origins.push(placed)
-            skip
-        }
-        if file == "" || file == entry_file {
-            if entry_digest == "" { entry_digest = sha256_hex(entry_source) }
-            origins.push(SemaDiagnosticOrigin{file: "{file}", path: sema_diagnostic_entry_path(entry_path), digest: "{entry_digest}"})
-            skip
-        }
-        loop loaded in files {
-            if loaded.path != file { skip }
-            origins.push(SemaDiagnosticOrigin{file: "{file}", path: Val("{file}"), digest: sha256_hex(loaded.source)})
-            break
-        }
-    }
-    origins
-}
-
-// The origins of a checked result's diagnostics, read from the modules the
-// check held: each module's own source under the file its spans name. The
-// entry's origin names `entry_path` (None for text handed to the query), and
-// `entry_digest` is the digest the caller already took of it. In a module
-// stitched from several files, a file that starts at its first byte is that
-// file's own slice of the module source.
-sema_diagnostic_checked_origins: fn(diagnostics: [Diagnostic], registration: SemaRegistrationGraph, entry_digest: String, entry_path: String?) -> [SemaDiagnosticOrigin] {
-    ^entry_file: ""
-    loop row in registration.modules {
-        if row.module_identity == registration.entry_module_identity {
-            entry_file = "{row.source_file}"
-        }
-    }
-    ^origins: [SemaDiagnosticOrigin]{}
-    loop diagnostic in diagnostics {
-        file: sema_diagnostic_origin_file(diagnostic) ?? skip
-        if sema_diagnostic_origin_file_row(origins, file) >= 0 { skip }
-        if sema_diagnostic_placed_origin(diagnostic, entry_file, entry_path) == .Val(placed) {
-            origins.push(placed)
-            skip
-        }
-        if file == "" || file == entry_file {
-            origins.push(SemaDiagnosticOrigin{file: "{file}", path: sema_diagnostic_entry_path(entry_path), digest: "{entry_digest}"})
-            skip
-        }
-        if sema_diagnostic_module_origin(registration, file) == .Val(origin) { origins.push(origin) }
-    }
-    origins
-}
-
-sema_diagnostic_module_origin: fn(registration: SemaRegistrationGraph, file: String) -> SemaDiagnosticOrigin? {
-    loop row in registration.modules {
-        if row.source_segments.len() <= 1 {
-            if row.source_file == file {
-                return Val(SemaDiagnosticOrigin{file: "{file}", path: Val("{file}"), digest: sha256_hex(row.source)})
-            }
-            skip
-        }
-        bytes: row.source.bytes()
-        loop segment in row.source_segments {
-            if segment.source_file != file || segment.source_start != 0 || segment.generated.start >= segment.generated.end || segment.generated.end > bytes.len() {
-                skip
-            }
-            text: String.from_bytes(bytes[segment.generated.start..segment.generated.end - 1]) !! skip
-            return Val(SemaDiagnosticOrigin{file: "{file}", path: Val("{file}"), digest: sha256_hex(text)})
-        }
-    }
-    None
 }

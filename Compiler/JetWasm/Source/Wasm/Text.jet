@@ -8,7 +8,13 @@
 // WasmError naming the construct, at its byte offset in the text.
 use {
     math: core.math
-    jet_foundation.[NameTable, name_column, name_column_get, name_column_set, name_column_table, name_pair_find_slot, name_pair_slot]
+    names: jet_foundation.names
+}
+use {
+    bytes_mod: bytes
+    component_mod: component
+    module_mod: "Module.jet"
+    opcodes
 }
 
 WAT_LIST: 0
@@ -83,11 +89,11 @@ WatTree: struct {
         value >= 0 && !self.texts[id].starts_with("+") && !self.texts[id].starts_with("-")
     }
 
-    fail: fn(self, id: Int, message: String) -> WasmError {
-        WasmError.new(message, self.ats[id])
+    fail: fn(self, id: Int, message: String) -> bytes_mod.Error {
+        bytes_mod.Error.new(message, self.ats[id])
     }
 
-    string: fn(self, id: Int) -> String WasmError! {
+    string: fn(self, id: Int) -> String bytes_mod.Error! {
         if self.kinds[id] != WAT_STRING { return Err(self.fail(id, "expected a string")) }
         String.from_bytes(self.datas[id]) !! return Err(self.fail(id, "malformed UTF-8 encoding"))
     }
@@ -136,7 +142,7 @@ wat_int: fn(text: String) -> Int? {
 }
 
 // Lexes and parses `text` into a tree whose root (node 0) holds the top-level forms.
-wat_parse: fn(text: String) -> WatTree WasmError! {
+wat_parse: fn(text: String) -> WatTree bytes_mod.Error! {
     src: text.bytes()
     ^tree: WatTree{kinds: [Int]{}, texts: [String]{}, datas: [[U8]]{}, ats: [Int]{}, firsts: [Int]{}, nexts: [Int]{}, lasts: [Int]{}}
     _: tree.add(WAT_LIST, "", [U8]{}, 0, -1)
@@ -170,7 +176,7 @@ wat_parse: fn(text: String) -> WatTree WasmError! {
                     else -> { k += 1 }
                 }
             }
-            if depth != 0 { return Err(WasmError.new("unterminated block comment", start)) }
+            if depth != 0 { return Err(bytes_mod.Error.new("unterminated block comment", start)) }
             skip
         }
         parent: stack[stack.len() - 1]
@@ -182,7 +188,7 @@ wat_parse: fn(text: String) -> WatTree WasmError! {
                 skip
             }
             0x29 -> {
-                if stack.len() == 1 { return Err(WasmError.new("unexpected `)`", k)) }
+                if stack.len() == 1 { return Err(bytes_mod.Error.new("unexpected `)`", k)) }
                 _: stack.pop()
                 k += 1
                 skip
@@ -200,7 +206,7 @@ wat_parse: fn(text: String) -> WatTree WasmError! {
                             k += 1
                             break
                         }
-                        0x0a -> return Err(WasmError.new("newline in string", k))
+                        0x0a -> return Err(bytes_mod.Error.new("newline in string", k))
                         else -> {}
                     }
                     if b != 0x5c {
@@ -208,7 +214,7 @@ wat_parse: fn(text: String) -> WatTree WasmError! {
                         k += 1
                         skip
                     }
-                    if k + 1 >= n { return Err(WasmError.new("unterminated string", start)) }
+                    if k + 1 >= n { return Err(bytes_mod.Error.new("unterminated string", start)) }
                     e: Int{src[k + 1]}
                     k += 2
                     if e == {
@@ -218,13 +224,13 @@ wat_parse: fn(text: String) -> WatTree WasmError! {
                         0x22 | 0x27 | 0x5c -> { data.push(U8{e}) }
                         0x75 -> {
                             if k >= n || (Int{src[k]}) != 0x7b {
-                                return Err(WasmError.new("malformed unicode escape", k))
+                                return Err(bytes_mod.Error.new("malformed unicode escape", k))
                             }
                             k += 1
                             ^code: 0
                             loop k < n && (Int{src[k]}) != 0x7d {
                                 d: wat_hex_digit(Int{src[k]})
-                                if d < 0 { return Err(WasmError.new("malformed unicode escape", k)) }
+                                if d < 0 { return Err(bytes_mod.Error.new("malformed unicode escape", k)) }
                                 code = code * 16 + d
                                 k += 1
                             }
@@ -235,14 +241,14 @@ wat_parse: fn(text: String) -> WatTree WasmError! {
                             high: wat_hex_digit(e)
                             low: if k < n { wat_hex_digit(Int{src[k]}) } else { -1 }
                             if high < 0 || low < 0 {
-                                return Err(WasmError.new("unknown string escape", k - 2))
+                                return Err(bytes_mod.Error.new("unknown string escape", k - 2))
                             }
                             data.push(U8{high * 16 + low})
                             k += 1
                         }
                     }
                 }
-                if !closed { return Err(WasmError.new("unterminated string", start)) }
+                if !closed { return Err(bytes_mod.Error.new("unterminated string", start)) }
                 _: tree.add(WAT_STRING, "", data, start, parent)
                 skip
             }
@@ -250,12 +256,12 @@ wat_parse: fn(text: String) -> WatTree WasmError! {
         }
         start: k
         loop k < n && !wat_is_delimiter(Int{src[k]}) { k += 1 }
-        if k == start { return Err(WasmError.new("unexpected character", k)) }
-        word: String.from_bytes(src[start..<k]) !! return Err(WasmError.new("malformed UTF-8 encoding", start))
+        if k == start { return Err(bytes_mod.Error.new("unexpected character", k)) }
+        word: String.from_bytes(src[start..<k]) !! return Err(bytes_mod.Error.new("malformed UTF-8 encoding", start))
         _: tree.add(WAT_ATOM, word, [U8]{}, start, parent)
     }
     if stack.len() > 1 {
-        return Err(WasmError.new("unclosed `(`", tree.ats[stack[stack.len() - 1]]))
+        return Err(bytes_mod.Error.new("unclosed `(`", tree.ats[stack[stack.len() - 1]]))
     }
     Ok(tree)
 }
@@ -287,49 +293,32 @@ wat_put_bytes: fn(out: ^[U8], bytes: [U8]) {
 
 wat_put_name: fn(out: ^[U8], name: String) {
     raw: name.bytes()
-    wasm_put_unsigned(^out, raw.len())
+    bytes_mod.put_unsigned(^out, raw.len())
     wat_put_bytes(^out, raw)
 }
 
 wat_put_section: fn(out: ^[U8], id: Int, payload: [U8]) {
     out.push(U8{id})
-    wasm_put_unsigned(^out, payload.len())
+    bytes_mod.put_unsigned(^out, payload.len())
     wat_put_bytes(^out, payload)
 }
 
 // A section holding a vector of `count` items whose encodings are `items`.
 wat_put_vec_section: fn(out: ^[U8], id: Int, count: Int, items: [U8]) {
     ^payload: [U8]{}
-    wasm_put_unsigned(^payload, count)
+    bytes_mod.put_unsigned(^payload, count)
     wat_put_bytes(^payload, items)
     wat_put_section(^out, id, payload)
 }
 
-// The binary encoding of a text component or core module.
-wasm_text_to_binary: fn(text: String) -> [U8] WasmError! {
-    tree: wat_parse(text)!
-    roots: tree.kids(0)
-    if roots.len() != 1 || !tree.is_list(roots[0]) {
-        return Err(WasmError.new("expected one `(component ...)` or `(module ...)` form", 0))
-    }
-    root: roots[0]
-    head: tree.head(root)
-    if head == "module" { return wat_encode_module(tree, root, 1)! }
-    if head != "component" {
-        return Err(tree.fail(root, "expected `(component ...)` or `(module ...)`, found `({head} ...)`"))
-    }
-    wat_encode_component(tree, root)!
-}
-
-// A text or binary artifact, decoded as a component.
-wasm_load_component: fn(bytes: ^^[U8]) -> WasmComponent WasmError! {
+read_component_artifact: fn(bytes: ^^[U8]) -> component_mod.Component bytes_mod.Error! {
     if bytes.len() >= 4 && (Int{bytes[0]}) == 0 && (Int{bytes[1]}) == 0x61 {
-        return wasm_decode_component(bytes)!
+        return component_mod.decode_component(bytes)!
     }
-    text: String.from_bytes(bytes) !! return wasm_decode_component(bytes)!
-    if !wat_looks_textual(text) { return wasm_decode_component(bytes)! }
-    binary: wasm_text_to_binary(text)!
-    wasm_decode_component(binary)!
+    text: String.from_bytes(bytes) !! return component_mod.decode_component(bytes)!
+    if !wat_looks_textual(text) { return component_mod.decode_component(bytes)! }
+    binary: shared.to_binary(text)!
+    component_mod.decode_component(binary)!
 }
 
 // Text starts (after blanks and comments) with `(`.
@@ -356,21 +345,21 @@ wat_looks_textual: fn(text: String) -> Bool {
 // `table` binds its next index in `counts`, and the slot of a (space, name)
 // pair over `table` binds the index the name was defined at in `bound`.
 WatNames: struct {
-    table: NameTable{name_column_table()},
-    counts: [Int]{name_column()},
+    table: names.NameTable{names.name_column_table()},
+    counts: [Int]{names.name_column()},
     bound: [Int:Int]{[Int:Int]{}},
 
     define: fn(^self, space: String, name: String) -> Int {
-        index: name_column_get(self.table, self.counts, space) ?? 0
-        name_column_set(^self.table, ^self.counts, space, index + 1)
-        if name != "" { self.bound[name_pair_slot(^self.table, space, name)] = index }
+        index: names.name_column_get(self.table, self.counts, space) ?? 0
+        names.name_column_set(^self.table, ^self.counts, space, index + 1)
+        if name != "" { self.bound[names.name_pair_slot(^self.table, space, name)] = index }
         index
     }
 
-    count: fn(self, space: String) -> Int { name_column_get(self.table, self.counts, space) ?? 0 }
+    count: fn(self, space: String) -> Int { names.name_column_get(self.table, self.counts, space) ?? 0 }
 
     find: fn(self, space: String, name: String) -> Int? {
-        slot: name_pair_find_slot(self.table, space, name) ?? return None
+        slot: names.name_pair_find_slot(self.table, space, name) ?? return None
         self.bound.get(slot)
     }
 }
@@ -385,8 +374,8 @@ WatSig: struct {
 
 WatModule: struct {
     tree: WatTree,
-    ops: WasmOpTable,
-    types: [WasmFuncType],
+    ops: opcodes.OpTable,
+    types: [module_mod.FuncType],
     names: WatNames,
     field_index: [Int:Int],
     func_types: [Int],
@@ -409,17 +398,17 @@ WatModule: struct {
     needs_datacount: Bool,
     labels: [String],
     // A local's id in `local_names` binds its index in `locals`.
-    local_names: NameTable,
+    local_names: names.NameTable,
     locals: [Int],
 
-    fail: fn(self, id: Int, message: String) -> WasmError { self.tree.fail(id, message) }
+    fail: fn(self, id: Int, message: String) -> bytes_mod.Error { self.tree.fail(id, message) }
 
     define: fn(^self, space: String, name: String) -> Int { self.names.define(space, name) }
 
     count: fn(self, space: String) -> Int { self.names.count(space) }
 
     // A `$name` or numeric reference into `space`.
-    index: fn(self, space: String, id: Int) -> Int WasmError! {
+    index: fn(self, space: String, id: Int) -> Int bytes_mod.Error! {
         if !self.tree.is_atom(id) { return Err(self.fail(id, "expected a {space} reference")) }
         text: self.tree.atom(id)
         if text.starts_with("$") {
@@ -436,32 +425,32 @@ WatModule: struct {
         loop k in 0..<self.types.len() {
             if self.types[k].params == params && self.types[k].results == results { return k }
         }
-        self.types.push(WasmFuncType{params: params.copy(), results: results.copy()})
+        self.types.push(module_mod.FuncType{params: params.copy(), results: results.copy()})
         self.types.len() - 1
     }
 }
 
-wat_valtype: fn(tree: WatTree, id: Int) -> Int WasmError! {
+wat_valtype: fn(tree: WatTree, id: Int) -> Int bytes_mod.Error! {
     text: tree.atom(id)
     if text == {
-        "i32" -> Ok(WASM_I32)
-        "i64" -> Ok(WASM_I64)
-        "f32" -> Ok(WASM_F32)
-        "f64" -> Ok(WASM_F64)
-        "funcref" -> Ok(WASM_FUNCREF)
-        "externref" -> Ok(WASM_EXTERNREF)
+        "i32" -> Ok(module_mod.I322)
+        "i64" -> Ok(module_mod.I642)
+        "f32" -> Ok(module_mod.F322)
+        "f64" -> Ok(module_mod.F642)
+        "funcref" -> Ok(module_mod.FUNCREF)
+        "externref" -> Ok(module_mod.EXTERNREF)
         "v128" -> Err(tree.fail(id, "SIMD (v128) is not supported by the plugin engine"))
         else -> Err(tree.fail(id, "unknown value type `{text}`"))
     }
 }
 
 // A type use: `(type x)?` then `(param ...)*` and `(result ...)*` starting at `from`.
-wat_signature: fn(m: ^WatModule, items: [Int], from: Int) -> WatSig WasmError! {
+wat_signature: fn(m: ^WatModule, items: [Int], from: Int) -> WatSig bytes_mod.Error! {
     wat_signature_range(^m, items, from, items.len())!
 }
 
 // A type use: `(type x)?` then `(param ...)*` and `(result ...)*` in `items[from..<to]`.
-wat_signature_range: fn(m: ^WatModule, items: [Int], from: Int, to: Int) -> WatSig WasmError! {
+wat_signature_range: fn(m: ^WatModule, items: [Int], from: Int, to: Int) -> WatSig bytes_mod.Error! {
     tree: m.tree
     ^sig: WatSig{type_index: -1, params: [Int]{}, names: [String]{}, results: [Int]{}, next: from}
     ^k: from
@@ -518,7 +507,7 @@ wat_signature_range: fn(m: ^WatModule, items: [Int], from: Int, to: Int) -> WatS
     Ok(sig)
 }
 
-wat_limits: fn(m: WatModule, out: ^[U8], items: [Int], from: Int) -> Int WasmError! {
+wat_limits: fn(m: WatModule, out: ^[U8], items: [Int], from: Int) -> Int bytes_mod.Error! {
     tree: m.tree
     ^k: from
     if k >= items.len() || !tree.is_atom(items[k]) {
@@ -529,20 +518,20 @@ wat_limits: fn(m: WatModule, out: ^[U8], items: [Int], from: Int) -> Int WasmErr
     if k < items.len() && tree.is_atom(items[k]) && wat_int(tree.atom(items[k])) != None {
         max_value: wat_int(tree.atom(items[k])) ?? 0
         out.push(U8{1})
-        wasm_put_unsigned(^out, min_value)
-        wasm_put_unsigned(^out, max_value)
+        bytes_mod.put_unsigned(^out, min_value)
+        bytes_mod.put_unsigned(^out, max_value)
         return Ok(k + 1)
     }
     out.push(U8{0})
-    wasm_put_unsigned(^out, min_value)
+    bytes_mod.put_unsigned(^out, min_value)
     Ok(k)
 }
 
-wat_reftype_byte: fn(tree: WatTree, id: Int) -> Int WasmError! {
+wat_reftype_byte: fn(tree: WatTree, id: Int) -> Int bytes_mod.Error! {
     text: tree.atom(id)
     if text == {
-        "funcref" | "func" -> return Ok(WASM_FUNCREF)
-        "externref" | "extern" -> return Ok(WASM_EXTERNREF)
+        "funcref" | "func" -> return Ok(module_mod.FUNCREF)
+        "externref" | "extern" -> return Ok(module_mod.EXTERNREF)
         else -> {}
     }
     Err(tree.fail(id, "expected a reference type, found `{text}`"))
@@ -567,11 +556,11 @@ wat_inline_import: fn(tree: WatTree, items: [Int], k: Int) -> Int? {
     None
 }
 
-wat_encode_module: fn(tree: WatTree, root: Int, first: Int) -> [U8] WasmError! {
+wat_encode_module: fn(tree: WatTree, root: Int, first: Int) -> [U8] bytes_mod.Error! {
     ^m: WatModule{
         tree: tree.copy(),
-        ops: WasmOpTable.new(),
-        types: [WasmFuncType]{},
+        ops: opcodes.OpTable.new(),
+        types: [module_mod.FuncType]{},
         names: WatNames{},
         field_index: [Int:Int]{},
         func_types: [Int]{},
@@ -593,8 +582,8 @@ wat_encode_module: fn(tree: WatTree, root: Int, first: Int) -> [U8] WasmError! {
         data_count: 0,
         needs_datacount: false,
         labels: [String]{},
-        local_names: name_column_table(),
-        locals: name_column(),
+        local_names: names.name_column_table(),
+        locals: names.name_column(),
     }
     all: tree.kids(root)
     ^fields: [Int]{}
@@ -688,7 +677,7 @@ wat_encode_module: fn(tree: WatTree, root: Int, first: Int) -> [U8] WasmError! {
                     }
                     head == "func" -> {
                         func_index: m.field_index.get(field) ?? 0
-                        wasm_put_unsigned(^defined_funcs, m.func_types[func_index])
+                        bytes_mod.put_unsigned(^defined_funcs, m.func_types[func_index])
                         defined_count += 1
                     }
                     head == "table" -> {
@@ -733,7 +722,7 @@ wat_encode_module: fn(tree: WatTree, root: Int, first: Int) -> [U8] WasmError! {
     ^codes: [U8]{}
     loop node in m.func_nodes {
         body: wat_encode_body(^m, node)!
-        wasm_put_unsigned(^codes, body.len())
+        bytes_mod.put_unsigned(^codes, body.len())
         wat_put_bytes(^codes, body)
     }
     ^out: [U8]{0, 0x61, 0x73, 0x6d, 1, 0, 0, 0}
@@ -741,9 +730,9 @@ wat_encode_module: fn(tree: WatTree, root: Int, first: Int) -> [U8] WasmError! {
         ^items: [U8]{}
         loop ty in m.types {
             items.push(U8{0x60})
-            wasm_put_unsigned(^items, ty.params.len())
+            bytes_mod.put_unsigned(^items, ty.params.len())
             loop p in ty.params { items.push(U8{p}) }
-            wasm_put_unsigned(^items, ty.results.len())
+            bytes_mod.put_unsigned(^items, ty.results.len())
             loop r in ty.results { items.push(U8{r}) }
         }
         wat_put_vec_section(^out, 1, m.types.len(), items)
@@ -756,13 +745,13 @@ wat_encode_module: fn(tree: WatTree, root: Int, first: Int) -> [U8] WasmError! {
     if m.export_count > 0 { wat_put_vec_section(^out, 7, m.export_count, m.exports) }
     if m.start >= 0 {
         ^payload: [U8]{}
-        wasm_put_unsigned(^payload, m.start)
+        bytes_mod.put_unsigned(^payload, m.start)
         wat_put_section(^out, 8, payload)
     }
     if m.elem_count > 0 { wat_put_vec_section(^out, 9, m.elem_count, m.elems) }
     if m.needs_datacount {
         ^payload: [U8]{}
-        wasm_put_unsigned(^payload, m.data_count)
+        bytes_mod.put_unsigned(^payload, m.data_count)
         wat_put_section(^out, 12, payload)
     }
     if defined_count > 0 { wat_put_vec_section(^out, 10, defined_count, codes) }
@@ -770,7 +759,7 @@ wat_encode_module: fn(tree: WatTree, root: Int, first: Int) -> [U8] WasmError! {
     Ok(out)
 }
 
-wat_func_type_body: fn(m: WatModule, node: Int) -> WasmFuncType WasmError! {
+wat_func_type_body: fn(m: WatModule, node: Int) -> module_mod.FuncType bytes_mod.Error! {
     tree: m.tree
     items: tree.kids(node)
     ^params: [Int]{}
@@ -789,29 +778,29 @@ wat_func_type_body: fn(m: WatModule, node: Int) -> WasmFuncType WasmError! {
             else -> { return Err(tree.fail(items[k], "expected `(param ...)` or `(result ...)`")) }
         }
     }
-    Ok(WasmFuncType{params: params, results: results})
+    Ok(module_mod.FuncType{params: params, results: results})
 }
 
 wat_kind_byte: fn(kind: String) -> Int {
     if kind == {
-        "func" -> WASM_EXTERN_FUNC
-        "table" -> WASM_EXTERN_TABLE
-        "memory" -> WASM_EXTERN_MEMORY
-        else -> WASM_EXTERN_GLOBAL
+        "func" -> module_mod.EXTERN_FUNC
+        "table" -> module_mod.EXTERN_TABLE
+        "memory" -> module_mod.EXTERN_MEMORY
+        else -> module_mod.EXTERN_GLOBAL
     }
 }
 
-wat_inline_export: fn(m: ^WatModule, node: Int, kind: String, index: Int) WasmError! {
+wat_inline_export: fn(m: ^WatModule, node: Int, kind: String, index: Int) bytes_mod.Error! {
     parts: m.tree.kids(node)
     if parts.len() < 2 { return Err(m.fail(node, "expected `(export \"name\")`")) }
     name: m.tree.string(parts[1])!
     wat_put_name(^m.exports, name)
     m.exports.push(U8{wat_kind_byte(kind)})
-    wasm_put_unsigned(^m.exports, index)
+    bytes_mod.put_unsigned(^m.exports, index)
     m.export_count += 1
 }
 
-wat_encode_import: fn(m: ^WatModule, items: [Int]) WasmError! {
+wat_encode_import: fn(m: ^WatModule, items: [Int]) bytes_mod.Error! {
     tree: m.tree
     module_name: tree.string(items[1])!
     name: tree.string(items[2])!
@@ -821,14 +810,14 @@ wat_encode_import: fn(m: ^WatModule, items: [Int]) WasmError! {
     wat_put_import_desc(^m, module_name, name, tree.head(desc), parts, start)!
 }
 
-wat_encode_inline_import: fn(m: ^WatModule, node: Int, kind: String, items: [Int], from: Int) WasmError! {
+wat_encode_inline_import: fn(m: ^WatModule, node: Int, kind: String, items: [Int], from: Int) bytes_mod.Error! {
     tree: m.tree
     parts: tree.kids(node)
     if parts.len() != 3 { return Err(m.fail(node, "expected `(import \"module\" \"name\")`")) }
     wat_put_import_desc(^m, tree.string(parts[1])!, tree.string(parts[2])!, kind, items, from)!
 }
 
-wat_put_import_desc: fn(m: ^WatModule, module_name: String, name: String, kind: String, parts: [Int], start: Int) WasmError! {
+wat_put_import_desc: fn(m: ^WatModule, module_name: String, name: String, kind: String, parts: [Int], start: Int) bytes_mod.Error! {
     ^out: [U8]{}
     wat_put_name(^out, module_name)
     wat_put_name(^out, name)
@@ -836,7 +825,7 @@ wat_put_import_desc: fn(m: ^WatModule, module_name: String, name: String, kind: 
     if kind == {
         "func" -> {
             sig: wat_signature(^m, parts, start)!
-            wasm_put_unsigned(^out, sig.type_index)
+            bytes_mod.put_unsigned(^out, sig.type_index)
         }
         "table" -> { wat_encode_table(m, ^out, parts, start)! }
         "memory" -> { wat_limits(m, ^out, parts, start)! }
@@ -846,7 +835,7 @@ wat_put_import_desc: fn(m: ^WatModule, module_name: String, name: String, kind: 
     m.import_count += 1
 }
 
-wat_encode_table: fn(m: WatModule, out: ^[U8], items: [Int], from: Int) WasmError! {
+wat_encode_table: fn(m: WatModule, out: ^[U8], items: [Int], from: Int) bytes_mod.Error! {
     ^limits: [U8]{}
     next: wat_limits(m, ^limits, items, from)!
     if next >= items.len() { return Err(m.fail(items[0], "expected a table element type")) }
@@ -854,7 +843,7 @@ wat_encode_table: fn(m: WatModule, out: ^[U8], items: [Int], from: Int) WasmErro
     wat_put_bytes(^out, limits)
 }
 
-wat_global_type: fn(m: WatModule, out: ^[U8], node: Int) WasmError! {
+wat_global_type: fn(m: WatModule, out: ^[U8], node: Int) bytes_mod.Error! {
     tree: m.tree
     if {
         tree.head(node) == "mut" -> {
@@ -870,7 +859,7 @@ wat_global_type: fn(m: WatModule, out: ^[U8], node: Int) WasmError! {
     }
 }
 
-wat_encode_global: fn(m: ^WatModule, items: [Int], from: Int) WasmError! {
+wat_encode_global: fn(m: ^WatModule, items: [Int], from: Int) bytes_mod.Error! {
     if from >= items.len() { return Err(m.fail(items[0], "expected a global type")) }
     ^global: [U8]{}
     wat_global_type(m, ^global, items[from])!
@@ -881,15 +870,15 @@ wat_encode_global: fn(m: ^WatModule, items: [Int], from: Int) WasmError! {
 }
 
 // A constant expression from `items[from..]`, terminated with `end`.
-wat_const_expr: fn(m: ^WatModule, out: ^[U8], items: [Int], from: Int) WasmError! {
+wat_const_expr: fn(m: ^WatModule, out: ^[U8], items: [Int], from: Int) bytes_mod.Error! {
     m.labels = [String]{}
-    m.local_names = name_column_table()
-    m.locals = name_column()
+    m.local_names = names.name_column_table()
+    m.locals = names.name_column()
     wat_instructions(^m, ^out, items, from)!
     out.push(U8{0x0b})
 }
 
-wat_encode_elem: fn(m: ^WatModule, items: [Int]) WasmError! {
+wat_encode_elem: fn(m: ^WatModule, items: [Int]) bytes_mod.Error! {
     tree: m.tree
     ^k: 1
     if k < items.len() && tree.is_id(items[k]) { k += 1 }
@@ -921,7 +910,7 @@ wat_encode_elem: fn(m: ^WatModule, items: [Int]) WasmError! {
                 }
                 else -> {
                     out.push(U8{2})
-                    wasm_put_unsigned(^out, table)
+                    bytes_mod.put_unsigned(^out, table)
                     wat_put_bytes(^out, offset)
                     out.push(U8{0})
                 }
@@ -936,17 +925,17 @@ wat_encode_elem: fn(m: ^WatModule, items: [Int]) WasmError! {
     ^funcs: [U8]{}
     ^count: 0
     loop k < items.len() {
-        wasm_put_unsigned(^funcs, m.index("func", items[k])!)
+        bytes_mod.put_unsigned(^funcs, m.index("func", items[k])!)
         count += 1
         k += 1
     }
-    wasm_put_unsigned(^out, count)
+    bytes_mod.put_unsigned(^out, count)
     wat_put_bytes(^out, funcs)
     wat_put_bytes(^m.elems, out)
     m.elem_count += 1
 }
 
-wat_encode_data: fn(m: ^WatModule, items: [Int]) WasmError! {
+wat_encode_data: fn(m: ^WatModule, items: [Int]) bytes_mod.Error! {
     tree: m.tree
     ^k: 1
     if k < items.len() && tree.is_id(items[k]) { k += 1 }
@@ -976,25 +965,25 @@ wat_encode_data: fn(m: ^WatModule, items: [Int]) WasmError! {
         wat_put_bytes(^bytes, tree.datas[items[k]])
         k += 1
     }
-    wasm_put_unsigned(^out, bytes.len())
+    bytes_mod.put_unsigned(^out, bytes.len())
     wat_put_bytes(^out, bytes)
     wat_put_bytes(^m.datas, out)
     m.data_count += 1
 }
 
 // One function's code entry: local declarations, instructions and `end`.
-wat_encode_body: fn(m: ^WatModule, node: Int) -> [U8] WasmError! {
+wat_encode_body: fn(m: ^WatModule, node: Int) -> [U8] bytes_mod.Error! {
     tree: m.tree
     items: tree.kids(node)
     ^k: wat_skip_name_and_exports(tree, items)
     sig: wat_signature(^m, items, k)!
     k = sig.next
     m.labels = [String]{}
-    m.local_names = name_column_table()
-    m.locals = name_column()
+    m.local_names = names.name_column_table()
+    m.locals = names.name_column()
     ^count: 0
     loop name in sig.names {
-        if name != "" { name_column_set(^m.local_names, ^m.locals, name, count) }
+        if name != "" { names.name_column_set(^m.local_names, ^m.locals, name, count) }
         count += 1
     }
     ^locals: [Int]{}
@@ -1005,7 +994,7 @@ wat_encode_body: fn(m: ^WatModule, node: Int) -> [U8] WasmError! {
                 if parts.len() != 3 {
                     return Err(m.fail(items[k], "a named local declares exactly one type"))
                 }
-                name_column_set(^m.local_names, ^m.locals, tree.atom(parts[1]), count)
+                names.name_column_set(^m.local_names, ^m.locals, tree.atom(parts[1]), count)
                 locals.push(wat_valtype(tree, parts[2])!)
                 count += 1
             }
@@ -1025,19 +1014,19 @@ wat_encode_body: fn(m: ^WatModule, node: Int) -> [U8] WasmError! {
     loop j < locals.len() {
         ^run: 1
         loop j + run < locals.len() && locals[j + run] == locals[j] { run += 1 }
-        wasm_put_unsigned(^groups, run)
+        bytes_mod.put_unsigned(^groups, run)
         groups.push(U8{locals[j]})
         group_count += 1
         j += run
     }
-    wasm_put_unsigned(^out, group_count)
+    bytes_mod.put_unsigned(^out, group_count)
     wat_put_bytes(^out, groups)
     wat_instructions(^m, ^out, items, k)!
     out.push(U8{0x0b})
     Ok(out)
 }
 
-wat_instructions: fn(m: ^WatModule, out: ^[U8], items: [Int], from: Int) WasmError! {
+wat_instructions: fn(m: ^WatModule, out: ^[U8], items: [Int], from: Int) bytes_mod.Error! {
     tree: m.tree
     ^k: from
     loop k < items.len() {
@@ -1060,7 +1049,7 @@ wat_block_type_end: fn(tree: WatTree, items: [Int], from: Int) -> Int {
     k
 }
 
-wat_block_type: fn(m: ^WatModule, out: ^[U8], items: [Int], from: Int, to: Int) WasmError! {
+wat_block_type: fn(m: ^WatModule, out: ^[U8], items: [Int], from: Int, to: Int) bytes_mod.Error! {
     if from == to {
         out.push(U8{0x40})
         return
@@ -1075,11 +1064,11 @@ wat_block_type: fn(m: ^WatModule, out: ^[U8], items: [Int], from: Int, to: Int) 
         out.push(U8{0x40})
         return
     }
-    wasm_put_signed(^out, sig.type_index)
+    bytes_mod.put_signed(^out, sig.type_index)
 }
 
 // A plain instruction named by `items[k - 1]`; returns the index after its immediates.
-wat_plain: fn(m: ^WatModule, out: ^[U8], node: Int, items: [Int], k: Int) -> Int WasmError! {
+wat_plain: fn(m: ^WatModule, out: ^[U8], node: Int, items: [Int], k: Int) -> Int bytes_mod.Error! {
     tree: m.tree
     name: tree.atom(node)
     if name == {
@@ -1119,7 +1108,7 @@ wat_plain: fn(m: ^WatModule, out: ^[U8], node: Int, items: [Int], k: Int) -> Int
 }
 
 // A folded instruction: operands first, then the operator.
-wat_folded: fn(m: ^WatModule, out: ^[U8], node: Int) WasmError! {
+wat_folded: fn(m: ^WatModule, out: ^[U8], node: Int) bytes_mod.Error! {
     tree: m.tree
     items: tree.kids(node)
     if items.len() == 0 || !tree.is_atom(items[0]) {
@@ -1189,7 +1178,7 @@ wat_folded: fn(m: ^WatModule, out: ^[U8], node: Int) WasmError! {
     wat_put_bytes(^out, op)
 }
 
-wat_label: fn(m: WatModule, id: Int) -> Int WasmError! {
+wat_label: fn(m: WatModule, id: Int) -> Int bytes_mod.Error! {
     tree: m.tree
     if tree.is_id(id) {
         name: tree.atom(id)
@@ -1204,11 +1193,11 @@ wat_label: fn(m: WatModule, id: Int) -> Int WasmError! {
     Ok(value)
 }
 
-wat_local: fn(m: WatModule, id: Int) -> Int WasmError! {
+wat_local: fn(m: WatModule, id: Int) -> Int bytes_mod.Error! {
     tree: m.tree
     text: tree.atom(id)
     if text.starts_with("$") {
-        index: name_column_get(m.local_names, m.locals, text) ?? return Err(m.fail(id, "unknown local `{text}`"))
+        index: names.name_column_get(m.local_names, m.locals, text) ?? return Err(m.fail(id, "unknown local `{text}`"))
         return Ok(index)
     }
     value: wat_int(text) ?? return Err(m.fail(id, "expected a local"))
@@ -1231,7 +1220,7 @@ wat_natural_align: fn(width: Int) -> Int {
 }
 
 // The opcode and immediates of a non-structured instruction; returns the index after the immediates.
-wat_op: fn(m: ^WatModule, out: ^[U8], node: Int, items: [Int], from: Int) -> Int WasmError! {
+wat_op: fn(m: ^WatModule, out: ^[U8], node: Int, items: [Int], from: Int) -> Int bytes_mod.Error! {
     tree: m.tree
     name: tree.atom(node)
     info: m.ops.named(name) ?? return Err(m.fail(node, "unknown instruction `{name}`"))
@@ -1244,7 +1233,7 @@ wat_op: fn(m: ^WatModule, out: ^[U8], node: Int, items: [Int], from: Int) -> Int
             k += 1
         }
         out.push(U8{0x1c})
-        wasm_put_unsigned(^out, types.len())
+        bytes_mod.put_unsigned(^out, types.len())
         loop ty in types { out.push(U8{ty}) }
         return Ok(k)
     }
@@ -1252,18 +1241,18 @@ wat_op: fn(m: ^WatModule, out: ^[U8], node: Int, items: [Int], from: Int) -> Int
     if {
         op >= 0xfc00 -> {
             out.push(U8{0xfc})
-            wasm_put_unsigned(^out, op - 0xfc00)
+            bytes_mod.put_unsigned(^out, op - 0xfc00)
         }
         else -> { out.push(U8{op}) }
     }
     imm: info.imm
-    if imm == WASM_IMM_NONE { return Ok(k) }
-    if imm == WASM_IMM_LABEL {
+    if imm == opcodes.IMM_NONE { return Ok(k) }
+    if imm == opcodes.IMM_LABEL {
         if k >= items.len() { return Err(m.fail(node, "`{name}` needs a label")) }
-        wasm_put_unsigned(^out, wat_label(m, items[k])!)
+        bytes_mod.put_unsigned(^out, wat_label(m, items[k])!)
         return Ok(k + 1)
     }
-    if imm == WASM_IMM_BR_TABLE {
+    if imm == opcodes.IMM_BR_TABLE {
         ^labels: [Int]{}
         loop wat_has_ref(tree, items, k) {
             labels.push(wat_label(m, items[k])!)
@@ -1272,39 +1261,39 @@ wat_op: fn(m: ^WatModule, out: ^[U8], node: Int, items: [Int], from: Int) -> Int
         if labels.len() == 0 {
             return Err(m.fail(node, "`br_table` needs at least a default label"))
         }
-        wasm_put_unsigned(^out, labels.len() - 1)
-        loop j in 0..<labels.len() { wasm_put_unsigned(^out, labels[j]) }
+        bytes_mod.put_unsigned(^out, labels.len() - 1)
+        loop j in 0..<labels.len() { bytes_mod.put_unsigned(^out, labels[j]) }
         return Ok(k)
     }
-    if imm == WASM_IMM_FUNC || imm == WASM_IMM_GLOBAL || imm == WASM_IMM_ELEM || imm == WASM_IMM_DATA {
+    if imm == opcodes.IMM_FUNC || imm == opcodes.IMM_GLOBAL || imm == opcodes.IMM_ELEM || imm == opcodes.IMM_DATA {
         space: if {
-            imm == WASM_IMM_FUNC -> "func"
-            imm == WASM_IMM_GLOBAL -> "global"
-            imm == WASM_IMM_ELEM -> "elem"
+            imm == opcodes.IMM_FUNC -> "func"
+            imm == opcodes.IMM_GLOBAL -> "global"
+            imm == opcodes.IMM_ELEM -> "elem"
             else -> "data"
         }
-        if imm == WASM_IMM_DATA { m.needs_datacount = true }
+        if imm == opcodes.IMM_DATA { m.needs_datacount = true }
         if k >= items.len() { return Err(m.fail(node, "`{name}` needs a {space} index")) }
-        wasm_put_unsigned(^out, m.index(space, items[k])!)
+        bytes_mod.put_unsigned(^out, m.index(space, items[k])!)
         return Ok(k + 1)
     }
-    if imm == WASM_IMM_LOCAL {
+    if imm == opcodes.IMM_LOCAL {
         if k >= items.len() { return Err(m.fail(node, "`{name}` needs a local")) }
-        wasm_put_unsigned(^out, wat_local(m, items[k])!)
+        bytes_mod.put_unsigned(^out, wat_local(m, items[k])!)
         return Ok(k + 1)
     }
-    if imm == WASM_IMM_CALL_INDIRECT {
+    if imm == opcodes.IMM_CALL_INDIRECT {
         ^table: 0
         if wat_has_ref(tree, items, k) {
             table = m.index("table", items[k])!
             k += 1
         }
         sig: wat_signature(^m, items, k)!
-        wasm_put_unsigned(^out, sig.type_index)
-        wasm_put_unsigned(^out, table)
+        bytes_mod.put_unsigned(^out, sig.type_index)
+        bytes_mod.put_unsigned(^out, table)
         return Ok(sig.next)
     }
-    if imm == WASM_IMM_MEMARG {
+    if imm == opcodes.IMM_MEMARG {
         ^align: wat_natural_align(info.width)
         ^offset: 0
         loop k < items.len() && tree.is_atom(items[k]) && (tree.atom(items[k]).starts_with("offset=") || tree.atom(items[k]).starts_with("align=")) {
@@ -1321,23 +1310,23 @@ wat_op: fn(m: ^WatModule, out: ^[U8], node: Int, items: [Int], from: Int) -> Int
             }
             k += 1
         }
-        wasm_put_unsigned(^out, align)
-        wasm_put_unsigned(^out, offset)
+        bytes_mod.put_unsigned(^out, align)
+        bytes_mod.put_unsigned(^out, offset)
         return Ok(k)
     }
-    if imm == WASM_IMM_MEMORY || imm == WASM_IMM_MEMORY_COPY {
-        uses: if imm == WASM_IMM_MEMORY { 1 } else { 2 }
+    if imm == opcodes.IMM_MEMORY || imm == opcodes.IMM_MEMORY_COPY {
+        uses: if imm == opcodes.IMM_MEMORY { 1 } else { 2 }
         loop _ in 0..<uses {
             ^index: 0
             if wat_has_ref(tree, items, k) {
                 index = m.index("memory", items[k])!
                 k += 1
             }
-            wasm_put_unsigned(^out, index)
+            bytes_mod.put_unsigned(^out, index)
         }
         return Ok(k)
     }
-    if imm == WASM_IMM_MEMORY_INIT {
+    if imm == opcodes.IMM_MEMORY_INIT {
         m.needs_datacount = true
         ^refs: [Int]{}
         loop wat_has_ref(tree, items, k) {
@@ -1348,20 +1337,20 @@ wat_op: fn(m: ^WatModule, out: ^[U8], node: Int, items: [Int], from: Int) -> Int
             return Err(m.fail(node, "`memory.init` needs a data segment"))
         }
         memory: if refs.len() == 2 { m.index("memory", refs[0])! } else { 0 }
-        wasm_put_unsigned(^out, m.index("data", refs[refs.len() - 1])!)
-        wasm_put_unsigned(^out, memory)
+        bytes_mod.put_unsigned(^out, m.index("data", refs[refs.len() - 1])!)
+        bytes_mod.put_unsigned(^out, memory)
         return Ok(k)
     }
-    if imm == WASM_IMM_TABLE {
+    if imm == opcodes.IMM_TABLE {
         ^index: 0
         if wat_has_ref(tree, items, k) {
             index = m.index("table", items[k])!
             k += 1
         }
-        wasm_put_unsigned(^out, index)
+        bytes_mod.put_unsigned(^out, index)
         return Ok(k)
     }
-    if imm == WASM_IMM_TABLE_COPY {
+    if imm == opcodes.IMM_TABLE_COPY {
         ^refs: [Int]{}
         loop wat_has_ref(tree, items, k) {
             refs.push(m.index("table", items[k])!)
@@ -1370,11 +1359,11 @@ wat_op: fn(m: ^WatModule, out: ^[U8], node: Int, items: [Int], from: Int) -> Int
         if refs.len() == 1 || refs.len() > 2 {
             return Err(m.fail(node, "`table.copy` takes no tables or both"))
         }
-        wasm_put_unsigned(^out, if refs.len() == 2 { refs[0] } else { 0 })
-        wasm_put_unsigned(^out, if refs.len() == 2 { refs[1] } else { 0 })
+        bytes_mod.put_unsigned(^out, if refs.len() == 2 { refs[0] } else { 0 })
+        bytes_mod.put_unsigned(^out, if refs.len() == 2 { refs[1] } else { 0 })
         return Ok(k)
     }
-    if imm == WASM_IMM_TABLE_INIT {
+    if imm == opcodes.IMM_TABLE_INIT {
         ^refs: [Int]{}
         loop wat_has_ref(tree, items, k) {
             refs.push(items[k])
@@ -1384,11 +1373,11 @@ wat_op: fn(m: ^WatModule, out: ^[U8], node: Int, items: [Int], from: Int) -> Int
             return Err(m.fail(node, "`table.init` needs an element segment"))
         }
         table: if refs.len() == 2 { m.index("table", refs[0])! } else { 0 }
-        wasm_put_unsigned(^out, m.index("elem", refs[refs.len() - 1])!)
-        wasm_put_unsigned(^out, table)
+        bytes_mod.put_unsigned(^out, m.index("elem", refs[refs.len() - 1])!)
+        bytes_mod.put_unsigned(^out, table)
         return Ok(k)
     }
-    if imm == WASM_IMM_REFTYPE {
+    if imm == opcodes.IMM_REFTYPE {
         if k >= items.len() { return Err(m.fail(node, "`ref.null` needs a reference type")) }
         out.push(U8{wat_reftype_byte(tree, items[k])!})
         return Ok(k + 1)
@@ -1397,18 +1386,18 @@ wat_op: fn(m: ^WatModule, out: ^[U8], node: Int, items: [Int], from: Int) -> Int
         return Err(m.fail(node, "`{name}` needs a constant"))
     }
     text: tree.atom(items[k])
-    if imm == WASM_IMM_I32 || imm == WASM_IMM_I64 {
-        bits: if imm == WASM_IMM_I32 { 32 } else { 64 }
+    if imm == opcodes.IMM_I32 || imm == opcodes.IMM_I64 {
+        bits: if imm == opcodes.IMM_I32 { 32 } else { 64 }
         value: wat_int(text) ?? return Err(m.fail(items[k], "malformed integer constant `{text}`"))
         if value < 0 - (1 << (bits - 1)) || value >= (1 << bits) {
             return Err(m.fail(items[k], "constant out of range"))
         }
-        wasm_put_signed(^out, wasm_signed(wasm_unsigned(value, bits), bits))
+        bytes_mod.put_signed(^out, bytes_mod.signed2(bytes_mod.unsigned2(value, bits), bits))
         return Ok(k + 1)
     }
-    if imm == WASM_IMM_F64 {
+    if imm == opcodes.IMM_F64 {
         value: Float.parse(text) !! return Err(m.fail(items[k], "unsupported f64 constant `{text}`: the text front end reads decimal literals only"))
-        wasm_put_fixed(^out, math.to_bits(value), 8)
+        bytes_mod.put_fixed(^out, math.to_bits(value), 8)
         return Ok(k + 1)
     }
     Err(m.fail(items[k], "f32 constants are not supported by the text front end"))
@@ -1424,13 +1413,13 @@ WatTypeSpace: struct {
     instance: Bool,
     count: Int,
     // A type name's id in `names` binds its index in `rows`.
-    names: NameTable,
+    names: names.NameTable,
     rows: [Int],
     defs: [U8],
     pending: Int,
 
     new: fn(instance: Bool) -> WatTypeSpace {
-        WatTypeSpace{instance: instance, count: 0, names: name_column_table(), rows: name_column(), defs: [U8]{}, pending: 0}
+        WatTypeSpace{instance: instance, count: 0, names: names.name_column_table(), rows: names.name_column(), defs: [U8]{}, pending: 0}
     }
 
     // Adds a type definition; returns its index.
@@ -1440,7 +1429,7 @@ WatTypeSpace: struct {
         self.pending += 1
         index: self.count
         self.count += 1
-        if name != "" { name_column_set(^self.names, ^self.rows, name, index) }
+        if name != "" { names.name_column_set(^self.names, ^self.rows, name, index) }
         index
     }
 }
@@ -1451,11 +1440,11 @@ WatComponent: struct {
     names: WatNames,
     types: WatTypeSpace,
 
-    fail: fn(self, id: Int, message: String) -> WasmError { self.tree.fail(id, message) }
+    fail: fn(self, id: Int, message: String) -> bytes_mod.Error { self.tree.fail(id, message) }
 
     define: fn(^self, sort: String, name: String) -> Int { self.names.define(sort, name) }
 
-    index: fn(self, sort: String, id: Int) -> Int WasmError! {
+    index: fn(self, sort: String, id: Int) -> Int bytes_mod.Error! {
         if !self.tree.is_atom(id) { return Err(self.fail(id, "expected a {sort} reference")) }
         text: self.tree.atom(id)
         if text.starts_with("$") {
@@ -1482,10 +1471,10 @@ WatComponent: struct {
     }
 }
 
-wat_type_ref: fn(tree: WatTree, space: WatTypeSpace, id: Int) -> Int WasmError! {
+wat_type_ref: fn(tree: WatTree, space: WatTypeSpace, id: Int) -> Int bytes_mod.Error! {
     text: tree.atom(id)
     if text.starts_with("$") {
-        index: name_column_get(space.names, space.rows, text) ?? return Err(tree.fail(id, "unknown type `{text}`"))
+        index: names.name_column_get(space.names, space.rows, text) ?? return Err(tree.fail(id, "unknown type `{text}`"))
         return Ok(index)
     }
     value: wat_int(text) ?? return Err(tree.fail(id, "expected a type reference, found `{text}`"))
@@ -1512,22 +1501,22 @@ wat_primitive: fn(text: String) -> Int {
 }
 
 // A component value type: a primitive byte or a (possibly hoisted) type index.
-wat_put_valtype: fn(tree: WatTree, space: ^WatTypeSpace, out: ^[U8], id: Int) WasmError! {
+wat_put_valtype: fn(tree: WatTree, space: ^WatTypeSpace, out: ^[U8], id: Int) bytes_mod.Error! {
     if tree.is_atom(id) {
         prim: wat_primitive(tree.atom(id))
         if prim != 0 {
             out.push(U8{prim})
             return
         }
-        wasm_put_signed(^out, wat_type_ref(tree, space, id)!)
+        bytes_mod.put_signed(^out, wat_type_ref(tree, space, id)!)
         return
     }
     def: wat_defvaltype(tree, ^space, id)!
-    wasm_put_signed(^out, space.hoist(def, ""))
+    bytes_mod.put_signed(^out, space.hoist(def, ""))
 }
 
 // An optional value type: the node `id`, or none when `id` is negative.
-wat_put_optional_valtype: fn(tree: WatTree, space: ^WatTypeSpace, out: ^[U8], id: Int) WasmError! {
+wat_put_optional_valtype: fn(tree: WatTree, space: ^WatTypeSpace, out: ^[U8], id: Int) bytes_mod.Error! {
     if id < 0 {
         out.push(U8{0})
         return
@@ -1536,7 +1525,7 @@ wat_put_optional_valtype: fn(tree: WatTree, space: ^WatTypeSpace, out: ^[U8], id
     wat_put_valtype(tree, ^space, ^out, id)!
 }
 
-wat_defvaltype: fn(tree: WatTree, space: ^WatTypeSpace, id: Int) -> [U8] WasmError! {
+wat_defvaltype: fn(tree: WatTree, space: ^WatTypeSpace, id: Int) -> [U8] bytes_mod.Error! {
     head: tree.head(id)
     items: tree.kids(id)
     ^out: [U8]{}
@@ -1548,12 +1537,12 @@ wat_defvaltype: fn(tree: WatTree, space: ^WatTypeSpace, id: Int) -> [U8] WasmErr
         }
         "tuple" -> {
             out.push(U8{0x6f})
-            wasm_put_unsigned(^out, items.len() - 1)
+            bytes_mod.put_unsigned(^out, items.len() - 1)
             loop k in 1..<items.len() { wat_put_valtype(tree, ^space, ^out, items[k])! }
         }
         "record" -> {
             out.push(U8{0x72})
-            wasm_put_unsigned(^out, items.len() - 1)
+            bytes_mod.put_unsigned(^out, items.len() - 1)
             loop k in 1..<items.len() {
                 parts: tree.kids(items[k])
                 if tree.head(items[k]) != "field" || parts.len() != 3 {
@@ -1565,7 +1554,7 @@ wat_defvaltype: fn(tree: WatTree, space: ^WatTypeSpace, id: Int) -> [U8] WasmErr
         }
         "variant" -> {
             out.push(U8{0x71})
-            wasm_put_unsigned(^out, items.len() - 1)
+            bytes_mod.put_unsigned(^out, items.len() - 1)
             loop k in 1..<items.len() {
                 parts: tree.kids(items[k])
                 if tree.head(items[k]) != "case" || parts.len() < 2 || parts.len() > 3 {
@@ -1578,7 +1567,7 @@ wat_defvaltype: fn(tree: WatTree, space: ^WatTypeSpace, id: Int) -> [U8] WasmErr
         }
         "enum" | "flags" -> {
             out.push(U8{if head == "enum" { 0x6d } else { 0x6e }})
-            wasm_put_unsigned(^out, items.len() - 1)
+            bytes_mod.put_unsigned(^out, items.len() - 1)
             loop k in 1..<items.len() { wat_put_name(^out, tree.string(items[k])!) }
         }
         "result" -> {
@@ -1603,7 +1592,7 @@ wat_defvaltype: fn(tree: WatTree, space: ^WatTypeSpace, id: Int) -> [U8] WasmErr
         "own" | "borrow" -> {
             if items.len() != 2 { return Err(tree.fail(id, "expected `({head} <resource>)`")) }
             out.push(U8{if head == "own" { 0x69 } else { 0x68 }})
-            wasm_put_unsigned(^out, wat_type_ref(tree, space, items[1])!)
+            bytes_mod.put_unsigned(^out, wat_type_ref(tree, space, items[1])!)
         }
         else -> { return Err(tree.fail(id, "unsupported component type `({head} ...)`")) }
     }
@@ -1611,7 +1600,7 @@ wat_defvaltype: fn(tree: WatTree, space: ^WatTypeSpace, id: Int) -> [U8] WasmErr
 }
 
 // A function type from `(param "name" <type>)*` and `(result <type>)?` at items[from..].
-wat_functype: fn(tree: WatTree, space: ^WatTypeSpace, items: [Int], from: Int) -> [U8] WasmError! {
+wat_functype: fn(tree: WatTree, space: ^WatTypeSpace, items: [Int], from: Int) -> [U8] bytes_mod.Error! {
     ^params: [U8]{}
     ^count: 0
     ^result: -1
@@ -1637,7 +1626,7 @@ wat_functype: fn(tree: WatTree, space: ^WatTypeSpace, items: [Int], from: Int) -
         }
     }
     ^out: [U8]{0x40}
-    wasm_put_unsigned(^out, count)
+    bytes_mod.put_unsigned(^out, count)
     wat_put_bytes(^out, params)
     if {
         result >= 0 -> {
@@ -1653,7 +1642,7 @@ wat_functype: fn(tree: WatTree, space: ^WatTypeSpace, items: [Int], from: Int) -
 }
 
 // An instance type's declarations, in their own type space.
-wat_instancetype: fn(tree: WatTree, items: [Int], from: Int) -> [U8] WasmError! {
+wat_instancetype: fn(tree: WatTree, items: [Int], from: Int) -> [U8] bytes_mod.Error! {
     ^inner: WatTypeSpace.new(true)
     loop k in from..<items.len() {
         head: tree.head(items[k])
@@ -1685,12 +1674,12 @@ wat_instancetype: fn(tree: WatTree, items: [Int], from: Int) -> [U8] WasmError! 
         }
     }
     ^out: [U8]{0x42}
-    wasm_put_unsigned(^out, inner.pending)
+    bytes_mod.put_unsigned(^out, inner.pending)
     wat_put_bytes(^out, inner.defs)
     Ok(out)
 }
 
-wat_deftype: fn(tree: WatTree, space: ^WatTypeSpace, id: Int) -> [U8] WasmError! {
+wat_deftype: fn(tree: WatTree, space: ^WatTypeSpace, id: Int) -> [U8] bytes_mod.Error! {
     head: tree.head(id)
     items: tree.kids(id)
     if head == {
@@ -1703,7 +1692,7 @@ wat_deftype: fn(tree: WatTree, space: ^WatTypeSpace, id: Int) -> [U8] WasmError!
 }
 
 // An extern description `(func $id? <typeuse>)` / `(instance $id? <typeuse or decls>)` / `(type $id? (sub resource))`.
-wat_externdesc: fn(tree: WatTree, space: ^WatTypeSpace, id: Int) -> [U8] WasmError! {
+wat_externdesc: fn(tree: WatTree, space: ^WatTypeSpace, id: Int) -> [U8] bytes_mod.Error! {
     head: tree.head(id)
     items: tree.kids(id)
     ^k: 1
@@ -1715,11 +1704,11 @@ wat_externdesc: fn(tree: WatTree, space: ^WatTypeSpace, id: Int) -> [U8] WasmErr
             if {
                 k < items.len() && tree.head(items[k]) == "type" -> {
                     parts: tree.kids(items[k])
-                    wasm_put_unsigned(^out, wat_type_ref(tree, space, parts[1])!)
+                    bytes_mod.put_unsigned(^out, wat_type_ref(tree, space, parts[1])!)
                 }
                 else -> {
                     def: if head == "func" { wat_functype(tree, ^space, items, k)! } else { wat_instancetype(tree, items, k)! }
-                    wasm_put_unsigned(^out, space.hoist(def, ""))
+                    bytes_mod.put_unsigned(^out, space.hoist(def, ""))
                 }
             }
             return Ok(out)
@@ -1735,7 +1724,7 @@ wat_externdesc: fn(tree: WatTree, space: ^WatTypeSpace, id: Int) -> [U8] WasmErr
                 }
                 tree.head(bound) == "eq" && parts.len() == 2 -> {
                     out.push(U8{0x00})
-                    wasm_put_unsigned(^out, wat_type_ref(tree, space, parts[1])!)
+                    bytes_mod.put_unsigned(^out, wat_type_ref(tree, space, parts[1])!)
                 }
                 else -> { return Err(tree.fail(bound, "expected `(sub resource)` or `(eq <type>)`")) }
             }
@@ -1770,14 +1759,14 @@ wat_core_sort_byte: fn(sort: String) -> Int {
 // An alias of core instance `instance`'s export `name` as a new `core <sort>`; returns its index.
 wat_alias_core_export: fn(c: ^WatComponent, sort: String, instance: Int, name: String, id: String) -> Int {
     ^item: [U8]{0x00, U8{wat_core_sort_byte(sort)}, 0x01}
-    wasm_put_unsigned(^item, instance)
+    bytes_mod.put_unsigned(^item, instance)
     wat_put_name(^item, name)
     c.section(6, item)
     c.define("core {sort}", id)
 }
 
 // A core item reference: `(core? <sort> $x)` or the inline alias `(core? <sort> $instance "name")`.
-wat_core_ref: fn(c: ^WatComponent, sort: String, id: Int) -> Int WasmError! {
+wat_core_ref: fn(c: ^WatComponent, sort: String, id: Int) -> Int bytes_mod.Error! {
     tree: c.tree
     items: tree.kids(id)
     k: if tree.atom(items[0]) == "core" { 2 } else { 1 }
@@ -1789,7 +1778,7 @@ wat_core_ref: fn(c: ^WatComponent, sort: String, id: Int) -> Int WasmError! {
     c.index("core {sort}", items[k])!
 }
 
-wat_canon_options: fn(c: ^WatComponent, items: [Int], from: Int) -> [U8] WasmError! {
+wat_canon_options: fn(c: ^WatComponent, items: [Int], from: Int) -> [U8] bytes_mod.Error! {
     tree: c.tree
     ^out: [U8]{}
     ^count: 0
@@ -1812,25 +1801,25 @@ wat_canon_options: fn(c: ^WatComponent, items: [Int], from: Int) -> [U8] WasmErr
             "memory" -> {
                 index: wat_core_ref(^c, "memory", node)!
                 out.push(U8{0x03})
-                wasm_put_unsigned(^out, index)
+                bytes_mod.put_unsigned(^out, index)
             }
             "realloc" | "post-return" -> {
                 if parts.len() != 2 { return Err(c.fail(node, "expected `({head} <core func>)`")) }
                 index: if tree.is_list(parts[1]) { wat_core_ref(^c, "func", parts[1])! } else { c.index("core func", parts[1])! }
                 out.push(U8{if head == "realloc" { 0x04 } else { 0x05 }})
-                wasm_put_unsigned(^out, index)
+                bytes_mod.put_unsigned(^out, index)
             }
             else -> { return Err(c.fail(node, "unsupported canonical option `({head} ...)`")) }
         }
         count += 1
     }
     ^result: [U8]{}
-    wasm_put_unsigned(^result, count)
+    bytes_mod.put_unsigned(^result, count)
     wat_put_bytes(^result, out)
     Ok(result)
 }
 
-wat_encode_component: fn(tree: ^^WatTree, root: Int) -> [U8] WasmError! {
+wat_encode_component: fn(tree: ^^WatTree, root: Int) -> [U8] bytes_mod.Error! {
     ^c: WatComponent{tree: tree, out: [U8]{0, 0x61, 0x73, 0x6d, 0x0d, 0, 0x01, 0}, names: WatNames{}, types: WatTypeSpace.new(false)}
     fields: c.tree.kids(root)
     ^k: 1
@@ -1843,7 +1832,7 @@ wat_encode_component: fn(tree: ^^WatTree, root: Int) -> [U8] WasmError! {
     Ok(c.out.move())
 }
 
-wat_component_field: fn(c: ^WatComponent, field: Int) WasmError! {
+wat_component_field: fn(c: ^WatComponent, field: Int) bytes_mod.Error! {
     tree: c.tree
     if !tree.is_list(field) { return Err(c.fail(field, "expected a component field")) }
     items: tree.kids(field)
@@ -1876,7 +1865,7 @@ wat_component_field: fn(c: ^WatComponent, field: Int) WasmError! {
                         func: c.index("func", func_parts[1])!
                         options: wat_canon_options(^c, parts, 3)!
                         ^item: [U8]{0x01, 0x00}
-                        wasm_put_unsigned(^item, func)
+                        bytes_mod.put_unsigned(^item, func)
                         wat_put_bytes(^item, options)
                         c.section(8, item)
                         _: c.define("core func", name)
@@ -1919,7 +1908,7 @@ wat_component_field: fn(c: ^WatComponent, field: Int) WasmError! {
                 sort == "type" -> {
                     index: c.types.count
                     c.types.count += 1
-                    if inner_name != "" { name_column_set(^c.types.names, ^c.types.rows, inner_name, index) }
+                    if inner_name != "" { names.name_column_set(^c.types.names, ^c.types.rows, inner_name, index) }
                 }
                 else -> { _: c.define(sort, inner_name) }
             }
@@ -1959,7 +1948,7 @@ wat_component_field: fn(c: ^WatComponent, field: Int) WasmError! {
                     }
                     instance: c.index("instance", items[2])!
                     ^item: [U8]{U8{sort_byte}, 0x00}
-                    wasm_put_unsigned(^item, instance)
+                    bytes_mod.put_unsigned(^item, instance)
                     wat_put_name(^item, tree.string(items[3])!)
                     c.section(6, item)
                     id: if target_parts.len() > 1 { tree.atom(target_parts[1]) } else { "" }
@@ -1967,7 +1956,7 @@ wat_component_field: fn(c: ^WatComponent, field: Int) WasmError! {
                         sort == "type" -> {
                             index: c.types.count
                             c.types.count += 1
-                            if id != "" { name_column_set(^c.types.names, ^c.types.rows, id, index) }
+                            if id != "" { names.name_column_set(^c.types.names, ^c.types.rows, id, index) }
                         }
                         else -> { _: c.define(sort, id) }
                     }
@@ -1995,7 +1984,7 @@ wat_component_field: fn(c: ^WatComponent, field: Int) WasmError! {
                         return Err(c.fail(target, "only core modules export from the core sorts"))
                     }
                     wat_put_bytes(^item, [U8]{0x00, 0x11})
-                    wasm_put_unsigned(^item, c.index("core module", parts[2])!)
+                    bytes_mod.put_unsigned(^item, c.index("core module", parts[2])!)
                 }
                 else -> {
                     sort_byte: if sort == {
@@ -2009,7 +1998,7 @@ wat_component_field: fn(c: ^WatComponent, field: Int) WasmError! {
                     }
                     item.push(U8{sort_byte})
                     index: if sort == "type" { wat_type_ref(tree, c.types, parts[1])! } else { c.index(sort, parts[1])! }
-                    wasm_put_unsigned(^item, index)
+                    bytes_mod.put_unsigned(^item, index)
                 }
             }
             if {
@@ -2024,7 +2013,7 @@ wat_component_field: fn(c: ^WatComponent, field: Int) WasmError! {
                 "type" -> {
                     index: c.types.count
                     c.types.count += 1
-                    if export_name != "" { name_column_set(^c.types.names, ^c.types.rows, export_name, index) }
+                    if export_name != "" { names.name_column_set(^c.types.names, ^c.types.rows, export_name, index) }
                 }
                 "core" -> { _: c.define("core module", export_name) }
                 else -> { _: c.define(sort, export_name) }
@@ -2034,7 +2023,7 @@ wat_component_field: fn(c: ^WatComponent, field: Int) WasmError! {
     }
 }
 
-wat_core_instance: fn(c: ^WatComponent, _field: Int, items: [Int], body: Int, name: String) WasmError! {
+wat_core_instance: fn(c: ^WatComponent, _field: Int, items: [Int], body: Int, name: String) bytes_mod.Error! {
     tree: c.tree
     if body < items.len() && tree.head(items[body]) == "instantiate" {
         parts: tree.kids(items[body])
@@ -2058,11 +2047,11 @@ wat_core_instance: fn(c: ^WatComponent, _field: Int, items: [Int], body: Int, na
             }
             wat_put_name(^args, tree.string(with[1])!)
             args.push(U8{0x12})
-            wasm_put_unsigned(^args, instance)
+            bytes_mod.put_unsigned(^args, instance)
         }
         ^item: [U8]{0x00}
-        wasm_put_unsigned(^item, module_index)
-        wasm_put_unsigned(^item, parts.len() - 2)
+        bytes_mod.put_unsigned(^item, module_index)
+        bytes_mod.put_unsigned(^item, parts.len() - 2)
         wat_put_bytes(^item, args)
         c.section(2, item)
         _: c.define("core instance", name)
@@ -2072,7 +2061,7 @@ wat_core_instance: fn(c: ^WatComponent, _field: Int, items: [Int], body: Int, na
 }
 
 // A core instance built from `(export "name" (<sort> <index>))` items; returns its index.
-wat_core_instance_exports: fn(c: ^WatComponent, items: [Int], from: Int, name: String) -> Int WasmError! {
+wat_core_instance_exports: fn(c: ^WatComponent, items: [Int], from: Int, name: String) -> Int bytes_mod.Error! {
     tree: c.tree
     ^exports: [U8]{}
     loop k in from..<items.len() {
@@ -2085,16 +2074,16 @@ wat_core_instance_exports: fn(c: ^WatComponent, items: [Int], from: Int, name: S
         if target.len() != 2 { return Err(c.fail(parts[2], "expected `({sort} <index>)`")) }
         wat_put_name(^exports, tree.string(parts[1])!)
         exports.push(U8{wat_core_sort_byte(sort)})
-        wasm_put_unsigned(^exports, c.index("core {sort}", target[1])!)
+        bytes_mod.put_unsigned(^exports, c.index("core {sort}", target[1])!)
     }
     ^item: [U8]{0x01}
-    wasm_put_unsigned(^item, items.len() - from)
+    bytes_mod.put_unsigned(^item, items.len() - from)
     wat_put_bytes(^item, exports)
     c.section(2, item)
     Ok(c.define("core instance", name))
 }
 
-wat_component_func: fn(c: ^WatComponent, field: Int, items: [Int], body: Int, name: String) WasmError! {
+wat_component_func: fn(c: ^WatComponent, field: Int, items: [Int], body: Int, name: String) bytes_mod.Error! {
     tree: c.tree
     ^k: body
     // An alias form: (func $id (alias export $instance "name")).
@@ -2104,7 +2093,7 @@ wat_component_func: fn(c: ^WatComponent, field: Int, items: [Int], body: Int, na
             return Err(c.fail(items[k], "expected `(alias export <instance> \"name\")`"))
         }
         ^item: [U8]{0x01, 0x00}
-        wasm_put_unsigned(^item, c.index("instance", parts[2])!)
+        bytes_mod.put_unsigned(^item, c.index("instance", parts[2])!)
         wat_put_name(^item, tree.string(parts[3])!)
         c.section(6, item)
         _: c.define("func", name)
@@ -2133,9 +2122,35 @@ wat_component_func: fn(c: ^WatComponent, field: Int, items: [Int], body: Int, na
     core_func: wat_core_ref(^c, "func", canon[2])!
     options: wat_canon_options(^c, canon, 3)!
     ^item: [U8]{0x00, 0x00}
-    wasm_put_unsigned(^item, core_func)
+    bytes_mod.put_unsigned(^item, core_func)
     wat_put_bytes(^item, options)
-    wasm_put_unsigned(^item, type_index)
+    bytes_mod.put_unsigned(^item, type_index)
     c.section(8, item)
     _: c.define("func", name)
+}
+
+shared: module {
+// The binary encoding of a text component or core module.
+to_binary: fn(text: String) -> [U8] bytes_mod.Error! {
+    tree: wat_parse(text)!
+    roots: tree.kids(0)
+    if roots.len() != 1 || !tree.is_list(roots[0]) {
+        return Err(bytes_mod.Error.new("expected one `(component ...)` or `(module ...)` form", 0))
+    }
+    root: roots[0]
+    head: tree.head(root)
+    if head == "module" { return wat_encode_module(tree, root, 1)! }
+    if head != "component" {
+        return Err(tree.fail(root, "expected `(component ...)` or `(module ...)`, found `({head} ...)`"))
+    }
+    wat_encode_component(tree, root)!
+}
+
+// Both interface extraction and linking use the same guest admission path.
+// Raw decoding remains available for non-guest Component tools.
+load_component: fn(bytes: ^^[U8]) -> component_mod.Component bytes_mod.Error! {
+    component: read_component_artifact(bytes)!
+    validate_guest(component)!
+    Ok(component)
+}
 }

@@ -1,59 +1,54 @@
 // Runtime loader restoration: installed-unit identity, parse controls, import
 // rewriting and Core-private admission are independent of the linker live set.
 use {
-    jet_driver.[
-        JetDriverCoreSource,
-        JetDriverParseJob,
-        JetDriverParseJobKind,
-        JetDriverSourceUnit,
-        jet_driver_core_text,
-        jet_driver_core_runtime_member_imports,
-        jet_driver_core_runtime_row,
-        jet_driver_core_source_unit,
-        jet_driver_core_unit,
-        jet_driver_has_errors,
-        jet_driver_parse_one,
-        jet_driver_runtime_entry_row,
-    ]
-    jet_foundation.[Diagnostic, SourceFile, Span, compiler_threads_single, name_text]
+    shared4: jet_driver.shared4
+    foundation: jet_foundation.common
+}
+use {
+    core_members: jet_driver.core_members
+    core_units: jet_driver.core_units
+    names: jet_foundation.names
+    source_file: jet_foundation.source_file
+    source_parsing: jet_driver.source_parsing
+    threads: jet_foundation.threads
 }
 
-jet_driver_runtime_test_row: fn(module_name: String, path: String, runtime: Bool) -> JetDriverCoreSource {
-    JetDriverCoreSource{module_name: module_name.copy(), alias: module_name.copy(), path: path.copy(), owner: "", owned_members: [String]{}, runtime: runtime, text: jet_driver_core_text("word: fn() -> Int {{ 7 }}\n")}
+jet_driver_runtime_test_row: fn(module_name: String, path: String, runtime: Bool) -> shared4.CoreSource {
+    shared4.CoreSource{module_name: module_name.copy(), alias: module_name.copy(), path: path.copy(), owner: "", owned_members: [String]{}, runtime: runtime, text: shared4.core_text("word: fn() -> Int {{ 7 }}\n")}
 }
 
 #Test("runtime parse jobs retain all functions but only exact entries and tested units retain controls") {
     source: "decode: fn() -> Int {{ 1 }}\nhelper: fn() -> Int {{ 2 }}\n#Test(\"control\") {{ assert(true) }}\n"
-    runtime: jet_driver_parse_one(JetDriverParseJob{kind: JetDriverParseJobKind.Core, text: source.copy(), module_name: "core.args", owned_members: [String]{}, runtime: true, tested: false}, compiler_threads_single())!
-    assert(!jet_driver_has_errors(runtime.parsed.diagnostics))
+    runtime: source_parsing.parse_one(shared4.ParseJob{kind: source_parsing.ParseJobKind.Core, text: source.copy(), module_name: "core.args", owned_members: [String]{}, runtime: true, tested: false}, threads.compiler_threads_single())!
+    assert(!shared4.has_errors2(runtime.parsed.diagnostics))
     ^functions: [String]{}
     ^controls: 0
     loop item in runtime.parsed.program.items {
         if item == {
-            .Func(value) -> { functions.push(name_text(runtime.parsed.names, value.name)) }
+            .Func(value) -> { functions.push(names.name_text(runtime.parsed.names, value.name)) }
             .Test(_) -> controls += 1
             .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Module(_) | .Comptime(_) -> {}
         }
     }
     assert_eq(functions, [String]{"decode", "helper"})
     assert_eq(controls, 0)
-    ordinary: jet_driver_parse_one(JetDriverParseJob{kind: JetDriverParseJobKind.Core, text: source.copy(), module_name: "core.args", owned_members: [String]{}, runtime: false, tested: false}, compiler_threads_single())!
-    assert(!jet_driver_has_errors(ordinary.parsed.diagnostics))
+    ordinary: source_parsing.parse_one(shared4.ParseJob{kind: source_parsing.ParseJobKind.Core, text: source.copy(), module_name: "core.args", owned_members: [String]{}, runtime: false, tested: false}, threads.compiler_threads_single())!
+    assert(!shared4.has_errors2(ordinary.parsed.diagnostics))
     ^ordinary_functions: [String]{}
     loop item in ordinary.parsed.program.items {
-        if item == .Func(value) { ordinary_functions.push(name_text(ordinary.parsed.names, value.name)) }
+        if item == .Func(value) { ordinary_functions.push(names.name_text(ordinary.parsed.names, value.name)) }
     }
     assert_eq(ordinary_functions, [String]{"helper"})
-    entry: jet_driver_parse_one(JetDriverParseJob{kind: JetDriverParseJobKind.RuntimeEntry, text: source.copy()}, compiler_threads_single())!
-    assert(!jet_driver_has_errors(entry.parsed.diagnostics))
+    entry: source_parsing.parse_one(shared4.ParseJob{kind: source_parsing.ParseJobKind.RuntimeEntry, text: source.copy()}, threads.compiler_threads_single())!
+    assert(!shared4.has_errors2(entry.parsed.diagnostics))
     ^entry_controls: 0
     loop item in entry.parsed.program.items {
         if item == .Test(_) { entry_controls += 1 }
     }
     assert_eq(entry_controls, 1)
     // `jet test` of a Core source keeps that unit's controls.
-    tested: jet_driver_parse_one(JetDriverParseJob{kind: JetDriverParseJobKind.Core, text: source, module_name: "core.args", owned_members: [String]{}, runtime: false, tested: true}, compiler_threads_single())!
-    assert(!jet_driver_has_errors(tested.parsed.diagnostics))
+    tested: source_parsing.parse_one(shared4.ParseJob{kind: source_parsing.ParseJobKind.Core, text: source, module_name: "core.args", owned_members: [String]{}, runtime: false, tested: true}, threads.compiler_threads_single())!
+    assert(!shared4.has_errors2(tested.parsed.diagnostics))
     ^tested_controls: 0
     loop item in tested.parsed.program.items {
         if item == .Test(_) { tested_controls += 1 }
@@ -62,30 +57,30 @@ jet_driver_runtime_test_row: fn(module_name: String, path: String, runtime: Bool
 }
 
 #Test("runtime unit lookup selects the longest installed nested unit") {
-    rows: [JetDriverCoreSource]{
+    rows: [shared4.CoreSource]{
         jet_driver_runtime_test_row("core.text.runtime.assets", "Core/Text/Runtime/assets.jet", true),
         jet_driver_runtime_test_row("core.text.runtime.assets.x", "Core/Text/Runtime/Assets/x.jet", true),
         jet_driver_runtime_test_row("core.text.runtime.assets.x.word", "Core/Text/not-runtime.jet", false),
     }
-    assert_eq(jet_driver_core_runtime_row(rows, "core.text.runtime.assets.x.word"), Val(1))
-    assert_eq(jet_driver_core_runtime_row(rows, "core.text.runtime.assets.x"), Val(1))
-    assert_eq(jet_driver_core_runtime_row(rows, "core.text.runtime.assets.word"), Val(0))
-    assert_eq(jet_driver_core_runtime_row(rows, "core.text.runtime.assets_extra.word"), None)
-    ^parsed: jet_driver_parse_one(JetDriverParseJob{kind: JetDriverParseJobKind.RuntimeEntry, text: "use read: core.text.runtime.assets.x.word\nuse core.text.runtime.assets.x\nrun: fn() {{}}\n"}, compiler_threads_single())!
-    assert(!jet_driver_has_errors(parsed.parsed.diagnostics))
-    jet_driver_core_runtime_member_imports(^parsed.parsed.names, ^parsed.parsed.program, rows)
+    assert_eq(core_members.core_runtime_row(rows, "core.text.runtime.assets.x.word"), Val(1))
+    assert_eq(core_members.core_runtime_row(rows, "core.text.runtime.assets.x"), Val(1))
+    assert_eq(core_members.core_runtime_row(rows, "core.text.runtime.assets.word"), Val(0))
+    assert_eq(core_members.core_runtime_row(rows, "core.text.runtime.assets_extra.word"), None)
+    ^parsed: source_parsing.parse_one(shared4.ParseJob{kind: source_parsing.ParseJobKind.RuntimeEntry, text: "use read: core.text.runtime.assets.x.word\nuse core.text.runtime.assets.x\nrun: fn() {{}}\n"}, threads.compiler_threads_single())!
+    assert(!shared4.has_errors2(parsed.parsed.diagnostics))
+    shared4.core_runtime_member_imports(^parsed.parsed.names, ^parsed.parsed.program, rows)
     assert_eq(parsed.parsed.program.imports.len(), 2)
     if parsed.parsed.program.imports[0].kind == {
         .Unqualified(owner, _, members, _, _) -> {
-            assert_eq(name_text(parsed.parsed.names, owner), "core.text.runtime.assets.x")
+            assert_eq(names.name_text(parsed.parsed.names, owner), "core.text.runtime.assets.x")
             assert_eq(members.len(), 1)
-            assert_eq(name_text(parsed.parsed.names, members[0].original), "word")
-            assert_eq(name_text(parsed.parsed.names, members[0].alias), "read")
+            assert_eq(names.name_text(parsed.parsed.names, members[0].original), "word")
+            assert_eq(names.name_text(parsed.parsed.names, members[0].alias), "read")
         }
         .File(_, _) | .Module(_, _) -> panic("runtime member import was not rewritten")
     }
     if parsed.parsed.program.imports[1].kind == {
-        .Module(name, _) -> assert_eq(name_text(parsed.parsed.names, name), "core.text.runtime.assets.x")
+        .Module(name, _) -> assert_eq(names.name_text(parsed.parsed.names, name), "core.text.runtime.assets.x")
         .File(_, _) | .Unqualified(_, _, _, _, _) -> {
             panic("exact nested unit became a sibling member")
         }
@@ -94,14 +89,14 @@ jet_driver_runtime_test_row: fn(module_name: String, path: String, runtime: Bool
 
 #Test("runtime entry privileges require both the installed path and exact bytes") {
     row: jet_driver_runtime_test_row("core.text.runtime.assets", "Core/Text/Runtime/assets.jet", true)
-    rows: [JetDriverCoreSource]{jet_driver_runtime_test_row("core.text.runtime.assets", "Core/Text/Runtime/assets.jet", true)}
-    unit: jet_driver_core_source_unit(row.module_name, row.path, 0, row.source())
-    assert_eq(jet_driver_runtime_entry_row(rows, unit, row.source()), Val(0))
-    assert_eq(jet_driver_runtime_entry_row(rows, unit, "{row.source()}\n"), None)
-    other: jet_driver_core_source_unit(row.module_name, "Core/Text/Runtime/other.jet", 0, row.source())
-    assert_eq(jet_driver_runtime_entry_row(rows, other, row.source()), None)
+    rows: [shared4.CoreSource]{jet_driver_runtime_test_row("core.text.runtime.assets", "Core/Text/Runtime/assets.jet", true)}
+    unit: core_units.core_source_unit(row.module_name, row.path, 0, row.source())
+    assert_eq(shared4.runtime_entry_row(rows, unit, row.source()), Val(0))
+    assert_eq(shared4.runtime_entry_row(rows, unit, "{row.source()}\n"), None)
+    other: core_units.core_source_unit(row.module_name, "Core/Text/Runtime/other.jet", 0, row.source())
+    assert_eq(shared4.runtime_entry_row(rows, other, row.source()), None)
     public_row: jet_driver_runtime_test_row(row.module_name, row.path, false)
-    assert_eq(jet_driver_runtime_entry_row([JetDriverCoreSource]{public_row}, unit, row.source()), None)
+    assert_eq(shared4.runtime_entry_row([shared4.CoreSource]{public_row}, unit, row.source()), None)
 }
 
 // The area's own source keeps its runtime namespace private with the
@@ -110,44 +105,44 @@ jet_driver_runtime_test_row: fn(module_name: String, path: String, runtime: Bool
 // rule reads the owner as the loader lexes Core rather than as a user file.
 #Test("an already loaded runtime unit stays private to Core importers") {
     row: jet_driver_runtime_test_row("core.text.runtime.assets", "Core/Text/Runtime/assets.jet", true)
-    owner: JetDriverCoreSource{module_name: "core.text", alias: "core_text", path: "Core/Text/Text.jet", owner: "", owned_members: [String]{}, runtime: false, text: jet_driver_core_text("use collation: __core_text_collation_table\n\npriv(package) runtime: module\n")}
-    rows: [JetDriverCoreSource]{jet_driver_runtime_test_row("core.text.runtime.assets", "Core/Text/Runtime/assets.jet", true), owner}
-    ^units: [JetDriverSourceUnit]{jet_driver_core_source_unit(row.module_name, row.path, 0, row.source())}
+    owner: shared4.CoreSource{module_name: "core.text", alias: "core_text", path: "Core/Text/Text.jet", owner: "", owned_members: [String]{}, runtime: false, text: shared4.core_text("use collation: __core_text_collation_table\n\npriv(package) runtime: module\n")}
+    rows: [shared4.CoreSource]{jet_driver_runtime_test_row("core.text.runtime.assets", "Core/Text/Runtime/assets.jet", true), owner}
+    ^units: [shared4.SourceUnit]{core_units.core_source_unit(row.module_name, row.path, 0, row.source())}
     ^queued: [Bool]{true}
     ^pending: [Int]{}
-    ^generated: [SourceFile]{}
-    ^diagnostics: [Diagnostic]{}
-    denied: jet_driver_core_unit(^units, ^queued, ^pending, ^generated, rows, row.module_name, false, "", -1, Span{start: 0, end: 1}, ^diagnostics)
+    ^generated: [source_file.SourceFile]{}
+    ^diagnostics: [foundation.Diagnostic]{}
+    denied: shared4.core_unit(^units, ^queued, ^pending, ^generated, rows, row.module_name, false, "", -1, foundation.Span{start: 0, end: 1}, ^diagnostics)
     assert_eq(denied, None)
     assert_eq(diagnostics.len(), 1)
     assert_eq(diagnostics[0].code, "E0609")
     assert_eq(diagnostics[0].what, "`runtime` is private in module `core.text`")
-    ^allowed_diagnostics: [Diagnostic]{}
-    allowed: jet_driver_core_unit(^units, ^queued, ^pending, ^generated, rows, row.module_name, true, "", -1, Span{start: 0, end: 1}, ^allowed_diagnostics)
+    ^allowed_diagnostics: [foundation.Diagnostic]{}
+    allowed: shared4.core_unit(^units, ^queued, ^pending, ^generated, rows, row.module_name, true, "", -1, foundation.Span{start: 0, end: 1}, ^allowed_diagnostics)
     assert_eq(allowed, Val(0))
     assert_eq(allowed_diagnostics.len(), 0)
-    public_owner: JetDriverCoreSource{module_name: "core.text", alias: "core_text", path: "Core/Text/Text.jet", owner: "", owned_members: [String]{}, runtime: false, text: jet_driver_core_text("runtime: module\n")}
-    ^public_diagnostics: [Diagnostic]{}
-    opened: jet_driver_core_unit(^units, ^queued, ^pending, ^generated, [JetDriverCoreSource]{jet_driver_runtime_test_row("core.text.runtime.assets", "Core/Text/Runtime/assets.jet", true), public_owner}, row.module_name, false, "", -1, Span{start: 0, end: 1}, ^public_diagnostics)
+    public_owner: shared4.CoreSource{module_name: "core.text", alias: "core_text", path: "Core/Text/Text.jet", owner: "", owned_members: [String]{}, runtime: false, text: shared4.core_text("runtime: module\n")}
+    ^public_diagnostics: [foundation.Diagnostic]{}
+    opened: shared4.core_unit(^units, ^queued, ^pending, ^generated, [shared4.CoreSource]{jet_driver_runtime_test_row("core.text.runtime.assets", "Core/Text/Runtime/assets.jet", true), public_owner}, row.module_name, false, "", -1, foundation.Span{start: 0, end: 1}, ^public_diagnostics)
     assert_eq(opened, Val(0))
     assert_eq(public_diagnostics.len(), 0)
 }
 
 #Test("jet_builtins loads for Core importers and refuses every other program") {
     row: jet_driver_runtime_test_row("jet_builtins", "Core/Builtins/Builtins.jet", false)
-    rows: [JetDriverCoreSource]{jet_driver_runtime_test_row("jet_builtins", "Core/Builtins/Builtins.jet", false)}
-    ^units: [JetDriverSourceUnit]{}
+    rows: [shared4.CoreSource]{jet_driver_runtime_test_row("jet_builtins", "Core/Builtins/Builtins.jet", false)}
+    ^units: [shared4.SourceUnit]{}
     ^queued: [Bool]{}
     ^pending: [Int]{}
-    ^generated: [SourceFile]{}
-    ^diagnostics: [Diagnostic]{}
-    denied: jet_driver_core_unit(^units, ^queued, ^pending, ^generated, rows, row.module_name, false, "", -1, Span{start: 0, end: 1}, ^diagnostics)
+    ^generated: [source_file.SourceFile]{}
+    ^diagnostics: [foundation.Diagnostic]{}
+    denied: shared4.core_unit(^units, ^queued, ^pending, ^generated, rows, row.module_name, false, "", -1, foundation.Span{start: 0, end: 1}, ^diagnostics)
     assert_eq(denied, None)
     assert_eq(units.len(), 0)
     assert_eq(diagnostics.len(), 1)
     assert_eq(diagnostics[0].code, "E1013")
-    ^allowed_diagnostics: [Diagnostic]{}
-    allowed: jet_driver_core_unit(^units, ^queued, ^pending, ^generated, rows, row.module_name, true, "", -1, Span{start: 0, end: 1}, ^allowed_diagnostics)
+    ^allowed_diagnostics: [foundation.Diagnostic]{}
+    allowed: shared4.core_unit(^units, ^queued, ^pending, ^generated, rows, row.module_name, true, "", -1, foundation.Span{start: 0, end: 1}, ^allowed_diagnostics)
     assert_eq(allowed, Val(0))
     assert_eq(allowed_diagnostics.len(), 0)
 }

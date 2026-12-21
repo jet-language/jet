@@ -5,9 +5,10 @@
 // Run from the repository root.
 use {
     teaching_files: core.files
-    jet_foundation.[diagnostic_registry_row, diagnostic_registry_rows]
-    jet_parser.[jet_format_source]
+    foundation: jet_foundation.common
+    parser: jet_parser.shared
 }
+use diagnostics_mod: jet_foundation.diagnostics
 
 #Test("each parse diagnostic fmt repairs has its rewrite sentence in the spec") {
     // Each row: {code, registry meaning, Diagnostics.jet fix clause, spec.md clause (when cited by code or form)}.
@@ -45,7 +46,7 @@ use {
     }
     spec: teaching_files.read("Docs/Spec/spec.md") !! panic("read Docs/Spec/spec.md: {err:Debug}")
     diagnostics: teaching_files.read("Compiler/Prelude/Diagnostics.jet") !! panic("read Compiler/Prelude/Diagnostics.jet: {err:Debug}")
-    loop row in diagnostic_registry_rows() {
+    loop row in diagnostics_mod.diagnostic_registry_rows() {
         if !row.fmt_applies_fix { skip }
         assert(row.has_stage("parse"), "{row.code} states `fmt_applies_fix` outside the parse stage")
         ^quoted: false
@@ -62,14 +63,14 @@ use {
         assert(quoted, "{row.code} states `fmt_applies_fix` with no ratified entry here")
     }
     loop entry in repairs {
-        row: diagnostic_registry_row(entry[0]) ?? panic("{entry[0]} is no registry row")
+        row: foundation.diagnostic_registry_row(entry[0]) ?? panic("{entry[0]} is no registry row")
         assert(row.fmt_applies_fix, "{entry[0]} has an entry here, but its row does not state `fmt_applies_fix`")
     }
     // Live formatter verification for the precedence-parentheses (E0082) and spaced States (E3631) rewrites.
-    e0082: jet_format_source("run: fn() {{\n    x: a && b || c\n}}\n", false)
+    e0082: parser.jet_format_source("run: fn() {{\n    x: a && b || c\n}}\n", false)
     assert(e0082.ok)
     assert_eq(e0082.text, "run: fn() {{ x: (a && b) || c }}\n")
-    e3631: jet_format_source("Order: struct {{\n    States {{\n        Draft -> Confirmed\n    }}\n}}\n", false)
+    e3631: parser.jet_format_source("Order: struct {{\n    States {{\n        Draft -> Confirmed\n    }}\n}}\n", false)
     assert(e3631.ok)
     assert(e3631.text.contains("States{{"))
 }
@@ -81,9 +82,9 @@ use {
     assert(spec.contains("markers use PascalCase and parenthesized arguments when needed."))
     assert(items.contains("diagnostic_from_registry(\"E0999\", Val(parens)"))
     assert(items.contains("\"a marker writes parentheses exactly when it passes arguments\""))
-    row: diagnostic_registry_row("E0999") ?? panic("E0999 is no registry row")
+    row: foundation.diagnostic_registry_row("E0999") ?? panic("E0999 is no registry row")
     assert(row.fmt_applies_fix)
-    assert_eq(jet_format_source("#Inline()\nf: fn() {{}}\n", false).text, "#Inline f: fn() {{}}\n")
+    assert_eq(parser.jet_format_source("#Inline()\nf: fn() {{}}\n", false).text, "#Inline f: fn() {{}}\n")
 }
 
 // A parse error with no ratified fmt fix leaves the source as written: a
@@ -101,7 +102,7 @@ use {
         "sq: fn(n: Int) -> n * n\n",
     }
     loop source in refused {
-        formatted: jet_format_source(source, false)
+        formatted: parser.jet_format_source(source, false)
         assert(!formatted.ok, "fmt rewrote {source}")
         assert(formatted.diagnostics.len() > 0)
     }
@@ -110,7 +111,7 @@ use {
 // A result type touching the body's `{` ends at it, so a format keeps the
 // result and writes the space.
 #Test("a format keeps a result type that touches the body brace") {
-    formatted: jet_format_source("sq: fn(n: Int) -> Int{{n * n}}\n", false)
+    formatted: parser.jet_format_source("sq: fn(n: Int) -> Int{{n * n}}\n", false)
     assert(formatted.ok)
     assert_eq(formatted.text, "sq: fn(n: Int) -> Int {{ n * n }}\n")
 }

@@ -25,6 +25,31 @@ Customer: struct {
     #Codable(.Flatten) address: Address,
 }
 
+// The flattened allowlist and both structural codecs must agree on keys.
+WireState: enum {
+    #Rename(name: "ready_now") Ready,
+    #Rename(name: "queued", json: "waiting") Pending(Int),
+}
+
+#Rename(name: .Kebab)
+WireDetails: struct {
+    #Rename(name: "shared", env: "ENV_KEY") shared_value: Int,
+    #Rename(json: "explicit", name: "fallback") wire_value: Int,
+    current_state: WireState,
+}
+
+#Codable(unknown: .Deny)
+WireEnvelope: struct {
+    #Codable(.Flatten) details: WireDetails,
+}
+
+// An ordinary encode method blocks only that direction of auto-derivation.
+LocalCode: struct {
+    value: Int,
+
+    encode: fn(self) -> String { "code-{self.value}" }
+}
+
 // `published` locks the wire shape and still honors the other options.
 #Codable(unknown: .Deny, published) Account: struct {
     name: String,
@@ -91,6 +116,13 @@ run: fn() {
     attempt_customer("customer extra", "{{\"name\":\"Ada\",\"city\":\"Reno\",\"zip\":\"89501\",\"extra\":1}}")
     attempt_account("account", "{{\"name\":\"Bo\"}}")
     attempt_account("account extra", "{{\"name\":\"Bo\",\"extra\":1}}")
+
+    envelope: json.decode<WireEnvelope>("{{\"shared\":7,\"explicit\":9,\"current-state\":\"ready_now\"}}") !! panic("envelope: {err}")
+    print(json.to_string(envelope) !! panic("envelope"))
+    pending: json.decode<WireState>("{{\"waiting\":3}}") !! panic("pending: {err}")
+    print(json.to_string(pending) !! panic("pending"))
+    local_code: json.decode<LocalCode>("{{\"value\":5}}") !! panic("local code: {err}")
+    print(local_code.encode())
 
     circle: Shape.Circle{radius: 2}
     dot: Shape.Dot

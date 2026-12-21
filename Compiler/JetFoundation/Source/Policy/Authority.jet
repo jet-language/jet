@@ -6,17 +6,19 @@
 // their owner lives in the PackageModel area (Authority/SandboxAuthority.jet);
 // this file stays compiler-free.
 
+use build_time
+
 // jet_foundation.Syntax.EFFECT_LEAF_EXEC_ARGS: reading the program's own
 // arguments, a leaf of `Exec`. The `Exec` root also covers spawning processes.
-AUTHORITY_EXEC_ARGS_LEAF: "Exec.Args"
+EXEC_ARGS_LEAF: "Exec.Args"
 
 // Ending the program's own process, a leaf of `Exec`.
-AUTHORITY_EXEC_EXIT_LEAF: "Exec.Exit"
+EXEC_EXIT_LEAF: "Exec.Exit"
 
 // Whether `right` is an `Exec` leaf that acts on the program's own process,
 // reading its arguments or ending it, rather than starting other programs.
-authority_own_process_leaf: fn(right: String) -> Bool {
-    right == AUTHORITY_EXEC_ARGS_LEAF || right == AUTHORITY_EXEC_EXIT_LEAF
+own_process_leaf: fn(right: String) -> Bool {
+    right == EXEC_ARGS_LEAF || right == EXEC_EXIT_LEAF
 }
 
 // The default grant every program holds: print, allocate, read arguments,
@@ -27,35 +29,31 @@ authority_own_process_leaf: fn(right: String) -> Bool {
 // designates (jet-cli Designate.jet, also inside a run whose reads are
 // confined) and the run's own temp folder (core.files temp_dir and
 // temp_file). A designation grants no writing, and a `deny` refuses both.
-AUTHORITY_DEFAULT_GRANT_EFFECTS: #run { [String]{"IO", "Mem.Alloc", AUTHORITY_EXEC_ARGS_LEAF, "State", "Context"} }
+DEFAULT_GRANT_EFFECTS: #run { [String]{"IO", "Mem.Alloc", EXEC_ARGS_LEAF, "State", "Context"} }
 
 // The deny-only stop root.
-AUTHORITY_PANIC_ROOT: "Panic"
-
-// The deny-only root of reaching `#Raw` code outside Core: a `#Raw` scrub,
-// a `-[Raw]>` function, or foreign code (`FFI` is a kind of `Raw`).
-AUTHORITY_RAW_ROOT: "Raw"
+PANIC_ROOT: "Panic"
 
 // The marker-role rungs (Core/Compiler/Meta.jet): each marker application
 // charges one to the package declaring the marker, held by default.
-AUTHORITY_META_ROLE_RUNGS: [String]{"Meta.Note", "Meta.Check", "Meta.Generate", "Meta.Wrap"}
+META_ROLE_RUNGS: [String]{"Meta.Note", "Meta.Check", "Meta.Generate", "Meta.Wrap"}
 
 // The bundle every function holds without naming it (Prelude/Effects.jet):
 // allocating and stopping with a panic.
-AUTHORITY_AMBIENT_BUNDLE: "Ambient"
+AMBIENT_BUNDLE: "Ambient"
 
 // The deny-only roots declared directly rather than derived from the
 // `Ambient` bundle: `Mem` (`Mem.Alloc`, `Mem.Rc`, `Mem.Stack`), `Panic`,
 // and `Raw`. Each root is verified against the canonical effect
 // vocabulary while the compiler builds.
-AUTHORITY_DENY_ONLY_ROOTS: #run authority_verified_deny_only_roots([String]{"Mem", AUTHORITY_PANIC_ROOT, AUTHORITY_RAW_ROOT})
+DENY_ONLY_ROOTS: #run verified_deny_only_roots([String]{"Mem", PANIC_ROOT, common.RAW_ROOT})
 
 // Verifies that each declared deny-only root exists in the canonical effect
 // vocabulary; a toolchain missing one stops the build.
-authority_verified_deny_only_roots: fn(roots: [String]) -> [String] {
+verified_deny_only_roots: fn(roots: [String]) -> [String] {
     loop root in roots {
-        if !EFFECT_VOCABULARY_ROOTS.contains(root) {
-            build_time_refused("{EFFECT_VOCABULARY_MACHINE_PATH} declares no deny-only root `{root}`")
+        if !common.ROOTS.contains(root) {
+            build_time.time_refused("{common.MACHINE_PATH} declares no deny-only root `{root}`")
         }
     }
     roots.copy()
@@ -63,55 +61,33 @@ authority_verified_deny_only_roots: fn(roots: [String]) -> [String] {
 
 // Project deny-only service rights from their declarations once, rather
 // than scanning the full vocabulary on every policy check.
-priv AUTHORITY_DENY_ONLY_SERVICES: #run { [loop row in EFFECT_VOCABULARY_ROWS if row.deny_only { "{row.name}" }] }
+priv AUTHORITY_DENY_ONLY_SERVICES: #run { [loop row in common.VOCABULARY_ROWS if row.deny_only { "{row.name}" }] }
 
 // A deny-only root covers its descendants. Service leaves and marker-role
 // rungs do not make their parent deny-only.
-authority_is_deny_only_entry: fn(right: String) -> Bool {
-    root: authority_root(right)
-    AUTHORITY_DENY_ONLY_ROOTS.contains(root) || AUTHORITY_DENY_ONLY_SERVICES.contains(right) || AUTHORITY_META_ROLE_RUNGS.contains(right)
+is_deny_only_entry: fn(right: String) -> Bool {
+    root: root2(right)
+    DENY_ONLY_ROOTS.contains(root) || AUTHORITY_DENY_ONLY_SERVICES.contains(right) || META_ROLE_RUNGS.contains(right)
 }
 
 // Whether `name` names a bundle whose members are all deny-only (`Ambient`),
 // so the bundle itself is deny-only without deriving any root's status from
 // the bundle's members.
-authority_bundle_is_deny_only: fn(name: String) -> Bool {
-    members: effect_vocabulary_bundle_members(name) ?? return false
+bundle_is_deny_only: fn(name: String) -> Bool {
+    members: common.bundle_members(name) ?? return false
     if members.len() == 0 { return false }
     loop member in members {
-        if !authority_is_deny_only_entry(member) { return false }
+        if !is_deny_only_entry(member) { return false }
     }
     true
 }
 
-// jet_foundation.Authority.is_deny_only: the declared deny-only roots
-// (`Mem`, `Panic`, `Raw`), deny-only service rights, the marker-role `Meta`
-// rungs, and any bundle whose members are all deny-only (`Ambient`) may be
-// refused but never have to be granted, so the application policy never asks
-// for them or writes them into `allow:`.
-authority_is_deny_only: fn(right: String) -> Bool {
-    authority_is_deny_only_entry(right) || authority_bundle_is_deny_only(right)
-}
-
-// The entries one written row, cap or policy entry stands for. A bundle
-// names its members: `!Ambient` denies each of them, and a positive bundle
-// names only the members a grant can hold, so positive `Ambient` adds
-// nothing, since every function may already allocate and panic. Any other
-// entry stands for itself.
-authority_expand_bundle: fn(entry: String) -> [String] {
-    denied: entry.starts_with("!")
-    name: if denied { entry.removeprefix("!") } else { entry.copy() }
-    members: effect_vocabulary_bundle_members(name) ?? return [String]{entry.copy()}
-    if denied { return [loop member in members { "!{member}" }] }
-    [loop member in members if !authority_is_deny_only(member) { member.copy() }]
-}
-
 // The roots an application may grant: every root Prelude/Effects.jet declares
 // but the deny-only ones, in vocabulary order.
-authority_grantable_roots: fn() -> [String] {
+grantable_roots: fn() -> [String] {
     ^roots: [String]{}
-    loop root in EFFECT_VOCABULARY_ROOTS {
-        if !authority_is_deny_only(root) { roots.push(root) }
+    loop root in common.ROOTS {
+        if !common.is_deny_only(root) { roots.push(root) }
     }
     roots
 }
@@ -119,7 +95,7 @@ authority_grantable_roots: fn() -> [String] {
 // One grant the native process boundary can enforce: the runtime's name for
 // it, its spelling, whether `Authority.workspace()` holds it, and whether the
 // root also enforces one program, `Exec("/usr/bin/git")`.
-AuthorityProcessGrant: struct {
+ProcessGrant: struct {
     name: String,
     right: String,
     workspace: Bool,
@@ -130,24 +106,24 @@ AuthorityProcessGrant: struct {
 // spawn. Tools/Agent/RuntimeGenerators.jet generates the runtime's grant
 // check, its program scope and the workspace rights from these rows, one row
 // per line.
-AUTHORITY_PROCESS_GRANTS: [AuthorityProcessGrant]{
-    AuthorityProcessGrant{name: "workspace_read", right: "FS.Read(\"repo\")", workspace: true, program: false},
-    AuthorityProcessGrant{name: "workspace_write", right: "FS(\".jet/build\")", workspace: true, program: false},
-    AuthorityProcessGrant{name: "net", right: "Net", workspace: false, program: false},
-    AuthorityProcessGrant{name: "exec", right: "Exec", workspace: false, program: true},
-    AuthorityProcessGrant{name: "io", right: "IO", workspace: false, program: false},
-    AuthorityProcessGrant{name: "time_wait", right: "Time.Wait", workspace: false, program: false},
+PROCESS_GRANTS: [ProcessGrant]{
+    ProcessGrant{name: "workspace_read", right: "FS.Read(\"repo\")", workspace: true, program: false},
+    ProcessGrant{name: "workspace_write", right: "FS(\".jet/build\")", workspace: true, program: false},
+    ProcessGrant{name: "net", right: "Net", workspace: false, program: false},
+    ProcessGrant{name: "exec", right: "Exec", workspace: false, program: true},
+    ProcessGrant{name: "io", right: "IO", workspace: false, program: false},
+    ProcessGrant{name: "time_wait", right: "Time.Wait", workspace: false, program: false},
 }
 
 // The one verdict every checkpoint answers.
-AuthorityVerdict: enum {
+Verdict: enum {
     Allowed,
     Denied,
     Missing,
 }
 
 // A rights set: sorted with duplicates removed.
-authority_holds: fn(rights: [String]) -> [String] {
+holds2: fn(rights: [String]) -> [String] {
     ^sorted: rights
     sorted.sort()
     ^out: [String]{}
@@ -160,14 +136,14 @@ authority_holds: fn(rights: [String]) -> [String] {
 
 // Root segment of a dotted right (`FS.Read` -> `FS`), with any scope
 // argument set aside (`Net("api.example.com")` -> `Net`).
-authority_root: fn(right: String) -> String {
-    parts: effect_scope_base(right).split(".").to_list()
+root2: fn(right: String) -> String {
+    parts: common.scope_base(right).split(".").to_list()
     if parts.len() == 0 { return right.copy() }
     parts[0].copy()
 }
 
 // ASCII-only lowercase, for the case-insensitive root table.
-authority_ascii_lower: fn(value: String) -> String {
+ascii_lower: fn(value: String) -> String {
     ^out: [U8]{}
     loop byte in value.bytes() {
         code: Int{byte}
@@ -179,22 +155,22 @@ authority_ascii_lower: fn(value: String) -> String {
 // Resolve one root, without regard to ASCII case, against the roots
 // Prelude/Effects.jet declares. Dotted input is accepted only for its root;
 // leaf declaration remains sema's job.
-authority_parse_root: fn(right: String) -> String? {
-    folded: authority_ascii_lower(authority_root(right))
-    loop known in EFFECT_VOCABULARY_ROOTS {
-        if authority_ascii_lower(known) == folded { return Val(known) }
+parse_root: fn(right: String) -> String? {
+    folded: ascii_lower(root2(right))
+    loop known in common.ROOTS {
+        if ascii_lower(known) == folded { return Val(known) }
     }
     None
 }
 
 // Preserve a right's leaf spelling and scope argument while normalizing its
 // canonical root.
-authority_parse_right: fn(right: String) -> String? {
+parse_right: fn(right: String) -> String? {
     // #4303: Main-approved host-emitter binding workaround; bind `trimmed:` once the emitter is fixed.
     trimmed: right.trim()
-    split: effect_scope_split(trimmed.copy())
-    root: authority_parse_root(split.base) ?? return None
-    if root == AUTHORITY_PANIC_ROOT && trimmed.copy() != AUTHORITY_PANIC_ROOT { return None }
+    split: common.scope_split(trimmed.copy())
+    root: parse_root(split.base) ?? return None
+    if root == PANIC_ROOT && trimmed.copy() != PANIC_ROOT { return None }
     ^canonical: root.copy()
     raw: split.base.bytes()
     loop index in 0..<raw.len() {
@@ -204,7 +180,7 @@ authority_parse_right: fn(right: String) -> String? {
             break
         }
     }
-    if split.scope == .Val(scope) { return Val(effect_scope_name(canonical, scope)) }
+    if split.scope == .Val(scope) { return Val(common.name2(canonical, scope)) }
     Val(canonical)
 }
 
@@ -213,29 +189,17 @@ authority_parse_right: fn(right: String) -> String? {
 // `/data/a.txt` but not `/database`. This is the runtime's one rule on the
 // text as written, so `fs.Replace` or ` FS.Replace` is no spelling of `FS.Replace`
 // here either; the manifest and command-line readers canonicalize a row.
-authority_covers: fn(bound: String, right: String) -> Bool {
-    if effect_scope_covers(bound, right) { return true }
-    if authority_package_ffi_as_root(right) == .Val(ffi_right) {
-        return effect_scope_covers(bound, ffi_right)
+covers: fn(bound: String, right: String) -> Bool {
+    if common.scope_covers(bound, right) { return true }
+    if common.package_ffi_as_root(right) == .Val(ffi_right) {
+        return common.scope_covers(bound, ffi_right)
     }
     false
 }
 
-authority_covers_any: fn(bounds: [String], right: String) -> Bool {
+covers_any: fn(bounds: [String], right: String) -> Bool {
     loop bound in bounds {
-        if authority_covers(bound, right) { return true }
-    }
-    false
-}
-
-// Whether a denial in `denied` refuses `right`: the covers rule, and a root's
-// `parent:` too (EffectScope.jet effect_denial_covers), so `deny: [Raw]`
-// refuses `FFI` and package FFI kinds (`python.FFI`, `python.FFI("ops")`).
-authority_denies_any: fn(denied: [String], right: String) -> Bool {
-    ffi_right: authority_package_ffi_as_root(right)
-    loop bound in denied {
-        if effect_denial_covers(bound, right) { return true }
-        if ffi_right == .Val(root_right) && effect_denial_covers(bound, root_right) { return true }
+        if covers(bound, right) { return true }
     }
     false
 }
@@ -244,7 +208,7 @@ authority_denies_any: fn(denied: [String], right: String) -> Bool {
 // line, or one invocation's `--allow` and `--deny` rows. An allow lifts a
 // denial only inside its own record, so an outer policy's `Raw` denial
 // still reaches a foreign call another record allows.
-AuthorityRecord: struct {
+Record3: struct {
     allow: [String],
     deny: [String],
 }
@@ -253,41 +217,41 @@ AuthorityRecord: struct {
 // through FFI's `parent:` (`deny: [Raw]`) is lifted by the same record's
 // own FFI allow; a denial naming the call itself (`deny: [FFI]`,
 // `deny: [FFI("lib")]`, `deny: [python.FFI]`) always stands.
-authority_record_denies: fn(record: AuthorityRecord, right: String) -> Bool {
-    if !authority_denies_any(record.deny, right) { return false }
-    !authority_ffi_regranted(record.allow, record.deny, right)
+record_denies: fn(record: Record3, right: String) -> Bool {
+    if !common.denies_any(record.deny, right) { return false }
+    !ffi_regranted(record.allow, record.deny, right)
 }
 
 // The verdict on `right`: Denied when any record denies it, else Allowed
 // when `held` covers it, else Missing. Deny wins across records.
-authority_verdict: fn(records: [AuthorityRecord], held: [String], right: String) -> AuthorityVerdict {
+verdict: fn(records: [Record3], held: [String], right: String) -> Verdict {
     loop record in records {
-        if authority_record_denies(record, right) { return AuthorityVerdict.Denied }
+        if record_denies(record, right) { return Verdict.Denied }
     }
-    if authority_covers_any(held, right) { return AuthorityVerdict.Allowed }
-    AuthorityVerdict.Missing
+    if covers_any(held, right) { return Verdict.Allowed }
+    Verdict.Missing
 }
 
 // Whether a denied foreign call is granted back inside one record: the
 // record's `allow` covers the call, and no `deny` entry covers the call by
 // the scope law alone (only through FFI's `parent:`). A positive `Raw`
 // entry still holds no `FFI`.
-authority_ffi_regranted: fn(held: [String], denied: [String], right: String) -> Bool {
-    ffi_right: authority_package_ffi_as_root(right)
-    if effect_scope_base(right.trim()) != "FFI" && ffi_right == None { return false }
+ffi_regranted: fn(held: [String], denied: [String], right: String) -> Bool {
+    ffi_right: common.package_ffi_as_root(right)
+    if common.scope_base(right.trim()) != "FFI" && ffi_right == None { return false }
     loop bound in denied {
-        if effect_scope_covers(bound, right) { return false }
-        if ffi_right == .Val(root_right) && effect_scope_covers(bound, root_right) { return false }
+        if common.scope_covers(bound, right) { return false }
+        if ffi_right == .Val(root_right) && common.scope_covers(bound, root_right) { return false }
     }
-    authority_covers_any(held, right)
+    covers_any(held, right)
 }
 
 // Whether `right` is an expert effect: its own vocabulary row, or a row
 // above it, says `expert` (`Meta.Code.Raw` under `Meta.Code`). No package
 // holds an expert effect until the main package names it.
-authority_expert: fn(right: String) -> Bool {
-    canonical: effect_scope_base(authority_parse_right(right) ?? right.trim())
-    loop row in EFFECT_VOCABULARY_ROWS {
+expert2: fn(right: String) -> Bool {
+    canonical: common.scope_base(parse_right(right) ?? right.trim())
+    loop row in common.VOCABULARY_ROWS {
         if row.expert && (row.name == canonical || canonical.starts_with("{row.name}.")) {
             return true
         }
@@ -299,9 +263,9 @@ authority_expert: fn(right: String) -> Bool {
 // only holds expert effects (authority_expert_answer), so an `allow` row or
 // a grant line of nothing else sets no ceiling, and every other effect stays
 // held unless denied.
-authority_expert_only: fn(rights: [String]) -> Bool {
+expert_only: fn(rights: [String]) -> Bool {
     loop right in rights {
-        if !authority_expert(right) { return false }
+        if !expert2(right) { return false }
     }
     rights.len() > 0
 }
@@ -312,24 +276,24 @@ authority_expert_only: fn(rights: [String]) -> Bool {
 // row that binds the package covers it, and deny wins. An entry holds an
 // expert effect only when the entry is itself expert: `allow: [Meta]` holds
 // none of `Meta.Code`'s leaves, while `allow: [Meta.Code]` holds all three.
-authority_expert_answer: fn(held: [String], denied: Bool, right: String) -> AuthorityVerdict {
-    if denied { return AuthorityVerdict.Denied }
+expert_answer: fn(held: [String], denied: Bool, right: String) -> Verdict {
+    if denied { return Verdict.Denied }
     loop bound in held {
-        if authority_expert(bound) && authority_covers(bound, right) {
-            return AuthorityVerdict.Allowed
+        if expert2(bound) && covers(bound, right) {
+            return Verdict.Allowed
         }
     }
-    AuthorityVerdict.Missing
+    Verdict.Missing
 }
 
 // The expert effects a named entry that is not itself expert leaves out:
 // each topmost expert row under it (`Meta.Code` and `Meta.Host` under
 // `Meta`); none for an expert entry.
-authority_expert_left_out: fn(bound: String) -> [String] {
-    if authority_expert(bound) { return [String]{} }
-    canonical: effect_scope_base(authority_parse_right(bound) ?? bound.trim())
+expert_left_out: fn(bound: String) -> [String] {
+    if expert2(bound) { return [String]{} }
+    canonical: common.scope_base(parse_right(bound) ?? bound.trim())
     ^out: [String]{}
-    loop row in EFFECT_VOCABULARY_ROWS {
+    loop row in common.VOCABULARY_ROWS {
         if !row.expert || !row.name.starts_with("{canonical}.") { skip }
         ^topmost: true
         loop above in out {
@@ -341,17 +305,17 @@ authority_expert_left_out: fn(bound: String) -> [String] {
 }
 
 // Rights in `used` not covered by any held right.
-authority_uncovered: fn(used: [String], held: [String]) -> [String] {
+uncovered2: fn(used: [String], held: [String]) -> [String] {
     ^out: [String]{}
     loop right in used {
-        if !authority_covers_any(held, right) { out.push(right.copy()) }
+        if !covers_any(held, right) { out.push(right.copy()) }
     }
-    authority_holds(out)
+    holds2(out)
 }
 
 // A requested scope that would widen its parent authority.
 #Error
-AuthorityTightenError: struct {
+TightenError: struct {
     uncovered: [String],
 
     message: fn(self) -> String {
@@ -369,15 +333,15 @@ CanonicalAuthority: struct {
     // checks still fail closed because no known hold covers them.
     from_rights: fn(rights: [String]) -> CanonicalAuthority {
         ^holds: [String]{}
-        loop right in rights { holds.push(authority_parse_right(right) ?? right.copy()) }
-        CanonicalAuthority{holds: authority_holds(holds)}
+        loop right in rights { holds.push(parse_right(right) ?? right.copy()) }
+        CanonicalAuthority{holds: holds2(holds)}
     }
 
     from_holds: fn(holds: [String]) -> CanonicalAuthority {
-        CanonicalAuthority{holds: authority_holds(holds)}
+        CanonicalAuthority{holds: holds2(holds)}
     }
 
-    allows: fn(self, right: String) -> Bool { authority_covers_any(self.holds, right) }
+    allows: fn(self, right: String) -> Bool { covers_any(self.holds, right) }
 
     // True when this authority can satisfy a host operation declaring
     // `right`; a scoped hold (`FS.Read("/data")`) also satisfies the bare
@@ -385,15 +349,15 @@ CanonicalAuthority: struct {
     allows_operation: fn(self, right: String) -> Bool {
         if self.allows(right) { return true }
         loop held in self.holds {
-            if authority_covers(right, held) { return true }
+            if covers(right, held) { return true }
         }
         false
     }
 
     // A child authority, only when every requested right is covered here.
-    tighten: fn(self, requested: [String]) -> CanonicalAuthority AuthorityTightenError! {
-        uncovered: authority_uncovered(requested, self.holds)
-        if uncovered.len() > 0 { return Err(AuthorityTightenError{uncovered: uncovered}) }
+    tighten: fn(self, requested: [String]) -> CanonicalAuthority TightenError! {
+        uncovered: uncovered2(requested, self.holds)
+        if uncovered.len() > 0 { return Err(TightenError{uncovered: uncovered}) }
         Ok(CanonicalAuthority.from_holds(requested))
     }
 }
@@ -402,29 +366,29 @@ CanonicalAuthority: struct {
 // (jet_foundation.Authority.effect_action). Read from the canonical effect
 // sources (Compiler/Prelude/Effects.jet, Core/Effects/Providers.jet) via
 // EffectVocabulary; unlisted leaves fall back to their root's words.
-authority_effect_action: fn(right: String) -> String {
-    canonical: authority_parse_right(right) ?? right.copy()
-    exact: effect_vocabulary_action(canonical)
+effect_action: fn(right: String) -> String {
+    canonical: parse_right(right) ?? right.copy()
+    exact: common.vocabulary_action(canonical)
     if exact != "" { return exact }
-    root: effect_vocabulary_action(authority_root(canonical))
+    root: common.vocabulary_action(root2(canonical))
     if root != "" { return root }
     "uses an undeclared authority"
 }
 
 // The canonical spellings of `names`, dropping unknown ones; a package
 // effect root (authority_package_effect) keeps its written spelling.
-authority_parse_rights: fn(names: [String]) -> [String] {
+parse_rights: fn(names: [String]) -> [String] {
     ^out: [String]{}
     loop name in names {
-        if authority_package_effect(name) {
-            scoped: effect_scope_split(name)
-            out.push(if scoped.scope == .Val(scope) { effect_scope_name(scoped.base, scope) } else { scoped.base.move() })
+        if package_effect(name) {
+            scoped: common.scope_split(name)
+            out.push(if scoped.scope == .Val(scope) { common.name2(scoped.base, scope) } else { scoped.base.move() })
             skip
         }
-        parsed: authority_parse_right(name) ?? skip
+        parsed: parse_right(name) ?? skip
         out.push(parsed)
     }
-    authority_holds(out)
+    holds2(out)
 }
 
 // Whether `right` names a package effect root as a manifest writes one
@@ -432,33 +396,22 @@ authority_parse_rights: fn(names: [String]) -> [String] {
 // a dependency's manifest name, then the PascalCase name of an effect that
 // dependency declares, with a quoted library scope allowed on `.FFI`. A first
 // segment that names a vocabulary root (`net.Connect`) keeps naming that root.
-authority_package_effect: fn(right: String) -> Bool {
-    scoped: effect_scope_split(right)
+package_effect: fn(right: String) -> Bool {
+    scoped: common.scope_split(right)
     split: scoped.base.cut_last(".") ?? return false
-    if split.before.contains(".") || authority_parse_root(split.before) != None { return false }
-    if !(authority_identifier_from(split.before, 97, 122) && authority_identifier_from(split.after, 65, 90)) {
+    if split.before.contains(".") || parse_root(split.before) != None { return false }
+    if !(identifier_from(split.before, 97, 122) && identifier_from(split.after, 65, 90)) {
         return false
     }
     if scoped.scope == .Val(scope) {
-        return split.after == "FFI" && effect_scope_argument_valid(scope)
+        return split.after == "FFI" && common.argument_valid(scope)
     }
     true
 }
 
-// When `right` is a package FFI kind (`python.FFI` or `python.FFI("ops")`),
-// returns the corresponding Prelude `FFI` spelling (`FFI` or `FFI("ops")`).
-authority_package_ffi_as_root: fn(right: String) -> String? {
-    if !authority_package_effect(right) { return None }
-    scoped: effect_scope_split(right)
-    split: scoped.base.cut_last(".") ?? return None
-    if split.after != "FFI" { return None }
-    if scoped.scope == .Val(scope) { return Val(effect_scope_name("FFI", scope)) }
-    Val("FFI")
-}
-
 // Whether `text` is an ASCII identifier whose first byte lies in
 // `first_low...first_high` (`a`-`z` is 97...122, `A`-`Z` 65...90).
-authority_identifier_from: fn(text: String, first_low: Int, first_high: Int) -> Bool {
+identifier_from: fn(text: String, first_low: Int, first_high: Int) -> Bool {
     raw: text.bytes()
     if raw.len() == 0 { return false }
     loop index in 0..<raw.len() {
@@ -468,4 +421,55 @@ authority_identifier_from: fn(text: String, first_low: Int, first_high: Int) -> 
         if !letter && (byte < 48 || byte > 57) && byte != 95 { return false }
     }
     true
+}
+
+common: module {
+// The deny-only root of reaching `#Raw` code outside Core: a `#Raw` scrub,
+// a `-[Raw]>` function, or foreign code (`FFI` is a kind of `Raw`).
+RAW_ROOT: "Raw"
+
+// jet_foundation.Authority.is_deny_only: the declared deny-only roots
+// (`Mem`, `Panic`, `Raw`), deny-only service rights, the marker-role `Meta`
+// rungs, and any bundle whose members are all deny-only (`Ambient`) may be
+// refused but never have to be granted, so the application policy never asks
+// for them or writes them into `allow:`.
+is_deny_only: fn(right: String) -> Bool {
+    is_deny_only_entry(right) || bundle_is_deny_only(right)
+}
+
+// The entries one written row, cap or policy entry stands for. A bundle
+// names its members: `!Ambient` denies each of them, and a positive bundle
+// names only the members a grant can hold, so positive `Ambient` adds
+// nothing, since every function may already allocate and panic. Any other
+// entry stands for itself.
+expand_bundle: fn(entry: String) -> [String] {
+    denied: entry.starts_with("!")
+    name: if denied { entry.removeprefix("!") } else { entry.copy() }
+    members: bundle_members(name) ?? return [String]{entry.copy()}
+    if denied { return [loop member in members { "!{member}" }] }
+    [loop member in members if !is_deny_only(member) { member.copy() }]
+}
+
+// Whether a denial in `denied` refuses `right`: the covers rule, and a root's
+// `parent:` too (EffectScope.jet effect_denial_covers), so `deny: [Raw]`
+// refuses `FFI` and package FFI kinds (`python.FFI`, `python.FFI("ops")`).
+denies_any: fn(denied: [String], right: String) -> Bool {
+    ffi_right: package_ffi_as_root(right)
+    loop bound in denied {
+        if effect_denial_covers(bound, right) { return true }
+        if ffi_right == .Val(root_right) && effect_denial_covers(bound, root_right) { return true }
+    }
+    false
+}
+
+// When `right` is a package FFI kind (`python.FFI` or `python.FFI("ops")`),
+// returns the corresponding Prelude `FFI` spelling (`FFI` or `FFI("ops")`).
+package_ffi_as_root: fn(right: String) -> String? {
+    if !package_effect(right) { return None }
+    scoped: scope_split(right)
+    split: scoped.base.cut_last(".") ?? return None
+    if split.after != "FFI" { return None }
+    if scoped.scope == .Val(scope) { return Val(name2("FFI", scope)) }
+    Val("FFI")
+}
 }

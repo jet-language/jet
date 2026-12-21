@@ -2,7 +2,19 @@
 // jetpack::CLI::package_hangar_vendor export, import,
 // dump, restore, copy, sign, and repair. Every mutating verb is
 // plan-before-apply and every byte is content verified by the Store.
-use term: core.term
+use {
+    term: core.term
+    exit_codes: jet_foundation.exit_codes
+    hangar_roots: jet_pkg_model.hangar_roots
+    terminal: jetpack_foundation.terminal
+    flags: "../Dispatch/Flags.jet"
+    status_errors: "../Output/StatusErrors.jet"
+    archive_streaming: "../../../Store/Source/Archive/ArchiveStreaming.jet"
+    archive_transfer: "../../../Store/Source/Archive/ArchiveTransfer.jet"
+    hangar_archive_format: "../../../Store/Source/Archive/HangarArchiveFormat.jet"
+    store_error: "../../../Store/Source/Hangar/StoreError.jet"
+    seal_record: "../../../Store/Source/Seal/SealRecord.jet"
+}
 
 // An archive operation; `Verify` shares the archive result and error
 // rendering but is dispatched as its own Hangar verb.
@@ -44,33 +56,33 @@ HangarArchiveAction: enum {
     }
 }
 
-cli_hangar_archive: fn(verification: StoreVerification, theme: Theme, parsed: CLIParsed, action: HangarArchiveAction) -[IO, FS, Env, Time, Time.Wait, Rand, Context.Read, State]> Int {
-    roots: pkg_resolve_roots()
-    targets: cli_positional_values_after(parsed, action.label())
+cli_hangar_archive: fn(verification: seal_record.StoreVerification, theme: terminal.Theme, parsed: flags.CLIParsed, action: HangarArchiveAction) -[IO, FS, Env, Time, Time.Wait, Rand, Context.Read, State]> Int {
+    roots: hangar_roots.pkg_resolve_roots()
+    targets: flags.cli_positional_values_after(parsed, action.label())
     target: if targets.len() == 0 { String?{None} } else { Val(targets[0].copy()) }
     key: parsed.flags.archive_key
     if action == {
         .Export -> {
             entry: target ?? return cli_hangar_archive_usage(theme, parsed, "`hangar export` needs an entry id, reference, or output digest", "jetpack hangar export <entry> --to <archive.hangar> --yes")
             destination: parsed.flags.archive_to ?? return cli_hangar_archive_usage(theme, parsed, "`hangar export` needs `--to <archive.hangar>`", "write one signed archive, then import it on the target Hangar")
-            if !(cli_hangar_confirm_apply(theme, parsed, action.label()) !! return cli_status_encoding_error(err)) {
-                return EXIT_OK
+            if !(status_errors.cli_hangar_confirm_apply(theme, parsed, action.label()) !! return status_errors.cli_status_encoding_error(err)) {
+                return exit_codes.EXIT_OK
             }
-            report: store_export_archive_to_file(verification, roots, entry, !parsed.flags.archive_no_deps, destination, key, parsed.flags.archive_unsigned) !! return cli_hangar_archive_error(theme, parsed, action, err)
+            report: archive_streaming.store_export_archive_to_file(verification, roots, entry, !parsed.flags.archive_no_deps, destination, key, parsed.flags.archive_unsigned) !! return cli_hangar_archive_error(theme, parsed, action, err)
             cli_hangar_archive_done(theme, parsed, action, report)
         }
         .Import -> {
             source: target ?? return cli_hangar_archive_usage(theme, parsed, "`hangar import` needs an archive path", "jetpack hangar import <archive.hangar> --yes")
-            store_check_archive_input_file(source) !! return cli_hangar_archive_error(theme, parsed, action, err)
-            if !(cli_hangar_confirm_apply(theme, parsed, action.label()) !! return cli_status_encoding_error(err)) {
-                return EXIT_OK
+            archive_streaming.store_check_archive_input_file(source) !! return cli_hangar_archive_error(theme, parsed, action, err)
+            if !(status_errors.cli_hangar_confirm_apply(theme, parsed, action.label()) !! return status_errors.cli_status_encoding_error(err)) {
+                return exit_codes.EXIT_OK
             }
-            report: store_import_archive_file(verification, roots, source, key, parsed.flags.archive_allow_unsigned) !! return cli_hangar_archive_error(theme, parsed, action, err)
+            report: archive_streaming.store_import_archive_file(verification, roots, source, key, parsed.flags.archive_allow_unsigned) !! return cli_hangar_archive_error(theme, parsed, action, err)
             cli_hangar_archive_done(theme, parsed, action, report)
         }
         .Dump -> {
             if parsed.flags.json {
-                return cli_hangar_report_error(
+                return status_errors.cli_hangar_report_error(
                     theme,
                     parsed,
                     "E1340",
@@ -80,75 +92,75 @@ cli_hangar_archive: fn(verification: StoreVerification, theme: Theme, parsed: CL
                 )
             }
             entry: target ?? return cli_hangar_archive_usage(theme, parsed, "`hangar dump` needs an entry id or reference", "jetpack hangar dump <entry> > closure.hangar")
-            exported: store_export_archive(verification, roots, entry, !parsed.flags.archive_no_deps, key) !! return cli_hangar_archive_error(theme, parsed, action, err)
+            exported: archive_transfer.store_export_archive(verification, roots, entry, !parsed.flags.archive_no_deps, key) !! return cli_hangar_archive_error(theme, parsed, action, err)
             ^stdout_handle: term.stdout()
-            stdout_handle.write_bytes(exported.bytes) !! return cli_hangar_archive_error(theme, parsed, action, StoreError.IO(err))
-            EXIT_OK
+            stdout_handle.write_bytes(exported.bytes) !! return cli_hangar_archive_error(theme, parsed, action, store_error.StoreError.IO(err))
+            exit_codes.EXIT_OK
         }
         .Restore -> {
-            bytes: term.take_bytes(STORE_MAX_ARCHIVE_BYTES + 1) !! return cli_hangar_archive_error(theme, parsed, action, StoreError.Other("could not read archive from stdin: {err:Debug}"))
-            if bytes.len() > STORE_MAX_ARCHIVE_BYTES {
-                return cli_hangar_archive_error(theme, parsed, action, StoreError.InvalidInput("archive from stdin exceeds the 1 GiB Hangar limit"))
+            bytes: term.take_bytes(hangar_archive_format.STORE_MAX_ARCHIVE_BYTES + 1) !! return cli_hangar_archive_error(theme, parsed, action, store_error.StoreError.Other("could not read archive from stdin: {err:Debug}"))
+            if bytes.len() > hangar_archive_format.STORE_MAX_ARCHIVE_BYTES {
+                return cli_hangar_archive_error(theme, parsed, action, store_error.StoreError.InvalidInput("archive from stdin exceeds the 1 GiB Hangar limit"))
             }
-            if !(cli_hangar_confirm_apply(theme, parsed, action.label()) !! return cli_status_encoding_error(err)) {
-                return EXIT_OK
+            if !(status_errors.cli_hangar_confirm_apply(theme, parsed, action.label()) !! return status_errors.cli_status_encoding_error(err)) {
+                return exit_codes.EXIT_OK
             }
-            report: store_import_archive(verification, roots, bytes, key, parsed.flags.archive_allow_unsigned) !! return cli_hangar_archive_error(theme, parsed, action, err)
+            report: archive_transfer.store_import_archive(verification, roots, bytes, key, parsed.flags.archive_allow_unsigned) !! return cli_hangar_archive_error(theme, parsed, action, err)
             cli_hangar_archive_done(theme, parsed, action, report)
         }
         .Copy -> {
             entry: target ?? return cli_hangar_archive_usage(theme, parsed, "`hangar copy` needs an entry id or reference", "jetpack hangar copy <entry> --to <hangar-root> --yes")
             destination: parsed.flags.archive_to ?? return cli_hangar_archive_usage(theme, parsed, "`hangar copy` needs `--to <hangar-root>`", "copy uses the signed export/import backbone")
-            if !(cli_hangar_confirm_apply(theme, parsed, action.label()) !! return cli_status_encoding_error(err)) {
-                return EXIT_OK
+            if !(status_errors.cli_hangar_confirm_apply(theme, parsed, action.label()) !! return status_errors.cli_status_encoding_error(err)) {
+                return exit_codes.EXIT_OK
             }
-            report: store_copy_archive(verification, roots, entry, destination, key) !! return cli_hangar_archive_error(theme, parsed, action, err)
+            report: archive_transfer.store_copy_archive(verification, roots, entry, destination, key) !! return cli_hangar_archive_error(theme, parsed, action, err)
             cli_hangar_archive_done(theme, parsed, action, report)
         }
         .Sign -> {
             entry: target ?? return cli_hangar_archive_usage(theme, parsed, "`hangar sign` needs an entry id or archive path", "jetpack hangar sign <entry-or-archive> [--to <path>] --yes")
-            if !(cli_hangar_confirm_apply(theme, parsed, action.label()) !! return cli_status_encoding_error(err)) {
-                return EXIT_OK
+            if !(status_errors.cli_hangar_confirm_apply(theme, parsed, action.label()) !! return status_errors.cli_status_encoding_error(err)) {
+                return exit_codes.EXIT_OK
             }
-            report: store_sign_archive(verification, roots, entry, parsed.flags.archive_to, key) !! return cli_hangar_archive_error(theme, parsed, action, err)
+            report: archive_transfer.store_sign_archive(verification, roots, entry, parsed.flags.archive_to, key) !! return cli_hangar_archive_error(theme, parsed, action, err)
             cli_hangar_archive_done(theme, parsed, action, report)
         }
         .Repair -> {
             entry: target ?? return cli_hangar_archive_usage(theme, parsed, "`hangar repair` needs an entry id or reference", "jetpack hangar repair <entry> --from <signed.hangar> --yes")
-            if !(cli_hangar_confirm_apply(theme, parsed, action.label()) !! return cli_status_encoding_error(err)) {
-                return EXIT_OK
+            if !(status_errors.cli_hangar_confirm_apply(theme, parsed, action.label()) !! return status_errors.cli_status_encoding_error(err)) {
+                return exit_codes.EXIT_OK
             }
-            report: store_repair_archive(verification, roots, entry, parsed.flags.archive_from, key) !! return cli_hangar_archive_error(theme, parsed, action, err)
+            report: archive_transfer.store_repair_archive(verification, roots, entry, parsed.flags.archive_from, key) !! return cli_hangar_archive_error(theme, parsed, action, err)
             cli_hangar_archive_done(theme, parsed, action, report)
         }
         .Verify -> panic("verify is dispatched as its own Hangar verb")
     }
 }
 
-cli_hangar_archive_done: fn(theme: Theme, parsed: CLIParsed, action: HangarArchiveAction, report: HangarArchiveReport) -[IO, FS, Env, Time.Wait, State]> Int {
+cli_hangar_archive_done: fn(theme: terminal.Theme, parsed: flags.CLIParsed, action: HangarArchiveAction, report: hangar_archive_format.HangarArchiveReport) -[IO, FS, Env, Time.Wait, State]> Int {
     if parsed.flags.json {
-        print(report.json(action.label()) !! return cli_status_encoding_error(err))
+        print(report.json(action.label()) !! return status_errors.cli_status_encoding_error(err))
     } else {
         signed: if report.signed { ", signed" } else { "" }
-        theme.status("{action.label()}: {report.objects} object(s), {cli_human_bytes(report.bytes)}{signed}")
+        theme.status("{action.label()}: {report.objects} object(s), {status_errors.cli_human_bytes(report.bytes)}{signed}")
     }
-    EXIT_OK
+    exit_codes.EXIT_OK
 }
 
 // A rejected ingest found by `verify` keeps its E1315 identity; a corrupt
 // closure journal found by `verify` reports the Hangar read failure; every
 // other archive failure is the E1340 Hangar operation failure.
-cli_hangar_archive_error: fn(theme: Theme, parsed: CLIParsed, action: HangarArchiveAction, error: StoreError) -[IO, FS, Env, Time.Wait, State]> Int {
+cli_hangar_archive_error: fn(theme: terminal.Theme, parsed: flags.CLIParsed, action: HangarArchiveAction, error: store_error.StoreError) -[IO, FS, Env, Time.Wait, State]> Int {
     message: error.message()
     if action == HangarArchiveAction.Verify && message.starts_with("hangar ingest ") {
-        return cli_hangar_report_error(theme, parsed, "E1315", message, message, "Fix the rejected tree (path law, special files, or unsupported xattrs) and ingest again.")
+        return status_errors.cli_hangar_report_error(theme, parsed, "E1315", message, message, "Fix the rejected tree (path law, special files, or unsupported xattrs) and ingest again.")
     }
     if action == HangarArchiveAction.Verify && message.to_lower().starts_with("closure journal ") {
-        return cli_hangar_report_error(theme, parsed, "E1340", "could not read the Hangar", message, "repair the Hangar journal, then retry verification.")
+        return status_errors.cli_hangar_report_error(theme, parsed, "E1340", "could not read the Hangar", message, "repair the Hangar journal, then retry verification.")
     }
-    cli_hangar_report_error(theme, parsed, "E1340", "Hangar {action.label()} failed", message, "check the archive signature and paths, or retry from a verified source archive.")
+    status_errors.cli_hangar_report_error(theme, parsed, "E1340", "Hangar {action.label()} failed", message, "check the archive signature and paths, or retry from a verified source archive.")
 }
 
-cli_hangar_archive_usage: fn(theme: Theme, parsed: CLIParsed, what: String, fix: String) -[IO, FS, Env, Time.Wait, State]> Int {
-    cli_hangar_report_error(theme, parsed, "E1340", what, "Hangar archive operations are plan-before-apply and content verified.", fix)
+cli_hangar_archive_usage: fn(theme: terminal.Theme, parsed: flags.CLIParsed, what: String, fix: String) -[IO, FS, Env, Time.Wait, State]> Int {
+    status_errors.cli_hangar_report_error(theme, parsed, "E1340", what, "Hangar archive operations are plan-before-apply and content verified.", fix)
 }

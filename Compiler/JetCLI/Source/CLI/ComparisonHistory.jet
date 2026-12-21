@@ -1,44 +1,32 @@
 // The comparison and receipt index rows land together.
 use {
-    jet_driver.[JET_DRIVER_RUN_RECEIPT_MAGIC, JetDriverRecordLink, JetDriverRunReceiptSection, jet_driver_run_receipt_encode, jet_driver_run_receipt_section_new]
-    jet_foundation.[
-        EvidenceSource,
-        EvidenceBuild,
-        EvidenceRevision,
-        EvidenceAttachment,
-        EvidenceProducerKind,
-        EvidenceKind,
-        EvidenceOutcome,
-        EvidenceReport,
-        evidence_identity_for_record,
-        evidence_record_new,
-        evidence_record_checked_derivation,
-        evidence_report_new,
-        evidence_report_add_record_with_derivation,
-        evidence_merge_error_text,
-        evidence_report_encode,
-        evidence_producer_name,
-        canonical_json_bytes,
-        comparison_record_to_json,
-        ComparisonStatus,
-        comparison_status_as_str,
-    ]
-    jet_pkg_model.[AuthorityResolver, JET_VERSION, WorkspaceDeclarationCache]
+    run_receipt: jet_driver.run_receipt
+    evidence_mod: jet_foundation.evidence
+    shared5_mod: jet_pkg_model.shared5
     receipt_crypto: core.crypto
     cli_sys: core.sys
     cli_files: core.files
 }
+use {
+    canonical_json: jet_foundation.canonical_json
+    evidence_encode: jet_foundation.evidence_encode
+    evidence_report: jet_foundation.evidence_report
+    project_root
+    shared4: jet_pkg_model.shared4
+    status_read
+    testing_comparison: jet_foundation.testing_comparison
+}
 
-jet_cli_comparison_evidence_outcome: fn(status: ComparisonStatus) -> EvidenceOutcome {
+comparison_evidence_outcome: fn(status: testing_comparison.ComparisonStatus) -> evidence_mod.Outcome {
     if status == {
-        .Matched -> EvidenceOutcome.Passed
-        .Mismatch -> EvidenceOutcome.Failed
-        .InvalidOracle | .Contaminated -> EvidenceOutcome.Error
-        .Empty | .Unsupported | .Unavailable | .Timeout | .Canceled -> EvidenceOutcome.Unavailable
+        .Matched -> evidence_mod.Outcome.Passed
+        .Mismatch -> evidence_mod.Outcome.Failed
+        .InvalidOracle | .Contaminated -> evidence_mod.Outcome.Error
+        .Empty | .Unsupported | .Unavailable | .Timeout | .Canceled -> evidence_mod.Outcome.Unavailable
     }
 }
 
-jet_cli_comparison_evidence: fn(run: JetCLIComparisonRun, target: String, artifact_id: String) -> EvidenceReport JetCLIReadError! {
+comparison_evidence: fn(run: shared5.ComparisonRun, target: String, artifact_id: String) -> evidence_report.EvidenceReport status_read.ReadError! {
     record: run.record
     ^source: "jet.test-compare"
     ^tool: "jet"
@@ -50,15 +38,15 @@ jet_cli_comparison_evidence: fn(run: JetCLIComparisonRun, target: String, artifa
         comparison_target = identity.target.copy()
     }
     count: U64{record.samples.len()}
-    detail: record.reason.copy() ?? "comparison record is {comparison_status_as_str(record.status)}"
-    source_ref: EvidenceSource{path: source, line: U32{0}, column: U32{1}}
-    build: EvidenceBuild{toolchain: tool, target: comparison_target, profile: "comparison"}
-    revision: EvidenceRevision{source: artifact_id.copy(), build: "jet-comparison-v1", revision: artifact_id.copy()}
+    detail: record.reason.copy() ?? "comparison record is {testing_comparison.comparison_status_as_str(record.status)}"
+    source_ref: evidence_mod.Source{path: source, line: U32{0}, column: U32{1}}
+    build: evidence_mod.Build{toolchain: tool, target: comparison_target, profile: "comparison"}
+    revision: evidence_mod.Revision{source: artifact_id.copy(), build: "jet-comparison-v1", revision: artifact_id.copy()}
     report_id: "test-compare-{artifact_id}"
-    identity: evidence_identity_for_record(report_id, "comparison", EvidenceProducerKind.Test, EvidenceKind.Unit, source_ref, count, detail)
-    ^evidence: evidence_record_new(identity, EvidenceKind.Unit, EvidenceProducerKind.Test, jet_cli_comparison_evidence_outcome(record.status), count, source_ref, build, revision)
+    identity: evidence_report.evidence_identity_for_record(report_id, "comparison", evidence_mod.ProducerKind.Test, evidence_mod.Kind2.Unit, source_ref, count, detail)
+    ^evidence: evidence_report.evidence_record_new(identity, evidence_mod.Kind2.Unit, evidence_mod.ProducerKind.Test, comparison_evidence_outcome(record.status), count, source_ref, build, revision)
     binding: run.binding
-    evidence.attachments = [EvidenceAttachment]{
+    evidence.attachments = [evidence_mod.Attachment]{
         {name: "boundary", value: binding.boundary_digest.copy()},
         {name: "source-identity", value: binding.source_identity.copy()},
         {name: "replacement-identity", value: binding.replacement_identity.copy()},
@@ -67,100 +55,101 @@ jet_cli_comparison_evidence: fn(run: JetCLIComparisonRun, target: String, artifa
         {name: "coverage", value: binding.coverage_digest.copy()},
     }
     loop assumption in binding.assumptions {
-        evidence.attachments.push(EvidenceAttachment{name: "assumption", value: assumption.copy()})
+        evidence.attachments.push(evidence_mod.Attachment{name: "assumption", value: assumption.copy()})
     }
-    evidence.attachments.push(EvidenceAttachment{name: "comparison-artifact", value: artifact_id.copy()})
-    derivation: evidence_record_checked_derivation(evidence)
-    ^report: evidence_report_new(report_id, EvidenceProducerKind.Test, source_ref, build, revision)
-    evidence_report_add_record_with_derivation(^report, evidence, derivation) !! return Err(jet_cli_read_error(evidence_merge_error_text(err)))
+    evidence.attachments.push(evidence_mod.Attachment{name: "comparison-artifact", value: artifact_id.copy()})
+    derivation: evidence_report.evidence_record_checked_derivation(evidence)
+    ^report: evidence_report.report_new(report_id, evidence_mod.ProducerKind.Test, source_ref, build, revision)
+    evidence_report.add_record_with_derivation(^report, evidence, derivation) !! return Err(status_read.read_error(evidence_report.evidence_merge_error_text(err)))
     Ok(report)
 }
 
-jet_cli_comparison_index_entry: fn(index: JetCLIRecordIndex, identity: JetCLIRecordIdentity, kind: String, id: String, path: String, size: Int, consumed: [JetDriverRecordLink], produced: [JetDriverRecordLink], protected: Bool, capture: String{"safe"}) -> JetCLIRecordIndexEntry JetCLIReadError! {
-    existing: jet_cli_record_index_find(index, kind, id, true)
-    sequence: if existing == .Val(entry) { entry.recorded_sequence } else { jet_cli_record_index_next_sequence(index)! }
+shared5: module {
+comparison_index_entry: fn(index: RecordIndex, identity: RecordIdentity, kind: String, id: String, path: String, size: Int, consumed: [run_receipt.RecordLink], produced: [run_receipt.RecordLink], protected: Bool, capture: String{"safe"}) -> RecordIndexEntry status_read.ReadError! {
+    existing: find3(index, kind, id, true)
+    sequence: if existing == .Val(entry) { entry.recorded_sequence } else { next_sequence(index)! }
     saved: protected || (if existing == .Val(entry) { entry.saved } else { false })
-    entry: JetCLIRecordIndexEntry{identity: identity.copy(), kind: kind.copy(), artifact_id: id.copy(), path: path.copy(), consumed: consumed.copy(), produced: produced.copy(), capture: "{capture}", size: U64{size}, recorded_sequence: sequence, saved: saved}
-    jet_cli_record_entry_normalize(entry)!
+    entry: RecordIndexEntry{identity: identity.copy(), kind: kind.copy(), artifact_id: id.copy(), path: path.copy(), consumed: consumed.copy(), produced: produced.copy(), capture: "{capture}", size: U64{size}, recorded_sequence: sequence, saved: saved}
+    record_entry_normalize(entry)!
 }
 
 // The encoded `bytes` of `report` under the project root selected from cwd
 // (jet_cli_evidence_persist_at).
-jet_cli_evidence_persist: fn(cache: ^WorkspaceDeclarationCache, report: EvidenceReport, bytes: [U8], name: String, target_inputs_sha256: String, protected: Bool) -[FS, Env, Time]> JetCLIReadError! {
-    cwd: cli_sys.current_dir() !! return Err(jet_cli_read_error("could not read the current directory: {jet_cli_io_error_text(err)}"))
-    root: jet_cli_selected_project_root(^cache, cwd) !! return Err(jet_cli_read_error("could not resolve evidence project root: {err.diagnostic}"))
-    jet_cli_evidence_persist_at(root, report, bytes, name, target_inputs_sha256, protected)!
+evidence_persist: fn(cache: ^shared5_mod.WorkspaceDeclarationCache, report: evidence_report.EvidenceReport, bytes: [U8], name: String, target_inputs_sha256: String, protected: Bool) -[FS, Env, Time]> status_read.ReadError! {
+    cwd: cli_sys.current_dir() !! return Err(status_read.read_error("could not read the current directory: {io_error_text(err)}"))
+    root: project_root.selected_project_root(^cache, cwd) !! return Err(status_read.read_error("could not resolve evidence project root: {err.diagnostic}"))
+    evidence_persist_at(root, report, bytes, name, target_inputs_sha256, protected)!
 }
 
 // The encoded `bytes` of `report` as `.jet/evidence/<name>.json` under `root`,
 // published once and never replaced, and indexed as evidence for
 // `target_inputs_sha256`. `protected` exempts the row from history retention.
 // Evidence history is a per-machine cache, stored without flushes.
-jet_cli_evidence_persist_at: fn(root: String, report: EvidenceReport, bytes: [U8], name: String, target_inputs_sha256: String, protected: Bool) -[FS, Env, Time]> JetCLIReadError! {
+evidence_persist_at: fn(root: String, report: evidence_report.EvidenceReport, bytes: [U8], name: String, target_inputs_sha256: String, protected: Bool) -[FS, Env, Time]> status_read.ReadError! {
     if name == "" || name.contains("/") || name.contains("\\") || name == "." || name == ".." {
-        return Err(jet_cli_read_error("evidence report has an unsafe id `{name}`"))
+        return Err(status_read.read_error("evidence report has an unsafe id `{name}`"))
     }
-    held: JetCLIRootedDirectory.open_cache(root, [String]{".jet", "evidence"}, true) !! return Err(err)
+    held: RootedDirectory.open_cache(root, [String]{".jet", "evidence"}, true) !! return Err(err)
     _: held.publish_immutable("{name}.json", bytes, Val(0o600), 268435456) !! return Err(err)
-    ^index: jet_cli_record_index_load(root)!
-    identity: JetCLIRecordIdentity{target_inputs_sha256: target_inputs_sha256.copy(), tool_version: report.build.toolchain.copy(), engine: evidence_producer_name(report.producer)}
-    entry: jet_cli_comparison_index_entry(index, identity, "evidence", name, ".jet/evidence/{name}.json", bytes.len(), [JetDriverRecordLink]{}, [JetDriverRecordLink]{}, protected)!
-    jet_cli_record_index_publish_and_store(^index, root, entry)!
+    ^index: load2(root)!
+    identity: RecordIdentity{target_inputs_sha256: target_inputs_sha256.copy(), tool_version: report.build.toolchain.copy(), engine: evidence_report.evidence_producer_name(report.producer)}
+    entry: comparison_index_entry(index, identity, "evidence", name, ".jet/evidence/{name}.json", bytes.len(), [run_receipt.RecordLink]{}, [run_receipt.RecordLink]{}, protected)!
+    publish_and_store(^index, root, entry)!
 }
 
 // Evidence is rooted from cwd, whereas the receipt is rooted from its target.
 // These roots deliberately need not coincide for an external corpus.
-jet_cli_comparison_persist: fn(run: JetCLIComparisonRun, target: String, argv: [String], terminal: [U8]) -[FS, Env, Time]> JetCLIReadError! {
-    payload: comparison_record_to_json(run.record) !! return Err(jet_cli_read_error(err.message))
-    bytes: canonical_json_bytes(payload)
+comparison_persist: fn(run: ComparisonRun, target: String, argv: [String], terminal: [U8]) -[FS, Env, Time]> status_read.ReadError! {
+    payload: testing_comparison.comparison_record_to_json(run.record) !! return Err(status_read.read_error(err.message))
+    bytes: canonical_json.json_bytes(payload)
     artifact_id: receipt_crypto.sha256(bytes).hex()
-    report: jet_cli_comparison_evidence(run, target, artifact_id)!
-    evidence_bytes: evidence_report_encode(report) !! return Err(jet_cli_read_error(err.message))
-    ^cache: WorkspaceDeclarationCache.new()
+    report: comparison_evidence(run, target, artifact_id)!
+    evidence_bytes: evidence_encode.evidence_report_encode(report) !! return Err(status_read.read_error(err.message))
+    ^cache: shared5_mod.WorkspaceDeclarationCache.new()
     report_id: report.identity.report_id
-    jet_cli_evidence_persist(^cache, report, evidence_bytes, report_id, artifact_id, true) !! return Err(err)
+    evidence_persist(^cache, report, evidence_bytes, report_id, artifact_id, true) !! return Err(err)
 
-    paths: jet_cli_comparison_input_paths(^cache, target)!
+    paths: comparison_input_paths(^cache, target)!
     if paths.len() == 0 {
-        return Err(jet_cli_read_error("comparison corpus has no current input path"))
+        return Err(status_read.read_error("comparison corpus has no current input path"))
     }
-    claim: jet_cli_receipt_claim("test-compare", paths, argv, terminal)!
+    claim: receipt_claim("test-compare", paths, argv, terminal)!
     // ReceiptStore's target_path consumes the full normalized argv, not the
     // display path. The dispatcher supplies that same selected corpus here.
     // The root walk starts at the corpus file's directory: the walk only
     // accepts a directory.
-    corpus: cli_files.realpath(target) !! return Err(jet_cli_read_error("could not canonicalize comparison corpus {target}: {jet_cli_io_error_text(err)}"))
-    start: AuthorityResolver.authority_walk_root(jet_cli_parent(corpus) ?? "/") !! return Err(jet_cli_read_error("could not resolve comparison corpus directory"))
-    receipt_root: jet_cli_receipt_project_root(^cache, start)
-    section: jet_driver_run_receipt_section_new("comparison", "ComparisonRecord", bytes)!
-    consumed: [JetDriverRecordLink]{JetDriverRecordLink{kind: "evidence", artifact_id: report_id.copy()}}
-    produced: [JetDriverRecordLink]{JetDriverRecordLink{kind: "comparison", artifact_id: artifact_id.copy()}}
-    status: if run.record.status == ComparisonStatus.Matched { 0 } else { 1 }
-    receipt: jet_cli_receipt_prepare(claim, status, [U8]{}, [U8]{}, [JetDriverRunReceiptSection]{section}, consumed, produced, [String]{})!
-    _: jet_cli_receipt_publish(receipt_root, receipt)!
-    published: if jet_cli_receipt_lookup(receipt_root, claim) == {
+    corpus: cli_files.realpath(target) !! return Err(status_read.read_error("could not canonicalize comparison corpus {target}: {io_error_text(err)}"))
+    start: shared5_mod.AuthorityResolver.authority_walk_root(parent2(corpus) ?? "/") !! return Err(status_read.read_error("could not resolve comparison corpus directory"))
+    receipt_root: project_root.receipt_project_root(^cache, start)
+    section: run_receipt.section_new("comparison", "ComparisonRecord", bytes)!
+    consumed: [run_receipt.RecordLink]{run_receipt.RecordLink{kind: "evidence", artifact_id: report_id.copy()}}
+    produced: [run_receipt.RecordLink]{run_receipt.RecordLink{kind: "comparison", artifact_id: artifact_id.copy()}}
+    status: if run.record.status == testing_comparison.ComparisonStatus.Matched { 0 } else { 1 }
+    receipt: receipt_prepare(claim, status, [U8]{}, [U8]{}, [run_receipt.Section]{section}, consumed, produced, [String]{})!
+    _: receipt_publish(receipt_root, receipt)!
+    published: if receipt_lookup(receipt_root, claim) == {
         .Val(current) -> current
         .None -> {
-            return Err(jet_cli_read_error("receipt was not current after publication"))
+            return Err(status_read.read_error("receipt was not current after publication"))
         }
         .Err(error) -> {
             return Err(error)
         }
     }
-    target_digest: jet_cli_receipt_target_identity(^cache, target, claim.inputs)!
-    ^index: jet_cli_record_index_load(receipt_root)!
+    target_digest: receipt_target_identity(^cache, target, claim.inputs)!
+    ^index: load2(receipt_root)!
     path: ".jet/receipts/objects/{claim.closure}"
-    comparison_identity: JetCLIRecordIdentity{target_inputs_sha256: target_digest.input_sha256.copy(), tool_version: JET_VERSION, engine: "jet-comparison-v1"}
-    comparison_entry: jet_cli_comparison_index_entry(index, comparison_identity, "comparison", artifact_id, path, bytes.len(), consumed, [JetDriverRecordLink]{}, false)!
-    receipt_identity: JetCLIRecordIdentity{target_inputs_sha256: target_digest.input_sha256.copy(), tool_version: JET_VERSION, engine: JET_DRIVER_RUN_RECEIPT_MAGIC}
-    receipt_bytes: jet_driver_run_receipt_encode(published)!
-    receipt_entry: jet_cli_comparison_index_entry(index, receipt_identity, "receipt", claim.closure, path, receipt_bytes.len(), consumed, produced, false)!
-    jet_cli_record_index_upsert_many_and_store(^index, receipt_root, [JetCLIRecordIndexEntry]{comparison_entry.move(), receipt_entry.move()})!
+    comparison_identity: RecordIdentity{target_inputs_sha256: target_digest.input_sha256.copy(), tool_version: shared4.JET_VERSION, engine: "jet-comparison-v1"}
+    comparison_entry: comparison_index_entry(index, comparison_identity, "comparison", artifact_id, path, bytes.len(), consumed, [run_receipt.RecordLink]{}, false)!
+    receipt_identity: RecordIdentity{target_inputs_sha256: target_digest.input_sha256.copy(), tool_version: shared4.JET_VERSION, engine: run_receipt.MAGIC2}
+    receipt_bytes: run_receipt.encode(published)!
+    receipt_entry: comparison_index_entry(index, receipt_identity, "receipt", claim.closure, path, receipt_bytes.len(), consumed, produced, false)!
+    upsert_many_and_store(^index, receipt_root, [RecordIndexEntry]{comparison_entry.move(), receipt_entry.move()})!
 }
 
 // `optional_history_notice`: one stderr line naming the optional `operation`
 // that failed; the command's own result stands.
-jet_cli_history_notice: fn(operation: String, error: String) -> String {
+history_notice: fn(operation: String, error: String) -> String {
     lower: error.to_lower()
     fix: if {
         lower.contains("permission") || lower.contains("access denied") -> "check `.jet` history permissions"
@@ -170,4 +159,5 @@ jet_cli_history_notice: fn(operation: String, error: String) -> String {
         else -> "check `.jet` history storage and retry"
     }
     "History: optional persistence failed while {operation}: {error}; fix: {fix}\n"
+}
 }

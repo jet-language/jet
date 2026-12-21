@@ -1,0 +1,32 @@
+# Distinguish concurrent commits by their denial rows, not just a line count.
+requires: os:unix
+fixture: ../AuthorityManifest/Fixtures/receipts
+env: NO_COLOR=1
+step initial: jet run run.jet
+exit: 0
+stdout: = "done\n"
+capture: first = text file .jet/receipts/authority.jsonl
+spawn left: jet run --deny Net run.jet
+spawn right: jet run --deny Time run.jet
+wait: left
+exit: 0
+stdout: == initial
+wait: right
+exit: 0
+stdout: == initial
+json: file .jet/receipts/authority.jsonl ndjson $ #= 3
+json: file .jet/receipts/authority.jsonl ndjson $[0].denied_effects = []
+json: file .jet/receipts/authority.jsonl ndjson $ has {"denied_effects":["Net"]}
+json: file .jet/receipts/authority.jsonl ndjson $ has {"denied_effects":["Time"]}
+capture: three = text file .jet/receipts/authority.jsonl
+step sequential: jet run run.jet
+exit: 0
+stdout: == initial
+file: .jet/receipts/authority.jsonl = "{cap:three}{cap:first}"
+rename: .jet/receipts previous
+symlink: {work}/previous .jet/receipts
+step redirected: jet run run.jet
+exit: 1
+stdout: empty
+stderr: ~ "Could not record the Authority delegation receipt: store directory is a symlink:" # no redirected append
+file: previous/authority.jsonl = "{cap:three}{cap:first}"

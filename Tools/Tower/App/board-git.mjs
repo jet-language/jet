@@ -1,6 +1,7 @@
 // #6563 c4: the board is durable only once it is committed. Every
 // config.boardBatch-th write commits tower.json and history.json, with the
-// shards of a sharded archive (history-shards.mjs), and nothing else (never
+// shards of a sharded archive (history-shards.mjs) and the decision history
+// files (rulings.jsonl, lineage.json) when they exist, and nothing else (never
 // the owner's scratch notes) to config.boardBranch, so the committed board is
 // never more than one batch behind the working copy. `tower board check`
 // proves that bound; `tower board commit` closes a batch early. Boards that
@@ -18,9 +19,9 @@ const gitEnv = () => {
 const runGit = (cwd, args) => spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', env: gitEnv(), maxBuffer: 1 << 30 });
 
 // Where the board commits go, or { skip } saying why it is not committed.
-// files is [tower.json, history.json, ...history shards]. Shards git does not
-// track yet are listed in `added` when history.json is tracked, so the
-// commit that first holds a shard adds it.
+// files is [tower.json, history.json, ...history shards, ...decision history].
+// Files git does not track yet are listed in `added` when history.json is
+// tracked, so the commit that first holds one adds it.
 export function boardTarget(dataDir, files, config) {
   const top = runGit(dataDir, ['rev-parse', '--show-toplevel']);
   if (top.status !== 0) return { skip: 'the board is not in a git work tree' };

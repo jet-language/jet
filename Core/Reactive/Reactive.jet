@@ -10,7 +10,6 @@ package: {
 }
 
 use {
-    rt: jet.runtime.reactive
     time_rt: jet.runtime.time
     live_json: core.encoding.json
     core.encoding.[Decode, Encode]
@@ -26,14 +25,329 @@ use {
 loadable: module
 
 // ---- Pure-Jet reactive graph engine ----------------------------------------
-// Safe, cycle-free, glitch-free push-pull implementation over `Shared<T>`,
-// `Close`, and the thin `jet.runtime.reactive` observer-stack bridge.
-//
-// `REACTIVE_ENGINE` tracks `Computed`/`Derived` dirty propagation and nested
-// `reactive_batch` coalescing using integer node/observer IDs (preventing
-// reference cycles), while `jet.runtime.reactive` connects `Signal`/`Computed`/
-// `Derived`/`Effect` to `#Reactive`, `ui.reactive_render`, and fine-grained
-// `Shared`/`Cell`/`Slots` key subscriptions in both directions.
+// Graph edges use integer IDs. Only the observer table owns callbacks; take
+// a snapshot of IDs under the permit and run user code after releasing it.
+// A stack follows its task across thread migration, including untracked frames.
+
+priv ReactiveKey: struct {
+    source: I64,
+    slot: I64,
+    field: I64,
+}
+
+priv ReactiveObserver: struct {
+    computed: Int,
+    running: Bool,
+    action: fn(),
+    keys: [ReactiveKey],
+}
+
+priv ReactiveAccess: struct {
+    cell: I64,
+    staged: Bool,
+    writes: [ReactiveKey],
+}
+
+priv ReactiveContext: struct {
+    stack: [Int],
+    accesses: [ReactiveAccess],
+    pending: [Int],
+    depth: Int,
+}
+
+priv ReactiveRegistry: struct {
+    next: Int,
+    ids: [Int],
+    observers: [Int:ReactiveObserver],
+    contexts: [TaskID:ReactiveContext],
+}
+
+priv REACTIVE_REGISTRY: Shared{ReactiveRegistry{
+    next: 1,
+    ids: [Int]{},
+    observers: [Int:ReactiveObserver]{},
+    contexts: [TaskID:ReactiveContext]{},
+}}
+
+priv reactive_context: fn(registry: ReactiveRegistry, task: TaskID) -> ReactiveContext {
+    registry.contexts.get(task) ?? ReactiveContext{
+        stack: [Int]{}, accesses: [ReactiveAccess]{}, pending: [Int]{}, depth: 0,
+    }
+}
+
+priv reactive_save_context: fn(registry: ^ReactiveRegistry, task: TaskID, ctx: ReactiveContext) {
+    if ctx.stack.len() == 0 && ctx.accesses.len() == 0 && ctx.pending.len() == 0 && ctx.depth == 0 {
+        _: registry.contexts.remove(task)
+    } else {
+        registry.contexts[task] = ctx.copy()
+    }
+}
+
+priv reactive_observer_new: fn(computed_id: Int, action: fn()) -> Int {
+    ^guard: REACTIVE_REGISTRY.guard_edit()
+    id: guard.value.next
+    guard.value.next = id + 1
+    guard.value.ids.push(id)
+    guard.value.observers[id] = ReactiveObserver{
+        computed: computed_id, running: false, action: action.copy(), keys: [ReactiveKey]{},
+    }
+    id
+}
+
+priv reactive_observer_take: fn(id: Int) -> ReactiveObserver? {
+    ^guard: REACTIVE_REGISTRY.guard_edit()
+    observer: guard.value.observers.get(id) ?? return None
+    guard.value.ids = reactive_list_remove_value(guard.value.ids, id)
+    _: guard.value.observers.remove(id)
+    Val(observer)
+}
+
+priv reactive_observer_drop: fn(id: Int) {
+    // Releasing the last callback can itself retire other observers.
+    _: reactive_observer_take(id)
+}
+
+priv reactive_observer_enter: fn(id: Int) {
+    task: tasks.current_task()
+    ^guard: REACTIVE_REGISTRY.guard_edit()
+    ^ctx: reactive_context(guard.value, task)
+    ctx.stack.push(id)
+    reactive_save_context(^guard.value, task, ctx)
+    ^observer: guard.value.observers.get(id) ?? return
+    observer.running = true
+    observer.keys = [ReactiveKey]{}
+    guard.value.observers[id] = observer
+}
+
+priv reactive_observer_leave: fn() {
+    task: tasks.current_task()
+    ^guard: REACTIVE_REGISTRY.guard_edit()
+    ^ctx: reactive_context(guard.value, task)
+    id: ctx.stack.pop() ?? return
+    reactive_save_context(^guard.value, task, ctx)
+    ^observer: guard.value.observers.get(id) ?? return
+    observer.running = false
+    guard.value.observers[id] = observer
+}
+
+priv reactive_untracked_enter: fn() { reactive_observer_enter(0) }
+
+priv reactive_rooted: fn(body: fn()) {
+    id: reactive_observer_new(0, body)
+    reactive_observer_enter(id)
+    #Defer { reactive_observer_leave() }
+    body()
+}
+
+priv reactive_observer_current: fn() -> Int {
+    task: tasks.current_task()
+    guard: REACTIVE_REGISTRY.guard_read()
+    ctx: guard.value.contexts.get(task) ?? return 0
+    if ctx.stack.len() == 0 { return 0 }
+    observer: guard.value.observers.get(ctx.stack[ctx.stack.len() - 1]) ?? return 0
+    observer.computed
+}
+
+priv reactive_track_key: fn(source: I64, slot: I64, field: I64) {
+    task: tasks.current_task()
+    ^guard: REACTIVE_REGISTRY.guard_edit()
+    ctx: guard.value.contexts.get(task) ?? return
+    if ctx.stack.len() == 0 { return }
+    id: ctx.stack[ctx.stack.len() - 1]
+    ^observer: guard.value.observers.get(id) ?? return
+    cell: if slot >= I64{0} && ctx.accesses.len() > 0 { ctx.accesses[ctx.accesses.len() - 1].cell } else { source }
+    loop key in observer.keys {
+        if key.source == cell && key.slot == slot && key.field == field { return }
+    }
+    observer.keys.push(ReactiveKey{source: cell, slot: slot, field: field})
+    guard.value.observers[id] = observer
+}
+
+priv reactive_matches: fn(key: ReactiveKey, source: I64, slot: I64, field: I64) -> Bool {
+    if key.source != source { return false }
+    slot_ok: if slot == I64{-1} {
+        field == I64{0} || key.slot == I64{-1}
+    } else {
+        key.slot == slot || (key.slot == I64{-1} && key.field == I64{0})
+    }
+    slot_ok && (field == I64{0} || key.field == I64{0} || key.field == field)
+}
+
+priv reactive_queue_key: fn(source: I64, slot: I64, field: I64) {
+    task: tasks.current_task()
+    ^guard: REACTIVE_REGISTRY.guard_edit()
+    ^ctx: reactive_context(guard.value, task)
+    loop id in guard.value.ids {
+        observer: guard.value.observers.get(id) ?? skip
+        if observer.running || reactive_list_contains(ctx.pending, id) { skip }
+        loop key in observer.keys {
+            if reactive_matches(key, source, slot, field) {
+                ctx.pending.push(id)
+                break
+            }
+        }
+    }
+    reactive_save_context(^guard.value, task, ctx)
+}
+
+priv reactive_dispatch_enter: fn() {
+    task: tasks.current_task()
+    ^guard: REACTIVE_REGISTRY.guard_edit()
+    ^ctx: reactive_context(guard.value, task)
+    ctx.depth = ctx.depth + 1
+    reactive_save_context(^guard.value, task, ctx)
+}
+
+priv reactive_dispatch_take: fn() -> [Int] {
+    task: tasks.current_task()
+    ^guard: REACTIVE_REGISTRY.guard_edit()
+    ^ctx: reactive_context(guard.value, task)
+    if ctx.depth > 0 {
+        ctx.depth = ctx.depth - 1
+        if ctx.depth > 0 {
+            reactive_save_context(^guard.value, task, ctx)
+            return [Int]{}
+        }
+    }
+    ids: ctx.pending.copy()
+    ctx.pending = [Int]{}
+    reactive_save_context(^guard.value, task, ctx)
+    ids
+}
+
+priv reactive_action: fn(id: Int, is_computed: Bool) -> (fn())? {
+    task: tasks.current_task()
+    ^guard: REACTIVE_REGISTRY.guard_edit()
+    ^observer: guard.value.observers.get(id) ?? return None
+    if observer.running || (observer.computed != 0) != is_computed { return None }
+    action: observer.action.copy()
+    // Claim the effect and reset its subscriptions in the same critical
+    // section. Computed callbacks only invalidate; evaluation tracks later.
+    if !is_computed {
+        ^ctx: reactive_context(guard.value, task)
+        ctx.stack.push(id)
+        reactive_save_context(^guard.value, task, ctx)
+        observer.running = true
+        observer.keys = [ReactiveKey]{}
+        guard.value.observers[id] = observer
+    }
+    Val(action)
+}
+
+priv reactive_run_observer: fn(action: fn()) {
+    #Defer { reactive_observer_leave() }
+    action()
+}
+
+priv reactive_dispatch_leave: fn() {
+    ^ids: reactive_dispatch_take()
+    if ids.len() == 0 { return }
+    // Dirty computeds first. Their callbacks enqueue downstream effects;
+    // include these in the same snapshot, never run a diamond twice.
+    loop id in ids {
+        if reactive_action(id, true) == .Val(action) { action() }
+    }
+    loop id in reactive_dispatch_take() {
+        if !reactive_list_contains(ids, id) { ids.push(id) }
+    }
+    loop id in ids {
+        if reactive_action(id, false) == .Val(action) { reactive_run_observer(action) }
+    }
+}
+
+priv reactive_access_enter: fn(cell: I64, staged: I64) {
+    task: tasks.current_task()
+    ^guard: REACTIVE_REGISTRY.guard_edit()
+    ^ctx: reactive_context(guard.value, task)
+    // A nested edit must not reenter an outer cell while its permit is held.
+    ctx.depth = ctx.depth + 1
+    ctx.accesses.push(ReactiveAccess{cell: cell, staged: staged != I64{0}, writes: [ReactiveKey]{}})
+    reactive_save_context(^guard.value, task, ctx)
+}
+
+priv reactive_access_take: fn() -> ReactiveAccess? {
+    task: tasks.current_task()
+    ^guard: REACTIVE_REGISTRY.guard_edit()
+    ^ctx: reactive_context(guard.value, task)
+    access: ctx.accesses.pop()
+    reactive_save_context(^guard.value, task, ctx)
+    access
+}
+
+priv reactive_access_leave: fn(success: I64) {
+    access: reactive_access_take() ?? return
+    if success == I64{0} {
+        _: reactive_dispatch_take()
+        return
+    }
+    #Defer { reactive_dispatch_leave() }
+    if access.staged { return }
+    loop key in access.writes { reactive_queue_key(key.source, key.slot, key.field) }
+}
+
+priv reactive_defer_write: fn(source: I64, slot: I64, field: I64) -> Bool {
+    task: tasks.current_task()
+    ^guard: REACTIVE_REGISTRY.guard_edit()
+    ^ctx: guard.value.contexts.get(task) ?? return false
+    if ctx.accesses.len() == 0 { return false }
+    at: ctx.accesses.len() - 1
+    cell: ctx.accesses[at].cell
+    if slot < I64{0} && source != cell { return false }
+    ctx.accesses[at].writes.push(ReactiveKey{source: cell, slot: slot, field: field})
+    reactive_save_context(^guard.value, task, ctx)
+    true
+}
+
+priv reactive_notify_key: fn(source: I64, slot: I64, field: I64) {
+    if reactive_defer_write(source, slot, field) { return }
+    reactive_dispatch_enter()
+    #Defer { reactive_dispatch_leave() }
+    reactive_queue_key(source, slot, field)
+}
+
+priv reactive_forget: fn(source: I64) {
+    ^guard: REACTIVE_REGISTRY.guard_edit()
+    ids: guard.value.ids.copy()
+    loop id in ids {
+        ^observer: guard.value.observers.get(id) ?? skip
+        ^kept: [ReactiveKey]{}
+        loop key in observer.keys {
+            if key.source != source { kept.push(key) }
+        }
+        observer.keys = kept
+        guard.value.observers[id] = observer
+    }
+}
+
+// Shared signals dynamic staging, retirement and publication via the cell
+// descriptor. Queue every changed cell before draining the final event,
+// after all transaction permits are gone.
+priv reactive_cell_event: fn(cell: I64, kind: I64) {
+    if kind == I64{0} {
+        reactive_forget(cell)
+        return
+    }
+    if kind == I64{3} {
+        task: tasks.current_task()
+        ^guard: REACTIVE_REGISTRY.guard_edit()
+        ^ctx: guard.value.contexts.get(task) ?? return
+        if ctx.accesses.len() == 0 { return }
+        at: ctx.accesses.len() - 1
+        if ctx.accesses[at].cell == cell {
+            ctx.accesses[at].staged = true
+            reactive_save_context(^guard.value, task, ctx)
+        }
+        return
+    }
+    reactive_queue_key(cell, I64{-1}, I64{0})
+    if kind == I64{1} {
+        reactive_dispatch_enter()
+        reactive_dispatch_leave()
+    }
+}
+
+// Heap-cell identities are aligned. Odd keys belong only to graph nodes.
+priv reactive_node_key: fn(id: Int) -> I64 { I64{id} * I64{2} + I64{1} }
 
 priv ReactiveComputedEntry: struct {
     id: Int,
@@ -48,7 +362,6 @@ priv ReactiveEngineState: struct {
     next_node_id: Int,
     next_obs_id: Int,
     batch_depth: Int,
-    observer_stack: [Int],
     subs_by_node: [Int:[Int]],
     observers: [Int:ReactiveComputedEntry],
     pending_notify_nodes: [Int],
@@ -58,7 +371,6 @@ priv REACTIVE_ENGINE: Shared{ReactiveEngineState{
     next_node_id: 1,
     next_obs_id: 1,
     batch_depth: 0,
-    observer_stack: [Int]{},
     subs_by_node: [Int:[Int]]{},
     observers: [Int:ReactiveComputedEntry]{},
     pending_notify_nodes: [Int]{},
@@ -87,25 +399,26 @@ priv reactive_alloc_node: fn() -> Int {
 }
 
 priv reactive_node_retire: fn(node_id: Int) {
+    reactive_forget(reactive_node_key(node_id))
     ^guard: REACTIVE_ENGINE.guard_edit()
     _: guard.value.subs_by_node.remove(node_id)
 }
 
-priv reactive_engine_clear_deps_locked: fn(state: ^ReactiveEngineState, obs_id: Int) {
-    obs: state.observers.get(obs_id) ?? return
+priv reactive_engine_clear_deps_locked: fn(engine: ^ReactiveEngineState, obs_id: Int) {
+    obs: engine.observers.get(obs_id) ?? return
     loop dep in obs.deps {
-        if state.subs_by_node.get(dep) == .Val(subs) {
+        if engine.subs_by_node.get(dep) == .Val(subs) {
             kept: reactive_list_remove_value(subs, obs_id)
             if kept.len() == 0 {
-                _: state.subs_by_node.remove(dep)
+                _: engine.subs_by_node.remove(dep)
             } else {
-                state.subs_by_node[dep] = kept
+                engine.subs_by_node[dep] = kept
             }
         }
     }
     ^updated: obs
     updated.deps = [Int]{}
-    state.observers[obs_id] = updated
+    engine.observers[obs_id] = updated
 }
 
 priv reactive_observer_dispose: fn(obs_id: Int) {
@@ -132,12 +445,12 @@ priv reactive_register_computed: fn(target_node: Int) -> Int {
 
 priv reactive_track_read: fn(node_id: Int) {
     if node_id <= 0 { return }
-    rt.track_node(node_id)
+    obs_id: reactive_observer_current()
+    if obs_id == 0 {
+        reactive_track_key(reactive_node_key(node_id), I64{-1}, I64{0})
+        return
+    }
     ^guard: REACTIVE_ENGINE.guard_edit()
-    depth: guard.value.observer_stack.len()
-    if depth == 0 { return }
-    obs_id: guard.value.observer_stack[depth - 1]
-    if obs_id == 0 { return }
     obs: guard.value.observers.get(obs_id) ?? return
     if !obs.active { return }
     if !reactive_list_contains(obs.deps, node_id) {
@@ -152,18 +465,6 @@ priv reactive_track_read: fn(node_id: Int) {
     }
 }
 
-priv reactive_push_sentinel: fn() {
-    ^guard: REACTIVE_ENGINE.guard_edit()
-    guard.value.observer_stack.push(0)
-}
-
-priv reactive_pop_observer: fn() {
-    ^guard: REACTIVE_ENGINE.guard_edit()
-    if guard.value.observer_stack.len() > 0 {
-        _: guard.value.observer_stack.pop()
-    }
-}
-
 priv reactive_engine_begin_computed: fn(obs_id: Int) -> Bool {
     ^guard: REACTIVE_ENGINE.guard_edit()
     obs: guard.value.observers.get(obs_id) ?? return false
@@ -173,15 +474,11 @@ priv reactive_engine_begin_computed: fn(obs_id: Int) -> Bool {
     updated.dirty = false
     updated.running = true
     guard.value.observers[obs_id] = updated
-    guard.value.observer_stack.push(obs_id)
     true
 }
 
 priv reactive_engine_finish_computed: fn(obs_id: Int) {
     ^guard: REACTIVE_ENGINE.guard_edit()
-    if guard.value.observer_stack.len() > 0 {
-        _: guard.value.observer_stack.pop()
-    }
     if guard.value.observers.get(obs_id) == .Val(obs) {
         ^updated: obs
         updated.running = false
@@ -189,22 +486,22 @@ priv reactive_engine_finish_computed: fn(obs_id: Int) {
     }
 }
 
-priv reactive_engine_collect_dirty_locked: fn(state: ^ReactiveEngineState, root_node: Int) -> [Int] {
+priv reactive_engine_collect_dirty_locked: fn(engine: ^ReactiveEngineState, root_node: Int) -> [Int] {
     ^queue: [Int]{root_node}
     ^visited: [Int]{root_node}
     ^cursor: 0
     loop cursor < queue.len() {
         cur: queue[cursor]
         cursor += 1
-        subs: state.subs_by_node.get(cur) ?? skip
+        subs: engine.subs_by_node.get(cur) ?? skip
         loop sub_id in subs {
-            obs: state.observers.get(sub_id) ?? skip
+            obs: engine.observers.get(sub_id) ?? skip
             if !obs.active { skip }
             target: obs.target_node
             if !obs.dirty {
                 ^updated: obs
                 updated.dirty = true
-                state.observers[sub_id] = updated
+                engine.observers[sub_id] = updated
             }
             if target != 0 && !reactive_list_contains(visited, target) {
                 visited.push(target)
@@ -239,23 +536,20 @@ priv reactive_engine_mark_computed_dirty: fn(obs_id: Int, node_id: Int) -> [Int]
     reactive_engine_collect_dirty_locked(^guard.value, node_id)
 }
 
-// Phase-1 runtime invalidation callback for a `Computed`/`Derived` watching
-// `Shared<T>` / `Cell<T>` / `Slots<T>` keys: marks the computed (and any
-// downstream computeds) dirty and queues node notifications for the runtime's
-// phase-2 effect snapshot.
-priv reactive_computed_on_host_notify: fn(obs_id: Int, node_id: Int) {
+// Phase one invalidates the computed graph without re-running effects.
+priv reactive_computed_invalidate: fn(obs_id: Int, node_id: Int) {
     visited: reactive_engine_mark_computed_dirty(obs_id, node_id)
     loop id in visited {
-        rt.notify_node(id)
+        reactive_queue_key(reactive_node_key(id), I64{-1}, I64{0})
     }
 }
 
 priv reactive_notify_nodes: fn(nodes: [Int]) {
     if nodes.len() == 0 { return }
-    rt.batch_enter()
-    #Defer { rt.batch_leave() }
+    reactive_dispatch_enter()
+    #Defer { reactive_dispatch_leave() }
     loop id in nodes {
-        rt.notify_node(id)
+        reactive_queue_key(reactive_node_key(id), I64{-1}, I64{0})
     }
 }
 
@@ -296,12 +590,8 @@ priv reactive_batch: fn<R>(body: fn() -> R) -> R {
 
 // Runs `body` without subscribing the enclosing reactive observer.
 priv reactive_untracked: fn<R>(body: fn() -> R) -> R {
-    reactive_push_sentinel()
-    rt.observer_enter(0)
-    #Defer {
-        rt.observer_leave(0)
-        reactive_pop_observer()
-    }
+    reactive_untracked_enter()
+    #Defer { reactive_observer_leave() }
     body()
 }
 
@@ -319,8 +609,8 @@ priv ReactiveSignalState: struct<T> {
     }
 }
 
-priv reactive_signal_swap: fn<T>(state: Shared<ReactiveSignalState<T>>, next: T) -> T {
-    ^guard: state.guard_edit()
+priv reactive_signal_swap: fn<T>(signal_state: Shared<ReactiveSignalState<T>>, next: T) -> T {
+    ^guard: signal_state.guard_edit()
     prev: guard.value.value.copy()
     guard.value.value = next.copy()
     guard.value.version = guard.value.version + 1
@@ -447,20 +737,20 @@ priv ReactiveComputedState: struct<T> {
 
     impl Close {
         close: fn(^^self) {
-            if self.rt_obs != 0 { rt.observer_drop(self.rt_obs) }
+            if self.rt_obs != 0 { reactive_observer_drop(self.rt_obs) }
             if self.obs_id != 0 { reactive_observer_dispose(self.obs_id) }
             if self.node_id != 0 { reactive_node_retire(self.node_id) }
         }
     }
 }
 
-priv reactive_computed_fn: fn<T>(state: Shared<ReactiveComputedState<T>>) -> (fn() -> T)? {
-    guard: state.guard_read()
+priv reactive_computed_fn: fn<T>(computed_state: Shared<ReactiveComputedState<T>>) -> (fn() -> T)? {
+    guard: computed_state.guard_read()
     guard.value.compute.copy()
 }
 
-priv reactive_computed_store: fn<T>(state: Shared<ReactiveComputedState<T>>, next: T) -> T? {
-    ^guard: state.guard_edit()
+priv reactive_computed_store: fn<T>(computed_state: Shared<ReactiveComputedState<T>>, next: T) -> T? {
+    ^guard: computed_state.guard_edit()
     prev: guard.value.value.copy()
     guard.value.value = Val(next.copy())
     if guard.value.initialized {
@@ -480,9 +770,9 @@ Computed: struct<T> {
     priv ensure_fresh: fn(self) {
         if self.obs_id == 0 { return }
         if !reactive_engine_begin_computed(self.obs_id) { return }
-        rt.observer_enter(self.rt_obs)
+        reactive_observer_enter(self.rt_obs)
         #Defer {
-            rt.observer_leave(self.rt_obs)
+            reactive_observer_leave()
             reactive_engine_finish_computed(self.obs_id)
         }
         if reactive_computed_fn<T>(self.state) == .Val(compute_fn) {
@@ -535,8 +825,8 @@ priv computed_static: fn<T>(value: T, initial_version: Int) -> Computed<T> {
 computed: fn<T>(compute: fn() -> T) -> Computed<T> {
     node_id: reactive_alloc_node()
     obs_id: reactive_register_computed(node_id)
-    rt_obs: rt.observer_new(true, fn() {
-        reactive_computed_on_host_notify(obs_id, node_id)
+    rt_obs: reactive_observer_new(obs_id, fn() {
+        reactive_computed_invalidate(obs_id, node_id)
     })
     cell: Computed<T>{
         node_id: node_id,
@@ -614,24 +904,35 @@ priv ReactiveEffectOwner: struct {
 
     impl Close {
         close: fn(^^self) {
-            rt.observer_drop(self.rt_obs)
+            if self.rt_obs != 0 { reactive_observer_drop(self.rt_obs) }
         }
     }
+}
+
+// Take the one registration under the guard. Detaching it may release user
+// captures, so do that only after returning from the guarded section.
+priv reactive_effect_take: fn(owner: Shared<ReactiveEffectOwner>) -> Int {
+    ^guard: owner.guard_edit()
+    observer: guard.value.rt_obs
+    guard.value.rt_obs = 0
+    observer
 }
 
 Effect: struct {
     last: Int{0},
     active: Bool{false},
-    priv rt_obs: Int{0},
     priv _owner: Shared<ReactiveEffectOwner>?{None},
 
     is_active: fn(self) -> Bool {
-        if self.rt_obs != 0 { return rt.observer_active(self.rt_obs) }
+        if self._owner == .Val(owner) { return owner.guard_read().value.rt_obs != 0 }
         self.active
     }
 
     unsubscribe: fn(self) {
-        if self.rt_obs != 0 { rt.observer_unsubscribe(self.rt_obs) }
+        if self._owner == .Val(owner) {
+            observer: reactive_effect_take(owner)
+            if observer != 0 { reactive_observer_drop(observer) }
+        }
     }
 }
 
@@ -639,18 +940,15 @@ Effect: struct {
 /// `Shared`/`Cell`/`Slots` field it read changes, until unsubscribed or dropped.
 autorun: fn(body: fn()) -> Effect {
     action: body.copy()
-    rt_obs: rt.observer_new(false, fn() {
-        reactive_push_sentinel()
-        #Defer { reactive_pop_observer() }
-        action()
-    })
+    rt_obs: reactive_observer_new(0, fn() { action() })
     eff: Effect{
         last: 0,
         active: true,
-        rt_obs: rt_obs,
         _owner: Val(Shared{ReactiveEffectOwner{rt_obs: rt_obs}}),
     }
-    rt.observer_run(rt_obs)
+    reactive_observer_enter(rt_obs)
+    #Defer { reactive_observer_leave() }
+    body()
     eff
 }
 
@@ -660,7 +958,10 @@ autorun: fn(body: fn()) -> Effect {
 /// stopped: unsubscribe(Effect{last: 1, active: true})
 /// is_active(stopped) // => false
 /// ```
-unsubscribe: fn(e: Effect) -> Effect { Effect{last: e.last, active: false} }
+unsubscribe: fn(e: Effect) -> Effect {
+    e.unsubscribe()
+    Effect{last: e.last, active: false}
+}
 
 /// Whether the effect still runs.
 ///
@@ -739,6 +1040,23 @@ priv rt_scoped_effect_helper: fn(sig: Signal<Int>, log: Shared<[Int]>) {
     sig.set(2)
 }
 
+#Test("unsubscribing a stored action detaches every effect alias once") {
+    source: Shared{3}
+    seen: Shared{[Int]{}}
+    action: fn() { rt_push_int(seen, source.guard_read().value) }
+    effect: autorun(action)
+    other: effect.copy()
+    _: rt_inc(source)
+    stopped: unsubscribe(other)
+    assert(!effect.is_active())
+    assert(!other.is_active())
+    assert(!stopped.is_active())
+    effect.unsubscribe()
+    _: rt_inc(source)
+    assert_eq(seen.guard_read().value.len(), 2)
+    assert_eq(seen.guard_read().value[1], 4)
+}
+
 #Test("pure-Jet Signal supports read, write, version, update, set_if_changed, and strings") {
     count: signal(10)
     assert_eq(count.get(), 10)
@@ -799,6 +1117,22 @@ priv rt_scoped_effect_helper: fn(sig: Signal<Int>, log: Shared<[Int]>) {
     assert_eq(evals.guard_read().value, 3)
     assert_eq(doubled.get(), 18)
     assert_eq(evals.guard_read().value, 3)
+}
+
+#Test("a nested computed refresh restores the outer observer for later reads") {
+    base: signal(1)
+    offset: signal(10)
+    inner: computed(fn() -> Int { base.get() * 2 })
+    outer: computed(fn() -> Int {
+        value: inner.get()
+        value + offset.get()
+    })
+    assert_eq(outer.get(), 12)
+    base.set(2)
+    assert_eq(outer.get(), 14)
+    offset.set(20)
+    assert_eq(outer.get(), 24)
+    assert_eq(inner.version(), 1)
 }
 
 #Test("pure-Jet reactive_batch coalesces writes, nests cleanly, and keeps mid-batch computed reads fresh") {
@@ -1748,8 +2082,8 @@ priv live_store: fn(id: Int, value: String, now: Int, started: Int?) {
         seen: live_cell_load()
         ^registry: live_decode(seen) ?? return
         index: live_index(registry, id) ?? return
-        changed: registry.records[index].value != value
-        if changed {
+        value_changed: registry.records[index].value != value
+        if value_changed {
             registry.records[index].value = value.copy()
             registry.changes += 1
         }
@@ -1777,7 +2111,7 @@ priv live_store: fn(id: Int, value: String, now: Int, started: Int?) {
         if now >= 0 { registry.records[index].ran_ns = now }
         if live_cell_replace(seen, live_encode(registry)) {
             if hold_event != "" { ws.hub_publish("live:{id}", hold_event) }
-            if started == None && changed { live_hook_on_wake([Int]{id}) }
+            if started == None && value_changed { live_hook_on_wake([Int]{id}) }
             return
         }
     }
@@ -2079,6 +2413,20 @@ priv live_shape_help: fn(member: String) -> String {
     }
 }
 
+priv live_arity_error: fn(member: String, name: String, expected: Int, supplied: Int) -> LiveCallShapeError {
+    noun: if expected == 1 { "argument" } else { "arguments" }
+    fix: if supplied > expected {
+        if supplied == expected + 1 { "remove the extra argument" } else { "remove the extra {supplied - expected} arguments" }
+    } else {
+        if expected == supplied + 1 { "pass the missing argument" } else { "pass the missing {expected - supplied} arguments" }
+    }
+    LiveCallShapeError{
+        what_text: "`{name}` expects {expected} {noun}, got {supplied}",
+        why_text: live_shape_help(member),
+        fix_text: fix,
+    }
+}
+
 priv live_effect_root: fn(effect: String) -> String {
     parts: effect.partition(".")
     if parts.sep != "" { return parts.head.copy() }
@@ -2318,11 +2666,7 @@ priv LiveCallRule: struct {
                             info.signature.params.len()
                         }
                         if method_args.len() != expected_arity {
-                            reject(LiveCallShapeError{
-                                what_text: "`{target.name}` expects {expected_arity} arguments, got {method_args.len()}",
-                                why_text: live_shape_help("live"),
-                                fix_text: "pass all {expected_arity} arguments",
-                            })
+                            reject(live_arity_error("live", target.name, expected_arity, method_args.len()))
                             return Ok(None)
                         }
                         param_offset: if info.signature.params.len() > 0 && info.signature.params[0].name == "self" { 1 } else { 0 }
@@ -2468,11 +2812,7 @@ priv LiveCallRule: struct {
             supplied: positional.len() - 1
             whole_source: member == "invalidate" && supplied == 0
             if !whole_source && supplied != info.signature.params.len() {
-                reject(LiveCallShapeError{
-                    what_text: "`{info.name}` expects {info.signature.params.len()} arguments, got {supplied}",
-                    why_text: live_shape_help(member),
-                    fix_text: "pass all {info.signature.params.len()} arguments of `{info.name}`",
-                })
+                reject(live_arity_error(member, info.name, info.signature.params.len(), supplied))
                 return Ok(None)
             }
             if !whole_source {

@@ -3,51 +3,40 @@
 // `workspace-lock` process lock and revalidates every authority input it read,
 // so a stale or partial workspace lock never masquerades as a valid index.
 use {
-    jetpack_foundation.[env_runtime_project_lock]
-    jet_pkg_model.[
-        AuthorityResolver,
-        CheckedFile,
-        LockFile,
-        LockedWorkspaceMember,
-        PKG_LOCK_VERSION,
-        PKG_NO_WORKSPACE_SOURCE,
-        PKG_WORKSPACE_LOCK,
-        WorkspaceDeclarationCache,
-        WorkspacePlan,
-        WorkspacePlanMember,
-        WorkspaceSourceRole,
-        pkg_check_workspace_overlay_gates,
-        pkg_lock_ensure_build_stamp,
-        pkg_lock_parse,
-        pkg_lock_write,
-        pkg_lock_write_atomically,
-        pkg_sha256_hex,
-    ]
+    project_lock: jetpack_foundation.project_lock
+    shared5: jet_pkg_model.shared5
     files: core.files
+}
+use {
+    digest_mod: jet_pkg_model.digest
+    environment_error
+    gate_policy: jet_pkg_model.gate_policy
+    workspace_lock_read: jet_pkg_model.workspace_lock_read
+    workspace_plan: jet_pkg_model.workspace_plan
 }
 
 // Write the members of a freshly evaluated `plan` into `.jet/lock`, creating
 // `.jet/` when absent and keeping every unrelated lock record. A failed write
 // is returned to the caller.
 // Reuse the command's declaration cache when checking the plan's authority.
-env_workspace_lock_write: fn(cache: ^WorkspaceDeclarationCache, workspace_root: String, plan: WorkspacePlan) -[FS, Env, Exec, Time, Time.Wait]> EnvironmentError! {
+env_workspace_lock_write: fn(cache: ^shared5.WorkspaceDeclarationCache, workspace_root: String, plan: workspace_plan.WorkspacePlan) -[FS, Env, Exec, Time, Time.Wait]> environment_error.EnvironmentError! {
     // Refusal precedes the process lock too, whose acquisition can create
     // filesystem state.
-    pkg_check_workspace_overlay_gates(^cache, workspace_root, plan.overlay_policy) !! return Err(EnvironmentError.Gate(err))
+    gate_policy.pkg_check_workspace_overlay_gates(^cache, workspace_root, plan.overlay_policy) !! return Err(environment_error.EnvironmentError.Gate(err))
     if env_workspace_lock_write_locked(^cache, workspace_root, plan) == .Err(error) {
-        return Err(EnvironmentError.Other("could not write workspace lock: {error.message()}"))
+        return Err(environment_error.EnvironmentError.Other("could not write workspace lock: {error.message()}"))
     }
 }
 
-env_workspace_lock_invalid: fn(text: String) -> EnvironmentError {
-    EnvironmentError.InvalidData(text.copy())
+env_workspace_lock_invalid: fn(text: String) -> environment_error.EnvironmentError {
+    environment_error.EnvironmentError.InvalidData(text.copy())
 }
 
-env_workspace_lock_write_locked: fn(cache: ^WorkspaceDeclarationCache, workspace_root: String, plan: WorkspacePlan) -[FS, Env, Exec, Time, Time.Wait]> EnvironmentError! {
-    guard: env_runtime_project_lock(workspace_root, "workspace-lock")!
-    resolver: AuthorityResolver.open(workspace_root) !! return Err(env_workspace_lock_invalid("workspace authority cannot be opened: {err.message()}"))
-    ^existing_lock: CheckedFile?{None}
-    if resolver.checked_file(PKG_WORKSPACE_LOCK) == {
+env_workspace_lock_write_locked: fn(cache: ^shared5.WorkspaceDeclarationCache, workspace_root: String, plan: workspace_plan.WorkspacePlan) -[FS, Env, Exec, Time, Time.Wait]> environment_error.EnvironmentError! {
+    guard: project_lock.env_runtime_project_lock(workspace_root, "workspace-lock")!
+    resolver: shared5.AuthorityResolver.open(workspace_root) !! return Err(env_workspace_lock_invalid("workspace authority cannot be opened: {err.message()}"))
+    ^existing_lock: shared5.CheckedFile?{None}
+    if resolver.checked_file(workspace_lock_read.PKG_WORKSPACE_LOCK) == {
         .Ok(file) -> { existing_lock = Val(file.move()) }
         .Err(error) -> {
             if !error.is_missing() {
@@ -55,13 +44,13 @@ env_workspace_lock_write_locked: fn(cache: ^WorkspaceDeclarationCache, workspace
             }
         }
     }
-    ^lock: LockFile.empty()
+    ^lock: shared5.LockFile.empty()
     if existing_lock == .Val(file) {
         raw: file.text() !! return Err(env_workspace_lock_invalid("existing lock is not valid text: {err.message()}"))
         resolver.revalidate_file(file) !! return Err(env_workspace_lock_invalid("existing lock changed during read: {err.message()}"))
-        lock = pkg_lock_parse(raw) !! return Err(env_workspace_lock_invalid("existing lock is malformed: {err.message()}"))
+        lock = shared5.pkg_lock_parse(raw) !! return Err(env_workspace_lock_invalid("existing lock is malformed: {err.message()}"))
     }
-    lock.version = PKG_LOCK_VERSION
+    lock.version = shared5.PKG_LOCK_VERSION
     source: if resolver.resolve_workspace_source(^cache) == {
         .Ok(found) -> found
         .Err(error) -> {
@@ -70,10 +59,10 @@ env_workspace_lock_write_locked: fn(cache: ^WorkspaceDeclarationCache, workspace
     }
     if source == {
         .Val(checked) -> {
-            if checked.role != WorkspaceSourceRole.Index {
+            if checked.role != shared5.WorkspaceSourceRole.Index {
                 return Err(env_workspace_lock_invalid("workspace lock members require package.jet as the Package index"))
             }
-            digest: pkg_sha256_hex(checked.source.bytes())
+            digest: digest_mod.pkg_sha256_hex(checked.source.bytes())
             if plan.source_digest != "" && plan.source_digest != digest {
                 return Err(env_workspace_lock_invalid("workspace plan authority changed before lock write"))
             }
@@ -87,10 +76,10 @@ env_workspace_lock_write_locked: fn(cache: ^WorkspaceDeclarationCache, workspace
     }
     source_digest: if {
         plan.source_digest != "" -> plan.source_digest.copy()
-        source == .Val(checked) -> pkg_sha256_hex(checked.source.bytes())
-        else -> PKG_NO_WORKSPACE_SOURCE
+        source == .Val(checked) -> digest_mod.pkg_sha256_hex(checked.source.bytes())
+        else -> workspace_lock_read.PKG_NO_WORKSPACE_SOURCE
     }
-    ^members: [LockedWorkspaceMember]{}
+    ^members: [shared5.LockedWorkspaceMember]{}
     loop member in plan.members {
         members.push(env_workspace_lock_member(resolver, member, source_digest)!)
     }
@@ -115,7 +104,7 @@ env_workspace_lock_write_locked: fn(cache: ^WorkspaceDeclarationCache, workspace
             resolver.revalidate_file(file) !! return Err(env_workspace_lock_invalid("existing lock changed before write: {err.message()}"))
         }
         .None -> {
-            if resolver.checked_file(PKG_WORKSPACE_LOCK) == {
+            if resolver.checked_file(workspace_lock_read.PKG_WORKSPACE_LOCK) == {
                 .Ok(file) -> return Err(env_workspace_lock_invalid("workspace lock appeared during write: {file.path}"))
                 .Err(error) -> {
                     if !error.is_missing() {
@@ -125,14 +114,14 @@ env_workspace_lock_write_locked: fn(cache: ^WorkspaceDeclarationCache, workspace
             }
         }
     }
-    pkg_lock_ensure_build_stamp(workspace_root, ^lock)
-    pkg_lock_write_atomically(workspace_root, pkg_lock_write(lock).bytes()) !! return Err(EnvironmentError.Other(err.message()))
+    shared5.pkg_lock_ensure_build_stamp(workspace_root, ^lock)
+    shared5.pkg_lock_write_atomically(workspace_root, shared5.pkg_lock_write(lock).bytes()) !! return Err(environment_error.EnvironmentError.Other(err.message()))
     close(guard)
 }
 
 // One checked lock entry: a flat Package member at a safe relative path whose
 // snapshot still matches what was checked.
-env_workspace_lock_member: fn(resolver: AuthorityResolver, member: WorkspacePlanMember, source_digest: String) -[FS, Env]> LockedWorkspaceMember EnvironmentError! {
+env_workspace_lock_member: fn(resolver: shared5.AuthorityResolver, member: workspace_plan.Member, source_digest: String) -[FS, Env]> shared5.LockedWorkspaceMember environment_error.EnvironmentError! {
     if files.is_abs(member.path) || files.split_slash(member.path).contains("..") {
         return Err(env_workspace_lock_invalid("workspace member {member.name} has an unsafe relative path"))
     }
@@ -143,5 +132,5 @@ env_workspace_lock_member: fn(resolver: AuthorityResolver, member: WorkspacePlan
     if checked.facts.members.len() > 0 {
         return Err(env_workspace_lock_invalid("Package member `{manifest_path}` declares nested members"))
     }
-    Ok(LockedWorkspaceMember{name: member.name.copy(), path: member.path.copy(), source_digest: source_digest.copy(), canonical_path: canonical_relative, package_digest: checked.facts.semantic_digest()})
+    Ok(shared5.LockedWorkspaceMember{name: member.name.copy(), path: member.path.copy(), source_digest: source_digest.copy(), canonical_path: canonical_relative, package_digest: checked.facts.semantic_digest()})
 }

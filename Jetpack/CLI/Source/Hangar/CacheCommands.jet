@@ -3,6 +3,19 @@
 // . Repository state can request
 // roles, but only this host config chooses mirrors, trust keys, credentials,
 // and write authority.
+use {
+    exit_codes: jet_foundation.exit_codes
+    hangar_roots: jet_pkg_model.hangar_roots
+    store_model: jet_pkg_model.shared6
+    reporting: jetpack_foundation.report
+    terminal: jetpack_foundation.terminal
+    flags: "../Dispatch/Flags.jet"
+    status_errors: "../Output/StatusErrors.jet"
+    cache_bindings: "../../../Store/Source/Cache/CacheBindings.jet"
+    cache_publication: "../../../Store/Source/Cache/CachePublication.jet"
+    store_error: "../../../Store/Source/Hangar/StoreError.jet"
+    seal_record: "../../../Store/Source/Seal/SealRecord.jet"
+}
 
 // One transfer of a single cache entry.
 CacheTransferAction: enum {
@@ -19,9 +32,9 @@ CacheTransferAction: enum {
     }
 }
 
-cli_cmd_cache: fn(verification: StoreVerification, theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, Context.Read, State]> Int {
+cli_cmd_cache: fn(verification: seal_record.StoreVerification, theme: terminal.Theme, parsed: flags.CLIParsed) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, Context.Read, State]> Int {
     action: if parsed.positional.len() == 0 { "list" } else { parsed.positional[0].copy() }
-    roots: pkg_resolve_roots()
+    roots: hangar_roots.pkg_resolve_roots()
     if action == {
         "bind" -> cli_cache_bind(theme, parsed, roots)
         "list" -> cli_cache_list(theme, parsed, roots)
@@ -34,39 +47,39 @@ cli_cmd_cache: fn(verification: StoreVerification, theme: Theme, parsed: CLIPars
     }
 }
 
-cli_cache_bind: fn(theme: Theme, parsed: CLIParsed, roots: HangarRoots) -[IO, FS, Env, Time, Time.Wait, Rand, Context.Read, State]> Int {
+cli_cache_bind: fn(theme: terminal.Theme, parsed: flags.CLIParsed, roots: store_model.HangarRoots) -[IO, FS, Env, Time, Time.Wait, Rand, Context.Read, State]> Int {
     if parsed.positional.len() < 2 {
         return cli_cache_usage(theme, parsed, "`cache bind` needs a role and mirror", "jetpack hangar cache bind public /absolute/cache")
     }
     role: parsed.positional[1]
-    mirrors: cli_tail(parsed.positional, 2)
+    mirrors: flags.cli_tail(parsed.positional, 2)
     if mirrors.len() == 0 {
         return cli_cache_usage(theme, parsed, "`cache bind` needs at least one mirror", "jetpack hangar cache bind public /absolute/cache")
     }
-    if !(cli_cache_confirm_apply(theme, parsed, "cache-bind") !! return cli_status_encoding_error(err)) {
-        return EXIT_OK
+    if !(cli_cache_confirm_apply(theme, parsed, "cache-bind") !! return status_errors.cli_status_encoding_error(err)) {
+        return exit_codes.EXIT_OK
     }
-    binding: store_bind_cache(roots, role, mirrors, parsed.flags.archive_key, parsed.flags.cache_credential, parsed.flags.cache_write) !! {
+    binding: cache_bindings.store_bind_cache(roots, role, mirrors, parsed.flags.archive_key, parsed.flags.cache_credential, parsed.flags.cache_write) !! {
         return cli_cache_error(theme, parsed, "bind", err)
     }
     if parsed.flags.json {
-        print(store_cache_binding_json(binding) !! return cli_status_encoding_error(err))
+        print(cache_bindings.store_cache_binding_json(binding) !! return status_errors.cli_status_encoding_error(err))
     } else {
         authority: if binding.allow_write { " with write authority" } else { "" }
         theme.status("bound cache role `{binding.role}` to {binding.mirrors.len()} ordered mirror(s){authority}")
     }
-    EXIT_OK
+    exit_codes.EXIT_OK
 }
 
-cli_cache_list: fn(theme: Theme, parsed: CLIParsed, roots: HangarRoots) -[IO, FS, Env, Time.Wait, State]> Int {
-    bindings: store_list_cache_bindings(roots) !! return cli_cache_error(theme, parsed, "list", err)
+cli_cache_list: fn(theme: terminal.Theme, parsed: flags.CLIParsed, roots: store_model.HangarRoots) -[IO, FS, Env, Time.Wait, State]> Int {
+    bindings: cache_bindings.store_list_cache_bindings(roots) !! return cli_cache_error(theme, parsed, "list", err)
     if parsed.flags.json {
-        print(store_cache_bindings_json(bindings) !! return cli_status_encoding_error(err))
-        return EXIT_OK
+        print(cache_bindings.store_cache_bindings_json(bindings) !! return status_errors.cli_status_encoding_error(err))
+        return exit_codes.EXIT_OK
     }
     if bindings.len() == 0 {
         theme.status("no host-owned cache bindings.")
-        return EXIT_OK
+        return exit_codes.EXIT_OK
     }
     loop binding in bindings {
         authority: if binding.allow_write { "  write" } else { "  read-only" }
@@ -76,30 +89,30 @@ cli_cache_list: fn(theme: Theme, parsed: CLIParsed, roots: HangarRoots) -[IO, FS
         }
         theme.detail("{theme.bold(binding.role)}  {binding.mirrors.len()} mirror(s){authority}{credential}")
     }
-    EXIT_OK
+    exit_codes.EXIT_OK
 }
 
-cli_cache_remove: fn(theme: Theme, parsed: CLIParsed, roots: HangarRoots) -[IO, FS, Env, Time, Time.Wait, Context.Read, State]> Int {
+cli_cache_remove: fn(theme: terminal.Theme, parsed: flags.CLIParsed, roots: store_model.HangarRoots) -[IO, FS, Env, Time, Time.Wait, Context.Read, State]> Int {
     if parsed.positional.len() < 2 {
         return cli_cache_usage(theme, parsed, "`cache remove` needs a role", "jetpack hangar cache remove public --yes")
     }
     role: parsed.positional[1]
-    if !(cli_cache_confirm_apply(theme, parsed, "cache-remove") !! return cli_status_encoding_error(err)) {
-        return EXIT_OK
+    if !(cli_cache_confirm_apply(theme, parsed, "cache-remove") !! return status_errors.cli_status_encoding_error(err)) {
+        return exit_codes.EXIT_OK
     }
-    removed: store_remove_cache_binding(roots, role) !! return cli_cache_error(theme, parsed, "remove", err)
+    removed: cache_bindings.store_remove_cache_binding(roots, role) !! return cli_cache_error(theme, parsed, "remove", err)
     if parsed.flags.json {
-        print(report_render_status("cache-remove", true, StatusFields.new().with("role", Dyn.Text(role.copy())).with("removed", Dyn.Bool(removed))) !! return cli_status_encoding_error(err))
-        if removed { return EXIT_OK }
+        print(reporting.render_status("cache-remove", true, reporting.StatusFields.new().with("role", Dyn.Text(role.copy())).with("removed", Dyn.Bool(removed))) !! return status_errors.cli_status_encoding_error(err))
+        if removed { return exit_codes.EXIT_OK }
     } else if removed {
         theme.status("removed cache role `{role}`")
-        return EXIT_OK
+        return exit_codes.EXIT_OK
     }
     theme.status("cache role `{role}` was not bound")
-    EXIT_OK
+    exit_codes.EXIT_OK
 }
 
-cli_cache_transfer: fn(verification: StoreVerification, theme: Theme, parsed: CLIParsed, roots: HangarRoots, action: CacheTransferAction) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Context.Read, Rand, State]> Int {
+cli_cache_transfer: fn(verification: seal_record.StoreVerification, theme: terminal.Theme, parsed: flags.CLIParsed, roots: store_model.HangarRoots, action: CacheTransferAction) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Context.Read, Rand, State]> Int {
     if parsed.positional.len() < 2 {
         return cli_cache_usage(theme, parsed, "cache transfer needs an entry, reference, or output digest", "jetpack hangar cache verify <entry> --role public")
     }
@@ -107,66 +120,66 @@ cli_cache_transfer: fn(verification: StoreVerification, theme: Theme, parsed: CL
     role: parsed.flags.cache_role.copy() ?? "public"
     if action == {
         .Publish -> {
-            if !(cli_cache_confirm_apply(theme, parsed, "publish") !! return cli_status_encoding_error(err)) {
-                return EXIT_OK
+            if !(cli_cache_confirm_apply(theme, parsed, "publish") !! return status_errors.cli_status_encoding_error(err)) {
+                return exit_codes.EXIT_OK
             }
-            report: store_publish_cache_entry(verification, roots, target, role) !! return cli_cache_error(theme, parsed, action.label(), err)
+            report: cache_publication.store_publish_cache_entry(verification, roots, target, role) !! return cli_cache_error(theme, parsed, action.label(), err)
             cli_cache_report(theme, parsed, action.label(), report)
         }
         .Verify -> {
-            report: store_verify_cache_transfer(verification, roots, target, role) !! return cli_cache_error(theme, parsed, action.label(), err)
+            report: cache_publication.store_verify_cache_transfer(verification, roots, target, role) !! return cli_cache_error(theme, parsed, action.label(), err)
             cli_cache_report(theme, parsed, action.label(), report)
         }
         .Substitute -> {
             destination: parsed.flags.archive_to.copy() ?? {
                 return cli_cache_usage(theme, parsed, "`cache substitute` needs `--to <directory>`", "jetpack hangar cache substitute <entry> --role public --to /tmp/output --yes")
             }
-            if !(cli_cache_confirm_apply(theme, parsed, "substitute") !! return cli_status_encoding_error(err)) {
-                return EXIT_OK
+            if !(cli_cache_confirm_apply(theme, parsed, "substitute") !! return status_errors.cli_status_encoding_error(err)) {
+                return exit_codes.EXIT_OK
             }
-            report: store_substitute_cache_entry(verification, roots, target, role, destination) !! return cli_cache_error(theme, parsed, action.label(), err)
+            report: cache_publication.store_substitute_cache_entry(verification, roots, target, role, destination) !! return cli_cache_error(theme, parsed, action.label(), err)
             cli_cache_report(theme, parsed, action.label(), report)
         }
     }
 }
 
-cli_cache_stage: fn(verification: StoreVerification, theme: Theme, parsed: CLIParsed, roots: HangarRoots) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Context.Read, Rand, State]> Int {
+cli_cache_stage: fn(verification: seal_record.StoreVerification, theme: terminal.Theme, parsed: flags.CLIParsed, roots: store_model.HangarRoots) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Context.Read, Rand, State]> Int {
     destination: parsed.flags.archive_to.copy() ?? {
         return cli_cache_usage(theme, parsed, "`cache stage` needs `--to <directory>`", "jetpack hangar cache stage --role public --to <staging-dir> --yes")
     }
     role: parsed.flags.cache_role.copy() ?? "public"
-    if !(cli_cache_confirm_apply(theme, parsed, "stage") !! return cli_status_encoding_error(err)) {
-        return EXIT_OK
+    if !(cli_cache_confirm_apply(theme, parsed, "stage") !! return status_errors.cli_status_encoding_error(err)) {
+        return exit_codes.EXIT_OK
     }
-    report: store_stage_cache_from_hangar(verification, roots, destination, role) !! return cli_cache_error(theme, parsed, "stage", err)
+    report: cache_publication.store_stage_cache_from_hangar(verification, roots, destination, role) !! return cli_cache_error(theme, parsed, "stage", err)
     if parsed.flags.json {
-        print(report.json("cache-stage") !! return cli_status_encoding_error(err))
+        print(report.json("cache-stage") !! return status_errors.cli_status_encoding_error(err))
     } else {
         noun: if report.entries == 1 { "y" } else { "ies" }
-        theme.status("staged {report.entries} cache entr{noun} at {report.destination} ({cli_human_bytes(report.bytes)})")
+        theme.status("staged {report.entries} cache entr{noun} at {report.destination} ({status_errors.cli_human_bytes(report.bytes)})")
     }
-    EXIT_OK
+    exit_codes.EXIT_OK
 }
 
-cli_cache_report: fn(theme: Theme, parsed: CLIParsed, action: String, report: CacheTransferReport) -[IO, FS, Env, Time.Wait, State]> Int {
-    if parsed.flags.json { print(report.json(action) !! return cli_status_encoding_error(err)) } else {
-        theme.status("{action}: {report.entry} from {report.mirror} ({cli_human_bytes(report.bytes)})")
+cli_cache_report: fn(theme: terminal.Theme, parsed: flags.CLIParsed, action: String, report: cache_publication.CacheTransferReport) -[IO, FS, Env, Time.Wait, State]> Int {
+    if parsed.flags.json { print(report.json(action) !! return status_errors.cli_status_encoding_error(err)) } else {
+        theme.status("{action}: {report.entry} from {report.mirror} ({status_errors.cli_human_bytes(report.bytes)})")
     }
-    EXIT_OK
+    exit_codes.EXIT_OK
 }
 
 // Under `--json` without `--yes`, the unapplied plan is the machine result.
-cli_cache_confirm_apply: fn(theme: Theme, parsed: CLIParsed, action: String) -[IO, Time.Wait, Context.Read, State]> Bool ReportError! {
+cli_cache_confirm_apply: fn(theme: terminal.Theme, parsed: flags.CLIParsed, action: String) -[IO, Time.Wait, Context.Read, State]> Bool reporting.Error2! {
     if !parsed.flags.json { return Ok(theme.confirm_apply(parsed.flags.assume_yes)) }
     if parsed.flags.assume_yes { return Ok(true) }
-    print(report_render_status(action, true, StatusFields.new().with("applied", Dyn.Bool(false))) !! return Err(err))
+    print(reporting.render_status(action, true, reporting.StatusFields.new().with("applied", Dyn.Bool(false))) !! return Err(err))
     Ok(false)
 }
 
-cli_cache_error: fn(theme: Theme, parsed: CLIParsed, action: String, error: StoreError) -[IO, FS, Env, Time.Wait, State]> Int {
-    cli_hangar_report_error(theme, parsed, "E1340", "cache {action} failed", error.message(), "bind a verified host-owned mirror and check the role trust key; never put credentials in the endpoint.")
+cli_cache_error: fn(theme: terminal.Theme, parsed: flags.CLIParsed, action: String, error: store_error.StoreError) -[IO, FS, Env, Time.Wait, State]> Int {
+    status_errors.cli_hangar_report_error(theme, parsed, "E1340", "cache {action} failed", error.message(), "bind a verified host-owned mirror and check the role trust key; never put credentials in the endpoint.")
 }
 
-cli_cache_usage: fn(theme: Theme, parsed: CLIParsed, what: String, fix: String) -[IO, FS, Env, Time.Wait, State]> Int {
-    cli_hangar_report_error(theme, parsed, "E1340", what, "cache roles and mirrors are host-owned and verified before use.", fix)
+cli_cache_usage: fn(theme: terminal.Theme, parsed: flags.CLIParsed, what: String, fix: String) -[IO, FS, Env, Time.Wait, State]> Int {
+    status_errors.cli_hangar_report_error(theme, parsed, "E1340", what, "cache roles and mirrors are host-owned and verified before use.", fix)
 }

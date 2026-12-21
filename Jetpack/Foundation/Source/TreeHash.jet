@@ -12,6 +12,7 @@ use {
     time: core.time
     sys: core.sys
 }
+use syntax
 
 // Every directory entry a tree walk visits consumes one node.
 MAX_TREE_NODES: 2000000
@@ -36,7 +37,7 @@ StreamingSHA256: struct {
 
 // Failure while proving a source tree's contents.
 #Error
-TreeHashError: enum {
+HashError: enum {
     IO(path: String, detail: String),
     Symlink(String),
     Special(String),
@@ -56,14 +57,14 @@ TreeHashError: enum {
 
 // One regular file found by a tree walk: its `/`-separated path relative to
 // the tree root and the identity observed while walking.
-TreeHashFile: struct {
+File: struct {
     relative: String,
     path: String,
     stat: Stat,
 }
 
 // The walk budget shared across one tree.
-TreeHashBudget: struct {
+Budget: struct {
     nodes: Int,
 }
 
@@ -73,17 +74,17 @@ TreeHashBudget: struct {
 // visited entry consumes one MAX_TREE_NODES unit, including empty
 // directories and entries excluded from the identity (dot entries, `build`,
 // `target`), which are still inspected before skipping.
-foundation_try_tree_hash: fn(root: String) -[FS]> String TreeHashError! {
+foundation_try_tree_hash: fn(root: String) -[FS]> String HashError! {
     root_stat: if files.stat(root) == {
         .Ok(stat) -> stat
         .Err(error) -> {
-            return Err(TreeHashError.IO{path: root.copy(), detail: "{error:Debug}"})
+            return Err(HashError.IO{path: root.copy(), detail: "{error:Debug}"})
         }
     }
-    if root_stat.is_symlink { return Err(TreeHashError.Symlink(root.copy())) }
-    if !root_stat.is_dir { return Err(TreeHashError.Special(root.copy())) }
-    ^entries: [TreeHashFile]{}
-    ^budget: TreeHashBudget{nodes: 0}
+    if root_stat.is_symlink { return Err(HashError.Symlink(root.copy())) }
+    if !root_stat.is_dir { return Err(HashError.Special(root.copy())) }
+    ^entries: [File]{}
+    ^budget: Budget{nodes: 0}
     foundation_collect_tree_files(root, "", root, ^entries, 0, ^budget)!
     entries.sort_by(fn(entry) { entry.relative })
     ^hasher: StreamingSHA256.new()
@@ -105,42 +106,42 @@ foundation_tree_hash: fn(root: String) -[FS]> String {
     }
 }
 
-foundation_collect_tree_files: fn(directory: String, relative_dir: String, root: String, out: ^[TreeHashFile], depth: Int, budget: ^TreeHashBudget) -[FS]> TreeHashError! {
+foundation_collect_tree_files: fn(directory: String, relative_dir: String, root: String, out: ^[File], depth: Int, budget: ^Budget) -[FS]> HashError! {
     // Internal modules stay hash inputs: changes
     // automatic membership, not explicit imports or source-tree identity.
     entries: if files.list_dir(directory) == {
         .Ok(listed) -> listed
         .Err(error) -> {
-            return Err(TreeHashError.IO{path: directory.copy(), detail: "{error:Debug}"})
+            return Err(HashError.IO{path: directory.copy(), detail: "{error:Debug}"})
         }
     }
     loop entry in entries {
         if budget.nodes >= MAX_TREE_NODES {
-            return Err(TreeHashError.TooLarge{path: entry.path.copy(), limit: MAX_TREE_NODES})
+            return Err(HashError.TooLarge{path: entry.path.copy(), limit: MAX_TREE_NODES})
         }
         budget.nodes += 1
         stat: if files.stat(entry.path) == {
             .Ok(found) -> found
             .Err(error) -> {
-                return Err(TreeHashError.IO{path: entry.path.copy(), detail: "{error:Debug}"})
+                return Err(HashError.IO{path: entry.path.copy(), detail: "{error:Debug}"})
             }
         }
-        if stat.is_symlink { return Err(TreeHashError.Symlink(entry.path.copy())) }
-        if !stat.is_dir && !stat.is_file { return Err(TreeHashError.Special(entry.path.copy())) }
+        if stat.is_symlink { return Err(HashError.Symlink(entry.path.copy())) }
+        if !stat.is_dir && !stat.is_file { return Err(HashError.Special(entry.path.copy())) }
         if entry.name.starts_with(".") || entry.name == "build" || entry.name == "target" { skip }
         relative: if relative_dir == "" { entry.name.copy() } else { "{relative_dir}/{entry.name}" }
         if {
             stat.is_dir -> {
-                if depth >= MAX_TREE_DEPTH {
-                    return Err(TreeHashError.TooLarge{path: entry.path.copy(), limit: MAX_TREE_DEPTH})
+                if depth >= syntax.MAX_TREE_DEPTH {
+                    return Err(HashError.TooLarge{path: entry.path.copy(), limit: syntax.MAX_TREE_DEPTH})
                 }
                 foundation_collect_tree_files(entry.path, relative, root, ^out, depth + 1, ^budget)!
             }
             else -> {
-                if out.len() >= MAX_TREE_FILES {
-                    return Err(TreeHashError.TooLarge{path: root.copy(), limit: MAX_TREE_FILES})
+                if out.len() >= syntax.MAX_TREE_FILES {
+                    return Err(HashError.TooLarge{path: root.copy(), limit: syntax.MAX_TREE_FILES})
                 }
-                out.push(TreeHashFile{relative: relative.replace("\\", "/"), path: entry.path.copy(), stat: stat})
+                out.push(File{relative: relative.replace("\\", "/"), path: entry.path.copy(), stat: stat})
             }
         }
     }
@@ -153,23 +154,23 @@ foundation_same_file_identity: fn(left: Stat, right: Stat) -> Bool {
 
 // Fold one regular file into the tree hash through a no-follow handle whose
 // identity matches the walk's observation before and after reading.
-foundation_hash_regular_nofollow: fn(path: String, expected: Stat, hasher: ^StreamingSHA256, total_bytes: ^Int) -[FS]> TreeHashError! {
-    ^reader: files.open(path, links: .Refuse) !! return Err(TreeHashError.IO{path: path.copy(), detail: "{err:Debug}"})
+foundation_hash_regular_nofollow: fn(path: String, expected: Stat, hasher: ^StreamingSHA256, total_bytes: ^Int) -[FS]> HashError! {
+    ^reader: files.open(path, links: .Refuse) !! return Err(HashError.IO{path: path.copy(), detail: "{err:Debug}"})
     opened: if reader.stat() == {
         .Ok(stat) -> stat
         .Err(error) -> {
-            return Err(TreeHashError.IO{path: path.copy(), detail: "{error:Debug}"})
+            return Err(HashError.IO{path: path.copy(), detail: "{error:Debug}"})
         }
     }
     if !opened.is_file || !foundation_same_file_identity(expected, opened) {
-        return Err(TreeHashError.IO{path: path.copy(), detail: "file changed before hashing"})
+        return Err(HashError.IO{path: path.copy(), detail: "file changed before hashing"})
     }
-    if opened.size > MAX_TREE_FILE_BYTES {
-        return Err(TreeHashError.TooLarge{path: path.copy(), limit: MAX_TREE_FILE_BYTES})
+    if opened.size > syntax.MAX_TREE_FILE_BYTES {
+        return Err(HashError.TooLarge{path: path.copy(), limit: syntax.MAX_TREE_FILE_BYTES})
     }
     next_total: total_bytes + opened.size
-    if next_total > MAX_TREE_TOTAL_BYTES {
-        return Err(TreeHashError.TooLarge{path: path.copy(), limit: MAX_TREE_TOTAL_BYTES})
+    if next_total > syntax.MAX_TREE_TOTAL_BYTES {
+        return Err(HashError.TooLarge{path: path.copy(), limit: syntax.MAX_TREE_TOTAL_BYTES})
     }
     ^length: [U8]{}
     loop shift in FOUNDATION_U64_SHIFTS { length.push(U8{((opened.size >> shift)) & 255}) }
@@ -179,24 +180,24 @@ foundation_hash_regular_nofollow: fn(path: String, expected: Stat, hasher: ^Stre
         chunk: if reader.read_bytes(FOUNDATION_READ_CHUNK) == {
             .Ok(bytes) -> bytes
             .Err(error) -> {
-                return Err(TreeHashError.IO{path: path.copy(), detail: "{error:Debug}"})
+                return Err(HashError.IO{path: path.copy(), detail: "{error:Debug}"})
             }
         }
         if chunk.len() == 0 { break }
         actual_length += chunk.len()
         hasher.update(chunk)
         if actual_length > opened.size {
-            return Err(TreeHashError.IO{path: path.copy(), detail: "file grew while hashing"})
+            return Err(HashError.IO{path: path.copy(), detail: "file grew while hashing"})
         }
     }
     after: if reader.stat() == {
         .Ok(stat) -> stat
         .Err(error) -> {
-            return Err(TreeHashError.IO{path: path.copy(), detail: "{error:Debug}"})
+            return Err(HashError.IO{path: path.copy(), detail: "{error:Debug}"})
         }
     }
     if !foundation_same_file_identity(expected, after) || after.size != actual_length {
-        return Err(TreeHashError.IO{path: path.copy(), detail: "file changed while hashing"})
+        return Err(HashError.IO{path: path.copy(), detail: "file changed while hashing"})
     }
     total_bytes = next_total
 }
@@ -227,7 +228,7 @@ foundation_open_regular_nofollow: fn(path: String) -[FS]> FoundationNofollowFile
 // identity and length while it is read.
 foundation_sha256_file_hex: fn(path: String) -[FS]> String IOError! {
     ^opened: foundation_open_regular_nofollow(path)!
-    if opened.expected.size > MAX_TREE_FILE_BYTES {
+    if opened.expected.size > syntax.MAX_TREE_FILE_BYTES {
         return Err(foundation_io_error(false, path, "file exceeds the tree hashing bound"))
     }
     ^hasher: StreamingSHA256.new()
@@ -236,7 +237,7 @@ foundation_sha256_file_hex: fn(path: String) -[FS]> String IOError! {
         chunk: opened.handle.read_bytes(FOUNDATION_READ_CHUNK)!
         if chunk.len() == 0 { break }
         actual_length += chunk.len()
-        if actual_length > MAX_TREE_FILE_BYTES {
+        if actual_length > syntax.MAX_TREE_FILE_BYTES {
             return Err(foundation_io_error(false, path, "file grew beyond the tree hashing bound"))
         }
         hasher.update(chunk)
@@ -253,7 +254,7 @@ foundation_sha256_file_hex: fn(path: String) -[FS]> String IOError! {
 // bound is capped by the tree-file bound, checked before and during the read;
 // afterwards the handle and the path must still name the same unchanged file.
 foundation_read_file_nofollow: fn(path: String, max_bytes: Int) -[FS]> [U8] IOError! {
-    if max_bytes > MAX_TREE_FILE_BYTES {
+    if max_bytes > syntax.MAX_TREE_FILE_BYTES {
         return Err(foundation_io_error(false, path, "file read bound exceeds the tree hashing bound"))
     }
     ^opened: foundation_open_regular_nofollow(path)!
@@ -651,7 +652,7 @@ FoundationDirectoryAuthority: struct {
         ^total: 0
         // Indexed: each held reader advances, so the walk writes through the list.
         loop index in 0..<rows.len() {
-            if rows[index].identity.size > MAX_TREE_FILE_BYTES || rows[index].identity.size > MAX_TREE_TOTAL_BYTES - total {
+            if rows[index].identity.size > syntax.MAX_TREE_FILE_BYTES || rows[index].identity.size > syntax.MAX_TREE_TOTAL_BYTES - total {
                 return Err(IOError.InvalidInput(IOContext{operation: .Read, resource: Val(rows[index].relative.copy()), os_code: None, cause: Val("package tree exceeds the hashing size bound")}))
             }
             hasher.update(rows[index].relative.bytes())
@@ -724,7 +725,7 @@ foundation_held_tree_names: fn(directory: Directory) -[FS]> [String] IOError! {
 }
 
 foundation_collect_held_tree: fn(directory: Directory, relative: String, rows: ^[FoundationHeldTreeFile], depth: Int, reject_hardlinks: Bool) -[FS]> IOError! {
-    if depth > MAX_TREE_DEPTH {
+    if depth > syntax.MAX_TREE_DEPTH {
         return Err(IOError.InvalidInput(IOContext{operation: .Read, resource: Val(relative.copy()), os_code: None, cause: Val("package tree exceeds the maximum directory depth")}))
     }
     names: foundation_held_tree_names(directory)!
@@ -748,7 +749,7 @@ foundation_collect_held_tree: fn(directory: Directory, relative: String, rows: ^
                 return Err(IOError.PermissionDenied(IOContext{operation: .Read, resource: Val(path), os_code: None, cause: Val("refusing multiply linked source file")}))
             }
             if foundation_source_tree_ignored(name) { skip }
-            if rows.len() >= MAX_TREE_FILES {
+            if rows.len() >= syntax.MAX_TREE_FILES {
                 return Err(IOError.InvalidInput(IOContext{operation: .Read, resource: Val(path), os_code: None, cause: Val("package tree contains too many files")}))
             }
             rows.push(FoundationHeldTreeFile{relative: path, reader: reader, identity: opened})
@@ -890,7 +891,7 @@ foundation_open_file_authority: fn(root: String, relative: String) -[FS, Env]> F
 // One regular file below `root`, read from the held no-follow handle and
 // bounded by `max_bytes`.
 foundation_read_file_nofollow_at_root: fn(root: String, relative: String, max_bytes: Int) -[FS, Env]> [U8] IOError! {
-    if max_bytes > MAX_TREE_FILE_BYTES {
+    if max_bytes > syntax.MAX_TREE_FILE_BYTES {
         return Err(foundation_io_error(false, relative, "file read bound exceeds the tree hashing bound"))
     }
     ^source: foundation_open_file_authority(root, relative)!

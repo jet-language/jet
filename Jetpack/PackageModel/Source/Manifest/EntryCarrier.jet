@@ -2,21 +2,25 @@
 // parser, Config composer and no-follow authority resolver. The caller owns one
 // declaration cache per operation.
 use {
-    jet_foundation.[Span, diagnostic_from_registry]
-    jetpack_foundation.[DEFAULT_ENTRY_FILE]
+    foundation: jet_foundation.common
+    syntax_registry: jetpack_foundation.syntax_registry
+}
+use {
+    diagnostics: jet_foundation.diagnostics
+    inline_package.[pkg_extract_inline_package]
 }
 
-pkg_entry_authority_error: fn(error: AuthorityError) -> ManifestError {
-    ManifestError{diagnostic: error.diagnostic()}
+pkg_entry_authority_error: fn(error: shared5.AuthorityError) -> shared4.Error2 {
+    shared4.Error2{diagnostic: error.diagnostic()}
 }
 
-pkg_entry_workspace_error: fn(error: AuthorityError) -> ManifestError {
-    ManifestError{diagnostic: error.workspace_diagnostic()}
+pkg_entry_workspace_error: fn(error: shared5.AuthorityError) -> shared4.Error2 {
+    shared4.Error2{diagnostic: error.workspace_diagnostic()}
 }
 
-pkg_inline_body_error: fn(error: PackageParseError, span: Span) -> ManifestError {
-    ManifestError{
-        diagnostic: diagnostic_from_registry(
+pkg_inline_body_error: fn(error: shared4.PackageParseError, span: foundation.Span) -> shared4.Error2 {
+    shared4.Error2{
+        diagnostic: diagnostics.diagnostic_from_registry(
             "E1362",
             Val(span),
             "the inline Package body is malformed",
@@ -26,9 +30,9 @@ pkg_inline_body_error: fn(error: PackageParseError, span: Span) -> ManifestError
     }
 }
 
-pkg_inline_manifest_conflict: fn(span: Span?) -> ManifestError {
-    ManifestError{
-        diagnostic: diagnostic_from_registry(
+pkg_inline_manifest_conflict: fn(span: foundation.Span?) -> shared4.Error2 {
+    shared4.Error2{
+        diagnostic: diagnostics.diagnostic_from_registry(
             "E1363",
             span,
             "an inline Package conflicts with package.jet",
@@ -41,15 +45,15 @@ pkg_inline_manifest_conflict: fn(span: Span?) -> ManifestError {
 // E1331's Why is the typed read cause: the native open failure of a missing
 // entry, the native read failure, or Core's read-decode cause for bytes that
 // are not UTF-8 (the E1334 authority detail keeps the byte position).
-pkg_unreadable_entry: fn(entry: String, error: AuthorityError) -> ManifestError {
+pkg_unreadable_entry: fn(entry: String, error: shared5.AuthorityError) -> shared4.Error2 {
     detail: if error == {
         .Missing(_, cause) -> cause
         .IO(_, _, detail) -> detail
         .NotText(_, _) -> "stream did not contain valid UTF-8"
         .ManifestParse(_, _) | .Symlink(_) | .WrongKind(_, _, _) | .Escapes(_) | .WorkspaceAmbiguous(_) | .WorkspaceNoModule | .NestedMembers(_, _) | .Invalid(_, _) | .Changed(_) | .Unsupported(_) -> error.message()
     }
-    ManifestError{
-        diagnostic: diagnostic_from_registry(
+    shared4.Error2{
+        diagnostic: diagnostics.diagnostic_from_registry(
             "E1331",
             None,
             "entry `{entry}` cannot be read",
@@ -61,7 +65,7 @@ pkg_unreadable_entry: fn(entry: String, error: AuthorityError) -> ManifestError 
 
 // Preserve no-follow authority refusals rather than reporting a linked entry
 // as ordinary absence. Missing/read/decode failures retain E1331.
-pkg_entry_read_error: fn(entry: String, error: AuthorityError) -> ManifestError {
+pkg_entry_read_error: fn(entry: String, error: shared5.AuthorityError) -> shared4.Error2 {
     if error == {
         .Missing(_, _) | .IO(_, _, _) -> pkg_unreadable_entry(entry, error)
         .ManifestParse(_, _) | .Symlink(_) | .WrongKind(_, _, _) | .Escapes(_) | .WorkspaceAmbiguous(_) | .WorkspaceNoModule | .NestedMembers(_, _) | .Invalid(_, _) | .NotText(_, _) | .Changed(_) | .Unsupported(_) -> pkg_entry_authority_error(error)
@@ -70,8 +74,8 @@ pkg_entry_read_error: fn(entry: String, error: AuthorityError) -> ManifestError 
 
 // Only a missing canonical manifest is absence; retired, malformed, linked and
 // unreadable metadata stay errors.
-pkg_manifest_path_checked: fn(root: String) -[FS, Env]> String? ManifestError! {
-    resolver: AuthorityResolver.open(root) !! {
+pkg_manifest_path_checked: fn(root: String) -[FS, Env]> String? shared4.Error2! {
+    resolver: shared5.AuthorityResolver.open(root) !! {
         if err.is_missing() { return Ok(None) }
         return Err(pkg_entry_authority_error(err))
     }
@@ -89,28 +93,21 @@ pkg_manifest_path_checked: fn(root: String) -[FS, Env]> String? ManifestError! {
 
 // Only the presence verdict is needed by upward discovery. Keep successful
 // None distinct from a workspace resolution error; `??` collapses both.
-pkg_entry_has_workspace: fn(resolver: AuthorityResolver, cache: ^WorkspaceDeclarationCache) -[FS, Env]> Bool ManifestError! {
-    if pkg_workspace_present(^cache, resolver) == {
+pkg_entry_has_workspace: fn(resolver: shared5.AuthorityResolver, cache: ^shared5.WorkspaceDeclarationCache) -[FS, Env]> Bool shared4.Error2! {
+    if shared5.pkg_workspace_present(^cache, resolver) == {
         .Ok(present) -> Ok(present)
         .Err(error) -> Err(pkg_entry_workspace_error(error))
     }
 }
 
-// The package carriers above one start: the nearest manifest root, and the
-// nearest inline Package carrier root when the walk looks for one.
-PkgPackageRoots: struct {
-    manifest: String?,
-    inline: String?,
-}
-
 // A command's walks from one directory find the same roots, so the cache
 // keeps each walk's found roots (a failure is never remembered).
-pkg_find_package_roots_checked: fn(cache: ^WorkspaceDeclarationCache, start: String, inline: Bool) -[FS, Env]> PkgPackageRoots ManifestError! {
-    dir: AuthorityResolver.authority_walk_root(start) !! return Err(pkg_entry_authority_error(err))
+pkg_find_package_roots_checked: fn(cache: ^shared5.WorkspaceDeclarationCache, start: String, inline: Bool) -[FS, Env]> shared5.PkgPackageRoots shared4.Error2! {
+    dir: shared5.AuthorityResolver.authority_walk_root(start) !! return Err(pkg_entry_authority_error(err))
     key: "{dir}\n{inline}"
     if cache.found_package_roots(key) == .Val(found) { return Ok(found) }
     roots: pkg_walk_package_roots(^cache, dir, inline) !! return Err(err)
-    cache.keep_package_roots(key, PkgPackageRoots{manifest: roots.manifest.copy(), inline: roots.inline.copy()})
+    cache.keep_package_roots(key, shared5.PkgPackageRoots{manifest: roots.manifest.copy(), inline: roots.inline.copy()})
     Ok(roots)
 }
 
@@ -120,13 +117,13 @@ pkg_find_package_roots_checked: fn(cache: ^WorkspaceDeclarationCache, start: Str
 // checked workspace prevents a parent stock entry from becoming authority. The
 // inline walk ends at or below the manifest walk's end; its failure is reported
 // only when the manifest walk completes without one, as if it ran second.
-pkg_walk_package_roots: fn(cache: ^WorkspaceDeclarationCache, root: String, inline: Bool) -[FS, Env]> PkgPackageRoots ManifestError! {
+pkg_walk_package_roots: fn(cache: ^shared5.WorkspaceDeclarationCache, root: String, inline: Bool) -[FS, Env]> shared5.PkgPackageRoots shared4.Error2! {
     ^dir: root
     ^seeking_inline: inline
     ^inline_root: String?{None}
-    ^inline_error: ManifestError?{None}
+    ^inline_error: shared4.Error2?{None}
     loop {
-        authority: if AuthorityResolver.open_for_authority_walk(^cache, dir) == {
+        authority: if shared5.AuthorityResolver.open_for_authority_walk(^cache, dir) == {
             .Ok(found) -> found
             .Err(error) -> {
                 return Err(pkg_entry_authority_error(error))
@@ -139,7 +136,7 @@ pkg_walk_package_roots: fn(cache: ^WorkspaceDeclarationCache, root: String, inli
         // resolve wherever it carries a package.
         resolver: if authority.move() == {
             .Val(opened) -> opened
-            .None -> AuthorityResolver.open(dir) !! return Err(pkg_entry_authority_error(err))
+            .None -> shared5.AuthorityResolver.open(dir) !! return Err(pkg_entry_authority_error(err))
         }
         ^workspace: false
         if walked { workspace = pkg_entry_has_workspace(resolver, ^cache)! }
@@ -172,17 +169,17 @@ pkg_walk_package_roots: fn(cache: ^WorkspaceDeclarationCache, root: String, inli
         }
         if has_manifest { return pkg_package_roots_found(Val(dir), inline_root, inline_error)! }
         if workspace { return pkg_package_roots_found(None, inline_root, inline_error)! }
-        parent: AuthorityResolver.authority_walk_parent(dir) ?? return pkg_package_roots_found(None, inline_root, inline_error)!
+        parent: shared5.AuthorityResolver.authority_walk_parent(dir) ?? return pkg_package_roots_found(None, inline_root, inline_error)!
         dir = parent
     }
 }
 
-pkg_package_roots_found: fn(manifest: String?, inline: String?, inline_error: ManifestError?) -> PkgPackageRoots ManifestError! {
+pkg_package_roots_found: fn(manifest: String?, inline: String?, inline_error: shared4.Error2?) -> shared5.PkgPackageRoots shared4.Error2! {
     if inline_error == .Val(error) { return Err(error.copy()) }
-    Ok(PkgPackageRoots{manifest: manifest.copy(), inline: inline.copy()})
+    Ok(shared5.PkgPackageRoots{manifest: manifest.copy(), inline: inline.copy()})
 }
 
-pkg_find_manifest_root_checked: fn(cache: ^WorkspaceDeclarationCache, start: String) -[FS, Env]> String? ManifestError! {
+pkg_find_manifest_root_checked: fn(cache: ^shared5.WorkspaceDeclarationCache, start: String) -[FS, Env]> String? shared4.Error2! {
     if pkg_find_package_roots_checked(^cache, start, false) == {
         .Ok(roots) -> Ok(roots.manifest)
         .Err(error) -> Err(error)
@@ -191,8 +188,8 @@ pkg_find_manifest_root_checked: fn(cache: ^WorkspaceDeclarationCache, start: Str
 
 // run.jet, then src/run.jet. A stock entry with no carrier does not hide the
 // second candidate's carrier.
-pkg_checked_inline_package_entry: fn(resolver: AuthorityResolver) -[FS, Env]> CheckedFile? ManifestError! {
-    candidates: [String]{DEFAULT_ENTRY_FILE, "src/{DEFAULT_ENTRY_FILE}"}
+pkg_checked_inline_package_entry: fn(resolver: shared5.AuthorityResolver) -[FS, Env]> shared5.CheckedFile? shared4.Error2! {
+    candidates: [String]{syntax_registry.DEFAULT_ENTRY_FILE, "src/{syntax_registry.DEFAULT_ENTRY_FILE}"}
     loop relative in candidates {
         file: resolver.checked_file(relative) !! {
             if err.is_missing() { skip }
@@ -203,7 +200,7 @@ pkg_checked_inline_package_entry: fn(resolver: AuthorityResolver) -[FS, Env]> Ch
             .Ok(found) -> found
             .Err(error) -> {
                 resolver.revalidate_file(file) !! return Err(pkg_entry_authority_error(err))
-                return Err(ManifestError{diagnostic: error.diagnostic()})
+                return Err(shared4.Error2{diagnostic: error.diagnostic()})
             }
         }
         resolver.revalidate_file(file) !! return Err(pkg_entry_authority_error(err))
@@ -214,8 +211,8 @@ pkg_checked_inline_package_entry: fn(resolver: AuthorityResolver) -[FS, Env]> Ch
 
 // Both carrier forms complete through PackageLoad's transactional Config
 // composition followed by guarantees, defaults and flat member validation.
-pkg_entry_load_conventional: fn(root: String) -[FS, Env]> PackageFacts? ManifestError! {
-    resolver: AuthorityResolver.open(root) !! {
+pkg_entry_load_conventional: fn(root: String) -[FS, Env]> shared4.PackageFacts? shared4.Error2! {
+    resolver: shared5.AuthorityResolver.open(root) !! {
         if err.is_missing() { return Ok(None) }
         return Err(pkg_entry_authority_error(err))
     }
@@ -225,13 +222,13 @@ pkg_entry_load_conventional: fn(root: String) -[FS, Env]> PackageFacts? Manifest
     }
     resolver.revalidate_file(manifest.file) !! return Err(pkg_entry_authority_error(err))
     ^facts: manifest.facts.copy()
-    ^compose_error: PackageParseError?{None}
-    if pkg_load_compose_and_validate(^facts, resolver) == .Err(error) { compose_error = Val(error) }
+    ^compose_error: shared4.PackageParseError?{None}
+    if shared5.pkg_load_compose_and_validate(^facts, resolver) == .Err(error) { compose_error = Val(error) }
     resolver.revalidate_file(manifest.file) !! return Err(pkg_entry_authority_error(err))
     if compose_error == .Val(error) {
         authority_error: if error == {
-            .NestedMembers(member_root, member) -> AuthorityError.NestedMembers{root: member_root, member: member}
-            .MissingName | .MissingRecord(_) | .MalformedField(_) | .UnknownField(_) | .UnknownOutputKind(_) | .InvalidValue(_, _) | .RetiredRecordHead | .ConfigMembers | .Composition(_) | .LintPolicyCode(_, _) | .BadTarget(_, _, _) | .BadTargetField(_, _) | .ReservedSection(_) | .BadEffectsBlock(_) | .RetiredAuthorityField(_, _) | .BadMemoryPolicy(_) | .BadGuaranteePolicy(_) | .BadPackagePolicy(_) | .BadAllocatorPolicy(_) -> AuthorityError.Invalid{path: manifest.file.path.copy(), detail: error.message()}
+            .NestedMembers(member_root, member) -> shared5.AuthorityError.NestedMembers{root: member_root, member: member}
+            .MissingName | .MissingRecord(_) | .MalformedField(_) | .UnknownField(_) | .UnknownOutputKind(_) | .InvalidValue(_, _) | .RetiredRecordHead | .ConfigMembers | .Composition(_) | .LintPolicyCode(_, _) | .BadTarget(_, _, _) | .BadTargetField(_, _) | .ReservedSection(_) | .BadEffectsBlock(_) | .RetiredAuthorityField(_, _) | .BadMemoryPolicy(_) | .BadGuaranteePolicy(_) | .BadPackagePolicy(_) | .BadAllocatorPolicy(_) -> shared5.AuthorityError.Invalid{path: manifest.file.path.copy(), detail: error.message()}
         }
         return Err(pkg_entry_authority_error(authority_error))
     }
@@ -239,28 +236,28 @@ pkg_entry_load_conventional: fn(root: String) -[FS, Env]> PackageFacts? Manifest
 }
 
 // Never reopen the held entry by pathname.
-pkg_package_facts_from_checked_entry: fn(resolver: AuthorityResolver, entry: CheckedFile, origin: String, manifest_root: String?) -[FS, Env]> PackageFacts? ManifestError! {
+pkg_package_facts_from_checked_entry: fn(resolver: shared5.AuthorityResolver, entry: shared5.CheckedFile, origin: String, manifest_root: String?) -[FS, Env]> shared4.PackageFacts? shared4.Error2! {
     resolver.revalidate_file(entry) !! return Err(pkg_entry_authority_error(err))
     source: entry.text() !! return Err(pkg_entry_authority_error(err))
     block: if pkg_extract_inline_package(source) == {
         .Ok(found) -> found
         .Err(error) -> {
             resolver.revalidate_file(entry) !! return Err(pkg_entry_authority_error(err))
-            return Err(ManifestError{diagnostic: error.diagnostic()})
+            return Err(shared4.Error2{diagnostic: error.diagnostic()})
         }
     }
     resolver.revalidate_file(entry) !! return Err(pkg_entry_authority_error(err))
     if block == .Val(inline) {
         if manifest_root != None { return Err(pkg_inline_manifest_conflict(Val(inline.span))) }
-        ^facts: if PackageFacts.parse_uncomposed(inline.body(source), origin) == {
+        ^facts: if shared4.PackageFacts.parse_uncomposed(inline.body(source), origin) == {
             .Ok(parsed) -> parsed
             .Err(error) -> {
                 resolver.revalidate_file(entry) !! return Err(pkg_entry_authority_error(err))
                 return Err(pkg_inline_body_error(error, inline.body_span))
             }
         }
-        ^compose_error: PackageParseError?{None}
-        if pkg_load_compose_and_validate(^facts, resolver) == .Err(error) {
+        ^compose_error: shared4.PackageParseError?{None}
+        if shared5.pkg_load_compose_and_validate(^facts, resolver) == .Err(error) {
             compose_error = Val(error)
         }
         resolver.revalidate_file(entry) !! return Err(pkg_entry_authority_error(err))
@@ -283,8 +280,8 @@ pkg_package_facts_from_checked_entry: fn(resolver: AuthorityResolver, entry: Che
 
 // Retain the stock carrier's whole-block span when a different entry exposed
 // the conflict.
-pkg_inline_root_conflict: fn(root: String) -[FS, Env]> ManifestError ManifestError! {
-    resolver: AuthorityResolver.open(root) !! return Err(pkg_entry_authority_error(err))
+pkg_inline_root_conflict: fn(root: String) -[FS, Env]> shared4.Error2 shared4.Error2! {
+    resolver: shared5.AuthorityResolver.open(root) !! return Err(pkg_entry_authority_error(err))
     found: pkg_checked_inline_package_entry(resolver)!
     entry: found ?? return Ok(pkg_inline_manifest_conflict(None))
     source: entry.text() !! return Err(pkg_entry_authority_error(err))
@@ -292,7 +289,7 @@ pkg_inline_root_conflict: fn(root: String) -[FS, Env]> ManifestError ManifestErr
         .Ok(inline) -> inline
         .Err(error) -> {
             resolver.revalidate_file(entry) !! return Err(pkg_entry_authority_error(err))
-            return Err(ManifestError{diagnostic: error.diagnostic()})
+            return Err(shared4.Error2{diagnostic: error.diagnostic()})
         }
     }
     resolver.revalidate_file(entry) !! return Err(pkg_entry_authority_error(err))
@@ -302,8 +299,8 @@ pkg_inline_root_conflict: fn(root: String) -[FS, Env]> ManifestError ManifestErr
 
 // The supplied root is the explicit authority boundary; stock inline entry
 // takes precedence only in the absence of a discovered conventional carrier.
-pkg_package_facts_for_root: fn(cache: ^WorkspaceDeclarationCache, root: String) -[FS, Env]> PackageFacts? ManifestError! {
-    resolver: AuthorityResolver.open(root) !! return Err(pkg_entry_authority_error(err))
+pkg_package_facts_for_root: fn(cache: ^shared5.WorkspaceDeclarationCache, root: String) -[FS, Env]> shared4.PackageFacts? shared4.Error2! {
+    resolver: shared5.AuthorityResolver.open(root) !! return Err(pkg_entry_authority_error(err))
     manifest_root: pkg_find_manifest_root_checked(^cache, resolver.root)!
     stock: pkg_checked_inline_package_entry(resolver)!
     entry: stock ?? {
@@ -323,10 +320,10 @@ pkg_package_facts_for_root: fn(cache: ^WorkspaceDeclarationCache, root: String) 
 
 // A non-stock entry may inherit a parent's stock inline Package only when it
 // has no carrier of its own.
-pkg_package_facts_for_entry: fn(cache: ^WorkspaceDeclarationCache, entry: String) -[FS, Env]> PackageFacts? ManifestError! {
-    parent: pkg_authority_effective_root(pkg_path_parent(entry))
-    resolver: AuthorityResolver.open(parent) !! return Err(pkg_entry_read_error(entry, err))
-    checked: resolver.checked_file(pkg_path_file_name(entry)) !! return Err(pkg_entry_read_error(entry, err))
+pkg_package_facts_for_entry: fn(cache: ^shared5.WorkspaceDeclarationCache, entry: String) -[FS, Env]> shared4.PackageFacts? shared4.Error2! {
+    parent: shared5.pkg_authority_effective_root(shared5.pkg_path_parent(entry))
+    resolver: shared5.AuthorityResolver.open(parent) !! return Err(pkg_entry_read_error(entry, err))
+    checked: resolver.checked_file(shared5.pkg_path_file_name(entry)) !! return Err(pkg_entry_read_error(entry, err))
     checked.text() !! return Err(pkg_unreadable_entry(entry, err))
     roots: pkg_find_package_roots_checked(^cache, resolver.root, true)!
     manifest_root: roots.manifest
@@ -353,4 +350,15 @@ pkg_package_facts_for_entry: fn(cache: ^WorkspaceDeclarationCache, entry: String
     }
     resolver.revalidate_file(checked) !! return Err(pkg_entry_authority_error(err))
     Ok(inherited)
+}
+
+shared4: module {}
+
+shared5: module {
+// The package carriers above one start: the nearest manifest root, and the
+// nearest inline Package carrier root when the walk looks for one.
+PkgPackageRoots: struct {
+    manifest: String?,
+    inline: String?,
+}
 }
