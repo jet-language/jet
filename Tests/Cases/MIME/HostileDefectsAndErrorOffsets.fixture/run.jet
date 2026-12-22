@@ -1,0 +1,54 @@
+use mail: core.net.mail
+
+run: fn() {
+    // 1. Prohibited RFC 2047 encoded words in quoted display names and addr-specs
+    // stay literal AND record a recoverable defect.
+    quoted_msg: mail.parse("From: \"=?utf-8?Q?quoted?=\" <q@example.test>\r\n\r\n".bytes().copy()) !! panic("{err:Debug}")
+    from_field: (quoted_msg.part.head.field("From") !! panic("{err:Debug}")) ?? panic("From")
+    from_addrs: from_field.addresses() !! panic("{err:Debug}")
+    print("quoted literal [{from_addrs[0].name}] defects {quoted_msg.defects.len()} {quoted_msg.defects[0].kind:Debug} {quoted_msg.defects[0].field ?? ""}")
+
+    addr_msg: mail.parse("To: a@=?utf-8?Q?evil.test?=\r\n\r\n".bytes().copy()) !! panic("{err:Debug}")
+    to_field: (addr_msg.part.head.field("To") !! panic("{err:Debug}")) ?? panic("To")
+    to_addrs: to_field.addresses() !! panic("{err:Debug}")
+    print("addr literal [{to_addrs[0].domain}] defects {addr_msg.defects.len()} {addr_msg.defects[0].kind:Debug} {addr_msg.defects[0].field ?? ""}")
+
+    valid_msg: mail.parse("From: =?utf-8?Q?Ana?= <ana@example.test>\r\n\r\n".bytes().copy()) !! panic("{err:Debug}")
+    print("valid encoded word defects {valid_msg.defects.len()}")
+
+    group_msg: mail.parse("To: \"=?utf-8?Q?grp?=\": a@example.test;\r\n\r\n".bytes().copy()) !! panic("{err:Debug}")
+    print("group quoted defects {group_msg.defects.len()} {group_msg.defects[0].kind:Debug} {group_msg.defects[0].field ?? ""}")
+
+    padded_b64_msg: mail.parse("From: \"=?utf-8?B?aGk=?=\" <b@example.test>\r\n\r\n".bytes().copy()) !! panic("{err:Debug}")
+    padded_from: (padded_b64_msg.part.head.field("From") !! panic("{err:Debug}")) ?? panic("From")
+    padded_addrs: padded_from.addresses() !! panic("{err:Debug}")
+    print("padded b64 literal [{padded_addrs[0].name}] defects {padded_b64_msg.defects.len()} {padded_b64_msg.defects[0].kind:Debug}")
+
+    // 2. Incomplete RFC 2231 parameter continuations record a defect instead of
+    // silently discarding later segments, even when an extended `name*` form is
+    // also present.
+    gapped_msg: mail.parse("Content-Disposition: attachment; filename*0=part0; filename*2=part2.txt\r\n\r\nhello".bytes().copy()) !! panic("{err:Debug}")
+    print("gapped filename [{gapped_msg.part.filename ?? ""}] defects {gapped_msg.defects.len()} {gapped_msg.defects[0].kind:Debug} {gapped_msg.defects[0].field ?? ""}")
+
+    missing0_msg: mail.parse("Content-Disposition: attachment; filename*1=only1.txt\r\n\r\nhello".bytes().copy()) !! panic("{err:Debug}")
+    print("missing0 filename [{missing0_msg.part.filename ?? "none"}] defects {missing0_msg.defects.len()} {missing0_msg.defects[0].kind:Debug}")
+
+    ext_plus_gap_msg: mail.parse("Content-Disposition: attachment; filename*=utf-8''whole.txt; filename*2=tail.txt\r\n\r\nhello".bytes().copy()) !! panic("{err:Debug}")
+    print("ext plus gap filename [{ext_plus_gap_msg.part.filename ?? ""}] defects {ext_plus_gap_msg.defects.len()} {ext_plus_gap_msg.defects[0].kind:Debug}")
+
+    // 3. Transfer-decoding errors point byte_offset to the failing byte in the
+    // message (body_start + codec offset), not body_start.
+    b64_head: "Content-Transfer-Encoding: base64\r\n\r\n"
+    b64_err: if mail.parse("{b64_head}aGVs*G8=".bytes().copy()) == {
+        .Ok(_) -> panic("expected base64 error")
+        .Err(error) -> error
+    }
+    print("b64 offset {b64_err.byte_offset ?? -1} expected {b64_head.bytes().len() + 4}")
+
+    qp_head: "Content-Transfer-Encoding: quoted-printable\r\n\r\n"
+    qp_err: if mail.parse("{qp_head}100% =zz".bytes().copy()) == {
+        .Ok(_) -> panic("expected qp error")
+        .Err(error) -> error
+    }
+    print("qp offset {qp_err.byte_offset ?? -1} expected {qp_head.bytes().len() + 6}")
+}

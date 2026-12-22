@@ -147,11 +147,42 @@ priv tokens_of: fn(text: [U8], max_depth: Int?) -> [Token] MailError! {
     Ok(out)
 }
 
+// Whether `raw` contains an RFC 2047 encoded-word token (`=?charset?enc?text?=`),
+// scanned in a single linear pass.
+priv has_encoded_word_like: fn(raw: [U8]) -> Bool {
+    ^i: 0
+    loop i + 8 <= raw.len() {
+        if raw[i] != 61 || raw[i + 1] != 63 {
+            i += 1
+            skip
+        }
+        ^q: 0
+        ^j: i + 2
+        loop j < raw.len() {
+            b: raw[j]
+            if b <= 32 || b >= 127 { break }
+            if b == 61 && j + 1 < raw.len() && raw[j + 1] == 63 {
+                if q == 2 && j + 2 < raw.len() && raw[j + 2] == 61 { return true }
+                break
+            }
+            if b == 63 {
+                q += 1
+                if q == 3 && j + 1 < raw.len() && raw[j + 1] == 61 { return true }
+                if q > 3 { break }
+            }
+            j += 1
+        }
+        i = if j > i + 2 { j } else { i + 2 }
+    }
+    false
+}
+
 // The list being read; `at` never passes the End token.
 priv AddressList: struct {
     tokens: [Token],
     at: Int,
     name_limit: Int?,
+    prohibited_encoded_word: Bool,
 
     refuse: fn(self, reason: String) -> MailError { words.mail_error(.Address, Val(self.tokens[self.at].at), reason) }
 
@@ -159,7 +190,14 @@ priv AddressList: struct {
     mailbox: fn(^self) -> MailAddress? MailError! {
         start: self.at
         loop self.tokens[self.at].kind == .Atom || self.tokens[self.at].kind == .Quoted || self.tokens[self.at].marks(46) { self.at += 1 }
-        if self.tokens[self.at].marks(58) { return Ok(None) }
+        if self.tokens[self.at].marks(58) {
+            loop k in start..<self.at {
+                if self.tokens[k].kind == .Quoted && has_encoded_word_like(self.tokens[k].text) {
+                    self.prohibited_encoded_word = true
+                }
+            }
+            return Ok(None)
+        }
         if !self.tokens[self.at].marks(60) {
             self.at = start
             return Ok(Val(self.address("")!))
@@ -175,7 +213,7 @@ priv AddressList: struct {
     // The display name in the tokens from `start` to `at`: words joined by one
     // space where the field has a gap. Senders leave dots in encoded words, so
     // the tokens between two gaps are tried as one word.
-    phrase: fn(self, start: Int) -> String MailError! {
+    phrase: fn(^self, start: Int) -> String MailError! {
         ^out: [U8]{}
         ^after_word: false
         ^i: start
@@ -188,6 +226,7 @@ priv AddressList: struct {
                 loop byte in self.tokens[i].text { run.push(byte) }
                 i += 1
             }
+            if quoted && has_encoded_word_like(run) { self.prohibited_encoded_word = true }
             decoded: if quoted { None } else { words.decode_word(run) }
             if first > start && self.tokens[first].gap && !(after_word && decoded != None) { out.push(32) }
             after_word = decoded != None
@@ -213,6 +252,7 @@ priv AddressList: struct {
             domain = self.text(self.at)!
             self.at += 1
         } else { domain = self.dotted()! }
+        if has_encoded_word_like(local.bytes()) || has_encoded_word_like(domain.bytes()) { self.prohibited_encoded_word = true }
         Ok(MailAddress{name: name.copy(), local: local, domain: domain})
     }
 
@@ -239,7 +279,23 @@ priv AddressList: struct {
 /// Every mailbox in the address list `text`, a group's members among them.
 /// Errors carry the offset in `text`.
 parse_addresses: fn(text: [U8], max_comment_depth: Int?, max_name_bytes: Int?) -> [MailAddress] MailError! {
-    ^list: AddressList{tokens: tokens_of(text, max_comment_depth)!, at: 0, name_limit: max_name_bytes.copy()}
+    Ok(parse_addresses_checked(text, max_comment_depth, max_name_bytes)!.addresses)
+}
+
+/// Whether `text` parses as a valid address list that keeps an RFC 2047
+/// encoded word literal inside a quoted string or addr-spec (RFC 2047 §5).
+has_prohibited_encoded_word: fn(text: [U8], max_comment_depth: Int?, max_name_bytes: Int?) -> Bool {
+    checked: parse_addresses_checked(text, max_comment_depth, max_name_bytes) !! return false
+    checked.prohibited_encoded_word
+}
+
+priv CheckedAddresses: struct {
+    addresses: [MailAddress],
+    prohibited_encoded_word: Bool,
+}
+
+priv parse_addresses_checked: fn(text: [U8], max_comment_depth: Int?, max_name_bytes: Int?) -> CheckedAddresses MailError! {
+    ^list: AddressList{tokens: tokens_of(text, max_comment_depth)!, at: 0, name_limit: max_name_bytes.copy(), prohibited_encoded_word: false}
     ^out: [MailAddress]{}
     ^group: false
     loop {
@@ -257,7 +313,7 @@ parse_addresses: fn(text: [U8], max_comment_depth: Int?, max_name_bytes: Int?) -
         }
         if list.tokens[list.at].kind == .End {
             if group { return Err(list.refuse("a group is never closed")) }
-            return Ok(out)
+            return Ok(CheckedAddresses{addresses: out, prohibited_encoded_word: list.prohibited_encoded_word})
         }
         if !list.tokens[list.at].marks(44) { return Err(list.refuse("addresses need a `,` between them")) }
         list.at += 1

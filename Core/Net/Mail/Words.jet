@@ -189,6 +189,59 @@ parameter_forms: fn(rows: [[String]], name: String) -> Int {
     forms
 }
 
+/// Parameter base names whose RFC 2231 continuations have a missing segment,
+/// duplicate plain/encoded segment at the same index, or malformed index.
+/// Runs in linear time in the number of parameters.
+parameter_incomplete_continuations: fn(rows: [[String]]) -> [String] {
+    ^places: [String:Int]{}
+    ^bases: [String]{}
+    ^base_slot: [String:Int]{}
+    ^buckets: [[String]]{}
+    loop (index, row) in rows {
+        key: row[0]
+        places[key.copy()] = index
+        parts: key.partition("*")
+        if parts.sep == "*" && parts.head != "" {
+            slot: if base_slot.get(parts.head) == .Val(existing) {
+                existing
+            } else {
+                next: bases.len()
+                bases.push(parts.head.copy())
+                base_slot[parts.head.copy()] = next
+                buckets.push([String]{})
+                next
+            }
+            if parts.tail != "" { buckets[slot].push(parts.tail.copy()) }
+        }
+    }
+    ^broken: [String]{}
+    loop (slot, base) in bases {
+        if buckets[slot].len() == 0 { skip }
+        ^contiguous: 0
+        ^duplicate_slot: false
+        loop {
+            has_enc: places.get("{base}*{contiguous}*") != None
+            has_plain: places.get("{base}*{contiguous}") != None
+            if has_enc && has_plain { duplicate_slot = true }
+            if !has_enc && !has_plain { break }
+            contiguous += 1
+        }
+        ^bad: duplicate_slot
+        loop tail in buckets[slot] {
+            if bad { break }
+            digits: if tail.ends_with("*") { tail.remove_suffix("*") } else { tail.copy() }
+            if digits == "" {
+                bad = true
+                skip
+            }
+            parsed: Int.parse(digits) !! -1
+            if parsed < 0 || parsed >= contiguous { bad = true }
+        }
+        if bad { broken.push(base) }
+    }
+    broken
+}
+
 // The pieces of one value joined, percent escapes read in the encoded ones;
 // the first encoded piece starts with `charset'language'`.
 priv extended: fn(pieces: [String], encoded: [Bool]) -> Parameter {

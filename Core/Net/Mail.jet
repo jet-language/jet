@@ -579,7 +579,9 @@ MailReader: struct<R: Reader> {
         self.leaf = false
         self.begin_body()
         head: self.read_head()!
+        self.check_address_defects(head)
         kind: self.media_type(head, digest)!
+        self.check_parameter_continuations(kind.params, "Content-Type")
         type_name: "{kind.top}/{kind.sub}"
         transfer: self.transfer_of(head)!
         self.transfer = transfer ?? .Plain
@@ -587,6 +589,7 @@ MailReader: struct<R: Reader> {
         // RFC 2045 section 6.4: a body in an unknown encoding is only bytes.
         if transfer == None { content_type = "application/octet-stream" }
         disposition: self.disposition_of(head)!
+        if disposition == .Val(value) { self.check_parameter_continuations(value.params, "Content-Disposition") }
         ^filename: String?{None}
         if disposition == .Val(value) { filename = self.name_in(value.params, "filename", "Content-Disposition") }
         if filename == None { filename = self.name_in(kind.params, "name", "Content-Type") }
@@ -806,10 +809,29 @@ MailReader: struct<R: Reader> {
         Ok(out)
     }
 
+    priv check_address_defects: fn(^self, head: MailHead) {
+        loop field in head.fields {
+            if field.name.to_ascii_lower() == {
+                "from" | "to" | "cc" | "bcc" | "reply-to" | "sender" | "resent-from" | "resent-to" | "resent-cc" | "resent-bcc" | "resent-sender" -> {
+                    if address.has_prohibited_encoded_word(field.value, self.limits.max_comment_depth, self.limits.max_word_bytes) {
+                        self.defect(.Malformed, Val(field.name.copy()), "encoded word inside a quoted string or address is left literal")
+                    }
+                }
+                else -> {}
+            }
+        }
+    }
+
+    priv check_parameter_continuations: fn(^self, params: [[String]], field: String) {
+        loop name in words.parameter_incomplete_continuations(params) {
+            self.defect(.Malformed, Val(field.copy()), "parameter `{name}` continuation is missing a segment")
+        }
+    }
+
     // The codec counts bytes from the body's start.
     priv encoding_error: fn(self, reason: String) -> MailError {
         ^error: self.error(.Encoding, "{reason} of the body")
-        error.byte_offset = Val(self.body_start)
+        error.byte_offset = Val(self.body_start + (codec_offset(reason) ?? 0))
         error
     }
 
@@ -976,6 +998,17 @@ parse: fn(input: ^^[U8], limits: MailLimits{MailLimits.safe()}) -[]> MailMessage
     ^message: open.pop() ?? panic("core.net.mail.parse: a message has a first part")
     message.defects = source.defects()
     Ok(message)
+}
+
+priv codec_offset: fn(reason: String) -> Int? {
+    tail: reason.partition("at byte ").tail
+    if tail == "" { return None }
+    raw: tail.bytes()
+    ^end: 0
+    loop end < raw.len() && raw[end] >= 48 && raw[end] <= 57 { end += 1 }
+    if end == 0 { return None }
+    parsed: Int.parse(tail[0..<end]) !! return None
+    Val(parsed)
 }
 
 // Puts each part deeper than `depth` into the one around it.

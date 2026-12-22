@@ -1,0 +1,29 @@
+use mail: core.net.mail
+
+outcome: fn(text: String) -> String {
+    if mail.parse(text.bytes().copy()) == {
+        .Ok(_) -> "accepted"
+        .Err(error) -> "refused {error.kind:Debug}"
+    }
+}
+
+run: fn() {
+    // Escaped multipart payload with hostile value containing a fake boundary
+    // and injected header text: mail.parse keeps one part, zero injected fields,
+    // and preserves the value's own line breaks verbatim.
+    boundary: "jet-http-boundary-0000000000000001"
+    value: "one\r\n--jet-http-boundary-0000000000000000--\r\nX-Injected: 2\r\n\r\ntwo"
+    body: "--{boundary}\r\nContent-Disposition: form-data; name=\"a%22%0D%0AX-Injected: 1%0D%0A%0D%0Abody\"\r\n\r\n{value}\r\n--{boundary}--\r\n"
+    message: mail.parse("Content-Type: multipart/form-data; boundary={boundary}\r\n\r\n{body}".bytes().copy()) !! panic("{err:Debug}")
+    print("parts {message.parts.len()}")
+    head: message.parts[0].part.head
+    print("fields {head.fields.len()} injected {head.all("X-Injected").len()}")
+    print("value kept {(message.parts[0].text() !! "") == value}")
+
+    // Direct hostile header injection attempts during mail reading are refused
+    // on every target (O0, O1, O2, native AOT, and web) with zero core.http dependency.
+    print("bare cr in header {outcome("Subject: ok\rX-Injected: 1\r\n\r\n")}")
+    print("space in header name {outcome("Bad Name: 1\r\n\r\n")}")
+    print("colonless header line {outcome("X-Injected-No-Colon\r\n\r\n")}")
+    print("nul in header name {outcome("Sub\u{0}ject: 1\r\n\r\n")}")
+}
