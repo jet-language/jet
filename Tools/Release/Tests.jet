@@ -9,6 +9,13 @@ use {
     hex: core.encoding.hex
     json: core.encoding.json
     sys: core.sys
+    build.[parse_build_args]
+    admit.[BaselineRule, CC_PACK_SOURCE, CC_PACK_TABLE, Compared, Disposition, KNOWN_LEDGER, PinnedAsset, Pre, ROWS_SCHEMA, RowFile, SuiteResult, SuiteRow, baseline_info, baseline_picks, carried_stale, chain_row, column_text, compare_suites, cpu_count, current_seed, flaky_row, gate_preflight, jetpack_keys, judged_release, kit_suites, ledger_changes, ledger_ids, ledger_owns, merge_tree_conflicts, merged_rows, native_suites_of, new_ctx, parse_admit_args, parse_chain_result, parse_dispositions, parse_row_file, pinned_asset_problem, pinned_assets, registries_verdict, rerun_ids, reused_flaky, row_file_problems, row_file_text, shard_pool, speed_detail, suite_row, suite_vars, untracked_row, unused_dispositions]
+    gate.[Remote, Tag, admission_problems, github_slug, next_release_name, remote_problems, remote_tags, tag_commit]
+    publish.[AUDIT_DIR, Outcome, Programs, STAGE_DIR, Signer, candidate_step, pinned_hash_problems, repack_problems, upload_step, write_audit]
+    record.[CANDIDATE_FILE, CANDIDATE_SCHEMA, NOTES_FILE, SIGNATURE_FILE, content_digest, sealed_record, verify_digest]
+    release.[ADMISSION, Artifact, FLAKY, IDENTITY_PART, INPUT, MISMATCH, MISSING_RUNNER, NONDETERMINISM, PARTIAL, PART_NOTE, PART_OWNER, PERSONAL, Problem, REMOTE, RUNTIME_PACKER_PART, SIGNING, SKIPPED, STALE, array_field, crc_text, debug_file_problem, field, identity_digest, image_part_text, is_hex, problem, read_release, sha256_hex, shipped_artifacts, sums_text, text_field]
+    seed.[Admission, COMPILER_ALIASES, GIT_REPOSITORY_VARS, Job, Var, export_commit, git_in, link_compiler_aliases, run_batch, run_logged, set_var, sha256_file]
 }
 
 COMMIT: "1111111111111111111111111111111111111111"
@@ -206,7 +213,7 @@ run_candidate: fn(fixture: Fixture) -[FS, Env, Exec, Time, Time.Wait]> Outcome {
 }
 
 publish: fn(fixture: Fixture, dry_run: Bool{false}) -[FS, Env, Exec, Time, Time.Wait]> Outcome {
-    publish_step(fixture.dir, repo_root(), fixture.signer.public_key, fixture.remote, fixture.programs, dry_run: dry_run)
+    upload_step(fixture.dir, repo_root(), fixture.signer.public_key, fixture.remote, fixture.programs, dry_run: dry_run)
 }
 
 problem_lines: fn(problems: [Problem]) -> String {
@@ -919,7 +926,7 @@ boot_seeds: fn(label: String) -[FS, Env]> String {
     seeds: files.mkdtemp("jet-release-genuine-") !! panic("scratch: {err:Debug}")
     identity: put_seed(files.join(seeds, "a0.0.25"), "published jet\n", "a0.0.25")
     files.symlink("a0.0.25", files.join(seeds, "current")) !! panic("current: {err:Debug}")
-    current: release_info(seeds)
+    current: current_seed(seeds)
     assert_eq(current.error, "")
     assert_eq(current.genuine, "")
     column: baseline_info(seeds, current)
@@ -931,7 +938,7 @@ boot_seeds: fn(label: String) -[FS, Env]> String {
 
 #Test("a boot seed builds the chain and the release its RELEASE.json names is the release column") {
     seeds: boot_seeds("boot")
-    current: release_info(seeds)
+    current: current_seed(seeds)
     assert_eq(current.error, "")
     assert_eq(current.name, "boot-a0.0.25")
     assert_eq(current.identity, "jet@a0.0.26#{sha256_file(files.join(seeds, "boot-a0.0.25/jet"))}")
@@ -956,7 +963,7 @@ CORE_READING_JET: "#!/bin/sh\nif [ ! -f \"$JET_TOOLCHAIN_ROOT/Core/Core.jet\" ];
     put_seed(files.join(seeds, "a0.0.25"), CORE_READING_JET, "a0.0.25")
     files.set_mode(files.join(seeds, "a0.0.25/jet"), 493) !! panic("chmod jet: {err:Debug}")
     files.symlink("a0.0.25", files.join(seeds, "current")) !! panic("current: {err:Debug}")
-    release: release_info(seeds)
+    release: current_seed(seeds)
     column: baseline_info(seeds, release)
     assert_eq(column.error, "")
     work_root: files.mkdtemp("jet-release-preflight-work-") !! panic("scratch: {err:Debug}")
@@ -986,12 +993,12 @@ CORE_READING_JET: "#!/bin/sh\nif [ ! -f \"$JET_TOOLCHAIN_ROOT/Core/Core.jet\" ];
 #Test("a run is refused when neither the current release nor the one it names has its released jet") {
     missing: boot_seeds("missing")
     files.rename(files.join(missing, "a0.0.25"), files.join(missing, "kept")) !! panic("rename: {err:Debug}")
-    gone: baseline_info(missing, release_info(missing))
+    gone: baseline_info(missing, current_seed(missing))
     assert(gone.error.starts_with("no baseline: the jet of boot-a0.0.25 is not the release its files name (SHA256SUMS does not list its jet"))
     assert(gone.error.ends_with("and {files.join(missing, "a0.0.25")} does not exist"))
     tampered: boot_seeds("tampered")
     put(files.join(tampered, "a0.0.25/jet"), "rebuilt jet\n")
-    rebuilt: baseline_info(tampered, release_info(tampered))
+    rebuilt: baseline_info(tampered, current_seed(tampered))
     assert(rebuilt.error.contains(", nor is {files.join(tampered, "a0.0.25")}'s: SHA256SUMS does not list its jet"))
     assert(rebuilt.error.contains("IDENTITY jet@a0.0.25#"))
 }
@@ -1209,7 +1216,7 @@ row_file_verdict: fn(text: String) -> String {
     }
     paths: [String]{"Tests/UI/edited/x.jet", "Tests/Cases/p/fixtures/main.jet", "Tests/CLI/help.txt", "Tests/Cases/opt/fixture.jet", "Compiler/JetCLI/Source/CLI/Main.jet"}
     sources: [String:String]{"Tests/Cases/q/help.case": "stdout: = ../../cli/help.txt\n", "Tests/Cases/r/core.case": "run: jet check {{root}}/Core\n", "Tests/UI/same/x.jet": "run: fn() {{}}\n"}
-    picks: release_picks(rows, ReleaseRule{every: false, paths: paths, known: ledger_ids("Tests/UI/ledger/x\t#1\twhy\n"), sources: sources})
+    picks: baseline_picks(rows, BaselineRule{every: false, paths: paths, known: ledger_ids("Tests/UI/ledger/x\t#1\twhy\n"), sources: sources})
     assert_eq(
         ([loop pick in picks { "{pick.id} {pick.reason}" }]),
         [String]{
@@ -1224,7 +1231,7 @@ row_file_verdict: fn(text: String) -> String {
             "Tests/UI/tiers/x.jet failing on s2",
         },
     )
-    every: release_picks(rows, ReleaseRule{every: true, paths: [String]{}, known: [String:Bool]{}, sources: [String:String]{}})
+    every: baseline_picks(rows, BaselineRule{every: true, paths: [String]{}, known: [String:Bool]{}, sources: [String:String]{}})
     assert_eq(every.len(), 11)
     assert(!([loop pick in every { pick.id.copy() }]).contains("Tests/Cases/opt/run.case"))
 }

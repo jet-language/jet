@@ -42,12 +42,12 @@
 //             `jet test Compiler --profile corpora`, run by s2 with `--compiler` naming s2,
 //             then the release column's jet, on COMMIT's fixtures, compared per (suite, case,
 //             tier). Every candidate row runs. The release column runs the rows that can
-//             differ from s2's (release_picks): those s2 fails, those a known-failing line
+//             differ from s2's (baseline_picks): those s2 fails, those a known-failing line
 //             owns (s2's or the release's ledger), and those whose files changed since the
 //             release's commit; any other row passes on s2 with the files and ledger the
 //             release had, and counts as passing on the release. A release row an earlier
 //             run of this gate ran against the same release column carries over to this
-//             run (release_cache) unless a change since that run's commit reaches it
+//             run (baseline_cache) unless a change since that run's commit reaches it
 //             (carried_stale). A row the release passes
 //             and s2 fails twice is lost; a lost row needs a
 //             disposition line `suite<TAB>case<TAB>tier|*<TAB>#card<TAB>reason` in
@@ -133,7 +133,10 @@ use {
     sys: core.sys
     term: core.term
     time: core.time
-    jetpack_publication.[publication_key_paths]
+    jetpack_publication.sign.[publication_key_paths]
+    gate.[next_release_name]
+    release.[Artifact, INPUT, JET_VERSION_SOURCE, Problem, SIGNING_REGISTRY, array_field, debug_file_problem, identity_digest_file, identity_sha, int_field, is_hex, problem, read_text, sha256_hex, shipped_artifacts, sums_text, text_field, tree_artifacts, tree_jet_version]
+    seed.[Admission, Finished, Job, STACK, STAGE_FILES, Var, copy_file, copy_tree, dev_roots, drop_var, export_commit, git_in, host_target, in_dev_shell, inside, link_compiler_aliases, norust_var, preflight_gate, remove_tree, run_batch, run_logged, say, set_var, sha256_file, shortened, source_identity, tail_of]
 }
 
 // The native suites a full run covers have one home, SUITES of
@@ -152,7 +155,7 @@ REGISTRY_SUITE: "registries"
 // test` peaks near 5G, so three fit the release slot's 16G).
 REGISTRY_SHARDS: 3
 
-ADMIT_USAGE: "usage: jet run Tools/Release/Main.jet -- admit COMMIT [--summary TEXT] [--dispositions FILE] [--min-gains N] [--shards N] [--jobs N] [--timeout SEC] [--filter SUBSTR] [--reuse ROWS] [--seeds DIR] [--work DIR] [--check-gate]\n       jet run Tools/Release/Main.jet -- rows COMMIT --source IDENTITY --compiler IDENTITY --out FILE RESULTS..."
+ADMISSION_USAGE: "usage: jet run Tools/Release/Main.jet -- admit COMMIT [--summary TEXT] [--dispositions FILE] [--min-gains N] [--shards N] [--jobs N] [--timeout SEC] [--filter SUBSTR] [--reuse ROWS] [--seeds DIR] [--work DIR] [--check-gate]\n       jet run Tools/Release/Main.jet -- rows COMMIT --source IDENTITY --compiler IDENTITY --out FILE RESULTS..."
 
 // The jet sources that embed each pinned release asset (file, SHA-256, size):
 // the C toolchain packs of each host in CC_PACK_ASSETS.
@@ -166,7 +169,7 @@ CC_PACK_TABLE: "CC_PACK_ASSETS"
 // remains has no owning line and is untracked.
 TRACKED_FAILURES: [String]{"KNOWN-FAILING", "SKIP-HOST", "OPT-IN"}
 
-AdmitOptions: struct {
+AdmissionOptions: struct {
     commit: String,
     summary: String,
     dispositions: String,
@@ -192,8 +195,8 @@ is_count: fn(text: String) -> Bool {
 }
 
 // The options of `admit`; every problem is collected at once.
-parse_admit_args: fn(args: [String]) -> AdmitOptions {
-    ^options: AdmitOptions{commit: "", summary: "", dispositions: "", min_gains: 10, shards: 8, jobs: 0, timeout: 0, filter: "", reuse: "", seeds: "", work: "", check_gate: false, errors: [String]{}}
+parse_admit_args: fn(args: [String]) -> AdmissionOptions {
+    ^options: AdmissionOptions{commit: "", summary: "", dispositions: "", min_gains: 10, shards: 8, jobs: 0, timeout: 0, filter: "", reuse: "", seeds: "", work: "", check_gate: false, errors: [String]{}}
     values: [String]{"--summary", "--dispositions", "--filter", "--reuse", "--seeds", "--work"}
     counts: [String]{"--min-gains", "--shards", "--jobs", "--timeout"}
     ^index: 0
@@ -262,7 +265,7 @@ cpu_count: fn(list: String) -> Int {
 // all of them, since each pool alone would size its budget from the whole
 // cgroup room, and the slot's threads (`slot_cpus`) split the same way, at
 // least 1 each, or a given --jobs N.
-shard_pool: fn(options: AdmitOptions, processes: Int, slot_memory: String, slot_cpus: String) -> [String] {
+shard_pool: fn(options: AdmissionOptions, processes: Int, slot_memory: String, slot_cpus: String) -> [String] {
     ^digits: ""
     loop byte in slot_memory.bytes() {
         code: Int{byte}
@@ -763,7 +766,7 @@ seed_info: fn(dir: String) -[FS]> SeedRelease {
 }
 
 // The current release, `SEEDS/current`: the chain's seed, which builds s1.
-release_info: fn(seeds: String) -[Env, FS]> SeedRelease {
+current_seed: fn(seeds: String) -[Env, FS]> SeedRelease {
     link: files.join(seeds, "current")
     if !files.exists(link) { return no_seed("{link} does not exist") }
     dir: files.realpath(link) !! return no_seed("{link} does not resolve: {err:Debug}")
@@ -809,7 +812,7 @@ Pre: struct {
 
 absolute_or: fn(path: String) -[Env, FS]> String { files.absolute(path) !! path.copy() }
 
-preconditions: fn(options: AdmitOptions, root: String) -[Env, Exec, FS, Time.Wait]> Pre {
+preconditions: fn(options: AdmissionOptions, root: String) -[Env, Exec, FS, Time.Wait]> Pre {
     ^errors: options.errors.copy()
     dev: dev_roots(root, [String]{"JET_STATE_ROOT", "JET_SEEDS"})
     if dev.err != "" { errors.push(dev.err.copy()) }
@@ -830,13 +833,13 @@ preconditions: fn(options: AdmitOptions, root: String) -[Env, Exec, FS, Time.Wai
             native = listed.suites.copy()
         }
     }
-    release: release_info(seeds)
+    release: current_seed(seeds)
     if release.error != "" { errors.push(release.error.copy()) }
     baseline: if release.error == "" { baseline_info(seeds, release) } else { release.copy() }
     if release.error == "" && baseline.error != "" { errors.push(baseline.error.copy()) }
-    key: publication_key_paths(RELEASE_KEY).seed_path
+    key: publication_key_paths(SIGNING_REGISTRY).seed_path
     if options.filter == "" && !files.exists(key) {
-        errors.push("no release signing key at {key}: create it with `jet registry keygen --registry {RELEASE_KEY}`")
+        errors.push("no release signing key at {key}: create it with `jet registry keygen --registry {SIGNING_REGISTRY}`")
     }
     ^dispositions: [Disposition]{}
     if options.dispositions != "" {
@@ -879,7 +882,7 @@ SuiteResult: struct {
 }
 
 Ctx: struct {
-    options: AdmitOptions,
+    options: AdmissionOptions,
     root: String,
     // The dev tool roots' state root, where Jetpack/Bootstrap keeps its scratch.
     state: String,
@@ -999,7 +1002,7 @@ column_preflight: fn(side: String, jet: String, identity: String, tree: String, 
 
 // The release column's preflight, before any stage runs: its gate row, and
 // the refusal when its compiler can't read its tree's Core.
-release_preflight: fn(ctx: ^Ctx) -[Env, Exec, FS, IO, Time, Time.Wait]> String? {
+seed_preflight: fn(ctx: ^Ctx) -[Env, Exec, FS, IO, Time, Time.Wait]> String? {
     if column_preflight("release", ctx.baseline.jet, ctx.baseline.identity, ctx.release_tree, ctx.baseline.commit, ctx.work, ctx.vars) == .Val(refused) {
         record_row(^ctx, "preflight:release", "FAIL", refused)
         return Val(refused.copy())
@@ -1040,7 +1043,7 @@ refused_report: fn(ctx: Ctx, refused: String) -> String {
 // The gate's first step: refuses the run, writing REPORT.md, when the
 // release column's compiler can't read its tree's Core.
 gate_preflight: fn(ctx: ^Ctx) -[Env, Exec, FS, IO, Time, Time.Wait]> String? {
-    refused: release_preflight(^ctx) ?? return None
+    refused: seed_preflight(^ctx) ?? return None
     files.write(files.join(ctx.work, "REPORT.md"), refused_report(ctx, refused)) !! ()
     Val(refused.copy())
 }
@@ -1494,7 +1497,7 @@ lost_shown: fn(lost: [LostRow], count: Int) -> String {
 // The suite rows one compiler gave on one commit, in one file: this gate's
 // candidate column (evidence/rows-candidate.json, written by every unfiltered
 // run whose candidate rows are complete), a train's run with its own compiler
-// (`rows`), or the release column's carried rows (release_cache). `source` is
+// (`rows`), or the release column's carried rows (baseline_cache). `source` is
 // the compiler's source identity (`Tools/Agent/CompilerPackages.jet identity`;
 // empty for a release's jet), `compiler` its binary identity, and `rows` the
 // testkit's result rows, each naming its suite.
@@ -1682,7 +1685,7 @@ merged_rows: fn(prior: [SuiteRow], fresh: [SuiteRow], ids: [String]) -> [SuiteRo
 // name, jet, identity and tree, its jetpack engine, the filter and the time
 // limit), holding every release row the last run against that column ran or
 // carried, as of the commit it gated.
-release_cache: fn(ctx: Ctx) -[FS]> String {
+baseline_cache: fn(ctx: Ctx) -[FS]> String {
     engine: if ctx.baseline.jetpack != "" { sha256_file(ctx.baseline.jetpack) } else { "" }
     key: cache_key([String]{ctx.baseline.name.copy(), ctx.baseline.jet_sha.copy(), ctx.baseline.identity.copy(), ctx.baseline.commit.copy(), engine, ctx.options.filter.copy(), if ctx.options.timeout > 0 { "{ctx.options.timeout}" } else { "0" }})
     files.join(files.join(ctx.work_root, "cache"), "release-rows-{key}.json")
@@ -1722,7 +1725,7 @@ carried_stale: fn(rows: [SuiteRow], paths: [String], sources: [String:String], l
     stale
 }
 
-// The release rows release_cache carries to this run: the rows it holds that
+// The release rows baseline_cache carries to this run: the rows it holds that
 // no change between their commit `from` ("" with no usable cache) and COMMIT
 // reaches (carried_stale), and how many it `dropped` as stale.
 Carried: struct {
@@ -1734,7 +1737,7 @@ Carried: struct {
 no_carry: fn() -> Carried { Carried{rows: [SuiteRow]{}, from: "", dropped: 0} }
 
 carried_rows: fn(ctx: Ctx, sources: [String:String]) -[Exec, FS, Time.Wait]> Carried {
-    text: read_text(release_cache(ctx)) ?? return no_carry()
+    text: read_text(baseline_cache(ctx)) ?? return no_carry()
     file: parse_row_file(text) !! return no_carry()
     if file.compiler != ctx.baseline.identity { return no_carry() }
     if file.commit == ctx.sha {
@@ -1782,8 +1785,8 @@ ledger_owns: fn(known: [String:Bool], id: String) -> Bool {
     known.has_key(id.removesuffix(".jet"))
 }
 
-// What picks the release column's rows (release_picks).
-ReleaseRule: struct {
+// What picks the release column's rows (baseline_picks).
+BaselineRule: struct {
     // Run every row: the files COMMIT changed are unknown.
     every: Bool,
     // The files COMMIT changed since the release's commit.
@@ -1795,7 +1798,7 @@ ReleaseRule: struct {
 }
 
 // A row ID the release column runs, and why.
-ReleasePick: struct {
+BaselinePick: struct {
     id: String,
     reason: String,
 }
@@ -1863,13 +1866,13 @@ change_reason: fn(id: String, source: String, index: ChangeIndex) -> String {
 // passing on the release (judged_release). An opt-in ID never runs: a
 // `--cases` list runs the opt-in rows that the full kit run leaves opt-in on
 // both sides.
-release_picks: fn(rows: [SuiteRow], rule: ReleaseRule) -> [ReleasePick] {
+baseline_picks: fn(rows: [SuiteRow], rule: BaselineRule) -> [BaselinePick] {
     ^opt_in: [String:Bool]{}
     loop item in rows {
         if item.status == "OPT-IN" { opt_in[item.id.copy()] = true }
     }
     index: change_index(rows, rule.paths)
-    ^out: [ReleasePick]{}
+    ^out: [BaselinePick]{}
     ^picked: [String:Bool]{}
     loop item in rows {
         if picked.has_key(item.id) || opt_in.has_key(item.id) { skip }
@@ -1881,7 +1884,7 @@ release_picks: fn(rows: [SuiteRow], rule: ReleaseRule) -> [ReleasePick] {
         }
         if reason == "" { skip }
         picked[item.id.copy()] = true
-        out.push(ReleasePick{id: item.id.copy(), reason: reason})
+        out.push(BaselinePick{id: item.id.copy(), reason: reason})
     }
     out
 }
@@ -1906,7 +1909,7 @@ row_sources: fn(tree: String, rows: [SuiteRow]) -[FS]> [String:String] {
 
 // The release column judge_suites compares: the rows the release ran, then
 // the rows of each ID it did not run that s2 passes, skips on this host or
-// leaves opt-in. release_picks runs every other ID, so such a row has the
+// leaves opt-in. baseline_picks runs every other ID, so such a row has the
 // files and ledger lines the release had and passes on s2: it passes on the
 // release too (a host skip and an opt-in are the kit's, the same on both
 // sides).
@@ -1922,13 +1925,13 @@ judged_release: fn(ran: [SuiteRow], candidate: [SuiteRow]) -> [SuiteRow] {
     out
 }
 
-// The release column's rows for the candidate's: the IDs release_picks
-// names, carried from release_cache where an earlier run of this gate ran
+// The release column's rows for the candidate's: the IDs baseline_picks
+// names, carried from baseline_cache where an earlier run of this gate ran
 // them and nothing since reached them (carried_rows), the rest run now as a
 // `--cases` list in --shards kit processes. When every process wrote its
-// rows, release_cache keeps every row still valid at COMMIT, the fresh ones
+// rows, baseline_cache keeps every row still valid at COMMIT, the fresh ones
 // in place of the carried rows of their IDs.
-release_rows: fn(ctx: ^Ctx, candidate: SuiteRun) -[Env, Exec, FS, IO, Time, Time.Wait]> SuiteRun {
+baseline_rows: fn(ctx: ^Ctx, candidate: SuiteRun) -[Env, Exec, FS, IO, Time, Time.Wait]> SuiteRun {
     diff: git_in(ctx.root, [String]{"diff", "--name-only", "--no-renames", ctx.baseline.commit.copy(), ctx.sha.copy()})
     ^paths: [String]{}
     if diff.rc == 0 {
@@ -1936,8 +1939,8 @@ release_rows: fn(ctx: ^Ctx, candidate: SuiteRun) -[Env, Exec, FS, IO, Time, Time
             if line.trim() != "" { paths.push(line.trim().copy()) }
         }
     }
-    rule: ReleaseRule{every: diff.rc != 0, paths: paths.copy(), known: ledger_ids(read_text(files.join(ctx.release_tree, KNOWN_LEDGER)) ?? ""), sources: row_sources(ctx.tree, candidate.rows)}
-    picks: release_picks(candidate.rows, rule)
+    rule: BaselineRule{every: diff.rc != 0, paths: paths.copy(), known: ledger_ids(read_text(files.join(ctx.release_tree, KNOWN_LEDGER)) ?? ""), sources: row_sources(ctx.tree, candidate.rows)}
+    picks: baseline_picks(candidate.rows, rule)
     carried: carried_rows(ctx, rule.sources)
     ^have: [String:Bool]{}
     loop item in carried.rows { have[item.id.copy()] = true }
@@ -1965,7 +1968,7 @@ release_rows: fn(ctx: ^Ctx, candidate: SuiteRun) -[Env, Exec, FS, IO, Time, Time
         out.error = fresh.error.copy()
     }
     if fresh.error == "" {
-        cache: release_cache(ctx)
+        cache: baseline_cache(ctx)
         files.create_dir_all(files.dirname(cache)) !! ()
         files.write(cache, row_file_text(RowFile{commit: ctx.sha.copy(), source: "", compiler: ctx.baseline.identity.copy(), rows: merged_rows(carried.rows, fresh.rows, wanted)})) !! ()
     }
@@ -1983,13 +1986,13 @@ release_rows: fn(ctx: ^Ctx, candidate: SuiteRun) -[Env, Exec, FS, IO, Time, Time
 
 // Both columns judged from the candidate's rows: the candidate's row file
 // (evidence/rows-candidate.json, what a later --reuse takes) when they are
-// complete and unfiltered, then the release column release_rows picks from
+// complete and unfiltered, then the release column baseline_rows picks from
 // them, then judge_suites.
 judge_columns: fn(ctx: ^Ctx, candidate: SuiteRun) -[Env, Exec, FS, IO, Time, Time.Wait]> {
     if candidate.error == "" && ctx.options.filter == "" {
         files.write(files.join(ctx.work, "evidence/rows-candidate.json"), row_file_text(RowFile{commit: ctx.sha.copy(), source: ctx.source.copy(), compiler: ctx.candidate.identity.copy(), rows: candidate.rows.copy()})) !! ()
     }
-    release: if candidate.error == "" { release_rows(^ctx, candidate) } else { SuiteRun{rows: [SuiteRow]{}, error: "not run: the candidate's rows are incomplete"} }
+    release: if candidate.error == "" { baseline_rows(^ctx, candidate) } else { SuiteRun{rows: [SuiteRow]{}, error: "not run: the candidate's rows are incomplete"} }
     kit: kit_suites(ctx.native)
     judge_suites(^ctx, kit, ([loop suite in kit { suite_part(release, suite) }]), ([loop suite in kit { suite_part(candidate, suite) }]))
 }
@@ -2506,7 +2509,7 @@ plan_dyn: fn(plan: MergePlan) -> Dyn {
 
 // RELEASE.json: the admission record Tools/Release reads back
 // (Receipts.jet parse_admission_receipt, Gate.jet admission_problems).
-release_record: fn(ctx: Ctx, plan: MergePlan, summary: String, scope: String, created: String) -> Dyn {
+admission_record: fn(ctx: Ctx, plan: MergePlan, summary: String, scope: String, created: String) -> Dyn {
     gains: gains_of(ctx)
     ^checks: [Dyn]{}
     loop found in ctx.rows {
@@ -2617,7 +2620,7 @@ assemble: fn(ctx: Ctx, plan: MergePlan) -[Env, Exec, FS, Time, Time.Wait]> Assem
             copy_file(path, files.join(temp, "evidence/chain-{name}"), false) !! return Err(assembly("cannot copy {path}: {err:Debug}"))
         }
     }
-    record: json.to_string_pretty(release_record(ctx, plan, summary, scope, created)) !! return Err(assembly("RELEASE.json cannot be encoded: {err:Debug}"))
+    record: json.to_string_pretty(admission_record(ctx, plan, summary, scope, created)) !! return Err(assembly("RELEASE.json cannot be encoded: {err:Debug}"))
     again: write_all(
         [{path: String, text: String}]{
             {path: files.join(temp, "RELEASE.json"), text: "{record}\n"},
@@ -2699,7 +2702,7 @@ print_commands: fn(ctx: Ctx, dest: String, plan: MergePlan) -[IO]> {
     print(lines.join("\n"))
 }
 
-release_names: fn(seeds: String) -[FS]> [String] {
+seed_names: fn(seeds: String) -[FS]> [String] {
     ^names: [String]{}
     entries: files.list_dir(seeds) !! return names
     loop entry in entries { names.push(entry.name.copy()) }
@@ -2707,7 +2710,7 @@ release_names: fn(seeds: String) -[FS]> [String] {
 }
 
 // The run's context in its work directory `work`, before any stage.
-new_ctx: fn(options: AdmitOptions, pre: Pre, work: String) -[FS]> Ctx {
+new_ctx: fn(options: AdmissionOptions, pre: Pre, work: String) -[FS]> Ctx {
     Ctx{
         options: options.copy(),
         root: pre.root.copy(),
@@ -2722,7 +2725,7 @@ new_ctx: fn(options: AdmitOptions, pre: Pre, work: String) -[FS]> Ctx {
         vars: [Var]{set_var("TMPDIR", files.join(work, "tmp")), drop_var("JET")},
         native: pre.native.copy(),
         dispositions: pre.dispositions.copy(),
-        next: next_release_name(release_names(pre.seeds)),
+        next: next_release_name(seed_names(pre.seeds)),
         tree: files.join(work, "tree"),
         release_tree: files.join(work, "release-tree"),
         log: files.join(work, "release.log"),
@@ -2736,7 +2739,7 @@ new_ctx: fn(options: AdmitOptions, pre: Pre, work: String) -[FS]> Ctx {
     }
 }
 
-run_gate: fn(options: AdmitOptions, pre: Pre) -[Env, Exec, FS, IO, Time, Time.Wait]> Int {
+run_gate: fn(options: AdmissionOptions, pre: Pre) -[Env, Exec, FS, IO, Time, Time.Wait]> Int {
     work: files.join(pre.work_root, shortened(pre.sha, 12))
     remove_tree(work)
     work_dirs: [String]{"logs", "evidence", "kit", "tmp"}
@@ -2776,7 +2779,7 @@ run_gate: fn(options: AdmitOptions, pre: Pre) -[Env, Exec, FS, IO, Time, Time.Wa
     // that each run every suite in one pool, so no suite waits for another's
     // slowest shard. When pack or jetpack fails, the gate waits for those
     // rows and judges none. The release column runs after them, on the rows
-    // release_picks names from theirs.
+    // baseline_picks names from theirs.
     early: ctx.built && options.reuse == ""
     if ctx.built { hosted_stage(^ctx) } else {
         blocked: [String]{"pack", "jetpack", "jetpack-engine"}
@@ -2861,11 +2864,11 @@ run_gate: fn(options: AdmitOptions, pre: Pre) -[Env, Exec, FS, IO, Time, Time.Wa
     0
 }
 
-admit_main: fn(args: [String], root: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Int {
+admission_main: fn(args: [String], root: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Int {
     options: parse_admit_args(args)
     pre: preconditions(options, root)
     if pre.errors.len() > 0 {
-        term.eprint(ADMIT_USAGE)
+        term.eprint(ADMISSION_USAGE)
         loop error in pre.errors { term.eprint("admit: {error}") }
         return 2
     }
@@ -2888,16 +2891,16 @@ admit_main: fn(args: [String], root: String) -[Env, Exec, FS, IO, Time, Time.Wai
             return 2
         }
         held = true
-        return admit_in_slot(args, root, options, pre)
+        return run_in_slot(args, root, options, pre)
     }
     if held { return 2 }
-    admit_in_slot(args, root, options, pre)
+    run_in_slot(args, root, options, pre)
 }
 
 // Runs the gate inside the release slot: unless JET_RELEASE_SLOT is set
 // empty or a slot is held already, the current release runs this command
 // again under `Tools/Agent/Chain.jet slot --release`.
-admit_in_slot: fn(args: [String], root: String, options: AdmitOptions, pre: Pre) -[Env, Exec, FS, IO, Time, Time.Wait]> Int {
+run_in_slot: fn(args: [String], root: String, options: AdmissionOptions, pre: Pre) -[Env, Exec, FS, IO, Time, Time.Wait]> Int {
     if sys.get("JET_RELEASE_SLOT") != .Val("") && sys.get("SLOT_CPUS") == None {
         ^argv: [String]{pre.release.jet.copy(), files.join(root, "Tools/Agent/Chain.jet"), "slot", "--release", "--", pre.release.jet.copy(), "run", files.join(root, "Tools/Release/Main.jet"), "--", "admit"}
         argv.extend(args.copy())
@@ -2980,7 +2983,7 @@ rows_main: fn(args: [String], root: String) -[Exec, FS, IO, Time.Wait]> Int {
         counts.push("{suite} {count}")
     }
     if problems.len() > 0 {
-        term.eprint(ADMIT_USAGE)
+        term.eprint(ADMISSION_USAGE)
         loop found in problems { term.eprint("rows: {found}") }
         return 2
     }

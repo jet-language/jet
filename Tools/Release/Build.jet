@@ -36,11 +36,15 @@ use {
     json: core.encoding.json
     term: core.term
     time: core.time
+    admit.[absolute_or, is_count, with_vars, write_all]
+    publish.[Programs, personal_problems, shipped_names]
+    release.[JET_VERSION_SOURCE, debug_file_problem, identity_digest_file, read_text, shipped_artifacts, sums_text, tree_jet_version]
+    seed.[STAGE_FILES, Var, copy_file, copy_tree, drop_var, export_commit, git_in, host_target, in_dev_shell, inside, link_compiler_aliases, preflight_gate, remove_tree, run_logged, say, set_var, shortened, tail_of]
 }
 
-BUILD_USAGE: "usage: jet run Tools/Release/Main.jet -- build COMMIT --seed DIR (--out DIR [--threads N] | --check-gate)"
+STAGE_USAGE: "usage: jet run Tools/Release/Main.jet -- build COMMIT --seed DIR (--out DIR [--threads N] | --check-gate)"
 
-BuildOptions: struct {
+StageOptions: struct {
     commit: String,
     seed: String,
     out: String,
@@ -50,8 +54,8 @@ BuildOptions: struct {
 }
 
 // The options of `build`; every problem is collected at once.
-parse_build_args: fn(args: [String]) -> BuildOptions {
-    ^options: BuildOptions{commit: "", seed: "", out: "", threads: 8, check_gate: false, errors: [String]{}}
+parse_build_args: fn(args: [String]) -> StageOptions {
+    ^options: StageOptions{commit: "", seed: "", out: "", threads: 8, check_gate: false, errors: [String]{}}
     ^index: 0
     loop index < args.len() {
         flag: args[index]
@@ -80,8 +84,8 @@ parse_build_args: fn(args: [String]) -> BuildOptions {
     options
 }
 
-build_fail: fn(code: Int, message: String) -[IO]> Int {
-    if code == 2 { term.eprint(BUILD_USAGE) }
+fail: fn(code: Int, message: String) -[IO]> Int {
+    if code == 2 { term.eprint(STAGE_USAGE) }
     loop line in message.split("\n").to_list() { term.eprint("build: {line}") }
     code
 }
@@ -103,7 +107,7 @@ Stage: struct {
     error: String,
 }
 
-BuildRun: struct {
+StageRun: struct {
     root: String,
     tree: String,
     work: String,
@@ -117,7 +121,7 @@ BuildRun: struct {
 // pack it lowers and IDENTITY, which names the built jet. Each stage builds
 // its own Core library (`--rebuild-core`): a stage carrying its builder's
 // Core would prove nothing of the Core its own compiler builds.
-build_stage: fn(build_run: BuildRun, name: String, builder: String, identity: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Stage {
+compile_stage: fn(build_run: StageRun, name: String, builder: String, identity: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Stage {
     built: files.join(build_run.tree, "Compiler/JetCLI/.jet/build/jet")
     built_pack: files.join(build_run.tree, "Compiler/JetCLI/.jet/build/jet-runtime")
     built_identity: files.join(build_run.tree, "Compiler/JetCLI/.jet/build/IDENTITY")
@@ -149,26 +153,26 @@ build_stage: fn(build_run: BuildRun, name: String, builder: String, identity: St
     Stage{dir: dir, identity: own, error: ""}
 }
 
-build_main: fn(args: [String], root: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Int {
+stages_main: fn(args: [String], root: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Int {
     options: parse_build_args(args)
-    if options.errors.len() > 0 { return build_fail(2, options.errors.join("\n")) }
+    if options.errors.len() > 0 { return fail(2, options.errors.join("\n")) }
     parsed: git_in(root, [String]{"rev-parse", "--verify", "{options.commit}^{{commit}}"})
-    if parsed.rc != 0 { return build_fail(2, "{options.commit} is not a commit of {root}") }
+    if parsed.rc != 0 { return fail(2, "{options.commit} is not a commit of {root}") }
     sha: parsed.out
     if !on_any(root, sha, [String]{"refs/heads/dev", "refs/remotes/origin/dev"}) {
-        return build_fail(2, "{shortened(sha, 10)} is not on dev")
+        return fail(2, "{shortened(sha, 10)} is not on dev")
     }
     seed: absolute_or(options.seed)
     ^missing: [String]{}
     loop name in STAGE_FILES {
         if !files.exists(files.join(seed, name)) { missing.push(name.copy()) }
     }
-    if missing.len() > 0 { return build_fail(2, "seed {seed} lacks {missing.join(", ")}") }
+    if missing.len() > 0 { return fail(2, "seed {seed} lacks {missing.join(", ")}") }
     seed_identity: (read_text(files.join(seed, "IDENTITY")) ?? "").trim().copy()
     version: seed_identity.partition("#").head
     seed_digest: identity_digest_file(files.join(seed, "jet"))
     if !version.starts_with("jet@") || version.len() < 5 || version.contains(" ") || seed_identity.partition("#").tail != seed_digest {
-        return build_fail(2, "seed IDENTITY {seed_identity} does not name the seed's jet (identity digest {shortened(seed_digest, 16)})")
+        return fail(2, "seed IDENTITY {seed_identity} does not name the seed's jet (identity digest {shortened(seed_digest, 16)})")
     }
     admission: preflight_gate("publish-release", root, seed, sha)
     if !admission.admitted {
@@ -181,13 +185,13 @@ build_main: fn(args: [String], root: String) -[Env, Exec, FS, IO, Time, Time.Wai
     }
     out: absolute_or(options.out)
     if files.exists(out) && files.list_dir(out) == .Ok(entries) && entries.len() > 0 {
-        return build_fail(2, "{out} is not empty")
+        return fail(2, "{out} is not empty")
     }
-    if inside(root, out) { return build_fail(2, "{out} is inside the checkout") }
-    files.create_dir_all(out) !! return build_fail(2, "cannot create {out}: {err:Debug}")
+    if inside(root, out) { return fail(2, "{out} is inside the checkout") }
+    files.create_dir_all(out) !! return fail(2, "cannot create {out}: {err:Debug}")
     real_out: files.realpath(out) !! out.copy()
     if inside(files.realpath("/tmp") !! "/tmp", real_out) {
-        return build_fail(2, "{out} is on RAM-backed /tmp; use a disk path")
+        return fail(2, "{out} is on RAM-backed /tmp; use a disk path")
     }
 
     work: files.join(out, "work")
@@ -196,16 +200,16 @@ build_main: fn(args: [String], root: String) -[Env, Exec, FS, IO, Time, Time.Wai
     tmp: files.join(work, "tmp")
     made: [String]{work.copy(), logs.copy(), tmp.copy()}
     loop dir in made {
-        files.create_dir_all(dir) !! return build_fail(1, "cannot create {dir}: {err:Debug}")
+        files.create_dir_all(dir) !! return fail(1, "cannot create {dir}: {err:Debug}")
     }
-    if export_commit(root, sha, tree) == .Val(why) { return build_fail(1, why) }
+    if export_commit(root, sha, tree) == .Val(why) { return fail(1, why) }
     jet_version: tree_jet_version(tree)
     if jet_version == "" {
-        return build_fail(1, "{shortened(sha, 10)} declares no JET_VERSION in {JET_VERSION_SOURCE}")
+        return fail(1, "{shortened(sha, 10)} declares no JET_VERSION in {JET_VERSION_SOURCE}")
     }
     // The stages run behind the export's Tools/Agent/JetEnv.jet with no Rust
     // on PATH (`in_dev_shell`).
-    build_run: BuildRun{
+    build_run: StageRun{
         root: root.copy(),
         tree: tree.copy(),
         work: work.copy(),
@@ -214,23 +218,23 @@ build_main: fn(args: [String], root: String) -[Env, Exec, FS, IO, Time, Time.Wai
         vars: [Var]{set_var("TMPDIR", tmp), set_var("JET_TOOLCHAIN_ROOT", tree), drop_var("JET")},
     }
     say("build", "", "chain of {shortened(sha, 10)} from seed {seed_identity} in {work}")
-    s1: build_stage(build_run, "s1", seed, seed_identity)
-    if s1.error != "" { return build_fail(1, s1.error) }
-    s2: build_stage(build_run, "s2", s1.dir, s1.identity)
-    if s2.error != "" { return build_fail(1, s2.error) }
-    s3: build_stage(build_run, "s3", s2.dir, s2.identity)
-    if s3.error != "" { return build_fail(1, s3.error) }
+    s1: compile_stage(build_run, "s1", seed, seed_identity)
+    if s1.error != "" { return fail(1, s1.error) }
+    s2: compile_stage(build_run, "s2", s1.dir, s1.identity)
+    if s2.error != "" { return fail(1, s2.error) }
+    s3: compile_stage(build_run, "s3", s2.dir, s2.identity)
+    if s3.error != "" { return fail(1, s3.error) }
     if s2.identity != s3.identity {
-        return build_fail(1, "no fixed point: s2 {s2.identity} != s3 {s3.identity}")
+        return fail(1, "no fixed point: s2 {s2.identity} != s3 {s3.identity}")
     }
 
-    copy_file(files.join(s2.dir, "jet"), files.join(out, "jet"), true) !! return build_fail(1, "cannot copy s2 into {out}: {err:Debug}")
+    copy_file(files.join(s2.dir, "jet"), files.join(out, "jet"), true) !! return fail(1, "cannot copy s2 into {out}: {err:Debug}")
     if files.exists(files.join(s2.dir, "jet.debug")) {
-        copy_file(files.join(s2.dir, "jet.debug"), files.join(out, "jet.debug"), false) !! return build_fail(1, "cannot copy s2's jet.debug into {out}: {err:Debug}")
+        copy_file(files.join(s2.dir, "jet.debug"), files.join(out, "jet.debug"), false) !! return fail(1, "cannot copy s2's jet.debug into {out}: {err:Debug}")
     }
-    link_compiler_aliases(out) !! return build_fail(1, "cannot link the compiler aliases in {out}: {err:Debug}")
+    link_compiler_aliases(out) !! return fail(1, "cannot link the compiler aliases in {out}: {err:Debug}")
     if !copy_tree(files.join(s2.dir, "jet-runtime"), files.join(out, "jet-runtime")) {
-        return build_fail(1, "cannot copy {s2.dir}/jet-runtime into {out}")
+        return fail(1, "cannot copy {s2.dir}/jet-runtime into {out}")
     }
     // Tools/Release reads the runner target and the chain's fixed point from
     // BUILD.json.
@@ -240,7 +244,7 @@ build_main: fn(args: [String], root: String) -[Env, Exec, FS, IO, Time, Time.Wai
             "chain": Dyn.Object([String:Dyn]{"s1": Dyn.Text(s1.identity.copy()), "s2": Dyn.Text(s2.identity.copy()), "s3": Dyn.Text(s3.identity.copy())}),
         },
     )
-    encoded: json.to_string_pretty(record) !! return build_fail(1, "BUILD.json cannot be encoded: {err:Debug}")
+    encoded: json.to_string_pretty(record) !! return fail(1, "BUILD.json cannot be encoded: {err:Debug}")
     failed: write_all(
         [{path: String, text: String}]{
             {path: files.join(out, "IDENTITY"), text: "{s2.identity}\n"},
@@ -250,8 +254,8 @@ build_main: fn(args: [String], root: String) -[Env, Exec, FS, IO, Time, Time.Wai
             {path: files.join(out, "BUILD.json"), text: "{encoded}\n"},
         },
     )
-    if failed == .Val(why) { return build_fail(1, why) }
-    files.write(files.join(out, "SHA256SUMS"), sums_text(shipped_artifacts(out))) !! return build_fail(1, "cannot write SHA256SUMS: {err:Debug}")
+    if failed == .Val(why) { return fail(1, why) }
+    files.write(files.join(out, "SHA256SUMS"), sums_text(shipped_artifacts(out))) !! return fail(1, "cannot write SHA256SUMS: {err:Debug}")
     literals: [String]{root.copy(), files.realpath(root) !! root.copy(), out.copy(), real_out.copy(), seed.copy(), files.realpath(seed) !! seed.copy()}
     seed_jet: [String]{"env", "JET_COMPILER_IDENTITY={seed_identity}", "JET_TOOLCHAIN_ROOT={root}", files.join(seed, "jet")}
     findings: personal_problems(root, out, shipped_names(out), literals, Programs{gh: [String]{"gh"}, jet: seed_jet})
@@ -261,7 +265,7 @@ build_main: fn(args: [String], root: String) -[Env, Exec, FS, IO, Time, Time.Wai
         loop found in findings {
             if shown.len() < 8 { shown.push(found.text.copy()) }
         }
-        return build_fail(1, "shipped files name personal information or build paths: {shown.join("; ")}")
+        return fail(1, "shipped files name personal information or build paths: {shown.join("; ")}")
     }
     lines: [String]{
         "BUILT {out}: {s2.identity} (s2 == s3) from {sha}.",

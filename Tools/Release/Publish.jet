@@ -10,6 +10,11 @@ use {
     json: core.encoding.json
     process: core.process
     time: core.time
+    admit.[CC_PACK_SOURCE, CC_PACK_TABLE, PinnedAsset, pinned_assets]
+    gate.[Remote, artifact_problems, contains_text, next_release_name, receipt_problems, remote_problems]
+    receipts.[MatrixRow, Receipt, SUPPORT_MATRIX_PATH, empty_receipt, parse_matrix, parse_verify_full, read_receipt]
+    record.[CANDIDATE_FILE, CANDIDATE_SCHEMA, Candidate, NOTES_FILE, SIGNATURE_FILE, artifacts_dyn, candidate_record, content_digest, gate_text, mismatches, notes_text, sealed_record, seed_asset_name, sign_digest, verify_digest]
+    release.[Artifact, INPUT, MATRIX, MISMATCH, MISSING_RUNNER, NONDETERMINISM, PARTIAL, PERSONAL, Problem, REMOTE, Release, SEED_FILES, SIGNING, STALE, array_field, field, file_artifact, int_field, is_object, problem, read_json, read_release, read_text, sha256_hex, sums_text, text_field]
 }
 
 AUDIT_DIR: "audit"
@@ -515,12 +520,12 @@ candidate_step: fn(dir: String, root: String, evidence: [String], signer: Signer
         }
     }
     ^candidate: Candidate{name: name.copy(), release: release.copy(), receipts: receipts.copy(), matrix: matrix.copy(), remote: remote.copy(), staged: staged, notes_sha256: "", signer: signer.public_key.copy()}
-    notes: release_notes(candidate, gate_text(release, receipts))
+    notes: notes_text(candidate, gate_text(release, receipts))
     candidate.notes_sha256 = sha256_hex(notes.bytes())
     if files.exists(stage) {
         files.write(files.join(stage, NOTES_FILE), notes) !! problems.push(problem(INPUT, "cannot write {NOTES_FILE}: {err:Debug}"))
     }
-    problems.extend(release_problems(release))
+    problems.extend(artifact_problems(release))
     problems.extend(receipt_problems(release, receipts, matrix))
     problems.extend(remote_problems(release, remote, name))
     if release.problems.len() == 0 {
@@ -529,7 +534,7 @@ candidate_step: fn(dir: String, root: String, evidence: [String], signer: Signer
             problems.extend(personal_problems(root, stage, [String]{"."}, [String]{root, dir}, programs))
         }
     }
-    record: record_of(candidate)
+    record: candidate_record(candidate)
     if signer.public_key == "" {
         problems.push(problem(SIGNING, "no public key for the signer: create one with `jet registry keygen --registry jet-release`"))
     }
@@ -636,7 +641,7 @@ shell_quoted: fn(word: String) -> String {
 // `publish DIR`: check the stored record against a fresh derivation and
 // every gate; then run `gh release create` (or print it, with dry_run) and
 // confirm GitHub holds every asset.
-publish_step: fn(dir: String, root: String, trusted: String, remote: Remote, programs: Programs, dry_run: Bool{false}) -[FS, Env, Exec, Time, Time.Wait]> Outcome {
+upload_step: fn(dir: String, root: String, trusted: String, remote: Remote, programs: Programs, dry_run: Bool{false}) -[FS, Env, Exec, Time, Time.Wait]> Outcome {
     number: audit_number(dir)
     ^problems: [Problem]{}
     ^stored: Dyn.Null
@@ -697,7 +702,7 @@ publish_step: fn(dir: String, root: String, trusted: String, remote: Remote, pro
     }
     notes: files.read(files.join(stage, NOTES_FILE)) !! ""
     candidate: Candidate{name: name.copy(), release: release.copy(), receipts: receipts.copy(), matrix: matrix.copy(), remote: remote.copy(), staged: staged.copy(), notes_sha256: sha256_hex(notes.bytes()), signer: trusted.copy()}
-    if notes != release_notes(candidate, gate_text(release, receipts)) {
+    if notes != notes_text(candidate, gate_text(release, receipts)) {
         problems.push(problem(STALE, "the staged {NOTES_FILE} is not the notes of this release"))
     }
     sealed_files: [String]{CANDIDATE_FILE, SIGNATURE_FILE}
@@ -706,8 +711,8 @@ publish_step: fn(dir: String, root: String, trusted: String, remote: Remote, pro
             problems.push(problem(STALE, "the staged {sealed} is not {dir}/{sealed}"))
         }
     }
-    if is_object(stored) { problems.extend(record_mismatches(stored, record_of(candidate))) }
-    problems.extend(release_problems(release))
+    if is_object(stored) { problems.extend(mismatches(stored, candidate_record(candidate))) }
+    problems.extend(artifact_problems(release))
     problems.extend(receipt_problems(release, receipts, matrix))
     problems.extend(remote_problems(release, remote, name))
     if release.problems.len() == 0 && staged.len() > 0 {

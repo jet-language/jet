@@ -36,10 +36,15 @@ use {
     files: core.files
     process: core.process
     term: core.term
-    jetpack_publication.[publication_key_paths, publication_read_public_key]
+    jetpack_publication.sign.[publication_key_paths, publication_read_public_key]
+    admit.[ADMISSION_USAGE, admission_main, rows_main]
+    build.[STAGE_USAGE, stages_main]
+    gate.[Remote, Tag, github_slug, remote_tags]
+    linux_syscall_table.[SYSCALL_TABLE_USAGE, syscalls_main]
+    publish.[Programs, Signer, candidate_step, run_argv, upload_step, with_args]
+    receipts.[SUPPORT_MATRIX_PATH]
+    release.[INPUT, Problem, REMOTE, SIGNING_REGISTRY, is_hex, problem, read_release]
 }
-
-RELEASE_KEY: "jet-release"
 
 Options: struct {
     command: String,
@@ -50,11 +55,11 @@ Options: struct {
 }
 
 usage: fn() -> String {
-    "{ADMIT_USAGE}\n{BUILD_USAGE}\n{SYSCALL_TABLE_USAGE}\nusage: jet run Tools/Release/Main.jet -- candidate DIR [--evidence EVDIR]... [--key REGISTRY]\n       jet run Tools/Release/Main.jet -- publish DIR [--key REGISTRY] [--dry-run]"
+    "{ADMISSION_USAGE}\n{STAGE_USAGE}\n{SYSCALL_TABLE_USAGE}\nusage: jet run Tools/Release/Main.jet -- candidate DIR [--evidence EVDIR]... [--key REGISTRY]\n       jet run Tools/Release/Main.jet -- publish DIR [--key REGISTRY] [--dry-run]"
 }
 
 parse_args: fn(args: [String]) -> Options Problem! {
-    ^options: Options{command: "", dir: "", evidence: [String]{}, key: RELEASE_KEY, dry_run: false}
+    ^options: Options{command: "", dir: "", evidence: [String]{}, key: SIGNING_REGISTRY, dry_run: false}
     if args.len() == 0 { return Err(problem(INPUT, usage())) }
     options.command = args[0].copy()
     if options.command != "candidate" && options.command != "publish" {
@@ -93,7 +98,7 @@ parse_args: fn(args: [String]) -> Options Problem! {
 gather_remote: fn(root: String, commit: String, programs: Programs) -[Exec, Time.Wait]> Remote {
     ^remote: Remote{slug: "", origin_tags: [Tag]{}, local_tags: [String]{}, released: [String]{}, on_origin_dev: false, tree: "", problems: [Problem]{}}
     remote.slug = github_slug(run_argv([String]{"git", "-C", root, "remote", "get-url", "origin"}, root).output)
-    // The a0.0.N tags and the a0_NNN ones published before them (Gate.jet release_number).
+    // The a0.0.N tags and the a0_NNN ones published before them (Gate.jet tag_number).
     listed: run_argv([String]{"git", "-C", root, "ls-remote", "--tags", "origin", "a0.0.*", "a0_*"}, root)
     if listed.code != 0 {
         remote.problems.push(problem(REMOTE, "git ls-remote origin failed: {listed.errors.trim()}"))
@@ -118,7 +123,7 @@ gather_remote: fn(root: String, commit: String, programs: Programs) -[Exec, Time
     remote
 }
 
-release_main: fn(args: [String]) -[FS, Env, Exec, IO, Time, Time.Wait]> Int {
+dispatch: fn(args: [String]) -[FS, Env, Exec, IO, Time, Time.Wait]> Int {
     root: files.absolute(".") !! {
         term.eprint("release: cannot resolve the checkout: {err:Debug}")
         return 2
@@ -129,11 +134,11 @@ release_main: fn(args: [String]) -[FS, Env, Exec, IO, Time, Time.Wait]> Int {
     }
     command: if args.len() > 0 { args[0].copy() } else { "" }
     if command == {
-        "admit" -> return admit_main(args[1..<args.len()], root)
-        "build" -> return build_main(args[1..<args.len()], root)
+        "admit" -> return admission_main(args[1..<args.len()], root)
+        "build" -> return stages_main(args[1..<args.len()], root)
         "rows" -> return rows_main(args[1..<args.len()], root)
-        "syscalls" -> return linux_syscall_table_main(args[1..<args.len()], root)
-        "--tbl" | "--tag" | "--check" -> return linux_syscall_table_main(args, root)
+        "syscalls" -> return syscalls_main(args[1..<args.len()], root)
+        "--tbl" | "--tag" | "--check" -> return syscalls_main(args, root)
         else -> {}
     }
     options: parse_args(args) !! {
@@ -151,11 +156,11 @@ release_main: fn(args: [String]) -[FS, Env, Exec, IO, Time, Time.Wait]> Int {
     programs: Programs{gh: [String]{"gh"}, jet: [String]{"jet"}}
     remote: gather_remote(root, read_release(dir).commit, programs)
     trusted: publication_read_public_key(options.key) ?? ""
-    outcome: if options.command == "candidate" { candidate_step(dir, root, options.evidence, Signer{seed_path: publication_key_paths(options.key).seed_path, public_key: trusted}, remote, programs) } else { publish_step(dir, root, trusted, remote, programs, dry_run: options.dry_run) }
+    outcome: if options.command == "candidate" { candidate_step(dir, root, options.evidence, Signer{seed_path: publication_key_paths(options.key).seed_path, public_key: trusted}, remote, programs) } else { upload_step(dir, root, trusted, remote, programs, dry_run: options.dry_run) }
     loop line in outcome.report {
         if outcome.problems.len() == 0 { print(line) } else { term.eprint(line) }
     }
     if outcome.problems.len() == 0 { 0 } else { 1 }
 }
 
-run: fn() { process.exit(release_main(process.args())) }
+run: fn() { process.exit(dispatch(process.args())) }
