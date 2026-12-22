@@ -1,0 +1,30 @@
+// Meson writes a directory of intermediate files. Keep setup and compile
+// in one build action so only declared outputs leave its sandbox. The
+// fixed shell adapter sets NINJA from a probed file. Project strings are
+// passed as argv entries and never interpolated into shell text.
+use steps: core.build
+
+compile: fn(b: Build, target: String, source: String, directory: String, inputs: [String], output: String, tools: [String]{[String]{}}) -[Exec, FS]> steps.BuildStepHandle Err! {
+    tc: b.toolchain("meson", target)!
+    meson_tool: b.probe("meson", .FindProgram, "meson", tc)!
+    ninja_tool: b.probe("ninja", .FindProgram, "ninja", tc)!
+    shell: b.probe("sh", .FindProgram, "sh", tc)!
+    action: b.run("meson-compile", b.found(shell), [.Exec, .FS])!
+    action.toolchain(tc)
+    action.arg("-c")
+    action.arg("meson=$1; export NINJA=$2; out=$3; src=$4; shift 4; for tool do PATH=\"${{tool%/*}}:$PATH\"; done; export PATH; \"$meson\" setup \"$out\" \"$src\" >&2 && \"$meson\" compile -C \"$out\" >&2")
+    action.arg("meson")
+    action.file(b.found(meson_tool))
+    action.file(b.found(ninja_tool))
+    action.arg(directory)
+    action.arg(source)
+    action.file(b.found(shell))
+    loop tool in tools {
+        probe: b.probe("meson-{tool}", .FindProgram, tool, tc)!
+        action.file(b.found(probe))
+    }
+    action.reads("{source}/meson.build")
+    loop path in inputs { action.reads(path) }
+    action.writes("{directory}/{output}")
+    action
+}
