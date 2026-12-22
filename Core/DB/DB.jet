@@ -10311,7 +10311,7 @@ priv db_policy_test_node: fn(kind: ExprInfoKind, text: String, ty: Type, span: S
 #Test("DBPolicySQL compiles key-lookup policy to join spec and reports per-row reasons") {
     span: WhereSQLUserBox.reflect().span
     int_ty: Int.reflect().identity
-    str_ty: String.reflect().identity
+    str_ty: #run where_sql_test_field_type(WhereSQLAllowedSamples.reflect().fields, "f_str")
     row_shape: db_policy_test_node(.Other, "type_shape", int_ty, span, [ExprInfo]{
         db_policy_test_node(.Other, "derive:Codable", int_ty, span, [ExprInfo]{}),
         db_policy_test_node(.Other, "field_shape:project", int_ty, span, [ExprInfo]{db_policy_test_node(.String, "project", str_ty, span, [ExprInfo]{})}),
@@ -10397,23 +10397,17 @@ priv db_policy_test_node: fn(kind: ExprInfoKind, text: String, ty: Type, span: S
     assert(sql_verify(unfiltered.sql) != None)
     assert(unfiltered.allow_purge("") == .Err(_))
     assert(unfiltered.allow_purge("   ") == .Err(_))
-    authorized: unfiltered.allow_purge("  retention  ")
-    assert(authorized == .Ok(_))
-    if authorized == .Ok(mutation) {
-        assert_eq(mutation.statement_class(), SQLClass.Mutation)
-        assert_eq(mutation.purge_reason(), Val("retention"))
-        assert_eq(mutation.template(), "DELETE FROM logs")
-        assert(mutation.as_sql().intent_all_rows)
-        assert(sql_verify(mutation.as_sql()) == None)
-        roundtrip: SQLMutation.decode(mutation.encode())
-        assert(roundtrip == .Ok(_))
-        if roundtrip == .Ok(decoded) {
-            assert(decoded == mutation)
-            assert_eq(decoded.purge_reason(), Val("retention"))
-        }
-        narrowed: mutation.as_sql().as_mutation() !! panic("authorized mutation lost its class")
-        assert_eq(narrowed.purge_reason(), Val("retention"))
-    }
+    mutation: unfiltered.allow_purge("  retention  ") !! panic("allow_purge: {err:Debug}")
+    assert_eq(mutation.statement_class(), SQLClass.Mutation)
+    assert_eq(mutation.purge_reason(), Val("retention"))
+    assert_eq(mutation.template(), "DELETE FROM logs")
+    assert(mutation.as_sql().intent_all_rows)
+    assert(sql_verify(mutation.as_sql()) == None)
+    decoded: SQLMutation.decode(mutation.encode()) !! panic("decode: {err:Debug}")
+    assert(decoded == mutation)
+    assert_eq(decoded.purge_reason(), Val("retention"))
+    narrowed: mutation.as_sql().as_mutation() !! panic("authorized mutation lost its class")
+    assert_eq(narrowed.purge_reason(), Val("retention"))
     assert(SQL{DELETE FROM logs WHERE id = 1}.allow_purge("filtered") == .Err(_))
     assert(SQL{INSERT INTO logs (id) VALUES (1)}.allow_purge("insert") == .Err(_))
     #Raw("exercise dynamic purge validation on constant statements") {
