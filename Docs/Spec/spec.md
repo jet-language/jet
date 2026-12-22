@@ -4254,7 +4254,8 @@ or `HTTPError.Policy` with the refusal as its reason, and the call does
 nothing. A path replaced between the check and the system call is the
 kernel's to confine (`--allow`, Landlock). An open row (`..E`), the listed
 scopes of a library effect and value scopes (`GPU("npu")`) stay build-time
-only. An inline loop body runs under its function's row.
+only. An inline loop body runs under its function's row. A scoped `Net` right
+of the run itself confines more than `http.get`: see "Application authority".
 
 ### Application authority
 
@@ -4303,6 +4304,20 @@ the same right in the package's `authority.allow` row. `--allow
 line designates included, is refused. A run confined this way writes no
 other path, its own temporary folder included.
 An unscoped `FS`, `FS.Add`, `FS.Replace` or `-A` leaves writes unconfined.
+`--allow 'Net("api.example.com")'` confines the run's network use to that host.
+Every TCP connect, listen and bind, every datagram send and every DNS lookup is
+checked before its system call, and so are the HTTP, TLS and WebSocket clients
+built on them. A listen or a bind needs its local address granted. An address
+is admitted when its own text is granted or when a granted name resolved to it
+earlier in the run, for the same effect: a host granted to `Net.Read` admits no
+operation that needs `Net`. An address a `deny` names is refused under any
+name, and a lookup that answers with one fails. An IPv4 address and its
+IPv4-mapped IPv6 form (`::ffff:127.0.0.1`) are one host to both. A `*_at`
+lookup needs its server's address granted. A Unix socket has no host, so
+only an unscoped `Net` admits it. A refused call does nothing and fails with
+its own error: `NetError.PermissionDenied`, `NetError.DNS` for a lookup, or
+`HTTPError.Policy`. An unscoped `Net` or `-A` leaves the network unconfined
+except for what a `deny` names.
 `--deny R` wins over every grant: a run that reaches a denied effect stops
 with E1803 before host state changes. A host read that runs under another
 effect's row is denied only as [host-reads.md](Reference/host-reads.md)

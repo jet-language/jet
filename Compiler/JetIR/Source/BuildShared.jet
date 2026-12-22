@@ -1708,26 +1708,48 @@ shared_try_replace: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeI
     revision_member: member_of_row(^m, p, snapshot_row, "revision") ?? return type_fail(m, p, ^b, span, snapshot_ty)
     shared: expr2(^m, p, ^b, receiver)
     if failed2(b) || shared < 0 { return -1 }
+    shared_guard: guard_operand(^m, p, ^b, shared, span)
     taken: expr2(^m, p, ^b, args[0])
-    if failed2(b) || taken < 0 { return -1 }
+    if failed2(b) || taken < 0 {
+        unguard_lent_handle_base(^b, shared_guard)
+        return -1
+    }
     snapshot: own3(^m, p, ^b, taken)
+    snapshot_guard: guard_operand(^m, p, ^b, snapshot, span)
     value: value_as(^m, p, ^b, args[1], inner_row, span)
-    if failed2(b) { return -1 }
+    if failed2(b) {
+        unguard_lent_handle_base(^b, snapshot_guard)
+        unguard_lent_handle_base(^b, shared_guard)
+        return -1
+    }
     owned: own3(^m, p, ^b, value)
-    slot: lazy_value_slot(^m, ^b, owned)
+    ends: owned >= 0 && has_drop2(m, b, owned)
+    value_row: if ends { b.f.slot_type[owned] } else { -1 }
+    slot: if ends { shared_offered_cell(^m, ^b, owned) } else { lazy_value_slot(^m, ^b, owned) }
     pointer_row: pointer_row2(^m)
     word_row: word_row2(^m)
     cell: load_at2(m, ^b, snapshot, owner.offset, pointer_row)
     revision: load_at2(m, ^b, snapshot, revision_member.offset, word_row)
+    // Only the answer tells who holds the value, so a rejected one ends
+    // before the call's poll, with a stop the call raised masked meanwhile.
+    polls: m.stop_points && !b.stopping && route_can_stop(m, "jet_rt_native_shared_try_replace")
+    if polls { b.stopping = true }
     published: runtime3(^m, ^b, "jet_rt_native_shared_try_replace", [Int]{shared, cell, revision, slot}, word_row)
     zero: word_const(^m, ^b, 0)
-    if owned >= 0 && has_drop2(m, b, owned) {
+    if ends {
         rejected: bool_op(p, ^m, ^b, Op2.Eq, published, zero)
         open_if(^b.f, rejected, b.line)
-        emit2(^b.f, Op2.Drop, -1, owned, -1, -1, b.line)
+        saved: if polls { runtime3(^m, ^b, "jet_rt_cleanup_enter", [Int]{}, word_row) } else { -1 }
+        returned: ir_take_value_at(m, ^b, slot, 0, value_row)
+        release3(m, ^b, returned)
+        if polls { _: runtime3(^m, ^b, "jet_rt_cleanup_leave", [Int]{saved}, -1) }
         end2(^b.f, b.line)
     }
     if owned >= 0 { b.fresh[owned] = false }
+    if polls {
+        b.stopping = false
+        stop_check(^m, ^b)
+    }
     accepted: bool_op(p, ^m, ^b, Op2.Ne, published, zero)
     if reactive_type_tracked(m, p, inner) {
         open_if(^b.f, accepted, b.line)
@@ -1736,9 +1758,25 @@ shared_try_replace: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeI
         observer_key_call(^m, p, ^b, true, shared, slot_word, wild, span)
         end2(^b.f, b.line)
     }
+    unguard_lent_handle_base(^b, snapshot_guard)
+    unguard_lent_handle_base(^b, shared_guard)
     release3(m, ^b, snapshot)
     release3(m, ^b, shared)
     result_box2(^m, p, ^b, ty, true, accepted)
+}
+
+// The frame storage a call takes owned `value` from only when it accepts it:
+// the storage holds the value from here, not `value`'s slot, and a caller the
+// call refused takes it back (ir_take_value_at).
+priv shared_offered_cell: fn(m: ^Module, b: ^Builder, value: Int) -> Int {
+    if kind_of(m, b, value) != .Aggregate { return lazy_value_slot(^m, ^b, value) }
+    row: b.f.slot_type[value]
+    size: m.types[row].size
+    pointer_row: pointer_row2(^m)
+    slot: temp2(m, ^b, pointer_row)
+    emit2(^b.f, Op2.StackAddress, slot, size, m.types[row].align, -1, b.line)
+    ir_transfer_bytes(^b, slot, value, size)
+    slot
 }
 
 // `shared.field` (the SharedAccess.jet desugar to `shared.read` with a

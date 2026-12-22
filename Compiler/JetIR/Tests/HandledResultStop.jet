@@ -6,6 +6,7 @@ use {
     build_expr: jet_ir.build_expr
     foundation: jet_foundation.common
     threads: jet_foundation.threads
+    verify_own: jet_ir.verify_own
 }
 
 #Test("a handled Result owns the error box across the journey reset poll") {
@@ -72,4 +73,54 @@ use {
     m.functions.push(b.f.move())
     findings: shared3.module4(^m, "ir.build", threads.compiler_threads_single())
     assert_eq(findings.len(), 0)
+}
+
+// `outcome ?? return` where success is `Never`, last in a block that moved
+// `text` away: the block leaves, so its owner counts `text` as whole again in
+// the code after it, which the success path must not reach.
+#Test("a Never success ends its path before the code after the block") {
+    ^m: shared3.module_new()
+    m.stop_points = true
+    m.user_values = true
+    p: shared3.program_standalone()
+    ^b: shared3.builder_new(shared3.function_new(^m, "serve", "test:serve", "", "serve.jet", 1))
+    span: foundation.Span{start: 0, end: 0}
+    text_ty: foundation.TYPE_ID_STRING
+    text: shared3.param_slot(^m, p, ^b, text_ty, false, true, "text") ?? panic("missing String row")
+    place: shared3.node2(^m, p, ^b, text_ty, foundation.NodeKind.Local{local: foundation.user_local("text", span, text_ty)}, span)
+    taken: shared3.node2(^m, p, ^b, text_ty, foundation.NodeKind.Move{value: place}, span)
+    given: shared3.node2(^m, p, ^b, foundation.TYPE_ID_UNIT, foundation.NodeKind.Drop{value: taken}, span)
+    carrier: shared3.type_make2(^m, p, foundation.TypeView.Result{ok: foundation.TYPE_ID_NEVER, err: foundation.TYPE_ID_BOOL})
+    failed: shared3.node2(^m, p, ^b, foundation.TYPE_ID_BOOL, foundation.NodeKind.BoolLit{value: true}, span)
+    outcome: shared3.node2(^m, p, ^b, carrier, foundation.NodeKind.Err{value: failed}, span)
+    waited: shared3.node2(^m, p, ^b, foundation.TYPE_ID_NEVER, foundation.NodeKind.OrFallback{value: outcome, fallback: body.OrFallback2.Return{value: None}, ambient_err: None}, span)
+    block: [Int]{
+        shared3.stmt_node(^b, foundation.StmtKind.ExprStmt{value: given, span: span}),
+        shared3.stmt_node(^b, foundation.StmtKind.ExprStmt{value: waited, span: span}),
+    }
+    shared3.scope_open(^b)
+    shared3.stmts2(^m, p, ^b, block)
+    ended: b.f.op.len() - 1
+    // What a task group adds once its block ends.
+    _: shared3.emit2(^b.f, shared3.Op2.Nop, -1, -1, -1, -1, 1)
+    shared3.scope_close(^m, ^b)
+    shared3.return_fallthrough(^m, p, ^b)
+    assert_eq(b.error, "")
+    assert_eq(b.failures.len(), 0)
+    assert(b.f.op[ended] == .Unreachable)
+    ^after: 0
+    loop at in ended..<b.f.op.len() {
+        if b.f.op[at] == .Drop && b.f.a[at] == text { after += 1 }
+    }
+    assert(after > 0, "the code after the block still ends the variable")
+    id: m.functions.len()
+    m.functions.push(b.f.move())
+    clean: shared3.module4(^m, "ir.build", threads.compiler_threads_single())
+    assert_eq(clean.len(), 0)
+
+    // Without that end the success path drops the moved text a second time.
+    m.functions[id].op[ended] = shared3.Op2.Nop
+    broken: shared3.module4(^m, "ir.build", threads.compiler_threads_single())
+    assert(broken.len() > 0)
+    assert_eq(broken[0].rule, verify_own.DOUBLE_DROP)
 }

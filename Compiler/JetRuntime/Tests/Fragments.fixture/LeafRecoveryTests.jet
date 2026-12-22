@@ -1,0 +1,295 @@
+// The runtime callers of the leaves that only the runtime enters: each
+// refusal its kernel documents is injected at the real wrapper, and the
+// caller's own recovery is what is checked. No refused call reaches the
+// kernel, so nothing here starts a thread, samples or restricts the process.
+
+leaf_recovery_require: fn(ok: Bool, what: I64) {
+    if ok { return }
+    jet_rt_leaf_fault_clear()
+    jet_rt_unreachable(rt_text_data(what), rt_text_len(what))
+}
+
+leaf_recovery_arm: fn(id: I64, errno: I64, nth: I64) {
+    jet_rt_leaf_fault_arm(id, errno, nth, I64{0})
+}
+
+// The refusal happened, on the last of `calls` calls or before it.
+leaf_recovery_seen: fn(calls: I64, what: I64) {
+    seen: jet_rt_leaf_fault_fact(I64{0}) == calls && jet_rt_leaf_fault_fact(I64{1}) == I64{1}
+    jet_rt_leaf_fault_clear()
+    leaf_recovery_require(seen, what)
+}
+
+// A refused clone gives back the stack, the start record and the signal
+// mask, and leaves no spawn pending. The entry is never run.
+leaf_recovery_clone: fn(errno: I64) {
+    pending: sync_load(wrapping(thread_tls_registry + THREAD_SPAWNING))
+    mask: host_sys_rt_sigprocmask(I64{0}, I64{0}, HOST_SYS_PROGRAM)
+    leaf_recovery_arm(I64{OS_LEAF_INJECT_CLONE}, errno, I64{1})
+    handle: thread_spawn(rt_scheduler_worker_address(), I64{0})
+    leaf_recovery_seen(I64{1}, rt_static_text("clone: not refused once"))
+    leaf_recovery_require(handle == I64{0} - errno, rt_static_text("clone: thread_spawn hid the errno"))
+    leaf_recovery_require(sync_load(wrapping(thread_tls_registry + THREAD_SPAWNING)) == pending, rt_static_text("clone: a spawn stayed pending"))
+    leaf_recovery_require(host_sys_rt_sigprocmask(I64{0}, I64{0}, HOST_SYS_PROGRAM) == mask, rt_static_text("clone: the signal mask was not restored"))
+}
+
+// A refused mremap leaves the block as it was, and a growing text then
+// moves to a second buffer with every byte.
+leaf_recovery_mremap: fn() {
+    small: I64{262144}
+    large: I64{1048576}
+    block: jet_rt_alloc(small, I64{1})
+    last: wrapping(small - I64{1})
+    rt_text_put(block, I64{42})
+    rt_text_put(wrapping(block + last), I64{43})
+    leaf_recovery_arm(I64{OS_LEAF_INJECT_MREMAP}, I64{12}, I64{1})
+    refused: alloc_grow_large(block, small, large)
+    leaf_recovery_seen(I64{1}, rt_static_text("mremap: not refused once"))
+    leaf_recovery_require(refused == I64{0} && rt_text_byte(block) == I64{42} && rt_text_byte(wrapping(block + last)) == I64{43}, rt_static_text("mremap: the refused block changed"))
+    grown: alloc_grow_large(block, small, large)
+    leaf_recovery_require(grown != I64{0} && rt_text_byte(grown) == I64{42} && rt_text_byte(wrapping(grown + last)) == I64{43}, rt_static_text("mremap: the block did not grow after the refusal"))
+    jet_rt_free(grown, large, I64{1})
+
+    text: jet_rt_string_builder_new()
+    leaf_recovery_arm(I64{OS_LEAF_INJECT_MREMAP}, I64{12}, I64{-1})
+    ^pushed: I64{0}
+    loop pushed < large {
+        jet_rt_string_builder_push(text, rt_static_text("0123456789abcdef"))
+        pushed += I64{16}
+    }
+    refusals: jet_rt_leaf_fault_fact(I64{0})
+    jet_rt_leaf_fault_clear()
+    leaf_recovery_require(refusals > I64{0}, rt_static_text("mremap: the growing text never asked"))
+    leaf_recovery_require(rt_text_len(text) == large, rt_static_text("mremap: the text lost its length"))
+    bytes: rt_text_data(text)
+    ^whole: true
+    ^at: I64{0}
+    loop at < large {
+        digit: at & I64{15}
+        byte: if (digit < I64{10}) { digit + I64{48} } else { digit + I64{87} }
+        if (rt_text_byte(wrapping(bytes + at)) != byte) { whole = false }
+        at += I64{1}
+    }
+    leaf_recovery_require(whole, rt_static_text("mremap: the copied text differs"))
+    jet_rt_string_drop(text)
+}
+
+// A refused munmap keeps the pages; each caller carries on.
+leaf_recovery_munmap: fn() {
+    page: alloc_map_try(I64{4096})
+    leaf_recovery_require(page != I64{0}, rt_static_text("munmap: no page"))
+    sync_store(page, I64{42})
+    leaf_recovery_arm(I64{OS_LEAF_INJECT_MUNMAP}, I64{OS_ERRNO_EINVAL}, I64{-1})
+    alloc_unmap(page, I64{4096})
+    trace_unmap(page, I64{4096})
+    room: thread_room(I64{4096})
+    leaf_recovery_seen(I64{3}, rt_static_text("munmap: a caller did not ask"))
+    leaf_recovery_require(room, rt_static_text("munmap: a refused probe unmap read as no room"))
+    leaf_recovery_require(sync_load(page) == I64{42}, rt_static_text("munmap: the refused pages are gone"))
+    alloc_unmap(page, I64{4096})
+}
+
+// An interrupted line is written once, by the retry; a full pipe is the
+// caller's to see, with nothing written.
+leaf_recovery_writev: fn() {
+    buf: jet_rt_alloc(I64{16}, I64{8})
+    leaf_recovery_require(host_sys_pipe2(buf, I64{526336}) == I64{0}, rt_static_text("writev: no pipe"))
+    ends: sync_load(buf)
+    input: ends & I64{4294967295}
+    output: ends >> I64{32}
+    sync_store(buf, I64{42})
+    leaf_recovery_arm(I64{OS_LEAF_INJECT_WRITEV}, I64{OS_ERRNO_EAGAIN}, I64{-1})
+    full: host_write_line(output, buf, I64{1})
+    leaf_recovery_seen(I64{1}, rt_static_text("writev: a full pipe was retried"))
+    leaf_recovery_require(full == I64{0} - I64{OS_ERRNO_EAGAIN}, rt_static_text("writev: the full pipe was hidden"))
+    leaf_recovery_arm(I64{OS_LEAF_INJECT_WRITEV}, I64{OS_ERRNO_EINTR}, I64{1})
+    written: host_write_line(output, buf, I64{1})
+    leaf_recovery_seen(I64{2}, rt_static_text("writev: the interrupted line was not retried once"))
+    leaf_recovery_require(written == I64{0}, rt_static_text("writev: the retry failed"))
+    sync_store(buf, I64{0})
+    // The byte 42 and its newline, once.
+    leaf_recovery_require(host_sys_read(input, buf, I64{16}) == I64{2} && sync_load(buf) == I64{2602}, rt_static_text("writev: the line is not whole"))
+    leaf_recovery_require(host_sys_close(input) == I64{0} && host_sys_close(output) == I64{0}, rt_static_text("writev: pipe close"))
+    jet_rt_free(buf, I64{16}, I64{8})
+}
+
+// No timer the kernel refuses stays in the table a rate change arms.
+leaf_recovery_timers: fn() {
+    leaf_recovery_arm(I64{OS_LEAF_INJECT_TIMER_CREATE}, I64{OS_ERRNO_EAGAIN}, I64{1})
+    created: perf_samples_timer_start(false)
+    leaf_recovery_seen(I64{1}, rt_static_text("timer_create: not refused once"))
+    leaf_recovery_require(created == I64{0} - I64{OS_ERRNO_EAGAIN}, rt_static_text("timer_create: the errno was hidden"))
+
+    before: perf_state_load(PERF_WORD_SAMPLES_TIMERS)
+    interval: perf_state_load(PERF_WORD_SAMPLES_INTERVAL_US)
+    page: alloc_map_try(PERF_SAMPLES_TIMER_PAGE)
+    leaf_recovery_require(page != I64{0}, rt_static_text("timer_settime: no table"))
+    perf_state_store(PERF_WORD_SAMPLES_TIMERS, page)
+    leaf_recovery_arm(I64{OS_LEAF_INJECT_TIMER_SETTIME}, I64{OS_ERRNO_EINVAL}, I64{-1})
+    armed: perf_samples_timer_start(true)
+    kept: sync_load(wrapping(page + I64{8}))
+    // One kept timer, whose id no kernel call sees while the leaf refuses.
+    perf_samples_timer_keep(I64{7})
+    perf_samples_rate(wrapping(interval + I64{1}))
+    moved: perf_state_load(PERF_WORD_SAMPLES_INTERVAL_US)
+    still: sync_load(wrapping(page + I64{8}))
+    perf_state_store(PERF_WORD_SAMPLES_TIMERS, before)
+    perf_state_store(PERF_WORD_SAMPLES_INTERVAL_US, interval)
+    leaf_recovery_seen(I64{2}, rt_static_text("timer_settime: a caller did not ask"))
+    leaf_recovery_require(armed == I64{0} - I64{OS_ERRNO_EINVAL}, rt_static_text("timer_settime: the errno was hidden"))
+    leaf_recovery_require(kept == I64{0}, rt_static_text("timer_settime: the refused timer stayed in the table"))
+    leaf_recovery_require(moved == wrapping(interval + I64{1}) && still == I64{8}, rt_static_text("timer_settime: the rate change lost its state"))
+    alloc_unmap(page, PERF_SAMPLES_TIMER_PAGE)
+}
+
+// Every refused event names its errno, and precise sampling with none left
+// falls back to the timer.
+leaf_recovery_perf_events: fn() {
+    leaf_recovery_arm(I64{OS_LEAF_INJECT_PERF_EVENT_OPEN}, I64{13}, I64{1})
+    cycles: perf_precise_cycles()
+    leaf_recovery_seen(I64{1}, rt_static_text("perf_event_open: cycles did not ask"))
+    leaf_recovery_require(cycles == I64{-13}, rt_static_text("perf_event_open: cycles hid the errno"))
+    leaf_recovery_arm(I64{OS_LEAF_INJECT_PERF_EVENT_OPEN}, I64{2}, I64{1})
+    clock: perf_precise_arm(PERF_PC_TASK_CLOCK)
+    leaf_recovery_seen(I64{1}, rt_static_text("perf_event_open: the task clock did not ask"))
+    leaf_recovery_require(clock == I64{-2}, rt_static_text("perf_event_open: the task clock hid the errno"))
+    attr: jet_rt_alloc(I64{64}, I64{8})
+    leaf_recovery_arm(I64{OS_LEAF_INJECT_PERF_EVENT_OPEN}, I64{24}, I64{1})
+    counter: perf_counter_event_open(attr, I64{0}, I64{0}, I64{0}, I64{0})
+    leaf_recovery_seen(I64{1}, rt_static_text("perf_event_open: a counter did not ask"))
+    leaf_recovery_require(counter == I64{-24}, rt_static_text("perf_event_open: a counter hid the errno"))
+    jet_rt_free(attr, I64{64}, I64{8})
+    // A host whose paranoia level already rules an event out never asks.
+    leaf_recovery_arm(I64{OS_LEAF_INJECT_PERF_EVENT_OPEN}, I64{1}, I64{-1})
+    handle: perf_precise_choose(I64{-1}, false)
+    jet_rt_leaf_fault_clear()
+    leaf_recovery_require(handle < I64{0} && perf_state_load(PERF_WORD_PRECISE_SOURCE) == PERF_PC_TIMER && perf_state_load(PERF_WORD_PRECISE_RINGS) == I64{0}, rt_static_text("perf_event_open: no fallback to the timer"))
+}
+
+leaf_recovery_getcpu: fn() {
+    block: jet_rt_alloc(PERF_CAUSAL_THREAD_BYTES, I64{8})
+    thread_zero(block, PERF_CAUSAL_THREAD_BYTES)
+    leaf_recovery_arm(I64{OS_LEAF_INJECT_GETCPU}, I64{14}, I64{1})
+    refused: perf_causal_core(block)
+    leaf_recovery_seen(I64{1}, rt_static_text("getcpu: not refused once"))
+    leaf_recovery_require(refused == I64{-1}, rt_static_text("getcpu: a refusal read as a core"))
+    leaf_recovery_require(perf_causal_core(block) >= I64{0}, rt_static_text("getcpu: no core after the refusal"))
+    jet_rt_free(block, PERF_CAUSAL_THREAD_BYTES, I64{8})
+}
+
+// An interrupted copy is taken again; bytes the kernel cannot read are zero.
+leaf_recovery_process_vm_readv: fn() {
+    vectors: jet_rt_alloc(I64{64}, I64{64})
+    from: jet_rt_alloc(I64{64}, I64{64})
+    into: jet_rt_alloc(I64{64}, I64{64})
+    state: wrapping(vectors - PERF_FLIGHT_VECTORS_AT)
+    sync_store(from, I64{42})
+    sync_store(into, I64{-1})
+    leaf_recovery_arm(I64{OS_LEAF_INJECT_PROCESS_VM_READV}, I64{OS_ERRNO_EINTR}, I64{1})
+    perf_flight_read(state, into, from, I64{8})
+    leaf_recovery_seen(I64{2}, rt_static_text("process_vm_readv: the interrupted copy was not retried once"))
+    leaf_recovery_require(sync_load(into) == I64{42}, rt_static_text("process_vm_readv: the retry copied nothing"))
+    leaf_recovery_arm(I64{OS_LEAF_INJECT_PROCESS_VM_READV}, I64{14}, I64{1})
+    perf_flight_read(state, into, from, I64{8})
+    leaf_recovery_seen(I64{1}, rt_static_text("process_vm_readv: not refused once"))
+    leaf_recovery_require(sync_load(into) == I64{0}, rt_static_text("process_vm_readv: stale bytes kept"))
+    jet_rt_free(into, I64{64}, I64{64})
+    jet_rt_free(from, I64{64}, I64{64})
+    jet_rt_free(vectors, I64{64}, I64{64})
+}
+
+// `errno` on the `nth` call of leaf `id`, seen as sandbox_landlock's result.
+leaf_recovery_landlock_refused: fn(block: I64, id: I64, errno: I64, nth: I64, what: I64) {
+    leaf_recovery_arm(id, errno, nth)
+    result: sandbox_landlock(block)
+    leaf_recovery_seen(nth, what)
+    leaf_recovery_require(result == I64{0} - errno, what)
+}
+
+// A sandbox whose rules the kernel refuses fails its setup. The last step,
+// which would restrict this process, is refused before the kernel sees it.
+leaf_recovery_landlock: fn() {
+    block: jet_rt_alloc(I64{8192}, I64{8})
+    thread_zero(block, I64{8192})
+    sync_store(wrapping(block + I64{176}), sandbox_literal(block, I64{4096}, rt_static_text("/")))
+    leaf_recovery_landlock_refused(block, I64{OS_LEAF_INJECT_LANDLOCK_CREATE_RULESET}, I64{OS_ERRNO_EOPNOTSUPP}, I64{1}, rt_static_text("landlock: a missing ABI was ignored"))
+    // The rest needs a kernel with Landlock on; without it no rule is made.
+    if (linux_landlock_fs_access() >= I64{0}) {
+        leaf_recovery_landlock_refused(block, I64{OS_LEAF_INJECT_LANDLOCK_CREATE_RULESET}, I64{12}, I64{2}, rt_static_text("landlock: a refused ruleset was ignored"))
+        leaf_recovery_landlock_refused(block, I64{OS_LEAF_INJECT_LANDLOCK_ADD_RULE}, I64{OS_ERRNO_EINVAL}, I64{1}, rt_static_text("landlock: a refused rule was ignored"))
+        leaf_recovery_landlock_refused(block, I64{OS_LEAF_INJECT_LANDLOCK_RESTRICT_SELF}, I64{7}, I64{1}, rt_static_text("landlock: a refused restriction was ignored"))
+    }
+    jet_rt_free(block, I64{8192}, I64{8})
+}
+
+// Between a rearm's first and last store the slot names no leaf while the
+// check word stays armed: a call without an id is neither counted nor refused.
+leaf_recovery_disarmed: fn() {
+    info: jet_rt_alloc(I64{64}, I64{8})
+    thread_zero(info, I64{64})
+    sync_store(wrapping(info + I64{24}), I64{OS_SYS_GETPID})
+    other: HostSysTrap{info: info, context: info}
+    leaf_recovery_arm(I64{OS_LEAF_INJECT_SYMLINKAT}, I64{OS_ERRNO_EINVAL}, I64{-1})
+    schedule: sync_load(wrapping(leaf_fault_slot + I64{32}))
+    sync_store(leaf_fault_slot, I64{0})
+    passed: leaf_check_before(I64{0}) == I64{0} && leaf_check_before(I64{OS_LEAF_INJECT_SYMLINKAT}) == I64{0} && !host_sys_trap_refused(other)
+    counted: jet_rt_leaf_fault_fact(I64{0})
+    leaf_recovery_arm(I64{OS_LEAF_INJECT_SYMLINKAT}, I64{OS_ERRNO_EINVAL}, I64{-1})
+    renewed: sync_load(wrapping(leaf_fault_slot + I64{32})) != schedule
+    jet_rt_leaf_fault_clear()
+    jet_rt_free(info, I64{64}, I64{8})
+    leaf_recovery_require(passed && counted == I64{0}, rt_static_text("disarmed: the empty slot matched a call"))
+    leaf_recovery_require(renewed, rt_static_text("disarmed: two arms share a state word"))
+}
+
+// The two path calls only a served comptime program's C code makes. The
+// refusal replaces the trapped call's result, as the kernel's own would.
+leaf_recovery_reissue: fn(number: I64, id: I64) {
+    frame: jet_rt_alloc(I64{256}, I64{8})
+    info: jet_rt_alloc(I64{64}, I64{8})
+    context: jet_rt_alloc(I64{256}, I64{8})
+    thread_zero(frame, I64{256})
+    thread_zero(info, I64{64})
+    thread_zero(context, I64{256})
+    sync_store(wrapping(info + I64{24}), number)
+    trap: HostSysTrap{info: info, context: context}
+    root: wrapping(alloc_root + STARTUP_COMPTIME_ROOT)
+    before: sync_load(root)
+    ^ok: true
+    // The frame stands for the serving root only between these two stores:
+    // no check may stop meanwhile, or the stop would be sent to it.
+    sync_store(root, frame)
+    if host_sys_reissue(trap) { ok = false }
+    sync_store(wrapping(frame + COMPTIME_SERVE_ADMITTED), I64{1})
+    ^errno: I64{1}
+    // Through 4095, which from the reissue itself means a denied call.
+    loop errno <= I64{4095} {
+        leaf_recovery_arm(id, errno, I64{1})
+        if !host_sys_reissue(trap) { ok = false }
+        if (sync_load(wrapping(context + I64{144})) != I64{0} - errno) { ok = false }
+        if (jet_rt_leaf_fault_fact(I64{0}) != I64{1} || jet_rt_leaf_fault_fact(I64{1}) != I64{1}) { ok = false }
+        errno += I64{1}
+    }
+    sync_store(root, before)
+    jet_rt_leaf_fault_clear()
+    leaf_recovery_require(ok, rt_static_text("reissue: the trapped call missed its errno"))
+    jet_rt_free(context, I64{256}, I64{8})
+    jet_rt_free(info, I64{64}, I64{8})
+    jet_rt_free(frame, I64{256}, I64{8})
+}
+
+leaf_recovery_tests: fn() {
+    leaf_recovery_clone(I64{OS_ERRNO_EAGAIN})
+    leaf_recovery_clone(I64{12})
+    leaf_recovery_mremap()
+    leaf_recovery_munmap()
+    leaf_recovery_writev()
+    leaf_recovery_timers()
+    leaf_recovery_perf_events()
+    leaf_recovery_getcpu()
+    leaf_recovery_process_vm_readv()
+    leaf_recovery_landlock()
+    leaf_recovery_disarmed()
+    leaf_recovery_reissue(I64{OS_SYS_SYMLINKAT}, I64{OS_LEAF_INJECT_SYMLINKAT})
+    leaf_recovery_reissue(I64{OS_SYS_FCHMODAT}, I64{OS_LEAF_INJECT_FCHMODAT})
+}

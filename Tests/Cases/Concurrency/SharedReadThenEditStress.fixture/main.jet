@@ -1,0 +1,43 @@
+// Each task holds one permit at a time, so no wait cycle can form: a reader
+// that took its permit is not waiting, however soon a writer queues after it.
+peek: fn(cell: Shared<Int>) -> Int {
+    guard: cell.guard_read()
+    guard.value
+}
+
+// Holds the edit permit long enough for the other tasks to block on it.
+bump: fn(cell: Shared<Int>) {
+    ^guard: cell.guard_edit()
+    loop _ in 0..<400 {
+        guard.value += 1
+    }
+}
+
+worker: fn(cell: Shared<Int>, rounds: Int) -> Int {
+    ^torn: 0
+    loop _ in 0..<rounds {
+        if peek(cell) % 400 != 0 { torn += 1 }
+        bump(cell)
+    }
+    torn
+}
+
+run: fn() {
+    cell: Shared{0}
+    workers: #Task(.Group) {
+        t1: #Task worker(cell.copy(), 500)
+        t2: #Task worker(cell.copy(), 500)
+        t3: #Task worker(cell.copy(), 500)
+        t4: #Task worker(cell.copy(), 500)
+        t5: #Task worker(cell.copy(), 500)
+        t6: #Task worker(cell.copy(), 500)
+        r1: t1.join() !! panic("t1 failed")
+        r2: t2.join() !! panic("t2 failed")
+        r3: t3.join() !! panic("t3 failed")
+        r4: t4.join() !! panic("t4 failed")
+        r5: t5.join() !! panic("t5 failed")
+        r6: t6.join() !! panic("t6 failed")
+        print("torn reads: {r1 + r2 + r3 + r4 + r5 + r6}")
+    }
+    print("count: {peek(cell)}")
+}

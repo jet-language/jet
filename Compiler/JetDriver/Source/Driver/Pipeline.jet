@@ -5894,6 +5894,9 @@ comptime_run2: fn(
     core_cache: ^shared3.CoreBodiesCache,
     unbound_core_digest: String{""},
     body_wave: Bool{false},
+    // An earlier stage already reported an error: `diagnostics` may hold only
+    // this run's, and a reused staging holds no `declared` modules to read.
+    prior_failed: Bool{false},
 ) -> ComptimeRunResult Err! {
     shared4.trace_step_begin(request.trace_sink, "comptime.frontier")
     ^values: initial_values.move()
@@ -5973,7 +5976,7 @@ comptime_run2: fn(
     // and is dropped with no report of its own.
     ^refused_any: false
     run_start: diagnostics.len()
-    upstream_failed: first_blocking_error_since(diagnostics, 0) != None || comptime_declared_failed(staging.declared)
+    upstream_failed: prior_failed || first_blocking_error_since(diagnostics, 0) != None || comptime_declared_failed(staging.declared)
     // Checked functions whose checked-text calls were already queued; the
     // run's checked functions only grow, so each is scanned once.
     ^scanned_functions: 0
@@ -10289,7 +10292,8 @@ package_effect_rows: fn(load: shared4.LoadResult, functions: [foundation.FnBody]
 // grant (`FS.Add("<path>")`, `FS.Replace("<path>")`) `FS.Add` and
 // `FS.Replace`, as `jet run --allow` rows do: the
 // run's reads, or writes, are confined to their paths (jet-cli
-// Authority.jet jet_cli_merged_scope). No budget, no diagnostic.
+// Authority.jet jet_cli_merged_scope). A `Net("<host>")` grant holds `Net` the
+// same way: the runtime refuses every other host at each network route. No budget, no diagnostic.
 effect_budget_diagnostics: fn(load: shared4.LoadResult, rows: PackageEffectRows) -> [foundation.Diagnostic] {
     root: load.packages[effect_budget_root(load) ?? return [foundation.Diagnostic]{}]
     ^manifest: shared4_mod.PackageFacts.default()
@@ -10304,6 +10308,7 @@ effect_budget_diagnostics: fn(load: shared4.LoadResult, rows: PackageEffectRows)
             row.push("FS.Add")
             row.push("FS.Replace")
         }
+        row.extend(effect_scope.host_effects(allow))
         manifest.authority.allow = Val(row.move())
     }
     manifest.authority.deny = root.authority_deny.copy()
@@ -11148,9 +11153,9 @@ run_comptime: fn(
     // (SemaComptimeDeclarationStage.graph_facts), with no values, or a
     // finalization's carried ones, whose graph already holds every value.
     graph_facts: ^^shared3.ComptimeGraphFacts?,
-    sources: [shared3.ComptimeItemSource],
+    sources: ^^[shared3.ComptimeItemSource],
     initial_values: ^^[shared3.ComptimeItemValue],
-    initial_functions: [shared3.ComptimeFunctionResult],
+    initial_functions: ^^[shared3.ComptimeFunctionResult],
     request: CompileRequest,
     diagnostics: ^[foundation.Diagnostic],
     // The run's function memory plan, zero or one row: a caller holding the
@@ -11161,8 +11166,8 @@ run_comptime: fn(
     unbound_core_digest: String{""},
 ) -> ComptimeRunResult Err! {
     ^carried: [ComptimeStaging]{}
-    ^owned_functions: initial_functions.copy()
-    returned: run_comptime_carried(staged, declared, graph_facts, sources.copy(), initial_values, ^owned_functions, request, ^diagnostics, ^memory_plan, ^carried, ^core_cache, unbound_core_digest)!
+    ^owned_functions: initial_functions.move()
+    returned: run_comptime_carried(staged, declared, graph_facts, sources, initial_values, ^owned_functions, request, ^diagnostics, ^memory_plan, ^carried, ^core_cache, unbound_core_digest)!
     ^result: returned.run.move()
     if result.graph_finished { result.graph = Val(returned.graph.move()) } else {
         result.partial_graph = Val(returned.graph.move())
@@ -11188,6 +11193,7 @@ run_comptime_carried: fn(
     core_cache: ^shared3.CoreBodiesCache,
     unbound_core_digest: String{""},
     body_wave: Bool{false},
+    prior_failed: Bool{false},
 ) -> {run: ComptimeRunResult, graph: shared3.RegistrationGraph} Err! {
     ^counters: ComptimeCounters{items_checked: 0, programs_built: 0, item_functions_evaluated: 0, functions_built: 0}
     // Read before the tables take `staged`.
@@ -11226,7 +11232,7 @@ run_comptime_carried: fn(
     ^environments: [shared3.ScopeEnvironment]{}
     environments.push(environment)
     ^totality: [Row]{}
-    ^result: comptime_run2(^programs, ^environments, ^trail, keep_going, sources, initial_values, ^initial_functions, request, ^staging, ^counters, ^diagnostics, ^totality, ^memory_plan, ^core_cache, unbound_core_digest)!
+    ^result: comptime_run2(^programs, ^environments, ^trail, keep_going, sources, initial_values, ^initial_functions, request, ^staging, ^counters, ^diagnostics, ^totality, ^memory_plan, ^core_cache, unbound_core_digest, prior_failed: prior_failed)!
     jet_driver_comptime_attach_faults(^result, totality)
     result.declared = staging.declared.move()
     staging.declared = [shared3.GraphModuleResult]{}
@@ -12139,6 +12145,7 @@ compile_loaded_stages: fn(request: CompileRequest, core_cache: ^shared3.CoreBodi
         capture_derives: request.core_seal && !comptime_batch,
         core_marker_laws: request.every_core_body && !comptime_batch,
         compilation_names: ^^loaded_names,
+        core_image: core_image_mounts(request),
         trace_sink: request.trace_sink,
     )!
     if eval_probes != None { registration_graph.eval_probes = eval_probes }
@@ -12302,11 +12309,13 @@ compile_loaded_stages: fn(request: CompileRequest, core_cache: ^shared3.CoreBodi
     comptime_stage.graph_facts = None
     ^memory_plan: [shared3.Plan]{}
     comptime_core_first(^comptime_stage.sources)
+    // Only a probe reads the stage's items after the run.
+    run_sources: if loop_probe { comptime_stage.sources.copy() } else { foundation.compiler_take_rows<shared3.ComptimeItemSource>(^comptime_stage.sources) }
     ^comptime_run: run_comptime(
         run_staged,
         declared_modules,
         declared_facts,
-        comptime_stage.sources,
+        run_sources,
         [shared3.ComptimeItemValue]{},
         [shared3.ComptimeFunctionResult]{},
         request,
@@ -12610,8 +12619,8 @@ compile_loaded_stages: fn(request: CompileRequest, core_cache: ^shared3.CoreBodi
     validation.values = [shared3.ComptimeItemValue]{}
     comptime_functions = validation.functions.move()
     validation.functions = [shared3.ComptimeFunctionResult]{}
-    // A loaded hook can inspect the whole program even when the root
-    // never references its module. SettledHooks owns hook selection.
+    // A loaded hook can inspect the whole program. SettledHooks owns hook
+    // selection: a Core library's hook runs when the program reaches it.
     if request.trace_sink == .Val(sink) { sink.begin("comptime.settled", "", -1, -1) }
     stage_diagnostics = foundation.compiler_take_rows<foundation.Diagnostic>(^load.diagnostics)
     settled: settled_hooks(registration_graph, ^checked_graph, ^comptime_values, ^comptime_functions, request, ^stage_diagnostics, ^core_cache)!
@@ -12828,7 +12837,7 @@ compile_loaded_stages: fn(request: CompileRequest, core_cache: ^shared3.CoreBodi
     checked_functions.try_reserve(total_checked) !! ()
     lowering_candidates.try_reserve(total_checked) !! ()
     loop graph_module_index in 0..<checked_graph.modules.len() {
-        ^module_functions: replace(^checked_graph.modules[graph_module_index].functions, [foundation.FnBody]{})
+        module_functions: replace(^checked_graph.modules[graph_module_index].functions, [foundation.FnBody]{})
         // The module carries no functions now, nor the facts only sema reads,
         // so the runtime copy below holds only its declarations and foreign
         // rows; checked_graph.modules keeps its module_id-indexed rows for

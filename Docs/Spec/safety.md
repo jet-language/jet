@@ -240,19 +240,19 @@ kernel may name only `*Tests.jet` test files, and a shipped package's kernel
 may not name a file in a `Tests/` tree. The ratchet refuses either.
 
 <!-- memory-kernel:outside 0 -->
-<!-- raw-contract:edges 7797 -->
+<!-- raw-contract:edges 7787 -->
 <!-- unsafe-ratchet:begin -->
 <!-- unsafe-ratchet:data
 {
   "schema": 1,
-  "total": 1645,
+  "total": 1646,
   "counts": {
     "Compiler": 738,
     "Core": 123,
     "Docs": 7,
     "Examples": 45,
     "Jetpack": 3,
-    "Tests": 701,
+    "Tests": 702,
     "Tools": 28
   },
   "regions": [
@@ -4081,14 +4081,14 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/LeafCheck.jet",
-      "line": 75,
-      "column": 5,
+      "line": 85,
+      "column": 9,
       "reason": "clearing leaf fault injection clears the schedule arm bit"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/LeakWitness.jet",
-      "line": 86,
+      "line": 82,
       "column": 5,
       "reason": "entry publishes the same reserved state address before starting user tasks"
     },
@@ -5005,7 +5005,7 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/WaitCycle.jet",
-      "line": 361,
+      "line": 390,
       "column": 5,
       "reason": "channel mutex is held while checking the select arm"
     },
@@ -5824,105 +5824,105 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 1009,
+      "line": 1010,
       "column": 13,
       "reason": "slot `index` holds a live value for the duration of this borrow"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 1022,
+      "line": 1029,
       "column": 13,
       "reason": "slot `index` holds a live value moved out for in-place mutation and moved right back"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 1037,
+      "line": 1043,
       "column": 13,
       "reason": "trailer word `at` lies inside the allocated trailer and was zero-initialized"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 1050,
+      "line": 1056,
       "column": 13,
       "reason": "trailer word `at` lies inside the allocated trailer"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 1062,
+      "line": 1068,
       "column": 13,
       "reason": "`start` and every masked index lie in `0..<index_words` inside the trailer"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 1080,
+      "line": 1086,
       "column": 13,
       "reason": "`start` and every masked index lie in `0..<index_words` inside the trailer"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 1096,
+      "line": 1102,
       "column": 13,
       "reason": "every slot in `0..<n` holds a live value and every trailer word lies in `0..<iw`"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 1114,
+      "line": 1120,
       "column": 17,
       "reason": "every slot in `0..<count` holds a live value and is ended before `self.buf` closes"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 1271,
+      "line": 1277,
       "column": 13,
       "reason": "the block's bytes went back to the allocator that served them"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 1341,
+      "line": 1347,
       "column": 13,
       "reason": "the test counter local outlives every MemTestCloser pointing to it"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 1355,
+      "line": 1361,
       "column": 13,
       "reason": "the test counter local outlives every MemTestOwnedCloser pointing to it"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 1406,
+      "line": 1412,
       "column": 5,
       "reason": "each raw slot is freshly allocated at the type's size and alignment, initialized once before read or drop, and freed once"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 1490,
+      "line": 1496,
       "column": 5,
       "reason": "each slot is written once before reading or taking, and trailer words lie within 16 bytes"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 1510,
+      "line": 1516,
       "column": 5,
       "reason": "slots 0 and 1 are filled once and drained before close"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 1535,
+      "line": 1541,
       "column": 5,
       "reason": "the local counters outlive the test buffer, and each slot is filled once and drained before close"
     },
@@ -7864,6 +7864,13 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
       "line": 17,
       "column": 5,
       "reason": "allocates and immediately frees one raw block"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/Memory/StopInsideSwapKeepsOneOwnerEach.fixture/main.jet",
+      "line": 56,
+      "column": 5,
+      "reason": "the refuser's kept blocks were claimed from its region, which unmaps them all"
     },
     {
       "package": "Tests",
@@ -11784,9 +11791,9 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
 | Docs | 7 |
 | Examples | 45 |
 | Jetpack | 3 |
-| Tests | 701 |
+| Tests | 702 |
 | Tools | 28 |
-| **total** | **1645** |
+| **total** | **1646** |
 
 ### Regions
 
@@ -12338,8 +12345,8 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
 | Compiler | Compiler/JetRuntime/Source/Int.jet | 481:13 | "the final owner has reached zero; the remaining shared hazard domain decides immediate free or retirement" |
 | Compiler | Compiler/JetRuntime/Source/LeafCheck.jet | 28:5 | "idempotent process-wide fault-injection slot install" |
 | Compiler | Compiler/JetRuntime/Source/LeafCheck.jet | 37:5 | "the process check controller sets its bit without clearing the other check" |
-| Compiler | Compiler/JetRuntime/Source/LeafCheck.jet | 75:5 | "clearing leaf fault injection clears the schedule arm bit" |
-| Compiler | Compiler/JetRuntime/Source/LeakWitness.jet | 86:5 | "entry publishes the same reserved state address before starting user tasks" |
+| Compiler | Compiler/JetRuntime/Source/LeafCheck.jet | 85:9 | "clearing leaf fault injection clears the schedule arm bit" |
+| Compiler | Compiler/JetRuntime/Source/LeakWitness.jet | 82:5 | "entry publishes the same reserved state address before starting user tasks" |
 | Compiler | Compiler/JetRuntime/Source/Main.jet | 60:5 | "an idempotent install: every writer stores the same code address" |
 | Compiler | Compiler/JetRuntime/Source/Main.jet | 76:5 | "an idempotent flag: every writer stores the same 1" |
 | Compiler | Compiler/JetRuntime/Source/Main.jet | 91:5 | "a whole-word setting: each setter stores one aligned word and the last setter wins, which is what setting it means" |
@@ -12470,7 +12477,7 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
 | Compiler | Compiler/JetRuntime/Source/VaultTestHooks.jet | 29:5 | "written under the TLS registry mutex" |
 | Compiler | Compiler/JetRuntime/Source/VaultTestHooks.jet | 34:5 | "written under the TLS registry mutex" |
 | Compiler | Compiler/JetRuntime/Source/VaultTestHooks.jet | 229:5 | "written under the vault test backup mutex" |
-| Compiler | Compiler/JetRuntime/Source/WaitCycle.jet | 361:5 | "channel mutex is held while checking the select arm" |
+| Compiler | Compiler/JetRuntime/Source/WaitCycle.jet | 390:5 | "channel mutex is held while checking the select arm" |
 | Compiler | Compiler/JetRuntime/Tests/Fragments.fixture/AllocTests.jet | 17:5 | "the witnesses run one at a time on the main thread" |
 | Compiler | Compiler/JetRuntime/Tests/Fragments.fixture/AllocTests.jet | 24:5 | "a failed allocator witness writes three process-static texts to stderr with raw writes, which take no heap, and terminates this isolated test process" |
 | Compiler | Compiler/JetRuntime/Tests/Fragments.fixture/AllocTests.jet | 45:5 | "both allocations own count bytes; touching their endpoints must not alias each other or their metadata" |
@@ -12587,21 +12594,21 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
 | Core | Core/Mem/Mem.jet | 966:13 | "slots `index` and `last` both held live values; moving `last` into `index` keeps `0..&lt;count` dense" |
 | Core | Core/Mem/Mem.jet | 983:13 | "slot `last` held a live value and is now past `count`" |
 | Core | Core/Mem/Mem.jet | 995:13 | "slot `index` holds a live value and is immediately refilled after take" |
-| Core | Core/Mem/Mem.jet | 1009:13 | "slot `index` holds a live value for the duration of this borrow" |
-| Core | Core/Mem/Mem.jet | 1022:13 | "slot `index` holds a live value moved out for in-place mutation and moved right back" |
-| Core | Core/Mem/Mem.jet | 1037:13 | "trailer word `at` lies inside the allocated trailer and was zero-initialized" |
-| Core | Core/Mem/Mem.jet | 1050:13 | "trailer word `at` lies inside the allocated trailer" |
-| Core | Core/Mem/Mem.jet | 1062:13 | "`start` and every masked index lie in `0..&lt;index_words` inside the trailer" |
-| Core | Core/Mem/Mem.jet | 1080:13 | "`start` and every masked index lie in `0..&lt;index_words` inside the trailer" |
-| Core | Core/Mem/Mem.jet | 1096:13 | "every slot in `0..&lt;n` holds a live value and every trailer word lies in `0..&lt;iw`" |
-| Core | Core/Mem/Mem.jet | 1114:17 | "every slot in `0..&lt;count` holds a live value and is ended before `self.buf` closes" |
-| Core | Core/Mem/Mem.jet | 1271:13 | "the block's bytes went back to the allocator that served them" |
-| Core | Core/Mem/Mem.jet | 1341:13 | "the test counter local outlives every MemTestCloser pointing to it" |
-| Core | Core/Mem/Mem.jet | 1355:13 | "the test counter local outlives every MemTestOwnedCloser pointing to it" |
-| Core | Core/Mem/Mem.jet | 1406:5 | "each raw slot is freshly allocated at the type's size and alignment, initialized once before read or drop, and freed once" |
-| Core | Core/Mem/Mem.jet | 1490:5 | "each slot is written once before reading or taking, and trailer words lie within 16 bytes" |
-| Core | Core/Mem/Mem.jet | 1510:5 | "slots 0 and 1 are filled once and drained before close" |
-| Core | Core/Mem/Mem.jet | 1535:5 | "the local counters outlive the test buffer, and each slot is filled once and drained before close" |
+| Core | Core/Mem/Mem.jet | 1010:13 | "slot `index` holds a live value for the duration of this borrow" |
+| Core | Core/Mem/Mem.jet | 1029:13 | "slot `index` holds a live value moved out for in-place mutation and moved right back" |
+| Core | Core/Mem/Mem.jet | 1043:13 | "trailer word `at` lies inside the allocated trailer and was zero-initialized" |
+| Core | Core/Mem/Mem.jet | 1056:13 | "trailer word `at` lies inside the allocated trailer" |
+| Core | Core/Mem/Mem.jet | 1068:13 | "`start` and every masked index lie in `0..&lt;index_words` inside the trailer" |
+| Core | Core/Mem/Mem.jet | 1086:13 | "`start` and every masked index lie in `0..&lt;index_words` inside the trailer" |
+| Core | Core/Mem/Mem.jet | 1102:13 | "every slot in `0..&lt;n` holds a live value and every trailer word lies in `0..&lt;iw`" |
+| Core | Core/Mem/Mem.jet | 1120:17 | "every slot in `0..&lt;count` holds a live value and is ended before `self.buf` closes" |
+| Core | Core/Mem/Mem.jet | 1277:13 | "the block's bytes went back to the allocator that served them" |
+| Core | Core/Mem/Mem.jet | 1347:13 | "the test counter local outlives every MemTestCloser pointing to it" |
+| Core | Core/Mem/Mem.jet | 1361:13 | "the test counter local outlives every MemTestOwnedCloser pointing to it" |
+| Core | Core/Mem/Mem.jet | 1412:5 | "each raw slot is freshly allocated at the type's size and alignment, initialized once before read or drop, and freed once" |
+| Core | Core/Mem/Mem.jet | 1496:5 | "each slot is written once before reading or taking, and trailer words lie within 16 bytes" |
+| Core | Core/Mem/Mem.jet | 1516:5 | "slots 0 and 1 are filled once and drained before close" |
+| Core | Core/Mem/Mem.jet | 1541:5 | "the local counters outlive the test buffer, and each slot is filled once and drained before close" |
 | Core | Core/Mem/Native.jet | 480:5 | "the cell holds the inline exact word of 42" |
 | Core | Core/Mem/Native.jet | 498:5 | "`backing` holds 9 live bytes and outlives the extent" |
 | Core | Core/Mem/Native.jet | 521:5 | "the null pointer is never read: it is refused or names zero bytes" |
@@ -12879,6 +12886,7 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
 | Tests | Tests/Cases/Memory/LeakWitnessStopsAtABlockFreedTwice.fixture/main.jet | 6:5 | "a raw block given back twice on purpose" |
 | Tests | Tests/Cases/Memory/PerTestCheckedAllocResetSweep.fixture/main.jet | 7:5 | "a raw block left unfreed on purpose to prove per-test leak attribution" |
 | Tests | Tests/Cases/Memory/PerTestCheckedAllocResetSweep.fixture/main.jet | 17:5 | "allocates and immediately frees one raw block" |
+| Tests | Tests/Cases/Memory/StopInsideSwapKeepsOneOwnerEach.fixture/main.jet | 56:5 | "the refuser's kept blocks were claimed from its region, which unmaps them all" |
 | Tests | Tests/Cases/MemoryCensus/Linear.fixture/safe.jet | 20:5 | "the spare lock guards nothing yet" |
 | Tests | Tests/Cases/MemoryCensus/Raw.fixture/safe.jet | 5:5 | "the pointer reads `value` while it is in scope" |
 | Tests | Tests/Cases/MemoryCensus/Raw.fixture/unsafe_temporary.jet | 6:5 | "the pointer would name the call's result" |
@@ -13514,7 +13522,7 @@ the function body; they do not exempt a wrapper from the proof requirement.
   {"file": "Core/Mem/Mem.jet", "function": "swap_pop", "proof": "The checked index and last slot are both live. Only distinct indices require a move from last; the shortened prefix excludes the vacated slot."},
   {"file": "Core/Mem/Mem.jet", "function": "pop_last", "proof": "The nonempty check makes count - 1 a live slot. Decrementing count excludes the moved value from subsequent destruction."},
   {"file": "Core/Mem/Mem.jet", "function": "replace_at", "proof": "The bounds check selects a live entry, moved out and replaced at the same address under the exclusive table borrow."},
-  {"file": "Core/Mem/Mem.jet", "function": "with_at", "proof": "The checked index is in the initialized prefix. The table stays borrowed while the callback reads the entry, never its raw address."},
+  {"file": "Core/Mem/Mem.jet", "function": "view_at", "proof": "An index outside the initialized prefix answers None before the gate, and that prefix never passes the buffer's capacity, so the slot is live and in the block. The table stays borrowed while the one-item View lives, and the View never hands out its raw address."},
   {"file": "Core/Mem/Mem.jet", "function": "edit_at", "proof": "An exclusive table borrow and checked index isolate one live entry. The callback edits a typed local and that value is moved back into the vacated slot."},
   {"file": "Core/Mem/Mem.jet", "function": "trailer_get", "proof": "The index is checked against index_words before reading an initialized U64 in the allocated trailer."},
   {"file": "Core/Mem/Mem.jet", "function": "trailer_set", "proof": "The index is checked against index_words and the exclusive borrow covers the aligned U64 store."},

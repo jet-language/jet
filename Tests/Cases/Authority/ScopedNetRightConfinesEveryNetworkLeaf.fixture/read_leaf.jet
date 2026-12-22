@@ -1,0 +1,41 @@
+use {
+    http: core.http
+    net: core.net
+}
+
+connect_addr: fn(address: String) -> String {
+    parsed: net.socket_addr_parse(address) !! panic("parse")
+    _: net.tcp_connect_addr(parsed) !! {
+        message: net.error_message(err)
+        return if message.contains("Jet.EffectBoundExceeded: ") { "refused" } else { "other: {message}" }
+    }
+    "connected"
+}
+
+verdict: fn(error: HTTPError) -> String {
+    if error == .Policy(reason) {
+        if reason.starts_with("Jet.EffectBoundExceeded: ") { return "refused" }
+    }
+    "reached"
+}
+
+get: fn(url: String) -> String {
+    _: http.get(url) !! return verdict(err)
+    "reached"
+}
+
+post: fn(url: String) -> String {
+    _: http.post(url, "body") !! return verdict(err)
+    "reached"
+}
+
+// The run holds `Net.Read("localhost")` alone. Whatever a read of that host
+// resolves, it never admits an operation that needs `Net` itself. Nothing
+// listens on port 9.
+run: fn() {
+    _: get("http://localhost:9/")
+    print("connect addr: {connect_addr("127.0.0.1:9")}")
+    print("connect mapped: {connect_addr("[::ffff:127.0.0.1]:9")}")
+    print("post by address: {post("http://127.0.0.1:9/")}")
+    print("post by name: {post("http://localhost:9/")}")
+}

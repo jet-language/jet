@@ -1933,7 +1933,11 @@ call_forwarded_writer_escapes: fn(name: String, span: foundation.Span) -> founda
     error2("E0233", span, "this lambda changes `{name}`, so it can't be stored, returned, or handed off", row.why, row.fix)
 }
 
-call_typecheck_bound_arguments: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, callee: String, params: [CallParam], abi: RegistrationCallableABI?, apply_lambda_escape_override: Bool, binding: CallBinding, args: ^[foundation.CallArg], program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck, span: foundation.Span, report_conventions: Bool) -> CallTypedArguments? {
+// `lends_string_views`: the callee is a Core container's method
+// (sema_call_method_lends_string_views), so a string view named at a read
+// `String` parameter is lent as the text it is. Any other callee's `String`
+// parameter takes a view only through its written `.copy()` (E0120).
+call_typecheck_bound_arguments: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, callee: String, params: [CallParam], abi: RegistrationCallableABI?, apply_lambda_escape_override: Bool, binding: CallBinding, args: ^[foundation.CallArg], program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck, span: foundation.Span, report_conventions: Bool, lends_string_views: Bool{false}) -> CallTypedArguments? {
     sync_own_names(^check)
     if !call_validate_binding(callee, params, binding, args, span, ^check.diagnostics) {
         return None
@@ -2108,7 +2112,14 @@ call_typecheck_bound_arguments: fn(type_delta: ^[foundation.InternerDelta], tabl
         local_writer: local_callee && !default_in_owner && !run_default && parameter.convention != foundation.AccessConvention.Move && call_writer_lambda_argument(tables, check.tables_own, args[index].expr)
         lambda_escapes: if apply_lambda_escape_override { call_lambda_escape_policy(program.registration_graph.interner, type_delta, parameter, abi) } else if local_writer { Val(false) } else { check.context.lambda_escapes.copy() }
         read_arg: if parameter.convention == foundation.AccessConvention.Read && !default_in_owner && !run_default { Val(args[index].expr) } else { foundation.ExprNode?{None} }
+        has_read_arg: read_arg != None
         previous_read: replace(^check.read_argument, read_arg)
+        // Only a bare name is lent: a view inside a larger argument still
+        // meets its own destination's rule.
+        previous_view_read: check.context.allow_string_view_read
+        if lends_string_views && has_read_arg && foundation.ast_over_expr_kind(tables, check.tables_own, args[index].expr) == .Ident && expr_unwrap_tag(program.registration_graph.interner, type_delta, required) == foundation.TYPE_ID_STRING {
+            check.context.allow_string_view_read = true
+        }
         ^typed_argument: if {
             fp_selector_arg -> {
                 fp_built: field_path_check_as(^type_delta, tables, args[index].expr, fp_expected_ty, required, program, environment, ^check)
@@ -2139,6 +2150,7 @@ call_typecheck_bound_arguments: fn(type_delta: ^[foundation.InternerDelta], tabl
             }
         }
         check.read_argument = previous_read
+        check.context.allow_string_view_read = previous_view_read
         checked_argument: call_window_argument(^type_delta, ^^typed_argument, window_form, required, environment, program, ^check.diagnostics)
         if has_binder_refs {
             if !default_in_owner { scope_leave(^check.scopes, ^check.state) }

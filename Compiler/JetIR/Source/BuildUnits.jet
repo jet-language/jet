@@ -184,16 +184,17 @@ unit_conversion_role: fn(rounded: Bool) -> String {
 
 // The text a unit value shows: its magnitude (jet_fmt_quantity_into, which drops
 // only an incidental `.0`) and its unit label, or -1 when `ty` carries no
-// unit.
-unit_text: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, slot: Int) -> Int {
+// unit. The label joins the magnitude in place, so one String owns the text
+// from the first call on, and a stop while the label is added ends it.
+unit_text: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, slot: Int, span: foundation.Span) -> Int {
     label: unit_label(m, p, ty) ?? return -1
     string_row: string_row2(^m)
-    magnitude: runtime3(^m, ^b, "jet_fmt_quantity_into", [Int]{slot}, string_row)
-    builder: text_builder(p, ^m, ^b)
-    _: runtime3(^m, ^b, "jet_rt_string_builder_push", [Int]{builder, magnitude}, -1)
-    release3(m, ^b, magnitude)
-    push_static(p, ^m, ^b, builder, " {label}")
-    runtime3(^m, ^b, "jet_rt_string_builder_finish_into", [Int]{builder}, string_row)
+    text: runtime3(^m, ^b, "jet_fmt_quantity_into", [Int]{slot}, string_row)
+    suffix: unit_const_text(p, ^m, ^b, " {label}")
+    guard: guard_until_release(^m, p, ^b, text, span)
+    append(p, ^m, ^b, text, suffix)
+    unguard_lent_handle_base(^b, guard)
+    text
 }
 
 // The rows of `types` that declare unit families.

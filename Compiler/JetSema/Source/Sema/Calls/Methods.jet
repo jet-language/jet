@@ -539,6 +539,19 @@ call_method_callable_abi: fn(candidate: shared3.CallMethodCandidate, program: sh
     Val(shared3.registration_callable_abi_for_func(program.registration_graph.interner.names, func))
 }
 
+// Whether `candidate` is declared by one of Core's containers (`Map`, `Set`,
+// `Cache`, ...). Their read parameters (`map.get(key)`, `set.remove(value)`)
+// compare the text or write their own `.copy()` of it, and one that keeps its
+// argument takes it (`^^K`), so a read `String` argument may be a string view.
+call_method_lends_string_views: fn(candidate: shared3.CallMethodCandidate, program: shared3.ProgramTables) -> Bool {
+    graph: program.registration_graph
+    row: shared3.registration_callable_row_of(graph, candidate.method.symbol) ?? return false
+    if row == .NominalMethod(owner, _, _) {
+        return names_mod.module_is_core(graph.modules[owner].module_identity) && graph.modules[owner].module_name.starts_with("core.collections.")
+    }
+    false
+}
+
 call_local_method_defaults: fn(tables: foundation.ASTTables, candidate: shared3.CallMethodCandidate, binding: shared3.CallBinding, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck) -> [shared3.CallDefaultValue]? {
     if binding.default_refs.len() == 0 { return Val([shared3.CallDefaultValue]{}) }
     func: call_method_function_for_symbol(candidate.method.symbol, program, environment, check) ?? return None
@@ -1083,7 +1096,7 @@ priv sema_call_method_with_params: fn(type_delta: ^[foundation.InternerDelta], t
     resolved_binding: binding.move()
     abi: call_method_callable_abi(resolved_candidate, program, environment, check)
     host_stored: shared3.is_shared_type(program.registration_graph.interner, type_delta, receiver_value.ty) && resolved_candidate.method.name == "edit" && check.scopes.transaction_depth > 0
-    typed_option: if host_method { call_typecheck_host_bound_arguments(^type_delta, tables, resolved_candidate.method.name, params, abi, true, resolved_binding, ^checked_args, program, environment, ^check, span, shared3.host_method_writes(program.registration_graph.interner, type_delta, receiver_value.ty, resolved_candidate.method.name), host_stored) } else { shared3.call_typecheck_bound_arguments(^type_delta, tables, resolved_candidate.method.name, params, abi, true, resolved_binding, ^checked_args, program, environment, ^check, span, false) }
+    typed_option: if host_method { call_typecheck_host_bound_arguments(^type_delta, tables, resolved_candidate.method.name, params, abi, true, resolved_binding, ^checked_args, program, environment, ^check, span, shared3.host_method_writes(program.registration_graph.interner, type_delta, receiver_value.ty, resolved_candidate.method.name), host_stored) } else { shared3.call_typecheck_bound_arguments(^type_delta, tables, resolved_candidate.method.name, params, abi, true, resolved_binding, ^checked_args, program, environment, ^check, span, false, lends_string_views: call_method_lends_string_views(resolved_candidate, program)) }
     ^typed: typed_option ?? {
         if resolved_candidate.receiver_convention == foundation.AccessConvention.Write {
             shared3.ownership_note_possible_write(program.registration_graph.interner.names, tables, check.tables_own, ^check.state, receiver, check.scopes)

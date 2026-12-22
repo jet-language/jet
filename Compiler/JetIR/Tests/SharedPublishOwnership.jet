@@ -609,3 +609,68 @@ priv shared_inline_edit_check: fn(fresh: Bool) {
 #Test("inline tracked Cell edits guard completed values and fresh receivers through observer stops") {
     loop fresh in [Bool]{true, false} { shared_inline_edit_check(fresh) }
 }
+
+// `state.try_replace(seen, value)`: the runtime takes the value only when it
+// publishes it. The snapshot is held while the value is copied and through the
+// call, and a value the call refused ends before the call's poll.
+#Test("try_replace ends its snapshot and a refused value once on every path") {
+    loop ty in ([foundation.TypeID]{foundation.TYPE_ID_STRING, foundation.TYPE_ID_INT}) {
+        ^m: shared3.module_new()
+        m.stop_points = true
+        m.user_values = true
+        p: shared3.program_standalone()
+        ^b: shared3.builder_new(shared3.function_new(^m, "replace", "test:shared.replace", "", "cell.jet", 1))
+        span: foundation.Span{start: 0, end: 0}
+        cell_ty: shared3.type_make2(^m, p, foundation.TypeView.Shared{inner: ty})
+        seen_ty: shared3.type_make2(^m, p, foundation.TypeView.Apply{name: "SharedSnapshot", args: [foundation.TypeID]{ty, ty}})
+        result_ty: shared3.type_make2(^m, p, foundation.TypeView.Result{ok: foundation.TYPE_ID_BOOL, err: foundation.TYPE_ID_BOOL})
+        _: shared3.param_slot(^m, p, ^b, cell_ty, false, false, "state") ?? panic("missing Shared row")
+        seen: shared3.param_slot(^m, p, ^b, seen_ty, false, true, "seen") ?? panic("missing snapshot row")
+        _: shared3.param_slot(^m, p, ^b, ty, false, false, "value") ?? panic("missing value row")
+        receiver: shared3.node2(^m, p, ^b, cell_ty, foundation.NodeKind.Local{local: foundation.user_local("state", span, cell_ty)}, span)
+        place: shared3.node2(^m, p, ^b, seen_ty, foundation.NodeKind.Local{local: foundation.user_local("seen", span, seen_ty)}, span)
+        snapshot: shared3.node2(^m, p, ^b, seen_ty, foundation.NodeKind.Move{value: place}, span)
+        value: shared3.node2(^m, p, ^b, ty, foundation.NodeKind.Local{local: foundation.user_local("value", span, ty)}, span)
+        result: shared3.shared_try_replace(^m, p, ^b, result_ty, receiver, [Int]{snapshot, value}, span)
+        assert_eq(b.error, "")
+        assert(result >= 0)
+        assert_eq(b.statement_guards.len(), 0)
+        shared3.release3(m, ^b, result)
+        _: shared3.emit2(^b.f, shared3.Op2.Return, -1, -1, -1, -1, 1)
+        assert_eq(shared_publish_findings(m, b.f).len(), 0)
+
+        call: shared_publish_route(m, b.f, "jet_rt_native_shared_try_replace")
+        assert(call >= 0)
+        ^poll: call + 1
+        loop poll < b.f.op.len() && !shared_publish_poll(m, b.f, poll) { poll += 1 }
+        assert(poll < b.f.op.len(), "the call polls")
+        // The refused value ends between the call and its poll.
+        ^refused: -1
+        loop at in call..<poll {
+            if b.f.op[at] == .Drop {
+                assert_eq(refused, -1)
+                refused = at
+            }
+        }
+        assert(refused >= 0)
+        // The value's copy and the call each have a stop edge that ends the
+        // snapshot; the path that goes on ends it once more.
+        ^edges: 0
+        loop at in 0..<(poll + 1) {
+            if !shared_publish_poll(m, b.f, at) { skip }
+            assert_eq(shared_publish_drops_in(b.f, seen, at + 2, b.f.c[at + 1]), 1)
+            edges += 1
+        }
+        assert_eq(edges, 2)
+
+        // Without either end the value or the snapshot leaks.
+        loop at in 0..<b.f.op.len() {
+            if at != refused && (b.f.op[at] != .Drop || b.f.a[at] != seen) { skip }
+            b.f.op[at] = shared3.Op2.Nop
+            missing: shared_publish_findings(m, b.f)
+            assert(missing.len() > 0)
+            loop finding in missing { assert_eq(finding.rule, shared3.LEAK) }
+            b.f.op[at] = shared3.Op2.Drop
+        }
+    }
+}

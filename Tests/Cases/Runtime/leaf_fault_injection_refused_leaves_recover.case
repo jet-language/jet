@@ -1,0 +1,79 @@
+# Claim: a program whose kernel refuses a leaf only the runtime enters gets
+# that caller's own recovery, on O0 and release builds. A refused launch, or a
+# refused collector thread after the launch, is a typed error and the next
+# launch runs. A pool with one refused thread still finishes every task; one
+# with no thread at all stops naming the errno. A stop that cannot find its own
+# thread ends at once, without the report it can no longer place.
+requires: os-name:linux
+requires: tool:true
+fixture: LeafFaultInjectionRefusedLeavesRecover.fixture
+env: NO_COLOR=1
+env: JETPACK_ROOT={work}/jetpack
+env: JET_SCHEDULER_THREADS=8
+copy: {root}/Compiler/JetBackend/Source/OS/LinuxX64Syscalls.jet leaves
+capture: clone = text file.after_first("\nOS_LEAF_INJECT_CLONE: ").line(0) leaves
+capture: arch_prctl = text file.after_first("\nOS_LEAF_INJECT_ARCH_PRCTL: ").line(0) leaves
+step: jet build -O0 main.jet
+exit: 0
+step o0_launch: built launch
+env: JET_LEAF_FAULT={cap:clone}:11:1
+exit: 0
+stdout: = "launch 1 refused\nlaunch 2 success true\n"
+stderr: empty
+step o0_collector: built launch
+env: JET_LEAF_FAULT={cap:clone}:11:2
+timeout: 60s
+exit: 0
+stdout: = "launch 1 refused\nlaunch 2 success true\n"
+stderr: empty
+step o0_carrier: built tasks
+env: JET_LEAF_FAULT={cap:clone}:11:2
+timeout: 60s
+exit: 0
+stdout: = "64 tasks, total 126\n"
+stderr: empty
+step o0_no_carrier: built tasks
+env: JET_LEAF_FAULT={cap:clone}:11:-1
+timeout: 60s
+exit: 70
+stdout: empty
+stderr: ~ "error: the host refused the first scheduler worker thread (errno 11)" # exact stop text varies with host details
+step o0_segment_base: built stop
+env: JET_LEAF_FAULT={cap:arch_prctl}:14:-1
+timeout: 60s
+exit: 101
+stdout: empty
+stderr: ~ "internal error: entered unreachable code" # abort backtrace varies by build and addresses
+stderr: !~ "the program's own words" # program body must not run after arch_prctl failure
+step: jet build --release main.jet
+exit: 0
+step o2_launch: built launch
+env: JET_LEAF_FAULT={cap:clone}:11:1
+exit: 0
+stdout: = "launch 1 refused\nlaunch 2 success true\n"
+stderr: empty
+step o2_collector: built launch
+env: JET_LEAF_FAULT={cap:clone}:11:2
+timeout: 60s
+exit: 0
+stdout: = "launch 1 refused\nlaunch 2 success true\n"
+stderr: empty
+step o2_carrier: built tasks
+env: JET_LEAF_FAULT={cap:clone}:11:2
+timeout: 60s
+exit: 0
+stdout: = "64 tasks, total 126\n"
+stderr: empty
+step o2_no_carrier: built tasks
+env: JET_LEAF_FAULT={cap:clone}:11:-1
+timeout: 60s
+exit: 70
+stdout: empty
+stderr: ~ "error: the host refused the first scheduler worker thread (errno 11)" # exact stop text varies with host details
+step o2_segment_base: built stop
+env: JET_LEAF_FAULT={cap:arch_prctl}:14:-1
+timeout: 60s
+exit: 101
+stdout: empty
+stderr: ~ "internal error: entered unreachable code" # abort backtrace varies by build and addresses
+stderr: !~ "the program's own words" # program body must not run after arch_prctl failure

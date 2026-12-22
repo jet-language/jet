@@ -431,6 +431,15 @@ check_span_names_any: fn(raw: [U8], span: foundation.Span, names: [String]) -> B
     false
 }
 
+// A body checked_unusable_bodies reads: its text's place, its key, and the id
+// of the name its callers write, -1 for a method or a test.
+UnusableBodyRow: struct {
+    module_index: Int,
+    span: foundation.Span,
+    key: String,
+    name: Int,
+}
+
 // The bodies that reach a nominal whose struct field or enum payload type
 // names nothing (sema_checked_member_types_name_nothing; E0119 reports at
 // the member): the nominal's methods and impl methods, each function, method
@@ -439,73 +448,95 @@ check_span_names_any: fn(raw: [U8], span: foundation.Span, names: [String]) -> B
 // member, so these are skipped and recorded
 // (sema_check_record_unusable_bodies); every other body is checked
 // (collect-all). Core names no user type, so only user modules are read.
+// Each body's text is read once; each name that becomes unusable then visits
+// the bodies that write it once.
 checked_unusable_bodies: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph) -> names_mod.NameTable {
     ^bodies: names_mod.name_table_sized(16)
-    ^names: [String]{}
+    ^readers: name_readers_new()
+    // By name id, whether the name is unusable; `waiting` holds the ones
+    // whose readers are not visited yet.
+    ^unusable: [Bool]{false}
+    ^waiting: [Int]{}
     loop (module_index_value, module_row) in graph.modules {
         if names_mod.module_is_core(module_row.module_identity) { skip }
         loop nominal in module_row.nominals {
-            if member_types_name_nothing(^type_delta, graph, module_index_value, nominal) {
-                names.push(nominal.symbol.name.copy())
+            if !member_types_name_nothing(^type_delta, graph, module_index_value, nominal) { skip }
+            name: name_readers_add(^readers, nominal.symbol.name)
+            loop unusable.len() <= name { unusable.push(false) }
+            if !unusable[name] {
+                unusable[name] = true
+                waiting.push(name)
             }
         }
     }
-    if names.len() == 0 { return bodies }
+    if waiting.len() == 0 { return bodies }
     loop module_row in graph.modules {
         if names_mod.module_is_core(module_row.module_identity) { skip }
         loop nominal in module_row.nominals {
-            if !names.contains(nominal.symbol.name) { skip }
+            name: names_mod.name_find(readers.names, nominal.symbol.name) ?? skip
+            if !unusable[names_mod.name_index(name)] { skip }
             loop method in nominal.methods {
                 ^_: names_mod.name_intern(^bodies, types.symbol_table_key(graph.symbols, method.symbol.id))
             }
         }
         loop implementation in module_row.impls {
-            if !names.contains(implementation.target_type_name) { skip }
+            name: names_mod.name_find(readers.names, implementation.target_type_name) ?? skip
+            if !unusable[names_mod.name_index(name)] { skip }
             loop method in implementation.methods {
                 ^_: names_mod.name_intern(^bodies, types.symbol_table_key(graph.symbols, method.symbol.id))
             }
         }
     }
-    // A function that reaches them joins `names`, so its callers do too; a
+    // Every function's name is known before any text is read for them.
+    ^rows: [UnusableBodyRow]{}
+    loop (module_index_value, module_row) in graph.modules {
+        if names_mod.module_is_core(module_row.module_identity) { skip }
+        loop item in module_row.program.items {
+            if item == .Func(func) {
+                func_name: graph_name_text(graph, func.name)
+                name: name_readers_add(^readers, func_name)
+                rows.push(UnusableBodyRow{module_index: module_index_value, span: func.span, key: check_top_level_key(names_mod.module_text(graph.module_table, module_row.module_identity), func_name), name: name})
+            }
+            if item == .Test(test) {
+                rows.push(UnusableBodyRow{module_index: module_index_value, span: test.span, key: check_test_key(names_mod.module_text(graph.module_table, module_row.module_identity), test.span), name: -1})
+            }
+        }
+        loop nominal in module_row.nominals {
+            loop method in nominal.methods {
+                method_key: types.symbol_table_key(graph.symbols, method.symbol.id)
+                if names_mod.name_find(bodies, method_key) != None { skip }
+                rows.push(UnusableBodyRow{module_index: module_index_value, span: method.declaration.span, key: method_key, name: -1})
+            }
+        }
+        loop implementation in module_row.impls {
+            loop method in implementation.methods {
+                method_key: types.symbol_table_key(graph.symbols, method.symbol.id)
+                if names_mod.name_find(bodies, method_key) != None { skip }
+                rows.push(UnusableBodyRow{module_index: module_index_value, span: method.declaration.span, key: method_key, name: -1})
+            }
+        }
+    }
+    loop unusable.len() < readers.rows.len() { unusable.push(false) }
+    ^raw: [U8]{}
+    ^raw_module: -1
+    loop (body, row) in rows {
+        if row.module_index != raw_module {
+            raw = graph.modules[row.module_index].source.bytes()
+            raw_module = row.module_index
+        }
+        text: stmt_source_text(raw, row.span) ?? skip
+        name_readers_read(^readers, text, body)
+    }
+    // A function that reaches them is unusable too, so its callers follow; a
     // method's callers reach it through a value whose type or maker they name.
-    ^grown: true
-    loop grown {
-        grown = false
-        loop module_row in graph.modules {
-            if names_mod.module_is_core(module_row.module_identity) { skip }
-            raw: module_row.source.bytes()
-            loop item in module_row.program.items {
-                if item == .Func(func) {
-                    key: check_top_level_key(names_mod.module_text(graph.module_table, module_row.module_identity), graph_name_text(graph, func.name))
-                    if names_mod.name_find(bodies, key) == None && check_span_names_any(raw, func.span, names) {
-                        ^_: names_mod.name_intern(^bodies, key)
-                        names.push(graph_name_text(graph, func.name))
-                        grown = true
-                    }
-                }
-                if item == .Test(test) {
-                    key: check_test_key(names_mod.module_text(graph.module_table, module_row.module_identity), test.span)
-                    if names_mod.name_find(bodies, key) == None && check_span_names_any(raw, test.span, names) {
-                        ^_: names_mod.name_intern(^bodies, key)
-                    }
-                }
-            }
-            loop nominal in module_row.nominals {
-                loop method in nominal.methods {
-                    method_key: types.symbol_table_key(graph.symbols, method.symbol.id)
-                    if names_mod.name_find(bodies, method_key) == None && check_span_names_any(raw, method.declaration.span, names) {
-                        ^_: names_mod.name_intern(^bodies, method_key)
-                    }
-                }
-            }
-            loop implementation in module_row.impls {
-                loop method in implementation.methods {
-                    method_key: types.symbol_table_key(graph.symbols, method.symbol.id)
-                    if names_mod.name_find(bodies, method_key) == None && check_span_names_any(raw, method.declaration.span, names) {
-                        ^_: names_mod.name_intern(^bodies, method_key)
-                    }
-                }
-            }
+    loop waiting.len() > 0 {
+        name: waiting.pop() ?? break
+        loop body in readers.rows[name] {
+            ^_: names_mod.name_intern(^bodies, rows[body].key)
+            reached: rows[body].name
+            if reached < 0 || unusable[reached] { skip }
+            unusable[reached] = true
+            waiting.push(reached)
         }
     }
     bodies

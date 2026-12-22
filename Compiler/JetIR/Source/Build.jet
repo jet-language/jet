@@ -32,6 +32,11 @@ GapRestore: struct {
     row: Int,
     holder: Int,
     catch_depth: Int,
+    // The cleanup and inline edit bodies open where the gap opened
+    // (Builder.defer_stops): a stop inside one leaves only that body.
+    stop_depth: Int,
+    // What empties the place once its value has another owner.
+    empty: [shared3.DropWord],
     active: Bool,
 }
 
@@ -3161,7 +3166,7 @@ write_param_member: fn(m: ^shared3.Module, p: shared3.Program, b: shared3.Builde
     None
 }
 
-gap_open: fn(b: ^shared3.Builder, root: Int, path: ^^String, address: Int, row: Int, holder: Int) {
+gap_open: fn(b: ^shared3.Builder, root: Int, path: ^^String, address: Int, row: Int, holder: Int, empty: ^^[shared3.DropWord]) {
     ^found: -1
     loop index in 0..<b.gap_restores.len() {
         if b.gap_restores[index].root_slot == root && b.gap_restores[index].field_path == path {
@@ -3176,6 +3181,8 @@ gap_open: fn(b: ^shared3.Builder, root: Int, path: ^^String, address: Int, row: 
         b.gap_restores[found].row = row
         b.gap_restores[found].holder = holder
         b.gap_restores[found].catch_depth = b.catches.len()
+        b.gap_restores[found].stop_depth = b.defer_stops.len()
+        b.gap_restores[found].empty = empty.move()
         b.gap_restores[found].active = true
         return
     }
@@ -3186,6 +3193,8 @@ gap_open: fn(b: ^shared3.Builder, root: Int, path: ^^String, address: Int, row: 
         row: row,
         holder: holder,
         catch_depth: b.catches.len(),
+        stop_depth: b.defer_stops.len(),
+        empty: empty.move(),
         active: true,
     })
 }
@@ -3195,50 +3204,13 @@ gap_path_is_descendant: fn(child: String, parent: String) -> Bool {
     child.starts_with(parent) && child.len() > parent.len() && child.bytes()[parent.len()] == (U8{46})
 }
 
-has_active_gaps: fn(b: shared3.Builder) -> Bool {
+// Whether a stop here has a borrowed place to put right: a value to give
+// back, or a stale one to end (restore_gaps_from).
+has_active_gaps: fn(m: shared3.Module, b: shared3.Builder) -> Bool {
     loop gap in b.gap_restores {
-        if gap.active && gap.holder >= 0 { return true }
+        if gap.active && (gap.holder >= 0 || m.types[gap.row].drop.id != U32{0}) { return true }
     }
     false
-}
-
-priv ir_restored_holder: fn(b: shared3.Builder, slot: Int, min_catch_depth: Int) -> Bool {
-    loop gap in b.gap_restores {
-        if gap.active && gap.holder == slot && gap.catch_depth >= min_catch_depth { return true }
-    }
-    false
-}
-
-restore_gaps_from: fn(m: ^shared3.Module, b: ^shared3.Builder, min_catch_depth: Int) {
-    if b.gap_restores.len() == 0 { return }
-    ^index: b.gap_restores.len()
-    loop index > 0 {
-        index -= 1
-        gap: b.gap_restores[index]
-        if !gap.active || gap.holder < 0 || gap.catch_depth < min_catch_depth { skip }
-        if m.types[gap.row].kind == .Aggregate {
-            size: m.types[gap.row].size
-            if size > 0 {
-                shared3.ir_transfer_bytes(^b, gap.address, gap.holder, size)
-            }
-        } else {
-            ^val: gap.holder
-            loop bind in b.bindings {
-                if bind.slot == gap.holder && bind.indirect >= 0 {
-                    val = shared3.ir_take_word_at(m, ^b, gap.holder, 0, gap.row)
-                    break
-                }
-            }
-            shared3.emit2(^b.f, shared3.Op2.Store, -1, gap.address, 0, val, b.line)
-        }
-        shared3.close_disarm(^b, gap.holder)
-        loop bind_index in 0..<b.bindings.len() {
-            if b.bindings[bind_index].slot == gap.holder {
-                b.bindings[bind_index].owned = false
-                b.bindings[bind_index].live = -1
-            }
-        }
-    }
 }
 
 // The inline member `name` of the value `receiver` reads: a variable that
@@ -3266,18 +3238,47 @@ owned_member: fn(m: ^shared3.Module, p: shared3.Program, b: shared3.Builder, rec
     None
 }
 
+// What one path knows of a gap. A cleanup on a stop edge can open the same
+// place again under its own depths, which the path that goes on never had.
 GapSnapshot: struct {
     active: Bool,
     holder: Int{-1},
+    catch_depth: Int{0},
+    stop_depth: Int{0},
+}
+
+gap_snapshot: fn(b: shared3.Builder, index: Int) -> GapSnapshot {
+    gap: b.gap_restores[index]
+    GapSnapshot{active: gap.active, holder: gap.holder, catch_depth: gap.catch_depth, stop_depth: gap.stop_depth}
+}
+
+// The gap `index` as path snapshot `gaps` left it; one it never saw is closed.
+gap_snapshot_at: fn(gaps: [GapSnapshot], index: Int) -> GapSnapshot {
+    if index < gaps.len() { gaps[index] } else { GapSnapshot{active: false} }
+}
+
+gap_set: fn(b: ^shared3.Builder, index: Int, state: GapSnapshot) {
+    b.gap_restores[index].active = state.active
+    b.gap_restores[index].holder = state.holder
+    b.gap_restores[index].catch_depth = state.catch_depth
+    b.gap_restores[index].stop_depth = state.stop_depth
+}
+
+// A gap where two paths meet. Neither depth is deeper than the regions open
+// here, so the outer one is right where a path opened the place again.
+gap_meet: fn(left: GapSnapshot, right: GapSnapshot) -> GapSnapshot {
+    active: left.active && right.active
+    GapSnapshot{
+        active: active,
+        holder: if active && left.holder == right.holder { left.holder } else { -1 },
+        catch_depth: if left.catch_depth < right.catch_depth { left.catch_depth } else { right.catch_depth },
+        stop_depth: if left.stop_depth < right.stop_depth { left.stop_depth } else { right.stop_depth },
+    }
 }
 
 join_gap_states: fn(b: ^shared3.Builder, left: [GapSnapshot], right: [GapSnapshot]) {
     loop index in 0..<b.gap_restores.len() {
-        left_snap: if index < left.len() { left[index] } else { GapSnapshot{active: false, holder: -1} }
-        right_snap: if index < right.len() { right[index] } else { GapSnapshot{active: false, holder: -1} }
-        active: left_snap.active && right_snap.active
-        b.gap_restores[index].active = active
-        b.gap_restores[index].holder = if active && left_snap.holder == right_snap.holder { left_snap.holder } else { -1 }
+        gap_set(^b, index, gap_meet(gap_snapshot_at(left, index), gap_snapshot_at(right, index)))
     }
 }
 
@@ -3350,10 +3351,15 @@ SETTLED_INSTRUCTION_BUDGET: 64000000
 
 // A runtime call whose result is a String (type row `ty`): its `_into`
 // export writes the 24-byte value into a fresh frame cell passed ahead of
-// `args` (ir_runtime_into). No runtime call answers a text handle.
+// `args` (ir_runtime_into). No runtime call answers a text handle. A text sink
+// (BuildTypes.jet ir_text_builder) finishes in its own cell, guarded through
+// the finish poll; a heap builder finishes into a fresh one.
 runtime_text: fn(m: ^shared3.Module, b: ^shared3.Builder, symbol: String, args: [Int], ty: Int) -> Int {
     if !symbol.ends_with("_into") {
         return shared3.fail_slot(^b, foundation.Span{start: 0, end: 0}, "runtime call {symbol} answers a String without its `_into` form")
+    }
+    if symbol == "jet_rt_string_builder_finish_into" && shared3.text_row2(m, b.f.slot_type[args[0]]) {
+        return shared3.stop_finish(^m, ^b, args[0])
     }
     cell: shared3.fresh_temp(m, ^b, ty)
     shared3.emit2(^b.f, shared3.Op2.StackAddress, cell, 24, 8, -1, b.line)
@@ -3899,8 +3905,8 @@ priv ir_stop_unwind: fn(m: ^shared3.Module, b: ^shared3.Builder, catch_index: In
     ended: b.ended_guards
     depth: catch_index + 1
     exit: if catch_index >= 0 { b.catches[catch_index].exit } else { -1 }
-    restore_gaps_from(^m, ^b, depth)
-    shared3.exit_statement_guards(^b, 0, exit, -1, depth)
+    restored: shared3.restore_gaps_from(^m, ^b, depth, 0)
+    shared3.exit_statement_guards(^b, 0, exit, -1, restored)
     b.ended_guards = b.statement_guards.len()
     if catch_index >= 0 {
         frame: b.catches[catch_index]
@@ -6332,14 +6338,14 @@ priv(package) ir_own_pending: fn(m: ^Module, p: Program, b: ^Builder, slot: Int)
 // The statements keep them for the paths that go on.
 // A caught stop leaves only the region opened at `exit`: an older guard
 // belongs to the expression that continues outside that block.
-exit_statement_guards: fn(b: ^Builder, mark: Int, exit: Int{-1}, returning: Int{-1}, restored_depth: Int{-1}) {
+exit_statement_guards: fn(b: ^Builder, mark: Int, exit: Int{-1}, returning: Int{-1}, restored: [Int]{[Int]{}}) {
     ^index: b.statement_guards.len() - 1
     loop index >= mark && index >= b.ended_guards {
         guard: b.statement_guards[index]
         index -= 1
         if guard.slot == returning || guard.opener < exit || !statement_guard_held(b, guard) { skip }
         // A stop has already transferred this temporary back to its place.
-        if restored_depth >= 0 && ir_restored_holder(b, guard.slot, restored_depth) { skip }
+        if restored.contains(guard.slot) { skip }
         if guard.reload >= 0 { emit2(^b.f, Op2.Load, guard.slot, guard.reload, 0, -1, b.line) }
         if guard.glue >= 0 { close_call(^b, guard.glue, guard.slot) }
         if guard.drops { emit2(^b.f, Op2.Drop, -1, guard.slot, -1, -1, b.line) }
@@ -6496,7 +6502,9 @@ move_member: fn(m: ^Module, p: Program, b: ^Builder, place: Int, span: foundatio
                 taken = ir_take_word_at(m, ^b, field_addr, 0, row)
             }
             b.fresh[taken] = true
-            gap_open(^b, gap_key.root, gap_key.path.move(), field_addr, row, taken)
+            ^empty: [DropWord]{}
+            drop_words(^m, p, 0, row, ^empty)
+            gap_open(^b, gap_key.root, gap_key.path.move(), field_addr, row, taken, ^^empty)
             return taken
         }
     }
@@ -6537,6 +6545,7 @@ move_write_param: fn(m: ^Module, p: Program, b: ^Builder, place: Int, span: foun
         if local.persist_key != None { return -2 }
         binding: lookup_local(b, local) ?? return -2
         if !binding.write { return -2 }
+        ^empty: [DropWord]{}
         if kind_of(m, b, binding.slot) == .Aggregate {
             row: b.f.slot_type[binding.slot]
             taken: temp2(m, ^b, row)
@@ -6545,14 +6554,16 @@ move_write_param: fn(m: ^Module, p: Program, b: ^Builder, place: Int, span: foun
                 ir_transfer_bytes(^b, taken, binding.slot, m.types[row].size)
             }
             b.fresh[taken] = true
-            gap_open(^b, binding.slot, "", binding.slot, row, taken)
+            drop_words(^m, p, 0, row, ^empty)
+            gap_open(^b, binding.slot, "", binding.slot, row, taken, ^^empty)
             return taken
         }
         if binding.indirect >= 0 {
             row: binding.indirect
             taken: ir_take_word_at(m, ^b, binding.slot, 0, row)
             b.fresh[taken] = true
-            gap_open(^b, binding.slot, "", binding.slot, row, taken)
+            drop_words(^m, p, 0, row, ^empty)
+            gap_open(^b, binding.slot, "", binding.slot, row, taken, ^^empty)
             return taken
         }
     }
@@ -6591,6 +6602,99 @@ gap_clear_holder: fn(b: ^Builder, holder: Int) {
             b.gap_restores[index].holder = -1
         }
     }
+}
+
+// Whether `holder` still owns the value it took out of a gap of type row
+// `row`: None once it handed the value on, else the live flag of the paths
+// that kept it (-1: every path). The builder tracks no owner of a value
+// without a drop, so its holder always has it.
+priv ir_gap_backing: fn(m: Module, b: Builder, row: Int, holder: Int) -> Int? {
+    if holder < 0 { return None }
+    if m.types[row].drop.id == U32{0} || b.fresh[holder] { return Val(-1) }
+    loop binding in b.bindings {
+        if binding.slot == holder && binding.owned { return Val(binding.live) }
+    }
+    loop index in b.ended_guards..<b.statement_guards.len() {
+        guard: b.statement_guards[index]
+        if guard.slot == holder && guard.drops && statement_guard_held(b, guard) { return Val(-1) }
+    }
+    None
+}
+
+// Makes each borrowed place whose gap opened inside the stopping region (at
+// `min_catch_depth` open catches and `min_stop_depth` open cleanup bodies or
+// more) its caller's one owner again, latest first. A holder that still owns
+// the value gives it back. A value that moved on has another owner by now, so
+// the place is emptied (drop_words), which its drop skips; else the caller
+// would end that value again. The gaps close, so a cleanup the unwind runs
+// sees whole places. Answers the holders that gave their value back, whose
+// own cleanup must not end it. The caller resets the builder's states.
+restore_gaps_from: fn(m: ^Module, b: ^Builder, min_catch_depth: Int, min_stop_depth: Int) -> [Int] {
+    ^restored: [Int]{}
+    ^index: b.gap_restores.len()
+    loop index > 0 {
+        index -= 1
+        gap: b.gap_restores[index]
+        if !gap.active || gap.catch_depth < min_catch_depth || gap.stop_depth < min_stop_depth { skip }
+        backing: ir_gap_backing(m, b, gap.row, gap.holder)
+        live: backing ?? -1
+        size: m.types[gap.row].size
+        if backing == None || live >= 0 { store_words(^m, ^b, gap.address, gap.empty) }
+        if backing == None {
+            b.gap_restores[index].active = false
+            skip
+        }
+        if live >= 0 { open_if(^b.f, live, b.line) }
+        if m.types[gap.row].kind == .Aggregate {
+            if size > 0 {
+                ir_transfer_bytes(^b, gap.address, gap.holder, size)
+            }
+        } else {
+            ^val: gap.holder
+            loop bind in b.bindings {
+                if bind.slot == gap.holder && bind.indirect >= 0 {
+                    val = ir_take_word_at(m, ^b, gap.holder, 0, gap.row)
+                    break
+                }
+            }
+            emit2(^b.f, Op2.Store, -1, gap.address, 0, val, b.line)
+        }
+        if live >= 0 { end2(^b.f, b.line) }
+        close_disarm(^b, gap.holder)
+        loop bind_index in 0..<b.bindings.len() {
+            if b.bindings[bind_index].slot == gap.holder {
+                b.bindings[bind_index].owned = false
+                b.bindings[bind_index].live = -1
+            }
+        }
+        restored.push(gap.holder)
+        b.gap_restores[index].active = false
+    }
+    restored
+}
+
+// Whether an open gap's place gets its value back from `holder` on a stop.
+gap_held: fn(b: Builder, holder: Int) -> Bool {
+    loop gap in b.gap_restores {
+        if gap.active && gap.holder == holder && holder >= 0 { return true }
+    }
+    false
+}
+
+// Moves `owned`, the new value of the storage at `target`, into the allocator
+// owning that storage before the write, when `owned` is what an open gap's
+// place gets back on a stop: once the storage holds it too, a stop would
+// leave it with two owners. The write must follow with no stop between.
+// Whether it moved; any other value moves after the write (move_stored), and
+// one a variable still owns is only read here and stays that variable's.
+move_gap_value: fn(m: ^Module, p: Program, b: ^Builder, owned: Int, target: Int, span: foundation.Span) -> Bool {
+    if !gap_held(b, owned) || !b.fresh[owned] { return false }
+    // The pending owner takes the variable's Close duty too (ir_own_pending).
+    close_disarm(^b, owned)
+    guard: ir_guard_pending(^m, p, ^b, owned, span)
+    move_value(^m, p, ^b, owned, MOVE_ENTER_AT, target)
+    unguard_lent_handle_base(^b, guard)
+    true
 }
 
 gap_has_exact: fn(b: Builder, root: Int, path: String) -> Bool {
@@ -6702,39 +6806,69 @@ zeroable: fn(m: ^Module, p: Program, row: Int) -> Bool {
 }
 
 // Disarms what the drop of the value of type row `row` at byte `offset` of
-// `base` would end (ir_zeroable): its words, and a counted buffer's length
-// and capacity.
+// `base` would end (drop_words).
 zero_drops: fn(m: ^Module, p: Program, b: ^Builder, base: Int, offset: Int, row: Int) {
+    ^words: [DropWord]{}
+    drop_words(^m, p, offset, row, ^words)
+    store_words(^m, ^b, base, words)
+}
+
+// One word that leaves a value's bytes with nothing to drop.
+DropWord: struct {
+    offset: Int,
+    value: Int,
+}
+
+// The words that empty a value of type row `row` at byte `offset` of its
+// storage: its pointer words, a counted buffer's length and capacity, and an
+// inline enum's tag.
+drop_words: fn(m: ^Module, p: Program, offset: Int, row: Int, words: ^[DropWord]) {
     if m.types[row].drop.id == U32{0} {
         return
     }
     if m.types[row].kind != .Aggregate {
-        zero: word_const(^m, ^b, 0)
-        emit2(^b.f, Op2.Store, -1, base, offset, zero, b.line)
+        words.push(DropWord{offset: offset, value: 0})
         return
     }
     if enum_inline(m, p, row) {
         // Zero is a live case. No case owns the moved-out bytes now.
-        inactive: word_const(^m, ^b, -1)
-        emit2(^b.f, Op2.Store, -1, base, offset, inactive, b.line)
+        words.push(DropWord{offset: offset, value: -1})
         return
     }
     if text_row2(m, row) {
         // All three words zero: the empty static text, whose drop ends nothing.
-        zero: word_const(^m, ^b, 0)
-        emit2(^b.f, Op2.Store, -1, base, offset, zero, b.line)
-        emit2(^b.f, Op2.Store, -1, base, offset + 8, zero, b.line)
-        emit2(^b.f, Op2.Store, -1, base, offset + 16, zero, b.line)
+        loop at in 0..<3 { words.push(DropWord{offset: offset + 8 * at, value: 0}) }
         return
     }
     if counted_entry(^m, p, row) != None {
-        zero: word_const(^m, ^b, 0)
-        emit2(^b.f, Op2.Store, -1, base, offset, zero, b.line)
-        emit2(^b.f, Op2.Store, -1, base, offset + 8, zero, b.line)
+        loop at in 0..<2 { words.push(DropWord{offset: offset + 8 * at, value: 0}) }
         return
     }
-    members: inline_members(^m, p, row) ?? return
-    loop member in members { zero_drops(^m, p, ^b, base, offset + member.offset, member.ty) }
+    members: inline_members(^m, p, row) ?? {
+        // A row with no declared parts (an Atomic's word) empties whole.
+        loop at in 0..<m.types[row].size /% 8 { words.push(DropWord{offset: offset + 8 * at, value: 0}) }
+        return
+    }
+    loop member in members {
+        if member.boxed {
+            // The storage holds the edge's wrapper, and a null one holds nothing.
+            words.push(DropWord{offset: offset + member.offset, value: 0})
+            skip
+        }
+        drop_words(^m, p, offset + member.offset, member.ty, ^words)
+    }
+}
+
+store_words: fn(m: ^Module, b: ^Builder, base: Int, words: [DropWord]) {
+    ^held: -1
+    ^value: 0
+    loop word in words {
+        if held < 0 || word.value != value {
+            held = word_const(^m, ^b, word.value)
+            value = word.value
+        }
+        emit2(^b.f, Op2.Store, -1, base, word.offset, held, b.line)
+    }
 }
 
 // Whether a variable owns the value in `slot` (its own storage) on every
@@ -6829,11 +6963,11 @@ OwnSnapshot: struct {
     gaps: [GapSnapshot],
 }
 
-// The ownership of the variables bound before `count` and the active flags and
-// holder slots of every borrowed moved-out gap currently open.
+// The ownership of the variables bound before `count` and the state of every
+// borrowed moved-out gap.
 own_states: fn(b: Builder, count: Int) -> OwnSnapshot {
     bindings: [loop index in 0..<count { OwnState{owned: b.bindings[index].owned, live: b.bindings[index].live} }]
-    gaps: [loop index in 0..<b.gap_restores.len() { GapSnapshot{active: b.gap_restores[index].active, holder: b.gap_restores[index].holder} }]
+    gaps: [loop index in 0..<b.gap_restores.len() { gap_snapshot(b, index) }]
     OwnSnapshot{bindings: bindings, gaps: gaps}
 }
 
@@ -6847,21 +6981,13 @@ set_own_state: fn(b: ^Builder, index: Int, state: OwnState) {
 }
 
 // Restores the ownership `states` of the variables bound before it and the
-// active flags and holder slots of borrowed moved-out gaps.
+// state of borrowed moved-out gaps.
 set_own_states: fn(b: ^Builder, states: OwnSnapshot) {
     loop index in 0..<states.bindings.len() {
         if index >= b.bindings.len() { break }
         set_own_state(^b, index, states.bindings[index])
     }
-    loop index in 0..<b.gap_restores.len() {
-        if index < states.gaps.len() {
-            b.gap_restores[index].active = states.gaps[index].active
-            b.gap_restores[index].holder = states.gaps[index].holder
-        } else {
-            b.gap_restores[index].active = false
-            b.gap_restores[index].holder = -1
-        }
-    }
+    loop index in 0..<b.gap_restores.len() { gap_set(^b, index, gap_snapshot_at(states.gaps, index)) }
 }
 
 // Where the two paths of an If on `test` meet: the bindings hold the else
@@ -7017,24 +7143,12 @@ loop_join: fn(p: Program, m: ^Module, b: ^Builder, edge: Int, tested: Bool, live
             state: b.loop_edges[rows[0]].states.bindings[index]
             set_own_state(^b, index, state)
         }
-        loop index in 0..<b.gap_restores.len() {
-            if index < b.loop_edges[rows[0]].states.gaps.len() {
-                snap: b.loop_edges[rows[0]].states.gaps[index]
-                b.gap_restores[index].active = snap.active
-                b.gap_restores[index].holder = snap.holder
-            } else {
-                b.gap_restores[index].active = false
-                b.gap_restores[index].holder = -1
-            }
-        }
+        loop index in 0..<b.gap_restores.len() { gap_set(^b, index, gap_snapshot_at(b.loop_edges[rows[0]].states.gaps, index)) }
         first = 1
     }
     loop at in first..<rows.len() {
         loop index in 0..<b.gap_restores.len() {
-            edge_snap: if index < b.loop_edges[rows[at]].states.gaps.len() { b.loop_edges[rows[at]].states.gaps[index] } else { GapSnapshot{active: false, holder: -1} }
-            active: b.gap_restores[index].active && edge_snap.active
-            b.gap_restores[index].active = active
-            b.gap_restores[index].holder = if active && b.gap_restores[index].holder == edge_snap.holder { edge_snap.holder } else { -1 }
+            gap_set(^b, index, gap_meet(gap_snapshot(b, index), gap_snapshot_at(b.loop_edges[rows[at]].states.gaps, index)))
         }
     }
     bool_row: type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
@@ -7524,8 +7638,6 @@ stop_point_end: fn(m: ^Module, b: ^Builder) {
     if b.scopes_closed {
         stop_return(^m, ^b)
     } else if b.defer_stops.len() > 0 {
-        exit: b.defer_stops[b.defer_stops.len() - 1].exit
-        exit_statement_guards(^b, 0, exit)
         defer_stop_handle(^m, ^b)
     } else {
         stop_catches(^m, ^b)
@@ -7620,7 +7732,7 @@ stack_mark: fn(p: Program, m: ^Module) -> Int {
 // and drops) inside one runtime cleanup scope, then returns the body's
 // stop result (normally none).
 stop_return: fn(m: ^Module, b: ^Builder) {
-    unwind: b.transactions.len() > 0 || b.closes.len() > 0 || has_active_gaps(b) || defer_has_any_open(b)
+    unwind: b.transactions.len() > 0 || b.closes.len() > 0 || has_active_gaps(m, b) || defer_has_any_open(b)
     if stop_cleans(m, b, unwind) {
         b.stopping = true
         word_row: word_row2(^m)

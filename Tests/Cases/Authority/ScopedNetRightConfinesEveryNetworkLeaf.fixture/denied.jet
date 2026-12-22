@@ -1,0 +1,58 @@
+use {
+    http: core.http
+    net: core.net
+}
+
+// "denied" only for the run's own denial, so a peer that did not answer never
+// passes as one.
+verdict: fn(error: NetError) -> String {
+    message: net.error_message(error)
+    if message.contains("Jet.ProhibitedEffectReached: ") { "denied" } else { "other: {message}" }
+}
+
+connect: fn(address: String) -> String {
+    _: net.tcp_connect(address) !! return verdict(err)
+    "connected"
+}
+
+connect_addr: fn(address: String) -> String {
+    parsed: net.socket_addr_parse(address) !! panic("parse")
+    _: net.tcp_connect_addr(parsed) !! return verdict(err)
+    "connected"
+}
+
+look_up: fn(name: String) -> String {
+    _: net.dns_a(name) !! return verdict(err)
+    "resolved"
+}
+
+look_up_v6: fn(name: String) -> String {
+    _: net.dns_aaaa(name) !! return verdict(err)
+    "resolved"
+}
+
+http_get: fn(url: String) -> String {
+    if http.get(url) == {
+        .Err(.Policy(reason)) -> if reason.starts_with("Jet.ProhibitedEffectReached: ") { "denied" } else { "other: {reason}" }
+        .Err(_) | .Ok(_) -> "reached"
+    }
+}
+
+// The run denies 127.0.0.2, spelled as IPv4 or as IPv4-mapped IPv6. No
+// spelling of the address, and no name that resolves to it, reaches it.
+// Nothing listens on port 9.
+run: fn() {
+    print("lookup: {look_up("127.0.0.2")}")
+    print("lookup short: {look_up("127.2")}")
+    print("lookup number: {look_up("2130706434")}")
+    print("lookup mapped: {look_up_v6("::ffff:127.0.0.2")}")
+    print("connect: {connect("127.0.0.2:9")}")
+    print("connect short: {connect("127.2:9")}")
+    print("connect addr: {connect_addr("127.0.0.2:9")}")
+    print("connect mapped: {connect_addr("[::ffff:127.0.0.2]:9")}")
+    print("http: {http_get("http://127.0.0.2:9/")}")
+    print("http short: {http_get("http://127.2:9/")}")
+    print("http mapped: {http_get("http://[::ffff:127.0.0.2]:9/")}")
+    print("other lookup: {look_up("127.0.0.1")}")
+    print("other http: {http_get("http://127.0.0.1:9/")}")
+}

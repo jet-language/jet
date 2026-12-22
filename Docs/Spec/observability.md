@@ -748,7 +748,8 @@ with its time.
 Not counted: the calls of perf and Observe themselves, of `jet test`'s read
 recorder, of code only a signal handler runs and of a fatal report; the
 memory family (`mmap`, `mprotect`, `munmap`, `mremap`, `madvise`), which
-the memory audit reads at the raw call; and the few calls that borrow
+the memory audit reads at the raw call; a writable map's `msync` and a
+Secret's `mlock`; and the few calls that borrow
 stack words (signal actions, `stat` facts, terminal `ioctl`s, a thread's
 `clone`). So a run's `write` and `writev` counts are the program's own
 writes. A vfork child's PATH probes count in the table it shares with its

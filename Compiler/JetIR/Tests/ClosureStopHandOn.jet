@@ -1,6 +1,8 @@
 use {
+    body: jet_foundation.body
     foundation: jet_foundation.common
     shared3: jet_ir.shared3
+    types_mod: jet_foundation.types
 }
 use threads: jet_foundation.threads
 
@@ -97,4 +99,113 @@ use threads: jet_foundation.threads
     broken: shared3.module4(^m, "ir.build", threads.compiler_threads_single())
     assert_eq(broken.len(), 1)
     assert_eq(broken[0].rule, shared3.LEAK)
+}
+
+priv adapter_param: fn(name: ^^String, label: ^^String, convention: foundation.AccessConvention, ty: foundation.TypeID, span: foundation.Span) -> body.Parameter {
+    local: foundation.user_local(name, span, ty)
+    body.Parameter{local: local, name: name, span: span, ty: ty, convention: convention, public_label: label, zone: foundation.ParamZone.Either, default: None, variadic: false}
+}
+
+priv adapter_findings: fn(m: shared3.Module, id: Int) -> [shared3.Finding] {
+    ^findings: [shared3.Finding]{}
+    shared3.function6(m, shared3.context3(m), m.functions[id], "ir.build", ^findings)
+    findings
+}
+
+// `finish(work: fn() -> Bool Bool!, undo: fn() -> Bool Bool!, label: ^String)`
+// used as a value whose two callbacks cannot fail: the value's adapter makes
+// a converting closure for each. `finish` only reads them, so the adapter ends
+// both on the call's stop edge and on its ordinary return; `finish` ends the
+// moved String on either.
+#Test("a named function's value ends the closures it made on the call's stop and on the ordinary return") {
+    span: foundation.Span{start: 0, end: 0}
+    plain: foundation.Type.Fn{params: [foundation.Type]{}, ret: Val(foundation.Type.Bool), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None}
+    fallible: foundation.Type.Fn{params: [foundation.Type]{}, ret: Val(foundation.Type.Result{ok: foundation.Type.Bool, err: foundation.Type.Bool}), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None}
+    ^table: foundation.interner()
+    fallible_ty: foundation.type_intern_syntax(^table, fallible)
+    plain_ty: foundation.type_intern_syntax(^table, plain)
+    value_ty: foundation.type_intern_syntax(^table, foundation.Type.Fn{params: [foundation.Type]{foundation.type_syntax(table, plain_ty), foundation.type_syntax(table, plain_ty), foundation.Type.String}, ret: None, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
+    key: types_mod.symbol_key_text(types_mod.SymbolKind.Function, "demo", "", "finish")
+    ^finish: shared3.glue_body()
+    finish.name = "finish"
+    finish.module_name = "demo"
+    finish.key = types_mod.symbol_key_text(types_mod.SymbolKind.Function, "demo", "", "finish")
+    finish.source_file = "finish.jet"
+    finish.line = 1
+    finish.params = [body.Parameter]{
+        adapter_param("work", "work", foundation.AccessConvention.Read, fallible_ty, span),
+        adapter_param("undo", "undo", foundation.AccessConvention.Read, fallible_ty, span),
+        adapter_param("label", "label", foundation.AccessConvention.Move, foundation.TYPE_ID_STRING, span),
+    }
+    ^functions: [foundation.FnBody]{}
+    functions.push(^^finish)
+    p: shared3.program_new(^^functions, types_mod.DeclTable{}, types_mod.symbol_table(), table, [foundation.TTypeDef]{}, [foundation.TImplDef]{}, shared3.SourceTexts{}, [foundation.TConstantDef]{})
+    ^m: shared3.module_for(p)
+    m.stop_points = true
+    m.user_values = true
+    ^b: shared3.builder_new(shared3.function_new(^m, "holder", "test:holder", "", "finish.jet", 1))
+    value: shared3.function_value(^m, p, ^b, value_ty, key, span)
+    assert_eq(b.error, "")
+    assert(value >= 0)
+    ^adapter: -1
+    loop id in 0..<m.functions.len() {
+        if shared3.name2(m, m.functions[id].key).starts_with("{key}#value<") { adapter = id }
+    }
+    assert(adapter >= 0, "the function value has an adapter")
+    target: shared3.keyed_function(m, key) ?? panic("the adapter calls the function")
+    ^call: -1
+    loop at in 0..<m.functions[adapter].op.len() {
+        if m.functions[adapter].op[at] == .Call && m.functions[adapter].a[at] == target { call = at }
+    }
+    assert(call >= 0)
+    assert_eq(m.functions[adapter].c[call], 3)
+    first: m.functions[adapter].b[call]
+    arguments: [Int]{m.functions[adapter].args[first], m.functions[adapter].args[first + 1], m.functions[adapter].args[first + 2]}
+    // The body of `finish` is still queued: only its signature is needed.
+    loop index in 0..<3 {
+        row: m.functions[adapter].slot_type[arguments[index]]
+        _: shared3.slot2(^m.functions[target], row, shared3.SlotKind.Param, -1, 1)
+        m.functions[target].param_moved.push(index == 2)
+    }
+
+    assert(m.functions[adapter].op[call + 1] == .Call && shared3.name2(m, m.functions[m.functions[adapter].a[call + 1]].key) == shared3.STOP_POLL_KEY)
+    assert(m.functions[adapter].op[call + 2] == .If)
+    edge_end: m.functions[adapter].c[call + 2]
+    // Drops of `work` and `undo`: on the stop edge, then after it.
+    ^ends: [Int]{}
+    loop argument in [Int]{arguments[0], arguments[1]} {
+        assert(m.functions[adapter].slot_kind[argument] == .Temp, "the argument is the adapter's own closure")
+        ^stopped: -1
+        ^returned: -1
+        loop at in call + 1..<m.functions[adapter].op.len() {
+            if m.functions[adapter].op[at] != .Drop || m.functions[adapter].a[at] != argument { skip }
+            if at < edge_end {
+                assert_eq(stopped, -1)
+                stopped = at
+            } else {
+                assert_eq(returned, -1)
+                returned = at
+            }
+        }
+        assert(stopped > call, "the call's stop edge ends the closure")
+        assert(returned > edge_end, "the ordinary return ends the closure")
+        ends.push(stopped)
+        ends.push(returned)
+    }
+    // Neither what the caller lent nor what `finish` took is the adapter's.
+    loop at in 0..<m.functions[adapter].op.len() {
+        if m.functions[adapter].op[at] != .Drop { skip }
+        dropped: m.functions[adapter].a[at]
+        assert(m.functions[adapter].slot_kind[dropped] != .Param)
+        assert(at < call || dropped != arguments[2])
+    }
+    clean: adapter_findings(m, adapter)
+    assert_eq(clean.len(), 0)
+    loop at in ends {
+        m.functions[adapter].op[at] = shared3.Op2.Nop
+        broken: adapter_findings(m, adapter)
+        assert_eq(broken.len(), 1)
+        assert_eq(broken[0].rule, shared3.LEAK)
+        m.functions[adapter].op[at] = shared3.Op2.Drop
+    }
 }

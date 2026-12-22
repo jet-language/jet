@@ -72,11 +72,11 @@ EnvReadyStats: struct {
         ^latest: [String:hangar_roots.StoreEntry]{}
         loop entry in hangar_listing.store_list_read_only(roots) {
             key: "{entry.reference}\t{entry.name}\t{entry.version}\t{entry.envelope.output_hash}"
-            replace: if latest.get(key) == {
+            should_replace: if latest.get(key) == {
                 .Val(current) -> entry.last_used_at > current.last_used_at || (entry.last_used_at == current.last_used_at && entry.id > current.id)
                 .None -> true
             }
-            if replace { latest[key] = entry }
+            if should_replace { latest[key] = entry }
         }
         loop index in 0..<self.realized.len() {
             if latest.get(self.realized[index].base_key()) == .Val(entry) {
@@ -307,8 +307,8 @@ cli_compose_env: fn(verification: seal_record.StoreVerification, theme: terminal
 
 // A user tool installs into the user profile, so it is never reconciled
 // against the project the shell happens to stand in.
-cli_compose_env_scoped: fn(verification: seal_record.StoreVerification, theme: terminal.Theme, roots: store_model.HangarRoots, flags: cli_flags.CLIFlags, plan: project_plans.RunPlan, scope: realize_refs.RealizeScope, download_confirm.confirm_download: Bool) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, Context.Read, State]> shell_env.ShellEnv cli_error.CLIError! {
-    composed: cli_compose_env_scoped_stats(verification, theme, roots, flags, plan, scope, download_confirm.confirm_download, None, true)!
+cli_compose_env_scoped: fn(verification: seal_record.StoreVerification, theme: terminal.Theme, roots: store_model.HangarRoots, flags: cli_flags.CLIFlags, plan: project_plans.RunPlan, scope: realize_refs.RealizeScope, confirm_download: Bool) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, Context.Read, State]> shell_env.ShellEnv cli_error.CLIError! {
+    composed: cli_compose_env_scoped_stats(verification, theme, roots, flags, plan, scope, confirm_download, None, true)!
     Ok(composed.env.move())
 }
 
@@ -329,7 +329,7 @@ cli_warm_complete: fn(warm: [String:[realize_verified.VerifiedRealization]], pla
 // The composer with optional warm realizations from a verified environment
 // receipt. Cold or partial project composition still collects selections
 // for the receipt and producer sealing.
-cli_compose_env_scoped_stats: fn(verification: seal_record.StoreVerification, theme: terminal.Theme, roots: store_model.HangarRoots, flags: cli_flags.CLIFlags, plan: project_plans.RunPlan, scope: realize_refs.RealizeScope, download_confirm.confirm_download: Bool, warm: ^^[realize_verified.VerifiedRealization]?, collect_stats: Bool) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, Context.Read, State]> {env: shell_env.ShellEnv, stats: EnvReadyStats} cli_error.CLIError! {
+cli_compose_env_scoped_stats: fn(verification: seal_record.StoreVerification, theme: terminal.Theme, roots: store_model.HangarRoots, flags: cli_flags.CLIFlags, plan: project_plans.RunPlan, scope: realize_refs.RealizeScope, confirm_download: Bool, warm: ^^[realize_verified.VerifiedRealization]?, collect_stats: Bool) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, Context.Read, State]> {env: shell_env.ShellEnv, stats: EnvReadyStats} cli_error.CLIError! {
     warm_given: warm != None
     ^warm_pool: if warm.move() == {
         .Val(list) -> cli_index_warm_realizations(list)
@@ -339,7 +339,7 @@ cli_compose_env_scoped_stats: fn(verification: seal_record.StoreVerification, th
     project_scope: scope == realize_refs.RealizeScope.Project
     needs_stats: collect_stats || (project_scope && !warm_complete)
     ^lock_diff: if project_scope && !warm_complete { lock_diff_command.CLILockDiffGuard.new(theme, plan.project_root) } else { lock_diff_command.CLILockDiffGuard.inactive(theme) }
-    if download_confirm.confirm_download && !warm_complete {
+    if confirm_download && !warm_complete {
         if cli_reject_unprompted_acquisition(verification, theme, roots, flags, plan, scope) == {
             .Ok(download_plan) -> { lock_diff.set_sizes(lock_diff_command.cli_sizes_from_plan(download_plan)) }
             .Err(error) -> {

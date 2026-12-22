@@ -1,0 +1,124 @@
+use {
+    http: core.http
+    net: core.net
+    ws: core.net.ws
+}
+
+// "refused" only for the run's own network refusal, so a socket that failed
+// for another reason never passes as one.
+verdict: fn(error: NetError) -> String {
+    message: net.error_message(error)
+    if message.contains("Jet.EffectBoundExceeded: ") { "refused" } else { "other: {message}" }
+}
+
+connect: fn(address: String) -> String {
+    _: net.tcp_connect(address) !! return verdict(err)
+    "connected"
+}
+
+connect_addr: fn(address: String) -> String {
+    parsed: net.socket_addr_parse(address) !! panic("parse")
+    _: net.tcp_connect_addr(parsed) !! return verdict(err)
+    "connected"
+}
+
+connect_happy: fn(host: String, port: Int) -> String {
+    _: net.tcp_connect_happy(host, port) !! return verdict(err)
+    "connected"
+}
+
+listen: fn(address: String) -> String {
+    _: net.tcp_listen(address) !! return verdict(err)
+    "listening"
+}
+
+bind: fn(address: String) -> String {
+    _: net.udp_bind(address) !! return verdict(err)
+    "bound"
+}
+
+send: fn(socket: net.UDPSocket, address: String) -> String {
+    parsed: net.socket_addr_parse(address) !! panic("parse")
+    _: net.udp_send_to(socket, "ping", parsed) !! return verdict(err)
+    "sent"
+}
+
+look_up: fn(name: String) -> String {
+    _: net.dns_a(name) !! return verdict(err)
+    "resolved"
+}
+
+look_up_text: fn(name: String) -> String {
+    _: net.dns_txt(name) !! return verdict(err)
+    "resolved"
+}
+
+look_up_at: fn(server: String) -> String {
+    _: net.dns_txt_at(server, "example.invalid") !! return verdict(err)
+    "resolved"
+}
+
+unix_connect: fn(path: String) -> String {
+    _: net.unix_connect(path) !! return verdict(err)
+    "connected"
+}
+
+unix_listen: fn(path: String) -> String {
+    _: net.unix_listen(path) !! return verdict(err)
+    "listening"
+}
+
+// "refused" only for the run's own refusal, HTTPError.Policy. Nothing listens
+// on port 9, so an admitted request reaches the host and fails to connect.
+http_get: fn(url: String) -> String {
+    if http.get(url) == {
+        .Err(.Policy(reason)) -> if reason.starts_with("Jet.EffectBoundExceeded: ") { "refused" } else { "other: {reason}" }
+        .Err(_) | .Ok(_) -> "reached"
+    }
+}
+
+// The client's error keeps no message. The port listens, so a client that got
+// past the check would wait for a reply and time out instead.
+ws_connect: fn(url: String) -> String {
+    if ws.connect(url) == {
+        .Ok(_) -> "connected"
+        .Err(.IO(operation)) -> "{operation} failed"
+        .Err(_) -> "other"
+    }
+}
+
+run: fn() {
+    // The granted address: every leaf works.
+    listener: net.tcp_listen("127.0.0.1:0") !! panic("listen")
+    address: net.listener_local_socket_addr(listener) !! panic("address")
+    port: net.socket_port(address)
+    print("connect: {connect("127.0.0.1:{port}")}")
+    print("connect addr: {connect_addr("127.0.0.1:{port}")}")
+    print("connect mapped: {connect_addr("[::ffff:127.0.0.1]:{port}")}")
+    print("connect happy: {connect_happy("127.0.0.1", port)}")
+    socket: net.udp_bind("127.0.0.1:0") !! panic("bind")
+    print("send: {send(socket, "127.0.0.1:9")}")
+    print("lookup: {look_up("127.0.0.1")}")
+    print("http: {http_get("http://127.0.0.1:9/")}")
+    print("http mapped: {http_get("http://[::ffff:127.0.0.1]:9/")}")
+
+    // Any other host: every leaf is refused before its system call.
+    print("other connect: {connect("127.0.0.2:{port}")}")
+    print("other connect by name: {connect("localhost:{port}")}")
+    print("other connect addr: {connect_addr("127.0.0.2:{port}")}")
+    print("other connect mapped: {connect_addr("[::ffff:127.0.0.2]:{port}")}")
+    print("other connect happy: {connect_happy("127.0.0.2", port)}")
+    print("other listen: {listen("127.0.0.2:0")}")
+    print("other bind: {bind("127.0.0.2:0")}")
+    print("other send: {send(socket, "127.0.0.2:9")}")
+    print("other lookup: {look_up("localhost")}")
+    print("other numeric lookup: {look_up("127.0.0.2")}")
+    print("other short lookup: {look_up("127.2")}")
+    print("other text lookup: {look_up_text("blocked.invalid")}")
+    print("other server lookup: {look_up_at("127.0.0.2:53")}")
+    print("other http: {http_get("http://127.0.0.2:9/")}")
+    print("other http mapped: {http_get("http://[::ffff:127.0.0.2]:9/")}")
+    print("other web socket: {ws_connect("ws://localhost:{port}/")}")
+    print("unix connect: {unix_connect("refused.sock")}")
+    print("unix listen: {unix_listen("refused.sock")}")
+}

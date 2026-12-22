@@ -1,0 +1,195 @@
+// A struct field whose type names nothing (E0119) makes its struct unusable:
+// every body that reaches the struct through the names its text writes is
+// skipped, and every other body is checked. The set is a whole-identifier
+// closure over all user packages, found by reading each body once.
+use {
+    time: core.time
+    parser: jet_parser.shared
+    shared4: jet_driver.shared4
+    shared3: jet_sema.shared3
+}
+use {
+    comptime_items: jet_sema.comptime_items
+    effect_vocabulary: jet_foundation.effect_vocabulary
+    foundation: jet_foundation.common
+    items: jet_sema.items
+    module_checks: jet_sema.module_checks
+    names: jet_foundation.names
+    pipeline: jet_driver.pipeline
+    target_machine: jet_foundation.target_machine
+    threads: jet_foundation.threads
+    types: jet_foundation.types
+}
+
+// One package of one module, both named `package_name`, holding `source`.
+UnusablePackage: struct {
+    package_name: String,
+    source: String,
+}
+
+unusable_input: fn(row: UnusablePackage, compilation_names: ^names.NameTable, table: ^names.ModuleTable) -> shared3.RegistrationModuleInput {
+    parsed: parser.parse_source(row.source.bytes())
+    if !parsed.diagnostics.is_empty() { panic("{row.package_name} did not parse: {parsed.diagnostics:Debug}") }
+    path: "{row.package_name}.jet"
+    segment: shared3.SourceSegment{generated: foundation.Span{start: 0, end: row.source.count_bytes()}, source_file: path.copy(), source_start: 0, line_starts: [Int]{0}, origin: shared3.SourceOrigin.Snapshot}
+    program: pipeline.remap_parsed_program(^compilation_names, parsed.names, parsed.program.move())
+    shared3.RegistrationModuleInput{package_identity: row.package_name.copy(), module_identity: names.module_intern(^table, row.package_name), module_name: row.package_name.copy(), core_source_alias: "", module_path: path.copy(), source_file: path, source_segments: [shared3.SourceSegment]{segment}, source_origin: shared3.SourceOrigin.Snapshot, program: program.move(), foreign_handles: [shared3.RegistrationForeignHandleFacts]{}, source: row.source.copy()}
+}
+
+// The declaration pass over `packages`, the first of which is the entry.
+unusable_stage: fn(packages: [UnusablePackage]) -> shared3.ComptimeDeclarationStage {
+    ^table: names.module_table()
+    ^compilation_names: names.name_table_compilation()
+    ^inputs: [shared3.RegistrationModuleInput]{}
+    loop row in packages { inputs.push(unusable_input(row, ^compilation_names, ^table)) }
+    effects: shared4.canonical_effect_module2(effect_vocabulary.vocabulary_module("IO: struct {{\n    impl Effect {{}}\n}}\nPanic: struct {{\n    impl Effect {{}}\n}}\n"), ^table) ?? panic("canonical effect module missing")
+    effects_id: effects.module_identity
+    inputs.push(effects)
+    entry_name: packages[0].package_name
+    entry_id: names.module_intern(^table, entry_name)
+    facts: shared3.BuildFacts{package_name: entry_name.copy(), package_version: "0.1.0", os: "linux", profile: "dev", stamp_git: None, stamp_dirty: false, stamp_toolchain: "fixture", stamp_at: ""}
+    graph: items.registration_prepare_graph(^^inputs, [shared3.RegistrationImportEdge]{}, entry_name, entry_id, effects_id, table, [shared3.ForeignProviderInput]{}, target_machine.jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, threads.compiler_threads_single(), compilation_names: ^^compilation_names) !! panic("registration failed: {err:Debug}")
+    ^type_delta: [foundation.InternerDelta]{}
+    comptime_items.collect_comptime_declarations(^type_delta, graph, [shared3.RegistrationPackagePolicy]{}, threads.compiler_threads_single(), None) !! panic("declaration check failed: {err:Debug}")
+}
+
+// The stage's graph, once its unknown member type is known to be reported.
+unusable_graph: fn(stage: ^^shared3.ComptimeDeclarationStage) -> shared3.RegistrationGraph {
+    ^owned: stage.move()
+    assert(owned.diagnostics.any(fn(diagnostic) { diagnostic.code == "E0119" }), "the unknown member type was not reported")
+    declared: owned.graph.move()
+    owned.graph = None
+    declared.move() ?? panic("the declaration pass lost its graph")
+}
+
+unusable_function: fn(graph: shared3.RegistrationGraph, package_name: String, name: String) -> Bool {
+    shared3.check_unusable_body(graph, shared3.check_top_level_key(package_name, name))
+}
+
+#Test("unusable bodies are the whole-identifier closure of an unusable struct across packages") {
+    // Read in this order, each caller comes before the function it reaches.
+    graph: unusable_graph(unusable_stage([UnusablePackage]{
+        UnusablePackage{
+            package_name: "app",
+            source: `
+show: fn() -> Int { frame() }
+overview: fn() -> Int { redraw() + draw_all() }
+
+#Test("show returns zero") { assert_eq(show(), 0) }
+`,
+        },
+        UnusablePackage{
+            package_name: "ui",
+            source: `
+frame: fn() -> Int { draw() }
+redraw: fn() -> Int { 0 }
+drawn: fn() -> Int { redraw() }
+
+Panel: struct {
+    count: Int,
+    render: fn(self) -> Int { frame() }
+    size: fn(self) -> Int { drawn() }
+}
+`,
+        },
+        UnusablePackage{
+            package_name: "geo",
+            source: `
+Shape: struct {
+    side: Missing,
+    area: fn(self) -> Int { 0 }
+}
+
+Shapes: struct {
+    count: Int,
+    total: fn(self) -> Int { self.count }
+}
+
+draw: fn(shape: Shape) -> Int { 0 }
+draw_all: fn(shapes: Shapes) -> Int { shapes.count }
+`,
+        },
+    }))
+    assert(unusable_function(graph, "geo", "draw"), "draw names Shape")
+    assert(unusable_function(graph, "ui", "frame"), "frame names draw")
+    assert(unusable_function(graph, "app", "show"), "show names frame")
+    // `Shapes`, `draw_all`, `redraw` and `drawn` only contain a reached name.
+    assert(!unusable_function(graph, "geo", "draw_all"), "draw_all names Shapes, not Shape")
+    assert(!unusable_function(graph, "ui", "redraw"), "redraw is not draw")
+    assert(!unusable_function(graph, "ui", "drawn"), "drawn names redraw, not draw")
+    assert(!unusable_function(graph, "app", "overview"), "overview names redraw and draw_all, not draw")
+
+    ^reached: [String]{}
+    ^kept: [String]{}
+    loop module_row in graph.modules {
+        if names.module_is_core(module_row.module_identity) { skip }
+        loop item in module_row.program.items {
+            if item == .Test(test) {
+                key: module_checks.check_test_key(names.module_text(graph.module_table, module_row.module_identity), test.span)
+                if shared3.check_unusable_body(graph, key) { reached.push("test") } else { kept.push("test") }
+            }
+        }
+        loop nominal in module_row.nominals {
+            loop method in nominal.methods {
+                if method.declaration.compiler_generated { skip }
+                label: "{nominal.symbol.name}.{names.ast_name_text(graph.interner.names, method.declaration.name)}"
+                if shared3.check_unusable_body(graph, types.symbol_table_key(graph.symbols, method.symbol.id)) { reached.push(label) } else { kept.push(label) }
+            }
+        }
+    }
+    loop label in [String]{"Panel.render", "Shape.area", "test"} { assert(reached.contains(label), "{label} was not reached: {reached}") }
+    loop label in [String]{"Panel.size", "Shapes.total"} { assert(kept.contains(label), "{label} was not kept: {kept}") }
+}
+
+// One read answers for every name what the whole-identifier search answers
+// for each, for names outside ASCII letters, digits and `_` too.
+#Test("reading a text once finds the names a whole-identifier search finds") {
+    wanted: [String]{"draw", "draw_2", "d", "café", "é", "名前", "a.b", ""}
+    texts: [String]{"draw", "redraw draws draw_all", "x.draw(1) + draw", "draw_2+draw\n", "2draw d", "café", "caféé cafés", "décafé", "aé é", "(名前)", "名前名", "a.b.a.bc", "xa.b", "  ", ""}
+    ^readers: shared3.name_readers_new()
+    ids: [loop name in wanted { shared3.name_readers_add(^readers, name) }]
+    loop (body, text) in texts { shared3.name_readers_read(^readers, text, body) }
+    loop (at, name) in wanted {
+        expected: [loop (body, text) in texts if shared3.stmt_names_word(text, name) { body }]
+        assert_eq(readers.rows[ids[at]], expected)
+    }
+}
+
+// The rows recorded for a chain of `count` functions, each naming the next.
+unusable_chain_rows: fn(count: Int) -> Int {
+    ^readers: shared3.name_readers_new()
+    loop i in 0..<count { ^_: shared3.name_readers_add(^readers, "step_{i}") }
+    loop i in 0..<count { shared3.name_readers_read(^readers, "step_{i}: fn() -> Int {{ step_{i + 1}() + step_{i + 1}() }}", i) }
+    ^total: 0
+    loop row in readers.rows { total += row.len() }
+    total
+}
+
+// A chain whose callers all come before the function they reach adds one
+// name each time every body is read again, so a search repeated until it
+// finds nothing new reads the program once per link.
+#Test("a long chain and a wide fanout of unusable bodies cost one read each") {
+    // Itself and the next one, written twice: the work grows with the text.
+    assert_eq(unusable_chain_rows(1000), 1999)
+    assert_eq(unusable_chain_rows(2000), 3999)
+
+    count: 2000
+    ^sources: [[String]]{[String]{"Shape: struct {{ side: Missing }}"}, [String]{}, [String]{}, [String]{}}
+    loop i in 0..<count {
+        sources[i %% 4].push("step_{i}: fn() -> Int {{ step_{i + 1}() }}")
+        sources[(i + 1) %% 4].push("leaf_{i}: fn() -> Int {{ step_0() }}")
+        sources[(i + 2) %% 4].push("idle_{i}: fn() -> Int {{\n    step_0x: {i}\n    step_0x\n}}")
+    }
+    sources[0].push("step_{count}: fn(shape: Shape) -> Int {{ 0 }}")
+    packages: [loop (at, lines) in sources { UnusablePackage{package_name: "part_{at}", source: "{lines.join("\n")}\n"} }]
+    watch: time.start()
+    stage: unusable_stage(packages)
+    elapsed: watch.elapsed_millis()
+    graph: unusable_graph(^^stage)
+    loop i in 0..<count {
+        assert(unusable_function(graph, "part_{i %% 4}", "step_{i}"), "step_{i} reaches Shape")
+        assert(unusable_function(graph, "part_{(i + 1) %% 4}", "leaf_{i}"), "leaf_{i} reaches Shape")
+        assert(!unusable_function(graph, "part_{(i + 2) %% 4}", "idle_{i}"), "idle_{i} does not name step_0")
+    }
+    assert(elapsed < 5000, "reporting the unknown member type took {elapsed} ms")
+}

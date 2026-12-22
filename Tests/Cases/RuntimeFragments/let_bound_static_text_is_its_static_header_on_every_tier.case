@@ -1,6 +1,6 @@
 # A let-bound static constant lowers to its static header, the same as a direct argument.
-# Library part: a runtime-library unit (one tier: a library build always optimizes at basic,
-# Compiler/JetCLI/Source/CLI/Request.jet) binds rt_static_text by let, directly, through a helper,
+# Library part: a runtime-library unit, built at O0, O1 and O2 (`front.library_optimize`,
+# Compiler/JetCLI/Source/CLI/Request.jet), binds rt_static_text by let, directly, through a helper,
 # empty and before a loop. Compile-time evaluation refuses a runtime intrinsic's stand-in body,
 # so no let row folds to the stand-in's 0, which the host prints as "null header".
 # Program part: let-bound literals and pure calls a build computes ahead of time print the
@@ -10,19 +10,26 @@ requires: tool:cc
 fixture: LetBoundStaticTextIsItsStaticHeaderOnEveryTier.fixture
 copy: {root}/Compiler/JetRuntime/package.jet native/package.jet
 write: native/lifecycle.list = ""
-write: library.handoff = "front.library_object_output={work}/native/fixture\nfront.library_lifecycle={work}/native/lifecycle.list\n"
+write: levels = "O0\nO1\nO2\n"
+for line file levels as level
+write: library.handoff = "front.library_object_output={work}/native/{level}\nfront.library_lifecycle={work}/native/lifecycle.list\nfront.library_optimize={level}\n"
 step library: jet --handoff @{work}/library.handoff doc {work}/native/Source/Fixture.jet
 cwd: native/Source
 timeout: 600s
 exit: 0
-file: native/fixture.issues absent # the front lowered every function of the unit
-file: native/fixture.o exists
-step: cc -std=c11 -Wall -Wextra -Werror host.c native/fixture.o -o host
+file: native/{level}.issues absent # the front lowered every function of the unit
+file: native/{level}.o exists
+step: cc -std=c11 -Wall -Wextra -Werror host.c native/{level}.o -o host
 exit: 0
 step host: {work}/host
 exit: 0
 stdout: = library.out
 stderr: empty
+end for
+# The level reached the optimizer: O0 keeps the helper's call, O1 inlines it.
+capture: unoptimized = sha256 file native/O0.o
+capture: optimized = sha256 file native/O1.o
+cap:unoptimized: != "{cap:optimized}"
 step o0: jet run -O0 main.jet
 env: NO_COLOR=1
 exit: 0

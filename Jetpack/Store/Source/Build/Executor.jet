@@ -1,7 +1,7 @@
 // The sandboxed build executor (front end complete, no remote binding, no
 // compiler runner: the entry `jet cc` / `jet c++` use).
 // Every action and probe runs through the one native child boundary
-// (Foundation NativeSandbox: Linux native isolation, macOS Seatbelt); there is no
+// (Foundation NativeSandbox over the Core process sandbox); there is no
 // unsandboxed fallback. The actions of one batch run at once, each in its
 // own child; every member still runs and the batch reports its first error
 // in action order.
@@ -243,7 +243,7 @@ BuildActionWatch: struct {
 // the work tree, which itself is mounted only at the child's working folder.
 BUILD_MADE_TOOL_MOUNT: "/jet/tool"
 
-// Where the Linux sandbox binds an action's private work tree.
+// Where the sandbox binds an action's private work tree.
 BUILD_WORK_MOUNT: "/work"
 
 // Where a folder the action reads whole is bound: its path in the work tree.
@@ -436,7 +436,7 @@ build_start_action: fn(plan: common.HermeticBuildPlan, declared: model_mod.Herme
     // A tool another step makes is a declared input, run from the work
     // tree; any other tool is looked up through the action's toolchain.
     made_tool: action.inputs.contains(action.argv[0])
-    ^executable: if made_tool { files.join(project_root, action.argv[0]) } else { build_resolve_program_path(plan, action.toolchain, action.argv[0]) ?? return Err(BuildExecutionError.IO{action: action.name.copy(), detail: "tool {action.argv[0]} was not found"}) }
+    executable: if made_tool { files.join(project_root, action.argv[0]) } else { build_resolve_program_path(plan, action.toolchain, action.argv[0]) ?? return Err(BuildExecutionError.IO{action: action.name.copy(), detail: "tool {action.argv[0]} was not found"}) }
     executable_digest: build_tool_digest(action, inputs, executable) !! return Err(err)
     ^action_probe_names: [String]{}
     loop probe in action.probes { action_probe_names.push(plan.probes[probe.id].name.copy()) }
@@ -470,23 +470,21 @@ build_start_action: fn(plan: common.HermeticBuildPlan, declared: model_mod.Herme
         }
     }
     ^staged_inputs: [files_mod.ActionInputCapture]{}
-    if sys.is_linux() {
-        loop input in inputs {
-            if action.outputs.contains(input.snapshot.path) { staged_inputs.push(input) } else {
-                // Bind-mount read-only directly into `/work/<path>` so large
-                // inputs need no RAM copy and keep st_nlink == 1.
-                if build_stage_folder(sandbox, input) == .Val(error) {
-                    return Err(build_io_action(action, error))
-                }
-                // The /work bind covers the runtime's tmpfs placeholders.
-                // Create nested mount points only in this private tree.
-                target: shared.build_resolve_under(sandbox, input.snapshot.path) !! return Err(build_io_action(action, err))
-                placeholder: files.create_new(target) !! return Err(build_io_action(action, shared.BuildIOError.from(err)))
-                close(placeholder)
-                mounts.push(native_sandbox.Mount{source: input.source.copy(), destination: build_folder_mount(input.snapshot.path)})
+    loop input in inputs {
+        if action.outputs.contains(input.snapshot.path) { staged_inputs.push(input) } else {
+            // Bind-mount read-only directly into `/work/<path>` so large
+            // inputs need no RAM copy and keep st_nlink == 1.
+            if build_stage_folder(sandbox, input) == .Val(error) {
+                return Err(build_io_action(action, error))
             }
+            // The /work bind covers the runtime's tmpfs placeholders.
+            // Create nested mount points only in this private tree.
+            target: shared.build_resolve_under(sandbox, input.snapshot.path) !! return Err(build_io_action(action, err))
+            placeholder: files.create_new(target) !! return Err(build_io_action(action, shared.BuildIOError.from(err)))
+            close(placeholder)
+            mounts.push(native_sandbox.Mount{source: input.source.copy(), destination: build_folder_mount(input.snapshot.path)})
         }
-    } else { staged_inputs = inputs }
+    }
     if staged_inputs.len() > 0 {
         build_stage_inputs(sandbox, staged_inputs) !! return Err(build_io_action(action, err))
     }
@@ -498,47 +496,23 @@ build_start_action: fn(plan: common.HermeticBuildPlan, declared: model_mod.Herme
         }
     }
 
-    runtime_args: build_runtime_toolchain_arguments(plan, action.toolchain, action.argv.slice(1, action.argv.len()))
-    ^runtime_env: build_runtime_toolchain_environment(plan, action.toolchain, build_action_environment(action))
+    runtime_args: action.argv.slice(1, action.argv.len())
+    ^runtime_env: build_action_environment(action)
     if traces != None {
         files.create_dir_all(files.join(sandbox, BUILD_STEP_TRACE_FOLDER)) !! return Err(build_io_action(action, shared.BuildIOError.from(err)))
-        // The child's own path to its work tree: the Linux sandbox binds it
-        // at BUILD_WORK_MOUNT; Seatbelt runs it where it is.
-        work: if sys.is_linux() { BUILD_WORK_MOUNT } else { sandbox.copy() }
-        runtime_env["JET_TRACE_FILE"] = "{work}/{BUILD_STEP_TRACE_FOLDER}/%p.json"
+        runtime_env["JET_TRACE_FILE"] = "{BUILD_WORK_MOUNT}/{BUILD_STEP_TRACE_FOLDER}/%p.json"
     }
     if threads == .Val(cap) { runtime_env[ENV_JET_BUILD_THREADS] = "{cap}" }
     loop folder in action.folders {
         source: files_mod.build_folder_source(project_root, folder) !! return Err(build_io_action(action, err))
-        if sys.is_linux() {
-            target: shared.build_resolve_under(sandbox, folder.path) !! return Err(build_io_action(action, err))
-            files.create_dir_all(target) !! return Err(build_io_action(action, shared.BuildIOError.from(err)))
-            mounts.push(native_sandbox.Mount{source: source, destination: build_folder_mount(folder.path)})
-        } else {
-            // Seatbelt has no mount namespace: the work tree links the
-            // folder's host path, which the profile lets the child read.
-            link: shared.build_resolve_under(sandbox, folder.path) !! return Err(build_io_action(action, err))
-            parent: files.dirname(link)
-            if parent != "" {
-                files.create_dir_all(parent) !! return Err(build_io_action(action, shared.BuildIOError.from(err)))
-            }
-            real: files.realpath(source) !! return Err(build_io_action(action, shared.BuildIOError.from(err)))
-            files.symlink(real, link) !! return Err(build_io_action(action, shared.BuildIOError.from(err)))
-            mounts.push(native_sandbox.Mount{source: real.copy(), destination: real.copy()})
-        }
+        target: shared.build_resolve_under(sandbox, folder.path) !! return Err(build_io_action(action, err))
+        files.create_dir_all(target) !! return Err(build_io_action(action, shared.BuildIOError.from(err)))
+        mounts.push(native_sandbox.Mount{source: source, destination: build_folder_mount(folder.path)})
     }
-    if made_tool {
-        if sys.is_linux() {
-            // An immutable input already projects the executable. Only a
-            // staged, writable input needs a separate read-only tool mount.
-            if action.outputs.contains(action.argv[0]) {
-                mounts.push(native_sandbox.Mount{source: executable.copy(), destination: "{BUILD_MADE_TOOL_MOUNT}/{files.basename(executable)}"})
-            }
-        } else {
-            executable = shared.build_resolve_under(sandbox, action.argv[0]) !! return Err(build_io_action(action, err))
-            files.set_mode(executable, 493) !! return Err(build_io_action(action, shared.BuildIOError.from(err)))
-            mounts.push(native_sandbox.Mount{source: files.dirname(executable), destination: BUILD_MADE_TOOL_MOUNT})
-        }
+    // An immutable input already projects the executable. Only a staged,
+    // writable input needs a separate read-only tool mount.
+    if made_tool && action.outputs.contains(action.argv[0]) {
+        mounts.push(native_sandbox.Mount{source: executable.copy(), destination: "{BUILD_MADE_TOOL_MOUNT}/{files.basename(executable)}"})
     }
     ^program_args: [{path: String, at: Int, flag: String}]{}
     loop index in 0..<programs.len() {
@@ -960,50 +934,6 @@ build_strip_path_prefix: fn(path: String, prefix: String) -> [String]? {
         if path_parts[index] != prefix_parts[index] { return None }
     }
     Val(path_parts.slice(prefix_parts.len(), path_parts.len()))
-}
-
-// Linux keeps declared virtual paths (the sandbox projects the mounts); macOS
-// and Windows translate only the declared mount paths at the adapter boundary.
-build_runtime_toolchain_arguments: fn(plan: common.HermeticBuildPlan, handle: model_mod.ToolchainHandle, args: [String]) -[Env]> [String] {
-    if sys.is_linux() { return args.copy() }
-    toolchain: plan.toolchain(handle) ?? return args
-    [loop argument in args { build_runtime_toolchain_argument(toolchain, argument) }]
-}
-
-build_runtime_toolchain_environment: fn(plan: common.HermeticBuildPlan, handle: model_mod.ToolchainHandle, env: [String:String]) -[Env]> [String:String] {
-    if sys.is_linux() { return env.copy() }
-    toolchain: plan.toolchain(handle) ?? return env
-    ^out: [String:String]{}
-    loop key in env.keys() { out[key] = build_runtime_toolchain_argument(toolchain, env[key]) }
-    out
-}
-
-build_runtime_toolchain_argument: fn(toolchain: model_mod.HermeticBuildToolchain, argument: String) -> String {
-    if build_runtime_mount_path(toolchain, argument) == .Val(path) { return path }
-    prefixes: [String]{"--sysroot=", "-isysroot=", "-I", "-L", "-include", "-isystem", "-iquote", "-idirafter", "-imacros"}
-    loop prefix in prefixes {
-        if !argument.starts_with(prefix) { skip }
-        if build_runtime_mount_path(toolchain, argument.removeprefix(prefix)) == .Val(path) {
-            return "{prefix}{path}"
-        }
-    }
-    argument.copy()
-}
-
-build_runtime_mount_path: fn(toolchain: model_mod.HermeticBuildToolchain, value: String) -> String? {
-    loop mount in toolchain.mounts {
-        ^destination: mount.destination.copy()
-        loop destination.ends_with("/") || destination.ends_with("\\") {
-            destination = destination.slice(0, destination.len() - 1)
-        }
-        if value == destination { return Val(mount.source.copy()) }
-        if !value.starts_with(destination) { skip }
-        suffix: value.removeprefix(destination)
-        if !suffix.starts_with("/") && !suffix.starts_with("\\") { skip }
-        relative: suffix.removeprefix(if suffix.starts_with("/") { "/" } else { "\\" })
-        return Val(files.join(mount.source, relative))
-    }
-    None
 }
 
 // SHA-256 of the toolchain's derived `Debug` text.

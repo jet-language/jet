@@ -1699,7 +1699,7 @@ reflection info records), split from
   A function marked `#On(compiler.settled)` takes the `compiler.Round` and
   returns `[CompilerRejection]` (E0930 otherwise). Once the program checks
   with no errors, each such function of a loaded module (the package being
-  compiled, a dependency package or a loaded Core module) runs as
+  compiled, a dependency package or a Core library they use) runs as
   compile-time code on the settled round, whose `functions` hold the
   FunctionInfo of every function and written method the program declares
   (its name, module, span, markers, `type_params` by name, effect rows,

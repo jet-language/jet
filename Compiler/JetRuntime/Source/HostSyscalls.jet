@@ -58,13 +58,13 @@ priv host_sys_trap_first: fn(trap: HostSysTrap) -> I64 {
 priv host_sys_reissue: fn(trap: HostSysTrap) -> Bool {
     root: comptime_serve_root_load()
     if (root == I64{0} || sync_load(wrapping(root + COMPTIME_SERVE_ADMITTED)) == I64{0}) { return false }
+    if host_sys_trap_refused(trap) { return true }
     cookie: sync_load(wrapping(root + COMPTIME_SERVE_COOKIE))
-    context: trap.context
     result: os_seccomp_reissue_i64(host_sys_trap_number(trap), host_sys_trap_first(trap),
-        trap_word(wrapping(context + I64{112})), trap_word(wrapping(context + I64{136})),
-        trap_word(wrapping(context + I64{56})), trap_word(wrapping(context + I64{40})), cookie)
+        trap_word(wrapping(trap.context + I64{112})), trap_word(wrapping(trap.context + I64{136})),
+        trap_word(wrapping(trap.context + I64{56})), trap_word(wrapping(trap.context + I64{40})), cookie)
     if (result == I64{-4095}) { return false }
-    trap_store(wrapping(context + I64{144}), result)
+    trap_store(wrapping(trap.context + I64{144}), result)
     true
 }
 
@@ -877,23 +877,6 @@ host_sys_mprotect: fn(pages: HostSysPages, protection: I64, program: Bool) -> I6
     result
 }
 
-// msync(2) of the caller's file mapping in `address .. address + bytes`: 0, or -errno.
-host_sys_msync: fn(pages: HostSysPages, flags: I64) -> I64 {
-    if (leaf_check_armed != I64{0}) {
-        injected: leaf_check_before(I64{OS_LEAF_INJECT_MSYNC})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_MSYNC}, injected) }
-        leaf_ledger_enter(I64{OS_LEAF_INJECT_MSYNC}, pages.address, pages.size, flags, I64{0}, I64{0})
-    }
-    row: host_sys_count(I64{OS_SYS_MSYNC})
-    began: host_sys_count_began(row)
-    result: os_msync_i64(pages.address, pages.size, flags)
-    perf_syscall_spent(row, began)
-    if (leaf_ledger_live != I64{0}) {
-        leaf_ledger_leave(I64{OS_LEAF_INJECT_MSYNC}, pages.address, pages.size, flags, I64{0}, result)
-    }
-    result
-}
-
 // madvise(2) of the caller's pages in `address .. address + bytes`: 0, or -errno.
 host_sys_madvise: fn(pages: HostSysPages, advice: I64, program: Bool) -> I64 {
     if !program { return os_madvise_i64(pages.address, pages.size, advice) }
@@ -908,23 +891,6 @@ host_sys_madvise: fn(pages: HostSysPages, advice: I64, program: Bool) -> I64 {
     perf_syscall_spent(row, began)
     if (leaf_ledger_live != I64{0}) {
         leaf_ledger_leave(I64{OS_LEAF_INJECT_MADVISE}, pages.address, pages.size, advice, I64{0}, result)
-    }
-    result
-}
-
-// mlock(2) of the caller's pages in `address .. address + bytes`: 0, or -errno.
-host_sys_mlock: fn(pages: HostSysPages) -> I64 {
-    if (leaf_check_armed != I64{0}) {
-        injected: leaf_check_before(I64{OS_LEAF_INJECT_MLOCK})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_MLOCK}, injected) }
-        leaf_ledger_enter(I64{OS_LEAF_INJECT_MLOCK}, pages.address, pages.size, I64{0}, I64{0}, I64{0})
-    }
-    row: host_sys_count(I64{OS_SYS_MLOCK})
-    began: host_sys_count_began(row)
-    result: os_mlock_i64(pages.address, pages.size)
-    perf_syscall_spent(row, began)
-    if (leaf_ledger_live != I64{0}) {
-        leaf_ledger_leave(I64{OS_LEAF_INJECT_MLOCK}, pages.address, pages.size, I64{0}, I64{0}, result)
     }
     result
 }
@@ -2928,14 +2894,33 @@ priv host_sys_ioctl_perf_refresh: fn(fd: HostSysFd, count: I64) -> I64 {
 }
 
 // Runtime-only leaves, plus the stack-based writev used by both program
-// output and internal reporters. Program writev joins fault injection and the
-// checked shadow ledger; runtime-only leaves do not.
+// output and internal reporters. A runtime-only leaf takes an injected errno
+// like any other, but joins neither the checked shadow ledger nor the floor
+// stop: allocation and free reach these, and no route of theirs may stop.
 priv host_sys_munmap: fn(pages: HostSysPages) -> I64 {
+    refused: leaf_check_before(I64{OS_LEAF_INJECT_MUNMAP})
+    if (refused < I64{0}) { return refused }
     os_unmap_untracked_i64(pages.address, pages.size)
 }
 
 priv host_sys_mremap: fn(pages: HostSysPages, new_size: I64, flags: I64) -> I64 {
+    refused: leaf_check_before(I64{OS_LEAF_INJECT_MREMAP})
+    if (refused < I64{0}) { return refused }
     os_remap_untracked_i64(pages.address, pages.size, new_size, flags)
+}
+
+// msync(2) of a writable map's own pages (CompilerMapped.jet) and mlock(2) of
+// the heap pages under a Secret: neither ever enters the shadow ledger.
+priv host_sys_msync: fn(pages: HostSysPages, flags: I64) -> I64 {
+    refused: leaf_check_before(I64{OS_LEAF_INJECT_MSYNC})
+    if (refused < I64{0}) { return refused }
+    os_msync_i64(pages.address, pages.size, flags)
+}
+
+priv host_sys_mlock: fn(pages: HostSysPages) -> I64 {
+    refused: leaf_check_before(I64{OS_LEAF_INJECT_MLOCK})
+    if (refused < I64{0}) { return refused }
+    os_mlock_i64(pages.address, pages.size)
 }
 
 priv host_sys_writev: fn(fd: HostSysFd, bytes: HostSysBytes, word: I64, count: I64, program: Bool) -> I64 {
@@ -2957,65 +2942,118 @@ priv host_sys_writev: fn(fd: HostSysFd, bytes: HostSysBytes, word: I64, count: I
 }
 
 priv host_sys_clone_entry: fn(flags: I64, stack: HostSysInOut, parent_tid: HostSysOutput, child_tid: HostSysOutput) -> I64 {
+    refused: leaf_check_before(I64{OS_LEAF_INJECT_CLONE})
+    if (refused < I64{0}) { return refused }
     os_clone_entry_i64(flags, stack.address, parent_tid.address, child_tid.address)
 }
 
 priv host_sys_arch_prctl: fn(code: I64, value: HostSysInput) -> I64 {
+    refused: leaf_check_before(I64{OS_LEAF_INJECT_ARCH_PRCTL})
+    if (refused < I64{0}) { return refused }
     os_arch_prctl_i64(code, value.address)
 }
 
 priv host_sys_timer_create: fn(clock: I64, sigevent: HostSysInput, timerid: HostSysOutput) -> I64 {
+    refused: leaf_check_before(I64{OS_LEAF_INJECT_TIMER_CREATE})
+    if (refused < I64{0}) { return refused }
     os_timer_create_i64(clock, sigevent.address, timerid.address)
 }
 
 priv host_sys_timer_settime: fn(timerid: I64, flags: I64, new_value: HostSysInput, old_value: HostSysOutput) -> I64 {
+    refused: leaf_check_before(I64{OS_LEAF_INJECT_TIMER_SETTIME})
+    if (refused < I64{0}) { return refused }
     os_timer_settime_i64(timerid, flags, new_value.address, old_value.address)
 }
 
 priv host_sys_perf_event_open: fn(attr: HostSysInput, pid: I64, cpu: I64, group_fd: HostSysFd, flags: I64) -> I64 {
+    refused: leaf_check_before(I64{OS_LEAF_INJECT_PERF_EVENT_OPEN})
+    if (refused < I64{0}) { return refused }
     os_perf_event_open_i64(attr.address, pid, cpu, group_fd.number, flags)
 }
 
 priv host_sys_getcpu: fn(cpu: HostSysOutput, node: HostSysOutput) -> I64 {
+    refused: leaf_check_before(I64{OS_LEAF_INJECT_GETCPU})
+    if (refused < I64{0}) { return refused }
     os_getcpu_i64(cpu.address, node.address)
 }
 
 priv host_sys_process_vm_readv: fn(pid: I64, local_iov: HostSysArray, remote_iov: HostSysArray, flags: I64) -> I64 {
+    refused: leaf_check_before(I64{OS_LEAF_INJECT_PROCESS_VM_READV})
+    if (refused < I64{0}) { return refused }
     os_process_vm_readv_i64(pid, local_iov.address, local_iov.count, remote_iov.address, remote_iov.count, flags)
 }
 
 priv host_sys_ptrace: fn(request: I64, pid: I64, addr: HostSysInput, data_value: HostSysInOut) -> I64 {
+    refused: leaf_check_before(I64{OS_LEAF_INJECT_PTRACE})
+    if (refused < I64{0}) { return refused }
     os_ptrace_i64(request, pid, addr.address, data_value.address)
 }
 
 priv host_sys_personality: fn(persona: I64) -> I64 {
+    refused: leaf_check_before(I64{OS_LEAF_INJECT_PERSONALITY})
+    if (refused < I64{0}) { return refused }
     os_personality_i64(persona)
 }
 
 priv host_sys_dup3: fn(oldfd: HostSysFd, newfd: HostSysFd, flags: I64) -> I64 {
+    refused: leaf_check_before(I64{OS_LEAF_INJECT_DUP3})
+    if (refused < I64{0}) { return refused }
     os_dup3_i64(oldfd.number, newfd.number, flags)
 }
 
 priv host_sys_close_range: fn(first: HostSysFd, last: HostSysFd, flags: I64) -> I64 {
+    refused: leaf_check_before(I64{OS_LEAF_INJECT_CLOSE_RANGE})
+    if (refused < I64{0}) { return refused }
     os_close_range_i64(first.number, last.number, flags)
 }
 
 priv host_sys_brk: fn(address: HostSysInput) -> I64 {
+    refused: leaf_check_before(I64{OS_LEAF_INJECT_BRK})
+    if (refused < I64{0}) { return refused }
     os_brk_i64(address.address)
 }
 
 priv host_sys_signalfd4: fn(fd: HostSysFd, mask: HostSysBytes, flags: I64) -> I64 {
+    refused: leaf_check_before(I64{OS_LEAF_INJECT_SIGNALFD4})
+    if (refused < I64{0}) { return refused }
     os_signalfd4_i64(fd.number, mask.address, mask.length, flags)
 }
 
 priv host_sys_landlock_create_ruleset: fn(attr: HostSysBytes, flags: I64) -> I64 {
+    refused: leaf_check_before(I64{OS_LEAF_INJECT_LANDLOCK_CREATE_RULESET})
+    if (refused < I64{0}) { return refused }
     os_landlock_create_ruleset_i64(attr.address, attr.length, flags)
 }
 
 priv host_sys_landlock_add_rule: fn(ruleset: HostSysFd, kind: I64, attr: HostSysInput, flags: I64) -> I64 {
+    refused: leaf_check_before(I64{OS_LEAF_INJECT_LANDLOCK_ADD_RULE})
+    if (refused < I64{0}) { return refused }
     os_landlock_add_rule_i64(ruleset.number, kind, attr.address, flags)
 }
 
 priv host_sys_landlock_restrict_self: fn(ruleset: HostSysFd, flags: I64) -> I64 {
+    refused: leaf_check_before(I64{OS_LEAF_INJECT_LANDLOCK_RESTRICT_SELF})
+    if (refused < I64{0}) { return refused }
     os_landlock_restrict_self_i64(ruleset.number, flags)
+}
+
+// The leaf a trapped call reissues, for fault injection; 0 names none. The
+// runtime calls neither itself: only the C code of a served comptime
+// program does.
+priv host_sys_trap_inject: fn(trap: HostSysTrap) -> I64 {
+    number: host_sys_trap_number(trap)
+    if (number == I64{OS_SYS_SYMLINKAT}) { return I64{OS_LEAF_INJECT_SYMLINKAT} }
+    if (number == I64{OS_SYS_FCHMODAT}) { return I64{OS_LEAF_INJECT_FCHMODAT} }
+    I64{0}
+}
+
+// Answers a trapped call with its injected errno. It is stored here, apart
+// from the reissue, where -4095 means the filter denied the call.
+priv host_sys_trap_refused: fn(trap: HostSysTrap) -> Bool {
+    inject_id: host_sys_trap_inject(trap)
+    if (inject_id <= I64{0}) { return false }
+    refused: leaf_check_before(inject_id)
+    if (refused >= I64{0}) { return false }
+    trap_store(wrapping(trap.context + I64{144}), refused)
+    true
 }

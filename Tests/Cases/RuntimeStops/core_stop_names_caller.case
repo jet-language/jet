@@ -2,14 +2,18 @@
 # (`<corelib>/...`) location, on -O0, -O1, -O2 and in a built binary. Covers
 # both a Core `.jet` function panic (`core.math.clamp_float`) and a runtime
 # Core conversion stop (`Int{Fraction}`). `caller` uses clamp_float's result,
-# so the call is not a tail call (a tail call leaves no frame).
+# so the call is not a tail call (a tail call leaves no frame). Inlining the
+# Core function changes neither the named function nor the backtrace in a
+# built binary; core_stop_names_an_inlined_caller.case holds `jet run` to it.
 fixture: Fixtures/CoreStopNamesCaller
 env: NO_COLOR=1
 step clamp_o0: jet run -O0 core_clamp.jet
 exit: 70
 stdout: empty
 stderr: ~ "Stop: Jet.Panic: `panic: min > max, or either was NaN`" # Core panic message
-stderr: ~ "--> core_clamp.jet:4" # caller file and line
+stderr: ~ "--> core_clamp.jet:4 in caller" # the function that called Core
+stderr: ~ "  run at core_clamp.jet:8" # its caller, in the backtrace
+stderr: !~ "caller at core_clamp.jet:4" # the stopping frame is not its own caller
 stderr: !~ "<corelib>/" # never a Core source path
 step clamp_o1: jet run -O1 core_clamp.jet
 exit: 70
@@ -30,6 +34,16 @@ exit: 70
 stdout: empty
 stderr: ~ "Stop: Jet.Panic: `panic: min > max, or either was NaN`" # Core panic message
 stderr: ~ "--> core_clamp.jet:4" # caller file and line
+stderr: !~ "<corelib>/" # never a Core source path
+step clamp_build_o1: jet build -O1 core_clamp.jet
+exit: 0
+step clamp_aot_o1: {work}/.jet/build/core_clamp
+exit: 70
+stdout: empty
+stderr: ~ "Stop: Jet.Panic: `panic: min > max, or either was NaN`" # Core panic message
+stderr: ~ "--> core_clamp.jet:4 in caller" # the function that called Core
+stderr: ~ "  run at core_clamp.jet:8" # its caller, in the backtrace
+stderr: !~ "caller at core_clamp.jet:4" # the stopping frame is not its own caller
 stderr: !~ "<corelib>/" # never a Core source path
 step fraction_o0: jet run -O0 fraction_int.jet
 exit: 70

@@ -399,12 +399,15 @@ priv set_item_order: fn<T>(a: T, b: T) -> Ordering {
 // before projecting either representation. Only these private primitives
 // cross the layout boundary. Case indices are dense declaration positions;
 // case_shifts is empty unless external bits use explicit discriminants.
+// The build replaces every call, so no body here runs. The two reads a
+// membership test makes answer zero instead of stopping: `has` takes its
+// effects from these bodies, and neither lowered read can stop.
 #Builtin.Role(.SetWordLayout) priv word_backed: fn<T>() -> Bool { false }
-#Builtin.Role(.SetReadWord) priv set_word: fn<T>(_set: Set<T>) -> U64 { panic("missing Set word layout") }
+#Builtin.Role(.SetReadWord) priv set_word: fn<T>(_set: Set<T>) -> U64 { U64{0} }
 #Builtin.Role(.SetWriteWord) priv set_with_word: fn<T>(_word: U64) -> Set<T> { panic("missing Set word layout") }
 #Builtin.Role(.SetCaseCount) priv enum_cardinality: fn<T>() -> Int { panic("missing enum layout") }
 #Builtin.Role(.SetCaseShifts) priv case_shifts: fn<T>() -> [Int] { panic("missing enum layout") }
-#Builtin.Role(.SetCaseIndex) priv case_index: fn<T>(_value: T) -> Int { panic("missing enum layout") }
+#Builtin.Role(.SetCaseIndex) priv case_index: fn<T>(_value: T) -> Int { 0 }
 #Builtin.Role(.SetCaseAt) priv case_at: fn<T>(_index: Int) -> T { panic("missing enum layout") }
 
 #Builtin.Role(.SetStorage) Set: struct<T> {
@@ -719,8 +722,12 @@ priv HashSetTable: struct<T> {
             }
             if mem.table_word_hash(w) == h {
                 pos: mem.table_word_pos(w)
-                if mem.__key_equal<T>(self.slots.with_at(pos)[0].value, value) {
-                    return mem.HashProbe{bucket: idx, entry: pos, insert_bucket: idx}
+                if self.slots.view_at(pos) == .Val(view) {
+                    loop held in view {
+                        if mem.__key_equal<T>(held.value, value) {
+                            return mem.HashProbe{bucket: idx, entry: pos, insert_bucket: idx}
+                        }
+                    }
                 }
             }
             idx = (idx + 1) & mask

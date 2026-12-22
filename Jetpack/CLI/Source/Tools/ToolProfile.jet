@@ -26,17 +26,17 @@ use {
     seal_record: "../../../Store/Source/Seal/SealRecord.jet"
 }
 
-TOOL_PROFILE_LOCK_SCOPE: "profile-user-tools"
+PROFILE_LOCK_SCOPE: "profile-user-tools"
 
-TOOL_PROFILE_COMPLETE_FILE: "complete"
+PROFILE_COMPLETE_FILE: "complete"
 
-TOOL_PROFILE_META_FILE: "meta.json"
+PROFILE_META_FILE: "meta.json"
 
 TOOL_MANIFEST_FILE: "manifest.json"
 
 TOOL_MANIFEST_PARTIAL: "manifest.json.partial"
 
-TOOL_PROFILE_FAILPOINT_ENV: env_names.ENV_JETPACK_INTERNAL_TEST_PROFILE_FAILPOINT
+PROFILE_FAILPOINT_ENV: env_names.ENV_JETPACK_INTERNAL_TEST_PROFILE_FAILPOINT
 
 TOOL_LEGACY_GENERATIONS_DIR: "legacy-generations"
 
@@ -58,7 +58,7 @@ cli_tool_manifest_path: fn() -[Env]> String {
 
 // The profile lock; released at scope exit.
 cli_tool_profile_lock: fn() -[FS, Env, Time]> project_lock.RuntimeLock IOError! {
-    project_lock.env_runtime_lock(bin_projection.cli_tools_state_dir(), TOOL_PROFILE_LOCK_SCOPE)!
+    project_lock.env_runtime_lock(bin_projection.cli_tools_state_dir(), PROFILE_LOCK_SCOPE)!
 }
 
 // Unix seconds now.
@@ -66,7 +66,7 @@ cli_now_secs: fn() -[Time]> Int { time.unix_seconds(time.now()) }
 
 // A test-only crash injection point named by the failpoint env var.
 cli_profile_failpoint: fn(phase: String) -[Env]> cli_error.CLIError! {
-    if sys.get(TOOL_PROFILE_FAILPOINT_ENV) == .Val(requested) {
+    if sys.get(PROFILE_FAILPOINT_ENV) == .Val(requested) {
         if requested == phase {
             return Err(cli_error.CLIError.Other("profile publication failpoint `{phase}`"))
         }
@@ -95,14 +95,14 @@ cli_write_tool_manifest: fn(manifest: tool_manifest.ToolManifest) -[FS, Env]> cl
 // reference and tier unless this install overrides its policy.
 cli_record_tool_manifest_locked: fn(tools: [bin_projection.InstalledUserTool], declared_sources: ref_spec.SourceTable, override_ref: String?, override_policy: ref_spec.ChannelPolicy) -[FS, Env]> cli_error.CLIError! {
     old: cli_read_tool_manifest()!
-    ^source_map: [String:tool_manifest.ToolManifestSource]{}
+    ^source_map: [String:tool_manifest.UserToolSource]{}
     loop source in old.sources { source_map[source.name] = source }
     loop source in tool_manifest.cli_tool_manifest_sources_from_table(declared_sources) {
         source_map[source.name] = source
     }
-    ^entries: [tool_manifest.ToolManifestEntry]{}
+    ^entries: [tool_manifest.UserToolEntry]{}
     loop tool in tools {
-        ^previous: tool_manifest.ToolManifestEntry?{None}
+        ^previous: tool_manifest.UserToolEntry?{None}
         loop entry in old.tools {
             if previous == None && entry.name == tool.name && (entry.resolved == tool.reference || entry.reference == tool.reference) {
                 previous = Val(entry)
@@ -117,10 +117,10 @@ cli_record_tool_manifest_locked: fn(tools: [bin_projection.InstalledUserTool], d
             reference = kept.reference.copy()
             tier = kept.tier
         }
-        entries.push(tool_manifest.ToolManifestEntry{name: tool.name.copy(), reference: reference, resolved: tool.reference.copy(), tier: tier, bins: tool.bins.copy(), members: tool.members.copy()})
+        entries.push(tool_manifest.UserToolEntry{name: tool.name.copy(), reference: reference, resolved: tool.reference.copy(), tier: tier, bins: tool.bins.copy(), members: tool.members.copy()})
     }
-    entries.sort_by(fn(left: tool_manifest.ToolManifestEntry, right: tool_manifest.ToolManifestEntry) { (left.name <=> right.name).then(left.resolved <=> right.resolved) })
-    ^sources: [tool_manifest.ToolManifestSource]{}
+    entries.sort_by(fn(left: tool_manifest.UserToolEntry, right: tool_manifest.UserToolEntry) { (left.name <=> right.name).then(left.resolved <=> right.resolved) })
+    ^sources: [tool_manifest.UserToolSource]{}
     ^names: source_map.keys().to_list()
     names.sort()
     loop name in names { sources.push(source_map[name].copy()) }
@@ -177,14 +177,14 @@ cli_tool_generation_record_witness: fn(metadata: String, generation: Int) -> Str
 
 // A complete generation whose completion marker matches its metadata.
 cli_read_tool_generation_record: fn(generation: Int) -[FS, Env]> ToolGenerationRecord cli_error.CLIError! {
-    path: files.join(cli_tool_generation_dir(generation), TOOL_PROFILE_META_FILE)
+    path: files.join(cli_tool_generation_dir(generation), PROFILE_META_FILE)
     if !files.is_file(path) {
         return Err(cli_error.CLIError.Other("tool generation {generation} has no metadata"))
     }
     text: bin_projection.cli_read_bounded(path)!
     tools: cli_parse_tool_generation_meta(text, generation)!
     witness: cli_tool_generation_record_witness(text, generation)!
-    marker: bin_projection.cli_read_bounded(files.join(cli_tool_generation_dir(generation), TOOL_PROFILE_COMPLETE_FILE))!
+    marker: bin_projection.cli_read_bounded(files.join(cli_tool_generation_dir(generation), PROFILE_COMPLETE_FILE))!
     if marker != "{witness}\n" {
         return Err(cli_error.CLIError.Other("tool generation {generation} witness mismatch"))
     }
@@ -284,7 +284,7 @@ cli_write_tool_generation_locked: fn(verification: seal_record.StoreVerification
     if cli_tool_write_generation_body(verification, generation, generation_dir, tools, live) == {
         .Ok(written) -> Ok(written)
         .Err(error) -> {
-            if !files.is_file(files.join(generation_dir, TOOL_PROFILE_COMPLETE_FILE)) {
+            if !files.is_file(files.join(generation_dir, PROFILE_COMPLETE_FILE)) {
                 files.remove_all(generation_dir).drop("an incomplete generation is best-effort removed")
             }
             Err(error)
@@ -296,10 +296,10 @@ cli_tool_write_generation_body: fn(verification: seal_record.StoreVerification, 
     ^generation_tools: tools
     bin_projection.cli_materialize_generation_bins(verification, generation_dir, ^generation_tools, live)!
     meta: cli_format_tool_generation_meta(generation, generation_tools)!
-    bin_projection.cli_write_synced(files.join(generation_dir, TOOL_PROFILE_META_FILE), meta.bytes())!
+    bin_projection.cli_write_synced(files.join(generation_dir, PROFILE_META_FILE), meta.bytes())!
     bin_projection.cli_validate_generation_bins(verification, generation, generation_tools)!
     witness: cli_tool_generation_record_witness(meta, generation)!
-    bin_projection.cli_write_synced(files.join(generation_dir, TOOL_PROFILE_COMPLETE_FILE), "{witness}\n".bytes())!
+    bin_projection.cli_write_synced(files.join(generation_dir, PROFILE_COMPLETE_FILE), "{witness}\n".bytes())!
     durable_sync.store_sync_store_directory(generation_dir) !! return Err(cli_error.CLIError.Store(err))
     durable_sync.store_sync_store_directory(bin_projection.cli_tool_generations_dir()) !! return Err(cli_error.CLIError.Store(err))
     pending: generation_metadata.ToolProfilePointer{generation: generation, witness: witness.copy()}.format()!
@@ -448,10 +448,10 @@ cli_recover_tool_profile_state: fn(verification: seal_record.StoreVerification) 
         }
         generations.sort()
         loop generation in generations {
-            complete: files.join(cli_tool_generation_dir(generation), TOOL_PROFILE_COMPLETE_FILE)
+            complete: files.join(cli_tool_generation_dir(generation), PROFILE_COMPLETE_FILE)
             if !files.is_file(complete) { skip }
             tools: cli_read_tool_generation_record(generation)!.tools
-            metadata: bin_projection.cli_read_bounded(files.join(cli_tool_generation_dir(generation), TOOL_PROFILE_META_FILE))!
+            metadata: bin_projection.cli_read_bounded(files.join(cli_tool_generation_dir(generation), PROFILE_META_FILE))!
             witness: cli_tool_generation_record_witness(metadata, generation)!
             if bin_projection.cli_read_bounded(complete)!.trim() != witness {
                 return Err(cli_error.CLIError.Other("tool generation witness mismatch"))
@@ -472,7 +472,7 @@ cli_recover_tool_profile_state: fn(verification: seal_record.StoreVerification) 
             if known.contains(requested) { selected = requested }
         }
         tools: cli_read_tool_generation_record(selected)!.tools
-        metadata: bin_projection.cli_read_bounded(files.join(cli_tool_generation_dir(selected), TOOL_PROFILE_META_FILE))!
+        metadata: bin_projection.cli_read_bounded(files.join(cli_tool_generation_dir(selected), PROFILE_META_FILE))!
         cli_publish_tool_generation(selected, cli_tool_generation_record_witness(metadata, selected)!, tools)!
     } else { bin_projection.cli_remove_pending_pointer()! }
 }
@@ -498,10 +498,10 @@ cli_migrate_legacy_tool_generations_locked: fn(verification: seal_record.StoreVe
         }
         generation: generation_metadata.cli_parse_u64(entry.name) ?? return Err(cli_error.CLIError.Other("invalid tool generation name"))
         if generation == 0 { return Err(cli_error.CLIError.Other("invalid tool generation name")) }
-        if !files.is_file(files.join(entry.path, TOOL_PROFILE_COMPLETE_FILE)) || !files.is_file(files.join(entry.path, TOOL_PROFILE_META_FILE)) {
+        if !files.is_file(files.join(entry.path, PROFILE_COMPLETE_FILE)) || !files.is_file(files.join(entry.path, PROFILE_META_FILE)) {
             skip
         }
-        metadata: bin_projection.cli_read_bounded(files.join(entry.path, TOOL_PROFILE_META_FILE))!
+        metadata: bin_projection.cli_read_bounded(files.join(entry.path, PROFILE_META_FILE))!
         root: json_tree.pkg_json_object(generation_metadata.cli_json_parse(metadata)!) ?? return Err(cli_error.CLIError.Other("tool metadata root is not an object"))
         if !root.has_key("schema") {
             legacy.push(LegacyToolGeneration{generation: generation, path: entry.path.copy(), metadata: metadata})
@@ -513,7 +513,7 @@ cli_migrate_legacy_tool_generations_locked: fn(verification: seal_record.StoreVe
         ^digests: [String]{}
         loop tool in tools { digests.push(tool.output_hash.copy()) }
         witness: generation_metadata.cli_profile_generation_witness(old.metadata, digests)
-        marker: bin_projection.cli_read_bounded(files.join(old.path, TOOL_PROFILE_COMPLETE_FILE))!
+        marker: bin_projection.cli_read_bounded(files.join(old.path, PROFILE_COMPLETE_FILE))!
         if marker != "complete\n" && marker != "{witness}\n" {
             return Err(cli_error.CLIError.Other("legacy tool generation {old.generation} witness mismatch; remove only after auditing `{old.path}`"))
         }

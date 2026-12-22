@@ -1,12 +1,61 @@
-# Claim: when a required Linux 5.14 floor syscall (open, OS_LEAF_INJECT_OPEN=3) returns ENOSYS (38), the runtime stops with registered runtime fault R0814 naming the Linux 5.14 floor.
+# Claim: when a required Linux 5.14 floor system call answers ENOSYS, a real
+# program ends right there with R0814 and exit 70, on O0, O1 and O2: what it
+# printed before the call is kept and nothing after the call runs. Unfaulted,
+# or refused with any other errno, the same call never stops the program.
 requires: os-name:linux
 env: NO_COLOR=1
 env: JETPACK_ROOT={work}/jetpack
-write: main.jet = "use files: core.files\n\nrun: fn() {\n    _: files.read(\"/etc/hostname\")\n}\n"
+copy: {root}/Compiler/JetBackend/Source/OS/LinuxX64Syscalls.jet leaves
+capture: open = text file.after_first("\nOS_LEAF_INJECT_OPEN: ").line(0) leaves
+write: main.jet = "use files: core.files\n\nrun: fn() {\n    print(\"before\")\n    _: files.read(\"/etc/hostname\")\n    print(\"after\")\n}\n"
 step: jet build -O0 main.jet
 exit: 0
-step run_floor_missing: built
-env: JET_LEAF_FAULT=3:38:1
-exit: 1
-stderr: ~ "LinuxKernelFloorMissing" # the stop is the registered kernel-floor fault, not a file error
+step unfaulted_o0: built
+exit: 0
+stdout: = "before\nafter\n"
+stderr: empty
+step refused_o0: built
+env: JET_LEAF_FAULT={cap:open}:13:1
+exit: 0
+stdout: = "before\nafter\n"
+stderr: empty
+step missing_o0: built
+env: JET_LEAF_FAULT={cap:open}:38:1
+exit: 70
+stdout: = "before\n"
+stderr: ~ "Stop: Jet.LinuxKernelFloorMissing:" # the stop is the registered kernel-floor fault, not a file error
+stderr: ~ "Linux 5.14" # the report names the oldest supported kernel
+step: jet build -O1 main.jet
+exit: 0
+step unfaulted_o1: built
+exit: 0
+stdout: = "before\nafter\n"
+stderr: empty
+step refused_o1: built
+env: JET_LEAF_FAULT={cap:open}:13:1
+exit: 0
+stdout: = "before\nafter\n"
+stderr: empty
+step missing_o1: built
+env: JET_LEAF_FAULT={cap:open}:38:1
+exit: 70
+stdout: = "before\n"
+stderr: ~ "Stop: Jet.LinuxKernelFloorMissing:" # the stop is the registered kernel-floor fault, not a file error
+stderr: ~ "Linux 5.14" # the report names the oldest supported kernel
+step: jet build -O2 main.jet
+exit: 0
+step unfaulted_o2: built
+exit: 0
+stdout: = "before\nafter\n"
+stderr: empty
+step refused_o2: built
+env: JET_LEAF_FAULT={cap:open}:13:1
+exit: 0
+stdout: = "before\nafter\n"
+stderr: empty
+step missing_o2: built
+env: JET_LEAF_FAULT={cap:open}:38:1
+exit: 70
+stdout: = "before\n"
+stderr: ~ "Stop: Jet.LinuxKernelFloorMissing:" # the stop is the registered kernel-floor fault, not a file error
 stderr: ~ "Linux 5.14" # the report names the oldest supported kernel

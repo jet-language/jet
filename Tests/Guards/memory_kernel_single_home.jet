@@ -16,6 +16,29 @@ MKSH_ROOTS: [String]{"Compiler", "Core", "Jetpack"}
 
 MKSH_SKIPPED: [String]{"Tests", ".jet", "target", "node_modules"}
 
+// Every kernel entry of a shipped package. Raw memory may stand in these
+// alone, so the list only shrinks: a file cannot join the kernel by naming
+// itself in its own `package.jet`.
+MKSH_KERNEL_FILES: [String]{
+    "Compiler/JetBackend/Source/Image/Loader.jet",
+    "Compiler/JetBackend/Source/Image/SessionHost.jet",
+    "Compiler/JetBackend/Source/OS/Linux.jet",
+    "Compiler/JetBackend/Source/OS/LinuxX64Syscalls.jet",
+    "Compiler/JetCLI/Source/CLI/SessionSocket.jet",
+    "Compiler/JetCLI/Source/CLI/SessionWire.jet",
+    "Compiler/JetRuntime/Source/Alloc.jet",
+    "Compiler/JetRuntime/Source/CompilerMapped.jet",
+    "Compiler/JetRuntime/Source/Fault.jet",
+    "Compiler/JetRuntime/Source/Fiber.jet",
+    "Compiler/JetRuntime/Source/RawWords.jet",
+    "Compiler/JetRuntime/Source/Secret.jet",
+    "Compiler/JetRuntime/Source/StackSegment.jet",
+    "Compiler/JetRuntime/Source/Sync.jet",
+    "Compiler/JetRuntime/Source/Thread.jet",
+    "Core/Mem",
+    "Jetpack/Provider/Batteries/embedded/embedded.jet",
+}
+
 MkshPrimitive: struct {
     name: String,
     action: String,
@@ -204,20 +227,21 @@ mksh_seam_findings: fn(source: String) -> [String] {
     repo_root.guards_enter_root()
     ^sources: [String]{}
     loop root in MKSH_ROOTS { mksh_walk(root, ^sources) }
-    ^manifests: 0
+    ^entries: [String]{}
     ^findings: [String]{}
     loop path in sources {
         if !path.ends_with("/package.jet") { skip }
         manifest: mksh_files.read(path) !! panic("read {path}: {err}")
         folder: path.slice(0, path.len() - "package.jet".len())
         loop entry in mksh_kernel_entries(manifest) {
-            manifests += 1
+            entries.push("{folder}{entry}")
             if !mksh_files.exists("{folder}{entry}") {
                 findings.push("{path}: policy.memory names `{entry}`, which does not exist")
             }
         }
     }
-    assert(manifests >= 3, "found only {manifests} kernel entries in shipped manifests")
+    entries.sort()
+    assert_eq(entries.join("\n"), MKSH_KERNEL_FILES.join("\n"))
     assert_eq(findings.join("\n"), "")
     safety: mksh_files.read("Docs/Spec/safety.md") !! panic("read Docs/Spec/safety.md: {err}")
     assert(safety.contains("<!-- memory-kernel:outside 0 -->"), "the unsafe ratchet must record zero raw memory regions outside a kernel")

@@ -274,6 +274,24 @@ edge_contract_counted: fn(name: String, leaf: String) -> Bool {
     actual.join("\n") == expected.join("\n")
 }
 
+// A runtime-only leaf: the injected errno goes back to its caller before
+// the kernel entry, with no ledger event and no floor stop between.
+edge_contract_refusable: fn(name: String, leaf: String) -> Bool {
+    header: leaf.partition("\n").head
+    key: if name == "clone_entry" { "CLONE" } else { name.to_ascii_upper() }
+    target: if name == {
+        "munmap" -> "unmap_untracked"
+        "mremap" -> "remap_untracked"
+        else -> name.copy()
+    }
+    expected: [String]{
+        "    refused: leaf_check_before(I64{{OS_LEAF_INJECT_{key}}})",
+        "    if (refused < I64{{0}}) {{ return refused }}",
+        "    os_{target}_i64({edge_contract_words(name, header).join(", ")})",
+    }
+    leaf.partition("\n").tail == expected.join("\n")
+}
+
 #Test("runtime_leaf_contracts_complete: reject argument and publication drift") {
     repo_root.guards_enter_root()
     host: edge_contract_files.read("Compiler/JetRuntime/Source/HostSyscalls.jet") !! panic("host calls")
@@ -301,6 +319,12 @@ edge_contract_counted: fn(name: String, leaf: String) -> Bool {
     assert(!edge_contract_counted("read", read_leaf.replace("os_read_i64(fd, buffer, count)", "os_read_i64(fd, count, buffer)")))
     assert(!edge_contract_counted("read", read_leaf.replace("I64{{0}}, result)", "I64{{0}}, fd)")))
     assert(!edge_contract_counted("read", read_leaf.replace("row: host_sys_count", "return I64{{0}}\n    row: host_sys_count")))
+
+    refusable: host.partition("\npriv host_sys_munmap:").tail.partition("\n}}").head
+    assert(edge_contract_refusable("munmap", refusable))
+    assert(!edge_contract_refusable("munmap", refusable.replace("INJECT_MUNMAP", "INJECT_MMAP")))
+    assert(!edge_contract_refusable("munmap", refusable.replace("return refused", "return leaf_check_floor(refused, refused)")))
+    assert(!edge_contract_refusable("munmap", refusable.replace("pages.address, pages.size", "pages.size, pages.address")))
 
     startup: edge_contract_files.read("Compiler/JetRuntime/Source/HostStartup.jet") !! panic("host startup")
     assert(edge_contract_publication(startup))
@@ -359,7 +383,19 @@ edge_contract_counted: fn(name: String, leaf: String) -> Bool {
         assert(edge_contract_counted(name, block.partition(":").tail.partition("\n}}").head), name)
         counted += 1
     }
-    assert(counted == 147, "review counted leaf coverage: {counted}")
+    assert(counted == 145, "review counted leaf coverage: {counted}")
+
+    // The stack-based writev and the seccomp reissue inject on their own.
+    ^refusable: 0
+    loop block in host.split("\npriv host_sys_") {
+        name: block.partition(":").head
+        if name.starts_with("call_") || name.starts_with("ioctl_") { skip }
+        leaf: block.partition(":").tail.partition("\n}}").head
+        if !leaf.contains("\n    os_") || name.starts_with("signal_") || name == "writev" { skip }
+        assert(edge_contract_refusable(name, leaf), name)
+        refusable += 1
+    }
+    assert(refusable == 20, "review runtime-only leaf coverage: {refusable}")
 
     ^internal: [String:Bool]{"os_syscall_i64": true, "os_syscall_forwarded_i64": true, "os_seccomp_reissue_i64": true, "os_clone_entry_i64": true, "host_sys_ioctl": true}
     ^adapters: 0

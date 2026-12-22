@@ -2,6 +2,8 @@ use foundation: jet_foundation.common
 use {
     declarations_mod: jet_foundation.declarations_mod
     frame: jet_foundation.frame
+    items_mod: jet_foundation.items
+    layout_mod: jet_foundation.layout
     names: jet_foundation.names
 }
 
@@ -116,4 +118,35 @@ test_value: fn(table: foundation.Interner, delta: ^[foundation.InternerDelta], t
     assert_eq(test_value(table, ^delta, types, foundation.Type.List{element: foundation.Type.String}), Val(96))
     assert_eq(test_value(table, ^delta, types, foundation.Type.Named{name: "Point"}), Val(128))
     assert(test_value(table, ^delta, types, foundation.Type.Named{name: "T"}) == None, "a type parameter has no known size")
+}
+
+priv test_enum: fn(table: ^foundation.Interner, name: String, payload: ^^foundation.VariantPayload) -> foundation.EnumDef {
+    span: foundation.Span{start: 0, end: 0}
+    ^definition: items_mod.ast_enum(names.name_intern(^table.names, name), span, span)
+    definition.variants.push(foundation.Variant{name: names.name_intern(^table.names, "Only"), name_span: span, payload: payload.move(), discriminant: None, discriminant_expr: None, serde_markers: [foundation.Marker]{}})
+    definition
+}
+
+// An Option of a payload-free enum is a word holding the case index; an Option
+// of an enum that holds text is a box. Only the second gives an enum around it
+// something to drop.
+#Test("an enum around an optional payload-free enum has nothing to drop") {
+    span: foundation.Span{start: 0, end: 0}
+    ^table: foundation.interner()
+    ^delta: [foundation.InternerDelta]{}
+    mode: test_enum(^table, "Mode", foundation.VariantPayload.Unit)
+    label: test_enum(^table, "Label", foundation.VariantPayload.Single{ty: foundation.Type.String, span: span})
+    plain: test_enum(^table, "Plain", foundation.VariantPayload.Single{ty: foundation.Type.Option{inner: foundation.Type.Named{name: "Mode"}}, span: span})
+    owner: test_enum(^table, "Owner", foundation.VariantPayload.Single{ty: foundation.Type.Option{inner: foundation.Type.Named{name: "Label"}}, span: span})
+    target: layout_mod.jet_target_layout_from_triple("x86_64-unknown-linux-gnu", "0.0.1")
+    engine: layout_mod.jet_target_layout_engine(table.names, [foundation.Item]{foundation.Item.Enum{value: mode}, foundation.Item.Enum{value: label}}, target)
+    plain_facts: layout_mod.jet_target_layout_enum_facts_in_module(table, ^delta, engine, plain, "")
+    owner_facts: layout_mod.jet_target_layout_enum_facts_in_module(table, ^delta, engine, owner, "")
+    assert(plain_facts.enum_inline && owner_facts.enum_inline)
+    plain_bytes: plain_facts.bytes ?? panic("the plain enum has no bytes")
+    owner_bytes: owner_facts.bytes ?? panic("the owning enum has no bytes")
+    assert_eq(plain_bytes.size, 16)
+    assert_eq(owner_bytes.size, 16)
+    assert(!plain_bytes.needs_drop)
+    assert(owner_bytes.needs_drop)
 }

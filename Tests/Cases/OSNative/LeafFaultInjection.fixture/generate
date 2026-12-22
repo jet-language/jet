@@ -25,7 +25,8 @@ run: fn() {
     ^calls: [String]{}
     ^body: [String]{}
     ^seen: [String]{}
-    helpers: [String]{"host_sys_count", "host_sys_count_began", "host_sys_call_write", "host_sys_call_openat", "host_sys_call_fcntl", "host_sys_landlock_create_ruleset"}
+    ^refusable: 0
+    helpers: [String]{"host_sys_count", "host_sys_count_began", "host_sys_call_write", "host_sys_call_openat", "host_sys_call_fcntl", "host_sys_landlock_create_ruleset", "host_sys_msync", "host_sys_mlock"}
     loop line in source.lines() {
         if line.trim().starts_with("//") { skip }
         if line.starts_with("priv HostSys") || line.starts_with("priv HOST_SYS_") { out.push(line.copy()) }
@@ -36,8 +37,28 @@ run: fn() {
         header: body[0].remove_prefix("priv ")
         symbol: header.partition(":").head
         block: body.join("\n")
-        if helpers.contains(symbol) { out.push(block.copy()) skip }
-        if !block.contains("    row: host_sys_count(") { skip }
+        if helpers.contains(symbol) { out.push(block.copy()) }
+        if block.contains("\n    refused: leaf_check_before(I64{{OS_LEAF_INJECT_") {
+            // A runtime-only leaf: the caller gets the errno, whichever it is.
+            runtime_key: if symbol == "host_sys_clone_entry" { "CLONE" } else { symbol.remove_prefix("host_sys_").to_upper() }
+            assert(!seen.contains(runtime_key) && body.len() == 5 && body[1].contains("OS_LEAF_INJECT_{runtime_key}}}") && body[3].starts_with("    os_"))
+            seen.push(runtime_key.copy())
+            refusable += 1
+            out.push(header.replace("{symbol}: fn(", "guarded_{symbol}: fn("))
+            out.push(body[1].copy())
+            out.push(body[2].copy())
+            out.push("    unexpected_kernel_entry()")
+            out.push("}}")
+            ^given: [String]{}
+            loop param in header.partition("fn(").tail.partition(")").head.split(", ") {
+                given.push(argument(param.partition(": ").tail))
+            }
+            calls.push("    jet_rt_leaf_fault_arm(I64{{OS_LEAF_INJECT_{runtime_key}}}, errno, I64{{1}}, I64{{0}})")
+            calls.push("    leaf_fault_require(guarded_{symbol}({given.join(", ")}) == I64{{0}} - errno)")
+            calls.push("    verify_refused()")
+            skip
+        }
+        if helpers.contains(symbol) || (!block.contains("    row: host_sys_count(") && symbol != "host_sys_writev") { skip }
         key: symbol.remove_prefix("host_sys_").to_upper()
         assert(!seen.contains(key) && block.contains("leaf_check_before(I64{{OS_LEAF_INJECT_{key}}})"))
         seen.push(key.copy())
@@ -66,12 +87,25 @@ run: fn() {
         calls.push("    leaf_fault_require(guarded_{symbol}({args.join(", ")}) == I64{{0}} - errno)")
         calls.push("    verify_dispatch(id_{symbol}, errno)")
     }
-    assert(seen.len() == 147)
+    // The counted wrappers, the stack-based writev and the runtime-only ones.
+    assert(seen.len() == 166 && refusable == 20)
     out.push("counted_faults: fn(errno: I64) {{")
     loop call in calls { out.push(call) }
     out.push("}}")
     host_io: files.read("host_io") !! panic("read Host")
     fault: files.read("fault") !! panic("read Fault")
+    // What the contract table declares, one row a line, in id order.
+    leaves: files.read("leaves") !! panic("read leaf contracts")
+    ^rows: 0
+    out.push("floor_expected: fn(id: I64) -> Bool {{")
+    loop row in leaves.partition("LINUX_X64_LEAVES: [LinuxLeafRow]{{\n").tail.partition("\n}}").head.lines() {
+        name: row.partition("{{name: \"").tail.partition("\"").head
+        assert(name != "" && row.contains(", missing: ."))
+        rows += 1
+        if row.contains(", missing: .Floor, ") { out.push("    if (id == I64{{OS_LEAF_INJECT_{name.to_upper()}}}) {{ return true }}") }
+    }
+    out.push("    false\n}}")
+    out.push("floor_rows: fn() -> I64 {{ I64{{{rows}}} }}")
     out.push("HOST_WRITE_ZERO:{host_io.partition("HOST_WRITE_ZERO:").tail.partition("\n}}").head}\n}}")
     out.push("trace_open_image:{fault.partition("trace_open_image:").tail.partition("\n}}").head}\n}}")
     files.write("guarded", out.join("\n")) !! panic("write guarded probes")

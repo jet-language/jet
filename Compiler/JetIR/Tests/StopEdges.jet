@@ -7,6 +7,7 @@ use {
     checked_mod: jet_foundation.checked_mod
     foundation: jet_foundation.common
     threads: jet_foundation.threads
+    verify_own: jet_ir.verify_own
 }
 
 priv stop_edge_call: fn(m: shared3.Module, f: shared3.Function, symbol: String) -> Int {
@@ -175,4 +176,44 @@ priv stop_edge_drops: fn(f: shared3.Function, call: Int) -> Int {
         assert(branched)
         assert_eq(drops, 1)
     }
+}
+
+// More locals than the stop's registers hold go through a frame area. The
+// report reads them there, and the frame still ends each at the stop's poll.
+#Test("a bounds report lends the locals it shows") {
+    ^m: shared3.module_new()
+    m.stop_points = true
+    p: shared3.program_standalone()
+    ^b: shared3.builder_new(shared3.function_new(^m, "at", "test:stop.at", "", "stop.jet", 1))
+    span: foundation.Span{start: 0, end: 0}
+    seed: shared3.param_slot(^m, p, ^b, foundation.TYPE_ID_INT, false, false, "seed") ?? panic("missing Int row")
+    row: b.f.slot_type[seed]
+    ^owned: [Int]{}
+    loop name in [String]{"first", "second", "third"} {
+        value: shared3.runtime3(^m, ^b, "jet_rt_int_clone", [Int]{seed}, row)
+        b.fresh[value] = false
+        b.bindings.push(shared3.Binding{name: "{name}", slot: value, owned: true})
+        owned.push(value)
+    }
+    length: shared3.word_const(^m, ^b, 0)
+    index: shared3.word_const(^m, ^b, 0)
+    shared3.list_bounds_stop(^m, p, ^b, length, index, span)
+    assert_eq(b.error, "")
+    assert_eq(stop_edge_drops(b.f, stop_edge_call(m, b.f, "jet_rt_list_bounds_stop")), owned.len())
+    ^stored: 0
+    loop at in 0..<b.f.op.len() {
+        if b.f.op[at] != .Store || !owned.contains(b.f.c[at]) { skip }
+        assert(b.f.borrow_copies.contains(at))
+        stored += 1
+    }
+    assert_eq(stored, owned.len())
+    id: m.functions.len()
+    m.functions.push(b.f.move())
+    clean: shared3.module4(^m, "ir.build", threads.compiler_threads_single())
+    assert_eq(clean.len(), 0)
+    // A store that hands its value over makes each of those ends a second one.
+    m.functions[id].borrow_copies.clear()
+    broken: shared3.module4(^m, "ir.build", threads.compiler_threads_single())
+    assert_eq(broken.len(), owned.len())
+    loop finding in broken { assert_eq(finding.rule, verify_own.DOUBLE_DROP) }
 }

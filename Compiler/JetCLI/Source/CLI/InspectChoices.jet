@@ -115,35 +115,6 @@ live_read_choice_text: fn(condition: String) -> String {
     "filter reads by SQL `{condition}`: a table reads only the rows it holds for, and a live query over it re-runs only for a write that changes one"
 }
 
-// The live read choices of the program's own `functions`, at the function's
-// line: each filter, with the SQL condition its table reads by, or why it
-// reads the whole table. A filter is a call of the Core function that fills
-// the `QueryFilter` role or a `Query.__filter_sql_<n>` lowering target,
-// whose SQL condition literal is its condition argument.
-live_read_choices: fn(functions: [foundation.FnBody], decls: types.DeclTable, symbols: types.SymbolTable, out: ^[shared5.Choice]) {
-    ^filters: [String]{}
-    loop function in functions {
-        if names.module_is_core(function.module_identity) && function.role == "QueryFilter" {
-            filters.push("{function.key}")
-        }
-    }
-    loop function in functions {
-        if function.synthetic || names.module_is_core(function.module_identity) { skip }
-        loop node in function.tree.nodes {
-            ^condition_node: -1
-            if node.kind == .Wide(slot) && function.tree.wide_nodes[slot] == .Call(callee, _, args) && args.len() >= 3 && filters.contains(types.decl_table_key(decls, symbols, callee)) {
-                condition_node = args[1].value
-            } else if node.kind == .Wide(slot) && function.tree.wide_nodes[slot] == .MethodCall(_, method, _, args) && method.name.starts_with("__filter_sql_") && args.len() >= 2 {
-                condition_node = args[0].value
-            }
-            if condition_node < 0 { skip }
-            condition: str_literal(function, condition_node)
-            choice: shared5.function_choice("live reads", function, live_read_choice_text(condition))
-            if !choice_seen(out, choice) { out.push(choice) }
-        }
-    }
-}
-
 str_literal: fn(function: foundation.FnBody, node_id: Int) -> String {
     ^text: ""
     if foundation.node2(function.tree, node_id).kind == .StrLit(parts) {
@@ -378,9 +349,12 @@ context_choices: fn(functions: [foundation.FnBody], out: ^[Choice]) {
     }
 }
 
-// The live read choices of `functions` visible without a full declaration
-// table: each lowered `Query.__filter_sql_<n>` method call, shared with LSP
-// hovers (LSP.jet jet_cli_lsp_choices).
+// The live read choices of the program's own `functions`, at the function's
+// line: each filter, with the SQL condition its table reads by, or why it
+// reads the whole table. Every `Query.filter` lowers to a
+// `Query.__filter_sql_<n>` method call whose first argument is the SQL
+// condition literal (a generated node, so its id is negative). Shared with
+// LSP hovers (LSP.jet).
 module_live_read_choices: fn(functions: [foundation.FnBody], out: ^[Choice]) {
     loop function in functions {
         if function.synthetic || names.module_is_core(function.module_identity) { skip }
@@ -462,7 +436,7 @@ host7: fn(job: Job, source: String) -> verbs.VerbOutput Err! {
             exposure_choices(inputs.functions, ^choices)
             rights_choices(inputs.functions, ^choices)
             context_choices(inputs.functions, ^choices)
-            live_read_choices(inputs.functions, inputs.decls, inputs.symbols, ^choices)
+            module_live_read_choices(inputs.functions, ^choices)
             policy_choices(inputs.functions, inputs.decls, inputs.symbols, ^choices)
             // Source sites use the entry-root-relative display path. Layout
             // and linkage below are whole-program choices without a site.

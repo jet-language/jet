@@ -824,8 +824,32 @@ core_record_leaf: fn(owner: String) -> String {
     "{parts[parts.len() - 1]}"
 }
 
+// The `owner.field` keys of CORE_RECORD_FIELD_ROWS, frozen at build time for
+// halving search (ir_key_row): a settled round asks for millions of fields.
+CORE_RECORD_FIELD_KEY_ROWS: #run common.ir_key_index(core_record_field_names(common.CORE_RECORD_FIELD_ROWS))
+
+CORE_RECORD_FIELD_KEYS: #run common.ir_key_index_keys(core_record_field_names(common.CORE_RECORD_FIELD_ROWS), CORE_RECORD_FIELD_KEY_ROWS)
+
+core_record_field_names: fn(rows: [common.CoreRecordFieldRow]) -> [String] {
+    [loop row in rows { "{row.owner}.{row.field}" }]
+}
+
 core_record_field: fn(owner: String, field: String) -> common.Type? {
-    core_record_field_in(common.CORE_RECORD_FIELD_ROWS, core_record_leaf(owner), field)
+    row: core_record_field_row(core_record_leaf(owner), field) ?? return None
+    Val(common.CORE_RECORD_FIELD_ROWS[row].ty.copy())
+}
+
+// The first CORE_RECORD_FIELD_ROWS row of the record leaf `leaf`'s `field`.
+core_record_field_row: fn(leaf: String, field: String) -> Int? {
+    common.ir_key_row(CORE_RECORD_FIELD_KEYS, CORE_RECORD_FIELD_KEY_ROWS, "{leaf}.{field}")
+}
+
+#Test("the record field index answers what a scan of its rows does") {
+    loop row in common.CORE_RECORD_FIELD_ROWS {
+        assert_eq(core_record_field(row.owner, row.field), core_record_field_in(common.CORE_RECORD_FIELD_ROWS, row.owner, row.field))
+        assert(core_record_field(row.owner, "{row.field}?") == None)
+    }
+    assert(core_record_field("<corelib>/core.process.ProcessReceipt", "code") == .Val(.Int))
 }
 
 // Whether `owner.field` is private storage only Core source may touch.

@@ -390,42 +390,55 @@ test_message: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ou
 // context `ctx`. A case whose values fail one of the property's `#Requires`
 // clauses is rejected (ir_test_property_reject) before anything else. The
 // rendered inputs (`name = value, …`) go to the context first, so a failing
-// case reports them. The result is owned by the caller, -1 for Unit.
+// case reports them. Every value is held from its draw until the call takes or
+// ends it, so a stop out of any step between ends it too. The clauses and the
+// render only borrow the values. The result is owned by the caller, -1 for
+// Unit.
 test_property_call: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, body: Int, ctx: Int, span: foundation.Span) -> Int {
     key: shared3.name2(m, m.functions[body].key)
     row: shared3.function_row2(p, key) ?? return shared3.fail_slot(^b, span, "a property test outside the checked program")
     params: p.functions[row].params
+    mark: b.statement_guards.len()
     ^values: [Int]{}
+    ^owned: [Bool]{}
     loop param in params {
         value: test_generate(^m, p, ^b, ctx, param.ty, span)
         if shared3.failed2(b) { return -1 }
+        _: shared3.guard_operand(^m, p, ^b, value, span)
         values.push(value)
+        owned.push(b.fresh[value])
+        b.fresh[value] = false
     }
-    test_property_reject(^m, p, ^b, row, ctx, values)
+    test_property_reject(^m, p, ^b, row, ctx, values, mark)
     if shared3.failed2(b) { return -1 }
     pointer_row: shared3.pointer_row2(^m)
     builder: shared3.runtime3(^m, ^b, "jet_rt_string_builder_new", [Int]{}, pointer_row)
     b.fresh[builder] = false
+    // The context takes the builder, itself the finished text handle, before
+    // the render fills it: a stop out of a value's Debug leaves it owned.
+    _: shared3.runtime3(^m, ^b, "jet_rt_test_property_inputs", [Int]{ctx, builder}, -1)
     loop (index, param) in params {
         if index > 0 { shared3.push_static(p, ^m, ^b, builder, ", ") }
         shared3.push_static(p, ^m, ^b, builder, "{param.name} = ")
         shared3.render_push(^m, p, ^b, builder, values[index], shared3.Render.Debug, true, span)
         if shared3.failed2(b) { return -1 }
     }
-    // The context takes the rendered inputs as an owned handle word: the
-    // builder is the finished handle.
-    _: shared3.runtime3(^m, ^b, "jet_rt_test_property_inputs", [Int]{ctx, builder}, -1)
+    // The call ends each value it reads and takes each it moves, before its
+    // poll: from here a guard holds its value only while it is still fresh.
+    loop (index, value) in values { b.fresh[value] = owned[index] }
+    loop at in mark..<b.statement_guards.len() { b.statement_guards[at].while_fresh = true }
     result: shared3.call_row_values(^m, p, ^b, row, values, span)
+    shared3.ir_unguard_releases(^b, mark)
     if result >= 0 { b.fresh[result] = false }
     result
 }
 
 // The property `row`'s `#Requires` clauses over its generated parameter `values`
-// (borrowed): when one fails, the case is rejected
-// (jet_rt_test_property_reject) and test.invoke returns without calling the
-// body. The clauses read the property's own tree, so they build with its row
-// and its parameters bound to the values.
-test_property_reject: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: Int, ctx: Int, values: [Int]) {
+// (borrowed, held by the statement guards from `mark`): when one fails, the
+// case is rejected (jet_rt_test_property_reject) and test.invoke ends the
+// values and returns without calling the body. The clauses read the property's
+// own tree, so they build with its row and its parameters bound to the values.
+test_property_reject: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: Int, ctx: Int, values: [Int], mark: Int) {
     pre: p.functions[row].pre
     if pre.len() == 0 {
         return
@@ -433,27 +446,27 @@ test_property_reject: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Bui
     outer_row: b.row
     outer_bounds: b.bounds
     shared3.builder_from(^b, Val(row))
-    mark: b.bindings.len()
+    bound: b.bindings.len()
     loop (index, param) in p.functions[row].params {
         symbol: if param.local.symbol_id == .Val(id) { id } else { foundation.symbol_none() }
         b.bindings.push(shared3.Binding{name: param.local.name.copy(), slot: values[index], owned: false, symbol: symbol})
     }
     bool_row: shared3.type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
     loop clause in pre {
+        held: b.statement_guards.len()
         condition: shared3.expr2(^m, p, ^b, clause.condition)
         if shared3.failed2(b) || condition < 0 { break }
         rejected: shared3.temp2(m, ^b, bool_row)
         shared3.emit2(^b.f, shared3.Op2.Not, rejected, condition, -1, -1, b.line)
+        shared3.release_statement_guards(m, ^b, held)
         shared3.open_if(^b.f, rejected, b.line)
         _: shared3.runtime3(^m, ^b, "jet_rt_test_property_reject", [Int]{ctx}, -1)
-        loop value in values {
-            if b.fresh[value] { test_drop(m, ^b, value) }
-        }
+        shared3.exit_statement_guards(^b, mark)
         passed: shared3.word_const(^m, ^b, 0)
         shared3.emit2(^b.f, shared3.Op2.Return, -1, passed, -1, -1, b.line)
         shared3.end2(^b.f, b.line)
     }
-    shared3.truncate_bindings(^b, mark)
+    shared3.truncate_bindings(^b, bound)
     b.row = outer_row.copy()
     b.bounds = outer_bounds
 }
@@ -461,7 +474,8 @@ test_property_reject: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Bui
 // A value of the property parameter type `ty` drawn from the context `ctx`
 // (JetRuntime TestProperty.jet): fresh where its type owns storage. An
 // integer stays within ±2^62; a struct is its stored fields, each drawn in
-// turn.
+// turn and held until the last is drawn, since no owner holds a partial
+// struct.
 test_generate: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ctx: Int, ty: foundation.TypeID, span: foundation.Span) -> Int {
     row: shared3.value_type2(^m, p, ty) ?? return shared3.type_fail(m, p, ^b, span, ty)
     word_row: shared3.word_row2(^m)
@@ -532,8 +546,9 @@ test_generate: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, c
         definition: shared3.type_def(p, nominal) ?? return shared3.fail_slot(^b, span, "a property input of {shared3.type_name2(m, p, ty)}")
         if p.types[definition].kind == .Struct(fields, _) && m.types[row].kind == .Aggregate {
             args: shared3.type_args2(m, p, untagged)
-            storage: shared3.fresh_temp(m, ^b, row)
-            shared3.emit2(^b.f, shared3.Op2.StackAddress, storage, m.types[row].size, 8, -1, b.line)
+            ^members: [shared3.Member]{}
+            ^drawn: [Int]{}
+            ^guards: [Int]{}
             loop field in fields {
                 if field.computed { skip }
                 member: shared3.member_of_row(^m, p, row, field.name) ?? return shared3.fail_slot(^b, span, "a property input of {shared3.type_name2(m, p, ty)}")
@@ -543,8 +558,14 @@ test_generate: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, c
                 instance_type: instances.type_def_instance_type(p.interner, ^m.type_delta, p.types[definition], args, field.ty)
                 value: test_generate_field(^m, p, ^b, ctx, instance_type, p.types[definition].predicates, field.name, span)
                 if shared3.failed2(b) || value < 0 { return -1 }
-                shared3.member_write(^m, p, ^b, storage, member, value, -1)
+                guards.push(shared3.guard_operand(^m, p, ^b, value, span))
+                members.push(member)
+                drawn.push(value)
             }
+            shared3.unguard_operands(^b, guards)
+            storage: shared3.fresh_temp(m, ^b, row)
+            shared3.emit2(^b.f, shared3.Op2.StackAddress, storage, m.types[row].size, 8, -1, b.line)
+            loop (index, member) in members { shared3.member_write(^m, p, ^b, storage, member, drawn[index], -1) }
             return storage
         }
     }
@@ -591,11 +612,14 @@ test_generate_word: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Build
 test_generate_list: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ctx: Int, row: Int, element: foundation.TypeID, count: Int, span: foundation.Span) -> Int {
     element_row: shared3.value_type2(^m, p, element) ?? return shared3.type_fail(m, p, ^b, span, element)
     list: shared3.list_empty(^m, p, ^b, row)
+    // A stop out of a later element ends the ones the list already holds.
+    guard: shared3.guard_operand(^m, p, ^b, list, span)
     index: shared3.count_open(p, ^m, ^b, count)
     value: test_generate(^m, p, ^b, ctx, element, span)
     if shared3.failed2(b) { return -1 }
     shared3.list_push(^m, p, ^b, list, element_row, value)
     shared3.count_close(p, ^m, ^b, index)
+    shared3.unguard_lent_handle_base(^b, guard)
     list
 }
 

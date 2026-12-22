@@ -119,6 +119,25 @@ use steps_parsing
     files.remove_all(root) !! panic("remove poll/await cpu scratch")
 }
 
+#Test("await fails with the child's own streams once every spawned child has ended and one failed") {
+    root: shared3.cases_test_root("await-child-ended")
+    failed: shared3.cases_test_advanced(root, "failed", "spawn server: jet -c 'sleep 1; printf broken >&2; exit 7'\nawait: file never.txt timeout 60s every 5ms\n")!
+    assert_eq(failed.verdict.status, "FAIL")
+    assert_eq(failed.verdict.detail, "await: spawned `server` ended with exit 7 and nothing left can meet the wait")
+    assert_eq(failed.run.stderr, "broken")
+    crashed: shared3.cases_test_advanced(root, "compiler-error", "spawn server: jet -c 'sleep 1; exit 101'\nawait: file never.txt timeout 60s every 5ms\n")!
+    assert_eq(crashed.verdict.status, "ERROR")
+    assert_eq(crashed.verdict.detail, "internal compiler error (exit 101)")
+    // What a failing child wrote before it ended still meets the wait, and
+    // the case joins that child as usual.
+    wrote: shared3.cases_test_advanced(root, "wrote", "spawn server: jet -c 'sleep 1; printf ready > ready.txt; exit 7'\nawait: file ready.txt = \"ready\" timeout 60s every 5ms\nwait: server\nexit: 7\n")!
+    assert(wrote.verdict.status == "PASS", "{wrote.verdict.status}: {wrote.verdict.detail}")
+    // Another child still runs, so the failed one ends nothing.
+    peer: shared3.cases_test_advanced(root, "peer", "spawn broken: jet -c 'exit 7'\nspawn server: jet -c 'sleep 1; printf ready > peer.txt; exec sleep 10'\nawait: file peer.txt = \"ready\" timeout 60s every 5ms\nsignal server: KILL\nwait: server\nexit: any # the spawned server is stopped\nwait: broken\nexit: 7\n")!
+    assert(peer.verdict.status == "PASS", "{peer.verdict.status}: {peer.verdict.detail}")
+    files.remove_all(root) !! panic("remove await child scratch")
+}
+
 #Test("process assertions and awaits accept canonical non-zombie forms and reject aliases") {
     loop mode in ["alive-nonzombie", "proc-readable-nonzombie"] {
         form: common.kit_steps_process_form(mode) ?? panic("canonical process form")

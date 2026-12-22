@@ -43,8 +43,17 @@ net_gai_error: fn(status: I64, errno: I64) -> I64 {
 }
 
 // The ordered answers as one owned buffer of inline Socket56 rows (count*56);
-// `jet_http_build_resolve` reads it directly.
+// `jet_http_build_resolve` reads it directly. The effect scopes in force admit
+// `host` before any lookup (Authority.jet), a refusal being a
+// permission-denied ResolveError. An answer that holds a denied address is
+// refused the same way, and any other is recorded so the connect that follows
+// by address is admitted too.
 net_resolve_rows: fn(host: I64, port: I64, rows_out: I64, length_out: I64, error_out: I64) -> I64 {
+    refusal: effect_scope_host_refusal(host)
+    if (refusal != I64{0}) {
+        net_put(error_out, I64{0}, net_resolve_error(I64{2}, I64{0}, I64{0}, refusal))
+        return I64{0}
+    }
     // Source has already validated host/port. The NUL case still has std's
     // exact InvalidInput meaning at this foreign-string boundary.
     length: rt_text_len(host)
@@ -81,7 +90,15 @@ net_resolve_rows: fn(host: I64, port: I64, rows_out: I64, length_out: I64, error
         }
         return I64{0}
     }
-    if (status == I64{1}) { return I64{1} }
+    if (status == I64{1}) {
+        rows: net_word(rows_out, I64{0})
+        count: net_word(length_out, I64{0})
+        denied: effect_scope_answer_refusal(host, rows, count)
+        if (denied == I64{0}) { return I64{1} }
+        jet_rt_free(rows, count * I64{56}, I64{8})
+        net_put(error_out, I64{0}, net_resolve_error(I64{2}, I64{0}, I64{0}, denied))
+        return I64{0}
+    }
     net_put(error_out, I64{0}, net_gai_error(status, code))
     I64{0}
 }

@@ -1,0 +1,60 @@
+# Claim: when the kernel refuses the sandbox child's clone, its close-on-exec
+# sweep or any Landlock step, the sandbox reports itself unavailable with the
+# refusal's errno; it never runs with less isolation than it promises.
+requires: os-name:linux
+requires: probe jet config sandbox status --json json $.level = "strong"
+fixture: LeafFaultInjectionRefusedSandboxSetupIsReported.fixture
+env: NO_COLOR=1
+env: JETPACK_ROOT={work}/jetpack
+copy: {root}/Compiler/JetBackend/Source/OS/LinuxX64Syscalls.jet leaves
+capture: clone = text file.after_first("\nOS_LEAF_INJECT_CLONE: ").line(0) leaves
+capture: close_range = text file.after_first("\nOS_LEAF_INJECT_CLOSE_RANGE: ").line(0) leaves
+capture: create_ruleset = text file.after_first("\nOS_LEAF_INJECT_LANDLOCK_CREATE_RULESET: ").line(0) leaves
+capture: add_rule = text file.after_first("\nOS_LEAF_INJECT_LANDLOCK_ADD_RULE: ").line(0) leaves
+capture: restrict_self = text file.after_first("\nOS_LEAF_INJECT_LANDLOCK_RESTRICT_SELF: ").line(0) leaves
+step: jet build -O0 main.jet
+exit: 0
+step unfaulted: built
+exit: 0
+stdout: = "available true: kernel isolation probe succeeded\n"
+stderr: empty
+step clone: built
+env: JET_LEAF_FAULT={cap:clone}:28:-1
+timeout: 60s
+exit: 0
+stdout: ^= "available false: " # refusal detail text includes host kernel step wording
+stdout: ~ "Linux sandbox setup failed" # refusal detail text includes host kernel step wording
+stdout: ~ "(os error 28)" # injected ENOSPC errno must be surfaced
+stderr: empty
+step close_range: built
+env: JET_LEAF_FAULT={cap:close_range}:12:-1
+timeout: 60s
+exit: 0
+stdout: ^= "available false: " # refusal detail text includes host kernel step wording
+stdout: ~ "Linux sandbox setup failed" # refusal detail text includes host kernel step wording
+stdout: ~ "(os error 12)" # injected ENOMEM errno must be surfaced
+stderr: empty
+step create_ruleset: built
+env: JET_LEAF_FAULT={cap:create_ruleset}:95:-1
+timeout: 60s
+exit: 0
+stdout: ^= "available false: " # refusal detail text includes host kernel step wording
+stdout: ~ "Linux sandbox setup failed" # refusal detail text includes host kernel step wording
+stdout: ~ "(os error 95)" # injected EOPNOTSUPP errno must be surfaced
+stderr: empty
+step add_rule: built
+env: JET_LEAF_FAULT={cap:add_rule}:22:-1
+timeout: 60s
+exit: 0
+stdout: ^= "available false: " # refusal detail text includes host kernel step wording
+stdout: ~ "Linux sandbox setup failed" # refusal detail text includes host kernel step wording
+stdout: ~ "(os error 22)" # injected EINVAL errno must be surfaced
+stderr: empty
+step restrict_self: built
+env: JET_LEAF_FAULT={cap:restrict_self}:7:-1
+timeout: 60s
+exit: 0
+stdout: ^= "available false: " # refusal detail text includes host kernel step wording
+stdout: ~ "Linux sandbox setup failed" # refusal detail text includes host kernel step wording
+stdout: ~ "(os error 7)" # injected E2BIG errno must be surfaced
+stderr: empty

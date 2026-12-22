@@ -1,0 +1,81 @@
+use {
+    build_expr: jet_ir.build_expr
+    checked_mod: jet_foundation.checked_mod
+    foundation: jet_foundation.common
+    lint: jet_ir.lint
+    shared3: jet_ir.shared3
+    threads: jet_foundation.threads
+}
+
+// `moved: #Raw("fixture") { tail }` at the instance whose type parameter is
+// `ty`: checking keeps the block's result in an uninitialized local, which the
+// tail assigns and the block then moves out. The function lints clean; the
+// answer is the first constant of the result's type it writes.
+priv unit_result_slot_start: fn(ty: foundation.TypeID, tail: foundation.NodeKind) -> Int? {
+    ^m: shared3.module_new()
+    p: shared3.program_standalone()
+    ^b: shared3.builder_new(shared3.function_new(^m, "take", "test:take", "", "take.jet", 1))
+    span: foundation.Span{start: 0, end: 0}
+    empty: shared3.node2(^m, p, ^b, ty, foundation.NodeKind.Uninit, span)
+    seed: shared3.stmt_node(^b, foundation.StmtKind.Let{local: checked_mod.marked_result_local(span, ty), let_ty: foundation.TLetTy.Annotated{ty: ty, wrapper: checked_mod.TLetWrapper.Plain}, init: empty, span: span})
+    value: shared3.node2(^m, p, ^b, ty, tail, span)
+    fill: shared3.stmt_node(^b, foundation.StmtKind.Assign{place: foundation.Place.Local{local: checked_mod.marked_result_local(span, ty)}, op: None, value: value, line: 0, span: span})
+    gate: foundation.TUnsafeGate{file: "take.jet", line: 1, reason: "fixture", enabled: true, fenced: false}
+    marked: shared3.stmt_node(^b, foundation.StmtKind.UnsafeBlock{gate: gate, body: [Int]{fill}, span: span})
+    read: shared3.node2(^m, p, ^b, ty, foundation.NodeKind.Local{local: checked_mod.marked_result_local(span, ty)}, span)
+    out: shared3.node2(^m, p, ^b, ty, foundation.NodeKind.Move{value: read}, span)
+    give: shared3.stmt_node(^b, foundation.StmtKind.ExprStmt{value: out, span: span})
+    block: shared3.node2(^m, p, ^b, ty, foundation.NodeKind.InlineBlock{body: [Int]{seed, marked, give}}, span)
+    bind: shared3.stmt_node(^b, foundation.StmtKind.Let{local: foundation.user_local("moved", span, ty), let_ty: foundation.TLetTy.Inferred, init: block, span: span})
+    shared3.stmts2(^m, p, ^b, [Int]{bind})
+    shared3.return_fallthrough(^m, p, ^b)
+    assert_eq(b.error, "")
+    row: shared3.value_type2(^m, p, ty) ?? panic("missing result row")
+    ^start: Int?{None}
+    loop at in 0..<b.f.op.len() {
+        if b.f.op[at] == .Const && b.f.slot_type[b.f.dst[at]] == row {
+            start = Val(b.f.a[at])
+            break
+        }
+    }
+    m.functions.push(b.f.move())
+    findings: shared3.module2(^m, "ir.build", threads.compiler_threads_single())
+    assert(findings.len() == 0, lint.text2(findings))
+    start
+}
+
+#Test("a marked block's result local starts a scalar at zero and a Unit at nothing") {
+    assert(unit_result_slot_start(foundation.TYPE_ID_UNIT, foundation.NodeKind.Unit) == None)
+    assert(unit_result_slot_start(foundation.TYPE_ID_BOOL, foundation.NodeKind.BoolLit{value: true}) == Val(0))
+}
+
+#Test("moving a Unit out of raw storage reads nothing") {
+    ^m: shared3.module_new()
+    p: shared3.program_standalone()
+    ^b: shared3.builder_new(shared3.function_new(^m, "take", "test:take", "", "take.jet", 1))
+    span: foundation.Span{start: 0, end: 0}
+    pointer: shared3.type_make2(^m, p, foundation.TypeView.Apply{name: "Ptr", args: [foundation.TypeID]{foundation.TYPE_ID_UNIT}})
+    build_expr.bind_uninit(^m, p, ^b, foundation.user_local("from", span, pointer), pointer, span)
+    from: shared3.node2(^m, p, ^b, pointer, foundation.NodeKind.Local{local: foundation.user_local("from", span, pointer)}, span)
+    before: b.f.op.len()
+    taken: shared3.core_ptr_move(^m, p, ^b, shared3.RuntimeIntrinsicKind.PtrReadMove, [Int]{from}, [foundation.TypeID]{foundation.TYPE_ID_UNIT}, span)
+    assert_eq(b.error, "")
+    assert_eq(taken, -1)
+    assert_eq(b.f.op.len(), before)
+    _: shared3.emit2(^b.f, shared3.Op2.Return, -1, -1, -1, -1, 1)
+    m.functions.push(b.f.move())
+    findings: shared3.module2(^m, "ir.build", threads.compiler_threads_single())
+    assert(findings.len() == 0, lint.text2(findings))
+}
+
+#Test("IR lint refuses a constant written into a Unit slot") {
+    ^m: shared3.module_new()
+    unit: shared3.type_row2(^m, foundation.TYPE_ID_UNIT) ?? panic("missing Unit row")
+    ^f: shared3.function_new(^m, "take", "test:take", "", "take.jet", 1)
+    slot: shared3.slot2(^f, unit, shared3.SlotKind.Local, -1, 1)
+    _: shared3.emit2(^f, shared3.Op2.Const, slot, 0, -1, -1, 1)
+    _: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 1)
+    m.functions.push(^^f)
+    findings: shared3.module2(^m, "ir.build", threads.compiler_threads_single())
+    assert(findings.len() == 1 && findings[0].rule == lint.KIND, lint.text2(findings))
+}

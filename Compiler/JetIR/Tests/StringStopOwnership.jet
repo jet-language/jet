@@ -13,7 +13,13 @@ use {
     body: jet_foundation.body
     shared3: jet_ir.shared3
 }
-use foundation: jet_foundation.common
+use {
+    build_expr: jet_ir.build_expr
+    declarations_mod: jet_foundation.declarations_mod
+    foundation: jet_foundation.common
+    items: jet_foundation.items
+    types: jet_foundation.types
+}
 
 // A String operand node: `"{prefix}{name}"`, a text built at run time
 // (fresh), or the static literal `"{prefix}Show"` (borrowed).
@@ -183,4 +189,253 @@ string_stop_without_drop: fn(m: shared3.Module, f: shared3.Function, slot: Int, 
             }
         }
     }
+}
+
+// The parameter `name` of type `ty` of the function `b` builds, lent: its slot.
+string_stop_lent: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, name: String, ty: foundation.TypeID) -> Int {
+    row: shared3.value_type2(^m, p, ty) ?? panic("missing the row of {name}")
+    slot: shared3.new_slot(^b, row, shared3.SlotKind.Param, shared3.intern_name(^m, name))
+    b.f.param_moved.push(false)
+    slot
+}
+
+// The calls of runtime route `symbol` in `f`, each followed by its stop poll.
+string_stop_calls: fn(m: shared3.Module, f: shared3.Function, symbol: String) -> [Int] {
+    ^calls: [Int]{}
+    loop at in 0..<f.op.len() {
+        if f.op[at] != .CallRuntime || shared3.name_at(m, f.a[at]) != symbol { skip }
+        assert(string_stop_poll(m, f, at + 1), "{symbol} is polled")
+        calls.push(at)
+    }
+    calls
+}
+
+// `print(field)` for `field: 1.5tesla`, `64KiB` and `12meter`. The label is
+// appended to the magnitude's own String, so that one owner ends on the
+// append's stop edge, on the write's and on the ordinary return.
+#Test("a printed unit value keeps one String owner through its label and drops it on every stop edge") {
+    loop member in ([String]{"tesla", "KiB", "meter"}) {
+        span: foundation.Span{start: 0, end: 0}
+        minted: items.unit_family_type_name(member)
+        ^table: foundation.interner()
+        ^unit: shared3.rows_test_struct(^table, minted, [String]{}, [foundation.TypeTupleField]{})
+        unit.kind = declarations_mod.TTypeDefKind.Distinct{base: foundation.TYPE_ID_FLOAT, range: None}
+        ^family: shared3.rows_test_struct(^table, "{minted}Family", [String]{}, [foundation.TypeTupleField]{})
+        family.kind = declarations_mod.TTypeDefKind.UnitFamily{members: [String]{"{member}"}, base: Val("{member}")}
+        p: shared3.program_declared([foundation.TTypeDef]{unit, family}, [foundation.TImplDef]{}, [foundation.TConstantDef]{}, [foundation.FnBody]{}, types.symbol_table(), table)
+        ^m: shared3.module_new()
+        m.stop_points = true
+        m.user_values = true
+        ty: shared3.intern_tid(^m, p, foundation.Type.Named{name: "{minted}"})
+        ^b: shared3.builder_new(shared3.function_new(^m, "run", "test:unit_text.run", "", "unit_text.jet", 1))
+        field: string_stop_lent(^m, p, ^b, "field", ty)
+        shared3.bind_alias(^b, foundation.user_local("field", span, ty), field)
+        read: shared3.node2(^m, p, ^b, ty, foundation.NodeKind.Local{local: foundation.user_local("field", span, ty)}, span)
+        build_expr.print2(^m, p, ^b, read, span)
+        _: shared3.emit2(^b.f, shared3.Op2.Return, -1, -1, -1, -1, 1)
+        assert_eq(b.error, "")
+        assert_eq(b.statement_guards.len(), 0)
+
+        calls: string_stop_calls(m, b.f, "jet_rt_string_append_value_into")
+        assert_eq(calls.len(), 1)
+        call: calls[0]
+        text: b.f.args[b.f.b[call]]
+        suffix: b.f.args[b.f.b[call] + 2]
+        assert_eq(b.f.args[b.f.b[call] + 1], text)
+        assert_eq(b.f.a[string_stop_born(b.f, suffix)], shared3.intern_text(^m, " {member}"))
+        edge_end: b.f.c[call + 2]
+        // The magnitude's own stop edge has no text yet; the append's has one.
+        assert_eq(string_stop_drops(b.f, text, 0, call), 0)
+        assert_eq(string_stop_drops(b.f, text, call + 3, edge_end), 1)
+        write: string_stop_calls(m, b.f, "jet_term_write_stdout_line")
+        assert_eq(write.len(), 1)
+        assert_eq(b.f.args[b.f.b[write[0]]], text)
+        write_end: b.f.c[write[0] + 2]
+        assert_eq(string_stop_drops(b.f, text, write[0] + 3, write_end), 1)
+        assert_eq(string_stop_drops(b.f, text, write_end + 1, b.f.op.len()), 1)
+
+        ^findings: [shared3.Finding]{}
+        shared3.function6(m, shared3.context3(m), b.f, "ir.build", ^findings)
+        assert_eq(findings.len(), 0)
+        missing: string_stop_without_drop(m, b.f, text, call + 3, edge_end)
+        assert_eq(missing.len(), 1)
+        assert_eq(missing[0].rule, shared3.LEAK)
+        assert(missing[0].message.contains("s{text} is still live"))
+        assert(missing[0].message.contains("at {edge_end - 1} return:"))
+    }
+}
+
+// `2week + 12hour` reads each Duration's exact nanoseconds in turn: the left
+// Int is already owned when the right read stops.
+#Test("a Duration sum drops its left nanoseconds when the right read stops") {
+    loop op in ([foundation.BinOp]{foundation.BinOp.Add, foundation.BinOp.Sub}) {
+        span: foundation.Span{start: 0, end: 0}
+        p: shared3.program_declared([foundation.TTypeDef]{}, [foundation.TImplDef]{}, [foundation.TConstantDef]{}, [foundation.FnBody]{}, types.symbol_table(), foundation.interner())
+        ^m: shared3.module_new()
+        m.stop_points = true
+        m.user_values = true
+        duration: shared3.intern_tid(^m, p, foundation.Type.Named{name: "Duration"})
+        ^b: shared3.builder_new(shared3.function_new(^m, "run", "test:duration_sum.run", "", "duration_sum.jet", 1))
+        left: string_stop_lent(^m, p, ^b, "left", duration)
+        right: string_stop_lent(^m, p, ^b, "right", duration)
+        sum: shared3.binary2(^m, p, ^b, op, false, 1, duration, left, right, duration, span)
+        assert_eq(b.error, "")
+        assert(sum >= 0 && b.fresh[sum])
+        assert_eq(b.statement_guards.len(), 0)
+        shared3.release3(m, ^b, sum)
+        _: shared3.emit2(^b.f, shared3.Op2.Return, -1, -1, -1, -1, 1)
+
+        reads: string_stop_calls(m, b.f, "jet_rt_record_get_duration_ns")
+        assert_eq(reads.len(), 2)
+        exact: b.f.dst[reads[0]]
+        edge_end: b.f.c[reads[1] + 2]
+        assert_eq(string_stop_drops(b.f, exact, 0, reads[1]), 0)
+        assert_eq(string_stop_drops(b.f, exact, reads[1] + 3, edge_end), 1)
+        assert_eq(string_stop_drops(b.f, exact, edge_end + 1, b.f.op.len()), 1)
+
+        ^findings: [shared3.Finding]{}
+        shared3.function6(m, shared3.context3(m), b.f, "ir.build", ^findings)
+        assert_eq(findings.len(), 0)
+        missing: string_stop_without_drop(m, b.f, exact, reads[1] + 3, edge_end)
+        assert_eq(missing.len(), 1)
+        assert_eq(missing[0].rule, shared3.LEAK)
+        assert(missing[0].message.contains("s{exact} is still live"))
+        assert(missing[0].message.contains("at {edge_end - 1} return:"))
+    }
+}
+
+// Every ir_text_builder caller finishes through ir_runtime3: a 40-byte text
+// pushed straight in, a List shown element by element and a struct shown by
+// its render helper. Text over 23 bytes moves the sink to a heap owner, so
+// the one cell ends on every stop edge from its opening through the finish.
+#Test("a text builder past the inline size keeps one String owner and drops it on every stop edge") {
+    loop caller in 0..<3 {
+        span: foundation.Span{start: 0, end: 0}
+        ^table: foundation.interner()
+        record: shared3.rows_test_struct(^table, "StationTemperatureReading", [String]{}, [foundation.TypeTupleField]{foundation.TypeTupleField{name: "station", ty: foundation.Type.Int}})
+        p: shared3.program_declared([foundation.TTypeDef]{record}, [foundation.TImplDef]{}, [foundation.TConstantDef]{}, [foundation.FnBody]{}, types.symbol_table(), table)
+        ^m: shared3.module_new()
+        m.stop_points = true
+        m.user_values = true
+        string_row: shared3.string_row2(^m)
+        ^b: shared3.builder_new(shared3.function_new(^m, "run", "test:text_builder.run", "", "text_builder.jet", 1))
+        text: if caller == 0 {
+            builder: shared3.text_builder(p, ^m, ^b)
+            shared3.push_static(p, ^m, ^b, builder, "a text of forty bytes, well past inline.")
+            shared3.runtime3(^m, ^b, "jet_rt_string_builder_finish_into", [Int]{builder}, string_row)
+        } else {
+            ty: if caller == 1 {
+                shared3.type_make2(^m, p, foundation.TypeView.List{element: foundation.TYPE_ID_STRING})
+            } else {
+                shared3.intern_tid(^m, p, foundation.Type.Named{name: "StationTemperatureReading"})
+            }
+            value: string_stop_lent(^m, p, ^b, "value", ty)
+            shared3.render2(^m, p, ^b, ty, value, shared3.Render.Show, span)
+        }
+        assert_eq(b.error, "")
+        assert(text >= 0 && b.fresh[text])
+        assert_eq(b.statement_guards.len(), 0)
+        shared3.release3(m, ^b, text)
+        _: shared3.emit2(^b.f, shared3.Op2.Return, -1, -1, -1, -1, 1)
+
+        // The finish edits the sink's own cell.
+        finishes: string_stop_calls(m, b.f, "jet_rt_string_builder_finish_into")
+        assert_eq(finishes.len(), 1)
+        finish: finishes[0]
+        assert_eq(b.f.args[b.f.b[finish]], text)
+        assert_eq(b.f.args[b.f.b[finish] + 1], text)
+        opened: string_stop_born(b.f, text)
+        assert(opened >= 0 && b.f.op[opened] == .StackAddress)
+        ^edges: 0
+        loop at in opened..<finish + 2 {
+            if string_stop_poll(m, b.f, at) {
+                assert_eq(string_stop_drops(b.f, text, at + 2, b.f.c[at + 1]), 1)
+                edges += 1
+            }
+        }
+        // At least one write into the sink, and the finish.
+        assert(edges >= 2)
+        finish_end: b.f.c[finish + 2]
+        assert_eq(string_stop_drops(b.f, text, 0, finish_end), edges)
+        assert_eq(string_stop_drops(b.f, text, finish_end + 1, b.f.op.len()), 1)
+
+        // A render helper takes the sink's address, never the owned cell.
+        ^lent: 0
+        loop at in opened..<finish {
+            if b.f.op[at] == .Call && b.f.c[at] == 2 {
+                sink: b.f.args[b.f.b[at] + 1]
+                assert(!shared3.text_row2(m, b.f.slot_type[sink]))
+                assert_eq(b.f.a[string_stop_born(b.f, sink)], text)
+                lent += 1
+            }
+        }
+        assert_eq(lent, if caller == 2 { 1 } else { 0 })
+
+        ^findings: [shared3.Finding]{}
+        shared3.function6(m, shared3.context3(m), b.f, "ir.build", ^findings)
+        assert_eq(findings.len(), 0)
+    }
+}
+
+#Test("to_string ends the fresh Int it reads once on every path") {
+    loop served in ([Bool]{false, true}) {
+        ^m: shared3.module_new()
+        m.stop_points = true
+        m.user_values = served
+        p: shared3.program_standalone()
+        ^b: shared3.builder_new(shared3.function_new(^m, "show", "test:show", "", "show.jet", 1))
+        span: foundation.Span{start: 0, end: 0}
+        seed: shared3.param_slot(^m, p, ^b, foundation.TYPE_ID_INT, false, false, "seed") ?? panic("missing Int row")
+        value: shared3.runtime3(^m, ^b, "jet_rt_int_clone", [Int]{seed}, b.f.slot_type[seed])
+        text: shared3.render_value(^m, p, ^b, foundation.TYPE_ID_INT, value, shared3.Render.Display, span)
+        assert_eq(b.error, "")
+        assert(text >= 0 && b.fresh[text] && !b.fresh[value])
+        assert_eq(b.statement_guards.len(), 0)
+        shared3.release3(m, ^b, text)
+        _: shared3.emit2(^b.f, shared3.Op2.Return, -1, -1, -1, -1, 1)
+        ^findings: [shared3.Finding]{}
+        shared3.function6(m, shared3.context3(m), b.f, "ir.build", ^findings)
+        assert_eq(findings.len(), 0)
+        // The formatter's stop edge and the path that goes on.
+        assert_eq(string_stop_drops(b.f, value, 0, b.f.op.len()), 2)
+        loop at in 0..<b.f.op.len() {
+            if string_stop_drops(b.f, value, at, at + 1) == 0 { skip }
+            missing: string_stop_without_drop(m, b.f, value, at, at + 1)
+            assert(missing.len() > 0)
+            loop finding in missing {
+                assert_eq(finding.rule, shared3.LEAK)
+                assert(finding.message.contains(" s{value} "))
+            }
+        }
+    }
+}
+
+#Test("a value built for an older place ends when the allocator's restore stops") {
+    ^m: shared3.module_new()
+    m.stop_points = true
+    m.user_values = true
+    p: shared3.program_standalone()
+    ^b: shared3.builder_new(shared3.function_new(^m, "place", "test:place", "", "place.jet", 1))
+    span: foundation.Span{start: 0, end: 0}
+    seed: shared3.param_slot(^m, p, ^b, foundation.TYPE_ID_INT, false, false, "seed") ?? panic("missing Int row")
+    saved: shared3.word_const(^m, ^b, 0)
+    text_row: shared3.string_row2(^m)
+    text: shared3.runtime3(^m, ^b, "jet_rt_int_to_string_into", [Int]{seed}, text_row)
+    from: b.f.op.len()
+    shared3.place_close(^m, p, ^b, saved, text, span)
+    assert_eq(b.error, "")
+    assert(b.fresh[text])
+    assert_eq(b.statement_guards.len(), 0)
+    assert(b.f.op[from] == .CallRuntime && shared3.name_at(m, b.f.a[from]) == "jet_rt_move_leave")
+    assert(string_stop_poll(m, b.f, from + 1))
+    edge_end: b.f.c[from + 2]
+    assert_eq(string_stop_drops(b.f, text, from, edge_end), 1)
+    shared3.release3(m, ^b, text)
+    _: shared3.emit2(^b.f, shared3.Op2.Return, -1, -1, -1, -1, 1)
+    ^findings: [shared3.Finding]{}
+    shared3.function6(m, shared3.context3(m), b.f, "ir.build", ^findings)
+    assert_eq(findings.len(), 0)
+    missing: string_stop_without_drop(m, b.f, text, from, edge_end)
+    assert_eq(missing.len(), 1)
+    assert_eq(missing[0].rule, shared3.LEAK)
 }

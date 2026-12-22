@@ -8,6 +8,9 @@
 //   3. Mutates one Core module's source text and verifies `text_hash` mismatch
 //      gracefully falls back to live registration while untouched Core modules
 //      still mount from `core.jci`.
+//   4. Compiles a program that reaches only part of `core.sys` in `Doc` mode.
+//      A Doc compile checks every Core body, so it mounts nothing and finds no
+//      error in Core; one that demands Core bodies still mounts the image.
 use {
     jci_files: core.files
     jci_sys: core.sys
@@ -105,6 +108,31 @@ priv core_jci_sources: fn(edit_math: Bool) -> [shared4.CoreSource] {
 
 priv CORE_JCI_SAMPLE: "use {{ jci_math: core.math }}\n\nrun: fn() {{\n    print(jci_math.lcm(6, 10))\n    print(max(3, 9))\n}}\n"
 
+// `core.files` loads whole beside `core.sys`, which the load strips to what the
+// program reaches: `files.mktemp`, never reached, names the dropped
+// `sys.getpid`.
+priv CORE_JCI_SYS_SAMPLE: "use sys: core.sys\n\nrun: fn() {{ print(sys.get(\"JET_SAMPLE\") ?? \"missing\") }}\n"
+
+// The counters of a compile of `source` in `mode` that is lent the image
+// `jci`, which must find no error. `label` names its trace file.
+priv core_jci_consume: fn(jci: shared3.CoreJCI, label: String, source: String, edit_math: Bool, mode: shared4.CompileMode, on_demand: Bool{false}) -> [String] Err! {
+    trace_path: jci_files.join(jci_sys.temp_dir(), "jet-core-jci-{label}-{jci_process.current_pid()}.trace")
+    jci_files.write(trace_path, "") !! panic("cannot create trace file: {err:Debug}")
+    ^consumer: shared5.driver_request(core_jci_snapshot(source), core_jci_sources(edit_math), Val(4), mode)
+    consumer.doc_core_on_demand = on_demand
+    consumer.host_hooks.core_jci = Val(jci.copy())
+    consumer.eval_config.native = request.native_session()
+    consumer.trace_sink = Val(core_jci_sink(CoreJCITrace{path: trace_path.copy()}))
+    consumer.host_facts.compiler_identity = Val("jet@{shared4_mod.JET_VERSION}#core-jci-test")
+    compiled: pipeline.compile2(consumer)!
+    traced: jci_files.read(trace_path) !! panic("cannot read trace file: {err:Debug}")
+    jci_files.remove(trace_path) !! ()
+    ^problems: [String]{}
+    loop d in compiled.diagnostics { problems.push("{d.code} {d.what}") }
+    assert(compiled.complete && compiled.internal_problem == None && !shared4.has_errors2(compiled.diagnostics), "{label} consumer compile failed: {compiled.internal_problem:Debug} {problems:Debug}")
+    traced.split("\n").to_list()
+}
+
 #Test("core.jci round-trip mounts Core modules cleanly and falls back on local source edits") {
     // 1. Producer capture: build full `core.jci` from a `core_seal` compile
     //    over `jet_cli_core_check_source()` (same entry as `CoreLibrary.jet`).
@@ -129,43 +157,24 @@ priv CORE_JCI_SAMPLE: "use {{ jci_math: core.math }}\n\nrun: fn() {{\n    print(
     assert(shared3.core_jci_find(Val(jci.copy()), "<corelib>/core.math") != None, "<corelib>/core.math missing from core.jci directory")
 
     // 2. Consumer mount (exact Core match): Core modules mount from `core.jci`.
-    trace_path: jci_files.join(jci_sys.temp_dir(), "jet-core-jci-{jci_process.current_pid()}.trace")
-    jci_files.write(trace_path, "") !! panic("cannot create trace file: {err:Debug}")
-    ^mount_req: shared5.driver_request(core_jci_snapshot(CORE_JCI_SAMPLE), core_jci_sources(false), Val(4), shared4.CompileMode.Check)
-    mount_req.host_hooks.core_jci = Val(jci.copy())
-    mount_req.eval_config.native = request.native_session()
-    mount_req.trace_sink = Val(core_jci_sink(CoreJCITrace{path: trace_path.copy()}))
-    mount_req.host_facts.compiler_identity = Val("jet@{shared4_mod.JET_VERSION}#core-jci-test")
-    mounted: pipeline.compile2(mount_req)!
-    mount_trace: jci_files.read(trace_path) !! panic("cannot read trace file: {err:Debug}")
-    jci_files.remove(trace_path) !! ()
-    ^mount_problems: [String]{}
-    loop d in mounted.diagnostics { mount_problems.push("{d.code} {d.what}") }
-    assert(mounted.complete && mounted.internal_problem == None && !shared4.has_errors2(mounted.diagnostics), "mounted consumer compile failed: {mounted.internal_problem:Debug} {mount_problems:Debug}")
-    mount_lines: mount_trace.split("\n").to_list()
+    mount_lines: core_jci_consume(jci, "mount", CORE_JCI_SAMPLE, false, shared4.CompileMode.Check)!
     hits: core_jci_counter(mount_lines, "counters.core.jci_hits")
     misses: core_jci_counter(mount_lines, "counters.core.jci_misses")
     load_skipped: core_jci_counter(mount_lines, "counters.load.core_jci_skipped")
     assert(hits >= 2, "expected at least 2 core.jci hits (core.prelude + core.math), got hits={hits} misses={misses}")
 
     // 3. Fallback on local Core edit (`text_hash` mismatch on `core.math`).
-    edit_trace_path: jci_files.join(jci_sys.temp_dir(), "jet-core-jci-edit-{jci_process.current_pid()}.trace")
-    jci_files.write(edit_trace_path, "") !! panic("cannot create edit trace file: {err:Debug}")
-    ^edit_req: shared5.driver_request(core_jci_snapshot(CORE_JCI_SAMPLE), core_jci_sources(true), Val(4), shared4.CompileMode.Check)
-    edit_req.host_hooks.core_jci = Val(jci)
-    edit_req.eval_config.native = request.native_session()
-    edit_req.trace_sink = Val(core_jci_sink(CoreJCITrace{path: edit_trace_path.copy()}))
-    edit_req.host_facts.compiler_identity = Val("jet@{shared4_mod.JET_VERSION}#core-jci-test")
-    edited: pipeline.compile2(edit_req)!
-    edit_trace: jci_files.read(edit_trace_path) !! panic("cannot read edit trace file: {err:Debug}")
-    jci_files.remove(edit_trace_path) !! ()
-    ^edit_problems: [String]{}
-    loop d in edited.diagnostics { edit_problems.push("{d.code} {d.what}") }
-    assert(edited.complete && edited.internal_problem == None && !shared4.has_errors2(edited.diagnostics), "edited Core fallback compile failed: {edited.internal_problem:Debug} {edit_problems:Debug}")
-    edit_lines: edit_trace.split("\n").to_list()
+    edit_lines: core_jci_consume(jci, "edit", CORE_JCI_SAMPLE, true, shared4.CompileMode.Check)!
     edit_hits: core_jci_counter(edit_lines, "counters.core.jci_hits")
     edit_misses: core_jci_counter(edit_lines, "counters.core.jci_misses")
     assert(edit_hits >= 1, "expected untouched Core modules to still hit core.jci, got hits={edit_hits}")
     assert(edit_misses >= misses + 1, "expected edited core.math to miss core.jci (baseline misses={misses}, edited misses={edit_misses})")
+
+    // 4. Every Core body checked, over modules stripped to one closed program.
+    doc_lines: core_jci_consume(jci, "doc", CORE_JCI_SYS_SAMPLE, false, shared4.CompileMode.Doc)!
+    assert_eq(core_jci_counter(doc_lines, "counters.load.core_jci_skipped"), 0)
+    assert_eq(core_jci_counter(doc_lines, "counters.core.jci_hits"), 0)
+    demand_lines: core_jci_consume(jci, "demand", CORE_JCI_SYS_SAMPLE, false, shared4.CompileMode.Doc, on_demand: true)!
+    assert(core_jci_counter(demand_lines, "counters.core.jci_hits") > 0, "a Doc compile that demands Core bodies must still mount core.jci")
     print("core.jci round-trip OK: module_count={jci.head.module_count} bytes={jci_bytes.len()} hits={hits} misses={misses} load_skipped={load_skipped} edit_hits={edit_hits} edit_misses={edit_misses}")
 }

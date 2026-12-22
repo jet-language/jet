@@ -151,6 +151,125 @@ settled_runnable_hooks: fn(hooks: ^^[SettledHook], checked: shared3.GraphResult,
     runnable
 }
 
+// The Core library of the Core module, usage or callee `name`: `core.http` of
+// `<corelib>/core.http.server`, `core.http.get` and `method:http.Server.get`
+// (a callee's identity may leave out `core.`), and of a library's internal
+// module `<corelib>/__core_http_routing` (CoreDeclarations' alias of
+// `core.http.routing`). A segment counts up to its first `_`, as the alias
+// joins its segments with one: two libraries so taken for one run a hook for
+// nothing, never the reverse.
+priv jet_driver_core_library: fn(name: String) -> String {
+    bare: name.replace(names_mod.MODULE_CORE_PREFIX, "").replace("method:", "").replace("__core_", "core.")
+    parts: bare.split(".").to_list()
+    library: if parts[0] == "core" && parts.len() > 1 { 1 } else { 0 }
+    "core.{parts[library].split("_").to_list()[0]}"
+}
+
+#Test("each settled hook's module belongs to the library a program imports") {
+    assert_eq(jet_driver_core_library("<corelib>/app"), "core.app")
+    assert_eq(jet_driver_core_library("<corelib>/__core_app_routing"), jet_driver_core_library("app"))
+    assert_eq(jet_driver_core_library("<corelib>/core.db"), jet_driver_core_library("core.db.query"))
+    assert_eq(jet_driver_core_library("<corelib>/__core_http_routing"), jet_driver_core_library("core.http.server"))
+    assert_eq(jet_driver_core_library("<corelib>/core.jobs"), "core.jobs")
+    assert_eq(jet_driver_core_library("<corelib>/core.compute"), "core.compute")
+    assert_eq(jet_driver_core_library("method:http.Server.get"), "core.http")
+    assert(jet_driver_core_library("core.jobs") != jet_driver_core_library("core.http"))
+}
+
+// Adds the Core library of `name` to `used`.
+priv jet_driver_note_core_library: fn(name: String, used: ^[String]) {
+    library: jet_driver_core_library(name)
+    if !used.contains(library) { used.push(library) }
+}
+
+// Adds the Core libraries `declaration`, a written import of Core, names:
+// the target of `use core.db` and of `use core.[db]` is the unit `core`, so
+// the library is only in the declaration. False for a bare `use core`, which
+// may reach any of them.
+priv jet_driver_note_core_import: fn(registration: shared3.RegistrationGraph, declaration: foundation.ImportDecl, used: ^[String]) -> Bool {
+    if declaration.kind == {
+        .Module(name, _) -> {
+            path: shared3.graph_name_text(registration, name)
+            if path == "core" { return false }
+            jet_driver_note_core_library(path, ^used)
+        }
+        .Unqualified(from, _, items, _, _) -> {
+            loop item in items { jet_driver_note_core_library("{shared3.graph_name_text(registration, from)}.{shared3.graph_name_text(registration, item.original)}", ^used) }
+        }
+        .File(_, _) -> {}
+    }
+    true
+}
+
+// The Core libraries the written program reaches: each that a module of the
+// root package or of a dependency imports, writes a use of or makes a
+// recorded call into. A library only another Core module imports is not
+// among them: `used_core` is closed over Core's own dependencies, so it
+// answers only for the two libraries a bare `#Job`, `#Kernel` or shape alias
+// uses without a written place (CoreUsage.jet core_note_usage). None when any
+// library may have a say: the web partition is on, the package's own markers
+// stand on every function, or a module imports Core whole. In doubt a library
+// counts as used: a hook run for nothing costs time, a skipped one a finding.
+priv jet_driver_used_core_libraries: fn(registration: shared3.RegistrationGraph, checked: shared3.GraphResult) -> [String]? {
+    if registration.build_facts.package_markers.len() > 0 || shared3.active2(registration) { return None }
+    ^used: [String]{}
+    loop registration_module in registration.modules {
+        if compiler_services.module_is_supplied(registration_module) { skip }
+        loop row in registration_module.imports {
+            if !names_mod.module_is_core(row.target_module_identity) { skip }
+            if !jet_driver_note_core_import(registration, row.declaration, ^used) { return None }
+            jet_driver_note_core_library(names_mod.module_text(registration.module_table, row.target_module_identity), ^used)
+        }
+    }
+    // An import an inline module writes stands on its edge alone.
+    loop edge in registration.edges {
+        if !names_mod.module_is_core(edge.target_module_identity) { skip }
+        row: shared3.registration_module_index2(registration, edge.source_module_identity) ?? skip
+        if compiler_services.module_is_supplied(registration.modules[row]) { skip }
+        if !jet_driver_note_core_import(registration, edge.declaration, ^used) { return None }
+        jet_driver_note_core_library(names_mod.module_text(registration.module_table, edge.target_module_identity), ^used)
+    }
+    loop usage in checked.core_usage.modules {
+        row: shared3.registration_module_index2(registration, usage.module_identity) ?? skip
+        if compiler_services.module_is_supplied(registration.modules[row]) { skip }
+        loop written in usage.usage_spans { jet_driver_note_core_library(written.usage, ^used) }
+        loop name in usage.used_core {
+            library: jet_driver_core_library(name)
+            if library == "core.jobs" || library == "core.compute" { jet_driver_note_core_library(name, ^used) }
+        }
+    }
+    loop checked_module in checked.modules {
+        row: shared3.registration_module_index2(registration, checked_module.module_identity) ?? skip
+        if compiler_services.module_is_supplied(registration.modules[row]) { skip }
+        loop recorded in checked_module.recorded_calls {
+            if recorded.call == .Struct(_, fields) {
+                loop field in fields {
+                    if field.name != "callee" { skip }
+                    if field.value == .String(callee) { jet_driver_note_core_library(callee, ^used) }
+                }
+            }
+        }
+    }
+    Val(used)
+}
+
+// `hooks` without those of a Core library the written program never reaches
+// (jet_driver_used_core_libraries): such a hook has no marker, type or call
+// of its library to judge, so a hook must judge its own library alone. A hook
+// the program or a dependency declares always runs, on the complete round.
+settled_used_hooks: fn(hooks: ^^[SettledHook], registration: shared3.RegistrationGraph, checked: shared3.GraphResult) -> [SettledHook] {
+    kept: hooks.move()
+    used: jet_driver_used_core_libraries(registration, checked) ?? return kept
+    ^needed: [SettledHook]{}
+    loop hook in kept.move() {
+        if names_mod.module_is_core(hook.module_identity) {
+            if !used.contains(jet_driver_core_library(names_mod.module_text(registration.module_table, hook.module_identity))) { skip }
+        }
+        needed.push(hook)
+    }
+    needed
+}
+
 // The key of `hook`'s item: JET_DRIVER_SETTLED_KEY, its file and its name.
 settled_key: fn(hook: SettledHook) -> String {
     "{SETTLED_KEY}{hook.file}.{hook.name}"
@@ -274,9 +393,9 @@ settled_types2: fn(registration: shared3.RegistrationGraph, threads: threads_mod
 
 // The hooks of the moment `compiler.settled` the modules of `registration`
 // declare, by module then declaration order: the root package's, each
-// dependency package's and each loaded Core module's, as a marker's rules
-// run wherever its module is loaded. E0930 holds each to one
-// `compiler.Round` parameter (sema_marker_rules_check_moment_hook).
+// dependency package's and each loaded Core module's (settled_used_hooks then
+// drops those of a Core library the program never reaches). E0930 holds each
+// to one `compiler.Round` parameter (sema_marker_rules_check_moment_hook).
 declared2: fn(registration: shared3.RegistrationGraph) -> [SettledHook] {
     ^hooks: [SettledHook]{}
     no_delta: [foundation.InternerDelta]{}
@@ -323,6 +442,8 @@ settled_hooks: fn(
     ^hooks: declared2(registration)
     if had_prior_errors {
         hooks = settled_runnable_hooks(^^hooks, checked, diagnostics)
+    } else {
+        hooks = settled_used_hooks(^^hooks, registration, checked)
     }
     if hooks.len() == 0 { return SettledRun{registration: registration.move(), internal_problem: None} }
     // Every hook references one shared `Round` constant via `ConstRef`
@@ -370,11 +491,13 @@ settled_hooks: fn(
     ^run_diagnostics: [foundation.Diagnostic]{}
     lent_declared: foundation.compiler_take_rows<shared3.GraphModuleResult>(^checked.modules)
     trace_step_begin(request.trace_sink, "comptime.settled.run")
+    // A move out of a variable an early exit above also moves can deep-copy
+    // it, so the graph is swapped out for an empty one instead.
     ^run: run_comptime(
-        ^^registration,
+        replace(^registration, shared3.registration_graph_snapshot()),
         ^^lent_declared,
         None,
-        sources,
+        ^^sources,
         ^^run_values,
         foundation.compiler_take_rows<shared3.ComptimeFunctionResult>(^functions),
         request,
@@ -554,11 +677,13 @@ settled_projection: fn(
     ^memory_plan: [shared3.Plan]{}
     ^run_diagnostics: [foundation.Diagnostic]{}
     lent_declared: foundation.compiler_take_rows<shared3.GraphModuleResult>(^checked.modules)
+    // A move out of a variable an early exit above also moves can deep-copy
+    // it, so the graph is swapped out for an empty one instead.
     ^run: run_comptime(
-        ^^registration,
+        replace(^registration, shared3.registration_graph_snapshot()),
         ^^lent_declared,
         None,
-        sources,
+        ^^sources,
         ^^run_values,
         foundation.compiler_take_rows<shared3.ComptimeFunctionResult>(^functions),
         request,

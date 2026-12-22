@@ -22,12 +22,12 @@ BUILD_PLUGIN_MAX_COMPONENT_BYTES: 67108864
 
 // A plugin package refusal: the error string.
 #Error
-BuildPluginPackageError: struct {
+PluginPackageError: struct {
     message: String,
 }
 
-cli_build_plugin_error: fn(message: String) -> BuildPluginPackageError {
-    BuildPluginPackageError{message: message.copy()}
+cli_build_plugin_error: fn(message: String) -> PluginPackageError {
+    PluginPackageError{message: message.copy()}
 }
 
 // One verified plugin package: manifest identity, API, component digest, and
@@ -41,7 +41,7 @@ WasmComponentPluginSpec: struct {
 
     // Validate a manifest/component byte pair without reading either path, so
     // the bytes verified are the bytes run.
-    load_packaged_bytes: fn(manifest: [U8], component: [U8]) -> WasmComponentPluginSpec BuildPluginPackageError! {
+    load_packaged_bytes: fn(manifest: [U8], component: [U8]) -> WasmComponentPluginSpec PluginPackageError! {
         if manifest.len() > BUILD_PLUGIN_MAX_MANIFEST_BYTES {
             return Err(cli_build_plugin_error("plugin manifest exceeds {BUILD_PLUGIN_MAX_MANIFEST_BYTES} bytes"))
         }
@@ -59,7 +59,7 @@ WasmComponentPluginSpec: struct {
     }
 
     // `key = value` lines, `#` comments outside quotes, each field once.
-    from_manifest_text: fn(text: String) -> WasmComponentPluginSpec BuildPluginPackageError! {
+    from_manifest_text: fn(text: String) -> WasmComponentPluginSpec PluginPackageError! {
         if text.bytes().len() > BUILD_PLUGIN_MAX_MANIFEST_BYTES {
             return Err(cli_build_plugin_error("plugin manifest exceeds {BUILD_PLUGIN_MAX_MANIFEST_BYTES} bytes"))
         }
@@ -121,7 +121,7 @@ cli_build_plugin_manifest_line: fn(line: String) -> String {
 }
 
 // A non-empty quoted string with `\"` and `\\` only.
-cli_build_plugin_manifest_string: fn(value: String, field: String) -> String BuildPluginPackageError! {
+cli_build_plugin_manifest_string: fn(value: String, field: String) -> String PluginPackageError! {
     text: value.trim()
     if text.len() < 2 || !text.starts_with("\"") || !text.ends_with("\"") {
         return Err(cli_build_plugin_error("plugin manifest field {field} must be a quoted string"))
@@ -150,7 +150,7 @@ cli_build_plugin_manifest_string: fn(value: String, field: String) -> String Bui
 }
 
 // A bracketed list of quoted build abilities, kept in canonical order.
-cli_build_plugin_manifest_capabilities: fn(value: String) -> [build_effect.BuildEffect] BuildPluginPackageError! {
+cli_build_plugin_manifest_capabilities: fn(value: String) -> [build_effect.BuildEffect] PluginPackageError! {
     if !value.starts_with("[") || !value.ends_with("]") {
         return Err(cli_build_plugin_error("plugin manifest abilities must be a list"))
     }
@@ -172,7 +172,7 @@ cli_build_plugin_manifest_capabilities: fn(value: String) -> [build_effect.Build
 
 // The Component Model preamble, then every section's id and length framing up
 // to the end of the bytes.
-cli_build_plugin_validate_component: fn(bytes: [U8]) BuildPluginPackageError! {
+cli_build_plugin_validate_component: fn(bytes: [U8]) PluginPackageError! {
     preamble: [U8]{U8{0}, U8{97}, U8{115}, U8{109}, U8{13}, U8{0}, U8{1}, U8{0}}
     if bytes.len() < 8 || bytes.slice(0, 8) != preamble {
         return Err(cli_build_plugin_error("plugin component is not a valid WebAssembly Component Model binary"))
@@ -194,7 +194,7 @@ cli_build_plugin_validate_component: fn(bytes: [U8]) BuildPluginPackageError! {
 }
 
 // One unsigned LEB128 u32 at `offset`, advancing it.
-cli_build_plugin_read_u32_leb: fn(bytes: [U8], offset: ^Int) -> Int BuildPluginPackageError! {
+cli_build_plugin_read_u32_leb: fn(bytes: [U8], offset: ^Int) -> Int PluginPackageError! {
     ^value: 0
     ^shift: 0
     loop shift < 35 {
@@ -216,7 +216,7 @@ cli_build_plugin_read_u32_leb: fn(bytes: [U8], offset: ^Int) -> Int BuildPluginP
 // A regular, non-symlink package file of at most `limit` bytes, opened without
 // following a final link and checked again after opening, read with one byte of
 // headroom.
-cli_read_packaged_file_bounded: fn(path: String, label: String, limit: Int) -[FS]> [U8] BuildPluginPackageError! {
+cli_read_packaged_file_bounded: fn(path: String, label: String, limit: Int) -[FS]> [U8] PluginPackageError! {
     linked: files.lstat(path) !! return Err(cli_build_plugin_error("could not stat plugin {label}: {err:Debug}"))
     if linked.is_symlink || !linked.is_file {
         return Err(cli_build_plugin_error("plugin {label} must be a regular non-symlink file"))

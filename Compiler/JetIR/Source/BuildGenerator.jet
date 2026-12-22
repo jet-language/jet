@@ -4,7 +4,9 @@
 // env and hands the runtime two helpers built here: the producer, the body
 // itself run as the iterator's child task, each `yield` a runtime wait
 // point; and the release, which frees the env and drops what a producer that
-// never started still holds there. A consumer's pull resumes the producer; a
+// never started still holds there. The producer is a task of its own, so a
+// Sender or Receiver among the parameters is handed to it as to a task body
+// (BuildLedger.jet). A consumer's pull resumes the producer; a
 // dropped stream cancels it at its yield, where its cleanup runs.
 use foundation: jet_foundation.common
 
@@ -54,6 +56,7 @@ generator_producer: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Build
             layout.kind != .Unit -> shared3.emit2(^a.f, shared3.Op2.Load, slot, env, capture.offset, -1, a.line)
         }
         a.bindings.push(shared3.Binding{name: capture.name.copy(), slot: slot, owned: layout.drop.id != U32{0}})
+        shared3.take_ledgered(^m, p, ^a, slot, capture.row)
     }
     shared3.arm_params(^m, p, ^a, function)
     captured: shared3.mutable_captures(p, a, function.body)
@@ -104,6 +107,7 @@ generator_release: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builde
         layout: m.types[capture.row]
         if layout.kind == .Unit { skip }
         value: shared3.load_at2(m, ^r, env, capture.offset, capture.row)
+        shared3.take_ledgered(^m, p, ^r, value, capture.row)
         if capture.moved {
             glue: shared3.close_glue2(^m, p, ^r, capture.row, false, function.source_span)
             if glue >= 0 { shared3.close_call(^r, glue, value) }
@@ -170,6 +174,7 @@ build_generator: fn(m: ^Module, p: Program, b: ^Builder, function: foundation.Fn
     // A move parameter moves into the env; any other is copied there, the
     // caller keeping its own. The env is the heap's and outlives the call,
     // so what it holds moves there (BuildMove.jet).
+    ^handed: [CaptureSlot]{}
     loop (index, capture) in captures {
         slot: b.bindings[index].slot
         owned: b.bindings[index].owned
@@ -177,10 +182,16 @@ build_generator: fn(m: ^Module, p: Program, b: ^Builder, function: foundation.Fn
         store_at(^m, p, ^b, env, capture.offset, slot)
         if owned { disown(^b, slot) }
         move_stored(^m, p, ^b, capture.row, env, capture.offset)
+        handed.push(CaptureSlot{name: "", offset: capture.offset, row: capture.row, by_ref: false, body_owned: true})
     }
     if failed2(b) {
         return
     }
+    // No stop is delivered here: nothing drops the env yet.
+    stopping: b.stopping
+    b.stopping = true
+    hand_ledgered(^m, p, ^b, env, handed)
+    b.stopping = stopping
     producer: generator_producer(^m, p, ^b, function, captures, element)
     if producer < 0 {
         return

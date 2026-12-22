@@ -445,6 +445,28 @@ priv kit_test_prepare_driver: fn(root: String, words: String, checked: Bool{true
     files.remove_all(root) !! panic("remove allocation receipts scratch")
 }
 
+#Test("checked allocations accept a fatal record from a child killed by SIGABRT") {
+    root: shared3.kit_test_core_scratch("allocation-signal")
+    path: files.join(root, "child.alloc")
+    common.kit_exec_write(path, "checked-alloc 1 fatal\n")
+    ^expected: common.KitAllocExpected{}
+    ^observed: [common.KitAllocWitness]{}
+    common.kit_steps_expect_witness(^expected, Val(path.copy()))
+    // A signal death leaves no exit code: the receipt holds -1 and the signal.
+    ^trap: common.kit_steps_action_run()
+    trap.code = -1
+    trap.signal = Val(6)
+    trap.stderr = "jet checked allocator: double free of 0x1234\n  at:\n  first freed at:\n  allocated at:\n"
+    fatal: common.kit_steps_record_witness(^observed, ^expected, trap.copy(), Val(path.copy()), true)
+    assert(fatal.allocation == .Fatal && fatal.error == "" && fatal.code == -1 && fatal.signal == Val(6))
+    assert(observed.len() == 1 && expected.complete == 0 && expected.fatal == 1)
+    // Only SIGABRT is the allocator's own stop.
+    trap.signal = Val(11)
+    other: checked_alloc.kit_steps_check_witness(^^trap, path)
+    assert(other.allocation == .Invalid && other.error != "")
+    files.remove_all(root) !! panic("remove allocation signal scratch")
+}
+
 #Test("default step hooks resolve built after an explicit successful CLI build") {
     root: shared3.kit_test_core_scratch("steps-built")
     common.kit_exec_write(files.join(root, "hello.jet"), "run: fn() {{ print(\"hello\") }}\n")

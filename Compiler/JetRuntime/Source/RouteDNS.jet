@@ -860,12 +860,26 @@ dns_ok_list: fn(data_out: I64, length_out: I64, data_value: I64, length: I64) ->
     I64{1}
 }
 
+// Whether the program's network rights admit the DNS server a `*_at` lookup
+// names; a refusal is the lookup's message. An address that does not parse
+// passes, for dns_query to report.
+dns_server_admit: fn(server: I64, error: I64) -> Bool {
+    address: dns_parse_socket(server)
+    if (address == I64{0}) { return true }
+    refusal: effect_scope_address_refusal(address)
+    jet_rt_free(address, I64{56}, I64{8})
+    if (refusal == I64{0}) { return true }
+    ^_: dns_fail(error, refusal)
+    false
+}
+
 dns_milliseconds: fn(word: I64) -> I64 { jet_int_owned_to_i64(word) }
 
 // A/AAAA rdata of `width` bytes as JetIpAddr handles (family 4 or 6).
 dns_ip_lookup: fn(server: I64, name: I64, milliseconds: I64, qtype: I64, width: I64, data_out: I64, length_out: I64, error: I64) -> I64 {
     native: dns_milliseconds(milliseconds)
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    if !dns_server_admit(server, error) { return I64{0} }
     answer: dns_answer(server, name, qtype, native, error)
     if !answer.found { return I64{0} }
     handles: if (answer.matches == I64{0}) { I64{0} } else { jet_rt_alloc(answer.matches * I64{8}, I64{8}) }
@@ -959,6 +973,7 @@ dns_text_column: fn(status: I64, data_out: I64, length_out: I64) -> I64 {
 #Export(c) jet_net_dns_txt_at_lookup: fn(server: I64, name: I64, milliseconds: I64, data_out: I64, length_out: I64, error: I64) -> I64 {
     native: dns_milliseconds(milliseconds)
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    if !dns_server_admit(server, error) { return rt_text_settle_failure(I64{0}, error) }
     rt_text_settle_failure(dns_text_column(dns_txt_at(server, name, native, data_out, length_out, error), data_out, length_out), error)
 }
 
@@ -1099,6 +1114,7 @@ dns_srv_at: fn(server: I64, name: I64, milliseconds: I64, data_out: I64, length_
 #Export(c) jet_net_dns_srv_at_lookup: fn(server: I64, name: I64, milliseconds: I64, data_out: I64, length_out: I64, error: I64) -> I64 {
     native: dns_milliseconds(milliseconds)
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    if !dns_server_admit(server, error) { return rt_text_settle_failure(I64{0}, error) }
     rt_text_settle_failure(dns_srv_at(server, name, native, data_out, length_out, error), error)
 }
 
@@ -1305,6 +1321,8 @@ dns_system_lookup_kind: fn(name: I64, milliseconds: I64, kind: I64, data_out: I6
     if (native < I64{0}) {
         return dns_fail(error, rt_static_text("network timeout must be non-negative"))
     }
+    refusal: effect_scope_host_refusal(name)
+    if (refusal != I64{0}) { return dns_fail(error, refusal) }
     deadline: dns_deadline_after(native, error)
     if (deadline == I64{0}) { return I64{0} }
     list: jet_rt_alloc(I64{16}, I64{8})
@@ -1369,6 +1387,18 @@ dns_system_lookup_kind: fn(name: I64, milliseconds: I64, kind: I64, data_out: I6
     rt_text_settle_failure(dns_system_lookup_kind(name, milliseconds, I64{2}, data_out, length_out, error), error)
 }
 
+// The status of a lookup of `name` that answered the rows at `rows_out`: 1, or
+// a failure that frees them when the program's network rights deny one
+// (Authority.jet effect_scope_answer_refusal).
+dns_system_admit: fn(name: I64, rows_out: I64, count_out: I64, error: I64) -> I64 {
+    rows: net_word(rows_out, I64{0})
+    count: net_word(count_out, I64{0})
+    refusal: effect_scope_answer_refusal(name, rows, count)
+    if (refusal == I64{0}) { return I64{1} }
+    jet_rt_free(rows, count * I64{56}, I64{8})
+    dns_fail(error, refusal)
+}
+
 // jet_net_dns_system_lookup: the platform resolver (HostNetLookup.jet) for
 // (name, 0) on this task, its waits shielded and bounded by this lookup's
 // deadline. An IP literal resolves to itself.
@@ -1377,8 +1407,10 @@ dns_system_addresses: fn(name: I64, milliseconds: I64, rows_out: I64, count_out:
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     deadline: dns_lookup_deadline(milliseconds, name, error)
     if (deadline == I64{0}) { return I64{0} }
+    refusal: effect_scope_host_refusal(name)
+    if (refusal != I64{0}) { return dns_fail(error, refusal) }
     if (!testing_has_nul(name) && rt_text_find(name, rt_static_text("%"), I64{0}, false) < I64{0} && net_route_numeric(name, I64{0}, rows_out, count_out)) {
-        return I64{1}
+        return dns_system_admit(name, rows_out, count_out, error)
     }
     length: rt_text_len(name)
     if testing_has_nul(name) {
@@ -1394,7 +1426,7 @@ dns_system_addresses: fn(name: I64, milliseconds: I64, rows_out: I64, count_out:
     jet_rt_free(errno, I64{8}, I64{8})
     jet_rt_free(host, length + I64{1}, I64{1})
     if (status == I64{1}) {
-        if (dns_remaining(deadline, name, error) != I64{0}) { return I64{1} }
+        if (dns_remaining(deadline, name, error) != I64{0}) { return dns_system_admit(name, rows_out, count_out, error) }
         jet_rt_free(net_word(rows_out, I64{0}), net_word(count_out, I64{0}) * I64{56}, I64{8})
         return I64{0}
     }

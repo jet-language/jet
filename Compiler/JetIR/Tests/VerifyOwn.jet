@@ -1173,9 +1173,17 @@ priv vo_expect_lowering_leak: fn(m: ^shared3.Module) {
     }
 }
 
+// The module of vo_module with `t.list` a real List row: only a List's own
+// header may be reset in place (an inline enum can have the same three words).
+priv vo_list_module: fn() -> {m: shared3.Module, t: VOTypes} {
+    { m: ^m, t: t }: vo_module()
+    m.types[t.list].ty = shared3.module_intern_tid(^m, foundation.Type.List{element: foundation.Type.Int})
+    {m: m, t: t}
+}
+
 #Test("verify_own_full_header_reset_after_drop_rejoins_a_live_list") {
     loop mode in 0..<4 {
-        { m: ^m, t: t }: vo_module()
+        { m: ^m, t: t }: vo_list_module()
         ^f: vo_fn(^m, "clear_list")
         cond: shared3.slot2(^f, t.bool, shared3.SlotKind.Param, -1, 1)
         header: shared3.slot2(^f, t.list, shared3.SlotKind.Local, -1, 1)
@@ -1349,7 +1357,7 @@ priv vo_list_drop_glue: fn(m: ^shared3.Module, t: VOTypes) -> Int {
 
 #Test("verify_own_retired_buffer_header_must_be_fully_reinitialized") {
     loop mode in 0..<3 {
-        { m: ^m, t: t }: vo_module()
+        { m: ^m, t: t }: vo_list_module()
         free: vo_list_drop_glue(^m, t)
 
         ^f: vo_fn(^m, "retire")
@@ -2243,6 +2251,664 @@ priv vo_nested_loops: fn(m: ^shared3.Module, t: VOTypes, name: String, depth: In
         if guarded { assert_eq(findings.len(), 0) } else {
             assert_eq(findings.len(), 1)
             assert_eq(findings[0].rule, shared3.BRANCH_SKEW)
+        }
+    }
+}
+
+// What one region of `vo_regions` gets wrong.
+priv VO_CLEAN: 0
+priv VO_RETURN_KEEPS: 1
+priv VO_BREAK_KEEPS: 2
+priv VO_CONTINUE_KEEPS: 3
+priv VO_UNGUARDED_DROP: 4
+priv VO_SECOND_DROP: 5
+
+// `regions` copies of one shape, each on its own slots: an owner `a` with a
+// live flag, nested If/Else arms, a Loop with a break and a continue, an early
+// return, and an owner `c` whose two Ifs share one condition. The last region
+// carries `defect`. `idle` further slots, every other one an owner, are never
+// touched.
+priv vo_regions: fn(m: ^shared3.Module, t: VOTypes, regions: Int, idle: Int, defect: Int) -> shared3.Function {
+    ^f: vo_fn(^m, "regions")
+    loop _ in 0..<(regions * 3) { _: shared3.slot2(^f, t.bool, shared3.SlotKind.Param, -1, 10) }
+    loop region in 0..<regions {
+        planted: if region == regions - 1 { defect } else { VO_CLEAN }
+        p: region * 3
+        q: region * 3 + 1
+        stop: region * 3 + 2
+        a: shared3.slot2(^f, t.handle, shared3.SlotKind.Local, -1, 11)
+        live: shared3.slot2(^f, t.bool, shared3.SlotKind.Local, -1, 11)
+        b: shared3.slot2(^f, t.handle, shared3.SlotKind.Temp, -1, 11)
+        c: shared3.slot2(^f, t.handle, shared3.SlotKind.Temp, -1, 11)
+        w: shared3.slot2(^f, t.word, shared3.SlotKind.Temp, -1, 11)
+        _: shared3.emit2(^f, shared3.Op2.Call, a, t.make_handle, 0, 0, 12)
+        _: shared3.emit2(^f, shared3.Op2.Const, live, 1, -1, -1, 12)
+        _: shared3.open_if(^f, q, 13)
+        _: shared3.emit2(^f, shared3.Op2.Call, c, t.make_handle, 0, 0, 13)
+        shared3.end2(^f, 13)
+        _: shared3.open_if(^f, p, 14)
+        _: shared3.open_if(^f, q, 15)
+        _: shared3.emit2(^f, shared3.Op2.Drop, -1, a, -1, -1, 15)
+        _: shared3.emit2(^f, shared3.Op2.Const, live, 0, -1, -1, 15)
+        shared3.else2(^f, 16)
+        read: shared3.args2(^f, [Int]{a})
+        _: shared3.emit2(^f, shared3.Op2.Call, w, t.read_handle, read, 1, 16)
+        shared3.end2(^f, 16)
+        shared3.else2(^f, 17)
+        _: shared3.open2(^f, shared3.Op2.Block, 18)
+        _: shared3.open2(^f, shared3.Op2.Loop, 18)
+        _: shared3.emit2(^f, shared3.Op2.Call, b, t.make_handle, 0, 0, 19)
+        _: shared3.open_if(^f, stop, 20)
+        if planted != VO_BREAK_KEEPS { _: shared3.emit2(^f, shared3.Op2.Drop, -1, b, -1, -1, 20) }
+        _: shared3.emit2(^f, shared3.Op2.Br, -1, 2, -1, -1, 20)
+        shared3.end2(^f, 20)
+        if planted != VO_CONTINUE_KEEPS { _: shared3.emit2(^f, shared3.Op2.Drop, -1, b, -1, -1, 21) }
+        _: shared3.emit2(^f, shared3.Op2.BrIf, -1, q, 0, -1, 22)
+        _: shared3.open_if(^f, live, 23)
+        _: shared3.emit2(^f, shared3.Op2.Drop, -1, a, -1, -1, 23)
+        _: shared3.emit2(^f, shared3.Op2.Const, live, 0, -1, -1, 23)
+        shared3.end2(^f, 23)
+        _: shared3.emit2(^f, shared3.Op2.Br, -1, 0, -1, -1, 24)
+        shared3.end2(^f, 24)
+        shared3.end2(^f, 24)
+        shared3.end2(^f, 24)
+        _: shared3.open_if(^f, q, 25)
+        _: shared3.emit2(^f, shared3.Op2.Drop, -1, c, -1, -1, 25)
+        shared3.end2(^f, 25)
+        _: shared3.open_if(^f, stop, 26)
+        if planted != VO_RETURN_KEEPS {
+            _: shared3.open_if(^f, live, 27)
+            _: shared3.emit2(^f, shared3.Op2.Drop, -1, a, -1, -1, 27)
+            shared3.end2(^f, 27)
+        }
+        _: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 28)
+        shared3.end2(^f, 28)
+        if planted != VO_UNGUARDED_DROP { _: shared3.open_if(^f, live, 29) }
+        _: shared3.emit2(^f, shared3.Op2.Drop, -1, a, -1, -1, 29)
+        if planted != VO_UNGUARDED_DROP { shared3.end2(^f, 29) }
+        if planted == VO_SECOND_DROP { _: shared3.emit2(^f, shared3.Op2.Drop, -1, a, -1, -1, 30) }
+    }
+    _: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 31)
+    loop at in 0..<idle { _: shared3.slot2(^f, if (at & 1) == 0 { t.handle } else { t.word }, shared3.SlotKind.Temp, -1, 32) }
+    f
+}
+
+priv vo_region_findings: fn(regions: Int, idle: Int, defect: Int) -> {visits: Int, found: [String]} {
+    { m: ^m, t: t }: vo_module()
+    f: vo_regions(^m, t, regions, idle, defect)
+    ^out: [shared3.Finding]{}
+    visits: shared3.ir_verify_own_function(m, shared3.context3(m), f, "ir.build", ^out)
+    {visits: visits, found: ([loop finding in out { "{finding.rule}: {finding.message}" }])}
+}
+
+#Test("verify_own_finds_the_same_in_a_function_with_many_idle_slots") {
+    expected: [[String]]{
+        [String]{},
+        [String]{"own.leak: at 118 return: local s19 may still be live on exit (dropped or moved on only some paths) (first destination at 84 call, line 12, exit line 28)"},
+        [String]{
+            "own.leak: at 120 return: temp s21 may still be live on exit (dropped or moved on only some paths) (first destination at 99 call, line 19, exit line 28)",
+            "own.leak: at 125 return: temp s21 may still be live on exit (dropped or moved on only some paths) (first destination at 99 call, line 19, exit line 31)",
+        },
+        [String]{
+            "own.overwrite: at 99 call: temp s21 overwritten while possibly holding a live owned value",
+            "own.leak: at 110 end: temp s21 created inside loop is still live on loop back-edge",
+        },
+        [String]{"own.branch_skew: at 123 drop: local s19 dropped or closed unconditionally when live on only some paths"},
+        [String]{"own.double_drop: at 126 drop: local s19 dropped or closed when already dead"},
+    }
+    loop (defect, want) in expected {
+        plain: vo_region_findings(3, 0, defect)
+        idle: vo_region_findings(3, 5000, defect)
+        assert_eq(plain.found, want)
+        assert_eq(idle.found, want)
+        assert_eq(idle.visits, plain.visits)
+    }
+}
+
+#Test("verify_own_walk_costs_what_its_branches_touch") {
+    few: vo_region_findings(10, 0, VO_UNGUARDED_DROP)
+    some: vo_region_findings(100, 0, VO_UNGUARDED_DROP)
+    many: vo_region_findings(1000, 0, VO_UNGUARDED_DROP)
+    // 108,000 slots, 42,000 instructions and 7,000 Ifs: the slots that no
+    // branch touches cost nothing, and each further region costs the same.
+    huge: vo_region_findings(1000, 100000, VO_UNGUARDED_DROP)
+    assert(few.visits > 0)
+    assert_eq(huge.visits, many.visits)
+    assert_eq(many.visits - some.visits, (some.visits - few.visits) * 10)
+    assert_eq(huge.found.len(), 1)
+    assert_eq(huge.found, many.found)
+    assert(huge.found[0].starts_with(shared3.BRANCH_SKEW))
+}
+
+// Adds the uniqueness helper of `t.handle` boxes to `m`.
+priv vo_unique: fn(m: ^shared3.Module, t: VOTypes) -> Int {
+    m.types[t.handle].clone = shared3.name_of(^m, shared3.box_share())
+    ^helper: shared3.function_new(^m, "unique", "#box.unique<OwnedHandle>", "", "vo.jet", 1)
+    helper.result = t.handle
+    p: shared3.slot2(^helper, t.handle, shared3.SlotKind.Param, -1, 1)
+    _: shared3.emit2(^helper, shared3.Op2.Return, -1, p, -1, -1, 1)
+    vo_add(^m, helper)
+}
+
+// Opens a window on the box in `cell` and returns the box: it is made unique
+// and, when `stored`, written back to the same cell.
+priv vo_window: fn(f: ^shared3.Function, t: VOTypes, unique: Int, cell: Int, stored: Bool, line: Int) -> Int {
+    box: shared3.slot2(^f, t.handle, shared3.SlotKind.Temp, -1, line)
+    fresh: shared3.slot2(^f, t.handle, shared3.SlotKind.Temp, -1, line)
+    _: shared3.emit2(^f, shared3.Op2.Load, box, cell, 0, -1, line)
+    args: shared3.args2(^f, [Int]{box})
+    _: shared3.emit2(^f, shared3.Op2.Call, fresh, unique, args, 1, line)
+    _: shared3.emit2(^f, shared3.Op2.Move, box, fresh, -1, -1, line)
+    if stored { _: shared3.emit2(^f, shared3.Op2.Store, -1, cell, 0, box, line) }
+    box
+}
+
+// The address of the word at byte 8 of the payload of `box`.
+priv vo_place: fn(f: ^shared3.Function, t: VOTypes, box: Int, line: Int) -> Int {
+    place: shared3.slot2(^f, t.word, shared3.SlotKind.Temp, -1, line)
+    _: shared3.emit2(^f, shared3.Op2.Offset, place, box, 8, -1, line)
+    place
+}
+
+#Test("verify_own_window_inside_a_window_lends_until_a_link_breaks") {
+    // 0 two windows deep, 1 three deep, 2 the inner box is consumed and not
+    // stored back, 3 the outer cell is rewritten, 4 the inner place is
+    // rewritten, 5 the lent inner box is consumed, 6 it is dropped, 7 the
+    // outer box is consumed and not stored back.
+    loop mode in 0..<8 {
+        { m: ^m, t: t }: vo_module()
+        unique: vo_unique(^m, t)
+        ^f: vo_fn(^m, "nested_window")
+        cell: shared3.slot2(^f, t.word, shared3.SlotKind.Param, -1, 1)
+        tag: shared3.slot2(^f, t.word, shared3.SlotKind.Temp, -1, 1)
+        outer: vo_window(^f, t, unique, cell, mode != 7, 2)
+        ^place: vo_place(^f, t, outer, 3)
+        if mode == 1 {
+            middle: vo_window(^f, t, unique, place, true, 4)
+            place = vo_place(^f, t, middle, 5)
+        }
+        if mode == 7 {
+            taken: shared3.args2(^f, [Int]{outer})
+            _: shared3.emit2(^f, shared3.Op2.Call, -1, t.consume_handle, taken, 1, 6)
+        }
+        inner: vo_window(^f, t, unique, place, mode != 2, 7)
+        args: shared3.args2(^f, [Int]{inner})
+        if mode == 2 || mode == 5 { _: shared3.emit2(^f, shared3.Op2.Call, -1, t.consume_handle, args, 1, 8) }
+        if mode == 3 { _: shared3.emit2(^f, shared3.Op2.Store, -1, cell, 0, cell, 8) }
+        if mode == 4 { _: shared3.emit2(^f, shared3.Op2.Store, -1, place, 0, cell, 8) }
+        if mode == 6 { _: shared3.emit2(^f, shared3.Op2.Drop, -1, inner, -1, -1, 8) }
+        _: shared3.emit2(^f, shared3.Op2.Load, tag, inner, 0, -1, 9)
+        _: shared3.emit2(^f, shared3.Op2.Store, -1, inner, 0, tag, 9)
+        _: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 10)
+        _: vo_add(^m, f)
+        findings: shared3.module4(^m, "ir.build", threads_mod.compiler_threads_single())
+        if mode < 2 {
+            assert_eq(findings.len(), 0)
+        } else {
+            assert(vo_has_rule(findings, if mode == 6 { verify_own.DOUBLE_DROP } else { verify_own.USE_AFTER_MOVE }))
+        }
+    }
+}
+
+#Test("verify_own_window_of_one_arm_outlives_an_arm_that_never_made_the_box") {
+    // `cond && right`: 0 the window opens in the then arm, 1 in the else arm,
+    // 2 in the then arm inside an outer window. 3 the box is consumed and not
+    // stored back, 4 the window closes before the merge, 5 the other arm
+    // consumed the box, 6 the cell is rewritten after the merge. Each arm opens
+    // its own window on the cell and the then arm's (7) or the else arm's (8)
+    // box is read.
+    loop mode in 0..<9 {
+        { m: ^m, t: t }: vo_module()
+        unique: vo_unique(^m, t)
+        ^f: vo_fn(^m, "right_window")
+        ^cell: shared3.slot2(^f, t.word, shared3.SlotKind.Param, -1, 1)
+        cond: shared3.slot2(^f, t.bool, shared3.SlotKind.Param, -1, 1)
+        both: shared3.slot2(^f, t.bool, shared3.SlotKind.Temp, -1, 1)
+        right: shared3.slot2(^f, t.bool, shared3.SlotKind.Temp, -1, 1)
+        tag: shared3.slot2(^f, t.word, shared3.SlotKind.Temp, -1, 1)
+        if mode == 2 {
+            outer: vo_window(^f, t, unique, cell, true, 2)
+            cell = vo_place(^f, t, outer, 2)
+        }
+        _: shared3.emit2(^f, shared3.Op2.Copy, both, cond, -1, -1, 3)
+        shared3.open_if(^f, cond, 3)
+        if mode == 1 { shared3.else2(^f, 3) }
+        ^box: vo_window(^f, t, unique, cell, mode != 3, 4)
+        args: shared3.args2(^f, [Int]{box})
+        _: shared3.emit2(^f, shared3.Op2.Load, right, box, 0, -1, 5)
+        _: shared3.emit2(^f, shared3.Op2.Copy, both, right, -1, -1, 5)
+        if mode == 3 { _: shared3.emit2(^f, shared3.Op2.Call, -1, t.consume_handle, args, 1, 5) }
+        if mode == 4 { _: shared3.emit2(^f, shared3.Op2.Store, -1, cell, 0, cell, 5) }
+        if mode == 5 {
+            shared3.else2(^f, 6)
+            _: shared3.emit2(^f, shared3.Op2.Call, box, t.make_handle, 0, 0, 6)
+            _: shared3.emit2(^f, shared3.Op2.Call, -1, t.consume_handle, args, 1, 6)
+        }
+        if mode >= 7 {
+            shared3.else2(^f, 6)
+            other: vo_window(^f, t, unique, cell, true, 6)
+            if mode == 8 { box = other }
+        }
+        shared3.end2(^f, 7)
+        if mode == 6 { _: shared3.emit2(^f, shared3.Op2.Store, -1, cell, 0, cell, 7) }
+        shared3.open_if(^f, both, 8)
+        _: shared3.emit2(^f, shared3.Op2.Load, tag, box, 8, -1, 8)
+        shared3.end2(^f, 9)
+        _: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 9)
+        _: vo_add(^m, f)
+        findings: shared3.module4(^m, "ir.build", threads_mod.compiler_threads_single())
+        if mode < 3 {
+            assert_eq(findings.len(), 0)
+        } else {
+            assert(vo_has_rule(findings, verify_own.USE_AFTER_MOVE))
+        }
+    }
+}
+
+// A record of a `vo_record` at byte 0 and a `tail` (24 bytes) at byte 24, and
+// the functions that make one and close what is left of one, which close each
+// member unless `armed` says that it left.
+priv vo_pair: fn(m: ^shared3.Module, t: VOTypes, tail: Int) -> {row: Int, record: Int, make: Int, close: Int} {
+    record: vo_record(^m, t)
+    key: "#drop<Pair>"
+    tid: shared3.module_intern_tid(^m, foundation.Type.Named{name: "Pair"})
+    pair_drop: shared3.name_of(^m, key)
+    row: shared3.intern_type(^m, "Pair", shared3.Type2{ty: tid, kind: shared3.TypeKind2.Aggregate, size: 48, align: 8, class: shared3.Class.Pointer, signed: false, bits: 64, drop: pair_drop})
+    ^glue: shared3.function_new(^m, "drop_pair", key, "", "vo.jet", 1)
+    glue.param_moved.push(false)
+    pair: shared3.slot2(^glue, row, shared3.SlotKind.Param, -1, 1)
+    first: shared3.slot2(^glue, record, shared3.SlotKind.Temp, -1, 1)
+    second: shared3.slot2(^glue, tail, shared3.SlotKind.Temp, -1, 1)
+    _: shared3.emit2(^glue, shared3.Op2.Offset, first, pair, 0, -1, 1)
+    _: shared3.emit2(^glue, shared3.Op2.Drop, -1, first, -1, -1, 1)
+    _: shared3.emit2(^glue, shared3.Op2.Offset, second, pair, 24, -1, 1)
+    _: shared3.emit2(^glue, shared3.Op2.Drop, -1, second, -1, -1, 1)
+    _: shared3.emit2(^glue, shared3.Op2.Return, -1, -1, -1, -1, 1)
+    _: vo_add(^m, glue)
+    ^maker: shared3.function_new(^m, "make_pair", "test:vo.make_pair", "", "vo.jet", 1)
+    maker.result = row
+    maker.asm = true
+    make: vo_add(^m, maker)
+    ^closer: shared3.function_new(^m, "close_pair", "#close.parts<Pair>", "", "vo.jet", 1)
+    closer.param_moved.push(false)
+    closer.param_moved.push(false)
+    value: shared3.slot2(^closer, row, shared3.SlotKind.Param, -1, 1)
+    armed: shared3.slot2(^closer, t.word, shared3.SlotKind.Param, -1, 1)
+    zero: shared3.slot2(^closer, t.word, shared3.SlotKind.Temp, -1, 1)
+    _: shared3.emit2(^closer, shared3.Op2.Const, zero, 0, -1, -1, 1)
+    loop (at, member) in [Int]{record, tail} {
+        close_member: vo_borrower(^m, "close_member", "#close<Member{at}>", member)
+        item: shared3.slot2(^closer, member, shared3.SlotKind.Temp, -1, 1)
+        mask: shared3.slot2(^closer, t.word, shared3.SlotKind.Temp, -1, 1)
+        left: shared3.slot2(^closer, t.word, shared3.SlotKind.Temp, -1, 1)
+        intact: shared3.slot2(^closer, t.bool, shared3.SlotKind.Temp, -1, 1)
+        _: shared3.emit2(^closer, shared3.Op2.Offset, item, value, at * 24, -1, 1)
+        _: shared3.emit2(^closer, shared3.Op2.Const, mask, 2 << at, -1, -1, 1)
+        _: shared3.emit2(^closer, shared3.Op2.BitAnd, left, armed, mask, shared3.OVERFLOW_WRAP, 1)
+        _: shared3.emit2(^closer, shared3.Op2.Eq, intact, left, zero, -1, 1)
+        shared3.open_if(^closer, intact, 1)
+        args: shared3.args2(^closer, [Int]{item})
+        _: shared3.emit2(^closer, shared3.Op2.Call, -1, close_member, args, 1, 1)
+        shared3.end2(^closer, 1)
+    }
+    _: shared3.emit2(^closer, shared3.Op2.Return, -1, -1, -1, -1, 1)
+    close: vo_add(^m, closer)
+    {row: row, record: record, make: make, close: close}
+}
+
+// Adds a function `key` that borrows one value of type `row`.
+priv vo_borrower: fn(m: ^shared3.Module, name: String, key: String, row: Int) -> Int {
+    ^f: shared3.function_new(^m, name, key, "", "vo.jet", 1)
+    f.param_moved.push(false)
+    _: shared3.slot2(^f, row, shared3.SlotKind.Param, -1, 1)
+    f.asm = true
+    vo_add(^m, f)
+}
+
+// Moves the member of type `row` at byte `offset` of `pair` to a new temp.
+priv vo_take: fn(f: ^shared3.Function, pair: Int, row: Int, offset: Int, line: Int) -> Int {
+    part: shared3.slot2(^f, row, shared3.SlotKind.Temp, -1, line)
+    taken: shared3.slot2(^f, row, shared3.SlotKind.Temp, -1, line)
+    _: shared3.emit2(^f, shared3.Op2.Offset, part, pair, offset, -1, line)
+    _: shared3.emit2(^f, shared3.Op2.StackAddress, taken, 24, 8, -1, line)
+    copied: shared3.emit2(^f, shared3.Op2.CopyBytes, -1, taken, part, 24, line)
+    f.transfer_copies.push(copied)
+    taken
+}
+
+// Sets `bit` of `armed` while it is armed: the part of that bit left.
+priv vo_mark: fn(f: ^shared3.Function, t: VOTypes, armed: Int, bit: Int, line: Int) {
+    one: shared3.slot2(^f, t.word, shared3.SlotKind.Temp, -1, line)
+    live: shared3.slot2(^f, t.word, shared3.SlotKind.Temp, -1, line)
+    mask: shared3.slot2(^f, t.word, shared3.SlotKind.Temp, -1, line)
+    _: shared3.emit2(^f, shared3.Op2.Const, one, 1, -1, -1, line)
+    _: shared3.emit2(^f, shared3.Op2.BitAnd, live, armed, one, shared3.OVERFLOW_WRAP, line)
+    _: shared3.emit2(^f, shared3.Op2.Const, mask, bit, -1, -1, line)
+    _: shared3.emit2(^f, shared3.Op2.Mul, live, live, mask, shared3.OVERFLOW_WRAP, line)
+    _: shared3.emit2(^f, shared3.Op2.BitOr, armed, armed, live, shared3.OVERFLOW_WRAP, line)
+}
+
+// What `vo_husk` gets wrong.
+priv VO_HUSK_CLEAN: 0
+priv VO_HUSK_LOAD: 1
+priv VO_HUSK_MOVE_AGAIN: 2
+priv VO_HUSK_REFILL: 3
+priv VO_HUSK_LENT: 4
+priv VO_HUSK_CLOSE_WHOLE: 5
+priv VO_HUSK_CLOSE_MEMBERS: 6
+priv VO_HUSK_SETTLE: 7
+priv VO_HUSK_UNMARKED: 8
+priv VO_HUSK_ARMED_UNKNOWN: 9
+priv VO_HUSK_CLOSE_OP: 10
+priv VO_HUSK_DROP_TWICE: 11
+priv VO_HUSK_REFILL_EARLY: 12
+priv VO_HUSK_ZERO_ONE_PATH: 13
+
+// Both members of a pair ending in a `tail` move out, `heads` and `tails` name
+// the words then stored zero, and the record is closed by its parts on one
+// path and dropped. `defect` is what goes wrong besides.
+priv vo_husk: fn(m: ^shared3.Module, t: VOTypes, tail: Int, heads: [Int], tails: [Int], defect: Int) -> [shared3.Finding] {
+    kit: vo_pair(^m, t, tail)
+    lend: vo_borrower(^m, "read_pair", "test:vo.read_pair", kit.row)
+    whole: if {
+        defect == VO_HUSK_CLOSE_WHOLE -> vo_borrower(^m, "close_whole", "#close<Pair>", kit.row)
+        defect == VO_HUSK_CLOSE_MEMBERS -> vo_borrower(^m, "close_members", "#close.members<Pair>", kit.row)
+        defect == VO_HUSK_SETTLE -> vo_borrower(^m, "settle", "#settle<Pair>", kit.row)
+        else -> -1
+    }
+    ^f: vo_fn(^m, "husk")
+    flag: shared3.slot2(^f, t.bool, shared3.SlotKind.Param, -1, 1)
+    unknown: shared3.slot2(^f, t.word, shared3.SlotKind.Param, -1, 1)
+    pair: shared3.slot2(^f, kit.row, shared3.SlotKind.Temp, -1, 1)
+    armed: shared3.slot2(^f, t.word, shared3.SlotKind.Local, -1, 1)
+    zero: shared3.slot2(^f, t.word, shared3.SlotKind.Temp, -1, 1)
+    one: shared3.slot2(^f, t.word, shared3.SlotKind.Temp, -1, 1)
+    alone: shared3.args2(^f, [Int]{pair})
+    parts: shared3.args2(^f, [Int]{pair, if defect == VO_HUSK_ARMED_UNKNOWN { unknown } else { armed }})
+    _: shared3.emit2(^f, shared3.Op2.Const, zero, 0, -1, -1, 1)
+    _: shared3.emit2(^f, shared3.Op2.Const, one, 1, -1, -1, 1)
+    _: shared3.emit2(^f, shared3.Op2.Call, pair, kit.make, 0, 0, 2)
+    _: shared3.emit2(^f, shared3.Op2.Const, armed, 1, -1, -1, 2)
+    vo_mark(^f, t, armed, 2, 3)
+    first: vo_take(^f, pair, kit.record, 0, 3)
+    loop at in heads { _: shared3.emit2(^f, shared3.Op2.Store, -1, pair, at, zero, 4) }
+    if defect == VO_HUSK_REFILL_EARLY { _: shared3.emit2(^f, shared3.Op2.Store, -1, pair, 8, one, 4) }
+    if defect != VO_HUSK_UNMARKED { vo_mark(^f, t, armed, 4, 5) }
+    second: vo_take(^f, pair, tail, 24, 5)
+    if defect == VO_HUSK_ZERO_ONE_PATH { shared3.open_if(^f, flag, 6) }
+    loop at in tails { _: shared3.emit2(^f, shared3.Op2.Store, -1, pair, at, zero, 6) }
+    if defect == VO_HUSK_ZERO_ONE_PATH { shared3.end2(^f, 6) }
+    if defect == VO_HUSK_LOAD {
+        word: shared3.slot2(^f, t.word, shared3.SlotKind.Temp, -1, 7)
+        _: shared3.emit2(^f, shared3.Op2.Load, word, pair, 8, -1, 7)
+    }
+    if defect == VO_HUSK_MOVE_AGAIN {
+        again: vo_take(^f, pair, tail, 24, 7)
+        _: shared3.emit2(^f, shared3.Op2.Drop, -1, again, -1, -1, 7)
+    }
+    if defect == VO_HUSK_REFILL { _: shared3.emit2(^f, shared3.Op2.Store, -1, pair, 8, one, 7) }
+    if defect == VO_HUSK_LENT { _: shared3.emit2(^f, shared3.Op2.Call, -1, lend, alone, 1, 7) }
+    if whole >= 0 { _: shared3.emit2(^f, shared3.Op2.Call, -1, whole, alone, 1, 7) }
+    shared3.open_if(^f, flag, 8)
+    _: shared3.emit2(^f, shared3.Op2.Call, -1, kit.close, parts, 2, 8)
+    shared3.end2(^f, 8)
+    _: shared3.emit2(^f, if defect == VO_HUSK_CLOSE_OP { shared3.Op2.Close } else { shared3.Op2.Drop }, -1, pair, -1, -1, 9)
+    if defect == VO_HUSK_DROP_TWICE { _: shared3.emit2(^f, shared3.Op2.Drop, -1, pair, -1, -1, 9) }
+    _: shared3.emit2(^f, shared3.Op2.Drop, -1, first, -1, -1, 10)
+    _: shared3.emit2(^f, shared3.Op2.Drop, -1, second, -1, -1, 10)
+    _: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 11)
+    _: vo_add(^m, f)
+    shared3.module4(^m, "ir.build", threads_mod.compiler_threads_single())
+}
+
+#Test("verify_own_zeroing_moved_members_disarms_the_record_once") {
+    loop defect in VO_HUSK_CLEAN..<(VO_HUSK_ZERO_ONE_PATH + 1) {
+        { m: ^m, t: t }: vo_module()
+        findings: vo_husk(^m, t, t.string, [Int]{8, 16}, [Int]{24, 32, 40}, defect)
+        if defect == VO_HUSK_CLEAN {
+            assert_eq(findings.len(), 0)
+            skip
+        }
+        // A close or a read of the empty record is a use of it, whatever its
+        // words hold; the others only drop it wrongly.
+        used: defect <= VO_HUSK_ARMED_UNKNOWN
+        assert(vo_has_rule(findings, if used { verify_own.USE_AFTER_MOVE } else { verify_own.DOUBLE_DROP }))
+    }
+}
+
+#Test("verify_own_record_with_an_unzeroed_word_is_still_armed") {
+    // The first member never zeroed, half of it, and the String without its
+    // length, capacity or data word.
+    heads: [[Int]]{[Int]{}, [Int]{8}, [Int]{8, 16}, [Int]{8, 16}, [Int]{8, 16}}
+    tails: [[Int]]{[Int]{24, 32, 40}, [Int]{24, 32, 40}, [Int]{32, 40}, [Int]{24, 40}, [Int]{24, 32}}
+    loop at in 0..<heads.len() {
+        { m: ^m, t: t }: vo_module()
+        findings: vo_husk(^m, t, t.string, heads[at], tails[at], VO_HUSK_CLEAN)
+        assert(vo_has_rule(findings, verify_own.USE_AFTER_MOVE))
+        assert(vo_has_rule(findings, verify_own.DOUBLE_DROP))
+    }
+}
+
+#Test("verify_own_list_is_disarmed_by_its_length_and_its_capacity") {
+    // A partial close walks the length, a drop asks the capacity: either word
+    // alone leaves the List armed. Its data word is read by neither.
+    cases: [[Int]]{[Int]{24, 32}, [Int]{32}, [Int]{24}, [Int]{32, 40}}
+    loop (at, tails) in cases {
+        { m: ^m, t: t }: vo_module()
+        list_ty: shared3.module_type_make(^m, foundation.TypeView.List{element: foundation.TYPE_ID_U64})
+        drop: shared3.name_of(^m, "jet_test_list_drop")
+        list: shared3.intern_type(^m, "[U64]", shared3.Type2{ty: list_ty, kind: shared3.TypeKind2.Aggregate, size: 24, align: 8, class: shared3.Class.Pointer, signed: false, bits: 64, drop: drop})
+        findings: vo_husk(^m, t, list, [Int]{8, 16}, tails, VO_HUSK_CLEAN)
+        if at == 0 {
+            assert_eq(findings.len(), 0)
+        } else {
+            assert(vo_has_rule(findings, verify_own.USE_AFTER_MOVE))
+            assert(vo_has_rule(findings, verify_own.DOUBLE_DROP))
+        }
+    }
+}
+
+#Test("verify_own_zeroing_a_dropped_record_disarms_nothing") {
+    // The drop ended every member at once: no member left it, so its memory
+    // is gone and the same zero stores are writes after the drop.
+    { m: ^m, t: t }: vo_module()
+    kit: vo_pair(^m, t, t.string)
+    ^f: vo_fn(^m, "zero_dropped")
+    pair: shared3.slot2(^f, kit.row, shared3.SlotKind.Temp, -1, 1)
+    zero: shared3.slot2(^f, t.word, shared3.SlotKind.Temp, -1, 1)
+    _: shared3.emit2(^f, shared3.Op2.Const, zero, 0, -1, -1, 1)
+    _: shared3.emit2(^f, shared3.Op2.Call, pair, kit.make, 0, 0, 2)
+    _: shared3.emit2(^f, shared3.Op2.Drop, -1, pair, -1, -1, 3)
+    loop word in 1..<6 { _: shared3.emit2(^f, shared3.Op2.Store, -1, pair, word * 8, zero, 4) }
+    _: shared3.emit2(^f, shared3.Op2.Drop, -1, pair, -1, -1, 5)
+    _: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 6)
+    _: vo_add(^m, f)
+    findings: shared3.module4(^m, "ir.build", threads_mod.compiler_threads_single())
+    assert(vo_has_rule(findings, verify_own.USE_AFTER_MOVE))
+    assert(vo_has_rule(findings, verify_own.DOUBLE_DROP))
+}
+
+#Test("verify_own_a_branch_proves_every_flag_set_with_its_condition") {
+    // `live` is set where `held` tells whether `a` was made, so a cleanup under
+    // `live` cannot run where `held` is false. 0 clean, 1 `live` is set again
+    // before the cleanup, 2 the cleanup asks the branch it is in, 3 the path
+    // that made `a` keeps it. `flipped` sets the flag to the opposite, and
+    // `early` derives the second branch's condition before the first branch.
+    loop flipped in ([Bool]{false, true}) {
+        loop early in ([Bool]{false, true}) {
+            loop mode in 0..<4 {
+                { m: ^m, t: t }: vo_module()
+                ^f: vo_fn(^m, "tied_flags")
+                cell: shared3.slot2(^f, t.word, shared3.SlotKind.Param, -1, 1)
+                live: shared3.slot2(^f, t.bool, shared3.SlotKind.Temp, -1, 1)
+                held: shared3.slot2(^f, t.bool, shared3.SlotKind.Temp, -1, 1)
+                absent: shared3.slot2(^f, t.bool, shared3.SlotKind.Temp, -1, 1)
+                armed: shared3.slot2(^f, t.bool, shared3.SlotKind.Temp, -1, 1)
+                a: shared3.slot2(^f, t.handle, shared3.SlotKind.Temp, -1, 1)
+                on: if flipped { 0 } else { 1 }
+                _: shared3.emit2(^f, shared3.Op2.Load, held, cell, 0, -1, 2)
+                if early { _: shared3.emit2(^f, shared3.Op2.Not, absent, held, -1, -1, 2) }
+                _: shared3.open_if(^f, held, 2)
+                _: shared3.emit2(^f, shared3.Op2.Call, a, t.make_handle, 0, 0, 2)
+                _: shared3.emit2(^f, shared3.Op2.Const, live, on, -1, -1, 2)
+                shared3.else2(^f, 3)
+                _: shared3.emit2(^f, shared3.Op2.Const, live, 1 - on, -1, -1, 3)
+                shared3.end2(^f, 3)
+                if !early { _: shared3.emit2(^f, shared3.Op2.Not, absent, held, -1, -1, 4) }
+                _: shared3.open_if(^f, absent, 4)
+                if mode == 1 { _: shared3.emit2(^f, shared3.Op2.Const, live, on, -1, -1, 5) }
+                _: shared3.emit2(^f, if flipped { shared3.Op2.Not } else { shared3.Op2.Copy }, armed, live, -1, -1, 5)
+                _: shared3.open_if(^f, if mode == 2 { absent } else { armed }, 5)
+                _: shared3.emit2(^f, shared3.Op2.Drop, -1, a, -1, -1, 5)
+                shared3.end2(^f, 5)
+                _: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 6)
+                shared3.end2(^f, 6)
+                if mode != 3 { _: shared3.emit2(^f, shared3.Op2.Drop, -1, a, -1, -1, 7) }
+                _: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 8)
+                _: vo_add(^m, f)
+                findings: shared3.module4(^m, "ir.build", threads_mod.compiler_threads_single())
+                if mode == 0 {
+                    assert_eq(findings.len(), 0)
+                } else {
+                    assert_eq(findings.len(), 1)
+                    assert_eq(findings[0].rule, if mode == 3 { shared3.LEAK } else { verify_own.DOUBLE_DROP })
+                }
+            }
+        }
+    }
+}
+
+#Test("verify_own_a_flag_rewritten_from_its_alias_is_not_its_own_complement") {
+    // The branch ties `live` to `held`, then `held` is written from `live`.
+    // `a` is already dropped, so its second drop is wrong wherever it can run:
+    // under `held` and a copy of it, and never under `held` and its complement.
+    loop op in ([shared3.Op2]{shared3.Op2.Copy, shared3.Op2.Move, shared3.Op2.Not, shared3.Op2.Eq, shared3.Op2.Ne}) {
+        loop alike in ([Bool]{false, true}) {
+            loop runs in ([Bool]{false, true}) {
+                { m: ^m, t: t }: vo_module()
+                ^f: vo_fn(^m, "rewritten_flag")
+                cell: shared3.slot2(^f, t.word, shared3.SlotKind.Param, -1, 1)
+                held: shared3.slot2(^f, t.bool, shared3.SlotKind.Temp, -1, 1)
+                live: shared3.slot2(^f, t.bool, shared3.SlotKind.Temp, -1, 1)
+                zero: shared3.slot2(^f, t.bool, shared3.SlotKind.Temp, -1, 1)
+                same: shared3.slot2(^f, t.bool, shared3.SlotKind.Temp, -1, 1)
+                other: shared3.slot2(^f, t.bool, shared3.SlotKind.Temp, -1, 1)
+                a: shared3.slot2(^f, t.handle, shared3.SlotKind.Temp, -1, 1)
+                on: if alike { 1 } else { 0 }
+                _: shared3.emit2(^f, shared3.Op2.Call, a, t.make_handle, 0, 0, 2)
+                _: shared3.emit2(^f, shared3.Op2.Drop, -1, a, -1, -1, 2)
+                _: shared3.emit2(^f, shared3.Op2.Load, held, cell, 0, -1, 3)
+                _: shared3.open_if(^f, held, 3)
+                _: shared3.emit2(^f, shared3.Op2.Const, live, on, -1, -1, 3)
+                shared3.else2(^f, 4)
+                _: shared3.emit2(^f, shared3.Op2.Const, live, 1 - on, -1, -1, 4)
+                shared3.end2(^f, 4)
+                _: shared3.emit2(^f, shared3.Op2.Const, zero, 0, -1, -1, 5)
+                _: shared3.emit2(^f, op, held, live, if op == .Eq || op == .Ne { zero } else { -1 }, -1, 5)
+                _: shared3.emit2(^f, shared3.Op2.Copy, same, held, -1, -1, 6)
+                _: shared3.emit2(^f, shared3.Op2.Not, other, held, -1, -1, 6)
+                _: shared3.open_if(^f, if runs { same } else { other }, 7)
+                _: shared3.open_if(^f, held, 7)
+                _: shared3.emit2(^f, shared3.Op2.Drop, -1, a, -1, -1, 7)
+                shared3.end2(^f, 7)
+                shared3.end2(^f, 7)
+                _: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 8)
+                _: vo_add(^m, f)
+                findings: shared3.module4(^m, "ir.build", threads_mod.compiler_threads_single())
+                if runs {
+                    assert_eq(findings.len(), 1)
+                    assert_eq(findings[0].rule, verify_own.DOUBLE_DROP)
+                } else {
+                    assert_eq(findings.len(), 0)
+                }
+            }
+        }
+    }
+}
+
+#Test("verify_own_follows_the_edge_word_when_a_bool_of_the_program_differs_too") {
+    // The break that hands `a` on also sets `seen`, a Bool in a lower slot than
+    // the edge word tested after the Loop. 0 clean, 1 the break leaves the edge
+    // word as it was, 2 the drop is not under the flag, 3 the flag is the
+    // wrong way round.
+    loop mode in 0..<4 {
+        { m: ^m, t: t }: vo_module()
+        ^f: vo_fn(^m, "edge_word_and_bool")
+        stop: shared3.slot2(^f, t.bool, shared3.SlotKind.Param, -1, 1)
+        hit: shared3.slot2(^f, t.bool, shared3.SlotKind.Param, -1, 1)
+        seen: shared3.slot2(^f, t.bool, shared3.SlotKind.Local, -1, 1)
+        a: shared3.slot2(^f, t.handle, shared3.SlotKind.Local, -1, 1)
+        edge: shared3.slot2(^f, t.word, shared3.SlotKind.Temp, -1, 1)
+        live: shared3.slot2(^f, t.bool, shared3.SlotKind.Temp, -1, 1)
+        one: shared3.slot2(^f, t.word, shared3.SlotKind.Temp, -1, 1)
+        left: shared3.slot2(^f, t.bool, shared3.SlotKind.Temp, -1, 1)
+        _: shared3.emit2(^f, shared3.Op2.Call, a, t.make_handle, 0, 0, 2)
+        _: shared3.emit2(^f, shared3.Op2.Const, seen, 0, -1, -1, 2)
+        _: shared3.emit2(^f, shared3.Op2.Const, edge, 0, -1, -1, 2)
+        _: shared3.open2(^f, shared3.Op2.Block, 3)
+        _: shared3.open2(^f, shared3.Op2.Loop, 3)
+        _: shared3.emit2(^f, shared3.Op2.BrIf, -1, stop, 1, -1, 3)
+        _: shared3.open_if(^f, hit, 4)
+        given: shared3.args2(^f, [Int]{a})
+        _: shared3.emit2(^f, shared3.Op2.Call, -1, t.consume_handle, given, 1, 4)
+        _: shared3.emit2(^f, shared3.Op2.Const, seen, 1, -1, -1, 4)
+        _: shared3.emit2(^f, shared3.Op2.Const, edge, if mode == 1 { 0 } else { 1 }, -1, -1, 4)
+        _: shared3.emit2(^f, shared3.Op2.Br, -1, 2, -1, -1, 4)
+        shared3.end2(^f, 4)
+        _: shared3.emit2(^f, shared3.Op2.Br, -1, 0, -1, -1, 5)
+        shared3.end2(^f, 5)
+        shared3.end2(^f, 5)
+        _: shared3.emit2(^f, shared3.Op2.Const, live, if mode == 3 { 0 } else { 1 }, -1, -1, 6)
+        _: shared3.emit2(^f, shared3.Op2.Const, one, 1, -1, -1, 6)
+        _: shared3.emit2(^f, shared3.Op2.Eq, left, edge, one, -1, 6)
+        _: shared3.open_if(^f, left, 6)
+        _: shared3.emit2(^f, shared3.Op2.Const, live, if mode == 3 { 1 } else { 0 }, -1, -1, 6)
+        shared3.end2(^f, 6)
+        if mode != 2 { _: shared3.open_if(^f, live, 7) }
+        _: shared3.emit2(^f, shared3.Op2.Drop, -1, a, -1, -1, 7)
+        if mode != 2 { shared3.end2(^f, 7) }
+        _: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 8)
+        _: vo_add(^m, f)
+        findings: shared3.module4(^m, "ir.build", threads_mod.compiler_threads_single())
+        if mode == 0 {
+            assert_eq(findings.len(), 0)
+        } else {
+            assert(vo_has_rule(findings, if mode == 3 { verify_own.DOUBLE_DROP } else { shared3.BRANCH_SKEW }))
+        }
+    }
+}
+
+#Test("verify_own_editing_a_part_of_a_lent_box_does_not_make_it_owned_again") {
+    // 0 a part of the box is cleared through its window, 1 the box was consumed
+    // and not stored back, so nothing owns what the call writes, 2 the lent box
+    // is dropped after the edit, 3 the cell is rewritten between the address
+    // and the edit, so only the edit itself can tell the box is lent no more.
+    loop mode in 0..<4 {
+        { m: ^m, t: t }: vo_module()
+        unique: vo_unique(^m, t)
+        ^f: vo_fn(^m, "lent_part_edit")
+        cell: shared3.slot2(^f, t.word, shared3.SlotKind.Param, -1, 1)
+        box: vo_window(^f, t, unique, cell, mode != 1, 2)
+        if mode == 1 {
+            taken: shared3.args2(^f, [Int]{box})
+            _: shared3.emit2(^f, shared3.Op2.Call, -1, t.consume_handle, taken, 1, 3)
+        }
+        place: vo_place(^f, t, box, 4)
+        if mode == 3 { _: shared3.emit2(^f, shared3.Op2.Store, -1, cell, 0, cell, 4) }
+        edit: shared3.args2(^f, [Int]{place, place})
+        _: shared3.emit2(^f, shared3.Op2.CallRuntime, -1, shared3.intern_name(^m, "jet_rt_string_clear_into"), edit, 2, 4)
+        if mode == 2 { _: shared3.emit2(^f, shared3.Op2.Drop, -1, box, -1, -1, 5) }
+        _: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 6)
+        _: vo_add(^m, f)
+        findings: shared3.module4(^m, "ir.build", threads_mod.compiler_threads_single())
+        if mode == 0 {
+            assert_eq(findings.len(), 0)
+        } else if mode == 2 {
+            assert(vo_has_rule(findings, verify_own.DOUBLE_DROP))
+        } else {
+            // What the call writes has no owner: the box holds it to the end.
+            assert(vo_has_rule(findings, shared3.LEAK))
+            assert_eq(vo_has_rule(findings, verify_own.USE_AFTER_MOVE), mode == 1)
         }
     }
 }

@@ -9,10 +9,21 @@ net_unix_path_refused: fn(status: I64, operation: I64, path: I64, error: I64) ->
     net_route_fail_built(NET_ERROR_INVALID_INPUT, operation, path, net_route_message(operation, message), I64{0}, error)
 }
 
+// Whether the program's network rights admit a Unix socket at `path`. No
+// `Net("host")` right names one, so only an unscoped right does; a refusal
+// fails `operation` as permission denied.
+net_unix_admit: fn(path: I64, operation: I64, error: I64) -> Bool {
+    refusal: effect_scope_launch_cause(effect_scope_launch_verdict(I64{0}, I64{0}, I64{-1}))
+    if (refusal == I64{0}) { return true }
+    ^_: net_route_fail_built(NET_ERROR_PERMISSION_DENIED, operation, path, refusal, I64{0}, error)
+    false
+}
+
 #Export(c) jet_net_unix_listen: fn(path: I64, output: I64, error: I64) -> I64 {
     jet_rt_world_reject_uncontrolled(I64{1})
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     operation: rt_static_text("unix listen")
+    if !net_unix_admit(path, operation, error) { return I64{0} }
     // std.fs.remove_file(path) first; its failure is ignored.
     if (net_unix_path_status(path) != HOST_UNIX_PATH_NUL) {
         name: fd_c_path(path)

@@ -1,0 +1,199 @@
+// Ownership of what a columnar `Rows<T>` read copies out. `T` is a struct of
+// two Strings, so each row takes two copies and either can stop: whatever is
+// already acquired (an earlier field, the list being filled, a fresh table)
+// ends on that stop edge, exactly once. `table.field` reads its one column.
+use {
+    foundation: jet_foundation.common
+    shared3: jet_ir.shared3
+    types: jet_foundation.types
+}
+
+priv rows_stop_program: fn() -> shared3.Program {
+    ^table: foundation.interner()
+    rows_def: shared3.rows_test_struct(^table, "core.collections.Rows", [String]{"T"}, [foundation.TypeTupleField]{foundation.TypeTupleField{name: "__rows", ty: foundation.Type.List{element: foundation.Type.Named{name: "T"}}}})
+    pair_def: shared3.rows_test_struct(^table, "Pair", [String]{}, [foundation.TypeTupleField]{foundation.TypeTupleField{name: "name", ty: foundation.Type.String}, foundation.TypeTupleField{name: "source", ty: foundation.Type.String}})
+    shared3.program_declared([foundation.TTypeDef]{rows_def, pair_def}, [foundation.TImplDef]{}, [foundation.TConstantDef]{}, [foundation.FnBody]{}, types.symbol_table(), table)
+}
+
+priv rows_stop_table_type: fn(m: ^shared3.Module, p: shared3.Program) -> foundation.TypeID {
+    shared3.intern_tid(^m, p, foundation.Type.Apply{name: "core.collections.Rows", args: [foundation.Type]{foundation.Type.Named{name: "Pair"}}})
+}
+
+priv rows_stop_module: fn() -> shared3.Module {
+    ^m: shared3.module_new()
+    m.stop_points = true
+    m.user_values = true
+    m
+}
+
+// The parameter `table: Rows<Pair>` of the function `b` builds, lent or its
+// own: the slot.
+priv rows_stop_table: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, fresh: Bool) -> Int {
+    table_ty: rows_stop_table_type(^m, p)
+    row: shared3.value_type2(^m, p, table_ty) ?? panic("missing Rows row")
+    slot: shared3.new_slot(^b, row, shared3.SlotKind.Param, shared3.intern_name(^m, "table"))
+    b.f.param_moved.push(fresh)
+    b.fresh[slot] = fresh
+    shared3.bind_alias(^b, foundation.user_local("table", foundation.Span{start: 0, end: 0}, table_ty), slot)
+    slot
+}
+
+// The read of `table`.
+priv rows_stop_table_node: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder) -> Int {
+    span: foundation.Span{start: 0, end: 0}
+    table_ty: rows_stop_table_type(^m, p)
+    shared3.node2(^m, p, ^b, table_ty, foundation.NodeKind.Local{local: foundation.user_local("table", span, table_ty)}, span)
+}
+
+// The read of `table.__rows`.
+priv rows_stop_list_node: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder) -> Int {
+    span: foundation.Span{start: 0, end: 0}
+    list_ty: shared3.intern_tid(^m, p, foundation.Type.List{element: foundation.Type.Named{name: "Pair"}})
+    table: rows_stop_table_node(^m, p, ^b)
+    shared3.node2(^m, p, ^b, list_ty, foundation.NodeKind.Field{receiver: table, field: foundation.TFieldRef{owner: None, name: "__rows", ty: list_ty, boxed: false}}, span)
+}
+
+priv rows_stop_findings: fn(m: shared3.Module, f: shared3.Function) -> [shared3.Finding] {
+    ^findings: [shared3.Finding]{}
+    shared3.function6(m, shared3.context3(m), f, "ir.build", ^findings)
+    findings
+}
+
+// The stop edges of the String copies in `f`, in order: what each drops.
+priv rows_stop_edges: fn(m: shared3.Module, f: shared3.Function) -> [[Int]] {
+    ^edges: [[Int]]{}
+    loop at in 0..<f.op.len() {
+        if f.op[at] != .CallRuntime || shared3.name_at(m, f.a[at]) != "jet_rt_string_clone_into" { skip }
+        assert(f.op[at + 1] == .Call && shared3.name2(m, m.functions[f.a[at + 1]].key) == shared3.STOP_POLL_KEY)
+        assert(f.op[at + 2] == .If)
+        ^drops: [Int]{}
+        loop edge in at + 3..<f.c[at + 2] {
+            if f.op[edge] == .Drop { drops.push(edge) }
+        }
+        edges.push(drops)
+    }
+    edges
+}
+
+#Test("a stop while a row is read drops the fields already copied and a fresh table") {
+    span: foundation.Span{start: 0, end: 0}
+    loop fresh in [Bool]{false, true} {
+        p: rows_stop_program()
+        ^m: rows_stop_module()
+        ^b: shared3.builder_new(shared3.function_new(^m, "read", "test:rows.read", "", "rows.jet", 1))
+        table: rows_stop_table(^m, p, ^b, fresh)
+        base: rows_stop_list_node(^m, p, ^b)
+        index: shared3.node2(^m, p, ^b, foundation.TYPE_ID_I64, foundation.NodeKind.IntLit{value: 0, width: None}, span)
+        read: shared3.rows_row_read(^m, p, ^b, base, index, span) ?? panic("the read of a columnar table's row")
+        assert_eq(b.error, "")
+        assert(read >= 0 && b.fresh[read])
+        assert_eq(b.statement_guards.len(), 0)
+        shared3.release3(m, ^b, read)
+        _: shared3.emit2(^b.f, shared3.Op2.Return, -1, -1, -1, -1, 1)
+
+        held: if fresh { 1 } else { 0 }
+        edges: rows_stop_edges(m, b.f)
+        assert_eq(edges.len(), 2)
+        assert_eq(edges[0].len(), held)
+        assert_eq(edges[1].len(), held + 1)
+        clean: rows_stop_findings(m, b.f)
+        assert_eq(clean.len(), 0)
+        // Each end on the second copy's edge is needed: the first field's
+        // copy, and the table when the read owns it.
+        loop at in edges[1] {
+            if !fresh { assert(b.f.a[at] != table) }
+            b.f.op[at] = shared3.Op2.Nop
+            broken: rows_stop_findings(m, b.f)
+            assert_eq(broken.len(), 1)
+            assert_eq(broken[0].rule, shared3.LEAK)
+            b.f.op[at] = shared3.Op2.Drop
+        }
+    }
+}
+
+#Test("a stop while a table's rows are listed drops the list and the row being copied") {
+    span: foundation.Span{start: 0, end: 0}
+    loop fresh in [Bool]{false, true} {
+        p: rows_stop_program()
+        ^m: rows_stop_module()
+        ^b: shared3.builder_new(shared3.function_new(^m, "rows", "test:rows.list", "", "rows.jet", 1))
+        _: rows_stop_table(^m, p, ^b, fresh)
+        node: rows_stop_table_node(^m, p, ^b)
+        list_ty: shared3.intern_tid(^m, p, foundation.Type.List{element: foundation.Type.Named{name: "Pair"}})
+        table_ty: rows_stop_table_type(^m, p)
+        info: shared3.rows_columnar(^m, p, table_ty) ?? panic("Rows<Pair> should be columnar")
+        list: shared3.rows_materialize_list(^m, p, ^b, list_ty, node, info, span)
+        assert_eq(b.error, "")
+        assert(list >= 0 && b.fresh[list])
+        assert_eq(b.statement_guards.len(), 0)
+        shared3.release3(m, ^b, list)
+        _: shared3.emit2(^b.f, shared3.Op2.Return, -1, -1, -1, -1, 1)
+
+        held: if fresh { 2 } else { 1 }
+        edges: rows_stop_edges(m, b.f)
+        assert_eq(edges.len(), 2)
+        assert_eq(edges[0].len(), held)
+        assert_eq(edges[1].len(), held + 1)
+        clean: rows_stop_findings(m, b.f)
+        assert_eq(clean.len(), 0)
+        loop drops in edges {
+            ^listed: 0
+            loop at in drops {
+                if b.f.a[at] == list { listed += 1 }
+                b.f.op[at] = shared3.Op2.Nop
+                broken: rows_stop_findings(m, b.f)
+                assert(broken.len() > 0, "every end on a copy's stop edge is needed")
+                loop finding in broken { assert_eq(finding.rule, shared3.LEAK) }
+                b.f.op[at] = shared3.Op2.Drop
+            }
+            assert_eq(listed, 1)
+        }
+    }
+}
+
+// `table.source` as Sema writes it: `loop __row in table.__rows` pushing the
+// field, or its copy, onto a new list the block returns.
+#Test("a column view reads its one column and copies it only when its item is a copy") {
+    span: foundation.Span{start: 0, end: 0}
+    loop copied in 0..<3 {
+        p: rows_stop_program()
+        ^m: rows_stop_module()
+        ^b: shared3.builder_new(shared3.function_new(^m, "column", "test:rows.column", "", "rows.jet", 1))
+        table: rows_stop_table(^m, p, ^b, false)
+        pair_ty: shared3.intern_tid(^m, p, foundation.Type.Named{name: "Pair"})
+        column_ty: shared3.intern_tid(^m, p, foundation.Type.List{element: foundation.Type.String})
+        rows: rows_stop_list_node(^m, p, ^b)
+        empty: shared3.node2(^m, p, ^b, column_ty, foundation.NodeKind.ListLit{values: [Int]{}}, span)
+        made: shared3.stmt_node(^b, foundation.StmtKind.Let{local: foundation.user_local("__out", span, column_ty), let_ty: foundation.TLetTy.Inferred, init: empty, span: span})
+        row: shared3.node2(^m, p, ^b, pair_ty, foundation.NodeKind.Local{local: foundation.user_local("__row", span, pair_ty)}, span)
+        field: shared3.node2(^m, p, ^b, foundation.TYPE_ID_STRING, foundation.NodeKind.Field{receiver: row, field: foundation.TFieldRef{owner: None, name: "source", ty: foundation.TYPE_ID_STRING, boxed: false}}, span)
+        item: if {
+            copied == 0 -> field
+            copied == 1 -> shared3.node2(^m, p, ^b, foundation.TYPE_ID_STRING, foundation.NodeKind.ExplicitCopy{value: field}, span)
+            else -> shared3.node2(^m, p, ^b, foundation.TYPE_ID_STRING, foundation.NodeKind.Clone{value: field, fact: foundation.CopyFact.Explicit}, span)
+        }
+        out: shared3.node2(^m, p, ^b, column_ty, foundation.NodeKind.Local{local: foundation.user_local("__out", span, column_ty)}, span)
+        push: shared3.node2(^m, p, ^b, foundation.TYPE_ID_UNIT, foundation.NodeKind.BuiltinMethod{receiver: out, operation: foundation.TBuiltinOp.Push, args: [Int]{item}}, span)
+        pushed: shared3.stmt_node(^b, foundation.StmtKind.ExprStmt{value: push, span: span})
+        walk: shared3.stmt_node(^b, foundation.StmtKind.ForIn{label: None, variable: foundation.user_local("__row", span, pair_ty), variable_two: None, source: rows, collection: rows, step: None, method_kind: None, columnar: false, by_value: false, source_stable: false, body: [Int]{pushed}, span: span})
+        last: shared3.node2(^m, p, ^b, column_ty, foundation.NodeKind.Local{local: foundation.user_local("__out", span, column_ty)}, span)
+        tail: shared3.stmt_node(^b, foundation.StmtKind.ExprStmt{value: last, span: span})
+        block: shared3.node2(^m, p, ^b, column_ty, foundation.NodeKind.InlineBlock{body: [Int]{made, walk, tail}}, span)
+        view: shared3.expr2(^m, p, ^b, block)
+        assert_eq(b.error, "")
+        assert(view >= 0)
+        assert_eq(b.fresh[view], copied > 0)
+        shared3.release3(m, ^b, view)
+        _: shared3.emit2(^b.f, shared3.Op2.Return, -1, -1, -1, -1, 1)
+        // The second column's list is all the view reads of the table.
+        ^reads: 0
+        loop at in 0..<b.f.op.len() {
+            if b.f.op[at] != .Offset || b.f.a[at] != table { skip }
+            assert_eq(b.f.b[at], 24)
+            reads += 1
+        }
+        assert_eq(reads, 1)
+        clean: rows_stop_findings(m, b.f)
+        assert_eq(clean.len(), 0)
+    }
+}

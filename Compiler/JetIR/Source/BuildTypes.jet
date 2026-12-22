@@ -866,7 +866,8 @@ type_display: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, bu
         return
     }
     helper: shared3.keyed_function(m, TYPE_DISPLAY_KEY) ?? shared3.reserve_slot(^m, TYPE_DISPLAY_KEY)
-    start: shared3.args2(^b.f, [Int]{slot, builder})
+    sink: shared3.sink_pointer(^m, ^b, builder)
+    start: shared3.args2(^b.f, [Int]{slot, sink})
     shared3.emit2(^b.f, shared3.Op2.Call, -1, helper, start, 2, b.line).drop("emitted instruction index is unused")
 }
 
@@ -1945,7 +1946,10 @@ time_binary: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, op:
     }
     int_row: shared3.type_row2(^m, foundation.TYPE_ID_INT) ?? 0
     x: shared3.runtime3(^m, ^b, left_record.getter, [Int]{left}, int_row)
+    // The right read can stop while the left Int waits for the sum.
+    pending: shared3.ir_guard_pending(^m, p, ^b, x, span)
     y: shared3.runtime3(^m, ^b, right_record.getter, [Int]{right}, int_row)
+    shared3.unguard_lent_handle_base(^b, pending)
     exact: shared3.fresh_like(m, ^b, x)
     at: shared3.emit2(^b.f, binary_op(op) ?? shared3.Op2.Add, exact, x, y, shared3.OVERFLOW_TRAP, site)
     shared3.stop_trap(p, ^m, ^b, at)
@@ -3291,7 +3295,10 @@ print_style_scalar: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Build
             argument = shared3.numeric_cast(^m, p, ^b, slot, int_row, span)
             if shared3.failed2(b) || argument < 0 { return -1 }
         }
+        // The widened Int is this helper's own: a stop out of the styling ends it.
+        guard: if argument != slot { shared3.guard_until_release(^m, p, ^b, argument, span) } else { -1 }
         styled: print_style_int(^m, p, ^b, style, argument, span)
+        shared3.unguard_lent_handle_base(^b, guard)
         if shared3.failed2(b) || styled < 0 { return -1 }
         shared3.store2(^m, p, ^b, text, styled)
         if argument != slot { shared3.release3(m, ^b, argument) }
@@ -3386,6 +3393,8 @@ print_zero_pad: fn(p: shared3.Program, m: ^shared3.Module, b: ^shared3.Builder, 
     pointer_row: shared3.pointer_row2(^m)
     string_row: shared3.string_row2(^m)
     byte_row: shared3.type_row2(^m, foundation.TYPE_ID_U8) ?? return shared3.fail_slot(^b, span, "print style padding")
+    // The text is this helper's own: a stop while the padding is built ends it.
+    guard: shared3.guard_until_release(^m, p, ^b, text, span)
     wanted: shared3.runtime3(^m, ^b, "jet_int_owned_to_i64", [Int]{width}, word_row)
     data: shared3.runtime3(^m, ^b, "jet_rt_string_data", [Int]{text}, pointer_row)
     length: shared3.runtime3(^m, ^b, "jet_rt_string_byte_len", [Int]{text}, word_row)
@@ -3421,6 +3430,7 @@ print_zero_pad: fn(p: shared3.Program, m: ^shared3.Module, b: ^shared3.Builder, 
     shared3.else2(^b.f, b.line)
     _: shared3.runtime3(^m, ^b, "jet_rt_string_builder_push_static", [Int]{builder, data, digits}, -1)
     shared3.end2(^b.f, b.line)
+    shared3.unguard_lent_handle_base(^b, guard)
     shared3.release3(m, ^b, text)
     shared3.runtime3(^m, ^b, "jet_rt_string_builder_finish_into", [Int]{builder}, string_row)
 }
@@ -5349,7 +5359,7 @@ render2: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, slot: In
             if method_row(p.render_impls, "Display", render_type_key(m, p, p.type_rows_keys, p.type_rows, p.types, ty)) == .Val(row) {
                 return render_impl_call(^m, p, ^b, slot, row, "Display")
             }
-            text: unit_text(^m, p, ^b, ty, slot)
+            text: unit_text(^m, p, ^b, ty, slot, span)
             if text >= 0 { return text }
         }
     }
@@ -5449,22 +5459,30 @@ push_static: fn(p: Program, m: ^Module, b: ^Builder, builder: Int, text: String)
 // program's text (IRModule.user_values), or else from the heap (the tag's
 // RT_TEXT_SINK_HEAP bit).
 text_builder: fn(p: Program, m: ^Module, b: ^Builder) -> Int {
-    pointer_row: pointer_row2(^m)
-    builder: temp2(m, ^b, pointer_row)
     sink_tag: if m.user_values { TEXT_SINK_TAG } else { TEXT_SINK_HEAP_TAG }
-    open_text_sink(^m, ^b, builder, sink_tag)
-    builder
+    owned_text_sink(^m, ^b, sink_tag)
 }
 
-// An empty sink is already a droppable inline String. A caller that finishes
-// in place can give the cell a String row and guard it from the first push.
-open_text_sink: fn(m: ^Module, b: ^Builder, builder: Int, sink_tag: Int) {
+// An empty sink is already a droppable inline String, so the cell has a
+// String row and a guard from the first push: a stop on any later edge ends
+// the text, moved to an owner or not. ir_stop_finish retires the guard.
+owned_text_sink: fn(m: ^Module, b: ^Builder, sink_tag: Int) -> Int {
+    row: string_row2(^m)
+    builder: fresh_temp(m, ^b, row)
     emit2(^b.f, Op2.StackAddress, builder, 24, 8, -1, b.line)
     zero: word_const(^m, ^b, 0)
     tag: word_const(^m, ^b, sink_tag)
     emit2(^b.f, Op2.Store, -1, builder, 0, zero, b.line)
     emit2(^b.f, Op2.Store, -1, builder, 8, zero, b.line)
     _: emit2(^b.f, Op2.Store, -1, builder, 16, tag, b.line)
+    hold_statement_guard(^b, builder, -1, true)
+    builder
+}
+
+// Text builder `builder` as a render helper's pointer parameter takes it: a
+// sink (ir_text_builder) lends its cell's address, a heap builder is one.
+sink_pointer: fn(m: ^Module, b: ^Builder, builder: Int) -> Int {
+    if text_row2(m, b.f.slot_type[builder]) { address_at(^m, ^b, builder, 0) } else { builder }
 }
 
 // The third word of an empty value sink (ir_text_builder): the empty inline
@@ -5487,10 +5505,19 @@ append: fn(p: Program, m: ^Module, b: ^Builder, current: Int, text: Int) {
 // ir_render for a text that becomes a program's value (`to_string()`): a
 // fresh one a runtime formatter made on the heap moves into the allocator a
 // `#Context(allocator: a)` block serves values from (JetRuntime Text.jet
-// jet_rt_string_serve_into).
+// jet_rt_string_serve_into). A fresh `slot` (`total(xs).to_string()`) ends
+// once its text is made, unless it is that text.
 render_value: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, slot: Int, mode: Render, span: foundation.Span) -> Int {
+    mark: b.statement_guards.len()
+    ir_guard_release(^m, p, ^b, slot, span)
     text: render2(^m, p, ^b, ty, slot, mode, span)
-    if text < 0 || failed2(b) || !m.user_values || !b.fresh[text] { return text }
+    ir_unguard_releases(^b, mark)
+    if text < 0 || failed2(b) { return text }
+    if text != slot {
+        close_temporary(^m, p, ^b, slot, span)
+        release3(m, ^b, slot)
+    }
+    if !m.user_values || !b.fresh[text] { return text }
     // Serve replaces the owner on success and leaves it intact on stop.
     // Keep the same cell guarded through the poll and fresh for the caller.
     guard: ir_guard_pending(^m, p, ^b, text, span)
@@ -5640,12 +5667,13 @@ render_push: fn(m: ^Module, p: Program, b: ^Builder, builder: Int, slot: Int, mo
     // renders by a call rather than by expanding without end.
     value_row: b.f.slot_type[slot]
     if kind == .Aggregate || enum_def(m, p, value_row) != None {
-        builder_row: b.f.slot_type[builder]
+        sink: sink_pointer(^m, ^b, builder)
+        builder_row: b.f.slot_type[sink]
         helper: render_helper(^m, p, ^b, value_row, builder_row, mode, span)
         if helper < 0 {
             return
         }
-        start: args2(^b.f, [Int]{slot, builder})
+        start: args2(^b.f, [Int]{slot, sink})
         emit2(^b.f, Op2.Call, -1, helper, start, 2, b.line)
         stop_check(^m, ^b)
         return

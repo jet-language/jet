@@ -17,8 +17,58 @@ use {
     foundation: jet_foundation.common
     items: jet_sema.items
     names: jet_foundation.names
+    pipeline: jet_driver.pipeline
     target_machine: jet_foundation.target_machine
     threads: jet_foundation.threads
+}
+
+// The signatures of Core's `Map` and `Set` that the lookups below call: a
+// method that stores nothing reads its key.
+STRING_VIEW_MAP_STUB: `
+Map: struct<K, V> {
+    keys: [K],
+    values: [V],
+    get: fn(self, key: K) -> V? { None }
+    has_key: fn(self, key: K) -> Bool { false }
+    contains_key: fn(self, key: K) -> Bool { false }
+    remove: fn(^self, key: K) -> V? {
+        self.keys.clear()
+        None
+    }
+    pop: fn(^self, key: K) -> V? {
+        self.keys.clear()
+        None
+    }
+}
+`
+STRING_VIEW_SET_STUB: `
+Set: struct<T> {
+    items: [T],
+    has: fn(self, value: T) -> Bool { false }
+    remove: fn(^self, value: T) { self.items.clear() }
+    discard: fn(^self, value: T) { self.items.clear() }
+    pop: fn(^self, value: T) -> T? {
+        self.items.clear()
+        None
+    }
+    take: fn(^self, value: T) -> T? {
+        self.items.clear()
+        None
+    }
+}
+`
+
+// A Core container module holding `source`, its names merged into the
+// compilation's as the loader merges each source's.
+string_view_core_module: fn(module_name: String, source: String, compilation_names: ^names.NameTable, table: ^names.ModuleTable) -> shared3.RegistrationModuleInput {
+    parsed: parser.parse_source(source.bytes())
+    if !parsed.diagnostics.is_empty() {
+        panic("{module_name} stub did not parse: {parsed.diagnostics:Debug}")
+    }
+    path: "{module_name}.jet"
+    segment: shared3.SourceSegment{generated: foundation.Span{start: 0, end: source.count_bytes()}, source_file: path.copy(), source_start: 0, line_starts: [Int]{0}, origin: shared3.SourceOrigin.Snapshot}
+    program: pipeline.remap_parsed_program(^compilation_names, parsed.names, parsed.program.move())
+    shared3.RegistrationModuleInput{package_identity: "core", module_identity: names.module_intern(^table, "<corelib>/{module_name}"), module_name: module_name.copy(), core_source_alias: "", module_path: path.copy(), source_file: path.copy(), source_segments: [shared3.SourceSegment]{segment}, source_origin: shared3.SourceOrigin.Snapshot, program: program.move(), foreign_handles: [shared3.RegistrationForeignHandleFacts]{}, source: source.copy()}
 }
 
 string_view_check_graph: fn(source: String) -> shared3.GraphResult Err! {
@@ -38,7 +88,10 @@ string_view_check_graph: fn(source: String) -> shared3.GraphResult Err! {
     }
     segment: shared3.SourceSegment{generated: foundation.Span{start: 0, end: bytes.len()}, source_file: "main.jet", source_start: 0, line_starts: line_starts, origin: shared3.SourceOrigin.Snapshot}
     input: shared3.RegistrationModuleInput{package_identity: "sv_fixture", module_identity: main_id, module_name: "main", core_source_alias: "", module_path: "main.jet", source_file: "main.jet", source_segments: [shared3.SourceSegment]{segment}, source_origin: shared3.SourceOrigin.Snapshot, program: parsed.program.move(), foreign_handles: [shared3.RegistrationForeignHandleFacts]{}, source: source.copy()}
-    graph: items.registration_prepare_graph([shared3.RegistrationModuleInput]{input, canonical}, [shared3.RegistrationImportEdge]{}, "sv_fixture", main_id, canonical_id, table, [shared3.ForeignProviderInput]{}, target_machine.jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, threads.compiler_threads_single(), compilation_names: parsed.names.move()) !! panic("registration failed: {err:Debug}")
+    ^compilation_names: parsed.names.move()
+    map_module: string_view_core_module("core.collections.map", STRING_VIEW_MAP_STUB, ^compilation_names, ^table)
+    set_module: string_view_core_module("core.collections.set", STRING_VIEW_SET_STUB, ^compilation_names, ^table)
+    graph: items.registration_prepare_graph([shared3.RegistrationModuleInput]{input, map_module, set_module, canonical}, [shared3.RegistrationImportEdge]{}, "sv_fixture", main_id, canonical_id, table, [shared3.ForeignProviderInput]{}, target_machine.jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, threads.compiler_threads_single(), compilation_names: ^^compilation_names) !! panic("registration failed: {err:Debug}")
     ^type_delta: [foundation.InternerDelta]{}
     ^stage: comptime_items.collect_comptime_declarations(^type_delta, graph, [shared3.RegistrationPackagePolicy]{}, threads.compiler_threads_single(), None) !! panic("declaration check failed: {err:Debug}")
     declared: stage.graph.move()
@@ -84,6 +137,7 @@ lookup_default: fn(m: ^[String:Int], s: ^Set<String>, key: String, line: String)
     t5: line.before("=")
     ^total: (m.get(key) ?? 0) + (m.get(t1) ?? 0) + (m.get(t2) ?? 0) + m[t3] + m[key]
     if m.has_key(key) && m.has_key(t4) { total += 1 }
+    if m.contains_key(key) && m.contains_key(t5) { total += 1 }
     if s.has(key) && s.has(t5) { total += 1 }
     ^_: m.remove(key)
     ^_: m.remove(t2)

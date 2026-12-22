@@ -3538,11 +3538,15 @@ registration_resolve_export_indirect: fn(type_delta: ^[foundation.InternerDelta]
             }
         }
     }
-    loop peer in graph.modules[module_index_value].inline_members {
-        if peer.owner == graph.modules[module_index_value].module_identity || peer.lifted != name { skip }
-        owner: shared3.registration_module_index2(graph, peer.owner) ?? skip
-        owned: shared3.registration_direct_symbol(graph.interner.names, graph.modules[owner], name) ?? skip
-        if shared3.registration_visible(owned.visibility, requester_module, requester_package, peer.owner, graph.modules[owner].package_identity) { return Val(owned) }
+    if shared3.registration_first_peer(graph, module_index_value, name, if known_hash < 0 { names_mod.name_text_hash(name) } else { known_hash }) == .Val(first) {
+        loop at in first..<graph.modules[module_index_value].inline_members.len() {
+            if graph.modules[module_index_value].inline_members[at].lifted != name { skip }
+            peer: graph.modules[module_index_value].inline_members[at].owner
+            if peer == graph.modules[module_index_value].module_identity { skip }
+            owner: shared3.registration_module_index2(graph, peer) ?? skip
+            owned: shared3.registration_direct_symbol(graph.interner.names, graph.modules[owner], name) ?? skip
+            if shared3.registration_visible(owned.visibility, requester_module, requester_package, peer, graph.modules[owner].package_identity) { return Val(owned) }
+        }
     }
     // Core's authoritative export ledger also owns runtime builtin carriers
     // that have no source nominal declaration. Keep their builtin identity,
@@ -4787,7 +4791,7 @@ priv sema_registration_inline_sources: fn(type_table: foundation.Interner, ast_n
     Ok(sources.move())
 }
 
-registration_prepare_graph_with_hooks: fn(inputs: ^^[shared3.RegistrationModuleInput], edges: [shared3.RegistrationImportEdge], package_identity: String, entry_module_identity: names_mod.ModuleID, canonical_effect_module_identity: names_mod.ModuleID, module_table: ^^names_mod.ModuleTable, foreign_providers: [shared3.ForeignProviderInput], target_machine: foundation.TargetMachine, build_facts: shared3.BuildFacts, counting: Bool, threads: threads_mod.CompilerThreads, derive_hooks: shared3.RegistrationHostHooks, core_cache: ^shared3.CoreBodiesCache, compilation_names: ^^names_mod.NameTable, attach_derives: Bool{true}, capture_derives: Bool{false}, core_marker_laws: Bool{false}, trace_sink: trace.CompilerTraceSink?{None}) -> shared3.RegistrationGraph Err! {
+registration_prepare_graph_with_hooks: fn(inputs: ^^[shared3.RegistrationModuleInput], edges: [shared3.RegistrationImportEdge], package_identity: String, entry_module_identity: names_mod.ModuleID, canonical_effect_module_identity: names_mod.ModuleID, module_table: ^^names_mod.ModuleTable, foreign_providers: [shared3.ForeignProviderInput], target_machine: foundation.TargetMachine, build_facts: shared3.BuildFacts, counting: Bool, threads: threads_mod.CompilerThreads, derive_hooks: shared3.RegistrationHostHooks, core_cache: ^shared3.CoreBodiesCache, compilation_names: ^^names_mod.NameTable, attach_derives: Bool{true}, capture_derives: Bool{false}, core_marker_laws: Bool{false}, core_image: Bool{true}, trace_sink: trace.CompilerTraceSink?{None}) -> shared3.RegistrationGraph Err! {
     ^graph_interner: foundation.interner()
     ^prep_delta: [foundation.InternerDelta]{}
     ^ast_names: compilation_names.move()
@@ -4805,9 +4809,11 @@ registration_prepare_graph_with_hooks: fn(inputs: ^^[shared3.RegistrationModuleI
     // Match eligible Core modules against the embedded `core.jci` registration
     // image (`CoreRegImage.jet`) before per-module pre-AST work: hits keep their
     // parsed inputs readable for cross-module user lookups during `pre_ast`,
-    // then skip `prepare_rows` and mount directly from `.rodata`.
+    // then skip `prepare_rows` and mount directly from `.rodata`. None mounts
+    // without `core_image`: the compile checks every Core body, so each module
+    // registers as the load stripped it.
     jci_context: shared3.core_jci_context(target_machine, build_facts)
-    jci_enabled: if !capture_derives && !core_marker_laws && derive_hooks.core_jci == .Val(jci_head_file) {
+    jci_enabled: if core_image && !capture_derives && !core_marker_laws && derive_hooks.core_jci == .Val(jci_head_file) {
         jci_head_file.head.context == jci_context
     } else {
         false
@@ -5140,6 +5146,7 @@ registration_prepare_graph_with_hooks: fn(inputs: ^^[shared3.RegistrationModuleI
         }
         sema_registration_trace_end(trace_sink, "register.jci_mount", jci_hits)
     }
+    graph.peer_slots = shared3.registration_peer_slots(graph.modules)
     registration_index_all_nominal_rows(^graph)
     registration_index_source_impls(^graph)
     loop module_index_value in 0..<graph.modules.len() {
@@ -6686,6 +6693,9 @@ RegistrationGraph: struct {
     target_machine: foundation.TargetMachine,
     build_facts: BuildFacts,
     modules: [RegistrationModule],
+    // Each module's inline members by lifted name (registration_first_peer),
+    // set once every row is in place; `inline_members` does not change after.
+    peer_slots: [[Int]]{[[Int]]{}},
     // The loaded modules' identities (the loader's table, and the graph's
     // own original Prelude error module): every ModuleID names a row here.
     module_table: names_mod.ModuleTable,
@@ -8711,13 +8721,75 @@ registration_child_member: fn(target: RegistrationModule, child: String, name: S
 
 // Only generated, fully qualified member identities cross fragment boundaries.
 registration_extension_owner_at: fn(graph: RegistrationGraph, module_index_value: Int, name: String, hash: Int) -> RegistrationRowRef? {
-    loop peer in graph.modules[module_index_value].inline_members {
-        if peer.owner == graph.modules[module_index_value].module_identity || peer.lifted != name { skip }
-        owner: registration_module_index2(graph, peer.owner) ?? skip
+    first: registration_first_peer(graph, module_index_value, name, hash) ?? return None
+    loop at in first..<graph.modules[module_index_value].inline_members.len() {
+        if graph.modules[module_index_value].inline_members[at].lifted != name { skip }
+        peer: graph.modules[module_index_value].inline_members[at].owner
+        if peer == graph.modules[module_index_value].module_identity { skip }
+        owner: registration_module_index2(graph, peer) ?? skip
         row: registration_symbol_position(graph.modules[owner], name, hash) ?? skip
         return Val(RegistrationRowRef{module_index: owner, row: row})
     }
     None
+}
+
+// The first inline member of module row `module_index_value` lifted as `name`
+// (whose `name_text_hash` is `hash`), None when no member is: every built-in
+// name a body reads misses here, so it must not walk the package's members.
+// A graph without its slots yet answers the first row, for a full walk.
+registration_first_peer: fn(graph: RegistrationGraph, module_index_value: Int, name: String, hash: Int) -> Int? {
+    if graph.modules[module_index_value].inline_members.len() == 0 { return None }
+    if graph.peer_slots.len() != graph.modules.len() { return Val(0) }
+    row: registration_peer_slot(graph.peer_slots[module_index_value], graph.modules[module_index_value].inline_members, name, hash)
+    at: graph.peer_slots[module_index_value][row]
+    if at < 0 { None } else { Val(at) }
+}
+
+// The slot that holds the first of `members` lifted as `name`, or the empty
+// one (-1) where it would go: linear probing from `hash`.
+registration_peer_slot: fn(slots: [Int], members: [InlinePeer], name: String, hash: Int) -> Int {
+    mask: slots.len() - 1
+    ^slot: hash & mask
+    loop slots[slot] >= 0 {
+        if members[slots[slot]].lifted == name { return slot }
+        slot = (slot + 1) & mask
+    }
+    slot
+}
+
+// Each module's slots over its inline members by lifted name: twice as many
+// slots as members, a power of two, none for a module without members.
+registration_peer_slots: fn(modules: [RegistrationModule]) -> [[Int]] {
+    ^all: [[Int]]{}
+    loop index in 0..<modules.len() { all.push(registration_member_slots(modules[index].inline_members)) }
+    all
+}
+
+registration_member_slots: fn(members: [InlinePeer]) -> [Int] {
+    ^slots: [Int]{}
+    if members.len() == 0 { return slots }
+    ^capacity: 4
+    loop capacity < members.len() * 2 { capacity *= 2 }
+    loop _ in 0..<capacity { slots.push(-1) }
+    loop index in 0..<members.len() {
+        slot: registration_peer_slot(slots, members, members[index].lifted, names_mod.name_text_hash(members[index].lifted))
+        if slots[slot] < 0 { slots[slot] = index }
+    }
+    slots
+}
+
+#Test("the peer slots answer the first member of each lifted name and miss every other") {
+    ^members: [InlinePeer]{}
+    loop index in 0..<9 {
+        members.push(InlinePeer{path: "m", name: "f{index % 7}", lifted: "m.f{index % 7}", owner: names_mod.module_none(), kind: .Function, hidden: false, span: foundation.Span{start: index, end: index}})
+    }
+    slots: registration_member_slots(members)
+    loop index in 0..<9 {
+        lifted: "m.f{index}"
+        found: slots[registration_peer_slot(slots, members, lifted, names_mod.name_text_hash(lifted))]
+        assert_eq(found, if index < 7 { index } else { -1 })
+    }
+    assert_eq(registration_member_slots([InlinePeer]{}).len(), 0)
 }
 
 registration_lookup_name: fn(graph: RegistrationGraph, module_identity: names_mod.ModuleID, name: String) -> RegistrationResolvedSymbol? {

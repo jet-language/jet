@@ -20,3 +20,27 @@ timeout: 60s
 exit: 0
 stdout: ~ "IOWitness: ownership byte-identical" # UIWitness verifies byte-exact IOWitness golden
 stderr: empty
+# The object beside jet is the O1 one that ships. The witness also holds on the
+# same runtime sources built as a library at O0 and at O2.
+step unit: jet {root}/Compiler/Toolchain/RuntimePack.jet --root {root}/Compiler unit library
+timeout: 600s
+exit: 0
+mkdir: library/Source
+rename: library/unit.jet library/Source/Runtime.jet
+write: levels = "O0\nO2\n"
+for line file levels as level
+write: library.handoff = "front.library_object_output={work}/{level}\nfront.library_lifecycle={root}/Compiler/JetRuntime/lifecycle.list\nfront.library_optimize={level}\n"
+step library: jet --handoff @{work}/library.handoff doc {work}/library/Source/Runtime.jet
+cwd: library/Source
+timeout: 1800s
+exit: 0
+file: {level}.issues absent # the front lowered every function of the unit
+file: {level}.o exists
+step: cc -std=c11 -Wall -Wextra -Werror {root}/Compiler/JetRuntime/Tests/IOWitness.c {level}.o fault-report.o -lpthread -ldl -lm -o witness
+exit: 0
+step: jet run -A {root}/Compiler/JetRuntime/Tests/UIWitness.jet io {work}/out-{level} {work}/witness
+timeout: 60s
+exit: 0
+stdout: ~ "IOWitness: ownership byte-identical" # UIWitness verifies byte-exact IOWitness golden
+stderr: empty
+end for

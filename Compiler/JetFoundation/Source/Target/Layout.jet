@@ -722,6 +722,7 @@ jet_target_layout_native_type: fn(type_table: common.Interner, type_delta: ^[com
             if common.types_view(type_table, type_delta, inner) == .Bool || inner == common.TYPE_ID_CHAR { return Val(jet_target_layout_scalar(8)) }
             if common.types_view(type_table, type_delta, inner) == .IntN(signed, bits) && !signed && bits <= 62 { return Val(jet_target_layout_scalar(8)) }
             if common.types_view(type_table, type_delta, inner) == .Apply(name, args) && name == "Ptr" && args.len() == 1 { return Val(jet_target_layout_scalar(8)) }
+            if jet_target_layout_index_enum(type_table, type_delta, engine, inner, owner_qualified_name) { return Val(jet_target_layout_scalar(8)) }
             Val(jet_target_layout_owned_word())
         }
         .Bool -> Val(jet_target_layout_scalar(1))
@@ -1169,6 +1170,27 @@ jet_target_layout_atomic_layout: fn(type_table: common.Interner, type_delta: [co
 jet_target_layout_atomic_word_layout: fn(engine: TargetLayoutEngine, bits: Int) -> ByteLayout? {
     if !jet_target_layout_supports_atomic_word(engine.target) { return None }
     Val(jet_target_layout_scalar(bits /% 8))
+}
+
+// Whether `ty` names a declared enum whose values are only a case index. An
+// Option of one is a word that owns nothing, like an Option of a Bool (JetIR
+// BuildTypes.jet option_scalar_payload). Only the name is looked up, so an
+// indirect edge is never entered. Core's own enums stay unknown.
+priv jet_target_layout_index_enum: fn(type_table: common.Interner, type_delta: [common.InternerDelta], engine: TargetLayoutEngine, ty: common.TypeID, owner_qualified_name: String) -> Bool {
+    if common.types_view(type_table, type_delta, ty) == .Named(name) {
+        resolved: jet_target_layout_resolved_name(engine, owner_qualified_name, name)
+        if resolved == name && names_mod.name_column_get(engine.item_keys, engine.item_positions, name) == .Val(position) {
+            return jet_layout_index_item(engine.items[position])
+        }
+        position: names_mod.name_column_get(engine.qualified_keys, engine.qualified_positions, resolved) ?? return false
+        return !engine.qualified_items[position].core && jet_layout_index_item(engine.qualified_items[position].item)
+    }
+    false
+}
+
+priv jet_layout_index_item: fn(item: common.Item) -> Bool {
+    if item == .Enum(definition) { return definition.type_params.len() == 0 && !jet_target_layout_enum_stored(definition) }
+    false
 }
 
 // Whether `Set<args[0]>` is stored as bits, one 8-byte word with a bit per

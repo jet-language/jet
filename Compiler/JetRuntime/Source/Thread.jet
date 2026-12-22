@@ -65,7 +65,7 @@
 // List header@16, scope native List header@40 (0 thread, 1 attempt),
 // live-TCB native [I64] header@64 containing [tid,tcb,...] word pairs
 // (a fiber's pair is [tcb,tcb], Fiber.jet), the atomic count@88 of threads
-// thread_spawn started that have not registered yet, the fork gate@96,
+// thread_spawn started that still hold their start record, the fork gate@96,
 // the reap list head@104 (thread_reap), the atomic main-index claim@112
 // (THREAD_MAIN_INDEXED), the stack budget@120 (STACK_BUDGET), the synccall
 // record pointer@128 and the harness once/contracts/journal words@136/144/152.
@@ -82,7 +82,7 @@ THREAD_REGISTRY_ONCE: I64{4048}
 // The TCB word holding its live-registry row (layout above).
 THREAD_TCB_ROW: I64{88}
 
-// The root word counting spawned threads not yet in the live registry.
+// The root word counting spawned threads that still hold their start record.
 THREAD_SPAWNING: I64{88}
 
 // The root word of the fork gate (thread_fork_gate_hold).
@@ -215,9 +215,9 @@ thread_bootstrap_on: fn(block: I64) {
     if (block == I64{0}) {
         thread_register_tcb(tid, tcb)
     } else {
-        // Exchange the reservation for a live row in one critical section.
+        // Take the reserved row. The reservation outlives this section: it
+        // ends with the start record (thread_spawn_settled).
         thread_append_tcb(tid, tcb)
-        thread_spawn_settled()
     }
     sync_thread_unlock(thread_tls_registry)
     thread_set_base(tcb)
@@ -560,7 +560,7 @@ rt_thread_entry_address: fn() -> I64 {
     handle: sync_load(wrapping(start + I64{16}))
     stack_bytes: sync_load(wrapping(start + I64{32}))
     perf_row: sync_load(wrapping(start + I64{40}))
-    jet_rt_free(start, THREAD_START_BYTES, I64{8})
+    thread_spawn_settled(start)
     // Kept past the exit's clear of tid@16, for a join that waits the
     // thread out of the process (thread_join_gone).
     sync_store(wrapping(handle + THREAD_HANDLE_ID), thread_tid())
@@ -804,15 +804,15 @@ thread_spawn_take: fn(entry: I64, argument: I64) -> I64 {
 }
 
 // Frees what thread_spawn_take took for a spawn whose thread never started:
-// the alternate signal stack, the TCB storage, the handle, the start record,
-// and the reserved THREAD_SPAWNING count.
+// the alternate signal stack, the TCB storage and the handle, then the start
+// record with the reserved THREAD_SPAWNING count it stands for
+// (thread_spawn_settled).
 thread_spawn_give: fn(start: I64) {
     fault_stack: sync_load(wrapping(start + I64{56}))
     if (fault_stack != I64{0}) { alloc_unmap(fault_stack, FAULT_STACK_BYTES) }
     jet_rt_free(sync_load(wrapping(start + I64{48})), context_tcb_bytes(), I64{64})
     jet_rt_free(sync_load(wrapping(start + I64{16})), THREAD_HANDLE_BYTES, I64{8})
-    jet_rt_free(start, THREAD_START_BYTES, I64{8})
-    thread_spawn_settled()
+    thread_spawn_settled(start)
 }
 
 // Starts a thread running entry(argument) on its own guarded stack: its
@@ -1075,8 +1075,11 @@ thread_reap: fn() {
     }
 }
 
-// A thread thread_spawn counted is in the live registry, or never started.
-thread_spawn_settled: fn() {
+// A thread thread_spawn counted is in the live registry, or never started:
+// frees its start record, then ends its count. In that order, so no record is
+// live once the count is 0 (thread_registry_lock_settled).
+thread_spawn_settled: fn(start: I64) {
+    jet_rt_free(start, THREAD_START_BYTES, I64{8})
     spawning: wrapping(thread_tls_registry + THREAD_SPAWNING)
     if (sync_add(spawning, I64{-1}) == I64{1}) { sync_futex_wake(spawning, I64{2147483647}) }
 }
@@ -1339,4 +1342,19 @@ priv thread_setxid: fn(number: I64, a: I64, b: I64, c: I64) -> I64 {
 thread_synccall_settle: fn(root: I64) {
     spawning: wrapping(root + THREAD_SPAWNING)
     thread_synccall_until(spawning, I64{0})
+}
+
+// Locks the registry while no spawn is under way, for the leak witness's walk
+// of the live blocks (Alloc.jet): only a starting thread's own stack, which
+// the walk does not read, holds its start record's address. This waits with
+// no lock held, as that thread needs the registry's and the heap's to go on.
+thread_registry_lock_settled: fn(root: I64) {
+    loop {
+        thread_synccall_settle(root)
+        sync_thread_lock(root)
+        if (sync_load(wrapping(root + THREAD_SPAWNING)) == I64{0}) {
+            return
+        }
+        sync_thread_unlock(root)
+    }
 }

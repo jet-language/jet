@@ -1,0 +1,59 @@
+use core.mem
+
+Note: struct {
+    text: String,
+    count: Int,
+}
+
+// An allocator that panics when it takes its first block back, and reports
+// a block given back twice: it never hands out an address again.
+Refuser: struct {
+    region: mem.Region,
+    given: [Int],
+    kept: [mem.Block],
+    refused: Bool,
+
+    impl mem.Allocator {
+        allocate: fn(^self, size: Int, align: Int) -> mem.Block mem.AllocError! {
+            block: self.region.claim(size, align) ?? return Err(mem.AllocError{requested_bytes: size, allocator: "Refuser"})
+            Ok(block)
+        }
+
+        release: fn(^self, block: ^^mem.Block) {
+            at: block.address()
+            if self.given.contains(at) { print("a block came back twice") }
+            self.given.push(at)
+            self.kept.push(block)
+            if !self.refused {
+                self.refused = true
+                panic("the allocator refused a block")
+            }
+        }
+
+        resize: fn(^self, block: ^mem.Block, new_size: Int) -> Bool {
+            if new_size <= 0 || new_size >= block.size() { return false }
+            self.kept.push(block.split(new_size))
+            true
+        }
+    }
+}
+
+// `inner`'s box leaves the block for `outer`, so the swap copies it to the
+// program heap and hands the old box back, which stops the task inside the
+// swap with both values out of their places.
+run: fn() {
+    region: mem.Region.reserve(1 << 20) !! panic("reserve")
+    ^refuser: Refuser{region: region, given: [Int]{}, kept: [mem.Block]{}, refused: false}
+    ^outer: Note?{Val(Note{text: "outer", count: 1})}
+    #Defer { if outer == .Val(note) { print("outer keeps {note.text}") } }
+    #Context(allocator: refuser) {
+        ^inner: Note?{Val(Note{text: "inner", count: 2})}
+        #Defer { if inner == .Val(note) { print("inner keeps {note.text}") } }
+        print("swapping")
+        mem.swap(^outer, ^inner)
+        print("unreachable")
+    }
+    #Raw("the refuser's kept blocks were claimed from its region, which unmaps them all") {
+        consume(refuser)
+    }
+}

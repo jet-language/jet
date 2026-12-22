@@ -25,6 +25,7 @@ use {
 use {
     build_http_transport
     diagnostics: jet_foundation.diagnostics
+    effect_scope: jet_foundation.effect_scope
     foundation: jet_foundation.common
     hangar_roots: jet_pkg_model.hangar_roots
     shared5_mod: jet_pkg_model.shared5
@@ -462,7 +463,10 @@ host14: fn(target: Target2, jet_argv: [String], args: [String], passthrough: [St
 // The rights a remote run asks about: every required right that is not
 // deny-only, not denied, and not granted by the floor or this invocation's
 // `--allow`/`-A` rows. The fetched code's own `allow` row grants nothing
-// here, so remote code can't wave its own effects through.
+// here, so remote code can't wave its own effects through. A `Net("<host>")`
+// row acknowledges `Net`, as for a local run (Authority.jet), unless the fetched
+// code's own row adds a network right, which would let the run reach past the
+// hosts this invocation names (merged_scope).
 unacknowledged: fn(authority: Authority2, rows: InvocationAuthority) -> [String] {
     ^granted: [String]{}
     loop right in authority_mod.DEFAULT_GRANT_EFFECTS { granted.push(right) }
@@ -473,6 +477,11 @@ unacknowledged: fn(authority: Authority2, rows: InvocationAuthority) -> [String]
     invoked: invocation_scope(Val(rows.copy()))
     if invoked.read.len() > 0 { granted.push("FS.Read") }
     if invoked.write.len() > 0 { push_write_leaves(^granted) }
+    ^widened: false
+    loop right in authority.granted {
+        if effect_scope.scope_kind(foundation.scope_base(right)) == "host" && !covers_any(rows.allow, right) { widened = true }
+    }
+    if !widened { granted.extend(effect_scope.host_effects(rows.allow)) }
     ^missing: [String]{}
     loop right in authority.required {
         if foundation.is_deny_only(right) || covers_any(authority.denied, right) || covers_any(granted, right) {

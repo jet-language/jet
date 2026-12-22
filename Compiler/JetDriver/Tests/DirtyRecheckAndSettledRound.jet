@@ -446,3 +446,44 @@ sample: fn() -> Bool { jobs.is_canceled(.Canceled) }
         assert(!shared4.has_errors2(others), "indirect={indirect}: unexpected diagnostics {others:Debug}")
     }
 }
+
+SettledUseCase: struct {
+    uses: String,
+    body: String,
+    hooks: [String],
+}
+
+// `core.jobs` imports `core.db`, so both libraries' settled hooks load. The
+// jobs hook judges the program that uses jobs; the database hook has nothing
+// of its library to judge until the program reaches it too, and one that
+// reaches neither builds no round. An import alone counts, whichever way it
+// is spelled.
+#Test("settled_core_hook_runs_only_for_a_library_the_program_reaches") {
+    path: dirty_recheck_files.join(dirty_recheck_sys.temp_dir(), "jet-settled-used-{dirty_recheck_process.current_pid()}.trace")
+    jobs_use: "    jobs: core.jobs\n"
+    db_use: "    db: core.db\n"
+    loop row in ([SettledUseCase]{
+        {uses: "{jobs_use}", body: "print(jobs.is_canceled(.Canceled))", hooks: [String]{"jobs_validate_round"}},
+        {uses: "{jobs_use}{db_use}", body: "print(jobs.is_canceled(.Canceled))\n    print(db.DBValue.Int(1) == db.DBValue.Int(1))", hooks: [String]{"sql_row_loop_audit", "jobs_validate_round"}},
+        {uses: "    core.db\n", body: "print(1)", hooks: [String]{"sql_row_loop_audit"}},
+        {uses: "    ws: core.net.ws\n", body: "connection: ws.WsConn?{{None}}\n    print(connection == None)", hooks: [String]{}},
+    }) {
+        files: [shared4.AuthorizedSourceFile]{
+            shared4.AuthorizedSourceFile{
+                path: "/dirty-recheck/main.jet",
+                relative_path: "main.jet",
+                identity: "dirty-recheck-used-hook",
+                source: "use {{\n{row.uses}}}\n\nrun: fn() {{\n    {row.body}\n}}\n",
+            },
+        }
+        dirty_recheck_files.write(path, "") !! panic("cannot start the trace: {err:Debug}")
+        front: pipeline.lowering_inputs(dirty_recheck_multi_request(path, files, shared4.CompileMode.Check), None)!
+        trace: dirty_recheck_files.read(path) !! panic("cannot read the trace: {err:Debug}")
+        assert(front.compile.internal_problem == None, "{row.uses}: {front.compile.internal_problem:Debug}")
+        assert(!shared4.has_errors2(front.compile.diagnostics), "{row.uses}: {front.compile.diagnostics:Debug}")
+        ran: [loop hook in ([String]{"sql_row_loop_audit", "jobs_validate_round"}) if trace.contains("> comptime.eval {hook} ") { hook.copy() }]
+        assert_eq(ran, row.hooks)
+        assert_eq(trace.contains("> comptime.settled.round "), row.hooks.len() > 0)
+    }
+    dirty_recheck_files.remove(path) !! panic("cannot remove the trace: {err:Debug}")
+}

@@ -32,13 +32,9 @@ LEAK_HANDLE_INITIAL_CAP: I64{2048}
 
 LEAK_HANDLE_STRIDE: I64{160}
 
-LEAK_PROV_CAP: I64{4096}
+LEAK_PROV_INITIAL_CAP: I64{4096}
 
 LEAK_PROV_STRIDE: I64{64}
-
-LEAK_SHARED_CAP: I64{2048}
-
-LEAK_SHARED_STRIDE: I64{128}
 
 // Workspace budgets, never scan limits: exceeding either fails the sweep.
 LEAK_SHARED_SCAN_CAP: I64{1024}
@@ -66,7 +62,7 @@ LEAK_SHARED_OFF_WEAK: I64{88}
 // Zero-filled state reserved in the allocator's startup page:
 //   0: handle mutex        8: handle table      16: handle live count
 //  24: provenance mutex   32: provenance table  40: provenance live count
-//  48: shared mutex       56: shared table      64: shared live count
+//  48: provenance capacity
 //  72: forced-enable flag (0 = follow alloc_check_witness_on, 1 = active)
 //  80: incomplete (sticky until isolated reset)   88: handle capacity
 ^leak_witness_root: I64{0}
@@ -105,7 +101,7 @@ leak_witness_incomplete: fn() -> Bool {
     sync_store(wrapping(root + I64{72}), if (enabled != I64{0}) { I64{1} } else { I64{0} })
 }
 
-// Clears all entries from the foreign handle, provenance, and Shared tables.
+// Clears all entries from the foreign handle and provenance tables.
 #Export(c) jet_rt_leak_witness_reset: fn() {
     root: leak_witness_root
     if (root == I64{0}) { return }
@@ -120,18 +116,10 @@ leak_witness_incomplete: fn() -> Bool {
     sync_mutex_lock(wrapping(root + I64{24}))
     prov: sync_load(wrapping(root + I64{32}))
     if (prov != I64{0}) {
-        thread_zero(prov, wrapping(LEAK_PROV_CAP * LEAK_PROV_STRIDE))
+        thread_zero(prov, wrapping(leak_prov_capacity(root) * LEAK_PROV_STRIDE))
     }
     sync_store(wrapping(root + I64{40}), I64{0})
     sync_mutex_unlock(wrapping(root + I64{24}))
-
-    sync_mutex_lock(wrapping(root + I64{48}))
-    shared: sync_load(wrapping(root + I64{56}))
-    if (shared != I64{0}) {
-        thread_zero(shared, wrapping(LEAK_SHARED_CAP * LEAK_SHARED_STRIDE))
-    }
-    sync_store(wrapping(root + I64{64}), I64{0})
-    sync_mutex_unlock(wrapping(root + I64{48}))
     sync_store(wrapping(root + I64{80}), I64{0})
 }
 
@@ -152,20 +140,48 @@ priv leak_witness_capture_frames: fn(out: I64, count: I64) {
     if (sync_load(wrapping(base + I64{128})) != I64{0}) { I64{1} } else { I64{0} }
 }
 
+// All provenance table readers hold the provenance mutex. The capacity is a
+// power of two.
+priv leak_prov_capacity: fn(root: I64) -> I64 {
+    sync_load(wrapping(root + I64{48}))
+}
+
+// The table with room for one more live entry: it doubles before its live
+// entries fill half of it, so a program may hold any number of `#Raw` blocks.
+// 0 when no table can be mapped; a table that cannot grow stays in use.
 priv leak_prov_table: fn(root: I64) -> I64 {
-    existing: sync_load(wrapping(root + I64{32}))
-    if (existing != I64{0}) { return existing }
-    bytes: wrapping(LEAK_PROV_CAP * LEAK_PROV_STRIDE)
-    table: alloc_map_try(bytes)
-    if (table == I64{0}) { return I64{0} }
-    thread_zero(table, bytes)
+    old: sync_load(wrapping(root + I64{32}))
+    capacity: leak_prov_capacity(root)
+    if (old != I64{0} && sync_load(wrapping(root + I64{40})) < (capacity >> I64{1})) { return old }
+    if (capacity > I64{9223372036854775807} /% LEAK_PROV_STRIDE /% I64{2}) { return old }
+    next_cap: if (capacity == I64{0}) { LEAK_PROV_INITIAL_CAP } else { wrapping(capacity * I64{2}) }
+    table: alloc_map_try(wrapping(next_cap * LEAK_PROV_STRIDE))
+    if (table == I64{0}) { return old }
+    // Anonymous pages start empty. Released entries stay behind.
+    if (old != I64{0}) {
+        mask: wrapping(next_cap - I64{1})
+        ^index: I64{0}
+        loop index < capacity {
+            entry: wrapping(old + wrapping(index * LEAK_PROV_STRIDE))
+            block: rt_text_word(entry)
+            if (block != I64{0} && block != I64{-1}) {
+                ^slot: leak_prov_hash(block) & mask
+                loop rt_text_word(wrapping(table + wrapping(slot * LEAK_PROV_STRIDE))) != (I64{0}) {
+                    slot = wrapping(slot + I64{1}) & mask
+                }
+                rt_text_bytes_copy(wrapping(table + wrapping(slot * LEAK_PROV_STRIDE)), entry, LEAK_PROV_STRIDE)
+            }
+            index = wrapping(index + I64{1})
+        }
+        alloc_unmap(old, wrapping(capacity * LEAK_PROV_STRIDE))
+    }
+    sync_store(wrapping(root + I64{48}), next_cap)
     sync_store(wrapping(root + I64{32}), table)
     table
 }
 
 priv leak_prov_hash: fn(block: I64) -> I64 {
-    h: (block >> I64{4}) ~ (block >> I64{16})
-    h & wrapping(LEAK_PROV_CAP - I64{1})
+    (block >> I64{4}) ~ (block >> I64{16})
 }
 
 // Records `#Raw` gate provenance for `block` when a user `#Raw` gate is
@@ -186,12 +202,13 @@ priv leak_prov_hash: fn(block: I64) -> I64 {
     sync_mutex_lock(lock)
     table: leak_prov_table(root)
     if (table != I64{0}) {
-        mask: wrapping(LEAK_PROV_CAP - I64{1})
-        start: leak_prov_hash(block)
+        capacity: leak_prov_capacity(root)
+        mask: wrapping(capacity - I64{1})
+        start: leak_prov_hash(block) & mask
         ^probe: I64{0}
         ^first_tomb: I64{-1}
         ^placed: false
-        loop probe < LEAK_PROV_CAP {
+        loop probe < capacity {
             slot: wrapping(start + probe) & mask
             entry: wrapping(table + wrapping(slot * LEAK_PROV_STRIDE))
             key: rt_text_word(entry)
@@ -252,10 +269,11 @@ priv leak_prov_hash: fn(block: I64) -> I64 {
     sync_mutex_lock(lock)
     table: sync_load(wrapping(root + I64{32}))
     if (table != I64{0}) {
-        mask: wrapping(LEAK_PROV_CAP - I64{1})
-        start: leak_prov_hash(block)
+        capacity: leak_prov_capacity(root)
+        mask: wrapping(capacity - I64{1})
+        start: leak_prov_hash(block) & mask
         ^probe: I64{0}
-        loop probe < LEAK_PROV_CAP {
+        loop probe < capacity {
             slot: wrapping(start + probe) & mask
             entry: wrapping(table + wrapping(slot * LEAK_PROV_STRIDE))
             key: rt_text_word(entry)
@@ -273,12 +291,14 @@ priv leak_prov_hash: fn(block: I64) -> I64 {
     sync_mutex_unlock(lock)
 }
 
-priv leak_prov_find_locked: fn(table: I64, block: I64) -> I64 {
+priv leak_prov_find_locked: fn(root: I64, block: I64) -> I64 {
+    table: sync_load(wrapping(root + I64{32}))
     if (table == I64{0} || block == I64{0}) { return I64{0} }
-    mask: wrapping(LEAK_PROV_CAP - I64{1})
-    start: leak_prov_hash(block)
+    capacity: leak_prov_capacity(root)
+    mask: wrapping(capacity - I64{1})
+    start: leak_prov_hash(block) & mask
     ^probe: I64{0}
-    loop probe < LEAK_PROV_CAP {
+    loop probe < capacity {
         slot: wrapping(start + probe) & mask
         entry: wrapping(table + wrapping(slot * LEAK_PROV_STRIDE))
         key: rt_text_word(entry)
@@ -300,7 +320,7 @@ priv leak_prov_find_locked: fn(table: I64, block: I64) -> I64 {
     if (root == I64{0} || block == I64{0}) { return I64{0} }
     lock: wrapping(root + I64{24})
     sync_mutex_lock(lock)
-    entry: leak_prov_find_locked(sync_load(wrapping(root + I64{32})), block)
+    entry: leak_prov_find_locked(root, block)
     line: if (entry != I64{0}) { rt_text_word(wrapping(entry + I64{24})) } else { I64{0} }
     sync_mutex_unlock(lock)
     line
@@ -312,7 +332,7 @@ leak_witness_block_is_unsafe: fn(block: I64) -> Bool {
     if (sync_load(wrapping(root + I64{40})) == I64{0}) { return false }
     lock: wrapping(root + I64{24})
     sync_mutex_lock(lock)
-    found: leak_prov_find_locked(sync_load(wrapping(root + I64{32})), block) != I64{0}
+    found: leak_prov_find_locked(root, block) != I64{0}
     sync_mutex_unlock(lock)
     found
 }
@@ -322,7 +342,7 @@ leak_witness_report_provenance: fn(block: I64) {
     if (root == I64{0} || block == I64{0}) { return }
     lock: wrapping(root + I64{24})
     sync_mutex_lock(lock)
-    entry: leak_prov_find_locked(sync_load(wrapping(root + I64{32})), block)
+    entry: leak_prov_find_locked(root, block)
     if (entry != I64{0}) {
         file: rt_text_word(wrapping(entry + I64{8}))
         file_len: rt_text_word(wrapping(entry + I64{16}))
@@ -353,7 +373,7 @@ leak_witness_format_provenance: fn(block: I64, buf: I64, cap: I64, used: I64) ->
     ^out: used
     lock: wrapping(root + I64{24})
     sync_mutex_lock(lock)
-    entry: leak_prov_find_locked(sync_load(wrapping(root + I64{32})), block)
+    entry: leak_prov_find_locked(root, block)
     if (entry != I64{0}) {
         file: rt_text_word(wrapping(entry + I64{8}))
         file_len: rt_text_word(wrapping(entry + I64{16}))
@@ -695,113 +715,13 @@ leak_witness_format_handles: fn(image: I64, bias: I64, buf: I64, cap: I64, used:
 }
 
 // ---------------------------------------------------------------------------
-// Shared<T> cell registry and strong ownership cycle detection
+// Shared<T> strong ownership cycle detection
 // ---------------------------------------------------------------------------
 
-priv leak_shared_table: fn(root: I64) -> I64 {
-    existing: sync_load(wrapping(root + I64{56}))
-    if (existing != I64{0}) { return existing }
-    bytes: wrapping(LEAK_SHARED_CAP * LEAK_SHARED_STRIDE)
-    table: alloc_map_try(bytes)
-    if (table == I64{0}) { return I64{0} }
-    thread_zero(table, bytes)
-    sync_store(wrapping(root + I64{56}), table)
-    table
-}
+// Registered exports with nothing to track: the live list holds every cell.
+#Export(c) jet_rt_leak_shared_register: fn(_cell: I64) {}
 
-// Registers a live `Shared` cell (`Cell104`) with its creation call chain and
-// `#Raw` provenance.
-#Export(c) jet_rt_leak_shared_register: fn(cell: I64) {
-    if (cell == I64{0} || !leak_witness_active()) { return }
-    root: leak_witness_state()
-    if (root == I64{0}) { return }
-    base: thread_base()
-    unsafe_on: base != I64{0} && sync_load(wrapping(base + I64{128})) != I64{0}
-    uline: if unsafe_on { sync_load(wrapping(base + I64{152})) } else { I64{0} }
-    lock: wrapping(root + I64{48})
-    sync_mutex_lock(lock)
-    table: leak_shared_table(root)
-    if (table != I64{0}) {
-        ^target: I64{-1}
-        ^idx: I64{0}
-        loop idx < LEAK_SHARED_CAP {
-            entry: wrapping(table + wrapping(idx * LEAK_SHARED_STRIDE))
-            st: rt_text_word(entry)
-            if (st == I64{0}) {
-                if (target < I64{0}) { target = idx }
-                break
-            }
-            if (rt_text_word(wrapping(entry + I64{8})) == cell) {
-                target = idx
-                break
-            }
-            if (st == I64{2} && target < I64{0}) { target = idx }
-            idx = wrapping(idx + I64{1})
-        }
-        if (target >= I64{0}) {
-            entry: wrapping(table + wrapping(target * LEAK_SHARED_STRIDE))
-            prev: rt_text_word(entry)
-            rt_text_store(entry, I64{1})
-            rt_text_store(wrapping(entry + I64{8}), cell)
-            rt_text_store(wrapping(entry + I64{16}), if unsafe_on { I64{1} } else { I64{0} })
-            rt_text_store(wrapping(entry + I64{24}), uline)
-            leak_witness_capture_frames(wrapping(entry + I64{32}), LEAK_WITNESS_CHAIN_WORDS)
-            if (prev != I64{1}) {
-                sync_store(wrapping(root + I64{64}), wrapping(sync_load(wrapping(root + I64{64})) + I64{1}))
-            }
-        } else {
-            leak_witness_mark_incomplete()
-        }
-    } else {
-        leak_witness_mark_incomplete()
-    }
-    sync_mutex_unlock(lock)
-}
-
-// Unregisters a `Shared` cell when its `Cell104` is freed.
-#Export(c) jet_rt_leak_shared_unregister: fn(cell: I64) {
-    root: leak_witness_root
-    if (cell == I64{0} || root == I64{0}) { return }
-    lock: wrapping(root + I64{48})
-    sync_mutex_lock(lock)
-    table: sync_load(wrapping(root + I64{56}))
-    if (table != I64{0}) {
-        ^idx: I64{0}
-        loop idx < LEAK_SHARED_CAP {
-            entry: wrapping(table + wrapping(idx * LEAK_SHARED_STRIDE))
-            st: rt_text_word(entry)
-            if (st == I64{0}) { break }
-            if (rt_text_word(wrapping(entry + I64{8})) == cell) {
-                if (st == I64{1}) {
-                    rt_text_store(entry, I64{2})
-                    prev: sync_load(wrapping(root + I64{64}))
-                    if (prev > I64{0}) { sync_store(wrapping(root + I64{64}), wrapping(prev - I64{1})) }
-                }
-                break
-            }
-            idx = wrapping(idx + I64{1})
-        }
-    }
-    sync_mutex_unlock(lock)
-}
-
-priv leak_shared_registered_entry: fn(cell: I64) -> I64 {
-    root: leak_witness_root
-    if (root == I64{0} || cell == I64{0}) { return I64{0} }
-    table: sync_load(wrapping(root + I64{56}))
-    if (table == I64{0}) { return I64{0} }
-    ^idx: I64{0}
-    loop idx < LEAK_SHARED_CAP {
-        entry: wrapping(table + wrapping(idx * LEAK_SHARED_STRIDE))
-        st: rt_text_word(entry)
-        if (st == I64{0}) { return I64{0} }
-        if (st == I64{1} && rt_text_word(wrapping(entry + I64{8})) == cell) {
-            return entry
-        }
-        idx = wrapping(idx + I64{1})
-    }
-    I64{0}
-}
+#Export(c) jet_rt_leak_shared_unregister: fn(_cell: I64) {}
 
 // Binary search over `sorted` (`[addr, size]` 16-byte pairs) returning the index
 // of the block containing `addr`, or -1 if none.
@@ -821,8 +741,7 @@ priv leak_witness_sorted_find: fn(sorted: I64, count: I64, addr: I64) -> I64 {
     if (addr >= start && addr < wrapping(start + size)) { found } else { I64{-1} }
 }
 
-// Checks whether an unreached live block is a live `Shared` `Cell104`:
-// either explicitly registered in the `Shared` table, or structurally valid
+// Checks whether an unreached live block is a live `Shared` `Cell104`
 // (`size == 104`, positive strong logical owners and weak count, with both
 // `owned_meta` at +56 and `payload` at +64 pointing to live blocks in `sorted`).
 priv leak_witness_is_shared_cell: fn(sorted: I64, count: I64, block: I64, size: I64) -> Bool {
@@ -830,7 +749,6 @@ priv leak_witness_is_shared_cell: fn(sorted: I64, count: I64, block: I64, size: 
     strong: rt_text_word(block) & I64{4294967295}
     weak: rt_text_word(wrapping(block + LEAK_SHARED_OFF_WEAK))
     if (strong <= I64{0} || weak <= I64{0}) { return false }
-    if (leak_shared_registered_entry(block) != I64{0}) { return true }
     meta: rt_text_word(wrapping(block + LEAK_SHARED_OFF_META))
     payload: rt_text_word(wrapping(block + LEAK_SHARED_OFF_PAYLOAD))
     if (meta == I64{0} || payload == I64{0}) { return false }
@@ -1100,9 +1018,7 @@ leak_witness_report_shared_cycles: fn(image: I64, bias: I64, sorted: I64, count:
                 alloc_write_size(weak)
                 alloc_check_say(rt_static_text(") allocated at:\n"))
                 leak_witness_report_provenance(cell)
-                reg: leak_shared_registered_entry(cell)
-                chain_ptr: if (reg != I64{0}) { wrapping(reg + I64{32}) } else { alloc_check_live_chain(cell) }
-                alloc_check_chain(image, bias, chain_ptr, LEAK_WITNESS_CHAIN_WORDS)
+                alloc_check_chain(image, bias, alloc_check_live_chain(cell), LEAK_WITNESS_CHAIN_WORDS)
                 k = wrapping(k + I64{1})
             }
             pos = wrapping(pos + cyc_len)
@@ -1148,9 +1064,7 @@ leak_witness_format_shared_cycles: fn(image: I64, bias: I64, sorted: I64, count:
                 out = alloc_check_buf_byte(buf, cap, out, I64{41})
                 out = leak_witness_format_provenance(cell, buf, cap, out)
                 out = alloc_check_buf_text(buf, cap, out, rt_static_text(" allocated at:\n"))
-                reg: leak_shared_registered_entry(cell)
-                chain_ptr: if (reg != I64{0}) { wrapping(reg + I64{32}) } else { alloc_check_live_chain(cell) }
-                out = alloc_check_buf_chain(buf, cap, out, image, bias, chain_ptr, LEAK_WITNESS_CHAIN_WORDS)
+                out = alloc_check_buf_chain(buf, cap, out, image, bias, alloc_check_live_chain(cell), LEAK_WITNESS_CHAIN_WORDS)
                 k = wrapping(k + I64{1})
             }
             pos = wrapping(pos + cyc_len)

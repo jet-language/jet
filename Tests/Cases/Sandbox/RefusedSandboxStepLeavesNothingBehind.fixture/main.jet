@@ -1,0 +1,38 @@
+package: {
+    name: "refused_sandbox_step"
+    authority: { allow: [Env, Exec, FS, IO, Time] }
+}
+
+use {
+    files: core.files
+    process: core.process
+}
+
+open_descriptors: fn() -> Int {
+    (files.list_dir("/proc/self/fd") !! panic("list /proc/self/fd")).len()
+}
+
+// Processes whose parent is this one, an exited one nobody waited for
+// included: the parent is the second field after a stat line's last `) `.
+children: fn() -> Int {
+    own: files.read("/proc/self/stat") !! panic("read /proc/self/stat: {err}")
+    me: own.partition(" ").head
+    ^count: 0
+    loop entry in (files.list_dir("/proc") !! panic("list /proc: {err}")) {
+        // Not a process, or one that ended and was reaped meanwhile.
+        stat: files.read("/proc/{entry.name}/stat") !! skip
+        fields: stat.rpartition(") ").tail.split(" ").to_list()
+        if fields.len() > 1 && fields[1] == me { count += 1 }
+    }
+    count
+}
+
+run: fn() {
+    // The first launch may start what the runtime keeps for later ones.
+    _: process.sandbox_status()
+    before: open_descriptors()
+    status: process.sandbox_status()
+    print("available {status.available}: {status.reason}")
+    print("descriptors left behind: {open_descriptors() - before}")
+    print("every child reaped: {children() == 0}")
+}

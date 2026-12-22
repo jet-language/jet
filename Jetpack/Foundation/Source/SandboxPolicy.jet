@@ -3,7 +3,6 @@
 // Store, Provider and Environment can all reach them; the rest of
 // RuntimePolicy reuses these names.
 use {
-    sys: core.sys
     files: core.files
     process: core.process
     crypto: core.crypto
@@ -47,17 +46,6 @@ foundation_linux_sandbox_policies: fn() -> [String] {
     policies
 }
 
-// Cache lookup can precede a kernel probe (including substitute-only builds).
-// Fingerprint the Core policy we require, not a claim that it is available.
-priv env_sandbox_policy_identity: fn() -[Env]> String {
-    if {
-        sys.is_windows() -> "backend=windows-appcontainer"
-        sys.is_macos() -> "backend=macos-seatbelt"
-        sys.is_linux() -> "policy={foundation_linux_sandbox_policies().join("\npolicy=")}"
-        else -> "backend=unsandboxed-fallback"
-    }
-}
-
 // `<config home>/sandbox-policy`.
 env_sandbox_policy_path: fn() -[Env]> String {
     files.join(hangar_root.foundation_user_config_root(), FILE)
@@ -83,8 +71,10 @@ env_write_sandbox_policy: fn(policy: SandboxPolicy) -[FS, Env]> String IOError! 
 // Identity of the artifact-producing policy Jetpack can enforce. Invocation
 // transport (`--offline`) is deliberately excluded: consuming identical local
 // bytes offline must not invalidate them; a policy change makes prior records
-// miss instead of silently crossing an authority boundary.
+// miss instead of silently crossing an authority boundary. Cache lookup can
+// precede a kernel probe (including substitute-only builds), so this names the
+// Core policies we require, not a claim that they are available.
 env_cache_policy_fingerprint: fn(offline: Bool) -[FS, Env]> String {
     sandbox: env_read_sandbox_policy().fingerprint_label()
-    crypto.sha256("jp0-policy-v3\n{sandbox}\n{env_sandbox_policy_identity()}\n".bytes()).hex()
+    crypto.sha256("jp0-policy-v3\n{sandbox}\npolicy={foundation_linux_sandbox_policies().join("\npolicy=")}\n".bytes()).hex()
 }

@@ -1135,7 +1135,7 @@ trap_require_stop: fn(kind: I64, descriptor: I64, message: I64, left: I64, right
     // A stop inside a task keeps its report context as its site, so a join
     // that re-raises this failure names where it stopped (trap_task_site_end).
     if trap_task_site_begin() {
-        trap_context(trap_word(descriptor), trap_word(wrapping(descriptor + I64{8})), trap_line(trap_word(wrapping(descriptor + I64{16}))), trap_word(wrapping(descriptor + I64{24})), trap_word(wrapping(descriptor + I64{32})), trap_word(wrapping(descriptor + I64{40})), trap_word(wrapping(descriptor + I64{48})), trap_line(trap_word(wrapping(descriptor + I64{56}))), trap_line(trap_word(wrapping(descriptor + I64{64}))))
+        trap_descriptor_site(descriptor)
         trap_task_site_end(rt_text_data(raw), rt_text_len(raw))
     }
     published: rt_task_panic_publish(rt_text_data(raw), rt_text_len(raw), I64{0})
@@ -1156,11 +1156,11 @@ trap_require_stop: fn(kind: I64, descriptor: I64, message: I64, left: I64, right
         else -> trap_write_handle(message)
     }
     trap_msg_message_end()
-    trap_context(trap_word(descriptor), trap_word(wrapping(descriptor + I64{8})), trap_line(trap_word(wrapping(descriptor + I64{16}))), trap_word(wrapping(descriptor + I64{24})), trap_word(wrapping(descriptor + I64{32})), trap_word(wrapping(descriptor + I64{40})), trap_word(wrapping(descriptor + I64{48})), trap_line(trap_word(wrapping(descriptor + I64{56}))), trap_line(trap_word(wrapping(descriptor + I64{64}))))
+    trap_descriptor_site(descriptor)
     if (kind == I64{0}) { trap_detail(left) }
     if (kind == I64{1}) { trap_detail(message) }
     trap_locals(locals)
-    trap_backtrace(trap_word(wrapping(descriptor + I64{72})), trap_word(wrapping(descriptor + I64{80})))
+    trap_descriptor_backtrace(descriptor)
     // An equality stop's message is its operands, never a joined reason.
     if (kind != I64{1}) {
         trap_joined_site(rt_text_data(message), rt_text_len(message))
@@ -1176,7 +1176,7 @@ trap_numeric_descriptor_stop: fn(descriptor: I64, message: I64, locals: I64) {
     length: rt_text_len(message)
     trap_stop(I64{1}, data_value, length, I64{0}, I64{0})
     if trap_task_site_begin() {
-        trap_context(trap_word(descriptor), trap_word(wrapping(descriptor + I64{8})), trap_line(trap_word(wrapping(descriptor + I64{16}))), trap_word(wrapping(descriptor + I64{24})), trap_word(wrapping(descriptor + I64{32})), trap_word(wrapping(descriptor + I64{40})), trap_word(wrapping(descriptor + I64{48})), trap_line(trap_word(wrapping(descriptor + I64{56}))), trap_line(trap_word(wrapping(descriptor + I64{64}))))
+        trap_descriptor_site(descriptor)
         trap_task_site_end(data_value, length)
     }
     if rt_task_panic_publish(data_value, length, I64{1}) {
@@ -1187,14 +1187,69 @@ trap_numeric_descriptor_stop: fn(descriptor: I64, message: I64, locals: I64) {
     trap_write(data_value, length)
     trap_msg_message_end()
     trap_descriptor_context(descriptor, locals)
-    trap_backtrace(trap_word(wrapping(descriptor + I64{72})), trap_word(wrapping(descriptor + I64{80})))
+    trap_descriptor_backtrace(descriptor)
     trap_footer(I64{1})
+}
+
+// The first line of a stop's inlined callers (`  NAME at FILE:LINE`, JetIR
+// OptInline.jet) when the stop's own site is in Core: the user's call that
+// reached it, so it is the stop's `-->` line and not a line of its
+// backtrace. Its length with its newline; 0 for any other stop.
+trap_inlined_site_len: fn(descriptor: I64) -> I64 {
+    inlined: trap_word(wrapping(descriptor + I64{72}))
+    inlined_len: trap_word(wrapping(descriptor + I64{80}))
+    file_len: trap_word(wrapping(descriptor + I64{8}))
+    if (inlined == I64{0} || inlined_len <= I64{0}) { return I64{0} }
+    if (file_len != I64{0} && !trap_core_site(trap_word(descriptor), file_len)) { return I64{0} }
+    ^length: I64{0}
+    loop length < inlined_len && trap_byte(wrapping(inlined + length)) != (I64{10}) {
+        length = wrapping(length + I64{1})
+    }
+    if (length == inlined_len) { return length }
+    wrapping(length + I64{1})
+}
+
+// The location of a stop that carries ir_stop's descriptor. A Core routine
+// inlined into the user's code has no frame of its own: the calling chain
+// would name the function that code ended up in, so the inlined callers say
+// which call reached it.
+trap_descriptor_site: fn(descriptor: I64) {
+    site_len: trap_inlined_site_len(descriptor)
+    if (site_len == I64{0}) {
+        trap_context(trap_word(descriptor), trap_word(wrapping(descriptor + I64{8})), trap_line(trap_word(wrapping(descriptor + I64{16}))), trap_word(wrapping(descriptor + I64{24})), trap_word(wrapping(descriptor + I64{32})), trap_word(wrapping(descriptor + I64{40})), trap_word(wrapping(descriptor + I64{48})), trap_line(trap_word(wrapping(descriptor + I64{56}))), trap_line(trap_word(wrapping(descriptor + I64{64}))))
+        return
+    }
+    if fault_frames_off() {
+        return
+    }
+    inlined: trap_word(wrapping(descriptor + I64{72}))
+    separator: rt_static_text(" at ")
+    width: rt_text_len(separator)
+    ^name_end: I64{2}
+    loop name_end < site_len && !rt_text_equal_bytes(wrapping(inlined + name_end), rt_text_data(separator), width) {
+        name_end = wrapping(name_end + I64{1})
+    }
+    place: wrapping(name_end + width)
+    trap_msg_location()
+    trap_write(wrapping(inlined + place), wrapping(site_len - place - I64{1}))
+    if (trap_word(wrapping(descriptor + I64{32})) != I64{0}) {
+        trap_msg_in_function()
+        trap_write(wrapping(inlined + I64{2}), wrapping(name_end - I64{2}))
+    }
+    trap_msg_newline()
+}
+
+// The callers of a stop that carries ir_stop's descriptor, after the one
+// trap_descriptor_site named.
+trap_descriptor_backtrace: fn(descriptor: I64) {
+    site_len: trap_inlined_site_len(descriptor)
+    trap_backtrace(wrapping(trap_word(wrapping(descriptor + I64{72})) + site_len), wrapping(trap_word(wrapping(descriptor + I64{80})) - site_len))
 }
 
 // A require-style stop's location (IR ir_stop's 88-byte descriptor) and its
 // locals line, when it has any.
 trap_descriptor_context: fn(descriptor: I64, locals: I64) {
-    trap_context(trap_word(descriptor), trap_word(wrapping(descriptor + I64{8})), trap_line(trap_word(wrapping(descriptor + I64{16}))), trap_word(wrapping(descriptor + I64{24})), trap_word(wrapping(descriptor + I64{32})), trap_word(wrapping(descriptor + I64{40})), trap_word(wrapping(descriptor + I64{48})), trap_line(trap_word(wrapping(descriptor + I64{56}))), trap_line(trap_word(wrapping(descriptor + I64{64}))))
+    trap_descriptor_site(descriptor)
     trap_locals(locals)
 }
 

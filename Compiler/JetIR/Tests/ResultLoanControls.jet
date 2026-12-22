@@ -6,9 +6,11 @@
 // shared3.expr2 with stop points on and no stops receipt, so every allocation and
 // clone route polls, and checks the lowered body:
 //
-// - A synthetic IR loan nested twice, `Ok(Ok(borrowed))`, propagates
-//   the loan flag without cloning or dropping the payload. This control
-//   checks propagation only. It does not prove shell cleanup.
+// - A lent parameter nested twice, `Ok(Ok(borrowed))`, passes the loan to
+//   both boxes. A loan is about the Close duty alone (IRBuilder.lent): each
+//   box still owns the storage of what it holds, a clone, so a stop ends
+//   that clone or the box around it exactly once, and nothing ends the
+//   parameter.
 // - The same nesting around an owning parameter, `Ok(Ok(text))`, lends
 //   neither box. The payload is cloned before the inner box is allocated;
 //   the inner allocation's stop edge ends the pending clone alone, the outer
@@ -37,14 +39,11 @@ priv rxloan_text_param: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.B
     param
 }
 
-// Give both nesting controls the same String row and vary the IR loan
-// flag explicitly. A source-level String return view is rejected by sema.
+// The same parameter as a loan: its lender keeps the duty to close it. A
+// source-level String return view is rejected by sema.
 priv rxloan_text_loan: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, local: foundation.TLocal) -> Int {
-    row: shared3.value_type2(^m, p, local.ty) ?? panic("missing String row")
-    loaned: shared3.fresh_temp(m, ^b, row)
-    _: shared3.emit2(^b.f, shared3.Op2.StackAddress, loaned, m.types[row].size, 8, -1, b.line)
+    loaned: rxloan_text_param(^m, p, ^b, local)
     b.lent[loaned] = true
-    shared3.bind_alias(^b, local, loaned)
     loaned
 }
 
@@ -187,7 +186,7 @@ priv rxloan_leaks: fn(findings: [shared3.Finding], slot: Int) -> Int {
     count
 }
 
-#Test("Result ownership control: a synthetic nested loan lends both boxes and never acquires or ends the borrowed payload") {
+#Test("Result ownership control: a nested loan lends both boxes, whose own clone each stop edge ends once") {
     ^m: shared3.module_new()
     m.stop_points = true
     m.user_values = true
@@ -200,13 +199,17 @@ priv rxloan_leaks: fn(findings: [shared3.Finding], slot: Int) -> Int {
     assert_eq(b.failures.len(), 0)
     row: b.f.slot_type[loaned]
 
-    // The borrowed bytes go into the inner box as they are: no clone.
-    assert_eq(rxloan_routes(m, b.f, "jet_rt_string_clone_into").len(), 0)
+    // The payload is acquired, one clone made before its box is allocated.
+    clones: rxloan_routes(m, b.f, "jet_rt_string_clone_into")
+    assert_eq(clones.len(), 1)
+    clone: b.f.args[b.f.b[clones[0]]]
+    assert_eq(b.f.args[b.f.b[clones[0]] + 1], loaned)
     allocs: rxloan_routes(m, b.f, "jet_rt_alloc")
     assert_eq(allocs.len(), 2)
     inner: b.f.dst[allocs[0]]
     assert_eq(b.f.dst[allocs[1]], outer)
-    assert(rxloan_copied_in(b.f, inner, 8, loaned), "the inner box holds the borrowed payload's bytes")
+    assert(clones[0] < allocs[0], "the payload is acquired before its box is allocated")
+    assert(rxloan_copied_in(b.f, inner, 8, clone), "the inner box holds the clone")
     assert_eq(rxloan_stored(b.f, outer, 8), inner)
 
     // The loan reaches through both levels: the inner box holds a loan, and
@@ -214,16 +217,29 @@ priv rxloan_leaks: fn(findings: [shared3.Finding], slot: Int) -> Int {
     assert(shared3.lent2(b, inner), "Ok of a borrowed payload lends its box")
     assert(shared3.lent2(b, outer), "Ok of a lent box lends its box")
 
-    // No stop edge ends what the body does not own: neither allocation's
-    // edge drops the loan, a String, or the lent inner box.
-    loop at in allocs {
-        edge_end: rxloan_edge_end(m, b.f, at)
-        assert(rxloan_drops(b.f, loaned, at + 3, edge_end) == 0, "the stop edge at {at} leaves the loan s{loaned} alone")
-        assert(rxloan_row_drops(b.f, row, at + 3, edge_end) == 0, "the stop edge at {at} ends no String")
-        assert(rxloan_drops(b.f, inner, at + 3, edge_end) == 0, "the stop edge at {at} leaves the lent inner box s{inner} alone")
-        assert(rxloan_drops(b.f, outer, at + 3, edge_end) == 0, "the stop edge at {at} has no outer box s{outer} to end")
-    }
+    // A stop at the inner allocation ends the pending clone alone.
+    inner_end: rxloan_edge_end(m, b.f, allocs[0])
+    assert_eq(rxloan_drops(b.f, clone, allocs[0] + 3, inner_end), 1)
+    assert_eq(rxloan_row_drops(b.f, row, allocs[0] + 3, inner_end), 1)
+    assert_eq(rxloan_drops(b.f, inner, allocs[0] + 3, inner_end), 0)
+    // A stop at the outer one ends the inner box alone, clone and all.
+    outer_end: rxloan_edge_end(m, b.f, allocs[1])
+    assert_eq(rxloan_drops(b.f, inner, allocs[1] + 3, outer_end), 1)
+    assert_eq(rxloan_row_drops(b.f, row, allocs[1] + 3, outer_end), 0)
+    assert_eq(rxloan_drops(b.f, outer, allocs[1] + 3, outer_end), 0)
+
+    // The straight path ends the outer box alone; nothing ends the loan.
+    shared3.release3(m, ^b, outer)
+    _: shared3.emit2(^b.f, shared3.Op2.Return, -1, -1, -1, -1, b.line)
+    inside: rxloan_in_edges(m, b.f)
+    assert_eq(rxloan_straight_drops(b.f, inside, outer), 1)
+    assert_eq(rxloan_straight_drops(b.f, inside, inner), 0)
+    assert_eq(rxloan_straight_drops(b.f, inside, clone), 0)
     assert_eq(rxloan_drops(b.f, loaned, 0, b.f.op.len()), 0)
+    findings: rxloan_findings(m, b.f)
+    assert(findings.len() == 0, "ownership after lowering: {lint.text2(findings)}")
+    assert(rxloan_leaks(rxloan_without_drop(m, b.f, clone, allocs[0] + 3, inner_end), clone) >= 1, "the inner allocation's edge without its clone drop must leak s{clone}")
+    assert(rxloan_leaks(rxloan_without_drop(m, b.f, inner, allocs[1] + 3, outer_end), inner) >= 1, "the outer allocation's edge without its payload drop must leak s{inner}")
 }
 
 #Test("Result ownership control: a named owning payload lends neither nested box, and each stop edge ends only what exists") {

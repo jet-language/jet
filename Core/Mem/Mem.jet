@@ -1001,17 +1001,24 @@ priv TableSlots: struct<E> {
         panic("mem.TableSlots.replace_at: missing backing buffer")
     }
 
-    with_at: fn(self, index: Int) -> View<E> from self {
-        if index < 0 || index >= self.count {
-            panic("mem.TableSlots.with_at: index {index} is outside 0..<{self.count}")
-        }
+    // Entry `index` as a one-item view, or None outside `0..<count`. Neither
+    // this nor a loop over the view can stop, so a key lookup reads its entry
+    // here: indexing the view (`view[0]`) would put `Panic` in the lookup's row.
+    view_at: fn(self, index: Int) -> View<E>? from self {
+        if index < 0 || index >= self.count { return None }
         if self.buf == .Val(buf) {
             #Raw("slot `index` holds a live value for the duration of this borrow") {
-                slot: buf.slot(index)
-                return window<E, TableSlots<E>>(self, slot, 1)
+                first: __ptr_byte_offset<U8>(buf.block, buf.slots).cast<E>()
+                return Val(window<E, TableSlots<E>>(self, __ptr_offset<E>(first, index), 1))
             }
         }
-        panic("mem.TableSlots.with_at: missing backing buffer")
+        None
+    }
+
+    // `view_at` for an index the table's own bookkeeping made; any other stops.
+    with_at: fn(self, index: Int) -> View<E> from self {
+        view: self.view_at(index) ?? panic("mem.TableSlots.with_at: index {index} is outside 0..<{self.count}")
+        return view
     }
 
     edit_at: fn<R>(^self, index: Int, f: fn(^E) -> R) -> R {
@@ -1029,10 +1036,9 @@ priv TableSlots: struct<E> {
         panic("mem.TableSlots.edit_at: missing backing buffer")
     }
 
+    // Trailer word `at`; a word outside the trailer reads as an empty bucket.
     trailer_get: fn(self, at: Int) -> U64 {
-        if at < 0 || at >= self.index_words {
-            panic("mem.TableSlots.trailer_get: word {at} is outside 0..<{self.index_words}")
-        }
+        if at < 0 || at >= self.index_words { return U64{0} }
         if self.buf == .Val(buf) {
             #Raw("trailer word `at` lies inside the allocated trailer and was zero-initialized") {
                 base: buf.trailer().cast<U64>()
@@ -1567,4 +1573,21 @@ priv MemTestOwnedCloser: struct {
         assert(RawTableBuf<MemTestOwnedCloser, MemTestCloser>.new(^^h_fail, -1, 0) == None)
         assert_eq(volatile_read(h_cnt), 3)
     }
+}
+
+#Test("TableSlots lends live entries only and reads a word outside its trailer as empty") {
+    ^slots: TableSlots<Int>.new(2, 8) ?? panic("TableSlots")
+    _: slots.push(7)
+    slots.trailer_set(3, U64{9})
+    ^seen: [Int]{}
+    loop index in [-1, 0, 1, 2] {
+        if slots.view_at(index) == .Val(view) {
+            loop held in view { seen.push(index * 100 + held) }
+        }
+    }
+    assert_eq(seen, [Int]{7})
+    assert_eq(slots.with_at(0)[0], 7)
+    assert_eq(slots.trailer_get(3), U64{9})
+    assert_eq(slots.trailer_get(-1), U64{0})
+    assert_eq(slots.trailer_get(8), U64{0})
 }

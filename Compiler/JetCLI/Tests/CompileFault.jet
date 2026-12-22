@@ -1,0 +1,73 @@
+// A compile that ends in a compiler fault still prints every error it
+// reported, each against its own workspace root: two members both name
+// `run.jet`, and each one's error shows that member's line.
+use {
+    diagnostic: jet_foundation.diagnostic
+    foundation: jet_foundation.common
+    identity: jet_driver.identity
+    shared4: jet_driver.shared4
+    shared5: jet_cli.shared5
+    source_file: jet_foundation.source_file
+}
+
+fault_root: fn(member: String, source: String) -> shared4.AuthorizedSourceRoot {
+    shared4.AuthorizedSourceRoot{
+        canonical_path: "/ws/{member}",
+        identity: "root-{member}",
+        allow_hardlinks: false,
+        files: [shared4.AuthorizedSourceFile]{shared4.AuthorizedSourceFile{path: "/ws/{member}/run.jet", relative_path: "run.jet", identity: "root-{member}", source: "{source}"}},
+    }
+}
+
+fault_error: fn(what: String) -> foundation.Diagnostic {
+    foundation.Diagnostic{severity: diagnostic.ERROR, code: "E0107", span: Val(foundation.Span{start: 0, end: 4}), source_path: Val("run.jet"), source_offset: Val(0), source_start: Val(0), what: "{what}", why: "why", fix: "fix"}
+}
+
+fault_snapshot: fn() -> shared4.AuthorizedSourceSnapshot {
+    shared4.AuthorizedSourceSnapshot{
+        roots: [shared4.AuthorizedSourceRoot]{fault_root("one", "line_of_one\n"), fault_root("two", "line_of_two\n")},
+        entry_root_identity: "root-one",
+        entry_path: "/ws/one/run.jet",
+        co_entries: [identity.CoEntry]{identity.CoEntry{root_identity: "root-two", entry_path: "/ws/two/run.jet"}},
+    }
+}
+
+fault_result: fn(diagnostics: ^^[foundation.Diagnostic], other: ^^[foundation.Diagnostic]) -> shared4.CompileResult {
+    shared4.CompileResult{
+        diagnostics: diagnostics.move(),
+        co_root_reports: [shared4.RootReport]{
+            shared4.RootReport{package_identity: "two", entry_path: "/ws/two/run.jet", run_member_paths: [String]{}, diagnostics: other.move(), advice: [foundation.Diagnostic]{}},
+        },
+        generated_source_files: [source_file.SourceFile]{},
+        package_identity: "one",
+        entry_module_identity: "one.run",
+        comptime_stdout: "",
+        comptime_stderr: "",
+        soft_stop: false,
+        exit_code: None,
+        failed_stage: None,
+        complete: false,
+        internal_problem: Val("stalled"),
+    }
+}
+
+#Test("a compiler fault prints each workspace root's errors against its own source") {
+    result: fault_result([foundation.Diagnostic]{fault_error("first member's error")}, [foundation.Diagnostic]{fault_error("second member's error")})
+    output: shared5.compile_fault("stalled", result, fault_snapshot())
+    assert_eq(output.exit_code, 101)
+    parts: output.stderr.split("second member's error").to_list()
+    assert_eq(parts.len(), 2)
+    assert(parts[0].contains("first member's error"))
+    assert(parts[0].contains("line_of_one"))
+    assert(!parts[0].contains("line_of_two"))
+    assert(parts[1].contains("line_of_two"))
+    assert(!parts[1].contains("line_of_one"))
+    assert(parts[1].contains("Internal compiler error: stalled"))
+}
+
+#Test("a compiler fault with no reported error prints the fault alone") {
+    result: fault_result([foundation.Diagnostic]{}, [foundation.Diagnostic]{})
+    output: shared5.compile_fault("stalled", result, fault_snapshot())
+    assert_eq(output.exit_code, 101)
+    assert(output.stderr.starts_with("Internal compiler error: stalled"))
+}

@@ -36,7 +36,8 @@
 // channel wakes the channel's opposite waiters, which arm again, so a cycle
 // its leaving closes is found too. Each task of a delivered cycle then adds
 // its own line's site from its own stack, waits until all have, and stops
-// with the whole cycle.
+// with the whole cycle. A task that leaves its wait instead, its permit free
+// or its deadline or cancel first, still checks in (wait_cycle_leave).
 
 WAIT_CYCLE_JOIN: I64{1}
 
@@ -214,10 +215,38 @@ wait_cycle_delivered: fn(control: I64) -> Bool {
     control != I64{0} && sync_load(wrapping(control + I64{184})) != I64{0}
 }
 
-// Leaves a lock's armed wait: disarmed and its note cleared.
+// Leaves a lock's armed wait without stopping: disarmed and its note
+// cleared. A cycle can be delivered up to the disarm, after the task last
+// looked, so the task checks in for a stop it will not make: the others wait
+// for every member with no deadline. Its entry is cleared first, as its
+// control may be freed before they read the record.
 wait_cycle_leave: fn(control: I64) {
     wait_cycle_disarm(control)
     wait_cycle_note(control, I64{0}, I64{0})
+    if !wait_cycle_delivered(control) { return }
+    record: sync_load(wrapping(control + I64{184}))
+    entry: wait_cycle_own_entry(record, control)
+    if (entry != I64{0}) { sync_store(entry, I64{0}) }
+    ^_: wait_cycle_check_in(record)
+    wait_cycle_forget(control, record)
+}
+
+// Counts one member of a delivered cycle in, waking the others at the last;
+// whether it was the last.
+wait_cycle_check_in: fn(record: I64) -> Bool {
+    remaining: wrapping(record + I64{16})
+    if (sync_add(remaining, I64{-1}) != I64{1}) { return false }
+    sync_wake(remaining, I64{2147483647})
+    true
+}
+
+// Clears the cycle delivered to `control` and drops its reference.
+wait_cycle_forget: fn(control: I64, record: I64) {
+    lock: wait_cycle_lock()
+    sync_mutex_lock(lock)
+    sync_store(wrapping(control + I64{184}), I64{0})
+    sync_mutex_unlock(lock)
+    wait_cycle_release(record)
 }
 
 // The Shared writer word of an edit permit taken now: the taking task's
@@ -499,6 +528,18 @@ wait_cycle_record_bytes: fn(length: I64) -> I64 { I64{24} + length * I64{24} }
 
 wait_cycle_entry: fn(record: I64, at: I64) -> I64 { wrapping(record + I64{24} + at * I64{24}) }
 
+// The entry of `control` in `record`, or 0.
+wait_cycle_own_entry: fn(record: I64, control: I64) -> I64 {
+    length: sync_load(wrapping(record + I64{8}))
+    ^at: I64{0}
+    loop at < length {
+        entry: wait_cycle_entry(record, at)
+        if (sync_load(entry) == control) { return entry }
+        at += I64{1}
+    }
+    I64{0}
+}
+
 // Delivers the cycle of the tasks of `walk`: its record to each task, then
 // each task's wake. Under the wait lock.
 wait_cycle_deliver: fn(walk: I64) {
@@ -681,17 +722,10 @@ wait_cycle_site: fn() -> I64 {
 wait_cycle_stop: fn(control: I64) {
     record: sync_load(wrapping(control + I64{184}))
     length: sync_load(wrapping(record + I64{8}))
-    ^at: I64{0}
-    loop at < length {
-        entry: wait_cycle_entry(record, at)
-        if (sync_load(entry) == control) {
-            sync_store(wrapping(entry + I64{16}), wait_cycle_site())
-            at = length
-        }
-        at += I64{1}
-    }
-    remaining: wrapping(record + I64{16})
-    if (sync_add(remaining, I64{-1}) == I64{1}) { sync_wake(remaining, I64{2147483647}) } else {
+    own: wait_cycle_own_entry(record, control)
+    if (own != I64{0}) { sync_store(wrapping(own + I64{16}), wait_cycle_site()) }
+    if !wait_cycle_check_in(record) {
+        remaining: wrapping(record + I64{16})
         ^left: sync_load(remaining)
         loop left != (I64{0}) {
             ^_: sync_wait(remaining, left, I64{-1})
@@ -708,7 +742,7 @@ wait_cycle_stop: fn(control: I64) {
     if root { wait_cycle_push(message, rt_static_text("Tasks wait on each other")) } else {
         wait_cycle_push(message, rt_static_text("panic: deadlock: tasks wait on each other"))
     }
-    at = I64{0}
+    ^at: I64{0}
     loop at < length {
         entry: wait_cycle_entry(record, at)
         wait_cycle_push(message, rt_static_text("\n  "))
@@ -720,11 +754,7 @@ wait_cycle_stop: fn(control: I64) {
         }
         at += I64{1}
     }
-    lock: wait_cycle_lock()
-    sync_mutex_lock(lock)
-    sync_store(wrapping(control + I64{184}), I64{0})
-    sync_mutex_unlock(lock)
-    wait_cycle_release(record)
+    wait_cycle_forget(control, record)
     if root { trap_located_stop(rt_static_text("E3006"), message) } else {
         jet_rt_panic_message(rt_text_data(message), rt_text_len(message))
     }

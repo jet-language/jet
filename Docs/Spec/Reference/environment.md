@@ -360,7 +360,7 @@ test clocks.
 | Variable | Owner | Value | Unset | Overrides | Effect |
 | --- | --- | --- | --- | --- | --- |
 | `JETPACK_AUTO_CLEAN_ALWAYS` | `Jetpack/Store` | any non-empty value |  |  | Test hook: the Hangar's automatic clean runs every time, instead of at most once a day. |
-| `JETPACK_FAKE_SANDBOX` | `Jetpack/Foundation` | any non-empty value |  |  | Test hook: refuses the native Linux sandbox probe. |
+| `JETPACK_FAKE_SANDBOX` | `Compiler/JetRuntime` | any non-empty value |  |  | Test hook: refuses the native Linux sandbox probe. |
 | `JETPACK_FIXTURES` | `Jetpack/Provider` | path |  | `--fixtures` | The fixtures directory an `--offline` run resolves packages from, when no `--fixtures` names one. |
 | `JETPACK_INTERNAL_TEST_PROFILE_FAILPOINT` | `Jetpack/CLI` | phase name |  |  | Fault injection: a tool profile's publication fails at the phase it names. |
 | `JETPACK_ROOT` | `Compiler/JetTestKit` | path |  |  | Set by the test kit to each case's own Jetpack root under its scratch directory. |

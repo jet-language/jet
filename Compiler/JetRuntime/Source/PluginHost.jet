@@ -1739,7 +1739,7 @@ PG_PROT_RX: I64{5}
 
 PG_MAP_SHARED: I64{1}
 
-// RLIMIT_AS (9) and 1 GiB translation memory ceiling.
+// RLIMIT_AS (9) and an isolated child's 1 GiB ceiling above its own image.
 PG_RLIMIT_AS: I64{9}
 
 PG_TRANSLATE_MEM_CAP: I64{1073741824}
@@ -2613,9 +2613,22 @@ pg_emit_trusted_trampolines: fn(dst: I64, dispatch_addr: I64) {
     }
 }
 
+// The RLIMIT_AS bytes for a child running `exe_path`: PG_TRANSLATE_MEM_CAP
+// above the executable's file size (0 when it can't be read). The limit counts
+// the mapped image, and an executable that carries its runtime parts maps
+// nearly all of itself, so a fixed cap would kill a large one in exec.
+pg_child_memory_cap: fn(exe_path: I64) -> I64 {
+    // StatFacts128 (size at 56, zero after a failed stat), then ErrorOut32.
+    facts: jet_rt_alloc(I64{160}, I64{8})
+    jet_fs_stat_raw(exe_path, true, facts, wrapping(facts + I64{128}))
+    image: pg_word(wrapping(facts + I64{56}))
+    jet_rt_free(facts, I64{160}, I64{8})
+    if (image > PG_I64_MAX - PG_TRANSLATE_MEM_CAP) { PG_I64_MAX } else { image + PG_TRANSLATE_MEM_CAP }
+}
+
 // Forks and execs `exe_path` with sole environment entry `env_text` under
-// RLIMIT_AS and NO_NEW_PRIVS, wiring `src_fd3` -> fd 3, `src_fd4` -> fd 4,
-// and `src_fd5` -> fd 5. Returns child pid (> 0) or negative errno on fork failure.
+// RLIMIT_AS (pg_child_memory_cap) and NO_NEW_PRIVS, wiring `src_fd3` -> fd 3,
+// `src_fd4` -> fd 4, and `src_fd5` -> fd 5. Returns child pid (> 0) or negative errno on fork failure.
 pg_spawn_isolated: fn(exe_path: I64, env_text: I64, src_fd3: I64, src_fd4: I64, src_fd5: I64) -> I64 {
     c_exe: pg_cpath(exe_path)
     c_env: pg_cpath(env_text)
@@ -2631,8 +2644,9 @@ pg_spawn_isolated: fn(exe_path: I64, env_text: I64, src_fd3: I64, src_fd4: I64, 
     pg_store(wrapping(argv + I64{8}), I64{0})
     pg_store(envp, c_env)
     pg_store(wrapping(envp + I64{8}), I64{0})
-    pg_store(rlimit, PG_TRANSLATE_MEM_CAP)
-    pg_store(wrapping(rlimit + I64{8}), PG_TRANSLATE_MEM_CAP)
+    memory_cap: pg_child_memory_cap(exe_path)
+    pg_store(rlimit, memory_cap)
+    pg_store(wrapping(rlimit + I64{8}), memory_cap)
     pid: host_sys_call_fork(HOST_SYS_PROGRAM)
     if (pid == I64{0}) {
         ^c3: src_fd3

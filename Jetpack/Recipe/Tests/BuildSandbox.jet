@@ -37,7 +37,7 @@ recipe_sandbox_test_exec: fn(tool: String, args: [String]) -> BuildRecipe {
 
 // No unavailable-backend success alternative.
 #Test("build hook does not inherit host credentials") {
-    if sys.is_windows() {
+    if !sys.is_linux() {
         return
     }
     base: recipe_test_scratch("clean-env")
@@ -211,7 +211,7 @@ recipe_sandbox_test_unavailable: fn(base: String, ctx: RecipeBuildContext, args:
 
 // Keep the executor failure, not validation failure.
 #Test("failed recipe preserves previous output and removes partial stage") {
-    if sys.is_windows() {
+    if !sys.is_linux() {
         return
     }
     base: recipe_test_scratch("rollback")
@@ -233,82 +233,19 @@ recipe_sandbox_test_unavailable: fn(base: String, ctx: RecipeBuildContext, args:
     files.remove_all(base).drop("test cleanup")
 }
 
-#Test("macOS native sandbox records Seatbelt policy") {
-    if !sys.is_macos() {
-        return
-    }
-    base: recipe_test_scratch("macos-receipt")
-    ctx: recipe_sandbox_test_ctx(base, "bash", "/bin/bash")
-    report: recipe_run(recipe_sandbox_test_exec("bash", [String]{"-c", "printf ok > \"$JET_BUILD_OUTPUT/ok\""}), ctx, None) !! panic("native macOS sandbox should run")
-    assert_eq(report.sandbox_class, "macos-seatbelt")
-    policies: [String]{"filesystem=source-readonly,output-readwrite", "process=declared-tool-and-fork", "network=denied", "environment=clear", "devices=denied", "resources="}
-    loop policy in policies { assert(report.sandbox_policy.contains(policy)) }
-    assert_eq(files.read(files.join(ctx.output_root, "ok")) !! panic("ok output"), "ok")
-    files.remove_all(base).drop("test cleanup")
-}
-
-#Test("unavailable macOS backend refuses before recipe tool launch") {
+// No test override: Core itself has no isolation backend here.
+#Test("macOS refuses before recipe tool launch without a Core sandbox backend") {
     if !sys.is_macos() {
         return
     }
     base: recipe_test_scratch("macos-unavailable")
     marker: files.join(base, "host-marker")
     ctx: recipe_sandbox_test_ctx(base, "bash", "/bin/bash")
-    recipe_sandbox_test_unavailable(base, ctx, [String]{"-c", "printf launched > '{marker}'"}, "bash", marker)
-}
-
-recipe_sandbox_test_macos_attack: fn(label: String, template: String) -[FS, Env, Exec, Net, Rand, Time.Wait]> {
-    base: recipe_test_scratch(label)
-    ctx: recipe_sandbox_test_ctx(base, "bash", "/bin/bash")
-    host: files.join(base, "host-secret")
-    outside: files.join(base, "escape")
-    files.write(host, "host-only") !! panic("host secret")
-    command: template.replace("{{HOST}}", host).replace("{{OUTSIDE}}", outside)
-    error: recipe_test_run_error(recipe_sandbox_test_exec("bash", [String]{"-c", command}), ctx)
-    assert(error.code == "E1237" || error.code == "E1238")
-    assert(!files.exists(outside))
+    assert(!foundation_native_sandbox_status().available)
+    error: recipe_test_run_error(recipe_sandbox_test_exec("bash", [String]{"-c", "printf launched > '{marker}'"}), ctx)
+    assert_eq(error.code, "E1275")
+    assert(!files.exists(marker))
     files.remove_all(base).drop("test cleanup")
-}
-
-#Test("macOS native sandbox blocks host read") {
-    if !sys.is_macos() {
-        return
-    }
-    recipe_sandbox_test_macos_attack("macos-host-read", "if IFS= read -r value < \"{{HOST}}\"; then printf '%s' \"$value\" > \"{{OUTSIDE}}\"; exit 0; else exit 77; fi")
-}
-
-#Test("macOS native sandbox blocks sibling write") {
-    if !sys.is_macos() {
-        return
-    }
-    recipe_sandbox_test_macos_attack("macos-sibling-write", "if printf escape > \"{{OUTSIDE}}\"; then exit 0; else exit 77; fi")
-}
-
-#Test("macOS native sandbox blocks source symlink escape") {
-    if !sys.is_macos() {
-        return
-    }
-    base: recipe_test_scratch("macos-symlink")
-    ctx: recipe_sandbox_test_ctx(base, "bash", "/bin/bash")
-    host: files.join(base, "host-secret")
-    outside: files.join(base, "symlink-result")
-    files.write(host, "host-only") !! panic("host secret")
-    files.symlink(host, files.join(ctx.source_dir, "link")) !! panic("source symlink")
-    command: "if IFS= read -r value < \"{ctx.source_dir}/link\"; then printf '%s' \"$value\" > \"{outside}\"; exit 0; else exit 77; fi"
-    error: recipe_test_run_error(recipe_sandbox_test_exec("bash", [String]{"-c", command}), ctx)
-    assert(error.code == "E1237" || error.code == "E1238")
-    assert(!files.exists(outside))
-    files.remove_all(base).drop("test cleanup")
-}
-
-// Each attack is a separate recipe invocation.
-#Test("macOS native sandbox blocks undeclared process network and device") {
-    if !sys.is_macos() {
-        return
-    }
-    recipe_sandbox_test_macos_attack("macos-process", "if /bin/echo escaped >/dev/null; then exit 0; else exit 77; fi")
-    recipe_sandbox_test_macos_attack("macos-network", "if exec 3<>/dev/tcp/127.0.0.1/9; then exit 0; else exit 77; fi")
-    recipe_sandbox_test_macos_attack("macos-device", "if test -r /dev/zero; then exit 0; else exit 77; fi")
 }
 
 // Retain the original manifest bytes and rewrite count.

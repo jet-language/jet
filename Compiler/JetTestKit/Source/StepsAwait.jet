@@ -105,6 +105,24 @@ kit_steps_process_check: fn(assertion: Assertion, context: StepCtx, state: StepS
     if matches { kit_expect_verdict("PASS", "") } else { kit_expect_verdict("FAIL", "process state predicate failed") }
 }
 
+// The spawned child whose failure ends an await: every child the case has not
+// joined has exited, so nothing the case started is left to meet the wait, and
+// this one failed with no signal from the case. None while any child runs.
+// Only a `spawn` child is read: a receipt drops the readers a later `recv`
+// from a session needs.
+kit_steps_await_failed: fn(children: [PendingChild]) -> Int? {
+    loop pending in children {
+        if pending.joined { skip }
+        if !(pending.child.exited() !! return None) { return None }
+    }
+    loop (index, pending) in children {
+        if pending.joined || pending.signaled || pending.step.action != "spawn" { skip }
+        receipt: pending.child.wait() !! return None
+        if receipt.code != 0 || receipt.signal != None { return Val(index) }
+    }
+    None
+}
+
 kit_steps_await: fn(step: Step, context: StepCtx, previous: StepState) -> StepResult {
     ^state: previous
     text: step.instruction
@@ -148,8 +166,10 @@ kit_steps_await: fn(step: Step, context: StepCtx, previous: StepState) -> StepRe
     } else { kit_steps_watch_trees(state.children) }
     limits: kit_steps_wait_limits(timeout, context.env, watched.len() > 0)
     started: time.instant()
+    optional: tokens[tokens.len() - 1].text == "optional"
     ^used: 0
     ^sample_due: 0
+    ^failed: Int?{None}
     loop {
         ^success: false
         ^selected: ""
@@ -194,14 +214,27 @@ kit_steps_await: fn(step: Step, context: StepCtx, previous: StepState) -> StepRe
             state.last = kit_steps_action_run()
             return StepResult{state: state, verdict: kit_expect_verdict("PASS", "")}
         }
+        // The check above ran after this child was seen to have ended, so
+        // what it wrote last was read.
+        if failed == .Val(index) {
+            pending: state.children[index]
+            receipt: pending.child.wait() !! return kit_steps_action_error(state, "await child: {err:Debug}")
+            run: kit_steps_record_witness(^state.allocations, ^state.allocations_expected, kit_exec_receipt(receipt, pending.started.elapsed().ns, pending.input_error), pending.witness, pending.direct)
+            ended: "await: spawned `{pending.label}` ended with exit {run.code} and nothing left can meet the wait"
+            state.last = run
+            state.children[index].joined = true
+            verdict: kit_exec_process_failure(state.last) ?? kit_expect_verdict("FAIL", ended)
+            return StepResult{state: state, verdict: verdict}
+        }
         waited: started.elapsed().ns
-        if watched.len() > 0 && waited >= sample_due {
+        if waited >= sample_due {
             sample_due = waited + KIT_RECV_CPU_SAMPLE_NS
-            used = kit_steps_watch_sample(^watched)
+            if watched.len() > 0 { used = kit_steps_watch_sample(^watched) }
+            if kind != "process" && !optional { failed = kit_steps_await_failed(state.children) }
+            if failed != None { skip }
         }
         overrun: kit_steps_deadline_exceeded("await", limits, used, waited)
         if overrun != "" {
-            optional: tokens[tokens.len() - 1].text == "optional"
             state.last = kit_steps_action_run()
             return StepResult{state: state, verdict: if optional { kit_expect_verdict("PASS", "") } else { kit_expect_verdict("FAIL", overrun) }}
         }

@@ -125,15 +125,15 @@ cli_nonempty_env: fn(name: String) -[Env]> String? {
 // The failure carrier of an activation attempt: the exit code the prompt
 // callback returns, after keeping the previous activation.
 #Error
-EnvExportStop: struct {
+ExportStop: struct {
     code: Int,
 }
 
 // Realize, trust, compose, and render the activation of `root`. Every
 // refusal before the script is final returns exit 0 so the previous
 // activation stays live; a rejected activation render exits 2.
-cli_env_export_activate: fn(verification: seal_record.StoreVerification, cache: ^authority.WorkspaceDeclarationCache, theme: terminal.Theme, parsed: flags.CLIParsed, kind: branded_shell.ShellKind, root: String, target_hash: String?, active: Bool, base_path: String, watched_reload_ready: Bool) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, Context.Read, State]> String EnvExportStop! {
-    keep_value: EnvExportStop{code: exit_codes.EXIT_OK}
+cli_env_export_activate: fn(verification: seal_record.StoreVerification, cache: ^authority.WorkspaceDeclarationCache, theme: terminal.Theme, parsed: flags.CLIParsed, kind: branded_shell.ShellKind, root: String, target_hash: String?, active: Bool, base_path: String, watched_reload_ready: Bool) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, Context.Read, State]> String ExportStop! {
+    keep_value: ExportStop{code: exit_codes.EXIT_OK}
     // Realize with `root` as cwd so the cwd-relative plan and realize path
     // composes it exactly like `jet env` would from inside it. This process
     // exits right after, so changing its cwd affects nothing else.
@@ -141,7 +141,7 @@ cli_env_export_activate: fn(verification: seal_record.StoreVerification, cache: 
     roots: hangar_roots.pkg_resolve_roots()
     // A malformed or foreign-only env keeps the previous activation when one is
     // live; with no active environment, surface the invalid plan as EXIT_USAGE.
-    ^plan: project_plans.cli_load_project_plan(^cache, theme, requested_preset: parsed.flags.preset, requested_environment: parsed.flags.environment) !! return Err(if active { keep_value } else { EnvExportStop{code: exit_codes.EXIT_USAGE} })
+    ^plan: project_plans.cli_load_project_plan(^cache, theme, requested_preset: parsed.flags.preset, requested_environment: parsed.flags.environment) !! return Err(if active { keep_value } else { ExportStop{code: exit_codes.EXIT_USAGE} })
     channels.cli_apply_locked_channels(theme, root, ^plan.table, parsed.flags) !! return Err(keep_value)
     // Trust law: the first activation of an untrusted,
     // trust-sensitive env prompts (interactive) or is refused with a hint
@@ -177,18 +177,10 @@ cli_env_export_activate: fn(verification: seal_record.StoreVerification, cache: 
     ^warm: [realize_verified.VerifiedRealization]?{None}
     if receipt_matches_plan {
         receipt: previous_receipt ?? panic("a matching receipt exists")
-        warm = if realize_verified.store_reuse_verified_environment(verification, roots, receipt.stamp, root, fingerprints.definition, receipt.packages, local_catalog) == {
-            .Val(found) -> Val(found)
-            .None -> None
-            .Err(_) -> None
-        }
+        warm = realize_verified.store_reuse_verified_environment(verification, roots, receipt.stamp, root, fingerprints.definition, receipt.packages, local_catalog) !! None
         if warm == None {
             expectations: receipts.cli_environment_member_expectations(verification, roots, root, parsed.flags, plan)
-            warm = if verified_reuse.store_reuse_verified_environment_members(verification, roots, receipt.packages, expectations, local_catalog) == {
-                .Val(found) -> Val(found)
-                .None -> None
-                .Err(_) -> None
-            }
+            warm = verified_reuse.store_reuse_verified_environment_members(verification, roots, receipt.packages, expectations, local_catalog) !! None
         }
     }
     warm_reused: receipts.cli_warm_realizations_complete(plan, warm)
@@ -235,7 +227,7 @@ cli_env_export_activate: fn(verification: seal_record.StoreVerification, cache: 
     }
     rendered: activation.render_activate(kind) !! {
         theme.detail("environment activation was rejected: {err.message()}")
-        return Err(EnvExportStop{code: exit_codes.EXIT_USAGE})
+        return Err(ExportStop{code: exit_codes.EXIT_USAGE})
     }
     script = "{script}{rendered}"
     if !warm_reused {

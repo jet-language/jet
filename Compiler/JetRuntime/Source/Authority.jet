@@ -392,7 +392,8 @@ EFFECT_SCOPE_ROOT: I64{20496}
 
 EFFECT_SCOPE_VERDICT: I64{28696}
 
-// The list head of the frames entered with none in force.
+// Two list heads: the frames entered with none in force @0, and the addresses
+// admitted hosts resolved to @8 (effect_scope_answer_refusal).
 ^effect_scope_roots: I64{0}
 
 #[Export(c), Startup(4, if_linked: [effect_scope_roots])]
@@ -400,8 +401,9 @@ priv jet_rt_effect_scope_init: fn() {
     if (effect_scope_roots != I64{0}) {
         return
     }
-    roots: jet_rt_alloc(I64{8}, I64{8})
+    roots: jet_rt_alloc(I64{16}, I64{8})
     sync_store(roots, I64{0})
+    sync_store(wrapping(roots + I64{8}), I64{0})
     effect_scope_roots = roots
 }
 
@@ -698,28 +700,137 @@ effect_scope_launch_net: fn() -> I64 {
     host_handoff_find_bytes(rt_text_data(key), rt_text_len(key))
 }
 
-// Whether the Net leaf about to reach `host` (a Text, without brackets or
-// port) may, as effect_scope_admit_path; a refusal's cause is written at
-// `error` as the leaf's 24-byte error text value.
-effect_scope_admit_host: fn(host: I64, error: I64) -> Bool {
-    marker: effect_scope_publisher(I64{2})
+// The launch row's verdict (effect_scope_row_verdict) on the effect of
+// `marker`, or on bare `Net` with no marker (0), over the host
+// `host[0..length]`; 0 when the run has no network row. A length of -1 is a
+// peer no host names (a Unix socket), which only an unscoped right admits.
+effect_scope_launch_verdict: fn(marker: I64, host: I64, length: I64) -> I64 {
     row: effect_scope_launch_net()
-    if (row != I64{0}) {
-        root: rt_static_text("Net")
-        base: if (marker == I64{0}) { rt_text_data(root) } else { wrapping(sync_load(wrapping(marker + I64{8})) + I64{1}) }
-        base_len: if (marker == I64{0}) { rt_text_len(root) } else { sync_load(wrapping(marker + I64{16})) - I64{1} }
-        refusal: effect_scope_row_verdict(row, host_handoff_value_len(row), base, base_len, I64{2}, rt_text_data(host), rt_text_len(host), I64{0})
-        if (refusal != I64{0}) {
-            rt_text_settle(error, if (refusal == I64{2}) { rt_static_text("Jet.ProhibitedEffectReached: application authority denies this host") } else { rt_static_text("Jet.EffectBoundExceeded: host outside application authority") })
-            return false
-        }
-    }
-    if (marker == I64{0}) { return true }
+    if (row == I64{0}) { return I64{0} }
+    root: rt_static_text("Net")
+    base: if (marker == I64{0}) { rt_text_data(root) } else { wrapping(sync_load(wrapping(marker + I64{8})) + I64{1}) }
+    base_len: if (marker == I64{0}) { rt_text_len(root) } else { sync_load(wrapping(marker + I64{16})) - I64{1} }
+    effect_scope_row_verdict(row, host_handoff_value_len(row), base, base_len, I64{2}, host, length, I64{0})
+}
+
+// The refusal text of a launch row's verdict, or 0 when it admits.
+effect_scope_launch_cause: fn(verdict: I64) -> I64 {
+    if (verdict == I64{0}) { return I64{0} }
+    if (verdict == I64{2}) { rt_static_text("Jet.ProhibitedEffectReached: application authority denies this host") } else { rt_static_text("Jet.EffectBoundExceeded: host outside application authority") }
+}
+
+// Two verdicts on one peer under two names: a denial of either wins, then a
+// grant of either.
+effect_scope_verdict_either: fn(left: I64, right: I64) -> I64 {
+    if (left == I64{2} || right == I64{2}) { return I64{2} }
+    if (left == I64{0} || right == I64{0}) { return I64{0} }
+    I64{1}
+}
+
+// The launch row's verdict on `host`, a Text. An IP literal is also the
+// address it spells, in every spelling effect_scope_address_verdict reads.
+effect_scope_host_verdict: fn(marker: I64, host: I64) -> I64 {
+    if (effect_scope_launch_net() == I64{0}) { return I64{0} }
+    named: effect_scope_launch_verdict(marker, rt_text_data(host), rt_text_len(host))
+    rows: jet_rt_alloc(I64{16}, I64{8})
+    address: if net_route_numeric(host, I64{0}, rows, wrapping(rows + I64{8})) { net_word(rows, I64{0}) } else { I64{0} }
+    jet_rt_free(rows, I64{16}, I64{8})
+    if (address == I64{0}) { return named }
+    verdict: effect_scope_verdict_either(named, effect_scope_address_verdict(address))
+    jet_rt_free(address, I64{56}, I64{8})
+    verdict
+}
+
+// Why the Net leaf about to reach `host` (a Text, without brackets or port)
+// may not, as a text the caller owns, or 0 when it may: the launch row, then
+// every frame above a publisher's marker, must admit the host.
+effect_scope_host_refusal: fn(host: I64) -> I64 {
+    marker: effect_scope_publisher(I64{2})
+    refusal: effect_scope_launch_cause(effect_scope_host_verdict(marker, host))
+    if (refusal != I64{0} || marker == I64{0}) { return refusal }
     verdict: jet_rt_alloc(I64{8}, I64{8})
     node: effect_scope_refusing(marker, rt_text_data(host), rt_text_len(host), I64{0}, verdict)
-    if (node != I64{0}) {
-        rt_text_settle(error, effect_scope_cause(node, sync_load(verdict), marker, rt_text_data(host), rt_text_len(host)))
-    }
+    cause: if (node == I64{0}) { I64{0} } else { effect_scope_cause(node, sync_load(verdict), marker, rt_text_data(host), rt_text_len(host)) }
     jet_rt_free(verdict, I64{8}, I64{8})
-    node == I64{0}
+    cause
+}
+
+// The launch row's verdict on the IP of the Socket56 `address`, as its
+// canonical text. An IPv4 address and its IPv4-mapped IPv6 form are one host
+// to the kernel, so either is judged under both spellings (`127.0.0.1` and
+// `::ffff:127.0.0.1`).
+effect_scope_address_verdict: fn(address: I64) -> I64 {
+    marker: effect_scope_publisher(I64{2})
+    ipv4: net_word(address, I64{0}) == I64{4}
+    mapped: net_word(address, I64{0}) == I64{6} && net_word(address, I64{8}) == I64{0} && (net_word(address, I64{16}) & I64{4294967295}) == I64{4294901760}
+    shown: jet_rt_string_builder_new()
+    if ipv4 { jet_rt_string_builder_push(shown, rt_static_text("::ffff:")) }
+    ip_show_into(shown, address)
+    ^verdict: effect_scope_launch_verdict(marker, rt_text_data(shown), rt_text_len(shown))
+    if (ipv4 || mapped) {
+        verdict = effect_scope_verdict_either(verdict, effect_scope_launch_verdict(marker, wrapping(rt_text_data(shown) + I64{7}), rt_text_len(shown) - I64{7}))
+    }
+    jet_rt_string_drop(shown)
+    verdict
+}
+
+// Whether a host resolved to the IP of the Socket56 `address`
+// (effect_scope_answer_refusal): the host `host`, a Text, or with 0 any host
+// the launch row admits for the effect being checked now. A host granted to
+// `Net.Read` alone therefore admits its addresses to `Net.Read` alone.
+effect_scope_address_known: fn(address: I64, host: I64) -> Bool {
+    marker: effect_scope_publisher(I64{2})
+    ^node: sync_load(wrapping(effect_scope_roots + I64{8}))
+    loop node != (I64{0}) {
+        if net_equal(wrapping(node + I64{8}), address, I64{24}) {
+            name: wrapping(node + I64{40})
+            length: sync_load(wrapping(node + I64{32}))
+            known: if (host == I64{0}) { effect_scope_launch_verdict(marker, name, length) == I64{0} } else { authority_host_covers(name, length, rt_text_data(host), rt_text_len(host)) }
+            if known { return true }
+        }
+        node = sync_load(node)
+    }
+    false
+}
+
+// Why the program may not use the `count` Socket56 rows at `rows` that the
+// admitted `host` (a Text) resolved to, as effect_scope_host_refusal: a
+// denied IP is refused under any name. Every other IP the row does not admit
+// by itself is recorded with its host, so a later connect or send by address
+// reaches the host that was granted. A record is
+// [next@0, IP24@8, host length@32, host bytes@40], kept for the run like a
+// frame; two threads that race may each keep one. The list is searched in
+// order: a run grants a few hosts, so it stays short.
+effect_scope_answer_refusal: fn(host: I64, rows: I64, count: I64) -> I64 {
+    if (effect_scope_launch_net() == I64{0}) { return I64{0} }
+    list: wrapping(effect_scope_roots + I64{8})
+    length: rt_text_len(host)
+    ^at: I64{0}
+    loop at < count {
+        address: wrapping(rows + at * I64{56})
+        at += I64{1}
+        verdict: effect_scope_address_verdict(address)
+        if (verdict == I64{2}) { return effect_scope_launch_cause(verdict) }
+        if (verdict == I64{0} || effect_scope_address_known(address, host)) { skip }
+        node: jet_rt_alloc(I64{40} + length, I64{8})
+        coll_copy(address, wrapping(node + I64{8}), I64{24})
+        sync_store(wrapping(node + I64{32}), length)
+        coll_copy(rt_text_data(host), wrapping(node + I64{40}), length)
+        loop {
+            head: sync_load(list)
+            sync_store(node, head)
+            if (sync_cas(list, head, node) == head) { break }
+        }
+    }
+    I64{0}
+}
+
+// Why the program may not use the Socket56 `address`, as
+// effect_scope_host_refusal: the launch row must admit the IP by its text, or
+// admit a host that resolved to it.
+effect_scope_address_refusal: fn(address: I64) -> I64 {
+    if (effect_scope_launch_net() == I64{0}) { return I64{0} }
+    verdict: effect_scope_address_verdict(address)
+    if (verdict == I64{1} && effect_scope_address_known(address, I64{0})) { return I64{0} }
+    effect_scope_launch_cause(verdict)
 }

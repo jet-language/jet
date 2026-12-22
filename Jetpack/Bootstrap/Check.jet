@@ -17,8 +17,8 @@
 // area, and another writer's unfinished area cannot break an unrelated proof.
 // JETPACK_WORKER gives each concurrent writer its own scratch directory.
 //
-// `--hosted` assembles every implementation file plus Jetpack/run.jet
-// (`Assemble.jet hosted`) and builds the standalone engine with `jet build`;
+// `--hosted` assembles the engine's project from every implementation file and
+// Jetpack/run.jet (`Assemble.jet hosted`) and builds the standalone engine with `jet build`;
 // the receipt records the binary's path and sha256.
 //
 // The claims run in `jet test Compiler --profile packages`: each area with a
@@ -295,8 +295,13 @@ note: fn(proof: Proof, text: String) {
     files.append_all(proof.receipt, text) !! fail(1, "cannot write {proof.receipt}: {err:Debug}")
 }
 
+// The assembled unit the source map of `mode` maps, in its project.
+unit_path: fn(mode: String) -> String {
+    if mode == "hosted" { "src/engine.jet" } else { "src/jetpack.jet" }
+}
+
 unit_record: fn(proof: Proof, mode: String) {
-    note(proof, "{mode}-unit-sha256: {file_sha256("{proof.scratch}/{mode}/project/src/jetpack.jet")}\n{mode}-source-map: {proof.scratch}/{mode}/jetpack.map.json\n")
+    note(proof, "{mode}-unit-sha256: {file_sha256("{proof.scratch}/{mode}/project/{unit_path(mode)}")}\n{mode}-source-map: {proof.scratch}/{mode}/jetpack.map.json\n")
 }
 
 // `argv` with the proof's environment, in `cwd`.
@@ -633,6 +638,7 @@ parse_whole: fn(text: String) -> Dyn EncodingError! {
 // as `Jet.UnknownType`, else the raw code.
 locate_check: fn(map: Dyn, log: String) -> String {
     spans: file_spans(map)
+    unit: if field(map, "mode") == .Text(mode) { unit_path(mode) } else { unit_path("") }
     head: regex.compile("^Error: ([^: ]+): (.*)$") !! panic("error pattern: {err:Debug}")
     arrow: regex.compile("-->\\s+(\\S+?):(\\d+):(\\d+)") !! panic("location pattern: {err:Debug}")
     lines: log.split("\n").to_list()
@@ -645,7 +651,7 @@ locate_check: fn(map: Dyn, log: String) -> String {
             path: at.group(1) ?? ""
             line: int_or(at.group(2) ?? "", 0)
             column: int_or(at.group(3) ?? "", 0)
-            place: if path == "src/jetpack.jet" { from_line(spans, line, column) ?? Place{path: "(generated)", line: line, column: 0} } else { Place{path: path, line: line, column: column} }
+            place: if path == unit || path.ends_with("/{unit}") { from_line(spans, line, column) ?? Place{path: "(generated)", line: line, column: 0} } else { Place{path: path, line: line, column: column} }
             found.push(Located{place: place, code: error.group(1) ?? "", message: error.group(2) ?? ""})
             break
         }

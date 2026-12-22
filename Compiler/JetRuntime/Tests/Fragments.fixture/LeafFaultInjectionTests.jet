@@ -32,8 +32,135 @@ leaf_fault_injection_matrix: fn() {
     jet_rt_leaf_fault_clear()
 }
 
+// How many of the first 1024 descriptor numbers are open (F_GETFD).
+leaf_fault_open_fds: fn() -> I64 {
+    ^open: I64{0}
+    ^fd: I64{0}
+    loop fd < I64{1024} {
+        if (host_sys_fcntl(fd, I64{1}, I64{0}) >= I64{0}) { open += I64{1} }
+        fd += I64{1}
+    }
+    open
+}
+
+// Sends the pair's own ends as two SCM_RIGHTS descriptors with one byte and
+// receives them with `room` control bytes: the received MSG_CTRUNC bit.
+// buf holds the msghdr, vector its iovec and byte, control the cmsghdr.
+leaf_fault_two_rights: fn(ends: I64, buf: I64, vector: I64, control: I64, room: I64) -> I64 {
+    sync_store(wrapping(vector + I64{16}), I64{42})
+    sync_store(control, I64{24})
+    sync_store(wrapping(control + I64{8}), I64{4294967297})
+    sync_store(wrapping(control + I64{16}), ends)
+    sync_store(wrapping(buf + I64{40}), I64{24})
+    leaf_fault_require(host_sys_sendmsg(ends & I64{4294967295}, buf, I64{0}) == I64{1})
+    thread_zero(control, I64{24})
+    sync_store(wrapping(vector + I64{16}), I64{0})
+    sync_store(wrapping(buf + I64{40}), room)
+    leaf_fault_require(host_sys_recvmsg(ends >> I64{32}, buf, I64{64}) == I64{1})
+    leaf_fault_require(sync_load(wrapping(vector + I64{16})) == I64{42})
+    sync_load(wrapping(buf + I64{48})) & I64{8}
+}
+
+// Count the process's open descriptors rather than trust the header: a
+// truncated receive must leave none behind, and one that delivers part of
+// its rights must leave exactly those.
+leaf_fault_rights_tests: fn() {
+    before: leaf_fault_open_fds()
+    buf: jet_rt_alloc(I64{64}, I64{8})
+    vector: jet_rt_alloc(I64{24}, I64{8})
+    control: jet_rt_alloc(I64{24}, I64{8})
+    thread_zero(buf, I64{64})
+    leaf_fault_require(host_sys_socketpair(I64{1}, I64{524290}, I64{0}, buf) == I64{0})
+    ends: sync_load(buf)
+    held: leaf_fault_open_fds()
+    leaf_fault_require(held == before + I64{2})
+    sync_store(vector, wrapping(vector + I64{16}))
+    sync_store(wrapping(vector + I64{8}), I64{1})
+    sync_store(buf, I64{0})
+    sync_store(wrapping(buf + I64{16}), vector)
+    sync_store(wrapping(buf + I64{24}), I64{1})
+    sync_store(wrapping(buf + I64{32}), control)
+
+    // The injected truncation: the kernel discards both.
+    jet_rt_leaf_fault_arm(I64{OS_LEAF_INJECT_RECVMSG}, I64{0}, I64{1}, LEAF_FAULT_FLAG_MSG_CTRUNC)
+    leaf_fault_require(leaf_fault_two_rights(ends, buf, vector, control, I64{24}) == I64{8})
+    jet_rt_leaf_fault_clear()
+    leaf_fault_require(leaf_fault_open_fds() == held)
+
+    // The kernel's own partial delivery: room for a header and one descriptor.
+    leaf_fault_require(leaf_fault_two_rights(ends, buf, vector, control, I64{20}) == I64{8})
+    leaf_fault_require(sync_load(control) == I64{20})
+    leaf_fault_require(leaf_fault_open_fds() == held + I64{1})
+    leaf_fault_require(host_sys_close(sync_load(wrapping(control + I64{16})) & I64{4294967295}) == I64{0})
+
+    // The same message with room for both arrives whole.
+    leaf_fault_require(leaf_fault_two_rights(ends, buf, vector, control, I64{24}) == I64{0})
+    leaf_fault_require(sync_load(control) == I64{24})
+    leaf_fault_require(leaf_fault_open_fds() == held + I64{2})
+    arrived: sync_load(wrapping(control + I64{16}))
+    leaf_fault_require(host_sys_close(arrived & I64{4294967295}) == I64{0} && host_sys_close(arrived >> I64{32}) == I64{0})
+
+    leaf_fault_require(host_sys_close(ends & I64{4294967295}) == I64{0} && host_sys_close(ends >> I64{32}) == I64{0})
+    leaf_fault_require(leaf_fault_open_fds() == before)
+    jet_rt_free(control, I64{24}, I64{8})
+    jet_rt_free(vector, I64{24}, I64{8})
+    jet_rt_free(buf, I64{64}, I64{8})
+}
+
+// Short writes from the kernel itself. The schedule never fires; it counts
+// the calls host_write_all makes.
+leaf_fault_short_write_tests: fn() {
+    ends: jet_rt_alloc(I64{16}, I64{8})
+    bytes: jet_rt_alloc(I64{8192}, I64{8})
+    ^at: I64{0}
+    loop at < I64{8192} {
+        sync_store(wrapping(bytes + at), at)
+        at += I64{8}
+    }
+    // A one-page pipe (F_SETPIPE_SZ) takes half of the bytes, then is full.
+    leaf_fault_require(host_sys_pipe2(ends, I64{526336}) == I64{0})
+    pipe: sync_load(ends)
+    input: pipe & I64{4294967295}
+    output: pipe >> I64{32}
+    leaf_fault_require(host_sys_fcntl(output, I64{1031}, I64{4096}) == I64{4096})
+    jet_rt_leaf_fault_arm(I64{OS_LEAF_INJECT_WRITE}, I64{5}, I64{1000}, I64{0})
+    leaf_fault_require(host_write_all(output, bytes, I64{8192}) == I64{-11})
+    leaf_fault_require(jet_rt_leaf_fault_fact(I64{0}) == I64{2} && jet_rt_leaf_fault_fact(I64{1}) == I64{0})
+    jet_rt_leaf_fault_clear()
+    // Exactly the first page arrived, once and in order.
+    thread_zero(bytes, I64{8192})
+    leaf_fault_require(host_sys_read(input, bytes, I64{8192}) == I64{4096})
+    at = I64{0}
+    loop at < I64{4096} {
+        leaf_fault_require(sync_load(wrapping(bytes + at)) == at)
+        at += I64{8}
+    }
+    leaf_fault_require(host_sys_read(input, bytes, I64{8192}) == I64{-11})
+    leaf_fault_require(host_sys_close(input) == I64{0} && host_sys_close(output) == I64{0})
+
+    // One write moves at most 2147479552 bytes, so /dev/null, which reads
+    // none of them, makes 2 GiB a short write: only the last 4096 follow.
+    sync_store(ends, I64{7815273878500238383})
+    sync_store(wrapping(ends + I64{8}), I64{108})
+    sink: host_sys_open(ends, I64{524289}, I64{0})
+    leaf_fault_require(sink >= I64{0})
+    jet_rt_leaf_fault_arm(I64{OS_LEAF_INJECT_WRITE}, I64{5}, I64{1000}, I64{0})
+    leaf_fault_require(host_write_all(sink, bytes, I64{2147483648}) == I64{0})
+    leaf_fault_require(jet_rt_leaf_fault_fact(I64{0}) == I64{2} && jet_rt_leaf_fault_fact(I64{1}) == I64{0})
+    // An interruption between the two halves repeats only the second.
+    jet_rt_leaf_fault_arm(I64{OS_LEAF_INJECT_WRITE}, I64{OS_ERRNO_EINTR}, I64{2}, I64{0})
+    leaf_fault_require(host_write_all(sink, bytes, I64{2147483648}) == I64{0})
+    leaf_fault_require(jet_rt_leaf_fault_fact(I64{0}) == I64{3} && jet_rt_leaf_fault_fact(I64{1}) == I64{1})
+    jet_rt_leaf_fault_clear()
+    leaf_fault_require(host_sys_close(sink) == I64{0})
+    jet_rt_free(bytes, I64{8192}, I64{8})
+    jet_rt_free(ends, I64{16}, I64{8})
+}
+
 leaf_fault_injection_tests: fn() {
     leaf_fault_injection_matrix()
+    leaf_fault_rights_tests()
+    leaf_fault_short_write_tests()
     buf: jet_rt_alloc(I64{64}, I64{8})
     thread_zero(buf, I64{64})
 

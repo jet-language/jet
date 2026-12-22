@@ -15,6 +15,12 @@ extern void jet_rt_leak_handle_register(int64_t, int64_t, int64_t);
 extern int64_t jet_rt_leak_handle_release(int64_t, int64_t);
 extern int64_t jet_rt_leak_handle_live_count(void);
 extern int64_t jet_rt_leak_handle_unsafe_count(void);
+extern void jet_rt_sentry_scope_enter(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
+extern void jet_rt_sentry_scope_leave(int64_t);
+extern void jet_rt_leak_provenance_record(int64_t);
+extern void jet_rt_leak_provenance_clear(int64_t);
+extern int64_t jet_rt_leak_provenance_is_unsafe(int64_t);
+extern int64_t jet_rt_leak_provenance_line(int64_t);
 extern void jet_rt_leak_witness_summary_counts(int64_t, int64_t, int64_t);
 extern void jet_rt_leak_witness_full_report(int64_t, int64_t, int64_t, int64_t);
 
@@ -70,6 +76,23 @@ static void refused_growth(void) {
     assert(jet_rt_leak_handle_release(2049, 4) == 0);
     release_handles(2048);
     incomplete(); // Releasing every recorded handle cannot repair a missing entry.
+}
+
+// The witness only compares these block addresses and never reads through
+// them. Each block's gate line is its number, so growth must keep every entry.
+static void raw_blocks(void) {
+    int64_t save[7];
+    for (int id = 1; id <= 10000; ++id) {
+        jet_rt_sentry_scope_enter((intptr_t)save, 1, 1, 0, 0, id, 0, 0);
+        jet_rt_leak_provenance_record(id * 16);
+        jet_rt_sentry_scope_leave((intptr_t)save);
+    }
+    for (int id = 1; id <= 10000; ++id) assert(jet_rt_leak_provenance_line(id * 16) == id);
+    for (int id = 1; id <= 10000; ++id) {
+        jet_rt_leak_provenance_clear(id * 16);
+        assert(jet_rt_leak_provenance_is_unsafe(id * 16) == 0);
+    }
+    summary(NULL, 0, 0, 0);
 }
 
 // One object keeps the addresses sorted. Each Cell104 has strong and weak
@@ -134,6 +157,7 @@ int main(int argc, char **argv) {
     if (argc != 2) return 2;
     void (*entry)(void);
     if (!strcmp(argv[1], "handles.alloc")) entry = handles;
+    else if (!strcmp(argv[1], "raw.alloc")) entry = raw_blocks;
     else if (!strcmp(argv[1], "cells.alloc")) entry = cells;
     else if (!strcmp(argv[1], "edges.alloc")) entry = edges;
     else if (!strcmp(argv[1], "growth.alloc")) entry = refused_growth;

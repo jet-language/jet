@@ -1,0 +1,32 @@
+use {
+    http: core.http
+    net: core.net
+}
+
+connect: fn(address: String) -> String {
+    _: net.tcp_connect(address) !! {
+        message: net.error_message(err)
+        return if message.contains("Jet.EffectBoundExceeded: ") { "refused" } else { "other: {message}" }
+    }
+    "connected"
+}
+
+serve_once: fn(listener: net.TCPListener) {
+    ^stream: net.tcp_accept(listener) !! panic("accept")
+    _: stream.read(8192) !! panic("request")
+    stream.write_bytes("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".bytes()) !! panic("write")
+}
+
+run: fn() {
+    // Nothing has resolved to this address yet, and its text is not granted.
+    print("address before its name: {connect("127.0.0.1:9")}")
+
+    // The granted name is looked up, and its addresses serve and connect.
+    listener: net.tcp_listen("localhost:0") !! panic("listen")
+    port: net.socket_port(net.listener_local_socket_addr(listener) !! panic("address"))
+    server: #Task { serve_once(listener) }
+    response: http.get("http://localhost:{port}/") !! panic("get")
+    print("by name: {response.status()}")
+    server.join() !! panic("join")
+    print("other address: {connect("127.0.0.2:{port}")}")
+}

@@ -9,8 +9,8 @@
 // atomically so fault injection reaches spawned carrier threads with zero heap
 // allocation on the check path.
 //
-// Slot layout (64 bytes):
-//   injectId@0, errno@8, failNth@16, flags@24, observed@32, injected@40.
+// Slot layout (64 bytes): injectId@0, errno@8, failNth@16, flags@24, state@32,
+// writer lock@40. state: injected bit 0, calls bits 1..40, arm count above.
 // `flags` bit 0 (LEAF_FAULT_FLAG_MSG_CTRUNC): inject MSG_CTRUNC on recvmsg.
 
 LEAF_FAULT_FLAG_MSG_CTRUNC: I64{1}
@@ -51,38 +51,51 @@ leaf_check_arm: fn(bit: I64) {
     } else {
         if (flags != I64{0} || errno < I64{1} || errno > I64{4095}) { return }
     }
-    slot: leaf_fault_slot_ensure()
-    sync_store(slot, I64{0})
-    sync_store(wrapping(slot + I64{8}), errno)
-    sync_store(wrapping(slot + I64{16}), fail_nth)
-    sync_store(wrapping(slot + I64{24}), flags)
-    sync_store(wrapping(slot + I64{32}), I64{0})
-    sync_store(wrapping(slot + I64{40}), I64{0})
-    sync_store(slot, inject_id)
-    leaf_check_arm(I64{2})
+    leaf_fault_replace(leaf_fault_slot_ensure(), inject_id, errno, fail_nth, flags)
 }
 
 #Export(c) jet_rt_leaf_fault_clear: fn() {
     slot: leaf_fault_slot
-    if (slot != I64{0}) {
-        sync_store(slot, I64{0})
-        sync_store(wrapping(slot + I64{8}), I64{0})
-        sync_store(wrapping(slot + I64{16}), I64{0})
-        sync_store(wrapping(slot + I64{24}), I64{0})
-        sync_store(wrapping(slot + I64{32}), I64{0})
-        sync_store(wrapping(slot + I64{40}), I64{0})
+    if (slot != I64{0}) { leaf_fault_replace(slot, I64{0}, I64{0}, I64{0}, I64{0}) }
+}
+
+LEAF_FAULT_COUNTS: I64{2199023255551}
+
+// Replace the whole schedule; `inject_id` 0 clears it. Writers take turns on
+// a lock that makes no system call: a futex wait or wake here would itself
+// be a leaf the schedule can fault, re-entering leaf_check_before.
+// A call in progress takes no lock: the id goes first and comes back last,
+// and the new arm count fails the exchange of a call that read the old
+// fields. A call that lands between the two schedules matches neither.
+// Two racing first arms may each install a slot: one schedule is then lost,
+// as if the other had replaced it.
+leaf_fault_replace: fn(slot: I64, inject_id: I64, errno: I64, fail_nth: I64, flags: I64) {
+    lock: wrapping(slot + I64{40})
+    state: wrapping(slot + I64{32})
+    loop sync_cas(lock, I64{0}, I64{1}) != I64{0} {}
+    sync_store(slot, I64{0})
+    sync_store(state, wrapping((sync_load(state) | LEAF_FAULT_COUNTS) + I64{1}) & I64{9223372036854775807})
+    sync_store(wrapping(slot + I64{8}), errno)
+    sync_store(wrapping(slot + I64{16}), fail_nth)
+    sync_store(wrapping(slot + I64{24}), flags)
+    sync_store(slot, inject_id)
+    if (inject_id != I64{0}) {
+        leaf_check_arm(I64{2})
+    } else {
+        #Raw("clearing leaf fault injection clears the schedule arm bit") {
+            leaf_check_armed = leaf_check_armed & I64{-3}
+        }
     }
-    #Raw("clearing leaf fault injection clears the schedule arm bit") {
-        leaf_check_armed = leaf_check_armed & I64{-3}
-    }
+    sync_store(lock, I64{0})
 }
 
 // index 0: observed matching calls; index 1: 1 if injected else 0.
 #Export(c) jet_rt_leaf_fault_fact: fn(index: I64) -> I64 {
     slot: leaf_fault_slot
     if (slot == I64{0}) { return I64{0} }
-    if (index == I64{0}) { return sync_load(wrapping(slot + I64{32})) }
-    if (index == I64{1}) { return sync_load(wrapping(slot + I64{40})) }
+    state: sync_load(wrapping(slot + I64{32}))
+    if (index == I64{0}) { return (state & LEAF_FAULT_COUNTS) >> I64{1} }
+    if (index == I64{1}) { return state & I64{1} }
     I64{0}
 }
 
@@ -151,19 +164,33 @@ leaf_fault_parse: fn(bytes: I64, end: I64, next_cell: I64) {
 // Returns 0 to proceed with the real syscall, < 0 to inject that `-errno`,
 // or 1 to withhold ancillary buffer capacity from recvmsg before the call.
 leaf_check_before: fn(inject_id: I64) -> I64 {
+    // 0 is the disarmed slot, never a leaf.
+    if (inject_id <= I64{0}) { return I64{0} }
     if ((leaf_check_armed & I64{2}) == I64{0}) { return I64{0} }
     slot: leaf_fault_slot
     if (slot == I64{0}) { return I64{0} }
-    if (sync_load(slot) != inject_id) { return I64{0} }
-    observed: wrapping(sync_add(wrapping(slot + I64{32}), I64{1}) + I64{1})
+    word: wrapping(slot + I64{32})
+    loop {
+        state: sync_load(word)
+        if (sync_load(slot) != inject_id) { return I64{0} }
+        next: wrapping(state + I64{2})
+        result: leaf_fault_result(slot, (next & LEAF_FAULT_COUNTS) >> I64{1})
+        counted: if (result == I64{0}) { next } else { next | I64{1} }
+        // Equal state means no arm or clear landed since its load, so every
+        // field came from this schedule and this call is its `observed`th.
+        if (sync_cas(word, state, counted) == state) { return result }
+    }
+}
+
+// What the slot's schedule does to its `observed`th matching call.
+leaf_fault_result: fn(slot: I64, observed: I64) -> I64 {
     fail_nth: sync_load(wrapping(slot + I64{16}))
-    if (fail_nth == I64{0}) { return I64{0} }
     if (fail_nth > I64{0} && observed != fail_nth) { return I64{0} }
-    sync_store(wrapping(slot + I64{40}), I64{1})
     flags: sync_load(wrapping(slot + I64{24}))
     if ((flags & LEAF_FAULT_FLAG_MSG_CTRUNC) != I64{0}) { return I64{1} }
     errno: sync_load(wrapping(slot + I64{8}))
-    if (errno > I64{0}) { return I64{0} - errno }
+    // Allocation and free reach this: no arithmetic here may stop.
+    if (errno > I64{0}) { return wrapping(I64{0} - errno) }
     I64{0}
 }
 

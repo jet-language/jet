@@ -12,13 +12,14 @@
 //     amortized, moving owned fields without extra refcount traffic.
 //   - `table[row].field` reads or writes only column `field` at `row.__slot`.
 //   - `table[row]` gathers or scatters all columns after a single bounds check.
-//   - `table.field` returns the contiguous `[F]` column directly via one
-//     Offset (zero loop, zero allocation, zero element copy).
+//   - `table.field` reads only the contiguous `[F]` column: a copy of that one
+//     list, or the column itself where the view's item is not a copy.
 use {
     type_i_ds: jet_foundation.type_i_ds
 }
 use {
     body_mod: jet_foundation.body
+    build_expr
     comptime_mod: jet_foundation.comptime_mod
     declarations_mod: jet_foundation.declarations_mod
     foundation: jet_foundation.common
@@ -329,27 +330,46 @@ rows_field_read: fn(m: ^Module, p: Program, b: ^Builder, receiver: Int, field_na
     None
 }
 
+// The row at native index `index` of the columnar table at `table_slot`, as a
+// fresh stack `T`. Cloning a column's value can stop, so every value is
+// acquired under the guards of the earlier ones before the row's storage takes
+// them (literal_stage); an inline value with no drop is only read.
+rows_gather: fn(m: ^Module, p: Program, b: ^Builder, info: RowsColumns, table_slot: Int, index: Int, span: foundation.Span) -> Int {
+    ^pending: [{offset: Int, slot: Int, wrapper: Int}]{}
+    ^guards: [Int]{}
+    loop (i, member) in info.elem_members {
+        col_i: member_read(^m, ^b, table_slot, info.col_members[i])
+        data: list_data2(p, ^m, ^b, col_i)
+        stride: list_stride(m, member.ty)
+        elem_addr: element_address(p, ^m, ^b, data, index, stride)
+        val_i: load_at2(m, ^b, elem_addr, 0, member.ty)
+        if val_i < 0 || (!member.boxed && !has_drop2(m, b, val_i)) {
+            pending.push({offset: member.offset, slot: val_i, wrapper: -1})
+            skip
+        }
+        if !build_expr.literal_stage(^m, p, ^b, member, val_i, i + 1 < info.elem_members.len(), ^pending, ^guards, span) {
+            unguard_operands(^b, guards)
+            return -1
+        }
+    }
+    build_expr.literal_publish(^m, p, ^b, info.elem_row, pending, guards)
+}
+
 // `table[row]` full-row read: single bounds check on column 0, gathers all
-// column values at `slot` into a fresh stack `T`.
+// column values at `slot` into a fresh stack `T` (rows_gather). A fresh
+// table is guarded until the row is whole.
 rows_row_read: fn(m: ^Module, p: Program, b: ^Builder, base: Int, index: Int, span: foundation.Span) -> Int? {
     table: rows_backing_table(^m, p, b, base)
     if table < 0 { return None }
     info: rows_columnar_of(^m, p, b, table) ?? return None
     table_slot: expr2(^m, p, ^b, table)
     if failed2(b) || table_slot < 0 { return Val(-1) }
+    table_guard: ir_guard_pending(^m, p, ^b, table_slot, span)
     col0: member_read(^m, ^b, table_slot, info.col_members[0])
     native: rows_checked_index(^m, p, ^b, col0, index, span)
-    if failed2(b) || native < 0 { return Val(-1) }
-    out: fresh_temp(m, ^b, info.elem_row)
-    emit2(^b.f, Op2.StackAddress, out, m.types[info.elem_row].size, 8, -1, b.line)
-    loop i in 0..<info.col_members.len() {
-        col_i: member_read(^m, ^b, table_slot, info.col_members[i])
-        data: list_data2(p, ^m, ^b, col_i)
-        stride: list_stride(m, info.elem_members[i].ty)
-        elem_addr: element_address(p, ^m, ^b, data, native, stride)
-        val_i: load_at2(m, ^b, elem_addr, 0, info.elem_members[i].ty)
-        member_write(^m, p, ^b, out, info.elem_members[i], val_i, -1)
-    }
+    out: if failed2(b) || native < 0 { -1 } else { rows_gather(^m, p, ^b, info, table_slot, native, span) }
+    unguard_lent_handle_base(^b, table_guard)
+    if failed2(b) || out < 0 { return Val(-1) }
     release3(m, ^b, table_slot)
     Val(out)
 }
@@ -438,10 +458,12 @@ rows_field_place_address: fn(m: ^Module, p: Program, b: ^Builder, receiver: Int,
     None
 }
 
-// Zero-copy column view (`table.field`): recognizes Sema's collecting-loop
-// inline block `loop __row in table.__rows { __row.field }` on a columnar
-// `Rows<T>` and returns `Offset(table, col.offset)` directly with no loop,
-// no allocation, and no element copy.
+// Column view (`table.field`): recognizes Sema's collecting-loop inline block
+// `loop __row in table.__rows { __row.field.copy() }` on a columnar `Rows<T>`
+// and reads only that column, `Offset(table, col.offset)`, with no walk of the
+// rows. The item's copy makes the result the reader's own, so the table may
+// change while it lives: the column list is copied once, as `.copy()` of a list
+// is. A bare `__row.field` item lends the column itself.
 rows_column_view: fn(m: ^Module, p: Program, b: ^Builder, body: [Int], span: foundation.Span) -> Int? {
     if body.len() != 3 { return None }
     ^collect_name: ""
@@ -451,6 +473,7 @@ rows_column_view: fn(m: ^Module, p: Program, b: ^Builder, body: [Int], span: fou
     } else { return None }
     ^table: -1
     ^col_field: ""
+    ^copies: false
     if body_stmt2(p, b, body[1]) == .ForIn(_, row_var, var2, _, collection, step, _, _, _, _, loop_body, _) {
         if var2 != None || step != None || loop_body.len() != 1 { return None }
         table = rows_backing_table(^m, p, b, collection)
@@ -461,7 +484,17 @@ rows_column_view: fn(m: ^Module, p: Program, b: ^Builder, body: [Int], span: fou
                 if body_node2(p, b, push_recv).kind == .Local(recv_local) {
                     if recv_local.name != collect_name { return None }
                 } else { return None }
-                if body_node2(p, b, push_args[0]).kind == .Field(item_recv, field) {
+                ^item: push_args[0]
+                item_kind: body_node2(p, b, item).kind
+                if item_kind == .ExplicitCopy(inner) {
+                    item = inner
+                    copies = true
+                }
+                if item_kind == .Clone(inner, _) {
+                    item = inner
+                    copies = true
+                }
+                if body_node2(p, b, item).kind == .Field(item_recv, field) {
                     if body_node2(p, b, item_recv).kind == .Local(item_local) {
                         if item_local.name != row_var.name { return None }
                         col_field = field.name.copy()
@@ -482,22 +515,21 @@ rows_column_view: fn(m: ^Module, p: Program, b: ^Builder, body: [Int], span: fou
     table_slot: expr2(^m, p, ^b, table)
     if failed2(b) || table_slot < 0 { return Val(-1) }
     col_slot: member_read(^m, ^b, table_slot, info.col_members[ci])
-    Val(end_read_base(^m, p, ^b, table_slot, col_slot, span))
+    read: end_read_base(^m, p, ^b, table_slot, col_slot, span)
+    if !copies || failed2(b) || read < 0 || b.fresh[read] { return Val(read) }
+    Val(copy_value(^m, p, ^b, read, span))
 }
 
 // Fallback materialization of `table.__rows` as a `[T]` list if any code reads
 // the backing list directly outside `len`, `is_empty`, `push`, indexing, or
-// column views.
+// column views. The list and a fresh table are guarded while it fills: each
+// row's clones and each growth of the list can stop.
 rows_materialize_list: fn(m: ^Module, p: Program, b: ^Builder, list_ty: foundation.TypeID, table: Int, info: RowsColumns, span: foundation.Span) -> Int {
     list_row: value_type2(^m, p, list_ty) ?? return type_fail(m, p, ^b, span, list_ty)
     table_slot: expr2(^m, p, ^b, table)
     if failed2(b) || table_slot < 0 { return -1 }
-    out: fresh_temp(m, ^b, list_row)
-    emit2(^b.f, Op2.StackAddress, out, 24, 8, -1, b.line)
-    zero: word_const(^m, ^b, 0)
-    emit2(^b.f, Op2.Store, -1, out, 0, zero, b.line)
-    emit2(^b.f, Op2.Store, -1, out, 8, zero, b.line)
-    emit2(^b.f, Op2.Store, -1, out, 16, zero, b.line)
+    out: list_empty(^m, p, ^b, list_row)
+    guards: [Int]{ir_guard_pending(^m, p, ^b, table_slot, span), ir_guard_pending(^m, p, ^b, out, span)}
     col0: member_read(^m, ^b, table_slot, info.col_members[0])
     length: list_length(p, ^m, ^b, col0)
     idx: word_const(^m, ^b, 0)
@@ -506,15 +538,10 @@ rows_materialize_list: fn(m: ^Module, p: Program, b: ^Builder, list_ty: foundati
     open2(^b.f, Op2.Loop, b.line)
     done: bool_op(p, ^m, ^b, Op2.Ge, idx, length)
     emit2(^b.f, Op2.BrIf, -1, done, 1, -1, b.line)
-    row_tmp: fresh_temp(m, ^b, info.elem_row)
-    emit2(^b.f, Op2.StackAddress, row_tmp, m.types[info.elem_row].size, 8, -1, b.line)
-    loop i in 0..<info.col_members.len() {
-        col_i: member_read(^m, ^b, table_slot, info.col_members[i])
-        data: list_data2(p, ^m, ^b, col_i)
-        stride: list_stride(m, info.elem_members[i].ty)
-        elem_addr: element_address(p, ^m, ^b, data, idx, stride)
-        val_i: load_at2(m, ^b, elem_addr, 0, info.elem_members[i].ty)
-        member_write(^m, p, ^b, row_tmp, info.elem_members[i], val_i, -1)
+    row_tmp: rows_gather(^m, p, ^b, info, table_slot, idx, span)
+    if failed2(b) {
+        unguard_operands(^b, guards)
+        return -1
     }
     list_push(^m, p, ^b, out, info.elem_row, row_tmp)
     release3(m, ^b, row_tmp)
@@ -522,6 +549,7 @@ rows_materialize_list: fn(m: ^Module, p: Program, b: ^Builder, list_ty: foundati
     emit2(^b.f, Op2.Br, -1, 0, -1, -1, b.line)
     end2(^b.f, b.line)
     end2(^b.f, b.line)
+    unguard_operands(^b, guards)
     release3(m, ^b, table_slot)
     out
 }

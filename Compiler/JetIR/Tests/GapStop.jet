@@ -1,0 +1,448 @@
+use {
+    body: jet_foundation.body
+    build_mod: jet_ir.build_mod
+    lint: jet_ir.lint
+    shared3: jet_ir.shared3
+}
+use {
+    declarations_mod: jet_foundation.declarations_mod
+    foundation: jet_foundation.common
+    threads: jet_foundation.threads
+    types: jet_foundation.types
+}
+
+// Stops while a value is moved out of a borrowed write place. The caller
+// ends that place after the stop, so on every stop edge each value has one
+// owner: the place it came from, or whoever took it over, never both.
+
+GAP_SPAN: foundation.Span{start: 0, end: 0}
+
+priv gap_module: fn() -> shared3.Module {
+    ^m: shared3.module_new()
+    m.stop_points = true
+    // Programs with allocator blocks move what a write stores (BuildMove.jet).
+    m.user_values = true
+    m
+}
+
+priv gap_program: fn(defs: ^^[foundation.TTypeDef], table: ^^foundation.Interner) -> shared3.Program {
+    shared3.program_declared(defs, [foundation.TImplDef]{}, [foundation.TConstantDef]{}, [foundation.FnBody]{}, types.symbol_table(), table)
+}
+
+priv gap_builder: fn(m: ^shared3.Module, name: String) -> shared3.Builder {
+    shared3.builder_new(shared3.function_new(^m, name, "test:gap.{name}", "", "gap.jet", 1))
+}
+
+priv gap_param: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, name: String, ty: foundation.TypeID, write: Bool) -> Int {
+    shared3.param_slot(^m, p, ^b, ty, write, false, name) ?? panic("no layout for parameter {name}")
+}
+
+priv gap_read: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, name: String, ty: foundation.TypeID) -> Int {
+    shared3.node2(^m, p, ^b, ty, foundation.NodeKind.Local{local: foundation.user_local(name, GAP_SPAN, ty)}, GAP_SPAN)
+}
+
+priv gap_take: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, name: String, ty: foundation.TypeID) -> Int {
+    place: gap_read(^m, p, ^b, name, ty)
+    shared3.node2(^m, p, ^b, ty, foundation.NodeKind.Move{value: place}, GAP_SPAN)
+}
+
+priv gap_let: fn(b: ^shared3.Builder, name: String, ty: foundation.TypeID, value: Int) -> Int {
+    shared3.stmt_node(^b, foundation.StmtKind.Let{local: foundation.user_local(name, GAP_SPAN, ty), let_ty: foundation.TLetTy.Inferred, init: value, span: GAP_SPAN})
+}
+
+priv gap_assign: fn(b: ^shared3.Builder, name: String, ty: foundation.TypeID, value: Int) -> Int {
+    shared3.stmt_node(^b, foundation.StmtKind.Assign{place: foundation.Place.Local{local: foundation.user_local(name, GAP_SPAN, ty)}, op: None, value: value, line: 1, span: GAP_SPAN})
+}
+
+priv gap_drop: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, value: Int) -> Int {
+    ended: shared3.node2(^m, p, ^b, foundation.TYPE_ID_UNIT, foundation.NodeKind.Drop{value: value}, GAP_SPAN)
+    shared3.stmt_node(^b, foundation.StmtKind.ExprStmt{value: ended, span: GAP_SPAN})
+}
+
+priv gap_text: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, text: String) -> Int {
+    shared3.node2(^m, p, ^b, foundation.TYPE_ID_STRING, foundation.NodeKind.StrLit{parts: [body.StrPart2]{body.StrPart2.Literal{text: "{text}"}}}, GAP_SPAN)
+}
+
+// A statement that polls and owns nothing.
+priv gap_poll_stmt: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder) -> Int {
+    one: shared3.node2(^m, p, ^b, foundation.TYPE_ID_INT, foundation.NodeKind.IntLit{value: 1, width: None}, GAP_SPAN)
+    output: shared3.node2(^m, p, ^b, foundation.TYPE_ID_UNIT, foundation.NodeKind.Print{value: one}, GAP_SPAN)
+    shared3.stmt_node(^b, foundation.StmtKind.ExprStmt{value: output, span: GAP_SPAN})
+}
+
+priv gap_is_poll: fn(m: shared3.Module, f: shared3.Function, at: Int) -> Bool {
+    if at + 1 >= f.op.len() || f.op[at] != .Call || f.a[at] < 0 || f.a[at] >= m.functions.len() { return false }
+    shared3.stop_key(shared3.name2(m, m.functions[f.a[at]].key)) && f.op[at + 1] == .If && f.a[at + 1] == f.dst[at]
+}
+
+// Whether each instruction lies on a stop edge.
+priv gap_edges: fn(m: shared3.Module, f: shared3.Function) -> [Bool] {
+    ^inside: [loop _ in 0..<f.op.len() { false }]
+    loop at in 0..<f.op.len() {
+        if !gap_is_poll(m, f, at) { skip }
+        loop k in (at + 1)..<(f.c[at + 1] + 1) { inside[k] = true }
+    }
+    inside
+}
+
+// The first write into the storage at `target` off every stop edge.
+priv gap_written: fn(f: shared3.Function, inside: [Bool], target: Int) -> Int {
+    loop at in 0..<f.op.len() {
+        if !inside[at] && (f.op[at] == .Store || f.op[at] == .CopyBytes) && f.a[at] == target { return at }
+    }
+    panic("s{target} is never written")
+}
+
+// On the stop edge of the poll at `at`: the values given back to `target`,
+// the zero words and the inactive enum tags stored there, and the values
+// dropped.
+priv gap_edge: fn(f: shared3.Function, at: Int, target: Int) -> {given: Int, zeroed: Int, inactive: Int, drops: Int} {
+    ^given: 0
+    ^zeroed: 0
+    ^inactive: 0
+    ^drops: 0
+    ^zeros: [Int]{}
+    ^tags: [Int]{}
+    loop k in (at + 2)..<f.c[at + 1] {
+        if f.op[k] == .Const && f.a[k] == 0 { zeros.push(f.dst[k]) }
+        if f.op[k] == .Const && f.a[k] == -1 { tags.push(f.dst[k]) }
+        if f.op[k] == .Drop { drops += 1 }
+        if f.op[k] == .CopyBytes && f.a[k] == target { given += 1 }
+        if f.op[k] == .Store && f.a[k] == target {
+            if zeros.contains(f.c[k]) { zeroed += 1 } else if tags.contains(f.c[k]) { inactive += 1 } else { given += 1 }
+        }
+    }
+    {given: given, zeroed: zeroed, inactive: inactive, drops: drops}
+}
+
+priv gap_verify: fn(m: ^shared3.Module) {
+    findings: shared3.module4(^m, "ir.build", threads.compiler_threads_single())
+    assert(findings.len() == 0, "gap ownership: {lint.text2(findings)}")
+}
+
+// core.mem.swap's body: a stop while the second value moves undoes the whole
+// swap, and one while the first settles finds it done.
+#Test("a stop inside a swap leaves each value with one owner") {
+    loop shape in ([String]{"box", "text", "list"}) {
+        ^m: gap_module()
+        p: shared3.program_standalone()
+        ^b: gap_builder(^m, "swap")
+        ty: if {
+            shape == "box" -> shared3.type_make2(^m, p, foundation.TypeView.Option{inner: foundation.TYPE_ID_STRING})
+            shape == "text" -> foundation.TYPE_ID_STRING
+            else -> shared3.type_make2(^m, p, foundation.TypeView.List{element: foundation.TYPE_ID_STRING})
+        }
+        first: gap_param(^m, p, ^b, "a", ty, true)
+        second: gap_param(^m, p, ^b, "b", ty, true)
+        held: gap_take(^m, p, ^b, "a", ty)
+        taken: gap_take(^m, p, ^b, "b", ty)
+        give: gap_take(^m, p, ^b, "held", ty)
+        steps: [Int]{gap_let(^b, "held", ty, held), gap_assign(^b, "a", ty, taken), gap_assign(^b, "b", ty, give)}
+        shared3.stmts2(^m, p, ^b, steps)
+        shared3.return_fallthrough(^m, p, ^b)
+        assert_eq(b.error, "")
+        assert_eq(b.failures.len(), 0)
+        inside: gap_edges(m, b.f)
+        published: gap_written(b.f, inside, first)
+        finished: gap_written(b.f, inside, second)
+        assert(published < finished)
+        ^undone: 0
+        ^done: 0
+        loop at in 0..<b.f.op.len() {
+            if inside[at] || !gap_is_poll(m, b.f, at) { skip }
+            assert(at < published || at > finished, "{shape}: no stop is taken between the two stores")
+            a_edge: gap_edge(b.f, at, first)
+            b_edge: gap_edge(b.f, at, second)
+            restores: if at < published { 1 } else { 0 }
+            assert_eq(a_edge.given, restores)
+            assert_eq(b_edge.given, restores)
+            assert_eq(a_edge.zeroed + b_edge.zeroed, 0)
+            assert_eq(a_edge.drops, 0)
+            if at < published { undone += 1 } else { done += 1 }
+        }
+        assert(undone > 0 && done > 0, "{shape}: both moves must poll")
+        m.functions.push(b.f.move())
+        gap_verify(^m)
+    }
+}
+
+// A body that denies panics may hand the value on before it refills the
+// place, and a cancel can still stop it there.
+#Test("a stop after a moved-out value ended zeroes the place it left") {
+    ^m: gap_module()
+    p: shared3.program_standalone()
+    ^b: gap_builder(^m, "replace")
+    ty: foundation.TYPE_ID_STRING
+    place: gap_param(^m, p, ^b, "a", ty, true)
+    taken: gap_take(^m, p, ^b, "a", ty)
+    text: gap_text(^m, p, ^b, "refilled")
+    steps: [Int]{gap_drop(^m, p, ^b, taken), gap_poll_stmt(^m, p, ^b), gap_assign(^b, "a", ty, text)}
+    shared3.stmts2(^m, p, ^b, steps)
+    shared3.return_fallthrough(^m, p, ^b)
+    assert_eq(b.error, "")
+    assert_eq(b.failures.len(), 0)
+    inside: gap_edges(m, b.f)
+    refilled: gap_written(b.f, inside, place)
+    ^open: 0
+    loop at in 0..<b.f.op.len() {
+        if inside[at] || !gap_is_poll(m, b.f, at) { skip }
+        edge: gap_edge(b.f, at, place)
+        assert_eq(edge.given, 0)
+        assert_eq(edge.zeroed, if at < refilled { 3 } else { 0 })
+        if at < refilled { open += 1 }
+    }
+    assert(open > 0, "the print must poll while the place is empty")
+    m.functions.push(b.f.move())
+    gap_verify(^m)
+}
+
+// Zero is the first case of an enum held inline, whose drop would read a
+// payload there, so its emptied place gets a tag no case has.
+#Test("a stop after a moved-out enum ended leaves its place in no case") {
+    ^m: gap_module()
+    ^table: foundation.interner()
+    ^state: shared3.rows_test_struct(^table, "State", [String]{}, [foundation.TypeTupleField]{})
+    state.kind = declarations_mod.TTypeDefKind.Enum{variants: [declarations_mod.TVariant]{
+        declarations_mod.TVariant{name: "Text", wire_name: "Text", span: GAP_SPAN, payload: declarations_mod.TVariantPayload.Single{value: foundation.TYPE_ID_STRING}, discriminant: None},
+        declarations_mod.TVariant{name: "Done", wire_name: "Done", span: GAP_SPAN, payload: declarations_mod.TVariantPayload.Unit, discriminant: None},
+    }, methods: [String]{}}
+    // The tag word, then the text's three words.
+    state.enum_inline_bytes = 32
+    state.enum_inline_drop = true
+    p: gap_program([foundation.TTypeDef]{state}, table)
+    ^b: gap_builder(^m, "enum")
+    ty: shared3.type_make2(^m, p, foundation.TypeView.Named{name: "State"})
+    place: gap_param(^m, p, ^b, "a", ty, true)
+    _: shared3.param_slot(^m, p, ^b, ty, false, true, "next") ?? panic("no layout for parameter next")
+    taken: gap_take(^m, p, ^b, "a", ty)
+    next: gap_take(^m, p, ^b, "next", ty)
+    steps: [Int]{gap_drop(^m, p, ^b, taken), gap_poll_stmt(^m, p, ^b), gap_assign(^b, "a", ty, next)}
+    shared3.stmts2(^m, p, ^b, steps)
+    shared3.return_fallthrough(^m, p, ^b)
+    assert_eq(b.error, "")
+    assert_eq(b.failures.len(), 0)
+    inside: gap_edges(m, b.f)
+    refilled: gap_written(b.f, inside, place)
+    ^open: 0
+    loop at in 0..<refilled {
+        if inside[at] || !gap_is_poll(m, b.f, at) { skip }
+        edge: gap_edge(b.f, at, place)
+        assert_eq(edge.given, 0)
+        assert_eq(edge.zeroed, 0)
+        assert_eq(edge.inactive, 1)
+        open += 1
+    }
+    assert(open > 0, "the print must poll while the place is empty")
+    m.functions.push(b.f.move())
+    gap_verify(^m)
+}
+
+// `node.link = held` copies a value the variable keeps, so the gap that value
+// came out of still gets it back from the variable, through the write's own
+// stops too.
+#Test("a copy into a recursive edge leaves the gap its variable's value") {
+    ^m: gap_module()
+    ^table: foundation.interner()
+    link: shared3.rows_test_struct(^table, "Link", [String]{}, [foundation.TypeTupleField]{
+        foundation.TypeTupleField{name: "raw", ty: foundation.Type.String},
+    })
+    ^node: shared3.rows_test_struct(^table, "Node", [String]{}, [foundation.TypeTupleField]{
+        foundation.TypeTupleField{name: "link", ty: foundation.Type.Named{name: "Link"}},
+    })
+    node.boxed_edges = [String]{"link"}
+    p: gap_program([foundation.TTypeDef]{link, node}, table)
+    ^b: gap_builder(^m, "edge")
+    ty: shared3.type_make2(^m, p, foundation.TypeView.Named{name: "Link"})
+    node_ty: shared3.type_make2(^m, p, foundation.TypeView.Named{name: "Node"})
+    _: gap_param(^m, p, ^b, "node", node_ty, true)
+    place: gap_param(^m, p, ^b, "a", ty, true)
+    held: gap_take(^m, p, ^b, "a", ty)
+    whole: gap_read(^m, p, ^b, "node", node_ty)
+    edge_place: shared3.node2(^m, p, ^b, ty, foundation.NodeKind.Field{receiver: whole, field: foundation.TFieldRef{owner: None, name: "link", ty: ty, boxed: true}}, GAP_SPAN)
+    read: gap_read(^m, p, ^b, "held", ty)
+    give: gap_take(^m, p, ^b, "held", ty)
+    keep: gap_let(^b, "held", ty, held)
+    write: shared3.stmt_node(^b, foundation.StmtKind.Assign{place: foundation.Place.Expr{value: edge_place}, op: None, value: read, line: 1, span: GAP_SPAN})
+    back: gap_assign(^b, "a", ty, give)
+    shared3.scope_open(^b)
+    shared3.stmt2(^m, p, ^b, keep)
+    began: b.f.op.len()
+    shared3.stmt2(^m, p, ^b, write)
+    ended: b.f.op.len()
+    shared3.stmt2(^m, p, ^b, back)
+    shared3.scope_close(^m, ^b)
+    _: shared3.emit2(^b.f, shared3.Op2.Return, -1, -1, -1, -1, 1)
+    assert_eq(b.error, "")
+    assert_eq(b.failures.len(), 0)
+    inside: gap_edges(m, b.f)
+    assert(gap_written(b.f, inside, place) >= ended)
+    ^published: -1
+    ^after: 0
+    loop at in began..<ended {
+        if inside[at] { skip }
+        if b.f.op[at] == .Store { published = at }
+        if !gap_is_poll(m, b.f, at) { skip }
+        edge: gap_edge(b.f, at, place)
+        assert_eq(edge.given, 1)
+        assert_eq(edge.zeroed, 0)
+        if published >= 0 { after += 1 }
+    }
+    assert(after > 0, "the write must poll once the edge holds its new wrapper")
+    m.functions.push(b.f.move())
+    gap_verify(^m)
+}
+
+// `x = a.move()` inside an allocator block `x` is older than: the value moves
+// to x's allocator once x holds it, and x, empty until then, must own it at
+// that move's stops.
+#Test("a stop while a refilled variable moves its value gives it back") {
+    ^m: gap_module()
+    p: shared3.program_standalone()
+    ^b: gap_builder(^m, "refill")
+    ty: foundation.TYPE_ID_STRING
+    place: gap_param(^m, p, ^b, "a", ty, true)
+    old: gap_text(^m, p, ^b, "old")
+    spent: gap_read(^m, p, ^b, "x", ty)
+    taken: gap_take(^m, p, ^b, "a", ty)
+    text: gap_text(^m, p, ^b, "refilled")
+    make: gap_let(^b, "x", ty, old)
+    empty: gap_drop(^m, p, ^b, spent)
+    fill: gap_assign(^b, "x", ty, taken)
+    back: gap_assign(^b, "a", ty, text)
+    shared3.scope_open(^b)
+    shared3.stmt2(^m, p, ^b, make)
+    shared3.stmt2(^m, p, ^b, empty)
+    save: shared3.temp2(m, ^b, shared3.pointer_row2(^m))
+    _: shared3.emit2(^b.f, shared3.Op2.StackAddress, save, 24, 8, -1, 1)
+    zero: shared3.word_const(^m, ^b, 0)
+    _: shared3.emit2(^b.f, shared3.Op2.Store, -1, save, 0, zero, 1)
+    b.transactions.push(shared3.TxFrame{stm: -1, snapshots: [shared3.TxSnapshot]{}, loops: 0, shield: false, deadline: -1, allocator: save, bindings: b.bindings.len()})
+    began: b.f.op.len()
+    shared3.stmt2(^m, p, ^b, fill)
+    ended: b.f.op.len()
+    _: b.transactions.pop()
+    shared3.stmt2(^m, p, ^b, back)
+    shared3.scope_close(^m, ^b)
+    _: shared3.emit2(^b.f, shared3.Op2.Return, -1, -1, -1, -1, 1)
+    assert_eq(b.error, "")
+    assert_eq(b.failures.len(), 0)
+    inside: gap_edges(m, b.f)
+    ^open: 0
+    loop at in began..<ended {
+        if inside[at] || !gap_is_poll(m, b.f, at) { skip }
+        edge: gap_edge(b.f, at, place)
+        assert_eq(edge.given, 1)
+        assert_eq(edge.zeroed, 0)
+        assert_eq(edge.drops, 0)
+        open += 1
+    }
+    assert(open > 0, "the move to the variable's allocator must poll")
+    m.functions.push(b.f.move())
+    gap_verify(^m)
+}
+
+// A cleanup on a stop edge can move out of a place whose gap is open. The
+// path that goes on takes its own gap back whole, regions included, or its
+// next stop would leave the place to a region it never entered.
+#Test("a path takes its gap back with the regions it opened in") {
+    ^m: gap_module()
+    p: shared3.program_standalone()
+    ^b: gap_builder(^m, "paths")
+    ty: foundation.TYPE_ID_STRING
+    _: gap_param(^m, p, ^b, "a", ty, true)
+    outer: gap_take(^m, p, ^b, "a", ty)
+    inner: gap_take(^m, p, ^b, "a", ty)
+    holder: shared3.expr2(^m, p, ^b, outer)
+    kept: shared3.own_states(b, b.bindings.len())
+    b.catches.push(shared3.CatchFrame{scope: -1, exit: 0, mark: b.bindings.len(), scopes: 0, transactions: 0})
+    b.defer_stops.push(shared3.DeferStopFrame{exit: 0, mark: b.bindings.len(), scopes: 0, tx: 0})
+    again: shared3.expr2(^m, p, ^b, inner)
+    assert_eq(b.error, "")
+    assert(again != holder)
+    assert_eq(b.gap_restores.len(), 1)
+    assert_eq(b.gap_restores[0].catch_depth, 1)
+    assert_eq(b.gap_restores[0].stop_depth, 1)
+    deep: shared3.own_states(b, b.bindings.len())
+    shared3.set_own_states(^b, kept)
+    assert_eq(b.gap_restores[0].holder, holder)
+    assert_eq(b.gap_restores[0].catch_depth, 0)
+    assert_eq(b.gap_restores[0].stop_depth, 0)
+    build_mod.join_gap_states(^b, deep.gaps, kept.gaps)
+    assert(b.gap_restores[0].active)
+    assert_eq(b.gap_restores[0].holder, -1)
+    assert_eq(b.gap_restores[0].catch_depth, 0)
+    assert_eq(b.gap_restores[0].stop_depth, 0)
+}
+
+// An inline edit body or a cleanup leaves only itself on a stop, so it puts
+// its own gaps right before it goes.
+#Test("a stop that leaves an inline body gives back what the body moved out") {
+    ^m: gap_module()
+    p: shared3.program_standalone()
+    ^b: gap_builder(^m, "edit")
+    ty: foundation.TYPE_ID_STRING
+    place: gap_param(^m, p, ^b, "a", ty, true)
+    shared3.scope_open(^b)
+    exit: shared3.open2(^b.f, shared3.Op2.Block, 1)
+    b.defer_stops.push(shared3.DeferStopFrame{exit: exit, mark: b.bindings.len(), scopes: b.scopes.len(), tx: 0})
+    held: gap_take(^m, p, ^b, "a", ty)
+    give: gap_take(^m, p, ^b, "held", ty)
+    steps: [Int]{gap_let(^b, "held", ty, held), gap_poll_stmt(^m, p, ^b), gap_assign(^b, "a", ty, give)}
+    shared3.stmts2(^m, p, ^b, steps)
+    _: b.defer_stops.pop()
+    shared3.end2(^b.f, 1)
+    shared3.scope_close(^m, ^b)
+    _: shared3.emit2(^b.f, shared3.Op2.Return, -1, -1, -1, -1, 1)
+    assert_eq(b.error, "")
+    inside: gap_edges(m, b.f)
+    refilled: gap_written(b.f, inside, place)
+    ^open: 0
+    loop at in 0..<refilled {
+        if inside[at] || !gap_is_poll(m, b.f, at) { skip }
+        edge: gap_edge(b.f, at, place)
+        assert_eq(edge.given, 1)
+        assert_eq(edge.zeroed, 0)
+        assert_eq(edge.drops, 0)
+        open += 1
+    }
+    assert(open > 0, "the print must poll while the place is empty")
+    m.functions.push(b.f.move())
+    gap_verify(^m)
+}
+
+// `pair.text = next` with a borrowed right side: the clone can stop, so it
+// is made while the field still holds its old value.
+#Test("a field write owns its new value before the old one ends") {
+    ^m: gap_module()
+    p: shared3.program_standalone()
+    ^b: gap_builder(^m, "write")
+    ty: foundation.TYPE_ID_STRING
+    pair_ty: shared3.type_make2(^m, p, foundation.TypeView.Tuple{fields: [foundation.TypeIDTupleField]{
+        foundation.TypeIDTupleField{name: "count", ty: foundation.TYPE_ID_INT},
+        foundation.TypeIDTupleField{name: "text", ty: ty},
+    }})
+    _: gap_param(^m, p, ^b, "pair", pair_ty, true)
+    _: gap_param(^m, p, ^b, "next", ty, false)
+    pair: gap_read(^m, p, ^b, "pair", pair_ty)
+    field: shared3.node2(^m, p, ^b, ty, foundation.NodeKind.Field{receiver: pair, field: foundation.TFieldRef{owner: None, name: "text", ty: ty, boxed: false}}, GAP_SPAN)
+    next: gap_read(^m, p, ^b, "next", ty)
+    write: shared3.stmt_node(^b, foundation.StmtKind.Assign{place: foundation.Place.Expr{value: field}, op: None, value: next, line: 1, span: GAP_SPAN})
+    shared3.stmts2(^m, p, ^b, [Int]{write})
+    shared3.return_fallthrough(^m, p, ^b)
+    assert_eq(b.error, "")
+    assert_eq(b.failures.len(), 0)
+    inside: gap_edges(m, b.f)
+    ^ended: -1
+    ^cloned: -1
+    ^stored: -1
+    loop at in 0..<b.f.op.len() {
+        if inside[at] { skip }
+        if b.f.op[at] == .CallRuntime && shared3.name_at(m, b.f.a[at]) == "jet_rt_string_clone_into" { cloned = at }
+        if b.f.op[at] == .Drop && ended < 0 { ended = at }
+        if b.f.op[at] == .CopyBytes { stored = at }
+    }
+    assert(cloned >= 0 && cloned < ended && ended < stored, "clone at {cloned}, old value ends at {ended}, store at {stored}")
+    loop at in ended..<stored { assert(!gap_is_poll(m, b.f, at), "a stop at {at} finds the field's value ended") }
+    m.functions.push(b.f.move())
+    gap_verify(^m)
+}

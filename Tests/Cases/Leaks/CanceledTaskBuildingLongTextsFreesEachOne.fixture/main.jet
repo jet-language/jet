@@ -1,0 +1,44 @@
+// A struct, a list and a join each build their text piece by piece. Past 23
+// bytes that text leaves the frame for the heap, and a cancel can stop the
+// task between two pieces: the part built so far is freed with the rest.
+use time: core.time
+
+Reading: struct {
+    station: Int,
+    kelvin: Int,
+}
+
+busy: fn(turns: Atomic<Int>) -> Int {
+    names: ["first station", "second station", "third station"]
+    ^n: 1
+    loop n > 0 {
+        reading: Reading{station: n, kelvin: 293}
+        shown: "{reading}"
+        listed: "{names}"
+        joined: names.join(" and ")
+        n += shown.len() + listed.len() + joined.len()
+        turns.store(n)
+    }
+    n
+}
+
+run: fn() {
+    names: ["first station", "second station", "third station"]
+    print(Reading{station: 1204, kelvin: 293})
+    print(names.join(" and "))
+    ^canceled: 0
+    loop _ in 0..<300 {
+        turns: Atomic<Int>.try_new(0) !! return
+        workers: #Task(.Group) {
+            worker: #Task busy(turns)
+            loop turns.load() == 0 { time.sleep(10us) }
+            worker.cancel()
+            if worker.join() == {
+                .Err(.Canceled) -> canceled += 1
+                .Err(_) -> print("another failure")
+                .Ok(_) -> print("finished")
+            }
+        }
+    }
+    print("canceled {canceled}")
+}

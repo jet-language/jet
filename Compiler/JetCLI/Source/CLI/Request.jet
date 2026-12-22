@@ -114,7 +114,8 @@ keep_going_report2: fn(rows: [String]) -> String {
 
 // Packaging uses the ordinary hosted source loader: the checked
 // NativeLibrary program (`request`'s compile stopped before lowering) built
-// as IR from its `#Export(c)` rows (ir_build_library) at O1, checked by IR
+// as IR from its `#Export(c)` rows (ir_build_library) at O1, or at the level
+// `front.library_optimize` names (the runtime fragment cases), checked by IR
 // Lint after the build and after the optimizer, and written as `{prefix}.o`
 // with its export list, ABI receipt and thread receipt (ir_thread_exports:
 // the exports that can start a second thread), `{prefix}.stops`, its stops
@@ -168,6 +169,10 @@ FRONT_CORE_OBJECT_OUTPUT_KEY: "front.core_object_output"
 FRONT_CORE_SOURCE_KEY: "front.core_source"
 
 FRONT_LIBRARY_LIFECYCLE_KEY: "front.library_lifecycle"
+
+// The library's optimizer level, O0, O1 or O2: O1 when absent, as the runtime
+// pack step leaves it.
+FRONT_LIBRARY_OPTIMIZE_KEY: "front.library_optimize"
 
 FRONT_RUNTIME_IMAGE_OUTPUT_KEY: "front.runtime_image_output"
 
@@ -716,7 +721,14 @@ runtime_ir2: fn(front: ^^pipeline.LoweringInputsResult, prefix: String, lifecycl
     }
     interface_text: runtime_interface_mod.file2(interface_rows)
     if trace_sink == .Val(sink) { sink.end("runtime.inputs", interface_rows.len()) }
-    ^built: shared5.library_ir(checked, rows, lifecycle_text.split("\n").to_list(), shared3.options2(1), true, compiler_threads, trace_sink)!
+    optimize: evidence_io.handoff_get(FRONT_LIBRARY_OPTIMIZE_KEY) ?? "O1"
+    level: if optimize == {
+        "O0" -> 0
+        "O1" -> 1
+        "O2" -> 2
+        else -> return runtime_stopped("`{FRONT_LIBRARY_OPTIMIZE_KEY}` is `{optimize}`, not O0, O1 or O2")
+    }
+    ^built: shared5.library_ir(checked, rows, lifecycle_text.split("\n").to_list(), shared3.options2(level), true, compiler_threads, trace_sink)!
     // The runtime's rows say they are the runtime's, not a program's source
     // (X64_JETLINE_RUNTIME_DIRECTORY).
     built.library.program.debug_directory = shared3.name_of(^built.library.program, jetline.X64_JETLINE_RUNTIME_DIRECTORY)
@@ -3775,6 +3787,37 @@ prepared_file_count: fn(prepared: Prepared) -> Int {
     }
 }
 
+// The refusal of a compile that ended in the compiler fault `problem`. Every
+// error the compile reported prints first, so the fault hides none of them:
+// the entry's, then each other root's of a workspace check, presented from
+// its own root (the view names it the entry), as its diagnostics name files
+// relative to that root.
+compile_fault: fn(problem: String, result: shared4.CompileResult, snapshot: ^^shared4.AuthorizedSourceSnapshot) -> verbs.VerbOutput {
+    ^view: snapshot.move()
+    ^output: ice2(problem)
+    ^reported: compile_fault_errors(result.diagnostics, result, view)
+    co_entries: replace(^view.co_entries, [identity_mod.CoEntry]{})
+    loop co_entry in co_entries.move() {
+        view.entry_root_identity = co_entry.root_identity.move()
+        view.entry_path = co_entry.entry_path.move()
+        loop report in result.co_root_reports {
+            if report.entry_path != view.entry_path { skip }
+            reported += compile_fault_errors(report.diagnostics, result, view)
+        }
+    }
+    output.stderr = "{reported}{output.stderr}"
+    output
+}
+
+// The errors of one root's `found`, rendered against the entry of
+// `view`; "" when it has none.
+compile_fault_errors: fn(found: [foundation.Diagnostic], result: shared4.CompileResult, view: shared4.AuthorizedSourceSnapshot) -> String {
+    errors: errors2(verbs.present_diagnostics(found, view, result.generated_source_files))
+    if errors.len() == 0 { return "" }
+    problems: verbs.report_problems(view.entry_path, snapshot_entry_source(view) ?? "", errors, output7().ansi_enabled, false)
+    "{problems}\n"
+}
+
 // Compile `prepared` (`jet_cli_compile_overlays`). `settings` are the
 // `--set` writers; a non-empty `profile` is the selected `--profile`;
 // `prelude` checks the entry as a Compiler/Prelude source (`jet check
@@ -3841,7 +3884,7 @@ compile_prepared: fn(prepared: ^^Prepared, trace_sink: TraceSink?, settings: [bu
             // reports, follow the compile's (jet_cli_generated_request).
             loop report in build_reports.move() { result.diagnostics.push(report) }
             if result.internal_problem == .Val(problem) {
-                return Compiled.Refused{output: ice2(problem)}
+                return Compiled.Refused{output: compile_fault(problem, result, ^^snapshot)}
             }
             // The host's phases after the compile (Host.jet's native backend
             // route) trace through the same sink, which the result carries,
@@ -4001,7 +4044,7 @@ compile_executable: fn(prepared: ^^Prepared, entry: String?, options: build_opti
             }
             ^front: lowering_inputs2(compiled_request, trace_sink)!
             if front.compile.internal_problem == .Val(problem) {
-                return ExecutableCompiled.Refused{output: ice2(problem)}
+                return ExecutableCompiled.Refused{output: compile_fault(problem, front.compile, ^^snapshot)}
             }
             front.compile.core_built_in = built_in
             // The native route traces through the same sink and builds on the

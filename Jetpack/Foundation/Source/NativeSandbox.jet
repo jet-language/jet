@@ -1,32 +1,20 @@
-// The one native child-isolation substrate shared by Jetpack build actions and
-// adapter recipes. The policy is a receipt, never a claim inferred from user
-// namespaces or an exit status. Linux uses the Core process sandbox and
-// macOS under Seatbelt, both through core.process. There is no Core
-// process-isolation API for the Windows AppContainer backend, so Windows
-// reports the sandbox unavailable and every sandboxed action fails closed.
+// The adapter Jetpack build actions and recipes use to run a child in the
+// Core process sandbox. It maps source, output and read-only mounts onto one
+// `process.sandbox` projection; Core alone probes the host, enforces the
+// boundary and names the policy. Where Core has no isolation backend, every
+// sandboxed action fails closed.
 use {
     environment_names: jet_environment_names
-    sys: core.sys
     process: core.process
     time: core.time
     files: core.files
     foundation_paths: core.files.path
 }
 
-FAKE_ENV: environment_names.ENV_JETPACK_FAKE_SANDBOX
-
 MAX_OUTPUT_BYTES: 67108864
 
-MACOS_EXEC: "/usr/bin/sandbox-exec"
-
-NOT_ENFORCED: "not-enforced"
-
-// Every build action has a finite wall-clock budget in every native backend.
+// Every build action has a finite wall-clock budget.
 DEFAULT_ACTION_TIMEOUT_MS: 30000
-
-// The backend status probe runs one trivial child; it gets a short fixed
-// budget so a wedged backend reports unavailable instead of hanging.
-STATUS_PROBE_TIMEOUT_MS: 5000
 
 FIX: "enable unprivileged user namespaces, Landlock and seccomp on Linux, or use a host that supports native isolation"
 
@@ -35,10 +23,6 @@ Status: struct {
     mechanism: String,
     policy: String,
     reason: String,
-
-    unavailable: fn(mechanism: String, reason: String) -> Status {
-        Status{available: false, mechanism: mechanism.copy(), policy: NOT_ENFORCED, reason: reason.copy()}
-    }
 }
 
 #Error
@@ -73,49 +57,17 @@ Output: struct {
     policy: String,
 }
 
-// Seatbelt has no Core process sandbox. Linux policy comes only from Core.
-priv foundation_macos_sandbox_policy: fn(output_is_separate: Bool, share_network: Bool) -> String {
-    filesystem: if output_is_separate { "source-readonly,output-readwrite" } else { "private-workspace-readwrite" }
-    network: if share_network { "declared-shared" } else { "denied" }
-    "filesystem={filesystem};process=declared-tool-and-fork;network={network};environment=clear;devices=denied;resources=none-declared"
-}
-
-// Probe the exact native backend before a build claims strong isolation.
+// What the Core sandbox reports for this host, before a build claims strong
+// isolation.
 foundation_native_sandbox_status: fn() -[FS, Env, Exec, Time.Wait]> Status {
-    if sys.is_linux() {
-        status: process.sandbox_status()
-        return Status{available: status.available, mechanism: status.backend.copy(), policy: status.policy.copy(), reason: status.reason.copy()}
-    }
-    if sys.get(FAKE_ENV) != None {
-        return Status.unavailable("test-sandbox-unavailable", "test sandbox override prevents the native backend probe")
-    }
-    if {
-        sys.is_macos() -> foundation_macos_sandbox_status()
-        sys.is_windows() -> Status.unavailable("windows-appcontainer-unavailable", "the native Windows AppContainer backend has no Core process-isolation API")
-        else -> Status.unavailable("unsupported", "Jetpack's native child sandbox is implemented only on Linux, macOS, and Windows")
-    }
+    status: process.sandbox_status()
+    Status{available: status.available, mechanism: status.backend.copy(), policy: status.policy.copy(), reason: status.reason.copy()}
 }
 
 foundation_native_sandbox_prepare: fn() -[FS, Env, Exec, IO, Net, Time, Rand, State]> Error! {
-    if !sys.is_linux() { return Ok() }
     status: foundation_native_sandbox_status()
     if !status.available { return Err(Error.Unsupported(status.reason.copy())) }
     Ok()
-}
-
-foundation_macos_sandbox_status: fn() -[FS, Env, Exec, Time.Wait]> Status {
-    if !files.is_file(MACOS_EXEC) {
-        return Status.unavailable("macos-seatbelt-unavailable", "native macOS backend `{MACOS_EXEC}` is unavailable")
-    }
-    probe_profile: "(version 1)\n(deny default)\n(import \"system.sb\")\n(allow process-exec (literal \"/usr/bin/true\"))\n(allow file-read* (subpath \"/System\") (subpath \"/usr\") (subpath \"/bin\") (subpath \"/nix/store\"))\n"
-    receipt: process.cmd([String]{MACOS_EXEC, "-p", probe_profile, "/usr/bin/true"}).env_clear().stdout(.Capture).stderr(.Capture).timeout(time.duration_ms(STATUS_PROBE_TIMEOUT_MS)).run() !! return Status.unavailable("macos-seatbelt-unavailable", "native macOS Seatbelt backend probe failed: {err:Debug}")
-    if receipt.timed_out {
-        return Status.unavailable("macos-seatbelt-unavailable", "native macOS Seatbelt backend probe timed out after {STATUS_PROBE_TIMEOUT_MS}ms")
-    }
-    if !receipt.success {
-        return Status.unavailable("macos-seatbelt-unavailable", "native macOS Seatbelt backend probe exited with exit status: {receipt.code}")
-    }
-    Status{available: true, mechanism: "macos-seatbelt", policy: foundation_macos_sandbox_policy(true, false), reason: "native macOS Seatbelt completed the isolated backend probe"}
 }
 
 // Run one executable action through the shared native sandbox. `source_dir`
@@ -145,7 +97,7 @@ foundation_run_native_sandboxed: fn(executable: String, args: [String], source_d
 Command: struct {
     spec: ProcessSpec,
     priv timeout: Duration,
-    priv plan: ProcessPlan?,
+    priv plan: ProcessPlan,
     priv source: String,
     priv output: String?,
     priv share_network: Bool,
@@ -154,12 +106,8 @@ Command: struct {
 // Program arguments carry their argv index and flag so only declared paths
 // are translated, using the very same projection that launches the child.
 foundation_native_sandbox_command: fn(executable: String, args: [String], source_dir: String, output_dir: String?, env: [String:String], share_network: Bool, mounts: [Mount], programs: [{path: String, at: Int, flag: String}], timeout: Duration?) -[FS, Env, Exec, Time.Wait]> Command Error! {
-    // On Linux planning the final spec probes the backend and checks every
-    // grant and remap. No separate availability decision can authorize it.
-    if !sys.is_linux() {
-        status: foundation_native_sandbox_status()
-        if !status.available { return Err(Error.Unsupported(status.reason.copy())) }
-    }
+    // Planning the final spec probes the backend and checks every grant and
+    // remap. No separate availability decision can authorize it.
     program: foundation_sandbox_executable(executable) !! return Err(err)
     ^passed: [String]{}
     loop tool in programs {
@@ -181,45 +129,31 @@ foundation_native_sandbox_command: fn(executable: String, args: [String], source
         .None -> {}
     }
     checked_mounts: foundation_validate_read_only_mounts(mounts)!
-    ^spec: if sys.is_linux() {
-        projection: foundation_linux_sandbox_projection(source, output, share_network, checked_mounts, program, passed)!
-        work: projection.guest_path(source) !! return Err(Error.Unsupported("invalid sandbox projection: {err:Debug}"))
-        // Core checks argv[0] against Exec on the host before translating it.
-        ^argv: [String]{program}
-        loop arg in args { argv.push(arg.copy()) }
-        loop index in 0..<programs.len() {
-            tool: programs[index]
-            guest: projection.guest_path(passed[index]) !! return Err(Error.Unsupported("invalid sandbox program projection: {err:Debug}"))
-            argv[tool.at] = "{tool.flag}{guest}"
-        }
-        ^child: process.cmd(argv).env_clear().cwd(work).under(projection)
-        loop name in foundation_sandbox_sorted_names(env) { child = child.env(name, env[name]) }
-        if output == .Val(path) {
-            guest: projection.guest_path(path) !! return Err(Error.Unsupported("invalid sandbox output projection: {err:Debug}"))
-            child = child.env(environment_names.ENV_JET_BUILD_OUTPUT, guest)
-        }
-        child
-    } else {
-        ^arguments: args.copy()
-        loop index in 0..<programs.len() {
-            tool: programs[index]
-            arguments[tool.at - 1] = "{tool.flag}{passed[index]}"
-        }
-        foundation_macos_sandbox_spec(source, output, env, share_network, output == None, checked_mounts, program, passed, arguments)!
+    projection: foundation_sandbox_projection(source, output, share_network, checked_mounts, program, passed)!
+    work: projection.guest_path(source) !! return Err(Error.Unsupported("invalid sandbox projection: {err:Debug}"))
+    // Core checks argv[0] against Exec on the host before translating it.
+    ^argv: [String]{program}
+    loop arg in args { argv.push(arg.copy()) }
+    loop index in 0..<programs.len() {
+        tool: programs[index]
+        guest: projection.guest_path(passed[index]) !! return Err(Error.Unsupported("invalid sandbox program projection: {err:Debug}"))
+        argv[tool.at] = "{tool.flag}{guest}"
+    }
+    ^spec: process.cmd(argv).env_clear().cwd(work).under(projection)
+    loop name in foundation_sandbox_sorted_names(env) { spec = spec.env(name, env[name]) }
+    if output == .Val(path) {
+        guest: projection.guest_path(path) !! return Err(Error.Unsupported("invalid sandbox output projection: {err:Debug}"))
+        spec = spec.env(environment_names.ENV_JET_BUILD_OUTPUT, guest)
     }
     limit: timeout.copy() ?? time.duration_ms(DEFAULT_ACTION_TIMEOUT_MS)
     spec = spec.timeout(limit).stdout(.Capture).stderr(.Capture).output_limit(MAX_OUTPUT_BYTES)
-    ^plan: ProcessPlan?{None}
-    if sys.is_linux() {
-        planned: spec.plan() !! {
-            failure: err
-            if failure == .Unsupported(context) {
-                reason: context.cause.copy() ?? "{failure:Debug}"
-                return Err(Error.Unsupported(reason.removeprefix("isolation backend unavailable: ")))
-            }
-            return Err(Error.Unsupported("sandbox launch refused: {failure:Debug}"))
+    plan: spec.plan() !! {
+        failure: err
+        if failure == .Unsupported(context) {
+            reason: context.cause.copy() ?? "{failure:Debug}"
+            return Err(Error.Unsupported(reason.removeprefix("isolation backend unavailable: ")))
         }
-        plan = Val(planned)
+        return Err(Error.Unsupported("sandbox launch refused: {failure:Debug}"))
     }
     Ok(Command{spec: spec, timeout: limit, plan: plan, source: source, output: output, share_network: share_network})
 }
@@ -258,33 +192,29 @@ foundation_native_sandbox_finish: fn(command: Command, receipt: ProcessReceipt) 
         }
         return Err(Error.IO("sandbox process exhausted its {hit:Debug} limit"))
     }
-    if command.plan == .Val(plan) {
-        // A successful exit alone says nothing about confinement. Check the
-        // actual child (including batch results) against the finalized spec.
-        if !foundation_sandbox_matches_plan(plan, receipt) {
-            return Err(Error.IO("sandbox receipt does not match the planned child boundary"))
-        }
-        shared: receipt.authority.contains("Net")
-        separate: receipt.authority.contains("FS.Read(\"{command.source}\")")
-        if shared != command.share_network || separate != (command.output != None) || !receipt.limits.contains("private-tmpfs-bytes=67108864") {
-            return Err(Error.IO("sandbox receipt does not match the declared isolation policy"))
-        }
-        if command.output == .Val(path) {
-            if !receipt.limits.contains("bind={command.source}:/work/source") || !receipt.limits.contains("bind={path}:/work/output") || !receipt.authority.contains("FS(\"{path}\")") {
-                return Err(Error.IO("sandbox receipt lacks the separate source and output projection"))
-            }
-        } else if !receipt.limits.contains("bind={command.source}:/work") || !receipt.authority.contains("FS(\"{command.source}\")") {
-            return Err(Error.IO("sandbox receipt lacks the writable workspace projection"))
-        }
-        return Ok(Output{receipt: receipt.copy(), mechanism: receipt.backend.copy(), policy: process.ProcessSandboxStatus.linux_policy(separate, shared)})
+    // A successful exit alone says nothing about confinement. Check the
+    // actual child (including batch results) against the finalized spec.
+    if !foundation_sandbox_matches_plan(command.plan, receipt) {
+        return Err(Error.IO("sandbox receipt does not match the planned child boundary"))
     }
-    if !sys.is_macos() { return Err(Error.Unsupported("missing sandbox launch plan")) }
-    Ok(Output{receipt: receipt.copy(), mechanism: "macos-seatbelt", policy: foundation_macos_sandbox_policy(command.output != None, command.share_network)})
+    shared: receipt.authority.contains("Net")
+    separate: receipt.authority.contains("FS.Read(\"{command.source}\")")
+    if shared != command.share_network || separate != (command.output != None) || !receipt.limits.contains("private-tmpfs-bytes=67108864") {
+        return Err(Error.IO("sandbox receipt does not match the declared isolation policy"))
+    }
+    if command.output == .Val(path) {
+        if !receipt.limits.contains("bind={command.source}:/work/source") || !receipt.limits.contains("bind={path}:/work/output") || !receipt.authority.contains("FS(\"{path}\")") {
+            return Err(Error.IO("sandbox receipt lacks the separate source and output projection"))
+        }
+    } else if !receipt.limits.contains("bind={command.source}:/work") || !receipt.authority.contains("FS(\"{command.source}\")") {
+        return Err(Error.IO("sandbox receipt lacks the writable workspace projection"))
+    }
+    Ok(Output{receipt: receipt.copy(), mechanism: receipt.backend.copy(), policy: process.ProcessSandboxStatus.linux_policy(separate, shared)})
 }
 
 // The only access modes are in the grants. In particular passing a tool as
 // an argument doesn't grant access to its containing host directory.
-priv foundation_linux_sandbox_projection: fn(source: String, output: String?, share_network: Bool, mounts: [Mount], program: String, programs: [String]) -> process.ProcessSandbox Error! {
+priv foundation_sandbox_projection: fn(source: String, output: String?, share_network: Bool, mounts: [Mount], program: String, programs: [String]) -> process.ProcessSandbox Error! {
     ^rights: [String]{"Exec(\"{program}\")"}
     if share_network { rights.push("Net") }
     if output == .Val(path) {
@@ -303,76 +233,6 @@ priv foundation_linux_sandbox_projection: fn(source: String, output: String?, sh
     if output == .Val(path) { projection = projection.remap(path, as: "/work/output") }
     loop mount in mounts { projection = projection.remap(mount.source, as: mount.destination) }
     Ok(projection)
-}
-
-foundation_macos_sandbox_spec: fn(source: String, output: String?, env: [String:String], share_network: Bool, source_writable: Bool, mounts: [Mount], program: String, programs: [String], args: [String]) -[Exec]> ProcessSpec Error! {
-    // Seatbelt restricts real host paths; it has no mount namespace, so the
-    // executable keeps its host path.
-    profile: foundation_seatbelt_profile(program, programs, source, output, share_network, true, source_writable, mounts)!
-    // The profile is passed inline: a temporary `-f` profile could be
-    // replaced between spawn and Seatbelt reading it.
-    ^argv: [String]{MACOS_EXEC, "-p", profile, program}
-    loop arg in args { argv.push(arg.copy()) }
-    ^spec: process.cmd(argv).env_clear().cwd(source)
-    if output == {
-        .Val(path) -> { spec = spec.env(environment_names.ENV_JET_BUILD_OUTPUT, path) }
-        .None -> {}
-    }
-    loop name in foundation_sandbox_sorted_names(env) { spec = spec.env(name, env[name]) }
-    Ok(spec)
-}
-
-// The Seatbelt profile for one action: it runs `executable`, and `programs`
-// it is passed, each of which it may run and read as it does `executable`.
-foundation_seatbelt_profile: fn(executable: String, programs: [String], source: String, output: String?, share_network: Bool, source_readable: Bool, source_writable: Bool, mounts: [Mount]) -> String Error! {
-    program: foundation_sbpl_path(executable)!
-    ^passed: [String]{}
-    loop path in programs { passed.push("  (literal \"{foundation_sbpl_path(path)!}\")") }
-    source_path: foundation_sbpl_path(source)!
-    ^output_path: String?{None}
-    if output == {
-        .Val(path) -> { output_path = Val(foundation_sbpl_path(path)!) }
-        .None -> {}
-    }
-    ^lines: [String]{"(version 1)", "(deny default)", "(import \"system.sb\")", "(allow process-fork)", "(allow process-exec", "  (literal \"{program}\")"}
-    loop line in passed { lines.push(line) }
-    loop mount in mounts { lines.push("  (subpath \"{foundation_sbpl_path(mount.source)!}\")") }
-    lines.push(")")
-    lines.push("(allow file-read*")
-    if source_readable { lines.push("  (subpath \"{source_path}\")") }
-    if output_path == {
-        .Val(path) -> { lines.push("  (subpath \"{path}\")") }
-        .None -> {}
-    }
-    read_paths: [String]{"  (literal \"{program}\")", "  (subpath \"/System\")", "  (subpath \"/usr/lib\")", "  (subpath \"/usr/bin\")", "  (subpath \"/bin\")", "  (subpath \"/sbin\")"}
-    loop line in read_paths { lines.push(line) }
-    loop line in passed { lines.push(line) }
-    lines.push("  (subpath \"/nix/store\")")
-    loop mount in mounts {
-        lines.push("  (subpath \"{foundation_sbpl_path(mount.source)!}\")")
-        if mount.destination != mount.source {
-            lines.push("  (subpath \"{foundation_sbpl_path(mount.destination)!}\")")
-        }
-    }
-    ^profile: "{lines.join("\n")}\n)"
-    if output_path == {
-        .Val(path) -> { profile = "{profile}(allow file-write* (subpath \"{path}\"))\n" }
-        .None -> {
-            if source_writable {
-                profile = "{profile}(allow file-write* (subpath \"{source_path}\"))\n"
-            }
-        }
-    }
-    profile = if share_network { "{profile}(allow network*)\n" } else { "{profile}(deny network*)\n" }
-    Ok("{profile}(deny device*)\n")
-}
-
-// A path quoted for Seatbelt's profile language.
-foundation_sbpl_path: fn(path: String) -> String Error! {
-    if foundation_sandbox_has_control(path) {
-        return Err(Error.Unsupported("sandbox path contains a control character"))
-    }
-    Ok(path.replace("\\", "\\\\").replace("\"", "\\\""))
 }
 
 foundation_sandbox_real_directory: fn(path: String) -[FS, Env]> String Error! {

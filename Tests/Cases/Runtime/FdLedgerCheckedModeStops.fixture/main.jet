@@ -1,11 +1,11 @@
-package: {
-    name: "fd_ledger_checked_stops"
-    authority: { allow: [Exec.Args, FFI, IO] }
-}
+package: { name: "fd_ledger_checked_stops", authority: { allow: [Env, Exec.Args, FFI, FS, IO] } }
 
 use core.mem
+use files: core.files
 use process: core.process
+use sys: core.sys
 
+// The runtime's own ledger hooks: no Core caller reaches R0811 or R0812.
 #[Import(c), Raw("exercise checked-alloc shadow ledger stop codes R0808-R0813")]
 priv ledger_open: fn(fd: I64, owned: I64) = "jet_rt_leaf_ledger_record_open"
 
@@ -60,7 +60,48 @@ run: fn() {
             "foreign_map_at_exit" -> {
                 ledger_map(I64{196608}, I64{4096}, I64{0})
             }
+            "core_clean" | "core_double_close" | "core_raw_close_owned" | "core_use_after_close" | "core_leak_at_exit" -> {
+                // Every descriptor here comes from core.sys or core.files. The
+                // two pipe numbers are closed first, so the next open takes
+                // the same numbers.
+                fds: sys.pipe() !! panic("pipe: {err}")
+                sys.close_fd(fds[0])
+                sys.close_fd(fds[1])
+                if mode == {
+                    "core_double_close" -> { sys.close_fd(fds[0]) }
+                    "core_raw_close_owned" -> {
+                        ends: sys.open_pipe() !! panic("open pipe: {err}")
+                        sys.close_fd(fds[0])
+                        print("still holds {ends.len()}")
+                    }
+                    "core_use_after_close" -> {
+                        ^reader: files.open("input.txt") !! panic("open: {err}")
+                        sys.close_fd(fds[0])
+                        line: reader.read_line() !! None
+                        print(line ?? "nothing read")
+                    }
+                    "core_leak_at_exit" -> { held = sys.open_pipe() !! panic("open pipe: {err}") }
+                    else -> {
+                        ends: sys.open_pipe() !! panic("open pipe: {err}")
+                        _: ends[1].write("hi".bytes(), -1) !! panic("write: {err}")
+                        got: ends[0].read(16, 1000000000) !! panic("read: {err}")
+                        ^reader: files.open("input.txt") !! panic("open: {err}")
+                        line: reader.read_line() !! None
+                        shown: line ?? "nothing read"
+                        print("{got.len()} bytes, {shown}")
+                        // The last byte is in range; one past it is Core's own
+                        // typed error, refused before any store.
+                        ^memory: sys.shared_memory(4096) !! panic("shared memory: {err}")
+                        memory.write(4095, [U8]{1}) !! panic("last byte: {err}")
+                        past: memory.write(4096, [U8]{1}) == .Err(_)
+                        print("past the end refused {past}")
+                    }
+                }
+            }
             else -> {}
         }
     }
 }
+
+// Module storage is not closed when the program ends.
+^held: [sys.Fd]{}

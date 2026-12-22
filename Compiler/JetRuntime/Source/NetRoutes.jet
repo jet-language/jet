@@ -236,6 +236,28 @@ net_route_errno_socket: fn(operation: I64, address: I64, code: I64, error: I64) 
     result
 }
 
+// Whether the program's network rights admit each of the `count` Socket56 rows
+// at `rows` (Authority.jet effect_scope_address_refusal). Every route that
+// binds, connects or sends to an address the program names asks before the
+// system call; a refusal fails `operation` as permission denied at the
+// refused address.
+net_route_admit: fn(rows: I64, count: I64, operation: I64, error: I64) -> Bool {
+    ^at: I64{0}
+    loop at < count {
+        address: wrapping(rows + at * I64{56})
+        refusal: effect_scope_address_refusal(address)
+        if (refusal != I64{0}) {
+            text: jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8})
+            net_route_socket_text_into(text, address)
+            ^_: net_route_fail_built(NET_ERROR_PERMISSION_DENIED, operation, text, refusal, I64{0}, error)
+            rt_text_cell_free(text)
+            return false
+        }
+        at += I64{1}
+    }
+    true
+}
+
 net_route_deadline_push: fn(milliseconds: I64, save: I64) {
     deadline_save(save)
     configured: jet_i64_saturating_add(deadline_now_ns(), deadline_ms_to_ns(milliseconds))
@@ -398,6 +420,7 @@ net_route_listen_one: fn(address: I64, scratch: I64) -> I64 {
 #Export(c) jet_net_tcp_listen_addr: fn(address: I64, output: I64, error: I64) -> I64 {
     jet_rt_world_reject_uncontrolled(I64{1})
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    if !net_route_admit(address, I64{1}, rt_static_text("tcp listen"), error) { return I64{0} }
     scratch: jet_rt_alloc(I64{32}, I64{8})
     thread_zero(scratch, I64{32})
     state: net_route_listen_one(address, scratch)
@@ -424,6 +447,11 @@ net_route_listen_one: fn(address: I64, scratch: I64) -> I64 {
     }
     rows: net_word(scratch, I64{0})
     count: net_word(scratch, I64{8})
+    if !net_route_admit(rows, count, operation, error) {
+        jet_rt_free(rows, count * I64{56}, I64{8})
+        jet_rt_free(scratch, I64{48}, I64{8})
+        return I64{0}
+    }
     ^state: I64{0}
     ^at: I64{0}
     loop at < count {
@@ -490,6 +518,7 @@ net_route_connect_start: fn(address: I64, scratch: I64) -> I64 {
 
 net_route_connect_one: fn(address: I64, output: I64, error: I64) -> I64 {
     operation: rt_static_text("tcp connect")
+    if !net_route_admit(address, I64{1}, operation, error) { return I64{0} }
     if (jet_deadline_remaining_ms() <= I64{0}) { return net_route_timeout(operation, error) }
     began: perf_samples_io_start()
     scratch: jet_rt_alloc(I64{40}, I64{8})
@@ -565,6 +594,11 @@ net_route_connect_one: fn(address: I64, output: I64, error: I64) -> I64 {
     }
     rows: net_word(scratch, I64{0})
     count: net_word(scratch, I64{8})
+    if !net_route_admit(rows, count, operation, error) {
+        jet_rt_free(rows, count * I64{56}, I64{8})
+        jet_rt_free(scratch, I64{16}, I64{8})
+        return I64{0}
+    }
     ^at: I64{0}
     ^result: I64{0}
     loop at < count {
@@ -875,7 +909,7 @@ net_tcp_connect_happy: fn(host: I64, port: I64, milliseconds: I64, output: I64, 
             jet_rt_string_builder_push(text, host)
             jet_rt_string_builder_push(text, rt_static_text("`"))
             result = net_route_fail_built(NET_ERROR_ADDRESS_UNAVAILABLE, operation, host, text, I64{0}, error)
-        } else { result = net_route_happy_race(rows, count, output, error) }
+        } else if net_route_admit(rows, count, operation, error) { result = net_route_happy_race(rows, count, output, error) }
         if (rows != I64{0}) { jet_rt_free(rows, count * I64{56}, I64{8}) }
     }
     jet_ctx_pop_deadline(wrapping(scratch + I64{16}))

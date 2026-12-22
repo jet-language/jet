@@ -398,7 +398,7 @@ stmt_body_in: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, st
             }
             current: shared3.read_binding(m, ^b, binding)
             if op == None { right = assigned(^m, p, ^b, right, b.f.slot_type[current], span) }
-            shared3.place_close(^m, ^b, placed)
+            shared3.place_close(^m, p, ^b, placed, right, span)
             if shared3.failed2(b) {
                 return
             }
@@ -445,6 +445,9 @@ stmt_body_in: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, st
             // The variable's old value ends here when it owns it (a write
             // parameter's or cell's holder owns the value behind the address).
             owned: shared3.own3(^m, p, ^b, result)
+            // A value another open gap may take back moves while the old
+            // value and every gap still stand, so a stop undoes the write.
+            settled: (binding.write || binding.indirect >= 0) && shared3.move_gap_value(^m, p, ^b, owned, binding.slot, span)
             if binding.write && shared3.kind_of(m, b, binding.slot) == .Aggregate {
                 // The caller's value is replaced in place: unless this write
                 // refills a moved-out gap (whole or child), its old value closes
@@ -466,12 +469,12 @@ stmt_body_in: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, st
                     }
                 }
                 shared3.close_disarm(^b, owned)
-                shared3.gap_clear_holder(^b, right)
+                shared3.gap_clear_holder(^b, owned)
                 size: m.types[b.f.slot_type[binding.slot]].size
                 shared3.emit2(^b.f, shared3.Op2.CopyBytes, -1, binding.slot, owned, size, b.line)
                 b.fresh[owned] = false
                 // The caller's storage holds its values in its own allocator.
-                shared3.move_stored(^m, p, ^b, b.f.slot_type[binding.slot], binding.slot, 0)
+                if !settled { shared3.move_stored(^m, p, ^b, b.f.slot_type[binding.slot], binding.slot, 0) }
                 return
             }
             had_gap: op == None && binding.write && shared3.gap_clear(^b, binding.slot, "")
@@ -499,13 +502,13 @@ stmt_body_in: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, st
                 shared3.close_disarm(^b, owned)
                 shared3.emit2(^b.f, shared3.Op2.Store, -1, binding.slot, 0, owned, b.line)
                 b.fresh[owned] = false
-                shared3.move_stored(^m, p, ^b, b.f.slot_type[owned], binding.slot, 0)
                 if binding.write {
-                    shared3.gap_clear_holder(^b, right)
+                    shared3.gap_clear_holder(^b, owned)
                 } else if op == None {
                     if right != binding.slot { shared3.gap_clear_holder(^b, binding.slot) }
-                    shared3.gap_bind_holder(^b, right, binding.slot)
+                    shared3.gap_bind_holder(^b, owned, binding.slot)
                 }
+                if !settled { shared3.move_stored(^m, p, ^b, b.f.slot_type[owned], binding.slot, 0) }
                 return
             }
             if shared3.kind_of(m, b, binding.slot) == .Aggregate {
@@ -513,16 +516,17 @@ stmt_body_in: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, st
             } else { shared3.store2(^m, p, ^b, binding.slot, owned) }
             if !binding.write && op == None {
                 if right != binding.slot { shared3.gap_clear_holder(^b, binding.slot) }
-                shared3.gap_bind_holder(^b, right, binding.slot)
+                shared3.gap_bind_holder(^b, owned, binding.slot)
             }
-            // A variable bound before an open `#Context(allocator: a)` block
-            // holds its values where it was bound (BuildMove.jet).
-            shared3.move_binding(^m, p, ^b, binding.slot)
             // The variable owns its new value again, also when an earlier
             // statement moved its old one out (`^moved: f(x); x = moved.move()`)
             // or it held none yet (`^x: T{ uninit }`): its scope end drops it.
+            // It does so before the move below, which can stop.
             if binding.owned || shared3.has_drop2(m, b, binding.slot) { shared3.reown(^b, binding) }
             shared3.close_rearm(^b, binding.slot)
+            // A variable bound before an open `#Context(allocator: a)` block
+            // holds its values where it was bound (BuildMove.jet).
+            shared3.move_binding(^m, p, ^b, binding.slot)
         }
         .ExprStmt(value, span) -> {
             stmt_line(m, p, ^b, span)
@@ -731,7 +735,7 @@ stmt_body_in: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, st
             }
             placed: shared3.place_leaving(^m, p, ^b, value, depth)
             slot: shared3.value_as(^m, p, ^b, value, target_row, span)
-            shared3.place_close(^m, ^b, placed)
+            shared3.place_close(^m, p, ^b, placed, slot, span)
             if shared3.failed2(b) {
                 return
             }
@@ -1498,9 +1502,9 @@ outcome_stop_check: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Build
 }
 
 // `^name: T{ uninit }`: the variable's storage without a value; checking
-// proves every read follows a write. A scalar starts as zero; a fixed list
-// `[T#N]{ uninit }` is its inline storage, or else the List of its N
-// unwritten elements.
+// proves every read follows a write. A scalar starts as zero and a Unit, which
+// holds no bits, as nothing; a fixed list `[T#N]{ uninit }` is its inline
+// storage, or else the List of its N unwritten elements.
 bind_uninit: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, local: foundation.TLocal, ty: foundation.TypeID, span: foundation.Span) {
     row: shared3.value_type2(^m, p, ty) ?? return shared3.fail(^b, span, "uninitialized {shared3.type_name2(m, p, ty)}")
     slot: shared3.new_slot(^b, row, shared3.SlotKind.Local, shared3.intern_name(^m, local.name))
@@ -1508,7 +1512,7 @@ bind_uninit: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, loc
     align: m.types[row].align
     if m.types[row].kind == .Aggregate {
         shared3.emit2(^b.f, shared3.Op2.StackAddress, slot, size, align, -1, b.line)
-    } else { shared3.emit2(^b.f, shared3.Op2.Const, slot, 0, -1, -1, b.line) }
+    } else if m.types[row].kind != .Unit { shared3.emit2(^b.f, shared3.Op2.Const, slot, 0, -1, -1, b.line) }
     if shared3.type_view2(m, p, shared3.untag2(m, p, ty)) == .FixedList(element, measure) && shared3.fixed_count2(m, row) == None {
         count: foundation.measure_literal_value(measure) ?? return shared3.fail(^b, span, "uninitialized {shared3.type_name2(m, p, ty)} without a literal length")
         element_row: shared3.value_type2(^m, p, element) ?? return shared3.fail(^b, span, "uninitialized {shared3.type_name2(m, p, ty)}")
@@ -1772,16 +1776,22 @@ assign_place: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, pl
                 return
             }
         }
-        // A stop ends a parked entry whole, so the replacement is owned while
-        // the old value is still intact, as assign_at does.
+        // A stop ends the holder whole (a parked entry, or the caller's
+        // value), so the replacement is owned, and one an open gap may take
+        // back is moved, while the old value is still intact, as assign_at
+        // does. A recursive edge keeps its old wrapper until the new one is
+        // stored, so member_write owns its value, unless that value is a
+        // variable's an open gap takes back: a write that only reads it
+        // leaves it, and the gap, to that variable.
         ^stored: result
-        if map_guards.len() > 0 {
+        if map_guards.len() > 0 || !member.boxed || shared3.gap_held(b, result) {
             stored = shared3.ir_own_pending(^m, p, ^b, result)
             if shared3.failed2(b) {
                 shared3.write_backs_guarded(^m, p, ^b, write_backs, map_guards, span)
                 return
             }
         }
+        settled: shared3.move_gap_value(^m, p, ^b, stored, base, span)
         pending: shared3.ir_guard_pending(^m, p, ^b, stored, span)
         // The old value closes before it ends, unless it moved out
         // (ir_close_overwritten) or this write refills a moved-out gap.
@@ -1815,7 +1825,7 @@ assign_place: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, pl
         }
         shared3.member_write(^m, p, ^b, base, member, stored, base)
         shared3.unguard_lent_handle_base(^b, pending)
-        shared3.gap_clear_holder(^b, result)
+        shared3.gap_clear_holder(^b, stored)
         if retired >= 0 {
             // Nothing checks for a stop until the old box is gone too: Close
             // defers one that arrives while it runs.
@@ -1824,7 +1834,7 @@ assign_place: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, pl
             if release >= 0 { shared3.close_call(^b, release, retired) }
             shared3.stop_check(^m, ^b)
         }
-        shared3.move_member_stored(^m, p, ^b, base, member)
+        if !settled { shared3.move_member_stored(^m, p, ^b, base, member) }
         shared3.write_backs_guarded(^m, p, ^b, write_backs, map_guards, span)
         return
     }
@@ -3227,11 +3237,18 @@ expr_slot_in: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ex
             shared3.unguard_lent_handle_base(^b, guard)
             return slot
         }
-        .Try(value, conversion, _) -> return try2(^m, p, ^b, value, conversion, None, span)
-        .TryWithContext(inner, note, conversion, file, line, function) -> {
-            return try2(^m, p, ^b, inner, conversion, Val(shared3.TrySite{note: note.copy(), file: file.copy(), line: line, function: function.copy()}), span)
+        .Try(value, conversion, _) -> {
+            tried: try2(^m, p, ^b, value, conversion, None, span)
+            return ir_never_ends(m, p, ^b, expression_ty, tried)
         }
-        .OrFallback(value, fallback, ambient) -> return or_fallback(^m, p, ^b, expression_ty, value, fallback, ambient, span)
+        .TryWithContext(inner, note, conversion, file, line, function) -> {
+            tried: try2(^m, p, ^b, inner, conversion, Val(shared3.TrySite{note: note.copy(), file: file.copy(), line: line, function: function.copy()}), span)
+            return ir_never_ends(m, p, ^b, expression_ty, tried)
+        }
+        .OrFallback(value, fallback, ambient) -> {
+            handled: or_fallback(^m, p, ^b, expression_ty, value, fallback, ambient, span)
+            return ir_never_ends(m, p, ^b, expression_ty, handled)
+        }
         .ConstRef(symbol) -> {
             key: shared3.body_symbol_key(p, b, symbol)
             return shared3.constant2(^m, p, ^b, expression_ty, key, span)
@@ -3707,7 +3724,6 @@ close_value: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty:
         return drop_value(^m, p, ^b, value, span)
     }
     taken: shared3.move_member(^m, p, ^b, value, span)
-    if taken != -2 { shared3.gap_clear_holder(^b, taken) }
     slot: if taken != -2 { taken } else { shared3.expr2(^m, p, ^b, value) }
     if shared3.failed2(b) || slot < 0 { return -1 }
     if !b.fresh[slot] {
@@ -4849,8 +4865,7 @@ string: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, parts: [
         shared3.emit2(^b.f, shared3.Op2.ConstText, slot, shared3.intern_text(^m, literal), -1, -1, b.line)
         return slot
     }
-    tag: if m.user_values { shared3.TEXT_SINK_TAG } else { shared3.TEXT_SINK_HEAP_TAG }
-    builder: ir_owned_text_sink(^m, ^b, tag)
+    builder: shared3.text_builder(p, ^m, ^b)
     loop index in 0..<parts.len() {
         ^pieces: [StringPiece]{}
         ^releases: [Int]{}
@@ -8019,7 +8034,7 @@ return2: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, value: 
         b.transactions.len() == 0 && !shared3.defers_open(b) -> ir_return_move_value(^m, p, ^b, returned, shape, result_row, span)
         else -> shared3.value_as(^m, p, ^b, returned, result_row, span)
     }
-    shared3.place_close(^m, ^b, placed)
+    shared3.place_close(^m, p, ^b, placed, slot, span)
     loop b.origins.len() > tail_mark { _: b.origins.pop() }
     if shared3.failed2(b) {
         return
@@ -8883,6 +8898,17 @@ optional_wrap: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, r
     size: m.types[b.f.slot_type[owned]].size
     made: shared3.option_make(^m, p, ^b, option_row, owned, size)
     if !shared3.failed2(b) { shared3.option_set(m, ^b, result, made) }
+}
+
+// The slot of a `?` or `??` of type `ty`. A `Never` one unwraps a carrier with
+// no success to hand on (the join of a task that never returns), so the path
+// where the test held ends here, as after a call that does not return. Left
+// open, it would run into code built with the ownership from before the block
+// (stmts2), which ends again every value the block moved away.
+priv ir_never_ends: fn(m: shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty: foundation.TypeID, slot: Int) -> Int {
+    if shared3.failed2(b) || !shared3.never_type(m, p, ty) || ir_block_terminated(b.f, 0) { return slot }
+    _: shared3.emit2(^b.f, shared3.Op2.Unreachable, -1, -1, -1, -1, b.line)
+    slot
 }
 
 // Whether the `??` fallback `fallback` never reaches what follows the `??`:
@@ -10951,14 +10977,6 @@ stop_site: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, descr
     shared3.emit2(^b.f, shared3.Op2.Store, -1, descriptor, 56, column, b.line)
     caret: shared3.word_const(^m, ^b, location.caret)
     shared3.emit2(^b.f, shared3.Op2.Store, -1, descriptor, 64, caret, b.line).drop("emitted instruction index is unused")
-}
-
-priv ir_owned_text_sink: fn(m: ^shared3.Module, b: ^shared3.Builder, tag: Int) -> Int {
-    row: shared3.string_row2(^m)
-    builder: shared3.fresh_temp(m, ^b, row)
-    shared3.open_text_sink(^m, ^b, builder, tag)
-    shared3.hold_statement_guard(^b, builder, -1, true)
-    builder
 }
 
 // Build the descriptor at the reported function's site, then publish the stop.
@@ -13445,20 +13463,33 @@ function_value: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, k
         // The value's caller lends its arguments: a move parameter of the
         // function gets its own copy, which the function closes (the caller
         // no longer does, ir_indirect_call), and a written one passes the
-        // address (or aggregate) the caller lent straight through.
+        // address (or aggregate) the caller lent straight through. A read
+        // parameter of another form (a closure ir_fn_widen makes) is the
+        // adapter's own: it ends after the call, or on its stop edge.
         ^arguments: [Int]{}
+        ^guards: [Int]{}
         loop (index, param) in p.functions[function_row].params {
             if param.convention == .Write {
                 arguments.push(values[index])
                 skip
             }
             value: adapt(^m, p, ^a, values[index], param_rows[index], span)
-            arguments.push(if param.convention == .Move { own3(^m, p, ^a, value) } else { value })
+            argument: if param.convention == .Move { own3(^m, p, ^a, value) } else { value }
+            // Making a later argument can stop. The caller's own value is
+            // never the adapter's to end.
+            if argument != values[index] { guards.push(ir_guard_pending(^m, p, ^a, argument, span)) }
+            arguments.push(argument)
         }
         dst: if callee_row >= 0 { fresh_temp(m, ^a, callee_row) } else { -1 }
         operands: args2(^a.f, arguments)
         emit2(^a.f, Op2.Call, dst, target, operands, arguments.len(), a.line)
+        // The function took its move arguments, even if it stopped.
+        loop (index, param) in p.functions[function_row].params {
+            if param.convention == .Move && arguments[index] >= 0 { a.fresh[arguments[index]] = false }
+        }
         stop_check(^m, ^a)
+        unguard_operands(^a, guards)
+        loop argument in arguments { release3(m, ^a, argument) }
         ^result: -1
         if result_row >= 0 {
             result_ty: row_ty2(m, p, result_row)
@@ -13695,7 +13726,7 @@ stop3: fn(m: ^Module, p: Program, b: ^Builder, ordinal: Int, message: Int, left:
 // Report text uses the heap, not the program's allocator. Keep one String
 // owner from the empty sink through promotion and the in-place finish poll.
 stop_builder: fn(m: ^Module, b: ^Builder) -> Int {
-    ir_owned_text_sink(^m, ^b, TEXT_SINK_HEAP_TAG)
+    owned_text_sink(^m, ^b, TEXT_SINK_HEAP_TAG)
 }
 
 // Both pushes borrow their inputs and both can stop. End this rendering
@@ -13708,8 +13739,10 @@ stop_push: fn(m: ^Module, p: Program, b: ^Builder, builder: Int, prefix: String,
     release3(m, ^b, text)
 }
 
+// Finishes a sink in place: its cell becomes the text's, owned by the caller.
 stop_finish: fn(m: ^Module, b: ^Builder, builder: Int) -> Int {
     _: runtime_into(^m, ^b, "jet_rt_string_builder_finish_into", [Int]{builder}, builder)
+    b.fresh[builder] = true
     ^at: b.statement_guards.len() - 1
     loop at >= 0 {
         if b.statement_guards[at].slot == builder {

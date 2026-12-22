@@ -439,8 +439,12 @@ priv HashMapTable: struct<K, V> {
             }
             w: self.slots.trailer_get(hit)
             pos: Int{w & U64{4294967295}} - 1
-            if mem.__key_equal<K>(self.slots.with_at(pos)[0].key, key) {
-                return mem.HashProbe{bucket: hit, entry: pos, insert_bucket: hit}
+            if self.slots.view_at(pos) == .Val(view) {
+                loop held in view {
+                    if mem.__key_equal<K>(held.key, key) {
+                        return mem.HashProbe{bucket: hit, entry: pos, insert_bucket: hit}
+                    }
+                }
             }
             idx = (hit + 1) & mask
         }
@@ -619,8 +623,10 @@ priv HashMapTable: struct<K, V> {
     get: fn(self, key: K) -> V? {
         h: mem.table_hash<K>(key)
         found: self.probe(key, h)
-        if found.entry < 0 { return None }
-        Val(self.slots.with_at(found.entry)[0].value.copy())
+        if self.slots.view_at(found.entry) == .Val(view) {
+            loop held in view { return Val(held.value.copy()) }
+        }
+        None
     }
 
     clear: fn(^self) {

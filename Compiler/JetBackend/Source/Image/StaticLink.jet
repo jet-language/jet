@@ -3295,7 +3295,8 @@ X64DebugApart: struct {
     // build-id note, the moved sections, a SHT_NOBITS header per loaded
     // section and the section headers.
     debug_file: [U8],
-    // The 20-byte id both notes hold.
+    // The 20-byte id both notes hold; empty, as `debug_file` is, for an image
+    // with no debug sections.
     build_id: [U8],
 }
 
@@ -3320,9 +3321,10 @@ link_debug_moves: fn(name: String) -> Bool {
 // moved section becomes absolute). Both files get a `.note.gnu.build-id`
 // (unloaded in the image) holding the first 20 bytes of the side file's
 // SHA-256 taken with the id zero, which finds the side file in a build-id
-// store. Refused for an image with no section headers, nothing to move, a
-// part of it outside its segments, a first segment that doesn't start the
-// file, or a `.gnu_debuglink` or build id already.
+// store. An image with nothing to move (linked without debug info) comes back
+// as it is, with an empty side file and no id. Refused for an image with no
+// section headers, a part of it outside its segments, a first segment that
+// doesn't start the file, or a `.gnu_debuglink` or build id already.
 x64_executable_debug_apart: fn(image: [U8], debug_link: String, threads: threads_mod.CompilerThreads) -> X64DebugApart Err! {
     plan: common.x64_image_segments(image)
     if plan.failure != "" { return Err(plan.failure.copy()) }
@@ -3356,7 +3358,7 @@ x64_executable_debug_apart: fn(image: [U8], debug_link: String, threads: threads
             }
         }
     }
-    if moving == 0 { return Err("the image has no debug sections to move") }
+    if moving == 0 { return Ok(X64DebugApart{bytes: image.copy(), debug_file: [U8]{}, build_id: [U8]{}}) }
     // Each segment's new file offset, placed in file order.
     ^placed: [Int]{}
     loop _ in plan.segments { placed.push(-1) }
@@ -3651,6 +3653,12 @@ link_apart_symbols: fn(out: ^[U8], at: Int, size: Int, entry: Int, index_of: [In
     ^headless: image[0..<image.len()]
     common.link_put64(^headless, 40, 0)
     assert(x64_executable_debug_apart(headless, "jet.debug", threads_mod.compiler_threads_single()) == .Err(_), "an image without section headers is refused")
+    // With its one debug section marked loaded, nothing is left to move.
+    ^stripped: image[0..<image.len()]
+    common.link_put64(^stripped, common.u64(image, 40) + 64 + 8, 2)
+    whole: x64_executable_debug_apart(stripped, "jet.debug", threads_mod.compiler_threads_single()) !! panic("an image without debug sections is kept: {err:Debug}")
+    assert_eq(whole.bytes, stripped)
+    assert(whole.debug_file.is_empty() && whole.build_id.is_empty(), "nothing moved, so no side file and no id")
 }
 
 // ---------------------------------------------------------------------------

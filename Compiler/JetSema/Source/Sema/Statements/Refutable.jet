@@ -2538,6 +2538,67 @@ stmt_names_word: fn(text: String, word: String) -> Bool {
     false
 }
 
+// The bodies whose texts name each of some names as a whole identifier
+// (sema_stmt_names_word). name_readers_add gives every name first; then
+// name_readers_read reads each body's text once for all of them.
+NameReaders: struct {
+    names: names_mod.NameTable,
+    // By name id, the bodies that write the name, in the order they were read.
+    rows: [[Int]],
+    // The byte lengths of the names that are not one run of identifier bytes
+    // (`café`), which a read compares at each place one can start.
+    other_lengths: [Int],
+}
+
+name_readers_new: fn() -> NameReaders {
+    NameReaders{names: names_mod.name_table_sized(64), rows: [[Int]]{[Int]{}}, other_lengths: [Int]{}}
+}
+
+// The id of `name` in `readers`, added when it is new.
+name_readers_add: fn(readers: ^NameReaders, name: String) -> Int {
+    id: names_mod.name_index(names_mod.name_intern(^readers.names, name))
+    if id == readers.rows.len() { readers.rows.push([Int]{}) }
+    bytes: name.bytes()
+    plain: bytes.len() > 0 && identifier_run_end(bytes, 0) == bytes.len()
+    if !plain && !readers.other_lengths.contains(bytes.len()) { readers.other_lengths.push(bytes.len()) }
+    id
+}
+
+// Records `body` under each name of `readers` that its text `text` names as a
+// whole identifier. A whole identifier starts where no identifier byte comes
+// before it and ends where none follows, so a name made of identifier bytes
+// is a whole run of them.
+name_readers_read: fn(readers: ^NameReaders, text: String, body: Int) {
+    bytes: text.bytes()
+    ^at: 0
+    loop at < bytes.len() {
+        end: identifier_run_end(bytes, at)
+        if end > at { name_readers_note(^readers, bytes, at, end, body) }
+        loop slot in 0..<readers.other_lengths.len() {
+            stop: at + readers.other_lengths[slot]
+            if stop > bytes.len() || (stop < bytes.len() && stmt_identifier_byte(bytes[stop])) { skip }
+            name_readers_note(^readers, bytes, at, stop, body)
+        }
+        at = end + 1
+    }
+}
+
+// Records `body` under the name `bytes[start..<end]`, once.
+name_readers_note: fn(readers: ^NameReaders, bytes: [U8], start: Int, end: Int, body: Int) {
+    name: names_mod.name_find_bytes(readers.names, bytes, start, end) ?? return
+    id: names_mod.name_index(name)
+    count: readers.rows[id].len()
+    if count > 0 && readers.rows[id][count - 1] == body { return }
+    readers.rows[id].push(body)
+}
+
+// Where the run of identifier bytes that starts at `start` ends.
+identifier_run_end: fn(bytes: [U8], start: Int) -> Int {
+    ^end: start
+    loop end < bytes.len() && stmt_identifier_byte(bytes[end]) { end += 1 }
+    end
+}
+
 // E0513: a `loop ^i: start, cond { … }` whose condition reads the mutable
 // header binding while neither the body nor the step writes it, and whose
 // body can return to the condition, re-tests unchanged state.

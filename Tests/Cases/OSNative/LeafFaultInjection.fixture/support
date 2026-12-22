@@ -1,7 +1,7 @@
 
 // Single-threaded schedule. Observe the stop request rather than terminating
 // the sweep on the first required row; outside this probe every stop fails.
-^perf_system: I64{0}
+perf_system: fn() -> I64 { I64{0} }
 ^floor_stops: I64{0}
 perf_syscall_row: fn(t: I64, num: I64) -> I64 { I64{0} }
 perf_syscall_now: fn() -> I64 { I64{0} }
@@ -19,16 +19,30 @@ jet_rt_coded_stop: fn(a: I64, b: I64) {
 }
 jet_rt_unreachable: fn(a: I64, b: I64) { panic("leaf test failed") }
 unexpected_kernel_entry: fn() -> I64 { panic("injection escaped") }
-sync_add: fn(p: I64, n: I64) -> I64 {
-    a: sync_load(p)
-    sync_store(p, a + n)
-    a
+// A schedule that lands while the call being checked has read the old one.
+^rearm_with: I64{0}
+sync_cas: fn(p: I64, expected: I64, desired: I64) -> I64 {
+    id: rearm_with
+    if (id != I64{0}) {
+        #Raw("one pending rearm owned by the single-threaded probe") { rearm_with = I64{0} }
+        jet_rt_leaf_fault_arm(id, I64{28}, I64{1}, I64{0})
+    }
+    held: sync_load(p)
+    if (held == expected) { sync_store(p, desired) }
+    held
 }
 verify_dispatch: fn(id: I64, errno: I64) {
     assert(jet_rt_leaf_fault_fact(I64{0}) == I64{1} && jet_rt_leaf_fault_fact(I64{1}) == I64{1})
-    expected: if errno == I64{OS_ERRNO_ENOSYS} && leaf_is_floor_row(id) { I64{1} } else { I64{0} }
+    expected: if errno == I64{OS_ERRNO_ENOSYS} && floor_expected(id) { I64{1} } else { I64{0} }
     assert(floor_stops == expected)
     #Raw("one stop counter owned by the single-threaded probe") { floor_stops = I64{0} }
+}
+
+// A runtime-only leaf never stops, not even for a required row's ENOSYS: it
+// also serves allocation and free, whose routes no stop may enter.
+verify_refused: fn() {
+    assert(jet_rt_leaf_fault_fact(I64{0}) == I64{1} && jet_rt_leaf_fault_fact(I64{1}) == I64{1})
+    assert(floor_stops == I64{0})
 }
 
 verify_landlock: fn() {
@@ -67,8 +81,14 @@ verify_landlock: fn() {
 
 // No concurrent users in this executable. Use the actual checked-mode
 // transitions, including the distinction between rejection and retirement.
-sync_thread_lock: fn(p: I64) { assert(sync_load(p) == I64{0}) sync_store(p, I64{1}) }
-sync_thread_unlock: fn(p: I64) { assert(sync_load(p) == I64{1}) sync_store(p, I64{0}) }
+sync_thread_lock: fn(p: I64) {
+    assert(sync_load(p) == I64{0})
+    sync_store(p, I64{1})
+}
+sync_thread_unlock: fn(p: I64) {
+    assert(sync_load(p) == I64{1})
+    sync_store(p, I64{0})
+}
 startup_claim: fn(p: I64) {}
 // The live ledger page stands in for this thread's TCB: the child mark's
 // word there is the state of descriptor 117, which no probe opens.
@@ -200,7 +220,89 @@ verify_ledger: fn() {
     #Raw("no other thread or leaf can observe teardown") { leaf_ledger_live = z }
 }
 
+// Pages the runtime maps for itself never enter the ledger, so its own calls
+// on them stop nothing. A call made for the program does stop: on pages the
+// ledger never saw, and past the end of a mapping the ledger owns.
+verify_page_owner: fn() {
+    leaf_ledger_enable_checked()
+    #Raw("one stop counter owned by the single-threaded probe") { floor_stops = I64{0} }
+    z: I64{0}
+    length: I64{4096}
+    mlock_id: I64{OS_LEAF_INJECT_MLOCK}
+    msync_id: I64{OS_LEAF_INJECT_MSYNC}
+    base: os_map_untracked_i64(z, length, I64{3}, I64{34}, I64{-1}, z)
+    assert(base > z)
+    pages: HostSysPages{address: base, size: length}
+    assert(host_sys_mprotect(pages, I64{3}, HOST_SYS_RUNTIME) == z)
+    assert(host_sys_madvise(pages, I64{16}, HOST_SYS_RUNTIME) == z)
+    assert(host_sys_msync(pages, I64{4}) == z)
+    // RLIMIT_MEMLOCK may refuse a lock; only the stops are under test.
+    ^_: host_sys_mlock(pages)
+    assert(floor_stops == z)
+    ^_: host_sys_mprotect(pages, I64{3}, HOST_SYS_PROGRAM)
+    ^_: host_sys_madvise(pages, I64{16}, HOST_SYS_PROGRAM)
+    assert(floor_stops == I64{2})
+    leaf_ledger_enter(msync_id, base, length, I64{4}, z, z)
+    leaf_ledger_enter(mlock_id, base, length, z, z, z)
+    assert(floor_stops == I64{4})
+    jet_rt_leaf_ledger_record_map(base, length, I64{1})
+    ^_: host_sys_madvise(pages, I64{16}, HOST_SYS_PROGRAM)
+    leaf_ledger_enter(msync_id, base, length, I64{4}, z, z)
+    leaf_ledger_enter(mlock_id, base, length, z, z, z)
+    assert(floor_stops == I64{4})
+    leaf_ledger_enter(msync_id, base, length + I64{1}, I64{4}, z, z)
+    leaf_ledger_enter(mlock_id, base, length + I64{1}, z, z, z)
+    assert(floor_stops == I64{6})
+    jet_rt_leaf_ledger_check_unmap(base, length)
+    assert(os_unmap_untracked_i64(base, length) == z && floor_stops == I64{6})
+    leaf_ledger_free_table(leaf_ledger_live)
+    #Raw("no other thread or leaf can observe teardown") { leaf_ledger_live = z }
+}
+
+// The contract table says which rows are required; the runtime's classifier
+// is what is under test. Exactly the required rows stop on ENOSYS.
+verify_floor_rows: fn() {
+    last: I64{OS_LEAF_INJECT_LANDLOCK_RESTRICT_SELF}
+    assert(floor_rows() == last)
+    ^id: I64{1}
+    ^required: I64{0}
+    loop id <= last {
+        if floor_expected(id) { required += I64{1} }
+        assert(leaf_is_floor_row(id) == floor_expected(id))
+        assert(leaf_check_floor(id, I64{0} - I64{OS_ERRNO_ENOSYS}) == I64{0} - I64{OS_ERRNO_ENOSYS})
+        assert(floor_stops == required)
+        id += I64{1}
+    }
+    assert(required > I64{0} && required < last)
+    #Raw("one stop counter owned by the single-threaded probe") { floor_stops = I64{0} }
+}
+
+verify_rearm_during: fn(id: I64) {
+    jet_rt_leaf_fault_arm(I64{OS_LEAF_INJECT_READ}, I64{5}, I64{1}, I64{0})
+    #Raw("one pending rearm owned by the single-threaded probe") { rearm_with = id }
+}
+
+// A call races a rearm: it takes the whole old schedule or the whole new
+// one, and never leaves its count or its fault in the schedule it missed.
+verify_rearm: fn() {
+    read: I64{OS_LEAF_INJECT_READ}
+    write: I64{OS_LEAF_INJECT_WRITE}
+    verify_rearm_during(write)
+    assert(leaf_check_before(read) == I64{0} && rearm_with == I64{0})
+    assert(jet_rt_leaf_fault_fact(I64{0}) == I64{0} && jet_rt_leaf_fault_fact(I64{1}) == I64{0})
+    assert(leaf_check_before(write) == I64{-28})
+    assert(jet_rt_leaf_fault_fact(I64{0}) == I64{1} && jet_rt_leaf_fault_fact(I64{1}) == I64{1})
+    verify_rearm_during(read)
+    assert(leaf_check_before(read) == I64{-28} && rearm_with == I64{0})
+    assert(jet_rt_leaf_fault_fact(I64{0}) == I64{1} && jet_rt_leaf_fault_fact(I64{1}) == I64{1})
+    assert(leaf_check_before(read) == I64{0} && jet_rt_leaf_fault_fact(I64{0}) == I64{2})
+    jet_rt_leaf_fault_clear()
+    assert(leaf_check_before(read) == I64{0} && jet_rt_leaf_fault_fact(I64{0}) == I64{0} && jet_rt_leaf_fault_fact(I64{1}) == I64{0})
+}
+
 run: fn() {
+    verify_floor_rows()
+    verify_rearm()
     verify_landlock()
     leaf_fault_injection_tests()
     assert(floor_stops == I64{0})
@@ -211,5 +313,6 @@ run: fn() {
     }
     jet_rt_leaf_fault_clear()
     verify_ledger()
-    print("147 counted leaves and all scheduler rows matched")
+    verify_page_owner()
+    print("166 leaf wrappers and all scheduler rows matched")
 }

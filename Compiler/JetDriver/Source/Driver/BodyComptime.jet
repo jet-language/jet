@@ -70,6 +70,35 @@ comptime_body_failure: fn(
     result
 }
 
+// Why a pass that landed no staged value is a compiler fault, or None when a
+// reported error already explains the missing values: keep-going drops an item
+// that waits on a failed module with no report of its own. The fault names the
+// first site still waiting (`name` in `source_file`) and each incomplete module.
+comptime_body_stall: fn(diagnostics: [foundation.Diagnostic], modules: [shared3.GraphModuleResult], table: names_mod.ModuleTable, name: String, source_file: String) -> String? {
+    if shared4.has_errors2(diagnostics) { return None }
+    stalled: "body comptime rechecking made no staged-value progress; `{name}` in {source_file} is still waiting"
+    loop checked in modules {
+        if !checked.complete { return Val(shared4.totality_problem2(stalled, "sema.body", modules, table)) }
+    }
+    Val(stalled)
+}
+
+#Test("a body comptime stall is a compiler fault only when no error explains it") {
+    table: names_mod.module_table()
+    ^modules: [shared3.GraphModuleResult]{shared3.graph_module_result_empty()}
+    no_errors: [foundation.Diagnostic]{}
+    errors: [foundation.Diagnostic]{shared4.diagnostic_without_span("E0119", "There's no type called `Missing`", "the name is declared nowhere", "declare the type")}
+    assert_eq(comptime_body_stall(no_errors, modules, table, "width", "/p/main.jet"), Val("body comptime rechecking made no staged-value progress; `width` in /p/main.jet is still waiting"))
+    assert_eq(comptime_body_stall(errors, modules, table, "width", "/p/main.jet"), None)
+    modules[0].source_file = "/p/main.jet"
+    modules[0].complete = false
+    modules[0].incomplete_reasons = [String]{"`helper`: body checking is incomplete"}
+    assert_eq(comptime_body_stall(errors, modules, table, "width", "/p/main.jet"), None)
+    named: comptime_body_stall(no_errors, modules, table, "width", "/p/main.jet") ?? ""
+    assert(named.starts_with("body comptime rechecking made no staged-value progress; `width` in /p/main.jet is still waiting: "))
+    assert(named.contains("`helper` in /p/main.jet"))
+}
+
 // Moves the text of `addition` onto `target`.
 comptime_trace_append: fn(target: ^shared4.CompileTrace, addition: ^shared4.CompileTrace) {
     target.stdout.extend(foundation.compiler_take_rows<String>(^addition.stdout))
@@ -389,13 +418,14 @@ comptime_body_pass: fn(
         values.extend(ahead.values.move())
         landed: param_defaults.run_default_aliases_land(default_aliases, ^values)
         if landed == 0 && ahead_count == 0 {
+            stall: comptime_body_stall(diagnostics, current_graph.modules, registration.module_table, pending[0].name, pending[0].source_file)
             return comptime_body_returning(
                 comptime_body_failure(
                     current_graph,
                     ^^values,
                     ^^functions,
                     ^^trace,
-                    Val("body comptime rechecking made no staged-value progress"),
+                    stall,
                 ),
                 registration,
             )
@@ -453,7 +483,7 @@ comptime_body_pass: fn(
         }
         reuse_staging: shared4.comptime_reuse_layouts(^carried_staging, current_graph.modules.len(), body_types, body_impls, values.len())
         lent_declared: if reuse_staging { [shared3.GraphModuleResult]{} } else { replace(^current_graph.modules, [shared3.GraphModuleResult]{}) }
-        returned: shared4.run_comptime_carried(registration, lent_declared, None, ^^run_sources, foundation.compiler_take_rows<shared3.ComptimeItemValue>(^values), ^functions, request, ^run_diagnostics, ^memory_plan, ^carried_staging, ^core_cache)!
+        returned: shared4.run_comptime_carried(registration, lent_declared, None, ^^run_sources, foundation.compiler_take_rows<shared3.ComptimeItemValue>(^values), ^functions, request, ^run_diagnostics, ^memory_plan, ^carried_staging, ^core_cache, prior_failed: shared4.has_errors2(diagnostics))!
         ^evaluated: returned.run.move()
         if !reuse_staging { current_graph.modules = replace(^evaluated.declared, [shared3.GraphModuleResult]{}) }
         carried_staging = replace(^evaluated.carried_staging, [shared4.ComptimeStaging]{})
@@ -477,17 +507,16 @@ comptime_body_pass: fn(
         values = run.values.move()
         comptime_precheck.graph_trail_undo(^registration, ^run.trail)
         // Keep-going can finish a batch with every pending item refused.
-        // Its diagnostics explain the missing values; a silent stall is an ICE.
-        if shared4.has_errors2(run_diagnostics) {
-            return comptime_body_returning(comptime_body_result(current_graph, ^^values, ^^functions, ^^trace, false, false), registration)
-        }
+        // An error of the batch or of an earlier stage explains the missing
+        // values; a stall no error explains is an ICE.
+        stall: comptime_body_stall(diagnostics, current_graph.modules, registration.module_table, pending[0].name, pending[0].source_file)
         return comptime_body_returning(
             comptime_body_failure(
                 current_graph,
                 ^^values,
                 ^^functions,
                 ^^trace,
-                Val("body comptime rechecking made no staged-value progress"),
+                stall,
             ),
             registration,
         )
@@ -1207,7 +1236,7 @@ validate_dsl: fn(
         registration,
         lent_declared,
         None,
-        sources,
+        ^^sources,
         held_values,
         held_functions,
         request,
