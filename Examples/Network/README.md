@@ -12,6 +12,7 @@ Run a lesson from the repository root, for example `jet run Examples/Network/<Le
 - [DTLSEcho](DTLSEcho.jet) — core.net.dtls client/server echo over loopback UDP with DTLS 1.2 cookie exchange, custom CA verification, ALPN negotiation, and close_notify.
 - [IPPublicDestination](IPPublicDestination.jet) — Reachable versus safe to fetch.
 - [IPSpecialProfile](IPSpecialProfile.jet) — IANA IPv4 Special-Purpose Address Space, updated 2025-10-09.
+- [MailMessage](MailMessage.jet) — A support inbox reads a message from a stranger: the sender, the subject and the text, then the attachment, streamed and stored under a name that can't leave its folder, and a hostile message refused with its reason.
 - [NetworkProjection](NetworkProjection.jet) — Loopback TCP/UDP, readiness, typed addresses, and DNS records.
 - [ReadInto](ReadInto.jet) — `read_into` appends each read to one buffer the caller keeps, on TCP, Unix and TLS streams and file readers.
 - [RequestContinuity](RequestContinuity.jet) — Requests side by side keep their own principal and transaction outcome: a rollback writes nothing, a hung-up client's payment still reports committed, an expired deadline stops dispatch, and the pool outlives the app.

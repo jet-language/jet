@@ -1361,6 +1361,7 @@ program_scan_bodies_apply: fn(p: ^shared3.Program, scan: ^^BodyScanPart) {
         if concrete { shared3.trait_boxed_put_short(p, ^boxed, ^seen, c.concrete.copy(), c.short) }
     }
     p.trait_boxed = boxed
+    p.trait_implementers = shared3.trait_implementers_table(p)
     p.print_style = scan.print.move()
     ^keys: scan.installs.move()
     keys.sort()
@@ -1768,9 +1769,10 @@ pkg_foreign_cells: fn(m: shared3.Module, owned_keys: [String:Bool], callers: [[I
     loop _ in 0..<data_count { bad_data.push(false) }
     ^any_bad: false
     loop cell in names_mod.name_column_sorted(m.constant_rows_keys, m.constant_rows) {
+        cell_key: m.constant_rows_keys.texts[cell.id]
         if cell.local < 0 || cell.local >= data_count { skip }
-        if !shared3.core_cell_key(cell.key) || m.core_cells.get(cell.local) != None { skip }
-        if !pkg_cell_owned(cell.key, owned_keys) {
+        if !shared3.core_cell_key(cell_key) || m.core_cells.get(cell.local) != None { skip }
+        if !pkg_cell_owned(cell_key, owned_keys) {
             bad_data[cell.local] = true
             any_bad = true
         }
@@ -1878,11 +1880,12 @@ package_unit: fn(program: ^^shared3.Program, package_modules: [U32:Bool], owned_
     }
     ^data: [runtime_object.X64DataExport]{}
     loop cell in names_mod.name_column_sorted(m.constant_rows_keys, m.constant_rows) {
-        if cell.local < 0 || !shared3.core_cell_key(cell.key) || m.core_cells.get(cell.local) != None { skip }
-        if !pkg_cell_owned(cell.key, owned_cell_keys) { skip }
-        symbol: shared3.core_cell_symbol(cell.key)
+        cell_key: m.constant_rows_keys.texts[cell.id]
+        if cell.local < 0 || !shared3.core_cell_key(cell_key) || m.core_cells.get(cell.local) != None { skip }
+        if !pkg_cell_owned(cell_key, owned_cell_keys) { skip }
+        symbol: shared3.core_cell_symbol(cell_key)
         data.push(runtime_object.X64DataExport{data: cell.local, symbol: "{symbol}"})
-        rows.push(shared3.CoreExport{symbol: symbol, key: "{cell.key}", signature: shared3.CORE_DATA})
+        rows.push(shared3.CoreExport{symbol: symbol, key: "{cell_key}", signature: shared3.CORE_DATA})
     }
     rows.sort_by(fn(left: shared3.CoreExport, right: shared3.CoreExport) { left.symbol <=> right.symbol })
     ^clashed: false
@@ -2238,11 +2241,12 @@ package_batch_build_unit: fn(
     }
     ^data: [runtime_object.X64DataExport]{}
     loop cell in names_mod.name_column_sorted(m.constant_rows_keys, m.constant_rows) {
-        if cell.local < 0 || !shared3.core_cell_key(cell.key) || m.core_cells.get(cell.local) != None { skip }
-        if !pkg_cell_owned(cell.key, owned_cell_keys) { skip }
-        symbol: shared3.core_cell_symbol(cell.key)
+        cell_key: m.constant_rows_keys.texts[cell.id]
+        if cell.local < 0 || !shared3.core_cell_key(cell_key) || m.core_cells.get(cell.local) != None { skip }
+        if !pkg_cell_owned(cell_key, owned_cell_keys) { skip }
+        symbol: shared3.core_cell_symbol(cell_key)
         data.push(runtime_object.X64DataExport{data: cell.local, symbol: "{symbol}"})
-        rows.push(shared3.CoreExport{symbol: symbol, key: "{cell.key}", signature: shared3.CORE_DATA})
+        rows.push(shared3.CoreExport{symbol: symbol, key: "{cell_key}", signature: shared3.CORE_DATA})
     }
     rows.sort_by(fn(left: shared3.CoreExport, right: shared3.CoreExport) { left.symbol <=> right.symbol })
     ^clashed: false
@@ -2466,6 +2470,9 @@ held_root: fn(program: ^^shared3.Program, root: ^^foundation.FnBody, text: Strin
             p.functions.push(^^function)
         }
     }
+    // An in-place replacement keeps p.functions.len() unchanged, so mark the
+    // cached implementer table stale instead of rescanning the whole program.
+    p.trait_implementers.ready = false
     // A build that binds the image's functions (ir_held_symbols) builds the
     // root and the few functions it reaches that the image doesn't hold: on
     // this thread, not on the threads the program's size admits
@@ -4262,6 +4269,8 @@ Binding: struct {
     cleanup: Int{-1},
     held_capture: Bool{false},
     moved: Bool{false},
+    // As Pending.whole_of: `Val(name)` is that Option slot's own value.
+    whole_of: Int{-1},
 }
 
 // A write argument passed through a frame cell: after the call the variable
@@ -4837,6 +4846,9 @@ Program: struct {
     // implementation for the generic owner (`impl Box.Shape`) serves each one
     // a trait value may hold.
     trait_boxed: TraitBoxed{TraitBoxed{}},
+    // The concrete implementers of each trait short name, worked out once
+    // when declarations and bound functions are final (trait_implementers_table).
+    trait_implementers: TraitImplementers{TraitImplementers{}},
     // Where a `#Context(print: …)` block sets a print style (BuildTraits.jet
     // IRPrintStyle), None when none does: Print then renders as Show, with
     // no style lookup (BuildTypes.jet ir_print_style_find).
@@ -6202,6 +6214,9 @@ Pending: struct {
     boxed: Bool{false},
     loaded: Bool{false},
     window: Bool{false},
+    // The Option slot whose whole payload the name binds (a `.Val(x)`
+    // presence pattern, ir_carrier_shape_test), -1 for any other binding.
+    whole_of: Int{-1},
 }
 
 // Opens the If of a condition and binds its pending payloads in it.
@@ -6253,7 +6268,7 @@ bind_pending: fn(m: ^Module, p: Program, b: ^Builder) {
         close_note(^m, p, ^b, row.slot, row.subject, PartStep{selector: row.selector, offset: row.offset})
         carrier: if row.boxed { -1 } else { row.subject }
         carrier_offset: if !row.boxed && !row.loaded && !option_inline(m, subject_row) { row.offset } else { -1 }
-        b.bindings.push(Binding{name: row.name.copy(), slot: row.slot, write: row.window, carrier: carrier, carrier_offset: carrier_offset})
+        b.bindings.push(Binding{name: row.name.copy(), slot: row.slot, write: row.window, carrier: carrier, carrier_offset: carrier_offset, whole_of: row.whole_of})
     }
     if b.pending.len() == 0 {
         pending.clear()

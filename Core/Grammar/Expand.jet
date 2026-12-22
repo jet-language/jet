@@ -21,13 +21,18 @@ use {
         GrammarPlan,
         GrammarShape,
     ]
-    core.grammar.runtime.[grammar_scanner]
+    core.grammar.runtime.[fold_code_point, fold_text, grammar_scanner, word_shaped]
 }
 
 priv GrammarGen: struct {
     start: String,
     types: [String],
     closing_of: [Int],
+    // The runs of bytes the matchers tell apart (`grammar_lex_runs`).
+    runs: [Int],
+    // Which token kinds have a matcher in code, and which decisions.
+    direct: [Bool],
+    decided: [Bool],
 }
 
 priv GrammarWalkMode: struct {
@@ -89,7 +94,11 @@ expand_grammar_items: fn(plan: GrammarPlan, name: String) -[]> ExpandItemsResult
             }
         }
     }
-    gen: GrammarGen{start: name.copy(), types: rule_types, closing_of: closing_of}
+    runs: grammar_lex_runs(plan)
+    direct: grammar_lex_direct(plan, runs)
+    ^decided: [Bool]{}
+    loop decision in 0..<plan.decisions.len() { decided.push(grammar_lex_decides(plan, direct, decision)) }
+    gen: GrammarGen{start: name.copy(), types: rule_types, closing_of: closing_of, runs: runs, direct: direct, decided: decided}
     parses: plan.tree.rules.len() > 0
     holes: grammar_has_holes(plan)
     ^out: [String]{}
@@ -118,6 +127,7 @@ expand_grammar_items: fn(plan: GrammarPlan, name: String) -[]> ExpandItemsResult
         out.push("}}")
     }
     if parses && plan.shapes.len() > 0 {
+        emit_lex_functions(gen, plan, ^out)
         loop shape in plan.shapes {
             emit_parse_functions(gen, plan, shape, ^out)
         }
@@ -275,7 +285,7 @@ priv emit_shape_methods: fn(gen: GrammarGen, plan: GrammarPlan, shape: GrammarSh
     // parse
     out.push("    parse: fn(text: String) -> {shape.name} GrammarError! {{")
     out.push("        ^__jet_cursor: cursor_of(text)")
-    out.push("        __jet_value: {pfn}(^__jet_cursor, {data}.scanner)")
+    out.push("        __jet_value: {pfn}(^__jet_cursor, {data}.scanner, text)")
     out.push("        if !parse_end(^__jet_cursor, {data}.scanner) {{ return Err(parse_error(__jet_cursor)) }}")
     out.push("        return Ok(__jet_value.move() ?? return Err(parse_error(__jet_cursor)))")
     out.push("    }}")
@@ -296,7 +306,7 @@ priv emit_shape_methods: fn(gen: GrammarGen, plan: GrammarPlan, shape: GrammarSh
     out.push("    parse_into: fn<__JetSink: GrammarSink>(text: String, sink: ^__JetSink) -> Int GrammarError! {{")
     out.push("        ^__jet_cursor: cursor_of(text)")
     out.push("        if !{into_fn}(^__jet_cursor, {data}.scanner, ^sink) {{ return Err(parse_error(__jet_cursor)) }}")
-    out.push("        return into_result(__jet_cursor)!")
+    out.push("        return Ok(__jet_cursor.at)")
     out.push("    }}")
     if holes {
         check_fn: grammar_walk_fn(gen, plan, GrammarWalkMode{check: true, refuse_node: -1}, shape.rule)
@@ -304,7 +314,7 @@ priv emit_shape_methods: fn(gen: GrammarGen, plan: GrammarPlan, shape: GrammarSh
         // parse_parts
         out.push("    parse_parts: fn(parts: [String]) -> {shape.name} GrammarError! {{")
         out.push("        ^__jet_cursor: cursor_of_parts(parts)")
-        out.push("        __jet_value: {pfn}(^__jet_cursor, {data}.scanner)")
+        out.push("        __jet_value: {pfn}(^__jet_cursor, {data}.scanner, parts.join(\"\"))")
         out.push("        if !parse_end(^__jet_cursor, {data}.scanner) {{ return Err(parse_error(__jet_cursor)) }}")
         out.push("        return Ok(__jet_value.move() ?? return Err(parse_error(__jet_cursor)))")
         out.push("    }}")
@@ -319,6 +329,495 @@ priv emit_shape_methods: fn(gen: GrammarGen, plan: GrammarPlan, shape: GrammarSh
         out.push("        return DSLParseResult<[String], {slot_ty}>{{shape: __jet_shape.move(), holes: __jet_slots.move(), tokens: __jet_tokens.move(), errors: __jet_errors.move()}}")
         out.push("    }}")
     }
+}
+
+// ---------------------------------------------------------------------------
+// Direct lexing: the plan's token automata and one-token decisions as code.
+//
+// A generated finder only holds the token it finds as the cursor's `ahead`;
+// the runtime then takes it, sends it to a sink or, when nothing was held,
+// scans by table and records the error. A generated decider likewise leaves
+// its `branch`, or -1 for `parse_decide` to decide. So the code may decline
+// any case: a decision that reads further, too many kinds, or a class that
+// tells characters past ASCII apart.
+
+// The most kinds a decision is decided in code for, and the most states a
+// token's automaton is written out for; past either, the tables serve.
+priv LEX_KINDS: 16
+priv LEX_STATES: 32
+
+// The most token kinds a grammar may have to be read in code. Past it the
+// code only costs: SQL, with some 190, reads as fast by the tables, which find
+// a keyword by its hash, and as code its program was twice the size.
+priv LEX_TOKENS: 64
+
+// The byte a run of all bytes past ASCII starts at.
+priv LEX_WIDE: 128
+
+priv grammar_lex_name: fn(gen: GrammarGen, part: String, n: Int) -> String {
+    "__jet_grammar_{gen.start}_{part}_{n}"
+}
+
+// The first byte of each run of bytes that no token of `plan` tells apart,
+// `LEX_WIDE` the last. A row has one entry per run.
+priv grammar_lex_runs: fn(plan: GrammarPlan) -> [Int] {
+    ascii: plan.lexer.ascii
+    ^cut: [Bool]{}
+    loop b in 0..LEX_WIDE { cut.push(b == 0 || b == LEX_WIDE || (b < ascii.len() && ascii[b] != ascii[b - 1])) }
+    loop kind in 1..<plan.tokens.len() {
+        if !grammar_lex_literal(plan, kind) { skip }
+        first: Int{plan.tokens[kind].text.bytes()[0]}
+        loop b in [Int]{first, fold_code_point(first), fold_code_point(first) - 32} {
+            if b >= 0 && b < LEX_WIDE {
+                cut[b] = true
+                cut[b + 1] = true
+            }
+        }
+    }
+    ^runs: [Int]{}
+    loop (b, starts) in cut {
+        if starts { runs.push(b) }
+    }
+    runs
+}
+
+// Where state `state` goes from each run; -2 for the last when the
+// characters past ASCII do not all go one way.
+priv grammar_lex_row: fn(plan: GrammarPlan, runs: [Int], state: Int) -> [Int] {
+    ^row: [Int]{}
+    base: state * plan.lexer.columns
+    loop b in runs {
+        if b < LEX_WIDE { row.push(plan.lexer.next[base + plan.lexer.ascii[b]]) }
+    }
+    bounds: plan.lexer.bounds
+    ^wide: -3
+    loop i in 0..<bounds.len() {
+        if i + 1 < bounds.len() && bounds[i + 1] <= LEX_WIDE { skip }
+        spread: if plan.lexer.masked { 8 } else { 1 }
+        loop bits in 0..<spread {
+            to: plan.lexer.next[base + i * spread + bits]
+            if wide == -3 { wide = to } else if wide != to { wide = -2 }
+        }
+        if wide == -2 { break }
+    }
+    row.push(wide)
+    row
+}
+
+// The test that byte `name` is in one of the runs `row` maps to `target`.
+priv grammar_lex_test: fn(runs: [Int], name: String, row: [Int], target: Int) -> String {
+    ^tests: [String]{}
+    ^at: 0
+    loop at < runs.len() {
+        if row[at] != target {
+            at += 1
+            skip
+        }
+        from: runs[at]
+        loop at < runs.len() && row[at] == target { at += 1 }
+        last: at == runs.len()
+        to: if last { LEX_WIDE } else { runs[at] - 1 }
+        if {
+            from == 0 && last -> tests.push("true")
+            from == 0 -> tests.push("{name} <= {to}")
+            last -> tests.push("{name} >= {from}")
+            from == to -> tests.push("{name} == {from}")
+            else -> tests.push("({name} >= {from} && {name} <= {to})")
+        }
+    }
+    tests.join(" || ")
+}
+
+// The states reachable from `start`, each one's row pushed to `rows`, or
+// none when the automaton is not written out as code: it has too many
+// states, tells characters past ASCII apart or matches the empty text.
+priv grammar_lex_states: fn(plan: GrammarPlan, runs: [Int], start: Int, rows: ^[[Int]]) -> [Int] {
+    if plan.lexer.accept[start] > 0 { return [Int]{} }
+    ^states: [Int]{start}
+    ^at: 0
+    loop at < states.len() {
+        row: grammar_lex_row(plan, runs, states[at])
+        if row[runs.len() - 1] == -2 { return [Int]{} }
+        rows.push(row.copy())
+        loop to in row {
+            if to >= 0 && !states.contains(to) { states.push(to) }
+        }
+        if states.len() > LEX_STATES { return [Int]{} }
+        at += 1
+    }
+    states
+}
+
+priv grammar_lex_literal: fn(plan: GrammarPlan, kind: Int) -> Bool {
+    kind > 0 && plan.tokens[kind].rule < 0 && plan.tokens[kind].hole == "" && plan.tokens[kind].text != ""
+}
+
+// Which token kinds have a matcher in code: none past `LEX_TOKENS` kinds or
+// when what the grammar skips between tokens has none. Kind 0, the end of
+// the input, has one whenever any kind may.
+priv grammar_lex_direct: fn(plan: GrammarPlan, runs: [Int]) -> [Bool] {
+    ^direct: [Bool]{}
+    ^skips: plan.tokens.len() <= LEX_TOKENS
+    loop (kind, token) in plan.tokens {
+        ^have: kind == 0 || grammar_lex_literal(plan, kind)
+        if !have && kind > 0 && kind < plan.lexer.starts.len() && plan.lexer.starts[kind] >= 0 {
+            ^rows: [[Int]]{}
+            have = grammar_lex_states(plan, runs, plan.lexer.starts[kind], ^rows).len() > 0
+        }
+        if token.skip && !have { skips = false }
+        direct.push(have)
+    }
+    if skips { return direct }
+    ^none: [Bool]{}
+    loop _ in direct { none.push(false) }
+    none
+}
+
+// The test that the byte at `at` spells `byte`, in either case when `fold`.
+priv grammar_lex_spells: fn(name: String, byte: Int, fold: Bool) -> String {
+    lower: fold_code_point(byte)
+    if fold && lower >= 97 && lower <= 122 { return "({name} == {lower} || {name} == {lower - 32})" }
+    "{name} == {byte}"
+}
+
+// The matcher of `kind`: leaves the end of its longest match at `at`, or
+// -1, in the cursor's `matched`. A generated function that returned it would
+// box it: the compiler keeps the result carrier of expanded functions.
+priv emit_lex_match: fn(gen: GrammarGen, plan: GrammarPlan, kind: Int, out: ^[String]) {
+    out.push("priv {grammar_lex_name(gen, "match", kind)}: fn(__jet_cursor: ^GrammarCursor, __jet_at: Int, __jet_stop: Int) {{")
+    if grammar_lex_literal(plan, kind) {
+        token: plan.tokens[kind]
+        bytes: token.text.bytes()
+        ^tests: [String]{"__jet_at + {bytes.len()} <= __jet_stop"}
+        loop (i, b) in bytes {
+            spot: if i == 0 { "__jet_cursor.bytes[__jet_at]" } else { "__jet_cursor.bytes[__jet_at + {i}]" }
+            tests.push(grammar_lex_spells(spot, Int{b}, token.fold))
+        }
+        if word_shaped(token.text) {
+            tests.push("(__jet_at + {bytes.len()} == __jet_stop || !is_word_byte(Int{{__jet_cursor.bytes[__jet_at + {bytes.len()}]}}))")
+        }
+        out.push("    __jet_cursor.matched = if {tests.join(" && ")} {{ __jet_at + {bytes.len()} }} else {{ -1 }}")
+        out.push("}}")
+        return
+    }
+    start: plan.lexer.starts[kind]
+    ^rows: [[Int]]{}
+    states: grammar_lex_states(plan, gen.runs, start, ^rows)
+    // A state entered from one place is written there; the others are arms
+    // of a loop over the state.
+    ^joined: [Int]{}
+    loop state in states {
+        ^entries: if state == start { 1 } else { 0 }
+        loop (i, from) in states {
+            if from != state && rows[i].contains(state) { entries += 1 }
+        }
+        if entries > 1 { joined.push(state) }
+    }
+    out.push("    ^__jet_pos: __jet_at")
+    out.push("    __jet_cursor.matched = -1")
+    if joined.len() > 0 { out.push("    ^__jet_state: {start}") }
+    if !joined.contains(start) { emit_lex_state(gen, plan, joined, start, ^out) }
+    if joined.len() > 0 {
+        out.push("    loop {{")
+        out.push("        if __jet_state == {{")
+        loop state in joined {
+            out.push("            {state} -> {{")
+            emit_lex_state(gen, plan, joined, state, ^out)
+            out.push("            }}")
+        }
+        out.push("            else -> {{ return }}")
+        out.push("        }}")
+        out.push("    }}")
+    }
+    out.push("}}")
+}
+
+// The one state `row` leads to from `state`, by a character of one byte; -1
+// when there is none or more than one.
+priv grammar_lex_only: fn(row: [Int], state: Int) -> Int {
+    ^only: -1
+    loop to in row {
+        if to < 0 || to == only { skip }
+        if only >= 0 || to == state { return -1 }
+        only = to
+    }
+    if row[row.len() - 1] == only { return -1 }
+    only
+}
+
+// The code of one state: every path returns or, for a joined state, sets it.
+priv emit_lex_state: fn(gen: GrammarGen, plan: GrammarPlan, joined: [Int], state: Int, out: ^[String]) {
+    accept: plan.lexer.accept[state]
+    if accept == 2 {
+        out.push("    __jet_cursor.matched = __jet_pos")
+        out.push("    return")
+        return
+    }
+    // States with one way on and no match to note: their bytes are read
+    // together, once there are that many.
+    ^path: [Int]{}
+    ^tests: [String]{}
+    ^at: state
+    loop plan.lexer.accept[at] == 0 && (at == state || !joined.contains(at)) {
+        step: grammar_lex_row(plan, gen.runs, at)
+        only: grammar_lex_only(step, at)
+        if only < 0 { break }
+        tests.push("({grammar_lex_test(gen.runs, "__jet_byte_{at}", step, only)})")
+        path.push(at)
+        at = only
+    }
+    if path.len() > 1 {
+        out.push("    if __jet_pos + {path.len()} > __jet_stop {{ return }}")
+        loop (i, passed) in path { out.push("    __jet_byte_{passed}: __jet_cursor.bytes[__jet_pos + {i}]") }
+        out.push("    if !({tests.join(" && ")}) {{ return }}")
+        out.push("    __jet_pos += {path.len()}")
+        if joined.contains(at) { out.push("    __jet_state = {at}") } else { emit_lex_state(gen, plan, joined, at, ^out) }
+        return
+    }
+    row: grammar_lex_row(plan, gen.runs, state)
+    byte: "__jet_byte_{state}"
+    if row.contains(state) {
+        out.push("    loop __jet_pos < __jet_stop {{")
+        out.push("        {byte}: __jet_cursor.bytes[__jet_pos]")
+        out.push("        if !({grammar_lex_test(gen.runs, byte, row, state)}) {{ break }}")
+        out.push("        __jet_pos += 1")
+        out.push("    }}")
+    }
+    if accept > 0 { out.push("    __jet_cursor.matched = __jet_pos") }
+    ^targets: [Int]{}
+    loop to in row {
+        if to >= 0 && to != state && !targets.contains(to) { targets.push(to) }
+    }
+    if targets.len() == 0 {
+        out.push("    return")
+        return
+    }
+    out.push("    if __jet_pos >= __jet_stop {{ return }}")
+    out.push("    {byte}: __jet_cursor.bytes[__jet_pos]")
+    out.push("    if {{")
+    loop to in targets {
+        out.push("        {grammar_lex_test(gen.runs, byte, row, to)} -> {{")
+        if row[gen.runs.len() - 1] == to { out.push("            __jet_pos += code_point_width(Int{{{byte}}})") } else { out.push("            __jet_pos += 1") }
+        if joined.contains(to) { out.push("            __jet_state = {to}") } else { emit_lex_state(gen, plan, joined, to, ^out) }
+        out.push("        }}")
+    }
+    out.push("        else -> {{ return }}")
+    out.push("    }}")
+}
+
+// The bytes each of `kinds` may start with, as rows of the kinds' numbers in
+// `sets`: each run's entry indexes the kinds that can start with that byte.
+priv grammar_lex_starts: fn(plan: GrammarPlan, runs: [Int], kinds: [Int], sets: ^[[Int]]) -> [Int] {
+    ^rows: [[Int]]{}
+    loop kind in kinds {
+        ^row: [Int]{}
+        if grammar_lex_literal(plan, kind) {
+            token: plan.tokens[kind]
+            first: Int{token.text.bytes()[0]}
+            loop b in runs {
+                same: if token.fold { fold_code_point(b) == fold_code_point(first) } else { b == first }
+                row.push(if same || (b == LEX_WIDE && first >= 128) { 0 } else { -1 })
+            }
+        } else { row = grammar_lex_row(plan, runs, plan.lexer.starts[kind]) }
+        rows.push(row)
+    }
+    ^chosen: [Int]{}
+    loop b in 0..<runs.len() {
+        ^able: [Int]{}
+        loop (i, kind) in kinds {
+            if rows[i][b] >= 0 { able.push(kind) }
+        }
+        ^at: -1
+        loop (i, have) in sets {
+            if have == able { at = i }
+        }
+        if at < 0 {
+            at = sets.len()
+            sets.push(able)
+        }
+        chosen.push(at)
+    }
+    chosen
+}
+
+// `kinds` in the order ties fall: keywords, then literals, then token rules.
+priv grammar_lex_ranked: fn(plan: GrammarPlan, kinds: [Int]) -> [Int] {
+    ^ranked: [Int]{}
+    loop rank in 0..<3 {
+        loop kind in kinds {
+            literal: grammar_lex_literal(plan, kind)
+            have: if !literal { 2 } else if word_shaped(plan.tokens[kind].text) { 0 } else { 1 }
+            if have == rank { ranked.push(kind) }
+        }
+    }
+    ranked
+}
+
+// Whether decision `decision` is decided in code: by its next token alone,
+// among few kinds that all have matchers and no two of which are one word.
+priv grammar_lex_decides: fn(plan: GrammarPlan, direct: [Bool], decision: Int) -> Bool {
+    step: plan.decisions[decision].steps[0]
+    if !direct[0] || step.kinds.len() > LEX_KINDS { return false }
+    ^words: [String]{}
+    loop (i, kind) in step.kinds {
+        if plan.tokens[kind].hole != "" { skip }
+        if step.targets[i] < 0 { return false }
+        if kind == 0 { skip }
+        if !direct[kind] { return false }
+        if grammar_lex_literal(plan, kind) {
+            word: fold_text(plan.tokens[kind].text)
+            if words.contains(word) { return false }
+            words.push(word)
+        }
+    }
+    true
+}
+
+priv grammar_lex_skips: fn(plan: GrammarPlan) -> [Int] {
+    ^skips: [Int]{}
+    loop (kind, token) in plan.tokens {
+        if token.skip { skips.push(kind) }
+    }
+    skips
+}
+
+// The start of a finder: nothing at a hole, then the skipped tokens passed.
+priv emit_lex_open: fn(gen: GrammarGen, plan: GrammarPlan, out: ^[String]) {
+    if grammar_has_holes(plan) { out.push("    if __jet_cursor.holes.len() > 0 {{ return }}") }
+    out.push("    __jet_stop: __jet_cursor.bytes.len()")
+    if grammar_lex_skips(plan).len() > 0 {
+        out.push("    {grammar_lex_name(gen, "skip", 0)}(^__jet_cursor, __jet_stop)")
+        out.push("    __jet_start: __jet_cursor.matched")
+    } else { out.push("    __jet_start: __jet_cursor.at") }
+}
+
+// Whether a token always starts at the cursor: nothing is skipped before it
+// and there are no holes.
+priv grammar_lex_bare: fn(plan: GrammarPlan) -> Bool { grammar_lex_skips(plan).len() == 0 && !grammar_has_holes(plan) }
+
+// Holds the token of `kind` from `start` to `end` for the parser to take.
+priv emit_lex_hold: fn(kind: Int, start: String, end: String, out: ^[String]) {
+    out.push("    __jet_cursor.ahead = {kind}")
+    out.push("    __jet_cursor.ahead_start = {start}")
+    out.push("    __jet_cursor.ahead_end = {end}")
+}
+
+// The matchers, the skipper, a finder for each token and a decider for each
+// decision decided in code.
+priv emit_lex_functions: fn(gen: GrammarGen, plan: GrammarPlan, out: ^[String]) {
+    skips: grammar_lex_skips(plan)
+    if !gen.direct[0] { return }
+    out.push("priv {grammar_lex_name(gen, "find", 0)}: fn(__jet_cursor: ^GrammarCursor) {{")
+    emit_lex_open(gen, plan, ^out)
+    out.push("    if __jet_start >= __jet_stop {{")
+    emit_lex_hold(0, "__jet_start", "__jet_start", ^out)
+    out.push("    }}")
+    out.push("}}")
+    loop (kind, token) in plan.tokens {
+        if kind == 0 || !gen.direct[kind] { skip }
+        emit_lex_match(gen, plan, kind, ^out)
+        if token.skip { skip }
+        // Holds the match, and the branch it decides, when it is the longest.
+        out.push("priv {grammar_lex_name(gen, "try", kind)}: fn(__jet_cursor: ^GrammarCursor, __jet_start: Int, __jet_stop: Int, __jet_branch: Int) {{")
+        out.push("    {grammar_lex_name(gen, "match", kind)}(^__jet_cursor, __jet_start, __jet_stop)")
+        out.push("    if __jet_cursor.matched > __jet_cursor.ahead_end {{")
+        emit_lex_hold(kind, "__jet_start", "__jet_cursor.matched", ^out)
+        out.push("    __jet_cursor.branch = __jet_branch")
+        out.push("    }}")
+        out.push("}}")
+        if grammar_lex_bare(plan) { skip }
+        out.push("priv {grammar_lex_name(gen, "find", kind)}: fn(__jet_cursor: ^GrammarCursor) {{")
+        emit_lex_open(gen, plan, ^out)
+        out.push("    __jet_cursor.ahead = -1")
+        out.push("    __jet_cursor.ahead_end = __jet_start")
+        out.push("    {grammar_lex_name(gen, "try", kind)}(^__jet_cursor, __jet_start, __jet_stop, -1)")
+        out.push("}}")
+    }
+    if skips.len() > 0 {
+        out.push("priv {grammar_lex_name(gen, "skip", 0)}: fn(__jet_cursor: ^GrammarCursor, __jet_stop: Int) {{")
+        out.push("    ^__jet_pos: __jet_cursor.at")
+        out.push("    loop __jet_pos < __jet_stop {{")
+        out.push("        ^__jet_end: __jet_pos")
+        loop kind in skips {
+            out.push("        {grammar_lex_name(gen, "match", kind)}(^__jet_cursor, __jet_pos, __jet_stop)")
+            out.push("        if __jet_cursor.matched > __jet_end {{ __jet_end = __jet_cursor.matched }}")
+        }
+        out.push("        if __jet_end == __jet_pos {{ break }}")
+        out.push("        __jet_pos = __jet_end")
+        out.push("    }}")
+        out.push("    __jet_cursor.matched = __jet_pos")
+        out.push("}}")
+    }
+    loop (decision, decided) in gen.decided {
+        if decided { emit_lex_decide(gen, plan, decision, ^out) }
+    }
+}
+
+// The decider of `decision`: holds the next token and leaves the branch it
+// picks in the cursor's `branch`, which is -1 when it cannot tell.
+priv emit_lex_decide: fn(gen: GrammarGen, plan: GrammarPlan, decision: Int, out: ^[String]) {
+    step: plan.decisions[decision].steps[0]
+    fallback: plan.decisions[decision].fallback
+    ^target_of: [Int]{}
+    loop _ in plan.tokens { target_of.push(-1) }
+    ^kinds: [Int]{}
+    loop (i, kind) in step.kinds {
+        target_of[kind] = step.targets[i]
+        if kind > 0 && plan.tokens[kind].hole == "" { kinds.push(kind) }
+    }
+    out.push("priv {grammar_lex_name(gen, "decide", decision)}: fn(__jet_cursor: ^GrammarCursor) {{")
+    out.push("    __jet_cursor.branch = -1")
+    emit_lex_open(gen, plan, ^out)
+    out.push("    if __jet_start >= __jet_stop {{")
+    if target_of[0] >= 0 { emit_lex_hold(0, "__jet_start", "__jet_start", ^out) }
+    at_end: if target_of[0] >= 0 { target_of[0] } else { fallback }
+    if at_end >= 0 { out.push("    __jet_cursor.branch = {at_end}") }
+    out.push("    return")
+    out.push("    }}")
+    if kinds.len() > 0 {
+        out.push("    __jet_cursor.ahead = -1")
+        out.push("    __jet_cursor.ahead_end = __jet_start")
+        out.push("    __jet_byte: __jet_cursor.bytes[__jet_start]")
+        ^sets: [[Int]]{}
+        chosen: grammar_lex_starts(plan, gen.runs, kinds, ^sets)
+        out.push("    if {{")
+        loop (s, able) in sets {
+            if able.len() == 0 { skip }
+            out.push("    {grammar_lex_test(gen.runs, "__jet_byte", chosen, s)} -> {{")
+            loop kind in grammar_lex_ranked(plan, able) {
+                out.push("    {grammar_lex_name(gen, "try", kind)}(^__jet_cursor, __jet_start, __jet_stop, {target_of[kind]})")
+            }
+            out.push("    }}")
+        }
+        out.push("    else -> {{}}")
+        out.push("    }}")
+    }
+    if fallback >= 0 { out.push("    if __jet_cursor.branch < 0 {{ __jet_cursor.branch = {fallback} }}") }
+    out.push("}}")
+}
+
+// Decides at node `n` into the local `name`: in code when it can be, and by
+// the tables for what the code leaves open.
+priv emit_choice: fn(gen: GrammarGen, plan: GrammarPlan, name: String, n: Int, out: ^[String]) {
+    decision: plan.decision_of[n]
+    by_table: "parse_decide(^__jet_cursor, __jet_scanner, {decision})"
+    if decision >= 0 && gen.decided[decision] {
+        out.push("    {grammar_lex_name(gen, "decide", decision)}(^__jet_cursor)")
+        out.push("    {name}: if __jet_cursor.branch >= 0 {{ __jet_cursor.branch }} else {{ {by_table} }}")
+    } else { out.push("    {name}: {by_table}") }
+}
+
+// Holds the next token when it is of `kind`, for the runtime call after it.
+priv emit_find: fn(gen: GrammarGen, plan: GrammarPlan, kind: Int, out: ^[String]) {
+    if !gen.direct[kind] { return }
+    out.push("    if __jet_cursor.ahead != {kind} {{")
+    if kind > 0 && grammar_lex_bare(plan) {
+        out.push("    {grammar_lex_name(gen, "match", kind)}(^__jet_cursor, __jet_cursor.at, __jet_cursor.bytes.len())")
+        out.push("    if __jet_cursor.matched > __jet_cursor.at {{")
+        emit_lex_hold(kind, "__jet_cursor.at", "__jet_cursor.matched", ^out)
+        out.push("    }}")
+    } else { out.push("    {grammar_lex_name(gen, "find", kind)}(^__jet_cursor)") }
+    out.push("    }}")
 }
 
 // ---------------------------------------------------------------------------
@@ -386,9 +885,11 @@ priv emit_parse_finish: fn(value: String, into_left: Bool, out: ^[String]) {
     out.push("    return Val({value})")
 }
 
-priv emit_parse_token: fn(fields: [GrammarField], field: Int, kind: Int, out: ^[String]) {
+priv emit_parse_token: fn(gen: GrammarGen, plan: GrammarPlan, fields: [GrammarField], field: Int, kind: Int, out: ^[String]) {
+    emit_find(gen, plan, kind, ^out)
     if field >= 0 && fields[field].kind == .Text {
-        emit_parse_store(fields[field], "(parse_text(^__jet_cursor, __jet_scanner, {kind}) ?? return None)", ^out)
+        out.push("    if !parse_token(^__jet_cursor, __jet_scanner, {kind}) {{ return None }}")
+        emit_parse_store(fields[field], "__jet_text.byte_slice(__jet_cursor.from..<__jet_cursor.at)", ^out)
         return
     }
     out.push("    if !parse_token(^__jet_cursor, __jet_scanner, {kind}) {{ return None }}")
@@ -409,7 +910,7 @@ priv emit_parse_element: fn(gen: GrammarGen, plan: GrammarPlan, fields: [Grammar
                 emit_parse_element(gen, plan, fields, node.children[0], field, ^out)
                 return
             }
-            out.push("    {branch}: parse_decide(^__jet_cursor, __jet_scanner, {plan.decision_of[n]})")
+            emit_choice(gen, plan, branch, n, ^out)
             out.push("    if {{")
             loop (i, alt) in node.children {
                 out.push("        {branch} == {i} -> {{")
@@ -420,7 +921,7 @@ priv emit_parse_element: fn(gen: GrammarGen, plan: GrammarPlan, fields: [Grammar
             out.push("    }}")
         }
         .Optional -> {
-            out.push("    {branch}: parse_decide(^__jet_cursor, __jet_scanner, {plan.decision_of[n]})")
+            emit_choice(gen, plan, branch, n, ^out)
             out.push("    if {branch} < 0 {{ return None }}")
             out.push("    if {branch} == 0 {{")
             emit_parse_element(gen, plan, fields, node.children[0], field, ^out)
@@ -428,7 +929,7 @@ priv emit_parse_element: fn(gen: GrammarGen, plan: GrammarPlan, fields: [Grammar
         }
         .Star -> {
             out.push("    loop {{")
-            out.push("        {branch}: parse_decide(^__jet_cursor, __jet_scanner, {plan.decision_of[n]})")
+            emit_choice(gen, plan, branch, n, ^out)
             out.push("        if {branch} < 0 {{ return None }}")
             out.push("        if {branch} == 1 {{ break }}")
             emit_parse_element(gen, plan, fields, node.children[0], field, ^out)
@@ -437,24 +938,24 @@ priv emit_parse_element: fn(gen: GrammarGen, plan: GrammarPlan, fields: [Grammar
         .Plus -> {
             out.push("    loop {{")
             emit_parse_element(gen, plan, fields, node.children[0], field, ^out)
-            out.push("        {branch}: parse_decide(^__jet_cursor, __jet_scanner, {plan.decision_of[n]})")
+            emit_choice(gen, plan, branch, n, ^out)
             out.push("        if {branch} < 0 {{ return None }}")
             out.push("        if {branch} == 1 {{ break }}")
             out.push("    }}")
         }
         .Ref -> {
             if node.token >= 0 {
-                emit_parse_token(fields, field, node.token, ^out)
+                emit_parse_token(gen, plan, fields, field, node.token, ^out)
                 return
             }
-            val_expr: "({grammar_parse_fn(gen, plan, node.rule)}(^__jet_cursor, __jet_scanner) ?? return None)"
+            val_expr: "({grammar_parse_fn(gen, plan, node.rule)}(^__jet_cursor, __jet_scanner, __jet_text) ?? return None)"
             if field >= 0 {
                 emit_parse_store(fields[field], val_expr, ^out)
             } else {
                 out.push("    {val_expr}")
             }
         }
-        .Literal | .Hole | .End -> emit_parse_token(fields, field, node.token, ^out)
+        .Literal | .Hole | .End -> emit_parse_token(gen, plan, fields, field, node.token, ^out)
         .Class | .Any -> {}
     }
 }
@@ -463,7 +964,7 @@ priv emit_parse_alt_elements: fn(gen: GrammarGen, plan: GrammarPlan, rule: Int, 
     kids: plan.tree.nodes[alt].children
     loop k in from..<kids.len() {
         if k < operands.len() && operands[k] >= 0 {
-            val_expr: "({grammar_parse_level_fn(gen, plan, rule)}(^__jet_cursor, __jet_scanner, {operands[k]}) ?? return None)"
+            val_expr: "({grammar_parse_level_fn(gen, plan, rule)}(^__jet_cursor, __jet_scanner, __jet_text, {operands[k]}) ?? return None)"
             f: grammar_field_at(fields, kids[k])
             if f >= 0 {
                 emit_parse_store(fields[f], val_expr, ^out)
@@ -479,7 +980,7 @@ priv emit_parse_alt_elements: fn(gen: GrammarGen, plan: GrammarPlan, rule: Int, 
 priv emit_parse_case_body: fn(gen: GrammarGen, plan: GrammarPlan, rule: Int, case: GrammarCase, operands: [Int], from: Int, into_left: Bool, out: ^[String]) {
     type_name: gen.types[rule]
     if case.wraps >= 0 {
-        out.push("    __jet_wrapped: {grammar_parse_fn(gen, plan, case.wraps)}(^__jet_cursor, __jet_scanner) ?? return None")
+        out.push("    __jet_wrapped: {grammar_parse_fn(gen, plan, case.wraps)}(^__jet_cursor, __jet_scanner, __jet_text) ?? return None")
         emit_parse_finish("{type_name}.{case.name}(__jet_wrapped.move())", into_left, ^out)
         return
     }
@@ -501,17 +1002,17 @@ priv emit_parse_functions: fn(gen: GrammarGen, plan: GrammarPlan, shape: Grammar
     op_idx: grammar_operator_index(plan, r)
     if op_idx >= 0 && shape.is_enum {
         lvl_fn: grammar_parse_level_fn(gen, plan, r)
-        out.push("priv {pfn}: fn(__jet_cursor: ^GrammarCursor, __jet_scanner: GrammarScanner) -> {ret_ty} {{")
-        out.push("    return {lvl_fn}(^__jet_cursor, __jet_scanner, 0)")
+        out.push("priv {pfn}: fn(__jet_cursor: ^GrammarCursor, __jet_scanner: GrammarScanner, __jet_text: String) -> {ret_ty} {{")
+        out.push("    return {lvl_fn}(^__jet_cursor, __jet_scanner, __jet_text, 0)")
         out.push("}}")
-        out.push("priv {lvl_fn}: fn(__jet_cursor: ^GrammarCursor, __jet_scanner: GrammarScanner, __jet_level: Int) -> {ret_ty} {{")
+        out.push("priv {lvl_fn}: fn(__jet_cursor: ^GrammarCursor, __jet_scanner: GrammarScanner, __jet_text: String, __jet_level: Int) -> {ret_ty} {{")
         out.push("    if !cursor_enter(^__jet_cursor) {{ return None }}")
         out.push("    ^__jet_left: {ret_ty}{{None}}")
         op_rule: plan.operators[op_idx]
         primary: plan.tree.nodes[op_rule.primary]
         single_primary: primary.children.len() == 1
         if !single_primary {
-            out.push("    __jet_branch: parse_decide(^__jet_cursor, __jet_scanner, {plan.decision_of[op_rule.primary]})")
+            emit_choice(gen, plan, "__jet_branch", op_rule.primary, ^out)
             out.push("    if {{")
         }
         loop (i, alt) in primary.children {
@@ -535,13 +1036,13 @@ priv emit_parse_functions: fn(gen: GrammarGen, plan: GrammarPlan, shape: Grammar
             out.push("    }}")
         }
         out.push("    loop {{")
-        out.push("        __jet_more: parse_decide(^__jet_cursor, __jet_scanner, {plan.decision_of[op_rule.repeat]})")
+        emit_choice(gen, plan, "__jet_more", op_rule.repeat, ^out)
         out.push("        if __jet_more != 0 {{ break }}")
         tails_node: plan.tree.nodes[op_rule.repeat].children[0]
         tails: plan.tree.nodes[tails_node].children
         single_tail: tails.len() == 1
         if !single_tail {
-            out.push("        __jet_tail: parse_decide(^__jet_cursor, __jet_scanner, {plan.decision_of[tails_node]})")
+            emit_choice(gen, plan, "__jet_tail", tails_node, ^out)
             out.push("        if {{")
         }
         loop (i, tail) in tails {
@@ -566,11 +1067,11 @@ priv emit_parse_functions: fn(gen: GrammarGen, plan: GrammarPlan, shape: Grammar
         out.push("}}")
         return
     }
-    out.push("priv {pfn}: fn(__jet_cursor: ^GrammarCursor, __jet_scanner: GrammarScanner) -> {ret_ty} {{")
+    out.push("priv {pfn}: fn(__jet_cursor: ^GrammarCursor, __jet_scanner: GrammarScanner, __jet_text: String) -> {ret_ty} {{")
     out.push("    if !cursor_enter(^__jet_cursor) {{ return None }}")
     rule_body: plan.tree.rules[r].body
     if shape.is_enum {
-        out.push("    __jet_branch: parse_decide(^__jet_cursor, __jet_scanner, {plan.decision_of[rule_body]})")
+        emit_choice(gen, plan, "__jet_branch", rule_body, ^out)
         out.push("    if {{")
         loop (i, alt) in plan.tree.nodes[rule_body].children {
             out.push("        __jet_branch == {i} -> {{")
@@ -935,6 +1436,7 @@ priv grammar_walk_resync_stmt: fn(gen: GrammarGen, plan: GrammarPlan, repeat: In
 priv emit_walk_token: fn(gen: GrammarGen, plan: GrammarPlan, walk: GrammarWalkMode, kind: Int, out: ^[String]) {
     refuse: grammar_walk_refuse_stmt(walk)
     if !walk.check {
+        emit_find(gen, plan, kind, ^out)
         out.push("    if !into_token(^__jet_cursor, __jet_scanner, {kind}, ^__jet_sink) {{ {refuse} }}")
         return
     }
@@ -954,7 +1456,7 @@ priv emit_walk_repeat_resync: fn(gen: GrammarGen, plan: GrammarPlan, n: Int, out
     inner_walk: GrammarWalkMode{check: true, refuse_node: n}
     out.push("    loop {{")
     if node.kind == .Star {
-        out.push("        {branch}: parse_decide(^__jet_cursor, __jet_scanner, {plan.decision_of[n]})")
+        emit_choice(gen, plan, branch, n, ^out)
         out.push("        if {branch} < 0 {{")
         out.push("            {resync}")
         out.push("            skip")
@@ -978,7 +1480,7 @@ priv emit_walk_repeat_resync: fn(gen: GrammarGen, plan: GrammarPlan, n: Int, out
         out.push("            {resync}")
         out.push("            skip")
         out.push("        }}")
-        out.push("        {branch}: parse_decide(^__jet_cursor, __jet_scanner, {plan.decision_of[n]})")
+        emit_choice(gen, plan, branch, n, ^out)
         out.push("        if {branch} < 0 {{")
         out.push("            {resync}")
         out.push("            skip")
@@ -1004,7 +1506,7 @@ priv emit_walk_element: fn(gen: GrammarGen, plan: GrammarPlan, walk: GrammarWalk
                 emit_walk_element(gen, plan, walk, node.children[0], ^out)
                 return
             }
-            out.push("    {branch}: parse_decide(^__jet_cursor, __jet_scanner, {plan.decision_of[n]})")
+            emit_choice(gen, plan, branch, n, ^out)
             out.push("    if {{")
             loop (i, alt) in node.children {
                 out.push("        {branch} == {i} -> {{")
@@ -1015,7 +1517,7 @@ priv emit_walk_element: fn(gen: GrammarGen, plan: GrammarPlan, walk: GrammarWalk
             out.push("    }}")
         }
         .Optional -> {
-            out.push("    {branch}: parse_decide(^__jet_cursor, __jet_scanner, {plan.decision_of[n]})")
+            emit_choice(gen, plan, branch, n, ^out)
             out.push("    if {branch} < 0 {{ {refuse} }}")
             out.push("    if {branch} == 0 {{")
             emit_walk_element(gen, plan, walk, node.children[0], ^out)
@@ -1027,7 +1529,7 @@ priv emit_walk_element: fn(gen: GrammarGen, plan: GrammarPlan, walk: GrammarWalk
                 return
             }
             out.push("    loop {{")
-            out.push("        {branch}: parse_decide(^__jet_cursor, __jet_scanner, {plan.decision_of[n]})")
+            emit_choice(gen, plan, branch, n, ^out)
             out.push("        if {branch} < 0 {{ {refuse} }}")
             out.push("        if {branch} == 1 {{ break }}")
             emit_walk_element(gen, plan, walk, node.children[0], ^out)
@@ -1040,7 +1542,7 @@ priv emit_walk_element: fn(gen: GrammarGen, plan: GrammarPlan, walk: GrammarWalk
             }
             out.push("    loop {{")
             emit_walk_element(gen, plan, walk, node.children[0], ^out)
-            out.push("        {branch}: parse_decide(^__jet_cursor, __jet_scanner, {plan.decision_of[n]})")
+            emit_choice(gen, plan, branch, n, ^out)
             out.push("        if {branch} < 0 {{ {refuse} }}")
             out.push("        if {branch} == 1 {{ break }}")
             out.push("    }}")
@@ -1112,7 +1614,7 @@ priv emit_walk_functions: fn(gen: GrammarGen, plan: GrammarPlan, walk: GrammarWa
         primary: plan.tree.nodes[op_rule.primary]
         single_primary: primary.children.len() == 1
         if !single_primary {
-            out.push("    __jet_branch: parse_decide(^__jet_cursor, __jet_scanner, {plan.decision_of[op_rule.primary]})")
+            emit_choice(gen, plan, "__jet_branch", op_rule.primary, ^out)
             out.push("    if {{")
         }
         loop (i, alt) in primary.children {
@@ -1133,13 +1635,13 @@ priv emit_walk_functions: fn(gen: GrammarGen, plan: GrammarPlan, walk: GrammarWa
             out.push("    }}")
         }
         out.push("    loop {{")
-        out.push("        __jet_more: parse_decide(^__jet_cursor, __jet_scanner, {plan.decision_of[op_rule.repeat]})")
+        emit_choice(gen, plan, "__jet_more", op_rule.repeat, ^out)
         out.push("        if __jet_more != 0 {{ break }}")
         tails_node: plan.tree.nodes[op_rule.repeat].children[0]
         tails: plan.tree.nodes[tails_node].children
         single_tail: tails.len() == 1
         if !single_tail {
-            out.push("        __jet_tail: parse_decide(^__jet_cursor, __jet_scanner, {plan.decision_of[tails_node]})")
+            emit_choice(gen, plan, "__jet_tail", tails_node, ^out)
             out.push("        if {{")
         }
         loop (i, tail) in tails {

@@ -9,6 +9,7 @@ use {
     core_modules: jet_foundation.core_modules
     declarations_mod: jet_foundation.declarations_mod
     foundation: jet_foundation.common
+    items_mod: jet_foundation.items
     marker_hooks: jet_foundation.marker_hooks
     marker_names: jet_foundation.marker_names
     names_mod: jet_foundation.names
@@ -16,6 +17,7 @@ use {
     ring_layer: jet_foundation.ring_layer
     runtime_only_reads: jet_foundation.runtime_only_reads
     target_facts: jet_foundation.target_facts
+    test_artifacts: jet_foundation.test_artifacts
     threads_mod: jet_foundation.threads
     trace: jet_foundation.trace
     type_constraints: jet_foundation.type_constraints
@@ -1566,6 +1568,9 @@ check_comptime_item_with_tables: fn(active_tables: foundation.ASTTables, environ
         loop fact in check.context.call_facts {
             if !shared3.effect_comptime_net_unavailable(fact, program, check.context, ^diagnostics) {
                 shared3.effect_comptime_nondeterministic(fact, program, check.context, ^diagnostics)
+                if !source.local_value {
+                    ^_: shared3.comptime_refuse_lowered_call(fact, program, ^diagnostics)
+                }
             }
         }
     }
@@ -1616,7 +1621,7 @@ check_comptime_item_with_tables: fn(active_tables: foundation.ASTTables, environ
         dependencies: dependencies.copy(),
         calls: check.context.comptime_requests.copy(),
         reachable_function_keys: reachable,
-        call_facts: if source.module_value || source.runtime_check { check.context.call_facts.copy() } else { [shared3.CallSiteFact]{} },
+        call_facts: if source.module_value || source.local_value || source.runtime_check || source.kind == shared3.ComptimeItemKind.FieldDefault { check.context.call_facts.copy() } else { [shared3.CallSiteFact]{} },
         effect_call: shared3.effect_comptime_call_name(check.context.call_facts, program, check.context),
         module_state_read: comptime_module_state_touch(check.context.module_state),
     }
@@ -1684,6 +1689,22 @@ comptime_effect_sources: fn(type_delta: ^[foundation.InternerDelta], graph: shar
             shared3.effect_bind_type_cap(^source, type_caps, implementation.target_nominal, source_module.module_identity)
             source.trait_symbol = trait_id.copy()
             sources.push(source)
+        }
+    }
+    // `jet test` runs a test's body as a function, so its blocks keep their
+    // rules like any function's. Other commands don't keep the body.
+    if graph.test_mode {
+        module_text: names_mod.module_text(graph.module_table, source_module.module_identity)
+        loop item in source_module.program.items {
+            if item == .Test(test) {
+                if test.name == names_mod.name_empty() { skip }
+                key: test_artifacts.checked_test_artifact_key(graph.interner.names, module_text, test)
+                facts: shared3.effect_body_facts_in_program(graph.interner.names, source_module.program.tables, test.body, source_module.program.rule_facts, test.span)
+                ^source: shared3.effect_source_from_header(graph.interner, ^type_delta, graph.interner.names, source_module.program.tables, items_mod.ast_func(test.name, test.span, test.span), key, facts)
+                // A test has no name a call could use.
+                source.name = key
+                sources.push(source)
+            }
         }
     }
     sources
@@ -1828,12 +1849,11 @@ comptime_dependencies_from_references: fn(graph: RegistrationGraph, references: 
         if staged.get((Int{reference.symbol.module_identity.id} << 32) | Int{reference.symbol.id.id}) != None {
             skip
         }
-        key: types.symbol_table_key(graph.symbols, reference.symbol.id)
-        if comptime_constant_has_ast_value(graph, reference.symbol.module_identity, key) {
+        if comptime_constant_has_ast_value(graph, reference.symbol.module_identity, reference.symbol.id) {
             skip
         }
         seen[reference.symbol.id.id] = true
-        dependencies.push(key)
+        dependencies.push(types.symbol_table_key(graph.symbols, reference.symbol.id))
     }
     dependencies
 }
@@ -1956,6 +1976,9 @@ comptime_call_facts_impurity_from: fn(graph: RegistrationGraph, call_facts: [Cal
                 if callable_runtime_only(graph, row) {
                     return Val("it calls {name}, which `#Runtime(.Only)` keeps to the running program")
                 }
+                if comptime_callable_lower_marker(graph, row) == .Val(marker) {
+                    return Val("it calls {name}, which marker `#{marker}` lowers only outside compile-time evaluation")
+                }
             }
         }
         if fact.facts.effect_bound == .Val(row) {
@@ -1999,6 +2022,109 @@ callable_runtime_only: fn(graph: RegistrationGraph, row: RegistrationCallableRow
         .Foreign(_, _) -> None
     }
     runtime_policy_only(policy)
+}
+
+ComptimeLoweredCall: struct {
+    callee: String,
+    marker: String,
+}
+
+// The name of the first marker in `markers` (written in `written_in`) whose
+// declaration carries a `lower` rule, or None. Compile-time evaluation does
+// not run call-site lowering (`call_rules_heard_here` is false), so any call
+// whose callee or receiver type carries such a marker would evaluate its
+// un-lowered stub instead of its lowered code.
+comptime_markers_lower_name: fn(graph: RegistrationGraph, written_in: names_mod.ModuleID, markers: [foundation.Marker]) -> String? {
+    loop marker in markers {
+        if marker.negated || marker.declaration_module == None { skip }
+        resolved: marker_module_resolve_application(graph, written_in, marker)
+        declaration: resolved.declaration ?? skip
+        if declaration.lower != None {
+            return Val(graph_name_text(graph, declaration.name))
+        }
+    }
+    None
+}
+
+comptime_nominal_lower_marker: fn(graph: RegistrationGraph, mod_idx: Int, nominal_row: Int) -> String? {
+    written_in: graph.modules[mod_idx].module_identity
+    if graph.modules[mod_idx].nominals[nominal_row].source == .SourceAST(item) {
+        if item == .Struct(definition) {
+            return comptime_markers_lower_name(graph, written_in, definition.type_markers)
+        }
+        if item == .Enum(definition) {
+            return comptime_markers_lower_name(graph, written_in, definition.type_markers)
+        }
+        if item == .Distinct(definition) {
+            return comptime_markers_lower_name(graph, written_in, definition.type_markers)
+        }
+    }
+    None
+}
+
+// The name of a `lower`-carrying marker on callable `row` (or on its receiver
+// nominal for a method), or None.
+comptime_callable_lower_marker: fn(graph: RegistrationGraph, row: RegistrationCallableRow) -> String? {
+    if row == {
+        .Function(mod_idx, index) -> comptime_markers_lower_name(graph, graph.modules[mod_idx].module_identity, graph.modules[mod_idx].functions[index].declaration.markers)
+        .NominalMethod(mod_idx, owner, index) -> {
+            if comptime_markers_lower_name(graph, graph.modules[mod_idx].module_identity, graph.modules[mod_idx].nominals[owner].methods[index].declaration.markers) == .Val(marker) {
+                return Val(marker)
+            }
+            comptime_nominal_lower_marker(graph, mod_idx, owner)
+        }
+        .ImplMethod(mod_idx, owner, index) -> {
+            if comptime_markers_lower_name(graph, graph.modules[mod_idx].module_identity, graph.modules[mod_idx].impls[owner].methods[index].declaration.markers) == .Val(marker) {
+                return Val(marker)
+            }
+            impl_row: graph.modules[mod_idx].impls[owner]
+            loop reference in registration_nominal_rows_named(graph, impl_row.target_type_name) {
+                if graph.modules[reference.module_index].module_identity != impl_row.target_module_identity { skip }
+                if impl_row.target_nominal == .Val(nominal_id) && graph.modules[reference.module_index].nominals[reference.row].symbol.id != nominal_id { skip }
+                if comptime_nominal_lower_marker(graph, reference.module_index, reference.row) == .Val(marker) {
+                    return Val(marker)
+                }
+            }
+            None
+        }
+        .Foreign(_, _) -> None
+    }
+}
+
+comptime_call_fact_lower_marker: fn(graph: RegistrationGraph, fact: CallSiteFact) -> ComptimeLoweredCall? {
+    callee: fact.callee ?? return None
+    if types.symbol_is_local(callee) { return None }
+    row: registration_callable_row_of(graph, callee) ?? return None
+    marker: comptime_callable_lower_marker(graph, row) ?? return None
+    Val(ComptimeLoweredCall{
+        callee: effect_comptime_callee_name(types.symbol_table_key(graph.symbols, callee)),
+        marker: marker,
+    })
+}
+
+comptime_call_facts_lower_marker: fn(graph: RegistrationGraph, call_facts: [CallSiteFact]) -> ComptimeLoweredCall? {
+    loop fact in call_facts {
+        if comptime_call_fact_lower_marker(graph, fact) == .Val(found) {
+            return Val(found)
+        }
+    }
+    None
+}
+
+comptime_lowered_call_diagnostic: fn(callee: String, marker: String, span: foundation.Span) -> foundation.Diagnostic {
+    error2(
+        "E0916",
+        span,
+        "`{callee}` carries `#{marker}.lower`, which cannot run at compile time",
+        "compile-time evaluation does not run marker call-site lowering, so running `{callee}` here would evaluate its un-lowered stub instead of its lowered code",
+        "call `{callee}` outside `#run`, or compute the value at run time",
+    )
+}
+
+comptime_refuse_lowered_call: fn(fact: CallSiteFact, program: ProgramTables, diagnostics: ^[foundation.Diagnostic]) -> Bool {
+    found: comptime_call_fact_lower_marker(program.registration_graph, fact) ?? return false
+    diagnostics.push(comptime_lowered_call_diagnostic(found.callee, found.marker, fact.span))
+    true
 }
 
 // The comptime sources of `source_module`, in declaration order, their

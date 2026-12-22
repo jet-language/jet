@@ -325,8 +325,8 @@ StepCalls: enum {
 
 // The ordered, deduplicated paths `native_side_file` probes for an image at
 // `binary` whose `.gnu_debuglink` names `name` and whose build id is `id`,
-// given working directory `cwd` and user data directory `data_dir`.
-side_candidates: fn(binary: String, name: String, id: [U8], cwd: String, data_dir: String) -> [String] {
+// given working directory `cwd` and user cache directory `cache_dir`.
+side_candidates: fn(binary: String, name: String, id: [U8], cwd: String, cache_dir: String) -> [String] {
     beside: native_files.join(native_files.dirname(binary), name)
     ^places: [String]{beside}
     if id.len() <= 1 { return places }
@@ -334,8 +334,8 @@ side_candidates: fn(binary: String, name: String, id: [U8], cwd: String, data_di
     stored: ".jet/symbols/{rel}"
     side_push_ancestors(^places, native_files.dirname(binary), stored)
     if cwd != "" { side_push_ancestors(^places, cwd, stored) }
-    if data_dir != "" {
-        side_push_unique(^places, native_files.join(data_dir, "jet/symbols/{rel}"))
+    if cache_dir != "" {
+        side_push_unique(^places, native_files.join(cache_dir, "jet/symbols/{rel}"))
     }
     places
 }
@@ -359,15 +359,16 @@ side_push_unique: fn(places: ^[String], candidate: ^^String) {
     places.push(candidate)
 }
 
-// The user's XDG data directory (`$XDG_DATA_HOME`, else `$HOME/.local/share`),
-// read from `/proc/self/environ` so side-file lookup requires only FS.Read;
-// empty when neither is set or `/proc/self/environ` is unreadable.
-user_data_dir: fn() -[FS.Read]> String {
+// The user's XDG cache directory (an absolute `$XDG_CACHE_HOME`, else
+// `$HOME/.cache`), read from `/proc/self/environ` so side-file lookup
+// requires only FS.Read; empty when neither is set or `/proc/self/environ`
+// is unreadable.
+user_cache_dir: fn() -[FS.Read]> String {
     raw: native_files.read_bytes("/proc/self/environ") !! return ""
-    xdg: environ_value(raw, "XDG_DATA_HOME")
-    if xdg != "" { return xdg }
+    xdg: environ_value(raw, "XDG_CACHE_HOME")
+    if xdg.starts_with("/") { return xdg }
     home: environ_value(raw, "HOME")
-    if home != "" { return native_files.join(home, ".local/share") }
+    if home != "" { return native_files.join(home, ".cache") }
     ""
 }
 
@@ -2183,8 +2184,8 @@ image_load: fn(binary: String, elf: [U8]) -[FS.Read]> NativeImage Error! {
 // compiler build writes beside jet; else, for an image with a build id,
 // `.jet/symbols/.build-id/<first byte>/<rest>.debug` in the directory of
 // `binary`, in the working directory, or in one above either, or
-// `jet/symbols/.build-id/<first byte>/<rest>.debug` in the user's XDG data
-// directory (`$XDG_DATA_HOME`, else `$HOME/.local/share`). The first of
+// `jet/symbols/.build-id/<first byte>/<rest>.debug` in the user's XDG cache
+// directory (`$XDG_CACHE_HOME`, else `$HOME/.cache`). The first of
 // them whose CRC-32 is the link's is the one; when none is, the report
 // names the file the link asks for and, of one that is there but another
 // build's, its CRC-32 against the link's.
@@ -2197,8 +2198,8 @@ side_file: fn(binary: String, elf: [U8], link: [U8]) -[FS.Read]> [U8] Error! {
     wanted: backend.link_debug_le(link, crc_at, 4)
     id: build_id(elf)
     cwd: native_files.canonicalize(".") !! ""
-    data_dir: user_data_dir()
-    places: side_candidates(binary, name, id, cwd, data_dir)
+    cache_dir: user_cache_dir()
+    places: side_candidates(binary, name, id, cwd, cache_dir)
     beside: places[0]
     ^other: ""
     loop place in places {
@@ -2214,7 +2215,7 @@ side_file: fn(binary: String, elf: [U8], link: [U8]) -[FS.Read]> [U8] Error! {
     }
     if id.len() > 1 {
         rel: ".build-id/{native_hex.encode(id[0..<1])}/{native_hex.encode(id[1..<id.len()])}.debug"
-        user_store: if data_dir != "" { native_files.join(data_dir, "jet/symbols/{rel}") } else { "~/.local/share/jet/symbols/{rel}" }
+        user_store: if cache_dir != "" { native_files.join(cache_dir, "jet/symbols/{rel}") } else { "~/.cache/jet/symbols/{rel}" }
         return Err(Error{detail: "`{binary}` keeps its DWARF in `{name}`, which is not beside it at `{beside}`, in a `.jet/symbols` build-id store above it or the working directory, or in the user symbol store; put the `{name}` built with it beside it or at `{user_store}`"})
     }
     Err(Error{detail: "`{binary}` keeps its DWARF in `{name}`, which is not beside it at `{beside}`; put the `{name}` built with it beside it"})

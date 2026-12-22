@@ -555,16 +555,17 @@ priv sema_rule_type_materialize: fn(graph: ^shared3.RegistrationGraph, cache: ^s
         }
         start += part.infos.len()
     }
+    // Each worker returns one slot per reflection call, including misses.
+    cache.types_described += start
     cache.floor = Val(foundation.interner_marks(graph.interner))
 }
 
 // Reflection uses empty specialization args. Group exact keys by declaring
 // row, not by display name; aliases may arrive after the row was expanded.
-comptime_rule_type_targets: fn(graph: ^shared3.RegistrationGraph, cache: ^shared3.RuleTargetCache, identities: ^[String], threads: threads_mod.CompilerThreads) -> [String:foundation.TComptimeValue] Err! {
+comptime_rule_type_targets: fn(graph: ^shared3.RegistrationGraph, cache: ^shared3.RuleTargetCache, identities: ^[String], threads: threads_mod.CompilerThreads, lend: Bool{false}) -> [String:foundation.TComptimeValue] Err! {
     ^targets: [String:foundation.TComptimeValue]{}
     if identities.len() == 0 { return targets }
     shared3.sema_rule_target_cache_ensure_nominals(graph, ^cache)
-    retained: cache.products.len()
     ^rows: [Int:Int]{}
     ^aliases: [[String]]{}
     ^ordered: [Int]{}
@@ -595,8 +596,7 @@ comptime_rule_type_targets: fn(graph: ^shared3.RegistrationGraph, cache: ^shared
                 skip
             }
             if cache.product_rows.get(packed) == .Val(existing) && cache.products[existing].info == None {
-                // The first host took the value. Rebuild once, even if
-                // several aliases of this row arrived in this frontier.
+                // Recover a missing loan once, even for several aliases.
                 job: sema_rule_product_declaration(graph, packed) ?? skip
                 jobs.push(^^job)
             }
@@ -628,7 +628,7 @@ comptime_rule_type_targets: fn(graph: ^shared3.RegistrationGraph, cache: ^shared
         keys.reverse()
         loop {
             key: keys.pop() ?? break
-            if slot >= retained && keys.len() == 0 {
+            if lend && keys.len() == 0 {
                 value: replace(^cache.products[slot].info, None) ?? break
                 targets[key] = value.move()
             } else if cache.products[slot].info == .Val(info) {
@@ -639,6 +639,19 @@ comptime_rule_type_targets: fn(graph: ^shared3.RegistrationGraph, cache: ^shared
         }
     }
     targets
+}
+
+// The evaluator reads its host map through all retries. Take one value
+// back per declaration after the last reader leaves. An alias has the same
+// unspecialised value, and an unresolved identity owns no product.
+comptime_rule_type_return: fn(cache: ^shared3.RuleTargetCache, identities: [String], targets: ^[String:foundation.TComptimeValue]) {
+    loop identity in identities {
+        requested: shared3.sema_rule_target_nominal(cache, identity) ?? skip
+        slot: cache.product_rows.get(requested) ?? skip
+        if cache.products[slot].info != None { skip }
+        info: targets.remove(identity) ?? skip
+        cache.products[slot].info = Val(info.move())
+    }
 }
 
 // The landed value of a local left to run time: a failure holding why.
@@ -707,6 +720,18 @@ comptime_local_value_failure: fn(reason: String) -> foundation.TComptimeValue {
     loop i in 0..<23 {
         assert_eq(replay.get("M.Alias<T{i}>"), second.get("a:M.Box<Int>"))
     }
+    // The borrowed publication must survive a late alias and a cycle.
+    shared3.rule_target_cache_begin_flush(^cache)
+    ^borrowed: [String]{}
+    shared3.sema_rule_add_identity("M.Alias<Int>", ^cache.seen_identities, ^borrowed)
+    ^host: comptime_rule_type_targets(^graph, ^cache, ^borrowed, threads, lend: true) !! panic("rule type loan")
+    assert_eq(host.get("M.Alias<Int>"), second.get("a:M.Box<Int>"))
+    assert_eq(host.get("b:M.Box"), second.get("b:M.Box"))
+    assert(cache.products[0].info == None && cache.products[1].info == None)
+    comptime_rule_type_return(^cache, borrowed, ^host)
+    assert_eq(cache.products[0].info, second.get("a:M.Box<Int>"))
+    assert_eq(cache.products[1].info, second.get("b:M.Box"))
+    assert_eq(cache.types_described, 0)
     assert_eq(cache.products.len(), 2)
     assert_eq(cache.type_info_builds, 0)
     shared3.rule_target_cache_begin_flush(^cache)

@@ -234,65 +234,6 @@ crc_hqx: fn(data: [U8], value: Int) -> Int {
 /// ```
 crc32: fn(data: [U8]) -> Int { zlib.crc32(data) }
 
-/// Python `binascii.b2a_qp` basic text form: each byte outside printable
-/// ASCII, `=` included, becomes `=XX`, so a non-ASCII scalar becomes one
-/// escape per UTF-8 byte.
-///
-/// ```jet
-/// b2a_qp("a=b".bytes()) // => a=3Db
-/// b2a_qp("café".bytes()) // => caf=C3=A9
-/// ```
-b2a_qp: fn(data: [U8]) -> String {
-    ^out: [U8]{}
-    loop byte in data {
-        n: u8_int(byte)
-        if n == 10 || (n >= 33 && n <= 60) || (n >= 62 && n <= 126) || n == 32 || n == 9 {
-            out.push(byte)
-        } else {
-            out.push(U8{61})
-            out.push(nibble(n >> 4, .Upper))
-            out.push(nibble(n & 15, .Upper))
-        }
-    }
-    String.from_bytes(out) !! panic("core.encoding.hex.b2a_qp: Core-built text is not UTF-8: {err:Debug}")
-}
-
-/// Python `binascii.a2b_qp`: `=XX` escapes decoded and soft line breaks
-/// removed.
-///
-/// ```jet
-/// a2b_qp("a=3Db") == "a=b".bytes() // => true
-/// ```
-a2b_qp: fn(text: String) -> [U8] {
-    raw: text.bytes()
-    ^out: [U8]{}
-    ^i: 0
-    loop i < raw.len() {
-        if raw[i] == (U8{61}) && i + 2 < raw.len() {
-            if raw[i + 1] == (U8{10}) {
-                i += 2
-                skip
-            }
-            hi: digit(raw[i + 1]) ?? {
-                out.push(raw[i])
-                i += 1
-                skip
-            }
-            lo: digit(raw[i + 2]) ?? {
-                out.push(raw[i])
-                i += 1
-                skip
-            }
-            out.push(U8{hi * 16 + lo})
-            i += 3
-            skip
-        }
-        out.push(raw[i])
-        i += 1
-    }
-    out
-}
-
 /// Python `binascii.b2a_uu`: uuencoded lines of at most 45 bytes each.
 ///
 /// ```jet
@@ -465,17 +406,13 @@ dump: fn(data: [U8]) -> String {
     assert_eq(buffer_outcome(decode_to("0 ".bytes(), ^room)), "Syntax 0: {decode_refusal("0 ")}")
 }
 
-#Test("hex encoding, quoted-printable, and dump preserve non-ASCII UTF-8 byte runs") {
+#Test("hex encoding and dump preserve non-ASCII UTF-8 byte runs") {
     sample: "café 日本語"
     raw: sample.bytes()
     hex_text: encode(raw)
     assert_eq(hex_text, "636166c3a920e697a5e69cace8aa9e")
     roundtrip: String.from_bytes(decode(hex_text) !! panic("valid hex")) !! panic("valid UTF-8")
     assert_eq(roundtrip, sample)
-    qp: b2a_qp(raw)
-    assert_eq(qp, "caf=C3=A9 =E6=97=A5=E6=9C=AC=E8=AA=9E")
-    qp_back: String.from_bytes(a2b_qp(qp)) !! panic("valid UTF-8")
-    assert_eq(qp_back, sample)
     assert_eq(dump("café".bytes()), "00000000  63 61 66 c3 a9                                   caf..\n")
 }
 

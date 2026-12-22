@@ -1,0 +1,75 @@
+use mail: core.net.mail
+
+// `text` as one message: "accepted", or the kind of its refusal.
+outcome: fn(text: String, limits: mail.MailLimits) -> String {
+    if mail.parse(text.bytes().copy(), limits: limits) == {
+        .Ok(_) -> "accepted"
+        .Err(error) -> "refused {error.kind:Debug}"
+    }
+}
+
+repeated: fn(text: String, count: Int) -> String {
+    ^out: [String]{}
+    loop _ in 0..<count { out.push(text.copy()) }
+    out.join("")
+}
+
+mixed: fn(parameters: String, boundary: String) -> String {
+    outcome("Content-Type: multipart/mixed{parameters}\r\n\r\n--{boundary}\r\n\r\nx\r\n--{boundary}--\r\n", mail.MailLimits.safe())
+}
+
+within: fn(inner: String) -> String {
+    outcome("Content-Type: multipart/mixed; boundary=outer\r\n\r\n--outer\r\nContent-Type: multipart/mixed; boundary=\"{inner}\"\r\n\r\n--{inner}\r\n\r\nx\r\n--{inner}--\r\n--outer--\r\n", mail.MailLimits.safe())
+}
+
+run: fn() {
+    full: repeated("b", 70)
+    print("70 characters {mixed("; boundary={full}", full)}")
+    print("71 characters {mixed("; boundary={full}b", "{full}b")}")
+    print("none {mixed("", "b")}")
+    print("empty {mixed("; boundary=\"\"", "")}")
+    print("trailing space {mixed("; boundary=\"b \"", "b ")}")
+    print("two forms {mixed("; boundary=b; boundary*=us-ascii''c", "b")}")
+    print("inside: longer {within("outer1")}")
+    print("inside: same {within("outer")}")
+    print("inside: prefix {within("out")}")
+    print("inside: closing {within("outer--")}")
+
+    text: "Content-Type: multipart/mixed; boundary=b\r\n\r\nbefore\r\n--b \t\r\n\r\n--bb\r\n --b\r\n--b-\r\n--b--x\r\n--b--\r\nafter\r\n--b\r\n\r\nnot a part"
+    message: mail.parse(text.bytes().copy()) !! panic("{err:Debug}")
+    print("parts {message.parts.len()}")
+    print((message.parts[0].text() !! "").replace("\r\n", " / "))
+    print("text on the line {outcome(text.replace("--b \t", "--b x"), mail.MailLimits.safe())}")
+
+    ^cut: mail.reader(ByteSource{data: "Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\n\r\none\r\n--b\r\n\r\ntwo".bytes().copy(), at: 0})
+    loop {
+        part: cut.next() !! {
+            print("refused {err.kind:Debug}")
+            break
+        }
+        found: part ?? break
+        body: cut.read_bytes(64) !! panic("{err:Debug}")
+        print("depth {found.depth} [{String.from_bytes(body) !! ""}]")
+    }
+}
+
+ByteSource: struct {
+    data: [U8],
+    at: Int,
+
+    impl Reader {
+        read_bytes: fn(^self, limit: Int) -> [U8] IOError! {
+            left: self.data.len() - self.at
+            end: self.at + (if limit < left { limit } else { left })
+            out: self.data[self.at..<end].copy()
+            self.at = end
+            Ok(out)
+        }
+
+        read_into: fn(^self, buffer: ^[U8], limit: Int) -> Int IOError! {
+            part: self.read_bytes(limit)!
+            loop byte in part { buffer.push(byte) }
+            Ok(part.len())
+        }
+    }
+}

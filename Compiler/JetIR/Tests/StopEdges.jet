@@ -6,6 +6,7 @@ use {
     build_expr: jet_ir.build_expr
     checked_mod: jet_foundation.checked_mod
     foundation: jet_foundation.common
+    lint: jet_ir.lint
     threads: jet_foundation.threads
     verify_own: jet_ir.verify_own
 }
@@ -81,6 +82,97 @@ priv stop_edge_drops: fn(f: shared3.Function, call: Int) -> Int {
     m.functions.push(b.f.move())
     findings: shared3.module4(^m, "ir.build", threads.compiler_threads_single())
     assert_eq(findings.len(), 0)
+}
+
+// `text` is read by the cleanups of a function and of a transaction inside it.
+// Both reach it through a hand-over slot of their own; the function's runs
+// last, so its slot owns the text and the transaction's only reads it.
+#Test("a local read by the cleanups of two scopes keeps one owner when it is handed over, on a stop too") {
+    ^m: shared3.module_new()
+    m.stop_points = true
+    p: shared3.program_standalone()
+    ^b: shared3.builder_new(shared3.function_new(^m, "run", "test:stop.handed", "", "stop.jet", 1))
+    span: foundation.Span{start: 0, end: 0}
+    text: foundation.user_local("text", span, foundation.TYPE_ID_STRING)
+    ^cleanups: [Int]{}
+    loop (slot, target) in ([checked_mod.TDeferScope]{checked_mod.TDeferScope.Fn, checked_mod.TDeferScope.Transact}) {
+        read: shared3.node2(^m, p, ^b, foundation.TYPE_ID_STRING, foundation.NodeKind.Local{local: foundation.user_local("text", span, foundation.TYPE_ID_STRING)}, span)
+        output: shared3.node2(^m, p, ^b, foundation.TYPE_ID_UNIT, foundation.NodeKind.Print{value: read}, span)
+        printed: shared3.stmt_node(^b, foundation.StmtKind.ExprStmt{value: output, span: span})
+        spec: foundation.TDeferSpec{
+            when: checked_mod.TDeferWhen.Always, scope: target, label: "",
+            multiplicity: checked_mod.TDeferMultiplicity.Once, bound: 1, exits_transaction: false,
+            handovers: [checked_mod.TDeferHandover]{checked_mod.TDeferHandover{local: foundation.user_local("text", span, foundation.TYPE_ID_STRING), ty: foundation.TYPE_ID_STRING, slot_id: slot, takes: false, decl_scope_depth: 2}}, site_id: slot,
+        }
+        cleanups.push(shared3.stmt_node(^b, foundation.StmtKind.Defer{spec: spec, body: [Int]{printed}, span: span}))
+    }
+    loop kind in ([shared3.ScopeKind]{shared3.ScopeKind.Fn, shared3.ScopeKind.Transact}) {
+        shared3.scope_open(^b)
+        b.scope_meta[b.scope_meta.len() - 1].kind = kind
+        shared3.defer_prepare_scope(^m, p, ^b, b.scopes.len() - 1, cleanups)
+    }
+    assert_eq(b.handovers.len(), 2)
+    shared3.scope_open(^b)
+    big: shared3.node2(^m, p, ^b, foundation.TYPE_ID_INT, foundation.NodeKind.IntLit{value: 9223372036854775807, width: None}, span)
+    made: shared3.node2(^m, p, ^b, foundation.TYPE_ID_STRING, foundation.NodeKind.StrLit{parts: [body.StrPart2]{body.StrPart2.Interpolation{value: big, debug: false}}}, span)
+    let_text: shared3.stmt_node(^b, foundation.StmtKind.Let{local: text, let_ty: foundation.TLetTy.Inferred, init: made, span: span})
+    number: shared3.node2(^m, p, ^b, foundation.TYPE_ID_UNIT, foundation.NodeKind.Print{value: big}, span)
+    after: shared3.stmt_node(^b, foundation.StmtKind.ExprStmt{value: number, span: span})
+    shared3.stmts2(^m, p, ^b, [Int]{let_text, cleanups[0], cleanups[1], after})
+    loop _ in 0..<3 { shared3.scope_close(^m, ^b) }
+    _: shared3.emit2(^b.f, shared3.Op2.Return, -1, -1, -1, -1, 1)
+    assert_eq(b.failures.len(), 0)
+    assert_eq(b.error, "")
+    m.functions.push(b.f.move())
+    findings: shared3.module4(^m, "ir.build", threads.compiler_threads_single())
+    assert(findings.len() == 0, "handed to two scopes: {lint.text2(findings)}")
+}
+
+#Test("a nearer cleanup that takes a local handed to an outer cleanup is refused, while the outer taking it stays clean") {
+    loop nearer_takes in [Bool]{true, false} {
+        ^m: shared3.module_new()
+        m.stop_points = true
+        p: shared3.program_standalone()
+        ^b: shared3.builder_new(shared3.function_new(^m, "run", "test:stop.handed_takes", "", "stop.jet", 1))
+        span: foundation.Span{start: 0, end: 0}
+        text: foundation.user_local("text", span, foundation.TYPE_ID_STRING)
+        ^cleanups: [Int]{}
+        loop (slot, target) in ([checked_mod.TDeferScope]{checked_mod.TDeferScope.Fn, checked_mod.TDeferScope.Transact}) {
+            takes_here: if slot == 0 { !nearer_takes } else { nearer_takes }
+            read: shared3.node2(^m, p, ^b, foundation.TYPE_ID_STRING, foundation.NodeKind.Local{local: foundation.user_local("text", span, foundation.TYPE_ID_STRING)}, span)
+            output: shared3.node2(^m, p, ^b, foundation.TYPE_ID_UNIT, foundation.NodeKind.Print{value: read}, span)
+            printed: shared3.stmt_node(^b, foundation.StmtKind.ExprStmt{value: output, span: span})
+            spec: foundation.TDeferSpec{
+                when: checked_mod.TDeferWhen.Always, scope: target, label: "",
+                multiplicity: checked_mod.TDeferMultiplicity.Once, bound: 1, exits_transaction: false,
+                handovers: [checked_mod.TDeferHandover]{checked_mod.TDeferHandover{local: foundation.user_local("text", span, foundation.TYPE_ID_STRING), ty: foundation.TYPE_ID_STRING, slot_id: slot, takes: takes_here, decl_scope_depth: 2}}, site_id: slot,
+            }
+            cleanups.push(shared3.stmt_node(^b, foundation.StmtKind.Defer{spec: spec, body: [Int]{printed}, span: span}))
+        }
+        loop kind in ([shared3.ScopeKind]{shared3.ScopeKind.Fn, shared3.ScopeKind.Transact}) {
+            shared3.scope_open(^b)
+            b.scope_meta[b.scope_meta.len() - 1].kind = kind
+            shared3.defer_prepare_scope(^m, p, ^b, b.scopes.len() - 1, cleanups)
+        }
+        assert_eq(b.handovers.len(), 2)
+        shared3.scope_open(^b)
+        big: shared3.node2(^m, p, ^b, foundation.TYPE_ID_INT, foundation.NodeKind.IntLit{value: 9223372036854775807, width: None}, span)
+        made: shared3.node2(^m, p, ^b, foundation.TYPE_ID_STRING, foundation.NodeKind.StrLit{parts: [body.StrPart2]{body.StrPart2.Interpolation{value: big, debug: false}}}, span)
+        let_text: shared3.stmt_node(^b, foundation.StmtKind.Let{local: text, let_ty: foundation.TLetTy.Inferred, init: made, span: span})
+        order: if nearer_takes { [Int]{let_text, cleanups[1], cleanups[0]} } else { [Int]{let_text, cleanups[0], cleanups[1]} }
+        shared3.stmts2(^m, p, ^b, order)
+        loop _ in 0..<3 { shared3.scope_close(^m, ^b) }
+        _: shared3.emit2(^b.f, shared3.Op2.Return, -1, -1, -1, -1, 1)
+        if nearer_takes {
+            assert(b.error.contains("nearer #Defer"), "expected nearer-taking defer refusal, got: {b.error}")
+        } else {
+            assert_eq(b.failures.len(), 0)
+            assert_eq(b.error, "")
+            m.functions.push(b.f.move())
+            findings: shared3.module4(^m, "ir.build", threads.compiler_threads_single())
+            assert(findings.len() == 0, "outer-taking defer: {lint.text2(findings)}")
+        }
+    }
 }
 
 #Test("a stop after a word record's constructor releases the handle and the borrowed Int") {

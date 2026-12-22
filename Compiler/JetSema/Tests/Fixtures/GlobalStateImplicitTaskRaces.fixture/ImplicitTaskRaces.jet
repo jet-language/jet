@@ -1,0 +1,490 @@
+// Regression fixture for Commit 3 (task races through implicit calls):
+// concurrent tasks that touch changeable module variables through `display`
+// or `Close` must be refused with E1101 (races/combinators) or E1102
+// (unscoped task).
+^items: [String]{}
+
+LoopStepMode: enum {
+    Stop,
+    Again,
+}
+
+bump: fn() { items.push("item") }
+
+DisplayLoud: struct {
+    n: Int,
+    impl Display {
+        display: fn(self) -> String {
+            bump()
+            "loud"
+        }
+    }
+}
+
+CloseLoud: struct {
+    n: Int,
+    impl Close {
+        close: fn(^^self) { bump() }
+    }
+}
+
+IterLoud: struct {
+    n: Int,
+    impl Iterator {
+        Item: Int,
+        next: fn(^self) -> Int? {
+            bump()
+            if self.n > 1 { return None }
+            self.n += 1
+            Val(self.n)
+        }
+    }
+}
+
+CleanOnceIter: struct {
+    left: Int,
+    impl Iterator {
+        Item: Int,
+        Error: Never,
+        next: fn(^self) -> Int? {
+            if self.left <= 0 { return None }
+            self.left -= 1
+            Val(self.left)
+        }
+    }
+}
+
+WriteIterCleanNext: struct {
+    n: Int,
+    impl Iterable {
+        Iter: CleanOnceIter,
+        iter: fn(^^self) -> CleanOnceIter {
+            bump()
+            CleanOnceIter{left: self.n}
+        }
+    }
+}
+
+touch: fn(v: CloseLoud) -> Int { v.n }
+
+race_read_display: fn() {
+    workers: #Task(.Group) {
+        writer: #Task { "{DisplayLoud{n: 1}}".len() }
+        reader: #Task { items.len() }
+        _: writer.join() !! 0
+        print(reader.join() !! 0)
+    }
+}
+
+race_write_display: fn() {
+    workers: #Task(.Group) {
+        first: #Task { "{DisplayLoud{n: 1}}".len() }
+        second: #Task { "{DisplayLoud{n: 2}}".len() }
+        _: first.join() !! 0
+        print(second.join() !! 0)
+    }
+}
+
+race_read_close: fn() {
+    workers: #Task(.Group) {
+        writer: #Task { touch(CloseLoud{n: 1}) }
+        reader: #Task { items.len() }
+        _: writer.join() !! 0
+        print(reader.join() !! 0)
+    }
+}
+
+race_write_close: fn() {
+    workers: #Task(.Group) {
+        first: #Task { touch(CloseLoud{n: 1}) }
+        second: #Task { touch(CloseLoud{n: 2}) }
+        _: first.join() !! 0
+        print(second.join() !! 0)
+    }
+}
+
+race_combinator_display: fn() {
+    _: (#Task(.All) { "{DisplayLoud{n: 1}}".len(), 2 }) !! [Int]{}
+}
+
+race_unscoped_close: fn() {
+    t: #Task { touch(CloseLoud{n: 1}) }
+    print(t.join() !! 0)
+}
+
+race_opener_iterator: fn() {
+    workers: #Task(.Group) {
+        reader: #Task { items.len() }
+        ^it: IterLoud{n: 0}
+        loop y in it { print(y) }
+        print(reader.join() !! 0)
+    }
+}
+
+race_opener_next_after_body: fn() {
+    workers: #Task(.Group) {
+        ^it: IterLoud{n: 0}
+        loop y in it {
+            reader: #Task { items.len() }
+            print("{y} {reader.join() !! 0}")
+        }
+    }
+}
+
+race_opener_iter_before_loop: fn() {
+    workers: #Task(.Group) {
+        reader: #Task { items.len() }
+        loop y in WriteIterCleanNext{n: 1} {
+            print(y)
+        }
+        print(reader.join() !! 0)
+    }
+}
+
+race_opener_while_cond_display: fn() {
+    workers: #Task(.Group) {
+        ^n: 0
+        loop n < 2 && "{DisplayLoud{n: n}}".len() > 0 {
+            reader: #Task { items.len() }
+            print(reader.join() !! 0)
+            n += 1
+        }
+    }
+}
+
+race_opener_counted_step_display: fn() {
+    workers: #Task(.Group) {
+        got: [loop ^i: 0, i < 2, i += "{DisplayLoud{n: i}}".len() + 0 {
+            reader: #Task { items.len() }
+            reader.join() !! 0
+        }]
+        print(got.len())
+    }
+}
+
+race_opener_loop_pre_spawn_display: fn() {
+    workers: #Task(.Group) {
+        ^n: 0
+        loop n < 2 {
+            print("{DisplayLoud{n: n}}")
+            reader: #Task { items.len() }
+            print(reader.join() !! 0)
+            n += 1
+        }
+    }
+}
+
+race_opener_assign_target_display: fn() {
+    workers: #Task(.Group) {
+        ^m: [String:Int]{}
+        reader: #Task { items.len() }
+        m["{DisplayLoud{n: 0}}"] = 1
+        print("{m.len()} {reader.join() !! 0}")
+    }
+}
+
+race_opener_match_skip_before_break: fn(mode: LoopStepMode) {
+    workers: #Task(.Group) {
+        loop {
+            print("{DisplayLoud{n: 0}}")
+            reader: #Task { items.len() }
+            print(reader.join() !! 0)
+            if mode == {
+                .Stop -> {}
+                .Again -> skip
+            }
+            break
+        }
+    }
+}
+
+race_opener_labeled_skip_outer: fn(flag: Bool) {
+    workers: #Task(.Group) {
+        outer: loop {
+            print("{DisplayLoud{n: 0}}")
+            loop {
+                reader: #Task { items.len() }
+                print(reader.join() !! 0)
+                if flag { skip(outer) }
+                break(outer)
+            }
+        }
+    }
+}
+
+race_opener_branch_spawn_skip: fn() {
+    workers: #Task(.Group) {
+        ^n: 0
+        loop n < 2 {
+            print("{DisplayLoud{n: n}}")
+            if n == 0 {
+                reader: #Task { items.len() }
+                print(reader.join() !! 0)
+                n += 1
+                skip
+            }
+            n += 1
+        }
+    }
+}
+
+race_opener_nested_for_in_outer_repeats: fn() {
+    workers: #Task(.Group) {
+        loop a in 0..<2 {
+            loop b in WriteIterCleanNext{n: 1} {
+                reader: #Task { items.len() }
+                print("{a} {b} {reader.join() !! 0}")
+                break
+            }
+        }
+    }
+}
+
+race_opener_skip_then_break_post_loop_display: fn() {
+    workers: #Task(.Group) {
+        ^first: true
+        loop {
+            if first {
+                reader: #Task { items.len() }
+                print(reader.join() !! 0)
+                first = false
+                skip
+            } else {
+                break
+            }
+        }
+        print("{DisplayLoud{n: 0}}")
+    }
+}
+
+race_repeating_loop_writer_display: fn(stop: Bool) {
+    workers: #Task(.Group) {
+        loop {
+            writer: #Task { "{DisplayLoud{n: 0}}".len() }
+            print(writer.join() !! 0)
+            if stop { break }
+        }
+    }
+}
+
+race_multi_range_writer_display: fn() {
+    workers: #Task(.Group) {
+        loop i in 0..<2 {
+            writer: #Task { "{DisplayLoud{n: i}}".len() }
+            print(writer.join() !! 0)
+        }
+    }
+}
+
+race_negative_step_range_writer_display: fn() {
+    workers: #Task(.Group) {
+        loop i in 0..(-2), -2 {
+            writer: #Task { "{DisplayLoud{n: i}}".len() }
+            print(writer.join() !! 0)
+        }
+    }
+}
+
+race_opener_unknown_range_break_outer: fn(n: Int) {
+    workers: #Task(.Group) {
+        outer: loop {
+            reader: #Task { items.len() }
+            print(reader.join() !! 0)
+            loop _ in 0..<n {
+                break(outer)
+            }
+            print("{DisplayLoud{n: 0}}")
+            break
+        }
+    }
+}
+
+race_source_range_multi_writer_display: fn() {
+    workers: #Task(.Group) {
+        rng: 0..<2
+        loop i in rng {
+            writer: #Task { "{DisplayLoud{n: i}}".len() }
+            print(writer.join() !! 0)
+        }
+    }
+}
+
+race_opener_source_range_empty_break_outer: fn() {
+    workers: #Task(.Group) {
+        rng: 0..<0
+        outer: loop {
+            reader: #Task { items.len() }
+            print(reader.join() !! 0)
+            loop _ in rng {
+                break(outer)
+            }
+            print("{DisplayLoud{n: 0}}")
+            break
+        }
+    }
+}
+
+race_mutable_source_range_writer_display: fn() {
+    workers: #Task(.Group) {
+        ^rng: 0..<1
+        rng = 0..<2
+        loop i in rng {
+            writer: #Task { "{DisplayLoud{n: i}}".len() }
+            print(writer.join() !! 0)
+        }
+    }
+}
+
+race_outer_mutable_source_range_writer_display: fn() {
+    ^rng: 0..<1
+    rng = 0..<2
+    workers: #Task(.Group) {
+        loop i in rng {
+            writer: #Task { "{DisplayLoud{n: i}}".len() }
+            print(writer.join() !! 0)
+        }
+    }
+}
+
+race_opener_reassign_close: fn() {
+    ^c: CloseLoud{n: 1}
+    c2: CloseLoud{n: 2}
+    workers: #Task(.Group) {
+        reader: #Task { items.len() }
+        c = c2.move()
+        print(reader.join() !! 0)
+    }
+    print(c.n)
+}
+
+race_nested_group_opener_display: fn() {
+    outer: #Task(.Group) {
+        reader: #Task { items.len() }
+        inner: #Task(.Group) {
+            print("{DisplayLoud{n: 1}}")
+        }
+        print(reader.join() !! 0)
+    }
+}
+
+race_nested_group_child_display: fn() {
+    outer: #Task(.Group) {
+        reader: #Task { items.len() }
+        inner: #Task(.Group) {
+            writer: #Task { "{DisplayLoud{n: 1}}".len() }
+            print(writer.join() !! 0)
+        }
+        print(reader.join() !! 0)
+    }
+}
+
+race_loop_outer_reader_nested_group_writer_display: fn() {
+    outer: #Task(.Group) {
+        loop i in 0..<2 {
+            inner: #Task(.Group) {
+                w: #Task { "{DisplayLoud{n: i}}".len() }
+                print(w.join() !! 0)
+            }
+            r: #Task { items.len() }
+            print(r.join() !! 0)
+        }
+    }
+}
+
+run_invoked_task_lambda_display: fn() -> Int {
+    f: fn() -> Int { "{DisplayLoud{n: 1}}".len() }
+    f()
+}
+
+race_opener_helper_invoked_lambda_display: fn() {
+    workers: #Task(.Group) {
+        r: #Task { items.len() }
+        print(run_invoked_task_lambda_display())
+        print(r.join() !! 0)
+    }
+}
+
+race_opener_indirect_forward_lambda_display: fn() {
+    workers: #Task(.Group) {
+        r: #Task { items.len() }
+        apply: fn(cb: fn() -> Int) -> Int { cb() }
+        print(apply(fn() -> Int { "{DisplayLoud{n: 1}}".len() }))
+        print(r.join() !! 0)
+    }
+}
+
+run_indirect_forward_task_lambda_display: fn() -> Int {
+    apply: fn(cb: fn() -> Int) -> Int { cb() }
+    writer: fn() -> Int { "{DisplayLoud{n: 1}}".len() }
+    apply(writer)
+}
+
+race_opener_helper_indirect_forward_lambda_display: fn() {
+    workers: #Task(.Group) {
+        r: #Task { items.len() }
+        print(run_indirect_forward_task_lambda_display())
+        print(r.join() !! 0)
+    }
+}
+
+run_deep_alias_forward_task_lambda_display: fn() -> Int {
+    apply: fn(cb: ^^fn() -> Int) -> Int {
+        a1: cb
+        a2: a1
+        a3: a2
+        a4: a3
+        a5: a4
+        a6: a5
+        a7: a6
+        a8: a7
+        a9: a8
+        a9()
+    }
+    apply(fn() -> Int { "{DisplayLoud{n: 1}}".len() })
+}
+
+race_opener_helper_deep_alias_forward_lambda_display: fn() {
+    workers: #Task(.Group) {
+        r: #Task { items.len() }
+        print(run_deep_alias_forward_task_lambda_display())
+        print(r.join() !! 0)
+    }
+}
+
+run: fn() {
+    race_read_display()
+    race_write_display()
+    race_read_close()
+    race_write_close()
+    race_combinator_display()
+    race_unscoped_close()
+    race_opener_iterator()
+    race_opener_next_after_body()
+    race_opener_iter_before_loop()
+    race_opener_while_cond_display()
+    race_opener_counted_step_display()
+    race_opener_loop_pre_spawn_display()
+    race_opener_assign_target_display()
+    race_opener_match_skip_before_break(LoopStepMode.Again)
+    race_opener_labeled_skip_outer(true)
+    race_opener_branch_spawn_skip()
+    race_opener_nested_for_in_outer_repeats()
+    race_opener_skip_then_break_post_loop_display()
+    race_repeating_loop_writer_display(true)
+    race_multi_range_writer_display()
+    race_negative_step_range_writer_display()
+    race_opener_unknown_range_break_outer(0)
+    race_source_range_multi_writer_display()
+    race_opener_source_range_empty_break_outer()
+    race_mutable_source_range_writer_display()
+    race_outer_mutable_source_range_writer_display()
+    race_opener_reassign_close()
+    race_nested_group_opener_display()
+    race_nested_group_child_display()
+    race_loop_outer_reader_nested_group_writer_display()
+    race_opener_helper_invoked_lambda_display()
+    race_opener_indirect_forward_lambda_display()
+    race_opener_helper_indirect_forward_lambda_display()
+    race_opener_helper_deep_alias_forward_lambda_display()
+    print(items.len())
+}

@@ -1,0 +1,40 @@
+use mail: core.net.mail
+
+// `text` as one message: "accepted", or the kind of its refusal.
+outcome: fn(text: String, limits: mail.MailLimits) -> String {
+    if mail.parse(text.bytes().copy(), limits: limits) == {
+        .Ok(_) -> "accepted"
+        .Err(error) -> "refused {error.kind:Debug}"
+    }
+}
+
+repeated: fn(text: String, count: Int) -> String {
+    ^out: [String]{}
+    loop _ in 0..<count { out.push(text.copy()) }
+    out.join("")
+}
+
+// `depth` multiparts, each the only part of the one around it.
+nested: fn(depth: Int) -> String {
+    ^out: ""
+    loop level in 0..<depth { out = "{out}Content-Type: multipart/mixed; boundary=\"<{level}>\"\r\n\r\n--<{level}>\r\n" }
+    out = "{out}\r\nleaf"
+    loop level in 0..<depth { out = "{out}\r\n--<{depth - 1 - level}>--" }
+    out
+}
+
+run: fn() {
+    safe: mail.MailLimits.safe()
+    head: "Content-Type: multipart/mixed; boundary=b\r\n\r\n"
+    part: "--b\r\n\r\n\r\n"
+    print("1000 parts {outcome("{head}{repeated(part, 999)}--b--", safe)}")
+    print("1001 parts {outcome("{head}{repeated(part, 1000)}--b--", safe)}")
+    print("16 levels {outcome(nested(16), safe)}")
+    print("17 levels {outcome(nested(17), safe)}")
+    messages: repeated("Content-Type: message/rfc822\r\n\r\n", 17)
+    print("17 embedded messages {outcome(messages, safe)}")
+    print("1001 fields in a part {outcome("{head}--b\r\n{repeated("A: 1\r\n", 1001)}\r\n\r\n--b--", safe)}")
+    ten: mail.MailLimits{max_decoded_bytes: Val(10), ...mail.MailLimits.safe()}
+    print("10 decoded bytes {outcome("{head}--b\r\n\r\n12345\r\n--b\r\n\r\n67890\r\n--b--", ten)}")
+    print("11 decoded bytes {outcome("{head}--b\r\n\r\n12345\r\n--b\r\n\r\n678901\r\n--b--", ten)}")
+}

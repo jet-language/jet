@@ -1,0 +1,63 @@
+use {
+    body: jet_foundation.body
+    lint: jet_ir.lint
+    shared3: jet_ir.shared3
+}
+use {
+    foundation: jet_foundation.common
+    threads: jet_foundation.threads
+}
+
+// `if x != None { return x }` reads, after sema, as `if x == .Val(x) { return
+// x }`: the returned `x` is the payload the presence test bound, wrapped in
+// `Val` again. An Option the function owns is that `Val(x)` already, so it
+// moves out whole; a lent Option keeps its value, so the return copies it.
+
+RETURN_SPAN: foundation.Span{start: 0, end: 0}
+
+#Test("returning a presence test's payload moves the Option it matched") {
+    loop owned in ([Bool]{true, false}) {
+        ^m: shared3.module_new()
+        m.stop_points = true
+        p: shared3.program_standalone()
+        ^b: shared3.builder_new(shared3.function_new(^m, "give", "test:return.give", "", "return.jet", 1))
+        text: foundation.TYPE_ID_STRING
+        maybe: shared3.type_make2(^m, p, foundation.TypeView.Option{inner: text})
+        b.ret = maybe
+        b.f.result = shared3.value_type2(^m, p, maybe) ?? panic("missing String? row")
+        ^steps: [Int]{}
+        if owned {
+            made: shared3.node2(^m, p, ^b, text, foundation.NodeKind.StrLit{parts: [body.StrPart2]{body.StrPart2.Literal{text: "a text long enough to live in its own buffer"}}}, RETURN_SPAN)
+            wrapped: shared3.node2(^m, p, ^b, maybe, foundation.NodeKind.Present{value: made}, RETURN_SPAN)
+            steps.push(shared3.stmt_node(^b, foundation.StmtKind.Let{local: foundation.user_local("x", RETURN_SPAN, maybe), let_ty: foundation.TLetTy.Inferred, init: wrapped, span: RETURN_SPAN}))
+        } else {
+            _: shared3.param_slot(^m, p, ^b, maybe, false, false, "x") ?? panic("no layout for x")
+        }
+        subject: shared3.node2(^m, p, ^b, maybe, foundation.NodeKind.Local{local: foundation.user_local("x", RETURN_SPAN, maybe)}, RETURN_SPAN)
+        payload: shared3.node2(^m, p, ^b, text, foundation.NodeKind.Local{local: foundation.user_local("x", RETURN_SPAN, text)}, RETURN_SPAN)
+        again: shared3.node2(^m, p, ^b, maybe, foundation.NodeKind.Present{value: payload}, RETURN_SPAN)
+        give: shared3.stmt_node(^b, foundation.StmtKind.Return{value: Val(again), span: RETURN_SPAN})
+        pattern: foundation.Pattern{
+            shape: foundation.PatternShape.Present{binding: "x", binding_span: RETURN_SPAN, inner: None, span: RETURN_SPAN},
+            bindings: [foundation.TPatternBindingFact]{foundation.TPatternBindingFact{name: "x", span: RETURN_SPAN, ty: text, mutable: false, symbol_id: None}},
+            enum_type: None,
+            position: foundation.TPatternPosition.Binding,
+            mutable: false,
+            boxed: false,
+        }
+        steps.push(shared3.stmt_node(^b, foundation.StmtKind.If{condition: foundation.IfCond.IfLet{pattern: pattern, subj: subject}, then_body: [Int]{give}, else_body: None, else_is_elseif: false, span: RETURN_SPAN}))
+        none: shared3.node2(^m, p, ^b, maybe, foundation.NodeKind.Absent, RETURN_SPAN)
+        steps.push(shared3.stmt_node(^b, foundation.StmtKind.Return{value: Val(none), span: RETURN_SPAN}))
+        shared3.stmts2(^m, p, ^b, steps)
+        assert_eq(b.error, "")
+        assert_eq(b.failures.len(), 0)
+        ^copies: 0
+        loop at in 0..<b.f.op.len() {
+            if b.f.op[at] == .CallRuntime && shared3.name_at(m, b.f.a[at]).starts_with("jet_rt_string_clone") { copies += 1 }
+        }
+        assert_eq(copies, if owned { 0 } else { 1 })
+        m.functions.push(b.f.move())
+        findings: shared3.module4(^m, "ir.build", threads.compiler_threads_single())
+        assert(findings.len() == 0, "return ownership: {lint.text2(findings)}")
+    }
+}

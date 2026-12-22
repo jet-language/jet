@@ -628,6 +628,7 @@ The built-module inventory is a source-facing registry, not a missing-domain led
 - `core.encoding.msgpack`
 - `core.encoding.patchable` — `#Patchable` struct marker generating nested `T.Patch` (each stored field wrapped `?` with default `None`), `t.apply(patch)` (`T ValidationError<T>!` when `T` has `Validate`, e.g. `#Check` rules), `T.diff(new, old)`, `patch.merge(other)`, and shallow `patch.set(.field, value)` (`patch.field = Val(value)`; multi-segment or indexed paths are refused)
 - `core.encoding.plist`
+- `core.encoding.quoted_printable` — RFC 2045 quoted-printable over bytes: `encode`, `decode`, an incremental `decoder` and a streaming `reader`
 - `core.encoding.validate` — `Validate` trait, `FieldChecks<T>` builder (`FieldChecks.over(value).check(holds, at: .steps[i].title, reason: "…").finish()`), and `ValidationError<T>` (`errors_at`, `has_error_at`, `form_errors`) keyed by `FieldPath<T>` (see [`Examples/Data/Validate.jet`](../../../Examples/Data/Validate.jet))
 - `core.effects` — `#Effect` provider traits, host defaults (`default:`), per-operation leaf bounds on `FS`, `Env`, and `DB`, and pure deterministic test fakes for `Time`, `FS`, `Rand`, `Env`, `IO`, `Log`, `Net`, `DB`, `Exec`, and `Secret`, swappable via `#Context(...)` with static effect discharge (see [`Examples/ErrorsAndEffects/Effects/EffectProviderTraits.jet`](../../../Examples/ErrorsAndEffects/Effects/EffectProviderTraits.jet) and [`Examples/ErrorsAndEffects/Effects/ServiceEffectProviders.jet`](../../../Examples/ErrorsAndEffects/Effects/ServiceEffectProviders.jet))
 - `core.encoding.json`
@@ -664,6 +665,7 @@ The built-module inventory is a source-facing registry, not a missing-domain led
 - `core.mem.native`
 - `core.meta`
 - `core.net`
+- `core.net.mail` — reads mail that strangers wrote and never sends it: `reader` pulls a message from any `Reader` part by part, each part's decoded body streamed; `parse` holds a whole message as a tree; `addresses` splits an address list into local parts and domains. `MailLimits.safe()` bounds every size, count and depth, a broken message is a typed `MailError`, and what was accepted against a rule is in `MailReader.defects` (see [`Examples/Network/MailMessage.jet`](../../../Examples/Network/MailMessage.jet))
 - `core.net.mime`
 - `core.net.url`
 - `core.net.tls`
@@ -1776,6 +1778,8 @@ decode_base32: fn(text: String) -> [U8] Base64Error!
 pad: fn(text: String) -> String
 unpad: fn(text: String) -> String
 is_base64: fn(text: String) -> Bool
+decoder: fn() -> Base64Decoder
+reader: fn<R: Reader>(input: ^^R) -> Base64Reader<R>
 ```
 
 ### `core.encoding.beve`
@@ -1879,8 +1883,6 @@ b2a_base64: fn(data: [U8]) -> String
 a2b_base64: fn(text: String) -> [U8] HexError!
 crc_hqx: fn(data: [U8], value: Int) -> Int
 crc32: fn(data: [U8]) -> Int
-b2a_qp: fn(data: [U8]) -> String
-a2b_qp: fn(text: String) -> [U8]
 b2a_uu: fn(data: [U8]) -> String
 a2b_uu: fn(text: String) -> [U8]
 dump: fn(data: [U8]) -> String
@@ -1967,6 +1969,15 @@ decode: fn<T: Decode>(bytes: [U8], limits: EncodingLimits{EncodingLimits.safe()}
 decode_string: fn<T: Decode>(text: String, limits: EncodingLimits{EncodingLimits.safe()}) -> T [FieldError]!
 encode: fn<T: Encode>(value: T, limits: EncodingLimits{EncodingLimits.safe()}) -> [U8] EncodingError!
 to_string: fn<T: Encode>(value: T, limits: EncodingLimits{EncodingLimits.safe()}) -> String EncodingError!
+```
+
+### `core.encoding.quoted_printable`
+
+```text
+encode: fn(data: [U8]) -> String
+decode: fn(data: [U8]) -> [U8] QuotedPrintableError!
+decoder: fn() -> QuotedPrintableDecoder
+reader: fn<R: Reader>(input: ^^R) -> QuotedPrintableReader<R>
 ```
 
 ### `core.encoding.toml`
@@ -3046,6 +3057,14 @@ error_address: fn(failure: NetError) -> String?
 error_name: fn(failure: NetError) -> String?
 error_os_code: fn(failure: NetError) -> Int?
 addressfamily: fn(addr: SocketAddr) -> String
+```
+
+### `core.net.mail`
+
+```text
+addresses: fn(text: String, limits: MailLimits{MailLimits.safe()}) -[]> [MailAddress] MailError!
+reader: fn<R: Reader>(input: ^^R, limits: MailLimits{MailLimits.safe()}) -> MailReader<R>
+parse: fn(input: ^^[U8], limits: MailLimits{MailLimits.safe()}) -[]> MailMessage MailError!
 ```
 
 ### `core.net.mime`

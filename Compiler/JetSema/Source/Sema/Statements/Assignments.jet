@@ -981,6 +981,14 @@ stmt_place_writes_through_raw_ptr: fn(type_table: foundation.Interner, type_delt
     false
 }
 
+priv sema_stmt_record_place_module_storage_write: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, target: foundation.LValue, span: foundation.Span, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) {
+    if target == {
+        .Field(base, _, _) -> shared3.scope_record_lent_write(^type_delta, tables, base, span, program, environment, ^check)
+        .Index(base, _, _, _) -> shared3.scope_record_lent_write(^type_delta, tables, base, span, program, environment, ^check)
+        .Local(_, _) -> {}
+    }
+}
+
 // The write of `expr` (combined by `op`) through the checked `place` of `target`.
 stmt_check_place_assignment: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, target: foundation.LValue, checked_place: ^^shared3.TExpr, op: foundation.BinOp?, op_span: foundation.Span, expr: foundation.ExprNode, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TStmt? {
     exit_diagnostics: check.diagnostics.len()
@@ -1014,7 +1022,9 @@ stmt_check_place_assignment: fn(type_delta: ^[foundation.InternerDelta], tables:
         steps.push(shared3.arena_adopt(program.registration_graph.interner, ^check.context, checked))
         set: foundation.HandleOp.DynSetPath{keys: keys, site: site, location: shared3.expression_panic_location(environment, program, check.scopes, span)}
         value: shared3.node2(program.registration_graph.interner, ^check.context, foundation.TYPE_ID_UNIT, foundation.NodeKind.HandleMethod{receiver: root, operation: set, args: steps.move()}, span)
-        return Val(shared3.TStmt.ExprStmt{value: value, span: foundation.Span{start: span.start, end: overlay.ast_over_expr_span(tables, check.tables_own, expr).end}})
+        dyn_span: foundation.Span{start: span.start, end: overlay.ast_over_expr_span(tables, check.tables_own, expr).end}
+        sema_stmt_record_place_module_storage_write(^type_delta, tables, target, dyn_span, program, environment, ^check)
+        return Val(shared3.TStmt.ExprStmt{value: value, span: dyn_span})
     }
     // E0362: a compound operator hook on a field below a nested owner has no
     // operator-place lowering.
@@ -1157,6 +1167,9 @@ stmt_check_place_assignment: fn(type_delta: ^[foundation.InternerDelta], tables:
             place.kind = shared3.TExprKind.Index{base: base, index: index, kind: kind, access: foundation.AccessConvention.Write, checked_call: checked_call, location: location}
         }
         .IntLit(_, _) | .StrLit(_) | .Local(_) | .InlineBlock(_) | .CtLit(_) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardWait(_, _, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .DistinctRaw(_) | .Present(_) | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .FnValue(_) | .Flat(_) -> {}
+    }
+    if !stmt_place_writes_through_raw_ptr(program.registration_graph.interner, type_delta, check.context.arena.tree, place) {
+        sema_stmt_record_place_module_storage_write(^type_delta, tables, target, assign_span, program, environment, ^check)
     }
     given: shared3.copy_site_hand_over(type_delta, tables, expr, ^^checked, moves_value, program, check)
     Val(shared3.TStmt.Assign{place: shared3.TPlace.Expr{value: place}, op: tree_op, value: given, line: line, span: assign_span})

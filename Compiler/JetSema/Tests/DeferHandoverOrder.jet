@@ -1,0 +1,178 @@
+// Cross-scope `#Defer` handover order (E0526): a nearer cleanup that takes an
+// inner local runs before an outer cleanup targeting an enclosing scope, so
+// registering a nearer taking `#Defer` (outer loop label, `.Transact`, or
+// `.Block`) in EITHER registration order relative to an outer-scope reader
+// must be refused, naming both cleanups. Legal pairs (farther takes / nearer
+// reads, both read, or same-target LIFO where the taker is registered first)
+// stay accepted.
+use {
+    shared4: jet_driver.shared4
+    shared5: jet_cli.shared5
+    diagnostic_mod: jet_foundation.diagnostic
+}
+use {
+    foundation: jet_foundation.common
+    verbs: jet_driver.verbs
+}
+
+defer_order_compile: fn(file: String) -> [foundation.Diagnostic] Err! {
+    checked: shared5.compile_file(file, false, None, shared4.CompileMode.Program)!
+    if checked == {
+        .Refused(refusal) -> panic("{file}: {refusal.stderr}")
+        .Compiled(result, snapshot) -> {
+            if result.internal_problem != None { panic("{file}: internal compiler failure") }
+            ^errors: [foundation.Diagnostic]{}
+            loop diagnostic in verbs.present_diagnostics(result.diagnostics, snapshot, result.generated_source_files) {
+                if diagnostic.severity == diagnostic_mod.ERROR { errors.push(diagnostic) }
+            }
+            return errors
+        }
+    }
+}
+
+defer_order_show: fn(diagnostics: [foundation.Diagnostic]) -> String {
+    rows: [loop item in diagnostics { "{item.code}: {item.what}" }]
+    rows.join(" | ")
+}
+
+#Test("nearer_outer_defer_taking_before_fn_reader_is_e0526") {
+    diagnostics: defer_order_compile("Compiler/JetSema/Tests/Fixtures/DeferHandoverNearerOuter.fixture/NearerOuterTakes.jet")!
+    if diagnostics.len() != 1 {
+        panic("expected 1 error, got {diagnostics.len()}: {defer_order_show(diagnostics)}")
+    }
+    if diagnostics[0].code != "E0526" || !diagnostics[0].what.contains("`text`") || !diagnostics[0].what.contains(".Fn") {
+        panic("unexpected diagnostic: {diagnostics[0].code}: {diagnostics[0].what}")
+    }
+    if diagnostics[0].labels.len() < 1 || !diagnostics[0].labels[0].message.contains("nearer `#Defer`") {
+        panic("expected secondary label naming nearer `#Defer`, got {diagnostics[0].labels.len()}")
+    }
+}
+
+#Test("nearer_transact_defer_taking_before_fn_reader_is_e0526") {
+    diagnostics: defer_order_compile("Compiler/JetSema/Tests/Fixtures/DeferHandoverNearerTransact.fixture/NearerTransactTakes.jet")!
+    if diagnostics.len() != 1 {
+        panic("expected 1 error, got {diagnostics.len()}: {defer_order_show(diagnostics)}")
+    }
+    if diagnostics[0].code != "E0526" || !diagnostics[0].what.contains("`text`") || !diagnostics[0].what.contains(".Fn") {
+        panic("unexpected diagnostic: {diagnostics[0].code}: {diagnostics[0].what}")
+    }
+    if diagnostics[0].labels.len() < 1 || !diagnostics[0].labels[0].message.contains("nearer `#Defer`") {
+        panic("expected secondary label naming nearer `#Defer`, got {diagnostics[0].labels.len()}")
+    }
+}
+
+#Test("block_defer_taking_before_fn_reader_is_e0526") {
+    diagnostics: defer_order_compile("Compiler/JetSema/Tests/Fixtures/DeferHandoverBlockTakes.fixture/BlockTakesThenFnReads.jet")!
+    if diagnostics.len() != 2 {
+        panic("expected 2 errors, got {diagnostics.len()}: {defer_order_show(diagnostics)}")
+    }
+    ^saw_text: false
+    ^saw_writer: false
+    loop item in diagnostics {
+        if item.code != "E0526" || item.labels.len() < 1 || !item.labels[0].message.contains("nearer `#Defer`") {
+            panic("unexpected diagnostic: {item.code}: {item.what}")
+        }
+        if item.what.contains("`text`") { saw_text = true }
+        if item.what.contains("`w`") { saw_writer = true }
+    }
+    if !saw_text || !saw_writer {
+        panic("expected both `text` and `w` E0526 diagnostics: {defer_order_show(diagnostics)}")
+    }
+}
+
+#Test("fn_reader_before_nearer_outer_defer_taking_is_e0526") {
+    diagnostics: defer_order_compile("Compiler/JetSema/Tests/Fixtures/DeferHandoverFnReadsThenNearerTakes.fixture/FnReadsThenNearerTakes.jet")!
+    if diagnostics.len() != 4 {
+        panic("expected 4 errors, got {diagnostics.len()}: {defer_order_show(diagnostics)}")
+    }
+    ^saw_tx_call: false
+    ^saw_tx_list: false
+    ^saw_outer_list: false
+    ^saw_same_tx: false
+    loop item in diagnostics {
+        if item.code != "E0526" || !item.what.contains("#Defer") || item.labels.len() < 1 {
+            panic("unexpected diagnostic: {item.code}: {item.what}")
+        }
+        has_label: item.labels[0].message.contains("cleanup capturing") || item.labels[0].message.contains("outer `#Defer`")
+        if !has_label {
+            panic("expected secondary label naming outer cleanup, got: {item.labels[0].message}")
+        }
+        if item.what.contains("`text_tx_call`") {
+            saw_tx_call = true
+        } else if item.what.contains("`text_tx_list`") {
+            saw_tx_list = true
+        } else if item.what.contains("`text_outer_list`") {
+            saw_outer_list = true
+        } else if item.what.contains("`text_same_tx`") {
+            saw_same_tx = true
+        } else {
+            panic("unexpected diagnostic: {item.code}: {item.what}")
+        }
+    }
+    if !saw_tx_call || !saw_tx_list || !saw_outer_list || !saw_same_tx {
+        panic("missing expected E0526 diagnostics: {defer_order_show(diagnostics)}")
+    }
+}
+
+#Test("fn_reader_before_block_defer_taking_is_e0526") {
+    diagnostics: defer_order_compile("Compiler/JetSema/Tests/Fixtures/DeferHandoverFnReadsThenBlockTakes.fixture/FnReadsThenBlockTakes.jet")!
+    if diagnostics.len() != 3 {
+        panic("expected 3 errors, got {diagnostics.len()}: {defer_order_show(diagnostics)}")
+    }
+    ^saw_call: false
+    ^saw_close: false
+    ^saw_list: false
+    loop item in diagnostics {
+        if item.code != "E0526" || !item.what.contains("#Defer") || item.labels.len() < 1 {
+            panic("unexpected diagnostic: {item.code}: {item.what}")
+        }
+        has_label: item.labels[0].message.contains("cleanup capturing") || item.labels[0].message.contains("outer `#Defer`")
+        if !has_label {
+            panic("expected secondary label naming outer cleanup, got: {item.labels[0].message}")
+        }
+        if item.what.contains("`text_call`") {
+            saw_call = true
+        } else if item.what.contains("`w`") {
+            saw_close = true
+        } else if item.what.contains("`text_list`") {
+            saw_list = true
+        } else {
+            panic("unexpected diagnostic: {item.code}: {item.what}")
+        }
+    }
+    if !saw_call || !saw_close || !saw_list {
+        panic("missing expected E0526 diagnostics: {defer_order_show(diagnostics)}")
+    }
+}
+
+#Test("same_scope_defer_reader_before_list_take_is_refused") {
+    diagnostics: defer_order_compile("Compiler/JetSema/Tests/Fixtures/DeferHandoverBlockReadThenListTakes.fixture/BlockReadThenListTakes.jet")!
+    if diagnostics.len() != 2 {
+        panic("expected 2 errors, got {diagnostics.len()}: {defer_order_show(diagnostics)}")
+    }
+    ^saw_block: false
+    ^saw_transact: false
+    loop item in diagnostics {
+        has_defer_detail: if item.detail == .Val(d) { d.contains("#Defer") } else { false }
+        if (item.code != "E0209" && item.code != "E0121" && item.code != "E0526") || !has_defer_detail {
+            panic("unexpected diagnostic: {item.code}: {item.what}")
+        }
+        if item.what.contains("`text`") {
+            saw_block = true
+        } else if item.what.contains("`tx_text`") {
+            saw_transact = true
+        } else {
+            panic("unexpected diagnostic: {item.code}: {item.what}")
+        }
+    }
+    if !saw_block || !saw_transact {
+        panic("missing expected same-scope defer list-take diagnostics: {defer_order_show(diagnostics)}")
+    }
+}
+
+#Test("legal_defer_handover_pairs_remain_accepted") {
+    diagnostics: defer_order_compile("Compiler/JetSema/Tests/Fixtures/DeferHandoverLegalPairs.fixture/LegalPairs.jet")!
+    if diagnostics.len() != 0 {
+        panic("expected 0 errors, got {diagnostics.len()}: {defer_order_show(diagnostics)}")
+    }
+}

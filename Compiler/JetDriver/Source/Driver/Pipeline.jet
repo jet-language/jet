@@ -1499,6 +1499,7 @@ ComptimeClosureNode: struct {
     module_impurity: String?{None},
     local_known: Bool{false},
     local_impurity: String?{None},
+    has_lowered_call: Bool{false},
 }
 
 // What a closure reads of one checked function row besides its result, the
@@ -1739,6 +1740,11 @@ ComptimeFunctionClosure: struct {
     // waits on each as on a site, and the item stages them
     // (jet_driver_comptime_dsl_waits).
     dsl_waits: [shared3.DSLEvaluation]{[shared3.DSLEvaluation]{}},
+    // The first marker-lowered call reached by this closure: compile-time
+    // evaluation does not run call-site lowering, so an explicit `#run` or
+    // baked field default reaching one must fail closed instead of running
+    // the un-lowered stub.
+    lowered_call: shared3.ComptimeLoweredCall?{None},
 }
 
 ComptimeWaitRow: struct {
@@ -2191,12 +2197,16 @@ comptime_settled_closure: fn(graph: shared3.RegistrationGraph, index: ^ComptimeR
     ^found: impurity
     ^impure_node: -1
     ^obligations: false
+    ^lowered_call: shared3.ComptimeLoweredCall?{None}
     loop expanded < order.len() {
         if expanded == level_end { level_end = order.len() }
         id: order[expanded]
         if !index.nodes[id].settled { return None }
         expanded += 1
         if index.nodes[id].obligations { obligations = true }
+        if lowered_call == None && index.nodes[id].has_lowered_call && index.nodes[id].row >= 0 {
+            lowered_call = shared3.comptime_call_facts_lower_marker(graph, checked_functions[index.nodes[id].row].call_facts)
+        }
         if module_value && found == None && impure_node < 0 && index.nodes[id].row >= 0 {
             if comptime_node_impure(graph, ^index, checked_functions, id, local_value) {
                 if local_value {
@@ -2235,7 +2245,7 @@ comptime_settled_closure: fn(graph: shared3.RegistrationGraph, index: ^ComptimeR
     }
     ^td: [foundation.InternerDelta]{}
     complete: !needs_settle || failure_solve.comptime_failure_closure_settle(^td, graph, failure_closure, ^diagnostics, item_diagnostic_start)
-    Val(ComptimeFunctionClosure{functions: [foundation.FnBody]{}, rows: rows, waiting_dependencies: [String]{}, complete: complete, impurity: found, foreign: foreign})
+    Val(ComptimeFunctionClosure{functions: [foundation.FnBody]{}, rows: rows, waiting_dependencies: [String]{}, complete: complete, impurity: found, foreign: foreign, lowered_call: lowered_call})
 }
 
 // Whether settled node `id` is impure for a module value (`local_value`: a
@@ -2452,7 +2462,7 @@ priv jet_driver_comptime_ready_rows: fn(symbols: types_mod.SymbolTable, index: C
         id: queue[cursor]
         cursor += 1
         node: index.nodes[id]
-        if !node.settled || node.row < 0 || node.obligations { return None }
+        if !node.settled || node.row < 0 || node.obligations || node.has_lowered_call { return None }
         if source.local_value {
             if !node.local_known || node.local_impurity != None { return None }
         } else if module_value && (!node.module_known || node.module_impurity != None) { return None }
@@ -2690,7 +2700,7 @@ comptime_closure_seed: fn(
         ready_key = key
     }
     if comptime_settled_closure(graph, ^index, checked_functions, ^queue_nodes, ^queued, ^expanded, ^level_end, module_value, local_value, impurity, ^diagnostics, item_diagnostic_start) == .Val(settled) {
-        if settled.complete && settled.impurity == None { jet_driver_comptime_remember_order(^index, ready_key, queue_nodes, settled.rows) }
+        if settled.complete && settled.impurity == None && settled.lowered_call == None { jet_driver_comptime_remember_order(^index, ready_key, queue_nodes, settled.rows) }
         return {ok: true, impurity: impurity, settled: Val(settled)}
     }
     {ok: true, impurity: impurity, settled: None}
@@ -2749,6 +2759,7 @@ comptime_function_closure: fn(
     ^complete: true
     ^incomplete: [totality_mod.Row5]{}
     ^impurity: seeded.impurity.copy()
+    ^lowered_call: shared3.ComptimeLoweredCall?{None}
     // #3708: obligations against unannotated callees settle over the closure.
     ^failure_closure: failure_solve.ComptimeFailureClosure{}
     ^cursor: 0
@@ -2767,6 +2778,9 @@ comptime_function_closure: fn(
         if index.nodes[node].settled && index.nodes[node].row >= 0 {
             row: index.nodes[node].row
             graph: program.registration_graph.in_place()
+            if lowered_call == None && index.nodes[node].has_lowered_call {
+                lowered_call = shared3.comptime_call_facts_lower_marker(graph, checked_functions[row].call_facts)
+            }
             if module_value && impurity == None && comptime_node_impure(graph, ^index, checked_functions, node, local_value) {
                 impurity = if local_value { index.nodes[node].local_impurity.copy() } else { index.nodes[node].module_impurity.copy() }
             }
@@ -2862,6 +2876,7 @@ comptime_function_closure: fn(
         indexed: settles && fresh && index.nodes[node].indexed && index.prefetched_has_refs[node]
         // A new result is stored once its calls are queued, so it moves in.
         ^store: false
+        ^node_has_lowered_call: false
         loop dependency in checked.waiting_dependencies {
             comptime_wait_add(^waiting, dependency)
         }
@@ -2893,6 +2908,10 @@ comptime_function_closure: fn(
                     diagnostics.push(diagnostic_at_registration_site(graph, request.module_identity, "E0003", request.span, "a complete comptime function result has no published body", "a comptime function is lowered only from a complete typed function", "publish the checked body from the canonical on-demand Sema result"))
                     complete = false
                     skip
+                }
+                if shared3.comptime_call_facts_lower_marker(graph, checked.call_facts) == .Val(found_lowered) {
+                    node_has_lowered_call = true
+                    if lowered_call == None { lowered_call = Val(found_lowered) }
                 }
                 // A reused row's body walks ran at the first closure that
                 // read it (JetDriverComptimeClosureRow); a new row is kept
@@ -3011,6 +3030,7 @@ comptime_function_closure: fn(
             // locals, never a reason to cut a required walk.
             index.nodes[node].local_known = local_known
             index.nodes[node].local_impurity = local_impurity.move()
+            index.nodes[node].has_lowered_call = node_has_lowered_call
             if module_value && !local_value && impurity == None { index.nodes[node].module_known = true }
         }
         // The caller discards an ahead attempt as soon as a new body
@@ -3034,9 +3054,9 @@ comptime_function_closure: fn(
         if !failure_solve.comptime_failure_closure_settle(^td, graph, failure_closure, ^diagnostics, item_diagnostic_start) {
             complete = false
         }
-        if complete && impurity == None { jet_driver_comptime_remember_order(^index, ready_key, queue_nodes, rows) }
+        if complete && impurity == None && lowered_call == None { jet_driver_comptime_remember_order(^index, ready_key, queue_nodes, rows) }
     }
-    ComptimeFunctionClosure{functions: functions, rows: rows, waiting_dependencies: waiting, complete: complete, incomplete: incomplete, impurity: impurity, foreign: foreign, site_waits: site_waits, dsl_waits: dsl_waits}
+    ComptimeFunctionClosure{functions: functions, rows: rows, waiting_dependencies: waiting, complete: complete, incomplete: incomplete, impurity: impurity, foreign: foreign, site_waits: site_waits, dsl_waits: dsl_waits, lowered_call: lowered_call}
 }
 
 priv jet_driver_comptime_drop_prefetched_refs: fn(index: ^ComptimeRunIndex, node: Int) {
@@ -5060,7 +5080,13 @@ comptime_staged_flush: fn(
             }
         }
         if target_type_ids.len() > 0 {
-            batch_types = body_requests.comptime_rule_type_targets(^tables.registration_graph, ^staging.rule_cache[0], ^target_type_ids, request.compiler_threads)!
+            before: staging.rule_cache[0].types_described
+            batch_types = body_requests.comptime_rule_type_targets(^tables.registration_graph, ^staging.rule_cache[0], ^target_type_ids, request.compiler_threads, lend: true)!
+            if request.trace_sink == .Val(sink) {
+                sink.progress("counters.comptime.rule_types_described", staging.rule_cache[0].types_described - before, -1)
+                sink.progress("counters.comptime.rule_types_distinct", staging.rule_cache[0].products.len(), -1)
+                sink.progress("counters.comptime.rule_types_published", batch_types.len(), -1)
+            }
         }
         shared4.trace_step_end(request.trace_sink, "comptime.rule_targets.materialize", batch_targets.len() + batch_types.len())
         shared4.trace_step_end(request.trace_sink, "comptime.rule_targets", batch_targets.len() + batch_types.len())
@@ -5078,6 +5104,9 @@ comptime_staged_flush: fn(
     ^lent: [foundation.Interner]{tables.registration_graph.interner.move()}
     tables.registration_graph.interner = type_i_ds.interner_empty()
     flushed: comptime_flush(request, ^batch, ^values, ^checked_functions, ^trace, tables, ^lent, ^target_pool, ^target_type_pool, ^staging, ^counters, ^diagnostics, ^faults, ^inc_ct_plan)!
+    if target_type_ids.len() > 0 {
+        body_requests.comptime_rule_type_return(^staging.rule_cache[0], target_type_ids, ^target_type_pool[0])
+    }
     tables.registration_graph.interner = lent.pop() ?? panic("a comptime batch kept the run's interner")
     programs.push(^^tables)
     flushed
@@ -6287,6 +6316,22 @@ comptime_run2: fn(
                     return jet_driver_comptime_run_result_owned(^^values, ^^checked_functions, ^^trace, false, false)
                 }
                 checked_item.request = None
+                // A field default that directly calls a marker-lowered function
+                // cannot evaluate its stub at compile time: non-baked defaults
+                // stay runtime-lowered at construction; baked defaults fail closed.
+                if source.kind == shared3.ComptimeItemKind.FieldDefault && shared3.comptime_call_facts_lower_marker(programs[0].registration_graph, comptime_request.call_facts) == .Val(found) {
+                    if !source.baked_default {
+                        made_progress = true
+                        skip
+                    }
+                    diagnostics.push(attach_program_source_location(
+                        shared3.comptime_lowered_call_diagnostic(found.callee, found.marker, source.span),
+                        programs[0],
+                        source.module_identity,
+                    ))
+                    refused_any = true
+                    skip
+                }
                 // A value computed ahead that no build could keep has no site.
                 if source.ahead && local_values.comptime_local_value_unstorable(programs[0].registration_graph.interner, [foundation.InternerDelta]{}, comptime_expr_type_in(programs[0], comptime_request.expression)) {
                     made_progress = true
@@ -6505,6 +6550,19 @@ comptime_run2: fn(
                         refused_any = true
                         skip
                     }
+                }
+                if !source.local_value && !source.module_value && !source.runtime_check && closure.lowered_call == .Val(found) {
+                    if source.kind == shared3.ComptimeItemKind.FieldDefault && !source.baked_default {
+                        made_progress = true
+                        skip
+                    }
+                    diagnostics.push(attach_program_source_location(
+                        shared3.comptime_lowered_call_diagnostic(found.callee, found.marker, source.span),
+                        programs[0],
+                        source.module_identity,
+                    ))
+                    refused_any = true
+                    skip
                 }
                 if closure.waiting_dependencies.len() > 0 && first_blocking_error_since(diagnostics, item_diagnostic_start) == None {
                     loop diagnostics.len() > item_diagnostic_start { ^_: diagnostics.pop() }
@@ -11502,6 +11560,9 @@ LoweringInputs: struct {
     // The element types whose layout the compile's comptime items read
     // (JetDriverCompileTrace.pool_pins), for IRChecks.pool_pins.
     pool_pins: [shared3_mod.PoolMark]{[shared3_mod.PoolMark]{}},
+    // Each literal plugin artifact's bytes as the check read them
+    // (plugin_facts2), for the build to embed.
+    plugin_bytes: [String:[U8]]{[String:[U8]]{}},
     // `JetDriverCompileRequest.expanded_companions`: the expanded companions
     // the image's line rows name for the code a marker made
     // (jet_driver_expand_companions).
@@ -12107,7 +12168,7 @@ compile_loaded_stages: fn(request: CompileRequest, core_cache: ^shared3.CoreBodi
     registration_inputs.push(canonical_effect_module)
     registration_module_count: registration_inputs.len()
     package_policies: registration_package_policies(request, load)
-    plugin_facts: plugin_facts2(load.compilation_names, request, registration_inputs, load.package_identity)
+    plugins: plugin_facts2(load.compilation_names, request, registration_inputs, load.package_identity)
     ^eval_probes: shared3.EvalProbes?{None}
     if !comptime_batch { eval_probes = eval_probes2(^load.compilation_names, request.eval_ask, registration_inputs) }
     loaded_names: load.compilation_names.move()
@@ -12191,7 +12252,7 @@ compile_loaded_stages: fn(request: CompileRequest, core_cache: ^shared3.CoreBodi
         registration_graph.test_module_ids = test_modules2(load, request.core_tests)
         trait_laws.add5(^td_reg, ^registration_graph)
     }
-    registration_graph.plugin_facts = plugin_facts
+    registration_graph.plugin_facts = plugins.facts.move()
     registration_graph.comptime_host_packages = comptime_host_packages(package_policies, load.package_identity)
     if request.mode == CompileMode.Check && !comptime_batch {
         registration_graph.check_tests = true
@@ -13040,7 +13101,7 @@ compile_loaded_stages: fn(request: CompileRequest, core_cache: ^shared3.CoreBodi
             registration_graph.symbols = types_mod.SymbolTable{ranges: [types_mod.SymbolKeys]{}}
             interner: registration_graph.interner.move()
             registration_graph.interner = type_i_ds.interner_empty()
-            capture.lowering_inputs = Val(LoweringInputs{functions: checked_functions.move(), modules: runtime_semantic_modules.move(), decls: decls.move(), symbols: symbols.move(), interner: interner.move(), sources: sources.move(), entry_module_identity: load.entry_module_identity.copy(), canonical_effect_module_identity: canonical_effect_module_identity, module_table: load.module_table.copy(), entry_key: check_entry.move(), core_seal: checked_graph.core_seal.move(), core_bodies: checked_graph.core_bodies.move(), core_jci: core_jci.move(), type_reflections: foundation.compiler_take_rows<foundation.TConstantDef>(^checked_graph.type_reflections), pool_pins: foundation.compiler_take_rows<shared3_mod.PoolMark>(^trace.pool_pins)})
+            capture.lowering_inputs = Val(LoweringInputs{functions: checked_functions.move(), modules: runtime_semantic_modules.move(), decls: decls.move(), symbols: symbols.move(), interner: interner.move(), sources: sources.move(), entry_module_identity: load.entry_module_identity.copy(), canonical_effect_module_identity: canonical_effect_module_identity, module_table: load.module_table.copy(), entry_key: check_entry.move(), core_seal: checked_graph.core_seal.move(), core_bodies: checked_graph.core_bodies.move(), core_jci: core_jci.move(), type_reflections: foundation.compiler_take_rows<foundation.TConstantDef>(^checked_graph.type_reflections), pool_pins: foundation.compiler_take_rows<shared3_mod.PoolMark>(^trace.pool_pins), plugin_bytes: plugins.bytes.move()})
             trace_step_end(request.trace_sink, "driver.check.capture", -1)
             if request.release_state_aside {
                 // The lowering inputs took the Core seal and captures.
@@ -13287,7 +13348,7 @@ compile_loaded_stages: fn(request: CompileRequest, core_cache: ^shared3.CoreBodi
         trace_step_begin(request.trace_sink, "driver.result.capture")
         sources: captured_sources.pop() ?? build_mod.source_texts(load.source_files)
         companions: if request.expanded_companions { expand_source.expand_companions(registration_graph.modules, interner.names, sema_functions) } else { [expand_source.Companion]{} }
-        capture.lowering_inputs = Val(LoweringInputs{functions: sema_functions.move(), modules: runtime_semantic_modules.move(), decls: decls.move(), symbols: symbols.move(), interner: interner.move(), sources: sources.move(), entry_module_identity: load.entry_module_identity.copy(), canonical_effect_module_identity: canonical_effect_module_identity, module_table: load.module_table.copy(), entry_key: entry_key, tests: tests.move(), output_checks: output_checks.move(), c_exports: c_export_rows.move(), jobs: job_rows.move(), deep_checks: deep_kept.selected.move(), type_reflections: foundation.compiler_take_rows<foundation.TConstantDef>(^checked_graph.type_reflections), pool_pins: foundation.compiler_take_rows<shared3_mod.PoolMark>(^trace.pool_pins), companions: companions.move()})
+        capture.lowering_inputs = Val(LoweringInputs{functions: sema_functions.move(), modules: runtime_semantic_modules.move(), decls: decls.move(), symbols: symbols.move(), interner: interner.move(), sources: sources.move(), entry_module_identity: load.entry_module_identity.copy(), canonical_effect_module_identity: canonical_effect_module_identity, module_table: load.module_table.copy(), entry_key: entry_key, tests: tests.move(), output_checks: output_checks.move(), c_exports: c_export_rows.move(), jobs: job_rows.move(), deep_checks: deep_kept.selected.move(), type_reflections: foundation.compiler_take_rows<foundation.TConstantDef>(^checked_graph.type_reflections), pool_pins: foundation.compiler_take_rows<shared3_mod.PoolMark>(^trace.pool_pins), plugin_bytes: plugins.bytes.move(), companions: companions.move()})
         trace_step_end(request.trace_sink, "driver.result.capture", -1)
     } else { doc_interner = Val(interner.move()) }
     result.entry_effects = entry_effects.required.move()

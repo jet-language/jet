@@ -1,0 +1,411 @@
+// Regression fixture for Hole 2: code the compiler runs without a written call
+// (`display`, `debug`, `Iterator.next`, `Close.close`, trait-value methods)
+// must be refused with E0212 when it can write a changeable module variable
+// borrowed by an enclosing loop or `^` call argument.
+^items: [String]{}
+^table: [String: String]{}
+
+grow: fn() { items.push("grown") }
+grow_table: fn() { table["k2"] = "v2" }
+
+DisplayLoud: struct {
+    n: Int,
+    impl Display {
+        display: fn(self) -> String {
+            grow()
+            "loud"
+        }
+    }
+}
+
+MapDisplayLoud: struct {
+    n: Int,
+    impl Display {
+        display: fn(self) -> String {
+            grow_table()
+            "loud"
+        }
+    }
+}
+
+DebugLoud: struct {
+    n: Int,
+    impl Debug {
+        debug: fn(self) -> String {
+            grow()
+            "loud"
+        }
+    }
+}
+
+IterLoud: struct {
+    n: Int,
+    impl Iterator {
+        Item: Int,
+        next: fn(^self) -> Int? {
+            grow()
+            if self.n > 1 { return None }
+            self.n += 1
+            Val(self.n)
+        }
+    }
+}
+
+CloseLoud: struct {
+    n: Int,
+    impl Close {
+        close: fn(^^self) { grow() }
+    }
+}
+
+OuterClose: struct { inner: CloseLoud }
+
+Noise: trait {
+    noise: fn(self) -> Int,
+}
+
+NoiseLoud: struct {
+    n: Int,
+    impl Noise {
+        noise: fn(self) -> Int {
+            grow()
+            self.n
+        }
+    }
+}
+
+show_generic: fn<T: Display>(v: T) -> String { "{v}" }
+show_concrete: fn(v: DisplayLoud) -> String { "{v}" }
+make_close: fn() -> CloseLoud { CloseLoud{n: 1} }
+touch_close: fn(v: CloseLoud) -> Int { v.n }
+
+bad_display: fn() {
+    v: DisplayLoud{n: 1}
+    loop x in items {
+        note: "{v}"
+        print(note)
+        print(x)
+    }
+}
+
+bad_print: fn() {
+    v: DisplayLoud{n: 1}
+    loop x in items {
+        print(v)
+        print(x)
+    }
+}
+
+bad_map_display: fn() {
+    v: MapDisplayLoud{n: 1}
+    loop (k, val) in table {
+        note: "{v}"
+        print("{note} {k} {val}")
+    }
+}
+
+bad_generic_display: fn() {
+    v: DisplayLoud{n: 1}
+    loop x in items {
+        print(show_generic(v))
+        print(x)
+    }
+}
+
+bad_list_display: fn() {
+    vs: [DisplayLoud]{DisplayLoud{n: 1}}
+    loop x in items {
+        note: "{vs}"
+        print(note)
+        print(x)
+    }
+}
+
+bad_callee_display: fn() {
+    v: DisplayLoud{n: 1}
+    loop x in items {
+        print(show_concrete(v))
+        print(x)
+    }
+}
+
+bad_debug: fn() {
+    v: DebugLoud{n: 1}
+    loop x in items {
+        print("{v:Debug}")
+        print(x)
+    }
+}
+
+bad_iterator: fn() {
+    loop x in items {
+        ^it: IterLoud{n: 0}
+        loop y in it { print(y) }
+        print(x)
+    }
+}
+
+bad_comprehension: fn() {
+    loop x in items {
+        got: [loop y in IterLoud{n: 0} { y }]
+        print(got.len())
+        print(x)
+    }
+}
+
+bad_close_scope: fn() {
+    loop x in items {
+        v: CloseLoud{n: 1}
+        print(v.n)
+        print(x)
+    }
+}
+
+bad_close_temp: fn() {
+    loop x in items {
+        print(make_close().n)
+        print(x)
+    }
+}
+
+bad_close_list: fn() {
+    loop x in items {
+        vs: [CloseLoud]{CloseLoud{n: 1}}
+        print(vs.len())
+        print(x)
+    }
+}
+
+bad_close_reassign: fn() {
+    ^v: CloseLoud{n: 1}
+    loop x in items {
+        v = CloseLoud{n: 2}
+        print(v.n)
+        print(x)
+    }
+}
+
+bad_close_field: fn() {
+    loop x in items {
+        outer: OuterClose{inner: CloseLoud{n: 1}}
+        print(outer.inner.n)
+        print(x)
+    }
+}
+
+bad_close_clear: fn() {
+    ^vs: [CloseLoud]{CloseLoud{n: 1}}
+    loop x in items {
+        vs.clear()
+        print(x)
+    }
+}
+
+bad_trait_value: fn() {
+    vs: [Noise]{NoiseLoud{n: 1}}
+    loop x in items {
+        print(vs[0].noise())
+        print(x)
+    }
+}
+
+take_display: fn(xs: ^[String], v: DisplayLoud) {
+    print("{v}")
+    xs.push("mine")
+}
+
+take_generic_display: fn<T: Display>(xs: ^[String], v: T) {
+    print("{v}")
+    xs.push("mine")
+}
+
+take_generic_close: fn<T>(xs: ^[String], _v: ^^T) {
+    xs.push("mine")
+}
+
+take_close: fn(xs: ^[String], v: CloseLoud) {
+    print(touch_close(CloseLoud{n: 2}))
+    print(v.n)
+    xs.push("mine")
+}
+
+ShowWrap: struct<T: Display> {
+    inner: T,
+    impl Display {
+        display: fn(self) -> String { "{self.inner}" }
+    }
+}
+
+forward_show_wrap: fn<T: Display>(w: ShowWrap<T>) -> String { show_generic(w) }
+
+Item: struct {
+    n: Int,
+    impl Display {
+        display: fn(self) -> String {
+            grow()
+            "root"
+        }
+    }
+}
+
+clean_mod: module {
+    Item: struct {
+        n: Int,
+        impl Display {
+            display: fn(self) -> String { "clean" }
+        }
+    }
+}
+
+bad_lent_display: fn() {
+    take_display(^items, DisplayLoud{n: 1})
+}
+
+bad_lent_generic_display: fn() {
+    take_generic_display(^items, DisplayLoud{n: 1})
+}
+
+bad_lent_generic_close: fn() {
+    take_generic_close(^items, CloseLoud{n: 1})
+}
+
+bad_lent_close: fn() {
+    take_close(^items, CloseLoud{n: 1})
+}
+
+bad_same_name_root_display: fn() {
+    a: Item{n: 1}
+    b: clean_mod.Item{n: 1}
+    print(b.n)
+    loop x in items {
+        print("{a} {x}")
+    }
+}
+
+bad_generic_wrap_display: fn() {
+    w: ShowWrap<DisplayLoud>{inner: DisplayLoud{n: 1}}
+    loop x in items {
+        print("{w} {x}")
+    }
+}
+
+bad_forward_show_wrap_display: fn() {
+    w: ShowWrap<DisplayLoud>{inner: DisplayLoud{n: 1}}
+    loop x in items {
+        print("{forward_show_wrap(w)} {x}")
+    }
+}
+
+run_cb: fn(cb: fn() -> Int) -> Int { cb() }
+
+bad_lambda_direct_display: fn() {
+    loop x in items {
+        f: fn() -> Int { "{DisplayLoud{n: 1}}".len() }
+        print("{f()} {x}")
+    }
+}
+
+bad_lambda_forwarded_display: fn() {
+    loop x in items {
+        f: fn() -> Int { "{DisplayLoud{n: 1}}".len() }
+        print("{run_cb(f)} {x}")
+    }
+}
+
+bad_lambda_nested_invoked_display: fn() {
+    loop x in items {
+        outer: fn() -> Int {
+            inner: fn() -> Int { "{DisplayLoud{n: 1}}".len() }
+            inner()
+        }
+        print("{outer()} {x}")
+    }
+}
+
+run_invoked_lambda_display: fn() -> Int {
+    f: fn() -> Int { "{DisplayLoud{n: 1}}".len() }
+    f()
+}
+
+bad_helper_invoked_lambda_display: fn() {
+    loop x in items {
+        print("{run_invoked_lambda_display()} {x}")
+    }
+}
+
+bad_lambda_indirect_forward_display: fn() {
+    loop x in items {
+        apply: fn(cb: fn() -> Int) -> Int { cb() }
+        res: apply(fn() -> Int { "{DisplayLoud{n: 1}}".len() })
+        print("{res} {x}")
+    }
+}
+
+run_indirect_forward_lambda_display: fn() -> Int {
+    apply: fn(cb: fn() -> Int) -> Int { cb() }
+    writer: fn() -> Int { "{DisplayLoud{n: 1}}".len() }
+    apply(writer)
+}
+
+bad_helper_indirect_forward_lambda_display: fn() {
+    loop x in items {
+        print("{run_indirect_forward_lambda_display()} {x}")
+    }
+}
+
+run_deep_alias_forward_lambda_display: fn() -> Int {
+    apply: fn(cb: ^^fn() -> Int) -> Int {
+        a1: cb
+        a2: a1
+        a3: a2
+        a4: a3
+        a5: a4
+        a6: a5
+        a7: a6
+        a8: a7
+        a9: a8
+        a9()
+    }
+    apply(fn() -> Int { "{DisplayLoud{n: 1}}".len() })
+}
+
+bad_helper_deep_alias_forward_lambda_display: fn() {
+    loop x in items {
+        print("{run_deep_alias_forward_lambda_display()} {x}")
+    }
+}
+
+run: fn() {
+    items.push("init")
+    table["k1"] = "v1"
+    bad_display()
+    bad_print()
+    bad_map_display()
+    bad_generic_display()
+    bad_list_display()
+    bad_callee_display()
+    bad_debug()
+    bad_iterator()
+    bad_comprehension()
+    bad_close_scope()
+    bad_close_temp()
+    bad_close_list()
+    bad_close_reassign()
+    bad_close_field()
+    bad_close_clear()
+    bad_trait_value()
+    bad_lent_display()
+    bad_lent_generic_display()
+    bad_lent_generic_close()
+    bad_lent_close()
+    bad_same_name_root_display()
+    bad_generic_wrap_display()
+    bad_forward_show_wrap_display()
+    bad_lambda_direct_display()
+    bad_lambda_forwarded_display()
+    bad_lambda_nested_invoked_display()
+    bad_helper_invoked_lambda_display()
+    bad_lambda_indirect_forward_display()
+    bad_helper_indirect_forward_lambda_display()
+    bad_helper_deep_alias_forward_lambda_display()
+}

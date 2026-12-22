@@ -3,15 +3,16 @@
 // instruction `jet run` names on stderr the effects nobody acknowledged
 // (jet_cli_unacknowledged): the floor, the entry package's `allow` row,
 // `--allow` and `-A` acknowledge. The last set named is kept per canonical
-// entry path under `$XDG_STATE_HOME/jet/effects` (else
-// `~/.local/state/jet/effects`), so a rerun names the set again only when it
-// changed, from a terminal, a pipe, a shell loop or CI alike. When the store
-// can't be written, every run names it. `--json` reports the set as one
+// entry path under `effects/` in Jet's config home (`$XDG_CONFIG_HOME/jet`,
+// else `~/.config/jet`), so a rerun names the set again only when it changed,
+// from a terminal, a pipe, a shell loop or CI alike. When the store can't be
+// written, every run names it. `--json` reports the set as one
 // `run.effects` status instead, on every run that has one. A remote run
 // (RemoteRun.jet) asks before it starts instead, and only for effects it was
 // not granted before.
 use {
     verbs: jet_driver.verbs
+    hangar_root: jetpack_foundation.hangar_root
     notice_crypto: core.crypto
     notice_files: core.files
     notice_sys: core.sys
@@ -56,7 +57,7 @@ run_effects_json: fn(authority: shared5.Authority2, rights: [String]) -> String 
 // silent; an empty set removes the record, so the next nonempty one is named.
 // False when the store can't be read or written, so the run names the set.
 effect_store_seen: fn(file: String, rights: [String]) -> Bool {
-    directory: shared5.state_dir("effects") ?? return false
+    directory: shared5.user_record_path("effects") ?? return false
     canonical: notice_files.realpath(file) !! file.copy()
     path: "{directory}/{notice_crypto.sha256(canonical.bytes()).hex()}"
     if rights.len() == 0 {
@@ -103,14 +104,12 @@ effect_notice: fn(file: String, source: String, authority: Authority2, invocatio
     None
 }
 
-// `<state>/jet/<name>`: a directory of Jet's per-user records under
-// `$XDG_STATE_HOME` (else `~/.local/state`), or None when there is no user
-// state directory.
-state_dir: fn(name: String) -> String? {
-    if notice_sys.get("XDG_STATE_HOME") == .Val(state) {
-        if state.starts_with("/") { return Val("{state}/jet/{name}") }
-    }
-    home: notice_sys.home_dir() ?? return None
-    Val("{home}/.local/state/jet/{name}")
+// `name` in Jet's config home, the one protected user home beside the cache:
+// a record a cache cleanup must not erase. None when there is no home
+// directory to place it in.
+user_record_path: fn(name: String) -> String? {
+    root: hangar_root.foundation_user_config_root()
+    if !notice_files.is_abs(root) { return None }
+    Val(notice_files.join(root, name))
 }
 }

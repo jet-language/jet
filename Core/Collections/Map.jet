@@ -342,10 +342,20 @@ priv append_group: fn<K, T>(map: ^Map<K, [T]>, key: ^^K, carry: ^[T]) {
 }
 
 // Increments `map[key]` by 1 in place, inserting `1` when `key` is new
-// for `count_by` and `counts`.
-priv increment_count: fn<K>(map: ^Map<K, Int>, key: ^^K) {
-    next: (map.table.get(key) ?? 0) + 1
-    _: map.table.insert(^^key, next)
+// for `count_by` and `counts`: one lookup either way.
+priv increment_count: fn<K>(map: ^Map<K, Int>, key: ^^K, bump: fn(^HashMapEntry<K, Int>) -> Int) {
+    h: mem.table_hash<K>(key)
+    found: map.table.probe(key, h)
+    if found.entry >= 0 { _: map.table.slots.edit_at<Int>(found.entry, bump) } else { map.table.place(^^key, 1, h, found.insert_bucket) }
+}
+
+// Adapt the callback to edit_at once for the entire count. Constructing it
+// at the call site allocates a fresh closure for every repeated key.
+priv count_editor: fn<K>() -> fn(^HashMapEntry<K, Int>) -> Int {
+    fn(held: ^HashMapEntry<K, Int>) -> Int {
+        held.value += 1
+        held.value
+    }
 }
 
 // A list lends its items. Only the results that keep an item need a copy.
@@ -377,32 +387,41 @@ priv increment_count: fn<K>(map: ^Map<K, Int>, key: ^^K) {
 
 #Builtin.Role(.ListCountBy) priv __list_count_by: fn<T, K>(items: [T], key_of: fn(T) -> K) -> Map<K, Int> {
     ^out: Map<K, Int>{table: HashMapTable<K, Int>.new()}
-    loop item in items { increment_count(^out, key_of(item)) }
+    bump: count_editor<K>()
+    loop item in items { increment_count(^out, key_of(item), bump) }
     out
 }
 
 #Builtin.Role(.IterCountBy) priv __iter_count_by: fn<T, K>(source: ^^Iter<T>, key_of: fn(T) -> K) -> Map<K, Int> {
     ^out: Map<K, Int>{table: HashMapTable<K, Int>.new()}
+    bump: count_editor<K>()
     ^it: source
     loop {
         item: it.next() ?? break
-        increment_count(^out, key_of(item))
+        increment_count(^out, key_of(item), bump)
     }
     out
 }
 
 #Builtin.Role(.ListCounts) priv __list_counts: fn<T>(items: [T]) -> Map<T, Int> {
     ^out: Map<T, Int>{table: HashMapTable<T, Int>.new()}
-    loop item in items { increment_count(^out, item.copy()) }
+    bump: count_editor<T>()
+    // Only a new item is kept, so only that one is copied.
+    loop item in items {
+        h: mem.table_hash<T>(item)
+        found: out.table.probe(item, h)
+        if found.entry >= 0 { _: out.table.slots.edit_at<Int>(found.entry, bump) } else { out.table.place(item.copy(), 1, h, found.insert_bucket) }
+    }
     out
 }
 
 #Builtin.Role(.IterCounts) priv __iter_counts: fn<T>(source: ^^Iter<T>) -> Map<T, Int> {
     ^out: Map<T, Int>{table: HashMapTable<T, Int>.new()}
+    bump: count_editor<T>()
     ^it: source
     loop {
         item: it.next() ?? break
-        increment_count(^out, ^^item)
+        increment_count(^out, ^^item, bump)
     }
     out
 }
@@ -447,20 +466,10 @@ priv HashMapTable: struct<K, V> {
         mask: cap - 1
         ^idx: h & mask
         loop {
-            hit: self.slots.scan_hash(h, idx, mask)
-            if hit < 0 {
-                return mem.HashProbe{bucket: -1, entry: -1, insert_bucket: -(hit + 1)}
-            }
-            w: self.slots.trailer_get(hit)
-            pos: Int{w & U64{4294967295}} - 1
-            if self.slots.view_at(pos) == .Val(view) {
-                loop held in view {
-                    if mem.__key_equal<K>(held.key, key) {
-                        return mem.HashProbe{bucket: hit, entry: pos, insert_bucket: hit}
-                    }
-                }
-            }
-            idx = (hit + 1) & mask
+            hit: self.slots.scan_hash(h, idx)
+            if hit.entry < 0 { return hit }
+            loop held in self.slots.view_at(hit.entry) { if mem.__key_equal<K>(held.key, key) { return hit } }
+            idx = (hit.bucket + 1) & mask
         }
     }
 
@@ -538,27 +547,26 @@ priv HashMapTable: struct<K, V> {
 
     insert: fn(^self, key: ^^K, value: ^^V) -> V? {
         h: mem.table_hash<K>(key)
-        cap: self.slots.index_len()
-        if cap == 0 {
-            self.rehash(8)
-            pos: self.slots.push(HashMapEntry<K, V>{key: key.move(), value: value.move(), hash: h})
-            self.slots.trailer_set(h & 7, (U64{h} << U64{32}) | U64{pos + 1})
-            return None
-        }
         found: self.probe(key, h)
         if found.entry >= 0 {
             old: self.slots.replace_at(found.entry, HashMapEntry<K, V>{key: key.move(), value: value.move(), hash: h})
             return Val(old.value.move())
         }
-        ^bucket: found.insert_bucket
+        self.place(^^key, ^^value, h, found.insert_bucket)
+        None
+    }
+
+    // Puts a key the table doesn't hold into the empty `bucket` its probe
+    // found, or, when the table (or its first block) must grow, a new one.
+    priv place: fn(^self, key: ^^K, value: ^^V, h: Int, bucket: Int) {
+        ^at: bucket
         if self.slots.len() >= self.slots.capacity() {
-            self.rehash(cap * 2)
+            self.rehash(self.slots.index_len() * 2)
             mask: self.slots.index_len() - 1
-            bucket = self.slots.find_empty_bucket(h & mask, mask)
+            at = self.slots.find_empty_bucket(h & mask, mask)
         }
         pos: self.slots.push(HashMapEntry<K, V>{key: key.move(), value: value.move(), hash: h})
-        self.slots.trailer_set(bucket, (U64{h} << U64{32}) | U64{pos + 1})
-        None
+        self.slots.trailer_set(at, (U64{h} << U64{32}) | U64{pos + 1})
     }
 
     add: fn(^self, key: ^^K, value: ^^V) -> V? {
@@ -571,25 +579,9 @@ priv HashMapTable: struct<K, V> {
 
     add_new: fn(^self, key: ^^K, value: ^^V) -> Bool {
         h: mem.table_hash<K>(key)
-        cap: self.slots.index_len()
-        if cap == 0 {
-            self.rehash(8)
-            pos: self.slots.push(HashMapEntry<K, V>{key: key.move(), value: value.move(), hash: h})
-            self.slots.trailer_set(h & 7, (U64{h} << U64{32}) | U64{pos + 1})
-            return true
-        }
         found: self.probe(key, h)
-        if found.entry >= 0 {
-            return false
-        }
-        ^bucket: found.insert_bucket
-        if self.slots.len() >= self.slots.capacity() {
-            self.rehash(cap * 2)
-            mask: self.slots.index_len() - 1
-            bucket = self.slots.find_empty_bucket(h & mask, mask)
-        }
-        pos: self.slots.push(HashMapEntry<K, V>{key: key.move(), value: value.move(), hash: h})
-        self.slots.trailer_set(bucket, (U64{h} << U64{32}) | U64{pos + 1})
+        if found.entry >= 0 { return false }
+        self.place(^^key, ^^value, h, found.insert_bucket)
         true
     }
 
@@ -637,9 +629,7 @@ priv HashMapTable: struct<K, V> {
     get: fn(self, key: K) -> V? {
         h: mem.table_hash<K>(key)
         found: self.probe(key, h)
-        if self.slots.view_at(found.entry) == .Val(view) {
-            loop held in view { return Val(held.value.copy()) }
-        }
+        loop held in self.slots.view_at(found.entry) { return Val(held.value.copy()) }
         None
     }
 
@@ -735,6 +725,22 @@ priv TableCloseItem: struct {
             guard.value[self.counter_slot] += 1
         }
     }
+}
+
+#Test("counts copies one key per distinct item and borrows repeats") {
+    table_close_reset(5)
+    if true {
+        ^items: [TableCloseItem]{}
+        loop i in 0..<64 {
+            id: i & 3
+            items.push(TableCloseItem{id: id, label: "key-{id}", counter_slot: 5})
+        }
+        counts: __list_counts(items)
+        assert_eq(counts.len(), 4)
+        loop item in items { assert_eq(counts.get(item), Val(16)) }
+    }
+    // The original 64 items and exactly four owned keys must be closed.
+    assert_eq(table_close_read(5), 68)
 }
 
 #Test("HashMapTable handles updates, backward-shift removal, sorted keys, and reinsertion") {

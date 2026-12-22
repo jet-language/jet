@@ -1,0 +1,330 @@
+// Compiler-private part of core.net.mail: RFC 5322 section 3.4 address lists.
+//
+// One pass splits the field into tokens and one pass reads them, neither going
+// back, so the work grows with the field's length alone. An address comes out
+// already split into its local part and domain: a caller that searched the
+// text for `@` would be misled by a quoted local part. Encoded words are
+// decoded in a display name only, never in the address (RFC 2047 section 5).
+// The obsolete source routes, empty list members and blanks inside an address
+// are refused, as each has let two programs read one field as two addresses.
+use {
+    core.net.mail.[MailAddress, MailError]
+    words: __core_net_mail_words
+}
+
+#Equatable
+priv TokenKind: enum {
+    Atom,
+    Quoted,
+    // A domain literal, its brackets included.
+    Literal,
+    Special,
+    End,
+}
+
+priv Token: struct {
+    kind: TokenKind,
+    // The token's bytes; a quoted string's without its quotes and escapes.
+    text: [U8],
+    // Blanks or a comment stand before it.
+    gap: Bool,
+    at: Int,
+
+    marks: fn(self, special: Int) -> Bool { self.kind == .Special && self.text[0] == special }
+}
+
+/// The index after the comment that opens at `at`. Comments nest; `max_depth`
+/// bounds how far.
+skip_comment: fn(text: [U8], at: Int, max_depth: Int?) -> Int MailError! {
+    ^depth: 0
+    ^i: at
+    loop i < text.len() {
+        if text[i] == {
+            92 -> { i += 1 }
+            40 -> {
+                depth += 1
+                if max_depth == .Val(most) {
+                    if depth > most { return Err(words.mail_error(.Limit, Val(i), "comments nest deeper than {most}")) }
+                }
+            }
+            41 -> {
+                depth -= 1
+                if depth == 0 { return Ok(i + 1) }
+            }
+            else -> {}
+        }
+        i += 1
+    }
+    Err(words.mail_error(.Malformed, Val(at), "a comment is never closed"))
+}
+
+/// `text` with every comment outside a quoted string replaced by one space.
+without_comments: fn(text: [U8], max_depth: Int?) -> [U8] MailError! {
+    ^out: [U8]{}
+    ^quoted: false
+    ^i: 0
+    loop i < text.len() {
+        if text[i] == 40 && !quoted {
+            i = skip_comment(text, i, max_depth)!
+            out.push(32)
+            skip
+        }
+        if text[i] == 34 { quoted = !quoted }
+        out.push(text[i])
+        i += 1
+        if quoted && text[i - 1] == 92 && i < text.len() {
+            out.push(text[i])
+            i += 1
+        }
+    }
+    Ok(out)
+}
+
+priv special: fn(byte: U8) -> Bool {
+    if byte == {
+        60 | 62 | 58 | 59 | 64 | 44 | 46 -> true
+        else -> false
+    }
+}
+
+priv tokens_of: fn(text: [U8], max_depth: Int?) -> [Token] MailError! {
+    ^out: [Token]{}
+    ^gap: false
+    ^i: 0
+    loop i < text.len() {
+        start: i
+        byte: text[i]
+        if words.blank(byte) {
+            gap = true
+            i += 1
+            skip
+        }
+        if byte == 40 {
+            i = skip_comment(text, i, max_depth)!
+            gap = true
+            skip
+        }
+        ^kind: TokenKind.Special
+        ^held: [U8]{}
+        if special(byte) {
+            held.push(byte)
+            i += 1
+        } else if byte == 34 || byte == 91 {
+            // A quoted string or a domain literal: both end at their closing
+            // mark and let `\` keep the next byte as text.
+            closing: if byte == 34 { 34 } else { 93 }
+            kind = if byte == 34 { TokenKind.Quoted } else { TokenKind.Literal }
+            if kind == .Literal { held.push(byte) }
+            ^closed: false
+            i += 1
+            loop i < text.len() && !closed {
+                if text[i] == closing {
+                    closed = true
+                    if kind == .Literal { held.push(text[i]) }
+                    i += 1
+                    skip
+                }
+                if text[i] == 92 { i += 1 }
+                if i >= text.len() || words.control(text[i]) || (kind == .Literal && text[i] == 91) { break }
+                held.push(text[i])
+                i += 1
+            }
+            if !closed { return Err(words.mail_error(.Address, Val(start), "a quoted string or domain literal is not closed, or holds a byte it can't")) }
+        } else {
+            kind = .Atom
+            loop i < text.len() && !special(text[i]) && !words.blank(text[i]) && text[i] != 40 && text[i] != 34 && text[i] != 91 {
+                if words.control(text[i]) || text[i] == 41 || text[i] == 92 || text[i] == 93 {
+                    return Err(words.mail_error(.Address, Val(i), "byte {Int{text[i]}} can't stand in an address"))
+                }
+                held.push(text[i])
+                i += 1
+            }
+        }
+        out.push(Token{kind: kind, text: held, gap: gap, at: start})
+        gap = false
+    }
+    out.push(Token{kind: .End, text: [U8]{}, gap: gap, at: text.len()})
+    Ok(out)
+}
+
+// The list being read; `at` never passes the End token.
+priv AddressList: struct {
+    tokens: [Token],
+    at: Int,
+    name_limit: Int?,
+
+    refuse: fn(self, reason: String) -> MailError { words.mail_error(.Address, Val(self.tokens[self.at].at), reason) }
+
+    // One mailbox, or `None` when a group starts here instead.
+    mailbox: fn(^self) -> MailAddress? MailError! {
+        start: self.at
+        loop self.tokens[self.at].kind == .Atom || self.tokens[self.at].kind == .Quoted || self.tokens[self.at].marks(46) { self.at += 1 }
+        if self.tokens[self.at].marks(58) { return Ok(None) }
+        if !self.tokens[self.at].marks(60) {
+            self.at = start
+            return Ok(Val(self.address("")!))
+        }
+        name: self.phrase(start)!
+        self.at += 1
+        found: self.address(name)!
+        if !self.tokens[self.at].marks(62) { return Err(self.refuse("`>` is missing")) }
+        self.at += 1
+        Ok(Val(found))
+    }
+
+    // The display name in the tokens from `start` to `at`: words joined by one
+    // space where the field has a gap. Senders leave dots in encoded words, so
+    // the tokens between two gaps are tried as one word.
+    phrase: fn(self, start: Int) -> String MailError! {
+        ^out: [U8]{}
+        ^after_word: false
+        ^i: start
+        loop i < self.at {
+            first: i
+            quoted: self.tokens[i].kind == .Quoted
+            ^run: self.tokens[i].text.copy()
+            i += 1
+            loop !quoted && i < self.at && self.tokens[i].kind != .Quoted && !self.tokens[i].gap {
+                loop byte in self.tokens[i].text { run.push(byte) }
+                i += 1
+            }
+            decoded: if quoted { None } else { words.decode_word(run) }
+            if first > start && self.tokens[first].gap && !(after_word && decoded != None) { out.push(32) }
+            after_word = decoded != None
+            if decoded == .Val(word) { out.extend(word.bytes()) } else { out.extend(run) }
+            if self.name_limit == .Val(most) {
+                if out.len() > most { return Err(words.mail_error(.Limit, Val(self.tokens[first].at), "the display name is longer than {most} bytes")) }
+            }
+        }
+        String.from_bytes(out) !! return Err(words.mail_error(.Charset, Val(self.tokens[start].at), "the display name is not UTF-8"))
+    }
+
+    // `local@domain`. A blank may stand around the `@`, nowhere else.
+    address: fn(^self, name: String) -> MailAddress MailError! {
+        ^local: ""
+        if self.tokens[self.at].kind == .Quoted {
+            local = self.text(self.at)!
+            self.at += 1
+        } else { local = self.dotted()! }
+        if !self.tokens[self.at].marks(64) { return Err(self.refuse("an address needs `@` after its local part")) }
+        self.at += 1
+        ^domain: ""
+        if self.tokens[self.at].kind == .Literal {
+            domain = self.text(self.at)!
+            self.at += 1
+        } else { domain = self.dotted()! }
+        Ok(MailAddress{name: name.copy(), local: local, domain: domain})
+    }
+
+    priv text: fn(self, index: Int) -> String MailError! {
+        String.from_bytes(self.tokens[index].text.copy()) !! return Err(words.mail_error(.Charset, Val(self.tokens[index].at), "the address is not UTF-8"))
+    }
+
+    // Atoms joined by single dots, with no gap between them.
+    priv dotted: fn(^self) -> String MailError! {
+        start: self.at
+        ^out: [U8]{}
+        loop {
+            if self.tokens[self.at].kind != .Atom || (self.at > start && self.tokens[self.at].gap) { return Err(self.refuse("an address part is missing or broken")) }
+            loop byte in self.tokens[self.at].text { out.push(byte) }
+            self.at += 1
+            if !self.tokens[self.at].marks(46) || self.tokens[self.at].gap { break }
+            out.push(46)
+            self.at += 1
+        }
+        String.from_bytes(out) !! return Err(words.mail_error(.Charset, Val(self.tokens[start].at), "the address is not UTF-8"))
+    }
+}
+
+/// Every mailbox in the address list `text`, a group's members among them.
+/// Errors carry the offset in `text`.
+parse_addresses: fn(text: [U8], max_comment_depth: Int?, max_name_bytes: Int?) -> [MailAddress] MailError! {
+    ^list: AddressList{tokens: tokens_of(text, max_comment_depth)!, at: 0, name_limit: max_name_bytes.copy()}
+    ^out: [MailAddress]{}
+    ^group: false
+    loop {
+        if group && list.tokens[list.at].marks(59) && list.tokens[list.at - 1].marks(58) {
+            // An empty group: `undisclosed-recipients:;`.
+        } else if list.mailbox()! == .Val(found) { out.push(found) } else {
+            if group || list.at == 0 || list.tokens[list.at - 1].marks(44) { return Err(list.refuse("a group can't start here")) }
+            group = true
+            list.at += 1
+            skip
+        }
+        if group && list.tokens[list.at].marks(59) {
+            group = false
+            list.at += 1
+        }
+        if list.tokens[list.at].kind == .End {
+            if group { return Err(list.refuse("a group is never closed")) }
+            return Ok(out)
+        }
+        if !list.tokens[list.at].marks(44) { return Err(list.refuse("addresses need a `,` between them")) }
+        list.at += 1
+    }
+}
+
+// Each address as `name|local|domain`, or the kind of the refusal.
+priv listed: fn(text: String) -> String {
+    found: parse_addresses(text.bytes(), Val(32), Val(64)) !! return "refused {err.kind:Debug}"
+    ^out: [String]{}
+    loop address in found { out.push("{address.name}|{address.local}|{address.domain}") }
+    out.join(" ")
+}
+
+#Test("address lists read as RFC 5322 spells them") {
+    assert_eq(listed("ana@example.test"), "|ana|example.test")
+    assert_eq(listed("Ana Li <ana@example.test>, bo@example.test"), "Ana Li|ana|example.test |bo|example.test")
+    assert_eq(listed("John Q. Public <j@x.test>"), "John Q. Public|j|x.test")
+    assert_eq(listed("\"Li, Ana\" (work (day)) <ana.li@[192.0.2.1]>"), "Li, Ana|ana.li|[192.0.2.1]")
+    assert_eq(listed("Team: a@x.test, B <b@x.test>;, c@x.test"), "|a|x.test B|b|x.test |c|x.test")
+    assert_eq(listed("undisclosed-recipients:;"), "")
+    assert_eq(listed("=?utf-8?Q?J=C3=B6?= =?utf-8?Q?rg?= <j@x.test>"), "Jörg|j|x.test")
+    assert_eq(listed("=?utf-8?Q?J._Li?= Jr. <j@x.test>"), "J. Li Jr.|j|x.test")
+}
+
+#Test("an address is never split or decoded in a second way") {
+    assert_eq(listed("\"a@evil.test> \"@x.test"), "|a@evil.test> |x.test")
+    assert_eq(listed("=?x?q?a=40evil.test=3e?=@x.test"), "|=?x?q?a=40evil.test=3e?=|x.test")
+    assert_eq(listed("\"=?utf-8?Q?a?=\" <a@x.test>"), "=?utf-8?Q?a?=|a|x.test")
+    loop bad in [String]{
+        "",
+        "a",
+        "a@",
+        "@x.test",
+        "a@x.test,",
+        "a@x.test,,b@x.test",
+        "a@x.test b@x.test",
+        "a@x.test <b@x.test>",
+        "a@evil.test@x.test",
+        "<@relay.test:a@x.test>",
+        "a..b@x.test",
+        ".a@x.test",
+        "a .b@x.test",
+        "a@x. test",
+        "a@x.test)",
+        "a\\@x.test",
+        "<a@x.test",
+        "\"a@x.test",
+        "a@[192.0.2.1",
+        "a@[[1]]",
+        ":a@x.test;",
+        "A: B: a@x.test;;",
+        "A: a@x.test",
+        "a@x.test;",
+    } { assert_eq(listed(bad), "refused Address") }
+    assert_eq(listed("a@x.test (open"), "refused Malformed")
+}
+
+#Test("comments nest to their limit and no further") {
+    ^open: ""
+    ^close: ""
+    loop _ in 0..<32 {
+        open = "{open}("
+        close = "{close})"
+    }
+    assert_eq(listed("{open}{close} a@x.test"), "|a|x.test")
+    assert_eq(listed("({open}{close}) a@x.test"), "refused Limit")
+    plain: without_comments("text/plain (a \\) (b)) ; name=\"(kept)\"".bytes(), Val(2)) !! panic("{err:Debug}")
+    assert_eq(String.from_bytes(plain) !! "", "text/plain   ; name=\"(kept)\"")
+}

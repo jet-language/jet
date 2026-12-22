@@ -348,30 +348,32 @@ stream_transfers: fn(delta: [foundation.InternerDelta], function: foundation.FnB
     tree: function.tree
     ^facts: StreamTransfers{producer_arity: sema_stream_producer_arity(table, delta, function)}
     loop node_row in 0..<tree.nodes.len() {
-        node: body_mod.node_at(tree, node_row)
+        span: tree.nodes[node_row].span
+        // Of the rows a transfer can start at only a constant's is narrow.
+        if tree.nodes[node_row].kind == .ConstRef(symbol) && !types.symbol_is_none(symbol) && !types.symbol_is_local(symbol) && foundation.expr_type_id(tree.expr_types, tree.nodes[node_row].id) == .Val(ty) && !foundation.type_is_none(ty) && foundation.types_view(table, delta, ty) == .Fn(_, _, _, _, _, _) {
+            sema_stream_reference(program_symbol_key(program, symbol), span, ^facts.sites)
+        }
+        slot: if tree.nodes[node_row].kind == .Wide(wide) { wide } else { skip }
         if {
-            node.kind == .CoreClosureCall(kind) && kind == .Spawn(_, _, _, lambda) -> {
+            tree.wide_nodes[slot] == .CoreClosureCall(kind) && kind == .Spawn(_, _, _, lambda) -> {
                 loop (index, capture) in lambda.captures {
                     if !stream_slot(table, delta, capture.ty) || !taskgroup_contains_name(lambda.capture_facts.moved, capture.source) { skip }
                     ^walk: SemaStreamWalk{}
                     sema_stream_local(delta, function, capture.local, env, program, ^context, ^walk)
-                    facts.sites.push(StreamSite{target: "", position: index, label: None, span: node.span, proof: walk.proof.move()})
+                    facts.sites.push(StreamSite{target: "", position: index, label: None, span: span, proof: walk.proof.move()})
                 }
             }
-            node.kind == .Call(callee, _, args) && args.len() > 0 -> {
-                sema_stream_call(delta, function, Val(callee), foundation.symbol_none(), None, args, node.span, env, program, ^context, ^facts.sites)
+            tree.wide_nodes[slot] == .Call(callee, _, args) && args.len() > 0 -> {
+                sema_stream_call(delta, function, Val(callee), foundation.symbol_none(), None, args, span, env, program, ^context, ^facts.sites)
             }
-            node.kind == .MethodCall(receiver, method, _, args) && !types.symbol_is_none(method.symbol) && !types.symbol_is_local(method.symbol) -> {
-                sema_stream_call(delta, function, None, method.symbol, Val(receiver), args, node.span, env, program, ^context, ^facts.sites)
+            tree.wide_nodes[slot] == .MethodCall(receiver, method, _, args) && !types.symbol_is_none(method.symbol) && !types.symbol_is_local(method.symbol) -> {
+                sema_stream_call(delta, function, None, method.symbol, Val(receiver), args, span, env, program, ^context, ^facts.sites)
             }
-            node.kind == .StaticCall(_, _, method, _, args) && args.len() > 0 && !types.symbol_is_none(method.symbol) && !types.symbol_is_local(method.symbol) -> {
-                sema_stream_call(delta, function, None, method.symbol, None, args, node.span, env, program, ^context, ^facts.sites)
+            tree.wide_nodes[slot] == .StaticCall(_, _, method, _, args) && args.len() > 0 && !types.symbol_is_none(method.symbol) && !types.symbol_is_local(method.symbol) -> {
+                sema_stream_call(delta, function, None, method.symbol, None, args, span, env, program, ^context, ^facts.sites)
             }
-            node.kind == .FnValue(kind) && kind == .NamedFn(decl, _) && decl == .Val(id) -> {
-                sema_stream_reference(program_decl_key(program, id), node.span, ^facts.sites)
-            }
-            node.kind == .ConstRef(symbol) && !types.symbol_is_none(symbol) && !types.symbol_is_local(symbol) && foundation.expr_type_id(tree.expr_types, node.id) == .Val(ty) && !foundation.type_is_none(ty) && foundation.types_view(table, delta, ty) == .Fn(_, _, _, _, _, _) -> {
-                sema_stream_reference(program_symbol_key(program, symbol), node.span, ^facts.sites)
+            tree.wide_nodes[slot] == .FnValue(kind) && kind == .NamedFn(decl, _) && decl == .Val(id) -> {
+                sema_stream_reference(program_decl_key(program, id), span, ^facts.sites)
             }
         }
     }

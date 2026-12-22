@@ -307,8 +307,10 @@ empty or relative one selects the default.
 
 The config home holds what a cache cleanup must never erase: `keys/` (signing
 keys and `secrets.identity`; `JET_KEYS_DIR` overrides it), `trust`,
-`sandbox-policy`, the user tools under `bin/` and `tools/`, and `hangar/`, the
-default state root with its leases, settings, trust pins and locks. The cache
+`sandbox-policy`, the user tools under `bin/` and `tools/`, the noticed effects
+in `effects/`, the remote-run pins in `remote/`, `repl-history`,
+`secrets-audit`, and `hangar/`, the default state root with its leases,
+settings, trust pins and locks. The cache
 home holds what Jet can fetch or rebuild: the Hangar payloads in `hangar/`,
 dependency sources in `sources/`, `git-cache/`, `registry-index/`, and the
 compiler's `ffi/` and `scripts/`.

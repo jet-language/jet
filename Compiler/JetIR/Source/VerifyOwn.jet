@@ -4105,6 +4105,8 @@ OVERWRITE: "own.overwrite"
 
 BRANCH_SKEW: "own.branch_skew"
 
+GLUE_CALL: "own.glue_call"
+
 // Builds module-wide ownership context: owned types, stop-poll keys, sentry
 // scope symbols, in-place initializer/view/free names, retain/copy/close
 // helpers, struct member drop masks, and interprocedural consuming-parameter
@@ -4257,8 +4259,18 @@ module4: fn(m: ^Module, pass: String, threads: threads_mod.CompilerThreads, live
     ir_verify_own_module_read(m, pass, threads, live)
 }
 
-// Checks a single function body.
+// Checks a single function body. As built, only a Drop may free a value: a
+// Call of its argument's own drop glue frees it outside the ledger. The
+// optimizer makes such Calls of Drops (OptGlue.jet ir_opt_glue_calls), so
+// its bodies may hold them.
 function6: fn(m: Module, context: Context3, f: Function, pass: String, out: ^[Finding]) {
+    loop at in 0..<(if pass == "ir.build" { f.op.len() } else { 0 }) {
+        if f.op[at] != .Call || f.a[at] < 0 || !site3(m, f, f, f.a[at], at) { skip }
+        ^found: at3(f, at, pass, GLUE_CALL, "calls {name2(m, m.functions[f.a[at]].key)}, the drop glue of its own argument: emit a Drop")
+        found.function = "{name2(m, f.name)} [{name2(m, f.key)}]"
+        found.key = name2(m, f.key)
+        out.push(found)
+    }
     _: ir_verify_own_function(m, context, f, pass, ^out)
 }
 

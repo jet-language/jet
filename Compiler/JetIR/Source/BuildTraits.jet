@@ -571,16 +571,93 @@ mark_trait: fn(m: ^Module, row: Int) -> Int {
 // Whether `row` is a trait value row (ir_mark_trait).
 trait_row: fn(m: Module, row: Int) -> Bool { name2(m, m.types[row].clone) == trait_share() }
 
-// The concrete types a value of trait `bound` may hold, each once: the
-// owners of the trait's non-generic implementations, as ir_trait_methods
-// files them (a TraitMethod of the trait, or a Method its implementation
-// slot names the trait for), then the owners of its implementations that
-// declare no method (an empty trait's), then the generic instances the
-// program boxes as the trait's values (p.trait_boxed), which a generic
-// owner's implementation serves. A dynamic call selects among the same
-// owners.
-trait_implementers: fn(p: Program, bound: String) -> [foundation.TypeID] {
-    short: short_name(bound)
+// The concrete implementers of every trait short name (ir_trait_implementers):
+// a table of the traits' short names, each trait's implementers in function,
+// `empty_impls`, then `trait_boxed` order without repeats by
+// `trait_identity_in`, and the input counts the table was built from so a
+// program mutated outside `program_bind` never reads a stale table.
+TraitImplementers: struct {
+    traits: names_mod.NameTable{names_mod.name_table_sized(2)},
+    owners: [[foundation.TypeID]]{[[foundation.TypeID]]{[foundation.TypeID]{}}},
+    fn_count: Int{0},
+    impl_count: Int{0},
+    empty_count: Int{0},
+    boxed_count: Int{0},
+    ready: Bool{false},
+}
+
+priv trait_implementers_put: fn(table: ^TraitImplementers, seen: ^[names_mod.NameTable], short: String, identity: String, owner: foundation.TypeID) {
+    row: names_mod.name_index(names_mod.name_intern(^table.traits, short))
+    loop table.owners.len() <= row {
+        table.owners.push([foundation.TypeID]{})
+        seen.push(names_mod.name_table_sized(8))
+    }
+    if !trait_first(^seen[row], identity) { return }
+    table.owners[row].push(owner)
+}
+
+// Builds `p.trait_implementers` once for every trait short name in the same
+// order as `trait_implementers_scan`: `p.functions`, then `p.empty_impls`,
+// then `p.trait_boxed`, deduplicated per trait by `trait_identity_in`.
+trait_implementers_table: fn(p: Program) -> TraitImplementers {
+    if p.functions.len() == 0 && p.empty_impls.len() == 0 && p.trait_boxed.count == 0 {
+        return TraitImplementers{
+            fn_count: 0,
+            impl_count: p.impl_traits.len(),
+            empty_count: 0,
+            boxed_count: 0,
+            ready: true,
+        }
+    }
+    ^table: TraitImplementers{
+        traits: names_mod.name_table_sized(32),
+        owners: [[foundation.TypeID]]{[foundation.TypeID]{}},
+        fn_count: p.functions.len(),
+        impl_count: p.impl_traits.len(),
+        empty_count: p.empty_impls.len(),
+        boxed_count: p.trait_boxed.count,
+        ready: true,
+    }
+    ^seen: [names_mod.NameTable]{names_mod.name_table_sized(8)}
+    loop function in p.functions {
+        if function.generic_params.len() > 0 { skip }
+        if function.kind == {
+            .TraitMethod(_, _, owner_type, trait_name, _) -> {
+                if foundation.type_is_none(owner_type) || owner_generic(p, owner_type) { skip }
+                short: short_name(symbol_key2(p, trait_name))
+                trait_implementers_put(^table, ^seen, short, trait_identity_in(p, owner_type), owner_type)
+            }
+            .Method(_, owner_type) -> {
+                if p.impl_traits.len() == 0 || foundation.type_is_none(owner_type) || owner_generic(p, owner_type) { skip }
+                owner_key: render_type_key_in(p.interner, p.type_rows_keys, p.type_rows, p.types, owner_type)
+                slot: binding_get(p.impl_slots, owner_key, function.name, function.module_identity.id) ?? -1
+                if slot >= 0 && p.impl_traits[slot].len() > 0 {
+                    identity: trait_identity_in(p, owner_type)
+                    loop trait_short in p.impl_traits[slot] {
+                        trait_implementers_put(^table, ^seen, trait_short, identity, owner_type)
+                    }
+                }
+            }
+            .TopLevel -> {}
+        }
+    }
+    loop declared in p.empty_impls {
+        if owner_generic(p, declared.owner) { skip }
+        owner: foundation.TypeID{id: declared.owner.id}
+        trait_implementers_put(^table, ^seen, declared.trait_short, trait_identity_in(p, owner), owner)
+    }
+    loop row in 0..<p.trait_boxed.traits.texts.len() {
+        if row >= p.trait_boxed.instances.len() { skip }
+        short: p.trait_boxed.traits.texts[row]
+        loop instance in p.trait_boxed.instances[row] {
+            concrete: foundation.TypeID{id: instance.id}
+            trait_implementers_put(^table, ^seen, short, trait_identity_in(p, concrete), concrete)
+        }
+    }
+    table
+}
+
+priv trait_implementers_scan: fn(p: Program, short: String) -> [foundation.TypeID] {
     ^seen: names_mod.name_table_sized(8)
     ^owners: [foundation.TypeID]{}
     loop function in p.functions {
@@ -611,8 +688,9 @@ trait_implementers: fn(p: Program, bound: String) -> [foundation.TypeID] {
     }
     loop declared in p.empty_impls {
         if declared.trait_short != short || owner_generic(p, declared.owner) { skip }
-        if !trait_first(^seen, trait_identity_in(p, declared.owner)) { skip }
-        owners.push(declared.owner.copy())
+        owner: foundation.TypeID{id: declared.owner.id}
+        if !trait_first(^seen, trait_identity_in(p, owner)) { skip }
+        owners.push(owner)
     }
     instances: trait_boxed_of(p.trait_boxed, short)
     loop instance in instances.move() {
@@ -622,12 +700,30 @@ trait_implementers: fn(p: Program, bound: String) -> [foundation.TypeID] {
     owners
 }
 
+// The concrete types a value of trait `bound` may hold, each once: the
+// owners of the trait's non-generic implementations, as ir_trait_methods
+// files them (a TraitMethod of the trait, or a Method its implementation
+// slot names the trait for), then the owners of its implementations that
+// declare no method (an empty trait's), then the generic instances the
+// program boxes as the trait's values (p.trait_boxed), which a generic
+// owner's implementation serves. A dynamic call selects among the same
+// owners.
+trait_implementers: fn(p: Program, bound: String) -> [foundation.TypeID] {
+    short: short_name(bound)
+    if p.trait_implementers.ready && p.trait_implementers.fn_count == p.functions.len() && p.trait_implementers.impl_count == p.impl_traits.len() && p.trait_implementers.empty_count == p.empty_impls.len() && p.trait_implementers.boxed_count == p.trait_boxed.count {
+        id: names_mod.name_find(p.trait_implementers.traits, short) ?? return [foundation.TypeID]{}
+        return [loop each_type in p.trait_implementers.owners[names_mod.name_index(id)] { foundation.TypeID{id: each_type.id} }]
+    }
+    trait_implementers_scan(p, short)
+}
+
 // The generic instances the bound functions box as values of each trait
 // (ir_trait_boxed): a table of the traits' short names, and each one's
 // instances by its id there.
 TraitBoxed: struct {
     traits: names_mod.NameTable{names_mod.name_table_sized(2)},
     instances: [[foundation.TypeID]]{[[foundation.TypeID]]{[foundation.TypeID]{}}},
+    count: Int{0},
 }
 
 BodyScanSpawn: struct {
@@ -723,6 +819,7 @@ trait_boxed_put_short: fn(p: Program, boxed: ^TraitBoxed, seen: ^names_mod.NameT
     row: names_mod.name_index(names_mod.name_intern(^boxed.traits, short))
     if row == boxed.instances.len() { boxed.instances.push([foundation.TypeID]{}) }
     boxed.instances[row].push(concrete)
+    boxed.count += 1
 }
 
 // Whether a value of trait `bound` may hold `concrete`

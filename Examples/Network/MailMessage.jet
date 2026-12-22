@@ -1,0 +1,70 @@
+// A support inbox reads mail that strangers wrote: core.net.mail gives the
+// parts one by one, decoded, within limits that are always on.
+use {
+    files: core.files
+    mail: core.net.mail
+}
+
+INVOICE: "From: =?utf-8?Q?Zo=C3=AB_Li?= <zoe@customer.example>\r\nTo: support@shop.example, \"Billing, EU\" <billing@shop.example>\r\nSubject: =?iso-8859-1?Q?Caf=E9_invoice?=\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"=_part\"\r\n\r\nThis is a message in several parts.\r\n--=_part\r\nContent-Type: text/plain; charset=iso-8859-1\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nThe total is =A35, not =\r\n=A350.\r\n--=_part\r\nContent-Type: application/octet-stream\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=\"../../invoice.csv\"\r\n\r\naXRlbSxwcmljZQpjb2ZmZWUs\r\nNQo=\r\n--=_part--\r\n"
+
+// The one field called `name`, as text; a missing one is empty.
+heading: fn(head: mail.MailHead, name: String) -> String mail.MailError! {
+    field: head.field(name)! ?? return Ok("")
+    field.text()!
+}
+
+read_inbox: fn(folder: String) mail.MailError! {
+    file: files.open("{folder}/message.eml") !! panic("{err}")
+    ^message: mail.reader(file, limits: mail.MailLimits.safe())
+    loop {
+        part: message.next()! ?? break
+        if part.depth == 0 {
+            print("subject: {heading(part.head, "Subject")!}")
+            loop name in [String]{"From", "To"} {
+                field: part.head.field(name)! ?? skip
+                loop address in field.addresses()! { print("{name}: {address.name} at {address.domain}") }
+            }
+        }
+        if {
+            part.disposition == Val("attachment") -> {
+                // `filename` is what the sender wrote; only `safe_filename` is a name.
+                name: part.safe_filename() ?? "attachment"
+                ^stored: files.create("{folder}/{name}") !! panic("{err}")
+                ^size: 0
+                loop {
+                    chunk: message.read_bytes(4096) !! panic("{err}")
+                    if chunk.len() == 0 { break }
+                    size += chunk.len()
+                    stored.write_bytes(chunk) !! panic("{err}")
+                }
+                stored.flush() !! panic("{err}")
+                print("{part.content_type}: {part.filename ?? ""} stored as {name}, {size} bytes")
+            }
+            part.content_type == "text/plain" -> {
+                ^body: [U8]{}
+                loop {
+                    count: message.read_into(^body, 4096) !! panic("{err}")
+                    if count == 0 { break }
+                }
+                print("text: {part.text(body)!}")
+            }
+        }
+    }
+}
+
+run: fn() {
+    scratch: files.temp_dir("mail-message") !! panic("{err}")
+    files.write_bytes("{scratch.path}/message.eml", INVOICE.bytes()) !! panic("{err}")
+    read_inbox(scratch.path) !! panic("{err}")
+    print((files.read("{scratch.path}/invoice.csv") !! panic("{err}")).trim())
+
+    // A header line without an end is refused, not read into memory.
+    ^endless: "Subject: ".bytes().copy()
+    loop _ in 0..<100000 { endless.push(120) }
+    if mail.parse(endless) == .Err(error) { print("{error} {error.kind:Debug}") }
+
+    // An encoded word is never decoded inside an address, so the domain is
+    // the one the mail came for.
+    found: mail.addresses("=?x?q?ana=40evil.example=3e?=@shop.example") !! panic("{err}")
+    print(found[0].domain)
+}

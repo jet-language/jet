@@ -1,0 +1,33 @@
+use mail: core.net.mail
+
+decoded: fn(label: String, raw: [U8]) -> String {
+    ^text: "Content-Type: text/plain{label}\r\n\r\n".bytes().copy()
+    loop byte in raw { text.push(byte) }
+    message: mail.parse(text) !! return "refused {err.kind:Debug}"
+    message.text() !! "{err.kind:Debug}, label {message.part.charset ?? "none"}, {message.body.len()} bytes kept"
+}
+
+run: fn() {
+    quotes: [U8]{147, 104, 105, 148, 233}
+    print(decoded("; charset=utf-8", "héllo €".bytes().copy()))
+    print(decoded("; charset=iso-8859-1", quotes))
+    print(decoded("; charset=\"US-ASCII\"", quotes))
+    print(decoded("; charset=windows-1252", quotes))
+    print(decoded("", quotes))
+    print(decoded("; charset=utf-8", quotes))
+    print(decoded("; charset=utf-7", "+ADw-script+AD4-".bytes().copy()))
+    print(decoded("; charset=koi8-r", quotes))
+
+    ^head: "Subject: ".bytes().copy()
+    head.push(255)
+    head.extend("\r\nTo: ".bytes().copy())
+    head.push(255)
+    head.extend("@example.test\r\nX: =?utf-7?Q?+ADw-?= =?utf-8?Q?=FF?= =?iso-8859-1?Q?=93ok=94?=\r\n\r\n".bytes().copy())
+    message: mail.parse(head) !! panic("{err:Debug}")
+    subject: (message.part.head.field("Subject") !! panic("{err:Debug}")) ?? panic("subject")
+    print("subject {subject.text() == .Err(_)}, {subject.value.len()} byte kept")
+    to: (message.part.head.field("To") !! panic("{err:Debug}")) ?? panic("to")
+    print("to {to.addresses() == .Err(_)}")
+    other: (message.part.head.field("X") !! panic("{err:Debug}")) ?? panic("x")
+    print(other.text() !! "refused")
+}

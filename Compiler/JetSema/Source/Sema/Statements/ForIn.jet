@@ -1560,6 +1560,62 @@ stmt_for_in_driven_root: fn(ast_names: names_mod.NameTable, tables: foundation.A
     }
 }
 
+// The row `iter_borrowed` holds for a loop that walks part of a local where it
+// stands: `rows[0]`, `w.cells` or `w.name.chars()`. It names the root in words
+// no place name has, so only a call that changes the whole root through a
+// capture meets it (ownership_check_closure_write_names) and a direct change to
+// a sibling part stays legal. None for a loop over a copy: a reading loop
+// copies a slice and a map entry.
+stmt_for_in_held_part: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, expression: foundation.ExprNode, collection: TExpr, arena: foundation.Tree, writes: Bool) -> String? {
+    if foundation.ast_over_expr_kind(tables, own, expression) == .Place {
+        place_view: foundation.ast_over_expr_place(tables, own, expression)
+        access: place_view.access
+        if access == foundation.PlaceAccess.Take { return None }
+        return stmt_for_in_held_part(ast_names, tables, own, place_view.value, collection, arena, writes || access == foundation.PlaceAccess.Write)
+    }
+    if foundation.ast_over_expr_kind(tables, own, expression) == .Paren {
+        paren_view: foundation.ast_over_expr_paren(tables, own, expression)
+        return stmt_for_in_held_part(ast_names, tables, own, paren_view.value, collection, arena, writes)
+    }
+    if writes && stmt_for_in_plain_place(tables, own, expression) {
+        root: stmt_for_in_expr_root_ident(ast_names, tables, own, expression) ?? return None
+        return Val(held_part_row(root))
+    }
+    stmt_for_in_read_part(collection, arena)
+}
+
+held_part_row: fn(root: String) -> String { "part of `{root}`" }
+
+stmt_for_in_read_part: fn(value: TExpr, arena: foundation.Tree) -> String? {
+    if value.kind == .Flat(index) { return stmt_for_in_read_part_row(arena, index) }
+    if value.kind == .Local(local) { return Val(held_part_row(local.name)) }
+    if value.kind == .Field(receiver, _) { return stmt_for_in_read_part(receiver, arena) }
+    if value.kind == .Borrow(place, _) { return stmt_for_in_read_part(place, arena) }
+    if value.kind == .Deref(inner) { return stmt_for_in_read_part(inner, arena) }
+    if value.kind == .Index(base, _, kind, _, _, _) && (kind == .List || kind == .FixedListProof) { return stmt_for_in_read_part(base, arena) }
+    if value.kind == .BuiltinMethod(receiver, operation, _) && operation == .Chars { return stmt_for_in_read_part(receiver, arena) }
+    if value.kind == .HostCall(call) {
+        if call == .TupleIndex(base, _) { return stmt_for_in_read_part(base, arena) }
+    }
+    None
+}
+
+stmt_for_in_read_part_row: fn(tree: foundation.Tree, index: Int) -> String? {
+    row: index - tree.node_base
+    if row < 0 || row >= tree.nodes.len() { return None }
+    kind: body_mod.kind_at(tree, row)
+    if kind == .Local(local) { return Val(held_part_row(local.name)) }
+    if kind == .Field(receiver, _) { return stmt_for_in_read_part_row(tree, receiver) }
+    if kind == .Borrow(place, _) { return stmt_for_in_read_part_row(tree, place) }
+    if kind == .Deref(inner) { return stmt_for_in_read_part_row(tree, inner) }
+    if kind == .Index(base, _, kind_idx, _, _, _) && (kind_idx == .List || kind_idx == .FixedListProof) { return stmt_for_in_read_part_row(tree, base) }
+    if kind == .BuiltinMethod(receiver, operation, _) && operation == .Chars { return stmt_for_in_read_part_row(tree, receiver) }
+    if kind == .HostCall(call) {
+        if call == .TupleIndex(base, _) { return stmt_for_in_read_part_row(tree, base) }
+    }
+    None
+}
+
 // `loop x in xs` where `xs` is a plain place (`xs`,
 // `a.b.xs`, `xs[i]`, `xs[a..b]`, also behind a read or write drive mark)
 // rooted in a read or write parameter or in a name that reads its place in

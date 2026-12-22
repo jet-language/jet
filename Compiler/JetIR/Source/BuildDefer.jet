@@ -139,6 +139,7 @@ defer_collect_targeting: fn(p: shared3.Program, b: shared3.Builder, stmts: [Int]
 defer_ensure_handover: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, target_scope: Int, stmt: Int, at: Int, h: checked_mod.TDeferHandover, multi: checked_mod.TDeferMultiplicity, bound: Int) -> Int {
     loop i in 0..<b.handovers.len() {
         if b.handovers[i].slot_id == h.slot_id && b.handovers[i].target_scope == target_scope {
+            if h.takes { b.handovers[i].takes = true }
             return i
         }
     }
@@ -148,7 +149,7 @@ defer_ensure_handover: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Bu
     ptr_row: shared3.pointer_row2(^m)
     val_size: defer_align8(m.types[row].size)
 
-    ^slot: shared3.HandoverSlot{slot_id: h.slot_id, stmt: stmt, at: at, row: row, target_scope: target_scope, bound: bound}
+    ^slot: shared3.HandoverSlot{slot_id: h.slot_id, stmt: stmt, at: at, row: row, target_scope: target_scope, bound: bound, takes: h.takes}
     if multi == {
         .Once -> {
             v: shared3.temp2(m, ^b, row)
@@ -243,61 +244,131 @@ defer_binding_of: fn(b: shared3.Builder, local: foundation.TLocal, mark: Int) ->
 
 // Moves armed inner-block locals ending with scope `scope_idx` into their
 // target scope's Law C hand-over slots and disarms their original bindings
-// so the inner scope doesn't close or drop them.
+// so the inner scope doesn't close or drop them. A local that cleanups of
+// two targets read has one owner: the farthest target reached, whose cleanup
+// runs last. A nearer one reads the value there and ends nothing.
 defer_handover_outgoing: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, scope_idx: Int) {
     if scope_idx < 0 || scope_idx >= b.scope_meta.len() || b.handovers.len() == 0 { return }
     mark: defer_handover_mark(b, scope_idx)
     word_row: shared3.word_row2(^m)
+    bool_row: shared3.type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
     zero: shared3.word_const(^m, ^b, 0)
     one: shared3.word_const(^m, ^b, 1)
-    loop hi in 0..<b.handovers.len() {
-        h: b.handovers[hi]
-        if h.target_scope >= scope_idx || (h.multi == .Once && h.armed_slot < 0) { skip }
-        source_index: defer_handover_source(p, b, hi, mark)
+    // Per hand-over, the binding it takes here (-1: none), and the Bool that
+    // tells whether its `#Defer` was reached on this path.
+    ^sources: [Int]{}
+    ^reached: [Int]{}
+    loop index in 0..<b.handovers.len() {
+        h: b.handovers[index]
+        source: if h.target_scope >= scope_idx || (h.multi == .Once && h.armed_slot < 0) { -1 } else { defer_handover_source(p, b, index, mark) }
+        sources.push(source)
+        if source < 0 {
+            reached.push(-1)
+            skip
+        }
+        reached.push(if h.multi == {
+            .Once -> h.armed_slot
+            .Bounded -> shared3.bool_op(p, ^m, ^b, shared3.Op2.Ge, h.cur_idx, zero)
+            .Unbounded -> shared3.bool_op(p, ^m, ^b, shared3.Op2.Ne, h.cur_idx, zero)
+        })
+    }
+    // Scopes open outermost first and so do their hand-overs: from the back,
+    // each loan is made while the local still holds its value.
+    ^next: sources.len() - 1
+    loop next >= 0 {
+        hi: next
+        next -= 1
+        source_index: sources[hi]
         if source_index < 0 { skip }
+        h: b.handovers[hi]
         source: b.bindings[source_index].slot
+        owned: b.bindings[source_index].owned
+        // Whether a farther target was reached too (-1: none reads this local).
+        ^farther: -1
+        loop other in 0..<hi {
+            if sources[other] != source_index { skip }
+            if farther < 0 {
+                farther = reached[other]
+                skip
+            }
+            either: shared3.temp2(m, ^b, bool_row)
+            shared3.emit2(^b.f, shared3.Op2.Copy, either, farther, -1, -1, b.line)
+            shared3.open_if(^b.f, reached[other], b.line)
+            shared3.emit2(^b.f, shared3.Op2.Const, either, 1, -1, -1, b.line)
+            shared3.end2(^b.f, b.line)
+            farther = either
+        }
+        if farther >= 0 && h.takes {
+            shared3.fail(^b, foundation.Span{start: 0, end: 0}, "a local taken by a nearer #Defer cannot also be handed to an outer #Defer")
+            return
+        }
         // Disarm the source binding's automatic close/drop only on the armed path.
         ^src_live: b.bindings[source_index].live
-        if src_live < 0 && b.bindings[source_index].owned {
-            bool_row: shared3.type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
+        if src_live < 0 && owned {
             flag: shared3.temp2(m, ^b, bool_row)
             shared3.emit2(^b.f, shared3.Op2.Const, flag, 1, -1, -1, b.line)
             b.bindings[source_index].live = flag
             src_live = flag
         }
-        // An armed handover takes the source's owner. A borrowed source
-        // still needs an independent copy. The unarmed path keeps it.
-        was_fresh: b.fresh[source]
-        b.fresh[source] = b.bindings[source_index].owned
-        if h.multi == {
-            .Once -> {
-                shared3.open_if(^b.f, h.armed_slot, b.line)
-                shared3.store2(^m, p, ^b, h.val_slot, source)
-                shared3.emit2(^b.f, shared3.Op2.Const, h.live_slot, 1, -1, -1, b.line)
-                shared3.emit2(^b.f, shared3.Op2.Const, h.armed_slot, 0, -1, -1, b.line)
-            }
-            .Bounded -> {
-                active: shared3.bool_op(p, ^m, ^b, shared3.Op2.Ge, h.cur_idx, zero)
-                shared3.open_if(^b.f, active, b.line)
-                stride_w: shared3.word_const(^m, ^b, h.entry_size)
-                off: shared3.temp2(m, ^b, word_row)
-                shared3.emit2(^b.f, shared3.Op2.Mul, off, h.cur_idx, stride_w, -1, b.line)
-                elem_ptr: shared3.temp2(m, ^b, word_row)
-                shared3.emit2(^b.f, shared3.Op2.Add, elem_ptr, h.arr_ptr, off, -1, b.line)
-                shared3.store_at(^m, p, ^b, elem_ptr, 8, source)
-                shared3.emit2(^b.f, shared3.Op2.Store, -1, elem_ptr, 0, one, b.line)
-                shared3.emit2(^b.f, shared3.Op2.Const, h.cur_idx, -1, -1, -1, b.line)
-            }
-            .Unbounded -> {
-                active: shared3.bool_op(p, ^m, ^b, shared3.Op2.Ne, h.cur_idx, zero)
-                shared3.open_if(^b.f, active, b.line)
-                shared3.store_at(^m, p, ^b, h.cur_idx, 16, source)
-                shared3.emit2(^b.f, shared3.Op2.Store, -1, h.cur_idx, 8, one, b.line)
-                shared3.emit2(^b.f, shared3.Op2.Const, h.cur_idx, 0, -1, -1, b.line)
-            }
+        shared3.open_if(^b.f, reached[hi], b.line)
+        // A nearer target served above took the local only where this one was
+        // not reached.
+        ^nearer: false
+        loop other in (hi + 1)..<sources.len() {
+            if sources[other] == source_index { nearer = true }
         }
-        b.fresh[source] = was_fresh
+        tested: nearer && src_live >= 0
+        if tested { shared3.open_if(^b.f, src_live, b.line) }
+        // The record the value goes to, and where in it the value and its
+        // live word are; a `Once` slot has none.
+        ^record: -1
+        value_at: if h.multi == .Unbounded { 16 } else { 8 }
+        live_at: if h.multi == .Unbounded { 8 } else { 0 }
+        if h.multi == .Bounded {
+            stride_w: shared3.word_const(^m, ^b, h.entry_size)
+            off: shared3.temp2(m, ^b, word_row)
+            shared3.emit2(^b.f, shared3.Op2.Mul, off, h.cur_idx, stride_w, -1, b.line)
+            record = shared3.temp2(m, ^b, word_row)
+            shared3.emit2(^b.f, shared3.Op2.Add, record, h.arr_ptr, off, -1, b.line)
+        } else if h.multi == .Unbounded { record = h.cur_idx }
+        if farther >= 0 {
+            shared3.open_if(^b.f, farther, b.line)
+            if record < 0 {
+                lent: shared3.emit2(^b.f, shared3.Op2.Move, h.val_slot, source, -1, -1, b.line)
+                b.f.borrow_moves.push(lent)
+                shared3.emit2(^b.f, shared3.Op2.Const, h.live_slot, 0, -1, -1, b.line)
+            } else {
+                shared3.store_lent(m, ^b, record, value_at, source, h.row)
+                shared3.emit2(^b.f, shared3.Op2.Store, -1, record, live_at, zero, b.line)
+            }
+            shared3.else2(^b.f, b.line)
+        }
+        // The slot takes the local's own value. One the local does not own is
+        // copied, so the slot has its own.
+        if owned { shared3.close_disarm(^b, source) }
+        if record < 0 {
+            if owned { shared3.emit2(^b.f, shared3.Op2.Move, h.val_slot, source, -1, -1, b.line) } else { shared3.store2(^m, p, ^b, h.val_slot, source) }
+            shared3.emit2(^b.f, shared3.Op2.Const, h.live_slot, 1, -1, -1, b.line)
+        } else {
+            if !owned {
+                shared3.store_at(^m, p, ^b, record, value_at, source)
+            } else if m.types[h.row].kind == .Aggregate {
+                address: shared3.temp2(m, ^b, h.row)
+                shared3.emit2(^b.f, shared3.Op2.Offset, address, record, value_at, -1, b.line)
+                shared3.ir_transfer_bytes(^b, address, source, m.types[h.row].size)
+            } else {
+                shared3.emit2(^b.f, shared3.Op2.Store, -1, record, value_at, source, b.line)
+            }
+            shared3.emit2(^b.f, shared3.Op2.Store, -1, record, live_at, one, b.line)
+        }
         if src_live >= 0 { shared3.emit2(^b.f, shared3.Op2.Const, src_live, 0, -1, -1, b.line) }
+        if farther >= 0 { shared3.end2(^b.f, b.line) }
+        if tested { shared3.end2(^b.f, b.line) }
+        if h.multi == {
+            .Once -> { shared3.emit2(^b.f, shared3.Op2.Const, h.armed_slot, 0, -1, -1, b.line) }
+            .Bounded -> { shared3.emit2(^b.f, shared3.Op2.Const, h.cur_idx, -1, -1, -1, b.line) }
+            .Unbounded -> { shared3.emit2(^b.f, shared3.Op2.Const, h.cur_idx, 0, -1, -1, b.line) }
+        }
         shared3.end2(^b.f, b.line)
     }
 }
@@ -400,6 +471,32 @@ defer_run_entry: fn(m: ^shared3.Module, b: ^shared3.Builder, row: Int, outcome_o
     if b.program.copy() == .Val(shared) {
         guard: shared.guard_read()
         if guard.value.len() > 0 {
+            backs: b.defer_entries[row].backs
+            if backs.len() > 0 {
+                // On a stop too: a write the body finished stays made, as
+                // `m[k][i] = v` stays made when a later statement stops. Clear
+                // `b.stopping` inside the guarded block so `map_guard_backs`
+                // and `stop_check` stay active and a stop in an inner MapSet
+                // unwinds to `done` without running outer write-backs.
+                ^frame: -1
+                if b.stopping {
+                    word_row: shared3.word_row2(^m)
+                    frame = shared3.runtime3(^m, ^b, "jet_rt_transaction_hook_enter", [Int]{}, word_row)
+                    done: shared3.open2(^b.f, shared3.Op2.Block, b.line)
+                    b.defer_stops.push(shared3.DeferStopFrame{exit: done, mark: b.bindings.len(), scopes: b.scopes.len(), tx: b.transactions.len()})
+                    b.stopping = false
+                }
+                span: foundation.Span{start: 0, end: 0}
+                held: shared3.map_guard_backs(^m, guard.value[0], ^b, backs, 0, span)
+                shared3.write_backs_guarded(^m, guard.value[0], ^b, backs, held, span)
+                if frame >= 0 {
+                    b.stopping = true
+                    _: b.defer_stops.pop()
+                    shared3.end2(^b.f, b.line)
+                    _: shared3.runtime3(^m, ^b, "jet_rt_transaction_hook_leave", [Int]{frame}, -1)
+                }
+                return
+            }
             decoded: shared3.body_stmt2(guard.value[0], b, b.defer_entries[row].stmt)
             if decoded == .Defer(spec, body, _) { defer_run_entry_as(^m, guard.value[0], ^b, row, spec, body, outcome_ok, dyn_ok) }
             defer_end_handovers(^m, guard.value[0], ^b, row)
@@ -869,7 +966,8 @@ CleanupSkip: struct {
 
 // A `#Defer` statement being lowered: its spec and body stay in the body
 // tree under `stmt`, read again where the cleanup runs. A `#Defer { close(x) }`
-// entry names the closing variable's slot in `close_slot` instead (-1: a body).
+// entry names the closing variable's slot in `close_slot` instead (-1: a body),
+// and a write loop's entry the places its items go back to in `backs`.
 DeferEntry: struct {
     stmt: Int,
     // Target scope index in `b.scopes` (-1: inline .Block).
@@ -882,6 +980,7 @@ DeferEntry: struct {
     // `outer_defers` / `bindings`.
     anchored: Bool{false},
     close_slot: Int{-1},
+    backs: [WriteBack]{[WriteBack]{}},
 }
 
 // A Law C hand-over slot: the handed-over local is
@@ -894,6 +993,7 @@ HandoverSlot: struct {
     target_scope: Int,
     multi: checked_mod.TDeferMultiplicity{.Once},
     bound: Int,
+    takes: Bool{false},
     // For Once: stack value slot, stack Bool live flag, stack Bool armed flag.
     val_slot: Int{-1},
     live_slot: Int{-1},

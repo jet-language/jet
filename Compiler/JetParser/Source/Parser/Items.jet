@@ -1207,6 +1207,28 @@ project_contract_marker: fn(state: ^shared.State, func: ^foundation.Func, marker
     if pre { func.pre.push(clause) } else { func.post.push(clause) }
 }
 
+// Refuses a `#FX`, `#Transact` or `#On(.Deep)` block written in a field's
+// default or computed value, whose rules are those from `start` on.
+// ponytail: no function owns that code (each construction runs it, maybe in
+// another file), so the effect pass has nowhere to hold the block to its rule.
+// To allow one, check the value as a function of its own.
+refuse_field_rule_blocks: fn(state: ^shared.State, start: Int) {
+    loop index in start..<state.statement_rules.len() {
+        site: state.statement_rules[index].site
+        is_block: site == (Val(items_mod.RuleSite.Block))
+        is_stmt: site == (Val(items_mod.RuleSite.Statement))
+        if !is_block && !is_stmt { skip }
+        block: if {
+            is_block && shared.marker_is_hook(state, state.statement_rules[index].marker, marker_hooks.MarkerHook.FX) -> "#FX"
+            is_block && shared.marker_is_hook(state, state.statement_rules[index].marker, marker_hooks.MarkerHook.Transact) -> "#Transact"
+            shared.marker_is_hook(state, state.statement_rules[index].marker, marker_hooks.MarkerHook.On) -> "#On(.Deep)"
+            else -> skip
+        }
+        span: state.statement_rules[index].marker.span
+        shared.add_error_code(^state, "E0355", span, "a field's value can't hold a `{block}` block", "the block's rule can't be checked yet outside a function, and it would be ignored", "move the block into a function and call it from the field")
+    }
+}
+
 parse_struct_field: fn(state: ^shared.State, member_modifiers: shared.ParsedItemModifiers) -> foundation.Field {
     field_markers: member_modifiers.markers
     field_pub: member_modifiers.is_pub
@@ -1227,6 +1249,7 @@ parse_struct_field: fn(state: ^shared.State, member_modifiers: shared.ParsedItem
     ^computed: foundation.ExprNode?{None}
     ^default: foundation.ExprNode?{None}
     default_kind: shared.current_kind(^state)
+    rules_start: state.statement_rules.len()
     if {
         // `name: T -> expr` is a computed field;
         // sema rewrites sibling field names to `self.<field>`.
@@ -1244,6 +1267,7 @@ parse_struct_field: fn(state: ^shared.State, member_modifiers: shared.ParsedItem
             default = Val(shared.parse_declared_default(^state, field_type.ty, field_type.span, "`}}` after a struct field default").expr)
         }
     }
+    refuse_field_rule_blocks(^state, rules_start)
     ^redact: false
     ^marker_index: 0
     loop marker_index < field_markers.len() {
@@ -3290,6 +3314,7 @@ parse_enum: fn(state: ^State, modifiers: ParsedItemModifiers) -> foundation.Enum
                 field_type: parse_type(^state, 0)
                 ^default: foundation.ExprNode?{None}
                 default_kind: current_kind(^state)
+                rules_start: state.statement_rules.len()
                 if {
                     default_kind == lexer.TOKEN_EQ -> {
                         bump(^state)
@@ -3300,6 +3325,7 @@ parse_enum: fn(state: ^State, modifiers: ParsedItemModifiers) -> foundation.Enum
                         default = Val(parse_declared_default(^state, field_type.ty, field_type.span, "`}}` after an enum field default").expr)
                     }
                 }
+                refuse_field_rule_blocks(^state, rules_start)
                 ^redact: false
                 ^marker_index: 0
                 loop marker_index < field_markers.len() {

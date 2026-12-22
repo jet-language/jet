@@ -347,6 +347,18 @@ function_pass_rebind_kind: fn(table: foundation.Interner, caller_delta: [foundat
     }
 }
 
+// Whether `span` holds a `#FX`, `#Transact` or `#On(.Deep)` rule block.
+span_holds_rule_block: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, rule_facts: [foundation.AppliedRuleApplication], span: foundation.Span) -> Bool {
+    loop fact in rule_facts {
+        target: fact.target ?? skip
+        if !shared3.effect_span_contains(span, target) { skip }
+        name: names_mod.ast_name_text(ast_names, fact.marker.name)
+        if fact.site == (Val(items.RuleSite.Block)) && (name == marker_names.MARKER_FX || name == marker_names.MARKER_TRANSACT) { return true }
+        if (fact.site == (Val(items.RuleSite.Block)) || fact.site == (Val(items.RuleSite.Statement))) && name == marker_names.MARKER_ON && shared3.switch_condition(ast_names, tables, tables, fact.marker) == "Deep" { return true }
+    }
+    false
+}
+
 // One check of `func` under the caller's rollback mark.
 pass3: fn(caller_delta: [foundation.InternerDelta], name_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, initial_own: ^[foundation.ASTTables], func: foundation.Func, owner_key: String, raw_function_kind: foundation.TFuncKind, raw_protocol_return: Bool, updated: shared3.ScopeEnvironment, program: shared3.ProgramTables, scopes: ^shared3.ScopeTable, generics: shared3.Generics, host_hooks: shared3.HostServices, number_known: [shared3.NumberRetype], number_found: ^[shared3.NumberRetype], diagnostics: ^[foundation.Diagnostic], call_facts: ^[shared3.CallSiteFact], comptime_requests: ^[shared3.ComptimeRequest], name_references: ^[shared3.NameReferenceFact]) -> shared3.FunctionResult {
     ^type_delta: [foundation.InternerDelta]{}
@@ -645,6 +657,33 @@ pass3: fn(caller_delta: [foundation.InternerDelta], name_delta: ^[foundation.Int
                 shared3.sync_own_names(^check)
             }
             swap(^check.context.arena, ^default_context.arena)
+            // Each call that uses the default records its calls again as its
+            // own; the declaration needs them only to check a `#FX`, `#Transact`
+            // or `#On(.Deep)` block written in this parameter's default
+            // (effect_region_walk). Bound the span to this parameter so a rule
+            // block in a later parameter or the body never pulls in unrelated
+            // defaults, and clear `discarded` so call-site checks never emit
+            // duplicate L0508 notices.
+            default_start: overlay.ast_over_expr_span(tables, check.tables_own, declared_default).start
+            ^default_end: func.span.end
+            if param_index + 1 < func.params.len() {
+                next_param_start: func.params[param_index + 1].name_span.start
+                if next_param_start > default_start && next_param_start < default_end { default_end = next_param_start }
+            }
+            if func.return_type_span == .Val(ret_span) && ret_span.start > default_start && ret_span.start < default_end {
+                default_end = ret_span.start
+            }
+            if func.body.len() > 0 {
+                body_start: shared3.compiler_index_stmt_span(tables, check.tables_own, func.body[0]).start
+                if body_start > default_start && body_start < default_end { default_end = body_start }
+            }
+            if roots_row >= 0 && default_context.call_facts.len() > 0 && span_holds_rule_block(program.registration_graph.interner.names, tables, program.registration_graph.modules[roots_row].program.rule_facts, foundation.Span{start: default_start, end: default_end}) {
+                loop fact_index in 0..<default_context.call_facts.len() {
+                    default_context.call_facts[fact_index].discarded = false
+                    default_context.call_facts[fact_index].discarded_if_infallible = false
+                }
+                check.context.call_facts.extend(default_context.call_facts.move())
+            }
             shared3.ownership_fork_rollback(^check.state, default_fork)
             shared3.ownership_fork_close(^check.state, default_fork)
             if {

@@ -2,9 +2,12 @@
 //
 // Standard encoding is padded; URL encoding is unpadded. Decoding is strict
 // RFC 4648 (no whitespace, canonical padding, zero unused bits) and reports
-// `invalid <codec> at byte <N>: <reason>`. Encoding, decoding, and alphabet
-// transformations are pure Jet.
+// `invalid <codec> at byte <N>: <reason>`. The streaming decoder reads the
+// line-broken form RFC 2045 section 6.8 gives a mail body, so it skips ASCII
+// whitespace and is strict about everything else. Encoding, decoding, and
+// alphabet transformations are pure Jet.
 use {
+    core: core
     hex: core.encoding.hex
     base32: core.encoding.base32
     radix64.[l64a_digit]
@@ -809,6 +812,224 @@ priv decode_bytes: fn(raw: [U8], url: Bool, whitespace: Bool, relaxed: Bool, dst
     }
     if bits > 0 && buffer != 0 { return Err(decode_error(url, last, "non-zero unused bits")) }
     Ok(at)
+}
+
+/// An incremental decoder of padded standard-alphabet text, broken into lines
+/// as RFC 2045 asks: `feed` it chunks of any size, then `read_bytes`. ASCII
+/// whitespace is skipped; anything else `decode` refuses is refused.
+Base64Decoder: struct {
+    priv buffer: Int,
+    priv bits: Int,
+    priv count: Int,
+    priv padding: Int,
+    priv out: [U8],
+    priv taken: Int,
+    priv offset: Int,
+    priv fault: Base64Error?,
+
+    /// Decodes `bytes`, the next chunk of the input. A malformed character is
+    /// reported by `read_bytes` once the bytes before it have been read.
+    ///
+    /// ```jet
+    /// ^state: decoder()
+    /// state.feed("aG\r\n".bytes())
+    /// state.feed("k=".bytes())
+    /// (state.read_bytes(64) !! [U8]{}) == "hi".bytes() // => true
+    /// ```
+    feed: fn(^self, bytes: [U8]) {
+        if self.taken == self.out.len() {
+            self.out.clear()
+            self.taken = 0
+        }
+        loop byte in bytes {
+            if self.fault != None { return }
+            if !ascii_space(byte) { self.step(byte) }
+            self.offset += 1
+        }
+    }
+
+    priv step: fn(^self, byte: U8) {
+        if byte == (U8{61}) {
+            self.padding += 1
+            if self.count %% 4 < 2 || self.count %% 4 + self.padding > 4 {
+                self.fault = Val(decode_error(false, self.offset, "unexpected padding"))
+            }
+            return
+        }
+        if self.padding > 0 {
+            self.fault = Val(decode_error(false, self.offset, "padding may appear only at the end"))
+            return
+        }
+        value: alphabet_value(byte, false) ?? {
+            self.fault = Val(invalid_byte(false, self.offset, byte))
+            return
+        }
+        self.count += 1
+        self.buffer = (self.buffer << 6) | value
+        self.bits += 6
+        if self.bits >= 8 {
+            self.bits -= 8
+            self.out.push(U8{(self.buffer >> self.bits) & 255})
+        }
+        self.buffer &= ((1 << self.bits) - 1)
+    }
+
+    /// At most `limit` decoded bytes; empty when more input is needed.
+    ///
+    /// ```jet
+    /// ^state: decoder()
+    /// state.feed("aGVsbG8h".bytes())
+    /// (state.read_bytes(4) !! [U8]{}).len() // => 4
+    /// (state.read_bytes(64) !! [U8]{}).len() // => 2
+    /// (state.read_bytes(64) !! [U8]{}).len() // => 0
+    /// ```
+    read_bytes: fn(^self, limit: Int) -> [U8] Base64Error! {
+        ready: self.out.len() - self.taken
+        if ready == 0 {
+            if self.fault == .Val(fault) { return Err(fault.copy()) }
+            return Ok([U8]{})
+        }
+        if limit <= 0 { return Ok([U8]{}) }
+        end: self.taken + (if limit < ready { limit } else { ready })
+        part: self.out[self.taken..<end].copy()
+        self.taken = end
+        Ok(part)
+    }
+
+    /// Checks that the input ended on a whole, padded quantum.
+    ///
+    /// ```jet
+    /// ^whole: decoder()
+    /// whole.feed("aGk=".bytes())
+    /// whole.finish() == .Ok(_) // => true
+    /// ^cut: decoder()
+    /// cut.feed("aGk".bytes())
+    /// cut.finish() == .Err(_) // => true
+    /// ```
+    finish: fn(^self) Base64Error! {
+        if self.fault == None {
+            missing: (4 - (self.count + self.padding) %% 4) %% 4
+            if self.count %% 4 == 1 {
+                self.fault = Val(decode_error(false, self.offset, "encoded length cannot represent whole bytes"))
+            } else if missing > 0 {
+                self.fault = Val(decode_error(false, self.offset, "expected {missing} more padding characters"))
+            } else if self.buffer != 0 {
+                self.fault = Val(decode_error(false, self.offset, "non-zero unused bits"))
+            }
+        }
+        if self.fault == .Val(fault) { return Err(fault.copy()) }
+    }
+}
+
+/// A decoder with nothing read yet.
+///
+/// ```jet
+/// ^state: decoder()
+/// state.feed("aGk=".bytes())
+/// (state.read_bytes(64) !! [U8]{}).len() // => 2
+/// ```
+decoder: fn() -> Base64Decoder {
+    Base64Decoder{buffer: 0, bits: 0, count: 0, padding: 0, out: [U8]{}, taken: 0, offset: 0, fault: None}
+}
+
+/// A streaming Base64 `Reader` wrapping any byte `Reader`.
+Base64Reader: struct<R: Reader> {
+    priv input: R,
+    priv decoder: Base64Decoder,
+    priv ended: Bool,
+
+    impl Reader {
+        /// At most `limit` decoded bytes, reading more of the input as needed; empty at its end.
+        ///
+        /// ```jet
+        /// dir: core.testing.temp_dir("base64-reader")
+        /// core.files.write_bytes("{dir}/a.b64", "aGVs\r\nbG8=\r\n".bytes()) !! panic("{err}")
+        /// file: core.files.open("{dir}/a.b64") !! panic("{err}")
+        /// ^source: reader(file)
+        /// out: source.read_bytes(64) !! panic("{err}")
+        /// out.len() // => 5
+        /// ```
+        read_bytes: fn(^self, limit: Int) -> [U8] IOError! {
+            if limit <= 0 { return Ok([U8]{}) }
+            loop {
+                out: self.decoder.read_bytes(limit) !! return Err(codec_failure(err))
+                if out.len() > 0 || self.ended { return Ok(out) }
+                chunk: self.input.read_bytes(C_READ_CHUNK)!
+                if chunk.len() == 0 {
+                    self.ended = true
+                    self.decoder.finish() !! return Err(codec_failure(err))
+                } else { self.decoder.feed(chunk) }
+            }
+        }
+
+        /// Appends at most `limit` decoded bytes to `buffer`, returning how many.
+        ///
+        /// ```jet
+        /// dir: core.testing.temp_dir("base64-reader")
+        /// core.files.write_bytes("{dir}/a.b64", "aGVsbG8=".bytes()) !! panic("{err}")
+        /// file: core.files.open("{dir}/a.b64") !! panic("{err}")
+        /// ^source: reader(file)
+        /// ^buffer: [U8]{}
+        /// source.read_into(^buffer, 64) !! panic("{err}") // => 5
+        /// ```
+        read_into: fn(^self, buffer: ^[U8], limit: Int) -> Int IOError! {
+            part: self.read_bytes(limit)!
+            loop byte in part { buffer.push(byte) }
+            Ok(part.len())
+        }
+    }
+}
+
+priv C_READ_CHUNK: 65536
+
+priv codec_failure: fn(error: Base64Error) -> IOError {
+    IOError.InvalidInput(IOContext{operation: .Codec, resource: None, os_code: None, cause: Val(error.debug())})
+}
+
+/// Decodes padded, line-broken Base64 from any `Reader` as it is read.
+///
+/// ```jet
+/// dir: core.testing.temp_dir("base64-reader")
+/// core.files.write_bytes("{dir}/a.b64", "aGk=".bytes()) !! panic("{err}")
+/// file: core.files.open("{dir}/a.b64") !! panic("{err}")
+/// ^source: reader(file)
+/// (source.read_bytes(64) !! panic("{err}")).len() // => 2
+/// ```
+reader: fn<R: Reader>(input: ^^R) -> Base64Reader<R> {
+    Base64Reader<R>{input: input.move(), decoder: decoder(), ended: false}
+}
+
+#Test("the streaming base64 decoder agrees with `decode` in chunks of every size") {
+    loop text in [String]{"", "Zg==", "Zm8=", "Zm9v", "Zm9vYmFy", "Zg", "Zh==", "Z===", "Zg=", "=", "Zg==Zg==", "Zm9v=", "Zm9=v", "Zé==", "Z"} {
+        loop step in 1..<6 {
+            raw: text.bytes()
+            ^state: decoder()
+            ^out: [U8]{}
+            ^refused: false
+            ^at: 0
+            loop at < raw.len() && !refused {
+                end: if at + step < raw.len() { at + step } else { raw.len() }
+                state.feed(raw[at..<end].copy())
+                loop {
+                    part: state.read_bytes(2) !! {
+                        refused = true
+                        break
+                    }
+                    if part.len() == 0 { break }
+                    out.extend(part)
+                }
+                at = end
+            }
+            if !refused && state.finish() == .Err(_) { refused = true }
+            if decode(text) == {
+                .Ok(want) -> {
+                    assert(!refused)
+                    assert_eq(out, want)
+                }
+                .Err(_) -> assert(refused)
+            }
+        }
+    }
 }
 
 #Test("base64 strict decode") {

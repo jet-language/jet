@@ -831,6 +831,52 @@ opt_strip_mine_emit: fn(f: ^shared3.Function, code: ^shared3.OptCode, plan: Stri
     }
 }
 
+// A loop turn poll before a value-returning runtime allocation (CallRuntime
+// with dst >= 0) or a call followed by Drop arg must stay a turn poll before
+// the call rather than promoting the post-call poll into a turn poll (which
+// would originate async cancel after the call returned an unguarded value).
+#Test("A loop's turn does not fold into a post-call poll") {
+    loop runtime_alloc in ([Bool]{true, false}) {
+        ^m: shared3.module_new()
+        word: shared3.word_row2(^m)
+        flag: shared3.scalar_type_row(^m, foundation.TYPE_ID_BOOL)
+        poll: shared3.stop_poll2(^m, shared3.STOP_POLL_KEY)
+        turn: shared3.stop_poll2(^m, shared3.STOP_TURN_KEY)
+        callee: shared3.function_new(^m, "make", "test:turnfold.jet.make", "", "turnfold.jet", 1)
+        m.functions.push(callee)
+        callee_id: m.functions.len() - 1
+        alloc_sym: shared3.intern_name(^m, "jet_rt_alloc_try")
+        ^f: shared3.function_new(^m, "spin", "test:turnfold.jet.spin", "", "turnfold.jet", 2)
+        arg: shared3.slot2(^f, word, shared3.SlotKind.Param, shared3.intern_name(^m, "arg"), 2)
+        size: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 0)
+        out: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.open2(^f, shared3.Op2.Loop, 3)
+        shared3.x64_test_stop_edge(^f, flag, turn, shared3.Op2.Return, 3)
+        ^_: shared3.emit2(^f, shared3.Op2.Const, size, 16, -1, -1, 4)
+        if runtime_alloc {
+            passed: shared3.args2(^f, [Int]{size, size})
+            ^_: shared3.emit2(^f, shared3.Op2.CallRuntime, out, alloc_sym, passed, 2, 4)
+        } else {
+            passed: shared3.args2(^f, [Int]{arg})
+            ^_: shared3.emit2(^f, shared3.Op2.Call, out, callee_id, passed, 1, 4)
+            ^_: shared3.emit2(^f, shared3.Op2.Drop, -1, arg, -1, -1, 4)
+        }
+        shared3.x64_test_stop_edge(^f, flag, poll, shared3.Op2.Return, 4)
+        ^_: shared3.emit2(^f, shared3.Op2.Br, -1, 0, -1, -1, 5)
+        shared3.end2(^f, 5)
+        ^_: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 6)
+        opt_fold_polls(^f, shared3.lend2(^m))
+        ^turns: 0
+        ^polls: 0
+        loop (at, op) in f.op {
+            if op == .Call && f.a[at] == turn { turns += 1 }
+            if op == .Call && f.a[at] == poll { polls += 1 }
+        }
+        assert_eq(turns, 1)
+        assert_eq(polls, 1)
+    }
+}
+
 // r := g(t) or r := code(t) through a function value, then drop t, then a
 // stop or turn poll whose edge returns: the poll moves right after the
 // call, and t's drop goes after the poll and into its edge.
@@ -1355,6 +1401,35 @@ opt_edge_restores_gap: fn(f: Function, start: Int, end: Int) -> Bool {
     false
 }
 
+// Whether promoting the poll at `at` to a turn poll is unsafe because `at`
+// checks a call (or a construct with calls/writes) that may have just returned
+// an unguarded owned value: a turn poll can originate cancel/pause/deadline
+// even when the call succeeded, so loop/entry turns never fold onto it.
+opt_polls_turn_unsafe: fn(m: Module, f: Function, poll: Int, trap: Int, turn: Int, at: Int) -> Bool {
+    checked: opt_polls_checked(m, f, poll, trap, turn, at)
+    if checked < 0 { return false }
+    if f.op[checked] != .End { return true }
+    opener: f.a[checked]
+    if opener < 0 || opener >= checked { return true }
+    if opt_polls_falls_unchecked(m, f, poll, trap, turn, opener, checked) { return true }
+    loop k in (opener + 1)..<checked {
+        op: f.op[k]
+        if op == .Store || op == .CopyBytes || op == .StackAddress { return true }
+        if op != .ConstText && f.dst[k] >= 0 && f.dst[k] < f.slot_type.len() && m.types[f.slot_type[f.dst[k]]].drop.id != U32{0} {
+            return true
+        }
+        if op == .CallRuntime {
+            perf_only: f.dst[k] < 0 && f.a[k] >= 0 && f.a[k] < names.name_count(m.names) && name_at(m, f.a[k]).starts_with("jet_perf_")
+            if !perf_only { return true }
+            skip
+        }
+        if opt_polls_stopping_call(m, f, poll, trap, turn, k) {
+            return true
+        }
+    }
+    false
+}
+
 opt_fold_polls_with: fn(f: ^Function, m: Module, poll: Int, trap: Int, turn: Int, widen: Int) {
     if poll < 0 && turn < 0 {
         return
@@ -1369,6 +1444,7 @@ opt_fold_polls_with: fn(f: ^Function, m: Module, poll: Int, trap: Int, turn: Int
         if opt_edge_restores_gap(f, at + 2, end) { skip }
         later: opt_polls_reach(f, poll, trap, turn, end + 1)
         if later < 0 { skip }
+        if f.a[at] == turn && opt_polls_turn_unsafe(m, f, poll, trap, turn, later) { skip }
         if f.a[at] == turn { f.a[later] = turn }
         loop k in at..<(end + 1) { kill2(^f, k) }
         folded = true

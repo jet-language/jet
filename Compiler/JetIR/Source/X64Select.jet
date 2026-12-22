@@ -7826,16 +7826,16 @@ x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
     }
 }
 
-// A poll after a call enters jet_rt_session_propagate on a strong pause or
-// a cancel only: under a deadline its routine has nothing to take, so a
-// `#Deadline` block's calls stay on the poll's tests. The turn's routine
-// reads the clock, so the deadline bit enters it too.
+// Only the turn poll enters its routine on task-control attention bits
+// (strong pause 1, cancel 2, deadline 4); post-call stop and trap polls only
+// propagate an already-published stop or yield a monitor turn so they never
+// originate a stop past an unguarded return value after their call succeeded.
 #Test("Only the turn poll enters its routine on a deadline's attention bit") {
     loop key in ([String]{shared3.STOP_POLL_KEY, shared3.STOP_TRAP_KEY, shared3.STOP_TURN_KEY}) {
         ^m: shared3.module_new()
         row: shared3.stop_poll2(^m, key)
         code: x64_stop_poll(m, m.functions[row], row).function.code
-        bits: if key == shared3.STOP_TURN_KEY { U8{7} } else { U8{3} }
+        bits: if key == shared3.STOP_TURN_KEY { U8{7} } else { U8{0} }
         tested: [U8]{0x48, 0xf7, 0x40, 0x18, bits, 0, 0, 0}
         ^found: false
         loop at in 0..<(code.len() - tested.len()) {

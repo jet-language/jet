@@ -1538,39 +1538,6 @@ ownership_defer_read_via: fn(state: shared3.OwnershipState, id: foundation.Symbo
     ""
 }
 
-// The moves recorded from row `from` on, checked against the open `#Defer`
-// bodies: a body that reads a moved binding runs when its target scope closes, after
-// the move, so its read is the later use. It reports as any use after move
-// (sema_ownership_report_moved), at that read: E0121, or E0209 for an
-// unwritten retained copy (an unmarked take argument or an unmarked move of a
-// whole binding). A read through a lambda the body calls names that lambda.
-ownership_check_defer_reads: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], state: shared3.OwnershipState, from: Int, diagnostics: ^[foundation.Diagnostic]) {
-    if state.defer_reads.len() == 0 { return }
-    ^row: from
-    loop row < state.moved.len() {
-        moved: shared3.ownership_moved_snapshot(state.moved[row])
-        row += 1
-        read: shared3.ownership_defer_read_of(state, moved.place.root_id) ?? skip
-        if ownership_use_reported(diagnostics, read) { skip }
-        before: diagnostics.len()
-        shared3.ownership_report_moved(type_table, type_delta, moved, moved.place, read, ^diagnostics)
-        if diagnostics.len() != before + 1 { skip }
-        reported: diagnostics.pop() ?? skip
-        via: ownership_defer_read_via(state, moved.place.root_id)
-        if reported.detail != None || (reported.code != "E0121" && reported.code != "E0209" && via == "") {
-            diagnostics.push(reported)
-            skip
-        }
-        name: shared3.ownership_place_name(moved.place)
-        note: if via == "" {
-            " Note: a `#Defer` body runs when its scope ends, after this move, so it would read `{name}` after it moved"
-        } else {
-            " Note: a `#Defer` body runs when its scope ends, after this move, and the lambda `{via}` it uses there reads its capture `{name}` after it moved"
-        }
-        diagnostics.push(diagnostic_mod.with_detail(reported, note))
-    }
-}
-
 // Whether a use after move is already reported at `span`.
 ownership_use_reported: fn(diagnostics: [foundation.Diagnostic], span: foundation.Span) -> Bool {
     loop existing in diagnostics {
@@ -1960,7 +1927,7 @@ ownership_write_capability: fn(type_table: foundation.Interner, type_delta: ^[fo
     // The group loan outlives the borrow binding's last lexical use, so it is
     // checked before the view scan below, which has already let the place go.
     loop place in places {
-        if ownership_report_group_loan_change(state, place, if action == "" { "be edited" } else { action }, overlay.ast_over_expr_span(tables, own, expr), ^diagnostics) {
+        if shared3.ownership_report_group_loan_change(state, place, if action == "" { "be edited" } else { action }, overlay.ast_over_expr_span(tables, own, expr), ^diagnostics) {
             return false
         }
     }
@@ -2102,20 +2069,6 @@ ownership_report_assignment_capability: fn(type_table: foundation.Interner, type
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
     }
-}
-
-// A change to a place a running `#Task(.Group)` child still holds: the child
-// keeps its loan until the group joins, so a write, move or reset here would
-// race the child or free memory it reads.
-ownership_report_group_loan_change: fn(state: shared3.OwnershipState, changed: shared3.OwnershipPlace, action: String, span: foundation.Span, diagnostics: ^[foundation.Diagnostic]) -> Bool {
-    loop held in state.group_loans {
-        if shared3.ownership_places_overlap(held.place, changed) {
-            changed_name: shared3.ownership_place_name(changed)
-            diagnostics.push(shared3.error2("E1101", span, "`{changed_name}` cannot {action} while `{held.name}` is lent to a task in `{held.group}`", "a #Task(.Group) joins its children at the end of the block, so `{held.name}` stays borrowed until `{held.group}` joins — changing `{changed_name}` now would race a running task or free memory it still reads", "do this after the `{held.group}` block ends, give it away with `#Task ^^{held.name}`, freeze it with `.freeze()`, or share it with `Shared{{…}}`"))
-            return true
-        }
-    }
-    false
 }
 
 // `action` is the change wording for a pinned place (E0219), such as
@@ -2288,22 +2241,7 @@ ownership_mark_move_with_gap: fn(type_delta: ^[foundation.InternerDelta], tables
             shared3.ownership_report_moved(program.registration_graph.interner, type_delta, origin, place, overlay.ast_over_expr_span(tables, own, expr), ^diagnostics)
             if shared3.ownership_moved_refuses_use(origin) { return false }
         }
-        if ownership_place_deferred(state, place) == .Val(deferred) {
-            if deferred.origin.handover_defer_span == .Val(defer_span) {
-                name: shared3.ownership_place_name(place)
-                move_span: overlay.ast_over_expr_span(tables, own, expr)
-                ^diag: shared3.error2(
-                    "E0526",
-                    move_span,
-                    "`{name}` is already handed over to an outer-scope `#Defer` cleanup and can't be moved here",
-                    "An outer-scope `#Defer` takes `{name}` into its hand-over slot when this block ends; moving `{name}` before block end would leave that cleanup with no value.",
-                    "Remove the `#Defer` cleanup that captures `{name}`, or pass a copy with `{name}.copy()` here.",
-                )
-                diag = diagnostic_mod.with_label(diag, defer_span, "cleanup capturing `{name}` is registered here")
-                diagnostics.push(diag)
-                return false
-            }
-            diagnostics.push(ownership_diag_moved(program.registration_graph.interner, type_delta, shared3.ownership_place_name(deferred.place), deferred.origin, overlay.ast_over_expr_span(tables, own, expr)))
+        if shared3.ownership_report_deferred_move(program.registration_graph.interner, type_delta, state, place, overlay.ast_over_expr_span(tables, own, expr), ^diagnostics) {
             return false
         }
         if borrowed && !opens_borrowed_gap {
@@ -2313,7 +2251,7 @@ ownership_mark_move_with_gap: fn(type_delta: ^[foundation.InternerDelta], tables
         if !unmarked && ownership_reject_partial_close_move(program.registration_graph.interner, type_delta, state, place, overlay.ast_over_expr_span(tables, own, expr), ^diagnostics) {
             return false
         }
-        if ownership_report_group_loan_change(state, place, "be moved", overlay.ast_over_expr_span(tables, own, expr), ^diagnostics) {
+        if shared3.ownership_report_group_loan_change(state, place, "be moved", overlay.ast_over_expr_span(tables, own, expr), ^diagnostics) {
             return false
         }
         if shared3.ownership_conflicting_view_for_expr(program.registration_graph.interner.names, tables, own, ^state, place, foundation.AccessConvention.Move, expr, scopes) == .Val(fact) {
@@ -2364,7 +2302,7 @@ ownership_mark_move_with_gap: fn(type_delta: ^[foundation.InternerDelta], tables
         // An unmarked take argument checks once the call has named its callee
         // (sema_ownership_mark_implicit_take).
         if !ownership_expr_site_listed(tables, own, state.implicit_take_ok, expr) {
-            ownership_check_defer_reads(program.registration_graph.interner, type_delta, state, before_count, ^diagnostics)
+            shared3.ownership_check_defer_reads(program.registration_graph.interner, type_delta, state, before_count, ^diagnostics)
         }
     }
     // An exact move out of a part of a `^` parameter empties that part, a
@@ -2865,7 +2803,7 @@ ownership_mark_implicit_take: fn(type_delta: ^[foundation.InternerDelta], tables
         }
     }
     ownership_note_take_mark(tables, own, program, ^state, arg, scopes, callee, false, false, foundation.TYPE_ID_UNIT)
-    ownership_check_defer_reads(program.registration_graph.interner, type_delta, state, before, ^diagnostics)
+    shared3.ownership_check_defer_reads(program.registration_graph.interner, type_delta, state, before, ^diagnostics)
     true
 }
 
@@ -3157,7 +3095,7 @@ ownership_check_call_receiver_with_footprint: fn(type_delta: ^[foundation.Intern
         return false
     }
     loop place in places {
-        if ownership_report_group_loan_change(check.state, place, if action == "" { "be edited" } else { action }, overlay.ast_over_expr_span(tables, check.tables_own, receiver), ^check.diagnostics) {
+        if shared3.ownership_report_group_loan_change(check.state, place, if action == "" { "be edited" } else { action }, overlay.ast_over_expr_span(tables, check.tables_own, receiver), ^check.diagnostics) {
             return false
         }
     }
@@ -5950,7 +5888,7 @@ ownership_id_bucket_add: fn(slots: ^[U32:Int], rows: ^[[Int]], id: foundation.Sy
 ownership_moved_covered: fn(merged: [shared3.OwnershipMovedPlace], slots: [U32:Int], rows: [[Int]], candidate: shared3.OwnershipMovedPlace) -> Bool {
     slot: slots.get(candidate.place.root_id.id) ?? return false
     loop row in rows[slot] {
-        if shared3.ownership_places_overlap(merged[row].place, candidate.place) { return true }
+        if merged[row].origin.deferred_depth == candidate.origin.deferred_depth && shared3.ownership_places_overlap(merged[row].place, candidate.place) { return true }
     }
     false
 }
@@ -8422,6 +8360,77 @@ ownership_place_moved: fn(state: OwnershipState, place: OwnershipPlace) -> Owner
     None
 }
 
+// Reports and refuses moving `place` at `move_span` when an outer `#Defer`
+// handover or deferred `close` already owns it.
+ownership_report_deferred_move: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], state: OwnershipState, place: OwnershipPlace, move_span: foundation.Span, diagnostics: ^[foundation.Diagnostic]) -> Bool {
+    loop moved in state.moved {
+        if moved.origin.deferred_depth == None || !ownership_places_overlap(moved.place, place) { skip }
+        if moved.origin.handover_defer_span == .Val(defer_span) {
+            name: ownership_place_name(place)
+            ^diag: error2(
+                "E0526",
+                move_span,
+                "`{name}` is already handed over to an outer-scope `#Defer` cleanup and can't be moved here",
+                "An outer-scope `#Defer` takes `{name}` into its hand-over slot when this block ends; moving `{name}` before block end would leave that cleanup with no value.",
+                "Remove the `#Defer` cleanup that captures `{name}`, or pass a copy with `{name}.copy()` here.",
+            )
+            diag = diagnostic_mod.with_label(diag, defer_span, "cleanup capturing `{name}` is registered here")
+            diagnostics.push(diag)
+            return true
+        }
+        diagnostics.push(ownership_diag_moved(type_table, type_delta, ownership_place_name(moved.place), moved.origin, move_span))
+        return true
+    }
+    false
+}
+
+// The moves recorded from row `from` on, checked against the open `#Defer`
+// bodies: a body that reads a moved binding runs when its target scope closes, after
+// the move, so its read is the later use. It reports as any use after move
+// (sema_ownership_report_moved), at that read: E0121, or E0209 for an
+// unwritten retained copy (an unmarked take argument or an unmarked move of a
+// whole binding). A read through a lambda the body calls names that lambda.
+ownership_check_defer_reads: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], state: OwnershipState, from: Int, diagnostics: ^[foundation.Diagnostic]) {
+    if state.defer_reads.len() == 0 { return }
+    ^row: from
+    loop row < state.moved.len() {
+        moved: ownership_moved_snapshot(state.moved[row])
+        row += 1
+        read: ownership_defer_read_of(state, moved.place.root_id) ?? skip
+        if ownership_use_reported(diagnostics, read) { skip }
+        before: diagnostics.len()
+        ownership_report_moved(type_table, type_delta, moved, moved.place, read, ^diagnostics)
+        if diagnostics.len() != before + 1 { skip }
+        reported: diagnostics.pop() ?? skip
+        via: ownership_defer_read_via(state, moved.place.root_id)
+        if reported.detail != None || (reported.code != "E0121" && reported.code != "E0209" && via == "") {
+            diagnostics.push(reported)
+            skip
+        }
+        name: ownership_place_name(moved.place)
+        note: if via == "" {
+            " Note: a `#Defer` body runs when its scope ends, after this move, so it would read `{name}` after it moved"
+        } else {
+            " Note: a `#Defer` body runs when its scope ends, after this move, and the lambda `{via}` it uses there reads its capture `{name}` after it moved"
+        }
+        diagnostics.push(diagnostic_mod.with_detail(reported, note))
+    }
+}
+
+// A change to a place a running `#Task(.Group)` child still holds: the child
+// keeps its loan until the group joins, so a write, move or reset here would
+// race the child or free memory it reads.
+ownership_report_group_loan_change: fn(state: OwnershipState, changed: OwnershipPlace, action: String, span: foundation.Span, diagnostics: ^[foundation.Diagnostic]) -> Bool {
+    loop held in state.group_loans {
+        if ownership_places_overlap(held.place, changed) {
+            changed_name: ownership_place_name(changed)
+            diagnostics.push(error2("E1101", span, "`{changed_name}` cannot {action} while `{held.name}` is lent to a task in `{held.group}`", "a #Task(.Group) joins its children at the end of the block, so `{held.name}` stays borrowed until `{held.group}` joins — changing `{changed_name}` now would race a running task or free memory it still reads", "do this after the `{held.group}` block ends, give it away with `#Task ^^{held.name}`, freeze it with `.freeze()`, or share it with `Shared{{…}}`"))
+            return true
+        }
+    }
+    false
+}
+
 // The moves a `#Defer` body just recorded from `moved_before` on happen when
 // the current scope exits.
 ownership_defer_moves: fn(state: ^OwnershipState, moved_before: Int) {
@@ -9645,11 +9654,29 @@ ownership_closure_write_names: fn(state: OwnershipState, id: foundation.SymbolID
 // not while a loop reads it, and not while a view or active loan covers it.
 ownership_check_closure_write_names: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, check: ^BodyCheck, write_names: [String], callee_name: String, callee_span: foundation.Span) {
     loop written in write_names {
+        reported: check.diagnostics.len()
         if check.context.iter_borrowed.contains(written) {
             check.diagnostics.push(collection_changed_in_loop(written, "calling `{callee_name}`, which writes `{written}` through its capture,", callee_span))
         }
         sema_ownership_check_closure_write_views_into(type_table, ^type_delta, ast_names, tables, ^check.tables_own, ^check.context, ^check.state, check.scopes, written, callee_name, callee_span, ^check.diagnostics)
+        if check.diagnostics.len() == reported && check.context.iter_borrowed.contains(held_part_row(written)) {
+            check.diagnostics.push(ownership_diag_closure_write_part(written, callee_name, callee_span))
+        }
     }
+}
+
+// Checks an inline writer lambda passed to a call or collection method against
+// any active loop walking part of one of its written captures.
+ownership_check_closure_write_part: fn(check: ^BodyCheck, write_names: [String], callee_name: String, callee_span: foundation.Span) {
+    loop written in write_names {
+        if check.context.iter_borrowed.contains(held_part_row(written)) {
+            check.diagnostics.push(ownership_diag_closure_write_part(written, callee_name, callee_span))
+        }
+    }
+}
+
+ownership_diag_closure_write_part: fn(written: String, callee_name: String, callee_span: foundation.Span) -> foundation.Diagnostic {
+    error2("E0507", callee_span, "While a loop walks part of `{written}`, a call may not change `{written}`", "`{callee_name}` changes `{written}` through its capture, and the loop looks into `{written}` where it stands, so the change could move or free what the loop reads next.", "Call `{callee_name}` after the loop. A loop that only reads can walk a snapshot made before the loop instead. If `{callee_name}` changes a part the loop does not walk, make that change in the loop directly.")
 }
 
 // Checks every captured name a call of the lambda binding `callee` writes:

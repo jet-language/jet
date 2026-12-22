@@ -113,11 +113,12 @@ in a release image writes `--debug-info true` or `debug_info: true` in a
 `jet debug` of an image without DWARF of its own follows its
 `.gnu_debuglink`: it reads the named file beside the image, else, for an
 image with a build id, `.jet/symbols/.build-id/<first two hex
-digits>/<rest>.debug` in the image's directory or the nearest directory
-above it that holds one. Only a file whose CRC-32 is the link's is read: a
-file of that name from another build is refused by name, and so is a link
-to a file in neither place (E2203), so the debugger never shows another
-build's frames. The toolchain's own `jet` is built this way: the compiler
+digits>/<rest>.debug` in the image's directory, the working directory or
+the nearest directory above either that holds one, else the same path under
+`jet/symbols` in the user's cache home (`$XDG_CACHE_HOME`, else `~/.cache`).
+Only a file whose CRC-32 is the link's is read: a file of that name from
+another build is refused by name, and so is a link to a file in none of these
+places (E2203), so the debugger never shows another build's frames. The toolchain's own `jet` is built this way: the compiler
 build moves its DWARF to `jet.debug` beside it and keeps its symbols and
 its Jet line table in `jet`, so `jet`'s fault reports and profiles name
 their frames without the side file.

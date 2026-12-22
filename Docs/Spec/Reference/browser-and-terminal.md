@@ -64,9 +64,9 @@ with a different dependency footprint is a runtime contract error: a key must ha
 `WebQueryError.Offline` rather
 than pretending that a mutation was durable. The offline-first runtime persists
 queued payloads and invalidation targets under
-`$JET_WEB_QUERY_QUEUE_PATH`, `$XDG_STATE_HOME/jet/web-query-queue.v1`, or
-`$HOME/.local/state/jet/web-query-queue.v1`; it uses a temporary file and atomic
-rename and reports a durability error when no usable state directory or queue
+`$JET_WEB_QUERY_QUEUE_PATH`, `$XDG_CONFIG_HOME/jet/web-query-queue.v1`, or
+`$HOME/.config/jet/web-query-queue.v1`; it uses a temporary file and atomic
+rename and reports a durability error when no usable config directory or queue
 file is available. Query state and queue transitions are defined by
 [`Core/Web/Query.jet`](../../../Core/Web/Query.jet).
 

@@ -2,21 +2,22 @@
 # (keys, trust, settings, user tools, Hangar records) and the disposable cache
 # home (Hangar payloads, fetched sources, build caches). With no override, a
 # clean HOME gains `.config/jet` and `.cache/jet` and nothing else: no `.jet`
-# and no `.local/share/jet`. Every step drops the kit's XDG, Jetpack and key
-# overrides so the defaults under HOME decide. `$XDG_STATE_HOME/jet` (effect
-# notices, remote pins, REPL history) is outside this claim and points
-# elsewhere.
+# and no `.local`, neither `share/jet` nor `state/jet`. Every step drops the
+# kit's XDG, Jetpack and key overrides so the defaults under HOME decide. The
+# records a cache cleanup must not erase, the noticed effects, the REPL
+# history, the secrets log and the remote-run pins, each have a step that
+# writes them, and none may leave the config home.
 requires: os-name:linux
 fixture: CleanHomeCreatesOnlyConfigAndCache.fixture
 env: NO_COLOR=1
 mkdir: home
 env: HOME={work}/home
-env: XDG_STATE_HOME={work}/state
 step: jetpack hangar path --no-color
 unset: JETPACK_ROOT
 unset: XDG_CONFIG_HOME
 unset: XDG_CACHE_HOME
 unset: XDG_DATA_HOME
+unset: XDG_STATE_HOME
 exit: 0
 stdout.trim: = "{work}/home/.cache/jet/hangar" # the Hangar's payloads are cache
 step: jetpack hangar ingest {work}/payload --name payload --json
@@ -24,6 +25,7 @@ unset: JETPACK_ROOT
 unset: XDG_CONFIG_HOME
 unset: XDG_CACHE_HOME
 unset: XDG_DATA_HOME
+unset: XDG_STATE_HOME
 exit: 0
 file: home/.cache/jet/hangar is-dir
 step: jetpack config trust add "/some/project/*" --no-color
@@ -31,6 +33,7 @@ unset: JETPACK_ROOT
 unset: XDG_CONFIG_HOME
 unset: XDG_CACHE_HOME
 unset: XDG_DATA_HOME
+unset: XDG_STATE_HOME
 exit: 0
 file: home/.config/jet/trust ~ "/some/project/*" # trust decisions are protected config
 step: jet check main.jet
@@ -38,12 +41,73 @@ unset: JETPACK_ROOT
 unset: XDG_CONFIG_HOME
 unset: XDG_CACHE_HOME
 unset: XDG_DATA_HOME
+unset: XDG_STATE_HOME
 exit: 0
+step notice: jet run tool.jet
+unset: JETPACK_ROOT
+unset: XDG_CONFIG_HOME
+unset: XDG_CACHE_HOME
+unset: XDG_DATA_HOME
+unset: XDG_STATE_HOME
+exit: 0
+stdout: = "env read: true\n"
+stderr: ~ "note: tool.jet reads environment variables" # the effect notice is due, so its record is written
+entries: home/.config/jet/effects >= 1
+file: home/.local absent
+step repl: jet repl
+stdin: CleanHomeCreatesOnlyConfigAndCache.fixture/repl.in
+unset: JET_REPL_HISTORY
+unset: JETPACK_ROOT
+unset: XDG_CONFIG_HOME
+unset: XDG_CACHE_HOME
+unset: XDG_DATA_HOME
+unset: XDG_STATE_HOME
+exit: 0
+file: home/.config/jet/repl-history ~ "answer: 42"
+file: home/.local absent
+step secret: jet run -A secret.jet
+unset: JETPACK_ROOT
+unset: XDG_CONFIG_HOME
+unset: XDG_CACHE_HOME
+unset: XDG_DATA_HOME
+unset: XDG_STATE_HOME
+exit: 0
+stderr: !~ "secret read not audited"
+file: home/.config/jet/secrets-audit ~ "read output=plain_name from=[]"
+file: home/.local absent
+# An offline pin with exactly these bytes and no accepted effects: a yes is
+# written to the pin, so the next run is silent.
+write: url = "https://example.invalid/tool.jet"
+capture: target = sha256 file url
+capture: digest = sha256 file tool.jet
+mkdir: home/.config/jet/remote
+write: home/.config/jet/remote/{cap:target} = "jet.remote/v1\nhttps://example.invalid/tool.jet\nsha256-{cap:digest}\n{work}/tool.jet\n\n\n"
+step remote_yes: jet run --locked https://example.invalid/tool.jet
+pty: true
+stdin: CleanHomeCreatesOnlyConfigAndCache.fixture/yes.stdin
+unset: JETPACK_ROOT
+unset: XDG_CONFIG_HOME
+unset: XDG_CACHE_HOME
+unset: XDG_DATA_HOME
+unset: XDG_STATE_HOME
+exit: 0
+stdout: ~ "Run it? [y/N]"
+stdout: ~ "env read: true"
+file: home/.local absent
+step remote_again: jet run --locked https://example.invalid/tool.jet
+unset: JETPACK_ROOT
+unset: XDG_CONFIG_HOME
+unset: XDG_CACHE_HOME
+unset: XDG_DATA_HOME
+unset: XDG_STATE_HOME
+exit: 0
+stdout: = "env read: true\n" # the yes was kept in the config home
 step: jet self doctor
 unset: JETPACK_ROOT
 unset: XDG_CONFIG_HOME
 unset: XDG_CACHE_HOME
 unset: XDG_DATA_HOME
+unset: XDG_STATE_HOME
 unset: JET_KEYS_DIR
 exit: any # the claim is where the doctor's probes write, not its verdict
 entries: home = 2 # only `.config` and `.cache`
@@ -52,4 +116,4 @@ entries: home/.cache = 1 # only `jet`
 file: home/.config/jet is-dir
 file: home/.cache/jet is-dir
 file: home/.jet absent
-file: home/.local absent
+file: home/.local absent # neither share/jet nor state/jet

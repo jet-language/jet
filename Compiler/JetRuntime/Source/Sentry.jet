@@ -445,23 +445,34 @@ priv sentry_live_rebuild: fn() {
     sentry_index_record_heap()
 }
 
+// Whether cache row `slot` holds a live range of `epoch` with the `length`
+// bytes at `start` inside it. The offset and size are signed, so a range or
+// length of 2^63 bytes or more is no hit and takes the locked path.
+#Inline(Always) priv sentry_slot_covers: fn(slot: I64, epoch: I64, start: I64, length: I64) -> Bool {
+    if (sync_load(slot) != epoch) { return false }
+    begin: sync_load(wrapping(slot + I64{8}))
+    offset: wrapping(start - begin)
+    size: wrapping(sync_load(wrapping(slot + I64{16})) - begin)
+    length > I64{0} && offset >= I64{0} && size >= I64{0} && offset <= wrapping(size - length)
+}
+
 // Checks this thread/fiber's 4-slot lock-free TCB cache for a live range
-// stamped with `epoch` covering [start, end).
-priv sentry_tcb_cache_hit: fn(base: I64, epoch: I64, start: I64, end: I64) -> Bool {
+// stamped with `epoch` covering the `length` bytes at `start`.
+#Inline(Always) priv sentry_tcb_cache_hit: fn(base: I64, epoch: I64, start: I64, length: I64) -> Bool {
     s0: wrapping(base + SENTRY_TCB_CACHE)
-    if (sync_load(s0) == epoch && !world_unsigned_before(start, sync_load(wrapping(s0 + I64{8}))) && !world_unsigned_before(sync_load(wrapping(s0 + I64{16})), end)) {
-        return true
-    }
-    s1: wrapping(base + wrapping(SENTRY_TCB_CACHE + I64{24}))
-    if (sync_load(s1) == epoch && !world_unsigned_before(start, sync_load(wrapping(s1 + I64{8}))) && !world_unsigned_before(sync_load(wrapping(s1 + I64{16})), end)) {
-        return true
-    }
-    s2: wrapping(base + wrapping(SENTRY_TCB_CACHE + I64{48}))
-    if (sync_load(s2) == epoch && !world_unsigned_before(start, sync_load(wrapping(s2 + I64{8}))) && !world_unsigned_before(sync_load(wrapping(s2 + I64{16})), end)) {
-        return true
-    }
-    s3: wrapping(base + wrapping(SENTRY_TCB_CACHE + I64{72}))
-    sync_load(s3) == epoch && !world_unsigned_before(start, sync_load(wrapping(s3 + I64{8}))) && !world_unsigned_before(sync_load(wrapping(s3 + I64{16})), end)
+    sentry_slot_covers(s0, epoch, start, length) || sentry_slot_covers(wrapping(s0 + I64{24}), epoch, start, length) || sentry_slot_covers(wrapping(s0 + I64{48}), epoch, start, length) || sentry_slot_covers(wrapping(s0 + I64{72}), epoch, start, length)
+}
+
+// The answer most checks get, without a call or the lock: the access is live
+// by this thread's cache under the current epoch, aligned, and not watched.
+// Every other answer, `false` here, is left to sentry_guard. A power-of-two
+// `alignment` alone can answer; 0 bytes and alignment 0 never do.
+#Inline(Always) priv sentry_plainly_live: fn(base: I64, start: I64, bytes: I64, alignment: I64) -> Bool {
+    root: sentry_root
+    epoch: sync_load(wrapping(root + SENTRY_REVOKE_EPOCH))
+    if (epoch == I64{0} || ((start | alignment) & wrapping(alignment - I64{1})) != I64{0} || sync_load(wrapping(root + I64{8})) != I64{0}) { return false }
+    if (sync_load(wrapping(root + I64{40})) == I64{0} && sync_load(wrapping(root + I64{88})) == I64{0}) { return false }
+    sentry_tcb_cache_hit(base, epoch, start, bytes)
 }
 
 priv sentry_tcb_cache_put: fn(base: I64, epoch: I64, begin: I64, limit: I64) {
@@ -605,11 +616,21 @@ sentry_actor: fn() -> I64 {
     ^_: sync_swap(wrapping(sentry_root + I64{16}), enabled)
 }
 
-sentry_save: fn(save: I64) { coll_copy(wrapping(thread_base() + I64{128}), save, I64{56}) }
+// The gate's seven words, moved one by one: every raw block saves and
+// restores them.
+#Inline(Always) priv sentry_gate_copy: fn(from: I64, to: I64) {
+    sync_store(to, sync_load(from))
+    sync_store(wrapping(to + I64{8}), sync_load(wrapping(from + I64{8})))
+    sync_store(wrapping(to + I64{16}), sync_load(wrapping(from + I64{16})))
+    sync_store(wrapping(to + I64{24}), sync_load(wrapping(from + I64{24})))
+    sync_store(wrapping(to + I64{32}), sync_load(wrapping(from + I64{32})))
+    sync_store(wrapping(to + I64{40}), sync_load(wrapping(from + I64{40})))
+    sync_store(wrapping(to + I64{48}), sync_load(wrapping(from + I64{48})))
+}
 
 #Export(c) jet_rt_sentry_scope_enter: fn(save: I64, enabled: I64, fenced: I64, file: I64, file_len: I64, line: I64, reason: I64, reason_len: I64) {
-    sentry_save(save)
     base: thread_base()
+    sentry_gate_copy(wrapping(base + I64{128}), save)
     if (fenced != I64{0}) {
         depth: sync_load(wrapping(base + I64{176}))
         if (depth != I64{-1}) { sync_store(wrapping(base + I64{176}), wrapping(depth + I64{1})) }
@@ -623,7 +644,7 @@ sentry_save: fn(save: I64) { coll_copy(wrapping(thread_base() + I64{128}), save,
 }
 
 #Export(c) jet_rt_sentry_scope_leave: fn(save: I64) {
-    coll_copy(save, wrapping(thread_base() + I64{128}), I64{56})
+    sentry_gate_copy(save, wrapping(thread_base() + I64{128}))
 }
 
 sentry_sequence: fn() -> I64 {
@@ -1161,7 +1182,7 @@ sentry_classify: fn(start: I64, bytes: I64, alignment: I64, strict: I64) -> I64 
     if !overflow {
         epoch: sync_load(wrapping(sentry_root + SENTRY_REVOKE_EPOCH))
         if (epoch != I64{0} && (sync_load(wrapping(sentry_root + I64{40})) != I64{0} || sync_load(wrapping(sentry_root + I64{88})) != I64{0})) {
-            if sentry_tcb_cache_hit(base, epoch, start, end) {
+            if sentry_tcb_cache_hit(base, epoch, start, length) {
                 return if (sentry_remainder(start, align) != I64{0}) { I64{3} } else { I64{0} }
             }
         }
@@ -1305,7 +1326,8 @@ sentry_checked_fault: fn(fault: I64, start: I64, alignment: I64) -> I64 {
 // `site_file` (`site_file_len` bytes); 0 when the caller has no source
 // location, and the report then names the gate's line alone.
 #Export(c) jet_rt_sentry_read: fn(start: I64, bytes: I64, alignment: I64, site: I64, site_file: I64, site_file_len: I64) -> I64 {
-    if (sync_load(wrapping(thread_base() + I64{128})) == I64{0}) { return start }
+    base: thread_base()
+    if (sync_load(wrapping(base + I64{128})) == I64{0} || sentry_plainly_live(base, start, bytes, alignment)) { return start }
     fault: sentry_guard(start, bytes, alignment, I64{1}, SENTRY_MODE_READ)
     if (fault != I64{0}) {
         sentry_stop(fault, start, alignment, I64{0}, false, services_msg_sentry_read(), site, site_file, site_file_len)
@@ -1319,7 +1341,8 @@ sentry_checked_fault: fn(fault: I64, start: I64, alignment: I64) -> I64 {
 // (SENTRY_MODE_READ and its siblings), whose fault report names the
 // operation, the static text at `operation` (`operation_len` bytes).
 #Export(c) jet_rt_sentry_access: fn(start: I64, bytes: I64, alignment: I64, operation: I64, operation_len: I64, site: I64, site_file: I64, site_file_len: I64, mode: I64) -> I64 {
-    if (sync_load(wrapping(thread_base() + I64{128})) == I64{0}) { return start }
+    base: thread_base()
+    if (sync_load(wrapping(base + I64{128})) == I64{0} || sentry_plainly_live(base, start, bytes, alignment)) { return start }
     fault: sentry_guard(start, bytes, alignment, I64{1}, mode)
     if (fault != I64{0}) {
         sentry_stop(fault, start, alignment, I64{0}, false, rt_text_copy(operation, operation_len), site, site_file, site_file_len)

@@ -666,38 +666,20 @@ priv sema_lazy_expand_demanded: fn(type_table: foundation.Interner, type_delta: 
 }
 
 ThreadDemand: struct {
-    codec_tx: Sender<shared3.CodecWant>,
-    codec_rx: Receiver<shared3.CodecWant>,
-    derive_tx: Sender<String>,
-    derive_rx: Receiver<String>,
+    codecs: Shared<shared3.DemandLog>,
+    derived: Shared<shared3.DemandLog>,
 }
 
 #ContextKey thread_demand: ThreadDemand?{None}
 
-codec_demand_tx: fn(graph: shared3.RegistrationGraph) -> Sender<shared3.CodecWant> {
-    if context.get(thread_demand) == .Val(d) { return d.codec_tx.copy() }
-    graph.codec_demand[0].tx.copy()
+codec_demand_log: fn(graph: shared3.RegistrationGraph) -> Shared<shared3.DemandLog> {
+    if context.get(thread_demand) == .Val(d) { return d.codecs.copy() }
+    graph.codec_demand[0].log.copy()
 }
 
-codec_demand_rx: fn(graph: shared3.RegistrationGraph) -> Receiver<shared3.CodecWant> {
-    if context.get(thread_demand) == .Val(d) { return d.codec_rx.copy() }
-    graph.codec_demand[0].rx.copy()
-}
-
-derive_demand_tx: fn(graph: shared3.RegistrationGraph) -> Sender<String> {
-    if context.get(thread_demand) == .Val(d) { return d.derive_tx.copy() }
-    graph.derive_demand[0].tx.copy()
-}
-
-derive_demand_rx: fn(graph: shared3.RegistrationGraph) -> Receiver<String> {
-    if context.get(thread_demand) == .Val(d) { return d.derive_rx.copy() }
-    graph.derive_demand[0].rx.copy()
-}
-
-codec_demand_add: fn(demand: shared3.CodecDemand, trait_name: String, type_names: [String]) {
-    loop type_name_value in type_names {
-        if demand.tx.try_send(shared3.CodecWant{trait_name: "{trait_name}", type_name: "{type_name_value}"}) == .Err(_) {}
-    }
+derive_demand_log: fn(graph: shared3.RegistrationGraph) -> Shared<shared3.DemandLog> {
+    if context.get(thread_demand) == .Val(d) { return d.derived.copy() }
+    graph.derive_demand[0].log.copy()
 }
 
 codec_demand_record: fn(demand: ^shared3.CodecDemand, trait_name: String, type_name_value: String) {
@@ -776,38 +758,51 @@ codec_set_body: fn(graph: ^shared3.RegistrationGraph, module_index: Int, row: In
 }
 
 codec_demand_drain: fn(graph: shared3.RegistrationGraph) -> [shared3.CodecWant] {
-    codec_rx: codec_demand_rx(graph)
-    ^names: names_mod.name_table_sized(16)
-    ^present: [Int:Bool]{}
-    ^order: [shared3.CodecWant]{}
-    loop {
-        if codec_rx.try_receive() == {
-            .Val(want) -> {
-                slot: names_mod.name_pair_slot(^names, want.trait_name, want.type_name)
-                if !(present.get(slot) ?? false) {
-                    present[slot] = true
-                    order.push(want)
-                }
-            }
-            .None -> { break }
-        }
-    }
-    order
+    shared3.demand_log_take_codecs(codec_demand_log(graph))
 }
 
 derive_demand_drain: fn(graph: shared3.RegistrationGraph) -> [String] {
-    derive_rx: derive_demand_rx(graph)
-    ^table: names_mod.name_table_sized(16)
-    loop {
-        if derive_rx.try_receive() == {
-            .Val(key) -> { ^_: names_mod.name_intern(^table, key) }
-            .None -> { break }
-        }
-    }
-    ^keys: [String]{}
-    loop at in 1..<table.texts.len() { keys.push("{table.texts[at]}") }
+    ^keys: shared3.demand_log_take_keys(derive_demand_log(graph))
     keys.sort()
     keys
+}
+
+// How many log rows the captures of `methods` checks read, each demanding a
+// codec and one derived method twice.
+priv demand_rows_read: fn(methods: Int) -> Int {
+    graph: shared3.registration_graph_snapshot()
+    loop method in 0..<methods {
+        mark: shared3.demand_capture_open(graph)
+        shared3.demand_capture_replay(graph, [shared3.CodecWant]{shared3.CodecWant{trait_name: "Encode", type_name: "T{method}"}}, [String]{"M.T{method}.equal", "M.T{method}.equal"})
+        captured: shared3.demand_capture_close(graph, mark)
+        assert_eq(captured.codecs.len(), 1)
+        assert_eq(captured.derived, [String]{"M.T{method}.equal"})
+    }
+    codecs: graph.codec_demand[0].log.guard_read()
+    derived: graph.derive_demand[0].log.guard_read()
+    codecs.value.read + derived.value.read
+}
+
+#Test("A capture reads only what its own check demanded, whatever is queued") {
+    assert_eq(demand_rows_read(100), 300)
+    assert_eq(demand_rows_read(200), 600)
+}
+
+#Test("A capture holds the captures opened inside it and leaves every demand queued") {
+    graph: shared3.registration_graph_snapshot()
+    codecs: [shared3.CodecWant]{}
+    shared3.demand_capture_replay(graph, codecs, [String]{"z"})
+    outer: shared3.demand_capture_open(graph)
+    shared3.demand_capture_replay(graph, codecs, [String]{"b", "z"})
+    inner: shared3.demand_capture_open(graph)
+    shared3.demand_capture_replay(graph, codecs, [String]{"a", "b", "a"})
+    assert_eq(shared3.demand_capture_close(graph, inner).derived, [String]{"a", "b"})
+    shared3.demand_capture_replay(graph, codecs, [String]{"c"})
+    assert_eq(shared3.demand_capture_close(graph, outer).derived, [String]{"b", "z", "a", "c"})
+    assert_eq(shared3.demand_drain(graph).derived, [String]{"a", "b", "c", "z"})
+    assert_eq(shared3.demand_drain(graph).derived.len(), 0)
+    emptied: graph.derive_demand[0].log.guard_read()
+    assert_eq(emptied.value.names.texts.len(), names_mod.name_table_sized(16).texts.len())
 }
 
 shared3: module {
@@ -958,17 +953,84 @@ CodecWant: struct {
     type_name: String,
 }
 
+// What checks demanded of the generated codecs or the derived methods, in the
+// order they asked: each row is the pair slot (name_pair_slot) in `names` of a
+// codec's trait and type, or of "" and a derived method's key. A check only
+// appends, so what it demanded is the rows past where the log stood when its
+// capture opened (demand_capture_open), and no earlier row is read again.
+// `read` counts the rows its captures and drains read.
+DemandLog: struct {
+    names: names_mod.NameTable{names_mod.name_table_sized(16)},
+    rows: [Int]{[Int]{}},
+    read: Int{0},
+}
+
+demand_log_add: fn(log: Shared<DemandLog>, trait_name: String, name: String) {
+    ^guard: log.guard_edit()
+    row: names_mod.name_pair_slot(^guard.value.names, trait_name, name)
+    guard.value.rows.push(row)
+}
+
+// The rows of `log` from row `from` on, each once, in the order first asked,
+// left in the log so.
+demand_log_since: fn(log: ^DemandLog, from: Int) -> [Int] {
+    assert(from <= log.rows.len(), "a demand log was emptied while a capture was open")
+    ^seen: [Int:Bool]{}
+    ^rows: [Int]{}
+    loop at in from..<log.rows.len() {
+        row: log.rows[at]
+        log.read += 1
+        if seen.has_key(row) { skip }
+        seen[row] = true
+        rows.push(row)
+    }
+    loop log.rows.len() > from { ^_: log.rows.pop() }
+    loop row in rows { log.rows.push(row) }
+    rows
+}
+
+demand_log_codecs: fn(log: DemandLog, rows: [Int]) -> [CodecWant] {
+    [loop row in rows { CodecWant{trait_name: log.names.texts[row >> 32].copy(), type_name: log.names.texts[row & 0xffffffff].copy()} }]
+}
+
+demand_log_keys: fn(log: DemandLog, rows: [Int]) -> [String] {
+    [loop row in rows { log.names.texts[row & 0xffffffff].copy() }]
+}
+
+// Starts `log` again empty, its names too, so it never holds more than one
+// pass demanded.
+demand_log_clear: fn(log: ^DemandLog) {
+    log.names = names_mod.name_table_sized(16)
+    log.rows = [Int]{}
+}
+
+// Every demand of a codec log, each once, in the order first asked, taken
+// out of it.
+demand_log_take_codecs: fn(log: Shared<DemandLog>) -> [CodecWant] {
+    ^guard: log.guard_edit()
+    rows: demand_log_since(^guard.value, 0)
+    wants: demand_log_codecs(guard.value, rows)
+    demand_log_clear(^guard.value)
+    wants
+}
+
+demand_log_take_keys: fn(log: Shared<DemandLog>) -> [String] {
+    ^guard: log.guard_edit()
+    rows: demand_log_since(^guard.value, 0)
+    keys: demand_log_keys(guard.value, rows)
+    demand_log_clear(^guard.value)
+    keys
+}
+
 CodecDemand: struct {
-    tx: Sender<CodecWant>,
-    rx: Receiver<CodecWant>,
+    log: Shared<DemandLog>,
     names: names_mod.NameTable,
     present: [Int:Bool],
     order: [CodecWant],
 }
 
 codec_demand_new: fn() -> CodecDemand {
-    { sender: tx, receiver: rx }: channel<CodecWant>()
-    CodecDemand{tx: tx, rx: rx, names: names_mod.name_table_sized(16), present: [Int:Bool]{}, order: [CodecWant]{}}
+    CodecDemand{log: Shared{DemandLog{}}, names: names_mod.name_table_sized(16), present: [Int:Bool]{}, order: [CodecWant]{}}
 }
 
 codec_index_methods: fn(graph: ^RegistrationGraph) {
@@ -985,9 +1047,7 @@ codec_index_methods: fn(graph: ^RegistrationGraph) {
 }
 
 thread_demand_new: fn() -> ThreadDemand {
-    { sender: codec_tx, receiver: codec_rx }: channel<CodecWant>()
-    { sender: derive_tx, receiver: derive_rx }: channel<String>()
-    ThreadDemand{codec_tx: codec_tx, codec_rx: codec_rx, derive_tx: derive_tx, derive_rx: derive_rx}
+    ThreadDemand{codecs: Shared{DemandLog{}}, derived: Shared{DemandLog{}}}
 }
 
 codec_demand_type: fn(graph: RegistrationGraph, type_delta: [foundation.InternerDelta], trait_name: String, ty: foundation.TypeID) {
@@ -995,10 +1055,8 @@ codec_demand_type: fn(graph: RegistrationGraph, type_delta: [foundation.Interner
     ^names: [String]{}
     codec_type_names(graph.interner, type_delta, ty, ^names)
     if names.len() > 0 {
-        tx: codec_demand_tx(graph)
-        loop type_name_value in names {
-            if tx.try_send(CodecWant{trait_name: "{trait_name}", type_name: "{type_name_value}"}) == .Err(_) {}
-        }
+        log: codec_demand_log(graph)
+        loop type_name_value in names { demand_log_add(log, trait_name, type_name_value) }
     }
 }
 
@@ -1050,12 +1108,7 @@ lazy_derive_graph_codecs: fn(type_delta: ^[foundation.InternerDelta], graph: Reg
 }
 
 codec_demand_flush: fn(demand: ^CodecDemand) {
-    loop {
-        if demand.rx.try_receive() == {
-            .Val(want) -> { codec_demand_record(^demand, want.trait_name, want.type_name) }
-            .None -> { break }
-        }
-    }
+    loop want in demand_log_take_codecs(demand.log) { codec_demand_record(^demand, want.trait_name, want.type_name) }
 }
 
 codec_demand_call: fn(type_delta: [foundation.InternerDelta], program: ProgramTables, callee: foundation.SymbolID?, value: TExpr, return_type: foundation.TypeID) {
@@ -1063,7 +1116,7 @@ codec_demand_call: fn(type_delta: [foundation.InternerDelta], program: ProgramTa
     if callee == .Val(id) {
         if program.registration_graph.codec_method_rows.get(id.id) == .Val(found) {
             trait_name: program.registration_graph.modules[found.module_index].impls[found.row].trait_name ?? return
-            if codec_demand_tx(program.registration_graph).try_send(CodecWant{trait_name: "{trait_name}", type_name: "{program.registration_graph.modules[found.module_index].impls[found.row].target_type_name}"}) == .Err(_) {}
+            demand_log_add(codec_demand_log(program.registration_graph), trait_name, program.registration_graph.modules[found.module_index].impls[found.row].target_type_name)
             return
         }
     }
@@ -1211,18 +1264,11 @@ derive_index_methods: fn(graph: ^RegistrationGraph) {
 }
 
 derive_demand_add: fn(demand: DeriveDemand, keys: [String]) {
-    loop key in keys {
-        if demand.tx.try_send("{key}") == .Err(_) {}
-    }
+    loop key in keys { demand_log_add(demand.log, "", key) }
 }
 
 derive_demand_flush: fn(demand: ^DeriveDemand) {
-    loop {
-        if demand.rx.try_receive() == {
-            .Val(key) -> { ^_: names_mod.name_intern(^demand.keys, key) }
-            .None -> { break }
-        }
-    }
+    loop key in demand_log_take_keys(demand.log) { ^_: names_mod.name_intern(^demand.keys, key) }
 }
 
 DemandCapture: struct {
@@ -1230,73 +1276,36 @@ DemandCapture: struct {
     derived: [String],
 }
 
-demand_capture_open: fn(graph: RegistrationGraph) -> DemandCapture {
-    codec_rx: codec_demand_rx(graph)
-    derive_rx: derive_demand_rx(graph)
-    ^codecs: [CodecWant]{}
-    loop {
-        if codec_rx.try_receive() == {
-            .Val(want) -> { codecs.push(want) }
-            .None -> { break }
-        }
-    }
-    ^derived: [String]{}
-    loop {
-        if derive_rx.try_receive() == {
-            .Val(key) -> { derived.push(key) }
-            .None -> { break }
-        }
-    }
-    DemandCapture{codecs: codecs.move(), derived: derived.move()}
+// Where the logs stood when a capture opened.
+DemandMark: struct {
+    codecs: Int{0},
+    derived: Int{0},
 }
 
-demand_capture_close: fn(graph: RegistrationGraph, prior: ^^DemandCapture) -> DemandCapture {
-    codec_rx: codec_demand_rx(graph)
-    codec_tx: codec_demand_tx(graph)
-    derive_rx: derive_demand_rx(graph)
-    derive_tx: derive_demand_tx(graph)
-    ^captured_codecs: [CodecWant]{}
-    loop {
-        if codec_rx.try_receive() == {
-            .Val(want) -> { captured_codecs.push(want) }
-            .None -> { break }
-        }
-    }
-    ^captured_derived: [String]{}
-    loop {
-        if derive_rx.try_receive() == {
-            .Val(key) -> { captured_derived.push(key) }
-            .None -> { break }
-        }
-    }
-    held: prior.move()
-    loop want in held.codecs {
-        if codec_tx.try_send(CodecWant{trait_name: "{want.trait_name}", type_name: "{want.type_name}"}) == .Err(_) {}
-    }
-    loop want in captured_codecs {
-        if codec_tx.try_send(CodecWant{trait_name: "{want.trait_name}", type_name: "{want.type_name}"}) == .Err(_) {}
-    }
-    loop key in held.derived {
-        if derive_tx.try_send("{key}") == .Err(_) {}
-    }
-    loop key in captured_derived {
-        if derive_tx.try_send("{key}") == .Err(_) {}
-    }
-    DemandCapture{codecs: captured_codecs.move(), derived: captured_derived.move()}
+demand_capture_open: fn(graph: RegistrationGraph) -> DemandMark {
+    codecs: codec_demand_log(graph)
+    derived: derive_demand_log(graph)
+    DemandMark{codecs: codecs.guard_read().value.rows.len(), derived: derived.guard_read().value.rows.len()}
+}
+
+// What was demanded since `mark`, left in the logs for the waves and for any
+// capture this one opened inside.
+demand_capture_close: fn(graph: RegistrationGraph, mark: DemandMark) -> DemandCapture {
+    ^codecs: codec_demand_log(graph).guard_edit()
+    ^derived: derive_demand_log(graph).guard_edit()
+    codec_rows: demand_log_since(^codecs.value, mark.codecs)
+    derived_rows: demand_log_since(^derived.value, mark.derived)
+    DemandCapture{codecs: demand_log_codecs(codecs.value, codec_rows), derived: demand_log_keys(derived.value, derived_rows)}
 }
 
 demand_capture_replay: fn(graph: RegistrationGraph, codecs: [CodecWant], derived: [String]) {
     if codecs.len() > 0 {
-        codec_tx: codec_demand_tx(graph)
-        loop want in codecs {
-            if codec_tx.try_send(CodecWant{trait_name: "{want.trait_name}", type_name: "{want.type_name}"}) == .Err(_) {}
-        }
+        log: codec_demand_log(graph)
+        loop want in codecs { demand_log_add(log, want.trait_name, want.type_name) }
     }
     if derived.len() > 0 {
-        derive_tx: derive_demand_tx(graph)
-        loop key in derived {
-            if derive_tx.try_send("{key}") == .Err(_) {}
-        }
+        log: derive_demand_log(graph)
+        loop key in derived { demand_log_add(log, "", key) }
     }
 }
 
@@ -1310,21 +1319,18 @@ derive_demand_call: fn(program: ProgramTables, callee: foundation.SymbolID?) {
     if program.registration_graph.derive_method_rows.len() == 0 { return }
     id: callee.copy() ?? return
     if program.registration_graph.derive_method_rows.get(id.id) == None { return }
-    if derive_demand_tx(program.registration_graph).try_send(types_mod.symbol_table_key(program.registration_graph.symbols, id)) == .Err(_) {}
+    demand_log_add(derive_demand_log(program.registration_graph), "", types_mod.symbol_table_key(program.registration_graph.symbols, id))
 }
 
 derive_demand_type: fn(graph: RegistrationGraph, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) {
     if graph.derive_type_methods.keys.len() <= 1 { return }
     ^names: [String]{}
     codec_type_names(graph.interner, type_delta, ty, ^names)
-    derive_tx: derive_demand_tx(graph)
+    log: derive_demand_log(graph)
     loop name in names {
         leaf: names_mod.name_find(graph.derive_type_methods.leaves, name) ?? skip
         keys: graph.derive_type_methods.keys[names_mod.name_index(leaf)]
-        if keys.len() == 0 { skip }
-        loop key in keys {
-            if derive_tx.try_send("{key}") == .Err(_) {}
-        }
+        loop key in keys { demand_log_add(log, "", key) }
     }
 }
 
@@ -1336,14 +1342,11 @@ derive_demand_keys: fn(demand: ^DeriveDemand) -> [String] {
 }
 
 derive_demand_reset: fn(demand: ^DeriveDemand) {
-    loop {
-        if demand.rx.try_receive() == .None { break }
-    }
+    ^_: demand_log_take_keys(demand.log)
     demand.keys = names_mod.name_table_sized(16)
 }
 
 derive_demand_new: fn() -> DeriveDemand {
-    { sender: tx, receiver: rx }: channel<String>()
-    DeriveDemand{tx: tx, rx: rx, keys: names_mod.name_table_sized(16)}
+    DeriveDemand{log: Shared{DemandLog{}}, keys: names_mod.name_table_sized(16)}
 }
 }

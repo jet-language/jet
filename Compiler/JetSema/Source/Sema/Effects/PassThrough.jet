@@ -1719,12 +1719,12 @@ effect_pass_collect_params: fn(type_table: foundation.Interner, type_delta: [fou
 
     // Mark direct safe consumer slots on every node.
     loop id in 0..<node_count {
-        row_kind: body_mod.kind_at(function.tree, id)
+        slot: if function.tree.nodes[id].kind == .Wide(wide) { wide } else { skip }
         if {
-            row_kind == .IndirectCall(callee, _, _, _) -> {
+            function.tree.wide_nodes[slot] == .IndirectCall(callee, _, _, _) -> {
                 effect_pass_mark_chain(function.tree, callee, ^safe)
             }
-            row_kind == .MethodCall(receiver, method, _, args) -> {
+            function.tree.wide_nodes[slot] == .MethodCall(receiver, method, _, args) -> {
                 effect_pass_mark_chain(function.tree, receiver, ^safe)
                 if !types.symbol_is_none(method.symbol) && effect_node_index_symbol(facts.node_by_key, method.symbol) != None {
                     loop ai in 0..<args.len() {
@@ -1732,7 +1732,7 @@ effect_pass_collect_params: fn(type_table: foundation.Interner, type_delta: [fou
                     }
                 }
             }
-            row_kind == .Call(callee, _, args) -> {
+            function.tree.wide_nodes[slot] == .Call(callee, _, args) -> {
                 if effect_decl_node(facts, callee) >= 0 {
                     loop ai in 0..<args.len() {
                         if !args[ai].mut_borrow { effect_pass_mark_chain(function.tree, args[ai].value, ^safe) }
@@ -1749,20 +1749,20 @@ effect_pass_collect_params: fn(type_table: foundation.Interner, type_delta: [fou
                     // the argument itself, but not a local that might also
                     // carry the same closure to an escaping consumer.
                     arg: effect_pass_find_lambda(function.tree, args[0].value, follow_aliases: false) ?? skip
-                    if function.tree.nodes[arg].kind == .Wide(slot) && function.tree.wide_nodes[slot] == .Lambda(lambda) {
+                    if function.tree.nodes[arg].kind == .Wide(inner) && function.tree.wide_nodes[inner] == .Lambda(lambda) {
                         safe[arg] = true
                         synchronous.push(lambda.source_span)
                     }
                 }
             }
-            row_kind == .StaticCall(_, _, method, _, args) -> {
+            function.tree.wide_nodes[slot] == .StaticCall(_, _, method, _, args) -> {
                 if !types.symbol_is_none(method.symbol) && effect_node_index_symbol(facts.node_by_key, method.symbol) != None {
                     loop ai in 0..<args.len() {
                         if !args[ai].mut_borrow { effect_pass_mark_chain(function.tree, args[ai].value, ^safe) }
                     }
                 }
             }
-            row_kind == .Field(receiver, field) -> {
+            function.tree.wide_nodes[slot] == .Field(receiver, field) -> {
                 // Reading a plain data field (non-Fn, non-TraitObject,
                 // non-nominal) never escapes a struct's function fields.
                 if !foundation.type_is_none(field.ty) {
@@ -1779,12 +1779,12 @@ effect_pass_collect_params: fn(type_table: foundation.Interner, type_delta: [fou
     ^escaped: [loop _ in 0..<candidates.len() { false }]
     loop id in 0..<node_count {
         if safe[id] { skip }
-        row_kind: body_mod.kind_at(function.tree, id)
-        if row_kind == .Local(local) {
+        slot: if function.tree.nodes[id].kind == .Wide(wide) { wide } else { skip }
+        if function.tree.wide_nodes[slot] == .Local(local) {
             sym: local.symbol_id ?? skip
             cand: sema_effect_pass_lookup_symbol(sym, candidates, alias_syms, alias_cand)
             if cand >= 0 { escaped[cand] = true }
-        } else if row_kind == .Lambda(lambda) {
+        } else if function.tree.wide_nodes[slot] == .Lambda(lambda) {
             // An escaping lambda escapes every candidate parameter it captures
             // or references in its body.
             sema_effect_pass_mark_lambda_escaped(function.tree, lambda, candidates, alias_syms, alias_cand, ^escaped)
@@ -1813,16 +1813,27 @@ effect_pass_mark_chain: fn(tree: foundation.Tree, expr_id: Int, safe: ^[Bool]) {
     idx: effect_pass_node_index(tree, expr_id)
     if idx < 0 || idx >= safe.len() || safe[idx] { return }
     safe[idx] = true
-    row_kind: body_mod.kind_at(tree, idx)
-    if {
-        row_kind == .Borrow(place, convention) -> {
+    if tree.nodes[idx].kind == {
+        .Borrow(place, convention) -> {
             if convention != foundation.AccessConvention.Write { effect_pass_mark_chain(tree, place, ^safe) }
         }
-        row_kind == .Field(receiver, _) -> effect_pass_mark_chain(tree, receiver, ^safe)
-        row_kind == .Move(inner) -> effect_pass_mark_chain(tree, inner, ^safe)
-        row_kind == .Clone(inner, _) -> effect_pass_mark_chain(tree, inner, ^safe)
-        row_kind == .ExplicitCopy(inner) -> effect_pass_mark_chain(tree, inner, ^safe)
-        row_kind == .MaterializeView(inner) -> effect_pass_mark_chain(tree, inner, ^safe)
+        .Move(inner) -> effect_pass_mark_chain(tree, inner, ^safe)
+        .Clone(inner, _) -> effect_pass_mark_chain(tree, inner, ^safe)
+        .ExplicitCopy(inner) -> effect_pass_mark_chain(tree, inner, ^safe)
+        .MaterializeView(inner) -> effect_pass_mark_chain(tree, inner, ^safe)
+        .Wide(slot) -> {
+            if tree.wide_nodes[slot] == .Field(receiver, _) { effect_pass_mark_chain(tree, receiver, ^safe) }
+        }
+        .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Unit -> {}
+        .InlineBlock(_) | .Uninit | .ConstRef(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) | .DistinctCtor(_) -> {}
+        .TraitBox(_, _) | .Print(_) | .Drop(_) | .Close(_) | .Binary(_, _, _, _, _) | .Unary(_, _) -> {}
+        .StructLit(_) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .Deref(_) -> {}
+        .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .ConditionNotify(_, _) -> {}
+        .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .DecodeUnder(_, _) | .RawOf(_) -> {}
+        .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) -> {}
+        .OptField(_, _, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) -> {}
+        .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .Never(_, _) | .TypeTest(_, _) -> {}
+        .TypePath(_) -> {}
     }
 }
 

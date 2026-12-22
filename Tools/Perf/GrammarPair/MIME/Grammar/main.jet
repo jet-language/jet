@@ -8,18 +8,21 @@ use {
     files: core.files
 }
 
-// copy: Core/Net/Syntax/MIME.jet `MediaType`, `MIMEParsed`,
-// `mime_ascii_lower`, `mime_unquote` and `mime_parse_media_type`.
+// copy: Core/Net/Syntax/MIME.jet `MediaType`, `MIMEParsed`, `mime_unquote`,
+// `mime_parse_media_type` and `mime_parse_value`.
 MediaType: Grammar{
-        media_type  : top=TOKEN '/' sub=TOKEN params+=param_item* EOF ;
+        media_type  : top=TOKEN sub=subtype? params+=param_item* EOF ;
+        subtype     : '/' name=TOKEN ;
         param_item  : ';' entry=param_entry? ;
         param_entry : name=TOKEN '=' val=param_val? ;
         param_val   : raw=QUOTED # Quoted
+                    | raw=OPEN EOF # Open
                     | raw=BARE # Bare
                     ;
-        TOKEN       : [A-Za-z0-9!#$&\-^_.+]+ ;
-        QUOTED      : '"' [^";]* '"' ;
-        BARE        : [^; \t\r\n"] ([^;]* [^; \t\r\n])? ;
+        TOKEN       : [A-Za-z0-9!#$%&\u{27}*+\-.^_\u{60}|~]+ ;
+        QUOTED      : '"' ([^"\\\u{0}-\u{8}\u{A}-\u{1F}\u{7F}] | '\\' [^\u{0}-\u{8}\u{A}-\u{1F}\u{7F}])* '"' ;
+        OPEN        : '"' ([^"\\\u{0}-\u{8}\u{A}-\u{1F}\u{7F}] | '\\' [^\u{0}-\u{8}\u{A}-\u{1F}\u{7F}])* '\\'? ;
+        BARE        : [^; \t\r\n"] ([^;"\u{0}-\u{8}\u{A}-\u{1F}\u{7F}]* [^; \t\r\n"])? ;
         WS          : [ \t\r\n]+ -> skip ;
 }
 
@@ -27,45 +30,52 @@ MIMEParsed: struct {
     top: String,
     sub: String,
     params: [[String]],
+    // A parameter value opened a quoted-string and never closed it.
+    unterminated: Bool,
 }
 
-mime_ascii_lower: fn(text: String) -> String {
-    ^out: [U8]{}
-    loop b in text.bytes() {
-        if b >= 65 && b <= 90 { out.push(U8{b + 32}) } else { out.push(b) }
-    }
-    String.from_bytes(out) !! panic("mime_ascii_lower: Core-built text is not UTF-8: {err:Debug}")
-}
-
+// The text of a QUOTED token: the quotes dropped and each `\x` read as `x`.
 mime_unquote: fn(raw: String) -> String {
     bytes: raw.bytes()
-    if bytes.len() < 2 { return raw.copy() }
     ^out: [U8]{}
-    loop i in 1..<(bytes.len() - 1) { out.push(bytes[i]) }
+    ^i: 1
+    end: bytes.len() - 1
+    loop i < end {
+        if bytes[i] == (U8{92}) { i += 1 }
+        out.push(bytes[i])
+        i += 1
+    }
     String.from_bytes(out) !! panic("mime_unquote: Core-built text is not UTF-8: {err:Debug}")
 }
 
 mime_parse_media_type: fn(text: String) -> MIMEParsed? {
+    parsed: mime_parse_value(text) ?? return None
+    if parsed.sub == "" { return None }
+    Val(parsed)
+}
+
+mime_parse_value: fn(text: String) -> MIMEParsed? {
     parsed: MediaType.parse(text) !! return None
-    top: mime_ascii_lower(parsed.top)
-    sub: mime_ascii_lower(parsed.sub)
+    top: parsed.top.to_ascii_lower()
+    ^sub: ""
+    if parsed.sub == .Val(subtype) { sub = subtype.name.to_ascii_lower() }
     ^params: [[String]]{}
+    ^unterminated: false
     loop item in parsed.params {
         if item.entry == .Val(entry) {
-            name: mime_ascii_lower(entry.name)
-            val_text: if entry.val == {
-                .Val(v) -> {
-                    if v == {
-                        .Quoted(q) -> mime_unquote(q)
-                        .Bare(b) -> b.copy()
-                    }
+            name: entry.name.to_ascii_lower()
+            ^val_text: ""
+            if entry.val == .Val(v) {
+                if v == {
+                    .Quoted(q) -> { val_text = mime_unquote(q) }
+                    .Open(_) -> { unterminated = true }
+                    .Bare(b) -> { val_text = b.copy() }
                 }
-                .None -> ""
             }
             params.push([String]{name, val_text})
         }
     }
-    Val(MIMEParsed{top: top, sub: sub, params: params})
+    Val(MIMEParsed{top: top, sub: sub, params: params, unterminated: unterminated})
 }
 
 #CLI

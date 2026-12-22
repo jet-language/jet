@@ -63,6 +63,31 @@ swap_frame: fn(context: ^shared3.CheckContext, frame: ^shared3.DeferFrame?) {
     frame = held
 }
 
+// First outer-scope `#Defer` already registered for `symbol_id` at a scope
+// enclosing `target_depth`, if any.
+priv outer_handover_span: fn(handovers: [shared3.DeferHandoverEntry], symbol_id: U32, target_depth: Int) -> foundation.Span? {
+    loop hi in 0..<handovers.len() {
+        h: handovers[hi]
+        if h.symbol_id.id == symbol_id && h.target_scope_depth < target_depth {
+            return Val(h.first_defer_span)
+        }
+    }
+    None
+}
+
+// Diagnostic for a nearer `#Defer` taking a local that an already-registered
+// outer `#Defer` still uses.
+priv outer_take_diagnostic: fn(name: String, defer_span: foundation.Span, outer_span: foundation.Span, target_label: String) -> foundation.Diagnostic {
+    diag: shared3.error2(
+        "E0526",
+        defer_span,
+        "`{name}` can't be taken by this `{target_label}` because an outer `#Defer` still uses it",
+        "This `{target_label}` runs before the outer `#Defer` exits and takes `{name}`, leaving the outer cleanup with no value.",
+        "Remove the conflicting `#Defer` cleanup, move the take to the outer cleanup, or hand over an explicit copy.",
+    )
+    diagnostic.with_label(diag, outer_span, "outer `#Defer` using `{name}` runs after this one")
+}
+
 // Whether type name `name` is one of `leaves`, bare or module-qualified.
 type_named2: fn(name: String, leaves: [String]) -> Bool {
     loop leaf in leaves {
@@ -343,6 +368,29 @@ stmt_check_defer: fn(type_delta: ^[foundation.InternerDelta], tables: foundation
     // 8. Enforce Law C capture rules for outer-scope `#Defer` (not the enclosing block).
     ^handovers: [checked_mod.TDeferHandover]{}
     if (scope == .Block && !labeled) || !valid {
+        if valid && check.context.defers.handovers.len() > 0 {
+            ^reported_outer: [U32]{}
+            loop mi in moved_before..<check.state.moved.len() {
+                if check.state.moved[mi].origin.handover_defer_span != None { skip }
+                root_id: check.state.moved[mi].place.root_id.id
+                if reported_outer.contains(root_id) { skip }
+                if outer_handover_span(check.context.defers.handovers, root_id, target_depth) == .Val(outer_span) {
+                    reported_outer.push(root_id)
+                    ^decl_index: -1
+                    loop di in 0..<decl_count_before {
+                        if check.state.declarations[di].id.id == root_id {
+                            decl_index = di
+                            break
+                        }
+                    }
+                    if decl_index >= 0 {
+                        diag: outer_take_diagnostic(check.state.declarations[decl_index].name, span, outer_span, "#Defer")
+                        check.diagnostics.push(diag)
+                        valid = false
+                    }
+                }
+            }
+        }
         ownership_defer_moves(^check.state, moved_before)
     } else {
         // Partition moves made by the defer body: outer-or-target locals defer
@@ -350,14 +398,17 @@ stmt_check_defer: fn(type_delta: ^[foundation.InternerDelta], tables: foundation
         // The body's moves of inner locals leave in place, from the back, so
         // the rows that stay are never copied.
         ^inner_moved_ids: [U32]{}
+        ^reported_outer: [U32]{}
         ^mi: check.state.moved.len()
         loop mi > moved_before {
             mi -= 1
             root_id: check.state.moved[mi].place.root_id.id
             ^m_decl_depth: -1
+            ^m_decl_index: -1
             loop di in 0..<decl_count_before {
                 if check.state.declarations[di].id.id == root_id {
                     m_decl_depth = check.state.declarations[di].scope_depth
+                    m_decl_index = di
                     break
                 }
             }
@@ -366,6 +417,14 @@ stmt_check_defer: fn(type_delta: ^[foundation.InternerDelta], tables: foundation
                 ^_: check.state.moved.remove(mi, .Slot)
             } else {
                 check.state.moved[mi].origin.deferred_depth = Val(target_depth)
+                if m_decl_index >= 0 && !reported_outer.contains(root_id) {
+                    if outer_handover_span(check.context.defers.handovers, root_id, target_depth) == .Val(outer_span) {
+                        reported_outer.push(root_id)
+                        diag: outer_take_diagnostic(check.state.declarations[m_decl_index].name, span, outer_span, "#Defer(scope: {scope_display})")
+                        check.diagnostics.push(diag)
+                        valid = false
+                    }
+                }
             }
         }
 
@@ -424,14 +483,49 @@ stmt_check_defer: fn(type_delta: ^[foundation.InternerDelta], tables: foundation
                 skip
             }
 
-            // 8c. Shared hand-over slot + reverse-order take check (E0526).
+            // 8c. Shared hand-over slot + reverse-order and cross-scope take checks (E0526).
             ^existing_index: -1
+            ^nearer_take: foundation.Span?{None}
+            ^outer_use: foundation.Span?{None}
             loop hi in 0..<check.context.defers.handovers.len() {
                 h: check.context.defers.handovers[hi]
-                if h.symbol_id.id == decl.id.id && h.target_scope_depth == target_depth {
+                if h.symbol_id.id != decl.id.id { skip }
+                if h.target_scope_depth == target_depth {
                     existing_index = hi
-                    break
+                } else if h.target_scope_depth > target_depth && h.takes && nearer_take == None {
+                    nearer_take = Val(h.first_defer_span)
+                } else if h.target_scope_depth < target_depth && was_taken && outer_use == None {
+                    outer_use = Val(h.first_defer_span)
                 }
+            }
+            if nearer_take == None {
+                loop moved in check.state.moved {
+                    if moved.place.root_id.id == decl.id.id && moved.origin.handover_defer_span == None {
+                        if moved.origin.deferred_depth == .Val(deferred_at) && deferred_at > target_depth {
+                            nearer_take = Val(moved.origin.span)
+                            break
+                        }
+                    }
+                }
+            }
+            if nearer_take == .Val(taking_span) {
+                ^diag: error2(
+                    "E0526",
+                    span,
+                    "`{decl.name}` can't be used by this `#Defer(scope: {scope_display})` because a nearer `#Defer` already takes it",
+                    "The nearer `#Defer` runs before `scope: {scope_display}` exits and takes `{decl.name}`, leaving this cleanup with no value.",
+                    "Remove the conflicting `#Defer` cleanup, move the take to the outer cleanup, or hand over an explicit copy.",
+                )
+                diag = diagnostic.with_label(diag, taking_span, "nearer `#Defer` taking `{decl.name}` runs before this one")
+                check.diagnostics.push(diag)
+                valid = false
+                skip
+            }
+            if outer_use == .Val(outer_span) {
+                diag: outer_take_diagnostic(decl.name, span, outer_span, "#Defer(scope: {scope_display})")
+                check.diagnostics.push(diag)
+                valid = false
+                skip
             }
             ^slot_id: -1
             if existing_index >= 0 {
@@ -458,6 +552,7 @@ stmt_check_defer: fn(type_delta: ^[foundation.InternerDelta], tables: foundation
                     target_scope_depth: target_depth,
                     slot_id: slot_id,
                     first_defer_span: span,
+                    takes: was_taken,
                 })
             }
 

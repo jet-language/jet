@@ -2215,6 +2215,18 @@ pg_descriptor_supported: fn(desc: I64) -> Bool {
     jet_rt_free(desc, I64{208}, I64{8})
 }
 
+// Whether each of a descriptor's `count` memories or tables (16 bytes each at
+// `rows`) starts with a size that isn't negative; pg_create_store checks the
+// upper limit.
+pg_sizes_valid: fn(rows: I64, count: I64) -> Bool {
+    ^at: I64{0}
+    loop at < count {
+        if (pg_word(wrapping(rows + at * I64{16})) < I64{0}) { return false }
+        at += I64{1}
+    }
+    true
+}
+
 // Validates every header offset, table range, and embedded artifact copy inside
 // a Component descriptor blob in host memory before any host code reads it.
 pg_validate_descriptor: fn(desc: I64, desc_len: I64, raw_bytes: I64) -> Bool {
@@ -2293,11 +2305,11 @@ pg_validate_descriptor: fn(desc: I64, desc_len: I64, raw_bytes: I64) -> Bool {
     }
     // Memories (11-12, 16 bytes each), tables (13-14, 16 bytes each), globals (15-16, 8 bytes each).
     mem_count: pg_desc(desc, I64{11})
-    if (mem_count < I64{0} || mem_count > I64{65536} || !pg_in_range(pg_desc(desc, I64{12}), mem_count * I64{16}, desc_len)) {
+    if (mem_count < I64{0} || mem_count > I64{65536} || !pg_in_range(pg_desc(desc, I64{12}), mem_count * I64{16}, desc_len) || !pg_sizes_valid(wrapping(desc + pg_desc(desc, I64{12})), mem_count)) {
         return false
     }
     tab_count: pg_desc(desc, I64{13})
-    if (tab_count < I64{0} || tab_count > I64{65536} || !pg_in_range(pg_desc(desc, I64{14}), tab_count * I64{16}, desc_len)) {
+    if (tab_count < I64{0} || tab_count > I64{65536} || !pg_in_range(pg_desc(desc, I64{14}), tab_count * I64{16}, desc_len) || !pg_sizes_valid(wrapping(desc + pg_desc(desc, I64{14})), tab_count)) {
         return false
     }
     glob_count: pg_desc(desc, I64{15})
@@ -2305,6 +2317,8 @@ pg_validate_descriptor: fn(desc: I64, desc_len: I64, raw_bytes: I64) -> Bool {
         return false
     }
     // Data segments (17-18, 40 bytes each) and elem segments (19-20, 40 bytes each).
+    // An active one (data mode 1, elem mode 0) names the memory or table that
+    // pg_create_store copies it into.
     data_count: pg_desc(desc, I64{17})
     data_off: pg_desc(desc, I64{18})
     if (data_count < I64{0} || data_count > I64{65536} || !pg_in_range(data_off, data_count * I64{40}, desc_len)) {
@@ -2313,6 +2327,8 @@ pg_validate_descriptor: fn(desc: I64, desc_len: I64, raw_bytes: I64) -> Bool {
     i = I64{0}
     loop i < data_count {
         rec: wrapping(wrapping(desc + data_off) + i * I64{40})
+        memory: pg_word(wrapping(rec + I64{8}))
+        if (pg_word(rec) == I64{1} && (memory < I64{0} || memory >= mem_count)) { return false }
         if !pg_in_range(pg_word(wrapping(rec + I64{24})), pg_word(wrapping(rec + I64{32})), desc_len) { return false }
         i += I64{1}
     }
@@ -2324,6 +2340,8 @@ pg_validate_descriptor: fn(desc: I64, desc_len: I64, raw_bytes: I64) -> Bool {
     i = I64{0}
     loop i < elem_count {
         rec: wrapping(wrapping(desc + elem_off) + i * I64{40})
+        table: pg_word(wrapping(rec + I64{8}))
+        if (pg_word(rec) == I64{0} && (table < I64{0} || table >= tab_count)) { return false }
         cnt: pg_word(wrapping(rec + I64{32}))
         if (cnt < I64{0} || cnt > I64{1048576} || !pg_in_range(pg_word(wrapping(rec + I64{24})), cnt * I64{8}, desc_len)) {
             return false
@@ -2344,6 +2362,52 @@ pg_validate_descriptor: fn(desc: I64, desc_len: I64, raw_bytes: I64) -> Bool {
         i += I64{1}
     }
     true
+}
+
+#Test("a plugin segment must name a memory or table the plugin has, of a size that isn't negative") {
+    // The header, then one row at 208 (a memory or a table) and one segment at 224.
+    size: I64{264}
+    desc: jet_rt_alloc(size, I64{8})
+    ^at: I64{0}
+    loop at < size {
+        pg_store(wrapping(desc + at), I64{0})
+        at += I64{8}
+    }
+    pg_store(desc, I64{2})
+    pg_store(wrapping(desc + I64{200}), pg_producer_id())
+    empty: rt_static_text("")
+    assert(pg_validate_descriptor(desc, size, empty))
+    // Words 11-12 and 17-18 hold the memory and its data segment (active is
+    // mode 1), 13-14 and 19-20 the table and its elem segment (active is 0).
+    row: wrapping(desc + I64{208})
+    segment: wrapping(desc + I64{224})
+    ^kind: I64{0}
+    loop kind < I64{2} {
+        first: I64{11} + kind * I64{2}
+        second: I64{17} + kind * I64{2}
+        active: I64{1} - kind
+        pg_store(wrapping(desc + first * I64{8}), I64{1})
+        pg_store(wrapping(desc + (first + I64{1}) * I64{8}), I64{208})
+        pg_store(wrapping(desc + second * I64{8}), I64{1})
+        pg_store(wrapping(desc + (second + I64{1}) * I64{8}), I64{224})
+        pg_store(segment, active)
+        pg_store(wrapping(segment + I64{8}), I64{0})
+        assert(pg_validate_descriptor(desc, size, empty))
+        pg_store(wrapping(segment + I64{8}), I64{1})
+        assert(!pg_validate_descriptor(desc, size, empty))
+        pg_store(wrapping(segment + I64{8}), I64{-165})
+        assert(!pg_validate_descriptor(desc, size, empty))
+        // A passive segment names none until the guest copies it.
+        pg_store(segment, I64{1} - active)
+        assert(pg_validate_descriptor(desc, size, empty))
+        pg_store(row, I64{-1})
+        assert(!pg_validate_descriptor(desc, size, empty))
+        pg_store(row, I64{0})
+        pg_store(wrapping(desc + first * I64{8}), I64{0})
+        pg_store(wrapping(desc + second * I64{8}), I64{0})
+        kind += I64{1}
+    }
+    jet_rt_free(desc, size, I64{8})
 }
 
 // Validates the untrusted translator's bundle in host memory, verifies
@@ -4095,20 +4159,50 @@ pg_field_word: fn(code: I64, raw: I64) -> I64 {
     raw
 }
 
+// Whether a host's packed result of `words` words, whose field kinds `kinds`
+// spells as a contract's tuple, holds the fields of export `record`.
+pg_fields_fit: fn(record: I64, desc: I64, words: I64, kinds: I64) -> Bool {
+    count: pg_word(wrapping(record + I64{80}))
+    codes: wrapping(desc + pg_word(wrapping(record + I64{88})))
+    ^need: I64{0}
+    ^at: I64{0}
+    loop at < count {
+        need += if (pg_word(wrapping(codes + at * I64{8})) == PG_VALUE_STRING) { RT_TEXT_VALUE_BYTES /% I64{8} } else { I64{1} }
+        at += I64{1}
+    }
+    need <= words && pg_contract_code_matches(rt_text_data(kinds), I64{0}, rt_text_len(kinds), PG_VALUE_TUPLE, record, desc)
+}
+
+#Test("a packed plugin result takes only fields of the host's kinds that fit its words") {
+    record: jet_rt_alloc(I64{112}, I64{8})
+    pg_store(wrapping(record + I64{80}), I64{2})
+    pg_store(wrapping(record + I64{88}), I64{96})
+    pg_store(wrapping(record + I64{96}), PG_VALUE_STRING)
+    pg_store(wrapping(record + I64{104}), I64{7})
+    assert(pg_fields_fit(record, record, I64{4}, rt_static_text("T(12,I)")))
+    assert(!pg_fields_fit(record, record, I64{3}, rt_static_text("T(12,I)")))
+    assert(!pg_fields_fit(record, record, I64{4}, rt_static_text("T(I,I)")))
+    assert(!pg_fields_fit(record, record, I64{4}, rt_static_text("T(12,F)")))
+    assert(!pg_fields_fit(record, record, I64{4}, rt_static_text("T(12)")))
+    assert(!pg_fields_fit(record, record, I64{4}, rt_static_text("T(12,I,I)")))
+    jet_rt_free(record, I64{112}, I64{8})
+}
+
 // A packed result: each field at `out` as the host's route carrier lays it (an
 // integer as its owned exact Int word, a bool 0 or 1, a float's binary64
 // bits, a string as its owned 3-word text value) and 1, or the PluginError at
-// `out` and 0. `count` is the host's field count.
-#Export(c) jet_plugin_call_words: fn(plugin: I64, name: I64, out: I64, count: I64) -> I64 {
+// `out` and 0. Fields that aren't the host's `kinds` or don't fit its `words`
+// (pg_fields_fit) are refused before any is written.
+#Export(c) jet_plugin_call_words: fn(plugin: I64, name: I64, out: I64, words: I64, kinds: I64) -> I64 {
     slot: pg_call_slot(plugin)
     ^status: pg_invoke(plugin, name, I64{4}, slot)
     if (status != I64{0}) {
         desc: pg_word(wrapping(plugin + PG_PLUGIN_DESC))
         record: pg_find_export(desc, name)
         buffer: pg_word(slot)
-        fields: pg_word(wrapping(record + I64{80}))
-        if (fields != count) {
-            pg_drop_fields(record, desc, buffer, fields)
+        count: pg_word(wrapping(record + I64{80}))
+        if !pg_fields_fit(record, desc, words, kinds) {
+            pg_drop_fields(record, desc, buffer, count)
             pg_store(slot, pg_call_failure(name, PLUGIN_ERROR_DEFECT, rt_static_text("the export's fields differ from the host's")))
             status = I64{0}
         } else {

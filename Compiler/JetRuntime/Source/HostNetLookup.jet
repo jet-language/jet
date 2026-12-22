@@ -207,7 +207,7 @@ lk_strtoul: fn(look: I64, text: I64, any_base: Bool) -> LkScan {
         if (digit >= base) { break }
         if !over {
             if (value < I64{0} || value > limit || (value == limit && digit > last)) { over = true } else {
-                value = wrapping(value * base + digit)
+                value = wrapping(wrapping(value * base) + digit)
             }
         }
         at = wrapping(at + I64{1})
@@ -217,6 +217,23 @@ lk_strtoul: fn(look: I64, text: I64, any_base: Bool) -> LkScan {
         return LkScan{value: I64{-1}, end: at}
     }
     LkScan{value: if negative { wrapping(I64{0} - value) } else { value }, end: at}
+}
+
+#Test("a number past the signed or unsigned 64-bit range scans to its bits or all ones, never a stop") {
+    look: jet_rt_alloc(I64{8}, I64{8})
+    lk_errno(look, I64{0})
+    text: rt_text_data(rt_static_text("18446744073709551615 0xffffffffffffffff 01777777777777777777777 99999999999999999999 "))
+    top: lk_strtoul(look, text, false)
+    assert(top.value == I64{-1} && top.end == wrapping(text + I64{20}))
+    hex: lk_strtoul(look, top.end, true)
+    assert(hex.value == I64{-1} && hex.end == wrapping(text + I64{39}))
+    octal: lk_strtoul(look, hex.end, true)
+    assert(octal.value == I64{-1} && octal.end == wrapping(text + I64{63}))
+    assert(net_word(look, LK_ERRNO) == I64{0})
+    over: lk_strtoul(look, octal.end, false)
+    assert(over.value == I64{-1} && over.end == wrapping(text + I64{84}))
+    assert(net_word(look, LK_ERRNO) == I64{34})
+    jet_rt_free(look, I64{8}, I64{8})
 }
 
 // musl __inet_aton: one to four numbers of any base, the last filling the

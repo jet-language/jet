@@ -1,0 +1,25 @@
+use mail: core.net.mail
+
+body: fn(encoding: String, text: String) -> String {
+    message: mail.parse("Content-Transfer-Encoding: {encoding}\r\n\r\n{text}".bytes().copy()) !! return "refused {err.kind:Debug}"
+    shown: (message.text() !! "not text").replace("\r\n", " / ")
+    if message.defects.len() > 0 { "{message.part.content_type} [{shown}] defect {message.defects[0].kind:Debug}" } else { "[{shown}]" }
+}
+
+run: fn() {
+    print(body("base64", "aGVs\r\nbG8=\r\n"))
+    print(body("BASE64 (comment)", "aGVsbG8="))
+    loop bad in [String]{"aGVs*G8=", "aGVsbG8", "aGVsbG8=aGk=", "a", "aGVsbG9="} { print("base64 {bad} {body("base64", bad)}") }
+    print(body("quoted-printable", "one=\r\ntwo  \r\n=E9="))
+    loop bad in [String]{"100% =zz", "=4", "a=b"} { print("quoted-printable {bad} {body("quoted-printable", bad)}") }
+    print(body("8bit", "as is"))
+    print(body("x-uuencode", "begin"))
+
+    wrapped: "Content-Type: multipart/mixed; boundary=b\r\nContent-Transfer-Encoding: base64\r\n\r\nLS1i\r\n"
+    message: mail.parse(wrapped.bytes().copy()) !! panic("{err:Debug}")
+    print("parts {message.parts.len()} body {String.from_bytes(message.body) !! ""} defect {message.defects[0].kind:Debug}")
+
+    form: "Content-Type: multipart/form-data; boundary=b\r\n\r\n--b\r\nContent-Disposition: form-data; name=a\r\nContent-Transfer-Encoding: base64\r\n\r\naGk=\r\n--b--"
+    fields: mail.parse(form.bytes().copy()) !! panic("{err:Debug}")
+    print("form field {fields.parts[0].text() !! ""}")
+}

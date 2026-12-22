@@ -39,7 +39,6 @@
 // full instead. The seal is read when demand first needs it
 // (sema_core_stand_in_bind): a compile that names no deferred Core body never
 // reads it.
-use body_mod: jet_foundation.body
 use {
     checked_mod: jet_foundation.checked_mod
     foundation: jet_foundation.common
@@ -578,23 +577,24 @@ priv sema_core_demand_dispatch: fn(type_delta: ^[foundation.InternerDelta], pass
     }
     ^checked: 0
     loop (slot, index) in affected {
-        taken: replace(^placed[slot], None)
-        if taken.move() == .Val(work) {
-            shared3.demand_capture_replay(pass.program.registration_graph, work.demand.codecs, work.demand.derived)
-            checked += work.checked
-            cache.read += work.cache.read
-            loop (at, loaded) in work.cache.loaded {
-                if loaded {
-                    row: pass.program.registration_graph.core_demand.active[index].rows[at]
-                    record: pass.program.registration_graph.core_demand.sites[row].record
-                    shared3.core_body_mark_loaded(^cache.loaded, record)
-                }
-            }
-            if trace_sink == .Val(sink) { sink.progress("counters.sema.core_demand.summary_functions_checked", work.summary, -1) }
-            modules[index] = work.result.move()
-        } else {
+        // `work` is a variable, not a matched payload, so its result moves
+        // into `modules`: a field moved out of a payload is copied whole.
+        work: replace(^placed[slot], None) ?? {
             checked += shared3.check_demand_module_in_pass(^type_delta, ^pass, hooks, ^cache, index, shared3.WaveKind.Core, functions, landed, true, "sema.core_demand", trace_sink, ^modules[index])
+            skip
         }
+        shared3.demand_capture_replay(pass.program.registration_graph, work.demand.codecs, work.demand.derived)
+        checked += work.checked
+        cache.read += work.cache.read
+        loop (at, loaded) in work.cache.loaded {
+            if loaded {
+                row: pass.program.registration_graph.core_demand.active[index].rows[at]
+                record: pass.program.registration_graph.core_demand.sites[row].record
+                shared3.core_body_mark_loaded(^cache.loaded, record)
+            }
+        }
+        if trace_sink == .Val(sink) { sink.progress("counters.sema.core_demand.summary_functions_checked", work.summary, -1) }
+        modules[index] = work.result.move()
     }
     if trace_sink == .Val(sink) {
         sink.progress("counters.sema.core_demand.parallel_rows", if workers > 1 { count } else { 0 }, -1)
@@ -822,11 +822,11 @@ core_bound_walk: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphMod
 core_bound_values: fn(function: foundation.FnBody, graph: shared3.RegistrationGraph, valued: ^[U32:Bool], names: ^Names) {
     loop idx in 0..<function.tree.nodes.len() {
         ^named: foundation.DeclID?{None}
-        row_kind: body_mod.kind_at(function.tree, idx)
-        if row_kind == .FnValue(kind) {
+        slot: if function.tree.nodes[idx].kind == .Wide(wide) { wide } else { skip }
+        if function.tree.wide_nodes[slot] == .FnValue(kind) {
             if kind == .NamedFn(value, _) { named = value.copy() }
         }
-        if row_kind == .GlobalShared(initializer, _) {
+        if function.tree.wide_nodes[slot] == .GlobalShared(initializer, _) {
             named = Val(initializer)
         }
         if named == .Val(decl) {
@@ -1858,17 +1858,19 @@ body_names_in_graph: fn(function: foundation.FnBody, graph: shared3.Registration
 // and its source type so a `Transient` implementation is demanded too.
 body_reads: fn(function: foundation.FnBody, reads: ^Reads) {
     loop idx in 0..<function.tree.nodes.len() {
-        node: body_mod.node_at(function.tree, idx)
-        if checked_mod.failure_into_err_node(function.tree, node.kind) == .Val(read) {
+        // Of the rows that name a function only a constant's is narrow.
+        if function.tree.nodes[idx].kind == .ConstRef(symbol) { read_symbol2(symbol, ^reads) }
+        slot: if function.tree.nodes[idx].kind == .Wide(wide) { wide } else { skip }
+        if checked_mod.failure_into_err_node(function.tree, function.tree.wide_nodes[slot]) == .Val(read) {
             reads.names.push(Read{decl: None, symbol: None, conversion: [String]{read.key.copy()}, transient_source: Val(read.source)})
         }
-        expr_reads(node, ^reads)
+        expr_reads(function.tree.wide_nodes[slot], ^reads)
     }
 }
 
 // The names one checked expression holds directly.
-expr_reads: fn(node: body_mod.Node, reads: ^Reads) {
-    if node.kind == {
+expr_reads: fn(kind: foundation.NodeKind, reads: ^Reads) {
+    if kind == {
         .Call(callee, _, args) -> {
             read_decl(callee, ^reads)
             read_items(args, ^reads)
@@ -1884,8 +1886,8 @@ expr_reads: fn(node: body_mod.Node, reads: ^Reads) {
         .Index(_, _, _, _, checked_call, _) -> {
             if checked_call == .Val(symbol) { read_symbol2(symbol, ^reads) }
         }
-        .FnValue(kind) -> {
-            if kind == .NamedFn(function, _) {
+        .FnValue(value) -> {
+            if value == .NamedFn(function, _) {
                 if function == .Val(id) { read_whole_decl(id, true, ^reads) }
             }
         }

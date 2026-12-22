@@ -594,24 +594,26 @@ priv async_dispatch: fn<T, E>(listeners: ListenerSet<AsyncHandler<T, E>>, failur
         if !item.once && !item.sub.is_active() { skip }
         rt.async_frame_begin(frame, index, item.sub.owner_id, item.sub.observe_id, item.sub.priority)
         call_fn: item.handler.callback.copy()
-        failed: #Raw("the running entry lends a live aligned T until this dispatch returns") {
-            if mem.__slot_call_result<T, E>(payload, call_fn) == {
-                .Ok(_) -> false
-                .Err(err) -> {
-                    if failures == {
-                        .StopFirst | .Collect -> {
-                            ^slot: mem.frame_slot_over<E>(mem.__frame_slot<E>())
-                            slot.put(^^err)
-                            rt.async_frame_failed(frame, slot.at(), slot.fill_word(), false)
-                        }
-                        .Log -> rt.async_frame_failed(frame, 0, 0, true)
-                        .Ignore -> rt.async_frame_failed(frame, 0, 0, false)
-                    }
-                    true
+        ^failed: false
+        ^slot: #Raw("the running entry lends a live aligned T until this dispatch returns") {
+            ^err_slot: mem.frame_slot_over<E>(mem.__frame_slot<E>())
+            if mem.__slot_call_result<T, E>(payload, call_fn) == .Err(err) {
+                failed = true
+                if failures == .StopFirst || failures == .Collect {
+                    err_slot.put(^^err)
                 }
             }
+            err_slot
         }
-        if !failed { rt.async_frame_delivered(frame) }
+        if failed {
+            if failures == {
+                .StopFirst | .Collect -> rt.async_frame_failed(frame, slot.at(), slot.fill_word(), false)
+                .Log -> rt.async_frame_failed(frame, 0, 0, true)
+                .Ignore -> rt.async_frame_failed(frame, 0, 0, false)
+            }
+        } else {
+            rt.async_frame_delivered(frame)
+        }
         if failed && failures == .StopFirst { break }
     }
 }

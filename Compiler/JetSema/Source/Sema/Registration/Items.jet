@@ -4737,6 +4737,39 @@ priv sema_registration_inline_workers: fn(type_table: foundation.Interner, base_
     }
 }
 
+// One prepared input and the final ids of the names its part minted late;
+// an empty `remap` leaves the program as it is.
+priv SemaRegistrationInlineRename: struct {
+    input: shared3.RegistrationModuleInput,
+    remap: [names_mod.Name],
+}
+
+priv sema_registration_rename_part: fn(base: Int, jobs: ^^[SemaRegistrationInlineRename]) -> [shared3.RegistrationModuleInput] {
+    ^owned: jobs.move()
+    ^done: [shared3.RegistrationModuleInput]{}
+    loop owned.len() > 0 {
+        ^job: owned.pop() ?? break
+        job.input.program = remap_mod.ast_program_remap_names(job.input.program.move(), base, job.remap)
+        done.push(job.input.move())
+    }
+    done.move()
+}
+
+// Renames each part on its own thread. The inputs come back in reverse
+// order, as from sema_registration_inline_workers.
+priv sema_registration_rename_workers: fn(base: Int, parts: ^[[SemaRegistrationInlineRename]], done: ^[shared3.RegistrationModuleInput]) Err! {
+    jobs: parts.pop() ?? return
+    if parts.len() == 0 {
+        done.extend(sema_registration_rename_part(base, ^^jobs))
+        return
+    }
+    sema_registration_rename_group: #Task(.Group) {
+        head: #Task sema_registration_rename_part(base, ^^jobs)
+        sema_registration_rename_workers(base, ^parts, ^done)!
+        done.extend(threads_mod.compiler_threads_joined(head))
+    }
+}
+
 priv sema_registration_inline_sources: fn(type_table: foundation.Interner, ast_names: ^names_mod.NameTable, inputs: ^[shared3.RegistrationModuleInput], table: names_mod.ModuleTable, templates: [[shared3.GenericModuleImport]], facts: shared3.BuildFacts, package_rows: [Int], entries: [shared3.CoreJCIEntry?], threads: threads_mod.CompilerThreads) -> [SemaRegistrationSourceAt] Err! {
     ^rows: [Int]{}
     ^weights: [Int]{}
@@ -4779,15 +4812,23 @@ priv sema_registration_inline_sources: fn(type_table: foundation.Interner, ast_n
         base: names_mod.name_count(ast_names)
         ^done: [SemaRegistrationInlineDone]{}
         sema_registration_inline_workers(type_table, ast_names, table, templates, facts, package_rows, ^parts, ^done)!
-        loop index in rows {
-            ^row: threads_mod.compiler_threads_taken(^done)
-            remap: remap_mod.ast_late_names_intern(^ast_names, row.late_names)
-            if !shared3.sema_registration_name_remap_is_identity(base, remap) {
-                row.input.program = remap_mod.ast_program_remap_names(row.input.program.move(), base, remap)
+        // Interning runs in source order on this thread; rewriting a program to
+        // its final ids reads no table, so the parts do it side by side.
+        ^renames: [[SemaRegistrationInlineRename]]{}
+        loop part in 0..<workers {
+            ^jobs: [SemaRegistrationInlineRename]{}
+            loop at in bounds[part]..<bounds[part + 1] {
+                row: threads_mod.compiler_threads_taken(^done)
+                remap: remap_mod.ast_late_names_intern(^ast_names, row.late_names)
+                late: if shared3.sema_registration_name_remap_is_identity(base, remap) { [names_mod.Name]{} } else { remap }
+                jobs.push(SemaRegistrationInlineRename{input: row.input.move(), remap: late})
+                sources.push(SemaRegistrationSourceAt{index: rows[at], source: row.source.move()})
             }
-            selected.push(row.input.move())
-            sources.push(SemaRegistrationSourceAt{index: index, source: row.source.move()})
+            renames.push(^^jobs)
         }
+        renames.reverse()
+        sema_registration_rename_workers(base, ^renames, ^selected)!
+        selected.reverse()
         sema_registration_put_inputs(^inputs, rows, ^^selected)
     }
     sources.reverse()
@@ -7080,11 +7121,10 @@ DeriveMethodRow: struct {
     method: Int,
 }
 
-// The derived method keys a check reached (sema_derive_demand_add); queued
-// through `tx`/`rx` and flushed into `keys` at wave or snapshot time.
+// The derived method keys a check reached (sema_derive_demand_add); appended
+// to `log` and flushed into `keys` at wave or snapshot time.
 DeriveDemand: struct {
-    tx: Sender<String>,
-    rx: Receiver<String>,
+    log: Shared<DemandLog>,
     keys: names_mod.NameTable,
 }
 
@@ -8844,12 +8884,17 @@ registration_lookup_qualified_at: fn(type_delta: ^[foundation.InternerDelta], gr
     module_identity: graph.modules[module_index_value].module_identity
     // An alias no file spells names no import. Comparing ids, not options,
     // builds nothing per import.
-    alias_id: names_mod.name_find(graph.interner.names, alias) ?? names_mod.name_empty()
+    alias_hash: names_mod.name_text_hash(alias)
+    alias_id: names_mod.name_find_hashed(graph.interner.names, alias, alias_hash) ?? names_mod.name_empty()
+    // Every binding's local name is indexed, so a name the index doesn't hold
+    // is no binding's, and the walk compares one id per import.
+    alias_bound: registration_import_binding_at(graph.modules[module_index_value], alias, alias_hash) != None
+    if alias_id == names_mod.name_empty() && !alias_bound { return None }
     loop import in graph.modules[module_index_value].imports {
         // `use core.mem` selects the Core submodule `mem` from `core`: the
         // alias names the loaded unit its binding holds, not the import's
         // `core` target.
-        if import.declaration.kind == .Unqualified(_, _, _, _, _) {
+        if alias_bound && import.declaration.kind == .Unqualified(_, _, _, _, _) {
             loop binding in import.bindings {
                 if binding.symbol.kind != types.SymbolKind.Import || binding.local != alias { skip }
                 core_index: binding.target_module_index ?? skip

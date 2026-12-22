@@ -1,0 +1,398 @@
+// Legal neighbours for Commit 3: tasks running `display` or `Close` on
+// disjoint module variables or on clean types stay accepted.
+^items: [String]{}
+^other: 0
+
+LoopStepMode: enum {
+    Stop,
+    Again,
+}
+
+OtherDisplay: struct {
+    n: Int,
+    impl Display {
+        display: fn(self) -> String {
+            other += 1
+            "other"
+        }
+    }
+}
+
+OtherClose: struct {
+    n: Int,
+    impl Close {
+        close: fn(^^self) { other += 1 }
+    }
+}
+
+CleanDisplay: struct {
+    n: Int,
+    impl Display {
+        display: fn(self) -> String { "clean" }
+    }
+}
+
+ItemsDisplay: struct {
+    n: Int,
+    impl Display {
+        display: fn(self) -> String {
+            items.push("once")
+            "items"
+        }
+    }
+}
+
+CleanClose: struct {
+    n: Int,
+    impl Close {
+        close: fn(^^self) {}
+    }
+}
+
+OtherIter: struct {
+    n: Int,
+    impl Iterator {
+        Item: Int,
+        next: fn(^self) -> Int? {
+            other += 1
+            if self.n > 1 { return None }
+            self.n += 1
+            Val(self.n)
+        }
+    }
+}
+
+CleanOnceIter: struct {
+    left: Int,
+    impl Iterator {
+        Item: Int,
+        Error: Never,
+        next: fn(^self) -> Int? {
+            if self.left <= 0 { return None }
+            self.left -= 1
+            Val(self.left)
+        }
+    }
+}
+
+WriteIterCleanNext: struct {
+    n: Int,
+    impl Iterable {
+        Iter: CleanOnceIter,
+        iter: fn(^^self) -> CleanOnceIter {
+            items.push("iter")
+            CleanOnceIter{left: self.n}
+        }
+    }
+}
+
+touch_other: fn(v: OtherClose) -> Int { v.n }
+touch_clean: fn(v: CleanClose) -> Int { v.n }
+
+// Named factory returning a dormant lambda whose body uses `ItemsDisplay`:
+// calling it in a task group beside a reader does not invoke the lambda.
+make_dormant_task_display: fn() -> fn() -> Int {
+    fn() -> Int { "{ItemsDisplay{n: 1}}".len() }
+}
+
+run: fn() {
+    items.push("init")
+    // Disjoint module variables: one task writes `other` via display, sibling reads `items`.
+    disjoint_display: #Task(.Group) {
+        w: #Task { "{OtherDisplay{n: 1}}".len() }
+        r: #Task { items.len() }
+        _: w.join() !! 0
+        print(r.join() !! 0)
+    }
+    // Disjoint module variables: one task writes `other` via Close, sibling reads `items`.
+    disjoint_close: #Task(.Group) {
+        w: #Task { touch_other(OtherClose{n: 1}) }
+        r: #Task { items.len() }
+        _: w.join() !! 0
+        print(r.join() !! 0)
+    }
+    // Clean Display and Close touching no module variable may run in both tasks.
+    clean_both: #Task(.Group) {
+        a: #Task { "{CleanDisplay{n: 1}}".len() + touch_clean(CleanClose{n: 1}) }
+        b: #Task { "{CleanDisplay{n: 2}}".len() + touch_clean(CleanClose{n: 2}) }
+        _: a.join() !! 0
+        print(b.join() !! 0)
+    }
+    // Opener-side iterator writing a disjoint variable stays accepted beside a child reading `items`.
+    disjoint_opener_iter: #Task(.Group) {
+        r: #Task { items.len() }
+        ^it: OtherIter{n: 0}
+        loop y in it { print(y) }
+        print(r.join() !! 0)
+    }
+    // One-time `iter()` runs once before the loop body; a clean `next()` with a
+    // reader spawned inside the loop must stay accepted.
+    once_iter_clean_next: #Task(.Group) {
+        loop y in WriteIterCleanNext{n: 1} {
+            r: #Task { items.len() }
+            print("{y} {r.join() !! 0}")
+        }
+    }
+    // A conditional loop whose condition only calls a clean `display` stays accepted
+    // beside a reader spawned inside the loop body.
+    while_cond_clean: #Task(.Group) {
+        ^n: 0
+        loop n < 2 && "{CleanDisplay{n: n}}".len() > 0 {
+            r: #Task { items.len() }
+            print(r.join() !! 0)
+            n += 1
+        }
+    }
+    // A counted loop whose step only calls a clean `display` stays accepted
+    // beside a reader spawned inside the loop body.
+    counted_step_clean: #Task(.Group) {
+        got: [loop ^i: 0, i < 2, i += "{CleanDisplay{n: i}}".len() + 0 {
+            r: #Task { items.len() }
+            r.join() !! 0
+        }]
+        print(got.len())
+    }
+    // A loop with a clean `display` before spawning a reader stays accepted.
+    loop_pre_spawn_clean: #Task(.Group) {
+        ^n: 0
+        loop n < 2 {
+            print("{CleanDisplay{n: n}}")
+            r: #Task { items.len() }
+            print(r.join() !! 0)
+            n += 1
+        }
+    }
+    // A loop that runs a pre-spawn `items` writer, spawns a reader, and exits
+    // via an unconditional `break` has no second iteration and stays accepted.
+    loop_break_once_allowed: #Task(.Group) {
+        loop {
+            print("{ItemsDisplay{n: 0}}")
+            r: #Task { items.len() }
+            print(r.join() !! 0)
+            break
+        }
+    }
+    // Assignment target index with a clean `display` stays accepted beside a child reading `items`.
+    assign_target_clean: #Task(.Group) {
+        ^m: [String:Int]{}
+        r: #Task { items.len() }
+        m["{CleanDisplay{n: 0}}"] = 1
+        print("{m.len()} {r.join() !! 0}")
+    }
+    // Exhaustive match where every arm breaks never repeats, so pre-spawn write stays accepted.
+    match_all_break_allowed: #Task(.Group) {
+        mode: LoopStepMode.Stop
+        loop {
+            print("{ItemsDisplay{n: 0}}")
+            r: #Task { items.len() }
+            print(r.join() !! 0)
+            if mode == {
+                .Stop -> break
+                .Again -> break
+            }
+        }
+    }
+    // Labelled `break(outer)` out of an inner loop exits without repeating `outer`.
+    labeled_break_outer_allowed: #Task(.Group) {
+        outer: loop {
+            print("{ItemsDisplay{n: 0}}")
+            loop {
+                r: #Task { items.len() }
+                print(r.join() !! 0)
+                break(outer)
+            }
+        }
+    }
+    // A reader spawned only on a `break`ing branch is not live on subsequent iterations.
+    branch_spawn_break_allowed: #Task(.Group) {
+        ^n: 0
+        loop n < 2 {
+            print("{ItemsDisplay{n: n}}")
+            if n == 1 {
+                r: #Task { items.len() }
+                print(r.join() !! 0)
+                break
+            }
+            n += 1
+        }
+    }
+    // Nested `ForIn` with writing `iter()` where both loops unconditionally break never re-runs `iter()`.
+    nested_for_in_both_break_allowed: #Task(.Group) {
+        loop a in WriteIterCleanNext{n: 1} {
+            loop b in WriteIterCleanNext{n: 1} {
+                r: #Task { items.len() }
+                print("{a} {b} {r.join() !! 0}")
+                break
+            }
+            break
+        }
+    }
+    // A child writing through `display()` inside a non-repeating loop cannot race
+    // a sibling iteration, so it stays accepted.
+    non_repeating_loop_writer_allowed: #Task(.Group) {
+        loop {
+            w: #Task { "{ItemsDisplay{n: 0}}".len() }
+            print(w.join() !! 0)
+            break
+        }
+    }
+    // Singleton constant range loops (`0..<1`, `0..0`) execute at most once and
+    // cannot race a sibling iteration.
+    singleton_exclusive_range_allowed: #Task(.Group) {
+        loop i in 0..<1 {
+            w: #Task { "{ItemsDisplay{n: i}}".len() }
+            print(w.join() !! 0)
+        }
+    }
+    singleton_inclusive_range_allowed: #Task(.Group) {
+        loop i in 0..0 {
+            w: #Task { "{ItemsDisplay{n: i}}".len() }
+            print(w.join() !! 0)
+        }
+    }
+    // An empty constant range (`0..<0`) never runs its body, so a spawn inside it
+    // is never live for a subsequent reader or writer.
+    empty_range_writer_then_reader_allowed: #Task(.Group) {
+        loop i in 0..<0 {
+            w: #Task { "{ItemsDisplay{n: i}}".len() }
+            print(w.join() !! 0)
+        }
+        r: #Task { items.len() }
+        print(r.join() !! 0)
+    }
+    // A provably non-empty constant range (`0..<2`) that unconditionally leaves
+    // via `break(outer)` never falls through to an unreachable write after it.
+    nonempty_range_break_outer_allowed: #Task(.Group) {
+        outer: loop {
+            r: #Task { items.len() }
+            print(r.join() !! 0)
+            loop _ in 0..<2 {
+                break(outer)
+            }
+            print("{ItemsDisplay{n: 0}}")
+        }
+    }
+    // Immutable source-backed singleton range (`rng: 0..<1`) runs at most once.
+    source_range_singleton_allowed: #Task(.Group) {
+        rng: 0..<1
+        loop i in rng {
+            w: #Task { "{ItemsDisplay{n: i}}".len() }
+            print(w.join() !! 0)
+        }
+    }
+    // Immutable source-backed non-empty range (`rng: 0..<2`) with `break(outer)`
+    // never falls through to an unreachable write after it.
+    source_range_nonempty_break_outer_allowed: #Task(.Group) {
+        rng: 0..<2
+        outer: loop {
+            r: #Task { items.len() }
+            print(r.join() !! 0)
+            loop _ in rng {
+                break(outer)
+            }
+            print("{ItemsDisplay{n: 0}}")
+        }
+    }
+    // Immutable source-backed empty range (`rng: 0..<0`) skips its unreachable body.
+    source_range_empty_allowed: #Task(.Group) {
+        rng: 0..<0
+        loop i in rng {
+            w: #Task { "{ItemsDisplay{n: i}}".len() }
+            print(w.join() !! 0)
+        }
+        r: #Task { items.len() }
+        print(r.join() !! 0)
+    }
+    // Immutable source-backed singleton range declared outside the task group.
+    rng: 0..<1
+    outer_source_range_singleton_allowed: #Task(.Group) {
+        loop i in rng {
+            w: #Task { "{ItemsDisplay{n: i}}".len() }
+            print(w.join() !! 0)
+        }
+    }
+    // Nested `#Task(.Group)` writing `items` BEFORE the outer reader spawns
+    // joins its own children before exiting, so it cannot race the later reader.
+    nested_group_before_outer_spawn_allowed: #Task(.Group) {
+        inner: #Task(.Group) {
+            print("{ItemsDisplay{n: 0}}")
+            w: #Task { "{ItemsDisplay{n: 1}}".len() }
+            print(w.join() !! 0)
+        }
+        r: #Task { items.len() }
+        print(r.join() !! 0)
+    }
+    // Nested `#Task(.Group)` writing `items` beside an outer child touching
+    // disjoint `other` stays accepted.
+    nested_group_disjoint_outer_allowed: #Task(.Group) {
+        r_other: #Task { other }
+        inner: #Task(.Group) {
+            print("{ItemsDisplay{n: 0}}")
+            w: #Task { "{ItemsDisplay{n: 1}}".len() }
+            print(w.join() !! 0)
+        }
+        print(r_other.join() !! 0)
+    }
+    // A nested `#Task(.Group)` inside an outer loop joins all its children
+    // before each iteration ends, so its writer does not overlap across iterations.
+    loop_with_nested_group_writer_allowed: #Task(.Group) {
+        loop i in 0..<2 {
+            inner: #Task(.Group) {
+                w: #Task { "{ItemsDisplay{n: i}}".len() }
+                print(w.join() !! 0)
+            }
+        }
+    }
+    // Calling a named helper that returns a dormant lambda beside a live reader
+    // must stay accepted when the lambda is only invoked after the group ends.
+    ^saved_factory: [fn() -> Int]{}
+    dormant_factory_in_group_allowed: #Task(.Group) {
+        r: #Task { items.len() }
+        saved_factory.push(make_dormant_task_display())
+        print(r.join() !! 0)
+    }
+    loop cb in saved_factory { print(cb()) }
+    // Defining a dormant lambda directly inside a `#Task(.Group)` body beside a
+    // live reader must stay accepted when it is only invoked after the group ends.
+    ^saved_group: [fn() -> Int]{}
+    dormant_local_in_group_allowed: #Task(.Group) {
+        r: #Task { items.len() }
+        dormant_local: fn() -> Int { "{ItemsDisplay{n: 1}}".len() }
+        saved_group.push(dormant_local)
+        print(r.join() !! 0)
+    }
+    loop cb in saved_group { print(cb()) }
+    // Passing a dormant lambda through a local non-invoking stash lambda beside a
+    // live reader must stay accepted when it is only invoked after the group ends.
+    ^saved_stash: [fn() -> Int]{}
+    dormant_stash_in_group_allowed: #Task(.Group) {
+        r: #Task { items.len() }
+        stash: fn(cb: fn() -> Int) -> fn() -> Int { cb }
+        saved_cb: stash(fn() -> Int { "{ItemsDisplay{n: 1}}".len() })
+        saved_stash.push(saved_cb)
+        print(r.join() !! 0)
+    }
+    loop cb in saved_stash { print(cb()) }
+    // Passing a dormant lambda through a 9-alias non-invoking stash beside a
+    // live reader must stay accepted when it is only invoked after the group ends.
+    ^saved_deep_stash: [fn() -> Int]{}
+    dormant_deep_stash_in_group_allowed: #Task(.Group) {
+        r: #Task { items.len() }
+        deep_stash: fn(cb: ^^fn() -> Int) -> fn() -> Int {
+            a1: cb
+            a2: a1
+            a3: a2
+            a4: a3
+            a5: a4
+            a6: a5
+            a7: a6
+            a8: a7
+            a9: a8
+            a9
+        }
+        saved_deep_stash.push(deep_stash(fn() -> Int { "{ItemsDisplay{n: 1}}".len() }))
+        print(r.join() !! 0)
+    }
+    loop cb in saved_deep_stash { print(cb()) }
+    print("{other} {items.len()}")
+}

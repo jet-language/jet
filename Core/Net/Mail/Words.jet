@@ -1,0 +1,337 @@
+// Compiler-private part of core.net.mail: text in header fields.
+//
+// Written for Jet from the specifications:
+// - RFC 2047: encoded words (`=?charset?B?..?=`), blanks between two of them
+//   dropped (section 6.2). A word that is malformed, names a charset Core
+//   doesn't decode or decodes to a control character stays as written, so
+//   decoding never makes a line break or a NUL that the sender didn't show.
+// - RFC 2231: parameter values split over `name*0`, `name*1` and their
+//   `charset'language'%XX` form.
+// - WHATWG Encoding: the labels that mean UTF-8 and windows-1252; `us-ascii`
+//   and `iso-8859-1` are labels of windows-1252. No other label is decoded,
+//   UTF-7 above all.
+use {
+    core.encoding.[hex_value]
+    core.net.mail.[MailError, MailReason]
+    base64: core.encoding.base64
+}
+
+Charset: enum {
+    UTF8,
+    Windows1252,
+}
+
+// The scalars of the bytes 0x80 to 0x9F in windows-1252.
+priv C_WINDOWS_1252: [Int]{
+    0x20AC, 0x81, 0x201A, 0x192, 0x201E, 0x2026, 0x2020, 0x2021, 0x2C6, 0x2030, 0x160, 0x2039, 0x152, 0x8D, 0x17D, 0x8F,
+    0x90, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x2DC, 0x2122, 0x161, 0x203A, 0x153, 0x9D, 0x17E, 0x178,
+}
+
+/// An error at `offset` that names no field; the reader adds the part.
+mail_error: fn(kind: MailReason, offset: Int?, reason: String) -> MailError {
+    MailError{kind: kind, byte_offset: offset.copy(), part: None, field: None, reason: reason.copy()}
+}
+
+/// The charset `label` names, None when Core doesn't decode it.
+charset_of: fn(label: String) -> Charset? {
+    if label.trim().to_ascii_lower() == {
+        "utf-8" | "utf8" | "unicode-1-1-utf-8" | "unicode11utf8" | "unicode20utf8" | "x-unicode20utf8" -> Val(.UTF8)
+        "us-ascii" | "ascii" | "ansi_x3.4-1968" | "iso-8859-1" | "iso8859-1" | "iso88591" | "iso_8859-1" | "iso_8859-1:1987" | "iso-ir-100" | "latin1" | "l1" | "csisolatin1" | "cp819" | "ibm819" | "windows-1252" | "cp1252" | "x-cp1252" -> Val(.Windows1252)
+        else -> None
+    }
+}
+
+/// The text `bytes` spell in `charset`; None when they are not UTF-8.
+charset_text: fn(bytes: [U8], charset: Charset) -> String? {
+    if charset == {
+        .UTF8 -> Val(String.from_bytes(bytes[0..<bytes.len()]) !! return None)
+        .Windows1252 -> Val(windows_1252(bytes))
+    }
+}
+
+priv windows_1252: fn(bytes: [U8]) -> String {
+    ^out: [U8]{}
+    loop byte in bytes {
+        n: Int{byte}
+        scalar: if n >= 128 && n < 160 { C_WINDOWS_1252[n - 128] } else { n }
+        if scalar < 128 { out.push(byte) } else if scalar < 2048 {
+            out.push(U8{192 + scalar /% 64})
+            out.push(U8{128 + scalar %% 64})
+        } else {
+            out.push(U8{224 + scalar /% 4096})
+            out.push(U8{128 + scalar /% 64 %% 64})
+            out.push(U8{128 + scalar %% 64})
+        }
+    }
+    String.from_bytes(out) !! panic("core.net.mail.windows_1252: Core-built text is not UTF-8: {err:Debug}")
+}
+
+blank: fn(byte: U8) -> Bool { byte == 32 || byte == 9 }
+
+control: fn(byte: U8) -> Bool { (byte < 32 && byte != 9) || byte == 127 }
+
+/// Unstructured field text with its encoded words decoded, `.Limit` past
+/// `limit` bytes.
+decode_words: fn(text: [U8], limit: Int?) -> [U8] MailError! {
+    ^out: [U8]{}
+    ^after_word: false
+    ^at: 0
+    loop at < text.len() {
+        gap: at
+        loop at < text.len() && blank(text[at]) { at += 1 }
+        start: at
+        loop at < text.len() && !blank(text[at]) { at += 1 }
+        word: decode_word(text[start..<at])
+        if !(after_word && word != None) {
+            loop i in gap..<start { out.push(text[i]) }
+        }
+        after_word = word != None
+        if word == .Val(decoded) { out.extend(decoded.bytes()) } else {
+            loop i in start..<at { out.push(text[i]) }
+        }
+        if limit == .Val(most) {
+            if out.len() > most { return Err(mail_error(.Limit, None, "the decoded text is longer than {most} bytes")) }
+        }
+    }
+    Ok(out)
+}
+
+/// The text of `word` when it is one whole encoded word that Core decodes.
+decode_word: fn(word: [U8]) -> String? {
+    size: word.len()
+    if size < 8 || word[0] != 61 || word[1] != 63 || word[size - 2] != 63 || word[size - 1] != 61 { return None }
+    ^marks: [Int]{}
+    loop i in 2..<(size - 2) {
+        if word[i] <= 32 || word[i] >= 127 { return None }
+        if word[i] == 63 { marks.push(i) }
+        if marks.len() > 2 { return None }
+    }
+    if marks.len() != 2 || marks[1] != marks[0] + 2 { return None }
+    // RFC 2231 section 5 lets a language follow the charset after a `*`.
+    ^label_end: 2
+    loop label_end < marks[0] && word[label_end] != 42 { label_end += 1 }
+    label: String.from_bytes(word[2..<label_end].copy()) !! return None
+    charset: charset_of(label) ?? return None
+    payload: word[marks[1] + 1..<size - 2].copy()
+    raw: if word[marks[0] + 1] == {
+        66 | 98 -> {
+            spelled: String.from_bytes(payload) !! return None
+            // Some senders leave the padding out.
+            base64.decode(spelled, allow_missing_padding: true) !! return None
+        }
+        81 | 113 -> decode_q(payload) ?? return None
+        else -> return None
+    }
+    text: charset_text(raw, charset) ?? return None
+    loop byte in text.bytes() {
+        if control(byte) { return None }
+    }
+    Val(text)
+}
+
+// The Q encoding (RFC 2047 section 4.2): `_` is a space, `=XX` a byte.
+priv decode_q: fn(text: [U8]) -> [U8]? {
+    ^out: [U8]{}
+    ^i: 0
+    loop i < text.len() {
+        if text[i] == 61 {
+            if i + 2 >= text.len() { return None }
+            high: hex_value(text[i + 1]) ?? return None
+            low: hex_value(text[i + 2]) ?? return None
+            out.push(U8{high * 16 + low})
+            i += 3
+            skip
+        }
+        out.push(if text[i] == 95 { U8{32} } else { text[i] })
+        i += 1
+    }
+    Val(out)
+}
+
+/// How a parameter's value was found.
+Parameter: enum {
+    Missing,
+    Text(String),
+    // Its charset label is not one Core decodes; the value is as written.
+    Raw(String),
+}
+
+/// The value of parameter `name` among `rows` (`[name, value]`, names
+/// lowercase and distinct). The extended form wins over the plain one, which
+/// senders add for readers that don't know it (RFC 2231 section 4).
+parameter: fn(rows: [[String]], name: String) -> Parameter {
+    ^places: [String:Int]{}
+    loop (index, row) in rows { places[row[0].copy()] = index }
+    if places.get("{name}*") == .Val(whole) { return extended([String]{rows[whole][1].copy()}, [Bool]{true}) }
+    ^pieces: [String]{}
+    ^encoded: [Bool]{}
+    loop {
+        if places.get("{name}*{pieces.len()}*") == .Val(piece) {
+            pieces.push(rows[piece][1].copy())
+            encoded.push(true)
+            skip
+        }
+        next: places.get("{name}*{pieces.len()}") ?? break
+        pieces.push(rows[next][1].copy())
+        encoded.push(false)
+    }
+    if pieces.len() > 0 { return extended(pieces, encoded) }
+    plain: places.get(name) ?? return Parameter.Missing
+    Parameter.Text(rows[plain][1].copy())
+}
+
+/// How many of the plain, extended and split forms of `name` there are.
+parameter_forms: fn(rows: [[String]], name: String) -> Int {
+    ^forms: 0
+    loop row in rows {
+        if row[0] == name || row[0] == ("{name}*") || row[0] == ("{name}*0") || row[0] == ("{name}*0*") { forms += 1 }
+    }
+    forms
+}
+
+// The pieces of one value joined, percent escapes read in the encoded ones;
+// the first encoded piece starts with `charset'language'`.
+priv extended: fn(pieces: [String], encoded: [Bool]) -> Parameter {
+    ^out: [U8]{}
+    ^label: "us-ascii"
+    loop (index, piece) in pieces {
+        raw: piece.bytes()
+        if !encoded[index] {
+            out.extend(raw)
+            skip
+        }
+        ^at: 0
+        if index == 0 {
+            ^quotes: 0
+            loop i in 0..<raw.len() {
+                if raw[i] == 39 {
+                    quotes += 1
+                    if quotes == 1 && i > 0 { label = String.from_bytes(raw[0..<i].copy()) !! "" }
+                    if quotes == 2 {
+                        at = i + 1
+                        break
+                    }
+                }
+            }
+            if quotes < 2 { return .Raw(pieces.join("")) }
+        }
+        loop at < raw.len() {
+            if raw[at] == 37 && at + 2 < raw.len() {
+                high: hex_value(raw[at + 1]) ?? -1
+                low: hex_value(raw[at + 2]) ?? -1
+                if high >= 0 && low >= 0 {
+                    out.push(U8{high * 16 + low})
+                    at += 3
+                    skip
+                }
+            }
+            out.push(raw[at])
+            at += 1
+        }
+    }
+    charset: charset_of(label) ?? return .Raw(pieces.join(""))
+    joined: charset_text(out, charset) ?? return .Raw(pieces.join(""))
+    .Text(joined)
+}
+
+/// The last component of an attachment's `name`, safe to create in a folder
+/// of the caller's choice: no separator, drive or stream mark, control or
+/// text-direction character, no leading dot, no Windows device name, at most
+/// 255 bytes. None when nothing is left.
+safe_name: fn(name: String) -> String? {
+    raw: name.bytes()
+    ^start: 0
+    loop i in 0..<raw.len() {
+        if raw[i] == 47 || raw[i] == 92 || raw[i] == 58 { start = i + 1 }
+    }
+    ^out: [U8]{}
+    ^i: start
+    loop i < raw.len() {
+        hidden: hidden_width(raw, i)
+        if hidden > 0 {
+            i += hidden
+            skip
+        }
+        // Windows refuses these, and a shell gives them a meaning.
+        odd: raw[i] == 34 || raw[i] == 42 || raw[i] == 60 || raw[i] == 62 || raw[i] == 63 || raw[i] == 124
+        if !((raw[i] == 46 || raw[i] == 32) && out.len() == 0) { out.push(if odd { U8{95} } else { raw[i] }) }
+        i += 1
+    }
+    loop out.len() > 0 && (out[out.len() - 1] == 46 || out[out.len() - 1] == 32) { _: out.pop() }
+    if out.len() == 0 || out.len() > 255 { return None }
+    text: String.from_bytes(out) !! return None
+    if device_name(text) { return Val("_{text}") }
+    Val(text)
+}
+
+// The width of a control or text-direction character at `at`, 0 for others.
+priv hidden_width: fn(raw: [U8], at: Int) -> Int {
+    if raw[at] < 32 || raw[at] == 127 { return 1 }
+    if at + 1 < raw.len() && raw[at] == 0xC2 && raw[at + 1] >= 0x80 && raw[at + 1] < 0xA0 { return 2 }
+    if at + 2 < raw.len() && raw[at] == 0xE2 {
+        if raw[at + 1] == 0x80 && ((raw[at + 2] >= 0x8B && raw[at + 2] <= 0x8F) || (raw[at + 2] >= 0xA8 && raw[at + 2] <= 0xAE)) { return 3 }
+        if raw[at + 1] == 0x81 && raw[at + 2] >= 0xA6 && raw[at + 2] <= 0xA9 { return 3 }
+    }
+    0
+}
+
+priv device_name: fn(name: String) -> Bool {
+    stem: name.split(".").to_list()[0].trim().to_ascii_lower()
+    if stem == "con" || stem == "prn" || stem == "aux" || stem == "nul" { return true }
+    raw: stem.bytes()
+    raw.len() == 4 && raw[3] >= 49 && raw[3] <= 57 && (stem.starts_with("com") || stem.starts_with("lpt"))
+}
+
+priv words: fn(text: String) -> String {
+    out: decode_words(text.bytes(), None) !! return "refused"
+    String.from_bytes(out) !! "not UTF-8"
+}
+
+priv shown: fn(value: Parameter) -> String {
+    if value == {
+        .Missing -> "missing"
+        .Text(text) -> "text {text}"
+        .Raw(text) -> "raw {text}"
+    }
+}
+
+#Test("encoded words decode in the charsets Core reads, and blanks between them go") {
+    assert_eq(words("=?utf-8?Q?caf=C3=A9_au_lait?= now"), "café au lait now")
+    assert_eq(words("=?UTF-8?b?4oKs?=  =?iso-8859-1?q?=A35?="), "€£5")
+    assert_eq(words("=?us-ascii*en?Q?=93hi=94?="), "“hi”")
+    assert_eq(words("=?utf-8?B?aGk?="), "hi")
+    assert_eq(words("a  b =c?"), "a  b =c?")
+}
+
+#Test("an encoded word that is unknown, malformed or hides a control character stays as written") {
+    loop text in [String]{"=?utf-7?Q?+AEA-?=", "=?koi8-r?B?4A==?=", "=?utf-8?X?a?=", "=?utf-8?Q?a=0D=0AX:_1?=", "=?utf-8?Q?a=00?=", "=?utf-8?Q?=4?=", "=?utf-8?Q?=FF?=", "=?utf-8?B?@?=", "=?utf-8?Q?a?b?=", "=?utf-8?Q?a", "=???="} {
+        assert_eq(words(text), text)
+    }
+    assert(decode_words("=?utf-8?Q?abcdef?=".bytes(), Val(5)) == .Err(_))
+}
+
+#Test("split and extended parameters join in order") {
+    rows: [[String]]{["x*1", "b;"], ["x*0", "a"], ["x*2*", "%20c"], ["y", "plain"], ["y*", "utf-8'en'%E2%82%AC%zz"], ["z*", "utf-7''%41"], ["w*0*", "iso-8859-1''%A3"], ["w*1", "%41"], ["v*", "no quotes"]}
+    assert_eq(shown(parameter(rows, "x")), "text ab; c")
+    assert_eq(shown(parameter(rows, "y")), "text €%zz")
+    assert_eq(shown(parameter(rows, "z")), "raw utf-7''%41")
+    assert_eq(shown(parameter(rows, "w")), "text £%41")
+    assert_eq(shown(parameter(rows, "v")), "raw no quotes")
+    assert_eq(shown(parameter(rows, "u")), "missing")
+    assert_eq(parameter_forms(rows, "y"), 2)
+}
+
+#Test("a safe name is one plain file name") {
+    assert_eq(safe_name("../../etc/passwd") ?? "none", "passwd")
+    assert_eq(safe_name("C:\\Windows\\win.ini") ?? "none", "win.ini")
+    assert_eq(safe_name("a.txt:evil.exe") ?? "none", "evil.exe")
+    assert_eq(safe_name("bill\u{0}\u{202E}fdp.exe") ?? "none", "billfdp.exe")
+    assert_eq(safe_name(" ..bashrc. ") ?? "none", "bashrc")
+    assert_eq(safe_name("nul.txt") ?? "none", "_nul.txt")
+    assert_eq(safe_name("what?.txt") ?? "none", "what_.txt")
+    assert_eq(safe_name("Überweisung.pdf") ?? "none", "Überweisung.pdf")
+    loop bad in [String]{"", "..", "/", "a/", "\u{0}"} { assert(safe_name(bad) == None) }
+    ^long: ""
+    loop _ in 0..<256 { long = "{long}n" }
+    assert(safe_name(long) == None)
+}

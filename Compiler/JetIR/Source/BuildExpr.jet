@@ -4109,21 +4109,26 @@ plugin_stage_rows: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builde
     shared3.release3(m, ^b, list)
 }
 
-// A packed result: jet_plugin_call_words(plugin, name, out, count) writes each
-// field to `out` in Component order, as its route carrier lays it (an Int as
+// A packed result: jet_plugin_call_words(plugin, name, out, words, kinds)
+// writes each field to `out` in Component order, as its route carrier lays it (an Int as
 // its owned exact Int word, a Bool as 0 or 1, a Float as its bits, a String
 // as its 3-word value) and answers 1, or writes the PluginError handle to
-// `out` and answers 0. Tuple fields land by label; a fallible string is a
-// guest discriminant and one owned string, inside the host success arm.
+// `out` and answers 0. `out` holds `words` words for fields of `kinds`, so an
+// export with others is refused. Tuple fields land by label; a fallible string
+// is a guest discriminant and one owned string, inside the host success arm.
 plugin_invoke_words: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty: foundation.TypeID, ok: foundation.TypeID, plugin: Int, name: Int, export_name: String, fields: [checked_mod.ComponentTypeField], fallible: Bool, span: foundation.Span) -> Int {
     failure: if shared3.type_view2(m, p, shared3.untag2(m, p, ty)) == .Result(_, failure) { failure } else {
         return shared3.fail_slot(^b, span, "plugin export {export_name} as {shared3.type_name2(m, p, ty)}")
     }
     ^items: [runtime_routes.RouteCarrier]{}
     ^labels: [String]{}
+    // Each field's kind as a trait contract spells it (JetSema
+    // PluginInterfaces.jet plugin_descriptor_wire_code).
+    ^kinds: [String]{}
     if fallible {
         items.push(runtime_routes.RouteCarrier{kind: .Flag})
         items.push(runtime_routes.RouteCarrier{kind: .Text})
+        kinds = ["0", "12"]
     }
     loop field in fields {
         kind: if field.ty == {
@@ -4137,6 +4142,12 @@ plugin_invoke_words: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Buil
         }
         items.push(runtime_routes.RouteCarrier{kind: kind})
         labels.push(field.name.copy())
+        kinds.push(if field.ty == {
+            .Int -> "I"
+            .Float -> "F"
+            .Bool -> "0"
+            .String | .List(_) | .Option(_) | .Result(_, _) | .Record(_, _) -> "12"
+        })
     }
     // Each scalar item is one carrier row, its own tree.
     roots: runtime_routes.route_carrier_roots(items)
@@ -4144,12 +4155,14 @@ plugin_invoke_words: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Buil
     loop item in roots { words += shared3.route_carrier_slots(items, item) }
     if words == 0 { words = 1 }
     out: shared3.out_slot(p, ^m, ^b, words)
-    count: shared3.word_const(^m, ^b, items.len())
+    room: shared3.word_const(^m, ^b, words)
+    spelled: shared3.temp2(m, ^b, shared3.string_row2(^m))
+    shared3.emit2(^b.f, shared3.Op2.ConstText, spelled, shared3.intern_text(^m, "T({kinds.join(",")})"), -1, -1, b.line)
     word_row: shared3.word_row2(^m)
     held: shared3.ir_guard_pending(^m, p, ^b, plugin, span)
     boxed: shared3.result_box2(^m, p, ^b, ty, true, -1)
     guard: shared3.ir_route_guard_box(^m, p, ^b, boxed)
-    selector: shared3.runtime3(^m, ^b, "jet_plugin_call_words", [Int]{plugin, name, out, count}, word_row)
+    selector: shared3.runtime3(^m, ^b, "jet_plugin_call_words", [Int]{plugin, name, out, room, spelled}, word_row)
     shared3.emit2(^b.f, shared3.Op2.Store, -1, boxed, 0, selector, b.line)
     zero: shared3.word_const(^m, ^b, 0)
     ok_flag: shared3.bool_op(p, ^m, ^b, shared3.Op2.Ne, selector, zero)
@@ -5949,6 +5962,7 @@ place_address_in: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder
         if shared3.rows_field_place_address(^m, p, ^b, receiver, field.name, ^backs, span) == .Val(col_addr) {
             return col_addr
         }
+        mark: backs.len()
         base: shared3.place_address(^m, p, ^b, receiver, ^backs, span)
         if shared3.failed2(b) { return -1 }
         receiver_ty: shared3.ty2(^m, p, b, receiver)
@@ -5958,6 +5972,7 @@ place_address_in: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder
                     enum_args: shared3.row_args(m, p, receiver_row)
                     if shared3.enum_shared_member(^m, p, enum_row, enum_args, field.name) == .Val(member) {
                         boxed: shared3.load_at2(m, ^b, base, 0, receiver_row)
+                        guards: shared3.map_guard_backs(^m, p, ^b, backs, mark, span)
                         shared3.box_make_unique(^m, p, ^b, boxed)
                         shared3.emit2(^b.f, shared3.Op2.Store, -1, base, 0, boxed, b.line)
                         pointer_row: shared3.pointer_row2(^m)
@@ -5967,6 +5982,7 @@ place_address_in: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder
                             holder = shared3.wrapper_unique(^m, p, ^b, boxed, member)
                             offset = 0
                         }
+                        shared3.unguard_operands(^b, guards)
                         address: if m.types[member.ty].kind == .Aggregate { shared3.temp2(m, ^b, member.ty) } else { shared3.temp2(m, ^b, pointer_row) }
                         shared3.emit2(^b.f, shared3.Op2.Offset, address, holder, offset, -1, b.line)
                         return address
@@ -5983,7 +5999,9 @@ place_address_in: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder
             // A recursive edge's value lives in its counted wrapper box,
             // which copies of the aggregate share: the write goes through
             // the holder's own (ir_wrapper_unique).
+            guards: shared3.map_guard_backs(^m, p, ^b, backs, mark, span)
             holder = shared3.wrapper_unique(^m, p, ^b, base, member)
+            shared3.unguard_operands(^b, guards)
             offset = 0
         }
         address: if m.types[member.ty].kind == .Aggregate { shared3.temp2(m, ^b, member.ty) } else { shared3.temp2(m, ^b, pointer_row) }
@@ -7452,7 +7470,9 @@ carrier_shape_test: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Build
             .Absent(_) -> shared3.emit2(^b.f, shared3.Op2.Eq, test, value, null, -1, b.line)
             .Present(binding, _, inner, _) -> {
                 shared3.emit2(^b.f, shared3.Op2.Ne, test, value, null, -1, b.line)
+                bound: b.pending.len()
                 pend2(^m, p, ^b, binding, value, 0, -1, payload, span)
+                if b.pending.len() > bound { b.pending[bound].whole_of = value }
                 refine_payload(^m, p, ^b, test, value, 0, -1, payload, inner, span)
             }
             // Either shape: each alternative's test in turn.
@@ -8371,6 +8391,11 @@ priv ir_return_move_value: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared
             return ir_return_move_value(^m, p, ^b, inner, inner_kind, result_row, span)
         }
         if kind == .Present(inner) && shared3.body_node_is_local(p, b, inner) {
+            whole: ir_return_whole_option(m, p, b, inner, result_row)
+            if whole >= 0 {
+                b.moving = whole
+                return whole
+            }
             ty: shared3.ty2(^m, p, b, returned)
             row: shared3.value_type2(^m, p, ty) ?? return shared3.type_fail(m, p, ^b, span, ty)
             inner_row: present_payload_row(^m, p, ^b, ty, span)
@@ -8443,6 +8468,21 @@ priv ir_return_move_value: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared
     if shared3.failed2(b) || boxed < 0 { return boxed }
     noted: shared3.note_lent(^b, boxed, lent)
     shared3.adapt(^m, p, ^b, noted, result_row, span)
+}
+
+// `return x` where a presence test bound `x` to the whole payload of an
+// Option variable it matched (`if x != None { return x }`, which sema reads
+// as `x == .Val(x)`): `Val(x)` is that variable's own value, so the variable
+// moves out whole, as `return` moves a variable it reads, instead of the
+// payload being copied into a new Option while the variable's is dropped.
+// The variable's Option slot, or -1.
+priv ir_return_whole_option: fn(m: shared3.Module, p: shared3.Program, b: shared3.Builder, inner: Int, result_row: Int) -> Int {
+    local: if shared3.body_node2(p, b, inner).kind == .Local(local) { local } else { return -1 }
+    binding: shared3.lookup_local(b, local) ?? return -1
+    whole: binding.whole_of
+    if whole < 0 || binding.owned || binding.write || binding.indirect >= 0 { return -1 }
+    if b.f.slot_type[whole] != result_row || shared3.lent2(b, whole) || shared3.owned_binding_index(b, whole) < 0 { return -1 }
+    whole
 }
 
 // Whether returned value `node` reads a variable: a Local, or one inside the
@@ -9427,11 +9467,11 @@ list_walk: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, label
     ^fixed_data: -1
     ^fixed_len: -1
     ^fixed_item_row: -1
+    ^backs: [shared3.WriteBack]{}
     if item_mutable && shared3.type_view2(m, p, shared3.untag2(m, p, collection_ty)) == .FixedList(elem_ty, _) {
         collection_row: shared3.value_type2(^m, p, collection_ty) ?? -1
         if collection_row >= 0 && shared3.fixed_count2(m, collection_row) == .Val(fixed_count) {
-            ^fixed_backs: [shared3.WriteBack]{}
-            fixed_addr: shared3.place_address(^m, p, ^b, collection, ^fixed_backs, span)
+            fixed_addr: shared3.place_address(^m, p, ^b, collection, ^backs, span)
             if shared3.failed2(b) || fixed_addr < 0 {
                 return
             }
@@ -9452,7 +9492,9 @@ list_walk: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, label
                 return
             }
         }
-        if list < 0 { list = shared3.expr2(^m, p, ^b, collection) }
+        if list < 0 {
+            list = if item_mutable { shared3.write_base_with(^m, p, ^b, collection, ^backs, span) } else { shared3.expr2(^m, p, ^b, collection) }
+        }
         if shared3.failed2(b) || list < 0 {
             return
         }
@@ -9482,6 +9524,16 @@ list_walk: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, label
             shared3.release3(m, ^b, set)
             if shared3.failed2(b) || list < 0 { return }
         }
+    }
+    // The items of a Map entry are written in a held copy of it. A scope around
+    // the walk stores it back as a `#Defer` runs: on every way out, once. MapSet
+    // looks the key up again, so the copy wins over an entry the body changed.
+    stores_back: backs.len() > 0
+    if stores_back {
+        shared3.builder_keep_program(^m, p, ^b)
+        shared3.scope_open(^b)
+        b.bindings.push(shared3.Binding{name: "", slot: -1, cleanup: b.defer_entries.len()})
+        b.defer_entries.push(shared3.DeferEntry{stmt: -1, backs: backs})
     }
     list_guard: shared3.guard_operand(^m, p, ^b, list, span)
     walk_stride: shared3.walk_stride2(^m, p, ^b, step)
@@ -9595,6 +9647,7 @@ list_walk: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, label
     shared3.defer_close_loop_scope(^m, ^b, label)
     shared3.scope_close(^m, ^b)
     shared3.release_statement_guards(m, ^b, guards)
+    if stores_back { shared3.scope_close(^m, ^b) }
 }
 
 // `loop x in xs[a..<b]` over a List binder that is not written, not

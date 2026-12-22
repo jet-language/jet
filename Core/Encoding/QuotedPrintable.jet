@@ -1,0 +1,428 @@
+// core.encoding.quoted_printable — RFC 2045 section 6.7, bytes in and out.
+//
+// `encode` writes lines of at most 76 characters, joined by soft line breaks,
+// and every byte sequence decodes back to itself: a CRLF pair stays a line
+// break, a lone CR or LF is escaped, and so is a blank that ends a line.
+// Decoding drops soft breaks and the blanks that end a line, as section 6.7
+// rule 3 asks, passes other bytes through, and refuses a `=` that starts
+// neither an escape nor a soft break. The decoder keeps no more than one run
+// of blanks, so a long line costs no memory.
+use {
+    core: core
+    core.encoding.[hex_nibble, hex_value]
+    core.prelude.[Transient]
+}
+
+// A line holds this many characters, the soft break's `=` included.
+priv C_LINE_MAX: 76
+
+// The longest run of blanks the decoder holds back until it knows whether
+// they end the line: the longest line RFC 5322 section 2.1.1 allows.
+priv C_BLANK_MAX: 998
+
+priv C_READ_CHUNK: 65536
+
+#Error
+QuotedPrintableError: struct {
+    reason: String,
+
+    impl Display {
+        /// The caller-facing sentence.
+        ///
+        /// ```jet
+        /// QuotedPrintableError{reason: "`=` at byte 3"}.display() // => Invalid quoted-printable data.
+        /// ```
+        display: fn(self) -> String { "Invalid quoted-printable data." }
+    }
+
+    impl Debug {
+        /// The reason, in a log's terms.
+        ///
+        /// ```jet
+        /// QuotedPrintableError{reason: "bad escape"}.debug() // => quoted-printable error: bad escape
+        /// ```
+        debug: fn(self) -> String { "quoted-printable error: {self.reason}" }
+    }
+
+    // The same bytes never decode on a second try.
+    impl Transient {
+        /// Always false.
+        ///
+        /// ```jet
+        /// QuotedPrintableError{reason: "bad escape"}.transient() // => false
+        /// ```
+        transient: fn(self) -[]> Bool { false }
+    }
+}
+
+/// `data` as quoted-printable text, in lines of at most 76 characters.
+///
+/// ```jet
+/// encode("a=b".bytes()) // => a=3Db
+/// encode("café".bytes()) // => caf=C3=A9
+/// encode("end \r\n".bytes()) == "end=20\r\n" // => true
+/// ```
+encode: fn(data: [U8]) -> String {
+    ^out: [U8]{}
+    ^column: 0
+    ^i: 0
+    loop i < data.len() {
+        if line_break(data, i) {
+            out.push(13)
+            out.push(10)
+            column = 0
+            i += 2
+            skip
+        }
+        n: Int{data[i]}
+        ends_line: i + 1 == data.len() || line_break(data, i + 1)
+        plain: (n >= 33 && n <= 126 && n != 61) || ((n == 32 || n == 9) && !ends_line)
+        width: if plain { 1 } else { 3 }
+        room: if ends_line { C_LINE_MAX } else { C_LINE_MAX - 1 }
+        if column + width > room {
+            out.push(61)
+            out.push(13)
+            out.push(10)
+            column = 0
+        }
+        if plain { out.push(data[i]) } else {
+            out.push(61)
+            out.push(upper_nibble(n /% 16))
+            out.push(upper_nibble(n %% 16))
+        }
+        column += width
+        i += 1
+    }
+    String.from_bytes(out) !! panic("core.encoding.quoted_printable.encode: Core-built text is not UTF-8: {err:Debug}")
+}
+
+priv line_break: fn(data: [U8], at: Int) -> Bool { at + 1 < data.len() && data[at] == 13 && data[at + 1] == 10 }
+
+// RFC 2045 asks for uppercase hexadecimal digits.
+priv upper_nibble: fn(n: Int) -> U8 {
+    digit: hex_nibble(n)
+    if digit >= 97 { digit - 32 } else { digit }
+}
+
+/// The bytes `data` stands for.
+///
+/// ```jet
+/// (decode("a=3Db".bytes()) !! [U8]{}) == "a=b".bytes() // => true
+/// (decode("one=\r\nline".bytes()) !! [U8]{}) == "oneline".bytes() // => true
+/// decode("50=% off".bytes()) == .Err(_) // => true
+/// ```
+decode: fn(data: [U8]) -> [U8] QuotedPrintableError! {
+    ^state: decoder()
+    state.feed(data)
+    state.finish()!
+    Ok(state.read_bytes(state.ready_bytes())!)
+}
+
+// Where the decoder stands between two bytes.
+priv QuotedPrintablePlace: enum {
+    Text,
+    // After a CR in text.
+    Return,
+    // After `=`.
+    Escape,
+    // After `=` and one hexadecimal digit.
+    Digit,
+    // After `=` and blanks: only a line break may follow.
+    Soft,
+    // After `=`, any blanks and a CR.
+    SoftReturn,
+}
+
+/// An incremental decoder: `feed` it chunks of any size, then `read_bytes`.
+QuotedPrintableDecoder: struct {
+    priv place: QuotedPrintablePlace,
+    priv high: Int,
+    // The blanks held back: they are text unless the line ends here.
+    priv blanks: [U8],
+    priv out: [U8],
+    priv taken: Int,
+    priv offset: Int,
+    priv fault: QuotedPrintableError?,
+
+    // How many decoded bytes wait to be read.
+    priv ready_bytes: fn(self) -> Int { self.out.len() - self.taken }
+
+    /// Decodes `bytes`, the next chunk of the input. A malformed byte is
+    /// reported by `read_bytes` once the bytes before it have been read.
+    ///
+    /// ```jet
+    /// ^state: decoder()
+    /// state.feed("caf=C3".bytes())
+    /// state.feed("=A9".bytes())
+    /// (state.read_bytes(64) !! [U8]{}) == "café".bytes() // => true
+    /// ```
+    feed: fn(^self, bytes: [U8]) {
+        if self.taken == self.out.len() {
+            self.out.clear()
+            self.taken = 0
+        }
+        loop byte in bytes {
+            if self.fault != None { return }
+            self.step(byte)
+            self.offset += 1
+        }
+    }
+
+    priv step: fn(^self, byte: U8) {
+        if self.place == .Return {
+            self.place = .Text
+            if byte == 10 {
+                self.blanks.clear()
+                self.out.push(13)
+                self.out.push(10)
+                return
+            }
+            self.keep_blanks()
+            self.out.push(13)
+        }
+        if self.place == {
+            .Text | .Return -> self.text(byte)
+            .Escape -> {
+                if hex_value(byte) == {
+                    .Val(high) -> {
+                        self.high = high
+                        self.place = .Digit
+                    }
+                    .None -> self.soft(byte)
+                }
+            }
+            .Digit -> {
+                if hex_value(byte) == {
+                    .Val(low) -> {
+                        self.out.push(U8{self.high * 16 + low})
+                        self.place = .Text
+                    }
+                    .None -> self.refuse("`=` and one hexadecimal digit")
+                }
+            }
+            .Soft -> self.soft(byte)
+            .SoftReturn -> {
+                if byte == 10 { self.place = .Text } else { self.refuse("`=` before a CR that ends no line") }
+            }
+        }
+    }
+
+    priv text: fn(^self, byte: U8) {
+        if byte == {
+            32 | 9 -> {
+                self.blanks.push(byte)
+                if self.blanks.len() > C_BLANK_MAX { self.refuse("more than {C_BLANK_MAX} blanks in a row") }
+            }
+            13 -> { self.place = .Return }
+            10 -> {
+                self.blanks.clear()
+                self.out.push(10)
+            }
+            61 -> {
+                self.keep_blanks()
+                self.place = .Escape
+            }
+            else -> {
+                self.keep_blanks()
+                self.out.push(byte)
+            }
+        }
+    }
+
+    // A byte after `=` that is not a hexadecimal digit.
+    priv soft: fn(^self, byte: U8) {
+        if byte == {
+            32 | 9 -> { self.place = .Soft }
+            13 -> { self.place = .SoftReturn }
+            10 -> { self.place = .Text }
+            else -> self.refuse("`=` starts neither an escape nor a soft line break")
+        }
+    }
+
+    priv keep_blanks: fn(^self) {
+        loop blank in self.blanks { self.out.push(blank) }
+        self.blanks.clear()
+    }
+
+    priv refuse: fn(^self, what: String) {
+        self.fault = Val(QuotedPrintableError{reason: "{what}, at byte {self.offset}"})
+    }
+
+    /// At most `limit` decoded bytes; empty when more input is needed.
+    ///
+    /// ```jet
+    /// ^state: decoder()
+    /// state.feed("ab=".bytes())
+    /// (state.read_bytes(1) !! [U8]{}).len() // => 1
+    /// (state.read_bytes(64) !! [U8]{}).len() // => 1
+    /// (state.read_bytes(64) !! [U8]{}).len() // => 0
+    /// ```
+    read_bytes: fn(^self, limit: Int) -> [U8] QuotedPrintableError! {
+        ready: self.ready_bytes()
+        if ready == 0 {
+            if self.fault == .Val(fault) { return Err(fault.copy()) }
+            return Ok([U8]{})
+        }
+        if limit <= 0 { return Ok([U8]{}) }
+        end: self.taken + (if limit < ready { limit } else { ready })
+        part: self.out[self.taken..<end].copy()
+        self.taken = end
+        Ok(part)
+    }
+
+    /// Ends the input: `=` and one digit is an error, a closing `=` is a soft
+    /// break. Read the bytes still waiting afterwards.
+    ///
+    /// ```jet
+    /// ^whole: decoder()
+    /// whole.feed("ab=".bytes())
+    /// whole.finish() == .Ok(_) // => true
+    /// ^cut: decoder()
+    /// cut.feed("ab=4".bytes())
+    /// cut.finish() == .Err(_) // => true
+    /// ```
+    finish: fn(^self) QuotedPrintableError! {
+        if self.place == {
+            .Return -> {
+                self.keep_blanks()
+                self.out.push(13)
+            }
+            .Digit -> self.refuse("`=` and one hexadecimal digit")
+            .Text | .Escape | .Soft | .SoftReturn -> {}
+        }
+        if self.fault == .Val(fault) { return Err(fault.copy()) }
+        self.blanks.clear()
+        self.place = .Text
+    }
+}
+
+/// A decoder with nothing read yet.
+///
+/// ```jet
+/// ^state: decoder()
+/// state.feed("a=3Db".bytes())
+/// (state.read_bytes(64) !! [U8]{}).len() // => 3
+/// ```
+decoder: fn() -> QuotedPrintableDecoder {
+    QuotedPrintableDecoder{place: .Text, high: 0, blanks: [U8]{}, out: [U8]{}, taken: 0, offset: 0, fault: None}
+}
+
+/// A streaming quoted-printable `Reader` wrapping any byte `Reader`.
+QuotedPrintableReader: struct<R: Reader> {
+    priv input: R,
+    priv decoder: QuotedPrintableDecoder,
+    priv ended: Bool,
+
+    impl Reader {
+        /// At most `limit` decoded bytes, reading more of the input as needed; empty at its end.
+        ///
+        /// ```jet
+        /// dir: core.testing.temp_dir("qp-reader")
+        /// core.files.write_bytes("{dir}/a.qp", "a=3Db".bytes()) !! panic("{err}")
+        /// file: core.files.open("{dir}/a.qp") !! panic("{err}")
+        /// ^source: reader(file)
+        /// out: source.read_bytes(64) !! panic("{err}")
+        /// out.len() // => 3
+        /// ```
+        read_bytes: fn(^self, limit: Int) -> [U8] IOError! {
+            if limit <= 0 { return Ok([U8]{}) }
+            loop {
+                out: self.decoder.read_bytes(limit) !! return Err(codec_failure(err))
+                if out.len() > 0 || self.ended { return Ok(out) }
+                chunk: self.input.read_bytes(C_READ_CHUNK)!
+                if {
+                    chunk.len() == 0 -> {
+                        self.ended = true
+                        self.decoder.finish() !! return Err(codec_failure(err))
+                    }
+                    else -> self.decoder.feed(chunk)
+                }
+            }
+        }
+
+        /// Appends at most `limit` decoded bytes to `buffer`, returning how many.
+        ///
+        /// ```jet
+        /// dir: core.testing.temp_dir("qp-reader")
+        /// core.files.write_bytes("{dir}/a.qp", "a=3Db".bytes()) !! panic("{err}")
+        /// file: core.files.open("{dir}/a.qp") !! panic("{err}")
+        /// ^source: reader(file)
+        /// ^buffer: [U8]{}
+        /// source.read_into(^buffer, 64) !! panic("{err}") // => 3
+        /// ```
+        read_into: fn(^self, buffer: ^[U8], limit: Int) -> Int IOError! {
+            part: self.read_bytes(limit)!
+            loop byte in part { buffer.push(byte) }
+            Ok(part.len())
+        }
+    }
+}
+
+priv codec_failure: fn(error: QuotedPrintableError) -> IOError {
+    IOError.InvalidInput(IOContext{operation: .Codec, resource: None, os_code: None, cause: Val(error.debug())})
+}
+
+/// Decodes quoted-printable from any `Reader` as it is read.
+///
+/// ```jet
+/// dir: core.testing.temp_dir("qp-reader")
+/// core.files.write_bytes("{dir}/a.qp", "one=\r\nline".bytes()) !! panic("{err}")
+/// file: core.files.open("{dir}/a.qp") !! panic("{err}")
+/// ^source: reader(file)
+/// (source.read_bytes(64) !! panic("{err}")).len() // => 7
+/// ```
+reader: fn<R: Reader>(input: ^^R) -> QuotedPrintableReader<R> {
+    QuotedPrintableReader<R>{input: input.move(), decoder: decoder(), ended: false}
+}
+
+// What `text` decodes to, `refused` when it does not.
+priv decoded: fn(text: String) -> String {
+    raw: decode(text.bytes()) !! return "refused"
+    String.from_bytes(raw) !! "not UTF-8"
+}
+
+#Test("quoted-printable decodes escapes, soft breaks and line-end blanks, and refuses the rest") {
+    assert_eq(decoded("caf=C3=A9 =e2=82=ac"), "café €")
+    assert_eq(decoded("one=\r\nline"), "oneline")
+    assert_eq(decoded("one=\nline"), "oneline")
+    assert_eq(decoded("one= \t\r\nline"), "oneline")
+    assert_eq(decoded("tail="), "tail")
+    assert_eq(decoded("tail=\r"), "tail")
+    assert_eq(decoded("a \t\r\nb  \nc  "), "a\r\nb\nc")
+    assert_eq(decoded("a \rb\r"), "a \rb\r")
+    loop bad in [String]{"a==", "=4", "=4g", "=zz", "= x", "=\rx"} { assert_eq(decoded(bad), "refused") }
+}
+
+#Test("quoted-printable holds back a bounded run of blanks") {
+    ^edge: "x".bytes()
+    loop _ in 0..<C_BLANK_MAX { edge.push(32) }
+    ^over: edge.copy()
+    edge.push(120)
+    over.push(32)
+    assert_eq((decode(edge) !! panic("{err:Debug}")).len(), C_BLANK_MAX + 2)
+    assert(decode(over) == .Err(_))
+}
+
+#Test("quoted-printable writes 76-column lines that decode to the same bytes") {
+    ^every: [U8]{}
+    loop _ in 0..<3 {
+        loop n in 0..<256 { every.push(U8{n}) }
+    }
+    ^spaced: [U8]{}
+    loop n in 0..<400 { spaced.push(if n %% 5 == 0 { U8{32} } else { U8{97} }) }
+    loop data in [[U8]]{every, spaced, "a \r\n\tb\t\r\n \n".bytes(), [U8]{}} {
+        text: encode(data)
+        loop line in text.split("\r\n") { assert(line.bytes().len() <= C_LINE_MAX) }
+        assert_eq(decode(text.bytes()) !! panic("{err:Debug}"), data)
+        // One byte at a time gives the same bytes as one chunk.
+        ^state: decoder()
+        ^out: [U8]{}
+        loop byte in text.bytes() {
+            state.feed([U8]{byte})
+            out.extend(state.read_bytes(8) !! panic("{err:Debug}"))
+        }
+        state.finish() !! panic("{err:Debug}")
+        out.extend(state.read_bytes(8) !! panic("{err:Debug}"))
+        assert_eq(out, data)
+    }
+}

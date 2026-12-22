@@ -1,0 +1,179 @@
+// The same places as the two refused programs, with blocks that keep their rule.
+pass_on: fn(value: Int) -> Int { value }
+
+apply: fn(work: fn(Int) -> Int) -> Int { work(1) }
+
+fx_body: fn(value: Int) -> Int {
+    ^kept: 0
+    #FX(!IO) { kept += value }
+    kept
+}
+
+fx_call: fn(value: Int) -> Int {
+    pass_on(if value > 0 {
+        ^kept: 0
+        #FX(!IO) { kept += value }
+        kept
+    } else { 0 })
+}
+
+fx_nested: fn(value: Int) -> Int {
+    pass_on(pass_on(if value > 0 {
+        ^kept: 0
+        #FX(!IO) { kept += value }
+        kept
+    } else { 0 }))
+}
+
+fx_printed: fn(value: Int) -> Int {
+    print(if value > 0 {
+        ^kept: 0
+        #FX(!IO) { kept += value }
+        kept
+    } else { 0 })
+    0
+}
+
+fx_method: fn(value: Int) -> Int {
+    _found: [Int]{1}.contains(if value > 0 {
+        ^kept: 0
+        #FX(!IO) { kept += value }
+        kept
+    } else { 0 })
+    0
+}
+
+fx_lambda: fn(value: Int) -> Int {
+    apply(fn(seen: Int) -> Int {
+        ^kept: seen
+        #FX(!IO) { kept += value }
+        kept
+    })
+}
+
+fx_looped: fn(value: Int) -> Int {
+    pass_on(if value > 0 {
+        ^kept: 0
+        loop _ in 0..<2 {
+            #FX(!IO) { kept += value }
+        }
+        kept
+    } else { 0 })
+}
+
+// The print is beside the block, not in it.
+fx_beside: fn(value: Int) -> Int {
+    pass_on(if value > 0 {
+        ^kept: 0
+        print("beside")
+        #FX(!IO) { kept += value }
+        kept
+    } else { 0 })
+}
+
+#Effect(access: .Reads, action: "greets", default: PlainGreeter)
+Greeter: trait {
+    greet: fn(self, name: String) -> String,
+}
+
+PlainGreeter: struct {
+    impl Greeter {
+        greet: fn(self, name: String) -> String { "hi {name}" }
+    }
+}
+
+LoudGreeter: struct {
+    impl Greeter {
+        greet: fn(self, name: String) -> String {
+            print("loud")
+            "HI {name}"
+        }
+    }
+}
+
+// An outside `#Context` service call (which uses IO) sits beside a clean `#FX(!IO)`
+// block, and an enclosing `#Context` discharges a pure handler inside `#FX(!IO)`.
+fx_beside_context_service: fn(value: Int) -> Int {
+    ^kept: 0
+    #Context(Greeter: LoudGreeter{}) { _: Greeter.greet("a") }
+    #Context(Greeter: PlainGreeter{}) {
+        #FX(!IO) {
+            _: Greeter.greet("b")
+            kept += value
+        }
+    }
+    kept
+}
+
+// An outside unbounded `#Defer` sits beside a clean `#FX(!Mem.Alloc)` block.
+fx_beside_unbounded_defer: fn(value: Int) -> Int {
+    ^kept: 0
+    loop _ in 0..<value {
+        #Defer { kept += 0 }
+    }
+    #FX(!Mem.Alloc) { kept += value }
+    kept
+}
+
+tx_body: fn(value: Int) -> Int {
+    ^kept: 0
+    #Transact { kept += 1 }
+    kept
+}
+
+tx_call: fn(value: Int) -> Int {
+    pass_on(if value > 0 {
+        ^kept: 0
+        #Transact { kept += 1 }
+        kept
+    } else { 0 })
+}
+
+tx_nested: fn(value: Int) -> Int {
+    pass_on(pass_on(if value > 0 {
+        ^kept: 0
+        #Transact { kept += 1 }
+        kept
+    } else { 0 }))
+}
+
+tx_printed: fn(value: Int) -> Int {
+    print(if value > 0 {
+        ^kept: 0
+        #Transact { kept += 1 }
+        kept
+    } else { 0 })
+    0
+}
+
+tx_method: fn(value: Int) -> Int {
+    _found: [Int]{1}.contains(if value > 0 {
+        ^kept: 0
+        #Transact { kept += 1 }
+        kept
+    } else { 0 })
+    0
+}
+
+tx_lambda: fn(value: Int) -> Int {
+    apply(fn(seen: Int) -> Int {
+        ^kept: seen
+        #Transact { kept += 1 }
+        kept
+    })
+}
+
+tx_looped: fn(value: Int) -> Int {
+    pass_on(if value > 0 {
+        ^kept: 0
+        loop _ in 0..<2 {
+            #Transact { kept += 1 }
+        }
+        kept
+    } else { 0 })
+}
+
+run: fn() {
+    print("{fx_body(1)} {fx_call(1)} {fx_nested(1)} {fx_printed(1)} {fx_method(1)} {fx_lambda(1)} {fx_looped(1)} {fx_beside(1)} {fx_beside_context_service(1)} {fx_beside_unbounded_defer(1)}")
+    print("{tx_body(1)} {tx_call(1)} {tx_nested(1)} {tx_printed(1)} {tx_method(1)} {tx_lambda(1)} {tx_looped(1)}")
+}

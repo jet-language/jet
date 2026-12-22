@@ -1,0 +1,119 @@
+// Compiler-private part of core.net.mime: RFC 2046 section 5.1.1 multipart
+// framing, the one definition of a delimiter line. core.net.mail reads by it
+// and the HTTP form-data writer writes by it.
+//
+// A delimiter is `--` and the boundary at the start of a line, then `--` when
+// it closes the multipart. Only blanks may follow it on its line. Deciding
+// whether a line is one takes C_DELIMITER_MAX bytes at most, so a reader never
+// has to hold a whole line of hostile length.
+
+// The longest boundary RFC 2046 allows.
+C_BOUNDARY_MAX: 70
+
+// `--`, the longest boundary, `--` and the byte after them.
+C_DELIMITER_MAX: 75
+
+// A multipart being read, innermost last. An embedded message has no boundary
+// of its own; it still takes a place in the nesting.
+Level: struct {
+    boundary: [U8],
+    // Parts without a Content-Type are messages (RFC 2046 section 5.1.5).
+    digest: Bool,
+}
+
+Delimiter: struct {
+    // The index of the multipart it belongs to.
+    level: Int,
+    close: Bool,
+    // The bytes of the delimiter itself, without what follows on its line.
+    length: Int,
+}
+
+/// What is wrong with `boundary` as a multipart inside `levels`, None when
+/// nothing is. A boundary that an outer one starts with, or that an outer
+/// closing delimiter spells, would make one line mean two things.
+boundary_fault: fn(boundary: [U8], levels: [Level]) -> String? {
+    if boundary.len() == 0 { return Val("the multipart has no boundary") }
+    if boundary.len() > C_BOUNDARY_MAX { return Val("the boundary is longer than {C_BOUNDARY_MAX} characters") }
+    loop byte in boundary {
+        if byte < 32 || byte > 126 { return Val("the boundary holds a byte that is not printable ASCII") }
+    }
+    if boundary[boundary.len() - 1] == 32 { return Val("the boundary ends with a space") }
+    loop level in levels {
+        if level.boundary.len() > 0 {
+            closes: boundary.len() == level.boundary.len() + 2 && starts_at(boundary, 0, level.boundary) && boundary[boundary.len() - 2] == 45 && boundary[boundary.len() - 1] == 45
+            if closes || starts_at(level.boundary, 0, boundary) { return Val("the boundary clashes with the one around it") }
+        }
+    }
+    None
+}
+
+priv starts_at: fn(bytes: [U8], at: Int, prefix: [U8]) -> Bool {
+    if at + prefix.len() > bytes.len() { return false }
+    loop i in 0..<prefix.len() {
+        if bytes[at + i] != prefix[i] { return false }
+    }
+    true
+}
+
+/// The delimiter of one of `levels` at `at`, a line's first byte, innermost
+/// first. The caller holds C_DELIMITER_MAX bytes from `at`, or all that are
+/// left of the input.
+delimiter_at: fn(bytes: [U8], at: Int, levels: [Level]) -> Delimiter? {
+    if at + 2 > bytes.len() || bytes[at] != 45 || bytes[at + 1] != 45 { return None }
+    ^index: levels.len() - 1
+    loop index >= 0 {
+        if levels[index].boundary.len() > 0 && starts_at(bytes, at + 2, levels[index].boundary) {
+            ^end: at + 2 + levels[index].boundary.len()
+            close: end + 1 < bytes.len() && bytes[end] == 45 && bytes[end + 1] == 45
+            if close { end += 2 }
+            if end >= bytes.len() || bytes[end] == 32 || bytes[end] == 9 || bytes[end] == 13 || bytes[end] == 10 {
+                return Val(Delimiter{level: index, close: close, length: end - at})
+            }
+        }
+        index -= 1
+    }
+    None
+}
+
+/// One form-data text field (RFC 7578), its delimiter line first. `boundary`
+/// occurs in no field, so a value can't end the part early, and the name keeps
+/// no quote or line break (the escapes HTML gives a form), so neither can add
+/// a header field.
+form_field: fn(boundary: String, name: String, value: String) -> String {
+    escaped: name.replace("\"", "%22").replace("\r", "%0D").replace("\n", "%0A")
+    "--{boundary}\r\nContent-Disposition: form-data; name=\"{escaped}\"\r\n\r\n{value}\r\n"
+}
+
+/// The line that ends a multipart.
+closing_line: fn(boundary: String) -> String { "--{boundary}--\r\n" }
+
+priv level_of: fn(boundary: String) -> Level { Level{boundary: boundary.bytes(), digest: false} }
+
+// The delimiter `line` starts with inside `out` and `in`, as level, close and
+// length, or "text".
+priv found: fn(line: String) -> String {
+    levels: [Level]{level_of("out"), Level{boundary: [U8]{}, digest: false}, level_of("in")}
+    delimiter: delimiter_at(line.bytes(), 0, levels) ?? return "text"
+    "{delimiter.level} {delimiter.close} {delimiter.length}"
+}
+
+#Test("a delimiter is a whole boundary at the start of a line") {
+    assert_eq(found("--in"), "2 false 4")
+    assert_eq(found("--in\r\n"), "2 false 4")
+    assert_eq(found("--in--\n"), "2 true 6")
+    assert_eq(found("--out-- \t\r\n"), "0 true 7")
+    loop text in [String]{"--inner\r\n", "--in-\r\n", "--in--x\r\n", "-in\r\n", "--", "", " --in\r\n", "--\r\n"} { assert_eq(found(text), "text") }
+}
+
+#Test("a boundary is 1 to 70 printable characters and never clashes with an outer one") {
+    levels: [Level]{level_of("outer")}
+    ^long: ""
+    loop _ in 0..<C_BOUNDARY_MAX { long = "{long}b" }
+    loop good in [String]{"b", "a b", "=_x?", "outer1", "xouter", long.copy()} { assert(boundary_fault(good.bytes(), levels) == None) }
+    loop bad in [String]{"", "{long}b", "b ", "é", "a\tb", "outer", "oute", "o", "outer--"} { assert(boundary_fault(bad.bytes(), levels) != None) }
+}
+
+#Test("a form field's name can't add a header field") {
+    assert_eq(form_field("b", "a\"\r\nX: 1", "v\r\n"), "--b\r\nContent-Disposition: form-data; name=\"a%22%0D%0AX: 1\"\r\n\r\nv\r\n\r\n")
+}

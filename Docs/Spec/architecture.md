@@ -91,6 +91,7 @@ class and semantic home (enforced by `Tests/Guards/architecture_rows.jet`):
 | `core.term` | Host | I/O authority boundary (`Core/Term/Term.jet`). |
 | `core.math.abs: non-numeric argument` | Mixed | Numeric argument validation stays with the shared math rules. |
 | `core.math` | Mixed | `Core/Math/` owns residual integer, gcd/lcm, factorial, and erf-family rules; true numeric intrinsics remain intrinsic. |
+| `core.net.mail` | Kernel | `Core/Net/Mail.jet`; `MailReader` reads through its source's `Reader`, and comptime marshals values. |
 | `core.net.mime` | Kernel | `Core/Net/MIME.jet`; comptime marshals values. |
 | `core.net` | Mixed | `Core/Net/IP.jet` owns IP/socket parse and field rules; sockets and DNS stay authority-bound. |
 | `Path` / `core.files` | Kernel + Host | `Core/Files/Path.jet` owns lexical join/parent/extension/stem/normalize rules; filesystem work stays host-bound and accepts `String | Path`. |
@@ -167,6 +168,7 @@ class and semantic home (enforced by `Tests/Guards/architecture_rows.jet`):
 | `core.encoding.msgpack` | Jet | `Core/Encoding/MsgPack.jet` owns the strict MessagePack profile (parse to `Dyn`, typed decode, the writer) and `Extension`, which carries extension values. |
 | `core.encoding.patchable` | Jet | `Core/Encoding/Patchable.jet` owns the `#Patchable` marker's `Patch` type, `apply`, `diff` and `merge`. |
 | `core.encoding.plist` | Jet | `Core/Encoding/Plist.jet` owns the strict property-list profile (XML and binary parse to `Dyn`, typed decode, both writers) and `PlistUID`, which carries UIDs. |
+| `core.encoding.quoted_printable` | Jet | `Core/Encoding/QuotedPrintable.jet` owns the RFC 2045 codec (encode, decode, streaming decoder). |
 | `core.encoding.validate` | Jet | `Core/Encoding/Validate.jet` owns the `Validate` trait, the `FieldChecks` builder and `ValidationError`. |
 | `core.files.data` | Host | `Core/Files/Data.jet` reads a file loader's payload and the CSV and JSON record cursors. |
 | `core.files.path` | Mixed | `Core/Files/Path.jet` owns path construction and string math; existence queries are file-bound. |

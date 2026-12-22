@@ -73,7 +73,10 @@ note_plugin_artifact: fn(ast_names: names.NameTable, tables: foundation.ASTTable
 }
 
 shared4: module {
-plugin_facts2: fn(ast_names: names.NameTable, request: CompileRequest, inputs: [shared3.RegistrationModuleInput], package_identity: String) -[FS]> plugin_interfaces.PluginInterfaceFacts {
+// The facts and, by artifact, the bytes they were read from: those bytes are
+// the ones the build embeds (LoweringInputs.plugin_bytes), so a file that
+// changes meanwhile can't give a program code its calls weren't checked against.
+plugin_facts2: fn(ast_names: names.NameTable, request: CompileRequest, inputs: [shared3.RegistrationModuleInput], package_identity: String) -[FS]> {facts: plugin_interfaces.PluginInterfaceFacts, bytes: [String:[U8]]} {
     root: entry_root_path(request.authorized_sources)
     ^artifacts: [String]{}
     loop input in inputs {
@@ -83,16 +86,21 @@ plugin_facts2: fn(ast_names: names.NameTable, request: CompileRequest, inputs: [
     }
     artifacts.sort()
     ^components: [plugin_interfaces.PluginComponent]{}
+    ^read: [String:[U8]]{}
     loop artifact in artifacts {
-        path: if root == "" || artifact.starts_with("/") { artifact.copy() } else { plugin_facts_files.join(root, artifact) }
-        bytes: plugin_facts_files.read_bytes(path) !! skip
-        if interface.component_exports(bytes) == {
+        bytes: if root == "" || artifact.starts_with("/") {
+            plugin_facts_files.read_bytes(artifact) !! skip
+        } else {
+            plugin_facts_files.read_bytes(plugin_facts_files.join(root, artifact)) !! skip
+        }
+        if interface.component_exports(bytes.copy()) == {
             .Ok(exports) -> {
                 components.push(plugin_interfaces.PluginComponent{artifact: artifact.copy(), exports: exports})
             }
-            .Err(_) -> skip
+            .Err(_) -> {}
         }
+        read[artifact] = bytes
     }
-    plugin_interfaces.plugin_interface_facts(components)
+    {facts: plugin_interfaces.plugin_interface_facts(components), bytes: read}
 }
 }

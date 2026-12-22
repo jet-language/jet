@@ -203,6 +203,40 @@ priv ledger_shape: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builde
     assert_eq(shared3.module4(^m, "ir.build", threads.compiler_threads_single()).len(), 0)
 }
 
+// A generator's emitted value moves to the heap for its consumer. Every stop
+// of that move ends it: once it lies in the frame cell the runtime reads,
+// nothing else would.
+#Test("an emitted value a stop catches on its way to the heap is ended") {
+    ^m: shared3.module_new()
+    m.stop_points = true
+    m.user_values = true
+    p: shared3.program_standalone()
+    ^b: shared3.builder_new(shared3.function_new(^m, "run", "test:ledger.emit", "", "ledger.jet", 1))
+    state: shared3.word_const(^m, ^b, 0)
+    value: ledger_operand(^m, p, ^b, "given", foundation.TYPE_ID_STRING)
+    _: shared3.generator_yield_with_state(^m, p, ^b, state, value, LEDGER_SPAN)
+    assert_eq(b.error, "")
+    ^moving: false
+    ^given: false
+    ^ended: false
+    ^edges: 0
+    loop at in 0..<b.f.op.len() {
+        route: if b.f.op[at] == .CallRuntime { shared3.name_at(m, b.f.a[at]) } else { "" }
+        if route == shared3.MOVE_ENTER { moving = true }
+        if route == "jet_rt_native_generator_yield" { given = true }
+        if b.f.op[at] == .Call && b.f.c[at] == 0 { ended = false }
+        if b.f.op[at] == .Drop && shared3.text_row2(m, b.f.slot_type[b.f.a[at]]) { ended = true }
+        if b.f.op[at] == .Return && moving {
+            edges += 1
+            assert(ended != given, "the stop edge at {at} ends the value: {ended}, the runtime has it: {given}")
+        }
+    }
+    assert(edges > 2 && given)
+    _: shared3.emit2(^b.f, shared3.Op2.Return, -1, -1, -1, -1, 1)
+    m.functions.push(b.f.move())
+    assert_eq(shared3.module4(^m, "ir.build", threads.compiler_threads_single()).len(), 0)
+}
+
 // A stop edge built without ir_stop_point_open has not read what came before
 // it, so the ledger frees nothing there: a leak VerifyOwn reports, never a
 // second free.

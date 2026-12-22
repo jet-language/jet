@@ -1897,6 +1897,7 @@ ScopeEnvironment: struct {
     source_file: String,
     source_origin: SourceOrigin,
     source_segments: Shared<[SourceSegment]>,
+    source_graph: Shared<Int>?{None},
     declarations: [ScopeDeclaration],
     generic_params: [foundation.TGenericParam],
     // One publication survives comptime retargets. The selected view may be empty
@@ -2642,12 +2643,14 @@ ScopeLoopEntry: struct {
 }
 
 // A Law C hand-over slot: `symbol_id` moves into slot `slot_id` of the scope
-// at `target_scope_depth`; `first_defer_span` is the cleanup that registered it.
+// at `target_scope_depth`; `first_defer_span` is the cleanup that registered it,
+// and `takes` records whether that cleanup consumes the value.
 DeferHandoverEntry: struct {
     symbol_id: foundation.SymbolID,
     target_scope_depth: Int,
     slot_id: Int,
     first_defer_span: foundation.Span,
+    takes: Bool{false},
 }
 
 // A scope table's handle on the graph's counters. It shows as its name:
@@ -2692,6 +2695,9 @@ ScopeMark: struct {
 // over one graph rather than a read value the constructor would copy again.
 ProgramTables: struct {
     registration_graph: RegistrationGraph,
+    // One identity per graph. Landing comptime values updates its types,
+    // never the source segments or the parser's debug sites.
+    source_graph: Shared<Int>{Shared{0}},
     checked_types: [foundation.TTypeDef],
     // Every `checked_types` row of a bare name in order, by the name's id in
     // `checked_type_names`. The first row of a module among them is that
@@ -3003,10 +3009,24 @@ scope_checked_type_name_rows: fn(environment: ScopeEnvironment, program: Program
     program.checked_type_name_rows[id].copy()
 }
 
+// Test identity before changing the environment's module row. Row numbers
+// and module ids are local to a graph. Another parse may have both the same
+// numbers and the same table lengths but different line starts and debug text.
+priv sema_scope_enter_sources: fn(environment: ^ScopeEnvironment, program: ProgramTables, module_index: Int) {
+    graph: program.registration_graph
+    if environment.module_row == module_index && environment.module_identity == graph.modules[module_index].module_identity {
+        if environment.source_graph == .Val(previous) && previous.same(program.source_graph) { return }
+    }
+    environment.source_segments = Shared{graph.modules[module_index].source_segments.copy()}
+    environment.debug_sites = Shared{graph.modules[module_index].program.debug_sites.copy()}
+    environment.source_graph = Val(program.source_graph.copy())
+}
+
 // Retarget scope facts while the program tables retain their one graph owner.
 // No field is taken from a borrowed environment or program parameter.
 scope_environment_enter_module: fn(environment: ^ScopeEnvironment, program: ProgramTables, module_index: Int, comptime_body_values: ^^ComptimeBodyValues) {
     graph: program.registration_graph
+    sema_scope_enter_sources(^environment, program, module_index)
     environment.module_identity = graph.modules[module_index].module_identity
     environment.module_row = module_index
     environment.root_imports = None
@@ -3015,12 +3035,10 @@ scope_environment_enter_module: fn(environment: ^ScopeEnvironment, program: Prog
     environment.declared_module = graph.modules[module_index].declared_module.copy()
     environment.source_file = graph.modules[module_index].source_file.copy()
     environment.source_origin = graph.modules[module_index].source_origin
-    environment.source_segments = Shared{graph.modules[module_index].source_segments.copy()}
     environment.declarations = [ScopeDeclaration]{}
     environment.generic_params = [foundation.TGenericParam]{}
     environment.comptime_body_values = comptime_body_values.move()
     environment.else_arms = Shared{graph.modules[module_index].program.else_arms.copy()}
-    environment.debug_sites = Shared{graph.modules[module_index].program.debug_sites.copy()}
     environment.while_building = false
     environment.function_name = ""
 }
@@ -3033,6 +3051,7 @@ scope_environment_enter_module: fn(environment: ^ScopeEnvironment, program: Prog
 scope_environment_enter_comptime_module: fn(environment: ^ScopeEnvironment, program: ProgramTables, module_identity: names_mod.ModuleID, comptime_body_values: ^^ComptimeBodyValues) -> Bool {
     graph: program.registration_graph
     module_index: registration_module_index2(graph, module_identity) ?? return false
+    sema_scope_enter_sources(^environment, program, module_index)
     environment.module_identity = graph.modules[module_index].module_identity
     environment.module_row = module_index
     environment.root_imports = None
@@ -3041,12 +3060,10 @@ scope_environment_enter_comptime_module: fn(environment: ^ScopeEnvironment, prog
     environment.declared_module = graph.modules[module_index].declared_module.copy()
     environment.source_file = graph.modules[module_index].source_file.copy()
     environment.source_origin = graph.modules[module_index].source_origin
-    environment.source_segments = Shared{graph.modules[module_index].source_segments.copy()}
     environment.declarations = [ScopeDeclaration]{}
     environment.generic_params = [foundation.TGenericParam]{}
     environment.comptime_body_values = comptime_body_values.move()
     environment.else_arms = Shared{[items.ElseArmSpan]{}}
-    environment.debug_sites = Shared{graph.modules[module_index].program.debug_sites.copy()}
     environment.while_building = true
     environment.function_name = ""
     true

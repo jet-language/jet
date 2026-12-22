@@ -1316,6 +1316,7 @@ dns_servers_drop: fn(servers: I64, count: I64, capacity: I64) {
 // txt/ptr/srv over the system servers: the first server that answers wins;
 // otherwise the last server's error. `kind` 0 TXT, 1 PTR, 2 SRV.
 dns_system_lookup_kind: fn(name: I64, milliseconds: I64, kind: I64, data_out: I64, length_out: I64, error: I64) -> I64 {
+    trap_store(error, I64{0})
     native: dns_milliseconds(milliseconds)
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     if (native < I64{0}) {
@@ -1365,6 +1366,12 @@ dns_system_lookup_kind: fn(name: I64, milliseconds: I64, kind: I64, data_out: I6
         }
         jet_rt_string_drop(last)
         last = trap_word(error)
+        // `last` owns the text now: a server whose query a stop ends writes
+        // none, and must not leave this one to be taken again.
+        trap_store(error, I64{0})
+        if (jet_scheduler_native_propagate() != I64{0} || (scheduler_task_canceled() && !scheduler_shielded())) {
+            break
+        }
         at += I64{1}
     }
     dns_servers_drop(servers, count, capacity)

@@ -2490,23 +2490,17 @@ priv compute_autodiff_reach: fn(nodes: [AutodiffFunctionNode], target_identity: 
                 }
             }
         }
-        if node.has_safe_compute_panic || node.has_unsafe_panic {
+        if node.reaches_panic || node.has_safe_compute_panic || node.has_unsafe_panic {
             panics = true
         }
-        ^callee_panics: false
         loop edge in node.callees {
             if edge == "__jet_panic__" {
                 panics = true
                 skip
             }
+            if compute_operation(edge) != None { skip }
             target_idx: compute_find_node(nodes, edge) ?? skip
-            if nodes[target_idx].module != "core.compute" && nodes[target_idx].reaches_panic {
-                callee_panics = true
-            }
             if !visited.contains(target_idx) { pending.push(target_idx) }
-        }
-        if node.reaches_panic && !callee_panics {
-            panics = true
         }
     }
     [loop (solved_index, effect_name) in solved if reached[solved_index] || (panics && compute_effect_root(effect_name) == "Panic") { effect_name.copy() }]
@@ -2526,21 +2520,36 @@ priv compute_panic_sites_are_compute_failures: fn(nodes: [AutodiffFunctionNode],
     node: nodes[idx]
     local_panic: node.has_safe_compute_panic || node.has_unsafe_panic
     ^safe: !local_panic || (node.has_safe_compute_panic && !node.has_unsafe_panic)
+    if node.open_world {
+        safe = false
+    }
     if compute_effects_have_root(node.direct_effects, "Panic") && !local_panic {
         safe = false
     }
     ^callee_reaches_panic: false
+    ^calls_compute: false
+    ^unknown_callee: false
     loop edge in node.callees {
         if edge == "__jet_panic__" {
             if !local_panic { safe = false }
             skip
         }
-        target_idx: compute_find_node(nodes, edge) ?? skip
+        if compute_operation(edge) != None {
+            calls_compute = true
+            skip
+        }
+        target_idx: compute_find_node(nodes, edge) ?? {
+            unknown_callee = true
+            skip
+        }
         if nodes[target_idx].module != "core.compute" && compute_effects_have_root(nodes[target_idx].solved_effects, "Panic") {
             callee_reaches_panic = true
         }
     }
-    if node.reaches_panic && !local_panic && !callee_reaches_panic {
+    if node.reaches_panic && unknown_callee {
+        safe = false
+    }
+    if node.reaches_panic && !local_panic && !callee_reaches_panic && !calls_compute {
         safe = false
     }
     visiting.push(idx)
@@ -3816,6 +3825,25 @@ priv compute_test_expr: fn(kind: ExprInfoKind, text: String, ty: Type, span: Sou
         compute_test_node("main.pure", "main", [String]{"GPU", "Mem"}, [String]{"GPU"}, false, false, false, [String]{}, empty_rec),
         compute_test_node("main.io", "main", [String]{"IO"}, [String]{"IO"}, false, false, false, [String]{}, empty_rec),
         compute_test_node("main.safe_panic", "main", [String]{"Panic"}, [String]{"Panic"}, true, true, false, [String]{"core.compute.mul"}, empty_rec),
+        compute_test_node("main.propagate_compute", "main", [String]{"Panic"}, [String]{}, true, false, false, [String]{"core.compute.mul"}, empty_rec),
+        compute_test_node("main.propagate_helper", "main", [String]{"Panic"}, [String]{}, true, false, false, [String]{"main.propagate_compute"}, empty_rec),
+        compute_test_node("main.propagate_with_panic", "main", [String]{"Panic"}, [String]{"Panic"}, true, false, true, [String]{"core.compute.mul"}, empty_rec),
+        compute_test_node("main.propagate_with_unknown", "main", [String]{"Panic"}, [String]{}, true, false, false, [String]{"core.compute.mul", "dep.panicker"}, empty_rec),
+        compute_test_node("main.propagate_helper_and_unknown", "main", [String]{"Panic"}, [String]{}, true, false, false, [String]{"main.propagate_compute", "dep.panicker"}, empty_rec),
+        AutodiffFunctionNode{
+            identity: "main.open_world_compute",
+            module: "main",
+            solved_effects: [String]{"Panic"},
+            direct_effects: [String]{},
+            open_world: true,
+            reaches_panic: true,
+            has_safe_compute_panic: false,
+            has_unsafe_panic: false,
+            callees: [String]{"core.compute.mul"},
+            recorded: empty_rec.copy(),
+        },
+        compute_test_node("main.prop_cycle_a", "main", [String]{"Panic"}, [String]{}, true, false, false, [String]{"main.prop_cycle_b"}, empty_rec),
+        compute_test_node("main.prop_cycle_b", "main", [String]{"Panic"}, [String]{}, true, false, false, [String]{"main.prop_cycle_a", "core.compute.mul"}, empty_rec),
         compute_test_node("main.unsafe_panic", "main", [String]{"Panic"}, [String]{"Panic"}, true, true, true, [String]{}, empty_rec),
         compute_test_node("main.transitive", "main", [String]{"Panic"}, [String]{}, true, false, false, [String]{"main.safe_panic"}, empty_rec),
         compute_test_node("main.cycle_a", "main", [String]{"Panic"}, [String]{}, true, false, false, [String]{"main.cycle_b"}, empty_rec),
@@ -3845,6 +3873,50 @@ priv compute_test_expr: fn(kind: ExprInfoKind, text: String, ty: Type, span: Sou
     ^safe_case: base.copy()
     safe_case.push(compute_test_node("main.run", "main", [String]{}, [String]{}, false, false, false, [String]{}, ad_call("main.safe_panic")))
     assert_eq(compute_autodiff_validate_nodes(safe_case).len(), 0)
+
+    // Propagating `core.compute.*` with `!` (direct or via local helper) -> accepted.
+    ^prop_case: base.copy()
+    prop_case.push(compute_test_node("main.run", "main", [String]{}, [String]{}, false, false, false, [String]{}, ad_call("main.propagate_compute")))
+    assert_eq(compute_autodiff_validate_nodes(prop_case).len(), 0)
+
+    ^prop_helper_case: base.copy()
+    prop_helper_case.push(compute_test_node("main.run", "main", [String]{}, [String]{}, false, false, false, [String]{}, ad_call("main.propagate_helper")))
+    assert_eq(compute_autodiff_validate_nodes(prop_helper_case).len(), 0)
+
+    // `core.compute.*` alongside an unsafe local panic -> E0112 Impure(Panic).
+    ^prop_panic_case: base.copy()
+    prop_panic_case.push(compute_test_node("main.run", "main", [String]{}, [String]{}, false, false, false, [String]{}, ad_call("main.propagate_with_panic")))
+    prop_panic_findings: compute_autodiff_validate_nodes(prop_panic_case)
+    assert_eq(prop_panic_findings.len(), 1)
+    assert(prop_panic_findings[0].kind == .Impure{target: "main.propagate_with_panic", effects: "Panic"})
+
+    // `core.compute.*` alongside an unresolved non-compute callee -> fail closed E0112 Impure(Panic).
+    ^prop_unknown_case: base.copy()
+    prop_unknown_case.push(compute_test_node("main.run", "main", [String]{}, [String]{}, false, false, false, [String]{}, ad_call("main.propagate_with_unknown")))
+    prop_unknown_findings: compute_autodiff_validate_nodes(prop_unknown_case)
+    assert_eq(prop_unknown_findings.len(), 1)
+    assert(prop_unknown_findings[0].kind == .Impure{target: "main.propagate_with_unknown", effects: "Panic"})
+
+    // Known safe helper alongside an unresolved non-compute callee -> fail closed E0112 Impure(Panic).
+    ^prop_helper_unknown_case: base.copy()
+    prop_helper_unknown_case.push(compute_test_node("main.run", "main", [String]{}, [String]{}, false, false, false, [String]{}, ad_call("main.propagate_helper_and_unknown")))
+    prop_helper_unknown_findings: compute_autodiff_validate_nodes(prop_helper_unknown_case)
+    assert_eq(prop_helper_unknown_findings.len(), 1)
+    assert(prop_helper_unknown_findings[0].kind == .Impure{target: "main.propagate_helper_and_unknown", effects: "Panic"})
+
+    // `open_world` caller with `core.compute.*` -> fail closed E0112 Impure(Panic).
+    ^open_world_case: base.copy()
+    open_world_case.push(compute_test_node("main.run", "main", [String]{}, [String]{}, false, false, false, [String]{}, ad_call("main.open_world_compute")))
+    open_world_findings: compute_autodiff_validate_nodes(open_world_case)
+    assert_eq(open_world_findings.len(), 1)
+    assert(open_world_findings[0].kind == .Impure{target: "main.open_world_compute", effects: "Panic"})
+
+    // Propagating recursion cycle with `core.compute.*` -> fail closed E0112 Impure(Panic).
+    ^prop_cycle_case: base.copy()
+    prop_cycle_case.push(compute_test_node("main.run", "main", [String]{}, [String]{}, false, false, false, [String]{}, ad_call("main.prop_cycle_a")))
+    prop_cycle_findings: compute_autodiff_validate_nodes(prop_cycle_case)
+    assert_eq(prop_cycle_findings.len(), 1)
+    assert(prop_cycle_findings[0].kind == .Impure{target: "main.prop_cycle_a", effects: "Panic"})
 
     // Unsafe panic -> E0112 Impure(Panic).
     ^unsafe_case: base.copy()

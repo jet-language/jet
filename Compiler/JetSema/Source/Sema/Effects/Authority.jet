@@ -1411,8 +1411,10 @@ priv sema_authority_region_from_marker: fn(ast_names: names_mod.NameTable, table
 
 collect_rule_fx_regions: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, rule_facts: [foundation.AppliedRuleApplication], func_span: foundation.Span, regions: ^[shared3.EffectFxRegion]) {
     loop fact in rule_facts {
-        if fact.site != (Val(items_mod.RuleSite.Block)) { skip }
-        if names_mod.ast_name_text(ast_names, fact.marker.name) != marker_names.MARKER_FX { skip }
+        name: names_mod.ast_name_text(ast_names, fact.marker.name)
+        is_fx: fact.site == (Val(items_mod.RuleSite.Block)) && name == marker_names.MARKER_FX
+        is_deep: (fact.site == (Val(items_mod.RuleSite.Block)) || fact.site == (Val(items_mod.RuleSite.Statement))) && name == marker_names.MARKER_ON && shared3.switch_condition(ast_names, tables, tables, fact.marker) == "Deep"
+        if !is_fx && !is_deep { skip }
         target: fact.target ?? skip
         if target.start < func_span.start || target.end > func_span.end { skip }
         ^already: false
@@ -1423,7 +1425,9 @@ collect_rule_fx_regions: fn(ast_names: names_mod.NameTable, tables: foundation.A
             }
         }
         if already { skip }
-        if sema_authority_region_from_marker(ast_names, tables, fact.marker, target) == .Val(region) {
+        if is_deep {
+            regions.push(shared3.EffectFxRegion{caps: [String]{}, caps_span: fact.marker.span, span: target, deep: true})
+        } else if sema_authority_region_from_marker(ast_names, tables, fact.marker, target) == .Val(region) {
             regions.push(region)
         }
     }

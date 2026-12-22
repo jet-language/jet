@@ -1,0 +1,1091 @@
+// core.net.mail — read a mail message that a stranger wrote.
+//
+// It reads and never sends: no message is built here, and nothing beyond the
+// source it is given is touched. `reader` pulls a message from any `Reader`
+// part by part; `parse` holds a whole message as a tree. The first part is the
+// message itself, with its head fields; a multipart's and an embedded
+// message's parts follow it, each before the next.
+//
+// Every byte is taken as hostile:
+// - `MailLimits` bounds every size, count and depth, and is always on: a limit
+//   is turned off only by writing None for it.
+// - Bodies are streamed. The scanner looks for a delimiter line through a
+//   window of 77 bytes, so no line, however long, is held in memory.
+// - What two programs could read in two ways is refused or, where the message
+//   still has one meaning, listed by `MailReader.defects`.
+//
+// Written for Jet from the specifications: RFC 5322 (fields, folding), RFC 6532
+// (UTF-8 fields), RFC 2045 and RFC 2046 (bodies, multipart), RFC 2047 and RFC
+// 2231 (encoded words and parameters), RFC 2183 (disposition).
+use {
+    core: core
+    core.prelude.[Transient]
+    base64: core.encoding.base64
+    quoted_printable: core.encoding.quoted_printable
+    address: __core_net_mail_address
+    framing: __core_net_syntax_multipart
+    mime_syntax: __core_net_syntax_mime
+    words: __core_net_mail_words
+}
+
+priv C_READ_CHUNK: 65536
+
+// A line break and the longest delimiter after it.
+priv C_SCAN_WINDOW: 77
+
+// A reader lists this many defects and drops the rest.
+priv C_DEFECT_MAX: 256
+
+/// Why a message, a part or a field was refused, or what a defect is about.
+#Equatable
+MailReason: enum {
+    // A size, count or depth passed its `MailLimits` bound.
+    Limit,
+    // A head field, a Content-Type or a comment has no reading.
+    Malformed,
+    // Input ends before a closing delimiter, or an outer delimiter closes an unclosed inner multipart.
+    Truncated,
+    // A multipart boundary is missing, ambiguous or followed by text.
+    Boundary,
+    // A field that may be given once is given again.
+    DuplicateField,
+    Address,
+    // Text is not in a charset Core decodes, or not valid in the one it names.
+    Charset,
+    // A body does not decode by its Content-Transfer-Encoding.
+    Encoding,
+    // The source failed.
+    IO,
+}
+
+/// A mail failure or defect: its kind, where it is in the message when that is
+/// known, the part's index, the field's name, and the detail.
+///
+/// ```jet
+/// error: MailError{kind: .Limit, byte_offset: Val(40), part: Val(0), field: Val("Subject"), reason: "too long"}
+/// "{error}" // => The mail message is larger than allowed.
+/// "{error:Debug}" // => mail error [Limit] at byte 40 (part 0, Subject): too long
+/// ```
+#Error
+MailError: struct {
+    kind: MailReason,
+    byte_offset: Int?,
+    part: Int?,
+    field: String?,
+    reason: String,
+
+    impl Display {
+        /// One fixed sentence per kind group; it repeats nothing the sender wrote.
+        ///
+        /// ```jet
+        /// MailError{kind: .Truncated, byte_offset: None, part: None, field: None, reason: ""}.display() // => The mail message ends too early.
+        /// MailError{kind: .Address, byte_offset: None, part: None, field: None, reason: ""}.display() // => Invalid mail message.
+        /// ```
+        display: fn(self) -> String {
+            if self.kind == {
+                .Limit -> "The mail message is larger than allowed."
+                .Truncated -> "The mail message ends too early."
+                .Charset -> "The mail text is in an unsupported or broken encoding."
+                .IO -> "The mail message could not be read."
+                .Malformed | .Boundary | .DuplicateField | .Address | .Encoding -> "Invalid mail message."
+            }
+        }
+    }
+
+    impl Debug {
+        /// The kind, the byte offset, the part and field when known, and the reason.
+        ///
+        /// ```jet
+        /// MailError{kind: .Address, byte_offset: None, part: None, field: None, reason: "no `@`"}.debug() // => mail error [Address]: no `@`
+        /// ```
+        debug: fn(self) -> String {
+            ^out: "mail error [{self.kind:Debug}]"
+            if self.byte_offset == .Val(offset) { out = "{out} at byte {offset}" }
+            ^spot: [String]{}
+            if self.part == .Val(part) { spot.push("part {part}") }
+            if self.field == .Val(field) { spot.push(field.copy()) }
+            if spot.len() > 0 { out = "{out} ({spot.join(", ")})" }
+            "{out}: {self.reason}"
+        }
+    }
+
+    // The same message fails the same way, and a reader that failed stays so.
+    impl Transient {
+        /// Always false.
+        ///
+        /// ```jet
+        /// MailError{kind: .IO, byte_offset: None, part: None, field: None, reason: ""}.transient() // => false
+        /// ```
+        transient: fn(self) -[]> Bool { false }
+    }
+}
+
+/// The bounds a message is read within. None turns one off; the depth has no
+/// such choice.
+#Equatable
+MailLimits: struct {
+    max_message_bytes: Int?,
+    max_line_bytes: Int?,
+    max_field_bytes: Int?,
+    max_fields: Int?,
+    max_head_bytes: Int?,
+    max_parts: Int?,
+    max_depth: Int,
+    max_comment_depth: Int?,
+    max_word_bytes: Int?,
+    max_decoded_bytes: Int?,
+
+    /// The default bounds: a 64 MiB message; head lines of 998 bytes, unfolded
+    /// fields of 16 KiB, 1000 fields and 256 KiB per head; 1000 parts, 16
+    /// levels deep; comments 32 deep; 64 KiB of decoded text per field; 64 MiB
+    /// of decoded bodies.
+    ///
+    /// ```jet
+    /// limits: MailLimits.safe()
+    /// limits.max_depth // => 16
+    /// limits.max_parts == Val(1000) // => true
+    /// few: MailLimits{max_parts: Val(10), ...MailLimits.safe()}
+    /// few.max_parts == Val(10) // => true
+    /// ```
+    safe: fn() -> MailLimits {
+        MailLimits{
+            max_message_bytes: Val(67108864),
+            max_line_bytes: Val(998),
+            max_field_bytes: Val(16384),
+            max_fields: Val(1000),
+            max_head_bytes: Val(262144),
+            max_parts: Val(1000),
+            max_depth: 16,
+            max_comment_depth: Val(32),
+            max_word_bytes: Val(65536),
+            max_decoded_bytes: Val(67108864),
+        }
+    }
+}
+
+priv over: fn(limit: Int?, value: Int) -> Bool {
+    if limit == .Val(most) { return value > most }
+    false
+}
+
+/// One mailbox of an address field: the display name (empty when it has none)
+/// and the two halves of the address, already split.
+///
+/// ```jet
+/// found: addresses("Ana Li <ana@example.test>") !! panic("{err}")
+/// found[0].name // => Ana Li
+/// found[0].local // => ana
+/// found[0].domain // => example.test
+/// ```
+#Equatable
+MailAddress: struct {
+    name: String,
+    local: String,
+    domain: String,
+}
+
+/// Every mailbox in the address list `text`, a group's members among them.
+///
+/// ```jet
+/// found: addresses("a@example.test, Team: b@example.test, c@example.test;") !! panic("{err}")
+/// found.len() // => 3
+/// quoted: addresses("\"a@evil.test> \"@example.test") !! panic("{err}")
+/// quoted[0].domain // => example.test
+/// addresses("a@example.test <b@example.test>") == .Err(_) // => true
+/// ```
+addresses: fn(text: String, limits: MailLimits{MailLimits.safe()}) -[]> [MailAddress] MailError! {
+    raw: text.bytes()
+    if over(limits.max_field_bytes, raw.len()) { return Err(words.mail_error(.Limit, None, "the address list is longer than its limit")) }
+    address.parse_addresses(raw, limits.max_comment_depth, limits.max_word_bytes)!
+}
+
+/// One head field: its name as written, and its value unfolded, without the
+/// blanks around it. The value is what the sender wrote, as bytes: it may not
+/// be text at all.
+MailField: struct {
+    name: String,
+    value: [U8],
+    priv part: Int,
+    priv offset: Int,
+    priv max_comment_depth: Int?,
+    priv max_word_bytes: Int?,
+
+    /// The value as text, its encoded words decoded. One that Core can't
+    /// decode, or that hides a control character, stays as written. A value
+    /// that is not UTF-8 is a `.Charset` error.
+    ///
+    /// ```jet
+    /// message: parse("Subject: =?utf-8?Q?caf=C3=A9?= at noon\r\n\r\n".bytes()) !! panic("{err}")
+    /// subject: (message.part.head.field("subject") !! panic("{err}")) ?? panic("no subject")
+    /// subject.text() !! panic("{err}") // => café at noon
+    /// ```
+    text: fn(self) -> String MailError! {
+        plain: words.decode_words(self.value, self.max_word_bytes) !! return Err(self.placed(err))
+        String.from_bytes(plain) !! return Err(self.placed(words.mail_error(.Charset, None, "the value is not UTF-8")))
+    }
+
+    /// The value as an address list. Only display names have their encoded
+    /// words decoded; an address stays as written.
+    ///
+    /// ```jet
+    /// message: parse("To: Ana <ana@example.test>, bo@example.test\r\n\r\n".bytes()) !! panic("{err}")
+    /// to: (message.part.head.field("To") !! panic("{err}")) ?? panic("no recipients")
+    /// (to.addresses() !! panic("{err}")).len() // => 2
+    /// ```
+    addresses: fn(self) -> [MailAddress] MailError! {
+        address.parse_addresses(self.value, self.max_comment_depth, self.max_word_bytes) !! return Err(self.placed(err))
+    }
+
+    // An error in this field: folding moved its bytes, so it is placed at the
+    // field's start.
+    priv placed: fn(self, error: MailError) -> MailError {
+        MailError{kind: error.kind, byte_offset: Val(self.offset), part: Val(self.part), field: Val(self.name.copy()), reason: error.reason.copy()}
+    }
+}
+
+/// The fields of one part's head, in order.
+MailHead: struct {
+    fields: [MailField],
+
+    /// The one field called `name`, in any case. A field given more than once
+    /// is a `.DuplicateField` error: which one another program reads is not
+    /// known.
+    ///
+    /// ```jet
+    /// message: parse("From: a@example.test\r\nFrom: b@example.test\r\n\r\n".bytes()) !! panic("{err}")
+    /// message.part.head.field("From") == .Err(_) // => true
+    /// (message.part.head.field("Subject") !! panic("{err}")) == .None // => true
+    /// ```
+    field: fn(self, name: String) -> MailField? MailError! {
+        ^found: MailField?{None}
+        wanted: name.to_ascii_lower()
+        loop field in self.fields {
+            if field.name.to_ascii_lower() == wanted {
+                if found != None { return Err(field.placed(words.mail_error(.DuplicateField, None, "the field is given more than once"))) }
+                found = Val(field.copy())
+            }
+        }
+        Ok(found)
+    }
+
+    /// Every field called `name`, in any case, for those that may repeat.
+    ///
+    /// ```jet
+    /// message: parse("Received: one\r\nReceived: two\r\n\r\n".bytes()) !! panic("{err}")
+    /// message.part.head.all("received").len() // => 2
+    /// ```
+    all: fn(self, name: String) -> [MailField] {
+        wanted: name.to_ascii_lower()
+        ^out: [MailField]{}
+        loop field in self.fields {
+            if field.name.to_ascii_lower() == wanted { out.push(field.copy()) }
+        }
+        out
+    }
+}
+
+/// One part of a message: the message itself, a multipart, an embedded
+/// message, or a body. `depth` counts the parts around it.
+MailPart: struct {
+    index: Int,
+    depth: Int,
+    head: MailHead,
+    // `type/subtype` in lowercase, `text/plain` when the head names none.
+    content_type: String,
+    // The charset label as written.
+    charset: String?,
+    // `attachment`, `inline` or another word, in lowercase.
+    disposition: String?,
+    // The attachment's name as the sender wrote it. It is not a path: use
+    // `safe_filename` to create a file.
+    filename: String?,
+
+    /// A file name made from `filename` that stays in the folder it is
+    /// created in: its last component, without control and text-direction
+    /// characters, leading dots or device names. None when nothing is left.
+    ///
+    /// ```jet
+    /// message: parse("Content-Disposition: attachment; filename=\"../../.ssh/keys\"\r\n\r\n".bytes()) !! panic("{err}")
+    /// message.part.filename ?? "none" // => ../../.ssh/keys
+    /// message.part.safe_filename() ?? "none" // => keys
+    /// ```
+    safe_filename: fn(self) -> String? {
+        name: self.filename ?? return None
+        words.safe_name(name)
+    }
+
+    /// `body`, this part's whole decoded body, as text in its charset.
+    /// `us-ascii`, which also stands for a missing label, and `iso-8859-1` are
+    /// read as windows-1252, as browsers do. Any other label but UTF-8 is a
+    /// `.Charset` error; the bytes and the label are the caller's to decode.
+    ///
+    /// ```jet
+    /// message: parse("Content-Type: text/plain; charset=iso-8859-1\r\n\r\n".bytes()) !! panic("{err}")
+    /// message.part.text([U8]{99, 97, 102, 233}) !! panic("{err}") // => café
+    /// ```
+    text: fn(self, body: [U8]) -> String MailError! {
+        label: self.charset.copy() ?? "us-ascii"
+        charset: words.charset_of(label) ?? return Err(self.charset_error("Core does not decode charset `{label}`"))
+        words.charset_text(body, charset) ?? return Err(self.charset_error("the body is not valid {label}"))
+    }
+
+    priv charset_error: fn(self, reason: String) -> MailError {
+        MailError{kind: .Charset, byte_offset: None, part: Val(self.index), field: None, reason: reason.copy()}
+    }
+}
+
+/// A whole message as a tree: a part, its decoded body, and the parts inside
+/// it. A multipart and an embedded message have parts and an empty body.
+MailMessage: struct {
+    part: MailPart,
+    body: [U8],
+    parts: [MailMessage],
+    // On the outermost message, what `MailReader.defects` lists.
+    defects: [MailError],
+
+    /// The body as text; see `MailPart.text`.
+    ///
+    /// ```jet
+    /// message: parse("Subject: hi\r\n\r\nHello.".bytes()) !! panic("{err}")
+    /// message.text() !! panic("{err}") // => Hello.
+    /// ```
+    text: fn(self) -> String MailError! { self.part.text(self.body)! }
+}
+
+priv Transfer: enum {
+    Plain,
+    Base64,
+    QuotedPrintable,
+}
+
+/// A part-by-part mail reader over any `Reader`. `next` moves to the next part,
+/// passing over what is left of the current one; between calls the reader is
+/// itself a `Reader` of the current part's decoded body. After an error it
+/// stays failed.
+MailReader: struct<R: Reader> {
+    priv input: R,
+    priv limits: MailLimits,
+    priv buffer: [U8],
+    // The next unread byte in `buffer`, and where `buffer` starts in the message.
+    priv at: Int,
+    priv base: Int,
+    priv drained: Bool,
+    priv started: Bool,
+    priv finished: Bool,
+    // The multiparts and embedded messages around the current place.
+    priv levels: [framing.Level],
+    // An embedded message's head comes next.
+    priv embedded: Bool,
+    // Inside a part's raw body; `run` bytes from `at` are known to be its own.
+    priv inside: Bool,
+    priv run: Int,
+    // `at` is the body's first byte, where a delimiter needs no line break.
+    priv fresh: Bool,
+    // The delimiter that ended the body, not read past yet.
+    priv found: framing.Delimiter?,
+    // The current part has a body for the caller.
+    priv leaf: Bool,
+    priv transfer: Transfer,
+    priv base64_state: base64.Base64Decoder,
+    priv quoted_state: quoted_printable.QuotedPrintableDecoder,
+    priv body_start: Int,
+    priv body_ended: Bool,
+    priv parts: Int,
+    priv decoded: Int,
+    priv listed: [MailError],
+    priv fault: MailError?,
+    // The source's own error behind an `.IO` fault.
+    priv cause: IOError?,
+
+    /// The next part, or None after the last. Input ending before a multipart's
+    /// closing delimiter is a `.Truncated` error after its parts; an outer
+    /// delimiter that closes an unfinished inner multipart records a `.Truncated`
+    /// defect and continues in the outer multipart.
+    ///
+    /// ```jet
+    /// dir: core.testing.temp_dir("mail-next")
+    /// core.files.write_bytes("{dir}/a.eml", "Subject: hi\r\n\r\nHello.".bytes()) !! panic("{err}")
+    /// file: core.files.open("{dir}/a.eml") !! panic("{err}")
+    /// ^message: reader(file)
+    /// first: (message.next() !! panic("{err}")) ?? panic("no message")
+    /// first.content_type // => text/plain
+    /// (message.next() !! panic("{err}")) == None // => true
+    /// ```
+    next: fn(^self) -> MailPart? MailError! {
+        if self.fault == .Val(fault) { return Err(fault.copy()) }
+        if self.finished { return Ok(None) }
+        self.advance() !! {
+            self.fault = Val(err.copy())
+            return Err(err)
+        }
+    }
+
+    /// What the reader accepted so far although it breaks a rule: at most 256
+    /// entries, in message order.
+    ///
+    /// ```jet
+    /// dir: core.testing.temp_dir("mail-defects")
+    /// core.files.write_bytes("{dir}/a.eml", "Content-Type: nonsense\r\n\r\n".bytes()) !! panic("{err}")
+    /// file: core.files.open("{dir}/a.eml") !! panic("{err}")
+    /// ^message: reader(file)
+    /// _: message.next() !! panic("{err}")
+    /// message.defects().len() // => 1
+    /// ```
+    defects: fn(self) -> [MailError] { self.listed.copy() }
+
+    priv error: fn(self, kind: MailReason, reason: String) -> MailError {
+        MailError{kind: kind, byte_offset: Val(self.base + self.at), part: Val(self.parts - 1), field: None, reason: reason.copy()}
+    }
+
+    priv defect: fn(^self, kind: MailReason, field: String?, reason: String) {
+        if self.listed.len() >= C_DEFECT_MAX { return }
+        ^entry: self.error(kind, reason)
+        entry.field = field.copy()
+        self.listed.push(entry)
+    }
+
+    // Whether `need` bytes wait from `at`, reading more of the source for them.
+    priv has: fn(^self, need: Int) -> Bool MailError! {
+        loop self.buffer.len() - self.at < need {
+            if self.drained { return Ok(false) }
+            if self.at > 0 {
+                self.base += self.at
+                self.buffer = self.buffer[self.at..<self.buffer.len()].copy()
+                self.at = 0
+            }
+            count: self.input.read_into(^self.buffer, C_READ_CHUNK) !! {
+                self.cause = Val(err)
+                return Err(self.error(.IO, "the source failed"))
+            }
+            if count == 0 { self.drained = true }
+            if over(self.limits.max_message_bytes, self.base + self.buffer.len()) {
+                return Err(self.error(.Limit, "the message is longer than its limit"))
+            }
+        }
+        Ok(true)
+    }
+
+    priv advance: fn(^self) -> MailPart? MailError! {
+        if !self.started || self.embedded {
+            self.started = true
+            self.embedded = false
+            return Ok(Val(self.open()!))
+        }
+        loop {
+            loop {
+                count: self.body_run()!
+                if count == 0 { break }
+                self.at += count
+                self.run = 0
+            }
+            delimiter: self.found ?? {
+                loop level in self.levels {
+                    if level.boundary.len() > 0 { return Err(self.error(.Truncated, "the message ends before a multipart's closing delimiter")) }
+                }
+                self.finished = true
+                self.leaf = false
+                return Ok(None)
+            }
+            self.found = None
+            self.at += delimiter.length
+            self.end_delimiter_line()!
+            loop self.levels.len() > delimiter.level + 1 {
+                inner: self.levels.pop() ?? break
+                if inner.boundary.len() > 0 { self.defect(.Truncated, None, "a multipart ends without its closing delimiter") }
+            }
+            if !delimiter.close { return Ok(Val(self.open()!)) }
+            // What follows a closed multipart belongs to nobody.
+            _: self.levels.pop()
+            self.begin_body()
+        }
+    }
+
+    // Only blanks may stand between a delimiter and its line's end.
+    priv end_delimiter_line: fn(^self) MailError! {
+        loop self.has(1)! {
+            byte: self.buffer[self.at]
+            if byte == 13 && self.has(2)! {
+                if self.buffer[self.at + 1] != 10 { return Err(self.error(.Boundary, "text follows a delimiter on its line")) }
+                self.at += 2
+                return
+            }
+            if byte != 10 && byte != 13 && !words.blank(byte) { return Err(self.error(.Boundary, "text follows a delimiter on its line")) }
+            self.at += 1
+            if byte == 10 { return }
+        }
+    }
+
+    priv begin_body: fn(^self) {
+        self.inside = true
+        self.run = 0
+        self.fresh = true
+    }
+
+    // How many bytes from `at` belong to the raw body, 0 once it has ended:
+    // `found` then holds the delimiter, or None at the end of the input. The
+    // line break before a delimiter is the delimiter's.
+    priv body_run: fn(^self) -> Int MailError! {
+        if self.run > 0 || !self.inside { return Ok(self.run) }
+        _: self.has(C_SCAN_WINDOW)!
+        size: self.buffer.len()
+        if self.fresh {
+            self.fresh = false
+            self.found = framing.delimiter_at(self.buffer, self.at, self.levels)
+            if self.found != None {
+                self.inside = false
+                return Ok(0)
+            }
+        }
+        ^i: self.at
+        loop i < size {
+            if self.buffer[i] != 10 && self.buffer[i] != 13 {
+                i += 1
+                skip
+            }
+            ^line: i + 1
+            if self.buffer[i] == 13 {
+                if line == size && !self.drained { break }
+                if line == size || self.buffer[line] != 10 {
+                    i += 1
+                    skip
+                }
+                line += 1
+            }
+            if line + framing.C_DELIMITER_MAX > size && !self.drained { break }
+            delimiter: framing.delimiter_at(self.buffer, line, self.levels)
+            if delimiter != None {
+                if i == self.at {
+                    self.at = line
+                    self.found = delimiter
+                    self.inside = false
+                    return Ok(0)
+                }
+                break
+            }
+            i = line
+        }
+        self.run = i - self.at
+        if self.run == 0 { self.inside = false }
+        Ok(self.run)
+    }
+
+    // The next part, whose head starts at `at`.
+    priv open: fn(^self) -> MailPart MailError! {
+        self.parts += 1
+        if over(self.limits.max_parts, self.parts) { return Err(self.error(.Limit, "the message has too many parts")) }
+        if self.levels.len() > self.limits.max_depth { return Err(self.error(.Limit, "parts nest too deep")) }
+        depth: self.levels.len()
+        digest: depth > 0 && self.levels[depth - 1].digest
+        self.leaf = false
+        self.begin_body()
+        head: self.read_head()!
+        kind: self.media_type(head, digest)!
+        type_name: "{kind.top}/{kind.sub}"
+        transfer: self.transfer_of(head)!
+        self.transfer = transfer ?? .Plain
+        ^content_type: type_name.copy()
+        // RFC 2045 section 6.4: a body in an unknown encoding is only bytes.
+        if transfer == None { content_type = "application/octet-stream" }
+        disposition: self.disposition_of(head)!
+        ^filename: String?{None}
+        if disposition == .Val(value) { filename = self.name_in(value.params, "filename", "Content-Disposition") }
+        if filename == None { filename = self.name_in(kind.params, "name", "Content-Type") }
+        ^charset: String?{None}
+        if words.parameter(kind.params, "charset") == {
+            .Text(label) | .Raw(label) -> { charset = Val(label) }
+            .Missing -> {}
+        }
+        composite: kind.top == "multipart" || type_name == "message/rfc822" || type_name == "message/global"
+        if composite && transfer == .Val(.Plain) {
+            if kind.top == "multipart" {
+                self.levels.push(framing.Level{boundary: self.boundary_in(kind.params)!, digest: kind.sub == "digest"})
+            } else {
+                self.levels.push(framing.Level{boundary: [U8]{}, digest: false})
+                self.embedded = true
+            }
+        } else {
+            // RFC 2045 section 6.4 lets no encoding wrap a composite type.
+            if composite && transfer != None { self.defect(.Encoding, Val("Content-Transfer-Encoding"), "an encoded multipart or message is not opened") }
+            self.leaf = true
+            self.body_start = self.base + self.at
+            self.body_ended = false
+            self.base64_state = base64.decoder()
+            self.quoted_state = quoted_printable.decoder()
+        }
+        Ok(MailPart{
+            index: self.parts - 1,
+            depth: depth,
+            head: head,
+            content_type: content_type,
+            charset: charset,
+            disposition: if disposition == .Val(value) { Val(value.top.copy()) } else { None },
+            filename: filename,
+        })
+    }
+
+    // The next line's length with its line break, 0 at the end of the input.
+    priv line_length: fn(^self) -> Int MailError! {
+        ^count: 0
+        loop {
+            if !(self.has(count + 1)!) { break }
+            count += 1
+            if self.buffer[self.at + count - 1] == 10 { break }
+            // The two bytes over are a CR and its LF.
+            if over(self.limits.max_line_bytes, count - 2) { break }
+        }
+        if over(self.limits.max_line_bytes, count - self.break_length(count)) { return Err(self.error(.Limit, "a head line is longer than its limit")) }
+        Ok(count)
+    }
+
+    // The length of the line break that ends the `count` bytes from `at`.
+    priv break_length: fn(self, count: Int) -> Int {
+        last: self.at + count - 1
+        if count == 0 || self.buffer[last] != 10 { return 0 }
+        if count > 1 && self.buffer[last - 1] == 13 { 2 } else { 1 }
+    }
+
+    // The fields up to the empty line. A delimiter ends a head that has none:
+    // the part then has no body.
+    priv read_head: fn(^self) -> MailHead MailError! {
+        ^fields: [MailField]{}
+        ^size: 0
+        loop {
+            _: self.has(framing.C_DELIMITER_MAX)!
+            self.found = framing.delimiter_at(self.buffer, self.at, self.levels)
+            if self.found != None {
+                self.inside = false
+                self.defect(.Malformed, None, "a part's head has no empty line after it")
+                break
+            }
+            length: self.line_length()!
+            end: self.at + length - self.break_length(length)
+            if end == self.at {
+                self.at += length
+                break
+            }
+            size += length
+            if over(self.limits.max_head_bytes, size) { return Err(self.error(.Limit, "a head is longer than its limit")) }
+            loop i in self.at..<end {
+                if self.buffer[i] == 0 || self.buffer[i] == 13 { return Err(self.error(.Malformed, "a head line holds a NUL or a CR alone")) }
+            }
+            if words.blank(self.buffer[self.at]) {
+                if fields.len() == 0 { return Err(self.error(.Malformed, "a head starts with a folded line")) }
+                ^empty: true
+                loop i in self.at..<end {
+                    if !words.blank(self.buffer[i]) { empty = false }
+                    fields[fields.len() - 1].value.push(self.buffer[i])
+                }
+                if empty { self.defect(.Malformed, None, "a folded line holds only blanks") }
+            } else {
+                if over(self.limits.max_fields, fields.len() + 1) { return Err(self.error(.Limit, "a head has too many fields")) }
+                ^colon: self.at
+                loop colon < end && self.buffer[colon] > 32 && self.buffer[colon] < 127 && self.buffer[colon] != 58 { colon += 1 }
+                if colon == self.at || colon == end || self.buffer[colon] != 58 { return Err(self.error(.Malformed, "a head line is not `Name: value`")) }
+                name: String.from_bytes(self.buffer[self.at..<colon]) !! return Err(self.error(.Malformed, "a field name is not ASCII"))
+                fields.push(MailField{name: name, value: self.buffer[colon + 1..<end].copy(), part: self.parts - 1, offset: self.base + self.at, max_comment_depth: self.limits.max_comment_depth.copy(), max_word_bytes: self.limits.max_word_bytes.copy()})
+            }
+            if over(self.limits.max_field_bytes, fields[fields.len() - 1].value.len()) { return Err(self.error(.Limit, "a field is longer than its limit")) }
+            self.at += length
+        }
+        loop i in 0..<fields.len() { fields[i].value = trimmed(fields[i].value) }
+        Ok(MailHead{fields: fields})
+    }
+
+    // A structured field's value without its comments, None when it is absent
+    // or, as a defect, has no reading as text.
+    priv structured: fn(^self, head: MailHead, name: String) -> String? MailError! {
+        field: head.field(name)! ?? return Ok(None)
+        bare: address.without_comments(field.value, self.limits.max_comment_depth) !! {
+            if err.kind == .Limit { return Err(field.placed(err)) }
+            self.defect(.Malformed, Val(name), "the value has a comment that never closes")
+            return Ok(None)
+        }
+        text: String.from_bytes(bare) !! {
+            self.defect(.Charset, Val(name), "the value is not UTF-8")
+            return Ok(None)
+        }
+        Ok(Val(text.trim()))
+    }
+
+    // A value `parsed` whose parameters have one reading, else None.
+    priv one_reading: fn(self, parsed: mime_syntax.MIMEParsed?) -> mime_syntax.MIMEParsed? {
+        value: parsed.copy() ?? return None
+        if value.unterminated { return None }
+        ^seen: [String:Bool]{}
+        loop row in value.params {
+            if seen.has_key(row[0]) { return None }
+            seen[row[0].copy()] = true
+        }
+        Val(value)
+    }
+
+    // The part's media type; RFC 2045 section 5.2 reads a missing or broken one
+    // as plain text, which opens nothing.
+    priv media_type: fn(^self, head: MailHead, digest: Bool) -> mime_syntax.MIMEParsed MailError! {
+        ^missing: true
+        if self.structured(head, "Content-Type")! == .Val(text) {
+            if self.one_reading(mime_syntax.mime_parse_media_type(text)) == .Val(parsed) { return Ok(parsed) }
+            self.defect(.Malformed, Val("Content-Type"), "the value is not a media type; the part is read as plain text")
+            missing = false
+        }
+        embedded: digest && missing && head.field("Content-Type")! == None
+        Ok(mime_syntax.MIMEParsed{top: if embedded { "message" } else { "text" }, sub: if embedded { "rfc822" } else { "plain" }, params: [[String]]{}, unterminated: false})
+    }
+
+    // None for an encoding RFC 2045 does not name.
+    priv transfer_of: fn(^self, head: MailHead) -> Transfer? MailError! {
+        text: self.structured(head, "Content-Transfer-Encoding")! ?? return Ok(Val(.Plain))
+        if text.to_ascii_lower() == {
+            "7bit" | "8bit" | "binary" -> Ok(Val(.Plain))
+            "base64" -> Ok(Val(.Base64))
+            "quoted-printable" -> Ok(Val(.QuotedPrintable))
+            else -> {
+                self.defect(.Encoding, Val("Content-Transfer-Encoding"), "the encoding is unknown; the body is read as written")
+                Ok(None)
+            }
+        }
+    }
+
+    priv disposition_of: fn(^self, head: MailHead) -> mime_syntax.MIMEParsed? MailError! {
+        text: self.structured(head, "Content-Disposition")! ?? return Ok(None)
+        value: self.one_reading(mime_syntax.mime_parse_disposition(text))
+        if value == None { self.defect(.Malformed, Val("Content-Disposition"), "the value is not a disposition") }
+        Ok(value)
+    }
+
+    priv name_in: fn(^self, params: [[String]], name: String, field: String) -> String? {
+        if words.parameter(params, name) == {
+            .Missing -> None
+            .Text(text) -> Val(text)
+            .Raw(text) -> {
+                self.defect(.Charset, Val(field), "the file name is in a charset Core does not decode")
+                Val(text)
+            }
+        }
+    }
+
+    priv boundary_in: fn(self, params: [[String]]) -> [U8] MailError! {
+        if words.parameter_forms(params, "boundary") > 1 { return Err(self.error(.Boundary, "the boundary is given twice")) }
+        boundary: if words.parameter(params, "boundary") == {
+            .Text(text) -> text.bytes().copy()
+            .Raw(_) | .Missing -> [U8]{}
+        }
+        if framing.boundary_fault(boundary, self.levels) == .Val(reason) { return Err(self.error(.Boundary, reason)) }
+        Ok(boundary)
+    }
+
+    // At most `limit` decoded bytes of the current part, empty at its end.
+    priv read_body: fn(^self, limit: Int) -> [U8] MailError! {
+        if !self.leaf { return Ok([U8]{}) }
+        ^out: [U8]{}
+        loop {
+            out = if self.transfer == {
+                .Plain -> self.take(limit)!
+                .Base64 -> self.base64_state.read_bytes(limit) !! return Err(self.encoding_error(err.reason))
+                .QuotedPrintable -> self.quoted_state.read_bytes(limit) !! return Err(self.encoding_error(err.reason))
+            }
+            if out.len() > 0 || self.body_ended { break }
+            chunk: self.take(C_READ_CHUNK)!
+            if chunk.len() > 0 {
+                if self.transfer == {
+                    .Base64 -> self.base64_state.feed(chunk)
+                    .QuotedPrintable -> self.quoted_state.feed(chunk)
+                    .Plain -> {}
+                }
+                skip
+            }
+            self.body_ended = true
+            if self.transfer == {
+                .Base64 -> self.base64_state.finish() !! return Err(self.encoding_error(err.reason))
+                .QuotedPrintable -> self.quoted_state.finish() !! return Err(self.encoding_error(err.reason))
+                .Plain -> {}
+            }
+        }
+        self.decoded += out.len()
+        if over(self.limits.max_decoded_bytes, self.decoded) { return Err(self.error(.Limit, "the decoded bodies are longer than their limit")) }
+        Ok(out)
+    }
+
+    // The codec counts bytes from the body's start.
+    priv encoding_error: fn(self, reason: String) -> MailError {
+        ^error: self.error(.Encoding, "{reason} of the body")
+        error.byte_offset = Val(self.body_start)
+        error
+    }
+
+    // At most `limit` bytes of the raw body.
+    priv take: fn(^self, limit: Int) -> [U8] MailError! {
+        waiting: self.body_run()!
+        count: if limit < waiting { limit } else { waiting }
+        out: self.buffer[self.at..<self.at + count].copy()
+        self.at += count
+        self.run -= count
+        Ok(out)
+    }
+
+    impl Reader {
+        /// At most `limit` decoded bytes of the current part's body; empty at
+        /// its end, and for a multipart or an embedded message. A body that
+        /// does not decode is `IOError.InvalidInput`, and `next` then gives
+        /// the `MailError` itself.
+        ///
+        /// ```jet
+        /// dir: core.testing.temp_dir("mail-read")
+        /// core.files.write_bytes("{dir}/a.eml", "Content-Transfer-Encoding: base64\r\n\r\naGk=\r\n".bytes()) !! panic("{err}")
+        /// file: core.files.open("{dir}/a.eml") !! panic("{err}")
+        /// ^message: reader(file)
+        /// _: message.next() !! panic("{err}")
+        /// (message.read_bytes(64) !! panic("{err}")) == "hi".bytes() // => true
+        /// ```
+        read_bytes: fn(^self, limit: Int) -> [U8] IOError! {
+            if limit <= 0 { return Ok([U8]{}) }
+            if self.fault == .Val(fault) { return Err(codec_failure(fault)) }
+            self.read_body(limit) !! {
+                self.fault = Val(err.copy())
+                if self.cause == .Val(cause) { return Err(cause.copy()) }
+                return Err(codec_failure(err))
+            }
+        }
+
+        /// Appends at most `limit` decoded bytes to `buffer`, returning how many.
+        ///
+        /// ```jet
+        /// dir: core.testing.temp_dir("mail-read")
+        /// core.files.write_bytes("{dir}/a.eml", "Subject: hi\r\n\r\nHello.".bytes()) !! panic("{err}")
+        /// file: core.files.open("{dir}/a.eml") !! panic("{err}")
+        /// ^message: reader(file)
+        /// _: message.next() !! panic("{err}")
+        /// ^body: [U8]{}
+        /// message.read_into(^body, 64) !! panic("{err}") // => 6
+        /// ```
+        read_into: fn(^self, buffer: ^[U8], limit: Int) -> Int IOError! {
+            part: self.read_bytes(limit)!
+            loop byte in part { buffer.push(byte) }
+            Ok(part.len())
+        }
+    }
+}
+
+priv codec_failure: fn(error: MailError) -> IOError {
+    IOError.InvalidInput(IOContext{operation: .Codec, resource: None, os_code: None, cause: Val(error.debug())})
+}
+
+priv trimmed: fn(value: [U8]) -> [U8] {
+    ^start: 0
+    ^end: value.len()
+    loop start < end && words.blank(value[start]) { start += 1 }
+    loop end > start && words.blank(value[end - 1]) { end -= 1 }
+    value[start..<end].copy()
+}
+
+/// Reads the message in `input` part by part, within `limits`.
+///
+/// ```jet
+/// dir: core.testing.temp_dir("mail-reader")
+/// core.files.write_bytes("{dir}/a.eml", "Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\n\r\none\r\n--b\r\n\r\ntwo\r\n--b--\r\n".bytes()) !! panic("{err}")
+/// file: core.files.open("{dir}/a.eml") !! panic("{err}")
+/// ^message: reader(file, limits: MailLimits.safe())
+/// ^types: [String]{}
+/// loop {
+///     part: (message.next() !! panic("{err}")) ?? break
+///     types.push(part.content_type.copy())
+/// }
+/// types.join(" ") // => multipart/mixed text/plain text/plain
+/// ```
+reader: fn<R: Reader>(input: ^^R, limits: MailLimits{MailLimits.safe()}) -> MailReader<R> {
+    MailReader<R>{
+        input: input.move(),
+        limits: limits.copy(),
+        buffer: [U8]{},
+        at: 0,
+        base: 0,
+        drained: false,
+        started: false,
+        finished: false,
+        levels: [framing.Level]{},
+        embedded: false,
+        inside: false,
+        run: 0,
+        fresh: false,
+        found: None,
+        leaf: false,
+        transfer: .Plain,
+        base64_state: base64.decoder(),
+        quoted_state: quoted_printable.decoder(),
+        body_start: 0,
+        body_ended: false,
+        parts: 0,
+        decoded: 0,
+        listed: [MailError]{},
+        fault: None,
+        cause: None,
+    }
+}
+
+// The source `parse` reads: bytes it owns, handed out in chunks.
+priv MailBytes: struct {
+    data: [U8],
+    at: Int,
+
+    impl Reader {
+        read_bytes: fn(^self, limit: Int) -> [U8] IOError! {
+            left: self.data.len() - self.at
+            end: self.at + (if limit < left { limit } else { left })
+            out: self.data[self.at..<end].copy()
+            self.at = end
+            Ok(out)
+        }
+
+        read_into: fn(^self, buffer: ^[U8], limit: Int) -> Int IOError! {
+            part: self.read_bytes(limit)!
+            loop byte in part { buffer.push(byte) }
+            Ok(part.len())
+        }
+    }
+}
+
+/// The whole message in `input`, which it takes over, within `limits`. Any
+/// fatal error — including input ending before a multipart's closing
+/// delimiter — refuses the message; read what can be read before a fatal
+/// error with `reader`. Recoverable defects (such as an outer delimiter
+/// closing an unfinished inner multipart) still return `Ok`, listed on
+/// `message.defects`.
+///
+/// ```jet
+/// message: parse("Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\n\r\none\r\n--b--\r\n".bytes()) !! panic("{err}")
+/// message.parts.len() // => 1
+/// message.parts[0].text() !! panic("{err}") // => one
+/// parse("no colon\r\n\r\n".bytes()) == .Err(_) // => true
+/// ```
+parse: fn(input: ^^[U8], limits: MailLimits{MailLimits.safe()}) -[]> MailMessage MailError! {
+    ^source: reader(MailBytes{data: input.move(), at: 0}, limits: limits)
+    // The part being read and those around it, outermost first.
+    ^open: [MailMessage]{}
+    loop {
+        part: source.next()! ?? break
+        close_to(^open, part.depth)
+        ^body: [U8]{}
+        loop {
+            chunk: source.read_body(C_READ_CHUNK)!
+            if chunk.len() == 0 { break }
+            body.extend(chunk)
+        }
+        open.push(MailMessage{part: part, body: body, parts: [MailMessage]{}, defects: [MailError]{}})
+    }
+    close_to(^open, 1)
+    ^message: open.pop() ?? panic("core.net.mail.parse: a message has a first part")
+    message.defects = source.defects()
+    Ok(message)
+}
+
+// Puts each part deeper than `depth` into the one around it.
+priv close_to: fn(open: ^[MailMessage], depth: Int) {
+    loop open.len() > depth && open.len() > 1 {
+        inner: open.pop() ?? break
+        open[open.len() - 1].parts.push(inner)
+    }
+}
+
+// Hands out `step` bytes a read, so every place in a message meets a read's end.
+priv MailTestChunks: struct {
+    data: [U8],
+    at: Int,
+    step: Int,
+
+    impl Reader {
+        read_bytes: fn(^self, limit: Int) -> [U8] IOError! {
+            ^out: [U8]{}
+            _: self.read_into(^out, limit)!
+            Ok(out)
+        }
+
+        read_into: fn(^self, buffer: ^[U8], limit: Int) -> Int IOError! {
+            ^count: 0
+            loop count < limit && count < self.step && self.at < self.data.len() {
+                buffer.push(self.data[self.at])
+                self.at += 1
+                count += 1
+            }
+            Ok(count)
+        }
+    }
+}
+
+// Every part as `depth type [body]`, then the defects and any refusal.
+priv outline: fn(text: String, step: Int) -> String {
+    ^source: reader(MailTestChunks{data: text.bytes().copy(), at: 0, step: step})
+    ^out: [String]{}
+    ^refusal: ""
+    loop {
+        part: source.next() !! {
+            refusal = " refused {err.kind:Debug}"
+            break
+        } ?? break
+        ^body: [U8]{}
+        loop {
+            chunk: source.read_bytes(7) !! {
+                body.extend("<refused>".bytes())
+                break
+            }
+            if chunk.len() == 0 { break }
+            body.extend(chunk)
+        }
+        out.push("{part.depth} {part.content_type} [{String.from_bytes(body) !! "not UTF-8"}]")
+    }
+    loop defect in source.defects() { out.push("defect {defect.kind:Debug}") }
+    "{out.join(", ")}{refusal}"
+}
+
+#Test("MailError is never transient") {
+    loop kind in [MailReason]{.Limit, .Malformed, .Truncated, .Boundary, .DuplicateField, .Address, .Charset, .Encoding, .IO} {
+        assert(!MailError{kind: kind, byte_offset: None, part: None, field: None, reason: "bad"}.transient())
+    }
+}
+
+#Test("the reader finds the same parts wherever the source's reads end") {
+    nested: "Subject: x\r\nContent-Type: multipart/mixed; boundary=out\r\n\r\npreamble\r\n--out\r\n\r\none\r\n--outer\r\n-- out\r\n\r\n--out \t\r\nContent-Type: multipart/alternative; boundary=\"in ner\"\r\n\r\n--in ner\r\nContent-Type: text/html\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n<b>=3D=\r\n</b>\r\n--in ner--\r\nskipped\r\n--out\r\nContent-Type: message/rfc822\r\n\r\nSubject: y\r\nContent-Transfer-Encoding: base64\r\n\r\naGVs\r\nbG8=\r\n--out--\r\nepilogue\r\n--out\r\n"
+    want: "0 multipart/mixed [], 1 text/plain [one\r\n--outer\r\n-- out\r\n], 1 multipart/alternative [], 2 text/html [<b>=</b>], 1 message/rfc822 [], 2 text/plain [hello]"
+    loop step in [Int]{1, 2, 3, 7, 64, 76, 77, 78, 100000} { assert_eq(outline(nested, step), want) }
+    bare: nested.replace("\r\n", "\n")
+    loop step in [Int]{1, 77, 100000} { assert_eq(outline(bare, step), want.replace("\r\n", "\n")) }
+}
+
+#Test("a multipart cut short gives its parts, then says so") {
+    head: "Content-Type: multipart/mixed; boundary=b\n\n"
+    loop step in [Int]{1, 100000} {
+        assert_eq(outline("{head}--b\n\none", step), "0 multipart/mixed [], 1 text/plain [one] refused Truncated")
+        assert_eq(outline("{head}--b\n\none\n--b", step), "0 multipart/mixed [], 1 text/plain [one], 1 text/plain [] refused Truncated")
+        assert_eq(outline("{head}--b\n\none\n--b-", step), "0 multipart/mixed [], 1 text/plain [one\n--b-] refused Truncated")
+        assert_eq(outline("{head}--b\nContent-Type: multipart/mixed; boundary=in\n\n--in\n\none\n--b--", step), "0 multipart/mixed [], 1 multipart/mixed [], 2 text/plain [one], defect Truncated")
+        assert_eq(outline("{head}--b\nX: 1\n--b--", step), "0 multipart/mixed [], 1 text/plain [], defect Malformed")
+        assert_eq(outline("{head}--b x\n", step), "0 multipart/mixed [] refused Boundary")
+    }
+    assert_eq(outline("", 1), "0 text/plain []")
+    assert_eq(outline("A: 1", 1), "0 text/plain []")
+}
+
+#Test("the tree holds the parts the reader gives") {
+    message: parse("Content-Type: multipart/digest; boundary=b\n\n--b\n\nSubject: one\n\n1\n--b\nContent-Type: text/csv\n\n2\n--b--\n".bytes().copy()) !! panic("{err:Debug}")
+    assert_eq(message.parts.len(), 2)
+    assert_eq(message.parts[0].part.content_type, "message/rfc822")
+    assert_eq(message.parts[0].parts.len(), 1)
+    assert_eq(message.parts[0].parts[0].text() !! panic("{err:Debug}"), "1")
+    assert_eq(message.parts[1].part.content_type, "text/csv")
+    assert_eq(message.parts[1].body, "2".bytes())
+    assert_eq(message.defects.len(), 0)
+}
+
+#Test("parse refuses EOF truncation and records an outer delimiter closing an inner multipart as a defect") {
+    eof_cut: "Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\n\r\none"
+    if parse(eof_cut.bytes().copy()) == {
+        .Err(err) -> assert_eq(err.kind, MailReason.Truncated)
+        .Ok(_) -> panic("expected EOF truncation to be refused")
+    }
+    inner_cut: "Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: multipart/mixed; boundary=in\r\n\r\n--in\r\n\r\none\r\n--b--\r\n"
+    message: parse(inner_cut.bytes().copy()) !! panic("{err:Debug}")
+    assert_eq(message.parts.len(), 1)
+    assert_eq(message.parts[0].parts.len(), 1)
+    assert_eq(message.parts[0].parts[0].text() !! panic("{err:Debug}"), "one")
+    assert_eq(message.defects.len(), 1)
+    assert_eq(message.defects[0].kind, MailReason.Truncated)
+}

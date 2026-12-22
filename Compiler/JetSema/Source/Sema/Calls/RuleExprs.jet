@@ -1842,6 +1842,20 @@ rule_lowered_code: fn(type_delta: ^[foundation.InternerDelta], tables: foundatio
         check.diagnostics.push(shared3.error2("E0916", span, "`{rule.marker}.lower` produced an empty template", "a lowering template must end with the replacement expression", "write the replacement expression inside `#code {{ … }}`"))
         return None
     }
+    // ponytail: a block's rule isn't kept with the expanded code, so the
+    // effect pass could not hold the block to it. To allow one, keep the
+    // template's EffectBodyFacts with the checked body and walk them there.
+    blocks: shared3.effect_body_facts_in_program(parsed.names, parsed.program.tables, body_stmts, parsed.program.rule_facts, foundation.Span{start: position, end: position + wrapped.count_bytes()})
+    block: if {
+        blocks.transact_spans.len() > 0 -> Val("#Transact")
+        blocks.fx_regions.len() == 0 -> None
+        blocks.fx_regions[0].deep -> Val("#On(.Deep)")
+        else -> Val("#FX")
+    }
+    if block == .Val(name) {
+        check.diagnostics.push(shared3.error2("E0916", span, "`{rule.marker}.lower` produced a template with a `{name}` block", "a block's rule can't be checked yet inside a lowering template, and it would be ignored", "move the block into a function and call it from the `#code {{ … }}` template returned by `{rule.marker}.lower`"))
+        return None
+    }
     ^remap: [names_mod.Name]{}
     loop text in parsed.names.texts {
         remap.push(shared3.intern_name(program, ^check.context, text))
@@ -1941,7 +1955,9 @@ rule_lowered_unknown: fn(marker: String, function: String, module_name: String, 
 rule_lowered_find: fn(tables: foundation.ASTTables, own: foundation.ASTTables, expression: foundation.ExprNode, start: Int, end: Int) -> foundation.ExprNode? {
     span: overlay.ast_over_expr_source_span(tables, own, expression)
     if span.start == start && span.end == end { return Val(expression) }
-    if start < span.start || end > span.end { return None }
+    // Only the start bounds the operands: a call's span ends at its name,
+    // before the arguments in its parentheses.
+    if start < span.start { return None }
     ^inner: [foundation.ExprNode]{}
     kind: foundation.ast_over_expr_kind(tables, own, expression)
     if kind == .Paren { inner.push(foundation.ast_over_expr_paren(tables, own, expression).value) }
@@ -1986,6 +2002,27 @@ rule_lowered_find: fn(tables: foundation.ASTTables, own: foundation.ASTTables, e
         if rule_lowered_find(tables, own, node, start, end) == .Val(found) { return Val(found) }
     }
     None
+}
+
+#Test("A lowering finds each argument of a call in a closure's body") {
+    text: "QUEUED: enqueue(fn() {{ self.note(id, \"added\", TaskID{{value: 41}}) }})\nBOUND: live(fn() {{ lookup(key, deep(inner))! }})\n"
+    parsed: entry_mod.parse_generated_source(text.bytes())
+    assert_eq(parsed.program.items.len(), 2)
+    own: foundation.ASTTables{}
+    wanted: [[String]]{
+        [String]{"self", "id", "\"added\"", "TaskID{{value: 41}}"},
+        [String]{"key", "inner"},
+    }
+    loop (index, item) in parsed.program.items {
+        if item == .Const(definition) {
+            loop part in wanted[index] {
+                start: text.find(part) ?? panic("`{part}` is not in the text")
+                found: rule_lowered_find(parsed.program.tables, own, definition.value, start, start + part.len())
+                assert(found != None, "`{part}` was not found in the heard call")
+            }
+            assert(rule_lowered_find(parsed.program.tables, own, definition.value, 0, 3) == None)
+        } else { panic("the text holds two constants") }
+    }
 }
 
 #Test("Rule target type identity collection deduplicates in first-seen order") {
@@ -2130,8 +2167,7 @@ priv(package) sema_rule_collect_expr_targets: fn(value: foundation.TComptimeValu
 
 priv(package) SemaRuleTypeProduct: struct {
     canonical: Int,
-    // Move the first publication to its host. A later flush promotes
-    // this same canonical slot to a retained, reusable product.
+    // A flush can lend the value to its host until the final retry returns.
     info: foundation.TComptimeValue?,
     nested: [String],
 }
@@ -2142,6 +2178,8 @@ RuleTargetCache: struct {
     catalog: [applied_rules.TAppliedRuleCatalog]{[applied_rules.TAppliedRuleCatalog]{}},
     type_info_cache: [ComptimeReflectionTypeInfoCache]{[ComptimeReflectionTypeInfoCache]{}},
     type_info_builds: Int{0},
+    // Reflection calls across flushes, including unsuccessful lookups.
+    types_described: Int{0},
     registry: SemaRuleRegistryStamp?{None},
     validated: Bool{false},
     floor: foundation.InternerMarks?{None},

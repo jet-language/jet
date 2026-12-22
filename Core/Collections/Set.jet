@@ -716,21 +716,10 @@ priv HashSetTable: struct<T> {
         mask: cap - 1
         ^idx: h & mask
         loop {
-            w: self.slots.trailer_get(idx)
-            if w == U64{0} {
-                return mem.HashProbe{bucket: -1, entry: -1, insert_bucket: idx}
-            }
-            if mem.table_word_hash(w) == h {
-                pos: mem.table_word_pos(w)
-                if self.slots.view_at(pos) == .Val(view) {
-                    loop held in view {
-                        if mem.__key_equal<T>(held.value, value) {
-                            return mem.HashProbe{bucket: idx, entry: pos, insert_bucket: idx}
-                        }
-                    }
-                }
-            }
-            idx = (idx + 1) & mask
+            hit: self.slots.scan_hash(h, idx)
+            if hit.entry < 0 { return hit }
+            loop held in self.slots.view_at(hit.entry) { if mem.__key_equal<T>(held.value, value) { return hit } }
+            idx = (hit.bucket + 1) & mask
         }
     }
 

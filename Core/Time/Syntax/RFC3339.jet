@@ -1,20 +1,39 @@
 // RFC 3339 date-time grammar for checked `DateTime{...}` literals.
-use core.grammar.[Grammar]
-
-priv Timestamp: Grammar{
-        timestamp : y=year '-' m=two '-' d=two sep=T_SEP hh=two ':' mm=two ':' ss=two frac=fraction? zone=tz EOF ;
-        year      : a=DIGIT b=DIGIT c=DIGIT d=DIGIT ;
-        two       : a=DIGIT b=DIGIT ;
-        fraction  : '.' digits+=DIGIT+ ;
-        tz        : z=UTC # Utc
-                  | sign=('+' | '-') hh=two ':' mm=two # Offset
-                  ;
-        T_SEP     : [T] ;
-        UTC       : [Z] ;
-        DIGIT     : [0-9] ;
+use {
+    core.grammar.[Grammar]
+    core.grammar.sink.[GrammarSink]
 }
 
+priv Timestamp: Grammar{
+        timestamp : date=DATE sep=T_SEP time=TIME frac=FRACTION? zone=tz EOF ;
+        tz        : z=UTC # Utc
+                  | offset=OFFSET # Offset
+                  ;
+        DATE      : [0-9] [0-9] [0-9] [0-9] '-' [0-9] [0-9] '-' [0-9] [0-9] ;
+        TIME      : [0-9] [0-9] ':' [0-9] [0-9] ':' [0-9] [0-9] ;
+        FRACTION  : '.' [0-9]+ ;
+        OFFSET    : [+\-] [0-9] [0-9] ':' [0-9] [0-9] ;
+        T_SEP     : [T] ;
+        UTC       : [Z] ;
+}
+
+// The token kinds a sink reads, named once: numbering a case per token costs
+// an allocation each.
+priv DATE_KIND: TimestampToken.Date.to_int()
+
+priv TIME_KIND: TimestampToken.Time.to_int()
+
+priv FRACTION_KIND: TimestampToken.Fraction.to_int()
+
+priv OFFSET_KIND: TimestampToken.Offset.to_int()
+
+priv UTC_KIND: TimestampToken.Utc.to_int()
+
+// The numbers of a timestamp, each written as its token arrives, with no
+// tree built. The grammar has checked every digit, and a date, a time and an
+// offset each have fixed columns.
 RFC3339Parts: struct {
+    priv bytes: [U8],
     year: Int,
     month: Int,
     day: Int,
@@ -25,70 +44,63 @@ RFC3339Parts: struct {
     offset_hour: Int,
     offset_minute: Int,
     offset_neg: Bool,
-    time_text: String,
-}
+    // Where the zone starts: the time is bytes `11..<zone_at`. It is 0 for a
+    // text that is no timestamp.
+    zone_at: Int,
 
-priv digit_val: fn(s: String) -> Int {
-    b: s.bytes()
-    if b.len() == 1 { Int{b[0]} - 48 } else { 0 }
-}
+    // The number the two digits at `at` write.
+    priv two: fn(self, at: Int) -> Int { Int{self.bytes[at]} * 10 + Int{self.bytes[at + 1]} - 528 }
 
-priv two_val: fn(t: Two) -> Int {
-    digit_val(t.a) * 10 + digit_val(t.b)
-}
+    impl GrammarSink {
+        open: fn(^self, _rule: Int) {}
 
-priv year_val: fn(y: Year) -> Int {
-    digit_val(y.a) * 1000 + digit_val(y.b) * 100 + digit_val(y.c) * 10 + digit_val(y.d)
+        close: fn(^self, _rule: Int) {}
+
+        token: fn(^self, kind: Int, start: Int, end: Int) {
+            if {
+                kind == DATE_KIND -> {
+                    self.year = self.two(start) * 100 + self.two(start + 2)
+                    self.month = self.two(start + 5)
+                    self.day = self.two(start + 8)
+                }
+                kind == TIME_KIND -> {
+                    self.hour = self.two(start)
+                    self.minute = self.two(start + 3)
+                    self.second = self.two(start + 6)
+                }
+                kind == FRACTION_KIND -> {
+                    // More than nine digits are refused, never read.
+                    if end - start > 10 {
+                        self.nanos = -1
+                    } else {
+                        ^nanos: 0
+                        loop at in start + 1..<end { nanos = nanos * 10 + Int{self.bytes[at]} - 48 }
+                        loop _ in end - start..<10 { nanos *= 10 }
+                        self.nanos = nanos
+                    }
+                }
+                kind == OFFSET_KIND -> {
+                    self.zone_at = start
+                    self.offset_neg = self.bytes[start] == 45
+                    self.offset_hour = self.two(start + 1)
+                    self.offset_minute = self.two(start + 4)
+                }
+                kind == UTC_KIND -> self.zone_at = start
+                else -> {}
+            }
+        }
+    }
 }
 
 /// Parses an RFC 3339 timestamp through the checked `Timestamp` grammar and
-/// returns its integer fields directly from the parse tree (or `None` when the
-/// syntax does not match or fractional seconds exceed 9 digits).
-parse_rfc3339_parts: fn(text: String) -> RFC3339Parts? {
-    ts: if Timestamp.parse(text) == {
-        .Ok(parsed) -> parsed
-        .Err(_) -> return None
-    }
-    ^nanos: 0
-    ^frac_text: ""
-    if ts.frac == .Val(f) {
-        if f.digits.len() == 0 || f.digits.len() > 9 { return None }
-        frac_text = "."
-        loop d in f.digits {
-            nanos = nanos * 10 + digit_val(d)
-            frac_text = "{frac_text}{d}"
-        }
-        ^pad: f.digits.len()
-        loop pad < 9 {
-            nanos *= 10
-            pad += 1
-        }
-    }
-    ^offset_hour: 0
-    ^offset_minute: 0
-    ^offset_neg: false
-    if ts.zone == {
-        .Utc(_) -> {}
-        .Offset(sign, hh, mm) -> {
-            offset_neg = sign == "-"
-            offset_hour = two_val(hh)
-            offset_minute = two_val(mm)
-        }
-    }
-    time_text: "{ts.hh.a}{ts.hh.b}:{ts.mm.a}{ts.mm.b}:{ts.ss.a}{ts.ss.b}{frac_text}"
-    Val(RFC3339Parts{
-        year: year_val(ts.y),
-        month: two_val(ts.m),
-        day: two_val(ts.d),
-        hour: two_val(ts.hh),
-        minute: two_val(ts.mm),
-        second: two_val(ts.ss),
-        nanos: nanos,
-        offset_hour: offset_hour,
-        offset_minute: offset_minute,
-        offset_neg: offset_neg,
-        time_text: time_text,
-    })
+/// returns its integer fields. Its `zone_at` is 0 when the syntax does not
+/// match or the fraction has more than 9 digits: an optional would put the
+/// fields in a block of their own.
+parse_rfc3339_parts: fn(text: String) -> RFC3339Parts {
+    ^parts: RFC3339Parts{bytes: text.bytes(), year: 0, month: 0, day: 0, hour: 0, minute: 0, second: 0, nanos: 0, offset_hour: 0, offset_minute: 0, offset_neg: false, zone_at: 0}
+    if Timestamp.parse_into(text, ^parts) == .Err(_) { parts.zone_at = 0 }
+    if parts.nanos < 0 { parts.zone_at = 0 }
+    parts
 }
 
 rfc3339_syntax_ok: fn(text: String) -> Bool {
@@ -96,4 +108,28 @@ rfc3339_syntax_ok: fn(text: String) -> Bool {
         .Ok(_) -> true
         .Err(_) -> false
     }
+}
+
+#Test("the typed parts take exactly what the Timestamp grammar takes") {
+    base: "2016-12-31T23:59:60.123456789+02:30"
+    ^texts: [String]{"", "2024-02-29T13:04:05Z", "2024-02-29T13:04:05.Z", "2024-02-29T13:04:05.5", "2024-02-29T13:04:05+0230", "2024-02-29T13:04:05Zz", "2024-02-29t13:04:05z", " 2024-02-29T13:04:05Z", "2024-02-29T13:04:05Z ", "٢٠٢٤-02-29T13:04:05Z", "9999-99-99T99:99:99-99:99", "0000-00-00T00:00:00.000000001Z"}
+    // Every prefix of a full timestamp, and that timestamp with each byte replaced.
+    loop at in 0..base.len() {
+        texts.push(base.slice(0, at))
+        if at == base.len() { skip }
+        loop mark in [String]{"0", "9", "/", ":", "-", "+", ".", "T", "Z", " ", "x"} {
+            texts.push("{base.slice(0, at)}{mark}{base.slice(at + 1, base.len())}")
+        }
+    }
+    loop text in texts {
+        assert_eq("{text} {parse_rfc3339_parts(text).zone_at > 0}", "{text} {rfc3339_syntax_ok(text)}")
+    }
+    // The one rule the grammar does not write: at most nine fraction digits.
+    assert(rfc3339_syntax_ok("2024-02-29T13:04:05.1234567890Z"))
+    assert_eq(parse_rfc3339_parts("2024-02-29T13:04:05.1234567890Z").zone_at, 0)
+}
+
+#Test("the typed parts hold every field") {
+    p: parse_rfc3339_parts("2016-12-31T23:59:60.0125-02:30")
+    assert_eq("{p.year} {p.month} {p.day} {p.hour} {p.minute} {p.second} {p.nanos} {p.offset_hour} {p.offset_minute} {p.offset_neg} {p.zone_at}", "2016 12 31 23 59 60 12500000 2 30 true 24")
 }

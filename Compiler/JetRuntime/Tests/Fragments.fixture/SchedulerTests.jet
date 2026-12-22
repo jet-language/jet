@@ -531,10 +531,11 @@ scheduler_test_replay_deadlines: fn() {
     }
     scheduler_test_require(sync_load(quiesce_log) == I64{1000} && sync_load(quiesce_log + I64{8}) == I64{1000})
     jet_rt_free(quiesce_log, I64{24}, I64{8})
-    // A cancel is delivered at the task's next check (Scheduler.jet
-    // scheduler_check_loops): the poll a loop iteration starts with or the
-    // poll after a call. The check takes the attention bit once; the cancel
-    // flag stays for the wait points, so no later check delivers it again.
+    // A cancel is delivered at the task's next turn or wait-point check
+    // (Scheduler.jet scheduler_check_loops), never originated by a post-call
+    // propagate poll after a call returned a value. The check takes the
+    // attention bit once; the cancel flag stays for the wait points, so no
+    // later check delivers it again.
     scheduler_control_cancel(root)
     scheduler_test_require(jet_scheduler_native_poll() == I64{1})
     scheduler_test_require(sync_load(root + I64{24}) & SCHEDULER_ATTEND_CANCEL == I64{0} && sync_load(root + I64{16}) == I64{1})
@@ -542,6 +543,8 @@ scheduler_test_replay_deadlines: fn() {
     scheduler_test_require(jet_scheduler_native_poll() == I64{0} && jet_rt_session_propagate() == I64{0})
     sync_store(root + I64{16}, I64{0})
     scheduler_control_cancel(root)
+    scheduler_test_require(jet_rt_session_propagate() == I64{0})
+    scheduler_test_require(jet_rt_session_turn() == I64{1})
     scheduler_test_require(jet_rt_session_propagate() == I64{1})
     scheduler_control_discard_stop(root)
     sync_store(root + I64{16}, I64{0})

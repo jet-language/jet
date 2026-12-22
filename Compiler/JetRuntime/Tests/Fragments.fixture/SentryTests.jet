@@ -354,6 +354,41 @@ sentry_test_shared_start: fn(count: I64) -> I64 {
     sentry_test_require(sentry_test_walked(I64{2048}) == I64{1})
     sentry_test_require(sentry_test_shared_start(I64{512}) == I64{0})
     sentry_test_require(sentry_test_shared_start(I64{2048}) == I64{0})
+    // the_quick_answer_is_given_only_where_the_full_check_finds_no_fault
+    sentry_test_reset()
+    jet_rt_sentry_set_hardened(I64{0})
+    quick: jet_rt_alloc(I64{24}, I64{8})
+    quick_base: thread_base()
+    sentry_bump_epoch()
+    jet_rt_sentry_register_allocation(quick, I64{24})
+    sentry_test_require(!sentry_plainly_live(quick_base, quick, I64{8}, I64{8}))
+    sentry_test_require(jet_rt_sentry_check(quick, I64{8}, I64{8}, I64{1}) == I64{0})
+    sentry_test_require(sentry_plainly_live(quick_base, quick, I64{8}, I64{8}))
+    sentry_test_require(sentry_plainly_live(quick_base, quick + I64{16}, I64{8}, I64{8}))
+    sentry_test_require(sentry_plainly_live(quick_base, quick, I64{24}, I64{8}))
+    sentry_test_require(sentry_plainly_live(quick_base, quick + I64{23}, I64{1}, I64{1}))
+    // Past the end by one byte, wholly past it, before the start.
+    sentry_test_require(!sentry_plainly_live(quick_base, quick + I64{16}, I64{9}, I64{1}))
+    sentry_test_require(!sentry_plainly_live(quick_base, quick + I64{24}, I64{1}, I64{1}))
+    sentry_test_require(!sentry_plainly_live(quick_base, quick - I64{1}, I64{2}, I64{1}))
+    // Misaligned, an alignment that is no power of two, none, and lengths
+    // of zero and of 2^63 bytes and more: all left to the full check.
+    sentry_test_require(!sentry_plainly_live(quick_base, quick + I64{1}, I64{8}, I64{8}))
+    sentry_test_require(!sentry_plainly_live(quick_base, quick, I64{8}, I64{3}))
+    sentry_test_require(!sentry_plainly_live(quick_base, quick, I64{8}, I64{0}))
+    sentry_test_require(!sentry_plainly_live(quick_base, quick, I64{0}, I64{1}))
+    sentry_test_require(!sentry_plainly_live(quick_base, quick, I64{-1}, I64{1}))
+    // A watched (hardened) image is never answered quickly.
+    jet_rt_sentry_set_hardened(I64{1})
+    sentry_test_require(!sentry_plainly_live(quick_base, quick, I64{8}, I64{8}))
+    jet_rt_sentry_set_hardened(I64{0})
+    sentry_test_require(sentry_plainly_live(quick_base, quick, I64{8}, I64{8}))
+    // One release ends every quick answer about the storage.
+    jet_rt_sentry_quarantine(quick, I64{24})
+    sentry_test_require(!sentry_plainly_live(quick_base, quick, I64{8}, I64{8}))
+    sentry_test_require(jet_rt_sentry_check(quick, I64{8}, I64{8}, I64{1}) == I64{2})
+    jet_rt_free(quick, I64{24}, I64{8})
+    jet_rt_sentry_set_hardened(I64{1})
     // hardened_watch_names_unwritten_reads_lent_writes_and_second_releases
     sentry_test_reset()
     raw: jet_rt_alloc(I64{16}, I64{8})

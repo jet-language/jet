@@ -338,10 +338,17 @@ lexer_match_to: fn(lexer: GrammarLexer, kind: Int, bytes: [U8], at: Int, stop: I
     ^end: -1
     ^pos: at
     loop state >= 0 {
-        if lexer.accept[state] > 0 { end = pos }
-        if lexer.accept[state] == 2 || pos >= stop { return end }
-        state = lexer.next[state * lexer.columns + lexer_column(lexer, code_point_at(bytes, pos))]
-        pos += code_point_width(Int{bytes[pos]})
+        accept: lexer.accept[state]
+        if accept > 0 { end = pos }
+        if accept == 2 || pos >= stop { return end }
+        first: Int{bytes[pos]}
+        if first < 128 {
+            state = lexer.next[state * lexer.columns + lexer.ascii[first]]
+            pos += 1
+        } else {
+            state = lexer.next[state * lexer.columns + bounds_column(lexer, code_point_at(bytes, pos))]
+            pos += code_point_width(first)
+        }
     }
     end
 }
@@ -369,19 +376,29 @@ GrammarLexeme: struct {
     hole: Int,
 }
 
-/// Where a parse is. `text` is the input (the parts joined, for a checked
+/// Where a parse is. `bytes` are the input (the parts joined, for a checked
 /// literal with holes) and `holes` the byte offsets the holes sit at, in
 /// order. `at` is the next byte to read, with skipped tokens not yet
-/// passed, and `hole` the index of the next hole. `depth` counts the rules
+/// passed, and `hole` the index of the next hole. `from` is where the token
+/// taken last starts; it ends at `at`. `ahead` is the kind
+/// of the token found next, at bytes `ahead_start..<ahead_end`, or
+/// `NO_TOKEN`: the parser takes it without reading it again. Generated code
+/// leaves the end of a match in `matched` and a decision made in `branch`
+/// (-1 for none). `depth` counts the rules
 /// the parse is inside. `errors` are the errors so far; `quiet` is set
 /// after an error until the parser resynchronizes, so one spot reports
 /// once.
 GrammarCursor: struct {
-    text: String,
     bytes: [U8],
     holes: [Int],
     at: Int,
     hole: Int,
+    from: Int,
+    ahead: Int,
+    ahead_start: Int,
+    ahead_end: Int,
+    matched: Int,
+    branch: Int,
     depth: Int,
     quiet: Bool,
     errors: [GrammarError],
@@ -400,6 +417,7 @@ GrammarCursor: struct {
 grammar_scanner_of: fn(lexer: GrammarLexer, keywords: GrammarKeywords, tokens: [GrammarToken], decisions: [GrammarDecision]) -> GrammarScanner {
     ^names: [String]{}
     ^texts: [String]{}
+    ^literals: [[U8]]{}
     ^folds: [Bool]{}
     ^words: [Bool]{}
     ^skips: [Int]{}
@@ -409,6 +427,7 @@ grammar_scanner_of: fn(lexer: GrammarLexer, keywords: GrammarKeywords, tokens: [
         literal: k > 0 && token.rule < 0 && token.hole == ""
         names.push(token.name.copy())
         if literal { texts.push(token.text.copy()) } else { texts.push("") }
+        literals.push(if literal { token.text.bytes() } else { [U8]{} })
         folds.push(token.fold)
         words.push(literal && word_shaped(token.text))
         if token.skip { skips.push(k) }
@@ -436,7 +455,7 @@ grammar_scanner_of: fn(lexer: GrammarLexer, keywords: GrammarKeywords, tokens: [
         }
     }
     // copy: the scanner keeps its own tables, the plan's or the literals'
-    GrammarScanner{lexer: lexer.copy(), keywords: keywords.copy(), names: names, texts: texts, folds: folds, words: words, skips: skips, holes: holes, alone: alone, first_steps: first_steps, fallbacks: fallbacks, step_kinds: step_kinds, routes: routes}
+    GrammarScanner{lexer: lexer.copy(), keywords: keywords.copy(), names: names, texts: texts, literals: literals, folds: folds, words: words, skips: skips, holes: holes, alone: alone, first_steps: first_steps, fallbacks: fallbacks, step_kinds: step_kinds, routes: routes}
 }
 
 /// What a generated parser lexes `plan`'s input with.
@@ -452,6 +471,11 @@ grammar_scanner: fn(plan: GrammarPlan) -> GrammarScanner {
     grammar_scanner_of(plan.lexer, plan.keywords, plan.tokens, plan.decisions)
 }
 
+// The input as text, for an error.
+priv cursor_text: fn(cursor: GrammarCursor) -> String {
+    String.from_bytes(cursor.bytes) !! panic("core.grammar.runtime.cursor_text: Core-built text is not UTF-8: {err:Debug}")
+}
+
 /// A cursor at the start of `text`.
 ///
 /// ```jet
@@ -460,7 +484,7 @@ grammar_scanner: fn(plan: GrammarPlan) -> GrammarScanner {
 /// c.bytes.len() // => 5
 /// ```
 cursor_of: fn(text: String) -> GrammarCursor {
-    GrammarCursor{text: text.copy(), bytes: text.bytes(), holes: [Int]{}, at: 0, hole: 0, depth: 0, quiet: false, errors: [GrammarError]{}}
+    GrammarCursor{bytes: text.bytes(), holes: [Int]{}, at: 0, hole: 0, from: 0, ahead: NO_TOKEN, ahead_start: 0, ahead_end: 0, matched: -1, branch: -1, depth: 0, quiet: false, errors: [GrammarError]{}}
 }
 
 /// A cursor at the start of a checked literal's `parts`, with a hole
@@ -468,7 +492,7 @@ cursor_of: fn(text: String) -> GrammarCursor {
 ///
 /// ```jet
 /// c: cursor_of_parts([String]{"a", "b"})
-/// c.text // => ab
+/// c.bytes.len() // => 2
 /// c.holes[0] // => 1
 /// ```
 cursor_of_parts: fn(parts: [String]) -> GrammarCursor {
@@ -478,8 +502,7 @@ cursor_of_parts: fn(parts: [String]) -> GrammarCursor {
         if i > 0 { holes.push(length) }
         length += part.bytes().len()
     }
-    text: parts.join("")
-    GrammarCursor{text: text.copy(), bytes: text.bytes(), holes: holes, at: 0, hole: 0, depth: 0, quiet: false, errors: [GrammarError]{}}
+    GrammarCursor{bytes: parts.join("").bytes(), holes: holes, at: 0, hole: 0, from: 0, ahead: NO_TOKEN, ahead_start: 0, ahead_end: 0, matched: -1, branch: -1, depth: 0, quiet: false, errors: [GrammarError]{}}
 }
 
 /// Whether `kinds` holds `kind`.
@@ -506,7 +529,7 @@ kinds_have: fn(kinds: [Int], kind: Int) -> Bool {
 /// literal_end(scanner, 1, bytes, 0, bytes.len()) // => 2
 /// ```
 literal_end: fn(scanner: GrammarScanner, kind: Int, bytes: [U8], at: Int, stop: Int) -> Int {
-    text: scanner.texts[kind].bytes()
+    text: scanner.literals[kind]
     if at + text.len() > stop { return -1 }
     fold: scanner.folds[kind]
     loop i in 0..<text.len() {
@@ -592,9 +615,9 @@ scan_from: fn(scanner: GrammarScanner, cursor: GrammarCursor, at: Int, hole: Int
     }
     loop k in kinds {
         if k <= 0 || scanner.words[k] { skip }
-        if scanner.texts[k] != "" {
+        if scanner.literals[k].len() > 0 {
             m: literal_end(scanner, k, bytes, start, stop)
-            if m > end || (m >= 0 && m == end && scanner.texts[kind] == "") {
+            if m > end || (m >= 0 && m == end && scanner.literals[kind].len() == 0) {
                 kind = k
                 end = m
             }
@@ -608,6 +631,37 @@ scan_from: fn(scanner: GrammarScanner, cursor: GrammarCursor, at: Int, hole: Int
     }
     if kind == NO_TOKEN { end = start }
     GrammarLexeme{kind: kind, start: start, end: end, hole: hole}
+}
+
+// The end of the longest match of `kind` alone at byte `at`, or -1. A
+// keyword matches a whole word only.
+priv kind_end: fn(scanner: GrammarScanner, kind: Int, bytes: [U8], at: Int, stop: Int) -> Int {
+    if scanner.literals[kind].len() > 0 {
+        end: literal_end(scanner, kind, bytes, at, stop)
+        if end >= 0 && end < stop && scanner.words[kind] && is_word_byte(Int{bytes[end]}) { return -1 }
+        return end
+    }
+    if kind >= scanner.lexer.starts.len() { return -1 }
+    lexer_match_to(scanner.lexer, kind, bytes, at, stop)
+}
+
+// The next token when it is of `kind`, as `scan` over `kind` alone finds it.
+priv scan_kind: fn(scanner: GrammarScanner, cursor: GrammarCursor, kind: Int) -> GrammarLexeme {
+    // Holes and the end of the input go by `scan_from`'s rules.
+    if kind <= 0 || cursor.holes.len() > 0 { return scan(scanner, cursor, scanner.alone[kind]) }
+    stop: cursor.bytes.len()
+    ^start: cursor.at
+    if scanner.skips.len() > 0 {
+        loop start < stop {
+            skipped: skip_at(scanner, cursor.bytes, start, stop, cursor.hole)
+            if skipped.kind == NO_TOKEN { break }
+            start = skipped.end
+        }
+    }
+    if start >= stop { return GrammarLexeme{kind: 0, start: start, end: start, hole: cursor.hole} }
+    end: kind_end(scanner, kind, cursor.bytes, start, stop)
+    if end < 0 { return GrammarLexeme{kind: NO_TOKEN, start: start, end: start, hole: cursor.hole} }
+    GrammarLexeme{kind: kind, start: start, end: end, hole: cursor.hole}
 }
 
 /// The next token among `kinds`; the cursor does not move.
@@ -647,8 +701,17 @@ scan_after: fn(scanner: GrammarScanner, cursor: GrammarCursor, before: GrammarLe
 /// cur.at // => 1
 /// ```
 cursor_take: fn(cursor: ^GrammarCursor, lexeme: GrammarLexeme) {
+    cursor.from = lexeme.start
     cursor.at = lexeme.end
     cursor.hole = lexeme.hole
+    cursor.ahead = NO_TOKEN
+}
+
+// Moves the cursor past the token it holds.
+priv take_ahead: fn(cursor: ^GrammarCursor) {
+    cursor.from = cursor.ahead_start
+    cursor.at = cursor.ahead_end
+    cursor.ahead = NO_TOKEN
 }
 
 /// How an error shows what the parser found: `end of input`, `end of
@@ -714,7 +777,7 @@ expected_names: fn(scanner: GrammarScanner, kinds: [Int]) -> [String] {
 /// ```
 cursor_fail: fn(cursor: ^GrammarCursor, scanner: GrammarScanner, lexeme: GrammarLexeme, kinds: [Int]) {
     if cursor.quiet { return }
-    error: grammar_error_at(cursor.text, lexeme.start, expected_names(scanner, kinds), lexeme_found(scanner, cursor, lexeme))
+    error: grammar_error_at(cursor_text(cursor), lexeme.start, expected_names(scanner, kinds), lexeme_found(scanner, cursor, lexeme))
     cursor.errors.push(error)
     cursor.quiet = true
 }
@@ -750,7 +813,7 @@ cursor_enter: fn(cursor: ^GrammarCursor) -> Bool {
     cursor.depth += 1
     if cursor.depth <= GRAMMAR_MAX_DEPTH { return true }
     if !cursor.quiet {
-        cursor.errors.push(grammar_error_at(cursor.text, cursor.at, [String]{}, "nesting deeper than {GRAMMAR_MAX_DEPTH} rules"))
+        cursor.errors.push(grammar_error_at(cursor_text(cursor), cursor.at, [String]{}, "nesting deeper than {GRAMMAR_MAX_DEPTH} rules"))
         cursor.quiet = true
     }
     false
@@ -814,6 +877,7 @@ cursor_resync: fn(cursor: ^GrammarCursor, scanner: GrammarScanner, stops: [Int])
             cursor_take(^cursor, passed)
         } else {
             cursor.at = lexeme.start + code_point_width(Int{cursor.bytes[lexeme.start]})
+            cursor.ahead = NO_TOKEN
         }
     }
 }
@@ -825,9 +889,7 @@ cursor_resync: fn(cursor: ^GrammarCursor, scanner: GrammarScanner, stops: [Int])
 /// lexeme_text(cur, GrammarLexeme{kind: 1, start: 1, end: 4, hole: 0}) // => ell
 /// ```
 lexeme_text: fn(cursor: GrammarCursor, lexeme: GrammarLexeme) -> String {
-    ^out: [U8]{}
-    loop i in lexeme.start..<lexeme.end { out.push(cursor.bytes[i]) }
-    String.from_bytes(out) !! panic("core.grammar.runtime.lexeme_text: Core-built text is not UTF-8: {err:Debug}")
+    String.from_bytes(cursor.bytes[lexeme.start..<lexeme.end]) !! panic("core.grammar.runtime.lexeme_text: Core-built text is not UTF-8: {err:Debug}")
 }
 
 /// The branch decision `decision` takes at the cursor, reading up to its
@@ -838,13 +900,18 @@ lexeme_text: fn(cursor: GrammarCursor, lexeme: GrammarLexeme) -> String {
 /// ```jet
 /// lexer: GrammarLexer{bounds: [Int]{0}, masked: false, columns: 1, ascii: [Int]{}, starts: [Int]{}, next: [Int]{}, accept: [Int]{}}
 /// kw: GrammarKeywords{displace: [Int]{}, slots: [Int]{}, kinds: [Int]{}, texts: [String]{}, folds: [Bool]{}, next: [Int]{}}
-/// scanner: GrammarScanner{lexer: lexer, keywords: kw, names: [String]{"end of input", "'+'"}, texts: [String]{"", "+"}, folds: [Bool]{false, false}, words: [Bool]{false, false}, skips: [Int]{}, holes: [Int]{}, alone: [[Int]]{[Int]{0}, [Int]{1}}, first_steps: [Int]{0}, fallbacks: [Int]{0}, step_kinds: [[Int]]{[Int]{1}}, routes: [[Int]]{[Int]{-1, 1}}}
+/// scanner: GrammarScanner{lexer: lexer, keywords: kw, names: [String]{"end of input", "'+'"}, texts: [String]{"", "+"}, literals: [[U8]]{[U8]{}, "+".bytes()}, folds: [Bool]{false, false}, words: [Bool]{false, false}, skips: [Int]{}, holes: [Int]{}, alone: [[Int]]{[Int]{0}, [Int]{1}}, first_steps: [Int]{0}, fallbacks: [Int]{0}, step_kinds: [[Int]]{[Int]{1}}, routes: [[Int]]{[Int]{-1, 1}}}
 /// ^cur: cursor_of("+")
 /// parse_decide(^cur, scanner, 0) // => 1
 /// ```
 parse_decide: fn(cursor: ^GrammarCursor, scanner: GrammarScanner, decision: Int) -> Int {
     ^step: scanner.first_steps[decision]
     ^lexeme: scan(scanner, cursor, scanner.step_kinds[step])
+    if lexeme.kind >= 0 && lexeme.hole == cursor.hole {
+        cursor.ahead = lexeme.kind
+        cursor.ahead_start = lexeme.start
+        cursor.ahead_end = lexeme.end
+    }
     loop {
         ^target: -1
         if lexeme.kind >= 0 { target = scanner.routes[step][lexeme.kind] }
@@ -873,7 +940,17 @@ parse_decide: fn(cursor: ^GrammarCursor, scanner: GrammarScanner, decision: Int)
 /// cur.at // => 1
 /// ```
 parse_token: fn(cursor: ^GrammarCursor, scanner: GrammarScanner, kind: Int) -> Bool {
-    cursor_expect(^cursor, scanner, scanner.alone[kind]).kind == kind
+    if cursor.ahead == kind {
+        take_ahead(^cursor)
+        return true
+    }
+    lexeme: scan_kind(scanner, cursor, kind)
+    if lexeme.kind != kind {
+        cursor_fail(^cursor, scanner, lexeme, scanner.alone[kind])
+        return false
+    }
+    cursor_take(^cursor, lexeme)
+    true
 }
 
 /// The text of the next token, taken, when it is of kind `kind`; otherwise
@@ -888,8 +965,12 @@ parse_token: fn(cursor: ^GrammarCursor, scanner: GrammarScanner, kind: Int) -> B
 /// parse_text(^cur, scanner, 1) ?? "" // => ->
 /// ```
 parse_text: fn(cursor: ^GrammarCursor, scanner: GrammarScanner, kind: Int) -> String? {
-    lexeme: cursor_expect(^cursor, scanner, scanner.alone[kind])
-    if lexeme.kind != kind { return None }
+    lexeme: scan_kind(scanner, cursor, kind)
+    if lexeme.kind != kind {
+        cursor_fail(^cursor, scanner, lexeme, scanner.alone[kind])
+        return None
+    }
+    cursor_take(^cursor, lexeme)
     Val(lexeme_text(cursor, lexeme))
 }
 
@@ -975,13 +1056,18 @@ into_skips: fn<S: GrammarSink>(cursor: GrammarCursor, scanner: GrammarScanner, t
 /// sink.tokens // => 1
 /// ```
 into_token: fn<S: GrammarSink>(cursor: ^GrammarCursor, scanner: GrammarScanner, kind: Int, sink: ^S) -> Bool {
-    kinds: scanner.alone[kind]
-    lexeme: scan(scanner, cursor, kinds)
+    if cursor.ahead == kind {
+        if cursor.at < cursor.ahead_start { into_skips(cursor, scanner, cursor.ahead_start, ^sink) }
+        sink.token(kind, cursor.ahead_start, cursor.ahead_end)
+        take_ahead(^cursor)
+        return true
+    }
+    lexeme: scan_kind(scanner, cursor, kind)
     if lexeme.kind != kind {
-        cursor_fail(^cursor, scanner, lexeme, kinds)
+        cursor_fail(^cursor, scanner, lexeme, scanner.alone[kind])
         return false
     }
-    into_skips(cursor, scanner, lexeme.start, ^sink)
+    if cursor.at < lexeme.start { into_skips(cursor, scanner, lexeme.start, ^sink) }
     sink.token(kind, lexeme.start, lexeme.end)
     cursor_take(^cursor, lexeme)
     true
@@ -1165,7 +1251,7 @@ print_token: fn(out: ^[U8], pen: ^GrammarPen, printer: GrammarPrinter, kind: Int
 /// ```
 print_matches: fn(scanner: GrammarScanner, kind: Int, bytes: [U8]) -> Bool {
     if bytes.len() == 0 { return false }
-    if scanner.texts[kind] != "" { return literal_end(scanner, kind, bytes, 0, bytes.len()) == bytes.len() }
+    if scanner.literals[kind].len() > 0 { return literal_end(scanner, kind, bytes, 0, bytes.len()) == bytes.len() }
     lexer_match(scanner.lexer, kind, bytes, 0) == bytes.len()
 }
 

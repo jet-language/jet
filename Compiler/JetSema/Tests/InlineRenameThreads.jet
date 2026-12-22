@@ -1,0 +1,66 @@
+// A source with an inline module lifts its types under new names, which the
+// graph gives their final ids after every source is prepared
+// (sema_registration_inline_sources): each part renames its own programs on
+// its own thread, and the names are the same as on one thread.
+use {
+    foundation: jet_foundation.common
+    parser: jet_parser.shared
+    shared3: jet_sema.shared3
+    shared4: jet_driver.shared4
+}
+use {
+    effect_vocabulary: jet_foundation.effect_vocabulary
+    items: jet_sema.items
+    names_mod: jet_foundation.names
+    pipeline: jet_driver.pipeline
+    target_machine: jet_foundation.target_machine
+    threads_mod: jet_foundation.threads
+}
+
+INLINE_RENAME_MODULES: 5
+
+// Module `index`: an inline module of its own names, then a comment long
+// enough that every source is worth a thread
+// (REGISTRATION_PREPARE_MIN_BYTES_PER_THREAD).
+inline_rename_source: fn(index: Int) -> String {
+    filler: [loop _ in 0..<1200 { "// {"filler ".repeat(9)}" }]
+    "geo{index}: module {{\n    Point{index}: struct {{\n        x: Int,\n    }}\n\n    area{index}: fn(point: Point{index}) -> Int {{ point.x }}\n}}\n\nuse_{index}: fn(point: geo{index}.Point{index}) -> Int {{ point.x }}\n{filler.join("\n")}\n"
+}
+
+// Every root item's name of every module, in order, prepared on `threads`.
+inline_rename_names: fn(threads: threads_mod.CompilerThreads) -> [String] {
+    ^table: names_mod.module_table()
+    ^names: names_mod.name_table_compilation()
+    ^inputs: [shared3.RegistrationModuleInput]{}
+    loop index in 0..<INLINE_RENAME_MODULES {
+        source: inline_rename_source(index)
+        parsed: parser.parse_source(source.bytes())
+        if shared3.has_error_since(parsed.diagnostics, 0) { panic("module {index} did not parse: {parsed.diagnostics:Debug}") }
+        segment: shared3.SourceSegment{generated: foundation.Span{start: 0, end: source.len()}, source_file: "m{index}.jet", source_start: 0, line_starts: [Int]{0}, origin: shared3.SourceOrigin.Snapshot}
+        inputs.push(shared3.RegistrationModuleInput{package_identity: "inline-rename", module_identity: names_mod.module_intern(^table, "inline-rename.m{index}"), module_name: "m{index}", core_source_alias: "", module_path: "m{index}.jet", source_file: "m{index}.jet", source_segments: [shared3.SourceSegment]{segment}, source_origin: shared3.SourceOrigin.Snapshot, program: pipeline.remap_parsed_program(^names, parsed.names, parsed.program.move()), foreign_handles: [shared3.RegistrationForeignHandleFacts]{}, source: source})
+    }
+    main_id: inputs[0].module_identity
+    effects: shared4.canonical_effect_module2(effect_vocabulary.vocabulary_module("IO: struct {{\n    impl Effect {{}}\n}}\n"), ^table) ?? panic("canonical effect module declares no effects")
+    effects_id: effects.module_identity
+    inputs.push(effects)
+    facts: shared3.BuildFacts{package_name: "inline-rename", package_version: "0.1.0", os: "linux", profile: "dev", stamp_git: None, stamp_dirty: false, stamp_toolchain: "fixture", stamp_at: ""}
+    graph: items.registration_prepare_graph(inputs, [shared3.RegistrationImportEdge]{}, "inline-rename", main_id, effects_id, table, [shared3.ForeignProviderInput]{}, target_machine.jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, threads, compilation_names: ^^names) !! panic("registration failed: {err:Debug}")
+    if !graph.complete { panic("incomplete graph: {graph.diagnostics:Debug}") }
+    ^rows: [String]{}
+    loop index in 0..<INLINE_RENAME_MODULES {
+        loop item in graph.modules[index].program.items {
+            rows.push("m{index} {shared3.registration_root_name(graph.interner.names, item)}")
+        }
+    }
+    rows
+}
+
+#Test("inline modules prepared on four threads keep the names one thread gives them") {
+    single: inline_rename_names(threads_mod.compiler_threads_single())
+    parallel: inline_rename_names(threads_mod.CompilerThreads{cap: Val(4), cores: 4, memory_available: None})
+    loop index in 0..<INLINE_RENAME_MODULES {
+        found: [loop row in single { if row.starts_with("m{index} ") && row.contains("Point{index}") { row } else { skip } }]
+        assert_eq(found.len(), 1)
+    }
+    assert_eq(parallel, single)
+}

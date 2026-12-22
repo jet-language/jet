@@ -1,0 +1,79 @@
+use {
+    core.process
+    core.time
+    core.grammar.[Grammar]
+    core.grammar.sink.[GrammarSink]
+}
+
+Row: Grammar{
+        row  : items+=item (',' items+=item)* EOF ;
+        item : text=WORD # Word | text=NUM # Num ;
+        WORD : [a-z]+ ;
+        NUM  : [0-9]+ ('.' [0-9]+)? ;
+        WS   : [ ]+ -> skip ;
+}
+
+TokenCount: struct {
+    tokens: Int,
+
+    impl GrammarSink {
+        open: fn(^self, _rule: Int) {}
+
+        close: fn(^self, _rule: Int) {}
+
+        token: fn(^self, _kind: Int, _start: Int, _end: Int) { self.tokens += 1 }
+    }
+}
+
+row_tokens: fn(text: String) -> Int {
+    ^heard: TokenCount{tokens: 0}
+    _: Row.parse_into(text, ^heard) !! panic("{err}")
+    heard.tokens
+}
+
+// The least time, in ns, 20 parses of `text` took.
+least: fn(text: String) -> Int {
+    ^best: -1
+    loop _ in 0..<20 {
+        watch: time.start()
+        _: row_tokens(text)
+        took: time.elapsed(watch).ns
+        if best < 0 || took < best { best = took }
+    }
+    best
+}
+
+// `short`: 1000 parses of a short row; `long`: 1000 of one with 32 times
+// the tokens; `stamps`: 1000 timestamps; `growth`: whether 32 times the
+// tokens take less than 128 times as long (a parse that went back over its
+// text at each token would take 1024 times as long).
+run: fn() {
+    short: "ab, 12.5, cde, 7"
+    long: "{"{short}, ".repeat(31)}{short}"
+    ^total: 0
+    which: process.args().last() ?? "short"
+    if which == {
+        "stamps" -> {
+            loop i in 0..<1000 {
+                text: if i % 2 == 0 {
+                    "2024-02-29T13:04:05Z"
+                } else {
+                    "2024-02-29T13:04:05.25+02:30"
+                }
+                stamp: time.parse_rfc3339(text) !! panic("{err}")
+                total += stamp.to_unix_ms() % 1000
+            }
+        }
+        "long" -> {
+            loop _ in 0..<1000 { total += row_tokens(long) }
+        }
+        "growth" -> {
+            long_text: "{"{long}, ".repeat(31)}{long}"
+            print("grows in step: {least(long_text) < 128 * least(long)}")
+        }
+        else -> {
+            loop _ in 0..<1000 { total += row_tokens(short) }
+        }
+    }
+    print("total={total}")
+}

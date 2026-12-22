@@ -237,8 +237,16 @@ build_generator: fn(m: ^Module, p: Program, b: ^Builder, function: foundation.Fn
 // delivers the cancel of a dropped stream (the stop check after the call
 // unwinds the body).
 generator_yield_with_state: fn(m: ^Module, p: Program, b: ^Builder, state: Int, value: Int, span: foundation.Span) -> Int {
-    slot: expr2(^m, p, ^b, value)
+    held: expr2(^m, p, ^b, value)
+    slot: own3(^m, p, ^b, held)
     if failed2(b) { return -1 }
+    // The consumer is another task: the value moves to the heap
+    // (BuildMove.jet), and only then into the cell the runtime reads, which
+    // no stop edge ends.
+    if slot == held { close_disarm(^b, held) }
+    guard: ir_guard_pending(^m, p, ^b, slot, span)
+    move_heap(^m, p, ^b, slot)
+    unguard_lent_handle_base(^b, guard)
     ^size: 8
     if slot >= 0 {
         row: b.f.slot_type[slot]
@@ -248,14 +256,7 @@ generator_yield_with_state: fn(m: ^Module, p: Program, b: ^Builder, state: Int, 
     storage: temp2(m, ^b, pointer_row)
     emit2(^b.f, Op2.StackAddress, storage, size, 8, -1, b.line)
     store_at(^m, p, ^b, storage, 0, slot)
-    // The consumer is another task: the value moves to the heap
-    // (BuildMove.jet).
-    if slot >= 0 {
-        zero: word_const(^m, ^b, 0)
-        move_stored_into(^m, p, ^b, b.f.slot_type[slot], storage, 0, MOVE_ENTER, zero)
-    }
     _: runtime3(^m, ^b, "jet_rt_native_generator_yield", [Int]{state, storage}, -1)
-    ^_: span
     return -1
 }
 

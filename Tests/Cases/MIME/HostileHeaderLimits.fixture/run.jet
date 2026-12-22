@@ -1,0 +1,41 @@
+use mail: core.net.mail
+
+// `text` as one message: "accepted", or the kind of its refusal.
+outcome: fn(text: String, limits: mail.MailLimits) -> String {
+    if mail.parse(text.bytes().copy(), limits: limits) == {
+        .Ok(_) -> "accepted"
+        .Err(error) -> "refused {error.kind:Debug}"
+    }
+}
+
+repeated: fn(text: String, count: Int) -> String {
+    ^out: [String]{}
+    loop _ in 0..<count { out.push(text.copy()) }
+    out.join("")
+}
+
+run: fn() {
+    safe: mail.MailLimits.safe()
+    line: "A: {repeated("x", 995)}"
+    print("998-byte line {outcome("{line}\r\n\r\n", safe)}")
+    print("999-byte line {outcome("{line}x\r\n\r\n", safe)}")
+    unlined: mail.MailLimits{max_line_bytes: None, ...mail.MailLimits.safe()}
+    print("999-byte line without its limit {outcome("{line}x\r\n\r\n", unlined)}")
+
+    fold: "\r\n {repeated("y", 900)}"
+    print("18 folds {outcome("A:{repeated(fold, 18)}\r\n\r\n", safe)}")
+    print("19 folds {outcome("A:{repeated(fold, 19)}\r\n\r\n", safe)}")
+    print("19 folds without the line limit {outcome("A:{repeated(fold, 19)}\r\n\r\n", unlined)}")
+
+    print("1000 fields {outcome("{repeated("A: 1\r\n", 1000)}\r\n", safe)}")
+    print("1001 fields {outcome("{repeated("A: 1\r\n", 1001)}\r\n", safe)}")
+
+    // Each line is 1000 bytes with its break; the limit is 262144.
+    lines: repeated("{line}\r\n", 262)
+    print("262000-byte head {outcome("{lines}\r\n", safe)}")
+    print("263000-byte head {outcome("{lines}{line}\r\n\r\n", safe)}")
+
+    small: mail.MailLimits{max_message_bytes: Val(100), ...mail.MailLimits.safe()}
+    print("100-byte message {outcome("A: 1\r\n\r\n{repeated("z", 92)}", small)}")
+    print("101-byte message {outcome("A: 1\r\n\r\n{repeated("z", 93)}", small)}")
+}

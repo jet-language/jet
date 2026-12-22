@@ -105,7 +105,7 @@ condition_wake: fn(node: I64) {
 // reacquiring, even on publication failure, cancellation or timeout.
 condition_finish_wait: fn(condition: I64, node: I64) -> I64 {
     notified: sync_load(wrapping(node + I64{40})) != I64{0} || sync_load(wrapping(node + I64{8})) != I64{0}
-    if jet_rt_session_propagate() == I64{0} && !notified {
+    if jet_scheduler_native_propagate() == I64{0} && !notified {
         slot: sync_load(wrapping(node + I64{16}))
         // After a virtual park only consume the wake and deliver any stop.
         scheduled: replay_mode == REPLAY_SCHEDULE && world_current() == I64{0} && schedule_condition_wait(slot)
@@ -113,7 +113,7 @@ condition_finish_wait: fn(condition: I64, node: I64) -> I64 {
         ^_: scheduler_yield(rt_static_text("Shared condition"), slot, wait)
     }
     condition_unregister(condition, node)
-    jet_rt_session_propagate()
+    jet_scheduler_native_propagate()
 }
 
 condition_interrupted: fn() -> Bool {
@@ -192,7 +192,7 @@ condition_reacquire: fn(cell: I64, confined: Bool) -> Bool {
     // lend part of the value), so it never gives the permit up to wait.
     if !shared_guard_held(guard) || shared_guard_projected(guard) {
         shared_guard_invalid()
-        return jet_rt_session_propagate()
+        return jet_scheduler_native_propagate()
     }
     if editable == (I64{0}) {
         jet_rt_string_clone_into(failure_out, rt_static_text("a condition wait needs an edit guard"))
@@ -222,7 +222,7 @@ condition_reacquire: fn(cell: I64, confined: Bool) -> Bool {
         if result != I64{0} { break }
         reacquired: condition_reacquire(cell, confined)
         if reacquired { sync_store(guard_slot, guard) }
-        resumed: jet_rt_session_propagate()
+        resumed: jet_scheduler_native_propagate()
         if resumed != (I64{0}) {
             result = resumed
             break
@@ -244,7 +244,7 @@ condition_reacquire: fn(cell: I64, confined: Bool) -> Bool {
 #Export(c) jet_rt_shared_guard_wait_once: fn(guard: I64, condition: I64) -> I64 {
     if !jet_rt_shared_guard_held(guard) || sync_load(wrapping(guard + I64{8})) == (I64{0}) {
         shared_guard_invalid()
-        return jet_rt_session_propagate()
+        return jet_scheduler_native_propagate()
     }
     ^_: jet_rt_native_condition_clone(condition)
     node: jet_rt_alloc(I64{48}, I64{8})
@@ -256,7 +256,7 @@ condition_reacquire: fn(cell: I64, confined: Bool) -> Bool {
     jet_rt_native_condition_drop(condition)
     if status != (I64{0}) { return status }
     if !jet_rt_shared_guard_reacquire_and_refresh(guard, I64{0}) {
-        status = jet_rt_session_propagate()
+        status = jet_scheduler_native_propagate()
         return if status != (I64{0}) { status } else { I64{1} }
     }
     I64{0}

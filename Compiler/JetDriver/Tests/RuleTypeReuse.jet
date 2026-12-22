@@ -1,0 +1,56 @@
+// A route expands in more than one compile-time batch. Each batch needs
+// its own host map, but reflecting a declaration twice is redundant.
+use {
+    ahead: "LocalValuesAhead.jet"
+    method_idioms
+    files: core.files
+    pipeline: jet_driver.pipeline
+    shared4: jet_driver.shared4
+}
+
+ROUTE_SOURCE: `package: {
+    name: "route_sample"
+    authority: { allow: [Env.Read, FS.Read, IO, Net, Rand, Time] }
+}
+
+use {
+    web: core.web
+    core.http.server
+}
+
+run: fn() {
+    mux: web.app()
+    _: mux.get("/", fn(_req: HTTPRequest) { Ok(server.response(200, "welcome")) })
+}
+`
+
+#Test("web_route_reflects_each_declaration_once_across_batches") {
+    dir: files.temp_dir("jet_rule_types") !! panic("temp_dir: {err:Debug}")
+    path: files.join(dir.path, "trace")
+    files.write(path, "") !! panic("start trace: {err:Debug}")
+    ^request: ahead.ahead_request(path, ROUTE_SOURCE, 1)
+    request.mode = shared4.CompileMode.Check
+    request.core_sources = method_idioms.idiom_core_rows()
+    request.incremental_dir = ""
+    result: pipeline.compile2(request)!
+    problems: [loop diagnostic in result.diagnostics if diagnostic.severity == 1 { "{diagnostic.code} {diagnostic.what}" }]
+    assert(result.complete && result.internal_problem == None && problems.len() == 0, "{result.internal_problem:Debug} {problems:Debug}")
+    trace: files.read(path) !! panic("read trace: {err:Debug}")
+    ^rounds: 0
+    ^published: 0
+    ^described: 0
+    ^distinct: 0
+    loop line in trace.lines() {
+        if !line.starts_with("counters.comptime.rule_types_") { skip }
+        pair: line.partition(" = ")
+        count: Int.parse(pair.tail) !! panic("invalid counter: {line}")
+        if pair.head == "counters.comptime.rule_types_described" { described += count }
+        if pair.head == "counters.comptime.rule_types_distinct" { distinct = count }
+        if pair.head == "counters.comptime.rule_types_published" && count > 0 {
+            rounds += 1
+            published += count
+        }
+    }
+    assert(rounds >= 2 && distinct > 0 && published > distinct, "expected repeated type requests, got {rounds} batches, {published} keys and {distinct} types")
+    assert_eq(described, distinct)
+}

@@ -1,0 +1,208 @@
+// Legal neighbours for Hole 2: implicit calls touching another module variable,
+// running after the loop, looping over a copy, generic Display on a clean type,
+// and `-[]>` effect rows left unchanged.
+^items: [String]{}
+^count: 0
+
+grow_items: fn() { items.push("grown") }
+
+OtherDisplay: struct {
+    n: Int,
+    impl Display {
+        display: fn(self) -> String {
+            count += 1
+            "other"
+        }
+    }
+}
+
+ItemsDisplay: struct {
+    n: Int,
+    impl Display {
+        display: fn(self) -> String {
+            grow_items()
+            "items"
+        }
+    }
+}
+
+OtherClose: struct {
+    n: Int,
+    impl Close {
+        close: fn(^^self) { count += 1 }
+    }
+}
+
+ItemsClose: struct {
+    n: Int,
+    impl Close {
+        close: fn(^^self) { grow_items() }
+    }
+}
+
+show_generic: fn<T: Display>(v: T) -> String { "{v}" }
+
+add_generic_display: fn<T: Display>(xs: ^[String], v: T) {
+    print("{v}")
+    xs.push("mine")
+}
+
+add_other: fn(xs: ^[String], v: OtherDisplay) {
+    print("{v}")
+    xs.push("mine")
+}
+
+// A generic wrapper with its own Display/Debug ignoring its payload must not
+// falsely trigger E0212 on a noisy payload type argument.
+CleanWrap: struct<T> {
+    inner: T,
+    impl Display {
+        display: fn(self) -> String { "clean-wrap" }
+    }
+    impl Debug {
+        debug: fn(self) -> String { "clean-wrap-debug" }
+    }
+}
+
+forward_clean_wrap: fn<T>(w: CleanWrap<T>) -> String { show_generic(w) }
+
+// Same leaf name `Item` across modules: top-level `Item` writes `items`,
+// while `clean_mod.Item` does not. Using `clean_mod.Item` in a loop over
+// `items` must stay accepted.
+Item: struct {
+    n: Int,
+    impl Display {
+        display: fn(self) -> String {
+            grow_items()
+            "root"
+        }
+    }
+}
+
+clean_mod: module {
+    Item: struct {
+        n: Int,
+        impl Display {
+            display: fn(self) -> String { "clean" }
+        }
+    }
+}
+
+// Named factory returning a dormant lambda whose body uses `ItemsDisplay`:
+// calling the factory inside a borrowing loop does not invoke the lambda.
+make_dormant_display: fn() -> fn() -> Int {
+    fn() -> Int { "{ItemsDisplay{n: 1}}".len() }
+}
+
+// Effect rows stay unchanged by the implicit-call list.
+pure_display_row_unchanged: fn(v: ItemsDisplay) -[]> String { "{v}" }
+
+pure_close_row_unchanged: fn() -[]> Int {
+    v: ItemsClose{n: 1}
+    v.n
+}
+
+run: fn() {
+    items.push("init")
+    other_d: OtherDisplay{n: 1}
+    items_d: ItemsDisplay{n: 1}
+    items_c: ItemsClose{n: 1}
+    // n1: display changes a different module variable.
+    loop x in items { print("{other_d} {x}") }
+    // n2: Close changes a different module variable.
+    loop x in items {
+        c: OtherClose{n: 1}
+        print("{c.n} {x}")
+    }
+    // n3: display runs after the loop.
+    loop x in items { print(x) }
+    print("{items_d}")
+    // n4: loop walks an independent snapshot.
+    snapshot: [loop s in items { s }]
+    loop x in snapshot { print("{items_d} {x}") }
+    // n5: Close runs after the loop (value bound before the loop, field read inside).
+    loop x in items { print("{items_c.n} {x}") }
+    // n6: lent parameter while display changes a different variable, or generic on a clean type.
+    add_other(^items, OtherDisplay{n: 1})
+    add_generic_display(^items, "ok")
+    // Generic Display on a clean type (String) stays accepted.
+    loop x in items { print(show_generic(x)) }
+    // Same-named type in another module (`clean_mod.Item`) does not conflate with top-level `Item`.
+    clean_item: clean_mod.Item{n: 1}
+    root_item: Item{n: 1}
+    print(root_item.n)
+    loop x in items { print("{clean_item} {x}") }
+    // Generic wrapper with custom Display/Debug ignoring noisy payload stays accepted,
+    // both directly and through generic helpers forwarding `CleanWrap<T>`.
+    wrapped: CleanWrap<ItemsDisplay>{inner: ItemsDisplay{n: 1}}
+    print(wrapped.inner.n)
+    loop x in items { print("{wrapped} {wrapped:Debug} {show_generic(wrapped)} {forward_clean_wrap(wrapped)} {x}") }
+    // Dormant lambdas defined inside a borrowing loop (only invoked after the loop)
+    // must not trigger E0212 for their implicit Display or Close calls.
+    ^saved_display: [fn() -> Int]{}
+    ^saved_close: [fn() -> Int]{}
+    loop x in items {
+        later_display: fn() -> Int { "{ItemsDisplay{n: 1}}".len() }
+        later_close: fn() -> Int {
+            v: ItemsClose{n: 1}
+            v.n
+        }
+        saved_display.push(later_display)
+        saved_close.push(later_close)
+        print(x)
+    }
+    loop cb in saved_display { print(cb()) }
+    loop cb in saved_close { print(cb()) }
+    // Invoking a lambda that only constructs and returns a dormant inner lambda
+    // must not trigger E0212 for the inner lambda's implicit Display call.
+    ^saved_nested: [fn() -> Int]{}
+    loop x in items {
+        make_later: fn() -> fn() -> Int {
+            fn() -> Int { "{ItemsDisplay{n: 1}}".len() }
+        }
+        saved_nested.push(make_later())
+        print(x)
+    }
+    loop cb in saved_nested { print(cb()) }
+    // Calling a named helper that returns a dormant lambda must not trigger E0212
+    // while the loop borrows `items`.
+    ^saved_factory: [fn() -> Int]{}
+    loop x in items {
+        saved_factory.push(make_dormant_display())
+        print(x)
+    }
+    loop cb in saved_factory { print(cb()) }
+    // Passing a dormant lambda through a local non-invoking stash lambda must not
+    // trigger E0212 while the loop borrows `items`.
+    ^saved_stash: [fn() -> Int]{}
+    loop x in items {
+        stash: fn(cb: fn() -> Int) -> fn() -> Int { cb }
+        saved_cb: stash(fn() -> Int { "{ItemsDisplay{n: 1}}".len() })
+        saved_stash.push(saved_cb)
+        print(x)
+    }
+    loop cb in saved_stash { print(cb()) }
+    // Passing a dormant lambda through a 9-alias non-invoking stash must stay accepted.
+    ^saved_deep_stash: [fn() -> Int]{}
+    loop x in items {
+        deep_stash: fn(cb: ^^fn() -> Int) -> fn() -> Int {
+            a1: cb
+            a2: a1
+            a3: a2
+            a4: a3
+            a5: a4
+            a6: a5
+            a7: a6
+            a8: a7
+            a9: a8
+            a9
+        }
+        saved_deep_stash.push(deep_stash(fn() -> Int { "{ItemsDisplay{n: 1}}".len() }))
+        print(x)
+    }
+    loop cb in saved_deep_stash { print(cb()) }
+    // Effect rows remain unchanged.
+    print(pure_display_row_unchanged(items_d))
+    print(pure_close_row_unchanged())
+    print("{count} {items.len()}")
+}

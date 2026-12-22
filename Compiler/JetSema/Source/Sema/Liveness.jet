@@ -451,17 +451,19 @@ merge2: fn(into: ^names_mod.NameTable, from: names_mod.NameTable) {
 // `into.spellings`.
 merge_pairs: fn(into: ^shared3.MemberUses, part: shared3.MemberUses) -[Mem.Alloc]> {
     loop (slot, _) in part.fields {
-        field: names_mod.name_index(names_mod.name_intern(^into.spellings, part.spellings.texts[slot & 0xffffffff]))
-        into.fields[((slot >> 32) << 32) | field] = true
+        field: names_mod.name_intern(^into.spellings, part.spellings.texts[Int{slot & U64{4294967295}}])
+        into.fields[((slot >> U64{32}) << U64{32}) | U64{names_mod.name_index(field)}] = true
     }
     loop (slot, _) in part.case_names {
         into.case_names[names_mod.name_pair_slot(^into.spellings, part.spellings.texts[slot >> 32], part.spellings.texts[slot & 0xffffffff])] = true
     }
 }
 
-// The slot of the field spelled `field` read through the owner `owner`.
-field_slot2: fn(owner: foundation.SymbolID, field: names_mod.Name) -> Int {
-    (Int{owner.id} << 32) | names_mod.name_index(field)
+// The slot of the field spelled `field` read through the owner `owner`. An
+// owner id fills its 32 bits, so the slot needs all 64: as an Int most slots
+// are too wide for one word, and each comparison walks a big number.
+field_slot2: fn(owner: foundation.SymbolID, field: names_mod.Name) -> U64 {
+    (U64{owner.id} << U64{32}) | U64{names_mod.name_index(field)}
 }
 
 // Each named type `ty` holds, by last name segment.
@@ -704,8 +706,9 @@ member_uses_range: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphM
                 type_names2(graph.interner, type_delta, error, ^uses.read_types)
             }
             loop node_row in 0..<function.tree.nodes.len() {
-                node: body.node_at(function.tree, node_row)
-                if node.kind == .CtLit(_) { computed.push(node.span) }
+                if function.tree.nodes[node_row].kind == .Wide(slot) && function.tree.wide_nodes[slot] == .CtLit(_) {
+                    computed.push(function.tree.nodes[node_row].span)
+                }
             }
             loop stmt_row in 0..<function.tree.stmts.len() {
                 statement: body.stmt_at(function.tree, stmt_row)
@@ -869,9 +872,8 @@ marked_signature_uses: fn(type_table: foundation.Interner, type_delta: ^[foundat
 // (sema_fact_prepared_expr): a literal holding no code.
 landed_value: fn(tree: foundation.Tree, id: Int) -> Bool {
     row: body.node_index(tree, id)
-    if tree.nodes[row].kind == .IntLit(_, _) || tree.nodes[row].kind == .BoolLit(_) || body.kind_at(tree, row) == .CtLit(_) {
-        return true
-    }
+    if tree.nodes[row].kind == .IntLit(_, _) || tree.nodes[row].kind == .BoolLit(_) { return true }
+    if tree.nodes[row].kind == .Wide(slot) { return tree.wide_nodes[slot] == .CtLit(_) }
     if tree.nodes[row].kind == .StrLit(parts) {
         loop part in parts {
             if part == .Interpolation(_, _) { return false }
@@ -1275,7 +1277,7 @@ MemberUses: struct {
     spellings: names_mod.NameTable,
     // A field read through its owner: the owner id high, the field's
     // spelling id low (sema_liveness_field_slot).
-    fields: [Int:Bool],
+    fields: [U64:Bool],
     // A field name read where no owner is known (an optional chain, a
     // destructuring, a pattern): every field of that name counts as read.
     field_names: names_mod.NameTable,
@@ -1293,7 +1295,7 @@ MemberUses: struct {
     program_index: Bool,
 
     empty: fn() -> MemberUses {
-        MemberUses{spellings: names_mod.name_table(), fields: [Int:Bool]{}, field_names: names_mod.name_table(), cases: [U32:Bool]{}, case_names: [Int:Bool]{}, read_types: names_mod.name_table(), built_types: names_mod.name_table(), program_index: false}
+        MemberUses{spellings: names_mod.name_table(), fields: [U64:Bool]{}, field_names: names_mod.name_table(), cases: [U32:Bool]{}, case_names: [Int:Bool]{}, read_types: names_mod.name_table(), built_types: names_mod.name_table(), program_index: false}
     }
 }
 
@@ -1322,60 +1324,72 @@ member_body_uses: fn(interner: foundation.Interner, function: foundation.FnBody,
         }
     }
     loop node_row in 0..<tree.nodes.len() {
-        kind: body.kind_at(tree, node_row)
-        if kind == .Field(_, field) && written.get(tree.nodes[node_row].id) == None {
-            note_field2(field, ^uses)
-        }
-        if kind == .OptField(_, member, _) { ^_: names_mod.name_intern(^uses.field_names, member) }
-        if kind == .PoolSlot(_, _, _, field, _, _) && field == .Val(name) {
-            ^_: names_mod.name_intern(^uses.field_names, name)
-        }
-        if kind == .SharedGuardMap(_, path, _) {
-            loop field in path { note_field2(field, ^uses) }
-        }
-        if kind == .SharedGuardSplit(_, first, second, _) {
-            loop field in first { note_field2(field, ^uses) }
-            loop field in second { note_field2(field, ^uses) }
-        }
-        // The program's compiler index (`b.program.types()`,
-        // `b.program.definitions()`) reflects every type the program declares.
-        if kind == .HostCall(call) && call == .Method(receiver, method, _) && (method == "types" || method == "definitions") {
-            if foundation.expr_type_id(tree.expr_types, receiver) == .Val(tid) {
-                if call_compiler_value_owner(interner, type_delta, tid) == Val("ProgramInfo") {
-                    uses.program_index = true
+        // Read each row where it lies: a copy of every row costs more than the
+        // few that hold a use.
+        if tree.nodes[node_row].kind == .Wide(slot) {
+            if tree.wide_nodes[slot] == .Field(_, field) && written.get(tree.nodes[node_row].id) == None {
+                note_field2(field, ^uses)
+            }
+            if tree.wide_nodes[slot] == .PoolSlot(_, _, _, field, _, _) && field == .Val(name) {
+                ^_: names_mod.name_intern(^uses.field_names, name)
+            }
+            if tree.wide_nodes[slot] == .SharedGuardSplit(_, first, second, _) {
+                loop field in first { note_field2(field, ^uses) }
+                loop field in second { note_field2(field, ^uses) }
+            }
+            // The program's compiler index (`b.program.types()`,
+            // `b.program.definitions()`) reflects every type the program declares.
+            if tree.wide_nodes[slot] == .HostCall(call) && call == .Method(receiver, method, _) && (method == "types" || method == "definitions") {
+                if foundation.expr_type_id(tree.expr_types, receiver) == .Val(tid) {
+                    if call_compiler_value_owner(interner, type_delta, tid) == Val("ProgramInfo") {
+                        uses.program_index = true
+                    }
                 }
             }
+            if tree.wide_nodes[slot] == .PatternMatches(_, pattern) { pattern_uses(pattern.shape, ^uses) }
+            if tree.wide_nodes[slot] == .IfExpr(condition, _, _, _, _) { condition_uses(condition, ^uses) }
+            if tree.wide_nodes[slot] == .EnumCtor(_, variant, _) { uses.cases[variant.id] = true }
+            if tree.wide_nodes[slot] == .EnumLit(enum_type, variant, _) {
+                note_case(^uses, call_reflection_leaf_name(enum_type), variant)
+            }
+            if tree.wide_nodes[slot] == .CtLit(value) {
+                ^ct_delta: [foundation.InternerDelta]{}
+                comptime_uses(interner, ^ct_delta, value, ^uses)
+            }
+            if tree.wide_nodes[slot] == .CompareChain(operands, _, _) {
+                loop operand in operands {
+                    node_type_names(interner, type_delta, tree, operand, ^uses.read_types)
+                }
+            }
+            if tree.wide_nodes[slot] == .MethodCall(receiver, method, type_args, _) {
+                // `a.equal(b)` and `a.compare(b)` call the derived members, and
+                // `a.display()`, `a.debug()` and `a.to_string()` print it.
+                name: method.name
+                if name == "equal" || name == "compare" || name == "display" || name == "debug" || name == "to_string" {
+                    node_type_names(interner, type_delta, tree, receiver, ^uses.read_types)
+                }
+                generic_uses(interner, type_delta, type_args, ^uses)
+            }
+            // `assert_eq(got, expected)` compares and formats every field of its operands.
+            if tree.wide_nodes[slot] == .RequireStop(require_kind, _, _) && require_kind == .RequireEq(left, _, _) {
+                node_type_names(interner, type_delta, tree, left, ^uses.read_types)
+            }
+            if tree.wide_nodes[slot] == .Call(_, type_args, _) { generic_uses(interner, type_delta, type_args, ^uses) }
+            if tree.wide_nodes[slot] == .IndirectCall(_, type_args, _, _) { generic_uses(interner, type_delta, type_args, ^uses) }
+            if tree.wide_nodes[slot] == .StaticCall(_, _, _, type_args, _) { generic_uses(interner, type_delta, type_args, ^uses) }
+            if tree.wide_nodes[slot] == .MethodCall(_, _, type_args, _) { generic_uses(interner, type_delta, type_args, ^uses) }
+            skip
         }
-        if kind == .PatternMatches(_, pattern) { pattern_uses(pattern.shape, ^uses) }
-        if kind == .IfExpr(condition, _, _, _, _) { condition_uses(condition, ^uses) }
-        if kind == .EnumCtor(_, variant, _) { uses.cases[variant.id] = true }
-        if kind == .EnumLit(enum_type, variant, _) {
-            note_case(^uses, call_reflection_leaf_name(enum_type), variant)
+        if tree.nodes[node_row].kind == .OptField(_, member, _) { ^_: names_mod.name_intern(^uses.field_names, member) }
+        if tree.nodes[node_row].kind == .SharedGuardMap(_, path, _) {
+            loop field in path { note_field2(field, ^uses) }
         }
-        if kind == .CtLit(value) {
-            ^ct_delta: [foundation.InternerDelta]{}
-            comptime_uses(interner, ^ct_delta, value, ^uses)
-        }
-        if kind == .Binary(op, _, _, lhs, _) && compares2(op) {
+        if tree.nodes[node_row].kind == .Binary(op, _, _, lhs, _) && compares2(op) {
             node_type_names(interner, type_delta, tree, lhs, ^uses.read_types)
-        }
-        if kind == .CompareChain(operands, _, _) {
-            loop operand in operands {
-                node_type_names(interner, type_delta, tree, operand, ^uses.read_types)
-            }
-        }
-        if kind == .MethodCall(receiver, method, type_args, _) {
-            // `a.equal(b)` and `a.compare(b)` call the derived members, and
-            // `a.display()`, `a.debug()` and `a.to_string()` print it.
-            name: method.name
-            if name == "equal" || name == "compare" || name == "display" || name == "debug" || name == "to_string" {
-                node_type_names(interner, type_delta, tree, receiver, ^uses.read_types)
-            }
-            generic_uses(interner, type_delta, type_args, ^uses)
         }
         // A sort, search, extreme or grouping compares or hashes the key its
         // closure returns.
-        if kind == .ClosureMethod(_, operation, args) && keyed2(operation) {
+        if tree.nodes[node_row].kind == .ClosureMethod(_, operation, args) && keyed2(operation) {
             loop arg in args {
                 tid: foundation.expr_type_id(tree.expr_types, arg) ?? skip
                 if foundation.types_view(interner, type_delta, tid) == .Fn(_, returned, _, _, _, _) && !foundation.type_is_none(returned) {
@@ -1384,24 +1398,16 @@ member_body_uses: fn(interner: foundation.Interner, function: foundation.FnBody,
             }
         }
         // Printing a value shows every field it holds, so it reads them.
-        if kind == .Print(value) {
+        if tree.nodes[node_row].kind == .Print(value) {
             node_type_names(interner, type_delta, tree, value, ^uses.read_types)
         }
-        // `assert_eq(got, expected)` compares and formats every field of its operands.
-        if kind == .RequireStop(require_kind, _, _) && require_kind == .RequireEq(left, _, _) {
-            node_type_names(interner, type_delta, tree, left, ^uses.read_types)
-        }
-        if kind == .StrLit(parts) {
+        if tree.nodes[node_row].kind == .StrLit(parts) {
             loop part in parts {
                 if part == .Interpolation(value, _) {
                     node_type_names(interner, type_delta, tree, value, ^uses.read_types)
                 }
             }
         }
-        if kind == .Call(_, type_args, _) { generic_uses(interner, type_delta, type_args, ^uses) }
-        if kind == .IndirectCall(_, type_args, _, _) { generic_uses(interner, type_delta, type_args, ^uses) }
-        if kind == .StaticCall(_, _, _, type_args, _) { generic_uses(interner, type_delta, type_args, ^uses) }
-        if kind == .MethodCall(_, _, type_args, _) { generic_uses(interner, type_delta, type_args, ^uses) }
     }
     loop param in function.params {
         if foundation.types_view(interner, type_delta, param.ty) == .Map(key, _, _) { type_names2(interner, type_delta, key, ^uses.read_types) }
@@ -1420,4 +1426,22 @@ member_body_uses: fn(interner: foundation.Interner, function: foundation.FnBody,
         }
     }
 }
+}
+
+#Test("merged member uses keep each owner and field apart, whatever the owner's id") {
+    // Owner ids fill their 32 bits; these differ only in the top one.
+    low: foundation.SymbolID{id: U32{1}}
+    high: foundation.SymbolID{id: U32{2147483649}}
+    ^first: shared3.MemberUses.empty()
+    note_field2(foundation.TFieldRef{owner: Val(high), name: "size", ty: foundation.type_none(), boxed: false}, ^first)
+    ^second: shared3.MemberUses.empty()
+    note_field2(foundation.TFieldRef{owner: Val(low), name: "name", ty: foundation.type_none(), boxed: false}, ^second)
+    note_field2(foundation.TFieldRef{owner: Val(low), name: "size", ty: foundation.type_none(), boxed: false}, ^second)
+    ^all: shared3.MemberUses.empty()
+    member_uses_merge(^all, second)
+    member_uses_merge(^all, first)
+    assert(field_read(all, high, "size"))
+    assert(field_read(all, low, "size"))
+    assert(field_read(all, low, "name"))
+    assert(!field_read(all, high, "name"))
 }

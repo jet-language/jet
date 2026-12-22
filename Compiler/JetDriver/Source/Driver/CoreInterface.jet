@@ -572,7 +572,11 @@ core_ready_parts: fn(parts: ^[[CoreReadyRecord]]) -> [[CoreReadyRead]] Err! {
 core_ready_part: fn(records: ^^[CoreReadyRecord]) -> [CoreReadyRead] {
     ^decoded: [CoreReadyRead]{}
     ^input: codec.BodyCodecIn{at: 0, end: 0, failed: false, symbols: [foundation.SymbolID]{}, decls: [foundation.DeclID]{}, modules: [names_mod.ModuleID]{}, indexed: true}
-    loop record in records.move() {
+    // Pop in input order so each record owns the pool it passes to the decoder.
+    ^pending: records.move()
+    pending.reverse()
+    loop pending.len() > 0 {
+        record: pending.pop() ?? break
         if !record.found {
             decoded.push(CoreReadyRead{owner: record.owner, slot: record.slot, part: None})
             skip
@@ -1843,7 +1847,11 @@ core_ready_programs: fn(reader: CoreInterfaceReader?, window: ^Window, places: ^
     ^records: [CoreReadyRecord]{}
     ^weights: [Int]{}
     ^work: 0
-    loop place in places.move() {
+    // Each place owns its pool. Pop in file order to keep window reads sequential.
+    ^pending: places.move()
+    pending.reverse()
+    loop pending.len() > 0 {
+        place: pending.pop() ?? break
         ^bytes: [U8]{}
         ^found: false
         if place.size > 0 {
@@ -1874,10 +1882,14 @@ core_ready_programs: fn(reader: CoreInterfaceReader?, window: ^Window, places: ^
         rows.reverse()
         parts.push(^^rows)
     }
-    decoded: core_ready_parts(^parts)!
+    // Each part moves into `programs` whole; a loop's item is read, so
+    // pushing one copies the program it holds.
+    ^decoded: core_ready_parts(^parts)!
+    decoded.reverse()
     ^programs: [CoreReadyRead]{}
-    loop part in decoded.move() {
-        loop program in part.move() { programs.push(program) }
+    loop decoded.len() > 0 {
+        part: decoded.pop() ?? break
+        programs.extend(^^part)
     }
     programs
 }

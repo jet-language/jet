@@ -1,0 +1,238 @@
+// Program.trait_implementers caches concrete implementers per trait short name
+// in exact function, empty_impls, then trait_boxed order without duplicates.
+use {
+    body_mod: jet_foundation.body
+    declarations_mod: jet_foundation.declarations_mod
+    foundation: jet_foundation.common
+    names_mod: jet_foundation.names
+    shared3: jet_ir.shared3
+    threads: jet_foundation.threads
+    types: jet_foundation.types
+}
+
+priv ti_empty_impl: fn(trait_name: ^^String, owner: foundation.TypeID) -> foundation.TImplDef {
+    foundation.TImplDef{
+        module_identity: names_mod.module_none(),
+        key: "",
+        span: foundation.Span{start: 0, end: 0},
+        self_type: owner,
+        trait_name: Val(trait_name),
+        trait_ref: None,
+        associated_types: [declarations_mod.TAssociatedTypeValue]{},
+        constants: [declarations_mod.TTraitConstantValue]{},
+        methods: [String]{},
+        delegation_field: None,
+        compiler_generated: false,
+        serde: None,
+        operator_rhs: foundation.type_none(),
+        operator_marker: None,
+        target_os: None,
+    }
+}
+
+priv ti_method_impl: fn(trait_name: ^^String, owner: foundation.TypeID, method_key: ^^String) -> foundation.TImplDef {
+    foundation.TImplDef{
+        module_identity: names_mod.module_none(),
+        key: "",
+        span: foundation.Span{start: 0, end: 0},
+        self_type: owner,
+        trait_name: Val(trait_name),
+        trait_ref: None,
+        associated_types: [declarations_mod.TAssociatedTypeValue]{},
+        constants: [declarations_mod.TTraitConstantValue]{},
+        methods: [String]{method_key},
+        delegation_field: None,
+        compiler_generated: false,
+        serde: None,
+        operator_rhs: foundation.type_none(),
+        operator_marker: None,
+        target_os: None,
+    }
+}
+
+#Test("trait_implementers preserves function, empty_impls, then trait_boxed order without duplicates") {
+    ^table: foundation.interner()
+    box_def: shared3.rows_test_struct(^table, "main.Box", [String]{"T"}, [foundation.TypeTupleField]{
+        foundation.TypeTupleField{name: "value", ty: foundation.Type.Named{name: "T"}},
+    })
+    alpha_def: shared3.rows_test_struct(^table, "main.Alpha", [String]{}, [foundation.TypeTupleField]{})
+    beta_def: shared3.rows_test_struct(^table, "main.Beta", [String]{}, [foundation.TypeTupleField]{})
+    gamma_def: shared3.rows_test_struct(^table, "main.Gamma", [String]{}, [foundation.TypeTupleField]{})
+    delta_def: shared3.rows_test_struct(^table, "main.Delta", [String]{}, [foundation.TypeTupleField]{})
+
+    alpha_ty: foundation.type_intern_syntax(^table, foundation.Type.Named{name: "main.Alpha"})
+    beta_ty: foundation.type_intern_syntax(^table, foundation.Type.Named{name: "main.Beta"})
+    gamma_ty: foundation.type_intern_syntax(^table, foundation.Type.Named{name: "main.Gamma"})
+    delta_ty: foundation.type_intern_syntax(^table, foundation.Type.Named{name: "main.Delta"})
+    box_t_ty: foundation.type_intern_syntax(^table, foundation.Type.Apply{
+        name: "main.Box",
+        args: [foundation.Type]{foundation.Type.Named{name: "T"}},
+    })
+    box_int_ty: foundation.type_intern_syntax(^table, foundation.Type.Apply{
+        name: "main.Box",
+        args: [foundation.Type]{foundation.Type.Int},
+    })
+    box_str_ty: foundation.type_intern_syntax(^table, foundation.Type.Apply{
+        name: "main.Box",
+        args: [foundation.Type]{foundation.Type.String},
+    })
+    shape_obj: foundation.type_intern_syntax(^table, foundation.Type.TraitObject{bounds: [String]{"main.Shape"}})
+
+    ^symbols: types.symbol_table()
+    shape_sym: types.symbol_intern(^symbols, "main.Shape")
+    other_sym: types.symbol_intern(^symbols, "main.Other")
+
+    // 1. Alpha via TraitMethod.
+    ^f_alpha: shared3.glue_body()
+    f_alpha.name = "area"
+    f_alpha.key = "main.Alpha.area"
+    f_alpha.kind = foundation.TFuncKind.TraitMethod{
+        is_unsafe: false,
+        self_convention: Val(foundation.AccessConvention.Read),
+        owner_type: alpha_ty,
+        trait_name: shape_sym,
+        serde_codec: None,
+    }
+
+    // 2. Beta via plain Method matched through impl_slots/impl_traits.
+    ^f_beta: shared3.glue_body()
+    f_beta.name = "area"
+    f_beta.key = "main.Beta.area"
+    f_beta.kind = foundation.TFuncKind.Method{
+        self_convention: Val(foundation.AccessConvention.Read),
+        owner_type: beta_ty,
+    }
+
+    // 3. Duplicate Alpha via second TraitMethod (must not repeat).
+    ^f_alpha_dup: shared3.glue_body()
+    f_alpha_dup.name = "perimeter"
+    f_alpha_dup.key = "main.Alpha.perimeter"
+    f_alpha_dup.kind = foundation.TFuncKind.TraitMethod{
+        is_unsafe: false,
+        self_convention: Val(foundation.AccessConvention.Read),
+        owner_type: alpha_ty,
+        trait_name: shape_sym,
+        serde_codec: None,
+    }
+
+    // 4. Generic owner Box<T> via TraitMethod (must be skipped).
+    ^f_box_generic: shared3.glue_body()
+    f_box_generic.name = "area"
+    f_box_generic.key = "main.Box.area"
+    f_box_generic.kind = foundation.TFuncKind.TraitMethod{
+        is_unsafe: false,
+        self_convention: Val(foundation.AccessConvention.Read),
+        owner_type: box_t_ty,
+        trait_name: shape_sym,
+        serde_codec: None,
+    }
+
+    // 5. Generic function on Delta (generic_params.len() > 0 -> must be skipped).
+    ^f_delta_generic: shared3.glue_body()
+    f_delta_generic.name = "area"
+    f_delta_generic.key = "main.Delta.area"
+    f_delta_generic.generic_params = [foundation.TGenericParam]{
+        foundation.TGenericParam{name: "U", bounds: [foundation.SymbolID]{}},
+    }
+    f_delta_generic.kind = foundation.TFuncKind.TraitMethod{
+        is_unsafe: false,
+        self_convention: Val(foundation.AccessConvention.Read),
+        owner_type: delta_ty,
+        trait_name: shape_sym,
+        serde_codec: None,
+    }
+
+    // 6. Function boxing Box<Int>, then Box<String>, then Box<Int> again as Shape.
+    span: foundation.Span{start: 0, end: 0}
+    ^f_boxer: shared3.glue_body()
+    f_boxer.name = "make_shapes"
+    f_boxer.key = "main.make_shapes"
+    body_mod.push_node(^f_boxer.tree, body_mod.Node{id: 1, kind: foundation.NodeKind.Local{local: foundation.user_local("a", span, box_int_ty)}, span: span})
+    f_boxer.tree.expr_types.push(foundation.TExprType{id: 1, ty: box_int_ty})
+    body_mod.push_node(^f_boxer.tree, body_mod.Node{id: 2, kind: foundation.NodeKind.TraitBox{value: 1, target: shape_obj}, span: span})
+    body_mod.push_node(^f_boxer.tree, body_mod.Node{id: 3, kind: foundation.NodeKind.Local{local: foundation.user_local("b", span, box_str_ty)}, span: span})
+    f_boxer.tree.expr_types.push(foundation.TExprType{id: 3, ty: box_str_ty})
+    body_mod.push_node(^f_boxer.tree, body_mod.Node{id: 4, kind: foundation.NodeKind.TraitBox{value: 3, target: shape_obj}, span: span})
+    body_mod.push_node(^f_boxer.tree, body_mod.Node{id: 5, kind: foundation.NodeKind.TraitBox{value: 1, target: shape_obj}, span: span})
+
+    // 7. Unrelated trait implementer on Other.
+    ^f_other: shared3.glue_body()
+    f_other.name = "ping"
+    f_other.key = "main.Delta.ping"
+    f_other.kind = foundation.TFuncKind.TraitMethod{
+        is_unsafe: false,
+        self_convention: Val(foundation.AccessConvention.Read),
+        owner_type: delta_ty,
+        trait_name: other_sym,
+        serde_codec: None,
+    }
+
+    // Impls: Beta method impl for Shape, plus empty impls for Alpha (dup of fn),
+    // Box<T> (generic, skipped), Gamma (new empty impl), and Gamma again (dup).
+    impls: [foundation.TImplDef]{
+        ti_method_impl("main.Shape", beta_ty, "main.Beta.area"),
+        ti_empty_impl("main.Shape", alpha_ty),
+        ti_empty_impl("main.Shape", box_t_ty),
+        ti_empty_impl("main.Shape", gamma_ty),
+        ti_empty_impl("main.Shape", gamma_ty),
+    }
+
+    ^p: shared3.program_new(
+        [foundation.FnBody]{f_alpha, f_beta, f_alpha_dup, f_box_generic, f_delta_generic, f_boxer, f_other},
+        types.DeclTable{},
+        ^^symbols,
+        ^^table,
+        [foundation.TTypeDef]{box_def, alpha_def, beta_def, gamma_def, delta_def},
+        impls,
+        shared3.SourceTexts{},
+        [foundation.TConstantDef]{},
+        threads.compiler_threads_single(),
+    )
+    assert(p.trait_implementers.ready)
+
+    shapes: shared3.trait_implementers(p, "main.Shape")
+    assert_eq(shapes.len(), 5)
+    assert_eq(shapes[0], alpha_ty)
+    assert_eq(shapes[1], beta_ty)
+    assert_eq(shapes[2], gamma_ty)
+    assert_eq(shapes[3], box_int_ty)
+    assert_eq(shapes[4], box_str_ty)
+
+    others: shared3.trait_implementers(p, "main.Other")
+    assert_eq(others.len(), 1)
+    assert_eq(others[0], delta_ty)
+    assert_eq(shared3.trait_implementers(p, "main.Missing").len(), 0)
+
+    // Clearing `ready` (as held_root does on in-place replacement) falls back
+    // to the scan and gives the same owners.
+    p.trait_implementers.ready = false
+    fallback_shapes: shared3.trait_implementers(p, "main.Shape")
+    assert_eq(fallback_shapes.len(), 5)
+    assert_eq(fallback_shapes[0], alpha_ty)
+    assert_eq(fallback_shapes[1], beta_ty)
+    assert_eq(fallback_shapes[2], gamma_ty)
+    assert_eq(fallback_shapes[3], box_int_ty)
+    assert_eq(fallback_shapes[4], box_str_ty)
+    p.trait_implementers.ready = true
+
+    // Mutating p.functions directly after binding must not return a stale cached answer.
+    ^f_late: shared3.glue_body()
+    f_late.name = "area"
+    f_late.key = "main.Delta.area_late"
+    f_late.kind = foundation.TFuncKind.TraitMethod{
+        is_unsafe: false,
+        self_convention: Val(foundation.AccessConvention.Read),
+        owner_type: delta_ty,
+        trait_name: shape_sym,
+        serde_codec: None,
+    }
+    p.functions.push(^^f_late)
+    updated: shared3.trait_implementers(p, "main.Shape")
+    assert_eq(updated.len(), 6)
+    assert_eq(updated[0], alpha_ty)
+    assert_eq(updated[1], beta_ty)
+    assert_eq(updated[2], delta_ty)
+    assert_eq(updated[3], gamma_ty)
+    assert_eq(updated[4], box_int_ty)
+    assert_eq(updated[5], box_str_ty)
+}

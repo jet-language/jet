@@ -110,12 +110,13 @@ selection marker.
 
 The REPL retains the latest 2,000 successful submissions between sessions.
 Failed turns and meta-commands are not stored. History is at
-`$XDG_STATE_HOME/jet/repl-history` on XDG systems or the platform state
-directory elsewhere. The directory and file are owner-only. Inputs are stored
+`repl-history` in Jet's config home: `$XDG_CONFIG_HOME/jet` or `~/.config/jet`
+on Linux, `~/.jet` on macOS and Windows. The file is owner-only, and so is the
+directory when Jet creates it. Inputs are stored
 losslessly, including multiline, effectful, and secret-bearing text; Jet cannot
 identify every secret.
 
-State-path traversal rejects symlink or reparse components and keeps the opened
+Config-path traversal rejects symlink or reparse components and keeps the opened
 history directory as the authority for later reads, replacement, and erasure.
 Writes and clear operations take a bounded cross-process lock, reread current
 history, and atomically replace durable data where supported. Concurrent

@@ -555,6 +555,7 @@ eval_result: fn(file: String, source: String, color: Bool, json: Bool, result: s
     }
     ^checks: build_mod.checks_stock()
     checks.pool_pins = checked.pool_pins.move()
+    plugin_bytes: checked.plugin_bytes.move()
     ^built: build_mod.program2(checked.functions.move(), checked.decls, checked.symbols.move(), checked.interner.move(), declarations.type_defs.move(), declarations.impls.move(), checked.sources.move(), declarations.constants.move(), declarations.foreign.move(), entry_key, checks, result.compiler_threads, None)
     if built.failures.len() > 0 {
         ^census: [shared4.Row]{}
@@ -563,7 +564,9 @@ eval_result: fn(file: String, source: String, color: Bool, json: Bool, result: s
         }
         shared5.finish3(shared5.ice2("the Jet evaluator failed on `{file}`: {shared4.text2(census)}"))
     }
-    link.link(^built.program, shared4.entry_root_path(snapshot), plugin_needs2(result))
+    root: shared4.entry_root_path(snapshot)
+    guests: plugin_guest_bytes(built.program, root, ^^plugin_bytes)
+    link.link(^built.program, root, plugin_needs2(result), verified: Val(guests))
     entry: shared3.keyed_function(built.program, entry_key) ?? shared5.finish3(shared5.ice2("the slot IR of `{file}` has no `run` function"))
     ^config: shared5.eval_config2()
     config.runtime_execution = true
@@ -4168,22 +4171,33 @@ plugin_verify_component_bytes: fn(artifact: String, wasm_bytes: ^^[U8], needs: [
     None
 }
 
-// Verifies every literal-path `#plugin.guest<...>` placeholder present in `m`
-// before `jet_plugin_link` embeds it.
-plugin_verify_literal_guests: fn(m: shared3.Module, root: String, needs: [String], verified: ^[String:[U8]], sources: ^[String]) -> String? {
+// The bytes to embed for each literal-path `#plugin.guest<...>` placeholder in
+// `m`, by artifact: those the check read (`read`, LoweringInputs.plugin_bytes),
+// so the program's code is what its calls were checked against. Only an
+// artifact the check has none for, whose calls don't check, is read here. A
+// path that can't be read has no row.
+plugin_guest_bytes: fn(m: shared3.Module, root: String, read: ^^[String:[U8]]) -> [String:[U8]] {
+    ^out: read.move()
     loop id in 0..<m.functions.len() {
         key: shared3.name2(m, m.functions[id].key)
         if !key.starts_with(build_routes.PLUGIN_GUEST_PREFIX) { skip }
         artifact: key.slice(build_routes.PLUGIN_GUEST_PREFIX.len(), key.len() - 1)
+        if out.get(artifact) != None { skip }
         path: if root == "" || artifact.starts_with("/") { "{artifact}" } else { cli_files.join(root, artifact) }
-        bytes: if cli_files.read_bytes(path) == {
-            .Ok(raw) -> raw
-            .Err(_) -> skip
-        }
-        // Capture the exact bytes that pass verification, not a second read
-        // of the path at link or receipt publication time.
+        out[artifact] = cli_files.read_bytes(path) !! skip
+    }
+    out
+}
+
+// Verifies every literal-path `#plugin.guest<...>` placeholder present in `m`
+// before `jet_plugin_link` embeds its `guests` bytes.
+plugin_verify_literal_guests: fn(m: shared3.Module, needs: [String], guests: [String:[U8]], sources: ^[String]) -> String? {
+    loop id in 0..<m.functions.len() {
+        key: shared3.name2(m, m.functions[id].key)
+        if !key.starts_with(build_routes.PLUGIN_GUEST_PREFIX) { skip }
+        artifact: key.slice(build_routes.PLUGIN_GUEST_PREFIX.len(), key.len() - 1)
+        bytes: guests.get(artifact) ?? skip
         sources.push("{json_mod.quote2(artifact)} {plugin_crypto.sha256(bytes).hex()}")
-        verified[artifact] = bytes.copy()
         if plugin_verify_component_bytes(artifact, ^^bytes, needs) == .Val(reason) {
             return Val(reason)
         }
@@ -5858,12 +5872,13 @@ native_program: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringInpu
     // Each literal plugin artifact becomes this program's own code (JetPlugin)
     // and is verified through the same x86-64 verifier as runtime-path guests.
     plugin_needs: plugin_needs2(result)
-    ^verified: [String:[U8]]{}
+    plugin_bytes: checked.plugin_bytes.move()
+    guests: plugin_guest_bytes(built.program, root, ^^plugin_bytes)
     ^plugin_sources: [String]{}
-    if plugin_verify_literal_guests(built.program, root, plugin_needs, ^verified, ^plugin_sources) == .Val(verify_failure) {
+    if plugin_verify_literal_guests(built.program, plugin_needs, guests, ^plugin_sources) == .Val(verify_failure) {
         return NativeProgram{program: shared3.module_new(), failure: Val(NativeFailure.Plugin{what: verify_failure})}
     }
-    link.link(^built.program, root, plugin_needs, verified: Val(verified))
+    link.link(^built.program, root, plugin_needs, verified: Val(guests))
     // A program whose stops need no process root owns its main (JetIR
     // EntryOwned.jet): its stop points go before Lint and the optimizer. A
     // web build keeps them: its loader always runs the entry under the

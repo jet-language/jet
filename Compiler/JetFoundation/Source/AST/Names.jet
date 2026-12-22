@@ -1483,15 +1483,51 @@ name_column_set_first: fn(names: ^NameTable, rows: ^[Int], text: String, row: In
     if rows[id] < 0 { rows[id] = row }
 }
 
-// The keys `rows` binds to a row >= 0 and their rows, in ascending key
-// order.
-name_column_sorted: fn(names: NameTable, rows: [Int]) -> [{key: String, local: Int}] {
-    ^run_value: [{key: String, local: Int}]{}
+// Sort the bound rows by spelling. The table already owns the key, so
+// keep its index until a caller needs to put the text in an owned result.
+name_column_sorted: fn(names: NameTable, rows: [Int]) -> [{id: Int, local: Int}] {
+    ^ordered: [{id: Int, local: Int}]{}
     loop id in 0..<rows.len() {
-        if rows[id] >= 0 { run_value.push({key: names.texts[id].copy(), local: rows[id]}) }
+        if rows[id] >= 0 { ordered.push({id: id, local: rows[id]}) }
     }
-    run_value.sort()
-    run_value
+    // Capture the borrowed view. Capturing names would clone the whole table.
+    texts: names.texts[0..<names.texts.len()]
+    ordered.sort_by(fn(left: {id: Int, local: Int}, right: {id: Int, local: Int}) { texts[left.id] <=> texts[right.id] })
+    ordered
+}
+
+#Test("a sorted name column keeps spelling order and skips unbound rows") {
+    ^names: name_column_table()
+    ^rows: name_column()
+    name_column_set(^names, ^rows, "zulu", 1)
+    name_column_set(^names, ^rows, "alpha", 3)
+    name_column_set(^names, ^rows, "alf", -1)
+    name_column_set(^names, ^rows, "", 7)
+    name_column_set(^names, ^rows, "alpha", 9)
+    ordered: name_column_sorted(names, rows)
+    assert_eq(ordered.len(), 3)
+    assert_eq(names.texts[ordered[0].id], "")
+    assert_eq(ordered[0].local, 7)
+    assert_eq(names.texts[ordered[1].id], "alpha")
+    assert_eq(ordered[1].local, 9)
+    assert_eq(names.texts[ordered[2].id], "zulu")
+    assert_eq(ordered[2].local, 1)
+}
+
+#Test("a sorted name column keeps each key with its row across different input sizes") {
+    ^names: name_column_table()
+    ^rows: name_column()
+    assert_eq(name_column_sorted(names, rows).len(), 0)
+    loop size in 1..<66 {
+        name_column_set(^names, ^rows, "long spelling for key {(size * 37) % 67}", size)
+        ordered: name_column_sorted(names, rows)
+        assert_eq(ordered.len(), size)
+        loop index in 0..<size {
+            id: ordered[index].id
+            assert_eq(ordered[index].local, rows[id])
+            if index > 0 { assert(names.texts[ordered[index - 1].id] < names.texts[id]) }
+        }
+    }
 }
 
 #Test("a name column binds, replaces, keeps a first row and reads markers") {

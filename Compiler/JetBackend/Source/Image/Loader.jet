@@ -1089,23 +1089,49 @@ image_part_whole: fn(exe: common.X64Executable) -> X64ImageFile {
     whole
 }
 
+// Chunk size for streaming an image part out of a larger file (such as an
+// embedded runtime image inside /proc/self/exe) without copying the whole
+// image into the heap.
+X64_WRITE_CHUNK: 4194304
+
+// Stream `size` bytes from byte `at` of `source` into a new file at `path`
+// in bounded chunks; "" or why not.
+copy_range_to_chunked: fn(source: String, at: Int, size: Int, path: String, chunk_size: Int) -> String {
+    step: if chunk_size > 0 { chunk_size } else { X64_WRITE_CHUNK }
+    loader_files.write_bytes(path, [U8]{}) !! return "{err:Debug}"
+    ^done: 0
+    loop done < size {
+        left: size - done
+        take: if left < step { left } else { step }
+        chunk: loader_files.read_at(source, at + done, take) !! return "{err:Debug}"
+        if chunk.len() != take {
+            return "the file {source} ends before the image's {size} bytes from offset {at}"
+        }
+        loader_files.write_at(path, done, chunk) !! return "{err:Debug}"
+        done = done + take
+    }
+    ""
+}
+
 // Write the file of `exe` to `path` (a new file); "" or why not. An image
-// part bound from the runtime image file is copied from that file by the
-// kernel, not read in, while the file still has the identity it had then.
-// The patches and the zeros after the image part go over the copy, then the
-// program part and debug tail. The file is the bytes x64_executable_bytes
-// gives, the image's symbols put in (MemoryLink.jet link_bind_named_tail)
-// from the image part, else (one cut to its first page,
-// x64_executable_image_head) from the
-// image file read whole. A runtime image file that would run on past the
-// end of the program part (nothing here truncates), or an image that is a
-// part of a larger file, is written from memory.
+// part bound from a standalone runtime image file is copied from that file by
+// the kernel while the file still has the identity it had then; an image part
+// embedded inside a larger file (such as /proc/self/exe) or longer than the
+// written executable is streamed directly from that file in bounded chunks
+// without copying the image into memory. The patches and the zeros after the
+// image part go over the copy, then the program part and debug tail. The file
+// is the bytes x64_executable_bytes gives, the image's symbols put in
+// (MemoryLink.jet link_bind_named_tail) from the image part, else (one cut to
+// its first page, x64_executable_image_head) from the image file read whole.
 x64_executable_write: fn(exe: common.X64Executable, path: String) -> String {
     if exe.image_end == 0 {
         loader_files.write_bytes(path, exe.tail) !! return "{err:Debug}"
         return ""
     }
-    if exe.image_stamp.len() == 0 || exe.image_at != 0 || exe.image_stamp[2] != exe.image.len() + exe.image_gap || exe.image_stamp[2] > exe.tail_at + exe.tail.len() {
+    image_size: exe.image.len() + exe.image_gap
+    whole_file: exe.image_stamp.len() >= 3 && exe.image_at == 0 && exe.image_stamp[2] == image_size && exe.image_stamp[2] <= exe.tail_at + exe.tail.len()
+    part_file: !whole_file && exe.image_stamp.len() >= 3 && exe.image_at >= 0 && exe.image_end > 0 && exe.image_end <= exe.tail_at && exe.image_end <= image_size && exe.image_at + image_size <= exe.image_stamp[2]
+    if !whole_file && !part_file {
         // copy: the caller's executable stays whole to run.
         ^whole: exe.copy()
         complete: x64_executable_complete(^whole)
@@ -1129,7 +1155,12 @@ x64_executable_write: fn(exe: common.X64Executable, path: String) -> String {
     }
     changed: "the runtime image {exe.image_path} changed while jet ran"
     if !same_stamp(file_stamp(exe.image_path), exe.image_stamp) { return changed }
-    loader_files.copy(exe.image_path, path) !! return "{err:Debug}"
+    if whole_file {
+        loader_files.copy(exe.image_path, path) !! return "{err:Debug}"
+    } else {
+        copied: copy_range_to_chunked(exe.image_path, exe.image_at, exe.image_end, path, X64_WRITE_CHUNK)
+        if copied != "" { return copied }
+    }
     // A pack file is replaced whole, never rewritten in place: the same
     // identity after the copy means the copy has that file's bytes.
     if !same_stamp(file_stamp(exe.image_path), exe.image_stamp) { return changed }
@@ -1165,6 +1196,46 @@ file_stamp: fn(path: String) -> [Int] {
     assert_eq(stamp.len(), 5)
     // The link's own size is 0; the executable's is not.
     assert(stamp[2] > 0, "/proc/self/exe stamps with size {stamp[2]}")
+}
+
+#Test("a bound executable at a non-zero file offset streams its image part byte-for-byte") {
+    scratch: loader_files.temp_dir("jet-loader-part-stream") !! panic("loader scratch")
+    container: "{scratch.path}/container"
+    ^file_bytes: [U8]{}
+    loop i in 0..<18432 { file_bytes.push(U8{(i * 37 + 11) % 251}) }
+    loader_files.write_bytes(container, file_bytes) !! panic("write container")
+    stamp: file_stamp(container)
+    assert_eq(stamp.len(), 5)
+    ^image_part: [U8]{}
+    loop i in 4096..<16384 { image_part.push(file_bytes[i]) }
+    exe: common.X64Executable{
+        image: image_part,
+        image_path: container,
+        image_stamp: stamp,
+        image_at: 4096,
+        image_end: 8192,
+        image_gap_at: 0,
+        image_gap: 0,
+        patch_at: [Int]{0, 4096},
+        patch_bytes: [[U8]]{[U8]{U8{0x7f}, U8{0x45}, U8{0x4c}, U8{0x46}}, [U8]{U8{0xaa}, U8{0xbb}}},
+        tail_at: 8704,
+        tail: [U8]{U8{1}, U8{2}, U8{3}, U8{4}, U8{5}},
+        debug_file: [U8]{},
+        build_id: [U8]{},
+        image_symbols_left: false,
+    }
+    out_path: "{scratch.path}/streamed"
+    assert_eq(x64_executable_write(exe, out_path), "")
+    actual: loader_files.read_bytes(out_path) !! panic("read streamed")
+    expected: common.x64_executable_bytes(^^exe)
+    assert_eq(actual.len(), expected.len())
+    loop (k, byte) in expected { assert(actual[k] == byte, "streamed byte {k} matches") }
+    self_out: "{scratch.path}/self-chunked"
+    assert_eq(copy_range_to_chunked(X64_SELF_EXECUTABLE, 0, 5000, self_out, 4096), "")
+    self_actual: loader_files.read_bytes(self_out) !! panic("read self-chunked")
+    self_expected: x64_self_read(0, 5000) ?? panic("read self")
+    assert_eq(self_actual.len(), self_expected.len())
+    loop (k, byte) in self_expected { assert(self_actual[k] == byte, "self-chunked byte {k} matches") }
 }
 
 // Open `path` read-only and close-on-exec: the descriptor, or -errno.

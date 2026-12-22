@@ -1,0 +1,94 @@
+use core_failure_record_fixtures
+
+// A closure that lists `^w` or `^rows` may not run while a loop walks part of
+// `w` or `rows` in place (`rows[0]`, `w.cells`, `w.inner.cells`, `t.cells`,
+// `w.name.chars()`, `.in_place()`). Reading loops over a snapshot (a slice, a
+// map entry, or a separate list) and direct changes to sibling fields stay
+// accepted.
+LOOP_PART_DECLS: `Inner: struct {
+    cells: [String],
+}
+
+Row: struct {
+    cells: [String],
+    hits: Int,
+    inner: Inner,
+    name: String,
+}
+
+run_cb: fn(f: fn()) { f() }
+
+run: fn() {
+    ^rows: [[String]]{[String]{"a", "b", "c"}}
+    ^w: Row{cells: [String]{"a", "b"}, hits: 0, inner: Inner{cells: [String]{"a", "b"}}, name: "ab"}
+    ^t: {cells: [String]{"a", "b"}, n: 1}
+    ^m: [Int: [String]]{1: [String]{"a", "b"}}
+    ^other: [String]{"z"}
+    grow_rows: fn(^rows) { rows[0].push("grown") }
+    grow_w: fn(^w) { w.cells.push("grown") }
+    grow_w_each: fn(^w, n: Int) { if n >= 0 { w.cells.push("grown") } }
+    grow_name: fn(^w) { w.name = "changed" }
+    grow_t: fn(^t) { t.cells.push("grown") }
+    grow_m: fn(^m) { m[1].push("grown") }
+    insert_m: fn(^m) { m[2] = [String]{"new"} }
+    grow_other: fn(^other) { other.push("grown") }
+    ^seen: 0
+`
+
+loop_part_errors: fn(body: String) -> [String] {
+    source: "{LOOP_PART_DECLS}{body}\n    if seen < 0 {{ grow_rows(); grow_w(); grow_w_each(0); grow_name(); grow_t(); grow_m(); insert_m(); grow_other(); run_cb(fn() {{}}) }}\n    print(rows.len() + w.cells.len() + w.hits + w.inner.cells.len() + w.name.len() + t.cells.len() + t.n + m[1].len() + other.len() + seen)\n}}\n"
+    [loop diagnostic in core_failure_record_fixtures.core_failure_record_diagnostics(source, "user/fixture") if diagnostic.code.starts_with("E") { "{diagnostic.code}: {diagnostic.what}" }]
+}
+
+#Test("a_closure_that_writes_a_root_is_refused_while_a_loop_walks_a_part") {
+    refused: [
+        // k1, k2: write and read loops over a list inside a list.
+        `loop ^x in rows[0] { grow_rows(); x.push_str("!") }`,
+        `loop x in rows[0] { grow_rows(); seen += x.len() }`,
+        // k3, k4: write and read loops over a struct field.
+        `loop ^x in w.cells { grow_w(); x.push_str("!") }`,
+        `loop x in w.cells { grow_w(); seen += x.len() }`,
+        // Slices for writing, and `.in_place()` drives.
+        `loop ^x in rows[0][0..<2] { grow_rows(); x.push_str("!") }`,
+        `loop ^x in rows[0][0..<2].in_place() { grow_rows(); x.push_str("!") }`,
+        `loop x in w.cells.in_place() { grow_w(); seen += x.len() }`,
+        // Named tuple member, nested field, indexed `(i, x)`, `.chars()`, parens.
+        `loop x in t.cells { grow_t(); seen += x.len() }`,
+        `loop x in w.inner.cells { grow_w(); seen += x.len() }`,
+        `loop (i, x) in w.cells { grow_w(); seen += i + x.len() }`,
+        `loop c in w.name.chars() { grow_name(); seen += if c == 'a' { 1 } else { 0 } }`,
+        `loop x in (w.cells) { grow_w(); seen += x.len() }`,
+        // Forwarded writer closure, immediately called lambda, and inline `.each` lambda.
+        `loop x in w.cells { run_cb(grow_w); seen += x.len() }`,
+        `loop x in w.cells { cb: fn(^w) { w.cells.push("a") }; cb(); seen += x.len() }`,
+        `loop x in w.cells { nums: [Int]{1}; nums.each(grow_w_each); seen += x.len() }`,
+        `loop x in w.cells { nums: [Int]{1}; nums.each(fn(^w, n: Int) { if n >= 0 { w.cells.push("grown") } }); seen += x.len() }`,
+        `loop x in w.cells { run_cb(fn(^w) { w.cells.push("a") }); seen += x.len() }`,
+    ]
+    loop form in refused {
+        errors: loop_part_errors("    {form}").join("; ")
+        assert(errors.starts_with("E0507: While a loop walks part of ") && !errors.contains("; "), "{form}: found [{errors}]")
+    }
+}
+
+#Test("legal_neighbours_of_a_part_loop_stay_accepted") {
+    accepted: `    // k5, k6: reading loop over a map entry walks a copy today.
+    loop x in m[1] { grow_m(); seen += x.len() }
+    loop x in m[1] { insert_m(); seen += x.len() }
+    // Reading loop over a slice walks a copy today.
+    loop x in rows[0][0..<2] { grow_rows(); seen += x.len() }
+    // Walking an independent snapshot, or calling the closure after the loop.
+    snapshot: [loop s in w.cells { s }]
+    loop x in snapshot { grow_w(); seen += x.len() }
+    loop x in [loop s in w.cells { s }] { grow_w(); seen += x.len() }
+    loop x in w.cells { seen += x.len() }
+    grow_w()
+    // Direct change to a sibling field in the loop stays legal.
+    loop x in w.cells { w.hits += 1; seen += x.len() }
+    loop ^x in w.cells { w.hits += 1; x.push_str("!") }
+    // Closure that changes a different local, or only reads the owner.
+    loop x in w.cells { grow_other(); seen += x.len() }
+    peek_w: fn() { print(w.hits) }
+    loop x in w.cells { peek_w(); seen += x.len() }`
+    assert_eq(loop_part_errors(accepted).join("; "), "")
+}

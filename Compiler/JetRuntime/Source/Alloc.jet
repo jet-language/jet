@@ -1429,10 +1429,11 @@ priv alloc_cache_refill: fn(tcb: I64, slot: I64) -> Bool {
     first != I64{0}
 }
 
-// Return a block with its slab word in place. Zero means empty or blocked.
-// Only the fresh path touches the reservation; neither path takes a lock.
-#Inline(Always) priv alloc_cache_pop: fn(tcb: I64, index: I64) -> I64 {
-    row: wrapping(tcb + ALLOC_CACHE_ROWS + (index << I64{4}))
+// Pop one recycled block from this thread's cache row `index`, or 0 when
+// empty. Kept free of the fresh-reservation path so the align-8/align-1 fast
+// entries stay small without extra register spills.
+#Inline(Always) priv alloc_cache_pop_recycled: fn(tcb: I64, index: I64) -> I64 {
+    row: wrapping(wrapping(tcb + ALLOC_CACHE_ROWS) + (index << I64{4}))
     #Raw("this attached TCB exclusively owns the row; a nonzero head names a recycled block and a blocked row has neither head nor reservation") {
         block: os_load_i64(row)
         if (block != I64{0}) {
@@ -1441,11 +1442,20 @@ priv alloc_cache_refill: fn(tcb: I64, slot: I64) -> Bool {
             return block
         }
     }
+    I64{0}
+}
+
+// Return a block with its slab word in place. Zero means empty or blocked.
+// Only the fresh path touches the reservation; neither path takes a lock.
+#Inline(Always) priv alloc_cache_pop: fn(tcb: I64, index: I64) -> I64 {
+    recycled: alloc_cache_pop_recycled(tcb, index)
+    if (recycled != I64{0}) { return recycled }
+    row: wrapping(wrapping(tcb + ALLOC_CACHE_ROWS) + (index << I64{4}))
     #Raw("a nonempty reservation pins its slab and owns every slot from the cursor up to the reserved end; initialize only the slot taken") {
-        cell: wrapping(tcb + ALLOC_FRESH_REMAINING + index)
+        cell: wrapping(wrapping(tcb + ALLOC_FRESH_REMAINING) + index)
         fresh_remaining: os_load_u8(cell)
         if (fresh_remaining == I64{0}) { return I64{0} }
-        range: wrapping(tcb + ALLOC_FRESH_ROWS + (index << I64{4}))
+        range: wrapping(wrapping(tcb + ALLOC_FRESH_ROWS) + (index << I64{4}))
         cursor: wrapping(range + I64{8})
         fresh_cursor: os_load_i64(cursor)
         os_store_i64(cursor, wrapping(fresh_cursor + (I64{32} << index)))
@@ -3116,7 +3126,7 @@ alloc_give: fn(pointer: I64, size: I64, align: I64) {
                     base: os_tls_base_i64()
                     if (base != I64{0}) {
                         if (os_load_i64(wrapping(alloc_root + I64{144})) == I64{0}) {
-                            block: alloc_cache_pop(base, index)
+                            block: alloc_cache_pop_recycled(base, index)
                             if (block != I64{0}) {
                                 os_store_i64(wrapping(block + I64{8}), block)
                                 return wrapping(block + I64{16})
@@ -3143,7 +3153,8 @@ alloc_give: fn(pointer: I64, size: I64, align: I64) {
                     #Raw("GS:0 is the TCB or a readable zero word; the tracked count and page-map root are read atomically; the original layout puts the exclusive block at pointer - 16, so only its second word becomes the cache link") {
                         base: os_tls_base_i64()
                         if (base != I64{0}) {
-                            if (os_load_i64(wrapping(alloc_root + I64{200})) == I64{0} && (os_load_i64(wrapping(alloc_root + ALLOC_PAGE_MAP)) == I64{0} || alloc_page_region(pointer) == I64{0})) {
+                            root: alloc_root
+                            if (os_load_i64(wrapping(root + I64{200})) == I64{0} && os_load_i64(wrapping(root + ALLOC_PAGE_MAP)) == I64{0}) {
                                 row: wrapping(base + offset)
                                 count: os_load_i64(wrapping(row + I64{8}))
                                 if (count < I64{64}) {
@@ -3214,7 +3225,7 @@ alloc_value_need: fn(size: I64, align: I64) -> I64 {
                     base: os_tls_base_i64()
                     if (base != I64{0}) {
                         if (os_load_i64(wrapping(alloc_root + I64{144})) == I64{0}) {
-                            block: alloc_cache_pop(base, index)
+                            block: alloc_cache_pop_recycled(base, index)
                             if (block != I64{0}) {
                                 os_store_i64(wrapping(block + I64{8}), block)
                                 return wrapping(block + I64{16})
@@ -3251,7 +3262,7 @@ priv alloc_bytes: fn(size: I64) -> I64 {
             #Raw("GS:0 is the TCB or a readable zero word; the aligned mode word is atomic on x86; a popped block is exclusive and bytes require no alignment") {
                 base: os_tls_base_i64()
                 if (base != I64{0} && os_load_i64(wrapping(alloc_root + I64{144})) == I64{0}) {
-                    block: alloc_cache_pop(base, index)
+                    block: alloc_cache_pop_recycled(base, index)
                     if (block != I64{0}) {
                         os_store_i64(wrapping(block + I64{8}), block)
                         return wrapping(block + I64{16})
@@ -3274,15 +3285,18 @@ priv free_bytes: fn(pointer: I64, size: I64) {
             offset: wrapping(ALLOC_CACHE_ROWS + (index << I64{4}))
             #Raw("GS:0 is the TCB or a readable zero word; the tracked count and page-map root are read atomically; the original layout puts the exclusive block at pointer - 16, so only its second word becomes the cache link") {
                 base: os_tls_base_i64()
-                if (base != I64{0} && os_load_i64(wrapping(alloc_root + I64{200})) == I64{0} && (os_load_i64(wrapping(alloc_root + ALLOC_PAGE_MAP)) == I64{0} || alloc_page_region(pointer) == I64{0})) {
-                    row: wrapping(base + offset)
-                    count: os_load_i64(wrapping(row + I64{8}))
-                    if (count < I64{64}) {
-                        block: wrapping(pointer - I64{16})
-                        os_store_i64(wrapping(block + I64{8}), os_load_i64(row))
-                        os_store_i64(row, block)
-                        os_store_i64(wrapping(row + I64{8}), wrapping(count + I64{1}))
-                        return
+                if (base != I64{0}) {
+                    root: alloc_root
+                    if (os_load_i64(wrapping(root + I64{200})) == I64{0} && os_load_i64(wrapping(root + ALLOC_PAGE_MAP)) == I64{0}) {
+                        row: wrapping(base + offset)
+                        count: os_load_i64(wrapping(row + I64{8}))
+                        if (count < I64{64}) {
+                            block: wrapping(pointer - I64{16})
+                            os_store_i64(wrapping(block + I64{8}), os_load_i64(row))
+                            os_store_i64(row, block)
+                            os_store_i64(wrapping(row + I64{8}), wrapping(count + I64{1}))
+                            return
+                        }
                     }
                 }
             }

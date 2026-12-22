@@ -1001,23 +1001,31 @@ priv TableSlots: struct<E> {
         panic("mem.TableSlots.replace_at: missing backing buffer")
     }
 
-    // Entry `index` as a one-item view, or None outside `0..<count`. Neither
-    // this nor a loop over the view can stop, so a key lookup reads its entry
-    // here: indexing the view (`view[0]`) would put `Panic` in the lookup's row.
-    view_at: fn(self, index: Int) -> View<E>? from self {
-        if index < 0 || index >= self.count { return None }
-        if self.buf == .Val(buf) {
-            #Raw("slot `index` holds a live value for the duration of this borrow") {
-                first: __ptr_byte_offset<U8>(buf.block, buf.slots).cast<E>()
-                return Val(window<E, TableSlots<E>>(self, __ptr_offset<E>(first, index), 1))
+    // Entry `index` as a one-item view, an empty one outside `0..<count`.
+    // Neither this nor a loop over the view can stop, so a key lookup reads
+    // its entry here: indexing the view (`view[0]`) would put `Panic` in the
+    // lookup's row. No optional: every lookup would allocate its payload.
+    view_at: fn(self, index: Int) -> View<E> from self {
+        // One turn: a `#Raw` block as the last value proves no owner (E2305).
+        loop {
+            #Raw("slot `index` holds a live value for the duration of this borrow; an empty view reads nothing") {
+                ^first: from_addr<E>(0)
+                ^items: 0
+                if index >= 0 && index < self.count {
+                    if self.buf == .Val(buf) {
+                        first = __ptr_offset<E>(__ptr_byte_offset<U8>(buf.block, buf.slots).cast<E>(), index)
+                        items = 1
+                    }
+                }
+                return window<E, TableSlots<E>>(self, first, items)
             }
         }
-        None
     }
 
     // `view_at` for an index the table's own bookkeeping made; any other stops.
     with_at: fn(self, index: Int) -> View<E> from self {
-        view: self.view_at(index) ?? panic("mem.TableSlots.with_at: index {index} is outside 0..<{self.count}")
+        view: self.view_at(index)
+        if view.len() == 0 { panic("mem.TableSlots.with_at: index {index} is outside 0..<{self.count}") }
         return view
     }
 
@@ -1060,23 +1068,29 @@ priv TableSlots: struct<E> {
         }
     }
 
-    // Scans the open-addressing trailer from `start` (mod `mask + 1`) for the
-    // first empty bucket (returning `-(bucket + 1)`) or bucket whose upper
-    // 32-bit hash equals `h` (returning `bucket`).
-    scan_hash: fn(self, h: Int, start: Int, mask: Int) -> Int {
+    // The first bucket from `start` on, round the end, that is empty (`entry`
+    // -1) or whose upper 32-bit hash equals `h` (`entry` its position). The
+    // words are read through a view, so the memory sentry checks their range
+    // once a call and not each word.
+    scan_hash: fn(self, h: Int, start: Int) -> HashProbe {
+        ^idx: start
         if self.buf == .Val(buf) {
-            #Raw("`start` and every masked index lie in `0..<index_words` inside the trailer") {
+            #Raw("the trailer's `index_words` words are live and initialized, and `start` is one of them") {
                 base: buf.trailer().cast<U64>()
-                ^idx: start
-                loop {
-                    w: __ptr_offset<U64>(base, idx).*
-                    if w == U64{0} { return -(idx + 1) }
-                    if Int{w >> U64{32}} == h { return idx }
-                    idx = (idx + 1) & mask
+                loop w in window<U64, TableSlots<E>>(self, __ptr_offset<U64>(base, start), self.index_words - start) {
+                    if w == U64{0} { return HashProbe{bucket: -1, entry: -1, insert_bucket: idx} }
+                    if table_word_hash(w) == h { return HashProbe{bucket: idx, entry: table_word_pos(w), insert_bucket: idx} }
+                    idx += 1
+                }
+                idx = 0
+                loop w in window<U64, TableSlots<E>>(self, base, start) {
+                    if w == U64{0} { return HashProbe{bucket: -1, entry: -1, insert_bucket: idx} }
+                    if table_word_hash(w) == h { return HashProbe{bucket: idx, entry: table_word_pos(w), insert_bucket: idx} }
+                    idx += 1
                 }
             }
         }
-        -1
+        HashProbe{bucket: -1, entry: -1, insert_bucket: -1}
     }
 
     // Scans the open-addressing trailer from `start` (mod `mask + 1`) for the

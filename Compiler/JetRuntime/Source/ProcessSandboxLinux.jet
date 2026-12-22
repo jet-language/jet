@@ -67,21 +67,25 @@ sandbox_attach: fn(block: I64, source: I64, target: I64, bits: I64) -> I64 {
 
 // Create all placeholders on the fresh tmpfs before attaching any caller
 // directory: setup must never mkdir or create a file in a host grant.
+sandbox_mkdir: fn(path: I64) -> I64 {
+    made: host_sys_call_mkdir(HostSysPath{address: path}, I64{493}, HOST_SYS_PROGRAM)
+    if (made == I64{-17}) { return I64{0} }
+    made
+}
+
 sandbox_placeholder: fn(path: I64, directory: Bool) -> I64 {
     ^end: path
     loop rt_text_byte(end) != I64{0} {
         if (rt_text_byte(end) == I64{47}) {
             rt_text_put(end, I64{0})
-            made: host_sys_call_mkdir(HostSysPath{address: path}, I64{493}, HOST_SYS_PROGRAM)
+            made: sandbox_mkdir(path)
             rt_text_put(end, I64{47})
-            if (made < I64{0} && made != I64{-17}) { return made }
+            if (made < I64{0}) { return made }
         }
         end = wrapping(end + I64{1})
     }
     if directory {
-        result: host_sys_call_mkdir(HostSysPath{address: path}, I64{493}, HOST_SYS_PROGRAM)
-        if (result == I64{-17}) { return I64{0} }
-        return result
+        return sandbox_mkdir(path)
     }
     fd: host_sys_call_open(HostSysPath{address: path}, I64{524481}, I64{384}, HOST_SYS_PROGRAM)
     if (fd < I64{0}) { return fd }

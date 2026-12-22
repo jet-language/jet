@@ -1,0 +1,27 @@
+# A grammar's generated parser reads its tokens in code, from tables no
+# parse copies, and allocates nothing for a token. Two allocations serve a
+# parse into a sink however long the text is: the list of its bytes and the
+# result. So 1000 parses of a row make as many allocations as 1000 of a row
+# with 32 times the tokens. A timestamp takes five: the bytes twice (the
+# parse's and the reader's) and three results. The time of a parse grows in
+# step with the text.
+requires: os-name:linux
+requires: arch:x86_64
+fixture: GrammarParseCosts.fixture
+env: NO_COLOR=1
+step short: jet perf run --lens alloc main.jet --out {work}/short.jettrace -- short
+exit: 0
+stdout: = "total=11000\n"
+json: file short.jettrace doc $.content.receipt_sections[?name="allocations"][0].value.allocations <= 2100 # two a parse
+step long: jet perf run --lens alloc main.jet --out {work}/long.jettrace -- long
+exit: 0
+stdout: = "total=383000\n"
+json: file long.jettrace doc $.content.receipt_sections[?name="allocations"][0].value.allocations <= 2100 # still two, for 32 times the tokens
+step stamps: jet perf run --lens alloc main.jet --out {work}/stamps.jettrace -- stamps
+exit: 0
+stdout: = "total=125000\n"
+json: file stamps.jettrace doc $.content.receipt_sections[?name="allocations"][0].value.allocations <= 5100 # five a timestamp
+step growth: jet run -O2 main.jet -- growth
+timeout: 60s
+exit: 0
+stdout: = "grows in step: true\ntotal=0\n"
