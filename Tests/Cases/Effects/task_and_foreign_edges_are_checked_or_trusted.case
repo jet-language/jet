@@ -1,0 +1,39 @@
+# Claim: a `#Task` edge is checked. The task body's effects belong to the
+# function that starts it, are explained with the callee that causes them, and
+# are held to that function's row. A C call's body is unseen, so the edge
+# assumes every effect, and a foreign library is stated TRUSTED unless the
+# package fences it.
+fixture: TaskAndForeignEdgesAreCheckedOrTrusted.fixture
+env: NO_COLOR=1
+step: jet check main.jet
+cwd: task
+exit: 0
+step: jet explain effects main.jet:7
+cwd: task
+exit: 0
+stdout: ~ "Reaches: IO via main.helper (main.jet:2), Time.Wait (main.jet:8)\n" # through the task edge to the print
+step: jet inspect rights main.jet
+cwd: task
+exit: 0
+stdout: ~ "Evidence: checked_static\n" # the rights come from the checked program
+stdout: count "  Inferred effects: IO, Time.Wait\n" = 2 # the starter and its caller
+step: jet check main.jet
+cwd: task_capped
+exit: 1 # the task body prints, the starter's row admits only Time.Wait
+stderr: count "Error: " = 1 # the only error
+stderr: ~ "Jet.EffectBoundExceeded: `caller` uses the effect `IO`, which its signature doesn't allow" # the effect came through the task edge
+step: jet explain effects main.jet:7
+cwd: foreign
+exit: 0
+stdout: ~ "FFI(\"c\") (main.jet:7)" # the edge names its library
+stdout: ~ "Net (main.jet:7)" # and assumes what the C body might do
+step: jet check main.jet
+cwd: foreign_capped
+exit: 1 # an IO row does not hold an unseen C body
+stderr: count "Error: " = 1 # the only error
+stderr: ~ "Jet.EffectBoundExceeded: `caller` uses the effect `Browser, Context, DB, Env, Exec, FFI, FS" # everything a C body might do
+step: jet inspect guarantees main.jet
+cwd: foreign
+exit: 0
+stdout: ~ "  fenced_c  fenced  (lib: system; listed in policy.contain)\n" # the package contains this library
+stdout: ~ "  trusted_c  TRUSTED  (lib: system; uncontained foreign dependency)\n" # nothing contains this one, and the report says so

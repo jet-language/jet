@@ -1,0 +1,22 @@
+# `jet cc` runs its compiler in the same sandbox as a build step. The compiler
+# looks for each path from inside: the project's own header is there; a file
+# beside the project, the host's user list and its kernel log are not, though
+# the same paths are readable outside. A source that needs one doesn't compile.
+requires: os-name:linux
+requires: arch:x86_64
+requires: tool:test
+requires: probe jet config sandbox status --json json $.level = "strong"
+env: NO_COLOR=1
+write: outside.h = "#define OUTSIDE 1\n"
+write: project/inside.h = "#define INSIDE 1\n"
+write: project/probe.c = "#if !__has_include(\"inside.h\")\n#error inside.h is hidden\n#endif\n#if __has_include(\"{work}/outside.h\")\n#error outside.h is visible\n#endif\n#if __has_include(\"/etc/passwd\")\n#error /etc/passwd is visible\n#endif\n#if __has_include(\"/dev/kmsg\")\n#error /dev/kmsg is visible\n#endif\nint probe(void) { return 0; }\n"
+write: project/needs.c = "#include \"{work}/outside.h\"\nint needs(void) { return OUTSIDE; }\n"
+step: test -r {work}/outside.h -a -r /etc/passwd -a -e /dev/kmsg
+exit: 0 # all three exist on this host
+step: jet cc --project-root project -std=c11 -c project/probe.c -o project/probe.o
+exit: 0
+file: project/probe.o is-file
+step: jet cc --project-root project -std=c11 -c project/needs.c -o project/needs.o
+exit: 1
+stderr: ~ "outside.h" # the compiler names the header it could not find
+file: project/needs.o absent # nothing was built from it

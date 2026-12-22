@@ -1,0 +1,32 @@
+# Claim: one `package.jet` holds every team rule at once, and each one bites.
+# The four packages have the same `policy` and `authority` blocks: raw code
+# only under `src`, no expert features, a dependency list, and a named lint
+# as an error, beside the effect ceiling. `clean` keeps them all, `source`
+# breaks the raw and expert rules, `lint_and_effect` breaks the lint and the
+# ceiling, and `denied_dep` adds a dependency the list leaves out.
+fixture: OnePolicyBlockSetsEveryTeamRule.fixture
+env: NO_COLOR=1
+step: jet check main.jet
+cwd: clean
+exit: 0 # `#Raw` in src/audited.jet is on the allowed path, and `zlib` is on the list
+step: jet inspect guarantees main.jet
+cwd: clean
+exit: 0
+stdout: ~ "raw=.Paths([src]), expert=.Deny, deps=.List([zlib]), lints.deny=[unused_local_binding]\n" # one policy line holds all four rules
+stdout: ~ "Authority: allow=[IO], deny=[Net]\n" # beside the effect ceiling
+step: jet check main.jet
+cwd: source
+exit: 1
+stderr: ~ "Package policy `policy.raw` rejects `#Raw` at `main.jet`" # outside the allowed path
+stderr: !~ "audited.jet" # the allowed path stays allowed
+stderr: ~ "Package policy `policy.expert` rejects `#Shield` at `main.jet`" # expert features are denied
+step: jet check main.jet
+cwd: lint_and_effect
+exit: 1
+stderr: ~ "Jet.DeniedLint: Lint `unused_local_binding`" # a warning elsewhere, an error here
+stderr: ~ "reaches the `Env.Read` effect, which the package's `authority: { allow: […] }` row doesn't list" # the effect ceiling
+step: jet check main.jet
+cwd: denied_dep
+exit: 1
+stderr: count "Error: " = 1 # the only error
+stderr: ~ "Package policy `policy.deps` rejects `curl` at `package.jet`" # `zlib` passes, `curl` does not

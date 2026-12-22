@@ -23,6 +23,8 @@ extern int64_t jet_rt_leak_provenance_is_unsafe(int64_t);
 extern int64_t jet_rt_leak_provenance_line(int64_t);
 extern void jet_rt_leak_witness_summary_counts(int64_t, int64_t, int64_t);
 extern void jet_rt_leak_witness_full_report(int64_t, int64_t, int64_t, int64_t);
+extern int64_t jet_rt_string_from_static(const void *, int64_t);
+extern int64_t witness_work(void);
 
 // Poison every output: an unwritten word must not look like a zero count.
 static void summary(int64_t *index, int blocks, int handles, int cycles) {
@@ -153,6 +155,15 @@ static void refused_workspace(void) {
     incomplete();
 }
 
+static void work(void) { assert(witness_work() == 1); }
+
+// The negative control: one text past inline storage that nothing drops.
+static void leak(void) {
+    static const char text[] = "witness-planted-leak-long-enough-for-heap-storage";
+    work();
+    (void)jet_rt_string_from_static(text, sizeof text - 1);
+}
+
 int main(int argc, char **argv) {
     if (argc != 2) return 2;
     void (*entry)(void);
@@ -162,6 +173,8 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[1], "edges.alloc")) entry = edges;
     else if (!strcmp(argv[1], "growth.alloc")) entry = refused_growth;
     else if (!strcmp(argv[1], "workspace.alloc")) entry = refused_workspace;
+    else if (!strcmp(argv[1], "work.alloc")) entry = work;
+    else if (!strcmp(argv[1], "leak.alloc")) entry = leak;
     else return 2;
     // Explicit hosts lend an environment only during registration. There
     // is no startup auxiliary vector after its terminating null pointer.

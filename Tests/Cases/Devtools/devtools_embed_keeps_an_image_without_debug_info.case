@@ -1,0 +1,63 @@
+# `jet self devtools embed` adds the runtime parts and the identity to an
+# executable linked with no debug information as it does to one with it. The
+# first keeps every byte it had, so its side file is empty; the second's DWARF
+# still moves to `<out>.debug`, which jet debug reads. The runtime is a stand-in
+# whose parts are one line each: embed checks only that its IDENTITY names the
+# image and that its Core facts agree with its Core exports.
+requires: os-name:linux
+env: NO_COLOR=1
+write: prog.jet = "run: fn() {\n    total: 40 + 2\n    print(total)\n}\n"
+step: jet --version
+exit: 0
+capture: version = text stdout.line(0).strip_prefix("jet ").first_words.split("-", 0)
+write: runtime/native.key = "native.key\n"
+write: runtime/runtime.exports = "runtime.exports\n"
+write: runtime/runtime.threads = "runtime.threads\n"
+write: runtime/runtime.stops = "runtime.stops\n"
+write: runtime/core.exports = ""
+write: runtime/core.threads = "core.threads\n"
+write: runtime/core.facts = ""
+write: runtime/core.seal = "core.seal\n"
+write: runtime/core.interface = "core.interface\n"
+write: runtime/core.bodies = "core.bodies\n"
+write: runtime/core.jci = "core.jci\n"
+write: runtime/jet_core.o = "jet_core.o\n"
+write: runtime/core.identity = "core.identity\n"
+write: runtime/jet_runtime.image = "jet_runtime.image\n"
+write: runtime/jet_runtime.pack.o = "jet_runtime.pack.o\n"
+write: runtime/jet_runtime_jet.o = "jet_runtime_jet.o\n"
+write: runtime/jet_runtime.wasm = "jet_runtime.wasm\n"
+write: runtime/jet_runtime.wasm.tsv = "jet_runtime.wasm.tsv\n"
+step: jet build -O0 --debug-info false prog.jet
+exit: 0
+copy: .jet/build/prog plain-bare
+capture: plain = sha256 file plain-bare
+write: runtime/IDENTITY = "jet@{cap:version}#{cap:plain}\n"
+step: jet self devtools embed plain-bare runtime plain plain.identity
+exit: 0
+stderr: empty
+stdout: ~ "Embed: plain: 19 runtime parts from runtime, identity jet@" # every part and the identity went in
+file: plain.identity ~ "jet@{cap:version}#" # the identity file names this version
+file: plain ~ "jet_runtime.wasm.tsv\n" # a runtime part's own bytes are in the image
+step: {work}/plain
+exit: 0
+stdout: = "42\n" # the image still runs
+file: plain.debug = "" # nothing moved
+step: jet build -O0 --debug-info true prog.jet
+exit: 0
+copy: .jet/build/prog traced-bare
+capture: traced = sha256 file traced-bare
+write: runtime/IDENTITY = "jet@{cap:version}#{cap:traced}\n"
+step: jet self devtools embed traced-bare runtime traced traced.identity
+exit: 0
+stderr: empty
+stdout: ~ "Embed: traced: 19 runtime parts from runtime, identity jet@" # every part and the identity went in
+file: traced.identity ~ "jet@{cap:version}#" # the identity file names this version
+file: traced ~ "jet_runtime.wasm.tsv\n" # a runtime part's own bytes are in the image
+step: {work}/traced
+exit: 0
+stdout: = "42\n" # the image still runs
+step: jet debug {work}/traced --break prog.jet:3 --do locals
+exit: 0
+stdout: ~ "Breakpoint hit  prog.jet:3" # the DWARF is in traced.debug, found through the debug link
+stdout: ~ "total: Int = 42" # and its locals decode

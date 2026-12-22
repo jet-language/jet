@@ -1,0 +1,43 @@
+# Claim: a positive effect row is a checked ceiling. It is not a claim of use:
+# a row may admit an effect the body never reaches, and the reports list only
+# what is reached. It is not authority: a row that admits Env.Read does not
+# grant it, so the package's `allow` and `deny` rows still refuse the read.
+# Negative and empty rows hold through a callee's callee.
+fixture: PositiveRowsAreCeilingsNotClaims.fixture
+env: NO_COLOR=1
+env: HOME={work}
+env: JETPACK_ROOT={work}/jetpack
+step: jet check main.jet
+cwd: wide
+exit: 0 # an effect the row admits and the body never uses is accepted
+step: jet run --verbose -A main.jet
+cwd: wide
+exit: 0
+stdout: = "wide\n"
+stderr: = "jet run: effects used: IO\n" # Env.Read is admitted, not used
+step: jet inspect rights main.jet
+cwd: wide
+exit: 0
+stdout: ~ "  Declared row: kind=invocation allow=[Env.Read, IO] deny=[]\n  Inferred row: kind=invocation allow=[IO] deny=[]\n  Inferred effects: IO\n" # the ceiling and the actual use are separate facts
+step: jet check main.jet
+cwd: claim
+exit: 1 # the function's row does not widen the package's allow row
+stderr: count "Error: " = 1 # the only error
+stderr: ~ "Jet.ProhibitedEffectReached: `main.home` reaches the `Env.Read` effect, which the package's `authority: { allow: […] }` row doesn't list" # refused by the allow row
+step: jet run -A main.jet
+cwd: claim
+exit: 1
+stdout: = "" # no user code ran
+stderr: ~ "Jet.ProhibitedEffectReached" # the same refusal before the run
+step: jet check main.jet
+cwd: denied
+exit: 1 # nor does it lift the package's deny row, for the function or its caller
+stderr: count "Error: " = 2 # one for each function
+stderr: ~ "`home` reaches the `Env.Read` effect, which the package denies" # the function itself
+stderr: ~ "`run` reaches the `Env.Read` effect, which the package denies" # its caller
+step: jet check main.jet
+cwd: negative
+exit: 1 # `middle` prints only through `leaf`
+stderr: count "Error: " = 2 # one for each function
+stderr: ~ "Jet.ProhibitedEffectReached: `quiet` reaches the `IO` effect, which it prohibits with `-[!IO]>`" # a negative row
+stderr: ~ "Jet.ImpureCallInPureContext: `pure` calls the impure function `middle`" # the empty row

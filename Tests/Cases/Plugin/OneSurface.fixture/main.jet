@@ -1,0 +1,64 @@
+// The Component host. It prints the same lines as native/host.c, the native one.
+use {
+    plugin: core.plugin
+    process: core.process
+}
+
+Surface: trait {
+    tick: fn(self, dt: Int) -> Int,
+    enabled: fn(self, flag: Bool) -> Bool,
+    greet: fn(self, name: String) -> String,
+    share: fn(self, total: Int, parts: Int) -> Int,
+}
+
+MissingExport: trait {
+    missing: fn(self, dt: Int) -> Int,
+}
+
+run: fn() {
+    // A path known only at run time, so each load checks the exports then.
+    path: process.args().get(0) ?? panic("name the Component")
+    policy: Authority.from_rights(["FS.Read(\".\")"])
+    denied: plugin.load<Surface>(path, Authority.from_rights([String]{}))
+    if denied.tick(41) == {
+        .Err(.Denied(fault)) -> print("no read right: denied at {fault.export}")
+        .Ok(_) | .Err(_) -> panic("loaded without the read right")
+    }
+    close(denied)
+    wrong: plugin.load<MissingExport>(path, policy)
+    if wrong.missing(41) == {
+        .Err(.Guest(fault)) -> print("missing export: refused at {fault.export}")
+        .Ok(_) | .Err(_) -> panic("accepted a missing export")
+    }
+    close(wrong)
+    // One unit of fuel is too little for any guest code. The load, which checks
+    // all four exports, still succeeds: only the call runs out, by its own name.
+    idle: plugin.load<Surface>(path, policy, limits: plugin.Limits{fuel: 1})
+    if idle.greet("Ada") == {
+        .Err(.Budget(.Fuel, fault)) -> {
+            assert(fault.export == "greet", "the load ran guest code: {fault.export}")
+            print("prepared: four exports, no code run")
+        }
+        .Ok(_) | .Err(_) -> panic("a call ran without fuel")
+    }
+    close(idle)
+    loop round in 1..2 {
+        guest: plugin.load<Surface>(path, policy)
+        first: guest.tick(41) !! panic("tick: {err:Debug}")
+        on: guest.enabled(true) !! panic("enabled: {err:Debug}")
+        text: guest.greet("Ada") !! panic("greet: {err:Debug}")
+        part: guest.share(84, 2) !! panic("share: {err:Debug}")
+        print("load {round}, first calls: {first} {on} {text} {part}")
+        if guest.share(1, 0) == {
+            .Err(.Guest(fault)) -> print("share by zero: failed in {fault.export}")
+            .Ok(_) | .Err(_) -> panic("share by zero returned")
+        }
+        tick2: guest.tick(41) !! panic("tick again: {err:Debug}")
+        on2: guest.enabled(false) !! panic("enabled again: {err:Debug}")
+        text2: guest.greet("Ada") !! panic("greet again: {err:Debug}")
+        part2: guest.share(84, 2) !! panic("share again: {err:Debug}")
+        print("load {round}, repeated calls: {tick2} {on2} {text2} {part2}")
+        close(guest)
+        print("load {round}: released")
+    }
+}
