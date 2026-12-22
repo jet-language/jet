@@ -13,7 +13,8 @@ resolve: fn(name: String) -> String {
 
 start: fn(shell: String, sleep: String, script: String) -> ProcessChild {
     policy: Authority.from_rights(["Exec(\"{shell}\")", "Exec(\"{sleep}\")"])
-    spec: process.cmd([shell.copy(), "-c", script.replace("SLEEP", sleep)]).stdout(.Capture).stderr(.Capture).timeout(20s).under(policy)
+    sleep_cmd: if sleep.ends_with("/coreutils") { "{sleep} --coreutils-prog=sleep" } else if sleep.ends_with("/busybox") || sleep.ends_with("/toybox") { "{sleep} sleep" } else { sleep.copy() }
+    spec: process.cmd([shell.copy(), "-c", script.replace("SLEEP", sleep_cmd)]).stdout(.Capture).stderr(.Capture).timeout(20s).under(policy)
     spec.spawn() !! panic("cannot start `{script}`: {err}")
 }
 
@@ -72,6 +73,6 @@ run: fn() {
 
     // The init has the program's limits and nothing more, and its memory
     // can't be read from inside.
-    rights: start(shell, sleep, "for p in 1 self; do while read -r k v; do case $k in NoNewPrivs:|CapEff:|Seccomp:) printf '%s%s ' \"$k\" \"$v\";; esac; done < /proc/$p/status; echo; done; { read -r _ < /proc/1/mem; } 2>/dev/null && echo memory=readable || echo memory=denied")
+    rights: start(shell, sleep, "for p in 1 self; do while read -r k v; do case $k in NoNewPrivs:|CapEff:|Seccomp:) printf '%s%s ' \"$k\" \"$v\";; esac; done < /proc/$p/status; echo; done; ( read -r _ < /proc/1/mem ) 2>/dev/null && echo memory=readable || echo memory=denied")
     print((rights.wait() !! panic("{err}")).output.trim())
 }
