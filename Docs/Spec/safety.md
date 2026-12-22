@@ -245,14 +245,14 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
 <!-- unsafe-ratchet:data
 {
   "schema": 1,
-  "total": 1646,
+  "total": 1661,
   "counts": {
     "Compiler": 738,
     "Core": 123,
     "Docs": 7,
     "Examples": 45,
     "Jetpack": 3,
-    "Tests": 702,
+    "Tests": 717,
     "Tools": 28
   },
   "regions": [
@@ -4018,35 +4018,35 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/HostSyscalls.jet",
-      "line": 676,
+      "line": 708,
       "column": 5,
       "reason": "AT_EMPTY_PATH restricts the pinned mount; the kernel reads one NUL and the four initialized u64 fields of mount_attr v0"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/HostSyscalls.jet",
-      "line": 682,
+      "line": 716,
       "column": 5,
       "reason": "AT_EMPTY_PATH borrows the O_PATH pin and one NUL; OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC returns one owned nonrecursive mount fd"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/HostSyscalls.jet",
-      "line": 688,
+      "line": 724,
       "column": 5,
       "reason": "F_EMPTY_PATH | T_EMPTY_PATH borrows both fds and the same NUL to attach only the restricted clone to the pinned destination"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/HostSyscalls.jet",
-      "line": 694,
+      "line": 732,
       "column": 5,
       "reason": "chroot reads the NUL-terminated dot path in the private tmpfs before the child resets cwd"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/HostSyscalls.jet",
-      "line": 700,
+      "line": 740,
       "column": 5,
       "reason": "capset reads this thread's 8-byte Linux v3 header followed by 24 zero bytes clearing the effective, permitted and inheritable sets"
     },
@@ -4669,7 +4669,7 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Scheduler.jet",
-      "line": 2346,
+      "line": 2352,
       "column": 9,
       "reason": "x86 pause only hints that this thread is waiting in a spin loop"
     },
@@ -5397,7 +5397,7 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Compiler",
       "file": "Compiler/JetTestKit/Source/Exec.jet",
-      "line": 1043,
+      "line": 1057,
       "column": 9,
       "reason": "the testkit stops a process its own case left running in the case scratch"
     },
@@ -5460,7 +5460,7 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Core",
       "file": "Core/DB/DB.jet",
-      "line": 10362,
+      "line": 10413,
       "column": 5,
       "reason": "exercise dynamic purge validation on constant statements"
     },
@@ -6873,6 +6873,41 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     },
     {
       "package": "Tests",
+      "file": "Tests/Cases/CLIPartsInspect/OnePolicyBlockSetsEveryTeamRule.fixture/clean/src/audited.jet",
+      "line": 2,
+      "column": 5,
+      "reason": "audited here"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/CLIPartsInspect/OnePolicyBlockSetsEveryTeamRule.fixture/denied_dep/src/audited.jet",
+      "line": 2,
+      "column": 5,
+      "reason": "audited here"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/CLIPartsInspect/OnePolicyBlockSetsEveryTeamRule.fixture/lint_and_effect/src/audited.jet",
+      "line": 2,
+      "column": 5,
+      "reason": "audited here"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/CLIPartsInspect/OnePolicyBlockSetsEveryTeamRule.fixture/source/main.jet",
+      "line": 2,
+      "column": 5,
+      "reason": "not an audited path"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/CLIPartsInspect/OnePolicyBlockSetsEveryTeamRule.fixture/source/src/audited.jet",
+      "line": 2,
+      "column": 5,
+      "reason": "audited here"
+    },
+    {
+      "package": "Tests",
       "file": "Tests/Cases/Canvas/CanvasProjection.fixture/forms.jet",
       "line": 51,
       "column": 5,
@@ -7269,6 +7304,13 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
       "line": 24,
       "column": 5,
       "reason": "a raw write past the table's typed rows"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/DB/TableTakesRowsOfANewerRowType.fixture/main.jet",
+      "line": 27,
+      "column": 5,
+      "reason": "a raw read or write past the table's typed rows"
     },
     {
       "package": "Tests",
@@ -7713,6 +7755,34 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     },
     {
       "package": "Tests",
+      "file": "Tests/Cases/Linear/AuditedOrOwedNowhereDiscardCompiles.fixture/main.jet",
+      "line": 13,
+      "column": 5,
+      "reason": "the lock's job is done by hand here"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/Linear/AuditedOrOwedNowhereDiscardCompiles.fixture/main.jet",
+      "line": 24,
+      "column": 5,
+      "reason": "audited: the caller's lock guards nothing"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/Linear/AuditedOrOwedNowhereDiscardCompiles.fixture/main.jet",
+      "line": 28,
+      "column": 5,
+      "reason": "audited: the caller's lock guards nothing"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/Linear/AuditedOrOwedNowhereDiscardCompiles.fixture/main.jet",
+      "line": 36,
+      "column": 5,
+      "reason": "audited: the lock guards nothing yet"
+    },
+    {
+      "package": "Tests",
       "file": "Tests/Cases/Linear/DropErasesNoUnsafeInCodegen.fixture/source-1.jet",
       "line": 11,
       "column": 5,
@@ -7766,6 +7836,20 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
       "line": 11,
       "column": 5,
       "reason": "done with it"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/Linear/UnauditedDiscardAnySpellingIsE0143.fixture/main.jet",
+      "line": 16,
+      "column": 5,
+      "reason": "the lock's job is done by hand here"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/Linear/UnauditedDiscardAnySpellingIsE0143.fixture/main.jet",
+      "line": 50,
+      "column": 5,
+      "reason": "the list is empty here"
     },
     {
       "package": "Tests",
@@ -8200,6 +8284,27 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
       "line": 9,
       "column": 5,
       "reason": "label is live on this frame until this block ends"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/Metaprogramming/MarkerLoweredCallRegions.fixture/allowed.jet",
+      "line": 56,
+      "column": 5,
+      "reason": "a test"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/Metaprogramming/MarkerLoweredCallRegions.fixture/allowed.jet",
+      "line": 84,
+      "column": 5,
+      "reason": "a test"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/Metaprogramming/MarkerLoweredCallRegions.fixture/refused.jet",
+      "line": 79,
+      "column": 5,
+      "reason": "the first call is vouched for"
     },
     {
       "package": "Tests",
@@ -11791,9 +11896,9 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
 | Docs | 7 |
 | Examples | 45 |
 | Jetpack | 3 |
-| Tests | 702 |
+| Tests | 717 |
 | Tools | 28 |
-| **total** | **1646** |
+| **total** | **1661** |
 
 ### Regions
 
@@ -12336,11 +12441,11 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
 | Compiler | Compiler/JetRuntime/Source/HostParallelism.jet | 574:9 | "xgetbv only reports the OS-enabled state, which CPUID.1:ECX has just shown the OS reports (OSXSAVE)" |
 | Compiler | Compiler/JetRuntime/Source/HostStartup.jet | 44:9 | "only the process leader publishes the fresh allocator page, once, before any scheduled writer" |
 | Compiler | Compiler/JetRuntime/Source/HostStartupOutputFacts.jet | 114:5 | "Host startup already initialized its process-lifetime mapping; the held lock owns ioctl scratch32..47 and FIRST raw lookup only borrows the immutable captured index" |
-| Compiler | Compiler/JetRuntime/Source/HostSyscalls.jet | 676:5 | "AT_EMPTY_PATH restricts the pinned mount; the kernel reads one NUL and the four initialized u64 fields of mount_attr v0" |
-| Compiler | Compiler/JetRuntime/Source/HostSyscalls.jet | 682:5 | "AT_EMPTY_PATH borrows the O_PATH pin and one NUL; OPEN_TREE_CLONE &#124; OPEN_TREE_CLOEXEC returns one owned nonrecursive mount fd" |
-| Compiler | Compiler/JetRuntime/Source/HostSyscalls.jet | 688:5 | "F_EMPTY_PATH &#124; T_EMPTY_PATH borrows both fds and the same NUL to attach only the restricted clone to the pinned destination" |
-| Compiler | Compiler/JetRuntime/Source/HostSyscalls.jet | 694:5 | "chroot reads the NUL-terminated dot path in the private tmpfs before the child resets cwd" |
-| Compiler | Compiler/JetRuntime/Source/HostSyscalls.jet | 700:5 | "capset reads this thread's 8-byte Linux v3 header followed by 24 zero bytes clearing the effective, permitted and inheritable sets" |
+| Compiler | Compiler/JetRuntime/Source/HostSyscalls.jet | 708:5 | "AT_EMPTY_PATH restricts the pinned mount; the kernel reads one NUL and the four initialized u64 fields of mount_attr v0" |
+| Compiler | Compiler/JetRuntime/Source/HostSyscalls.jet | 716:5 | "AT_EMPTY_PATH borrows the O_PATH pin and one NUL; OPEN_TREE_CLONE &#124; OPEN_TREE_CLOEXEC returns one owned nonrecursive mount fd" |
+| Compiler | Compiler/JetRuntime/Source/HostSyscalls.jet | 724:5 | "F_EMPTY_PATH &#124; T_EMPTY_PATH borrows both fds and the same NUL to attach only the restricted clone to the pinned destination" |
+| Compiler | Compiler/JetRuntime/Source/HostSyscalls.jet | 732:5 | "chroot reads the NUL-terminated dot path in the private tmpfs before the child resets cwd" |
+| Compiler | Compiler/JetRuntime/Source/HostSyscalls.jet | 740:5 | "capset reads this thread's 8-byte Linux v3 header followed by 24 zero bytes clearing the effective, permitted and inheritable sets" |
 | Compiler | Compiler/JetRuntime/Source/HostTiming.jet | 28:9 | "the probe answer is fixed for the process; a racing probe stores the same word" |
 | Compiler | Compiler/JetRuntime/Source/Int.jet | 481:13 | "the final owner has reached zero; the remaining shared hazard domain decides immediate free or retirement" |
 | Compiler | Compiler/JetRuntime/Source/LeafCheck.jet | 28:5 | "idempotent process-wide fault-injection slot install" |
@@ -12429,7 +12534,7 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
 | Compiler | Compiler/JetRuntime/Source/Scheduler.jet | 902:9 | "an idempotent install: every writer stores the same code address" |
 | Compiler | Compiler/JetRuntime/Source/Scheduler.jet | 1061:9 | "an idempotent install: every writer stores the same code address" |
 | Compiler | Compiler/JetRuntime/Source/Scheduler.jet | 1820:5 | "clock_gettime writes two words of thread-owned TCB scratch; no pointer escapes" |
-| Compiler | Compiler/JetRuntime/Source/Scheduler.jet | 2346:9 | "x86 pause only hints that this thread is waiting in a spin loop" |
+| Compiler | Compiler/JetRuntime/Source/Scheduler.jet | 2352:9 | "x86 pause only hints that this thread is waiting in a spin loop" |
 | Compiler | Compiler/JetRuntime/Source/Secret.jet | 13:5 | "address names bytes bytes of live storage the caller owns or is freeing; effectful asm stores wipe every byte before release or reuse" |
 | Compiler | Compiler/JetRuntime/Source/Secret.jet | 314:5 | "secret is fresh aligned24B storage this call owns exclusively" |
 | Compiler | Compiler/JetRuntime/Source/Secret.jet | 342:5 | "secret is a live exclusively borrowed native24B Secret header; len/cap/data follow the native List layout and all byte owners remain inside its buffer" |
@@ -12533,7 +12638,7 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
 | Compiler | Compiler/JetTestKit/Assets/no_nix.jet | 49:9 | "the no-nix launcher passes its subject's status 101 through unchanged; process.exit would report it as 1" |
 | Compiler | Compiler/JetTestKit/Source/Exec.jet | 301:13 | "the testkit signals the child of its own step child, as the row's `@signal_child` asks" |
 | Compiler | Compiler/JetTestKit/Source/Exec.jet | 394:5 | "the testkit stops its own step child at a resource guard" |
-| Compiler | Compiler/JetTestKit/Source/Exec.jet | 1043:9 | "the testkit stops a process its own case left running in the case scratch" |
+| Compiler | Compiler/JetTestKit/Source/Exec.jet | 1057:9 | "the testkit stops a process its own case left running in the case scratch" |
 | Compiler | Compiler/JetTestKit/Source/StepsControl.jet | 225:5 | "kill(pid, 0) observes the case-owned child without sending a signal" |
 | Compiler | Compiler/JetTestKit/Source/StepsSessions.jet | 341:5 | "the case explicitly authorizes signaling its own spawned child" |
 | Compiler | Compiler/JetTestKit/Tests/Fixtures/Golden/compiler.jet | 32:9 | "the CLI double stands in for jet, whose internal compiler error alone ends with status 101 (I2); process.exit would report it as 1" |
@@ -12542,7 +12647,7 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
 | Core | Core/Collections/Cache.jet | 183:5 | "the locked static cell exclusively owns its heap buffer with count initialized words" |
 | Core | Core/Collections/Cache.jet | 208:5 | "the caller holds the static cell lock across all three reads" |
 | Core | Core/Collections/Cache.jet | 220:5 | "the caller exclusively drains the locked cell from index zero through count without interruption" |
-| Core | Core/DB/DB.jet | 10362:5 | "exercise dynamic purge validation on constant statements" |
+| Core | Core/DB/DB.jet | 10413:5 | "exercise dynamic purge validation on constant statements" |
 | Core | Core/DB/Query.jet | 301:5 | "dsl hook unit test" |
 | Core | Core/Data/Data.jet | 5707:5 | "inspect existing private Decode carriers only inside checked Core data source" |
 | Core | Core/Data/Data.jet | 6114:5 | "inspect existing private Decode carriers only inside checked Core data source" |
@@ -12744,6 +12849,11 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
 | Tests | Tests/Cases/CLIPartsInspect/Fixtures/Team/unsafe/main.jet | 2:5 | "audit" |
 | Tests | Tests/Cases/CLIPartsInspect/Fixtures/TestHardened/hardened/main.jet | 5:5 | "test deliberately reads after arena reset" |
 | Tests | Tests/Cases/CLIPartsInspect/Fixtures/TestHardened/release/main.jet | 5:5 | "test deliberately reads after arena reset" |
+| Tests | Tests/Cases/CLIPartsInspect/OnePolicyBlockSetsEveryTeamRule.fixture/clean/src/audited.jet | 2:5 | "audited here" |
+| Tests | Tests/Cases/CLIPartsInspect/OnePolicyBlockSetsEveryTeamRule.fixture/denied_dep/src/audited.jet | 2:5 | "audited here" |
+| Tests | Tests/Cases/CLIPartsInspect/OnePolicyBlockSetsEveryTeamRule.fixture/lint_and_effect/src/audited.jet | 2:5 | "audited here" |
+| Tests | Tests/Cases/CLIPartsInspect/OnePolicyBlockSetsEveryTeamRule.fixture/source/main.jet | 2:5 | "not an audited path" |
+| Tests | Tests/Cases/CLIPartsInspect/OnePolicyBlockSetsEveryTeamRule.fixture/source/src/audited.jet | 2:5 | "audited here" |
 | Tests | Tests/Cases/Canvas/CanvasProjection.fixture/forms.jet | 51:5 | "the audited block has no low-level operation" |
 | Tests | Tests/Cases/Cffi/CffiBorrowedByteViewCrossesForTheCall.fixture/main.jet | 13:5 | "the block holds the four bytes for the whole call, C keeps no pointer to it, and it is released once" |
 | Tests | Tests/Cases/Cffi/CffiNullStringReturnReadsAsAbsent.fixture/main.jet | 14:9 | "a non-null result names a static NUL-terminated string C never frees" |
@@ -12801,6 +12911,7 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
 | Tests | Tests/Cases/Custom/Fixtures/SentryFaultsAreTierParity/unsafe_sentries_quarantine/unsafe_sentries_quarantine.jet | 7:5 | "pointer is used only after arena reset to prove quarantine" |
 | Tests | Tests/Cases/DB/MetamorphicSQL.fixture/main.jet | 125:5 | "metamorphic SQL test harness" |
 | Tests | Tests/Cases/DB/TableChecksHoldPublishedRules.fixture/main.jet | 24:5 | "a raw write past the table's typed rows" |
+| Tests | Tests/Cases/DB/TableTakesRowsOfANewerRowType.fixture/main.jet | 27:5 | "a raw read or write past the table's typed rows" |
 | Tests | Tests/Cases/DSL/DSLHooksCheckEncodeAndBuild.fixture/hooks.jet | 65:5 | "dsl hook unit test" |
 | Tests | Tests/Cases/DSL/DSLHooksCheckEncodeAndBuild.fixture/hooks.jet | 78:5 | "dsl hook unit test" |
 | Tests | Tests/Cases/DSL/DSLHooksCheckEncodeAndBuild.fixture/hooks.jet | 88:5 | "dsl hook unit test" |
@@ -12864,6 +12975,10 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
 | Tests | Tests/Cases/LanguageFeatures/ImplMethodInheritsTraitEffectRowOnEveryTier.fixture/main.jet | 33:5 | "the case prints the DSL text" |
 | Tests | Tests/Cases/Leaks/CheckedAllocWitnessReportsUnsafeLeakAndKeepsSafeZero.fixture/unsafe_leak.jet | 7:5 | "intentional unfreed raw allocation for leak witness negative control" |
 | Tests | Tests/Cases/Leaks/WebLeakWitnessAndJSHandleTable.fixture/leak.jet | 6:5 | "intentional unfreed raw allocation for web leak witness negative control" |
+| Tests | Tests/Cases/Linear/AuditedOrOwedNowhereDiscardCompiles.fixture/main.jet | 13:5 | "the lock's job is done by hand here" |
+| Tests | Tests/Cases/Linear/AuditedOrOwedNowhereDiscardCompiles.fixture/main.jet | 24:5 | "audited: the caller's lock guards nothing" |
+| Tests | Tests/Cases/Linear/AuditedOrOwedNowhereDiscardCompiles.fixture/main.jet | 28:5 | "audited: the caller's lock guards nothing" |
+| Tests | Tests/Cases/Linear/AuditedOrOwedNowhereDiscardCompiles.fixture/main.jet | 36:5 | "audited: the lock guards nothing yet" |
 | Tests | Tests/Cases/Linear/DropErasesNoUnsafeInCodegen.fixture/source-1.jet | 11:5 | "gone" |
 | Tests | Tests/Cases/Linear/DropInsideUnsafeBlockSatisfiesLinear.fixture/source-1.jet | 11:5 | "the resource is already gone; nothing to release" |
 | Tests | Tests/Cases/Linear/DropInsideUnsafeFnSatisfiesLinear.fixture/source-1.jet | 9:1 | "voids a freshly-acquired lock whose resource is already gone" |
@@ -12872,6 +12987,8 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
 | Tests | Tests/Cases/Linear/HolderConsumedCompiles.fixture/main.jet | 35:5 | "the slot's lease is done by hand here" |
 | Tests | Tests/Cases/Linear/HolderDroppedIsE0140.fixture/main.jet | 33:5 | "the lease's job is done by hand here" |
 | Tests | Tests/Cases/Linear/ReuseAfterDropIsE0121.fixture/source-1.jet | 11:5 | "done with it" |
+| Tests | Tests/Cases/Linear/UnauditedDiscardAnySpellingIsE0143.fixture/main.jet | 16:5 | "the lock's job is done by hand here" |
+| Tests | Tests/Cases/Linear/UnauditedDiscardAnySpellingIsE0143.fixture/main.jet | 50:5 | "the list is empty here" |
 | Tests | Tests/Cases/LivenessLints/FallbackErrIsNeverAnUnusedLocal.fixture/main.jet | 3:1 | "probe" |
 | Tests | Tests/Cases/LivenessLints/FallbackErrIsNeverAnUnusedLocal.fixture/main.jet | 9:5 | "probe" |
 | Tests | Tests/Cases/MarkerValueBlocks/MarkerValueBlockAndUnsafeExpr/main.jet | 17:14 | "read local cell address in value block" |
@@ -12934,6 +13051,9 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
 | Tests | Tests/Cases/MemoryKernel/RawHeapStorageIsTakenAndReleased.fixture/twice.jet | 4:5 | "the second release is refused before the program runs" |
 | Tests | Tests/Cases/MemorySemantics/ClosureBoxesFreeAtTheirLastOwner.fixture/main.jet | 294:5 | "the exit callback only reads its captured List" |
 | Tests | Tests/Cases/MemorySemantics/UnsafeAddressKeepsStringAliveToBlockEnd.fixture/main.jet | 9:5 | "label is live on this frame until this block ends" |
+| Tests | Tests/Cases/Metaprogramming/MarkerLoweredCallRegions.fixture/allowed.jet | 56:5 | "a test" |
+| Tests | Tests/Cases/Metaprogramming/MarkerLoweredCallRegions.fixture/allowed.jet | 84:5 | "a test" |
+| Tests | Tests/Cases/Metaprogramming/MarkerLoweredCallRegions.fixture/refused.jet | 79:5 | "the first call is vouched for" |
 | Tests | Tests/Cases/ModuleStorage/ModuleGlobalsStartLaidOutUnlessTheyHoldAHandle.fixture/main.jet | 114:5 | "one task writes the globals" |
 | Tests | Tests/Cases/OSNative/CredentialsChangeOnEveryThread.fixture/main.jet | 78:5 | "the process is root of a disposable user namespace; it drops to a mapped user" |
 | Tests | Tests/Cases/OSNative/FilesMapRawLiveWritesAndMapKinds.fixture/main.jet | 43:5 | "test controls the sole external writer process, overwrites in place without truncating while raw is live, and drops raw before truncation" |
