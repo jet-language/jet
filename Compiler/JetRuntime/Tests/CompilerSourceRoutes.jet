@@ -33,12 +33,19 @@ use {
 // descriptor table, the fault matrix replaces kernel entries, and the
 // untrusted wire parsers need a wall-clock bound outside the parser.
 
-edge_test: fn(argv: [String], receipt: String) {
+edge_test_all: fn(argv: [String], receipts: [String]) {
     // Never fall back to `jet` on PATH: that would certify another compiler.
     jet: edge_process.env_nonempty("JET") ?? panic("set JET to the compiler under test")
     ran: edge_process.cmd([String]{jet, "test"}).args_extend(argv).timeout(1800s).stdout(.Capture).stderr(.Capture).run() !! panic("OS edge test: {err}")
     text: edge_process.combined_output(ran)
-    assert(ran.code == 0 && text.contains(receipt), "missing `{receipt}`: {text}")
+    assert(ran.code == 0, "nonzero exit ({ran.code}): {text}")
+    loop receipt in receipts {
+        assert(text.contains(receipt), "missing `{receipt}`: {text}")
+    }
+}
+
+edge_test: fn(argv: [String], receipt: String) {
+    edge_test_all(argv, [String]{receipt})
 }
 
 edge_case: fn(name: String) {
@@ -52,7 +59,13 @@ edge_case: fn(name: String) {
 }
 
 #Test("leaf_contract_proofs: JetIR symbolic checker and pair transition proofs") {
-    edge_test([String]{"Compiler/JetCLI", "--filter", "leaf_contract_proofs", "--serial"}, "4 passed, 0 failed, 0 skipped")
+    edge_test_all([String]{"Compiler/JetCLI", "--filter", "leaf_contract_proofs", "--serial"}, [String]{
+        "leaf_contract_proofs: only a unit with no frames and no kernel entry needs no certificate: pass",
+        "leaf_contract_proofs: reject permutations, forged results and hidden stores: pass",
+        "leaf_contract_proofs: reject changed syscall bytes, register bindings and missing coverage: pass",
+        "leaf_contract_proofs: pair wrappers resolve the checked inline assembly declaration: pass",
+        "0 failed, 0 skipped",
+    })
 }
 
 #Test("fd_model_differential: one million Linux descriptor and mapping lifetimes") {
