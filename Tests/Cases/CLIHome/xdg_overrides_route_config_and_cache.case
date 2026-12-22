@@ -1,0 +1,58 @@
+# When XDG_CONFIG_HOME and XDG_CACHE_HOME are set to absolute directories,
+# Jet routes its protected config home and disposable cache home there and
+# creates nothing in HOME: no `.config`, no `.cache`, no `.jet`, no `.local`.
+requires: os-name:linux
+fixture: CleanHomeCreatesOnlyConfigAndCache.fixture
+env: NO_COLOR=1
+mkdir: home
+mkdir: xdg-config
+mkdir: xdg-cache
+env: HOME={work}/home
+env: XDG_CONFIG_HOME={work}/xdg-config
+env: XDG_CACHE_HOME={work}/xdg-cache
+step: jetpack hangar path --no-color
+unset: JETPACK_ROOT
+unset: XDG_DATA_HOME
+unset: XDG_STATE_HOME
+exit: 0
+stdout.trim: = "{work}/xdg-cache/jet/hangar" # Hangar payloads follow XDG_CACHE_HOME
+step: jetpack hangar ingest {work}/payload --name payload --json
+unset: JETPACK_ROOT
+unset: XDG_DATA_HOME
+unset: XDG_STATE_HOME
+exit: 0
+file: xdg-cache/jet/hangar is-dir
+step: jetpack config trust add "/some/project/*" --no-color
+unset: JETPACK_ROOT
+unset: XDG_DATA_HOME
+unset: XDG_STATE_HOME
+exit: 0
+file: xdg-config/jet/trust ~ "/some/project/*" # trust decisions follow XDG_CONFIG_HOME
+step notice: jet run tool.jet
+unset: JETPACK_ROOT
+unset: XDG_DATA_HOME
+unset: XDG_STATE_HOME
+exit: 0
+stdout: = "env read: true\n"
+stderr: ~ "note: tool.jet reads environment variables" # effect notice is emitted once and recorded in XDG_CONFIG_HOME
+entries: xdg-config/jet/effects >= 1 # at least one noticed effect record
+step repl: jet repl
+stdin: CleanHomeCreatesOnlyConfigAndCache.fixture/repl.in
+unset: JET_REPL_HISTORY
+unset: JETPACK_ROOT
+unset: XDG_DATA_HOME
+unset: XDG_STATE_HOME
+exit: 0
+file: xdg-config/jet/repl-history ~ "answer: 42" # repl history follows XDG_CONFIG_HOME
+step secret: jet run -A secret.jet
+unset: JETPACK_ROOT
+unset: XDG_DATA_HOME
+unset: XDG_STATE_HOME
+exit: 0
+stderr: !~ "secret read not audited" # secret audit writes to XDG_CONFIG_HOME without warning
+file: xdg-config/jet/secrets-audit ~ "read output=plain_name from=[]" # secret read logged in XDG_CONFIG_HOME
+entries: home = 0 # nothing written under HOME when XDG_CONFIG_HOME and XDG_CACHE_HOME are set
+file: home/.jet absent
+file: home/.local absent
+file: xdg-config/jet is-dir
+file: xdg-cache/jet is-dir
