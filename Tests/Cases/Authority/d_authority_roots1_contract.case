@@ -1,6 +1,7 @@
 # Claim: the closed authority root table accepts the ratified roots including
-# FFI, Browser and Secret, and refuses retired flat language roots (Py, Go,
-# Java, Lua, Octave) in effect rows and manifests.
+# FFI, Browser and Secret, accepts package-defined `#Effect(parent: FFI)` kinds
+# when granted and refuses them when `FFI` is refused, and refuses retired flat
+# language roots (Py, Go, Java, Lua, Octave) in effect rows and manifests.
 fixture: DAuthorityRoots1Contract.fixture
 env: NO_COLOR=1
 env: XDG_CACHE_HOME={work}/cache
@@ -22,3 +23,34 @@ step flat_manifest: jet check main.jet
 cwd: valid
 exit: 1
 stderr: ~ "Py" # the manifest error names the retired root
+# A package-defined `#Effect(parent: FFI)` kind (`python.FFI`) is accepted when
+# `FFI` (or `python.FFI` itself) is granted, and refused whenever `FFI` is refused.
+step parent_ffi_granted_by_root: jet check main.jet
+cwd: ffi_child
+exit: 0
+step parent_ffi_granted_run: jet run -O0 main.jet
+cwd: ffi_child
+exit: 0
+stdout: = "7\n"
+write: ffi_child/package.jet = "name: \"ffi_child\"\nversion: \"0.1.0\"\nauthority: { allow: [IO, python.FFI] }\ndeps: {\n    python: ../lang_pkg\n}\n"
+step parent_ffi_granted_by_kind: jet check main.jet
+cwd: ffi_child
+exit: 0
+write: ffi_child/package.jet = "name: \"ffi_child\"\nversion: \"0.1.0\"\nauthority: { allow: [IO], deny: [FFI] }\ndeps: {\n    python: ../lang_pkg\n}\n"
+step parent_ffi_refused_by_deny: jet check main.jet
+cwd: ffi_child
+exit: 1
+stderr: ~ "Jet.ProhibitedEffectReached" # denying FFI refuses its child kind
+stderr: ~ "python.FFI" # names the package-defined child kind
+write: ffi_child/package.jet = "name: \"ffi_child\"\nversion: \"0.1.0\"\nauthority: { allow: [IO] }\ndeps: {\n    python: ../lang_pkg\n}\n"
+step parent_ffi_refused_without_grant: jet check main.jet
+cwd: ffi_child
+exit: 1
+stderr: ~ "Jet.ProhibitedEffectReached" # omitting FFI from allow refuses its child kind
+stderr: ~ "python.FFI" # names the package-defined child kind
+step parent_ffi_refused_by_row: jet check main.jet
+cwd: ffi_child_row_deny
+exit: 1
+stderr: ~ "Jet.ProhibitedEffectReached" # `-[!FFI]>` refuses a `parent: FFI` child kind
+stderr: ~ "python.FFI" # names the package-defined child kind
+stderr: ~ "-[!FFI]>" # cites the row denial
