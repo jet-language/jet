@@ -2361,8 +2361,8 @@ priv AutodiffUntraceableOp: struct {
     }
 }
 
+// A `#Recorded` call of the `core.compute` operation `method`.
 priv AutodiffRecordedCall: struct {
-    callee: String,
     method: String,
     target: String?,
     call_index: Int,
@@ -2409,6 +2409,13 @@ priv compute_effects_have_root: fn(effects: [String], root: String) -> Bool {
         if compute_effect_root(effect_name) == root { return true }
     }
     false
+}
+
+// The operation of `core.compute` a call of `callee` runs, whatever name the
+// program calls it by; None for any other function.
+priv compute_operation: fn(callee: String) -> String? {
+    if !callee.starts_with("core.compute.") { return None }
+    Val(compute_call_leaf(callee))
 }
 
 priv compute_is_autodiff_transform: fn(name: String) -> Bool {
@@ -2592,7 +2599,7 @@ priv compute_autodiff_validate_nodes: fn(nodes: [AutodiffFunctionNode]) -> [Auto
     ^has_obligations: false
     loop node in nodes {
         loop call in node.recorded {
-            if call.callee.starts_with("core.compute.") && compute_is_autodiff_transform(call.method) && call.target != None {
+            if compute_is_autodiff_transform(call.method) && call.target != None {
                 has_obligations = true
                 break
             }
@@ -2603,7 +2610,7 @@ priv compute_autodiff_validate_nodes: fn(nodes: [AutodiffFunctionNode]) -> [Auto
     ^panic_memo: [ComputePanicMemo]{}
     loop (owner_idx, owner) in nodes {
         loop call in owner.recorded {
-            if !call.callee.starts_with("core.compute.") || !compute_is_autodiff_transform(call.method) { skip }
+            if !compute_is_autodiff_transform(call.method) { skip }
             target_identity: call.target.copy() ?? skip
             target_idx: compute_find_node(nodes, target_identity) ?? skip
             target: nodes[target_idx]
@@ -2617,7 +2624,7 @@ priv compute_autodiff_validate_nodes: fn(nodes: [AutodiffFunctionNode]) -> [Auto
             }
             if forbidden.len() == 0 {
                 loop op_call in target.recorded {
-                    if !op_call.callee.starts_with("core.compute.") || !compute_is_trace_forbidden(op_call.method) { skip }
+                    if !compute_is_trace_forbidden(op_call.method) { skip }
                     findings.push(AutodiffFinding{
                         method: call.method.copy(),
                         owner_index: target_idx,
@@ -2747,9 +2754,8 @@ priv compute_kernel_safe_names: fn() -> [String] {
 }
 
 priv compute_kernel_callee_is_safe: fn(nodes: [KernelFunctionNode], callee_id: String, safe_ops: [String]) -> Bool {
-    if callee_id.starts_with("core.compute.") {
-        parts: callee_id.rpartition(".")
-        if parts.sep != "" && safe_ops.contains(parts.tail) { return true }
+    if compute_operation(callee_id) == .Val(operation) {
+        if safe_ops.contains(operation) { return true }
     }
     if compute_kernel_find_node(nodes, callee_id) == .Val(target_idx) {
         return nodes[target_idx].is_kernel_safe
@@ -3114,7 +3120,7 @@ priv compute_project_kernel_nodes: fn(functions: [FunctionInfo]) -> [KernelFunct
             direct_effects: function.direct_effects.copy(),
             solved_effects: function.signature.effects.values.copy(),
             open_world: function.signature.effects.open_world,
-            callees: function.callees.copy(),
+            callees: [loop call in function.calls { call.callee.copy() }],
             span: function.span.copy(),
             kernel_span: kernel_span,
             unsafe_span: unsafe_span,
@@ -3125,14 +3131,11 @@ priv compute_project_kernel_nodes: fn(functions: [FunctionInfo]) -> [KernelFunct
 
 priv compute_project_autodiff_nodes: fn(functions: [FunctionInfo]) -> [AutodiffFunctionNode] {
     [loop function in functions {
-        recorded: [loop (call_idx, call) in function.recorded {
-            AutodiffRecordedCall{
-                callee: call.callee.copy(),
-                method: compute_call_leaf(call.name.text),
-                target: compute_recorded_call_target(call),
-                call_index: call_idx,
-            }
-        }]
+        ^recorded: [AutodiffRecordedCall]{}
+        loop (call_idx, call) in function.recorded {
+            operation: compute_operation(call.callee) ?? skip
+            recorded.push(AutodiffRecordedCall{method: operation, target: compute_recorded_call_target(call), call_index: call_idx})
+        }
         AutodiffFunctionNode{
             identity: function.identity.copy(),
             module: function.module.copy(),
@@ -3142,7 +3145,7 @@ priv compute_project_autodiff_nodes: fn(functions: [FunctionInfo]) -> [AutodiffF
             reaches_panic: function.reaches_panic,
             has_safe_compute_panic: function.has_safe_compute_panic,
             has_unsafe_panic: function.has_unsafe_panic,
-            callees: function.callees.copy(),
+            callees: [loop call in function.calls { call.callee.copy() }],
             recorded: recorded,
         }
     }]
@@ -3802,9 +3805,12 @@ priv compute_test_expr: fn(kind: ExprInfoKind, text: String, ty: Type, span: Sou
 }
 
 #Test("E0112 autodiff purity validator enforces pure targets, safe compute fallbacks, cycles, and trace-forbidden ops") {
+    assert_eq(compute_operation("core.compute.gradient"), Val("gradient"))
+    assert(compute_operation("main.gradient") == None)
+
     empty_rec: [AutodiffRecordedCall]{}
     ad_call: fn(target: String) -> [AutodiffRecordedCall] {
-        [AutodiffRecordedCall]{AutodiffRecordedCall{callee: "core.compute.gradient", method: "gradient", target: Val(target.copy()), call_index: 0}}
+        [AutodiffRecordedCall]{AutodiffRecordedCall{method: "gradient", target: Val(target.copy()), call_index: 0}}
     }
     base: [AutodiffFunctionNode]{
         compute_test_node("main.pure", "main", [String]{"GPU", "Mem"}, [String]{"GPU"}, false, false, false, [String]{}, empty_rec),
@@ -3816,7 +3822,7 @@ priv compute_test_expr: fn(kind: ExprInfoKind, text: String, ty: Type, span: Sou
         compute_test_node("main.cycle_b", "main", [String]{"Panic"}, [String]{}, true, true, false, [String]{"main.cycle_a"}, empty_rec),
         compute_test_node("core.compute.mul", "core.compute", [String]{"Panic"}, [String]{"Panic"}, true, false, false, [String]{}, empty_rec),
         compute_test_node("main.spectral", "main", [String]{"Panic"}, [String]{"Panic"}, true, true, false, [String]{"core.compute.fft"}, [AutodiffRecordedCall]{
-            AutodiffRecordedCall{callee: "core.compute.fft", method: "fft", target: None, call_index: 0},
+            AutodiffRecordedCall{method: "fft", target: None, call_index: 0},
         }),
     }
 

@@ -1,0 +1,40 @@
+# Claim: code a marker's `lower` writes in place of a call counts as code at that call: every region, signature and loop around the call holds for it, in the first replaced call and in later ones, for block and nested templates, returned calls and generics, and nothing outside that region does.
+# Hand-derived: allowed.jet gives 7 for each single template and 7 + 7 for each nested one: 7 + (7 + 14) + 7 + 7, 7 + 2 * 7 + 7, (7 + 14) + 7, 5, 7 + 7, 2 * 7 + 7, 7 + 14, then 7. Each function of refused.jet breaks exactly one rule through a template; the same program with plain functions in place of the replaced calls is refused at the same functions.
+fixture: MarkerLoweredCallRegions.fixture
+env: NO_COLOR=1
+step: jet check allowed.jet
+exit: 0
+step: jet run -O0 allowed.jet
+exit: 0
+stdout: = "42 28 28 5 14 21 21\n7\n"
+step: jet run -O1 allowed.jet
+exit: 0
+stdout: = "42 28 28 5 14 21 21\n7\n"
+step: jet run -O2 allowed.jet
+exit: 0
+stdout: = "42 28 28 5 14 21 21\n7\n"
+step: jet check --keep-going refused.jet
+exit: 1
+stderr: ~ "refused.jet:40:8" # the `#FX(!State)` block of `fx_single`
+stderr: ~ "refused.jet:46:8" # the `#FX(!State)` block of `fx_second`
+stderr: ~ "refused.jet:52:8" # the `#FX(!State)` block of `fx_block`
+stderr: ~ "refused.jet:58:8" # the `#FX(!State)` block of `fx_nested`
+stderr: ~ "refused.jet:63:8" # the `#FX(!State)` block of `fx_generic`
+stderr: ~ "This `#FX` block reaches the `State.Read, State.Replace` effect, which it denies with `!State`" # what each of the five blocks reaches
+stderr: ~ "violates the effective `!Mem.Alloc(above: 64)`" # `fx_memory` runs a 32-byte template four times
+stderr: ~ "`raw_work` carries the `Raw` duty." # the function every raw template calls
+stderr: ~ "refused.jet:75:37" # the call `raw_single` makes outside `#Raw`
+stderr: ~ "refused.jet:80:12" # the call `raw_second` makes outside `#Raw`
+stderr: ~ "refused.jet:84:11" # the call `raw_nested` makes outside `#Raw`
+stderr: ~ "refused.jet:89:13" # the call `raw_generic` makes outside `#Raw`
+stderr: ~ "`row_two` uses the effect `State.Replace`, which its signature doesn't allow" # the state change is in the template of a call it makes
+stderr: ~ "`row_looped` uses the effect `State.Replace`, which its signature doesn't allow" # the state change is in the template of a call it makes
+stderr: ~ "`row_branched` uses the effect `State.Replace`, which its signature doesn't allow" # the state change is in the template of a call it makes
+stderr: ~ "`row_block` uses the effect `State.Replace`, which its signature doesn't allow" # the state change is in the template of a call it makes
+stderr: ~ "`row_returned` uses the effect `State.Replace`, which its signature doesn't allow" # the state change is in the template of a call it makes
+stderr: ~ "`row_nested` uses the effect `State.Replace`, which its signature doesn't allow" # the state change is in the template of a call it makes
+stderr: ~ "`row_generic` uses the effect `State.Replace`, which its signature doesn't allow" # the state change is in the template of a call it makes
+stderr: ~ "`row_helper` uses the effect `State.Replace`, which its signature doesn't allow" # the state change is in the template of a call it makes
+stderr: ~ "`clock_outside` calls the impure function `clock`" # the second call, after the `#Nondeterministic` block
+stderr: ~ "`grow` may change `items` while this loop looks into it" # the template writes the list `borrowed` walks
+stderr: ~ "refused.jet:142:35" # at the replaced call, not in its template

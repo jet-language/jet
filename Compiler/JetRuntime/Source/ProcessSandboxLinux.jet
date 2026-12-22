@@ -1,5 +1,5 @@
 // Linux x86-64 child half. Only raw syscalls, static text and private clone
-// memory here. Scratch: 208 pollfd; 224..416 stat/how/mount_attr/cap header;
+// memory here. Scratch: 208 pollfd; 216 the spawn's stack; 224..416 stat/how/mount_attr/cap header;
 // 448..1024 short C literals; 1024..8192 sock_fprog and classic BPF.
 sandbox_enabled: fn(block: I64) -> Bool {
     block != I64{0} && fd_word(block, I64{192}) & PROCESS_ISOLATE_SANDBOX != I64{0}
@@ -350,4 +350,124 @@ sandbox_enter: fn(block: I64) -> I64 {
         return I64{-1}
     }
     I64{0}
+}
+
+// Forks the sandboxed program off a small init that stays PID 1 of the
+// namespace (sandbox_init). It runs after sandbox_enter, so the init holds
+// no right the program lacks. 0 in the program, which gets back the mask
+// it had, or a negative errno; the init never returns.
+sandbox_init_fork: fn(block: I64) -> I64 {
+    mask: host_sys_rt_sigprocmask(I64{2}, I64{-1}, HOST_SYS_RUNTIME)
+    // SIGCHLD must queue for the init, not be discarded, and the init can't
+    // be dumped or read through /proc from inside. The program's SIGCHLD
+    // starts at its default action, even when the parent ignored it.
+    ^result: host_sys_signal_default(I64{17})
+    if (result >= I64{0}) { result = host_sys_call_prctl(I64{4}, I64{0}, I64{0}, I64{0}, I64{0}, HOST_SYS_RUNTIME) }
+    // A session of its own: the parent's kill(-pid) reaches the init alone.
+    if (result >= I64{0}) { result = host_sys_setsid() }
+    if (result >= I64{0}) { result = host_sys_call_fork(HOST_SYS_RUNTIME) }
+    if (result > I64{0}) { sandbox_init(block, result) }
+    ^_: host_sys_rt_sigprocmask(I64{2}, mask, HOST_SYS_RUNTIME)
+    if (result > I64{0}) { return I64{0} }
+    result
+}
+
+// The init: turns off this copy's fault schedule (no leaf used here reaches
+// the ledger), closes every descriptor, gives back the memory it shares
+// copy-on-write with the parent (sandbox_init_release), then blocks on a signalfd. Each signal goes on to the program's process
+// group; each child the namespace hands it is reaped. When the program ends,
+// its wait status goes to the spawn's status page and the init exits; the
+// kernel then ends whatever else runs inside. An init that can't pass
+// signals on (no signalfd, or it can't be read) kills the program rather
+// than leave it unreachable, and reaps it. Scratch: the stack's lowest free
+// pages.
+sandbox_init: fn(block: I64, program: I64) {
+    stack: fd_word(block, I64{216})
+    scratch: wrapping(stack + I64{4096})
+    leaf_check_disarm()
+    ^_: host_sys_close_range(HostSysFd{number: I64{0}}, HostSysFd{number: I64{4294967295}}, I64{0})
+    sandbox_init_release(stack, scratch)
+    fd_put(scratch, I64{0}, I64{-1})
+    // SFD_CLOEXEC.
+    ^signals: host_sys_signalfd4(HostSysFd{number: I64{-1}}, HostSysBytes{address: scratch, length: I64{8}}, I64{524288})
+    if (signals < I64{0}) { sandbox_init_signal(program, I64{9}) }
+    info: wrapping(scratch + I64{64})
+    status: wrapping(scratch + I64{256})
+    loop {
+        if (signals >= I64{0}) {
+            count: host_sys_call_read(HostSysFd{number: signals}, HostSysBuffer{address: info, length: I64{128}}, HOST_SYS_RUNTIME)
+            number: fd_word(info, I64{0}) & I64{4294967295}
+            if (count == I64{128} && number != I64{17}) {
+                sandbox_init_signal(program, number)
+                skip
+            }
+            // EINTR (-4) asks again; any other failure would spin here.
+            if (count < I64{0} && count != I64{-4}) {
+                sandbox_init_signal(program, I64{9})
+                signals = I64{-1}
+            }
+        }
+        loop {
+            fd_put(status, I64{0}, I64{0})
+            // WNOHANG, or a blocking wait without a signalfd.
+            reaped: host_sys_call_wait4(I64{-1}, HostSysOutput{address: status}, if (signals >= I64{0}) { I64{1} } else { I64{0} }, HostSysOutput{address: I64{0}}, HOST_SYS_RUNTIME)
+            word: fd_word(status, I64{0}) & I64{4294967295}
+            if (reaped == program) { fd_put(wrapping(stack + SPAWN_CHILD_STACK), I64{0}, word | I64{4294967296}) }
+            // ECHILD (-10): nothing is left to wait for.
+            if (reaped == program || reaped == I64{-10}) {
+                ^_: host_sys_call_exit_group(if (reaped != program) { I64{127} } else if (word & I64{127} == I64{0}) { (word >> I64{8}) & I64{255} } else { I64{128} + (word & I64{127}) }, HOST_SYS_RUNTIME)
+            }
+            if (reaped <= I64{0}) { break }
+        }
+    }
+}
+
+// kill(2) of the program's process group.
+sandbox_init_signal: fn(program: I64, signal: I64) {
+    ^_: host_sys_call_kill(-program, signal, HOST_SYS_RUNTIME)
+}
+
+// MADV_DONTNEED over the init's address space except what it still uses:
+// the image (below its code + 2 GiB, which holds a static image or a PIE's
+// data and heap start), this spawn's stack and status page, and 1 MiB each
+// side of the thread pointer, whose rseq area a kernel may check on every
+// return to user space. Zero pages come back on any read. Bounded by those
+// fixed windows rather than /proc/self/maps, which the sandbox may not
+// mount: an image over 2 GiB past its code, or TLS over 1 MiB from the
+// thread pointer, would need the maps instead.
+sandbox_init_release: fn(stack: I64, scratch: I64) {
+    fd_put(scratch, I64{0}, I64{0})
+    // ARCH_GET_FS
+    ^_: host_sys_arch_prctl(I64{4099}, HostSysInput{address: scratch})
+    tls: fd_word(scratch, I64{0})
+    ^a: stack
+    ^b: wrapping(stack + SPAWN_CHILD_STACK + SPAWN_STATUS_BYTES)
+    ^c: wrapping(tls - I64{1048576}) & I64{-4096}
+    ^d: wrapping(tls + I64{1048576}) & I64{-4096}
+    if (c < a) {
+        first: a
+        last: b
+        a = c
+        b = d
+        c = first
+        d = last
+    }
+    ^low: wrapping(rt_process_spawn_child_address() + I64{2147483648}) & I64{-4096}
+    sandbox_init_drop(low, a)
+    if (b > low) { low = b }
+    sandbox_init_drop(low, c)
+    if (d > low) { low = d }
+    sandbox_init_drop(low, I64{140737488351232})
+}
+
+// madvise stops at the first mapping it refuses (EINVAL: VM_PFNMAP such as
+// [vvar], or locked), leaving every later one; such a range splits in two
+// until each refused part is one page. Holes (ENOMEM) don't stop it.
+sandbox_init_drop: fn(from: I64, to: I64) {
+    if (to <= from) { return }
+    result: host_sys_madvise(HostSysPages{address: from, size: to - from}, I64{4}, HOST_SYS_RUNTIME)
+    if (result != I64{-22} || to - from <= I64{4096}) { return }
+    middle: wrapping(from + ((to - from) >> I64{1})) & I64{-4096}
+    sandbox_init_drop(from, middle)
+    sandbox_init_drop(middle, to)
 }

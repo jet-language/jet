@@ -536,6 +536,11 @@ priv body_codec_tag_prefix: fn<T>(bytes: [U8], input: ^shared.BodyCodecIn, count
     shared.body_codec_put_int(^out, 11)
     shared.body_codec_put_int(^out, 20)
     shared.put_symbollocalkeys(^out, seed.symbols)
+    template: foundation.TemplateSpan{start: foundation.TEMPLATE_SPAN_BASE, end: foundation.TEMPLATE_SPAN_BASE + 9, call: span}
+    shared.body_codec_put_count(^out, 1)
+    shared.body_codec_put_int(^out, template.start)
+    shared.body_codec_put_int(^out, template.end)
+    shared.put_span(^out, template.call)
 
     ^input: shared.BodyCodecIn{at: 0, end: out.bytes.len(), failed: false, symbols: [foundation.SymbolID]{}, decls: [foundation.DeclID]{}, modules: [names_mod.ModuleID]{}}
     tree: shared.body_codec_get_bodytree(out.bytes, ^input)
@@ -543,6 +548,7 @@ priv body_codec_tag_prefix: fn<T>(bytes: [U8], input: ^shared.BodyCodecIn, count
     assert_eq(input.at, input.end)
     assert_eq(tree.node_base, 11)
     assert_eq(tree.stmt_base, 20)
+    assert_eq(tree.templates, [foundation.TemplateSpan]{template})
     loop (row, node) in nodes { assert(body.node_at(tree, row) == node) }
     loop (row, stmt) in stmts { assert(body.stmt2(tree, 20 + row) == stmt) }
     ^again: body_codec_out()
@@ -1067,6 +1073,12 @@ body_codec_put_bodytree: fn(out: ^BodyCodecOut, value: foundation.Tree) {
     body_codec_put_int(^out, value.node_base)
     body_codec_put_int(^out, value.stmt_base)
     put_symbollocalkeys(^out, value.symbols)
+    body_codec_put_count(^out, value.templates.len())
+    loop template in value.templates {
+        body_codec_put_int(^out, template.start)
+        body_codec_put_int(^out, template.end)
+        put_span(^out, template.call)
+    }
 }
 
 body_codec_get_bodytree: fn(bytes: [U8], input: ^BodyCodecIn) -> foundation.Tree {
@@ -1081,6 +1093,12 @@ body_codec_get_bodytree: fn(bytes: [U8], input: ^BodyCodecIn) -> foundation.Tree
     tree.node_base = body_codec_get_int(bytes, ^input)
     tree.stmt_base = body_codec_get_int(bytes, ^input)
     tree.symbols = get_symbollocalkeys(bytes, ^input)
+    templates: body_codec_get_count(bytes, ^input, 4)
+    loop _ in 0..<templates {
+        start: body_codec_get_int(bytes, ^input)
+        end: body_codec_get_int(bytes, ^input)
+        tree.templates.push(foundation.TemplateSpan{start: start, end: end, call: get_span(bytes, ^input)})
+    }
     tree
 }
 

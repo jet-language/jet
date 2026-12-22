@@ -348,14 +348,23 @@ call_static_append_registered: fn(type_delta: ^[foundation.InternerDelta], table
         if bind_args.len() == 2 {
             element: shared3.call_resolved_type(^type_delta, bind_args[0], environment, program)
             limit: shared3.call_resolved_type(^type_delta, bind_args[1], environment, program)
-            bounded_owner = foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.Apply{name: owner_name.copy(), args: [foundation.TypeID]{element, limit}})
+            bounded_owner = foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.Apply{name: "Slots", args: [foundation.TypeID]{element, limit}})
             if types_mod.slots_parts(foundation.types_syntax(graph.interner, type_delta, bounded_owner)) == None {
                 check.diagnostics.push(shared3.error2("E0119", span, "the `Slots` limit `{foundation.type_name(foundation.types_syntax(graph.interner, type_delta, limit))}` is not a whole number", "a bounded `Slots<T, N>` holds at most `N` values at once, so `N` is a whole number known at compile time", "write the limit as a number, like `Slots<{foundation.type_name(foundation.types_syntax(graph.interner, type_delta, element))}, 1024>`"))
                 return
             }
             bind_args = [foundation.TypeID]{element}
-            if foundation.types_view(graph.interner, type_delta, target.signature) == .Fn(params, ret, bound, contract, metadata, provenance) && !foundation.type_is_none(ret) && types_mod.slots_parts(foundation.types_syntax(graph.interner, type_delta, ret)) != None {
-                target.signature = foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.Fn{params: params.copy(), ret: bounded_owner, effect_bound: bound.copy(), param_contract: contract.copy(), call_metadata: metadata.copy(), return_view_provenance: provenance.copy()})
+            if foundation.types_view(graph.interner, type_delta, target.signature) == .Fn(params, ret, bound, contract, metadata, provenance) && !foundation.type_is_none(ret) {
+                // Core's `new: fn() -> Slots<T>` is registered as the carrier `Slots<T> Never!`:
+                // the bound goes on the value inside it, or the store comes back unbounded.
+                // Keep the value's own qualified head and its unsubstituted `T`, and add only
+                // the limit: the owner substitution below binds `T` once.
+                value: shared3.owned_infallible(graph.interner, type_delta, ret)
+                if types_mod.slots_parts(foundation.types_syntax(graph.interner, type_delta, value)) == .Val(parts) && parts.limit == None && foundation.types_view(graph.interner, type_delta, value) == .Apply(head, value_args) {
+                    bounded_value: foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.Apply{name: head.copy(), args: [foundation.TypeID]{value_args[0], limit}})
+                    bounded_ret: if value == ret { bounded_value } else { foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.Result{ok: bounded_value, err: foundation.TYPE_ID_NEVER}) }
+                    target.signature = foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.Fn{params: params.copy(), ret: bounded_ret, effect_bound: bound.copy(), param_contract: contract.copy(), call_metadata: metadata.copy(), return_view_provenance: provenance.copy()})
+                }
             }
         }
     }

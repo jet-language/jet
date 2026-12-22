@@ -10674,13 +10674,17 @@ priv AppSettledMarker: struct {
     args: [AppSettledMarkerArg],
 }
 
+// A call, by its callee's identity, the offset it starts at and the offset the
+// innermost `#Task` around it starts at (-1 outside every task).
 priv AppSettledCall: struct {
     callee: String,
-    name: String,
-    file: String,
+    start: Int,
+    task: Int{-1},
+}
+
+priv AppSettledSpan: struct {
     start: Int,
     end: Int,
-    lambda_callees: [String],
 }
 
 priv AppSettledFunction: struct {
@@ -10694,9 +10698,12 @@ priv AppSettledFunction: struct {
     direct_effects: [String],
     declared_effects: [String]?,
     inferred_effects: [String]?,
-    callees: [String],
     markers: [AppSettledMarker],
     recorded: [AppSettledCall],
+    // The functions the body calls or names, its lambdas and tasks included.
+    calls: [AppSettledCall],
+    // Where the body writes a function `app.as_caller` runs.
+    as_caller_spans: [AppSettledSpan],
 }
 
 priv AppPlacementFinding: struct {
@@ -10709,6 +10716,13 @@ priv AppPlacementFinding: struct {
 priv AppCallerAccount: enum {
     Uncertain,
     Certain,
+}
+
+// What a place in a body acts for: whether its caller is certain, and
+// whether it is in a task spawned where one is, which acts for no account.
+priv AppCallerPlace: struct {
+    certain: Bool,
+    in_new_task: Bool,
 }
 
 priv AppCallerFinding: struct {
@@ -10849,8 +10863,8 @@ priv app_placement_findings: fn(nodes: [AppSettledFunction]) -> [AppPlacementFin
     ^caller_rows: [[Int]]{}
     loop _ in 0..<nodes.len() { caller_rows.push([Int]{}) }
     loop (caller_at, node) in nodes {
-        loop callee_id in node.callees {
-            if by_id.get(callee_id) == .Val(callee_at) {
+        loop call in node.calls {
+            if by_id.get(call.callee) == .Val(callee_at) {
                 caller_rows[callee_at].push(caller_at)
             }
         }
@@ -10884,8 +10898,8 @@ priv app_placement_findings: fn(nodes: [AppSettledFunction]) -> [AppPlacementFin
             reported[node.identity.copy()] = true
             findings.push(AppPlacementFinding{fn_index: node.index, is_server_browser: true, name: display, detail: marker})
         } else if reached_resource[at] != "" {
-            inherited: loop callee_id in node.callees {
-                if by_id.get(callee_id) == .Val(callee_at) {
+            inherited: loop call in node.calls {
+                if by_id.get(call.callee) == .Val(callee_at) {
                     if callee_at != at && reached_resource[callee_at] != "" {
                         break true
                     }
@@ -10900,13 +10914,10 @@ priv app_placement_findings: fn(nodes: [AppSettledFunction]) -> [AppPlacementFin
     findings
 }
 
-priv app_settled_is_caller_call: fn(call: AppSettledCall) -> Bool {
-    call.callee == "app.caller" || call.callee.ends_with(".app.caller")
-}
+// The callees E2815 follows, each by its FunctionInfo's `identity`.
+priv APP_CALLER: "app.caller"
 
-priv app_settled_is_as_caller_call: fn(call: AppSettledCall) -> Bool {
-    call.callee == "app.as_caller" || call.callee.ends_with(".app.as_caller")
-}
+priv APP_AS_CALLER: "app.as_caller"
 
 priv app_settled_strip_string_literal: fn(text: String) -> String? {
     trimmed: text.trim()
@@ -10936,14 +10947,25 @@ priv app_settled_upload_check_target: fn(node: AppSettledFunction) -> String? {
     None
 }
 
-priv app_settled_call_inside_as_caller: fn(call: AppSettledCall, recorded: [AppSettledCall]) -> Bool {
-    loop other in recorded {
-        if !app_settled_is_as_caller_call(other) { skip }
-        if other.file == call.file && call.start >= other.start && call.end <= other.end {
-            return true
-        }
+// The start of the innermost of `spans` that holds the offset `at`; -1 when
+// none does.
+priv app_settled_innermost: fn(spans: [AppSettledSpan], at: Int) -> Int {
+    ^innermost: -1
+    loop span in spans {
+        if span.start <= at && at < span.end && span.start > innermost { innermost = span.start }
     }
-    false
+    innermost
+}
+
+// What `call` in `node`, a body walked for `account`, acts for. The innermost
+// `#Task` or `app.as_caller` run around it decides, so a function
+// `app.as_caller` runs has its caller, and only that function: the account
+// argument beside it and the rest of the body act as `node` does.
+priv app_settled_place: fn(node: AppSettledFunction, account: AppCallerAccount, call: AppSettledCall) -> AppCallerPlace {
+    acting: app_settled_innermost(node.as_caller_spans, call.start)
+    entered_certain: account == .Certain
+    if call.task > acting { return AppCallerPlace{certain: false, in_new_task: entered_certain || acting >= 0} }
+    AppCallerPlace{certain: entered_certain || acting >= 0, in_new_task: false}
 }
 
 priv app_settled_caller_walk_root: fn(nodes: [AppSettledFunction], rows: [String:Int], protected_routes: [String:Bool], row: Int, account: AppCallerAccount, walk: ^AppCallerWalk) {
@@ -10952,14 +10974,9 @@ priv app_settled_caller_walk_root: fn(nodes: [AppSettledFunction], rows: [String
     app_settled_caller_walk_fn(nodes, rows, protected_routes, row, account, ^walk)
 }
 
-// Walks each function once per account certainty (`Uncertain` vs `Certain`).
-// Note: distinguishing calls spawned inside `#Task` or nested inside
-// `app.as_caller` when a single body calls both `as_caller` and an unguarded
-// helper awaits `CompilerCall.{in_task, enclosing_calls}` and per-task callee
-// edges; until then, direct `app.caller()` calls inside a recorded
-// `app.as_caller` span and callees recorded on its lambda argument (or, when
-// lambda callees are absent, outgoing callees of a body calling
-// `app.as_caller`) are treated as `Certain`.
+// Walks each function once per account certainty (`Uncertain` vs `Certain`),
+// into every function it calls or names. A `#Task` spawned where a caller is
+// certain starts a path of its own.
 priv app_settled_caller_walk_fn: fn(nodes: [AppSettledFunction], rows: [String:Int], protected_routes: [String:Bool], row: Int, account: AppCallerAccount, walk: ^AppCallerWalk) {
     node: nodes[row]
     if account == {
@@ -10972,37 +10989,38 @@ priv app_settled_caller_walk_fn: fn(nodes: [AppSettledFunction], rows: [String:I
             walk.visited[node.identity.copy()] = true
         }
     }
-    walk.path.push(app_settled_display_name(node.is_test, node.mod_name, node.identity, node.name))
-    if account == .Uncertain {
-        loop (call_index, call) in node.recorded {
-            if !app_settled_is_caller_call(call) { skip }
-            if app_settled_call_inside_as_caller(call, node.recorded) { skip }
-            steps: "{walk.path.join(" → ")} → app.caller()"
-            walk.reports.push(AppCallerFinding{fn_index: node.index, call_index: call_index, root: walk.root.copy(), path: steps})
-        }
+    display: app_settled_display_name(node.is_test, node.mod_name, node.identity, node.name)
+    task_root: "a `task` spawned in `{display}`"
+    walk.path.push(display)
+    loop (call_index, call) in node.recorded {
+        if call.callee != APP_CALLER { skip }
+        place: app_settled_place(node, account, call)
+        if place.certain { skip }
+        reported: loop report in walk.reports {
+            if report.fn_index == node.index && report.call_index == call_index { break true }
+        } ?? false
+        if reported { skip }
+        steps: walk.path.join(" → ")
+        walk.reports.push(AppCallerFinding{
+            fn_index: node.index,
+            call_index: call_index,
+            root: if place.in_new_task { "{task_root}" } else { "{walk.root}" },
+            path: if place.in_new_task { "{steps} → task → app.caller()" } else { "{steps} → app.caller()" },
+        })
     }
-    ^has_as_caller: node.callees.contains("app.as_caller")
-    ^as_caller_lambda_callees: [String]{}
-    loop call in node.recorded {
-        if app_settled_is_as_caller_call(call) {
-            has_as_caller = true
-            loop callee_id in call.lambda_callees {
-                if !as_caller_lambda_callees.contains(callee_id) {
-                    as_caller_lambda_callees.push(callee_id.copy())
-                }
-            }
-        }
-    }
-    loop callee_id in node.callees {
-        callee_row: rows.get(callee_id) ?? skip
-        callee_account: if {
-            protected_routes.get(callee_id) != None -> AppCallerAccount.Certain
-            account == .Certain -> AppCallerAccount.Certain
-            as_caller_lambda_callees.len() > 0 && as_caller_lambda_callees.contains(callee_id) -> AppCallerAccount.Certain
-            has_as_caller && as_caller_lambda_callees.len() == 0 -> AppCallerAccount.Certain
-            else -> AppCallerAccount.Uncertain
+    loop call in node.calls {
+        callee_row: rows.get(call.callee) ?? skip
+        place: app_settled_place(node, account, call)
+        certain: place.certain || protected_routes.get(call.callee) != None
+        callee_account: if certain { AppCallerAccount.Certain } else { AppCallerAccount.Uncertain }
+        outer: "{walk.root}"
+        if place.in_new_task {
+            walk.root = "{task_root}"
+            walk.path.push("task")
         }
         app_settled_caller_walk_fn(nodes, rows, protected_routes, callee_row, callee_account, ^walk)
+        if place.in_new_task { _: walk.path.pop() }
+        walk.root = outer
     }
     _: walk.path.pop()
 }
@@ -11014,7 +11032,7 @@ priv app_caller_findings: fn(nodes: [AppSettledFunction]) -> [AppCallerFinding] 
     ^any_caller: false
     loop node in nodes {
         loop call in node.recorded {
-            if app_settled_is_caller_call(call) {
+            if call.callee == APP_CALLER {
                 any_caller = true
                 break
             }
@@ -11028,8 +11046,8 @@ priv app_caller_findings: fn(nodes: [AppSettledFunction]) -> [AppCallerFinding] 
     }
     ^called: [String:Bool]{}
     loop node in nodes {
-        loop callee_id in node.callees {
-            if rows.get(callee_id) != None { called[callee_id.copy()] = true }
+        loop call in node.calls {
+            if rows.get(call.callee) != None { called[call.callee.copy()] = true }
         }
     }
     ^protected_routes: [String:Bool]{}
@@ -11070,7 +11088,17 @@ priv app_caller_findings: fn(nodes: [AppSettledFunction]) -> [AppCallerFinding] 
         if called.get(identity) != None || protected_routes.get(identity) != None { skip }
         app_settled_caller_walk_root(nodes, rows, protected_routes, row, AppCallerAccount.Uncertain, ^walk)
     }
+    // Left are functions only each other call, such as a recursive one.
+    loop row in 0..<nodes.len() {
+        identity: nodes[row].identity
+        if walk.visited.get(identity) != None || walk.certain_visited.get(identity) != None { skip }
+        app_settled_caller_walk_root(nodes, rows, protected_routes, row, AppCallerAccount.Uncertain, ^walk)
+    }
     walk.reports.move()
+}
+
+priv app_settled_call: fn(call: CompilerCall) -> AppSettledCall {
+    AppSettledCall{callee: call.callee.copy(), start: call.span.start, task: if call.task_span == .Val(span) { span.start } else { -1 }}
 }
 
 priv app_extract_settled_functions: fn(functions: [FunctionInfo]) -> [AppSettledFunction] {
@@ -11081,24 +11109,12 @@ priv app_extract_settled_functions: fn(functions: [FunctionInfo]) -> [AppSettled
             args: [loop arg in marker.args { AppSettledMarkerArg{name: arg.name.copy(), value_text: arg.value_text.copy()} }]
             markers.push(AppSettledMarker{name: marker.name.copy(), identity: marker.identity.copy(), args: args})
         }
-        ^recorded: [AppSettledCall]{}
+        ^as_caller_spans: [AppSettledSpan]{}
         loop call in function.recorded {
-            ^lambda_callees: [String]{}
-            if call.args.len() >= 2 {
-                if call.args[1].function == .Val(lambda_fn) {
-                    loop callee_id in lambda_fn.callees {
-                        lambda_callees.push(callee_id.copy())
-                    }
-                }
+            if call.callee != APP_AS_CALLER { skip }
+            loop arg in call.args {
+                if arg.function != None { as_caller_spans.push(AppSettledSpan{start: arg.span.start, end: arg.span.end}) }
             }
-            recorded.push(AppSettledCall{
-                callee: call.callee.copy(),
-                name: call.name.text.copy(),
-                file: call.span.file.copy(),
-                start: call.span.start,
-                end: call.span.end,
-                lambda_callees: lambda_callees,
-            })
         }
         declared: if function.signature.effects.declared == .Val(entries) {
             Val([loop entry in entries { entry.copy() }])
@@ -11121,9 +11137,10 @@ priv app_extract_settled_functions: fn(functions: [FunctionInfo]) -> [AppSettled
             direct_effects: [loop entry in function.direct_effects { entry.copy() }],
             declared_effects: declared,
             inferred_effects: inferred,
-            callees: [loop entry in function.callees { entry.copy() }],
             markers: markers,
-            recorded: recorded,
+            recorded: [loop call in function.recorded { app_settled_call(call) }],
+            calls: [loop call in function.calls { app_settled_call(call) }],
+            as_caller_spans: as_caller_spans,
         })
     }
     nodes
@@ -11160,9 +11177,10 @@ priv app_test_node: fn(
     direct_effects: [String]{[String]{}},
     declared_effects: [String]?{None},
     inferred_effects: [String]?{None},
-    callees: [String]{[String]{}},
     markers: [AppSettledMarker]{[AppSettledMarker]{}},
     recorded: [AppSettledCall]{[AppSettledCall]{}},
+    calls: [AppSettledCall]{[AppSettledCall]{}},
+    as_caller_spans: [AppSettledSpan]{[AppSettledSpan]{}},
 ) -> AppSettledFunction {
     AppSettledFunction{
         index: index,
@@ -11175,9 +11193,10 @@ priv app_test_node: fn(
         direct_effects: direct_effects.copy(),
         declared_effects: declared_effects.copy(),
         inferred_effects: inferred_effects.copy(),
-        callees: callees.copy(),
         markers: markers.copy(),
         recorded: recorded.copy(),
+        calls: calls.copy(),
+        as_caller_spans: as_caller_spans.copy(),
     }
 }
 
@@ -11206,7 +11225,7 @@ priv app_test_node: fn(
 
     // Transitive JS -> JS helper -> Secret reports only on the inner helper.
     transitive_secret: app_placement_findings([AppSettledFunction]{
-        app_test_node(0, "page", "main", "main.page", web_bucket: "js", web_partition_active: true, callees: [String]{"main.fetch_token"}),
+        app_test_node(0, "page", "main", "main.page", web_bucket: "js", web_partition_active: true, calls: app_test_calls("main.fetch_token", [40])),
         app_test_node(1, "fetch_token", "main", "main.fetch_token", web_bucket: "js", web_partition_active: true, declared_effects: Val([String]{"Secret.Read"})),
     })
     assert_eq(transitive_secret.len(), 1)
@@ -11245,7 +11264,7 @@ priv app_test_node: fn(
 
     // Server-marked method reaching Browser through a helper formats marker arguments and takes precedence over E2823.
     via_helper: app_placement_findings([AppSettledFunction]{
-        app_test_node(0, "tick", "main", "main.Jobs.tick", web_bucket: "js", web_partition_active: true, direct_effects: [String]{"DB"}, callees: [String]{"main.touch_dom"}, markers: [AppSettledMarker]{every_marker}),
+        app_test_node(0, "tick", "main", "main.Jobs.tick", web_bucket: "js", web_partition_active: true, direct_effects: [String]{"DB"}, calls: app_test_calls("main.touch_dom", [40]), markers: [AppSettledMarker]{every_marker}),
         app_test_node(1, "touch_dom", "main", "main.touch_dom", web_bucket: "js", web_partition_active: true, direct_effects: [String]{"Browser"}),
     })
     assert_eq(via_helper.len(), 1)
@@ -11265,12 +11284,12 @@ priv app_test_node: fn(
     signed_in_marker: AppSettledMarker{name: "App.SignedIn", identity: "app.SignedIn", args: [AppSettledMarkerArg]{}}
     webhook_marker: AppSettledMarker{name: "App.Webhook", identity: "app.Webhook", args: [AppSettledMarkerArg]{}}
     upload_check_marker: AppSettledMarker{name: "App.UploadCheck", identity: "app.UploadCheck", args: [AppSettledMarkerArg]{AppSettledMarkerArg{name: "method", value_text: `"may_attach"`}}}
-    caller_call: AppSettledCall{callee: "app.caller", name: "caller", file: "main.jet", start: 100, end: 112, lambda_callees: [String]{}}
+    caller_call: AppSettledCall{callee: "app.caller", start: 100}
 
     // Public method -> helper -> app.caller() reports E2815 naming the public method.
     pub_bad: app_caller_findings([AppSettledFunction]{
-        app_test_node(0, "whoever", "main", "main.Crew.whoever", callees: [String]{"main.owner_name"}, markers: [AppSettledMarker]{public_marker}),
-        app_test_node(1, "owner_name", "main", "main.owner_name", callees: [String]{"app.caller"}, recorded: [AppSettledCall]{caller_call.copy()}),
+        app_test_node(0, "whoever", "main", "main.Crew.whoever", calls: [AppSettledCall]{AppSettledCall{callee: "main.owner_name", start: 40}}, markers: [AppSettledMarker]{public_marker}),
+        app_test_node(1, "owner_name", "main", "main.owner_name", recorded: [AppSettledCall]{caller_call.copy()}),
     })
     assert_eq(pub_bad.len(), 1)
     assert_eq(pub_bad[0].fn_index, 1)
@@ -11282,7 +11301,7 @@ priv app_test_node: fn(
 
     // Webhook calling app.caller() directly reports E2815.
     hook_bad: app_caller_findings([AppSettledFunction]{
-        app_test_node(0, "on_event", "main", "main.Hooks.on_event", callees: [String]{"app.caller"}, markers: [AppSettledMarker]{webhook_marker}, recorded: [AppSettledCall]{caller_call.copy()}),
+        app_test_node(0, "on_event", "main", "main.Hooks.on_event", markers: [AppSettledMarker]{webhook_marker}, recorded: [AppSettledCall]{caller_call.copy()}),
     })
     assert_eq(hook_bad.len(), 1)
     assert_eq(hook_bad[0].root, "`Hooks.on_event`")
@@ -11290,30 +11309,105 @@ priv app_test_node: fn(
 
     // Uncalled entry `run` -> `tick` -> `app.caller()` reports E2815.
     entry_bad: app_caller_findings([AppSettledFunction]{
-        app_test_node(0, "run", "main", "main.run", callees: [String]{"main.tick"}),
-        app_test_node(1, "tick", "main", "main.tick", callees: [String]{"app.caller"}, recorded: [AppSettledCall]{caller_call.copy()}),
+        app_test_node(0, "run", "main", "main.run", calls: [AppSettledCall]{AppSettledCall{callee: "main.tick", start: 40}}),
+        app_test_node(1, "tick", "main", "main.tick", recorded: [AppSettledCall]{caller_call.copy()}),
     })
     assert_eq(entry_bad.len(), 1)
     assert_eq(entry_bad[0].root, "`run`")
     assert_eq(entry_bad[0].path, "run → tick → app.caller()")
 
     // SignedIn method, its UploadCheck sibling, and a test inside app.as_caller all pass cleanly.
-    as_caller_call: AppSettledCall{callee: "app.as_caller", name: "as_caller", file: "main.jet", start: 80, end: 150, lambda_callees: [String]{"main.owner_name"}}
+    as_caller_run: AppSettledSpan{start: 90, end: 149}
     all_ok: app_caller_findings([AppSettledFunction]{
-        app_test_node(0, "attach", "main", "main.Files.attach", callees: [String]{"main.owner_name"}, markers: [AppSettledMarker]{signed_in_marker, upload_check_marker}),
-        app_test_node(1, "may_attach", "main", "main.Files.may_attach", callees: [String]{"app.caller"}, recorded: [AppSettledCall]{caller_call.copy()}),
-        app_test_node(2, "owner_name", "main", "main.owner_name", callees: [String]{"app.caller"}, recorded: [AppSettledCall]{caller_call.copy()}),
-        app_test_node(3, "reads caller", "main", "main.test.reads caller@1..200", is_test: true, callees: [String]{"app.as_caller", "main.owner_name"}, recorded: [AppSettledCall]{as_caller_call, caller_call.copy()}),
+        app_test_node(0, "attach", "main", "main.Files.attach", calls: [AppSettledCall]{AppSettledCall{callee: "main.owner_name", start: 40}}, markers: [AppSettledMarker]{signed_in_marker, upload_check_marker}),
+        app_test_node(1, "may_attach", "main", "main.Files.may_attach", recorded: [AppSettledCall]{caller_call.copy()}),
+        app_test_node(2, "owner_name", "main", "main.owner_name", recorded: [AppSettledCall]{caller_call.copy()}),
+        app_test_node(3, "reads caller", "main", "main.test.reads caller@1..200", is_test: true, calls: [AppSettledCall]{AppSettledCall{callee: "main.owner_name", start: 120}}, recorded: [AppSettledCall]{caller_call.copy()}, as_caller_spans: [AppSettledSpan]{as_caller_run}),
     })
     assert_eq(all_ok.len(), 0)
 
     // Uncalled test calling app.caller() outside app.as_caller reports E2815 naming the test.
     test_bad: app_caller_findings([AppSettledFunction]{
-        app_test_node(0, "no caller", "main", "main.test.no caller@1..200", is_test: true, callees: [String]{"app.caller"}, recorded: [AppSettledCall]{caller_call}),
+        app_test_node(0, "no caller", "main", "main.test.no caller@1..200", is_test: true, recorded: [AppSettledCall]{caller_call}),
     })
     assert_eq(test_bad.len(), 1)
     assert_eq(test_bad[0].root, "`test \"no caller\"`")
     assert_eq(test_bad[0].path, "test \"no caller\" → app.caller()")
+}
+
+// What the test below builds its bodies from: a call of `app.caller` at 100, a
+// call of `callee` at each of `starts`, each in the task at `task`, a signed-in
+// method's marker, and a function that reads its caller.
+priv app_test_caller_call: fn(task: Int{-1}) -> [AppSettledCall] { [AppSettledCall]{AppSettledCall{callee: "app.caller", start: 100, task: task}} }
+
+priv app_test_calls: fn(callee: String, starts: [Int], task: Int{-1}) -> [AppSettledCall] {
+    [loop start in starts { AppSettledCall{callee: "{callee}", start: start, task: task} }]
+}
+
+priv app_test_span: fn(start: Int, end: Int) -> [AppSettledSpan] { [AppSettledSpan]{AppSettledSpan{start: start, end: end}} }
+
+priv app_test_signed_in: fn() -> [AppSettledMarker] {
+    [AppSettledMarker]{AppSettledMarker{name: "App.SignedIn", identity: "app.SignedIn", args: [AppSettledMarkerArg]{}}}
+}
+
+priv app_test_record: fn() -> AppSettledFunction {
+    app_test_node(1, "record", "main", "main.record", recorded: app_test_caller_call())
+}
+
+#Test("E2815 settled reachability follows tasks, the function app.as_caller runs, and calls that only reach each other") {
+    // A task a signed-in method spawns acts for no account, even when the
+    // method also calls the same function itself.
+    ^mine_calls: app_test_calls("main.record", [40])
+    mine_calls.extend(app_test_calls("main.record", [120], task: 90))
+    job_bad: app_caller_findings([AppSettledFunction]{
+        app_test_node(0, "mine", "main", "main.Crew.mine", markers: app_test_signed_in(), calls: mine_calls),
+        app_test_record(),
+    })
+    assert_eq(job_bad.len(), 1)
+    assert_eq(job_bad[0].root, "a `task` spawned in `Crew.mine`")
+    assert_eq(job_bad[0].path, "Crew.mine → task → record → app.caller()")
+
+    // So does the task's own body.
+    task_bad: app_caller_findings([AppSettledFunction]{
+        app_test_node(0, "mine", "main", "main.Crew.mine", markers: app_test_signed_in(), recorded: app_test_caller_call(task: 90)),
+    })
+    assert_eq(task_bad.len(), 1)
+    assert_eq(task_bad[0].path, "Crew.mine → task → app.caller()")
+
+    // app.as_caller covers the function it runs, not the rest of the body.
+    beside_bad: app_caller_findings([AppSettledFunction]{
+        app_test_node(0, "run", "main", "main.run", calls: app_test_calls("main.record", [120, 200]), as_caller_spans: app_test_span(90, 149)),
+        app_test_record(),
+    })
+    assert_eq(beside_bad.len(), 1)
+    assert_eq(beside_bad[0].path, "run → record → app.caller()")
+
+    // Nor its account argument, which is read before the run.
+    account_bad: app_caller_findings([AppSettledFunction]{
+        app_test_node(0, "run", "main", "main.run", recorded: app_test_caller_call(), as_caller_spans: app_test_span(114, 149)),
+    })
+    assert_eq(account_bad.len(), 1)
+    assert_eq(account_bad[0].path, "run → app.caller()")
+
+    // app.as_caller inside a task has its caller.
+    task_ok: app_caller_findings([AppSettledFunction]{
+        app_test_node(0, "run", "main", "main.run", recorded: app_test_caller_call(task: 60), as_caller_spans: app_test_span(90, 149)),
+    })
+    assert_eq(task_ok.len(), 0)
+
+    // A task inside the function app.as_caller runs starts after it, so it has none.
+    inner_bad: app_caller_findings([AppSettledFunction]{
+        app_test_node(0, "run", "main", "main.run", recorded: app_test_caller_call(task: 95), as_caller_spans: app_test_span(90, 149)),
+    })
+    assert_eq(inner_bad.len(), 1)
+    assert_eq(inner_bad[0].root, "a `task` spawned in `run`")
+
+    // A function that calls itself still starts a path when nothing else does.
+    again_bad: app_caller_findings([AppSettledFunction]{
+        app_test_node(0, "again", "main", "main.again", recorded: app_test_caller_call(), calls: app_test_calls("main.again", [120])),
+    })
+    assert_eq(again_bad.len(), 1)
+    assert_eq(again_bad[0].root, "`again`")
 }
 
 
@@ -11908,6 +12002,10 @@ priv RemoteClientRule: struct {
             err_is_never: if decl.error_type == .Val(et) { et.name == "Never" } else { false }
             ret_is_unit: if decl.signature.return_type == .Val(ret_ty) { ret_ty.name == "Unit" } else { true }
             ok_ty: if decl.signature.return_type == .Val(ret_ty) { ret_ty.name.copy() } else { "Unit" }
+            // Each dispatch helper gets its type arguments written: they are
+            // the endpoint's own, so no lambda below has to infer them.
+            svc_ty: service_ty.name.copy()
+            err_ty: if decl.error_type == .Val(et) { et.name.copy() } else { "Never" }
             direct_code: if has_err && err_is_never && !ret_is_unit {
                 #code { fn(__s) -> #{ok_ty} { #{direct_body} } }
             } else {
@@ -11916,23 +12014,23 @@ priv RemoteClientRule: struct {
             call_code: if has_err && !err_is_never {
                 if ret_is_unit {
                     #code {
-                        __remote_write(#{recv_ref}, #{method_name}, #{encoded_code}, #{direct_code}, fn(__f) {
+                        __remote_write<#{svc_ty}, #{err_ty}>(#{recv_ref}, #{method_name}, #{encoded_code}, #{direct_code}, fn(__f) {
                             __raised: __f.__raise<Unit>()
                             Ok(__raised)
                         })
                     }
                 } else {
                     #code {
-                        __remote_call(#{recv_ref}, #{method_name}, #{encoded_code}, #{direct_code}, fn(__f) {
+                        __remote_call<#{svc_ty}, #{ok_ty}, #{err_ty}>(#{recv_ref}, #{method_name}, #{encoded_code}, #{direct_code}, fn(__f) {
                             __raised: __f.__raise<#{ok_ty}>()
                             Ok(__raised)
                         })
                     }
                 }
             } else if ret_is_unit {
-                #code { __remote_write_value(#{recv_ref}, #{method_name}, #{encoded_code}, #{direct_code}) }
+                #code { __remote_write_value<#{svc_ty}>(#{recv_ref}, #{method_name}, #{encoded_code}, #{direct_code}) }
             } else {
-                #code { __remote_call_value(#{recv_ref}, #{method_name}, #{encoded_code}, #{direct_code}) }
+                #code { __remote_call_value<#{svc_ty}, #{ok_ty}>(#{recv_ref}, #{method_name}, #{encoded_code}, #{direct_code}) }
             }
             if binds.len() == 0 { return Val(call_code) }
             ^stmt_block: binds[0].copy()
@@ -12769,14 +12867,24 @@ priv app_rule_check_graph_mount: fn(call: CompilerCall) -> AppGraphFinding? {
     None
 }
 
+// Whether a lowered call's receiver is a written place (`app`, `self.app`).
+// The lowering reads a place where it stands at every use: naming it runs
+// nothing, and binding it would keep a copy the program never wrote. Any
+// other receiver is bound once, so it runs once.
+priv app_rule_is_place: fn(expr: ExprInfo) -> Bool {
+    if expr.kind == .Field && expr.args.len() == 1 { return app_rule_is_place(expr.args[0]) }
+    expr.kind == .Name || expr.kind == .Param
+}
+
 priv app_rule_lower_graph_mount: fn(call: CompilerCall, recv_expr: ExprInfo) -> Code? {
     if call.args.len() != 1 { return None }
     svc_expr: call.args[0].expr ?? return None
     svc_ty: call.args[0].type
     info: svc_ty.type_info() ?? return None
     prefix: info.identity.identity.copy()
+    place: app_rule_is_place(recv_expr)
+    mux: if place { #code { #{recv_expr} } } else { #code { __mux } }
     ^body: #code {
-        __mux: #{recv_expr}
         __svc: #{svc_expr}
         MountRecord{}.mount(__svc)
     }
@@ -12794,13 +12902,13 @@ priv app_rule_lower_graph_mount: fn(call: CompilerCall, recv_expr: ExprInfo) -> 
             if access == "SignedIn" {
                 body = #code {
                     #{body}
-                    _: __mux.__remote_signed_in(#{address}, #{lim_calls}, #{lim_win})
+                    _: #{mux}.__remote_signed_in(#{address}, #{lim_calls}, #{lim_win})
                 }
             } else {
                 answer: app_rule_build_mount_answer(method)
                 body = #code {
                     #{body}
-                    _: __mux.__remote_public(#{address}, #{answer}, #{lim_calls}, #{lim_win})
+                    _: #{mux}.__remote_public(#{address}, #{answer}, #{lim_calls}, #{lim_win})
                 }
             }
         }
@@ -12810,11 +12918,18 @@ priv app_rule_lower_graph_mount: fn(call: CompilerCall, recv_expr: ExprInfo) -> 
             run_code: app_rule_build_job_run(method)
             body = #code {
                 #{body}
-                _: __mux.__job(#{job_name}, #{retries_code}, #{run_code})
+                _: #{mux}.__job(#{job_name}, #{retries_code}, #{run_code})
             }
         }
     }
+    if place {
+        return Val(#code {
+            #{body}
+            #{recv_expr}.copy()
+        })
+    }
     Val(#code {
+        __mux: #{recv_expr}
         #{body}
         __mux
     })

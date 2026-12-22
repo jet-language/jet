@@ -263,7 +263,7 @@ rows_struct_lit: fn(m: ^Module, p: Program, b: ^Builder, ty: Int, info: RowsColu
 // not a columnar `Rows<T>.__rows` field.
 rows_builtin: fn(m: ^Module, p: Program, b: ^Builder, receiver: Int, operation: foundation.TBuiltinOp, args: [Int], span: foundation.Span) -> Int? {
     table: rows_backing_table(^m, p, b, receiver)
-    if table < 0 { return None }
+    if table == -1 { return None }
     info: rows_columnar_of(^m, p, b, table) ?? return None
     if operation == .LenList && args.len() == 0 {
         table_slot: expr2(^m, p, ^b, table)
@@ -315,7 +315,7 @@ rows_field_read: fn(m: ^Module, p: Program, b: ^Builder, receiver: Int, field_na
     if body_node2(p, b, receiver).kind == .Index(base, index, kind, _, _, _) {
         if kind != .List { return None }
         table: rows_backing_table(^m, p, b, base)
-        if table < 0 { return None }
+        if table == -1 { return None }
         info: rows_columnar_of(^m, p, b, table) ?? return None
         ci: rows_col_index(m, info, field_name)
         if ci < 0 { return None }
@@ -360,7 +360,7 @@ rows_gather: fn(m: ^Module, p: Program, b: ^Builder, info: RowsColumns, table_sl
 // table is guarded until the row is whole.
 rows_row_read: fn(m: ^Module, p: Program, b: ^Builder, base: Int, index: Int, span: foundation.Span) -> Int? {
     table: rows_backing_table(^m, p, b, base)
-    if table < 0 { return None }
+    if table == -1 { return None }
     info: rows_columnar_of(^m, p, b, table) ?? return None
     table_slot: expr2(^m, p, ^b, table)
     if failed2(b) || table_slot < 0 { return Val(-1) }
@@ -379,7 +379,7 @@ rows_field_assign: fn(m: ^Module, p: Program, b: ^Builder, receiver: Int, field_
     if body_node2(p, b, receiver).kind == .Index(base, index, kind, _, _, _) {
         if kind != .List { return false }
         table: rows_backing_table(^m, p, b, base)
-        if table < 0 { return false }
+        if table == -1 { return false }
         info: rows_columnar_of(^m, p, b, table) ?? return false
         ci: rows_col_index(m, info, field_name)
         if ci < 0 { return false }
@@ -399,38 +399,113 @@ rows_field_assign: fn(m: ^Module, p: Program, b: ^Builder, receiver: Int, field_
     false
 }
 
-// `table[row] = value`: single bounds check, scatters every field of `value`
-// into its column at `slot`.
+// `table[row] = value`: single bounds check, then every field of the row
+// moves into its column, as `field_destructure` moves the parts of a fresh
+// record into names. As in `list_index_assign`, the value is evaluated first
+// and becomes the assignment's own only once the place is addressed: the
+// index may still read the variable it comes from (`table[p.at] = p`), whose
+// scope ends it if the index, the table's place or a column's copy-on-write
+// stops. Each Close field's duty goes to its column, as a List element's does.
+// A table inside a Map or another place is written back after the write
+// (write_backs_guarded).
 rows_row_assign: fn(m: ^Module, p: Program, b: ^Builder, base: Int, index: Int, op: foundation.BinOp?, value: Int, span: foundation.Span) -> Bool {
     if op != None { return false }
     table: rows_backing_table(^m, p, b, base)
-    if table < 0 { return false }
+    if table == -1 { return false }
     info: rows_columnar_of(^m, p, b, table) ?? return false
     val: value_as(^m, p, ^b, value, info.elem_row, span)
     if failed2(b) || val < 0 { return true }
-    table_addr: write_base(^m, p, ^b, table, span)
-    if failed2(b) || table_addr < 0 { return true }
-    col0: member_read(^m, ^b, table_addr, info.col_members[0])
-    native: rows_checked_index(^m, p, ^b, col0, index, span)
-    if failed2(b) || native < 0 { return true }
-    moving: b.fresh[val]
-    loop i in 0..<info.col_members.len() {
-        col_i: member_read(^m, ^b, table_addr, info.col_members[i])
-        make_unique(^m, p, ^b, col_i)
-        data: list_data2(p, ^m, ^b, col_i)
-        elem_row: info.elem_members[i].ty
-        stride: list_stride(m, elem_row)
-        elem_addr: element_address(p, ^m, ^b, data, native, stride)
-        val_i: member_read(^m, ^b, val, info.elem_members[i])
-        if val_i < 0 { skip }
-        if moving && has_drop2(m, b, val_i) { b.fresh[val_i] = true }
-        assign_at(^m, p, ^b, elem_addr, elem_row, None, val_i, info.elem_ty, false, span)
+    guard: guard_operand(^m, p, ^b, val, span)
+    ^write_backs: [WriteBack]{}
+    table_addr: write_base_with(^m, p, ^b, table, ^write_backs, span)
+    // The row leaves its guard when it moves, before the first write back.
+    if guard >= 0 { b.statement_guards[guard].while_fresh = true }
+    guards: map_guard_backs(^m, p, ^b, write_backs, 0, span)
+    if !failed2(b) && table_addr >= 0 {
+        col0: member_read(^m, ^b, table_addr, info.col_members[0])
+        native: rows_checked_index(^m, p, ^b, col0, index, span)
+        if !failed2(b) && native >= 0 {
+            ^addresses: [Int]{}
+            loop i in 0..<info.col_members.len() {
+                col_i: member_read(^m, ^b, table_addr, info.col_members[i])
+                make_unique(^m, p, ^b, col_i)
+                data: list_data2(p, ^m, ^b, col_i)
+                addresses.push(element_address(p, ^m, ^b, data, native, list_stride(m, info.elem_members[i].ty)))
+            }
+            if !failed2(b) { rows_scatter(^m, p, ^b, val, info, addresses, span) }
+        }
     }
-    if moving {
-        close_disarm(^b, val)
-        b.fresh[val] = false
-    } else { release3(m, ^b, val) }
+    write_backs_guarded(^m, p, ^b, write_backs, guards, span)
+    unguard_lent_handle_base(^b, guard)
     true
+}
+
+// Moves the row in `held` into the column elements at `addresses`, in two
+// steps, so that no stop ever sees a row half moved. First everything that can
+// stop: the row becomes the assignment's own (`held.move()` hands it over, a
+// borrowed row is copied), and each field moves, inside the row, into the
+// allocator that owns its column. The row stays whole and guarded, and a stop
+// ends it once. Then the fields leave for their columns with no poll in
+// between (`assign_at`'s `settled`), and the husk is retired.
+rows_scatter: fn(m: ^Module, p: Program, b: ^Builder, held: Int, info: RowsColumns, addresses: [Int], span: foundation.Span) {
+    val: own3(^m, p, ^b, held)
+    if failed2(b) || val < 0 { return }
+    // A row with nothing to drop is not made fresh by `own3`, but its Close
+    // duty (a drop-free Close field) still leaves the variable.
+    if b.fresh[val] || closes2(b, held) { close_handed(^m, p, ^b, held, val) }
+    guard: ir_guard_pending(^m, p, ^b, val, span)
+    row: b.f.slot_type[val]
+    moving: !has_drop2(m, b, val) || (name2(m, m.types[row].drop) == drop_key2(m, row) && inline_members(^m, p, row) != None)
+    // A row whose drop is its own keeps its fields: guarded copies leave.
+    ^staged: [{offset: Int, slot: Int, wrapper: Int}]{}
+    ^copies: [Int]{}
+    loop (i, member) in info.elem_members {
+        if moving {
+            if b.fresh[val] { move_stored_into(^m, p, ^b, member.ty, val, member.offset, MOVE_ENTER_AT, addresses[i]) }
+            skip
+        }
+        field: member_value(^m, ^b, val, member)
+        if field < 0 {
+            staged.push({offset: member.offset, slot: -1, wrapper: -1})
+            skip
+        }
+        if !build_expr.literal_stage(^m, p, ^b, member, field, true, ^staged, ^copies, span) { break }
+        move_value(^m, p, ^b, staged[i].slot, MOVE_ENTER_AT, addresses[i])
+    }
+    ^taken: [Int]{}
+    if !failed2(b) {
+        // Nothing from here to the end can stop.
+        loop (i, member) in info.elem_members {
+            field: if moving { rows_take_field(^m, ^b, val, member, ^taken) } else { staged[i].slot }
+            if field >= 0 { assign_at(^m, p, ^b, addresses[i], member.ty, None, field, info.elem_ty, false, span, true) }
+        }
+        if moving && b.fresh[val] {
+            build_expr.drop_untaken(^m, p, ^b, val, taken)
+            b.fresh[val] = false
+        }
+    }
+    unguard_operands(^b, copies)
+    unguard_lent_handle_base(^b, guard)
+    release3(m, ^b, val)
+}
+
+// The field `member` of the row `val`: an owned field of a fresh row leaves it
+// as a fresh value, noted in `taken`; any other field is read in place.
+rows_take_field: fn(m: ^Module, b: ^Builder, val: Int, member: Member, taken: ^[Int]) -> Int {
+    ^field: member_value(^m, ^b, val, member)
+    if field < 0 || !b.fresh[val] || member.boxed || !has_drop2(m, b, field) { return field }
+    taken.push(member.offset)
+    if m.types[member.ty].kind == .Aggregate {
+        part: m.types[member.ty]
+        copied: temp2(m, ^b, member.ty)
+        emit2(^b.f, Op2.StackAddress, copied, part.size, part.align, -1, b.line)
+        emit2(^b.f, Op2.CopyBytes, -1, copied, field, part.size, b.line)
+        field = copied
+    }
+    owned: temp2(m, ^b, member.ty)
+    emit2(^b.f, Op2.Move, owned, field, -1, -1, b.line)
+    b.fresh[owned] = true
+    owned
 }
 
 // `^table[row].field` write place address: directly addresses column `field` at
@@ -439,7 +514,7 @@ rows_field_place_address: fn(m: ^Module, p: Program, b: ^Builder, receiver: Int,
     if body_node2(p, b, receiver).kind == .Index(base, index, kind, _, _, _) {
         if kind != .List { return None }
         table: rows_backing_table(^m, p, b, base)
-        if table < 0 { return None }
+        if table == -1 { return None }
         info: rows_columnar_of(^m, p, b, table) ?? return None
         ci: rows_col_index(m, info, field_name)
         if ci < 0 { return None }
@@ -477,7 +552,7 @@ rows_column_view: fn(m: ^Module, p: Program, b: ^Builder, body: [Int], span: fou
     if body_stmt2(p, b, body[1]) == .ForIn(_, row_var, var2, _, collection, step, _, _, _, _, loop_body, _) {
         if var2 != None || step != None || loop_body.len() != 1 { return None }
         table = rows_backing_table(^m, p, b, collection)
-        if table < 0 { return None }
+        if table == -1 { return None }
         if body_stmt2(p, b, loop_body[0]) == .ExprStmt(push_node, _) {
             if body_node2(p, b, push_node).kind == .BuiltinMethod(push_recv, op, push_args) {
                 if op != .Push || push_args.len() != 1 { return None }

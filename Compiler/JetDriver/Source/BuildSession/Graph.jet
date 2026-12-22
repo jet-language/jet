@@ -221,7 +221,7 @@ build_session_project: fn(state: shared3.BuildSessionState) -> BuildGraph {
     loop (id, action) in state.actions {
         target: shared3.build_session_action_target(state, id)
         key: shared3.build_session_action_key(state, id)
-        actions.push(BuildGraphAction{id: id, name: action.name.copy(), kind: "generic", inputs: action.inputs.copy(), outputs: action.outputs.copy(), target: target, caps: [loop flag in action.caps { shared3.build_session_cap_name(flag) }], pools: [String]{"cpu"}, plugin: None, compiler_owned: false, key: key.copy(), cache_hit: None})
+        actions.push(BuildGraphAction{id: id, name: action.name.copy(), kind: "generic", inputs: action.inputs.copy(), outputs: action.outputs.copy(), target: target, caps: [loop flag in action.caps { shared3.build_session_cap_name(flag) }], pools: if action.pools.len() == 0 { [String]{"cpu"} } else { [loop pool in action.pools { "{pool}" }] }, plugin: None, compiler_owned: false, key: key.copy(), cache_hit: None})
         keys.push(BuildGraphActionKey{action: action.name.copy(), key: key})
         loop output in action.outputs {
             row: build_session_file_row(^file_rows, output)
@@ -287,7 +287,8 @@ build_session_finish: fn(owned_session: ^^shared3.BuildSession, returned: shared
 // target), dependencies first. `executables` compile their first source after the target's
 // actions ran; `libraries` check theirs, as `jet check` does (a library is the source its
 // importers compile; `jet build --lib` is the linkable native library); `unsupported` names
-// the selected targets the build neither compiles, checks nor produces with actions.
+// the selected executables and libraries with no source and no step. A target of any other
+// kind is in neither list: the executor finishes it from its row in BuildPlanExecution.
 // `options` are the build options fn build set, its layer of the build-option order.
 // `source` is the target's first source, the one it compiles or checks; `sources` are every
 // source it declares, which `jet build` requires to exist before any action runs. `target`
@@ -343,7 +344,7 @@ build_plan_selection: fn(plan: BuildSessionPlan) -> BuildPlanSelection {
             executables.push(BuildPlanExecutable{name: target.name.copy(), source: target.sources[0].copy(), sources: target.sources.copy(), target: index})
         } else if target.kind == "library" && target.sources.len() > 0 {
             libraries.push(BuildPlanExecutable{name: target.name.copy(), source: target.sources[0].copy(), sources: target.sources.copy(), target: index})
-        } else if target.actions.len() == 0 { unsupported.push("{target.name} ({target.kind})") }
+        } else if target.actions.len() == 0 && (target.kind == "executable" || target.kind == "library") { unsupported.push("{target.name} ({target.kind})") }
     }
     {executables: executables, libraries: libraries, unsupported: unsupported, options: plan.state.options.copy()}
 }
@@ -354,7 +355,8 @@ build_plan_graph: fn(plan: BuildSessionPlan) -> BuildGraph {
 
 // The declared graph `jet build` hands its executor, in declaration order:
 // every handle id of the session indexes these lists. `default` is the
-// target `b.default(t)` selected, or -1 for every target.
+// target `b.default(t)` selected, or -1 for every target. `pool_names` and
+// `pool_limits` are the pools `b.pool` declared, one limit per name.
 BuildPlanExecution: struct {
     toolchains: [shared3.BuildSessionToolchain],
     signing: [shared3.BuildSessionSigning],
@@ -364,10 +366,12 @@ BuildPlanExecution: struct {
     targets: [shared3.BuildSessionTarget],
     files: [shared3.BuildSessionFile],
     default: Int,
+    pool_names: [String]{[String]{}},
+    pool_limits: [Int]{[Int]{}},
 }
 
 build_plan_execution: fn(plan: BuildSessionPlan) -> BuildPlanExecution {
-    BuildPlanExecution{toolchains: plan.state.toolchains.copy(), signing: plan.state.signing.copy(), probes: plan.state.probes.copy(), plugins: plan.state.plugins.copy(), actions: plan.state.actions.copy(), targets: plan.state.targets.copy(), files: plan.state.files.copy(), default: plan.default}
+    BuildPlanExecution{toolchains: plan.state.toolchains.copy(), signing: plan.state.signing.copy(), probes: plan.state.probes.copy(), plugins: plan.state.plugins.copy(), actions: plan.state.actions.copy(), targets: plan.state.targets.copy(), files: plan.state.files.copy(), default: plan.default, pool_names: [loop name in plan.state.pool_names { "{name}" }], pool_limits: [loop limit in plan.state.pool_limits { limit }]}
 }
 
 // Every module `build: fn` generated, selected or not (`write_generated: on`

@@ -4,7 +4,11 @@
 // `environment-names` steps first regenerate the sources that project other
 // sources (Toolchain/LexerKeywordRows.jet, Toolchain/CompilerValueMethods.jet,
 // Toolchain/EnvironmentRows.jet); git keeps them, so a stale one is
-// rewritten and a hand edit is refused. That compile is `jet-bare`. (No
+// rewritten and a hand edit is refused. That compile is `jet-bare`. It waits on
+// the checks of COMPILER_CHECKS that need no new jet, and `toolchain` on the
+// rest: the committed Prelude rows match their sources, the tests of each
+// compiler package pass, and none costs over 1.5 times its row in
+// Toolchain/Preflight/PreflightBaseline.tsv (Toolchain/Preflight/Main.jet). (No
 // step may make a file inside a folder another step reads whole, and the
 // `runtime` step reads RUNTIME_TREES whole, so a generated source there, such
 // as JetRuntime/Source/EnvironmentNames.jet, is its tool's --write and
@@ -55,6 +59,11 @@
 // stops with E2127 when that jet's Core was built from other sources.
 // `jet build Compiler -- --rebuild-core` builds Core from the tree instead,
 // as the first build from a seed or after a Core or compiler change must.
+use {
+    core.build.[BuildStepHandle]
+    time: core.time
+}
+
 RUNTIME_DIR: "JetCLI/.jet/build/jet-runtime"
 
 RUNTIME_FILES: [String]{
@@ -89,6 +98,118 @@ RUNTIME_TREES: [String]{"JetRuntime", "JetIR/Source", "JetTimingCheck/Source", "
 // The keyword table and canonical token kinds the keyword spans project.
 KEYWORD_SOURCES: [String]{"JetLexer/Data/Lexer/Keywords.jet", "JetLexer/Source/Lexer/Tokens.jet"}
 
+// How long the `runtime` and `core-embed` steps may run, which the baseline
+// holds to 1.5 times what they last took.
+RUNTIME_LIMIT_MINUTES: 30
+
+EMBED_LIMIT_MINUTES: 10
+
+// A check of the compiler's sources, one step: `name`, its row in the
+// baseline, the folders and programs it needs past the ones every check gets
+// (CHECKOUT_FOLDERS), and whether its tests run the jet they test, so they wait
+// for the one this build makes.
+CompilerCheck: struct {
+    name: String,
+    folders: [String]{[String]{}},
+    programs: [String]{[String]{}},
+    runs_jet: Bool{false},
+}
+
+COMPILER_CHECKS: [CompilerCheck]{
+    {name: "PreludeRows --check"},
+    {name: "Compiler/JetBackend/Tests", folders: ["../Tests"], programs: ["sh", "objdump"], runs_jet: true},
+    {name: "Compiler/JetCanvas/Tests", programs: ["node"]},
+    {name: "Compiler/JetCLI/Tests", folders: ["../Tests", "../Examples", "../Docs/Spec"], programs: ["sh", "bash", "cc", "git"], runs_jet: true},
+    {name: "Compiler/JetDebug/Tests", runs_jet: true},
+    {name: "Compiler/JetDevServer/Tests", folders: ["../Tests"], programs: ["node"], runs_jet: true},
+    {name: "Compiler/JetDriver/Tests", folders: ["../Tests", "../Tools/Gauntlet"], programs: ["sh", "cc"], runs_jet: true},
+    {name: "Compiler/JetEval/Tests"},
+    {name: "Compiler/JetFoundation/Tests", folders: ["../Examples"]},
+    {name: "Compiler/JetImpact/Tests"},
+    {name: "Compiler/JetIR/Tests", programs: ["strings", "node"]},
+    {name: "Compiler/JetIR/Tests/Lint"},
+    {name: "Compiler/JetLexer/Tests"},
+    {name: "Compiler/JetLSP/Tests", folders: ["../Tests"], runs_jet: true},
+    {name: "Compiler/JetParser/Tests", folders: ["../Tests", "../Docs/Spec"]},
+    {name: "Compiler/JetQueries/Tests"},
+    {name: "Compiler/JetRuntime/Tests", folders: ["../Tests"], programs: ["cc"]},
+    {name: "Compiler/JetSema/Tests", folders: ["../Tests", "../Examples", "../Tools/Perf"], programs: ["rm", "ln"], runs_jet: true},
+    {name: "Compiler/JetSemIndex/Tests"},
+    {name: "Compiler/JetTimingCheck/Tests"},
+    {name: "Compiler/JetWasm/Tests", folders: ["../Tests", "../Examples"]},
+}
+
+// The checkout every check runs in, which its tool puts together: Core and
+// Jetpack beside this package, the tools a source embeds, and this package,
+// each folder whole but the ones a step here writes in. Those are the folders
+// in them that no step writes in, and CHECKOUT_FILES.
+CHECKOUT_FOLDERS: [String]{
+    "../Core",
+    "../Jetpack",
+    "../Tools/Agent",
+    "JetBackend",
+    "JetCLI/Source",
+    "JetCLI/Tests",
+    "JetCanvas",
+    "JetCodec",
+    "JetDebug",
+    "JetDevServer",
+    "JetDriver",
+    "JetEval/Tests",
+    "JetFoundation",
+    "JetIR",
+    "JetImpact",
+    "JetLSP",
+    "JetLexer/Data",
+    "JetLexer/Tests",
+    "JetParser",
+    "JetPlugin",
+    "JetQueries",
+    "JetRepl",
+    "JetRuntime",
+    "JetSemIndex",
+    "JetSema",
+    "JetTestKit",
+    "JetTimingCheck",
+    "JetWasm",
+    "JetWeb",
+    "Prelude",
+    "Toolchain/PreludeRows",
+}
+
+// The generated ones among them make the checks wait on their generators.
+CHECKOUT_FILES: [String]{
+    "JetCLI/hot-text.list",
+    "JetCLI/package.jet",
+    "JetCLI/run.jet",
+    "JetEnvironmentNames/Source/EnvironmentNames.jet",
+    "JetEnvironmentNames/package.jet",
+    "JetEval/Source/CompilerServices.jet",
+    "JetEval/Source/CompilerValueMethods.jet",
+    "JetEval/Source/EvalValues.jet",
+    "JetEval/Source/IR/Host.jet",
+    "JetEval/Source/IR/Native.jet",
+    "JetEval/Source/IR/Values.jet",
+    "JetEval/Source/ReflectionMethods.jet",
+    "JetEval/jet_eval.jet",
+    "JetEval/package.jet",
+    "JetLexer/Source/Lexer/Chunks.jet",
+    "JetLexer/Source/Lexer/KeywordSpans.jet",
+    "JetLexer/Source/Lexer/Payload.jet",
+    "JetLexer/Source/Lexer/Scan.jet",
+    "JetLexer/Source/Lexer/Terminators.jet",
+    "JetLexer/Source/Lexer/Tokens.jet",
+    "JetLexer/jet_lexer.jet",
+    "JetLexer/package.jet",
+    "package.jet",
+}
+
+// Two checks at once, each held to this much memory: the largest compiler
+// package's tests hold about 13 GiB.
+CHECKS_AT_ONCE: 2
+
+CHECK_MEMORY_BYTES: 17_179_869_184
+
 build: fn(b: Build) -[Exec, FS]> Err! {
     rebuild_core: b.args().contains("--rebuild-core")
     ^incremental_runtime: String?{None}
@@ -98,7 +219,8 @@ build: fn(b: Build) -[Exec, FS]> Err! {
             if cache_dir != "" { incremental_runtime = Val(cache_dir) }
         }
     }
-    #Impure("run the source generators, the runtime pack step and the Core embed step") {
+    b.pool("checks", limit: CHECKS_AT_ONCE)!
+    #Impure("run the source generators, the checks, the runtime pack step and the Core embed step") {
         keywords: b.run("lexer-keywords", b.jet(), [.Exec, .FS])!
         keywords.arg("run")
         keywords.arg("--allow")
@@ -128,7 +250,38 @@ build: fn(b: Build) -[Exec, FS]> Err! {
         environment.reads("JetFoundation/Source/Registry/EnvironmentVariables.jet")
         environment.reads("JetFoundation/Source/Registry/CLIControls.jet")
         environment.writes("JetEnvironmentNames/Source/EnvironmentNames.jet", kept: true)
-        bare: b.add_executable("jet-bare", ["JetCLI/run.jet"], [keywords, compiler_values, environment])!
+        preflight: b.add_executable("preflight", ["Toolchain/Preflight/Main.jet"], [environment])!
+        ^before_bare: [BuildStepHandle]{keywords, compiler_values, environment}
+        ^with_new_jet: [BuildStepHandle]{}
+        checkout: [loop folder in CHECKOUT_FOLDERS { b.folder(folder) }]
+        loop (index, check) in COMPILER_CHECKS {
+            file: check.name.replace("/", "-").replace(" ", "")
+            step: b.run("check-{file}", b.host(preflight), [.Exec, .FS])!
+            step.arg("--check={check.name}")
+            step.input("Toolchain/Preflight/PreflightBaseline.tsv", flag: "--baseline=")
+            loop folder in checkout { step.file(folder, flag: "--folder=") }
+            loop folder in check.folders { step.file(b.folder(folder), flag: "--folder=") }
+            loop source in CHECKOUT_FILES { step.reads(source) }
+            loop program in check.programs {
+                step.file(b.found(b.probe("{file}-{program}", .FindProgram, program)!), flag: "--program=")
+            }
+            step.output("JetCLI/.jet/build/checks/{file}.tsv", flag: "--out=").drop("the build reads the declared file, not this handle")
+            step.env("NO_COLOR", "1")
+            step.pool("checks")
+            step.memory_scope(CHECK_MEMORY_BYTES)
+            step.timeout(70min)
+            // The first check also holds this file to the baseline.
+            if index == 0 {
+                step.arg("--limit:runtime={RUNTIME_LIMIT_MINUTES * 60_000}")
+                step.arg("--limit:core-embed={EMBED_LIMIT_MINUTES * 60_000}")
+                loop listed in COMPILER_CHECKS { step.arg("--listed={listed.name}") }
+            }
+            if check.runs_jet { with_new_jet.push(step) } else {
+                step.file(b.jet(), flag: "--jet=")
+                before_bare.push(step)
+            }
+        }
+        bare: b.add_executable("jet-bare", ["JetCLI/run.jet"], before_bare)!
         pack: b.add_executable("runtime-pack", ["Toolchain/RuntimePack.jet"], [])!
         runtime: b.run("runtime", b.host(pack), [.Exec, .FS])!
         runtime.arg("pack")
@@ -146,7 +299,7 @@ build: fn(b: Build) -[Exec, FS]> Err! {
         runtime.output("{RUNTIME_DIR}/IDENTITY", flag: "--identity=").drop("the build reads the declared file, not this handle")
         // Lowering the runtime, and with --rebuild-core checking every Core
         // body and building the Core library.
-        runtime.timeout(30min)
+        runtime.timeout(time.duration_minutes(RUNTIME_LIMIT_MINUTES))
         embed: b.run("core-embed", b.host(bare), [.Exec, .FS])!
         embed.arg("self")
         embed.arg("devtools")
@@ -156,12 +309,19 @@ build: fn(b: Build) -[Exec, FS]> Err! {
         embed.arg(RUNTIME_DIR)
         loop file in RUNTIME_FILES { embed.reads("{RUNTIME_DIR}/{file}") }
         embed.reads("{RUNTIME_DIR}/IDENTITY")
-        embed.output("JetCLI/.jet/build/jet").drop("the build reads the declared file, not this handle")
+        jet: embed.output("JetCLI/.jet/build/jet")
         embed.output("JetCLI/.jet/build/IDENTITY").drop("the build reads the declared file, not this handle")
         // jet's DWARF, beside it: the step names it after the jet it writes.
         embed.writes("JetCLI/.jet/build/jet.debug")
-        embed.timeout(10min)
-        toolchain: b.add_install("toolchain", [], [runtime, embed], [bare])!
+        embed.timeout(time.duration_minutes(EMBED_LIMIT_MINUTES))
+        ^after_embed: [BuildStepHandle]{runtime, embed}
+        loop step in with_new_jet {
+            step.file(jet, flag: "--jet=")
+            after_embed.push(step)
+        }
+        // The cost check of the new jet (Toolchain/BuildCost.jet) attaches
+        // here: a step that is passed `jet`, pushed to `after_embed`.
+        toolchain: b.add_install("toolchain", [], after_embed, [bare])!
         b.default(toolchain)
     }
 }

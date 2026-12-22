@@ -58,6 +58,7 @@ line_next_walk: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, 
     shared3.emit2(^b.f, shared3.Op2.StackAddress, line_slot, 24, 8, -1, b.line)
     scope_stop: shared3.defer_open_loop_scope(^m, p, ^b, label, body)
     edge: shared3.loop_edge(p, ^m, ^b)
+    loop_lives: shared3.loop_exit_lives(p, ^m, ^b, edge)
     exit: shared3.open2(^b.f, shared3.Op2.Block, b.line)
     _: shared3.open2(^b.f, shared3.Op2.Loop, b.line)
     status: shared3.fresh_temp(m, ^b, word_row)
@@ -68,7 +69,7 @@ line_next_walk: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, 
     shared3.exit_unless(m, ^b, more, exit)
     step_block: shared3.open2(^b.f, shared3.Op2.Block, b.line)
     mark: b.bindings.len()
-    b.loops.push(shared3.LoopFrame{label: label.copy(), exit: exit, next: step_block, mark: mark, guards: b.statement_guards.len(), edge: edge, scope_stop: scope_stop})
+    b.loops.push(shared3.LoopFrame{label: label.copy(), exit: exit, next: step_block, mark: mark, guards: b.statement_guards.len(), edge: edge, lives: loop_lives.lives.move(), before: loop_lives.before.move(), scope_stop: scope_stop})
     shared3.defer_open_pass_scope(^m, p, ^b, body)
     shared3.loop_check(^m, ^b)
     // `line_slot` holds the moved line's String value (line_next's `output`).
@@ -89,14 +90,15 @@ line_next_walk: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, 
     }
     shared3.close_arm(^m, p, ^b, item, false, span)
     shared3.stmts2(^m, p, ^b, body)
-    _: b.loops.pop()
+    closed_loop: shared3.loop_pop_frame(^b)
     shared3.scope_close(^m, ^b)
+    if !shared3.stmts_leave(^m, p, b, body) { shared3.live_set_all(^b, closed_loop.lives) }
     shared3.end2(^b.f, b.line)
     shared3.emit2(^b.f, shared3.Op2.Add, index, index, one, shared3.OVERFLOW_WRAP, b.line)
     shared3.emit2(^b.f, shared3.Op2.Br, -1, 0, -1, -1, b.line)
     shared3.end2(^b.f, b.line)
     shared3.end2(^b.f, b.line)
-    shared3.loop_join(p, ^m, ^b, edge, true)
+    shared3.loop_join(p, ^m, ^b, edge, true, closed_loop.lives, closed_loop.before)
     shared3.defer_close_loop_scope(^m, ^b, label)
     shared3.scope_close(^m, ^b)
 }
@@ -235,6 +237,7 @@ stdin_lines_walk: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder
     shared3.emit2(^b.f, shared3.Op2.StackAddress, error_slot, 8, 8, -1, b.line)
     scope_stop: shared3.defer_open_loop_scope(^m, p, ^b, label, body)
     edge: shared3.loop_edge(p, ^m, ^b)
+    loop_lives: shared3.loop_exit_lives(p, ^m, ^b, edge)
     exit: shared3.open2(^b.f, shared3.Op2.Block, b.line)
     _: shared3.open2(^b.f, shared3.Op2.Loop, b.line)
     status: shared3.runtime3(^m, ^b, "jet_stdin_lines_next", [Int]{line_slot, error_slot}, word_row)
@@ -250,7 +253,7 @@ stdin_lines_walk: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder
     shared3.exit_unless(m, ^b, more, exit)
     step_block: shared3.open2(^b.f, shared3.Op2.Block, b.line)
     mark: b.bindings.len()
-    b.loops.push(shared3.LoopFrame{label: label.copy(), exit: exit, next: step_block, mark: mark, guards: b.statement_guards.len(), edge: edge, scope_stop: scope_stop})
+    b.loops.push(shared3.LoopFrame{label: label.copy(), exit: exit, next: step_block, mark: mark, guards: b.statement_guards.len(), edge: edge, lives: loop_lives.lives.move(), before: loop_lives.before.move(), scope_stop: scope_stop})
     shared3.defer_open_pass_scope(^m, p, ^b, body)
     shared3.loop_check(^m, ^b)
     item: shared3.load_at2(m, ^b, line_slot, 0, string_row)
@@ -270,14 +273,15 @@ stdin_lines_walk: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder
     }
     shared3.close_arm(^m, p, ^b, item, false, span)
     shared3.stmts2(^m, p, ^b, body)
-    _: b.loops.pop()
+    closed_loop: shared3.loop_pop_frame(^b)
     shared3.scope_close(^m, ^b)
+    if !shared3.stmts_leave(^m, p, b, body) { shared3.live_set_all(^b, closed_loop.lives) }
     shared3.end2(^b.f, b.line)
     shared3.emit2(^b.f, shared3.Op2.Add, index, index, one, shared3.OVERFLOW_WRAP, b.line)
     shared3.emit2(^b.f, shared3.Op2.Br, -1, 0, -1, -1, b.line)
     shared3.end2(^b.f, b.line)
     shared3.end2(^b.f, b.line)
-    shared3.loop_join(p, ^m, ^b, edge, true)
+    shared3.loop_join(p, ^m, ^b, edge, true, closed_loop.lives, closed_loop.before)
     shared3.defer_close_loop_scope(^m, ^b, label)
     shared3.scope_close(^m, ^b)
 }
@@ -901,13 +905,14 @@ lazy_walk_source: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder
     countdown: shared3.walk_countdown(p, ^m, ^b, stride)
     scope_stop: shared3.defer_open_loop_scope(^m, p, ^b, label, body)
     edge: shared3.loop_edge(p, ^m, ^b)
+    loop_lives: shared3.loop_exit_lives(p, ^m, ^b, edge)
     exit: shared3.open2(^b.f, shared3.Op2.Block, b.line)
     _: shared3.open2(^b.f, shared3.Op2.Loop, b.line)
     more: cursor_pull(^m, p, ^b, cursor, slot)
     shared3.exit_unless(m, ^b, more, exit)
     step_block: shared3.open2(^b.f, shared3.Op2.Block, b.line)
     mark: b.bindings.len()
-    b.loops.push(shared3.LoopFrame{label: label.copy(), exit: exit, next: step_block, mark: mark, guards: b.statement_guards.len(), edge: edge, scope_stop: scope_stop})
+    b.loops.push(shared3.LoopFrame{label: label.copy(), exit: exit, next: step_block, mark: mark, guards: b.statement_guards.len(), edge: edge, lives: loop_lives.lives.move(), before: loop_lives.before.move(), scope_stop: scope_stop})
     shared3.defer_open_pass_scope(^m, p, ^b, body)
     ^item: -1
     owned: has_value && m.types[row].drop.id != U32{0}
@@ -950,15 +955,16 @@ lazy_walk_source: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder
         shared3.emit2(^b.f, shared3.Op2.Copy, countdown, stride, -1, -1, b.line)
     }
     shared3.stmts2(^m, p, ^b, body)
-    _: b.loops.pop()
+    closed_loop: shared3.loop_pop_frame(^b)
     shared3.scope_close(^m, ^b)
+    if !shared3.stmts_leave(^m, p, b, body) { shared3.live_set_all(^b, closed_loop.lives) }
     shared3.end2(^b.f, b.line)
     shared3.walk_stride_tick(p, ^m, ^b, countdown)
     shared3.emit2(^b.f, shared3.Op2.Add, index, index, one, shared3.OVERFLOW_WRAP, b.line)
     shared3.emit2(^b.f, shared3.Op2.Br, -1, 0, -1, -1, b.line)
     shared3.end2(^b.f, b.line)
     shared3.end2(^b.f, b.line)
-    shared3.loop_join(p, ^m, ^b, edge, true)
+    shared3.loop_join(p, ^m, ^b, edge, true, closed_loop.lives, closed_loop.before)
     shared3.defer_close_loop_scope(^m, ^b, label)
     shared3.scope_close(^m, ^b)
 }
@@ -1087,13 +1093,14 @@ text_walk: fn(m: ^Module, p: Program, b: ^Builder, label: String?, variable: fou
     b.fresh[item] = false
     scope_stop: defer_open_loop_scope(^m, p, ^b, label, body)
     edge: loop_edge(p, ^m, ^b)
+    loop_lives: loop_exit_lives(p, ^m, ^b, edge)
     exit: open2(^b.f, Op2.Block, b.line)
     _: open2(^b.f, Op2.Loop, b.line)
     status: if splits { runtime3(^m, ^b, "jet_rt_text_split_step", [Int]{item, text, sep, cursor}, word_row) } else { runtime3(^m, ^b, "jet_rt_text_line_step", [Int]{item, text, cursor}, word_row) }
     more: bool_op(p, ^m, ^b, Op2.Ne, status, zero)
     exit_unless(m, ^b, more, exit)
     step_block: open2(^b.f, Op2.Block, b.line)
-    b.loops.push(LoopFrame{label: label.copy(), exit: exit, next: step_block, mark: b.bindings.len(), guards: b.statement_guards.len(), edge: edge, scope_stop: scope_stop})
+    b.loops.push(LoopFrame{label: label.copy(), exit: exit, next: step_block, mark: b.bindings.len(), guards: b.statement_guards.len(), edge: edge, lives: loop_lives.lives.move(), before: loop_lives.before.move(), scope_stop: scope_stop})
     defer_open_pass_scope(^m, p, ^b, body)
     loop_check(^m, ^b)
     if variable_two == .Val(second) {
@@ -1110,14 +1117,15 @@ text_walk: fn(m: ^Module, p: Program, b: ^Builder, label: String?, variable: fou
         text_piece_bind(^b, variable, item)
     }
     stmts2(^m, p, ^b, body)
-    _: b.loops.pop()
+    closed_loop: loop_pop_frame(^b)
     scope_close(^m, ^b)
+    if !stmts_leave(^m, p, b, body) { live_set_all(^b, closed_loop.lives) }
     end2(^b.f, b.line)
     if index >= 0 { emit2(^b.f, Op2.Add, index, index, one, OVERFLOW_WRAP, b.line) }
     emit2(^b.f, Op2.Br, -1, 0, -1, -1, b.line)
     end2(^b.f, b.line)
     end2(^b.f, b.line)
-    loop_join(p, ^m, ^b, edge, true)
+    loop_join(p, ^m, ^b, edge, true, closed_loop.lives, closed_loop.before)
     defer_close_loop_scope(^m, ^b, label)
     scope_close(^m, ^b)
 }
@@ -1158,12 +1166,13 @@ text_bytes_walk: fn(m: ^Module, p: Program, b: ^Builder, label: String?, variabl
     one: word_const(^m, ^b, 1)
     scope_stop: defer_open_loop_scope(^m, p, ^b, label, body)
     edge: loop_edge(p, ^m, ^b)
+    loop_lives: loop_exit_lives(p, ^m, ^b, edge)
     exit: open2(^b.f, Op2.Block, b.line)
     _: open2(^b.f, Op2.Loop, b.line)
     more: bool_op(p, ^m, ^b, Op2.Lt, index, length)
     exit_unless(m, ^b, more, exit)
     step_block: open2(^b.f, Op2.Block, b.line)
-    b.loops.push(LoopFrame{label: label.copy(), exit: exit, next: step_block, mark: b.bindings.len(), guards: b.statement_guards.len(), edge: edge, scope_stop: scope_stop})
+    b.loops.push(LoopFrame{label: label.copy(), exit: exit, next: step_block, mark: b.bindings.len(), guards: b.statement_guards.len(), edge: edge, lives: loop_lives.lives.move(), before: loop_lives.before.move(), scope_stop: scope_stop})
     loop_check(^m, ^b)
     address: word_op(p, ^m, ^b, Op2.Add, data, index)
     item: load_at2(m, ^b, address, 0, byte_row)
@@ -1181,13 +1190,14 @@ text_bytes_walk: fn(m: ^Module, p: Program, b: ^Builder, label: String?, variabl
         b.bindings.push(Binding{name: variable.name.copy(), slot: item})
     }
     stmts2(^m, p, ^b, body)
-    _: b.loops.pop()
+    closed_loop: loop_pop_frame(^b)
+    if !stmts_leave(^m, p, b, body) { live_set_all(^b, closed_loop.lives) }
     end2(^b.f, b.line)
     emit2(^b.f, Op2.Add, index, index, one, OVERFLOW_WRAP, b.line)
     emit2(^b.f, Op2.Br, -1, 0, -1, -1, b.line)
     end2(^b.f, b.line)
     end2(^b.f, b.line)
-    loop_join(p, ^m, ^b, edge, true)
+    loop_join(p, ^m, ^b, edge, true, closed_loop.lives, closed_loop.before)
     defer_close_loop_scope(^m, ^b, label)
     scope_close(^m, ^b)
 }
@@ -1895,11 +1905,11 @@ list_walk_takes: fn(m: ^Module, p: Program, b: ^Builder, collection_ty: foundati
 // descriptor's drop is lazy.retire), when the cursor drops.
 list_walk_taken: fn(m: ^Module, p: Program, b: ^Builder, label: String?, variable: foundation.TLocal, variable_two: foundation.TLocal?, collection_ty: foundation.TypeID, list: Int, row: Int, stride: Int, by_value: Bool, body: [Int], span: foundation.Span) {
     element: row_ty2(m, p, row)
-    close_disarm(^b, list)
     // A consuming walk moves the variable's List as `xs.move()` would: the
     // variable stops owning it, so its scope end drops no item again.
     if by_value && !b.fresh[list] && owned_binding(b, list) { b.moving = list }
     owned: own3(^m, p, ^b, list)
+    close_handed(^m, p, ^b, list, owned)
     meta: lazy_meta(^m, p, ^b, element, span)
     if meta < 0 {
         return

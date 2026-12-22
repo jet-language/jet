@@ -3388,6 +3388,14 @@ WIRE_FUZZ_ROUNDS: 20000
 // registry globals bind and drags find a type.
 WIRE_FUZZ_NAMES: [String]{"wl_compositor", "wl_shm", "xdg_wm_base", "wl_subcompositor", "wl_seat", "wl_data_device_manager", "zwp_text_input_manager_v3", "zxdg_decoration_manager_v1", "wp_fractional_scale_manager_v1", "wp_viewporter", "wp_cursor_shape_manager_v1", "wl_output", "wp_presentation", "xdg_toplevel_icon_manager_v1", "org_kde_kwin_appmenu_manager", "text/plain;charset=utf-8", URI_LIST, ""}
 
+// A keymap the engine compiles, with layout "US"; the descriptor fuzz
+// mutates it.
+WIRE_XKB_SOURCE: "xkb_keymap {{ xkb_keycodes {{ <AD01> = 24; }}; xkb_symbols {{ name[Group1] = \"US\"; key <AD01> {{ [ q, Q ] }}; }}; }};"
+
+// Rounds of hostile descriptors: one to three each, taken by keymap and
+// clipboard events.
+WIRE_DESCRIPTOR_ROUNDS: 96
+
 // A 31-bit linear congruential generator: the same seed gives the same
 // events.
 WireDraws: struct {
@@ -3458,6 +3466,8 @@ wire_fuzz_rearm: fn(c: ^Connection) {
     c.sync_callback = 27
     c.old_sources = [Int]{28}
     c.next_id = 40
+    // Descriptors no event took are closed.
+    c.inbox_fds = [sys.Fd]{}
 }
 
 // One event: a header naming a bound object (one time in eight any id) and
@@ -3502,7 +3512,7 @@ whole_event_left: fn(inbox: [U8]) -> Bool {
 // behind keyboard.keymap without mapping an untrusted compositor fd.
 #Test("wayland_xkb_fuzz: split packets and bounded text-v1 mutations") {
     wire_fuzz_rounds(171, 128)
-    source: "xkb_keymap {{ xkb_keycodes {{ <AD01> = 24; }}; xkb_symbols {{ name[Group1] = \"US\"; key <AD01> {{ [ q, Q ] }}; }}; }};".bytes()
+    source: WIRE_XKB_SOURCE.bytes()
     valid: xkb.keymap(source) !! panic("{err:Debug}")
     assert(valid.layout() == "US")
     ^rng: WireDraws{state: 913}
@@ -3560,4 +3570,225 @@ wire_fuzz_rounds: fn(seed: Int, rounds: Int) {
     // Both outcomes are reached: events handled whole, and refused ones.
     assert(handled > rounds /% 100, "only {handled} rounds were handled whole")
     assert(failed > rounds /% 100, "only {failed} rounds failed the connection")
+}
+
+// The descriptors that ride with keymap and clipboard events are as
+// hostile as the bytes. A fake compositor sends them over the socket, so
+// they cross as SCM_RIGHTS and `receive` queues them; each is read within
+// its declared size and the 16 MiB keymap bound, or refused, or fails the
+// connection, and none is mapped or waited on past the clipboard's wait.
+#Test("wayland_xkb_fuzz: hostile keymap and clipboard descriptors are read within bounds or refused, never a panic or a hang") {
+    dir: core.files.mkdtemp("wayland-wire-") !! panic("{err:Debug}")
+    listener: net.unix_listen("{dir}/wayland.sock") !! panic("{err:Debug}")
+    stream: net.unix_connect("{dir}/wayland.sock", deadline: 1s) !! panic("{err:Debug}")
+    ^peer: listener.accept(deadline: 1s) !! panic("{err:Debug}")
+    core.files.remove_all(dir).drop("the socket's folder is scratch")
+    ^c: new_connection(^^stream, "wire fuzz") !! panic("{err:Debug}")
+    wire_fuzz_session(^c)
+    text: WIRE_XKB_SOURCE.bytes()
+    // The keymap whole, NUL included, in memory of exactly its size.
+    ^whole: text.copy()
+    whole.push(U8{0})
+    wire_keymap_transit(^c, ^peer, KEYMAP_XKB_V1, whole.len(), [sys.Fd]{wire_memory_fd(whole, whole.len())})
+    assert(c.failure == None && c.keymap.len() == 1, "a whole keymap did not load")
+    assert(c.keymap[0].layout() == "US")
+    assert(c.inbox_fds.len() == 0, "the keymap left its descriptor queued")
+    // A size past the file's end reads what is there.
+    wire_keymap_transit(^c, ^peer, KEYMAP_XKB_V1, KEYMAP_MAX, [sys.Fd]{wire_memory_fd(whole, whole.len())})
+    assert(c.failure == None && c.keymap.len() == 1, "a keymap sized at the bound did not load")
+    // Past the bound, another format, a size of 0, or only NULs: the US
+    // table stays, and the connection with it.
+    refusals: [[Int]]{[Int]{KEYMAP_XKB_V1, KEYMAP_MAX + 1}, [Int]{0, whole.len()}, [Int]{KEYMAP_XKB_V1, 0}}
+    loop refusal in refusals {
+        wire_keymap_transit(^c, ^peer, refusal[0], refusal[1], [sys.Fd]{wire_memory_fd(whole, whole.len())})
+        assert(c.failure == None && c.keymap.len() == 0, "keymap {refusal} was not refused")
+    }
+    wire_keymap_transit(^c, ^peer, KEYMAP_XKB_V1, 65536, [sys.Fd]{wire_memory_fd([U8]{}, 65536)})
+    assert(c.failure == None && c.keymap.len() == 0, "a keymap of NULs was not refused")
+    // A pipe cannot be read at an offset: the connection fails at once.
+    ^ends: sys.open_pipe() !! panic("{err:Debug}")
+    writer: ends.pop() ?? panic("no write end")
+    reader: ends.pop() ?? panic("no read end")
+    _: writer.write(text, 1000000000) !! panic("{err:Debug}")
+    wire_keymap_transit(^c, ^peer, KEYMAP_XKB_V1, whole.len(), [sys.Fd]{reader})
+    assert(c.failure != None && c.keymap.len() == 0, "a keymap pipe did not fail the connection")
+    // wl_data_source.send. A pipe whose reader is gone: the write gets
+    // EPIPE, never SIGPIPE, and the connection stays.
+    probe: wire_orphan_writer()
+    assert(probe.write("x".bytes(), 1000000000) == .Err(_), "a pipe with no reader took a write")
+    live: 23
+    wire_send_transit(^c, ^peer, live, [sys.Fd]{wire_orphan_writer()})
+    assert(c.failure == None, "a paster's closed pipe failed the connection")
+    // A reader that is open gets the copied text.
+    ^open: sys.open_pipe() !! panic("{err:Debug}")
+    open_writer: open.pop() ?? panic("no write end")
+    open_reader: open.pop() ?? panic("no read end")
+    wire_send_transit(^c, ^peer, live, [sys.Fd]{open_writer})
+    got: open_reader.read(16, 1000000000) !! panic("{err:Debug}")
+    assert(c.failure == None && got == "fuzz".bytes(), "the live source did not send its text")
+    // A source the window replaced answers with nothing.
+    ^old: sys.open_pipe() !! panic("{err:Debug}")
+    old_writer: old.pop() ?? panic("no write end")
+    old_reader: old.pop() ?? panic("no read end")
+    wire_send_transit(^c, ^peer, 28, [sys.Fd]{old_writer})
+    left: old_reader.read(16, 1000000000) !! [U8]{}
+    assert(c.failure == None && left.len() == 0, "a replaced source sent text")
+    // Random rounds: any descriptor, any format and size, then keys and
+    // modifiers through whatever loaded, clipboard sends and any event.
+    ^rng: WireDraws{state: WIRE_FUZZ_SEED}
+    ^handled: 0
+    ^failed: 0
+    loop _ in 0..<WIRE_DESCRIPTOR_ROUNDS {
+        wire_descriptor_reset(^c)
+        // The far ends of pipes and sockets, open until the round ends.
+        ^held: [sys.Fd]{}
+        ^fds: [sys.Fd]{}
+        loop _ in 0..<(1 + rng.below(3)) { fds.push(wire_hostile_fd(^rng, ^held)) }
+        ^bytes: wire_descriptor_event(c, ^rng, true)
+        loop _ in 0..<rng.below(6) {
+            loop b in wire_descriptor_event(c, ^rng, false) { bytes.push(b) }
+        }
+        wire_transit(^c, ^peer, bytes, fds)
+        if c.failure == None {
+            assert(!whole_event_left(c.inbox), "dispatch left a whole event unread")
+            handled += 1
+        } else { failed += 1 }
+    }
+    assert(handled > 0, "no descriptor round was handled whole")
+    assert(failed > 0, "no descriptor round failed the connection")
+}
+
+// A fresh round: the session's objects and copied text, no keymap, nothing
+// queued.
+wire_descriptor_reset: fn(c: ^Connection) {
+    wire_fuzz_rearm(^c)
+    c.keymap = [xkb.Keymap]{}
+    c.inbox = [U8]{}
+    c.source_text = "fuzz"
+}
+
+// `bytes` and `fds` from the compositor's end as one message, read by
+// `receive`. What the window sends back is read and dropped.
+wire_transit: fn(c: ^Connection, peer: ^net.UnixStream, bytes: [U8], fds: [sys.Fd]) {
+    net.unix_send(^peer, bytes, fds) !! panic("{err:Debug}")
+    receive(^c, 1000000000)
+    loop {
+        ready: net.unix_wait(^peer, 0) !! return
+        if !ready { return }
+        back: net.unix_receive(^peer, RECEIVE_MAX) !! return
+        if back.bytes.len() == 0 { return }
+    }
+}
+
+// wl_keyboard.keymap in `format` of `size` bytes with `fds`, in a fresh round.
+wire_keymap_transit: fn(c: ^Connection, peer: ^net.UnixStream, format: Int, size: Int, fds: [sys.Fd]) {
+    wire_descriptor_reset(^c)
+    event_frame: wire_event(c.keyboard, 0, words([Int]{format, size}))
+    wire_transit(^c, ^peer, event_frame, fds)
+}
+
+// wl_data_source.send of text on `source` with `fds`, in a fresh round.
+wire_send_transit: fn(c: ^Connection, peer: ^net.UnixStream, source: Int, fds: [sys.Fd]) {
+    wire_descriptor_reset(^c)
+    event_frame: wire_event(source, 1, text_argument("text/plain;charset=utf-8"))
+    wire_transit(^c, ^peer, event_frame, fds)
+}
+
+wire_event: fn(object: Int, opcode: Int, body: [U8]) -> [U8] {
+    ^out: words([Int]{object, ((body.len() + 8) << 16) + opcode})
+    loop b in body { out.push(b) }
+    out
+}
+
+// Shared memory of `size` bytes (at least 1 and the length of `bytes`)
+// that starts with `bytes`: a descriptor for it.
+wire_memory_fd: fn(bytes: [U8], size: Int) -> sys.Fd {
+    room: Int(1..1073741824).from_int(max_int(max_int(size, bytes.len()), 1)) !! panic("shared memory of {size} bytes")
+    ^memory: sys.shared_memory(room) !! panic("{err:Debug}")
+    if bytes.len() > 0 { memory.write(0, bytes) !! panic("{err:Debug}") }
+    memory.descriptor() !! panic("{err:Debug}")
+}
+
+// A pipe's write end whose reader is already closed.
+wire_orphan_writer: fn() -> sys.Fd {
+    ^ends: sys.open_pipe() !! panic("{err:Debug}")
+    writer: ends.pop() ?? panic("no write end")
+    _: ends.pop() ?? panic("no read end")
+    writer
+}
+
+// A descriptor a hostile compositor could send: memory holding the keymap
+// (whole, a byte changed, cut short, with or without its NUL, the file
+// longer than the text), memory of NULs, a pipe's read end with the keymap
+// waiting, a pipe's write end whose reader is open or gone, or a socket.
+// A far end that must stay open goes into `held`.
+wire_hostile_fd: fn(rng: ^WireDraws, held: ^[sys.Fd]) -> sys.Fd {
+    kind: rng.below(8)
+    if kind <= 2 {
+        ^text: WIRE_XKB_SOURCE.bytes()
+        if rng.below(3) == 0 { text[rng.below(text.len())] = U8{rng.below(256)} }
+        if rng.below(4) == 0 { text = text[0..<rng.below(text.len())].copy() }
+        if rng.below(2) == 0 { text.push(U8{0}) }
+        return wire_memory_fd(text, text.len() + rng.below(64))
+    }
+    if kind == 3 {
+        return wire_memory_fd([U8]{}, 1 + rng.below(65536))
+    }
+    if kind == 6 {
+        return wire_orphan_writer()
+    }
+    if kind == 7 {
+        ^pair: sys.open_socket_pair() !! panic("{err:Debug}")
+        far: pair.pop() ?? panic("no socket end")
+        near_fd: pair.pop() ?? panic("no socket end")
+        held.push(far)
+        return near_fd
+    }
+    ^ends: sys.open_pipe() !! panic("{err:Debug}")
+    writer: ends.pop() ?? panic("no write end")
+    reader: ends.pop() ?? panic("no read end")
+    if kind == 4 {
+        _: writer.write(WIRE_XKB_SOURCE.bytes(), 1000000000) !! panic("{err:Debug}")
+        held.push(writer)
+        return reader
+    }
+    held.push(reader)
+    writer
+}
+
+// One event around the queued descriptors: wl_keyboard.keymap in any
+// format and size (always first), wl_data_source.send on the live or a
+// replaced source, a key or modifiers through whatever keymap loaded, or
+// any event.
+wire_descriptor_event: fn(c: Connection, rng: ^WireDraws, first: Bool) -> [U8] {
+    kind: if first { 0 } else { rng.below(5) }
+    if kind == 0 {
+        any_format: rng.word()
+        formats: [Int]{KEYMAP_XKB_V1, KEYMAP_XKB_V1, 0, any_format}
+        format: formats[rng.below(4)]
+        small: rng.below(4096)
+        any_size: rng.word()
+        sizes: [Int]{small, KEYMAP_MAX, KEYMAP_MAX + 1, any_size}
+        size: sizes[rng.below(4)]
+        return wire_event(c.keyboard, 0, words([Int]{format, size}))
+    }
+    if kind == 1 {
+        source: if rng.below(2) == 0 { c.source } else { 28 }
+        return wire_event(source, 1, text_argument(WIRE_FUZZ_NAMES[rng.below(WIRE_FUZZ_NAMES.len())]))
+    }
+    if kind == 2 {
+        // key: serial, time, any code below 300 or any word, any state.
+        serial: rng.word()
+        time: rng.word()
+        code: if rng.below(4) == 0 { rng.word() } else { rng.below(300) }
+        state: if rng.below(4) == 0 { rng.word() } else { rng.below(2) }
+        return wire_event(c.keyboard, 3, words([Int]{serial, time, code, state}))
+    }
+    if kind == 3 {
+        // modifiers: serial, depressed, latched, locked, group.
+        ^fields: [Int]{}
+        loop _ in 0..<5 { fields.push(rng.word()) }
+        return wire_event(c.keyboard, 4, words(fields))
+    }
+    wire_fuzz_event(^rng)
 }

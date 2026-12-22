@@ -290,17 +290,33 @@ build_setting_json: fn(package: String, row: BuildSetting) -> String {
 
 // One core.build BuildTime row as the compiler writes it. The compiler is
 // built by a seed whose core.build may predate BuildTime, so it writes the
-// row's fields from this mirror.
+// row's fields from this mirror. `peak_memory_bytes` is the most memory a step
+// held; None (`null`) for a target, and where the host reports none.
 BuildTime: struct {
     name: String,
     kind: String,
     wall_ms: Int,
     reused: Bool,
+    peak_memory_bytes: Int?{None},
 }
 
 build_times_json: fn(rows: [BuildTime]) -> String {
-    written: [loop row in rows { "{{\"name\":{json.quote2(row.name)},\"kind\":{json.quote2(row.kind)},\"wall_ms\":{row.wall_ms},\"reused\":{row.reused}}}" }]
+    ^written: [String]{}
+    loop row in rows {
+        peak: if row.peak_memory_bytes == .Val(bytes) { "{bytes}" } else { "null" }
+        written.push("{{\"name\":{json.quote2(row.name)},\"kind\":{json.quote2(row.kind)},\"wall_ms\":{row.wall_ms},\"reused\":{row.reused},\"peak_memory_bytes\":{peak}}}")
+    }
     "{{\"rows\":[{written.join(",")}]}}\n"
+}
+
+#Test("a build time's peak is written in bytes, and as null when there is none") {
+    rows: [BuildTime]{
+        BuildTime{name: "gen", kind: "step", wall_ms: 12, reused: false, peak_memory_bytes: Val(4096)},
+        BuildTime{name: "app", kind: "image", wall_ms: 7, reused: false},
+    }
+    text: build_times_json(rows)
+    assert(text.contains("\"name\":\"gen\",\"kind\":\"step\",\"wall_ms\":12,\"reused\":false,\"peak_memory_bytes\":4096}}"))
+    assert(text.contains("\"name\":\"app\",\"kind\":\"image\",\"wall_ms\":7,\"reused\":false,\"peak_memory_bytes\":null}}"))
 }
 
 shared3: module {}

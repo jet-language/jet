@@ -137,7 +137,8 @@ build_execute_build_plan: fn(plan: common.HermeticBuildPlan, project_root: Strin
     Ok(BuildExecutionResult{report: report, probes: probes})
 }
 
-// Deterministic resource-pool packing. CPU and memory have automatic capacity;
+// Deterministic resource-pool packing. A declared limit (`b.pool`)
+// is a pool's slots; without one CPU and memory have automatic capacity, and
 // linker, console, GPU and custom pools serialize by name.
 build_execution_batches: fn(plan: common.HermeticBuildPlan, actions: [Int]) -> [[Int]] {
     ^batches: [[Int]]{}
@@ -243,12 +244,45 @@ BuildActionWatch: struct {
 // the work tree, which itself is mounted only at the child's working folder.
 BUILD_MADE_TOOL_MOUNT: "/jet/tool"
 
-// Where the sandbox binds an action's private work tree.
-BUILD_WORK_MOUNT: "/work"
+// Where the sandbox binds `action`'s private work tree: at
+// native_sandbox.WORK_MOUNT, or, when the action reads a folder beside the
+// project's own (`../Core`), at the project folder's own name under it. The
+// two then lie beside each other there as on the host, and a sibling can
+// cover nothing else of the sandbox's root.
+build_work_mount: fn(action: model_mod.HermeticBuildAction, project_root: String) -[FS, Env]> String shared.BuildIOError! {
+    ^siblings: [String]{}
+    loop folder in action.folders {
+        if model_mod.build_path_is_sibling(folder.path) { siblings.push(folder.path.removeprefix("../")) }
+    }
+    if siblings.len() == 0 { return Ok(native_sandbox.WORK_MOUNT) }
+    name: files.basename(files.canonicalize(project_root) !! return Err(shared.BuildIOError.from(err)))
+    if name == "" {
+        return Err(shared.BuildIOError.new(.InvalidInput, "the project's folder has no name, so no folder lies beside it"))
+    }
+    loop sibling in siblings {
+        if sibling == name || sibling.starts_with("{name}/") {
+            return Err(shared.BuildIOError.new(.InvalidInput, "the folder `../{sibling}` is in the project's own folder; name it from there"))
+        }
+    }
+    Ok("{native_sandbox.WORK_MOUNT}/{name}")
+}
 
-// Where a folder the action reads whole is bound: its path in the work tree.
-build_folder_mount: fn(path: String) -> String {
-    if path == "." { BUILD_WORK_MOUNT } else { "{BUILD_WORK_MOUNT}/{path}" }
+// Where a file or folder the action reads is bound: its path from the work
+// tree, which is bound at `work` (build_work_mount).
+build_folder_mount: fn(work: String, path: String) -> String {
+    if {
+        path == "." -> work.copy()
+        model_mod.build_path_is_sibling(path) -> "{native_sandbox.WORK_MOUNT}/{path.removeprefix("../")}"
+        else -> "{work}/{path}"
+    }
+}
+
+#Test("a sibling folder is bound beside the work tree, and any other path inside it") {
+    assert_eq(build_folder_mount("/work", "."), "/work")
+    assert_eq(build_folder_mount("/work", "data/a.txt"), "/work/data/a.txt")
+    assert_eq(build_folder_mount("/work/Compiler", "."), "/work/Compiler")
+    assert_eq(build_folder_mount("/work/Compiler", "JetSema"), "/work/Compiler/JetSema")
+    assert_eq(build_folder_mount("/work/Compiler", "../Core"), "/work/Core")
 }
 
 // The folder of a traced action's work tree (build_execute_actions `traces`)
@@ -332,7 +366,7 @@ build_run_actions: fn(runs: [BuildActionRun], jobs: Int) -[FS, Env, Exec, Time, 
                     if receipts[index] == {
                         .Ok(receipt) -> { results.push(Ok(receipt)) }
                         .Err(error) -> {
-                            results.push(Err(build_abandon_action(runs[index], native_sandbox.Error.IO("{error:Debug}"))))
+                            results.push(Err(build_abandon_action(runs[index], build_start_error(runs[index].action, error))))
                         }
                     }
                 }
@@ -363,7 +397,7 @@ build_run_actions: fn(runs: [BuildActionRun], jobs: Int) -[FS, Env, Exec, Time, 
                     running += 1
                 }
                 .Err(error) -> {
-                    finished[started] = Val(Err(build_abandon_action(runs[started], native_sandbox.Error.IO("{error:Debug}"))))
+                    finished[started] = Val(Err(build_abandon_action(runs[started], build_start_error(runs[started].action, error))))
                 }
             }
             started += 1
@@ -430,6 +464,7 @@ build_start_action: fn(plan: common.HermeticBuildPlan, declared: model_mod.Herme
     if plan.action(handle) == None {
         return Err(BuildExecutionError.InvalidGraph(model_mod.HermeticBuildError.UnknownAction(handle.id)))
     }
+    work: build_work_mount(action, project_root) !! return Err(build_io_action(action, err))
     inputs: files_mod.build_snapshot_declared_inputs(project_root, action) !! return Err(build_io_action(action, err))
     ^snapshots: [loop input in inputs { input.snapshot.copy() }]
     snapshots.extend(files_mod.build_snapshot_folders(project_root, action) !! return Err(build_io_action(action, err)))
@@ -472,17 +507,17 @@ build_start_action: fn(plan: common.HermeticBuildPlan, declared: model_mod.Herme
     ^staged_inputs: [files_mod.ActionInputCapture]{}
     loop input in inputs {
         if action.outputs.contains(input.snapshot.path) { staged_inputs.push(input) } else {
-            // Bind-mount read-only directly into `/work/<path>` so large
+            // Bind-mount read-only at its path in the work tree so large
             // inputs need no RAM copy and keep st_nlink == 1.
             if build_stage_folder(sandbox, input) == .Val(error) {
                 return Err(build_io_action(action, error))
             }
-            // The /work bind covers the runtime's tmpfs placeholders.
+            // The work tree's bind covers the runtime's tmpfs placeholders.
             // Create nested mount points only in this private tree.
             target: shared.build_resolve_under(sandbox, input.snapshot.path) !! return Err(build_io_action(action, err))
             placeholder: files.create_new(target) !! return Err(build_io_action(action, shared.BuildIOError.from(err)))
             close(placeholder)
-            mounts.push(native_sandbox.Mount{source: input.source.copy(), destination: build_folder_mount(input.snapshot.path)})
+            mounts.push(native_sandbox.Mount{source: input.source.copy(), destination: build_folder_mount(work, input.snapshot.path)})
         }
     }
     if staged_inputs.len() > 0 {
@@ -500,14 +535,18 @@ build_start_action: fn(plan: common.HermeticBuildPlan, declared: model_mod.Herme
     ^runtime_env: build_action_environment(action)
     if traces != None {
         files.create_dir_all(files.join(sandbox, BUILD_STEP_TRACE_FOLDER)) !! return Err(build_io_action(action, shared.BuildIOError.from(err)))
-        runtime_env["JET_TRACE_FILE"] = "{BUILD_WORK_MOUNT}/{BUILD_STEP_TRACE_FOLDER}/%p.json"
+        runtime_env["JET_TRACE_FILE"] = "{work}/{BUILD_STEP_TRACE_FOLDER}/%p.json"
     }
     if threads == .Val(cap) { runtime_env[ENV_JET_BUILD_THREADS] = "{cap}" }
     loop folder in action.folders {
         source: files_mod.build_folder_source(project_root, folder) !! return Err(build_io_action(action, err))
-        target: shared.build_resolve_under(sandbox, folder.path) !! return Err(build_io_action(action, err))
-        files.create_dir_all(target) !! return Err(build_io_action(action, shared.BuildIOError.from(err)))
-        mounts.push(native_sandbox.Mount{source: source, destination: build_folder_mount(folder.path)})
+        // A sibling is bound outside the work tree, on the sandbox's own root,
+        // which makes its mount point.
+        if !model_mod.build_path_is_sibling(folder.path) {
+            target: shared.build_resolve_under(sandbox, folder.path) !! return Err(build_io_action(action, err))
+            files.create_dir_all(target) !! return Err(build_io_action(action, shared.BuildIOError.from(err)))
+        }
+        mounts.push(native_sandbox.Mount{source: source, destination: build_folder_mount(work, folder.path)})
     }
     // An immutable input already projects the executable. Only a staged,
     // writable input needs a separate read-only tool mount.
@@ -526,7 +565,7 @@ build_start_action: fn(plan: common.HermeticBuildPlan, declared: model_mod.Herme
     // limit stays wall-clock time.
     cpu_limit_ms: if sys.is_linux() { limit_ms } else { 0 }
     timeout: time.duration_ms(if cpu_limit_ms > 0 { limit_ms * BUILD_WALL_GUARD } else { limit_ms })
-    command: native_sandbox.foundation_native_sandbox_command(executable, runtime_args, sandbox, None, runtime_env, share_network, mounts, program_args, Val(timeout)) !! {
+    command: native_sandbox.foundation_native_sandbox_command(executable, runtime_args, sandbox, None, runtime_env, share_network, mounts, program_args, Val(timeout), memory_scope_bytes: action.memory_scope_bytes, work: work) !! {
         files.remove_all(sandbox).drop("the action sandbox is removed best-effort; the sandbox error is reported")
         return Err(build_native_sandbox_error(action, err))
     }
@@ -650,6 +689,28 @@ build_abandon_action: fn(run_value: BuildActionRun, error: native_sandbox.Error)
     build_native_sandbox_error(run_value.action, error)
 }
 
+// Why the kernel killed an action that went over its memory limit.
+build_memory_overrun_text: fn(limit_bytes: Int, peak_bytes: Int) -> String {
+    "it went over its memory limit of {limit_bytes} bytes and was stopped; its processes together peaked at {peak_bytes} bytes. Raise the limit with `.memory_scope(bytes)` on the step, or make the step use less memory"
+}
+
+#Test("a memory overrun names the limit and the peak") {
+    text: build_memory_overrun_text(1073741824, 1073737728)
+    assert(text.contains("memory limit of 1073741824 bytes"))
+    assert(text.contains("peaked at 1073737728 bytes"))
+}
+
+// The error of an action whose child could not start. A memory limit this
+// host can't enforce says so: the action never runs without it.
+build_start_error: fn(action: model_mod.HermeticBuildAction, error: IOError) -> native_sandbox.Error {
+    if action.memory_scope_bytes == .Val(limit) {
+        if error == .Unsupported(context) {
+            return native_sandbox.Error.IO("its memory limit of {limit} bytes can't be enforced on this host, and Jet doesn't run the step without it: {context.cause ?? "no memory scope"}")
+        }
+    }
+    native_sandbox.Error.IO("{error:Debug}")
+}
+
 // Read the receipt of a staged action's child: report a failure, else
 // publish its declared outputs.
 build_finish_action: fn(run_value: BuildActionRun, receipt: ProcessReceipt, project_root: String) -[FS, Env, Exec, Time, Rand]> files_mod.ActionOutcome BuildExecutionError! {
@@ -659,6 +720,9 @@ build_finish_action: fn(run_value: BuildActionRun, receipt: ProcessReceipt, proj
     code: if ran.receipt.signal != None { 1 } else { ran.receipt.code }
     if !ran.receipt.success {
         files.remove_all(sandbox).drop("the action sandbox is removed best-effort; the action failure is reported")
+        if native_sandbox.foundation_sandbox_memory_overrun(run_value.command, ran.receipt) == .Val(peak) {
+            return Err(BuildExecutionError.IO{action: action.name.copy(), detail: build_memory_overrun_text(action.memory_scope_bytes ?? 0, peak)})
+        }
         report: build_action_failure_report(action.name, code, ran.receipt.errors.trim())
         return Err(BuildExecutionError.Reported{report: report})
     }
@@ -672,7 +736,7 @@ build_finish_action: fn(run_value: BuildActionRun, receipt: ProcessReceipt, proj
         files.remove_all(sandbox).drop("the action sandbox is removed best-effort; the hand edit is reported")
         return Err(BuildExecutionError.HandEdited{action: action.name.copy(), path: path})
     }
-    outcome: files_mod.ActionOutcome.Succeeded{exit_code: code}
+    outcome: files_mod.ActionOutcome.Succeeded{exit_code: code, peak_memory_bytes: ran.peak_memory_bytes.move()}
     files.remove_all(sandbox) !! return Err(build_io_action(action, shared.BuildIOError.from(err)))
     Ok(outcome)
 }

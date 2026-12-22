@@ -202,7 +202,10 @@ call_collections_core_method: fn(type_delta: ^[foundation.InternerDelta], tables
     if declared.len() == 0 { return rejected }
     place: foundation.ast_over_expr_kind(tables, check.tables_own, receiver) == .Ident || foundation.ast_over_expr_kind(tables, check.tables_own, receiver) == .Field
     convention: if declared[0].convention == foundation.AccessConvention.Move && !place { foundation.AccessConvention.Read } else { declared[0].convention }
-    ^call_args: [foundation.CallArg]{foundation.CallArg{convention: convention, expr: receiver.copy(), span: overlay.ast_over_expr_span(tables, check.tables_own, receiver), flags: expressions.AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}}  // copy: the method call keeps its receiver.
+    // A method's receiver is never written with `^`, so the call carries the mark
+    // the function's changed input needs.
+    mark: if convention == foundation.AccessConvention.Write && shared3.receiver_mark_place_root(type_table.names, tables, check.tables_own, receiver) != None { Val(expressions.CallMark{access: foundation.PlaceAccess.Write, span: overlay.ast_over_expr_span(tables, check.tables_own, receiver)}) } else { None }
+    ^call_args: [foundation.CallArg]{foundation.CallArg{convention: convention, mark: mark, expr: receiver.copy(), span: overlay.ast_over_expr_span(tables, check.tables_own, receiver), flags: expressions.AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}}  // copy: the method call keeps its receiver.
     if mode == .Val(.Slot) || mode == .Val(.Value) {
         call_args.push(args[0].copy())  // copy: only the selector was consumed by dispatch.
     } else {
@@ -611,6 +614,8 @@ call_collections_owned_list: fn(type_table: foundation.Interner, type_delta: [fo
     if value.kind == .BuiltinMethod(_, operation, _) { return operation == .IterToList || operation == .IterCollect || operation == .TryCollect }
     if value.kind == .ClosureMethod(_, _, _) { return !foundation.type_is_none(call_collections_list_element(type_table, type_delta, value.ty)) }
     if value.kind == .Try(inner, _, _) { return call_collections_owned_list(type_table, type_delta, inner, owned_calls) }
+    // A call written without `?` passes its failure on through this node.
+    if value.kind == .TryWithContext(inner, _, _, _, _, _) { return call_collections_owned_list(type_table, type_delta, inner, owned_calls) }
     if value.kind == .OrFallback(inner, fallback, _) {
         if !call_collections_owned_list(type_table, type_delta, inner, owned_calls) { return false }
         if fallback == .Value(other) { return call_collections_owned_list(type_table, type_delta, other, owned_calls) }

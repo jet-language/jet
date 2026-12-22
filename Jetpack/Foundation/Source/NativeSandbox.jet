@@ -51,11 +51,18 @@ Mount: struct {
 }
 
 // One sandboxed action's captured result and the boundary it ran under.
+// `peak_memory_bytes` is the most memory it held: under a memory limit all its
+// processes together, without one its largest single process; None where the
+// host reports neither.
 Output: struct {
     receipt: ProcessReceipt,
     mechanism: String,
     policy: String,
+    peak_memory_bytes: Int?{None},
 }
+
+// Where the sandbox binds a private work tree with no name of its own.
+WORK_MOUNT: "/work"
 
 // What the Core sandbox reports for this host, before a build claims strong
 // isolation.
@@ -93,9 +100,13 @@ foundation_run_native_sandboxed: fn(executable: String, args: [String], source_d
 // One sandboxed child, checked and ready to run: its process (output
 // captured and bounded, the time limit set) and what its receipt is read
 // against. A caller runs many at once with `process.run_all` and reads each
-// receipt with foundation_native_sandbox_finish.
+// receipt with foundation_native_sandbox_finish. `memory_scope_bytes` is the
+// cap on what the child and everything it starts hold together (None for no
+// cap), and `work` is where its private work tree is bound.
 Command: struct {
     spec: ProcessSpec,
+    memory_scope_bytes: Int?{None},
+    priv work: String,
     priv timeout: Duration,
     priv plan: ProcessPlan,
     priv source: String,
@@ -105,7 +116,11 @@ Command: struct {
 
 // Program arguments carry their argv index and flag so only declared paths
 // are translated, using the very same projection that launches the child.
-foundation_native_sandbox_command: fn(executable: String, args: [String], source_dir: String, output_dir: String?, env: [String:String], share_network: Bool, mounts: [Mount], programs: [{path: String, at: Int, flag: String}], timeout: Duration?) -[FS, Env, Exec, Time.Wait]> Command Error! {
+// `memory_scope_bytes` caps the memory of the child and everything it starts
+// in one kernel memory scope (Core Process memory_scope): going over it kills
+// them all, and a host that can't enforce it refuses to start the child.
+// `work` is where a private work tree (no `output_dir`) is bound.
+foundation_native_sandbox_command: fn(executable: String, args: [String], source_dir: String, output_dir: String?, env: [String:String], share_network: Bool, mounts: [Mount], programs: [{path: String, at: Int, flag: String}], timeout: Duration?, *, memory_scope_bytes: Int?{None}, work: String{WORK_MOUNT}) -[FS, Env, Exec, Time.Wait]> Command Error! {
     // Planning the final spec probes the backend and checks every grant and
     // remap. No separate availability decision can authorize it.
     program: foundation_sandbox_executable(executable) !! return Err(err)
@@ -129,8 +144,8 @@ foundation_native_sandbox_command: fn(executable: String, args: [String], source
         .None -> {}
     }
     checked_mounts: foundation_validate_read_only_mounts(mounts)!
-    projection: foundation_sandbox_projection(source, output, share_network, checked_mounts, program, passed)!
-    work: projection.guest_path(source) !! return Err(Error.Unsupported("invalid sandbox projection: {err:Debug}"))
+    projection: foundation_sandbox_projection(source, output, share_network, checked_mounts, program, passed, work)!
+    cwd: projection.guest_path(source) !! return Err(Error.Unsupported("invalid sandbox projection: {err:Debug}"))
     // Core checks argv[0] against Exec on the host before translating it.
     ^argv: [String]{program}
     loop arg in args { argv.push(arg.copy()) }
@@ -139,7 +154,7 @@ foundation_native_sandbox_command: fn(executable: String, args: [String], source
         guest: projection.guest_path(passed[index]) !! return Err(Error.Unsupported("invalid sandbox program projection: {err:Debug}"))
         argv[tool.at] = "{tool.flag}{guest}"
     }
-    ^spec: process.cmd(argv).env_clear().cwd(work).under(projection)
+    ^spec: process.cmd(argv).env_clear().cwd(cwd).under(projection)
     loop name in foundation_sandbox_sorted_names(env) { spec = spec.env(name, env[name]) }
     if output == .Val(path) {
         guest: projection.guest_path(path) !! return Err(Error.Unsupported("invalid sandbox output projection: {err:Debug}"))
@@ -147,6 +162,7 @@ foundation_native_sandbox_command: fn(executable: String, args: [String], source
     }
     limit: timeout.copy() ?? time.duration_ms(DEFAULT_ACTION_TIMEOUT_MS)
     spec = spec.timeout(limit).stdout(.Capture).stderr(.Capture).output_limit(MAX_OUTPUT_BYTES)
+    if memory_scope_bytes == .Val(bytes) { spec = spec.memory_scope(bytes) }
     plan: spec.plan() !! {
         failure: err
         if failure == .Unsupported(context) {
@@ -155,7 +171,7 @@ foundation_native_sandbox_command: fn(executable: String, args: [String], source
         }
         return Err(Error.Unsupported("sandbox launch refused: {failure:Debug}"))
     }
-    Ok(Command{spec: spec, timeout: limit, plan: plan, source: source, output: output, share_network: share_network})
+    Ok(Command{spec: spec, memory_scope_bytes: memory_scope_bytes.copy(), work: work.copy(), timeout: limit, plan: plan, source: source, output: output, share_network: share_network})
 }
 
 // The canonical path of an executable a sandboxed child runs.
@@ -206,15 +222,46 @@ foundation_native_sandbox_finish: fn(command: Command, receipt: ProcessReceipt) 
         if !receipt.limits.contains("bind={command.source}:/work/source") || !receipt.limits.contains("bind={path}:/work/output") || !receipt.authority.contains("FS(\"{path}\")") {
             return Err(Error.IO("sandbox receipt lacks the separate source and output projection"))
         }
-    } else if !receipt.limits.contains("bind={command.source}:/work") || !receipt.authority.contains("FS(\"{command.source}\")") {
+    } else if !receipt.limits.contains("bind={command.source}:{command.work}") || !receipt.authority.contains("FS(\"{command.source}\")") {
         return Err(Error.IO("sandbox receipt lacks the writable workspace projection"))
     }
-    Ok(Output{receipt: receipt.copy(), mechanism: receipt.backend.copy(), policy: process.ProcessSandboxStatus.linux_policy(separate, shared)})
+    Ok(Output{receipt: receipt.copy(), mechanism: receipt.backend.copy(), policy: process.ProcessSandboxStatus.linux_policy(separate, shared), peak_memory_bytes: receipt.peak_memory_bytes.copy()})
+}
+
+// How far below its limit the peak of a child killed for going over it may
+// read: the allocation the kernel refused, at most one 2 MiB huge page, is
+// not part of the peak.
+MEMORY_SCOPE_SLACK_BYTES: 2097152
+
+// The peak of a child the kernel killed for going over its memory limit; None
+// when `command` had no limit or its child ended any other way. The kernel
+// kills the whole scope with SIGKILL and the receipt names no limit, so the
+// overrun is read from the signal and a peak at the limit.
+foundation_sandbox_memory_overrun: fn(command: Command, receipt: ProcessReceipt) -> Int? {
+    limit: command.memory_scope_bytes ?? return None
+    peak: receipt.peak_memory_bytes ?? return None
+    if !foundation_sandbox_over_memory(limit, receipt.signal ?? 0, peak) { return None }
+    Val(peak)
+}
+
+priv foundation_sandbox_over_memory: fn(limit: Int, signal: Int, peak: Int) -> Bool {
+    signal == 9 && peak + MEMORY_SCOPE_SLACK_BYTES >= limit
+}
+
+#Test("a memory overrun is a SIGKILL at the limit, and no other end") {
+    limit: 1073741824
+    assert(foundation_sandbox_over_memory(limit, 9, limit))
+    assert(foundation_sandbox_over_memory(limit, 9, limit - 4096))
+    // Killed well under its limit: something else killed it.
+    assert(!foundation_sandbox_over_memory(limit, 9, limit /% 2))
+    // It reached its limit and still ended by itself, or by another signal.
+    assert(!foundation_sandbox_over_memory(limit, 0, limit))
+    assert(!foundation_sandbox_over_memory(limit, 11, limit))
 }
 
 // The only access modes are in the grants. In particular passing a tool as
 // an argument doesn't grant access to its containing host directory.
-priv foundation_sandbox_projection: fn(source: String, output: String?, share_network: Bool, mounts: [Mount], program: String, programs: [String]) -> process.ProcessSandbox Error! {
+priv foundation_sandbox_projection: fn(source: String, output: String?, share_network: Bool, mounts: [Mount], program: String, programs: [String], work: String) -> process.ProcessSandbox Error! {
     ^rights: [String]{"Exec(\"{program}\")"}
     if share_network { rights.push("Net") }
     if output == .Val(path) {
@@ -229,7 +276,7 @@ priv foundation_sandbox_projection: fn(source: String, output: String?, share_ne
         }
     }
     ^projection: process.sandbox(Authority.from_rights(rights))
-    projection = projection.remap(source, as: if output == None { "/work" } else { "/work/source" })
+    projection = projection.remap(source, as: if output == None { work } else { "/work/source" })
     if output == .Val(path) { projection = projection.remap(path, as: "/work/output") }
     loop mount in mounts { projection = projection.remap(mount.source, as: mount.destination) }
     Ok(projection)

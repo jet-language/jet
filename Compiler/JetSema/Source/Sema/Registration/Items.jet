@@ -1329,7 +1329,7 @@ registration_trait_method_signature: fn(type_table: foundation.Interner, type_de
     metadata: Val(foundation.FunctionCallMetadata{names: names, defaults: defaults, variadic: variadic, conventions: conventions})
     params_id: [loop each_type in params { foundation.types_intern_syntax(type_table, ^type_delta, foundation.types_syntax(type_table, type_delta, each_type)) }]
     ret_raw_id: if method.return_type == .Val(each_type) { foundation.types_intern_syntax(type_table, ^type_delta, each_type) } else { foundation.type_none() }
-    ret_prov: shared3.signature_view_provenance(type_table, type_delta, method.return_view_provenance, method.declared_return_view_provenance, ret_raw_id)
+    ret_prov: shared3.signature_view_provenance(type_table, type_delta, method.return_view_provenance, method.declared_return_view_provenance, ret_raw_id, false)
     foundation.types_make(type_table, ^type_delta, foundation.TypeView.Fn{params: params_id, ret: return_type, effect_bound: effect_bound, param_contract: param_contract, call_metadata: metadata, return_view_provenance: ret_prov})
 }
 
@@ -3330,12 +3330,15 @@ registration_settle_modules: fn(graph: ^shared3.RegistrationGraph) {
 // read from it (a nominal's Close impl, its copy facts) stay known. A role
 // case no Core function fills (E1015, sema_core_roles_check_filled) is
 // reported after every declaration registered and drops none, so it settles
-// as well. A reserved type (E0106) is removed before capability expansion,
+// as well. So does an invalid Output or Output selection (E1321,
+// sema_output_resolve): it is reported once every declaration registered,
+// names no source file, and only withholds the Output fact itself. A
+// reserved type (E0106) is removed before capability expansion,
 // so it contributes neither a nominal nor impls. The marker/trait collision
 // check for the same code only reports. Neither invalidates the accepted
 // declarations that package-wide Close and reflection queries depend on.
 registration_rejection_settles: fn(diagnostic: foundation.Diagnostic) -> Bool {
-    diagnostic.code == "E0106" || diagnostic.code == "E2405" || diagnostic.code == "E2406" || diagnostic.code == "E2418" || diagnostic.code == "E2419" || diagnostic.code == "E1015"
+    diagnostic.code == "E0106" || diagnostic.code == "E2405" || diagnostic.code == "E2406" || diagnostic.code == "E2418" || diagnostic.code == "E2419" || diagnostic.code == "E1015" || diagnostic.code == "E1321"
 }
 
 // The graph's lookup counts so far (SemaLookupCounters), and its modules'
@@ -4810,10 +4813,18 @@ registration_prepare_graph_with_hooks: fn(inputs: ^^[shared3.RegistrationModuleI
     // image (`CoreRegImage.jet`) before per-module pre-AST work: hits keep their
     // parsed inputs readable for cross-module user lookups during `pre_ast`,
     // then skip `prepare_rows` and mount directly from `.rodata`. None mounts
-    // without `core_image`: the compile checks every Core body, so each module
-    // registers as the load stripped it.
+    // without `core_image`, or once a module opts in to the web partition's
+    // checks: the compile checks every Core body, so each module registers as
+    // the load stripped it.
     jci_context: shared3.core_jci_context(target_machine, build_facts)
-    jci_enabled: if core_image && !capture_derives && !core_marker_laws && derive_hooks.core_jci == .Val(jci_head_file) {
+    ^web_checks: false
+    loop input in prepared_inputs {
+        if shared3.web_program_marked(input.program) {
+            web_checks = true
+            break
+        }
+    }
+    jci_enabled: if core_image && !web_checks && !capture_derives && !core_marker_laws && derive_hooks.core_jci == .Val(jci_head_file) {
         jci_head_file.head.context == jci_context
     } else {
         false
@@ -8831,7 +8842,9 @@ registration_lookup_qualified: fn(type_delta: ^[foundation.InternerDelta], graph
 
 registration_lookup_qualified_at: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, module_index_value: Int, alias: String, name: String) -> RegistrationResolvedSymbol? {
     module_identity: graph.modules[module_index_value].module_identity
-    alias_id: names_mod.name_find(graph.interner.names, alias)
+    // An alias no file spells names no import. Comparing ids, not options,
+    // builds nothing per import.
+    alias_id: names_mod.name_find(graph.interner.names, alias) ?? names_mod.name_empty()
     loop import in graph.modules[module_index_value].imports {
         // `use core.mem` selects the Core submodule `mem` from `core`: the
         // alias names the loaded unit its binding holds, not the import's
@@ -8844,7 +8857,7 @@ registration_lookup_qualified_at: fn(type_delta: ^[foundation.InternerDelta], gr
                 return Val(RegistrationResolvedSymbol{place: RegistrationSymbolPlace.Detached{symbol: registration_export_symbol(graph, resolved)}, source_module_identity: resolved.source_module_identity.copy(), target_module_identity: graph.modules[core_index].module_identity, visibility: resolved.visibility})
             }
         }
-        if alias_id != Val(import.declaration.alias) || registration_file_import_taken_over(graph.interner.names, graph.modules[module_index_value], import) {
+        if alias_id == names_mod.name_empty() || import.declaration.alias != alias_id || registration_file_import_taken_over(graph.interner.names, graph.modules[module_index_value], import) {
             skip
         }
         target_index: registration_module_index2(graph, import.target_module_identity) ?? return None

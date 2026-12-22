@@ -1145,7 +1145,9 @@ stmt_check_module_storage_assignment: fn(type_delta: ^[foundation.InternerDelta]
     if op == None && !shared3.copy_site_refuse_borrowed_copy(^type_delta, tables, expr, "the assignment to `{name}`", program, environment, ^check) {
         return None
     }
+    moved_before: check.state.moved.len()
     if !shared3.stmt_move_direct(^type_delta, tables, expr, program, environment, ^check, "the assignment to `{name}`") { return None }
+    moves_value: op == None && check.state.moved.len() > moved_before
     line: shared3.shared_source_line_at(environment.source_segments, name_span) ?? return None
     ^storage: checked_mod.persistent_local(name, shared3.scope_environment_module_text(environment, program), required_id, name_span)
     storage.mutable = true
@@ -1156,7 +1158,8 @@ stmt_check_module_storage_assignment: fn(type_delta: ^[foundation.InternerDelta]
         read: shared3.node2(program.registration_graph.interner, ^check.context, required_id, foundation.NodeKind.ConstRef{symbol: symbol.id}, name_span)
         checked = shared3.stmt_precise_compound(type_delta, program.registration_graph.interner, op, required_id, read, ^^checked, span, ^check.context, ^tree_op)
     }
-    Val(shared3.TStmt.Assign{place: shared3.TPlace.Expr{value: place}, op: tree_op, value: checked, line: line, span: span})
+    given: shared3.copy_site_hand_over(type_delta, tables, expr, ^^checked, moves_value, program, check)
+    Val(shared3.TStmt.Assign{place: shared3.TPlace.Expr{value: place}, op: tree_op, value: given, line: line, span: span})
 }
 
 shared3: module {
@@ -1365,10 +1368,14 @@ stmt_check_binding: fn(type_delta: ^[foundation.InternerDelta], tables: foundati
     view_sources: if binding.mutable || string_view_is_slice_call(program.registration_graph.interner.names, tables, check.tables_own, binding.init) { [OwnershipPlace]{} } else { string_view_call_sources(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, check.tables_own, binding.init, check.scopes, check.state) }
     ^view_init: if view_sources.len() > 0 { string_view_lower_init(program.registration_graph.interner, ^type_delta, init) } else { None }
     string_view: view_init != None
+    moved_before: check.state.moved.len()
     if !is_discard && !string_view && !stmt_move_direct(^type_delta, tables, binding_expr, program, environment, ^check, "the binding `{binding_name}`") {
         stmt_declare_unchecked_binding(^type_delta, binding, program, environment, ^check)
         return None
     }
+    // `y: x` keeps its read, which lowering still copies. Asked before `y`
+    // is declared, since `^x: x` names two bindings.
+    moves_init: check.state.moved.len() > moved_before && (binding.mutable || !(init.kind == .Local(_))) && copy_site_gives(tables, binding.init, program, check)
     kind: types.SymbolKind.Local
     owner: scope_local_owner_key(check.scopes)
     local_module: scope_environment_module_text(environment, program)
@@ -1511,7 +1518,8 @@ stmt_check_binding: fn(type_delta: ^[foundation.InternerDelta], tables: foundati
         }
         local.run_time_reason = replace(^computed.reason, None)
     }
-    Val(TStmt.Let{local: local.move(), let_ty: let_ty, init: init.move(), span: span})
+    given: if moves_init { copy_site_move_read(program.registration_graph.interner, type_delta, ^^init) } else { init.move() }
+    Val(TStmt.Let{local: local.move(), let_ty: let_ty, init: given, span: span})
 }
 
 stmt_module_uses_core_mem: fn(program: ProgramTables, environment: ScopeEnvironment, check: BodyCheck) -> Bool {
@@ -1822,7 +1830,10 @@ stmt_check_local_assignment: fn(type_delta: ^[foundation.InternerDelta], tables:
     if !ownership_check_lvalue_write(^type_delta, tables, ^check.tables_own, program, environment, ^check.state, foundation.LValue.Local{name: interned_name_1603_0, name_span: name_span}, check.scopes, ^check.diagnostics) {
         return None
     }
+    moved_before: check.state.moved.len()
     if !stmt_move_direct(^type_delta, tables, expr, program, environment, ^check, "the assignment to `{name}`") { return None }
+    // `name = name` would move the value into the place it leaves.
+    moves_value: op == None && check.state.moved.len() > moved_before && check.state.moved[moved_before].place.root_id != binding.symbol.id
     if op == None {
         if binding.symbol.kind == types.SymbolKind.Local {
             if ownership_detach_gap_holder(^check.state, binding.symbol.id, name_span) {
@@ -1851,6 +1862,7 @@ stmt_check_local_assignment: fn(type_delta: ^[foundation.InternerDelta], tables:
         binding_set_integer_bounds(^check.scopes.bindings[index], None)
         binding_set_origin(^check.scopes.bindings[index], None)
     }
-    Val(TStmt.Assign{place: TPlace.Local{local: local}, op: tree_op, value: checked, line: line, span: span})
+    given: copy_site_hand_over(type_delta, tables, expr, ^^checked, moves_value, program, check)
+    Val(TStmt.Assign{place: TPlace.Local{local: local}, op: tree_op, value: given, line: line, span: span})
 }
 }

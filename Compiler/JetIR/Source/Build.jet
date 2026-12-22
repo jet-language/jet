@@ -250,7 +250,9 @@ priv ir_program_tables: fn(functions: ^^[foundation.FnBody], decls: types_mod.De
     ir_declared_owners_program(^p, ^owned)
     tables: ir_collect_bind_tables(p, owned, workers, threads)
     scanned: ir_apply_bind_tables(^p, owned, decls, threads_mod.compiler_threads_taken(^indexes), ^^tables)
+    program_take_templates(^p, owned)
     p.functions = owned.move()
+    p.quiet_points = shared3.find_quiet_points(p)
     program_scan_bodies_apply(^p, ^^scanned)
     p
 }
@@ -276,6 +278,22 @@ program_take_sources: fn(p: ^shared3.Program, index: ^^SourceIndex) {
     p.source_ranks = foundation.compiler_take_rows<SourceRank>(^owned.ranks)
     p.source_rows_keys = replace(^owned.keys, names_mod.name_column_table())
     p.source_rows = foundation.compiler_take_rows<Int>(^owned.rows)
+}
+
+// The templates that replaced calls of `functions`, by the file of the call: a
+// line or column asked for at a template's position is the call's.
+priv program_take_templates: fn(p: ^shared3.Program, functions: [foundation.FnBody]) {
+    ^keys: names_mod.name_column_table()
+    ^files: [[foundation.TemplateSpan]]{[foundation.TemplateSpan]{}}
+    loop function in functions {
+        if function.tree.templates.len() == 0 { skip }
+        id: names_mod.name_index(names_mod.name_intern(^keys, function.source_file))
+        loop files.len() <= id { files.push([foundation.TemplateSpan]{}) }
+        loop template in function.tree.templates { files[id].push(template) }
+    }
+    loop id in 0..<files.len() { files[id] = foundation.template_table(replace(^files[id], [foundation.TemplateSpan]{})) }
+    p.source_templates_keys = keys
+    p.source_templates = files
 }
 
 // Appends any files from `index` that `p` does not already hold so repeated
@@ -772,6 +790,7 @@ priv ir_bind_operators: fn(p: shared3.Program, owned: [foundation.FnBody], rende
 
 program_bind: fn(p: ^shared3.Program, functions: ^^[foundation.FnBody], decls: types_mod.DeclTable, threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}, skip_signature_unions: Bool{false}) {
     ^owned: functions.move()
+    program_take_templates(^p, owned)
     ir_declared_owners_program(^p, ^owned)
     if !skip_signature_unions {
         shared3.add_signature_union_types(^p.types, ^p.type_rows_keys, ^p.type_rows, owned, p.interner, threads)
@@ -780,6 +799,7 @@ program_bind: fn(p: ^shared3.Program, functions: ^^[foundation.FnBody], decls: t
     if workers > 1 {
         scanned: program_bind_parallel(^p, owned, decls, workers, threads)
         p.functions = owned.move()
+        p.quiet_points = shared3.find_quiet_points(p)
         program_scan_bodies_apply(^p, ^^scanned)
         return
     }
@@ -794,6 +814,7 @@ program_bind: fn(p: ^shared3.Program, functions: ^^[foundation.FnBody], decls: t
     p.trait_methods = ir_bind_owners(p, owned, 1, ^render_impls, ^close_methods_keys, ^close_methods, ^core_roles)
     ir_bind_operators(p, owned, ^render_impls)
     p.functions = owned.move()
+    p.quiet_points = shared3.find_quiet_points(p)
     p.rows = rows
     program_scan_bodies(^p, threads)
     program_bind_decls(^p, decls)
@@ -1800,6 +1821,7 @@ package_unit: fn(program: ^^shared3.Program, package_modules: [U32:Bool], owned_
     ^p: program.move()
     start_marks: foundation.interner_marks(p.interner)
     p.checks = checks.move()
+    p.quiet_core_only = true
     p.zone_table = true
     p.sentries = shared3.checks_sentries(p.checks)
     p.user_values = true
@@ -1811,6 +1833,7 @@ package_unit: fn(program: ^^shared3.Program, package_modules: [U32:Bool], owned_
         p.pools = shared3.lineage_facts(p, [shared3.PoolMark]{}, scan, scan.parts.len())
     }
     if p.pools.facts.len() > 0 || p.pools.has_reactive {
+        p.quiet_core_only = false
         return PackageUnitResult{ok: false, program: p.move(), module: shared3.module_new(), exports: [shared3.LibraryExport]{}, data: [runtime_object.X64DataExport]{}, rows: [shared3.CoreExport]{}, interner_start: start_marks}
     }
     ^roots: [shared3.WaveJob]{}
@@ -1829,9 +1852,11 @@ package_unit: fn(program: ^^shared3.Program, package_modules: [U32:Bool], owned_
         keys.push("{function.key}")
     }
     if roots.len() == 0 {
+        p.quiet_core_only = false
         return PackageUnitResult{ok: false, program: p.move(), module: shared3.module_new(), exports: [shared3.LibraryExport]{}, data: [runtime_object.X64DataExport]{}, rows: [shared3.CoreExport]{}, interner_start: start_marks}
     }
     ^kept: shared3.kept2(p, roots, false, threads, trace_sink, release_program: false)
+    kept.program.quiet_core_only = false
     ^built: kept.result.move()
     if built.failures.len() > 0 || built.program.type_tokens.len() > 0 {
         program_reclaim_interner(^kept.program, ^built.program, start_marks)
@@ -1964,6 +1989,7 @@ package_batch_prepare: fn(
 ) -> PackageBatch {
     ^p: program.move()
     p.checks = checks.copy()
+    p.quiet_core_only = true
     p.zone_table = true
     p.sentries = shared3.checks_sentries(p.checks)
     p.user_values = true
@@ -1974,6 +2000,7 @@ package_batch_prepare: fn(
         p.pools = shared3.lineage_facts(p, [shared3.PoolMark]{}, scan)
     }
     if p.pools.facts.len() > 0 || p.pools.has_reactive {
+        p.quiet_core_only = false
         return PackageBatch{
             ok: false,
             program: p.move(),
@@ -2299,11 +2326,13 @@ package_batch_build_unit: fn(
     }
 }
 
-// Restores base `checks.core` on `batch.program` and hands
-// the shared `IRProgram` back for the final entry/residual `ir_build_program_from`.
+// Restores the program's own quiet points and base `checks.core` on
+// `batch.program` and hands the shared `IRProgram` back for the final
+// entry/residual `ir_build_program_from`.
 package_batch_finish: fn(batch_in: ^^PackageBatch) -> shared3.Program {
     b: batch_in.move()
     ^p: b.program.move()
+    p.quiet_core_only = false
     p.checks.core = if b.base_core_exports.len() > 0 { Val(shared3.CoreImage{exports: b.base_core_exports.move()}) } else { None }
     p
 }
@@ -2587,7 +2616,7 @@ log_configure: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder) {
     flag_args: shared3.static_text(p, ^m, ^b, p.checks.log_flag)
     flag: shared3.runtime3(^m, ^b, "jet_rt_string_from_static_into", flag_args, string_row)
     _: b.statement_guards.pop()
-    shared3.ir_runtime_take_first(^m, ^b, "jet_rt_log_configure", [Int]{package, flag}, 2)
+    _: shared3.runtime3(^m, ^b, "jet_rt_log_configure", [Int]{package, flag}, -1)
 }
 
 // A program that links the device store passes its entry package's name to
@@ -2600,7 +2629,7 @@ device_package: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder) 
     string_row: shared3.string_row2(^m)
     args: shared3.static_text(p, ^m, ^b, p.checks.entry_package)
     package: shared3.runtime3(^m, ^b, "jet_rt_string_from_static_into", args, string_row)
-    shared3.ir_runtime_take_first(^m, ^b, "jet_rt_entry_package_set", [Int]{package})
+    _: shared3.runtime3(^m, ^b, "jet_rt_entry_package_set", [Int]{package}, -1)
 }
 
 // The branch of the entry function that runs `job` when the program's first
@@ -2693,7 +2722,7 @@ entry_call: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, call
                     // Hand off only the payload. The runtime drops it before
                     // publishing the exit; no intact Result remains to drop.
                     error: shared3.box_take(^m, p, ^b, result, 8, err_row)
-                    shared3.ir_runtime_take_first(^m, ^b, "jet_rt_entry_error_exit_err", [Int]{error})
+                    _: shared3.runtime3(^m, ^b, "jet_rt_entry_error_exit_err", [Int]{error}, -1)
                 } else {
                     guard: shared3.guard_operand(^m, p, ^b, result, span)
                     error: shared3.load_at2(m, ^b, result, 8, err_row)
@@ -2771,6 +2800,8 @@ priv ir_builder_exchange: fn(b: ^shared3.Builder, scratch: ^shared3.Scratch) {
     ir_builder_buffer<shared3.Pending>(^b.pending, ^scratch.pending)
     ir_builder_buffer<shared3.DeferredCall>(^b.deferred, ^scratch.deferred)
     ir_builder_buffer<shared3.StatementGuard>(^b.statement_guards, ^scratch.statement_guards)
+    ir_builder_buffer<shared3.LedgerRow>(^b.ledger, ^scratch.ledger)
+    ir_builder_buffer<shared3.LedgerPart>(^b.ledger_parts, ^scratch.ledger_parts)
     ir_builder_buffer<shared3.LoopEdge>(^b.loop_edges, ^scratch.loop_edges)
     ir_builder_buffer<Int>(^b.origins, ^scratch.origins)
     ir_builder_buffer<Int>(^b.groups, ^scratch.groups)
@@ -3331,12 +3362,13 @@ aggregate_take: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, 
     if b.fresh[value] || shared3.movable_binding(b, value) || (shared3.owned_binding(b, value) && shared3.row_lacks_clone(^m, p, row)) {
         shared3.copy_bytes_ownership(^b.f, copied, shared3.CopyOwnership.Transfer)
         if b.fresh[value] { b.fresh[value] = false } else { shared3.disown(^b, value) }
+        shared3.close_disarm(^b, value)
     } else {
         // Only the clone path is a speculative prefill. Until its last
         // fixup succeeds the source still has its Close duty on a stop.
         shared3.copy_fixup(^m, p, ^b, row, address, copied)
+        shared3.close_handed(^m, p, ^b, value, address)
     }
-    shared3.close_disarm(^b, value)
 }
 
 // The most instructions one function's build may emit. A build that passes
@@ -3906,6 +3938,7 @@ priv ir_stop_unwind: fn(m: ^shared3.Module, b: ^shared3.Builder, catch_index: In
     depth: catch_index + 1
     exit: if catch_index >= 0 { b.catches[catch_index].exit } else { -1 }
     restored: shared3.restore_gaps_from(^m, ^b, depth, 0)
+    shared3.ledger_end(^m, ^b, exit, restored)
     shared3.exit_statement_guards(^b, 0, exit, -1, restored)
     b.ended_guards = b.statement_guards.len()
     if catch_index >= 0 {
@@ -3921,7 +3954,7 @@ priv ir_stop_unwind: fn(m: ^shared3.Module, b: ^shared3.Builder, catch_index: In
 
 // Whether a stop edge needs a scope unwind, guards or binding drops.
 stop_cleans: fn(m: shared3.Module, b: shared3.Builder, unwind: Bool) -> Bool {
-    if unwind || b.handovers.len() > 0 || b.memo != None { return true }
+    if unwind || b.handovers.len() > 0 || b.memo != None || shared3.ledger_owed(m, b, -1, [Int]{}).len() > 0 { return true }
     loop index in b.ended_guards..<b.statement_guards.len() {
         guard: b.statement_guards[index]
         if (guard.glue >= 0 || guard.drops) && shared3.statement_guard_held(b, guard) { return true }
@@ -4235,7 +4268,8 @@ Binding: struct {
 // `slot` reads its value back from `cell`. A temporary given the cell as its
 // place (`ends`) ends once read back (ir_write_backs). A bridge whose `held`
 // is a function row (ir_fn_bridge) lent the cell a function value converted
-// to the parameter's row `lent`; `slot` is the address it goes back to. A
+// to the parameter's row `lent`; `slot` is the address it goes back to, and
+// `key` the slot a stopped call reads the cell into to end that function. A
 // map entry place (`map` the map's address, `key` its key; BuildMapForms.jet
 // ir_map_place_address) moves the cell's value back into the map.
 WriteBack: struct {
@@ -4264,7 +4298,14 @@ LoopFrame: struct {
     guards: Int,
     value: Int{-1},
     edge: Int{-1},
+    lives: [Int]{[Int]{}},
+    before: [OwnState]{[OwnState]{}},
     scope_stop: Int{0},
+}
+
+LoopLives: struct {
+    lives: [Int],
+    before: [OwnState],
 }
 
 // A `break` out of the loop whose edge word is `edge`: the id it set that
@@ -4377,6 +4418,8 @@ Builder: struct {
     part_closes: [PartClose],
     // The open `#Transact` blocks (innermost last) an early exit unwinds.
     transactions: [TxFrame],
+    // The frames opened so far: the last one's id (BuildScopes.jet tx_open).
+    tx_opened: Int{0},
     // Unified `#Defer(when:, scope:)` metadata parallel to `scopes` (BuildDefer.jet).
     scope_meta: [ScopeMeta]{[ScopeMeta]{}},
     defer_entries: [DeferEntry]{[DeferEntry]{}},
@@ -4487,6 +4530,21 @@ Builder: struct {
     statement_guards: [StatementGuard]{[StatementGuard]{}},
     // Guards already ended on the return path whose cleanup is being built.
     ended_guards: Int{0},
+    // The owned temporaries no holder has taken yet and the slots read out of
+    // them (Ledger.jet), the next instruction the ledger reads, whether the
+    // stop edge being built follows such a read, and the Close glue of each
+    // type row the ledger has met.
+    ledger: [LedgerRow]{[LedgerRow]{}},
+    ledger_parts: [LedgerPart]{[LedgerPart]{}},
+    ledger_at: Int{0},
+    ledger_edge: Bool{false},
+    // The constructs the ledger's reading is inside, and whether the path it
+    // reads has left them (Ledger.jet LedgerFork).
+    ledger_forks: [LedgerFork]{[LedgerFork]{}},
+    ledger_left: Bool{false},
+    // What the closure call being built takes (-1: it may take anything).
+    ledger_closure_takes: Int{-1},
+    ledger_glue: [Int:Int]{[Int:Int]{}},
     // How many constructs were open when the statement being built began
     // (-1: none is being built). A temporary made deeper, in a branch or a
     // loop condition of the statement, ends where it is made instead
@@ -4796,6 +4854,8 @@ Program: struct {
     source_ranks: [SourceRank]{[SourceRank]{}},
     source_rows_keys: names_mod.NameTable{names_mod.name_column_table()},
     source_rows: [Int]{names_mod.name_column()},
+    source_templates_keys: names_mod.NameTable{names_mod.name_column_table()},
+    source_templates: [[foundation.TemplateSpan]]{[[foundation.TemplateSpan]]{}},
     // The checked foreign functions a call may name: each function key's
     // row in `foreign_rows`, at the key's id in `foreign_keys`.
     foreign_keys: names_mod.NameTable{names_mod.name_column_table()},
@@ -4894,6 +4954,14 @@ Program: struct {
     // By function row, whether its Lineage sites count at each of its calls
     // (BuildLineage.jet ir_lineage_transparent, read by ir_lineage_marked).
     lineage_transparent: [Bool]{[Bool]{}},
+    // The declared hook and decision points no handler can reach, by
+    // constant row (find_quiet_points): every read of one is the receiver of
+    // a `run`, so each run is its fallback or its own payload, continued
+    // (quiet_point_run). While `quiet_core_only`, a Core library or package
+    // build folds only the points no program can name: a program may attach
+    // a handler to a public Core point the library never sees.
+    quiet_points: [Int:Bool]{[Int:Bool]{}},
+    quiet_core_only: Bool{false},
     // The runtime checks the built functions keep (IRChecks).
     checks: Checks{Checks{modules: [U32:Bool]{}, backtrace: Backtrace.Full, keep: false}},
 }
@@ -4919,10 +4987,19 @@ source_row2: fn(p: Program, path: String) -> Int? {
     names_mod.name_column_get(p.source_rows_keys, p.source_rows, path)
 }
 
+// The byte of `path` a position names: a template's code is at the call it
+// replaced.
+source_offset_of: fn(p: Program, path: String, position: Int) -> Int {
+    if position < foundation.TEMPLATE_SPAN_BASE { return position }
+    file: names_mod.name_find(p.source_templates_keys, path) ?? return position
+    foundation.template_origin(p.source_templates[names_mod.name_index(file)], foundation.Span{start: position, end: position}).start
+}
+
 // The 1-based line holding byte `offset` of `path`; None when the file is not
 // a checked source.
-source_line_of: fn(p: Program, path: String, offset: Int) -> Int? {
+source_line_of: fn(p: Program, path: String, position: Int) -> Int? {
     row: source_row2(p, path) ?? return None
+    offset: source_offset_of(p, path, position)
     if offset < 0 { return Val(0) }
     if offset >= p.source_bytes[row].len() { return Val(p.source_lines[row].len()) }
     Val(ir_source_line_index(p.source_ranks[row], offset) + 1)
@@ -4930,8 +5007,9 @@ source_line_of: fn(p: Program, path: String, offset: Int) -> Int? {
 
 // The 1-based character column of byte `offset` of `path`: 1 when the file is
 // not a checked source, None when the offset falls outside it.
-source_column: fn(p: Program, path: String, offset: Int) -> Int? {
+source_column: fn(p: Program, path: String, position: Int) -> Int? {
     row: source_row2(p, path) ?? return Val(1)
+    offset: source_offset_of(p, path, position)
     if offset < 0 || offset > p.source_bytes[row].len() { return None }
     line: ir_source_line_index(p.source_ranks[row], offset)
     start: p.source_lines[row][line]
@@ -5759,6 +5837,8 @@ Scratch: struct {
     pending: [Pending]{[Pending]{}},
     deferred: [DeferredCall]{[DeferredCall]{}},
     statement_guards: [StatementGuard]{[StatementGuard]{}},
+    ledger: [LedgerRow]{[LedgerRow]{}},
+    ledger_parts: [LedgerPart]{[LedgerPart]{}},
     loop_edges: [LoopEdge]{[LoopEdge]{}},
     origins: [Int]{[Int]{}},
     groups: [Int]{[Int]{}},
@@ -6238,6 +6318,7 @@ emit_return: fn(p: Program, m: ^Module, b: ^Builder, slot: Int, span: foundation
         disown(^b, slot)
     }
     close_disarm(^b, slot)
+    ledger_exit(^m, ^b, -1, slot)
     exit_statement_guards(^b, 0, -1, slot)
     // Entry notification, normal-exit defers and runtime frame leaves
     // can themselves stop. Don't end the statement twice; guard only the
@@ -6327,7 +6408,7 @@ priv(package) ir_guard_pending: fn(m: ^Module, p: Program, b: ^Builder, slot: In
 // Disarming only at the eventual store is too late if allocation stops.
 priv(package) ir_own_pending: fn(m: ^Module, p: Program, b: ^Builder, slot: Int) -> Int {
     owned: own3(^m, p, ^b, slot)
-    if owned >= 0 && b.fresh[owned] { close_disarm(^b, slot) }
+    if owned >= 0 && b.fresh[owned] { close_handed(^m, p, ^b, slot, owned) }
     owned
 }
 
@@ -6917,10 +6998,9 @@ live_flag: fn(b: Builder, slot: Int) -> Int {
 }
 
 // Whether a read of the variable owning `slot` may move its value to a new
-// holder: only an explicit `x.move()` does. Sema does not mark a plain read as a
-// last use (`sym(Item.F{value: f})` followed by a read of `f` is a plain
-// read too), so a plain read shares: a byte copy whose buffers and boxes
-// gain an owner, which the variable's own scope-end drop gives back.
+// holder: only a move does, an `x.move()` or the unmarked one sema writes
+// where an owning position takes `x` (sema_copy_site_hand_over). A plain read
+// keeps the variable's value, so a new holder takes a copy of it.
 movable_binding: fn(b: Builder, slot: Int) -> Bool {
     if owned_binding_index(b, slot) < 0 { return false }
     b.moving == slot
@@ -7105,6 +7185,49 @@ exit_lives_set: fn(b: ^Builder, lives: [Int], before: [OwnState]) {
     }
 }
 
+// Sets every active flag in `lives` unconditionally to its binding's current
+// ownership, so a loop exit or backedge never leaves a flag stale after an
+// earlier move in the same iteration.
+live_set_all: fn(b: ^Builder, lives: [Int]) {
+    loop (index, live) in lives {
+        if live < 0 || index >= b.bindings.len() { skip }
+        live_set(^b, live, OwnState{owned: b.bindings[index].owned, live: b.bindings[index].live})
+    }
+}
+
+// Whether `tree` contains any `break` statement or `?? break` fallback.
+priv ir_tree_has_break: fn(tree: foundation.Tree) -> Bool {
+    loop stmt in tree.stmts {
+        if stmt == .Break(_, _) || stmt == .BreakValue(_, _, _) { return true }
+    }
+    loop node in tree.wide_nodes {
+        if node == .OrFallback(_, fallback, _) {
+            if fallback == .Break || fallback == .BreakLabel(_) { return true }
+        }
+    }
+    false
+}
+
+// Before a loop's exit Block opens: pre-loop live flags for outer bindings
+// whenever this function can `break`, so a `break` whose ownership depends on
+// an inner conditional move sets its flag on its own path before leaving
+// (`exit_lives_set`), just as `#Defer` bodies do.
+loop_exit_lives: fn(p: Program, m: ^Module, b: ^Builder, edge: Int) -> LoopLives {
+    if edge < 0 || (!ir_tree_has_break(b.made) && !ir_tree_has_break(builder_body(p, b.row)[0].tree)) {
+        return LoopLives{lives: [Int]{}, before: [OwnState]{}}
+    }
+    before: own_states(b, b.bindings.len()).bindings
+    lives: exit_lives(^m, ^b)
+    LoopLives{lives: lives, before: before}
+}
+
+// Pops the innermost loop frame and returns its pre-loop exit live flags and
+// pre-loop ownership snapshot.
+loop_pop_frame: fn(b: ^Builder) -> LoopLives {
+    frame: b.loops.pop() ?? return LoopLives{lives: [Int]{}, before: [OwnState]{}}
+    LoopLives{lives: frame.lives.move(), before: frame.before.move()}
+}
+
 // Before an exit branches to the end of the Block with edge word `edge`: sets
 // the word to the exit's own id and records the ownership it leaves with of
 // the bindings below `mark` (LoopEdge), for `loop_join`.
@@ -7125,7 +7248,7 @@ loop_leave: fn(b: ^Builder, edge: Int, mark: Int) {
 // variable the exits disagree on still owns its value through a live flag
 // each exit's edge word selects, as ir_join_owned does for an If's two; one
 // with a flag in `lives` through that flag, which each exit set (exit_lives).
-loop_join: fn(p: Program, m: ^Module, b: ^Builder, edge: Int, tested: Bool, lives: [Int]{[Int]{}}) {
+loop_join: fn(p: Program, m: ^Module, b: ^Builder, edge: Int, tested: Bool, lives: [Int]{[Int]{}}, before: [OwnState]{[OwnState]{}}) {
     if edge < 0 {
         return
     }
@@ -7158,12 +7281,18 @@ loop_join: fn(p: Program, m: ^Module, b: ^Builder, edge: Int, tested: Bool, live
         base: OwnState{owned: b.bindings[index].owned, live: b.bindings[index].live}
         ^differs: false
         ^held: base.owned
+        if tested && index < before.len() {
+            prev: before[index]
+            if prev.owned != base.owned || prev.live != base.live { differs = true }
+            if prev.owned { held = true }
+        }
         loop at in first..<rows.len() {
             state: b.loop_edges[rows[at]].states.bindings[index]
             if state.owned != base.owned || state.live != base.live { differs = true }
             if state.owned { held = true }
         }
-        if !differs { skip }
+        inner_live: base.owned && base.live >= 0 && index < lives.len() && lives[index] >= 0 && (index >= before.len() || base.live != before[index].live)
+        if !differs && !inner_live { skip }
         if !held {
             set_own_state(^b, index, OwnState{owned: false})
             skip
@@ -7369,7 +7498,7 @@ store2: fn(m: ^Module, p: Program, b: ^Builder, slot: Int, value: Int) {
         return
     }
     owned: own3(^m, p, ^b, value)
-    close_disarm(^b, value)
+    close_handed(^m, p, ^b, value, owned)
     op: if has_drop2(m, b, owned) || kind_of(m, b, owned) == .Aggregate { Op2.Move } else { Op2.Copy }
     emit2(^b.f, op, slot, owned, -1, -1, b.line)
     b.fresh[owned] = false
@@ -7406,25 +7535,23 @@ runtime3: fn(m: ^Module, b: ^Builder, symbol: String, args: [Int], ty: Int) -> I
 // A non-text route with its destination chosen before the stop edge is
 // built, so an installer can register its undo using that slot.
 priv(package) ir_runtime_call: fn(m: ^Module, b: ^Builder, symbol: String, args: [Int], dst: Int) {
-    start: args2(^b.f, args)
-    emit2(^b.f, Op2.CallRuntime, dst, intern_name(^m, symbol), start, args.len(), b.line)
+    ir_runtime_emit(^m, ^b, symbol, args, dst, runtime_takes(symbol))
     if route_can_stop(m, symbol) { stop_check(^m, ^b) }
 }
 
-// A non-text runtime call taking ownership of `count` arguments from index
-// `first` (its leading ones by default) before its poll. Record the
-// transfers on the call, as for bound move arguments.
-priv(package) ir_runtime_take_result: fn(m: ^Module, b: ^Builder, symbol: String, args: [Int], ty: Int, count: Int{1}, first: Int{0}) -> Int {
-    dst: if ty >= 0 { fresh_temp(m, ^b, ty) } else { -1 }
-    loop index in first..<first + count { b.fresh[args[index]] = false }
-    b.f.call_move_masks.push(b.f.op.len())
-    b.f.call_move_masks.push(((1 << count) - 1) << first)
-    ir_runtime_call(^m, ^b, symbol, args, dst)
-    dst
-}
-
-priv(package) ir_runtime_take_first: fn(m: ^Module, b: ^Builder, symbol: String, args: [Int], count: Int{1}) {
-    _: ir_runtime_take_result(^m, ^b, symbol, args, -1, count)
+// Emits a runtime call that takes the arguments `takes` names, one bit each
+// (Ledger.jet RUNTIME_TAKES). They are the runtime's before the call's poll,
+// so its stop edge never ends them, and the call records the transfer.
+priv(package) ir_runtime_emit: fn(m: ^Module, b: ^Builder, symbol: String, args: [Int], dst: Int, takes: Int) {
+    loop (index, slot) in args {
+        if slot >= 0 && takes_bit(takes, index) { b.fresh[slot] = false }
+    }
+    if takes != 0 {
+        b.f.call_move_masks.push(b.f.op.len())
+        b.f.call_move_masks.push(takes)
+    }
+    start: args2(^b.f, args)
+    _: emit2(^b.f, Op2.CallRuntime, dst, intern_name(^m, symbol), start, args.len(), b.line)
 }
 
 // A runtime call that answers a handle which its stop edge owns too. The
@@ -7435,8 +7562,7 @@ priv(package) ir_runtime_take_first: fn(m: ^Module, b: ^Builder, symbol: String,
 // before the drop (ir_task_settle_glue).
 priv(package) ir_runtime_handle: fn(m: ^Module, b: ^Builder, symbol: String, args: [Int], row: Int, settles: Bool{false}) -> Int {
     handle: fresh_temp(m, ^b, row)
-    start: args2(^b.f, args)
-    emit2(^b.f, Op2.CallRuntime, handle, intern_name(^m, symbol), start, args.len(), b.line)
+    ir_runtime_emit(^m, ^b, symbol, args, handle, runtime_takes(symbol))
     if m.stop_points && !b.stopping && route_can_stop(m, symbol) {
         hold_statement_guard(^b, handle, if settles { task_settle_glue(^m, row) } else { -1 }, true)
         stop_check(^m, ^b)
@@ -7624,6 +7750,8 @@ op_can_stop: fn(m: Module, f: Function, at: Int) -> Bool {
 // A bracketed producer must balance its host mark on the taken edge
 // before handing that edge to ordinary stop cleanup.
 stop_point_open: fn(m: ^Module, b: ^Builder, key: String) {
+    ledger_follow(m, ^b)
+    b.ledger_edge = true
     line: b.line
     bool_row: type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
     stopped: temp2(m, ^b, bool_row)
@@ -7645,6 +7773,7 @@ stop_point_end: fn(m: ^Module, b: ^Builder) {
     }
     b.line = line
     end2(^b.f, line)
+    ledger_polled(^b)
 }
 
 // In an `.expect_fail` region or a value-position `#Deadline` block, a stop
@@ -7671,6 +7800,7 @@ stop_catches: fn(m: ^Module, b: ^Builder) {
         frame: b.catches[index]
         index -= 1
         caught: runtime3(^m, ^b, if frame.deadline { "jet_ctx_deadline_owns_stop" } else { "jet_rt_test_catch_for_scope" }, [Int]{frame.scope}, bool_row)
+        held: ledger_hold(m, ^b)
         open_if(^b.f, caught, b.line)
         saved: runtime3(^m, ^b, "jet_rt_cleanup_enter", [Int]{}, word_row)
         ir_stop_unwind(^m, ^b, catch_index)
@@ -7678,6 +7808,7 @@ stop_catches: fn(m: ^Module, b: ^Builder) {
         depth: depth2(b.f, frame.exit)
         emit2(^b.f, Op2.Br, -1, depth, -1, -1, b.line)
         end2(^b.f, b.line)
+        ledger_release(^b, held)
     }
     b.stopping = false
 }
@@ -7738,6 +7869,7 @@ stop_return: fn(m: ^Module, b: ^Builder) {
         word_row: word_row2(^m)
         saved: runtime3(^m, ^b, "jet_rt_cleanup_enter", [Int]{}, word_row)
         if b.scopes_closed {
+            ledger_end(^m, ^b, -1, [Int]{})
             exit_statement_guards(^b, 0)
         } else if unwind || b.handovers.len() > 0 {
             ir_stop_unwind(^m, ^b, -1)
@@ -7745,6 +7877,7 @@ stop_return: fn(m: ^Module, b: ^Builder) {
             // Plain drops only emit code; no ownership or gap state changes
             // to snapshot and restore at every poll. With no scope actions
             // the adjacent reverse binding ranges are one reverse range.
+            ledger_end(^m, ^b, -1, [Int]{})
             exit_statement_guards(^b, 0)
             scope_sync_meta(^b)
             drop_bindings_outcome(^m, ^b, 0, b.bindings.len(), 0, -1)
@@ -7898,7 +8031,7 @@ member_write: fn(m: ^Module, p: Program, b: ^Builder, base: Int, member: Member,
         return
     }
     owned: own3(^m, p, ^b, value)
-    close_disarm(^b, value)
+    close_handed(^m, p, ^b, value, owned)
     emit2(^b.f, Op2.Store, -1, base, member.offset, owned, b.line)
     b.fresh[owned] = false
 }
@@ -8124,7 +8257,7 @@ store_from: fn(m: ^Module, p: Program, b: ^Builder, base: Int, offset: Int, valu
         return
     }
     owned: own3(^m, p, ^b, value)
-    close_disarm(^b, value)
+    close_handed(^m, p, ^b, value, owned)
     emit2(^b.f, Op2.Store, -1, base, offset, owned, b.line)
     b.fresh[owned] = false
 }
@@ -8721,8 +8854,9 @@ copy_value: fn(m: ^Module, p: Program, b: ^Builder, slot: Int, span: foundation.
         emit2(^b.f, Op2.Copy, word, slot, -1, -1, b.line)
         word
     }
-    // A failed clone leaves the original owner responsible for Close.
-    if hands_close { close_disarm(^b, slot) }
+    // A failed clone leaves the original owner responsible for Close; a
+    // deep copy of independent table buffers keeps the source's Close armed.
+    if hands_close { close_handed(^m, p, ^b, slot, duplicate) }
     duplicate
 }
 
@@ -8767,6 +8901,8 @@ list_empty: fn(m: ^Module, p: Program, b: ^Builder, row: Int) -> Int {
     emit2(^b.f, Op2.Store, -1, storage, 0, zero, b.line)
     emit2(^b.f, Op2.Store, -1, storage, 8, zero, b.line)
     emit2(^b.f, Op2.Store, -1, storage, 16, zero, b.line)
+    // Whole from here on, whatever fills it later.
+    ledger_note(^m, p, ^b, storage, foundation.Span{start: 0, end: 0})
     storage
 }
 

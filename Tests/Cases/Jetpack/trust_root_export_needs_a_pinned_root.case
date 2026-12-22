@@ -1,0 +1,34 @@
+# `jetpack-trust-root export` publishes only from a trusted root it can load
+# and with keys that may be public. A pinned root and a real public key are
+# published. A root whose pin is not a digest, a root with no pin and a
+# test key are refused before anything is written, and a root with another
+# pin cannot replace the published one.
+fixture: TrustRootExport.fixture
+copy: {jetpack} tools/jetpack-trust-root
+
+step: {work}/tools/jetpack-trust-root export --output published --bootstrap pinned --index-key index.pub
+exit: 0
+stdout: ~ "Prepared public trust root: published (1 key(s))" # the pinned root is accepted
+file: published/trust-manifest.json ~ "1111111111111111111111111111111111111111111111111111111111111111" # and its pin is published
+file: published/nix-index-v1.ed25519.pub is-file
+
+step: {work}/tools/jetpack-trust-root export --output refused --bootstrap forged --index-key index.pub
+exit: 1
+stderr: ~ "load trusted-root bootstrap: trusted-root bootstrap pin is missing" # a pin that is no digest pins nothing
+file: refused absent
+
+step: {work}/tools/jetpack-trust-root export --output refused --bootstrap unpinned --index-key index.pub
+exit: 1
+stderr: ~ "load trusted-root bootstrap: trusted-root bootstrap pin is missing" # nor does a root with no pin
+file: refused absent
+
+step: {work}/tools/jetpack-trust-root export --output refused --bootstrap pinned --index-key test-index.pub
+exit: 1
+stderr: ~ "test public trust key `jet-test-index-v1` cannot be published" # a test key is never trusted publicly
+file: refused absent
+
+step: {work}/tools/jetpack-trust-root export --output published --bootstrap replaced --index-key index.pub
+exit: 1
+stderr: ~ "immutable publication file changed: published/trust-manifest.json" # another pin is not taken silently
+file: published/trust-manifest.json ~ "1111111111111111111111111111111111111111111111111111111111111111" # the published pin stands
+file: published/trust-manifest.json !~ "2222222222222222222222222222222222222222222222222222222222222222" # and the other one is not published

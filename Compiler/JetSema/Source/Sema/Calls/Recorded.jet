@@ -17,6 +17,7 @@ use {
     core_heads
     marker_names: jet_foundation.marker_names
     names: jet_foundation.names
+    semantic_index
     types_mod: jet_foundation.types
 }
 
@@ -41,7 +42,8 @@ marked2: fn(ast_names: names.NameTable, markers: [foundation.Marker]) -> Bool {
 }
 
 // The CompilerCall of the row `heard`, made as a rule's batch makes it
-// (sema_call_rule_call_text).
+// (sema_call_rule_call_text). The tasks around it are known once its body is
+// checked: lists2 sets its `task_span`.
 call_value2: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], heard: shared3.CallRuleHeard) -> foundation.TComptimeValue {
     file: heard.texts[heard.words[4]]
     count: heard.words[shared3.CALL_RULE_COUNT_WORD]
@@ -74,6 +76,7 @@ call_value2: fn(type_table: foundation.Interner, type_delta: ^[foundation.Intern
             comptime_mod.TComptimeField{name: "source", value: source},
             comptime_mod.TComptimeField{name: "type_args", value: foundation.TComptimeValue.List{values: type_args}},
             comptime_mod.TComptimeField{name: "loops", value: foundation.TComptimeValue.List{values: loops}},
+            comptime_mod.TComptimeField{name: "task_span", value: shared3.comptime_reflection_none(foundation.types_make(type_table, ^type_delta, foundation.TypeView.Named{name: "SourceSpan"}))},
         },
     }
 }
@@ -104,8 +107,9 @@ arg_value2: fn(type_table: foundation.Interner, type_delta: ^[foundation.Interne
 
 // The calls in `calls` that `source` names: those the check of its body
 // recorded, or for a lambda those written inside it, whose returns are its
-// own body's.
-lists2: fn(calls: [shared3.RecordedCall], source: shared3.RuleFunctionSource) -> Lists {
+// own body's. Each call's `task_span` is the innermost of `tasks` (tasks_in),
+// spans of `file`, that holds it.
+lists2: fn(calls: [shared3.RecordedCall], source: shared3.RuleFunctionSource, tasks: [foundation.Span]{[foundation.Span]{}}, file: String{""}) -> Lists {
     ^lists: Lists{recorded: [foundation.TComptimeValue]{}, returns: [foundation.TComptimeValue]{}}
     loop call in calls {
         if call.function_key != source.key { skip }
@@ -114,32 +118,112 @@ lists2: fn(calls: [shared3.RecordedCall], source: shared3.RuleFunctionSource) ->
             if call.at < span.start || call.at >= span.end { skip }
             returned = source.returned.contains(call.at)
         }
-        lists.recorded.push(call.call.copy())
-        if returned { lists.returns.push(call.call.copy()) }
+        ^value: call.call.copy()
+        if innermost_task(tasks, call.at) == .Val(task) {
+            if value.in_place() == .Struct(_, fields) {
+                loop index in 0..<fields.len() {
+                    if fields[index].name == "task_span" { fields[index].value = foundation.TComptimeValue.Present{value: shared3.compiler_index_span(task, file)} }
+                }
+            }
+        }
+        if returned { lists.returns.push(value.copy()) }
+        lists.recorded.push(^^value)
     }
     lists
 }
 
-// The functions the check of the function keyed `key` calls directly, as
-// `call_facts` (its module's SemaCallSiteFacts) hold them: each by its
-// identity as its own FunctionInfo names it (`main.double`, a method
-// `main.Point.norm`), in first-call order. A FunctionInfo's `callees`.
-callees3: fn(graph: shared3.RegistrationGraph, call_facts: [shared3.CallSiteFact], key: String) -> [foundation.TComptimeValue] {
-    ^called: [String]{}
-    loop fact in call_facts {
-        if fact.caller_key != key { skip }
-        callee: fact.callee ?? skip
-        if types_mod.symbol_is_none(callee) || types_mod.symbol_is_local(callee) { skip }
-        identity: callee_identity2(graph, callee)
-        if !called.contains(identity) { called.push(identity) }
+// The call facts of one checked module by the key of the function that makes
+// each, so a FunctionInfo's `calls` reads its own function's rows alone.
+// `nested` are the rows of the calls lambdas and tasks make, which the check
+// keys `lambda@<start>`, not by the function they are written in. Without
+// `wanted` it holds no row, and every `calls` list stays empty.
+CallIndex: struct {
+    wanted: Bool,
+    by_caller: [String:[Int]],
+    nested: [Int],
+}
+
+// The CallIndex of `graph.modules[checked_row]` (-1 for a module no check
+// reached).
+call_index: fn(graph: shared3.GraphResult, checked_row: Int, wanted: Bool) -> CallIndex {
+    ^index: CallIndex{wanted: wanted, by_caller: [String:[Int]]{}, nested: [Int]{}}
+    if !wanted || checked_row < 0 { return index }
+    loop (row, fact) in graph.modules[checked_row].call_facts {
+        if fact.caller_key.starts_with("lambda@") {
+            index.nested.push(row)
+            skip
+        }
+        if !index.by_caller.has_key(fact.caller_key) { index.by_caller["{fact.caller_key}"] = [Int]{} }
+        index.by_caller[fact.caller_key].push(row)
     }
-    [loop identity in called { foundation.TComptimeValue.String{value: "{identity}"} }]
+    index
+}
+
+// The body of each `#Task` the body of `checked` spawns, one written inside
+// another or in a lambda included.
+tasks_in: fn(checked: foundation.FnBody) -> [foundation.Span] {
+    ^tasks: [foundation.Span]{}
+    loop node in checked.tree.nodes {
+        slot: if node.kind == .Wide(wide) { wide } else { skip }
+        if checked.tree.wide_nodes[slot] == .CoreClosureCall(closure) {
+            if closure == .Spawn(_, _, _, executable) { tasks.push(executable.source_span) }
+        }
+    }
+    tasks
+}
+
+// The innermost of `tasks` that holds the offset `at`.
+innermost_task: fn(tasks: [foundation.Span], at: Int) -> foundation.Span? {
+    ^innermost: foundation.Span?{None}
+    loop task in tasks {
+        if at < task.start || at >= task.end { skip }
+        if innermost == .Val(held) {
+            if held.start >= task.start { skip }
+        }
+        innermost = Val(task)
+    }
+    innermost
+}
+
+// The calls the body of `checked` makes and the functions it names as
+// values, its lambdas and tasks included, each a CompilerCall of `caller`
+// (compiler_call_heard) whose callee is named by its identity
+// (callee_identity2). `index` is the CallIndex of `call_facts`, and `tasks`
+// the body's own (tasks_in). A FunctionInfo's `calls`.
+calls_in: fn(graph: shared3.RegistrationGraph, type_delta: ^[foundation.InternerDelta], call_facts: [shared3.CallSiteFact], index: CallIndex, checked: foundation.FnBody, tasks: [foundation.Span], caller: String, module_name: String, file: String) -> [foundation.TComptimeValue] {
+    ^rows: index.by_caller.get(checked.key) ?? [Int]{}
+    loop row in index.nested {
+        span: call_facts[row].span
+        if span.start >= checked.source_span.start && span.end <= checked.source_span.end { rows.push(row) }
+    }
+    rows.sort()
+    ^calls: [foundation.TComptimeValue]{}
+    loop row in rows {
+        callee: call_facts[row].callee ?? skip
+        if types_mod.symbol_is_none(callee) || types_mod.symbol_is_local(callee) { skip }
+        span: call_facts[row].span
+        calls.push(semantic_index.compiler_call_heard(graph.interner, ^type_delta, caller, callee_identity2(graph, callee), module_name, span, file, task: innermost_task(tasks, span.start)))
+    }
+    loop node in checked.tree.nodes {
+        slot: if node.kind == .Wide(wide) { wide } else { skip }
+        if checked.tree.wide_nodes[slot] == .FnValue(value) {
+            if value == .NamedFn(named, _) {
+                if named == .Val(declared) {
+                    calls.push(semantic_index.compiler_call_heard(graph.interner, ^type_delta, caller, callee_identity2(graph, graph.decls.rows[declared.row].symbol), module_name, node.span, file, task: innermost_task(tasks, node.span.start)))
+                }
+            }
+        }
+    }
+    calls
 }
 
 // The identity of declaration `callee`: its module's name, its owner type's
 // name when it has one, then its own name, joined by `.`. Its symbol key
 // spells its module by identity text, then the owner's key and the name
-// (symbol_key_text).
+// (symbol_key_text). It is the one spelling of a function's name in its
+// FunctionInfo's `identity`, and in the `caller` and `callee` of each
+// CompilerCall a FunctionInfo holds or a rule hears (rule_identity), so any two
+// compare.
 callee_identity2: fn(graph: shared3.RegistrationGraph, callee: foundation.SymbolID) -> String {
     key: types_mod.symbol_table_key(graph.symbols, callee)
     name: foundation.symbol_key_leaf(key)

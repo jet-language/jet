@@ -9,11 +9,17 @@
 // SourceSampling.jet jet_cli_perf_system_stack). Each returns the kernel's
 // result: a value, or `-errno` in -4095..-1.
 //
-// HOST_SYS_RUNTIME selects the uncounted, non-injected path before touching
-// any instrumentation: perf's and Observe's own calls, which are not the
+// HOST_SYS_RUNTIME selects the uncounted path, outside the shadow ledger and
+// the floor stop: perf's and Observe's own calls, which are not the
 // program's; the code only a signal handler runs; the thread block's own GS
 // changes, before which the clock words a count reads are not this
-// thread's; and the fatal reports whose GS may be broken. The memory audit
+// thread's; and the fatal reports whose GS may be broken. It still takes an
+// injected errno: leaf_check_before reads process words only, takes no lock,
+// allocates nothing and never stops. Two kinds of runtime branch inject
+// nothing. sched_yield, getpid, gettid, geteuid and exit_group document no
+// errno, so no caller has a refusal to handle. fcntl's branch is the ledger's
+// probe of an inherited descriptor, made while another leaf enters: an errno
+// there would call a live descriptor closed. The memory audit
 // sees mappings at the raw call. Helpers that a signal handler shares with
 // other code (thread_tid, futex, write_all, the
 // stdout flush) count: a count is safe in a handler that interrupts another
@@ -98,7 +104,7 @@ host_sys_count_began: fn(row: I64) -> I64 {
 host_sys_read: fn(fd: I64, buffer: I64, count: I64) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_READ})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_READ}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_READ}, fd, buffer, count, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_READ})
@@ -108,7 +114,6 @@ host_sys_read: fn(fd: I64, buffer: I64, count: I64) -> I64 {
     if (leaf_ledger_live != I64{0}) {
         leaf_ledger_leave(I64{OS_LEAF_INJECT_READ}, fd, buffer, count, I64{0}, result)
     }
-    if (result < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_READ}, result) }
     result
 }
 
@@ -116,7 +121,7 @@ host_sys_read: fn(fd: I64, buffer: I64, count: I64) -> I64 {
 host_sys_write: fn(fd: I64, buffer: I64, count: I64) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_WRITE})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_WRITE}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_WRITE}, fd, buffer, count, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_WRITE})
@@ -126,7 +131,6 @@ host_sys_write: fn(fd: I64, buffer: I64, count: I64) -> I64 {
     if (leaf_ledger_live != I64{0}) {
         leaf_ledger_leave(I64{OS_LEAF_INJECT_WRITE}, fd, buffer, count, I64{0}, result)
     }
-    if (result < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_WRITE}, result) }
     result
 }
 
@@ -134,7 +138,7 @@ host_sys_write: fn(fd: I64, buffer: I64, count: I64) -> I64 {
 host_sys_open: fn(path: I64, flags: I64, mode: I64) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_OPEN})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_OPEN}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_OPEN}, path, flags, mode, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_OPEN})
@@ -144,7 +148,6 @@ host_sys_open: fn(path: I64, flags: I64, mode: I64) -> I64 {
     if (leaf_ledger_live != I64{0}) {
         leaf_ledger_leave(I64{OS_LEAF_INJECT_OPEN}, path, flags, mode, I64{0}, result)
     }
-    if (result < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_OPEN}, result) }
     result
 }
 
@@ -152,7 +155,7 @@ host_sys_open: fn(path: I64, flags: I64, mode: I64) -> I64 {
 host_sys_close: fn(fd: I64) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_CLOSE})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_CLOSE}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_CLOSE}, fd, I64{0}, I64{0}, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_CLOSE})
@@ -162,7 +165,6 @@ host_sys_close: fn(fd: I64) -> I64 {
     if (leaf_ledger_live != I64{0}) {
         leaf_ledger_leave(I64{OS_LEAF_INJECT_CLOSE}, fd, I64{0}, I64{0}, I64{0}, result)
     }
-    if (result < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_CLOSE}, result) }
     result
 }
 
@@ -171,7 +173,7 @@ host_sys_close: fn(fd: I64) -> I64 {
 host_sys_openat: fn(directory: I64, path: I64, flags: I64, mode: I64) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_OPENAT})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_OPENAT}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_OPENAT}, directory, path, flags, mode, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_OPENAT})
@@ -181,16 +183,19 @@ host_sys_openat: fn(directory: I64, path: I64, flags: I64, mode: I64) -> I64 {
     if (leaf_ledger_live != I64{0}) {
         leaf_ledger_leave(I64{OS_LEAF_INJECT_OPENAT}, directory, path, flags, mode, result)
     }
-    if (result < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_OPENAT}, result) }
     result
 }
 
 // ioctl(2) `request` on `fd`, with the word or the caller's buffer `arg`.
 host_sys_ioctl: fn(fd: HostSysFd, request: I64, arg: HostSysInOut, program: Bool) -> I64 {
-    if !program { return os_ioctl_i64(fd.number, request, arg.address) }
+    if !program {
+        refused: leaf_check_before(I64{OS_LEAF_INJECT_IOCTL})
+        if (refused < I64{0}) { return refused }
+        return os_ioctl_i64(fd.number, request, arg.address)
+    }
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_IOCTL})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_IOCTL}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_IOCTL}, fd.number, request, arg.address, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_IOCTL})
@@ -218,6 +223,7 @@ host_sys_sched_yield: fn(program: Bool) -> I64 {
     if (leaf_ledger_live != I64{0}) {
         leaf_ledger_leave(I64{OS_LEAF_INJECT_SCHED_YIELD}, I64{0}, I64{0}, I64{0}, I64{0}, result)
     }
+    if (result < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_SCHED_YIELD}, result) }
     result
 }
 
@@ -235,6 +241,7 @@ host_sys_pause: fn() -> I64 {
     if (leaf_ledger_live != I64{0}) {
         leaf_ledger_leave(I64{OS_LEAF_INJECT_PAUSE}, I64{0}, I64{0}, I64{0}, I64{0}, result)
     }
+    if (result < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_PAUSE}, result) }
     result
 }
 
@@ -253,6 +260,7 @@ host_sys_getpid: fn(program: Bool) -> I64 {
     if (leaf_ledger_live != I64{0}) {
         leaf_ledger_leave(I64{OS_LEAF_INJECT_GETPID}, I64{0}, I64{0}, I64{0}, I64{0}, result)
     }
+    if (result < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_GETPID}, result) }
     result
 }
 
@@ -260,7 +268,7 @@ host_sys_getpid: fn(program: Bool) -> I64 {
 host_sys_socket: fn(domain: I64, kind: I64, protocol: I64) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_SOCKET})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_SOCKET}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_SOCKET}, domain, kind, protocol, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_SOCKET})
@@ -287,6 +295,7 @@ host_sys_fork: fn() -> I64 {
     if (leaf_ledger_live != I64{0}) {
         leaf_ledger_leave(I64{OS_LEAF_INJECT_FORK}, I64{0}, I64{0}, I64{0}, I64{0}, result)
     }
+    if (result < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_FORK}, result) }
     result
 }
 
@@ -294,7 +303,7 @@ host_sys_fork: fn() -> I64 {
 host_sys_execve: fn(path: I64, argv: I64, envp: I64) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_EXECVE})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_EXECVE}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_EXECVE}, path, argv, envp, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_EXECVE})
@@ -321,6 +330,7 @@ host_sys_wait4: fn(pid: I64, status: I64, options: I64, rusage: I64) -> I64 {
     if (leaf_ledger_live != I64{0}) {
         leaf_ledger_leave(I64{OS_LEAF_INJECT_WAIT4}, pid, status, options, rusage, result)
     }
+    if (result < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_WAIT4}, result) }
     result
 }
 
@@ -338,6 +348,7 @@ host_sys_kill: fn(pid: I64, signal: I64) -> I64 {
     if (leaf_ledger_live != I64{0}) {
         leaf_ledger_leave(I64{OS_LEAF_INJECT_KILL}, pid, signal, I64{0}, I64{0}, result)
     }
+    if (result < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_KILL}, result) }
     result
 }
 
@@ -355,6 +366,7 @@ host_sys_umask: fn(mask: I64) -> I64 {
     if (leaf_ledger_live != I64{0}) {
         leaf_ledger_leave(I64{OS_LEAF_INJECT_UMASK}, mask, I64{0}, I64{0}, I64{0}, result)
     }
+    if (result < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_UMASK}, result) }
     result
 }
 
@@ -372,12 +384,17 @@ host_sys_getrlimit: fn(resource: I64, limit: HostSysOutput) -> I64 {
     if (leaf_ledger_live != I64{0}) {
         leaf_ledger_leave(I64{OS_LEAF_INJECT_GETRLIMIT}, resource, limit.address, I64{0}, I64{0}, result)
     }
+    if (result < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_GETRLIMIT}, result) }
     result
 }
 
 // getrusage(2): a struct rusage at `usage`.
 host_sys_getrusage: fn(who: I64, usage: HostSysOutput, program: Bool) -> I64 {
-    if !program { return os_getrusage_i64(who, usage.address) }
+    if !program {
+        refused: leaf_check_before(I64{OS_LEAF_INJECT_GETRUSAGE})
+        if (refused < I64{0}) { return refused }
+        return os_getrusage_i64(who, usage.address)
+    }
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_GETRUSAGE})
         if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_GETRUSAGE}, injected) }
@@ -390,6 +407,7 @@ host_sys_getrusage: fn(who: I64, usage: HostSysOutput, program: Bool) -> I64 {
     if (leaf_ledger_live != I64{0}) {
         leaf_ledger_leave(I64{OS_LEAF_INJECT_GETRUSAGE}, who, usage.address, I64{0}, I64{0}, result)
     }
+    if (result < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_GETRUSAGE}, result) }
     result
 }
 
@@ -397,7 +415,7 @@ host_sys_getrusage: fn(who: I64, usage: HostSysOutput, program: Bool) -> I64 {
 host_sys_sysinfo: fn(info: HostSysOutput) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_SYSINFO})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_SYSINFO}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_SYSINFO}, info.address, I64{0}, I64{0}, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_SYSINFO})
@@ -424,6 +442,7 @@ host_sys_getuid: fn() -> I64 {
     if (leaf_ledger_live != I64{0}) {
         leaf_ledger_leave(I64{OS_LEAF_INJECT_GETUID}, I64{0}, I64{0}, I64{0}, I64{0}, result)
     }
+    if (result < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_GETUID}, result) }
     result
 }
 
@@ -441,6 +460,7 @@ host_sys_getgid: fn() -> I64 {
     if (leaf_ledger_live != I64{0}) {
         leaf_ledger_leave(I64{OS_LEAF_INJECT_GETGID}, I64{0}, I64{0}, I64{0}, I64{0}, result)
     }
+    if (result < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_GETGID}, result) }
     result
 }
 
@@ -458,6 +478,7 @@ host_sys_geteuid: fn() -> I64 {
     if (leaf_ledger_live != I64{0}) {
         leaf_ledger_leave(I64{OS_LEAF_INJECT_GETEUID}, I64{0}, I64{0}, I64{0}, I64{0}, result)
     }
+    if (result < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_GETEUID}, result) }
     result
 }
 
@@ -475,6 +496,7 @@ host_sys_getegid: fn() -> I64 {
     if (leaf_ledger_live != I64{0}) {
         leaf_ledger_leave(I64{OS_LEAF_INJECT_GETEGID}, I64{0}, I64{0}, I64{0}, I64{0}, result)
     }
+    if (result < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_GETEGID}, result) }
     result
 }
 
@@ -492,6 +514,7 @@ host_sys_setpgid: fn(pid: I64, group: I64) -> I64 {
     if (leaf_ledger_live != I64{0}) {
         leaf_ledger_leave(I64{OS_LEAF_INJECT_SETPGID}, pid, group, I64{0}, I64{0}, result)
     }
+    if (result < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_SETPGID}, result) }
     result
 }
 
@@ -509,6 +532,7 @@ host_sys_getppid: fn() -> I64 {
     if (leaf_ledger_live != I64{0}) {
         leaf_ledger_leave(I64{OS_LEAF_INJECT_GETPPID}, I64{0}, I64{0}, I64{0}, I64{0}, result)
     }
+    if (result < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_GETPPID}, result) }
     result
 }
 
@@ -526,6 +550,7 @@ host_sys_getpgrp: fn() -> I64 {
     if (leaf_ledger_live != I64{0}) {
         leaf_ledger_leave(I64{OS_LEAF_INJECT_GETPGRP}, I64{0}, I64{0}, I64{0}, I64{0}, result)
     }
+    if (result < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_GETPGRP}, result) }
     result
 }
 
@@ -543,6 +568,7 @@ host_sys_setsid: fn() -> I64 {
     if (leaf_ledger_live != I64{0}) {
         leaf_ledger_leave(I64{OS_LEAF_INJECT_SETSID}, I64{0}, I64{0}, I64{0}, I64{0}, result)
     }
+    if (result < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_SETSID}, result) }
     result
 }
 
@@ -550,7 +576,7 @@ host_sys_setsid: fn() -> I64 {
 host_sys_getgroups: fn(list: HostSysArray) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_GETGROUPS})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_GETGROUPS}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_GETGROUPS}, list.count, list.address, I64{0}, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_GETGROUPS})
@@ -567,7 +593,7 @@ host_sys_getgroups: fn(list: HostSysArray) -> I64 {
 host_sys_getresuid: fn(real: HostSysOutput, effective: HostSysOutput, saved: HostSysOutput) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_GETRESUID})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_GETRESUID}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_GETRESUID}, real.address, effective.address, saved.address, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_GETRESUID})
@@ -584,7 +610,7 @@ host_sys_getresuid: fn(real: HostSysOutput, effective: HostSysOutput, saved: Hos
 host_sys_getresgid: fn(real: HostSysOutput, effective: HostSysOutput, saved: HostSysOutput) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_GETRESGID})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_GETRESGID}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_GETRESGID}, real.address, effective.address, saved.address, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_GETRESGID})
@@ -611,6 +637,7 @@ host_sys_getpgid: fn(pid: I64) -> I64 {
     if (leaf_ledger_live != I64{0}) {
         leaf_ledger_leave(I64{OS_LEAF_INJECT_GETPGID}, pid, I64{0}, I64{0}, I64{0}, result)
     }
+    if (result < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_GETPGID}, result) }
     result
 }
 
@@ -628,6 +655,7 @@ host_sys_getsid: fn(pid: I64) -> I64 {
     if (leaf_ledger_live != I64{0}) {
         leaf_ledger_leave(I64{OS_LEAF_INJECT_GETSID}, pid, I64{0}, I64{0}, I64{0}, result)
     }
+    if (result < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_GETSID}, result) }
     result
 }
 
@@ -645,6 +673,7 @@ host_sys_sigaltstack: fn(stack: HostSysInput, old: HostSysOutput) -> I64 {
     if (leaf_ledger_live != I64{0}) {
         leaf_ledger_leave(I64{OS_LEAF_INJECT_SIGALTSTACK}, stack.address, old.address, I64{0}, I64{0}, result)
     }
+    if (result < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_SIGALTSTACK}, result) }
     result
 }
 
@@ -652,7 +681,7 @@ host_sys_sigaltstack: fn(stack: HostSysInput, old: HostSysOutput) -> I64 {
 host_sys_prctl: fn(option: I64, a2: I64, a3: I64, a4: I64, a5: I64) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_PRCTL})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_PRCTL}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_PRCTL}, option, a2, a3, a4, a5)
     }
     row: host_sys_count(I64{OS_SYS_PRCTL})
@@ -666,37 +695,48 @@ host_sys_prctl: fn(option: I64, a2: I64, a3: I64, a4: I64, a5: I64) -> I64 {
 }
 
 // Uncounted, pre-exec only. All borrows are into the child's private
-// scratch, valid through the synchronous call. Return -errno unchanged:
+// scratch, valid through the synchronous call. Return -errno unchanged,
+// whether the kernel or a fault schedule refused:
 // an unsupported operation must abort setup, never weaken isolation.
 priv HostSysEmptyPath: struct { address: I64 }
 priv HostSysMountAttr: struct { address: I64 }
 priv HostSysCapV3: struct { address: I64 }
 
 priv host_sys_call_mount_setattr: fn(fd: HostSysFd, empty: HostSysEmptyPath, attr: HostSysMountAttr) -> I64 {
+    refused: leaf_check_before(I64{OS_LEAF_INJECT_MOUNT_SETATTR})
+    if (refused < I64{0}) { return refused }
     #Raw("AT_EMPTY_PATH restricts the pinned mount; the kernel reads one NUL and the four initialized u64 fields of mount_attr v0") {
         return os_syscall_forwarded_i64(I64{442}, fd.number, empty.address, I64{4096}, attr.address, I64{32}, I64{0})
     }
 }
 
 priv host_sys_call_open_tree: fn(source: HostSysFd, empty: HostSysEmptyPath) -> I64 {
+    refused: leaf_check_before(I64{OS_LEAF_INJECT_OPEN_TREE})
+    if (refused < I64{0}) { return refused }
     #Raw("AT_EMPTY_PATH borrows the O_PATH pin and one NUL; OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC returns one owned nonrecursive mount fd") {
         return os_syscall_forwarded_i64(I64{428}, source.number, empty.address, I64{528385}, I64{0}, I64{0}, I64{0})
     }
 }
 
 priv host_sys_call_move_mount: fn(tree: HostSysFd, empty: HostSysEmptyPath, destination: HostSysFd) -> I64 {
+    refused: leaf_check_before(I64{OS_LEAF_INJECT_MOVE_MOUNT})
+    if (refused < I64{0}) { return refused }
     #Raw("F_EMPTY_PATH | T_EMPTY_PATH borrows both fds and the same NUL to attach only the restricted clone to the pinned destination") {
         return os_syscall_forwarded_i64(I64{429}, tree.number, empty.address, destination.number, empty.address, I64{68}, I64{0})
     }
 }
 
 priv host_sys_call_chroot: fn(dot: HostSysPath) -> I64 {
+    refused: leaf_check_before(I64{OS_LEAF_INJECT_CHROOT})
+    if (refused < I64{0}) { return refused }
     #Raw("chroot reads the NUL-terminated dot path in the private tmpfs before the child resets cwd") {
         return os_syscall_forwarded_i64(I64{161}, dot.address, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
     }
 }
 
 priv host_sys_call_capset: fn(attr: HostSysCapV3) -> I64 {
+    refused: leaf_check_before(I64{OS_LEAF_INJECT_CAPSET})
+    if (refused < I64{0}) { return refused }
     #Raw("capset reads this thread's 8-byte Linux v3 header followed by 24 zero bytes clearing the effective, permitted and inheritable sets") {
         return os_syscall_forwarded_i64(I64{126}, attr.address, wrapping(attr.address + I64{8}), I64{0}, I64{0}, I64{0}, I64{0})
     }
@@ -706,7 +746,7 @@ priv host_sys_call_capset: fn(attr: HostSysCapV3) -> I64 {
 host_sys_mount: fn(source: I64, target: I64, kind: I64, flags: I64, data_value: I64) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_MOUNT})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_MOUNT}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_MOUNT}, source, target, kind, flags, data_value)
     }
     row: host_sys_count(I64{OS_SYS_MOUNT})
@@ -734,6 +774,7 @@ host_sys_gettid: fn(program: Bool) -> I64 {
     if (leaf_ledger_live != I64{0}) {
         leaf_ledger_leave(I64{OS_LEAF_INJECT_GETTID}, I64{0}, I64{0}, I64{0}, I64{0}, result)
     }
+    if (result < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_GETTID}, result) }
     result
 }
 
@@ -741,7 +782,7 @@ host_sys_gettid: fn(program: Bool) -> I64 {
 host_sys_sched_setaffinity: fn(pid: I64, mask: HostSysBytes) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_SCHED_SETAFFINITY})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_SCHED_SETAFFINITY}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_SCHED_SETAFFINITY}, pid, mask.length, mask.address, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_SCHED_SETAFFINITY})
@@ -768,6 +809,7 @@ host_sys_sched_getaffinity: fn(pid: I64, mask: HostSysBuffer) -> I64 {
     if (leaf_ledger_live != I64{0}) {
         leaf_ledger_leave(I64{OS_LEAF_INJECT_SCHED_GETAFFINITY}, pid, mask.length, mask.address, I64{0}, result)
     }
+    if (result < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_SCHED_GETAFFINITY}, result) }
     result
 }
 
@@ -785,12 +827,17 @@ host_sys_exit_group: fn(status: I64) -> I64 {
     if (leaf_ledger_live != I64{0}) {
         leaf_ledger_leave(I64{OS_LEAF_INJECT_EXIT_GROUP}, status, I64{0}, I64{0}, I64{0}, result)
     }
+    if (result < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_EXIT_GROUP}, result) }
     result
 }
 
 // tgkill(2): `signal` to thread `tid` of thread group `tgid`.
 host_sys_tgkill: fn(tgid: I64, tid: I64, signal: I64, program: Bool) -> I64 {
-    if !program { return os_tgkill_i64(tgid, tid, signal) }
+    if !program {
+        refused: leaf_check_before(I64{OS_LEAF_INJECT_TGKILL})
+        if (refused < I64{0}) { return refused }
+        return os_tgkill_i64(tgid, tid, signal)
+    }
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_TGKILL})
         if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_TGKILL}, injected) }
@@ -803,6 +850,7 @@ host_sys_tgkill: fn(tgid: I64, tid: I64, signal: I64, program: Bool) -> I64 {
     if (leaf_ledger_live != I64{0}) {
         leaf_ledger_leave(I64{OS_LEAF_INJECT_TGKILL}, tgid, tid, signal, I64{0}, result)
     }
+    if (result < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_TGKILL}, result) }
     result
 }
 
@@ -810,7 +858,7 @@ host_sys_tgkill: fn(tgid: I64, tid: I64, signal: I64, program: Bool) -> I64 {
 host_sys_unshare: fn(flags: I64) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_UNSHARE})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_UNSHARE}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_UNSHARE}, flags, I64{0}, I64{0}, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_UNSHARE})
@@ -825,7 +873,11 @@ host_sys_unshare: fn(flags: I64) -> I64 {
 
 // rt_sigaction(2) of the action (handler, flags, restorer, mask) by value; the old action lands at `old` when non-zero.
 host_sys_rt_sigaction: fn(signal: I64, handler: HostSysHandler, flags: I64, restorer: I64, mask: I64, old: I64, program: Bool) -> I64 {
-    if !program { return os_rt_sigaction_i64(signal, handler.entry, flags, restorer, mask, old) }
+    if !program {
+        refused: leaf_check_before(I64{OS_LEAF_INJECT_RT_SIGACTION})
+        if (refused < I64{0}) { return refused }
+        return os_rt_sigaction_i64(signal, handler.entry, flags, restorer, mask, old)
+    }
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_RT_SIGACTION})
         if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_RT_SIGACTION}, injected) }
@@ -838,12 +890,17 @@ host_sys_rt_sigaction: fn(signal: I64, handler: HostSysHandler, flags: I64, rest
     if (leaf_ledger_live != I64{0}) {
         leaf_ledger_leave(I64{OS_LEAF_INJECT_RT_SIGACTION}, signal, handler.entry, flags, restorer, result)
     }
+    if (result < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_RT_SIGACTION}, result) }
     result
 }
 
 // rt_sigprocmask(2) of the mask word `set`: the old mask word.
 host_sys_rt_sigprocmask: fn(how: I64, set: I64, program: Bool) -> I64 {
-    if !program { return os_rt_sigprocmask_i64(how, set) }
+    if !program {
+        refused: leaf_check_before(I64{OS_LEAF_INJECT_RT_SIGPROCMASK})
+        if (refused < I64{0}) { return refused }
+        return os_rt_sigprocmask_i64(how, set)
+    }
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_RT_SIGPROCMASK})
         if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_RT_SIGPROCMASK}, injected) }
@@ -856,12 +913,17 @@ host_sys_rt_sigprocmask: fn(how: I64, set: I64, program: Bool) -> I64 {
     if (leaf_ledger_live != I64{0}) {
         leaf_ledger_leave(I64{OS_LEAF_INJECT_RT_SIGPROCMASK}, how, set, I64{0}, I64{0}, result)
     }
+    if (result < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_RT_SIGPROCMASK}, result) }
     result
 }
 
 // mprotect(2) of the caller's whole pages in `address .. address + bytes`: 0, or -errno.
 host_sys_mprotect: fn(pages: HostSysPages, protection: I64, program: Bool) -> I64 {
-    if !program { return os_mprotect_i64(pages.address, pages.size, protection) }
+    if !program {
+        refused: leaf_check_before(I64{OS_LEAF_INJECT_MPROTECT})
+        if (refused < I64{0}) { return refused }
+        return os_mprotect_i64(pages.address, pages.size, protection)
+    }
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_MPROTECT})
         if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_MPROTECT}, injected) }
@@ -874,15 +936,20 @@ host_sys_mprotect: fn(pages: HostSysPages, protection: I64, program: Bool) -> I6
     if (leaf_ledger_live != I64{0}) {
         leaf_ledger_leave(I64{OS_LEAF_INJECT_MPROTECT}, pages.address, pages.size, protection, I64{0}, result)
     }
+    if (result < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_MPROTECT}, result) }
     result
 }
 
 // madvise(2) of the caller's pages in `address .. address + bytes`: 0, or -errno.
 host_sys_madvise: fn(pages: HostSysPages, advice: I64, program: Bool) -> I64 {
-    if !program { return os_madvise_i64(pages.address, pages.size, advice) }
+    if !program {
+        refused: leaf_check_before(I64{OS_LEAF_INJECT_MADVISE})
+        if (refused < I64{0}) { return refused }
+        return os_madvise_i64(pages.address, pages.size, advice)
+    }
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_MADVISE})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_MADVISE}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_MADVISE}, pages.address, pages.size, advice, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_MADVISE})
@@ -899,7 +966,7 @@ host_sys_madvise: fn(pages: HostSysPages, advice: I64, program: Bool) -> I64 {
 host_sys_mlockall: fn(flags: I64) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_MLOCKALL})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_MLOCKALL}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_MLOCKALL}, flags, I64{0}, I64{0}, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_MLOCKALL})
@@ -916,7 +983,7 @@ host_sys_mlockall: fn(flags: I64) -> I64 {
 host_sys_membarrier: fn(command: I64, flags: I64) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_MEMBARRIER})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_MEMBARRIER}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_MEMBARRIER}, command, flags, I64{0}, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_MEMBARRIER})
@@ -934,7 +1001,7 @@ host_sys_membarrier: fn(command: I64, flags: I64) -> I64 {
 host_sys_mmap: fn(address: I64, size: I64, protection: I64, flags: I64, fd: I64, offset: I64) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_MMAP})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_MMAP}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_MMAP}, address, size, protection, flags, fd)
     }
     row: host_sys_count(I64{OS_SYS_MMAP})
@@ -951,7 +1018,7 @@ host_sys_mmap: fn(address: I64, size: I64, protection: I64, flags: I64, fd: I64,
 host_sys_sendfile: fn(out_fd: HostSysFd, in_fd: HostSysFd, offset: HostSysInOut, count: I64) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_SENDFILE})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_SENDFILE}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_SENDFILE}, out_fd.number, in_fd.number, offset.address, count, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_SENDFILE})
@@ -968,7 +1035,7 @@ host_sys_sendfile: fn(out_fd: HostSysFd, in_fd: HostSysFd, offset: HostSysInOut,
 host_sys_connect: fn(fd: HostSysFd, address: HostSysBytes) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_CONNECT})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_CONNECT}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_CONNECT}, fd.number, address.address, address.length, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_CONNECT})
@@ -985,7 +1052,7 @@ host_sys_connect: fn(fd: HostSysFd, address: HostSysBytes) -> I64 {
 host_sys_sendto: fn(fd: HostSysFd, buffer: HostSysBytes, flags: I64, address: HostSysBytes) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_SENDTO})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_SENDTO}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_SENDTO}, fd.number, buffer.address, buffer.length, flags, address.address)
     }
     row: host_sys_count(I64{OS_SYS_SENDTO})
@@ -1002,7 +1069,7 @@ host_sys_sendto: fn(fd: HostSysFd, buffer: HostSysBytes, flags: I64, address: Ho
 host_sys_recvfrom: fn(fd: HostSysFd, buffer: HostSysBuffer, flags: I64, address: HostSysOutput, address_length: HostSysInOut) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_RECVFROM})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_RECVFROM}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_RECVFROM}, fd.number, buffer.address, buffer.length, flags, address.address)
     }
     row: host_sys_count(I64{OS_SYS_RECVFROM})
@@ -1019,7 +1086,7 @@ host_sys_recvfrom: fn(fd: HostSysFd, buffer: HostSysBuffer, flags: I64, address:
 host_sys_sendmsg: fn(fd: I64, message: I64, flags: I64) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_SENDMSG})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_SENDMSG}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_SENDMSG}, fd, message, flags, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_SENDMSG})
@@ -1029,7 +1096,6 @@ host_sys_sendmsg: fn(fd: I64, message: I64, flags: I64) -> I64 {
     if (leaf_ledger_live != I64{0}) {
         leaf_ledger_leave(I64{OS_LEAF_INJECT_SENDMSG}, fd, message, flags, I64{0}, result)
     }
-    if (result < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_SENDMSG}, result) }
     result
 }
 
@@ -1038,7 +1104,7 @@ host_sys_recvmsg: fn(fd: I64, message: I64, flags: I64) -> I64 {
     ^inject_ctrunc: false
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_RECVMSG})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_RECVMSG}, injected) }
+        if (injected < I64{0}) { return injected }
         if (injected == I64{1}) { inject_ctrunc = true }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_RECVMSG}, fd, message, flags, I64{0}, I64{0})
     }
@@ -1059,7 +1125,6 @@ host_sys_recvmsg: fn(fd: I64, message: I64, flags: I64) -> I64 {
     if (leaf_ledger_live != I64{0}) {
         leaf_ledger_leave(I64{OS_LEAF_INJECT_RECVMSG}, fd, message, flags, I64{0}, result)
     }
-    if (result < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_RECVMSG}, result) }
     result
 }
 
@@ -1067,7 +1132,7 @@ host_sys_recvmsg: fn(fd: I64, message: I64, flags: I64) -> I64 {
 host_sys_shutdown: fn(fd: HostSysFd, how: I64) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_SHUTDOWN})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_SHUTDOWN}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_SHUTDOWN}, fd.number, how, I64{0}, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_SHUTDOWN})
@@ -1084,7 +1149,7 @@ host_sys_shutdown: fn(fd: HostSysFd, how: I64) -> I64 {
 host_sys_bind: fn(fd: HostSysFd, address: HostSysBytes) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_BIND})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_BIND}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_BIND}, fd.number, address.address, address.length, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_BIND})
@@ -1101,7 +1166,7 @@ host_sys_bind: fn(fd: HostSysFd, address: HostSysBytes) -> I64 {
 host_sys_listen: fn(fd: HostSysFd, backlog: I64) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_LISTEN})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_LISTEN}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_LISTEN}, fd.number, backlog, I64{0}, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_LISTEN})
@@ -1116,10 +1181,14 @@ host_sys_listen: fn(fd: HostSysFd, backlog: I64) -> I64 {
 
 // getsockname(2) of socket `fd` into `address`: 0, or -errno.
 host_sys_getsockname: fn(fd: HostSysFd, address: HostSysOutput, length: HostSysInOut, program: Bool) -> I64 {
-    if !program { return os_getsockname_i64(fd.number, address.address, length.address) }
+    if !program {
+        refused: leaf_check_before(I64{OS_LEAF_INJECT_GETSOCKNAME})
+        if (refused < I64{0}) { return refused }
+        return os_getsockname_i64(fd.number, address.address, length.address)
+    }
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_GETSOCKNAME})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_GETSOCKNAME}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_GETSOCKNAME}, fd.number, address.address, length.address, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_GETSOCKNAME})
@@ -1134,10 +1203,14 @@ host_sys_getsockname: fn(fd: HostSysFd, address: HostSysOutput, length: HostSysI
 
 // getpeername(2) of socket `fd` into `address`: 0, or -errno.
 host_sys_getpeername: fn(fd: HostSysFd, address: HostSysOutput, length: HostSysInOut, program: Bool) -> I64 {
-    if !program { return os_getpeername_i64(fd.number, address.address, length.address) }
+    if !program {
+        refused: leaf_check_before(I64{OS_LEAF_INJECT_GETPEERNAME})
+        if (refused < I64{0}) { return refused }
+        return os_getpeername_i64(fd.number, address.address, length.address)
+    }
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_GETPEERNAME})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_GETPEERNAME}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_GETPEERNAME}, fd.number, address.address, length.address, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_GETPEERNAME})
@@ -1154,7 +1227,7 @@ host_sys_getpeername: fn(fd: HostSysFd, address: HostSysOutput, length: HostSysI
 host_sys_socketpair: fn(domain: I64, kind: I64, protocol: I64, sv: I64) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_SOCKETPAIR})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_SOCKETPAIR}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_SOCKETPAIR}, domain, kind, protocol, sv, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_SOCKETPAIR})
@@ -1171,7 +1244,7 @@ host_sys_socketpair: fn(domain: I64, kind: I64, protocol: I64, sv: I64) -> I64 {
 host_sys_setsockopt: fn(fd: HostSysFd, level: I64, option: I64, value: HostSysBytes) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_SETSOCKOPT})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_SETSOCKOPT}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_SETSOCKOPT}, fd.number, level, option, value.address, value.length)
     }
     row: host_sys_count(I64{OS_SYS_SETSOCKOPT})
@@ -1188,7 +1261,7 @@ host_sys_setsockopt: fn(fd: HostSysFd, level: I64, option: I64, value: HostSysBy
 host_sys_getsockopt: fn(fd: HostSysFd, level: I64, option: I64, value: HostSysOutput, length: HostSysInOut) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_GETSOCKOPT})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_GETSOCKOPT}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_GETSOCKOPT}, fd.number, level, option, value.address, length.address)
     }
     row: host_sys_count(I64{OS_SYS_GETSOCKOPT})
@@ -1205,7 +1278,7 @@ host_sys_getsockopt: fn(fd: HostSysFd, level: I64, option: I64, value: HostSysOu
 host_sys_accept4: fn(fd: HostSysFd, address: HostSysOutput, length: HostSysInOut, flags: I64) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_ACCEPT4})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_ACCEPT4}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_ACCEPT4}, fd.number, address.address, length.address, flags, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_ACCEPT4})
@@ -1222,7 +1295,7 @@ host_sys_accept4: fn(fd: HostSysFd, address: HostSysOutput, length: HostSysInOut
 host_sys_copy_file_range: fn(in_fd: HostSysFd, in_offset: HostSysInOut, out_fd: HostSysFd, out_offset: HostSysInOut, count: I64, flags: I64) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_COPY_FILE_RANGE})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_COPY_FILE_RANGE}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_COPY_FILE_RANGE}, in_fd.number, in_offset.address, out_fd.number, out_offset.address, count)
     }
     row: host_sys_count(I64{OS_SYS_COPY_FILE_RANGE})
@@ -1239,7 +1312,7 @@ host_sys_copy_file_range: fn(in_fd: HostSysFd, in_offset: HostSysInOut, out_fd: 
 host_sys_stat: fn(path: HostSysPath, buffer: HostSysOutput) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_STAT})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_STAT}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_STAT}, path.address, buffer.address, I64{0}, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_STAT})
@@ -1256,7 +1329,7 @@ host_sys_stat: fn(path: HostSysPath, buffer: HostSysOutput) -> I64 {
 host_sys_fstat: fn(fd: I64, buffer: I64) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_FSTAT})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_FSTAT}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_FSTAT}, fd, buffer, I64{0}, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_FSTAT})
@@ -1271,10 +1344,14 @@ host_sys_fstat: fn(fd: I64, buffer: I64) -> I64 {
 
 // lstat(2) of the path at `path` into `buffer`: 0, or -errno.
 host_sys_lstat: fn(path: HostSysPath, buffer: HostSysOutput, program: Bool) -> I64 {
-    if !program { return os_lstat_i64(path.address, buffer.address) }
+    if !program {
+        refused: leaf_check_before(I64{OS_LEAF_INJECT_LSTAT})
+        if (refused < I64{0}) { return refused }
+        return os_lstat_i64(path.address, buffer.address)
+    }
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_LSTAT})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_LSTAT}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_LSTAT}, path.address, buffer.address, I64{0}, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_LSTAT})
@@ -1301,6 +1378,7 @@ host_sys_poll: fn(fds: I64, count: I64, timeout: I64) -> I64 {
     if (leaf_ledger_live != I64{0}) {
         leaf_ledger_leave(I64{OS_LEAF_INJECT_POLL}, fds, count, timeout, I64{0}, result)
     }
+    if (result < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_POLL}, result) }
     result
 }
 
@@ -1308,7 +1386,7 @@ host_sys_poll: fn(fds: I64, count: I64, timeout: I64) -> I64 {
 host_sys_lseek: fn(fd: I64, offset: I64, whence: I64) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_LSEEK})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_LSEEK}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_LSEEK}, fd, offset, whence, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_LSEEK})
@@ -1325,7 +1403,7 @@ host_sys_lseek: fn(fd: I64, offset: I64, whence: I64) -> I64 {
 host_sys_access: fn(path: I64, mode: I64) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_ACCESS})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_ACCESS}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_ACCESS}, path, mode, I64{0}, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_ACCESS})
@@ -1352,6 +1430,7 @@ host_sys_pipe: fn(fds: HostSysOutput) -> I64 {
     if (leaf_ledger_live != I64{0}) {
         leaf_ledger_leave(I64{OS_LEAF_INJECT_PIPE}, fds.address, I64{0}, I64{0}, I64{0}, result)
     }
+    if (result < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_PIPE}, result) }
     result
 }
 
@@ -1369,6 +1448,7 @@ host_sys_nanosleep: fn(request: HostSysInput, remaining: HostSysOutput) -> I64 {
     if (leaf_ledger_live != I64{0}) {
         leaf_ledger_leave(I64{OS_LEAF_INJECT_NANOSLEEP}, request.address, remaining.address, I64{0}, I64{0}, result)
     }
+    if (result < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_NANOSLEEP}, result) }
     result
 }
 
@@ -1376,7 +1456,7 @@ host_sys_nanosleep: fn(request: HostSysInput, remaining: HostSysOutput) -> I64 {
 host_sys_flock: fn(fd: HostSysFd, operation: I64) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_FLOCK})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_FLOCK}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_FLOCK}, fd.number, operation, I64{0}, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_FLOCK})
@@ -1391,10 +1471,14 @@ host_sys_flock: fn(fd: HostSysFd, operation: I64) -> I64 {
 
 // fsync(2) of descriptor `fd`: 0, or -errno.
 host_sys_fsync: fn(fd: HostSysFd, program: Bool) -> I64 {
-    if !program { return os_fsync_i64(fd.number) }
+    if !program {
+        refused: leaf_check_before(I64{OS_LEAF_INJECT_FSYNC})
+        if (refused < I64{0}) { return refused }
+        return os_fsync_i64(fd.number)
+    }
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_FSYNC})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_FSYNC}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_FSYNC}, fd.number, I64{0}, I64{0}, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_FSYNC})
@@ -1409,10 +1493,14 @@ host_sys_fsync: fn(fd: HostSysFd, program: Bool) -> I64 {
 
 // ftruncate(2) of descriptor `fd`: 0, or -errno.
 host_sys_ftruncate: fn(fd: HostSysFd, length: I64, program: Bool) -> I64 {
-    if !program { return os_ftruncate_i64(fd.number, length) }
+    if !program {
+        refused: leaf_check_before(I64{OS_LEAF_INJECT_FTRUNCATE})
+        if (refused < I64{0}) { return refused }
+        return os_ftruncate_i64(fd.number, length)
+    }
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_FTRUNCATE})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_FTRUNCATE}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_FTRUNCATE}, fd.number, length, I64{0}, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_FTRUNCATE})
@@ -1429,7 +1517,7 @@ host_sys_ftruncate: fn(fd: HostSysFd, length: I64, program: Bool) -> I64 {
 host_sys_chdir: fn(path: I64) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_CHDIR})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_CHDIR}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_CHDIR}, path, I64{0}, I64{0}, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_CHDIR})
@@ -1446,7 +1534,7 @@ host_sys_chdir: fn(path: I64) -> I64 {
 host_sys_fchdir: fn(fd: HostSysFd) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_FCHDIR})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_FCHDIR}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_FCHDIR}, fd.number, I64{0}, I64{0}, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_FCHDIR})
@@ -1461,10 +1549,14 @@ host_sys_fchdir: fn(fd: HostSysFd) -> I64 {
 
 // rename(2) of the path at `from` to the path at `to`: 0, or -errno.
 host_sys_rename: fn(from: HostSysPath, to: HostSysPath, program: Bool) -> I64 {
-    if !program { return os_rename_i64(from.address, to.address) }
+    if !program {
+        refused: leaf_check_before(I64{OS_LEAF_INJECT_RENAME})
+        if (refused < I64{0}) { return refused }
+        return os_rename_i64(from.address, to.address)
+    }
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_RENAME})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_RENAME}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_RENAME}, from.address, to.address, I64{0}, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_RENAME})
@@ -1481,7 +1573,7 @@ host_sys_rename: fn(from: HostSysPath, to: HostSysPath, program: Bool) -> I64 {
 host_sys_mkdir: fn(path: I64, mode: I64) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_MKDIR})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_MKDIR}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_MKDIR}, path, mode, I64{0}, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_MKDIR})
@@ -1498,7 +1590,7 @@ host_sys_mkdir: fn(path: I64, mode: I64) -> I64 {
 host_sys_rmdir: fn(path: HostSysPath) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_RMDIR})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_RMDIR}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_RMDIR}, path.address, I64{0}, I64{0}, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_RMDIR})
@@ -1515,7 +1607,7 @@ host_sys_rmdir: fn(path: HostSysPath) -> I64 {
 host_sys_link: fn(from: HostSysPath, to: HostSysPath) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_LINK})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_LINK}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_LINK}, from.address, to.address, I64{0}, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_LINK})
@@ -1530,10 +1622,14 @@ host_sys_link: fn(from: HostSysPath, to: HostSysPath) -> I64 {
 
 // unlink(2) of the path at `path`: 0, or -errno.
 host_sys_unlink: fn(path: HostSysPath, program: Bool) -> I64 {
-    if !program { return os_unlink_i64(path.address) }
+    if !program {
+        refused: leaf_check_before(I64{OS_LEAF_INJECT_UNLINK})
+        if (refused < I64{0}) { return refused }
+        return os_unlink_i64(path.address)
+    }
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_UNLINK})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_UNLINK}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_UNLINK}, path.address, I64{0}, I64{0}, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_UNLINK})
@@ -1550,7 +1646,7 @@ host_sys_unlink: fn(path: HostSysPath, program: Bool) -> I64 {
 host_sys_chmod: fn(path: HostSysPath, mode: I64) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_CHMOD})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_CHMOD}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_CHMOD}, path.address, mode, I64{0}, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_CHMOD})
@@ -1567,7 +1663,7 @@ host_sys_chmod: fn(path: HostSysPath, mode: I64) -> I64 {
 host_sys_fchmod: fn(fd: HostSysFd, mode: I64) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_FCHMOD})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_FCHMOD}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_FCHMOD}, fd.number, mode, I64{0}, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_FCHMOD})
@@ -1584,7 +1680,7 @@ host_sys_fchmod: fn(fd: HostSysFd, mode: I64) -> I64 {
 host_sys_chown: fn(path: HostSysPath, user: I64, group: I64) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_CHOWN})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_CHOWN}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_CHOWN}, path.address, user, group, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_CHOWN})
@@ -1601,7 +1697,7 @@ host_sys_chown: fn(path: HostSysPath, user: I64, group: I64) -> I64 {
 host_sys_fchown: fn(fd: HostSysFd, user: I64, group: I64) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_FCHOWN})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_FCHOWN}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_FCHOWN}, fd.number, user, group, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_FCHOWN})
@@ -1616,7 +1712,11 @@ host_sys_fchown: fn(fd: HostSysFd, user: I64, group: I64) -> I64 {
 
 // times(2) into `buffer`: the clock ticks since boot, or -errno.
 host_sys_times: fn(buffer: HostSysOutput, program: Bool) -> I64 {
-    if !program { return os_times_i64(buffer.address) }
+    if !program {
+        refused: leaf_check_before(I64{OS_LEAF_INJECT_TIMES})
+        if (refused < I64{0}) { return refused }
+        return os_times_i64(buffer.address)
+    }
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_TIMES})
         if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_TIMES}, injected) }
@@ -1629,6 +1729,7 @@ host_sys_times: fn(buffer: HostSysOutput, program: Bool) -> I64 {
     if (leaf_ledger_live != I64{0}) {
         leaf_ledger_leave(I64{OS_LEAF_INJECT_TIMES}, buffer.address, I64{0}, I64{0}, I64{0}, result)
     }
+    if (result < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_TIMES}, result) }
     result
 }
 
@@ -1636,7 +1737,7 @@ host_sys_times: fn(buffer: HostSysOutput, program: Bool) -> I64 {
 host_sys_mknod: fn(path: I64, mode: I64, device: I64) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_MKNOD})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_MKNOD}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_MKNOD}, path, mode, device, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_MKNOD})
@@ -1651,10 +1752,14 @@ host_sys_mknod: fn(path: I64, mode: I64, device: I64) -> I64 {
 
 // statfs(2) of the path at `path` into `buffer`: 0, or -errno.
 host_sys_statfs: fn(path: HostSysPath, buffer: HostSysOutput, program: Bool) -> I64 {
-    if !program { return os_statfs_i64(path.address, buffer.address) }
+    if !program {
+        refused: leaf_check_before(I64{OS_LEAF_INJECT_STATFS})
+        if (refused < I64{0}) { return refused }
+        return os_statfs_i64(path.address, buffer.address)
+    }
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_STATFS})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_STATFS}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_STATFS}, path.address, buffer.address, I64{0}, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_STATFS})
@@ -1671,7 +1776,7 @@ host_sys_statfs: fn(path: HostSysPath, buffer: HostSysOutput, program: Bool) -> 
 host_sys_fstatfs: fn(fd: HostSysFd, buffer: HostSysOutput) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_FSTATFS})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_FSTATFS}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_FSTATFS}, fd.number, buffer.address, I64{0}, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_FSTATFS})
@@ -1688,7 +1793,7 @@ host_sys_fstatfs: fn(fd: HostSysFd, buffer: HostSysOutput) -> I64 {
 host_sys_getpriority: fn(which: I64, who: I64) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_GETPRIORITY})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_GETPRIORITY}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_GETPRIORITY}, which, who, I64{0}, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_GETPRIORITY})
@@ -1705,7 +1810,7 @@ host_sys_getpriority: fn(which: I64, who: I64) -> I64 {
 host_sys_setpriority: fn(which: I64, who: I64, priority: I64) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_SETPRIORITY})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_SETPRIORITY}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_SETPRIORITY}, which, who, priority, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_SETPRIORITY})
@@ -1722,7 +1827,7 @@ host_sys_setpriority: fn(which: I64, who: I64, priority: I64) -> I64 {
 host_sys_sched_getparam: fn(pid: I64, param: HostSysOutput) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_SCHED_GETPARAM})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_SCHED_GETPARAM}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_SCHED_GETPARAM}, pid, param.address, I64{0}, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_SCHED_GETPARAM})
@@ -1739,7 +1844,7 @@ host_sys_sched_getparam: fn(pid: I64, param: HostSysOutput) -> I64 {
 host_sys_sched_setscheduler: fn(pid: I64, policy: I64, param: HostSysInput) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_SCHED_SETSCHEDULER})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_SCHED_SETSCHEDULER}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_SCHED_SETSCHEDULER}, pid, policy, param.address, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_SCHED_SETSCHEDULER})
@@ -1756,7 +1861,7 @@ host_sys_sched_setscheduler: fn(pid: I64, policy: I64, param: HostSysInput) -> I
 host_sys_sched_getscheduler: fn(pid: I64) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_SCHED_GETSCHEDULER})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_SCHED_GETSCHEDULER}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_SCHED_GETSCHEDULER}, pid, I64{0}, I64{0}, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_SCHED_GETSCHEDULER})
@@ -1773,7 +1878,7 @@ host_sys_sched_getscheduler: fn(pid: I64) -> I64 {
 host_sys_sched_rr_get_interval: fn(pid: I64, interval_ptr: HostSysOutput) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_SCHED_RR_GET_INTERVAL})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_SCHED_RR_GET_INTERVAL}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_SCHED_RR_GET_INTERVAL}, pid, interval_ptr.address, I64{0}, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_SCHED_RR_GET_INTERVAL})
@@ -1790,7 +1895,7 @@ host_sys_sched_rr_get_interval: fn(pid: I64, interval_ptr: HostSysOutput) -> I64
 host_sys_setrlimit: fn(resource: I64, limit: I64) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_SETRLIMIT})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_SETRLIMIT}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_SETRLIMIT}, resource, limit, I64{0}, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_SETRLIMIT})
@@ -1817,6 +1922,7 @@ host_sys_sync: fn() -> I64 {
     if (leaf_ledger_live != I64{0}) {
         leaf_ledger_leave(I64{OS_LEAF_INJECT_SYNC}, I64{0}, I64{0}, I64{0}, I64{0}, result)
     }
+    if (result < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_SYNC}, result) }
     result
 }
 
@@ -1824,7 +1930,7 @@ host_sys_sync: fn() -> I64 {
 host_sys_lsetxattr: fn(path: HostSysPath, name: HostSysPath, value: HostSysBytes, flags: I64) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_LSETXATTR})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_LSETXATTR}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_LSETXATTR}, path.address, name.address, value.address, value.length, flags)
     }
     row: host_sys_count(I64{OS_SYS_LSETXATTR})
@@ -1841,7 +1947,7 @@ host_sys_lsetxattr: fn(path: HostSysPath, name: HostSysPath, value: HostSysBytes
 host_sys_lgetxattr: fn(path: HostSysPath, name: HostSysPath, value: HostSysBuffer) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_LGETXATTR})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_LGETXATTR}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_LGETXATTR}, path.address, name.address, value.address, value.length, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_LGETXATTR})
@@ -1858,7 +1964,7 @@ host_sys_lgetxattr: fn(path: HostSysPath, name: HostSysPath, value: HostSysBuffe
 host_sys_llistxattr: fn(path: HostSysPath, list: HostSysBuffer) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_LLISTXATTR})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_LLISTXATTR}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_LLISTXATTR}, path.address, list.address, list.length, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_LLISTXATTR})
@@ -1873,10 +1979,14 @@ host_sys_llistxattr: fn(path: HostSysPath, list: HostSysBuffer) -> I64 {
 
 // getdents64(2) of directory `fd` into `buffer`: the bytes filled, or -errno.
 host_sys_getdents64: fn(fd: HostSysFd, buffer: HostSysBuffer, program: Bool) -> I64 {
-    if !program { return os_getdents64_i64(fd.number, buffer.address, buffer.length) }
+    if !program {
+        refused: leaf_check_before(I64{OS_LEAF_INJECT_GETDENTS64})
+        if (refused < I64{0}) { return refused }
+        return os_getdents64_i64(fd.number, buffer.address, buffer.length)
+    }
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_GETDENTS64})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_GETDENTS64}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_GETDENTS64}, fd.number, buffer.address, buffer.length, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_GETDENTS64})
@@ -1893,7 +2003,7 @@ host_sys_getdents64: fn(fd: HostSysFd, buffer: HostSysBuffer, program: Bool) -> 
 host_sys_fadvise64: fn(fd: HostSysFd, offset: I64, length: I64, advice: I64) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_FADVISE64})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_FADVISE64}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_FADVISE64}, fd.number, offset, length, advice, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_FADVISE64})
@@ -1908,10 +2018,14 @@ host_sys_fadvise64: fn(fd: HostSysFd, offset: I64, length: I64, advice: I64) -> 
 
 // timer_delete(2) of `timer`: 0, or -errno.
 host_sys_timer_delete: fn(timer: I64, program: Bool) -> I64 {
-    if !program { return os_timer_delete_i64(timer) }
+    if !program {
+        refused: leaf_check_before(I64{OS_LEAF_INJECT_TIMER_DELETE})
+        if (refused < I64{0}) { return refused }
+        return os_timer_delete_i64(timer)
+    }
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_TIMER_DELETE})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_TIMER_DELETE}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_TIMER_DELETE}, timer, I64{0}, I64{0}, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_TIMER_DELETE})
@@ -1928,7 +2042,7 @@ host_sys_timer_delete: fn(timer: I64, program: Bool) -> I64 {
 host_sys_clock_settime: fn(clock: I64, timespec: HostSysInput) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_CLOCK_SETTIME})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_CLOCK_SETTIME}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_CLOCK_SETTIME}, clock, timespec.address, I64{0}, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_CLOCK_SETTIME})
@@ -1945,7 +2059,7 @@ host_sys_clock_settime: fn(clock: I64, timespec: HostSysInput) -> I64 {
 host_sys_epoll_wait: fn(epfd: HostSysFd, events: HostSysArray, timeout: I64) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_EPOLL_WAIT})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_EPOLL_WAIT}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_EPOLL_WAIT}, epfd.number, events.address, events.count, timeout, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_EPOLL_WAIT})
@@ -1962,7 +2076,7 @@ host_sys_epoll_wait: fn(epfd: HostSysFd, events: HostSysArray, timeout: I64) -> 
 host_sys_epoll_ctl: fn(epfd: HostSysFd, operation: I64, fd: HostSysFd, epoll_event: HostSysInput) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_EPOLL_CTL})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_EPOLL_CTL}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_EPOLL_CTL}, epfd.number, operation, fd.number, epoll_event.address, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_EPOLL_CTL})
@@ -1979,7 +2093,7 @@ host_sys_epoll_ctl: fn(epfd: HostSysFd, operation: I64, fd: HostSysFd, epoll_eve
 host_sys_ioprio_set: fn(which: I64, who: I64, priority: I64) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_IOPRIO_SET})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_IOPRIO_SET}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_IOPRIO_SET}, which, who, priority, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_IOPRIO_SET})
@@ -1996,7 +2110,7 @@ host_sys_ioprio_set: fn(which: I64, who: I64, priority: I64) -> I64 {
 host_sys_mkdirat: fn(dirfd: I64, path: I64, mode: I64) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_MKDIRAT})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_MKDIRAT}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_MKDIRAT}, dirfd, path, mode, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_MKDIRAT})
@@ -2011,10 +2125,14 @@ host_sys_mkdirat: fn(dirfd: I64, path: I64, mode: I64) -> I64 {
 
 // newfstatat(2) of the path at `path` into `buffer`: 0, or -errno.
 host_sys_newfstatat: fn(dirfd: HostSysFd, path: HostSysPath, buffer: HostSysOutput, flags: I64, program: Bool) -> I64 {
-    if !program { return os_newfstatat_i64(dirfd.number, path.address, buffer.address, flags) }
+    if !program {
+        refused: leaf_check_before(I64{OS_LEAF_INJECT_NEWFSTATAT})
+        if (refused < I64{0}) { return refused }
+        return os_newfstatat_i64(dirfd.number, path.address, buffer.address, flags)
+    }
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_NEWFSTATAT})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_NEWFSTATAT}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_NEWFSTATAT}, dirfd.number, path.address, buffer.address, flags, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_NEWFSTATAT})
@@ -2031,7 +2149,7 @@ host_sys_newfstatat: fn(dirfd: HostSysFd, path: HostSysPath, buffer: HostSysOutp
 host_sys_unlinkat: fn(dirfd: I64, path: I64, flags: I64) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_UNLINKAT})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_UNLINKAT}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_UNLINKAT}, dirfd, path, flags, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_UNLINKAT})
@@ -2048,7 +2166,7 @@ host_sys_unlinkat: fn(dirfd: I64, path: I64, flags: I64) -> I64 {
 host_sys_renameat: fn(from_dirfd: I64, from: I64, to_dirfd: I64, to: I64) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_RENAMEAT})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_RENAMEAT}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_RENAMEAT}, from_dirfd, from, to_dirfd, to, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_RENAMEAT})
@@ -2065,7 +2183,7 @@ host_sys_renameat: fn(from_dirfd: I64, from: I64, to_dirfd: I64, to: I64) -> I64
 host_sys_linkat: fn(from_dirfd: I64, from: I64, to_dirfd: I64, to: I64, flags: I64) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_LINKAT})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_LINKAT}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_LINKAT}, from_dirfd, from, to_dirfd, to, flags)
     }
     row: host_sys_count(I64{OS_SYS_LINKAT})
@@ -2082,7 +2200,7 @@ host_sys_linkat: fn(from_dirfd: I64, from: I64, to_dirfd: I64, to: I64, flags: I
 host_sys_readlinkat: fn(dirfd: HostSysFd, path: HostSysPath, buffer: HostSysBuffer) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_READLINKAT})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_READLINKAT}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_READLINKAT}, dirfd.number, path.address, buffer.address, buffer.length, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_READLINKAT})
@@ -2097,10 +2215,14 @@ host_sys_readlinkat: fn(dirfd: HostSysFd, path: HostSysPath, buffer: HostSysBuff
 
 // faccessat(2) of the path at `path`: 0, or -errno.
 host_sys_faccessat: fn(dirfd: HostSysFd, path: HostSysPath, mode: I64, program: Bool) -> I64 {
-    if !program { return os_faccessat_i64(dirfd.number, path.address, mode) }
+    if !program {
+        refused: leaf_check_before(I64{OS_LEAF_INJECT_FACCESSAT})
+        if (refused < I64{0}) { return refused }
+        return os_faccessat_i64(dirfd.number, path.address, mode)
+    }
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_FACCESSAT})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_FACCESSAT}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_FACCESSAT}, dirfd.number, path.address, mode, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_FACCESSAT})
@@ -2127,6 +2249,7 @@ host_sys_ppoll: fn(fds: HostSysArray, timeout: HostSysInOut, mask: HostSysBytes)
     if (leaf_ledger_live != I64{0}) {
         leaf_ledger_leave(I64{OS_LEAF_INJECT_PPOLL}, fds.address, fds.count, timeout.address, mask.address, result)
     }
+    if (result < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_PPOLL}, result) }
     result
 }
 
@@ -2134,7 +2257,7 @@ host_sys_ppoll: fn(fds: HostSysArray, timeout: HostSysInOut, mask: HostSysBytes)
 host_sys_utimensat: fn(dirfd: I64, path: I64, times: I64, flags: I64) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_UTIMENSAT})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_UTIMENSAT}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_UTIMENSAT}, dirfd, path, times, flags, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_UTIMENSAT})
@@ -2149,10 +2272,14 @@ host_sys_utimensat: fn(dirfd: I64, path: I64, times: I64, flags: I64) -> I64 {
 
 // fallocate(2) on descriptor `fd`: 0, or -errno.
 host_sys_fallocate: fn(fd: HostSysFd, mode: I64, offset: I64, length: I64, program: Bool) -> I64 {
-    if !program { return os_fallocate_i64(fd.number, mode, offset, length) }
+    if !program {
+        refused: leaf_check_before(I64{OS_LEAF_INJECT_FALLOCATE})
+        if (refused < I64{0}) { return refused }
+        return os_fallocate_i64(fd.number, mode, offset, length)
+    }
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_FALLOCATE})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_FALLOCATE}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_FALLOCATE}, fd.number, mode, offset, length, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_FALLOCATE})
@@ -2169,7 +2296,7 @@ host_sys_fallocate: fn(fd: HostSysFd, mode: I64, offset: I64, length: I64, progr
 host_sys_epoll_create1: fn(flags: I64) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_EPOLL_CREATE1})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_EPOLL_CREATE1}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_EPOLL_CREATE1}, flags, I64{0}, I64{0}, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_EPOLL_CREATE1})
@@ -2196,6 +2323,7 @@ host_sys_pipe2: fn(fds: I64, flags: I64) -> I64 {
     if (leaf_ledger_live != I64{0}) {
         leaf_ledger_leave(I64{OS_LEAF_INJECT_PIPE2}, fds, flags, I64{0}, I64{0}, result)
     }
+    if (result < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_PIPE2}, result) }
     result
 }
 
@@ -2203,7 +2331,7 @@ host_sys_pipe2: fn(fds: I64, flags: I64) -> I64 {
 host_sys_prlimit64: fn(pid: I64, resource: I64, limit: HostSysInput, old: HostSysOutput) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_PRLIMIT64})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_PRLIMIT64}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_PRLIMIT64}, pid, resource, limit.address, old.address, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_PRLIMIT64})
@@ -2220,7 +2348,7 @@ host_sys_prlimit64: fn(pid: I64, resource: I64, limit: HostSysInput, old: HostSy
 host_sys_syncfs: fn(fd: HostSysFd) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_SYNCFS})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_SYNCFS}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_SYNCFS}, fd.number, I64{0}, I64{0}, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_SYNCFS})
@@ -2237,7 +2365,7 @@ host_sys_syncfs: fn(fd: HostSysFd) -> I64 {
 host_sys_kcmp: fn(first: I64, second: I64, kind: I64, first_index: HostSysFd, second_index: HostSysFd) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_KCMP})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_KCMP}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_KCMP}, first, second, kind, first_index.number, second_index.number)
     }
     row: host_sys_count(I64{OS_SYS_KCMP})
@@ -2254,7 +2382,7 @@ host_sys_kcmp: fn(first: I64, second: I64, kind: I64, first_index: HostSysFd, se
 host_sys_renameat2: fn(from_dirfd: I64, from: I64, to_dirfd: I64, to: I64, flags: I64) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_RENAMEAT2})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_RENAMEAT2}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_RENAMEAT2}, from_dirfd, from, to_dirfd, to, flags)
     }
     row: host_sys_count(I64{OS_SYS_RENAMEAT2})
@@ -2271,7 +2399,7 @@ host_sys_renameat2: fn(from_dirfd: I64, from: I64, to_dirfd: I64, to: I64, flags
 host_sys_seccomp: fn(operation: I64, flags: I64, args: I64) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_SECCOMP})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_SECCOMP}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_SECCOMP}, operation, flags, args, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_SECCOMP})
@@ -2288,7 +2416,7 @@ host_sys_seccomp: fn(operation: I64, flags: I64, args: I64) -> I64 {
 host_sys_getrandom: fn(buffer: HostSysBuffer, flags: I64) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_GETRANDOM})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_GETRANDOM}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_GETRANDOM}, buffer.address, buffer.length, flags, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_GETRANDOM})
@@ -2322,7 +2450,7 @@ host_sys_statx: fn(dirfd: I64, path: I64, flags: I64, mask: I64, buffer: I64) ->
 host_sys_pidfd_open: fn(pid: I64, flags: I64) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_PIDFD_OPEN})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_PIDFD_OPEN}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_PIDFD_OPEN}, pid, flags, I64{0}, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_PIDFD_OPEN})
@@ -2371,10 +2499,14 @@ host_sys_faccessat2: fn(dirfd: I64, path: I64, mode: I64, flags: I64) -> I64 {
 
 // pread64(2) of at most `buffer.length` bytes at `offset` into `buffer`: the bytes read, or -errno.
 host_sys_pread64: fn(fd: HostSysFd, buffer: HostSysBuffer, offset: I64, program: Bool) -> I64 {
-    if !program { return os_pread64_i64(fd.number, buffer.address, buffer.length, offset) }
+    if !program {
+        refused: leaf_check_before(I64{OS_LEAF_INJECT_PREAD64})
+        if (refused < I64{0}) { return refused }
+        return os_pread64_i64(fd.number, buffer.address, buffer.length, offset)
+    }
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_PREAD64})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_PREAD64}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_PREAD64}, fd.number, buffer.address, buffer.length, offset, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_PREAD64})
@@ -2389,10 +2521,14 @@ host_sys_pread64: fn(fd: HostSysFd, buffer: HostSysBuffer, offset: I64, program:
 
 // pwrite64(2) of `buffer.length` bytes at `buffer` to `offset`: the bytes written, or -errno.
 host_sys_pwrite64: fn(fd: HostSysFd, buffer: HostSysBytes, offset: I64, program: Bool) -> I64 {
-    if !program { return os_pwrite64_i64(fd.number, buffer.address, buffer.length, offset) }
+    if !program {
+        refused: leaf_check_before(I64{OS_LEAF_INJECT_PWRITE64})
+        if (refused < I64{0}) { return refused }
+        return os_pwrite64_i64(fd.number, buffer.address, buffer.length, offset)
+    }
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_PWRITE64})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_PWRITE64}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_PWRITE64}, fd.number, buffer.address, buffer.length, offset, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_PWRITE64})
@@ -2419,6 +2555,7 @@ host_sys_dup2: fn(oldfd: I64, newfd: I64) -> I64 {
     if (leaf_ledger_live != I64{0}) {
         leaf_ledger_leave(I64{OS_LEAF_INJECT_DUP2}, oldfd, newfd, I64{0}, I64{0}, result)
     }
+    if (result < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_DUP2}, result) }
     result
 }
 
@@ -2426,7 +2563,7 @@ host_sys_dup2: fn(oldfd: I64, newfd: I64) -> I64 {
 host_sys_fcntl: fn(fd: I64, command: I64, arg: I64) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_FCNTL})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_FCNTL}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_FCNTL}, fd, command, arg, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_FCNTL})
@@ -2443,7 +2580,7 @@ host_sys_fcntl: fn(fd: I64, command: I64, arg: I64) -> I64 {
 host_sys_getcwd: fn(buffer: HostSysBuffer) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_GETCWD})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_GETCWD}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_GETCWD}, buffer.address, buffer.length, I64{0}, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_GETCWD})
@@ -2458,10 +2595,14 @@ host_sys_getcwd: fn(buffer: HostSysBuffer) -> I64 {
 
 // readlink(2) of the path at `path` into `buffer`: the target's length, or -errno.
 host_sys_readlink: fn(path: HostSysPath, buffer: HostSysBuffer, program: Bool) -> I64 {
-    if !program { return os_readlink_i64(path.address, buffer.address, buffer.length) }
+    if !program {
+        refused: leaf_check_before(I64{OS_LEAF_INJECT_READLINK})
+        if (refused < I64{0}) { return refused }
+        return os_readlink_i64(path.address, buffer.address, buffer.length)
+    }
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_READLINK})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_READLINK}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_READLINK}, path.address, buffer.address, buffer.length, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_READLINK})
@@ -2476,7 +2617,11 @@ host_sys_readlink: fn(path: HostSysPath, buffer: HostSysBuffer, program: Bool) -
 
 // clock_gettime(2) of `clock` into the timespec at `timespec`: 0, or -errno.
 host_sys_clock_gettime: fn(clock: I64, timespec: HostSysOutput, program: Bool) -> I64 {
-    if !program { return os_clock_gettime_i64(clock, timespec.address) }
+    if !program {
+        refused: leaf_check_before(I64{OS_LEAF_INJECT_CLOCK_GETTIME})
+        if (refused < I64{0}) { return refused }
+        return os_clock_gettime_i64(clock, timespec.address)
+    }
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_CLOCK_GETTIME})
         if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_CLOCK_GETTIME}, injected) }
@@ -2489,6 +2634,7 @@ host_sys_clock_gettime: fn(clock: I64, timespec: HostSysOutput, program: Bool) -
     if (leaf_ledger_live != I64{0}) {
         leaf_ledger_leave(I64{OS_LEAF_INJECT_CLOCK_GETTIME}, clock, timespec.address, I64{0}, I64{0}, result)
     }
+    if (result < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_CLOCK_GETTIME}, result) }
     result
 }
 
@@ -2506,6 +2652,7 @@ host_sys_futex: fn(address: HostSysInOut, operation: I64, value: I64, timeout: H
     if (leaf_ledger_live != I64{0}) {
         leaf_ledger_leave(I64{OS_LEAF_INJECT_FUTEX}, address.address, operation, value, timeout.address, result)
     }
+    if (result < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_FUTEX}, result) }
     result
 }
 
@@ -2513,7 +2660,7 @@ host_sys_futex: fn(address: HostSysInOut, operation: I64, value: I64, timeout: H
 host_sys_fdatasync: fn(fd: HostSysFd) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_FDATASYNC})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_FDATASYNC}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_FDATASYNC}, fd.number, I64{0}, I64{0}, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_FDATASYNC})
@@ -2530,7 +2677,7 @@ host_sys_fdatasync: fn(fd: HostSysFd) -> I64 {
 host_sys_symlink: fn(target: HostSysPath, path: HostSysPath) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_SYMLINK})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_SYMLINK}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_SYMLINK}, target.address, path.address, I64{0}, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_SYMLINK})
@@ -2547,7 +2694,7 @@ host_sys_symlink: fn(target: HostSysPath, path: HostSysPath) -> I64 {
 host_sys_memfd_create: fn(name: I64, flags: I64) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_MEMFD_CREATE})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_MEMFD_CREATE}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_MEMFD_CREATE}, name, flags, I64{0}, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_MEMFD_CREATE})
@@ -2564,7 +2711,7 @@ host_sys_memfd_create: fn(name: I64, flags: I64) -> I64 {
 host_sys_setuid: fn(uid: I64) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_SETUID})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_SETUID}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_SETUID}, uid, I64{0}, I64{0}, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_SETUID})
@@ -2581,7 +2728,7 @@ host_sys_setuid: fn(uid: I64) -> I64 {
 host_sys_setgid: fn(gid: I64) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_SETGID})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_SETGID}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_SETGID}, gid, I64{0}, I64{0}, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_SETGID})
@@ -2598,7 +2745,7 @@ host_sys_setgid: fn(gid: I64) -> I64 {
 host_sys_setgroups: fn(list: HostSysArray) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_SETGROUPS})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_SETGROUPS}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_SETGROUPS}, list.count, list.address, I64{0}, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_SETGROUPS})
@@ -2615,7 +2762,7 @@ host_sys_setgroups: fn(list: HostSysArray) -> I64 {
 host_sys_setresuid: fn(real: I64, effective: I64, saved: I64) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_SETRESUID})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_SETRESUID}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_SETRESUID}, real, effective, saved, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_SETRESUID})
@@ -2632,7 +2779,7 @@ host_sys_setresuid: fn(real: I64, effective: I64, saved: I64) -> I64 {
 host_sys_setresgid: fn(real: I64, effective: I64, saved: I64) -> I64 {
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_SETRESGID})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_SETRESGID}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_SETRESGID}, real, effective, saved, I64{0}, I64{0})
     }
     row: host_sys_count(I64{OS_SYS_SETRESGID})
@@ -2648,47 +2795,83 @@ host_sys_setresgid: fn(real: I64, effective: I64, saved: I64) -> I64 {
 // Typed entries for leaves whose counted word hooks are also called by
 // the process sandbox, descriptor code or fault-injection harness.
 priv host_sys_call_mmap: fn(pages: HostSysPages, protection: I64, flags: I64, fd: HostSysFd, offset: I64, program: Bool) -> I64 {
-    if !program { return os_map_untracked_i64(pages.address, pages.size, protection, flags, fd.number, offset) }
+    if !program {
+        refused: leaf_check_before(I64{OS_LEAF_INJECT_MMAP})
+        if (refused < I64{0}) { return refused }
+        return os_map_untracked_i64(pages.address, pages.size, protection, flags, fd.number, offset)
+    }
     host_sys_mmap(pages.address, pages.size, protection, flags, fd.number, offset)
 }
 
 priv host_sys_call_read: fn(fd: HostSysFd, buffer: HostSysBuffer, program: Bool) -> I64 {
-    if !program { return os_read_i64(fd.number, buffer.address, buffer.length) }
+    if !program {
+        refused: leaf_check_before(I64{OS_LEAF_INJECT_READ})
+        if (refused < I64{0}) { return refused }
+        return os_read_i64(fd.number, buffer.address, buffer.length)
+    }
     host_sys_read(fd.number, buffer.address, buffer.length)
 }
 
 priv host_sys_call_write: fn(fd: HostSysFd, buffer: HostSysBytes, program: Bool) -> I64 {
-    if !program { return os_write_i64(fd.number, buffer.address, buffer.length) }
+    if !program {
+        refused: leaf_check_before(I64{OS_LEAF_INJECT_WRITE})
+        if (refused < I64{0}) { return refused }
+        return os_write_i64(fd.number, buffer.address, buffer.length)
+    }
     host_sys_write(fd.number, buffer.address, buffer.length)
 }
 
 priv host_sys_call_open: fn(path: HostSysPath, flags: I64, mode: I64, program: Bool) -> I64 {
-    if !program { return os_open_i64(path.address, flags, mode) }
+    if !program {
+        refused: leaf_check_before(I64{OS_LEAF_INJECT_OPEN})
+        if (refused < I64{0}) { return refused }
+        return os_open_i64(path.address, flags, mode)
+    }
     host_sys_open(path.address, flags, mode)
 }
 
 priv host_sys_call_openat: fn(directory: HostSysFd, path: HostSysPath, flags: I64, mode: I64, program: Bool) -> I64 {
-    if !program { return os_openat_i64(directory.number, path.address, flags, mode) }
+    if !program {
+        refused: leaf_check_before(I64{OS_LEAF_INJECT_OPENAT})
+        if (refused < I64{0}) { return refused }
+        return os_openat_i64(directory.number, path.address, flags, mode)
+    }
     host_sys_openat(directory.number, path.address, flags, mode)
 }
 
 priv host_sys_call_close: fn(fd: HostSysFd, program: Bool) -> I64 {
-    if !program { return os_close_i64(fd.number) }
+    if !program {
+        refused: leaf_check_before(I64{OS_LEAF_INJECT_CLOSE})
+        if (refused < I64{0}) { return refused }
+        return os_close_i64(fd.number)
+    }
     host_sys_close(fd.number)
 }
 
 priv host_sys_call_socketpair: fn(domain: I64, kind: I64, protocol: I64, sv: HostSysOutput, program: Bool) -> I64 {
-    if !program { return os_socketpair_i64(domain, kind, protocol, sv.address) }
+    if !program {
+        refused: leaf_check_before(I64{OS_LEAF_INJECT_SOCKETPAIR})
+        if (refused < I64{0}) { return refused }
+        return os_socketpair_i64(domain, kind, protocol, sv.address)
+    }
     host_sys_socketpair(domain, kind, protocol, sv.address)
 }
 
 priv host_sys_call_fork: fn(program: Bool) -> I64 {
-    if !program { return os_fork_i64() }
+    if !program {
+        refused: leaf_check_before(I64{OS_LEAF_INJECT_FORK})
+        if (refused < I64{0}) { return refused }
+        return os_fork_i64()
+    }
     host_sys_fork()
 }
 
 priv host_sys_call_kill: fn(pid: I64, signal: I64, program: Bool) -> I64 {
-    if !program { return os_kill_i64(pid, signal) }
+    if !program {
+        refused: leaf_check_before(I64{OS_LEAF_INJECT_KILL})
+        if (refused < I64{0}) { return refused }
+        return os_kill_i64(pid, signal)
+    }
     host_sys_kill(pid, signal)
 }
 
@@ -2703,7 +2886,11 @@ priv host_sys_call_exit_group: fn(status: I64, program: Bool) -> I64 {
 }
 
 priv host_sys_call_memfd_create: fn(name: HostSysPath, flags: I64, program: Bool) -> I64 {
-    if !program { return os_memfd_create_i64(name.address, flags) }
+    if !program {
+        refused: leaf_check_before(I64{OS_LEAF_INJECT_MEMFD_CREATE})
+        if (refused < I64{0}) { return refused }
+        return os_memfd_create_i64(name.address, flags)
+    }
     host_sys_memfd_create(name.address, flags)
 }
 
@@ -2716,7 +2903,11 @@ priv host_sys_call_execve: fn(path: HostSysPath, argv: HostSysInput, envp: HostS
 }
 
 priv host_sys_call_wait4: fn(pid: I64, status: HostSysOutput, options: I64, rusage: HostSysOutput, program: Bool) -> I64 {
-    if !program { return os_wait4_i64(pid, status.address, options, rusage.address) }
+    if !program {
+        refused: leaf_check_before(I64{OS_LEAF_INJECT_WAIT4})
+        if (refused < I64{0}) { return refused }
+        return os_wait4_i64(pid, status.address, options, rusage.address)
+    }
     host_sys_wait4(pid, status.address, options, rusage.address)
 }
 
@@ -2726,7 +2917,11 @@ priv host_sys_call_geteuid: fn(program: Bool) -> I64 {
 }
 
 priv host_sys_call_prctl: fn(option: I64, a2: I64, a3: I64, a4: I64, a5: I64, program: Bool) -> I64 {
-    if !program { return os_prctl_i64(option, a2, a3, a4, a5) }
+    if !program {
+        refused: leaf_check_before(I64{OS_LEAF_INJECT_PRCTL})
+        if (refused < I64{0}) { return refused }
+        return os_prctl_i64(option, a2, a3, a4, a5)
+    }
     host_sys_prctl(option, a2, a3, a4, a5)
 }
 
@@ -2743,7 +2938,11 @@ priv host_sys_call_recvmsg: fn(fd: HostSysFd, message: HostSysInOut, flags: I64)
 }
 
 priv host_sys_call_fstat: fn(fd: HostSysFd, buffer: HostSysOutput, program: Bool) -> I64 {
-    if !program { return os_fstat_i64(fd.number, buffer.address) }
+    if !program {
+        refused: leaf_check_before(I64{OS_LEAF_INJECT_FSTAT})
+        if (refused < I64{0}) { return refused }
+        return os_fstat_i64(fd.number, buffer.address)
+    }
     host_sys_fstat(fd.number, buffer.address)
 }
 
@@ -2752,7 +2951,11 @@ priv host_sys_call_poll: fn(fds: HostSysArray, timeout: I64) -> I64 {
 }
 
 priv host_sys_call_lseek: fn(fd: HostSysFd, offset: I64, whence: I64, program: Bool) -> I64 {
-    if !program { return os_lseek_i64(fd.number, offset, whence) }
+    if !program {
+        refused: leaf_check_before(I64{OS_LEAF_INJECT_LSEEK})
+        if (refused < I64{0}) { return refused }
+        return os_lseek_i64(fd.number, offset, whence)
+    }
     host_sys_lseek(fd.number, offset, whence)
 }
 
@@ -2765,7 +2968,11 @@ priv host_sys_call_chdir: fn(path: HostSysPath) -> I64 {
 }
 
 priv host_sys_call_mkdir: fn(path: HostSysPath, mode: I64, program: Bool) -> I64 {
-    if !program { return os_mkdir_i64(path.address, mode) }
+    if !program {
+        refused: leaf_check_before(I64{OS_LEAF_INJECT_MKDIR})
+        if (refused < I64{0}) { return refused }
+        return os_mkdir_i64(path.address, mode)
+    }
     host_sys_mkdir(path.address, mode)
 }
 
@@ -2782,7 +2989,11 @@ priv host_sys_call_mkdirat: fn(dirfd: HostSysFd, path: HostSysPath, mode: I64) -
 }
 
 priv host_sys_call_unlinkat: fn(dirfd: HostSysFd, path: HostSysPath, flags: I64, program: Bool) -> I64 {
-    if !program { return os_unlinkat_i64(dirfd.number, path.address, flags) }
+    if !program {
+        refused: leaf_check_before(I64{OS_LEAF_INJECT_UNLINKAT})
+        if (refused < I64{0}) { return refused }
+        return os_unlinkat_i64(dirfd.number, path.address, flags)
+    }
     host_sys_unlinkat(dirfd.number, path.address, flags)
 }
 
@@ -2924,10 +3135,14 @@ priv host_sys_mlock: fn(pages: HostSysPages) -> I64 {
 }
 
 priv host_sys_writev: fn(fd: HostSysFd, bytes: HostSysBytes, word: I64, count: I64, program: Bool) -> I64 {
-    if !program { return os_writev_i64(fd.number, bytes.address, bytes.length, word, count) }
+    if !program {
+        refused: leaf_check_before(I64{OS_LEAF_INJECT_WRITEV})
+        if (refused < I64{0}) { return refused }
+        return os_writev_i64(fd.number, bytes.address, bytes.length, word, count)
+    }
     if (leaf_check_armed != I64{0}) {
         injected: leaf_check_before(I64{OS_LEAF_INJECT_WRITEV})
-        if (injected < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_WRITEV}, injected) }
+        if (injected < I64{0}) { return injected }
         leaf_ledger_enter(I64{OS_LEAF_INJECT_WRITEV}, fd.number, bytes.address, bytes.length, word, count)
     }
     sample: host_sys_count(I64{OS_SYS_WRITEV})
@@ -2937,7 +3152,6 @@ priv host_sys_writev: fn(fd: HostSysFd, bytes: HostSysBytes, word: I64, count: I
     if (leaf_ledger_live != I64{0}) {
         leaf_ledger_leave(I64{OS_LEAF_INJECT_WRITEV}, fd.number, bytes.address, bytes.length, word, result)
     }
-    if (result < I64{0}) { return leaf_check_floor(I64{OS_LEAF_INJECT_WRITEV}, result) }
     result
 }
 

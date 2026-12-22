@@ -87,6 +87,26 @@ build_path_is_relative_normal: fn(path: String) -> Bool {
     true
 }
 
+// Whether `path` names a folder beside the project's own (`../Core`): one
+// leading `..`, then a name, and nothing after it that leaves that folder.
+// Only a folder with a declared host source may have such a path
+// (build_validate_action): it is mounted read-only, never written.
+build_path_is_sibling: fn(path: String) -> Bool {
+    if !path.starts_with("../") { return false }
+    loop part in path.removeprefix("../").split("/") {
+        if part == "" || part == "." || part == ".." { return false }
+    }
+    true
+}
+
+#Test("a sibling path is one `..` and then names, and never climbs further") {
+    assert(build_path_is_sibling("../Core"))
+    assert(build_path_is_sibling("../Core/Build"))
+    loop path in [String]{"..", "../", "../.", "../..", "../../Core", "../Core/..", "../Core/../../etc", "../Core/", "Core", "./../Core", "/Core", "..Core", ""} {
+        assert(!build_path_is_sibling(path))
+    }
+}
+
 TargetSpec: struct {
     sources: [String],
     inputs: [String],
@@ -212,6 +232,19 @@ BuildResourcePool: enum {
             .Custom(_) -> 5
         }
     }
+
+    // The pool `name` names: the built-in one as_str spells that way, else
+    // a custom one.
+    named: fn(name: String) -> BuildResourcePool {
+        if name == {
+            "cpu" -> BuildResourcePool.CPU
+            "memory" -> BuildResourcePool.Memory
+            "linker" -> BuildResourcePool.Linker
+            "console" -> BuildResourcePool.Console
+            "gpu" -> BuildResourcePool.GPU
+            else -> BuildResourcePool.Custom(name.copy())
+        }
+    }
 }
 
 BuildResourcePoolSpec: struct {
@@ -252,7 +285,8 @@ KeptOutput: struct {
 }
 
 // A folder an action reads whole (`.file(b.folder(path))`): bound read-only
-// at `path` in its work tree, from `source`, a host folder (a dependency's),
+// at `path` in its work tree, from `source`, a host folder (a dependency's, or
+// one beside the project's own, whose `path` is `../<name>`),
 // else from the folder the find_folder probe `found` chose, else from `path`
 // under the project root. The action key hashes every file in it.
 ActionFolder: struct {
@@ -301,6 +335,10 @@ ActionSpec: struct {
     // How long the action may run, in milliseconds; None takes the
     // sandbox's default.
     timeout_ms: Int?,
+    // The most memory the action and everything it starts may hold together,
+    // in bytes; None leaves it uncapped. It changes no output, so like the
+    // time limit it is not part of the action's key.
+    memory_scope_bytes: Int?{None},
 
     new: fn(argv: [String]) -> ActionSpec {
         ActionSpec{
@@ -441,6 +479,12 @@ ActionSpec: struct {
         updated.timeout_ms = Val(limit)
         updated
     }
+
+    with_memory_scope: fn(self, bytes: Int) -> ActionSpec {
+        ^updated: self
+        updated.memory_scope_bytes = Val(bytes)
+        updated
+    }
 }
 
 HermeticBuildAction: struct {
@@ -464,6 +508,7 @@ HermeticBuildAction: struct {
     resource_pools: [BuildResourcePool],
     variant_identity: String?,
     timeout_ms: Int?,
+    memory_scope_bytes: Int?{None},
 
     reusable: fn(self) -> Bool { build_effects_reusable(self.caps) }
 }

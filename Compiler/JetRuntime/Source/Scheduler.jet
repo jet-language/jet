@@ -1970,9 +1970,14 @@ scheduler_monitor_scan: fn(root: I64, buffer: I64, turns: Bool) -> I64 {
 // Whether every active carrier is blocked inline in a fiber-less job and the
 // main thread is also blocked in sleep state (so no thread can ever make
 // progress when a replacement carrier is refused under RLIMIT_AS). The root
-// lock is held.
+// lock is held. A thread asleep on that lock (its word is 2 once one waits,
+// sync_thread_lock) waits on this check, not on a task: an inline job ends by
+// taking it (Task.jet task_run, scheduler_completion_order). While the
+// monitor holds the lock its word only moves from 1 to 2, and a carrier sets
+// 2 before it sleeps, so the word is read again after the scan: a carrier
+// that went to sleep on the lock during the scan is seen.
 scheduler_all_carriers_blocked_inline: fn(root: I64, buffer: I64) -> Bool {
-    if (sync_load(wrapping(root + I64{120})) > I64{0}) { return false }
+    if (sync_load(wrapping(root + I64{120})) > I64{0} || sync_load(root) == I64{2}) { return false }
     list: sync_load(wrapping(root + I64{128}))
     if (list == I64{0}) { return false }
     length: sync_load(list)
@@ -1989,7 +1994,8 @@ scheduler_all_carriers_blocked_inline: fn(root: I64, buffer: I64) -> Bool {
         }
         at += I64{1}
     }
-    scheduler_thread_blocked(I64{0}, buffer, true)
+    if !scheduler_thread_blocked(I64{0}, buffer, true) { return false }
+    sync_load(root) != I64{2}
 }
 
 // How many carriers the monitor starts into the room the blocked ones leave:

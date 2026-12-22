@@ -1061,7 +1061,7 @@ ownership_record_pattern_view: fn(ast_names: names_mod.NameTable, tables: founda
         return false
     }
     index: check.state.views.len() - 1
-    check.state.views[index].reborrow_parent = parent
+    if parent >= 0 { check.state.views[index].reborrow_parent = parent }
     check.state.views[index].lexical = access == foundation.AccessConvention.Write
     check.state.views[index].pattern = true
     true
@@ -1805,6 +1805,20 @@ ownership_view_has_access: fn(ast_names: names_mod.NameTable, tables: foundation
     false
 }
 
+// Whether writing `expr` changes only its own value: a whole `^` name whose type
+// holds a view without being one, as a cursor over a list does. Such a write
+// moves the cursor and never edits the place its view looks into.
+ownership_writes_view_holder: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, state: shared3.OwnershipState, expr: foundation.ExprNode, scopes: shared3.ScopeTable) -> Bool {
+    ^output_path: [String]{}
+    root: ownership_named_view_root(ast_names, tables, own, expr, ^output_path) ?? return false
+    if output_path.len() > 0 { return false }
+    index: shared3.scope_resolve_index_at(scopes, root, overlay.ast_over_expr_span(tables, own, expr)) ?? return false
+    if !scopes.bindings[index].mutable || shared3.binding_flag(scopes.bindings[index], shared3.BINDING_FLAG_PLACE_ALIAS) { return false }
+    ty: shared3.expr_unwrap_tag(type_table, type_delta, foundation.type_or(scopes.bindings[index].symbol.ty, foundation.TYPE_ID_UNIT))
+    if foundation.types_kind(type_table, type_delta, ty) == foundation.TypeKind.Apply && shared3.expr_view_application(type_table, type_delta, ty) { return false }
+    shared3.ownership_cached_type_holds_view(type_table, type_delta, state, ty)
+}
+
 // A live write view carried by the expression's root name: a `^place` pattern
 // window or a pin.
 ownership_write_view_exists_for_expr: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, state: shared3.OwnershipState, expr: foundation.ExprNode, scopes: shared3.ScopeTable) -> Bool {
@@ -1872,22 +1886,6 @@ ownership_view_descends_from: fn(state: shared3.OwnershipState, child: shared3.O
         parent = next_parent
     }
     false
-}
-
-// The live view a window opened through a view carrier reborrows:
-// `^edit[a..<b]` over the write view `edit` takes over edit's loan, and
-// `view[a..<b]` narrows the read view `view`. -1 when `source` does not step
-// through a live view over `place` that grants `access`.
-ownership_reborrow_parent: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, state: shared3.OwnershipState, source: foundation.ExprNode, place: shared3.OwnershipPlace, access: foundation.AccessConvention, scopes: shared3.ScopeTable) -> Int {
-    ^parent: -1
-    loop fact in state.views {
-        if !fact.active || fact.invalidated { skip }
-        if access == foundation.AccessConvention.Write && fact.access != foundation.AccessConvention.Write { skip }
-        if shared3.ownership_view_fact_matches_expr(ast_names, tables, own, fact, source, scopes) && ownership_place_extends(fact.source, place) {
-            parent = fact.seq
-        }
-    }
-    parent
 }
 
 // Whether `fact` is the reborrow parent `parent` or one of its ancestors.
@@ -1966,8 +1964,9 @@ ownership_write_capability: fn(type_table: foundation.Interner, type_delta: ^[fo
             return false
         }
     }
+    holder: ownership_writes_view_holder(type_table, type_delta, ast_names, tables, own, state, expr, scopes)
     loop place in places {
-        if shared3.ownership_place_refuses_write(state, place, scopes) {
+        if !holder && shared3.ownership_place_refuses_write(state, place, scopes) {
             shared3.ownership_report_static_write(place, overlay.ast_over_expr_span(tables, own, expr), ^diagnostics)
             return false
         }
@@ -1987,7 +1986,7 @@ ownership_write_capability: fn(type_table: foundation.Interner, type_delta: ^[fo
     }
     if !capability { return true }
     has_view: shared3.ownership_view_exists_for_expr(ast_names, tables, own, state, expr, scopes)
-    if has_view && ownership_view_has_access(ast_names, tables, own, state, expr, scopes, foundation.AccessConvention.Read) {
+    if has_view && !holder && ownership_view_has_access(ast_names, tables, own, state, expr, scopes, foundation.AccessConvention.Read) {
         diagnostics.push(ownership_diag_read_view_write(ast_names, tables, own, state, expr, places[0].root, overlay.ast_over_expr_span(tables, own, expr), scopes))
         return false
     }
@@ -3162,13 +3161,20 @@ ownership_check_call_receiver_with_footprint: fn(type_delta: ^[foundation.Intern
             return false
         }
     }
+    holder: ownership_writes_view_holder(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, check.tables_own, check.state, receiver, check.scopes)
     loop place in places {
-        if shared3.ownership_place_refuses_write(check.state, place, check.scopes) {
+        if !holder && shared3.ownership_place_refuses_write(check.state, place, check.scopes) {
             shared3.ownership_report_static_write(place, overlay.ast_over_expr_span(tables, check.tables_own, receiver), ^check.diagnostics)
             return false
         }
         if shared3.ownership_conflicting_view_for_expr(program.registration_graph.interner.names, tables, check.tables_own, ^check.state, place, foundation.AccessConvention.Write, receiver, check.scopes) == .Val(fact) {
-            check.diagnostics.push(shared3.ownership_diag_view_change(program.registration_graph.interner, ^type_delta, fact, place, action, overlay.ast_over_expr_span(tables, check.tables_own, receiver), check.scopes))
+            ^changed: shared3.ownership_place_snapshot(place)
+            if holder {
+                // The call changes the cursor, not the owner its view looks into.
+                if shared3.receiver_mark_place_root(program.registration_graph.interner.names, tables, check.tables_own, receiver) == .Val(root) { changed.root = root }
+                changed.projections = [String]{}
+            }
+            check.diagnostics.push(shared3.ownership_diag_view_change(program.registration_graph.interner, ^type_delta, fact, changed, action, overlay.ast_over_expr_span(tables, check.tables_own, receiver), check.scopes))
             return false
         }
         conflict: shared3.ownership_active_loan_conflict_for_expr(program.registration_graph.interner.names, tables, check.tables_own, ^check.state, place, foundation.AccessConvention.Write, receiver, check.scopes)
@@ -3182,7 +3188,7 @@ ownership_check_call_receiver_with_footprint: fn(type_delta: ^[foundation.Intern
     }
     if capability {
         has_view: shared3.ownership_view_exists_for_expr(program.registration_graph.interner.names, tables, check.tables_own, check.state, receiver, check.scopes)
-        if has_view && ownership_view_has_access(program.registration_graph.interner.names, tables, check.tables_own, check.state, receiver, check.scopes, foundation.AccessConvention.Read) {
+        if has_view && !holder && ownership_view_has_access(program.registration_graph.interner.names, tables, check.tables_own, check.state, receiver, check.scopes, foundation.AccessConvention.Read) {
             if expressions.pipe_value_is_name(base_places[0].root) {
                 check.diagnostics.push(ownership_diag_pipe_head_write(overlay.ast_over_expr_span(tables, check.tables_own, receiver), ""))
             } else {
@@ -6699,6 +6705,9 @@ OwnershipPlace: struct {
     root_span: foundation.Span,
     projections: [String],
     typed_projections: [OwnershipProjection],
+    // The view fact a call reached this place through: a cursor's own view, for
+    // the piece its `next` hands out. A view recorded over the place reborrows it.
+    lent_by: Int{-1},
 }
 
 OwnershipViewFact: struct {
@@ -7139,7 +7148,7 @@ ownership_state_init: fn() -> OwnershipState {
 }
 
 ownership_place_snapshot: fn(source: OwnershipPlace) -> OwnershipPlace {
-    ^result: OwnershipPlace{root: source.root.copy(), root_name: source.root_name, root_id: source.root_id, root_span: source.root_span, projections: [String]{}, typed_projections: [OwnershipProjection]{}}
+    ^result: OwnershipPlace{root: source.root.copy(), root_name: source.root_name, root_id: source.root_id, root_span: source.root_span, projections: [String]{}, typed_projections: [OwnershipProjection]{}, lent_by: source.lent_by}
     loop projection in source.projections { result.projections.push(projection.copy()) }
     loop typed_projection in source.typed_projections {
         result.typed_projections.push(typed_projection.copy())
@@ -7938,6 +7947,7 @@ ownership_record_view_fact_inner: fn(state: ^OwnershipState, carrier: String, ca
             seq: fact_seq,
             loan_seq: loan_seq,
             loan_span: associated_loan_span,
+            reborrow_parent: source.lent_by,
             active: true,
             invalidated: false,
             invalidated_span: carrier_span,
@@ -8124,6 +8134,22 @@ ownership_record_binding_view: fn(ast_names: names_mod.NameTable, tables: founda
         state.views[recorded].reborrow_parent = parent
     }
     valid
+}
+
+// The live view a window opened through a view carrier reborrows:
+// `^edit[a..<b]` over the write view `edit` takes over edit's loan, and
+// `view[a..<b]` narrows the read view `view`. -1 when `source` does not step
+// through a live view over `place` that grants `access`.
+ownership_reborrow_parent: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, state: OwnershipState, source: foundation.ExprNode, place: OwnershipPlace, access: foundation.AccessConvention, scopes: ScopeTable) -> Int {
+    ^parent: -1
+    loop fact in state.views {
+        if !fact.active || fact.invalidated { skip }
+        if access == foundation.AccessConvention.Write && fact.access != foundation.AccessConvention.Write { skip }
+        if ownership_view_fact_matches_expr(ast_names, tables, own, fact, source, scopes) && ownership_place_extends(fact.source, place) {
+            parent = fact.seq
+        }
+    }
+    parent
 }
 
 ownership_append_view_source_projections: fn(place: OwnershipPlace, projections: [foundation.ViewSourceProjection], span: foundation.Span) -> OwnershipPlace {

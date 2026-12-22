@@ -1,61 +1,78 @@
-# Claim: when a required Linux 5.14 floor system call answers ENOSYS, a real
+# Claim: when a process-core Linux 5.14 system call answers ENOSYS, a real
 # program ends right there with R0814 and exit 70, on O0, O1 and O2: what it
 # printed before the call is kept and nothing after the call runs. Unfaulted,
-# or refused with any other errno, the same call never stops the program.
+# or refused with any other errno, the same call never stops the program. A
+# call a file system can lack is an ordinary error even on ENOSYS.
 requires: os-name:linux
 env: NO_COLOR=1
 env: JETPACK_ROOT={work}/jetpack
 copy: {root}/Compiler/JetBackend/Source/OS/LinuxX64Syscalls.jet leaves
+capture: getpgid = text file.after_first("\nOS_LEAF_INJECT_GETPGID: ").line(0) leaves
 capture: open = text file.after_first("\nOS_LEAF_INJECT_OPEN: ").line(0) leaves
-write: main.jet = "use files: core.files\n\nrun: fn() {\n    print(\"before\")\n    _: files.read(\"/etc/hostname\")\n    print(\"after\")\n}\n"
+write: main.jet = "use {\n    files: core.files\n    sys: core.sys\n}\n\nrun: fn() {\n    print(\"before\")\n    group: sys.getpgid(0) !! -1\n    if group < 0 {\n        print(\"group refused\")\n    } else {\n        print(\"group\")\n    }\n    text: files.read(\"/dev/null\") !! \"refused\"\n    if text == \"\" {\n        print(\"file\")\n    } else {\n        print(\"file refused\")\n    }\n    print(\"after\")\n}\n"
 step: jet build -O0 main.jet
 exit: 0
 step unfaulted_o0: built
 exit: 0
-stdout: = "before\nafter\n"
+stdout: = "before\ngroup\nfile\nafter\n"
 stderr: empty
 step refused_o0: built
-env: JET_LEAF_FAULT={cap:open}:13:1
+env: JET_LEAF_FAULT={cap:getpgid}:3:1
 exit: 0
-stdout: = "before\nafter\n"
+stdout: = "before\ngroup refused\nfile\nafter\n"
 stderr: empty
 step missing_o0: built
-env: JET_LEAF_FAULT={cap:open}:38:1
+env: JET_LEAF_FAULT={cap:getpgid}:38:1
 exit: 70
 stdout: = "before\n"
-stderr: ~ "Stop: Jet.LinuxKernelFloorMissing:" # the stop is the registered kernel-floor fault, not a file error
+stderr: ~ "Stop: Jet.LinuxKernelFloorMissing:" # the stop is the registered kernel-floor fault, not a refused group lookup
 stderr: ~ "Linux 5.14" # the report names the oldest supported kernel
+step optional_open_o0: built
+env: JET_LEAF_FAULT={cap:open}:38:1
+exit: 0
+stdout: = "before\ngroup\nfile refused\nafter\n"
+stderr: empty
 step: jet build -O1 main.jet
 exit: 0
 step unfaulted_o1: built
 exit: 0
-stdout: = "before\nafter\n"
+stdout: = "before\ngroup\nfile\nafter\n"
 stderr: empty
 step refused_o1: built
-env: JET_LEAF_FAULT={cap:open}:13:1
+env: JET_LEAF_FAULT={cap:getpgid}:3:1
 exit: 0
-stdout: = "before\nafter\n"
+stdout: = "before\ngroup refused\nfile\nafter\n"
 stderr: empty
 step missing_o1: built
-env: JET_LEAF_FAULT={cap:open}:38:1
+env: JET_LEAF_FAULT={cap:getpgid}:38:1
 exit: 70
 stdout: = "before\n"
-stderr: ~ "Stop: Jet.LinuxKernelFloorMissing:" # the stop is the registered kernel-floor fault, not a file error
+stderr: ~ "Stop: Jet.LinuxKernelFloorMissing:" # the stop is the registered kernel-floor fault, not a refused group lookup
 stderr: ~ "Linux 5.14" # the report names the oldest supported kernel
+step optional_open_o1: built
+env: JET_LEAF_FAULT={cap:open}:38:1
+exit: 0
+stdout: = "before\ngroup\nfile refused\nafter\n"
+stderr: empty
 step: jet build -O2 main.jet
 exit: 0
 step unfaulted_o2: built
 exit: 0
-stdout: = "before\nafter\n"
+stdout: = "before\ngroup\nfile\nafter\n"
 stderr: empty
 step refused_o2: built
-env: JET_LEAF_FAULT={cap:open}:13:1
+env: JET_LEAF_FAULT={cap:getpgid}:3:1
 exit: 0
-stdout: = "before\nafter\n"
+stdout: = "before\ngroup refused\nfile\nafter\n"
 stderr: empty
 step missing_o2: built
-env: JET_LEAF_FAULT={cap:open}:38:1
+env: JET_LEAF_FAULT={cap:getpgid}:38:1
 exit: 70
 stdout: = "before\n"
-stderr: ~ "Stop: Jet.LinuxKernelFloorMissing:" # the stop is the registered kernel-floor fault, not a file error
+stderr: ~ "Stop: Jet.LinuxKernelFloorMissing:" # the stop is the registered kernel-floor fault, not a refused group lookup
 stderr: ~ "Linux 5.14" # the report names the oldest supported kernel
+step optional_open_o2: built
+env: JET_LEAF_FAULT={cap:open}:38:1
+exit: 0
+stdout: = "before\ngroup\nfile refused\nafter\n"
+stderr: empty

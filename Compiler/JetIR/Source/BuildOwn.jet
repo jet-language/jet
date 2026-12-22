@@ -2508,6 +2508,54 @@ close_disarm: fn(b: ^Builder, slot: Int) {
     _: emit2(^b.f, Op2.BitOr, armed, armed, live, OVERFLOW_WRAP, b.line)
 }
 
+// Whether a copy of type row `row` allocates its own owned TableSlots buffers
+// (leaving the source's buffers independent and still needing the source's
+// scope-exit Close), without sharing any uncopied raw buffer, view, closure
+// box, move-only handle, or user Close method.
+close_keep_on_copy: fn(m: ^Module, p: Program, row: Int) -> Bool {
+    if row < 0 || has_observable_close(^m, p, row) { return false }
+    ^seen: [Int:Bool]{}
+    ^pending: [Int]{row}
+    ^has_table: false
+    loop pending.len() > 0 {
+        cur: pending.pop() ?? break
+        if seen.get(cur) != None { skip }
+        seen[cur] = true
+        if cur < 0 { return false }
+        if close_handle(m, cur) { return false }
+        if m.types[cur].clone.id != U32{0} && name2(m, m.types[cur].clone) == closure_share() {
+            return false
+        }
+        ty: row_ty2(m, p, cur)
+        if !foundation.type_is_none(view_element(m, p, ty)) {
+            return false
+        }
+        if !foundation.type_is_none(raw_table_buf_header(m, p, ty)) {
+            return false
+        }
+        table_elem: table_slots_element(m, p, ty)
+        if !foundation.type_is_none(table_elem) {
+            has_table = true
+            if value_type2(^m, p, table_elem) == .Val(elem_row) { pending.push(elem_row) }
+            skip
+        }
+        loop next_row in close_part_rows(^m, p, cur) { pending.push(next_row) }
+    }
+    has_table
+}
+
+// Disarms `source`'s scope-exit Close after a handoff produced `owned` for a
+// consumer: disarms on a move (`owned == source`) or when the copy does not
+// leave independent buffers, and keeps `source` armed when a deep copy left
+// `source` still owning its own table buffers.
+close_handed: fn(m: ^Module, p: Program, b: ^Builder, source: Int, owned: Int) {
+    if source < 0 || owned < 0 || b.closes.len() == 0 { return }
+    if !closes2(b, source) && place_index(b, source) < 0 { return }
+    if owned == source || !close_keep_on_copy(^m, p, b.f.slot_type[source]) {
+        close_disarm(^b, source)
+    }
+}
+
 // Re-arms the variable in `slot` after a new value is stored into it: the
 // new value is whole.
 close_rearm: fn(b: ^Builder, slot: Int) {

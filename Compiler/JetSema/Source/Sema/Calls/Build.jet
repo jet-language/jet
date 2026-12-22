@@ -1232,14 +1232,6 @@ GenerateSplices: struct {
     values: [shared3.TExpr],
 }
 
-// The first splice marker, a 19-digit Int; every marker shares the prefix,
-// and a template that spells the prefix itself is refused.
-GENERATE_SPLICE_BASE: 4611686018427387000
-
-GENERATE_SPLICE_PREFIX: "4611686018427387"
-
-GENERATE_SPLICE_LIMIT: 1000
-
 // The generated body is expanded and formatted under an empty compile-time
 // scope. A `#{name}` still unbound there that names a build local is spliced:
 // the body is expanded again with each such name bound to its marker, so the
@@ -1255,7 +1247,7 @@ generate_splices: fn(type_delta: ^[foundation.InternerDelta], tables: foundation
     ^splices: GenerateSplices{source: shared3.generate_format(gen_names, ^generated, items), markers: [Int]{}, args: [foundation.CallArg]{}, values: [shared3.TExpr]{}}
     scope: splice_scope(^type_delta, tables, ^splices, span, named, program, environment, ^check) ?? return None
     if splices.markers.len() == 0 { return Val(splices) }
-    spliced: shared3.derive_expand_template_body(program.registration_graph.interner, ^type_delta, ^gen_names, ^generated.tables, template, scope, ^check.diagnostics) ?? return None
+    spliced: shared3.derive_expand_template_body(program.registration_graph.interner, ^type_delta, ^gen_names, ^generated.tables, template, scope, ^check.diagnostics, spliced: true) ?? return None
     splices.source = shared3.generate_format(gen_names, ^generated, spliced)
     Val(splices)
 }
@@ -1286,7 +1278,7 @@ splice_scope: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.AST
             check.diagnostics.push(shared3.error2("E3502", span, "`b.generate` can't splice `#{{{name}}}`, a `{foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, value.ty))}`", "a build local enters the generated items as a literal, and only String, Int and Bool values and lists of them have one", "splice a String, Int or Bool built from `{name}`"))
             return None
         }
-        marker: GENERATE_SPLICE_BASE + splices.markers.len()
+        marker: shared3.GENERATE_SPLICE_BASE + splices.markers.len()
         bound: if named && value.ty == foundation.TYPE_ID_STRING { foundation.CtValue.Str{value: "{marker}"} } else { foundation.CtValue.Int{value: marker} }
         scope.push(foundation.NamedCtValue{name: name, value: bound})
         splices.markers.push(marker)
@@ -1294,8 +1286,8 @@ splice_scope: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.AST
         splices.values.push(value)
     }
     if splices.markers.len() == 0 { return Val(scope) }
-    if splices.markers.len() > GENERATE_SPLICE_LIMIT || splices.source.contains(GENERATE_SPLICE_PREFIX) {
-        check.diagnostics.push(shared3.error2("E3502", span, "{owner} can't splice build locals into these items", "the items splice more than {GENERATE_SPLICE_LIMIT} build locals, or already spell the splice marker prefix `{GENERATE_SPLICE_PREFIX}`", "splice fewer build locals, or write that number another way"))
+    if splices.markers.len() > shared3.GENERATE_SPLICE_LIMIT || splices.source.contains(shared3.GENERATE_SPLICE_PREFIX) {
+        check.diagnostics.push(shared3.error2("E3502", span, "{owner} can't splice build locals into these items", "the items splice more than {shared3.GENERATE_SPLICE_LIMIT} build locals, or already spell the splice marker prefix `{shared3.GENERATE_SPLICE_PREFIX}`", "splice fewer build locals, or write that number another way"))
         return None
     }
     Val(scope)
@@ -2424,7 +2416,11 @@ code_value2: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTT
     }
     ^splices: GenerateSplices{source: "", markers: [Int]{}, args: [foundation.CallArg]{}, values: [TExpr]{}}
     if items_written.len() > 0 && statements.len() == items_written.len() {
-        splices.source = code_statements(program.registration_graph.interner.names, ^generated, statements)
+        // The formatter keeps the name table it is given, so it gets one of
+        // the body's own names, never the whole program's.
+        ^empty_template: [foundation.DeriveBodyItem]{}
+        ^gen_names: sema_build_remap_local_names(program.registration_graph.interner.names, check.tables_own, ^generated.tables, ^empty_template)
+        splices.source = code_statements(gen_names, ^generated, statements)
         // A body's statements are substituted, never run: a `#{name}` naming
         // a String build local pastes as in any `#code` value, and a paste
         // naming no local, such as `#{f.body}`, stays as written. They are
@@ -2432,9 +2428,7 @@ code_value2: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTT
         // in and the formatter reads.
         scope: splice_scope(^type_delta, tables, ^splices, span, true, program, environment, ^check) ?? return None
         if splices.markers.len() > 0 {
-            ^expansion: DeriveExpansion{scope: scope, failure: None}
-            ^empty_template: [foundation.DeriveBodyItem]{}
-            ^gen_names: sema_build_remap_local_names(program.registration_graph.interner.names, check.tables_own, ^generated.tables, ^empty_template)
+            ^expansion: DeriveExpansion{scope: scope, spliced: true, failure: None}
             expanded: derive_expand_stmts(program.registration_graph.interner, ^type_delta, ^gen_names, ^generated.tables, ^expansion, statements)
             if expansion.failure == .Val(failure) {
                 check.diagnostics.push(failure)

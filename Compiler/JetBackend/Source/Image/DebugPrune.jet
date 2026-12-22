@@ -29,10 +29,15 @@
 //   previous function's end (the first's from the base), then five ulebs:
 //   the code length, the name and the file path (string offsets), the
 //   declaration line and the byte length of its rows, followed by those
-//   rows as the object block holds them. Strings: the compilation
-//   directory at 0 (the runtime library's block's is
-//   X64_JETLINE_RUNTIME_DIRECTORY, Jetline.jet), then the names and the
-//   paths, each string once, NUL terminated.
+//   rows as the object block holds them. Then the inline entries of the
+//   functions with inlined code, by record index, as the object block's
+//   (Image/Dwarf.jet jet_line_threads), each its record's index in this
+//   block and its string offsets in these strings; a reader that walks the
+//   records alone never sees them, and the fault report's frame walk
+//   (JetRuntime Fault.jet trace_inline_frames) names the inlined frames
+//   from them. Strings: the compilation directory at 0 (the runtime
+//   library's block's is X64_JETLINE_RUNTIME_DIRECTORY, Jetline.jet), then
+//   the names and the paths, each string once, NUL terminated.
 use threads_mod: jet_foundation.threads
 use foundation: jet_foundation.common
 
@@ -743,9 +748,10 @@ link_range_end: fn(lists: [U8], from: Int, end: Int) -> Int {
     -1
 }
 
-// One object block's live records (`count` from `records`), as one linked
-// block appended to `linked`; nothing when none is live.
-link_jetline_block: fn(linked: ^[U8], table: [U8], records: Int, count: Int, strings: Int, rows: Int, end: Int, text_start: Int, text_end: Int) -> Bool {
+// One object block's live records (`count` from `records`), with their
+// inline entries in [inlines, end), as one linked block appended to
+// `linked`; nothing when none is live.
+link_jetline_block: fn(linked: ^[U8], table: [U8], records: Int, count: Int, strings: Int, rows: Int, inlines: Int, end: Int, text_start: Int, text_end: Int) -> Bool {
     ^live: [Int]{}
     ^starts: [Int]{}
     if count > 64 {
@@ -765,6 +771,15 @@ link_jetline_block: fn(linked: ^[U8], table: [U8], records: Int, count: Int, str
         }
     }
     if live.len() == 0 { return true }
+    // Each inline entry's start past its record index, by record index.
+    ^entries: [Int:Int]{}
+    ^cursor: inlines
+    loop cursor < end {
+        index: common.link_debug_uleb(table, ^cursor)
+        entry: cursor
+        if index < 0 || index >= count || !link_jetline_inline_end(table, ^cursor, end) { return false }
+        entries[index] = entry
+    }
     order: if sorted { live.move() } else { common.link_sort_by(live, starts) }
     ^texts: [U8]{}
     if rows > strings { texts.try_reserve(rows - strings) !! () }
@@ -772,10 +787,12 @@ link_jetline_block: fn(linked: ^[U8], table: [U8], records: Int, count: Int, str
     ^moved: [Int:Int]{}
     if !link_jetline_string(^texts, ^moved, table, strings, rows) { return false }
     ^body: [U8]{}
-    if end > rows { body.try_reserve(end - rows + order.len() * 16) !! () }
+    if inlines > rows { body.try_reserve(inlines - rows + order.len() * 16) !! () }
+    ^appendix: [U8]{}
+    if end > inlines { appendix.try_reserve(end - inlines) !! () }
     base: common.link_debug_addr(table, order[0])
     ^previous: base
-    loop record in order {
+    loop (position, record) in order {
         start: common.link_debug_addr(table, record)
         size: common.link_debug_le(table, record + 8, 4)
         name: strings + common.link_debug_le(table, record + 12, 4)
@@ -785,7 +802,10 @@ link_jetline_block: fn(linked: ^[U8], table: [U8], records: Int, count: Int, str
         }
         from: rows + common.link_debug_le(table, record + 24, 4)
         to: from + common.link_debug_le(table, record + 28, 4)
-        if from > end || to > end { return false }
+        if from > inlines || to > inlines { return false }
+        if entries.get((record - records) /% 32) == .Val(entry) {
+            if !link_jetline_inline_entry(^appendix, ^texts, ^moved, table, entry, position, strings, rows) { return false }
+        }
         // Sorted by start, a start is never below the previous start; it is
         // below the previous end only where two records overlap.
         common.sleb(^body, start - previous)
@@ -800,11 +820,54 @@ link_jetline_block: fn(linked: ^[U8], table: [U8], records: Int, count: Int, str
     block: linked.len()
     common.elf64_u32(^linked, 0)
     common.elf64_u32(^linked, order.len())
-    common.elf64_u32(^linked, 20 + body.len())
+    common.elf64_u32(^linked, 20 + body.len() + appendix.len())
     common.elf64_u64(^linked, base)
     linked.extend(^^body)
+    linked.extend(^^appendix)
     linked.extend(^^texts)
     common.patch_length(^linked, block)
+    true
+}
+
+// Past one object inline entry's sites and runs at `at` (after its record
+// index); false when it runs past `limit`.
+link_jetline_inline_end: fn(table: [U8], at: ^Int, limit: Int) -> Bool {
+    sites: common.link_debug_uleb(table, ^at)
+    if sites < 0 { return false }
+    loop _ in 0..<(sites * 5) {
+        if common.link_debug_uleb(table, ^at) < 0 || at > limit { return false }
+    }
+    runs: common.link_debug_uleb(table, ^at)
+    if runs < 0 { return false }
+    loop _ in 0..<(runs * 3) {
+        if common.link_debug_uleb(table, ^at) < 0 || at > limit { return false }
+    }
+    at <= limit
+}
+
+// The object inline entry at `entry` (past its record index), checked by
+// link_jetline_inline_end, onto `out` as the linked block's entry of the
+// record at `position`: its names and paths move into `texts` as the
+// records' do.
+link_jetline_inline_entry: fn(out: ^[U8], texts: ^[U8], moved: ^[Int:Int], table: [U8], entry: Int, position: Int, strings: Int, rows: Int) -> Bool {
+    ^at: entry
+    sites: common.link_debug_uleb(table, ^at)
+    common.uleb(^out, position)
+    common.uleb(^out, sites)
+    loop _ in 0..<sites {
+        name: strings + common.link_debug_uleb(table, ^at)
+        file: strings + common.link_debug_uleb(table, ^at)
+        if !link_jetline_string(^texts, ^moved, table, name, rows) || !link_jetline_string(^texts, ^moved, table, file, rows) {
+            return false
+        }
+        common.uleb(^out, moved.get(name) ?? 0)
+        common.uleb(^out, moved.get(file) ?? 0)
+        // The site it sits in, its call's line and its declaration line.
+        loop _ in 0..<3 { common.uleb(^out, common.link_debug_uleb(table, ^at)) }
+    }
+    runs: common.link_debug_uleb(table, ^at)
+    common.uleb(^out, runs)
+    loop _ in 0..<(runs * 3) { common.uleb(^out, common.link_debug_uleb(table, ^at)) }
     true
 }
 
@@ -1052,9 +1115,14 @@ link_lists_prune: fn(lists: ^[U8], referred: [Int], moved: ^[Int:Int], ranges: B
 // ---------------------------------------------------------------------------
 // .debug_jetline.
 
+// The flag of an object block's count word (Image/Dwarf.jet
+// jet_line_threads) that says the block ends with its inline entries'
+// offset: a block without it (an older object's or pack's) has none.
+X64_JETLINE_INLINES: 0x80000000
+
 // `table`'s object blocks as linked blocks (the format above), the dropped
-// functions' records left out; false when a block's records, strings or
-// rows run past it.
+// functions' records left out; false when a block's records, strings, rows
+// or inline entries run past it.
 link_jetline_link: fn(table: ^[U8], text_start: Int, text_end: Int) -> Bool {
     ^linked: [U8]{}
     linked.try_reserve(table.len()) !! ()
@@ -1062,13 +1130,19 @@ link_jetline_link: fn(table: ^[U8], text_start: Int, text_end: Int) -> Bool {
     loop at < table.len() {
         length: link_debug_le(table, at, 4)
         end: at + 4 + length
-        count: link_debug_le(table, at + 4, 4)
+        word: link_debug_le(table, at + 4, 4)
+        flagged: word >= 0 && word & X64_JETLINE_INLINES != 0
+        count: if flagged { word - X64_JETLINE_INLINES } else { word }
         strings: at + link_debug_le(table, at + 8, 4)
         rows: at + link_debug_le(table, at + 12, 4)
-        if length < 12 || end > table.len() || at + 16 + 32 * count > strings || strings > rows || rows > end {
+        // A flagged block's entries run from the offset its last u32 holds
+        // to that word.
+        inlines: if flagged { at + link_debug_le(table, end - 4, 4) } else { end }
+        inlines_end: if flagged { end - 4 } else { end }
+        if length < (if flagged { 16 } else { 12 }) || end > table.len() || count < 0 || at + 16 + 32 * count > strings || strings > rows || rows > inlines || inlines > inlines_end {
             return false
         }
-        if !link_jetline_block(^linked, table, at + 16, count, strings, rows, end, text_start, text_end) {
+        if !link_jetline_block(^linked, table, at + 16, count, strings, rows, inlines, inlines_end, text_start, text_end) {
             return false
         }
         at = end

@@ -166,6 +166,37 @@ priv gap_verify: fn(m: ^shared3.Module) {
     }
 }
 
+// Each element is taken as it is built. Kept for the end, only the last
+// move would still be known and every earlier one would be copied.
+#Test("a list literal takes every element it moves") {
+    loop taken in ([Bool]{true, false}) {
+        ^m: gap_module()
+        p: shared3.program_standalone()
+        ^b: gap_builder(^m, "elements")
+        text: foundation.TYPE_ID_STRING
+        list: shared3.type_make2(^m, p, foundation.TypeView.List{element: text})
+        ^steps: [Int]{}
+        ^elements: [Int]{}
+        loop name in ([String]{"a", "b", "c"}) {
+            _: shared3.param_slot(^m, p, ^b, text, false, true, name) ?? panic("no layout for parameter {name}")
+            elements.push(if taken { gap_take(^m, p, ^b, name, text) } else { gap_read(^m, p, ^b, name, text) })
+        }
+        built: shared3.node2(^m, p, ^b, list, foundation.NodeKind.ListLit{values: elements}, GAP_SPAN)
+        steps.push(gap_let(^b, "held", list, built))
+        shared3.stmts2(^m, p, ^b, steps)
+        shared3.return_fallthrough(^m, p, ^b)
+        assert_eq(b.error, "")
+        assert_eq(b.failures.len(), 0)
+        ^copies: 0
+        loop at in 0..<b.f.op.len() {
+            if b.f.op[at] == .CallRuntime && shared3.name_at(m, b.f.a[at]) == "jet_rt_string_clone_into" { copies += 1 }
+        }
+        assert_eq(copies, if taken { 0 } else { 3 })
+        m.functions.push(b.f.move())
+        gap_verify(^m)
+    }
+}
+
 // A body that denies panics may hand the value on before it refills the
 // place, and a cancel can still stop it there.
 #Test("a stop after a moved-out value ended zeroes the place it left") {

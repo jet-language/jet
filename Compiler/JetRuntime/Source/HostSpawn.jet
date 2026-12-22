@@ -20,11 +20,14 @@
 // scriptFallback I64@16, searched I64@24 (Linux ignores searched), and Core's
 // NUL argv/env pointer columns. Source alone computes PATH and fallback policy.
 // no PATH search, environment read/write, authority, digest, or error policy.
-// Child104 shared carrier: mutex0,pid8,reaped16,status24,stdin32,stdout40,
+// Child120 shared carrier: mutex0,pid8,reaped16,status24,stdin32,stdout40,
 // stderr48,pty56,refs64, and the reap's rusage: peak_rss_kib72 (-2 when
 // the reap cannot attribute a peak to the child), user_cpu_ns80,
 // system_cpu_ns88 (-1 until reaped); scope96, the owned
-// memory_scope directory text or 0, removed at the reap or the last drop.
+// memory_scope directory text or 0, removed at the reap or the last drop;
+// status page104 (a sandboxed spawn's page its init writes the program's
+// status to, sandbox_init, else 0) and program112 (that program's pid here,
+// or 0).
 // A native descriptor of -1 is absent/closed.
 // shared aliases; last release closes streams. Source owns kill/reap/drop
 // cleanup policy and calls the corresponding raw operations explicitly.
@@ -155,6 +158,12 @@ SPAWN_SPEC_BYTES: I64{264}
     jet_rt_free(spec, SPAWN_SPEC_BYTES, I64{8})
 }
 
+// A CLOEXEC copy of descriptor `number` at or above `minimum`
+// (F_DUPFD_CLOEXEC), or a negative errno.
+spawn_dup: fn(number: I64, minimum: I64) -> I64 {
+    host_sys_call_fcntl(HostSysFd{number: number}, I64{1030}, minimum, HOST_SYS_PROGRAM)
+}
+
 // Prepare a CLOEXEC pipe; each half is immediately moved above every child
 // target before any fork or dup2. scratch borrows one eight-byte pipe2 output.
 spawn_pipe: fn(scratch: I64, minimum: I64, read_out: I64, write_out: I64) -> I64 {
@@ -164,12 +173,12 @@ spawn_pipe: fn(scratch: I64, minimum: I64, read_out: I64, write_out: I64) -> I64
     packed: fd_word(scratch, I64{0})
     a: packed & I64{4294967295}
     b: (packed >> I64{32}) & I64{4294967295}
-    x: host_sys_call_fcntl(HostSysFd{number: a}, I64{1030}, minimum, HOST_SYS_PROGRAM)
-    y: if (x < I64{0}) { x } else { host_sys_call_fcntl(HostSysFd{number: b}, I64{1030}, minimum, HOST_SYS_PROGRAM) }
-    ^_: host_sys_call_close(HostSysFd{number: a}, HOST_SYS_PROGRAM)
-    ^_: host_sys_call_close(HostSysFd{number: b}, HOST_SYS_PROGRAM)
+    x: spawn_dup(a, minimum)
+    y: if (x < I64{0}) { x } else { spawn_dup(b, minimum) }
+    spawn_close(a)
+    spawn_close(b)
     if (y < I64{0}) {
-        if (x >= I64{0}) { ^_: host_sys_call_close(HostSysFd{number: x}, HOST_SYS_PROGRAM) }
+        spawn_close(x)
         return y
     }
     fd_put(read_out, I64{0}, x)
@@ -179,7 +188,7 @@ spawn_pipe: fn(scratch: I64, minimum: I64, read_out: I64, write_out: I64) -> I64
 
 spawn_dup_above: fn(state: I64, minimum: I64) -> I64 {
     fd_lock(state)
-    result: if (fd_word(state, I64{16}) != I64{0}) { I64{-9} } else { host_sys_call_fcntl(HostSysFd{number: fd_word(state, I64{8})}, I64{1030}, minimum, HOST_SYS_PROGRAM) }
+    result: if (fd_word(state, I64{16}) != I64{0}) { I64{-9} } else { spawn_dup(fd_word(state, I64{8}), minimum) }
     fd_unlock(state)
     result
 }
@@ -188,7 +197,7 @@ spawn_close: fn(number: I64) {
     if (number >= I64{0}) { ^_: host_sys_call_close(HostSysFd{number: number}, HOST_SYS_PROGRAM) }
 }
 
-SPAWN_CHILD_BYTES: I64{104}
+SPAWN_CHILD_BYTES: I64{120}
 
 spawn_child_new: fn() -> I64 {
     child: jet_rt_alloc(SPAWN_CHILD_BYTES, I64{8})
@@ -205,7 +214,39 @@ spawn_child_new: fn() -> I64 {
     fd_put(child, I64{80}, I64{-1})
     fd_put(child, I64{88}, I64{-1})
     fd_put(child, I64{96}, I64{0})
+    fd_put(child, I64{104}, I64{0})
+    fd_put(child, I64{112}, I64{0})
     child
+}
+
+// The status page of a sandboxed spawn: one word, the program's wait status
+// with bit 32 set once its init wrote it. Freed with the child record.
+SPAWN_STATUS_BYTES: I64{4096}
+
+spawn_status_drop: fn(child: I64) {
+    page: fd_word(child, I64{104})
+    if (page != I64{0}) { trap_unmap(page, SPAWN_STATUS_BYTES) }
+    fd_put(child, I64{104}, I64{0})
+}
+
+// The pid whose /proc entry shows the program: a sandboxed one's own (the
+// init's first child), 0 when it is not known, else the child's.
+spawn_live_pid: fn(child: I64) -> I64 {
+    if (fd_word(child, I64{104}) == I64{0}) { return fd_word(child, I64{8}) }
+    fd_word(child, I64{112})
+}
+
+// The sandboxed program's pid, the first child of its init `pid`
+// (/proc/<pid>/task/<pid>/children lists them oldest first); 0 when the
+// kernel has no such file or it is gone (or its pid is PERF_PARANOID_NONE,
+// whose signals then go through the init).
+spawn_program_pid: fn(pid: I64) -> I64 {
+    path: process_execution_proc_path(pid, rt_static_text("/task/"))
+    rt_text_push_number(path, pid)
+    jet_rt_string_builder_push(path, rt_static_text("/children"))
+    found: perf_samples_sysctl(path)
+    jet_rt_string_drop(path)
+    if (found == PERF_PARANOID_NONE) { I64{0} } else { found }
 }
 
 // One struct timeval (seconds, microseconds) of a struct rusage, in ns.
@@ -263,8 +304,8 @@ spawn_pty: fn(terminal: I64, scratch: I64, minimum: I64, child: I64) -> I64 {
         }
     }
     if (result == I64{0}) { fd_put(scratch, I64{64}, I64{1}) }
-    copied_master: if (result < I64{0}) { result } else { host_sys_call_fcntl(HostSysFd{number: master}, I64{1030}, minimum, HOST_SYS_PROGRAM) }
-    copied_slave: if (copied_master < I64{0}) { copied_master } else { host_sys_call_fcntl(HostSysFd{number: slave}, I64{1030}, minimum, HOST_SYS_PROGRAM) }
+    copied_master: if (result < I64{0}) { result } else { spawn_dup(master, minimum) }
+    copied_slave: if (copied_master < I64{0}) { copied_master } else { spawn_dup(slave, minimum) }
     spawn_close(master)
     spawn_close(slave)
     if (copied_slave < I64{0}) {
@@ -423,6 +464,13 @@ spawn_exec_child: fn(plan: I64, count: I64, child: I64, scratch: I64, err_read: 
             ^_: host_sys_call_exit_group(I64{127}, HOST_SYS_PROGRAM)
         }
     }
+    // A sandboxed program is not its namespace's PID 1, whose default-action
+    // signals the kernel drops: terminate and interrupt would do nothing.
+    // From here on this is the program; its init stays PID 1.
+    if (result >= I64{0} && sandbox_enabled(isolation)) {
+        stage = I64{5}
+        result = sandbox_init_fork(isolation)
+    }
     if (result >= I64{0}) {
         stage = I64{5}
         if !session { result = host_sys_setpgid(I64{0}, I64{0}) }
@@ -563,8 +611,22 @@ spawn_flag_word: fn(flag: Bool) -> I64 { if flag { I64{1} } else { I64{0} } }
 // cgroup.procs it joins, and a nonzero `isolation` its Isolation block. The
 // pid, or a negative errno.
 spawn_vfork: fn(plan: I64, count: I64, child: I64, scratch: I64, err_read: I64, err_write: I64, candidates: I64, argv: I64, envp: I64, fallback_argv: I64, cwd: I64, dirs: I64, session: Bool, terminal: Bool, cpu: Bool, memory: Bool, files_value: Bool, parent_death: Bool, affinity: I64, ioprio: I64, scope: I64, isolation: I64) -> I64 {
-    stack: trap_map(I64{0}, SPAWN_CHILD_STACK, I64{34})
+    // A sandboxed spawn maps one more page above its stack, shared with the
+    // child: the program's wait status, which its init writes there.
+    sandboxed: sandbox_enabled(isolation)
+    status_bytes: if sandboxed { SPAWN_STATUS_BYTES } else { I64{0} }
+    stack: trap_map(I64{0}, SPAWN_CHILD_STACK + status_bytes, I64{34})
     if (stack < I64{0}) { return stack }
+    if sandboxed {
+        // MAP_SHARED | MAP_ANONYMOUS | MAP_FIXED over the top page.
+        page: alloc_map_anonymous(wrapping(stack + SPAWN_CHILD_STACK), SPAWN_STATUS_BYTES, I64{49})
+        if (page < I64{0}) {
+            trap_unmap(stack, SPAWN_CHILD_STACK + SPAWN_STATUS_BYTES)
+            return page
+        }
+        fd_put(child, I64{104}, page)
+        fd_put(isolation, I64{216}, stack)
+    }
     block: jet_rt_alloc(SPAWN_BLOCK_BYTES, I64{8})
     fd_put(block, I64{0}, I64{0})
     args: wrapping(block + SPAWN_BLOCK_ARGS)
@@ -663,8 +725,8 @@ spawn_vfork: fn(plan: I64, count: I64, child: I64, scratch: I64, err_read: I64, 
         if (slave < I64{0}) { failure = slave } else {
             fd_put(plan, I64{0}, slave)
             fd_put(plan, I64{8}, I64{0})
-            second: host_sys_call_fcntl(HostSysFd{number: slave}, I64{1030}, minimum, HOST_SYS_PROGRAM)
-            third: if (second < I64{0}) { second } else { host_sys_call_fcntl(HostSysFd{number: slave}, I64{1030}, minimum, HOST_SYS_PROGRAM) }
+            second: spawn_dup(slave, minimum)
+            third: if (second < I64{0}) { second } else { spawn_dup(slave, minimum) }
             if (third < I64{0}) {
                 failure = third
                 if (second >= I64{0}) { spawn_close(second) }
@@ -686,7 +748,7 @@ spawn_vfork: fn(plan: I64, count: I64, child: I64, scratch: I64, err_read: I64, 
                 fd_put(scratch, I64{96}, I64{7815273878500238383})
                 fd_put(scratch, I64{104}, I64{108})
                 null_fd: host_sys_call_open(HostSysPath{address: wrapping(scratch + I64{96})}, I64{524288} | (if (index == I64{0}) { I64{0} } else { I64{1} }), I64{0}, HOST_SYS_PROGRAM)
-                copied: if (null_fd < I64{0}) { null_fd } else { host_sys_call_fcntl(HostSysFd{number: null_fd}, I64{1030}, minimum, HOST_SYS_PROGRAM) }
+                copied: if (null_fd < I64{0}) { null_fd } else { spawn_dup(null_fd, minimum) }
                 spawn_close(null_fd)
                 if (copied < I64{0}) {
                     failure = copied
@@ -700,7 +762,7 @@ spawn_vfork: fn(plan: I64, count: I64, child: I64, scratch: I64, err_read: I64, 
                 // stdout plan entry's descriptor, else the inherited fd 1, so
                 // both streams share one file description in write order.
                 stdout_source: fd_word(plan, I64{16})
-                copied: host_sys_call_fcntl(HostSysFd{number: if (stdout_source >= I64{0}) { stdout_source } else { I64{1} }}, I64{1030}, minimum, HOST_SYS_PROGRAM)
+                copied: spawn_dup(if (stdout_source >= I64{0}) { stdout_source } else { I64{1} }, minimum)
                 if (copied < I64{0}) {
                     failure = copied
                     break
@@ -798,6 +860,9 @@ spawn_vfork: fn(plan: I64, count: I64, child: I64, scratch: I64, err_read: I64, 
                 if (read_count == I64{0}) { break }
                 got = wrapping(got + read_count)
             }
+            if (failure == I64{0} && got == I64{0} && fd_word(child, I64{104}) != I64{0}) {
+                fd_put(child, I64{112}, spawn_program_pid(pid))
+            }
             if (failure == I64{0} && got != I64{0}) {
                 if (got == I64{16}) {
                     stage = fd_word(scratch, I64{64})
@@ -827,6 +892,7 @@ spawn_vfork: fn(plan: I64, count: I64, child: I64, scratch: I64, err_read: I64, 
         spawn_close(fd_word(child, I64{40}))
         spawn_close(fd_word(child, I64{48}))
         spawn_close(fd_word(child, I64{56}))
+        spawn_status_drop(child)
         jet_rt_free(child, SPAWN_CHILD_BYTES, I64{8})
     }
     jet_rt_free(scratch, I64{128}, I64{8})
@@ -862,6 +928,7 @@ spawn_vfork: fn(plan: I64, count: I64, child: I64, scratch: I64, err_read: I64, 
     spawn_close(fd_word(child, I64{40}))
     spawn_close(fd_word(child, I64{48}))
     spawn_close(fd_word(child, I64{56}))
+    spawn_status_drop(child)
     jet_rt_free(child, SPAWN_CHILD_BYTES, I64{8})
 }
 
@@ -926,6 +993,11 @@ spawn_vfork: fn(plan: I64, count: I64, child: I64, scratch: I64, err_read: I64, 
         }
         sync_mutex_lock(child)
         if (result > I64{0}) {
+            // A sandboxed program's own status, which its init wrote; none
+            // when the init itself was killed.
+            page: fd_word(child, I64{104})
+            word: if (page == I64{0}) { I64{0} } else { fd_word(page, I64{0}) }
+            if (word >> I64{32} != I64{0}) { fd_put(status, I64{0}, word & I64{4294967295}) }
             fd_put(child, I64{24}, fd_word(status, I64{0}) & I64{4294967295})
             compiler_process_record_exit_status(pid, fd_word(child, I64{24}))
             fd_put(child, I64{72}, peak_kib)
@@ -964,7 +1036,7 @@ spawn_stream_dup: fn(child: I64, stream: I64) -> I64 {
     sync_mutex_lock(child)
     offset: spawn_stream_offset(child, stream)
     original: fd_word(child, offset)
-    result: if (original < I64{0}) { I64{-9} } else { host_sys_call_fcntl(HostSysFd{number: original}, I64{1030}, I64{3}, HOST_SYS_PROGRAM) }
+    result: if (original < I64{0}) { I64{-9} } else { spawn_dup(original, I64{3}) }
     sync_mutex_unlock(child)
     if (result >= I64{0} && offset == I64{56}) { result | I64{4294967296} } else { result }
 }
@@ -1247,7 +1319,7 @@ process_move_up: fn(target: I64, source: I64, count: I64) {
     ^failure: I64{0}
     if (master >= I64{0} && index < I64{2}) {
         if (fd_word(child, offset) != I64{-2}) {
-            number = host_sys_call_fcntl(HostSysFd{number: master}, I64{1030}, I64{3}, HOST_SYS_PROGRAM)
+            number = spawn_dup(master, I64{3})
             if (number < I64{0}) { failure = number } else { fd_put(child, offset, I64{-2}) }
         }
     } else {

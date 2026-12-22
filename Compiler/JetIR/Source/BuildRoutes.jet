@@ -1820,13 +1820,7 @@ atomic_method: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, t
         shared3.value_type2(^m, p, ty) ?? return shared3.type_fail(m, p, ^b, span, ty)
     } else { -1 }
     symbol: "jet_rt_atomic_{lane}_{operation}"
-    // An exact Int's operands are the runtime's from the call on
-    // (Runtime AtomicInt.jet), also when its poll takes the stop edge.
-    result: if lane == "int" && args.len() > 0 {
-        shared3.ir_runtime_take_result(^m, ^b, symbol, operands, result_row, args.len(), first: 1)
-    } else {
-        shared3.runtime3(^m, ^b, symbol, operands, result_row)
-    }
+    result: shared3.runtime3(^m, ^b, symbol, operands, result_row)
     shared3.sentry_sync(^m, p, ^b)
     loop (index, operand) in operands {
         if index > 0 { b.fresh[operand] = false }
@@ -1925,7 +1919,7 @@ atomic_try_add: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, 
     pointer_row: shared3.pointer_row2(^m)
     scratch: shared3.temp2(m, ^b, pointer_row)
     shared3.emit2(^b.f, shared3.Op2.StackAddress, scratch, 32, 8, -1, b.line)
-    taken: shared3.ir_runtime_take_result(^m, ^b, "jet_rt_atomic_int_try_add", [Int]{address, delta, scratch}, bool_row, 1, first: 1)
+    taken: shared3.runtime3(^m, ^b, "jet_rt_atomic_int_try_add", [Int]{address, delta, scratch}, bool_row)
     result: shared3.fresh_temp(m, ^b, result_row)
     shared3.open_if(^b.f, taken, b.line)
     previous: shared3.fresh_temp(m, ^b, int_row)
@@ -2091,6 +2085,7 @@ closure_list_method: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Buil
             true_list: shared3.address_at(^m, ^b, result, true_offset)
             shared3.para_list_clear(p, ^m, ^b, false_list)
             shared3.para_list_clear(p, ^m, ^b, true_list)
+            shared3.ledger_note(^m, p, ^b, result, span)
             walk: shared3.items_open(^m, p, ^b, list, element, span)
             kept: shared3.call_callback(^m, p, ^b, callback, callback_ty, [Int]{walk.item}, bool_row, span)
             shared3.open_if(^b.f, kept, b.line)
@@ -2197,6 +2192,12 @@ closure_list_method: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Buil
             initial: shared3.adapt(^m, p, ^b, operands[0], state_row, span)
             seed: if shared3.kind_of(m, b, initial) == .Aggregate && !b.fresh[initial] { shared3.copy_value(^m, p, ^b, initial, span) } else { initial }
             shared3.store2(^m, p, ^b, accumulator, seed)
+            // As in a fold a step only reads the accumulator, but each push
+            // copies it: it is guarded without being fresh.
+            b.fresh[accumulator] = true
+            accumulator_guard: shared3.ir_guard_pending(^m, p, ^b, accumulator, span)
+            if accumulator_guard >= 0 { b.statement_guards[accumulator_guard].while_fresh = false }
+            b.fresh[accumulator] = false
             steps: shared3.list_empty(^m, p, ^b, steps_row)
             walk: shared3.walk_open(p, ^m, ^b, list, element)
             next_value: shared3.call_closure(^m, p, ^b, callback, [Int]{accumulator, walk.item}, state_row)
@@ -2211,6 +2212,7 @@ closure_list_method: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Buil
             // step's input.
             shared3.list_push(^m, p, ^b, steps, state_row, accumulator)
             shared3.walk_close(p, ^m, ^b, walk)
+            shared3.unguard_lent_handle_base(^b, accumulator_guard)
             if shared3.has_drop2(m, b, accumulator) {
                 shared3.emit2(^b.f, shared3.Op2.Drop, -1, accumulator, -1, -1, b.line)
             }
@@ -2436,10 +2438,13 @@ option_zip: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty: 
     shared3.open_if(^b.f, left_present, b.line)
     right_present: shared3.option_is_some(p, ^m, ^b, right)
     shared3.open_if(^b.f, right_present, b.line)
+    // Either copy can stop, so both are whole before the box that takes them is made.
+    first: option_zip_item(^m, p, ^b, left, left_row, span)
+    second: option_zip_item(^m, p, ^b, right, right_row, span)
     size: shared3.type_size2(^m, p, tuple_ty)
     boxed: shared3.box_alloc(p, ^m, ^b, size, result_row)
-    option_zip_store(^m, p, ^b, boxed, left_offset, left, left_row, span)
-    option_zip_store(^m, p, ^b, boxed, right_offset, right, right_row, span)
+    shared3.store_at(^m, p, ^b, boxed, left_offset, first)
+    shared3.store_at(^m, p, ^b, boxed, right_offset, second)
     shared3.emit2(^b.f, shared3.Op2.Copy, result, boxed, -1, -1, b.line)
     shared3.end2(^b.f, b.line)
     shared3.end2(^b.f, b.line)
@@ -2449,13 +2454,10 @@ option_zip: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty: 
     result
 }
 
-// Stores an owned copy of the present `option`'s payload at `offset` of `boxed`.
-option_zip_store: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, boxed: Int, offset: Int, option: Int, row: Int, span: foundation.Span) {
+// An owned copy of the present `option`'s payload.
+option_zip_item: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, option: Int, row: Int, span: foundation.Span) -> Int {
     item: shared3.option_payload(m, ^b, option, row)
-    copied: shared3.has_drop2(m, b, item)
-    owned: if copied { shared3.copy_value(^m, p, ^b, item, span) } else { item }
-    shared3.store_at(^m, p, ^b, boxed, offset, owned)
-    if copied { b.fresh[owned] = false }
+    if shared3.has_drop2(m, b, item) { shared3.copy_value(^m, p, ^b, item, span) } else { item }
 }
 
 // Whether the key row `key_row` is a Float or F32. Such a sort, min_by or
@@ -2471,6 +2473,84 @@ float_key2: fn(m: shared3.Module, key_row: Int) -> Bool {
 // only while best < key). The result is an Option box holding a copy of the
 // chosen element. An Iter's pulled item ends at its step, so the copy of each
 // new best is taken at once and the previous one ends.
+// The best key a min_by/max_by walk holds in `slot` once the Bool `held` is
+// set. An aggregate key has storage of its own: the closure's result storage
+// is the next key's.
+BestKey: struct {
+    slot: Int,
+    held: Int,
+    row: Int,
+}
+
+// Until best_key_close the key is a variable of its own, so a stop in the
+// walk ends the one held then.
+best_key_open: fn(m: ^shared3.Module, b: ^shared3.Builder, key_row: Int) -> BestKey {
+    slot: shared3.temp2(m, ^b, key_row)
+    if m.types[key_row].kind == .Aggregate {
+        shared3.emit2(^b.f, shared3.Op2.StackAddress, slot, m.types[key_row].size, m.types[key_row].align, -1, b.line)
+    } else { shared3.emit2(^b.f, shared3.Op2.Const, slot, 0, -1, -1, b.line) }
+    bool_row: shared3.type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
+    held: shared3.temp2(m, ^b, bool_row)
+    shared3.emit2(^b.f, shared3.Op2.Const, held, 0, -1, -1, b.line)
+    if shared3.has_drop2(m, b, slot) { b.bindings.push(shared3.Binding{name: "", slot: slot, owned: true, live: held}) }
+    BestKey{slot: slot, held: held, row: key_row}
+}
+
+// Whether `best` yields to `key`, a Bool slot: when none is held, or unless
+// `key` orders strictly after it (max: before it).
+best_key_yields: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, best: BestKey, key: Int, kind: String, float_key: Bool, maximum: Bool, span: foundation.Span) -> Int {
+    bool_row: shared3.type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
+    yields: shared3.temp2(m, ^b, bool_row)
+    shared3.emit2(^b.f, shared3.Op2.Const, yields, 1, -1, -1, b.line)
+    shared3.open_if(^b.f, best.held, b.line)
+    ^key_word: key
+    ^best_word: best.slot
+    if float_key {
+        key_word = shared3.float_total_value(^m, p, ^b, key, span)
+        best_word = shared3.float_total_value(^m, p, ^b, best.slot, span)
+    }
+    order: if maximum { shared3.order_compare(^m, p, ^b, kind, key_word, best_word) } else { shared3.order_compare(^m, p, ^b, kind, best_word, key_word) }
+    shared3.emit2(^b.f, shared3.Op2.Not, yields, order.less, -1, -1, b.line)
+    shared3.end2(^b.f, b.line)
+    yields
+}
+
+// `best` holds `value` from here on, which its holder gives up; the key held
+// before it ends.
+best_key_set: fn(m: shared3.Module, b: ^shared3.Builder, best: BestKey, value: Int) {
+    drops: shared3.has_drop2(m, b, best.slot)
+    if drops {
+        shared3.open_if(^b.f, best.held, b.line)
+        shared3.emit2(^b.f, shared3.Op2.Drop, -1, best.slot, -1, -1, b.line)
+        shared3.end2(^b.f, b.line)
+    }
+    if m.types[best.row].kind == .Aggregate {
+        shared3.emit2(^b.f, shared3.Op2.CopyBytes, -1, best.slot, value, m.types[best.row].size, b.line)
+    } else {
+        shared3.emit2(^b.f, if drops { shared3.Op2.Move } else { shared3.Op2.Copy }, best.slot, value, -1, -1, b.line)
+    }
+    b.fresh[value] = false
+    _: shared3.emit2(^b.f, shared3.Op2.Const, best.held, 1, -1, -1, b.line)
+}
+
+// Ends the key held after the walk. The last opened closes first.
+best_key_close: fn(m: shared3.Module, b: ^shared3.Builder, best: BestKey) {
+    if !shared3.has_drop2(m, b, best.slot) { return }
+    shared3.open_if(^b.f, best.held, b.line)
+    shared3.emit2(^b.f, shared3.Op2.Drop, -1, best.slot, -1, -1, b.line)
+    shared3.end2(^b.f, b.line)
+    _: b.bindings.pop()
+}
+
+// The Option `result` holds a copy of the pulled `item` from here on. It is
+// whole all along: the copy, which can stop, is made before the old one ends.
+best_item_set: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, result: Int, result_row: Int, item: Int, element: Int) {
+    made: shared3.option_make(^m, p, ^b, result_row, item, m.types[element].size)
+    if shared3.failed2(b) { return }
+    if shared3.has_drop2(m, b, result) { shared3.emit2(^b.f, shared3.Op2.Drop, -1, result, -1, -1, b.line) }
+    shared3.option_set(m, ^b, result, made)
+}
+
 closure_extreme_by: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, result_row: Int, list: Int, element: Int, callback: Int, closure_ty: foundation.TypeID, maximum: Bool, span: foundation.Span) -> Int {
     key_ty: shared3.closure_result(m, p, closure_ty)
     if foundation.type_is_none(key_ty) { return shared3.fail_slot(^b, span, "min_by/max_by key closure without a result type") }
@@ -2479,76 +2559,30 @@ closure_extreme_by: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Build
     kind: if float_key { "word" } else { shared3.order_kind2(m, p, key_row) }
     if kind == "" { return shared3.fail_slot(^b, span, "min_by/max_by with a {shared3.type_name2(m, p, key_ty)} key") }
     key_drops: m.types[key_row].drop.id != U32{0}
-    zero: shared3.word_const(^m, ^b, 0)
     best_at: shared3.word_const(^m, ^b, -1)
-    best_key: shared3.temp2(m, ^b, key_row)
-    // An aggregate best key keeps storage of its own: the closure's result
-    // storage is the next key's.
-    aggregate_key: m.types[key_row].kind == .Aggregate
-    if aggregate_key {
-        shared3.emit2(^b.f, shared3.Op2.StackAddress, best_key, m.types[key_row].size, m.types[key_row].align, -1, b.line)
-    } else { shared3.emit2(^b.f, shared3.Op2.Const, best_key, 0, -1, -1, b.line) }
+    best: best_key_open(^m, ^b, key_row)
     pulled: !foundation.type_is_none(shared3.iter_element(m, p, shared3.lazy_slot_type(m, p, b, list)))
     result: shared3.fresh_temp(m, ^b, result_row)
     shared3.option_none(m, ^b, result)
+    if pulled { shared3.ledger_note(^m, p, ^b, result, span) }
     walk: shared3.items_open(^m, p, ^b, list, element, span)
     key: shared3.call_closure(^m, p, ^b, callback, [Int]{walk.item}, key_row)
-    b.fresh[key] = false
-    bool_row: shared3.type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
-    should_replace: shared3.temp2(m, ^b, bool_row)
-    shared3.emit2(^b.f, shared3.Op2.Const, should_replace, 1, -1, -1, b.line)
-    seen: shared3.bool_op(p, ^m, ^b, shared3.Op2.Ge, best_at, zero)
-    shared3.open_if(^b.f, seen, b.line)
-    ^key_word: key
-    ^best_word: best_key
-    if float_key {
-        key_word = shared3.float_total_value(^m, p, ^b, key, span)
-        best_word = shared3.float_total_value(^m, p, ^b, best_key, span)
-    }
-    order: if maximum { shared3.order_compare(^m, p, ^b, kind, key_word, best_word) } else { shared3.order_compare(^m, p, ^b, kind, best_word, key_word) }
-    shared3.emit2(^b.f, shared3.Op2.Not, should_replace, order.less, -1, -1, b.line)
-    shared3.end2(^b.f, b.line)
+    should_replace: best_key_yields(^m, p, ^b, best, key, kind, float_key, maximum, span)
     shared3.open_if(^b.f, should_replace, b.line)
-    if key_drops {
-        held: shared3.bool_op(p, ^m, ^b, shared3.Op2.Ge, best_at, zero)
-        shared3.open_if(^b.f, held, b.line)
-        shared3.emit2(^b.f, shared3.Op2.Drop, -1, best_key, -1, -1, b.line)
-        shared3.end2(^b.f, b.line)
-    }
-    if pulled {
-        if shared3.has_drop2(m, b, result) {
-            replaced: shared3.bool_op(p, ^m, ^b, shared3.Op2.Ge, best_at, zero)
-            shared3.open_if(^b.f, replaced, b.line)
-            shared3.emit2(^b.f, shared3.Op2.Drop, -1, result, -1, -1, b.line)
-            shared3.end2(^b.f, b.line)
-        }
-        best: shared3.option_make(^m, p, ^b, result_row, walk.item, m.types[element].size)
-        shared3.option_set(m, ^b, result, best)
-    }
+    if pulled { best_item_set(^m, p, ^b, result, result_row, walk.item, element) }
     shared3.emit2(^b.f, shared3.Op2.Copy, best_at, walk.index, -1, -1, b.line)
-    if aggregate_key {
-        shared3.emit2(^b.f, shared3.Op2.CopyBytes, -1, best_key, key, m.types[key_row].size, b.line)
-    } else {
-        shared3.emit2(^b.f, if key_drops { shared3.Op2.Move } else { shared3.Op2.Copy }, best_key, key, -1, -1, b.line)
-    }
+    best_key_set(m, ^b, best, key)
     if key_drops {
         shared3.else2(^b.f, b.line)
         shared3.emit2(^b.f, shared3.Op2.Drop, -1, key, -1, -1, b.line)
     }
     shared3.end2(^b.f, b.line)
     shared3.items_close(p, ^m, ^b, walk)
-    if pulled {
-        if key_drops {
-            kept: shared3.bool_op(p, ^m, ^b, shared3.Op2.Ge, best_at, zero)
-            shared3.open_if(^b.f, kept, b.line)
-            shared3.emit2(^b.f, shared3.Op2.Drop, -1, best_key, -1, -1, b.line)
-            shared3.end2(^b.f, b.line)
-        }
-        return result
-    }
+    best_key_close(m, ^b, best)
+    if pulled { return result }
+    zero: shared3.word_const(^m, ^b, 0)
     chosen: shared3.bool_op(p, ^m, ^b, shared3.Op2.Ge, best_at, zero)
     shared3.open_if(^b.f, chosen, b.line)
-    if key_drops { shared3.emit2(^b.f, shared3.Op2.Drop, -1, best_key, -1, -1, b.line) }
     elements: shared3.load_word(p, ^m, ^b, list, 16)
     stride: shared3.list_stride(m, element)
     address: shared3.element_address(p, ^m, ^b, elements, best_at, stride)
@@ -2581,6 +2615,7 @@ closure_extreme_compare: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.
     stride: shared3.list_stride(m, element)
     result: shared3.fresh_temp(m, ^b, result_row)
     shared3.option_none(m, ^b, result)
+    if pulled { shared3.ledger_note(^m, p, ^b, result, span) }
     walk: shared3.items_open(^m, p, ^b, list, element, span)
     bool_row: shared3.type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
     should_replace: shared3.temp2(m, ^b, bool_row)
@@ -2600,16 +2635,7 @@ closure_extreme_compare: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.
     shared3.emit2(^b.f, shared3.Op2.Copy, should_replace, differs, -1, -1, b.line)
     shared3.end2(^b.f, b.line)
     shared3.open_if(^b.f, should_replace, b.line)
-    if pulled {
-        if shared3.has_drop2(m, b, result) {
-            replaced: shared3.bool_op(p, ^m, ^b, shared3.Op2.Ge, best_at, zero)
-            shared3.open_if(^b.f, replaced, b.line)
-            shared3.emit2(^b.f, shared3.Op2.Drop, -1, result, -1, -1, b.line)
-            shared3.end2(^b.f, b.line)
-        }
-        new_best: shared3.option_make(^m, p, ^b, result_row, walk.item, m.types[element].size)
-        shared3.option_set(m, ^b, result, new_best)
-    }
+    if pulled { best_item_set(^m, p, ^b, result, result_row, walk.item, element) }
     shared3.emit2(^b.f, shared3.Op2.Copy, best_at, walk.index, -1, -1, b.line)
     shared3.end2(^b.f, b.line)
     shared3.items_close(p, ^m, ^b, walk)
@@ -2636,88 +2662,31 @@ closure_min_max_by: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Build
     kind: if float_key { "word" } else { shared3.order_kind2(m, p, key_row) }
     if kind == "" { return shared3.fail_slot(^b, span, "min_max_by with a {shared3.type_name2(m, p, key_ty)} key") }
     key_drops: m.types[key_row].drop.id != U32{0}
-    aggregate_key: m.types[key_row].kind == .Aggregate
-    least_key: shared3.temp2(m, ^b, key_row)
-    greatest_key: shared3.temp2(m, ^b, key_row)
-    if aggregate_key {
-        shared3.emit2(^b.f, shared3.Op2.StackAddress, least_key, m.types[key_row].size, m.types[key_row].align, -1, b.line)
-        shared3.emit2(^b.f, shared3.Op2.StackAddress, greatest_key, m.types[key_row].size, m.types[key_row].align, -1, b.line)
-    } else {
-        shared3.emit2(^b.f, shared3.Op2.Const, least_key, 0, -1, -1, b.line)
-        shared3.emit2(^b.f, shared3.Op2.Const, greatest_key, 0, -1, -1, b.line)
-    }
-    zero: shared3.word_const(^m, ^b, 0)
+    least_key: best_key_open(^m, ^b, key_row)
+    greatest_key: best_key_open(^m, ^b, key_row)
     least: shared3.word_const(^m, ^b, -1)
     greatest: shared3.word_const(^m, ^b, -1)
     walk: shared3.walk_open(p, ^m, ^b, list, element)
     key: shared3.call_closure(^m, p, ^b, callback, [Int]{walk.item}, key_row)
-    b.fresh[key] = false
-    bool_row: shared3.type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
-    take_least: shared3.temp2(m, ^b, bool_row)
-    shared3.emit2(^b.f, shared3.Op2.Const, take_least, 1, -1, -1, b.line)
-    take_greatest: shared3.temp2(m, ^b, bool_row)
-    shared3.emit2(^b.f, shared3.Op2.Const, take_greatest, 1, -1, -1, b.line)
-    seen: shared3.bool_op(p, ^m, ^b, shared3.Op2.Ge, least, zero)
-    shared3.open_if(^b.f, seen, b.line)
-    ^key_word: key
-    ^least_word: least_key
-    ^greatest_word: greatest_key
-    if float_key {
-        key_word = shared3.float_total_value(^m, p, ^b, key, span)
-        least_word = shared3.float_total_value(^m, p, ^b, least_key, span)
-        greatest_word = shared3.float_total_value(^m, p, ^b, greatest_key, span)
-    }
-    below: shared3.order_compare(^m, p, ^b, kind, least_word, key_word)
-    shared3.emit2(^b.f, shared3.Op2.Not, take_least, below.less, -1, -1, b.line)
-    above: shared3.order_compare(^m, p, ^b, kind, key_word, greatest_word)
-    shared3.emit2(^b.f, shared3.Op2.Not, take_greatest, above.less, -1, -1, b.line)
-    shared3.end2(^b.f, b.line)
+    take_least: best_key_yields(^m, p, ^b, least_key, key, kind, float_key, false, span)
+    take_greatest: best_key_yields(^m, p, ^b, greatest_key, key, kind, float_key, true, span)
+    // Copies are made before either best yields: one key can be both.
     shared3.open_if(^b.f, take_least, b.line)
-    if key_drops {
-        shared3.open_if(^b.f, seen, b.line)
-        shared3.emit2(^b.f, shared3.Op2.Drop, -1, least_key, -1, -1, b.line)
-        shared3.end2(^b.f, b.line)
-    }
-    key_keep(^m, p, ^b, least_key, key, key_row)
+    least_copy: if key_drops { shared3.copy_value(^m, p, ^b, key, span, hands_close: false) } else { key }
+    best_key_set(m, ^b, least_key, least_copy)
     shared3.emit2(^b.f, shared3.Op2.Copy, least, walk.index, -1, -1, b.line)
     shared3.end2(^b.f, b.line)
     shared3.open_if(^b.f, take_greatest, b.line)
-    if key_drops {
-        shared3.open_if(^b.f, seen, b.line)
-        shared3.emit2(^b.f, shared3.Op2.Drop, -1, greatest_key, -1, -1, b.line)
-        shared3.end2(^b.f, b.line)
-    }
-    key_keep(^m, p, ^b, greatest_key, key, key_row)
+    greatest_copy: if key_drops { shared3.copy_value(^m, p, ^b, key, span, hands_close: false) } else { key }
+    best_key_set(m, ^b, greatest_key, greatest_copy)
     shared3.emit2(^b.f, shared3.Op2.Copy, greatest, walk.index, -1, -1, b.line)
     shared3.end2(^b.f, b.line)
     if key_drops { shared3.emit2(^b.f, shared3.Op2.Drop, -1, key, -1, -1, b.line) }
+    b.fresh[key] = false
     shared3.walk_close(p, ^m, ^b, walk)
-    if key_drops {
-        chosen: shared3.bool_op(p, ^m, ^b, shared3.Op2.Ge, least, zero)
-        shared3.open_if(^b.f, chosen, b.line)
-        shared3.emit2(^b.f, shared3.Op2.Drop, -1, least_key, -1, -1, b.line)
-        shared3.emit2(^b.f, shared3.Op2.Drop, -1, greatest_key, -1, -1, b.line)
-        shared3.end2(^b.f, b.line)
-    }
+    best_key_close(m, ^b, greatest_key)
+    best_key_close(m, ^b, least_key)
     min_max_pair(^m, p, ^b, ty, list, element, least, greatest, span)
-}
-
-// Makes the best-key slot `kept` (row `key_row`; an aggregate's own storage)
-// the owner of a copy of `key`, which stays the caller's (ir_copy_value's
-// copy, into storage held across the walk).
-key_keep: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, kept: Int, key: Int, key_row: Int) {
-    if m.types[key_row].kind == .Aggregate {
-        copied: shared3.emit2(^b.f, shared3.Op2.CopyBytes, -1, kept, key, m.types[key_row].size, b.line)
-        shared3.copy_fixup(^m, p, ^b, key_row, kept, copied)
-        return
-    }
-    if m.types[key_row].clone.id == U32{0} {
-        shared3.emit2(^b.f, shared3.Op2.Copy, kept, key, -1, -1, b.line)
-        return
-    }
-    copied: shared3.clone2(p, ^m, ^b, key, key_row)
-    shared3.emit2(^b.f, shared3.Op2.Move, kept, copied, -1, -1, b.line)
-    b.fresh[copied] = false
 }
 
 // `xs.sort_by(key)` / `sort_by_desc(key)`, their fallible `try_` forms and
@@ -7340,7 +7309,7 @@ fn_bridge: fn(m: ^Module, p: Program, b: ^Builder, address: Int, held: Int, lent
     cell: temp2(m, ^b, pointer_row)
     emit2(^b.f, Op2.StackAddress, cell, 8, 8, -1, b.line)
     store_at(^m, p, ^b, cell, 0, converted)
-    WriteBack{cell: cell, slot: address, held: held, lent: lent}
+    WriteBack{cell: cell, slot: address, held: held, lent: lent, key: temp2(m, ^b, lent)}
 }
 
 // After the call, the function the callee left in ir_fn_bridge's cell goes
@@ -7372,7 +7341,6 @@ atomic_new: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, args:
     storage: fresh_temp(m, ^b, row)
     emit2(^b.f, Op2.StackAddress, storage, 8, 8, -1, b.line)
     _: runtime3(^m, ^b, "jet_rt_atomic_{lane}_init", [Int]{storage, input}, -1)
-    if input >= 0 { b.fresh[input] = false }
     storage
 }
 
@@ -7402,10 +7370,25 @@ call_closure: fn(m: ^Module, p: Program, b: ^Builder, boxed: Int, args: [Int], r
     code_row: code_row2(^m, p, boxed_ty)
     ^operands: [Int]{boxed}
     loop arg in args { operands.push(arg) }
+    ledger_follow(m, ^b)
+    b.ledger_closure_takes = closure_takes(m, p, boxed_ty, args.len())
     called: closure_code_call(^m, p, ^b, boxed, code_row, operands, result_row, foundation.Span{start: 0, end: 0})
     stop_check(^m, ^b)
+    ledger_follow(m, ^b)
+    b.ledger_closure_takes = -1
     unguard_lent_handle_base(^b, called.guard)
     called.slot
+}
+
+// What a call of a closure of type `ty` with `count` arguments takes, one bit
+// per operand after the box itself: the arguments of its move parameters.
+closure_takes: fn(m: Module, p: Program, ty: foundation.TypeID, count: Int) -> Int {
+    if count > 58 { return -1 }
+    ^mask: 0
+    loop index in 0..<count {
+        if lazy_access(m, p, ty, index) == .Move { mask = mask | (2 << index) }
+    }
+    mask
 }
 
 // A callback checked as `T Never!` cannot fail: its call answers the carrier
@@ -8598,8 +8581,8 @@ core_stream_store: fn(m: ^Module, p: Program, b: ^Builder, args: [Int], type_arg
     if failed2(b) || address < 0 { return -1 }
     kind: if value >= 0 { kind_of(m, b, value) } else { TypeKind2.Unit }
     if kind != .Unit {
-        close_disarm(^b, value)
         owned: own3(^m, p, ^b, value)
+        close_handed(^m, p, ^b, value, owned)
         if m.types[row].drop.id != U32{0} {
             old: load_at2(m, ^b, address, 0, row)
             emit2(^b.f, Op2.Drop, -1, old, -1, -1, b.line)
@@ -8821,11 +8804,8 @@ core_channel_mem_leaf: fn(m: ^Module, p: Program, b: ^Builder, operation: Runtim
             loop tx in b.transactions {
                 if tx.sentry_frame >= 0 { has_frame = true }
             }
-            if !has_frame {
-                word_row: word_row2(^m)
-                frame: runtime3(^m, ^b, "jet_rt_sentry_frame_enter", [Int]{}, word_row)
-                b.transactions.push(TxFrame{stm: -1, snapshots: [TxSnapshot]{}, loops: 0, shield: false, deadline: -1, sentry_frame: frame})
-            }
+            // The function's entry opened it (BuildSentry.jet sentry_frame).
+            if !has_frame { return fail_slot(^b, span, "a frame slot outside a sentry frame") }
             bytes: word_const(^m, ^b, head + payload)
             _: runtime3(^m, ^b, "jet_rt_sentry_register_stack_allocation", [Int]{base, bytes}, -1)
         }

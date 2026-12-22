@@ -1,0 +1,183 @@
+// A step's environment, memory cap and pools, the folders beside the build's
+// package, and what a plan hands the executor of them and of each target.
+// Each call is what a `build: fn(b: Build)` body issues; nothing is executed.
+use shared3: jet_driver.shared3
+use {
+    core.build.[BuildTime]
+    declarations: jet_driver.declarations
+    graph_mod: jet_driver.graph
+    session_mod: jet_driver.session
+}
+
+SESSION: 140
+
+new_session: fn() -> shared3.BuildSession {
+    session_mod.build_session_new(SESSION, "steps", "steps-compiler", session_mod.BuildSessionPolicy{plugins_denied: None})
+}
+
+text: fn(value: String) -> shared3.BuildSessionValue {
+    shared3.BuildSessionValue{kind: shared3.BuildSessionValueKind.Text, text: "{value}"}
+}
+
+int: fn(value: Int) -> shared3.BuildSessionValue {
+    shared3.BuildSessionValue{kind: shared3.BuildSessionValueKind.Int, number: value}
+}
+
+list: fn(values: ^^[shared3.BuildSessionValue]) -> shared3.BuildSessionValue {
+    shared3.BuildSessionValue{kind: shared3.BuildSessionValueKind.List, values: values}
+}
+
+handle: fn(kind: String, id: Int) -> shared3.BuildSessionValue {
+    shared3.BuildSessionValue{kind: shared3.BuildSessionValueKind.Handle, text: "{kind}", number: SESSION, extra: id}
+}
+
+step: fn(id: Int) -> shared3.BuildSessionValue { handle("BuildStepHandle", id) }
+
+call: fn(session: ^shared3.BuildSession, operation: fn(^shared3.BuildSessionState, shared3.BuildSessionCall) -[]> shared3.BuildSessionReply, args: [shared3.BuildSessionValue]) -> shared3.BuildSessionReply {
+    session_mod.build_session_call(^session, operation, args, None, true, 1, 2)
+}
+
+ok: fn(reply: shared3.BuildSessionReply) -> Bool { reply.kind == .Value }
+
+// Why `reply` was refused, "" when it wasn't.
+refusal: fn(reply: shared3.BuildSessionReply) -> String {
+    if reply.error == .Val(diagnostic) { return "{diagnostic.what}" }
+    ""
+}
+
+// The next step, `name`, which runs a found tool and makes `output`.
+add_step: fn(session: ^shared3.BuildSession, name: String, output: String) {
+    if session.state.files.len() == 0 {
+        assert(ok(call(^session, session_mod.build_session_probe, [shared3.BuildSessionValue]{text("tool"), text("find_program"), text("tool")})))
+        assert(ok(call(^session, declarations.build_session_found, [shared3.BuildSessionValue]{handle("BuildProbe", 0)})))
+    }
+    id: session.state.actions.len()
+    assert(ok(call(^session, session_mod.build_session_run, [shared3.BuildSessionValue]{text(name), handle("BuildFile", 0), list([shared3.BuildSessionValue]{})})))
+    assert(ok(call(^session, declarations.build_session_step_writes, [shared3.BuildSessionValue]{step(id), text(output)})))
+}
+
+// The next target, `name`, declared by `operation`.
+add_target: fn(session: ^shared3.BuildSession, operation: fn(^shared3.BuildSessionState, shared3.BuildSessionCall) -[]> shared3.BuildSessionReply, name: String, sources: [String], steps: [Int], deps: [Int]) {
+    assert(ok(call(^session, operation, [shared3.BuildSessionValue]{text(name), list([loop path in sources { text(path) }]), list([loop id in steps { step(id) }]), list([loop id in deps { handle("BuildTarget", id) }])})))
+}
+
+planned: fn(session: ^^shared3.BuildSession) -> graph_mod.BuildSessionPlan {
+    ^finished: graph_mod.build_session_finish(^^session, shared3.BuildSessionValue{kind: shared3.BuildSessionValueKind.Unit})
+    finished.plan.move() ?? panic("the build must plan")
+}
+
+#Test("a_step_sets_its_environment_in_name_order") {
+    ^session: new_session()
+    add_step(^session, "gen", "gen.txt")
+    assert(ok(call(^session, declarations.build_session_step_env, [shared3.BuildSessionValue]{step(0), text("LANG"), text("C")})))
+    assert(ok(call(^session, declarations.build_session_step_env, [shared3.BuildSessionValue]{step(0), text("A"), text("")})))
+    assert(ok(call(^session, declarations.build_session_step_env, [shared3.BuildSessionValue]{step(0), text("Z"), text("last")})))
+    assert(ok(call(^session, declarations.build_session_step_env, [shared3.BuildSessionValue]{step(0), text("LANG"), text("de")})))
+    assert_eq(session.state.actions[0].env_keys, [String]{"A", "LANG", "Z"})
+    assert_eq(session.state.actions[0].env_values, [String]{"", "de", "last"})
+    loop bad in [String]{"", " ", "A=B"} {
+        assert(refusal(call(^session, declarations.build_session_step_env, [shared3.BuildSessionValue]{step(0), text(bad), text("x")})).contains("can't set the environment variable"))
+    }
+    assert(!ok(call(^session, declarations.build_session_step_env, [shared3.BuildSessionValue]{step(1), text("A"), text("x")})))
+}
+
+#Test("a_step_caps_its_memory_at_a_byte_or_more") {
+    ^session: new_session()
+    add_step(^session, "gen", "gen.txt")
+    assert_eq(session.state.actions[0].memory_scope_bytes, None)
+    assert(refusal(call(^session, declarations.build_session_step_memory_scope, [shared3.BuildSessionValue]{step(0), int(0)})).contains("at least 1 byte"))
+    assert(!ok(call(^session, declarations.build_session_step_memory_scope, [shared3.BuildSessionValue]{step(0), text("4GiB")})))
+    assert(ok(call(^session, declarations.build_session_step_memory_scope, [shared3.BuildSessionValue]{step(0), int(4_294_967_296)})))
+    assert_eq(session.state.actions[0].memory_scope_bytes, Val(4_294_967_296))
+}
+
+#Test("a_pool_is_declared_once_and_its_limit_can_be_set_again") {
+    ^session: new_session()
+    add_step(^session, "gen", "gen.txt")
+    assert(refusal(call(^session, declarations.build_session_step_pool, [shared3.BuildSessionValue]{step(0), text("tests")})).contains("hasn't declared"))
+    assert(ok(call(^session, session_mod.build_session_pool, [shared3.BuildSessionValue]{text("tests"), int(2)})))
+    assert(ok(call(^session, session_mod.build_session_pool, [shared3.BuildSessionValue]{text("disk"), int(1)})))
+    assert(ok(call(^session, session_mod.build_session_pool, [shared3.BuildSessionValue]{text("tests"), int(3)})))
+    assert(!ok(call(^session, session_mod.build_session_pool, [shared3.BuildSessionValue]{text("tests"), int(0)})))
+    assert(!ok(call(^session, session_mod.build_session_pool, [shared3.BuildSessionValue]{text(""), int(1)})))
+    assert(!ok(call(^session, session_mod.build_session_pool, [shared3.BuildSessionValue]{text("cpu"), int(1)})))
+    loop _ in 0..<2 { assert(ok(call(^session, declarations.build_session_step_pool, [shared3.BuildSessionValue]{step(0), text("tests")}))) }
+    assert(ok(call(^session, declarations.build_session_step_pool, [shared3.BuildSessionValue]{step(0), text("disk")})))
+    add_step(^session, "plain", "plain.txt")
+    plan: planned(^^session)
+    execution: graph_mod.build_plan_execution(plan)
+    assert_eq(execution.pool_names, [String]{"tests", "disk"})
+    assert_eq(execution.pool_limits, [Int]{3, 1})
+    assert_eq(execution.actions[0].pools, [String]{"disk", "tests"})
+    graph: graph_mod.build_plan_graph(plan)
+    assert_eq(graph.actions[0].pools, [String]{"disk", "tests"})
+    assert_eq(graph.actions[1].pools, [String]{"cpu"})
+}
+
+// The key of the step `configure` configures.
+configured_key: fn(configure: fn(^shared3.BuildSession)) -> String {
+    ^session: new_session()
+    add_step(^session, "gen", "gen.txt")
+    configure(^session)
+    shared3.build_session_action_key(session.state, 0)
+}
+
+#Test("a_steps_key_names_its_environment_and_not_its_memory_cap") {
+    plain: configured_key(fn(_: ^shared3.BuildSession) {})
+    set: configured_key(fn(session: ^shared3.BuildSession) { assert(ok(call(^session, declarations.build_session_step_env, [shared3.BuildSessionValue]{step(0), text("A"), text("1")}))) })
+    other: configured_key(fn(session: ^shared3.BuildSession) { assert(ok(call(^session, declarations.build_session_step_env, [shared3.BuildSessionValue]{step(0), text("A"), text("2")}))) })
+    capped: configured_key(fn(session: ^shared3.BuildSession) { assert(ok(call(^session, declarations.build_session_step_memory_scope, [shared3.BuildSessionValue]{step(0), int(1)}))) })
+    assert(plain != set)
+    assert(set != other)
+    assert_eq(plain, capped)
+}
+
+#Test("a_folder_beside_the_package_stays_in_the_toolchain_tree") {
+    ^session: new_session()
+    assert(refusal(call(^session, declarations.build_session_folder, [shared3.BuildSessionValue]{text("../Core")})).contains("only a package of the Jet toolchain tree"))
+    session_mod.build_session_set_package_root(^session, "/src/jet/Compiler")
+    loop bad in [String]{"..", "../", "../.", "../..", "../../etc", "../Core/../../etc", "../Core/", "../Core//Text", "../.git", "../Compiler", "../Compiler/JetLexer"} {
+        assert(!ok(call(^session, declarations.build_session_folder, [shared3.BuildSessionValue]{text(bad)})))
+    }
+    add_step(^session, "read", "read.txt")
+    core: session.state.files.len()
+    assert(ok(call(^session, declarations.build_session_folder, [shared3.BuildSessionValue]{text("../Core")})))
+    assert(ok(call(^session, declarations.build_session_folder, [shared3.BuildSessionValue]{text("../Tests/UI")})))
+    assert_eq(session.state.files[core].kind, "folder")
+    assert_eq(session.state.files[core].path, "../Core")
+    assert_eq(session.state.files[core].from, Val("/src/jet/Core"))
+    assert_eq(session.state.files[core + 1].from, Val("/src/jet/Tests/UI"))
+    assert(ok(call(^session, declarations.build_session_step_file, [shared3.BuildSessionValue]{step(0), handle("BuildFile", core), text("--folder=")})))
+    assert_eq(session.state.actions[0].folders, [Int]{core})
+    assert(session.state.actions[0].argv.contains("--folder=../Core"))
+    // A file beside the package is still refused: only a folder is bound.
+    assert(!ok(call(^session, declarations.build_session_step_reads, [shared3.BuildSessionValue]{step(0), text("../Core/Core.jet")})))
+    _: planned(^^session)
+}
+
+#Test("only_an_executable_or_library_with_nothing_to_build_is_unsupported") {
+    ^session: new_session()
+    add_step(^session, "gen", "gen.txt")
+    add_target(^session, session_mod.build_session_add_test, "unit", [String]{"unit.jet"}, [Int]{}, [Int]{})
+    add_target(^session, session_mod.build_session_add_doc, "docs", [String]{"lib.jet"}, [Int]{}, [Int]{})
+    add_target(^session, session_mod.build_session_add_asset_bundle, "assets", [String]{"logo.png"}, [Int]{}, [Int]{})
+    add_target(^session, session_mod.build_session_add_package, "pkg", [String]{}, [Int]{}, [Int]{0})
+    add_target(^session, session_mod.build_session_add_publish, "release", [String]{}, [Int]{}, [Int]{3})
+    add_target(^session, session_mod.build_session_add_install, "setup", [String]{}, [Int]{}, [Int]{4})
+    add_target(^session, session_mod.build_session_add_executable, "app", [String]{}, [Int]{}, [Int]{})
+    add_target(^session, session_mod.build_session_add_library, "lib", [String]{}, [Int]{}, [Int]{})
+    add_target(^session, session_mod.build_session_add_library, "made", [String]{}, [Int]{0}, [Int]{})
+    plan: planned(^^session)
+    selected: graph_mod.build_plan_selection(plan)
+    assert_eq(selected.unsupported, [String]{"app (executable)", "lib (library)"})
+    assert_eq(selected.executables.len() + selected.libraries.len(), 0)
+    // The executor reads every other kind, and what it depends on, here.
+    execution: graph_mod.build_plan_execution(plan)
+    assert_eq(execution.targets.len(), 9)
+    assert_eq(execution.targets[4].deps, [Int]{3})
+}
+
+#Test("a_build_time_has_a_peak_only_when_one_was_measured") {
+    assert_eq(BuildTime{name: "gen", kind: "step", wall_ms: 1, reused: false}.peak_memory_bytes, None)
+    assert_eq(BuildTime{name: "gen", kind: "step", wall_ms: 1, reused: false, peak_memory_bytes: Val(4096)}.peak_memory_bytes, Val(4096))
+}

@@ -75,6 +75,11 @@ OWN_BOOL_TRUE: 2
 // a subsequent join.
 OWN_GUARD_PASSIVE: 4
 
+// Bit 3 of a guard entry on `OWN_LIVE` marks that the guard came from joining
+// `OWN_LIVE` with non-prefill `OWN_IMMORTAL` (not `OWN_UNSAFE`), so the
+// opposite truth value refines the slot to `OWN_IMMORTAL`.
+OWN_GUARD_IMMORTAL: 8
+
 // Structured control-flow frame kinds.
 OWN_FRAME_BLOCK: 0
 
@@ -216,8 +221,8 @@ State2: struct {
     bools: [Int],
     // Whether the slot's type is Bool; it never changes.
     is_bool: [Bool],
-    // Sorted inline entries `(flag << 3) | pair | passive` (`pair` 1=true,
-    // 2=false; bit 2 = `OWN_GUARD_PASSIVE` on a refined arm).
+    // Sorted inline entries `(flag << 4) | pair | passive | immortal` (`pair`
+    // 1=true, 2=false; bit 2 = `OWN_GUARD_PASSIVE`; bit 3 = `OWN_GUARD_IMMORTAL`).
     // Keeps every equivalent flag, including copied live flags, without
     // shifting arbitrary-precision Int bitsets by large slot indices.
     guards: [[Int]],
@@ -1077,8 +1082,8 @@ priv ir_verify_own_guard_get: fn(g: [Int], flag: Int) -> Int {
     ^hi: n
     loop lo < hi {
         mid: (lo + hi) >> 1
-        f: g[mid] >> 3
-        if f == flag { return g[mid] & 7 }
+        f: g[mid] >> 4
+        if f == flag { return g[mid] & 15 }
         if f < flag { lo = mid + 1 } else { hi = mid }
     }
     0
@@ -1090,20 +1095,20 @@ priv ir_verify_own_guard_with: fn(g: [Int], flag: Int, pair: Int) -> [Int] {
     out.try_reserve(g.len() + 1) !! ()
     ^inserted: false
     loop entry in g {
-        f: entry >> 3
+        f: entry >> 4
         if !inserted && flag <= f {
             inserted = true
             if flag == f {
                 p: (entry & 3) | (pair & 3)
-                tag: (entry & pair) & OWN_GUARD_PASSIVE
-                out.push((flag << 3) | p | tag)
+                tag: (entry & pair) & (OWN_GUARD_PASSIVE | OWN_GUARD_IMMORTAL)
+                out.push((flag << 4) | p | tag)
                 skip
             }
-            out.push((flag << 3) | pair)
+            out.push((flag << 4) | pair)
         }
         out.push(entry)
     }
-    if !inserted { out.push((flag << 3) | pair) }
+    if !inserted { out.push((flag << 4) | pair) }
     out
 }
 
@@ -1111,7 +1116,7 @@ priv ir_verify_own_guard_without: fn(g: [Int], flag: Int) -> [Int] {
     ^out: [Int]{}
     out.try_reserve(g.len()) !! ()
     loop entry in g {
-        if (entry >> 3) != flag { out.push(entry) }
+        if (entry >> 4) != flag { out.push(entry) }
     }
     out
 }
@@ -1122,13 +1127,13 @@ priv ir_verify_own_guard_and: fn(a: [Int], b: [Int]) -> [Int] {
     ^ia: 0
     ^ib: 0
     loop ia < a.len() && ib < b.len() {
-        fa: a[ia] >> 3
-        fb: b[ib] >> 3
+        fa: a[ia] >> 4
+        fb: b[ib] >> 4
         if fa == fb {
             p: (a[ia] & 3) & (b[ib] & 3)
             if p != 0 {
-                tag: (a[ia] | b[ib]) & OWN_GUARD_PASSIVE
-                out.push((fa << 3) | p | tag)
+                tag: ((a[ia] | b[ib]) & OWN_GUARD_PASSIVE) | (a[ia] & b[ib] & OWN_GUARD_IMMORTAL)
+                out.push((fa << 4) | p | tag)
             }
             ia += 1
             ib += 1
@@ -1178,7 +1183,7 @@ priv ir_verify_own_refer_load: fn(state: ^State2, source: Int, holder: Int) {
 
 // Records every flag and the edge word that guard `holder`.
 priv ir_verify_own_refer_guards: fn(state: ^State2, holder: Int) {
-    loop at in 0..<state.guards[holder].len() { ir_verify_own_refer(^state, state.guards[holder][at] >> 3, holder) }
+    loop at in 0..<state.guards[holder].len() { ir_verify_own_refer(^state, state.guards[holder][at] >> 4, holder) }
     ir_verify_own_refer(^state, state.edge_guard_slot[holder], holder)
 }
 
@@ -1197,7 +1202,7 @@ priv ir_verify_own_copy_flag: fn(state: ^State2, src: Int, dst: Int, invert: Boo
         raw: ir_verify_own_guard_get(state.guards[i], src)
         pair: raw & 3
         if pair == 1 || pair == 2 {
-            value: (if invert { 3 - pair } else { pair }) | (raw & OWN_GUARD_PASSIVE)
+            value: (if invert { 3 - pair } else { pair }) | (raw & (OWN_GUARD_PASSIVE | OWN_GUARD_IMMORTAL))
             ir_verify_own_touch(^state, i)
             state.guards[i] = ir_verify_own_guard_with(state.guards[i], dst, value)
             ir_verify_own_refer(^state, dst, i)
@@ -1349,42 +1354,44 @@ priv ir_verify_own_join_guard: fn(state: State2, lefts: [SlotFacts], rights: [Sl
     safe_both: a.own != OWN_UNSAFE && b.own != OWN_UNSAFE
     ^guard: [Int]{}
     if cond_a {
+        immortal_b: a.own == OWN_MAYBE && b.own == OWN_IMMORTAL && (b.parts_left & OWN_PREFILL) == 0
         ref_b: safe_both && ir_verify_own_refined_matches(b, held_b)
         loop entry in a.guards {
             if (entry & OWN_GUARD_PASSIVE) != 0 { skip }
-            cand: entry >> 3
+            cand: entry >> 4
             if owned_slot[cand] { skip }
             truth_b: ir_verify_own_arm_truth(state, rights, state.right_at, cand)
             ^pb: 0
             if truth_b != OWN_BOOL_UNKNOWN {
-                pb = if held_b == (truth_b == OWN_BOOL_TRUE) { 1 } else { 2 }
+                pb = if immortal_b { 3 } else if held_b == (truth_b == OWN_BOOL_TRUE) { 1 } else { 2 }
             } else if ref_b {
                 rb: ir_verify_own_guard_get(b.guards, cand)
                 if (rb & OWN_GUARD_PASSIVE) != 0 { pb = rb & 3 }
             }
             if pb == 0 { skip }
             pair: (entry & 3) & pb
-            if pair != 0 { guard.push((cand << 3) | pair) }
+            if pair != 0 { guard.push((cand << 4) | pair) }
         }
         return guard
     }
     if cond_b {
+        immortal_a: b.own == OWN_MAYBE && a.own == OWN_IMMORTAL && (a.parts_left & OWN_PREFILL) == 0
         ref_a: safe_both && ir_verify_own_refined_matches(a, held_a)
         loop entry in b.guards {
             if (entry & OWN_GUARD_PASSIVE) != 0 { skip }
-            cand: entry >> 3
+            cand: entry >> 4
             if owned_slot[cand] { skip }
             truth_a: ir_verify_own_arm_truth(state, lefts, state.left_at, cand)
             ^pa: 0
             if truth_a != OWN_BOOL_UNKNOWN {
-                pa = if held_a == (truth_a == OWN_BOOL_TRUE) { 1 } else { 2 }
+                pa = if immortal_a { 3 } else if held_a == (truth_a == OWN_BOOL_TRUE) { 1 } else { 2 }
             } else if ref_a {
                 ra: ir_verify_own_guard_get(a.guards, cand)
                 if (ra & OWN_GUARD_PASSIVE) != 0 { pa = ra & 3 }
             }
             if pa == 0 { skip }
             pair: pa & (entry & 3)
-            if pair != 0 { guard.push((cand << 3) | pair) }
+            if pair != 0 { guard.push((cand << 4) | pair) }
         }
         return guard
     }
@@ -1393,7 +1400,7 @@ priv ir_verify_own_join_guard: fn(state: State2, lefts: [SlotFacts], rights: [Sl
     // arms disagree on it.
     loop cand in diff_bools {
         pair: if held_a == (ir_verify_own_arm_truth(state, lefts, state.left_at, cand) == OWN_BOOL_TRUE) { 1 } else { 2 }
-        guard.push((cand << 3) | pair)
+        guard.push((cand << 4) | pair)
     }
     if safe_both {
         ref_a: ir_verify_own_refined_matches(a, held_a)
@@ -1401,7 +1408,7 @@ priv ir_verify_own_join_guard: fn(state: State2, lefts: [SlotFacts], rights: [Sl
         if ref_a {
             loop entry in a.guards {
                 if (entry & OWN_GUARD_PASSIVE) == 0 { skip }
-                cand: entry >> 3
+                cand: entry >> 4
                 if owned_slot[cand] || ir_verify_own_arm_truth(state, lefts, state.left_at, cand) != OWN_BOOL_UNKNOWN || ir_verify_own_guard_get(guard, cand) != 0 { skip }
                 truth_b: ir_verify_own_arm_truth(state, rights, state.right_at, cand)
                 ^pb: 0
@@ -1418,7 +1425,7 @@ priv ir_verify_own_join_guard: fn(state: State2, lefts: [SlotFacts], rights: [Sl
         if ref_b {
             loop entry in b.guards {
                 if (entry & OWN_GUARD_PASSIVE) == 0 { skip }
-                cand: entry >> 3
+                cand: entry >> 4
                 if owned_slot[cand] || ir_verify_own_arm_truth(state, rights, state.right_at, cand) != OWN_BOOL_UNKNOWN || ir_verify_own_guard_get(guard, cand) != 0 { skip }
                 truth_a: ir_verify_own_arm_truth(state, lefts, state.left_at, cand)
                 if truth_a != OWN_BOOL_UNKNOWN {
@@ -1456,6 +1463,32 @@ priv ir_verify_own_merge_settles: fn(state: State2, lefts: [SlotFacts], rights: 
     state.parts_left[slot] != mark
 }
 
+// Preserves a boolean alias across a multi-way join when the arm without the
+// alias proves both the boolean and its base constant with matching polarity.
+priv ir_verify_own_join_bool_alias: fn(state: State2, lefts: [SlotFacts], rights: [SlotFacts], a: SlotFacts, b: SlotFacts) -> Int {
+    if a.bool_alias == b.bool_alias { return a.bool_alias }
+    if !state.is_bool[a.slot] { return 0 }
+    if a.bool_alias != 0 && b.truth != OWN_BOOL_UNKNOWN {
+        base: ir_verify_own_alias_slot(a.bool_alias)
+        if base >= 0 && base < state.slots.len() && base != a.slot {
+            base_b: ir_verify_own_arm_truth(state, rights, state.right_at, base)
+            if base_b != OWN_BOOL_UNKNOWN && (a.bool_alias > 0) == (b.truth == base_b) {
+                return a.bool_alias
+            }
+        }
+    }
+    if b.bool_alias != 0 && a.truth != OWN_BOOL_UNKNOWN {
+        base: ir_verify_own_alias_slot(b.bool_alias)
+        if base >= 0 && base < state.slots.len() && base != a.slot {
+            base_a: ir_verify_own_arm_truth(state, lefts, state.left_at, base)
+            if base_a != OWN_BOOL_UNKNOWN && (b.bool_alias > 0) == (a.truth == base_a) {
+                return b.bool_alias
+            }
+        }
+    }
+    0
+}
+
 // The facts of one slot after a merge of `a` and `b`, up to the guards that
 // matching edge words add (ir_verify_own_path_join).
 // - `join(LIVE, IMMORTAL) = LIVE` (V1): immortal values safely drop as a no-op.
@@ -1482,7 +1515,7 @@ priv ir_verify_own_join_facts: fn(state: State2, lefts: [SlotFacts], rights: [Sl
         has_const: if same_const { 1 } else { 0 },
         const_val: if same_const { a.const_val } else { 0 },
         const_mask: if owned { a.const_mask & b.const_mask } else if a.const_mask != 0 && b.const_mask != 0 { a.const_mask | b.const_mask } else { 0 },
-        bool_alias: if a.bool_alias == b.bool_alias { a.bool_alias } else { 0 },
+        bool_alias: ir_verify_own_join_bool_alias(state, lefts, rights, a, b),
         null_test_slot: if same_null { a.null_test_slot } else { -1 },
         null_test_eq: if same_null { a.null_test_eq } else { 0 },
         eq_const_slot: if same_eq { a.eq_const_slot } else { -1 },
@@ -1521,6 +1554,31 @@ priv ir_verify_own_join_facts: fn(state: State2, lefts: [SlotFacts], rights: [Sl
     if sa == sb {
         if (sa != OWN_DEAD && sa != OWN_IMMORTAL) || (a.parts_left & OWN_PREFILL) == (b.parts_left & OWN_PREFILL) {
             out.guards = ir_verify_own_guard_and(a.guards, b.guards)
+        }
+        // On `OWN_LIVE + OWN_LIVE`, an active guard from one arm still holds
+        // across the join when the other arm always satisfies its live polarity
+        // (so the opposite truth value can only come from the guarded arm).
+        if sa == OWN_LIVE {
+            loop entry in a.guards {
+                if (entry & OWN_GUARD_PASSIVE) != 0 { skip }
+                cand: entry >> 4
+                pair: entry & 3
+                if owned_slot[cand] || (pair != 1 && pair != 2) { skip }
+                truth_b: ir_verify_own_arm_truth(state, rights, state.right_at, cand)
+                if truth_b != OWN_BOOL_UNKNOWN && (pair == 1) == (truth_b == OWN_BOOL_TRUE) {
+                    out.guards = ir_verify_own_guard_with(out.guards, cand, entry & 15)
+                }
+            }
+            loop entry in b.guards {
+                if (entry & OWN_GUARD_PASSIVE) != 0 { skip }
+                cand: entry >> 4
+                pair: entry & 3
+                if owned_slot[cand] || (pair != 1 && pair != 2) { skip }
+                truth_a: ir_verify_own_arm_truth(state, lefts, state.left_at, cand)
+                if truth_a != OWN_BOOL_UNKNOWN && (pair == 1) == (truth_a == OWN_BOOL_TRUE) {
+                    out.guards = ir_verify_own_guard_with(out.guards, cand, entry & 15)
+                }
+            }
         }
         // A dead record keeps its assembling mark only while both arms
         // still prove by the same flag where it is being assembled.
@@ -1588,9 +1646,20 @@ priv ir_verify_own_join_facts: fn(state: State2, lefts: [SlotFacts], rights: [Sl
         return out
     }
     // V1: LIVE joined with IMMORTAL is LIVE (immortal values drop safely as a no-op).
+    // For a non-prefill IMMORTAL arm, keep any boolean guard that is known on
+    // the LIVE arm and not identically proven on the IMMORTAL arm: the opposite
+    // truth value excludes the LIVE arm and proves IMMORTAL (no leak on skip).
     if (sa == OWN_LIVE && sb == OWN_IMMORTAL) || (sa == OWN_IMMORTAL && sb == OWN_LIVE) {
         out.own = OWN_LIVE
         out.parts_left = if sa == OWN_LIVE { a.parts_left } else { b.parts_left }
+        imm_prefill: if sa == OWN_LIVE { (b.parts_left & OWN_PREFILL) != 0 } else { (a.parts_left & OWN_PREFILL) != 0 }
+        if !imm_prefill {
+            out.guards = if sa == OWN_LIVE {
+                ir_verify_own_live_immortal_guards(state, lefts, rights, state.right_at, a.guards, owned_slot)
+            } else {
+                ir_verify_own_live_immortal_guards(state, rights, lefts, state.left_at, b.guards, owned_slot)
+            }
+        }
         return out
     }
     // An unconditional drop is valid for LIVE joined with raw. Keep
@@ -1624,6 +1693,32 @@ priv ir_verify_own_names_a_flag: fn(state: State2, joined: [SlotFacts], slot: In
         if alias != 0 && ir_verify_own_alias_slot(alias) == slot { return true }
     }
     false
+}
+
+// Collects immortal guards when a LIVE arm merges with a non-prefill IMMORTAL
+// arm: any active immortal guard already held by the LIVE arm remains valid
+// across the union (the IMMORTAL arm is unconditionally immortal), and any
+// boolean known on the LIVE arm and not identically proven on the IMMORTAL arm
+// excludes the LIVE arm on its opposite truth value.
+priv ir_verify_own_live_immortal_guards: fn(state: State2, live_rows: [SlotFacts], imm_rows: [SlotFacts], imm_at: [Int], live_guards: [Int], owned_slot: [Bool]) -> [Int] {
+    ^guards: [Int]{}
+    loop entry in live_guards {
+        if (entry & OWN_GUARD_PASSIVE) != 0 || (entry & OWN_GUARD_IMMORTAL) == 0 { skip }
+        cand: entry >> 4
+        pair: entry & 3
+        if owned_slot[cand] || (pair != 1 && pair != 2) { skip }
+        guards = ir_verify_own_guard_with(guards, cand, entry & 15)
+    }
+    loop row in live_rows {
+        cand: row.slot
+        if owned_slot[cand] || !state.is_bool[cand] || row.truth == OWN_BOOL_UNKNOWN { skip }
+        imm_idx: imm_at[cand]
+        imm_truth: if imm_idx >= 0 { imm_rows[imm_idx].truth } else { state.bools[cand] }
+        if imm_truth == row.truth { skip }
+        pair: if row.truth == OWN_BOOL_TRUE { 1 } else { 2 }
+        guards = ir_verify_own_guard_with(guards, cand, pair | OWN_GUARD_IMMORTAL)
+    }
+    guards
 }
 
 // Joins two reachable paths from the open fork at `base` where they meet: `a`
@@ -1755,7 +1850,7 @@ priv ir_verify_own_path_join: fn(state: ^State2, base: Int, a: ^PathFacts, b: ^P
     }
     loop row in joined {
         state.left_at[row.slot] = -1
-        loop entry in row.guards { ir_verify_own_refer(^state, entry >> 3, row.slot) }
+        loop entry in row.guards { ir_verify_own_refer(^state, entry >> 4, row.slot) }
         ir_verify_own_refer(^state, row.edge_guard_slot, row.slot)
     }
     PathFacts{reachable: true, unsafe_depth: if a.unsafe_depth < b.unsafe_depth { a.unsafe_depth } else { b.unsafe_depth }, rows: joined}
@@ -1824,7 +1919,9 @@ priv ir_verify_own_refine_one_bool: fn(state: ^State2, owned_slot: [Bool], cond:
         s: state.namers[cond][at]
         if !owned_slot[s] { skip }
         if state.guards[s].len() == 0 { skip }
-        pair: ir_verify_own_guard_get(state.guards[s], cond)
+        raw: ir_verify_own_guard_get(state.guards[s], cond)
+        if (raw & OWN_GUARD_PASSIVE) != 0 { skip }
+        pair: raw & 3
         if pair != 1 && pair != 2 { skip }
         st: state.slots[s]
         assembling: st == OWN_DEAD && (state.parts_left[s] & OWN_PREFILL) != 0
@@ -1836,18 +1933,24 @@ priv ir_verify_own_refine_one_bool: fn(state: ^State2, owned_slot: [Bool], cond:
         if st == OWN_MAYBE || assembling {
             loop entry in state.guards[s] {
                 if (entry & OWN_GUARD_PASSIVE) != 0 { skip }
-                other: entry >> 3
+                other: entry >> 4
                 opair: entry & 3
                 if other != cond && (opair == 1 || opair == 2) {
-                    kept.push((other << 3) | opair | OWN_GUARD_PASSIVE)
+                    kept.push((other << 4) | opair | OWN_GUARD_PASSIVE)
                 }
+            }
+        } else if st == OWN_LIVE && (pair == 1) == taken {
+            loop entry in state.guards[s] {
+                if (entry >> 4) != cond { kept.push(entry) }
             }
         }
         ir_verify_own_touch(^state, s)
         if (pair == 1) == taken {
             state.slots[s] = if assembling { OWN_IMMORTAL } else { OWN_LIVE }
         } else {
-            state.slots[s] = if st == OWN_LIVE { OWN_UNSAFE } else { OWN_DEAD }
+            state.slots[s] = if st == OWN_LIVE {
+                if (raw & OWN_GUARD_IMMORTAL) != 0 { OWN_IMMORTAL } else { OWN_UNSAFE }
+            } else { OWN_DEAD }
             state.parts_left[s] = 0
         }
         state.guards[s] = kept
@@ -2397,9 +2500,16 @@ priv ir_verify_own_producer: fn(context: Context3, f: shared3.Function, before: 
     if f.op[poll] != .Call || f.dst[poll] != f.a[branch] { return before - 1 }
     callee: f.a[poll]
     if callee < 0 || callee >= context.stop_call_polls.len() || !context.stop_call_polls[callee] { return before - 1 }
-    // A branch out of the stop arm could bypass its terminal return.
+    // A branch out of the stop arm could bypass its terminal return. One to a
+    // construct the arm itself opened, as the Block a deferred body runs in,
+    // stays inside the arm.
+    ^opened: 0
     loop i in (branch + 1)..<(before - 2) {
-        if f.op[i] == .Br || f.op[i] == .BrIf { return before - 1 }
+        op: f.op[i]
+        if op == .Block || op == .Loop || op == .If { opened += 1 }
+        if op == .End { opened -= 1 }
+        if op == .Br && f.a[i] >= opened { return before - 1 }
+        if op == .BrIf && f.b[i] >= opened { return before - 1 }
     }
     branch - 2
 }

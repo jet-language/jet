@@ -1,0 +1,77 @@
+// A sandboxed program is not PID 1 of its namespace: a small init is, and
+// passes signals on. Each line below is one sandboxed shell.
+use {
+    files: core.files
+    process: core.process
+    time: core.time
+}
+
+resolve: fn(name: String) -> String {
+    path: process.which(name) ?? panic("no {name} on PATH")
+    files.canonicalize(path) !! panic("cannot resolve {name}: {err}")
+}
+
+start: fn(shell: String, sleep: String, script: String) -> ProcessChild {
+    policy: Authority.from_rights(["Exec(\"{shell}\")", "Exec(\"{sleep}\")"])
+    spec: process.cmd([shell.copy(), "-c", script.replace("SLEEP", sleep)]).stdout(.Capture).stderr(.Capture).timeout(20s).under(policy)
+    spec.spawn() !! panic("cannot start `{script}`: {err}")
+}
+
+// How the child ended: its shell status, and the signal when one ended it.
+ended: fn(receipt: ProcessReceipt) -> String {
+    signal: if receipt.signal == .Val(number) { "signal {number}" } else { "no signal" }
+    "{process.exit_status(receipt)}, {signal}, timed out {receipt.timed_out}"
+}
+
+// How many host processes have `marker` in their command line.
+left: fn(marker: String) -> Int {
+    entries: files.list_dir("/proc") !! panic("cannot list /proc: {err}")
+    ^count: 0
+    loop entry in entries {
+        line: files.read("{entry.path}/cmdline") !! ""
+        if line.contains(marker) { count += 1 }
+    }
+    count
+}
+
+run: fn() {
+    shell: resolve("sh")
+    sleep: resolve("sleep")
+
+    first: start(shell, sleep, "echo $$")
+    print("program pid: {(first.wait() !! panic("{err}")).output.trim()}")
+
+    own: start(shell, sleep, "exit 143")
+    print("exit 143: {ended(own.wait() !! panic("{err}"))}")
+
+    ^stopped: start(shell, sleep, "exec SLEEP 30")
+    stopped.terminate() !! panic("terminate: {err}")
+    print("terminate: {ended(stopped.wait() !! panic("{err}"))}")
+    stopped = start(shell, sleep, "exec SLEEP 30")
+    stopped.interrupt() !! panic("interrupt: {err}")
+    print("interrupt: {ended(stopped.wait() !! panic("{err}"))}")
+    stopped = start(shell, sleep, "exec SLEEP 30")
+    stopped.kill() !! panic("kill: {err}")
+    print("kill: {ended(stopped.wait() !! panic("{err}"))}")
+
+    // The handler runs once the foreground sleep ends.
+    handled: start(shell, sleep, "trap 'echo caught; exit 7' TERM; while :; do SLEEP 0.05; done")
+    time.sleep(1s)
+    handled.terminate() !! panic("terminate: {err}")
+    receipt: handled.wait() !! panic("{err}")
+    print("own handler: {ended(receipt)}, {receipt.output.trim()}")
+
+    // The grandchild ignores TERM, so the signal to the program's group
+    // leaves it running: only the namespace ending with the init ends it.
+    // It holds the captured stdout, so the wait returns once it is gone, and
+    // no host process runs its marked sleep after.
+    family: start(shell, sleep, "(trap '' TERM; exec SLEEP 299.5) & exec SLEEP 30")
+    time.sleep(1s)
+    family.terminate() !! panic("terminate: {err}")
+    print("grandchild: {ended(family.wait() !! panic("{err}"))}, left {left("299.5")}")
+
+    // The init has the program's limits and nothing more, and its memory
+    // can't be read from inside.
+    rights: start(shell, sleep, "for p in 1 self; do while read -r k v; do case $k in NoNewPrivs:|CapEff:|Seccomp:) printf '%s%s ' \"$k\" \"$v\";; esac; done < /proc/$p/status; echo; done; { read -r _ < /proc/1/mem; } 2>/dev/null && echo memory=readable || echo memory=denied")
+    print((rights.wait() !! panic("{err}")).output.trim())
+}

@@ -1,0 +1,133 @@
+// The open frames of a function (BuildScopes.jet tx_open, tx_close): a frame
+// slot taken inside a raw block leaves its function's sentry frame on every
+// way out, after the block's gate, and a construct that closes or leaves open
+// a frame that is not its own stops the build.
+use {
+    body_mod: jet_foundation.body
+    foundation: jet_foundation.common
+    names: jet_foundation.names
+    shared3: jet_ir.shared3
+    threads: jet_foundation.threads
+    types_mod: jet_foundation.types
+}
+
+FRAME_SPAN: foundation.Span{start: 0, end: 0}
+
+priv frame_context: fn() -> shared3.TxFrame {
+    shared3.TxFrame{stm: -1, snapshots: [shared3.TxSnapshot]{}, loops: 0, shield: false, deadline: -1}
+}
+
+// The sentry's frame and gate calls of a body that takes a frame slot in a
+// raw block, in order through the return: `lambda` builds it as
+// a lambda's body, `early` returns inside the block.
+priv frame_steps: fn(lambda: Bool, early: Bool) -> [String] {
+    ^decls: types_mod.DeclTable{}
+    row: decls.rows.add(types_mod.DeclRow{symbol: foundation.symbol_none(), kind: types_mod.SymbolKind.Function})
+    leaf: foundation.DeclID{row: row}
+    call: foundation.NodeKind.Call{callee: leaf, type_args: [foundation.TypeID]{foundation.TYPE_ID_INT}, args: [foundation.CallArg2]{}}
+
+    ^p: shared3.program_standalone()
+    p.sentries = true
+    ^taker: shared3.glue_body()
+    taker.key = "function:probe.taker"
+    taker.name = "taker"
+    taker.module_identity = names.module_id_of(names.name_empty(), names.MODULE_CORE_PREFIX)
+    body_mod.push_node(^taker.tree, body_mod.Node{id: 1, kind: call.move(), span: FRAME_SPAN})
+    p.functions.push(^^taker)
+    ^slot: shared3.glue_body()
+    slot.key = "function:probe.slot"
+    slot.name = "slot"
+    p.functions.push(^^slot)
+    shared3.intrinsics_put(^p.intrinsics, "function:probe.slot", shared3.RuntimeIntrinsic{kind: shared3.RuntimeIntrinsicKind.FrameSlot})
+    loop p.decl_rows.len() < row.index() { p.decl_rows.push(-1) }
+    p.decl_rows.push(1)
+
+    ^m: shared3.module_new()
+    ^b: shared3.builder_new(shared3.function_new(^m, "probe", "test:frame.probe", "", "frame.jet", 1))
+    shared3.builder_from(^b, Val(0))
+    if lambda { shared3.sentry_lambda_frame(^m, p, ^b) } else { shared3.sentry_frame(^m, p, ^b) }
+    base: shared3.node2(^m, p, ^b, foundation.TYPE_ID_INT, p.functions[0].tree.wide_nodes[0], FRAME_SPAN)
+    take: shared3.stmt_node(^b, foundation.StmtKind.ExprStmt{value: base, span: FRAME_SPAN})
+    ^inside: [Int]{take}
+    if early { inside.push(shared3.stmt_node(^b, foundation.StmtKind.Return{value: None, span: FRAME_SPAN})) }
+    gate: foundation.TUnsafeGate{file: "frame.jet", line: 1, reason: "a slot of this frame", enabled: true, fenced: false}
+    raw: shared3.stmt_node(^b, foundation.StmtKind.UnsafeBlock{gate: gate, body: inside, span: FRAME_SPAN})
+    shared3.stmts2(^m, p, ^b, [Int]{raw})
+    if !early { shared3.return_fallthrough(^m, p, ^b) }
+    assert_eq(b.error, "")
+    assert_eq(b.failures.len(), 0)
+    ^steps: [String]{}
+    loop at in 0..<b.f.op.len() {
+        // The early return unwinds both scopes. The lexical block also
+        // emits its fallthrough cleanup after Return, unreachable here.
+        op: b.f.op[at]
+        assert(op != .If && op != .Br && op != .BrIf && op != .Loop && op != .Unreachable, "expected a straight-line exit")
+        if op == .Return {
+            steps.push("return")
+            break
+        }
+        if b.f.op[at] != .CallRuntime { skip }
+        name: shared3.name_at(m, b.f.a[at])
+        if name.starts_with("jet_rt_sentry_") { steps.push(^^name) }
+    }
+    m.functions.push(b.f.move())
+    findings: shared3.module4(^m, "ir.build", threads.compiler_threads_single())
+    assert_eq(findings.len(), 0)
+    steps
+}
+
+#Test("a frame slot taken in a raw block leaves its frame after the block's gate") {
+    loop lambda in ([Bool]{false, true}) {
+        loop early in ([Bool]{false, true}) {
+            assert_eq(frame_steps(lambda, early), [String]{
+                "jet_rt_sentry_frame_enter",
+                "jet_rt_sentry_scope_enter",
+                "jet_rt_sentry_register_stack_allocation",
+                "jet_rt_sentry_scope_leave",
+                "jet_rt_sentry_frame_leave",
+                "return",
+            })
+        }
+    }
+}
+
+#Test("a scope that closes another's frame stops the build and closes nothing") {
+    ^m: shared3.module_new()
+    ^b: shared3.builder_new(shared3.function_new(^m, "probe", "test:frame.close", "", "frame.jet", 1))
+    outer: shared3.tx_open(^b, frame_context())
+    inner: shared3.tx_open(^b, frame_context())
+    shared3.tx_close(^b, outer)
+    assert_eq(b.error, "a scope closes frame {outer}, but the innermost open frame is a `#Context` ({inner})")
+    assert_eq(b.transactions.len(), 2)
+    b.error = ""
+    shared3.tx_close(^b, inner)
+    shared3.tx_close(^b, outer)
+    assert_eq(b.error, "")
+    assert_eq(b.transactions.len(), 0)
+    shared3.tx_close(^b, outer)
+    assert(b.error != "", "a close with no frame open must fail")
+}
+
+#Test("a statement that leaves the open lists changed stops the build") {
+    loop fault in 0..<4 {
+        ^m: shared3.module_new()
+        ^b: shared3.builder_new(shared3.function_new(^m, "probe", "test:frame.lists", "", "frame.jet", 1))
+        first: shared3.tx_open(^b, frame_context())
+        before: shared3.open_lists(b)
+        shared3.open_lists_check(^b, before, FRAME_SPAN)
+        assert_eq(b.error, "")
+        if fault == {
+            0 -> { _: shared3.tx_open(^b, frame_context()) }
+            1 -> shared3.tx_close(^b, first)
+            2 -> {
+                // As many frames as before, but not the same one.
+                shared3.tx_close(^b, first)
+                _: shared3.tx_open(^b, frame_context())
+            }
+            else -> b.subjects.push(1)
+        }
+        assert_eq(b.error, "")
+        shared3.open_lists_check(^b, before, FRAME_SPAN)
+        assert(b.error.starts_with("a statement changed the "), "fault {fault} passed: {b.error}")
+    }
+}

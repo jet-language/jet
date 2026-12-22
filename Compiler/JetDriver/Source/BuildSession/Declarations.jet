@@ -124,14 +124,40 @@ build_session_dependency: fn(state: ^shared3.BuildSessionState, call: shared3.Bu
     build_session_new_file(^state, shared3.BuildSessionFile{kind: "package", path: name, probe: None, action: None})
 }
 
-// `b.folder(path)`: the folder at `path` in this build's package, which a
-// step reads whole with `.file(dir)`.
+// `b.folder(path)`: the folder at `path` in this build's package, or beside it
+// (build_session_sibling_folder), which a step reads whole with `.file(dir)`.
 build_session_folder: fn(state: ^shared3.BuildSessionState, call: shared3.BuildSessionCall) -> shared3.BuildSessionReply {
     args: call.args
     if args.len() != 1 { return shared3.build_session_fail(state, "`b.folder` takes one path") }
     path: shared3.build_session_text(args, 0) ?? return shared3.build_session_fail(state, "`b.folder` takes a path")
+    if path.starts_with("../") { return build_session_sibling_folder(^state, ^^path) }
     if build_session_folder_path_error(^state, path) == .Val(failure) { return failure }
     build_session_new_file(^state, shared3.BuildSessionFile{kind: "folder", path: path, probe: None, action: None})
+}
+
+// `b.folder("../<name>")`, or a folder in that one: a folder beside this
+// build's package, in the Jet toolchain tree that holds the package. It
+// leaves the package by one `..` alone, so it stays in the tree. The package's
+// own folder isn't one, since the rule that no step makes a file inside a
+// folder another reads whole goes by the package's own paths; nor is one whose
+// name starts with `.`, since a folder's key covers none of those.
+build_session_sibling_folder: fn(state: ^shared3.BuildSessionState, path: ^^String) -> shared3.BuildSessionReply {
+    inside: path.removeprefix("../")
+    if state.package_root == "" {
+        return shared3.build_session_fail(state, "folder `{path}` is outside this build's package, and only a package of the Jet toolchain tree reads the folders beside it; list the package that holds it in package.jet and read it with `b.dependency(name)`")
+    }
+    if build_session_folder_path_error(^state, inside) == .Val(failure) { return failure }
+    named: inside.split("/").to_list()
+    name: named[0]
+    if name.starts_with(".") {
+        return shared3.build_session_fail(state, "folder `{path}` names no folder beside this build's package; a name that starts with `.` isn't one")
+    }
+    if state.package_root.ends_with("/{name}") {
+        return shared3.build_session_fail(state, "folder `{path}` is in this build's own package; write it from the package's folder, without `../{name}`")
+    }
+    parts: state.package_root.split("/").to_list()
+    from: "{state.package_root.removesuffix(parts[parts.len() - 1])}{inside}"
+    build_session_new_file(^state, shared3.BuildSessionFile{kind: "folder", path: path, probe: None, action: None, from: Val(from)})
 }
 
 // Why `path` can't name a folder, if it can't: it must stay inside its
@@ -404,6 +430,53 @@ build_session_step_timeout: fn(state: ^shared3.BuildSessionState, call: shared3.
     }
     step.timeout_ms = Val(ns /% 1_000_000)
     state.actions[id] = step
+    shared3.BuildSessionReply{kind: shared3.BuildSessionReplyKind.Value, value: shared3.BuildSessionValue{kind: shared3.BuildSessionValueKind.Unit}}
+}
+
+// `.env(name, value)`: an environment variable the step runs with, its name
+// kept in ascending order as the step's key reads them.
+build_session_step_env: fn(state: ^shared3.BuildSessionState, call: shared3.BuildSessionCall) -> shared3.BuildSessionReply {
+    args: call.args
+    id: build_session_step_id(state, args) ?? return build_session_step_refused(state, args)
+    name: shared3.build_session_text(args, 1) ?? return shared3.build_session_fail(state, "`.env` takes a variable's name")
+    value: shared3.build_session_text(args, 2) ?? return shared3.build_session_fail(state, "`.env` takes the text `{name}` is set to")
+    if name.trim() == "" || name.contains("=") {
+        return shared3.build_session_fail(state, "step `{state.actions[id].name}` can't set the environment variable `{name}`: a name isn't blank and holds no `=`")
+    }
+    ^at: 0
+    loop at < state.actions[id].env_keys.len() && state.actions[id].env_keys[at] < name { at += 1 }
+    if at < state.actions[id].env_keys.len() && state.actions[id].env_keys[at] == name {
+        state.actions[id].env_values[at] = value
+    } else {
+        state.actions[id].env_keys.insert(at, name)
+        state.actions[id].env_values.insert(at, value)
+    }
+    shared3.BuildSessionReply{kind: shared3.BuildSessionReplyKind.Value, value: shared3.BuildSessionValue{kind: shared3.BuildSessionValueKind.Unit}}
+}
+
+// `.memory_scope(bytes)`: the memory the step's processes may hold together.
+build_session_step_memory_scope: fn(state: ^shared3.BuildSessionState, call: shared3.BuildSessionCall) -> shared3.BuildSessionReply {
+    args: call.args
+    id: build_session_step_id(state, args) ?? return build_session_step_refused(state, args)
+    bytes: if args.len() > 1 && args[1].kind == .Int { args[1].number } else {
+        return shared3.build_session_fail(state, "`.memory_scope` takes a number of bytes")
+    }
+    if bytes < 1 {
+        return shared3.build_session_fail(state, "step `{state.actions[id].name}`'s memory cap must be at least 1 byte, and it is {bytes}")
+    }
+    state.actions[id].memory_scope_bytes = Val(bytes)
+    shared3.BuildSessionReply{kind: shared3.BuildSessionReplyKind.Value, value: shared3.BuildSessionValue{kind: shared3.BuildSessionValueKind.Unit}}
+}
+
+// `.pool(name)`: a pool `b.pool` declared, which the step runs in.
+build_session_step_pool: fn(state: ^shared3.BuildSessionState, call: shared3.BuildSessionCall) -> shared3.BuildSessionReply {
+    id: build_session_step_id(state, call.args) ?? return build_session_step_refused(state, call.args)
+    name: shared3.build_session_text(call.args, 1) ?? return shared3.build_session_fail(state, "`.pool` takes a pool's name")
+    if !shared3.build_session_contains_string(state.pool_names, name) {
+        return shared3.build_session_fail(state, "step `{state.actions[id].name}` joins pool `{name}`, which this build hasn't declared; call `b.pool(\"{name}\", limit: 1)` first")
+    }
+    shared3.build_session_append_unique(^state.actions[id].pools, name)
+    state.actions[id].pools.sort()
     shared3.BuildSessionReply{kind: shared3.BuildSessionReplyKind.Value, value: shared3.BuildSessionValue{kind: shared3.BuildSessionValueKind.Unit}}
 }
 

@@ -1,0 +1,141 @@
+// A table one version of a row type created takes the rows of the next. The
+// new type renames a required field and makes another optional, so its rows
+// leave both old field columns empty; those two stop being required, and
+// every other column still refuses a raw SQL NULL.
+package: {
+    name: "table_takes_rows_of_a_newer_row_type"
+    authority: { allow: [DB, DB.Add, DB.Read, DB.Replace, IO] }
+}
+
+use db: core.db
+
+#Codable
+OldStop: struct {
+    id: Int,
+    name: String,
+    seats: Int,
+}
+
+#Codable
+Stop: struct {
+    id: Int,
+    title: String,
+    seats: Int?,
+}
+
+raw_sql: fn(text: String, _reason: String) -> db.SQL db.DBError! {
+    #Raw("a raw read or write past the table's typed rows") {
+        Ok(db.SQL.raw(text))
+    }
+}
+
+// How the table's field columns are marked, in the order it was created.
+marks: fn(store: db.Store, table: String) -> String {
+    read: raw_sql("PRAGMA table_info({table})", "read the marks") !! panic("read: {err.message()}")
+    rows: store.query(read) !! panic("marks: {err.message()}")
+    ^out: [String]{}
+    loop row in rows {
+        name: db.row_text(row, "name") !! panic("name: {err.message()}")
+        if !name.starts_with("jet_row.") { skip }
+        marked: db.row_int(row, "notnull") !! panic("marked: {err.message()}")
+        out.push("{name}={marked}")
+    }
+    out.join(" ")
+}
+
+// Puts one newer row through a connection of its own.
+newer_row: fn(table: String, id: Int) -> String {
+    store: db.open("stops.db")
+    stops: store.table(table, key: fn(stop: Stop) { stop.id })
+    answer: if stops.put(Stop{id: id, title: "race", seats: None}) == {
+        .Ok(_) -> "stored"
+        .Err(failure) -> failure.message()
+    }
+    _: store.close()
+    answer
+}
+
+// Two connections meet a table neither has changed: both rows are stored.
+race: fn(first: db.Store) {
+    ^stored: 0
+    loop round in 0..<5 {
+        table: "race{round}"
+        old: first.table(table, key: fn(stop: OldStop) { stop.id })
+        _: old.add(OldStop{id: 1, name: "harbour", seats: 4}) !! panic("race add: {err.message()}")
+        #Task(.Group) {
+            left: #Task newer_row(table.copy(), 2)
+            right: #Task newer_row(table.copy(), 3)
+            loop answer in [String]{left.join() !! panic("left"), right.join() !! panic("right")} {
+                if answer == "stored" { stored += 1 } else { print("race: {answer}") }
+            }
+        }
+    }
+    print("raced rows stored: {stored} of 10")
+}
+
+// A reader keeps the lift from committing: the write fails with the engine's
+// cause and leaves no transaction open, so the connection goes on as before.
+held: fn(first: db.Store, second: db.Store) {
+    old: first.table("held", key: fn(stop: OldStop) { stop.id })
+    _: old.add(OldStop{id: 1, name: "harbour", seats: 4}) !! panic("held add: {err.message()}")
+    reader: second.begin() !! panic("reader: {err.message()}")
+    _: marks(second, "held")
+    rows: raw_sql("SELECT key FROM held", "hold a read lock") !! panic("rows: {err.message()}")
+    _: second.query(rows) !! panic("read: {err.message()}")
+    stops: first.table("held", key: fn(stop: Stop) { stop.id })
+    if stops.put(Stop{id: 2, title: "mill", seats: None}) == {
+        .Ok(_) -> print("held: stored")
+        .Err(.Busy(_)) -> print("held: busy")
+        .Err(failure) -> print("held: {failure.message()}")
+    }
+    reader.rollback() !! panic("reader ends: {err.message()}")
+    print("held marks: {marks(first, "held")}")
+    tx: first.begin() !! panic("a transaction was left open: {err.message()}")
+    tx.rollback() !! panic("rollback: {err.message()}")
+    _: stops.put(Stop{id: 2, title: "mill", seats: None}) !! panic("put after the reader: {err.message()}")
+    print("free marks: {marks(first, "held")}")
+}
+
+run: fn() {
+    first: db.open("stops.db")
+    second: db.open("stops.db")
+    old: first.table("stops", key: fn(stop: OldStop) { stop.id })
+    _: old.add(OldStop{id: 1, name: "harbour", seats: 4}) !! panic("old add: {err.message()}")
+    _: db.migrate(first.all_rows(), "stops-by-seats", [raw_sql("CREATE INDEX stops_by_seats ON stops (\"jet_row.seats\")", "an index of the reader's own") !! panic("index: {err.message()}")]) !! panic("migrate: {err.message()}")
+    print("created: {marks(first, "stops")}")
+    // The second connection has read the first schema before it changes.
+    print("second sees: {marks(second, "stops")}")
+
+    // A rolled back write gives the marks back.
+    stops: first.table("stops", key: fn(stop: Stop) { stop.id })
+    tx: first.begin() !! panic("begin: {err.message()}")
+    _: stops.put(Stop{id: 2, title: "mill", seats: None}) !! panic("put in a transaction: {err.message()}")
+    tx.rollback() !! panic("rollback: {err.message()}")
+    print("rolled back: {marks(first, "stops")}")
+
+    _: stops.put(Stop{id: 2, title: "mill", seats: None}) !! panic("put: {err.message()}")
+    kept: (stops.get(2) !! panic("get: {err.message()}")) ?? panic("row 2 is missing")
+    print("new row: {kept.title}, seats {kept.seats == None}")
+    print("after: {marks(first, "stops")}")
+    print("second sees: {marks(second, "stops")}")
+
+    // The older program still writes its own shape, on its own connection.
+    late: second.table("stops", key: fn(stop: OldStop) { stop.id })
+    _: late.add(OldStop{id: 3, name: "school", seats: 2}) !! panic("late add: {err.message()}")
+    earlier: (late.get(1) !! panic("get 1: {err.message()}")) ?? panic("row 1 is missing")
+    print("old rows: {earlier.name}")
+
+    broken: raw_sql("INSERT INTO stops (\"key\", jet_row) VALUES (4, 'raw')", "a row with no id column") !! panic("broken: {err.message()}")
+    if first.execute(broken) == .Err(failure) {
+        print("no id: refused, {failure.message().contains("NOT NULL constraint failed")}")
+    } else { print("no id: stored") }
+    indexes: raw_sql("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'stops_by_seats'", "read the index") !! panic("indexes: {err.message()}")
+    print("index kept: {(first.query(indexes) !! panic("index: {err.message()}")).len() == 1}")
+    held(first, second)
+    race(first)
+    whole: raw_sql("PRAGMA integrity_check", "check the file") !! panic("check: {err.message()}")
+    checked: first.query(whole) !! panic("integrity: {err.message()}")
+    print("file: {db.row_text(checked[0], "integrity_check") !! panic("answer: {err.message()}")}")
+    _: second.close()
+    _: first.close()
+}

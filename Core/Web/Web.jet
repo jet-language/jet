@@ -6745,6 +6745,24 @@ priv web_route_table_check_mount: fn(call: CompilerCall) -> WebMountFinding? {
     None
 }
 
+// Whether a lowered call's receiver is a written place (`app`, `self.site`).
+// The lowering reads a place where it stands at every use: naming it runs
+// nothing, and binding it would keep a copy the program never wrote. Any
+// other receiver is bound once, so it runs once.
+priv web_rule_is_place: fn(expr: ExprInfo) -> Bool {
+    if expr.kind == .Field && expr.args.len() == 1 { return web_rule_is_place(expr.args[0]) }
+    expr.kind == .Name || expr.kind == .Param
+}
+
+// `body`, after the binding of a receiver that is no place as `__mux`.
+priv web_rule_bound: fn(recv_expr: ExprInfo, body: ^^Code) -> Code {
+    if web_rule_is_place(recv_expr) { return body.move() }
+    #code {
+        __mux: #{recv_expr}
+        #{body}
+    }
+}
+
 priv web_route_table_lower_mount: fn(call: CompilerCall) -> Code? {
     if !web_mount_is_struct_call(call) { return None }
     recv: call.receiver ?? return None
@@ -6759,8 +6777,9 @@ priv web_route_table_lower_mount: fn(call: CompilerCall) -> Code? {
     if svc_arg.type.kind != .Struct { return None }
     info: svc_arg.type.type_info() ?? return None
     svc_key: info.identity.identity.copy()
+    place: web_rule_is_place(recv_expr)
+    mux: if place { #code { #{recv_expr} } } else { #code { __mux } }
     ^body: #code {
-        __mux: #{recv_expr}
         __svc: #{svc_expr}
         WebMountRecord{}.mount(__svc)
     }
@@ -6784,13 +6803,13 @@ priv web_route_table_lower_mount: fn(call: CompilerCall) -> Code? {
                 if access == "SignedIn" {
                     body = #code {
                         #{body}
-                        _: __mux.__remote_signed_in(#{address}, #{answer}, #{lim_calls}, #{lim_win})
+                        _: #{mux}.__remote_signed_in(#{address}, #{answer}, #{lim_calls}, #{lim_win})
                     }
                 } else {
                     reply_key: if method.signature.return_type == .Val(ret_ty) { web_mount_reply_key(ret_ty) } else { "Unit" }
                     body = #code {
                         #{body}
-                        _: __mux.__remote_public(#{address}, #{answer}, #{lim_calls}, #{lim_win}, #{reply_key})
+                        _: #{mux}.__remote_public(#{address}, #{answer}, #{lim_calls}, #{lim_win}, #{reply_key})
                     }
                 }
             } else if uploads.len() == 1 {
@@ -6819,7 +6838,7 @@ priv web_route_table_lower_mount: fn(call: CompilerCall) -> Code? {
                                 signed_in_flag: access == "SignedIn"
                                 body = #code {
                                     #{body}
-                                    _: __mux.__remote_upload(#{address}, #{svc_key}, #{upload_pos}, #{signed_in_flag}, #{check_cb}, fn(__job: calls.FileJob) -> builtin.FileDone [FieldError]! { Ok(__job.run()) }, #{answer}, #{lim_calls}, #{lim_win})
+                                    _: #{mux}.__remote_upload(#{address}, #{svc_key}, #{upload_pos}, #{signed_in_flag}, #{check_cb}, fn(__job: calls.FileJob) -> builtin.FileDone [FieldError]! { Ok(__job.run()) }, #{answer}, #{lim_calls}, #{lim_win})
                                 }
                             }
                         }
@@ -6864,7 +6883,7 @@ priv web_route_table_lower_mount: fn(call: CompilerCall) -> Code? {
                         answer: web_mount_build_answer(method)
                         body = #code {
                             #{body}
-                            _: __mux.__webhook(#{address}, #{sig_code}, #{joined_params}, #{key_cb}, #{answer})
+                            _: #{mux}.__webhook(#{address}, #{sig_code}, #{joined_params}, #{key_cb}, #{answer})
                         }
                     }
                 }
@@ -6877,7 +6896,7 @@ priv web_route_table_lower_mount: fn(call: CompilerCall) -> Code? {
                     run_cb: web_mount_build_job_run(method)
                     body = #code {
                         #{body}
-                        _: __mux.__every(#{sched_name}, #{cron}, #{run_cb})
+                        _: #{mux}.__every(#{sched_name}, #{cron}, #{run_cb})
                     }
                 }
             }
@@ -6888,7 +6907,7 @@ priv web_route_table_lower_mount: fn(call: CompilerCall) -> Code? {
             run_cb: web_mount_build_job_run(method)
             body = #code {
                 #{body}
-                _: __mux.__job(#{job_name}, #{retries_code}, #{run_cb})
+                _: #{mux}.__job(#{job_name}, #{retries_code}, #{run_cb})
             }
         }
         loop marker in method.markers {
@@ -6915,12 +6934,12 @@ priv web_route_table_lower_mount: fn(call: CompilerCall) -> Code? {
                     meth_code: #code { __ident(#{meth_raw}) }
                     body = #code {
                         #{body}
-                        _: __mux.custom(#{meth_code}, #{path_code}, #{handler_code})
+                        _: #{mux}.custom(#{meth_code}, #{path_code}, #{handler_code})
                     }
                 } else {
                     body = #code {
                         #{body}
-                        _: __mux.#{verb}(#{path_code}, #{handler_code})
+                        _: #{mux}.#{verb}(#{path_code}, #{handler_code})
                     }
                 }
             } else if web_mount_is_ws(marker) {
@@ -6930,14 +6949,21 @@ priv web_route_table_lower_mount: fn(call: CompilerCall) -> Code? {
                         handler_code: web_mount_build_forwarding_lambda(method)
                         body = #code {
                             #{body}
-                            _: __mux.websocket(#{joined}, #{handler_code})
+                            _: #{mux}.websocket(#{joined}, #{handler_code})
                         }
                     }
                 }
             }
         }
     }
+    if place {
+        return Val(#code {
+            #{body}
+            #{recv_expr}.copy()
+        })
+    }
     Val(#code {
+        __mux: #{recv_expr}
         #{body}
         __mux
     })
@@ -7076,24 +7102,25 @@ priv web_route_table_lower_routes: fn(call: CompilerCall) -> Code? {
     recv_expr: recv.expr ?? return None
     from_expr: call.args[0].expr ?? return None
     files: compiler.__list_source_dir(call.name.span.file, root_name) ?? return None
-    ^body: #code {
-        __mux: #{recv_expr}
-    }
+    mux: if web_rule_is_place(recv_expr) { #code { #{recv_expr} } } else { #code { __mux } }
+    ^routes: [Code]{}
     loop rel_file in files {
         provenance: "{root_name}/{rel_file}"
         if !web_route_file_has_page(call.name.span.file, provenance) { skip }
         addr: app_routing.app_route_file_address(rel_file)
         if addr.bad_part != None { skip }
         path: addr.path.copy()
+        routes.push(#code { _: #{mux}.__convention_route(#{path}, #{provenance}) })
+    }
+    ^body: #code { #{mux}.__routes_from(#{from_expr}) }
+    loop index in 0..<routes.len() {
+        route: routes[routes.len() - 1 - index]
         body = #code {
+            #{route}
             #{body}
-            _: __mux.__convention_route(#{path}, #{provenance})
         }
     }
-    Val(#code {
-        #{body}
-        __mux.__routes_from(#{from_expr})
-    })
+    Val(web_rule_bound(recv_expr, ^^body))
 }
 
 priv web_handler_adapter_arity: fn(method: String, actual: Int) -> Int {
@@ -7275,7 +7302,11 @@ priv web_handler_adapter_code: fn(method: String, handler_name: String, handler_
     }
     returns_unit: if info.signature.return_type == .Val(ret) { ret.name == "Unit" } else { true }
     tail_code: if {
-        returns_unit || method == "mount" -> #code {
+        returns_unit -> #code {
+            #{handler_call}
+            Ok(__jet_app_call.__done())
+        }
+        method == "mount" -> #code {
             _: #{handler_call}
             Ok(__jet_app_call.__done())
         }
@@ -7320,6 +7351,7 @@ priv web_route_table_lower_handler: fn(call: CompilerCall) -> Code? {
     if arity < 0 || call.args.len() != arity { return None }
     recv: call.receiver ?? return None
     recv_expr: recv.expr ?? return None
+    mux: if web_rule_is_place(recv_expr) { #code { #{recv_expr} } } else { #code { __mux } }
     boundary: method == "pending" || method == "not_found" || method == "error"
     handler_index: if boundary { 0 } else { 1 }
     handler_arg: call.args[handler_index]
@@ -7332,29 +7364,26 @@ priv web_route_table_lower_handler: fn(call: CompilerCall) -> Code? {
             path_expr: call.args[0].expr ?? return None
             path_lit: if call.args[0].value == .Val(.Text(t)) { t.copy() } else { "/" }
             binding: web_route_binding(method, handler_info)
-            return Val(#code {
-                __mux: #{recv_expr}
-                __mux.__record_route(#{path_lit}, #{handler_name})
-                __mux.__route(#{path_expr}, #{adapter}, #{handler_name}, #{binding})
-            })
+            return Val(web_rule_bound(recv_expr, #code {
+                #{mux}.__record_route(#{path_lit}, #{handler_name})
+                #{mux}.__route(#{path_expr}, #{adapter}, #{handler_name}, #{binding})
+            }))
         }
         "pending" | "not_found" | "error" -> {
             kind: method.copy()
-            return Val(#code {
-                __mux: #{recv_expr}
-                __mux.__record_boundary(#{kind}, #{handler_name})
-                __mux.__boundary(#{kind}, #{adapter}, #{handler_name})
-            })
+            return Val(web_rule_bound(recv_expr, #code {
+                #{mux}.__record_boundary(#{kind}, #{handler_name})
+                #{mux}.__boundary(#{kind}, #{adapter}, #{handler_name})
+            }))
         }
         "action" | "form" | "data" -> {
             kind: method.copy()
             name_expr: call.args[0].expr ?? return None
             name_lit: if call.args[0].value == .Val(.Text(t)) { t.copy() } else { kind.copy() }
-            return Val(#code {
-                __mux: #{recv_expr}
-                __mux.__record_action(#{kind}, #{name_lit}, #{handler_name})
-                __mux.__action(#{kind}, #{name_expr}, #{adapter})
-            })
+            return Val(web_rule_bound(recv_expr, #code {
+                #{mux}.__record_action(#{kind}, #{name_lit}, #{handler_name})
+                #{mux}.__action(#{kind}, #{name_expr}, #{adapter})
+            }))
         }
         "loader" -> {
             route_name: web_handler_arg_name(call.args[0]) ?? return None
@@ -7367,11 +7396,10 @@ priv web_route_table_lower_handler: fn(call: CompilerCall) -> Code? {
                 #code { false }
             }
             preload_lit: call.args.len() == 3 && call.args[2].value == .Val(.Bool(true))
-            return Val(#code {
-                __mux: #{recv_expr}
-                __mux.__record_loader(#{route_name}, #{handler_name}, #{preload_lit})
-                __mux.__loader(#{adapter}, #{handler_name}, #{data_type}, #{preload_code})
-            })
+            return Val(web_rule_bound(recv_expr, #code {
+                #{mux}.__record_loader(#{route_name}, #{handler_name}, #{preload_lit})
+                #{mux}.__loader(#{adapter}, #{handler_name}, #{data_type}, #{preload_code})
+            }))
         }
         "mount" -> {
             prefix_expr: call.args[0].expr ?? return None
@@ -7390,11 +7418,10 @@ priv web_route_table_lower_handler: fn(call: CompilerCall) -> Code? {
                 #code { "" }
             }
             pol_lit: if call.args.len() == 4 && call.args[3].value == .Val(.Text(t)) { t.copy() } else { "" }
-            return Val(#code {
-                __mux: #{recv_expr}
-                __mux.__record_mount(#{prefix_lit}, #{handler_name}, #{eff_lit}, #{pol_lit})
-                __mux.__mount(#{prefix_expr}, #{adapter}, #{eff_code}, #{pol_code})
-            })
+            return Val(web_rule_bound(recv_expr, #code {
+                #{mux}.__record_mount(#{prefix_lit}, #{handler_name}, #{eff_lit}, #{pol_lit})
+                #{mux}.__mount(#{prefix_expr}, #{adapter}, #{eff_code}, #{pol_code})
+            }))
         }
         else -> None
     }

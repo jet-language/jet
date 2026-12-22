@@ -142,21 +142,30 @@ execute_select: fn(corpus: ^[Selected], options: common.Options) -> SelectedEntr
 }
 
 // Where a run stages its rows without --scratch: in memory, so no row writes
-// the disk. That is /dev/shm, else the per-user runtime directory
-// (XDG_RUNTIME_DIR), each under a directory of this user's; a host with
-// neither stages on disk (kit_disk_root). Each row's files count against its
-// memory claim and resident guard (kit_exec_run), so the scratch stays inside
-// the run's memory budget. None when not even HOME is set.
+// the disk. That is the per-user runtime directory (XDG_RUNTIME_DIR), under a
+// directory of this user's; a host without one stages on disk
+// (kit_disk_root). Never /dev/shm: the sandbox grants no path under /dev
+// (ProcessSandbox.jet sandbox_reserved), so a row's `jet cc` or sandboxed
+// build step there could not see its own work tree. Each row's files count
+// against its memory claim and resident guard (kit_exec_run), so the scratch
+// stays inside the run's memory budget. JET_SCRATCH_ROOT, when set, is the
+// operator's choice of disk and wins; a runtime directory with less than
+// SCRATCH_MEMORY_ROOM available would fill before the rows' memory claims
+// do, so the run stages on disk instead. None when not even HOME is set.
 scratch_root: fn() -> String? {
-    uid: sys.getuid()
-    if files.is_dir("/dev/shm") { return Val("/dev/shm/jet-testkit-{uid}") }
+    if sys.get(environment_names.ENV_JET_SCRATCH_ROOT) != .None { return disk_root() }
     if sys.get("XDG_RUNTIME_DIR") == .Val(runtime) {
         if runtime.starts_with("/") && files.is_dir(runtime) {
-            return Val(files.join(runtime, "jet-testkit"))
+            room: files.space(runtime) !! return disk_root()
+            if room.available >= SCRATCH_MEMORY_ROOM { return Val(files.join(runtime, "jet-testkit")) }
         }
     }
     disk_root()
 }
+
+// ponytail: one fixed floor, not the run's summed claims; size it from the
+// schedule if a run with more than this in flight stages in memory.
+SCRATCH_MEMORY_ROOM: 4294967296
 
 // The disk directory for what outlives a run (the history, and the FFI cache
 // of a run staged on disk): <JET_SCRATCH_ROOT>/testkit, else Jet's user cache

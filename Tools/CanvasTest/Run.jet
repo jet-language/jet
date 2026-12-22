@@ -263,7 +263,7 @@ scenario_on: fn(browser: String, name: String, canvas_url: String, out_dir: Stri
     driver_close(d)!
 }
 
-run_scenario: fn(c: Ctx) Failure! {
+priv run_scenario: fn(c: Ctx) Failure! {
     if c.scenario == {
         "breakpoint_gestures" -> breakpoint_gestures(c)!
         "debug_values_at_breakpoint" -> debug_values_at_breakpoint(c)!
@@ -793,7 +793,7 @@ projected_trait_impl: fn(canvas_url: String, entry: String, original: String) ->
     start: canvas_revision(canvas_url, token)!
     transaction_url: dev_url(canvas_url, "/canvas/transaction")
     incomplete: "{original.trim_end()}\n\nimpl Circle.Shape {{\n    area: fn(self) -> Int {{ self.radius }}\n}}\n"
-    missing: canvas_post(transaction_url, token, edit_request("replace_source", start.copy(), Val(incomplete), client: "native-trait-impl"))!
+    missing: canvas_post(transaction_url, token, edit_request("replace_source", start.copy(), Val(incomplete), client_value: "native-trait-impl"))!
     if missing.status != 409 || text(at(missing.tree, "canvas.kind")) != "diagnostic" {
         return Err(fail_with("an impl missing a trait member must be refused with diagnostics: HTTP {missing.status} {short_text(missing.body, 600)}"))
     }
@@ -975,7 +975,7 @@ one_revision: fn(canvas_url: String, entry: String, original: String) -> String 
     drawn_before: anchor_of(original, STOP_TEXT, start)
     if drawn_before == "" { return Err(fail_with("the source must hold `{STOP_TEXT}`")) }
     transaction_url: dev_url(canvas_url, "/canvas/transaction")
-    applied: canvas_post(transaction_url, token, edit_request("replace_source", start, Val("{original.trim_end()}\n\nextra: fn() -> Int {{ 1 }}\n"), client: "native-revisions"))!
+    applied: canvas_post(transaction_url, token, edit_request("replace_source", start, Val("{original.trim_end()}\n\nextra: fn() -> Int {{ 1 }}\n"), client_value: "native-revisions"))!
     if applied.status != 200 || !truthy(at(applied.tree, "canvas.changed")) {
         return Err(fail_with("a replace_source at the current revision must apply: HTTP {applied.status} {short_text(applied.body, 600)}"))
     }
@@ -1005,7 +1005,7 @@ one_revision: fn(canvas_url: String, entry: String, original: String) -> String 
     // A candidate that doesn't check: its diagnostics name the candidate's
     // own revision, and the session keeps naming the current one, with no
     // diagnostics of its own.
-    broken: canvas_post(transaction_url, token, edit_request("replace_source", current, Val("{written.trim_end()}\n\nbroken: fn() -> Int {{ \"text\" }}\n"), client: "native-revisions"))!
+    broken: canvas_post(transaction_url, token, edit_request("replace_source", current, Val("{written.trim_end()}\n\nbroken: fn() -> Int {{ \"text\" }}\n"), client_value: "native-revisions"))!
     checked: text(at(broken.tree, "canvas.diagnostic_revision"))
     if broken.status != 409 || text(at(broken.tree, "canvas.kind")) != "diagnostic" || checked == "" || checked == current || text(at(broken.tree, "canvas.revision")) != checked {
         return Err(fail_with("a candidate that does not check must be refused with diagnostics naming its own revision: HTTP {broken.status} {short_text(broken.body, 600)}"))
@@ -1063,7 +1063,7 @@ recoverable_edits: fn(canvas_url: String, entry: String, original: String) -> St
     token: url_param(canvas_url, "session")
     start: canvas_revision(canvas_url, token)!
     transaction_url: dev_url(canvas_url, "/canvas/transaction")
-    applied: canvas_post(transaction_url, token, edit_request("replace_source", start, Val("{original.trim_end()}\n\nkept: fn() -> Int {{ 1 }}\n"), client: "canvas-code"))!
+    applied: canvas_post(transaction_url, token, edit_request("replace_source", start, Val("{original.trim_end()}\n\nkept: fn() -> Int {{ 1 }}\n"), client_value: "canvas-code"))!
     if applied.status != 200 || !truthy(at(applied.tree, "canvas.changed")) {
         return Err(fail_with("a replace_source at the current revision must apply: HTTP {applied.status} {short_text(applied.body, 600)}"))
     }
@@ -1074,11 +1074,11 @@ recoverable_edits: fn(canvas_url: String, entry: String, original: String) -> St
     }
     base: written.trim_end()
     tries: [{label: String, body: String, kind: String}]{
-        {label: "a candidate that doesn't parse", body: edit_request("replace_source", current, Val("{base}\n\nhalf: fn( -> Int {{\n"), client: "canvas-code"), kind: "diagnostic"},
-        {label: "a candidate that doesn't type", body: edit_request("replace_source", current, Val("{base}\n\nbroken: fn() -> Int {{ \"text\" }}\n"), client: "canvas-code"), kind: "diagnostic"},
-        {label: "an edit drawn before the landed one", body: edit_request("replace_source", start, Val("{original.trim_end()}\n\nlate: fn() -> Int {{ 2 }}\n"), client: "canvas-graph"), kind: "conflict"},
-        {label: "a graph operation naming no graph", body: edit_request("insert_call", current, None, client: "canvas-graph"), kind: "bad_request"},
-        {label: "an edit with no source", body: edit_request("replace_source", current, None, client: "canvas-graph"), kind: "bad_request"},
+        {label: "a candidate that doesn't parse", body: edit_request("replace_source", current, Val("{base}\n\nhalf: fn( -> Int {{\n"), client_value: "canvas-code"), kind: "diagnostic"},
+        {label: "a candidate that doesn't type", body: edit_request("replace_source", current, Val("{base}\n\nbroken: fn() -> Int {{ \"text\" }}\n"), client_value: "canvas-code"), kind: "diagnostic"},
+        {label: "an edit drawn before the landed one", body: edit_request("replace_source", start, Val("{original.trim_end()}\n\nlate: fn() -> Int {{ 2 }}\n"), client_value: "canvas-graph"), kind: "conflict"},
+        {label: "a graph operation naming no graph", body: edit_request("insert_call", current, None, client_value: "canvas-graph"), kind: "bad_request"},
+        {label: "an edit with no source", body: edit_request("replace_source", current, None, client_value: "canvas-graph"), kind: "bad_request"},
     }
     loop attempt in tries {
         refused: canvas_post(transaction_url, token, attempt.body)!
@@ -1093,7 +1093,7 @@ recoverable_edits: fn(canvas_url: String, entry: String, original: String) -> St
     folder: files.dirname(entry)
     files.set_mode(folder, 0o555) !! return Err(fail_with("cannot make {folder} read-only: {err:Debug}"))
     writable: files.write("{folder}/probe.txt", "") == .Ok(_)
-    saved: canvas_post(transaction_url, token, edit_request("replace_source", current, Val("{base}\n\nunsaved: fn() -> Int {{ 3 }}\n"), client: "canvas-code")) !! {
+    saved: canvas_post(transaction_url, token, edit_request("replace_source", current, Val("{base}\n\nunsaved: fn() -> Int {{ 3 }}\n"), client_value: "canvas-code")) !! {
         files.set_mode(folder, 0o755).drop("the failed request is the problem to report")
         return Err(err)
     }
@@ -1106,7 +1106,7 @@ recoverable_edits: fn(canvas_url: String, entry: String, original: String) -> St
     }
     source_kept(canvas_url, token, entry, written, current, "an edit whose save fails")!
 
-    undone: canvas_post(transaction_url, token, edit_request("replace_source", current, Val(original), client: "canvas-code", undo: true))!
+    undone: canvas_post(transaction_url, token, edit_request("replace_source", current, Val(original), client_value: "canvas-code", undo: true))!
     if undone.status != 200 || text(at(undone.tree, "canvas.revision")) != start || (files.read(entry) !! "") != original {
         return Err(fail_with("the undo of the landed edit must restore {start} exactly: HTTP {undone.status} {short_text(undone.body, 400)}"))
     }
@@ -1157,7 +1157,7 @@ bounded_and_stale: fn(canvas_url: String, entry: String, original: String) -> St
     drawn_before: anchor_of(original, STOP_TEXT, start)
     if drawn_before == "" { return Err(fail_with("the source must hold `{STOP_TEXT}`")) }
     transaction_url: dev_url(canvas_url, "/canvas/transaction")
-    moved: canvas_post(transaction_url, token, edit_request("replace_source", start, Val("// Moved down a line by an edit.\n{original}"), client: "canvas-code"))!
+    moved: canvas_post(transaction_url, token, edit_request("replace_source", start, Val("// Moved down a line by an edit.\n{original}"), client_value: "canvas-code"))!
     if moved.status != 200 || !truthy(at(moved.tree, "canvas.changed")) {
         return Err(fail_with("an edit that moves the code down must apply: HTTP {moved.status} {short_text(moved.body, 600)}"))
     }
@@ -1181,7 +1181,7 @@ bounded_and_stale: fn(canvas_url: String, entry: String, original: String) -> St
     if resumed.status != 409 || text(at(resumed.tree, "canvas.kind")) != "conflict" {
         return Err(fail_with("a debug session drawn before another editor's save must be refused as a conflict: HTTP {resumed.status} {short_text(resumed.body, 400)}"))
     }
-    late: canvas_post(transaction_url, token, edit_request("replace_source", current, Val("{written.trim_end()}\n\nlate: fn() -> Int {{ 2 }}\n"), client: "canvas-graph"))!
+    late: canvas_post(transaction_url, token, edit_request("replace_source", current, Val("{written.trim_end()}\n\nlate: fn() -> Int {{ 2 }}\n"), client_value: "canvas-graph"))!
     outside: text(at(late.tree, "canvas.current_revision"))
     if late.status != 409 || text(at(late.tree, "canvas.kind")) != "conflict" || outside == "" || outside == current {
         return Err(fail_with("a Canvas edit drawn before another editor's save must be refused as a conflict naming the saved revision: HTTP {late.status} {short_text(late.body, 400)}"))
@@ -1210,7 +1210,7 @@ bounded_and_stale: fn(canvas_url: String, entry: String, original: String) -> St
         return Err(fail_with("129 breakpoint spans must be refused as over the limit: HTTP {flooded.status} {short_text(flooded.body, 400)}"))
     }
     loop count in 0..<128 {
-        noop: canvas_post(transaction_url, token, edit_request("noop", outside, None, client: "native-bounded"))!
+        noop: canvas_post(transaction_url, token, edit_request("noop", outside, None, client_value: "native-bounded"))!
         if noop.status != 200 {
             return Err(fail_with("noop {count + 1} at {outside} must apply: HTTP {noop.status} {short_text(noop.body, 400)}"))
         }
@@ -1244,12 +1244,12 @@ converging_clients: fn(canvas_url: String, entry: String, original: String) -> S
     graph_edit: "\n\nfrom_graph: fn() -> Int {{ 1 }}\n"
     code_edit: "\n\nfrom_code: fn() -> Int {{ 2 }}\n"
     drawn: original.trim_end()
-    first: canvas_post(transaction_url, token, edit_request("replace_source", start, Val("{drawn}{graph_edit}"), client: "canvas-graph"))!
+    first: canvas_post(transaction_url, token, edit_request("replace_source", start, Val("{drawn}{graph_edit}"), client_value: "canvas-graph"))!
     if first.status != 200 || !truthy(at(first.tree, "canvas.changed")) {
         return Err(fail_with("the graph's edit at the drawn revision must apply: HTTP {first.status} {short_text(first.body, 600)}"))
     }
     landed: text(at(first.tree, "canvas.revision"))
-    refused: canvas_post(transaction_url, token, edit_request("replace_source", start, Val("{drawn}{code_edit}"), client: "canvas-code"))!
+    refused: canvas_post(transaction_url, token, edit_request("replace_source", start, Val("{drawn}{code_edit}"), client_value: "canvas-code"))!
     if refused.status != 409 || text(at(refused.tree, "canvas.kind")) != "conflict" || text(at(refused.tree, "canvas.current_revision")) != landed {
         return Err(fail_with("the code editor's edit drawn with the graph's must be refused as a conflict naming {landed}: HTTP {refused.status} {short_text(refused.body, 400)}"))
     }
@@ -1257,7 +1257,7 @@ converging_clients: fn(canvas_url: String, entry: String, original: String) -> S
     if reread != text(at(first.tree, "canvas.source_text")) {
         return Err(fail_with("the code editor must read again the text the graph's edit wrote"))
     }
-    second: canvas_post(transaction_url, token, edit_request("replace_source", landed, Val("{reread.trim_end()}{code_edit}"), client: "canvas-code"))!
+    second: canvas_post(transaction_url, token, edit_request("replace_source", landed, Val("{reread.trim_end()}{code_edit}"), client_value: "canvas-code"))!
     if second.status != 200 || !truthy(at(second.tree, "canvas.changed")) {
         return Err(fail_with("the code editor's edit on the text read again must apply: HTTP {second.status} {short_text(second.body, 600)}"))
     }
@@ -1442,14 +1442,14 @@ history_transactions: fn(canvas_url: String, entry: String, original: String) Fa
     transaction: dev_url(canvas_url, "/canvas/transaction")
 
     graph_text: "{original.trim_end()}\n\nfrom_graph: fn() -> Int {{ 1 }}\n"
-    graph: canvas_post(transaction, token, edit_request("replace_source", start, Val(graph_text), client: "canvas-graph"))!
+    graph: canvas_post(transaction, token, edit_request("replace_source", start, Val(graph_text), client_value: "canvas-graph"))!
     if graph.status != 200 || !truthy(at(graph.tree, "canvas.changed")) {
         return Err(fail_with("the graph's edit at the current revision must apply: HTTP {graph.status} {short_text(graph.body, 600)}"))
     }
     edited: text(at(graph.tree, "canvas.revision"))
     written: files.read(entry) !! ""
 
-    conflict: canvas_post(transaction, token, edit_request("replace_source", start, Val("{original.trim_end()}\n\nfrom_code: fn() -> Int {{ 2 }}\n"), client: "canvas-code"))!
+    conflict: canvas_post(transaction, token, edit_request("replace_source", start, Val("{original.trim_end()}\n\nfrom_code: fn() -> Int {{ 2 }}\n"), client_value: "canvas-code"))!
     if conflict.status != 409 || text(at(conflict.tree, "canvas.kind")) != "conflict" || text(at(conflict.tree, "canvas.current_revision")) != edited {
         return Err(fail_with("the code editor's edit drawn before the graph's must be refused as a conflict naming {edited}: HTTP {conflict.status} {short_text(conflict.body, 400)}"))
     }
@@ -1457,7 +1457,7 @@ history_transactions: fn(canvas_url: String, entry: String, original: String) Fa
         return Err(fail_with("a refused conflict must leave the graph's edit as written"))
     }
 
-    undo: canvas_post(transaction, token, edit_request("replace_source", edited, Val(original), client: "canvas-code", undo: true))!
+    undo: canvas_post(transaction, token, edit_request("replace_source", edited, Val(original), client_value: "canvas-code", undo: true))!
     if undo.status != 200 || !truthy(at(undo.tree, "canvas.changed")) || text(at(undo.tree, "canvas.revision")) != start {
         return Err(fail_with("the code editor's undo of the graph's edit must restore revision {start}: HTTP {undo.status} {short_text(undo.body, 400)}"))
     }
@@ -1465,7 +1465,7 @@ history_transactions: fn(canvas_url: String, entry: String, original: String) Fa
         return Err(fail_with("an undo must restore the entry's text exactly"))
     }
 
-    stale: canvas_post(transaction, token, edit_request("replace_source", edited, Val("{written.trim_end()}\n\nagain: fn() -> Int {{ 3 }}\n"), client: "canvas-graph"))!
+    stale: canvas_post(transaction, token, edit_request("replace_source", edited, Val("{written.trim_end()}\n\nagain: fn() -> Int {{ 3 }}\n"), client_value: "canvas-graph"))!
     if stale.status != 409 || text(at(stale.tree, "canvas.kind")) != "conflict" || text(at(stale.tree, "canvas.current_revision")) != start {
         return Err(fail_with("the graph's edit drawn on the revision the undo replaced must be refused as stale, naming {start}: HTTP {stale.status} {short_text(stale.body, 400)}"))
     }
@@ -1558,7 +1558,7 @@ protocol_snapshot: fn(canvas_url: String, entry: String, original: String) -> [S
     later: obj([{key: "nested", value: Dyn.Array([Dyn]{Dyn.Int(1), Dyn.Int(2)})}, {key: "note", value: Dyn.Text("a later schema's field")}])
     noop: canvas_post(transaction_url, token, js(obj([{key: "schema_version", value: Dyn.Int(1)}, {key: "op", value: Dyn.Text("noop")}, {key: "revision", value: Dyn.Text(start.copy())}, {key: "client_id", value: Dyn.Text("native-protocol")}, {key: "later_field", value: later}])))!
     lines.push(protocol_line("noop carrying unknown fields", noop, start, original))
-    stale: canvas_post(transaction_url, token, edit_request("noop", "stale-revision", None, client: "native-protocol"))!
+    stale: canvas_post(transaction_url, token, edit_request("noop", "stale-revision", None, client_value: "native-protocol"))!
     lines.push(protocol_line("noop at a stale revision", stale, start, original))
     future: canvas_post(transaction_url, token, js(obj([{key: "schema_version", value: Dyn.Int(2)}, {key: "op", value: Dyn.Text("noop")}, {key: "revision", value: Dyn.Text(start.copy())}, {key: "client_id", value: Dyn.Text("native-protocol")}])))!
     lines.push(protocol_line("noop at schema_version 2", future, start, original))
@@ -2116,8 +2116,8 @@ profile_request: fn(revision: String, trace: String?, from: Int?, to: Int?, widt
 // A schema 1 Canvas edit request for `op` at `revision` from the editor
 // surface `client`, with `source` when given. An `undo` restores `source`
 // exactly, as the Canvas page's undo does.
-edit_request: fn(op: String, revision: String, source: String?, client: String{"native-edit"}, undo: Bool{false}) -> String {
-    ^fields: [{key: String, value: Dyn}]{{key: "schema_version", value: Dyn.Int(1)}, {key: "op", value: Dyn.Text(op.copy())}, {key: "revision", value: Dyn.Text(revision.copy())}, {key: "client_id", value: Dyn.Text("{client}")}}
+edit_request: fn(op: String, revision: String, source: String?, client_value: String{"native-edit"}, undo: Bool{false}) -> String {
+    ^fields: [{key: String, value: Dyn}]{{key: "schema_version", value: Dyn.Int(1)}, {key: "op", value: Dyn.Text(op.copy())}, {key: "revision", value: Dyn.Text(revision.copy())}, {key: "client_id", value: Dyn.Text("{client_value}")}}
     if undo { fields.push({key: "undo_restore", value: Dyn.Bool(true)}) }
     if source == .Val(written) { fields.push({key: "source", value: Dyn.Text(written.copy())}) }
     js(obj(fields))
@@ -2197,7 +2197,7 @@ url_param: fn(url: String, name: String) -> String {
 
 // GET with the dev server's bearer token and origin; the JSON body.
 authorized_get: fn(url: String) -> Dyn Failure! {
-    s: canvas_session([http.Header{name: "Authorization", value: "Bearer {url_param(url, "session")}"}, http.Header{name: "Origin", value: url_origin(url)}])!
+    s: canvas_session([http.Header]{{name: "Authorization", value: "Bearer {url_param(url, "session")}"}, {name: "Origin", value: url_origin(url)}})!
     response: client.session_get(s, url) !! return Err(fail_with("{url} request failed: {err:Debug}"))
     if response.status() < 200 || response.status() > 299 {
         return Err(fail_with("{url} returned HTTP {response.status()}"))

@@ -11,6 +11,18 @@ use {
     unsafe_site_ratchet
 }
 
+// Rows whose contract documents no errno.
+EDGE_INFALLIBLE: [String]{
+    "rt_sigreturn", "sched_yield", "getpid", "exit", "umask", "getuid", "getgid", "geteuid",
+    "getegid", "getppid", "getpgrp", "sync", "gettid", "set_tid_address", "exit_group",
+}
+
+// Fallible rows only the C library's own threads and signals enter.
+EDGE_NO_WRAPPER: [String]{"tkill", "set_robust_list", "rseq", "clone3"}
+
+// Infallible rows with no wrapper either: the assembly enters the first two.
+EDGE_NO_ERRNO: [String]{"rt_sigreturn", "exit", "set_tid_address"}
+
 edge_contract_name: fn(symbol: String) -> String {
     name: symbol.remove_prefix("os_").remove_suffix("_i64")
     if name == "map_untracked" { return "mmap" }
@@ -64,7 +76,9 @@ edge_contract_arities: fn(constants: String) -> [String:Int] {
             }
             assert(availability.contains("{branch}\n        return {terms.join(" || ")}\n    }}"), name)
         }
-        infallible: [String]{"rt_sigreturn", "sched_yield", "getpid", "exit", "umask", "getuid", "getgid", "geteuid", "getegid", "getppid", "getpgrp", "sync", "gettid", "set_tid_address", "exit_group"}.contains(name)
+        infallible: EDGE_INFALLIBLE.contains(name)
+        // A FUSE server answers ENOSYS for each operation it lacks.
+        assert(optional || infallible || !row.contains("\"FS."), "{name}: a file system can refuse it, so it is not .Floor")
         errnos_raw: row.partition("errnos: [Int]{{").tail.partition("}}").head.trim()
         if infallible {
             assert(errnos_raw == "", "{name}: infallible row must have empty errnos")
@@ -78,6 +92,8 @@ edge_contract_arities: fn(constants: String) -> [String:Int] {
                 value: constants.partition("\n{const_name}: ").tail.partition("\n").head
                 assert(value != "", "{name}: unknown errno {const_name}")
             }
+            // ENOSYS cannot be both an ordinary answer and the stop.
+            assert(optional || !seen_errnos.contains("OS_ERRNO_ENOSYS"), "{name}: a .Floor row must not document ENOSYS")
             if optional {
                 unavail_check: row.partition("unavailable: [Int]{{").tail.partition("}}").head
                 loop errno in unavail_check.split(", ") {
@@ -112,7 +128,9 @@ edge_contract_sandbox: fn(host: String) -> Bool {
         loop args.len() < 7 { args.push("I64{{0}}") }
         header: "priv host_sys_call_{signature} -> I64 {{"
         call: "return os_syscall_forwarded_i64({args.join(", ")})"
-        if !code.contains("\n{header}\n    #Raw( ) {{\n        {call}\n    }}\n}}") { return false }
+        id: "I64{{OS_LEAF_INJECT_{signature.partition(":").head.to_ascii_upper()}}}"
+        refused: "    refused: leaf_check_before({id})\n    if (refused < I64{{0}}) {{ return refused }}"
+        if !code.contains("\n{header}\n{refused}\n    #Raw( ) {{\n        {call}\n    }}\n}}") { return false }
     }
     true
 }
@@ -213,19 +231,47 @@ edge_contract_words: fn(name: String, header: String) -> [String] {
     words
 }
 
+// The branch a call the runtime makes for itself takes. It hands back an
+// injected errno before the kernel entry and never stops. A row with no errno
+// has none to inject. The ledger probes an inherited descriptor with fcntl
+// while another leaf enters: an errno there would report a live descriptor
+// closed.
+edge_contract_runtime: fn(name: String, call: String) -> [String] {
+    if EDGE_INFALLIBLE.contains(name) || name == "fcntl" {
+        return [String]{"if !program {{ return {call} }}"}
+    }
+    key: name.to_ascii_upper()
+    [String]{
+        "if !program {{",
+        "refused: leaf_check_before(I64{{OS_LEAF_INJECT_{key}}})",
+        "if (refused < I64{{0}}) {{ return refused }}",
+        "return {call}",
+        "}}",
+    }
+}
+
+edge_contract_lines: fn(leaf: String) -> String {
+    lines: [loop line in leaf.partition("\n").tail.lines() if !line.trim().starts_with("//") { line.trim().copy() }]
+    lines.join("\n")
+}
+
 edge_contract_adapter: fn(name: String, leaf: String) -> Bool {
     header: leaf.partition("\n").head
-    body: leaf.partition("\n").tail
     args: edge_contract_words(name, header).join(", ")
-    counted: "    host_sys_{name}({args})"
-    if !header.contains("program: Bool") { return body == counted }
+    counted: "host_sys_{name}({args})"
+    if !header.contains("program: Bool") { return edge_contract_lines(leaf) == counted }
     target: if name == "mmap" { "map_untracked" } else { name.copy() }
-    body == ("    if !program {{ return os_{target}_i64({args}) }}\n{counted}")
+    ^expected: edge_contract_runtime(name, "os_{target}_i64({args})")
+    expected.push(counted)
+    edge_contract_lines(leaf) == expected.join("\n")
 }
 
 // Compare the kernel call and both ledger projections independently with
 // the signature. Entry sees the first five words, exit four and the result.
-edge_contract_counted: fn(name: String, leaf: String) -> Bool {
+// A process-core row (`floor`) checks what the kernel answered exactly as it
+// checks an injected errno, so ENOSYS stops on both. Any other row returns
+// both as they are.
+edge_contract_counted: fn(name: String, leaf: String, floor: Bool) -> Bool {
     header: leaf.partition("\n").head
     key: name.to_ascii_upper()
     target: if name == "mmap" { "map_untracked" } else { name.copy() }
@@ -234,13 +280,11 @@ edge_contract_counted: fn(name: String, leaf: String) -> Bool {
     loop args.len() < 5 { args.push("I64{{0}}") }
     id: "I64{{OS_LEAF_INJECT_{key}}}"
     prefix: "{id}, {args[0]}, {args[1]}, {args[2]}, {args[3]}"
-    ^expected: [String]{}
-    if header.contains("program: Bool") { expected.push("if !program {{ return {call} }}") }
+    ^expected: if header.contains("program: Bool") { edge_contract_runtime(name, call) } else { [String]{} }
     if name == "recvmsg" { expected.push("^inject_ctrunc: false") }
     expected.push("if (leaf_check_armed != I64{{0}}) {{")
     expected.push("injected: leaf_check_before({id})")
-    optional: name == "statx" || name == "openat2" || name == "faccessat2"
-    refusal: if optional { "injected" } else { "leaf_check_floor({id}, injected)" }
+    refusal: if floor { "leaf_check_floor({id}, injected)" } else { "injected" }
     expected.push("if (injected < I64{{0}}) {{ return {refusal} }}")
     if name == "recvmsg" { expected.push("if (injected == I64{{1}}) {{ inject_ctrunc = true }}") }
     expected.push("leaf_ledger_enter({prefix}, {args[4]})")
@@ -264,14 +308,11 @@ edge_contract_counted: fn(name: String, leaf: String) -> Bool {
     expected.push("if (leaf_ledger_live != I64{{0}}) {{")
     expected.push("leaf_ledger_leave({prefix}, result)")
     expected.push("}}")
-    checked_results: [String]{"read", "write", "open", "close", "openat", "sendmsg", "recvmsg"}
-    if checked_results.contains(name) {
+    if floor {
         expected.push("if (result < I64{{0}}) {{ return leaf_check_floor({id}, result) }}")
     }
     expected.push("result")
-    body: leaf.partition("\n").tail
-    actual: [loop line in body.lines() if !line.trim().starts_with("//") { line.trim().copy() }]
-    actual.join("\n") == expected.join("\n")
+    edge_contract_lines(leaf) == expected.join("\n")
 }
 
 // A runtime-only leaf: the injected errno goes back to its caller before
@@ -301,6 +342,7 @@ edge_contract_refusable: fn(name: String, leaf: String) -> Bool {
     assert(!edge_contract_sandbox(host.replace("destination.number, empty.address", "tree.number, empty.address")))
     assert(!edge_contract_sandbox(host.replace("wrapping(attr.address + I64{{8}})", "attr.address")))
     assert(!edge_contract_sandbox(host.replace("dot: HostSysPath", "dot: HostSysInput")))
+    assert(!edge_contract_sandbox(host.replace("INJECT_CHROOT", "INJECT_CAPSET")))
     assert(!edge_contract_sandbox("{host}\nos_syscall_forwarded_i64()"))
     assert(!edge_contract_sandbox("{host}\nos_syscall_i64()"))
 
@@ -313,12 +355,26 @@ edge_contract_refusable: fn(name: String, leaf: String) -> Bool {
     assert(edge_contract_adapter("read", adapter))
     assert(!edge_contract_adapter("read", adapter.replace("host_sys_read(fd.number", "host_sys_read(buffer.length")))
     assert(!edge_contract_adapter("read", adapter.replace("os_read_i64", "os_write_i64")))
+    assert(!edge_contract_adapter("read", adapter.replace("INJECT_READ", "INJECT_WRITE")))
+    assert(!edge_contract_adapter("read", adapter.replace("return refused", "return I64{{0}}")))
 
     read_leaf: host.partition("\nhost_sys_read:").tail.partition("\n}}").head
-    assert(edge_contract_counted("read", read_leaf))
-    assert(!edge_contract_counted("read", read_leaf.replace("os_read_i64(fd, buffer, count)", "os_read_i64(fd, count, buffer)")))
-    assert(!edge_contract_counted("read", read_leaf.replace("I64{{0}}, result)", "I64{{0}}, fd)")))
-    assert(!edge_contract_counted("read", read_leaf.replace("row: host_sys_count", "return I64{{0}}\n    row: host_sys_count")))
+    assert(edge_contract_counted("read", read_leaf, false))
+    assert(!edge_contract_counted("read", read_leaf, true))
+    assert(!edge_contract_counted("read", read_leaf.replace("os_read_i64(fd, buffer, count)", "os_read_i64(fd, count, buffer)"), false))
+    assert(!edge_contract_counted("read", read_leaf.replace("I64{{0}}, result)", "I64{{0}}, fd)"), false))
+    assert(!edge_contract_counted("read", read_leaf.replace("row: host_sys_count", "return I64{{0}}\n    row: host_sys_count"), false))
+
+    // Neither side of a process-core row's check may go missing alone.
+    stack_leaf: host.partition("\nhost_sys_sigaltstack:").tail.partition("\n}}").head
+    assert(edge_contract_counted("sigaltstack", stack_leaf, true))
+    assert(!edge_contract_counted("sigaltstack", stack_leaf, false))
+    assert(!edge_contract_counted("sigaltstack", stack_leaf.replace("return leaf_check_floor(I64{{OS_LEAF_INJECT_SIGALTSTACK}}, result)", "return result"), true))
+    assert(!edge_contract_counted("sigaltstack", stack_leaf.replace("return leaf_check_floor(I64{{OS_LEAF_INJECT_SIGALTSTACK}}, injected)", "return injected"), true))
+
+    advise_leaf: host.partition("\nhost_sys_madvise:").tail.partition("\n}}").head
+    assert(edge_contract_counted("madvise", advise_leaf, false))
+    assert(!edge_contract_counted("madvise", advise_leaf.replace("        if (refused < I64{{0}}) {{ return refused }}\n", ""), false))
 
     refusable: host.partition("\npriv host_sys_munmap:").tail.partition("\n}}").head
     assert(edge_contract_refusable("munmap", refusable))
@@ -376,23 +432,35 @@ edge_contract_refusable: fn(name: String, leaf: String) -> Bool {
         direct += 1
     }
     assert(direct == 161, "review direct leaf coverage: {direct}")
+    table: edge_contract_files.read("Compiler/JetBackend/Source/OS/LinuxX64Leaves.jet") !! panic("leaf table")
+    // Every row some wrapper lets a fault schedule refuse.
+    ^swept: [String]{}
     ^counted: 0
     loop block in host.split("\nhost_sys_") {
         if !block.contains("row: host_sys_count(") { skip }
         name: block.partition(":").head
-        assert(edge_contract_counted(name, block.partition(":").tail.partition("\n}}").head), name)
+        floor: table.partition("{{name: \"{name}\", ").tail.partition("\n").head.contains("missing: .Floor,")
+        assert(edge_contract_counted(name, block.partition(":").tail.partition("\n}}").head, floor), name)
+        swept.push(name.to_ascii_upper())
         counted += 1
     }
     assert(counted == 145, "review counted leaf coverage: {counted}")
 
-    // The stack-based writev and the seccomp reissue inject on their own.
+    // The stack-based writev names its perf row otherwise.
+    writev: host.partition("\npriv host_sys_writev:").tail.partition("\n}}").head
+    assert(edge_contract_counted("writev", writev.replace("sample", "row"), false), "writev")
+    swept.push("WRITEV")
+
+    // The two literal dispositions name no handler: a valid signal cannot be
+    // refused one, and rt_sigaction itself is counted above.
     ^refusable: 0
     loop block in host.split("\npriv host_sys_") {
         name: block.partition(":").head
         if name.starts_with("call_") || name.starts_with("ioctl_") { skip }
         leaf: block.partition(":").tail.partition("\n}}").head
-        if !leaf.contains("\n    os_") || name.starts_with("signal_") || name == "writev" { skip }
+        if !leaf.contains("\n    os_") || name == "signal_default" || name == "signal_ignore" || name == "writev" { skip }
         assert(edge_contract_refusable(name, leaf), name)
+        swept.push(if name == "clone_entry" { "CLONE" } else { name.to_ascii_upper() })
         refusable += 1
     }
     assert(refusable == 20, "review runtime-only leaf coverage: {refusable}")
@@ -402,13 +470,52 @@ edge_contract_refusable: fn(name: String, leaf: String) -> Bool {
     loop block in host.split("\npriv host_sys_call_") {
         if !block.partition("\n").head.contains(": fn(") { skip }
         leaf: block.partition(":").tail.partition("\n}}").head
-        if leaf.contains("os_syscall_forwarded_i64(") { skip }
         name: block.partition(":").head
+        if leaf.contains("os_syscall_forwarded_i64(") {
+            swept.push(name.to_ascii_upper())
+            skip
+        }
         assert(edge_contract_adapter(name, leaf), name)
         internal["host_sys_{name}"] = true
         adapters += 1
     }
     assert(adapters == 39, "review typed counted adapters: {adapters}")
+
+    // A reissued trap answers with the injected errno before its kernel entry.
+    assert(edge_contract_sandbox(host), "sandbox leaves")
+    assert(host.contains("\n    if host_sys_trap_refused(trap) {{ return true }}\n    cookie: "), "seccomp reissue")
+    trapped: host.partition("\npriv host_sys_trap_inject:").tail.partition("\n}}").head
+    loop line in trapped.lines() {
+        if !line.contains("OS_SYS_") { skip }
+        key: line.partition("OS_SYS_").tail.partition("}}").head
+        assert(line == ("    if (number == I64{{OS_SYS_{key}}}) {{ return I64{{OS_LEAF_INJECT_{key}}} }}"), line)
+        swept.push(key.copy())
+    }
+
+    // Reconcile every contract row, by name, with one wrapper that takes a
+    // fault or with one written reason that none does.
+    assert(swept.len() == 173, "review swept leaf coverage: {swept.len()}")
+    check: edge_contract_files.read("Compiler/JetRuntime/Source/LeafCheck.jet") !! panic("leaf contracts")
+    ^rows: 0
+    loop frame in check.lines() {
+        if !frame.starts_with("// leaf ") { skip }
+        name: frame.remove_prefix("// leaf ").partition(" ").head
+        key: name.to_ascii_upper()
+        ^claims: 0
+        loop entry in swept { if entry == key { claims += 1 } }
+        if EDGE_NO_WRAPPER.contains(name) {
+            assert(!EDGE_INFALLIBLE.contains(name) && !host.contains("os_{name}_i64("), "{name}: a wrapper must take its fault")
+            claims += 1
+        }
+        if EDGE_NO_ERRNO.contains(name) {
+            assert(EDGE_INFALLIBLE.contains(name), "{name}: a documented errno needs a fault")
+            claims += 1
+        }
+        assert(claims == 1, "{name}: {claims} fault-injection claims, expected one")
+        rows += 1
+    }
+    assert(rows == swept.len() + EDGE_NO_WRAPPER.len() + EDGE_NO_ERRNO.len(), "a swept leaf has no contract row")
+    assert(rows == 180, "leaf frame inventory")
 
     // The runtime's callers use the typed entries. Only HostSyscalls may
     // reach the word hooks or the OS leaves; fixtures are not runtime units.

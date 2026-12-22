@@ -1,0 +1,101 @@
+// Each `consume` here throws a `#Linear` value's job away without an
+// audited reason, spelled twelve ways: the moved name, a moved field that
+// holds the duty, a fresh call result, a value taken from a list, a moved
+// name a closure captured, the name and the moved name in parentheses, an
+// owning parameter, a field of one, a module's
+// value, a field of a module's value, and a list refilled after a drain.
+// The type decides, not the binding: each is E0143.
+#Linear Lock: struct {
+    id: Int,
+}
+
+acquire: fn(id: Int) -> Lock { Lock{id: id} }
+
+release: fn(lock: ^^Lock) {
+    print("released {lock.id}")
+    #Raw("the lock's job is done by hand here") { consume(lock) }
+}
+
+Holder: struct {
+    lock: Lock,
+    name: String,
+}
+
+pass: fn(lock: ^^Lock) -> Lock { lock }
+
+HELD: Lock{id: 90}
+
+KEPT: Holder{lock: Lock{id: 91}, name: "kept"}
+
+moved_name: fn() {
+    lock: acquire(1)
+    consume(lock.move())
+}
+
+moved_field: fn() {
+    holder: Holder{lock: acquire(2), name: "two"}
+    consume(holder.lock.move())
+    print(holder.name)
+}
+
+fresh_result: fn() {
+    lock: acquire(3)
+    consume(pass(^^lock))
+}
+
+taken_from_list: fn() {
+    ^locks: [Lock]{}
+    locks.push(acquire(4))
+    consume(locks.pop())
+    #Raw("the list is empty here") { consume(locks) }
+}
+
+captured: fn() {
+    lock: acquire(5)
+    discard: fn() { consume(lock.move()) }
+    discard()
+}
+
+in_parentheses: fn() {
+    lock: acquire(6)
+    consume((lock))
+}
+
+moved_in_parentheses: fn() {
+    lock: acquire(7)
+    consume((lock.move()))
+}
+
+owned_param: fn(lock: ^^Lock) { consume(lock.move()) }
+
+owned_param_field: fn(holder: ^^Holder) { consume(holder.lock.move()) }
+
+module_value: fn() { consume(HELD) }
+
+module_field: fn() { consume(KEPT.lock.move()) }
+
+refilled: fn() {
+    ^locks: [Lock]{}
+    locks.push(acquire(8))
+    loop locks.len() > 0 {
+        lock: locks.pop() ?? break
+        release(^^lock)
+    }
+    locks.push(acquire(9))
+    consume(locks.move())
+}
+
+run: fn() {
+    moved_name()
+    moved_field()
+    fresh_result()
+    taken_from_list()
+    captured()
+    in_parentheses()
+    moved_in_parentheses()
+    owned_param(acquire(10))
+    owned_param_field(Holder{lock: acquire(11), name: "eleven"})
+    module_value()
+    module_field()
+    refilled()
+}

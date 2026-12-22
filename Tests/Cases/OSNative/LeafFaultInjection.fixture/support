@@ -14,11 +14,20 @@ host_environment_value: fn(k: I64) -> I64 { I64{0} }
 host_u8_get: fn(p: I64, i: I64) -> I64 {
     #Raw("parser bytes within the test buffer") { return os_load_u8(p + i) }
 }
+// In the child process below a stop ends the process, as the real one does.
+FLOOR_STOP_STATUS: I64{84}
+^floor_stop_exits: false
 jet_rt_coded_stop: fn(a: I64, b: I64) {
+    if floor_stop_exits { ^_: os_exit_group_i64(FLOOR_STOP_STATUS) }
+    #Raw("one stop counter owned by the single-threaded probe") { floor_stops += I64{1} }
+}
+trap_located_stop: fn(a: I64, b: I64) {
     #Raw("one stop counter owned by the single-threaded probe") { floor_stops += I64{1} }
 }
 jet_rt_unreachable: fn(a: I64, b: I64) { panic("leaf test failed") }
 unexpected_kernel_entry: fn() -> I64 { panic("injection escaped") }
+^kernel_errno: I64{0}
+kernel_refuses: fn() -> I64 { I64{0} - kernel_errno }
 // A schedule that lands while the call being checked has read the old one.
 ^rearm_with: I64{0}
 sync_cas: fn(p: I64, expected: I64, desired: I64) -> I64 {
@@ -33,6 +42,11 @@ sync_cas: fn(p: I64, expected: I64, desired: I64) -> I64 {
 }
 verify_dispatch: fn(id: I64, errno: I64) {
     assert(jet_rt_leaf_fault_fact(I64{0}) == I64{1} && jet_rt_leaf_fault_fact(I64{1}) == I64{1})
+    verify_stop(id, errno)
+}
+
+// Injected or from the kernel, ENOSYS stops exactly the process-core rows.
+verify_stop: fn(id: I64, errno: I64) {
     expected: if errno == I64{OS_ERRNO_ENOSYS} && floor_expected(id) { I64{1} } else { I64{0} }
     assert(floor_stops == expected)
     #Raw("one stop counter owned by the single-threaded probe") { floor_stops = I64{0} }
@@ -43,6 +57,63 @@ verify_dispatch: fn(id: I64, errno: I64) {
 verify_refused: fn() {
     assert(jet_rt_leaf_fault_fact(I64{0}) == I64{1} && jet_rt_leaf_fault_fact(I64{1}) == I64{1})
     assert(floor_stops == I64{0})
+}
+
+// A reissued call's errno lands in the interrupted frame's rax, and no other
+// trapped number takes it. siginfo is at 0, the context at 32.
+^trap_cells: I64{0}
+verify_reissued: fn(number: I64, id: I64, errno: I64) {
+    trap: HostSysTrap{info: trap_cells, context: wrapping(trap_cells + I64{32})}
+    jet_rt_leaf_fault_arm(id, errno, I64{1}, I64{0})
+    sync_store(wrapping(trap.info + I64{24}), I64{OS_SYS_READ})
+    assert(!guarded_trap_refused(trap) && jet_rt_leaf_fault_fact(I64{0}) == I64{0})
+    sync_store(wrapping(trap.info + I64{24}), number)
+    assert(guarded_trap_refused(trap) && sync_load(wrapping(trap.context + I64{144})) == I64{0} - errno)
+    verify_refused()
+}
+
+// No injection here: a seccomp filter in a child process makes the kernel
+// answer ENOSYS to four production wrappers. A file system can refuse fstatfs
+// and flock, so they return it. sigaltstack and getpgid are process core, so
+// each one's stop ends a child of its own.
+verify_kernel_stop: fn(getpgid: Bool) {
+    z: I64{0}
+    enosys: I64{OS_ERRNO_ENOSYS}
+    // Seven filter words at 0, sock_fprog at 56, the child's status at 72.
+    cells: jet_rt_alloc(I64{80}, I64{8})
+    thread_zero(cells, I64{80})
+    // Load the call number; any of the four jumps to the errno return.
+    sync_store(cells, I64{32})
+    sync_store(wrapping(cells + I64{8}), I64{262165} | (I64{OS_SYS_SIGALTSTACK} << I64{32}))
+    sync_store(wrapping(cells + I64{16}), I64{196629} | (I64{OS_SYS_GETPGID} << I64{32}))
+    sync_store(wrapping(cells + I64{24}), I64{131093} | (I64{OS_SYS_FSTATFS} << I64{32}))
+    sync_store(wrapping(cells + I64{32}), I64{65557} | (I64{OS_SYS_FLOCK} << I64{32}))
+    // SECCOMP_RET_ALLOW, then SECCOMP_RET_ERRNO with ENOSYS.
+    sync_store(wrapping(cells + I64{40}), I64{6} | (I64{2147418112} << I64{32}))
+    sync_store(wrapping(cells + I64{48}), I64{6} | ((I64{327680} | enosys) << I64{32}))
+    sync_store(wrapping(cells + I64{56}), I64{7})
+    sync_store(wrapping(cells + I64{64}), cells)
+    child: os_fork_i64()
+    assert(child >= z)
+    if (child == z) {
+        // PR_SET_NO_NEW_PRIVS, then SECCOMP_SET_MODE_FILTER.
+        filtered: os_prctl_i64(I64{38}, I64{1}, z, z, z) == z && os_seccomp_i64(I64{1}, z, wrapping(cells + I64{56})) == z
+        // Unfiltered, descriptor -1 answers EBADF.
+        statfs: host_sys_fstatfs(HostSysFd{number: I64{-1}}, HostSysOutput{address: z})
+        locked: host_sys_flock(HostSysFd{number: I64{-1}}, I64{8})
+        if (filtered && statfs == z - enosys && locked == z - enosys && floor_stops == z) {
+            #Raw("one exit switch owned by the single-threaded child") { floor_stop_exits = true }
+            if getpgid { ^_: host_sys_getpgid(z) } else {
+                ^_: host_sys_sigaltstack(HostSysInput{address: z}, HostSysOutput{address: z})
+            }
+        }
+        ^_: os_exit_group_i64(I64{1})
+    }
+    status: wrapping(cells + I64{72})
+    ^waited: I64{-4}
+    loop waited == (I64{-4}) { waited = os_wait4_i64(child, status, z, z) }
+    assert(waited == child && leaf_ledger_int(status) == (FLOOR_STOP_STATUS << I64{8}))
+    jet_rt_free(cells, I64{80}, I64{8})
 }
 
 verify_landlock: fn() {
@@ -58,7 +129,8 @@ verify_landlock: fn() {
         assert(linux_leaf_unavailable(I64{OS_LEAF_INJECT_LANDLOCK_CREATE_RULESET}, error) == unavailable)
         assert(linux_leaf_unavailable(I64{OS_LEAF_INJECT_LANDLOCK_ADD_RULE}, error) == unavailable)
         assert(linux_leaf_unavailable(I64{OS_LEAF_INJECT_LANDLOCK_RESTRICT_SELF}, error) == unavailable)
-        assert(!linux_leaf_unavailable(I64{OS_LEAF_INJECT_READ}, error))
+        // No errno sends a process-core row to a fallback or a refusal.
+        assert(!linux_leaf_unavailable(I64{OS_LEAF_INJECT_FUTEX}, error))
         error += I64{1}
     }
     // Exercise the real kernel without restricting the test process. On
@@ -213,11 +285,41 @@ verify_ledger: fn() {
     // The mark cleared, so this process's own events count again.
     leaf_ledger_enter(I64{OS_LEAF_INJECT_CLOSE}, I64{78}, z, z, z, z)
     assert(leaf_ledger_state(I64{78}) == LEAF_FD_CLOSED)
+    verify_mapped_spare(I64{78}, I64{79})
+    assert(floor_stops == I64{7})
     jet_rt_free(payload, I64{16}, I64{8})
     jet_rt_free(iov, I64{16}, I64{8})
     jet_rt_free(msg, I64{56}, I64{8})
     leaf_ledger_free_table(leaf_ledger_live)
     #Raw("no other thread or leaf can observe teardown") { leaf_ledger_live = z }
+}
+
+// A mapped file's in-memory spare can take a number the program closed. The
+// counted memfd_create records it, so the clone into it stops nothing. The
+// lease-break handler's own spare does the same without the ledger lock,
+// which the thread it interrupted may hold.
+verify_mapped_spare: fn(spare: I64, file: I64) {
+    z: I64{0}
+    memfd: I64{OS_LEAF_INJECT_MEMFD_CREATE}
+    copy: I64{OS_LEAF_INJECT_COPY_FILE_RANGE}
+    leaf_ledger_leave(I64{OS_LEAF_INJECT_OPEN}, z, z, z, z, file)
+    leaf_ledger_leave(memfd, z, z, z, z, spare)
+    leaf_ledger_enter(I64{OS_LEAF_INJECT_IOCTL}, spare, I64{1074041865}, file, z, z)
+    leaf_ledger_enter(I64{OS_LEAF_INJECT_CLOSE}, spare, z, z, z, z)
+    assert(leaf_ledger_state(spare) == LEAF_FD_CLOSED)
+    sync_thread_lock(leaf_ledger_live)
+    leaf_ledger_handler_mark(spare, LEAF_FD_FOREIGN)
+    leaf_ledger_enter(copy, file, z, spare, z, z)
+    leaf_ledger_handler_mark(spare, LEAF_FD_CLOSED)
+    // No page is added for a number the ledger never saw.
+    leaf_ledger_handler_mark(I64{1000000}, LEAF_FD_FOREIGN)
+    sync_thread_unlock(leaf_ledger_live)
+    assert(leaf_ledger_state(spare) == LEAF_FD_CLOSED && leaf_ledger_state(I64{1000000}) == LEAF_FD_NONE)
+    jet_rt_leaf_ledger_record_open(spare, I64{1})
+    leaf_ledger_handler_mark(spare, LEAF_FD_CLOSED)
+    assert(leaf_ledger_state(spare) == LEAF_FD_OWNED)
+    jet_rt_leaf_ledger_record_close(spare, z)
+    leaf_ledger_enter(I64{OS_LEAF_INJECT_CLOSE}, file, z, z, z, z)
 }
 
 // Pages the runtime maps for itself never enter the ledger, so its own calls
@@ -306,13 +408,20 @@ run: fn() {
     verify_landlock()
     leaf_fault_injection_tests()
     assert(floor_stops == I64{0})
+    cells: jet_rt_alloc(I64{184}, I64{8})
+    thread_zero(cells, I64{184})
+    #Raw("one trap frame owned by the single-threaded probe") { trap_cells = cells }
     ^errno: I64{1}
     loop errno <= I64{4095} {
+        #Raw("one kernel answer owned by the single-threaded probe") { kernel_errno = errno }
         counted_faults(errno)
         errno += I64{1}
     }
     jet_rt_leaf_fault_clear()
+    jet_rt_free(cells, I64{184}, I64{8})
+    verify_kernel_stop(false)
+    verify_kernel_stop(true)
     verify_ledger()
     verify_page_owner()
-    print("166 leaf wrappers and all scheduler rows matched")
+    print("173 leaf wrappers and all scheduler rows matched")
 }

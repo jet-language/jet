@@ -237,9 +237,12 @@ build_session_action_target: fn(state: BuildSessionState, action: Int) -> Int? {
 
 // Every field of the executor's canonical action key (Jetpack's
 // build_canonical_action_key): a step is a generic, compiler-unowned action
-// with no environment, helpers, labels, variant, legacy wrapper or plugin, in
-// the cpu pool, and its target carries no metadata, so those fields are
-// written as those constants (an empty map is its entry count, 0).
+// with no helpers, labels, variant, legacy wrapper or plugin, and its target
+// carries no metadata, so those fields are written as those constants (an
+// empty map is its entry count, 0). A step's environment is that count, then
+// each name and value in name order, and its pools are the ones it joined,
+// each `custom` and its name, else the cpu pool. Its memory cap, like its time
+// limit, is no part of what it makes and is not named.
 build_session_action_key: fn(state: BuildSessionState, id: Int) -> String {
     action: state.actions[id]
     ^bytes: [U8]{}
@@ -253,7 +256,11 @@ build_session_action_key: fn(state: BuildSessionState, id: Int) -> String {
     build_key_text(^bytes, "argv")
     build_key_texts(^bytes, action.argv)
     build_key_text(^bytes, "env-allowlist")
-    build_key_number(^bytes, 0)
+    build_key_number(^bytes, action.env_keys.len())
+    loop (index, name) in action.env_keys {
+        build_key_text(^bytes, name)
+        build_key_text(^bytes, action.env_values[index])
+    }
     build_key_text(^bytes, "inputs")
     build_key_texts(^bytes, action.inputs)
     build_key_text(^bytes, "input-snapshots")
@@ -313,7 +320,11 @@ build_session_action_key: fn(state: BuildSessionState, id: Int) -> String {
     build_key_text(^bytes, "labels")
     build_key_number(^bytes, 0)
     build_key_text(^bytes, "resource-pools")
-    build_key_text(^bytes, "cpu")
+    if action.pools.len() == 0 { build_key_text(^bytes, "cpu") }
+    loop pool in action.pools {
+        build_key_text(^bytes, "custom")
+        build_key_text(^bytes, pool)
+    }
     build_key_text(^bytes, "legacy")
     build_key_bool(^bytes, false)
     build_key_text(^bytes, "plugin")

@@ -1,0 +1,47 @@
+// The near misses of E0143: every spelling of the discard, parentheses and
+// owning parameters included, is accepted in an audited `#Raw` region; a
+// moved field that holds no duty, and text in parentheses, are ordinary
+// values. The program runs the same on every tier.
+#Linear Lock: struct {
+    id: Int,
+}
+
+acquire: fn(id: Int) -> Lock { Lock{id: id} }
+
+release: fn(lock: ^^Lock) {
+    print("released {lock.id}")
+    #Raw("the lock's job is done by hand here") { consume(lock) }
+}
+
+Holder: struct {
+    lock: Lock,
+    name: String,
+}
+
+pass: fn(lock: ^^Lock) -> Lock { lock }
+
+drop_param: fn(lock: ^^Lock) {
+    #Raw("audited: the caller's lock guards nothing") { consume(lock.move()) }
+}
+
+drop_param_field: fn(holder: ^^Holder) {
+    #Raw("audited: the caller's lock guards nothing") { consume(holder.lock.move()) }
+}
+
+run: fn() {
+    holder: Holder{lock: acquire(1), name: "one".repeat(12)}
+    consume(holder.name.move())
+    release(holder.lock.move())
+    lock: acquire(2)
+    #Raw("audited: the lock guards nothing yet") {
+        consume(lock.move())
+        consume(acquire(3))
+        parenthesized: acquire(6)
+        consume((parenthesized))
+    }
+    text: "seven".repeat(3)
+    consume((text))
+    drop_param(acquire(4))
+    drop_param_field(Holder{lock: acquire(5), name: "five"})
+    print("done")
+}

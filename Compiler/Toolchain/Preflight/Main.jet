@@ -1,0 +1,370 @@
+// One check of the compiler's sources, which a step of Compiler/build.jet runs:
+// a package's tests (`jet test Compiler/JetIR/Tests`), or PRELUDE_ROWS.
+//
+//   preflight --check=NAME --jet=JET --baseline=FILE --out=FILE
+//       [--folder=DIR]... [--program=PATH]... [--limit:STEP=MS]... [--listed=NAME]...
+//
+// A step sees only the files it declares, read-only where it reads a folder
+// whole, and `jet test` writes beside the package it tests. So the check runs
+// in a copy of the checkout, TREE: the step's own folder is its Compiler/, and
+// each `--folder=../NAME` its NAME. The programs the tests run are on PATH by
+// the folders of `--program`.
+//
+// The baseline names every check and what each last cost:
+// `NAME<TAB>MS<TAB>KIB`, the CPU time and the memory of its largest process,
+// then a tab and the reason when a row was last raised. CPU time does not grow
+// on a busy machine. A check that costs over 1.5 times its row is refused; a
+// row of zeros is not measured yet. A row `step NAME` is another step of
+// build.jet, whose limit (`--limit:NAME`) must be at least 1.5 times what it
+// last took. `--listed` gives every check build.jet runs, which must be every
+// row and every Tests package. `--out` gets the check's own row.
+//
+// A step can't write a file it reads, so the baseline is lowered by hand, from
+// Compiler/ after a build:
+//
+//   jet Toolchain/Preflight/Main.jet --write [--raise=NAME --reason=TEXT]
+//
+// which takes each cost that build measured when it is lower than its row, or
+// the row has none. It never raises a row but the one `--raise` names.
+use {
+    core.encoding.[Dyn]
+    environment_names: jet_environment_names
+    files: core.files
+    json: core.encoding.json
+    process: core.process
+    term: core.term
+    time: core.time
+}
+
+TREE: "preflight-tree"
+
+BASELINE: "Toolchain/Preflight/PreflightBaseline.tsv"
+
+// Where a build leaves the row of each check, and the times of its steps.
+MEASURED: "JetCLI/.jet/build/checks"
+
+TIMES: ".jet/build/times.json"
+
+// The check that is Toolchain/PreludeRows' --check.
+PRELUDE_ROWS: "PreludeRows --check"
+
+STEP_ROW: "step "
+
+// The checks accepted as failing, one `NAME<TAB>card<TAB>reason` per line, in a
+// tree that holds Tests/.
+KNOWN_FAILING: "Tests/known-failing.tsv"
+
+// A hang guard only: the baseline judges the cost.
+HANG_MINUTES: 60
+
+OUTPUT_LIMIT: 268435456
+
+fail: fn(message: String) -> Never { process.fail(1, "preflight: {message}") }
+
+// The value of each `NAME=VALUE` argument.
+flags: fn(name: String) -> [String] {
+    ^values: [String]{}
+    loop arg in process.args() {
+        if arg.starts_with(name) { values.push(arg.removeprefix(name)) }
+    }
+    values
+}
+
+flag: fn(name: String) -> String {
+    ^values: flags(name)
+    values.pop() ?? fail("`{name}` is missing")
+}
+
+number: fn(text: String, what: String) -> Int {
+    value: Int.parse(text) !! fail("`{text}` in {what} is not a whole number")
+    if value < 0 { fail("`{text}` in {what} is negative") }
+    value
+}
+
+read_text: fn(path: String) -> String {
+    files.read(path) !! fail("cannot read `{path}`: {err:Debug}")
+}
+
+Row: struct {
+    name: String,
+    ms: Int,
+    kib: Int,
+    why: String{""},
+}
+
+// The row `line` spells; None for a blank line or a comment.
+read_row: fn(line: String) -> Row? {
+    if line == "" || line.starts_with("#") { return None }
+    what: "the row `{line}`"
+    fields: line.split("\t").to_list()
+    if fields.len() != 3 && fields.len() != 4 { fail("{what} is not NAME, MS and KIB, and perhaps a reason, with a tab between") }
+    why: if fields.len() == 4 { "{fields[3]}" } else { "" }
+    Val(Row{name: "{fields[0]}", ms: number(fields[1], what), kib: number(fields[2], what), why: why})
+}
+
+read_rows: fn(text: String) -> [Row] {
+    ^rows: [Row]{}
+    loop line in text.split("\n") {
+        if read_row(line) == .Val(row) { rows.push(row) }
+    }
+    rows
+}
+
+row_text: fn(row: Row) -> String {
+    if row.why == "" { "{row.name}\t{row.ms}\t{row.kib}" } else { "{row.name}\t{row.ms}\t{row.kib}\t{row.why}" }
+}
+
+// 1.5 times `last`, rounded up.
+allowed: fn(last: Int) -> Int { (3 * last + 1) /% 2 }
+
+// Why the cost `now` is refused against the row's `last`, if it is; a cost of 0
+// on either side is one nobody measured.
+overrun: fn(last: Int, now: Int, unit: String) -> String? {
+    if last == 0 || now <= allowed(last) { return None }
+    Val("used {now} {unit}, over 1.5 times its baseline of {last}")
+}
+
+// The CPU milliseconds of a finished child, at least 1 when it was measured: a
+// child quicker than that is still not one nobody measured.
+cpu_ms: fn(user_ns: Int?, system_ns: Int?) -> Int {
+    if user_ns == None && system_ns == None { return 0 }
+    ms: ((user_ns ?? 0) + (system_ns ?? 0)) /% 1000000
+    if ms < 1 { 1 } else { ms }
+}
+
+// Copies every file below `from` to `to`, but what builds and this tool make.
+copy_files: fn(from: String, to: String) {
+    entries: files.walk_files(from, skip: [String]{".jet", TREE, "{TREE}.tmp"}).list() !! fail("cannot list `{from}`: {err:Debug}")
+    ^made: ""
+    loop entry in entries {
+        target: "{to}/{entry.relative}"
+        folder: files.dirname(target)
+        if folder != made {
+            files.create_dir_all(folder) !! fail("cannot make `{folder}`: {err:Debug}")
+            made = folder
+        }
+        files.copy("{from}/{entry.relative}", target) !! fail("cannot copy `{from}/{entry.relative}`: {err:Debug}")
+    }
+}
+
+// What keeps `listed`, the checks build.jet runs, from being every check row of
+// `rows` and every Tests package in `packages`.
+unlisted: fn(listed: [String], rows: [Row], packages: [String]) -> [String] {
+    ^problems: [String]{}
+    ^checks: [String]{}
+    loop row in rows {
+        if row.name.starts_with(STEP_ROW) { skip }
+        if !listed.contains(row.name) { problems.push("`{row.name}` has a baseline row, and build.jet doesn't run it") }
+        checks.push("{row.name}")
+    }
+    loop name in listed {
+        if !checks.contains(name) { problems.push("build.jet runs `{name}`, which has no baseline row; add `{name}`, 0 and 0") }
+    }
+    loop package in packages {
+        if !listed.contains(package) { problems.push("build.jet doesn't run the tests of `{package}`") }
+    }
+    problems
+}
+
+// Every Tests package below the Compiler package in the current folder.
+test_packages: fn() -> [String] {
+    ^found: [String]{}
+    entries: files.walk_files(".", skip: [String]{".jet", TREE}).list() !! fail("cannot list the Compiler package: {err:Debug}")
+    loop entry in entries {
+        if entry.relative.contains(".fixture/") || !entry.relative.contains("/Tests/") || !entry.relative.ends_with("/package.jet") { skip }
+        found.push("Compiler/{entry.relative.removesuffix("/package.jet")}")
+    }
+    found
+}
+
+// Refuses a limit of build.jet that is under 1.5 times what its step last took.
+short_limits: fn(rows: [Row], limits: [String]) -> [String] {
+    ^problems: [String]{}
+    loop text in limits {
+        parts: text.split("=").to_list()
+        if parts.len() != 2 { fail("`--limit:{text}` is not STEP=MS") }
+        limit: number(parts[1], "the limit of step `{parts[0]}`")
+        loop row in rows {
+            if row.name != "{STEP_ROW}{parts[0]}" || limit >= allowed(row.ms) { skip }
+            problems.push("step `{parts[0]}` is limited to {limit} ms in build.jet, under 1.5 times the {row.ms} ms it last took")
+        }
+    }
+    problems
+}
+
+known_failing: fn(name: String, ledger: String) -> Bool {
+    loop line in ledger.split("\n") {
+        if line.starts_with("{name}\t") { return true }
+    }
+    false
+}
+
+run_check: fn(name: String) {
+    ^refused: [String]{}
+    rows: read_rows(read_text(flag("--baseline=")))
+    at: loop (index, known) in rows {
+        if known.name == name { break index }
+    } ?? fail("`{name}` has no baseline row; add `{name}`, 0 and 0")
+    row: rows[at]
+    listed: flags("--listed=")
+    if listed.len() > 0 { refused = unlisted(listed, rows, test_packages()) }
+    loop problem in short_limits(rows, flags("--limit:")) { refused.push(problem) }
+    root: files.absolute(TREE) !! fail("cannot resolve `{TREE}`: {err:Debug}")
+    // Relative names in the arguments are the step's folder's, not the tree's.
+    jet: files.absolute(flag("--jet=")) !! fail("cannot resolve the compiler: {err:Debug}")
+    copy_files(".", "{root}/Compiler")
+    loop folder in flags("--folder=") {
+        if folder.starts_with("../") { copy_files(folder, "{root}/{folder.removeprefix("../")}") }
+    }
+    files.create_dir_all("{root}.tmp") !! fail("cannot make `{root}.tmp`: {err:Debug}")
+    path: [loop program in flags("--program=") { files.dirname(program) }].join(":")
+    argv: if name == PRELUDE_ROWS { [String]{jet, "Compiler/Toolchain/PreludeRows/Main.jet", "--check"} } else { [String]{jet, "test", name} }
+    // The temporary files go beside the tree: a step's /tmp is a small one in
+    // memory.
+    ran: process.cmd(argv).cwd(root).env(environment_names.ENV_JET_TOOLCHAIN_ROOT, root).env(environment_names.ENV_JETPACK_TEST_REPO_ROOT, root).env(environment_names.ENV_JET_BIN, jet).env("PATH", path).env("TMPDIR", "{root}.tmp").timeout(time.duration_minutes(HANG_MINUTES)).output_limit(OUTPUT_LIMIT).run() !! fail("{name} could not start: {err:Debug}")
+    ^now: Row{name: name, ms: cpu_ms(ran.user_cpu_ns, ran.system_cpu_ns), kib: (ran.peak_memory_bytes ?? 0) /% 1024}
+    // A failed step shows its errors and not its output.
+    term.eprint("{row_text(now)} (last {row.ms} ms, {row.kib} KiB)")
+    if ran.success {
+        if overrun(row.ms, now.ms, "ms of CPU time") == .Val(why) { refused.push("{name} {why}") }
+        if overrun(row.kib, now.kib, "KiB of memory") == .Val(why) { refused.push("{name} {why}") }
+    } else if known_failing(name, files.read("{root}/{KNOWN_FAILING}") !! "") {
+        // What a failing check costs says nothing of what it will cost.
+        now.ms = 0
+        now.kib = 0
+    } else {
+        why: if ran.timed_out { "still ran after {HANG_MINUTES} minutes" } else { "failed ({ran.code})" }
+        refused.push("{name} {why}:\n{ran.output}{ran.errors}")
+    }
+    if refused.len() > 0 { fail("{refused.len()} refused\n{refused.join("\n")}") }
+    out: flag("--out=")
+    files.write(out, "{row_text(now)}\n") !! fail("cannot write `{out}`: {err:Debug}")
+}
+
+// `row` with the cost `now` where that is lower or the row has none, or, when
+// `raised` gives a reason, whatever it is.
+settled: fn(row: Row, now: Row, raised: String) -> Row {
+    lower: fn(last: Int, cost: Int) -> Int { if cost > 0 && (last == 0 || cost < last || raised != "") { cost } else { last } }
+    Row{name: "{row.name}", ms: lower(row.ms, now.ms), kib: lower(row.kib, now.kib), why: if raised != "" { "{raised}" } else { "{row.why}" }}
+}
+
+// The whole number `value` holds; 0 for any other value.
+whole: fn(value: Dyn) -> Int {
+    if value == {
+        .Int(found) -> found
+        .Null | .Bool(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> 0
+    }
+}
+
+// A `step NAME` row for each step of the times.json text `text`. A step that
+// ran with others carries the time of them all, never less than its own.
+step_rows: fn(text: String) -> [Row] {
+    ^rows: [Row]{}
+    parsed: json.parse(text) !! fail("`{TIMES}` is not JSON: {err:Debug}")
+    if parsed == .Object(top) {
+        loop list in top {
+            if list.key != "rows" { skip }
+            if list.value == .Array(entries) {
+                loop entry in entries {
+                    if entry == .Object(fields) {
+                        ^row: Row{name: "", ms: 0, kib: 0}
+                        loop field in fields {
+                            if field.key == "name" && field.value == .Text(name) { row.name = "{STEP_ROW}{name}" }
+                            if field.key == "wall_ms" { row.ms = whole(field.value) }
+                            if field.key == "peak_memory_bytes" { row.kib = whole(field.value) /% 1024 }
+                        }
+                        rows.push(row)
+                    }
+                }
+            }
+        }
+    }
+    rows
+}
+
+write_baseline: fn() {
+    ^raise: flags("--raise=")
+    ^reason: flags("--reason=")
+    raised: raise.pop() ?? ""
+    why: reason.pop() ?? ""
+    if (raised == "") != (why.trim() == "") { fail("`--raise=NAME` and `--reason=TEXT` go together") }
+    if why.contains("\t") || why.contains("\n") { fail("a reason is one line with no tab") }
+    ^measured: if files.exists(TIMES) { step_rows(read_text(TIMES)) } else { [Row]{} }
+    entries: files.walk_files(MEASURED).list() !! fail("cannot list `{MEASURED}`, which a build of Compiler makes: {err:Debug}")
+    loop entry in entries {
+        loop row in read_rows(read_text("{MEASURED}/{entry.relative}")) { measured.push(row) }
+    }
+    if raised != "" && !measured.any(fn(now) { now.name == raised }) { fail("the last build measured no `{raised}`") }
+    ^lines: [String]{}
+    loop line in read_text(BASELINE).split("\n") {
+        ^written: "{line}"
+        if read_row(line) == .Val(row) {
+            loop now in measured {
+                if now.name == row.name { written = row_text(settled(row, now, if row.name == raised { why } else { "" })) }
+            }
+            if written != line { print("{line} -> {written}") }
+        }
+        lines.push(written)
+    }
+    files.write(BASELINE, lines.join("\n")) !! fail("cannot write `{BASELINE}`: {err:Debug}")
+}
+
+run: fn() {
+    if process.args().contains("--write") { write_baseline() } else { run_check(flag("--check=")) }
+}
+
+#Test("a cost is refused only over 1.5 times its baseline") {
+    assert_eq(overrun(0, 900, "ms"), None)
+    assert_eq(overrun(100, 150, "ms"), None)
+    assert(overrun(100, 151, "ms") != None)
+    assert_eq(overrun(101, 152, "ms"), None)
+    // Nobody measured this one.
+    assert_eq(overrun(100, 0, "ms"), None)
+}
+
+#Test("a child quicker than a millisecond was still measured") {
+    assert_eq(cpu_ms(None, None), 0)
+    assert_eq(cpu_ms(Val(900), Val(0)), 1)
+    assert_eq(cpu_ms(Val(2_000_000), Val(1_500_000)), 3)
+}
+
+#Test("a baseline row is a name, its ms, its KiB and perhaps a reason") {
+    rows: read_rows("# a comment\nstep runtime\t962000\t0\n\nCompiler/JetLexer/Tests\t12\t34\tnew fuzz corpus\n")
+    assert_eq(rows.len(), 2)
+    assert_eq(rows[0].name, "step runtime")
+    assert_eq(rows[1].kib, 34)
+    assert_eq(row_text(rows[1]), "Compiler/JetLexer/Tests\t12\t34\tnew fuzz corpus")
+}
+
+#Test("a row only goes down unless it is raised with a reason") {
+    row: Row{name: "a", ms: 100, kib: 50}
+    assert_eq(row_text(settled(row, Row{name: "a", ms: 90, kib: 60}, "")), "a\t90\t50")
+    assert_eq(row_text(settled(row, Row{name: "a", ms: 0, kib: 0}, "")), "a\t100\t50")
+    assert_eq(row_text(settled(Row{name: "a", ms: 0, kib: 0}, row, "")), "a\t100\t50")
+    assert_eq(row_text(settled(row, Row{name: "a", ms: 200, kib: 60}, "new corpus")), "a\t200\t60\tnew corpus")
+}
+
+#Test("every Tests package has a row and a step") {
+    rows: read_rows("step runtime\t1\t0\nA\t0\t0\nB\t0\t0\n")
+    assert_eq(unlisted([String]{"A", "B"}, rows, [String]{"B"}).len(), 0)
+    assert_eq(unlisted([String]{"A"}, rows, [String]{"B"}).len(), 2)
+    assert_eq(unlisted([String]{"A", "B", "C"}, rows, [String]{}).len(), 1)
+}
+
+#Test("a step's limit leaves half again what it last took") {
+    rows: read_rows("step runtime\t100\t0\n")
+    assert_eq(short_limits(rows, [String]{"runtime=150"}).len(), 0)
+    assert_eq(short_limits(rows, [String]{"runtime=149"}).len(), 1)
+    assert_eq(short_limits(rows, [String]{"other=1"}).len(), 0)
+}
+
+#Test("times.json gives each step's row") {
+    rows: step_rows(`{"rows":[{"name":"runtime","kind":"step","wall_ms":7,"reused":false,"peak_memory_bytes":4096},{"name":"core-embed","kind":"step","wall_ms":2,"reused":false,"peak_memory_bytes":null}]}`)
+    assert_eq(row_text(rows[0]), "step runtime\t7\t4")
+    assert_eq(row_text(rows[1]), "step core-embed\t2\t0")
+}
+
+#Test("a check the ledger lists may fail") {
+    assert(known_failing("Compiler/A/Tests", "# id\nCompiler/A/Tests\t#0\tdoesn't compile\n"))
+    assert(!known_failing("Compiler/A", "Compiler/A/Tests\t#0\tdoesn't compile\n"))
+}

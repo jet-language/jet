@@ -18,6 +18,7 @@ use {
     comptime_items: jet_sema.comptime_items
     comptime_precheck: jet_sema.comptime_precheck
     diagnostic_mod: jet_foundation.diagnostic
+    expand_source
     names_mod: jet_foundation.names
     threads_mod: jet_foundation.threads
     tool_stages: jet_foundation.tool_stages
@@ -151,123 +152,219 @@ settled_runnable_hooks: fn(hooks: ^^[SettledHook], checked: shared3.GraphResult,
     runnable
 }
 
-// The Core library of the Core module, usage or callee `name`: `core.http` of
-// `<corelib>/core.http.server`, `core.http.get` and `method:http.Server.get`
-// (a callee's identity may leave out `core.`), and of a library's internal
-// module `<corelib>/__core_http_routing` (CoreDeclarations' alias of
-// `core.http.routing`). A segment counts up to its first `_`, as the alias
-// joins its segments with one: two libraries so taken for one run a hook for
-// nothing, never the reverse.
-priv jet_driver_core_library: fn(name: String) -> String {
-    bare: name.replace(names_mod.MODULE_CORE_PREFIX, "").replace("method:", "").replace("__core_", "core.")
-    parts: bare.split(".").to_list()
-    library: if parts[0] == "core" && parts.len() > 1 { 1 } else { 0 }
-    "core.{parts[library].split("_").to_list()[0]}"
+// What wakes a Core library's settled hook `hook`: a marker written on a
+// function, test or method of the package being compiled, a recorded call it
+// makes, or, with `web`, an active web partition. A name counts by its last
+// part in lower case (`job` of `#Job` and of `#App.Job`), so a row may wake
+// its hook for nothing, never leave out a program its hook would judge.
+SettledTrigger: struct {
+    hook: String,
+    markers: [String],
+    calls: [String],
+    web: Bool{false},
 }
 
-#Test("each settled hook's module belongs to the library a program imports") {
-    assert_eq(jet_driver_core_library("<corelib>/app"), "core.app")
-    assert_eq(jet_driver_core_library("<corelib>/__core_app_routing"), jet_driver_core_library("app"))
-    assert_eq(jet_driver_core_library("<corelib>/core.db"), jet_driver_core_library("core.db.query"))
-    assert_eq(jet_driver_core_library("<corelib>/__core_http_routing"), jet_driver_core_library("core.http.server"))
-    assert_eq(jet_driver_core_library("<corelib>/core.jobs"), "core.jobs")
-    assert_eq(jet_driver_core_library("<corelib>/core.compute"), "core.compute")
-    assert_eq(jet_driver_core_library("method:http.Server.get"), "core.http")
-    assert(jet_driver_core_library("core.jobs") != jet_driver_core_library("core.http"))
+// One row per settled hook of Core, listing what each of its findings needs
+// in the round. A hook that learns a new finding widens its row; a hook with
+// no row always runs.
+SETTLED_TRIGGERS: #run { [SettledTrigger]{
+    // L0308 is at a recorded query.
+    SettledTrigger{
+        hook: "sql_row_loop_audit",
+        markers: [String]{},
+        calls: [String]{"query", "query_one", "live", "query_typed", "query_one_typed", "query_dynamic"},
+    },
+    // E0355, E0926, E0928 and E1330 are at a `#Job`.
+    SettledTrigger{
+        hook: "jobs_validate_round",
+        markers: [String]{"job"},
+        calls: [String]{},
+    },
+    // E1102 is at a `#Kernel`, E0112 starts from a recorded transform.
+    SettledTrigger{
+        hook: "compute_validate_settled",
+        markers: [String]{"kernel"},
+        calls: [String]{"gradient", "value_and_gradient", "vjp", "jvp", "grad", "value_and_grad", "jacobian", "hessian"},
+    },
+    // E2818 is at a route marker.
+    SettledTrigger{
+        hook: "http_validate_settled_routes",
+        markers: [String]{"custom", "get", "head", "post", "put", "patch", "delete", "options", "trace", "connect"},
+        calls: [String]{},
+    },
+    // E2823 needs the web partition, E2824 a server marker (the app's own or
+    // a route's), E2815 a recorded `app.caller()`.
+    SettledTrigger{
+        hook: "app_validate_settled",
+        markers: [String]{"signedin", "public", "job", "every", "webhook", "signingkey", "get", "post", "put", "delete", "patch", "head", "options", "route"},
+        calls: [String]{"caller"},
+        web: true,
+    },
+    // E2820, E2821 and E2825 need a recorded screen.
+    SettledTrigger{
+        hook: "app_routing_validate_settled",
+        markers: [String]{},
+        calls: [String]{"screen", "__screen"},
+    },
+} }
+
+// The last name parts, in lower case, the package being compiled writes: of
+// the markers on its functions, tests and methods (and on its types and
+// fields, which wake a hook for nothing) and of its recorded calls.
+SettledWritten: struct {
+    markers: [String]{[String]{}},
+    calls: [String]{[String]{}},
+    web: Bool{false},
 }
 
-// Adds the Core library of `name` to `used`.
-priv jet_driver_note_core_library: fn(name: String, used: ^[String]) {
-    library: jet_driver_core_library(name)
-    if !used.contains(library) { used.push(library) }
+priv jet_driver_note_written: fn(name: String, written: ^[String]) {
+    leaf: name.rpartition(".").tail.to_lower()
+    if !written.contains(leaf) { written.push(leaf) }
 }
 
-// Adds the Core libraries `declaration`, a written import of Core, names:
-// the target of `use core.db` and of `use core.[db]` is the unit `core`, so
-// the library is only in the declaration. False for a bare `use core`, which
-// may reach any of them.
-priv jet_driver_note_core_import: fn(registration: shared3.RegistrationGraph, declaration: foundation.ImportDecl, used: ^[String]) -> Bool {
-    if declaration.kind == {
-        .Module(name, _) -> {
-            path: shared3.graph_name_text(registration, name)
-            if path == "core" { return false }
-            jet_driver_note_core_library(path, ^used)
-        }
-        .Unqualified(from, _, items, _, _) -> {
-            loop item in items { jet_driver_note_core_library("{shared3.graph_name_text(registration, from)}.{shared3.graph_name_text(registration, item.original)}", ^used) }
-        }
-        .File(_, _) -> {}
-    }
-    true
-}
-
-// The Core libraries the written program reaches: each that a module of the
-// root package or of a dependency imports, writes a use of or makes a
-// recorded call into. A library only another Core module imports is not
-// among them: `used_core` is closed over Core's own dependencies, so it
-// answers only for the two libraries a bare `#Job`, `#Kernel` or shape alias
-// uses without a written place (CoreUsage.jet core_note_usage). None when any
-// library may have a say: the web partition is on, the package's own markers
-// stand on every function, or a module imports Core whole. In doubt a library
-// counts as used: a hook run for nothing costs time, a skipped one a finding.
-priv jet_driver_used_core_libraries: fn(registration: shared3.RegistrationGraph, checked: shared3.GraphResult) -> [String]? {
-    if registration.build_facts.package_markers.len() > 0 || shared3.active2(registration) { return None }
-    ^used: [String]{}
+// What the settled round of `checked` holds of the names a trigger lists. It
+// reads the same modules and recorded calls as the round (settled_round),
+// which holds the root package alone: a marker or call of a dependency is
+// not in it, so no hook could report one.
+priv jet_driver_settled_written: fn(registration: shared3.RegistrationGraph, checked: shared3.GraphResult) -> SettledWritten {
+    ^written: SettledWritten{web: shared3.active2(registration)}
+    names: registration.interner.names
     loop registration_module in registration.modules {
-        if compiler_services.module_is_supplied(registration_module) { skip }
-        loop row in registration_module.imports {
-            if !names_mod.module_is_core(row.target_module_identity) { skip }
-            if !jet_driver_note_core_import(registration, row.declaration, ^used) { return None }
-            jet_driver_note_core_library(names_mod.module_text(registration.module_table, row.target_module_identity), ^used)
+        if registration_module.package_identity != registration.package_identity { skip }
+        ^markers: [expand_source.ExpandMarker]{}
+        expand_source.expand_markers(names, registration_module.program.items, ^markers)
+        loop item in registration_module.program.items {
+            if item == .Test(test) { expand_source.expand_marker_uses(names, test.markers, ^markers) }
         }
-    }
-    // An import an inline module writes stands on its edge alone.
-    loop edge in registration.edges {
-        if !names_mod.module_is_core(edge.target_module_identity) { skip }
-        row: shared3.registration_module_index2(registration, edge.source_module_identity) ?? skip
-        if compiler_services.module_is_supplied(registration.modules[row]) { skip }
-        if !jet_driver_note_core_import(registration, edge.declaration, ^used) { return None }
-        jet_driver_note_core_library(names_mod.module_text(registration.module_table, edge.target_module_identity), ^used)
-    }
-    loop usage in checked.core_usage.modules {
-        row: shared3.registration_module_index2(registration, usage.module_identity) ?? skip
-        if compiler_services.module_is_supplied(registration.modules[row]) { skip }
-        loop written in usage.usage_spans { jet_driver_note_core_library(written.usage, ^used) }
-        loop name in usage.used_core {
-            library: jet_driver_core_library(name)
-            if library == "core.jobs" || library == "core.compute" { jet_driver_note_core_library(name, ^used) }
+        loop nominal in registration_module.nominals {
+            loop method in nominal.methods { expand_source.expand_marker_uses(names, method.declaration.markers, ^markers) }
         }
+        loop implementation in registration_module.impls {
+            loop method in implementation.methods { expand_source.expand_marker_uses(names, method.declaration.markers, ^markers) }
+        }
+        loop marker in markers { jet_driver_note_written(marker.name, ^written.markers) }
     }
     loop checked_module in checked.modules {
         row: shared3.registration_module_index2(registration, checked_module.module_identity) ?? skip
-        if compiler_services.module_is_supplied(registration.modules[row]) { skip }
+        if registration.modules[row].package_identity != registration.package_identity { skip }
         loop recorded in checked_module.recorded_calls {
             if recorded.call == .Struct(_, fields) {
                 loop field in fields {
-                    if field.name != "callee" { skip }
-                    if field.value == .String(callee) { jet_driver_note_core_library(callee, ^used) }
+                    if field.name == "callee" && field.value == .String(callee) { jet_driver_note_written(callee, ^written.calls) }
+                    if field.name == "name" && field.value == .Struct(_, parts) {
+                        loop part in parts {
+                            if part.name == "text" && part.value == .String(text) { jet_driver_note_written(text, ^written.calls) }
+                        }
+                    }
                 }
             }
         }
     }
-    Val(used)
+    written
 }
 
-// `hooks` without those of a Core library the written program never reaches
-// (jet_driver_used_core_libraries): such a hook has no marker, type or call
-// of its library to judge, so a hook must judge its own library alone. A hook
-// the program or a dependency declares always runs, on the complete round.
+// Whether `written` holds something Core's settled hook `hook` judges
+// (SETTLED_TRIGGERS).
+priv jet_driver_settled_woken: fn(hook: String, written: SettledWritten) -> Bool {
+    loop row in SETTLED_TRIGGERS {
+        if row.hook != hook { skip }
+        if row.web && written.web { return true }
+        loop name in row.markers {
+            if written.markers.contains(name) { return true }
+        }
+        loop name in row.calls {
+            if written.calls.contains(name) { return true }
+        }
+        return false
+    }
+    true
+}
+
+#Test("a Core settled hook wakes for what it judges, and one with no trigger row always runs") {
+    nothing: SettledWritten{}
+    ^asleep: 0
+    loop row in SETTLED_TRIGGERS {
+        if !jet_driver_settled_woken(row.hook, nothing) { asleep += 1 }
+        loop name in row.markers { assert(jet_driver_settled_woken(row.hook, SettledWritten{markers: [String]{name.to_lower()}}), "{row.hook}: {name}") }
+        loop name in row.calls { assert(jet_driver_settled_woken(row.hook, SettledWritten{calls: [String]{name.to_lower()}}), "{row.hook}: {name}") }
+        assert_eq(jet_driver_settled_woken(row.hook, SettledWritten{web: true}), row.hook == "app_validate_settled")
+    }
+    assert_eq(asleep, SETTLED_TRIGGERS.len())
+    assert(jet_driver_settled_woken("a_hook_core_adds_later", nothing))
+    ^names: [String]{}
+    loop spelled in ([String]{"Job", "App.Job", "method:app.App.screen", "core.compute.gradient"}) { jet_driver_note_written(spelled, ^names) }
+    assert_eq(names, [String]{"job", "screen", "gradient"})
+}
+
+// `hooks` without those of Core that have nothing to judge: the package being
+// compiled holds none of what wakes them (SETTLED_TRIGGERS). A hook the
+// program or a dependency declares always runs, on the complete round, and a
+// marker the package puts on every function keeps every hook.
 settled_used_hooks: fn(hooks: ^^[SettledHook], registration: shared3.RegistrationGraph, checked: shared3.GraphResult) -> [SettledHook] {
     kept: hooks.move()
-    used: jet_driver_used_core_libraries(registration, checked) ?? return kept
+    if kept.len() == 0 || registration.build_facts.package_markers.len() > 0 { return kept }
+    written: jet_driver_settled_written(registration, checked)
     ^needed: [SettledHook]{}
     loop hook in kept.move() {
-        if names_mod.module_is_core(hook.module_identity) {
-            if !used.contains(jet_driver_core_library(names_mod.module_text(registration.module_table, hook.module_identity))) { skip }
-        }
+        if names_mod.module_is_core(hook.module_identity) && !jet_driver_settled_woken(hook.name, written) { skip }
         needed.push(hook)
     }
     needed
+}
+
+// Whether one of `hooks`, which share one round, may read a FunctionInfo's
+// `calls`; when none does the round leaves every `calls` empty, as listing
+// the calls of each function costs time and memory. Decided once, from the
+// text of Core's own hooks: a hook the program or a dependency declares may
+// read any part of the round. A Core hook's module may hand the round, or a
+// FunctionInfo of it, to a module it imports, so each it reaches that names
+// either type is read too. In doubt (a module that imports Core whole or
+// keeps no text) the calls are listed: a list made for nothing costs time, a
+// missing one a finding.
+settled_calls_read: fn(hooks: [SettledHook], registration: shared3.RegistrationGraph) -> Bool {
+    ^reached: [Int]{}
+    loop hook in hooks {
+        if !names_mod.module_is_core(hook.module_identity) { return true }
+        row: shared3.registration_module_index2(registration, hook.module_identity) ?? return true
+        if !reached.contains(row) { reached.push(row) }
+    }
+    ^at: 0
+    loop at < reached.len() {
+        reader: registration.modules[reached[at]]
+        at += 1
+        if reader.source == "" || reader.source.contains(".calls") { return true }
+        loop edge in registration.edges {
+            if edge.source_module_identity != reader.module_identity { skip }
+            target: shared3.registration_module_index2(registration, edge.target_module_identity) ?? return true
+            ^imported: [Int]{target}
+            if edge.declaration.kind == {
+                .Module(name, _) -> {
+                    if shared3.graph_name_text(registration, name) == "core" { return true }
+                }
+                .Unqualified(from, _, items, _, _) -> {
+                    // `use core.[db]` targets the unit `core`; the module is
+                    // only in the declaration.
+                    base: shared3.graph_name_text(registration, from)
+                    loop item in items {
+                        named: names_mod.module_find(registration.module_table, "{names_mod.MODULE_CORE_PREFIX}{base}.{shared3.graph_name_text(registration, item.original)}")
+                        if named == .Val(identity) {
+                            selected: shared3.registration_module_index2(registration, identity) ?? return true
+                            imported.push(selected)
+                        } else if base == "core" {
+                            return true
+                        }
+                    }
+                }
+                .File(_, _) -> {}
+            }
+            loop row in imported {
+                if reached.contains(row) { skip }
+                text: registration.modules[row].source
+                if text == "" || text.contains("FunctionInfo") || text.contains("Round") { reached.push(row) }
+            }
+        }
+    }
+    false
 }
 
 // The key of `hook`'s item: JET_DRIVER_SETTLED_KEY, its file and its name.
@@ -373,10 +470,11 @@ shared4: module {
 // (jet_eval_compiler_services_functions), each Type of a type
 // `registration` has no row for read as none. The round is a constant of
 // the hook's program, so each record keeps only the fields its Core record
-// rows declare (sema_fact_declared_value).
-settled_functions2: fn(registration: shared3.RegistrationGraph, graph: shared3.GraphResult, threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) -> foundation.TComptimeValue {
+// rows declare (sema_fact_declared_value). Without `calls` each `calls` list
+// is empty (settled_calls_read).
+settled_functions2: fn(registration: shared3.RegistrationGraph, graph: shared3.GraphResult, threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}, calls: Bool{true}) -> foundation.TComptimeValue {
     ^reflected: [foundation.InternerDelta]{}
-    ^listed: foundation.TComptimeValue.List{values: compiler_services.functions2(registration, graph, ^reflected, methods: true, root_only: true, tests: true)}
+    ^listed: foundation.TComptimeValue.List{values: compiler_services.functions2(registration, graph, ^reflected, methods: true, root_only: true, tests: true, calls: calls)}
     settled_records(^listed, ^reflected, threads)
     listed
 }
@@ -394,7 +492,7 @@ settled_types2: fn(registration: shared3.RegistrationGraph, threads: threads_mod
 // The hooks of the moment `compiler.settled` the modules of `registration`
 // declare, by module then declaration order: the root package's, each
 // dependency package's and each loaded Core module's (settled_used_hooks then
-// drops those of a Core library the program never reaches). E0930 holds each
+// drops those of Core with nothing to judge). E0930 holds each
 // to one `compiler.Round` parameter (sema_marker_rules_check_moment_hook).
 declared2: fn(registration: shared3.RegistrationGraph) -> [SettledHook] {
     ^hooks: [SettledHook]{}
@@ -440,11 +538,16 @@ settled_hooks: fn(
     if !registration.complete { return SettledRun{registration: registration.move(), internal_problem: None} }
     had_prior_errors: has_errors2(diagnostics)
     ^hooks: declared2(registration)
-    if had_prior_errors {
-        hooks = settled_runnable_hooks(^^hooks, checked, diagnostics)
-    } else {
-        hooks = settled_used_hooks(^^hooks, registration, checked)
+    hooks = settled_used_hooks(^^hooks, registration, checked)
+    // Under `settled_verify` the hooks left out run too, and must find nothing.
+    needed: [loop hook in hooks { settled_key(hook) }]
+    if request.settled_verify {
+        declared: declared2(registration)
+        loop hook in declared.move() {
+            if !needed.contains(settled_key(hook)) { hooks.push(hook) }
+        }
     }
+    if had_prior_errors { hooks = settled_runnable_hooks(^^hooks, checked, diagnostics) }
     if hooks.len() == 0 { return SettledRun{registration: registration.move(), internal_problem: None} }
     // Every hook references one shared `Round` constant via `ConstRef`
     // (`JET_DRIVER_SETTLED_ROUND_KEY`), avoiding deep-copying `Round` per hook
@@ -473,8 +576,16 @@ settled_hooks: fn(
         })
     }
     trace_step_begin(request.trace_sink, "comptime.settled.round")
-    round: settled_round(checked, registration, threads: request.compiler_threads)
+    calls_read: settled_calls_read(hooks, registration)
+    round: settled_round(checked, registration, threads: request.compiler_threads, calls: calls_read)
     trace_step_end(request.trace_sink, "comptime.settled.round", hooks.len())
+    // Each hook's run sends the child process all of these records.
+    ^records: 0
+    if round == .Struct(_, fields) {
+        loop field in fields {
+            if field.value == .List(rows) { records += rows.len() }
+        }
+    }
     ^run_values: foundation.compiler_take_rows<shared3.ComptimeItemValue>(^values)
     run_values.push(shared3.ComptimeItemValue{
         module_identity: hooks[0].module_identity.copy(),
@@ -486,6 +597,8 @@ settled_hooks: fn(
     })
     if request.trace_sink == .Val(sink) {
         sink.progress("counters.comptime.settled_round_shared", hooks.len(), -1)
+        sink.progress("counters.comptime.settled_calls_read", if calls_read { 1 } else { 0 }, -1)
+        sink.progress("counters.comptime.settled_round_records", records, -1)
     }
     ^memory_plan: [shared3.Plan]{}
     ^run_diagnostics: [foundation.Diagnostic]{}
@@ -524,6 +637,7 @@ settled_hooks: fn(
     // AGENTS.md I2: a hook's checked answer is a `[CompilerRejection]`; any
     // other value the run hands back is the compiler's own fault.
     ^malformed: String?{None}
+    ^missed: String?{None}
     ^collected_values: run.values.move()
     collected_values.reverse()
     values.try_reserve(collected_values.len()) !! ()
@@ -551,6 +665,10 @@ settled_hooks: fn(
         }
         loop finding in findings {
             rejection: if finding == .Struct(type_name, _) { type_name == "CompilerRejection" } else { false }
+            if rejection && request.settled_verify && !needed.contains(value.key) {
+                missed = Val("the settled hook item `{value.key}` was left out, as nothing in SETTLED_TRIGGERS wakes it, and reports {finding:Debug}")
+                skip
+            }
             if rejection {
                 // The finding names the part of the round it is at by its
                 // SourceSpan, whose `file` is that part's module's file.
@@ -571,8 +689,8 @@ settled_hooks: fn(
         }
     }
     trace_step_end(request.trace_sink, "comptime.settled.collect", answered)
-    if had_prior_errors {
-        return SettledRun{registration: returned.move(), internal_problem: None}
+    if had_prior_errors || missed != None {
+        return SettledRun{registration: returned.move(), internal_problem: missed.move()}
     }
     if malformed != None {
         return SettledRun{registration: returned.move(), internal_problem: malformed.move()}

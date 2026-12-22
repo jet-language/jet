@@ -526,6 +526,20 @@ kit_exec_cgroup_path: fn(membership: String) -> String {
 // A cgroup memory file's byte count; 0 for `max`, an empty read or anything unreadable.
 kit_exec_cgroup_value: fn(text: String) -> Int { Int.parse(text.trim()) !! 0 }
 
+// The bytes a cgroup holds that the kernel can't take back at once: its
+// memory.current less the `inactive_file` row of its memory.stat, the page
+// cache reclaim drops first. Counting that cache as used left no room at all
+// under a slice that had read many files, and every child was then stopped.
+kit_exec_cgroup_used: fn(current: String, stat: String) -> Int {
+    held: kit_exec_cgroup_value(current)
+    loop line in stat.split("\n") {
+        if !line.starts_with("inactive_file ") { skip }
+        cache: kit_exec_cgroup_value(line.removeprefix("inactive_file "))
+        return if cache < held { held - cache } else { 0 }
+    }
+    held
+}
+
 // `available` lowered to the room under `limit` once `current` is in use. A 0 limit is no
 // limit and a 0 `available` is unknown; a full cgroup leaves one byte, so the pool runs one.
 kit_exec_room: fn(available: Int, limit: Int, current: Int) -> Int {
@@ -966,7 +980,7 @@ kit_exec_available_memory: fn() -> Int {
         if part == "" { skip }
         prefix = "{prefix}/{part}"
         dir: "/sys/fs/cgroup{prefix}"
-        current: kit_exec_cgroup_value(files.read("{dir}/memory.current") !! "")
+        current: kit_exec_cgroup_used(files.read("{dir}/memory.current") !! "", files.read("{dir}/memory.stat") !! "")
         available = kit_exec_room(available, kit_exec_cgroup_value(files.read("{dir}/memory.high") !! ""), current)
         available = kit_exec_room(available, kit_exec_cgroup_value(files.read("{dir}/memory.max") !! ""), current)
     }

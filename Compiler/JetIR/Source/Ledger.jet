@@ -1,0 +1,517 @@
+// The builder's ownership ledger: which owned temporaries no holder
+// has taken yet, read from the instructions as they are emitted. A stop edge
+// ends them, so a temporary nobody guarded is cleaned up, not leaked.
+//
+// The ledger never frees on a guess. A row leaves it at the first instruction
+// that may take its value, and a stop edge ends a row only while the builder
+// still calls the value fresh and no guard, variable, member or handover
+// answers for it. Anything else stays with VerifyOwn (own.leak).
+use foundation: jet_foundation.common
+use names_mod: jet_foundation.names
+
+shared3: module {
+// An owned temporary and where it was made: `born` its instruction,
+// `opener` the innermost construct open there (-1: none). `unpolled`: the
+// call that makes it can stop and has not been polled yet, so a stop leaves
+// nothing in the slot.
+LedgerRow: struct {
+    slot: Int,
+    born: Int,
+    opener: Int,
+    unpolled: Bool{false},
+}
+
+// `slot` was read out of, or points into, the ledgered value `root`; `offset`:
+// it is the word the value held there (-1: anything else).
+LedgerPart: struct {
+    slot: Int,
+    root: Int,
+    offset: Int{-1},
+}
+
+// What the ledger holds on one path.
+LedgerPath: struct {
+    rows: [LedgerRow],
+    parts: [LedgerPart],
+}
+
+// An open Block, Loop or If the ledger has read: the path that entered it,
+// and what the paths that leave to its End hold in common (None: no path
+// has left yet). `dead`: it opened on a path that had already left.
+// `forked`: its Else has been read.
+LedgerFork: struct {
+    opener: Int,
+    dead: Bool,
+    head: LedgerPath,
+    out: LedgerPath?{None},
+    forked: Bool{false},
+}
+
+// The arguments runtime route `symbol` takes, one bit each: the route owns
+// them from the call on, whether it answers or stops.
+RuntimeTake: struct {
+    symbol: String,
+    mask: Int,
+}
+
+// The one statement of which fixed routes take an argument
+// (ir_runtime_emit applies it before the call's poll). A route projected from
+// a Jet signature takes its `^^` parameters (BuildRoutes.jet), a bound Core
+// function its move parameters (ir_call_row_emit), and an Iter route its
+// receiver (ir_lazy_runtime).
+RUNTIME_TAKES: [RuntimeTake]{
+    RuntimeTake{symbol: "jet_err_mark_transient", mask: 1},
+    RuntimeTake{symbol: "jet_rt_atomic_int_add", mask: 2},
+    RuntimeTake{symbol: "jet_rt_atomic_int_compare_exchange", mask: 6},
+    RuntimeTake{symbol: "jet_rt_atomic_int_init", mask: 2},
+    RuntimeTake{symbol: "jet_rt_atomic_int_store", mask: 2},
+    RuntimeTake{symbol: "jet_rt_atomic_int_try_add", mask: 2},
+    RuntimeTake{symbol: "jet_rt_entry_error_exit_err", mask: 1},
+    RuntimeTake{symbol: "jet_rt_entry_package_set", mask: 1},
+    RuntimeTake{symbol: "jet_rt_ffi_callback_alloc", mask: 1},
+    RuntimeTake{symbol: "jet_rt_layout_strength", mask: 1},
+    RuntimeTake{symbol: "jet_rt_log_configure", mask: 3},
+    RuntimeTake{symbol: "jet_rt_native_group_spawn", mask: 8},
+    RuntimeTake{symbol: "jet_rt_native_group_spawn_joined", mask: 8},
+    RuntimeTake{symbol: "jet_rt_native_shared_guard_project", mask: 1},
+    RuntimeTake{symbol: "jet_rt_native_shared_guard_share", mask: 1},
+    RuntimeTake{symbol: "jet_rt_native_shared_new", mask: 1},
+    RuntimeTake{symbol: "jet_rt_native_stm_commit", mask: 1},
+    RuntimeTake{symbol: "jet_rt_native_task_spawn", mask: 4},
+    RuntimeTake{symbol: "jet_rt_shared_site_publish", mask: 2},
+    RuntimeTake{symbol: "jet_rt_tls_set", mask: 2},
+}
+
+runtime_takes: fn(symbol: String) -> Int {
+    loop row in RUNTIME_TAKES {
+        if row.symbol == symbol { return row.mask }
+    }
+    0
+}
+
+// Whether `mask` takes argument `index`.
+takes_bit: fn(mask: Int, index: Int) -> Bool { index < 60 && ((mask >> index) & 1) != 0 }
+
+// Reads the instructions emitted since the last call. `declared` is a call
+// whose move parameters the builder already gave up (ir_call_row_emit), so
+// it takes none of the rows left.
+ledger_follow: fn(m: Module, b: ^Builder, declared: Int{-1}) {
+    if !m.stop_points { return }
+    loop b.ledger_at < b.f.op.len() {
+        at: b.ledger_at
+        b.ledger_at += 1
+        ledger_step(m, ^b, at, at == declared)
+    }
+}
+
+ledger_step: fn(m: Module, b: ^Builder, at: Int, declared: Bool) {
+    op: b.f.op[at]
+    dst: b.f.dst[at]
+    a: b.f.a[at]
+    if {
+        op == .Block || op == .Loop || op == .If -> b.ledger_forks.push(LedgerFork{opener: at, dead: b.ledger_left, head: ledger_path(b)})
+        op == .Else -> ledger_else(^b)
+        op == .End -> ledger_join(^b, at)
+        // The rest of a path that has left is dead code.
+        b.ledger_left -> {}
+        op == .Br || op == .BrIf -> {
+            // A branch to a Loop goes round again; any other leaves to an End.
+            depth: if op == .Br { a } else { b.f.b[at] }
+            target: b.ledger_forks.len() - 1 - depth
+            if target >= 0 && b.f.op[b.ledger_forks[target].opener] != .Loop { ledger_leave(^b, target, at) }
+            if op == .Br { b.ledger_left = true }
+        }
+        op == .Unreachable -> b.ledger_left = true
+        op == .Return -> {
+            ledger_taken(^b, a)
+            b.ledger_left = true
+        }
+        op == .Call || op == .CallRuntime || op == .CallIndirect -> ledger_call(m, ^b, at, declared)
+        b.ledger.len() == 0 -> {}
+        op == .Drop || op == .Close -> ledger_taken(^b, a)
+        op == .Load || op == .Offset -> {
+            root: ledger_root(b, a)
+            if root < 0 { return }
+            if ledger_noted(b.f.owned_loads, at) { ledger_taken(^b, a) } else { b.ledger_parts.push(LedgerPart{slot: dst, root: root, offset: if op == .Load && a == root { b.f.b[at] } else { -1 }}) }
+        }
+        op == .Move || op == .Copy -> ledger_moved(m, ^b, at, op == .Copy, dst, a)
+        op == .Store -> {
+            value: b.f.c[at]
+            if value >= 0 && has_drop2(m, b, value) && !ledger_noted(b.f.borrow_copies, at) { ledger_taken(^b, value) }
+            // A word written over is the value's no longer: a List that grew
+            // frees its old buffer and lives on.
+            word: b.f.b[at]
+            ^index: b.ledger_parts.len() - 1
+            loop index >= 0 {
+                if b.ledger_parts[index].root == a && b.ledger_parts[index].offset == word { _: b.ledger_parts.remove(index, .Slot) }
+                index -= 1
+            }
+        }
+        op == .CopyBytes -> {
+            if !ledger_noted(b.f.borrow_copies, at) { ledger_taken(^b, b.f.b[at]) }
+        }
+        else -> {}
+    }
+}
+
+ledger_path: fn(b: Builder) -> LedgerPath { LedgerPath{rows: b.ledger.copy(), parts: b.ledger_parts.copy()} }
+
+// The path `path` names becomes the one being read; it is used up.
+ledger_resume: fn(b: ^Builder, path: ^^LedgerPath) {
+    b.ledger = path.rows.move()
+    b.ledger_parts = path.parts.move()
+}
+
+// The path held at `path`, which is left empty.
+priv ledger_take: fn(path: ^LedgerPath) -> LedgerPath {
+    LedgerPath{rows: replace(^path.rows, [LedgerRow]{}), parts: replace(^path.parts, [LedgerPart]{})}
+}
+
+// The path being read leaves to the End of `forks[target]`.
+ledger_leave: fn(b: ^Builder, target: Int, at: Int) {
+    path: ledger_path(b)
+    if b.ledger_forks[target].out == None {
+        b.ledger_forks[target].out = Val(path)
+        return
+    }
+    outer: if target > 0 { b.ledger_forks[target - 1].opener } else { -1 }
+    out: replace(^b.ledger_forks[target].out, None) ?? return
+    b.ledger_forks[target].out = Val(ledger_common(out, path, outer, at))
+}
+
+// What two paths that meet both hold. A value each made for itself is one
+// value from here on, made where they meet; one that either has given up is
+// nobody's to free. A part of either stays a part.
+ledger_common: fn(left: ^^LedgerPath, right: LedgerPath, opener: Int, at: Int) -> LedgerPath {
+    ^rows: [LedgerRow]{}
+    loop row in left.rows {
+        loop other in right.rows {
+            if other.slot != row.slot { skip }
+            unpolled: row.unpolled || other.unpolled
+            rows.push(if other.born == row.born { LedgerRow{slot: row.slot, born: row.born, opener: row.opener, unpolled: unpolled} } else { LedgerRow{slot: row.slot, born: at, opener: opener, unpolled: unpolled} })
+        }
+    }
+    ^parts: left.parts.move()
+    loop part in right.parts {
+        ^known: false
+        loop other in parts {
+            if other.slot == part.slot && other.root == part.root { known = true }
+        }
+        if !known { parts.push(part) }
+    }
+    LedgerPath{rows: rows, parts: parts}
+}
+
+ledger_else: fn(b: ^Builder) {
+    top: b.ledger_forks.len() - 1
+    if top < 0 { return }
+    if !b.ledger_left { ledger_leave(^b, top, b.ledger_at) }
+    b.ledger_forks[top].forked = true
+    // Only an If without Else reads its head again (ir_ledger_join).
+    head: ledger_take(^b.ledger_forks[top].head)
+    ledger_resume(^b, head)
+    b.ledger_left = b.ledger_forks[top].dead
+}
+
+// The End of a construct: the path that reaches it meets those that left to
+// it, and for an If without Else the one that went past. A value made inside
+// that not every path made ends its life in the ledger here.
+ledger_join: fn(b: ^Builder, at: Int) {
+    if b.ledger_forks.len() == 0 { return }
+    top: b.ledger_forks.len() - 1
+    if b.f.op[b.ledger_forks[top].opener] != .Loop {
+        if !b.ledger_left { ledger_leave(^b, top, at) }
+        if b.f.op[b.ledger_forks[top].opener] == .If && !b.ledger_forks[top].forked && !b.ledger_forks[top].dead {
+            // The head is read for the last time: the fork ends here.
+            head: ledger_take(^b.ledger_forks[top].head)
+            ledger_resume(^b, head)
+            ledger_leave(^b, top, at)
+        }
+    }
+    fork: b.ledger_forks.pop() ?? return
+    if b.f.op[fork.opener] != .Loop {
+        b.ledger_left = fork.out == None
+        if !b.ledger_left { ledger_resume(^b, fork.out.move() ?? return) }
+    }
+}
+
+// `dst <- a`. A word that names an owned value, a lent move and a copy of a
+// part all still point into it. A copy of an exact Int is an owner of its
+// own; any other copy hands the value over, as a move does.
+ledger_moved: fn(m: Module, b: ^Builder, at: Int, copies: Bool, dst: Int, a: Int) {
+    root: ledger_root(b, a)
+    if root < 0 || dst < 0 || dst == a { return }
+    lends: !has_drop2(m, b, dst) || (!copies && ledger_noted(b.f.borrow_moves, at))
+    if copies && !lends && kind_of(m, b, a) == .Int {
+        ledger_born(m, ^b, dst, at, false)
+        return
+    }
+    if lends || root != a {
+        b.ledger_parts.push(LedgerPart{slot: dst, root: root})
+        return
+    }
+    ^unpolled: false
+    loop row in b.ledger {
+        if row.slot == a { unpolled = row.unpolled }
+    }
+    ledger_taken(^b, a)
+    ledger_born(m, ^b, dst, at, unpolled)
+}
+
+// A call: what it takes leaves the ledger, what it makes joins it. A callee
+// that does not declare its parameters yet may take any of them.
+ledger_call: fn(m: Module, b: ^Builder, at: Int, declared: Bool) {
+    op: b.f.op[at]
+    first: b.f.b[at]
+    count: b.f.c[at]
+    if b.ledger.len() > 0 && !declared && first >= 0 {
+        ^mask: -1
+        ^known: false
+        loop index in 0..<count {
+            slot: b.f.args[first + index]
+            if ledger_root(b, slot) < 0 { skip }
+            if !known {
+                known = true
+                mask = ledger_call_takes(m, b, at)
+            }
+            if mask < 0 || takes_bit(mask, index) { ledger_taken(^b, slot) }
+        }
+    }
+    dst: b.f.dst[at]
+    can_stop: if op == .CallRuntime { route_can_stop(m, name_at(m, b.f.a[at])) } else { true }
+    // Storage just allocated holds no value to end until it is filled.
+    raw: op == .CallRuntime && name_at(m, b.f.a[at]).starts_with("jet_rt_alloc")
+    if dst >= 0 && has_drop2(m, b, dst) && !raw { ledger_born(m, ^b, dst, at, can_stop) }
+    if op != .CallRuntime || first < 0 || count < 1 { return }
+    // An `_into` route writes its result into the cell it is handed.
+    cell: b.f.args[first]
+    if cell >= 0 && b.fresh[cell] && has_drop2(m, b, cell) && name_at(m, b.f.a[at]).ends_with("_into") {
+        ledger_born(m, ^b, cell, at, can_stop)
+    }
+}
+
+// The declared takes of the call at `at`: -1 when the callee states none.
+ledger_call_takes: fn(m: Module, b: Builder, at: Int) -> Int {
+    op: b.f.op[at]
+    if op == .CallIndirect { return b.ledger_closure_takes }
+    if op == .Call {
+        callee: b.f.a[at]
+        if callee < 0 || callee >= m.functions.len() || m.functions[callee].param_moved.len() != b.f.c[at] { return -1 }
+        ^mask: 0
+        loop (index, moved) in m.functions[callee].param_moved {
+            if moved && index < 60 { mask = mask | (1 << index) }
+        }
+        return mask
+    }
+    ^mask: 0
+    ^index: b.f.call_move_masks.len() - 2
+    loop index >= 0 {
+        if b.f.call_move_masks[index] == at { mask = mask | b.f.call_move_masks[index + 1] }
+        if b.f.call_move_masks[index] < at { break }
+        index -= 2
+    }
+    symbol: name_at(m, b.f.a[at])
+    if runtime_ends(m, b, symbol, b.f.args[b.f.b[at]]) { mask = mask | 1 }
+    mask
+}
+
+// Whether `symbol` ends the value it is first handed: the drop of the
+// value's own type, or a release that takes any owner's storage.
+runtime_ends: fn(m: Module, b: Builder, symbol: String, slot: Int) -> Bool {
+    if slot < 0 { return false }
+    drop: m.types[b.f.slot_type[slot]].drop
+    if drop.id != U32{0} && name_is(m, drop, symbol) { return true }
+    symbol.ends_with("_drop") || symbol.starts_with("jet_rt_handle_drop_") || symbol.starts_with("jet_rt_free") || symbol.ends_with("_release")
+        || symbol == "jet_rt_native_task_join" || symbol.ends_with("_detach") || symbol == "jet_rt_sentry_park"
+        || symbol == "jet_rt_panic_message" || symbol == "jet_rt_unreachable"
+}
+
+// `slot` holds an owned value from instruction `at` on.
+ledger_born: fn(m: Module, b: ^Builder, slot: Int, at: Int, unpolled: Bool) {
+    if b.f.slot_kind[slot] != .Temp || !has_drop2(m, b, slot) { return }
+    ledger_forget(^b, slot)
+    opener: if b.ledger_forks.len() > 0 { b.ledger_forks[b.ledger_forks.len() - 1].opener } else { -1 }
+    b.ledger.push(LedgerRow{slot: slot, born: at, opener: opener, unpolled: unpolled})
+}
+
+// Some holder has, or may have, the ledgered value `slot` is or points into.
+ledger_taken: fn(b: ^Builder, slot: Int) {
+    root: ledger_root(b, slot)
+    if root >= 0 { ledger_forget(^b, root) }
+}
+
+ledger_forget: fn(b: ^Builder, slot: Int) {
+    ^index: b.ledger.len() - 1
+    loop index >= 0 {
+        if b.ledger[index].slot == slot { _: b.ledger.remove(index, .Slot) }
+        index -= 1
+    }
+    if b.ledger.len() == 0 && b.ledger_parts.len() > 0 { b.ledger_parts.clear() }
+}
+
+// The ledgered value `slot` is, or was last read out of; -1 for neither.
+ledger_root: fn(b: Builder, slot: Int) -> Int {
+    if slot < 0 || b.ledger.len() == 0 { return -1 }
+    loop row in b.ledger {
+        if row.slot == slot { return slot }
+    }
+    ^index: b.ledger_parts.len() - 1
+    loop index >= 0 {
+        if b.ledger_parts[index].slot == slot {
+            root: b.ledger_parts[index].root
+            loop row in b.ledger {
+                if row.slot == root { return root }
+            }
+            return -1
+        }
+        index -= 1
+    }
+    -1
+}
+
+// Whether the ascending instruction list `rows` holds `at`.
+ledger_noted: fn(rows: [Int], at: Int) -> Bool {
+    ^index: rows.len() - 1
+    loop index >= 0 && rows[index] >= at {
+        if rows[index] == at { return true }
+        index -= 1
+    }
+    false
+}
+
+// The value of a finished expression: a whole owned value, however it was
+// built, held where the expression ends (not in the arm that made it) and
+// already polled. Its type's Close duty is found here, where the program is
+// at hand.
+ledger_note: fn(m: ^Module, p: Program, b: ^Builder, slot: Int, span: foundation.Span) {
+    if !m.stop_points || b.stopping || slot < 0 || !b.fresh[slot] || !has_drop2(m, b, slot) || failed2(b) { return }
+    ledger_follow(m, ^b)
+    if b.ledger_left { return }
+    ledger_born(m, ^b, slot, b.f.op.len(), false)
+    row: b.f.slot_type[slot]
+    if b.ledger_glue.get(row) == None { b.ledger_glue[row] = close_glue2(^m, p, ^b, row, false, span) }
+}
+
+// A statement keeps no temporary past its end: rows born since instruction
+// `first` leave with it.
+ledger_statement_end: fn(m: Module, b: ^Builder, first: Int) {
+    ledger_follow(m, ^b)
+    ^index: b.ledger.len() - 1
+    loop index >= 0 {
+        if b.ledger[index].born >= first { _: b.ledger.remove(index, .Slot) }
+        index -= 1
+    }
+    if b.ledger.len() == 0 && b.ledger_parts.len() > 0 { b.ledger_parts.clear() }
+}
+
+// The rows a stop edge being built ends, latest first: those on this path
+// that nothing else answers for. `exit` and `restored` as
+// ir_exit_statement_guards takes them. An edge built without
+// ir_stop_point_open has not read the instructions before it, so it ends none.
+ledger_owed: fn(m: Module, b: Builder, exit: Int, restored: [Int]) -> [Int] {
+    ^owed: [Int]{}
+    if !b.ledger_edge { return owed }
+    ^index: b.ledger.len() - 1
+    loop index >= 0 {
+        row: b.ledger[index]
+        index -= 1
+        slot: row.slot
+        if row.unpolled || !b.fresh[slot] || row.opener < exit || restored.contains(slot) { skip }
+        if lent2(b, slot) || b.views.get(slot) != None || b.tuple_loans.get(slot) != None || ledger_answered(m, b, slot) { skip }
+        owed.push(slot)
+    }
+    owed
+}
+
+// Whether a guard, an owning variable, a closing variable or a part read out
+// of it answers for `slot`.
+ledger_answered: fn(m: Module, b: Builder, slot: Int) -> Bool {
+    loop guard in b.statement_guards {
+        if guard.slot == slot { return true }
+    }
+    loop binding in b.bindings {
+        if binding.slot == slot && binding.owned { return true }
+    }
+    loop close in b.closes {
+        if close.slot == slot { return true }
+    }
+    loop part in b.ledger_parts {
+        if part.root == slot && b.fresh[part.slot] && has_drop2(m, b, part.slot) { return true }
+    }
+    false
+}
+
+// The Close glue of type row `row`: -1 for none, less when the program has not
+// said yet. An exact Int and a String never close, and a step of a fixed-width
+// power makes an Int no expression names.
+ledger_close: fn(m: Module, b: Builder, row: Int) -> Int {
+    if m.types[row].kind == .Int || text_row2(m, row) { return -1 }
+    if b.ledger_glue.get(row) == .Val(glue) { return glue }
+    names_mod.name_column_value(m.close_glue_keys, m.close_glue, "#close<{row_key2(m, row)}>") ?? -3
+}
+
+// Ends the rows a stop edge owes: each closes, then drops. The paths that go
+// on keep them.
+ledger_end: fn(m: ^Module, b: ^Builder, exit: Int, restored: [Int]) {
+    loop slot in ledger_owed(m, b, exit, restored) {
+        row: b.f.slot_type[slot]
+        glue: if name2(m, m.types[row].drop) == "jet_rt_native_task_drop" { task_settle_glue(^m, row) } else { ledger_close(m, b, row) }
+        // Dropped as if it had no Close, or left alone, it would leak in silence.
+        if glue < -1 { fail(^b, foundation.Span{start: 0, end: 0}, "a stop ends a {row_key2(m, row)} before the ledger knows whether it closes") }
+        if glue >= 0 { close_call(^b, glue, slot) }
+        emit2(^b.f, Op2.Drop, -1, slot, -1, -1, b.line)
+    }
+}
+
+// Ends the rows an early exit owes: all of them for a return, those made
+// inside the construct `exit` for a jump out of it. `leaving` is the value
+// that goes with the exit. The exit's own path has left after it, so the
+// paths that go on keep their rows.
+ledger_exit: fn(m: ^Module, b: ^Builder, exit: Int, leaving: Int) {
+    if !m.stop_points || b.stopping { return }
+    ledger_follow(m, ^b)
+    if b.ledger_left { return }
+    b.ledger_edge = true
+    ledger_end(^m, ^b, exit, [Int]{leaving, ledger_root(b, leaving)})
+    b.ledger_edge = false
+}
+
+// What the ledger holds before a catch frame's part of a stop edge.
+LedgerHold: struct {
+    path: LedgerPath,
+    forks: Int,
+    left: Bool,
+    edge: Bool,
+}
+
+// Holds the ledger while one catch frame unwinds. The frame's code leaves
+// with the stop it catches, and a `#Defer` body it runs has stop points of
+// its own, which read that code and close their own edge.
+ledger_hold: fn(m: Module, b: ^Builder) -> LedgerHold {
+    ledger_follow(m, ^b)
+    LedgerHold{path: ledger_path(b), forks: b.ledger_forks.len(), left: b.ledger_left, edge: b.ledger_edge}
+}
+
+// The stop the frame did not catch goes on with what the edge held before it.
+ledger_release: fn(b: ^Builder, hold: ^^LedgerHold) {
+    loop b.ledger_forks.len() > hold.forks { _: b.ledger_forks.pop() }
+    b.ledger_left = hold.left
+    b.ledger_edge = hold.edge
+    b.ledger_at = b.f.op.len()
+    ledger_resume(^b, hold.path.move())
+}
+
+// The stop point's instructions are the stop path's alone, and the calls
+// before it are polled now.
+ledger_polled: fn(b: ^Builder) {
+    // A stop point nested in this one has read part of its path.
+    loop b.ledger_forks.len() > 0 && !b.f.open.contains(b.ledger_forks[b.ledger_forks.len() - 1].opener) {
+        fork: b.ledger_forks.pop() ?? break
+        b.ledger_left = fork.dead
+        ledger_resume(^b, fork.head.move())
+    }
+    b.ledger_edge = false
+    b.ledger_at = b.f.op.len()
+    loop index in 0..<b.ledger.len() { b.ledger[index].unpolled = false }
+}
+}

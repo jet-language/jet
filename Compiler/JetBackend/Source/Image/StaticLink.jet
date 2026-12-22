@@ -1576,6 +1576,73 @@ link_in_spans: fn(spans: [Int], offset: Int) -> Bool {
     assert_eq(common.u32(note, 44), 0)
 }
 
+// The name of function `k` of debug_test_object's object.
+priv debug_test_name: fn(library: Bool, k: Int) -> String { if library { "library_{k}" } else { "_start" } }
+
+// An object of two functions `library_0` and `library_1`, or of one,
+// `_start`, that calls symbol `called` ("": nothing). Each function is a
+// section of its own, with a variable `<variable>_<its number>`.
+priv debug_test_object: fn(library: Bool, called: String, variable: String) -> [U8] {
+    ^functions: [emission.X64CompiledFunction]{}
+    ^rows: [emission.X64FunctionDebug]{}
+    ^sources: [emission.X64FunctionSource]{}
+    ^exports: [runtime_object.X64RuntimeExport]{}
+    loop k in 0..<if library { 2 } else { 1 } {
+        calls: called != ""
+        functions.push(emission.X64CompiledFunction{
+            id: emission.X64FunctionID{value: k},
+            name: debug_test_name(library, k),
+            code: if calls { [U8]{0xe8, 0, 0, 0, 0, 0xc3} } else { [U8]{0xc3} },
+            relocs: if calls { [emission.X64Reloc]{emission.x64_reloc_runtime(1, called)} } else { [emission.X64Reloc]{} },
+            align: link_mod.X64_FUNCTION_ALIGN,
+        })
+        rows.push(emission.X64FunctionDebug{lines: [emission.X64LineRow]{emission.X64LineRow{at: 0, line: 10}}, body: 0, cfi: [U8]{}, ranges: [emission.X64VariableRange]{}})
+        sources.push(emission.X64FunctionSource{name: debug_test_name(library, k), file: 0, line: 10, variables: [emission.X64DebugVariable]{emission.X64DebugVariable{name: "{variable}_{k}", ty: 0, line: 10, parameter: false, indirect: false}}})
+        exports.push(runtime_object.X64RuntimeExport{function: emission.X64FunctionID{value: k}, symbol: debug_test_name(library, k), guards: [Int]{}})
+    }
+    types: [emission.X64DebugType]{emission.X64DebugType{name: "Int", size: 8, kind: emission.X64DebugTypeKind.Base}}
+    program: emission.X64ObjectModule{data: [emission.X64Data]{}, debug: emission.X64ModuleDebug{directory: "", files: [String]{"test.jet"}, types: types}, functions: sources.move()}
+    built: common.x64_object_functions_threads(program, functions, rows, exports, [runtime_object.X64DataExport]{}, threads_mod.compiler_threads_single(), true, true)
+    assert_eq(built.errors, [String]{})
+    built.bytes.move()
+}
+
+priv debug_test_link: fn(bufs: ^^[[U8]]) -> [U8] {
+    names: [loop k in 0..<bufs.len() { "{k}.o" }]
+    linked: x64_link_executable(names, bufs, common.LINK_BASE, threads_mod.compiler_threads_single(), true, [String]{})
+    assert_eq(linked.errors, [String]{})
+    linked.bytes.move()
+}
+
+// How often `text` stands in `image`.
+priv debug_test_count: fn(image: [U8], text: String) -> Int {
+    wanted: text.bytes()
+    if wanted.len() == 0 || wanted.len() > image.len() { return 0 }
+    ^count: 0
+    loop at in 0..<image.len() - wanted.len() + 1 {
+        ^same: 0
+        loop same < wanted.len() && image[at + same] == wanted[same] { same += 1 }
+        if same == wanted.len() { count += 1 }
+    }
+    count
+}
+
+#Test("an image holds no debug record of code it leaves out") {
+    // A library the program reaches nothing of adds not one byte.
+    alone: debug_test_link([[U8]]{debug_test_object(false, "", "local")})
+    beside: debug_test_link([[U8]]{debug_test_object(false, "", "local"), debug_test_object(true, "", "library_local")})
+    assert_eq(beside, alone)
+    // Of one it calls, the called function's record alone stays.
+    used: debug_test_link([[U8]]{debug_test_object(false, "library_0", "local"), debug_test_object(true, "", "library_local")})
+    assert_eq(debug_test_count(used, "library_local_0"), 1)
+    assert_eq(debug_test_count(used, "library_local_1"), 0)
+    assert_eq(debug_test_count(used, "library_1"), 0)
+    // A name with a NUL keeps its record readable, so the rest still drop.
+    odd: debug_test_link([[U8]]{debug_test_object(false, "library_0", "local"), debug_test_object(true, "", "\u{0}odd.local")})
+    assert_eq(debug_test_count(odd, "?odd.local_0"), 1)
+    assert_eq(debug_test_count(odd, "library_1"), 0)
+}
+
 #Test("in-memory sections and split buffers match a flat object, including the side debug file") {
     parallel: threads_mod.CompilerThreads{cap: Val(24), cores: 24, memory_available: None}
     ^built_objs: [common.X64ExecutableResult]{}
@@ -5329,14 +5396,19 @@ LinkSectionHeader: struct {
 // `debug_info` (the build's option) no input's debug section gets a row, so
 // the image has no `.debug_*` section whatever the directly linked objects
 // carry: the program object's, the Jet runtime object's and C objects' alike.
+// Nor does an object the image keeps no section of: its debug sections
+// describe only what the link dropped (the Core library's object, under a
+// program that reaches no Core code).
 link_debug_sections: fn(c: ^LinkContext, debug_info: Bool) -> LinkDebug {
     ^debug_value: LinkDebug{names: [String]{}, rows: [[Int]]{}, sizes: [Int]{}}
     if !debug_info { return debug_value }
+    ^kept: [loop _ in 0..<c.obj_name.len() { false }]
+    loop s in c.live_secs { kept[link_obj_of(c, s)] = true }
     // Each section name's group (-1: none yet) by its id in `group_names`.
     ^group_names: names_mod.name_table_sized(64)
     ^group_of: [Int]{-1}
     loop obj in 0..<c.obj_name.len() {
-        if c.obj_base[obj] != 0 { skip }
+        if c.obj_base[obj] != 0 || !kept[obj] { skip }
         b: c.obj_buffer[obj]
         first: c.obj_first_section[obj]
         loop k in 1..<c.obj_count[obj] {

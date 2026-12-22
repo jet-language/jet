@@ -2912,3 +2912,264 @@ priv vo_husk: fn(m: ^shared3.Module, t: VOTypes, tail: Int, heads: [Int], tails:
         }
     }
 }
+
+#Test("verify_own_window_survives_branches_inside_a_stop_arm_only") {
+    // An inner window whose helper may stop. Its stop arm runs a deferred body:
+    // 0 in a Block that a second stop leaves, 1 with a Loop in that Block.
+    // 2 an arm branches past its own return with another box, 3 so does a
+    // conditional branch, 4 the outer cell is rewritten, 5 the lent inner box
+    // is consumed, 6 it is dropped.
+    loop mode in 0..<7 {
+        { m: ^m, t: t }: vo_module()
+        unique: vo_unique(^m, t)
+        ^f: vo_fn(^m, "deferred_stop_window")
+        cell: shared3.slot2(^f, t.word, shared3.SlotKind.Param, -1, 1)
+        cond: shared3.slot2(^f, t.bool, shared3.SlotKind.Param, -1, 1)
+        box: shared3.slot2(^f, t.handle, shared3.SlotKind.Temp, -1, 1)
+        fresh: shared3.slot2(^f, t.handle, shared3.SlotKind.Temp, -1, 1)
+        stopped: shared3.slot2(^f, t.bool, shared3.SlotKind.Temp, -1, 1)
+        again: shared3.slot2(^f, t.bool, shared3.SlotKind.Temp, -1, 1)
+        tag: shared3.slot2(^f, t.word, shared3.SlotKind.Temp, -1, 1)
+        outer: vo_window(^f, t, unique, cell, true, 2)
+        place: vo_place(^f, t, outer, 3)
+        args: shared3.args2(^f, [Int]{box})
+        _: shared3.emit2(^f, shared3.Op2.Load, box, place, 0, -1, 4)
+        _: shared3.emit2(^f, shared3.Op2.Call, fresh, unique, args, 1, 4)
+        _: shared3.emit2(^f, shared3.Op2.Call, stopped, t.stop_poll, 0, 0, 4)
+        _: shared3.open_if(^f, stopped, 5)
+        if mode == 2 {
+            _: shared3.open_if(^f, cond, 5)
+            _: shared3.emit2(^f, shared3.Op2.Call, fresh, t.make_handle, 0, 0, 5)
+            _: shared3.emit2(^f, shared3.Op2.Br, -1, 1, -1, -1, 5)
+            shared3.end2(^f, 5)
+        } else if mode == 3 {
+            _: shared3.emit2(^f, shared3.Op2.Call, fresh, t.make_handle, 0, 0, 5)
+            _: shared3.emit2(^f, shared3.Op2.BrIf, -1, cond, 0, -1, 5)
+            _: shared3.emit2(^f, shared3.Op2.Drop, -1, fresh, -1, -1, 5)
+        } else {
+            _: shared3.open2(^f, shared3.Op2.Block, 5)
+            if mode == 1 {
+                _: shared3.open2(^f, shared3.Op2.Loop, 5)
+                _: shared3.emit2(^f, shared3.Op2.BrIf, -1, cond, 1, -1, 5)
+                _: shared3.emit2(^f, shared3.Op2.Br, -1, 0, -1, -1, 5)
+                shared3.end2(^f, 5)
+            } else {
+                _: shared3.emit2(^f, shared3.Op2.Call, again, t.stop_poll, 0, 0, 5)
+                _: shared3.open_if(^f, again, 5)
+                _: shared3.emit2(^f, shared3.Op2.Br, -1, 1, -1, -1, 5)
+                shared3.end2(^f, 5)
+            }
+            shared3.end2(^f, 5)
+        }
+        _: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 6)
+        shared3.end2(^f, 6)
+        _: shared3.emit2(^f, shared3.Op2.Move, box, fresh, -1, -1, 7)
+        _: shared3.emit2(^f, shared3.Op2.Store, -1, place, 0, box, 7)
+        if mode == 4 { _: shared3.emit2(^f, shared3.Op2.Store, -1, cell, 0, cell, 8) }
+        if mode == 5 { _: shared3.emit2(^f, shared3.Op2.Call, -1, t.consume_handle, args, 1, 8) }
+        if mode == 6 { _: shared3.emit2(^f, shared3.Op2.Drop, -1, box, -1, -1, 8) }
+        _: shared3.emit2(^f, shared3.Op2.Load, tag, box, 0, -1, 9)
+        _: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 10)
+        _: vo_add(^m, f)
+        findings: shared3.module4(^m, "ir.build", threads_mod.compiler_threads_single())
+        if mode < 2 {
+            assert_eq(findings.len(), 0)
+        } else {
+            assert(vo_has_rule(findings, if mode == 6 { verify_own.DOUBLE_DROP } else { verify_own.USE_AFTER_MOVE }))
+        }
+    }
+}
+
+#Test("verify_own keeps live guard when MAYBE joins an absent-branch IMMORTAL and rejects unknown guard") {
+    loop init_else in ([Bool]{true, false}) {
+        { m: ^m, t: t }: vo_module()
+        ^f: vo_fn(^m, "maybe_join_immortal")
+        cond: shared3.slot2(^f, t.bool, shared3.SlotKind.Param, -1, 1)
+        opt: shared3.slot2(^f, t.handle, shared3.SlotKind.Local, -1, 1)
+        none_val: shared3.slot2(^f, t.word, shared3.SlotKind.Temp, -1, 1)
+        present: shared3.slot2(^f, t.bool, shared3.SlotKind.Temp, -1, 1)
+        live: shared3.slot2(^f, t.bool, shared3.SlotKind.Temp, -1, 1)
+        _: shared3.emit2(^f, shared3.Op2.Call, opt, t.make_handle, 0, 0, 2)
+        _: shared3.emit2(^f, shared3.Op2.Const, none_val, shared3.OPTION_INT_NONE, -1, -1, 3)
+        _: shared3.emit2(^f, shared3.Op2.Ne, present, opt, none_val, -1, 3)
+        _: shared3.open_if(^f, present, 4)
+        _: shared3.open_if(^f, cond, 5)
+        _: shared3.emit2(^f, shared3.Op2.Drop, -1, opt, -1, -1, 5)
+        shared3.end2(^f, 5)
+        _: shared3.emit2(^f, shared3.Op2.Not, live, cond, -1, -1, 5)
+        if init_else {
+            shared3.else2(^f, 6)
+            _: shared3.emit2(^f, shared3.Op2.Const, live, 1, -1, -1, 6)
+        }
+        shared3.end2(^f, 6)
+        _: shared3.open_if(^f, live, 7)
+        _: shared3.emit2(^f, shared3.Op2.Drop, -1, opt, -1, -1, 7)
+        shared3.end2(^f, 7)
+        _: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 8)
+        _: vo_add(^m, f)
+        findings: shared3.module4(^m, "ir.build", threads_mod.compiler_threads_single())
+        if init_else {
+            assert_eq(findings.len(), 0)
+        } else {
+            assert(vo_has_rule(findings, shared3.BRANCH_SKEW))
+        }
+    }
+}
+
+#Test("verify_own preserves bool_alias across 3-way loop break join and rejects mismatched polarity") {
+    loop match_third in ([Bool]{true, false}) {
+        { m: ^m, t: t }: vo_module()
+        ^f: vo_fn(^m, "three_way_bool_alias")
+        c1: shared3.slot2(^f, t.bool, shared3.SlotKind.Param, -1, 1)
+        c2: shared3.slot2(^f, t.bool, shared3.SlotKind.Param, -1, 1)
+        c3: shared3.slot2(^f, t.bool, shared3.SlotKind.Param, -1, 1)
+        anc: shared3.slot2(^f, t.handle, shared3.SlotKind.Local, -1, 1)
+        pkg: shared3.slot2(^f, t.bool, shared3.SlotKind.Local, -1, 1)
+        live: shared3.slot2(^f, t.bool, shared3.SlotKind.Temp, -1, 1)
+        _: shared3.emit2(^f, shared3.Op2.Call, anc, t.make_handle, 0, 0, 2)
+        _: shared3.emit2(^f, shared3.Op2.Const, pkg, 0, -1, -1, 2)
+        _: shared3.emit2(^f, shared3.Op2.Const, live, 1, -1, -1, 2)
+        _: shared3.open2(^f, shared3.Op2.Block, 3)
+        _: shared3.open2(^f, shared3.Op2.Loop, 3)
+        _: shared3.open_if(^f, c1, 4)
+        _: shared3.emit2(^f, shared3.Op2.Drop, -1, anc, -1, -1, 4)
+        _: shared3.emit2(^f, shared3.Op2.Const, pkg, 1, -1, -1, 4)
+        _: shared3.emit2(^f, shared3.Op2.Const, live, 0, -1, -1, 4)
+        _: shared3.emit2(^f, shared3.Op2.Br, -1, 2, -1, -1, 4)
+        shared3.end2(^f, 4)
+        _: shared3.open_if(^f, c2, 5)
+        _: shared3.emit2(^f, shared3.Op2.Const, live, 1, -1, -1, 5)
+        _: shared3.emit2(^f, shared3.Op2.Br, -1, 2, -1, -1, 5)
+        shared3.end2(^f, 5)
+        _: shared3.open_if(^f, c3, 6)
+        _: shared3.emit2(^f, shared3.Op2.Const, live, 1, -1, -1, 6)
+        if !match_third {
+            _: shared3.emit2(^f, shared3.Op2.Drop, -1, anc, -1, -1, 6)
+            _: shared3.emit2(^f, shared3.Op2.Const, pkg, 1, -1, -1, 6)
+        }
+        _: shared3.emit2(^f, shared3.Op2.Br, -1, 2, -1, -1, 6)
+        shared3.end2(^f, 6)
+        _: shared3.emit2(^f, shared3.Op2.Br, -1, 0, -1, -1, 7)
+        shared3.end2(^f, 7)
+        shared3.end2(^f, 7)
+        _: shared3.open_if(^f, pkg, 8)
+        _: shared3.open_if(^f, live, 9)
+        _: shared3.emit2(^f, shared3.Op2.Drop, -1, anc, -1, -1, 9)
+        shared3.end2(^f, 9)
+        _: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 10)
+        shared3.end2(^f, 10)
+        _: shared3.open_if(^f, live, 11)
+        _: shared3.emit2(^f, shared3.Op2.Drop, -1, anc, -1, -1, 11)
+        shared3.end2(^f, 11)
+        _: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 12)
+        _: vo_add(^m, f)
+        findings: shared3.module4(^m, "ir.build", threads_mod.compiler_threads_single())
+        if match_third {
+            assert_eq(findings.len(), 0)
+        } else {
+            assert(vo_has_rule(findings, verify_own.DOUBLE_DROP))
+        }
+    }
+}
+
+#Test("verify_own keeps immortal guard on LIVE+IMMORTAL and LIVE+LIVE joins and still catches double drop") {
+    loop mode in 0..<3 {
+        // 0: LIVE+IMMORTAL -> LIVE+LIVE -> conditional drop on live3 (clean)
+        // 1: LIVE+IMMORTAL -> skip drop on !live3 -> second drop inside !live3 (DOUBLE_DROP)
+        // 2: LIVE+IMMORTAL -> no drop at all (LEAK)
+        { m: ^m, t: t }: vo_module()
+        ^f: vo_fn(^m, "live_immortal_guard")
+        c_outer: shared3.slot2(^f, t.bool, shared3.SlotKind.Param, -1, 1)
+        c_mid: shared3.slot2(^f, t.bool, shared3.SlotKind.Param, -1, 1)
+        opt: shared3.slot2(^f, t.handle, shared3.SlotKind.Local, -1, 1)
+        none_val: shared3.slot2(^f, t.word, shared3.SlotKind.Temp, -1, 1)
+        present: shared3.slot2(^f, t.bool, shared3.SlotKind.Temp, -1, 1)
+        live1: shared3.slot2(^f, t.bool, shared3.SlotKind.Temp, -1, 1)
+        live2: shared3.slot2(^f, t.bool, shared3.SlotKind.Temp, -1, 1)
+        live3: shared3.slot2(^f, t.bool, shared3.SlotKind.Temp, -1, 1)
+        _: shared3.emit2(^f, shared3.Op2.Call, opt, t.make_handle, 0, 0, 2)
+        _: shared3.open_if(^f, c_outer, 3)
+        _: shared3.emit2(^f, shared3.Op2.Const, live3, 1, -1, -1, 3)
+        shared3.else2(^f, 4)
+        _: shared3.open_if(^f, c_mid, 4)
+        _: shared3.emit2(^f, shared3.Op2.Const, live2, 1, -1, -1, 4)
+        shared3.else2(^f, 5)
+        _: shared3.emit2(^f, shared3.Op2.Const, none_val, shared3.OPTION_INT_NONE, -1, -1, 5)
+        _: shared3.emit2(^f, shared3.Op2.Ne, present, opt, none_val, -1, 5)
+        _: shared3.open_if(^f, present, 6)
+        _: shared3.emit2(^f, shared3.Op2.Drop, -1, opt, -1, -1, 6)
+        _: shared3.emit2(^f, shared3.Op2.Const, live1, 0, -1, -1, 6)
+        shared3.else2(^f, 7)
+        _: shared3.emit2(^f, shared3.Op2.Const, live1, 1, -1, -1, 7)
+        shared3.end2(^f, 7)
+        _: shared3.emit2(^f, shared3.Op2.Copy, live2, live1, -1, -1, 8)
+        shared3.end2(^f, 8)
+        _: shared3.emit2(^f, shared3.Op2.Copy, live3, live2, -1, -1, 9)
+        shared3.end2(^f, 9)
+        if mode == 0 {
+            _: shared3.open_if(^f, live3, 10)
+            _: shared3.emit2(^f, shared3.Op2.Drop, -1, opt, -1, -1, 10)
+            shared3.end2(^f, 10)
+        } else if mode == 1 {
+            _: shared3.open_if(^f, live3, 10)
+            _: shared3.emit2(^f, shared3.Op2.Drop, -1, opt, -1, -1, 10)
+            shared3.else2(^f, 11)
+            _: shared3.emit2(^f, shared3.Op2.Drop, -1, opt, -1, -1, 11)
+            _: shared3.emit2(^f, shared3.Op2.Drop, -1, opt, -1, -1, 11)
+            shared3.end2(^f, 11)
+        }
+        _: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 12)
+        _: vo_add(^m, f)
+        findings: shared3.module4(^m, "ir.build", threads_mod.compiler_threads_single())
+        if mode == 0 {
+            assert_eq(findings.len(), 0)
+        } else if mode == 1 {
+            assert(vo_has_rule(findings, verify_own.DOUBLE_DROP))
+        } else {
+            assert(vo_has_rule(findings, shared3.LEAK))
+        }
+    }
+}
+
+#Test("verify_own preserves sibling immortal guards across an earlier guard branch") {
+    loop do_drop in ([Bool]{true, false}) {
+        { m: ^m, t: t }: vo_module()
+        ^f: vo_fn(^m, "sibling_immortal_guards")
+        c_outer: shared3.slot2(^f, t.bool, shared3.SlotKind.Param, -1, 1)
+        u_else: shared3.slot2(^f, t.bool, shared3.SlotKind.Param, -1, 1)
+        opt: shared3.slot2(^f, t.handle, shared3.SlotKind.Local, -1, 1)
+        none_val: shared3.slot2(^f, t.word, shared3.SlotKind.Temp, -1, 1)
+        present: shared3.slot2(^f, t.bool, shared3.SlotKind.Temp, -1, 1)
+        g1: shared3.slot2(^f, t.bool, shared3.SlotKind.Temp, -1, 1)
+        g2: shared3.slot2(^f, t.bool, shared3.SlotKind.Temp, -1, 1)
+        _: shared3.emit2(^f, shared3.Op2.Call, opt, t.make_handle, 0, 0, 2)
+        _: shared3.open_if(^f, c_outer, 3)
+        _: shared3.emit2(^f, shared3.Op2.Const, g1, 1, -1, -1, 3)
+        _: shared3.emit2(^f, shared3.Op2.Const, g2, 1, -1, -1, 3)
+        shared3.else2(^f, 4)
+        _: shared3.emit2(^f, shared3.Op2.Const, none_val, shared3.OPTION_INT_NONE, -1, -1, 4)
+        _: shared3.emit2(^f, shared3.Op2.Ne, present, opt, none_val, -1, 4)
+        _: shared3.open_if(^f, present, 5)
+        _: shared3.emit2(^f, shared3.Op2.Drop, -1, opt, -1, -1, 5)
+        shared3.end2(^f, 5)
+        _: shared3.emit2(^f, shared3.Op2.Copy, g1, u_else, -1, -1, 6)
+        _: shared3.emit2(^f, shared3.Op2.Copy, g2, u_else, -1, -1, 6)
+        shared3.end2(^f, 6)
+        // Branching on sibling immortal guard g1 must preserve g2 on opt.
+        _: shared3.open_if(^f, g1, 7)
+        shared3.end2(^f, 7)
+        if do_drop {
+            _: shared3.open_if(^f, g2, 8)
+            _: shared3.emit2(^f, shared3.Op2.Drop, -1, opt, -1, -1, 8)
+            shared3.end2(^f, 8)
+        }
+        _: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 9)
+        _: vo_add(^m, f)
+        findings: shared3.module4(^m, "ir.build", threads_mod.compiler_threads_single())
+        if do_drop {
+            assert_eq(findings.len(), 0)
+        } else {
+            assert(vo_has_rule(findings, shared3.LEAK))
+        }
+    }
+}

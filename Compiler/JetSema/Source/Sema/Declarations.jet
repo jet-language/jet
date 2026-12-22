@@ -205,8 +205,29 @@ function_symbol_type: fn(type_table: foundation.Interner, type_delta: ^[foundati
     param_types: function_param_types(type_table, ^type_delta, func)
     ret_raw_id: if func.return_type == .Val(each_type) { foundation.types_intern_syntax(type_table, ^type_delta, each_type) } else { foundation.type_none() }
     ret_checked_id: checked_return_type(type_table, ^type_delta, ret_raw_id, raw_protocol_return || func.inline_foreign != None)
-    ret_prov: signature_view_provenance(type_table, type_delta, func.return_view_provenance, func.declared_return_view_provenance, ret_raw_id)
+    ret_prov: signature_view_provenance(type_table, type_delta, func.return_view_provenance, func.declared_return_view_provenance, ret_raw_id, function_lends_write_holder(type_table, type_delta, func, param_types, ret_raw_id))
     foundation.types_make(type_table, ^type_delta, foundation.TypeView.Fn{params: param_types, ret: ret_checked_id, effect_bound: effect_bound, param_contract: function_param_contract(ast_names, func), call_metadata: Val(function_call_metadata(ast_names, tables, own, func, owner_key, fallback_source_file, fallback_source_origin, source_segments)), return_view_provenance: ret_prov})
+}
+
+// Whether `func` is lent a parameter for writing and returns a value that keeps
+// it, other than a read view: `iter_mut` returns a cursor holding the write
+// window, so the parameter stays lent for writing while the cursor lives.
+function_lends_write_holder: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], func: foundation.Func, params: [foundation.TypeID], return_type: foundation.TypeID) -> Bool {
+    if foundation.type_is_none(return_type) { return false }
+    kind: foundation.types_kind(type_table, type_delta, return_type)
+    if kind != foundation.TypeKind.Named && kind != foundation.TypeKind.Apply { return false }
+    if kind == foundation.TypeKind.Apply && expr_view_application(type_table, type_delta, return_type) { return false }
+    if func.declared_return_view_provenance == .Val(map) {
+        loop entry in map.entries {
+            if entry.slot.len() > 0 { skip }
+            loop path in entry.value.sources {
+                if path.source == .Parameter(index) && (func.params[index].convention == foundation.AccessConvention.Write || ownership_is_window_type(type_table, type_delta, params[index])) {
+                    return true
+                }
+            }
+        }
+    }
+    false
 }
 
 // A function's return-view contract is published on its signature; with a
@@ -216,12 +237,14 @@ function_symbol_type: fn(type_table: foundation.Interner, type_delta: ^[foundati
 // any body check runs. A trait method publishes its declared contract the same
 // way, so a call through the trait (a trait object's dynamic dispatch or a
 // bounded type parameter) keeps the receiver lent as a direct method call does.
-signature_view_provenance: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], inferred: foundation.ViewProvenanceMap?, declared_map: foundation.ViewProvenanceMap?, return_type: foundation.TypeID) -> foundation.ViewProvenanceMap? {
+// `write_holder` marks a result that keeps a write window in a field, which the
+// return type's own head doesn't show.
+signature_view_provenance: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], inferred: foundation.ViewProvenanceMap?, declared_map: foundation.ViewProvenanceMap?, return_type: foundation.TypeID, write_holder: Bool) -> foundation.ViewProvenanceMap? {
     // copy: the signature publishes its own provenance map, while the inferred map stays on
     // the registered declaration (a read parameter).
     if inferred != None { return inferred.copy() }
     declared: declared_map.copy() ?? return None
-    mutable: if !foundation.type_is_none(return_type) { ownership_is_window_type(type_table, type_delta, return_type) } else { false }
+    mutable: write_holder || (!foundation.type_is_none(return_type) && ownership_is_window_type(type_table, type_delta, return_type))
     // copy: `published` gets its mutable flags rewritten, while the declared map stays on
     // the caller's registered declaration.
     ^published: declared.copy()

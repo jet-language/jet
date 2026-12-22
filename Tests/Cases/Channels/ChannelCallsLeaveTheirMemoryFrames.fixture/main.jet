@@ -1,0 +1,72 @@
+use core.tasks
+use time: core.time
+
+// Each channel call opens a memory checker frame for the value it hands over
+// and must leave it on every way out. Each line below prints how many frames
+// the calls left open: none.
+#Import(c) priv live_frames: fn() -> Int = "live_frames"
+
+// A send that stops in a callee: the deadline unwinds this function, whose
+// cleanup counts after the send's own cleanup ran.
+stopped_send: fn(full: Sender<Int>) -> Int {
+    before: live_frames()
+    #Defer { print("stopped send: {live_frames() - before}") }
+    full.send(3) !! return 0
+    1
+}
+
+// The same for a task canceled while its send waits.
+canceled_send: fn(full: Sender<Int>, waiting: Sender<Int>) {
+    before: live_frames()
+    #Defer { print("canceled send: {live_frames() - before}") }
+    waiting.send(1) !! return
+    full.send(4) !! return
+}
+
+run: fn() {
+    { sender: tx, receiver: rx }: channel<Int>(capacity: 1)
+    ^before: live_frames()
+    ^sum: 0
+    loop i in 0..<50 {
+        tx.send(i) !! panic("closed")
+        sum += rx.receive() !! panic("closed")
+    }
+    print("send and receive: {live_frames() - before} ({sum})")
+
+    before = live_frames()
+    loop i in 0..<50 {
+        tx.try_send(i) !! panic("refused")
+        assert(tx.try_send(i) == .Err(.Full(_)))
+        assert_eq(rx.try_receive() ?? -1, i)
+        assert(rx.try_receive() == None)
+    }
+    print("try_send and try_receive: {live_frames() - before}")
+
+    before = live_frames()
+    timer: tasks.after(1ms, 7)
+    assert_eq(timer.receive() !! -1, 7)
+    print("after: {live_frames() - before}")
+
+    tx.send(1) !! panic("closed")
+    before = live_frames()
+    late: (#Deadline(5ms) {
+        tx.send(2) !! panic("closed")
+        1
+    }) !! 0
+    print("timed out send: {live_frames() - before} ({late})")
+    before = live_frames()
+    stopped: (#Deadline(5ms) { stopped_send(tx) }) !! 0
+    print("after the stop: {live_frames() - before} ({stopped})")
+
+    { sender: waiting, receiver: started }: channel<Int>(capacity: 1)
+    worker: #Task canceled_send(tx, waiting)
+    assert_eq(started.receive() !! -1, 1)
+    time.sleep(5ms)
+    worker.cancel()
+    worker.join() !! ()
+
+    rx.close()
+    before = live_frames()
+    loop i in 0..<50 { assert(tx.send(i) == .Err(_)) }
+    print("refused send: {live_frames() - before}")
+}

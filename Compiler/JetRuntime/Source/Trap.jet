@@ -640,6 +640,16 @@ trap_located_stop: fn(code: I64, message: I64) {
     trap_coded_report(code, data_value, length, true)
 }
 
+// Whether coded stop `word` (little-endian ASCII) is a process-fatal
+// runtime/environment stop (R0808-R0814: checked-alloc shadow fd/mapping
+// ledger misuse in LeafLedger.jet and missing Linux 5.14 kernel floor
+// syscall in LeafCheck.jet). Like alloc_check_fail and
+// jet_rt_stack_overflow_stop, these end the process rather than publishing a
+// task stop (JetIR BuildLibrary.jet STOP_FATAL).
+priv trap_coded_is_fatal: fn(word: I64) -> Bool {
+    word == I64{241327157330} || word == I64{245622124626} || word == I64{206984196178} || word == I64{211279163474} || word == I64{215574130770} || word == I64{219869098066} || word == I64{224164065362}
+}
+
 // A stop of the registered row `code` past the stop door, with the
 // message's `length` bytes at `data`. The first line of the message is the
 // row's `what`; when `located`, the stopping task's innermost frame outside
@@ -654,11 +664,16 @@ trap_coded_report: fn(code: I64, data_value: I64, length: I64, located: Bool) {
         word |= host_u8_get(code_data, at) << (at * I64{8})
         at += I64{1}
     }
+    fatal: code_length == I64{5} && trap_coded_is_fatal(word)
     test_scope_record_raw_stop(word, word_length, data_value, length)
-    if rt_task_panic_publish_recorded(data_value, length) {
+    if !fatal && rt_task_panic_publish_recorded(data_value, length) {
         return
     }
-    trap_root_prepare()
+    if fatal {
+        trap_defect_prepare()
+    } else {
+        trap_root_prepare()
+    }
     host_stdout_drain()
     if (code_length != I64{5} || !trap_coded_registered(word)) {
         trap_msg_inactive_row_head()
@@ -682,7 +697,11 @@ trap_coded_report: fn(code: I64, data_value: I64, length: I64, located: Bool) {
         trap_msg_newline()
     }
     trap_coded_footer(word)
-    trap_exit(trap_coded_exit(word))
+    if fatal {
+        trap_defect_exit(trap_coded_exit(word))
+    } else {
+        trap_exit(trap_coded_exit(word))
+    }
 }
 
 // A stack overflow a host caught where the runtime can't (a web page's

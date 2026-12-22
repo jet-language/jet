@@ -4699,17 +4699,74 @@ priv table_record: fn(id: Type) -> Bool { id.kind == .Struct }
 // the first row written to it, as it was created; one created before it kept
 // field columns has none, and a condition over a column it lacks reads the
 // whole table (`table_rows`).
+//
+// The table may have been created by another version of the row type, whose
+// required field these fields leave out or leave empty. The row is right and
+// the old mark is not, so such a column stops being required
+// (`table_lift_required`); every other one still refuses a raw SQL NULL.
 priv table_columns: fn(driver: ^DBDriver, name: String, fields: [{column: String, value: DBValue}]) -> [{column: String, value: DBValue}] DBError! {
     known: __driver_query(^driver, "PRAGMA table_info(\"{name}\")", [DBValue]{}) !! return Err(err)
     ^names: [String]{}
-    loop column in known { names.push(row_text(column, "name") !! return Err(err)) }
+    ^required: [String]{}
+    loop column in known {
+        column_name: row_text(column, "name") !! return Err(err)
+        marked: row_int(column, "notnull") !! return Err(err)
+        if marked != 0 && column_name.starts_with("{TABLE_ROW_COLUMN}.") { required.push(column_name.copy()) }
+        names.push(column_name)
+    }
     ^kept: [{column: String, value: DBValue}]{}
+    ^filled: [String]{}
     loop field in fields {
         if names.contains(field.column) {
             kept.push({column: field.column.copy(), value: field.value.copy()})
+            if !(field.value == .Null) { filled.push(field.column.copy()) }
         }
     }
+    lifted: [loop column in required if !filled.contains(column) { column.copy() }]
+    if lifted.len() > 0 { table_lift_required(^driver, name, lifted) !! return Err(err) }
     Ok(kept)
+}
+
+// Takes the `NOT NULL` mark `table_write` created off the field columns
+// `columns` of table `name`. Only the schema's text changes (SQLite's own way
+// to remove a constraint, lang_altertable.html section 7): no stored row is
+// rewritten and the table's indexes stay. The new schema version makes every
+// other connection read the schema again. This engine has no SAVEPOINT, so
+// inside the caller's transaction the lift is part of it, and its rollback
+// undoes the lift with the write; outside one, the lift is its own immediate
+// transaction, committed whole or rolled back whole.
+priv table_lift_required: fn(driver: ^DBDriver, name: String, columns: [String]) DBError! {
+    alone: prep.get_autocommit(driver.database)
+    if alone && !__driver_begin_immediate(^driver) {
+        return Err(control_error(driver, "could not begin the transaction that lifts the required columns of table `{name}`"))
+    }
+    // A failure or a stop closes the schema to writes again and reloads it, and
+    // leaves no transaction of its own open. The failure's cause is read before.
+    #Defer(.Err, scope: .Fn) {
+        __driver_execute(^driver, "PRAGMA writable_schema=RESET", [DBValue]{}).drop("the lift failed already, and its cause is what the caller needs")
+        if alone { _: __driver_rollback(^driver) }
+    }
+    table_lift_marks(^driver, name, columns) !! return Err(err)
+    _: __driver_execute(^driver, "PRAGMA writable_schema=RESET", [DBValue]{}) !! return Err(err)
+    if alone && !__driver_commit(^driver) {
+        return Err(control_error(driver, "could not commit the lift of the required columns of table `{name}`, so it was rolled back"))
+    }
+    Ok()
+}
+
+priv table_lift_marks: fn(driver: ^DBDriver, name: String, columns: [String]) DBError! {
+    _: __driver_execute(^driver, "PRAGMA writable_schema=ON", [DBValue]{}) !! return Err(err)
+    loop column in columns {
+        quoted: ", \"{column}\""
+        _: __driver_execute(^driver, "UPDATE sqlite_master SET sql = replace(sql, ?, ?) WHERE type = 'table' AND name = ? COLLATE NOCASE", [DBValue]{.Text("{quoted} NOT NULL"), .Text(quoted.copy()), .Text(name.copy())}) !! return Err(err)
+    }
+    // Read only under the write lock the update took: a connection that reads
+    // first and then writes is refused as busy where it could have waited.
+    found: __driver_query(^driver, "PRAGMA schema_version", [DBValue]{}) !! return Err(err)
+    if found.len() == 0 { return Err(db_error("could not read the schema version of the database that holds table `{name}`")) }
+    version: row_int(found[0], "schema_version") !! return Err(err)
+    _: __driver_execute(^driver, "PRAGMA schema_version={version + 1}", [DBValue]{}) !! return Err(err)
+    Ok()
 }
 
 // The key columns and values of an encoded key: one per field of a record

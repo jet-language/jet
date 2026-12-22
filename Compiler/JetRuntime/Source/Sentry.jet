@@ -37,7 +37,8 @@ SENTRY_RUNTIME_EXIT_CODE: EXIT_RUNTIME_PANIC
 // indexedLen248 prng256 liveCount264. SentryTests resets 40..168 directly;
 // sentry_index_sync detects that reset from heapList len/data and clears
 // the index while bumping revokeEpoch.
-SENTRY_ROOT_BYTES: I64{272}
+// 272..296: the live-frame row index: stackRoot272 stackLost280 stackVisited288.
+SENTRY_ROOT_BYTES: I64{296}
 
 SENTRY_REVOKE_EPOCH: I64{208}
 
@@ -55,9 +56,23 @@ SENTRY_PRNG_STATE: I64{256}
 
 SENTRY_LIVE_COUNT: I64{264}
 
-// Live Treap node (48 bytes, fits in 64-byte slab class):
-// [begin 0][limit 8][heap_row_at 16][left 24][right 32][prio 40].
-SENTRY_NODE_BYTES: I64{48}
+// The Treap of the live frames' rows: one node per distinct start, whose
+// row word counts the rows that start there. Rows of one start may differ
+// in length: at least `witness` (word 48) of them end at the node's limit,
+// so the limit is proof while that is above 0, and is the start itself
+// (covering nothing: only the walk answers) once it is 0. sentry_stack_add
+// and sentry_stack_drop keep it with every row a frame gains or loses.
+SENTRY_STACK_ROOT: I64{272}
+
+// 1 once a node could not be allocated: from then on every check walks.
+SENTRY_STACK_LOST: I64{280}
+
+// The live-frame rows the walks have visited; SentryTests bounds it.
+SENTRY_STACK_VISITED: I64{288}
+
+// Live Treap node (56 bytes, fits in 64-byte slab class):
+// [begin 0][limit 8][heap_row_at 16][left 24][right 32][prio 40][witness 48].
+SENTRY_NODE_BYTES: I64{56}
 
 // Per-thread/fiber 4-slot lock-free MRU live-range cache in unused TCB slots
 // @864..@967 (before STACK_TCB_LIMIT @1024): 4 rows of [epoch 0][begin 8]
@@ -147,6 +162,7 @@ priv sentry_node_alloc: fn(begin: I64, limit: I64, row_at: I64) -> I64 {
     sync_store(wrapping(node + I64{24}), I64{0})
     sync_store(wrapping(node + I64{32}), I64{0})
     sync_store(wrapping(node + I64{40}), sentry_next_prio())
+    sync_store(wrapping(node + I64{48}), I64{1})
     node
 }
 
@@ -289,9 +305,11 @@ priv sentry_live_insert: fn(begin: I64, limit: I64, row_at: I64) {
 }
 
 // Iterative O(log N) lookup: returns the live Treap node covering [start, end)
-// (when !overflow and SENTRY_LIVE_OVERLAP == 0), or 0. Runs under mutex.
-priv sentry_live_covers: fn(start: I64, end: I64) -> I64 {
-    ^node: sync_load(wrapping(sentry_root + SENTRY_LIVE_ROOT))
+// (when !overflow and SENTRY_LIVE_OVERLAP == 0), or 0. `tree` is the root
+// word's offset. In the stack index, whose ranges may nest, a node is still
+// proof, but 0 is not: the walk decides. Runs under mutex.
+priv sentry_live_covers: fn(tree: I64, start: I64, end: I64) -> I64 {
+    ^node: sync_load(wrapping(sentry_root + tree))
     ^best: I64{0}
     loop node != I64{0} {
         if !world_unsigned_before(start, sync_load(node)) {
@@ -307,26 +325,26 @@ priv sentry_live_covers: fn(start: I64, end: I64) -> I64 {
     I64{0}
 }
 
-// O(log N) removal of exact `start` from the live Treap; returns its
-// heap_row_at word offset, or -1 if not present. Runs under mutex.
-priv sentry_live_remove: fn(start: I64) -> I64 {
+// O(log N) removal of exact `start` from the Treap whose root word is at
+// offset `tree`; returns its row word, or -1 if not present. Runs under mutex.
+priv sentry_live_remove: fn(tree: I64, start: I64) -> I64 {
     ^parent: I64{0}
     ^is_right: false
-    ^cur: sync_load(wrapping(sentry_root + SENTRY_LIVE_ROOT))
+    ^cur: sync_load(wrapping(sentry_root + tree))
     loop cur != I64{0} {
         cb: sync_load(cur)
         if (cb == start) {
             row_at: sync_load(wrapping(cur + I64{16}))
             merged: sentry_treap_merge(sync_load(wrapping(cur + I64{24})), sync_load(wrapping(cur + I64{32})))
             if (parent == I64{0}) {
-                sync_store(wrapping(sentry_root + SENTRY_LIVE_ROOT), merged)
+                sync_store(wrapping(sentry_root + tree), merged)
             } else if is_right {
                 sync_store(wrapping(parent + I64{32}), merged)
             } else {
                 sync_store(wrapping(parent + I64{24}), merged)
             }
             sentry_node_recycle(cur)
-            sync_store(wrapping(sentry_root + SENTRY_LIVE_COUNT), wrapping(sync_load(wrapping(sentry_root + SENTRY_LIVE_COUNT)) - I64{1}))
+            if (tree == SENTRY_LIVE_ROOT) { sync_store(wrapping(sentry_root + SENTRY_LIVE_COUNT), wrapping(sync_load(wrapping(sentry_root + SENTRY_LIVE_COUNT)) - I64{1})) }
             return row_at
         }
         parent = cur
@@ -339,6 +357,73 @@ priv sentry_live_remove: fn(start: I64) -> I64 {
         }
     }
     I64{-1}
+}
+
+// The stack index's node for exactly `start`, or 0. Runs under mutex.
+priv sentry_stack_node: fn(start: I64) -> I64 {
+    ^cur: sync_load(wrapping(sentry_root + SENTRY_STACK_ROOT))
+    loop cur != I64{0} {
+        begin: sync_load(cur)
+        if (begin == start) { return cur }
+        cur = sync_load(wrapping(cur + (if world_unsigned_before(start, begin) { I64{24} } else { I64{32} })))
+    }
+    I64{0}
+}
+
+// How many live-frame rows start at `start`; every row there may be, when
+// the index is lost. Runs under mutex.
+priv sentry_stack_rows: fn(start: I64) -> I64 {
+    if (sync_load(wrapping(sentry_root + SENTRY_STACK_LOST)) != I64{0}) { return I64{9223372036854775807} }
+    node: sentry_stack_node(start)
+    if (node == I64{0}) { I64{0} } else { sync_load(wrapping(node + I64{16})) }
+}
+
+// A frame gained the row `start ..< limit`. Runs under mutex.
+priv sentry_stack_add: fn(start: I64, limit: I64) {
+    if (sync_load(wrapping(sentry_root + SENTRY_STACK_LOST)) != I64{0}) { return }
+    node: sentry_stack_node(start)
+    if (node != I64{0}) {
+        sync_store(wrapping(node + I64{16}), wrapping(sync_load(wrapping(node + I64{16})) + I64{1}))
+        // The longest row seen is the witness; a shorter one changes nothing.
+        held: sync_load(wrapping(node + I64{8}))
+        if (held == limit) {
+            sync_store(wrapping(node + I64{48}), wrapping(sync_load(wrapping(node + I64{48})) + I64{1}))
+        } else if world_unsigned_before(held, limit) {
+            sync_store(wrapping(node + I64{8}), limit)
+            sync_store(wrapping(node + I64{48}), I64{1})
+        }
+        return
+    }
+    made: sentry_node_alloc(start, limit, I64{1})
+    if (made == I64{0}) {
+        sync_store(wrapping(sentry_root + SENTRY_STACK_LOST), I64{1})
+        return
+    }
+    tree: wrapping(sentry_root + SENTRY_STACK_ROOT)
+    sync_store(tree, sentry_treap_insert(sync_load(tree), made))
+}
+
+// A frame lost the row `start ..< limit`. Runs under mutex.
+priv sentry_stack_drop: fn(start: I64, limit: I64) {
+    if (sync_load(wrapping(sentry_root + SENTRY_STACK_LOST)) != I64{0}) { return }
+    node: sentry_stack_node(start)
+    if (node == I64{0}) { return }
+    rows: wrapping(sync_load(wrapping(node + I64{16})) - I64{1})
+    if (rows > I64{0}) {
+        sync_store(wrapping(node + I64{16}), rows)
+        if (sync_load(wrapping(node + I64{8})) == limit) {
+            witness: wrapping(sync_load(wrapping(node + I64{48})) - I64{1})
+            sync_store(wrapping(node + I64{48}), witness)
+            if (witness <= I64{0}) { sync_store(wrapping(node + I64{8}), start) }
+        }
+    } else {
+        ^_: sentry_live_remove(SENTRY_STACK_ROOT, start)
+    }
+}
+
+priv sentry_stack_visit: fn() {
+    cell: wrapping(sentry_root + SENTRY_STACK_VISITED)
+    sync_store(cell, wrapping(sync_load(cell) + I64{1}))
 }
 
 // Rebuilds the live Treap from heapList after bulk mutations (unmap /
@@ -617,9 +702,10 @@ sentry_expire: fn(start: I64, length: I64, sequence: I64) {
     stack: sync_load(wrapping(thread_base() + I64{184}))
     count: sync_load(stack)
     data_value: sync_load(wrapping(stack + I64{16}))
-    ^at: I64{0}
+    // Newest first: a frame almost always leaves from the top.
+    ^at: count - I64{1}
     // Stable removal also supports an explicit out-of-order guard drop.
-    loop at < count {
+    loop at >= I64{0} {
         if (sync_load(wrapping(data_value + at * I64{8})) == frame) {
             ^index: at
             loop index + (I64{1}) < count {
@@ -629,7 +715,7 @@ sentry_expire: fn(start: I64, length: I64, sequence: I64) {
             sync_store(stack, count - I64{1})
             break
         }
-        at += I64{1}
+        at -= I64{1}
     }
     sync_mutex_lock(sentry_root)
     header: wrapping(frame + I64{8})
@@ -638,17 +724,18 @@ sentry_expire: fn(start: I64, length: I64, sequence: I64) {
     loop at < sync_load(header) {
         row: wrapping(rows + at * I64{8})
         sentry_expire(sync_load(row), sync_load(wrapping(row + I64{8})), sync_load(wrapping(row + I64{16})))
+        sentry_stack_drop(sync_load(row), sentry_range_end(sync_load(row), sync_load(wrapping(row + I64{8}))))
         at += I64{3}
     }
     live: wrapping(sentry_root + I64{88})
     entries: sync_load(wrapping(live + I64{16}))
-    at = I64{0}
-    loop at < sync_load(live) {
+    at = sync_load(live) - I64{1}
+    loop at >= I64{0} {
         if (sync_load(wrapping(entries + at * I64{8})) == frame) {
             sentry_words_remove(live, at, I64{1})
             break
         }
-        at += I64{1}
+        at -= I64{1}
     }
     sentry_lends_end(sync_load(frame), I64{0}, I64{0})
     sentry_bump_epoch()
@@ -722,6 +809,7 @@ sentry_register: fn(owner: I64, frame: I64, start: I64, bytes: I64) {
         scheduler_words_push(header, length)
         scheduler_words_push(header, sequence)
         alloc_check_own_leave()
+        sentry_stack_add(start, sentry_range_end(start, length))
     }
     sync_mutex_unlock(sentry_root)
 }
@@ -879,7 +967,7 @@ sentry_shadow_mark: fn(row: I64, start: I64, end: I64) {
     data_value: sync_load(wrapping(heap + I64{16}))
     ^poisoned: false
     if (sync_load(wrapping(sentry_root + SENTRY_LIVE_OVERLAP)) == I64{0}) {
-        row_at: sentry_live_remove(start)
+        row_at: sentry_live_remove(SENTRY_LIVE_ROOT, start)
         if (row_at >= I64{0}) {
             row: wrapping(data_value + row_at * I64{8})
             if (sync_load(row) == start && sync_load(wrapping(row + I64{16})) != I64{0}) {
@@ -900,20 +988,26 @@ sentry_shadow_mark: fn(row: I64, start: I64, end: I64) {
     }
     live: wrapping(sentry_root + I64{88})
     frames: sync_load(wrapping(live + I64{16}))
-    ^index: I64{0}
-    loop index < sync_load(live) {
+    // The index counts the rows to expire: none is the common answer, and
+    // the walk, newest frame first, ends with the last of them.
+    ^left: sentry_stack_rows(start)
+    ^index: sync_load(live) - I64{1}
+    loop index >= I64{0} && left > I64{0} {
         header: wrapping(sync_load(wrapping(frames + index * I64{8})) + I64{8})
         rows: sync_load(wrapping(header + I64{16}))
         ^at: I64{0}
         loop at < sync_load(header) {
+            sentry_stack_visit()
             row: rows + at * I64{8}
             if (sync_load(row) == start) {
                 sentry_expire(start, sync_load(wrapping(row + I64{8})), sync_load(wrapping(row + I64{16})))
+                sentry_stack_drop(start, sentry_range_end(start, sync_load(wrapping(row + I64{8}))))
                 sentry_words_remove(header, at, I64{3})
+                left -= I64{1}
                 poisoned = true
             } else { at += I64{3} }
         }
-        index += I64{1}
+        index -= I64{1}
     }
     if poisoned {
         sentry_bump_epoch()
@@ -1081,7 +1175,10 @@ sentry_classify: fn(start: I64, bytes: I64, alignment: I64, strict: I64) -> I64 
     sentry_index_sync()
     // O(log N) live-heap fast path (when live heap ranges are pairwise disjoint).
     if (!overflow && sync_load(wrapping(sentry_root + SENTRY_LIVE_OVERLAP)) == I64{0}) {
-        hit: sentry_live_covers(start, end)
+        ^hit: sentry_live_covers(SENTRY_LIVE_ROOT, start, end)
+        if (hit == I64{0} && sync_load(wrapping(sentry_root + SENTRY_STACK_LOST)) == I64{0}) {
+            hit = sentry_live_covers(SENTRY_STACK_ROOT, start, end)
+        }
         if (hit != I64{0}) {
             hit_begin: sync_load(hit)
             hit_limit: sync_load(wrapping(hit + I64{8}))
@@ -1090,17 +1187,19 @@ sentry_classify: fn(start: I64, bytes: I64, alignment: I64, strict: I64) -> I64 
             sentry_tcb_cache_put(base, epoch, hit_begin, hit_limit)
             return if (sentry_remainder(start, align) != I64{0}) { I64{3} } else { I64{0} }
         }
-        // Check live stack frames before falling back to fault classification.
+        // Check live stack frames, newest first, before falling back to fault
+        // classification: nested ranges escape the index.
         frames_fast: wrapping(sentry_root + I64{88})
         frame_count: sync_load(frames_fast)
         if (frame_count != I64{0}) {
             entries_fast: sync_load(wrapping(frames_fast + I64{16}))
-            ^fidx: I64{0}
-            loop fidx < frame_count {
+            ^fidx: frame_count - I64{1}
+            loop fidx >= I64{0} {
                 rows_fast: wrapping(sync_load(wrapping(entries_fast + fidx * I64{8})) + I64{8})
                 data_fast: sync_load(wrapping(rows_fast + I64{16}))
                 ^fat: I64{0}
                 loop fat < sync_load(rows_fast) {
+                    sentry_stack_visit()
                     frow: wrapping(data_fast + fat * I64{8})
                     fbegin: sync_load(frow)
                     flimit: sentry_range_end(fbegin, sync_load(wrapping(frow + I64{8})))
@@ -1112,7 +1211,7 @@ sentry_classify: fn(start: I64, bytes: I64, alignment: I64, strict: I64) -> I64 
                     }
                     fat += I64{3}
                 }
-                fidx += I64{1}
+                fidx -= I64{1}
             }
         }
     }
@@ -1149,6 +1248,7 @@ sentry_classify: fn(start: I64, bytes: I64, alignment: I64, strict: I64) -> I64 
         data_frame: sync_load(wrapping(rows + I64{16}))
         at = I64{0}
         loop at < sync_load(rows) {
+            sentry_stack_visit()
             row: data_frame + at * I64{8}
             begin: sync_load(row)
             limit: sentry_range_end(begin, sync_load(wrapping(row + I64{8})))

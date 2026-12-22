@@ -84,6 +84,110 @@ sentry_test_report_exit: fn() {
     jet_rt_string_drop(operation)
 }
 
+// The live-frame row index against the rows it indexes.
+sentry_test_index: fn() {
+    entries: sync_load(sentry_root + I64{104})
+    ^rows: I64{0}
+    ^index: I64{0}
+    loop index < sync_load(sentry_root + I64{88}) {
+        header: sync_load(entries + index * I64{8}) + I64{8}
+        ^at: I64{0}
+        loop at < sync_load(header) {
+            sentry_test_require(sentry_stack_rows(sync_load(sync_load(header + I64{16}) + at * I64{8})) > I64{0})
+            rows += I64{1}
+            at += I64{3}
+        }
+        index += I64{1}
+    }
+    sentry_test_require(sync_load(sentry_root + SENTRY_STACK_LOST) == I64{0})
+    sentry_test_require(sentry_test_rows(sync_load(sentry_root + SENTRY_STACK_ROOT)) == rows)
+}
+
+sentry_test_rows: fn(node: I64) -> I64 {
+    if (node == I64{0}) { return I64{0} }
+    sync_load(node + I64{16}) + sentry_test_rows(sync_load(node + I64{24})) + sentry_test_rows(sync_load(node + I64{32}))
+}
+
+sentry_test_height: fn(node: I64) -> I64 {
+    if (node == I64{0}) { return I64{0} }
+    left: sentry_test_height(sync_load(node + I64{24}))
+    right: sentry_test_height(sync_load(node + I64{32}))
+    I64{1} + (if left > right { left } else { right })
+}
+
+// The live-frame rows visited by one free of an address no frame holds, one
+// free of an address the newest frame holds and one check inside the newest
+// frame's range, with `count` older rows live, one to a frame.
+sentry_test_walked: fn(count: I64) -> I64 {
+    frames: jet_rt_alloc(count * I64{8}, I64{8})
+    ^at: I64{0}
+    loop at < count {
+        frame: jet_rt_sentry_frame_enter()
+        sync_store(frames + at * I64{8}, frame)
+        jet_rt_sentry_register_stack_allocation(I64{1048576} + at * I64{64}, I64{16})
+        at += I64{1}
+    }
+    frame: jet_rt_sentry_frame_enter()
+    jet_rt_sentry_register_stack_allocation(I64{65536}, I64{16})
+    sentry_test_index()
+    sentry_test_require(sentry_test_height(sync_load(sentry_root + SENTRY_STACK_ROOT)) <= I64{48})
+    before: sync_load(sentry_root + SENTRY_STACK_VISITED)
+    sentry_test_require(jet_rt_sentry_check(I64{65544}, I64{8}, I64{8}, I64{1}) == I64{0})
+    jet_rt_sentry_quarantine(I64{32768}, I64{0})
+    jet_rt_sentry_quarantine(I64{65536}, I64{0})
+    walked: sync_load(sentry_root + SENTRY_STACK_VISITED) - before
+    sentry_test_require(jet_rt_sentry_check(I64{65544}, I64{8}, I64{8}, I64{1}) == I64{4})
+    sentry_test_index()
+    jet_rt_sentry_frame_leave(frame)
+    loop at > I64{0} {
+        at -= I64{1}
+        jet_rt_sentry_frame_leave(sync_load(frames + at * I64{8}))
+    }
+    sentry_test_require(sync_load(sentry_root + SENTRY_STACK_ROOT) == I64{0})
+    jet_rt_free(frames, count * I64{8}, I64{8})
+    walked
+}
+
+// The rows visited by checks and a free in frames that share one start: `count`
+// frames that never left hold it, by turns 16 and 32 bytes long, as a
+// call in a loop registers it whose frame is not left.
+sentry_test_shared_start: fn(count: I64) -> I64 {
+    frames: jet_rt_alloc(count * I64{8}, I64{8})
+    ^at: I64{0}
+    ^walked: I64{0}
+    loop at < count {
+        sync_store(frames + at * I64{8}, jet_rt_sentry_frame_enter())
+        jet_rt_sentry_register_stack_allocation(I64{65536}, I64{16} + (at & I64{1}) * I64{16})
+        at += I64{1}
+    }
+    sentry_test_index()
+    before: sync_load(sentry_root + SENTRY_STACK_VISITED)
+    sentry_test_require(jet_rt_sentry_check(I64{65536}, I64{16}, I64{8}, I64{1}) == I64{0})
+    sentry_test_require(jet_rt_sentry_check(I64{65560}, I64{8}, I64{8}, I64{1}) == I64{0})
+    // The witness leaves and a later row takes its place.
+    frame: jet_rt_sentry_frame_enter()
+    jet_rt_sentry_register_stack_allocation(I64{65536}, I64{64})
+    sentry_test_require(jet_rt_sentry_check(I64{65592}, I64{8}, I64{8}, I64{1}) == I64{0})
+    jet_rt_sentry_frame_leave(frame)
+    again: jet_rt_sentry_frame_enter()
+    jet_rt_sentry_register_stack_allocation(I64{65536}, I64{16})
+    sentry_test_require(jet_rt_sentry_check(I64{65544}, I64{8}, I64{8}, I64{1}) == I64{0})
+    jet_rt_sentry_quarantine(I64{65568}, I64{0})
+    walked = sync_load(sentry_root + SENTRY_STACK_VISITED) - before
+    // The 32-byte rows still hold what the 16-byte witness does not reach.
+    sentry_test_require(jet_rt_sentry_check(I64{65560}, I64{8}, I64{8}, I64{1}) == I64{0})
+    sentry_test_require(jet_rt_sentry_check(I64{65592}, I64{8}, I64{8}, I64{1}) == I64{4})
+    sentry_test_index()
+    jet_rt_sentry_frame_leave(again)
+    loop at > I64{0} {
+        at -= I64{1}
+        jet_rt_sentry_frame_leave(sync_load(frames + at * I64{8}))
+    }
+    sentry_test_require(sync_load(sentry_root + SENTRY_STACK_ROOT) == I64{0})
+    jet_rt_free(frames, count * I64{8}, I64{8})
+    walked
+}
+
 #Export(c) jet_rt_sentry_fixture_worker: fn(arguments: I64) -> I64 {
     // Parent gate is thread-confined.
     sentry_test_require(jet_rt_sentry_check(I64{0}, I64{8}, I64{8}, I64{1}) == I64{0})
@@ -204,6 +308,52 @@ sentry_test_report_exit: fn() {
     jet_rt_sentry_register_stack_allocation(value, I64{8})
     jet_rt_sentry_frame_leave(frame)
     sentry_test_require(jet_rt_sentry_check(value, I64{9}, I64{8}, I64{1}) == I64{4})
+    // a_free_expires_every_live_row_of_its_address_and_visits_no_other
+    sentry_test_reset()
+    outer_row: jet_rt_sentry_frame_enter()
+    jet_rt_sentry_register_stack_allocation(value, I64{8})
+    jet_rt_sentry_register_stack_allocation(value, I64{16})
+    jet_rt_sentry_register_stack_allocation(value + I64{8}, I64{8})
+    inner_row: jet_rt_sentry_frame_enter()
+    jet_rt_sentry_register_stack_allocation(value, I64{8})
+    jet_rt_sentry_register_stack_allocation(value, I64{8})
+    sentry_test_index()
+    sentry_test_require(sentry_stack_rows(value) == I64{3})
+    // Two lengths at one start: only the longer row holds the wide access.
+    sentry_test_require(jet_rt_sentry_check(value, I64{16}, I64{8}, I64{1}) == I64{0})
+    // The rows of a frame that left are gone, and the others still expire.
+    jet_rt_sentry_frame_leave(inner_row)
+    sentry_test_index()
+    sentry_test_require(sentry_stack_rows(value) == I64{2})
+    sentry_test_require(jet_rt_sentry_check(value, I64{16}, I64{8}, I64{1}) == I64{0})
+    jet_rt_sentry_quarantine(value, I64{8})
+    sentry_test_index()
+    sentry_test_require(sentry_stack_rows(value) == I64{0})
+    sentry_test_require(sync_load(value) == I64{-2459565876494606883})
+    sentry_test_require(jet_rt_sentry_check(value, I64{8}, I64{8}, I64{1}) == I64{4})
+    // The neighbouring start keeps its row until its own free.
+    sentry_test_require(jet_rt_sentry_check(value + I64{8}, I64{8}, I64{8}, I64{1}) == I64{0})
+    // A free after its frame left finds nothing to expire and writes nothing.
+    jet_rt_sentry_frame_leave(outer_row)
+    sentry_test_require(sync_load(sentry_root + SENTRY_STACK_ROOT) == I64{0})
+    sync_store(value, I64{29})
+    jet_rt_sentry_quarantine(value, I64{8})
+    sentry_test_require(sync_load(value) == I64{29})
+    // Without the index the walk alone gives the same answers.
+    sync_store(sentry_root + SENTRY_STACK_LOST, I64{1})
+    frame = jet_rt_sentry_frame_enter()
+    jet_rt_sentry_register_stack_allocation(value, I64{8})
+    sentry_test_require(jet_rt_sentry_check(value, I64{8}, I64{8}, I64{1}) == I64{0})
+    jet_rt_sentry_quarantine(value, I64{8})
+    sentry_test_require(jet_rt_sentry_check(value, I64{8}, I64{8}, I64{1}) == I64{4})
+    jet_rt_sentry_frame_leave(frame)
+    sync_store(sentry_root + SENTRY_STACK_LOST, I64{0})
+    // Four times the live rows, the same rows visited: only the freed one.
+    sentry_test_reset()
+    sentry_test_require(sentry_test_walked(I64{512}) == I64{1})
+    sentry_test_require(sentry_test_walked(I64{2048}) == I64{1})
+    sentry_test_require(sentry_test_shared_start(I64{512}) == I64{0})
+    sentry_test_require(sentry_test_shared_start(I64{2048}) == I64{0})
     // hardened_watch_names_unwritten_reads_lent_writes_and_second_releases
     sentry_test_reset()
     raw: jet_rt_alloc(I64{16}, I64{8})

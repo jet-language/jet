@@ -672,12 +672,15 @@ priv jet_eval_compiler_services_function_body: fn(registration: shared3.Registra
 // (sema_comptime_reflection_written_markers); `source` is its module's text,
 // read for the function's documentation. Its `recorded` and `returns` calls
 // are the ones its check in `graph.modules[checked_row]` recorded (none when
-// `checked_row` is -1), and its `callees` the
-// functions that check calls (sema_recorded_callees). `identity` names a
+// `checked_row` is -1), and its `calls` the calls that check resolved
+// (sema_recorded_calls_in), none unless `call_index`, that module's, wants
+// them. `identity` names a
 // method by its owner (`main.Point.norm`, sema_recorded_callee_identity);
 // None names a function by its module and name.
-function_info: fn(registration: shared3.RegistrationGraph, types: ^[foundation.InternerDelta], module_index: Int, function: foundation.Func, source: reflection_mod.ComptimeReflectionSource, graph: shared3.GraphResult, checked_row: Int, function_key: String?, markers: [foundation.TComptimeValue], identity: String?{None}, is_test: Bool{false}, web_partition_active: Bool{false}) -> foundation.TComptimeValue {
+function_info: fn(registration: shared3.RegistrationGraph, types: ^[foundation.InternerDelta], module_index: Int, function: foundation.Func, source: reflection_mod.ComptimeReflectionSource, graph: shared3.GraphResult, checked_row: Int, call_index: recorded_mod.CallIndex, function_key: String?, markers: [foundation.TComptimeValue], identity: String?{None}, is_test: Bool{false}, web_partition_active: Bool{false}) -> foundation.TComptimeValue {
     registration_module: registration.modules[module_index]
+    function_name: if is_test && function.name == names_mod.name_empty() { "anonymous" } else { names_mod.ast_name_text(registration.interner.names, function.name) }
+    identity_text: if identity == .Val(named) { "{named}" } else { "{registration_module.module_name}.{function_name}" }
     // The solved row, when the check solved this function (a failed check
     // leaves it None, read as not yet inferred), and the library effects it
     // reaches.
@@ -689,9 +692,13 @@ function_info: fn(registration: shared3.RegistrationGraph, types: ^[foundation.I
     ^has_safe_compute_panic: false
     ^has_unsafe_panic: false
     ^recorded: recorded_mod.Lists{recorded: [foundation.TComptimeValue]{}, returns: [foundation.TComptimeValue]{}}
-    ^callees: [foundation.TComptimeValue]{}
+    ^calls: [foundation.TComptimeValue]{}
     if checked_row >= 0 {
         if function_key == .Val(key) {
+            source_function: shared3.RuleFunctionSource{key: "{key}", within: None, returned: [Int]{}}
+            recorded = recorded_mod.lists2(graph.modules[checked_row].recorded_calls, source_function)
+            // Only a function whose calls are listed is searched for tasks.
+            ^tasks: [foundation.Span]{}
             loop checked_function in graph.modules[checked_row].functions {
                 if checked_function.key != key { skip }
                 solved_effects = Val(checked_function.effects.solved.copy())
@@ -703,18 +710,21 @@ function_info: fn(registration: shared3.RegistrationGraph, types: ^[foundation.I
                     web_bucket = if bucket == foundation.WebBucket.JS { "js" } else { "wasm" }
                 }
                 direct_effects = [loop effect_name in checked_function.effects.direct { string(effect_name) }]
+                if call_index.wanted || recorded.recorded.len() > 0 { tasks = recorded_mod.tasks_in(checked_function) }
+                if call_index.wanted {
+                    calls = recorded_mod.calls_in(registration, ^types, graph.modules[checked_row].call_facts, call_index, checked_function, tasks, identity_text, registration_module.module_name, registration_module.source_file)
+                }
             }
             loop fact in graph.modules[checked_row].generic_crossing_facts {
                 if fact.function_key != key { skip }
                 if fact.autodiff_safe_panic { has_safe_compute_panic = true }
                 if fact.autodiff_unsafe_panic { has_unsafe_panic = true }
             }
-            recorded = recorded_mod.lists2(graph.modules[checked_row].recorded_calls, shared3.RuleFunctionSource{key: "{key}", within: None, returned: [Int]{}})
-            callees = recorded_mod.callees3(registration, graph.modules[checked_row].call_facts, key)
+            if tasks.len() > 0 && recorded.recorded.len() > 0 {
+                recorded = recorded_mod.lists2(graph.modules[checked_row].recorded_calls, source_function, tasks: tasks, file: registration_module.source_file)
+            }
         }
     }
-    function_name: if is_test && function.name == names_mod.name_empty() { "anonymous" } else { names_mod.ast_name_text(registration.interner.names, function.name) }
-    identity_text: if identity == .Val(named) { "{named}" } else { "{registration_module.module_name}.{function_name}" }
     facts: reflection_mod.comptime_reflection_declared_function_facts(registration.interner, ^types, function, identity_text)
     body_info: jet_eval_compiler_services_function_body(registration, ^types, module_index, function, is_test, identity)
     foundation.TComptimeValue.Struct{
@@ -735,7 +745,7 @@ function_info: fn(registration: shared3.RegistrationGraph, types: ^[foundation.I
             comptime_mod.TComptimeField{name: "recorded", value: foundation.TComptimeValue.List{values: recorded.recorded.move()}},
             comptime_mod.TComptimeField{name: "returns", value: foundation.TComptimeValue.List{values: recorded.returns.move()}},
             comptime_mod.TComptimeField{name: "repeatable", value: foundation.TComptimeValue.Bool{value: reflection_mod.comptime_reflection_func_repeatable(registration.interner.names, function, solved_effects, library_reached)}},
-            comptime_mod.TComptimeField{name: "callees", value: foundation.TComptimeValue.List{values: callees}},
+            comptime_mod.TComptimeField{name: "calls", value: foundation.TComptimeValue.List{values: calls}},
             comptime_mod.TComptimeField{name: "type_params", value: foundation.TComptimeValue.List{values: [loop param in function.type_params { string(names_mod.ast_name_text(registration.interner.names, param.name)) }]}},
             comptime_mod.TComptimeField{name: "is_test", value: foundation.TComptimeValue.Bool{value: is_test}},
             comptime_mod.TComptimeField{name: "web_bucket", value: string(web_bucket)},
@@ -884,8 +894,9 @@ checked_row2: fn(registration: shared3.RegistrationGraph, graph: shared3.GraphRe
 // by module and declaration order, with `tests` including `#Test` items and
 // with `methods` each module's written methods after its functions, each
 // named by its owner; a module the compiler supplies adds none. Its Types
-// are of `registration` and `reflected`.
-functions2: fn(registration: shared3.RegistrationGraph, graph: shared3.GraphResult, reflected: ^[foundation.InternerDelta], methods: Bool{false}, root_only: Bool{false}, tests: Bool{false}) -> [foundation.TComptimeValue] {
+// are of `registration` and `reflected`. Without `calls` each `calls` list is
+// left empty, for a reader known not to read one.
+functions2: fn(registration: shared3.RegistrationGraph, graph: shared3.GraphResult, reflected: ^[foundation.InternerDelta], methods: Bool{false}, root_only: Bool{false}, tests: Bool{false}, calls: Bool{true}) -> [foundation.TComptimeValue] {
     ^functions: [foundation.TComptimeValue]{}
     catalog: applied_rules.TAppliedRuleCatalog{rows: [applied_rules.TAppliedRule]{}, argument_menus: [applied_rules.TAppliedRuleArgumentMenu]{}}
     package_registry: reflection_mod.comptime_reflection_package_registry(^reflected, registration, catalog)
@@ -895,6 +906,7 @@ functions2: fn(registration: shared3.RegistrationGraph, graph: shared3.GraphResu
         if root_only && registration_module.package_identity != registration.package_identity { skip }
         module_text_value: reflection_mod.comptime_reflection_doc_source(registration_module.source, registration_module.source_file)
         checked_row: checked_row2(registration, graph, module_index)
+        call_index: recorded_mod.call_index(graph, checked_row, calls)
         ^registry: shared3.MarkerRegistry?{None}
         loop item in registration_module.program.items {
             if item == .Func(function) {
@@ -907,9 +919,9 @@ functions2: fn(registration: shared3.RegistrationGraph, graph: shared3.GraphResu
                 if registration_module.package_identity == registration.package_identity {
                     markers.extend(reflection_mod.comptime_reflection_package_function_markers(registration, ^reflected, package_registry))
                 }
-                functions.push(function_info(registration, ^reflected, module_index, function, module_text_value, graph, checked_row, function_key, markers, web_partition_active: web_partition_active))
+                functions.push(function_info(registration, ^reflected, module_index, function, module_text_value, graph, checked_row, call_index, function_key, markers, web_partition_active: web_partition_active))
             } else if tests && item == .Test(test) {
-                test_info(registration, ^reflected, module_index, test, module_text_value, graph, checked_row, catalog, ^registry, web_partition_active, ^functions)
+                test_info(registration, ^reflected, module_index, test, module_text_value, graph, checked_row, call_index, catalog, ^registry, web_partition_active, ^functions)
             }
         }
         if !methods { skip }
@@ -921,13 +933,13 @@ functions2: fn(registration: shared3.RegistrationGraph, graph: shared3.GraphResu
         loop nominal in registration_module.nominals {
             loop registered in nominal.methods {
                 if registered.symbol.module_identity != registration_module.module_identity { skip }
-                method_info(registration, ^reflected, module_index, registered, module_text_value, graph, checked_row, catalog, ^registry, web_partition_active, ^functions)
+                method_info(registration, ^reflected, module_index, registered, module_text_value, graph, checked_row, call_index, catalog, ^registry, web_partition_active, ^functions)
             }
         }
         loop implementation in registration_module.impls {
             if implementation.target_module_identity == registration_module.module_identity { skip }
             loop registered in implementation.methods {
-                method_info(registration, ^reflected, module_index, registered, module_text_value, graph, checked_row, catalog, ^registry, web_partition_active, ^functions)
+                method_info(registration, ^reflected, module_index, registered, module_text_value, graph, checked_row, call_index, catalog, ^registry, web_partition_active, ^functions)
             }
         }
     }
@@ -944,6 +956,7 @@ test_info: fn(
     module_text_value: reflection_mod.ComptimeReflectionSource,
     graph: shared3.GraphResult,
     checked_row: Int,
+    call_index: recorded_mod.CallIndex,
     catalog: applied_rules.TAppliedRuleCatalog,
     registry: ^shared3.MarkerRegistry?,
     web_partition_active: Bool,
@@ -958,7 +971,7 @@ test_info: fn(
     test_name: if test.name != names_mod.name_empty() { names_mod.ast_name_text(registration.interner.names, test.name) } else { "anonymous" }
     identity: Val("{registration_module.module_name}.test.{test_name}@{test.span.start}..{test.span.end}")
     markers: shared3.comptime_reflection_written_markers(registration, ^reflected, registration_module.module_identity, registration_module.program, catalog, test.markers, ^registry) ?? [foundation.TComptimeValue]{}
-    functions.push(function_info(registration, ^reflected, module_index, synthetic, module_text_value, graph, checked_row, function_key, markers, identity: identity, is_test: true, web_partition_active: web_partition_active))
+    functions.push(function_info(registration, ^reflected, module_index, synthetic, module_text_value, graph, checked_row, call_index, function_key, markers, identity: identity, is_test: true, web_partition_active: web_partition_active))
 }
 
 // Adds the FunctionInfo of `registered`, a method written in the module
@@ -972,6 +985,7 @@ method_info: fn(
     module_text_value: reflection_mod.ComptimeReflectionSource,
     graph: shared3.GraphResult,
     checked_row: Int,
+    call_index: recorded_mod.CallIndex,
     catalog: applied_rules.TAppliedRuleCatalog,
     registry: ^shared3.MarkerRegistry?,
     web_partition_active: Bool,
@@ -983,7 +997,7 @@ method_info: fn(
     function_key: Val(types_mod.symbol_table_key(registration.symbols, registered.symbol.id))
     markers: shared3.comptime_reflection_written_markers(registration, ^reflected, registration_module.module_identity, registration_module.program, catalog, function.markers, ^registry) ?? [foundation.TComptimeValue]{}
     identity: recorded_mod.callee_identity2(registration, registered.symbol.id)
-    functions.push(function_info(registration, ^reflected, module_index, function, module_text_value, graph, checked_row, function_key, markers, identity: Val(identity), web_partition_active: web_partition_active))
+    functions.push(function_info(registration, ^reflected, module_index, function, module_text_value, graph, checked_row, call_index, function_key, markers, identity: Val(identity), web_partition_active: web_partition_active))
 }
 
 // The TypeInfo of each struct, enum and distinct type the checked program's
@@ -1141,6 +1155,7 @@ program_info: fn(registration: shared3.RegistrationGraph, graph: shared3.GraphRe
         if checked_row < 0 {
             return .Missing{fact: "module `{names_mod.module_text(registration.module_table, module_row.module_identity)}` has no checked result"}
         }
+        call_index: recorded_mod.call_index(graph, checked_row, true)
         ^module_types: [foundation.TComptimeValue]{}
         ^module_functions: [foundation.TComptimeValue]{}
         ^registry: shared3.MarkerRegistry?{None}
@@ -1163,7 +1178,7 @@ program_info: fn(registration: shared3.RegistrationGraph, graph: shared3.GraphRe
                     if module_row.package_identity == registration.package_identity {
                         markers.extend(reflection_mod.comptime_reflection_package_function_markers(registration, ^reflected, package_registry))
                     }
-                    value: function_info(registration, ^reflected, module_index, function, doc_text, graph, checked_row, Val(key), markers, web_partition_active: web_partition_active)
+                    value: function_info(registration, ^reflected, module_index, function, doc_text, graph, checked_row, call_index, Val(key), markers, web_partition_active: web_partition_active)
                     functions.push(value.copy())
                     module_functions.push(value)
                 }

@@ -1,0 +1,38 @@
+// A cancel that stops inside a `#Deadline` block is not the block's to catch:
+// it passes the block's catch frame, whose `#Defer` body can stop too, and
+// leaves the function. The text the comparison has already made ends there.
+text: fn(n: Int) -> String { "a text of its own, long enough for the heap: {n}" }
+
+// Can stop, so the `#Defer` body that calls it has stop points of its own.
+noted: fn(n: Int) -> String {
+    if n == 0 { return text(n) }
+    noted(n - 1)
+}
+
+waited: fn(ready: Sender<Int>, input: Receiver<Int>) -> String {
+    ready.send(1) !! panic("signal")
+    n: input.receive() !! return text(0)
+    text(n)
+}
+
+ordered: fn(n: Int, ready: Sender<Int>, input: Receiver<Int>) -> Bool {
+    answer: #Deadline(60s) {
+        #Defer { print("deferred {noted(3).len()}") }
+        text(n) < waited(ready, input) < text(n + 2)
+    }
+    answer !! false
+}
+
+run: fn() {
+    { sender: ready, receiver: signal }: channel<Int>(capacity: 1)
+    { sender: tx, receiver: input }: channel<Int>(capacity: 1)
+    child: #Task ordered(1, ready, input)
+    _: signal.receive() !! panic("missing signal")
+    child.cancel()
+    if child.join() == {
+        .Ok(_) -> print("finished")
+        .Err(.Canceled) -> print("canceled")
+        .Err(_) -> print("other failure")
+    }
+    tx.close()
+}

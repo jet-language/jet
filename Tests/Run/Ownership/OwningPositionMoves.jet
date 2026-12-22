@@ -1,0 +1,147 @@
+// A field, payload, element, changeable binding or assignment filled from a
+// name nothing reads again takes that value whole. What must stay exact: each
+// value with cleanup closes once, on every path out; a payload stored out of a
+// value read again leaves that value intact; an update literal's base is read
+// before it is taken; a `#Defer`, a closure and a second argument read what
+// the program wrote; and each turn of a loop takes its own value.
+Gate: struct {
+    name: String,
+
+    impl Close {
+        close: fn(^^self) { print("close {self.name}") }
+    }
+}
+
+Pair: struct { left: [String], right: [String]? }
+
+Holder: struct { gate: Gate, notes: [String] }
+
+Shape: enum { Empty, Full([String]) }
+
+Leaf: struct { names: [String], n: Int }
+
+texts: fn(tag: String, count: Int) -> [String] {
+    ^out: [String]{}
+    loop i in 0..<count { out.push("{tag} {i} is long enough to live outside the value") }
+    out
+}
+
+open_gate: fn(name: String) -> Gate { Gate{name: name.copy()} }
+
+number: fn(text: String) -> Int Err! { Int.parse(text)! }
+
+// `gate` is already in the record when the next field fails.
+fallible: fn(text: String) -> Int Err! {
+    gate: open_gate("fallible {text}")
+    notes: texts("n", 1)
+    pair: {holder: Holder{gate: gate, notes: notes}, n: number(text)!}
+    pair.n + pair.holder.notes.len()
+}
+
+one_path: fn(stored: Bool) -> Int {
+    gate: open_gate("one path {stored}")
+    notes: texts("p", 2)
+    ^held: [Holder]{}
+    if stored { held.push(Holder{gate: gate, notes: notes}) }
+    held.len()
+}
+
+each_turn: fn(turns: Int) -> Int {
+    ^out: [Leaf]{}
+    ^last: [String]{}
+    loop i in 0..<turns {
+        names: texts("turn {i}", i + 1)
+        out.push(Leaf{names: names, n: i})
+        next: texts("last {i}", 1)
+        last = next
+    }
+    ^total: last.len()
+    loop leaf in out { total += leaf.names.len() * 10 + leaf.n }
+    print(last[0])
+    total
+}
+
+// A turn that keeps its element takes it; one that leaves does not.
+some_turns: fn(leave: Bool) -> Int {
+    ^kept: [Leaf]{}
+    loop names in [[String]]{texts("k0", 1), texts("k1", 2), texts("k2", 3)} {
+        if names.len() == 2 {
+            if leave { return kept.len() * 100 + names.len() }
+            skip
+        }
+        if kept.len() == 1 && names.len() == 3 { break }
+        kept.push(Leaf{names: names, n: names.len()})
+    }
+    kept.len() * 10 + kept[0].names.len()
+}
+
+listed: fn() -> Int {
+    first: texts("x", 1)
+    second: texts("y", 2)
+    third: texts("z", 3)
+    rows: [first, second, third]
+    print(rows[0][0])
+    rows[0].len() * 100 + rows[1].len() * 10 + rows[2].len()
+}
+
+still_read: fn(count: Int) -> Int {
+    shape: Shape.Full(texts("s", count))
+    ^first: 0
+    if shape == .Full(names) {
+        ^leaf: Leaf{names: names, n: 1}
+        leaf.names.push("extra")
+        first = leaf.names.len()
+    }
+    if shape == .Full(names) { return first * 10 + names.len() }
+    0
+}
+
+read_base: fn(count: Int) -> Leaf {
+    base: Leaf{names: texts("b", count), n: count}
+    Leaf{n: base.n + base.names.len(), ...base}
+}
+
+deferred: fn(count: Int) -> [String] {
+    kept: texts("d", count)
+    #Defer { print("deferred {kept.len()}") }
+    leaf: Leaf{names: kept.copy(), n: 0}
+    leaf.names.copy()
+}
+
+captured: fn(count: Int) -> Int {
+    names: texts("c", count)
+    size: fn() -> Int { names.len() }
+    leaf: Leaf{names: names.copy(), n: size()}
+    leaf.n * 10 + size() + leaf.names.len()
+}
+
+both: fn(leaf: Leaf, n: Int) -> Int { leaf.names.len() * 10 + n }
+
+same_call: fn(count: Int) -> Int {
+    names: texts("a", count)
+    n: names.len()
+    both(Leaf{names: names, n: n}, n)
+}
+
+run: fn() {
+    pair: {left: texts("l", 2), right: texts("r", 3)}
+    left: pair.left.copy()
+    right: pair.right.copy()
+    joined: Pair{left: left, right: Val(right)}
+    print("{joined.left.len()} {(joined.right ?? [String]{}).len()}")
+    if fallible("7") == { .Ok(n) -> print("ok {n}")
+        .Err(_) -> print("failed") }
+    if fallible("x") == { .Ok(n) -> print("ok {n}")
+        .Err(_) -> print("failed") }
+    print("{one_path(true)}")
+    print("{one_path(false)}")
+    print("{each_turn(3)}")
+    print("{some_turns(true)}")
+    print("{some_turns(false)}")
+    print("{listed()}")
+    print("{still_read(2)}")
+    print("{read_base(3).n}")
+    print("{deferred(2).len()}")
+    print("{captured(2)}")
+    print("{same_call(4)}")
+}

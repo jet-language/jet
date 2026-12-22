@@ -568,7 +568,8 @@ stmt_body_in: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, st
             }
             shared3.scope_open(^b)
             named: b.bindings.len()
-            test: condition2(^m, p, ^b, condition, span)
+            raw_test: condition2(^m, p, ^b, condition, span)
+            test: branch_test(m, ^b, raw_test)
             if shared3.failed2(b) {
                 return
             }
@@ -606,17 +607,19 @@ stmt_body_in: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, st
             head: b.line
             scope_stop: shared3.defer_open_loop_scope(^m, p, ^b, label, body)
             edge: shared3.loop_edge(p, ^m, ^b)
+            loop_lives: shared3.loop_exit_lives(p, ^m, ^b, edge)
             exit: shared3.open2(^b.f, shared3.Op2.Block, b.line)
             top: shared3.open2(^b.f, shared3.Op2.Loop, b.line)
-            b.loops.push(shared3.LoopFrame{label: label.copy(), exit: exit, next: top, mark: b.bindings.len(), guards: b.statement_guards.len(), edge: edge, scope_stop: scope_stop})
+            b.loops.push(shared3.LoopFrame{label: label.copy(), exit: exit, next: top, mark: b.bindings.len(), guards: b.statement_guards.len(), edge: edge, lives: loop_lives.lives.move(), before: loop_lives.before.move(), scope_stop: scope_stop})
             shared3.loop_check(^m, ^b)
             shared3.stmts2(^m, p, ^b, body)
-            _: b.loops.pop()
+            closed_loop: shared3.loop_pop_frame(^b)
             b.line = head
+            if !shared3.stmts_leave(^m, p, b, body) { shared3.live_set_all(^b, closed_loop.lives) }
             shared3.emit2(^b.f, shared3.Op2.Br, -1, 0, -1, -1, b.line)
             shared3.end2(^b.f, b.line)
             shared3.end2(^b.f, b.line)
-            shared3.loop_join(p, ^m, ^b, edge, false)
+            shared3.loop_join(p, ^m, ^b, edge, false, closed_loop.lives, closed_loop.before)
             shared3.defer_close_loop_scope(^m, ^b, label)
         }
         .While(label, condition, body, span) -> {
@@ -625,22 +628,25 @@ stmt_body_in: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, st
             head: b.line
             scope_stop: shared3.defer_open_loop_scope(^m, p, ^b, label, body)
             edge: shared3.loop_edge(p, ^m, ^b)
+            loop_lives: shared3.loop_exit_lives(p, ^m, ^b, edge)
             exit: shared3.open2(^b.f, shared3.Op2.Block, b.line)
             top: shared3.open2(^b.f, shared3.Op2.Loop, b.line)
             test: ir_bool_test(^m, p, ^b, condition)
             if shared3.failed2(b) {
                 return
             }
+            shared3.exit_lives_set(^b, loop_lives.lives, loop_lives.before)
             shared3.exit_unless(m, ^b, test, exit)
-            b.loops.push(shared3.LoopFrame{label: label.copy(), exit: exit, next: top, mark: b.bindings.len(), guards: b.statement_guards.len(), edge: edge, scope_stop: scope_stop})
+            b.loops.push(shared3.LoopFrame{label: label.copy(), exit: exit, next: top, mark: b.bindings.len(), guards: b.statement_guards.len(), edge: edge, lives: loop_lives.lives.move(), before: loop_lives.before.move(), scope_stop: scope_stop})
             shared3.loop_check(^m, ^b)
             shared3.stmts2(^m, p, ^b, body)
-            _: b.loops.pop()
+            closed_loop: shared3.loop_pop_frame(^b)
             b.line = head
+            if !shared3.stmts_leave(^m, p, b, body) { shared3.live_set_all(^b, closed_loop.lives) }
             shared3.emit2(^b.f, shared3.Op2.Br, -1, 0, -1, -1, b.line)
             shared3.end2(^b.f, b.line)
             shared3.end2(^b.f, b.line)
-            shared3.loop_join(p, ^m, ^b, edge, true)
+            shared3.loop_join(p, ^m, ^b, edge, true, closed_loop.lives, closed_loop.before)
             shared3.defer_close_loop_scope(^m, ^b, label)
         }
         .ForRange(label, local, start, end, step, exclusive, body, vectorization, span) -> {
@@ -691,25 +697,28 @@ stmt_body_in: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, st
             b.line = head
             scope_stop: shared3.defer_open_loop_scope(^m, p, ^b, label, body)
             edge: shared3.loop_edge(p, ^m, ^b)
+            loop_lives: shared3.loop_exit_lives(p, ^m, ^b, edge)
             exit: shared3.open2(^b.f, shared3.Op2.Block, b.line)
             _: shared3.open2(^b.f, shared3.Op2.Loop, b.line)
             test: ir_bool_test(^m, p, ^b, condition)
             if shared3.failed2(b) {
                 return
             }
+            shared3.exit_lives_set(^b, loop_lives.lives, loop_lives.before)
             shared3.exit_unless(m, ^b, test, exit)
             step_block: shared3.open2(^b.f, shared3.Op2.Block, b.line)
-            b.loops.push(shared3.LoopFrame{label: label.copy(), exit: exit, next: step_block, mark: b.bindings.len(), guards: b.statement_guards.len(), edge: edge, scope_stop: scope_stop})
+            b.loops.push(shared3.LoopFrame{label: label.copy(), exit: exit, next: step_block, mark: b.bindings.len(), guards: b.statement_guards.len(), edge: edge, lives: loop_lives.lives.move(), before: loop_lives.before.move(), scope_stop: scope_stop})
             shared3.loop_check(^m, ^b)
             shared3.stmts2(^m, p, ^b, body)
-            _: b.loops.pop()
+            closed_loop: shared3.loop_pop_frame(^b)
             b.line = head
+            if !shared3.stmts_leave(^m, p, b, body) { shared3.live_set_all(^b, closed_loop.lives) }
             shared3.end2(^b.f, b.line)
             if step == .Val(advance) { shared3.stmt2(^m, p, ^b, advance) }
             shared3.emit2(^b.f, shared3.Op2.Br, -1, 0, -1, -1, b.line)
             shared3.end2(^b.f, b.line)
             shared3.end2(^b.f, b.line)
-            shared3.loop_join(p, ^m, ^b, edge, true)
+            shared3.loop_join(p, ^m, ^b, edge, true, closed_loop.lives, closed_loop.before)
             shared3.defer_close_loop_scope(^m, ^b, label)
             shared3.scope_close(^m, ^b)
         }
@@ -2189,6 +2198,7 @@ range_loop: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, labe
     b.bindings.push(shared3.Binding{name: local.name.copy(), slot: counter, owned: true})
     scope_stop: shared3.defer_open_loop_scope(^m, p, ^b, label, body)
     edge: shared3.loop_edge(p, ^m, ^b)
+    loop_lives: shared3.loop_exit_lives(p, ^m, ^b, edge)
     exit: shared3.open2(^b.f, shared3.Op2.Block, b.line)
     _: shared3.open2(^b.f, shared3.Op2.Loop, b.line)
     bool_row: shared3.type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
@@ -2204,7 +2214,7 @@ range_loop: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, labe
     } else { shared3.emit2(^b.f, if descending { down } else { up }, test, counter, last, -1, b.line) }
     shared3.exit_unless(m, ^b, test, exit)
     step_block: shared3.open2(^b.f, shared3.Op2.Block, b.line)
-    b.loops.push(shared3.LoopFrame{label: label.copy(), exit: exit, next: step_block, mark: b.bindings.len(), guards: b.statement_guards.len(), edge: edge, scope_stop: scope_stop})
+    b.loops.push(shared3.LoopFrame{label: label.copy(), exit: exit, next: step_block, mark: b.bindings.len(), guards: b.statement_guards.len(), edge: edge, lives: loop_lives.lives.move(), before: loop_lives.before.move(), scope_stop: scope_stop})
     shared3.loop_check(^m, ^b)
     if vectorization == .Val(facts) {
         proof: b.f.loop_proofs.len()
@@ -2217,8 +2227,9 @@ range_loop: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, labe
         shared3.stmts2(^m, p, ^b, body)
         loop index in facts.proven_indexes { b.proven_index[index] = -1 }
     } else { shared3.stmts2(^m, p, ^b, body) }
-    _: b.loops.pop()
+    closed_loop: shared3.loop_pop_frame(^b)
     b.line = head
+    if !shared3.stmts_leave(^m, p, b, body) { shared3.live_set_all(^b, closed_loop.lives) }
     shared3.end2(^b.f, b.line)
     next_counter: shared3.temp_like(m, ^b, counter)
     shared3.emit2(^b.f, shared3.Op2.Add, next_counter, counter, by, shared3.OVERFLOW_TRAP, b.line)
@@ -2227,7 +2238,7 @@ range_loop: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, labe
     shared3.emit2(^b.f, shared3.Op2.Br, -1, 0, -1, -1, b.line)
     shared3.end2(^b.f, b.line)
     shared3.end2(^b.f, b.line)
-    shared3.loop_join(p, ^m, ^b, edge, true)
+    shared3.loop_join(p, ^m, ^b, edge, true, closed_loop.lives, closed_loop.before)
     shared3.defer_close_loop_scope(^m, ^b, label)
     shared3.scope_close(^m, ^b)
 }
@@ -2281,16 +2292,18 @@ range_value_loop: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder
     b.bindings.push(shared3.Binding{name: local.name.copy(), slot: counter, owned: true})
     scope_stop: shared3.defer_open_loop_scope(^m, p, ^b, label, body)
     edge: shared3.loop_edge(p, ^m, ^b)
+    loop_lives: shared3.loop_exit_lives(p, ^m, ^b, edge)
     exit: shared3.open2(^b.f, shared3.Op2.Block, b.line)
     _: shared3.open2(^b.f, shared3.Op2.Loop, b.line)
     more: shared3.bool_op(p, ^m, ^b, shared3.Op2.Lt, counter, bound)
     shared3.exit_unless(m, ^b, more, exit)
     step_block: shared3.open2(^b.f, shared3.Op2.Block, b.line)
-    b.loops.push(shared3.LoopFrame{label: label.copy(), exit: exit, next: step_block, mark: b.bindings.len(), guards: b.statement_guards.len(), edge: edge, scope_stop: scope_stop})
+    b.loops.push(shared3.LoopFrame{label: label.copy(), exit: exit, next: step_block, mark: b.bindings.len(), guards: b.statement_guards.len(), edge: edge, lives: loop_lives.lives.move(), before: loop_lives.before.move(), scope_stop: scope_stop})
     shared3.loop_check(^m, ^b)
     shared3.stmts2(^m, p, ^b, body)
-    _: b.loops.pop()
+    closed_loop: shared3.loop_pop_frame(^b)
     b.line = head
+    if !shared3.stmts_leave(^m, p, b, body) { shared3.live_set_all(^b, closed_loop.lives) }
     shared3.end2(^b.f, b.line)
     next_counter: shared3.temp_like(m, ^b, counter)
     shared3.emit2(^b.f, shared3.Op2.Add, next_counter, counter, by, shared3.OVERFLOW_TRAP, b.line)
@@ -2299,7 +2312,7 @@ range_value_loop: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder
     shared3.emit2(^b.f, shared3.Op2.Br, -1, 0, -1, -1, b.line)
     shared3.end2(^b.f, b.line)
     shared3.end2(^b.f, b.line)
-    shared3.loop_join(p, ^m, ^b, edge, true)
+    shared3.loop_join(p, ^m, ^b, edge, true, closed_loop.lives, closed_loop.before)
     shared3.defer_close_loop_scope(^m, ^b, label)
     shared3.scope_close(^m, ^b)
 }
@@ -2311,6 +2324,27 @@ priv ir_bool_test: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builde
     test: shared3.expr2(^m, p, ^b, value)
     shared3.release_statement_guards(m, ^b, mark)
     test
+}
+
+// A condition slot that names a binding (for example `if first { out = piece;
+// first = false }`) can be overwritten inside an arm before `end_joined_if`
+// reads the predicate at the join. Snapshot any non-Temp or bound Bool slot
+// into a fresh Temp before opening the branch.
+priv branch_test: fn(m: shared3.Module, b: ^shared3.Builder, test: Int) -> Int {
+    if test < 0 || shared3.failed2(b) { return test }
+    ^bound: b.f.slot_kind[test] != .Temp
+    if !bound {
+        loop binding in b.bindings {
+            if binding.slot == test {
+                bound = true
+                break
+            }
+        }
+    }
+    if !bound { return test }
+    saved: shared3.temp_like(m, ^b, test)
+    shared3.emit2(^b.f, shared3.Op2.Copy, saved, test, -1, -1, b.line)
+    saved
 }
 
 // A Bool slot holding an `if` condition.
@@ -2723,6 +2757,11 @@ expr_slot_in: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ex
             return call_decl(^m, p, ^b, callee, concrete, args, span, expression_ty)
         }
         .MethodCall(receiver, method, type_args, args) -> {
+            if method.name == "run" && shared3.quiet_point_read(p, b, receiver) {
+                if shared3.quiet_point_run(^m, p, ^b, expression_ty, receiver, args, span) == .Val(quiet_slot) {
+                    return quiet_slot
+                }
+            }
             concrete: shared3.facts2(^m, p, ^b, type_args, span)
             if shared3.failed2(b) { return -1 }
             if shared3.trait_receiver(m, p, shared3.ty2(^m, p, b, receiver), method) {
@@ -2811,7 +2850,8 @@ expr_slot_in: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ex
             }
             shared3.scope_open(^b)
             named: b.bindings.len()
-            test: condition2(^m, p, ^b, cond, span)
+            raw_test: condition2(^m, p, ^b, cond, span)
+            test: branch_test(m, ^b, raw_test)
             mark: b.bindings.len()
             if shared3.failed2(b) { return -1 }
             unit: shared3.unit_type(m, p, expression_ty) || shared3.never_type(m, p, expression_ty)
@@ -2856,8 +2896,8 @@ expr_slot_in: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ex
                 // The value outlives the block's variables: a variable it
                 // moves out of no longer closes it at the block's end.
                 tail_value: shared3.expr2(^m, p, ^b, tail)
-                shared3.close_disarm(^b, tail_value)
                 value = shared3.own3(^m, p, ^b, tail_value)
+                shared3.close_handed(^m, p, ^b, tail_value, value)
             } else if tail_stmt == .Loop(label, loop_body, _) {
                 value = loop_value(^m, p, ^b, expression_ty, label, loop_body, span)
             } else { shared3.stmt2(^m, p, ^b, body[body.len() - 1]) }
@@ -3621,7 +3661,7 @@ sentry_register_elements: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3
     if shared3.body_node2(p, b, node).kind == .Index(list_place, _, kind, _, _, _) {
         if kind == .List || kind == .FixedListProof { base = list_place }
     }
-    if base < 0 { return false }
+    if base == -1 { return false }
     ^backs: [shared3.WriteBack]{}
     list: shared3.place_address(^m, p, ^b, base, ^backs, span)
     if shared3.failed2(b) || list < 0 || backs.len() > 0 || shared3.kind_of(m, b, list) != .Aggregate {
@@ -3652,6 +3692,18 @@ ptr_from_addr: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, t
 // does not run a second time; a fresh value closes (ir_close_fresh) and drops
 // in place. A payload binding's value ends with its carrier box's last owner.
 drop_value: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, value: Int, span: foundation.Span) -> Int {
+    // `consume(x.move())` of a variable the function owns outright, or of one
+    // whose Close its scope runs (a drop-free Close type is never `owned`),
+    // ends it as `consume(x)` does, Close duty and all. A capture, a `^`
+    // parameter or a payload binding is taken by the `.Move` arm instead
+    // (move_capture, move_write_param, move_carrier_payload).
+    if shared3.body_node2(p, b, value).kind == .Move(moved) {
+        if shared3.body_node2(p, b, moved).kind == .Local(local) {
+            if local.persist_key == None && shared3.lookup_local(b, local) == .Val(binding) {
+                if (binding.owned || shared3.closes2(b, binding.slot)) && binding.indirect < 0 && !binding.write && !binding.held_capture { return drop_value(^m, p, ^b, moved, span) }
+            }
+        }
+    }
     value_ty: shared3.ty2(^m, p, b, value)
     if shared3.body_node2(p, b, value).kind == .Local(local) {
         binding: shared3.lookup_local(b, local) ?? return shared3.fail_slot(^b, span, "drop of unknown local {local.name}")
@@ -3688,7 +3740,10 @@ drop_value: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, valu
         }
         return -1
     }
-    slot: shared3.expr2(^m, p, ^b, value)
+    // `consume(b.n)` moves the member out, as `close(b.n)` does
+    // (ir_close_value): the variable no longer ends it.
+    taken: shared3.move_member(^m, p, ^b, value, span)
+    slot: if taken != -2 { taken } else { shared3.expr2(^m, p, ^b, value) }
     if shared3.failed2(b) || slot < 0 { return -1 }
     if b.fresh[slot] && !shared3.close_fresh(^m, p, ^b, slot, span) { return -1 }
     if !shared3.has_drop2(m, b, slot) { return -1 }
@@ -4763,16 +4818,18 @@ loop_value: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty: 
     result: shared3.temp2(m, ^b, row)
     scope_stop: shared3.defer_open_loop_scope(^m, p, ^b, label, body)
     edge: shared3.loop_edge(p, ^m, ^b)
+    loop_lives: shared3.loop_exit_lives(p, ^m, ^b, edge)
     exit: shared3.open2(^b.f, shared3.Op2.Block, b.line)
     top: shared3.open2(^b.f, shared3.Op2.Loop, b.line)
-    b.loops.push(shared3.LoopFrame{label: label.copy(), exit: exit, next: top, mark: b.bindings.len(), guards: b.statement_guards.len(), value: result, edge: edge, scope_stop: scope_stop})
+    b.loops.push(shared3.LoopFrame{label: label.copy(), exit: exit, next: top, mark: b.bindings.len(), guards: b.statement_guards.len(), value: result, edge: edge, lives: loop_lives.lives.move(), before: loop_lives.before.move(), scope_stop: scope_stop})
     shared3.loop_check(^m, ^b)
     shared3.stmts2(^m, p, ^b, body)
-    _: b.loops.pop()
+    closed_loop: shared3.loop_pop_frame(^b)
+    if !shared3.stmts_leave(^m, p, b, body) { shared3.live_set_all(^b, closed_loop.lives) }
     shared3.emit2(^b.f, shared3.Op2.Br, -1, 0, -1, -1, b.line)
     shared3.end2(^b.f, b.line)
     shared3.end2(^b.f, b.line)
-    shared3.loop_join(p, ^m, ^b, edge, false)
+    shared3.loop_join(p, ^m, ^b, edge, false, closed_loop.lives, closed_loop.before)
     b.fresh[result] = shared3.has_drop2(m, b, result)
     guard: shared3.ir_guard_pending(^m, p, ^b, result, span)
     shared3.defer_close_loop_scope(^m, ^b, label)
@@ -5374,27 +5431,19 @@ call_row2: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: 
     ^bridges: [shared3.WriteBack]{}
     ^lends: [shared3.BoxLend]{}
     if receiver >= 0 {
-        if shared3.receiver_access2(p.functions[row].kind) == "move" { shared3.close_disarm(^b, receiver) }
-        slots.push(if shared3.receiver_access2(p.functions[row].kind) == "move" { shared3.own3(^m, p, ^b, receiver) } else { receiver })
-        moves.push(shared3.receiver_access2(p.functions[row].kind) == "move")
+        moving_recv: shared3.receiver_access2(p.functions[row].kind) == "move"
+        owned_recv: if moving_recv { shared3.own3(^m, p, ^b, receiver) } else { receiver }
+        if moving_recv { shared3.close_handed(^m, p, ^b, receiver, owned_recv) }
+        slots.push(owned_recv)
+        moves.push(moving_recv)
         if shared3.receiver_access2(p.functions[row].kind) != "read" { shared3.young_lend(^m, p, ^b, slots[slots.len() - 1]) }
         guards.push(shared3.guard_operand(^m, p, ^b, slots[slots.len() - 1], span))
     }
-    ^held_backs: 0
+    ir_guard_backs(^m, p, ^b, backs, 0, ^guards, span)
     ^held_lends: 0
     loop (index, arg) in args {
         // A later argument can exit before the call. Its predecessors'
-        // address slots do not own the values or shells behind them.
-        loop held_backs < backs.len() {
-            back: backs[held_backs]
-            held_backs += 1
-            if back.map >= 0 {
-                guards.push(ir_guard_cell_owner(^m, p, ^b, back.key, -1, span))
-            }
-            if back.map >= 0 || back.ends {
-                guards.push(ir_guard_cell_owner(^m, p, ^b, back.slot, back.cell, span))
-            }
-        }
+        // address slots do not own the shells behind them.
         loop held_lends < lends.len() {
             prior: lends[held_lends]
             held_lends += 1
@@ -5408,11 +5457,13 @@ call_row2: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: 
             return shared3.fail_slot(^b, span, "coerced call argument")
         }
         if params[index].convention == .Write || arg.mut_borrow {
+            mark: backs.len()
             address: shared3.place_address(^m, p, ^b, arg.value, ^backs, span)
             if shared3.failed2(b) {
                 shared3.unguard_operands(^b, guards)
                 return -1
             }
+            ir_guard_backs(^m, p, ^b, backs, mark, ^guards, span)
             param_ty: shared3.callee_fact(^m, p, b, row, type_args, params[index].ty, span)
             if shared3.failed2(b) {
                 shared3.unguard_operands(^b, guards)
@@ -5428,7 +5479,7 @@ call_row2: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: 
             if held >= 0 && param_row >= 0 && shared3.fn_widens(m, p, held, param_row) {
                 bridge: shared3.fn_bridge(^m, p, ^b, address, held, param_row, span)
                 slots.push(bridge.cell)
-                guards.push(shared3.guard_operand(^m, p, ^b, bridge.cell, span))
+                guards.push(ir_guard_cell_owner(^m, p, ^b, bridge.key, bridge.cell, span))
                 bridges.push(bridge)
                 moves.push(false)
                 skip
@@ -5450,6 +5501,9 @@ call_row2: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: 
                 skip
             }
             slots.push(address)
+            // A temporary given as its own place ends when a later argument
+            // stops; a named place stays with its variable (no guard).
+            guards.push(shared3.guard_operand(^m, p, ^b, address, span))
             moves.push(false)
             shared3.young_lend(^m, p, ^b, address)
             skip
@@ -5503,9 +5557,11 @@ call_row2: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: 
             shared3.unguard_operands(^b, guards)
             return shared3.fail_slot(^b, span, "Unit call argument")
         }
-        if params[index].convention == .Move { shared3.close_disarm(^b, slot) }
-        slots.push(if params[index].convention == .Move { shared3.own3(^m, p, ^b, slot) } else { slot })
-        moves.push(params[index].convention == .Move)
+        moving_arg: params[index].convention == .Move
+        owned_arg: if moving_arg { shared3.own3(^m, p, ^b, slot) } else { slot }
+        if moving_arg { shared3.close_handed(^m, p, ^b, slot, owned_arg) }
+        slots.push(owned_arg)
+        moves.push(moving_arg)
         if params[index].convention == .Move { shared3.young_lend(^m, p, ^b, slots[slots.len() - 1]) }
         guards.push(shared3.guard_operand(^m, p, ^b, slots[slots.len() - 1], span))
     }
@@ -5536,6 +5592,16 @@ priv ir_guard_cell_owner: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3
     b.fresh[slot] = fresh
     if guard >= 0 && cell != slot { b.statement_guards[guard].reload = cell }
     guard
+}
+
+// Guards what the write-backs taken since `mark` own while later arguments
+// are built: the call's address slot does not own the value behind it.
+priv ir_guard_backs: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, backs: [shared3.WriteBack], mark: Int, guards: ^[Int], span: foundation.Span) {
+    loop index in mark..<backs.len() {
+        back: backs[index]
+        if back.map >= 0 { guards.push(ir_guard_cell_owner(^m, p, ^b, back.key, -1, span)) }
+        if back.map >= 0 || back.ends { guards.push(ir_guard_cell_owner(^m, p, ^b, back.slot, back.cell, span)) }
+    }
 }
 
 // A named place stays with its binding, even when a stop is caught and
@@ -6375,7 +6441,8 @@ mixed_switch: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, su
     ^arm_states: [shared3.OwnSnapshot]{}
     ^arm_leaves: [Bool]{}
     loop arm in arms {
-        test: ir_bool_test(^m, p, ^b, arm.condition)
+        raw_test: ir_bool_test(^m, p, ^b, arm.condition)
+        test: branch_test(m, ^b, raw_test)
         if shared3.failed2(b) {
             return
         }
@@ -7623,6 +7690,212 @@ present_wrap: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ro
     assert(findings.len() > 0)
 }
 
+#Test("an if arm that overwrites its bool condition keeps the branch predicate for ownership join") {
+    loop snap in ([Bool]{true, false}) {
+        ^m: shared3.module_new()
+        p: shared3.program_standalone()
+        ^b: shared3.builder_new(shared3.function_new(^m, "overwrite_cond", "test:if.overwrite_cond", "", "overwrite_cond.jet", 1))
+        text_row: shared3.string_row2(^m)
+        flag_row: shared3.type_row2(^m, foundation.TYPE_ID_BOOL) ?? panic("missing Bool row")
+        piece: shared3.new_slot(^b, text_row, shared3.SlotKind.Param, -1)
+        flag_in: shared3.new_slot(^b, flag_row, shared3.SlotKind.Param, -1)
+        first: shared3.new_slot(^b, flag_row, shared3.SlotKind.Local, -1)
+        b.f.param_moved.push(true)
+        b.f.param_moved.push(false)
+        b.bindings.push(shared3.Binding{name: "piece", slot: piece, owned: true})
+        b.bindings.push(shared3.Binding{name: "first", slot: first, owned: false, write: true})
+        _: shared3.emit2(^b.f, shared3.Op2.Copy, first, flag_in, -1, -1, 1)
+        test: if snap { branch_test(m, ^b, first) } else { first }
+        before: shared3.own_states(b, b.bindings.len())
+        _: shared3.open_if(^b.f, test, 2)
+        _: shared3.emit2(^b.f, shared3.Op2.Drop, -1, piece, -1, -1, 2)
+        shared3.set_own_state(^b, 0, shared3.OwnState{owned: false})
+        _: shared3.emit2(^b.f, shared3.Op2.Const, first, 0, -1, -1, 3)
+        then_states: shared3.own_states(b, b.bindings.len())
+        shared3.else2(^b.f, 4)
+        shared3.set_own_states(^b, before)
+        shared3.end_joined_if(p, ^m, ^b, test, before, then_states, false, false, true)
+        binding: b.bindings[0]
+        shared3.drop_binding(m, ^b, binding)
+        _: shared3.emit2(^b.f, shared3.Op2.Return, -1, -1, -1, -1, 5)
+        assert_eq(b.error, "")
+        ^findings: [shared3.Finding]{}
+        shared3.function6(m, shared3.context3(m), b.f, "ir.build", ^findings)
+        if snap {
+            assert_eq(findings.len(), 0)
+        } else {
+            assert(findings.len() > 0)
+            assert_eq(findings[0].rule, shared3.BRANCH_SKEW)
+        }
+    }
+}
+
+#Test("a loop break after a conditional move carries its live flag to the loop join") {
+    loop use_lives in ([Bool]{true, false}) {
+        ^m: shared3.module_new()
+        p: shared3.program_standalone()
+        ^b: shared3.builder_new(shared3.function_new(^m, "loop_cond_break", "test:loop.cond_break", "", "loop_cond_break.jet", 1))
+        text_row: shared3.string_row2(^m)
+        flag_row: shared3.type_row2(^m, foundation.TYPE_ID_BOOL) ?? panic("missing Bool row")
+        wrapper: shared3.new_slot(^b, text_row, shared3.SlotKind.Param, -1)
+        cond1: shared3.new_slot(^b, flag_row, shared3.SlotKind.Param, -1)
+        cond2: shared3.new_slot(^b, flag_row, shared3.SlotKind.Param, -1)
+        b.f.param_moved.push(true)
+        b.f.param_moved.push(false)
+        b.f.param_moved.push(false)
+        b.bindings.push(shared3.Binding{name: "wrapper", slot: wrapper, owned: true})
+        edge: shared3.loop_edge(p, ^m, ^b)
+        before_loop: shared3.own_states(b, b.bindings.len()).bindings
+        lives: if use_lives { shared3.exit_lives(^m, ^b) } else { [Int]{} }
+        exit: shared3.open2(^b.f, shared3.Op2.Block, 2)
+        _: shared3.open2(^b.f, shared3.Op2.Loop, 2)
+        shared3.exit_unless(m, ^b, cond1, exit)
+        inner_before: shared3.own_states(b, b.bindings.len())
+        _: shared3.open_if(^b.f, cond2, 3)
+        _: shared3.emit2(^b.f, shared3.Op2.Drop, -1, wrapper, -1, -1, 3)
+        shared3.set_own_state(^b, 0, shared3.OwnState{owned: false})
+        then_states: shared3.own_states(b, b.bindings.len())
+        shared3.set_own_states(^b, inner_before)
+        shared3.end_joined_if(p, ^m, ^b, cond2, inner_before, then_states, false, false, false)
+        shared3.live_set_all(^b, lives)
+        shared3.loop_leave(^b, edge, b.bindings.len())
+        depth: shared3.depth2(b.f, exit)
+        _: shared3.emit2(^b.f, shared3.Op2.Br, -1, depth, -1, -1, 4)
+        shared3.end2(^b.f, 4)
+        shared3.end2(^b.f, 4)
+        // Deliberately keep `b.bindings` at the post-unconditional-break state
+        // (matching real loop lowering) so `loop_join` must reconcile against `before_loop`.
+        shared3.loop_join(p, ^m, ^b, edge, true, lives, before_loop)
+        binding: b.bindings[0]
+        shared3.drop_binding(m, ^b, binding)
+        _: shared3.emit2(^b.f, shared3.Op2.Return, -1, -1, -1, -1, 5)
+        assert_eq(b.error, "")
+        ^findings: [shared3.Finding]{}
+        shared3.function6(m, shared3.context3(m), b.f, "ir.build", ^findings)
+        if use_lives {
+            assert_eq(findings.len(), 0)
+        } else {
+            assert(findings.len() > 0)
+            assert_eq(findings[0].rule, shared3.BRANCH_SKEW)
+        }
+    }
+}
+
+#Test("a loop skip before consume-and-break keeps exit live flag live on skip path") {
+    loop before_step_end in ([Bool]{true, false}) {
+        ^m: shared3.module_new()
+        p: shared3.program_standalone()
+        ^b: shared3.builder_new(shared3.function_new(^m, "loop_skip_break", "test:loop.skip_break", "", "loop_skip_break.jet", 1))
+        text_row: shared3.string_row2(^m)
+        flag_row: shared3.type_row2(^m, foundation.TYPE_ID_BOOL) ?? panic("missing Bool row")
+        x: shared3.new_slot(^b, text_row, shared3.SlotKind.Param, -1)
+        more: shared3.new_slot(^b, flag_row, shared3.SlotKind.Param, -1)
+        want_skip: shared3.new_slot(^b, flag_row, shared3.SlotKind.Param, -1)
+        b.f.param_moved.push(true)
+        b.f.param_moved.push(false)
+        b.f.param_moved.push(false)
+        b.bindings.push(shared3.Binding{name: "x", slot: x, owned: true})
+        edge: shared3.loop_edge(p, ^m, ^b)
+        before_loop: shared3.own_states(b, b.bindings.len()).bindings
+        lives: shared3.exit_lives(^m, ^b)
+        exit: shared3.open2(^b.f, shared3.Op2.Block, 2)
+        _: shared3.open2(^b.f, shared3.Op2.Loop, 2)
+        shared3.exit_unless(m, ^b, more, exit)
+        step_block: shared3.open2(^b.f, shared3.Op2.Block, 2)
+        _: shared3.open_if(^b.f, want_skip, 3)
+        shared3.live_set_all(^b, lives)
+        skip_depth: shared3.depth2(b.f, step_block)
+        _: shared3.emit2(^b.f, shared3.Op2.Br, -1, skip_depth, -1, -1, 3)
+        shared3.end2(^b.f, 3)
+        _: shared3.emit2(^b.f, shared3.Op2.Drop, -1, x, -1, -1, 4)
+        shared3.set_own_state(^b, 0, shared3.OwnState{owned: false})
+        shared3.live_set_all(^b, lives)
+        shared3.loop_leave(^b, edge, b.bindings.len())
+        exit_depth: shared3.depth2(b.f, exit)
+        _: shared3.emit2(^b.f, shared3.Op2.Br, -1, exit_depth, -1, -1, 4)
+        shared3.end2(^b.f, 4)
+        if !before_step_end { shared3.live_set_all(^b, lives) }
+        _: shared3.emit2(^b.f, shared3.Op2.Br, -1, 0, -1, -1, 4)
+        shared3.end2(^b.f, 4)
+        shared3.end2(^b.f, 4)
+        shared3.loop_join(p, ^m, ^b, edge, true, lives, before_loop)
+        binding: b.bindings[0]
+        shared3.drop_binding(m, ^b, binding)
+        _: shared3.emit2(^b.f, shared3.Op2.Return, -1, -1, -1, -1, 5)
+        assert_eq(b.error, "")
+        ^findings: [shared3.Finding]{}
+        shared3.function6(m, shared3.context3(m), b.f, "ir.build", ^findings)
+        if before_step_end {
+            assert_eq(findings.len(), 0)
+        } else {
+            assert(findings.len() > 0)
+        }
+    }
+}
+
+#Test("a loop break after condition move and reassignment restores exit live flag") {
+    loop unconditional_set in ([Bool]{true, false}) {
+        ^m: shared3.module_new()
+        p: shared3.program_standalone()
+        ^b: shared3.builder_new(shared3.function_new(^m, "loop_cond_reassign", "test:loop.cond_reassign", "", "loop_cond_reassign.jet", 1))
+        text_row: shared3.string_row2(^m)
+        flag_row: shared3.type_row2(^m, foundation.TYPE_ID_BOOL) ?? panic("missing Bool row")
+        x: shared3.new_slot(^b, text_row, shared3.SlotKind.Param, -1)
+        src: shared3.new_slot(^b, text_row, shared3.SlotKind.Param, -1)
+        cond_ok: shared3.new_slot(^b, flag_row, shared3.SlotKind.Param, -1)
+        cond1: shared3.new_slot(^b, flag_row, shared3.SlotKind.Param, -1)
+        cond2: shared3.new_slot(^b, flag_row, shared3.SlotKind.Param, -1)
+        b.f.param_moved.push(true)
+        b.f.param_moved.push(false)
+        b.f.param_moved.push(false)
+        b.f.param_moved.push(false)
+        b.f.param_moved.push(false)
+        b.bindings.push(shared3.Binding{name: "x", slot: x, owned: true})
+        edge: shared3.loop_edge(p, ^m, ^b)
+        before_loop: shared3.own_states(b, b.bindings.len()).bindings
+        lives: shared3.exit_lives(^m, ^b)
+        exit: shared3.open2(^b.f, shared3.Op2.Block, 2)
+        _: shared3.open2(^b.f, shared3.Op2.Loop, 2)
+        // Condition consumes `x` before `exit_unless`.
+        _: shared3.emit2(^b.f, shared3.Op2.Drop, -1, x, -1, -1, 2)
+        shared3.set_own_state(^b, 0, shared3.OwnState{owned: false})
+        shared3.exit_lives_set(^b, lives, before_loop)
+        shared3.exit_unless(m, ^b, cond_ok, exit)
+        _: shared3.open_if(^b.f, cond1, 3)
+        if unconditional_set { shared3.live_set_all(^b, lives) } else { shared3.exit_lives_set(^b, lives, before_loop) }
+        shared3.loop_leave(^b, edge, b.bindings.len())
+        d1: shared3.depth2(b.f, exit)
+        _: shared3.emit2(^b.f, shared3.Op2.Br, -1, d1, -1, -1, 3)
+        shared3.end2(^b.f, 3)
+        // Reassign `x` back to live (matching `before_loop`), then break on `cond2`.
+        fresh: shared3.copy_value(^m, p, ^b, src, foundation.Span{start: 0, end: 0})
+        _: shared3.emit2(^b.f, shared3.Op2.Move, x, fresh, -1, -1, 4)
+        shared3.set_own_state(^b, 0, shared3.OwnState{owned: true})
+        _: shared3.open_if(^b.f, cond2, 4)
+        if unconditional_set { shared3.live_set_all(^b, lives) } else { shared3.exit_lives_set(^b, lives, before_loop) }
+        shared3.loop_leave(^b, edge, b.bindings.len())
+        d2: shared3.depth2(b.f, exit)
+        _: shared3.emit2(^b.f, shared3.Op2.Br, -1, d2, -1, -1, 4)
+        shared3.end2(^b.f, 4)
+        if unconditional_set { shared3.live_set_all(^b, lives) } else { shared3.exit_lives_set(^b, lives, before_loop) }
+        _: shared3.emit2(^b.f, shared3.Op2.Br, -1, 0, -1, -1, 4)
+        shared3.end2(^b.f, 4)
+        shared3.end2(^b.f, 4)
+        shared3.loop_join(p, ^m, ^b, edge, true, lives, before_loop)
+        binding: b.bindings[0]
+        shared3.drop_binding(m, ^b, binding)
+        _: shared3.emit2(^b.f, shared3.Op2.Return, -1, -1, -1, -1, 5)
+        assert_eq(b.error, "")
+        ^findings: [shared3.Finding]{}
+        shared3.function6(m, shared3.context3(m), b.f, "ir.build", ^findings)
+        if unconditional_set {
+            assert_eq(findings.len(), 0)
+        } else {
+            assert(findings.len() > 0)
+        }
+    }
+}
+
 #Test("boxed present acquires before allocating and guards the box across a later operand") {
     ^m: shared3.module_new()
     m.user_values = true
@@ -8058,9 +8331,6 @@ return2: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, value: 
             return
         }
     }
-    // The value leaves with the caller: a variable it is read out of no
-    // longer closes it (a held box is shared by ir_own, not moved).
-    shared3.close_disarm(^b, slot)
     // A variable the return reads is at its last use, since its frame ends
     // here: its own value moves out as `x.move()` would move it, instead of
     // gaining an owner that the variable's scope-end drop then gives back.
@@ -8077,6 +8347,9 @@ return2: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, value: 
     if owned == slot && !b.fresh[slot] && m.types[b.f.slot_type[slot]].kind == .Aggregate && !shared3.has_drop2(m, b, slot) {
         owned = shared3.copy_value(^m, p, ^b, slot, span)
     }
+    // The value leaves with the caller: disarm the source on a move or when
+    // the copy does not leave independent table buffers behind.
+    shared3.close_handed(^m, p, ^b, slot, owned)
     // After a masked early return the function gives the value it chose
     // (BuildMask.jet).
     owned = shared3.masked_result(m, ^b, owned, span)
@@ -8570,8 +8843,11 @@ or_fallback: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty:
     before: shared3.own_states(b, b.bindings.len())
     lends: b.or_lend == value && !view && !view_box && !owned_subject && !b.fresh[subject] && b.moving != subject && result >= 0 && ambient == None && fallback_leaves2(^m, p, b, fallback)
     ^lent: false
+    // `fail() !! 42` over a `Never` success: no value ever takes this path.
+    // A `??` that is itself `Never` ends after both paths (ir_never_ends).
+    impossible: is_result && shared3.never_type(m, p, payload_ty) && !shared3.never_type(m, p, ty)
     shared3.open_if(^b.f, test, b.line)
-    if view {
+    if impossible { shared3.emit2(^b.f, shared3.Op2.Unreachable, -1, -1, -1, -1, b.line) } else if view {
         address: shared3.view_result_address(^m, p, ^b, subject)
         if result >= 0 { shared3.emit2(^b.f, shared3.Op2.Move, result, address, -1, -1, b.line) }
         shared3.release3(m, ^b, subject)
@@ -8648,7 +8924,7 @@ or_fallback: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty:
     if discards && (closing || reads) && !fallback_leaves { shared3.drop_bindings(^m, ^b, mark) }
     shared3.truncate_bindings(^b, mark)
     shared3.end2(^b.f, b.line)
-    shared3.meet_paths(p, ^m, ^b, test, then_states, false, fallback_leaves)
+    shared3.meet_paths(p, ^m, ^b, test, then_states, impossible, fallback_leaves)
     if view && result >= 0 {
         viewed: shared3.allocator_view(m, ^b, result, row)
         if viewed >= 0 { b.fresh[viewed] = false }
@@ -9020,7 +9296,10 @@ list_literal: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty
     ^elements: [Int]{}
     ^guards: [Int]{}
     loop value in values {
-        slot: shared3.value_as(^m, p, ^b, value, element_row, span)
+        read: shared3.value_as(^m, p, ^b, value, element_row, span)
+        // A moved element is taken before the next one is built: `b.moving`
+        // names one slot, so an earlier move would end as a copy.
+        slot: if read >= 0 && b.moving == read { shared3.ir_own_pending(^m, p, ^b, read) } else { read }
         if shared3.failed2(b) {
             shared3.unguard_operands(^b, guards)
             return -1
@@ -9229,12 +9508,13 @@ list_walk: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, label
     countdown: shared3.walk_countdown(p, ^m, ^b, walk_stride)
     scope_stop: shared3.defer_open_loop_scope(^m, p, ^b, label, body)
     edge: shared3.loop_edge(p, ^m, ^b)
+    loop_lives: shared3.loop_exit_lives(p, ^m, ^b, edge)
     exit: shared3.open2(^b.f, shared3.Op2.Block, b.line)
     _: shared3.open2(^b.f, shared3.Op2.Loop, b.line)
     more: shared3.bool_op(p, ^m, ^b, shared3.Op2.Lt, index, length)
     shared3.exit_unless(m, ^b, more, exit)
     step_block: shared3.open2(^b.f, shared3.Op2.Block, b.line)
-    b.loops.push(shared3.LoopFrame{label: label.copy(), exit: exit, next: step_block, mark: b.bindings.len(), guards: b.statement_guards.len(), edge: edge, scope_stop: scope_stop})
+    b.loops.push(shared3.LoopFrame{label: label.copy(), exit: exit, next: step_block, mark: b.bindings.len(), guards: b.statement_guards.len(), edge: edge, lives: loop_lives.lives.move(), before: loop_lives.before.move(), scope_stop: scope_stop})
     shared3.loop_check(^m, ^b)
     address: shared3.element_address(p, ^m, ^b, data, index, stride)
     if item_mutable {
@@ -9302,7 +9582,8 @@ list_walk: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, label
     shared3.walk_stride_enter(p, ^m, ^b, countdown, walk_stride)
     shared3.stmts2(^m, p, ^b, body)
     shared3.walk_stride_leave(^b, countdown)
-    _: b.loops.pop()
+    closed_loop: shared3.loop_pop_frame(^b)
+    if !shared3.stmts_leave(^m, p, b, body) { shared3.live_set_all(^b, closed_loop.lives) }
     shared3.end2(^b.f, b.line)
     shared3.walk_stride_tick(p, ^m, ^b, countdown)
     one: shared3.word_const(^m, ^b, 1)
@@ -9310,7 +9591,7 @@ list_walk: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, label
     shared3.emit2(^b.f, shared3.Op2.Br, -1, 0, -1, -1, b.line)
     shared3.end2(^b.f, b.line)
     shared3.end2(^b.f, b.line)
-    shared3.loop_join(p, ^m, ^b, edge, true)
+    shared3.loop_join(p, ^m, ^b, edge, true, closed_loop.lives, closed_loop.before)
     shared3.defer_close_loop_scope(^m, ^b, label)
     shared3.scope_close(^m, ^b)
     shared3.release_statement_guards(m, ^b, guards)
@@ -9397,6 +9678,7 @@ encoding_reader_walk: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Bui
     countdown: shared3.walk_countdown(p, ^m, ^b, stride)
     scope_stop: shared3.defer_open_loop_scope(^m, p, ^b, label, body)
     edge: shared3.loop_edge(p, ^m, ^b)
+    loop_lives: shared3.loop_exit_lives(p, ^m, ^b, edge)
     exit: shared3.open2(^b.f, shared3.Op2.Block, b.line)
     _: shared3.open2(^b.f, shared3.Op2.Loop, b.line)
     ^backs: [shared3.WriteBack]{}
@@ -9452,7 +9734,7 @@ encoding_reader_walk: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Bui
     option: shared3.box_take(^m, p, ^b, outcome, 8, option_row)
     ir_walk_present(^m, p, ^b, option, exit)
     step_block: shared3.open2(^b.f, shared3.Op2.Block, b.line)
-    b.loops.push(shared3.LoopFrame{label: label.copy(), exit: exit, next: step_block, mark: b.bindings.len(), guards: b.statement_guards.len(), edge: edge, scope_stop: scope_stop})
+    b.loops.push(shared3.LoopFrame{label: label.copy(), exit: exit, next: step_block, mark: b.bindings.len(), guards: b.statement_guards.len(), edge: edge, lives: loop_lives.lives.move(), before: loop_lives.before.move(), scope_stop: scope_stop})
     shared3.defer_open_pass_scope(^m, p, ^b, body)
     option_guard: shared3.ir_guard_pending(^m, p, ^b, option, span)
     shared3.loop_check(^m, ^b)
@@ -9467,14 +9749,15 @@ encoding_reader_walk: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Bui
     shared3.walk_stride_enter(p, ^m, ^b, countdown, stride)
     shared3.stmts2(^m, p, ^b, body)
     shared3.walk_stride_leave(^b, countdown)
-    _: b.loops.pop()
+    closed_loop: shared3.loop_pop_frame(^b)
     shared3.scope_close(^m, ^b)
+    if !shared3.stmts_leave(^m, p, b, body) { shared3.live_set_all(^b, closed_loop.lives) }
     shared3.end2(^b.f, b.line)
     shared3.walk_stride_tick(p, ^m, ^b, countdown)
     shared3.emit2(^b.f, shared3.Op2.Br, -1, 0, -1, -1, b.line)
     shared3.end2(^b.f, b.line)
     shared3.end2(^b.f, b.line)
-    shared3.loop_join(p, ^m, ^b, edge, true)
+    shared3.loop_join(p, ^m, ^b, edge, true, closed_loop.lives, closed_loop.before)
     shared3.defer_close_loop_scope(^m, ^b, label)
     shared3.scope_close(^m, ^b)
 }
@@ -10387,7 +10670,7 @@ err_as_transient: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder
     owned: shared3.own3(^m, p, ^b, taken)
     if shared3.failed2(b) || owned < 0 { return -1 }
     error_row: b.f.slot_type[owned]
-    marked: shared3.ir_runtime_take_result(^m, ^b, "jet_err_mark_transient", [Int]{owned}, error_row)
+    marked: shared3.runtime3(^m, ^b, "jet_err_mark_transient", [Int]{owned}, error_row)
     b.fresh[marked] = true
     marked
 }
@@ -10413,7 +10696,7 @@ err_transient_body: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Build
     }
     if function.name == "as_transient" && shared3.receiver_access2(function.kind) == "move" && shared3.default_err(m, p, returned) {
         shared3.disown(^b, self_slot)
-        marked: shared3.ir_runtime_take_result(^m, ^b, "jet_err_mark_transient", [Int]{self_slot}, b.f.result)
+        marked: shared3.runtime3(^m, ^b, "jet_err_mark_transient", [Int]{self_slot}, b.f.result)
         b.fresh[marked] = true
         shared3.return_slot(^m, p, ^b, marked, function.source_span)
         return true
@@ -11434,7 +11717,9 @@ stmt2: fn(m: ^Module, p: Program, b: ^Builder, statement: Int) {
     b.sentry_nest = nest + 1
     b.sentry_lends = 0
     if b.sentry_lending { sentry_statement(^m, ^b, b.sentry_nest) }
+    before: open_lists(b)
     stmt_body(^m, p, ^b, statement)
+    if !failed2(b) { open_lists_check(^b, before, body_stmt_span(p, b, statement)) }
     terminated: ir_block_terminated(b.f, first)
     opened: b.sentry_lends > 0
     if opened && !terminated && !failed2(b) { sentry_statement(^m, ^b, b.sentry_nest) }
@@ -11442,6 +11727,7 @@ stmt2: fn(m: ^Module, p: Program, b: ^Builder, statement: Int) {
     b.sentry_lends = if opened { lends + 1 } else { lends }
     b.statement_depth = depth
     release_statement_guards(m, ^b, mark, terminated)
+    ledger_statement_end(m, ^b, first)
     span: body_stmt_span(p, b, statement)
     call_sites_mark(m, p, ^b, first, span)
 }
@@ -11698,6 +11984,7 @@ expr2: fn(m: ^Module, p: Program, b: ^Builder, expression: Int) -> Int {
     fix_expr(m, p, ^b, expression, slot)
     span: body_node_span(p, b, expression)
     call_sites_mark(m, p, ^b, first, span)
+    ledger_note(^m, p, ^b, slot, span)
     if b.assert_captures.len() > 0 && slot >= 0 {
         assert_capture_record(^m, p, ^b, expression, slot)
     }
@@ -12033,8 +12320,8 @@ call_row_typed_values: fn(m: ^Module, p: Program, b: ^Builder, row: Int, type_ar
             return fail_slot(^b, span, "call of {p.functions[row].key} writing a value")
         }
         moving: params[index].convention == .Move
-        if moving { close_disarm(^b, value) }
         slot: if moving { own3(^m, p, ^b, value) } else { value }
+        if moving { close_handed(^m, p, ^b, value, slot) }
         if failed2(b) {
             unguard_operands(^b, guards)
             return -1
@@ -12052,6 +12339,89 @@ priv(package) ir_guard_call_shell: fn(m: ^Module, p: Program, b: ^Builder, slot:
     glue: trait_free_helper(^m, p, ^b, b.f.slot_type[slot], bytes)
     hold_statement_guard(^b, slot, glue, false)
     b.statement_guards.len() - 1
+}
+
+// What a call holds from its evaluated arguments to its last release
+// (ir_call_hold): the first statement guard it took, the guards of its
+// converted functions, its map entries (key and value pairs) and its frame
+// cells, and that of its last lent box (-1: none).
+priv CallHold: struct {
+    mark: Int,
+    bridges: [Int],
+    maps: [Int],
+    scalars: [Int],
+    last_shell: Int,
+}
+
+// Every kind of call holds its arguments here and ends them in
+// ir_call_settle. The values the callee does not take (`moves`) are guarded
+// across it when `held`: something between the call and their release can stop.
+priv ir_call_hold: fn(m: ^Module, p: Program, b: ^Builder, slots: [Int], moves: [Bool], backs: [WriteBack], bridges: [WriteBack], lends: [BoxLend], bracketed: Bool, held: Bool, span: foundation.Span) -> CallHold {
+    ^call_hold: CallHold{mark: b.statement_guards.len(), bridges: [Int]{}, maps: [Int]{}, scalars: [Int]{}, last_shell: -1}
+    if !held || !m.stop_points || b.stopping { return call_hold }
+    loop (index, slot) in slots {
+        if !bracketed && moves[index] { skip }
+        guard: ir_guard_pending(^m, p, ^b, slot, span)
+        if guard >= 0 { b.statement_guards[guard].while_fresh = true }
+    }
+    loop lend in lends {
+        call_hold.last_shell = ir_guard_call_shell(^m, p, ^b, lend.boxed, lend.box_bytes)
+        if lend.wrapper >= 0 { call_hold.last_shell = ir_guard_call_shell(^m, p, ^b, lend.wrapper, lend.wrapper_bytes) }
+    }
+    loop bridge in bridges {
+        call_hold.bridges.push(if bridge.held >= 0 { ir_guard_cell_owner(^m, p, ^b, bridge.key, bridge.cell, span) } else { -1 })
+    }
+    loop back in backs {
+        if back.map < 0 { skip }
+        call_hold.maps.push(ir_guard_cell_owner(^m, p, ^b, back.key, -1, span))
+        call_hold.maps.push(ir_guard_cell_owner(^m, p, ^b, back.slot, back.cell, span))
+    }
+    loop back in backs {
+        if back.map < 0 { call_hold.scalars.push(ir_guard_scalar_back(^m, p, ^b, back, span)) }
+    }
+    call_hold
+}
+
+// After the call that made `dst` (-1: no result): a stopped call commits no
+// write-back; one that returned puts its written places back, then each
+// argument the callee did not take closes and drops, once.
+priv ir_call_settle: fn(m: ^Module, p: Program, b: ^Builder, dst: Int, slots: [Int], moves: [Bool], backs: [WriteBack], bridges: [WriteBack], lends: [BoxLend], bracketed: Bool, call_hold: CallHold, span: foundation.Span) {
+    if m.stop_points && !b.stopping && (bracketed || backs.len() > 0 || bridges.len() > 0 || lends.len() > 0) {
+        owns_result: dst >= 0 && b.views.get(dst) == None && (has_drop2(m, b, dst) || slot_close_glue(^m, p, ^b, dst, false, span) >= 0)
+        if owns_result || backs.len() > 0 || bridges.len() > 0 || lends.len() > 0 {
+            if bracketed {
+                stop_point_open(^m, ^b, STOP_POLL_KEY)
+                b.stopping = true
+                _: host_method_words(^m, p, ^b, foundation.TYPE_ID_BOOL, "Impure.leave", [Int]{}, span)
+                b.stopping = false
+                stop_point_end(^m, ^b)
+            } else {
+                stop_check(^m, ^b)
+            }
+            if owns_result { _: ir_guard_pending(^m, p, ^b, dst, span) }
+        }
+    }
+    if bracketed { _: host_method_words(^m, p, ^b, foundation.TYPE_ID_BOOL, "Impure.leave", [Int]{}, span) }
+    // Ordinary reloads and releases precede the first stoppable MapSet.
+    unguard_operands(^b, call_hold.scalars)
+    write_backs_guarded(^m, p, ^b, backs, call_hold.maps, span)
+    // Latest first, so each earlier guard keeps its place.
+    ^at: bridges.len() - 1
+    loop at >= 0 {
+        bridge: bridges[at]
+        if at < call_hold.bridges.len() { unguard_lent_handle_base(^b, call_hold.bridges[at]) }
+        at -= 1
+        if bridge.held >= 0 { fn_store_back(^m, p, ^b, bridge, span) } else { fixed_store_back(^m, p, ^b, bridge.slot, bridge.cell) }
+    }
+    loop (index, slot) in slots {
+        if !moves[index] {
+            close_temporary(^m, p, ^b, slot, span)
+            release3(m, ^b, slot)
+        }
+    }
+    box_lends_end(^m, p, ^b, lends, call_hold.last_shell)
+    stop_check(^m, ^b)
+    ir_unguard_releases(^b, call_hold.mark)
 }
 
 // The Call of function row `row` on its argument `slots` (moved where
@@ -12093,30 +12463,7 @@ call_row_emit: fn(m: ^Module, p: Program, b: ^Builder, row: Int, type_args: [fou
     // A build invocation's call inside an `#Impure` block runs between the
     // host marks: the file calls it makes anywhere below are that block's.
     bracketed: p.invocation && b.impure > 0
-    pending: b.statement_guards.len()
-    post_call: m.stop_points && !b.stopping && (bracketed || backs.len() > 0 || bridges.len() > 0 || lends.len() > 0)
-    ^map_guards: [Int]{}
-    ^scalar_guards: [Int]{}
-    ^last_shell: -1
-    if post_call {
-        loop (index, slot) in slots {
-            if !bracketed && moves[index] { skip }
-            guard: ir_guard_pending(^m, p, ^b, slot, span)
-            if guard >= 0 { b.statement_guards[guard].while_fresh = true }
-        }
-        loop lend in lends {
-            last_shell = ir_guard_call_shell(^m, p, ^b, lend.boxed, lend.box_bytes)
-            if lend.wrapper >= 0 { last_shell = ir_guard_call_shell(^m, p, ^b, lend.wrapper, lend.wrapper_bytes) }
-        }
-        loop back in backs {
-            if back.map < 0 { skip }
-            map_guards.push(ir_guard_cell_owner(^m, p, ^b, back.key, -1, span))
-            map_guards.push(ir_guard_cell_owner(^m, p, ^b, back.slot, back.cell, span))
-        }
-        loop back in backs {
-            if back.map < 0 { scalar_guards.push(ir_guard_scalar_back(^m, p, ^b, back, span)) }
-        }
-    }
+    call_hold: ir_call_hold(^m, p, ^b, slots, moves, backs, bridges, lends, bracketed, bracketed || backs.len() > 0 || bridges.len() > 0 || lends.len() > 0, span)
     if bracketed { _: host_method_words(^m, p, ^b, foundation.TYPE_ID_BOOL, "Impure.enter", [Int]{}, span) }
     start: args2(^b.f, slots)
     if {
@@ -12135,42 +12482,16 @@ call_row_emit: fn(m: ^Module, p: Program, b: ^Builder, row: Int, type_args: [fou
         }
         else -> emit2(^b.f, Op2.Call, dst, callee, start, slots.len(), b.line)
     }
+    ledger_follow(m, ^b, b.f.op.len() - 1)
     // Both call forms consume here, even if the producer stopped. No
     // result exists on that edge, and it must not commit a map edit.
     loop (index, slot) in slots {
-        if moves[index] { b.fresh[slot] = false }
-    }
-    if post_call {
-        owns_result: dst >= 0 && b.views.get(dst) == None && (has_drop2(m, b, dst) || slot_close_glue(^m, p, ^b, dst, false, span) >= 0)
-        if owns_result || backs.len() > 0 || lends.len() > 0 {
-            if bracketed {
-                stop_point_open(^m, ^b, STOP_POLL_KEY)
-                b.stopping = true
-                _: host_method_words(^m, p, ^b, foundation.TYPE_ID_BOOL, "Impure.leave", [Int]{}, span)
-                b.stopping = false
-                stop_point_end(^m, ^b)
-            } else {
-                stop_check(^m, ^b)
-            }
-            if owns_result { _: guard_until_release(^m, p, ^b, dst, span) }
+        if moves[index] {
+            b.fresh[slot] = false
+            ledger_taken(^b, slot)
         }
     }
-    if bracketed { _: host_method_words(^m, p, ^b, foundation.TYPE_ID_BOOL, "Impure.leave", [Int]{}, span) }
-    // Ordinary reloads and releases precede the first stoppable MapSet.
-    unguard_operands(^b, scalar_guards)
-    write_backs_guarded(^m, p, ^b, backs, map_guards, span)
-    loop bridge in bridges {
-        if bridge.held >= 0 { fn_store_back(^m, p, ^b, bridge, span) } else { fixed_store_back(^m, p, ^b, bridge.slot, bridge.cell) }
-    }
-    loop (index, slot) in slots {
-        if !moves[index] {
-            close_temporary(^m, p, ^b, slot, span)
-            release3(m, ^b, slot)
-        }
-    }
-    box_lends_end(^m, p, ^b, lends, last_shell)
-    stop_check(^m, ^b)
-    ir_unguard_releases(^b, pending)
+    ir_call_settle(^m, p, ^b, dst, slots, moves, backs, bridges, lends, bracketed, call_hold, span)
     // A diverging call can unwind through the poll but cannot reach a
     // value join, even inside an arm with no result slot to adapt.
     if never_type(m, p, returned) { emit2(^b.f, Op2.Unreachable, -1, -1, -1, -1, b.line) }
@@ -12664,6 +12985,7 @@ loop_jump: fn(m: ^Module, p: Program, b: ^Builder, label: String?, exit: Bool, s
     }
     if leave_loops > 0 { contract_block_exit(^m, p, ^b, leave_loops) }
     leaving: if exit { frame.value } else { -1 }
+    ledger_exit(^m, ^b, if exit { frame.exit } else { frame.next }, leaving)
     exit_statement_guards(^b, frame.guards, -1, leaving)
     // A defer can poll during the unwind. Hide only the already-ended
     // suffix, retaining enclosing operands and the outgoing break value.
@@ -12685,6 +13007,7 @@ loop_jump: fn(m: ^Module, p: Program, b: ^Builder, label: String?, exit: Bool, s
             b.statement_guards.push(guard)
         }
     }
+    live_set_all(^b, frame.lives)
     if exit { loop_leave(^b, frame.edge, frame.mark) }
     depth: depth2(b.f, if exit { frame.exit } else { frame.next })
     _: emit2(^b.f, Op2.Br, -1, depth, -1, -1, b.line)
@@ -12693,8 +13016,10 @@ loop_jump: fn(m: ^Module, p: Program, b: ^Builder, label: String?, exit: Bool, s
 // `place (op)= slot` into the storage of type row `row` at `address`: the
 // operation reads the current value; unless `initializing`, a plainly
 // overwritten value closes, as a field write closes it, and a value with
-// drop glue drops; then the result is stored.
-assign_at: fn(m: ^Module, p: Program, b: ^Builder, address: Int, row: Int, op: foundation.BinOp?, value: Int, value_ty: foundation.TypeID, initializing: Bool, span: foundation.Span) {
+// drop glue drops; then the result is stored. A `settled` value is in the
+// storage's allocator already, so with a fresh value and no operation the
+// whole assignment has no poll (rows_scatter).
+assign_at: fn(m: ^Module, p: Program, b: ^Builder, address: Int, row: Int, op: foundation.BinOp?, value: Int, value_ty: foundation.TypeID, initializing: Bool, span: foundation.Span, settled: Bool{false}) {
     ^slot: value
     ^current: -1
     if op == .Val(binary) {
@@ -12737,7 +13062,7 @@ assign_at: fn(m: ^Module, p: Program, b: ^Builder, address: Int, row: Int, op: f
     }
     store_at(^m, p, ^b, address, 0, slot)
     unguard_lent_handle_base(^b, pending)
-    move_stored(^m, p, ^b, row, address, 0)
+    if !settled { move_stored(^m, p, ^b, row, address, 0) }
 }
 
 // `loop x in value` over a type with an `Iterable` impl: `iter` takes the
@@ -12796,6 +13121,7 @@ iterable_walk: fn(m: ^Module, p: Program, b: ^Builder, label: String?, variable:
     countdown: walk_countdown(p, ^m, ^b, stride)
     scope_stop: defer_open_loop_scope(^m, p, ^b, label, body)
     edge: loop_edge(p, ^m, ^b)
+    loop_lives: loop_exit_lives(p, ^m, ^b, edge)
     exit: open2(^b.f, Op2.Block, b.line)
     _: open2(^b.f, Op2.Loop, b.line)
     ^backs: [WriteBack]{}
@@ -12826,7 +13152,7 @@ iterable_walk: fn(m: ^Module, p: Program, b: ^Builder, label: String?, variable:
     }
     ir_walk_present(^m, p, ^b, option, exit)
     step_block: open2(^b.f, Op2.Block, b.line)
-    b.loops.push(LoopFrame{label: label.copy(), exit: exit, next: step_block, mark: b.bindings.len(), guards: b.statement_guards.len(), edge: edge, scope_stop: scope_stop})
+    b.loops.push(LoopFrame{label: label.copy(), exit: exit, next: step_block, mark: b.bindings.len(), guards: b.statement_guards.len(), edge: edge, lives: loop_lives.lives.move(), before: loop_lives.before.move(), scope_stop: scope_stop})
     defer_open_pass_scope(^m, p, ^b, body)
     option_guard: ir_guard_pending(^m, p, ^b, option, span)
     loop_check(^m, ^b)
@@ -12841,14 +13167,15 @@ iterable_walk: fn(m: ^Module, p: Program, b: ^Builder, label: String?, variable:
     walk_stride_enter(p, ^m, ^b, countdown, stride)
     stmts2(^m, p, ^b, body)
     walk_stride_leave(^b, countdown)
-    _: b.loops.pop()
+    closed_loop: loop_pop_frame(^b)
     scope_close(^m, ^b)
+    if !stmts_leave(^m, p, b, body) { live_set_all(^b, closed_loop.lives) }
     end2(^b.f, b.line)
     walk_stride_tick(p, ^m, ^b, countdown)
     emit2(^b.f, Op2.Br, -1, 0, -1, -1, b.line)
     end2(^b.f, b.line)
     end2(^b.f, b.line)
-    loop_join(p, ^m, ^b, edge, true)
+    loop_join(p, ^m, ^b, edge, true, closed_loop.lives, closed_loop.before)
     defer_close_loop_scope(^m, ^b, label)
     scope_close(^m, ^b)
 }
@@ -13233,6 +13560,7 @@ build_lambda: fn(m: ^Module, p: Program, b: ^Builder, job: LambdaJob) {
         }
     }
     b.ret = returned ?? foundation.type_none()
+    sentry_lambda_frame(^m, p, ^b)
     effect_scope_frame(p, ^m, ^b, lambda.effect_scope)
     if lambda.executable == {
         .Expr(value) -> { return2(^m, p, ^b, Val(value), span) }
@@ -13268,6 +13596,7 @@ indirect_call: fn(m: ^Module, p: Program, b: ^Builder, callee: Int, args: [found
     ^guards: [Int]{guard_operand(^m, p, ^b, boxed, span)}
     ^backs: [WriteBack]{}
     ^bridges: [WriteBack]{}
+    ^takes: [Int]{}
     loop (index, arg) in args {
         if arg.spread {
             unguard_operands(^b, guards)
@@ -13279,11 +13608,13 @@ indirect_call: fn(m: ^Module, p: Program, b: ^Builder, callee: Int, args: [found
             return fail_slot(^b, span, "argument type {params[index]}")
         }
         if types.function_param_writes(metadata, index) || arg.mut_borrow {
+            mark: backs.len()
             address: place_address(^m, p, ^b, arg.value, ^backs, span)
             if failed2(b) {
                 unguard_operands(^b, guards)
                 return -1
             }
+            ir_guard_backs(^m, p, ^b, backs, mark, ^guards, span)
             // A converting closure's written function argument (ir_fn_widen)
             // of the other failing form goes through a converted copy of it
             // (ir_fn_bridge). An inline `[T#N]` written as a `[T]` goes
@@ -13293,7 +13624,7 @@ indirect_call: fn(m: ^Module, p: Program, b: ^Builder, callee: Int, args: [found
             if held >= 0 && fn_widens(m, p, held, row) {
                 bridge: fn_bridge(^m, p, ^b, address, held, row, span)
                 slots.push(bridge.cell)
-                guards.push(guard_operand(^m, p, ^b, bridge.cell, span))
+                guards.push(ir_guard_cell_owner(^m, p, ^b, bridge.key, bridge.cell, span))
                 bridges.push(bridge)
                 skip
             }
@@ -13305,6 +13636,7 @@ indirect_call: fn(m: ^Module, p: Program, b: ^Builder, callee: Int, args: [found
                 skip
             }
             slots.push(address)
+            guards.push(guard_operand(^m, p, ^b, address, span))
             skip
         }
         ^slot: value_as(^m, p, ^b, arg.value, row, span)
@@ -13318,7 +13650,10 @@ indirect_call: fn(m: ^Module, p: Program, b: ^Builder, callee: Int, args: [found
             return fail_slot(^b, span, "Unit argument of an indirect call")
         }
         end_moved_argument(p, ^b, arg.value, slot)
-        if fn_param_takes(metadata, index) { close_disarm(^b, slot) }
+        if fn_param_takes(metadata, index) {
+            close_disarm(^b, slot)
+            if b.fresh[slot] && !lent2(b, slot) { takes.push(slot) }
+        }
         slots.push(slot)
         guards.push(guard_operand(^m, p, ^b, slot, span))
     }
@@ -13337,25 +13672,22 @@ indirect_call: fn(m: ^Module, p: Program, b: ^Builder, callee: Int, args: [found
             }
         }
     }
-    // Adapting the result may allocate while the call still borrows its
-    // operands. Write-back can end a bridge before the final poll.
-    loop guard in guards {
-        if guard >= 0 { b.statement_guards[guard].while_fresh = true }
-    }
-    called: closure_code_call(^m, p, ^b, boxed, code_row, slots, result_row, span)
-    if failed2(b) {
-        unguard_operands(^b, guards)
-        return -1
-    }
-    write_backs2(^m, p, ^b, backs, span)
-    loop bridge in bridges {
-        if bridge.held >= 0 { fn_store_back(^m, p, ^b, bridge, span) } else { fixed_store_back(^m, p, ^b, bridge.slot, bridge.cell) }
-    }
-    // The call only lends its box and its arguments.
-    loop slot in slots { release3(m, ^b, slot) }
-    stop_check(^m, ^b)
-    unguard_lent_handle_base(^b, called.guard)
     unguard_operands(^b, guards)
+    // The code behind the box closes its own copy of a taken argument, so
+    // from here the call only drops the temporary it was lent.
+    loop slot in takes {
+        _: b.tuple_loans.remove(slot)
+        b.lent[slot] = true
+    }
+    // The call only lends its box and its arguments. Adapting the result can
+    // allocate, and so stop, before they end.
+    lent: [loop _ in slots { false }]
+    call_hold: ir_call_hold(^m, p, ^b, slots, lent, backs, bridges, [BoxLend]{}, false, true, span)
+    called: closure_code_call(^m, p, ^b, boxed, code_row, slots, result_row, span)
+    if failed2(b) { return -1 }
+    if called.guard >= 0 { b.statement_guards[called.guard].while_fresh = true }
+    ir_call_settle(^m, p, ^b, called.slot, slots, lent, backs, bridges, [BoxLend]{}, false, call_hold, span)
+    loop slot in takes { _: b.lent.remove(slot) }
     called.slot
 }
 

@@ -649,7 +649,7 @@ leaf_coverage: fn(root: String) -> LeafCoverage {
     indirect: [String]{"clone3", "set_robust_list", "symlinkat", "set_tid_address", "tkill", "exit", "rseq", "fchmodat", "rt_sigreturn", "clone", "rt_sigaction", "rt_sigprocmask", "writev", "arch_prctl"}
     // Direct wrappers outside the runtime export closure. A change in either
     // direction must update this inventory, not silently change coverage.
-    unlinked: [String]{"brk", "dup3", "personality", "ptrace", "signalfd4"}
+    unlinked: [String]{"brk", "dup3", "personality", "ptrace"}
     // Discharged by the one typed caller of the forwarding adapter.
     forwarded: [String]{"capset", "chroot", "mount_setattr", "move_mount", "open_tree"}
     ^rows: [String]{}
@@ -789,6 +789,38 @@ CORE_CACHE_FILES: [String]{
     "core.interface",
     "core.bodies",
     "core.jci",
+}
+
+// Core allocation, free, drop, and string exports that must stay absent from
+// runtime.stops (their checks end the process or defer hooks rather than
+// publishing a task stop). Any appearance adds post-call stop polls across
+// every Jet program.
+RUNTIME_MUST_STAY_QUIET: [String]{
+    "jet_rt_alloc",
+    "jet_rt_alloc_8",
+    "jet_rt_alloc_value",
+    "jet_rt_alloc_value_8",
+    "jet_rt_alloc_value_grow",
+    "jet_rt_alloc_value_try",
+    "jet_rt_free",
+    "jet_rt_free_8",
+    "jet_rt_int_drop",
+    "jet_rt_string_drop",
+    "jet_rt_string_builder_push",
+    "jet_string_bytes",
+    "jet_string_from_bytes",
+}
+
+// Index in RUNTIME_MUST_STAY_QUIET of the first forbidden export present in
+// `stops`, or -1 when all of them stay quiet.
+stops_receipt_quiet_violation: fn(stops: String) -> Int {
+    loop line in stops.split("\n") {
+        if line == "" { skip }
+        loop (i, quiet) in RUNTIME_MUST_STAY_QUIET {
+            if line == quiet { return i }
+        }
+    }
+    -1
 }
 
 // Cryptographic key for a full RuntimePack cache entry: hashes the compiler
@@ -1149,6 +1181,10 @@ build: fn(tool: Toolchain, work: String, library: String, flags: Flags, compiler
             if name != "" && !exports.contains(name) {
                 fail("runtime stops receipt names a symbol the checked exports lack")
             }
+        }
+        quiet_hit: stops_receipt_quiet_violation(stops)
+        if quiet_hit >= 0 {
+            fail("runtime stops receipt names `{RUNTIME_MUST_STAY_QUIET[quiet_hit]}`, which must stay quiet")
         }
         // The thread receipt (Request.jet ir_thread_exports): the exports that can
         // start a second thread, or `*` when a lifecycle hook can.
@@ -1607,6 +1643,17 @@ run: fn() {
     assert(core_threads_unexported(exports, "core_a\ncore_c\n"))
     // A symbol is the whole first field, never a prefix of one.
     assert(core_threads_unexported(exports, "core\n"))
+}
+
+#Test("a runtime stops receipt rejects core alloc, free, drop and string exports") {
+    assert_eq(stops_receipt_quiet_violation("jet_rt_sleep\njet_rt_panic_message\n"), -1)
+    assert(stops_receipt_quiet_violation("jet_rt_sleep\njet_rt_alloc_8\n") >= 0)
+    assert(stops_receipt_quiet_violation("jet_rt_free_8\n") >= 0)
+    assert(stops_receipt_quiet_violation("jet_rt_int_drop\n") >= 0)
+    assert(stops_receipt_quiet_violation("jet_rt_string_drop\n") >= 0)
+    assert(stops_receipt_quiet_violation("jet_string_from_bytes\n") >= 0)
+    // A symbol is the whole line, never a prefix of one.
+    assert_eq(stops_receipt_quiet_violation("jet_rt_alloc_8_extra\n"), -1)
 }
 
 #Test("unit names only type-shaped fragments, each once") {

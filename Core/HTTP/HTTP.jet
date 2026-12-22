@@ -4873,6 +4873,15 @@ priv http_static_routes_check_mount: fn(call: CompilerCall) -> HTTPStaticMountFi
     None
 }
 
+// Whether a lowered call's receiver is a written place (`mux`, `self.mux`).
+// The lowering reads a place where it stands at every use: naming it runs
+// nothing, and binding it would keep a copy the program never wrote. Any
+// other receiver is bound once, so it runs once.
+priv http_rule_is_place: fn(expr: ExprInfo) -> Bool {
+    if expr.kind == .Field && expr.args.len() == 1 { return http_rule_is_place(expr.args[0]) }
+    expr.kind == .Name || expr.kind == .Param
+}
+
 priv http_static_routes_lower_mount: fn(call: CompilerCall) -> Code? {
     if call.args.len() != 1 && call.args.len() != 2 { return None }
     recv: call.receiver ?? return None
@@ -4886,8 +4895,9 @@ priv http_static_routes_lower_mount: fn(call: CompilerCall) -> Code? {
     svc_expr: svc_arg.expr ?? return None
     if svc_arg.type.kind != .Struct { return None }
     info: svc_arg.type.type_info() ?? return None
+    place: http_rule_is_place(recv_expr)
+    mux: if place { #code { #{recv_expr} } } else { #code { __mux } }
     ^body: #code {
-        __mux: #{recv_expr}
         __svc: #{svc_expr}
         HTTPMountRecord{}.mount(__svc)
     }
@@ -4916,12 +4926,12 @@ priv http_static_routes_lower_mount: fn(call: CompilerCall) -> Code? {
                     meth_code: #code { __ident(#{meth_raw}) }
                     body = #code {
                         #{body}
-                        _: __mux.custom(#{meth_code}, #{path_code}, #{handler_code})
+                        _: #{mux}.custom(#{meth_code}, #{path_code}, #{handler_code})
                     }
                 } else {
                     body = #code {
                         #{body}
-                        _: __mux.#{verb}(#{path_code}, #{handler_code})
+                        _: #{mux}.#{verb}(#{path_code}, #{handler_code})
                     }
                 }
             } else if http_mount_is_ws(marker) {
@@ -4931,14 +4941,21 @@ priv http_static_routes_lower_mount: fn(call: CompilerCall) -> Code? {
                         handler_code: http_mount_forwarding_lambda(method)
                         body = #code {
                             #{body}
-                            _: __mux.websocket(#{joined}, #{handler_code})
+                            _: #{mux}.websocket(#{joined}, #{handler_code})
                         }
                     }
                 }
             }
         }
     }
+    if place {
+        return Val(#code {
+            #{body}
+            #{recv_expr}.copy()
+        })
+    }
     Val(#code {
+        __mux: #{recv_expr}
         #{body}
         __mux
     })

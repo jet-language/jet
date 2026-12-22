@@ -373,13 +373,11 @@ expression_struct_field_finish: fn(type_delta: ^[foundation.InternerDelta], tabl
         check.diagnostics.push(shared3.type_mismatch(^type_delta, expected_type, expected_type2, overlay.ast_over_expr_span(tables, check.tables_own, field_value), program))
         return None
     }
-    if !shared3.copy_site_record_move(^type_delta, tables, field_value, "the struct literal", program, environment, ^check) {
-        return None
-    }
+    given: shared3.copy_site_take(^type_delta, tables, field_value, ^^checked, "the struct literal", program, environment, ^check) ?? return None
     check.context.name_references.push(^^use_site)
     if holds_view { check.context.view_field_values.push(overlay.ast_over_expr_span(tables, check.tables_own, field_value)) }
     boxed: reference.boxed
-    initialized: if atomic_payload { atomic_field_initializer(^type_delta, tables, field_ty, ^^checked, field_value, program, environment, ^check) ?? return None } else { checked.move() }
+    initialized: if atomic_payload { atomic_field_initializer(^type_delta, tables, field_ty, ^^given, field_value, program, environment, ^check) ?? return None } else { given.move() }
     Val(shared3.TStructFieldValue{field: reference.move(), value: initialized, boxed: boxed})
 }
 
@@ -527,9 +525,9 @@ expression_core_record_field_value: fn(type_delta: ^[foundation.InternerDelta], 
         check.diagnostics.push(shared3.type_mismatch(^type_delta, expected_type, expected_type2, overlay.ast_over_expr_span(tables, check.tables_own, field_value), program))
         return None
     }
-    if !shared3.copy_site_record_move(^type_delta, tables, field_value, "the struct literal", program, environment, ^check) { return None }
+    given: shared3.copy_site_take(^type_delta, tables, field_value, ^^checked, "the struct literal", program, environment, ^check) ?? return None
     reference: foundation.TFieldRef{owner: None, name: field.name.copy(), ty: foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, field.ty), boxed: false}
-    Val(shared3.TStructFieldValue{field: reference, value: checked, boxed: false})
+    Val(shared3.TStructFieldValue{field: reference, value: given, boxed: false})
 }
 
 expression_core_record_literal: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, owner_name: String, fields: [foundation.ExprField], span: foundation.Span, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
@@ -677,6 +675,8 @@ priv sema_expression_struct_literal_checked: fn(type_delta: ^[foundation.Interne
 priv sema_expression_struct_definition: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, struct_name: String, type_args: [foundation.TypeID], fields: [foundation.ExprField], inferred: Bool, as_trait: String?, span: foundation.Span, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck, owner: types_mod.Symbol, initial_ty: foundation.TypeID, spread_index: Int, initial_base: ^^shared3.TExpr?, struct_def: foundation.StructDef) -> shared3.TExpr? {
     ^result_ty: initial_ty
     ^base_checked_opt: initial_base.move()
+    // Where the references of the fields written over the base start.
+    ^base_references: check.state.references.len()
     names: [loop parameter in struct_def.type_params { shared3.name_text2(program, check.context, parameter.name) }]
     ^args: if foundation.types_view(program.registration_graph.interner, type_delta, result_ty) == {
         .Apply(_, rows) -> rows
@@ -696,6 +696,7 @@ priv sema_expression_struct_definition: fn(type_delta: ^[foundation.InternerDelt
             base_expected: if inferring { None } else { Val(result_ty) }
             checked_base: sema_expression_update_base(^type_delta, tables, spread, base_expected ?? foundation.type_none(), program, environment, ^check) ?? return None
             base_checked_opt = Val(checked_base)
+            base_references = check.state.references.len()
         }
         if base_checked_opt == .Val(base_checked) {
             if inferring {
@@ -827,7 +828,8 @@ priv sema_expression_struct_definition: fn(type_delta: ^[foundation.InternerDelt
     // The written fields read the base before it gives its value up.
     if spread_index >= 0 {
         spread: fields[spread_index]
-        if !shared3.copy_site_record_move(^type_delta, tables, spread.value, "the update literal", program, environment, ^check) { return None }
+        base_checked: base_checked_opt.move() ?? return None
+        base_checked_opt = Val(sema_expression_update_base_take(^type_delta, tables, fields, spread_index, ^^base_checked, base_references, program, environment, ^check) ?? return None)
     }
     if inferring {
         loop parameter in params {
@@ -947,6 +949,7 @@ priv sema_expression_struct_definition: fn(type_delta: ^[foundation.InternerDelt
 // member the base lacks, or one written twice, is E0303.
 priv sema_expression_record_update: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, fields: [foundation.ExprField], written_count: Int, spread: foundation.ExprField, checked_base: ^^shared3.TExpr, rows: [foundation.TypeIDTupleField], span: foundation.Span, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
     record_ty: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Tuple{fields: rows.copy()})
+    base_references: check.state.references.len()
     ^supplied: [Bool]{}
     loop _ in rows { supplied.push(false) }
     ^members: [shared3.TStructFieldValue]{}
@@ -983,9 +986,7 @@ priv sema_expression_record_update: fn(type_delta: ^[foundation.InternerDelta], 
         members.push(shared3.TStructFieldValue{field: shared3.expression_tuple_field_ref(name, rows[found].ty), value: value, boxed: false})
     }
     // The written members read the base before it gives its value up.
-    if !shared3.copy_site_record_move(^type_delta, tables, spread.value, "the update literal", program, environment, ^check) {
-        return None
-    }
+    given_base: sema_expression_update_base_take(^type_delta, tables, fields, written_count, ^^checked_base, base_references, program, environment, ^check) ?? return None
     ^base_local: checked_mod.generated_local("__jet_record_spread_{span.start}", spread.name_span, record_ty)
     base_local.generated = true
     loop (index, row) in rows {
@@ -996,7 +997,7 @@ priv sema_expression_record_update: fn(type_delta: ^[foundation.InternerDelta], 
     }
     literal: shared3.expr_struct_node(program.registration_graph.interner, ^check.context, record_ty, members, span)
     body: [shared3.TStmt]{
-        shared3.TStmt.Let{local: base_local, let_ty: foundation.TLetTy.Inferred, init: checked_base.move(), span: overlay.ast_over_expr_span(tables, check.tables_own, spread.value)},
+        shared3.TStmt.Let{local: base_local, let_ty: foundation.TLetTy.Inferred, init: given_base.move(), span: overlay.ast_over_expr_span(tables, check.tables_own, spread.value)},
         shared3.TStmt.ExprStmt{value: literal, span: span},
     }
     block: shared3.expr_inline_node(program.registration_graph.interner, ^check.context, record_ty, body, span)
@@ -1014,6 +1015,28 @@ priv sema_expression_update_base: fn(type_delta: ^[foundation.InternerDelta], ta
     checked: shared3.check_expression(^type_delta, tables, spread.value, expected, program, environment, ^check) ?? return None
     if !shared3.copy_site_check_guard_owned(^type_delta, tables, checked, program, environment, ^check, false) { return None }
     Val(checked)
+}
+
+// The base `value` of the update literal `fields`, its move recorded once the
+// written fields (those before `spread_index`, checked since reference row
+// `references`) are checked; None when the move is invalid. Lowering
+// evaluates the base first, so one a written field reads keeps its value and
+// is copied.
+priv sema_expression_update_base_take: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, fields: [foundation.ExprField], spread_index: Int, value: ^^shared3.TExpr, references: Int, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
+    source: fields[spread_index].value
+    before: check.state.moved.len()
+    if !shared3.copy_site_record_move(^type_delta, tables, source, "the update literal", program, environment, ^check) { return None }
+    if check.state.moved.len() == before { return Val(value.move()) }
+    base: check.state.moved[before].place.root_id
+    loop row in references..<check.state.references.len() {
+        reference: check.state.references[row]
+        if reference.def_id == base && reference.kind != foundation.AccessConvention.Move { return Val(value.move()) }
+    }
+    ast_names: program.registration_graph.interner.names
+    loop written in 0..<spread_index {
+        if shared3.stmt_expr_mentions(program.registration_graph.interner, ^type_delta, ast_names, tables, check.tables_own, fields[written].value, check.state.moved[before].place.root) { return Val(value.move()) }
+    }
+    Val(shared3.copy_site_hand_over(type_delta, tables, source, ^^value, true, program, check))
 }
 
 // The parameters and result of a payload case's constructor value: one
@@ -1296,8 +1319,8 @@ expression_core_enum_positional_literal: fn(type_delta: ^[foundation.InternerDel
             check.diagnostics.push(expression_enum_payload_mismatch(^type_delta, display_name, variant, None, payload_ty, checked.ty, overlay.ast_over_expr_span(tables, check.tables_own, payload_expr), program, environment, check))
             return None
         }
-        if !shared3.copy_site_record_move(^type_delta, tables, payload_expr, "the variant payload", program, environment, ^check) { return None }
-        shared3.TEnumArg{value: checked}
+        given: shared3.copy_site_take(^type_delta, tables, payload_expr, ^^checked, "the variant payload", program, environment, ^check) ?? return None
+        shared3.TEnumArg{value: given}
     }]
     payload: if checked_args.len() == 0 { shared3.TEnumPayload.Unit } else { shared3.TEnumPayload.Positional{args: checked_args} }
     flat_payload: shared3.body_flat_enum_payload(program.registration_graph.interner, type_delta, payload, ^check.context.arena)
@@ -3347,8 +3370,10 @@ expression_vjp_run_literal: fn(type_delta: ^[foundation.InternerDelta], tables: 
 // `reject` returns (sema_call_check_marker_reject), and the CompilerCall,
 // CompilerName, CompilerArg and SourceSpan a rule batch builds its heard
 // calls from (sema_call_rule_batch_expression). None has a source literal.
+// An optional field the literal leaves out is None (a rule's heard call has
+// no `task_span`): lowering stores only the fields it is given.
 expression_compiler_record_literal: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, owner: String, fields: [foundation.ExprField], span: foundation.Span, expected: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> TExpr? {
-    values: [loop source in fields {
+    ^values: [loop source in fields {
         ty: core_modules.core_record_field(owner, name_text2(program, check.context, source.name))
         if foundation.type_is_none(if ty == .Val(each_type) { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { foundation.type_none() }) { return None }
         ty_id: if ty == .Val(each_type) { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { foundation.type_none() }
@@ -3356,6 +3381,19 @@ expression_compiler_record_literal: fn(type_delta: ^[foundation.InternerDelta], 
         checked: expression_core_record_field_value(^type_delta, tables, owner, foundation.TypeTupleField{name: name_text2(program, check.context, source.name), ty: foundation.types_syntax(program.registration_graph.interner, type_delta, row_type)}, source.value, program, environment, ^check) ?? return None
         checked
     }]
+    loop row in foundation.CORE_RECORD_FIELD_ROWS {
+        if row.owner != owner { skip }
+        written: loop value in values {
+            if value.field.name == row.field { break true }
+        } ?? false
+        if written { skip }
+        if row.ty == .Option(_) {
+            written_ty: foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, row.ty)
+            ty: expr_core_row_type(^type_delta, written_ty, environment, program)
+            absent: expression_absent(type_delta, program.registration_graph.interner, span, ty, ^check.context, ^check.diagnostics) ?? return None
+            values.push(TStructFieldValue{field: foundation.TFieldRef{owner: None, name: "{row.field}", ty: ty, boxed: false}, value: absent, boxed: false})
+        }
+    }
     value: expr_struct_node(program.registration_graph.interner, ^check.context, foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Named{name: owner.copy()}), values, span)
     expr_expected_owned(^type_delta, ^^value, expected, environment, program, ^check.diagnostics)
 }
@@ -3661,10 +3699,8 @@ expression_enum_literal: fn(type_delta: ^[foundation.InternerDelta], tables: fou
                 failed = true
                 skip
             }
-            if !copy_site_record_move(^type_delta, tables, payload_expr, "the variant payload", program, environment, ^check) {
-                return None
-            }
-            named_values.push(TNamedEnumArg{name: label, value: TEnumArg{value: checked}})
+            given: copy_site_take(^type_delta, tables, payload_expr, ^^checked, "the variant payload", program, environment, ^check) ?? return None
+            named_values.push(TNamedEnumArg{name: label, value: TEnumArg{value: given}})
         }
         ^missing: [String]{}
         loop (index, shared) in enum_def.fields {
@@ -3727,10 +3763,8 @@ expression_enum_literal: fn(type_delta: ^[foundation.InternerDelta], tables: fou
                 check.diagnostics.push(expression_enum_payload_mismatch(^type_delta, owner.name, variant, None, payload_ty, checked.ty, overlay.ast_over_expr_span(tables, check.tables_own, payload_expr), program, environment, check))
                 return None
             }
-            if !copy_site_record_move(^type_delta, tables, payload_expr, "the variant payload", program, environment, ^check) {
-                return None
-            }
-            payload = TEnumPayload.Positional{args: [TEnumArg]{TEnumArg{value: checked}}}
+            given: copy_site_take(^type_delta, tables, payload_expr, ^^checked, "the variant payload", program, environment, ^check) ?? return None
+            payload = TEnumPayload.Positional{args: [TEnumArg]{TEnumArg{value: given}}}
         }
         .Named(fields) -> {
             // Payload fields are checked and kept in the order they are
@@ -3791,10 +3825,8 @@ expression_enum_literal: fn(type_delta: ^[foundation.InternerDelta], tables: fou
                     failed = true
                     skip
                 }
-                if !copy_site_record_move(^type_delta, tables, payload_expr, "the variant payload", program, environment, ^check) {
-                    return None
-                }
-                named_values.push(TNamedEnumArg{name: label, value: TEnumArg{value: checked}})
+                given: copy_site_take(^type_delta, tables, payload_expr, ^^checked, "the variant payload", program, environment, ^check) ?? return None
+                named_values.push(TNamedEnumArg{name: label, value: TEnumArg{value: given}})
             }
             missing: [loop (index, was_supplied) in supplied if !was_supplied { fields[index].name }]
             if missing.len() > 0 {

@@ -6,11 +6,13 @@
 // graph it built and how long each part took under `.jet/build`.
 use {
     cli_files: core.files
+    cli_process: core.process
     build_crypto: core.crypto
     cli_sys: core.sys
     cli_time: core.time
     core.build.[BuildGraph, BuildGraphAction]
     declarations: jet_driver.declarations
+    environment_names: jet_environment_names
     shared4: jet_driver.shared4
     authority_mod: jet_foundation.authority
     overlay_policy: jet_pkg_model.overlay_policy
@@ -48,10 +50,12 @@ use {
 
 // One node of the graph a package build runs: a step (`id` its action), an
 // executable compiled to its image (`id` its target; selected, or one whose
-// image a step reads), a selected library checked (`id` its index in the
-// selection's list), or a target only steps run, built for the machine
-// running the build (`id` its target). `name` is the step's or target's own;
-// `needs` are the nodes that finish before it starts.
+// image a step reads), a library checked (`id` its target; selected, or one
+// that a tool or image a step uses depends on), a target only steps run,
+// built for the machine running the build (`id` its target), or a selected
+// target of another kind, finished (`id` its target; build_finish_target).
+// `name` is the step's or target's own; `needs` are the nodes that finish
+// before it starts.
 BuildNode: struct {
     kind: BuildNodeKind,
     id: Int,
@@ -64,6 +68,7 @@ BuildNodeKind: enum {
     Image,
     Library,
     Host,
+    Target,
 }
 
 // The steps a build runs, the targets it builds for the machine running it
@@ -100,7 +105,7 @@ BuildGranted: enum {
 // (jet_cli_build_splice_traces). The steps run with the build's thread cap,
 // `threads` or the one this jet was handed (jet_cli_build_threads), which
 // each jet they start keeps to.
-build_run_nodes: fn(nodes: [BuildNode], plan: jetpack_build_mod.HermeticBuildPlan?, grants: [build_effect.BuildEffect], probes: [jetpack_build_mod.BuildProbeFact], graph: graph_mod.BuildPlanExecution, receipt: BuildGraph, made: [shared3.BuildSessionGeneratedModule], settings: [build_reports.BuildPackageSettings], selected: graph_mod.BuildPlanSelection, needs: BuildNeeds, root: String, member: String?, options: build_options.BuildOptions, threads: Int?, invocation: shared5.InvocationAuthority?, generated: [shared4.GeneratedModule], last_kept: [String:String], trace_sink: shared5.TraceSink?, color: Bool) -> verbs.VerbOutput Err! {
+build_run_nodes: fn(nodes: [BuildNode], plan: jetpack_build_mod.HermeticBuildPlan?, grants: [build_effect.BuildEffect], probes: [jetpack_build_mod.BuildProbeFact], graph: graph_mod.BuildPlanExecution, receipt: BuildGraph, made: [shared3.BuildSessionGeneratedModule], settings: [build_reports.BuildPackageSettings], needs: BuildNeeds, root: String, member: String?, options: build_options.BuildOptions, threads: Int?, invocation: shared5.InvocationAuthority?, generated: [shared4.GeneratedModule], last_kept: [String:String], trace_sink: shared5.TraceSink?, color: Bool) -> verbs.VerbOutput Err! {
     ^step_threads: threads
     if step_threads == None { step_threads = shared5.build_threads() }
     jobs: step_threads ?? cli_sys.cpu_count()
@@ -145,7 +150,7 @@ build_run_nodes: fn(nodes: [BuildNode], plan: jetpack_build_mod.HermeticBuildPla
                     ready_targets.push(index)
                 }
             }
-            if ready_steps.len() > 0 && !stepping && build_steps_apart(nodes, states, graph, selected, root, ready_steps) {
+            if ready_steps.len() > 0 && !stepping && build_steps_apart(nodes, states, graph, root, ready_steps) {
                 loop step in ready_steps {
                     states[build_step_node(nodes, step)] = BUILD_RUNNING
                 }
@@ -155,12 +160,12 @@ build_run_nodes: fn(nodes: [BuildNode], plan: jetpack_build_mod.HermeticBuildPla
             running_steps: build_running_steps(nodes, states)
             loop index in ready_targets {
                 if compiling >= BUILD_TARGETS_AT_ONCE { break }
-                if running_steps.len() > 0 && !build_target_apart(nodes[index], graph, selected, root, running_steps) {
+                if running_steps.len() > 0 && !build_target_apart(nodes[index], graph, root, running_steps) {
                     skip
                 }
                 states[index] = BUILD_RUNNING
                 compiling += 1
-                #Task build_target_task(index, nodes[index], graph, selected, needs, root, options, threads, invocation, generated, trace_sink, color, done)!
+                #Task build_target_task(index, nodes[index], graph, needs, root, options, threads, invocation, generated, trace_sink, color, done)!
             }
             if !stepping && compiling == 0 { break }
             message: finished.receive() !! break
@@ -172,8 +177,10 @@ build_run_nodes: fn(nodes: [BuildNode], plan: jetpack_build_mod.HermeticBuildPla
                         results: ran.results[at]
                         loop index in 0..<batch.len() {
                             node: build_step_node(nodes, batch[index])
+                            ^peak: Int?{None}
                             if results[index] == {
-                                .Ok(_) -> {
+                                .Ok(outcome) -> {
+                                    if outcome == .Succeeded(_, held) { peak = held }
                                     states[node] = BUILD_DONE
                                     finished_steps.push(batch[index])
                                 }
@@ -182,13 +189,13 @@ build_run_nodes: fn(nodes: [BuildNode], plan: jetpack_build_mod.HermeticBuildPla
                                     failed[node] = Val(shared5.build_execution_error(error, member, color))
                                 }
                             }
-                            timed[node] = Val(build_reports.BuildTime{name: nodes[node].name.copy(), kind: "step", wall_ms: ran.walls[at], reused: false})
+                            timed[node] = Val(build_reports.BuildTime{name: nodes[node].name.copy(), kind: "step", wall_ms: ran.walls[at], reused: false, peak_memory_bytes: peak})
                         }
                     }
                 }
                 .Target(index, output, wall_ms) -> {
                     compiling -= 1
-                    timed[index] = Val(build_reports.BuildTime{name: nodes[index].name.copy(), kind: build_node_kind(nodes[index].kind), wall_ms: wall_ms, reused: false})
+                    timed[index] = Val(build_reports.BuildTime{name: nodes[index].name.copy(), kind: build_node_kind(nodes[index], graph), wall_ms: wall_ms, reused: false})
                     if output.exit_code == verbs.EXIT_OK2 { states[index] = BUILD_DONE } else {
                         states[index] = BUILD_FAILED
                         failed[index] = Val(output)
@@ -276,10 +283,10 @@ build_running_steps: fn(nodes: [BuildNode], states: [Int]) -> [Int] {
 
 // Whether the steps `steps` write nothing a target compiling in `states`
 // reads (jet_cli_build_target_apart), so they can run while it compiles.
-build_steps_apart: fn(nodes: [BuildNode], states: [Int], graph: graph_mod.BuildPlanExecution, selected: graph_mod.BuildPlanSelection, root: String, steps: [Int]) -[FS, Env]> Bool {
+build_steps_apart: fn(nodes: [BuildNode], states: [Int], graph: graph_mod.BuildPlanExecution, root: String, steps: [Int]) -[FS, Env]> Bool {
     loop index in 0..<nodes.len() {
         if nodes[index].kind == .Step || states[index] != BUILD_RUNNING { skip }
-        if !build_target_apart(nodes[index], graph, selected, root, steps) { return false }
+        if !build_target_apart(nodes[index], graph, root, steps) { return false }
     }
     true
 }
@@ -334,11 +341,11 @@ build_steps_done: fn(executor: jetpack_build_mod.HermeticBuildPlan, ready: [Int]
 // `index`th (jet_cli_build_target_node), on a task of its own, as one of the
 // compiles sharing this process's threads (compiler_threads_join), and hand
 // its output and wall time, or why that task stopped, to `done`.
-build_target_task: fn(index: Int, node: BuildNode, graph: graph_mod.BuildPlanExecution, selected: graph_mod.BuildPlanSelection, needs: BuildNeeds, root: String, options: build_options.BuildOptions, threads: Int?, invocation: shared5.InvocationAuthority?, generated: [shared4.GeneratedModule], trace_sink: shared5.TraceSink?, color: Bool, done: Sender<BuildDone>) Err! {
+build_target_task: fn(index: Int, node: BuildNode, graph: graph_mod.BuildPlanExecution, needs: BuildNeeds, root: String, options: build_options.BuildOptions, threads: Int?, invocation: shared5.InvocationAuthority?, generated: [shared4.GeneratedModule], trace_sink: shared5.TraceSink?, color: Bool, done: Sender<BuildDone>) Err! {
     ^joined: [BuildDone]{}
     threads_mod.compiler_threads_join()
     build_target: #Task(.Group) {
-        compiling: #Task build_target_done(index, node, graph, selected, needs, root, options, threads, invocation, generated, trace_sink, color)!
+        compiling: #Task build_target_done(index, node, graph, needs, root, options, threads, invocation, generated, trace_sink, color)!
         joined.push(compiling.join() !! BuildDone.Stopped{reason: threads_mod.compiler_threads_failure_text(err)})
     }
     threads_mod.compiler_threads_leave()
@@ -346,20 +353,24 @@ build_target_task: fn(index: Int, node: BuildNode, graph: graph_mod.BuildPlanExe
     build_done_send(done, sent).drop("the run loop collects every task it starts")
 }
 
-build_target_done: fn(index: Int, node: BuildNode, graph: graph_mod.BuildPlanExecution, selected: graph_mod.BuildPlanSelection, needs: BuildNeeds, root: String, options: build_options.BuildOptions, threads: Int?, invocation: shared5.InvocationAuthority?, generated: [shared4.GeneratedModule], trace_sink: shared5.TraceSink?, color: Bool) -> BuildDone Err! {
+build_target_done: fn(index: Int, node: BuildNode, graph: graph_mod.BuildPlanExecution, needs: BuildNeeds, root: String, options: build_options.BuildOptions, threads: Int?, invocation: shared5.InvocationAuthority?, generated: [shared4.GeneratedModule], trace_sink: shared5.TraceSink?, color: Bool) -> BuildDone Err! {
     watch: cli_time.start()
-    output: build_target_node(node, graph, selected, needs, root, options, threads, invocation, generated, trace_sink, color)!
+    output: build_target_node(node, graph, needs, root, options, threads, invocation, generated, trace_sink, color)!
     BuildDone.Target{node: index, output: output, wall_ms: watch.elapsed_millis()}
 }
 
 // Whether target node `node` reads no file the steps `steps` write, so it
 // can compile while they run. Its compile reads only its snapshot
 // (jet_cli_prepare_snapshot): a script alone, else every file under its
-// entry's source root.
-build_target_apart: fn(node: BuildNode, graph: graph_mod.BuildPlanExecution, selected: graph_mod.BuildPlanSelection, root: String, steps: [Int]) -[FS, Env]> Bool {
-    entry: if node.kind == .Library { selected.libraries[node.id].source.copy() } else { graph.targets[node.id].sources[0].copy() }
+// entry's source root. A target that compiles nothing reads no file a running
+// step writes, since a step that makes one of its sources is done before it
+// starts; one with no source of its own reads the whole package.
+build_target_apart: fn(node: BuildNode, graph: graph_mod.BuildPlanExecution, root: String, steps: [Int]) -[FS, Env]> Bool {
+    row: graph.targets[node.id]
+    if node.kind == .Target && build_target_command(row.kind) == "" { return true }
+    if row.sources.len() == 0 { return steps.len() == 0 }
     project: cli_files.realpath(root) !! root.copy()
-    path: shared5.join(project, entry)
+    path: shared5.join(project, row.sources[0])
     script: shared5.entry_is_script(path, [source_documents.SourceDocument]{})
     tree: shared5.source_root2(cli_files.realpath(path) !! path)
     loop step in steps {
@@ -415,12 +426,13 @@ build_splice_traces: fn(sink: shared5.TraceSink, folder: String, graph: graph_mo
 }
 
 // The `kind` a node's BuildTime row names.
-build_node_kind: fn(kind: BuildNodeKind) -> String {
-    if kind == {
+build_node_kind: fn(node: BuildNode, graph: graph_mod.BuildPlanExecution) -> String {
+    if node.kind == {
         .Step -> "step"
         .Image -> "image"
         .Library -> "library"
         .Host -> "host"
+        .Target -> graph.targets[node.id].kind.copy()
     }
 }
 
@@ -530,15 +542,15 @@ build_step_node: fn(nodes: [BuildNode], action: Int) -> Int {
 // selects the host's own platform, the image and host copy are the same
 // file, built once. An executable whose image a step reads (`b.image`) gets a
 // copy of it at `.jet/build/image/<name>`; a host-only node builds no image.
-build_target_node: fn(node: BuildNode, graph: graph_mod.BuildPlanExecution, selected: graph_mod.BuildPlanSelection, needs: BuildNeeds, root: String, options: build_options.BuildOptions, threads: Int?, invocation: shared5.InvocationAuthority?, generated: [shared4.GeneratedModule], trace_sink: shared5.TraceSink?, color: Bool) -> verbs.VerbOutput Err! {
-    if node.kind == .Library {
-        library: selected.libraries[node.id]
-        source_path: shared5.join(root, library.source)
-        source: cli_files.read(source_path) !! return shared5.build_failed("couldn't read the target source `{source_path}`: {err:Debug}", shared5.why3("E2105"), "correct the source path given to `b.add_library`", color)
-        return shared5.check_library(source_path, source, library.sources, generated, color, threads, trace_sink)!
-    }
+build_target_node: fn(node: BuildNode, graph: graph_mod.BuildPlanExecution, needs: BuildNeeds, root: String, options: build_options.BuildOptions, threads: Int?, invocation: shared5.InvocationAuthority?, generated: [shared4.GeneratedModule], trace_sink: shared5.TraceSink?, color: Bool) -> verbs.VerbOutput Err! {
     target: node.id
     row: graph.targets[target]
+    if node.kind == .Target { return build_finish_target(row, root, threads, color) }
+    if node.kind == .Library {
+        source_path: shared5.join(root, row.sources[0])
+        source: cli_files.read(source_path) !! return shared5.build_failed("couldn't read the target source `{source_path}`: {err:Debug}", shared5.why3("E2105"), "correct the source path given to `b.add_library`", color)
+        return shared5.check_library(source_path, source, row.sources, generated, color, threads, trace_sink)!
+    }
     source_path: shared5.join(root, row.sources[0])
     source: cli_files.read(source_path) !! return shared5.build_failed("couldn't read the target source `{source_path}`: {err:Debug}", shared5.why3("E2105"), "correct the source path given to `b.add_executable`", color)
     host_dir: shared5.join(root, declarations.BUILD_SESSION_HOST_DIR)
@@ -582,6 +594,67 @@ build_target_node: fn(node: BuildNode, graph: graph_mod.BuildPlanExecution, sele
     if trace_sink == .Val(sink) { sink.end("build.host", -1) }
     cli_files.set_mode(tool, 493) !! return shared5.build_failed("couldn't make the host copy `{tool}` executable: {err:Debug}", shared5.why3("E2105"), "make `{host_dir}` writable", color)
     built
+}
+
+// The jet command a selected target of kind `kind` runs on its sources; ""
+// for a kind that is done once what it depends on is.
+build_target_command: fn(kind: String) -> String {
+    if kind == {
+        "test" -> "test"
+        "doc" -> "doc"
+        else -> ""
+    }
+}
+
+// Whether `jet build` has work of its own to finish for a selected target,
+// beyond its steps: a test or doc target runs its sources, and an asset
+// bundle, install, package or publish target with no step checks that its
+// sources are there. An executable is built and a library checked by nodes of
+// their own.
+build_finishes_target: fn(row: shared3.BuildSessionTarget) -> Bool {
+    if row.kind == "executable" || row.kind == "library" { return false }
+    row.actions.len() == 0 || (row.sources.len() > 0 && build_target_command(row.kind) != "")
+}
+
+// Finish target `row`, whose steps and dependencies are done: every source it
+// declares exists; a test target then passes `jet test`, and a doc target
+// `jet doc`, on each source, or on the package at `root` when it declares
+// none. Nothing is installed or uploaded: a publish target only gets ready
+// here what `jet publish` sends.
+build_finish_target: fn(row: shared3.BuildSessionTarget, root: String, threads: Int?, color: Bool) -> verbs.VerbOutput {
+    ^failures: [verbs.VerbOutput]{}
+    loop source in row.sources {
+        if cli_files.exists(shared5.join(root, source)) { skip }
+        failures.push(shared5.build_failed("the source `{source}` of the {row.kind} target `{row.name}` doesn't exist", shared5.why3("E2105"), "create the file, or remove it from the target's sources in `build: fn`", color))
+    }
+    command: build_target_command(row.kind)
+    if failures.len() > 0 || command == "" { return build_failures(failures) }
+    if row.sources.len() == 0 {
+        if build_run_jet(row, [String]{cli_sys.executable(), "{command}"}, root, threads, color) == .Val(failure) { failures.push(failure) }
+    }
+    loop source in row.sources {
+        if build_run_jet(row, [String]{cli_sys.executable(), "{command}", "{source}"}, root, threads, color) == .Val(failure) { failures.push(failure) }
+    }
+    build_failures(failures)
+}
+
+// Run `argv`, this jet and a command, for target `row` from the project root
+// `root`, as a process of its own that keeps to the build's thread cap
+// `threads`. The report of its failure, with everything it wrote; None when it
+// succeeded.
+build_run_jet: fn(row: shared3.BuildSessionTarget, argv: [String], root: String, threads: Int?, color: Bool) -> verbs.VerbOutput? {
+    shown: "jet {argv.slice(1, argv.len()).join(" ")}"
+    ^spec: cli_process.cmd(argv).cwd(root).stdout(.Capture).stderr(.Capture)
+    if threads == .Val(cap) { spec = spec.env(environment_names.ENV_JET_BUILD_THREADS, "{cap}") }
+    receipt: spec.run() !! return Val(shared5.build_failed("couldn't run `{shown}` for the {row.kind} target `{row.name}`: {err:Debug}", shared5.why3("E2105"), "correct the named problem, then build again", color))
+    if receipt.success { return None }
+    written: "{receipt.output}{receipt.errors}"
+    ^detail: String?{None}
+    if written.trim() != "" { detail = Val(written) }
+    ^failed: shared5.build_refusal("E2105", "`{shown}` failed for the {row.kind} target `{row.name}`", shared5.why3("E2105"), detail, "fix what `{shown}` reports", color)
+    // An internal compiler error in the child stays one.
+    if receipt.code > failed.exit_code { failed.exit_code = receipt.code }
+    Val(failed)
 }
 
 // Where target `name`'s image from `source_path` was written under
@@ -646,6 +719,11 @@ build_needs: fn(graph: graph_mod.BuildPlanExecution, plan: jetpack_build_mod.Her
             if !steps.contains(step) { steps.push(step) }
         }
     }
+    loop target in build_finished_targets(graph) {
+        loop step in build_target_steps(graph, target) {
+            if !steps.contains(step) { steps.push(step) }
+        }
+    }
     ^host: [Int]{}
     ^images: [Int]{}
     ^pending: steps.copy()
@@ -688,16 +766,8 @@ build_step_targets: fn(graph: graph_mod.BuildPlanExecution, action: shared3.Buil
 // The steps target `target` needs before it compiles: its own and its
 // dependencies' actions, and the steps that make a source of any of them.
 build_target_steps: fn(graph: graph_mod.BuildPlanExecution, target: Int) -> [Int] {
-    ^visited: [Int]{}
-    ^pending: [Int]{target}
-    loop pending.len() > 0 {
-        current: pending.pop() ?? break
-        if visited.contains(current) { skip }
-        visited.push(current)
-        loop dep in graph.targets[current].deps { pending.push(dep) }
-    }
     ^steps: [Int]{}
-    loop current in visited {
+    loop current in build_target_closure(graph, target) {
         row: graph.targets[current]
         loop action in row.actions {
             if !steps.contains(action) { steps.push(action) }
@@ -715,9 +785,35 @@ build_target_steps: fn(graph: graph_mod.BuildPlanExecution, target: Int) -> [Int
     steps
 }
 
+// `target`, then every target it depends on, near or far, each once.
+build_target_closure: fn(graph: graph_mod.BuildPlanExecution, target: Int) -> [Int] {
+    ^visited: [Int]{}
+    ^pending: [Int]{target}
+    loop pending.len() > 0 {
+        current: pending.pop() ?? break
+        if visited.contains(current) { skip }
+        visited.push(current)
+        loop dep in graph.targets[current].deps { pending.push(dep) }
+    }
+    visited
+}
+
+// The selected targets (the default and its dependencies, or every target)
+// that build_finish_target finishes, in declaration order.
+build_finished_targets: fn(graph: graph_mod.BuildPlanExecution) -> [Int] {
+    chosen: if graph.default >= 0 { build_target_closure(graph, graph.default) } else { [Int]{} }
+    ^finished: [Int]{}
+    loop index in 0..<graph.targets.len() {
+        if graph.default >= 0 && !chosen.contains(index) { skip }
+        if build_finishes_target(graph.targets[index]) { finished.push(index) }
+    }
+    finished
+}
+
 // The nodes of the build: the steps, the selected executables and
-// libraries, then the unselected targets whose image a step reads, then the
-// host-only targets, each with what it waits on.
+// libraries, the other selected targets with work of their own, then the
+// unselected targets whose image a step reads, then the host-only targets,
+// then the unselected libraries those depend on, each with what it waits on.
 build_nodes2: fn(graph: graph_mod.BuildPlanExecution, selected: graph_mod.BuildPlanSelection, needs: BuildNeeds, prereqs: [Int:[Int]]) -> [BuildNode] {
     ^nodes: [BuildNode]{}
     ^step_nodes: [Int:Int]{}
@@ -725,26 +821,25 @@ build_nodes2: fn(graph: graph_mod.BuildPlanExecution, selected: graph_mod.BuildP
         step_nodes[step] = nodes.len()
         nodes.push(BuildNode{kind: .Step, id: step, name: graph.actions[step].name.copy(), needs: [Int]{}})
     }
-    // The node that builds each executable target a step uses.
+    // The node of each target this run builds, checks or finishes.
     ^target_nodes: [Int:Int]{}
     loop executable in selected.executables {
-        target_nodes[executable.target] = nodes.len()
-        nodes.push(BuildNode{kind: .Image, id: executable.target, name: executable.name.copy(), needs: build_step_nodes(step_nodes, build_target_steps(graph, executable.target))})
+        build_add_node(^nodes, ^target_nodes, graph, step_nodes, BuildNodeKind.Image, executable.target)
     }
-    loop index in 0..<selected.libraries.len() {
-        library: selected.libraries[index]
-        nodes.push(BuildNode{kind: .Library, id: index, name: library.name.copy(), needs: build_step_nodes(step_nodes, build_target_steps(graph, library.target))})
+    loop library in selected.libraries {
+        build_add_node(^nodes, ^target_nodes, graph, step_nodes, BuildNodeKind.Library, library.target)
+    }
+    loop target in build_finished_targets(graph) {
+        build_add_node(^nodes, ^target_nodes, graph, step_nodes, BuildNodeKind.Target, target)
     }
     loop target in needs.images {
-        if target_nodes.get(target) != None { skip }
-        target_nodes[target] = nodes.len()
-        nodes.push(BuildNode{kind: .Image, id: target, name: graph.targets[target].name.copy(), needs: build_step_nodes(step_nodes, build_target_steps(graph, target))})
+        build_add_node(^nodes, ^target_nodes, graph, step_nodes, BuildNodeKind.Image, target)
     }
     loop target in needs.host {
-        if target_nodes.get(target) != None { skip }
-        target_nodes[target] = nodes.len()
-        nodes.push(BuildNode{kind: .Host, id: target, name: graph.targets[target].name.copy(), needs: build_step_nodes(step_nodes, build_target_steps(graph, target))})
+        build_add_node(^nodes, ^target_nodes, graph, step_nodes, BuildNodeKind.Host, target)
     }
+    build_add_libraries(^nodes, ^target_nodes, graph, step_nodes, needs.images)
+    build_add_libraries(^nodes, ^target_nodes, graph, step_nodes, needs.host)
     loop step in needs.steps {
         index: step_nodes.get(step) ?? panic("a needed step has a node")
         ^waits: build_step_nodes(step_nodes, prereqs.get(step) ?? [Int]{})
@@ -758,7 +853,102 @@ build_nodes2: fn(graph: graph_mod.BuildPlanExecution, selected: graph_mod.BuildP
         }
         nodes[index].needs = waits
     }
+    build_dependency_waits(^nodes, graph, step_nodes, target_nodes)
     nodes
+}
+
+// The node of target `target`, unless it has one: it waits on the steps the
+// target needs.
+build_add_node: fn(nodes: ^[BuildNode], target_nodes: ^[Int:Int], graph: graph_mod.BuildPlanExecution, step_nodes: [Int:Int], kind: BuildNodeKind, target: Int) {
+    if target_nodes.get(target) != None { return }
+    target_nodes[target] = nodes.len()
+    nodes.push(BuildNode{kind: kind, id: target, name: graph.targets[target].name.copy(), needs: build_step_nodes(step_nodes, build_target_steps(graph, target))})
+}
+
+// The nodes of the libraries with a source that `targets` depend on, near or
+// far, one for each that has none yet.
+build_add_libraries: fn(nodes: ^[BuildNode], target_nodes: ^[Int:Int], graph: graph_mod.BuildPlanExecution, step_nodes: [Int:Int], targets: [Int]) {
+    loop target in targets {
+        loop dep in build_target_closure(graph, target) {
+            row: graph.targets[dep]
+            if row.kind != "library" || row.sources.len() == 0 { skip }
+            build_add_node(^nodes, ^target_nodes, graph, step_nodes, BuildNodeKind.Library, dep)
+        }
+    }
+}
+
+// What depends on a library waits for its check, and so never starts when
+// that fails: each target that depends on it, near or far, and the steps that
+// target lists. A target build_finish_target finishes waits for every target
+// it depends on.
+build_dependency_waits: fn(nodes: ^[BuildNode], graph: graph_mod.BuildPlanExecution, step_nodes: [Int:Int], target_nodes: [Int:Int]) {
+    loop owner in 0..<graph.targets.len() {
+        ^waiters: build_step_nodes(step_nodes, graph.targets[owner].actions)
+        if target_nodes.get(owner) == .Val(node) { waiters.push(node) }
+        if waiters.len() == 0 { skip }
+        loop dep in build_target_closure(graph, owner) {
+            if dep == owner { skip }
+            need: target_nodes.get(dep) ?? skip
+            loop waiter in waiters {
+                if nodes[need].kind != .Library && nodes[waiter].kind != .Target { skip }
+                // A step the library's own check waits on, such as one that
+                // makes its source, runs before that check.
+                if nodes[waiter].needs.contains(need) || build_node_waits_on(nodes, need, waiter) { skip }
+                nodes[waiter].needs.push(need)
+            }
+        }
+    }
+}
+
+#Test("a library's check holds back what depends on it, never the step that makes its source") {
+    // `app` lists both steps; `gen` makes the source of `lib`, which `app` uses.
+    graph: graph_mod.BuildPlanExecution{
+        toolchains: [shared3.BuildSessionToolchain]{},
+        signing: [shared3.BuildSessionSigning]{},
+        probes: [shared3.BuildSessionProbe]{},
+        plugins: [shared3.BuildSessionPlugin]{},
+        actions: [shared3.BuildSessionAction]{},
+        targets: [shared3.BuildSessionTarget]{
+            {name: "lib", kind: "library", sources: [String]{"lib.jet"}, inputs: [String]{}, outputs: [String]{}, actions: [Int]{}, deps: [Int]{}, probes: [Int]{}, toolchain: 0, signing: None, plugin: None},
+            {name: "app", kind: "executable", sources: [String]{"app.jet"}, inputs: [String]{}, outputs: [String]{}, actions: [Int]{0, 1}, deps: [Int]{0}, probes: [Int]{}, toolchain: 0, signing: None, plugin: None},
+            {name: "unit", kind: "test", sources: [String]{"unit.jet"}, inputs: [String]{}, outputs: [String]{}, actions: [Int]{}, deps: [Int]{1}, probes: [Int]{}, toolchain: 0, signing: None, plugin: None},
+        },
+        files: [shared3.BuildSessionFile]{},
+        default: -1,
+        pool_names: [String]{},
+        pool_limits: [Int]{},
+    }
+    ^nodes: [BuildNode]{
+        BuildNode{kind: .Step, id: 0, name: "gen", needs: [Int]{}},
+        BuildNode{kind: .Step, id: 1, name: "post", needs: [Int]{}},
+        BuildNode{kind: .Library, id: 0, name: "lib", needs: [Int]{0}},
+        BuildNode{kind: .Image, id: 1, name: "app", needs: [Int]{0, 1}},
+        BuildNode{kind: .Target, id: 2, name: "unit", needs: [Int]{}},
+    }
+    build_dependency_waits(^nodes, graph, [Int:Int]{0: 0, 1: 1}, [Int:Int]{0: 2, 1: 3, 2: 4})
+    assert_eq(nodes[0].needs, [Int]{})
+    assert_eq(nodes[1].needs, [Int]{2})
+    assert_eq(nodes[2].needs, [Int]{0})
+    assert_eq(nodes[3].needs, [Int]{0, 1, 2})
+    // A test target waits for all it depends on, near and far.
+    assert_eq(nodes[4].needs, [Int]{3, 2})
+    assert_eq(build_cycle(nodes).len(), 0)
+    // The library and the executable have nodes of their own.
+    assert_eq(build_finished_targets(graph), [Int]{2})
+}
+
+// Whether node `from` is node `other`, or waits on it, near or far.
+build_node_waits_on: fn(nodes: [BuildNode], from: Int, other: Int) -> Bool {
+    ^seen: [Int]{}
+    ^pending: [Int]{from}
+    loop pending.len() > 0 {
+        current: pending.pop() ?? break
+        if current == other { return true }
+        if seen.contains(current) { skip }
+        seen.push(current)
+        loop need in nodes[current].needs { pending.push(need) }
+    }
+    false
 }
 
 build_step_nodes: fn(step_nodes: [Int:Int], steps: [Int]) -> [Int] {
@@ -882,6 +1072,11 @@ build_action_spec: fn(action: shared3.BuildSessionAction, argv: [String], files:
     }
     loop probe in action.probes { spec = spec.with_probe(probes[probe]) }
     if action.signing == .Val(identity) { spec = spec.with_signing_identity(signing[identity]) }
+    loop index in 0..<action.env_keys.len() {
+        spec = spec.with_env(action.env_keys[index], action.env_values[index])
+    }
+    if action.memory_scope_bytes == .Val(bytes) { spec = spec.with_memory_scope(bytes) }
+    loop pool in action.pools { spec = spec.with_pool(model.BuildResourcePool.named(pool)) }
     spec
 }
 
@@ -947,8 +1142,9 @@ package_declares_build_entry: fn(file: String) -[FS, Env]> Bool {
 // steps together in the native sandbox, up to `threads` at once, and each
 // ready target compiles (an executable, into its image and, when a step runs
 // it, its host copy, or reads its image, a copy at `.jet/build/image/`) or is
-// checked (a library). A failure stops only what
-// waits on it, and every failure is reported. `member` names the workspace
+// checked (a library) or finished (any other kind: a test target passes `jet
+// test`; build_finish_target). What depends on a library waits for its check.
+// A failure stops only what waits on it, and every failure is reported. `member` names the workspace
 // member a workspace build runs this graph for; its invocation grant is
 // None. A step without its own time limit gets the `action_timeout` option.
 // `receipt` is the graph's core.build projection, which the run records with
@@ -959,14 +1155,9 @@ package_declares_build_entry: fn(file: String) -[FS, Env]> Bool {
 build_run_graph: fn(graph: graph_mod.BuildPlanExecution, receipt: BuildGraph, made: [shared3.BuildSessionGeneratedModule], settings: [build_reports.BuildPackageSettings], selected: graph_mod.BuildPlanSelection, root: String, policy: shared4.AuthorityPolicy?, invocation: InvocationAuthority?, member: String?, options: build_options.BuildOptions, threads: Int?, generated: [shared4.GeneratedModule], trace_sink: TraceSink?, color: Bool) -> verbs.VerbOutput Err! {
     action_timeout_ms: build_options.build_option_duration_ms(build_options.options_value(options, "action_timeout")) ?? panic("the resolved `action_timeout` is a checked duration")
     if graph.actions.len() == 0 && graph.probes.len() == 0 {
-        ^nodes: [BuildNode]{}
-        loop index in 0..<selected.executables.len() {
-            nodes.push(BuildNode{kind: .Image, id: selected.executables[index].target, name: selected.executables[index].name.copy(), needs: [Int]{}})
-        }
-        loop index in 0..<selected.libraries.len() {
-            nodes.push(BuildNode{kind: .Library, id: index, name: selected.libraries[index].name.copy(), needs: [Int]{}})
-        }
-        return build_run_nodes(nodes, None, [build_effect.BuildEffect]{}, [jetpack_build_mod.BuildProbeFact]{}, graph, receipt, made, settings, selected, BuildNeeds{steps: [Int]{}, host: [Int]{}, images: [Int]{}}, root, member, options, threads, invocation, generated, [String:String]{}, trace_sink, color)!
+        no_needs: BuildNeeds{steps: [Int]{}, host: [Int]{}, images: [Int]{}}
+        nodes: build_nodes2(graph, selected, no_needs, [Int:[Int]]{})
+        return build_run_nodes(nodes, None, [build_effect.BuildEffect]{}, [jetpack_build_mod.BuildProbeFact]{}, graph, receipt, made, settings, no_needs, root, member, options, threads, invocation, generated, [String:String]{}, trace_sink, color)!
     }
     ^workspace: overlay_policy.OverlayPolicy.empty()
     policy_refusal: build_workspace_policy(^workspace, root)
@@ -1004,7 +1195,7 @@ build_run_graph: fn(graph: graph_mod.BuildPlanExecution, receipt: BuildGraph, ma
     if granted.move() == {
         .Refused(output) -> output
         .Granted(grants, probes) -> {
-            build_run_nodes(nodes, Val(plan), grants, probes, graph, receipt, made, settings, selected, needs, root, member, options, threads, invocation, generated, last.kept, trace_sink, color)!
+            build_run_nodes(nodes, Val(plan), grants, probes, graph, receipt, made, settings, needs, root, member, options, threads, invocation, generated, last.kept, trace_sink, color)!
         }
     }
 }
@@ -1291,7 +1482,10 @@ build_hermetic_plan: fn(graph: graph_mod.BuildPlanExecution, action_timeout_ms: 
         added: build_add_target(^build, target, spec)!
         targets.push(added)
     }
-    if graph.default >= 0 { return build.plan_with_default(targets[graph.default])! }
-    build.plan()!
+    ^plan: if graph.default >= 0 { build.plan_with_default(targets[graph.default])! } else { build.plan()! }
+    loop index in 0..<graph.pool_names.len() {
+        plan.declared_pools.push(model.BuildResourcePoolSpec{pool: model.BuildResourcePool.named(graph.pool_names[index]), slots: graph.pool_limits[index]})
+    }
+    Ok(plan)
 }
 }

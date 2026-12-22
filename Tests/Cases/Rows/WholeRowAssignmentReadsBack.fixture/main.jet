@@ -1,0 +1,132 @@
+// `table[r] = T{...}` replaces a whole row of a `Rows<T>` table: with a fresh
+// value, a held one, and from inside a match arm reached by `#Through`; each
+// read back shows the new row, and the table keeps its length. A row with a
+// Close field, a row moved in with `held.move()`, a row whose field is a list
+// of Close values (no clone), a row whose index stops (`at?`) after the row
+// was made, and a table inside a Map: each field moves in once, each Close
+// runs once, and a stopped assignment ends its row once. An index that reads
+// the assigned variable leaves it whole, with or without a drop, and a table
+// from outside a `#Context(allocator: …)` block keeps rows assigned inside it.
+use core.collections.[Rows, Row]
+use core.mem
+
+Node: struct {
+    line: Int,
+    name: String,
+}
+
+Tracked: struct {
+    label: String,
+
+    impl Close {
+        close: fn(^^self) -[IO]> { print("close {self.label}") }
+    }
+}
+
+Slot: struct {
+    id: Int,
+    item: Tracked,
+}
+
+Plain: struct {
+    n: I64,
+    on: Bool,
+}
+
+Bag: struct {
+    id: Int,
+    items: [Tracked],
+}
+
+replaced: fn() {
+    ^nodes: Rows<Node>{}
+    first: nodes.add(Node{line: 1, name: "one".repeat(10)})
+    second: nodes.add(Node{line: 2, name: "two"})
+    nodes[first] = Node{line: 11, name: "eleven".repeat(5)}
+    held: Node{line: 22, name: "twenty-two"}
+    nodes[second] = held
+    print("{nodes[first].line} {nodes[first].name.len()} {nodes[second].line} {nodes[second].name} {nodes.len()}")
+    pick: 1
+    if pick == {
+        #Through 1 -> print("through")
+        2 -> {
+            nodes[first] = Node{line: 33, name: "thirty-three"}
+        }
+        else -> print("other")
+    }
+    print("{nodes[first].line} {nodes[first].name} {nodes.len()}")
+}
+
+closing_fields: fn() {
+    ^slots: Rows<Slot>{}
+    slot: slots.add(Slot{id: 1, item: Tracked{label: "a"}})
+    slots[slot] = Slot{id: 2, item: Tracked{label: "b"}}
+    held: Slot{id: 3, item: Tracked{label: "c"}}
+    slots[slot] = held.move()
+    print("slot {slots[slot].id} {slots.len()}")
+}
+
+unclonable_field: fn() {
+    ^bags: Rows<Bag>{}
+    bag: bags.add(Bag{id: 1, items: [Tracked]{}})
+    bags[bag] = Bag{id: 2, items: [Tracked]{Tracked{label: "y"}, Tracked{label: "z"}}}
+    print("bag {bags[bag].id} {bags[bag].items.len()}")
+}
+
+replace_at: fn(nodes: ^Rows<Node>, at: Row<Node>?) -> Row<Node>? {
+    nodes[at?] = Node{line: 44, name: "forty-four".repeat(3)}
+    at.copy()
+}
+
+stopped: fn() {
+    ^nodes: Rows<Node>{}
+    first: nodes.add(Node{line: 4, name: "four"})
+    print("stopped {replace_at(^nodes, None) == None} {nodes[first].line}")
+    print("written {replace_at(^nodes, Val(first)) != None} {nodes[first].line} {nodes[first].name.len()}")
+}
+
+mapped: fn() {
+    ^table: Rows<Node>{}
+    row: table.add(Node{line: 5, name: "five"})
+    ^tables: [String: Rows<Node>]{}
+    tables["a"] = table.move()
+    tables["a"][row] = Node{line: 55, name: "fifty-five".repeat(2)}
+    if tables.get("a") == .Val(kept) { print("mapped {kept[row].line} {kept[row].name.len()} {kept.len()}") }
+}
+
+self_indexed: fn() {
+    ^plains: Rows<Plain>{}
+    low: plains.add(Plain{n: 1, on: false})
+    high: plains.add(Plain{n: 2, on: false})
+    p: Plain{n: 7, on: true}
+    plains[if p.n > 5 { high } else { low }] = p
+    print("plain {plains[low].n} {plains[high].n} {plains[high].on} {p.n}")
+    ^nodes: Rows<Node>{}
+    one: nodes.add(Node{line: 1, name: "one"})
+    two: nodes.add(Node{line: 2, name: "two"})
+    held: Node{line: 66, name: "sixty-six".repeat(3)}
+    nodes[if held.name.len() > 5 { two } else { one }] = held
+    print("held {nodes[one].line} {nodes[two].line} {nodes[two].name.len()} {held.name.len()}")
+}
+
+allocated: fn() {
+    ^nodes: Rows<Node>{}
+    row: nodes.add(Node{line: 8, name: "eight"})
+    arena: mem.Arena.new()
+    #Context(allocator: arena) {
+        nodes[row] = Node{line: 88, name: "eighty-eight".repeat(4)}
+        inner: Node{line: 99, name: "ninety-nine".repeat(4)}
+        nodes[row] = inner.move()
+    }
+    print("allocated {nodes[row].line} {nodes[row].name.len()} {nodes[row].name.starts_with("ninety-nine")}")
+}
+
+run: fn() {
+    self_indexed()
+    allocated()
+    replaced()
+    closing_fields()
+    unclonable_field()
+    stopped()
+    mapped()
+}

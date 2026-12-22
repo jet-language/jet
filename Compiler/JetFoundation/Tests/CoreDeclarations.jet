@@ -119,6 +119,21 @@ declarations_wrapper: fn(text: String, member: String) -> String {
     assert(sources_mod.core_declarations_source_problems(copied, declarations_sources(copied)).any(fn(problem) { problem.contains("Core type leaf JetDataPlotAggregate of core.data.plot is declared by none of its sources") }))
 }
 
+// A generic a Core module exports without owning it has no layout but one of
+// the builder's own carriers, so a program that names any other can't build.
+#Test("every exported Core generic is source-owned or a carrier the backend lays out") {
+    carriers: [String]{"Word", "FloatWord", "DataArrowBatch", "FfiCallbackEvent", "Pin", "Uninit"}
+    ^homeless: [String]{}
+    loop module_row in foundation.CORE_DECLARATIONS.modules {
+        loop leaf in module_row.types {
+            if leaf.generic_arity == 0 || leaf.from_module != "" || carriers.contains(leaf.name) { skip }
+            owned: foundation.CORE_DECLARATIONS.source_rows.any(fn(row) { row.module_name == module_row.name && row.owned_types.contains(leaf.name) })
+            if !owned { homeless.push("{module_row.name}.{leaf.name}") }
+        }
+    }
+    assert_eq(homeless, [String]{})
+}
+
 #Test("a Core area that holds runtime units declares its runtime namespace priv(package)") {
     sources: declarations_sources(foundation.CORE_DECLARATIONS)
     assert(!sources_mod.core_declarations_source_problems(foundation.CORE_DECLARATIONS, sources).any(fn(problem) { problem.contains("holds runtime units") }))

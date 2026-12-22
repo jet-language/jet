@@ -1397,17 +1397,20 @@ perf_precise_choose: fn(file: I64, timer: Bool) -> I64 {
     handle
 }
 
-// The kernel setting the text `path` names under /proc/sys (such as
-// perf_event_paranoid), a decimal number with an optional sign;
-// PERF_PARANOID_NONE where it can't be read.
+// The decimal number, with an optional sign, that starts the /proc file the
+// text `path` names (a kernel setting such as perf_event_paranoid, or a
+// task's children); PERF_PARANOID_NONE where it can't be read. A signal's
+// EINTR (-4) asks again.
 perf_samples_sysctl: fn(path: I64) -> I64 {
     name: fd_c_path(path)
-    fd: host_sys_call_open(HostSysPath{address: name}, I64{524288}, I64{0}, HOST_SYS_RUNTIME)
+    ^fd: I64{-4}
+    loop fd == I64{-4} { fd = host_sys_call_open(HostSysPath{address: name}, I64{524288}, I64{0}, HOST_SYS_RUNTIME) }
     fd_c_path_drop(name, path)
     if (fd < I64{0}) { return PERF_PARANOID_NONE }
     scratch: jet_rt_alloc(I64{16}, I64{8})
     thread_zero(scratch, I64{16})
-    count: host_sys_call_read(HostSysFd{number: fd}, HostSysBuffer{address: scratch, length: I64{16}}, HOST_SYS_RUNTIME)
+    ^count: I64{-4}
+    loop count == I64{-4} { count = host_sys_call_read(HostSysFd{number: fd}, HostSysBuffer{address: scratch, length: I64{16}}, HOST_SYS_RUNTIME) }
     ^_: host_sys_call_close(HostSysFd{number: fd}, HOST_SYS_RUNTIME)
     negative: count > I64{0} && rt_text_byte(scratch) == I64{45}
     ^at: if (negative) { I64{1} } else { I64{0} }

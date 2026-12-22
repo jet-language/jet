@@ -1,0 +1,205 @@
+use time: core.time
+
+Holder: struct {
+    label: String,
+    items: [String:Int],
+}
+
+Bucket: enum {
+    Empty,
+    Indexed([String:Int]),
+}
+
+Tracked: struct {
+    name: String,
+}
+
+impl Tracked.Close {
+    close: fn(^^self) {
+        print("close {self.name}")
+    }
+}
+
+make_map: fn(seed: Int) -> [String:Int] {
+    ^m: [String:Int]{}
+    loop i in 0..<20 {
+        m["key-past-inline-{seed}-{i}"] = seed + i
+    }
+    m
+}
+
+make_set: fn(seed: Int) -> Set<String> {
+    ^s: Set<String>{}
+    loop i in 0..<20 {
+        s.insert("set-past-inline-{seed}-{i}")
+    }
+    s
+}
+
+take_map: fn(m: ^^[String:Int]) -> Int {
+    m.len()
+}
+
+return_with_defer: fn(seed: Int) -> [String:Int] {
+    m: make_map(seed)
+    ^seen: 0
+    #Defer { seen = m.len() }
+    if seen < 0 { return [String:Int]{} }
+    return m
+}
+
+take_tracked: fn(item: ^^Tracked) -> Int {
+    item.name.len()
+}
+
+return_tracked: fn(name: String) -> Tracked {
+    item: Tracked{name: name}
+    return item
+}
+
+busy_copy: fn(turns: Atomic<Int>) -> Int {
+    ^n: 1
+    loop n > 0 {
+        ^src: make_map(n)
+        ^dup: src.copy()
+        dup["extra-past-inline-{n}"] = n
+        n += dup.len() - src.len()
+        turns.store(n)
+    }
+    n
+}
+
+run: fn() {
+    ^maps: 0
+    ^sets: 0
+    ^structs: 0
+    ^nested: 0
+    ^lists: 0
+    ^enums: 0
+    ^opts: 0
+    ^moves: 0
+    ^stores: 0
+    ^defers: 0
+    ^tails: 0
+
+    loop round in 0..<50 {
+        // 1. Plain Map copy with independent mutations on both sides.
+        ^m1: make_map(round)
+        ^m2: m1.copy()
+        m1["only-left-past-inline-{round}"] = 1
+        m2["only-right-past-inline-{round}"] = 2
+        if m1.len() == 21 && m2.len() == 21 && m1.get("only-right-past-inline-{round}") == None && m2.get("only-left-past-inline-{round}") == None {
+            maps += 1
+        }
+
+        // 2. Plain Set copy with independent mutations on both sides.
+        ^s1: make_set(round)
+        ^s2: s1.copy()
+        s1.insert("only-left-set-past-inline-{round}")
+        s2.insert("only-right-set-past-inline-{round}")
+        if s1.len() == 21 && s2.len() == 21 && !s1.contains("only-right-set-past-inline-{round}") && !s2.contains("only-left-set-past-inline-{round}") {
+            sets += 1
+        }
+
+        // 3. Struct holding a Map, copied and mutated independently.
+        ^h1: Holder{label: "holder-past-inline-{round}", items: make_map(round)}
+        ^h2: h1.copy()
+        h1.items["h1-past-inline-{round}"] = 10
+        h2.items["h2-past-inline-{round}"] = 20
+        if h1.items.len() == 21 && h2.items.len() == 21 && h1.items.get("h2-past-inline-{round}") == None {
+            structs += 1
+        }
+
+        // 4. Map inside a Map, copied and mutated independently.
+        ^mm1: [Int:[String:Int]]{1: make_map(round)}
+        ^mm2: mm1.copy()
+        mm2[2] = make_map(round + 1)
+        if mm1.len() == 1 && mm2.len() == 2 {
+            nested += 1
+        }
+
+        // 5. Map inside a List, copied and mutated independently.
+        ^lm1: [[String:Int]]{make_map(round)}
+        ^lm2: lm1.copy()
+        lm2.push(make_map(round + 1))
+        if lm1.len() == 1 && lm2.len() == 2 {
+            lists += 1
+        }
+
+        // 6. Map inside an enum and an Option.
+        e1: Bucket.Indexed(make_map(round))
+        e2: e1.copy()
+        if e1 == .Indexed(a) && e2 == .Indexed(b) && a.len() == 20 && b.len() == 20 {
+            enums += 1
+        }
+        o1: Val(make_map(round))
+        o2: o1.copy()
+        if o1 == .Val(oa) && o2 == .Val(ob) && oa.len() == 20 && ob.len() == 20 {
+            opts += 1
+        }
+
+        // 7. Pass copy to a `^^` parameter while keeping original alive, plus list of copies.
+        keep: make_map(round)
+        c1: take_map(keep.copy())
+        pair: [[String:Int]]{keep.copy(), keep.copy()}
+        if c1 == 20 && keep.len() == 20 && pair.len() == 2 && pair[0].len() == 20 {
+            moves += 1
+        }
+
+        // 8. Store Map into an outer Map while original stays live.
+        src: make_map(round)
+        ^outer: [Int:[String:Int]]{}
+        outer[round] = src
+        if src.len() == 20 && outer.len() == 1 {
+            stores += 1
+        }
+
+        // 9. Return Map with an open `#Defer` (forces copy on return).
+        got: return_with_defer(round)
+        if got.len() == 20 {
+            defers += 1
+        }
+
+        // 10. Block tail local without `.copy()` (copies on exit from `if` branch).
+        ^touched: 0
+        tail_map: if round >= 0 {
+            inner: make_map(round)
+            touched += 1
+            inner
+        } else {
+            make_map(0)
+        }
+        if touched == 1 && tail_map.len() == 20 {
+            tails += 1
+        }
+    }
+
+    print("maps {maps} sets {sets} structs {structs} nested {nested} lists {lists} enums {enums} opts {opts} moves {moves} stores {stores} defers {defers} tails {tails}")
+
+    // 11. Cancel a task mid-copy repeatedly: zero leaks and zero double frees.
+    ^canceled: 0
+    loop _ in 0..<60 {
+        turns: Atomic<Int>.try_new(0) !! return
+        workers: #Task(.Group) {
+            worker: #Task busy_copy(turns)
+            loop turns.load() == 0 { time.sleep(10us) }
+            worker.cancel()
+            if worker.join() == {
+                .Err(.Canceled) -> canceled += 1
+                .Err(_) -> print("other error")
+                .Ok(_) -> print("finished")
+            }
+        }
+    }
+    print("canceled {canceled}")
+
+    // 12. Observable Close runs exactly once across move, store, and return.
+    one: Tracked{name: "one"}
+    _: take_tracked(one.move())
+    two: return_tracked("two")
+    if two.name == "" { return }
+    ^box: [Tracked]{}
+    three: Tracked{name: "three"}
+    box.push(three.move())
+    if box.len() == 0 { return }
+}

@@ -1591,6 +1591,171 @@ Tree: struct {
     // The keys of the body's own symbol ids (SYMBOL_LOCAL_BIT): its locals
     // and the keys it minted that no registration holds (symbol_key).
     symbols: SymbolLocalKeys{SymbolLocalKeys{bytes: [U8]{}, ends: [Int]{0}, hashes: [Int]{names.NAME_EMPTY_HASH}, slots: [Int]{}, mask: 0}},
+    // The templates that replaced calls of this body, by position.
+    templates: [TemplateSpan]{[TemplateSpan]{}},
+}
+
+// Code a marker's `lower` template wrote is in no source file, so it takes
+// positions of its own from here up. They end below 2^31: a syntax table
+// holds a position in 32 bits, and a key packs a start above 32 bits.
+TEMPLATE_SPAN_BASE: 1073741824
+TEMPLATE_SPAN_END: 2147483647
+
+// The positions `start..end` of one template and the call it replaced, itself
+// inside another template when that one wrote the call. Rows are sorted by
+// `start`, never overlap, and a template starts after the call it replaced.
+TemplateSpan: struct {
+    start: Int,
+    end: Int,
+    call: Span,
+}
+
+// The first row of `rows` that ends after `position`.
+template_row: fn(rows: [TemplateSpan], position: Int) -> Int {
+    ^low: 0
+    ^high: rows.len()
+    loop low < high {
+        middle: (low + high) /% 2
+        if rows[middle].end <= position { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+
+// The call whose template wrote the code at `span`; None for source code.
+template_call: fn(rows: [TemplateSpan], span: Span) -> Span? {
+    if span.start < TEMPLATE_SPAN_BASE { return None }
+    row: template_row(rows, span.start)
+    if row >= rows.len() || rows[row].start > span.start || rows[row].call.start >= span.start { return None }
+    Val(rows[row].call)
+}
+
+// Where the source holds the code at `span`: the call its outermost template
+// replaced, or `span` itself.
+template_origin: fn(rows: [TemplateSpan], span: Span) -> Span {
+    ^at: span
+    loop { at = template_call(rows, at) ?? return at }
+}
+
+// `inner`, or the innermost call around it whose template wrote it, that lies
+// within `outer`. A template runs in place of the call it replaced, so what
+// holds that call holds the template.
+template_inside: fn(rows: [TemplateSpan], outer: Span, inner: Span) -> Span? {
+    ^at: inner
+    loop {
+        if outer.start <= at.start && at.end <= outer.end { return Val(at) }
+        at = template_call(rows, at) ?? return None
+    }
+}
+
+template_within: fn(rows: [TemplateSpan], outer: Span, inner: Span) -> Bool {
+    template_inside(rows, outer, inner) != None
+}
+
+// Takes `length` free positions for the template that replaces `call`, in a
+// module of `source_end` bytes, and returns the first; None when they run out.
+// The search starts at a place set by the call's own position, so the
+// templates of a module's separately checked bodies keep apart.
+template_take: fn(rows: ^[TemplateSpan], call: Span, length: Int, source_end: Int) -> Int? {
+    if call.start < 0 || length <= 0 || source_end >= TEMPLATE_SPAN_BASE { return None }
+    ^start: call.start + 1
+    if call.start < TEMPLATE_SPAN_BASE {
+        // The call can lie past `source_end`: a derived body keeps the
+        // positions of the file that wrote it.
+        ^size: 2
+        loop size <= source_end || size <= call.start { size *= 2 }
+        // Half the room is spread over the source, the rest is for the last
+        // calls' templates.
+        ^stride: TEMPLATE_SPAN_BASE /% 2 /% size
+        if stride < 1 { stride = 1 }
+        start = TEMPLATE_SPAN_BASE + call.start * stride
+    }
+    ^at: template_row(rows, start)
+    loop at < rows.len() && rows[at].start < start + length {
+        start = rows[at].end
+        at += 1
+    }
+    if start + length > TEMPLATE_SPAN_END { return None }
+    rows.insert(at, TemplateSpan{start: start, end: start + length, call: call})
+    Val(start)
+}
+
+// The tables of several bodies as one: a generic body checked once per type
+// has a template of each length at one start, so the longest stands for them.
+template_table: fn(rows: ^^[TemplateSpan]) -> [TemplateSpan] {
+    ^sorted: rows
+    sorted.sort_by(fn(left: TemplateSpan, right: TemplateSpan) { if left.start != right.start { left.start <=> right.start } else { right.end <=> left.end } })
+    ^table: [TemplateSpan]{}
+    ^end: 0
+    loop row in sorted {
+        if row.end <= end { skip }
+        end = row.end
+        table.push(row)
+    }
+    table
+}
+
+#Test("A template finds room wherever its call lies") {
+    ^rows: [TemplateSpan]{}
+    // No source is known, or the call lies past the end of it.
+    assert(template_take(^rows, Span{start: 4000, end: 4010}, 30, 0) != None)
+    assert(template_take(^rows, Span{start: 90000, end: 90010}, 30, 100) != None)
+    // A source that fills its half still gives each call a start of its own.
+    last: TEMPLATE_SPAN_BASE - 40
+    a: template_take(^rows, Span{start: last, end: last + 5}, 10, TEMPLATE_SPAN_BASE - 1) ?? -1
+    b: template_take(^rows, Span{start: last + 10, end: last + 15}, 10, TEMPLATE_SPAN_BASE - 1) ?? -1
+    assert(TEMPLATE_SPAN_BASE <= a && a + 10 <= b && b + 10 <= TEMPLATE_SPAN_END)
+    assert_eq(template_take(^rows, Span{start: last + 30, end: last + 35}, 40, TEMPLATE_SPAN_BASE - 1), None)
+    assert_eq(template_take(^rows, Span{start: 1, end: 2}, 0, 100), None)
+    assert_eq(template_take(^rows, Span{start: 1, end: 2}, 30, TEMPLATE_SPAN_BASE), None)
+    // A synthetic call no row covers still starts before its template.
+    ^bare: [TemplateSpan]{}
+    call: Span{start: TEMPLATE_SPAN_BASE + 7, end: TEMPLATE_SPAN_BASE + 9}
+    at: template_take(^bare, call, 30, 100) ?? -1
+    assert_eq(template_call(bare, Span{start: at, end: at + 1}), Val(call))
+}
+
+#Test("Bodies checked once per type share one table") {
+    call: Span{start: 40, end: 50}
+    other: Span{start: 60, end: 70}
+    s: TEMPLATE_SPAN_BASE + 100
+    table: template_table([TemplateSpan]{
+        TemplateSpan{start: s + 60, end: s + 90, call: other},
+        TemplateSpan{start: s, end: s + 30, call: call},
+        TemplateSpan{start: s, end: s + 50, call: call},
+        TemplateSpan{start: s, end: s + 30, call: call},
+    })
+    assert_eq(table.len(), 2)
+    assert_eq(template_origin(table, Span{start: s + 40, end: s + 41}), call)
+    assert_eq(template_origin(table, Span{start: s + 60, end: s + 61}), other)
+}
+
+#Test("A template's code lies where the call it replaced does, at any depth") {
+    ^rows: [TemplateSpan]{}
+    first: Span{start: 40, end: 50}
+    second: Span{start: 60, end: 70}
+    // The later call is checked first, and a call can be checked twice.
+    b: template_take(^rows, second, 30, 100) ?? -1
+    a: template_take(^rows, first, 30, 100) ?? -1
+    again: template_take(^rows, first, 30, 100) ?? -1
+    nested: template_take(^rows, Span{start: a + 5, end: a + 9}, 30, 100) ?? -1
+    assert(TEMPLATE_SPAN_BASE <= a && a + 30 <= again && again + 30 <= nested && nested + 30 <= b)
+    in_a: Span{start: a + 1, end: a + 2}
+    in_nested: Span{start: nested + 1, end: nested + 2}
+    assert_eq(template_origin(rows, in_a), first)
+    assert_eq(template_origin(rows, in_nested), first)
+    assert_eq(template_call(rows, in_nested), Val(Span{start: a + 5, end: a + 9}))
+    assert_eq(template_origin(rows, second), second)
+    // A region of the source, one of the outer template, and one beside it.
+    assert(template_within(rows, Span{start: 30, end: 55}, in_nested))
+    assert(template_within(rows, Span{start: a + 4, end: a + 10}, in_nested))
+    assert(!template_within(rows, Span{start: a + 10, end: a + 20}, in_nested))
+    assert(!template_within(rows, Span{start: 55, end: 80}, in_nested))
+    assert(template_within(rows, Span{start: 55, end: 80}, Span{start: b, end: b + 30}))
+    assert_eq(template_origin([TemplateSpan]{}, in_a), in_a)
+    // No room: refused, never wrapped into another template's positions.
+    assert_eq(template_take(^rows, first, TEMPLATE_SPAN_BASE, 100), None)
+    assert_eq(template_take(^rows, first, 30, TEMPLATE_SPAN_BASE), None)
+    assert_eq(rows.len(), 4)
 }
 
 // The row of node `id`.

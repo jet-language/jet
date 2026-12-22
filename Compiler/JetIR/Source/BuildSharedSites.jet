@@ -15,6 +15,8 @@
 // of 0 and jet_rt_move_leave).
 use foundation: jet_foundation.common
 use {
+    body_mod: jet_foundation.body
+    types_mod: jet_foundation.types
     core_heads
     names: jet_foundation.names
     type_views: jet_foundation.type_views
@@ -57,7 +59,7 @@ process_cell_read: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builde
     word_row: shared3.word_row2(^m)
     pointer_row: shared3.pointer_row2(^m)
     lifetime: shared3.word_const(^m, ^b, if world_reset { 1 } else { 0 })
-    _: shared3.ir_runtime_take_result(^m, ^b, "jet_rt_shared_site_publish", [Int]{site, candidate, lifetime}, word_row, 1, first: 1)
+    _: shared3.runtime3(^m, ^b, "jet_rt_shared_site_publish", [Int]{site, candidate, lifetime}, word_row)
     shared3.end2(^b.f, b.line)
     owner: shared3.load_at2(m, ^b, site, 0, pointer_row)
     payload: shared3.runtime3(^m, ^b, "jet_rt_native_shared_guard_payload", [Int]{owner}, pointer_row)
@@ -108,7 +110,7 @@ shared_site: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, init
         if failed2(b) { return -1 }
         shared_site_leave(^m, p, ^b, held, candidate, span)
         world: word_const(^m, ^b, if lifetime == .World { 1 } else { 0 })
-        _: ir_runtime_take_result(^m, ^b, "jet_rt_shared_site_publish", [Int]{site, candidate, world}, word_row, 1, first: 1)
+        _: runtime3(^m, ^b, "jet_rt_shared_site_publish", [Int]{site, candidate, world}, word_row)
         end2(^b.f, b.line)
         owner: load_at2(m, ^b, site, 0, shared_row)
         return clone2(p, ^m, ^b, owner, shared_row)
@@ -122,7 +124,7 @@ shared_site: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, init
     candidate: call_row_values(^m, p, ^b, row, [Int]{}, span)
     if failed2(b) { return -1 }
     shared_site_leave(^m, p, ^b, held, candidate, span)
-    _: ir_runtime_take_result(^m, ^b, "jet_rt_tls_set", [Int]{key, candidate}, -1, 1, first: 1)
+    _: runtime3(^m, ^b, "jet_rt_tls_set", [Int]{key, candidate}, -1)
     end2(^b.f, b.line)
     // The thread's slot keeps owning the value; the read borrows it.
     owner: runtime3(^m, ^b, "jet_rt_tls_get", [Int]{key}, shared_row)
@@ -153,7 +155,7 @@ shared_holder_read: fn(m: ^Module, p: Program, b: ^Builder, definition: foundati
     if failed2(b) { return -1 }
     shared_site_leave(^m, p, ^b, held, candidate, span)
     lifetime: word_const(^m, ^b, if m.test_reset { 1 } else { 0 })
-    _: ir_runtime_take_result(^m, ^b, "jet_rt_shared_site_publish", [Int]{site, candidate, lifetime}, word_row, 1, first: 1)
+    _: runtime3(^m, ^b, "jet_rt_shared_site_publish", [Int]{site, candidate, lifetime}, word_row)
     end2(^b.f, b.line)
     owner: load_at2(m, ^b, site, 0, shared_row)
     clone2(p, ^m, ^b, owner, shared_row)
@@ -272,5 +274,128 @@ point_new: fn(m: ^Module, p: Program, b: ^Builder, definition: foundation.TConst
         }
     }
     fail_slot(^b, span, "point of {type_name2(m, p, definition.ty)}")
+}
+
+// Program.quiet_points of `p`: the immutable declared hook and decision
+// points (point_type) that the program reads only as the receiver of a Hook
+// or DecisionHook `run`. No read of such a point reaches an `on`, a `once` or
+// an `on_priority`, nor passes it along to code that could, so no handler is
+// ever attached: each Hook run returns its own fallback, and each
+// DecisionHook run continues with its own payload.
+find_quiet_points: fn(p: Program) -[]> [Int:Bool] {
+    ^has_point: false
+    loop definition in p.constant_defs {
+        if !definition.is_storage && point_type(p, definition.ty) {
+            has_point = true
+            break
+        }
+    }
+    if !has_point { return [Int:Bool]{} }
+    // Constant rows read as a `run`'s receiver, and read any other way.
+    ^run: [Int:Bool]{}
+    ^other: [Int:Bool]{}
+    loop function in p.functions {
+        ^receivers: [Int:Bool]{}
+        ^consts: [Int:foundation.SymbolID]{}
+        loop row in 0..<function.tree.nodes.len() {
+            node: body_mod.node_at(function.tree, row)
+            if node.kind == .MethodCall(receiver, method, _, _) {
+                if method.name == "run" && point_type(p, body_mod.type(p.interner, function.tree, receiver)) {
+                    receivers[receiver] = true
+                }
+            }
+            if node.kind == .ConstRef(symbol) { consts[node.id] = symbol }
+        }
+        loop (id, symbol) in consts {
+            row: constant_row(p, types_mod.symbol_key(p.symbols, function.tree.symbols, symbol)) ?? skip
+            if receivers.get(id) != None { run[row] = true } else { other[row] = true }
+        }
+    }
+    ^quiet: [Int:Bool]{}
+    loop (row, _) in run {
+        if other.get(row) != None { skip }
+        definition: p.constant_defs[row]
+        if point_type(p, definition.ty) && !definition.is_storage { quiet[row] = true }
+    }
+    quiet
+}
+
+// Whether node `receiver` reads a declared point no handler can reach
+// (Program.quiet_points); a Core build skips the public ones.
+quiet_point_read: fn(p: Program, b: Builder, receiver: Int) -[]> Bool {
+    if p.quiet_points.len() == 0 { return false }
+    if body_node2(p, b, receiver).kind == .ConstRef(symbol) {
+        row: constant_row(p, body_symbol_key(p, b, symbol)) ?? return false
+        if p.quiet_core_only && p.constant_defs[row].visibility == .Public { return false }
+        return p.quiet_points.get(row) != None
+    }
+    false
+}
+
+// A quiet point's `run`: a Hook point returns its owned fallback and a
+// DecisionHook point returns `HookOutcome.Continue(payload)` with no cell,
+// no carrier, and no call.
+quiet_point_run: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, receiver: Int, args: [foundation.CallArg2], span: foundation.Span) -> Int? {
+    // A spread argument, or one the call converts to its parameter's Trait or
+    // Vec, keeps the ordinary call, which does that conversion.
+    loop arg in args {
+        if arg.spread || arg.widen_to_vec || !foundation.type_is_none(arg.box_as_trait) { return None }
+    }
+    rec_ty: ty2(^m, p, b, receiver)
+    if type_view2(m, p, untag2(m, p, rec_ty)) == .Apply(name, rec_args) {
+        leaf: event_core_leaf(p, name) ?? return None
+        if leaf == "Hook" && rec_args.len() == 2 && args.len() == 2 {
+            return Val(quiet_hook_run(^m, p, ^b, ty, [Int]{args[0].value, args[1].value}, span))
+        }
+        if leaf == "DecisionHook" && rec_args.len() == 2 && args.len() == 1 {
+            outcome_name: nominal_name(m, p, untag2(m, p, ty)) ?? "HookOutcome"
+            outcome_ty: type_make2(^m, p, foundation.TypeView.Apply{name: "{outcome_name}", args: rec_args})
+            return Val(enum_value(^m, p, ^b, outcome_ty, outcome_name, "Continue", body_mod.EnumPayload.Positional{args: [body_mod.EnumArg]{body_mod.EnumArg{value: args[0].value}}}, span))
+        }
+    }
+    None
+}
+
+// A quiet point's run(payload, fallback): the payload is evaluated and held
+// while the fallback is, then closed and dropped as a call that only read it
+// would leave it. The result is the owned fallback as a value of `ty`.
+quiet_hook_run: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, args: [Int], span: foundation.Span) -[]> Int {
+    payload: expr2(^m, p, ^b, args[0])
+    if failed2(b) { return -1 }
+    payload_guard: ir_guard_pending(^m, p, ^b, payload, span)
+    owned: quiet_fallback(^m, p, ^b, ty, args[1], span)
+    unguard_lent_handle_base(^b, payload_guard)
+    if failed2(b) { return -1 }
+    // A fallback that never returns (`panic(...)`) leaves no value to hand on.
+    if owned < 0 && !unit_type(m, p, ty) { return unreachable_value(^m, p, ^b, ty) }
+    owned_guard: ir_guard_pending(^m, p, ^b, owned, span)
+    before: b.f.op.len()
+    close_temporary(^m, p, ^b, payload, span)
+    closed: b.f.op.len() > before
+    release3(m, ^b, payload)
+    // Only a Close that ran here can have delivered a stop.
+    if closed { stop_check(^m, ^b) }
+    unguard_lent_handle_base(^b, owned_guard)
+    owned
+}
+
+// Fallback `node` as an owned value of `ty`; -1 for a Unit, a fallback that
+// never returns, or a failed build.
+quiet_fallback: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, node: Int, span: foundation.Span) -[]> Int {
+    if unit_type(m, p, ty) {
+        _: expr2(^m, p, ^b, node)
+        return -1
+    }
+    row: value_type2(^m, p, ty) ?? return type_fail(m, p, ^b, span, ty)
+    fallback: value_as(^m, p, ^b, node, row, span)
+    if failed2(b) || fallback < 0 { return -1 }
+    if body_node2(p, b, node).kind == .IntLit(_, _) { b.fresh[fallback] = true }
+    ^owned: ir_own_pending(^m, p, ^b, fallback)
+    if failed2(b) || owned < 0 { return -1 }
+    // A value with no drop is still a variable's own slot here.
+    if !b.fresh[owned] { owned = copy_value(^m, p, ^b, owned, span) }
+    if failed2(b) || owned < 0 { return -1 }
+    b.fresh[owned] = true
+    owned
 }
 }

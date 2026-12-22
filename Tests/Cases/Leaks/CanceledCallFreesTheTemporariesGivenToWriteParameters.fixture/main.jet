@@ -1,0 +1,147 @@
+// A value made in place for a `^` parameter has no variable to keep it. When
+// a later argument stops the task, or the call itself does, the value ends
+// with the call. Each call here gives one and then works out an argument that
+// can stop. A closure call holds and ends them as a direct call does, and a
+// stopped one commits no `^m[k]` write.
+use time: core.time
+
+// Its Close runs once for each value, wherever that value ends.
+Res: struct {
+    name: String,
+}
+
+impl Res.Close {
+    close: fn(^^self) { print("close {self.name}") }
+}
+
+// The same without the print, for the canceled tasks.
+Note: struct {
+    name: String,
+}
+
+impl Note.Close {
+    close: fn(^^self) {}
+}
+
+Shape: enum {
+    Named(String),
+    Sized(count: Int, label: String),
+}
+
+twice: fn(f: ^fn()) {
+    f()
+    f()
+}
+
+apply: fn(g: fn(^fn()), f: ^fn()) { g(^f) }
+
+grow: fn(names: ^[String], by: Int) -> Int {
+    names.push("a name past the inline bytes {by}")
+    names.len()
+}
+
+widen: fn(text: ^String, by: Int) -> Int {
+    text = "{text} and {by}"
+    text.len()
+}
+
+fill: fn(counts: ^[String:Int], by: Int) -> Int {
+    counts["a key past the inline bytes"] = by
+    counts.len()
+}
+
+digits: fn(n: Int) -> Int { "{n}".len() }
+
+busy: fn(turns: Atomic<Int>) -> Int {
+    add: fn(names: ^[String], by: Int) -> Int {
+        names.push("another name past the inline bytes {by}")
+        names.len()
+    }
+    put: fn(counts: ^[String:Int], by: Int) -> Int {
+        counts["another key past the inline bytes"] = by
+        counts.len()
+    }
+    edit: fn(note: ^Note, by: Int) -> Int {
+        note.name = "{note.name} and {by}"
+        note.name.len()
+    }
+    look: fn(note: Note, by: Int) -> Int { note.name.len() + by }
+    own_note: fn(note: ^^Note, by: Int) -> Int { note.name.len() + by }
+    name: fn(text: ^String?, by: Int) -> Int {
+        text = Val("another name past the inline bytes {by}")
+        by
+    }
+    reshape: fn(shape: ^Shape, by: Int) -> Int {
+        shape = Shape.Sized{count: by, label: "a shape past the inline bytes {by}"}
+        by
+    }
+    retext: fn(text: ^String, by: Int) -> Int {
+        text = "a text past the inline bytes {by}"
+        text.len()
+    }
+    first: fn(names: ^[String]) {
+        names[0] = "a first name past the inline bytes"
+    }
+    ^fixed: [String#2]{"one", "two"}
+    ^texts: [String:String]{"kept": "a first text past the inline bytes"}
+    ^hits: 0
+    ^n: 1
+    loop n > 0 {
+        n += grow([String]{"a first name past the inline bytes {n}"}, digits(n))
+        n += widen("a text past the inline bytes {n}", digits(n))
+        n += fill([String:Int]{"a first key past the inline bytes {n}": n}, digits(n))
+        n += add([String]{"a first name past the inline bytes {n}"}, digits(n))
+        n += put([String:Int]{"a first key past the inline bytes {n}": n}, digits(n))
+        n += edit(Note{name: "a note past the inline bytes {n}"}, digits(n))
+        n += look(Note{name: "a note past the inline bytes {n}"}, digits(n))
+        n += own_note(Note{name: "a note past the inline bytes {n}"}, digits(n))
+        n += name(Val("a first name past the inline bytes {n}"), digits(n))
+        n += reshape(Shape.Named("a first shape past the inline bytes {n}"), digits(n))
+        n += retext(^texts["kept"], digits(n))
+        apply(twice, fn(^hits) { hits += texts.len() })
+        first(^fixed)
+        turns.store(n)
+    }
+    n
+}
+
+run: fn() {
+    print(grow([String]{"one {digits(7)}"}, digits(10)))
+    print(widen("one {digits(7)}", digits(10)))
+    print(fill([String:Int]{}, digits(10)))
+    look: fn(item: Res) -> Int { item.name.len() }
+    own_res: fn(item: ^^Res) -> Int { item.name.len() }
+    edit: fn(item: ^Res) -> Int {
+        item.name = "edited"
+        item.name.len()
+    }
+    put: fn(counts: ^[String:Int]) -> Int {
+        counts["another key past the inline bytes"] = 2
+        counts.len()
+    }
+    print(look(Res{name: "read"}))
+    print(own_res(Res{name: "kept"}))
+    print(edit(Res{name: "written"}))
+    print(put([String:Int]{"a first key past the inline bytes {digits(1)}": 1}))
+    first: fn(names: ^[String]) {
+        names[0] = "a first name past the inline bytes"
+    }
+    ^fixed: [String#2]{"one", "two"}
+    first(^fixed)
+    print(fixed[0])
+    ^canceled: 0
+    loop _ in 0..<300 {
+        turns: Atomic<Int>.try_new(0) !! return
+        workers: #Task(.Group) {
+            worker: #Task busy(turns)
+            loop turns.load() == 0 { time.sleep(10us) }
+            worker.cancel()
+            if worker.join() == {
+                .Err(.Canceled) -> canceled += 1
+                .Err(_) -> print("another failure")
+                .Ok(_) -> print("finished")
+            }
+        }
+    }
+    print("canceled {canceled}")
+}

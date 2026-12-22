@@ -37,7 +37,9 @@
 //   parsing the DWARF: per Jet function its address range, name, file,
 //   declaration line and every row, the call rows too, delta coded
 //   (dwarf_jet_line, Image/Jetline.jet x64_jetline_rows). A caller's frame
-//   is the row at its return address - 1: its call's line and column.
+//   is the row at its return address - 1: its call's line and column. A
+//   function with inlined code adds its inline sites and runs, so a frame
+//   walk names the frames the inlining folded into it.
 // - `.debug_addr`: one address per function, its start, in function order;
 //   the subprogram's DW_AT_low_pc is its index (DW_FORM_addrx). Each is a
 //   relocation against the function's section, the only one the function's
@@ -80,8 +82,11 @@ SectionRows: struct {
 
 u8: fn(bytes: ^[U8], value: Int) { bytes.push(U8{value & 255}) }
 
+// `text`, NUL terminated. A NUL inside it would end it early and leave every
+// record after it unreadable, so the link could drop no function's: it is
+// written as `?`.
 string: fn(bytes: ^[U8], text: String) {
-    bytes.extend(text.bytes())
+    if text.contains("\u{0}") { bytes.extend(text.replace("\u{0}", "?").bytes()) } else { bytes.extend(text.bytes()) }
     bytes.push(U8{0})
 }
 
@@ -1573,6 +1578,15 @@ line_threads: fn(program: emission.X64ObjectModule, functions: [emission.X64Comp
 //   and the paths (each path once), NUL terminated.
 //   Rows: per function, its rows as Image/Jetline.jet x64_jetline_rows
 //   codes them, the `.debug_line` rows and the call rows.
+//   Inline entries: per function with inlined code (X64FunctionSource.inlines
+//   and X64FunctionDebug.inlines), in record order, ulebs: its record's
+//   index, its site count, per site its name and file path (string offsets;
+//   generated code's path is empty), the site it sits in (0: the function's
+//   own code), the line of its call there and its declaration line; then its
+//   run count, per run its site, its start (from the function's start) and
+//   its length. The count word carries X64_JETLINE_INLINES (DebugPrune.jet)
+//   and a last u32 holds the entries' offset (from the block's start), so a
+//   block written before them links as one without any.
 // This is the object form: the linker (Image/DebugPrune.jet) drops the
 // records of the functions it dropped and writes the linked form the fault
 // report reads, varint records in address order.
@@ -1701,13 +1715,52 @@ jet_line_threads: fn(program: emission.X64ObjectModule, functions: [emission.X64
             }
         }
     }
+    // The inline entries (above), whose strings join the others.
+    ^inlined: [U8]{}
+    ^no_file: -1
+    loop (pos, index) in kept {
+        facts: program.functions[functions[index].id.value]
+        if facts.inlines.len() == 0 || debug_value[index].inlines.len() == 0 { skip }
+        common.uleb(^inlined, pos)
+        common.uleb(^inlined, facts.inlines.len())
+        loop site in facts.inlines {
+            common.uleb(^inlined, strings.len())
+            string(^strings, site.name)
+            if site.file >= 0 && site.file < paths.len() {
+                if paths[site.file] < 0 {
+                    paths[site.file] = strings.len()
+                    string(^strings, program.debug.files[site.file])
+                }
+                common.uleb(^inlined, paths[site.file])
+            } else {
+                if no_file < 0 {
+                    no_file = strings.len()
+                    string(^strings, "")
+                }
+                common.uleb(^inlined, no_file)
+            }
+            common.uleb(^inlined, if site.parent > 0 { site.parent } else { 0 })
+            common.uleb(^inlined, if site.call_line > 0 { site.call_line } else { 0 })
+            common.uleb(^inlined, if site.line > 0 { site.line } else { 0 })
+        }
+        common.uleb(^inlined, debug_value[index].inlines.len())
+        loop run in debug_value[index].inlines {
+            common.uleb(^inlined, run.site)
+            common.uleb(^inlined, run.start)
+            common.uleb(^inlined, if run.end > run.start { run.end - run.start } else { 0 })
+        }
+    }
+    common.patch_u32(^table, 4, kept.len() | common.X64_JETLINE_INLINES)
     strings_start: table.len()
     common.patch_u32(^table, strings_at, strings_start)
-    table.try_reserve(table.len() + strings.len() + rows.len()) !! ()
+    table.try_reserve(table.len() + strings.len() + rows.len() + inlined.len() + 4) !! ()
     table.extend(strings)
     rows_start: table.len()
     common.patch_u32(^table, rows_at, rows_start)
     table.extend(rows)
+    inlines_start: table.len()
+    table.extend(inlined)
+    common.elf64_u32(^table, inlines_start)
     common.patch_length(^table, 0)
     SectionRows{bytes: table.move(), relas: relas.move()}
 }
@@ -1975,6 +2028,109 @@ test_list: fn(bytes: [U8], from: Int, exprs: Bool{false}) -> [Int] {
     assert_eq(common.link_debug_le(pruned, 12, 4), 8)
     assert_eq(common.link_debug_le(pruned, 16, 4), 8)
     assert_eq(common.link_debug_le(pruned, 0, 4), pruned.len() - 4)
+}
+
+// Seven nops and a return: a function's code in the tests below.
+test_code: fn() -> [U8] {
+    [U8]{U8{0x90}, U8{0x90}, U8{0x90}, U8{0x90}, U8{0x90}, U8{0x90}, U8{0x90}, U8{0xc3}}
+}
+
+// The end of the records of the first block of a linked `.debug_jetline`
+// (DebugPrune.jet link_jetline_block).
+test_jetline_records_end: fn(block: [U8]) -> Int {
+    ^at: 20
+    loop _ in 0..<common.link_debug_le(block, 4, 4) {
+        // The start, size, name, file and declaration line, then the rows.
+        loop _ in 0..<5 { at = common.link_debug_leb_end(block, at) }
+        rows: common.link_debug_uleb(block, ^at)
+        at += rows
+    }
+    at
+}
+
+// `middle`, inlined into `run` at line 12, holds `leaf`, inlined at its line
+// 8, which holds Core's `clamp_float`, inlined at leaf's line 4: three
+// nested sites and their runs follow the linked block's records, ahead of
+// its strings, so a reader of the records alone (the fault report's
+// `find`, Image/Jetline.jet) reads the block as before. An object block
+// written before inline entries existed (no flag in its count word, no
+// trailing offset) links as it did, to a block with none.
+#Test("a function's inline sites and runs follow its linked records") {
+    functions: [emission.X64CompiledFunction]{
+        emission.X64CompiledFunction{id: emission.X64FunctionID{value: 0}, name: "run", code: test_code(), relocs: [emission.X64Reloc]{}, align: link.X64_FUNCTION_ALIGN},
+        emission.X64CompiledFunction{id: emission.X64FunctionID{value: 1}, name: "other", code: test_code(), relocs: [emission.X64Reloc]{}, align: link.X64_FUNCTION_ALIGN},
+    }
+    runs: [emission.X64InlineRange]{
+        emission.X64InlineRange{site: 1, start: 1, end: 7},
+        emission.X64InlineRange{site: 2, start: 2, end: 6},
+        emission.X64InlineRange{site: 3, start: 3, end: 5},
+    }
+    debug: [emission.X64FunctionDebug]{
+        emission.X64FunctionDebug{lines: [emission.X64LineRow]{emission.X64LineRow{at: 0, line: 11}}, body: 0, cfi: [U8]{}, ranges: [emission.X64VariableRange]{}, inlines: runs},
+        emission.X64FunctionDebug{lines: [emission.X64LineRow]{emission.X64LineRow{at: 0, line: 20}}, body: 0, cfi: [U8]{}, ranges: [emission.X64VariableRange]{}},
+    }
+    sites: [emission.X64InlineSite]{
+        emission.X64InlineSite{function: 2, name: "middle", file: 0, line: 7, parent: 0, call_line: 12},
+        emission.X64InlineSite{function: 3, name: "leaf", file: 0, line: 3, parent: 1, call_line: 8},
+        emission.X64InlineSite{function: 4, name: "clamp_float", file: 1, line: 30, parent: 2, call_line: 4},
+    }
+    sources: [emission.X64FunctionSource]{
+        emission.X64FunctionSource{name: "run", file: 0, line: 11, variables: [emission.X64DebugVariable]{}, inlines: sites},
+        emission.X64FunctionSource{name: "other", file: 0, line: 20, variables: [emission.X64DebugVariable]{}},
+    }
+    program: emission.X64ObjectModule{data: [emission.X64Data]{}, debug: emission.X64ModuleDebug{directory: "", files: [String]{"deep.jet", "<corelib>/Math.jet"}, types: [emission.X64DebugType]{}}, functions: sources}
+    symbols: common.X64DwarfSymbols{text: 1, abbrev: 2, line: 3, loclists: 4, addr: 5, rnglists: 6, functions: [Int]{10, 11}}
+    built: common.x64_dwarf_sections(program, functions, debug, [Int]{0, 0}, [Int]{8, 8}, 0, symbols, threads_mod.compiler_threads_single(), true)
+    // Linked with run at 0x100 and other at 0x200.
+    ^object: [U8]{}
+    loop byte in built.jet_line { object.push(byte) }
+    loop rela in built.jet_line_relas {
+        start: if rela.symbol == 10 { 0x100 } else { 0x200 }
+        loop k in 0..<8 { object[rela.at + k] = U8{((start + rela.addend) >> (8 * k)) & 255} }
+    }
+    assert_eq(common.link_debug_le(object, 4, 4), 2 | common.X64_JETLINE_INLINES)
+    // The same block as an older compiler wrote it: no entries, no flag.
+    inlines_at: common.link_debug_le(object, object.len() - 4, 4)
+    ^older: [U8]{}
+    older.extend(object[0..<inlines_at])
+    common.patch_u32(^older, 4, 2)
+    common.patch_length(^older, 0)
+
+    ^linked: [U8]{}
+    loop byte in object { linked.push(byte) }
+    assert(common.link_jetline_link(^linked, 0x100, 0x300))
+    assert_eq(common.link_debug_le(linked, 4, 4), 2)
+    strings: common.link_debug_le(linked, 8, 4)
+    ^at: test_jetline_records_end(linked)
+    ^read: [Int]{}
+    loop at < strings { read.push(common.link_debug_uleb(linked, ^at)) }
+    assert_eq(at, strings)
+    assert(read.len() == 27, "run's entry: its index and 3 sites of 5, then 3 runs of 3")
+    // Record 0 (run): each site's name, path, parent, call line and
+    // declaration line, then each run's site, start and length.
+    expected: [Int]{
+        0, 3,
+        read[2], read[3], 0, 12, 7,
+        read[7], read[3], 1, 8, 3,
+        read[12], read[13], 2, 4, 30,
+        3, 1, 1, 6, 2, 2, 4, 3, 3, 2,
+    }
+    assert_eq(read, expected)
+    assert_eq(common.x64_jetline_text(linked, strings + read[2]), "middle")
+    assert_eq(common.x64_jetline_text(linked, strings + read[3]), "deep.jet")
+    assert_eq(common.x64_jetline_text(linked, strings + read[7]), "leaf")
+    assert_eq(common.x64_jetline_text(linked, strings + read[12]), "clamp_float")
+    assert_eq(common.x64_jetline_text(linked, strings + read[13]), "<corelib>/Math.jet")
+
+    // With run dropped, its entry goes with its record.
+    ^dropped: object.move()
+    assert(common.link_jetline_link(^dropped, 0x200, 0x300))
+    assert_eq(common.link_debug_le(dropped, 4, 4), 1)
+    assert_eq(test_jetline_records_end(dropped), common.link_debug_le(dropped, 8, 4))
+
+    assert(common.link_jetline_link(^older, 0x100, 0x300))
+    assert_eq(common.link_debug_le(older, 4, 4), 2)
+    assert_eq(test_jetline_records_end(older), common.link_debug_le(older, 8, 4))
 }
 
 // An image records each source it was compiled from, its path and sha256,

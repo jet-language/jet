@@ -230,6 +230,7 @@ priv sema_derive_walk_method_in_place: fn(type_table: foundation.Interner, type_
 
 priv sema_derive_walk_pattern_in_place: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, expansion: shared3.DeriveExpansion, value: foundation.CtValue, fields: [String], at: Int, pattern: foundation.PatternNode) -> SemaDerivePathEval {
     if at < 0 {
+        if shared3.derive_splice_marker(expansion, value) { return SemaDerivePathEval{matched: true, result: None} }
         return SemaDerivePathEval{matched: true, result: sema_derive_static_pattern_test_on(ast_names, tables, value, pattern)}
     }
     field_name: fields[at]
@@ -428,6 +429,15 @@ derive_static_pattern_test: fn(type_table: foundation.Interner, type_delta: ^[fo
     sema_derive_static_pattern_test_on(ast_names, tables, value, pattern)
 }
 
+// What a template local holds or a reserved `__ident(#{name})` spells: a
+// known-time value, or the same paste as `name`.
+priv sema_derive_bound_value: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, expansion: shared3.DeriveExpansion, init: foundation.ExprNode) -> foundation.CtValue? {
+    if foundation.ast_expr_kind(tables, init) == .Ident {
+        return derive_scope_value(expansion, names_mod.ast_name_text(ast_names, foundation.ast_expr_ident(tables, init).name))
+    }
+    shared3.derive_static_value(type_table, ^type_delta, ast_names, tables, expansion, init)
+}
+
 derive_static_length: fn(owner: foundation.CtValue) -> foundation.CtValue? {
     ^count: -1
     if owner == .List(values) { count = values.len() }
@@ -460,6 +470,9 @@ derive_static_method: fn(type_table: foundation.Interner, type_delta: ^[foundati
 }
 
 priv sema_derive_static_method_on: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, expansion: shared3.DeriveExpansion, owner: foundation.CtValue, method: String, args: [foundation.CallArg]) -> foundation.CtValue? {
+    // A `#code` paste's marker stands for a value the template does not know
+    // yet, so the call stays written: `(#{argument}).copy()` copies the argument.
+    if shared3.derive_splice_marker(expansion, owner) { return None }
     if args.len() == 0 && method == "record_kind" {
         kind_name: if owner == {
             .Str(_) -> "String"
@@ -1878,7 +1891,7 @@ derive_expand_expr_node: fn(type_table: foundation.Interner, type_delta: ^[found
             node: rows.id
             raw_call_name: names_mod.ast_name_text(ast_names, call.name)
             if expansion.reserved_pastes && call.args.len() >= 1 && raw_call_name == "__call" {
-                if shared3.derive_static_value(type_table, ^type_delta, ast_names, tables, expansion, call.args[0].expr) == .Val(.Str(fn_name)) {
+                if sema_derive_bound_value(type_table, ^type_delta, ast_names, tables, expansion, call.args[0].expr) == .Val(.Str(fn_name)) {
                     ^call_args: [foundation.CallArg]{}
                     loop arg_index in 1..<call.args.len() {
                         arg: call.args[arg_index]
@@ -1891,12 +1904,12 @@ derive_expand_expr_node: fn(type_table: foundation.Interner, type_delta: ^[found
             if expansion.reserved_pastes && call.args.len() == 1 {
                 if raw_call_name == {
                     "__ident" -> {
-                        if shared3.derive_static_value(type_table, ^type_delta, ast_names, tables, expansion, call.args[0].expr) == .Val(.Str(text)) {
+                        if sema_derive_bound_value(type_table, ^type_delta, ast_names, tables, expansion, call.args[0].expr) == .Val(.Str(text)) {
                             return foundation.ast_add_expr_ident(^tables, names_mod.name_intern(^ast_names, text), call.name_span, foundation.AST_NODE_GENERATED)
                         }
                     }
                     "__move" -> {
-                        if shared3.derive_static_value(type_table, ^type_delta, ast_names, tables, expansion, call.args[0].expr) == .Val(.Str(text)) {
+                        if sema_derive_bound_value(type_table, ^type_delta, ast_names, tables, expansion, call.args[0].expr) == .Val(.Str(text)) {
                             ident: foundation.ast_add_expr_ident(^tables, names_mod.name_intern(^ast_names, text), call.name_span, foundation.AST_NODE_GENERATED)
                             return views.ast_add_expr_place(^tables, ident, foundation.PlaceAccess.Take, call.name_span, foundation.AST_NODE_GENERATED)
                         }
@@ -1909,7 +1922,7 @@ derive_expand_expr_node: fn(type_table: foundation.Interner, type_delta: ^[found
                         }
                     }
                     "__str" -> {
-                        if shared3.derive_static_value(type_table, ^type_delta, ast_names, tables, expansion, call.args[0].expr) == .Val(.Str(text)) {
+                        if sema_derive_bound_value(type_table, ^type_delta, ast_names, tables, expansion, call.args[0].expr) == .Val(.Str(text)) {
                             return views.ast_add_expr_str(^tables, [foundation.StrPart.Lit{text: names_mod.name_intern(^ast_names, text)}], call.name_span, foundation.AST_NODE_GENERATED)
                         }
                     }
@@ -2637,7 +2650,12 @@ derive_loop_values: fn(type_table: foundation.Interner, type_delta: ^[foundation
                         .Ident -> {
                             ident_view: foundation.ast_expr_ident(tables, element)
                             name: ident_view.name
-                            names.push(foundation.CtValue.Str{value: names_mod.ast_name_text(ast_names, name)})
+                            text: names_mod.ast_name_text(ast_names, name)
+                            if derive_scope_value(expansion, text) == .Val(bound) && shared3.derive_splice_marker(expansion, bound) {
+                                names.push(bound)
+                                skip
+                            }
+                            names.push(foundation.CtValue.Str{value: text})
                         }
                         .ComptimeName -> {
                             comptime_name_view: foundation.ast_expr_comptime_name(tables, element)
@@ -2738,7 +2756,7 @@ derive_expand_place: fn(type_table: foundation.Interner, type_delta: ^[foundatio
         kind == .Call -> {
             call: tables.calls[nodes_mod.ast_expr_call_rows(tables, place).call]
             if expansion.reserved_pastes && call.args.len() == 1 && names_mod.ast_name_text(ast_names, call.name) == "__ident" {
-                if shared3.derive_static_value(type_table, ^type_delta, ast_names, tables, expansion, call.args[0].expr) == .Val(.Str(text)) {
+                if sema_derive_bound_value(type_table, ^type_delta, ast_names, tables, expansion, call.args[0].expr) == .Val(.Str(text)) {
                     span: call.name_span
                     return foundation.ast_add_expr_ident(^tables, names_mod.name_intern(^ast_names, text), span, foundation.AST_NODE_GENERATED)
                 }
@@ -3223,7 +3241,7 @@ derive_expand_body: fn(type_table: foundation.Interner, type_delta: ^[foundation
                     // The binding reads the template scope's values directly;
                     // the expanded form re-reads them from literals, which a
                     // reflected handle (`T.reflect()`, absent members) has none of.
-                    ^value: shared3.derive_static_value(type_table, ^type_delta, ast_names, tables, expansion, binding.init)
+                    ^value: sema_derive_bound_value(type_table, ^type_delta, ast_names, tables, expansion, binding.init)
                     if value == None {
                         expanded: derive_expand_expr(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, binding.init)
                         value = shared3.derive_static_value(type_table, ^type_delta, ast_names, tables, expansion, expanded)
@@ -3497,7 +3515,7 @@ derive_exec_stmt: fn(type_table: foundation.Interner, type_delta: ^[foundation.I
         .Val -> {
             val_view: foundation.ast_stmt_val(tables, stmt)
             binding: val_view.binding
-            value: shared3.derive_static_value(type_table, ^type_delta, ast_names, tables, expansion, binding.init) ?? {
+            value: sema_derive_bound_value(type_table, ^type_delta, ast_names, tables, expansion, binding.init) ?? {
                 failure: derive_binding_failure(type_table, ^type_delta, ast_names, tables, expansion, binding.name_span, binding.init)
                 derive_fail(^expansion, failure)
                 return
@@ -3515,11 +3533,15 @@ derive_exec_stmt: fn(type_table: foundation.Interner, type_delta: ^[foundation.I
                 derive_fail(^expansion, derive_unsupported(assign_view.op_span, "a template assignment to an unbound name `{target_name}`"))
                 return
             }
-            rhs: shared3.derive_static_value(type_table, ^type_delta, ast_names, tables, expansion, assign_view.value) ?? {
+            rhs: sema_derive_bound_value(type_table, ^type_delta, ast_names, tables, expansion, assign_view.value) ?? {
                 derive_fail(^expansion, derive_unsupported(foundation.ast_expr_span(tables, assign_view.value), "a template assignment value that is not a known-time value"))
                 return
             }
             if assign_view.op == .Val(bin_op) {
+                if shared3.derive_splice_marker(expansion, expansion.scope[idx].value) || shared3.derive_splice_marker(expansion, rhs) {
+                    derive_fail(^expansion, derive_unsupported(assign_view.op_span, "a template compound assignment"))
+                    return
+                }
                 next: derive_static_binary(bin_op, expansion.scope[idx].value, rhs) ?? {
                     derive_fail(^expansion, derive_unsupported(assign_view.op_span, "a template compound assignment"))
                     return
@@ -3884,8 +3906,8 @@ priv sema_derive_shared_for_kind: fn(expansion: shared3.DeriveExpansion, ast_nam
     }
 }
 
-derive_expand_scoped: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, body: [foundation.DeriveBodyItem], scope: ^^[foundation.NamedCtValue], reports: [shared3.DeriveReport], site: foundation.Span?, definition_module: String, diagnostics: ^[foundation.Diagnostic], origin: shared3.TemplateOrigin?{None}, reserved_pastes: Bool{true}, package_version: String{""}, expr_handles: [foundation.ExprNode]{[foundation.ExprNode]{}}, decode_shape: shared3.DecodeShape{shared3.DecodeShape.FieldList}, headers_only: Bool{false}) -> [foundation.Item]? {
-    ^expansion: shared3.DeriveExpansion{scope: scope, reports: reports.copy(), site: site.copy(), definition_module: "{definition_module}", origin: origin.copy(), reserved_pastes: reserved_pastes, package_version: "{package_version}", expr_handles: expr_handles.copy(), decode_shape: decode_shape, headers_only: headers_only}
+derive_expand_scoped: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, body: [foundation.DeriveBodyItem], scope: ^^[foundation.NamedCtValue], reports: [shared3.DeriveReport], site: foundation.Span?, definition_module: String, diagnostics: ^[foundation.Diagnostic], origin: shared3.TemplateOrigin?{None}, reserved_pastes: Bool{true}, package_version: String{""}, expr_handles: [foundation.ExprNode]{[foundation.ExprNode]{}}, decode_shape: shared3.DecodeShape{shared3.DecodeShape.FieldList}, headers_only: Bool{false}, spliced: Bool{false}) -> [foundation.Item]? {
+    ^expansion: shared3.DeriveExpansion{scope: scope, spliced: spliced, reports: reports.copy(), site: site.copy(), definition_module: "{definition_module}", origin: origin.copy(), reserved_pastes: reserved_pastes, package_version: "{package_version}", expr_handles: expr_handles.copy(), decode_shape: decode_shape, headers_only: headers_only}
     ^items: [foundation.Item]{}
     derive_expand_body(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, body, ^items)
     if expansion.failures.len() > 0 {
@@ -5136,8 +5158,27 @@ derive_holds_function: fn(type_table: foundation.Interner, type_delta: [foundati
 }
 
 shared3: module {
+// The first splice marker, a 19-digit Int; every marker shares the prefix,
+// and a template that spells the prefix itself is refused.
+GENERATE_SPLICE_BASE: 4611686018427387000
+
+GENERATE_SPLICE_PREFIX: "4611686018427387"
+
+GENERATE_SPLICE_LIMIT: 1000
+
+// Whether `value` is the marker splice_scope binds to a paste. Only a spliced
+// expansion has markers: elsewhere the same number, such as `1 << 62`, is a value.
+derive_splice_marker: fn(expansion: DeriveExpansion, value: foundation.CtValue) -> Bool {
+    if !expansion.spliced { return false }
+    if value == .Int(number) { return number >= GENERATE_SPLICE_BASE && number < GENERATE_SPLICE_BASE + GENERATE_SPLICE_LIMIT }
+    if value == .Str(text) { return text.starts_with(GENERATE_SPLICE_PREFIX) }
+    false
+}
+
 DeriveExpansion: struct {
     scope: [foundation.NamedCtValue],
+    // Whether `scope` binds pastes to splice markers (splice_scope).
+    spliced: Bool{false},
     // One head per interned spelling; one undo link per live binding.
     scope_keys: names_mod.NameTable{names_mod.name_column_table()},
     scope_heads: [Int]{names_mod.name_column()},
@@ -5288,12 +5329,18 @@ derive_template_body_import: fn(src: foundation.ASTTables, own: foundation.ASTTa
     }]
 }
 
+// A template computes nothing from a paste's marker: the paste's value is not
+// known until the template is used, so whatever reads it stays written.
+derive_known_value: fn(expansion: DeriveExpansion, value: ^^foundation.CtValue) -> foundation.CtValue? {
+    if derive_splice_marker(expansion, value) { return None }
+    Val(value)
+}
+
 derive_static_value: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, expansion: DeriveExpansion, expression: foundation.ExprNode) -> foundation.CtValue? {
     if foundation.ast_expr_kind(tables, expression) == {
         .Int -> {
             int_view: foundation.ast_expr_int(tables, expression)
-            value: int_view.value
-            Val(foundation.CtValue.Int{value: value})
+            derive_known_value(expansion, foundation.CtValue.Int{value: int_view.value})
         }
         .Bool -> {
             bool_view: foundation.ast_expr_bool(tables, expression)
@@ -5303,7 +5350,8 @@ derive_static_value: fn(type_table: foundation.Interner, type_delta: ^[foundatio
         .Str -> {
             str_view: foundation.ast_expr_str(tables, expression)
             parts: str_view.parts
-            derive_static_str(type_table, ^type_delta, ast_names, tables, expansion, parts.copy())
+            text: derive_static_str(type_table, ^type_delta, ast_names, tables, expansion, parts.copy()) ?? return None
+            derive_known_value(expansion, text)
         }
         .StructLit -> {
             struct_lit_view: foundation.ast_expr_struct_lit(tables, expression)
@@ -5405,14 +5453,16 @@ derive_static_value: fn(type_table: foundation.Interner, type_delta: ^[foundatio
         .Ident -> {
             ident_view: foundation.ast_expr_ident(tables, expression)
             name: ident_view.name
-            derive_scope_value(expansion, names_mod.ast_name_text(ast_names, name))
+            bound: derive_scope_value(expansion, names_mod.ast_name_text(ast_names, name)) ?? return None
+            derive_known_value(expansion, bound)
         }
         .ComptimeName -> {
             comptime_name_view: foundation.ast_expr_comptime_name(tables, expression)
             name: comptime_name_view.name
             value: comptime_name_view.value
             if value == .Val(known) { return Val(known.copy()) }
-            derive_scope_value(expansion, names_mod.ast_name_text(ast_names, name))
+            bound: derive_scope_value(expansion, names_mod.ast_name_text(ast_names, name)) ?? return None
+            derive_known_value(expansion, bound)
         }
         .Field -> {
             field_view: foundation.ast_expr_field(tables, expression)
@@ -5611,8 +5661,8 @@ derive_expand_rule_body: fn(type_table: foundation.Interner, type_delta: ^[found
 // Expand one typed item template in the caller's compile-time scope. A failed
 // expansion reports its diagnostics and generates nothing. `reserved_pastes`
 // is false for a package's template (sema_derive_paste_refused).
-derive_expand_template_body: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, body: [foundation.DeriveBodyItem], scope: [foundation.NamedCtValue], diagnostics: ^[foundation.Diagnostic], reserved_pastes: Bool{true}) -> [foundation.Item]? {
-    derive_expand_scoped(type_table, ^type_delta, ^ast_names, ^tables, body, scope.copy(), [DeriveReport]{}, None, "", ^diagnostics, None, reserved_pastes)
+derive_expand_template_body: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, body: [foundation.DeriveBodyItem], scope: [foundation.NamedCtValue], diagnostics: ^[foundation.Diagnostic], reserved_pastes: Bool{true}, spliced: Bool{false}) -> [foundation.Item]? {
+    derive_expand_scoped(type_table, ^type_delta, ^ast_names, ^tables, body, scope.copy(), [DeriveReport]{}, None, "", ^diagnostics, None, reserved_pastes, spliced: spliced)
 }
 
 // Like `sema_derive_expand_scoped`, but moves `scope` and `expr_handles` in

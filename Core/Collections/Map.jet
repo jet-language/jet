@@ -12,6 +12,8 @@
 use {
     builtin: jet_builtins
     mem: core.mem
+    core.collections.cache.[Cache]
+    core.collections.lineage.[Slots]
 }
 
 priv key_order: fn<K>(a: K, b: K) -> Ordering {
@@ -323,12 +325,20 @@ priv map_missing_key: fn<K>(key: K) -> Never {
     out
 }
 
-// Appends `item` to `map[key]` in place, inserting `[item]` when `key` is new
-// for `group_by`.
-priv append_group: fn<K, T>(map: ^Map<K, [T]>, key: ^^K, item: ^^T) {
-    ^group: map.table.remove(key) ?? [T]{}
-    group.push(^^item)
-    _: map.table.insert(^^key, ^^group)
+// Moves the one item in `carry` onto the end of `map[key]` for `group_by`:
+// a known key's group grows in its slot (one probe, no remove or re-insert,
+// the group never leaves the table); a new key takes `carry` itself as its
+// group. `carry` is the caller's reused buffer and is empty again after.
+priv append_group: fn<K, T>(map: ^Map<K, [T]>, key: ^^K, carry: ^[T]) {
+    found: map.table.probe(key, mem.table_hash<K>(key))
+    if found.entry < 0 {
+        _: map.table.insert(^^key, mem.replace(^carry, [T]{}))
+        return
+    }
+    map.table.slots.edit_at(found.entry, fn(^carry, entry: ^HashMapEntry<K, [T]>) {
+        moved: carry.pop() ?? return
+        entry.value.push(^^moved)
+    })
 }
 
 // Increments `map[key]` by 1 in place, inserting `1` when `key` is new
@@ -343,9 +353,11 @@ priv increment_count: fn<K>(map: ^Map<K, Int>, key: ^^K) {
 // once before taking the item, so the selector can read it in place.
 #Builtin.Role(.ListGroupBy) priv __list_group_by: fn<T, K>(items: [T], key_of: fn(T) -> K) -> Map<K, [T]> {
     ^out: Map<K, [T]>{table: HashMapTable<K, [T]>.new()}
+    ^carry: [T]{}
     loop item in items {
         key: key_of(item)
-        append_group(^out, ^^key, item.copy())
+        carry.push(item.copy())
+        append_group(^out, ^^key, ^carry)
     }
     out
 }
@@ -353,10 +365,12 @@ priv increment_count: fn<K>(map: ^Map<K, Int>, key: ^^K) {
 #Builtin.Role(.IterGroupBy) priv __iter_group_by: fn<T, K>(source: ^^Iter<T>, key_of: fn(T) -> K) -> Map<K, [T]> {
     ^out: Map<K, [T]>{table: HashMapTable<K, [T]>.new()}
     ^it: source
+    ^carry: [T]{}
     loop {
         item: it.next() ?? break
         key: key_of(item)
-        append_group(^out, ^^key, ^^item)
+        carry.push(^^item)
+        append_group(^out, ^^key, ^carry)
     }
     out
 }

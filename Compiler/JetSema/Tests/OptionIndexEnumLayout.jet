@@ -1,0 +1,73 @@
+// The layout registry a module's checked declarations use: an enum around an
+// Option of a payload-free enum has nothing to drop, whether the payload-free
+// enum sits beside it or in an imported module. An Option of an enum that holds
+// text still has something to drop.
+use {
+    entry: jet_parser.entry
+    foundation: jet_foundation.common
+    shared3: jet_sema.shared3
+    shared4: jet_driver.shared4
+}
+use {
+    effect_vocabulary: jet_foundation.effect_vocabulary
+    items: jet_sema.items
+    layout_mod: jet_foundation.layout
+    names_mod: jet_foundation.names
+    pipeline: jet_driver.pipeline
+    target_machine: jet_foundation.target_machine
+    threads: jet_foundation.threads
+}
+
+INDEX_LAYOUT_PACKAGE: "source-root:user"
+
+INDEX_LAYOUT_GEO: "Far: enum {{\n    Idle,\n    Busy,\n}}\n\nFarText: enum {{\n    Blank,\n    Text(value: String),\n}}\n"
+
+INDEX_LAYOUT_MAIN: "use geo\n\nNear: enum {{\n    Idle,\n    Busy,\n}}\n\nHoldsNear: enum {{\n    Empty,\n    Held(mode: Near?, at: U32),\n}}\n\nHoldsFar: enum {{\n    Empty,\n    Held(mode: geo.Far?, at: U32),\n}}\n\nHoldsText: enum {{\n    Empty,\n    Held(label: geo.FarText?, at: U32),\n}}\n"
+
+index_layout_graph: fn() -> shared3.RegistrationGraph {
+    ^table: names_mod.module_table()
+    main_id: names_mod.module_intern(^table, "user/main")
+    geo_id: names_mod.module_intern(^table, "user/geo")
+    main_parsed: entry.parse_generated_source(INDEX_LAYOUT_MAIN.bytes())
+    geo_parsed: entry.parse_generated_source(INDEX_LAYOUT_GEO.bytes())
+    // Each import edge owns its declaration, as the loader's do.
+    imports_parsed: entry.parse_generated_source(INDEX_LAYOUT_MAIN.bytes())
+    if main_parsed.diagnostics.len() != 0 || geo_parsed.diagnostics.len() != 0 { panic("fixture did not parse") }
+    ^names: main_parsed.names.move()
+    geo_program: pipeline.remap_parsed_program(^names, geo_parsed.names, geo_parsed.program.move())
+    edges: [loop declaration in imports_parsed.program.imports.move() { shared3.RegistrationImportEdge{source_module_identity: main_id, target_module_identity: geo_id, target_package_identity: INDEX_LAYOUT_PACKAGE, foreign_binding: None, declaration: declaration} }]
+    effects: shared4.canonical_effect_module2(effect_vocabulary.vocabulary_module("IO: struct {{\n    impl Effect {{}}\n}}\n"), ^table) ?? panic("canonical effect module declares no effects")
+    effects_id: effects.module_identity
+    facts: shared3.BuildFacts{package_name: "user", package_version: "0.1.0", os: "linux", profile: "dev", stamp_git: None, stamp_dirty: false, stamp_toolchain: "fixture", stamp_at: ""}
+    main_segment: shared3.SourceSegment{generated: foundation.Span{start: 0, end: INDEX_LAYOUT_MAIN.len()}, source_file: "user/main.jet", source_start: 0, line_starts: [Int]{0}, origin: shared3.SourceOrigin.Snapshot}
+    main_input: shared3.RegistrationModuleInput{package_identity: INDEX_LAYOUT_PACKAGE, module_identity: main_id, module_name: "main", core_source_alias: "", module_path: "main.jet", source_file: "user/main.jet", source_segments: [shared3.SourceSegment]{main_segment}, source_origin: shared3.SourceOrigin.Snapshot, program: main_parsed.program.move(), foreign_handles: [shared3.RegistrationForeignHandleFacts]{}, source: INDEX_LAYOUT_MAIN}
+    geo_segment: shared3.SourceSegment{generated: foundation.Span{start: 0, end: INDEX_LAYOUT_GEO.len()}, source_file: "user/geo.jet", source_start: 0, line_starts: [Int]{0}, origin: shared3.SourceOrigin.Snapshot}
+    geo_input: shared3.RegistrationModuleInput{package_identity: INDEX_LAYOUT_PACKAGE, module_identity: geo_id, module_name: "geo", core_source_alias: "", module_path: "geo.jet", source_file: "user/geo.jet", source_segments: [shared3.SourceSegment]{geo_segment}, source_origin: shared3.SourceOrigin.Snapshot, program: geo_program, foreign_handles: [shared3.RegistrationForeignHandleFacts]{}, source: INDEX_LAYOUT_GEO}
+    items.registration_prepare_graph([shared3.RegistrationModuleInput]{main_input, geo_input, effects}, edges, INDEX_LAYOUT_PACKAGE, main_id, effects_id, table, [shared3.ForeignProviderInput]{}, target_machine.jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, threads.compiler_threads_single(), compilation_names: ^^names) !! panic("registration failed {err:Debug}")
+}
+
+// Whether each enum of the fixture's main module that stores a payload has
+// something to drop, as `Name=true` in source order.
+index_layout_drops: fn(graph: shared3.RegistrationGraph) -> [String] {
+    ^type_delta: [foundation.InternerDelta]{}
+    ^module_index: 0
+    loop index in 0..<graph.modules.len() {
+        if graph.modules[index].module_name == "main" { module_index = index }
+    }
+    module_text: names_mod.module_text(graph.module_table, graph.modules[module_index].module_identity)
+    engine: shared3.registration_layout_engine(^type_delta, graph, module_index, [U32:[String]]{})
+    ^rows: [String]{}
+    loop item in graph.modules[module_index].program.items {
+        if item == .Enum(definition) {
+            if !layout_mod.jet_target_layout_enum_stored(definition) { skip }
+            facts: layout_mod.jet_target_layout_enum_facts_in_module(graph.interner, ^type_delta, engine, definition, module_text)
+            bytes: facts.bytes ?? panic("an enum of the fixture has no bytes")
+            rows.push("{shared3.graph_name_text(graph, definition.name)}={bytes.needs_drop}")
+        }
+    }
+    rows
+}
+
+#Test("an enum around an optional payload-free enum of any module has nothing to drop") {
+    assert_eq(index_layout_drops(index_layout_graph()), [String]{"HoldsNear=false", "HoldsFar=false", "HoldsText=true"})
+}

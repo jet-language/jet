@@ -1111,6 +1111,15 @@ priv sema_comptime_reflection_layout_type_resolution_seen: fn(type_delta: ^[foun
     resolutions.push(layout_mod.TargetLayoutNameResolution{owner_qualified_name: owner.copy(), source_name: source_name.copy(), qualified_name: qualified_name})
 }
 
+// Whether `ty`, as module `module_identity` writes it, names a declared enum
+// whose values are only a case index.
+priv sema_comptime_reflection_layout_index_enum: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_identity: names_mod.ModuleID, ty: foundation.Type) -> Bool {
+    named_id: foundation.types_intern_syntax(graph.interner, ^type_delta, ty)
+    target: shared3.type_resolve_nominal_row(^type_delta, graph, named_id, module_identity) ?? return false
+    if graph.modules[target.module_index].nominals[target.row].source == .SourceAST(item) { return layout_mod.jet_layout_index_item(item) }
+    false
+}
+
 priv sema_comptime_reflection_layout_ast_type_resolutions: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_identity: names_mod.ModuleID, owner: String, generic_params: [foundation.TypeParam], ty: foundation.Type, seen: ^names_mod.NameTable, resolutions: ^[layout_mod.TargetLayoutNameResolution]) {
     if ty == {
         .Named(name) -> {
@@ -1130,7 +1139,16 @@ priv sema_comptime_reflection_layout_ast_type_resolutions: fn(type_delta: ^[foun
                 sema_comptime_reflection_layout_ast_type_resolutions(^type_delta, graph, module_identity, owner, generic_params, field.ty, ^seen, ^resolutions)
             }
         }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .IntN(_, _) | .Float32 | .Union(_) | .Case(_, _) | .Measure(_) | .Never -> {}
+        .Option(inner) -> {
+            // An Option is one word whatever it holds, so its payload matters
+            // only when it is an enum stored as a case index, whose Option owns
+            // nothing (Layout.jet jet_target_layout_index_enum). Any other
+            // payload stays out of the registry.
+            if inner == .Named(name) && sema_comptime_reflection_layout_index_enum(^type_delta, graph, module_identity, inner) {
+                sema_comptime_reflection_layout_type_resolution_seen(^type_delta, graph, module_identity, owner, name, generic_params, ^seen, ^resolutions)
+            }
+        }
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .IntN(_, _) | .Float32 | .Union(_) | .Case(_, _) | .Measure(_) | .Never -> {}
     }
 }
 
@@ -3560,6 +3578,47 @@ comptime_reflection_type_id: fn(graph: RegistrationGraph, types: ^[foundation.In
     comptime_reflection_type_id_headed(comptime_reflection_type_heads(^types, graph, caller, keyed), keyed, graph.interner, ^types)
 }
 
+// The type `written` in a lowering template, with each head a Type's `name`
+// spelled there keyed to the declaration it names; None when it has none. A
+// Type's `name` is how the program's entry module writes the type, or the
+// declaring module's path to it when the entry can't name it
+// (sema_comptime_reflection_root_name), so in any other module that spelling
+// may mean nothing. A name of the rule's own module (row `rule_row`) or one
+// of the caller's `generic_params` stays as written.
+comptime_reflection_template_type: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, written: foundation.Type, rule_row: Int, generic_params: [foundation.TGenericParam]) -> foundation.Type? {
+    entry: registration_module_index2(graph, graph.entry_module_identity) ?? -1
+    ty: foundation.types_intern_syntax(graph.interner, ^type_delta, written)
+    ^heads: comptime_reflection_type_heads(^type_delta, graph, entry, ty)
+    // Only the keyed heads: one left out keeps its written spelling
+    // (sema_comptime_reflection_head_name).
+    ^keyed: [TypeIDHead]{}
+    loop heads.len() > 0 {
+        ^head: heads.pop() ?? break
+        if type_name_is_generic(generic_params, head.written) { skip }
+        row: comptime_reflection_shown_row(^type_delta, graph, entry, rule_row, head.written) ?? skip
+        // The compiler's own types are keyed by their bare names.
+        if graph.modules[row.module_index].nominals[row.row].compiler_owned { skip }
+        head.identity = registration_nominal_spelling(graph, row)
+        keyed.push(^^head)
+    }
+    if keyed.len() == 0 { return None }
+    Val(foundation.types_syntax(graph.interner, type_delta, sema_comptime_reflection_headed_type(graph.interner, ^type_delta, keyed, ty, qualified: true)))
+}
+
+// The declaration the head `shown` of a Type's `name` stands for
+// (sema_comptime_reflection_template_type).
+comptime_reflection_shown_row: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, entry: Int, rule_row: Int, shown: String) -> RegistrationRowRef? {
+    if type_graph_lookup_scoped_type_at(^type_delta, graph, rule_row, shown) != None { return None }
+    if type_graph_lookup_scoped_type_at(^type_delta, graph, entry, shown) == .Val(resolved) {
+        return if resolved_kind2(graph, resolved) == types_mod.SymbolKind.Type { type_graph_resolved_nominal_row(graph, resolved) } else { None }
+    }
+    leaf: foundation.symbol_key_leaf(shown)
+    loop row in registration_nominal_rows_named(graph, leaf) {
+        if comptime_reflection_declared_identity(graph, graph.modules[row.module_index], leaf) == shown { return Val(row) }
+    }
+    None
+}
+
 // Merges the rows a maker outside a body check added to its own delta
 // `types` (sema_comptime_reflection_type_row) into the compilation's
 // `interner`; the remap renumbers each Type it made from them
@@ -3758,7 +3817,7 @@ comptime_reflection_view_provenance: fn(value: foundation.ViewProvenance) -> fou
 // `package` are the names its reader shows. For a specialization, `function` is
 // already specialized and `bindings` are the signature's `generic_bindings`.
 // Its `recorded` and `returns` calls come from its body's check, which a rule
-// reads (Calls/Recorded.jet), and its `callees` from the settled program
+// reads (Calls/Recorded.jet), and its `calls` from the settled program
 // (jet_eval_compiler_services_function_info); here they are none.
 comptime_reflection_function_info: fn(registration: RegistrationGraph, types: ^[foundation.InternerDelta], caller: Int, function: foundation.Func, module_name: String, identity: String, package: String, registered_module: RegistrationModule, markers: [foundation.TComptimeValue], bindings: [InferenceBinding]) -> foundation.TComptimeValue {
     written_library: effect_declared_library_facts(registration, caller, comptime_reflection_declared_effect_names(function))
@@ -3781,7 +3840,7 @@ comptime_reflection_function_info: fn(registration: RegistrationGraph, types: ^[
             ComptimeReflectionField{name: "recorded", value: foundation.TComptimeValue.List{values: [foundation.TComptimeValue]{}}},
             ComptimeReflectionField{name: "returns", value: foundation.TComptimeValue.List{values: [foundation.TComptimeValue]{}}},
             ComptimeReflectionField{name: "repeatable", value: foundation.TComptimeValue.Bool{value: comptime_reflection_func_repeatable(registration.interner.names, function, None, written_library)}},
-            ComptimeReflectionField{name: "callees", value: foundation.TComptimeValue.List{values: [foundation.TComptimeValue]{}}},
+            ComptimeReflectionField{name: "calls", value: foundation.TComptimeValue.List{values: [foundation.TComptimeValue]{}}},
             ComptimeReflectionField{name: "type_params", value: foundation.TComptimeValue.List{values: [loop param in function.type_params { foundation.TComptimeValue.String{value: graph_name_text(registration, param.name)} }]}},
             ComptimeReflectionField{name: "is_test", value: foundation.TComptimeValue.Bool{value: false}},
             ComptimeReflectionField{name: "web_bucket", value: foundation.TComptimeValue.String{value: ""}},

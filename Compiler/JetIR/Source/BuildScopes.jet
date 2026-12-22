@@ -11,10 +11,15 @@ use {
 }
 
 // Open the block's one unwind frame at the first installation, not
-// before evaluating the operand or after polling the completed push.
-priv ir_context_open_frame: fn(b: ^shared3.Builder, tx: Int) {
-    if b.transactions.len() > tx { return }
-    b.transactions.push(shared3.TxFrame{stm: -1, snapshots: [shared3.TxSnapshot]{}, loops: b.loops.len(), shield: false, deadline: -1, bindings: b.bindings.len()})
+// before evaluating the operand or after polling the completed push. `opened`
+// is its id, 0 until then; it stands at `tx`, or an operand left one open.
+priv ir_context_open_frame: fn(b: ^shared3.Builder, tx: Int, opened: ^Int) {
+    if opened > 0 { return }
+    if b.transactions.len() != tx {
+        shared3.fail(^b, foundation.Span{start: 0, end: 0}, "a `#Context` operand changed the open frames")
+        return
+    }
+    opened = shared3.tx_open(^b, shared3.TxFrame{stm: -1, snapshots: [shared3.TxSnapshot]{}, loops: b.loops.len(), shield: false, deadline: -1, bindings: b.bindings.len()})
     shared3.scope_open_meta(^b, tx)
 }
 
@@ -387,11 +392,12 @@ effect_scope_region_body: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3
         return
     }
     previous: effect_scope_enter(p, ^m, ^b, shared3.builder_body(p, row)[0].effect_scope_regions[found].descriptor, b.loops.len())
+    opened: b.tx_opened
     shared3.stmts2(^m, p, ^b, body)
     if shared3.failed2(b) {
         return
     }
-    _: b.transactions.pop()
+    shared3.tx_close(^b, opened)
     _: shared3.runtime3(^m, ^b, "jet_rt_effect_scope_leave", [Int]{previous}, -1)
 }
 
@@ -401,7 +407,7 @@ effect_scope_enter: fn(p: shared3.Program, m: ^shared3.Module, b: ^shared3.Build
     text: shared3.static_text(p, ^m, ^b, descriptor)
     word_row: shared3.word_row2(^m)
     previous: shared3.runtime3(^m, ^b, "jet_rt_effect_scope_enter", [Int]{text[0], text[1]}, word_row)
-    b.transactions.push(shared3.TxFrame{stm: -1, snapshots: [shared3.TxSnapshot]{}, loops: loops, shield: false, deadline: -1, effect_scope: previous})
+    _: shared3.tx_open(^b, shared3.TxFrame{stm: -1, snapshots: [shared3.TxSnapshot]{}, loops: loops, shield: false, deadline: -1, effect_scope: previous})
     previous
 }
 
@@ -514,7 +520,8 @@ TxSnapshot: struct {
 // (FnBody.effect_scope) is a frame with only `effect_scope`, the
 // effect-scope frame its entry replaced, a `#MaxDepth(n)` function one
 // with only `depth_site`, the site word its count lives under
-// (BuildDepth.jet): an early exit leaves them.
+// (BuildDepth.jet): an early exit leaves them. `id` names the frame to its
+// close (tx_open, tx_close).
 TxFrame: struct {
     stm: Int,
     snapshots: [TxSnapshot],
@@ -526,6 +533,7 @@ TxFrame: struct {
     terminal: Bool{false},
     effect_scope: Int{-1},
     depth_site: Int{-1},
+    id: Int{0},
     values: Int{0},
     allocator: Int{-1},
     frame_id: Int{-1},
@@ -538,14 +546,14 @@ TxFrame: struct {
 // what arrived meanwhile.
 shield: fn(m: ^Module, p: Program, b: ^Builder, body: [Int]) {
     _: runtime3(^m, ^b, "jet_rt_session_shield_enter", [Int]{}, -1)
-    b.transactions.push(TxFrame{stm: -1, snapshots: [TxSnapshot]{}, loops: b.loops.len(), shield: true, deadline: -1})
+    opened: tx_open(^b, TxFrame{stm: -1, snapshots: [TxSnapshot]{}, loops: b.loops.len(), shield: true, deadline: -1})
     scope_open_meta(^b, b.transactions.len() - 1)
     stmts2(^m, p, ^b, body)
     if failed2(b) {
         return
     }
     scope_close(^m, ^b)
-    _: b.transactions.pop()
+    tx_close(^b, opened)
     _: runtime3(^m, ^b, "jet_rt_session_shield_leave", [Int]{}, -1)
 }
 
@@ -568,14 +576,14 @@ live2: fn(m: ^Module, p: Program, b: ^Builder, body: [Int]) {
     raw: temp2(m, ^b, bool_row)
     emit2(^b.f, Op2.Const, raw, 1, -1, -1, b.line)
     _: runtime3(^m, ^b, "jet_term_mode_enter", [Int]{raw}, bool_row)
-    b.transactions.push(TxFrame{stm: -1, snapshots: [TxSnapshot]{}, loops: b.loops.len(), shield: false, deadline: -1, terminal: true})
+    opened: tx_open(^b, TxFrame{stm: -1, snapshots: [TxSnapshot]{}, loops: b.loops.len(), shield: false, deadline: -1, terminal: true})
     scope_open_meta(^b, b.transactions.len() - 1)
     stmts2(^m, p, ^b, body)
     if failed2(b) {
         return
     }
     scope_close(^m, ^b)
-    _: b.transactions.pop()
+    tx_close(^b, opened)
     _: runtime3(^m, ^b, "jet_term_mode_leave", [Int]{}, -1)
 }
 
@@ -624,6 +632,7 @@ context_block: fn(m: ^Module, p: Program, b: ^Builder, guards: [foundation.Conte
     ^catching: false
     pending: b.statement_guards.len()
     tx: b.transactions.len()
+    ^opened: 0
     loop guard in guards {
         // Value blocks and marked functions share this catch guard
         // (sema_marked_deadline_boundary). Its value is never read.
@@ -700,7 +709,8 @@ context_block: fn(m: ^Module, p: Program, b: ^Builder, guards: [foundation.Conte
             span: body_node_span(p, b, guard.value)
             ir_guard_release(^m, p, ^b, value, span)
             frame_id = fresh_temp(m, ^b, word_row)
-            ir_context_open_frame(^b, tx)
+            ir_context_open_frame(^b, tx, ^opened)
+            if failed2(b) { return }
             b.transactions[tx].frame_id = frame_id
             ir_runtime_call(^m, ^b, "jet_ctx_push_frame", [Int]{value, file_text, line_word}, frame_id)
             release3(m, ^b, value)
@@ -734,7 +744,8 @@ context_block: fn(m: ^Module, p: Program, b: ^Builder, guards: [foundation.Conte
         save = temp2(m, ^b, pointer_row)
         emit2(^b.f, Op2.StackAddress, save, 24, 8, -1, b.line)
         push: if guard.field == "deadline_at_ns" { "jet_ctx_push_deadline_at_ns" } else { "jet_ctx_push_deadline_after_ns" }
-        ir_context_open_frame(^b, tx)
+        ir_context_open_frame(^b, tx, ^opened)
+        if failed2(b) { return }
         b.transactions[tx].deadline = save
         _: runtime3(^m, ^b, push, [Int]{nanos, save}, -1)
     }
@@ -742,7 +753,8 @@ context_block: fn(m: ^Module, p: Program, b: ^Builder, guards: [foundation.Conte
     // their guards; only the prefix already linked belongs to the frame.
     framed: save >= 0 || keys.len() > 0 || effect_owned_keys.len() > 0 || effect_borrowed_keys.len() > 0 || arena >= 0 || frame_id >= 0
     if framed {
-        ir_context_open_frame(^b, tx)
+        ir_context_open_frame(^b, tx, ^opened)
+        if failed2(b) { return }
     } else {
         scope_open(^b)
     }
@@ -780,7 +792,9 @@ context_block: fn(m: ^Module, p: Program, b: ^Builder, guards: [foundation.Conte
         } else {
             owned: word_const(^m, ^b, if arena_owned { 1 } else { 0 })
             if arena_owned {
-                ir_runtime_take_first(^m, ^b, "jet_ctx_push_arena", [Int]{arena, owned, carrier, mark})
+                // The route takes the arena only when `owned` says so.
+                ir_runtime_emit(^m, ^b, "jet_ctx_push_arena", [Int]{arena, owned, carrier, mark}, -1, 1)
+                if route_can_stop(m, "jet_ctx_push_arena") { stop_check(^m, ^b) }
             } else {
                 _: runtime3(^m, ^b, "jet_ctx_push_arena", [Int]{arena, owned, carrier, mark}, -1)
             }
@@ -816,7 +830,7 @@ context_block: fn(m: ^Module, p: Program, b: ^Builder, guards: [foundation.Conte
     }
     frame: b.transactions[tx].copy()
     tx_leave_scopes(^m, ^b, frame, tx)
-    _: b.transactions.pop()
+    tx_close(^b, opened)
     if exit >= 0 {
         end2(^b.f, b.line)
         bool_row: type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
@@ -1192,20 +1206,103 @@ transact: fn(m: ^Module, p: Program, b: ^Builder, snapshots: [foundation.TTransa
         saved.push(taken)
     }
     if saved.len() > 0 { builder_keep_program(^m, p, ^b) }
-    b.transactions.push(TxFrame{stm: stm_slot, snapshots: saved, loops: b.loops.len(), shield: false, deadline: -1})
+    if b.transactions.len() != tx_idx { return fail(^b, span, "a `#Transact` entry changed the open frames") }
+    opened: tx_open(^b, TxFrame{stm: stm_slot, snapshots: saved, loops: b.loops.len(), shield: false, deadline: -1})
     stmts2(^m, p, ^b, body)
-    if failed2(b) {
-        _: b.transactions.pop()
-        return
-    }
+    if failed2(b) { return }
     if stm_slot >= 0 {
         // Commit consumes the handle even on failure. The poll can still
         // restore snapshots, but neither rollback nor a binding owns it.
         b.transactions[tx_idx].stm = -1
         disown(^b, stm_slot)
-        ir_runtime_take_first(^m, ^b, "jet_rt_native_stm_commit", [Int]{stm_slot})
+        _: runtime3(^m, ^b, "jet_rt_native_stm_commit", [Int]{stm_slot}, -1)
+    }
+    tx_close(^b, opened)
+    scope_close_outcome(^m, ^b, 1)
+}
+
+// ---------------------------------------------------------------------------
+// The open frames of a function, closed by name. tx_open gives each frame an
+// id of its own and tx_close takes that id, so a frame another construct
+// left open is a build failure, never popped in this one's place.
+
+// Opens `frame` as the innermost and answers its id.
+tx_open: fn(b: ^Builder, frame: ^^TxFrame) -> Int {
+    b.tx_opened += 1
+    ^opened: frame.move()
+    opened.id = b.tx_opened
+    b.transactions.push(^^opened)
+    b.tx_opened
+}
+
+// Closes the frame `id`, which must be the innermost open one.
+tx_close: fn(b: ^Builder, id: Int) {
+    last: b.transactions.len() - 1
+    if last < 0 || b.transactions[last].id != id {
+        found: if last < 0 { "none" } else { tx_name(b.transactions[last]) }
+        fail(^b, foundation.Span{start: 0, end: 0}, "a scope closes frame {id}, but the innermost open frame is {found}")
+        return
     }
     _: b.transactions.pop()
-    scope_close_outcome(^m, ^b, 1)
+}
+
+// What `frame` is, for a failure's text.
+tx_name: fn(frame: TxFrame) -> String {
+    kind: if {
+        frame.sentry_frame >= 0 -> "a sentry frame"
+        frame.sentry >= 0 -> "a `#Raw` gate"
+        frame.shield -> "a `#Shield`"
+        frame.terminal -> "a `#Live` mode"
+        frame.effect_scope >= 0 -> "an effect scope"
+        frame.depth_site >= 0 -> "a depth count"
+        frame.stm >= 0 || frame.snapshots.len() > 0 -> "a `#Transact`"
+        else -> "a `#Context`"
+    }
+    "{kind} ({frame.id})"
+}
+
+// The lengths of a builder's lists of open constructs. A statement leaves
+// each as it found it (stmt2).
+OpenLists: struct {
+    transactions: Int,
+    innermost: Int,
+    scopes: Int,
+    loops: Int,
+    catches: Int,
+    groups: Int,
+    contracts: Int,
+    subjects: Int,
+}
+
+open_lists: fn(b: Builder) -> OpenLists {
+    last: b.transactions.len() - 1
+    OpenLists{
+        transactions: last + 1,
+        innermost: if last < 0 { 0 } else { b.transactions[last].id },
+        scopes: b.scopes.len(),
+        loops: b.loops.len(),
+        catches: b.catches.len(),
+        groups: b.groups.len(),
+        contracts: b.contracts.len(),
+        subjects: b.subjects.len(),
+    }
+}
+
+// Fails the build when the statement at `span` left a list longer or
+// shorter than `before`, or another frame innermost.
+open_lists_check: fn(b: ^Builder, before: OpenLists, span: foundation.Span) {
+    after: open_lists(b)
+    if after.transactions != before.transactions || after.innermost != before.innermost {
+        last: b.transactions.len() - 1
+        found: if last < 0 { "none" } else { tx_name(b.transactions[last]) }
+        fail(^b, span, "a statement changed the open frames from {before.transactions} to {after.transactions}; the innermost is {found}")
+        return
+    }
+    if after.scopes != before.scopes { return fail(^b, span, "a statement changed the number of open scopes") }
+    if after.loops != before.loops { return fail(^b, span, "a statement changed the number of open loops") }
+    if after.catches != before.catches { return fail(^b, span, "a statement changed the number of open catches") }
+    if after.groups != before.groups { return fail(^b, span, "a statement changed the number of open task groups") }
+    if after.contracts != before.contracts { return fail(^b, span, "a statement changed the number of open contracts") }
+    if after.subjects != before.subjects { return fail(^b, span, "a statement changed the number of open subjects") }
 }
 }

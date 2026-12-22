@@ -206,7 +206,7 @@ EffectLambdaBound: struct {
     // The source the lambda's body covers (sema_effect_lambda_extent), where
     // its owner records the module state it touches; None for a bound that
     // holds no lambda.
-    extent: foundation.Span?{None},
+    extent: [foundation.Span]?{None},
 }
 
 // An HTTP route handler lambda of a safe method (GET, HEAD, OPTIONS) or an
@@ -723,9 +723,18 @@ effect_in_assume_det: fn(node: shared3.EffectNode, span: foundation.Span) -> Boo
     if !node.is_pure { return false }
     rare: node.rare ?? return false
     loop region in rare.assume_det_spans {
-        if shared3.effect_span_contains(region, span) { return true }
+        if foundation.template_within(rare.templates, region, span) { return true }
     }
     false
+}
+
+// Whether `inner`, code of the body `node` is, runs within `outer`: a call a
+// marker's template replaced holds that template's code.
+effect_node_span_within: fn(node: shared3.EffectNode, outer: foundation.Span, inner: foundation.Span) -> Bool {
+    if inner.start >= foundation.TEMPLATE_SPAN_BASE && node.rare == .Val(rare) {
+        return foundation.template_within(rare.templates, outer, inner)
+    }
+    shared3.effect_span_contains(outer, inner)
 }
 
 // One execution outside loops; inside loops, the product of each enclosing
@@ -735,7 +744,7 @@ effect_memory_executions: fn(node: shared3.EffectNode, span: foundation.Span) ->
     ^total: I64{1}
     limit: I64{4611686018427387904}
     loop entry in node.loop_spans {
-        if !shared3.effect_span_contains(entry.span, span) { skip }
+        if !effect_node_span_within(node, entry.span, span) { skip }
         count: entry.iterations ?? return None
         if count == 0 {
             total = I64{0}
@@ -1589,29 +1598,34 @@ effect_state_reach_open: fn(reach: EffectStateReach) -> Bool {
     reach.any_read || reach.any_write || reach.unnamed
 }
 
-priv sema_effect_span_within: fn(span: foundation.Span, within: foundation.Span?) -> Bool {
-    outer: within ?? return true
-    span.start >= outer.start && span.end <= outer.end
+priv sema_effect_span_within: fn(templates: [foundation.TemplateSpan], span: foundation.Span, within: [foundation.Span]?) -> Bool {
+    if within == .Val(extent) {
+        loop outer in extent {
+            if foundation.template_within(templates, outer, span) { return true }
+        }
+        return false
+    }
+    true
 }
 
 // Adds `node`'s erased calls to `reach`, and its own module-state touches
 // unless `erased_only`: only those whose span is inside `within` when one
 // is given (a lambda's extent, sema_effect_lambda_extent).
-effect_state_reach_add_node: fn(node: shared3.EffectNode, within: foundation.Span?, erased_only: Bool, reach: ^EffectStateReach) {
+effect_state_reach_add_node: fn(node: shared3.EffectNode, within: [foundation.Span]?, erased_only: Bool, reach: ^EffectStateReach) {
     if !erased_only && node.maximal && within == None { reach.unnamed = true }
     rare: node.rare ?? return
     if !erased_only {
         loop write in rare.module_state.writes {
-            if !sema_effect_span_within(write.span, within) { skip }
+            if !sema_effect_span_within(rare.templates, write.span, within) { skip }
             if write.storage { ^_: shared3.effect_set_add(^reach.writes, write.name) } else { reach.unnamed = true }
         }
         loop read in rare.module_state.reads {
-            if !sema_effect_span_within(read.span, within) { skip }
+            if !sema_effect_span_within(rare.templates, read.span, within) { skip }
             if read.storage { ^_: shared3.effect_set_add(^reach.reads, read.name) } else { reach.unnamed = true }
         }
     }
     loop erased in rare.erased_calls {
-        if !sema_effect_span_within(erased.span, within) { skip }
+        if !sema_effect_span_within(rare.templates, erased.span, within) { skip }
         shared3.effect_set_union(^reach.reads, erased.reads)
         shared3.effect_set_union(^reach.writes, erased.writes)
         if erased.any_read { reach.any_read = true }
@@ -1793,8 +1807,10 @@ effect_erased_call_path: fn(nodes: [shared3.EffectNode], index: Int, seen: ^[Boo
 
 // The source a lambda's body covers: its own span widened by every node it
 // holds, so a fact recorded at any call inside it falls within.
-effect_lambda_extent: fn(tree: foundation.Tree, lambda: foundation.Lambda2) -> foundation.Span {
-    ^extent: lambda.source_span
+// Code of another template, or source code handed to the template the lambda
+// is in, is a stretch of its own: what lies between is not the lambda's.
+effect_lambda_extent: fn(tree: foundation.Tree, lambda: foundation.Lambda2) -> [foundation.Span] {
+    ^extent: [foundation.Span]{lambda.source_span}
     if lambda.executable == {
         .Expr(value) -> effect_widen_extent(tree, value, ^extent)
         .Block(body) -> {
@@ -1810,16 +1826,25 @@ effect_lambda_extent: fn(tree: foundation.Tree, lambda: foundation.Lambda2) -> f
     extent
 }
 
-effect_widen_extent: fn(tree: foundation.Tree, node_id: Int, extent: ^foundation.Span) {
+effect_widen_extent: fn(tree: foundation.Tree, node_id: Int, extent: ^[foundation.Span]) {
     node: foundation.node2(tree, node_id)
     if node.span.end > node.span.start {
-        empty: extent.end <= extent.start
-        if empty || node.span.start < extent.start { extent.start = node.span.start }
-        if empty || node.span.end > extent.end { extent.end = node.span.end }
+        home: effect_template_of(tree, node.span)
+        ^at: 0
+        loop at < extent.len() && effect_template_of(tree, extent[at]) != home { at += 1 }
+        if at == extent.len() { extent.push(node.span) }
+        empty: extent[at].end <= extent[at].start
+        if empty || node.span.start < extent[at].start { extent[at].start = node.span.start }
+        if empty || node.span.end > extent[at].end { extent[at].end = node.span.end }
     }
     ^walk_children_2621: [Int]{}
     body_mod.each_node_kind_child(tree, node.kind, fn(^walk_children_2621, child: Int) { walk_children_2621.push(child) })
     loop child in walk_children_2621 { effect_widen_extent(tree, child, ^extent) }
+}
+
+// The row of the template that wrote the code at `span`, -1 for source code.
+effect_template_of: fn(tree: foundation.Tree, span: foundation.Span) -> Int {
+    if span.start < foundation.TEMPLATE_SPAN_BASE { -1 } else { foundation.template_row(tree.templates, span.start) }
 }
 
 // E1102, failing closed: a task started outside a lexical `#Task(.Group)`
@@ -1833,7 +1858,7 @@ effect_unscoped_task_erased_diagnostic: fn(tree: foundation.Tree, executable: fo
         if nodes[spawner].rare == .Val(rare) && rare.erased_calls.len() > 0 {
             extent: effect_lambda_extent(tree, executable)
             loop erased in rare.erased_calls {
-                if erased.span.start >= extent.start && erased.span.end <= extent.end {
+                if sema_effect_span_within(rare.templates, erased.span, Val(extent)) {
                     return Val(effect_task_erased_error(erased, [String]{"{erased.label}"}, spawn_span))
                 }
             }
@@ -2640,15 +2665,16 @@ effect_check_loop_borrow_writes: fn(tree: foundation.Tree, tracked: names_mod.Na
             leaf: borrowed ?? skip
             // The loop's header runs before the borrow starts; its body
             // follows the header in the source.
-            ^header_end: tree.nodes[body_mod.node_index(tree, source_id)].span.end
-            coll_end: tree.nodes[body_mod.node_index(tree, coll_id)].span.end
-            if coll_end > header_end { header_end = coll_end }
-            if step_id == .Val(step) {
-                step_end: tree.nodes[body_mod.node_index(tree, step)].span.end
-                if step_end > header_end { header_end = step_end }
+            ^header: [Int]{source_id, coll_id}
+            if step_id == .Val(step) { header.push(step) }
+            ^header_end: span.start
+            loop part in header {
+                part_end: (foundation.template_inside(tree.templates, span, tree.nodes[body_mod.node_index(tree, part)].span) ?? skip).end
+                if part_end > header_end { header_end = part_end }
             }
+            loop_body: foundation.Span{start: header_end, end: span.end}
             loop node in tree.nodes {
-                if node.span.start < header_end || node.span.end > span.end { skip }
+                if !foundation.template_within(tree.templates, loop_body, node.span) { skip }
                 slot: if node.kind == .Wide(wide) { wide } else { skip }
                 callee: sema_effect_borrow_writer(tree, tree.wide_nodes[slot], node.span, leaf, nodes, calls, owner, ^seen, ^visited) ?? skip
                 ^reported: false
@@ -3843,6 +3869,10 @@ effect_node_from_source: fn(type_table: foundation.Interner, type_delta: ^[found
         if !types_mod.symbol_is_local(trait_symbol) { node.trait_symbol = Val(trait_symbol) }
     }
     node.path_first = function.params.len() > 0 && function.params[0].name == "path"
+    if function.tree.templates.len() > 0 {
+        shared3.effect_node_rare_open(^node)
+        if node.rare.in_place() == .Val(rare) { rare.templates = function.tree.templates.copy() }
+    }
     at: source_position.copy() ?? return node
     actual: sources[at]
     node.span = actual.span
@@ -4908,7 +4938,7 @@ effect_merge_lambda_state_writes: fn(host: shared3.EffectNode, lambda: foundatio
     }
     if host.rare == .Val(host_rare) {
         loop write in host_rare.module_state.writes {
-            if shared3.effect_span_contains(lambda.source_span, write.span) {
+            if foundation.template_within(host_rare.templates, lambda.source_span, write.span) {
                 ^_: shared3.effect_set_add(^walked.direct, EFFECT_STATE_REPLACE)
                 walked.direct_spans.push(declarations_mod.TEffectSpan{name: EFFECT_STATE_REPLACE, span: write.span})
             }
@@ -7931,13 +7961,13 @@ effect_record_close: fn(type_table: foundation.Interner, type_delta: [foundation
 // close methods found by owner name as for `close(value)`. A lambda's rows
 // come from its call facts, which hold no loop, so its loops charge the
 // enclosing function (SemaEffectWalk.LambdaBody).
-effect_record_iterable_loop: fn(walk: EffectWalk, nodes: ^[shared3.EffectNode], facts: shared3.EffectCallIndex, iter_type: String, iter_symbol: String, next_symbol: String, span: foundation.Span) {
+effect_record_iterable_loop: fn(walk: EffectWalk, nodes: ^[shared3.EffectNode], facts: shared3.EffectCallIndex, iter_type: String, iter_symbol: String, next_symbol: String, span: foundation.Span, templates: [foundation.TemplateSpan]) {
     node_index: if walk == {
         .Collect(index) | .TransactCollect(index) | .LambdaBody(index, _) -> index
         .Unsafe(_) | .PassChargeLambda(_) -> {
             return
         }
-        .Region(index, region, _) -> if shared3.effect_span_contains(region, span) { index } else {
+        .Region(index, region, _) -> if foundation.template_within(templates, region, span) { index } else {
             return
         }
     }
@@ -11141,13 +11171,16 @@ effect_walk_region_expr: fn(type_delta: ^[foundation.InternerDelta], type_table:
 // continue with, the whole walk (Collect) once the region holds the node; None
 // when they aren't walked.
 effect_walk_region_enter: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], nodes: ^[shared3.EffectNode], node_index: Int, tree: foundation.Tree, expression: Int, node: body_mod.Node, region: foundation.Span, in_transact: Bool, facts: shared3.EffectCallIndex, module_facts: [shared3.CallSiteFact], diagnostics: ^[foundation.Diagnostic], caller: shared3.EffectCaller) -> EffectWalk? {
-    if shared3.effect_span_contains(region, node.span) {
+    if foundation.template_within(tree.templates, region, node.span) {
         if effect_walk_expr_enter(type_table, ^type_delta, ^nodes, node_index, tree, expression, node, facts, module_facts, ^diagnostics, caller) {
             return Val(if in_transact { EffectWalk.TransactCollect{node_index: node_index} } else { EffectWalk.Collect{node_index: node_index} })
         }
         return None
     }
-    if !shared3.effect_span_contains(node.span, region) { return None }
+    // A template's code can hold source code the call handed it, and the
+    // region with it.
+    ^outer: node.span
+    loop !shared3.effect_span_contains(outer, region) { outer = foundation.template_call(tree.templates, outer) ?? return None }
     Val(EffectWalk.Region{node_index: node_index, region: region, in_transact: in_transact})
 }
 
@@ -11192,7 +11225,7 @@ effect_region_walk: fn(type_table: foundation.Interner, type_delta: ^[foundation
     // the same helper may be called elsewhere with a different argument.
     if nodes[owner].rare == .Val(rare) {
         loop reach in rare.instance_reaches {
-            if shared3.effect_span_contains(span, reach.span) { walked.call_edges.push(reach.target.copy()) }
+            if foundation.template_within(rare.templates, span, reach.span) { walked.call_edges.push(reach.target.copy()) }
         }
     }
     shared3.effect_node_settle_edges(^walked)
@@ -13122,10 +13155,10 @@ effect_walk_expr_children: fn(type_table: foundation.Interner, type_delta: ^[fou
             // every pull, so that `next`'s effects are this expression's; a
             // flatten over Iterator items calls theirs.
             if operation == .IteratorIter(next) {
-                effect_record_iterable_loop(walk, ^nodes, facts, "", "", next, node.span)
+                effect_record_iterable_loop(walk, ^nodes, facts, "", "", next, node.span, tree.templates)
             }
             if operation == .IteratorFlatten(next) {
-                effect_record_iterable_loop(walk, ^nodes, facts, "", "", next, node.span)
+                effect_record_iterable_loop(walk, ^nodes, facts, "", "", next, node.span, tree.templates)
             }
             effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, receiver)
             loop value in args {
@@ -13343,7 +13376,7 @@ effect_walk_stmt_children: fn(type_table: foundation.Interner, type_delta: ^[fou
             }
             if method_kind == .Val(kind) {
                 if kind == .Iterable(_, iter_type, iter_symbol, next_symbol, _, _) {
-                    effect_record_iterable_loop(walk, ^nodes, facts, iter_type, iter_symbol, next_symbol, span)
+                    effect_record_iterable_loop(walk, ^nodes, facts, iter_type, iter_symbol, next_symbol, span, tree.templates)
                 }
             }
             if step == .Val(step_value) {
@@ -13366,7 +13399,7 @@ effect_walk_stmt_children: fn(type_table: foundation.Interner, type_delta: ^[fou
             // sits directly in the block, where the walk is still the region's.
             ^in_wall: walk == .TransactCollect(_)
             if walk == .Region(_, region, in_transact) {
-                in_wall = in_transact && shared3.effect_span_contains(region, span)
+                in_wall = in_transact && foundation.template_within(tree.templates, region, span)
             }
             if !(in_wall && spec.exits_transaction) {
                 effect_walk_stmt_list_children(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, body)
@@ -14174,9 +14207,9 @@ EffectCleanRollbacks: struct {
 }
 
 // Whether `span` lies within any span in `spans`.
-effect_span_in_any: fn(spans: [foundation.Span], span: foundation.Span) -> Bool {
+effect_span_in_any: fn(templates: [foundation.TemplateSpan], spans: [foundation.Span], span: foundation.Span) -> Bool {
     loop outer in spans {
-        if shared3.effect_span_contains(outer, span) { return true }
+        if foundation.template_within(templates, outer, span) { return true }
     }
     false
 }
@@ -14284,7 +14317,7 @@ effect_spawn_unrepeatable: fn(nodes: [shared3.EffectNode], inputs: [shared3.Effe
 // Computes the proven-clean `db.transaction` and `#Transact` rollback scope
 // spans for a function or `#Retry` scope: a scope is clean only when no
 // escaping non-transactional write or non-repeatable child task occurs inside.
-effect_clean_rollbacks: fn(nodes: [shared3.EffectNode], inputs: [shared3.EffectModuleInput], node_by_key: shared3.EffectNodeKeys, solved: [[String]], library: [shared3.EffectName], rollbacks: [EffectRollbackScope], direct_spans: [declarations_mod.TEffectSpan], calls: [EffectRetryCall], spawns: [EffectRetrySpawn]) -> EffectCleanRollbacks {
+effect_clean_rollbacks: fn(nodes: [shared3.EffectNode], inputs: [shared3.EffectModuleInput], node_by_key: shared3.EffectNodeKeys, solved: [[String]], library: [shared3.EffectName], rollbacks: [EffectRollbackScope], direct_spans: [declarations_mod.TEffectSpan], calls: [EffectRetryCall], spawns: [EffectRetrySpawn], templates: [foundation.TemplateSpan]) -> EffectCleanRollbacks {
     ^clean: EffectCleanRollbacks{db_spans: [foundation.Span]{}, transact_spans: [foundation.Span]{}}
     if rollbacks.len() == 0 { return clean }
     // Pass 1: prove `db.transaction` scopes first so `#Transact` can recognize
@@ -14335,7 +14368,7 @@ effect_clean_rollbacks: fn(nodes: [shared3.EffectNode], inputs: [shared3.EffectM
         }
         if ok {
             loop sp in spawns {
-                if shared3.effect_span_contains(rb.span, sp.span) && effect_spawn_unrepeatable(nodes, inputs, node_by_key, solved, library, sp) != None {
+                if foundation.template_within(templates, rb.span, sp.span) && effect_spawn_unrepeatable(nodes, inputs, node_by_key, solved, library, sp) != None {
                     ok = false
                     break
                 }
@@ -14343,7 +14376,7 @@ effect_clean_rollbacks: fn(nodes: [shared3.EffectNode], inputs: [shared3.EffectM
         }
         if ok {
             loop call in calls {
-                if !shared3.effect_span_contains(rb.span, call.span) { skip }
+                if !foundation.template_within(templates, rb.span, call.span) { skip }
                 if effect_is_db_transaction_key(call.callee) { skip }
                 target: shared3.effect_node_index(node_by_key, call.callee) ?? skip
                 if effect_is_deferred_enqueue(nodes, target) || effect_node_is_repeatable(nodes, inputs, solved, target) { skip }
@@ -14355,7 +14388,7 @@ effect_clean_rollbacks: fn(nodes: [shared3.EffectNode], inputs: [shared3.EffectM
         }
         if ok {
             loop site in direct_spans {
-                if !shared3.effect_span_contains(rb.span, site.span) { skip }
+                if !foundation.template_within(templates, rb.span, site.span) { skip }
                 if site.span.start == rb.span.start && site.span.end == rb.span.end { skip }
                 if effect_access(site.name, library) == foundation.EffectAccess.Reads { skip }
                 root: shared3.effect_root2(foundation.scope_split(site.name).base)
@@ -14373,15 +14406,15 @@ effect_clean_rollbacks: fn(nodes: [shared3.EffectNode], inputs: [shared3.EffectM
         if rb.db_transaction { skip }
         ^ok: true
         loop sp in spawns {
-            if shared3.effect_span_contains(rb.span, sp.span) && effect_spawn_unrepeatable(nodes, inputs, node_by_key, solved, library, sp) != None {
+            if foundation.template_within(templates, rb.span, sp.span) && effect_spawn_unrepeatable(nodes, inputs, node_by_key, solved, library, sp) != None {
                 ok = false
                 break
             }
         }
         if ok {
             loop call in calls {
-                if !shared3.effect_span_contains(rb.span, call.span) { skip }
-                if effect_span_in_any(clean.db_spans, call.span) { skip }
+                if !foundation.template_within(templates, rb.span, call.span) { skip }
+                if effect_span_in_any(templates, clean.db_spans, call.span) { skip }
                 target: shared3.effect_node_index(node_by_key, call.callee) ?? skip
                 if effect_is_deferred_enqueue(nodes, target) || effect_node_is_repeatable(nodes, inputs, solved, target) { skip }
                 if !effect_node_only_state_work(nodes, inputs, solved, target) {
@@ -14392,8 +14425,8 @@ effect_clean_rollbacks: fn(nodes: [shared3.EffectNode], inputs: [shared3.EffectM
         }
         if ok {
             loop site in direct_spans {
-                if !shared3.effect_span_contains(rb.span, site.span) { skip }
-                if effect_span_in_any(clean.db_spans, site.span) { skip }
+                if !foundation.template_within(templates, rb.span, site.span) { skip }
+                if effect_span_in_any(templates, clean.db_spans, site.span) { skip }
                 if effect_access(site.name, library) == foundation.EffectAccess.Reads { skip }
                 root: shared3.effect_root2(foundation.scope_split(site.name).base)
                 if root == "State" { skip }
@@ -14408,15 +14441,15 @@ effect_clean_rollbacks: fn(nodes: [shared3.EffectNode], inputs: [shared3.EffectM
 
 // Whether direct effect `site` is exempt inside one of `clean`'s proven
 // rollback scopes.
-effect_retry_effect_exempt: fn(site: declarations_mod.TEffectSpan, clean: EffectCleanRollbacks) -> Bool {
+effect_retry_effect_exempt: fn(site: declarations_mod.TEffectSpan, templates: [foundation.TemplateSpan], clean: EffectCleanRollbacks) -> Bool {
     root: shared3.effect_root2(foundation.scope_split(site.name).base)
-    if effect_span_in_any(clean.db_spans, site.span) {
+    if effect_span_in_any(templates, clean.db_spans, site.span) {
         if root == "DB" { return true }
         // `core.db.transaction`'s own declared row names internal `State` at
         // the exact transaction call span.
         if root == "State" && effect_span_equals_any(clean.db_spans, site.span) { return true }
     }
-    if effect_span_in_any(clean.transact_spans, site.span) && root == "State" {
+    if effect_span_in_any(templates, clean.transact_spans, site.span) && root == "State" {
         return true
     }
     false
@@ -14424,13 +14457,13 @@ effect_retry_effect_exempt: fn(site: declarations_mod.TEffectSpan, clean: Effect
 
 // Whether resolved call `callee_key` at `call_span` is exempt inside one of
 // `clean`'s proven rollback scopes.
-effect_retry_call_exempt: fn(nodes: [shared3.EffectNode], inputs: [shared3.EffectModuleInput], solved: [[String]], callee_key: String, target: Int, call_span: foundation.Span, clean: EffectCleanRollbacks) -> Bool {
-    if effect_span_in_any(clean.db_spans, call_span) {
+effect_retry_call_exempt: fn(nodes: [shared3.EffectNode], inputs: [shared3.EffectModuleInput], solved: [[String]], callee_key: String, target: Int, call_span: foundation.Span, templates: [foundation.TemplateSpan], clean: EffectCleanRollbacks) -> Bool {
+    if effect_span_in_any(templates, clean.db_spans, call_span) {
         if effect_is_db_transaction_key(callee_key) || effect_node_only_db_work(nodes, inputs, solved, target) {
             return true
         }
     }
-    if effect_span_in_any(clean.transact_spans, call_span) {
+    if effect_span_in_any(templates, clean.transact_spans, call_span) {
         if effect_node_only_state_work(nodes, inputs, solved, target) {
             return true
         }
@@ -14449,19 +14482,19 @@ effect_find_unrepeatable_retry_work: fn(nodes: [shared3.EffectNode], inputs: [sh
     seen[start] = true
     visited.push(start)
     node: nodes[start]
-    library: inputs[node.module_index].library_effects
     if node.maximal {
         return Val(EffectRetryOffender{name: if node.name != "" { node.name.copy() } else { "a function value" }, irreversible: false})
     }
-    ^rollbacks: [EffectRollbackScope]{}
-    ^spawns: [EffectRetrySpawn]{}
-    if node.rare == .Val(rare) {
-        rollbacks = rare.rollback_scopes.copy()
-        spawns = rare.retry_spawns.copy()
-    }
+    if node.rare == .Val(rare) { return effect_find_unrepeatable_in(nodes, inputs, node_by_key, solved, node, rare, ^seen, ^visited) }
+    effect_find_unrepeatable_in(nodes, inputs, node_by_key, solved, node, shared3.EFFECT_NODE_NO_RARE, ^seen, ^visited)
+}
+
+// effect_find_unrepeatable_retry_work for `node`, whose rare facts are `rare`.
+effect_find_unrepeatable_in: fn(nodes: [shared3.EffectNode], inputs: [shared3.EffectModuleInput], node_by_key: shared3.EffectNodeKeys, solved: [[String]], node: shared3.EffectNode, rare: shared3.EffectNodeRare, seen: ^[Bool], visited: ^[Int]) -> EffectRetryOffender? {
+    library: inputs[node.module_index].library_effects
     call_sites: [loop mc in node.memory_calls { EffectRetryCall{callee: node_by_key.keys[mc.target].copy(), span: mc.span} }]
-    clean: effect_clean_rollbacks(nodes, inputs, node_by_key, solved, library, rollbacks, node.direct_spans, call_sites, spawns)
-    loop sp in spawns {
+    clean: effect_clean_rollbacks(nodes, inputs, node_by_key, solved, library, rare.rollback_scopes, node.direct_spans, call_sites, rare.retry_spawns, rare.templates)
+    loop sp in rare.retry_spawns {
         if effect_spawn_unrepeatable(nodes, inputs, node_by_key, solved, library, sp) == .Val(found) {
             return Val(found)
         }
@@ -14470,7 +14503,7 @@ effect_find_unrepeatable_retry_work: fn(nodes: [shared3.EffectNode], inputs: [sh
     if node.direct_spans.len() > 0 {
         loop site in node.direct_spans {
             if effect_access(site.name, library) == foundation.EffectAccess.Reads { skip }
-            if effect_retry_effect_exempt(site, clean) {
+            if effect_retry_effect_exempt(site, rare.templates, clean) {
                 has_guarded_callee = true
                 skip
             }
@@ -14497,7 +14530,7 @@ effect_find_unrepeatable_retry_work: fn(nodes: [shared3.EffectNode], inputs: [sh
             has_guarded_callee = true
             skip
         }
-        if effect_retry_call_exempt(nodes, inputs, solved, node_by_key.keys[target], target, call.span, clean) {
+        if effect_retry_call_exempt(nodes, inputs, solved, node_by_key.keys[target], target, call.span, rare.templates, clean) {
             has_guarded_callee = true
             skip
         }
@@ -14524,8 +14557,8 @@ effect_find_unrepeatable_retry_work: fn(nodes: [shared3.EffectNode], inputs: [sh
                 })
             }
         }
-        if node.rare == .Val(rare) {
-            loop row in rare.library_rows {
+        if node.rare == .Val(node_rare) {
+            loop row in node_rare.library_rows {
                 if row.access != foundation.EffectAccess.Reads {
                     return Val(EffectRetryOffender{
                         name: if node.name != "" { node.name.copy() } else { row.written.copy() },
@@ -14533,7 +14566,7 @@ effect_find_unrepeatable_retry_work: fn(nodes: [shared3.EffectNode], inputs: [sh
                     })
                 }
             }
-            loop row in rare.library_reached {
+            loop row in node_rare.library_reached {
                 if row.access != foundation.EffectAccess.Reads {
                     return Val(EffectRetryOffender{
                         name: if node.name != "" { node.name.copy() } else { row.written.copy() },
@@ -14679,7 +14712,7 @@ effect_check_repeatable_and_retries: fn(nodes: [shared3.EffectNode], inputs: [sh
         if rare.job_retry == .Val(job) && job.retries > 0 && !job.at_least_once {
             if !effect_node_is_repeatable(nodes, inputs, solved, node_index) {
                 call_sites: [loop mc in node.memory_calls { EffectRetryCall{callee: node_by_key.keys[mc.target].copy(), span: mc.span} }]
-                clean: effect_clean_rollbacks(nodes, inputs, node_by_key, solved, library, rare.rollback_scopes, node.direct_spans, call_sites, rare.retry_spawns)
+                clean: effect_clean_rollbacks(nodes, inputs, node_by_key, solved, library, rare.rollback_scopes, node.direct_spans, call_sites, rare.retry_spawns, rare.templates)
                 ^reported_retry: false
                 if node.maximal {
                     node_diagnostics.push(effect_retry_job_diagnostic(node.name, node.maximal_span ?? job.span, EffectRetryOffender{name: "a function value", irreversible: false}))
@@ -14700,7 +14733,7 @@ effect_check_repeatable_and_retries: fn(nodes: [shared3.EffectNode], inputs: [sh
                         target: call.target
                         checked_job_targets.push(target)
                         if effect_is_deferred_enqueue(nodes, target) || effect_node_is_repeatable(nodes, inputs, solved, target) { skip }
-                        if effect_retry_call_exempt(nodes, inputs, solved, node_by_key.keys[target], target, call.span, clean) { skip }
+                        if effect_retry_call_exempt(nodes, inputs, solved, node_by_key.keys[target], target, call.span, rare.templates, clean) { skip }
                         found: effect_find_unrepeatable_retry_work(nodes, inputs, node_by_key, solved, target, ^seen, ^visited)
                         loop row in visited { seen[row] = false }
                         visited = [Int]{}
@@ -14728,7 +14761,7 @@ effect_check_repeatable_and_retries: fn(nodes: [shared3.EffectNode], inputs: [sh
                 if !reported_retry {
                     loop site in node.direct_spans {
                         if effect_access(site.name, library) == foundation.EffectAccess.Reads { skip }
-                        if effect_retry_effect_exempt(site, clean) { skip }
+                        if effect_retry_effect_exempt(site, rare.templates, clean) { skip }
                         node_diagnostics.push(effect_retry_job_diagnostic(node.name, site.span, EffectRetryOffender{
                             name: site.name.copy(),
                             irreversible: effect_irreversible_named(site.name, library),
@@ -14745,7 +14778,7 @@ effect_check_repeatable_and_retries: fn(nodes: [shared3.EffectNode], inputs: [sh
         enclosing_audited_repeatable: if rare.repeatable == .Val(spec) { spec.has_reason || spec.key_calls != None } else { false }
         if !enclosing_audited_repeatable && rare.retry_scopes.len() > 0 {
             loop scope in rare.retry_scopes {
-                clean: effect_clean_rollbacks(nodes, inputs, node_by_key, solved, library, scope.rollback_scopes, scope.direct_spans, scope.retry_calls, scope.spawns)
+                clean: effect_clean_rollbacks(nodes, inputs, node_by_key, solved, library, scope.rollback_scopes, scope.direct_spans, scope.retry_calls, scope.spawns, rare.templates)
                 ^reported_scope: false
                 if scope.maximal {
                     node_diagnostics.push(effect_retry_wrap_diagnostic(node.name, scope.span, "a function value"))
@@ -14766,7 +14799,7 @@ effect_check_repeatable_and_retries: fn(nodes: [shared3.EffectNode], inputs: [sh
                         target: shared3.effect_node_index(node_by_key, call.callee) ?? skip
                         checked_scope_targets.push(target)
                         if effect_is_deferred_enqueue(nodes, target) || effect_node_is_repeatable(nodes, inputs, solved, target) { skip }
-                        if effect_retry_call_exempt(nodes, inputs, solved, call.callee, target, call.span, clean) { skip }
+                        if effect_retry_call_exempt(nodes, inputs, solved, call.callee, target, call.span, rare.templates, clean) { skip }
                         found: effect_find_unrepeatable_retry_work(nodes, inputs, node_by_key, solved, target, ^seen, ^visited)
                         loop row in visited { seen[row] = false }
                         visited = [Int]{}
@@ -14796,7 +14829,7 @@ effect_check_repeatable_and_retries: fn(nodes: [shared3.EffectNode], inputs: [sh
                 if !reported_scope {
                     loop site in scope.direct_spans {
                         if effect_access(site.name, library) == foundation.EffectAccess.Reads { skip }
-                        if effect_retry_effect_exempt(site, clean) { skip }
+                        if effect_retry_effect_exempt(site, rare.templates, clean) { skip }
                         node_diagnostics.push(effect_retry_wrap_diagnostic(node.name, site.span, site.name))
                         reported_scope = true
                         break
@@ -15410,6 +15443,8 @@ EffectNodeRare: struct {
     memory_denials: [foundation.EffectRowEntry]{[foundation.EffectRowEntry]{}},
     memory_opens: [MemoryOpen]{[MemoryOpen]{}},
     assume_det_spans: [foundation.Span]{[foundation.Span]{}},
+    // The templates that replaced calls of this body (BodyTree.templates).
+    templates: [foundation.TemplateSpan]{[foundation.TemplateSpan]{}},
     // The `#FX(…)` caps of the inline modules enclosing this function.
     module_caps: [foundation.ModuleCap]{[foundation.ModuleCap]{}},
     // The bounded callback slots this body fills with named functions and

@@ -143,12 +143,16 @@ BuildGraph: struct {
 /// for an executable it built, `library` for one it checked, or `host` for an
 /// executable it built for the machine running the build), its wall time in
 /// milliseconds and whether its result was reused from the store instead of
-/// made again. Steps that ran together each carry the time of their round.
+/// made again. Steps that ran together each carry the time of their round. A
+/// step's `peak_memory_bytes` is the most memory it held at once: all of its
+/// processes together when it has a `memory_scope`, else its largest process;
+/// None when the host reports none.
 BuildTime: struct {
     name: String,
     kind: String,
     wall_ms: Int,
     reused: Bool,
+    peak_memory_bytes: Int?{None},
 }
 
 /// The times of one `jet build`, in the order its targets and steps finished,
@@ -436,7 +440,9 @@ Build: struct {
         __build_dependency(self, at, name)
     }
 
-    /// The folder at `path` in the build's package.
+    /// The folder at `path` in the build's package. In a package of the Jet
+    /// toolchain tree, `../<name>` is the folder `<name>` beside the package,
+    /// which a step reads at that path.
     ///
     /// ```jet
     /// declare: fn(b: Build) -> BuildFile {
@@ -526,6 +532,21 @@ Build: struct {
     /// ```
     plugin: fn(self, manifest: String, component: String, *, at: SourceLocation{#caller}) BuildError! {
         __build_plugin(self, at, manifest, component)!
+    }
+
+    /// The pool `name`: at most `limit` of the steps that join it with
+    /// `step.pool(name)` run at once. A second call for one name sets its
+    /// limit again.
+    ///
+    /// ```jet
+    /// declare: fn(b: Build) BuildError! {
+    ///     b.pool("tests", limit: 2)!
+    /// }
+    /// _f: declare
+    /// true // => true
+    /// ```
+    pool: fn(self, name: String, *, limit: Int, at: SourceLocation{#caller}) BuildError! {
+        __build_pool(self, at, name, limit)!
     }
 }
 
@@ -705,6 +726,49 @@ BuildStepHandle: struct {
         __build_step_timeout(self, at, limit.ns)
     }
 
+    /// Sets the environment variable `name` to `value` for the step, which
+    /// gets no variable of the machine's. A second call for one name sets its
+    /// value again.
+    ///
+    /// ```jet
+    /// configure: fn(step: BuildStepHandle) {
+    ///     step.env("NO_COLOR", "1")
+    /// }
+    /// _f: configure
+    /// true // => true
+    /// ```
+    env: fn(self, name: String, value: String, *, at: SourceLocation{#caller}) {
+        __build_step_env(self, at, name, value)
+    }
+
+    /// Caps the memory all of the step's processes hold together at `bytes`,
+    /// 1 or more. A step that needs more is stopped, and only that step.
+    ///
+    /// ```jet
+    /// configure: fn(step: BuildStepHandle) {
+    ///     step.memory_scope(4 * 1_073_741_824)
+    /// }
+    /// _f: configure
+    /// true // => true
+    /// ```
+    memory_scope: fn(self, bytes: Int, *, at: SourceLocation{#caller}) {
+        __build_step_memory_scope(self, at, bytes)
+    }
+
+    /// Runs the step in the pool `name`, which `b.pool(name, limit:)`
+    /// declared before this call. A step may join more than one.
+    ///
+    /// ```jet
+    /// configure: fn(step: BuildStepHandle) {
+    ///     step.pool("tests")
+    /// }
+    /// _f: configure
+    /// true // => true
+    /// ```
+    pool: fn(self, name: String, *, at: SourceLocation{#caller}) {
+        __build_step_pool(self, at, name)
+    }
+
     /// Runs the step on `toolchain`.
     ///
     /// ```jet
@@ -858,6 +922,9 @@ priv __build_plan: fn(b: Build, at: SourceLocation, default: BuildTarget?) -> Bu
 #Import(jet.build, symbol: "Build.plugin")
 priv __build_plugin: fn(b: Build, at: SourceLocation, manifest: String, component: String) BuildError!
 
+#Import(jet.build, symbol: "Build.pool")
+priv __build_pool: fn(b: Build, at: SourceLocation, name: String, limit: Int) BuildError!
+
 #Import(jet.build, symbol: "BuildStepHandle.input")
 priv __build_step_input: fn(step: BuildStepHandle, at: SourceLocation, path: String, flag: String)
 
@@ -878,6 +945,15 @@ priv __build_step_writes: fn(step: BuildStepHandle, at: SourceLocation, path: St
 
 #Import(jet.build, symbol: "BuildStepHandle.timeout")
 priv __build_step_timeout: fn(step: BuildStepHandle, at: SourceLocation, ns: Int)
+
+#Import(jet.build, symbol: "BuildStepHandle.env")
+priv __build_step_env: fn(step: BuildStepHandle, at: SourceLocation, name: String, value: String)
+
+#Import(jet.build, symbol: "BuildStepHandle.memory_scope")
+priv __build_step_memory_scope: fn(step: BuildStepHandle, at: SourceLocation, bytes: Int)
+
+#Import(jet.build, symbol: "BuildStepHandle.pool")
+priv __build_step_pool: fn(step: BuildStepHandle, at: SourceLocation, name: String)
 
 #Import(jet.build, symbol: "BuildStepHandle.toolchain")
 priv __build_step_toolchain: fn(step: BuildStepHandle, at: SourceLocation, toolchain: BuildToolchain)

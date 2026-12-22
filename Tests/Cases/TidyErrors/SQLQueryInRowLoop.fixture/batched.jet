@@ -1,0 +1,21 @@
+// The customers are read with one query before the loop over the orders, so the
+// loop runs none.
+package: {
+    name: "sql_query_before_row_loop"
+    authority: { allow: [DB, DB.Add, DB.Read, DB.Replace, IO] }
+}
+
+use db: core.db
+
+run: fn() {
+    conn: db.open_memory()
+    policy: db.policy("orders", "true") !! panic("policy")
+    scoped: conn.with_policy(policy, "owner")
+    db.migrate(scoped, "shop-v1", [SQL{CREATE TABLE orders (id INTEGER PRIMARY KEY, customer INTEGER)}, SQL{CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT)}]) !! panic("migrate")
+    orders: scoped.query(SQL{SELECT id, customer FROM orders}) !! panic("orders")
+    names: scoped.query(SQL{SELECT id, name FROM customers}) !! panic("names")
+    loop order in orders {
+        customer: db.row_int(order, "customer") !! panic("customer")
+        print("{customer} of {names.len()}")
+    }
+}

@@ -1387,9 +1387,11 @@ FunctionInfo's `markers`; a package-only marker reaches no function.
 own source (outside its `build: fn`) whose resolved callee is the watched one,
 in the order the checker met them; `c` is a `CompilerCall` (caller, callee,
 module, span, then the `name` it was written with, its `args` and its
-`receiver`). A watched call's record keeps no argument facts: its `name` is
-the callee's own name over the call's span, `args` is empty and `receiver`
-is `None`; a marker's `check` rule hears all three. The watched name is a function, or an ambient call such as
+`receiver`); an event's `caller` and `callee` are written as the semantic
+index writes them, after their kind (`fn:main.run`). A watched call's record
+keeps no argument facts: its `name` is the callee's own name over the call's
+span, `args` is empty and `receiver` is `None`; a marker's `check` rule hears
+all three. The watched name is a function, or an ambient call such as
 `print` that no name in scope hides; a function or method of the same name
 elsewhere is another callee, and any other name is refused (E0104). Watching
 only reads, so it needs no Meta effect, and the build refuses a value whose
@@ -1630,7 +1632,10 @@ reflection info records), split from
   expressions, and `call()!` a `.Try` of `call()`. Each call
   in a FunctionInfo's `recorded` carries `loops`, the loops around it in
   its function's body, outermost first, each as the Type of the collection
-  it walks (`_` for a range, counted or condition loop). An
+  it walks (`_` for a range, counted or condition loop). A `check` or `lower`
+  rule runs while the body around the call is still being checked, so
+  `task_span` is always None on the call it hears and on the calls of a
+  FunctionInfo that call carries; a settled hook reads it. An
   argument that names a declared
   function by its bare name, as `f.reflect()` resolves it, carries that
   function's FunctionInfo in `function`; any other argument's is None. A type
@@ -1703,8 +1708,18 @@ reflection info records), split from
   compile-time code on the settled round, whose `functions` hold the
   FunctionInfo of every function and written method the program declares
   (its name, module, span, markers, `type_params` by name, effect rows,
-  direct `callees`, each by its `identity`, a method's `main.Point.norm`,
-  and `recorded` calls); each
+  `calls` and `recorded` calls). `calls` holds a CompilerCall for each call
+  the body makes and each function it names as a value, those in its lambdas
+  and tasks included. The compiler keeps no argument facts for these, so a
+  call in `calls` has only its `caller`, `callee`, `module`, `span`, `name`
+  and `task_span`: its `args`, `type_args` and `loops` are always empty and
+  its `receiver` and `source` always None, whatever the call was written
+  with. Read those from `recorded`, which holds each call of a `#Recorded`
+  function in full. On every call in the `calls`, `recorded` and `returns`
+  of a function in the round, `task_span` is the body of the innermost
+  `#Task` around the call, None outside every task. The `caller` and `callee` of a CompilerCall a hook
+  or a marker's rule reads name a function by its FunctionInfo's `identity`
+  (`main.double`, a method's `main.Point.norm`), so they compare. Each
   MarkerInfo names its `identity`, the module declaring the marker struct
   and the struct's name (`app.Job` for a written `#App.Job`), and
   each `reject(finding, at: part)` it returns is reported like a rule's,

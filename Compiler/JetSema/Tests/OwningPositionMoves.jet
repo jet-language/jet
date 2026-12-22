@@ -1,0 +1,131 @@
+// An owning position (a field, a payload, an element, a changeable binding, an
+// assignment) filled from the bare name of an owned local takes that value:
+// the checked tree says `Move`, as for a written `x.move()`, so lowering hands
+// the value over. A read left in the tree would copy the whole value and end
+// the original (#7096). A read stays a read where nothing moved: a
+// move-equivalent value, a read-only alias, a payload of a subject that stays
+// live, and an update literal's base that a written field reads.
+use {
+    foundation: jet_foundation.common
+    entry: jet_parser.entry
+    shared4: jet_driver.shared4
+    shared3: jet_sema.shared3
+}
+use {
+    body: jet_foundation.body
+    comptime_items: jet_sema.comptime_items
+    effect_vocabulary: jet_foundation.effect_vocabulary
+    finalize: jet_sema.finalize
+    items: jet_sema.items
+    names: jet_foundation.names
+    target_machine: jet_foundation.target_machine
+    threads: jet_foundation.threads
+}
+
+priv opm_check_program: fn(source: ^^String) -> shared3.GraphResult {
+    parsed: entry.parse_generated_source(source.bytes())
+    if parsed.diagnostics.len() != 0 { panic("move fixture did not parse: {source}") }
+    ^table: names.module_table()
+    module_id: names.module_intern(^table, "user/move_fixture")
+    effects: shared4.canonical_effect_module2(effect_vocabulary.vocabulary_module("IO: struct {{\n    impl Effect {{}}\n}}\nPanic: struct {{\n    impl Effect {{}}\n}}\n"), ^table) ?? panic("canonical effect module declares no effects")
+    effects_id: effects.module_identity
+    facts: shared3.BuildFacts{package_name: "user", package_version: "0.1.0", os: "linux", profile: "dev", stamp_git: None, stamp_dirty: false, stamp_toolchain: "fixture", stamp_at: ""}
+    segment: shared3.SourceSegment{generated: foundation.Span{start: 0, end: source.len()}, source_file: "user/move_fixture/fixture.jet", source_start: 0, line_starts: [Int]{0}, origin: shared3.SourceOrigin.Snapshot}
+    input: shared3.RegistrationModuleInput{package_identity: "user", module_identity: module_id, module_name: "fixture", core_source_alias: "", module_path: "fixture.jet", source_file: "user/move_fixture/fixture.jet", source_segments: [shared3.SourceSegment]{segment}, source_origin: shared3.SourceOrigin.Snapshot, program: parsed.program.move(), foreign_handles: [shared3.RegistrationForeignHandleFacts]{}, source: source.move()}
+    graph: items.registration_prepare_graph([shared3.RegistrationModuleInput]{input, effects}, [shared3.RegistrationImportEdge]{}, "user", module_id, effects_id, table, [shared3.ForeignProviderInput]{}, target_machine.jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, threads.compiler_threads_single(), compilation_names: parsed.names.move()) !! panic("registration failed {err:Debug}")
+    hooks: shared3.RegistrationHostHooks{unit_conversion: shared3.UnitConversion.Unavailable}
+    ^type_delta: [foundation.InternerDelta]{}
+    ^stage: comptime_items.collect_comptime_declarations(^type_delta, graph, [shared3.RegistrationPackagePolicy]{}, threads.compiler_threads_single(), None) !! panic("declaration checking failed {err:Debug}")
+    declared: stage.graph.move()
+    stage.graph = None
+    registration: declared.move() ?? panic("declaration pass lost registration graph")
+    finalize.registration_graph(^type_delta, registration, None, stage, [shared3.ComptimeItemValue]{}, [shared3.ComptimeFunctionResult]{}, hooks, threads.compiler_threads_single(), None) !! panic("finalization failed {err:Debug}")
+}
+
+// How many bare locals each function of `source` moves, by function name.
+priv opm_moves: fn(source: ^^String) -> [String:Int] {
+    checked: opm_check_program(^^source)
+    ^errors: [String]{}
+    loop diagnostic in checked.diagnostics {
+        if diagnostic.code.starts_with("E") { errors.push("{diagnostic.code}: {diagnostic.what}") }
+    }
+    assert_eq(errors.join("; "), "")
+    ^moves: [String:Int]{}
+    loop module_row in checked.modules {
+        loop fn_body in module_row.functions {
+            ^count: 0
+            loop node in fn_body.tree.nodes {
+                if node.kind == .Move(value) {
+                    if foundation.node2(fn_body.tree, value).kind == .Local(_) { count += 1 }
+                }
+            }
+            moves[fn_body.name] = count
+        }
+    }
+    moves
+}
+
+OPM_TYPES: "Leaf: struct {{ names: [String], n: Int }}\nHeld: struct {{ names: [String]?, n: Int }}\nShape: enum {{ Empty, Full([String]), Two(a: [String], b: [String]) }}\nrun: fn() {{}}\n"
+
+#Test("an_owning_position_moves_the_owned_local_it_names") {
+    fixture: `
+field: fn(x: ^^[String]) -> Leaf { Leaf{names: x, n: 1} }
+present: fn(x: ^^[String]) -> Held { Held{names: Val(x), n: 1} }
+payload: fn(x: ^^[String]) -> Shape { Shape.Full(x) }
+payloads: fn(x: ^^[String], y: ^^[String]) -> Shape { Shape.Two{a: x, b: y} }
+binding: fn(x: ^^[String]) -> Int {
+    ^y: x
+    y.push("a")
+    y.len()
+}
+assignment: fn(x: ^^[String]) -> Int {
+    ^y: [String]{}
+    y.push("a")
+    y = x
+    y.len()
+}
+place: fn(x: ^^[String], leaf: ^Leaf) { leaf.names = x }
+entry: fn(x: ^^[String], rows: ^[String:[String]]) { rows["k"] = x }
+elements: fn(n: Int) -> [[String]] {
+    x: [String]{"a"}
+    y: [String]{"b"}
+    [x, y]
+}
+base: fn(leaf: ^^Leaf) -> Leaf { Leaf{n: 2, ...leaf} }
+`
+    moves: opm_moves("{OPM_TYPES}{fixture}")
+    loop name in ["field", "present", "payload", "binding", "assignment", "place", "entry", "base"] {
+        assert((moves.get(name) ?? -1) == 1, name)
+    }
+    assert_eq(moves.get("payloads") ?? -1, 2)
+    assert_eq(moves.get("elements") ?? -1, 2)
+}
+
+#Test("a_position_that_takes_nothing_keeps_the_read") {
+    fixture: `
+number: fn(x: ^^[String], n: Int) -> Leaf {
+    count: n + 1
+    leaf: Leaf{names: [String]{}, n: count}
+    Leaf{names: leaf.names.copy(), n: count + x.len()}
+}
+lent: fn(x: [String]) -> Leaf { Leaf{names: x.copy(), n: 1} }
+alias: fn(x: ^^[String]) -> Int {
+    y: x
+    y.len()
+}
+live_subject: fn(shape: ^^Shape) -> Int {
+    ^total: 0
+    if shape == .Full(names) {
+        leaf: Leaf{names: names, n: 1}
+        total += leaf.names.len()
+    }
+    if shape == .Full(names) { total += names.len() }
+    total
+}
+read_base: fn(leaf: ^^Leaf) -> Leaf { Leaf{n: leaf.n + 1, ...leaf} }
+`
+    moves: opm_moves("{OPM_TYPES}{fixture}")
+    loop name in ["number", "lent", "alias", "live_subject", "read_base"] {
+        assert((moves.get(name) ?? -1) == 0, name)
+    }
+}

@@ -339,8 +339,9 @@ program3: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.Registrat
     // stand-ins (CoreDemand.jet); `rerun` is why this finalization must run
     // again without them, else "": its demand named one where a stand-in
     // will not do, or a pass below read what a stand-in leaves out.
-    stood_in: held.core_tally.names.stood_in.len()
-    ^rerun: held.core_tally.names.rerun.move()
+    ^demand_tally: held.core_tally.move()
+    ^stood_in: demand_tally.names.stood_in.len()
+    ^rerun: replace(^demand_tally.names.rerun, "")
     ^modules: held.modules.move()
     checked_types: held.checked_types.move()
     ^carried_for_recheck: held.carried.move()
@@ -425,7 +426,18 @@ program3: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.Registrat
                 ^_: replace(^modules[recheck[row]], ^^checked)
             }
             rechecked.clear()
-            after_recheck_graph.move()
+            // A callback that takes its callee's carrier only now may name
+            // Core bodies its first check did not (`filter_map` over a user's
+            // `Err!` function), so the demand reads the rechecked modules
+            // from their start. It checks nothing when they name none.
+            loop r in recheck {
+                if r < demand_tally.read_functions.len() { demand_tally.read_functions[r] = 0 }
+                if r < demand_tally.read_facts.len() { demand_tally.read_facts[r] = 0 }
+            }
+            demanded_graph: shared3.waves2(^type_delta, ^^after_recheck_graph, ^trail, values, recheck_functions, checked_types, host_hooks, ^core_cache, threads, trace_sink, ^demand_tally, ^carried_for_recheck, ^modules)!
+            stood_in = demand_tally.names.stood_in.len()
+            if rerun == "" { rerun = replace(^demand_tally.names.rerun, "") }
+            demanded_graph.move()
         }
         else -> after_body_graph.move()
     }
@@ -513,6 +525,8 @@ program3: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.Registrat
     ^taint_prepared: [shared3.Prepared]{}
     ^typestate_found: [foundation.Diagnostic]{}
     ^core_modules: [shared3.CoreModuleUsageResult]{}
+    // Every later pass locates its reports through its module's segments.
+    loop index in 0..<modules.len() { shared3.source_segments_take_templates(^final_graph.modules[index].source_segments, modules[index].functions) }
     side_checked: side_checks(^type_delta, ^^final_graph, modules, plan, ^^side_index, threads, ^diagnostics, ^effect_inputs, ^effect_prepared, ^taint_prepared, ^typestate_found, ^core_modules, trace_sink)!
     final_graph = side_checked.graph.move()
     if side_checked.incomplete { complete = false }

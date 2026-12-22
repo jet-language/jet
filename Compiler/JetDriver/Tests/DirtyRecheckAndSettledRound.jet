@@ -7,6 +7,7 @@ use {
     dirty_recheck_files: core.files
     dirty_recheck_sys: core.sys
     dirty_recheck_process: core.process
+    diagnostic_mod: jet_foundation.diagnostic
     shared4: jet_driver.shared4
     shared5: jet_cli.shared5
     trace_mod: jet_foundation.trace
@@ -16,6 +17,7 @@ use {
     pipeline: jet_driver.pipeline
     request_mod: jet_cli.request
     runtime_interface: jet_driver.runtime_interface
+    settled_hooks: jet_driver.settled_hooks
 }
 
 DirtyRecheckTrace: struct {
@@ -74,6 +76,43 @@ dirty_recheck_multi_request: fn(path: String, files: [shared4.AuthorizedSourceFi
     request.eval_config.native = Val(request_mod.native_session_at(dirty_recheck_runtime_dir()) ?? panic("the compiler under test has no runtime pack"))
     request.trace_sink = Val(dirty_recheck_sink(DirtyRecheckTrace{path: path.copy()}))
     request
+}
+
+// The request of a root whose entry is `main` and which depends on the package
+// `bridge` with the source `bridge`.
+settled_bridge_request: fn(path: String, main: String, bridge: String) -> shared4.CompileRequest {
+    ^request: dirty_recheck_multi_request(path, [shared4.AuthorizedSourceFile]{
+        settled_source("/dirty-recheck", "main.jet", main),
+        settled_source("/dirty-recheck", "package.jet", `name: "app"
+version: "0.1.0"
+deps: {
+    bridge: ../bridge,
+}
+`),
+    }, shared4.CompileMode.Check)
+    request.authorized_sources.roots.push(shared4.AuthorizedSourceRoot{
+        canonical_path: "/bridge",
+        identity: "dirty-recheck-bridge",
+        allow_hardlinks: false,
+        files: [shared4.AuthorizedSourceFile]{
+            settled_source("/bridge", "package.jet", `name: "bridge"
+version: "0.1.0"
+`),
+            settled_source("/bridge", "bridge.jet", bridge),
+        },
+    })
+    request
+}
+
+settled_source: fn(root: String, relative: ^^String, source: String) -> shared4.AuthorizedSourceFile {
+    path: "{root}/{relative}"
+    identity: "settled{path}"
+    shared4.AuthorizedSourceFile{
+        path: path,
+        relative_path: relative,
+        identity: identity,
+        source: source.copy(),
+    }
 }
 
 #Test("dirty_recheck_lands_run_default_and_rule_without_full_recheck") {
@@ -194,6 +233,51 @@ run: fn() -[FS, IO]> {
     dirty_recheck_files.remove(path) !! panic("cannot remove the trace: {err:Debug}")
 }
 
+// A module whose function `function` holds two SQL values.
+sql_rows_source: fn(name: ^^String, function: String, rest: String) -> shared4.AuthorizedSourceFile {
+    body: `rows_of: fn(conn: db.DBScope) {
+    orders: conn.query(SQL{SELECT id FROM orders}) !! panic("orders")
+    loop order in orders {
+        names: conn.query(SQL{SELECT name FROM customers}) !! panic("names")
+        print("{names.len()} {order.len()}")
+    }
+}
+`
+    path: "/dirty-recheck/{name}"
+    identity: "dirty-recheck-call-index-{name}"
+    shared4.AuthorizedSourceFile{
+        path: path,
+        relative_path: name,
+        identity: identity,
+        source: "use db: core.db\n{rest}\n{body.replace("rows_of", function)}",
+    }
+}
+
+// Landed SQL values shorten the call facts of both modules. Checked again
+// together on several threads, each must also lose the call index of its
+// earlier facts, or the effect pass reads that index past their end.
+#Test("dirty_recheck_of_two_modules_reads_no_earlier_call_index") {
+    files: [shared4.AuthorizedSourceFile]{
+        sql_rows_source("main.jet", "alpha_rows", "use other\n\nrun: fn() {{ print(other.ready()) }}\n"),
+        sql_rows_source("other.jet", "beta_rows", "\nready: fn() -> Int {{ 1 }}\n"),
+    }
+    path: dirty_recheck_files.join(dirty_recheck_sys.temp_dir(), "jet-dirty-recheck-call-index-{dirty_recheck_process.current_pid()}.trace")
+    ^reports: [String]{}
+    loop threads in ([Int]{1, 2, 4}) {
+        dirty_recheck_files.write(path, "") !! panic("cannot start the trace: {err:Debug}")
+        front: pipeline.lowering_inputs(dirty_recheck_multi_request(path, files, shared4.CompileMode.Check, threads: threads), None)!
+        trace: dirty_recheck_files.read(path) !! panic("cannot read the trace: {err:Debug}")
+        assert(front.compile.internal_problem == None, "{threads}T unexpected internal problem: {front.compile.internal_problem:Debug}")
+        assert(!shared4.has_errors2(front.compile.diagnostics), "{threads}T unexpected errors: {front.compile.diagnostics:Debug}")
+        assert(trace.contains("> sema.bodies.owners "), "{threads}T the landed values rechecked no owner:\n{trace}")
+        found: [loop diagnostic in front.compile.diagnostics { "{diagnostic.code} {diagnostic.what}" }]
+        reports.push("{found:Debug}")
+    }
+    assert_eq(reports[1], reports[0])
+    assert_eq(reports[2], reports[0])
+    dirty_recheck_files.remove(path) !! panic("cannot remove the trace: {err:Debug}")
+}
+
 #Test("settled_hooks_share_single_round_and_report_all_findings") {
     files: [shared4.AuthorizedSourceFile]{
         shared4.AuthorizedSourceFile{
@@ -278,6 +362,7 @@ run: fn() {
         trace: dirty_recheck_files.read(path) !! panic("cannot read the trace: {err:Debug}")
         assert(front.compile.internal_problem == None, "{threads}T unexpected internal problem: {front.compile.internal_problem:Debug}")
         assert(trace.contains("> comptime.settled.round "), "{threads}T missing comptime.settled.round trace span:\n{trace}")
+        assert(trace.contains("counters.comptime.settled_calls_read = 1\n"), "{threads}T a program's own hook may read any part of the round, its calls too:\n{trace}")
         assert(trace.contains("counters.comptime.settled_round_shared = 3\n"), "{threads}T expected shared Round counter for 3 settled hooks:\n{trace}")
         whats: [loop diagnostic in front.compile.diagnostics if diagnostic.code == "known.QueryInLoop" { diagnostic.what.copy() }]
         assert(whats.len() == 3, "{threads}T expected 3 settled hook findings, got {whats:Debug}")
@@ -316,16 +401,18 @@ run: fn() { print(scale(21)) }
     assert(!shared4.has_errors2(front.compile.diagnostics), "{front.compile.diagnostics:Debug}")
 }
 
-// A loaded hook may inspect any part of Round. Extend one in memory with
-// a check unrelated to its usual marker. A name-based filter would skip it
-// entirely here, and a partial Round would omit the declarations it reads.
-#Test("settled_core_hook_observes_complete_round_without_domain_marker") {
+// A hook that runs may inspect any part of Round. Extend one in memory with a
+// check unrelated to the `#Job` that wakes it: a partial Round would omit the
+// declarations it reads.
+#Test("a_woken_settled_core_hook_observes_the_complete_round") {
     direct: `use jobs: core.jobs
 
 Probe: struct { value: Bool }
 
 #Recorded
 observe_round: fn(probe: Probe) -> Bool { probe.value }
+
+#Job nightly: fn() { print("nightly") }
 
 run: fn() {
     print(observe_round(Probe{value: jobs.is_canceled(.Canceled)}))
@@ -360,15 +447,11 @@ priv ProbeFinding: struct {
 `
     path: dirty_recheck_files.join(dirty_recheck_sys.temp_dir(), "jet-settled-core-{dirty_recheck_process.current_pid()}.trace")
     // Only the dependency imports jobs in the second graph. The root
-    // declares its own marker and has no recorded calls.
-    loop indirect in ([Bool]{false, true}) {
-        ^files: [shared4.AuthorizedSourceFile]{
-            shared4.AuthorizedSourceFile{
-                path: "/dirty-recheck/main.jet",
-                relative_path: "main.jet",
-                identity: "dirty-recheck-core-hook",
-                source: if indirect {
-                    `use bridge
+    // declares its own marker and has no recorded calls. The third holds no
+    // job, so the hook is left out: `settled_verify` must catch its finding.
+    loop shape in ([String]{"direct", "indirect", "left out"}) {
+        ^request: if shape == "indirect" {
+            settled_bridge_request(path, `use bridge
 
 WatchRound: struct {
     impl Marker {
@@ -378,53 +461,18 @@ WatchRound: struct {
 
 #WatchRound indirect_probe: fn() -> Bool { bridge.sample() }
 
+#Job nightly: fn() { print("nightly") }
+
 run: fn() { _: indirect_probe() }
-`
-                } else {
-                    direct.copy()
-                },
-            },
-        }
-        if indirect {
-            files.push(shared4.AuthorizedSourceFile{
-                path: "/dirty-recheck/package.jet",
-                relative_path: "package.jet",
-                identity: "dirty-recheck-app-manifest",
-                source: `name: "app"
-version: "0.1.0"
-deps: {
-    bridge: ../bridge,
-}
-`,
-            })
-        }
-        ^request: dirty_recheck_multi_request(path, files, shared4.CompileMode.Check)
-        if indirect {
-            request.authorized_sources.roots.push(shared4.AuthorizedSourceRoot{
-                canonical_path: "/bridge",
-                identity: "dirty-recheck-bridge",
-                allow_hardlinks: false,
-                files: [shared4.AuthorizedSourceFile]{
-                    shared4.AuthorizedSourceFile{
-                        path: "/bridge/package.jet",
-                        relative_path: "package.jet",
-                        identity: "dirty-recheck-bridge-manifest",
-                        source: `name: "bridge"
-version: "0.1.0"
-`,
-                    },
-                    shared4.AuthorizedSourceFile{
-                        path: "/bridge/bridge.jet",
-                        relative_path: "bridge.jet",
-                        identity: "dirty-recheck-bridge-source",
-                        source: `use jobs: core.jobs
+`, `use jobs: core.jobs
 
 sample: fn() -> Bool { jobs.is_canceled(.Canceled) }
-`,
-                    },
-                },
-            })
+`)
+        } else {
+            main: if shape == "direct" { direct.copy() } else { direct.replace("#Job nightly", "nightly") }
+            dirty_recheck_multi_request(path, [shared4.AuthorizedSourceFile]{settled_source("/dirty-recheck", "main.jet", main)}, shared4.CompileMode.Check)
         }
+        request.settled_verify = shape == "left out"
         ^edited: 0
         loop index in 0..<request.core_sources.len() {
             if request.core_sources[index].module_name != "core.jobs" { skip }
@@ -439,51 +487,187 @@ sample: fn() -> Bool { jobs.is_canceled(.Canceled) }
         dirty_recheck_files.write(path, "") !! panic("cannot start the trace: {err:Debug}")
         front: pipeline.lowering_inputs(request, None)!
         dirty_recheck_files.remove(path) !! panic("cannot remove the trace: {err:Debug}")
+        if shape == "left out" {
+            if front.compile.internal_problem == {
+                .Val(problem) -> assert(problem.contains("jobs_validate_round` was left out"), problem)
+                .None -> panic("a finding of a hook left out went unnoticed")
+            }
+            skip
+        }
         assert(front.compile.internal_problem == None, "{front.compile.internal_problem:Debug}")
         reports: [loop diagnostic in front.compile.diagnostics if diagnostic.code == "known.ProbeFinding" { diagnostic.what.copy() }]
         assert_eq(reports, [String]{"observed the complete round"})
         others: [loop diagnostic in front.compile.diagnostics if diagnostic.code != "known.ProbeFinding" { diagnostic.copy() }]
-        assert(!shared4.has_errors2(others), "indirect={indirect}: unexpected diagnostics {others:Debug}")
+        assert(!shared4.has_errors2(others), "{shape}: unexpected diagnostics {others:Debug}")
     }
 }
 
 SettledUseCase: struct {
-    uses: String,
-    body: String,
+    main: String,
+    bridge: String,
     hooks: [String],
+    code: String,
+    calls: Bool{false},
+    broken: Bool{false},
 }
 
-// `core.jobs` imports `core.db`, so both libraries' settled hooks load. The
-// jobs hook judges the program that uses jobs; the database hook has nothing
-// of its library to judge until the program reaches it too, and one that
-// reaches neither builds no round. An import alone counts, whichever way it
-// is spelled.
-#Test("settled_core_hook_runs_only_for_a_library_the_program_reaches") {
+// The first five cases load the hooks of core.jobs and of core.db, which it
+// imports.
+// The hook of a library the root only imports, or only its dependency uses,
+// has nothing in the round to judge: with no hook left the round is never
+// built, so no record of it is copied. The last root names nothing of core.db
+// and still holds what its hook judges, through a value a dependency
+// declares: skipping by import would lose the finding. A type error elsewhere
+// in the package changes neither. Under `settled_verify` every loaded hook
+// runs, and the reports stay the same. The round lists each function's calls
+// only when a hook that runs may read them: the route check reads none, the
+// kernel check follows them.
+#Test("a_settled_core_hook_runs_only_when_the_round_holds_what_it_judges") {
     path: dirty_recheck_files.join(dirty_recheck_sys.temp_dir(), "jet-settled-used-{dirty_recheck_process.current_pid()}.trace")
-    jobs_use: "    jobs: core.jobs\n"
-    db_use: "    db: core.db\n"
     loop row in ([SettledUseCase]{
-        {uses: "{jobs_use}", body: "print(jobs.is_canceled(.Canceled))", hooks: [String]{"jobs_validate_round"}},
-        {uses: "{jobs_use}{db_use}", body: "print(jobs.is_canceled(.Canceled))\n    print(db.DBValue.Int(1) == db.DBValue.Int(1))", hooks: [String]{"sql_row_loop_audit", "jobs_validate_round"}},
-        {uses: "    core.db\n", body: "print(1)", hooks: [String]{"sql_row_loop_audit"}},
-        {uses: "    ws: core.net.ws\n", body: "connection: ws.WsConn?{{None}}\n    print(connection == None)", hooks: [String]{}},
+        {
+            main: `use {
+    bridge
+    jobs: core.jobs
+    db: core.db
+}
+
+run: fn() {
+    print(jobs.is_canceled(.Canceled))
+    print(db.DBValue.Int(bridge.ready()) == db.DBValue.Int(1))
+}
+`,
+            bridge: "",
+            hooks: [String]{},
+            code: "",
+        },
+        {
+            main: "use bridge\n\nrun: fn() {{ print(bridge.ready()) }}\n",
+            bridge: "#Job lint: fn() {{ print(1) }}\n",
+            hooks: [String]{},
+            code: "",
+        },
+        {
+            main: "use bridge\n\n#Job lint: fn() {{ print(bridge.ready()) }}\n\nrun: fn() {{}}\n",
+            bridge: "",
+            hooks: [String]{"jobs_validate_round"},
+            code: "E0928",
+            calls: true,
+        },
+        {
+            main: "use bridge\n\n#Job lint: fn() {{ print(bridge.ready()) }}\n\ncount: fn() -> Int {{ \"one\" }}\n\nrun: fn() {{ print(count()) }}\n",
+            bridge: "",
+            hooks: [String]{"jobs_validate_round"},
+            code: "E0928",
+            calls: true,
+            broken: true,
+        },
+        {
+            main: `use bridge
+
+shop_names: fn(shop: bridge.Shop) {
+    orders: shop.conn.query(SQL{SELECT id FROM orders}) !! panic("orders")
+    loop order in orders {
+        names: shop.conn.query(SQL{SELECT name FROM customers}) !! panic("names")
+        print("{names.len()} {order.len()}")
+    }
+}
+
+run: fn() {}
+`,
+            bridge: `use {
+    db: core.db
+    jobs: core.jobs
+}
+
+Shop: struct { conn: db.DBScope }
+
+idle: fn() -> Bool { jobs.is_canceled(.Canceled) }
+`,
+            hooks: [String]{"sql_row_loop_audit"},
+            code: "L0308",
+            calls: true,
+        },
+        {
+            main: `use {
+    bridge
+    server: core.http.server
+}
+
+Dormant: struct {
+    #Server.Get("/jokes/:id") joke: fn(self, id: Int) -> HTTPResponse HTTPError! {
+        Ok(server.response(200, "joke {id}"))
+    }
+}
+
+run: fn() { print(bridge.ready()) }
+`,
+            bridge: "",
+            hooks: [String]{"http_validate_settled_routes"},
+            code: "E2818",
+        },
+        {
+            main: `use bridge
+
+#Kernel(.parallel) noisy: fn(value: Int) -> Int {
+    print(value)
+    return value
+}
+
+run: fn() { print(bridge.ready()) }
+`,
+            bridge: "",
+            hooks: [String]{"compute_validate_settled"},
+            code: "E1102",
+            calls: true,
+        },
     }) {
-        files: [shared4.AuthorizedSourceFile]{
-            shared4.AuthorizedSourceFile{
-                path: "/dirty-recheck/main.jet",
-                relative_path: "main.jet",
-                identity: "dirty-recheck-used-hook",
-                source: "use {{\n{row.uses}}}\n\nrun: fn() {{\n    {row.body}\n}}\n",
-            },
+        loop verify in ([Bool]{false, true}) {
+            dirty_recheck_files.write(path, "") !! panic("cannot start the trace: {err:Debug}")
+            ^request: settled_bridge_request(path, row.main, "{row.bridge}\nready: fn() -> Int {{ 1 }}\n")
+            request.settled_verify = verify
+            front: pipeline.lowering_inputs(request, None)!
+            trace: dirty_recheck_files.read(path) !! panic("cannot read the trace: {err:Debug}")
+            assert(front.compile.internal_problem == None, "{row.main}: {front.compile.internal_problem:Debug}")
+            assert(trace.contains("> comptime.settled "), "the settled stage left no trace:\n{trace}")
+            if !verify {
+                loop trigger in settled_hooks.SETTLED_TRIGGERS {
+                    assert_eq(trace.contains("> comptime.eval {trigger.hook} "), row.hooks.contains(trigger.hook))
+                }
+                assert_eq(trace.contains("> comptime.settled.round "), row.hooks.len() > 0)
+                assert_eq(trace.contains("counters.comptime.settled_round_records = "), row.hooks.len() > 0)
+                assert_eq(trace.contains("counters.comptime.settled_calls_read = 1\n"), row.calls)
+            }
+            ^found: 0
+            ^broken: false
+            loop diagnostic in front.compile.diagnostics {
+                if diagnostic.code == row.code { found += 1 } else if diagnostic.severity == diagnostic_mod.ERROR { broken = true }
+            }
+            assert(found == row.hooks.len(), "{row.main}: {front.compile.diagnostics:Debug}")
+            assert(broken == row.broken, "{row.main}: {front.compile.diagnostics:Debug}")
         }
-        dirty_recheck_files.write(path, "") !! panic("cannot start the trace: {err:Debug}")
-        front: pipeline.lowering_inputs(dirty_recheck_multi_request(path, files, shared4.CompileMode.Check), None)!
-        trace: dirty_recheck_files.read(path) !! panic("cannot read the trace: {err:Debug}")
-        assert(front.compile.internal_problem == None, "{row.uses}: {front.compile.internal_problem:Debug}")
-        assert(!shared4.has_errors2(front.compile.diagnostics), "{row.uses}: {front.compile.diagnostics:Debug}")
-        ran: [loop hook in ([String]{"sql_row_loop_audit", "jobs_validate_round"}) if trace.contains("> comptime.eval {hook} ") { hook.copy() }]
-        assert_eq(ran, row.hooks)
-        assert_eq(trace.contains("> comptime.settled.round "), row.hooks.len() > 0)
     }
     dirty_recheck_files.remove(path) !! panic("cannot remove the trace: {err:Debug}")
+}
+
+// A hook Core gains must say what wakes it, or it runs in every program that
+// loads its library; a row of a hook Core lost wakes nothing.
+#Test("each_settled_hook_of_core_has_one_trigger_row") {
+    ^declared: [String]{}
+    loop core in shared5.builtin_core_rows() {
+        text: core.try_source() ?? panic("cannot read {core.module_name}")
+        parts: text.split("\n#On(compiler.settled) ").to_list()
+        loop index in 1..<parts.len() {
+            name: parts[index].split(":").to_list()[0].replace("priv ", "")
+            if !declared.contains(name) { declared.push(name) }
+        }
+    }
+    loop name in declared {
+        ^rows: 0
+        loop trigger in settled_hooks.SETTLED_TRIGGERS {
+            if trigger.hook == name { rows += 1 }
+        }
+        assert(rows == 1, "{name} has {rows} rows in SETTLED_TRIGGERS, not one")
+    }
+    loop trigger in settled_hooks.SETTLED_TRIGGERS { assert(declared.contains(trigger.hook), "SETTLED_TRIGGERS names {trigger.hook}, which Core does not declare") }
 }

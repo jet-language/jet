@@ -320,9 +320,74 @@ SourceSegment: struct {
     line_starts: [Int],
     origin: SourceOrigin,
     source_hash: String{""},
+    // The templates that replaced calls in the module's checked bodies, on
+    // its first segment (source_segments_take_templates).
+    templates: [foundation.TemplateSpan]{[foundation.TemplateSpan]{}},
 }
 
-source_file_at: fn(segments: [SourceSegment], fallback: String, fallback_origin: SourceOrigin, site: foundation.Span) -> String {
+// `site` as the source holds it: the call a template's code replaced.
+source_site: fn(segments: [SourceSegment], site: foundation.Span) -> foundation.Span {
+    if site.start < foundation.TEMPLATE_SPAN_BASE || segments.len() == 0 { return site }
+    foundation.template_origin(segments[0].templates, site)
+}
+
+// The templates of `functions`, checked bodies of one module, by position.
+function_templates: fn(functions: [foundation.FnBody]) -> [foundation.TemplateSpan] {
+    ^templates: [foundation.TemplateSpan]{}
+    loop function in functions {
+        loop template in function.tree.templates { templates.push(template) }
+    }
+    foundation.template_table(^^templates)
+}
+
+// Moves each position in `diagnostic` that a template's code has to the call
+// it replaced. No edit to the source changes a template, so a report about its
+// code proposes none.
+diagnostic_at_source: fn(diagnostic: ^foundation.Diagnostic, templates: [foundation.TemplateSpan]) {
+    if templates.len() == 0 { return }
+    ^templated: false
+    ^moved: foundation.Span?{None}
+    if diagnostic.span == .Val(span) && span.start >= foundation.TEMPLATE_SPAN_BASE { moved = Val(foundation.template_origin(templates, span)) }
+    if moved != None {
+        templated = true
+        diagnostic.span = moved
+    }
+    if diagnostic.edit == .Val(edit) && edit.path == None && edit.span.start >= foundation.TEMPLATE_SPAN_BASE { templated = true }
+    loop edit in diagnostic.fix_edits {
+        if edit.path == None && edit.span.start >= foundation.TEMPLATE_SPAN_BASE { templated = true }
+    }
+    loop index in 0..<diagnostic.labels.len() {
+        diagnostic.labels[index].span = foundation.template_origin(templates, diagnostic.labels[index].span)
+    }
+    loop index in 0..<diagnostic.cause.len() {
+        ^cause_moved: foundation.Span?{None}
+        if diagnostic.cause[index].span == .Val(cause_span) { cause_moved = Val(foundation.template_origin(templates, cause_span)) }
+        if cause_moved != None { diagnostic.cause[index].span = cause_moved }
+    }
+    if templated { diagnostic_mod.drop_fix(^diagnostic) }
+}
+
+// diagnostic_at_source for every report from `start` on. A report the failure
+// solve has yet to settle keeps its own positions, which name its site there.
+diagnostics_at_source: fn(diagnostics: ^[foundation.Diagnostic], start: Int, templates: [foundation.TemplateSpan]) {
+    if templates.len() == 0 { return }
+    mark: failure_obligation_mark()
+    stale: stale_mark2()
+    loop index in start..<diagnostics.len() {
+        if diagnostics[index].detail == .Val(detail) && (detail.starts_with(mark) || detail.starts_with(stale)) { skip }
+        diagnostic_at_source(^diagnostics[index], templates)
+    }
+}
+
+// Gives the module `segments` covers the templates of its checked bodies, so
+// a file, line or report asked for at a template's position finds the call.
+source_segments_take_templates: fn(segments: ^[SourceSegment], functions: [foundation.FnBody]) {
+    if segments.len() == 0 { return }
+    segments[0].templates = function_templates(functions)
+}
+
+source_file_at: fn(segments: [SourceSegment], fallback: String, fallback_origin: SourceOrigin, at: foundation.Span) -> String {
+    site: source_site(segments, at)
     loop segment in segments {
         if site.start >= segment.generated.start && site.start < segment.generated.end {
             return segment.source_file.copy()
@@ -331,7 +396,8 @@ source_file_at: fn(segments: [SourceSegment], fallback: String, fallback_origin:
     if fallback_origin == SourceOrigin.Snapshot { fallback.copy() } else { "" }
 }
 
-source_location_at: fn(segments: [SourceSegment], site: foundation.Span) -> SourceLocation2? {
+source_location_at: fn(segments: [SourceSegment], at: foundation.Span) -> SourceLocation2? {
+    site: source_site(segments, at)
     if site.end < site.start || segments.len() == 0 { return None }
     ^candidate: -1
     ^matches: 0
@@ -391,6 +457,7 @@ source_edit_at: fn(segments: [SourceSegment], edit: foundation.TextEdit) -> foun
 
 diagnostic_with_source_location: fn(diagnostic: ^^foundation.Diagnostic, segments: [SourceSegment]) -> foundation.Diagnostic {
     ^updated: diagnostic
+    if segments.len() > 0 { diagnostic_at_source(^updated, segments[0].templates) }
     span: updated.span ?? return updated
     location: source_location_at(segments, span) ?? {
         updated.source_path = None
@@ -515,7 +582,8 @@ link_reports_to_first_error: fn(diagnostics: ^[foundation.Diagnostic], root_star
 // site past the end of the unit reads the final line. That case is real: a
 // derive expanded from `Prelude/Derives.jet` keeps that template's offsets,
 // which can run past a small file's end.
-source_line_at: fn(segments: [SourceSegment], site: foundation.Span) -> Int? {
+source_line_at: fn(segments: [SourceSegment], at: foundation.Span) -> Int? {
+    site: source_site(segments, at)
     ^last_index: -1
     loop (index, segment) in segments {
         if site.start >= segment.generated.start && site.start < segment.generated.end {
@@ -546,7 +614,8 @@ source_segment_line: fn(segment: SourceSegment, local_offset: Int) -> Int? {
 
 // The 1-based column of `site` in its source line. Segments carry line starts,
 // not text, so this counts bytes, which agree with characters on ASCII lines.
-source_column_at: fn(segments: [SourceSegment], site: foundation.Span) -> Int? {
+source_column_at: fn(segments: [SourceSegment], at: foundation.Span) -> Int? {
+    site: source_site(segments, at)
     line: source_line_at(segments, site) ?? return None
     loop segment in segments {
         if site.start >= segment.generated.start && site.start < segment.generated.end {
@@ -569,6 +638,16 @@ shared_source_line_at: fn(segments: Shared<[SourceSegment]>, site: foundation.Sp
 shared_source_column_at: fn(segments: Shared<[SourceSegment]>, site: foundation.Span) -> Int? {
     guard: segments.guard_read()
     source_column_at(guard.value, site)
+}
+
+// How many bytes the module's source holds.
+shared_source_end: fn(segments: Shared<[SourceSegment]>) -> Int {
+    guard: segments.guard_read()
+    ^end: 0
+    loop segment in guard.value {
+        if segment.generated.end > end { end = segment.generated.end }
+    }
+    end
 }
 
 shared_attach_diagnostic_source_locations: fn(diagnostics: ^[foundation.Diagnostic], from_index: Int, segments: Shared<[SourceSegment]>) {

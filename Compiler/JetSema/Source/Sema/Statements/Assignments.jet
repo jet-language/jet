@@ -1123,9 +1123,12 @@ stmt_check_place_assignment: fn(type_delta: ^[foundation.InternerDelta], tables:
         return stmt_assign_exit(^check, exit_diagnostics, exit_reasons, "place_assignment exit 6")
     }
     shared3.stmt_keep_place_stored_views(type_delta, tables, program, ^check, target, expr, ^^stored_views)
+    moved_before: check.state.moved.len()
     if !shared3.stmt_move_direct(^type_delta, tables, expr, program, environment, ^check, "the assignment") {
         return stmt_assign_exit(^check, exit_diagnostics, exit_reasons, "place_assignment exit 7")
     }
+    // `a.next = Val(a)` writes into the value it would give away.
+    moves_value: op == None && check.state.moved.len() > moved_before && shared3.stmt_transaction_lvalue_root(program.registration_graph.interner.names, tables, check.tables_own, target) != Val(check.state.moved[moved_before].place.root)
     line: shared3.shared_source_line_at(environment.source_segments, place.span) ?? {
         shared3.check_unsupported(^check.context, "the assignment place span {place.span.start}..{place.span.end} has no source line in this module")
         return stmt_assign_exit(^check, exit_diagnostics, exit_reasons, "place_assignment exit 17")
@@ -1155,7 +1158,8 @@ stmt_check_place_assignment: fn(type_delta: ^[foundation.InternerDelta], tables:
         }
         .IntLit(_, _) | .StrLit(_) | .Local(_) | .InlineBlock(_) | .CtLit(_) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardWait(_, _, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .DistinctRaw(_) | .Present(_) | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .FnValue(_) | .Flat(_) -> {}
     }
-    Val(shared3.TStmt.Assign{place: shared3.TPlace.Expr{value: place}, op: tree_op, value: checked, line: line, span: assign_span})
+    given: shared3.copy_site_hand_over(type_delta, tables, expr, ^^checked, moves_value, program, check)
+    Val(shared3.TStmt.Assign{place: shared3.TPlace.Expr{value: place}, op: tree_op, value: given, line: line, span: assign_span})
 }
 
 // The collection `c` of a `c.get(key)?.path` target: the base of the Get

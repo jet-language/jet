@@ -616,6 +616,14 @@ call_core_no_os_refused: fn(program: ProgramTables, environment: ScopeEnvironmen
     true
 }
 
+// Whether the code being checked is a Core rule's own lowering. It names
+// what Core may name, whichever module the rule lowers into; code the caller
+// spliced in keeps the caller's reach.
+call_in_core_lowering: fn(scopes: ScopeTable) -> Bool {
+    frame: scope_active_lowering_index(scopes) ?? return false
+    names_mod.module_is_core(scopes.lowering_rules[frame].module_identity)
+}
+
 // Resolve a Core call against source exports.
 call_core_resolve_route: fn(type_delta: ^[foundation.InternerDelta], program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck, module_name: String, member: String, type_args: [foundation.TypeID], actual_arity: Int, span: foundation.Span) -> CallRoute? {
     diagnostic_count: check.diagnostics.len()
@@ -624,8 +632,9 @@ call_core_resolve_route: fn(type_delta: ^[foundation.InternerDelta], program: Pr
         return call_core_typed_decode_route(^type_delta, program, environment, ^check, module_name, role, type_args, span)
     }
     source_identity: call_core_module_identity(environment, program, module_name)
+    core_lowering: call_in_core_lowering(check.scopes)
     source: if source_identity == {
-        .Val(identity) -> call_core_source_target(^type_delta, environment, program, identity, member, type_args, span, false, ^check.diagnostics)
+        .Val(identity) -> call_core_source_target(^type_delta, environment, program, identity, member, type_args, span, core_lowering, ^check.diagnostics)
         .None -> None
     }
     if source == {
@@ -683,8 +692,9 @@ call_core_resolve_import_route: fn(type_delta: ^[foundation.InternerDelta], prog
     // arities go through the variadic special route above.
     variadic_term: imported.module_name == "core.term" && (member == "print" || member == "eprint") && actual_arity != 1
     source_identity: if variadic_term { None } else { call_core_import_source_identity(environment, program, imported) }
+    core_lowering: call_in_core_lowering(check.scopes)
     source: if source_identity == {
-        .Val(identity) -> call_core_source_target(^type_delta, environment, program, identity, member, type_args, span, false, ^check.diagnostics)
+        .Val(identity) -> call_core_source_target(^type_delta, environment, program, identity, member, type_args, span, core_lowering, ^check.diagnostics)
         .None -> None
     }
     if source == {

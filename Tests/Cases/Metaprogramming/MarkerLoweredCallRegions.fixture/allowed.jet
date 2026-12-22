@@ -1,0 +1,170 @@
+// Ordinary programs around calls a marker's `lower` replaces: each region
+// allows what its replaced calls do, and none of it leaks to the next one.
+use {
+    mem: core.mem
+    time: core.time
+}
+
+COUNT: Shared{0}
+
+^items: [Int]{1, 2}
+
+quiet: fn(value: Int) -> Int { value }
+
+bumps: fn(value: Int) -> Int {
+    ^count: COUNT.guard_edit()
+    count.value += value
+    count.value
+}
+
+raw_work: fn(value: Int) -[Raw]> Int { value }
+
+scratch: fn(value: Int) -> Int {
+    held: mem.Arena.new(capacity: 32)
+    close(held)
+    value
+}
+
+grow: fn(value: Int) -> Int {
+    items.push(value)
+    value
+}
+
+clock: fn(value: Int) -> Int {
+    _: time.now()
+    value
+}
+
+// The state change is before and after the block, never in it.
+fx_beside: fn(value: Int) -> Int {
+    ^kept: bump(value)
+    #FX(!State) { kept += one(value) + one_nested(value) }
+    kept + bump(value)
+}
+
+// Twice 32 bytes in the block, the other calls outside it.
+fx_memory: fn(value: Int) -> Int {
+    ^kept: arena(value)
+    #FX(!Mem.Alloc(above: 64)) {
+        loop _ in 0..<2 { kept += arena(value) }
+    }
+    kept + arena(value)
+}
+
+raw_then_safe: fn(value: Int) -> Int {
+    ^kept: 0
+    #Raw("a test") { kept = raws(value) + raws_nested(value) }
+    kept + one(value)
+}
+
+raw_passed_on: fn(value: Int) -[Raw]> Int { raws(value) }
+
+generic: fn<T>(value: ^^T) -[Time]> T {
+    _: one(1) + one_nested(1)
+    value
+}
+
+clock_inside: fn(value: Int) -[]> Int {
+    ^kept: one(value)
+    #Nondeterministic("a test") { kept += clocks(value) }
+    kept
+}
+
+// The loop has ended when the list grows.
+after_loop: fn() -> Int {
+    ^total: 0
+    loop item in items { total += one(item) }
+    total + grows(total)
+}
+
+BUILT: #run { one(1) + one_nested(2) }
+
+run: fn() {
+    print("{fx_beside(1)} {fx_memory(1)} {raw_then_safe(1)} {generic(5)} {clock_inside(1)} {after_loop()} {BUILT}")
+    #Raw("a test") { print("{raw_passed_on(1)}") }
+}
+
+OneRule: struct {
+    impl Marker {
+        sites: [.Function],
+
+        lower: fn(self, _call: CompilerCall) -> Code? { Val(#code { quiet(7) }) }
+    }
+}
+
+#OneRule one: fn(_value: Int) -> Int { 0 }
+
+BumpRule: struct {
+    impl Marker {
+        sites: [.Function],
+
+        lower: fn(self, _call: CompilerCall) -> Code? { Val(#code { bumps(7) }) }
+    }
+}
+
+#BumpRule bump: fn(_value: Int) -> Int { 0 }
+
+RawsRule: struct {
+    impl Marker {
+        sites: [.Function],
+
+        lower: fn(self, _call: CompilerCall) -> Code? { Val(#code { raw_work(7) }) }
+    }
+}
+
+#RawsRule raws: fn(_value: Int) -> Int { 0 }
+
+RawsNestedRule: struct {
+    impl Marker {
+        sites: [.Function],
+
+        lower: fn(self, _call: CompilerCall) -> Code? { Val(#code { one(1) + raws(1) }) }
+    }
+}
+
+#RawsNestedRule raws_nested: fn(_value: Int) -> Int { 0 }
+
+ArenaRule: struct {
+    impl Marker {
+        sites: [.Function],
+
+        lower: fn(self, _call: CompilerCall) -> Code? { Val(#code { scratch(7) }) }
+    }
+}
+
+#ArenaRule arena: fn(_value: Int) -> Int { 0 }
+
+GrowsRule: struct {
+    impl Marker {
+        sites: [.Function],
+
+        lower: fn(self, _call: CompilerCall) -> Code? { Val(#code { grow(7) }) }
+    }
+}
+
+#GrowsRule grows: fn(_value: Int) -> Int { 0 }
+
+ClocksRule: struct {
+    impl Marker {
+        sites: [.Function],
+
+        lower: fn(self, _call: CompilerCall) -> Code? { Val(#code { clock(7) }) }
+    }
+}
+
+#ClocksRule clocks: fn(_value: Int) -> Int { 0 }
+
+OneNestedRule: struct {
+    impl Marker {
+        sites: [.Function],
+
+        lower: fn(self, _call: CompilerCall) -> Code? {
+            Val(#code {
+                inner: one(1)
+                quiet(inner) + one(2)
+            })
+        }
+    }
+}
+
+#OneNestedRule one_nested: fn(_value: Int) -> Int { 0 }

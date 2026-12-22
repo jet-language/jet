@@ -987,6 +987,55 @@ copy_site_record_move: fn(type_delta: ^[foundation.InternerDelta], tables: found
     ownership_mark_unmarked_move(^type_delta, tables, check.tables_own, program, environment, ^check.state, payload, check.scopes, consumer, ^check.diagnostics)
 }
 
+// The value a field, payload or element filled from `source` holds, its move
+// recorded (sema_copy_site_record_move); None when the move is invalid.
+copy_site_take: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, source: foundation.ExprNode, value: ^^TExpr, consumer: String, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> TExpr? {
+    before: check.state.moved.len()
+    if !copy_site_record_move(^type_delta, tables, source, consumer, program, environment, ^check) { return None }
+    Val(copy_site_hand_over(type_delta, tables, source, ^^value, check.state.moved.len() > before, program, check))
+}
+
+// The checked read of an owned local whose unmarked move an owning position
+// just recorded, as the move itself: lowering then gives the position the
+// local's own value, where a plain read would copy it and end the original.
+// `moved` is whether the position recorded a move: a move-equivalent value
+// records none and keeps its read. A payload matched in a named subject stays
+// with that subject, so it is still copied.
+copy_site_hand_over: fn(type_delta: [foundation.InternerDelta], tables: foundation.ASTTables, source: foundation.ExprNode, value: ^^TExpr, moved: Bool, program: ProgramTables, check: BodyCheck) -> TExpr {
+    if !moved || !copy_site_gives(tables, source, program, check) { return value.move() }
+    copy_site_move_read(program.registration_graph.interner, type_delta, ^^value)
+}
+
+// Whether the owned local `source` names gives its own value away. Asked
+// while `source` still resolves: a binding asks before it declares its name.
+copy_site_gives: fn(tables: foundation.ASTTables, source: foundation.ExprNode, program: ProgramTables, check: BodyCheck) -> Bool {
+    ast_names: program.registration_graph.interner.names
+    name: copy_site_payload(ast_names, tables, check.tables_own, unparen(tables, check.tables_own, source))
+    site: copy_site_owned_ident(tables, name, program, check) ?? return false
+    if site.borrowed { return false }
+    index: scope_resolve_index(check.scopes, site.name) ?? return false
+    symbol: check.scopes.bindings[index].symbol
+    !copy_site_payload_of_named_subject(ast_names, tables, check.tables_own, check.state, ownership_payload_key(symbol.name, symbol.span))
+}
+
+// `value` with the bare local it reads, alone or as the payload of `Val(x)`,
+// `Ok(x)` or `Err(x)`, moved.
+copy_site_move_read: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], value: ^^TExpr) -> TExpr {
+    if value.kind == .Local(_) { return call_move_if(type_table, type_delta, ^^value, true) }
+    ^carrier: value.move()
+    if carrier.kind.in_place() == .Present(inner) { copy_site_move_payload(^inner) }
+    if carrier.kind.in_place() == .Ok(inner) { copy_site_move_payload(^inner) }
+    if carrier.kind.in_place() == .Err(inner) { copy_site_move_payload(^inner) }
+    carrier
+}
+
+copy_site_move_payload: fn(payload: ^TExpr) {
+    if payload.kind == .Local(_) {
+        read: TExpr{ty: payload.ty, kind: replace(^payload.kind, TExprKind.Flat{index: 0}), span: payload.span, type_id: payload.type_id}
+        payload.kind = TExprKind.Move{value: read}
+    }
+}
+
 // An unmarked argument a collection method stores (`out.push(r)`): a name
 // this scope reads without owning keeps its value, so the stored copy is
 // written (E0120) unless it is move-equivalent, and a value no clone takes is

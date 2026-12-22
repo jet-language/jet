@@ -283,27 +283,35 @@ leaf_ledger_model_leaked_map: fn(table: I64) -> I64 {
     I64{-1}
 }
 
-// Stops through the existing coded runtime-fault path (no process-ending stop
-// path added outside Trap.jet jet_rt_coded_stop).
+// Stops through the existing coded runtime-fault paths in Trap.jet (no
+// process-ending stop path added here). R0808 to R0812 stop the program
+// mid-run, before its exit sweep writes a leak witness, so they stop at the
+// caller's own line (trap_located_stop): the `-->` line names the user's call
+// that misused the descriptor or mapping, and a checked run's missing witness
+// is then that of a located runtime stop. Reading that line opens the image
+// only through runtime calls (Fault.jet trace_open_image), so reporting a
+// stop never re-enters this ledger. R0813 is the exit sweep's own verdict,
+// after the witness was written (Alloc.jet jet_rt_alloc_check_sweep), so it
+// stays unlocated (jet_rt_coded_stop).
 leaf_ledger_stop: fn(verdict: I64) {
     if (verdict == LEAF_VERDICT_R0808) {
-        jet_rt_coded_stop(rt_static_text("R0808"), trap_what_r0808_text())
+        trap_located_stop(rt_static_text("R0808"), trap_what_r0808_text())
         return
     }
     if (verdict == LEAF_VERDICT_R0809) {
-        jet_rt_coded_stop(rt_static_text("R0809"), trap_what_r0809_text())
+        trap_located_stop(rt_static_text("R0809"), trap_what_r0809_text())
         return
     }
     if (verdict == LEAF_VERDICT_R0810) {
-        jet_rt_coded_stop(rt_static_text("R0810"), trap_what_r0810_text())
+        trap_located_stop(rt_static_text("R0810"), trap_what_r0810_text())
         return
     }
     if (verdict == LEAF_VERDICT_R0811) {
-        jet_rt_coded_stop(rt_static_text("R0811"), trap_what_r0811_text())
+        trap_located_stop(rt_static_text("R0811"), trap_what_r0811_text())
         return
     }
     if (verdict == LEAF_VERDICT_R0812) {
-        jet_rt_coded_stop(rt_static_text("R0812"), trap_what_r0812_text())
+        trap_located_stop(rt_static_text("R0812"), trap_what_r0812_text())
         return
     }
     if (verdict == LEAF_VERDICT_R0813) {
@@ -329,9 +337,9 @@ priv leaf_ledger_enable_checked: fn() {
 leaf_ledger_check_exit: fn() {
     table: leaf_ledger_live
     if (table == I64{0}) { return }
-    sync_thread_lock(table)
+    alloc_lock(table)
     leaked: leaf_ledger_model_leaked_fd(table) >= I64{0} || leaf_ledger_model_leaked_map(table) >= I64{0}
-    sync_thread_unlock(table)
+    alloc_unlock(table)
     if leaked {
         leaf_ledger_stop(LEAF_VERDICT_R0813)
     }
@@ -340,18 +348,18 @@ leaf_ledger_check_exit: fn() {
 #Export(c) jet_rt_leaf_ledger_record_open: fn(fd: I64, owned: I64) {
     table: leaf_ledger_live
     if (table == I64{0}) { return }
-    sync_thread_lock(table)
+    alloc_lock(table)
     verdict: leaf_ledger_model_open(table, fd, owned != I64{0})
-    sync_thread_unlock(table)
+    alloc_unlock(table)
     if (verdict != LEAF_VERDICT_OK) { leaf_ledger_stop(verdict) }
 }
 
 #Export(c) jet_rt_leaf_ledger_record_close: fn(fd: I64, raw_close: I64) {
     table: leaf_ledger_live
     if (table == I64{0}) { return }
-    sync_thread_lock(table)
+    alloc_lock(table)
     verdict: leaf_ledger_model_close(table, fd, raw_close != I64{0})
-    sync_thread_unlock(table)
+    alloc_unlock(table)
     if (verdict != LEAF_VERDICT_OK) { leaf_ledger_stop(verdict) }
 }
 
@@ -367,27 +375,27 @@ leaf_ledger_check_exit: fn() {
 #Export(c) jet_rt_leaf_ledger_record_map: fn(base: I64, length: I64, owned: I64) {
     table: leaf_ledger_live
     if (table == I64{0}) { return }
-    sync_thread_lock(table)
+    alloc_lock(table)
     verdict: leaf_ledger_model_map(table, base, length, owned != I64{0})
-    sync_thread_unlock(table)
+    alloc_unlock(table)
     if (verdict != LEAF_VERDICT_OK) { leaf_ledger_stop(verdict) }
 }
 
 #Export(c) jet_rt_leaf_ledger_check_shared_write: fn(base: I64, offset: I64, length: I64) {
     table: leaf_ledger_live
     if (table == I64{0}) { return }
-    sync_thread_lock(table)
+    alloc_lock(table)
     verdict: leaf_ledger_model_shared_write(table, base, offset, length)
-    sync_thread_unlock(table)
+    alloc_unlock(table)
     if (verdict != LEAF_VERDICT_OK) { leaf_ledger_stop(verdict) }
 }
 
 #Export(c) jet_rt_leaf_ledger_check_unmap: fn(base: I64, length: I64) {
     table: leaf_ledger_live
     if (table == I64{0}) { return }
-    sync_thread_lock(table)
+    alloc_lock(table)
     verdict: leaf_ledger_model_unmap(table, base, length)
-    sync_thread_unlock(table)
+    alloc_unlock(table)
     if (verdict != LEAF_VERDICT_OK) { leaf_ledger_stop(verdict) }
 }
 
@@ -399,6 +407,19 @@ leaf_ledger_state: fn(fd: I64) -> I64 {
     slot: leaf_ledger_fd_state(leaf_ledger_live, fd, false)
     if (slot == I64{0}) { return LEAF_FD_NONE }
     sync_load(slot)
+}
+
+// Marks a descriptor that only the mapped-file lease-break handler opens or
+// closes. The handler may have interrupted the thread that holds the ledger
+// lock, so this takes no lock and adds no page. A number without a page was
+// never seen, which leaf_ledger_inherited accepts while it is open. The
+// kernel lends a number to one descriptor at a time, and an owned entry stays
+// its owner's, so the plain store races no other transition of this number.
+leaf_ledger_handler_mark: fn(fd: I64, state: I64) {
+    table: leaf_ledger_live
+    if (table == I64{0} || fd < I64{0}) { return }
+    slot: leaf_ledger_fd_state(table, fd, false)
+    if (slot != I64{0} && sync_load(slot) != LEAF_FD_OWNED) { sync_store(slot, state) }
 }
 
 leaf_ledger_inherited: fn(fd: I64) -> Bool {
@@ -488,7 +509,7 @@ leaf_ledger_close_range: fn(first: I64, last: I64, flags: I64, commit: Bool) {
     if (low > I64{2147483647}) { return }
     stamp: I64{-1} - ((low << I64{32}) | high)
     table: leaf_ledger_live
-    sync_thread_lock(table)
+    alloc_lock(table)
     ^page: table
     loop page != I64{0} {
         base: sync_load(wrapping(page + I64{8}))
@@ -500,7 +521,7 @@ leaf_ledger_close_range: fn(first: I64, last: I64, flags: I64, commit: Bool) {
                 if commit {
                     if (state == stamp) { sync_store(slot, LEAF_FD_CLOSED) }
                 } else if (state == LEAF_FD_OWNED) {
-                    sync_thread_unlock(table)
+                    alloc_unlock(table)
                     leaf_ledger_stop(LEAF_VERDICT_R0810)
                     return
                 } else if (state == LEAF_FD_FOREIGN || state < I64{0}) {
@@ -511,7 +532,7 @@ leaf_ledger_close_range: fn(first: I64, last: I64, flags: I64, commit: Bool) {
         }
         page = sync_load(wrapping(page + I64{24}))
     }
-    sync_thread_unlock(table)
+    alloc_unlock(table)
 }
 
 // A spawned child runs on its parent's TCB until it execs, with a descriptor
@@ -615,14 +636,14 @@ leaf_ledger_enter: fn(id: I64, a: I64, b: I64, c: I64, d: I64, e: I64) {
         if ((d & I64{16}) != I64{0}) { leaf_ledger_stop(LEAF_VERDICT_R0812) }
     } else if (id == I64{OS_LEAF_INJECT_MPROTECT} || id == I64{OS_LEAF_INJECT_MSYNC} ||
                id == I64{OS_LEAF_INJECT_MADVISE} || id == I64{OS_LEAF_INJECT_MLOCK}) {
-        sync_thread_lock(table)
+        alloc_lock(table)
         verdict: leaf_ledger_span(table, a, I64{0}, b, true)
-        sync_thread_unlock(table)
+        alloc_unlock(table)
         if (verdict != LEAF_VERDICT_OK) { leaf_ledger_stop(verdict) }
     } else if (id == I64{OS_LEAF_INJECT_MUNMAP} || id == I64{OS_LEAF_INJECT_MREMAP}) {
-        sync_thread_lock(table)
+        alloc_lock(table)
         verdict: leaf_ledger_exact_map(table, a, b, false)
-        sync_thread_unlock(table)
+        alloc_unlock(table)
         if (verdict != LEAF_VERDICT_OK) { leaf_ledger_stop(verdict) }
     } else if (id == I64{OS_LEAF_INJECT_PERF_EVENT_OPEN} && d >= I64{0}) {
         leaf_ledger_use(d)

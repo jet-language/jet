@@ -51,14 +51,14 @@ sentry_save: fn(m: ^shared3.Module, b: ^shared3.Builder) -> Int {
 // Attach the gate to its lexical scope: even on an early exit the body's
 // cleanup runs under this gate and the parent's cleanup under the restored one.
 sentry_body: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, save: Int, body: [Int]) {
-    b.transactions.push(shared3.TxFrame{stm: -1, snapshots: [shared3.TxSnapshot]{}, loops: b.loops.len(), shield: false, deadline: -1, sentry: save})
+    opened: shared3.tx_open(^b, shared3.TxFrame{stm: -1, snapshots: [shared3.TxSnapshot]{}, loops: b.loops.len(), shield: false, deadline: -1, sentry: save})
     shared3.scope_open_meta(^b, b.transactions.len() - 1)
     shared3.stmts2(^m, p, ^b, body)
     if shared3.failed2(b) {
         return
     }
     shared3.scope_close(^m, ^b)
-    _: b.transactions.pop()
+    shared3.tx_close(^b, opened)
     _: shared3.runtime3(^m, ^b, "jet_rt_sentry_scope_leave", [Int]{save}, -1)
 }
 
@@ -68,6 +68,22 @@ nodes_take_raw_addresses: fn(tree: foundation.Tree) -> Bool {
     }
     loop kind in tree.wide_nodes {
         if kind == .RawAddressOf(_) { return true }
+    }
+    false
+}
+
+// Whether a Core function takes a `mem.__frame_slot<T>()` (private to Core).
+// Its sentry frame opens at the function's entry, as a raw address's does:
+// every return and stop edge leaves it, whatever scope takes the slot.
+nodes_take_frame_slot: fn(p: shared3.Program, function: foundation.FnBody) -> Bool {
+    if !names.module_is_core(function.module_identity) { return false }
+    loop kind in function.tree.wide_nodes {
+        if kind == .Call(callee, _, _) {
+            row: shared3.decl_row(p, callee)
+            if row >= 0 && shared3.intrinsic_of(p, p.functions[row].key) == .Val(intrinsic) {
+                if intrinsic.kind == shared3.RuntimeIntrinsicKind.FrameSlot { return true }
+            }
+        }
     }
     false
 }
@@ -166,11 +182,11 @@ sentry_function_gate: fn(m: ^Module, p: Program, b: ^Builder, function: foundati
     }
     gate: function.unsafe_gate ?? return
     save: sentry_gate_enter(^m, p, ^b, gate)
-    b.transactions.push(TxFrame{stm: -1, snapshots: [TxSnapshot]{}, loops: 0, shield: false, deadline: -1, sentry: save})
+    _: tx_open(^b, TxFrame{stm: -1, snapshots: [TxSnapshot]{}, loops: 0, shield: false, deadline: -1, sentry: save})
 }
 
-// On entry to a function that takes raw addresses or installs a user
-// allocator, or under the hardened sentry lends `ptr.*` places: its sentry
+// On entry to a function that takes raw addresses or a frame slot, installs
+// a user allocator, or under the hardened sentry lends `ptr.*` places: its sentry
 // stack frame, left by every return and stop edge (IRTxFrame.sentry_frame).
 sentry_frame: fn(m: ^Module, p: Program, b: ^Builder) {
     if !p.sentries {
@@ -179,12 +195,24 @@ sentry_frame: fn(m: ^Module, p: Program, b: ^Builder) {
     row: b.row.copy()
     function: builder_body(p, row)
     b.sentry_lending = sentry_hardened(p) && nodes_deref(function[0].tree.nodes)
-    if !nodes_take_raw_addresses(function[0].tree) && !stmts_install_allocator(function[0].tree.wide_stmts) && !b.sentry_lending {
+    if !nodes_take_raw_addresses(function[0].tree) && !nodes_take_frame_slot(p, function[0]) && !stmts_install_allocator(function[0].tree.wide_stmts) && !b.sentry_lending {
         return
     }
+    sentry_frame_open(^m, ^b)
+}
+
+// The same on entry to a lambda whose function takes a frame slot: the slot
+// may be the lambda's, whose storage is its own activation's.
+sentry_lambda_frame: fn(m: ^Module, p: Program, b: ^Builder) {
+    if !p.sentries { return }
+    function: builder_body(p, b.row)
+    if nodes_take_frame_slot(p, function[0]) { sentry_frame_open(^m, ^b) }
+}
+
+priv sentry_frame_open: fn(m: ^Module, b: ^Builder) {
     word_row: word_row2(^m)
     frame: runtime3(^m, ^b, "jet_rt_sentry_frame_enter", [Int]{}, word_row)
-    b.transactions.push(TxFrame{stm: -1, snapshots: [TxSnapshot]{}, loops: 0, shield: false, deadline: -1, sentry_frame: frame})
+    _: tx_open(^b, TxFrame{stm: -1, snapshots: [TxSnapshot]{}, loops: 0, shield: false, deadline: -1, sentry_frame: frame})
 }
 
 // Under the hardened sentry, the start of a statement at nesting `depth`

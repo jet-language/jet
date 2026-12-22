@@ -701,7 +701,6 @@ priv HTTPSettledType: struct {
 
 priv HTTPSettledMountCall: struct {
     callee: String,
-    method: String,
     arg_identities: [String],
     arg_names: [String],
 }
@@ -729,9 +728,10 @@ priv http_is_route_marker: fn(marker: HTTPSettledMarker) -> Bool {
     marker.identity.starts_with("core.http.") || marker.identity.starts_with("http.") || marker.identity == leaf || http_type_leaf(marker.identity).to_lower() == leaf
 }
 
+// Whether `call` is one a Core `mount` makes: an `HTTPRouter`'s, a web app's
+// or an app graph's.
 priv http_is_mount_call: fn(call: HTTPSettledMountCall) -> Bool {
-    if call.method == "mount" { return true }
-    call.callee.ends_with(".mount") || call.callee == "mount"
+    call.callee == "core.http.HTTPMountRecord.mount" || call.callee == "core.web.WebMountRecord.mount" || call.callee == "app.MountRecord.mount"
 }
 
 priv http_owner_name_of_function: fn(identity: String, name: String) -> String? {
@@ -858,7 +858,6 @@ priv http_extract_settled_functions: fn(functions: [FunctionInfo]) -> [HTTPSettl
             }
             mounts.push(HTTPSettledMountCall{
                 callee: call.callee.copy(),
-                method: call.name.text.copy(),
                 arg_identities: arg_ids,
                 arg_names: arg_names,
             })
@@ -1087,13 +1086,14 @@ priv HTTPTestOrder: struct {
         markers: [HTTPSettledMarker]{},
         mounts: [HTTPSettledMountCall]{
             HTTPSettledMountCall{
-                callee: "core.http.server.HTTPMux.mount",
-                method: "mount",
+                callee: "core.http.HTTPMountRecord.mount",
                 arg_identities: [String]{"main.OrdersAPI"},
                 arg_names: [String]{"OrdersAPI"},
             },
         },
     }
+    // A function of the program's own that is named `mount` mounts nothing.
+    assert(!http_is_mount_call(HTTPSettledMountCall{callee: "main.mount", arg_identities: [String]{}, arg_names: [String]{}}))
     findings: http_unmounted_route_findings([HTTPSettledType]{orders_type, users_type}, [HTTPSettledFunction]{mount_fn})
     assert_eq(findings.len(), 1)
     assert_eq(findings[0].method, "create")

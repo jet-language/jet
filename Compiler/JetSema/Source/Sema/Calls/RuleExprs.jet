@@ -7,6 +7,8 @@
 use {
     foundation: jet_foundation.common
     entry_mod: jet_parser.entry
+    lexer: jet_lexer.shared
+    terminators: jet_lexer.terminators
 }
 use {
     applied_rules: jet_foundation.applied_rules
@@ -968,9 +970,15 @@ rule_expr_marker_identities: fn(graph: shared3.RegistrationGraph, written_in: na
         if marker.negated { skip }
         resolved: shared3.marker_module_resolve_application(graph, written_in, marker)
         identity: if resolved.declaration == .Val(decl) {
-            decl_mod: names_mod.module_text(graph.module_table, resolved.declaring_module_identity)
             decl_name: shared3.graph_name_text(graph, decl.name)
-            if decl_mod == "" { decl_name } else { "{decl_mod}.{decl_name}" }
+            // The module's name, not its identity text: a Core module's identity
+            // carries the library root (`<corelib>/app`), which no rule spells.
+            if shared3.registration_module_index2(graph, resolved.declaring_module_identity) == .Val(row) {
+                if graph.modules[row].module_name == "" { decl_name } else { "{graph.modules[row].module_name}.{decl_name}" }
+            } else {
+                decl_mod: names_mod.module_text(graph.module_table, resolved.declaring_module_identity)
+                if decl_mod == "" { decl_name } else { "{decl_mod}.{decl_name}" }
+            }
         } else {
             shared3.graph_name_text(graph, marker.name)
         }
@@ -1765,6 +1773,30 @@ rule_bind_module_helpers: fn(table: ^shared3.ScopeTable, graph: shared3.Registra
     }
 }
 
+// Keys the types a parsed template writes to the declarations they name
+// (sema_comptime_reflection_template_type): a rule pastes a type by the name
+// its Type shows, which the calling module need not import.
+rule_template_types: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, tables: ^foundation.ASTTables, rule_row: Int, generic_params: [foundation.TGenericParam]) {
+    loop index in 0..<tables.list_type.len() {
+        keyed: shared3.comptime_reflection_template_type(^type_delta, graph, tables.list_type[index], rule_row, generic_params) ?? skip
+        tables.list_type[index] = keyed
+    }
+    loop index in 0..<tables.calls.len() {
+        loop arg in 0..<tables.calls[index].type_args.len() {
+            keyed: shared3.comptime_reflection_template_type(^type_delta, graph, tables.calls[index].type_args[arg], rule_row, generic_params) ?? skip
+            tables.calls[index].type_args[arg] = keyed
+        }
+    }
+    loop index in 0..<tables.lambdas.len() {
+        keyed_result: if tables.lambdas[index].result == .Val(written) { shared3.comptime_reflection_template_type(^type_delta, graph, written, rule_row, generic_params) } else { None }
+        if keyed_result != None { tables.lambdas[index].result = keyed_result }
+        loop param in 0..<tables.lambdas[index].params.len() {
+            keyed: if tables.lambdas[index].params[param].ty == .Val(written) { shared3.comptime_reflection_template_type(^type_delta, graph, written, rule_row, generic_params) } else { None }
+            if keyed != None { tables.lambdas[index].params[param].ty = keyed }
+        }
+    }
+}
+
 // Expands and typechecks a `#code { … }` template returned by a marker's
 // `lower` rule in the heard call's place against `expected`. Ordinary local
 // bindings inside the template evaluate spliced caller expressions once, and
@@ -1775,7 +1807,19 @@ rule_lowered_code: fn(type_delta: ^[foundation.InternerDelta], tables: foundatio
     module_index: shared3.registration_module_index2(graph, rule.module_identity) ?? return None
     template: rule_lowered_template(tables, check.tables_own, rule, lowering, receiver, args, span, ^check.diagnostics) ?? return None
     wrapped: "__jet_lower: fn() {{\n{template.source}\n}}\n"
-    ^parsed: entry_mod.parse_generated_source(wrapped.bytes())
+    // The template's code takes positions of its own: at the file's first
+    // bytes it would share them with other templates' and with the source,
+    // and pass for code outside the regions the heard call is in.
+    source_end: shared3.shared_source_end(environment.source_segments)
+    position: foundation.template_take(^check.context.arena.tree.templates, span, wrapped.count_bytes() + 1, source_end) ?? {
+        check.diagnostics.push(shared3.error2("E0916", span, "`{rule.marker}.lower` has no room left for its template", "a template takes positions of its own beside the module's source, and this module's use them all up", "split the module, or return a shorter `#code {{ … }}` template from `{rule.marker}.lower`"))
+        return None
+    }
+    ^lexed: terminators.lex_generated(wrapped.bytes())
+    loop token_index in 0..<lexed.tokens.len() {
+        lexer.token_shift_spans(^lexed.tokens[token_index], position, ^lexed.tables.literals)
+    }
+    ^parsed: entry_mod.parse_lexed(lexed)
     ^has_parse_error: false
     loop diag in parsed.diagnostics {
         if diag.severity == diagnostic.ERROR {
@@ -1803,6 +1847,7 @@ rule_lowered_code: fn(type_delta: ^[foundation.InternerDelta], tables: foundatio
         remap.push(shared3.intern_name(program, ^check.context, text))
     }
     remap_mod.ast_tables_remap_names(^parsed.program.tables, 0, remap)
+    rule_template_types(^type_delta, graph, ^parsed.program.tables, module_index, environment.generic_params)
     shared3.sync_own_names(^check)
     splice_name: shared3.intern_name(program, ^check.context, "__expr")
     copied: [loop stmt in body_stmts { rule_lowered_copy_stmt(parsed.program.tables, stmt, ^check.tables_own, splice_name, template.handles) }]
@@ -1883,6 +1928,7 @@ rule_lowered_code: fn(type_delta: ^[foundation.InternerDelta], tables: foundatio
         binding: shared3.CallBinding{slots: [Int]{}, sources: [shared3.CallArgSource]{}, default_refs: [foundation.FunctionDefaultRef]{}, source_ordered: true, rewrote: true},
         facts: shared3.CallFacts{return_type: result_ty, failure_carrier: carrier, effect_bound: None, type_args: [foundation.TypeID]{}, default_refs: [foundation.FunctionDefaultRef]{}},
         return_view_facts: [shared3.CallReturnViewFact]{},
+        lowered: true,
     })
 }
 
@@ -2220,14 +2266,20 @@ priv(package) sema_rule_collect_type_identities_seen: fn(value: foundation.TComp
 // The template a marker's `lower` answered for a heard direct call written at
 // `span` with `args`, expanded and checked in the heard call's place.
 rule_lowered_call: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck, rule: CallRule, lowering: foundation.TComptimeValue, args: [foundation.CallArg], span: foundation.Span, expected: foundation.TypeID) -> CallChecked? {
-    rule_lowered_code(^type_delta, tables, program, environment, ^check, rule, lowering, None, args, span, expected)
+    reports: check.diagnostics.len()
+    lowered: rule_lowered_code(^type_delta, tables, program, environment, ^check, rule, lowering, None, args, span, expected)
+    diagnostics_at_source(^check.diagnostics, reports, check.context.arena.tree.templates)
+    lowered
 }
 
 // The template a marker's `lower` answered for a heard method call on
 // `receiver`/`receiver_value` written at `span` with `args`, expanded and
 // checked in the heard call's place.
 rule_lowered_method_call: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck, rule: CallRule, lowering: foundation.TComptimeValue, receiver: foundation.ExprNode, receiver_value: TExpr, args: [foundation.CallArg], span: foundation.Span, expected: foundation.TypeID) -> CallChecked? {
-    rule_lowered_code(^type_delta, tables, program, environment, ^check, rule, lowering, Val(receiver), args, span, expected, receiver_span: Val(receiver_value.span))
+    reports: check.diagnostics.len()
+    lowered: rule_lowered_code(^type_delta, tables, program, environment, ^check, rule, lowering, Val(receiver), args, span, expected, receiver_span: Val(receiver_value.span))
+    diagnostics_at_source(^check.diagnostics, reports, check.context.arena.tree.templates)
+    lowered
 }
 
 // Unwraps a template-authored forwarding wrapper lambda whose tail statement
@@ -2256,8 +2308,16 @@ rule_unwrap_lowering_wrapper: fn(tables: foundation.ASTTables, own: foundation.A
     }
     tail_expr: tail ?? return expression
     ^call_node: tail_expr
-    loop foundation.ast_over_expr_kind(tables, own, call_node) == .Paren {
-        call_node = foundation.ast_over_expr_paren(tables, own, call_node).value
+    loop {
+        kind: foundation.ast_over_expr_kind(tables, own, call_node)
+        if kind == .Paren {
+            call_node = foundation.ast_over_expr_paren(tables, own, call_node).value
+        } else if kind == .Try {
+            // An adapter over a fallible handler passes its failure on.
+            call_node = foundation.ast_over_expr_try(tables, own, call_node).value
+        } else {
+            break
+        }
     }
     if foundation.ast_over_expr_kind(tables, own, call_node) != .CallValue { return expression }
     ^callee: foundation.ast_over_expr_call_value(tables, own, call_node).callee

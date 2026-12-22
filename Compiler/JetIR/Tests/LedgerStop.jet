@@ -1,0 +1,323 @@
+// The builder's ownership ledger (Source/Ledger.jet): a temporary no guard
+// holds is ended by every stop that can happen while it lives, and a runtime
+// call's taken arguments are the runtime's before its poll.
+use {
+    body_mod: jet_foundation.body
+    shared3: jet_ir.shared3
+}
+use {
+    declarations_mod: jet_foundation.declarations_mod
+    foundation: jet_foundation.common
+    threads: jet_foundation.threads
+}
+
+LEDGER_SPAN: foundation.Span{start: 0, end: 0}
+
+// Each shape is one safe expression that held a fresh operand, unguarded,
+// across a call that can stop.
+LEDGER_SHAPES: [String]{"chain Int", "chain String", "fixed pow", "bit count", "Float fold", "Shared same", "Option zip", "map", "filter", "max by", "scan"}
+
+// A borrowed parameter `name` of type `ty`, as the node that reads it.
+priv ledger_param: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, name: String, ty: foundation.TypeID) -> Int {
+    row: shared3.value_type2(^m, p, ty) ?? panic("missing row of {name}")
+    local: foundation.user_local(name, LEDGER_SPAN, ty)
+    slot: shared3.new_slot(^b, row, shared3.SlotKind.Param, shared3.intern_name(^m, name))
+    b.f.param_moved.push(false)
+    shared3.bind_alias(^b, local, slot)
+    shared3.node2(^m, p, ^b, ty, foundation.NodeKind.Local{local: local}, LEDGER_SPAN)
+}
+
+// A fresh owned `ty`: a copy of a borrowed parameter, whose call can stop.
+priv ledger_operand: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, name: String, ty: foundation.TypeID) -> Int {
+    param: ledger_param(^m, p, ^b, name, ty)
+    shared3.node2(^m, p, ^b, ty, foundation.NodeKind.ExplicitCopy{value: param}, LEDGER_SPAN)
+}
+
+priv ledger_operands: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty: foundation.TypeID) -> [Int] {
+    ^operands: [Int]{}
+    loop name in [String]{"a", "b", "c"} { operands.push(ledger_operand(^m, p, ^b, name, ty)) }
+    operands
+}
+
+// A node that reads the closure parameter `name`.
+priv ledger_local: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, name: String, ty: foundation.TypeID) -> Int {
+    shared3.node2(^m, p, ^b, ty, foundation.NodeKind.Local{local: foundation.user_local(name, LEDGER_SPAN, ty)}, LEDGER_SPAN)
+}
+
+// `fn(sum, item) { sum + item }` over Float.
+priv ledger_add_lambda: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder) -> Int {
+    ty: foundation.TYPE_ID_FLOAT
+    sum: ledger_local(^m, p, ^b, "sum", ty)
+    item: ledger_local(^m, p, ^b, "item", ty)
+    added: shared3.node2(^m, p, ^b, ty, foundation.NodeKind.Binary{op: foundation.BinOp.Add, overflow: false, line: 1, lhs: sum, rhs: item}, LEDGER_SPAN)
+    ledger_lambda(^m, p, ^b, [String]{"sum", "item"}, ty, ty, added)
+}
+
+// `fn(names…) { value }`, each parameter a `ty`.
+priv ledger_lambda: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, names: ^^[String], ty: foundation.TypeID, ret: foundation.TypeID, value: Int) -> Int {
+    // The lambda and its signature each get their own list.
+    params: [foundation.TypeID]{[loop _ in names { ty }]}
+    lambda_params: [foundation.TypeID]{[loop _ in names { ty }]}
+    lambda: foundation.Lambda2{
+        executable: body_mod.LambdaBody2.Expr{value: value},
+        source_span: LEDGER_SPAN,
+        frame_schedule: None,
+        frame_schedule_derivation: None,
+        capture_facts: foundation.TCaptureFacts{escapes: false, needs_fn_mut: false, mutable: [String]{}, cloned: [String]{}, frozen: [String]{}, materialized: [String]{}, moved: [String]{}, lent: [Int]{}},
+        failure_carrier: foundation.TFailureCarrier.Infallible,
+        effects: foundation.TEffectFacts{direct: [String]{}, solved: [String]{}, call_edges: [String]{}, maximal: false, direct_spans: [declarations_mod.TEffectSpan]{}},
+        host_param_conventions: None,
+        source_params: names,
+        source_param_symbols: [foundation.SymbolID]{},
+        param_types: lambda_params,
+        ret: ret,
+        is_move: false,
+        boxed: false,
+        rc: false,
+        captures: [foundation.TCapture]{},
+        materialized_captures: [String]{},
+        frozen_captures: [String]{},
+        uses_stack_sentry: false,
+    }
+    signature: shared3.type_make2(^m, p, foundation.TypeView.Fn{params: params, ret: ret, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
+    shared3.node2(^m, p, ^b, signature, foundation.NodeKind.Lambda{value: lambda}, LEDGER_SPAN)
+}
+
+// Builds `shape` and gives its value's slot.
+priv ledger_shape: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, shape: String) -> Int {
+    int: foundation.TYPE_ID_INT
+    float: foundation.TYPE_ID_FLOAT
+    text: foundation.TYPE_ID_STRING
+    node: if shape == {
+        "chain Int" | "chain String" -> {
+            operands: ledger_operands(^m, p, ^b, if shape == "chain Int" { int } else { text })
+            shared3.node2(^m, p, ^b, foundation.TYPE_ID_BOOL, foundation.NodeKind.CompareChain{operands: operands, operators: [foundation.BinOp]{foundation.BinOp.Lt, foundation.BinOp.Lt}, hooks: [Bool]{false, false}}, LEDGER_SPAN)
+        }
+        "fixed pow" -> {
+            base: ledger_param(^m, p, ^b, "a", foundation.TYPE_ID_I32)
+            exponent: ledger_param(^m, p, ^b, "b", foundation.TYPE_ID_I32)
+            shared3.node2(^m, p, ^b, foundation.TYPE_ID_I32, foundation.NodeKind.Binary{op: foundation.BinOp.Pow, overflow: true, line: 1, lhs: base, rhs: exponent}, LEDGER_SPAN)
+        }
+        "bit count" -> {
+            value: ledger_operand(^m, p, ^b, "a", int)
+            shared3.node2(^m, p, ^b, int, foundation.NodeKind.NumericMethod{receiver: value, operation: foundation.TNumericOp.BitCount{method: "bit_count", width: 64}}, LEDGER_SPAN)
+        }
+        "Float fold" -> {
+            list_type: shared3.type_make2(^m, p, foundation.TypeView.List{element: float})
+            list: ledger_operand(^m, p, ^b, "a", list_type)
+            count: ledger_operand(^m, p, ^b, "b", int)
+            seed: shared3.node2(^m, p, ^b, float, foundation.NodeKind.NumericMethod{receiver: count, operation: foundation.TNumericOp.CheckedIntToFloat{source_signed: true, target_f32: false, line: 1}}, LEDGER_SPAN)
+            step: ledger_add_lambda(^m, p, ^b)
+            shared3.node2(^m, p, ^b, float, foundation.NodeKind.ClosureMethod{receiver: list, operation: foundation.TClosureOp.Fold, args: [Int]{seed, step}}, LEDGER_SPAN)
+        }
+        "map" | "filter" | "max by" | "scan" -> {
+            texts: shared3.type_make2(^m, p, foundation.TypeView.List{element: text})
+            list: ledger_operand(^m, p, ^b, "a", texts)
+            item: ledger_local(^m, p, ^b, "item", text)
+            copied: shared3.node2(^m, p, ^b, text, foundation.NodeKind.ExplicitCopy{value: item}, LEDGER_SPAN)
+            if shape == {
+                "map" -> {
+                    step: ledger_lambda(^m, p, ^b, [String]{"item"}, text, text, copied)
+                    shared3.node2(^m, p, ^b, texts, foundation.NodeKind.ClosureMethod{receiver: list, operation: foundation.TClosureOp.Map, args: [Int]{step}}, LEDGER_SPAN)
+                }
+                "filter" -> {
+                    same: shared3.node2(^m, p, ^b, foundation.TYPE_ID_BOOL, foundation.NodeKind.CompareChain{operands: [Int]{copied, item}, operators: [foundation.BinOp]{foundation.BinOp.Lt}, hooks: [Bool]{false}}, LEDGER_SPAN)
+                    step: ledger_lambda(^m, p, ^b, [String]{"item"}, text, foundation.TYPE_ID_BOOL, same)
+                    shared3.node2(^m, p, ^b, texts, foundation.NodeKind.ClosureMethod{receiver: list, operation: foundation.TClosureOp.Filter, args: [Int]{step}}, LEDGER_SPAN)
+                }
+                "max by" -> {
+                    step: ledger_lambda(^m, p, ^b, [String]{"item"}, text, text, copied)
+                    best: shared3.type_make2(^m, p, foundation.TypeView.Option{inner: text})
+                    shared3.node2(^m, p, ^b, best, foundation.NodeKind.ClosureMethod{receiver: list, operation: foundation.TClosureOp.MaxBy, args: [Int]{step}}, LEDGER_SPAN)
+                }
+                else -> {
+                    seed: ledger_operand(^m, p, ^b, "b", text)
+                    step: ledger_lambda(^m, p, ^b, [String]{"sum", "item"}, text, text, copied)
+                    steps: shared3.type_make2(^m, p, foundation.TypeView.Apply{name: "Iter", args: [foundation.TypeID]{text}})
+                    shared3.node2(^m, p, ^b, steps, foundation.NodeKind.ClosureMethod{receiver: list, operation: foundation.TClosureOp.Scan, args: [Int]{seed, step}}, LEDGER_SPAN)
+                }
+            }
+        }
+        "Shared same" -> {
+            cells_type: shared3.type_make2(^m, p, foundation.TypeView.Shared{inner: text})
+            cells: ledger_operands(^m, p, ^b, cells_type)
+            return shared3.shared_same(^m, p, ^b, cells[0], cells[1], LEDGER_SPAN)
+        }
+        else -> {
+            options_type: shared3.type_make2(^m, p, foundation.TypeView.Option{inner: text})
+            options: ledger_operands(^m, p, ^b, options_type)
+            pair: shared3.type_make2(^m, p, foundation.TypeView.Tuple{fields: [foundation.TypeIDTupleField]{
+                foundation.TypeIDTupleField{name: "left", ty: text},
+                foundation.TypeIDTupleField{name: "right", ty: text},
+            }})
+            zipped: shared3.type_make2(^m, p, foundation.TypeView.Option{inner: pair})
+            shared3.node2(^m, p, ^b, zipped, foundation.NodeKind.BuiltinMethod{receiver: options[0], operation: foundation.TBuiltinOp.OptionZip{elem_ty: text}, args: [Int]{options[1]}}, LEDGER_SPAN)
+        }
+    }
+    shared3.expr2(^m, p, ^b, node)
+}
+
+#Test("a stop ends each fresh operand that no guard holds, once") {
+    ^found: [String]{}
+    loop shape in LEDGER_SHAPES {
+        ^m: shared3.module_new()
+        m.stop_points = true
+        m.user_values = true
+        p: shared3.program_standalone()
+        ^b: shared3.builder_new(shared3.function_new(^m, "run", "test:ledger.run", "", "ledger.jet", 1))
+        value: ledger_shape(^m, p, ^b, shape)
+        if b.error != "" {
+            found.push("{shape}: {b.error}")
+            skip
+        }
+        shared3.release3(m, ^b, value)
+        _: shared3.emit2(^b.f, shared3.Op2.Return, -1, -1, -1, -1, 1)
+        m.functions.push(b.f.move())
+        loop finding in shared3.module4(^m, "ir.build", threads.compiler_threads_single()) { found.push("{shape}: {finding.rule} {finding.message}") }
+    }
+    assert_eq(found.join("\n"), "")
+}
+
+#Test("a runtime call's taken argument leaves its caller before the poll") {
+    ^m: shared3.module_new()
+    m.stop_points = true
+    p: shared3.program_standalone()
+    ^b: shared3.builder_new(shared3.function_new(^m, "run", "test:ledger.take", "", "ledger.jet", 1))
+    key: shared3.word_const(^m, ^b, 1)
+    kept_node: ledger_operand(^m, p, ^b, "a", foundation.TYPE_ID_STRING)
+    kept: shared3.expr2(^m, p, ^b, kept_node)
+    given_node: ledger_operand(^m, p, ^b, "b", foundation.TYPE_ID_STRING)
+    given: shared3.expr2(^m, p, ^b, given_node)
+    _: shared3.runtime3(^m, ^b, "jet_rt_tls_set", [Int]{key, given}, -1)
+    assert(!b.fresh[given] && b.fresh[kept])
+    ^dropped: [Int]{}
+    ^call: -1
+    loop at in 0..<b.f.op.len() {
+        if b.f.op[at] == .CallRuntime && shared3.name_at(m, b.f.a[at]) == "jet_rt_tls_set" { call = at }
+        if call >= 0 && b.f.op[at] == .Drop { dropped.push(b.f.a[at]) }
+    }
+    assert_eq(dropped, [Int]{kept})
+    shared3.release3(m, ^b, kept)
+    _: shared3.emit2(^b.f, shared3.Op2.Return, -1, -1, -1, -1, 1)
+    m.functions.push(b.f.move())
+    assert_eq(shared3.module4(^m, "ir.build", threads.compiler_threads_single()).len(), 0)
+}
+
+// A stop edge built without ir_stop_point_open has not read what came before
+// it, so the ledger frees nothing there: a leak VerifyOwn reports, never a
+// second free.
+#Test("a hand-built stop edge gets nothing from the ledger") {
+    ^m: shared3.module_new()
+    m.stop_points = true
+    p: shared3.program_standalone()
+    ^b: shared3.builder_new(shared3.function_new(^m, "run", "test:ledger.edge", "", "ledger.jet", 1))
+    value_node: ledger_operand(^m, p, ^b, "a", foundation.TYPE_ID_STRING)
+    value: shared3.expr2(^m, p, ^b, value_node)
+    assert_eq(shared3.ledger_owed(m, b, -1, [Int]{}).len(), 0)
+    shared3.stop_point_open(^m, ^b, shared3.STOP_POLL_KEY)
+    assert_eq(shared3.ledger_owed(m, b, -1, [Int]{}), [Int]{value})
+}
+
+// A box is storage until its parts are in it: a stop before then must not run
+// its drop over what the storage happened to hold.
+#Test("storage just allocated is not the ledger's to end") {
+    ^m: shared3.module_new()
+    m.stop_points = true
+    m.user_values = true
+    p: shared3.program_standalone()
+    ^b: shared3.builder_new(shared3.function_new(^m, "run", "test:ledger.raw", "", "ledger.jet", 1))
+    option: shared3.type_make2(^m, p, foundation.TypeView.Option{inner: foundation.TYPE_ID_STRING})
+    known: ledger_operand(^m, p, ^b, "a", option)
+    kept: shared3.expr2(^m, p, ^b, known)
+    row: shared3.value_type2(^m, p, option) ?? panic("missing Option row")
+    boxed: shared3.box_alloc(p, ^m, ^b, 24, row)
+    assert(b.fresh[boxed])
+    shared3.stop_point_open(^m, ^b, shared3.STOP_POLL_KEY)
+    assert_eq(shared3.ledger_owed(m, b, -1, [Int]{}), [Int]{kept})
+}
+
+// A step of the builder may make a type no expression has named. A stop there
+// says so: the value is neither passed over nor dropped without its Close.
+#Test("a stop over a type the ledger has not met is an error") {
+    ^m: shared3.module_new()
+    m.stop_points = true
+    p: shared3.program_standalone()
+    ^b: shared3.builder_new(shared3.function_new(^m, "run", "test:ledger.unmet", "", "ledger.jet", 1))
+    list_type: shared3.type_make2(^m, p, foundation.TypeView.List{element: foundation.TYPE_ID_STRING})
+    list_row: shared3.value_type2(^m, p, list_type) ?? panic("missing List row")
+    key: shared3.word_const(^m, ^b, 1)
+    _: shared3.runtime3(^m, ^b, "jet_rt_test_make", [Int]{key}, list_row)
+    assert_eq(b.error, "")
+    _: shared3.runtime3(^m, ^b, "jet_rt_test_next", [Int]{key}, -1)
+    assert(b.error.contains("before the ledger knows whether it closes"), b.error)
+}
+
+// A branch that ends a value and leaves says nothing about the path that goes
+// on: the value is still owed there, and by nobody where the two meet.
+#Test("a value ended on a path that leaves stays owed on the other") {
+    ^m: shared3.module_new()
+    m.stop_points = true
+    p: shared3.program_standalone()
+    ^b: shared3.builder_new(shared3.function_new(^m, "run", "test:ledger.path", "", "ledger.jet", 1))
+    value_node: ledger_operand(^m, p, ^b, "a", foundation.TYPE_ID_STRING)
+    value: shared3.expr2(^m, p, ^b, value_node)
+    bool_row: shared3.type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
+    test: shared3.temp2(m, ^b, bool_row)
+    shared3.emit2(^b.f, shared3.Op2.Const, test, 1, -1, -1, 1)
+    exit: shared3.open2(^b.f, shared3.Op2.Block, 1)
+    shared3.open_if(^b.f, test, 1)
+    shared3.emit2(^b.f, shared3.Op2.Drop, -1, value, -1, -1, 1)
+    shared3.emit2(^b.f, shared3.Op2.Br, -1, shared3.depth2(b.f, exit), -1, -1, 1)
+    shared3.end2(^b.f, 1)
+    shared3.ledger_follow(m, ^b)
+    b.ledger_edge = true
+    assert_eq(shared3.ledger_owed(m, b, -1, [Int]{}), [Int]{value})
+    shared3.end2(^b.f, 1)
+    shared3.ledger_follow(m, ^b)
+    assert_eq(shared3.ledger_owed(m, b, -1, [Int]{}).len(), 0)
+}
+
+// A `#Deadline` or `.expect_fail` region that does not catch a stop hands the
+// edge on. Its catch path ends the value and runs a `#Defer` body that can
+// stop too; the edge that goes on still owes the value.
+#Test("a catch frame leaves the ledger of the edge that goes on as it was") {
+    ^m: shared3.module_new()
+    m.stop_points = true
+    p: shared3.program_standalone()
+    ^b: shared3.builder_new(shared3.function_new(^m, "run", "test:ledger.catch", "", "ledger.jet", 1))
+    value_node: ledger_operand(^m, p, ^b, "a", foundation.TYPE_ID_STRING)
+    value: shared3.expr2(^m, p, ^b, value_node)
+    bool_row: shared3.type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
+    shared3.stop_point_open(^m, ^b, shared3.STOP_POLL_KEY)
+    loop _ in 0..<2 {
+        caught: shared3.temp2(m, ^b, bool_row)
+        shared3.emit2(^b.f, shared3.Op2.Const, caught, 1, -1, -1, 1)
+        held: shared3.ledger_hold(m, ^b)
+        shared3.open_if(^b.f, caught, 1)
+        shared3.ledger_end(^m, ^b, -1, [Int]{})
+        // The `#Defer` body's own stop point.
+        shared3.stop_point_open(^m, ^b, shared3.STOP_POLL_KEY)
+        assert_eq(shared3.ledger_owed(m, b, -1, [Int]{}).len(), 0)
+        shared3.end2(^b.f, 1)
+        shared3.ledger_polled(^b)
+        shared3.end2(^b.f, 1)
+        shared3.ledger_release(^b, held)
+        assert_eq(shared3.ledger_owed(m, b, -1, [Int]{}), [Int]{value})
+    }
+    shared3.end2(^b.f, 1)
+    shared3.ledger_polled(^b)
+    assert_eq(shared3.ledger_owed(m, b, -1, [Int]{}).len(), 0)
+    b.ledger_edge = true
+    assert_eq(shared3.ledger_owed(m, b, -1, [Int]{}), [Int]{value})
+}
+
+// Two paths that meet name a part both hold once.
+#Test("paths that meet keep one row for a part both hold") {
+    row: shared3.LedgerRow{slot: 1, born: 0, opener: -1}
+    part: shared3.LedgerPart{slot: 2, root: 1}
+    left: shared3.LedgerPath{rows: [shared3.LedgerRow]{row}, parts: [shared3.LedgerPart]{part}}
+    right: shared3.LedgerPath{rows: [shared3.LedgerRow]{row}, parts: [shared3.LedgerPart]{part, shared3.LedgerPart{slot: 3, root: 1}}}
+    met: shared3.ledger_common(left, right, -1, 9)
+    assert_eq(met.rows.len(), 1)
+    assert_eq(met.parts.len(), 2)
+}

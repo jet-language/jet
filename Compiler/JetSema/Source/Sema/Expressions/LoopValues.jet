@@ -423,11 +423,7 @@ loop_value_head_items_else: fn(ast_names: names.NameTable, tables: foundation.AS
 }
 
 priv sema_set_typed_literal_is_bare_set: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], resolved: foundation.TypeID) -> Bool {
-    if foundation.types_view(type_table, type_delta, resolved) == .Named(name) {
-        ^scratch: type_delta.copy()
-        probe: foundation.types_make(type_table, ^scratch, foundation.TypeView.Apply{name: name, args: [foundation.TypeID]{foundation.TYPE_ID_INT}})
-        return collections.sema_collection_kind(type_table, scratch, probe) == .Val(.Set(_))
-    }
+    if foundation.types_view(type_table, type_delta, resolved) == .Named(name) { return foundation.type_nominal_heads_equal(name, "Set") }
     false
 }
 
@@ -435,19 +431,15 @@ priv sema_set_typed_literal_expected_element: fn(type_delta: ^[foundation.Intern
     target: foundation.TypeID{id: expected.id}
     if foundation.type_is_none(target) { return foundation.type_none() }
     resolved: shared3.expr_expected_type(^type_delta, shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, target), environment, program)
-    if collections.sema_collection_kind(program.registration_graph.interner, type_delta, resolved) == .Val(.Set(element)) {
-        return element
-    }
-    foundation.type_none()
+    collections.sema_set_element(program.registration_graph.interner, type_delta, resolved)
 }
 
 priv sema_set_typed_literal_element_type: fn(type_delta: ^[foundation.InternerDelta], head: foundation.TypeID, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck) -> foundation.TypeID {
     if !foundation.type_is_none(head) {
         written: foundation.TypeID{id: head.id}
         resolved: shared3.expr_expected_type(^type_delta, shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, written), environment, program)
-        if collections.sema_collection_kind(program.registration_graph.interner, type_delta, resolved) == .Val(.Set(element)) {
-            return element
-        }
+        element: collections.sema_set_element(program.registration_graph.interner, type_delta, resolved)
+        if !foundation.type_is_none(element) { return element }
         if sema_set_typed_literal_is_bare_set(program.registration_graph.interner, type_delta, resolved) {
             return sema_set_typed_literal_expected_element(^type_delta, expected, program, environment, check)
         }
@@ -460,7 +452,7 @@ priv sema_set_typed_literal_is_set_head: fn(type_delta: ^[foundation.InternerDel
     if !foundation.type_is_none(head) {
         written: foundation.TypeID{id: head.id}
         resolved: shared3.expr_expected_type(^type_delta, shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, written), environment, program)
-        if collections.sema_collection_kind(program.registration_graph.interner, type_delta, resolved) == .Val(.Set(_)) { return true }
+        if !foundation.type_is_none(collections.sema_set_element(program.registration_graph.interner, type_delta, resolved)) { return true }
         if sema_set_typed_literal_is_bare_set(program.registration_graph.interner, type_delta, resolved) { return true }
         return false
     }
@@ -580,7 +572,7 @@ loop_value_typed_head: fn(type_table: foundation.Interner, type_delta: [foundati
             }
         }
         .Apply(_, _) -> {
-            if collections.sema_collection_kind(type_table, type_delta, result_head) == .Val(.Set(_)) && body == .Value(value) {
+            if !foundation.type_is_none(collections.sema_set_element(type_table, type_delta, result_head)) && body == .Value(value) {
                 loop_body = loop_value_collecting_body(tables, check.tables_own, value)
                 if loop_body != None {
                     empty = Val(views.ast_add_expr_typed_lit(^check.tables_own, Val(foundation.types_syntax(type_table, type_delta, result_head)), foundation.TypedLitBody.Empty, span, foundation.AST_NODE_GENERATED))

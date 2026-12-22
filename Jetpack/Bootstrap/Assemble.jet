@@ -1901,9 +1901,29 @@ declared: fn(source: String) -> [String] {
     out
 }
 
+// The names `source` binds to a whole Core module: `log` for `use log: core.log`
+// or `use core.log`, alone or as a row of a `use { … }` block. Only a `use`
+// line binds one, and any other form binds none here, so its members count.
+core_aliases: fn(source: String) -> [String:Bool] {
+    ^out: [String:Bool]{}
+    loop line in split_lines(unblock_uses(source)) {
+        if !line.starts_with("use ") { skip }
+        row: line.removeprefix("use ").trim().partition(": ")
+        steps: (if row.sep == "" { row.head.copy() } else { row.tail.copy() }).split(".").to_list()
+        if steps.len() < 2 || steps[0] != "core" || !steps.all(is_name) { skip }
+        alias: if row.sep == "" { steps[steps.len() - 1].copy() } else { row.head.copy() }
+        if is_name(alias) { out[alias] = true }
+    }
+    out
+}
+
+is_name: fn(text: String) -> Bool { text != "" && ident_end(text.bytes(), 0) == text.count_bytes() }
+
 // The words a file's code names, in first-use order, and the ones it calls.
 // A function is used only when called; a same-named local binding or method
-// call (`receiver.name(...)`) is not a use of a top-level function.
+// call (`receiver.name(...)`) is not a use of a top-level function. An enum
+// case (`.name`) and a Core module's member (`log.name`) name nothing the
+// compiler's packages declare.
 Referenced: struct {
     names: [String],
     called: [String:Bool],
@@ -1914,6 +1934,7 @@ referenced: fn(source: String) -> Referenced {
     ^names: [String]{}
     ^seen: [String:Bool]{}
     ^called: [String:Bool]{}
+    core: core_aliases(source)
     ^at: 0
     loop at < raw.len() {
         if !is_ident_byte(raw[at]) {
@@ -1924,13 +1945,17 @@ referenced: fn(source: String) -> Referenced {
         loop end < raw.len() && is_ident_byte(raw[end]) { end += 1 }
         if is_ident_start(raw[at]) {
             name: text_of(raw, at, end)
+            ^before: at
+            loop before > 0 && is_space(raw[before - 1]) { before -= 1 }
+            member_access: before > 0 && raw[before - 1] == (U8{46})
+            if member_access && foreign_member(raw, before - 1, core) {
+                at = end
+                skip
+            }
             if !(seen.get(name) ?? false) {
                 seen[name.copy()] = true  // copy: the name list keeps it
                 names.push(name.copy())  // copy: the call check reads it
             }
-            ^before: at
-            loop before > 0 && is_space(raw[before - 1]) { before -= 1 }
-            member_access: before > 0 && raw[before - 1] == (U8{46})
             ^paren: end
             loop paren < raw.len() && is_space(raw[paren]) { paren += 1 }
             if !member_access && paren < raw.len() && raw[paren] == (U8{40}) { called[name] = true }
@@ -1938,6 +1963,23 @@ referenced: fn(source: String) -> Referenced {
         at = end
     }
     Referenced{names: names, called: called}
+}
+
+// Whether the member after the dot at `dot` is an enum case or a member of one
+// of the Core modules `core`. What stands before the dot, blanks and line
+// breaks aside, says so: a case follows a sign, an opening bracket or `return`.
+// After a value or any other name the member may be a compiler package's, so it
+// counts.
+foreign_member: fn(raw: [U8], dot: Int, core: [String:Bool]) -> Bool {
+    ^end: dot
+    loop end > 0 && is_space(raw[end - 1]) { end -= 1 }
+    if end == 0 { return true }
+    if !is_ident_byte(raw[end - 1]) { return !".)]}}?\"`".bytes().any(fn(b) { b == raw[end - 1] }) }
+    ^start: end
+    loop start > 0 && is_ident_byte(raw[start - 1]) { start -= 1 }
+    if start > 0 && raw[start - 1] == (U8{46}) { return false }
+    word: text_of(raw, start, end)
+    word == "return" || (core.get(word) ?? false)
 }
 
 is_upper: fn(byte: U8) -> Bool {
@@ -2693,6 +2735,26 @@ compiler_fixture: fn(items: String) -> String {
     members: [String]{"Compiler/JetFront/Source/Items.jet", "Compiler/JetSema/Source/Derives.jet", "Compiler/JetWasm/Source/Module.jet"}
     assert_eq(slice_drift(root, members).join("\n"), "")
     files.remove_all(root) !! ()
+}
+
+#Test("an enum case and a Core module's member are no drift, another module's member is") {
+    members: [String]{"Compiler/JetFront/Source/Items.jet", "Compiler/JetSema/Source/Derives.jet", "Compiler/JetWasm/Source/Module.jet"}
+    clean: compiler_fixture("use {{\n    log: core.log\n}}\nfront_row: fn(row: log.Export, kind: Kind) -> Bool {{ kind == .Export || [Kind]{{.Export}}.len() == 0 }}\n")
+    assert_eq(slice_drift(clean, members).join("\n"), "")
+    files.remove_all(clean) !! ()
+    // Only a `use` line binds a Core module, and a blank or a line break before
+    // the dot changes nothing.
+    loop source in [String]{
+        "front_row: fn(row: wasm.Export) {{}}\n",
+        "front_row: fn(row: wasm .Export) {{}}\n",
+        "front_row: fn(row: wasm\n    .Export) {{}}\n",
+        "Front: struct {{\n    wasm: core.log,\n}}\nfront_row: fn(row: wasm.Export) {{}}\n",
+        "front_row: fn() {{\n    wasm: core.env.get(\"x\")\n    wasm.Export\n}}\n",
+    } {
+        drift: compiler_fixture("use wasm: jet_wasm.module\n{source}")
+        assert_eq(slice_drift(drift, members).join("\n"), "Compiler/JetFront/Source/Items.jet uses Export, which only Compiler/JetWasm/Source/Module.jet declares, outside the compiler slice")
+        files.remove_all(drift) !! ()
+    }
 }
 
 #Test("a call past the slice is still drift") {

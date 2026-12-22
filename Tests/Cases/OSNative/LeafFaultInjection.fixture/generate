@@ -1,18 +1,58 @@
 
-// Invoke the program branch of each production signature. Refuse new
-// parameter shapes until the probe supplies an explicit argument.
-argument: fn(kind: String) -> String {
+// Invoke each branch of each production signature. Refuse new parameter
+// shapes until the probe supplies an explicit argument.
+argument: fn(kind: String, program: String) -> String {
     if kind == {
         "I64" -> "I64{{0}}"
-        "Bool" -> "true"
+        "Bool" -> "{program}"
         "HostSysFd" -> "HostSysFd{{number: I64{{0}}}}"
         "HostSysHandler" -> "HostSysHandler{{entry: I64{{0}}}}"
         "HostSysPages" -> "HostSysPages{{address: I64{{0}}, size: I64{{0}}}}"
         "HostSysArray" -> "HostSysArray{{address: I64{{0}}, count: I64{{0}}}}"
         "HostSysBytes" | "HostSysBuffer" -> "{kind}{{address: I64{{0}}, length: I64{{0}}}}"
-        "HostSysInput" | "HostSysOutput" | "HostSysInOut" | "HostSysPath" -> "{kind}{{address: I64{{0}}}}"
+        "HostSysInput" | "HostSysOutput" | "HostSysInOut" | "HostSysPath" | "HostSysEmptyPath" | "HostSysMountAttr" | "HostSysCapV3" -> "{kind}{{address: I64{{0}}}}"
         else -> panic("unknown leaf argument {kind}")
     }
+}
+
+arguments: fn(header: String, program: String) -> String {
+    ^given: [String]{}
+    loop param in header.partition("fn(").tail.partition(")").head.split(", ") {
+        if param != "" { given.push(argument(param.partition(": ").tail, program)) }
+    }
+    given.join(", ")
+}
+
+// A leaf that hands its caller the injected errno and never stops.
+refusal: fn(call: String, key: String) -> String {
+    [String]{
+        "    jet_rt_leaf_fault_arm(I64{{OS_LEAF_INJECT_{key}}}, errno, I64{{1}}, I64{{0}})",
+        "    leaf_fault_require({call} == I64{{0}} - errno)",
+        "    verify_refused()",
+    }.join("\n")
+}
+
+// A counted wrapper named `name`, with `entry` in place of the kernel. Never
+// issue a real credential change, signal, exit, etc. even if the injection
+// hook or its early return regresses.
+probe: fn(body: [String], symbol: String, name: String, entry: String) -> String {
+    ^lines: [String]{}
+    ^replaced: 0
+    loop text in body {
+        if text.starts_with("    result: os_") {
+            lines.push("    result: {entry}")
+            replaced += 1
+        } else if text.starts_with("        return os_") {
+            lines.push("        return unexpected_kernel_entry()")
+        } else if text.starts_with("    if !program {{ return os_") {
+            lines.push("    if !program {{ return unexpected_kernel_entry() }}")
+        } else {
+            assert(!text.contains("os_"))
+            lines.push(text.replace("{symbol}: fn(", "{name}: fn("))
+        }
+    }
+    assert(replaced == 1)
+    lines.join("\n")
 }
 
 run: fn() {
@@ -26,7 +66,10 @@ run: fn() {
     ^body: [String]{}
     ^seen: [String]{}
     ^refusable: 0
+    ^runtime: 0
+    ^exempt: [String]{}
     helpers: [String]{"host_sys_count", "host_sys_count_began", "host_sys_call_write", "host_sys_call_openat", "host_sys_call_fcntl", "host_sys_landlock_create_ruleset", "host_sys_msync", "host_sys_mlock"}
+    traps: [String]{"host_sys_trap_number", "host_sys_trap_inject", "host_sys_trap_refused"}
     loop line in source.lines() {
         if line.trim().starts_with("//") { skip }
         if line.starts_with("priv HostSys") || line.starts_with("priv HOST_SYS_") { out.push(line.copy()) }
@@ -38,10 +81,46 @@ run: fn() {
         symbol: header.partition(":").head
         block: body.join("\n")
         if helpers.contains(symbol) { out.push(block.copy()) }
+        if traps.contains(symbol) {
+            out.push(block.replace("host_sys_trap_", "guarded_trap_").replace("trap_word(", "sync_load(").replace("trap_store(", "sync_store("))
+            if symbol != "host_sys_trap_inject" { skip }
+            // The leaves only a reissued trap makes.
+            loop text in body {
+                if !text.contains("OS_SYS_") { skip }
+                trapped: text.partition("OS_SYS_").tail.partition("}}").head
+                assert(!seen.contains(trapped) && text == "    if (number == I64{{OS_SYS_{trapped}}}) {{ return I64{{OS_LEAF_INJECT_{trapped}}} }}")
+                seen.push(trapped.copy())
+                calls.push("    verify_reissued(I64{{OS_SYS_{trapped}}}, I64{{OS_LEAF_INJECT_{trapped}}}, errno)")
+            }
+            skip
+        }
+        if block.contains("\n    if !program {{") {
+            // The branch the runtime takes for itself. Both branches of an
+            // adapter enter the kernel, so neither may be reached here.
+            branch_key: symbol.remove_prefix("host_sys_").remove_prefix("call_").to_upper()
+            if block.contains("\n    if !program {{ return os_") {
+                exempt.push(branch_key.copy())
+            } else {
+                assert(body[1] == "    if !program {{" && body[2].contains("leaf_check_before(I64{{OS_LEAF_INJECT_{branch_key}}})") && body[4].starts_with("        return os_") && body[5] == "    }}")
+                runtime += 1
+                out.push(header.replace("{symbol}: fn(", "runtime_{symbol}: fn("))
+                out.push("    if !program {{")
+                out.push(body[2].copy())
+                out.push(body[3].copy())
+                out.push("        return unexpected_kernel_entry()")
+                out.push("    }}")
+                out.push("    unexpected_kernel_entry()")
+                out.push("}}")
+                calls.push(refusal("runtime_{symbol}({arguments(header, "false")})", branch_key))
+            }
+        }
         if block.contains("\n    refused: leaf_check_before(I64{{OS_LEAF_INJECT_") {
             // A runtime-only leaf: the caller gets the errno, whichever it is.
-            runtime_key: if symbol == "host_sys_clone_entry" { "CLONE" } else { symbol.remove_prefix("host_sys_").to_upper() }
-            assert(!seen.contains(runtime_key) && body.len() == 5 && body[1].contains("OS_LEAF_INJECT_{runtime_key}}}") && body[3].starts_with("    os_"))
+            runtime_key: if symbol == "host_sys_clone_entry" { "CLONE" } else { symbol.remove_prefix("host_sys_").remove_prefix("call_").to_upper() }
+            // The sandbox leaves enter through a reasoned region of the forwarder.
+            direct: body.len() == 5 && body[3].starts_with("    os_")
+            forwarded: body.len() == 7 && body[4].starts_with("        return os_syscall_forwarded_i64(")
+            assert(!seen.contains(runtime_key) && (direct || forwarded) && body[1].contains("OS_LEAF_INJECT_{runtime_key}}}"))
             seen.push(runtime_key.copy())
             refusable += 1
             out.push(header.replace("{symbol}: fn(", "guarded_{symbol}: fn("))
@@ -49,13 +128,7 @@ run: fn() {
             out.push(body[2].copy())
             out.push("    unexpected_kernel_entry()")
             out.push("}}")
-            ^given: [String]{}
-            loop param in header.partition("fn(").tail.partition(")").head.split(", ") {
-                given.push(argument(param.partition(": ").tail))
-            }
-            calls.push("    jet_rt_leaf_fault_arm(I64{{OS_LEAF_INJECT_{runtime_key}}}, errno, I64{{1}}, I64{{0}})")
-            calls.push("    leaf_fault_require(guarded_{symbol}({given.join(", ")}) == I64{{0}} - errno)")
-            calls.push("    verify_refused()")
+            calls.push(refusal("guarded_{symbol}({arguments(header, "true")})", runtime_key))
             skip
         }
         if helpers.contains(symbol) || (!block.contains("    row: host_sys_count(") && symbol != "host_sys_writev") { skip }
@@ -63,32 +136,29 @@ run: fn() {
         assert(!seen.contains(key) && block.contains("leaf_check_before(I64{{OS_LEAF_INJECT_{key}}})"))
         seen.push(key.copy())
         out.push(block.copy())
-        // Never issue a real credential change, signal, exit, etc. even
-        // if the injection hook or its early return regresses.
-        ^replaced: 0
-        loop text in body {
-            if text.starts_with("    result: os_") {
-                out.push("    result: unexpected_kernel_entry()")
-                replaced += 1
-            } else if text.starts_with("    if !program {{ return os_") {
-                out.push("    if !program {{ return unexpected_kernel_entry() }}")
-            } else {
-                assert(!text.contains("os_"))
-                out.push(text.replace("{symbol}: fn(", "guarded_{symbol}: fn("))
-            }
-        }
-        assert(replaced == 1)
-        ^args: [String]{}
-        loop param in header.partition("fn(").tail.partition(")").head.split(", ") {
-            if param != "" { args.push(argument(param.partition(": ").tail)) }
-        }
+        out.push(probe(body, symbol, "guarded_{symbol}", "unexpected_kernel_entry()"))
+        // The same wrapper over a kernel that itself refuses.
+        out.push(probe(body, symbol, "refused_{symbol}", "kernel_refuses()"))
+        args: arguments(header, "true")
         calls.push("    id_{symbol}: I64{{OS_LEAF_INJECT_{key}}}")
         calls.push("    jet_rt_leaf_fault_arm(id_{symbol}, errno, I64{{1}}, I64{{0}})")
-        calls.push("    leaf_fault_require(guarded_{symbol}({args.join(", ")}) == I64{{0}} - errno)")
+        calls.push("    leaf_fault_require(guarded_{symbol}({args}) == I64{{0}} - errno)")
         calls.push("    verify_dispatch(id_{symbol}, errno)")
+        // The schedule is spent, so this call reaches the refusing kernel.
+        calls.push("    leaf_fault_require(refused_{symbol}({args}) == I64{{0}} - errno)")
+        calls.push("    verify_stop(id_{symbol}, errno)")
     }
-    // The counted wrappers, the stack-based writev and the runtime-only ones.
-    assert(seen.len() == 166 && refusable == 20)
+    // The counted wrappers, the stack-based writev, the runtime-only ones,
+    // the sandbox's and the reissued ones.
+    assert(seen.len() == 173 && refusable == 25)
+    // The runtime branches that inject nothing: five calls document no errno,
+    // and the ledger probes a descriptor with the sixth.
+    unrefused: [String]{"SCHED_YIELD", "GETPID", "GETTID", "GETEUID", "EXIT_GROUP", "FCNTL"}
+    assert(runtime == 42 && exempt.len() == unrefused.len())
+    loop name in unrefused { assert(exempt.contains(name), name) }
+    // Rows no Jet wrapper enters. The C library alone makes the first four.
+    // The last three document no errno, so there is nothing to inject.
+    unswept: [String]{"TKILL", "SET_ROBUST_LIST", "RSEQ", "CLONE3", "RT_SIGRETURN", "EXIT", "SET_TID_ADDRESS"}
     out.push("counted_faults: fn(errno: I64) {{")
     loop call in calls { out.push(call) }
     out.push("}}")
@@ -102,8 +172,10 @@ run: fn() {
         name: row.partition("{{name: \"").tail.partition("\"").head
         assert(name != "" && row.contains(", missing: ."))
         rows += 1
+        assert(seen.contains(name.to_upper()) != unswept.contains(name.to_upper()), "{name}: neither swept nor explained, or both")
         if row.contains(", missing: .Floor, ") { out.push("    if (id == I64{{OS_LEAF_INJECT_{name.to_upper()}}}) {{ return true }}") }
     }
+    assert(rows == seen.len() + unswept.len())
     out.push("    false\n}}")
     out.push("floor_rows: fn() -> I64 {{ I64{{{rows}}} }}")
     out.push("HOST_WRITE_ZERO:{host_io.partition("HOST_WRITE_ZERO:").tail.partition("\n}}").head}\n}}")
