@@ -1,0 +1,28 @@
+# Opaque calls whose target body is not statically known (a stored function
+# field loaded from storage, a trait-object method loaded from storage, and an
+# unseen `#Import` foreign C function) never become falsely pure: `-[]>` refuses
+# each one, an unannotated caller of the opaque foreign call takes the maximal
+# effect set, and `--deny FFI` refuses it at run time.
+env: NO_COLOR=1
+write: indirect_pure.jet = "Action: struct { run_it: fn() }\nloud: fn() { print(\"opaque\") }\npick: fn(_flag: Bool) -> Action { Action{run_it: loud} }\nquiet: fn(flag: Bool) -[]> {\n    a: pick(flag)\n    (a.run_it)()\n}\nrun: fn() { quiet(true) }\n"
+step indirect_pure: jet check indirect_pure.jet
+exit: 1
+stderr: ~ "Jet.MissingDynamicEffectBound" # stored function field has no effect bound under `-[]>`
+write: trait_obj_pure.jet = "Speaker: trait { speak: fn(self) }\nLoud: struct {\n    impl Speaker {\n        speak: fn(self) { print(\"opaque\") }\n    }\n}\npick: fn(_flag: Bool) -> Speaker { Loud{} }\nquiet: fn(flag: Bool) -[]> {\n    s: pick(flag)\n    s.speak()\n}\nrun: fn() { quiet(true) }\n"
+step trait_obj_pure: jet check trait_obj_pure.jet
+exit: 1
+stderr: ~ "Jet.MissingDynamicEffectBound" # opaque trait-object method has no effect bound under `-[]>`
+write: foreign_pure.jet = "use c: c.c\n#Import c.c: module {\n    getpid: fn() -> I32 = \"getpid\"\n}\nquiet: fn() -[]> Bool { c.getpid() > I32{0} }\nrun: fn() { print(quiet()) }\n"
+step foreign_pure: jet check foreign_pure.jet
+exit: 1
+stderr: ~ "Jet.ImpureCallInPureContext" # unseen foreign function is refused under `-[]>`
+write: foreign_open.jet = "use c: c.c\n#Import c.c: module {\n    getpid: fn() -> I32 = \"getpid\"\n}\ncall_c: fn() -> Bool { c.getpid() > I32{0} }\nrun: fn() { print(call_c()) }\n"
+step foreign_rights: jet inspect rights foreign_open.jet --json
+exit: 0
+json: stdout doc $.callables[?name="call_c"][0].effects.maximal = true
+json: stdout doc $.callables[?name="call_c"][0].effects.direct = ["FFI(\"c\")"]
+json: stdout doc $.authority.required = ["FFI(\"c\")", "IO"]
+step foreign_denied: jet run -A --deny FFI foreign_open.jet
+exit: 1
+stdout: = ""
+stderr: ~ "Jet.ApplicationAuthorityDenied" # denying FFI refuses the unseen foreign call
