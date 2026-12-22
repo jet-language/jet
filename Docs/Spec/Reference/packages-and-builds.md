@@ -214,33 +214,23 @@ A `--locked` build refuses a Core other than the locked one with E1365.
 
 ## Sandbox packages
 
-A sandbox package compiles to an isolated `wasm32` Component Model module. A native host loads
-and calls it across the Component boundary; the sandbox does not require a
-`#Raw` gate. This application-sandbox world is distinct from PATH helpers
-and from the compiler-extension world.
+A native host loads an isolated `wasm32` Component Model guest and calls its
+named exports across the Component boundary without a `#Raw` gate. This
+application-sandbox world is distinct from PATH helpers and from the
+compiler-extension world. Compiling Jet source directly into a `.jetmod`
+sandbox guest is tracked on `#7092`; today a host loads a supplied `.wat` or
+Component artifact directly.
 
-```jet
-// package.jet
-name: "mathkit"
-version: "0.1.0"
-```
-
-```jet
-// sandbox source; it is loaded, not a run entry
-scale: fn(a: Float, b: Float) -> Float {
-    a * b
-}
-```
-
-A sandbox's WIT world lists the entry file's top-level functions. A host uses a
-typed plugin handle and releases it explicitly with `close(handle)` (or on scope exit):
+A host grants an explicit `Authority` policy and releases the typed plugin
+handle with `close(handle)` (or on scope exit), as in
+[`Examples/Modules/Packages/SandboxMathKit/run.jet`](../../../Examples/Modules/Packages/SandboxMathKit/run.jet):
 
 ```jet ignore
 use plugin: core.plugin
 
 run: fn() {
-    policy: Authority.from_rights(["FS.Read(\"repo\")"])
-    mathkit: plugin.load("mathkit.wasm", policy)
+    policy: Authority.from_rights([`FS.Read(".")`])
+    mathkit: plugin.load("MathKit.wat", policy)
     area: mathkit.scale(6.0, 7.0) !! panic("scale failed")
     print("scale(6, 7) = {area}")
     close(mathkit)
@@ -682,21 +672,16 @@ before any build has recorded one it fails with E2104. Examples:
 [`Tests/Cases/BuildEntry/run_steps_record_the_graph_and_times.case`](../../../Tests/Cases/BuildEntry/run_steps_record_the_graph_and_times.case),
 [`Tests/Cases/LSP/lsp_hover_in_a_generated_module_names_what_made_it.case`](../../../Tests/Cases/LSP/lsp_hover_in_a_generated_module_names_what_made_it.case).
 
-There is no ambient execution fallback. On Linux each action runs under
-bubblewrap with private mount, PID, IPC, UTS, and network namespaces. Only
-declared inputs enter its writable tree and only declared outputs leave it.
-Network is unshared unless both source and policy grant `Net`. One resolver
-(`foundation_linux_bwrap`) picks the bubblewrap for every sandboxed action,
-`jet build`, `jet cc` and the Rust bridge alike: the `bwrap` on PATH first,
-because a host that lets only profiled programs create user namespaces
-(Ubuntu's AppArmor profile for `/usr/bin/bwrap`) allows only its own copy;
-then Jet's own hash-pinned static bubblewrap at
-`<hangar>/tools/<sha256>/bwrap`, installed from the `jet-bwrap-<arch>-linux`
-beside jet (a release archive carries it there) or, by a command that runs
-build actions, fetched on first need from `JET_BWRAP_URL` or the jet's
-release. Each must pass its probe. With neither usable the build is E3505,
-whose message names why each failed, not an unsandboxed run. Example:
-[`Tests/Cases/BuildEntry/build_step_without_any_usable_bubblewrap_names_both.case`](../../../Tests/Cases/BuildEntry/build_step_without_any_usable_bubblewrap_names_both.case).
+There is no ambient execution fallback. On Linux each sandboxed build action
+runs inside Jet's native kernel sandbox (`Compiler/JetRuntime/Source/ProcessSandboxLinux.jet`)
+with private user, mount, PID, IPC, UTS, and network namespaces, Landlock
+filesystem rules, and a seccomp filter — with no external Bubblewrap launcher.
+Only declared inputs enter its writable tree and only declared outputs leave
+it. Network is unshared unless both source and policy grant `Net`. When the
+host kernel disables unprivileged user namespaces, the build refuses with
+E3505 naming the missing kernel feature rather than falling back to an
+unsandboxed run. Example:
+[`Tests/Cases/BuildEntry/build_step_without_kernel_sandbox_refuses.case`](../../../Tests/Cases/BuildEntry/build_step_without_kernel_sandbox_refuses.case).
 Build authority uses the same
 `--allow <RIGHTS>` and `--deny <RIGHTS>` surface as other commands. Every
 effectful action or probe is inside an active `#Impure("reason")` region;
@@ -1039,9 +1024,11 @@ non-interactive mutation without either prints the plan and makes no change.
 The plan rows use `+`, `-`, and `~` in colored and plain output.
 One-shot Jetpack commands are user-owned and coordinate with file locks; they
 do not require a resident daemon, a root-owned Hangar, or a privileged helper.
-Linux recipe execution uses the Bubblewrap boundary and refuses an executable
-action with **L0205** when that backend is unavailable; requiring the backend
-through configuration reports **E1275** before launch.
+Recipe actions run in the same native sandbox as build actions. On a host
+that cannot enforce it, a recipe action is refused with **E1275** and never
+runs unsandboxed. When policy doesn't require the sandbox, **L0205** warns of
+this beforehand.
+A policy that requires the sandbox reports **E1275** before anything starts.
 
 `jet trust list`, `jet trust explain [<grant>]`, `jet trust grant <grant>
 [--scope user|repo]`, and `jet trust revoke <grant>` operate on package, build,

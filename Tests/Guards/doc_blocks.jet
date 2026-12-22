@@ -2,9 +2,8 @@
 // must pass `jet check`, and every ```jet error block must fail `jet check`.
 use {
     doc_blocks_files: core.files
+    doc_blocks_json: core.encoding.json
     doc_blocks_process: core.process
-}
-use {
     corpus_policy
     machine_doors_unchanged_by_case_law
     repo_root
@@ -52,7 +51,9 @@ extract: fn(file: String, text: String) -> [DocBlock] {
                     blocks.push(DocBlock{file: file.copy(), line: start_line, tag: tag.copy(), code: code})
                 }
                 in_block = false
-            } else { buf.push(raw) }
+            } else {
+                buf.push(raw)
+            }
         }
     }
     blocks
@@ -150,4 +151,97 @@ first_json_error: fn(line: String) -> String {
         }
     }
     assert(failures.len() == 0, "doc_blocks failures ({failures.len()} of {checked} checked):\n{failures.join("\n")}")
+}
+
+// One context block as `CoreCoverage.jet --context-blocks` lists it. The tool
+// credits a block with an example from this same list, so none goes unrun.
+ContextBlock: struct {
+    block: DocBlock,
+    problem: String,
+}
+
+context_blocks: fn(jet: String, path: String) -> [ContextBlock] {
+    ran: doc_blocks_process.cmd([String]{jet.copy(), "run", "-A", "Tools/Agent/CoreCoverage.jet", "--", "--context-blocks", path.copy()}).stdout(.Capture).stderr(.Capture).run() !! panic("list the context blocks of {path}: {err}")
+    assert(ran.code == 0, "CoreCoverage.jet --context-blocks {path} exited {ran.code}:\n{doc_blocks_process.combined_output(ran)}")
+    rows: doc_blocks_json.decode<[ContextRow]>(ran.output) !! panic("read the context blocks of {path}: {err:Debug}")
+    [loop row in rows { ContextBlock{block: DocBlock{file: row.file.copy(), line: row.line, tag: row.info.copy(), code: row.code.copy()}, problem: row.problem.copy()} }]
+}
+
+#Codable
+ContextRow: struct {
+    file: String,
+    line: Int,
+    info: String,
+    code: String,
+    problem: String,
+}
+
+// Runs the block exactly as the page prints it. A block that checks no result
+// proves only that it compiles, so it fails too.
+run_core_context_block: fn(jet: String, scratch_path: String, idx: Int, listed: ContextBlock) -> String? {
+    block: listed.block
+    if listed.problem != "" {
+        return Val("{block.file}:{block.line} [{block.tag}]: {listed.problem}")
+    }
+    block_dir: "{scratch_path}/ctx_{idx}"
+    doc_blocks_files.create_dir_all(block_dir) !! return Val("{block.file}:{block.line}: create {block_dir}: {err}")
+    if block.tag == "jet build" {
+        doc_blocks_files.write("{block_dir}/package.jet", "name: \"doc_build_probe\"\nversion: \"0.1.0\"\n") !! return Val("{block.file}:{block.line}: write package.jet: {err}")
+        probe: "{block_dir}/run.jet"
+        doc_blocks_files.write(probe, "{block.code}\n") !! return Val("{block.file}:{block.line}: write {probe}: {err}")
+        built: doc_blocks_process.cmd([String]{jet.copy(), "build", "run.jet"}).cwd(block_dir.copy()).stdout(.Capture).stderr(.Capture).run() !! return Val("{block.file}:{block.line} [jet build]: spawn failed: {err}")
+        if built.code != 0 {
+            return Val("{block.file}:{block.line} [jet build]: jet build exited {built.code}:\n{doc_blocks_process.combined_output(built)}")
+        }
+        ran: doc_blocks_process.cmd([String]{jet.copy(), "run", "-A", "run.jet"}).cwd(block_dir.copy()).stdout(.Capture).stderr(.Capture).run() !! return Val("{block.file}:{block.line} [jet build]: run spawn failed: {err}")
+        if ran.code != 0 {
+            return Val("{block.file}:{block.line} [jet build]: jet run exited {ran.code}:\n{doc_blocks_process.combined_output(ran)}")
+        }
+        return None
+    }
+    probe: "{block_dir}/main.jet"
+    doc_blocks_files.write(probe, "{block.code}\n") !! return Val("{block.file}:{block.line}: write {probe}: {err}")
+    ran: doc_blocks_process.cmd([String]{jet.copy(), "run", "-A", probe}).stdout(.Capture).stderr(.Capture).run() !! return Val("{block.file}:{block.line} [jet module]: spawn failed: {err}")
+    if ran.code != 0 {
+        return Val("{block.file}:{block.line} [jet module]: jet run exited {ran.code}:\n{doc_blocks_process.combined_output(ran)}")
+    }
+    None
+}
+
+#Test("doc_blocks_core_context") {
+    repo_root.guards_enter_root()
+    jet: machine_doors_unchanged_by_case_law.md_jet()
+    blocks: context_blocks(jet, "Core")
+    assert(blocks.len() > 0, "expected at least one context-tagged Core doc block (`jet module` or `jet build`)")
+    scratch: doc_blocks_files.temp_dir("jet-core-doc-blocks-") !! panic("create temp dir: {err}")
+    scratch_path: "{scratch.path}"
+    ^failures: [String]{}
+    loop i in 0..<blocks.len() {
+        if run_core_context_block(jet, scratch_path, i + 1, blocks[i]) == .Val(reason) {
+            failures.push(reason)
+        }
+    }
+    assert(failures.len() == 0, "doc_blocks_core_context failures ({failures.len()} of {blocks.len()} executed):\n{failures.join("\n")}")
+}
+
+#Test("doc_blocks_core_context_catches_planted_break") {
+    repo_root.guards_enter_root()
+    jet: machine_doors_unchanged_by_case_law.md_jet()
+    scratch: doc_blocks_files.temp_dir("jet-core-doc-break-") !! panic("create temp dir: {err}")
+    scratch_path: "{scratch.path}"
+    // Each block is planted in a source file and read back through the tool, so
+    // both doc comment forms and the checks take the same path as a Core page.
+    planted: "{scratch_path}/Planted.jet"
+    doc_blocks_files.write(planted, "/// ```jet module\n/// run: fn() {{ assert_eq(1, 2) }}\n/// ```\n/**\n * ```jet module\n * run: fn() {{ assert_eq(1, 3) }}\n * ```\n */\n/// ```jet build\n/// use core.build.[Build]\n/// build: fn(b: Build) Err! {{ b.no_such_method(); Ok(()) }}\n/// run: fn() {{ assert_eq(1, 1) }}\n/// ```\n/// ```jet module\n/// run: fn() {{ assert(true) }}\n/// ```\n/// ```jet module\n/// // assert_eq(1, 1)\n/// run: fn() {{}}\n/// ```\n/// ```jet module\n/// run: fn() {{ assert_eq(1, 1) }}\n/// ```\n") !! panic("write {planted}: {err}")
+    blocks: context_blocks(jet, planted)
+    assert_eq(blocks.len(), 6)
+    ^failed: [Int]{}
+    loop i in 0..<blocks.len() {
+        if run_core_context_block(jet, scratch_path, i, blocks[i]) != None {
+            failed.push(blocks[i].block.line)
+        }
+    }
+    // Only the last `///` block is right.
+    passed: blocks.map(fn(listed) { listed.block.line }).filter(fn(line) { !failed.contains(line) })
+    assert_eq(passed, [Int]{21})
 }

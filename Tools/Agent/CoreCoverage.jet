@@ -14,6 +14,7 @@
 //
 // Usage (from anywhere in the checkout):
 //     jet Tools/Agent/CoreCoverage.jet [--check|--write] [--json]
+//     jet Tools/Agent/CoreCoverage.jet --context-blocks [PATH]
 // The ratchet (version 2, D-CORE-COVERAGE-RATCHET1) lists each module's
 // untested public functions by name and signature. --check fails on any
 // untested function the list does not name: new code needs a test, an example
@@ -50,7 +51,7 @@ CORE_ROWS: "Compiler/Prelude/Core.rows"
 // construct and so the function. The witness is the function's test evidence.
 ROUTES: "Tools/Agent/core-coverage-routes.tsv"
 
-USAGE: "usage: jet Tools/Agent/CoreCoverage.jet [--check|--write] [--json]\n--check: reject an untested public function the ratchet does not list\n--write: initialize the ratchet, then only remove names\n--json: include each declaration and its source evidence"
+USAGE: "usage: jet Tools/Agent/CoreCoverage.jet [--check|--write] [--json]\n       jet Tools/Agent/CoreCoverage.jet --context-blocks [PATH]\n--check: reject an untested public function the ratchet does not list\n--write: initialize the ratchet, then only remove names\n--json: include each declaration and its source evidence"
 
 SKIPPED_NAMES: [String]{"expected", "node_modules", "target"}
 
@@ -78,21 +79,6 @@ PRIVATE_MODULE: "priv module"
 PRIVATE_TYPE: "priv type"
 
 COMPILER_HOOK: "compiler hook"
-
-// Public Core functions that the compiler refuses to compile inside a `#Test`
-// body in their own file (E0644 module-level event points, E0776 root
-// `build.jet` only, E1264 `-[Secret]>` on `#Test`, and foreign-owned
-// `DataArrowBatch`). Each still requires a `/// ```text` doc example in its own
-// file AND runnable coverage under `Examples/` or `Tests/`.
-TEXT_DOC_ONLY: [String]{
-    "core.build.Build.compiler",
-    "core.crypto.vault.get",
-    "core.data.arrow.import",
-    "core.data.arrow.query",
-    "core.events.point",
-    "core.events.hook_point",
-    "core.events.decision_point",
-}
 
 // The token the lexer ends each interpolation expression with: no source token
 // holds a space, and the value an interpolation ends with is displayed.
@@ -1459,18 +1445,103 @@ credit_typed_decode: fn(tokens: [Token], type_open: Int, offset: Int, table: Tab
     if row >= 0 { calls.push(Call{index: row, offset: offset}) }
 }
 
-// The fenced ```jet (or bare ```) programs of one doc block, via the shared
-// fence scanner in SpecBlocks.jet.
-fenced_programs: fn(block: String, programs: ^[String]) {
-    fenced_programs_for(block, false, ^programs)
+// One fenced runnable Jet block of a doc comment: its info string, its source
+// file line and its text.
+DocProgram: struct {
+    info: String,
+    line: Int,
+    body: String,
 }
 
-fenced_programs_for: fn(block: String, text_only: Bool, programs: ^[String]) {
+// The infos of the standalone blocks `Tests/Guards/doc_blocks.jet` runs exactly
+// as printed.
+CONTEXT_INFOS: [String]{"jet module", "jet build"}
+
+// The runnable blocks of one doc comment, via the shared fence scanner in
+// SpecBlocks.jet; `lines` holds the source line of each comment line. Inline
+// doctests (`""`, `"jet"`) run under `jet test`, context blocks under the
+// guard. A plain `text` fence is never runnable.
+fenced_programs: fn(block: String, lines: [Int], programs: ^[DocProgram]) {
     loop fence in spec_blocks.scan_fences(block) {
         if !fence.closed { skip }
-        wanted: if text_only { fence.info == "text" } else { fence.info == "" || fence.info == "jet" }
-        if wanted { programs.push(fence.body.copy()) }
+        if fence.info == "" || fence.info == "jet" || CONTEXT_INFOS.contains(fence.info) {
+            programs.push(DocProgram{info: fence.info.copy(), line: lines[fence.line - 1], body: fence.body.copy()})
+        }
     }
+}
+
+// What a top-level declaration that runs nothing by itself starts with.
+DECLARATION_KINDS: [String]{"fn", "struct", "enum", "trait", "module"}
+
+HelperSpan: struct {
+    first: Int,
+    last: Int,
+}
+
+// The byte ranges of `code` that nothing proves ran: every top-level
+// declaration but `run`, `build` and a plain module binding. Outside every
+// bracket a declaration starts at the first token of a line, after a closed
+// body, or at a named function or type anywhere, whatever the indentation. It
+// lasts until the next one. A form this doesn't know earns no credit.
+helper_spans: fn(code: String) -> [HelperSpan] {
+    raw: code.bytes()
+    tokens: lex(raw)
+    ^spans: [HelperSpan]{}
+    ^braces: 0
+    ^parens: 0
+    ^helper: -1
+    ^signature: 0
+    loop at in 0..<tokens.len() {
+        value: tokens[at].value
+        offset: tokens[at].offset
+        kind: token(tokens, at + 2)
+        named: is_identifier(value) && token(tokens, at + 1) == ":" && DECLARATION_KINDS.contains(kind)
+        starts: named || starts_line(raw, offset) || (token(tokens, at - 1) == "}}" && value != "{{")
+        if braces == 0 && parens == 0 && at >= signature && starts {
+            if helper >= 0 { spans.push(HelperSpan{first: helper, last: offset - 1}) }
+            // Generic parameters look like bindings; they belong to the function.
+            if named && kind == "fn" { signature = after_generics(tokens, at + 3) }
+            runs: value == "run" || value == "build"
+            binding: is_identifier(value) && !DECLARATION_KINDS.contains(kind)
+            helper = if token(tokens, at + 1) == ":" && (runs || binding) { -1 } else { offset }
+        }
+        if value == "{{" { braces += 1 }
+        if value == "}}" { braces -= 1 }
+        parens += paren_step(value)
+    }
+    if helper >= 0 { spans.push(HelperSpan{first: helper, last: raw.len()}) }
+    spans
+}
+
+// Whether only spaces stand before `offset` on its line.
+starts_line: fn(raw: [U8], offset: Int) -> Bool {
+    ^at: offset - 1
+    loop at >= 0 && (Int{raw[at]}) != NEWLINE {
+        if !is_space(Int{raw[at]}) { return false }
+        at -= 1
+    }
+    true
+}
+
+in_spans: fn(spans: [HelperSpan], offset: Int) -> Bool {
+    loop held in spans {
+        if offset >= held.first && offset <= held.last { return true }
+    }
+    false
+}
+
+// Whether `run` or `build` itself asserts something but the literal `true`.
+// Comments and strings hold no tokens, so an assertion in one doesn't count.
+checks_a_result: fn(code: String) -> Bool {
+    tokens: lex(code.bytes())
+    helpers: helper_spans(code)
+    loop at in 0..<tokens.len() {
+        if tokens[at].value != "assert" && tokens[at].value != "assert_eq" { skip }
+        if token(tokens, at + 1) != "(" || in_spans(helpers, tokens[at].offset) { skip }
+        if token(tokens, at + 2) == "true" && (token(tokens, at + 3) == ")" || token(tokens, at + 3) == ",") { skip }
+        return true
+    }
+    false
 }
 
 // A `/** … */` body without each line's leading `*`.
@@ -1480,7 +1551,7 @@ strip_stars: fn(raw: [U8]) -> String {
     loop at < raw.len() {
         if at == 0 || (Int{raw[at - 1]}) == NEWLINE || (Int{raw[at - 1]}) == CARRIAGE_RETURN {
             ^after: at
-            loop after < raw.len() && is_space(Int{raw[after]}) { after += 1 }
+            loop after < raw.len() && (Int{raw[after]}) != NEWLINE && is_space(Int{raw[after]}) { after += 1 }
             if byte_at(raw, after, raw.len()) == STAR {
                 after += 1
                 if byte_at(raw, after, raw.len()) == SPACE { after += 1 }
@@ -1494,52 +1565,72 @@ strip_stars: fn(raw: [U8]) -> String {
     String.from_bytes_lossy(out)
 }
 
-// The fenced Jet programs of `///` doc blocks (consecutive doc lines, blank
-// lines between them allowed) and of `/** … */` blocks.
-doctest_programs: fn(source: String) -> [String] {
-    doctest_programs_for(source, false)
-}
-
-// The fenced `text` blocks of `///` doc blocks, used only to verify that
-// TEXT_DOC_ONLY compiler-context-restricted APIs still document an example.
-doctest_text_programs: fn(source: String) -> [String] {
-    doctest_programs_for(source, true)
-}
-
-doctest_programs_for: fn(source: String, text_only: Bool) -> [String] {
-    ^programs: [String]{}
+// The fenced runnable Jet programs of `///` doc blocks (consecutive doc lines,
+// blank lines between them allowed) and of `/** … */` blocks. The census and
+// the guard that runs context blocks both read this one list.
+doc_programs: fn(source: String) -> [DocProgram] {
+    ^programs: [DocProgram]{}
     ^block: ""
-    ^open: false
+    ^lines: [Int]{}
     ^gap: false
+    ^number: 0
     loop line in source.split("\n") {
+        number += 1
         trimmed: line.trim_start()
         if trimmed.starts_with("///") {
-            if open && gap {
-                fenced_programs_for(block, text_only, ^programs)
+            if gap {
+                fenced_programs(block, lines, ^programs)
                 block = ""
+                lines = [Int]{}
             }
             ^content: trimmed.remove_prefix("///")
             if content.starts_with(" ") { content = content.remove_prefix(" ") }
             if content.contains("\r") { content = content.partition("\r").head.copy() }
             block = "{block}{content}\n"
-            open = true
+            lines.push(number)
             gap = false
             skip
         }
         if line.trim() != "" { gap = true }
     }
-    fenced_programs_for(block, text_only, ^programs)
+    fenced_programs(block, lines, ^programs)
     raw: source.bytes()
+    breaks: newlines(raw)
     ^at: 0
     loop {
         opener: find_at(raw, at, raw.len(), "/**")
         if opener < 0 { break }
         close: find_at(raw, opener + 3, raw.len(), "*/")
         if close < 0 { break }
-        fenced_programs_for(strip_stars(bytes_between(raw, opener + 3, close)), text_only, ^programs)
+        body: strip_stars(bytes_between(raw, opener + 3, close))
+        first: line_of(breaks, opener)
+        fenced_programs(body, [loop offset in 0..<body.split("\n").to_list().len() { first + offset }], ^programs)
         at = close + 2
     }
     programs
+}
+
+// The context blocks of `path`, or of every Core source below it, as one JSON
+// row each: `problem` says why a block proves nothing, or is empty.
+context_blocks: fn(root: String, path: String) -[FS]> Dyn CoverageError! {
+    ^paths: [String]{}
+    base: if path.starts_with("/") { "" } else { root.copy() }
+    if files.is_dir("{base}/{path}") { files_under(base, path, ^paths) !! return Err(err) } else { paths.push(path.copy()) }
+    ^rows: [Dyn]{}
+    loop file in paths {
+        if !file.ends_with(".jet") { skip }
+        loop program in doc_programs(read_source(base, file) !! return Err(err)) {
+            if !CONTEXT_INFOS.contains(program.info) { skip }
+            ^row: Dyn.object()
+            row["file"] = Dyn.Text(file.copy())
+            row["line"] = Dyn.Int(program.line)
+            row["info"] = Dyn.Text(program.info.copy())
+            row["code"] = Dyn.Text(program.body.copy())
+            row["problem"] = Dyn.Text(if checks_a_result(program.body) { "" } else { "`run` or `build` asserts no result" })
+            rows.push(row)
+        }
+    }
+    Ok(Dyn.Array(rows))
 }
 
 // The end of the quoted literal opening at `start` (one past its closing
@@ -1677,9 +1768,10 @@ part_paths: fn(root: String) -[FS]> [String:Bool] CoverageError! {
     Ok(paths)
 }
 
-record: fn(functions: ^[Function], seen: ^[String:Bool], table: Table, program: String, file: String, kind: Int, initial: [String:String]) {
+record: fn(functions: ^[Function], seen: ^[String:Bool], table: Table, program: String, file: String, kind: Int, initial: [String:String], unproven: [HelperSpan]) {
     lines: newlines(program.bytes())
     loop call in call_sites(program, table, initial) {
+        if in_spans(unproven, call.offset) { skip }
         evidence: "{file}:{line_of(lines, call.offset)}"
         key: "{kind}\t{call.index}\t{evidence}"
         if seen.has_key(key) { skip }
@@ -1797,11 +1889,14 @@ census: fn(root: String) -[FS]> Report CoverageError! {
     bare: bare_spellings(root)
     ^seen: [String:Bool]{}
     loop index in 0..<paths.len() {
-        programs: doctest_programs(sources[index])
+        programs: doc_programs(sources[index])
         if programs.len() == 0 { skip }
         initial: with_bare(initial_aliases(table, path_units[index]), bare)
         loop at in 0..<programs.len() {
-            record(^functions, ^seen, table, programs[at], "{paths[index]}#doctest-{at + 1}", DOCTESTS, initial)
+            // A context block credits only what `run`, `build` or a module binding
+            // calls: a call in a helper that nothing runs is no example.
+            helpers: if CONTEXT_INFOS.contains(programs[at].info) { helper_spans(programs[at].body) } else { [HelperSpan]{} }
+            record(^functions, ^seen, table, programs[at].body, "{paths[index]}#doctest-{at + 1}", DOCTESTS, initial, helpers)
         }
     }
     plain: with_bare(initial_aliases(table, ""), bare)
@@ -1818,41 +1913,23 @@ census: fn(root: String) -[FS]> Report CoverageError! {
                     if written.has_key(template) || !files.exists("{root}/{template}") { skip }
                     written[template.copy()] = true
                     program: read_source(root, template) !! return Err(err)
-                    record(^functions, ^seen, table, program, template, kind, plain)
+                    record(^functions, ^seen, table, program, template, kind, plain, [HelperSpan]{})
                 }
                 skip
             }
             if suffix != ".jet" && !HOST_EXTENSIONS.contains(suffix) { skip }
             source: read_source(root, path) !! return Err(err)
             if suffix == ".jet" {
-                record(^functions, ^seen, table, source, path, kind, plain)
+                record(^functions, ^seen, table, source, path, kind, plain, [HelperSpan]{})
                 skip
             }
             programs: embedded_programs(source)
             loop at in 0..<programs.len() {
-                record(^functions, ^seen, table, programs[at], "{path}#program-{at + 1}", kind, plain)
+                record(^functions, ^seen, table, programs[at], "{path}#program-{at + 1}", kind, plain, [HelperSpan]{})
             }
         }
     }
     routed(root, ^functions, table) !! return Err(err)
-    loop index in 0..<paths.len() {
-        text_programs: doctest_text_programs(sources[index])
-        if text_programs.len() == 0 { skip }
-        initial: with_bare(initial_aliases(table, path_units[index]), bare)
-        loop at in 0..<text_programs.len() {
-            lines: newlines(text_programs[at].bytes())
-            loop call in call_sites(text_programs[at], table, initial) {
-                row: functions[call.index]
-                if row.file != paths[index] || !TEXT_DOC_ONLY.contains(row.id) { skip }
-                if row.examples.len() == 0 && row.tests.len() == 0 { skip }
-                evidence: "{paths[index]}#doctest-text-{at + 1}:{line_of(lines, call.offset)}"
-                key: "{DOCTESTS}\t{call.index}\t{evidence}"
-                if seen.has_key(key) { skip }
-                seen[key.copy()] = true
-                functions[call.index].doctests.push(evidence)
-            }
-        }
-    }
     ^units: [String]{}
     ^known: [String:Bool]{}
     loop row in functions {
@@ -2229,6 +2306,12 @@ coverage_main: fn(args: [String], root: String) -[FS, IO]> Int CoverageError! {
         print(USAGE)
         return Ok(0)
     }
+    if args.len() > 0 && args[0] == "--context-blocks" {
+        if args.len() > 2 { return Err(fail("--context-blocks takes at most one path")) }
+        rows: context_blocks(root, if args.len() == 2 { args[1].copy() } else { "Core" }) !! return Err(err)
+        print(json.to_string(rows) !! return Err(fail("the context blocks cannot be encoded: {err:Debug}")))
+        return Ok(0)
+    }
     check: args.contains("--check")
     write: args.contains("--write")
     loop arg in args {
@@ -2401,14 +2484,38 @@ function_ids: fn(rows: [Function]) -> [String] { rows.map(fn(row) { row.id.copy(
     assert_eq(db_found, [String]{"core.db.Err.from"})
 }
 
-#Test("TEXT_DOC_ONLY credits own-file text doc examples only when also tested in Examples or Tests") {
+#Test("a context block proves a result only by an assertion run or build makes") {
+    assert(checks_a_result("run: fn() {{ assert_eq(f(), 2) }}"))
+    assert(checks_a_result("build: fn(b: Build) Err! {{ assert(g(b)) }}\nrun: fn() {{}}"))
+    assert(!checks_a_result("run: fn() {{ assert(true) }}"))
+    assert(!checks_a_result("run: fn() {{\n    // assert_eq(f(), 2)\n}}"))
+    assert(!checks_a_result("run: fn() {{ print(\"assert(x)\") }}"))
+    assert(!checks_a_result("helper: fn() {{ assert_eq(f(), 2) }}\nrun: fn() {{}}"))
+    assert(!checks_a_result("helper: fn(name: String) {{ assert_eq(f(name), 2) }}\nrun: fn() {{}}"))
+    assert(!checks_a_result("helper: fn(\n    name: String,\n) {{ assert_eq(f(name), 2) }}\nrun: fn() {{}}"))
+    assert(!checks_a_result("helper: fn<T: Display>(x: T) -> {{sum: Int}} {{ assert_eq(f(x), 2) }}\nrun: fn() {{}}"))
+    assert(!checks_a_result("run: fn() {{}}\n#Pure helper: fn() {{ assert_eq(f(), 2) }}"))
+    assert(!checks_a_result("P: struct {{\n    m: fn(self) {{ assert_eq(f(), 2) }}\n}}\nrun: fn() {{}}"))
+    assert(!checks_a_result("impl P {{\n    m: fn(self) {{ assert_eq(f(), 2) }}\n}}\nrun: fn() {{}}"))
+    assert(!checks_a_result("run: fn() {{}}\n    helper: fn(name: String) {{ assert_eq(f(name), 2) }}"))
+    assert(!checks_a_result("run: fn() {{}} helper: fn() {{ assert_eq(f(), 2) }}"))
+    assert(!checks_a_result("LIMIT: 3 helper: fn() {{ assert_eq(f(), 2) }}\nrun: fn() {{}}"))
+    assert(!checks_a_result("run: fn() {{}}\nhelper: fn<\n    T: Display>(x: T) {{ assert_eq(f(x), 2) }}"))
+    assert(!checks_a_result("run: fn() {{}}\n  impl P {{ m: fn(self) {{ assert_eq(f(), 2) }} }}"))
+    assert(checks_a_result("  helper: fn() {{}}\n  run: fn() {{ assert_eq(f(), 2) }}"))
+    assert(checks_a_result("helper: fn(name: String) -> Int {{ 2 }}\nrun: fn() -[Secret]> {{ assert_eq(helper(\"a\"), 2) }}"))
+}
+
+#Test("context-tagged jet doc blocks count generally while plain text blocks never count") {
     root: fixture_tree()
-    put(root, "Core/Events/Events.jet", "/// ```text\n/// clicked: point<Int>()\n/// other()\n/// ```\npoint: fn<T>() {{}}\nother: fn() {{}}\n")
-    put(root, "Tests/event_point.jet", "use event: core.events\nclicked: event.point<Int>()\n")
+    put(root, "Core/Demo/Demo.jet", "/// ```jet module\n/// use demo: core.demo\n/// run: fn() {{ demo.mod_fn() }}\n/// ```\nmod_fn: fn() {{}}\n/// ```jet build\n/// use demo: core.demo\n/// build: fn() {{ demo.build_fn() }}\n/// ```\nbuild_fn: fn() {{}}\n/// ```text\n/// text_only_fn()\n/// ```\ntext_only_fn: fn() {{}}\n/// ```jet module\n/// use demo: core.demo\n/// helper: fn(name: String) {{ demo.unrun_fn(name) }}\n/// run: fn() {{ assert_eq(1, 1) }}\n/// ```\nunrun_fn: fn() {{}}\n")
+    put(root, "Tests/demo_test.jet", "use demo: core.demo\nrun: fn() {{ demo.text_only_fn() }}\n")
     report: census(root) !! panic(err.message)
     owed: without_doc_example(report)
-    assert(!owed.contains("core.events.point"))
-    assert(owed.contains("core.events.other"))
+    assert(!owed.contains("core.demo.mod_fn"))
+    assert(!owed.contains("core.demo.build_fn"))
+    assert(owed.contains("core.demo.text_only_fn"))
+    assert(owed.contains("core.demo.unrun_fn"))
     files.remove_all(root) !! ()
 }
 
@@ -2508,8 +2615,9 @@ function_ids: fn(rows: [Function]) -> [String] { rows.map(fn(row) { row.id.copy(
 }
 
 #Test("doc blocks, blank lines between doc lines and /** */ blocks hold doctests") {
-    programs: doctest_programs("/// Lead.\n/// ```jet\n/// run: fn() {{ a() }}\n/// ```\n\n/// ```\n/// run: fn() {{ b() }}\n/// ```\nx: fn() {{}}\n/// ```text\n/// skipped\n/// ```\n/**\n * ```jet\n * run: fn() {{ c() }}\n * ```\n */\n")
-    assert_eq(programs, [String]{"run: fn() {{ a() }}\n", "run: fn() {{ b() }}\n", "run: fn() {{ c() }}\n"})
+    programs: doc_programs("/// Lead.\n/// ```jet\n/// run: fn() {{ a() }}\n/// ```\n\n/// ```\n/// run: fn() {{ b() }}\n/// ```\nx: fn() {{}}\n/// ```text\n/// skipped\n/// ```\n/**\n * ```jet\n * run: fn() {{ c() }}\n * ```\n */\n")
+    assert_eq(programs.map(fn(program) { program.line }), [Int]{2, 6, 14})
+    assert_eq(programs.map(fn(program) { program.body.copy() }), [String]{"run: fn() {{ a() }}\n", "run: fn() {{ b() }}\n", "run: fn() {{ c() }}\n"})
 }
 
 put: fn(root: String, path: String, source: String) -[FS]> () {
