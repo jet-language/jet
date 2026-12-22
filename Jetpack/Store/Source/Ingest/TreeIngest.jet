@@ -461,15 +461,24 @@ store_quarantine_invalid_entry: fn(verification: StoreVerification, roots: Hanga
     if proof.trusted() {
         return
     }
-    // Remove output bytes only on PROVEN drift: the forced real hash bypasses
-    // the memo and the seal and disagrees with the recorded digest. An
-    // unprovable read is not proof of drift; the record is quarantined either way.
+    // A changed payload that was hardlinked into the shared CAS loses its
+    // original pool key. The envelope walk proves the link topology is
+    // invalid before it can return a digest. Quarantine the canonical
+    // directory in either case. Never move another path on a read error.
+    canonical: files.join(files.join(roots.hangar_dir(), STORE_OBJECTS_DIR), found.envelope.output_hash)
     quarantine_output: if {
         found.envelope.output_hash == "" -> false
-        else -> if store_try_entry_output_hash(verification, roots, found, force_full: true) == {
-            .Ok(actual) -> actual != found.envelope.output_hash
-            .Err(_) -> if store_try_entry_output_hash(verification, roots, found) == .Ok(actual) { actual != found.envelope.output_hash } else { false }
+        found.out == canonical -> {
+            if pkg_try_output_hash_of_in_hangar(found.out, roots.hangar_dir(), found.platform_artifact_kind != "") == {
+                .Ok(actual) -> actual != found.envelope.output_hash
+                .Err(problem) -> {
+                    if problem == .Hardlink(_, _, _) && files.stat(found.out) == .Ok(info) {
+                        info.is_dir && !info.is_symlink
+                    } else { false }
+                }
+            }
         }
+        else -> if store_try_entry_output_hash(verification, roots, found, force_full: true) == .Ok(actual) { actual != found.envelope.output_hash } else { false }
     }
     ^permissions: MovePathPermissions.default()
     ^move_failure: StoreError?{None}

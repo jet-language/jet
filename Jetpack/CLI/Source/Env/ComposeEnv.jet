@@ -50,6 +50,10 @@ use {
 EnvReadyStats: struct {
     total: Int,
     cache_hits: Int,
+    built: Int{0},
+    downloaded: Int{0},
+    substituted: Int{0},
+    outcomes: [String]{[String]{}},
     realized: [environment_stamp.EnvironmentSelection],
 
     empty: fn() -> EnvReadyStats {
@@ -61,7 +65,38 @@ EnvReadyStats: struct {
     record: fn(^self, entry: hangar_roots.StoreEntry, state: realizations.SourceState) {
         self.total += 1
         if state == realizations.SourceState.Cached || state == realizations.SourceState.Substituted { self.cache_hits += 1 }
+        if state == {
+            .Cached -> {}
+            .Substituted -> { self.substituted += 1 }
+            .Downloaded -> { self.downloaded += 1 }
+            .Built -> {
+                self.built += 1
+                if producer_record.ProducerRecord.decode(entry.producer_record) == .Ok(producer) {
+                    class: producer.facts.get("build.sandbox") ?? ""
+                    policy: producer.facts.get("build.sandbox_policy") ?? ""
+                    if sandbox_status.env_sandbox_receipt_is_truthful(class, policy) {
+                        self.outcomes.push("{class} ({policy})")
+                    }
+                }
+            }
+        }
         self.realized.push(environment_stamp.store_environment_entry_selection(entry))
+    }
+
+    report_preparation: fn(self, theme: terminal.Theme) -[IO, FS, Env, Exec, Time.Wait, State]> {
+        if self.total == 0 { return }
+        ^counts: [String]{}
+        if self.built > 0 { counts.push("{self.built} built") }
+        if self.downloaded > 0 { counts.push("{self.downloaded} downloaded") }
+        if self.substituted > 0 {
+            sandbox_status.env_warn_sandbox_fallback(theme)
+            counts.push("{self.substituted} substituted")
+        }
+        cached: self.cache_hits - self.substituted
+        if cached > 0 { counts.push("{cached} cached") }
+        theme.status(counts.join(", "))
+        if self.cache_hits == self.total { theme.detail("build sandbox outcome: verified cache only") }
+        loop outcome in self.outcomes { theme.detail("build sandbox outcome: {outcome}") }
     }
 
     // Refresh each selection to the most recently used matching entry.

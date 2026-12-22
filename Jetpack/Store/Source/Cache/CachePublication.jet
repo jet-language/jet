@@ -287,12 +287,20 @@ store_verify_cache_transfer: fn(verification: StoreVerification, roots: HangarRo
 // Restore `target` from the first verifying mirror into `destination`, which
 // must not exist yet. A failed restore removes its partial output.
 store_substitute_cache_entry: fn(verification: StoreVerification, roots: HangarRoots, target: String, role: String, destination: String) -> CacheTransferReport StoreError! {
+    expected: store_cache_select_entry(verification, roots, target)!
+    store_substitute_expected(verification, roots, target, role, destination, expected)!
+}
+
+// The recovery path already has the candidate's metadata. Listing every
+// verified output here would require the damaged payload to be healthy
+// before a mirror could repair it. All signature, builder, receipt and
+// decoded-content checks below apply to both paths.
+store_substitute_expected: fn(verification: StoreVerification, roots: HangarRoots, target: String, role: String, destination: String, expected: StoreEntry) -> CacheTransferReport StoreError! {
     binding: store_read_cache_binding(roots, role)!
     if store_archive_lstat_ok(destination) != None {
         return Err(StoreError.InvalidData("cache substitution destination already exists"))
     }
     store_cache_validate_path_components(destination)!
-    expected: store_cache_select_entry(verification, roots, target)!
     store_cache_ensure_reproducible_for_shared_cache(roots, expected)!
     key: store_cache_read_trust_key(binding.trust_key)!
     store_cache_verify_writer_authority(roots, expected, role, key)!
@@ -361,8 +369,7 @@ store_substitute_cache_entry: fn(verification: StoreVerification, roots: HangarR
 store_cache_restore_artifact: fn(roots: HangarRoots, role: String, expected: StoreEntry, artifact: CacheArtifact, key: TrustKey, destination: String) -> NarStats StoreError! {
     artifact.info.verify(key)!
     store_cache_verify_artifact_bytes(artifact.info, artifact.nar)!
-    stats: store_read_nar(artifact.nar, destination)!
-    store_seal_node(destination)!
+    stats: store_cache_decode_payload(artifact.nar, destination, expected)!
     actual: pkg_try_output_hash_of(destination)!
     if actual != expected.envelope.output_hash {
         return Err(StoreError.InvalidData("restored output hash {actual} disagrees with {expected.envelope.output_hash}"))
@@ -704,9 +711,28 @@ store_cache_verify_decoded_output_hash: fn(roots: HangarRoots, expected: StoreEn
     }
 }
 
+// Core's held-directory copier creates private directories (0700), which
+// seal to 0500. NAR carries executable bits for files but no directory modes.
+// Restore those private directories before checking the original digest.
+store_cache_private_directories: fn(path: String) StoreError! {
+    info: files.stat(path)!
+    if info.is_symlink || !info.is_dir { return }
+    loop child in files.list_dir(path)! { store_cache_private_directories(child.path)! }
+    files.set_mode(path, 0o700)!
+}
+
+store_cache_decode_payload: fn(nar: [U8], destination: String, expected: StoreEntry) -> NarStats StoreError! {
+    stats: store_read_nar(nar, destination)!
+    producer: ProducerRecord.decode(expected.producer_record)!
+    if producer.provider == "core" && producer.facts.get("source.kind") == Val("core-package-tree") {
+        store_cache_private_directories(destination)!
+    }
+    store_seal_node(destination)!
+    Ok(stats)
+}
+
 store_cache_decode_and_compare: fn(staging: String, expected: StoreEntry, nar: [U8]) StoreError! {
-    store_read_nar(nar, staging)!
-    store_seal_node(staging)!
+    _: store_cache_decode_payload(nar, staging, expected)!
     actual: pkg_try_output_hash_of(staging)!
     if actual != expected.envelope.output_hash {
         return Err(StoreError.InvalidData("decoded output hash {actual} disagrees with {expected.envelope.output_hash}"))
