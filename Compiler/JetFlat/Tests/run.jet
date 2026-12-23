@@ -996,6 +996,7 @@ bends: fn(g: ^Gen, depth: Int) {
         say(^g, flat.O_BITXOR, all, all, s, 0, 0)
         g.ready[v] = 1
         g.ready[s] = 1
+        if random(^g, 2) == 0 { asked_rarely(^g, i, x, y, all, one) }
     }
     if early == 2 { body(^g, depth + 1) }
     z: value(^g, sort)
@@ -1036,6 +1037,42 @@ bends: fn(g: ^Gen, depth: Int) {
     g.ready[y] = 1
     g.ready[all] = 1
     look(^g, [Int]{x, y, all})
+}
+
+// A call that only some turns make; its number, big or not, is compared before
+// anything else asks about it, and ends in the same turn.
+asked_rarely: fn(g: ^Gen, i: Int, x: Int, y: Int, all: Int, one: Int) {
+    some: value(^g, BOOL)
+    before: g.ready.copy()
+    in_block: random(^g, 2) == 0
+    odd: value(^g, INT)
+    say(^g, flat.O_BITAND, odd, i, one, 0, 0)
+    say(^g, if in_block { flat.O_EQ } else { flat.O_NE }, some, odd, one, 0, 0)
+    if in_block {
+        open(^g, flat.O_BLOCK, 0)
+        say(^g, flat.O_BR_IF, -1, some, 0, g.opens[g.opens.len() - 1], 0)
+    } else { open(^g, flat.O_IF, some) }
+    // a word, not an exact number: a big one of those would leave the first copy
+    much: value(^g, S64)
+    amount: random(^g, 3) * 1311768467463790320
+    say(^g, flat.O_CONST, much, amount, 0, 0, 0)
+    at: g.lists.len()
+    loop v in [Int]{much, i, x, y} { g.lists.push(v) }
+    // its own to end: only a big one is something to end
+    got: value(^g, OWNED)
+    say(^g, G_CALL, got, at, 4, 0, 0)
+    stop(^g, flat.ASK_EDX)
+    more: value(^g, BOOL)
+    how: if random(^g, 2) == 0 { flat.O_GT } else { flat.O_LT }
+    say(^g, how, more, got, i, 0, 0)
+    open(^g, flat.O_IF, more)
+    say(^g, flat.O_CONST, y, 9, 0, 0, 0)
+    shut(^g)
+    // arithmetic would ask its result and hide a question left out
+    if random(^g, 2) == 0 { say(^g, flat.O_BITXOR, all, all, got, 0, 0) }
+    say(^g, G_DROP, -1, got, 0, 0, 0)
+    back(^g, before)
+    shut(^g)
 }
 
 stepped: fn(g: ^Gen, i: Int, one: Int) {
@@ -1140,10 +1177,11 @@ OWNER_NUMBER: 15
 owner_case: fn(w: ^flat.Work, steps: [Int]) -> Int {
     flat.w_begin(^w, 1, 0)
     object: flat.symbol(F_OBJECT, flat.SYM_FUNCTION)
-    loop s in 0..<9 {
-        if s == 5 { flat.w_value(^w, flat.KIND_BOOL, 1, 8, 0, flat.DROP_NONE) } else if s == 6 { flat.w_value(^w, flat.KIND_AGGREGATE, 40, 0, 0, object) } else if s > 6 { flat.w_value(^w, flat.KIND_INT, 8, 64, 1, flat.DROP_INT) } else { flat.w_value(^w, flat.KIND_POINTER, 8, 64, 0, object) }
+    // 9 and 10 are plain numbers, 11 an exact one, each made at one row
+    loop s in 0..<12 {
+        if s == 9 || s == 10 { flat.w_value(^w, flat.KIND_WORD, 8, 64, 1, flat.DROP_NONE) } else if s == 5 { flat.w_value(^w, flat.KIND_BOOL, 1, 8, 0, flat.DROP_NONE) } else if s == 6 { flat.w_value(^w, flat.KIND_AGGREGATE, 40, 0, 0, object) } else if s > 6 { flat.w_value(^w, flat.KIND_INT, 8, 64, 1, flat.DROP_INT) } else { flat.w_value(^w, flat.KIND_POINTER, 8, 64, 0, object) }
         flat.w_made(^w, s)
-        flat.w_made(^w, s)
+        if s < 9 { flat.w_made(^w, s) }
     }
     flat.w_start(^w, flat.KIND_UNIT, 0)
     flat.w_call(^w, 0, flat.symbol(F_MIX, flat.SYM_FUNCTION), 0)
@@ -1213,6 +1251,13 @@ owner_cases: fn(w: ^flat.Work) -> Int {
         // a number that owns nothing
         [Int]{15, 0, 1},
         [Int]{0, 1, 0, 0, 2, 0, 14, 1, 2, 2, 1, 0, 2, 2, 0},
+        // plain numbers made in one arm and in the other, or after the End
+        [Int]{6, 0, 1, 0, 9, 0, 7, 0, 0, 0, 10, 0, 3, 10, 0, 8, 0, 0},
+        [Int]{5, 0, 0, 6, 0, 0, 0, 9, 0, 8, 0, 0, 0, 10, 0, 3, 10, 0, 9, 0, 0, 8, 0, 0},
+        // a plain number made beside one that ends
+        [Int]{0, 11, 0, 0, 10, 0, 2, 11, 0, 3, 10, 0},
+        // made and ended on a way that left, then made anew where a stopping one passes by
+        [Int]{6, 0, 1, 6, 0, 0, 0, 1, 0, 2, 1, 0, 8, 0, 0, 12, 0, 0, 7, 0, 0, 8, 0, 0, 4, 0, 0, 11, 0, 0, 9, 1, 0, 8, 0, 0, 0, 1, 0, 8, 0, 0, 3, 1, 0, 2, 1, 0},
     }
     wrong: [[Int]]{
         // ended on the way that jumped too
@@ -1240,6 +1285,13 @@ owner_cases: fn(w: ^flat.Work) -> Int {
         // twice on one way out, by its two names
         [Int]{0, 1, 0, 1, 2, 1, 14, 1, 2},
         [Int]{0, 1, 0, 14, 1, 1},
+        // a plain number made behind a jump, or in an arm, and read after the End
+        [Int]{5, 0, 0, 4, 0, 0, 0, 9, 0, 10, 0, 0, 0, 10, 0, 8, 0, 0, 3, 10, 0, 9, 0, 0, 8, 0, 0},
+        [Int]{5, 0, 0, 0, 9, 0, 6, 0, 0, 0, 10, 0, 8, 0, 0, 3, 10, 0, 9, 0, 0, 8, 0, 0},
+        // the same inside one more arm, and read later still
+        [Int]{5, 0, 0, 6, 0, 0, 6, 0, 0, 0, 9, 0, 8, 0, 0, 8, 0, 0, 3, 9, 0, 9, 0, 0, 8, 0, 0},
+        // made in the first arm, read in the second
+        [Int]{6, 0, 1, 6, 0, 0, 0, 9, 0, 8, 0, 0, 12, 0, 0, 7, 0, 0, 3, 9, 0, 8, 0, 0},
     }
     ^bad: 0
     loop k in 0..<clean.len() {

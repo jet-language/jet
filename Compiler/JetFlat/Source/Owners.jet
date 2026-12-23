@@ -16,8 +16,18 @@ STOPPING: -2
 // says. SHARED + s: whole, and s is the next name of the same thing, in a ring.
 SHARED: 8
 
+// Numbers made between the same two places where ways part or meet are on the
+// same ways: the first of them, `leader`, has a state, the others say -1 - it.
+// Only for what owns nothing, no pointer may name it, and one row makes.
 set_state: fn(w: ^Work, s: I64, v: I64) {
     was: w.vals[s].state
+    if was == 0 && v == 1 && w.vals[s].kind < KIND_POINTER && w.vals[s].drop == DROP_NONE && w.vals[s].defs == 1 {
+        if w.leader >= 0 {
+            w.vals[s].state = -1 - w.leader
+            return
+        }
+        w.leader = s
+    }
     if was == v { return }
     if was >= SHARED {
         // it gets something new: the old thing stays with its other names
@@ -41,7 +51,7 @@ put_state: fn(w: ^Work, s: I64, v: I64) {
 
 shared_by: fn(w: ^Work, d: I64, a: I64) {
     was: w.vals[a].state
-    if !whole(was) { return }
+    if !whole(was) || (w.vals[a].kind < KIND_POINTER && w.vals[a].drop == DROP_NONE) { return }
     put_state(^w, d, if was >= SHARED { was } else { SHARED + a })
     put_state(^w, a, SHARED + d)
 }
@@ -63,7 +73,8 @@ whole: fn(v: I64) -> Bool { v == 1 || v >= SHARED }
 check_read: fn(w: ^Work, s: I64) {
     // nobody comes here once the way has left
     if s < 0 || w.left { return }
-    v: w.vals[s].state
+    of: w.vals[s].state
+    v: if of < 0 { w.vals[-1 - of].state } else { of }
     if v == 0 || v == 2 { w.found += 1 }
     if v == 3 { w.maybe += 1 }
 }
@@ -91,6 +102,7 @@ roll_back: fn(w: ^Work, mark: I64) {
 }
 
 owners_open: fn(w: ^Work) {
+    w.leader = -1
     w.comes.push(-1)
     w.comes.push(0)
     w.comes.push(0)
@@ -101,6 +113,7 @@ owners_open: fn(w: ^Work) {
 // checked: what a turn ended and the next one needs is the caller's to know.
 owners_jump: fn(w: ^Work, depth: I64) {
     h: w.open.len() - 4 * (depth + 1)
+    w.leader = -1
     if h < 0 || w.left { return }
     if w.open[h] == O_LOOP { return }
     k: w.comes.len() - COME_WORDS * (depth + 1)
@@ -141,10 +154,16 @@ both: fn(w: Work, a: I64, b: I64) -> I64 {
     if made == 2 || w.loops.len() == 0 { made } else { 3 }
 }
 
+// Made in here by its only row, and gone or made on some ways only: that stays
+// so, and no way may read it again. Without this each End around it would go
+// through it once more, two thirds of what the Ends in a lexer went through.
+over: fn(w: Work, s: I64, old: I64, now: I64) -> Bool { (now == 2 || now == 3) && old == 0 && w.vals[s].defs == 1 }
+
 // The End of a construct whose log starts at `mark`: the state is that of the
 // way that falls into it, if any. Joins the jumps and says whether anybody comes.
 // `past`: an If without Else, which may also be passed by.
 owners_close: fn(w: ^Work, mark: I64, past: Bool) {
+    w.leader = -1
     dead: (w.comes.pop() ?? 0) == 1
     stopping: w.comes.pop() ?? 0
     count: (w.comes.pop() ?? 0) + (if past { 1 } else { 0 })
@@ -155,10 +174,35 @@ owners_close: fn(w: ^Work, mark: I64, past: Bool) {
         return
     }
     falls: !w.left
-    if head < 0 && !falls && count > 0 {
+    if head < 0 && !falls && count + stopping > 0 {
         // everybody who comes found it as it was: the usual arm that leaves
         roll_back(^w, mark)
         w.left = false
+    } else if head < 0 && count + stopping > 0 {
+        // the way that falls in meets the start: one pass, the log shortened in place
+        w.stamps += 1
+        ^to: mark
+        ^q: mark
+        end: w.log.len()
+        loop q < end {
+            s: w.log[q]
+            old: w.log[q + 1]
+            q += 2
+            if w.stamp[s] == w.stamps { skip }
+            w.stamp[s] = w.stamps
+            ^now: w.vals[s].state
+            if now == old { skip }
+            if over(w, s, old, now) { skip }
+            if count > 0 || old != 0 {
+                now = both(w, now, old)
+                w.vals[s].state = now
+                if now == old || over(w, s, old, now) { skip }
+            }
+            w.log[to] = s
+            w.log[to + 1] = old
+            to += 2
+        }
+        loop w.log.len() > to { ^_: w.log.pop() }
     } else if count + stopping > 0 {
         w.stamps += 1
         w.meet.clear()
@@ -194,7 +238,7 @@ owners_close: fn(w: ^Work, mark: I64, past: Bool) {
             // a jump that says nothing found it as it was at the start
             silent: w.meet[m + 3] < count || (w.meet[m + 4] < stopping && old != 0)
             if silent || now < 0 { now = if now < 0 { old } else { both(w, now, old) } }
-            if now != old {
+            if now != old && !over(w, s, old, now) {
                 w.log.push(s)
                 w.log.push(old)
             }

@@ -14,6 +14,8 @@ fast_end: fn(w: Work, h: I64) -> I64 {
     ^arm: I64{0}
     ^asks: I64{0}
     ^k: h
+    // the shallowest construct whose rest doesn't run every turn
+    ^rare: I64{0}
     ^room: FAST_ROWS
     loop k < w.rows.len() && k < h + 5 * FAST_ROWS && room > 0 {
         op: w.rows[k].op
@@ -21,14 +23,18 @@ fast_end: fn(w: Work, h: I64) -> I64 {
         if op == O_END {
             depth -= 1
             if arm > depth { arm = 0 }
+            if rare > depth { rare = 0 }
             if depth == 0 { return if asks > 1 { k } else { -1 } }
         } else if op >= O_BLOCK && op <= O_IF {
             if op == O_LOOP && k > h && arm == 0 { return -1 }
             depth += 1
             // an arm that never comes back stands aside
             if op == O_IF && w.rows[k].b == 1 && arm == 0 { arm = depth }
+            if op == O_IF && rare == 0 { rare = depth }
         } else if arm == 0 {
-            if op == O_CALL { return -1 }
+            // a call every turn costs more than the questions
+            if op == O_CALL && rare == 0 { return -1 }
+            if op == O_BR_IF && depth > 1 && rare == 0 { rare = depth }
             asks += asks_of(w, k)
         }
         k += 1
@@ -140,13 +146,23 @@ after_row: fn(w: ^Work, i: I64) -> I64 {
     w.again_at[i]
 }
 
-// Row i of the first copy made an exact number no test has seen yet.
+// Row i of the first copy made an exact number no test has seen yet. What a
+// call returned is asked behind its stop, which still reads the call's rdx.
 fast_made: fn(w: ^Work, i: I64) {
     op: w.rows[i].op
-    d: w.rows[i].d
+    ^from: i
+    if op == O_STOP {
+        from -= 1
+        loop from > 0 && w.rows[from].op == O_NOP { from -= 1 }
+        if w.rows[from].op != O_CALL { return }
+    } else if op == O_CALL {
+        ^next: i + 1
+        loop next < w.rows.len() && w.rows[next].op == O_NOP { next += 1 }
+        if next < w.rows.len() && w.rows[next].op == O_STOP { return }
+    } else if op != O_LOAD && op != O_MOVE && op < O_CELL { return }
     // arithmetic asks its own result
-    if d < 0 || (op != O_LOAD && op != O_MOVE && op < O_CELL) { return }
-    if w.vals[d].kind != KIND_INT || w.vals[d].uses == 0 || small(w, d) || (op == O_MOVE && w.vals[w.rows[i].a].kind == KIND_INT) { return }
+    d: w.rows[from].d
+    if d < 0 || w.vals[d].kind != KIND_INT || w.vals[d].uses == 0 || small(w, d) || (op == O_MOVE && w.vals[w.rows[i].a].kind == KIND_INT) { return }
     l: after_row(^w, i)
     load_to(^w, d, RDX)
     rr(^w, 1, RDX, RDX)
