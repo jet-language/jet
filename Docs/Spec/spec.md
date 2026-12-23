@@ -4619,6 +4619,50 @@ rows or its cap; `Traced<Loud>` does `Traced`'s work plus `Loud`'s, charged
 where `Traced<Loud>` is written. A report there names the instantiation and
 the implementation it runs.
 
+### The system calls a Linux program may make
+
+A Linux program whose entry requires neither `Exec` nor `FFI` runs locked to
+the system calls its effects need. Before its first line the runtime gives the
+kernel the list of calls: the ones the runtime itself makes, and for each
+effect the ones the Core functions under it make. A program that reads a file
+and prints has no way to open a socket, even when a bug lets injected code
+run in it:
+
+```jet
+use files: core.files
+
+run: fn() { print(files.read("prices.csv") !! "no prices") }
+```
+
+```text
+Stop: Jet.SystemCallRefused: The program's system-call filter refused a call: 41 socket
+```
+
+A refused call ends the program with `R0817`, exit status 70, the call's
+number and name and the backtrace, never silently. The lock covers every
+thread and can't be lifted, and the program can't gain privileges from a
+set-user-ID executable.
+
+- A program with `Exec` or `FFI` has no lock: the program it starts would
+  inherit it, and no table knows what native code calls. `Exec.Args` and
+  `Exec.Exit` don't count.
+- Test builds, `jet dev`, `jet debug` and any image built with
+  `--dead-code keep` have none either: they run code the entry's effects
+  don't cover. A debugger or `jet perf` attaches to a locked program from
+  outside as to any other.
+- A profiled or recorded run may also make the calls that profiling adds.
+- A web program makes no system calls: the browser's own sandbox confines it.
+
+`jet Tools/Agent/ProgramFilterRows.jet --check` proves the list: it follows
+every runtime function to the system calls it can reach and compares them with
+the effects that function declares.
+
+### The oldest Linux kernel
+
+A Jet program needs Linux 5.14 or newer. On an older kernel it stops before its
+first line with `R0814` and exit status 70. A system that calls itself newer
+but lacks a call every supported kernel has stops the same way at that call.
+
 ### Domain library effect contracts
 
 Opaque `core.crypto` values, `core.files.sealed` JETC v2 envelopes, HTTPS
