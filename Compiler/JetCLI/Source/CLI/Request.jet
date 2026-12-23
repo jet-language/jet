@@ -1429,6 +1429,7 @@ path_dependency_links: fn(
     queue: ^[DepQueueItem],
     visited_held: ^[Int],
     entry: String,
+    lock: shared5_mod.LockFile?,
     root_reach: RootPathReach,
     parent: String,
     dependencies: [String:shared4_mod.DepSpec],
@@ -1450,8 +1451,8 @@ path_dependency_links: fn(
         if dependencies[name] == .Git(_, _) {
             // The source-store entry `jet fetch` pinned in the project's
             // lock; checking it against the lock is `jet build --locked`.
-            directory: locked_git_root(entry, name) ?? return Val(shared5.report_output("", "E1202", "git dependency `{name}` is not fetched: `.jet/lock` pins no revision for it", shared5.diagnostic_copy2("E1202").why, "run `jet fetch`, then build again", color, verbs.EXIT_USER_ERROR2))
-            if authorize_dependency_root(^roots, held_roots, ^queue, ^visited_held, directory, locked_content_hash(entry, name), color) == .Val(refusal) {
+            directory: locked_git_root(lock, name) ?? return Val(shared5.report_output("", "E1202", "git dependency `{name}` is not fetched: `.jet/lock` pins no revision for it", shared5.diagnostic_copy2("E1202").why, "run `jet fetch`, then build again", color, verbs.EXIT_USER_ERROR2))
+            if authorize_dependency_root(^roots, held_roots, ^queue, ^visited_held, directory, locked_content_hash(lock, name), color) == .Val(refusal) {
                 return Val(refusal)
             }
             skip
@@ -1469,7 +1470,7 @@ path_dependency_links: fn(
             if !is_entry && !declared_by_root && !dependency_within(canonical, parent) {
                 return Val(path_dependency_escape(name, relative, parent, color))
             }
-            if authorize_dependency_root(^roots, held_roots, ^queue, ^visited_held, canonical, locked_content_hash(entry, name), color) == .Val(refusal) {
+            if authorize_dependency_root(^roots, held_roots, ^queue, ^visited_held, canonical, locked_content_hash(lock, name), color) == .Val(refusal) {
                 return Val(refusal)
             }
         }
@@ -1489,6 +1490,8 @@ path_dependency_links: fn(
 path_dependency_roots: fn(roots: ^[shared4.AuthorizedSourceRoot], entry_path: String, color: Bool, held_roots: [shared4.AuthorizedSourceRoot]) -[FS, Env]> verbs.VerbOutput? {
     entry: roots[0].canonical_path
     root_reach: root_path_reach(entry, root_dependencies(roots[0], entry_path))
+    // The project's lock, read once for every dependency of the walk.
+    lock: shared5_mod.pkg_lock_load(entry)
     ^queue: [DepQueueItem]{}
     loop slot in 0..<roots.len() {
         queue.push(DepQueueItem{from_held: false, slot: slot})
@@ -1499,11 +1502,11 @@ path_dependency_roots: fn(roots: ^[shared4.AuthorizedSourceRoot], entry_path: St
         item: queue[cursor]
         refusal: if item.from_held {
             dependencies: root_dependencies(held_roots[item.slot], "")
-            path_dependency_links(^roots, held_roots, ^queue, ^visited_held, entry, root_reach, held_roots[item.slot].canonical_path, dependencies, false, color)
+            path_dependency_links(^roots, held_roots, ^queue, ^visited_held, entry, lock, root_reach, held_roots[item.slot].canonical_path, dependencies, false, color)
         } else {
             parent: roots[item.slot].canonical_path
             dependencies: root_dependencies(roots[item.slot], if cursor == 0 { entry_path } else { "" })
-            path_dependency_links(^roots, held_roots, ^queue, ^visited_held, entry, root_reach, parent, dependencies, cursor == 0, color)
+            path_dependency_links(^roots, held_roots, ^queue, ^visited_held, entry, lock, root_reach, parent, dependencies, cursor == 0, color)
         }
         if refusal == .Val(output) { return Val(output) }
         cursor += 1
@@ -1511,11 +1514,10 @@ path_dependency_roots: fn(roots: ^[shared4.AuthorizedSourceRoot], entry_path: St
     None
 }
 
-// The source-store directory of the git dependency `name` the lock at
-// `project_root` pins, or None when it pins no revision or the entry is gone.
-locked_git_root: fn(project_root: String, name: String) -[FS, Env]> String? {
-    lock: shared5_mod.pkg_lock_load(project_root) ?? return None
-    package: lock.find_package(name) ?? return None
+// The source-store directory of the git dependency `name` the project's
+// `lock` pins, or None when it pins no revision or the entry is gone.
+locked_git_root: fn(lock: shared5_mod.LockFile?, name: String) -[FS, Env]> String? {
+    package: locked_package(lock, name) ?? return None
     pinned: if package.source == {
         .Git(_, _) -> package.locked != None
         .Root | .Path(_) | .Nix(_, _) | .Cran(_, _, _, _, _) | .LuaRocks(_, _, _, _, _) | .Registry(_, _, _, _, _, _, _, _) | .Foreign(_, _, _) -> false
@@ -1524,12 +1526,15 @@ locked_git_root: fn(project_root: String, name: String) -[FS, Env]> String? {
     Val(cli_files.realpath(source_store.pkg_source_store_path(name, package.version, package.fingerprint)) !! return None)
 }
 
-// The content hash the lock at `project_root` records for the dependency
+priv locked_package: fn(lock: shared5_mod.LockFile?, name: String) -> shared5_mod.LockedPackage? {
+    if lock == .Val(held) { held.find_package(name) } else { None }
+}
+
+// The content hash the project's `lock` records for the dependency
 // `name` (LockedPackage.content_hash), or "" when there is no lock, no row
 // for `name`, or a row without one. The native provider registry admits by it.
-locked_content_hash: fn(project_root: String, name: String) -[FS]> String {
-    lock: shared5_mod.pkg_lock_load(project_root) ?? return ""
-    package: lock.find_package(name) ?? return ""
+locked_content_hash: fn(lock: shared5_mod.LockFile?, name: String) -> String {
+    package: locked_package(lock, name) ?? return ""
     package.content_hash.copy() ?? ""
 }
 
@@ -1885,7 +1890,7 @@ ToolchainPackages: struct {
     impl identity_mod.ToolchainPackageReader {
         clone_reader: fn(self) -[]> identity_mod.ToolchainPackageReader { ToolchainPackages{} }
 
-        packages: fn(self, root: String) -[FS.Read]> [String] {
+        members: fn(self, root: String) -[FS.Read]> [String] {
             ^found: [String]{}
             workspace: cli_files.canonicalize(shared5.join(root, "Compiler")) !! return found
             found.push(workspace)
@@ -1896,6 +1901,11 @@ ToolchainPackages: struct {
                     found.push(directory)
                 }
             }
+            found
+        }
+
+        packages: fn(self, root: String) -[FS.Read]> [String] {
+            ^found: self.members(root)
             ^index: 0
             loop index < found.len() {
                 directory: found[index].copy()
