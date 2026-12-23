@@ -40,9 +40,15 @@ option_else: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Nam
     given: tables.extra[base]
     // A loop that can end by itself has a value only here.
     finds: tables.extra[base + 2] != U32{0} && tables.expr_tag[Int{given - tables.expr_base}] == .CallValue
-    value: if finds { loop_found(^body, ^program, file, names, tables, given, whole) } else { expr(^body, ^program, file, names, tables, given, TYPE_NONE) }
+    ^value: if finds { loop_found(^body, ^program, file, names, tables, given, whole) } else { expr(^body, ^program, file, names, tables, given, TYPE_NONE) }
     if value < 0 { return -1 }
     ty: Int{body.node_type[value]}
+    // `name ?? other` leaves a name of this body's own as it is, and the value
+    // gets a copy.
+    if tables.extra[base + 2] != U32{0} && tables.or_fallbacks[Int{tables.extra[base + 1]}] == .Value(_) && body.node_kind[value] == NODE_LOCAL && !type_plain(U32{ty}) && body.local_flags[Int{body.node_a[value]}] & LOCAL_BORROWED == U8{0} {
+        takes(^body, value, 113)
+        value = node_add(^body, NODE_MOVE, U32{ty}, U32{value}, U32{0}, node)
+    }
     kept: body.arm_from
     if !inherits { body.arm_from = -1 }
     // The fallback runs only sometimes.
@@ -74,14 +80,17 @@ option_else: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Nam
 
 // The value of one way of several, or of `Val` or `Ok` around it there. It owns
 // what it holds: a name of this body's own moves into it, on this way alone and
-// where `moves` says so, and a name of the arm's pattern is copied. JetSema
-// refuses every other place (E0120).
+// where `moves` says so, else as a copy; a name of the arm's pattern is copied.
+// JetSema refuses every other place (E0120).
 given_over: fn(body: ^Body, value: Int, why: Int, moves: Bool) -> Int {
     kind: body.node_kind[value]
     if type_plain(body.node_type[value]) || (kind != NODE_LOCAL && kind != NODE_FIELD) { return value }
     if pattern_part(body, value) { takes(^body, value, 112) } else {
-        if !moves || kind != NODE_LOCAL || body.local_flags[Int{body.node_a[value]}] & LOCAL_BORROWED != U8{0} { return value }
-        takes(^body, value, why)
+        if kind != NODE_LOCAL || body.local_flags[Int{body.node_a[value]}] & LOCAL_BORROWED != U8{0} { return value }
+        // Inside a larger expression JetSema leaves the name as it is.
+        copied: !moves && (why == 108 || why == 145)
+        if !moves && !copied { return value }
+        takes(^body, value, if copied { 113 } else { why })
     }
     node_add(^body, NODE_MOVE, body.node_type[value], U32{value}, U32{0}, body.node_expr[value])
 }
@@ -122,7 +131,7 @@ other_way: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameT
             other = 1 + if inner == TYPE_UNIT && tables.expr_tag[Int{fallback.id - tables.expr_base}] == .Unit { node_add(^body, NODE_VALUE, TYPE_UNIT, U32{0}, U32{0}, fallback.id) } else { expr(^body, ^program, file, names, tables, fallback.id, inner) }
             if other == 0 { return -1 }
             if body.node_type[other - 1] != TYPE_NEVER && !fits(program, ^body, tables, other - 1, inner) { return refuse(^body, 146) }
-            if whole || body.arm_from != -1 {
+            if body.node_kind[other - 1] == NODE_LOCAL || body.node_kind[other - 1] == NODE_FIELD {
                 inner_block: body.block
                 body.block = outer
                 ways_part(^body, FRAME_FORK, body.local_name.len())
