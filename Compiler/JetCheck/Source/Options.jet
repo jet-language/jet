@@ -16,27 +16,59 @@ option_val: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Name
     node_add(^body, NODE_VALUE, ty, U32{value}, U32{1}, node)
 }
 
-// `value ?? other`, `value ?? skip`, `value ?? break` or `value ?? return other`.
+// `value ?? other` for what may be absent and `call() !! other` for a call that
+// can fail. In place of a value stands a way out, or a block.
 option_else: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32) -> Int {
     row: Int{node - tables.expr_base}
     base: Int{tables.expr_a[row]}
+    // Only a step's whole value may hold statements.
+    whole: body.whole_expr == node
     value: expr(^body, ^program, file, names, tables, tables.extra[base], TYPE_NONE)
     if value < 0 { return -1 }
-    if program.type_kind[Int{body.node_type[value]}] != KIND_OPTION { return refuse(^body, 41) }
+    ty: Int{body.node_type[value]}
+    // The fallback runs only sometimes.
+    block: apart(^body)
+    if tables.extra[base + 2] != U32{0} {
+        if program.type_kind[ty] != KIND_OPTION { return refuse(^body, 41) }
+        return other_way(^body, ^program, file, names, tables, node, value, whole, block)
+    }
+    if !can_fail(^body, program, value) { return -1 }
+    // The fallback reads the error as `err`, whatever that names outside.
+    name: names_mod.name_find(names, "err") ?? return other_way(^body, ^program, file, names, tables, node, value, whole, block)
+    outer: body.name_local[Int{name.id}]
+    body.name_local[Int{name.id}] = U32{0}
+    mark: body.local_name.len()
+    error: program.argument[ty]
+    if !local_add(^body, program, file, name.id, if error == TYPE_ERR_INFERRED { TYPE_ERR } else { error }, LOCAL_READ, U32{0}) { return -1 }
+    made: other_way(^body, ^program, file, names, tables, node, value, whole, block)
+    locals_end(^body, mark)
+    body.name_local[Int{name.id}] = outer
+    made
+}
+
+// What stands after `??` or `!!`, which runs only sometimes, and the row that
+// joins it with `value`, back in block `outer`.
+other_way: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, value: Int, whole: Bool, outer: U32) -> Int {
+    base: Int{tables.expr_a[Int{node - tables.expr_base}]}
     inner: program.type_row[Int{body.node_type[value]}]
     ^other: 0
-    // The fallback runs only sometimes.
-    outer: apart(^body)
     if tables.or_fallbacks[Int{tables.extra[base + 1]}] == {
         .Value(fallback) -> {
             other = expr(^body, ^program, file, names, tables, fallback.id, inner) + 1
             if other == 0 { return -1 }
             if body.node_type[other - 1] != TYPE_NEVER && !fits(program, ^body, tables, other - 1, inner) { return refuse(^body, 146) }
         }
+        .Block(statements, last, _) -> {
+            if statements.len() > 0 && !whole { return refuse(^body, 148) }
+            last_node: if last == .Val(given) { given.id } else { U32{0} }
+            other = branch(^body, ^program, file, names, tables, statements, 0, statements.len(), last_node, body.local_name.len(), inner, false, whole) + 1
+            if other == 0 { return -1 }
+            if body.node_type[other - 1] == TYPE_NEVER { other = 0 } else if !fits(program, ^body, tables, other - 1, inner) { return refuse(^body, 146) }
+        }
         .Return(result, _) -> {
             if result == .Val(given) {
                 // Leave E0405 to JetSema. Older compilers allow a Unit call here.
-                if body.returns == TYPE_UNIT { return refuse(^body, 147) }
+                if body.returns == TYPE_UNIT && body.fails == TYPE_NONE { return refuse(^body, 147) }
                 if !leave_with(^body, ^program, file, names, tables, given.id) { return -1 }
             } else {
                 if body.returns != TYPE_UNIT { return refuse(^body, 147) }
@@ -55,7 +87,8 @@ option_else: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Nam
             drops(^body, body.loop_mark)
             stmt_add(^body, STMT_JUMP, 0, 0)
         }
-        .Block(_, _, _) | .Panic(_, _) | .BreakLabel(_, _) | .ContinueLabel(_, _) -> { return refuse(^body, 148) }
+        .Panic(_, _) -> { return refuse(^body, 158) }
+        .BreakLabel(_, _) | .ContinueLabel(_, _) -> { return refuse(^body, 157) }
     }
     body.block = outer
     node_add(^body, NODE_FALLBACK, inner, U32{value}, U32{other}, node)

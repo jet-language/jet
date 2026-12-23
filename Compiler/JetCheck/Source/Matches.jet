@@ -330,31 +330,37 @@ table_arm: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameT
     if tail { 1 } else { first }
 }
 
-// One arm: its statements, then its value, at `at` in `extra`. An arm that
-// leaves gives a row of type TYPE_NEVER.
+// One arm: its statements, then its value, at `at` in `extra`.
 arm_value: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, at: Int, mark: Int, want: U32, tail: Bool, whole: Bool) -> Int {
-    count: Int{tables.extra[at + 1]}
-    node: tables.extra[at + 2]
-    tag: tables.expr_tag[Int{node - tables.expr_base}]
+    last: tables.extra[at + 2]
+    node: if tables.expr_tag[Int{last - tables.expr_base}] == .NoElse { U32{0} } else { last }
+    branch(^body, ^program, file, names, tables, tables.list_stmt, Int{tables.extra[at]}, Int{tables.extra[at + 1]}, node, mark, want, tail, whole)
+}
+
+// `count` statements of `list` from `first`, then the value at `node`, 0 when
+// there is none: a branch that then leaves gives a row of type TYPE_NEVER. The
+// names from `mark` on are its own.
+branch: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, list: [foundation.StmtNode], first: Int, count: Int, node: U32, mark: Int, want: U32, tail: Bool, whole: Bool) -> Int {
     if count > 0 && !whole { return refuse(^body, 42) }
     if whole { step_end(^body) }
     outer: apart(^body)
     kept_expr: body.table_expr
     kept_row: body.table_row
     body.depth += 1
-    ^left: block(^body, ^program, file, names, tables, tables.list_stmt, Int{tables.extra[at]}, count, false)
+    ^left: block(^body, ^program, file, names, tables, list, first, count, false)
     ^value: -1
-    if left == 0 && tag == .Ident && body.loop_depth > 0 && body.name_local[Int{tables.expr_a[Int{node - tables.expr_base}]}] == U32{0} && names_mod.name_text(names, names_mod.Name{id: tables.expr_a[Int{node - tables.expr_base}]}) == "skip" {
+    row: if node == U32{0} { 0 } else { Int{node - tables.expr_base} }
+    if left == 0 && node != U32{0} && tables.expr_tag[row] == .Ident && body.loop_depth > 0 && body.name_local[Int{tables.expr_a[row]}] == U32{0} && names_mod.name_text(names, names_mod.Name{id: tables.expr_a[row]}) == "skip" {
         // The parser reads `-> skip` as a name; without one it goes round.
         if !whole { return refuse(^body, 42) }
         drops(^body, body.loop_mark)
         stmt_add(^body, STMT_JUMP, 1, 0)
         value = if tail { 1 } else { node_add(^body, NODE_VALUE, TYPE_NEVER, U32{0}, U32{0}, node) }
     } else if left > 0 {
-        if tag != .NoElse { return refuse(^body, 161) }
+        if node != U32{0} { return refuse(^body, 161) }
         value = if tail { 1 } else { node_add(^body, NODE_VALUE, TYPE_NEVER, U32{0}, U32{0}, node) }
     } else if left == 0 {
-        if tag == .NoElse { return refuse(^body, 60) }
+        if node == U32{0} { return refuse(^body, 60) }
         if tail { value = value_of(^body, ^program, file, names, tables, node) } else {
             if whole { body.whole_expr = node }
             value = expr(^body, ^program, file, names, tables, node, want)

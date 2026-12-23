@@ -80,7 +80,9 @@ statement_set: fn(body: ^Body, program: ^Program, file: File, names: names_mod.N
 statement_value: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, row: Int, tail: Bool, last: Bool) -> Int {
     node: tables.stmt_a[row]
     if tail { return value_of(^body, ^program, file, names, tables, node) }
+    body.whole_expr = node
     value: expr(^body, ^program, file, names, tables, node, TYPE_NONE)
+    body.whole_expr = U32{0}
     if value < 0 { return -1 }
     if body.node_type[value] == TYPE_NEVER { return refuse(^body, 161) }
     // A discarded result may owe a use regardless of call syntax.
@@ -91,6 +93,13 @@ statement_value: fn(body: ^Body, program: ^Program, file: File, names: names_mod
         if ty != TYPE_UNIT {
             if program.methods.row_access[Int{body.node_a[value]}] != ACCESS_CHANGE || (last && body.depth == 0) || !type_plain(ty) { lint_due(^body, 171) }
         }
+        stmt_add(^body, STMT_CALL, value, 0)
+        return 0
+    }
+    if body.node_kind[value] == NODE_FALLBACK {
+        // `save(x)!` drops a value the call may give, `save(x) !! 0` one written
+        // for nothing (L0508).
+        if ty != TYPE_UNIT && (body.node_b[value] != U32{0} || !type_plain(ty)) { lint_due(^body, 171) }
         stmt_add(^body, STMT_CALL, value, 0)
         return 0
     }

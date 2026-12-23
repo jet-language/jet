@@ -1,9 +1,74 @@
-// Errors as values: `call()!`, `!!`, `Ok`, `Err` and `#Todo`.
+// Errors as values: `call()!`, `Ok`, `Err` and what a function that can fail
+// hands back. `T E!` never is the type of a name: a call's row holds it until
+// `!` or `!!` takes the value out, which is what results_settled asks for.
 use {
     foundation: jet_foundation.common
     names_mod: jet_foundation.names
 }
 
 shared: module {
-error_value: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, want: U32) -> Int { refuse(^body, 499) }
+// `call()!`: the value, or this function leaves with the call's error.
+error_value: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, want: U32) -> Int {
+    row: Int{node - tables.expr_base}
+    if tables.expr_tag[row] != .Try { return refuse(^body, 499) }
+    base: Int{tables.expr_a[row]}
+    // `value?` and a text that explains the error.
+    if tables.extra[base + 2] != U32{0} || tables.extra[base + 3] != U32{0} { return refuse(^body, 498) }
+    value: expr(^body, ^program, file, names, tables, tables.extra[base], want)
+    if value < 0 || !can_fail(^body, program, value) { return -1 }
+    // Another error type needs a conversion (E2402, E2404).
+    error: program.argument[Int{body.node_type[value]}]
+    if body.fails == TYPE_NONE || (error != body.fails && !(error_plain(error) && error_plain(body.fails))) { return refuse(^body, 497) }
+    // A call that never fails owes L0537, and only the whole program tells
+    // whether an inferred `Err!` ever does.
+    if error == TYPE_ERR_INFERRED { lint_due(^body, 496) }
+    outer: apart(^body)
+    drops(^body, 0)
+    stmt_add(^body, STMT_RETURN, 0, 0)
+    body.block = outer
+    node_add(^body, NODE_FALLBACK, program.type_row[Int{body.node_type[value]}], U32{value}, U32{0}, node)
+}
+
+error_plain: fn(error: U32) -> Bool { error == TYPE_ERR || error == TYPE_ERR_INFERRED }
+
+// Whether row `value` is a call that can fail, whose mark or recovery is the
+// caller's: its result is settled here.
+can_fail: fn(body: ^Body, program: Program, value: Int) -> Bool {
+    if program.type_kind[Int{body.node_type[value]}] != KIND_RESULT || (body.node_kind[value] != NODE_CALL && body.node_kind[value] != NODE_METHOD) {
+        ^_: refuse(^body, 41)
+        return false
+    }
+    result_settled(^body, value)
+    true
+}
+
+// Checks what the function hands back at `node`: a value of its type, `Ok` or
+// `Err` around one, or something that never gets there. The row, or -1.
+handed_back: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32) -> Int {
+    row: Int{bare(tables, node) - tables.expr_base}
+    if body.fails != TYPE_NONE && tables.expr_tag[row] == .Call {
+        at: Int{tables.expr_a[row]}
+        name: tables.calls[at].name
+        good: names_mod.name_text(names, name) == "Ok"
+        if (good || names_mod.name_text(names, name) == "Err") && body.name_local[Int{name.id}] == U32{0} && file_decl(program, file, name.id) == U32{0} {
+            if tables.calls[at].type_args.len() > 0 || tables.calls[at].args.len() != 1 || tables.calls[at].args[0].mark != None || tables.calls[at].args[0].label != None || tables.calls[at].args[0].spread { return refuse(^body, 495) }
+            // `Err("text")` makes the error no declaration names.
+            into: if good { body.returns } else if error_plain(body.fails) { TYPE_STRING } else { body.fails }
+            if into == TYPE_UNIT { return refuse(^body, 495) }
+            value: expr(^body, ^program, file, names, tables, tables.calls[at].args[0].expr.id, into)
+            if value < 0 { return -1 }
+            // `Err(err)` passes on what `!!` caught.
+            again: !good && error_plain(body.fails) && body.node_type[value] == TYPE_ERR
+            if !again && !fits(program, ^body, tables, value, into) { return refuse(^body, 494) }
+            takes(^body, value, 119)
+            made: node_add(^body, NODE_VALUE, type_result(^program, body.returns, body.fails), U32{value}, U32{1}, node)
+            result_settled(^body, made)
+            return made
+        }
+    }
+    value: expr(^body, ^program, file, names, tables, node, body.returns)
+    if value < 0 { return -1 }
+    if body.node_type[value] != TYPE_NEVER && !fits(program, ^body, tables, value, body.returns) { return refuse(^body, 149) }
+    value
+}
 }
