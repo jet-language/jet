@@ -414,23 +414,31 @@ ledger_statement_end: fn(m: Module, b: ^Builder, first: Int) {
 ledger_owed: fn(m: Module, b: Builder, exit: Int, restored: [Int]) -> [Int] {
     ^owed: [Int]{}
     if !b.ledger_edge { return owed }
+    ^near: 0
     ^index: b.ledger.len() - 1
     loop index >= 0 {
         row: b.ledger[index]
         index -= 1
         slot: row.slot
         if row.unpolled || !b.fresh[slot] || row.opener < exit || restored.contains(slot) { skip }
-        if lent2(b, slot) || b.views.get(slot) != None || b.tuple_loans.get(slot) != None || ledger_answered(m, b, slot) { skip }
+        if lent2(b, slot) || b.views.get(slot) != None || b.tuple_loans.get(slot) != None || ledger_answered(m, b, slot, ^near) { skip }
         owed.push(slot)
     }
     owed
 }
 
 // Whether a guard, an owning variable, a closing variable or a part read out
-// of it answers for `slot`.
-ledger_answered: fn(m: Module, b: Builder, slot: Int) -> Bool {
-    loop guard in b.statement_guards {
-        if guard.slot == slot { return true }
+// of it answers for `slot`. `near` is the guard found last, 0 at first: values
+// are guarded in the order they are made, so the guard of the next older row is
+// the next older one, and a list of a thousand elements asks each guard once.
+ledger_answered: fn(m: Module, b: Builder, slot: Int, near: ^Int) -> Bool {
+    ^index: near
+    loop _ in 0..<b.statement_guards.len() {
+        index = if index > 0 { index - 1 } else { b.statement_guards.len() - 1 }
+        if b.statement_guards[index].slot == slot {
+            near = index
+            return true
+        }
     }
     loop binding in b.bindings {
         if binding.slot == slot && binding.owned { return true }

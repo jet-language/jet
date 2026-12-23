@@ -252,6 +252,29 @@ priv ledger_shape: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builde
     assert_eq(shared3.ledger_owed(m, b, -1, [Int]{}), [Int]{value})
 }
 
+// The search for a row's guard starts beside the guard found last. Where it
+// starts must not decide what it finds, whichever way the guards lie.
+#Test("a stop owes the unguarded values in any order of the guards") {
+    loop order in [[Int]]{[Int]{0, 1, 3}, [Int]{3, 1, 0}, [Int]{1, 3, 0}, [Int]{3}, [Int]{}} {
+        ^m: shared3.module_new()
+        m.stop_points = true
+        p: shared3.program_standalone()
+        ^b: shared3.builder_new(shared3.function_new(^m, "run", "test:ledger.order", "", "ledger.jet", 1))
+        ^values: [Int]{}
+        loop name in [String]{"a", "b", "c", "d"} {
+            node: ledger_operand(^m, p, ^b, name, foundation.TYPE_ID_STRING)
+            values.push(shared3.expr2(^m, p, ^b, node))
+        }
+        shared3.stop_point_open(^m, ^b, shared3.STOP_POLL_KEY)
+        loop index in order { b.statement_guards.push(shared3.StatementGuard{slot: values[index], opener: -1, part: -1}) }
+        ^owed: [Int]{}
+        loop index in [Int]{3, 2, 1, 0} {
+            if !order.contains(index) { owed.push(values[index]) }
+        }
+        assert_eq(shared3.ledger_owed(m, b, -1, [Int]{}), owed)
+    }
+}
+
 // A box is storage until its parts are in it: a stop before then must not run
 // its drop over what the storage happened to hold.
 #Test("storage just allocated is not the ledger's to end") {
