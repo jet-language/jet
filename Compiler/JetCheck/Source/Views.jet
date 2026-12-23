@@ -156,20 +156,11 @@ result_matched: fn(body: Body, program: Program, node: Int) -> Bool {
     false
 }
 
-// Whether a value of type `ty` surely has no View in it anywhere.
-view_free: fn(program: Program, body: Body, ty: U32, depth: Int) -> Bool {
-    if plain_value(body, ty) || ty == TYPE_STRING { return true }
-    if ty < TYPE_USER || depth == 0 { return false }
-    kind: program.type_kind[Int{ty}]
-    row: Int{program.type_row[Int{ty}]}
-    if kind == KIND_LIST || kind == KIND_OPTION { return view_free(program, body, U32{row}, depth - 1) }
-    if kind == KIND_STRUCT {
-        loop field in Int{program.struct_start[row]}..<Int{program.struct_start[row + 1]} { if !view_free(program, body, program.field_type[field], depth - 1) { return false } }
-        return true
-    }
-    if kind != KIND_ENUM { return false }
-    loop part in Int{program.payload_start[Int{program.enum_start[row]}]}..<Int{program.payload_start[Int{program.enum_start[row + 1]}]} { if !view_free(program, body, program.payload_type[part], depth - 1) { return false } }
-    true
+// Whether a value of type `ty` surely has no View in it anywhere: what a copy
+// may hold has none.
+view_free: fn(program: Program, ty: U32) -> Bool {
+    ^seen: [U32:Bool]{}
+    copy_shape(program, ty, ^seen, 128)
 }
 
 // Row `node` makes a value that owns something and also holds a view of
@@ -179,7 +170,7 @@ view_free: fn(program: Program, body: Body, ty: U32, depth: Int) -> Bool {
 holder_kept: fn(body: ^Body, program: Program, node: Int, owner: U32) -> Bool {
     loop next in (node + 1)..<body.node_kind.len() {
         if Int{body.node_a[next]} != node { skip }
-        if body.node_kind[next] == NODE_FIELD { return views_only(program, body, body.node_type[next], 4) || view_free(program, body, body.node_type[next], 6) }
+        if body.node_kind[next] == NODE_FIELD { return views_only(program, body, body.node_type[next], 4) || view_free(program, body.node_type[next]) }
         if body.node_kind[next] == NODE_FALLBACK { return body.node_b[next] == U32{0} && view_inside(program, body.node_type[next], 4) }
     }
     if !view_inside(program, body.node_type[node], 4) { return false }
