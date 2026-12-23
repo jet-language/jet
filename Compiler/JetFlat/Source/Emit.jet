@@ -429,59 +429,67 @@ math: fn(w: ^Work, i: Int) {
         l: note(^w, i, C_ROUTE, a, b, d)
         x: in_reg(^w, a, RAX)
         if !left { test_big(^w, x, l) }
-        if constant && op != O_MUL {
+        // the slow path reads both numbers again, so neither may go
+        own: target(w, d)
+        t: if held_in(w, a, own) || held_in(w, b, own) { RAX } else { own }
+        if constant {
             v: w.val[b]
-            if op == O_ADD || op == O_SUB { lea(^w, RAX, x, if op == O_ADD { v } else { 0 - v }) } else {
-                mov(^w, RAX, x)
-                apply(^w, op, RAX, b, true)
+            if op == O_ADD || op == O_SUB { lea(^w, t, x, if op == O_ADD { v } else { 0 - v }) } else if op == O_MUL { times(^w, t, x, v) } else {
+                mov(^w, t, x)
+                apply(^w, op, t, b, true)
             }
         } else {
             y: in_reg(^w, b, RCX)
             if !right { test_big(^w, y, l) }
-            if op == O_ADD { lea_sum(^w, RAX, x, y) } else {
-                mov(^w, RAX, x)
-                apply(^w, op, RAX, b, false)
+            if op == O_ADD { lea_sum(^w, t, x, y) } else {
+                mov(^w, t, x)
+                apply(^w, op, t, b, false)
             }
         }
         if op == O_MUL { jcc(^w, 0, l) }
-        if op <= O_MUL { test_big(^w, RAX, l) }
-        put(^w, d, RAX)
+        if op <= O_MUL { test_big(^w, t, l) }
+        put(^w, d, t)
         back_here(^w)
         return
     }
     // a fixed word that may not leave its range, or a narrow one that wraps
-    load_to(^w, a, RAX)
-    if op == O_MUL && unsigned && word_bits == 64 && mode != MODE_WRAP {
+    long: op == O_MUL && unsigned && word_bits == 64 && mode != MODE_WRAP
+    own: target(w, d)
+    t: if long || (held_in(w, b, own) && !held_in(w, a, own)) { RAX } else { own }
+    load_to(^w, a, t)
+    if long {
         y: in_reg(^w, b, RCX)
         rr(^w, 247, 4, y)
-    } else { apply(^w, op, RAX, b, constant) }
-    if mode == MODE_WRAP { narrow(^w, RAX, sign, word_bits) } else {
+    } else { apply(^w, op, t, b, constant) }
+    if mode == MODE_WRAP { narrow(^w, t, sign, word_bits) } else {
         l: note(^w, i, C_NUMBER, op - O_ADD, -1, -1)
         if word_bits == 64 { jcc(^w, if unsigned && op != O_MUL { 2 } else { 0 }, l) } else {
-            in_range(^w, sign, word_bits, l)
+            in_range(^w, t, sign, word_bits, l)
         }
     }
-    put(^w, d, RAX)
+    put(^w, d, t)
 }
 
-// jumps to l unless rax holds a value of `bits` bits
-in_range: fn(w: ^Work, sign: Int, bits: Int, l: Int) {
-    mov(^w, RDX, RAX)
+// jumps to l unless r holds a value of `bits` bits
+in_range: fn(w: ^Work, r: Int, sign: Int, bits: Int, l: Int) {
+    mov(^w, RDX, r)
     narrow(^w, RDX, sign, bits)
-    rr(^w, 57, RAX, RDX)
+    rr(^w, 57, r, RDX)
     jcc(^w, 5, l)
+}
+
+// r = x * v
+times: fn(w: ^Work, r: Int, x: Int, v: Int) {
+    short: v >= -128 && v < 128
+    rr(^w, if short { 107 } else { 105 }, r, x)
+    if short { b1(^w, v) } else { b4(^w, v) }
 }
 
 // r = r op b
 apply: fn(w: ^Work, op: Int, r: Int, b: Int, constant: Bool) {
     if constant {
         v: w.val[b]
-        if op == O_MUL {
-            short: v >= -128 && v < 128
-            rr(^w, if short { 107 } else { 105 }, r, r)
-            if short { b1(^w, v) } else { b4(^w, v) }
-            return
-        }
+        if op == O_MUL { return times(^w, r, r, v) }
         alu(^w, if op == { O_ADD -> 0 O_SUB -> 5 O_BITAND -> 4 O_BITOR -> 1 else -> 6 }, r, v)
         return
     }
@@ -557,7 +565,7 @@ divide: fn(w: ^Work, i: Int, exact: Bool, left: Bool, right: Bool, unsigned: Boo
                     jcc(^w, 0, over)
                 } else {
                     rr(^w, 247, 3, RAX)
-                    in_range(^w, 1, bits, over)
+                    in_range(^w, RAX, 1, bits, over)
                 }
             }
             jump(^w, out)
@@ -1128,7 +1136,7 @@ negate: fn(w: ^Work, i: Int) {
             jcc(^w, 5, l)
         }
         rr(^w, 247, 3, RAX)
-        if sign == 1 { if bits == 64 { jcc(^w, 0, l) } else { in_range(^w, 1, bits, l) } }
+        if sign == 1 { if bits == 64 { jcc(^w, 0, l) } else { in_range(^w, RAX, 1, bits, l) } }
     } else { rr(^w, 247, 3, RAX) }
     narrow(^w, RAX, sign, bits)
     put(^w, d, RAX)
@@ -1269,6 +1277,8 @@ emit: fn(w: ^Work) {
     b1(^w, 195)
     // arms that never come back
     w.outside = true
+    w.parts.clear()
+    w.parts.push(w.code.len())
     ^at: 0
     loop at < w.aside.len() {
         first: w.aside[at]
@@ -1290,8 +1300,11 @@ emit: fn(w: ^Work) {
         if last != O_RETURN && last != O_BR && last != O_UNREACHABLE && last != O_TAIL { jump(^w, back) }
         at += 5
     }
+    w.parts.push(w.code.len())
     colds(^w)
+    w.parts.push(w.code.len())
     chains(^w, leave_at)
+    w.parts.push(w.code.len())
     w.steady = false
     if w.own >= 0 { grow_path(^w, grown, entered, down) }
     shorten(^w)
