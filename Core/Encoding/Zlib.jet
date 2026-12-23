@@ -660,13 +660,30 @@ huff_lengths_valid: fn(lengths: [Int]) -> Bool { huff_tree_left(lengths) >= 0 }
 
 huff_lengths_complete: fn(lengths: [Int]) -> Bool { huff_tree_left(lengths) == 0 }
 
-huff_sym: fn(lengths: [Int], codes: [Int], acc: Int, len: Int) -> Int {
-    ^i: 0
-    loop i < lengths.len() {
-        if lengths[i] == len && codes[i] == acc { return i }
-        i += 1
+// The decoding table of a canonical code. For each code length: at `len` its
+// first code, at `16 + len` how many codes it has and at `32 + len` where
+// their symbols start; from 48 on, the symbols in the order of their codes.
+huff_table: fn(lengths: [Int]) -> [Int] {
+    ^table: [Int]{}
+    loop _ in 0..<48 { table.push(0) }
+    loop len in lengths { if len > 0 && len < 16 { table[16 + len] += 1 } }
+    ^code: 0
+    ^place: 48
+    loop bits in 1..<16 {
+        code = (code + table[15 + bits]) << 1
+        table[bits] = code
+        table[32 + bits] = place
+        place += table[16 + bits]
+        loop (symbol, len) in lengths { if len == bits { table.push(symbol) } }
     }
-    -1
+    table
+}
+
+// The symbol whose code of `len` bits is `code`, -1 when there is none.
+huff_sym: fn(table: [Int], code: Int, len: Int) -> Int {
+    nth: code - table[len]
+    if nth < 0 || nth >= table[16 + len] { return -1 }
+    table[table[32 + len] + nth]
 }
 
 inflate_dynamic: fn(r: ^BitReader, out: ^[U8], max_output_bytes: Int) -> Int {
@@ -693,7 +710,7 @@ inflate_dynamic: fn(r: ^BitReader, out: ^[U8], max_output_bytes: Int) -> Int {
         r.bad = tmp.bad
         return C_INFLATE_MALFORMED
     }
-    cl_codes: huff_codes(cl_len)
+    cl_codes: huff_table(cl_len)
     ^all_len: [Int]{}
     need: hlit + hdist
     ^prev: 0
@@ -705,7 +722,7 @@ inflate_dynamic: fn(r: ^BitReader, out: ^[U8], max_output_bytes: Int) -> Int {
             bit: tmp.get_bits_lsb(1)
             acc = ((acc << 1)) | bit
             len += 1
-            sym = huff_sym(cl_len, cl_codes, acc, len)
+            sym = huff_sym(cl_codes, acc, len)
             if sym >= 0 { break }
         }
         if sym < 0 { break }
@@ -762,8 +779,8 @@ inflate_dynamic: fn(r: ^BitReader, out: ^[U8], max_output_bytes: Int) -> Int {
         r.bad = tmp.bad
         return C_INFLATE_MALFORMED
     }
-    lit_codes: huff_codes(lit_len)
-    dist_codes: huff_codes(dist_len)
+    lit_codes: huff_table(lit_len)
+    dist_codes: huff_table(dist_len)
     loop {
         ^acc: 0
         ^len: 0
@@ -772,7 +789,7 @@ inflate_dynamic: fn(r: ^BitReader, out: ^[U8], max_output_bytes: Int) -> Int {
             bit: tmp.get_bits_lsb(1)
             acc = ((acc << 1)) | bit
             len += 1
-            sym = huff_sym(lit_len, lit_codes, acc, len)
+            sym = huff_sym(lit_codes, acc, len)
             if sym >= 0 { break }
         }
         if sym < 0 || tmp.bad {
@@ -814,7 +831,7 @@ inflate_dynamic: fn(r: ^BitReader, out: ^[U8], max_output_bytes: Int) -> Int {
                     bit: tmp.get_bits_lsb(1)
                     dacc = ((dacc << 1)) | bit
                     dlen += 1
-                    dcode = huff_sym(dist_len, dist_codes, dacc, dlen)
+                    dcode = huff_sym(dist_codes, dacc, dlen)
                     if dcode >= 0 { break }
                 }
                 if tmp.bad || dcode < 0 || dcode >= C_DIST_BASE.len() {
@@ -1402,9 +1419,7 @@ InflateStream: struct {
     bfinal: Bool,
     stored_rem: Int,
     is_fixed: Bool,
-    lit_len: [Int],
     lit_codes: [Int],
-    dist_len: [Int],
     dist_codes: [Int],
     window: [U8],
     ready: Int,
@@ -1451,14 +1466,14 @@ InflateStream: struct {
         -1
     }
 
-    read_huff_sym: fn(^self, input: [U8], pos: ^Int, lengths: [Int], codes: [Int], max_bits: Int) -> Int {
+    read_huff_sym: fn(^self, input: [U8], pos: ^Int, codes: [Int], max_bits: Int) -> Int {
         ^acc: 0
         ^ln: 0
         loop ln < max_bits {
             if !self.ensure_bits(input, ^pos, 1) { return -2 }
             acc = (acc << 1) | self.take_bits(1)
             ln += 1
-            sym: huff_sym(lengths, codes, acc, ln)
+            sym: huff_sym(codes, acc, ln)
             if sym >= 0 { return sym }
         }
         -1
@@ -1471,7 +1486,7 @@ InflateStream: struct {
             if !self.ensure_bits(input, ^pos, 1) { return -2 }
             acc = (acc << 1) | self.take_bits(1)
             ln += 1
-            sym: huff_sym(self.lit_len, self.lit_codes, acc, ln)
+            sym: huff_sym(self.lit_codes, acc, ln)
             if sym >= 0 { return sym }
         }
         -1
@@ -1484,7 +1499,7 @@ InflateStream: struct {
             if !self.ensure_bits(input, ^pos, 1) { return -2 }
             acc = (acc << 1) | self.take_bits(1)
             ln += 1
-            sym: huff_sym(self.dist_len, self.dist_codes, acc, ln)
+            sym: huff_sym(self.dist_codes, acc, ln)
             if sym >= 0 { return sym }
         }
         -1
@@ -1588,13 +1603,13 @@ InflateStream: struct {
                     return C_STREAM_NEED_INPUT
                 }
                 if !huff_lengths_complete(cl_len) { return C_INFLATE_MALFORMED }
-                cl_codes: huff_codes(cl_len)
+                cl_codes: huff_table(cl_len)
                 ^all_len: [Int]{}
                 need: hlit + hdist
                 ^prev: 0
                 ^hdr_status: C_INFLATE_OK
                 loop all_len.len() < need {
-                    sym: self.read_huff_sym(input, ^pos, cl_len, cl_codes, 7)
+                    sym: self.read_huff_sym(input, ^pos, cl_codes, 7)
                     if sym == -2 {
                         hdr_status = C_STREAM_NEED_INPUT
                         break
@@ -1666,10 +1681,8 @@ InflateStream: struct {
                 if !huff_lengths_valid(lit_len) || !huff_lengths_valid(dist_len) || lit_len[256] == 0 || !has_dist {
                     return C_INFLATE_MALFORMED
                 }
-                self.lit_len = lit_len
-                self.lit_codes = huff_codes(self.lit_len)
-                self.dist_len = dist_len
-                self.dist_codes = huff_codes(self.dist_len)
+                self.lit_codes = huff_table(lit_len)
+                self.dist_codes = huff_table(dist_len)
                 self.phase = 4
             } else {
                 // Phase 4: Huffman symbol decoding (fixed or dynamic).
@@ -1773,9 +1786,7 @@ inflate_stream: fn() -> InflateStream {
         bfinal: false,
         stored_rem: 0,
         is_fixed: false,
-        lit_len: [Int]{},
         lit_codes: [Int]{},
-        dist_len: [Int]{},
         dist_codes: [Int]{},
         window: [U8]{},
         ready: 0,
