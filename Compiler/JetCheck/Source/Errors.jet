@@ -36,13 +36,17 @@ Failing: struct {
     end: [U32],
     from: [U32],
     to: [U32],
+    // A function whose errors may name a type, and the function it gets them from.
+    mixed: [U32:Bool],
+    mixed_from: [U32],
+    mixed_to: [U32],
 }
 
 // Finds the functions that surely can fail: some `Err(…)` is handed back, in
 // a line nothing reaches too, or the error of a call that surely can fail.
 // What isn't seen here stays a doubt, never a yes.
 failing: fn(program: ^Program, names: names_mod.NameTable, files: [File], sources: [Source]) {
-    ^found: Failing{row: [U32]{}, start: [U32]{}, end: [U32]{}, from: [U32]{}, to: [U32]{}}
+    ^found: Failing{row: [U32]{}, start: [U32]{}, end: [U32]{}, from: [U32]{}, to: [U32]{}, mixed: [U32:Bool]{}, mixed_from: [U32]{}, mixed_to: [U32]{}}
     ^function: U32{0}
     loop (at, source) in sources {
         found.row.clear()
@@ -51,11 +55,11 @@ failing: fn(program: ^Program, names: names_mod.NameTable, files: [File], source
         loop item in source.items {
             if item == {
                 .Func(func) -> {
-                    failing_body(^found, function, func)
+                    failing_body(^found, ^program, function, func)
                     function += U32{1}
                 }
-                .Struct(def) -> { loop func in def.methods { failing_method(^found, program, method_owner(files[at], def.name.id), func) } }
-                .Enum(def) -> { loop func in def.methods { failing_method(^found, program, method_owner(files[at], def.name.id), func) } }
+                .Struct(def) -> { loop func in def.methods { failing_method(^found, ^program, method_owner(files[at], def.name.id), func) } }
+                .Enum(def) -> { loop func in def.methods { failing_method(^found, ^program, method_owner(files[at], def.name.id), func) } }
                 .Impl(_) | .Trait(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
             }
         }
@@ -71,16 +75,37 @@ failing: fn(program: ^Program, names: names_mod.NameTable, files: [File], source
             }
         }
     }
+    more = true
+    loop more {
+        more = false
+        loop at in 0..<found.mixed_from.len() {
+            if found.mixed.get(found.mixed_from[at]) == None && (found.mixed.get(found.mixed_to[at]) != None || program.plain.get(found.mixed_to[at]) == None) {
+                found.mixed[found.mixed_from[at]] = true
+                more = true
+            }
+        }
+    }
+    loop row in found.mixed.keys() { ^_: program.plain.remove(row) }
 }
 
-failing_method: fn(found: ^Failing, program: Program, owner: U32, func: foundation.Func) {
+// What `err`, or the name in `.Err(name)`, is where row `value` failed. `Err!`
+// stands for the types its body really fails with, and only where that is
+// surely `Err` alone may the name be read; else its type stays TYPE_ERR_INFERRED.
+caught: fn(body: Body, program: Program, value: Int) -> U32 {
+    error: program.argument[Int{body.node_type[value]}]
+    if error != TYPE_ERR_INFERRED { return error }
+    if body.node_kind[value] == NODE_CALL && program.plain.get(body.node_b[value]) != None { TYPE_ERR } else { error }
+}
+
+failing_method: fn(found: ^Failing, program: ^Program, owner: U32, func: foundation.Func) {
     if owner == TYPE_NONE { return }
     row: program.own_methods.get((Int{owner} << 32) | Int{func.name.id}) ?? return
-    if row != METHOD_OTHER { failing_body(^found, row & ~METHOD_OF_TYPE, func) }
+    if row != METHOD_OTHER { failing_body(^found, ^program, row & ~METHOD_OF_TYPE, func) }
 }
 
 // Bodies come in source order but for methods after a type's own.
-failing_body: fn(found: ^Failing, row: U32, func: foundation.Func) {
+failing_body: fn(found: ^Failing, program: ^Program, row: U32, func: foundation.Func) {
+    program.plain[row] = true
     found.row.push(row)
     found.start.push(U32{func.span.start})
     found.end.push(U32{func.span.end})
@@ -108,10 +133,11 @@ failing_at: fn(found: Failing, place: U32) -> Int {
 }
 
 failing_file: fn(program: ^Program, found: ^Failing, names: names_mod.NameTable, file: File, tables: foundation.ASTTables, items: [foundation.Item]) {
+    failing_mixed(^found, program, names, file, tables)
     // Not every line of these counts. What stands in a function without a name
     // does: today's checker gives its errors to the body around it.
     loop kind in tables.stmt_tag { if kind == .ComptimeIf || kind == .ComptimeSwitch || kind == .ComptimeBlock { return } }
-    wrong: names_mod.name_find(names, "Err") ?? return
+    wrong: names_mod.NAME_ERR
     if file_decl(program, file, wrong.id) != U32{0} { return }
     loop row in 0..<tables.stmt_tag.len() {
         if tables.stmt_tag[row] == .Return { failing_value(^program, found, tables, wrong.id, tables.extra[Int{tables.stmt_a[row]}]) } else if tables.stmt_tag[row] == .TaskGroup {
@@ -143,6 +169,42 @@ failing_file: fn(program: ^Program, found: ^Failing, names: names_mod.NameTable,
         error: program.argument[result]
         if error != TYPE_NONE && error != TYPE_NEVER && !error_plain(error) { program.fails[decl >> 3] = true }
     }
+}
+
+// Notes who may fail with more than `Err`: whoever passes on an error this
+// doesn't know, or makes one of anything but a text.
+failing_mixed: fn(found: ^Failing, program: Program, names: names_mod.NameTable, file: File, tables: foundation.ASTTables) {
+    wrong: names_mod.NAME_ERR
+    loop row in 0..<tables.stmt_tag.len() {
+        if tables.stmt_tag[row] == .TaskGroup { failing_note(^found, failing_at(found, tables.extra[Int{tables.stmt_a[row]} + 6]), U32{0}) }
+    }
+    loop row in 0..<tables.expr_tag.len() {
+        kind: tables.expr_tag[row]
+        if kind == .Call {
+            at: Int{tables.expr_a[row]}
+            if tables.calls[at].name.id != wrong.id { skip }
+            if tables.calls[at].args.len() == 1 && tables.expr_tag[Int{tables.calls[at].args[0].expr.id - tables.expr_base}] == .Str { skip }
+            failing_note(^found, failing_at(found, tables.expr_span_start[row]), U32{0})
+        } else if kind == .Try {
+            decl: failing_called(program, file, tables, Int{tables.extra[Int{tables.expr_a[row]}] - tables.expr_base})
+            failing_note(^found, failing_at(found, tables.expr_span_start[row]), decl)
+            if decl & U32{7} == DECL_FUNC {
+                result: Int{program.func_result[Int{decl >> 3}]}
+                if program.type_kind[result] != KIND_RESULT || !error_plain(program.argument[result]) { failing_note(^found, failing_at(found, tables.expr_span_start[row]), U32{0}) }
+            }
+        }
+    }
+}
+
+// Body `body` fails with what the function `decl` fails with, 0 for unknown.
+failing_note: fn(found: ^Failing, body: Int, decl: U32) {
+    if body < 0 { return }
+    if decl & U32{7} != DECL_FUNC {
+        found.mixed[found.row[body]] = true
+        return
+    }
+    found.mixed_from.push(found.row[body])
+    found.mixed_to.push(decl >> 3)
 }
 
 // What `name(…)` or `module.name(…)` calls, 0 for anything else.
