@@ -45,6 +45,8 @@ def one(x):
 def judge(kind,p,fs):
     # the core refuses a generic function's own body by design (190); its calls are what a case tries
     own={m.decode() for m in re.findall(rb'^(\w+): fn<',open(p,'rb').read(),re.M)};fs=[f for f in fs if f[:2]!=('refused','190') or f[2] not in own or f[2].startswith('wrong')]
+    # and a body in assembler (400)
+    asm={m.decode() for m in re.findall(rb'FFI\(asm\)\]\n(\w+):',open(p,'rb').read())};fs=[f for f in fs if f[:2]!=('refused','400') or f[2] not in asm or f[2].startswith('wrong')]
     why=' '.join(f'{n}:{y}' for a,y,n in fs if a=='refused')
     if kind=='ok':return kind,p,'REFUSED '+why if why else ''
     named=[f for f in fs if f[2].startswith('wrong')]
