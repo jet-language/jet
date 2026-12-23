@@ -33,31 +33,49 @@ field_read: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Name
     return node_add(^body, NODE_FIELD, program.field_type[field], U32{place}, U32{field}, node)
 }
 
-// The concrete structural subset. A cycle, a hidden field or an explicit
-// opt-out needs the declaration checker. Bound work across the whole shape.
+// Whether `==` on `ty` compares its parts and runs no code of the program's.
+// A part met before adds nothing: a type that holds itself is as equal as the
+// rest of it. A hidden field, an opt-out, or a rule written for some type in
+// an `impl` of its own needs the declaration checker. `remaining` bounds the
+// parts looked at.
 has_equality: fn(program: Program, ty: U32, remaining: ^Int) -> Bool {
-    if remaining <= 0 { return false }
-    remaining -= 1
-    if ty < TYPE_USER { return type_number(ty) || ty == TYPE_STRING || ty == TYPE_CHAR || ty == TYPE_BOOL }
-    kind: program.type_kind[Int{ty}]
-    row: program.type_row[Int{ty}]
-    if kind == KIND_LIST || kind == KIND_OPTION { return has_equality(program, row, ^remaining) }
-    if program.denied_equality.get(ty) != None { return false }
-    owner: Int{row}
-    if kind == KIND_STRUCT {
-        loop field in Int{program.struct_start[owner]}..<Int{program.struct_start[owner + 1]} {
-            if !has_equality(program, program.field_type[field], ^remaining) { return false }
+    ^parts: [U32]{ty}
+    ^at: 0
+    loop at < parts.len() {
+        if remaining <= 0 { return false }
+        remaining -= 1
+        part: parts[at]
+        at += 1
+        if part < TYPE_USER {
+            // A Float on its own is number_binary's.
+            if type_number(part) || part == TYPE_STRING || part == TYPE_CHAR || part == TYPE_BOOL || (part == TYPE_FLOAT && at > 1) { skip }
+            return false
         }
-        return true
+        kind: program.type_kind[Int{part}]
+        row: program.type_row[Int{part}]
+        owner: Int{row}
+        if kind == KIND_LIST || kind == KIND_OPTION {
+            part_add(^parts, row)
+            skip
+        }
+        if kind == KIND_CORE && program.core_head[owner] == program.heads.map {
+            loop index in Int{program.core_start[owner]}..<Int{program.core_start[owner + 1]} { part_add(^parts, program.core_part[index]) }
+            skip
+        }
+        if (kind != KIND_STRUCT && kind != KIND_ENUM) || program.written_equality || program.denied_equality.get(part) != None { return false }
+        if kind == KIND_STRUCT {
+            loop field in Int{program.struct_start[owner]}..<Int{program.struct_start[owner + 1]} { part_add(^parts, program.field_type[field]) }
+            skip
+        }
+        first: Int{program.enum_start[owner]}
+        end: Int{program.enum_start[owner + 1]}
+        if first == end { return false }
+        loop index in Int{program.payload_start[first]}..<Int{program.payload_start[end]} { part_add(^parts, program.payload_type[index]) }
     }
-    if kind != KIND_ENUM { return false }
-    first: Int{program.enum_start[owner]}
-    end: Int{program.enum_start[owner + 1]}
-    loop part in Int{program.payload_start[first]}..<Int{program.payload_start[end]} {
-        if !has_equality(program, program.payload_type[part], ^remaining) { return false }
-    }
-    first < end
+    true
 }
+
+part_add: fn(parts: ^[U32], ty: U32) { if !parts.contains(ty) { parts.push(ty) } }
 
 expr_binary: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, row: Int, node: U32, want: U32) -> Int {
     base: Int{tables.expr_a[row]}

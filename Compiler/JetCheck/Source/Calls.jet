@@ -8,7 +8,7 @@ shared: module {
 // Read the wide parser argument once. A written place mark takes
 // precedence over the convention used for synthetic arguments.
 checked_argument: fn(body: ^Body, argument: foundation.CallArg, into: U32) -> U32 {
-    if into == TYPE_NONE || into & PARAM_NAMED != U32{0} || argument.spread || argument.label != None {
+    if into == TYPE_NONE || argument.spread || (into & PARAM_NAMED != U32{0} && argument.label == None) {
         ^_: refuse(^body, 131)
         return U32{0}
     }
@@ -78,25 +78,38 @@ expr_arguments: fn(body: ^Body, program: ^Program, file: File, names: names_mod.
     if result == TYPE_NONE { return refuse(^body, 129) }
     if program.func_extended[function] { body.extended_signature = true }
     if !marker_call(^body, program, function) { return -1 }
-    // An omitted default needs its own checked value and effects.
-    // The argument slice currently represents written arguments only.
-    if count != Int{program.func_start[function + 1]} - first { return refuse(^body, 130) }
+    arity: Int{program.func_start[function + 1]} - first
+    if count > arity { return refuse(^body, 130) }
+    // No bare argument follows a labelled one, so the last one tells.
+    labelled: count > 0 && arguments[offset + count - 1].label != None
     before: body.node_kind.len()
     // Reserve the final argument range first. Nested calls append after
     // it, so recursive checking cannot invalidate an earlier argument.
-    start: reserve_children(^body, count)
+    // A parameter's place holds its argument, whatever order they are written
+    // and worked out in.
+    start: reserve_children(^body, arity)
+    if labelled || count < arity { loop slot in start..<start + arity { body.list[slot] = FIELD_OPEN } }
+    ^named: false
+    ^previous: before - 1
     ^written: false
     ^displaced: 0
     loop index in 0..<count {
-        into: program.param_type[first + index]
+        ^at: index
+        if arguments[offset + index].label == .Val(given) {
+            named = true
+            at = 0
+            loop at < arity && program.param_label[first + at] != given.name.id { at += 1 }
+            if at == arity || body.list[start + at] != FIELD_OPEN { return refuse(^body, 131) }
+        } else if named { return refuse(^body, 131) }
+        into: program.param_type[first + at]
         argument: checked_argument(^body, arguments[offset + index], into)
         if argument == U32{0} { return refuse(^body, 131) }
         ty: into & PARAM_TYPE
-        label: program.param_label[first + index]
+        label: program.param_label[first + at]
         if label != U32{0} {
             row: Int{argument - tables.expr_base}
             // Preserve the opt-in positional Bool lint, including its label edits.
-            if ty == TYPE_BOOL && tables.expr_tag[row] == .Bool && !body.replay_bool {
+            if ty == TYPE_BOOL && tables.expr_tag[row] == .Bool && !named && !body.replay_bool {
                 lint_due(^body, 141)
             }
             if count > 1 && displaced < 2 {
@@ -114,16 +127,31 @@ expr_arguments: fn(body: ^Body, program: ^Program, file: File, names: names_mod.
         if value < 0 { return -1 }
         if !fits(program, ^body, tables, value, ty) { return refuse(^body, 133) }
         if writes {
-            from: if index == 0 { before } else { Int{body.list[start + index - 1]} + 1 }
-            own_add(^body, OWN_CHANGE, 137, U32{from}, U32{value}, U32{body.first_node})
+            own_add(^body, OWN_CHANGE, 137, U32{previous + 1}, U32{value}, U32{body.first_node})
             body.step_writes = true
             // Handing a place over to be changed is no read of it.
             changes(^body, value, 134)
             written = true
         }
         if into & PARAM_TAKE != U32{0} { takes(^body, value, 136) }
-        body.list[start + index] = U32{value}
+        body.list[start + at] = U32{value}
+        previous = value
     }
+    if count < arity {
+        loop at in 0..<arity {
+            if body.list[start + at] != FIELD_OPEN { skip }
+            into: program.param_type[first + at]
+            if program.param_default[first + at] == U32{0} || into & PARAM_WRITE != U32{0} { return refuse(^body, 130) }
+            value: node_add(^body, NODE_DEFAULT, into & PARAM_TYPE, U32{first + at}, U32{1}, node)
+            if into & PARAM_TAKE != U32{0} { takes(^body, value, 136) }
+            body.list[start + at] = U32{value}
+        }
+    }
+    // The second pass reads the arguments' rows in the order of the parameters.
+    if written && (labelled || count < arity) {
+        loop slot in start + 1..<start + arity { if body.list[slot] < body.list[slot - 1] { return refuse(^body, 131) } }
+    }
+    if displaced >= 2 && labelled { return refuse(^body, 140) }
     if displaced >= 2 && crossed_arguments(program, file, names, tables, arguments, offset, first, count) { return refuse(^body, 140) }
     // No other argument may name what the call may change.
     if written { own_add(^body, OWN_ARGUMENTS, 137, U32{start}, U32{before}, U32{function}) }

@@ -1,9 +1,102 @@
-// Piece 5: lambdas and calls of function values. Owner: writer 5.
+// List builders, lambdas and calls of function values.
 use {
     foundation: jet_foundation.common
     names_mod: jet_foundation.names
 }
 
 shared: module {
-lambda_expr: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, want: U32) -> Int { refuse(^body, 599) }
+// What a turn of a list builder adds: stmt_value is the row.
+STMT_ITEM: U8{42}
+
+lambda_expr: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, want: U32) -> Int {
+    row: Int{node - tables.expr_base}
+    if tables.expr_tag[row] != .CallValue { return refuse(^body, 599) }
+    base: Int{tables.expr_a[row]}
+    callee: Int{tables.extra[base] - tables.expr_base}
+    if tables.extra[base + 2] != U32{0} || tables.expr_tag[callee] != .Lambda { return refuse(^body, 599) }
+    at: Int{tables.expr_a[callee]}
+    if !tables.lambdas[at].meta.collecting_loop { return refuse(^body, 599) }
+    if tables.lambdas[at].body == {
+        .Block(statements) -> if statements.len() == 1 { list_built(^body, ^program, file, names, tables, node, statements[0].id) } else { refuse(^body, 599) }
+        .Expr(_) -> refuse(^body, 599)
+    }
+}
+
+// `[loop x in xs { … }]`, which the parser writes as a lambda run in place:
+// one loop whose body ends in an `emit` of the item.
+list_built: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, loop_stmt: U32) -> Int {
+    row: Int{loop_stmt - tables.stmt_base}
+    if tables.stmt_tag[row] != .Loop { return refuse(^body, 599) }
+    whole: body.whole_expr == node
+    body.whole_expr = U32{0}
+    first: body.first_node
+    step: body.own_op.len()
+    start: body.stmt_kind.len()
+    built_loop: body.built_loop
+    built_row: body.built_row
+    built_at: body.built_at
+    mark: body.local_name.len()
+    writes: body.step_writes
+    parent: body.current_stmt
+    body.built_loop = loop_stmt
+    body.built_row = 0
+    body.built_at = tables.extra[Int{tables.stmt_a[row]} + 3]
+    body.current_stmt = loop_stmt
+    left: statement_loop(^body, ^program, file, names, tables, row)
+    body.current_stmt = parent
+    item: body.built_row - 1
+    body.built_loop = built_loop
+    body.built_row = built_row
+    body.built_at = built_at
+    if left < 0 { return -1 }
+    if left > 0 || item < 0 { return refuse(^body, 597) }
+    if !whole {
+        // What this step read before the loop, the loop may not change.
+        loop at in step..<body.own_op.len() {
+            op: body.own_op[at] & U32{255}
+            if op != OWN_WRITE && op != OWN_CHANGE && op != OWN_PUSH { skip }
+            local: place_local(body, Int{if op == OWN_CHANGE { body.own_b[at] } else { body.own_a[at] }})
+            if local < mark { return refuse(^body, 598) }
+        }
+        // What it changed before the loop, neither the loop nor the rest of
+        // the step may name: the loop's own steps ended those claims.
+        if writes {
+            ^at: step - 1
+            loop at >= 0 && body.own_op[at] & U32{255} != OWN_STEP {
+                if body.own_op[at] & U32{255} == OWN_CHANGE && Int{body.own_b[at]} >= first { own_add(^body, OWN_CHANGE, 137, body.own_a[at], body.own_b[at], body.own_a[at]) }
+                at -= 1
+            }
+            body.step_writes = true
+        }
+        body.first_node = first
+    }
+    ty: type_list(^program, body.node_type[item])
+    if ty == TYPE_NONE { return refuse(^body, 597) }
+    node_add(^body, NODE_BUILT, ty, U32{start}, U32{item}, node)
+}
+
+// The local a place starts from, or -1.
+place_local: fn(body: Body, node: Int) -> Int {
+    ^at: node
+    loop body.node_kind[at] == NODE_FIELD || body.node_kind[at] == NODE_INDEX { at = Int{body.node_a[at]} }
+    if body.node_kind[at] == NODE_LOCAL { Int{body.node_a[at]} } else { -1 }
+}
+
+// The item a turn adds. It is asked for no type, as JetSema asks it for none
+// (loop_value_check_collecting_item), and the list owns it.
+built_item: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, row: Int) -> Int {
+    base: Int{tables.stmt_a[row]}
+    // A written `emit` has a place in the source.
+    if body.built_loop == U32{0} || body.built_row != 0 || tables.extra[base + 1] != tables.extra[base + 2] { return refuse(^body, 596) }
+    body.whole_expr = tables.extra[base]
+    value: expr(^body, ^program, file, names, tables, tables.extra[base], TYPE_NONE)
+    body.whole_expr = U32{0}
+    if value < 0 { return -1 }
+    ty: body.node_type[value]
+    if ty == TYPE_NONE || ty == TYPE_UNIT || ty == TYPE_ABSENT || ty == TYPE_NEVER { return refuse(^body, 597) }
+    takes(^body, value, 595)
+    body.built_row = value + 1
+    stmt_add(^body, STMT_ITEM, value, 0)
+    0
+}
 }
