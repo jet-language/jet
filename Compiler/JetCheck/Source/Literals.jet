@@ -243,11 +243,33 @@ struct_fields: fn(body: ^Body, program: ^Program, file: File, names: names_mod.N
 // No row is this high: the slot of a field nothing was written for.
 FIELD_OPEN: U32{0xffffffff}
 
+// `{}` and `{None}`.
+holds_nothing: fn(names: names_mod.NameTable, tables: foundation.ASTTables, written: foundation.TypedLitBody) -> Bool {
+    if written == {
+        .Empty -> true
+        .Value(value) -> {
+            row: Int{value.id - tables.expr_base}
+            tables.expr_tag[row] == .Absent || (tables.expr_tag[row] == .EnumLit && tables.extra[Int{tables.expr_a[row]}] == U32{0} && names_mod.name_text(names, names_mod.Name{id: tables.extra[Int{tables.expr_a[row]} + 1]}) == "None")
+        }
+        .Fields(_) | .Elements(_) | .Entries(_) | .ByteText(_) -> false
+    }
+}
+
 expr_literal: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, row: Int, node: U32) -> Int {
     head: Int{tables.expr_a[row]}
     if head == 0 { return refuse(^body, 30) }
     // `module.Shape.Case{…}` and `Shape.Case{…}` name a case, not a type.
-    ty: type_written(^program, file, names, tables.list_type[head - 1])
+    ^ty: type_written(^program, file, names, tables.list_type[head - 1])
+    if ty == TYPE_NONE && holds_nothing(names, tables, tables.typed_lit_bodies[Int{tables.expr_b[row]}]) {
+        // An empty list, map or option says nothing of what it could hold.
+        program.resolving = true
+        ty = type_written(^program, file, names, tables.list_type[head - 1])
+        program.resolving = false
+        ^inner: ty
+        loop program.type_kind[Int{inner}] == KIND_LIST || program.type_kind[Int{inner}] == KIND_OPTION { inner = program.type_row[Int{inner}] }
+        mapped: program.type_kind[Int{ty}] == KIND_CORE && program.core_head[Int{program.type_row[Int{ty}]}] == program.heads.map
+        if (inner == ty && !mapped) || view_type(program, inner) { return refuse(^body, 120) }
+    }
     if ty == TYPE_NONE {
         if tables.list_type[head - 1] == .Named(text) { return named_case(^body, ^program, file, names, tables, row, node, text) }
         return refuse(^body, 120)
@@ -275,7 +297,11 @@ expr_literal: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Na
             } else if program.type_kind[Int{ty}] == KIND_OPTION {
                 given: expr(^body, ^program, file, names, tables, value.id, ty)
                 if given < 0 { return -1 }
-                if body.node_type[given] != TYPE_ABSENT { return refuse(^body, 124) }
+                if body.node_type[given] != TYPE_ABSENT {
+                    // `T?{Val(x)}` is the option that `Val(x)` makes.
+                    if tables.expr_tag[Int{value.id - tables.expr_base}] == .Ident || body.node_expr[given] != value.id || !fits(program, ^body, tables, given, ty) { return refuse(^body, 124) }
+                    return given
+                }
             } else if type_number(ty) || ty == TYPE_FLOAT {
                 given: expr(^body, ^program, file, names, tables, value.id, TYPE_NONE)
                 if given < 0 { return -1 }

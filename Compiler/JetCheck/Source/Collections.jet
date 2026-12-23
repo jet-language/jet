@@ -48,8 +48,10 @@ text_literal: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Na
                 value: expr(^body, ^program, file, names, tables, inner.id, TYPE_NONE)
                 if value < 0 { return -1 }
                 ty: body.node_type[value]
-                if !(type_plain(ty) && ty != TYPE_UNIT) && ty != TYPE_STRING { return refuse(^body, 306) }
-                if indented && (ty == TYPE_STRING || ty == TYPE_CHAR) {
+                if !shown(program, ty, 8) { return refuse(^body, 306) }
+                // Its `display` may be the program's own.
+                if ty >= TYPE_USER { fact(^body, FACT_OPEN, U32{0}, node) }
+                if indented && (ty == TYPE_STRING || ty == TYPE_CHAR || ty >= TYPE_USER) {
                     if triple { return refuse(^body, 309) }
                     body.extended_literal = true
                 }
@@ -105,6 +107,26 @@ item_read: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameT
     // JetSema adds the panic edge for every list, map and range index.
     if METHOD_PANIC < 0 { fact(^body, FACT_OPEN, U32{0}, node) } else { fact(^body, FACT_EFFECT, U32{METHOD_PANIC}, node) }
     return node_add(^body, NODE_INDEX, element, U32{place}, U32{index}, node)
+}
+
+// Whether `{value}` in a text can show a value of type `ty`: all in it must
+// be, and an `#Error` type never is (JetSema type_item_auto_display).
+shown: fn(program: Program, ty: U32, depth: Int) -> Bool {
+    if (type_plain(ty) && ty != TYPE_UNIT) || ty == TYPE_STRING { return true }
+    if ty < TYPE_USER || depth == 0 || program.core_home.get(ty) != None { return false }
+    kind: program.type_kind[Int{ty}]
+    row: Int{program.type_row[Int{ty}]}
+    if kind == KIND_LIST || kind == KIND_OPTION { return shown(program, U32{row}, depth - 1) }
+    if program.type_error[Int{ty}] != U8{0} { return false }
+    if kind == KIND_STRUCT {
+        loop field in Int{program.struct_start[row]}..<Int{program.struct_start[row + 1]} { if !shown(program, program.field_type[field], depth - 1) { return false } }
+        return true
+    }
+    if kind != KIND_ENUM { return false }
+    first: Int{program.payload_start[Int{program.enum_start[row]}]}
+    end: Int{program.payload_start[Int{program.enum_start[row + 1]}]}
+    loop part in first..<end { if !shown(program, program.payload_type[part], depth - 1) { return false } }
+    true
 }
 
 view_type: fn(program: Program, ty: U32) -> Bool { program.type_kind[Int{ty}] == KIND_CORE && program.core_head[Int{program.type_row[Int{ty}]}] == program.heads.view }

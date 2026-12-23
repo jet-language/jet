@@ -144,9 +144,11 @@ crosses: fn(program: Program, ty: U32, seen: ^[U32:Bool]) -> Bool {
     // Core says of its own types elsewhere which thread may have them.
     if program.core_home.get(ty) != None { return false }
     if kind == KIND_STRUCT {
-        loop field in Int{program.struct_start[row]}..<Int{program.struct_start[row + 1]} { if !crosses(program, program.field_type[field], ^seen) { return false } }
-        return true
+        return crosses_parts(program, row, ^seen)
     }
+    if kind == KIND_PARAM { return true }
+    // A generic record: its parts, and the argument for the parameter.
+    if kind == KIND_APPLY { return crosses_parts(program, Int{program.type_row[row]}, ^seen) && crosses(program, program.argument[Int{ty}], ^seen) }
     if kind == KIND_ENUM {
         first: Int{program.payload_start[Int{program.enum_start[row]}]}
         end: Int{program.payload_start[Int{program.enum_start[row + 1]}]}
@@ -157,6 +159,13 @@ crosses: fn(program: Program, ty: U32, seen: ^[U32:Bool]) -> Bool {
     head: program.core_head[row]
     if head != program.heads.map && head != program.heads.set && head != program.heads.shared { return false }
     loop part in Int{program.core_start[row]}..<Int{program.core_start[row + 1]} { if !crosses(program, program.core_part[part], ^seen) { return false } }
+    true
+}
+crosses_parts: fn(program: Program, row: Int, seen: ^[U32:Bool]) -> Bool {
+    loop field in Int{program.struct_start[row]}..<Int{program.struct_start[row + 1]} {
+        ty: program.field_type[field]
+        if !crosses(program, if ty == TYPE_NONE { program.inside.get(U32{field}) ?? TYPE_NONE } else { ty }, ^seen) { return false }
+    }
     true
 }
 }
