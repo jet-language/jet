@@ -76,12 +76,6 @@ same_path: fn(tables: foundation.ASTTables, one: U32, other: U32) -> Bool {
     tables.expr_tag[a] == .Field && tables.expr_b[a] == tables.expr_b[b] && same_path(tables, tables.expr_a[a], tables.expr_a[b])
 }
 
-// A comparison of row `subject` with None. In a condition that can narrow the
-// name (none_named); everywhere else the option stays one.
-option_tested: fn(body: ^Body, subject: Int) {
-    if body.node_kind[subject] == NODE_LOCAL && body.local_flags[Int{body.node_a[subject]}] & LOCAL_CHANGEABLE == U8{0} { body.none_tests += 1 }
-}
-
 // `name == None` (op 13, either way round) or `name != None` (op 14), in any
 // parentheses, of a name that can't change: its local plus one, or 0.
 none_named: fn(body: Body, program: Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, op: U32) -> Int {
@@ -111,7 +105,7 @@ none_case: fn(names: names_mod.NameTable, tables: foundation.ASTTables, pattern:
 }
 
 none_written: fn(program: Program, body: Body, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32) -> Bool {
-    row: Int{node - tables.expr_base}
+    row: Int{bare(tables, node) - tables.expr_base}
     if tables.expr_tag[row] == .Absent { return true }
     if tables.expr_tag[row] == .EnumLit {
         base: Int{tables.expr_a[row]}
@@ -157,7 +151,6 @@ pattern_value: fn(body: ^Body, program: ^Program, file: File, names: names_mod.N
     mark: body.local_name.len()
     ^seen: body_seen()
     if pattern(^body, ^program, file, names, tables, tables.expr_b[row], body.node_type[subject], U32{subject + 1}, ^seen) < 0 { return -1 }
-    if mark == body.local_name.len() && program.type_kind[Int{body.node_type[subject]}] == KIND_OPTION { option_tested(^body, subject) }
     node_add(^body, NODE_PATTERN, TYPE_BOOL, U32{subject}, U32{mark}, node)
 }
 
@@ -166,43 +159,40 @@ pattern_value: fn(body: ^Body, program: ^Program, file: File, names: names_mod.N
 condition: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32) -> Int {
     // Only the outer guard resolves to its inner condition. Operands of
     // && keep their own parentheses, as in an ordinary expression.
-    value: condition_part(^body, ^program, file, names, tables, bare(tables, node))
+    value: condition_part(^body, ^program, file, names, tables, bare(tables, node), true)
     body.none_name = none_named(body, program, file, names, tables, node, OP_EQ)
     value
 }
 
 // One operand of the && at the top of a condition. After `name != None` the
-// name is its payload in the operands behind it and where the condition holds.
-condition_part: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32) -> Int {
+// name is its payload in the operands behind it and where the condition holds,
+// except in a loop's (`narrows` false). A comparison anywhere else in a
+// condition leaves the option as it is.
+condition_part: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, narrows: Bool) -> Int {
     row: Int{node - tables.expr_base}
+    if tables.expr_tag[row] == .Paren {
+        inner: bare(tables, node)
+        at: Int{inner - tables.expr_base}
+        if tables.expr_tag[at] == .Binary && tables.extra[Int{tables.expr_a[at]}] == OP_AND {
+            value: condition_part(^body, ^program, file, names, tables, inner, narrows)
+            if value >= 0 { body.node_expr[value] = node }
+            return value
+        }
+    }
     if tables.expr_tag[row] == .Binary && tables.extra[Int{tables.expr_a[row]}] == OP_AND {
         base: Int{tables.expr_a[row]}
-        left: condition_part(^body, ^program, file, names, tables, tables.extra[base + 1])
+        left: condition_part(^body, ^program, file, names, tables, tables.extra[base + 1], narrows)
         if left < 0 { return -1 }
         outer: apart(^body)
-        right: condition_part(^body, ^program, file, names, tables, tables.extra[base + 2])
+        right: condition_part(^body, ^program, file, names, tables, tables.extra[base + 2], narrows)
         body.block = outer
         if right < 0 { return -1 }
         return node_add(^body, NODE_BINARY + U8{20}, TYPE_BOOL, U32{left}, U32{right}, node)
     }
-    tests: body.none_tests
-    there: none_named(body, program, file, names, tables, node, OP_NE)
-    known: none_leaves(body, program, file, names, tables, node)
+    there: if narrows { none_named(body, program, file, names, tables, node, OP_NE) } else { 0 }
     value: condition_value(^body, ^program, file, names, tables, node)
-    // A comparison deeper inside: the full checker may see through it.
-    if value >= 0 && body.none_tests - tests != known { return refuse(^body, 194) }
     if value >= 0 { refine(^body, program, there) }
     value
-}
-
-// How many operands of the || at `node`, or `node` itself, compare a name with None.
-none_leaves: fn(body: Body, program: Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32) -> Int {
-    row: Int{bare(tables, node) - tables.expr_base}
-    if tables.expr_tag[row] == .Binary && tables.extra[Int{tables.expr_a[row]}] == OP_OR {
-        base: Int{tables.expr_a[row]}
-        return none_leaves(body, program, file, names, tables, tables.extra[base + 1]) + none_leaves(body, program, file, names, tables, tables.extra[base + 2])
-    }
-    if none_named(body, program, file, names, tables, node, OP_EQ) + none_named(body, program, file, names, tables, node, OP_NE) > 0 { 1 } else { 0 }
 }
 
 condition_value: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32) -> Int {
@@ -224,7 +214,7 @@ arm_head: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTa
         if arm_head(^body, ^program, file, names, tables, tables.extra[base + 1], subject, ^seen) < 0 { return -1 }
         loop seen.rows.len() > named { ^_: seen.rows.pop() }
         outer: apart(^body)
-        test: condition_part(^body, ^program, file, names, tables, tables.extra[base + 2])
+        test: condition_part(^body, ^program, file, names, tables, tables.extra[base + 2], true)
         body.block = outer
         if test < 0 { return -1 }
         stmt_add(^body, STMT_GUARD, test, 0)
