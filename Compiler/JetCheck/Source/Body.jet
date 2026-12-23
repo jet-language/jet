@@ -70,6 +70,9 @@ NODE_LIST: U8{39}
 // A method's table row and the start of [receiver, written arguments].
 NODE_METHOD: U8{40}
 NODE_MOVE: U8{41}
+// A field a literal leaves out takes its declared default: a is the field's
+// row, node_expr the literal. The default's own syntax belongs to the field.
+NODE_DEFAULT: U8{42}
 
 // One worker's workspace; its columns keep their buffers from body to body.
 Body: struct {
@@ -120,6 +123,17 @@ Body: struct {
     stmt_kind: [U8],
     stmt_value: [U32],
     stmt_local: [U32],
+    // The subject of the innermost table (`if kind_of(x) == { … }`), its syntax
+    // row and its checked row: every arm names it, and it runs once.
+    table_expr: U32,
+    table_row: U32,
+    // The syntax row that is a step's whole value: only there may an `if`
+    // used as a value hold statements, for nothing else of the step ran yet.
+    whole_expr: U32,
+    // The row after the last `if name == literal { … }` without an `else`, and
+    // that name: a second one right after it owes L0514.
+    guard_end: Int,
+    guard_name: U32,
     // Original statement id and block for each emitted row, including exits.
     current_stmt: U32,
     // Only the outermost expression of an immutable local initialiser.
@@ -189,9 +203,15 @@ STMT_RANGE: U8{12}
 // `loop { … }`: only a jump or a return leaves it. A jump's stmt_local is the
 // row of the loop it leaves or goes round, plus one, set when the loop ends.
 STMT_FOREVER: U8{13}
+// Ends an arm of an `if` used as a value: stmt_value is the row it gives. The
+// NODE_CHOICE rows made after the `if`'s STMT_END join these rows.
+STMT_VALUE: U8{14}
+// `.Case(x) && test`: after STMT_ARM, the arm is taken only if row stmt_value
+// holds, else the next arm is tried.
+STMT_GUARD: U8{15}
 
 body_new: fn() -> Body {
-    Body{plain_nominal: [U8]{}, node_kind: [U8]{}, node_type: [U32]{}, node_a: [U32]{}, node_b: [U32]{}, node_expr: [U32]{}, node_root: [U32]{}, node_taken: [U8]{}, clean_local: [U32]{}, clean_flag: [U32]{}, clean_parent: [U32]{}, exit_at: [U32]{}, exit_head: [U32]{}, exit_stop: [U32]{}, clean_of: [U32]{}, own_op: [U32]{}, own_a: [U32]{}, own_b: [U32]{}, own_c: [U32]{}, own_rows: 0, own_live: [U8]{}, typed: false, step_writes: false, list: [U32]{}, stmt_kind: [U8]{}, stmt_value: [U32]{}, stmt_local: [U32]{}, current_stmt: U32{0}, binding_expr: foundation.AST_NO_RANGE, stmt_syntax: [U32]{}, stmt_block: [U32]{}, gate_effects: false, replay_bool: false, pending_lint: 0, extended_signature: false, extended_comparison: false, extended_literal: false, raw_depth: 0, depth: 0, loop_depth: 0, loop_mark: 0, returns: TYPE_NONE, local_name: [U32]{}, local_type: [U32]{}, local_flags: [U8]{}, local_block: [U32]{}, local_pins: [U32]{}, local_views: [U32]{}, name_local: [U32]{}, block: U32{1}, blocks: U32{1}, first_node: 0, write_root: [U32]{}, write_end: [U32]{}, function: U32{0}, fact_kind: [U32]{}, fact_a: [U32]{}, fact_b: [U32]{}, settled: [U32]{}, why: 0}
+    Body{plain_nominal: [U8]{}, node_kind: [U8]{}, node_type: [U32]{}, node_a: [U32]{}, node_b: [U32]{}, node_expr: [U32]{}, node_root: [U32]{}, node_taken: [U8]{}, clean_local: [U32]{}, clean_flag: [U32]{}, clean_parent: [U32]{}, exit_at: [U32]{}, exit_head: [U32]{}, exit_stop: [U32]{}, clean_of: [U32]{}, own_op: [U32]{}, own_a: [U32]{}, own_b: [U32]{}, own_c: [U32]{}, own_rows: 0, own_live: [U8]{}, typed: false, step_writes: false, list: [U32]{}, stmt_kind: [U8]{}, stmt_value: [U32]{}, stmt_local: [U32]{}, table_expr: U32{0}, table_row: U32{0}, whole_expr: U32{0}, guard_end: 0, guard_name: U32{0}, current_stmt: U32{0}, binding_expr: foundation.AST_NO_RANGE, stmt_syntax: [U32]{}, stmt_block: [U32]{}, gate_effects: false, replay_bool: false, pending_lint: 0, extended_signature: false, extended_comparison: false, extended_literal: false, raw_depth: 0, depth: 0, loop_depth: 0, loop_mark: 0, returns: TYPE_NONE, local_name: [U32]{}, local_type: [U32]{}, local_flags: [U8]{}, local_block: [U32]{}, local_pins: [U32]{}, local_views: [U32]{}, name_local: [U32]{}, block: U32{1}, blocks: U32{1}, first_node: 0, write_root: [U32]{}, write_end: [U32]{}, function: U32{0}, fact_kind: [U32]{}, fact_a: [U32]{}, fact_b: [U32]{}, settled: [U32]{}, why: 0}
 }
 
 plain_value: fn(body: Body, ty: U32) -> Bool {
@@ -228,6 +248,9 @@ body_reset: fn(body: ^Body, names: Int) {
     body.stmt_kind.clear()
     body.stmt_value.clear()
     body.stmt_local.clear()
+    body.table_expr = U32{0}
+    body.whole_expr = U32{0}
+    body.guard_name = U32{0}
     body.current_stmt = U32{0}
     body.binding_expr = foundation.AST_NO_RANGE
     body.stmt_syntax.clear()
