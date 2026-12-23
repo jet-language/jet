@@ -738,19 +738,28 @@ check_function2: fn(func: foundation.Func, owner_generic_names: [String], bindin
     // 2. Local bindings and parameters: the rows still in scope (including
     // loop and pattern bindings), then the rows a rollback dropped from a
     // nested block (an `if` or match arm, a fallback route, a lambda body).
-    start_index: if bindings_start >= 0 && bindings_start <= check.scopes.bindings.len() { bindings_start } else if check.scopes.base_binding_count > 0 { check.scopes.base_binding_count } else { 0 }
     // The module's text is read in place: a copy per function cost more than
-    // the rest of this check.
+    // the rest of this check. Only a Core module mounted from its image has
+    // no byte table.
+    if graph.modules[module_index].source_bytes.len() > 0 {
+        check_locals(graph.modules[module_index].source_bytes, bindings_start, retired_start, check_prelude, program, ^check)
+    } else {
+        check_locals(graph.modules[module_index].source.bytes(), bindings_start, retired_start, check_prelude, program, ^check)
+    }
+}
+
+check_locals: fn(bytes: [U8], bindings_start: Int, retired_start: Int, check_prelude: Bool, program: ProgramTables, check: ^BodyCheck) {
+    start_index: if bindings_start >= 0 && bindings_start <= check.scopes.bindings.len() { bindings_start } else if check.scopes.base_binding_count > 0 { check.scopes.base_binding_count } else { 0 }
     ^seen: [Int:Bool]{}
     loop index in start_index..<check.scopes.bindings.len() {
         if check.scopes.bindings[index].frame <= 0 { skip }
-        if local_report(check.scopes.bindings[index], false, graph.modules[module_index].source_bytes, check_prelude, program, check, ^seen) == .Val(diagnostic) {
+        if local_report(check.scopes.bindings[index], false, bytes, check_prelude, program, check, ^seen) == .Val(diagnostic) {
             check.diagnostics.push(diagnostic)
         }
     }
     retired_from: if retired_start >= 0 && retired_start <= check.scopes.retired_bindings.len() { retired_start } else { check.scopes.retired_bindings.len() }
     loop index in retired_from..<check.scopes.retired_bindings.len() {
-        if local_report(check.scopes.retired_bindings[index], true, graph.modules[module_index].source_bytes, check_prelude, program, check, ^seen) == .Val(diagnostic) {
+        if local_report(check.scopes.retired_bindings[index], true, bytes, check_prelude, program, check, ^seen) == .Val(diagnostic) {
             check.diagnostics.push(diagnostic)
         }
     }
