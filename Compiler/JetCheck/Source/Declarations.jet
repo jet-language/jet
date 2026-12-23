@@ -218,6 +218,7 @@ listed: fn(program: ^Program, own: ^[U32:U32], owner: U32, name: U32, decl: U32,
 link: fn(program: Program, names: names_mod.NameTable, file: ^File, source: Source, modules: [String:Int], own: [U32:U32]) {
     file.blocks.clear()
     loop name in SHARED_BLOCKS { if modules.get("{source.package}.{name}") == .Val(number) { file.blocks.push(U32{number} | MODULE_NEAR) } }
+    if names_mod.name_find(names, PRELUDE) == .Val(core) { file.blocks.push(MODULE_CORE | core.id) }
     file.decl = own.copy()
     file.alias = [U32:U32]{}
     file.brought = [U32:Bool]{}
@@ -703,6 +704,35 @@ copy_words: fn(program: ^Program, parsed: foundation.ParseResult) {
         }
     }
 }
+
+// The Prelude's plain enums and the error of its files, which every file may
+// name bare. Called before the program's own declarations get their numbers.
+prelude_types: fn(program: ^Program, names: ^names_mod.NameTable, parsed: foundation.ParseResult) {
+    home: Int{MODULE_CORE | names_mod.name_intern(^names, PRELUDE).id} << 32
+    loop item in parsed.program.items {
+        if item == .Enum(def) {
+            if !def.is_pub || def.type_params.len() > 0 || def.is_linear || def.is_must_use || def.groups.len() > 0 || def.fields.len() > 0 || def.type_markers.len() > 0 || def.serde_markers.len() > 0 || def.derives.len() > 0 || def.trait_impls.len() > 0 || def.state != None || def.effect_impl != None || def.c_tag != None || def.cap != None { skip }
+            ^unit: def.variants.len() > 0
+            loop variant in def.variants { if variant.payload != .Unit { unit = false } }
+            if !unit { skip }
+            row: U32{program.payload_type.len()}
+            program.payload_type.push(U32{0})
+            ty: type_made(^program, KIND_ENUM, row)
+            loop variant in def.variants {
+                program.variant_name.push(names_mod.name_intern(^names, names_mod.name_text(parsed.names, variant.name)).id)
+                program.payload_start.push(U32{program.payload_name.len()})
+            }
+            program.enum_start.push(U32{program.variant_name.len()})
+            program.members[home | Int{names_mod.name_intern(^names, names_mod.name_text(parsed.names, def.name)).id}] = ty * U32{8} + DECL_TYPE
+        }
+    }
+    failed: names_mod.name_intern(^names, "IOError").id
+    error: type_core(^program, failed, [U32]{})
+    program.type_error[Int{error}] = ERROR_OPEN
+    program.members[home | Int{failed}] = error * U32{8} + DECL_OPAQUE
+}
+
+PRELUDE: "core.prelude"
 
 // Visibility and an early unresolved name restrict field reads. Neither
 // hides the declared part from a deep copy. Follow wrappers without
