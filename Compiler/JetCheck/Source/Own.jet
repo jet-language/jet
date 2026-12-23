@@ -345,6 +345,10 @@ own_loosen: fn(body: ^Body, program: Program, node: Int, root: U32, header: Bool
     loop local in 0..<body.own_live.len() {
         if body.own_live[local] == U8{0} || body.local_views[local] != root || !places_meet(body, Int{body.local_whole[local]}, node) { skip }
         holds: body.local_holds[local]
+        if holds != HOLDS_ITEM && own_dead(body, program, local, node) {
+            flow_set(^body, local, GONE)
+            skip
+        }
         whole: body.node_kind[Int{body.local_whole[local]}]
         if whole != NODE_LOCAL && whole != NODE_FIELD && whole != NODE_INDEX && whole != NODE_FALLBACK { return false }
         if holds == HOLDS_ITEM {
@@ -360,6 +364,13 @@ own_loosen: fn(body: ^Body, program: Program, node: Int, root: U32, header: Bool
         if later { return false }
         flow_set(^body, local, GONE)
     }
+    true
+}
+
+// Whether neither `local` nor a name for a part of it is read once place `node` changed.
+own_dead: fn(body: Body, program: Program, local: Int, node: Int) -> Bool {
+    if own_looped(body, local) || own_read_after(body, body.own_rows - 1, local) || own_waiting(body, program, local, node) { return false }
+    loop other in local + 1..<body.own_live.len() { if body.own_live[other] != U8{0} && body.local_views[other] == U32{local + 1} && !own_dead(body, program, other, node) { return false } }
     true
 }
 
