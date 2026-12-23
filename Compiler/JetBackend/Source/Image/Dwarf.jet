@@ -59,6 +59,7 @@
 // The other addresses (`.debug_addr`'s, the call sites', `.debug_line`'s and
 // `.debug_jetline`'s) and the section offsets are relocations against
 // section symbols, so any ELF linker can place the sections.
+use names_mod: jet_foundation.names
 use threads_mod: jet_foundation.threads
 use {
     emission
@@ -1627,11 +1628,37 @@ jet_line_chunks: fn(kept: [Int], debug_value: [emission.X64FunctionDebug], bound
     done
 }
 
+// The offset in `strings` of `text`, written there once: `at` holds it by the
+// text's id in `texts` (-1: not written yet).
+string_once: fn(strings: ^[U8], texts: ^names_mod.NameTable, at: ^[Int], text: String) -> Int {
+    id: names_mod.name_index(names_mod.name_intern(^texts, text))
+    loop at.len() <= id { at.push(-1) }
+    if at[id] < 0 {
+        at[id] = strings.len()
+        string(^strings, text)
+    }
+    at[id]
+}
+
+#Test("a name of the line table stands once and every use names it") {
+    ^strings: [U8]{}
+    ^texts: names_mod.name_table_sized(2)
+    ^at: [Int]{-1}
+    first: string_once(^strings, ^texts, ^at, "close")
+    other: string_once(^strings, ^texts, ^at, "drop")
+    assert_eq(string_once(^strings, ^texts, ^at, "close"), first)
+    assert_eq([Int]{first, other}, [Int]{0, 6})
+    assert(strings == "close\u{0}drop\u{0}".bytes(), "each name once")
+}
+
 jet_line_threads: fn(program: emission.X64ObjectModule, functions: [emission.X64CompiledFunction], debug_value: [emission.X64FunctionDebug], offsets: [Int], sizes: [Int], symbols: common.X64DwarfSymbols, threads: threads_mod.CompilerThreads) -> SectionRows {
     ^table: [U8]{}
     ^relas: [common.X64ObjectRela]{}
     ^strings: [U8]{}
     ^rows: [U8]{}
+    // A name stands once however many functions and inlined calls bear it.
+    ^texts: names_mod.name_table_sized(functions.len())
+    ^text_at: [Int]{-1}
     string(^strings, if program.debug.directory == "" { "." } else { program.debug.directory })
     ^paths: [Int]{}
     loop _ in program.debug.files { paths.push(-1) }
@@ -1666,8 +1693,7 @@ jet_line_threads: fn(program: emission.X64ObjectModule, functions: [emission.X64
                 facts: program.functions[function.id.value]
                 address3(^table, ^relas, function_symbol(symbols, index), offsets[index])
                 common.elf64_u32(^table, sizes[index])
-                common.elf64_u32(^table, strings.len())
-                string(^strings, facts.name)
+                common.elf64_u32(^table, string_once(^strings, ^texts, ^text_at, facts.name))
                 if paths[facts.file] < 0 {
                     paths[facts.file] = strings.len()
                     string(^strings, program.debug.files[facts.file])
@@ -1700,8 +1726,7 @@ jet_line_threads: fn(program: emission.X64ObjectModule, functions: [emission.X64
                 facts: program.functions[function.id.value]
                 address3(^table, ^relas, function_symbol(symbols, index), offsets[index])
                 common.elf64_u32(^table, sizes[index])
-                common.elf64_u32(^table, strings.len())
-                string(^strings, facts.name)
+                common.elf64_u32(^table, string_once(^strings, ^texts, ^text_at, facts.name))
                 if paths[facts.file] < 0 {
                     paths[facts.file] = strings.len()
                     string(^strings, program.debug.files[facts.file])
@@ -1724,8 +1749,7 @@ jet_line_threads: fn(program: emission.X64ObjectModule, functions: [emission.X64
         common.uleb(^inlined, pos)
         common.uleb(^inlined, facts.inlines.len())
         loop site in facts.inlines {
-            common.uleb(^inlined, strings.len())
-            string(^strings, site.name)
+            common.uleb(^inlined, string_once(^strings, ^texts, ^text_at, site.name))
             if site.file >= 0 && site.file < paths.len() {
                 if paths[site.file] < 0 {
                     paths[site.file] = strings.len()
