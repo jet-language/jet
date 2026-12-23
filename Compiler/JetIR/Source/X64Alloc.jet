@@ -2151,6 +2151,11 @@ X64_PICK_SCRATCH: 0xc07
 // fill, and no value of the frame is read after the jump.
 X64_TAIL_SCRATCH: 0xc06
 
+// A byte copy past 64 and up to this many bytes goes through xmm0, sixteen at
+// a time; only a longer one is `rep movsb`, whose start costs more than such
+// a copy (ir_x64_copy_bytes).
+X64_COPY_VECTOR_MAX: 256
+
 // The general registers selecting instruction `at` may write besides its
 // result's own, as a mask (IR_X64_CALL_SCRATCH and the rest), whatever the
 // allocation: each template's scratch registers in X64Select.jet, for an
@@ -2163,8 +2168,9 @@ X64_TAIL_SCRATCH: 0xc06
 // BrIf's test (ir_x64_truth) and a stop poll (X64Select.jet
 // ir_x64_stop_poll) write rax; an Offset rax and rcx (an offset past an
 // imm32); an inline-range test rax and rdx (ir_x64_int_big); a byte copy
-// rax, rdx and r11, and rsi, rdi and rcx past 64 bytes (ir_x64_copy_bytes).
-// A call that is no tail call, stop poll or quiet template writes them all.
+// rax, rdx and r11, and rsi, rdi and rcx past X64_COPY_VECTOR_MAX bytes
+// (ir_x64_copy_bytes). A call that is no tail call, stop poll or quiet
+// template writes them all.
 x64_scratch: fn(m: Module, f: Function, consts: [Bool], values: [Int], at: Int) -> Int {
     op: f.op[at]
     if op == {
@@ -2173,7 +2179,7 @@ x64_scratch: fn(m: Module, f: Function, consts: [Bool], values: [Int], at: Int) 
         .Offset -> 0x3
         .IntBig -> 0x5
         .Load | .Store | .StreamStore -> X64_MEMORY_SCRATCH
-        .CopyBytes -> if f.c[at] > 64 { 0x8c7 } else { 0x805 }
+        .CopyBytes -> if f.c[at] > X64_COPY_VECTOR_MAX { 0x8c7 } else { 0x805 }
         .Call -> {
             if x64_tail_silent(m, f, at) { return X64_TAIL_SCRATCH }
             if x64_poll_silent(m, f, at) { return 0x1 }

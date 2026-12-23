@@ -304,24 +304,36 @@ x64_store2: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al: sha
 }
 
 // Copies `size` bytes from [from + from_disp] to [to + to_disp] through r11
-// (eight at a time, then single bytes); `from` and `to` are never r11. A
-// long copy is `rep movsb` from rsi to rdi (count in rcx).
-x64_copy_bytes: fn(e: ^IRX64Emitter, from: Int, from_disp: Int, to: Int, to_disp: Int, size: Int) {
+// (eight at a time, then single bytes); `from` and `to` are never r11. Past
+// 64 bytes it goes through xmm0, sixteen at a time, the last sixteen over
+// bytes already copied; past X64_COPY_VECTOR_MAX it is `rep movsb` from rsi
+// to rdi (count in rcx).
+x64_copy_bytes: fn(code: ^encoder.X64Code, from: Int, from_disp: Int, to: Int, to_disp: Int, size: Int) {
+    if size > 64 && size <= shared3.X64_COPY_VECTOR_MAX {
+        ^at: 0
+        loop at < size {
+            step: if at + 16 <= size { at } else { size - 16 }
+            encoder.x64_vector_load(^code, 0, from, from_disp + step)
+            encoder.x64_vector_store(^code, to, to_disp + step, 0)
+            at += 16
+        }
+        return
+    }
     if size > 64 {
-        encoder.x64_lea(^e.code, encoder.X64_RSI, from, from_disp)
-        encoder.x64_lea(^e.code, encoder.X64_RDI, to, to_disp)
-        encoder.x64_mov_ri(^e.code, encoder.X64_RCX, size)
-        return encoder.x64_rep_movsb(^e.code)
+        encoder.x64_lea(^code, encoder.X64_RSI, from, from_disp)
+        encoder.x64_lea(^code, encoder.X64_RDI, to, to_disp)
+        encoder.x64_mov_ri(^code, encoder.X64_RCX, size)
+        return encoder.x64_rep_movsb(^code)
     }
     ^offset: 0
     loop offset + 8 <= size {
-        encoder.x64_load(^e.code, encoder.X64_R11, from, from_disp + offset)
-        encoder.x64_store(^e.code, to, to_disp + offset, encoder.X64_R11)
+        encoder.x64_load(^code, encoder.X64_R11, from, from_disp + offset)
+        encoder.x64_store(^code, to, to_disp + offset, encoder.X64_R11)
         offset += 8
     }
     loop offset < size {
-        encoder.x64_load_indexed(^e.code, encoder.X64_R11, from, -1, 1, from_disp + offset, 1)
-        encoder.x64_store_indexed(^e.code, to, -1, 1, to_disp + offset, encoder.X64_R11, 1)
+        encoder.x64_load_indexed(^code, encoder.X64_R11, from, -1, 1, from_disp + offset, 1)
+        encoder.x64_store_indexed(^code, to, -1, 1, to_disp + offset, encoder.X64_R11, 1)
         offset += 1
     }
 }
@@ -3637,7 +3649,7 @@ x64_offset: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al: sha
 x64_copy: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al: shared3.IRX64Allocation, at: Int) {
     to: x64_address(^e, m, f, al, f.a[at], 0, encoder.X64_RAX)
     from: x64_address(^e, m, f, al, f.b[at], 0, encoder.X64_RDX)
-    x64_copy_bytes(^e, from.base, from.disp, to.base, to.disp, f.c[at])
+    x64_copy_bytes(^e.code, from.base, from.disp, to.base, to.disp, f.c[at])
 }
 
 x64_const: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al: shared3.IRX64Allocation, at: Int) {
@@ -3839,7 +3851,7 @@ x64_return: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al: sha
             // An aggregate result: its bytes go through the hidden pointer.
             x64_load2(^e, m, f, al, slot, encoder.X64_RDX)
             encoder.x64_load(^e.code, encoder.X64_RAX, encoder.X64_RBP, al.result_home)
-            x64_copy_bytes(^e, encoder.X64_RDX, 0, encoder.X64_RAX, 0, m.types[f.result].size)
+            x64_copy_bytes(^e.code, encoder.X64_RDX, 0, encoder.X64_RAX, 0, m.types[f.result].size)
             encoder.x64_load(^e.code, encoder.X64_RAX, encoder.X64_RBP, al.result_home)
         } else {
             if shared3.x64_slot_class(m, f, slot) == {
@@ -6744,6 +6756,28 @@ x64_test_sha_line: fn(line: String) -> [U8] {
 
 // The string forms behind the runtime's copies and fills, each against the
 // bytes the Intel SDM gives it; a width the grammar does not list is refused.
+#Test("A copy past 64 bytes goes sixteen at a time, and only a longer one is a string move") {
+    loop size in [Int]{65, 72, 80, 200, 255, 256} {
+        ^code: encoder.x64_code()
+        x64_copy_bytes(^code, encoder.X64_RDX, 8, encoder.X64_RAX, -512, size)
+        ^want: encoder.x64_code()
+        // Every byte below `copied` is written; each move starts at or before it.
+        ^copied: 0
+        loop copied < size {
+            step: if copied + 16 > size { size - 16 } else { copied }
+            encoder.x64_vector_load(^want, 0, encoder.X64_RDX, 8 + step)
+            encoder.x64_vector_store(^want, encoder.X64_RAX, -512 + step, 0)
+            copied = step + 16
+        }
+        assert_eq(copied, size)
+        assert_eq(code.bytes, want.bytes)
+    }
+    ^long: encoder.x64_code()
+    x64_copy_bytes(^long, encoder.X64_RDX, 0, encoder.X64_RAX, 0, 257)
+    assert_eq(long.bytes[long.bytes.len() - 2], U8{0xf3})
+    assert_eq(long.bytes[long.bytes.len() - 1], U8{0xa4})
+}
+
 #Test("The rep string template forms assemble to their SDM encodings") {
     assert(x64_test_sha_line("rep movsb") == [U8]{0xf3, 0xa4})
     assert(x64_test_sha_line("rep movsq") == [U8]{0xf3, 0x48, 0xa5})
