@@ -110,8 +110,75 @@ pattern: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTab
     }
 }
 
+// The subject of a test or a table: its row, or -1. `place.in_place()` opens
+// that place to be changed through the names of the patterns.
+subject_open: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32) -> Int {
+    row: Int{node - tables.expr_base}
+    if tables.expr_tag[row] != .Place || tables.expr_b[row] != U32{1} { return expr(^body, ^program, file, names, tables, node, TYPE_NONE) }
+    subject: expr(^body, ^program, file, names, tables, tables.expr_a[row], TYPE_NONE)
+    if subject < 0 { return -1 }
+    kind: program.type_kind[Int{body.node_type[subject]}]
+    ^at: subject
+    loop body.node_kind[at] == NODE_FIELD || body.node_kind[at] == NODE_INDEX {
+        if body.node_kind[at] == NODE_INDEX && program.type_kind[Int{body.node_type[Int{body.node_a[at]}]}] != KIND_LIST { return refuse(^body, 24) }
+        at = Int{body.node_a[at]}
+    }
+    if body.node_kind[at] != NODE_LOCAL || (kind != KIND_ENUM && kind != KIND_OPTION) { return refuse(^body, 24) }
+    changes(^body, subject, 134)
+    body.opened.push(U32{subject})
+    subject
+}
+
+// While a name changes the place of row `subject`, nothing else may reach it
+// (E0212): since then its owner was named only for other fields.
+window_kept: fn(body: Body, subject: Int) -> Bool {
+    ^owner: subject
+    loop body.node_kind[owner] != NODE_LOCAL { owner = Int{body.node_a[owner]} }
+    loop row in (subject + 1)..<body.node_kind.len() {
+        if body.node_kind[row] != NODE_LOCAL || body.node_a[row] != body.node_a[owner] { skip }
+        ^top: row
+        loop next in (row + 1)..<body.node_kind.len() {
+            if (body.node_kind[next] == NODE_FIELD || body.node_kind[next] == NODE_INDEX) && Int{body.node_a[next]} == top { top = next }
+        }
+        if !window_apart(body, subject, top) { return false }
+    }
+    true
+}
+
+// Whether the paths of two places of one local name different fields of one record.
+window_apart: fn(body: Body, one: Int, other: Int) -> Bool {
+    steps: window_steps(body, one)
+    others: window_steps(body, other)
+    ^depth: 0
+    loop depth < steps && depth < others {
+        left: place_step(body, one, steps - depth - 1)
+        right: place_step(body, other, others - depth - 1)
+        if body.node_kind[left] != body.node_kind[right] { return false }
+        if body.node_kind[left] == NODE_FIELD && body.node_b[left] != body.node_b[right] { return true }
+        depth += 1
+    }
+    false
+}
+
+window_steps: fn(body: Body, row: Int) -> Int {
+    ^at: row
+    ^steps: 0
+    loop body.node_kind[at] == NODE_FIELD || body.node_kind[at] == NODE_INDEX {
+        at = Int{body.node_a[at]}
+        steps += 1
+    }
+    steps
+}
+
 // A name in a pattern: a new local, or the next one an earlier alternative made.
 bind: fn(body: ^Body, program: Program, file: File, name: U32, ty: U32, root: U32) -> Bool {
+    // `x.in_place() == .Val(part)`: changing `part` changes `x`, as a `^`
+    // parameter does its argument, and it can't be given away either.
+    if body.opened.len() > 0 && root != U32{0} && body.opened.contains(root - U32{1}) && body.same_next < 0 {
+        body.windows.push(U32{body.local_name.len()})
+        body.windows.push(root - U32{1})
+        return local_add(^body, program, file, name, ty, LOCAL_BORROWED | LOCAL_CHANGEABLE, U32{0})
+    }
     if body.same_next < 0 { return local_add(^body, program, file, name, ty, LOCAL_BORROWED, root) }
     at: body.same_next
     if at >= body.local_name.len() || body.local_name[at] != name || body.local_type[at] != ty {

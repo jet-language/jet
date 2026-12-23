@@ -252,6 +252,10 @@ Body: struct {
     once_set: [U32],
     // The local the next name of a pattern behind `|` must be again, -1 for new ones.
     same_next: Int,
+    // Rows a pattern looks into with `place.in_place()`, and by pairs a name such
+    // a pattern made and the row: it changes what stands there.
+    opened: [U32],
+    windows: [U32],
     // How many expressions the one being checked stands in.
     nested: Int,
     // The name plus one that the last condition alone compared with None, or 0.
@@ -313,7 +317,7 @@ STMT_VALUE: U8{14}
 STMT_GUARD: U8{15}
 
 body_new: fn() -> Body {
-    Body{plain_nominal: [U8]{}, node_kind: [U8]{}, node_type: [U32]{}, node_a: [U32]{}, node_b: [U32]{}, node_expr: [U32]{}, node_root: [U32]{}, node_taken: [U8]{}, clean_local: [U32]{}, clean_flag: [U32]{}, clean_parent: [U32]{}, exit_at: [U32]{}, exit_head: [U32]{}, exit_stop: [U32]{}, clean_of: [U32]{}, own_op: [U32]{}, own_a: [U32]{}, own_b: [U32]{}, own_c: [U32]{}, own_rows: 0, own_live: [U8]{}, own_parts: 0, typed: false, list: [U32]{}, stmt_kind: [U8]{}, stmt_value: [U32]{}, stmt_local: [U32]{}, table_expr: U32{0}, table_row: U32{0}, whole_expr: U32{0}, val_expr: U32{0}, arm_from: -1, guard_end: 0, guard_name: U32{0}, built_loop: U32{0}, built_row: 0, built_at: foundation.AST_NO_RANGE, found_depth: 0, found_label: U32{0}, fn_mark: -1, fn_names: false, stops: false, current_stmt: U32{0}, binding_expr: foundation.AST_NO_RANGE, stmt_syntax: [U32]{}, stmt_block: [U32]{}, gate_effects: false, replay_bool: false, pending_lint: 0, extended_signature: false, extended_comparison: false, extended_literal: false, raw_depth: 0, depth: 0, loop_depth: 0, group_depth: 0, loop_mark: 0, returns: TYPE_NONE, fails: TYPE_NONE, refined: [U32]{}, same_next: -1, nested: 0, fresh_end: 0, fresh_name: U32{0}, once_set: [U32]{}, none_name: 0, local_name: [U32]{}, local_type: [U32]{}, local_flags: [U8]{}, local_block: [U32]{}, local_pins: [U32]{}, local_views: [U32]{}, name_local: [U32]{}, block: U32{1}, blocks: U32{1}, first_node: 0, write_end: [U32]{}, function: U32{0}, fact_kind: [U32]{}, fact_a: [U32]{}, fact_b: [U32]{}, settled: [U32]{}, why: 0, own_waits: [U32]{}, own_wait_for: [U8]{}, flow: flow_new(), own_target: 0, own_target_op: 0, own_open: 0, own_spent: [U32]{}, local_from: [U8]{}, local_whole: [U32]{}, local_holds: [U8]{}, own_kept: [U32]{}, own_again: false, own_late: false, own_step: 0}
+    Body{opened: [U32]{}, windows: [U32]{}, plain_nominal: [U8]{}, node_kind: [U8]{}, node_type: [U32]{}, node_a: [U32]{}, node_b: [U32]{}, node_expr: [U32]{}, node_root: [U32]{}, node_taken: [U8]{}, clean_local: [U32]{}, clean_flag: [U32]{}, clean_parent: [U32]{}, exit_at: [U32]{}, exit_head: [U32]{}, exit_stop: [U32]{}, clean_of: [U32]{}, own_op: [U32]{}, own_a: [U32]{}, own_b: [U32]{}, own_c: [U32]{}, own_rows: 0, own_live: [U8]{}, own_parts: 0, typed: false, list: [U32]{}, stmt_kind: [U8]{}, stmt_value: [U32]{}, stmt_local: [U32]{}, table_expr: U32{0}, table_row: U32{0}, whole_expr: U32{0}, val_expr: U32{0}, arm_from: -1, guard_end: 0, guard_name: U32{0}, built_loop: U32{0}, built_row: 0, built_at: foundation.AST_NO_RANGE, found_depth: 0, found_label: U32{0}, fn_mark: -1, fn_names: false, stops: false, current_stmt: U32{0}, binding_expr: foundation.AST_NO_RANGE, stmt_syntax: [U32]{}, stmt_block: [U32]{}, gate_effects: false, replay_bool: false, pending_lint: 0, extended_signature: false, extended_comparison: false, extended_literal: false, raw_depth: 0, depth: 0, loop_depth: 0, group_depth: 0, loop_mark: 0, returns: TYPE_NONE, fails: TYPE_NONE, refined: [U32]{}, same_next: -1, nested: 0, fresh_end: 0, fresh_name: U32{0}, once_set: [U32]{}, none_name: 0, local_name: [U32]{}, local_type: [U32]{}, local_flags: [U8]{}, local_block: [U32]{}, local_pins: [U32]{}, local_views: [U32]{}, name_local: [U32]{}, block: U32{1}, blocks: U32{1}, first_node: 0, write_end: [U32]{}, function: U32{0}, fact_kind: [U32]{}, fact_a: [U32]{}, fact_b: [U32]{}, settled: [U32]{}, why: 0, own_waits: [U32]{}, own_wait_for: [U8]{}, flow: flow_new(), own_target: 0, own_target_op: 0, own_open: 0, own_spent: [U32]{}, local_from: [U8]{}, local_whole: [U32]{}, local_holds: [U8]{}, own_kept: [U32]{}, own_again: false, own_late: false, own_step: 0}
 }
 
 plain_value: fn(body: Body, ty: U32) -> Bool {
@@ -412,6 +416,8 @@ body_reset: fn(body: ^Body, names: Int) {
     body.once_set.clear()
     body.fresh_end = -1
     body.same_next = -1
+    body.opened.clear()
+    body.windows.clear()
     body.nested = 0
     body.none_name = 0
     body.why = 0
@@ -489,10 +495,23 @@ drops: fn(body: ^Body, mark: Int) {
     own_add(^body, OWN_DROPS, 0, U32{mark}, U32{body.local_name.len()}, U32{body.stmt_kind.len()})
 }
 
+// In `opened` once something else reached a place a pattern's name may change.
+WINDOW_BROKEN: U32{0xffffffff}
+
 // Ends the locals from `mark` on, and the views they hold.
 locals_end: fn(body: ^Body, mark: Int) {
     if mark == body.local_name.len() { return }
     own_add(^body, OWN_END, 0, U32{mark}, U32{body.local_name.len()}, U32{body.stmt_kind.len()})
+    loop body.windows.len() > 0 && Int{body.windows[body.windows.len() - 2]} >= mark {
+        subject: Int{body.windows.pop() ?? U32{0}}
+        local: Int{body.windows.pop() ?? U32{0}}
+        // One that is only read owes nothing.
+        if body.local_flags[local] & LOCAL_READ != U8{0} { body.local_flags[local] = body.local_flags[local] | LOCAL_WRITTEN }
+        if !window_kept(body, subject) {
+            body.opened.push(WINDOW_BROKEN)
+            ^_: refuse(^body, 24)
+        }
+    }
     loop local in mark..<body.local_name.len() {
         name: Int{body.local_name[local]}
         if body.name_local[name] == U32{local + 1} { body.name_local[name] = U32{0} }
