@@ -1,0 +1,54 @@
+// Line rows, call sites and the marks the frame description is made from.
+// They are written with the bytes, in the order of the code.
+shared: module {
+
+// The code from here on stands at `line`; 0 leaves the last one standing.
+stands: fn(w: ^Work, no: Int) {
+    if no <= 0 { return }
+    n: w.line_no.len()
+    here: w.code.len()
+    if n > 0 {
+        if w.line_no[n - 1] == no { return }
+        if w.line_at[n - 1] == here {
+            w.line_no[n - 1] = no
+            return
+        }
+    }
+    w.line_at.push(here)
+    w.line_no.push(no)
+}
+
+at_row: fn(w: ^Work, i: Int) {
+    no: source_line(w.line[i])
+    stands(^w, no)
+}
+
+// The call that started at `from` just ended.
+called: fn(w: ^Work, i: Int, from: Int) {
+    if i < 0 { return }
+    r: site_row(w.line[i])
+    if r == 0 { return }
+    here: w.code.len()
+    w.site.push(from)
+    w.site.push(here)
+    w.site.push(r)
+}
+
+// Where value `s` may be read from in the finished code: its first and last
+// row's offsets, from the body's start. None when nothing holds it.
+span: fn(w: Work, s: Int) -> {from: Int, to: Int}? {
+    if w.first[s] < -1 || w.pos.len() == 0 { return None }
+    from: if w.first[s] < 0 { w.marks[2] } else { w.fin[w.first[s]] }
+    to: if w.last[s] < 0 { from } else { w.fin[w.last[s]] }
+    if to > from { Val({from: from, to: to}) } else { None }
+}
+
+// The same for the arm laid out aside that reads it last.
+span_aside: fn(w: Work, s: Int) -> {from: Int, to: Int}? {
+    if w.first[s] < -1 || w.last[s] < 0 || w.far.len() == 0 || w.far[w.last[s]] == 0 { return None }
+    ^k: w.last[s]
+    loop k > w.first[s] && !(w.op[k] == O_IF && w.b[k] == 1 && skip_arm(w, k) >= w.last[s]) { k -= 1 }
+    if k < 0 || w.far[w.last[s]] <= w.far[k] { return None }
+    Val({from: w.far[k], to: w.far[w.last[s]]})
+}
+}

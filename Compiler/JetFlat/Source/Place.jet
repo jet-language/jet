@@ -1,0 +1,143 @@
+// Where values live: the backward scan for rows nobody reads, then one pass
+// over the live ranges in order of their start.
+shared: module {
+
+// Kept across calls, then the ones a call may change.
+KEPT: [Int]{3, 12, 13, 14, 15}
+// The frame: words a call passes, then the cleanup token, eight words to
+// shuffle arguments, room for the six registers a slow path must bring back.
+TOKEN: 0
+TEMP: 8
+SAVE: 72
+ROOM: 120
+
+ARGUMENTS: [Int]{7, 6, 2, 1, 8, 9}
+
+unread: fn(op: Int) -> Bool { op == O_CONST || op == O_ADDRESS || op == O_STACK }
+
+// A row whose value nobody reads and that does nothing else. An exact number
+// that can grow makes a block, so it stays; its drop reads it anyway.
+idle: fn(w: Work, i: Int) -> Bool {
+    op: w.op[i]
+    if unread(op) || op == O_MOVE || op == O_LOAD || op == O_OFFSET || op == O_WIDE || op == O_NOT { return true }
+    op >= O_ADD && op <= O_GE && w.c[i] == 1
+}
+
+prune: fn(w: ^Work) {
+    ^i: w.op.len() - 1
+    loop i >= 0 {
+        d: w.d[i]
+        if d >= 0 && w.uses[d] == 0 && idle(w, i) {
+            op: w.op[i]
+            if !unread(op) {
+                a: w.a[i]
+                if !is_made(w, a) { w.uses[a] -= 1 }
+                if op >= O_ADD && op <= O_GE && !is_made(w, w.b[i]) { w.uses[w.b[i]] -= 1 }
+            }
+            w.op[i] = O_NOP
+        }
+        i -= 1
+    }
+    // how many calls lie before each row; an arm laid out aside that never
+    // comes back counts for nobody who only passes it by
+    w.calls.clear()
+    w.calls.push(0)
+    ^n: 0
+    ^depth: 0
+    ^aside: -1
+    ^before: 0
+    ^back: false
+    loop q in 0..<w.op.len() {
+        op: w.op[q]
+        if op == O_CALL || (op == O_DROP && w.c[q] != DROP_INT && w.c[q] != DROP_TEXT) { n += 1 }
+        if op >= O_IF - 2 && op <= O_IF {
+            if op == O_IF && w.b[q] == 1 && aside < 0 {
+                aside = depth
+                back = false
+                before = n
+            }
+            depth += 1
+        }
+        if op == O_BR || op == O_BR_IF { back = true }
+        if op == O_END {
+            depth -= 1
+            if depth == aside {
+                if !back { n = before }
+                aside = -1
+            }
+        }
+        w.calls.push(n)
+    }
+}
+
+settle: fn(w: ^Work) {
+    fill(^w.place, w.kind.len(), -1)
+    fill(^w.free_at, 16, -3)
+    w.spill.clear()
+    w.live.clear()
+    w.area.clear()
+    w.saved.clear()
+    ^round: 0
+    base: w.out_args * 8 + ROOM
+    ^frame: base
+    // the registers parameters arrive in are taken until the body starts
+    loop k in 0..<w.order.len() {
+        s: w.order[k]
+        if w.uses[s] == 0 || w.known[s] != 0 || w.kind[s] == KIND_UNIT { skip }
+        start: w.first[s]
+        to: w.last[s]
+        ^reg: -1
+        if w.keep[s] == 0 && !(to > start + 1 && w.calls[to] > w.calls[start + 1]) {
+            if start < 0 {
+                loop r in 10..<12 { if reg < 0 && w.free_at[r] <= start { reg = r } }
+            } else {
+                loop r in 6..<12 { if reg < 0 && w.free_at[r] <= start { reg = r } }
+            }
+        }
+        if reg < 0 {
+            loop r in KEPT { if reg < 0 && w.free_at[r] <= start { reg = r } }
+            if reg >= 0 && w.free_at[reg] == -3 { w.saved.push(reg) }
+        } else if w.free_at[reg] == -3 { w.live.push(reg) }
+        if reg >= 0 {
+            // a parameter is written before row 0, so nothing else may start there
+            w.free_at[reg] = to
+            w.place[s] = reg
+            skip
+        }
+        m: w.spill.len() /% 2
+        ^at: -1
+        loop _ in 0..<8 {
+            if at >= 0 || m == 0 { break }
+            round = if round + 1 >= m { 0 } else { round + 1 }
+            if w.spill[round * 2 + 1] <= start { at = round }
+        }
+        if at < 0 {
+            at = m
+            w.spill.push(frame)
+            w.spill.push(0)
+            frame += 8
+        }
+        w.spill[at * 2 + 1] = to
+        w.place[s] = 100 + w.spill[at * 2]
+    }
+    loop i in 0..<w.op.len() {
+        op: w.op[i]
+        ^need: 0
+        ^align: 8
+        if op == O_STACK {
+            need = w.a[i]
+            align = w.b[i]
+        }
+        if op == O_CALL && w.d[i] >= 0 && w.kind[w.d[i]] == KIND_AGGREGATE {
+            need = w.size[w.d[i]]
+            align = 16
+        }
+        if need > 0 && align > 8 { frame = (frame + 15) /% 16 * 16 }
+        w.area.push(frame)
+        frame += (need + 7) /% 8 * 8
+    }
+    w.frame = frame
+    kept: 8 * w.saved.len()
+    w.total = if (frame + kept) % 16 == 0 { frame + kept } else { frame + kept + 8 }
+}
+}

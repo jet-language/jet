@@ -1,0 +1,1405 @@
+// The walk that writes bytes. A slow path is noted in `cold` and written
+// after the function (Cold.jet); an arm that never comes back likewise.
+//
+// Registers: rax, rcx and rdx are free inside one row; rbp holds the frame, so
+// a backtrace and the frame description are the old path's; everything else
+// belongs to values (Place.jet).
+shared: module {
+
+RAX: 0
+RCX: 1
+RDX: 2
+RSP: 4
+RBP: 5
+
+// ---- bytes
+b1: fn(w: ^Work, v: Int) { w.code.push(U8{v & 255}) }
+b4: fn(w: ^Work, v: Int) {
+    b1(^w, v)
+    b1(^w, v >> 8)
+    b1(^w, v >> 16)
+    b1(^w, v >> 24)
+}
+rr: fn(w: ^Work, op: Int, reg: Int, rm: Int) {
+    b1(^w, 72 | (reg >> 3 << 2) | (rm >> 3))
+    b1(^w, op)
+    b1(^w, 192 | ((reg & 7) << 3) | (rm & 7))
+}
+mov: fn(w: ^Work, to: Int, from: Int) { if to != from { rr(^w, 137, from, to) } }
+modrm: fn(w: ^Work, reg: Int, base: Int, disp: Int) {
+    if disp == 0 && (base & 7) != 5 {
+        b1(^w, ((reg & 7) << 3) | (base & 7))
+        if (base & 7) == 4 { b1(^w, 36) }
+        return
+    }
+    short: disp >= -128 && disp < 128
+    b1(^w, (if short { 64 } else { 128 }) | ((reg & 7) << 3) | (base & 7))
+    if (base & 7) == 4 { b1(^w, 36) }
+    if short { b1(^w, disp) } else { b4(^w, disp) }
+}
+mem: fn(w: ^Work, op: Int, reg: Int, base: Int, disp: Int) {
+    b1(^w, 72 | (reg >> 3 << 2) | (base >> 3))
+    b1(^w, op)
+    modrm(^w, reg, base, disp)
+}
+lea: fn(w: ^Work, reg: Int, base: Int, disp: Int) { mem(^w, 141, reg, base, disp) }
+// reg = x + y
+lea_sum: fn(w: ^Work, reg: Int, x: Int, y: Int) {
+    b1(^w, 72 | (reg >> 3 << 2) | (y >> 3 << 1) | (x >> 3))
+    b1(^w, 141)
+    inner: (x & 7) == 5
+    b1(^w, (if inner { 68 } else { 4 }) | ((reg & 7) << 3))
+    b1(^w, ((y & 7) << 3) | (x & 7))
+    if inner { b1(^w, 0) }
+}
+// add 0, or 1, and 4, sub 5, xor 6, cmp 7
+alu: fn(w: ^Work, ext: Int, reg: Int, v: Int) {
+    short: v >= -128 && v < 128
+    rr(^w, if short { 131 } else { 129 }, ext, reg)
+    if short { b1(^w, v) } else { b4(^w, v) }
+}
+// shl 4, shr 5, sar 7
+shift: fn(w: ^Work, ext: Int, reg: Int, by: Int) {
+    rr(^w, 193, ext, reg)
+    b1(^w, by)
+}
+imm: fn(w: ^Work, reg: Int, v: Int) {
+    if v == 0 {
+        if reg > 7 { b1(^w, 69) }
+        b1(^w, 49)
+        b1(^w, 192 | ((reg & 7) << 3) | (reg & 7))
+    } else if v > 0 && v <= 4294967295 {
+        if reg > 7 { b1(^w, 65) }
+        b1(^w, 184 | (reg & 7))
+        b4(^w, v)
+    } else if fits(v) {
+        b1(^w, 72 | (reg >> 3))
+        b1(^w, 199)
+        b1(^w, 192 | (reg & 7))
+        b4(^w, v)
+    } else {
+        b1(^w, 72 | (reg >> 3))
+        b1(^w, 184 | (reg & 7))
+        b4(^w, v)
+        b4(^w, v >> 32)
+    }
+}
+label: fn(w: ^Work) -> Int {
+    w.labels.push(-1)
+    w.labels.len() - 1
+}
+bind: fn(w: ^Work, l: Int) { w.labels[l] = w.code.len() }
+jump: fn(w: ^Work, l: Int) {
+    back: w.labels[l] - w.code.len() - 2
+    if w.labels[l] >= 0 && back >= -128 {
+        b1(^w, 235)
+        b1(^w, back)
+        return
+    }
+    b1(^w, 233)
+    w.fix.push(w.code.len())
+    w.fix.push(l)
+    b4(^w, 0)
+}
+jcc: fn(w: ^Work, cc: Int, l: Int) {
+    back: w.labels[l] - w.code.len() - 2
+    if w.labels[l] >= 0 && back >= -128 {
+        b1(^w, 112 | cc)
+        b1(^w, back)
+        return
+    }
+    b1(^w, 15)
+    b1(^w, 128 | cc)
+    w.fix.push(w.code.len())
+    w.fix.push(l)
+    b4(^w, 0)
+}
+symbol_here: fn(w: ^Work, sym: Int) {
+    w.rel.push(w.code.len())
+    w.rel.push(sym)
+    b4(^w, 0)
+}
+call: fn(w: ^Work, i: Int, sym: Int) {
+    start: w.code.len()
+    b1(^w, 232)
+    symbol_here(^w, sym)
+    called(^w, i, start)
+}
+address: fn(w: ^Work, reg: Int, sym: Int) {
+    b1(^w, 72 | (reg >> 3 << 2))
+    b1(^w, 141)
+    b1(^w, 5 | ((reg & 7) << 3))
+    symbol_here(^w, sym)
+}
+// reg = the word at sym
+cell: fn(w: ^Work, reg: Int, sym: Int) {
+    b1(^w, 72 | (reg >> 3 << 2))
+    b1(^w, 139)
+    b1(^w, 5 | ((reg & 7) << 3))
+    symbol_here(^w, sym)
+}
+test: fn(w: ^Work, reg: Int) { rr(^w, 133, reg, reg) }
+set_bool: fn(w: ^Work, cc: Int) {
+    b1(^w, 15)
+    b1(^w, 144 | cc)
+    b1(^w, 192)
+    b1(^w, 15)
+    b1(^w, 182)
+    b1(^w, 192)
+}
+
+// ---- values
+home: fn(w: Work, at: Int) -> Int { at - w.total }
+frame_load: fn(w: ^Work, reg: Int, at: Int) {
+    h: home(w, at)
+    mem(^w, 139, reg, RBP, h)
+}
+frame_store: fn(w: ^Work, reg: Int, at: Int) {
+    h: home(w, at)
+    mem(^w, 137, reg, RBP, h)
+}
+load_to: fn(w: ^Work, s: Int, reg: Int) {
+    if w.known[s] == KNOWN_CONST {
+        v: w.val[s]
+        imm(^w, reg, v)
+        return
+    }
+    if w.known[s] == KNOWN_SYMBOL {
+        address(^w, reg, w.val[s])
+        return
+    }
+    p: w.place[s]
+    if p >= 100 { frame_load(^w, reg, p - 100) } else if p >= 0 { mov(^w, reg, p) }
+}
+in_reg: fn(w: ^Work, s: Int, scratch: Int) -> Int {
+    if w.known[s] == 0 && w.place[s] >= 0 && w.place[s] < 100 { return w.place[s] }
+    load_to(^w, s, scratch)
+    scratch
+}
+put: fn(w: ^Work, s: Int, reg: Int) {
+    if s < 0 { return }
+    p: w.place[s]
+    if p >= 100 { frame_store(^w, reg, p - 100) } else if p >= 0 { mov(^w, p, reg) }
+}
+target: fn(w: Work, d: Int) -> Int { if d >= 0 && w.place[d] >= 0 && w.place[d] < 100 { w.place[d] } else { RAX } }
+held_in: fn(w: Work, s: Int, reg: Int) -> Bool { w.known[s] == 0 && w.place[s] == reg }
+
+// brings reg back to a value of `bits` bits
+narrow: fn(w: ^Work, reg: Int, sign: Int, bits: Int) {
+    if bits >= 64 || bits <= 0 { return }
+    if bits == 32 {
+        if sign == 1 {
+            rr(^w, 99, reg, reg)
+        } else {
+            b1(^w, 64 | (reg >> 3 << 2) | (reg >> 3))
+            b1(^w, 137)
+            b1(^w, 192 | ((reg & 7) << 3) | (reg & 7))
+        }
+        return
+    }
+    if bits == 8 || bits == 16 {
+        b1(^w, 72 | (reg >> 3 << 2) | (reg >> 3))
+        b1(^w, 15)
+        b1(^w, (if sign == 1 { 190 } else { 182 }) + (if bits == 16 { 1 } else { 0 }))
+        b1(^w, 192 | ((reg & 7) << 3) | (reg & 7))
+        return
+    }
+    shift(^w, 4, reg, 64 - bits)
+    shift(^w, if sign == 1 { 7 } else { 5 }, reg, 64 - bits)
+}
+// what a caller or C may have left in the upper bits
+normal: fn(w: ^Work, s: Int, reg: Int) {
+    if w.kind[s] == KIND_BOOL { narrow(^w, reg, 0, 8) }
+    if w.kind[s] == KIND_WORD {
+        sign: w.sign[s]
+        bits: w.bits[s]
+        narrow(^w, reg, sign, bits)
+    }
+}
+width: fn(w: Work, s: Int) -> Int {
+    if w.kind[s] == KIND_BOOL { return 1 }
+    if w.kind[s] == KIND_WORD && (w.size[s] == 1 || w.size[s] == 2 || w.size[s] == 4) { return w.size[s] }
+    8
+}
+
+// jumps to l when the number in reg is a big one
+test_big: fn(w: ^Work, reg: Int, l: Int) {
+    mov(^w, RDX, reg)
+    rr(^w, 1, RDX, RDX)
+    jcc(^w, 0, l)
+}
+back_here: fn(w: ^Work) {
+    l: w.cold[w.cold.len() - COLD_WORDS + 5]
+    bind(^w, l)
+}
+
+load_mem: fn(w: ^Work, reg: Int, base: Int, disp: Int, size: Int, sign: Int) {
+    if size >= 8 {
+        mem(^w, 139, reg, base, disp)
+        return
+    }
+    if size == 4 {
+        b1(^w, (if sign == 1 { 72 } else { 64 }) | (reg >> 3 << 2) | (base >> 3))
+        b1(^w, if sign == 1 { 99 } else { 139 })
+    } else {
+        b1(^w, 72 | (reg >> 3 << 2) | (base >> 3))
+        b1(^w, 15)
+        b1(^w, (if sign == 1 { 190 } else { 182 }) + size - 1)
+    }
+    modrm(^w, reg, base, disp)
+}
+store_mem: fn(w: ^Work, reg: Int, base: Int, disp: Int, size: Int) {
+    if size == 2 { b1(^w, 102) }
+    b1(^w, (if size >= 8 { 72 } else { 64 }) | (reg >> 3 << 2) | (base >> 3))
+    b1(^w, if size == 1 { 136 } else { 137 })
+    modrm(^w, reg, base, disp)
+}
+// the word v, which fits 32 bits, to [base + disp]
+store_imm: fn(w: ^Work, base: Int, disp: Int, size: Int, v: Int) {
+    if size == 2 { b1(^w, 102) }
+    b1(^w, (if size >= 8 { 72 } else { 64 }) | (base >> 3))
+    b1(^w, if size == 1 { 198 } else { 199 })
+    modrm(^w, 0, base, disp)
+    b1(^w, v)
+    if size > 1 { b1(^w, v >> 8) }
+    if size > 2 {
+        b1(^w, v >> 16)
+        b1(^w, v >> 24)
+    }
+}
+// `size` bytes from [from] to [to]; rdx and xmm0 carry them
+copy_block: fn(w: ^Work, to: Int, from: Int, size: Int) {
+    ^k: 0
+    loop k + 16 <= size {
+        loop out in 0..<2 {
+            base: if out == 0 { from } else { to }
+            if base > 7 { b1(^w, 65) }
+            b1(^w, 15)
+            b1(^w, 16 + out)
+            modrm(^w, 0, base, k)
+        }
+        k += 16
+    }
+    loop k < size {
+        n: if k + 8 <= size { 8 } else if k + 4 <= size { 4 } else if k + 2 <= size { 2 } else { 1 }
+        load_mem(^w, RDX, from, k, n, 0)
+        store_mem(^w, RDX, to, k, n)
+        k += n
+    }
+}
+
+// ---- numbers
+
+// Leaves the flags of a op b and gives the condition. The slow path of a big
+// operand is noted; it comes back at the next `back_here`.
+compare: fn(w: ^Work, i: Int) -> Int {
+    op: w.op[i]
+    a: w.a[i]
+    b: w.b[i]
+    exact: w.kind[a] == KIND_INT && w.c[i] != MODE_WRAP && w.c[i] != MODE_NONNEG
+    x: in_reg(^w, a, RAX)
+    constant: is_const(w, b) && fits(w.val[b])
+    y: if constant { 0 } else { in_reg(^w, b, RCX) }
+    equal: op == O_EQ || op == O_NE
+    if exact && !(equal && (is_const(w, a) || is_const(w, b))) && !(small(w, a) && small(w, b)) {
+        l: note(^w, i, C_COMPARE, a, b, w.d[i])
+        if !small(w, a) { test_big(^w, x, l) }
+        if !small(w, b) { test_big(^w, y, l) }
+    }
+    if constant {
+        v: w.val[b]
+        if v == 0 { test(^w, x) } else { alu(^w, 7, x, v) }
+    } else { rr(^w, 57, y, x) }
+    unsigned: w.kind[a] != KIND_INT && w.sign[a] == 0
+    if op == {
+        O_EQ -> 4
+        O_NE -> 5
+        O_LT -> if unsigned { 2 } else { 12 }
+        O_LE -> if unsigned { 6 } else { 14 }
+        O_GT -> if unsigned { 7 } else { 15 }
+        else -> if unsigned { 3 } else { 13 }
+    }
+}
+
+// The answer of a comparison, read by the If or BrIf right after it or put
+// in its place. Gives how many rows it took besides its own.
+answer: fn(w: ^Work, i: Int, cc: Int, colds: Int) -> Int {
+    d: w.d[i]
+    n: w.op.len()
+    ^next: i + 1
+    loop next < n && (w.op[next] == O_NOP || (w.op[next] == O_DROP && w.b[next] == 1)) { next += 1 }
+    h: w.cold.len()
+    if next < n && (w.op[next] == O_IF || w.op[next] == O_BR_IF) && w.a[next] == d && w.uses[d] == 1 {
+        at_row(^w, next)
+        yes: w.op[next] == O_BR_IF || w.b[next] == 1
+        l: if w.op[next] == O_BR_IF { go(w, w.b[next]) } else { open_if(^w, next) }
+        jcc(^w, if yes { cc } else { cc ~ 1 }, l)
+        if h > colds {
+            w.cold[h - COLD_WORDS + 6] = l
+            w.cold[h - COLD_WORDS + 7] = if yes { cc } else { cc ~ 1 }
+            back_here(^w)
+        }
+        if w.op[next] == O_IF && w.b[next] == 1 {
+            put_aside(^w, next, l)
+            return skip_arm(w, next) - i
+        }
+        return next - i
+    }
+    set_bool(^w, cc)
+    put(^w, d, RAX)
+    if h > colds {
+        w.cold[h - COLD_WORDS + 7] = cc
+        back_here(^w)
+    }
+    0
+}
+
+math: fn(w: ^Work, i: Int) {
+    op: w.op[i]
+    a: w.a[i]
+    b: w.b[i]
+    d: w.d[i]
+    mode: w.c[i]
+    exact: w.kind[a] == KIND_INT && mode != MODE_WRAP && mode != MODE_NONNEG
+    word_bits: if w.kind[a] == KIND_WORD { w.bits[a] } else { 64 }
+    unsigned: w.kind[a] != KIND_INT && w.sign[a] == 0
+    sign: if unsigned { 0 } else { 1 }
+    left: small(w, a) || mode == MODE_SMALL || mode == MODE_SMALL_LEFT
+    right: small(w, b) || mode == MODE_SMALL || mode == MODE_SMALL_RIGHT
+    constant: is_const(w, b) && fits(w.val[b]) && (op != O_SUB || fits(0 - w.val[b]))
+    if op >= O_DIV && op <= O_MOD { return divide(^w, i, exact, left, right, unsigned, word_bits) }
+    if op == O_SHL || op == O_SHR { return shifted(^w, i, exact, left, right, unsigned, word_bits) }
+    if !exact && (op >= O_BITAND || (mode == MODE_WRAP && word_bits == 64) || (w.kind[a] == KIND_INT)) {
+        // no slow path: straight into its own place
+        t: target(w, d)
+        if op == O_ADD || (op == O_SUB && constant) {
+            x: in_reg(^w, a, RAX)
+            if constant {
+                by: if op == O_ADD { w.val[b] } else { 0 - w.val[b] }
+                if x == t && t != RAX { alu(^w, 0, t, by) } else { lea(^w, t, x, by) }
+            } else {
+                y: in_reg(^w, b, RCX)
+                if x == t && t != RAX { rr(^w, 1, y, t) } else { lea_sum(^w, t, x, y) }
+            }
+            put(^w, d, t)
+            return
+        }
+        r: if held_in(w, b, t) && !held_in(w, a, t) { RAX } else { t }
+        load_to(^w, a, r)
+        apply(^w, op, r, b, constant)
+        put(^w, d, r)
+        return
+    }
+    if exact {
+        l: note(^w, i, C_ROUTE, a, b, d)
+        x: in_reg(^w, a, RAX)
+        if !left { test_big(^w, x, l) }
+        if constant && op != O_MUL {
+            v: w.val[b]
+            if op == O_ADD || op == O_SUB { lea(^w, RAX, x, if op == O_ADD { v } else { 0 - v }) } else {
+                mov(^w, RAX, x)
+                apply(^w, op, RAX, b, true)
+            }
+        } else {
+            y: in_reg(^w, b, RCX)
+            if !right { test_big(^w, y, l) }
+            if op == O_ADD { lea_sum(^w, RAX, x, y) } else {
+                mov(^w, RAX, x)
+                apply(^w, op, RAX, b, false)
+            }
+        }
+        if op == O_MUL { jcc(^w, 0, l) }
+        if op <= O_MUL { test_big(^w, RAX, l) }
+        put(^w, d, RAX)
+        back_here(^w)
+        return
+    }
+    // a fixed word that may not leave its range, or a narrow one that wraps
+    load_to(^w, a, RAX)
+    if op == O_MUL && unsigned && word_bits == 64 && mode != MODE_WRAP {
+        y: in_reg(^w, b, RCX)
+        rr(^w, 247, 4, y)
+    } else { apply(^w, op, RAX, b, constant) }
+    if mode == MODE_WRAP { narrow(^w, RAX, sign, word_bits) } else {
+        l: note(^w, i, C_NUMBER, op - O_ADD, -1, -1)
+        if word_bits == 64 { jcc(^w, if unsigned && op != O_MUL { 2 } else { 0 }, l) } else {
+            in_range(^w, sign, word_bits, l)
+        }
+    }
+    put(^w, d, RAX)
+}
+
+// jumps to l unless rax holds a value of `bits` bits
+in_range: fn(w: ^Work, sign: Int, bits: Int, l: Int) {
+    mov(^w, RDX, RAX)
+    narrow(^w, RDX, sign, bits)
+    rr(^w, 57, RAX, RDX)
+    jcc(^w, 5, l)
+}
+
+// r = r op b
+apply: fn(w: ^Work, op: Int, r: Int, b: Int, constant: Bool) {
+    if constant {
+        v: w.val[b]
+        if op == O_MUL {
+            short: v >= -128 && v < 128
+            rr(^w, if short { 107 } else { 105 }, r, r)
+            if short { b1(^w, v) } else { b4(^w, v) }
+            return
+        }
+        alu(^w, if op == { O_ADD -> 0 O_SUB -> 5 O_BITAND -> 4 O_BITOR -> 1 else -> 6 }, r, v)
+        return
+    }
+    y: in_reg(^w, b, RCX)
+    if op == O_MUL {
+        b1(^w, 72 | (r >> 3 << 2) | (y >> 3))
+        b1(^w, 15)
+        b1(^w, 175)
+        b1(^w, 192 | ((r & 7) << 3) | (y & 7))
+        return
+    }
+    rr(^w, if op == { O_ADD -> 1 O_SUB -> 41 O_BITAND -> 33 O_BITOR -> 9 else -> 49 }, y, r)
+}
+
+power: fn(v: Int) -> Int {
+    if v < 2 { return 0 }
+    loop k in 1..<62 { if v == 1 << k { return k } }
+    0
+}
+
+divide: fn(w: ^Work, i: Int, exact: Bool, left: Bool, right: Bool, unsigned: Bool, bits: Int) {
+    op: w.op[i]
+    a: w.a[i]
+    b: w.b[i]
+    d: w.d[i]
+    rest: op == O_REM || op == O_MOD
+    floor: op == O_FLOORDIV || op == O_MOD
+    colds: w.cold.len()
+    known: is_const(w, b)
+    v: if known { w.val[b] } else { 0 }
+    l: if exact { note(^w, i, if known && v != 0 { C_ROUTE } else { C_STOPPING }, a, b, d) } else { -1 }
+    k: if known { power(v) } else { 0 }
+    load_to(^w, a, RAX)
+    if exact && !left { test_big(^w, RAX, l) }
+    even: unsigned || w.c[i] == MODE_NONNEG || w.lo[a] >= 0
+    if k > 0 && (floor || even) {
+        if rest {
+            if k < 31 { alu(^w, 4, RAX, v - 1) } else {
+                shift(^w, 4, RAX, 64 - k)
+                shift(^w, 5, RAX, 64 - k)
+            }
+        } else { shift(^w, if even { 5 } else { 7 }, RAX, k) }
+        put(^w, d, RAX)
+        if exact { back_here(^w) }
+        return
+    }
+    load_to(^w, b, RCX)
+    if exact && !right { test_big(^w, RCX, l) }
+    proven: w.c[i] == MODE_WRAP || w.c[i] == MODE_NONNEG
+    safe: known && v != 0 && v != -1
+    out: label(^w)
+    if exact && !safe {
+        lea(^w, RDX, RCX, 1)
+        alu(^w, 7, RDX, 1)
+        jcc(^w, 6, l)
+    }
+    if !exact && !safe && w.c[i] != MODE_GUARDED && !(proven && w.kind[a] == KIND_INT) {
+        zero: note(^w, i, C_NUMBER, 3, -1, -1)
+        test(^w, RCX)
+        jcc(^w, 4, zero)
+        if !unsigned {
+            // the least number by -1 has no quotient; every remainder is 0
+            fine: label(^w)
+            alu(^w, 7, RCX, -1)
+            jcc(^w, 5, fine)
+            if rest { imm(^w, RAX, 0) } else if proven {
+                rr(^w, 247, 3, RAX)
+                narrow(^w, RAX, 1, bits)
+            } else {
+                over: note(^w, i, C_NUMBER, 4, -1, -1)
+                if bits == 64 {
+                    rr(^w, 247, 3, RAX)
+                    jcc(^w, 0, over)
+                } else {
+                    rr(^w, 247, 3, RAX)
+                    in_range(^w, 1, bits, over)
+                }
+            }
+            jump(^w, out)
+            bind(^w, fine)
+        }
+    }
+    if unsigned {
+        imm(^w, RDX, 0)
+        rr(^w, 247, 6, RCX)
+    } else {
+        b1(^w, 72)
+        b1(^w, 153)
+        rr(^w, 247, 7, RCX)
+    }
+    if floor && !unsigned && !(even && known && v > 0) {
+        // a remainder of the other sign: one less, and the divisor added
+        fine: label(^w)
+        test(^w, RDX)
+        jcc(^w, 4, fine)
+        frame_store(^w, RDX, w.out_args * 8 + TEMP)
+        rr(^w, 49, RCX, RDX)
+        frame_load(^w, RDX, w.out_args * 8 + TEMP)
+        jcc(^w, 9, fine)
+        alu(^w, 5, RAX, 1)
+        rr(^w, 1, RCX, RDX)
+        bind(^w, fine)
+    }
+    if rest { mov(^w, RAX, RDX) }
+    bind(^w, out)
+    put(^w, d, RAX)
+    if exact && w.cold.len() > colds { back_here(^w) }
+}
+
+shifted: fn(w: ^Work, i: Int, exact: Bool, left: Bool, right: Bool, unsigned: Bool, bits: Int) {
+    op: w.op[i]
+    a: w.a[i]
+    b: w.b[i]
+    d: w.d[i]
+    known: is_const(w, b)
+    v: if known { w.val[b] } else { -1 }
+    limit: if !exact { bits } else if op == O_SHL { 62 } else { 64 }
+    inside: v >= 0 && v < limit
+    l: if exact { note(^w, i, C_STOPPING, a, b, d) } else { -1 }
+    load_to(^w, a, RAX)
+    if exact && !left { test_big(^w, RAX, l) }
+    if !inside {
+        load_to(^w, b, RCX)
+        if exact && !right { test_big(^w, RCX, l) }
+        if exact || w.c[i] != MODE_WRAP {
+            alu(^w, 7, RCX, limit)
+            out: if exact { l } else { note(^w, i, C_SHIFT, b, bits, -1) }
+            jcc(^w, 3, out)
+        }
+    }
+    ext: if op == O_SHL { 4 } else if unsigned { 5 } else { 7 }
+    if exact && op == O_SHL {
+        // back again must give the same word, and the result must be small
+        frame_store(^w, RAX, w.out_args * 8 + TEMP)
+        if inside { shift(^w, 4, RAX, v) } else { rr(^w, 211, 4, RAX) }
+        mov(^w, RDX, RAX)
+        if inside { shift(^w, 7, RDX, v) } else { rr(^w, 211, 7, RDX) }
+        h: home(w, w.out_args * 8 + TEMP)
+        mem(^w, 59, RDX, RBP, h)
+        jcc(^w, 5, l)
+        test_big(^w, RAX, l)
+    } else {
+        if inside { if v > 0 { shift(^w, ext, RAX, v) } } else { rr(^w, 211, ext, RAX) }
+        if !exact && op == O_SHL { narrow(^w, RAX, if unsigned { 0 } else { 1 }, bits) }
+    }
+    put(^w, d, RAX)
+    if exact { back_here(^w) }
+}
+
+// ---- calls
+
+// Puts list[from..<from + n] where a call wants them, after `hidden` registers.
+pass: fn(w: ^Work, from: Int, n: Int, hidden: Int) {
+    temp: w.out_args * 8 + TEMP
+    // a register that a former argument overwrites goes through the frame
+    ^clash: 0
+    loop k in 0..<n {
+        s: w.list[from + k]
+        p: if is_made(w, s) { -1 } else { w.place[s] }
+        q: k + hidden
+        if p >= 6 && p <= 9 {
+            loop j in 0..<(if q < 6 { q } else { 0 }) {
+                if ARGUMENTS[j] == p && (clash & (1 << k)) == 0 && k < 40 {
+                    clash = clash | (1 << k)
+                    frame_store(^w, p, temp + q * 8)
+                }
+            }
+        }
+        if q >= 6 {
+            r: in_reg(^w, s, RAX)
+            mem(^w, 137, r, RSP, (q - 6) * 8)
+        }
+    }
+    loop k in 0..<n {
+        q: k + hidden
+        if q >= 6 { break }
+        reg: ARGUMENTS[q]
+        if (clash & (1 << k)) != 0 { frame_load(^w, reg, temp + q * 8) } else {
+            s: w.list[from + k]
+            load_to(^w, s, reg)
+        }
+    }
+}
+
+emit_call: fn(w: ^Work, i: Int) {
+    d: w.d[i]
+    big: d >= 0 && w.kind[d] == KIND_AGGREGATE
+    who: w.a[i]
+    if who < 0 {
+        // the code address first: an argument register may hold it
+        load_to(^w, -1 - who, RAX)
+        frame_store(^w, RAX, w.out_args * 8 + TEMP + 56)
+    }
+    pass(^w, w.b[i], w.c[i], if big { 1 } else { 0 })
+    area: if big { home(w, w.area[i]) } else { 0 }
+    if big { lea(^w, 7, RBP, area) }
+    if who < 0 {
+        frame_load(^w, RAX, w.out_args * 8 + TEMP + 56)
+        start: w.code.len()
+        b1(^w, 255)
+        b1(^w, 208)
+        called(^w, i, start)
+        w.indirect = true
+    } else { call(^w, i, who) }
+    if d < 0 || (w.uses[d] == 0 && !big) { return }
+    if big {
+        r: target(w, d)
+        lea(^w, r, RBP, area)
+        put(^w, d, r)
+        return
+    }
+    normal(^w, d, RAX)
+    put(^w, d, RAX)
+}
+
+end_value: fn(w: ^Work, i: Int, s: Int, how: Int) {
+    load_to(^w, s, 7)
+    call(^w, i, if how == DROP_INT { w.routine[14] } else if how == DROP_TEXT { w.routine[22] } else { how })
+}
+
+// ---- shape
+
+go: fn(w: Work, depth: Int) -> Int {
+    h: w.stack.len() - 3 * (depth + 1)
+    if w.stack[h] == O_LOOP { w.stack[h + 1] } else { w.stack[h + 2] }
+}
+
+open_if: fn(w: ^Work, i: Int) -> Int {
+    l: label(^w)
+    if w.b[i] == 1 { return l }
+    e: label(^w)
+    w.stack.push(O_IF)
+    w.stack.push(l)
+    w.stack.push(e)
+    l
+}
+
+// The arm of If row `i` is written later, at label l.
+put_aside: fn(w: ^Work, i: Int, l: Int) {
+    back: label(^w)
+    bind(^w, back)
+    w.aside.push(i)
+    w.aside.push(l)
+    w.aside.push(back)
+    w.aside.push(w.aside_stack.len())
+    w.aside.push(w.stack.len())
+    loop v in w.stack { w.aside_stack.push(v) }
+}
+
+// the End of the If at row i
+skip_arm: fn(w: Work, i: Int) -> Int {
+    ^depth: 0
+    ^k: i
+    loop k < w.op.len() {
+        if w.op[k] >= O_BLOCK && w.op[k] <= O_IF { depth += 1 }
+        if w.op[k] == O_END {
+            depth -= 1
+            if depth == 0 { return k }
+        }
+        k += 1
+    }
+    k - 1
+}
+
+// the armed word, or the poll itself, and what follows when it says stop
+ask: fn(w: ^Work, i: Int, out: Int) {
+    if w.b[i] == {
+        ASK_EDX -> {
+            b1(^w, 133)
+            b1(^w, 210)
+            jcc(^w, 5, out)
+        }
+        ASK_ARMED -> {
+            l: note(^w, i, C_POLL, out, w.c[i], -1)
+            armed: w.routine[R_ARMED]
+            cell(^w, RAX, armed)
+            test(^w, RAX)
+            jcc(^w, 5, l)
+            back_here(^w)
+        }
+        ASK_CALL -> {
+            call(^w, i, w.c[i])
+            test(^w, RAX)
+            jcc(^w, 5, out)
+        }
+        else -> {
+            // the slow paths noted since the row before
+            ^c: w.cold_mark
+            loop c < w.cold.len() {
+                what: w.cold[c]
+                if w.b[i] == ASK_COLD || what == C_NUMBER || what == C_SHIFT || what == C_STOPPING {
+                    w.cold[c + 8] = out
+                    if w.b[i] == ASK_COLD { w.cold[c + 9] = w.c[i] }
+                }
+                c += COLD_WORDS
+            }
+        }
+    }
+}
+
+emit_rows: fn(w: ^Work, from: Int, end: Int) {
+    ^i: from
+    ^before: w.cold.len()
+    loop i < end {
+        op: w.op[i]
+        d: w.d[i]
+        a: w.a[i]
+        w.cold_mark = before
+        colds: w.cold.len()
+        here: w.code.len()
+        at: i
+        // a drop the row before covers shares that row's slow path
+        if op != O_DROP || w.b[i] != 1 { before = colds }
+        if op != O_NOP { at_row(^w, i) }
+        if op == {
+            O_NOP -> {}
+            O_CONST -> {
+                r: target(w, d)
+                imm(^w, r, a)
+                put(^w, d, r)
+            }
+            O_ADDRESS -> {
+                r: target(w, d)
+                address(^w, r, a)
+                put(^w, d, r)
+            }
+            O_STACK -> {
+                r: target(w, d)
+                h: home(w, w.area[i])
+                lea(^w, r, RBP, h)
+                put(^w, d, r)
+            }
+            O_MOVE -> {
+                t: target(w, d)
+                r: in_reg(^w, a, t)
+                put(^w, d, r)
+            }
+            O_CLONE -> {
+                l: note(^w, i, C_ROUTE, a, -1, d)
+                r: in_reg(^w, a, RAX)
+                test_big(^w, r, l)
+                put(^w, d, r)
+                back_here(^w)
+            }
+            O_DROP -> {
+                how: w.c[i]
+                if w.b[i] == 1 {
+                    // the slow path before ends it
+                } else if how == DROP_INT {
+                    l: note(^w, i, C_DROP, a, how, -1)
+                    r: in_reg(^w, a, RAX)
+                    test_big(^w, r, l)
+                    back_here(^w)
+                } else if how == DROP_TEXT {
+                    l: note(^w, i, C_TEXT_DROP, a, how, -1)
+                    r: in_reg(^w, a, RAX)
+                    gone: label(^w)
+                    test(^w, r)
+                    jcc(^w, 4, gone)
+                    mem(^w, 139, RCX, r, 16)
+                    shift(^w, 7, RCX, 60)
+                    alu(^w, 7, RCX, -8)
+                    jcc(^w, 4, l)
+                    bind(^w, gone)
+                    back_here(^w)
+                } else { end_value(^w, i, a, how) }
+            }
+            O_ADD | O_SUB | O_MUL | O_DIV | O_REM | O_FLOORDIV | O_MOD | O_BITAND | O_BITOR | O_BITXOR | O_SHL | O_SHR -> math(^w, i)
+            O_EQ | O_NE | O_LT | O_LE | O_GT | O_GE -> {
+                cc: compare(^w, i)
+                i += answer(^w, i, cc, colds)
+            }
+            O_NEG -> negate(^w, i)
+            O_NOT -> {
+                t: target(w, d)
+                load_to(^w, a, t)
+                if w.kind[a] == KIND_INT && !small(w, a) {
+                    l: note(^w, i, C_ROUTE, a, -1, d)
+                    test_big(^w, t, l)
+                }
+                alu(^w, 6, t, if w.kind[a] == KIND_BOOL { 1 } else { -1 })
+                if w.kind[a] == KIND_WORD && w.sign[a] == 0 {
+                    bits: w.bits[a]
+                    narrow(^w, t, 0, bits)
+                }
+                put(^w, d, t)
+                if w.cold.len() > colds { back_here(^w) }
+            }
+            O_WIDE -> {
+                r: in_reg(^w, a, RAX)
+                mov(^w, RDX, r)
+                bits: w.b[i]
+                if bits == 63 { rr(^w, 1, RDX, RDX) } else {
+                    shift(^w, 4, RDX, 64 - bits)
+                    shift(^w, 7, RDX, 64 - bits)
+                    rr(^w, 57, r, RDX)
+                }
+                i += answer(^w, i, if bits == 63 { 0 } else { 5 }, colds)
+            }
+            O_LOAD -> {
+                r: target(w, d)
+                base: in_reg(^w, a, RCX)
+                n: width(w, d)
+                sign: if w.kind[d] == KIND_WORD { w.sign[d] } else { 0 }
+                load_mem(^w, r, base, w.b[i], n, sign)
+                put(^w, d, r)
+            }
+            O_STORE -> {
+                s: w.c[i]
+                n: width(w, s)
+                base: in_reg(^w, a, RCX)
+                if is_const(w, s) && fits(w.val[s]) { store_imm(^w, base, w.b[i], n, w.val[s]) } else {
+                    r: in_reg(^w, s, RAX)
+                    store_mem(^w, r, base, w.b[i], n)
+                }
+            }
+            O_OFFSET -> {
+                r: target(w, d)
+                base: in_reg(^w, a, RCX)
+                lea(^w, r, base, w.b[i])
+                put(^w, d, r)
+            }
+            O_COPY_BYTES -> {
+                to: in_reg(^w, a, RCX)
+                source: in_reg(^w, w.b[i], RAX)
+                copy_block(^w, to, source, w.c[i])
+            }
+            O_CALL -> emit_call(^w, i)
+            O_FIXED -> fixed(^w, i)
+            O_UNIQUE -> {
+                r: in_reg(^w, a, RAX)
+                l: note(^w, i, C_UNIQUE, a, w.c[i], -1)
+                mem(^w, 131, 7, r, 8)
+                b1(^w, 0)
+                jcc(^w, 14, l)
+                back_here(^w)
+            }
+            O_BLOCK_TEST -> {
+                r: in_reg(^w, a, RAX)
+                mem(^w, 139, RCX, r, -8)
+                test(^w, RCX)
+                if w.b[i] == 0 { i += answer(^w, i, 5, colds) } else {
+                    still: label(^w)
+                    done: label(^w)
+                    jcc(^w, 4, still)
+                    ending: w.routine[R_ENDING]
+                    cell(^w, RCX, ending)
+                    test(^w, RCX)
+                    jump(^w, done)
+                    bind(^w, still)
+                    alu(^w, 7, RCX, 1)
+                    bind(^w, done)
+                    i += answer(^w, i, 4, colds)
+                }
+            }
+            O_STOP -> {
+                if a >= 0 {
+                    // the stub that runs node a's chain
+                    if w.node_line[a] == 0 { w.node_line[a] = 1 + source_line(w.line[i]) }
+                    out: 1 + a
+                    ask(^w, i, out)
+                    before = w.cold_mark
+                } else {
+                    l: label(^w)
+                    ask(^w, i, l)
+                    before = w.cold_mark
+                    i += 1
+                    put_aside(^w, i, l)
+                    i = skip_arm(w, i)
+                }
+            }
+            O_BLOCK | O_LOOP -> {
+                l: label(^w)
+                e: label(^w)
+                w.stack.push(op)
+                w.stack.push(l)
+                w.stack.push(e)
+                bind(^w, l)
+            }
+            O_IF -> {
+                r: in_reg(^w, a, RAX)
+                test(^w, r)
+                l: open_if(^w, i)
+                if w.b[i] == 1 {
+                    jcc(^w, 5, l)
+                    put_aside(^w, i, l)
+                    i = skip_arm(w, i)
+                } else { jcc(^w, 4, l) }
+            }
+            O_ELSE -> {
+                h: w.stack.len()
+                last: w.op[i - 1]
+                if last != O_RETURN && last != O_BR && last != O_UNREACHABLE { jump(^w, w.stack[h - 1]) }
+                bind(^w, w.stack[h - 2])
+            }
+            O_END -> {
+                e: w.stack.pop() ?? 0
+                l: w.stack.pop() ?? 0
+                ^_: w.stack.pop()
+                bind(^w, e)
+                if w.labels[l] < 0 { bind(^w, l) }
+            }
+            O_BR -> {
+                l: go(w, a)
+                jump(^w, l)
+            }
+            O_BR_IF -> {
+                r: in_reg(^w, a, RAX)
+                test(^w, r)
+                l: go(w, w.b[i])
+                jcc(^w, 5, l)
+            }
+            O_RETURN -> {
+                if w.b[i] == 1 {
+                    w.exits = true
+                    jump(^w, w.exit)
+                } else {
+                    if a >= 0 {
+                        if w.result_kind == KIND_AGGREGATE {
+                            source: in_reg(^w, a, RAX)
+                            to: in_reg(^w, w.kind.len() - 1, RCX)
+                            copy_block(^w, to, source, w.result_size)
+                            mov(^w, RAX, to)
+                        } else { load_to(^w, a, RAX) }
+                    }
+                    if i < w.op.len() - 1 { jump(^w, 0) }
+                }
+            }
+            else -> {
+                b1(^w, 15)
+                b1(^w, 11)
+            }
+        }
+        end_here: w.code.len()
+        if w.outside { loop k in at..<(i + 1) { w.far[k] = end_here } } else {
+            loop k in at..<(i + 1) {
+                w.pos[k] = here
+                w.fin[k] = end_here
+            }
+        }
+        i += 1
+    }
+}
+
+negate: fn(w: ^Work, i: Int) {
+    a: w.a[i]
+    d: w.d[i]
+    load_to(^w, a, RAX)
+    if w.kind[a] == KIND_INT {
+        l: note(^w, i, C_ROUTE, -1, a, d)
+        if !small(w, a) { test_big(^w, RAX, l) }
+        rr(^w, 247, 3, RAX)
+        test_big(^w, RAX, l)
+        put(^w, d, RAX)
+        back_here(^w)
+        return
+    }
+    sign: w.sign[a]
+    bits: w.bits[a]
+    if w.b[i] != MODE_WRAP {
+        l: note(^w, i, C_NUMBER, 1, -1, -1)
+        if sign == 0 {
+            test(^w, RAX)
+            jcc(^w, 5, l)
+        }
+        rr(^w, 247, 3, RAX)
+        if sign == 1 { if bits == 64 { jcc(^w, 0, l) } else { in_range(^w, 1, bits, l) } }
+    } else { rr(^w, 247, 3, RAX) }
+    narrow(^w, RAX, sign, bits)
+    put(^w, d, RAX)
+}
+
+// kinds 0 to 3 are I8 to I64, 4 to 7 U8 to U64 with 6 as U32
+fixed: fn(w: ^Work, i: Int) {
+    a: w.a[i]
+    d: w.d[i]
+    sort: w.b[i]
+    l: note(^w, i, C_FIXED, a, w.c[i], d)
+    r: in_reg(^w, a, RAX)
+    if !small(w, a) { test_big(^w, r, l) }
+    if sort == {
+        0 | 1 | 2 | 6 -> {
+            mov(^w, RDX, r)
+            narrow(^w, RDX, if sort == 6 { 0 } else { 1 }, if sort == 6 { 32 } else { 8 << sort })
+            rr(^w, 57, r, RDX)
+            jcc(^w, 5, l)
+        }
+        4 | 5 -> {
+            alu(^w, 7, r, if sort == 4 { 255 } else { 65535 })
+            jcc(^w, 7, l)
+        }
+        7 -> {
+            test(^w, r)
+            jcc(^w, 8, l)
+        }
+        else -> {}
+    }
+    put(^w, d, r)
+    back_here(^w)
+}
+
+// ---- the function
+
+push: fn(w: ^Work, r: Int) {
+    if r > 7 { b1(^w, 65) }
+    b1(^w, 80 | (r & 7))
+}
+
+// Labels: 0 is the epilogue, 1 + n the stub of way out n, then the chains.
+emit: fn(w: ^Work) {
+    w.code.clear()
+    w.rel.clear()
+    w.labels.clear()
+    w.fix.clear()
+    w.cold.clear()
+    w.stack.clear()
+    w.aside.clear()
+    w.aside_stack.clear()
+    w.line_at.clear()
+    w.line_no.clear()
+    w.site.clear()
+    w.marks.clear()
+    w.indirect = false
+    w.exits = false
+    fill(^w.pos, w.op.len() + 1, 0)
+    fill(^w.fin, w.op.len() + 1, 0)
+    fill(^w.far, w.op.len() + 1, 0)
+    w.outside = false
+    nodes: w.parent.len()
+    fill(^w.labels, 1 + nodes * 2, -1)
+    w.exit = 1 + nodes
+    stands(^w, w.fn_line)
+    push(^w, RBP)
+    w.marks.push(w.code.len())
+    mov(^w, RBP, RSP)
+    w.marks.push(w.code.len())
+    w.marks.push(0)
+    w.marks.push(0)
+    w.marks.push(0)
+    loop r in w.saved {
+        push(^w, r)
+        w.marks.push(w.code.len())
+    }
+    frame: w.total - 8 * w.saved.len()
+    alu(^w, 5, RSP, frame)
+    hidden: if w.result_kind == KIND_AGGREGATE { 1 } else { 0 }
+    if hidden == 1 { put(^w, w.kind.len() - 1, 7) }
+    ^q: hidden
+    loop s in 0..<w.params {
+        if w.kind[s] == KIND_UNIT { skip }
+        n: q
+        q += 1
+        if w.uses[s] == 0 || w.place[s] < 0 { skip }
+        ^r: RAX
+        if n < 6 { r = ARGUMENTS[n] } else { mem(^w, 139, RAX, RBP, 16 + (n - 6) * 8) }
+        normal(^w, s, r)
+        put(^w, s, r)
+    }
+    body: w.code.len()
+    w.marks[2] = body
+    count: w.op.len()
+    emit_rows(^w, 0, count)
+    w.pos[count] = w.code.len()
+    // no stop: edx 0
+    bind(^w, 0)
+    w.marks[3] = w.code.len()
+    imm(^w, RDX, 0)
+    leave_at: w.code.len()
+    lea(^w, RSP, RBP, 0 - 8 * w.saved.len())
+    ^k: w.saved.len() - 1
+    loop k >= 0 {
+        r: w.saved[k]
+        if r > 7 { b1(^w, 65) }
+        b1(^w, 88 | (r & 7))
+        k -= 1
+    }
+    b1(^w, 93)
+    w.marks[4] = w.code.len()
+    b1(^w, 195)
+    // arms that never come back
+    w.outside = true
+    ^at: 0
+    loop at < w.aside.len() {
+        first: w.aside[at]
+        l: w.aside[at + 1]
+        back: w.aside[at + 2]
+        start: w.aside[at + 3]
+        size: w.aside[at + 4]
+        w.stack.clear()
+        loop x in start..<start + size { w.stack.push(w.aside_stack[x]) }
+        w.stack.push(O_IF)
+        w.stack.push(l)
+        w.stack.push(back)
+        bind(^w, l)
+        end: skip_arm(w, first)
+        at_row(^w, first)
+        w.far[first] = w.code.len()
+        emit_rows(^w, first + 1, end)
+        last: w.op[end - 1]
+        if last != O_RETURN && last != O_BR && last != O_UNREACHABLE { jump(^w, back) }
+        at += 5
+    }
+    colds(^w)
+    chains(^w, leave_at)
+    ^x: 0
+    loop x < w.fix.len() {
+        site: w.fix[x]
+        v: w.labels[w.fix[x + 1]] - site - 4
+        w.code[site] = U8{v & 255}
+        w.code[site + 1] = U8{(v >> 8) & 255}
+        w.code[site + 2] = U8{(v >> 16) & 255}
+        w.code[site + 3] = U8{(v >> 24) & 255}
+        x += 2
+    }
+}
+
+// The slow paths, then the ways out: a stub enters cleanup and runs its chain.
+colds: fn(w: ^Work) {
+    ^c: 0
+    loop c < w.cold.len() {
+        slow(^w, c)
+        c += COLD_WORDS
+    }
+}
+
+saves: fn(w: ^Work, back: Bool) {
+    loop k in 0..<w.live.len() {
+        r: w.live[k]
+        at: w.out_args * 8 + SAVE + (r - 6) * 8
+        if back { frame_load(^w, r, at) } else { frame_store(^w, r, at) }
+    }
+}
+
+// The routine of a slow number operation
+route: fn(w: Work, i: Int) -> Int {
+    op: w.op[i]
+    if op == O_CLONE { return w.c[i] }
+    if op == O_NEG { return w.routine[R_SUB] }
+    if op == O_NOT { return w.routine[R_BITXOR] }
+    row: if op == { O_ADD -> 0 O_SUB -> 1 O_MUL -> 2 O_DIV -> 3 O_REM -> 4 O_FLOORDIV -> 5 O_MOD -> 6 O_SHL -> 7 O_SHR -> 8 O_BITAND -> 9 O_BITOR -> 10 else -> 11 }
+    w.routine[R_ADD + row]
+}
+
+// the operands the rows after `i` leave to its slow path
+covered: fn(w: ^Work, i: Int) {
+    ^k: i + 1
+    loop k < w.op.len() && w.op[k] == O_DROP && w.b[k] == 1 {
+        s: w.a[k]
+        end_value(^w, i, s, DROP_INT)
+        // the routine spoiled what the next one, and the main line, read
+        saves(^w, true)
+        k += 1
+    }
+}
+
+slow: fn(w: ^Work, c: Int) {
+    what: w.cold[c]
+    a: w.cold[c + 1]
+    b: w.cold[c + 2]
+    d: w.cold[c + 3]
+    l: w.cold[c + 4]
+    back: w.cold[c + 5]
+    out: w.cold[c + 8]
+    i: w.cold[c + 10]
+    temp: w.out_args * 8 + TEMP
+    stop_to: if out >= 0 { out } else { w.exit }
+    at_row(^w, i)
+    bind(^w, l)
+    if what == C_POLL {
+        // the poll itself keeps every register but rax
+        call(^w, i, b)
+        test(^w, RAX)
+        jcc(^w, 5, a)
+        jump(^w, back)
+        return
+    }
+    if what == C_NUMBER || what == C_SHIFT {
+        no: source_line(w.line[i])
+        if what == C_NUMBER {
+            address(^w, 7, w.texts[0])
+            imm(^w, 6, w.texts[1])
+            imm(^w, 2, no)
+            address(^w, 1, w.texts[2 + a * 2])
+            imm(^w, 8, w.texts[3 + a * 2])
+            call(^w, i, w.routine[15])
+        } else {
+            load_to(^w, a, 6)
+            imm(^w, 7, if w.op[i] == O_SHL { 0 } else { 1 })
+            imm(^w, 2, if w.sign[a] == 1 { 0 } else { 1 })
+            imm(^w, 1, b)
+            address(^w, 8, w.texts[0])
+            imm(^w, 9, w.texts[1])
+            // the seventh argument
+            alu(^w, 5, RSP, 16)
+            imm(^w, RAX, no)
+            mem(^w, 137, RAX, RSP, 0)
+            call(^w, i, w.routine[16])
+            alu(^w, 0, RSP, 16)
+        }
+        if w.stops {
+            if out < 0 { w.exits = true }
+            jump(^w, stop_to)
+        } else {
+            b1(^w, 15)
+            b1(^w, 11)
+        }
+        return
+    }
+    saves(^w, false)
+    if what == {
+        C_ROUTE | C_STOPPING | C_COMPARE -> {
+            // two operands into rdi and rsi, whichever holds which
+            if b >= 0 && held_in(w, b, 7) {
+                mov(^w, RAX, 7)
+                if a >= 0 { load_to(^w, a, 7) } else { imm(^w, 7, 0) }
+                mov(^w, 6, RAX)
+            } else {
+                if a >= 0 { load_to(^w, a, 7) } else { imm(^w, 7, 0) }
+                if b >= 0 { if a >= 0 && held_in(w, b, 6) {} else { load_to(^w, b, 6) } } else if w.op[i] == O_NOT { imm(^w, 6, -1) }
+            }
+            if what == C_COMPARE {
+                call(^w, i, w.routine[12])
+            } else {
+                if what == C_STOPPING || (w.op[i] >= O_DIV && w.op[i] <= O_MOD) {
+                    no: source_line(w.line[i])
+                    address(^w, 2, w.texts[0])
+                    imm(^w, 1, w.texts[1])
+                    imm(^w, 8, no)
+                }
+                sym: route(w, i)
+                call(^w, i, sym)
+            }
+            if what == C_STOPPING && w.stops {
+                frame_store(^w, RAX, temp)
+                call(^w, i, w.routine[17])
+                test(^w, RAX)
+                frame_load(^w, RAX, temp)
+                if out < 0 { w.exits = true }
+                jcc(^w, 5, stop_to)
+            }
+            saves(^w, true)
+            if i + 1 < w.op.len() && w.op[i + 1] == O_DROP && w.b[i + 1] == 1 {
+                frame_store(^w, RAX, temp)
+                covered(^w, i)
+                frame_load(^w, RAX, temp)
+            }
+            if what == C_COMPARE {
+                test(^w, RAX)
+                cc: w.cold[c + 7]
+                if w.cold[c + 6] >= 0 { jcc(^w, cc, w.cold[c + 6]) } else {
+                    set_bool(^w, cc)
+                    put(^w, d, RAX)
+                }
+            } else { put(^w, d, RAX) }
+        }
+        C_DROP | C_TEXT_DROP -> {
+            end_value(^w, i, a, b)
+            saves(^w, true)
+        }
+        C_FIXED -> {
+            pass(^w, b + 2, w.list[b], 0)
+            call(^w, i, w.list[b + 1])
+            saves(^w, true)
+            normal(^w, d, RAX)
+            put(^w, d, RAX)
+        }
+        else -> {
+            // unique: a write window or an empty list needs nothing
+            done: label(^w)
+            r: in_reg(^w, a, RAX)
+            mem(^w, 131, 7, r, 8)
+            b1(^w, 0)
+            jcc(^w, 12, done)
+            mem(^w, 131, 7, r, 0)
+            b1(^w, 0)
+            jcc(^w, 4, done)
+            load_to(^w, a, 7)
+            call(^w, i, b)
+            saves(^w, true)
+            if out >= 0 {
+                b1(^w, 133)
+                b1(^w, 210)
+                jcc(^w, 5, out)
+            }
+            bind(^w, done)
+            jump(^w, back)
+            return
+        }
+    }
+    if out >= 0 && w.cold[c + 9] >= 0 && what != C_STOPPING {
+        poll: w.cold[c + 9]
+        call(^w, i, poll)
+        test(^w, RAX)
+        jcc(^w, 5, out)
+    }
+    jump(^w, back)
+}
+
+chains: fn(w: ^Work, leave_at: Int) {
+    nodes: w.parent.len()
+    token: w.out_args * 8 + TOKEN
+    fill(^w.reach, nodes, 0)
+    if w.exits { w.reach[0] = 1 }
+    ^k: nodes - 1
+    loop k >= 0 {
+        if w.node_line[k] != 0 { w.reach[k] = 1 }
+        if w.reach[k] == 1 { w.reach[if k == 1 || w.parent[k] < 0 { 0 } else { w.parent[k] }] = 1 }
+        k -= 1
+    }
+    k = nodes - 1
+    loop k >= 1 {
+        // a stub only where a stop point asked for it
+        if w.node_line[k] != 0 {
+            no: w.node_line[k] - 1
+            stands(^w, no)
+            bind(^w, 1 + k)
+            ^root: k
+            loop root > 1 { root = w.parent[root] }
+            if root == 1 {
+                call(^w, -1, w.routine[R_ENTER])
+                frame_store(^w, RAX, token)
+            }
+            jump(^w, 1 + nodes + k)
+        }
+        k -= 1
+    }
+    k = nodes - 1
+    loop k >= 2 {
+        if w.reach[k] == 1 {
+            no: source_line(w.way_line[k])
+            stands(^w, no)
+            bind(^w, 1 + nodes + k)
+            s: w.held[k]
+            how: w.how[k]
+            end_value(^w, -1, s, how)
+            ^next: k - 1
+            loop next > 0 && w.reach[next] == 0 { next -= 1 }
+            if w.parent[k] != next { jump(^w, 1 + nodes + w.parent[k]) }
+        }
+        k -= 1
+    }
+    if w.reach[1] == 1 {
+        bind(^w, 1 + nodes + 1)
+        frame_load(^w, 7, token)
+        call(^w, -1, w.routine[R_LEAVE])
+    }
+    if w.reach[0] == 1 {
+        // a stop: edx 1
+        bind(^w, 1)
+        bind(^w, 1 + nodes)
+        imm(^w, RDX, 1)
+        w.labels.push(leave_at)
+        jump(^w, w.labels.len() - 1)
+    }
+}
+}

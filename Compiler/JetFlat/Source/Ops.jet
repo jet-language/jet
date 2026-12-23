@@ -1,0 +1,249 @@
+// The operation format and one worker's workspace.
+//
+// The contract:
+// - A value is a number. Its columns are `kind`, `size`, `bits`, `sign`, what
+//   ends its life (`drop`) and what the walk found out about it: a constant or
+//   another value's name (`known`, `val`), its bounds (`lo`, `hi`), its uses
+//   and the first and last operation that touch it.
+// - An operation is a row of `op`, `d`, `a`, `b`, `c` and `line`. `d` is the
+//   value it makes, -1 for none. What a, b and c mean stands beside each O_*.
+// - `line` is packed as IRFunction.code_line: the source line below bit 24,
+//   the call-site row from bit 24, the inline site from bit 44. Every row has
+//   one, so lines, columns and backtraces need no later pass.
+// - A symbol is one number: 4 * row + SYM_*.
+// - What each way out frees is one tree the ways share: node `n` drops value
+//   `held[n]` through `how[n]` and goes on at `parent[n]`. Node 0 is the stop
+//   exit, node 1 the end of cleanup before it.
+// - All lists keep their buffers from function to function.
+//
+// Int columns, measured at 720 cycles an operation for everything after the
+// rows are built. ponytail: 8 bytes a cell; the seat that keeps finished
+// bodies for inlining packs its copies.
+shared: module {
+KIND_UNIT: 0
+KIND_BOOL: 1
+KIND_INT: 2
+KIND_WORD: 3
+KIND_FLOAT: 4
+KIND_FLOAT32: 5
+KIND_CHAR: 6
+KIND_POINTER: 8
+KIND_AGGREGATE: 9
+
+SYM_FUNCTION: 0
+SYM_DATA: 1
+SYM_RUNTIME: 2
+SYM_CELL: 3
+
+// How a value's life ends: a symbol to call, or one of these.
+DROP_NONE: -1
+DROP_INT: -2
+DROP_TEXT: -3
+
+O_NOP: 0
+// d = the word a
+O_CONST: 1
+// d = the address of symbol a
+O_ADDRESS: 2
+// d = the address of a bytes of frame, aligned to b
+O_STACK: 3
+O_MOVE: 4
+// d = an exact Int's own copy of a: routine c when a is big
+O_CLONE: 5
+// ends a through c; b 1: the row before proved a small, only its slow path drops
+O_DROP: 6
+// a op b; c is how overflow ends (MODE_*)
+O_ADD: 7
+O_SUB: 8
+O_MUL: 9
+O_DIV: 10
+O_REM: 11
+O_FLOORDIV: 12
+O_MOD: 13
+O_BITAND: 14
+O_BITOR: 15
+O_BITXOR: 16
+O_SHL: 17
+O_SHR: 18
+O_EQ: 19
+O_NE: 20
+O_LT: 21
+O_LE: 22
+O_GT: 23
+O_GE: 24
+O_NEG: 25
+O_NOT: 26
+// d = whether the exact Int a does not fit b bits
+O_WIDE: 27
+// d = [a + b]
+O_LOAD: 28
+// [a + b] = c
+O_STORE: 29
+// d = a + b bytes
+O_OFFSET: 30
+// c bytes from b to a
+O_COPY_BYTES: 31
+O_BLOCK: 32
+O_LOOP: 33
+// if a; b 1: an arm that never comes back, laid out after the function
+O_IF: 34
+O_ELSE: 35
+O_END: 36
+// a: how many constructs out
+O_BR: 37
+// if a; b: how many constructs out
+O_BR_IF: 38
+// a: the value or -1; b 1: a stop left through here
+O_RETURN: 39
+O_UNREACHABLE: 40
+// d = symbol a (or, below 0, the code address in value -1 - a) of list[b..<b + c]
+O_CALL: 41
+// a stop point: way out a (-1: the arm of the If row right after it), b how it
+// asks (ASK_*), c the routine
+O_STOP: 42
+// the list header a may be written in place, else routine c
+O_UNIQUE: 43
+// d = whether the block a is the program's own (b 0) or is freed now (b 1)
+O_BLOCK_TEST: 44
+// d = the word a as fixed kind b, else the call that list[c..] describes: how
+// many arguments, the routine, the arguments
+O_FIXED: 45
+
+// The word may not leave its range; it wraps; both operands, the left, the
+// right are known small; the result is known to fit.
+MODE_TRAP: 0
+MODE_WRAP: 1
+MODE_SMALL: 2
+MODE_SMALL_LEFT: 3
+MODE_SMALL_RIGHT: 4
+MODE_NONNEG: 5
+// a division whose zero and overflow the rows before ruled out
+MODE_GUARDED: 6
+
+// The call before says so in edx; the runtime's armed word; a call; only the
+// slow path before can stop, through its own edx or a call; only a number stop.
+ASK_EDX: 0
+ASK_ARMED: 1
+ASK_CALL: 2
+ASK_COLD: 3
+ASK_NUMBER: 4
+
+KNOWN_CONST: 1
+KNOWN_ALIAS: 2
+// the address of symbol `val`, made where it is read
+KNOWN_SYMBOL: 3
+
+// Bounds nobody knows. One step inside is still a small word.
+LO: -4611686018427387904
+HI: 4611686018427387903
+
+// Routines the code calls on its own, by row in `Work.routine`.
+R_ADD: 0
+R_SUB: 1
+R_MUL: 2
+R_DIV: 3
+R_REM: 4
+R_FLOORDIV: 5
+R_MOD: 6
+R_SHL: 7
+R_SHR: 8
+R_BITAND: 9
+R_BITOR: 10
+R_BITXOR: 11
+R_COMPARE: 12
+R_CLONE: 13
+R_DROP: 14
+R_NUMBER_STOP: 15
+R_SHIFT_STOP: 16
+R_ASK: 17
+R_ENTER: 18
+R_LEAVE: 19
+R_ARMED: 20
+R_ENDING: 21
+R_TEXT_DROP: 22
+ROUTINES: 23
+
+// Why a function stays on the old path. The order is the order of the work.
+NO_NOTHING: 0
+NO_FLOAT: 1
+NO_STACK_CHECK: 2
+NO_FRAME_BOUND: 3
+NO_ASM: 4
+NO_ZONE: 5
+NO_TAIL_JUMP: 6
+NO_BIG_NUMBER: 7
+NO_CONVERT: 8
+NO_STREAM: 9
+NO_ATOMIC: 10
+NO_FIXED_TIME: 11
+NO_WIDTH: 12
+NO_EDGE: 13
+NO_OFFSET: 14
+NO_COPY: 15
+NO_TEXT_COMPARE: 16
+NO_C_PAIR: 17
+NO_MODULE: 18
+NO_LOG: 19
+// the walk found a value read after its end or before its start
+NO_OWNER: 20
+REASONS: [String]{"taken", "float", "stack check", "frame bound", "asm leaf", "profiler zone", "tail jump", "big number", "conversion", "stream store", "atomic", "fixed time", "odd width", "way out", "far offset", "copy routine", "text compare", "c pair", "module setting", "logged", "ownership"}
+
+Work: struct {
+    // values
+    kind: [Int]{[Int]{}}, size: [Int]{[Int]{}}, bits: [Int]{[Int]{}}, sign: [Int]{[Int]{}}, drop: [Int]{[Int]{}},
+    known: [Int]{[Int]{}}, val: [Int]{[Int]{}}, lo: [Int]{[Int]{}}, hi: [Int]{[Int]{}},
+    defs: [Int]{[Int]{}}, uses: [Int]{[Int]{}}, first: [Int]{[Int]{}}, last: [Int]{[Int]{}}, seen: [Int]{[Int]{}},
+    // the row where a value without a row of its own began
+    born: [Int]{[Int]{}},
+    // 1: a way out reads it after a call, so it needs a kept register or the frame
+    keep: [Int]{[Int]{}},
+    // 0 nothing yet, 1 whole, 2 gone, 3 gone on one side
+    state: [Int]{[Int]{}}, log: [Int]{[Int]{}}, order: [Int]{[Int]{}},
+    // operations
+    op: [Int]{[Int]{}}, d: [Int]{[Int]{}}, a: [Int]{[Int]{}}, b: [Int]{[Int]{}}, c: [Int]{[Int]{}}, line: [Int]{[Int]{}}, list: [Int]{[Int]{}},
+    // open constructs of the walk: kind, log mark, joined marks, whether the first arm left
+    open: [Int]{[Int]{}}, joins: [Int]{[Int]{}}, loops: [Int]{[Int]{}}, ext: [Int]{[Int]{}},
+    parent: [Int]{[Int]{}}, held: [Int]{[Int]{}}, how: [Int]{[Int]{}}, way_line: [Int]{[Int]{}}, reach: [Int]{[Int]{}}, node_of: [Int]{[Int]{}}, stamp: [Int]{[Int]{}}, stamps: Int{0},
+    // 1 + the line of the first stop that goes to the node, 0 for none
+    node_line: [Int]{[Int]{}},
+    // the function
+    params: Int{0}, result_kind: Int{0}, result_size: Int{0}, fn_line: Int{0}, code_line: Int{0}, fresh: Bool{false}, left: Bool{false}, side: Int{-1}, sides: [Int]{[Int]{}},
+    // fixed for the module: the routines' symbols, whether stops come back
+    routine: [Int]{[Int]{}}, stops: Bool{true},
+    // the function's path and the texts of its number stops: symbol, length
+    texts: [Int]{[Int]{}},
+    // the caller's own notes about data it named: two words each
+    data: [Int]{[Int]{}},
+    // places: a register, 100 + an offset in the frame, -1
+    place: [Int]{[Int]{}}, area: [Int]{[Int]{}}, calls: [Int]{[Int]{}}, free_at: [Int]{[Int]{}}, live: [Int]{[Int]{}}, spill: [Int]{[Int]{}}, saved: [Int]{[Int]{}}, frame: Int{0}, total: Int{0}, out_args: Int{0},
+    // code
+    code: [U8]{[U8]{}}, labels: [Int]{[Int]{}}, fix: [Int]{[Int]{}}, cold: [Int]{[Int]{}}, cold_mark: Int{0}, stack: [Int]{[Int]{}}, aside: [Int]{[Int]{}}, aside_stack: [Int]{[Int]{}}, exit: Int{0}, exits: Bool{false},
+    // relocations: where, symbol
+    rel: [Int]{[Int]{}},
+    // lines: where, line. Call sites: where the call starts, where it returns, its row
+    line_at: [Int]{[Int]{}}, line_no: [Int]{[Int]{}}, site: [Int]{[Int]{}}, pos: [Int]{[Int]{}}, fin: [Int]{[Int]{}},
+    // the same for the rows of an arm laid out aside, 0 for the others
+    far: [Int]{[Int]{}}, outside: Bool{false},
+    // code offsets the frame description needs: push, frame, each save, body, epilogue, return
+    marks: [Int]{[Int]{}},
+    indirect: Bool{false},
+    // what the check found, and counts for the compare mode
+    found: Int{0}, maybe: Int{0}, edges: Int{0}, edge_drops: Int{0},
+}
+
+work_new: fn() -> Work { Work{} }
+
+fill: fn(list: ^[Int], n: Int, v: Int) {
+    list.clear()
+    loop _ in 0..<n { list.push(v) }
+}
+
+small: fn(w: Work, s: Int) -> Bool { w.lo[s] > LO && w.hi[s] < HI }
+is_const: fn(w: Work, s: Int) -> Bool { w.known[s] == KNOWN_CONST }
+// made again at each read, so it has no place and no uses
+is_made: fn(w: Work, s: Int) -> Bool { w.known[s] == KNOWN_CONST || w.known[s] == KNOWN_SYMBOL }
+fits: fn(v: Int) -> Bool { v >= -2147483648 && v <= 2147483647 }
+source_line: fn(line: Int) -> Int { if line >= 16777216 { line & 16777215 } else { line } }
+site_row: fn(line: Int) -> Int { if line >= 16777216 { (line >> 24) & 1048575 } else { 0 } }
+symbol: fn(row: Int, sort: Int) -> Int { row * 4 + sort }
+}
