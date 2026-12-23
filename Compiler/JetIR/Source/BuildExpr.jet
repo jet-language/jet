@@ -10663,13 +10663,21 @@ comptime_map: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty
     args: shared3.map_args2(m, p, ty) ?? return shared3.fail_slot(^b, span, "map constant of {shared3.type_name2(m, p, ty)}")
     map: shared3.map_new(^m, p, ^b, ty, span)
     if shared3.failed2(b) || map < 0 { return -1 }
+    // The map owns what it holds already: a stop in a later entry's clone or
+    // store ends it, as it ends the List of ir_comptime_list.
+    guard: shared3.guard_operand(^m, p, ^b, map, span)
     loop entry in entries {
         key: shared3.comptime(^m, p, ^b, args[0], comptime_key_value(entry.key), span)
+        key_guard: if shared3.failed2(b) { -1 } else { shared3.ir_guard_pending(^m, p, ^b, key, span) }
         value: shared3.comptime(^m, p, ^b, args[1], entry.value, span)
-        if shared3.failed2(b) { return -1 }
-        if key < 0 || value < 0 { return shared3.fail_slot(^b, span, "Unit map constant entry") }
+        shared3.unguard_lent_handle_base(^b, key_guard)
+        if shared3.failed2(b) || key < 0 || value < 0 {
+            shared3.unguard_lent_handle_base(^b, guard)
+            return if shared3.failed2(b) { -1 } else { shared3.fail_slot(^b, span, "Unit map constant entry") }
+        }
         shared3.map_store(^m, p, ^b, map, key, value, span)
     }
+    shared3.unguard_lent_handle_base(^b, guard)
     map
 }
 
