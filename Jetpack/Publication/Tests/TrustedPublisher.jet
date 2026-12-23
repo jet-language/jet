@@ -13,6 +13,7 @@ use {
     sys: core.sys
 }
 use {
+    device_login: jetpack_publication.device_login
     sign: jetpack_publication.sign
     tier: jetpack_publication.tier
     trusted_publisher: jetpack_publication.trusted_publisher
@@ -131,7 +132,7 @@ trusted_test_rejection: fn(repo: String, token: String?, now: Int) -[FS]> String
         .Err(error) -> {
             assert_eq(error.diagnostic.code, "E2613")
             assert(error.diagnostic.what.contains("not a signed OIDC identity token"))
-            assert(error.diagnostic.fix.contains("JET_REGISTRY_ID_TOKEN"))
+            assert(error.diagnostic.fix.contains("jet registry login"))
         }
     }
     // A signed token that lives a day is long-lived.
@@ -179,8 +180,10 @@ trusted_test_rejection: fn(repo: String, token: String?, now: Int) -[FS]> String
     parts: good.split(".").to_list()
     forged_payload: base64.encode_url(claims.replace("acme/textkit", "acme/textkit2").bytes())
     assert(trusted_test_rejection(repo, Val("{parts[0]}.{forged_payload}.{parts[2]}"), TRUSTED_TEST_NOW).contains("does not verify"))
-    // An RS256 header, a wrong audience, an expired and a future token.
-    assert(trusted_test_rejection(repo, Val(trusted_test_token(seed, "RS256", "ci-1", claims)), TRUSTED_TEST_NOW).contains("`RS256`"))
+    // Another algorithm, an RS256 header over the Ed25519 key, a wrong audience, an expired and a future token.
+    assert(trusted_test_rejection(repo, Val(trusted_test_token(seed, "HS256", "ci-1", claims)), TRUSTED_TEST_NOW).contains("`HS256`"))
+    assert(trusted_test_rejection(repo, Val(trusted_test_token(seed, "none", "ci-1", claims)), TRUSTED_TEST_NOW).contains("`none`"))
+    assert(trusted_test_rejection(repo, Val(trusted_test_token(seed, "RS256", "ci-1", claims)), TRUSTED_TEST_NOW).contains("does not verify"))
     wrong_audience: trusted_test_token(seed, "EdDSA", "ci-1", claims.replace("jet-registry:jet", "sigstore"))
     assert(trusted_test_rejection(repo, Val(wrong_audience), TRUSTED_TEST_NOW).contains("audience `jet-registry:jet`"))
     assert(trusted_test_rejection(repo, Val(good.copy()), TRUSTED_TEST_NOW + 270).contains("expired"))
@@ -217,4 +220,95 @@ trusted_test_rejection: fn(repo: String, token: String?, now: Int) -[FS]> String
     identity: trusted_publisher.publication_verify_id_token("textkit", trusted_test_token(seed, "EdDSA", "gl", gitlab_claims), gitlab, pinned, "jet-registry:jet", TRUSTED_TEST_NOW) !! panic("gitlab token verifies: {err.diagnostic.what}")
     assert_eq(identity.workflow, ".gitlab-ci.yml")
     assert_eq(identity.commit, "89abcdef")
+}
+
+// OpenSSL made these: a 2048 and a 1024 bit key, and the same job claims
+// signed RS256 by each.
+TRUSTED_TEST_RSA: "vFgxK0xqVszTaHTi0OFic13Ci4nbstIMYb4093Jmpgc9P6_dkjAJ77d-HaEdL6R8NGRvglExm9hvd8Nk-cYq3zBDhbhI3PLYx1YoiPPIsr4k-jfCSGBVJKaM8A8m_1PzHkZokz6s3_qKyhAi9VEaEBr8bR6HYXsO8x2_OV0eFP0kmqyV1OknN4KfbIuB_4INB50RRBdM6jHYKG5UGiirrepxEOxV-Qc3ilRC5omzotIWRy7NbkUTa46iWJ_PXz2wS4TwgwqA-R6MYGF5ne3zerio5SAuQ0URZooH3ccllyLxvd8zFD0fBzP8gqsNsan_lGkKBejwzx03kvOrl6_1hw"
+TRUSTED_TEST_RSA_TOKEN: "eyJhbGciOiJSUzI1NiIsImtpZCI6InJzYSJ9.eyJpc3MiOiJodHRwczovL3Rva2VuLmFjdGlvbnMuZ2l0aHVidXNlcmNvbnRlbnQuY29tIiwiYXVkIjoiamV0LXJlZ2lzdHJ5OmpldCIsImlhdCI6MTY5OTk5OTk3MCwiZXhwIjoxNzAwMDAwMjcwLCJyZXBvc2l0b3J5IjoiYWNtZS90ZXh0a2l0Iiwid29ya2Zsb3dfcmVmIjoiYWNtZS90ZXh0a2l0Ly5naXRodWIvd29ya2Zsb3dzL3JlbGVhc2UueW1sQHJlZnMvdGFncy92MS4yLjAiLCJzaGEiOiIwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3In0.Uz9SbxG-OKs7uQstK0F9J_a6H3lQS0xUoT8uuoygJQnK0pfWqRs6CFRbgRFUbvah1QnyLGbBBKsomTCnc8KJ9RVZExgG7Vg7XWpFoLr0SUKzK-HMCYALd9_sOQCyaaJOnEC6IwhAemiyRwLbmtybLIL21Htznq-wiYeLGyPHpccrw3zMBM9GLoFMRYYA5GQuTp1DjZP0oWGUsnGyOhJzLUoC3P3utcXJc9PqsSMMP6UwfA5hP29ZWV0QJXJ1yEiMM0S_rCqWDRwS8qpGdwYyytJA0CUHKTIbUvM388y35e9DVcPutyVicm78D0rWqSMrTpiTmlVmZf3LQ_1Zzwt0sg"
+TRUSTED_TEST_WEAK_RSA: "yiifFcC2IHVmAyfWytXPUUmUmWuSR1EI0jUkM0fU510l8zQMgFk3kyD6NvJjvJ1WjPiPm1sdqDjtrSKn-9pn4RjIk8xwfEPM47kL0HnS8XbjsJXEa9qDxnLquW9fTUohQKoBoTPLQZ32TFGsewibeAmxl7wefAJaEjXs11TU9oM"
+TRUSTED_TEST_WEAK_RSA_TOKEN: "eyJhbGciOiJSUzI1NiIsImtpZCI6InJzYSJ9.eyJpc3MiOiJodHRwczovL3Rva2VuLmFjdGlvbnMuZ2l0aHVidXNlcmNvbnRlbnQuY29tIiwiYXVkIjoiamV0LXJlZ2lzdHJ5OmpldCIsImlhdCI6MTY5OTk5OTk3MCwiZXhwIjoxNzAwMDAwMjcwLCJyZXBvc2l0b3J5IjoiYWNtZS90ZXh0a2l0Iiwid29ya2Zsb3dfcmVmIjoiYWNtZS90ZXh0a2l0Ly5naXRodWIvd29ya2Zsb3dzL3JlbGVhc2UueW1sQHJlZnMvdGFncy92MS4yLjAiLCJzaGEiOiIwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3In0.VtNQHq9LCiURgLuzIQLr6BUtrvE6smooadiuPx-lB-8cNpjnXFd792ktni2rwSPXl1C1L6uOWhFv_Cl6DtVKUQyLsI5E1iJ4Api1_pn4Wqz7RWV2jE4zm4HAXXbuA3GzridEIP2IGsrS3036YlUmsJws3nhwv4H1iG9JE7ADrAc"
+
+trusted_test_pin_rsa: fn(repo: String, modulus: String, use_of: String) -[FS]> {
+    files.write(files.join(files.join(repo, "oidc-issuers"), "token.actions.githubusercontent.com.jwks"), "{{\"keys\":[{{\"kty\":\"RSA\",\"alg\":\"RS256\",\"use\":\"{use_of}\",\"kid\":\"rsa\",\"n\":\"{modulus}\",\"e\":\"AQAB\"}}]}}") !! panic("write jwks")
+}
+
+#Test("Publish/oidc_identity_rs256_verifies_as_github_and_gitlab_sign") {
+    repo: trusted_test_registry("rsa", trusted_test_seed())
+    trusted_test_pin_rsa(repo, TRUSTED_TEST_RSA, "sig")
+    label: trusted_publisher.publication_trusted_publish(repo, "jet", "textkit", Val(TRUSTED_TEST_RSA_TOKEN), TRUSTED_TEST_NOW) !! panic("RS256: {err.diagnostic.what}")
+    assert(label.contains("repository=acme/textkit;workflow=release.yml"))
+    // One changed character of the claims or of the signature.
+    parts: TRUSTED_TEST_RSA_TOKEN.split(".").to_list()
+    claims: String.from_bytes(base64.decode_url(parts[1]) !! panic("claims")) !! panic("claims text")
+    forged: base64.encode_url(claims.replace("tags/v1.2.0", "tags/v1.2.1").bytes())
+    assert(trusted_test_rejection(repo, Val("{parts[0]}.{forged}.{parts[2]}"), TRUSTED_TEST_NOW).contains("does not verify"))
+    ^signature: base64.decode_url(parts[2]) !! panic("signature")
+    signature[200] = signature[200] ~ 1
+    assert(trusted_test_rejection(repo, Val("{parts[0]}.{parts[1]}.{base64.encode_url(signature)}"), TRUSTED_TEST_NOW).contains("does not verify"))
+    // The right kind of key, but another one; then the RSA modulus offered as
+    // the key of an EdDSA token.
+    assert(trusted_test_rejection(repo, Val(TRUSTED_TEST_WEAK_RSA_TOKEN), TRUSTED_TEST_NOW).contains("does not verify"))
+    confused: trusted_test_token(trusted_test_seed(), "EdDSA", "rsa", claims)
+    assert(trusted_test_rejection(repo, Val(confused), TRUSTED_TEST_NOW).contains("does not verify"))
+    // A key under 2048 bits, or one for encryption, is never pinned.
+    trusted_test_pin_rsa(repo, TRUSTED_TEST_WEAK_RSA, "sig")
+    assert(trusted_test_rejection(repo, Val(TRUSTED_TEST_WEAK_RSA_TOKEN), TRUSTED_TEST_NOW).contains("2048 bits or more"))
+    trusted_test_pin_rsa(repo, TRUSTED_TEST_RSA, "enc")
+    assert(trusted_test_rejection(repo, Val(TRUSTED_TEST_RSA_TOKEN), TRUSTED_TEST_NOW).contains("2048 bits or more"))
+    files.remove_all(repo).drop("fixture cleanup")
+}
+
+trusted_test_login_claims: fn(audience: String, person: String) -> String {
+    "{{\"iss\":\"https://login.example.com\",\"aud\":\"{audience}\",\"iat\":{TRUSTED_TEST_NOW},\"exp\":{TRUSTED_TEST_NOW + 3600},{person}}}"
+}
+
+#Test("Publish/login_names_the_user_and_the_registry_decides_who_may_publish") {
+    seed: trusted_test_seed()
+    repo: trusted_test_registry("login", seed)
+    files.write(files.join(repo, "login"), "jet-registry-login-v1\nissuer=https://login.example.com\nclient_id=jet\ndevice_endpoint=https://login.example.com/device\ntoken_endpoint=https://login.example.com/token\n") !! panic("write login")
+    files.write(files.join(files.join(repo, "oidc-issuers"), "login.example.com.jwks"), trusted_test_jwks(seed, "key")) !! panic("write jwks")
+    ada: trusted_test_token(seed, "EdDSA", "key", trusted_test_login_claims("jet", "\"sub\":\"u1\",\"email\":\"ada@example.com\",\"email_verified\":true"))
+    // A package nothing binds takes any logged-in user, and only a logged-in one.
+    assert_eq(trusted_publisher.publication_trusted_publish(repo, "jet", "newkit", Val(ada.copy()), TRUSTED_TEST_NOW) !! panic("login: {err.diagnostic.what}"), "issuer=https://login.example.com;user=ada@example.com")
+    if trusted_publisher.publication_trusted_publish(repo, "jet", "newkit", None, TRUSTED_TEST_NOW) == {
+        .Ok(_) -> panic("published without a login")
+        .Err(error) -> { assert(error.diagnostic.what.contains("a logged-in user")) }
+    }
+    // A package bound to a workflow alone takes no login, until its binding names the user.
+    assert(trusted_test_rejection(repo, Val(ada.copy()), TRUSTED_TEST_NOW).contains("`ada@example.com` is not a user"))
+    files.write(files.join(files.join(repo, "trusted-publishers"), "textkit"), "jet-registry-trusted-publisher-v1\nuser=bob@example.com\nuser=ada@example.com\n") !! panic("bind users")
+    assert_eq(trusted_publisher.publication_trusted_publish(repo, "jet", "textkit", Val(ada.copy()), TRUSTED_TEST_NOW) !! panic("bound login: {err.diagnostic.what}"), "issuer=https://login.example.com;user=ada@example.com")
+    // An unverified address is no name: the issuer's id for the user stands in.
+    unverified: trusted_test_token(seed, "EdDSA", "key", trusted_test_login_claims("jet", "\"sub\":\"u2\",\"email\":\"ada@example.com\""))
+    assert(trusted_test_rejection(repo, Val(unverified), TRUSTED_TEST_NOW).contains("`u2` is not a user"))
+    // A login for another client, an expired one, and one another key signed.
+    other: trusted_test_token(seed, "EdDSA", "key", trusted_test_login_claims("webmail", "\"sub\":\"u1\""))
+    assert(trusted_test_rejection(repo, Val(other), TRUSTED_TEST_NOW).contains("audience `jet`"))
+    assert(trusted_test_rejection(repo, Val(ada), TRUSTED_TEST_NOW + 3600).contains("expired"))
+    stranger: trusted_test_token(hex.decode("09".repeat(32)) !! panic("seed"), "EdDSA", "key", trusted_test_login_claims("jet", "\"sub\":\"u1\""))
+    assert(trusted_test_rejection(repo, Val(stranger), TRUSTED_TEST_NOW).contains("does not verify"))
+    // A login page over plain http is refused before anything is sent.
+    files.write(files.join(repo, "login"), "jet-registry-login-v1\nissuer=https://login.example.com\nclient_id=jet\ndevice_endpoint=http://login.example.com/device\ntoken_endpoint=https://login.example.com/token\n") !! panic("rewrite login")
+    assert(trusted_test_rejection(repo, None, TRUSTED_TEST_NOW).contains("`login` file is malformed"))
+    files.remove_all(repo).drop("fixture cleanup")
+}
+
+#Test("Publish/login_device_answers_are_read_strictly") {
+    code: device_login.publication_device_code("{{\"device_code\":\"d/1\",\"user_code\":\"WDJB-MJHT\",\"verification_uri\":\"https://login.example.com/device\",\"expires_in\":900}}") ?? panic("device code")
+    assert_eq(code.user_code, "WDJB-MJHT")
+    assert_eq(code.interval, 5)
+    login: trusted_publisher.PublicationLogin{issuer: "https://login.example.com", client_id: "jet cli", device_endpoint: "https://login.example.com/device", token_endpoint: "https://login.example.com/token"}
+    assert_eq(device_login.publication_device_request(login), "client_id=jet%20cli&scope=openid%20email")
+    assert(device_login.publication_device_poll(login, code).ends_with("&device_code=d%2F1&client_id=jet%20cli"))
+    // Terminal control characters and a plain http page are refused.
+    assert_eq(device_login.publication_device_code("{{\"device_code\":\"d\",\"user_code\":\"A\\u001b[2J\",\"verification_uri\":\"https://login.example.com\",\"expires_in\":900}}"), None)
+    assert_eq(device_login.publication_device_code("{{\"device_code\":\"d\",\"user_code\":\"A\",\"verification_uri\":\"http://login.example.com\",\"expires_in\":900}}"), None)
+    assert_eq(device_login.publication_device_code(""), None)
+    assert(device_login.publication_device_answer("{{\"error\":\"authorization_pending\"}}") == .Pending)
+    assert(device_login.publication_device_answer("{{\"error\":\"slow_down\"}}") == .SlowDown)
+    assert(device_login.publication_device_answer("{{\"error\":\"access_denied\"}}") == .Refused("the login was denied"))
+    assert(device_login.publication_device_answer("{{\"access_token\":\"a\"}}") == .Refused("it gave no identity token"))
+    assert(device_login.publication_device_answer("{{\"access_token\":\"a\",\"id_token\":\"h.c.s\"}}") == .Token("h.c.s"))
+    assert_eq(device_login.publication_job_token("{{\"count\":1,\"value\":\"h.c.s\"}}"), Val("h.c.s"))
 }

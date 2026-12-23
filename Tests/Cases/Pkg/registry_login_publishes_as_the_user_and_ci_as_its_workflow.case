@@ -1,0 +1,81 @@
+# Publishing without a stored token, on a person's machine and in CI.
+# `jet registry login` shows a page and a code, waits until the issuer grants
+# the login, and the next plain `jet registry publish` records the user. In a
+# GitHub Actions job plain `jet registry publish` asks for the job's own token
+# and records the workflow. Before the login the publish is E2615.
+fixture: RegistryLogin.fixture
+requires: tool:git
+mkdir: store
+env: JET_REGISTRY_URL=file://{work}/registry.git
+env: JET_REGISTRY_CACHE_DIR={work}/cache
+env: JET_PACKAGE_STORE_DIR={work}/store
+env: JET_KEYS_DIR={work}/keys
+env: GIT_AUTHOR_NAME=Jet Test
+env: GIT_AUTHOR_EMAIL=test@jet.test
+env: GIT_COMMITTER_NAME=Jet Test
+env: GIT_COMMITTER_EMAIL=test@jet.test
+step: jet run {work}/issuer/run.jet pin {work}/registry {free-port:issuer}
+exit: 0
+step: git init -b main
+cwd: {work}/registry
+exit: 0
+step: git add .
+cwd: {work}/registry
+exit: 0
+step: git commit -m "bind publishers and name the login issuer"
+cwd: {work}/registry
+exit: 0
+step: git clone --bare {work}/registry {work}/registry.git
+exit: 0
+step: git init -b main
+cwd: {work}/proj
+exit: 0
+step: git add .
+cwd: {work}/proj
+exit: 0
+step: git commit -m init
+cwd: {work}/proj
+exit: 0
+step: git init -b main
+cwd: {work}/ci
+exit: 0
+step: git add .
+cwd: {work}/ci
+exit: 0
+step: git commit -m init
+cwd: {work}/ci
+exit: 0
+
+step: jet registry publish
+cwd: {work}/proj
+exit: 1
+stderr: ~ "`tokenkit` publishes only by its named users, and no identity token was presented"
+stderr: ~ "jet registry login"
+
+spawn issuer: jet run run.jet serve {free-port:issuer}
+cwd: {work}/issuer
+await: file {work}/issuer/ready timeout 60s
+step: jet registry login
+cwd: {work}/proj
+exit: 0
+stdout: ~ "  1. Open https://login.example.com/device\n  2. Enter the code WDJB-MJHT\n"
+stdout: ~ "Logged in as ada@example.com. `jet registry publish` works for the next "
+file: keys/jet.login mode = 0600
+
+step: jet registry publish
+cwd: {work}/proj
+exit: 0
+stdout: ~ "Publisher: issuer=https://login.example.com;user=ada@example.com"
+step: git --git-dir {work}/registry.git show HEAD:index/tokenkit/tokenkit.jsonl
+exit: 0
+stdout: ~ "issuer=https://login.example.com;user=ada@example.com"
+
+step: jet registry publish
+cwd: {work}/ci
+env: ACTIONS_ID_TOKEN_REQUEST_URL=http://127.0.0.1:{free-port:issuer}/job
+env: ACTIONS_ID_TOKEN_REQUEST_TOKEN=job-secret
+exit: 0
+stdout: ~ "repository=acme/cikit;workflow=release.yml;commit=0123456789abcdef0123456789abcdef01234567"
+signal issuer: TERM
+wait: issuer timeout 30s
+exit: any # the issuer's stop is not part of this proof

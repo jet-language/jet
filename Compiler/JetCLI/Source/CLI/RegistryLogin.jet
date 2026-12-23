@@ -1,0 +1,114 @@
+// `jet registry login`: proves who the person is to the registry's login
+// issuer, with the device flow (RFC 8628), and leaves an identity token that
+// `jet registry publish` uses until it expires, within the hour. Also the
+// token a publish presents: a GitHub Actions job's own, or that login. What is
+// said to the issuer and which token counts belong to Jetpack/Publication
+// (DeviceLogin.jet, TrustedPublisher.jet).
+use {
+    login_http: core.http.client
+    login_sys: core.sys
+    login_term: core.term
+    login_time: core.time
+    login_wire: core.http
+    jetpack_publication_mod: jetpack_publication.shared
+    device_login: jetpack_publication.device_login
+    registry_identity: jet_pkg_model.registry_identity
+    trusted_publisher: jetpack_publication.trusted_publisher
+    verbs: jet_driver.verbs
+}
+use {
+    foundation: jet_foundation.common
+    render: jet_foundation.render
+    resolve: jetpack_publication.resolve
+}
+
+// The largest answer read from an issuer.
+LOGIN_ANSWER_MAX_BYTES: 1048576
+
+login_now: fn() -[Time]> Int { login_time.unix_ms(login_time.now()) /% 1000 }
+
+// The body of `request`'s answer, whatever its status: the device flow says
+// "not yet" with a 400. None when nothing answers. No redirect is followed,
+// so a token goes to the named endpoint only.
+login_answer: fn(request: login_wire.HTTPRequest) -> String? {
+    answer: login_http.send(request.total_timeout(30s).redirects(0)) !! return None
+    Val(answer.text(LOGIN_ANSWER_MAX_BYTES) !! return None)
+}
+
+login_post: fn(url: String, body: String) -> String? {
+    login_answer(login_http.request("POST", url).header("content-type", "application/x-www-form-urlencoded").header("accept", "application/json").body(body))
+}
+
+login_say: fn(text: String) {
+    ^out: login_term.stdout()
+    out.write(text).drop("jet stdout")
+    out.flush().drop("jet stdout")
+}
+
+login_failure: fn(diagnostic: foundation.Diagnostic, color: Bool) -> verbs.VerbOutput {
+    verbs.VerbOutput{stdout: "", stderr: render.diagnostic_render_all("package.jet", "", [foundation.Diagnostic]{diagnostic}, color), exit_code: verbs.EXIT_USER_ERROR2}
+}
+
+login_refusal: fn(what: String, color: Bool) -> verbs.VerbOutput {
+    shared: shared5.diagnostic_copy2("E2105")
+    shared5.report_output("", "E2105", what, shared.why, shared.fix, color, verbs.EXIT_USER_ERROR2)
+}
+
+shared5: module {
+registry_login: fn(color: Bool) -> verbs.VerbOutput {
+    registry: registry_identity.publication_resolve_publish_registry()
+    repo: jetpack_publication_mod.publication_ensure_index_clone(registry) !! return login_failure(err.diagnostic, color)
+    found: trusted_publisher.publication_read_login(repo, registry.name) !! return login_failure(err.diagnostic, color)
+    login: found ?? return login_refusal("registry `{registry.name}` takes no login: it names no login issuer in a file `login`", color)
+    code: device_login.publication_device_code(login_post(login.device_endpoint, device_login.publication_device_request(login)) ?? "") ?? return login_refusal("the login issuer `{login.issuer}` gave no login code", color)
+    login_say("Log in to registry `{registry.name}`:\n  1. Open {code.page}\n  2. Enter the code {code.user_code}\nWaiting for you ...\n")
+
+    body: device_login.publication_device_poll(login, code)
+    deadline: login_now() + code.expires_in
+    ^interval: code.interval.copy()
+    ^token: ""
+    loop token == "" {
+        login_time.sleep(1s * interval)
+        if login_now() >= deadline { return login_refusal("the login code expired before it was entered", color) }
+        // An unanswered poll is asked again until the code expires.
+        answered: login_post(login.token_endpoint, body) ?? skip
+        if device_login.publication_device_answer(answered) == {
+            .Token(granted) -> token = granted.copy()
+            .Pending -> {}
+            .SlowDown -> interval += device_login.PUBLICATION_LOGIN_INTERVAL
+            .Refused(reason) -> return login_refusal("the login issuer `{login.issuer}` granted no login: {reason}", color)
+        }
+    }
+
+    now: login_now()
+    user: trusted_publisher.publication_verify_login(repo, registry.name, login, token, now) !! return login_failure(err.diagnostic, color)
+    if !device_login.publication_store_login(registry.name, token) {
+        return login_refusal("couldn't store the login in {device_login.publication_login_path(registry.name)}", color)
+    }
+    parsed: trusted_publisher.publication_parse_id_token(token)
+    expires: if parsed == .Val(read) { trusted_publisher.publication_id_token_seconds(read.claims, "exp") ?? now } else { now }
+    verbs.VerbOutput{stdout: "Logged in as {user}. `jet registry publish` works for the next {(expires - now) /% 60} minutes.\n", stderr: "", exit_code: verbs.EXIT_OK2}
+}
+
+// The identity token a publish of `package` presents: `given`, the one the
+// environment names; else the GitHub Actions job's own where the registry checkout `repo`
+// binds the package to a workflow, else the login where it names an issuer.
+registry_identity_token: fn(given: String?, repo: String, registry: String, package: String) -> String? resolve.PublicationDiagnosticError! {
+    if given == .Val(token) { return Ok(Val(token.copy())) }
+    binding: trusted_publisher.publication_read_trusted_publisher(repo, package)!
+    workflow: if binding == .Val(publisher) { publisher.workflow.copy() } else { "" }
+    // GitHub sets both for a job granted `id-token: write`.
+    endpoint: login_sys.get("ACTIONS_ID_TOKEN_REQUEST_URL") ?? ""
+    if workflow != "" && endpoint != "" {
+        refused: trusted_publisher.publication_e2615(package, "GitHub Actions gave the job no identity token")
+        if !trusted_publisher.publication_login_endpoint(endpoint) { return Err(refused) }
+        bearer: login_wire.HeaderValue.parse("Bearer {login_sys.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN") ?? ""}") !! return Err(refused)
+        separator: if endpoint.contains("?") { "&" } else { "?" }
+        url: "{endpoint}{separator}audience={device_login.publication_form_value(trusted_publisher.publication_id_token_audience_for(registry))}"
+        answered: login_answer(login_http.request("GET", url).header("authorization", bearer)) ?? return Err(refused)
+        return Ok(Val(device_login.publication_job_token(answered) ?? return Err(refused)))
+    }
+    if trusted_publisher.publication_read_login(repo, registry)! == None { return Ok(None) }
+    Ok(device_login.publication_stored_login(registry))
+}
+}

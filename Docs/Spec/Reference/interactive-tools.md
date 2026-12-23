@@ -466,7 +466,7 @@ code and `jet inspect compiler check` read that one value.
 The command registry is the one source for dispatch, help, manual pages,
 completion, and typo suggestions. Daily commands such as `jet run`, `jet build`,
 `jet test`, `jet fmt`, and `jet search` remain flat. Registry actions such as
-`publish`, `keygen`, `key`, `yank`, and `vendor` use `jet registry`. Inspection
+`publish`, `login`, `keygen`, `key`, `yank`, and `vendor` use `jet registry`. Inspection
 actions use `jet inspect`; among them are `semindex`, `output`, `expand`,
 `schema`, `codemod`, `compiler`, `graph`, and `outdated`. A bare moved word is
 E2101 and names its canonical route; it is not a compatibility alias. The

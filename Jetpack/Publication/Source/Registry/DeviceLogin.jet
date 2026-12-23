@@ -1,0 +1,124 @@
+// What `jet registry login` says to a registry's login issuer and reads back:
+// the OAuth 2.0 device flow (RFC 8628) that ends in an OpenID identity token,
+// the token file it leaves for the next `jet registry publish`, and the job
+// token GitHub Actions hands out. The requests themselves are the command's
+// (Compiler/JetCLI RegistryLogin.jet).
+use {
+    hangar_root: jetpack_foundation.hangar_root
+    json_tree: jet_pkg_model.json_tree
+    protocol_json: jet_foundation.protocol_json
+    syntax: jetpack_foundation.syntax
+    tree_hash: jetpack_foundation.tree_hash
+    files: core.files
+}
+use trusted_publisher
+
+// The seconds between two polls when the issuer names none (RFC 8628 section
+// 3.2), and what each `slow_down` adds (section 3.5).
+PUBLICATION_LOGIN_INTERVAL: 5
+
+// A code no issuer would keep open longer than this many seconds.
+PUBLICATION_LOGIN_CODE_MAX_SECONDS: 3600
+
+// One device authorization: what the person types, and where.
+PublicationDeviceCode: struct {
+    device_code: String,
+    user_code: String,
+    page: String,
+    expires_in: Int,
+    interval: Int,
+}
+
+// One answer to a poll of the token endpoint.
+PublicationLoginAnswer: enum {
+    Token(String),
+    Pending,
+    SlowDown,
+    Refused(String),
+}
+
+// `text` as one value of a form body: every byte but the unreserved ones
+// (RFC 3986 section 2.3) as `%XX`.
+publication_form_value: fn(text: String) -> String {
+    ^out: ""
+    loop byte in text.bytes() {
+        code: Int{byte}
+        plain: (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code == 45 || code == 46 || code == 95 || code == 126
+        out = if plain { "{out}{String.from_bytes([U8]{byte}) !! ""}" } else { "{out}%{"0123456789ABCDEF".slice(code /% 16, code /% 16 + 1)}{"0123456789ABCDEF".slice(code % 16, code % 16 + 1)}" }
+    }
+    out
+}
+
+publication_device_request: fn(login: trusted_publisher.PublicationLogin) -> String {
+    "client_id={publication_form_value(login.client_id)}&scope=openid%20email"
+}
+
+publication_device_poll: fn(login: trusted_publisher.PublicationLogin, code: PublicationDeviceCode) -> String {
+    "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code&device_code={publication_form_value(code.device_code)}&client_id={publication_form_value(login.client_id)}"
+}
+
+// The device endpoint's answer, None when it grants no code. What the person
+// sees is held to printable text, and the page to https.
+publication_device_code: fn(body: String) -> PublicationDeviceCode? {
+    fields: json_tree.pkg_json_object(protocol_json.parse_protocol_json(body) ?? return None) ?? return None
+    user_code: trusted_publisher.publication_id_token_text(fields, "user_code") ?? return None
+    page: trusted_publisher.publication_id_token_text(fields, "verification_uri") ?? (trusted_publisher.publication_id_token_text(fields, "verification_url") ?? return None)
+    if !trusted_publisher.publication_login_endpoint(page) || !publication_printable(page) || !publication_printable(user_code) { return None }
+    expires: trusted_publisher.publication_id_token_seconds(fields, "expires_in") ?? return None
+    if expires <= 0 { return None }
+    interval: trusted_publisher.publication_id_token_seconds(fields, "interval") ?? PUBLICATION_LOGIN_INTERVAL
+    Val(PublicationDeviceCode{
+        device_code: trusted_publisher.publication_id_token_text(fields, "device_code") ?? return None,
+        user_code: user_code,
+        page: page,
+        expires_in: if expires > PUBLICATION_LOGIN_CODE_MAX_SECONDS { PUBLICATION_LOGIN_CODE_MAX_SECONDS } else { expires },
+        interval: if interval < 1 { 1 } else { interval },
+    })
+}
+
+// The token endpoint's answer. Only the identity token is read: Jet never
+// asks for, keeps or prints an access or refresh token.
+publication_device_answer: fn(body: String) -> PublicationLoginAnswer {
+    fields: json_tree.pkg_json_object(protocol_json.parse_protocol_json(body) ?? return PublicationLoginAnswer.Refused("its answer is not JSON")) ?? return PublicationLoginAnswer.Refused("its answer is no JSON object")
+    if trusted_publisher.publication_id_token_text(fields, "id_token") == .Val(token) { return PublicationLoginAnswer.Token(token) }
+    refusal: trusted_publisher.publication_id_token_text(fields, "error") ?? ""
+    if refusal == {
+        "authorization_pending" -> .Pending
+        "slow_down" -> .SlowDown
+        "access_denied" -> .Refused("the login was denied")
+        "expired_token" -> .Refused("the code expired before it was entered")
+        "" -> .Refused("it gave no identity token")
+        else -> .Refused("it refused the login")
+    }
+}
+
+publication_printable: fn(text: String) -> Bool {
+    loop byte in text.bytes() {
+        if Int{byte} < 33 || Int{byte} > 126 { return false }
+    }
+    text != ""
+}
+
+// The `value` of GitHub Actions' answer to a request for the job's token.
+publication_job_token: fn(body: String) -> String? {
+    fields: json_tree.pkg_json_object(protocol_json.parse_protocol_json(body) ?? return None) ?? return None
+    trusted_publisher.publication_id_token_text(fields, "value")
+}
+
+// The login token of `registry`, beside its signing key and like it readable
+// by its owner alone. It stops working within the hour it was minted for.
+publication_store_login: fn(registry: String, token: String) -[FS, Env, Time]> Bool {
+    policy: tree_hash.FoundationPublicationPolicy{mode: 384, create: .Replace, destination_links: .ReplaceBinding, create_root: true}
+    tree_hash.foundation_write_file_nofollow_at_root(hangar_root.foundation_user_keys_dir(), "{registry}.login", token.bytes(), None, policy) !! return false
+    true
+}
+
+publication_stored_login: fn(registry: String) -[FS, Env]> String? {
+    bytes: tree_hash.foundation_read_file_nofollow_at_root(hangar_root.foundation_user_keys_dir(), "{registry}.login", syntax.MAX_TREE_FILE_BYTES) !! return None
+    token: (String.from_bytes(bytes) !! return None).trim().copy()
+    if token == "" { return None }
+    Val(token)
+}
+
+// Where the login token of `registry` lies, for a message.
+publication_login_path: fn(registry: String) -[Env]> String { files.join(hangar_root.foundation_user_keys_dir(), "{registry}.login") }

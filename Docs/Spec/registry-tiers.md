@@ -98,28 +98,102 @@ repository=<owner>/<repo>
 workflow=<workflow file name>
 ```
 
-The issuer's Ed25519 keys are pinned as a JWKS at
-`oidc-issuers/<issuer host>.jwks` (`kty` `OKP`, `crv` `Ed25519`). The CI job
-passes its OIDC identity token in `JET_REGISTRY_ID_TOKEN`, with the audience
-`jet-registry:<registry name>`. Before any key, clone, or mutation, a token
-that is not a signed identity token (an opaque stored token), has no `exp` or
-`iat`, or lives longer than an hour is refused with `E2613`. After the registry
-checkout, a bound package needs a token whose EdDSA signature verifies with a
-pinned key and whose issuer, audience, validity window, repository and
-workflow match the binding; anything else, a missing token, or a token for an
-unbound package is `E2615`. GitHub tokens name the job with `repository`,
-`workflow_ref`, and `sha`; GitLab tokens with `project_path`,
-`ci_config_ref_uri`, and `sha`. The verified identity is recorded in the index
-entry as `publisher=issuer=..;repository=..;workflow=..;commit=..`, so the
-transparency-log record of the release names the repository, workflow, and
-commit that published it. The checks live in
-`Jetpack/Publication/Source/Registry/TrustedPublisher.jet`.
+The issuer's keys are pinned as a JWKS at `oidc-issuers/<issuer host>.jwks`:
+its Ed25519 keys (`kty` `OKP`, `crv` `Ed25519`, tokens signed EdDSA) and its
+RSA signing keys of 2048 to 8192 bits (tokens signed RS256, as GitHub and
+GitLab sign). Other keys in the file are skipped. The kind of the pinned key
+decides how a token is checked, never the token.
 
-Limits of this release: issuers that sign only with RS256 (GitHub and GitLab
-today) cannot be pinned until Core exposes RSA verification; issuer keys are
-pinned registry files, not fetched; a device login is not available; and in a
-serverless Git registry the check runs in the publishing client, so the
-registry's push policy must also enforce it.
+In CI, publishing needs no secret and no extra setting:
+
+```yaml
+# .github/workflows/release.yml
+permissions:
+  id-token: write
+steps:
+  - run: jet registry publish
+```
+
+On GitHub Actions, `jet registry publish` asks for the job's own identity
+token when the registry binds the package to a workflow. Any other CI passes
+its token in `JET_REGISTRY_ID_TOKEN`; on GitLab:
+
+```yaml
+release:
+  id_tokens:
+    JET_REGISTRY_ID_TOKEN:
+      aud: jet-registry:jet
+  script: jet registry publish
+```
+
+The token's audience is `jet-registry:<registry name>`. Before any key, clone,
+or mutation, a token from the environment that is not a signed identity token
+(an opaque stored token), has no `exp` or `iat`, or lives longer than an hour
+is refused with `E2613`. After the registry checkout, a bound package needs a
+token whose signature verifies with a pinned key and whose issuer, audience,
+validity window, repository and workflow match the binding; anything else, a
+missing token, or a CI token for an unbound package is `E2615`. GitHub tokens
+name the job with `repository`, `workflow_ref`, and `sha`; GitLab tokens with
+`project_path`, `ci_config_ref_uri`, and `sha`. The verified identity is
+recorded in the index entry as
+`publisher=issuer=..;repository=..;workflow=..;commit=..`, so the
+transparency-log record of the release names the repository, workflow, and
+commit that published it.
+
+### Publishing from your own machine
+
+`jet registry login` proves who you are for at most an hour:
+
+```text
+$ jet registry login
+Log in to registry `jet`:
+  1. Open https://login.example.com/device
+  2. Enter the code WDJB-MJHT
+Waiting for you ...
+Logged in as ada@example.com. `jet registry publish` works for the next 59 minutes.
+$ jet registry publish
+```
+
+A registry offers it with one file, `login`, and the issuer's pinned keys:
+
+```text
+jet-registry-login-v1
+issuer=https://login.example.com
+client_id=<the client Jet is at the issuer>
+device_endpoint=https://login.example.com/device
+token_endpoint=https://login.example.com/token
+```
+
+The issuer is any OpenID provider whose public clients may use the device flow
+(RFC 8628). The endpoints are https; `http://127.0.0.1:<port>` also works, for
+a test on one machine. Jet keeps only the identity token, readable by you
+alone, beside your signing key as `<registry>.login`; it asks for no access or
+refresh token, and an issuer whose identity tokens live longer than an hour is
+refused with `E2613`.
+
+A registry with a `login` file takes no release without an identity. A
+package's binding says which users may publish it, beside its workflow or
+instead of it:
+
+```text
+jet-registry-trusted-publisher-v1
+user=ada@example.com
+user=bob@example.com
+```
+
+A user is the email address the issuer says it verified, else the issuer's id
+for them (`sub`). A package without a binding takes any logged-in user, and
+its pinned signing key still decides who may publish the next version. The
+index entry records `publisher=issuer=..;user=..`, which is public.
+
+The checks live in `Jetpack/Publication/Source/Registry/TrustedPublisher.jet`
+and `DeviceLogin.jet`, the command in
+`Compiler/JetCLI/Source/CLI/RegistryLogin.jet`.
+
+Limits of this release: issuer keys are pinned registry files, not fetched;
+`jet registry yank` asks for no identity; and in a serverless Git registry the
+check runs in the publishing client, so the registry's push policy must also
+enforce it.
 
 ## Package-name policy (#1912)
 

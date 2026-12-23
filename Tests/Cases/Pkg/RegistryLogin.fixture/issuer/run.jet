@@ -1,0 +1,76 @@
+// A login issuer and a CI job token service in one, for a test on this
+// machine. `run.jet pin <registry checkout> <port>` writes the registry's
+// `login` file and pinned keys; `run.jet serve <port>` hands out a device
+// code, one "not yet", then the identity token, and the job token.
+use {
+    base64: core.encoding.base64
+    crypto: core.crypto
+    files: core.files
+    process: core.process
+    server: core.http.server
+    time: core.time
+    web: core.web
+}
+
+LOGIN: "https://login.example.com"
+CI: "https://token.actions.githubusercontent.com"
+
+issuer_key: fn() -> crypto.SigningKey { crypto.SigningKey.from_bytes([loop _ in 0..<32 { U8{7} }]) !! panic("key") }
+
+token: fn(claims: String) -[Secret.Expert]> String {
+    key: issuer_key()
+    signed: "{base64.encode_url("{{\"alg\":\"EdDSA\",\"kid\":\"k\"}}".bytes())}.{base64.encode_url(claims.bytes())}"
+    signature: crypto.sign(key, signed.bytes()) !! panic("sign")
+    close(key)
+    "{signed}.{base64.encode_url(signature.bytes)}"
+}
+
+// The claims every token shares: minted now, for 30 minutes.
+shared_claims: fn(issuer: String, audience: String, rest: String) -[Time]> String {
+    now: time.unix_ms(time.now()) /% 1000
+    "{{\"iss\":\"{issuer}\",\"aud\":\"{audience}\",\"iat\":{now},\"exp\":{now + 1800},{rest}}}"
+}
+
+pin: fn(registry: String, port: String) {
+    key: issuer_key()
+    keys: "{{\"keys\":[{{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"k\",\"x\":\"{base64.encode_url(key.public_key().bytes)}\"}}]}}"
+    close(key)
+    files.create_dir_all("{registry}/oidc-issuers") !! panic("issuers")
+    files.write("{registry}/oidc-issuers/login.example.com.jwks", keys) !! panic("login keys")
+    files.write("{registry}/oidc-issuers/token.actions.githubusercontent.com.jwks", keys) !! panic("CI keys")
+    files.write("{registry}/login", "jet-registry-login-v1\nissuer={LOGIN}\nclient_id=jet-cli\ndevice_endpoint=http://127.0.0.1:{port}/device\ntoken_endpoint=http://127.0.0.1:{port}/token\n") !! panic("login")
+}
+
+device: fn(req: HTTPRequest) -> HTTPResponse HTTPError! {
+    if req.text()! != "client_id=jet-cli&scope=openid%20email" { return Ok(server.response(400, "{{}}")) }
+    Ok(server.response(200, "{{\"device_code\":\"d-1\",\"user_code\":\"WDJB-MJHT\",\"verification_uri\":\"{LOGIN}/device\",\"expires_in\":60,\"interval\":1}}"))
+}
+
+poll: fn(req: HTTPRequest) -> HTTPResponse HTTPError! {
+    if !req.text()!.contains("device_code=d-1&client_id=jet-cli") { return Ok(server.response(400, "{{\"error\":\"access_denied\"}}")) }
+    if !files.exists("asked-once") {
+        files.write("asked-once", "") !! panic("asked-once")
+        return Ok(server.response(400, "{{\"error\":\"authorization_pending\"}}"))
+    }
+    Ok(server.response(200, "{{\"access_token\":\"unused\",\"id_token\":\"{token(shared_claims(LOGIN, "jet-cli", "\"sub\":\"u1\",\"email\":\"ada@example.com\",\"email_verified\":true"))}\"}}"))
+}
+
+job: fn(req: HTTPRequest) -> HTTPResponse HTTPError! {
+    if req.header("authorization") != Val("Bearer job-secret") { return Ok(server.response(401, "{{}}")) }
+    Ok(server.response(200, "{{\"count\":1,\"value\":\"{token(shared_claims(CI, "jet-registry:jet", "\"repository\":\"acme/cikit\",\"workflow_ref\":\"acme/cikit/.github/workflows/release.yml@refs/tags/v1.0.0\",\"sha\":\"0123456789abcdef0123456789abcdef01234567\""))}\"}}"))
+}
+
+run: fn() {
+    words: process.args()
+    if words[0] == "pin" {
+        pin(words[1], words[2])
+        return
+    }
+    app: web.app()
+    app.post("/device", fn(req: HTTPRequest) { device(req)! })
+    app.post("/token", fn(req: HTTPRequest) { poll(req)! })
+    app.get("/job", fn(req: HTTPRequest) { job(req)! })
+    bound: app.bind("127.0.0.1:{words[1]}") !! panic("bind")
+    files.write("ready", "") !! panic("ready")
+    _: bound.serve() !! panic("serve")
+}
