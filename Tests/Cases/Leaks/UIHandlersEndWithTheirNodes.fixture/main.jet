@@ -1,0 +1,93 @@
+// A button's or text input's handler ends with the last copy of its node: a
+// render that replaces the node and a removal each end it once. Every handler
+// here holds a resource whose Close counts it out, so the count of live
+// resources is the count of live handlers.
+use {
+    ui: core.ui
+}
+
+Res: struct {
+    n: Int,
+}
+
+impl Res.Close {
+    close: fn(^^self) {
+        ^held: LIVE.guard_edit()
+        held.value -= 1
+    }
+}
+
+priv LIVE: Shared{0}
+
+made: fn(n: Int) -> Shared<Res> {
+    ^held: LIVE.guard_edit()
+    held.value += 1
+    Shared{Res{n: n}}
+}
+
+live: fn() -> Int { LIVE.guard_read().value }
+
+render: fn(n: Int) -> UINode {
+    res: made(n)
+    ui.button("Go", fn() { print("clicked {res.guard_read().value.n}") })
+}
+
+field: fn(n: Int) -> UINode {
+    typed: made(n)
+    dropped: made(n)
+    ui.text_input(
+        "draft",
+        UIIMEMode.Native,
+        on_drop: fn(item: UIDropItem) {
+            if item == .Text(value) { print("{value} {dropped.guard_read().value.n}") }
+        },
+        on_change: fn(text: String) { print("{text} {typed.guard_read().value.n}") },
+    )
+}
+
+// Draws once more on the screen that just let its handler go.
+Painter: struct {
+    screen: ui.NullBackend,
+}
+
+impl Painter.Close {
+    close: fn(^^self) {
+        self.screen.paint(ui.text("closing"))
+        print("painted while closing")
+    }
+}
+
+paints: fn(screen: ui.NullBackend) -> UINode {
+    painter: Shared{Painter{screen: screen.copy()}}
+    ui.button("Paint", fn() { painter.guard_read().value.screen.paint(ui.text("pressed")) })
+}
+
+Kept: struct {
+    nodes: [UINode],
+}
+
+priv KEPT: Shared{Kept{nodes: [UINode]{}}}
+
+run: fn() {
+    ^shown: render(0)
+    loop n in 1..<1000 { shown = render(n) }
+    print("1000 renders: {live()}")
+    ^input: field(0)
+    loop n in 1..<1000 { input = field(n) }
+    print("1000 inputs: {live()}")
+    ^copy: shown.copy()
+    shown = ui.text("gone")
+    print("a copy keeps it: {live()}")
+    copy = ui.text("gone too")
+    print("removed: {live()}")
+    input = ui.text("no input")
+    print("all removed: {live()} {shown.label} {copy.label} {input.label}")
+    screen: ui.null_backend()
+    screen.paint(paints(screen))
+    screen.paint(ui.text("next"))
+    screen.set_focus_group([UINode]{paints(screen)})
+    screen.set_focus_group([UINode]{})
+    ^held: KEPT.guard_edit()
+    held.value.nodes.push(render(7))
+    print("one kept to the end: {live()}")
+}

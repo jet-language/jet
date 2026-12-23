@@ -2110,16 +2110,45 @@ reactive_rooted: fn(m: ^Module, p: Program, b: ^Builder, executable: foundation.
 
 // `ui.button(label, shortcut:, accessible_label:, () -> { on_click })` and
 // `ui.text_input(state, ime, on_drop: (item) -> { … }, on_change: (text) ->
-// { … })`: the runtime registry `export` names keeps the handler with the
+// { … })`: the runtime registry `export` names takes the handler with the
 // invoke helper `role` builds; its slot Int names the button's click, the
 // input's drop, or its change (a click slot whose handler takes the text).
+// The node core.ui builds owns the slot, and gives it up, and so releases
+// the handler, when its last copy ends (core.ui UISlotOwner). Until core.ui
+// has taken it, a stop gives it up (ir_ui_slot_glue), from the poll of the
+// call that made it on.
 ui_slot: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, executable: foundation.Lambda2, export: String, role: String, span: foundation.Span) -> Int {
     body: reactive_body(^m, p, ^b, executable, role, span)
     if body.len() != 3 { return -1 }
     row: value_type2(^m, p, ty) ?? return type_fail(m, p, ^b, span, ty)
-    slot: runtime3(^m, ^b, export, body, row)
-    b.fresh[slot] = true
+    slot: fresh_temp(m, ^b, row)
+    ir_runtime_emit(^m, ^b, export, body, slot, runtime_takes(export))
+    if m.stop_points && !b.stopping {
+        glue: ui_slot_glue(p, ^m, row, if export == "jet_ui_drop_slot" { 1 } else { 0 })
+        hold_statement_guard(^b, slot, glue, true)
+        b.statement_guards[b.statement_guards.len() - 1].while_fresh = true
+        if route_can_stop(m, export) { stop_check(^m, ^b) }
+    }
     slot
+}
+
+// "#ui_slot<kind>"(slot): gives up the click slot (`kind` 0) or drop slot (1)
+// whose id, of type row `row`, a stop left without an owner.
+ui_slot_glue: fn(p: Program, m: ^Module, row: Int, kind: Int) -> Int {
+    key: "#ui_slot<{kind}>"
+    known: names.name_column_value(m.close_glue_keys, m.close_glue, key) ?? -1
+    if known >= 0 { return known }
+    id: reserve_slot(^m, key)
+    names.name_column_set(^m.close_glue_keys, ^m.close_glue, key, id)
+    ^a: builder_new(hashed_function(^m, "ui_slot", key, "jet_ir_ui_slot_", "", 0))
+    // The edge it runs on delivers no stop of its own.
+    a.stopping = true
+    slot: new_slot(^a, row, SlotKind.Param, intern_name(^m, "slot"))
+    which: int_constant(p, ^m, ^a, row, kind)
+    _: runtime3(^m, ^a, "jet_ui_slot_release", [Int]{which, slot}, -1)
+    emit2(^a.f, Op2.Return, -1, -1, -1, -1, a.line)
+    m.functions[id] = a.f.move()
+    id
 }
 
 // lazy.ui_drop(env, kind, text) -> 0: runs the drop handler closure `env`
@@ -2155,7 +2184,10 @@ ui_drop_body: fn(m: ^Module, p: Program, a: ^Builder, ty: foundation.TypeID, spa
     discriminant: word_op(p, ^m, ^a, Op2.Add, first, shift)
     emit2(^a.f, Op2.Store, -1, item, 0, discriminant, a.line)
     member_store(^m, p, ^a, item, text_members[0], text)
+    // A stop in the handler ends the item too.
+    hold_statement_guard(^a, item, -1, true)
     _: call_closure(^m, p, ^a, env, [Int]{item}, -1)
+    _: a.statement_guards.pop()
     emit2(^a.f, Op2.Drop, -1, item, -1, -1, a.line)
     done: word_const(^m, ^a, 0)
     _: emit2(^a.f, Op2.Return, -1, done, -1, -1, a.line)

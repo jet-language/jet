@@ -55,10 +55,16 @@ priv ledger_add_lambda: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.B
 
 // `fn(names…) { value }`, each parameter a `ty`.
 priv ledger_lambda: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, names: ^^[String], ty: foundation.TypeID, ret: foundation.TypeID, value: Int) -> Int {
-    // The lambda and its signature each get their own list.
     params: [foundation.TypeID]{[loop _ in names { ty }]}
+    lambda: ledger_lambda_value(names, ty, ret, value)
+    signature: shared3.type_make2(^m, p, foundation.TypeView.Fn{params: params, ret: ret, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
+    shared3.node2(^m, p, ^b, signature, foundation.NodeKind.Lambda{value: lambda}, LEDGER_SPAN)
+}
+
+// The lambda itself, with a list of parameter types of its own.
+priv ledger_lambda_value: fn(names: ^^[String], ty: foundation.TypeID, ret: foundation.TypeID, value: Int) -> foundation.Lambda2 {
     lambda_params: [foundation.TypeID]{[loop _ in names { ty }]}
-    lambda: foundation.Lambda2{
+    foundation.Lambda2{
         executable: body_mod.LambdaBody2.Expr{value: value},
         source_span: LEDGER_SPAN,
         frame_schedule: None,
@@ -79,8 +85,6 @@ priv ledger_lambda: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Build
         frozen_captures: [String]{},
         uses_stack_sentry: false,
     }
-    signature: shared3.type_make2(^m, p, foundation.TypeView.Fn{params: params, ret: ret, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
-    shared3.node2(^m, p, ^b, signature, foundation.NodeKind.Lambda{value: lambda}, LEDGER_SPAN)
 }
 
 // Builds `shape` and gives its value's slot.
@@ -377,4 +381,39 @@ priv ledger_shape: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builde
     met: shared3.ledger_common(left, right, -1, 9)
     assert_eq(met.rows.len(), 1)
     assert_eq(met.parts.len(), 2)
+}
+
+// A UI handler's slot has an owner from the call that registers it on: a stop
+// gives the slot up until core.ui has taken it, and never after.
+#Test("a stop gives up a UI slot that no node has taken yet, once") {
+    ^m: shared3.module_new()
+    m.stop_points = true
+    p: shared3.program_standalone()
+    ^b: shared3.builder_new(shared3.function_new(^m, "run", "test:ledger.ui_slot", "", "ledger.jet", 1))
+    unit: shared3.node2(^m, p, ^b, foundation.TYPE_ID_UNIT, foundation.NodeKind.Unit, LEDGER_SPAN)
+    handler: ledger_lambda_value([String]{}, foundation.TYPE_ID_INT, foundation.TYPE_ID_UNIT, unit)
+    slot: shared3.ui_slot(^m, p, ^b, foundation.TYPE_ID_INT, handler, "jet_ui_click_slot", "callback", LEDGER_SPAN)
+    assert_eq(b.error, "")
+    int_row: b.f.slot_type[slot]
+    glue: shared3.ui_slot_glue(p, ^m, int_row, 0)
+    // The call's own poll, then a stop while a later argument is built.
+    assert_eq(ledger_calls(b.f, glue, slot), 1)
+    shared3.stop_point_open(^m, ^b, shared3.STOP_POLL_KEY)
+    shared3.stop_point_end(^m, ^b)
+    assert_eq(ledger_calls(b.f, glue, slot), 2)
+    // Taken: the node's owner answers for it from here on.
+    b.fresh[slot] = false
+    shared3.stop_point_open(^m, ^b, shared3.STOP_POLL_KEY)
+    shared3.stop_point_end(^m, ^b)
+    shared3.release_statement_guards(m, ^b, 0)
+    assert_eq(ledger_calls(b.f, glue, slot), 2)
+}
+
+// How often `f` calls function `callee` on `slot`.
+priv ledger_calls: fn(f: shared3.Function, callee: Int, slot: Int) -> Int {
+    ^count: 0
+    loop at in 0..<f.op.len() {
+        if f.op[at] == .Call && f.a[at] == callee && f.args[f.b[at]] == slot { count += 1 }
+    }
+    count
 }
