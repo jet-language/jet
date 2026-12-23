@@ -174,7 +174,35 @@ expr_call: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameT
     text: names_mod.name_text(names, tables.calls[at].name)
     if text == "panic" && count == 1 && argument_plain(tables.calls[at].args[0]) { return call_panic(^body, ^program, file, names, tables, tables.calls[at].args[0].expr.id, node) }
     if program.memory_linked && count == 2 && (text == "swap" || text == "replace") { return call_exchange(^body, ^program, file, names, tables, tables.calls[at].args[0], tables.calls[at].args[1], text == "swap", node) }
+    word: if {
+        text == "checked" -> 0
+        text == "wrapping" -> 1
+        text == "saturating" -> 2
+        else -> -1
+    }
+    if word >= 0 && count == 1 && argument_plain(tables.calls[at].args[0]) { return call_overflow(^body, ^program, file, names, tables, tables.calls[at].args[0].expr.id, word, node) }
     refuse(^body, 139)
+}
+
+// `wrapping(a + b)` and `wrapping(U8{x})`: the word says what one sum or one
+// narrowing conversion gives for a value that doesn't fit. `checked` makes it
+// an option. Around anything else it is a mistake (E1005).
+call_overflow: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, argument: U32, word: Int, node: U32) -> Int {
+    tag: tables.expr_tag[Int{argument - tables.expr_base}]
+    if tag != .Binary && tag != .TypedLit { return refuse(^body, 126) }
+    value: expr(^body, ^program, file, names, tables, argument, TYPE_NONE)
+    if value < 0 { return -1 }
+    ty: body.node_type[value]
+    kind: body.node_kind[value]
+    // One worked out from written numbers alone is folded there.
+    if number_constant(body, value) { return refuse(^body, 207) }
+    if tag == .Binary {
+        if kind < NODE_BINARY || kind > NODE_BINARY + U8{3} || !type_number(ty) { return refuse(^body, 126) }
+    } else {
+        if kind != NODE_CONVERT || body.node_b[value] != U32{0} || !type_sized(ty) { return refuse(^body, 126) }
+        if number_join(body.node_type[Int{body.node_a[value]}], ty) == ty { return refuse(^body, 126) }
+    }
+    node_add(^body, NODE_OVERFLOW, if word == 0 { type_option(^program, ty) } else { ty }, U32{value}, U32{word}, node)
 }
 
 argument_plain: fn(argument: foundation.CallArg) -> Bool { !argument.spread && argument.label == None && argument.mark == None && argument.convention == foundation.AccessConvention.Read }
