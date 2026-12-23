@@ -83,6 +83,20 @@ priv link_debug_append_range: fn(dst: ^[U8], src: [U8], from: Int, to: Int) {
     dst.extend(src[from..<to])
 }
 
+// Past the `count` ulebs at `at`; false when they run past `limit`.
+priv link_debug_skip_ulebs: fn(bytes: [U8], at: ^Int, count: Int, limit: Int) -> Bool {
+    end: if limit < bytes.len() { limit } else { bytes.len() }
+    ^left: count
+    ^cursor: at
+    loop left > 0 && cursor < end {
+        // A uleb's last byte is its only one below 128.
+        if bytes[cursor] < U8{128} { left -= 1 }
+        cursor += 1
+    }
+    at = cursor
+    left == 0
+}
+
 link_line_prune_task: fn(bytes: ^^[U8], text_start: Int, text_end: Int, live_units: [Int:Bool]{[Int:Bool]{}}) -> LinkLinePruneOut {
     ^owned: bytes.move()
     ^offsets: [Int:Int]{}
@@ -836,16 +850,9 @@ link_jetline_block: fn(linked: ^[U8], table: [U8], records: Int, count: Int, str
 // index); false when it runs past `limit`.
 link_jetline_inline_end: fn(table: [U8], at: ^Int, limit: Int) -> Bool {
     sites: common.link_debug_uleb(table, ^at)
-    if sites < 0 { return false }
-    loop _ in 0..<(sites * 5) {
-        if common.link_debug_uleb(table, ^at) < 0 || at > limit { return false }
-    }
+    if sites < 0 || !link_debug_skip_ulebs(table, ^at, sites * 5, limit) { return false }
     runs: common.link_debug_uleb(table, ^at)
-    if runs < 0 { return false }
-    loop _ in 0..<(runs * 3) {
-        if common.link_debug_uleb(table, ^at) < 0 || at > limit { return false }
-    }
-    at <= limit
+    runs >= 0 && link_debug_skip_ulebs(table, ^at, runs * 3, limit) && at <= limit
 }
 
 // The object inline entry at `entry` (past its record index), checked by
@@ -866,11 +873,15 @@ link_jetline_inline_entry: fn(out: ^[U8], texts: ^[U8], moved: ^[U32], table: [U
         common.uleb(^out, Int{moved[name - strings]} - 1)
         common.uleb(^out, Int{moved[file - strings]} - 1)
         // The site it sits in, its call's line and its declaration line.
-        loop _ in 0..<3 { common.uleb(^out, common.link_debug_uleb(table, ^at)) }
+        from: at
+        if !link_debug_skip_ulebs(table, ^at, 3, table.len()) { return false }
+        link_debug_append_range(^out, table, from, at)
     }
+    // The runs stand in both as they are.
+    from: at
     runs: common.link_debug_uleb(table, ^at)
-    common.uleb(^out, runs)
-    loop _ in 0..<(runs * 3) { common.uleb(^out, common.link_debug_uleb(table, ^at)) }
+    if runs < 0 || !link_debug_skip_ulebs(table, ^at, runs * 3, table.len()) { return false }
+    link_debug_append_range(^out, table, from, at)
     true
 }
 
