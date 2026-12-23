@@ -5539,7 +5539,12 @@ and `FreezeCapture.out`; the UI fixtures of every freeze refusal are
 declares both as the consuming methods. `handle.join()` consumes the handle and
 returns `T TaskFailure!`. Calling `join()` twice is **E0121**. Dropping a bound
 `Task` without joining, using its result, or detaching it is **E0140**, whose
-text names `join` and `detach`. Every written exit counts as a drop: a
+text names `join` and `detach`. A statement whose value holds such a duty and
+that nobody keeps is **E0140** too: a bare `#Task f()` outside a task group
+would be canceled as soon as its handle is dropped, so it is written
+`task: #Task f()` with a later `task.join()`, or `#Task { f() }.detach()`.
+Inside `#Task(.Group)`, or in a function with a `Group` parameter, a bare
+`#Task f()` owes nothing, because the group joins it. Every written exit counts as a drop: a
 `return` (`return Err(…)` included), a `?? return` or `!! return` route, and a `break` or
 `skip` that leaves the loop body the handle is bound in each report E0140 while
 the handle is unsettled. A binding whose `#Linear` value was already

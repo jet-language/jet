@@ -2,9 +2,10 @@
 // checks it, so dropping it as a bare expression statement is E0419. The result
 // is must-use when the statement calls a `#MustUse` function or method, or when
 // its type is a `#MustUse` struct or enum or a Core guard/handle. A call that
-// `!` or `!!` unwraps still owes its success value. A `#Linear` carrier (a
-// task handle) owes its duty instead (E0140). `.drop("reason")` is the
-// explicit discard.
+// `!` or `!!` unwraps still owes its success value. `.drop("reason")` is the
+// explicit discard. A dropped value that holds a `#Linear` duty (a task handle,
+// a list of them, a `#Linear` struct) is E0140 instead: nothing can do its job
+// any more. A child of a task group is no dropped value, since the group joins it.
 use foundation: jet_foundation.common
 use {
     marker_hooks: jet_foundation.marker_hooks
@@ -82,10 +83,19 @@ call_target2: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.AST
     None
 }
 
+// E0140 for a task whose handle nobody keeps: the task is canceled as soon as
+// its handle is dropped, so the written work would silently not happen.
+diag_dropped_task: fn(span: foundation.Span) -> foundation.Diagnostic {
+    shared3.error2("E0140", span, "this task still owes `join` or `detach`, but its handle is dropped here", "dropping a task's handle cancels the task, so its work may never happen", "keep the handle and wait for it (`task: #Task work()`, then `task.join()`), let it run on alone with `#Task {{ work() }}.detach()`, or start it inside a `#Task(.Group)`, which waits for it")
+}
+
 shared3: module {
-// An ignored must-use value, for a statement whose value is not fallible.
-check_statement: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, expr: foundation.ExprNode, ty: foundation.TypeID, span: foundation.Span, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) {
+// An ignored must-use or `#Linear` value, for a statement whose value is not
+// fallible.
+check_statement: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, expr: foundation.ExprNode, value: TExpr, span: foundation.Span, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) {
+    ty: value.ty
     if carrier_declares(program.registration_graph.interner, type_delta, ty, marker_hooks.MarkerHook.Linear) {
+        if !taskgroup_group_spawn(value) { check.diagnostics.push(diag_dropped_task(span)) }
         return
     }
     ^target: call_target2(^type_delta, tables, expr, program, environment, check)
@@ -94,6 +104,9 @@ check_statement: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.
             return
         }
         if !type4(^type_delta, ty, program, environment, check) {
+            if type3(^type_delta, ty, environment, program) {
+                check.diagnostics.push(diag_discarded(duty_methods(program.registration_graph.interner, type_delta, ty), "dropping it as a bare statement", span))
+            }
             return
         }
         target = Val(foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, ty)))
