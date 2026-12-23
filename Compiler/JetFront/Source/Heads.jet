@@ -344,7 +344,7 @@ items: fn(h: ^Heads, source: [U8], from: Int, end: Int, owner: U32) {
             i = named(^h, source, name, end, owner, private)
             skip
         }
-        i = past_value(h, source, i, end, false)
+        i = if kind == tokens.TOKEN_COMMA { i + 1 } else { past_value(h, source, i, end, false) }
     }
 }
 
@@ -395,6 +395,18 @@ named: fn(h: ^Heads, source: [U8], name: Int, end: Int, owner: U32, private: U8)
         h.decl_end[Int{made} - 1] = U32{stop}
         return stop
     }
+    // In a trait or an `impl` a comma ends a line too: `Key: String,`.
+    listed: owner != NONE && (h.decl_kind[Int{owner} - 1] == DECL_IMPL || h.decl_kind[Int{owner} - 1] == DECL_TRAIT)
+    // A type set there for the trait's: `Output: Float`.
+    if listed && !value_word(source, h.at[name]) && h.decl_kind[Int{owner} - 1] == DECL_IMPL {
+        made: declaration(^h, DECL_ALIAS, text, owner, private, name)
+        ^next: at
+        row: written(^h, source, ^next)
+        h.result[Int{made} - 1] = row
+        stop: past_value(h, source, at, end, true)
+        h.decl_end[Int{made} - 1] = U32{stop}
+        return stop
+    }
     made: declaration(^h, DECL_VALUE, text, owner, private, name)
     // `NAME: Type{…}` writes its type; a bare literal or `#run …` doesn't.
     if (kind == tokens.TOKEN_IDENT || kind == tokens.TOKEN_LBRACKET) && value_head(h, at) {
@@ -402,7 +414,7 @@ named: fn(h: ^Heads, source: [U8], name: Int, end: Int, owner: U32, private: U8)
         row: written(^h, source, ^next)
         h.result[Int{made} - 1] = row
     }
-    stop: past_value(h, source, at, end, false)
+    stop: past_value(h, source, at, end, listed)
     h.decl_end[Int{made} - 1] = U32{stop}
     stop
 }
@@ -549,7 +561,7 @@ function: fn(h: ^Heads, source: [U8], name: Int, at: Int, end: Int, owner: U32, 
     // partner on the line: `-> {at: Int, end: Int} {`.
     brace: kind_at(h, i) == tokens.TOKEN_LBRACE
     typed: brace && i > before && kind_at(h, i + 2) == tokens.TOKEN_COLON && !line_starts(h, source, Int{h.value[i]} + 1)
-    if (!brace || typed) && !line_starts(h, source, i) && i < end {
+    if (!brace || typed) && !line_starts(h, source, i) && i < end && kind_at(h, i) != tokens.TOKEN_COMMA {
         row: written(^h, source, ^i)
         h.result[Int{made} - 1] = row
     }

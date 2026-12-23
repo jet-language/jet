@@ -55,19 +55,36 @@ run: fn() Err! {
         given.push(row)
         loop byte in text.bytes() { setup.push(byte) }
     }
+    // The language's own words, class by class, stand last.
+    own_words: files.read("{args[0]}.words") !! ""
+    ^vocabulary: [[String]]{}
+    loop line in own_words.lines() {
+        ^row: [String]{}
+        loop part in line.split(" ") { row.push(part.copy()) }
+        if row.len() > 1 { vocabulary.push(row) }
+    }
+    loop byte in " Self Group Marker Effect Import".bytes() { setup.push(byte) }
+    first_word: word_count + 5
+    loop row in vocabulary {
+        loop i in 1..<row.len() {
+            if row[0] == "marker" && i == 2 { skip }
+            setup.push(U8{32})
+            loop byte in row[i].bytes() { setup.push(byte) }
+        }
+    }
     ^sources: [[U8]]{}
     ^bytes: 0
     loop path in places {
         sources.push(files.read_bytes(path)!)
         bytes += sources[sources.len() - 1].len()
     }
-    labels: [String]{"files read", "names", "members", "types", "rows joined", "type facts"}
+    labels: [String]{"files read", "names", "members", "types", "rows joined", "type facts", "name classes", "rules"}
     ^spent: [Int]{}
     if mode == "threads" {
         loop workers in [Int]{1, 2, 4, 8, 12} {
             if args.len() > 2 && "{workers}" != args[2] { skip }
             loop _ in 0..<3 {
-                f: built(sources, setup, given, words, workers, ^spent)
+                f: built(sources, setup, given, words, vocabulary, first_word, workers, ^spent)
                 ^line: "threads {workers}"
                 ^total: 0
                 loop i in 0..<spent.len() {
@@ -79,7 +96,7 @@ run: fn() Err! {
         }
         return
     }
-    f: built(sources, setup, given, words, 2, ^spent)
+    f: built(sources, setup, given, words, vocabulary, first_word, 2, ^spent)
     if mode == "compare" {
         compare(f.units, places)
         return
@@ -105,12 +122,22 @@ run: fn() Err! {
     print("files {places.len()} bytes {bytes} code tokens {tokens} names in files {names} names {all_names} modules {f.table.modules}")
     print("fn {kinds[1]} struct {kinds[2]} enum {kinds[3]} trait {kinds[4]} module {kinds[5]} value {kinds[6]} impl {kinds[7]} members {f.table.member_name.len()} types {f.table.types.kind.len()} twice {twice}")
     print("type names {f.table.uses} core {f.table.core_uses} unread types {unknown} markers {marks} effects {effects} test {kinds[10]} distinct {kinds[9]} alias {kinds[8]} prep {kinds[11]} reexport {kinds[12]}")
-    ^problem: [Int]{0, 0, 0, 0, 0}
+    ^problem: [Int]{}
+    loop _ in 0..<24 { problem.push(0) }
     loop row in f.table.problems { problem[Int{row.kind}] += 1 }
     print("missing {problem[1]} private {problem[2]} twice in one head {problem[3]} import {problem[4]}")
+    ^rules_line: "rules:"
+    loop i in 5..<24 { rules_line = "{rules_line} {i}:{problem[i]}" }
+    print("{rules_line} boxed {f.facts.boxed.len()}")
     loop i in 0..<spent.len() { print("ns {spent[i]} {labels[i]}") }
     if mode == "reach" { reach(f.table, f.units, f.core, f.shared_names) }
     if mode == "missing" {
+        loop part in 0..<front.PARTS {
+            loop place in f.table.members[part].twice {
+                d: Int{place & front.PLACE_DECL} - 1
+                print("twice {f.table.decl_kind[d]} {front.name_text(f.table, f.units, f.table.decl_name[d])} owner {f.table.decl_owner[d]}")
+            }
+        }
         ^unit: 1
         loop row in f.table.problems {
             loop unit + 1 < f.units.len() && f.units[unit + 1].decl_base <= row.decl { unit += 1 }
@@ -213,7 +240,7 @@ reach: fn(t: front.Table, units: [front.Unit], core: U32, blocks: [U32]) {
 }
 
 // The whole program on `workers` threads; wall ns of each stage in `spent`.
-built: fn(sources: [[U8]], homes: [U8], given: [Place], words: Int, workers: Int, spent: ^[Int]) -> front.Front {
+built: fn(sources: [[U8]], homes: [U8], given: [Place], words: Int, vocabulary: [[String]], first_word: Int, workers: Int, spent: ^[Int]) -> front.Front {
     ^f: front.front_new()
     f.units.push(front.unit_new(homes.copy()))
     ^order: [Int]{0}
@@ -258,7 +285,42 @@ built: fn(sources: [[U8]], homes: [U8], given: [Place], words: Int, workers: Int
     clock = time.start()
     loop ty in 1..<f.table.types.kind.len() { ^_: front.flags_of(^f.table, U32{ty}, word(f.units[0], 6), word(f.units[0], 7), word(f.units[0], 8)) }
     spent.push(time.elapsed(clock).ns)
+    clock = time.start()
+    front.class_all(^f, workers)
+    spent.push(time.elapsed(clock).ns)
+    vocabulary_set(^f, vocabulary, first_word)
+    clock = time.start()
+    front.rule_all(^f, order, workers)
+    spent.push(time.elapsed(clock).ns)
     f
+}
+
+vocabulary_set: fn(f: ^front.Front, rows: [[String]], first: Int) {
+    f.words.self_name = word(f.units[0], first - 5)
+    f.words.group = word(f.units[0], first - 4)
+    f.words.marker = word(f.units[0], first - 3)
+    f.words.effect = word(f.units[0], first - 2)
+    f.words.foreign = word(f.units[0], first - 1)
+    ^at: first
+    loop row in rows {
+        name: word(f.units[0], at)
+        if row[0] == "marker" {
+            f.words.class[Int{name}] |= front.CLASS_MARKER
+            f.words.sites[name] = U32{Int.parse(row[2]) !! 0}
+            at += 1
+            skip
+        }
+        if row[0] == "trait" {
+            f.words.class[Int{name}] |= front.CLASS_TRAIT
+            ^asked: [U32]{}
+            loop i in 1..<row.len() - 1 { asked.push(word(f.units[0], at + i)) }
+            f.words.required[name] = asked
+        } else {
+            class: if row[0] == "reserved" { front.CLASS_RESERVED } else if row[0] == "effect" { front.CLASS_EFFECT } else { front.CLASS_FOREIGN }
+            loop i in 0..<row.len() - 1 { f.words.class[Int{word(f.units[0], at + i)}] |= class }
+        }
+        at += row.len() - 1
+    }
 }
 
 // One number for all columns of the table, to see that it is the same for
@@ -311,16 +373,10 @@ compare: fn(units: [front.Unit], places: [String]) {
     print("same {same} only today's {missing} only the front's {other}")
 }
 
-// An `impl`, or a member of one or of a trait: today's parser keeps them elsewhere.
-apart: fn(of: front.Unit, d: Int) -> Bool {
-    if of.heads.decl_kind[d] >= front.DECL_IMPL { return true }
-    ^o: Int{of.heads.decl_owner[d]}
-    loop o > 0 {
-        if of.heads.decl_kind[o - 1] == front.DECL_IMPL || of.heads.decl_kind[o - 1] == front.DECL_TRAIT { return true }
-        o = Int{of.heads.decl_owner[o - 1]}
-    }
-    false
-}
+// The kinds today's parser keeps in lists of their own.
+apart: fn(of: front.Unit, d: Int) -> Bool { of.heads.decl_kind[d] == front.DECL_IMPL || (of.heads.decl_kind[d] >= front.DECL_ALIAS && !in_impl(of, d)) }
+
+in_impl: fn(of: front.Unit, d: Int) -> Bool { of.heads.decl_owner[d] > U32{0} && of.heads.decl_kind[Int{of.heads.decl_owner[d]} - 1] == front.DECL_IMPL }
 
 local: fn(of: front.Unit, name: U32) -> String {
     ^bytes: [U8]{}
@@ -338,7 +394,9 @@ new_line: fn(of: front.Unit, d: Int) -> String {
         owner = "{local(of, of.heads.decl_name[o - 1])}/{owner}"
         o = Int{of.heads.decl_owner[o - 1]}
     }
+    if in_impl(of, d) { owner = "impl/" }
     ^line: "{kinds[kind]} {owner}{local(of, of.heads.decl_name[d])}"
+    if kind == 8 { return "{line} -> {new_type(of, of.heads.result[d])}" }
     if kind == 5 || kind == 7 || kind == 4 { return line }
     if kind == 6 { return line }
     first: Int{of.heads.member_first[d]}
@@ -407,6 +465,7 @@ old_items: fn(out: ^[String], names: names_mod.NameTable, items: [foundation.Ite
                 loop field in def.fields { line = "{line} {names_mod.name_text(names, field.name)}:{old_type(field.ty)}{if field.default == None { "" } else { "=" }}" }
                 out.push("{line} -> ")
                 loop method in def.methods { out.push(old_function(names, method, "{owner}{name}/")) }
+                loop block in def.trait_impls { old_impl(^out, names, block.methods, block.assoc_type_impls, block.constants) }
             }
             .Enum(def) -> {
                 name: names_mod.name_text(names, def.name)
@@ -422,6 +481,7 @@ old_items: fn(out: ^[String], names: names_mod.NameTable, items: [foundation.Ite
                 }
                 out.push("{line} -> ")
                 loop method in def.methods { out.push(old_function(names, method, "{owner}{name}/")) }
+                loop block in def.trait_impls { old_impl(^out, names, block.methods, block.assoc_type_impls, block.constants) }
             }
             .Const(def) -> out.push("value {owner}{names_mod.name_text(names, def.name)}")
             .Module(def) -> {
@@ -429,16 +489,31 @@ old_items: fn(out: ^[String], names: names_mod.NameTable, items: [foundation.Ite
                 out.push("module {owner}{name}")
                 if def.body == .Val(inner) { old_items(^out, names, inner, "{owner}{name}/") }
             }
-            .Trait(def) -> out.push("trait {owner}{names_mod.name_text(names, def.name)}")
-            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Impl(_) | .Test(_) | .Comptime(_) -> {}
+            .Trait(def) -> {
+                name: names_mod.name_text(names, def.name)
+                out.push("trait {owner}{name}")
+                loop own in def.assoc_types { out.push("value {owner}{name}/{names_mod.name_text(names, own.name)}") }
+                loop own in def.constants { out.push("value {owner}{name}/{names_mod.name_text(names, own.name)}") }
+                loop own in def.methods { out.push(old_signature(names, own.name, own.type_params, own.params, own.return_type, "{owner}{name}/")) }
+            }
+            .Impl(def) -> old_impl(^out, names, def.methods, def.assoc_type_impls, def.constants)
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Test(_) | .Comptime(_) -> {}
         }
     }
 }
 
-old_function: fn(names: names_mod.NameTable, func: foundation.Func, owner: String) -> String {
-    ^line: "fn {owner}{names_mod.name_text(names, func.name)}"
-    loop param in func.type_params { line = "{line} <{names_mod.name_text(names, param.name)}>" }
-    loop param in func.params {
+old_impl: fn(out: ^[String], names: names_mod.NameTable, methods: [foundation.Func], types: [foundation.NamedType], constants: [foundation.ImplConstValue]) {
+    loop method in methods { out.push(old_function(names, method, "impl/")) }
+    loop own in types { out.push("alias impl/{names_mod.name_text(names, own.name)} -> {old_type(own.ty)}") }
+    loop own in constants { out.push("value impl/{names_mod.name_text(names, own.name)}") }
+}
+
+old_function: fn(names: names_mod.NameTable, func: foundation.Func, owner: String) -> String { old_signature(names, func.name, func.type_params, func.params, func.return_type, owner) }
+
+old_signature: fn(names: names_mod.NameTable, name: names_mod.Name, type_params: [foundation.TypeParam], params: [foundation.Param], return_type: foundation.Type?, owner: String) -> String {
+    ^line: "fn {owner}{names_mod.name_text(names, name)}"
+    loop param in type_params { line = "{line} <{names_mod.name_text(names, param.name)}>" }
+    loop param in params {
         mark: if param.convention == {
             .Write -> "^"
             .Move -> "^^"
@@ -446,7 +521,7 @@ old_function: fn(names: names_mod.NameTable, func: foundation.Func, owner: Strin
         }
         line = "{line} {names_mod.name_text(names, param.name)}:{mark}{old_type(param.ty)}{if param.default == None { "" } else { "=" }}"
     }
-    result: if func.return_type == .Val(ty) { old_type(ty) } else { "" }
+    result: if return_type == .Val(ty) { old_type(ty) } else { "" }
     "{line} -> {result}"
 }
 

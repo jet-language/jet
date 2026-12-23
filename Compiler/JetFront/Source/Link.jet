@@ -29,6 +29,8 @@ FLAG_CALLABLE: U8{4}
 FLAG_VIEW: U8{8}
 FLAG_DONE: U8{64}
 FLAG_OPEN: U8{128}
+// On a declaration of the table, beside `priv`: it has a body.
+DECL_BODY: U8{1}
 
 // Names and members are kept in this many parts by their hash, each part made
 // by one thread. The count is fixed, so numbers don't depend on the threads.
@@ -133,6 +135,8 @@ Table: struct {
     decl_kind: [U8],
     decl_name: [U32],
     decl_flags: [U8],
+    // The declaration it stands in, plus one, or 0.
+    decl_owner: [U32],
     decl_first: [U32],
     decl_result: [U32],
     member_name: [U32],
@@ -155,7 +159,7 @@ zeros: fn(count: Int) -> [U32] {
 types_new: fn(size: Int) -> Types { Types{kind: [U8]{U8{0}}, a: [U32]{U32{0}}, b: [U32]{U32{0}}, slot: zeros(size), mask: size - 1} }
 
 table_new: fn() -> Table {
-    Table{names: [NamePart]{}, members: [MemberPart]{}, module_of: [Int:U32]{}, block_of: [U32:U32]{}, modules: 0, files: 0, opened: 0, decl_kind: [U8]{}, decl_name: [U32]{}, decl_flags: [U8]{}, decl_first: [U32]{}, decl_result: [U32]{}, member_name: [U32]{}, member_type: [U32]{}, member_flags: [U8]{}, types: types_new(1 << 16), type_flags: [U8]{}, problems: [Problem]{}, core_uses: 0, uses: 0}
+    Table{names: [NamePart]{}, members: [MemberPart]{}, module_of: [Int:U32]{}, block_of: [U32:U32]{}, modules: 0, files: 0, opened: 0, decl_kind: [U8]{}, decl_name: [U32]{}, decl_flags: [U8]{}, decl_owner: [U32]{}, decl_first: [U32]{}, decl_result: [U32]{}, member_name: [U32]{}, member_type: [U32]{}, member_flags: [U8]{}, types: types_new(1 << 16), type_flags: [U8]{}, problems: [Problem]{}, core_uses: 0, uses: 0}
 }
 
 name_part: fn(hash: U64) -> Int { Int{hash >> 58} }
@@ -553,9 +557,11 @@ put_file: fn(t: ^Table, unit: Unit, own: Settled) {
     }
     base: U32{t.member_name.len()}
     t.decl_kind.extend(unit.heads.decl_kind.copy())
-    t.decl_flags.extend(unit.heads.decl_flags.copy())
     loop d in 0..<unit.heads.decl_kind.len() {
         t.decl_name.push(unit.names[Int{unit.heads.decl_name[d]}])
+        t.decl_flags.push(unit.heads.decl_flags[d] | (if unit.heads.decl_body[d] == NONE { U8{0} } else { DECL_BODY }))
+        owner: unit.heads.decl_owner[d]
+        t.decl_owner.push(if owner == NONE { NONE } else { unit.decl_base + owner })
         t.decl_first.push(base + unit.heads.member_first[d])
         t.decl_result.push(number[Int{own.result[d]}])
     }
@@ -596,6 +602,11 @@ name_type: fn(t: Table, out: ^Settled, unit: Unit, seen: Imports, blocks: [U32],
         return type_row(^out.types, TYPE_CORE, name, U32{0})
     }
     if found != FOUND_NOTHING { return type_row(^out.types, TYPE_NOMINAL, found, U32{0}) }
+    // `Output`, a type the trait asks for or the `impl` sets.
+    if owner > 0 && (unit.heads.decl_kind[owner - 1] == DECL_TRAIT || unit.heads.decl_kind[owner - 1] == DECL_IMPL) {
+        set: member_find(t, unit.scope[owner - 1], name)
+        if set != FOUND_NOTHING { return type_row(^out.types, TYPE_NOMINAL, set & PLACE_DECL, U32{0}) }
+    }
     if generic_of(unit, d, name) { return type_row(^out.types, TYPE_PARAMETER, name, unit.decl_base + U32{d}) }
     if owner > 0 { if generic_of(unit, owner - 1, name) { return type_row(^out.types, TYPE_PARAMETER, name, unit.decl_base + U32{owner - 1}) } }
     if prelude.get(name) == None { out.problems.push(Problem{kind: PROBLEM_MISSING, name: name, of: U32{0}, decl: unit.decl_base + U32{d}}) }

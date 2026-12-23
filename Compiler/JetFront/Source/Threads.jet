@@ -20,6 +20,8 @@ STEP_NUMBERS: 3
 STEP_MEMBERS: 4
 STEP_PLACES: 5
 STEP_SETTLE: 6
+STEP_CLASSES: 7
+STEP_RULES: 8
 
 Claims: struct {
     next: Atomic<Int>,
@@ -54,6 +56,8 @@ Front: struct {
     runtime: U32,
     shared_names: [U32],
     prelude: [U32:Bool],
+    words: Vocabulary,
+    facts: Facts,
 }
 
 // A file read: its rows, and its names by part.
@@ -73,6 +77,8 @@ Done: struct {
     members: [Members]{[Members]{}},
     part: [MemberPart]{[MemberPart]{}},
     settled: [Settled]{[Settled]{}},
+    classes: [U8]{[U8]{}},
+    problems: [Problem]{[Problem]{}},
 }
 
 unit_new: fn(source: ^^[U8]) -> Unit {
@@ -144,6 +150,8 @@ job: fn(f: Front, step: Int, at: Int) -> Done {
         step == STEP_NUMBERS -> { done.numbers = join_names(f.table, f.units[at], at) }
         step == STEP_MEMBERS -> done.members.push(list_members(f.table, f.units[at]))
         step == STEP_PLACES -> done.part.push(members_part(f.units, at))
+        step == STEP_CLASSES -> { done.classes = classes_part(f.units, f.table.names[at]) }
+        step == STEP_RULES -> { done.problems = rules(f.table, f.units[at], f.words, f.facts) }
         else -> done.settled.push(settle(f.table, f.units[at], f.core, f.runtime, f.shared_names, f.prelude))
     }
     done
@@ -196,7 +204,7 @@ next_done: fn(out: ^[Done?]) -> Done {
     slot ?? panic("a job gave no result")
 }
 
-front_new: fn() -> Front { Front{units: [Unit]{}, pieces: [Piece]{}, piece_rows: [PieceRows]{}, large: [Int]{}, table: table_new(), core: U32{0}, runtime: U32{0}, shared_names: [U32]{}, prelude: [U32:Bool]{}} }
+front_new: fn() -> Front { Front{units: [Unit]{}, pieces: [Piece]{}, piece_rows: [PieceRows]{}, large: [Int]{}, table: table_new(), core: U32{0}, runtime: U32{0}, shared_names: [U32]{}, prelude: [U32:Bool]{}, words: vocabulary_new(), facts: Facts{shape: [U8]{}, again: [U32:Bool]{}, boxed: [U32]{}}} }
 
 count_to: fn(count: Int) -> [Int] {
     ^all: [Int]{}
@@ -284,5 +292,31 @@ put_all: fn(f: ^Front, all: [Settled]) {
     f.table.type_flags.try_reserve(f.table.types.kind.len()) !! ()
     loop _ in 0..<f.table.types.kind.len() { f.table.type_flags.push(U8{0}) }
     f.table.type_flags[0] = FLAG_DONE
+}
+
+// The class of every name, before the language's own words are added.
+class_all: fn(f: ^Front, workers: Int) {
+    ^out: step_run(f, STEP_CLASSES, count_to(PARTS), PARTS, workers)
+    f.words.class.push(U8{0})
+    loop _ in 0..<PARTS {
+        ^done: next_done(^out)
+        f.words.class.extend(done.classes.move())
+    }
+}
+
+// Stage 6: the facts one thread makes, then the rules of every file.
+rule_all: fn(f: ^Front, order: [Int], workers: Int) {
+    ^words: vocabulary_new()
+    swap(^words, ^f.words)
+    f.facts = facts_of(f.table, ^words)
+    swap(^words, ^f.words)
+    ^twice: [Problem]{}
+    declared_twice(f.table, ^twice)
+    f.table.problems.extend(twice)
+    ^out: step_run(f, STEP_RULES, order.copy(), f.units.len(), workers)
+    loop _ in 0..<f.units.len() {
+        ^done: next_done(^out)
+        f.table.problems.extend(done.problems.move())
+    }
 }
 }
