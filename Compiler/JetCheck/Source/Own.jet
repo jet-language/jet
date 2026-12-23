@@ -245,13 +245,16 @@ own_check: fn(body: ^Body, program: Program) -> Bool {
             // call or after it.
             if !own_rows(^body, program, b + 1) { return false }
             root: body.node_root[b]
-            loop other in c..<a { if body.node_root[other] == root { return refuse(^body, why) > 0 } }
+            loop other in c..<a { if body.node_root[other] == root && own_clash(body, other, b, a) { return refuse(^body, why) > 0 } }
+            loop index in 0..<body.write_root.len() {
+                if body.write_root[index] == root && !places_apart(body, Int{body.write_end[index]}, b) { return refuse(^body, why) > 0 }
+            }
             body.write_root.push(root)
             body.write_end.push(U32{b})
         } else if op == OWN_STEP {
             if !own_rows(^body, program, a) { return false }
             loop index in 0..<body.write_root.len() {
-                loop other in Int{body.write_end[index]} + 1..<a { if body.node_root[other] == body.write_root[index] { return refuse(^body, why) > 0 } }
+                loop other in Int{body.write_end[index]} + 1..<a { if body.node_root[other] == body.write_root[index] && own_clash(body, other, Int{body.write_end[index]}, a) { return refuse(^body, why) > 0 } }
             }
             body.write_root.clear()
             body.write_end.clear()
@@ -302,6 +305,59 @@ own_check: fn(body: ^Body, program: Program) -> Bool {
     true
 }
 
+// Whether row `other` still holds a part of the place `changed` when a call
+// changes it. A plain value was read out before; so was one made from the place
+// by a row before `end`. Two fields of one value have nothing in common.
+own_clash: fn(body: Body, other: Int, changed: Int, end: Int) -> Bool {
+    if type_plain(body.node_type[other]) || places_apart(body, other, changed) { return false }
+    loop user in other + 1..<end {
+        kind: body.node_kind[user]
+        // The longer place has a row of its own.
+        if (kind == NODE_FIELD || kind == NODE_INDEX || kind == NODE_COPY) && Int{body.node_a[user]} == other { return false }
+        if !type_plain(body.node_type[user]) { skip }
+        if kind == NODE_VALUE && body.node_b[user] != U32{0} && (body.node_type[user] == TYPE_INT || body.node_type[user] == TYPE_BOOL) && Int{body.node_a[user]} == other { return false }
+        if binary_kind(kind) && (Int{body.node_a[user]} == other || Int{body.node_b[user]} == other) { return false }
+        if kind == NODE_METHOD && Int{body.list[Int{body.node_b[user]}]} == other { return false }
+    }
+    true
+}
+
+// Whether two places of one name part at a field: `b.f` and `b.line.n`.
+places_apart: fn(body: Body, one: Int, other: Int) -> Bool {
+    ^a: one
+    ^b: other
+    ^deep: place_steps(body, a)
+    ^deeper: place_steps(body, b)
+    if deep < 0 || deeper < 0 { return false }
+    loop deep > deeper {
+        a = Int{body.node_a[a]}
+        deep -= 1
+    }
+    loop deeper > deep {
+        b = Int{body.node_a[b]}
+        deeper -= 1
+    }
+    loop deep > 0 {
+        if body.node_kind[a] == NODE_FIELD && body.node_kind[b] == NODE_FIELD && body.node_b[a] != body.node_b[b] { return true }
+        a = Int{body.node_a[a]}
+        b = Int{body.node_a[b]}
+        deep -= 1
+    }
+    false
+}
+
+// How many fields and items lie between a name and the place `node`; -1 for
+// anything else.
+place_steps: fn(body: Body, node: Int) -> Int {
+    ^at: node
+    ^steps: 0
+    loop body.node_kind[at] == NODE_FIELD || body.node_kind[at] == NODE_INDEX {
+        at = Int{body.node_a[at]}
+        steps += 1
+    }
+    if body.node_kind[at] == NODE_LOCAL { steps } else { -1 }
+}
+
 // The arguments of one call from `start` in `list`, their rows from `before`
 // on: none may name a place another one lets the call change.
 own_arguments: fn(body: ^Body, program: Program, start: Int, before: Int, function: Int) -> Bool {
@@ -315,7 +371,11 @@ own_arguments: fn(body: ^Body, program: Program, start: Int, before: Int, functi
         from: if index == 0 { before } else { Int{body.list[start + index - 1]} + 1 }
         loop other in before..<end {
             if other >= from && other <= mine { skip }
-            if body.node_root[other] == body.node_root[mine] { return false }
+            if body.node_root[other] == body.node_root[mine] && own_clash(body, other, mine, end) { return false }
+        }
+        loop later in index + 1..<count {
+            place: Int{body.list[start + later]}
+            if program.param_type[first + later] & PARAM_WRITE != U32{0} && body.node_root[place] == body.node_root[mine] && !places_apart(body, place, mine) { return false }
         }
     }
     true
