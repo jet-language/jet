@@ -306,7 +306,7 @@ own_check: fn(body: ^Body, program: Program) -> Bool {
             // Rows a to b are this argument's. What waits for its use before
             // them may not be the place.
             if !own_rows(^body, program, b + 1) { return false }
-            if waits_for(body, program, c, a - 1, b) { return refuse(^body, why) > 0 }
+            if waits_for(body, program, c, a - 1, b, true) { return refuse(^body, why) > 0 }
             body.write_end.push(U32{b})
         } else if op == OWN_TARGET {
             body.own_target = a + 1
@@ -347,7 +347,7 @@ own_check: fn(body: ^Body, program: Program) -> Bool {
             if !flow_end(^body.flow, U32{b}, U32{c}) { return refuse(^body, why) > 0 }
         } else if op == OWN_PUSH {
             if !own_rows(^body, program, c) { return false }
-            if !own_holds(body, a) || waits_for(body, program, b, c - 1, a) { return refuse(^body, why) > 0 }
+            if !own_holds(body, a) || waits_for(body, program, b, c - 1, a, false) { return refuse(^body, why) > 0 }
         }
     }
     if !own_rows(^body, program, body.node_kind.len()) { return false }
@@ -367,7 +367,7 @@ own_arguments: fn(body: ^Body, program: Program, before: Int, end: Int) -> Bool 
         if place < before { break }
         ^_: body.write_end.pop()
         if !own_holds(body, place) { return false }
-        if waits_for(body, program, place + 1, end - 1, place) { return false }
+        if waits_for(body, program, before, row_first(body, program, place) - 1, place, false) || waits_for(body, program, place + 1, end - 1, place, false) { return false }
     }
     true
 }
@@ -377,7 +377,7 @@ own_arguments: fn(body: ^Body, program: Program, before: Int, end: Int) -> Bool 
 own_part: fn(body: ^Body, program: Program, node: Int, block: Int, first: Int) -> Bool {
     root: Int{body.node_root[node]}
     if program.external_close || place_steps(body, node) < 1 || body.local_flags[root - 1] & LOCAL_BORROWED != U8{0} || body.local_pins[root - 1] != U32{0} || body.local_block[root - 1] != U32{block} { return false }
-    if waits_for(body, program, first, row_first(body, program, node) - 1, node) { return false }
+    if waits_for(body, program, first, row_first(body, program, node) - 1, node, false) { return false }
     body.own_given.push(U32{node})
     body.node_taken[node] = U8{1}
     true
@@ -421,15 +421,17 @@ given_read: fn(body: ^Body, node: Int, kind: U8) -> Bool {
 
 // Whether a row from `from` to `last` still waits for the row that uses it and
 // is, or holds, or lies in, the place `place` a call changes. A value just made
-// is out of reach, and a plain one was read where its row stands.
-waits_for: fn(body: Body, program: Program, from: Int, last: Int, place: Int) -> Bool {
+// is out of reach, and a plain one was read where its row stands. `outer`: the
+// rows wait for a later call or operator, not for the one that changes the
+// place. That one reads a record, a list or a text by its name when it runs.
+waits_for: fn(body: Body, program: Program, from: Int, last: Int, place: Int, outer: Bool) -> Bool {
     ^at: last
     loop at >= from {
         kind: body.node_kind[at]
         ^claimed: false
         loop end in body.write_end { if Int{end} == at { claimed = true } }
         target: at + 1 == body.own_target
-        free: if target { body.own_target_op == 0 && !place_indexed(body, at) } else { !claimed && (body.node_root[at] == U32{0} || plain_value(body, body.node_type[at])) }
+        free: if target { place_plain(body, at) } else { !claimed && (body.node_root[at] == U32{0} || plain_value(body, body.node_type[at]) || (outer && place_named(body, program, at))) }
         // A function written in place reads its names when the call runs it.
         if kind == NODE_FN && place < Int{body.node_a[at]} {
             loop row in Int{body.node_a[at]}..<at { if body.node_kind[row] == NODE_LOCAL && body.node_root[row] == body.node_root[place] { return true } }
@@ -512,9 +514,25 @@ place_step: fn(body: Body, row: Int, back: Int) -> Int {
     at
 }
 
-place_indexed: fn(body: Body, row: Int) -> Bool {
+// Whether an assignment to place `row` waits for nothing: its items' numbers
+// were read where their rows stand, all else is read after the value.
+place_plain: fn(body: Body, row: Int) -> Bool {
+    ^at: row
+    loop body.node_kind[at] == NODE_FIELD || body.node_kind[at] == NODE_INDEX {
+        if body.node_kind[at] == NODE_INDEX && !plain_value(body, body.node_type[Int{body.node_b[at]}]) { return false }
+        at = Int{body.node_a[at]}
+    }
+    body.node_kind[at] == NODE_LOCAL
+}
+
+// A local, or a field of one with no item on the way, that holds a record, a
+// list or a text: where it stands never changes.
+place_named: fn(body: Body, program: Program, row: Int) -> Bool {
+    ty: body.node_type[row]
+    kind: program.type_kind[Int{ty}]
+    if ty != TYPE_STRING && kind != KIND_STRUCT && kind != KIND_LIST { return false }
     ^at: row
     loop body.node_kind[at] == NODE_FIELD { at = Int{body.node_a[at]} }
-    body.node_kind[at] != NODE_LOCAL
+    body.node_kind[at] == NODE_LOCAL && place_steps(body, row) >= 0
 }
 }
