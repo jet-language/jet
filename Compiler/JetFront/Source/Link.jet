@@ -1,0 +1,477 @@
+// The whole program: names of all files as one row of numbers, every
+// declaration's place in one table, and every written type as a type number.
+use {
+    tokens: jet_lexer.shared
+}
+
+shared: module {
+
+// What a name declares: a declaration plus one, or one of these.
+FOUND_NOTHING: U32{0}
+FOUND_CORE: U32{0xfffffffe}
+FOUND_PARAM: U32{0xfffffffd}
+
+// Type kinds of the table: nominal (a = declaration), core (a = name), the
+// type parameter (a = name), and the written shapes of Heads.
+TYPE_NOMINAL: U8{100}
+TYPE_CORE: U8{101}
+TYPE_PARAMETER: U8{102}
+
+// Type flags, settled over fields and cases.
+FLAG_OWNED: U8{1}
+FLAG_FLOAT: U8{2}
+FLAG_CALLABLE: U8{4}
+FLAG_VIEW: U8{8}
+FLAG_DONE: U8{64}
+FLAG_OPEN: U8{128}
+
+Unit: struct {
+    source: [U8],
+    package: U32,
+    home: U32,
+    heads: Heads,
+    // From this file's names to the program's.
+    names: [U32],
+    decl_base: U32,
+    member_base: U32,
+    // Per declaration: the module its members stand in.
+    scope: [U32],
+}
+
+Table: struct {
+    // Names: slots, then hash and place of the first spelling.
+    slot: [U32],
+    hash: [U64],
+    home: [U32],
+    home_at: [U32],
+    len: [U32],
+    // Module `k` of (package, name).
+    module_of: [Int:U32],
+    modules: Int,
+    // (module, name) to declaration plus one.
+    member_slot: [U64],
+    member_value: [U32],
+    member_mask: Int,
+    twice: Int,
+    // One row a declaration of the program.
+    decl_kind: [U8],
+    decl_name: [U32],
+    decl_flags: [U8],
+    decl_first: [U32],
+    decl_result: [U32],
+    member_name: [U32],
+    member_type: [U32],
+    member_flags: [U8],
+    // One row a type; `list_of` and the like go through `type_slot`.
+    type_kind: [U8],
+    type_a: [U32],
+    type_b: [U32],
+    type_flags: [U8],
+    type_slot: [U32],
+    type_mask: Int,
+    unresolved: [U32],
+    unresolved_in: [U32],
+    unresolved_at: [U32],
+    core_uses: Int,
+    uses: Int,
+}
+
+zeros: fn(count: Int) -> [U32] {
+    ^rows: [U32]{}
+    rows.try_reserve(count) !! ()
+    loop _ in 0..<count { rows.push(U32{0}) }
+    rows
+}
+
+table_new: fn() -> Table {
+    size: 1 << 20
+    ^types: 1 << 17
+    ^wide: [U64]{}
+    wide.try_reserve(size) !! ()
+    loop _ in 0..<size { wide.push(U64{0}) }
+    Table{slot: zeros(size), hash: [U64]{U64{0}}, home: [U32]{U32{0}}, home_at: [U32]{U32{0}}, len: [U32]{U32{0}}, module_of: [Int:U32]{}, modules: 0, member_slot: wide, member_value: zeros(size), member_mask: size - 1, twice: 0, decl_kind: [U8]{}, decl_name: [U32]{}, decl_flags: [U8]{}, decl_first: [U32]{}, decl_result: [U32]{}, member_name: [U32]{}, member_type: [U32]{}, member_flags: [U8]{}, type_kind: [U8]{U8{0}}, type_a: [U32]{U32{0}}, type_b: [U32]{U32{0}}, type_flags: [U8]{FLAG_DONE}, type_slot: zeros(types), type_mask: types - 1, unresolved: [U32]{}, unresolved_in: [U32]{}, unresolved_at: [U32]{}, core_uses: 0, uses: 0}
+}
+
+// Gives a file's names their numbers in the program. A name is the same only
+// when its bytes are, not when its hash is.
+join_names: fn(t: ^Table, units: ^[Unit], at: Int) {
+    ^names: zeros(1)
+    count: units[at].heads.name_hash.len()
+    names.try_reserve(count) !! ()
+    mask: t.slot.len() - 1
+    loop row in 1..<count {
+        hash: units[at].heads.name_hash[row]
+        start: Int{units[at].heads.name_at[row]}
+        len: Int{units[at].heads.name_len[row]}
+        ^slot: Int{hash >> 24} & mask
+        ^found: U32{0}
+        loop {
+            known: t.slot[slot]
+            if known == U32{0} { break }
+            if t.hash[Int{known}] == hash && Int{t.len[Int{known}]} == len {
+                home: Int{t.home[Int{known}]}
+                other: Int{t.home_at[Int{known}]}
+                ^same: true
+                loop i in 0..<len { if units[home].source[other + i] != units[at].source[start + i] { same = false } }
+                if same {
+                    found = known
+                    break
+                }
+            }
+            slot = (slot + 1) & mask
+        }
+        if found == U32{0} {
+            found = U32{t.hash.len()}
+            t.hash.push(hash)
+            t.home.push(U32{at})
+            t.home_at.push(U32{start})
+            t.len.push(U32{len})
+            t.slot[slot] = found
+        }
+        names.push(found)
+    }
+    units[at].names = names
+}
+
+module_number: fn(t: ^Table, package: U32, name: U32) -> U32 {
+    key: (Int{package} << 32) | Int{name}
+    if t.module_of.get(key) == .Val(known) { return known }
+    t.modules += 1
+    made: U32{t.modules}
+    t.module_of[key] = made
+    made
+}
+
+member_find: fn(t: Table, room: U32, name: U32) -> U32 {
+    key: (U64{room} << 32) | U64{name}
+    ^slot: Int{wrapping(key * U64{0x9e3779b97f4a7c15}) >> 40} & t.member_mask
+    loop {
+        known: t.member_slot[slot]
+        if known == key { return t.member_value[slot] }
+        if known == U64{0} { return FOUND_NOTHING }
+        slot = (slot + 1) & t.member_mask
+    }
+    FOUND_NOTHING
+}
+
+member_put: fn(t: ^Table, room: U32, name: U32, value: U32) {
+    key: (U64{room} << 32) | U64{name}
+    ^slot: Int{wrapping(key * U64{0x9e3779b97f4a7c15}) >> 40} & t.member_mask
+    loop {
+        known: t.member_slot[slot]
+        if known == key {
+            t.twice += 1
+            return
+        }
+        if known == U64{0} { break }
+        slot = (slot + 1) & t.member_mask
+    }
+    t.member_slot[slot] = key
+    t.member_value[slot] = value
+}
+
+// Lists a file's declarations under their modules and types. The numbers are
+// known before: declarations of the files before it.
+list_members: fn(t: ^Table, units: ^[Unit], at: Int) {
+    ^scope: [U32]{}
+    base: units[at].decl_base
+    package: units[at].package
+    loop d in 0..<units[at].heads.decl_kind.len() {
+        owner: Int{units[at].heads.decl_owner[d]}
+        kind: units[at].heads.decl_kind[d]
+        name: units[at].names[Int{units[at].heads.decl_name[d]}]
+        inside: if owner == 0 { units[at].home } else { scope[owner - 1] }
+        // A module block is one module with those of its name in its package;
+        // a type's methods stand in a room of the type's own.
+        room: if kind == DECL_MODULE { module_number(^t, package, name) } else if kind == DECL_STRUCT || kind == DECL_ENUM || kind == DECL_TRAIT { U32{0x80000000} | (base + U32{d}) } else { inside }
+        scope.push(room)
+        if kind != DECL_IMPL { member_put(^t, inside, name, base + U32{d + 1}) }
+    }
+    units[at].scope = scope
+}
+
+// What every import of a file means: a module, a declaration or Core.
+Imports: struct {
+    name: [U32],
+    value: [U32],
+    // A module's number, or 0.
+    room: [U32],
+}
+
+read_imports: fn(t: ^Table, unit: Unit, core: U32) -> Imports {
+    ^out: Imports{name: [U32]{}, value: [U32]{}, room: [U32]{}}
+    loop i in 0..<unit.heads.import_name.len() {
+        first: Int{unit.heads.import_first[i]}
+        last: Int{unit.heads.import_first[i + 1]}
+        out.name.push(unit.names[Int{unit.heads.import_name[i]}])
+        if last == first {
+            out.value.push(FOUND_NOTHING)
+            out.room.push(U32{0})
+            skip
+        }
+        head: unit.names[Int{unit.heads.import_part[first]}]
+        if head == core {
+            out.value.push(FOUND_CORE)
+            out.room.push(U32{0})
+            skip
+        }
+        // `package.module`, `package.module.Name` or `module` of this package.
+        ^room: U32{0}
+        ^value: FOUND_NOTHING
+        if last - first == 1 { room = t.module_of.get((Int{unit.package} << 32) | Int{head}) ?? U32{0} } else {
+            second: unit.names[Int{unit.heads.import_part[first + 1]}]
+            room = t.module_of.get((Int{head} << 32) | Int{second}) ?? U32{0}
+            if last - first == 3 && room != U32{0} {
+                value = member_find(t, room, unit.names[Int{unit.heads.import_part[first + 2]}])
+                room = U32{0}
+            }
+        }
+        out.value.push(value)
+        out.room.push(room)
+    }
+    out
+}
+
+type_row: fn(t: ^Table, kind: U8, a: U32, b: U32) -> U32 {
+    mixed: wrapping((((U64{a} << 32) | U64{b}) ~ (U64{kind} << 56)) * U64{0x9e3779b97f4a7c15})
+    ^slot: Int{mixed >> 36} & t.type_mask
+    loop {
+        known: t.type_slot[slot]
+        if known == U32{0} { break }
+        row: Int{known}
+        if t.type_a[row] == a && t.type_b[row] == b && t.type_kind[row] == kind { return known }
+        slot = (slot + 1) & t.type_mask
+    }
+    made: U32{t.type_kind.len()}
+    t.type_kind.push(kind)
+    t.type_a.push(a)
+    t.type_b.push(b)
+    t.type_flags.push(U8{0})
+    t.type_slot[slot] = made
+    made
+}
+
+// The declaration a bare name in module `inside` of this file stands for.
+bare: fn(t: Table, unit: Unit, seen: Imports, blocks: [U32], inside: U32, name: U32) -> U32 {
+    own: member_find(t, inside, name)
+    if own != FOUND_NOTHING { return own }
+    if inside != unit.home {
+        file: member_find(t, unit.home, name)
+        if file != FOUND_NOTHING { return file }
+    }
+    loop block in blocks {
+        found: member_find(t, block, name)
+        if found != FOUND_NOTHING { return found }
+    }
+    loop i in 0..<seen.name.len() { if seen.name[i] == name && seen.room[i] == U32{0} { return seen.value[i] } }
+    FOUND_NOTHING
+}
+
+// Writes a file's rows into the program's table, every type settled.
+settle: fn(t: ^Table, unit: Unit, core: U32, shared_names: [U32], prelude: [U32:Bool]) {
+    seen: read_imports(^t, unit, core)
+    ^blocks: [U32]{}
+    loop name in shared_names { if t.module_of.get((Int{unit.package} << 32) | Int{name}) == .Val(number) { blocks.push(number) } }
+    // The settled type of each written row; written rows of one declaration
+    // stand together, after those of the declaration before it.
+    ^settled: [U32]{U32{0}}
+    settled.try_reserve(unit.heads.written.len()) !! ()
+    ^row: 1
+    loop d in 0..<unit.heads.decl_kind.len() {
+        owner: Int{unit.heads.decl_owner[d]}
+        kind: unit.heads.decl_kind[d]
+        first: Int{unit.heads.member_first[d]}
+        last: if d + 1 < unit.heads.decl_kind.len() { Int{unit.heads.member_first[d + 1]} } else { unit.heads.member_name.len() }
+        inside: if owner == 0 { unit.home } else { module_around(unit, owner - 1) }
+        ^stop: Int{unit.heads.result[d]}
+        loop m in first..<last { if Int{unit.heads.member_type[m]} > stop { stop = Int{unit.heads.member_type[m]} } }
+        loop row <= stop {
+            shape: unit.heads.written[row]
+            a: unit.heads.a[row]
+            b: unit.heads.b[row]
+            made: if {
+                // The module of `module.Name` is read with the row after it.
+                shape == WRITTEN_NAME && row + 1 < unit.heads.written.len() && unit.heads.written[row + 1] == WRITTEN_MEMBER -> U32{0}
+                shape == WRITTEN_NAME -> name_type(^t, unit, seen, blocks, inside, d, owner, unit.names[Int{a}], prelude)
+                shape == WRITTEN_MEMBER -> member_type(^t, unit, seen, row, unit.names[Int{b}])
+                shape == WRITTEN_RANGE || shape == WRITTEN_FIXED -> type_row(^t, shape, settled[Int{a}], b)
+                shape == WRITTEN_UNKNOWN -> U32{0}
+                // A record's part carries its field's name.
+                shape == WRITTEN_PART && b != U32{0} && Int{b} < unit.names.len() && row + 1 <= stop && unit.heads.written[row + 1] == WRITTEN_PART && unit.heads.a[row + 1] == U32{row} -> type_row(^t, shape, settled[Int{a}], unit.names[Int{b}])
+                else -> type_row(^t, shape, settled[Int{a}], settled[Int{b}])
+            }
+            settled.push(made)
+            row += 1
+        }
+        t.decl_kind.push(kind)
+        t.decl_name.push(unit.names[Int{unit.heads.decl_name[d]}])
+        t.decl_flags.push(unit.heads.decl_flags[d])
+        t.decl_first.push(U32{t.member_name.len()})
+        t.decl_result.push(settled[Int{unit.heads.result[d]}])
+        loop m in first..<last {
+            t.member_name.push(unit.names[Int{unit.heads.member_name[m]}])
+            t.member_type.push(settled[Int{unit.heads.member_type[m]}])
+            t.member_flags.push(unit.heads.member_flags[m])
+        }
+    }
+}
+
+// The module declaration `d` of the file lies in, past types and `impl`s.
+module_around: fn(unit: Unit, from: Int) -> U32 {
+    ^d: from
+    loop {
+        if unit.heads.decl_kind[d] == DECL_MODULE { return unit.scope[d] }
+        owner: Int{unit.heads.decl_owner[d]}
+        if owner == 0 { return unit.home }
+        d = owner - 1
+    }
+    unit.home
+}
+
+generic_of: fn(unit: Unit, d: Int, name: U32) -> Bool {
+    ^m: Int{unit.heads.member_first[d]}
+    loop m < unit.heads.member_name.len() && unit.heads.member_flags[m] == MEMBER_GENERIC {
+        if unit.names[Int{unit.heads.member_name[m]}] == name { return true }
+        m += 1
+    }
+    false
+}
+
+name_type: fn(t: ^Table, unit: Unit, seen: Imports, blocks: [U32], inside: U32, d: Int, owner: Int, name: U32, prelude: [U32:Bool]) -> U32 {
+    t.uses += 1
+    found: bare(t, unit, seen, blocks, inside, name)
+    if found == FOUND_CORE {
+        t.core_uses += 1
+        return type_row(^t, TYPE_CORE, name, U32{0})
+    }
+    if found != FOUND_NOTHING { return type_row(^t, TYPE_NOMINAL, found, U32{0}) }
+    if generic_of(unit, d, name) { return type_row(^t, TYPE_PARAMETER, name, unit.decl_base + U32{d}) }
+    if owner > 0 { if generic_of(unit, owner - 1, name) { return type_row(^t, TYPE_PARAMETER, name, unit.decl_base + U32{owner - 1}) } }
+    if prelude.get(name) == None {
+        t.unresolved.push(name)
+        t.unresolved_in.push(U32{0})
+        t.unresolved_at.push(unit.home)
+    }
+    type_row(^t, TYPE_CORE, name, U32{0})
+}
+
+// `module.Name`: the row before holds the module's name.
+member_type: fn(t: ^Table, unit: Unit, seen: Imports, row: Int, member: U32) -> U32 {
+    t.uses += 1
+    if unit.heads.written[row - 1] != WRITTEN_NAME { return U32{0} }
+    base: unit.names[Int{unit.heads.a[row - 1]}]
+    ^room: t.module_of.get((Int{unit.package} << 32) | Int{base}) ?? U32{0}
+    loop i in 0..<seen.name.len() {
+        if seen.name[i] == base {
+            if seen.value[i] == FOUND_CORE {
+                t.core_uses += 1
+                return type_row(^t, TYPE_CORE, member, base)
+            }
+            if seen.room[i] != U32{0} { room = seen.room[i] }
+        }
+    }
+    found: member_find(t, room, member)
+    if found == FOUND_NOTHING {
+        t.unresolved.push(member)
+        t.unresolved_in.push(base)
+        t.unresolved_at.push(unit.home)
+        return U32{0}
+    }
+    type_row(^t, TYPE_NOMINAL, found, U32{0})
+}
+
+// What a type holds, over fields and cases: owned memory, a Float, a function
+// value, a view. A type met again while open adds nothing: the answer is the
+// smallest that fits.
+// ponytail: a type inside a circle may be settled before its circle is closed; solve by circles when a reader needs it exact.
+flags_of: fn(t: ^Table, ty: U32, view: U32, string: U32, float: U32) -> U8 {
+    row: Int{ty}
+    known: t.type_flags[row]
+    if known & FLAG_DONE != U8{0} { return known & U8{15} }
+    if known & FLAG_OPEN != U8{0} { return U8{0} }
+    t.type_flags[row] = FLAG_OPEN
+    kind: t.type_kind[row]
+    a: t.type_a[row]
+    b: t.type_b[row]
+    ^flags: U8{0}
+    if kind == TYPE_CORE {
+        if a == view { flags = FLAG_VIEW } else if a == string { flags = FLAG_OWNED } else if a == float { flags = FLAG_FLOAT }
+    } else if kind == TYPE_NOMINAL {
+        d: Int{a} - 1
+        first: Int{t.decl_first[d]}
+        last: Int{t.decl_first[d + 1]}
+        loop m in first..<last {
+            part: t.member_type[m]
+            if part != U32{0} { flags |= flags_of(^t, part, view, string, float) }
+        }
+    } else if kind == WRITTEN_FN { flags = FLAG_CALLABLE | FLAG_OWNED } else if kind != TYPE_PARAMETER && kind != WRITTEN_NEVER {
+        if kind == WRITTEN_LIST || kind == WRITTEN_MAP { flags = FLAG_OWNED }
+        if a != U32{0} { flags |= flags_of(^t, a, view, string, float) }
+        if b != U32{0} && kind != WRITTEN_RANGE && kind != WRITTEN_FIXED && kind != WRITTEN_PART { flags |= flags_of(^t, b, view, string, float) }
+    }
+    t.type_flags[row] = flags | FLAG_DONE
+    flags
+}
+
+// Which declarations each function and value names, found by names alone: a
+// local that hides a declaration still counts, and a method counts only when
+// one declaration of the program has its name.
+Reads: struct {
+    first: [U32],
+    to: [U32],
+    // 1 for a value written with `#run`, 2 for a function with one inside.
+    runs: [U8],
+    lines: [U32],
+    unclear: Int,
+}
+
+reads_new: fn() -> Reads { Reads{first: [U32]{}, to: [U32]{}, runs: [U8]{}, lines: [U32]{}, unclear: 0} }
+
+reads_of: fn(out: ^Reads, t: ^Table, unit: Unit, core: U32, shared_names: [U32], method: [U32:U32]) {
+    seen: read_imports(^t, unit, core)
+    ^blocks: [U32]{}
+    loop name in shared_names { if t.module_of.get((Int{unit.package} << 32) | Int{name}) == .Val(number) { blocks.push(number) } }
+    loop d in 0..<unit.heads.decl_kind.len() {
+        out.first.push(U32{out.to.len()})
+        kind: unit.heads.decl_kind[d]
+        ^runs: U8{0}
+        ^lines: 0
+        if kind == DECL_FN || kind == DECL_VALUE {
+            owner: Int{unit.heads.decl_owner[d]}
+            inside: if owner == 0 { unit.home } else { module_around(unit, owner - 1) }
+            first: Int{unit.heads.decl_token[d]}
+            last: Int{unit.heads.decl_end[d]}
+            loop i in first + 1..<last {
+                // `#run` is one token.
+                if unit.heads.kind[i] == U8{tokens.TOKEN_PREP} && unit.heads.end[i] - unit.heads.at[i] == U32{4} { runs = if kind == DECL_VALUE && i <= first + 2 { U8{1} } else { U8{2} } }
+                if unit.heads.kind[i] != U8{tokens.TOKEN_IDENT} { skip }
+                name: unit.names[Int{unit.heads.value[i]}]
+                before: Int{unit.heads.kind[i - 1]}
+                if before == tokens.TOKEN_HASH { skip }
+                ^found: FOUND_NOTHING
+                if before == tokens.TOKEN_DOT {
+                    base: if unit.heads.kind[i - 2] == U8{tokens.TOKEN_IDENT} { unit.names[Int{unit.heads.value[i - 2]}] } else { U32{0} }
+                    ^room: t.module_of.get((Int{unit.package} << 32) | Int{base}) ?? U32{0}
+                    loop k in 0..<seen.name.len() { if seen.name[k] == base && seen.room[k] != U32{0} { room = seen.room[k] } }
+                    if room != U32{0} { found = member_find(t, room, name) }
+                    if found == FOUND_NOTHING && unit.heads.kind[i + 1] == U8{tokens.TOKEN_LPAREN} {
+                        if method.get(name) == .Val(one) { if one == U32{0} { out.unclear += 1 } else { found = one } }
+                    }
+                } else if unit.heads.kind[i + 1] != U8{tokens.TOKEN_COLON} { found = bare(t, unit, seen, blocks, inside, name) }
+                if found != FOUND_NOTHING && found != FOUND_CORE { out.to.push(found - U32{1}) }
+            }
+            if last > first { loop at in Int{unit.heads.at[first]}..<Int{unit.heads.end[last - 1]} { if unit.source[at] == U8{10} { lines += 1 } } }
+            lines += 1
+        }
+        out.runs.push(runs)
+        out.lines.push(U32{lines})
+    }
+}
+
+name_text: fn(t: Table, units: [Unit], name: U32) -> String {
+    ^bytes: [U8]{}
+    home: Int{t.home[Int{name}]}
+    loop i in 0..<Int{t.len[Int{name}]} { bytes.push(units[home].source[Int{t.home_at[Int{name}]} + i]) }
+    String.from_bytes(bytes) !! ""
+}
+}
