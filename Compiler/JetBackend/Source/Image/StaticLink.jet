@@ -2785,6 +2785,24 @@ LinkEmitted: struct {
     pieces: common.LinkPieces,
 }
 
+priv LinkEmitBoth: struct {
+    slices: [LinkSliceDone],
+    parts: [LinkEmitPart],
+}
+
+// The split sections' slices beside the other rows' pieces. `c` is a lent
+// parameter, so the task borrows it: one started where `c` is owned copies
+// every input's bytes.
+priv link_emit_both: fn(c: common.LinkContext, slices: [LinkSectionSlice], slice_workers: Int, rows: [Int], bounds: [Int]) -> LinkEmitBoth {
+    ^out: LinkEmitBoth{slices: [LinkSliceDone]{}, parts: [LinkEmitPart]{}}
+    link_emit_group: #Task(.Group) {
+        slicing: #Task link_emit_slice_jobs(c, slices, slice_workers)
+        out.parts = link_emit_parts(c, rows, bounds, 0)
+        out.slices = threads_mod.compiler_threads_joined(slicing)
+    }
+    out
+}
+
 // The pieces of the ranges of `rows` that `bounds` marks from range `from`
 // on, a range per thread and the last on this thread, in range order.
 link_emit_parts: fn(c: common.LinkContext, rows: [Int], bounds: [Int], from: Int) -> [LinkEmitPart] {
@@ -5322,11 +5340,9 @@ link_emit_pieces: fn(c: ^^LinkContext, rows: [Int], threads: threads_mod.Compile
     ^parts: [LinkEmitPart]{}
     if {
         split_slices.len() > 0 && small_rows.len() > 0 -> {
-            link_emit_both: #Task(.Group) {
-                t_slices: #Task link_emit_slice_jobs(c, split_slices, workers - small_workers)
-                parts = link_emit_parts(c, small_rows, bounds, 0)
-                slice_results = threads_mod.compiler_threads_joined(t_slices)
-            }
+            both: link_emit_both(c, split_slices, workers - small_workers, small_rows, bounds)
+            slice_results = both.slices.move()
+            parts = both.parts.move()
         }
         split_slices.len() > 0 -> {
             slice_results = link_emit_slice_jobs(c, split_slices, workers)

@@ -892,13 +892,12 @@ priv X64ObjectDataPieces: struct {
 
 // DWARF has joined. Give the linker the original payload buffers and
 // section-relative offsets, including aligned zero-size tails. For file
-// output the order is empty and this task just releases the module.
-priv x64_object_take_data: fn(program: ^^emission.X64ObjectModule, order: [Int], offsets: [Int]) -> X64ObjectDataPieces {
-    ^objects: program.data.move()
+// output the order is empty.
+priv x64_object_take_data: fn(program: ^emission.X64ObjectModule, order: [Int], offsets: [Int]) -> X64ObjectDataPieces {
     ^pieces: X64ObjectDataPieces{data: [common.X64ObjectPiece]{}, rodata: [common.X64ObjectPiece]{}}
     loop index in order {
-        read_only: x64_object_read_only(objects[index])
-        piece: common.X64ObjectPiece{at: offsets[index], bytes: foundation.compiler_take_rows<U8>(^objects[index].bytes)}
+        read_only: x64_object_read_only(program.data[index])
+        piece: common.X64ObjectPiece{at: offsets[index], bytes: foundation.compiler_take_rows<U8>(^program.data[index].bytes)}
         if read_only { pieces.rodata.push(piece) } else { pieces.data.push(piece) }
     }
     pieces
@@ -975,6 +974,28 @@ priv x64_object_data_relocations: fn(items: [emission.X64Data], placed: [Bool], 
         if own { out.ends.push(out.rows.len()) }
     }
     out
+}
+
+priv X64ObjectBuilt: struct {
+    dwarf: common.X64DwarfSections,
+    laid: X64ObjectLaid,
+    zone_spans: [U8],
+}
+
+// The debug sections, and with `zones` the zone spans, each on a task beside
+// the layout. The rows are parameters on purpose: a task borrows what its
+// function was lent and copies what it owns, so tasks started from
+// x64_object_functions_threads itself copy the whole program first.
+priv x64_object_build_beside: fn(program: emission.X64ObjectModule, functions: [emission.X64CompiledFunction], codes: ^[[U8]], exports: [runtime_object.X64RuntimeExport], data_exports: [runtime_object.X64DataExport], threads: threads_mod.CompilerThreads, own_sections: Bool, guard_sections: [[Int]], offsets: [Int], sizes: [Int], weights: [Int], function_rows: [Int], exported: [Bool], provider_hooks: [Int], data_rows: [Int], function_symbols: [Int], direct: Bool, debug_value: [emission.X64FunctionDebug], text_size: Int, dwarf_symbols: common.X64DwarfSymbols, debug_info: Bool, zones: Bool) -> X64ObjectBuilt {
+    ^built: [X64ObjectBuilt]{}
+    x64_object_dwarf_thread: #Task(.Group) {
+        zoning: #Task { if zones { x64_object_zone_spans(functions, offsets, false) } else { [U8]{} } }
+        dwarfing: #Task common.x64_dwarf_sections(program, functions, debug_value, offsets, sizes, text_size, dwarf_symbols, threads, debug_info)
+        laid: x64_object_lay(program, functions, ^codes, exports, data_exports, threads, own_sections, guard_sections, offsets, sizes, weights, function_rows, exported, provider_hooks, data_rows, function_symbols, direct)
+        dwarf: threads_mod.compiler_threads_joined(dwarfing)
+        built.push(X64ObjectBuilt{dwarf: dwarf.move(), laid: laid.move(), zone_spans: threads_mod.compiler_threads_joined(zoning)})
+    }
+    threads_mod.compiler_threads_taken(^built)
 }
 
 // The data, symbol and `.text` layout of x64_object_functions_threads,
@@ -1803,66 +1824,44 @@ x64_object_functions_threads: fn(program: ^^emission.X64ObjectModule, compiled: 
         rnglists: ELF64_OBJECT_SYMBOL_RNGLISTS,
         functions: function_symbols.copy(),
     }
-    ^laid_rows: [X64ObjectLaid]{}
-    ^dwarf_rows: [X64DwarfSections]{}
-    if {
-        threads_mod.compiler_threads_admit(threads, functions.len(), weight, X64_OBJECT_MIN_WEIGHT_PER_THREAD, 0, 0) <= 1 -> {
-            if !take_codes { zone_spans = x64_object_zone_spans(functions, offsets, false) }
-            dwarf_rows.push(x64_dwarf_sections(program, functions, debug_value, offsets, sizes, text_size, dwarf_symbols, threads, debug_info))
-            laid_rows.push(x64_object_lay(program, functions, ^codes, exports, data_exports, threads, own_sections, guard_sections, offsets, sizes, weights, function_rows, exported, provider_hooks, data_rows, function_symbols, direct))
-        }
-        take_codes -> {
-            x64_object_dwarf_thread: #Task(.Group) {
-                dwarfing: #Task x64_dwarf_sections(program, functions, debug_value, offsets, sizes, text_size, dwarf_symbols, threads, debug_info)
-                laid_rows.push(x64_object_lay(program, functions, ^codes, exports, data_exports, threads, own_sections, guard_sections, offsets, sizes, weights, function_rows, exported, provider_hooks, data_rows, function_symbols, direct))
-                dwarf_rows.push(threads_mod.compiler_threads_joined(dwarfing))
-            }
-        }
-        else -> {
-            x64_object_dwarf_thread: #Task(.Group) {
-                zoning: #Task x64_object_zone_spans(functions, offsets, false)
-                dwarfing: #Task x64_dwarf_sections(program, functions, debug_value, offsets, sizes, text_size, dwarf_symbols, threads, debug_info)
-                laid_rows.push(x64_object_lay(program, functions, ^codes, exports, data_exports, threads, own_sections, guard_sections, offsets, sizes, weights, function_rows, exported, provider_hooks, data_rows, function_symbols, direct))
-                dwarf_rows.push(threads_mod.compiler_threads_joined(dwarfing))
-                zone_spans = threads_mod.compiler_threads_joined(zoning)
-            }
-        }
+    built: if threads_mod.compiler_threads_admit(threads, functions.len(), weight, X64_OBJECT_MIN_WEIGHT_PER_THREAD, 0, 0) <= 1 {
+        spans: if take_codes { [U8]{} } else { x64_object_zone_spans(functions, offsets, false) }
+        dwarf: x64_dwarf_sections(program, functions, debug_value, offsets, sizes, text_size, dwarf_symbols, threads, debug_info)
+        X64ObjectBuilt{dwarf: dwarf.move(), laid: x64_object_lay(program, functions, ^codes, exports, data_exports, threads, own_sections, guard_sections, offsets, sizes, weights, function_rows, exported, provider_hooks, data_rows, function_symbols, direct), zone_spans: spans.move()}
+    } else {
+        x64_object_build_beside(program, functions, ^codes, exports, data_exports, threads, own_sections, guard_sections, offsets, sizes, weights, function_rows, exported, provider_hooks, data_rows, function_symbols, direct, debug_value, text_size, dwarf_symbols, debug_info, !take_codes)
     }
-    laid: threads_mod.compiler_threads_taken(^laid_rows)
+    if !take_codes { zone_spans = built.zone_spans.move() }
+    laid: built.laid.move()
     if laid.errors.len() > 0 {
         return X64ExecutableResult{bytes: [U8]{}, errors: laid.errors.move()}
     }
-    dwarf: threads_mod.compiler_threads_taken(^dwarf_rows)
+    dwarf: built.dwarf.move()
+    ^spent: program.move()
     // The functions, their debug rows and the module are read no more. When
-    // the `.text` step admitted threads (`laid.workers`) they drop on a
-    // thread of their own while the file is assembled; a smaller object
-    // assembles its file first and they drop as this returns. The laid
+    // the `.text` step admitted threads (`laid.workers`) they drop on
+    // detached tasks, which own them alone, so the link doesn't wait for
+    // them; a smaller object drops them as this returns. The laid
     // sections and the debug sections move into the file, never copied.
     if laid.workers <= 1 {
         ^assembled: x64_object_file_assembled(^^dwarf, laid.text.move(), text_align, laid.data.move(), laid.data_align, laid.rodata.move(), laid.rodata_align, [X64ObjectPiece]{}, laid.symtab.move(), laid.xindex.move(), laid.strtab.move(), laid.first_global, laid.data_relas.move(), exports, guard_sections, laid.own.move(), ^^zone_spans, false, split, direct, laid.rela_text.move())
         assembled.imports = laid.imports.move()
         if direct && !own_sections {
-            pieces: x64_object_take_data(program, laid.data_order.move(), laid.data_offsets.move())
+            pieces: x64_object_take_data(^spent, laid.data_order.move(), laid.data_offsets.move())
             x64_object_install_data(^assembled.sections, pieces)
         }
         return assembled
     }
-    ^files: [X64ExecutableResult]{}
-    ^placed: [X64ObjectDataPieces]{}
-    x64_object_release_group: #Task(.Group) {
-        drop_fns: #Task ^^functions { functions.len() }
-        drop_dbg: #Task ^^debug_value { debug_value.len() }
-        order: laid.data_order.move()
-        offsets_by_data: laid.data_offsets.move()
-        drop_prog: #Task ^^program { x64_object_take_data(program, order, offsets_by_data) }
-        files.push(x64_object_file_assembled(^^dwarf, laid.text.move(), text_align, laid.data.move(), laid.data_align, laid.rodata.move(), laid.rodata_align, [X64ObjectPiece]{}, laid.symtab.move(), laid.xindex.move(), laid.strtab.move(), laid.first_global, laid.data_relas.move(), exports, guard_sections, laid.own.move(), ^^zone_spans, true, split, direct, laid.rela_text.move(), laid.workers))
-        _: threads_mod.compiler_threads_joined(drop_fns)
-        _: threads_mod.compiler_threads_joined(drop_dbg)
-        placed.push(threads_mod.compiler_threads_joined(drop_prog))
-    }
-    ^assembled: threads_mod.compiler_threads_taken(^files)
+    placed: x64_object_take_data(^spent, laid.data_order.move(), laid.data_offsets.move())
+    drop_fns: #Task ^^functions { functions.len() }
+    drop_dbg: #Task ^^debug_value { debug_value.len() }
+    drop_module: #Task ^^spent { spent.functions.len() }
+    drop_fns.detach()
+    drop_dbg.detach()
+    drop_module.detach()
+    ^assembled: x64_object_file_assembled(^^dwarf, laid.text.move(), text_align, laid.data.move(), laid.data_align, laid.rodata.move(), laid.rodata_align, [X64ObjectPiece]{}, laid.symtab.move(), laid.xindex.move(), laid.strtab.move(), laid.first_global, laid.data_relas.move(), exports, guard_sections, laid.own.move(), ^^zone_spans, true, split, direct, laid.rela_text.move(), laid.workers)
     assembled.imports = laid.imports.move()
-    if direct && !own_sections { x64_object_install_data(^assembled.sections, threads_mod.compiler_threads_taken(^placed)) }
+    if direct && !own_sections { x64_object_install_data(^assembled.sections, placed) }
     assembled
 }
 

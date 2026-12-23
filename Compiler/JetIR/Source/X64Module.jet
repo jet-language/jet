@@ -803,14 +803,6 @@ priv IRX64Ready: struct {
     log: [String],
 }
 
-priv ir_x64_retire_selected: fn(all: ^^[shared3.Function], live: [Bool]) -> [shared3.Function] {
-    ^functions: all.move()
-    loop row in 0..<functions.len() {
-        if live[row] { ir_x64_retire_body(^functions[row]) }
-    }
-    functions
-}
-
 priv ir_x64_rebase_run: fn(all: ^^[IRX64Selected], bases: [Int], ids: [Int]) -> [IRX64Ready?] {
     ^part: all.move()
     ^out: [IRX64Ready?]{}
@@ -1047,15 +1039,13 @@ priv ir_x64_write_output: fn(owned_in: ^^IRX64Result, program: ^^emission.X64Obj
         return backend.x64_object_functions_threads(program, functions, debug_value, exports, data_exports, threads, debug_info, own_sections, split, direct)
     }
     all: foundation.compiler_take_rows<shared3.Function>(^rest.program.functions)
-    ^objects: [backend.X64ExecutableResult]{}
-    ir_x64_object_release: #Task(.Group) {
-        rest_dropped: #Task ^^rest { rest.functions.len() }
-        dropped: #Task ^^all { x64_release_runs(all, ways) }
-        objects.push(backend.x64_object_functions_threads(program, functions, debug_value, exports, data_exports, threads, debug_info, own_sections, split, direct))
-        _: threads_mod.compiler_threads_joined(rest_dropped)
-        _: threads_mod.compiler_threads_joined(dropped)
-    }
-    threads_mod.compiler_threads_taken(^objects)
+    // Detached, as jet_driver_release_aside: the tasks own these rows alone,
+    // so neither the object nor the link after it waits for the drops.
+    rest_dropped: #Task ^^rest { rest.functions.len() }
+    dropped: #Task ^^all { x64_release_runs(all, ways) }
+    rest_dropped.detach()
+    dropped.detach()
+    backend.x64_object_functions_threads(program, functions, debug_value, exports, data_exports, threads, debug_info, own_sections, split, direct)
 }
 
 x64_object: fn(compiled: ^^IRX64Result, debug_info: Bool, split: Bool{false}) -> backend.X64ExecutableResult {
@@ -2437,7 +2427,7 @@ x64_compile_module_logged: fn(program: ^^Module, threads: threads_mod.CompilerTh
     inputs.fast.tails = IRX64Tails{}
     if trace_sink == .Val(sink) { sink.end("ir.x64.select", wanted) }
     if trace_sink == .Val(sink) { sink.begin("ir.x64.scatter", "", -1, -1) }
-    ^program_back: m.move()
+    program_back: m.move()
     ^tables: threads_mod.compiler_threads_taken(^tables_box)
     if inputs.fast.use_indexed_rt { tables.runtime_symbols = foundation.compiler_take_rows<String>(^inputs.fast.runtime_symbols) }
     has_stops: stops.len() == count
@@ -2459,17 +2449,9 @@ x64_compile_module_logged: fn(program: ^^Module, threads: threads_mod.CompilerTh
         }
         ir_x64_index_selected(^tables, program_back, program_back.functions[row], runs.parts[seat][runs.slot[row]].compiled, ^rows, ^ids)
     }
-    ^ready: [[IRX64Ready?]]{}
-    if program_only {
-        bodies: foundation.compiler_take_rows<Function>(^program_back.functions)
-        rebasing: #Task(.Group) {
-            retired: #Task ^^bodies { ir_x64_retire_selected(bodies, live) }
-            ready = ir_x64_rebase_runs(^runs.parts, bases, ids, workers - 1)
-            program_back.functions = threads_mod.compiler_threads_joined(retired)
-        }
-    } else {
-        ready = ir_x64_rebase_runs(^runs.parts, bases, ids, workers)
-    }
+    // The selected bodies stay until the object is written: they drop beside
+    // it (ir_x64_write_output), not on the way to it.
+    ^ready: ir_x64_rebase_runs(^runs.parts, bases, ids, workers)
     loop row in 0..<count {
         if program_only && !live[row] {
             variables.push([emission.X64DebugVariable]{})
