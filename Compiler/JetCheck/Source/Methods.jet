@@ -16,7 +16,7 @@ method_write_fact: fn(body: ^Body, node: U32) {
 // Copying a container can copy every part. Inspect only declaration
 // shapes here. Ownership of an individual place is settled in pass two.
 copy_shape: fn(program: Program, ty: U32, seen: ^[U32:Bool], depth: Int) -> Bool {
-    if ty < TYPE_USER { return type_plain(ty) || ty == TYPE_STRING }
+    if ty < TYPE_USER { return type_plain(ty) || ty == TYPE_STRING || ty == TYPE_DYN }
     // A list can hold its enclosing record. Visit each shape once and
     // continue checking every sibling after a recursive edge.
     if seen.get(ty) != None { return true }
@@ -112,6 +112,7 @@ method_call: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Nam
     }
     if text == "drop" && count == 1 { return method_drop(^body, program, names, tables, node, place, tables.list_call_arg[first]) }
     if marked && !(text == "push" && listed) { return table_method(^body, ^program, file, names, tables, node, place, member, first, count) }
+    if kind == KIND_OPTION && text == "map" && count == 1 { return option_map(^body, ^program, file, names, tables, node, place, tables.list_call_arg[first]) }
     if kind == KIND_CORE || (text == "bytes" && ty == TYPE_STRING && !method_bytes_fresh(body, program, tables, node, place)) {
         return table_method(^body, ^program, file, names, tables, node, place, member, first, count)
     }
@@ -322,6 +323,24 @@ callback_method: fn(body: ^Body, program: ^Program, file: File, names: names_mod
     if result == TYPE_NONE { return refuse(^body, 304) }
     method_facts(^body, program.methods, row, node)
     node_add(^body, NODE_METHOD, result, U32{row}, U32{start}, node)
+}
+
+// `option.map(fn(value) {…})`: an option of what the function gives. It only
+// reads the value, whose place the option stays.
+option_map: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, place: Int, argument: foundation.CallArg) -> Int {
+    if tables.expr_tag[Int{argument.expr.id - tables.expr_base}] != .Lambda || !argument_plain(argument) { return refuse(^body, 304) }
+    if tables.lambdas[Int{tables.expr_a[Int{argument.expr.id - tables.expr_base}]}].write_names.len() > 0 { return refuse(^body, 304) }
+    taken: [U32]{program.type_row[Int{body.node_type[place]}]}
+    into: fn_made(^program, "{taken}?", taken, TYPE_NONE)
+    start: reserve_children(^body, 2)
+    body.list[start] = U32{place}
+    value: fn_written(^body, ^program, file, names, tables, argument.expr.id, into)
+    if value < 0 { return -1 }
+    body.list[start + 1] = U32{value}
+    result: type_option(^program, program.fn_result[Int{program.type_row[Int{body.node_type[value]}]}])
+    if result == TYPE_NONE { return refuse(^body, 304) }
+    method_facts(^body, program.methods, program.methods.map_row, node)
+    node_add(^body, NODE_METHOD, result, U32{program.methods.map_row}, U32{start}, node)
 }
 
 // An argument the receiver keeps: a value of its own, `name` or `^^name`.

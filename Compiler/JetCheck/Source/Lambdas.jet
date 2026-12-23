@@ -282,11 +282,13 @@ fn_written: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Name
     stmt_add(^body, STMT_FN, first, mark)
     ways_part(^body, FRAME_LOOP, mark)
     left: if tables.lambdas[at].body == {
-        .Block(statements) -> fn_block(^body, ^program, file, names, tables, statements, mark)
+        .Block(statements) -> if result == TYPE_NONE { fn_gives(^body, ^program, file, names, tables, statements, mark) } else { fn_block(^body, ^program, file, names, tables, statements, mark) }
         .Expr(_) -> refuse(^body, 591)
     }
     ways_join(^body, false)
     stmt_add(^body, STMT_END, 0, 0)
+    // Its one value says what type it gives: that of the STMT_GIVE before.
+    given: if left >= 0 && result == TYPE_NONE { body.node_type[Int{body.stmt_value[body.stmt_kind.len() - 2]} - 1] } else { result }
     body.returns = returns
     body.fails = fails
     body.fn_mark = fn_mark
@@ -319,7 +321,39 @@ fn_written: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Name
         if !named { return refuse(^body, 591) }
     }
     fact(^body, FACT_OPEN, U32{0}, node)
-    node_add(^body, NODE_FN, ty, U32{first}, U32{start}, node)
+    made: if given == result { ty } else {
+        taken: [loop index in 0..<count { program.fn_param[first_param + index] }]
+        fn_made(^program, "{taken}{given}", taken, given)
+    }
+    node_add(^body, NODE_FN, made, U32{first}, U32{start}, node)
+}
+
+// `fn(row) { row.size }` where no type is asked of the value: one expression,
+// and no way out but its end.
+fn_gives: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, statements: [foundation.StmtNode], mark: Int) -> Int {
+    if statements.len() != 1 { return refuse(^body, 588) }
+    row: Int{statements[0].id - tables.stmt_base}
+    if tables.stmt_tag[row] != .Expr { return refuse(^body, 588) }
+    // As `scope` does around the lines of a block.
+    step_end(^body)
+    outer: apart(^body)
+    refined: body.refined.len()
+    before: body.stmt_kind.len()
+    body.depth += 1
+    ways_enter(^body)
+    value: expr(^body, ^program, file, names, tables, tables.stmt_a[row], TYPE_NONE)
+    if value < 0 { return -1 }
+    loop at in before..<body.stmt_kind.len() { if body.stmt_kind[at] == STMT_GIVE { return refuse(^body, 588) } }
+    ty: body.node_type[value]
+    kind: program.type_kind[Int{ty}]
+    if ty == TYPE_NONE || ty == TYPE_UNIT || ty == TYPE_ABSENT || ty == TYPE_NEVER || kind == KIND_OPTION || kind == KIND_RESULT || kind == KIND_FN || kind == KIND_CORE { return refuse(^body, 588) }
+    if !fn_leaves(^body, value) { return -1 }
+    ways_exit(^body)
+    body.depth -= 1
+    refine_back(^body, refined)
+    body.block = outer
+    locals_end(^body, mark)
+    1
 }
 
 // The local step `op` changes, -1 for a place without one, -2 for none.
