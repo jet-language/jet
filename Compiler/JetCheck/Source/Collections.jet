@@ -44,13 +44,17 @@ text_literal: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Na
             }
             .Interp(inner, format) -> {
                 leading = false
-                if format != None { return refuse(^body, 305) }
+                ^debug: false
+                if format == .Val(selector) {
+                    if selector.name != names_mod.NAME_DEBUG || selector.args.len() > 0 { return refuse(^body, 305) }
+                    debug = true
+                }
                 value: expr(^body, ^program, file, names, tables, inner.id, TYPE_NONE)
                 if value < 0 { return -1 }
                 ty: body.node_type[value]
-                if !shown(program, ty, 8) { return refuse(^body, 306) }
+                if !(if debug { debugged(program, names, ty, 8) } else { shown(program, ty, 8) }) { return refuse(^body, 306) }
                 // Its `display` may be the program's own.
-                if ty >= TYPE_USER { fact(^body, FACT_OPEN, U32{0}, node) }
+                if ty >= TYPE_USER || ty == TYPE_ERR { fact(^body, FACT_OPEN, U32{0}, node) }
                 if indented && (ty == TYPE_STRING || ty == TYPE_CHAR || ty >= TYPE_USER) {
                     if triple { return refuse(^body, 309) }
                     body.extended_literal = true
@@ -154,6 +158,32 @@ shown: fn(program: Program, ty: U32, depth: Int) -> Bool {
     first: Int{program.payload_start[Int{program.enum_start[row]}]}
     end: Int{program.payload_start[Int{program.enum_start[row + 1]}]}
     loop part in first..<end { if !shown(program, program.payload_type[part], depth - 1) { return false } }
+    true
+}
+
+// Whether `{value:Debug}` shows a value of type `ty`: unlike a plain hole also
+// errors, maps and the records of Core's modules.
+debugged: fn(program: Program, names: names_mod.NameTable, ty: U32, depth: Int) -> Bool {
+    if (type_plain(ty) && ty != TYPE_UNIT && ty != TYPE_NEVER) || ty == TYPE_STRING || ty == TYPE_ERR { return true }
+    if ty < TYPE_USER || depth == 0 { return false }
+    kind: program.type_kind[Int{ty}]
+    row: Int{program.type_row[Int{ty}]}
+    if kind == KIND_LIST || kind == KIND_OPTION { return debugged(program, names, U32{row}, depth - 1) }
+    if kind == KIND_STRUCT {
+        loop field in Int{program.struct_start[row]}..<Int{program.struct_start[row + 1]} { if !debugged(program, names, program.field_type[field], depth - 1) { return false } }
+        return true
+    }
+    if kind == KIND_ENUM {
+        first: Int{program.payload_start[Int{program.enum_start[row]}]}
+        end: Int{program.payload_start[Int{program.enum_start[row + 1]}]}
+        loop part in first..<end { if !debugged(program, names, program.payload_type[part], depth - 1) { return false } }
+        return true
+    }
+    if kind != KIND_CORE { return false }
+    head: program.core_head[row]
+    if names_mod.name_text(names, names_mod.Name{id: head}) == "IOError" { return true }
+    if head != program.heads.map && head != program.heads.set { return false }
+    loop part in Int{program.core_start[row]}..<Int{program.core_start[row + 1]} { if !debugged(program, names, program.core_part[part], depth - 1) { return false } }
     true
 }
 
