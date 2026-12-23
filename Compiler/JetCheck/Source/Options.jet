@@ -59,6 +59,14 @@ option_else: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Nam
     made
 }
 
+// The value of one way of several. The joined value owns what it holds, so a
+// name of this body's own moves into it, on this way alone.
+given_over: fn(body: ^Body, value: Int, why: Int) -> Int {
+    if body.node_kind[value] != NODE_LOCAL || type_plain(body.node_type[value]) || body.local_flags[Int{body.node_a[value]}] & LOCAL_BORROWED != U8{0} { return value }
+    takes(^body, value, why)
+    node_add(^body, NODE_MOVE, body.node_type[value], U32{value}, U32{0}, body.node_expr[value])
+}
+
 // What stands after `??` or `!!`, which runs only sometimes, and the row that
 // joins it with `value`, back in block `outer`.
 other_way: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, value: Int, whole: Bool, outer: U32) -> Int {
@@ -78,6 +86,16 @@ other_way: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameT
             other = 1 + if inner == TYPE_UNIT && tables.expr_tag[Int{fallback.id - tables.expr_base}] == .Unit { node_add(^body, NODE_VALUE, TYPE_UNIT, U32{0}, U32{0}, fallback.id) } else { expr(^body, ^program, file, names, tables, fallback.id, inner) }
             if other == 0 { return -1 }
             if body.node_type[other - 1] != TYPE_NEVER && !fits(program, ^body, tables, other - 1, inner) { return refuse(^body, 146) }
+            if whole {
+                inner_block: body.block
+                body.block = outer
+                ways_part(^body, FRAME_FORK, body.local_name.len())
+                body.block = inner_block
+                ways_enter(^body)
+                other = 1 + given_over(^body, other - 1, 145)
+                ways_exit(^body)
+                ways_join(^body, false)
+            }
         }
         .Block(statements, last, _) -> {
             if statements.len() > 0 && !whole { return refuse(^body, 148) }
