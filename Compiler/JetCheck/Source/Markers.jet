@@ -35,6 +35,10 @@ MARK_CONTRACT: U32{64}
 // next round clears it. A plain result or an earlier visit is no proof.
 MARK_RUNTIME_READY: U32{128}
 
+// A body in assembler (`#[Raw("…"), FFI(asm)]`): the full checker's, but its
+// head is known and a caller that vouches may call it.
+MARK_FOREIGN: U32{256}
+
 STMT_RAW: U8{40}
 
 // A prefix of the callee's statements, in source order. stmt_value names
@@ -47,8 +51,9 @@ marker_head: fn(program: Program, file: File, names: names_mod.NameTable, source
     if func.markers.len() == 0 && func.pre.len() == 0 && func.post.len() == 0 && func.declared_effects == None {
         return if marker_plain(func) && !func.is_unsafe { MARK_KNOWN } else { MARK_REFUSED }
     }
-    if !marker_plain(func) { return MARK_REFUSED }
     tables: source.parsed.program.tables
+    if func.inline_foreign != None { return if marker_foreign(program, file, names, tables, func) { MARK_KNOWN | MARK_RAW | MARK_FOREIGN } else { MARK_REFUSED } }
+    if !marker_plain(func) { return MARK_REFUSED }
     ^marks: MARK_KNOWN
     ^contracts: 0
     loop marker in func.markers {
@@ -87,6 +92,17 @@ marker_head: fn(program: Program, file: File, names: names_mod.NameTable, source
     marks
 }
 
+// `#[Raw("…"), FFI(asm)]` over a function that only reads what it is given.
+marker_foreign: fn(program: Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, func: foundation.Func) -> Bool {
+    if func.markers.len() != 2 || !func.is_unsafe || func.is_inline || func.pre.len() + func.post.len() + func.type_params.len() != 0 || func.declared_effects != None || !marker_plain_beside(func) { return false }
+    loop param in func.params { if param.convention != foundation.AccessConvention.Read || param.default != None { return false } }
+    loop marker in func.markers { if marker.negated || marker.inside || marker.required.len() > 0 || marker_hidden(program, file, marker.name.id) || file_alias(file, marker.name.id) != U32{0} { return false } }
+    text: names_mod.name_text(names, func.markers[0].name)
+    if (text != "Raw" && text != "Unsafe") || !marker_reason(tables, names, func.markers[0]) || names_mod.name_text(names, func.markers[1].name) != "FFI" { return false }
+    if func.inline_foreign == .Val(foreign) { return names_mod.name_text(names, foreign.lang) == "asm" }
+    false
+}
+
 // Whether a declaration may stand for the marker `name`. An enum never does.
 marker_hidden: fn(program: Program, file: File, name: U32) -> Bool {
     decl: file_decl(program, file, name)
@@ -94,8 +110,10 @@ marker_hidden: fn(program: Program, file: File, name: U32) -> Bool {
 }
 
 // The parts of a head no marker of this piece explains.
-marker_plain: fn(func: foundation.Func) -> Bool {
-    func.inline_foreign == None && !func.is_comptime && !func.compiler_generated && !func.is_must_use && !func.is_reactive && func.reactive_upgrades.len() == 0 && func.maturity == None && func.web_marker == None && func.meta == None && func.undo == None && func.max_depth == 0 && !func.is_cold && !func.toolchain_entry && !func.marker_check && func.module_caps.len() == 0 && func.definition_module == "" && func.state_types.len() == 0 && func.scrub_tag == names_mod.name_empty()
+marker_plain: fn(func: foundation.Func) -> Bool { func.inline_foreign == None && marker_plain_beside(func) }
+
+marker_plain_beside: fn(func: foundation.Func) -> Bool {
+    !func.is_comptime && !func.compiler_generated && !func.is_must_use && !func.is_reactive && func.reactive_upgrades.len() == 0 && func.maturity == None && func.web_marker == None && func.meta == None && func.undo == None && func.max_depth == 0 && !func.is_cold && !func.toolchain_entry && !func.marker_check && func.module_caps.len() == 0 && func.definition_module == "" && func.state_types.len() == 0 && func.scrub_tag == names_mod.name_empty()
 }
 
 // A declared machine effect, bare. Denials, scopes, open rows, a package's own
@@ -171,6 +189,12 @@ marker_spots: fn(program_facts: Program, names: names_mod.NameTable, file: File,
             if marker_raw(tables.marked_kinds[Int{tables.extra[base + 1]}]) { seen[tables.extra[base + 4]] = true }
         }
     }
+    // And `#Raw("…") { value }`, a value (marked_value).
+    if program.rule_facts.len() > 0 {
+        loop row in 0..<tables.expr_tag.len() {
+            if tables.expr_tag[row] == .Paren && marked_body(tables, tables.expr_a[row]) != U32{0} { seen[tables.expr_span_start[row]] = true }
+        }
+    }
     ^spots: [U32]{}
     loop application in program.rule_facts {
         target: application.target ?? return [U32]{0}
@@ -198,7 +222,7 @@ marker_hides: fn(spots: [U32], func: foundation.Func) -> Bool {
 // Whether the walk may start on the function: its head is known and no marker
 // hides in it.
 marker_enter: fn(body: ^Body, marks: U32, spots: [U32], func: foundation.Func) -> Bool {
-    if marks & MARK_REFUSED != U32{0} || marks == U32{0} {
+    if marks & (MARK_REFUSED | MARK_FOREIGN) != U32{0} || marks == U32{0} {
         ^_: refuse(^body, 400)
         return false
     }
@@ -291,6 +315,34 @@ marker_statement: fn(body: ^Body, program: ^Program, file: File, names: names_mo
     body.raw_depth -= 1
     if left >= 0 { stmt_add(^body, STMT_END, 0, 0) }
     left
+}
+
+// The one value in the braces of `#Raw("…") { value }`, 0 for anything else.
+// The parser writes the braces as a lambda run in place.
+marked_body: fn(tables: foundation.ASTTables, node: U32) -> U32 {
+    row: Int{node - tables.expr_base}
+    if tables.expr_tag[row] != .CallValue { return U32{0} }
+    base: Int{tables.expr_a[row]}
+    callee: Int{tables.extra[base] - tables.expr_base}
+    if tables.extra[base + 2] != U32{0} || tables.expr_tag[callee] != .Lambda { return U32{0} }
+    at: Int{tables.expr_a[callee]}
+    if tables.lambdas[at].meta.value_block != Val("Raw") || tables.lambdas[at].params.len() != 0 { return U32{0} }
+    if tables.lambdas[at].body == .Block(statements) {
+        if statements.len() == 1 && tables.stmt_tag[Int{statements[0].id - tables.stmt_base}] == .Expr { return tables.stmt_a[Int{statements[0].id - tables.stmt_base}] }
+    }
+    U32{0}
+}
+
+// `#Raw("…") { value }`: the value, with calls that need vouching allowed in
+// it. The reason was read by `marker_spots`. Only what no name still holds: a
+// call's result or a plain value.
+marked_value: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, inner: U32, want: U32) -> Int {
+    body.raw_depth += 1
+    value: expr(^body, ^program, file, names, tables, inner, want)
+    body.raw_depth -= 1
+    if value < 0 { return -1 }
+    if body.node_kind[value] != NODE_CALL && !plain_value(body, body.node_type[value]) { return refuse(^body, 433) }
+    value
 }
 
 // `#name` values and the like.
