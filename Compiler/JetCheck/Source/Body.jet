@@ -88,6 +88,9 @@ NODE_EXCHANGE: U8{45}
 // `checked(x)`, `wrapping(x)`, `saturating(x)` (b 0, 1, 2): a is the row of
 // the arithmetic or the conversion whose overflow the word settles.
 NODE_OVERFLOW: U8{46}
+// `loop … { … break value … }` as a value: a is the first of its statements.
+// `T?` when the loop can end by itself; a STMT_FOUND names each value.
+NODE_FOUND: U8{47}
 
 // One worker's workspace; its columns keep their buffers from body to body.
 Body: struct {
@@ -168,6 +171,10 @@ Body: struct {
     built_loop: U32,
     built_row: Int,
     built_at: U32,
+    // How deep the body of the innermost loop that is a value lies, 0 for none,
+    // and the name the parser gave to where its breaks go.
+    found_depth: Int,
+    found_label: U32,
     // Whether a `panic` stands in the body.
     stops: Bool,
     // Original statement id and block for each emitted row, including exits.
@@ -261,7 +268,7 @@ STMT_VALUE: U8{14}
 STMT_GUARD: U8{15}
 
 body_new: fn() -> Body {
-    Body{plain_nominal: [U8]{}, node_kind: [U8]{}, node_type: [U32]{}, node_a: [U32]{}, node_b: [U32]{}, node_expr: [U32]{}, node_root: [U32]{}, node_taken: [U8]{}, clean_local: [U32]{}, clean_flag: [U32]{}, clean_parent: [U32]{}, exit_at: [U32]{}, exit_head: [U32]{}, exit_stop: [U32]{}, clean_of: [U32]{}, own_op: [U32]{}, own_a: [U32]{}, own_b: [U32]{}, own_c: [U32]{}, own_rows: 0, own_live: [U8]{}, own_parts: 0, typed: false, list: [U32]{}, stmt_kind: [U8]{}, stmt_value: [U32]{}, stmt_local: [U32]{}, table_expr: U32{0}, table_row: U32{0}, whole_expr: U32{0}, guard_end: 0, guard_name: U32{0}, built_loop: U32{0}, built_row: 0, built_at: foundation.AST_NO_RANGE, stops: false, current_stmt: U32{0}, binding_expr: foundation.AST_NO_RANGE, stmt_syntax: [U32]{}, stmt_block: [U32]{}, gate_effects: false, replay_bool: false, pending_lint: 0, extended_signature: false, extended_comparison: false, extended_literal: false, raw_depth: 0, depth: 0, loop_depth: 0, loop_mark: 0, returns: TYPE_NONE, fails: TYPE_NONE, refined: [U32]{}, fresh_end: 0, fresh_name: U32{0}, once_set: [U32]{}, none_tests: 0, none_name: 0, local_name: [U32]{}, local_type: [U32]{}, local_flags: [U8]{}, local_block: [U32]{}, local_pins: [U32]{}, local_views: [U32]{}, name_local: [U32]{}, block: U32{1}, blocks: U32{1}, first_node: 0, write_end: [U32]{}, function: U32{0}, fact_kind: [U32]{}, fact_a: [U32]{}, fact_b: [U32]{}, settled: [U32]{}, why: 0, own_owed: 0, own_val: 0, flow: flow_new(), own_target: 0, own_target_op: 0}
+    Body{plain_nominal: [U8]{}, node_kind: [U8]{}, node_type: [U32]{}, node_a: [U32]{}, node_b: [U32]{}, node_expr: [U32]{}, node_root: [U32]{}, node_taken: [U8]{}, clean_local: [U32]{}, clean_flag: [U32]{}, clean_parent: [U32]{}, exit_at: [U32]{}, exit_head: [U32]{}, exit_stop: [U32]{}, clean_of: [U32]{}, own_op: [U32]{}, own_a: [U32]{}, own_b: [U32]{}, own_c: [U32]{}, own_rows: 0, own_live: [U8]{}, own_parts: 0, typed: false, list: [U32]{}, stmt_kind: [U8]{}, stmt_value: [U32]{}, stmt_local: [U32]{}, table_expr: U32{0}, table_row: U32{0}, whole_expr: U32{0}, guard_end: 0, guard_name: U32{0}, built_loop: U32{0}, built_row: 0, built_at: foundation.AST_NO_RANGE, found_depth: 0, found_label: U32{0}, stops: false, current_stmt: U32{0}, binding_expr: foundation.AST_NO_RANGE, stmt_syntax: [U32]{}, stmt_block: [U32]{}, gate_effects: false, replay_bool: false, pending_lint: 0, extended_signature: false, extended_comparison: false, extended_literal: false, raw_depth: 0, depth: 0, loop_depth: 0, loop_mark: 0, returns: TYPE_NONE, fails: TYPE_NONE, refined: [U32]{}, fresh_end: 0, fresh_name: U32{0}, once_set: [U32]{}, none_tests: 0, none_name: 0, local_name: [U32]{}, local_type: [U32]{}, local_flags: [U8]{}, local_block: [U32]{}, local_pins: [U32]{}, local_views: [U32]{}, name_local: [U32]{}, block: U32{1}, blocks: U32{1}, first_node: 0, write_end: [U32]{}, function: U32{0}, fact_kind: [U32]{}, fact_a: [U32]{}, fact_b: [U32]{}, settled: [U32]{}, why: 0, own_owed: 0, own_val: 0, flow: flow_new(), own_target: 0, own_target_op: 0}
 }
 
 plain_value: fn(body: Body, ty: U32) -> Bool {
@@ -307,6 +314,8 @@ body_reset: fn(body: ^Body, names: Int) {
     body.guard_name = U32{0}
     body.built_loop = U32{0}
     body.built_at = foundation.AST_NO_RANGE
+    body.found_depth = 0
+    body.found_label = U32{0}
     body.stops = false
     body.current_stmt = U32{0}
     body.binding_expr = foundation.AST_NO_RANGE

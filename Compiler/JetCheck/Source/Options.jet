@@ -23,7 +23,10 @@ option_else: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Nam
     base: Int{tables.expr_a[row]}
     // Only a step's whole value may hold statements.
     whole: body.whole_expr == node
-    value: expr(^body, ^program, file, names, tables, tables.extra[base], TYPE_NONE)
+    given: tables.extra[base]
+    // A loop that can end by itself has a value only here.
+    finds: tables.extra[base + 2] != U32{0} && tables.expr_tag[Int{given - tables.expr_base}] == .CallValue
+    value: if finds { loop_found(^body, ^program, file, names, tables, given, whole) } else { expr(^body, ^program, file, names, tables, given, TYPE_NONE) }
     if value < 0 { return -1 }
     ty: Int{body.node_type[value]}
     // The fallback runs only sometimes.
@@ -52,6 +55,13 @@ other_way: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameT
     base: Int{tables.expr_a[Int{node - tables.expr_base}]}
     inner: program.type_row[Int{body.node_type[value]}]
     ^other: 0
+    // Behind such a loop JetSema has only a value, a `return` or a `panic`.
+    if body.node_kind[value] == NODE_FOUND {
+        if tables.or_fallbacks[Int{tables.extra[base + 1]}] == {
+            .Value(_) | .Return(_, _) | .Panic(_, _) -> {}
+            .Block(_, _, _) | .Break(_) | .Continue(_) | .BreakLabel(_, _) | .ContinueLabel(_, _) -> { return refuse(^body, 593) }
+        }
+    }
     if tables.or_fallbacks[Int{tables.extra[base + 1]}] == {
         .Value(fallback) -> {
             // `()` is a value only here, beside a call that gives nothing.

@@ -8,6 +8,10 @@ shared: module {
 // What a turn of a list builder adds: stmt_value is the row.
 STMT_ITEM: U8{42}
 
+// `break value` out of a loop that is a value: stmt_value is the value's row.
+// The STMT_JUMP out of the loop follows.
+STMT_FOUND: U8{43}
+
 lambda_expr: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, want: U32) -> Int {
     row: Int{node - tables.expr_base}
     if tables.expr_tag[row] != .CallValue { return refuse(^body, 599) }
@@ -15,19 +19,70 @@ lambda_expr: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Nam
     callee: Int{tables.extra[base] - tables.expr_base}
     if tables.extra[base + 2] != U32{0} || tables.expr_tag[callee] != .Lambda { return refuse(^body, 599) }
     at: Int{tables.expr_a[callee]}
+    if tables.lambdas[at].meta.result_loop && !tables.lambdas[at].meta.requires_exhaustion_route { return loop_found(^body, ^program, file, names, tables, node, body.whole_expr == node) }
     if !tables.lambdas[at].meta.collecting_loop { return refuse(^body, 599) }
     if tables.lambdas[at].body == {
-        .Block(statements) -> if statements.len() == 1 { list_built(^body, ^program, file, names, tables, node, statements[0].id) } else { refuse(^body, 599) }
+        .Block(statements) -> if statements.len() == 1 { list_built(^body, ^program, file, names, tables, node, statements[0].id, body.whole_expr == node) } else { refuse(^body, 599) }
         .Expr(_) -> refuse(^body, 599)
     }
 }
 
+// `loop x in xs { … break x … }`, which the parser writes as a lambda run in
+// place. A loop that can end by itself gives `T?`, and only the `??` that must
+// follow may ask for it: the parser puts that loop inside an endless one, to
+// which its breaks belong.
+loop_found: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, whole: Bool) -> Int {
+    base: Int{tables.expr_a[Int{node - tables.expr_base}]}
+    callee: Int{tables.extra[base] - tables.expr_base}
+    if tables.extra[base + 2] != U32{0} || tables.expr_tag[callee] != .Lambda { return refuse(^body, 599) }
+    at: Int{tables.expr_a[callee]}
+    if !tables.lambdas[at].meta.result_loop { return refuse(^body, 599) }
+    ^stmt: U32{0}
+    if tables.lambdas[at].body == .Block(statements) { if statements.len() == 1 { stmt = statements[0].id } }
+    if stmt == U32{0} || tables.stmt_tag[Int{stmt - tables.stmt_base}] != .Loop { return refuse(^body, 599) }
+    ^label: U32{0}
+    if tables.lambdas[at].meta.requires_exhaustion_route {
+        outer: Int{tables.stmt_a[Int{stmt - tables.stmt_base}]}
+        if tables.extra[outer + 6] == U32{0} || tables.extra[outer + 2] != U32{1} { return refuse(^body, 599) }
+        label = tables.list_named_span[Int{tables.extra[outer + 6] - U32{1}}].name.id
+        stmt = tables.list_stmt[Int{tables.extra[outer + 1]}].id
+        if tables.stmt_tag[Int{stmt - tables.stmt_base}] != .Loop { return refuse(^body, 599) }
+    }
+    found_depth: body.found_depth
+    found_label: body.found_label
+    body.found_depth = body.depth + 1
+    body.found_label = label
+    made: list_built(^body, ^program, file, names, tables, node, stmt, whole)
+    body.found_depth = found_depth
+    body.found_label = found_label
+    made
+}
+
+// `break value`: the loop's result owns the value. Every one has the same type.
+found_break: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, label: U32) -> Int {
+    name: if label == U32{0} { U32{0} } else { tables.list_named_span[Int{label - U32{1}}].name.id }
+    if name != body.found_label { return refuse(^body, 172) }
+    body.whole_expr = node
+    value: expr(^body, ^program, file, names, tables, node, TYPE_NONE)
+    body.whole_expr = U32{0}
+    if value < 0 { return -1 }
+    ty: body.node_type[value]
+    if ty == TYPE_NONE || ty == TYPE_UNIT || ty == TYPE_ABSENT || ty == TYPE_NEVER || program.type_kind[Int{ty}] == KIND_OPTION { return refuse(^body, 594) }
+    if body.built_row != 0 && body.node_type[body.built_row - 1] != ty { return refuse(^body, 594) }
+    takes(^body, value, 595)
+    if body.built_row == 0 { body.built_row = value + 1 }
+    drops(^body, body.loop_mark)
+    stmt_add(^body, STMT_FOUND, value, 0)
+    stmt_add(^body, STMT_JUMP, 0, 0)
+    1
+}
+
 // `[loop x in xs { … }]`, which the parser writes as a lambda run in place:
 // one loop whose body ends in an `emit` of the item.
-list_built: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, loop_stmt: U32) -> Int {
+list_built: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, loop_stmt: U32, whole: Bool) -> Int {
     row: Int{loop_stmt - tables.stmt_base}
     if tables.stmt_tag[row] != .Loop { return refuse(^body, 599) }
-    whole: body.whole_expr == node
+    found: body.found_depth == body.depth + 1
     body.whole_expr = U32{0}
     first: body.first_node
     step: body.own_op.len()
@@ -37,7 +92,7 @@ list_built: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Name
     built_at: body.built_at
     mark: body.local_name.len()
     parent: body.current_stmt
-    body.built_loop = loop_stmt
+    body.built_loop = if found { U32{0} } else { loop_stmt }
     body.built_row = 0
     body.built_at = tables.extra[Int{tables.stmt_a[row]} + 3]
     body.current_stmt = loop_stmt
@@ -58,6 +113,12 @@ list_built: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Name
             if local < mark { return refuse(^body, 598) }
         }
         body.first_node = first
+    }
+    if found {
+        // Without a label the loop has no end but its breaks.
+        ty: if body.found_label == U32{0} { body.node_type[item] } else { type_option(^program, body.node_type[item]) }
+        if ty == TYPE_NONE { return refuse(^body, 597) }
+        return node_add(^body, NODE_FOUND, ty, U32{start}, U32{0}, node)
     }
     ty: type_list(^program, body.node_type[item])
     if ty == TYPE_NONE { return refuse(^body, 597) }
