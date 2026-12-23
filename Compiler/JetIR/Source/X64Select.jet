@@ -4434,8 +4434,10 @@ x64_pads: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al: share
         ^label: exit
         bare: pad.end == pad.at + 2 && f.op[pad.at + 1] == .Return && f.a[pad.at + 1] < 0
         if !bare {
+            // As ir_x64_pad_key: the stop's line only where the edge's first
+            // instruction has none.
             source: shared3.code_line_source(f.code_line[pad.at])
-            ^hash: if source > 0 { source } else { 0 }
+            ^hash: if source > 0 && shared3.code_line_source(f.code_line[pad.at + 1]) <= 0 { source } else { 0 }
             loop at in (pad.at + 1)..<pad.end {
                 hash = x64_key_hash(f, al, pad, at, hash)
             }
@@ -4654,6 +4656,7 @@ priv ir_x64_tail_hashes: fn(f: shared3.Function, al: shared3.IRX64Allocation, pa
         if source > 0 { line = source }
         if k + 1 < first { skip }
         index: pad.end - 2 - k
+        if shared3.code_line_source(f.code_line[k + 1]) > 0 { skip }
         if hashes[index] >= 0 { hashes[index] = (hashes[index] * 131 + line) & 2147483647 }
     }
     hashes
@@ -4786,10 +4789,13 @@ x64_pad_key: fn(f: shared3.Function, al: shared3.IRX64Allocation, pad: IRX64Pad,
     ^depth: 0
     last: f.op[pad.end - 1]
     ^escapes: pad.end == pad.at + 1 || (last != .Return && last != .Unreachable && (token < 0 || last != .Br))
+    // An instruction with a line of its own needs none in force before it.
     ^line: 0
-    loop at in pad.at..<from {
-        source: shared3.code_line_source(f.code_line[at])
-        if source > 0 { line = source }
+    if shared3.code_line_source(f.code_line[from]) <= 0 {
+        loop at in pad.at..<from {
+            source: shared3.code_line_source(f.code_line[at])
+            if source > 0 { line = source }
+        }
     }
     out.push(line)
     loop at in from..<pad.end {
@@ -7915,9 +7921,13 @@ x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
 // Two stop edges alike but for their lines, each `jet_rt_cleanup_enter`, a
 // call that may stop, its leave and a Return: edges of one line share a
 // key, and edges of two lines keep keys of their own, since the call's one
-// return address in a shared layout would name one line for both.
-#Test("Stop edges of different lines keep layouts of their own") {
-    loop apart in ([Bool]{false, true}) {
+// return address in a shared layout would name one line for both. Edges whose
+// every instruction has the same line of its own share a key wherever their
+// polls stand (Build.jet ir_stop_return, ir_drop_binding).
+#Test("Stop edges share a layout only where every instruction names the same line") {
+    loop shape in 0..<3 {
+        // 0: one line; 1: two lines; 2: two polls' lines, one closing line.
+        apart: shape == 1
         ^m: shared3.module_new()
         flag: shared3.scalar_type_row(^m, foundation.TYPE_ID_BOOL)
         word: shared3.word_row2(^m)
@@ -7929,7 +7939,7 @@ x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
         ^pads: [IRX64Pad]{}
         loop edge in 0..<2 {
             line: if apart { 4 + edge } else { 4 }
-            at: shared3.open_if(^f, c, line)
+            at: shared3.open_if(^f, c, if shape == 2 { 4 + edge } else { line })
             token: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 0)
             none: shared3.args2(^f, [Int]{})
             ^_: shared3.emit2(^f, shared3.Op2.CallRuntime, token, enter, none, 0, line)

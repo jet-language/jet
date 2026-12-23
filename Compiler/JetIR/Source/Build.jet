@@ -408,7 +408,7 @@ priv ir_declared_type_rows: fn(types: [foundation.TTypeDef], type_rows_keys: ^na
 
 priv ir_program_owner_rows: fn(types: [foundation.TTypeDef]) -> DeclaredOwnerRows {
     ^keys: names_mod.name_column_table(types.len())
-    ^rows: [Int:Int]{}
+    ^rows: [U64:Int]{}
     loop (index, definition) in types {
         if definition.name != "" { ir_declare_owner(^keys, ^rows, definition, index) }
     }
@@ -422,7 +422,7 @@ priv ir_declaration_indexes: fn(types: [foundation.TTypeDef], keys: ^names_mod.N
         ir_declared_type_rows(types, ^keys, ^rows)
         return ir_program_owner_rows(types)
     }
-    ^owners: DeclaredOwnerRows{keys: names_mod.name_column_table(), rows: [Int:Int]{}}
+    ^owners: DeclaredOwnerRows{keys: names_mod.name_column_table(), rows: [U64:Int]{}}
     ir_declaration_group: #Task(.Group) {
         indexing: #Task ir_program_owner_rows(types)
         ir_declared_type_rows(types, ^keys, ^rows)
@@ -1145,7 +1145,7 @@ priv ir_declared_owners_program: fn(p: ^shared3.Program, functions: ^[foundation
     }
     // A batch can have many methods of a single owner. The resolved type
     // ids cannot escape the bind: comptime truncates its interner on return.
-    ^resolved: [Int:foundation.TypeID]{}
+    ^resolved: [U64:foundation.TypeID]{}
     loop index in 0..<functions.len() {
         if functions[index].kind == {
             .Method(convention, owner_type) -> {
@@ -1163,8 +1163,8 @@ priv ir_declared_owners_program: fn(p: ^shared3.Program, functions: ^[foundation
     }
 }
 
-priv ir_program_owner: fn(p: ^shared3.Program, resolved: ^[Int:foundation.TypeID], module_identity: names_mod.ModuleID, owner: foundation.TypeID) -> foundation.TypeID {
-    key: (Int{module_identity.id} << 32) | Int{owner.id}
+priv ir_program_owner: fn(p: ^shared3.Program, resolved: ^[U64:foundation.TypeID], module_identity: names_mod.ModuleID, owner: foundation.TypeID) -> foundation.TypeID {
+    key: ir_owner_key(module_identity, Int{owner.id})
     if resolved.get(key) == .Val(found) { return found }
     result: declared_owner(^p.interner, p.declared_owner_keys, p.declared_owner_rows, p.types, module_identity, owner)
     resolved[key] = result
@@ -1183,23 +1183,29 @@ declared_function_owner: fn(table: ^foundation.Interner, function: ^foundation.F
 // the declaring module (ir_declared_owner looks them up).
 DeclaredOwnerRows: struct {
     keys: names_mod.NameTable,
-    rows: [Int:Int],
+    rows: [U64:Int],
 }
 
-// ModuleID and Name have disjoint 32-bit halves, including module zero.
-priv ir_declare_owner: fn(keys: ^names_mod.NameTable, rows: ^[Int:Int], definition: foundation.TTypeDef, index: Int) {
-    key: (Int{definition.module_identity.id} << 32) | names_mod.name_index(names_mod.name_intern(^keys, definition.name))
+// ModuleID and a name or type id have disjoint 32-bit halves, including
+// module zero. A word, not an Int: a map hashes every Int past 62 bits to
+// one bucket (BuildSentry.jet ir_core_hash_key).
+priv ir_owner_key: fn(module_identity: names_mod.ModuleID, id: Int) -> U64 {
+    (U64{module_identity.id} << U64{32}) | U64{id}
+}
+
+priv ir_declare_owner: fn(keys: ^names_mod.NameTable, rows: ^[U64:Int], definition: foundation.TTypeDef, index: Int) {
+    key: ir_owner_key(definition.module_identity, names_mod.name_index(names_mod.name_intern(^keys, definition.name)))
     if rows.get(key) == None { rows[key] = index }
 }
 
-priv ir_owner_row: fn(keys: names_mod.NameTable, rows: [Int:Int], module_identity: names_mod.ModuleID, name: String) -> Int? {
+priv ir_owner_row: fn(keys: names_mod.NameTable, rows: [U64:Int], module_identity: names_mod.ModuleID, name: String) -> Int? {
     id: names_mod.name_find(keys, name) ?? return None
-    rows.get((Int{module_identity.id} << 32) | names_mod.name_index(id))
+    rows.get(ir_owner_key(module_identity, names_mod.name_index(id)))
 }
 
 declared_owner_rows: fn(owners: names_mod.NameTable, types: [foundation.TTypeDef]) -> DeclaredOwnerRows {
     ^declared_keys: names_mod.name_column_table()
-    ^declared: [Int:Int]{}
+    ^declared: [U64:Int]{}
     loop (index, definition) in types {
         if names_mod.name_find(owners, definition.name) == None { skip }
         ir_declare_owner(^declared_keys, ^declared, definition, index)
@@ -1237,7 +1243,7 @@ declared_owner_name: fn(table: foundation.Interner, kind: foundation.TFuncKind) 
 
 // `owner` named by the key of its declaration in `module_identity`, or None
 // when that module declares no type of its name.
-declared_owner: fn(table: ^foundation.Interner, declared_keys: names_mod.NameTable, declared: [Int:Int], types: [foundation.TTypeDef], module_identity: names_mod.ModuleID, owner: foundation.TypeID) -> foundation.TypeID {
+declared_owner: fn(table: ^foundation.Interner, declared_keys: names_mod.NameTable, declared: [U64:Int], types: [foundation.TTypeDef], module_identity: names_mod.ModuleID, owner: foundation.TypeID) -> foundation.TypeID {
     kind: foundation.type_kind(table, owner)
     row: if {
         kind == foundation.TypeKind.Never -> ir_owner_row(declared_keys, declared, module_identity, "Never")
@@ -4056,6 +4062,14 @@ stop_cleans: fn(m: shared3.Module, b: shared3.Builder, unwind: Bool) -> Bool {
     shared3.drop_binding(m, ^b, cell)
     assert_eq(b.f.op.len(), 2)
     assert(b.f.op[0] == .Load && b.f.op[1] == .Drop && b.f.a[1] == b.f.dst[0])
+    // In a stop edge the drop names the variable's line, whatever line stops.
+    b.f.slot_line[cell.slot] = 3
+    b.line = 9
+    shared3.drop_binding(m, ^b, cell)
+    b.stopping = true
+    shared3.drop_binding(m, ^b, cell)
+    assert_eq(b.f.code_line[2..<6], [Int]{9, 9, 3, 3})
+    assert_eq(b.line, 9)
 }
 
 #Test("wrapper cleanup shares equal allocation sizes without conflating payload drops") {
@@ -4950,7 +4964,7 @@ Program: struct {
     decl_foreign: [Int]{[Int]{}},
     bound_foreign_indices: [Int]{[Int]{}},
     declared_owner_keys: names_mod.NameTable{names_mod.name_column_table()},
-    declared_owner_rows: [Int:Int]{[Int:Int]{}},
+    declared_owner_rows: [U64:Int]{[U64:Int]{}},
     declared_owner_indexed: Int{0},
     foreign_rows: [shared3_mod.ForeignFunction]{[shared3_mod.ForeignFunction]{}},
     // The C handle types the foreign functions name, by nominal name, with
@@ -5377,7 +5391,7 @@ program_declared: fn(type_defs: ^^[foundation.TTypeDef], impl_defs: [foundation.
         impl_methods.push(ImplMethod{method: method, trait_short: trait_short, owner_key: owner_key})
     }
     indexed: types.len()
-    Program{functions: [foundation.FnBody]{}, rows: FunctionRows{keys: names_mod.name_column_table(), rows: names_mod.name_column()}, symbols: symbols, interner: table, types: types, type_rows_keys: type_rows_keys, type_rows: type_rows, declared_owner_keys: replace(^owners.keys, names_mod.name_column_table()), declared_owner_rows: replace(^owners.rows, [Int:Int]{}), declared_owner_indexed: indexed, constants_keys: constants_keys, constants: constants, constant_defs: defs, close_methods_keys: names_mod.name_column_table(), close_methods: names_mod.name_column(), impl_slots: impl_slots, impl_traits: impl_traits, impl_methods: impl_methods, impl_associated_keys: impl_associated_keys, impl_associated: impl_associated, impl_associated_rows: impl_associated_rows, trait_keys: trait_key_table(implementers), empty_impls: empty_impls, source_bytes: [[U8]]{}, source_lines: [[Int]]{}}
+    Program{functions: [foundation.FnBody]{}, rows: FunctionRows{keys: names_mod.name_column_table(), rows: names_mod.name_column()}, symbols: symbols, interner: table, types: types, type_rows_keys: type_rows_keys, type_rows: type_rows, declared_owner_keys: replace(^owners.keys, names_mod.name_column_table()), declared_owner_rows: replace(^owners.rows, [U64:Int]{}), declared_owner_indexed: indexed, constants_keys: constants_keys, constants: constants, constant_defs: defs, close_methods_keys: names_mod.name_column_table(), close_methods: names_mod.name_column(), impl_slots: impl_slots, impl_traits: impl_traits, impl_methods: impl_methods, impl_associated_keys: impl_associated_keys, impl_associated: impl_associated, impl_associated_rows: impl_associated_rows, trait_keys: trait_key_table(implementers), empty_impls: empty_impls, source_bytes: [[U8]]{}, source_lines: [[Int]]{}}
 }
 
 binding_get: fn(table: BindingRows, first: String, second: String, qualifier: U32) -> Int? {
@@ -6545,13 +6559,20 @@ binding_is_alias: fn(b: Builder, index: Int) -> Bool {
 }
 
 // Drops the value the owned variable `binding` holds; one some paths moved
-// drops only where its live flag holds.
+// drops only where its live flag holds. In a stop edge the drop carries the
+// line the variable is declared on, not the stop's: every edge drops it the
+// same way, so edges of different lines share one layout of it
+// (X64Select.jet ir_x64_pads). What may run a `close` or a `#Defer` body
+// keeps the stop's line, which a backtrace through it names.
 drop_binding: fn(m: Module, b: ^Builder, binding: Binding) {
     if !ir_binding_drops(m, b, binding) { return }
+    site: b.line
+    if b.stopping && b.f.slot_line[binding.slot] > 0 { b.line = b.f.slot_line[binding.slot] }
     if binding.live >= 0 { open_if(^b.f, binding.live, b.line) }
     value: if binding.indirect < 0 { binding.slot } else { ir_take_word_at(m, ^b, binding.slot, 0, binding.indirect) }
     emit2(^b.f, Op2.Drop, -1, value, -1, -1, b.line)
     if binding.live >= 0 { end2(^b.f, b.line) }
+    b.line = site
 }
 
 // `slot` as a value its new holder owns: a fresh value moves; a variable's
@@ -7944,13 +7965,19 @@ stack_mark: fn(p: Program, m: ^Module) -> Int {
 // open scope in strict LIFO order (inner scopes, then `#Transact` restores &
 // Stm rollback, then `.Err`/`.Always` `#Defer` bodies, `#Undo` inverses, closes
 // and drops) inside one runtime cleanup scope, then returns the body's
-// stop result (normally none).
+// stop result (normally none). The edge's own frame, which runs no code of
+// the program, carries the function's line and not the stop's: the poll
+// before the edge names the stop (ir_drop_binding).
 stop_return: fn(m: ^Module, b: ^Builder) {
+    site: b.line
+    edge: if b.f.line > 0 { b.f.line } else { site }
     unwind: b.transactions.len() > 0 || b.closes.len() > 0 || has_active_gaps(m, b) || defer_has_any_open(b)
     if stop_cleans(m, b, unwind) {
         b.stopping = true
         word_row: word_row2(^m)
+        b.line = edge
         saved: runtime3(^m, ^b, "jet_rt_cleanup_enter", [Int]{}, word_row)
+        b.line = site
         if b.scopes_closed {
             ledger_end(^m, ^b, -1, [Int]{})
             exit_statement_guards(^b, 0)
@@ -7971,15 +7998,18 @@ stop_return: fn(m: ^Module, b: ^Builder) {
             initialized: b.memo_initialized
             memo_release(^m, ^b, memo, memo.entry, initialized)
         }
+        b.line = edge
         _: runtime3(^m, ^b, "jet_rt_cleanup_leave", [Int]{saved}, -1)
         b.stopping = false
     }
+    b.line = edge
     if b.stop_status {
         stopped: word_const(^m, ^b, -1)
         emit2(^b.f, Op2.Return, -1, stopped, -1, -1, b.line)
-        return
+    } else {
+        _: emit2(^b.f, Op2.Return, -1, b.stop_handback, -1, -1, b.line)
     }
-    _: emit2(^b.f, Op2.Return, -1, b.stop_handback, -1, -1, b.line)
+    b.line = site
 }
 
 // The static text pair (data address, byte length) of `text`.
