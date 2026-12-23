@@ -431,8 +431,13 @@ opens_list: fn(file: File, start: U32, first: U32) -> Bool {
 
 // `node` as the value the function hands back: 1, or -1.
 value_of: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32) -> Int {
-    if tables.expr_tag[Int{node - tables.expr_base}] == .If { return if_value(^body, ^program, file, names, tables, node, body.returns, true) }
-    if leave_with(^body, ^program, file, names, tables, node, true) { 1 } else { -1 }
+    kept: body.arm_from
+    // Every pattern around a function's last value belongs to its arm.
+    body.arm_from = if body.fn_mark >= 0 { -1 } else { 0 }
+    body.val_expr = bare(tables, node)
+    left: if tables.expr_tag[Int{node - tables.expr_base}] == .If { if_value(^body, ^program, file, names, tables, node, body.returns, true) } else if leave_with(^body, ^program, file, names, tables, node, true) { 1 } else { -1 }
+    body.arm_from = kept
+    left
 }
 
 // `if` as a value: the row it gives, or with `tail` 1 once every arm has handed
@@ -443,6 +448,8 @@ if_value: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTa
     // Only a step's whole value may hold statements.
     whole: tail || body.whole_expr == node
     mark: body.local_name.len()
+    kept_from: body.arm_from
+    if body.val_expr != node { body.arm_from = mark }
     kept_expr: body.table_expr
     kept_row: body.table_row
     last: tables.expr_tag[Int{tables.extra[base + 6] - tables.expr_base}] == .NoElse
@@ -478,6 +485,7 @@ if_value: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTa
         value = if tail { 1 } else { arms_join(^body, program, tables, first, other, want, node) }
     }
     ways_join(^body, true)
+    body.arm_from = kept_from
     body.table_expr = kept_expr
     body.table_row = kept_row
     value
@@ -554,8 +562,9 @@ branch: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTabl
         if node == U32{0} { return refuse(^body, 60) }
         if tail { value = value_of(^body, ^program, file, names, tables, node) } else {
             if whole { body.whole_expr = node }
+            body.val_expr = bare(tables, node)
             value = expr(^body, ^program, file, names, tables, node, want)
-            if value >= 0 && whole { value = given_over(^body, value, 108) }
+            if value >= 0 { value = given_over(^body, value, 108, whole) }
             if value >= 0 { stmt_add(^body, STMT_VALUE, value, 0) }
             if value >= 0 && whole { step_end(^body) }
         }

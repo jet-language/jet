@@ -7,8 +7,10 @@ use {
 shared: module {
 // `Val(value)`.
 option_val: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, value_node: U32, node: U32, inner: U32) -> Int {
-    value: expr(^body, ^program, file, names, tables, value_node, inner)
+    given: body.val_expr == node
+    ^value: expr(^body, ^program, file, names, tables, value_node, inner)
     if value < 0 { return -1 }
+    if given { value = given_over(^body, value, 114, false) }
     if inner != TYPE_NONE && !fits(program, ^body, tables, value, inner) { return refuse(^body, 113) }
     takes(^body, value, 114)
     ty: type_option(^program, body.node_type[value])
@@ -33,21 +35,31 @@ option_else: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Nam
     base: Int{tables.expr_a[row]}
     // Only a step's whole value may hold statements.
     whole: body.whole_expr == node
+    // Only the value of an arm hands on what the arm's pattern names.
+    inherits: body.val_expr == node
     given: tables.extra[base]
     // A loop that can end by itself has a value only here.
     finds: tables.extra[base + 2] != U32{0} && tables.expr_tag[Int{given - tables.expr_base}] == .CallValue
     value: if finds { loop_found(^body, ^program, file, names, tables, given, whole) } else { expr(^body, ^program, file, names, tables, given, TYPE_NONE) }
     if value < 0 { return -1 }
     ty: Int{body.node_type[value]}
+    kept: body.arm_from
+    if !inherits { body.arm_from = -1 }
     // The fallback runs only sometimes.
     block: apart(^body)
     if tables.extra[base + 2] != U32{0} {
         if program.type_kind[ty] != KIND_OPTION { return refuse(^body, 41) }
-        return other_way(^body, ^program, file, names, tables, node, value, whole, block)
+        made: other_way(^body, ^program, file, names, tables, node, value, whole, block)
+        body.arm_from = kept
+        return made
     }
     if !can_fail(^body, program, value) { return -1 }
     // The fallback reads the error as `err`, whatever that names outside.
-    name: names_mod.name_find(names, "err") ?? return other_way(^body, ^program, file, names, tables, node, value, whole, block)
+    name: names_mod.name_find(names, "err") ?? {
+        plain: other_way(^body, ^program, file, names, tables, node, value, whole, block)
+        body.arm_from = kept
+        return plain
+    }
     outer: body.name_local[Int{name.id}]
     body.name_local[Int{name.id}] = U32{0}
     mark: body.local_name.len()
@@ -56,15 +68,38 @@ option_else: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Nam
     made: other_way(^body, ^program, file, names, tables, node, value, whole, block)
     locals_end(^body, mark)
     body.name_local[Int{name.id}] = outer
+    body.arm_from = kept
     made
 }
 
-// The value of one way of several. The joined value owns what it holds, so a
-// name of this body's own moves into it, on this way alone.
-given_over: fn(body: ^Body, value: Int, why: Int) -> Int {
-    if body.node_kind[value] != NODE_LOCAL || type_plain(body.node_type[value]) || body.local_flags[Int{body.node_a[value]}] & LOCAL_BORROWED != U8{0} { return value }
-    takes(^body, value, why)
+// The value of one way of several, or of `Val` or `Ok` around it there. It owns
+// what it holds: a name of this body's own moves into it, on this way alone and
+// where `moves` says so, and a name of the arm's pattern is copied. JetSema
+// refuses every other place (E0120).
+given_over: fn(body: ^Body, value: Int, why: Int, moves: Bool) -> Int {
+    kind: body.node_kind[value]
+    if type_plain(body.node_type[value]) || (kind != NODE_LOCAL && kind != NODE_FIELD) { return value }
+    if pattern_part(body, value) { takes(^body, value, 112) } else {
+        if !moves || kind != NODE_LOCAL || body.local_flags[Int{body.node_a[value]}] & LOCAL_BORROWED != U8{0} { return value }
+        takes(^body, value, why)
+    }
     node_add(^body, NODE_MOVE, body.node_type[value], U32{value}, U32{0}, body.node_expr[value])
+}
+
+// Whether `value` is a name that a pattern of this arm made, or a field of one.
+pattern_part: fn(body: Body, value: Int) -> Bool {
+    if body.arm_from < 0 { return false }
+    ^at: value
+    loop body.node_kind[at] == NODE_FIELD { at = Int{body.node_a[at]} }
+    if body.node_kind[at] != NODE_LOCAL { return false }
+    local: body.node_a[at]
+    if Int{local} < body.arm_from || body.local_flags[Int{local}] & LOCAL_BORROWED == U8{0} { return false }
+    ^step: body.own_op.len()
+    loop step > 0 {
+        step -= 1
+        if body.own_op[step] & U32{255} == OWN_LOCAL && body.own_a[step] == local { return body.own_b[step] != U32{0} && body.own_c[step] == U32{0} }
+    }
+    false
 }
 
 // What stands after `??` or `!!`, which runs only sometimes, and the row that
@@ -83,16 +118,17 @@ other_way: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameT
     if tables.or_fallbacks[Int{tables.extra[base + 1]}] == {
         .Value(fallback) -> {
             // `()` is a value only here, beside a call that gives nothing.
+            body.val_expr = bare(tables, fallback.id)
             other = 1 + if inner == TYPE_UNIT && tables.expr_tag[Int{fallback.id - tables.expr_base}] == .Unit { node_add(^body, NODE_VALUE, TYPE_UNIT, U32{0}, U32{0}, fallback.id) } else { expr(^body, ^program, file, names, tables, fallback.id, inner) }
             if other == 0 { return -1 }
             if body.node_type[other - 1] != TYPE_NEVER && !fits(program, ^body, tables, other - 1, inner) { return refuse(^body, 146) }
-            if whole {
+            if whole || body.arm_from != -1 {
                 inner_block: body.block
                 body.block = outer
                 ways_part(^body, FRAME_FORK, body.local_name.len())
                 body.block = inner_block
                 ways_enter(^body)
-                other = 1 + given_over(^body, other - 1, 145)
+                other = 1 + given_over(^body, other - 1, 145, whole)
                 ways_exit(^body)
                 ways_join(^body, false)
             }
