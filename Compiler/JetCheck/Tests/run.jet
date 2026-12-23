@@ -189,6 +189,7 @@ core_lending: fn(root: String) -> String {
     ^names: names_mod.name_table_compilation()
     ^core: walk.lending_new()
     ^folders: [String]{root.copy()}
+    ^read: [foundation.ParseResult]{}
     loop folders.len() > 0 {
         folder: folders.pop() ?? break
         loop name in files.listdir(folder) !! panic("{folder} can't be read") {
@@ -196,14 +197,25 @@ core_lending: fn(root: String) -> String {
             path: files.join(folder, name)
             if name.ends_with(".jet") {
                 parsed: parse(^names, files.read_bytes(path) !! panic("{path} can't be read"))
-                walk.lending_core(^core, ^names, parsed)
+                walk.lending_shapes(^core, ^names, parsed.program.items)
+                read.push(parsed)
             } else if files.is_dir(path) { folders.push(path) }
         }
     }
+    loop parsed in read { walk.lending_core(^core, ^names, parsed) }
     walk.lending_close(^core)
     loop at in 0..<core.lends.len() {
-        // A file's own function answers under its bare name.
-        if names_mod.name_text(names, names_mod.Name{id: U32{at >> 1}}).starts_with("#") { skip }
+        // A file's own function answers under its bare name, and a type's
+        // method too, unless only others of its name lend.
+        text: names_mod.name_text(names, names_mod.Name{id: U32{at >> 1}})
+        if text.starts_with("#") || (text.starts_with("@") && at % 2 == 1) { skip }
+        if text.starts_with("@") {
+            parts: text.slice(1..<text.len()).split_once(".") ?? skip
+            type_name: names_mod.name_find(names, parts.before) ?? skip
+            method: names_mod.name_find(names, parts.after) ?? skip
+            if core.lends[at] == U8{0} && core.lends[Int{method.id} * 2 + 1] != U8{0} && !(core.vague.get(type_name.id) ?? false) { out.push("{text} 0 0 0 0 own") }
+            skip
+        }
         if core.lends[at] != U8{0} || core.holds[at] != U8{0} || core.nominal[at] != U8{0} { out.push("{names_mod.name_text(names, names_mod.Name{id: U32{at >> 1}})} {at % 2} {core.lends[at]} {core.holds[at]} {core.nominal[at]} {if core.cause[at] == U32{0} { "own" } else if core.cause[at] >= walk.CAUSE_PLACE { "at:{core.cause[at] - walk.CAUSE_PLACE}" } else { "{names_mod.name_text(names, names_mod.Name{id: (core.cause[at] - U32{1}) >> 1})}.{(core.cause[at] - U32{1}) & U32{1}}" }}") }
     }
     out.push("end")

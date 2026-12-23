@@ -70,7 +70,7 @@ view_row: fn(body: ^Body, program: Program, node: Int, kind: U8) -> Int {
 // one of them is a temporary, -1 when one pin isn't enough. A borrowed name
 // that can't change neither moves nor changes while it is seen, so it needs none.
 lent_owner: fn(body: Body, program: Program, node: Int, mask: U8) -> Int {
-    if !views_only(program, body, body.node_type[node]) { return -1 }
+    if !views_only(program, body, body.node_type[node], 4) { return -1 }
     start: Int{body.node_a[node]}
     ^owner: 0
     ^still: true
@@ -90,16 +90,18 @@ lent_owner: fn(body: Body, program: Program, node: Int, mask: U8) -> Int {
     owner
 }
 
-// Whether a value of type `ty` that holds a View owns nothing: a View, or a
-// record of Views and plain values. Such a value is seen as a place is.
-views_only: fn(program: Program, body: Body, ty: U32) -> Bool {
+// Whether a value of type `ty` that holds a View owns nothing: a View, a plain
+// value, or a record or option of these. Such a value is seen as a place is.
+views_only: fn(program: Program, body: Body, ty: U32, depth: Int) -> Bool {
+    if plain_value(body, ty) { return true }
     kind: program.type_kind[Int{ty}]
     row: Int{program.type_row[Int{ty}]}
     if kind == KIND_CORE { return program.core_head[row] == program.heads.view }
+    if depth == 0 { return false }
+    if kind == KIND_OPTION { return views_only(program, body, U32{row}, depth - 1) }
     if kind != KIND_STRUCT { return false }
     loop field in Int{program.struct_start[row]}..<Int{program.struct_start[row + 1]} {
-        part: program.field_type[field]
-        if !plain_value(body, part) && !(program.type_kind[Int{part}] == KIND_CORE && program.core_head[Int{program.type_row[Int{part}]}] == program.heads.view) { return false }
+        if !views_only(program, body, program.field_type[field], depth - 1) { return false }
     }
     true
 }
@@ -198,6 +200,9 @@ Lending: struct {
     rows: [Int:U32],
     // Core's functions by name, in the file read now.
     near: [U32:U32],
+    // Core's methods by type and name, and the type names that say nothing.
+    shape: [Int:U32],
+    vague: [U32:Bool],
     next_row: U32,
     files: U32,
     // For each expression row, its body plus one.
@@ -219,6 +224,9 @@ Lending: struct {
     opened: [U32],
     // The file's function bodies in the order read: name and place.
     body_name: [U32],
+    // The type a method's body belongs to, and that of the body looked at now.
+    body_home: [U32],
+    home: U32,
     body_start: [Int],
     body_end: [Int],
 }
@@ -226,7 +234,7 @@ Lending: struct {
 CAUSE_PLACE: U32{2147483648}
 
 lending_new: fn() -> Lending {
-    Lending{lends: [U8]{}, holds: [U8]{}, cause: [U32]{}, call_from: [U32]{}, call_to: [U32]{}, type_from: [U32]{}, type_to: [U32]{}, nominal: [U8]{}, field_name: [U32]{}, field_type: [U32]{}, values: false, bound: [U32]{}, alias: [U32]{}, base: U32{0}, types: U32{0}, rows: [Int:U32]{}, near: [U32:U32]{}, next_row: U32{0}, files: U32{0}, param_name: [U32]{}, param_place: [Int]{}, row_body: [U32]{}, link_name: [U32]{}, link_row: [U32]{}, link_next: [U32]{}, body_link: [U32]{}, name_link: [U32]{}, work: [U32]{}, seen: [Bool]{}, opened: [U32]{}, body_name: [U32]{}, body_start: [Int]{}, body_end: [Int]{}}
+    Lending{lends: [U8]{}, holds: [U8]{}, cause: [U32]{}, call_from: [U32]{}, call_to: [U32]{}, type_from: [U32]{}, type_to: [U32]{}, nominal: [U8]{}, field_name: [U32]{}, field_type: [U32]{}, values: false, bound: [U32]{}, alias: [U32]{}, base: U32{0}, types: U32{0}, rows: [Int:U32]{}, near: [U32:U32]{}, shape: [Int:U32]{}, vague: [U32:Bool]{}, next_row: U32{0}, files: U32{0}, param_name: [U32]{}, param_place: [Int]{}, row_body: [U32]{}, link_name: [U32]{}, link_row: [U32]{}, link_next: [U32]{}, body_link: [U32]{}, name_link: [U32]{}, work: [U32]{}, seen: [Bool]{}, opened: [U32]{}, body_name: [U32]{}, body_home: [U32]{}, home: U32{0}, body_start: [Int]{}, body_end: [Int]{}}
 }
 
 // Reads one file of Core's.
@@ -236,6 +244,47 @@ lending_core: fn(lending: ^Lending, names: ^names_mod.NameTable, parsed: foundat
     lending.near.clear()
     lending_near(^lending, ^names, parsed.program.items)
     lending_file(^lending, none, file_new([U8]{}), names, parsed)
+}
+
+// A place of its own for each method that a type of Core's declares, by both
+// names; run over all of Core before its files are read. The name of two types,
+// or of an alias, says nothing.
+lending_shapes: fn(lending: ^Lending, names: ^names_mod.NameTable, items: [foundation.Item]) {
+    loop item in items {
+        if item == {
+            .Struct(def) -> {
+                lending.vague[def.name.id] = lending.vague.get(def.name.id) != None
+                lending_shape(^lending, ^names, def.name, def.methods)
+                loop block in def.trait_impls { lending_shape(^lending, ^names, def.name, block.methods) }
+            }
+            .Enum(def) -> {
+                lending.vague[def.name.id] = lending.vague.get(def.name.id) != None
+                lending_shape(^lending, ^names, def.name, def.methods)
+                loop block in def.trait_impls { lending_shape(^lending, ^names, def.name, block.methods) }
+            }
+            .Impl(def) -> lending_shape(^lending, ^names, def.type_name, def.methods)
+            .TypeAlias(def) -> lending.vague[def.name.id] = true
+            .Distinct(def) -> lending.vague[def.name.id] = true
+            .Trait(def) -> lending.vague[def.name.id] = true
+            .Module(def) -> { if def.body == .Val(inner) { lending_shapes(^lending, ^names, inner) } }
+            .Func(_) | .Const(_) | .UnitFamily(_) | .Test(_) | .Comptime(_) -> {}
+        }
+    }
+}
+
+lending_shape: fn(lending: ^Lending, names: ^names_mod.NameTable, home: names_mod.Name, methods: [foundation.Func]) {
+    loop func in methods {
+        own: names_mod.name_intern(^names, "@{names_mod.name_text(names, home)}.{names_mod.name_text(names, func.name)}").id
+        lending.shape[(Int{home.id} << 32) | Int{func.name.id}] = own * U32{2}
+    }
+}
+
+// The place of method `name` of the type `home` names here, or of all methods of that name.
+lending_method: fn(lending: Lending, program: Program, file: File, home: U32, name: U32) -> U32 {
+    all: name * U32{2} + U32{1}
+    // A type of the program's may have the name of one of Core's.
+    if home == U32{0} || (lending.base != U32{0} && file_decl(program, file, home) != U32{0}) || lending.alias[Int{home}] == lending.files || (lending.vague.get(home) ?? false) { return all }
+    lending.shape.get((Int{home} << 32) | Int{name}) ?? all
 }
 
 // A place of its own for each function of a file of Core's. Two of one name in
@@ -280,6 +329,7 @@ lending_file: fn(lending: ^Lending, program: Program, file: File, names: names_m
     lending_room(^lending, names_mod.name_count(names) * 2)
     lending.files += U32{1}
     lending.body_name.clear()
+    lending.body_home.clear()
     lending.body_start.clear()
     lending.body_end.clear()
     lending.work.clear()
@@ -306,6 +356,13 @@ lending_room: fn(lending: ^Lending, count: Int) {
 
 // What is known of a name of Core's.
 lending_known: fn(lending: ^Lending, names: ^names_mod.NameTable, text: String, method: Int, lends: Bool, holds: Bool, nominal: Bool) {
+    if text.starts_with("@") {
+        // A method that hands back its own while another of its name lends.
+        parts: text.slice(1..<text.len()).split_once(".") ?? return
+        own: names_mod.name_intern(^names, text).id * U32{2}
+        lending.shape[(Int{names_mod.name_intern(^names, parts.before).id} << 32) | Int{names_mod.name_intern(^names, parts.after).id}] = own
+        return
+    }
     name: Int{names_mod.name_intern(^names, text).id} * 2 + method
     lending_room(^lending, names_mod.name_count(names) * 2)
     if lends { lending.lends[name] = U8{1} }
@@ -327,19 +384,21 @@ lending_import: fn(lending: ^Lending, row: foundation.ImportDecl) {
 lending_items: fn(lending: ^Lending, program: Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, items: [foundation.Item]) {
     loop item in items {
         if item == {
-            .Func(func) -> lending_function(^lending, program, file, names, tables, func, U32{0})
+            .Func(func) -> lending_function(^lending, program, file, names, tables, func, U32{0}, U32{0})
             .Struct(def) -> {
                 own: lending_owner(^lending, program, file, def.name.id)
+                loop param in def.type_params { lending_bind(^lending, param.name.id) }
                 loop field in def.fields {
                     lending_type(^lending, program, file, names, own, field.ty)
                     lending_callable(^lending, names, field.name.id * U32{2} + U32{1}, field.ty)
                 }
                 lending.nominal[Int{def.name.id * U32{2} + lending_side(lending)}] = U8{1}
-                loop func in def.methods { lending_function(^lending, program, file, names, tables, func, U32{1}) }
-                loop block in def.trait_impls { loop func in block.methods { lending_function(^lending, program, file, names, tables, func, U32{1}) } }
+                loop func in def.methods { lending_function(^lending, program, file, names, tables, func, U32{1}, def.name.id) }
+                loop block in def.trait_impls { loop func in block.methods { lending_function(^lending, program, file, names, tables, func, U32{1}, def.name.id) } }
             }
             .Enum(def) -> {
                 own: lending_owner(^lending, program, file, def.name.id)
+                loop param in def.type_params { lending_bind(^lending, param.name.id) }
                 lending.nominal[Int{def.name.id * U32{2} + lending_side(lending)}] = U8{1}
                 loop variant in def.variants {
                     if variant.payload == {
@@ -348,10 +407,10 @@ lending_items: fn(lending: ^Lending, program: Program, file: File, names: names_
                         .Named(fields) -> { loop field in fields { lending_type(^lending, program, file, names, own, field.ty) } }
                     }
                 }
-                loop func in def.methods { lending_function(^lending, program, file, names, tables, func, U32{1}) }
-                loop block in def.trait_impls { loop func in block.methods { lending_function(^lending, program, file, names, tables, func, U32{1}) } }
+                loop func in def.methods { lending_function(^lending, program, file, names, tables, func, U32{1}, def.name.id) }
+                loop block in def.trait_impls { loop func in block.methods { lending_function(^lending, program, file, names, tables, func, U32{1}, def.name.id) } }
             }
-            .Impl(def) -> { loop func in def.methods { lending_function(^lending, program, file, names, tables, func, U32{1}) } }
+            .Impl(def) -> { loop func in def.methods { lending_function(^lending, program, file, names, tables, func, U32{1}, def.type_name.id) } }
             .Trait(def) -> {
                 loop method in def.methods {
                     own: method.name.id * U32{2} + U32{1}
@@ -367,6 +426,7 @@ lending_items: fn(lending: ^Lending, program: Program, file: File, names: names_
                             lending.param_place.push(method.span.start)
                         }
                         lending.body_name.push(own)
+                        lending.body_home.push(U32{0})
                         lending.body_start.push(method.span.start)
                         lending.body_end.push(method.span.end)
                         if !lending_tail(^lending, tables, body) { lending.lends[Int{own}] = U8{1} }
@@ -407,16 +467,23 @@ lending_const: fn(lending: ^Lending, tables: foundation.ASTTables, own: U32, nod
     } else if kind == .If || kind == .CallValue || kind == .Paren { lending.lends[Int{own}] = U8{1} }
 }
 
-lending_function: fn(lending: ^Lending, program: Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, func: foundation.Func, method: U32) {
+lending_function: fn(lending: ^Lending, program: Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, func: foundation.Func, method: U32, home: U32) {
     loop param in func.params { lending_bind(^lending, param.name.id) }
+    loop param in func.type_params { lending_bind(^lending, param.name.id) }
     if func.return_type == .Val(ty) { if lending_never(ty) { return } } else { return }
     named: func.name.id * U32{2} + method
-    own: if method == U32{0} { lending.rows.get(func.span.start) ?? named } else { named }
+    own: if method == U32{0} { lending.rows.get(func.span.start) ?? named } else if lending.base == U32{0} { lending.shape.get((Int{home} << 32) | Int{func.name.id}) ?? named } else { named }
     if own != named {
         lending.call_from.push(named)
         lending.call_to.push(own)
     }
+    if method != U32{0} && lending.base != U32{0} && lending.shape.get((Int{home} << 32) | Int{func.name.id}) == .Val(shape) {
+        // The program adds to a type of Core's name.
+        lending.call_from.push(shape)
+        lending.call_to.push(own)
+    }
     lending.body_name.push(own)
+    lending.body_home.push(home)
     loop param in func.params {
         lending.param_name.push(param.name.id)
         lending.param_place.push(func.span.start)
@@ -634,13 +701,16 @@ lending_calls: fn(lending: ^Lending, program: Program, file: File, names: names_
         ^to: at
         loop to > 0 && lending.body_start[to - 1] > lending.body_start[to] {
             name: lending.body_name[to]
+            home: lending.body_home[to]
             start: lending.body_start[to]
             end: lending.body_end[to]
             lending.body_name[to] = lending.body_name[to - 1]
+            lending.body_home[to] = lending.body_home[to - 1]
             lending.body_start[to] = lending.body_start[to - 1]
             lending.body_end[to] = lending.body_end[to - 1]
             to -= 1
             lending.body_name[to] = name
+            lending.body_home[to] = home
             lending.body_start[to] = start
             lending.body_end[to] = end
         }
@@ -812,6 +882,7 @@ lending_taken: fn(lending: ^Lending, tables: foundation.ASTTables, parts: founda
 lending_flow: fn(lending: ^Lending, program: Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, body: Int, result: U32) {
     caller: Int{lending.body_name[body]}
     if lending.lends[caller] != U8{0} { return }
+    lending.home = lending.body_home[body]
     ^link: Int{lending.body_link[body]}
     loop link > 0 {
         name: Int{lending.link_name[link - 1]}
@@ -959,8 +1030,12 @@ lending_row: fn(lending: ^Lending, program: Program, file: File, names: names_mo
                 lending_free(^lending, if simple { decl_member(program, file, U32{name}, callee) } else { U32{0} }, caller, callee)
             }
             if !imported || lending.name_link[name] != U32{0} {
+                // `Type.name(…)` and, in a method, `self.name(…)` say whose.
+                bound: lending.name_link[name] != U32{0} || lending.bound[name] == lending.files
+                own: simple && names_mod.name_text(names, names_mod.Name{id: U32{name}}) == "self"
+                home: if own && lending.base == U32{0} { lending.home } else if own { U32{0} } else if simple && !bound { U32{name} } else { U32{0} }
                 lending.call_from.push(caller)
-                lending.call_to.push(callee * U32{2} + U32{1})
+                lending.call_to.push(lending_method(lending, program, file, home, callee))
             }
         }
         // A closure is a value of its own, whatever it reads.
