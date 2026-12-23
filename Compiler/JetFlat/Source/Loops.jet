@@ -14,21 +14,21 @@ w_writes: fn(w: ^Work, op: I64, d: I64, a: I64, b: I64) {
     w.vals[d].defs += 1
     if op == {
         O_CONST -> {
-            w.f.from[d] = -2
-            w.f.by[d] = a
+            w.vals[d].from = -2
+            w.vals[d].by = a
         }
         O_ADD | O_SUB -> {
-            w.f.from[d] = a
-            w.f.by[d] = if op == O_ADD { b } else { -1 - b }
+            w.vals[d].from = a
+            w.vals[d].by = if op == O_ADD { b } else { -1 - b }
         }
-        else -> w.f.from[d] = -1
+        else -> w.vals[d].from = -1
     }
     // a value's first write needs no note: before it, it has no bounds
     if w.f.turning.len() == 0 || (w.vals[d].defs < 2 && d >= w.params) { return }
     through: if op == O_MOVE { a } else { -1 }
     source: if op == O_MOVE { a } else { d }
-    from: w.f.from[source]
-    by: w.f.by[source]
+    from: w.vals[source].from
+    by: w.vals[source].by
     w.f.writes.push(d)
     w.f.writes.push(from)
     w.f.writes.push(by)
@@ -36,7 +36,12 @@ w_writes: fn(w: ^Work, op: I64, d: I64, a: I64, b: I64) {
 }
 
 // one write, for a caller that says nothing more and opens its loops at -1
-w_made: fn(w: ^Work, d: I64) { w_writes(^w, O_NOP, d, -1, -1) }
+w_made: fn(w: ^Work, d: I64) {
+    if w.f.turning.len() > 0 { return w_writes(^w, O_NOP, d, -1, -1) }
+    if d < 0 { return }
+    w.vals[d].defs += 1
+    w.vals[d].from = -1
+}
 
 // a loop begins at instruction `at`, or the innermost open one ends
 w_turns: fn(w: ^Work, at: I64) {
@@ -75,8 +80,8 @@ facts_turn: fn(w: ^Work, at: I64) {
         q += WRITE_WORDS
         if w.vals[d].defs < 2 { skip }
         sure: through < 0 || w.vals[through].defs == 1
-        ^lo: w.f.lo[d]
-        ^hi: w.f.hi[d]
+        ^lo: w.vals[d].now_lo
+        ^hi: w.vals[d].now_hi
         step: if sure && from == d { step_of(w, by) } else { 0 }
         if sure && from == -2 && by > LO && by < HI && (by >= 0 || !unsigned_word(w, d)) {
             if by < lo { lo = by }
@@ -92,8 +97,8 @@ facts_turn: fn(w: ^Work, at: I64) {
 // which way a step goes: 1 up, -1 down, 0 unknown
 step_of: fn(w: Work, by: I64) -> I64 {
     k: if by >= 0 { by } else { -1 - by }
-    if w.vals[k].defs != 1 || w.f.from[k] != -2 || k < w.params { return 0 }
-    v: w.f.by[k]
+    if w.vals[k].defs != 1 || w.vals[k].from != -2 || k < w.params { return 0 }
+    v: w.vals[k].by
     if v == 0 || (v < 0 && w.vals[k].sign == 0 && w.vals[k].kind != KIND_INT) { return 0 }
     if (v > 0) == (by >= 0) { 1 } else { -1 }
 }
