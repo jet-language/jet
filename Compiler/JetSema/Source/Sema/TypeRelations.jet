@@ -1331,9 +1331,11 @@ type_resolve_declared_head: fn(type_delta: ^[foundation.InternerDelta], graph: s
                 rewritten.push(next)
             }
             ^head: type_i_ds.types_a_name(graph.interner, type_delta, ty)
-            if count == 1 && type_core_pointer_name(graph, name, caller) {
-                head = type_views.types_intern_name(graph.interner, ^type_delta, "Ptr")
-                return type_apply_rewritten(^type_delta, graph, ty, head, count, ^rewritten)
+            if count == 1 {
+                if type_core_carrier_name(graph, name, caller) == .Val(carrier) {
+                    head = type_views.types_intern_name(graph.interner, ^type_delta, carrier)
+                    return type_apply_rewritten(^type_delta, graph, ty, head, count, ^rewritten)
+                }
             }
             if shared3.type_name_is_generic(generic_params, name) {
                 return type_apply_rewritten(^type_delta, graph, ty, head, count, ^rewritten)
@@ -1601,28 +1603,34 @@ type_measure_fold: fn(graph: shared3.RegistrationGraph, tables: foundation.ASTTa
     }
 }
 
-// Whether `name` is `<alias>.Ptr` for an import of core.mem in the caller
-// module of row `caller`: `mem.Ptr<T>` names the raw pointer `*T`, whether
-// the import is `use mem: core.mem` or `use core.mem`.
-type_core_pointer_name: fn(graph: shared3.RegistrationGraph, name: String, caller: Int) -> Bool {
-    if caller < 0 { return false }
-    qualified: name.split_once(".") ?? return false
-    if qualified.after != "Ptr" { return false }
+// The bare name of the carrier `<alias>.Leaf` spells through an import of the
+// Core module that exports it: `mem.Ptr<T>` names the raw pointer `*T` and
+// `events.FfiCallbackEvent<T>` the event a managed C callback receives,
+// whether the import is `use mem: core.mem` or `use core.mem`. The checker
+// types both itself, so no declaration answers the qualified spelling.
+type_core_carrier_name: fn(graph: shared3.RegistrationGraph, name: String, caller: Int) -> String? {
+    if caller < 0 { return None }
+    qualified: name.split_once(".") ?? return None
+    home: if qualified.after == {
+        "Ptr" -> "core.mem"
+        "FfiCallbackEvent" -> "core.events"
+        else -> return None
+    }
     loop import in graph.modules[caller].imports {
         if shared3.registration_file_import_taken_over(graph.interner.names, graph.modules[caller], import) { skip }
         // `use core.mem` binds the submodule by its last segment, `mem`, to
         // its interned identity, which may have no module row of its own.
         loop binding in import.bindings {
-            if binding.local == qualified.before && binding.symbol.kind == types_mod.SymbolKind.Import && names_mod.module_text(graph.module_table, binding.target_module_identity) == "core.mem" {
-                return true
+            if binding.local == qualified.before && binding.symbol.kind == types_mod.SymbolKind.Import && names_mod.module_text(graph.module_table, binding.target_module_identity) == home {
+                return Val(qualified.after.copy())
             }
         }
         if shared3.graph_name_is(graph, import.declaration.alias, qualified.before) {
-            target: shared3.registration_module_index2(graph, import.target_module_identity) ?? return false
-            return graph.modules[target].module_name == "core.mem"
+            target: shared3.registration_module_index2(graph, import.target_module_identity) ?? return None
+            return if graph.modules[target].module_name == home { Val(qualified.after.copy()) } else { None }
         }
     }
-    false
+    None
 }
 
 // Report plain canonical hits from the same probe as the symbol, and only
