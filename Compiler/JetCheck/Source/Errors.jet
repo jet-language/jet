@@ -18,7 +18,8 @@ error_value: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Nam
     if value < 0 || !can_fail(^body, program, value) { return -1 }
     // Another error type needs a conversion (E2402, E2404).
     error: program.argument[Int{body.node_type[value]}]
-    if body.fails == TYPE_NONE || (error != body.fails && !(error_plain(error) && error_plain(body.fails))) { return refuse(^body, 497) }
+    // `Err!` takes every declared error as it is.
+    if body.fails == TYPE_NONE || (error != body.fails && !(error_plain(error) && error_plain(body.fails)) && !(body.fails == TYPE_ERR_INFERRED && program.type_error[Int{error}] != U8{0})) { return refuse(^body, 497) }
     // A call that never fails owes L0537, and only the whole program tells
     // whether an inferred `Err!` ever does.
     if error == TYPE_ERR_INFERRED && (body.node_kind[value] != NODE_CALL || program.fails.get(body.node_b[value]) == None) { lint_due(^body, 496) }
@@ -280,7 +281,9 @@ handed_back: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Nam
             if given { value = given_over(^body, value, 119, false) }
             // `Err(err)` passes on what `!!` caught.
             again: !good && error_plain(body.fails) && body.node_type[value] == TYPE_ERR
-            held: if again { value } else { lifted(^body, program, tables, value, into) }
+            // So does a declared error, which `Err!` takes as it is.
+            named: !good && body.fails == TYPE_ERR_INFERRED && program.type_error[Int{body.node_type[value]}] != U8{0}
+            held: if again || named { value } else { lifted(^body, program, tables, value, into) }
             if held < 0 { return refuse(^body, 494) }
             takes(^body, held, 119)
             made: node_add(^body, NODE_VALUE, type_result(^program, body.returns, body.fails), U32{held}, U32{1}, node)

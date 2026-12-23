@@ -186,10 +186,21 @@ block: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable
         body.current_stmt = parent
         if left < 0 { return -1 }
         step_end(^body)
-        // Code nothing reaches owes a message.
-        if left > 0 { return if last { 1 } else { refuse(^body, 161) } }
+        // Code nothing reaches owes a message, but for a value on the last line
+        // after a `return` or an `if` that always leaves.
+        if left > 0 { return if last || (tail && index + 2 == first + count && !body.stops && dead_value(names, tables, list[index], list[index + 1])) { 1 } else { refuse(^body, 161) } }
     }
     0
+}
+
+// Whether `after` is a literal alone behind a line that leaves.
+dead_value: fn(names: names_mod.NameTable, tables: foundation.ASTTables, leaves: foundation.StmtNode, after: foundation.StmtNode) -> Bool {
+    kind: tables.stmt_tag[Int{leaves.id - tables.stmt_base}]
+    row: Int{after.id - tables.stmt_base}
+    if (kind != .Return && kind != .Switch) || tables.stmt_tag[row] != .Expr { return false }
+    at: Int{tables.stmt_a[row] - tables.expr_base}
+    value: tables.expr_tag[at]
+    value == .Absent || value == .Bool || value == .Int || (value == .Ident && names_mod.name_text(names, names_mod.Name{id: tables.expr_a[at]}) == "None")
 }
 
 // A nested block with its own names.

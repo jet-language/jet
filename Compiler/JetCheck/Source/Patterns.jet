@@ -8,9 +8,16 @@ shared: module {
 // The cases a match has named so far.
 Seen: struct {
     rows: [U32],
+    // Cases taken for some payloads alone, `.Val(.A)`: which one, the payload's
+    // type and the case of it that was taken whole.
+    part_row: [U32],
+    part_type: [U32],
+    part_case: [U32],
+    // A test outside a table.
+    alone: Bool,
 }
 
-body_seen: fn() -> Seen { Seen{rows: [U32]{}} }
+body_seen: fn(alone: Bool) -> Seen { Seen{rows: [U32]{}, part_row: [U32]{}, part_type: [U32]{}, part_case: [U32]{}, alone: alone} }
 
 // Checks a pattern against a subject and binds its names; -1 or 0. `seen`
 // gains each case the pattern takes whole.
@@ -39,7 +46,7 @@ pattern: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTab
                     return 0
                 }
                 if text != "Val" || tables.extra[base + 2] != U32{1} { return refuse(^body, 152) }
-                part: slot(^body, ^program, file, names, tables, Int{tables.extra[base + 1]}, program.type_row[Int{ty}], root)
+                part: slot(^body, ^program, file, names, tables, Int{tables.extra[base + 1]}, program.type_row[Int{ty}], root, ^seen, U32{1}, false)
                 return if part < 0 { -1 } else { case_seen(^body, ^seen, U32{1}, part == 0) }
             }
             // `.Ok(x)` and `.Err(e)` on what a call gives.
@@ -47,16 +54,17 @@ pattern: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTab
                 text: names_mod.name_text(names, names_mod.Name{id: tables.extra[base]})
                 good: text == "Ok"
                 inner: program.type_row[Int{ty}]
-                // `T? E!` in three cases: `.Val(x)`, `.None` and `.Err(e)`.
+                // `T? E!` in three cases: `.Val(x)`, `.None` and `.Err(e)`. A test
+                // outside a table leaves the error to the function around it (E2429).
                 if program.type_kind[Int{inner}] == KIND_OPTION && (text == "Val" || text == "None") {
-                    if seen.rows.contains(U32{1}) || seen.rows.contains(CASE_ALONE) { return refuse(^body, 153) }
+                    if seen.rows.contains(U32{1}) || seen.alone { return refuse(^body, 153) }
                     if text == "None" {
                         if tables.extra[base + 2] != U32{0} { return refuse(^body, 153) }
                         seen.rows.push(CASE_ABSENT)
                         return 0
                     }
                     if tables.extra[base + 2] != U32{1} { return refuse(^body, 153) }
-                    part: slot(^body, ^program, file, names, tables, Int{tables.extra[base + 1]}, program.type_row[Int{inner}], root)
+                    part: slot(^body, ^program, file, names, tables, Int{tables.extra[base + 1]}, program.type_row[Int{inner}], root, ^seen, CASE_PRESENT, false)
                     return if part < 0 { -1 } else { case_seen(^body, ^seen, CASE_PRESENT, part == 0) }
                 }
                 if good && (seen.rows.contains(CASE_PRESENT) || seen.rows.contains(CASE_ABSENT)) { return refuse(^body, 153) }
@@ -64,12 +72,12 @@ pattern: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTab
                 held: if good { program.type_row[Int{ty}] } else { caught(body, program, Int{root} - 1) }
                 at: Int{tables.extra[base + 1]}
                 if held == TYPE_UNIT && !wildcard(tables, at) { return refuse(^body, 153) }
-                part: slot(^body, ^program, file, names, tables, at, held, root)
+                part: slot(^body, ^program, file, names, tables, at, held, root, ^seen, if good { U32{1} } else { U32{0} }, false)
                 return if part < 0 { -1 } else { case_seen(^body, ^seen, if good { U32{1} } else { U32{0} }, part == 0) }
             }
             if ty == TYPE_DYN { return dyn_case(^body, ^program, file, names, tables, base, root, ^seen) }
             variant: variant_row(program, ty, tables.extra[base])
-            if variant < 0 { return refuse(^body, 153) }
+            if variant < 0 { return file_error(^body, program, names, tables, base, ty) }
             first: Int{program.payload_start[variant]}
             count: Int{program.payload_start[variant + 1]} - first
             if Int{tables.extra[base + 2]} != count { return refuse(^body, 154) }
@@ -77,7 +85,7 @@ pattern: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTab
             loop index in 0..<count {
                 // A wildcard neither binds nor reads the payload.
                 if program.late_payload[first + index] && !wildcard(tables, Int{tables.extra[base + 1]} + index) { body.extended_literal = true }
-                part: slot(^body, ^program, file, names, tables, Int{tables.extra[base + 1]} + index, program.payload_type[first + index], root)
+                part: slot(^body, ^program, file, names, tables, Int{tables.extra[base + 1]} + index, program.payload_type[first + index], root, ^seen, if count == 1 { U32{variant} } else { CASE_MANY }, true)
                 if part < 0 { return -1 }
                 if part > 0 { whole = false }
             }
@@ -124,33 +132,71 @@ case_seen: fn(body: ^Body, seen: ^Seen, row: U32, whole: Bool) -> Int {
 wildcard: fn(tables: foundation.ASTTables, at: Int) -> Bool { if tables.list_pat_slot[at] == .Wildcard { true } else { false } }
 
 // One payload of a case: 0 when the pattern takes any, 1 when only some, or -1.
-slot: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, at: Int, ty: U32, root: U32) -> Int {
+// `case` is the one it belongs to, and `literal` whether a value may stand here.
+slot: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, at: Int, ty: U32, root: U32, seen: ^Seen, case: U32, literal: Bool) -> Int {
     if tables.list_pat_slot[at] == {
         .Wildcard -> 0
         .Bind(bound, _) -> if bind(^body, program, file, bound.id, ty, root) { 0 } else { -1 }
         .Nested(inner) -> {
-            ^seen: body_seen()
-            if pattern(^body, ^program, file, names, tables, inner.id, ty, root, ^seen) < 0 { return -1 }
-            loop index in 0..<seen.rows.len() {
-                loop other in 0..<index { if seen.rows[other] == seen.rows[index] { return refuse(^body, 177) } }
+            ^within: body_seen(seen.alone)
+            if pattern(^body, ^program, file, names, tables, inner.id, ty, root, ^within) < 0 { return -1 }
+            loop index in 0..<within.rows.len() {
+                loop other in 0..<index { if within.rows[other] == within.rows[index] { return refuse(^body, 177) } }
+                if case != CASE_MANY {
+                    seen.part_row.push(case)
+                    seen.part_type.push(ty)
+                    seen.part_case.push(within.rows[index])
+                }
             }
             1
         }
-        .Named(_, _, _) | .Range(_, _) | .Rest(_) | .Value(_) -> refuse(^body, 157)
+        // In a table JetSema counts `.Case(3)` as the whole case (L0301).
+        .Value(given) -> {
+            tag: tables.expr_tag[Int{given.id - tables.expr_base}]
+            if !literal || !seen.alone || (tag != .Str && tag != .Int && tag != .Bool && tag != .Char) { return refuse(^body, 157) }
+            value: expr(^body, ^program, file, names, tables, given.id, ty)
+            if value < 0 { return -1 }
+            if body.node_type[value] != ty { return refuse(^body, 157) }
+            1
+        }
+        .Named(_, _, _) | .Range(_, _) | .Rest(_) -> refuse(^body, 157)
     }
 }
 
 // The cases of `T? E!` beside 0, its error, and 1, `.Ok`.
 CASE_PRESENT: U32{2}
 CASE_ABSENT: U32{3}
-// Marks a test outside a table, where `.Val` and `.None` leave the error to the
-// function around it (E2429).
-CASE_ALONE: U32{4}
+// A case with several payloads: parts of it never make it whole here.
+CASE_MANY: U32{0xffffffff}
 
 // Whether a table over a value of type `ty` has named every case.
 cases_named: fn(program: Program, ty: U32, seen: Seen) -> Bool {
     three: program.type_kind[Int{ty}] == KIND_RESULT && !seen.rows.contains(U32{1}) && (seen.rows.contains(CASE_PRESENT) || seen.rows.contains(CASE_ABSENT))
-    seen.rows.len() == if three { 3 } else { match_cases(program, ty) }
+    // Parts of a case that name every case of its payload make it whole.
+    ^whole: seen.rows.len()
+    loop at in 0..<seen.part_row.len() {
+        if seen.rows.contains(seen.part_row[at]) { skip }
+        ^first: true
+        ^cases: 0
+        loop other in 0..<seen.part_row.len() {
+            if seen.part_row[other] != seen.part_row[at] { skip }
+            if other < at { first = false }
+            ^new: true
+            loop before in 0..<other { if seen.part_row[before] == seen.part_row[other] && seen.part_case[before] == seen.part_case[other] { new = false } }
+            if new { cases += 1 }
+        }
+        if first && cases == match_cases(program, seen.part_type[at]) { whole += 1 }
+    }
+    whole == if three { 3 } else { match_cases(program, ty) }
+}
+
+// The cases of the error files give; each holds what is known about it.
+FILE_ERRORS: [String]{"InvalidInput", "NotFound", "PermissionDenied", "TimedOut", "Canceled", "Closed", "Protocol", "Other", "ResourceLimit", "AlreadyExists", "Unsupported"}
+
+file_error: fn(body: ^Body, program: Program, names: names_mod.NameTable, tables: foundation.ASTTables, base: Int, ty: U32) -> Int {
+    if program.type_kind[Int{ty}] != KIND_CORE || names_mod.name_text(names, names_mod.Name{id: program.core_head[Int{program.type_row[Int{ty}]}]}) != "IOError" { return refuse(^body, 153) }
+    if !FILE_ERRORS.contains(names_mod.name_text(names, names_mod.Name{id: tables.extra[base]})) || tables.extra[base + 2] != U32{1} || !wildcard(tables, Int{tables.extra[base + 1]}) { return refuse(^body, 153) }
+    0
 }
 
 DYN_CASES: [String]{"Null", "Bool", "Int", "Float", "Text", "Bytes", "DateTime", "Array", "Object", "Number"}
@@ -177,13 +223,15 @@ dyn_case: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTa
         }
         else -> { return refuse(^body, 153) }
     }
-    part: slot(^body, ^program, file, names, tables, at, held, root)
+    part: slot(^body, ^program, file, names, tables, at, held, root, ^seen, U32{case}, true)
     if part < 0 { -1 } else { case_seen(^body, ^seen, U32{case}, part == 0) }
 }
 
 match_cases: fn(program: Program, ty: U32) -> Int {
     if ty == TYPE_DYN { return DYN_CASES.len() }
     if program.type_kind[Int{ty}] == KIND_OPTION || program.type_kind[Int{ty}] == KIND_RESULT { return 2 }
+    // No table names every case of anything else.
+    if program.type_kind[Int{ty}] != KIND_ENUM { return -1 }
     owner: Int{program.type_row[Int{ty}]}
     Int{program.enum_start[owner + 1] - program.enum_start[owner]}
 }

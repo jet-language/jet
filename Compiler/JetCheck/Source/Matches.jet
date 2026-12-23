@@ -149,7 +149,7 @@ pattern_value: fn(body: ^Body, program: ^Program, file: File, names: names_mod.N
     if subject < 0 { return -1 }
     if program.type_kind[Int{body.node_type[subject]}] == KIND_RESULT && !can_fail(^body, program, subject) { return -1 }
     mark: body.local_name.len()
-    ^seen: Seen{rows: [U32]{CASE_ALONE}}
+    ^seen: body_seen(true)
     if pattern(^body, ^program, file, names, tables, tables.expr_b[row], body.node_type[subject], U32{subject + 1}, ^seen) < 0 { return -1 }
     node_add(^body, NODE_PATTERN, TYPE_BOOL, U32{subject}, U32{mark}, node)
 }
@@ -157,6 +157,9 @@ pattern_value: fn(body: ^Body, program: ^Program, file: File, names: names_mod.N
 // Names bound by a pattern remain visible on the right of && and in
 // the guarded block. Preserve the actual boolean row for every operator.
 condition: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32) -> Int {
+    // `if true` stands as it is; `loop true` owes L0526 and never comes here.
+    lone: bare(tables, node)
+    if tables.expr_tag[Int{lone - tables.expr_base}] == .Bool { return node_add(^body, NODE_VALUE, TYPE_BOOL, tables.expr_a[Int{lone - tables.expr_base}], U32{0}, node) }
     // Only the outer guard resolves to its inner condition. Operands of
     // && keep their own parentheses, as in an ordinary expression.
     value: condition_part(^body, ^program, file, names, tables, bare(tables, node), true)
@@ -209,10 +212,16 @@ condition_value: fn(body: ^Body, program: ^Program, file: File, names: names_mod
 arm_head: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, subject: Int, seen: ^Seen) -> Int {
     row: Int{node - tables.expr_base}
     named: seen.rows.len()
+    parts: seen.part_row.len()
     if tables.expr_tag[row] == .Binary && tables.extra[Int{tables.expr_a[row]}] == OP_AND {
         base: Int{tables.expr_a[row]}
         if arm_head(^body, ^program, file, names, tables, tables.extra[base + 1], subject, ^seen) < 0 { return -1 }
         loop seen.rows.len() > named { ^_: seen.rows.pop() }
+        loop seen.part_row.len() > parts {
+            ^_: seen.part_row.pop()
+            ^_: seen.part_type.pop()
+            ^_: seen.part_case.pop()
+        }
         outer: apart(^body)
         test: condition_part(^body, ^program, file, names, tables, tables.extra[base + 2], true)
         body.block = outer
@@ -252,7 +261,7 @@ statement_if: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Na
     if arms == 0 { return refuse(^body, 176) }
     patterns: !plain && leading_test(tables, tables.list_switch_arm[first].cond.id) >= 0
     ^subject: -1
-    ^seen: body_seen()
+    ^seen: body_seen(false)
     kept_expr: body.table_expr
     kept_row: body.table_row
     category: if plain { category_name(tables, tables.list_switch_arm[first].cond.id) } else { U32{0} }
@@ -456,7 +465,7 @@ if_value: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTa
     lead: leading_test(tables, tables.extra[base])
     ^value: -1
     if lead >= 0 && table_opens(file, tables, lead) {
-        ^seen: body_seen()
+        ^seen: body_seen(false)
         subject: table_open(^body, ^program, file, names, tables, tables.expr_a[lead])
         if subject < 0 { return -1 }
         ways_part(^body, FRAME_FORK, body.local_name.len())
