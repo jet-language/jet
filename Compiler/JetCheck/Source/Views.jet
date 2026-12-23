@@ -421,6 +421,8 @@ Lending: struct {
     link_next: [U32],
     // What the name is to that row: HOW_…, or HOW_TYPE and the name's type.
     link_how: [U32],
+    // Where the name begins to stand for it, or AT_ANY.
+    link_at: [U32],
     // For HOW_SLOT: which part of which case a pattern binds; case 0 for `Val` and `Ok`.
     slot_case: [U32],
     slot_part: [U32],
@@ -450,7 +452,7 @@ Lending: struct {
 CAUSE_PLACE: U32{2147483648}
 
 lending_new: fn() -> Lending {
-    Lending{lends: [U8]{}, holds: [U8]{}, clause: [Int:U32]{}, cause: [U32]{}, call_from: [U32]{}, call_to: [U32]{}, type_from: [U32]{}, type_to: [U32]{}, nominal: [U8]{}, field_name: [U32]{}, field_type: [U32]{}, values: false, bound: [U32]{}, alias: [U32]{}, base: U32{0}, types: U32{0}, method: U32{0}, rows: [Int:U32]{}, near: [U32:U32]{}, shape: [Int:U32]{}, vague: [U32:Bool]{}, next_row: U32{0}, files: U32{0}, param_name: [U32]{}, param_place: [Int]{}, row_body: [U32]{}, link_name: [U32]{}, link_row: [U32]{}, link_next: [U32]{}, link_how: [U32]{}, slot_case: [U32]{}, slot_part: [U32]{}, slot_outer: [U32]{}, name_head: [U32]{}, body_link: [U32]{}, name_link: [U32]{}, work: [U32]{}, seen: [U8]{}, parts: [U32]{}, phase: U8{0}, whole: [U8]{}, opened: [U32]{}, body_name: [U32]{}, body_start: [Int]{}, body_end: [Int]{}}
+    Lending{lends: [U8]{}, holds: [U8]{}, clause: [Int:U32]{}, cause: [U32]{}, call_from: [U32]{}, call_to: [U32]{}, type_from: [U32]{}, type_to: [U32]{}, nominal: [U8]{}, field_name: [U32]{}, field_type: [U32]{}, values: false, bound: [U32]{}, alias: [U32]{}, base: U32{0}, types: U32{0}, method: U32{0}, rows: [Int:U32]{}, near: [U32:U32]{}, shape: [Int:U32]{}, vague: [U32:Bool]{}, next_row: U32{0}, files: U32{0}, param_name: [U32]{}, param_place: [Int]{}, row_body: [U32]{}, link_name: [U32]{}, link_row: [U32]{}, link_next: [U32]{}, link_how: [U32]{}, link_at: [U32]{}, slot_case: [U32]{}, slot_part: [U32]{}, slot_outer: [U32]{}, name_head: [U32]{}, body_link: [U32]{}, name_link: [U32]{}, work: [U32]{}, seen: [U8]{}, parts: [U32]{}, phase: U8{0}, whole: [U8]{}, opened: [U32]{}, body_name: [U32]{}, body_start: [Int]{}, body_end: [Int]{}}
 }
 
 // Reads one file of Core's.
@@ -947,6 +949,7 @@ lending_calls: fn(lending: ^Lending, program: Program, file: File, names: names_
     lending.link_row.clear()
     lending.link_next.clear()
     lending.link_how.clear()
+    lending.link_at.clear()
     lending.slot_case.clear()
     lending.slot_part.clear()
     lending.slot_outer.clear()
@@ -965,7 +968,7 @@ lending_calls: fn(lending: ^Lending, program: Program, file: File, names: names_
 }
 
 // `name` may hold the value of expression `node`.
-lending_link: fn(lending: ^Lending, tables: foundation.ASTTables, name: U32, node: U32) { lending_named(^lending, tables, name, node, HOW_OTHER) }
+lending_link: fn(lending: ^Lending, tables: foundation.ASTTables, name: U32, node: U32) { lending_named(^lending, tables, name, node, HOW_OTHER, AT_ANY) }
 
 // The same, and what the name is to that value.
 HOW_OTHER: U32{0}
@@ -979,20 +982,44 @@ HOW_PART: U32{4}
 HOW_SLOT: U32{2147483648}
 HOW_TYPE: U32{16}
 
-lending_named: fn(lending: ^Lending, tables: foundation.ASTTables, name: U32, node: U32, how: U32) {
+// A name is taken while another of its spelling is seen (E0118), so a use means
+// the nearest binding before it. These are met by every use: what no place says.
+AT_ANY: U32{4294967295}
+
+// Where what is bound to `node` begins to be seen: not in `node` itself.
+lending_after: fn(tables: foundation.ASTTables, node: U32) -> U32 { if node < tables.expr_base { AT_ANY } else { tables.expr_span_end[Int{node - tables.expr_base}] } }
+
+// The place of the binding that a use at `at` means, among the links from
+// `first` on; AT_ANY when none stands before it.
+lending_nearest: fn(lending: Lending, first: U32, at: U32) -> U32 {
+    ^link: Int{first}
+    ^best: AT_ANY
+    loop link > 0 {
+        place: lending.link_at[link - 1]
+        if lending.link_how[link - 1] != HOW_GIVEN && place <= at && (best == AT_ANY || place > best) { best = place }
+        link = Int{lending.link_next[link - 1]}
+    }
+    best
+}
+
+// Whether the use whose binding stands at `best` may see `link`.
+lending_sees: fn(lending: Lending, link: Int, best: U32) -> Bool { best == AT_ANY || lending.link_at[link - 1] == AT_ANY || lending.link_at[link - 1] == best }
+
+lending_named: fn(lending: ^Lending, tables: foundation.ASTTables, name: U32, node: U32, how: U32, at: U32) {
     if node < tables.expr_base { return }
-    lending_hold(^lending, Int{lending.row_body[Int{node - tables.expr_base}]}, name, node, how)
+    lending_hold(^lending, Int{lending.row_body[Int{node - tables.expr_base}]}, name, node, how, at)
 }
 
 // `name` may hold the value of `node` in body `body`, 0 for none of them.
 // Node 0 is a value of somebody else's that nothing in the body lent.
-lending_hold: fn(lending: ^Lending, body: Int, name: U32, node: U32, how: U32) {
+lending_hold: fn(lending: ^Lending, body: Int, name: U32, node: U32, how: U32, at: U32) {
     if body == 0 { return }
     next: lending.body_link[body - 1]
     lending.link_name.push(name)
     lending.link_row.push(node)
     lending.link_next.push(next)
     lending.link_how.push(how)
+    lending.link_at.push(at)
     lending.body_link[body - 1] = U32{lending.link_name.len()}
 }
 
@@ -1024,24 +1051,24 @@ lending_links: fn(lending: ^Lending, program: Program, names: names_mod.NameTabl
             slot: Int{program.func_start[function]} + at - first
             if slot < Int{program.func_start[function + 1]} && program.param_type[slot] & PARAM_TYPE != TYPE_NONE { how = HOW_TYPE + (program.param_type[slot] & PARAM_TYPE) }
         }
-        lending_hold(^lending, body + 1, name, U32{0}, how)
+        lending_hold(^lending, body + 1, name, U32{0}, how, U32{lending.param_place[at]})
     }
     caught: names_mod.name_find(names, "err") ?? names_mod.Name{id: result + U32{1}}
     loop binding in tables.bindings {
-        if binding.pattern == .Val(parts) { lending_taken(^lending, tables, parts, binding.init.id) } else { lending_named(^lending, tables, binding.name.id, binding.init.id, HOW_SAME) }
+        if binding.pattern == .Val(parts) { lending_taken(^lending, tables, parts, binding.init.id) } else { lending_named(^lending, tables, binding.name.id, binding.init.id, HOW_SAME, lending_after(tables, binding.init.id)) }
     }
     loop head in tables.loop_heads {
         if head == {
             .For(name, _, second, kind, _) -> {
                 if kind == {
                     .In(all, _, _) | .InMut(all, _, _) -> {
-                        lending_named(^lending, tables, name.id, all.id, if second == None { HOW_ITEM } else { HOW_OTHER })
-                        if second == .Val(other) { lending_named(^lending, tables, other.name.id, all.id, HOW_ITEM) }
+                        lending_named(^lending, tables, name.id, all.id, if second == None { HOW_ITEM } else { HOW_OTHER }, lending_after(tables, all.id))
+                        if second == .Val(other) { lending_named(^lending, tables, other.name.id, all.id, HOW_ITEM, lending_after(tables, all.id)) }
                     }
-                    .Range(start, _, _, _) -> lending_named(^lending, tables, name.id, start.id, HOW_TYPE + TYPE_INT)
+                    .Range(start, _, _, _) -> lending_named(^lending, tables, name.id, start.id, HOW_TYPE + TYPE_INT, AT_ANY)
                 }
             }
-            .Counted(init, _, _) -> lending_named(^lending, tables, init.name.id, init.init.id, HOW_SAME)
+            .Counted(init, _, _) -> lending_named(^lending, tables, init.name.id, init.init.id, HOW_SAME, lending_after(tables, init.init.id))
             .While(_) | .Forever -> {}
         }
     }
@@ -1050,7 +1077,7 @@ lending_links: fn(lending: ^Lending, program: Program, names: names_mod.NameTabl
         base: Int{tables.stmt_a[row]}
         if kind == .Assign {
             root: lending_root(tables, tables.extra[base])
-            if root != U32{0} { lending_named(^lending, tables, root, tables.extra[base + 4], HOW_GIVEN) }
+            if root != U32{0} { lending_named(^lending, tables, root, tables.extra[base + 4], HOW_GIVEN, tables.expr_span_start[Int{tables.extra[base] - tables.expr_base}]) }
         } else if kind == .Return || (kind == .Emit && tables.extra[base + 1] != tables.extra[base + 2]) { lending_link(^lending, tables, result, tables.extra[base]) } else if kind == .Jump { lending_link(^lending, tables, result, tables.extra[base + 2]) }
     }
     loop fallback in tables.or_fallbacks { if fallback == .Return(value, _) { if value == .Val(value) { lending_link(^lending, tables, result, value.id) } } }
@@ -1061,7 +1088,7 @@ lending_links: fn(lending: ^Lending, program: Program, names: names_mod.NameTabl
             if caught.id < result { lending_link(^lending, tables, caught.id, tables.extra[Int{tables.expr_a[row]}]) }
         } else if kind == .Lambda {
             // Nobody has said what a lambda is given.
-            loop param in tables.lambdas[Int{tables.expr_a[row]}].params { lending_hold(^lending, Int{lending.row_body[row]}, param.name.id, LINK_UNKNOWN, HOW_OTHER) }
+            loop param in tables.lambdas[Int{tables.expr_a[row]}].params { lending_hold(^lending, Int{lending.row_body[row]}, param.name.id, LINK_UNKNOWN, HOW_OTHER, tables.expr_span_start[row]) }
         }
     }
 }
@@ -1074,21 +1101,21 @@ lending_pattern: fn(lending: ^Lending, tables: foundation.ASTTables, pattern: U3
     if tables.pattern_tag[row] == {
         .Present | .Ok | .Err -> {
             how: if tables.pattern_tag[row] == .Err { HOW_PART } else { lending_in_case(^lending, U32{0}, 0, outer) }
-            lending_named(^lending, tables, tables.extra[base], node, how)
+            lending_named(^lending, tables, tables.extra[base], node, how, tables.extra[base + 1])
             lending_pattern(^lending, tables, tables.extra[base + 3], node, how)
         }
         .Variant -> {
             loop index in 0..<Int{tables.extra[base + 2]} {
                 slot: tables.list_pat_slot[Int{tables.extra[base + 1]} + index]
                 how: lending_in_case(^lending, tables.extra[base], index, outer)
-                if slot == .Bind(name, _) { lending_named(^lending, tables, name.id, node, how) } else { lending_held(^lending, tables, slot, node, how) }
+                if slot == .Bind(name, span) { lending_named(^lending, tables, name.id, node, how, U32{span.start}) } else { lending_held(^lending, tables, slot, node, how) }
             }
         }
         .Or -> { loop at in Int{tables.extra[base]}..<Int{tables.extra[base] + tables.extra[base + 1]} { lending_pattern(^lending, tables, tables.list_pattern[at].id, node, outer) } }
         .Struct -> {
             loop at in Int{tables.extra[base]}..<Int{tables.extra[base] + tables.extra[base + 1]} {
                 if tables.list_struct_pat_field[at] == {
-                    .Bind(_, _, local, _) -> lending_named(^lending, tables, local.id, node, HOW_PART)
+                    .Bind(_, _, local, span) -> lending_named(^lending, tables, local.id, node, HOW_PART, U32{span.start})
                     .Nested(_, _, inner) -> lending_pattern(^lending, tables, inner.id, node, HOW_PART)
                     .Value(_, _, _) -> {}
                 }
@@ -1097,11 +1124,11 @@ lending_pattern: fn(lending: ^Lending, tables: foundation.ASTTables, pattern: U3
         .List -> {
             loop at in Int{tables.extra[base]}..<Int{tables.extra[base] + tables.extra[base + 1]} { lending_held(^lending, tables, tables.list_pat_slot[at], node, HOW_PART) }
             // The rest of a list, wherever it stands in the file.
-            loop rest in tables.list_pat_rests { if rest.name == .Val(one) { lending_named(^lending, tables, one.name.id, node, HOW_PART) } }
+            loop rest in tables.list_pat_rests { if rest.name == .Val(one) { lending_named(^lending, tables, one.name.id, node, HOW_PART, AT_ANY) } }
         }
         .Map -> { loop at in Int{tables.extra[base]}..<Int{tables.extra[base] + tables.extra[base + 1]} { lending_held(^lending, tables, tables.list_map_pat_entry[at].slot, node, HOW_PART) } }
-        .StrMatch -> { loop at in Int{tables.extra[base]}..<Int{tables.extra[base] + tables.extra[base + 1]} { if tables.list_str_match_part[at] == .Hole(name, _, _) { lending_named(^lending, tables, name.id, node, HOW_PART) } } }
-        .BinMatch -> { loop at in Int{tables.extra[base]}..<Int{tables.extra[base] + tables.extra[base + 1]} { if tables.list_bin_match_part[at] == .Hole(name, _, _) { lending_named(^lending, tables, name.id, node, HOW_PART) } } }
+        .StrMatch -> { loop at in Int{tables.extra[base]}..<Int{tables.extra[base] + tables.extra[base + 1]} { if tables.list_str_match_part[at] == .Hole(name, _, span) { lending_named(^lending, tables, name.id, node, HOW_PART, U32{span.start}) } } }
+        .BinMatch -> { loop at in Int{tables.extra[base]}..<Int{tables.extra[base] + tables.extra[base + 1]} { if tables.list_bin_match_part[at] == .Hole(name, _, span) { lending_named(^lending, tables, name.id, node, HOW_PART, U32{span.start}) } } }
         .Absent | .Range -> {}
     }
 }
@@ -1136,7 +1163,7 @@ lending_slot_type: fn(lending: Lending, program: Program, names: names_mod.NameT
 
 lending_held: fn(lending: ^Lending, tables: foundation.ASTTables, slot: foundation.PatSlot, node: U32, outer: U32) {
     if slot == {
-        .Bind(name, _) -> lending_named(^lending, tables, name.id, node, HOW_PART)
+        .Bind(name, span) -> lending_named(^lending, tables, name.id, node, HOW_PART, U32{span.start})
         .Named(_, _, inner) -> lending_held(^lending, tables, inner, node, HOW_PART)
         .Nested(pattern) -> lending_pattern(^lending, tables, pattern.id, node, outer)
         .Wildcard | .Range(_, _) | .Rest(_) | .Value(_) -> {}
@@ -1172,10 +1199,19 @@ lending_flow: fn(lending: ^Lending, program: Program, file: File, names: names_m
         lending.name_link[name] = U32{link}
         link = next
     }
-    loop name in lending.opened { lending.name_head[Int{name}] = lending.name_link[Int{name}] }
+    loop name in lending.opened {
+        first: lending.name_link[Int{name}]
+        lending.name_head[Int{name}] = first
+        // What a name is given later belongs to the binding it had there.
+        ^at: Int{first}
+        loop at > 0 {
+            if lending.link_how[at - 1] == HOW_GIVEN { lending.link_at[at - 1] = lending_nearest(lending, first, lending.link_at[at - 1]) }
+            at = Int{lending.link_next[at - 1]}
+        }
+    }
     lending.phase = PART_NONE
     lending.parts.clear()
-    _: lending_open(^lending, result)
+    _: lending_open(^lending, result, AT_ANY)
     loop lending.work.len() + lending.parts.len() > 0 && lending.lends[caller] == U8{0} {
         if lending.work.len() == 0 {
             lending.phase = PART_OF
@@ -1195,8 +1231,7 @@ lending_flow: fn(lending: ^Lending, program: Program, file: File, names: names_m
             // A part of a literal may be a whole call's result: all again, with no part told from its whole.
             lending.phase = PART_ANY
             lending.work.clear()
-            loop name in lending.opened { lending.name_link[Int{name}] = lending.name_head[Int{name}] }
-            _: lending_open(^lending, result)
+            _: lending_open(^lending, result, AT_ANY)
             skip
         }
         if !lending_row(^lending, program, file, names, tables, row, U32{caller}) {
@@ -1238,21 +1273,20 @@ lending_call: fn(lending: ^Lending, caller: U32, to: U32) {
     lending.call_to.push(if lending.phase == PART_OF { to | CALL_PART } else { to })
 }
 
-// Puts all `name` may hold to the work, once. False when the body has no
-// value for it.
-LINK_OPENED: U32{4294967295}
-
 // A node for a value nothing here says the origin of.
 LINK_UNKNOWN: U32{4294967295}
 
-lending_open: fn(lending: ^Lending, name: U32) -> Bool {
-    if lending.name_link[Int{name}] == LINK_OPENED { return true }
-    ^link: Int{lending.name_link[Int{name}]}
-    if link == 0 { return false }
-    lending.name_link[Int{name}] = LINK_OPENED
+// Puts all that `name` may hold at `at` to the work. False when the body has no value for it.
+lending_open: fn(lending: ^Lending, name: U32, at: U32) -> Bool {
+    first: lending.name_link[Int{name}]
+    if first == U32{0} { return false }
+    best: if at == AT_ANY { AT_ANY } else { lending_nearest(lending, first, at) }
+    ^link: Int{first}
     loop link > 0 {
         how: lending.link_how[link - 1]
-        if (how == HOW_PART || how == HOW_ITEM || how >= HOW_SLOT) && lending.link_row[link - 1] != LINK_UNKNOWN { lending_part(^lending, lending.link_row[link - 1]) } else { lending.work.push(lending.link_row[link - 1]) }
+        if lending_sees(lending, link, best) {
+            if (how == HOW_PART || how == HOW_ITEM || how >= HOW_SLOT) && lending.link_row[link - 1] != LINK_UNKNOWN { lending_part(^lending, lending.link_row[link - 1]) } else { lending.work.push(lending.link_row[link - 1]) }
+        }
         link = Int{lending.link_next[link - 1]}
     }
     true
@@ -1267,7 +1301,7 @@ lending_row: fn(lending: ^Lending, program: Program, file: File, names: names_mo
         .Ident -> {
             // A name without a value is a constant, a function, or one that
             // something here binds unseen: `it`, or what this pass forgot.
-            if !lending_open(^lending, a) {
+            if !lending_open(^lending, a, tables.expr_span_start[row]) {
                 decl: lending_decl(lending, program, file, a)
                 if lending.alias[Int{a}] == lending.files { return false }
                 if decl & U32{7} == DECL_FUNC || lending.base == U32{0} { lending_free(^lending, decl, caller, a) } else if decl & U32{7} != DECL_CONST && !lending_makes(names, a) && (lending.bound[Int{a}] == lending.files || names_mod.name_text(names, names_mod.Name{id: a}) == "it") { return false }
@@ -1337,7 +1371,7 @@ lending_row: fn(lending: ^Lending, program: Program, file: File, names: names_mo
         .Call -> {
             callee: tables.calls[Int{a}].name.id
             if lending.alias[Int{callee}] == lending.files { return false }
-            if lending_open(^lending, callee) { return !lending.values }
+            if lending_open(^lending, callee, tables.expr_span_start[row]) { return !lending.values }
             if lending_makes(names, callee) { loop argument in tables.calls[Int{a}].args { lending.work.push(argument.expr.id) } }
             lending_free(^lending, lending_decl(lending, program, file, callee), caller, callee)
         }
@@ -1426,12 +1460,15 @@ lending_typed: fn(lending: Lending, program: Program, file: File, names: names_m
         .Paren | .Copy -> lending_typed(lending, program, file, names, tables, a, depth - 1)
         .Ident -> {
             ^link: Int{lending.name_head[Int{a}]}
+            if link == 0 && lending.bound[Int{a}] != lending.files { return lending_constant(program, file_decl(program, file, a)) }
+            best: lending_nearest(lending, U32{link}, tables.expr_span_start[row])
             ^found: TYPE_NONE
             loop link > 0 {
                 how: lending.link_how[link - 1]
                 from: lending.link_row[link - 1]
+                seen: lending_sees(lending, link, best)
                 link = Int{lending.link_next[link - 1]}
-                if how == HOW_GIVEN { skip }
+                if how == HOW_GIVEN || !seen { skip }
                 ty: if how >= HOW_SLOT { lending_slot_type(lending, program, names, lending_typed(lending, program, file, names, tables, from, depth - 1), how) } else if how >= HOW_TYPE { how - HOW_TYPE } else if how == HOW_OTHER || how == HOW_PART { TYPE_NONE } else {
                     whole: lending_typed(lending, program, file, names, tables, from, depth - 1)
                     if how == HOW_SAME { whole } else { lending_item(program, whole) }
@@ -1442,6 +1479,8 @@ lending_typed: fn(lending: Lending, program: Program, file: File, names: names_m
             found
         }
         .Field -> {
+            base: Int{a - tables.expr_base}
+            if tables.expr_tag[base] == .Ident && lending.alias[Int{tables.expr_a[base]}] == lending.files && lending.name_head[Int{tables.expr_a[base]}] == U32{0} { return lending_constant(program, decl_member(program, file, tables.expr_a[base], tables.expr_b[row])) }
             ty: lending_typed(lending, program, file, names, tables, a, depth - 1)
             if ty == TYPE_NONE || ty == SOME_LIST { return TYPE_NONE }
             field: field_row(program, ty, tables.expr_b[row])
@@ -1472,6 +1511,12 @@ lending_typed: fn(lending: Lending, program: Program, file: File, names: names_m
         }
         .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .MemberSpread | .Spread | .Slice | .Range | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Place | .OptField | .OptMethodCall | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .TypeValue | .Pipe -> TYPE_NONE
     }
+}
+
+// The type of the constant `decl` declares, or TYPE_NONE.
+lending_constant: fn(program: Program, decl: U32) -> U32 {
+    if decl & U32{7} == DECL_CONST { return program.const_type[Int{decl >> 3}] }
+    TYPE_NONE
 }
 
 lending_item: fn(program: Program, ty: U32) -> U32 { if ty != TYPE_NONE && ty != SOME_LIST && program.type_kind[Int{ty}] == KIND_LIST { program.type_row[Int{ty}] } else { TYPE_NONE } }
