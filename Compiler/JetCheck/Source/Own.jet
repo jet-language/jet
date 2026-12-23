@@ -9,7 +9,7 @@ own_rows: fn(body: ^Body, program: Program, end: Int) -> Bool {
         if root < 0 { return false }
         if body.flow.part_row.len() > 0 && (kind == NODE_LOCAL || kind == NODE_FIELD) && !given_read(^body, node, kind) { return refuse(^body, 102) > 0 }
         if body.own_spent.len() > 0 && kind == NODE_CONST && body.own_spent.contains(body.node_a[node]) { return refuse(^body, 102) > 0 }
-        if root == 0 && body.own_owed > 0 { own_copy_seen(^body, program, node, kind) }
+        if root == 0 && body.own_waits.len() > 0 { own_copy_seen(^body, program, node, kind) }
         part_reads(^body, node, kind)
         body.node_root.push(U32{root})
         body.node_taken.push(U8{0})
@@ -150,36 +150,69 @@ own_copy: fn(body: ^Body, program: Program, node: Int) -> Bool {
     true
 }
 
-// A parameter handed to a list literal or to `Val` is copied, but only there
-// (CopySites.jet, E0120): the copy is owed until its literal is seen.
+// A place put into `Val`, `Ok` or a list is copied for some uses only
+// (CopySites.jet, E0120): the copy is owed until its row's use is seen.
+FOR_CALL: U8{1}
+FOR_LEAVE: U8{2}
+FOR_KEEP: U8{4}
+
 own_copy_owed: fn(body: ^Body, program: Program, node: Int, why: Int) -> Bool {
-    if (why != 119 && why != 114) || !own_param(body, program, node) || !own_copy(^body, program, node) { return false }
-    body.own_owed += 1
+    param: own_param(body, program, node)
+    uses: if {
+        param && (why == 114 || why == 119) -> FOR_CALL | FOR_LEAVE | FOR_KEEP
+        why == 114 || (param && why == 118) -> FOR_CALL
+        why == 118 -> FOR_CALL | FOR_LEAVE
+        else -> U8{0}
+    }
+    if uses == U8{0} || !(if param { own_copy(^body, program, node) } else { own_hand_back(^body, program, node, false) }) { return false }
+    body.own_waits.push(U32{node})
+    body.own_wait_for.push(uses)
+    true
+}
+
+// Row `node` is put to use `need`: true unless it owes a copy that use doesn't get.
+own_used: fn(body: ^Body, node: Int, need: U8) -> Bool {
+    loop at in 0..<body.own_waits.len() {
+        if body.own_waits[at] != U32{node} { skip }
+        if body.own_wait_for[at] & need == U8{0} { return false }
+        last: body.own_waits.len() - 1
+        body.own_waits[at] = body.own_waits[last]
+        body.own_wait_for[at] = body.own_wait_for[last]
+        ^_: body.own_waits.pop()
+        ^_: body.own_wait_for.pop()
+        return true
+    }
     true
 }
 
 own_copy_seen: fn(body: ^Body, program: Program, node: Int, kind: U8) {
     ty: Int{body.node_type[node]}
-    if program.type_kind[ty] == KIND_OPTION && kind == NODE_VALUE && body.node_b[node] == U32{1} {
-        if body.node_taken[Int{body.node_a[node]}] == U8{2} && body.own_val == 0 {
-            body.own_owed -= 1
-            body.own_val = node + 1
-        }
+    a: Int{body.node_a[node]}
+    b: Int{body.node_b[node]}
+    if kind == NODE_VALUE && b == 1 && own_wrapped(program, body.node_type[node]) {
+        loop at in 0..<body.own_waits.len() { if body.own_waits[at] == U32{a} { body.own_waits[at] = U32{node} } }
     } else if program.type_kind[ty] == KIND_LIST && (kind == NODE_LIST || kind == NODE_VALUE) && !plain_value(body, program.type_row[ty]) {
-        loop slot in Int{body.node_a[node]}..<Int{body.node_a[node] + body.node_b[node]} {
-            if body.node_taken[Int{body.list[slot]}] == U8{2} && own_param(body, program, Int{body.list[slot]}) { body.own_owed -= 1 }
-        }
+        loop slot in a..<a + b { ^_: own_used(^body, Int{body.list[slot]}, FOR_KEEP) }
+    } else if binary_kind(kind) {
+        ^_: own_used(^body, a, FOR_CALL)
+        ^_: own_used(^body, b, FOR_CALL)
+    } else if kind == NODE_CALL && ty != TYPE_UNIT {
+        loop slot in a..<a + Int{program.func_start[b + 1] - program.func_start[b]} { ^_: own_used(^body, Int{body.list[slot]}, FOR_CALL) }
     }
 }
 
+// An option, or a result with its error: what `Val` and `Ok` make.
+own_wrapped: fn(program: Program, ty: U32) -> Bool { program.type_kind[Int{ty}] == KIND_OPTION || program.type_kind[Int{ty}] == KIND_RESULT }
+
 // What a function may hand back of a place it doesn't own whole: a copy of a
-// part, an item or a view, but of no option and no whole parameter (E0120).
-own_hand_back: fn(body: ^Body, program: Program, node: Int) -> Bool {
+// part, an item or a view, but of no option; of a whole parameter only as the
+// value of one `arm` of several (E0120).
+own_hand_back: fn(body: ^Body, program: Program, node: Int, arm: Bool) -> Bool {
     kind: body.node_kind[node]
     if body.node_root[node] == U32{0} || program.type_kind[Int{body.node_type[node]}] == KIND_OPTION { return false }
     if kind == NODE_LOCAL {
         flags: body.local_flags[Int{body.node_a[node]}]
-        if flags & LOCAL_BORROWED == U8{0} || flags & LOCAL_TEXT != U8{0} || own_param(body, program, node) { return false }
+        if flags & LOCAL_BORROWED == U8{0} || flags & LOCAL_TEXT != U8{0} || (!arm && own_param(body, program, node)) { return false }
     } else if kind != NODE_FIELD && kind != NODE_INDEX { return false }
     own_copy(^body, program, node)
 }
@@ -277,12 +310,17 @@ own_check: fn(body: ^Body, program: Program) -> Bool {
                 copied: body.local_flags[b] & LOCAL_CHANGEABLE != U8{0} && own_param(body, program, a) && own_copy(^body, program, a)
                 if !copied && !own_give(^body, program, a, U32{c}, false, true) { return refuse(^body, 193) > 0 }
             } else if root != U32{0} && !plain_value(body, body.node_type[a]) {
+                // `x: name ?? return` moves a whole name, which only its owner may (E0120).
+                if body.node_kind[a] == NODE_FALLBACK {
+                    option: Int{body.node_a[a]}
+                    if body.node_kind[option] == NODE_LOCAL && body.local_flags[Int{body.node_a[option]}] & LOCAL_BORROWED != U8{0} { return refuse(^body, 145) > 0 }
+                }
                 // A changeable name can't share a place, and the owner stays unchanged while a view lives.
                 if body.local_flags[b] & LOCAL_CHANGEABLE != U8{0} { return refuse(^body, 165) > 0 }
                 body.local_flags[b] = body.local_flags[b] | (if part { LOCAL_BORROWED | LOCAL_TEXT } else { LOCAL_BORROWED })
                 own_view(^body, b, root)
             } else if !own_give(^body, program, a, U32{c}, false, true) { return refuse(^body, why) > 0 }
-            if body.own_val == a + 1 { body.own_val = 0 }
+            if !own_used(^body, a, FOR_KEEP) { return refuse(^body, 119) > 0 }
         } else if op == OWN_TAKE {
             if !own_rows(^body, program, a + 1) { return false }
             if c == 1 && body.node_kind[a] == NODE_LOCAL && plain_value(body, body.node_type[a]) {
@@ -294,14 +332,14 @@ own_check: fn(body: ^Body, program: Program) -> Bool {
             } else if why == 303 && c > 1 && body.node_kind[a] == NODE_FIELD && !plain_value(body, body.node_type[a]) {
                 if !own_part(^body, program, a, b, c - 2) { return refuse(^body, why) > 0 }
             } else if !own_give(^body, program, a, U32{b}, false, c < 2 || (why != 119 && why != 114)) && !own_copy_owed(^body, program, a, why) { return refuse(^body, why) > 0 }
-            if why == 169 && body.own_val == a + 1 { body.own_val = 0 }
+            if (why == 169 || why == 136) && !own_used(^body, a, FOR_KEEP) { return refuse(^body, 119) > 0 }
         } else if op == OWN_LEAVE {
             if !own_rows(^body, program, a + 1) { return false }
             root: Int{body.node_root[a]}
             state: if root > 0 { body.flow.gone[root - 1] } else { GONE_NOT }
-            if !own_give(^body, program, a, U32{0}, true, false) && !own_hand_back(^body, program, a) { return refuse(^body, why) > 0 }
-            // `Val(name)` copies a parameter only as the body's own last value.
-            if body.own_val == a + 1 && body.stmt_block[c] == U32{1} { body.own_val = 0 }
+            if !own_give(^body, program, a, U32{0}, true, false) && !own_hand_back(^body, program, a, why == 168 && body.stmt_block[c] != U32{1}) { return refuse(^body, why) > 0 }
+            // `Val(name)` as the value of one arm of several isn't copied.
+            if (why == 150 || body.stmt_block[c] == U32{1}) && !own_used(^body, a, FOR_LEAVE) { return refuse(^body, 119) > 0 }
             own_drops(^body, 0, b, U32{c})
             // Other ways through the body still hold it.
             if root > 0 && body.flow.gone[root - 1] != state { flow_mark(^body, root - 1, state) }
@@ -357,7 +395,7 @@ own_check: fn(body: ^Body, program: Program) -> Bool {
         }
     }
     if !own_rows(^body, program, body.node_kind.len()) { return false }
-    if body.own_parts != 0 || body.own_open != 0 || body.own_owed != 0 || body.own_val != 0 { return refuse(^body, 119) > 0 }
+    if body.own_parts != 0 || body.own_open != 0 || body.own_waits.len() != 0 { return refuse(^body, 119) > 0 }
     // A local neither read nor written owes a lint, and so does a changeable
     // one never written.
     loop flags in body.local_flags {
@@ -476,6 +514,11 @@ waits_for: fn(body: Body, program: Program, from: Int, last: Int, place: Int, ou
         // A function written in place reads its names when the call runs it.
         if kind == NODE_FN && place < Int{body.node_a[at]} {
             loop row in Int{body.node_a[at]}..<at { if body.node_kind[row] == NODE_LOCAL && body.node_root[row] == body.node_root[place] { return true } }
+        }
+        // A copy inside `Val` may be left out where nothing changes meanwhile.
+        if kind == NODE_VALUE && body.node_b[at] == U32{1} && own_wrapped(program, body.node_type[at]) {
+            inner: Int{body.node_a[at]}
+            if body.node_taken[inner] == U8{2} && body.node_root[inner] == body.node_root[place] && places_meet(body, inner, place) { return true }
         }
         if !free && body.node_root[at] == body.node_root[place] && places_meet(body, at, place) { return true }
         at = if free || kind == NODE_LOCAL || kind == NODE_FIELD || kind == NODE_INDEX { row_first(body, program, at) - 1 } else { at - 1 }
