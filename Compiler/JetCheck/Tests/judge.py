@@ -69,7 +69,7 @@ for p in asked:
             place='body' if hit else 'declaration';size=os.path.getsize(p);c=codes.setdefault(code,{})
             if place not in c or size<c[place][0]:c[place]=(size,p[len(root)+1:],len({x[1] for x in r['rows'] if x[0]=='error'}))
         n[f'{sev} in '+(hit[0][0] if hit else 'no body')]+=1
-        if hit and any(b[0]=='taken' for b in hit):(later if any(code==c and msg.startswith(m) for c,m,_ in away) else holes if sev=='error' else missed).append(f'{code}\t{p[len(root)+1:]}\t{hit[0][5]}\t{at}\t{msg}')
+        if hit and any(b[0]=='taken' for b in hit):(later if any(code==c and (msg.startswith(m) if m[:1]!='!' else not msg.startswith(m[1:])) for c,m,_ in away) else holes if sev=='error' else missed).append(f'{code}\t{p[len(root)+1:]}\t{hit[0][5]}\t{at}\t{msg}')
 sfx=f'.{shard}' if of>1 else ''
 open(f'{out}/holes{sfx}.txt','w').write(''.join(x+'\n' for x in sorted(holes)));open(f'{out}/later{sfx}.txt','w').write(''.join(x+'\n' for x in sorted(later)));open(f'{out}/missed{sfx}.txt','w').write(''.join(x+'\n' for x in sorted(missed)))
 with open(f'{out}/codes{sfx}.tsv','w') as o:

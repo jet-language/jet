@@ -13,7 +13,7 @@ for root in sys.argv[1:2]+sys.argv[3:]:
             p=os.path.join(d,f)
             if f.endswith('.jet') and f!='package.jet' and (root!=tests or os.path.basename(d) in('ok','no')):files.append(('fault' if root!=tests else os.path.basename(d),p))
 # Refused/no holds one program for each message code. Those another stage gives (elsewhere.tsv) say nothing about a body.
-away={l.split('\t')[0] for l in open(tests+'/Refused/elsewhere.tsv') if l[0]!='#'} if os.path.exists(tests+'/Refused/elsewhere.tsv') else set()
+away={l.split('\t')[0] for l in open(tests+'/Refused/elsewhere.tsv') if l[0]!='#' and '\t!' not in l} if os.path.exists(tests+'/Refused/elsewhere.tsv') else set()
 files=[(k,p) for k,p in files if not('/Refused/no/' in p and os.path.basename(p)[:5] in away)]
 if not files:sys.exit('No fixtures found')
 def rows(lines):return [(w[0],w[1],w[5],w[2]) for w in map(str.split,lines) if len(w)==6 and w[0] in('taken','refused') and w[2]!='of']
@@ -43,6 +43,8 @@ def one(x):
         return kind,p,f'unproven rc {r.returncode}, incomplete functions '+r.stderr[:100].replace('\n',' ')
     return judge(kind,p,fs)
 def judge(kind,p,fs):
+    # the core refuses a generic function's own body by design (190); its calls are what a case tries
+    own={m.decode() for m in re.findall(rb'^(\w+): fn<',open(p,'rb').read(),re.M)};fs=[f for f in fs if f[:2]!=('refused','190') or f[2] not in own or f[2].startswith('wrong')]
     why=' '.join(f'{n}:{y}' for a,y,n in fs if a=='refused')
     if kind=='ok':return kind,p,'REFUSED '+why if why else ''
     named=[f for f in fs if f[2].startswith('wrong')]
