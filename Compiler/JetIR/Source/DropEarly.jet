@@ -337,16 +337,24 @@ drop_early: fn(m: ^Module, threads: threads_mod.CompilerThreads) {
     }
     bounds: threads_mod.compiler_threads_partition(weights, workers)
     built: drop_plan_ranges(m, bounds, poll, trap, turn, 0)
+    // The rows these replace drop on a detached task, which owns them alone.
+    ^spent: [shared3.OptCode]{}
+    spent.try_reserve(count) !! ()
     loop part in built.move() {
         loop item in part.move() {
-            m.functions[item.id].op = item.code.op.move()
-            m.functions[item.id].dst = item.code.dst.move()
-            m.functions[item.id].a = item.code.a.move()
-            m.functions[item.id].b = item.code.b.move()
-            m.functions[item.id].c = item.code.c.move()
-            m.functions[item.id].code_line = item.code.line.move()
+            id: item.id
+            spent.push(shared3.OptCode{
+                op: replace(^m.functions[id].op, item.code.op.move()),
+                dst: replace(^m.functions[id].dst, item.code.dst.move()),
+                a: replace(^m.functions[id].a, item.code.a.move()),
+                b: replace(^m.functions[id].b, item.code.b.move()),
+                c: replace(^m.functions[id].c, item.code.c.move()),
+                line: replace(^m.functions[id].code_line, item.code.line.move()),
+            })
         }
     }
+    released: #Task ^^spent { spent.len() }
+    released.detach()
 }
 
 drop_plan: fn(m: Module, f: Function, poll: Int, trap: Int, turn: Int) -> DropPlan {
