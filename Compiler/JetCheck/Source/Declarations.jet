@@ -46,7 +46,7 @@ open_modules: fn(from: [foundation.Item], names: names_mod.NameTable, package: S
 program_new: fn(names: ^names_mod.NameTable) -> Program {
     methods: method_table(^names)
     heads: Heads{map: names_mod.name_intern(^names, "Map").id, set: names_mod.name_intern(^names, "Set").id, iter: names_mod.name_intern(^names, "Iter").id, view: names_mod.name_intern(^names, "View").id, shared: names_mod.name_intern(^names, "Shared").id, result: names_mod.name_intern(^names, "Result").id, range: names_mod.name_intern(^names, "Range").id, alloc_error: names_mod.name_intern(^names, collections.COLLECTION_ALLOC_ERROR_HEAD).id}
-    ^program: Program{heads: heads, methods: methods, diagnostic_sources: [U32]{}, core_first: [Int:U32]{}, core_head: [U32]{}, core_start: [U32]{U32{0}}, core_part: [U32]{}, core_next: [U32]{}, type_kind: [U8]{}, marked_type: [Bool]{}, nominal: [U32]{}, applications: [Int:U32]{}, argument: [U32]{}, type_error: [U8]{}, results: [Int:U32]{}, late_payload: [Bool]{}, denied_equality: [U32:Bool]{}, type_row: [U32]{}, list_of: [U32]{}, option_of: [U32]{}, func_start: [U32]{U32{0}}, func_result: [U32]{}, func_views: [U32:foundation.ViewProvenanceMap]{}, func_extended: [Bool]{}, resolving: false, initial_types: true, param_type: [U32]{}, param_label: [U32]{}, func_fresh: [U8]{}, func_marks: [U32]{}, struct_start: [U32]{U32{0}}, field_name: [U32]{}, field_type: [U32]{}, copy_start: [U32]{U32{0}}, copy_field: [U32]{}, copy_words: [String:Bool]{}, external_close: false, enum_start: [U32]{U32{0}}, variant_name: [U32]{}, payload_start: [U32]{U32{0}}, payload_type: [U32]{}, payload_name: [U32]{}, const_type: [U32]{}, const_positive: [U8]{}, const_late: [Bool]{}, const_text: [U32:String]{}, late_collision: false, members: [Int:U32]{}}
+    ^program: Program{heads: heads, methods: methods, diagnostic_sources: [U32]{}, core_first: [Int:U32]{}, core_head: [U32]{}, core_start: [U32]{U32{0}}, core_part: [U32]{}, core_next: [U32]{}, type_kind: [U8]{}, marked_type: [Bool]{}, nominal: [U32]{}, applications: [Int:U32]{}, argument: [U32]{}, type_error: [U8]{}, results: [Int:U32]{}, late_payload: [Bool]{}, late_field: [Bool]{}, field_default: [U8]{}, denied_equality: [U32:Bool]{}, type_row: [U32]{}, list_of: [U32]{}, option_of: [U32]{}, func_start: [U32]{U32{0}}, func_result: [U32]{}, func_views: [U32:foundation.ViewProvenanceMap]{}, func_extended: [Bool]{}, resolving: false, initial_types: true, param_type: [U32]{}, param_default: [U32]{}, param_label: [U32]{}, func_fresh: [U8]{}, func_marks: [U32]{}, struct_start: [U32]{U32{0}}, field_name: [U32]{}, field_type: [U32]{}, copy_start: [U32]{U32{0}}, copy_field: [U32]{}, copy_words: [String:Bool]{}, external_close: false, enum_start: [U32]{U32{0}}, variant_name: [U32]{}, payload_start: [U32]{U32{0}}, payload_type: [U32]{}, payload_name: [U32]{}, const_type: [U32]{}, const_positive: [U8]{}, const_late: [Bool]{}, const_text: [U32:String]{}, late_collision: false, members: [Int:U32]{}}
     loop _ in 0..<Int{TYPE_USER} { ^_: type_made(^program, U8{0}, U32{0}) }
     program.marked_type[Int{TYPE_DYN}] = true
     program.marked_type[Int{TYPE_NEVER}] = true
@@ -240,6 +240,7 @@ fill: fn(program: ^Program, columns: ^Columns, names: names_mod.NameTable, sourc
                     ty: type_written(^program, file, names, func.params[at].ty)
                     refused: func.params[at].variadic || func.params[at].public_label != None || func.params[at].declared_view_from_names != None || func.params[at].script_variable || func.params[at].default_run || ty == U32{0}
                     base: if func.params[at].zone == .LabelOnly { ty | PARAM_NAMED } else { ty }
+                    program.param_default.push(U32{0})
                     program.param_label.push(if func.params[at].zone == .PositionalOnly { U32{0} } else { func.params[at].name.id })
                     program.param_type.push(if refused { U32{0} } else if func.params[at].convention == {
                         .Write -> base | PARAM_WRITE
@@ -264,7 +265,7 @@ fill: fn(program: ^Program, columns: ^Columns, names: names_mod.NameTable, sourc
                     program.field_name.push(field.name.id)
                     // A supplied default changes construction, never a field
                     // read. The literal path requires every field explicitly.
-                    columns.field_type.push(if !field.is_pub || field.computed != None || field.redact || field.serde_markers.len() > 0 { U32{0} } else { ty })
+                    columns.field_type.push(if field_hidden(field) { U32{0} } else { ty })
                 }
                 program.struct_start.push(U32{program.field_name.len()})
             }
@@ -308,6 +309,101 @@ fill: fn(program: ^Program, columns: ^Columns, names: names_mod.NameTable, sourc
             .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
         }
     }
+}
+
+// A field whose reads need more than its type.
+field_hidden: fn(field: foundation.Field) -> Bool { !field.is_pub || field.computed != None || field.redact || field.serde_markers.len() > 0 }
+
+// Whether a value of a type named late needs rules the walk lacks: opaque,
+// generic and marked declarations, and Core types other than maps.
+late_open: fn(program: Program, ty: U32) -> Bool {
+    if program.marked_type[Int{ty}] { return true }
+    if ty < TYPE_USER { return false }
+    row: program.type_row[Int{ty}]
+    kind: program.type_kind[Int{ty}]
+    if kind == KIND_STRUCT || kind == KIND_ENUM { return false }
+    if kind == KIND_LIST || kind == KIND_OPTION { return late_open(program, row) }
+    if kind != KIND_CORE || program.core_head[Int{row}] != program.heads.map { return true }
+    start: Int{program.core_start[Int{row}]}
+    late_open(program, program.core_part[start]) || late_open(program, program.core_part[start + 1])
+}
+
+// Whether a default is a value its syntax alone settles: written out, of
+// exactly the type `ty` of its field or parameter, with no call in it. A literal that leaves the
+// field out may then use it without checking it again.
+default_settled: fn(program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, ty: U32, node: U32) -> Bool {
+    if ty == TYPE_NONE { return false }
+    row: Int{node - tables.expr_base}
+    tag: tables.expr_tag[row]
+    kind: program.type_kind[Int{ty}]
+    if tag == .Bool { return ty == TYPE_BOOL }
+    if tag == .Int {
+        at: Int{tables.expr_a[row]}
+        if tables.extra[at + 1] != U32{0} { return false }
+        // Any size holds up to 127. A longer spelling may stand for more than its slot says.
+        short: tables.expr_span_end[row] - tables.expr_span_start[row] < U32{4} && tables.ints[Int{tables.extra[at]}] < 128
+        return ty == TYPE_INT || (type_sized(ty) && short)
+    }
+    // `-1`; a minus before anything else is worked out by the full checker.
+    if tag == .Unary { return ty == TYPE_INT && tables.expr_a[row] == U32{0} && positive_literal(tables, tables.expr_b[row]) }
+    if tag == .Str {
+        first: Int{tables.expr_a[row]}
+        loop at in first..<(first + Int{tables.expr_b[row]}) {
+            if tables.list_str_part[at] == .Interp(_, _) || tables.list_str_part[at] == .Byte(_) { return false }
+        }
+        return ty == TYPE_STRING
+    }
+    if tag == .Absent { return kind == KIND_OPTION }
+    if tag == .Char { return ty == TYPE_CHAR }
+    if tag == .Float { return ty == TYPE_FLOAT && tables.extra[Int{tables.expr_a[row]} + 1] == U32{0} }
+    if tag == .EnumLit {
+        at: Int{tables.expr_a[row]}
+        if tables.extra[at + 5] != U32{0} { return false }
+        text: names_mod.name_text(names, names_mod.Name{id: tables.extra[at + 1]})
+        if tables.extra[at] == U32{0} && tables.extra[at + 6] == U32{0} { return kind == KIND_OPTION && text == "None" }
+        if tables.extra[at] != U32{0} {
+            decl: decl_written(program, file, names, names_mod.name_text(names, names_mod.Name{id: tables.extra[at]}))
+            if decl & U32{7} != DECL_TYPE || decl >> 3 != ty { return false }
+        }
+        return default_case(program, ty, tables.extra[at + 1])
+    }
+    if tag == .Ident {
+        decl: file_decl(program, file, tables.expr_a[row])
+        if decl & U32{7} == DECL_CONST { return default_const(program, decl, ty) }
+        return kind == KIND_OPTION && names_mod.name_text(names, names_mod.Name{id: tables.expr_a[row]}) == "None" && !name_declared(program, file, names, "None")
+    }
+    // `Shape.Empty`, `module.LIMIT` and `module.Shape.Empty`.
+    if tag == .Field {
+        base: Int{tables.expr_a[row] - tables.expr_base}
+        name: tables.expr_b[row]
+        ^owner: U32{0}
+        if tables.expr_tag[base] == .Ident {
+            decl: decl_member(program, file, tables.expr_a[base], name)
+            if decl & U32{7} == DECL_CONST { return default_const(program, decl, ty) }
+            owner = file_decl(program, file, tables.expr_a[base])
+        } else if tables.expr_tag[base] == .Field {
+            outer: Int{tables.expr_a[base] - tables.expr_base}
+            if tables.expr_tag[outer] == .Ident { owner = decl_member(program, file, tables.expr_a[outer], tables.expr_b[base]) }
+        }
+        return owner & U32{7} == DECL_TYPE && owner >> 3 == ty && default_case(program, ty, name)
+    }
+    // `[T]{}`, `[K:V]{}` and `T?{None}`, whose written head is the type.
+    if tag != .TypedLit || tables.expr_a[row] == U32{0} { return false }
+    if type_written(^program, file, names, tables.list_type[Int{tables.expr_a[row]} - 1]) != ty { return false }
+    if tables.typed_lit_bodies[Int{tables.expr_b[row]}] == .Empty { return kind == KIND_LIST || kind == KIND_CORE }
+    if tables.typed_lit_bodies[Int{tables.expr_b[row]}] == .Value(inner) { return kind == KIND_OPTION && default_settled(^program, file, names, tables, ty, inner.id) }
+    false
+}
+
+default_const: fn(program: Program, decl: U32, ty: U32) -> Bool {
+    row: Int{decl >> 3}
+    // A text or a list would have to be copied out of the constant.
+    type_plain(ty) && program.const_type[row] == ty && !program.const_late[row]
+}
+
+default_case: fn(program: Program, ty: U32, name: U32) -> Bool {
+    variant: variant_row(program, ty, name)
+    variant >= 0 && program.payload_start[variant] == program.payload_start[variant + 1]
 }
 
 // Follow only exact, unambiguous paths in the same package. No filesystem
@@ -381,6 +477,9 @@ finish_signatures: fn(program: ^Program, names: names_mod.NameTable, files: ^[Fi
                             .Read -> base
                         }
                         changed = true
+                    }
+                    loop (index, param) in func.params {
+                        if param.default == .Val(value) && default_settled(^program, files[at], names, source.parsed.program.tables, program.param_type[first + index] & PARAM_TYPE, value.id) { program.param_default[first + index] = value.id }
                     }
                     program.func_extended[function] = changed
                 }
@@ -506,6 +605,15 @@ finish_payloads: fn(program: ^Program, columns: ^Columns, names: names_mod.NameT
             if item == .Struct(def) {
                 loop field in def.fields {
                     prior: columns.field_type[field_index]
+                    program.late_field.push(false)
+                    if prior == TYPE_NONE && !field_hidden(field) {
+                        late: type_written(^program, files[at], names, field.ty)
+                        columns.field_type[field_index] = late
+                        program.late_field[field_index] = late != TYPE_NONE && late_open(program, late)
+                    }
+                    ^settled: U8{0}
+                    if field.default == .Val(value) && default_settled(^program, files[at], names, source.parsed.program.tables, columns.field_type[field_index], value.id) { settled = U8{1} }
+                    program.field_default.push(settled)
                     resolved: if prior != TYPE_NONE { prior } else { copy_component(^program, files[at], names, field.ty) }
                     program.copy_field.push(resolved)
                     field_index += 1
@@ -700,11 +808,13 @@ check_one: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameT
     first: Int{program.func_start[function]}
     loop (index, param) in func.params {
         ty: program.param_type[first + index]
-        if ty == U32{0} || ty & PARAM_TAKE != U32{0} || param.default != None {
+        if ty == U32{0} || (param.default != None && program.param_default[first + index] == U32{0}) {
             body.why = 191
             return false
         }
-        flags: if ty & PARAM_WRITE != U32{0} { LOCAL_BORROWED | LOCAL_CHANGEABLE } else { LOCAL_BORROWED }
+        // What a `^^` parameter names is this body's own, to free or to give
+        // away, but `^^` alone doesn't let the body change it.
+        flags: if ty & PARAM_WRITE != U32{0} { LOCAL_BORROWED | LOCAL_CHANGEABLE } else if ty & PARAM_TAKE != U32{0} { U8{0} } else { LOCAL_BORROWED }
         if !local_add(^body, program, file, param.name.id, ty & PARAM_TYPE, flags, U32{0}) { return false }
     }
     if func.pre.len() + func.post.len() > 0 && !marker_contracts(^body, ^program, file, names, tables, func, returns) { return false }
