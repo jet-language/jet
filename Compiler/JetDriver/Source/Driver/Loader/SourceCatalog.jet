@@ -9,6 +9,7 @@ use {
     diagnostic: jet_foundation.diagnostic
     foundation: jet_foundation.common
     names: jet_foundation.names
+    parser: jet_parser.shared
     sha256: jet_foundation.sha256
     source_file: jet_foundation.source_file
 }
@@ -403,6 +404,8 @@ build_source_catalog: fn(request: CompileRequest) -> SourceCatalogResult {
             diagnostics.push(diagnostic_without_span("E3502", "generated module `{generated.relative_path}` aliases another source", "one source path names one immutable byte sequence", "choose a distinct generated module path"))
             skip
         }
+        // A rewritten function is part of its own file, not a module beside it.
+        if generated.replaces != None { skip }
         path: generated_module_path(generated.package_identity, generated.relative_path)
         source_segments: unparsed_source_segments(path, generated.source.count_bytes(), shared3.SourceOrigin.CompilerGenerated)
         source_units.push(
@@ -421,6 +424,16 @@ build_source_catalog: fn(request: CompileRequest) -> SourceCatalogResult {
                 in_namespace: true,
             },
         )
+    }
+    loop index in 0..<source_units.len() {
+        if source_units[index].source_origin != shared3.SourceOrigin.Snapshot || source_units[index].embedded || source_units[index].file_index < 0 { skip }
+        file: snapshot.roots[source_units[index].root_index].files[source_units[index].file_index]
+        if !file_has_replaced(request, file.path) { skip }
+        source_units[index].source_segments[0].line_starts = parser.line_starts2(file.source.bytes())
+        added: replaced_file(request, file.path, file.source)
+        loop segment in added.segments.move() {
+            source_units[index].source_segments.push(segment)
+        }
     }
 
     ^entry_package_identity: ""
@@ -620,7 +633,16 @@ collect_source_files: fn(snapshot: AuthorizedSourceSnapshot, source_units: [Sour
                     diagnostics.push(diagnostic_without_span("E0003", "a snapshot source unit's path differs from its authorized file", "physical bytes and source identity remain attached to one checked file", "rebuild the source unit from its exact authorized file"))
                     skip
                 }
-                aggregate_file = Val(source_file.SourceFile{id: source_file.file_id(unit.path), path: unit.path.copy(), source: file.source.copy()})
+                ^text: file.source.copy()
+                // The new functions of a file come after its own text
+                // (replaced_file); the bytes between two segments are no
+                // file's, so they only hold their place here.
+                loop (at, segment) in unit.source_segments {
+                    if at == 0 { skip }
+                    added: find_generated_source_indexed(generated_sources, gen_paths, gen_slot, segment.source_file, ^diagnostics) ?? break
+                    text = "{text}{" ".repeat(segment.generated.start - text.count_bytes())}{added.source}"
+                }
+                aggregate_file = Val(source_file.SourceFile{id: source_file.file_id(unit.path), path: unit.path.copy(), source: text.move()})
             }
             .CompilerGenerated -> {
                 if unit.file_index != -1 || names.name_find(auth_paths, physical_path2(entry_root, unit.path)) != None {
@@ -635,7 +657,8 @@ collect_source_files: fn(snapshot: AuthorizedSourceSnapshot, source_units: [Sour
             }
         }
         aggregate: aggregate_file ?? skip
-        add_source_file_indexed(^files, ^added_paths, ^added_row, ^added_ids, aggregate, ^diagnostics)
+        // The text of several files is no file's: each segment adds its own.
+        if unit.source_segments.len() <= 1 { add_source_file_indexed(^files, ^added_paths, ^added_row, ^added_ids, aggregate, ^diagnostics) }
         aggregate_length: aggregate.source.count_bytes()
         ^previous_generated_end: -1
         loop segment in unit.source_segments {

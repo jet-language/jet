@@ -1332,8 +1332,9 @@ with the statements of a `#code { statements }` block. `f` is named directly,
 through its package's import (`orm.query`), or by a `FunctionInfo` value such
 as the `f` a `meta.events` handler hears.
 The rewritten function, its own declaration with the new body, is the
-generated module `rewrite_body/f` of `f`'s package, checked with the
-program, and its original text is withdrawn from its file. A line `#{f.body}`
+generated source `rewrite_body/f` of `f`'s package. It takes the place of the
+original text in `f`'s file, so the new body reads the names and imports of
+that file, and callers call `f` as before. A line `#{f.body}`
 in the block, written with the name the call gives `f`, pastes the original
 body there, so a rewrite can wrap it. Rewrites of one function compose in the
 order they run: a later rewrite's paste is the body the earlier ones made, so

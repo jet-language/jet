@@ -51,11 +51,6 @@ build_check_nodes: fn(request: shared4.CompileRequest, load: shared4.LoadResult,
         if shared4.unit_is_core(unit) { skip }
         ^subject: ""
         ^digest: ""
-        // A module a `Compiler` value made is checked under the authority and
-        // consent the build froze when `build` returned: a change to either
-        // is a new node identity, as a change to its bytes is. The node sorts
-        // its inputs by name.
-        ^unit_inputs: [BuildGraphInputDigest]{}
         if unit.source_origin == shared3_mod.SourceOrigin.Snapshot {
             digest = sha256.hex2(shared4.source_unit_text(request, unit) ?? return None)
             subject = build_source_subject(request, root, unit) ?? return None
@@ -69,26 +64,35 @@ build_check_nodes: fn(request: shared4.CompileRequest, load: shared4.LoadResult,
                 }
             } ?? -1
             if generated_index < 0 { skip }
-            generated: request.generated_modules[generated_index]
-            digest = sha256.hex2(generated.source)
-            if generated.authority != "" {
-                unit_inputs.push({name: "authority", digest: sha256.hex2(generated.authority)})
-            }
-            if generated.consent != "" {
-                unit_inputs.push({name: "consent", digest: sha256.hex2(generated.consent)})
-            }
-            owner: loop package in load.packages {
-                if package.identity == generated.package_identity {
-                    break package.root_index
-                }
-            } ?? return None
-            if owner < 0 || owner >= request.authorized_sources.roots.len() { return None }
-            subject = shared4.display_path(root, shared4.physical_path2(request.authorized_sources.roots[owner].canonical_path, generated.relative_path)).replace("\\", "/")
+            checks.push(build_generated_check(request, load, root, request.generated_modules[generated_index]) ?? return None)
+            skip
         }
-        checks.push(build_check_node(subject, digest, unit_inputs))
+        checks.push(build_check_node(subject, digest, [BuildGraphInputDigest]{}))
+    }
+    // A rewritten function is checked inside its own file, and is still an
+    // output of the build, with the authority and consent it was made under.
+    loop generated in request.generated_modules {
+        if generated.replaces == None { skip }
+        checks.push(build_generated_check(request, load, root, generated) ?? return None)
     }
     checks.sort_by(fn(left: BuildGraphNode, right: BuildGraphNode) { (left.subject <=> right.subject).then(left.key <=> right.key) })
     Val(checks.move())
+}
+
+// The `check` node of a module `build: fn` made. One a `Compiler` value made
+// is checked under the authority and consent the build froze when `build`
+// returned: a change to either is a new node identity, as a change to its
+// bytes is. The node sorts its inputs by name.
+build_generated_check: fn(request: shared4.CompileRequest, load: shared4.LoadResult, root: String, generated: shared4.GeneratedModule) -> BuildGraphNode? {
+    ^inputs: [BuildGraphInputDigest]{}
+    if generated.authority != "" { inputs.push({name: "authority", digest: sha256.hex2(generated.authority)}) }
+    if generated.consent != "" { inputs.push({name: "consent", digest: sha256.hex2(generated.consent)}) }
+    owner: loop package in load.packages {
+        if package.identity == generated.package_identity { break package.root_index }
+    } ?? return None
+    if owner < 0 || owner >= request.authorized_sources.roots.len() { return None }
+    subject: shared4.display_path(root, shared4.physical_path2(request.authorized_sources.roots[owner].canonical_path, generated.relative_path)).replace("\\", "/")
+    Val(build_check_node(subject, sha256.hex2(generated.source), inputs))
 }
 
 // The `check` node of the module `subject` names: its bytes' `digest`
@@ -1076,13 +1080,9 @@ build_consumer: fn(ast_names: names_mod.NameTable, diagnostic: foundation.Diagno
 // The response row of one selected generated module. A `meta.rewrite_body`
 // row becomes its function, the declaration's own text up to its body with
 // the new body, which replaces the declaration in its package's own file
-// (the loader blanks it there); the row belongs to that package, the build's
-// own or the dependency the root allowed. The module opens with that file's
-// module imports, so the function's markers, signature and body name what
-// they named there; a file import's path and a re-export stay the file's
-// own. A body that names core.perf as `jet_profiled_zone`, as Core's
-// `#Perf.Profiled` handler writes it (JET_DRIVER_PROFILED_IMPORT), gets that
-// import too, which its file need not hold. A line `#{f.body}` of the new
+// (replaced_file), so its markers, signature and body name what they named
+// there; the row belongs to that package, the build's own or the dependency
+// the root allowed. A line `#{f.body}` of the new
 // body is the original body, at that line's indentation. None when the
 // package declares no top-level function of that name with a braced body.
 #Error
@@ -1104,17 +1104,7 @@ build_generated_row: fn(ast_names: names_mod.NameTable, row: ^^shared3.BuildSess
                 ^lines: owned.source.split("\n").to_list()
                 loop lines.len() > 0 && lines[lines.len() - 1].trim() == "" { _: lines.pop() }
                 paste: "#{{{function}.body}}"
-                ^text: ""
-                loop import in module_row.program.imports {
-                    if import.is_pub || import.is_package_pub || import.kind == .File(_, _) { skip }
-                    start: (import.comptime_span ?? import.span).start
-                    text = "{text}{String.from_bytes(bytes[start..<import.span.end]) !! return Err(RewriteMissing{name: function})}\n"
-                }
-                if owned.source.contains("{PROFILED_ALIAS}.") && !text.contains(PROFILED_IMPORT) {
-                    text = "{text}{PROFILED_IMPORT}\n"
-                }
-                if text != "" { text = "{text}\n" }
-                text = "{text}{head}{{\n"
+                ^text: "{head}{{\n"
                 loop line in lines {
                     if line.trim() == "" { text = "{text}\n" } else if line.trim() == paste {
                         margin: line.removesuffix(paste)
@@ -1213,15 +1203,6 @@ build_session_package: fn(package: String, entry_path: String) -> String {
     file_name: parts.pop() ?? entry_path.copy()
     file_name.removesuffix(".jet")
 }
-
-// The import Core's `#Perf.Profiled` handler names core.perf through in the
-// bodies it writes (`jet_profiled_zone.zone(…)`), so a marked function whose
-// file imports core.perf under another name, or not at all, gets the zone.
-// jet_driver_build_generated_row adds it to each such body's module, and
-// jet_driver_build_profiled appends it to the entry file it stages.
-PROFILED_ALIAS: "jet_profiled_zone"
-
-PROFILED_IMPORT: "use jet_profiled_zone: core.perf"
 
 // The function jet_driver_build_profiled appends to the entry file it
 // stages, which hands Core's handler the build's `Compiler` value.
@@ -1329,7 +1310,7 @@ build_profiled: fn(request: ^shared4.CompileRequest, scope: ^BuildQueryScope, so
         return stopped
     }
     original: entry_file.source.move()
-    entry_file.source = "{original}\n{PROFILED_IMPORT}\n\n{PROFILED_ENTRY}: fn(compiler: Compiler) {{\n    {PROFILED_ALIAS}.profile(compiler)\n}}\n"
+    entry_file.source = "{original}\n{shared4.PROFILED_IMPORT}\n\n{PROFILED_ENTRY}: fn(compiler: Compiler) {{\n    {shared4.PROFILED_ALIAS}.profile(compiler)\n}}\n"
     request.authorized_sources.roots[root_index].files.insert(file_index, ^^entry_file)
     shared4.trace_step_begin(request.trace_sink, "build.plan.stage")
     // The staged compile keeps the request's entry path.

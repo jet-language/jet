@@ -817,9 +817,9 @@ doc_modules2: fn(request: shared4.CompileRequest, load: shared4.LoadResult, grap
                         return jet_driver_doc_modules_empty()
                     }
                     // A file with a function a `meta.rewrite_body` module
-                    // replaces was checked with that function withdrawn.
+                    // replaces was checked with the new one in its place.
                     if shared4.file_has_replaced(request, file.path) {
-                        if shared4.withdraw_replaced(request, file.path, file.source) != source {
+                        if shared4.replaced_file(request, file.path, file.source).text != source {
                             return jet_driver_doc_modules_empty()
                         }
                     } else {
@@ -1226,9 +1226,7 @@ function_key_count: fn(functions: [foundation.FnBody], key: String) -> Int {
 // module's `run: fn`, when it takes no parameter, else the synthesized
 // `__jet_entry_run` of a typed `run: fn(args: T)`.
 default_run_key: fn(load: shared4.LoadResult, functions: [foundation.FnBody]) -> String? {
-    // A `meta.rewrite_body` module that replaced the entry file's `run`
-    // holds it (jet_driver_entry_run_module).
-    key: types_mod.symbol_key_text(types_mod.SymbolKind.Function, names_mod.module_text(load.module_table, load.entry_run_module ?? load.entry_module_identity), "", "run")
+    key: types_mod.symbol_key_text(types_mod.SymbolKind.Function, names_mod.module_text(load.module_table, load.entry_module_identity), "", "run")
     typed_key: types_mod.symbol_key_text(types_mod.SymbolKind.Function, names_mod.module_text(load.module_table, load.entry_module_identity), "", items_mod.ENTRY_RUN_NAME)
     ^typed: false
     loop function in functions {
@@ -4585,6 +4583,14 @@ comptime_batch_new: fn() -> shared4.ComptimeBatch {
     shared4.ComptimeBatch{entries: [shared4.ComptimeEntry]{}, functions: [foundation.FnBody]{}, bare: true}
 }
 
+// The first foreign function outside Core among those a closure reaches.
+priv comptime_bound_foreign: fn(foreign: [shared3.ForeignFunction]) -> String? {
+    loop row in foreign {
+        if !names_mod.module_is_core(row.module_identity) { return Val(row.name.copy()) }
+    }
+    None
+}
+
 // Appends an item to `batch`, moving the functions of its checked closure
 // that the batch does not hold yet out of `functions` (left empty), and
 // adding the foreign functions it reaches that the batch does not hold yet.
@@ -6591,6 +6597,21 @@ comptime_run2: fn(
                         programs[0],
                         source.module_identity,
                     ))
+                    refused_any = true
+                    skip
+                }
+                // The evaluator loads no foreign library, so an item that reaches a
+                // foreign binding outside Core is refused and never built. A run
+                // that keeps going leaves the report to the effect check, which
+                // names the call itself (sema_effect_comptime_foreign_diagnostic).
+                if !source.local_value && !source.module_value && !source.runtime_check && comptime_bound_foreign(closure.foreign) == .Val(name) {
+                    if !keep_going {
+                        diagnostics.push(attach_program_source_location(
+                            shared3.error2("E0956", source.span, "`{source.name}` runs while compiling and calls the foreign function `{name}`", "the compile-time evaluator loads no foreign library to call into", "compute the value at run time, or without `{name}`"),
+                            programs[0],
+                            source.module_identity,
+                        ))
+                    }
                     refused_any = true
                     skip
                 }
@@ -12309,7 +12330,6 @@ compile_loaded_stages: fn(request: CompileRequest, core_cache: ^shared3.CoreBodi
         trace_sink: request.trace_sink,
     )!
     if eval_probes != None { registration_graph.eval_probes = eval_probes }
-    registration_graph.entry_run_module = load.entry_run_module.copy()
     loop co_root in load.co_roots {
         registration_graph.co_root_packages.push(co_root.package_identity.copy())
         registration_graph.co_entry_modules.push(co_root.entry_module_identity.copy())

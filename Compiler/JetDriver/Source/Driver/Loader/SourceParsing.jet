@@ -577,7 +577,7 @@ source_unit_text: fn(request: CompileRequest, unit: SourceUnit) -> String? {
     files: request.authorized_sources.roots[unit.root_index].files
     if unit.file_index < 0 || unit.file_index >= files.len() { return None }
     if file_has_replaced(request, files[unit.file_index].path) {
-        return Val(withdraw_replaced(request, files[unit.file_index].path, files[unit.file_index].source))
+        return Val(replaced_file(request, files[unit.file_index].path, files[unit.file_index].source).text)
     }
     Val(files[unit.file_index].source.copy())
 }
@@ -591,21 +591,63 @@ file_has_replaced: fn(request: CompileRequest, path: String) -> Bool {
     false
 }
 
+// The checked text of a file with replaced functions, and where each byte of
+// it came from.
+ReplacedFile: struct {
+    text: String,
+    segments: [shared3.SourceSegment],
+}
+
 // `source`, the authorized file at `path`, with each function a
-// `meta.rewrite_body` module replaces blanked.
-withdraw_replaced: fn(request: CompileRequest, path: String, source: String) -> String {
+// `meta.rewrite_body` module replaces blanked, and that module's text after
+// the file's own. The new body then reads the names of its file, and the file
+// calls it as before; every other offset of the file stays. A body that names
+// core.perf as `jet_profiled_zone`, as Core's `#Perf.Profiled` handler writes
+// it, gets that import once, which its file need not hold.
+replaced_file: fn(request: CompileRequest, path: String, source: String) -> ReplacedFile {
     ^bytes: source.bytes()
+    length: bytes.len()
     loop generated in request.generated_modules {
         replaced: generated.replaces ?? skip
-        if replaced.path != path || replaced.start < 0 || replaced.end > bytes.len() || replaced.start >= replaced.end {
+        if replaced.path != path || replaced.start < 0 || replaced.end > length || replaced.start >= replaced.end {
             skip
         }
         blank_bytes(^bytes, replaced.start, replaced.end)
     }
     // A replaced function starts and ends at ASCII bytes, and every byte
     // between becomes a space or keeps its line ending, so the text stays UTF-8.
-    String.from_bytes(bytes) !! source.copy()
+    ^text: String.from_bytes(bytes) !! source.copy()
+    ^segments: [shared3.SourceSegment]{}
+    ^zoned: false
+    loop generated in request.generated_modules {
+        if generated.replaces == .Val(replaced) && replaced.path == path {
+            text = "{text}\n"
+            if !zoned && generated.source.contains("{PROFILED_ALIAS}.") {
+                zoned = true
+                text = "{text}{PROFILED_IMPORT}\n"
+            }
+            start: text.count_bytes()
+            text = "{text}{generated.source}"
+            segments.push(shared3.SourceSegment{
+                generated: foundation.Span{start: start, end: text.count_bytes()},
+                source_file: generated_module_path(generated.package_identity, generated.relative_path),
+                source_start: 0,
+                line_starts: parser.line_starts2(generated.source.bytes()),
+                origin: shared3.SourceOrigin.CompilerGenerated,
+            })
+        }
+    }
+    ReplacedFile{text: text.move(), segments: segments.move()}
 }
+
+// The import Core's `#Perf.Profiled` handler names core.perf through in the
+// bodies it writes (`jet_profiled_zone.zone(…)`), so a marked function whose
+// file imports core.perf under another name, or not at all, gets the zone.
+// replaced_file adds it to such a function's file, and
+// jet_driver_build_profiled appends it to the entry file it stages.
+PROFILED_ALIAS: "jet_profiled_zone"
+
+PROFILED_IMPORT: "use jet_profiled_zone: core.perf"
 
 // Whether `relative_path` is a package's `package.jet` whose `source` declares
 // a top-level `build: fn` beside its manifest blocks.
