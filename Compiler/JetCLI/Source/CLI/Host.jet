@@ -1042,9 +1042,8 @@ native_with_plugin_parts: fn(executable: ^^backend.X64Executable, has_plugin_loa
     if !has_plugin_load || exe.image_end != 0 || exe.tail.len() < 64 { return exe }
     translator_path: cli_sys.executable()
     needs_text: needs.join("\n")
-    if elf.x64_executable_add_parts(exe.tail.copy(), [String]{"jet.plugin.translator", "jet.plugin.needs", "jet.plugin.sources"}, [[U8]]{translator_path.bytes(), needs_text.bytes(), sources.join("\n").bytes()}) == .Ok(with_parts) {
-        exe.tail = with_parts
-    }
+    // An image that can't take the parts stays as it was linked.
+    elf.x64_executable_append_parts(^exe.tail, [String]{"jet.plugin.translator", "jet.plugin.needs", "jet.plugin.sources"}, [[U8]]{translator_path.bytes(), needs_text.bytes(), sources.join("\n").bytes()}) !! ()
     exe
 }
 
@@ -5621,15 +5620,15 @@ NativeWritten: struct {
 
 // native_write, with the file's SHA-256 taken on a thread of its own beside
 // the write when the file is `executable.tail` whole (`image_end` 0).
-native_write_hashed: fn(path: String, executable: backend.X64Executable) -[FS, Env, FFI, State.Read]> NativeWritten {
+native_write_hashed: fn(path: String, executable: backend.X64Executable, threads: threads_mod.CompilerThreads) -[FS, Env, FFI, State.Read]> NativeWritten {
     ^written: NativeWritten{failure: None, sha256: ""}
     if executable.image_end != 0 {
-        written.failure = native_write(path, executable)
+        written.failure = native_write(path, executable, threads)
         return written
     }
     native_writing: #Task(.Group) {
         hashing: #Task native_tail_sha256(executable)
-        written.failure = native_write(path, executable)
+        written.failure = native_write(path, executable, threads)
         written.sha256 = threads_mod.compiler_threads_joined(hashing)
     }
     written
@@ -5641,9 +5640,9 @@ native_tail_sha256: fn(executable: backend.X64Executable) -> String { plugin_cry
 // link's side debug file as `path`.debug. The image is written to a new file
 // beside `path` and renamed over it: a program still running from the old
 // file keeps that file busy (ETXTBSY), and the rename never opens it.
-native_write: fn(path: String, executable: backend.X64Executable) -[FS, Env, FFI, State.Read]> NativeFailure? {
+native_write: fn(path: String, executable: backend.X64Executable, threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) -[FS, Env, FFI, State.Read]> NativeFailure? {
     staged: "{path}.{cli_sys.pid()}.new"
-    failure: loader.x64_executable_write(executable, staged)
+    failure: loader.x64_executable_write(executable, staged, threads)
     if failure != "" {
         cli_files.remove(staged).drop("a partial image is never named `path`")
         return Val(NativeFailure.Write{what: "couldn't write {path}: {failure}"})
@@ -6218,7 +6217,7 @@ build_binary: fn(file: String, name: String, command: String, color: Bool, optio
     built: build_native(file, command, options, result, ^^checked, snapshot, binary, invocation, color, recorded)
     if built == .Image(executable, path) && !link_hooked(options) {
         if result.trace_sink == .Val(sink) { sink.begin("native.write", "", -1, -1) }
-        written: native_write_hashed(path, executable)
+        written: native_write_hashed(path, executable, result.compiler_threads)
         written_sha256 = written.sha256.copy()
         if result.trace_sink == .Val(sink) { sink.end("native.write", executable.tail.len()) }
         if written.failure == .Val(failure) {
