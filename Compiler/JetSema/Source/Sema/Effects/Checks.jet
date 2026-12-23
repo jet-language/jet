@@ -17615,7 +17615,6 @@ effect_check_routes: fn(nodes: [shared3.EffectNode], inputs: [shared3.EffectModu
         rare: nodes[node_index].rare ?? skip
         if rare.routes.len() == 0 { skip }
         library: inputs[nodes[node_index].module_index].library_effects
-        ^route_diagnostics: [foundation.Diagnostic]{}
         loop route in rare.routes {
             ^inferred: [String]{}
             shared3.effect_set_union(^inferred, route.direct)
@@ -17623,6 +17622,7 @@ effect_check_routes: fn(nodes: [shared3.EffectNode], inputs: [shared3.EffectModu
             ^targets: [Int]{}
             ^side_adds: false
             ^marked: -1
+            ^written: route.span
             loop edge in route.call_edges {
                 if edge == "__jet_panic__" { skip }
                 target: shared3.effect_node_index(node_by_key, edge) ?? skip
@@ -17632,13 +17632,17 @@ effect_check_routes: fn(nodes: [shared3.EffectNode], inputs: [shared3.EffectModu
                 if nodes[target].rare == .Val(target_rare) {
                     loop name in target_rare.library_reached { reached.push(name.copy()) }
                     if target_rare.route == .Val(spec) {
-                        if spec.span.start == route.span.start && spec.span.end == route.span.end {
+                        // `app.mount(value)` registers a marked method under
+                        // the path its marker writes, after a prefix if any.
+                        if spec.verb == route.verb.to_lower() && spec.path != "" && route.path.ends_with(spec.path) {
                             side_adds = spec.side_adds
                             marked = target
+                            written = spec.span
                         }
                     }
                 }
             }
+            home: inputs[nodes[if marked >= 0 { marked } else { node_index }].module_index]
             if effect_route_is_safe(route.verb) {
                 found: effect_route_reach(inferred, reached, library)
                 ^offender_name: found.replaces.copy()
@@ -17649,30 +17653,31 @@ effect_check_routes: fn(nodes: [shared3.EffectNode], inputs: [shared3.EffectModu
                 }
                 if offender_name == "" { skip }
                 access_text: effect_access_label(offender_access)
-                route_diagnostics.push(
-                    shared3.error2(
+                shared3.effect_publish_diagnostics(
+                    ^diagnostics,
+                    home.source_segments,
+                    [shared3.error2(
                         "E0781",
-                        route.span,
+                        written,
                         "{route.verb} route `{route.path}` reaches `{offender_name}` (`{access_text}`), which modifies kept state",
                         "HTTP GET, HEAD, and OPTIONS requests must be safe and read-only so proxies, browsers, and retries can repeat them without modifying kept state",
                         "move this mutation to a `POST`, `PUT`, `PATCH`, or `DELETE` route, or keep the {route.verb} handler read-only",
-                    ),
+                    )],
                 )
                 skip
             }
             offender: effect_route_unrepeatable(nodes, inputs, solved, route, targets, marked, library) ?? skip
-            route_diagnostics.push(
-                shared3.error2(
+            shared3.effect_publish_diagnostics(
+                ^diagnostics,
+                home.source_segments,
+                [shared3.error2(
                     "E0786",
-                    route.span,
+                    written,
                     "{route.verb} route `{route.path}` reaches `{offender}`, which is not repeatable",
                     "HTTP PUT and DELETE requests are idempotent: a client, proxy, or retry may send one again, so handling it twice must leave kept data as handling it once did",
                     "mark `{offender}` `#Repeatable` when a second call leaves kept data unchanged, key it with `#Repeatable(key: ...)`, defer it with `app.enqueue`, or serve this work from a `POST` route",
-                ),
+                )],
             )
-        }
-        if route_diagnostics.len() > 0 {
-            shared3.effect_publish_diagnostics(^diagnostics, inputs[nodes[node_index].module_index].source_segments, route_diagnostics)
         }
     }
 }
