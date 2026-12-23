@@ -73,14 +73,19 @@ shared3: module {
 opt_strength: fn(m: Module, f: ^Function) -> Int {
     count: f.op.len()
     if count < 6 { return 0 }
-    ^has_loop: false
+    // Only a wrapping Mul inside a Loop can be reduced: look for one before
+    // counting every slot's writes and reads.
     ^has_mul: false
+    ^loop_end_at: -1
     loop at in 0..<count {
         op: f.op[at]
-        if op == .Loop { has_loop = true } else if op == .Mul { has_mul = true }
-        if has_loop && has_mul { break }
+        if op == .Loop && f.a[at] > loop_end_at { loop_end_at = f.a[at] }
+        if op == .Mul && at < loop_end_at && f.c[at] == OVERFLOW_WRAP {
+            has_mul = true
+            break
+        }
     }
-    if !has_loop || !has_mul { return 0 }
+    if !has_mul { return 0 }
 
     slots: f.slot_type.len()
     ^writes: [loop _ in 0..<slots { 0 }]
@@ -149,13 +154,15 @@ opt_strength: fn(m: Module, f: ^Function) -> Int {
         loop_end: f.a[loop_at]
         if loop_end <= loop_at + 2 || loop_end >= count { skip }
         ^has_inner: false
+        ^has_factor: false
         loop k in (loop_at + 1)..<loop_end {
             if f.op[k] == .Loop {
                 has_inner = true
                 break
             }
+            if f.op[k] == .Mul && f.c[k] == OVERFLOW_WRAP { has_factor = true }
         }
-        if has_inner { skip }
+        if has_inner || !has_factor { skip }
 
         // Count writes inside this loop per slot, and record top-level mask.
         ^loop_writes: [loop _ in 0..<slots { 0 }]

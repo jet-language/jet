@@ -180,6 +180,10 @@ SlotFacts: struct {
     prev: Int,
     own: Int,
     truth: Int,
+    // Sorted inline entries `(flag << 4) | pair | passive | immortal` (`pair`
+    // 1=true, 2=false; bit 2 = `OWN_GUARD_PASSIVE`; bit 3 = `OWN_GUARD_IMMORTAL`).
+    // Keeps every equivalent flag, including copied live flags, without
+    // shifting arbitrary-precision Int bitsets by large slot indices.
     guards: [Int],
     offset_root: Int,
     offset_delta: Int,
@@ -198,6 +202,7 @@ SlotFacts: struct {
     edge_guard_slot: Int,
     edge_live_mask: Int,
     table_copy_src: Int,
+    // Per holder root, a consumed box that can still address its payload.
     box_window: Int,
 }
 
@@ -217,34 +222,11 @@ PathFacts: struct {
 State2: struct {
     reachable: Bool,
     unsafe_depth: Int,
-    slots: [Int],
-    bools: [Int],
     // Whether the slot's type is Bool; it never changes.
     is_bool: [Bool],
-    // Sorted inline entries `(flag << 4) | pair | passive | immortal` (`pair`
-    // 1=true, 2=false; bit 2 = `OWN_GUARD_PASSIVE`; bit 3 = `OWN_GUARD_IMMORTAL`).
-    // Keeps every equivalent flag, including copied live flags, without
-    // shifting arbitrary-precision Int bitsets by large slot indices.
-    guards: [[Int]],
-    offset_root: [Int],
-    offset_delta: [Int],
-    load_source: [Int],
-    load_offset: [Int],
-    parts_left: [Int],
-    has_const: [Int],
-    const_val: [Int],
-    const_mask: [Int],
-    bool_alias: [Int],
-    null_test_slot: [Int],
-    null_test_eq: [Int],
-    eq_const_slot: [Int],
-    eq_const_val: [Int],
-    eq_const_is_eq: [Int],
-    edge_guard_slot: [Int],
-    edge_live_mask: [Int],
-    table_copy_src: [Int],
-    // Per holder root, a consumed box that can still address its payload.
-    box_window: [Int],
+    // The facts of every slot, one row each: a fork, a join and an undo move
+    // whole rows. A row's `prev` is the slot's newest journal entry.
+    rows: [SlotFacts],
     pending_results: [Result3]{[Result3]{}},
     last_poll_slot: Int,
     last_retained_slot: Int,
@@ -255,10 +237,10 @@ State2: struct {
     namers: [[Int]],
     loaders: [[Int]],
     // Rows as they were before their first change since each open fork, and
-    // the newest entry of each slot (-1: none). Entries from `mark` on belong
-    // to the innermost fork (-1: no fork is open, nothing is journaled).
+    // `SlotFacts.prev` links a slot's entries, newest first. Entries from
+    // `mark` on belong to the innermost fork (-1: no fork is open, nothing is
+    // journaled) and name each slot once.
     journal: [SlotFacts]{[SlotFacts]{}},
-    journal_at: [Int],
     mark: Int{-1},
     // The slots a return or a join looks at although no path wrote them: each
     // owned slot that may be live and each slot holding an edge word or
@@ -789,65 +771,55 @@ priv ir_verify_own_fill_lists: fn(count: Int) -> [[Int]] {
 }
 
 priv ir_verify_own_state_new: fn(slot_count: Int, param_count: Int, owned_slot: [Bool], context: Context3, key: String, f: shared3.Function) -> State2 {
-    ^slots: [Int]{}
+    ^rows: [SlotFacts]{}
     ^is_bool: [Bool]{}
-    ^parts_left: [Int]{}
     ^watched: [Int]{}
     ^is_watched: [Bool]{}
-    slots.try_reserve(slot_count) !! ()
+    rows.try_reserve(slot_count) !! ()
     is_bool.try_reserve(slot_count) !! ()
-    parts_left.try_reserve(slot_count) !! ()
     is_watched.try_reserve(slot_count) !! ()
     loop s in 0..<slot_count {
-        kind_row: f.slot_type[s]
-        is_bool.push(kind_row >= 0 && kind_row < context.type_kinds.len() && context.type_kinds[kind_row] == .Bool)
-        takes: s < param_count && owned_slot[s] && ir_verify_own_is_param_consumed(context.owned_types, key, f, s)
+        row: f.slot_type[s]
+        is_bool.push(row >= 0 && row < context.type_kinds.len() && context.type_kinds[row] == .Bool)
+        param: s < param_count && owned_slot[s]
+        takes: param && ir_verify_own_is_param_consumed(context.owned_types, key, f, s)
         is_watched.push(takes)
         if takes { watched.push(s) }
-        if s < param_count && owned_slot[s] {
-            if takes {
-                slots.push(OWN_LIVE)
-                row: f.slot_type[s]
-                parts_left.push(if row >= 0 && row < context.struct_drop_masks.len() { context.struct_drop_masks[row] } else { 0 })
-            } else {
-                slots.push(OWN_BORROWED)
-                parts_left.push(0)
-            }
-        } else {
-            slots.push(OWN_UNINIT)
-            parts_left.push(0)
-        }
+        rows.push(SlotFacts{
+            slot: s,
+            prev: -1,
+            own: if takes { OWN_LIVE } else if param { OWN_BORROWED } else { OWN_UNINIT },
+            truth: OWN_BOOL_UNKNOWN,
+            guards: [Int]{},
+            offset_root: -1,
+            offset_delta: 0,
+            load_source: -1,
+            load_offset: 0,
+            parts_left: if takes && row >= 0 && row < context.struct_drop_masks.len() { context.struct_drop_masks[row] } else { 0 },
+            has_const: 0,
+            const_val: 0,
+            const_mask: 0,
+            bool_alias: 0,
+            null_test_slot: -1,
+            null_test_eq: 0,
+            eq_const_slot: -1,
+            eq_const_val: 0,
+            eq_const_is_eq: 0,
+            edge_guard_slot: -1,
+            edge_live_mask: 0,
+            table_copy_src: -1,
+            box_window: -1,
+        })
     }
     State2{
         reachable: true,
         unsafe_depth: 0,
-        slots: slots,
-        bools: ir_verify_own_fill_ints(slot_count, OWN_BOOL_UNKNOWN),
         is_bool: is_bool,
-        guards: ir_verify_own_fill_lists(slot_count),
-        offset_root: ir_verify_own_fill_ints(slot_count, -1),
-        offset_delta: ir_verify_own_fill_ints(slot_count, 0),
-        load_source: ir_verify_own_fill_ints(slot_count, -1),
-        load_offset: ir_verify_own_fill_ints(slot_count, 0),
-        parts_left: parts_left,
-        has_const: ir_verify_own_fill_ints(slot_count, 0),
-        const_val: ir_verify_own_fill_ints(slot_count, 0),
-        const_mask: ir_verify_own_fill_ints(slot_count, 0),
-        bool_alias: ir_verify_own_fill_ints(slot_count, 0),
-        null_test_slot: ir_verify_own_fill_ints(slot_count, -1),
-        null_test_eq: ir_verify_own_fill_ints(slot_count, 0),
-        eq_const_slot: ir_verify_own_fill_ints(slot_count, -1),
-        eq_const_val: ir_verify_own_fill_ints(slot_count, 0),
-        eq_const_is_eq: ir_verify_own_fill_ints(slot_count, 0),
-        edge_guard_slot: ir_verify_own_fill_ints(slot_count, -1),
-        edge_live_mask: ir_verify_own_fill_ints(slot_count, 0),
-        table_copy_src: ir_verify_own_fill_ints(slot_count, -1),
-        box_window: ir_verify_own_fill_ints(slot_count, -1),
+        rows: rows,
         last_poll_slot: -1,
         last_retained_slot: -1,
         namers: ir_verify_own_fill_lists(slot_count),
         loaders: ir_verify_own_fill_lists(slot_count),
-        journal_at: ir_verify_own_fill_ints(slot_count, -1),
         watched: watched,
         is_watched: is_watched,
         left_at: ir_verify_own_fill_ints(slot_count, -1),
@@ -872,33 +844,7 @@ priv ir_verify_own_frame: fn(kind: Int, open_at: Int, end_at: Int, base: Int) ->
     }
 }
 
-priv ir_verify_own_facts: fn(state: State2, slot: Int) -> SlotFacts {
-    SlotFacts{
-        slot: slot,
-        prev: state.journal_at[slot],
-        own: state.slots[slot],
-        truth: state.bools[slot],
-        guards: state.guards[slot].copy(),
-        offset_root: state.offset_root[slot],
-        offset_delta: state.offset_delta[slot],
-        load_source: state.load_source[slot],
-        load_offset: state.load_offset[slot],
-        parts_left: state.parts_left[slot],
-        has_const: state.has_const[slot],
-        const_val: state.const_val[slot],
-        const_mask: state.const_mask[slot],
-        bool_alias: state.bool_alias[slot],
-        null_test_slot: state.null_test_slot[slot],
-        null_test_eq: state.null_test_eq[slot],
-        eq_const_slot: state.eq_const_slot[slot],
-        eq_const_val: state.eq_const_val[slot],
-        eq_const_is_eq: state.eq_const_is_eq[slot],
-        edge_guard_slot: state.edge_guard_slot[slot],
-        edge_live_mask: state.edge_live_mask[slot],
-        table_copy_src: state.table_copy_src[slot],
-        box_window: state.box_window[slot],
-    }
-}
+priv ir_verify_own_facts: fn(state: State2, slot: Int) -> SlotFacts { state.rows[slot].copy() }
 
 priv ir_verify_own_facts_equal: fn(a: SlotFacts, b: SlotFacts) -> Bool {
     a.own == b.own && a.truth == b.truth && ir_verify_own_guard_equal(a.guards, b.guards) && a.parts_left == b.parts_left
@@ -911,49 +857,22 @@ priv ir_verify_own_facts_equal: fn(a: SlotFacts, b: SlotFacts) -> Bool {
         && a.table_copy_src == b.table_copy_src && a.box_window == b.box_window
 }
 
-// Must come before every write to a column of `slot`: watches the slot, and
-// journals its row unless the innermost fork already holds it.
-priv ir_verify_own_touch: fn(state: ^State2, slot: Int) {
-    if !state.is_watched[slot] {
-        state.is_watched[slot] = true
-        state.watched.push(slot)
-    }
-    if state.journal_at[slot] >= state.mark { return }
-    state.row_visits += 1
-    before: ir_verify_own_facts(state, slot)
-    state.journal_at[slot] = state.journal.len()
-    state.journal.push(before)
+// Marks `slot` as one a return or a join looks at (State2.watched).
+priv ir_verify_own_watch: fn(state: ^State2, slot: Int) {
+    if state.is_watched[slot] { return }
+    state.is_watched[slot] = true
+    state.watched.push(slot)
 }
 
-// Writes `row` back whole. The caller has journaled the slot, or is undoing it.
-priv ir_verify_own_put: fn(state: ^State2, row: ^^SlotFacts) {
-    slot: row.slot
+// Must come before every write to the row of `slot`: watches the slot, and
+// journals its row unless the innermost fork already holds it.
+priv ir_verify_own_touch: fn(state: ^State2, slot: Int) {
+    ir_verify_own_watch(^state, slot)
+    if state.rows[slot].prev >= state.mark { return }
     state.row_visits += 1
-    if !state.is_watched[slot] {
-        state.is_watched[slot] = true
-        state.watched.push(slot)
-    }
-    state.slots[slot] = row.own
-    state.bools[slot] = row.truth
-    state.offset_root[slot] = row.offset_root
-    state.offset_delta[slot] = row.offset_delta
-    state.load_source[slot] = row.load_source
-    state.load_offset[slot] = row.load_offset
-    state.parts_left[slot] = row.parts_left
-    state.has_const[slot] = row.has_const
-    state.const_val[slot] = row.const_val
-    state.const_mask[slot] = row.const_mask
-    state.bool_alias[slot] = row.bool_alias
-    state.null_test_slot[slot] = row.null_test_slot
-    state.null_test_eq[slot] = row.null_test_eq
-    state.eq_const_slot[slot] = row.eq_const_slot
-    state.eq_const_val[slot] = row.eq_const_val
-    state.eq_const_is_eq[slot] = row.eq_const_is_eq
-    state.edge_guard_slot[slot] = row.edge_guard_slot
-    state.edge_live_mask[slot] = row.edge_live_mask
-    state.table_copy_src[slot] = row.table_copy_src
-    state.box_window[slot] = row.box_window
-    state.guards[slot] = row.guards.move()
+    at: state.journal.len()
+    state.journal.push(state.rows[slot].copy())
+    state.rows[slot].prev = at
 }
 
 // Opens a fork at the current state. Returns the enclosing fork's mark, which
@@ -967,17 +886,21 @@ priv ir_verify_own_fork: fn(state: ^State2) -> Int {
 // Closes the innermost fork and keeps the current state. The enclosing fork
 // inherits the rows of the slots it had not journaled itself.
 priv ir_verify_own_close_fork: fn(state: ^State2, outer: Int) {
-    ^rows: [SlotFacts]{}
-    state.row_visits += state.journal.len() - state.mark
-    loop state.journal.len() > state.mark { rows.push(state.journal.pop() ?? break) }
-    loop row in rows.move() {
-        if row.prev >= outer {
-            state.journal_at[row.slot] = row.prev
+    count: state.journal.len()
+    state.row_visits += count - state.mark
+    ^kept: state.mark
+    loop at in state.mark..<count {
+        slot: state.journal[at].slot
+        prev: state.journal[at].prev
+        if prev >= outer {
+            state.rows[slot].prev = prev
             skip
         }
-        state.journal_at[row.slot] = state.journal.len()
-        state.journal.push(row)
+        state.rows[slot].prev = kept
+        if kept != at { state.journal.swap(kept, at) }
+        kept += 1
     }
+    loop state.journal.len() > kept { _: state.journal.pop() }
     state.mark = outer
 }
 
@@ -994,21 +917,37 @@ priv ir_verify_own_path_since: fn(state: ^State2, base: Int) -> PathFacts {
 
 // Undoes every change since the innermost fork opened, at `depth` raw scopes.
 priv ir_verify_own_rewind: fn(state: ^State2, depth: Int) {
+    state.row_visits += state.journal.len() - state.mark
     loop state.journal.len() > state.mark {
         row: state.journal.pop() ?? break
-        state.journal_at[row.slot] = row.prev
-        ir_verify_own_put(^state, row)
+        slot: row.slot
+        ir_verify_own_watch(^state, slot)
+        state.rows[slot] = row
     }
     state.reachable = true
     state.unsafe_depth = depth
 }
 
 // Takes the path since the innermost fork out of `state` and leaves `state`
-// as it was there.
+// as it was there: each journaled row trades places with the slot's own.
 priv ir_verify_own_take_path: fn(state: ^State2, depth: Int) -> PathFacts {
-    path: if state.reachable { ir_verify_own_path_since(^state, state.mark) } else { ir_verify_own_path_none(false, 0) }
-    ir_verify_own_rewind(^state, depth)
-    path
+    if !state.reachable {
+        ir_verify_own_rewind(^state, depth)
+        return ir_verify_own_path_none(false, 0)
+    }
+    ^rows: [SlotFacts]{}
+    count: state.journal.len() - state.mark
+    state.row_visits += count
+    rows.try_reserve(count) !! ()
+    loop state.journal.len() > state.mark {
+        row: state.journal.pop() ?? break
+        slot: row.slot
+        ir_verify_own_watch(^state, slot)
+        rows.push(replace(^state.rows[slot], row))
+    }
+    unsafe_depth: state.unsafe_depth
+    state.unsafe_depth = depth
+    PathFacts{reachable: true, unsafe_depth: unsafe_depth, rows: rows}
 }
 
 // Follows `path` from the innermost fork, where `state` stands.
@@ -1016,9 +955,20 @@ priv ir_verify_own_enter_path: fn(state: ^State2, path: ^^PathFacts) {
     state.reachable = path.reachable
     state.unsafe_depth = path.unsafe_depth
     ir_verify_own_clear_call_tracking(^state)
-    loop row in path.rows.move() {
-        ir_verify_own_touch(^state, row.slot)
-        ir_verify_own_put(^state, row)
+    ^rows: path.rows.move()
+    state.row_visits += rows.len()
+    loop rows.len() > 0 {
+        row: rows.pop() ?? break
+        slot: row.slot
+        ir_verify_own_watch(^state, slot)
+        prev: state.rows[slot].prev
+        before: replace(^state.rows[slot], row)
+        if prev >= state.mark {
+            state.rows[slot].prev = prev
+            skip
+        }
+        state.rows[slot].prev = state.journal.len()
+        state.journal.push(before)
     }
 }
 
@@ -1037,7 +987,7 @@ priv ir_verify_own_join_exit: fn(state: ^State2, owned_slot: [Bool], exit: ^^Pat
 
 // The facts of `slot` at the open fork at `base`.
 priv ir_verify_own_base_facts: fn(state: State2, base: Int, slot: Int) -> SlotFacts {
-    ^at: state.journal_at[slot]
+    ^at: state.rows[slot].prev
     if at < base { return ir_verify_own_facts(state, slot) }
     loop state.journal[at].prev >= base { at = state.journal[at].prev }
     state.journal[at].copy()
@@ -1045,10 +995,10 @@ priv ir_verify_own_base_facts: fn(state: State2, base: Int, slot: Int) -> SlotFa
 
 // Whether a return or a join must look at `slot` even if no path wrote it.
 priv ir_verify_own_is_watchable: fn(state: State2, owned_slot: [Bool], slot: Int) -> Bool {
-    if state.edge_guard_slot[slot] >= 0 || state.edge_live_mask[slot] != 0 { return true }
+    if state.rows[slot].edge_guard_slot >= 0 || state.rows[slot].edge_live_mask != 0 { return true }
     if !owned_slot[slot] { return false }
-    st: state.slots[slot]
-    st == OWN_LIVE || st == OWN_MAYBE || (st != OWN_IMMORTAL && state.parts_left[slot] != 0)
+    st: state.rows[slot].own
+    st == OWN_LIVE || st == OWN_MAYBE || (st != OWN_IMMORTAL && state.rows[slot].parts_left != 0)
 }
 
 // Drops the watched slots that a return or a join can pass over. A later
@@ -1068,9 +1018,9 @@ priv ir_verify_own_prune_watched: fn(state: ^State2, owned_slot: [Bool]) {
 // `a` may be named after the slot being written, whose old value is gone, and
 // the clear leaves `a` as its own name. Read before that, a flag could become
 // the complement of itself.
-priv ir_verify_own_canon_alias: fn(alias: [Int], slot: Int) -> Int {
-    if slot < 0 || slot >= alias.len() { return 0 }
-    a: alias[slot]
+priv ir_verify_own_canon_alias: fn(state: State2, slot: Int) -> Int {
+    if slot < 0 || slot >= state.rows.len() { return 0 }
+    a: state.rows[slot].bool_alias
     if a != 0 { return a }
     slot + 1
 }
@@ -1183,8 +1133,8 @@ priv ir_verify_own_refer_load: fn(state: ^State2, source: Int, holder: Int) {
 
 // Records every flag and the edge word that guard `holder`.
 priv ir_verify_own_refer_guards: fn(state: ^State2, holder: Int) {
-    loop at in 0..<state.guards[holder].len() { ir_verify_own_refer(^state, state.guards[holder][at] >> 4, holder) }
-    ir_verify_own_refer(^state, state.edge_guard_slot[holder], holder)
+    loop at in 0..<state.rows[holder].guards.len() { ir_verify_own_refer(^state, state.rows[holder].guards[at] >> 4, holder) }
+    ir_verify_own_refer(^state, state.rows[holder].edge_guard_slot, holder)
 }
 
 // The slot an alias entry (`slot + 1`, negated for its complement) names;
@@ -1198,81 +1148,86 @@ priv ir_verify_own_alias_slot: fn(alias: Int) -> Int {
 priv ir_verify_own_copy_flag: fn(state: ^State2, src: Int, dst: Int, invert: Bool) {
     loop at in 0..<state.namers[src].len() {
         i: state.namers[src][at]
-        if state.guards[i].len() == 0 { skip }
-        raw: ir_verify_own_guard_get(state.guards[i], src)
+        if state.rows[i].guards.len() == 0 { skip }
+        raw: ir_verify_own_guard_get(state.rows[i].guards, src)
         pair: raw & 3
         if pair == 1 || pair == 2 {
             value: (if invert { 3 - pair } else { pair }) | (raw & (OWN_GUARD_PASSIVE | OWN_GUARD_IMMORTAL))
             ir_verify_own_touch(^state, i)
-            state.guards[i] = ir_verify_own_guard_with(state.guards[i], dst, value)
+            state.rows[i].guards = ir_verify_own_guard_with(state.rows[i].guards, dst, value)
             ir_verify_own_refer(^state, dst, i)
         }
     }
 }
 
+// Forgets everything a row knows but its owner state, truth and guards.
+priv ir_verify_own_clear_row: fn(row: ^SlotFacts) {
+    row.offset_root = -1
+    row.offset_delta = 0
+    row.load_source = -1
+    row.load_offset = 0
+    row.parts_left = 0
+    row.has_const = 0
+    row.const_val = 0
+    row.const_mask = 0
+    row.bool_alias = 0
+    row.null_test_slot = -1
+    row.null_test_eq = 0
+    row.eq_const_slot = -1
+    row.eq_const_val = 0
+    row.eq_const_is_eq = 0
+    row.edge_guard_slot = -1
+    row.edge_live_mask = 0
+    row.table_copy_src = -1
+    row.box_window = -1
+}
+
 // Clears derived metadata for `slot` when overwritten by a fresh definition,
 // and invalidates aliases/tests that depended on the old value of `slot`.
 priv ir_verify_own_clear_slot_meta: fn(state: ^State2, slot: Int, is_owned: Bool) {
-    if slot < 0 || slot >= state.slots.len() { return }
+    if slot < 0 || slot >= state.rows.len() { return }
     ir_verify_own_touch(^state, slot)
-    state.offset_root[slot] = -1
-    state.offset_delta[slot] = 0
-    state.load_source[slot] = -1
-    state.load_offset[slot] = 0
-    state.parts_left[slot] = 0
-    state.has_const[slot] = 0
-    state.const_val[slot] = 0
-    state.const_mask[slot] = 0
-    state.bool_alias[slot] = 0
-    state.null_test_slot[slot] = -1
-    state.null_test_eq[slot] = 0
-    state.eq_const_slot[slot] = -1
-    state.eq_const_val[slot] = 0
-    state.eq_const_is_eq[slot] = 0
-    state.edge_guard_slot[slot] = -1
-    state.edge_live_mask[slot] = 0
-    state.table_copy_src[slot] = -1
-    state.box_window[slot] = -1
+    ir_verify_own_clear_row(^state.rows[slot])
     pos: slot + 1
     neg: -(slot + 1)
     loop at in 0..<state.namers[slot].len() {
         k: state.namers[slot][at]
-        if state.box_window[k] == slot {
+        if state.rows[k].box_window == slot {
             ir_verify_own_touch(^state, k)
-            state.box_window[k] = -1
+            state.rows[k].box_window = -1
         }
         if is_owned {
-            if state.null_test_slot[k] == slot {
+            if state.rows[k].null_test_slot == slot {
                 ir_verify_own_touch(^state, k)
-                state.null_test_slot[k] = -1
+                state.rows[k].null_test_slot = -1
             }
         } else {
-            if state.bool_alias[k] == pos || state.bool_alias[k] == neg {
+            if state.rows[k].bool_alias == pos || state.rows[k].bool_alias == neg {
                 ir_verify_own_touch(^state, k)
-                state.bool_alias[k] = 0
+                state.rows[k].bool_alias = 0
             }
-            if state.guards[k].len() > 0 && ir_verify_own_guard_get(state.guards[k], slot) != 0 {
+            if state.rows[k].guards.len() > 0 && ir_verify_own_guard_get(state.rows[k].guards, slot) != 0 {
                 ir_verify_own_touch(^state, k)
-                state.guards[k] = ir_verify_own_guard_without(state.guards[k], slot)
+                state.rows[k].guards = ir_verify_own_guard_without(state.rows[k].guards, slot)
             }
-            if state.eq_const_slot[k] == slot {
+            if state.rows[k].eq_const_slot == slot {
                 ir_verify_own_touch(^state, k)
-                state.eq_const_slot[k] = -1
+                state.rows[k].eq_const_slot = -1
             }
-            if state.edge_guard_slot[k] == slot {
+            if state.rows[k].edge_guard_slot == slot {
                 ir_verify_own_touch(^state, k)
-                state.edge_guard_slot[k] = -1
-                state.edge_live_mask[k] = 0
+                state.rows[k].edge_guard_slot = -1
+                state.rows[k].edge_live_mask = 0
             }
         }
     }
     if is_owned {
         loop at in 0..<state.loaders[slot].len() {
             k: state.loaders[slot][at]
-            if state.load_source[k] == slot && state.load_offset[k] == OWN_SHARED_LOAD {
+            if state.rows[k].load_source == slot && state.rows[k].load_offset == OWN_SHARED_LOAD {
                 ir_verify_own_touch(^state, k)
-                state.load_source[k] = -1
-                state.load_offset[k] = 0
+                state.rows[k].load_source = -1
+                state.rows[k].load_offset = 0
             }
         }
     }
@@ -1313,17 +1268,17 @@ priv ir_verify_own_refined_matches: fn(arm: SlotFacts, held: Bool) -> Bool {
 // else as `state` holds it for both paths.
 priv ir_verify_own_arm_truth: fn(state: State2, arm: [SlotFacts], places: [Int], slot: Int) -> Int {
     at: places[slot]
-    if at >= 0 { arm[at].truth } else { state.bools[slot] }
+    if at >= 0 { arm[at].truth } else { state.rows[slot].truth }
 }
 
 priv ir_verify_own_arm_consts: fn(state: State2, arm: [SlotFacts], places: [Int], slot: Int) -> Int {
     at: places[slot]
-    if at >= 0 { arm[at].const_mask } else { state.const_mask[slot] }
+    if at >= 0 { arm[at].const_mask } else { state.rows[slot].const_mask }
 }
 
 priv ir_verify_own_arm_own: fn(state: State2, arm: [SlotFacts], places: [Int], slot: Int) -> Int {
     at: places[slot]
-    if at >= 0 { arm[at].own } else { state.slots[slot] }
+    if at >= 0 { arm[at].own } else { state.rows[slot].own }
 }
 
 // The box a holder lends to after a merge of its rows `a` and `b`. The right
@@ -1444,23 +1399,23 @@ priv ir_verify_own_join_guard: fn(state: State2, lefts: [SlotFacts], rights: [Sl
 // constants (`lefts`, `rights`) its edge slot can still hold, and drops the
 // parts of a slot that holds no value.
 priv ir_verify_own_merge_settles: fn(state: State2, lefts: [SlotFacts], rights: [SlotFacts], owned_slot: [Bool], edge_cands: [Int], slot: Int) -> Bool {
-    st: state.slots[slot]
+    st: state.rows[slot].own
     owned: owned_slot[slot]
-    e: state.edge_guard_slot[slot]
-    live: state.edge_live_mask[slot]
+    e: state.rows[slot].edge_guard_slot
+    live: state.rows[slot].edge_live_mask
     if e < 0 {
         if live != 0 { return true }
     } else {
         if owned && st != OWN_MAYBE { return true }
-        if !owned && state.bools[slot] != OWN_BOOL_UNKNOWN { return true }
+        if !owned && state.rows[slot].truth != OWN_BOOL_UNKNOWN { return true }
         if edge_cands.contains(e) {
             poss: ir_verify_own_arm_consts(state, lefts, state.left_at, e) | ir_verify_own_arm_consts(state, rights, state.right_at, e)
             if (live & poss) != live { return true }
         } else if edge_cands.len() > 0 && !owned { return true }
     }
     if !owned || st == OWN_LIVE || st == OWN_MAYBE || st == OWN_IMMORTAL { return false }
-    mark: if st == OWN_DEAD && state.guards[slot].len() > 0 { state.parts_left[slot] & OWN_PREFILL } else { 0 }
-    state.parts_left[slot] != mark
+    mark: if st == OWN_DEAD && state.rows[slot].guards.len() > 0 { state.rows[slot].parts_left & OWN_PREFILL } else { 0 }
+    state.rows[slot].parts_left != mark
 }
 
 // Preserves a boolean alias across a multi-way join when the arm without the
@@ -1470,7 +1425,7 @@ priv ir_verify_own_join_bool_alias: fn(state: State2, lefts: [SlotFacts], rights
     if !state.is_bool[a.slot] { return 0 }
     if a.bool_alias != 0 && b.truth != OWN_BOOL_UNKNOWN {
         base: ir_verify_own_alias_slot(a.bool_alias)
-        if base >= 0 && base < state.slots.len() && base != a.slot {
+        if base >= 0 && base < state.rows.len() && base != a.slot {
             base_b: ir_verify_own_arm_truth(state, rights, state.right_at, base)
             if base_b != OWN_BOOL_UNKNOWN && (a.bool_alias > 0) == (b.truth == base_b) {
                 return a.bool_alias
@@ -1479,7 +1434,7 @@ priv ir_verify_own_join_bool_alias: fn(state: State2, lefts: [SlotFacts], rights
     }
     if b.bool_alias != 0 && a.truth != OWN_BOOL_UNKNOWN {
         base: ir_verify_own_alias_slot(b.bool_alias)
-        if base >= 0 && base < state.slots.len() && base != a.slot {
+        if base >= 0 && base < state.rows.len() && base != a.slot {
             base_a: ir_verify_own_arm_truth(state, lefts, state.left_at, base)
             if base_a != OWN_BOOL_UNKNOWN && (b.bool_alias > 0) == (a.truth == base_a) {
                 return b.bool_alias
@@ -1689,7 +1644,7 @@ priv ir_verify_own_join_facts: fn(state: State2, lefts: [SlotFacts], rights: [Sl
 priv ir_verify_own_names_a_flag: fn(state: State2, joined: [SlotFacts], slot: Int) -> Bool {
     loop holder in state.namers[slot] {
         at: state.left_at[holder]
-        alias: if at >= 0 { joined[at].bool_alias } else { state.bool_alias[holder] }
+        alias: if at >= 0 { joined[at].bool_alias } else { state.rows[holder].bool_alias }
         if alias != 0 && ir_verify_own_alias_slot(alias) == slot { return true }
     }
     false
@@ -1713,7 +1668,7 @@ priv ir_verify_own_live_immortal_guards: fn(state: State2, live_rows: [SlotFacts
         cand: row.slot
         if owned_slot[cand] || !state.is_bool[cand] || row.truth == OWN_BOOL_UNKNOWN { skip }
         imm_idx: imm_at[cand]
-        imm_truth: if imm_idx >= 0 { imm_rows[imm_idx].truth } else { state.bools[cand] }
+        imm_truth: if imm_idx >= 0 { imm_rows[imm_idx].truth } else { state.rows[cand].truth }
         if imm_truth == row.truth { skip }
         pair: if row.truth == OWN_BOOL_TRUE { 1 } else { 2 }
         guards = ir_verify_own_guard_with(guards, cand, pair | OWN_GUARD_IMMORTAL)
@@ -1821,24 +1776,24 @@ priv ir_verify_own_path_join: fn(state: ^State2, base: Int, a: ^PathFacts, b: ^P
         if !owned_slot[row.slot] { edge_bools.push(row.slot) } else if row.own == OWN_MAYBE { owners.push(row.slot) }
     }
     loop slot in state.watched {
-        if state.left_at[slot] >= 0 || state.edge_guard_slot[slot] < 0 { skip }
-        if !owned_slot[slot] { edge_bools.push(slot) } else if state.slots[slot] == OWN_MAYBE { owners.push(slot) }
+        if state.left_at[slot] >= 0 || state.rows[slot].edge_guard_slot < 0 { skip }
+        if !owned_slot[slot] { edge_bools.push(slot) } else if state.rows[slot].own == OWN_MAYBE { owners.push(slot) }
     }
     loop slot in owners {
         ^at: state.left_at[slot]
-        e: if at >= 0 { joined[at].edge_guard_slot } else { state.edge_guard_slot[slot] }
+        e: if at >= 0 { joined[at].edge_guard_slot } else { state.rows[slot].edge_guard_slot }
         poss: ir_verify_own_arm_consts(state, joined, state.left_at, e)
         if poss == 0 { skip }
-        want: (if at >= 0 { joined[at].edge_live_mask } else { state.edge_live_mask[slot] }) & poss
+        want: (if at >= 0 { joined[at].edge_live_mask } else { state.rows[slot].edge_live_mask }) & poss
         state.row_visits += edge_bools.len()
         loop cand in edge_bools {
             from: state.left_at[cand]
-            word: if from >= 0 { joined[from].edge_guard_slot } else { state.edge_guard_slot[cand] }
+            word: if from >= 0 { joined[from].edge_guard_slot } else { state.rows[cand].edge_guard_slot }
             if word != e { skip }
-            cmask: (if from >= 0 { joined[from].edge_live_mask } else { state.edge_live_mask[cand] }) & poss
+            cmask: (if from >= 0 { joined[from].edge_live_mask } else { state.rows[cand].edge_live_mask }) & poss
             pair: if cmask == want { 1 } else if (poss - cmask) == want { 2 } else { 0 }
             // The merge names the flag actively, so a passive entry changes too.
-            held: if at >= 0 { ir_verify_own_guard_get(joined[at].guards, cand) } else { ir_verify_own_guard_get(state.guards[slot], cand) }
+            held: if at >= 0 { ir_verify_own_guard_get(joined[at].guards, cand) } else { ir_verify_own_guard_get(state.rows[slot].guards, cand) }
             if pair == 0 || (held & (pair | OWN_GUARD_PASSIVE)) == pair { skip }
             if at < 0 {
                 at = joined.len()
@@ -1860,7 +1815,7 @@ priv ir_verify_own_path_truth: fn(state: State2, path: PathFacts, slot: Int) -> 
     loop row in path.rows {
         if row.slot == slot { return row.truth }
     }
-    state.bools[slot]
+    state.rows[slot].truth
 }
 
 // Widens a Loop's next header against `header`, both paths from its entry
@@ -1912,26 +1867,26 @@ priv ir_verify_own_settle_header: fn(state: ^State2, owned_slot: [Bool], round: 
 }
 
 priv ir_verify_own_refine_one_bool: fn(state: ^State2, owned_slot: [Bool], cond: Int, taken: Bool) {
-    if cond < 0 || cond >= state.bools.len() { return }
+    if cond < 0 || cond >= state.rows.len() { return }
     ir_verify_own_touch(^state, cond)
-    state.bools[cond] = if taken { OWN_BOOL_TRUE } else { OWN_BOOL_FALSE }
+    state.rows[cond].truth = if taken { OWN_BOOL_TRUE } else { OWN_BOOL_FALSE }
     loop at in 0..<state.namers[cond].len() {
         s: state.namers[cond][at]
         if !owned_slot[s] { skip }
-        if state.guards[s].len() == 0 { skip }
-        raw: ir_verify_own_guard_get(state.guards[s], cond)
+        if state.rows[s].guards.len() == 0 { skip }
+        raw: ir_verify_own_guard_get(state.rows[s].guards, cond)
         if (raw & OWN_GUARD_PASSIVE) != 0 { skip }
         pair: raw & 3
         if pair != 1 && pair != 2 { skip }
-        st: state.slots[s]
-        assembling: st == OWN_DEAD && (state.parts_left[s] & OWN_PREFILL) != 0
+        st: state.rows[s].own
+        assembling: st == OWN_DEAD && (state.rows[s].parts_left & OWN_PREFILL) != 0
         if st != OWN_MAYBE && st != OWN_LIVE && !assembling { skip }
         // Keep sibling active guards passively on `s` itself so a later merge
         // can re-establish them without feeding `bools` (which prunes edges)
         // or contaminating unrelated slots.
         ^kept: [Int]{}
         if st == OWN_MAYBE || assembling {
-            loop entry in state.guards[s] {
+            loop entry in state.rows[s].guards {
                 if (entry & OWN_GUARD_PASSIVE) != 0 { skip }
                 other: entry >> 4
                 opair: entry & 3
@@ -1940,41 +1895,41 @@ priv ir_verify_own_refine_one_bool: fn(state: ^State2, owned_slot: [Bool], cond:
                 }
             }
         } else if st == OWN_LIVE && (pair == 1) == taken {
-            loop entry in state.guards[s] {
+            loop entry in state.rows[s].guards {
                 if (entry >> 4) != cond { kept.push(entry) }
             }
         }
         ir_verify_own_touch(^state, s)
         if (pair == 1) == taken {
-            state.slots[s] = if assembling { OWN_IMMORTAL } else { OWN_LIVE }
+            state.rows[s].own = if assembling { OWN_IMMORTAL } else { OWN_LIVE }
         } else {
-            state.slots[s] = if st == OWN_LIVE {
+            state.rows[s].own = if st == OWN_LIVE {
                 if (raw & OWN_GUARD_IMMORTAL) != 0 { OWN_IMMORTAL } else { OWN_UNSAFE }
             } else { OWN_DEAD }
-            state.parts_left[s] = 0
+            state.rows[s].parts_left = 0
         }
-        state.guards[s] = kept
-        state.edge_guard_slot[s] = -1
-        state.edge_live_mask[s] = 0
+        state.rows[s].guards = kept
+        state.rows[s].edge_guard_slot = -1
+        state.rows[s].edge_live_mask = 0
     }
 }
 
 priv ir_verify_own_refine_branch: fn(context: Context3, f: shared3.Function, state: ^State2, owned_slot: [Bool], cond: Int, taken: Bool, fixup_offsets: [Int]) {
-    if cond < 0 || cond >= state.bools.len() { return }
+    if cond < 0 || cond >= state.rows.len() { return }
     // A close or drop remains in the IR after its armed flag was cleared or a
     // dominating branch already proved the condition's truth value.
     // Only prune a proven constant or proven boolean edge, never an inferred ownership guard.
     contra: if taken { OWN_BOOL_FALSE } else { OWN_BOOL_TRUE }
-    if !owned_slot[cond] && ((state.has_const[cond] == 1 && state.const_val[cond] == (if taken { 0 } else { 1 })) || state.bools[cond] == contra) {
+    if !owned_slot[cond] && ((state.rows[cond].has_const == 1 && state.rows[cond].const_val == (if taken { 0 } else { 1 })) || state.rows[cond].truth == contra) {
         state.reachable = false
         return
     }
-    n: state.slots.len()
+    n: state.rows.len()
     ir_verify_own_refine_one_bool(^state, owned_slot, cond, taken)
     // V13: propagate branch truthiness through canonical boolean aliases (`Copy`, `Not`, `Ne _, 0`, `Eq _, 0`),
     // including sibling aliases that share the same canonical base.
     if !owned_slot[cond] {
-        raw: ir_verify_own_canon_alias(state.bool_alias, cond)
+        raw: ir_verify_own_canon_alias(state, cond)
         if raw != 0 {
             base: if raw > 0 { raw - 1 } else { (-raw) - 1 }
             base_taken: if raw > 0 { taken } else { !taken }
@@ -1987,7 +1942,7 @@ priv ir_verify_own_refine_branch: fn(context: Context3, f: shared3.Function, sta
                 loop at in 0..<state.namers[base].len() {
                     other: state.namers[base][at]
                     if other == cond || other == base || owned_slot[other] { skip }
-                    other_raw: state.bool_alias[other]
+                    other_raw: state.rows[other].bool_alias
                     if other_raw == pos_base {
                         ir_verify_own_refine_one_bool(^state, owned_slot, other, base_taken)
                     } else if other_raw == neg_base {
@@ -1998,20 +1953,20 @@ priv ir_verify_own_refine_branch: fn(context: Context3, f: shared3.Function, sta
         }
     }
     // V12: null / inline-Option absent-branch refinement (`s == 0` or `s == IR_OPTION_INT_NONE`).
-    if state.null_test_slot[cond] >= 0 {
-        target: state.null_test_slot[cond]
-        is_null_branch: (state.null_test_eq[cond] == 1 && taken) || (state.null_test_eq[cond] == 0 && !taken)
+    if state.rows[cond].null_test_slot >= 0 {
+        target: state.rows[cond].null_test_slot
+        is_null_branch: (state.rows[cond].null_test_eq == 1 && taken) || (state.rows[cond].null_test_eq == 0 && !taken)
         if is_null_branch && target >= 0 && target < n {
-            if owned_slot[target] && (state.slots[target] == OWN_LIVE || state.slots[target] == OWN_MAYBE) {
+            if owned_slot[target] && (state.rows[target].own == OWN_LIVE || state.rows[target].own == OWN_MAYBE) {
                 ir_verify_own_touch(^state, target)
-                state.slots[target] = OWN_IMMORTAL
-                state.guards[target] = [Int]{}
-                state.parts_left[target] = 0
+                state.rows[target].own = OWN_IMMORTAL
+                state.rows[target].guards = [Int]{}
+                state.rows[target].parts_left = 0
             }
             // V15: null handle/wrapper member inside `ir_drop_part` / `ir_wrapper_drop` owns nothing.
-            if state.load_source[target] >= 0 {
-                subj: state.load_source[target]
-                off: state.load_offset[target]
+            if state.rows[target].load_source >= 0 {
+                subj: state.rows[target].load_source
+                off: state.rows[target].load_offset
                 if subj >= 0 && subj < n && ir_verify_own_tracks_parts(f, state, subj) {
                     ^_: ir_verify_own_clear_part(context, f, ^state, subj, off, fixup_offsets)
                 }
@@ -2019,43 +1974,43 @@ priv ir_verify_own_refine_branch: fn(context: Context3, f: shared3.Function, sta
         }
     }
     // V13: `edge == k` refinement for `ir_loop_join`.
-    if state.eq_const_slot[cond] >= 0 {
-        e: state.eq_const_slot[cond]
-        val: state.eq_const_val[cond]
-        if e >= 0 && e < n && val >= 0 && val < 60 && state.const_mask[e] != 0 {
+    if state.rows[cond].eq_const_slot >= 0 {
+        e: state.rows[cond].eq_const_slot
+        val: state.rows[cond].eq_const_val
+        if e >= 0 && e < n && val >= 0 && val < 60 && state.rows[e].const_mask != 0 {
             bit: 1 << val
-            is_eq: (state.eq_const_is_eq[cond] == 1 && taken) || (state.eq_const_is_eq[cond] == 0 && !taken)
-            next_mask: if is_eq { state.const_mask[e] & bit } else { state.const_mask[e] - (state.const_mask[e] & bit) }
+            is_eq: (state.rows[cond].eq_const_is_eq == 1 && taken) || (state.rows[cond].eq_const_is_eq == 0 && !taken)
+            next_mask: if is_eq { state.rows[e].const_mask & bit } else { state.rows[e].const_mask - (state.rows[e].const_mask & bit) }
             ir_verify_own_touch(^state, e)
-            state.const_mask[e] = next_mask
+            state.rows[e].const_mask = next_mask
             if is_eq && next_mask != 0 {
-                state.has_const[e] = 1
-                state.const_val[e] = val
+                state.rows[e].has_const = 1
+                state.rows[e].const_val = val
             }
             if next_mask != 0 {
                 loop at in 0..<state.namers[e].len() {
                     s: state.namers[e][at]
-                    if state.edge_guard_slot[s] != e { skip }
-                    live: state.edge_live_mask[s] & next_mask
+                    if state.rows[s].edge_guard_slot != e { skip }
+                    live: state.rows[s].edge_live_mask & next_mask
                     ir_verify_own_touch(^state, s)
-                    if owned_slot[s] && state.slots[s] == OWN_MAYBE {
+                    if owned_slot[s] && state.rows[s].own == OWN_MAYBE {
                         if live == next_mask {
-                            state.slots[s] = OWN_LIVE
-                            state.guards[s] = [Int]{}
-                            state.edge_guard_slot[s] = -1
+                            state.rows[s].own = OWN_LIVE
+                            state.rows[s].guards = [Int]{}
+                            state.rows[s].edge_guard_slot = -1
                         } else if live == 0 {
-                            state.slots[s] = OWN_DEAD
-                            state.guards[s] = [Int]{}
-                            state.parts_left[s] = 0
-                            state.edge_guard_slot[s] = -1
+                            state.rows[s].own = OWN_DEAD
+                            state.rows[s].guards = [Int]{}
+                            state.rows[s].parts_left = 0
+                            state.rows[s].edge_guard_slot = -1
                         }
-                    } else if !owned_slot[s] && state.bools[s] == OWN_BOOL_UNKNOWN {
+                    } else if !owned_slot[s] && state.rows[s].truth == OWN_BOOL_UNKNOWN {
                         if live == next_mask {
-                            state.bools[s] = OWN_BOOL_TRUE
-                            state.edge_guard_slot[s] = -1
+                            state.rows[s].truth = OWN_BOOL_TRUE
+                            state.rows[s].edge_guard_slot = -1
                         } else if live == 0 {
-                            state.bools[s] = OWN_BOOL_FALSE
-                            state.edge_guard_slot[s] = -1
+                            state.rows[s].truth = OWN_BOOL_FALSE
+                            state.rows[s].edge_guard_slot = -1
                         }
                     }
                 }
@@ -2076,20 +2031,20 @@ priv ir_verify_own_save_result: fn(state: ^State2, root: Int) {
     }
     state.pending_results.push(Result3{
         root: root,
-        previous: state.slots[root],
-        parts: state.parts_left[root],
-        guards: state.guards[root].copy(),
-        edge_slot: state.edge_guard_slot[root],
-        edge_mask: state.edge_live_mask[root],
-        offset_root: state.offset_root[root],
-        offset_delta: state.offset_delta[root],
-        load_source: state.load_source[root],
-        load_offset: state.load_offset[root],
-        table_copy_src: state.table_copy_src[root],
-        box_window: state.box_window[root],
-        has_const: state.has_const[root],
-        const_val: state.const_val[root],
-        const_mask: state.const_mask[root],
+        previous: state.rows[root].own,
+        parts: state.rows[root].parts_left,
+        guards: state.rows[root].guards.copy(),
+        edge_slot: state.rows[root].edge_guard_slot,
+        edge_mask: state.rows[root].edge_live_mask,
+        offset_root: state.rows[root].offset_root,
+        offset_delta: state.rows[root].offset_delta,
+        load_source: state.rows[root].load_source,
+        load_offset: state.rows[root].load_offset,
+        table_copy_src: state.rows[root].table_copy_src,
+        box_window: state.rows[root].box_window,
+        has_const: state.rows[root].has_const,
+        const_val: state.rows[root].const_val,
+        const_mask: state.rows[root].const_mask,
     })
 }
 
@@ -2098,28 +2053,28 @@ priv ir_verify_own_stop_results: fn(state: ^State2, cond: Int) {
     loop at in 0..<state.pending_results.len() {
         root: state.pending_results[at].root
         ir_verify_own_touch(^state, root)
-        state.slots[root] = state.pending_results[at].previous
-        state.parts_left[root] = state.pending_results[at].parts
-        state.guards[root] = state.pending_results[at].guards.copy()
-        state.edge_guard_slot[root] = state.pending_results[at].edge_slot
-        state.edge_live_mask[root] = state.pending_results[at].edge_mask
-        state.offset_root[root] = state.pending_results[at].offset_root
-        state.offset_delta[root] = state.pending_results[at].offset_delta
-        state.load_source[root] = state.pending_results[at].load_source
-        state.load_offset[root] = state.pending_results[at].load_offset
-        state.table_copy_src[root] = state.pending_results[at].table_copy_src
-        state.box_window[root] = state.pending_results[at].box_window
-        state.has_const[root] = state.pending_results[at].has_const
-        state.const_val[root] = state.pending_results[at].const_val
-        state.const_mask[root] = state.pending_results[at].const_mask
+        state.rows[root].own = state.pending_results[at].previous
+        state.rows[root].parts_left = state.pending_results[at].parts
+        state.rows[root].guards = state.pending_results[at].guards.copy()
+        state.rows[root].edge_guard_slot = state.pending_results[at].edge_slot
+        state.rows[root].edge_live_mask = state.pending_results[at].edge_mask
+        state.rows[root].offset_root = state.pending_results[at].offset_root
+        state.rows[root].offset_delta = state.pending_results[at].offset_delta
+        state.rows[root].load_source = state.pending_results[at].load_source
+        state.rows[root].load_offset = state.pending_results[at].load_offset
+        state.rows[root].table_copy_src = state.pending_results[at].table_copy_src
+        state.rows[root].box_window = state.pending_results[at].box_window
+        state.rows[root].has_const = state.pending_results[at].has_const
+        state.rows[root].const_val = state.pending_results[at].const_val
+        state.rows[root].const_mask = state.pending_results[at].const_mask
     }
 }
 
 priv ir_verify_own_set_parts: fn(context: Context3, f: shared3.Function, state: ^State2, slot: Int) {
-    if slot < 0 || slot >= state.parts_left.len() { return }
+    if slot < 0 || slot >= state.rows.len() { return }
     row: f.slot_type[slot]
     ir_verify_own_touch(^state, slot)
-    state.parts_left[slot] = if row >= 0 && row < context.struct_drop_masks.len() { context.struct_drop_masks[row] } else { 0 }
+    state.rows[slot].parts_left = if row >= 0 && row < context.struct_drop_masks.len() { context.struct_drop_masks[row] } else { 0 }
 }
 
 priv ir_verify_own_part_bit: fn(context: Context3, row: Int, off: Int, fixup_offsets: [Int]) -> Int {
@@ -2138,19 +2093,19 @@ priv ir_verify_own_part_bit: fn(context: Context3, row: Int, off: Int, fixup_off
 // Offset chains already carry their root and cumulative byte offset. A
 // first member can also start at zero, but has a different type row.
 priv ir_verify_own_whole_cell: fn(f: shared3.Function, state: State2, slot: Int, root: Int) -> Bool {
-    slot == root || (slot >= 0 && slot < state.slots.len() && state.offset_root[slot] == root
-        && state.offset_delta[slot] == 0 && f.slot_type[slot] == f.slot_type[root])
+    slot == root || (slot >= 0 && slot < state.rows.len() && state.rows[slot].offset_root == root
+        && state.rows[slot].offset_delta == 0 && f.slot_type[slot] == f.slot_type[root])
 }
 
 // A successful fixup owns just the member it wrote. A whole-value helper
 // commits all members together. A stopped helper commits neither: save the
 // *previous* mask, including any earlier successful fixups, for the poll.
 priv ir_verify_own_fixup: fn(context: Context3, f: shared3.Function, state: ^State2, frames: ^FrameList, address: Int, delta: Int, call: Bool) {
-    if address < 0 || address >= state.slots.len() { return }
-    base: state.offset_root[address]
+    if address < 0 || address >= state.rows.len() { return }
+    base: state.rows[address].offset_root
     root: if base >= 0 { base } else { address }
-    if root < 0 || root >= state.slots.len() { return }
-    parts: state.parts_left[root]
+    if root < 0 || root >= state.rows.len() { return }
+    parts: state.rows[root].parts_left
     if (parts & OWN_PREFILL) == 0 { return }
     if call { ir_verify_own_save_result(^state, root) }
     whole: call && ir_verify_own_whole_cell(f, state, address, root)
@@ -2160,19 +2115,19 @@ priv ir_verify_own_fixup: fn(context: Context3, f: shared3.Function, state: ^Sta
     // released on some paths and still being assembled on the others.
     // A whole-value result is live on every path.
     ir_verify_own_touch(^state, root)
-    state.guards[root] = [Int]{}
-    state.edge_guard_slot[root] = -1
-    state.edge_live_mask[root] = 0
-    if whole || (state.slots[root] != OWN_MAYBE && state.slots[root] != OWN_DEAD) {
-        state.slots[root] = OWN_LIVE
+    state.rows[root].guards = [Int]{}
+    state.rows[root].edge_guard_slot = -1
+    state.rows[root].edge_live_mask = 0
+    if whole || (state.rows[root].own != OWN_MAYBE && state.rows[root].own != OWN_DEAD) {
+        state.rows[root].own = OWN_LIVE
     } else {
-        state.slots[root] = OWN_MAYBE
+        state.rows[root].own = OWN_MAYBE
     }
     if whole {
         ir_verify_own_set_parts(context, f, ^state, root)
         return
     }
-    off: state.offset_delta[address] + delta
+    off: state.rows[address].offset_delta + delta
     row: f.slot_type[root]
     ^bit: ir_verify_own_part_bit(context, row, off, frames.fixup_offsets)
     if bit == 0 {
@@ -2181,7 +2136,7 @@ priv ir_verify_own_fixup: fn(context: Context3, f: shared3.Function, state: ^Sta
     }
     acquired: parts | bit
     full: context.struct_drop_masks[row]
-    state.parts_left[root] = if acquired == (OWN_PREFILL | full) { full } else { acquired }
+    state.rows[root].parts_left = if acquired == (OWN_PREFILL | full) { full } else { acquired }
 }
 
 // A whole-value transfer publishes the copy, even when all its dynamic
@@ -2190,20 +2145,20 @@ priv ir_verify_own_fixup: fn(context: Context3, f: shared3.Function, state: ^Sta
 // released on some paths is published only where it is being assembled,
 // which its guard still names.
 priv ir_verify_own_publish: fn(context: Context3, f: shared3.Function, state: ^State2, slot: Int) {
-    if (state.parts_left[slot] & OWN_PREFILL) == 0 { return }
-    st: state.slots[slot]
+    if (state.rows[slot].parts_left & OWN_PREFILL) == 0 { return }
+    st: state.rows[slot].own
     ir_verify_own_touch(^state, slot)
     if st == OWN_DEAD {
-        state.slots[slot] = OWN_MAYBE
+        state.rows[slot].own = OWN_MAYBE
     } else if st != OWN_MAYBE {
-        state.slots[slot] = OWN_LIVE
+        state.rows[slot].own = OWN_LIVE
     }
     ir_verify_own_set_parts(context, f, ^state, slot)
 }
 
 priv ir_verify_own_tracks_parts: fn(f: shared3.Function, state: State2, slot: Int) -> Bool {
-    state.slots[slot] == OWN_LIVE && state.parts_left[slot] != 0
-        && (f.slot_kind[slot] == .Temp || (state.parts_left[slot] & OWN_PREFILL) != 0)
+    state.rows[slot].own == OWN_LIVE && state.rows[slot].parts_left != 0
+        && (f.slot_kind[slot] == .Temp || (state.rows[slot].parts_left & OWN_PREFILL) != 0)
 }
 
 // A new owner written over member `off` of `root` displaces the old bytes.
@@ -2213,27 +2168,27 @@ priv ir_verify_own_tracks_parts: fn(f: shared3.Function, state: State2, slot: In
 // owns it, and each later one shares that single obligation, so
 // releasing any one of them ends it (see ir_verify_own_release_shared).
 priv ir_verify_own_replace_member: fn(context: Context3, f: shared3.Function, owned_slot: [Bool], state: ^State2, root: Int, off: Int, fixup_offsets: [Int]) {
-    if root < 0 || root >= state.slots.len() { return }
-    parts: state.parts_left[root]
+    if root < 0 || root >= state.rows.len() { return }
+    parts: state.rows[root].parts_left
     if !ir_verify_own_tracks_parts(f, state, root) && (parts & OWN_PREFILL) == 0 { return }
     bit: ir_verify_own_part_bit(context, f.slot_type[root], off, fixup_offsets)
-    acquired: bit != 0 && (parts & bit) != 0 && state.slots[root] == OWN_LIVE
+    acquired: bit != 0 && (parts & bit) != 0 && state.rows[root].own == OWN_LIVE
     ^holder: -1
     loop at in 0..<state.loaders[root].len() {
         s: state.loaders[root][at]
-        if state.load_source[s] != root || state.load_offset[s] != off { skip }
+        if state.rows[s].load_source != root || state.rows[s].load_offset != off { skip }
         ir_verify_own_touch(^state, s)
-        state.load_source[s] = -1
-        state.load_offset[s] = 0
-        if !acquired || !owned_slot[s] || state.slots[s] != OWN_BORROWED { skip }
+        state.rows[s].load_source = -1
+        state.rows[s].load_offset = 0
+        if !acquired || !owned_slot[s] || state.rows[s].own != OWN_BORROWED { skip }
         if holder < 0 {
             holder = s
-            state.slots[s] = OWN_LIVE
-            state.guards[s] = [Int]{}
+            state.rows[s].own = OWN_LIVE
+            state.rows[s].guards = [Int]{}
             ir_verify_own_set_parts(context, f, ^state, s)
         } else {
-            state.load_source[s] = holder
-            state.load_offset[s] = OWN_SHARED_LOAD
+            state.rows[s].load_source = holder
+            state.rows[s].load_offset = OWN_SHARED_LOAD
             ir_verify_own_refer_load(^state, holder, s)
         }
     }
@@ -2242,14 +2197,14 @@ priv ir_verify_own_replace_member: fn(context: Context3, f: shared3.Function, ow
 // Releases a saved load that shares a displaced member with its first
 // holder. Returns false for any other slot.
 priv ir_verify_own_release_shared: fn(m: shared3.Module, f: shared3.Function, state: ^State2, slot: Int, at: Int, pass: String, out: ^[shared3.Finding]) -> Bool {
-    holder: state.load_source[slot]
-    if holder < 0 || state.load_offset[slot] != OWN_SHARED_LOAD { return false }
+    holder: state.rows[slot].load_source
+    if holder < 0 || state.rows[slot].load_offset != OWN_SHARED_LOAD { return false }
     ir_verify_own_touch(^state, slot)
-    state.slots[slot] = OWN_DEAD
-    state.load_source[slot] = -1
-    state.load_offset[slot] = 0
-    if holder >= state.slots.len() { return true }
-    st: state.slots[holder]
+    state.rows[slot].own = OWN_DEAD
+    state.rows[slot].load_source = -1
+    state.rows[slot].load_offset = 0
+    if holder >= state.rows.len() { return true }
+    st: state.rows[holder].own
     label: ir_verify_own_slot_label(m, f, slot)
     other: ir_verify_own_slot_label(m, f, holder)
     if st == OWN_LIVE || st == OWN_MAYBE {
@@ -2257,9 +2212,9 @@ priv ir_verify_own_release_shared: fn(m: shared3.Module, f: shared3.Function, st
             ir_verify_own_report(f, at, pass, shared3.BRANCH_SKEW, "{label} releases a displaced member that {other} holds on only some paths", ^out)
         }
         ir_verify_own_touch(^state, holder)
-        state.slots[holder] = OWN_DEAD
-        state.guards[holder] = [Int]{}
-        state.parts_left[holder] = 0
+        state.rows[holder].own = OWN_DEAD
+        state.rows[holder].guards = [Int]{}
+        state.rows[holder].parts_left = 0
     } else if st == OWN_DEAD {
         ir_verify_own_report(f, at, pass, DOUBLE_DROP, "{label} releases a displaced member that {other} already released", ^out)
     }
@@ -2270,9 +2225,9 @@ priv ir_verify_own_release_shared: fn(m: shared3.Module, f: shared3.Function, st
 priv ir_verify_own_retarget_shared: fn(state: ^State2, from: Int, to: Int) {
     loop at in 0..<state.loaders[from].len() {
         k: state.loaders[from][at]
-        if state.load_source[k] == from && state.load_offset[k] == OWN_SHARED_LOAD {
+        if state.rows[k].load_source == from && state.rows[k].load_offset == OWN_SHARED_LOAD {
             ir_verify_own_touch(^state, k)
-            state.load_source[k] = to
+            state.rows[k].load_source = to
             ir_verify_own_refer_load(^state, to, k)
         }
     }
@@ -2295,30 +2250,30 @@ priv ir_verify_own_releases_wrapper: fn(m: shared3.Module, context: Context3, ca
     false
 }
 
-// V15: clears member offset `off` from `state.parts_left[subject]` and marks
+// V15: clears member offset `off` from `state.rows[subject].parts_left` and marks
 // `subject` DEAD once every owned member has been moved out or dropped.
 priv ir_verify_own_clear_part: fn(context: Context3, f: shared3.Function, state: ^State2, subject: Int, off: Int, fixup_offsets: [Int]) -> Bool {
-    if subject < 0 || subject >= state.parts_left.len() || state.slots[subject] != OWN_LIVE || state.parts_left[subject] == 0 {
+    if subject < 0 || subject >= state.rows.len() || state.rows[subject].own != OWN_LIVE || state.rows[subject].parts_left == 0 {
         return false
     }
     bit: ir_verify_own_part_bit(context, f.slot_type[subject], off, fixup_offsets)
-    if (state.parts_left[subject] & bit) == 0 { return false }
+    if (state.rows[subject].parts_left & bit) == 0 { return false }
     ir_verify_own_touch(^state, subject)
-    state.parts_left[subject] = state.parts_left[subject] - bit
-    if state.parts_left[subject] == 0 || state.parts_left[subject] == OWN_PREFILL {
-        state.parts_left[subject] = 0
-        state.slots[subject] = OWN_DEAD
-        state.guards[subject] = [Int]{}
-        state.const_mask[subject] = state.const_mask[subject] | OWN_HUSK
+    state.rows[subject].parts_left = state.rows[subject].parts_left - bit
+    if state.rows[subject].parts_left == 0 || state.rows[subject].parts_left == OWN_PREFILL {
+        state.rows[subject].parts_left = 0
+        state.rows[subject].own = OWN_DEAD
+        state.rows[subject].guards = [Int]{}
+        state.rows[subject].const_mask = state.rows[subject].const_mask | OWN_HUSK
     }
     true
 }
 
 // Forgets which words of the record in `root` are zero.
 priv ir_verify_own_forget_zeroed: fn(state: ^State2, root: Int) {
-    if state.const_mask[root] == 0 { return }
+    if state.rows[root].const_mask == 0 { return }
     ir_verify_own_touch(^state, root)
-    state.const_mask[root] = 0
+    state.rows[root].const_mask = 0
 }
 
 // Follows a store into a record whose members are leaving. The builder zeroes
@@ -2326,16 +2281,16 @@ priv ir_verify_own_forget_zeroed: fn(state: ^State2, root: Int) {
 // word is recorded, and any other write forgets them all. Answers whether the
 // store only disarms a record that has no member left.
 priv ir_verify_own_zero_store: fn(m: shared3.Module, context: Context3, f: shared3.Function, owned_slot: [Bool], state: ^State2, a: Int, b: Int, c: Int) -> Bool {
-    root: if state.offset_root[a] >= 0 { state.offset_root[a] } else { a }
+    root: if state.rows[a].offset_root >= 0 { state.rows[a].offset_root } else { a }
     if !owned_slot[root] { return false }
-    parts: state.parts_left[root]
-    husk: state.slots[root] == OWN_DEAD && (state.const_mask[root] & OWN_HUSK) != 0
-    leaving: state.slots[root] == OWN_LIVE && parts > 0 && parts < context.struct_drop_masks[f.slot_type[root]]
-    zero: c >= 0 && c < owned_slot.len() && !owned_slot[c] && state.has_const[c] == 1 && state.const_val[c] == 0 && m.types[f.slot_type[c]].size == 8
-    off: state.offset_delta[a] + b
+    parts: state.rows[root].parts_left
+    husk: state.rows[root].own == OWN_DEAD && (state.rows[root].const_mask & OWN_HUSK) != 0
+    leaving: state.rows[root].own == OWN_LIVE && parts > 0 && parts < context.struct_drop_masks[f.slot_type[root]]
+    zero: c >= 0 && c < owned_slot.len() && !owned_slot[c] && state.rows[c].has_const == 1 && state.rows[c].const_val == 0 && m.types[f.slot_type[c]].size == 8
+    off: state.rows[a].offset_delta + b
     if (husk || leaving) && zero && off >= 0 && off < OWN_HUSK_BYTES && (off & 7) == 0 {
         ir_verify_own_touch(^state, root)
-        state.const_mask[root] = state.const_mask[root] | (2 << (off >> 3))
+        state.rows[root].const_mask = state.rows[root].const_mask | (2 << (off >> 3))
         return husk && a == root
     }
     ir_verify_own_forget_zeroed(^state, root)
@@ -2373,8 +2328,8 @@ priv ir_verify_own_inert: fn(m: shared3.Module, context: Context3, row: Int, at:
 // dropping it once more ends nothing. That says nothing of closing it: a
 // Close method runs on a zeroed value too.
 priv ir_verify_own_disarmed: fn(m: shared3.Module, context: Context3, f: shared3.Function, state: State2, slot: Int) -> Bool {
-    state.slots[slot] == OWN_DEAD && (state.const_mask[slot] & OWN_HUSK) != 0
-        && ir_verify_own_inert(m, context, f.slot_type[slot], 0, state.const_mask[slot], m.types.len())
+    state.rows[slot].own == OWN_DEAD && (state.rows[slot].const_mask & OWN_HUSK) != 0
+        && ir_verify_own_inert(m, context, f.slot_type[slot], 0, state.rows[slot].const_mask, m.types.len())
 }
 
 // Whether the partial close `g` ends nothing when its `armed` word is `armed`:
@@ -2436,10 +2391,10 @@ priv ir_verify_own_closes_nothing: fn(g: shared3.Function, armed: Int) -> Bool {
 priv ir_verify_own_closes_disarmed: fn(m: shared3.Module, context: Context3, f: shared3.Function, state: State2, callee: Int, start: Int, count: Int) -> Bool {
     if callee < 0 || callee >= m.functions.len() || count != 2 { return false }
     armed: f.args[start + 1]
-    if armed < 0 || armed >= state.slots.len() || state.has_const[armed] != 1 { return false }
+    if armed < 0 || armed >= state.rows.len() || state.rows[armed].has_const != 1 { return false }
     ir_verify_own_disarmed(m, context, f, state, f.args[start])
         && shared3.name2(m, m.functions[callee].key).starts_with("#close.parts<")
-        && ir_verify_own_closes_nothing(m.functions[callee], state.const_val[armed])
+        && ir_verify_own_closes_nothing(m.functions[callee], state.rows[armed].const_val)
 }
 
 // Formats a human-readable slot label for ICE messages.
@@ -2477,12 +2432,12 @@ priv ir_verify_own_check_exit: fn(m: shared3.Module, f: shared3.Function, owned_
     ir_verify_own_prune_watched(^state, owned_slot)
     ^held: [Int]{}
     loop s in state.watched {
-        if owned_slot[s] && s != returned && (state.slots[s] == OWN_LIVE || state.slots[s] == OWN_MAYBE) { held.push(s) }
+        if owned_slot[s] && s != returned && (state.rows[s].own == OWN_LIVE || state.rows[s].own == OWN_MAYBE) { held.push(s) }
     }
     held.sort()
     loop s in held {
         label: ir_verify_own_slot_label(m, f, s)
-        if state.slots[s] == OWN_LIVE {
+        if state.rows[s].own == OWN_LIVE {
             out.push(shared3.at3(f, at, pass, shared3.LEAK, "{label} is still live on exit without drop or move {ir_verify_own_exit_site(f, s, at)}"))
         } else {
             out.push(shared3.at3(f, at, pass, shared3.LEAK, "{label} may still be live on exit (dropped or moved on only some paths) {ir_verify_own_exit_site(f, s, at)}"))
@@ -2515,17 +2470,17 @@ priv ir_verify_own_producer: fn(context: Context3, f: shared3.Function, before: 
 }
 
 priv ir_verify_own_close_window: fn(state: ^State2, root: Int) {
-    if state.box_window[root] < 0 { return }
+    if state.rows[root].box_window < 0 { return }
     ir_verify_own_touch(^state, root)
-    state.box_window[root] = -1
+    state.rows[root].box_window = -1
 }
 
 priv ir_verify_own_invalidate_window: fn(state: ^State2, arg: Int) {
-    root: if state.offset_root[arg] >= 0 { state.offset_root[arg] } else { arg }
-    if root < state.box_window.len() { ir_verify_own_close_window(^state, root) }
+    root: if state.rows[arg].offset_root >= 0 { state.rows[arg].offset_root } else { arg }
+    if root < state.rows.len() { ir_verify_own_close_window(^state, root) }
     // The call may refill a member that was zeroed. A slot that owns nothing
     // stays OWN_UNINIT, and its mask is an edge word's constants.
-    if state.slots[root] != OWN_UNINIT { ir_verify_own_forget_zeroed(^state, root) }
+    if state.rows[root].own != OWN_UNINIT { ir_verify_own_forget_zeroed(^state, root) }
 }
 
 // ir_window_subject makes a loaded pointer unique and writes it back to
@@ -2567,7 +2522,7 @@ priv ir_verify_own_header_reset: fn(m: shared3.Module, f: shared3.Function, stat
     // An inline enum can have the same three words as a List.
     if m.interner.len() == 0 || shared3.module_tid_kind(m, shared3.module_untag(m, ty.ty)) != .List { return false }
     zero: f.c[start]
-    if zero < 0 || zero >= f.slot_type.len() || state.has_const[zero] != 1 || state.const_val[zero] != 0 { return false }
+    if zero < 0 || zero >= f.slot_type.len() || state.rows[zero].has_const != 1 || state.rows[zero].const_val != 0 { return false }
     row: f.slot_type[zero]
     if row < 0 || row >= m.types.len() || m.types[row].kind != .Word || m.types[row].size != 8 || m.types[row].drop.id != U32{0} { return false }
     loop i in 0..<3 {
@@ -2595,9 +2550,9 @@ priv ir_verify_own_after_retire: fn(context: Context3, f: shared3.Function, slot
 priv ir_verify_own_box_lent: fn(owned_slot: [Bool], state: State2, slot: Int, steps: Int) -> Bool {
     if steps <= 0 { return false }
     loop holder in state.namers[slot] {
-        if state.box_window[holder] != slot { skip }
-        if !owned_slot[holder] || state.slots[holder] == OWN_LIVE || state.slots[holder] == OWN_BORROWED { return true }
-        if state.slots[holder] == OWN_DEAD && ir_verify_own_box_lent(owned_slot, state, holder, steps - 1) { return true }
+        if state.rows[holder].box_window != slot { skip }
+        if !owned_slot[holder] || state.rows[holder].own == OWN_LIVE || state.rows[holder].own == OWN_BORROWED { return true }
+        if state.rows[holder].own == OWN_DEAD && ir_verify_own_box_lent(owned_slot, state, holder, steps - 1) { return true }
     }
     false
 }
@@ -2609,13 +2564,13 @@ priv ir_verify_own_check_read: fn(m: shared3.Module, f: shared3.Function, owned_
     if is_unsafe || slot < 0 || slot >= owned_slot.len() || !owned_slot[slot] {
         return
     }
-    if state.slots[slot] == OWN_DEAD {
+    if state.rows[slot].own == OWN_DEAD {
         if f.a[at] == slot && (f.op[at] == .Load || f.op[at] == .Offset || (f.op[at] == .Store && f.c[at] != slot)) {
             if ir_verify_own_box_lent(owned_slot, state, slot, owned_slot.len()) { return }
         }
         label: ir_verify_own_slot_label(m, f, slot)
         ir_verify_own_report(f, at, pass, USE_AFTER_MOVE, "{label} used after move or drop", ^out)
-    } else if takes && state.slots[slot] == OWN_MAYBE {
+    } else if takes && state.rows[slot].own == OWN_MAYBE {
         label: ir_verify_own_slot_label(m, f, slot)
         ir_verify_own_report(f, at, pass, shared3.BRANCH_SKEW, "{label} consumed unconditionally when live on only some paths", ^out)
     }
@@ -2626,7 +2581,7 @@ priv ir_verify_own_check_overwrite: fn(m: shared3.Module, f: shared3.Function, o
     if is_unsafe || slot < 0 || slot >= owned_slot.len() || !owned_slot[slot] {
         return
     }
-    st: state.slots[slot]
+    st: state.rows[slot].own
     if st == OWN_LIVE {
         label: ir_verify_own_slot_label(m, f, slot)
         ir_verify_own_report(f, at, pass, shared3.OVERWRITE, "{label} overwritten while still holding a live owned value", ^out)
@@ -2836,12 +2791,12 @@ priv ir_verify_own_walk: fn(
                 // loop), report a loop-iteration leak.
                 ^fresh: [Int]{}
                 loop row in frame.back_state.rows {
-                    st_entry: state.slots[row.slot]
+                    st_entry: state.rows[row.slot].own
                     if owned_slot[row.slot] && row.own == OWN_LIVE && st_entry != OWN_LIVE && st_entry != OWN_UNSAFE && st_entry != OWN_IMMORTAL && st_entry != OWN_BORROWED { fresh.push(row.slot) }
                 }
                 fresh.sort()
                 loop s in fresh {
-                    ^at_header: state.slots[s]
+                    ^at_header: state.rows[s].own
                     loop row in header.rows {
                         if row.slot == s { at_header = row.own }
                     }
@@ -2874,8 +2829,8 @@ priv ir_verify_own_walk: fn(
                 skip
             }
             cond: f.a[at]
-            known_true: cond >= 0 && cond < slot_count && !owned_slot[cond] && cond != state.last_poll_slot && ((state.has_const[cond] == 1 && state.const_val[cond] == 1) || state.bools[cond] == OWN_BOOL_TRUE)
-            known_false: cond >= 0 && cond < slot_count && !owned_slot[cond] && cond != state.last_poll_slot && ((state.has_const[cond] == 1 && state.const_val[cond] == 0) || state.bools[cond] == OWN_BOOL_FALSE)
+            known_true: cond >= 0 && cond < slot_count && !owned_slot[cond] && cond != state.last_poll_slot && ((state.rows[cond].has_const == 1 && state.rows[cond].const_val == 1) || state.rows[cond].truth == OWN_BOOL_TRUE)
+            known_false: cond >= 0 && cond < slot_count && !owned_slot[cond] && cond != state.last_poll_slot && ((state.rows[cond].has_const == 1 && state.rows[cond].const_val == 0) || state.rows[cond].truth == OWN_BOOL_FALSE)
             outer: ir_verify_own_fork(^state)
             base: state.mark
             depth: state.unsafe_depth
@@ -2985,9 +2940,9 @@ priv ir_verify_own_fold_word: fn(m: shared3.Module, f: shared3.Function, owned_s
         ty: m.types[f.slot_type[slot]]
         if ty.kind != .Word || ty.size != 8 { return -1 }
     }
-    if state.has_const[a] != 1 || state.has_const[b] != 1 { return -1 }
-    left: state.const_val[a]
-    right: state.const_val[b]
+    if state.rows[a].has_const != 1 || state.rows[b].has_const != 1 { return -1 }
+    left: state.rows[a].const_val
+    right: state.rows[b].const_val
     if left < 0 || right < 0 { return -1 }
     if op == .BitAnd { return left & right }
     if op == .BitOr { return left | right }
@@ -3043,7 +2998,7 @@ priv ir_verify_own_step: fn(
         }
         .BrIf -> {
             can_record: b >= 0 && b < frames.items.len()
-            known_false: a >= 0 && a < slot_count && !owned_slot[a] && ((state.has_const[a] == 1 && state.const_val[a] == 0) || state.bools[a] == OWN_BOOL_FALSE)
+            known_false: a >= 0 && a < slot_count && !owned_slot[a] && ((state.rows[a].has_const == 1 && state.rows[a].const_val == 0) || state.rows[a].truth == OWN_BOOL_FALSE)
             if can_record && !known_false {
                 outer: ir_verify_own_fork(^state)
                 depth: state.unsafe_depth
@@ -3060,11 +3015,11 @@ priv ir_verify_own_step: fn(
         .Return -> {
             if a >= 0 && a < slot_count && owned_slot[a] {
                 ir_verify_own_check_read(m, f, owned_slot, state, is_unsafe, a, at, pass, ^out, true)
-                if !is_unsafe && state.slots[a] == OWN_LIVE {
+                if !is_unsafe && state.rows[a].own == OWN_LIVE {
                     ir_verify_own_touch(^state, a)
-                    state.slots[a] = OWN_DEAD
-                    state.guards[a] = [Int]{}
-                    state.parts_left[a] = 0
+                    state.rows[a].own = OWN_DEAD
+                    state.rows[a].guards = [Int]{}
+                    state.rows[a].parts_left = 0
                 }
             }
             ir_verify_own_check_exit(m, f, owned_slot, ^state, at, a, pass, ^out)
@@ -3076,18 +3031,18 @@ priv ir_verify_own_step: fn(
                     // Inline exact Int / null / Option-None constants own no heap storage.
                     ir_verify_own_check_overwrite(m, f, owned_slot, state, is_unsafe, dst, at, pass, ^out)
                     ir_verify_own_clear_slot_meta(^state, dst, true)
-                    state.slots[dst] = if is_unsafe { OWN_UNSAFE } else { OWN_IMMORTAL }
-                    state.guards[dst] = [Int]{}
-                    state.has_const[dst] = 1
-                    state.const_val[dst] = a
+                    state.rows[dst].own = if is_unsafe { OWN_UNSAFE } else { OWN_IMMORTAL }
+                    state.rows[dst].guards = [Int]{}
+                    state.rows[dst].has_const = 1
+                    state.rows[dst].const_val = a
                 } else {
                     ir_verify_own_clear_slot_meta(^state, dst, false)
                     row: f.slot_type[dst]
                     is_bool_or_word: row >= 0 && row < m.types.len() && (m.types[row].kind == .Bool || m.types[row].kind == .Word)
-                    state.bools[dst] = if !is_bool_or_word { OWN_BOOL_UNKNOWN } else if a == 0 { OWN_BOOL_FALSE } else { OWN_BOOL_TRUE }
-                    state.has_const[dst] = 1
-                    state.const_val[dst] = a
-                    if is_bool_or_word && a >= 0 && a < 60 { state.const_mask[dst] = 1 << a }
+                    state.rows[dst].truth = if !is_bool_or_word { OWN_BOOL_UNKNOWN } else if a == 0 { OWN_BOOL_FALSE } else { OWN_BOOL_TRUE }
+                    state.rows[dst].has_const = 1
+                    state.rows[dst].const_val = a
+                    if is_bool_or_word && a >= 0 && a < 60 { state.rows[dst].const_mask = 1 << a }
                 }
             }
         }
@@ -3095,16 +3050,16 @@ priv ir_verify_own_step: fn(
             if dst >= 0 && dst < slot_count && owned_slot[dst] {
                 ir_verify_own_check_overwrite(m, f, owned_slot, state, is_unsafe, dst, at, pass, ^out)
                 ir_verify_own_clear_slot_meta(^state, dst, true)
-                state.slots[dst] = if is_unsafe { OWN_UNSAFE } else { OWN_IMMORTAL }
-                state.guards[dst] = [Int]{}
+                state.rows[dst].own = if is_unsafe { OWN_UNSAFE } else { OWN_IMMORTAL }
+                state.rows[dst].guards = [Int]{}
             }
         }
         .ConstBigInt -> {
             if dst >= 0 && dst < slot_count && owned_slot[dst] {
                 ir_verify_own_check_overwrite(m, f, owned_slot, state, is_unsafe, dst, at, pass, ^out)
                 ir_verify_own_clear_slot_meta(^state, dst, true)
-                state.slots[dst] = if is_unsafe { OWN_UNSAFE } else { OWN_LIVE }
-                state.guards[dst] = [Int]{}
+                state.rows[dst].own = if is_unsafe { OWN_UNSAFE } else { OWN_LIVE }
+                state.rows[dst].guards = [Int]{}
                 ir_verify_own_set_parts(context, f, ^state, dst)
             }
         }
@@ -3119,78 +3074,78 @@ priv ir_verify_own_step: fn(
                     if a < 0 || a >= slot_count || !owned_slot[a] {
                         ir_verify_own_check_overwrite(m, f, owned_slot, state, is_unsafe, dst, at, pass, ^out)
                         ir_verify_own_clear_slot_meta(^state, dst, true)
-                        state.slots[dst] = if is_unsafe { OWN_UNSAFE } else { OWN_IMMORTAL }
-                        state.guards[dst] = [Int]{}
+                        state.rows[dst].own = if is_unsafe { OWN_UNSAFE } else { OWN_IMMORTAL }
+                        state.rows[dst].guards = [Int]{}
                     } else {
                         a_row: f.slot_type[a]
                         is_int_clone: a_row >= 0 && a_row < context.int_clone_types.len() && context.int_clone_types[a_row]
                         if is_int_clone {
-                            src_st: state.slots[a]
+                            src_st: state.rows[a].own
                             if dst != a {
                                 ir_verify_own_check_overwrite(m, f, owned_slot, state, is_unsafe, dst, at, pass, ^out)
                                 ir_verify_own_clear_slot_meta(^state, dst, true)
                             }
                             ir_verify_own_touch(^state, dst)
-                            state.slots[dst] = if is_unsafe {
+                            state.rows[dst].own = if is_unsafe {
                                 OWN_UNSAFE
                             } else if src_st == OWN_IMMORTAL {
                                 OWN_IMMORTAL
                             } else {
                                 OWN_LIVE
                             }
-                            state.guards[dst] = [Int]{}
+                            state.rows[dst].guards = [Int]{}
                         } else if dst != a {
                             ir_verify_own_check_overwrite(m, f, owned_slot, state, is_unsafe, dst, at, pass, ^out)
                             ir_verify_own_clear_slot_meta(^state, dst, true)
                             if prev_retained_slot == a {
-                                state.slots[dst] = if is_unsafe { OWN_UNSAFE } else { OWN_LIVE }
-                                state.guards[dst] = [Int]{}
+                                state.rows[dst].own = if is_unsafe { OWN_UNSAFE } else { OWN_LIVE }
+                                state.rows[dst].guards = [Int]{}
                                 ir_verify_own_set_parts(context, f, ^state, dst)
                             } else {
                                 ir_verify_own_publish(context, f, ^state, a)
-                                src_state: state.slots[a]
-                                state.slots[dst] = if is_unsafe { OWN_UNSAFE } else { src_state }
-                                state.guards[dst] = state.guards[a].copy()
-                                state.edge_guard_slot[dst] = state.edge_guard_slot[a]
-                                state.edge_live_mask[dst] = state.edge_live_mask[a]
+                                src_state: state.rows[a].own
+                                state.rows[dst].own = if is_unsafe { OWN_UNSAFE } else { src_state }
+                                state.rows[dst].guards = state.rows[a].guards.copy()
+                                state.rows[dst].edge_guard_slot = state.rows[a].edge_guard_slot
+                                state.rows[dst].edge_live_mask = state.rows[a].edge_live_mask
                                 ir_verify_own_refer_guards(^state, dst)
-                                state.offset_root[dst] = state.offset_root[a]
-                                state.offset_delta[dst] = state.offset_delta[a]
-                                state.load_source[dst] = state.load_source[a]
-                                state.load_offset[dst] = state.load_offset[a]
-                                ir_verify_own_refer_load(^state, state.load_source[dst], dst)
-                                state.parts_left[dst] = state.parts_left[a]
-                                if src_state == OWN_BORROWED && state.load_source[a] >= 0 {
+                                state.rows[dst].offset_root = state.rows[a].offset_root
+                                state.rows[dst].offset_delta = state.rows[a].offset_delta
+                                state.rows[dst].load_source = state.rows[a].load_source
+                                state.rows[dst].load_offset = state.rows[a].load_offset
+                                ir_verify_own_refer_load(^state, state.rows[dst].load_source, dst)
+                                state.rows[dst].parts_left = state.rows[a].parts_left
+                                if src_state == OWN_BORROWED && state.rows[a].load_source >= 0 {
                                     ir_verify_own_touch(^state, a)
-                                    state.load_source[a] = -1
+                                    state.rows[a].load_source = -1
                                 }
                                 if src_state == OWN_LIVE || src_state == OWN_MAYBE {
                                     ir_verify_own_touch(^state, a)
-                                    state.slots[a] = if is_unsafe { OWN_UNSAFE } else { OWN_DEAD }
-                                    state.guards[a] = [Int]{}
-                                    state.parts_left[a] = 0
+                                    state.rows[a].own = if is_unsafe { OWN_UNSAFE } else { OWN_DEAD }
+                                    state.rows[a].guards = [Int]{}
+                                    state.rows[a].parts_left = 0
                                     ir_verify_own_retarget_shared(^state, a, dst)
                                 }
                             }
                         }
                     }
                 } else if a >= 0 && a < slot_count {
-                    ab: state.bools[a]
-                    ahc: state.has_const[a]
-                    acv: state.const_val[a]
-                    acm: state.const_mask[a]
-                    aeg: state.edge_guard_slot[a]
-                    ael: state.edge_live_mask[a]
+                    ab: state.rows[a].truth
+                    ahc: state.rows[a].has_const
+                    acv: state.rows[a].const_val
+                    acm: state.rows[a].const_mask
+                    aeg: state.rows[a].edge_guard_slot
+                    ael: state.rows[a].edge_live_mask
                     ir_verify_own_clear_slot_meta(^state, dst, false)
-                    aal: ir_verify_own_canon_alias(state.bool_alias, a)
-                    state.bools[dst] = ab
-                    state.has_const[dst] = ahc
-                    state.const_val[dst] = acv
-                    state.const_mask[dst] = acm
-                    if dst != a { state.bool_alias[dst] = aal }
+                    aal: ir_verify_own_canon_alias(state, a)
+                    state.rows[dst].truth = ab
+                    state.rows[dst].has_const = ahc
+                    state.rows[dst].const_val = acv
+                    state.rows[dst].const_mask = acm
+                    if dst != a { state.rows[dst].bool_alias = aal }
                     ir_verify_own_copy_flag(^state, a, dst, false)
-                    state.edge_guard_slot[dst] = aeg
-                    state.edge_live_mask[dst] = ael
+                    state.rows[dst].edge_guard_slot = aeg
+                    state.rows[dst].edge_live_mask = ael
                     ir_verify_own_refer(^state, ir_verify_own_alias_slot(aal), dst)
                     ir_verify_own_refer(^state, aeg, dst)
                 }
@@ -3207,81 +3162,81 @@ priv ir_verify_own_step: fn(
                     if owned_slot[dst] {
                         ir_verify_own_check_overwrite(m, f, owned_slot, state, is_unsafe, dst, at, pass, ^out)
                         ir_verify_own_clear_slot_meta(^state, dst, true)
-                        state.slots[dst] = if is_unsafe { OWN_UNSAFE } else { OWN_BORROWED }
-                        state.guards[dst] = [Int]{}
+                        state.rows[dst].own = if is_unsafe { OWN_UNSAFE } else { OWN_BORROWED }
+                        state.rows[dst].guards = [Int]{}
                     } else {
                         ir_verify_own_clear_slot_meta(^state, dst, false)
-                        state.bools[dst] = state.bools[a]
+                        state.rows[dst].truth = state.rows[a].truth
                     }
                     return
                 }
                 if owned_slot[dst] {
                     ir_verify_own_check_overwrite(m, f, owned_slot, state, is_unsafe, dst, at, pass, ^out)
                     ir_verify_own_publish(context, f, ^state, a)
-                    src_state: if owned_slot[a] { state.slots[a] } else { OWN_IMMORTAL }
-                    src_off_root: state.offset_root[a]
-                    src_off_delta: state.offset_delta[a]
-                    src_load_src: state.load_source[a]
-                    src_load_off: state.load_offset[a]
-                    src_parts: state.parts_left[a]
-                    src_hc: state.has_const[a]
-                    src_cv: state.const_val[a]
+                    src_state: if owned_slot[a] { state.rows[a].own } else { OWN_IMMORTAL }
+                    src_off_root: state.rows[a].offset_root
+                    src_off_delta: state.rows[a].offset_delta
+                    src_load_src: state.rows[a].load_source
+                    src_load_off: state.rows[a].load_offset
+                    src_parts: state.rows[a].parts_left
+                    src_hc: state.rows[a].has_const
+                    src_cv: state.rows[a].const_val
                     ir_verify_own_clear_slot_meta(^state, dst, true)
                     // V15: moving a loaded owned field out of a destructured fresh struct temp promotes `dst` to LIVE.
                     promoted_part: if owned_slot[a] && src_state == OWN_BORROWED && src_load_src >= 0 && src_load_src < slot_count && ir_verify_own_tracks_parts(f, state, src_load_src) {
                         ir_verify_own_clear_part(context, f, ^state, src_load_src, src_load_off, frames.fixup_offsets)
                     } else { false }
                     if promoted_part {
-                        state.slots[dst] = if is_unsafe { OWN_UNSAFE } else { OWN_LIVE }
-                        state.guards[dst] = [Int]{}
+                        state.rows[dst].own = if is_unsafe { OWN_UNSAFE } else { OWN_LIVE }
+                        state.rows[dst].guards = [Int]{}
                         ir_verify_own_set_parts(context, f, ^state, dst)
                         ir_verify_own_touch(^state, a)
-                        state.load_source[a] = -1
+                        state.rows[a].load_source = -1
                     } else {
-                        state.slots[dst] = if is_unsafe { OWN_UNSAFE } else { src_state }
-                        state.guards[dst] = if owned_slot[a] { state.guards[a].copy() } else { [Int]{} }
-                        state.edge_guard_slot[dst] = state.edge_guard_slot[a]
-                        state.edge_live_mask[dst] = state.edge_live_mask[a]
+                        state.rows[dst].own = if is_unsafe { OWN_UNSAFE } else { src_state }
+                        state.rows[dst].guards = if owned_slot[a] { state.rows[a].guards.copy() } else { [Int]{} }
+                        state.rows[dst].edge_guard_slot = state.rows[a].edge_guard_slot
+                        state.rows[dst].edge_live_mask = state.rows[a].edge_live_mask
                         ir_verify_own_refer_guards(^state, dst)
-                        state.offset_root[dst] = src_off_root
-                        state.offset_delta[dst] = src_off_delta
-                        state.load_source[dst] = src_load_src
-                        state.load_offset[dst] = src_load_off
+                        state.rows[dst].offset_root = src_off_root
+                        state.rows[dst].offset_delta = src_off_delta
+                        state.rows[dst].load_source = src_load_src
+                        state.rows[dst].load_offset = src_load_off
                         ir_verify_own_refer_load(^state, src_load_src, dst)
-                        state.parts_left[dst] = src_parts
-                        state.has_const[dst] = src_hc
-                        state.const_val[dst] = src_cv
+                        state.rows[dst].parts_left = src_parts
+                        state.rows[dst].has_const = src_hc
+                        state.rows[dst].const_val = src_cv
                         if owned_slot[a] && src_state == OWN_BORROWED && src_load_src >= 0 {
                             // Transfer `load_source` ownership candidacy to `dst` (`ir_option_unbox`).
                             ir_verify_own_touch(^state, a)
-                            state.load_source[a] = -1
+                            state.rows[a].load_source = -1
                         }
                         if owned_slot[a] && (src_state == OWN_LIVE || src_state == OWN_MAYBE) {
                             ir_verify_own_touch(^state, a)
                             ir_verify_own_forget_zeroed(^state, a)
-                            state.slots[a] = if is_unsafe { OWN_UNSAFE } else { OWN_DEAD }
-                            state.guards[a] = [Int]{}
-                            state.parts_left[a] = 0
+                            state.rows[a].own = if is_unsafe { OWN_UNSAFE } else { OWN_DEAD }
+                            state.rows[a].guards = [Int]{}
+                            state.rows[a].parts_left = 0
                             ir_verify_own_retarget_shared(^state, a, dst)
                         }
                     }
                 } else {
-                    ab: state.bools[a]
-                    ahc: state.has_const[a]
-                    acv: state.const_val[a]
-                    acm: state.const_mask[a]
-                    aeg: state.edge_guard_slot[a]
-                    ael: state.edge_live_mask[a]
+                    ab: state.rows[a].truth
+                    ahc: state.rows[a].has_const
+                    acv: state.rows[a].const_val
+                    acm: state.rows[a].const_mask
+                    aeg: state.rows[a].edge_guard_slot
+                    ael: state.rows[a].edge_live_mask
                     ir_verify_own_clear_slot_meta(^state, dst, false)
-                    aal: ir_verify_own_canon_alias(state.bool_alias, a)
-                    state.bools[dst] = ab
-                    state.has_const[dst] = ahc
-                    state.const_val[dst] = acv
-                    state.const_mask[dst] = acm
-                    state.bool_alias[dst] = aal
+                    aal: ir_verify_own_canon_alias(state, a)
+                    state.rows[dst].truth = ab
+                    state.rows[dst].has_const = ahc
+                    state.rows[dst].const_val = acv
+                    state.rows[dst].const_mask = acm
+                    state.rows[dst].bool_alias = aal
                     ir_verify_own_copy_flag(^state, a, dst, false)
-                    state.edge_guard_slot[dst] = aeg
-                    state.edge_live_mask[dst] = ael
+                    state.rows[dst].edge_guard_slot = aeg
+                    state.rows[dst].edge_live_mask = ael
                     ir_verify_own_refer(^state, ir_verify_own_alias_slot(aal), dst)
                     ir_verify_own_refer(^state, aeg, dst)
                 }
@@ -3291,12 +3246,12 @@ priv ir_verify_own_step: fn(
             if a >= 0 && a < slot_count && owned_slot[a] {
                 if is_unsafe {
                     ir_verify_own_touch(^state, a)
-                    state.slots[a] = OWN_UNSAFE
-                    state.guards[a] = [Int]{}
-                    state.parts_left[a] = 0
+                    state.rows[a].own = OWN_UNSAFE
+                    state.rows[a].guards = [Int]{}
+                    state.rows[a].parts_left = 0
                     return
                 }
-                st: state.slots[a]
+                st: state.rows[a].own
                 if op == .Drop && ir_verify_own_disarmed(m, context, f, state, a) {
                     // Only once: a second drop finds an ordinary dead slot.
                     ir_verify_own_forget_zeroed(^state, a)
@@ -3310,38 +3265,38 @@ priv ir_verify_own_step: fn(
                     label: ir_verify_own_slot_label(m, f, a)
                     ir_verify_own_report(f, at, pass, shared3.BRANCH_SKEW, "{label} dropped or closed unconditionally when live on only some paths", ^out)
                     ir_verify_own_touch(^state, a)
-                    state.slots[a] = OWN_DEAD
-                    state.guards[a] = [Int]{}
-                    state.parts_left[a] = 0
+                    state.rows[a].own = OWN_DEAD
+                    state.rows[a].guards = [Int]{}
+                    state.rows[a].parts_left = 0
                 } else if st == OWN_LIVE || st == OWN_IMMORTAL {
                     // V1: dropping IMMORTAL transitions to DEAD so post-drop use is caught.
                     ir_verify_own_touch(^state, a)
                     ir_verify_own_forget_zeroed(^state, a)
-                    state.slots[a] = OWN_DEAD
+                    state.rows[a].own = OWN_DEAD
                     if op == .Drop && ir_verify_own_header_reset(m, f, state, a, at + 1, end_pos) {
-                        state.slots[a] = OWN_UNINIT
+                        state.rows[a].own = OWN_UNINIT
                     }
-                    state.guards[a] = [Int]{}
-                    state.parts_left[a] = 0
+                    state.rows[a].guards = [Int]{}
+                    state.rows[a].parts_left = 0
                 } else if st == OWN_BORROWED {
                     // V15: dropping a borrowed member of a destructured fresh struct temp clears its part bit.
-                    if state.offset_root[a] >= 0 {
-                        subj: state.offset_root[a]
+                    if state.rows[a].offset_root >= 0 {
+                        subj: state.rows[a].offset_root
                         if subj < slot_count && ir_verify_own_tracks_parts(f, state, subj) {
-                            off: state.offset_delta[a]
+                            off: state.rows[a].offset_delta
                             ^_: ir_verify_own_clear_part(context, f, ^state, subj, off, frames.fixup_offsets)
                         }
-                    } else if state.load_source[a] >= 0 && !ir_verify_own_release_shared(m, f, ^state, a, at, pass, ^out) {
-                        subj: state.load_source[a]
+                    } else if state.rows[a].load_source >= 0 && !ir_verify_own_release_shared(m, f, ^state, a, at, pass, ^out) {
+                        subj: state.rows[a].load_source
                         if subj < slot_count && ir_verify_own_tracks_parts(f, state, subj) {
-                            off: state.load_offset[a]
+                            off: state.rows[a].load_offset
                             ^_: ir_verify_own_clear_part(context, f, ^state, subj, off, frames.fixup_offsets)
                         }
                         // The load was consumed. Freeing its container must only
                         // hand over payloads that were not already dropped.
                         ir_verify_own_touch(^state, a)
-                        state.slots[a] = OWN_DEAD
-                        state.load_source[a] = -1
+                        state.rows[a].own = OWN_DEAD
+                        state.rows[a].load_source = -1
                     }
                 }
             }
@@ -3351,11 +3306,11 @@ priv ir_verify_own_step: fn(
                 if owned_slot[dst] {
                     ir_verify_own_check_overwrite(m, f, owned_slot, state, is_unsafe, dst, at, pass, ^out)
                     ir_verify_own_clear_slot_meta(^state, dst, true)
-                    state.slots[dst] = if is_unsafe { OWN_UNSAFE } else { OWN_UNINIT }
-                    state.guards[dst] = [Int]{}
+                    state.rows[dst].own = if is_unsafe { OWN_UNSAFE } else { OWN_UNINIT }
+                    state.rows[dst].guards = [Int]{}
                 } else {
                     ir_verify_own_clear_slot_meta(^state, dst, false)
-                    state.bools[dst] = OWN_BOOL_UNKNOWN
+                    state.rows[dst].truth = OWN_BOOL_UNKNOWN
                 }
             }
         }
@@ -3370,29 +3325,29 @@ priv ir_verify_own_step: fn(
                 }
                 if owned_slot[dst] {
                     ir_verify_own_check_overwrite(m, f, owned_slot, state, is_unsafe, dst, at, pass, ^out)
-                    src_root: if a >= 0 && a < slot_count && state.offset_root[a] >= 0 { state.offset_root[a] } else { a }
-                    src_off: if a >= 0 && a < slot_count && state.offset_root[a] >= 0 { state.offset_delta[a] + b } else { b }
+                    src_root: if a >= 0 && a < slot_count && state.rows[a].offset_root >= 0 { state.rows[a].offset_root } else { a }
+                    src_off: if a >= 0 && a < slot_count && state.rows[a].offset_root >= 0 { state.rows[a].offset_delta + b } else { b }
                     ir_verify_own_clear_slot_meta(^state, dst, true)
                     if prescan.owned_load_at[at] {
                         // V16: body-owned lambda capture load.
-                        state.slots[dst] = if is_unsafe { OWN_UNSAFE } else { OWN_LIVE }
-                        state.guards[dst] = [Int]{}
+                        state.rows[dst].own = if is_unsafe { OWN_UNSAFE } else { OWN_LIVE }
+                        state.rows[dst].guards = [Int]{}
                         ir_verify_own_set_parts(context, f, ^state, dst)
                     } else {
                         // Loading a field out of memory yields a borrowed view until cloned or promoted.
-                        state.slots[dst] = if is_unsafe { OWN_UNSAFE } else { OWN_BORROWED }
-                        state.guards[dst] = [Int]{}
-                        state.load_source[dst] = src_root
-                        state.load_offset[dst] = src_off
+                        state.rows[dst].own = if is_unsafe { OWN_UNSAFE } else { OWN_BORROWED }
+                        state.rows[dst].guards = [Int]{}
+                        state.rows[dst].load_source = src_root
+                        state.rows[dst].load_offset = src_off
                         ir_verify_own_refer_load(^state, src_root, dst)
                     }
                 } else {
-                    src_root: if a >= 0 && a < slot_count && state.offset_root[a] >= 0 { state.offset_root[a] } else { a }
-                    src_off: if a >= 0 && a < slot_count && state.offset_root[a] >= 0 { state.offset_delta[a] + b } else { b }
+                    src_root: if a >= 0 && a < slot_count && state.rows[a].offset_root >= 0 { state.rows[a].offset_root } else { a }
+                    src_off: if a >= 0 && a < slot_count && state.rows[a].offset_root >= 0 { state.rows[a].offset_delta + b } else { b }
                     ir_verify_own_clear_slot_meta(^state, dst, false)
-                    state.bools[dst] = OWN_BOOL_UNKNOWN
-                    state.load_source[dst] = src_root
-                    state.load_offset[dst] = src_off
+                    state.rows[dst].truth = OWN_BOOL_UNKNOWN
+                    state.rows[dst].load_source = src_root
+                    state.rows[dst].load_offset = src_off
                     ir_verify_own_refer_load(^state, src_root, dst)
                 }
             }
@@ -3402,42 +3357,42 @@ priv ir_verify_own_step: fn(
                 ir_verify_own_check_read(m, f, owned_slot, state, is_unsafe, a, at, pass, ^out)
             }
             if dst >= 0 && dst < slot_count {
-                root: if a < 0 || a >= slot_count { -1 } else if state.offset_root[a] >= 0 { state.offset_root[a] } else { a }
-                delta: if a >= 0 && a < slot_count && state.offset_root[a] >= 0 { state.offset_delta[a] + b } else { b }
+                root: if a < 0 || a >= slot_count { -1 } else if state.rows[a].offset_root >= 0 { state.rows[a].offset_root } else { a }
+                delta: if a >= 0 && a < slot_count && state.rows[a].offset_root >= 0 { state.rows[a].offset_delta + b } else { b }
                 if owned_slot[dst] {
                     ir_verify_own_check_overwrite(m, f, owned_slot, state, is_unsafe, dst, at, pass, ^out)
                     ir_verify_own_clear_slot_meta(^state, dst, true)
                     if prescan.owned_load_at[at] {
                         // V16: body-owned aggregate lambda capture.
-                        state.slots[dst] = if is_unsafe { OWN_UNSAFE } else { OWN_LIVE }
-                        state.guards[dst] = [Int]{}
+                        state.rows[dst].own = if is_unsafe { OWN_UNSAFE } else { OWN_LIVE }
+                        state.rows[dst].guards = [Int]{}
                         ir_verify_own_set_parts(context, f, ^state, dst)
                     } else {
-                        state.slots[dst] = if is_unsafe { OWN_UNSAFE } else { OWN_BORROWED }
-                        state.guards[dst] = [Int]{}
-                        state.offset_root[dst] = root
-                        state.offset_delta[dst] = delta
+                        state.rows[dst].own = if is_unsafe { OWN_UNSAFE } else { OWN_BORROWED }
+                        state.rows[dst].guards = [Int]{}
+                        state.rows[dst].offset_root = root
+                        state.rows[dst].offset_delta = delta
                     }
                 } else {
                     ir_verify_own_clear_slot_meta(^state, dst, false)
-                    state.bools[dst] = OWN_BOOL_UNKNOWN
-                    state.offset_root[dst] = root
-                    state.offset_delta[dst] = delta
+                    state.rows[dst].truth = OWN_BOOL_UNKNOWN
+                    state.rows[dst].offset_root = root
+                    state.rows[dst].offset_delta = delta
                 }
             }
         }
         .Store | .StreamStore -> {
             retire: prescan.retire_at[at]
             if a >= 0 && a < slot_count {
-                if !retire && b == 0 && owned_slot[a] && state.slots[a] == OWN_DEAD && f.slot_kind[a] == .Temp && ir_verify_own_after_retire(context, f, a, at) && ir_verify_own_header_reset(m, f, state, a, at, end_pos) {
+                if !retire && b == 0 && owned_slot[a] && state.rows[a].own == OWN_DEAD && f.slot_kind[a] == .Temp && ir_verify_own_after_retire(context, f, a, at) && ir_verify_own_header_reset(m, f, state, a, at, end_pos) {
                     ir_verify_own_touch(^state, a)
-                    state.slots[a] = OWN_UNINIT
-                    state.guards[a] = [Int]{}
+                    state.rows[a].own = OWN_UNINIT
+                    state.rows[a].guards = [Int]{}
                 }
                 disarms: ir_verify_own_zero_store(m, context, f, owned_slot, ^state, a, b, if retire { -1 } else { c })
                 if !retire && !disarms { ir_verify_own_check_read(m, f, owned_slot, state, is_unsafe, a, at, pass, ^out) }
             }
-            a_root: if a >= 0 && a < slot_count && state.offset_root[a] >= 0 { state.offset_root[a] } else { a }
+            a_root: if a >= 0 && a < slot_count && state.rows[a].offset_root >= 0 { state.rows[a].offset_root } else { a }
             if a_root >= 0 && a_root < slot_count { ir_verify_own_close_window(^state, a_root) }
             // An inline constant or a borrowed view stored by value moves no
             // owner into the destination.
@@ -3453,29 +3408,29 @@ priv ir_verify_own_step: fn(
                 is_non_own: a >= 0 && a < slot_count && prescan.non_owning_stack_cells[a] && f.slot_kind[c] != .Temp
                 transfers: !is_wb && !is_bit && !is_lend && !is_non_own && !retire && !is_borrow_store
                 if transfers { ir_verify_own_publish(context, f, ^state, c) }
-                holds_nothing = is_borrow_store || (transfers && (state.slots[c] == OWN_IMMORTAL || state.slots[c] == OWN_BORROWED))
-                if transfers && state.slots[c] == OWN_LIVE {
+                holds_nothing = is_borrow_store || (transfers && (state.rows[c].own == OWN_IMMORTAL || state.rows[c].own == OWN_BORROWED))
+                if transfers && state.rows[c].own == OWN_LIVE {
                     if !is_unsafe && a >= 0 && a < slot_count {
-                        ir_verify_own_replace_member(context, f, owned_slot, ^state, a_root, state.offset_delta[a] + b, frames.fixup_offsets)
+                        ir_verify_own_replace_member(context, f, owned_slot, ^state, a_root, state.rows[a].offset_delta + b, frames.fixup_offsets)
                         ir_verify_own_fixup(context, f, ^state, ^frames, a, b, false)
                     }
                     ir_verify_own_touch(^state, c)
-                    state.slots[c] = if is_unsafe { OWN_UNSAFE } else { OWN_DEAD }
-                    state.guards[c] = [Int]{}
-                    state.parts_left[c] = 0
+                    state.rows[c].own = if is_unsafe { OWN_UNSAFE } else { OWN_DEAD }
+                    state.rows[c].guards = [Int]{}
+                    state.rows[c].parts_left = 0
                     if a_root >= 0 && a_root < slot_count && a_root != c && ir_verify_own_box_writeback(m, context, prescan, f, at) {
                         ir_verify_own_touch(^state, a_root)
-                        state.box_window[a_root] = c
+                        state.rows[a_root].box_window = c
                         ir_verify_own_refer(^state, c, a_root)
                     }
                 }
-            } else if !retire && !is_borrow_store && !is_unsafe && c >= 0 && c < slot_count && a >= 0 && a < slot_count && state.parts_left[a_root] != 0 {
+            } else if !retire && !is_borrow_store && !is_unsafe && c >= 0 && c < slot_count && a >= 0 && a < slot_count && state.rows[a_root].parts_left != 0 {
                 // A raw wrapper has no slot drop of its own. Its aggregate
                 // drop glue identifies the owning offset, unlike scalar stores.
                 row: f.slot_type[a_root]
-                off: state.offset_delta[a] + b
+                off: state.rows[a].offset_delta + b
                 bit: ir_verify_own_part_bit(context, row, off, frames.fixup_offsets)
-                if (context.struct_drop_masks[row] & bit) != 0 && !(state.has_const[c] == 1 && state.const_val[c] == 0) {
+                if (context.struct_drop_masks[row] & bit) != 0 && !(state.rows[c].has_const == 1 && state.rows[c].const_val == 0) {
                     // A load identifies the current raw member only until
                     // replacement. Growth publishes a new buffer before
                     // freeing the old one; that free cannot consume the new
@@ -3484,16 +3439,16 @@ priv ir_verify_own_step: fn(
                     // so a load saved before it must not name the new buffer.
                     // The alias map also records Copy/Move chains for raw
                     // words: a writeback is not a replacement.
-                    origin: ir_verify_own_canon_alias(state.bool_alias, c) - 1
-                    writeback: origin >= 0 && state.load_source[origin] == a_root && state.load_offset[origin] == off
-                    assembling: (state.parts_left[a_root] & OWN_PREFILL) != 0
+                    origin: ir_verify_own_canon_alias(state, c) - 1
+                    writeback: origin >= 0 && state.rows[origin].load_source == a_root && state.rows[origin].load_offset == off
+                    assembling: (state.rows[a_root].parts_left & OWN_PREFILL) != 0
                     if !writeback && (assembling || ir_verify_own_tracks_parts(f, state, a_root)) {
                         loop at_load in 0..<state.loaders[a_root].len() {
                             s: state.loaders[a_root][at_load]
-                            if !owned_slot[s] && state.load_source[s] == a_root && state.load_offset[s] == off && m.types[f.slot_type[s]].size == m.types[f.slot_type[c]].size {
+                            if !owned_slot[s] && state.rows[s].load_source == a_root && state.rows[s].load_offset == off && m.types[f.slot_type[s]].size == m.types[f.slot_type[c]].size {
                                 ir_verify_own_touch(^state, s)
-                                state.load_source[s] = -1
-                                state.load_offset[s] = 0
+                                state.rows[s].load_source = -1
+                                state.rows[s].load_offset = 0
                             }
                         }
                     }
@@ -3503,16 +3458,16 @@ priv ir_verify_own_step: fn(
             if retire && a >= 0 && a < slot_count {
                 // Retiring a field does not retire the enclosing aggregate.
                 if a_root != a && !is_unsafe {
-                    off: state.offset_delta[a]
+                    off: state.rows[a].offset_delta
                     _: ir_verify_own_clear_part(context, f, ^state, a_root, off, frames.fixup_offsets)
                 }
                 if owned_slot[a] {
                     ir_verify_own_touch(^state, a)
-                    state.slots[a] = if is_unsafe { OWN_UNSAFE } else { OWN_DEAD }
-                    state.guards[a] = [Int]{}
-                    state.parts_left[a] = 0
+                    state.rows[a].own = if is_unsafe { OWN_UNSAFE } else { OWN_DEAD }
+                    state.rows[a].guards = [Int]{}
+                    state.rows[a].parts_left = 0
                 }
-            } else if a_root >= 0 && a_root < slot_count && owned_slot[a_root] && state.slots[a_root] == OWN_UNINIT {
+            } else if a_root >= 0 && a_root < slot_count && owned_slot[a_root] && state.rows[a_root].own == OWN_UNINIT {
                 // A fresh aggregate whose glue drops just its members owes
                 // nothing for a word that owns nothing: like a prefill, it
                 // owes only the members it acquires later. An opaque drop
@@ -3520,17 +3475,17 @@ priv ir_verify_own_step: fn(
                 row: f.slot_type[a_root]
                 mask: context.struct_drop_masks[row]
                 raw_word: c >= 0 && c < slot_count && !owned_slot[c]
-                bit: if raw_word { ir_verify_own_part_bit(context, row, state.offset_delta[a] + b, frames.fixup_offsets) } else { 0 }
-                scalar: raw_word && ((mask & bit) == 0 || (state.has_const[c] == 1 && state.const_val[c] == 0))
+                bit: if raw_word { ir_verify_own_part_bit(context, row, state.rows[a].offset_delta + b, frames.fixup_offsets) } else { 0 }
+                scalar: raw_word && ((mask & bit) == 0 || (state.rows[c].has_const == 1 && state.rows[c].const_val == 0))
                 if !is_unsafe && (is_borrow_store || (mask != 0 && (scalar || holds_nothing))) {
                     ir_verify_own_touch(^state, a_root)
-                    state.slots[a_root] = if mask != 0 { OWN_IMMORTAL } else { OWN_BORROWED }
-                    state.guards[a_root] = [Int]{}
-                    state.parts_left[a_root] = if mask != 0 { OWN_PREFILL } else { 0 }
+                    state.rows[a_root].own = if mask != 0 { OWN_IMMORTAL } else { OWN_BORROWED }
+                    state.rows[a_root].guards = [Int]{}
+                    state.rows[a_root].parts_left = if mask != 0 { OWN_PREFILL } else { 0 }
                 } else {
                     ir_verify_own_touch(^state, a_root)
-                    state.slots[a_root] = if is_unsafe { OWN_UNSAFE } else { OWN_LIVE }
-                    state.guards[a_root] = [Int]{}
+                    state.rows[a_root].own = if is_unsafe { OWN_UNSAFE } else { OWN_LIVE }
+                    state.rows[a_root].guards = [Int]{}
                     ir_verify_own_set_parts(context, f, ^state, a_root)
                 }
             }
@@ -3541,24 +3496,24 @@ priv ir_verify_own_step: fn(
                 ir_verify_own_check_read(m, f, owned_slot, state, is_unsafe, b, at, pass, ^out)
             }
             if a >= 0 && a < slot_count && b >= 0 && b < slot_count && a != b {
-                a_root: if state.offset_root[a] >= 0 { state.offset_root[a] } else { a }
-                b_root: if state.offset_root[b] >= 0 { state.offset_root[b] } else { b }
-                is_frame_copy: (prescan.frame_view_cells[b] || prescan.frame_view_cells[b_root]) && (!owned_slot[b_root] || state.slots[b_root] == OWN_BORROWED)
-                is_table_replace: state.table_copy_src[b] == a
+                a_root: if state.rows[a].offset_root >= 0 { state.rows[a].offset_root } else { a }
+                b_root: if state.rows[b].offset_root >= 0 { state.rows[b].offset_root } else { b }
+                is_frame_copy: (prescan.frame_view_cells[b] || prescan.frame_view_cells[b_root]) && (!owned_slot[b_root] || state.rows[b_root].own == OWN_BORROWED)
+                is_table_replace: state.rows[b].table_copy_src == a
                 if a_root >= 0 && a_root < slot_count { ir_verify_own_close_window(^state, a_root) }
                 if a_root >= 0 && a_root < slot_count && owned_slot[a_root] { ir_verify_own_forget_zeroed(^state, a_root) }
                 kind: prescan.copy_at[at]
-                box_init: state.slots[a] == OWN_LIVE && ir_verify_own_box_init(m, context, f, at)
+                box_init: state.rows[a].own == OWN_LIVE && ir_verify_own_box_init(m, context, f, at)
                 if kind == .Prefill {
                     // The bytes still belong to the source. Even a prefill
                     // from an offset must not remove a source member.
-                    direct: a_root == a && state.slots[a] != OWN_BORROWED && !box_init
-                    if owned_slot[a_root] && (direct || state.slots[a_root] == OWN_UNINIT) {
+                    direct: a_root == a && state.rows[a].own != OWN_BORROWED && !box_init
+                    if owned_slot[a_root] && (direct || state.rows[a_root].own == OWN_UNINIT) {
                         ir_verify_own_check_overwrite(m, f, owned_slot, state, is_unsafe, a_root, at, pass, ^out)
                         ir_verify_own_touch(^state, a_root)
-                        state.slots[a_root] = if is_unsafe { OWN_UNSAFE } else { OWN_IMMORTAL }
-                        state.guards[a_root] = [Int]{}
-                        state.parts_left[a_root] = if is_unsafe { 0 } else { OWN_PREFILL }
+                        state.rows[a_root].own = if is_unsafe { OWN_UNSAFE } else { OWN_IMMORTAL }
+                        state.rows[a_root].guards = [Int]{}
+                        state.rows[a_root].parts_left = if is_unsafe { 0 } else { OWN_PREFILL }
                     }
                     return
                 }
@@ -3567,33 +3522,33 @@ priv ir_verify_own_step: fn(
                 lend: prescan.lend_boxes[a_root] || (!owned_slot[a] && a_root == a && prescan.non_owning_stack_cells[a] && f.slot_kind[b] != .Temp)
                 borrow: kind == .Borrow || (kind == .Unset && !is_table_replace && (lend || is_frame_copy))
                 if owned_slot[a] && !box_init {
-                    if !is_table_replace && state.slots[a] != OWN_UNINIT && state.slots[a] != OWN_BORROWED {
+                    if !is_table_replace && state.rows[a].own != OWN_UNINIT && state.rows[a].own != OWN_BORROWED {
                         ir_verify_own_check_overwrite(m, f, owned_slot, state, is_unsafe, a, at, pass, ^out)
                     }
-                    if state.slots[a] != OWN_BORROWED {
+                    if state.rows[a].own != OWN_BORROWED {
                         ir_verify_own_touch(^state, a)
-                        state.slots[a] = if is_unsafe {
+                        state.rows[a].own = if is_unsafe {
                             OWN_UNSAFE
                         } else if borrow {
                             OWN_BORROWED
                         } else {
                             OWN_LIVE
                         }
-                        state.guards[a] = [Int]{}
-                        if borrow { state.parts_left[a] = 0 } else { ir_verify_own_set_parts(context, f, ^state, a) }
+                        state.rows[a].guards = [Int]{}
+                        if borrow { state.rows[a].parts_left = 0 } else { ir_verify_own_set_parts(context, f, ^state, a) }
                     }
                 }
                 if borrow {
-                    if a_root != a && owned_slot[a_root] && state.slots[a_root] == OWN_UNINIT {
+                    if a_root != a && owned_slot[a_root] && state.rows[a_root].own == OWN_UNINIT {
                         mask: context.struct_drop_masks[f.slot_type[a_root]]
                         if !is_unsafe && mask != 0 {
                             ir_verify_own_touch(^state, a_root)
-                            state.slots[a_root] = OWN_IMMORTAL
-                            state.guards[a_root] = [Int]{}
-                            state.parts_left[a_root] = OWN_PREFILL
+                            state.rows[a_root].own = OWN_IMMORTAL
+                            state.rows[a_root].guards = [Int]{}
+                            state.rows[a_root].parts_left = OWN_PREFILL
                         } else {
                             ir_verify_own_touch(^state, a_root)
-                            state.slots[a_root] = if is_unsafe { OWN_UNSAFE } else { OWN_BORROWED }
+                            state.rows[a_root].own = if is_unsafe { OWN_UNSAFE } else { OWN_BORROWED }
                         }
                     }
                     return
@@ -3601,46 +3556,46 @@ priv ir_verify_own_step: fn(
                 ir_verify_own_publish(context, f, ^state, b)
                 // A whole-owner handoff moves a conditional obligation,
                 // not an unconditional value and a second live source.
-                whole: kind == .Transfer && !is_unsafe && !box_init && a == a_root && owned_slot[a] && state.slots[a] == OWN_LIVE && owned_slot[b]
-                if whole && (state.slots[b] == OWN_MAYBE || state.slots[b] == OWN_LIVE) {
+                whole: kind == .Transfer && !is_unsafe && !box_init && a == a_root && owned_slot[a] && state.rows[a].own == OWN_LIVE && owned_slot[b]
+                if whole && (state.rows[b].own == OWN_MAYBE || state.rows[b].own == OWN_LIVE) {
                     ir_verify_own_touch(^state, a)
-                    state.slots[a] = state.slots[b]
-                    state.guards[a] = state.guards[b].copy()
-                    state.edge_guard_slot[a] = state.edge_guard_slot[b]
-                    state.edge_live_mask[a] = state.edge_live_mask[b]
+                    state.rows[a].own = state.rows[b].own
+                    state.rows[a].guards = state.rows[b].guards.copy()
+                    state.rows[a].edge_guard_slot = state.rows[b].edge_guard_slot
+                    state.rows[a].edge_live_mask = state.rows[b].edge_live_mask
                     ir_verify_own_refer_guards(^state, a)
-                    if f.slot_type[a] == f.slot_type[b] { state.parts_left[a] = state.parts_left[b] }
+                    if f.slot_type[a] == f.slot_type[b] { state.rows[a].parts_left = state.rows[b].parts_left }
                 }
                 // A member written into a record still being assembled is
                 // acquired; a new owner over an acquired one displaces it.
                 member_dst: !is_unsafe && a_root != a
-                if member_dst && owned_slot[b] && state.slots[b] == OWN_LIVE {
-                    ir_verify_own_replace_member(context, f, owned_slot, ^state, a_root, state.offset_delta[a], frames.fixup_offsets)
+                if member_dst && owned_slot[b] && state.rows[b].own == OWN_LIVE {
+                    ir_verify_own_replace_member(context, f, owned_slot, ^state, a_root, state.rows[a].offset_delta, frames.fixup_offsets)
                     ir_verify_own_fixup(context, f, ^state, ^frames, a, 0, false)
                 }
                 // V3: copying into an `Offset` of `a_root` initializes `a_root`.
-                if a_root >= 0 && a_root < slot_count && a_root != a && owned_slot[a_root] && state.slots[a_root] == OWN_UNINIT {
+                if a_root >= 0 && a_root < slot_count && a_root != a && owned_slot[a_root] && state.rows[a_root].own == OWN_UNINIT {
                     ir_verify_own_touch(^state, a_root)
-                    state.slots[a_root] = if is_unsafe { OWN_UNSAFE } else { OWN_LIVE }
-                    state.guards[a_root] = [Int]{}
+                    state.rows[a_root].own = if is_unsafe { OWN_UNSAFE } else { OWN_LIVE }
+                    state.rows[a_root].guards = [Int]{}
                     ir_verify_own_set_parts(context, f, ^state, a_root)
                 }
-                if owned_slot[b] && (state.slots[b] == OWN_LIVE || (whole && state.slots[b] == OWN_MAYBE)) {
+                if owned_slot[b] && (state.rows[b].own == OWN_LIVE || (whole && state.rows[b].own == OWN_MAYBE)) {
                     ir_verify_own_touch(^state, b)
                     ir_verify_own_forget_zeroed(^state, b)
-                    state.slots[b] = if is_unsafe { OWN_UNSAFE } else { OWN_DEAD }
-                    state.guards[b] = [Int]{}
-                    state.parts_left[b] = 0
-                } else if state.offset_root[b] >= 0 {
+                    state.rows[b].own = if is_unsafe { OWN_UNSAFE } else { OWN_DEAD }
+                    state.rows[b].guards = [Int]{}
+                    state.rows[b].parts_left = 0
+                } else if state.rows[b].offset_root >= 0 {
                     // V15: moving an aggregate member out of a destructured fresh struct temp.
                     // The member's obligation moves with its bytes: a borrowed
                     // source address still hands over the member it releases.
-                    subj: state.offset_root[b]
+                    subj: state.rows[b].offset_root
                     if subj < slot_count && ir_verify_own_tracks_parts(f, state, subj) {
-                        off: state.offset_delta[b]
+                        off: state.rows[b].offset_delta
                         moved: ir_verify_own_clear_part(context, f, ^state, subj, off, frames.fixup_offsets)
                         if moved && member_dst {
-                            ir_verify_own_replace_member(context, f, owned_slot, ^state, a_root, state.offset_delta[a], frames.fixup_offsets)
+                            ir_verify_own_replace_member(context, f, owned_slot, ^state, a_root, state.rows[a].offset_delta, frames.fixup_offsets)
                             ir_verify_own_fixup(context, f, ^state, ^frames, a, 0, false)
                         }
                     }
@@ -3652,15 +3607,15 @@ priv ir_verify_own_step: fn(
                 if a >= 0 && a < slot_count {
                     row_a: f.slot_type[a]
                     is_bool: row_a >= 0 && row_a < m.types.len() && m.types[row_a].kind == .Bool
-                    ab: state.bools[a]
-                    nts: state.null_test_slot[a]
-                    nte: state.null_test_eq[a]
-                    ecs: state.eq_const_slot[a]
-                    ecv: state.eq_const_val[a]
-                    ece: state.eq_const_is_eq[a]
+                    ab: state.rows[a].truth
+                    nts: state.rows[a].null_test_slot
+                    nte: state.rows[a].null_test_eq
+                    ecs: state.rows[a].eq_const_slot
+                    ecv: state.rows[a].eq_const_val
+                    ece: state.rows[a].eq_const_is_eq
                     ir_verify_own_clear_slot_meta(^state, dst, false)
                     if is_bool {
-                        state.bools[dst] = if ab == OWN_BOOL_TRUE {
+                        state.rows[dst].truth = if ab == OWN_BOOL_TRUE {
                             OWN_BOOL_FALSE
                         } else if ab == OWN_BOOL_FALSE {
                             OWN_BOOL_TRUE
@@ -3668,28 +3623,28 @@ priv ir_verify_own_step: fn(
                             OWN_BOOL_UNKNOWN
                         }
                         if dst != a {
-                            ca: ir_verify_own_canon_alias(state.bool_alias, a)
-                            state.bool_alias[dst] = -ca
+                            ca: ir_verify_own_canon_alias(state, a)
+                            state.rows[dst].bool_alias = -ca
                             ir_verify_own_copy_flag(^state, a, dst, true)
                             ir_verify_own_refer(^state, ir_verify_own_alias_slot(ca), dst)
                         }
                         if nts >= 0 {
-                            state.null_test_slot[dst] = nts
+                            state.rows[dst].null_test_slot = nts
                             ir_verify_own_refer(^state, nts, dst)
-                            state.null_test_eq[dst] = 1 - nte
+                            state.rows[dst].null_test_eq = 1 - nte
                         }
                         if ecs >= 0 {
-                            state.eq_const_slot[dst] = ecs
+                            state.rows[dst].eq_const_slot = ecs
                             ir_verify_own_refer(^state, ecs, dst)
-                            state.eq_const_val[dst] = ecv
-                            state.eq_const_is_eq[dst] = 1 - ece
+                            state.rows[dst].eq_const_val = ecv
+                            state.rows[dst].eq_const_is_eq = 1 - ece
                         }
                     } else {
-                        state.bools[dst] = OWN_BOOL_UNKNOWN
+                        state.rows[dst].truth = OWN_BOOL_UNKNOWN
                     }
                 } else {
                     ir_verify_own_clear_slot_meta(^state, dst, false)
-                    state.bools[dst] = OWN_BOOL_UNKNOWN
+                    state.rows[dst].truth = OWN_BOOL_UNKNOWN
                 }
             }
         }
@@ -3704,10 +3659,10 @@ priv ir_verify_own_step: fn(
                 ^ec_is_eq: 0
                 ^exact: -1
                 if a >= 0 && a < slot_count && b >= 0 && b < slot_count {
-                    if !owned_slot[a] && !owned_slot[b] && state.has_const[a] == 1 && state.has_const[b] == 1 && f.slot_type[a] == f.slot_type[b] {
+                    if !owned_slot[a] && !owned_slot[b] && state.rows[a].has_const == 1 && state.rows[b].has_const == 1 && f.slot_type[a] == f.slot_type[b] {
                         row: f.slot_type[a]
                         if row >= 0 && row < m.types.len() && ((m.types[row].kind == .Word && m.types[row].size == 8) || m.types[row].kind == .Bool) {
-                            exact = if (op == .Eq) == (state.const_val[a] == state.const_val[b]) { 1 } else { 0 }
+                            exact = if (op == .Eq) == (state.rows[a].const_val == state.rows[b].const_val) { 1 } else { 0 }
                         }
                     }
                     row_a: f.slot_type[a]
@@ -3715,10 +3670,10 @@ priv ir_verify_own_step: fn(
                     a_bool_word: row_a >= 0 && row_a < m.types.len() && (m.types[row_a].kind == .Bool || m.types[row_a].kind == .Word)
                     b_bool_word: row_b >= 0 && row_b < m.types.len() && (m.types[row_b].kind == .Bool || m.types[row_b].kind == .Word)
                     if a_bool_word && b_bool_word {
-                        ba: state.bools[a]
-                        bb: state.bools[b]
-                        a_zero: (state.has_const[a] == 1 && state.const_val[a] == 0) || (!owned_slot[a] && ba == OWN_BOOL_FALSE)
-                        b_zero: (state.has_const[b] == 1 && state.const_val[b] == 0) || (!owned_slot[b] && bb == OWN_BOOL_FALSE)
+                        ba: state.rows[a].truth
+                        bb: state.rows[b].truth
+                        a_zero: (state.rows[a].has_const == 1 && state.rows[a].const_val == 0) || (!owned_slot[a] && ba == OWN_BOOL_FALSE)
+                        b_zero: (state.rows[b].has_const == 1 && state.rows[b].const_val == 0) || (!owned_slot[b] && bb == OWN_BOOL_FALSE)
                         if op == .Ne && b_zero && !owned_slot[a] {
                             if ba != OWN_BOOL_UNKNOWN { bv = ba }
                             alias_of = a
@@ -3734,43 +3689,43 @@ priv ir_verify_own_step: fn(
                         }
                     }
                     // V12: track comparison of owned slot (or loaded wrapper pointer) against 0 / IR_OPTION_INT_NONE.
-                    b_null_const: state.has_const[b] == 1 && (state.const_val[b] == 0 || state.const_val[b] == shared3.OPTION_INT_NONE)
-                    a_null_const: state.has_const[a] == 1 && (state.const_val[a] == 0 || state.const_val[a] == shared3.OPTION_INT_NONE)
-                    if b_null_const && (owned_slot[a] || state.load_source[a] >= 0) && state.has_const[a] == 0 {
+                    b_null_const: state.rows[b].has_const == 1 && (state.rows[b].const_val == 0 || state.rows[b].const_val == shared3.OPTION_INT_NONE)
+                    a_null_const: state.rows[a].has_const == 1 && (state.rows[a].const_val == 0 || state.rows[a].const_val == shared3.OPTION_INT_NONE)
+                    if b_null_const && (owned_slot[a] || state.rows[a].load_source >= 0) && state.rows[a].has_const == 0 {
                         nt_slot = a
                         nt_eq = if op == .Eq { 1 } else { 0 }
-                    } else if a_null_const && (owned_slot[b] || state.load_source[b] >= 0) && state.has_const[b] == 0 {
+                    } else if a_null_const && (owned_slot[b] || state.rows[b].load_source >= 0) && state.rows[b].has_const == 0 {
                         nt_slot = b
                         nt_eq = if op == .Eq { 1 } else { 0 }
                     }
                     // V13: track `edge == k` / `edge != k` for `ir_loop_join`.
-                    if !owned_slot[a] && state.const_mask[a] != 0 && state.has_const[b] == 1 && state.const_val[b] >= 0 && state.const_val[b] < 60 {
+                    if !owned_slot[a] && state.rows[a].const_mask != 0 && state.rows[b].has_const == 1 && state.rows[b].const_val >= 0 && state.rows[b].const_val < 60 {
                         ec_slot = a
-                        ec_val = state.const_val[b]
+                        ec_val = state.rows[b].const_val
                         ec_is_eq = if op == .Eq { 1 } else { 0 }
-                    } else if !owned_slot[b] && state.const_mask[b] != 0 && state.has_const[a] == 1 && state.const_val[a] >= 0 && state.const_val[a] < 60 {
+                    } else if !owned_slot[b] && state.rows[b].const_mask != 0 && state.rows[a].has_const == 1 && state.rows[a].const_val >= 0 && state.rows[a].const_val < 60 {
                         ec_slot = b
-                        ec_val = state.const_val[a]
+                        ec_val = state.rows[a].const_val
                         ec_is_eq = if op == .Eq { 1 } else { 0 }
                     }
                 }
                 ir_verify_own_clear_slot_meta(^state, dst, false)
-                state.bools[dst] = bv
+                state.rows[dst].truth = bv
                 if exact >= 0 {
-                    state.has_const[dst] = 1
-                    state.const_val[dst] = exact
-                    state.bools[dst] = if exact == 0 { OWN_BOOL_FALSE } else { OWN_BOOL_TRUE }
+                    state.rows[dst].has_const = 1
+                    state.rows[dst].const_val = exact
+                    state.rows[dst].truth = if exact == 0 { OWN_BOOL_FALSE } else { OWN_BOOL_TRUE }
                 }
                 if alias_of >= 0 && dst != a && dst != b {
-                    held_by: ir_verify_own_canon_alias(state.bool_alias, alias_of)
-                    state.bool_alias[dst] = if op == .Eq { -held_by } else { held_by }
+                    held_by: ir_verify_own_canon_alias(state, alias_of)
+                    state.rows[dst].bool_alias = if op == .Eq { -held_by } else { held_by }
                     ir_verify_own_refer(^state, ir_verify_own_alias_slot(held_by), dst)
                 }
-                state.null_test_slot[dst] = nt_slot
-                state.null_test_eq[dst] = nt_eq
-                state.eq_const_slot[dst] = ec_slot
-                state.eq_const_val[dst] = ec_val
-                state.eq_const_is_eq[dst] = ec_is_eq
+                state.rows[dst].null_test_slot = nt_slot
+                state.rows[dst].null_test_eq = nt_eq
+                state.rows[dst].eq_const_slot = ec_slot
+                state.rows[dst].eq_const_val = ec_val
+                state.rows[dst].eq_const_is_eq = ec_is_eq
                 ir_verify_own_refer(^state, nt_slot, dst)
                 ir_verify_own_refer(^state, ec_slot, dst)
             }
@@ -3791,15 +3746,15 @@ priv ir_verify_own_step: fn(
                     ir_verify_own_clear_slot_meta(^state, dst, true)
                     // Exact Int ops with wrapping overflow were proven inline;
                     // trapping/checked Int ops can allocate a big integer.
-                    state.slots[dst] = if is_unsafe { OWN_UNSAFE } else if wraps { OWN_IMMORTAL } else { OWN_LIVE }
-                    state.guards[dst] = [Int]{}
+                    state.rows[dst].own = if is_unsafe { OWN_UNSAFE } else if wraps { OWN_IMMORTAL } else { OWN_LIVE }
+                    state.rows[dst].guards = [Int]{}
                 } else {
                     folded: ir_verify_own_fold_word(m, f, owned_slot, state, op, dst, a, b)
                     ir_verify_own_clear_slot_meta(^state, dst, false)
-                    state.bools[dst] = OWN_BOOL_UNKNOWN
+                    state.rows[dst].truth = OWN_BOOL_UNKNOWN
                     if folded >= 0 {
-                        state.has_const[dst] = 1
-                        state.const_val[dst] = folded
+                        state.rows[dst].has_const = 1
+                        state.rows[dst].const_val = folded
                     }
                 }
             }
@@ -3808,7 +3763,7 @@ priv ir_verify_own_step: fn(
             if is_stop_poll {
                 if dst >= 0 && dst < slot_count && !owned_slot[dst] {
                     ir_verify_own_clear_slot_meta(^state, dst, false)
-                    state.bools[dst] = OWN_BOOL_UNKNOWN
+                    state.rows[dst].truth = OWN_BOOL_UNKNOWN
                 }
                 if state.pending_results.len() > 0 { state.last_poll_slot = dst }
                 return
@@ -3829,10 +3784,10 @@ priv ir_verify_own_step: fn(
                     if k == 0 && !takes && owned_slot[arg] && ir_verify_own_closes_disarmed(m, context, f, state, a, b, c) { skip }
                     ir_verify_own_invalidate_window(^state, arg)
                     ir_verify_own_check_read(m, f, owned_slot, state, is_unsafe, arg, at, pass, ^out, takes)
-                    if !is_unsafe && dst < 0 && c == 1 && !owned_slot[arg] && state.load_source[arg] >= 0 {
-                        subj: state.load_source[arg]
+                    if !is_unsafe && dst < 0 && c == 1 && !owned_slot[arg] && state.rows[arg].load_source >= 0 {
+                        subj: state.rows[arg].load_source
                         if subj < slot_count && ir_verify_own_tracks_parts(f, state, subj) && ir_verify_own_releases_wrapper(m, context, a) {
-                            off: state.load_offset[arg]
+                            off: state.rows[arg].load_offset
                             _: ir_verify_own_clear_part(context, f, ^state, subj, off, frames.fixup_offsets)
                         }
                     }
@@ -3848,11 +3803,11 @@ priv ir_verify_own_step: fn(
                             }
                         }
                         ir_verify_own_publish(context, f, ^state, arg)
-                        if state.slots[arg] == OWN_LIVE || state.slots[arg] == OWN_MAYBE {
+                        if state.rows[arg].own == OWN_LIVE || state.rows[arg].own == OWN_MAYBE {
                             ir_verify_own_touch(^state, arg)
-                            state.slots[arg] = if is_unsafe { OWN_UNSAFE } else { OWN_DEAD }
-                            state.guards[arg] = [Int]{}
-                            state.parts_left[arg] = 0
+                            state.rows[arg].own = if is_unsafe { OWN_UNSAFE } else { OWN_DEAD }
+                            state.rows[arg].guards = [Int]{}
+                            state.rows[arg].parts_left = 0
                         }
                     } else if !is_unsafe && dst < 0 && c == 1 && a >= 0 && a < context.copy_functions.len() && context.copy_functions[a] {
                         ir_verify_own_fixup(context, f, ^state, ^frames, arg, 0, true)
@@ -3864,13 +3819,13 @@ priv ir_verify_own_step: fn(
                     ir_verify_own_save_result(^state, dst)
                     ir_verify_own_check_overwrite(m, f, owned_slot, state, is_unsafe, dst, at, pass, ^out)
                     ir_verify_own_clear_slot_meta(^state, dst, true)
-                    state.slots[dst] = if is_unsafe { OWN_UNSAFE } else { OWN_LIVE }
-                    state.guards[dst] = [Int]{}
+                    state.rows[dst].own = if is_unsafe { OWN_UNSAFE } else { OWN_LIVE }
+                    state.rows[dst].guards = [Int]{}
                     ir_verify_own_set_parts(context, f, ^state, dst)
-                    if is_table_copy && table_src >= 0 { state.table_copy_src[dst] = table_src }
+                    if is_table_copy && table_src >= 0 { state.rows[dst].table_copy_src = table_src }
                 } else {
                     ir_verify_own_clear_slot_meta(^state, dst, false)
-                    state.bools[dst] = OWN_BOOL_UNKNOWN
+                    state.rows[dst].truth = OWN_BOOL_UNKNOWN
                 }
             }
         }
@@ -3892,12 +3847,12 @@ priv ir_verify_own_step: fn(
                     ir_verify_own_save_result(^state, dst)
                     ir_verify_own_check_overwrite(m, f, owned_slot, state, is_unsafe, dst, at, pass, ^out)
                     ir_verify_own_clear_slot_meta(^state, dst, true)
-                    state.slots[dst] = if is_unsafe { OWN_UNSAFE } else { OWN_LIVE }
-                    state.guards[dst] = [Int]{}
+                    state.rows[dst].own = if is_unsafe { OWN_UNSAFE } else { OWN_LIVE }
+                    state.rows[dst].guards = [Int]{}
                     ir_verify_own_set_parts(context, f, ^state, dst)
                 } else {
                     ir_verify_own_clear_slot_meta(^state, dst, false)
-                    state.bools[dst] = OWN_BOOL_UNKNOWN
+                    state.rows[dst].truth = OWN_BOOL_UNKNOWN
                 }
             }
         }
@@ -3942,11 +3897,11 @@ priv ir_verify_own_step: fn(
                     if owned_slot[arg] && (k == spawn_env || (move_mask != 0 && ((move_mask >> k) & 1) != 0)) {
                         ir_verify_own_check_read(m, f, owned_slot, state, is_unsafe, arg, at, pass, ^out, true)
                         ir_verify_own_publish(context, f, ^state, arg)
-                        if state.slots[arg] == OWN_LIVE || state.slots[arg] == OWN_MAYBE {
+                        if state.rows[arg].own == OWN_LIVE || state.rows[arg].own == OWN_MAYBE {
                             ir_verify_own_touch(^state, arg)
-                            state.slots[arg] = if is_unsafe { OWN_UNSAFE } else { OWN_DEAD }
-                            state.guards[arg] = [Int]{}
-                            state.parts_left[arg] = 0
+                            state.rows[arg].own = if is_unsafe { OWN_UNSAFE } else { OWN_DEAD }
+                            state.rows[arg].guards = [Int]{}
+                            state.rows[arg].parts_left = 0
                         }
                         skip
                     }
@@ -3962,28 +3917,28 @@ priv ir_verify_own_step: fn(
                     if frees {
                         if owned_slot[arg] && (is_unsafe || !ir_verify_own_release_shared(m, f, ^state, arg, at, pass, ^out)) {
                             ir_verify_own_touch(^state, arg)
-                            state.slots[arg] = if is_unsafe { OWN_UNSAFE } else { OWN_DEAD }
-                            state.guards[arg] = [Int]{}
-                            state.parts_left[arg] = 0
+                            state.rows[arg].own = if is_unsafe { OWN_UNSAFE } else { OWN_DEAD }
+                            state.rows[arg].guards = [Int]{}
+                            state.rows[arg].parts_left = 0
                         }
                         if is_raw_free {
                             // V8: `ir_box_hand_over` / `ir_option_unbox`: freeing the container
                             // without dropping its payload promotes borrowed payload to LIVE.
                             loop at_load in 0..<state.loaders[arg].len() {
                                 s: state.loaders[arg][at_load]
-                                if owned_slot[s] && state.slots[s] == OWN_BORROWED && state.load_source[s] == arg && state.load_offset[s] != OWN_SHARED_LOAD {
+                                if owned_slot[s] && state.rows[s].own == OWN_BORROWED && state.rows[s].load_source == arg && state.rows[s].load_offset != OWN_SHARED_LOAD {
                                     ir_verify_own_touch(^state, s)
-                                    state.slots[s] = if is_unsafe { OWN_UNSAFE } else { OWN_LIVE }
-                                    state.guards[s] = [Int]{}
-                                    state.load_source[s] = -1
+                                    state.rows[s].own = if is_unsafe { OWN_UNSAFE } else { OWN_LIVE }
+                                    state.rows[s].guards = [Int]{}
+                                    state.rows[s].load_source = -1
                                     ir_verify_own_set_parts(context, f, ^state, s)
                                 }
                             }
                             // V15: freeing a `member.boxed` wrapper of a destructured struct temp clears its part bit.
-                            if state.load_source[arg] >= 0 {
-                                subj: state.load_source[arg]
+                            if state.rows[arg].load_source >= 0 {
+                                subj: state.rows[arg].load_source
                                 if subj < slot_count && ir_verify_own_tracks_parts(f, state, subj) {
-                                    off: state.load_offset[arg]
+                                    off: state.rows[arg].load_offset
                                     ^_: ir_verify_own_clear_part(context, f, ^state, subj, off, frames.fixup_offsets)
                                 }
                             }
@@ -3991,11 +3946,11 @@ priv ir_verify_own_step: fn(
                         skip
                     }
                     if takes && owned_slot[arg] {
-                        if state.slots[arg] == OWN_LIVE || state.slots[arg] == OWN_MAYBE {
+                        if state.rows[arg].own == OWN_LIVE || state.rows[arg].own == OWN_MAYBE {
                             ir_verify_own_touch(^state, arg)
-                            state.slots[arg] = if is_unsafe { OWN_UNSAFE } else { OWN_DEAD }
-                            state.guards[arg] = [Int]{}
-                            state.parts_left[arg] = 0
+                            state.rows[arg].own = if is_unsafe { OWN_UNSAFE } else { OWN_DEAD }
+                            state.rows[arg].guards = [Int]{}
+                            state.rows[arg].parts_left = 0
                         }
                         skip
                     }
@@ -4004,10 +3959,10 @@ priv ir_verify_own_step: fn(
             // Commit outputs only after every input has been consumed.
             // An offset initializes its owner, not the borrowed address.
             if into >= 0 {
-                base: state.offset_root[into]
+                base: state.rows[into].offset_root
                 root: if base >= 0 { base } else { into }
                 if root >= 0 && root < slot_count && owned_slot[root] {
-                    prev: state.slots[root]
+                    prev: state.rows[root].own
                     whole: ir_verify_own_whole_cell(f, state, into, root)
                     same_receiver: c > 1 && ir_verify_own_whole_cell(f, state, f.args[b + 1], root)
                     // Writing one part of a box lent to the place it was stored
@@ -4020,27 +3975,27 @@ priv ir_verify_own_step: fn(
                         && context.is_aggregate[f.slot_type[root]]
                         && (is_frame_into || is_immortal_into
                             || (is_init_into && !ir_verify_own_edits_text(shared3.name_at(m, a), same_receiver)))
-                    if !is_unsafe && !is_frame_into && !is_immortal_into && (state.parts_left[root] & OWN_PREFILL) != 0 {
+                    if !is_unsafe && !is_frame_into && !is_immortal_into && (state.rows[root].parts_left & OWN_PREFILL) != 0 {
                         // A record still being assembled owes the members it
                         // acquired; a whole fresh result displaces them.
                         if replacing { ir_verify_own_check_overwrite(m, f, owned_slot, state, is_unsafe, root, at, pass, ^out) }
                         ir_verify_own_fixup(context, f, ^state, ^frames, into, 0, true)
-                    } else if !is_unsafe && is_init_into && !whole && prev == OWN_LIVE && state.parts_left[root] != 0 {
+                    } else if !is_unsafe && is_init_into && !whole && prev == OWN_LIVE && state.rows[root].parts_left != 0 {
                         // Reinitializing a moved-out member restores its bit
                         // only on success, without reviving its siblings.
                         row: f.slot_type[root]
-                        bit: ir_verify_own_part_bit(context, row, state.offset_delta[into], frames.fixup_offsets) & context.struct_drop_masks[row]
-                        if bit != 0 && (state.parts_left[root] & bit) == 0 {
+                        bit: ir_verify_own_part_bit(context, row, state.rows[into].offset_delta, frames.fixup_offsets) & context.struct_drop_masks[row]
+                        if bit != 0 && (state.rows[root].parts_left & bit) == 0 {
                             ir_verify_own_save_result(^state, root)
                             ir_verify_own_touch(^state, root)
-                            state.parts_left[root] = state.parts_left[root] | bit
+                            state.rows[root].parts_left = state.rows[root].parts_left | bit
                         }
                     } else if replacing || (initializing && (is_init_into || is_frame_into || is_immortal_into))
                         || (!is_unsafe && is_init_into && prev == OWN_MAYBE) {
                         if whole { ir_verify_own_check_overwrite(m, f, owned_slot, state, is_unsafe, root, at, pass, ^out) }
                         ir_verify_own_save_result(^state, root)
                         ir_verify_own_touch(^state, root)
-                        state.slots[root] = if is_unsafe {
+                        state.rows[root].own = if is_unsafe {
                             OWN_UNSAFE
                         } else if is_frame_into {
                             OWN_BORROWED
@@ -4049,11 +4004,11 @@ priv ir_verify_own_step: fn(
                         } else {
                             OWN_LIVE
                         }
-                        state.guards[root] = [Int]{}
-                        state.edge_guard_slot[root] = -1
-                        state.edge_live_mask[root] = 0
-                        state.parts_left[root] = 0
-                        if state.slots[root] == OWN_LIVE { ir_verify_own_set_parts(context, f, ^state, root) }
+                        state.rows[root].guards = [Int]{}
+                        state.rows[root].edge_guard_slot = -1
+                        state.rows[root].edge_live_mask = 0
+                        state.rows[root].parts_left = 0
+                        if state.rows[root].own == OWN_LIVE { ir_verify_own_set_parts(context, f, ^state, root) }
                     }
                 }
             }
@@ -4064,20 +4019,20 @@ priv ir_verify_own_step: fn(
                     if !is_stop_owned { ir_verify_own_save_result(^state, dst) }
                     ir_verify_own_check_overwrite(m, f, owned_slot, state, is_unsafe, dst, at, pass, ^out)
                     ir_verify_own_clear_slot_meta(^state, dst, true)
-                    state.slots[dst] = if is_unsafe {
+                    state.rows[dst].own = if is_unsafe {
                         OWN_UNSAFE
                     } else if is_borrow_ret {
                         OWN_BORROWED
                     } else {
                         OWN_LIVE
                     }
-                    state.guards[dst] = [Int]{}
+                    state.rows[dst].guards = [Int]{}
                     if !is_borrow_ret {
                         ir_verify_own_set_parts(context, f, ^state, dst)
                     }
                 } else {
                     ir_verify_own_clear_slot_meta(^state, dst, false)
-                    state.bools[dst] = OWN_BOOL_UNKNOWN
+                    state.rows[dst].truth = OWN_BOOL_UNKNOWN
                 }
             }
         }
@@ -4086,11 +4041,11 @@ priv ir_verify_own_step: fn(
                 if owned_slot[dst] {
                     ir_verify_own_check_overwrite(m, f, owned_slot, state, is_unsafe, dst, at, pass, ^out)
                     ir_verify_own_clear_slot_meta(^state, dst, true)
-                    state.slots[dst] = if is_unsafe { OWN_UNSAFE } else { OWN_IMMORTAL }
-                    state.guards[dst] = [Int]{}
+                    state.rows[dst].own = if is_unsafe { OWN_UNSAFE } else { OWN_IMMORTAL }
+                    state.rows[dst].guards = [Int]{}
                 } else {
                     ir_verify_own_clear_slot_meta(^state, dst, false)
-                    state.bools[dst] = OWN_BOOL_UNKNOWN
+                    state.rows[dst].truth = OWN_BOOL_UNKNOWN
                 }
             }
         }

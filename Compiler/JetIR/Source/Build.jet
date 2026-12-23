@@ -252,7 +252,7 @@ priv ir_program_tables: fn(functions: ^^[foundation.FnBody], decls: types_mod.De
     scanned: ir_apply_bind_tables(^p, owned, decls, threads_mod.compiler_threads_taken(^indexes), ^^tables)
     program_take_templates(^p, owned)
     p.functions = owned.move()
-    p.quiet_points = shared3.find_quiet_points(p)
+    p.quiet_points = shared3.find_quiet_points(p, threads)
     program_scan_bodies_apply(^p, ^^scanned)
     p
 }
@@ -799,7 +799,7 @@ program_bind: fn(p: ^shared3.Program, functions: ^^[foundation.FnBody], decls: t
     if workers > 1 {
         scanned: program_bind_parallel(^p, owned, decls, workers, threads)
         p.functions = owned.move()
-        p.quiet_points = shared3.find_quiet_points(p)
+        p.quiet_points = shared3.find_quiet_points(p, threads)
         program_scan_bodies_apply(^p, ^^scanned)
         return
     }
@@ -814,7 +814,7 @@ program_bind: fn(p: ^shared3.Program, functions: ^^[foundation.FnBody], decls: t
     p.trait_methods = ir_bind_owners(p, owned, 1, ^render_impls, ^close_methods_keys, ^close_methods, ^core_roles)
     ir_bind_operators(p, owned, ^render_impls)
     p.functions = owned.move()
-    p.quiet_points = shared3.find_quiet_points(p)
+    p.quiet_points = shared3.find_quiet_points(p, threads)
     p.rows = rows
     program_scan_bodies(^p, threads)
     program_bind_decls(^p, decls)
@@ -1608,6 +1608,7 @@ program_from: fn(program: ^^shared3.Program, entry_key: String, checks: shared3.
     }
     ^p: program.move()
     p.checks = checks.copy()
+    if checks.quiet_exports.len() > 0 { p.checks.quiet_index = quiet_index(checks.quiet_exports, checks.quiet_stops) }
     p.zone_table = true
     p.sentries = shared3.checks_sentries(checks)
     p.user_values = true
@@ -3437,6 +3438,66 @@ sorted_lines_contains: fn(bytes: [U8], row: [U8]) -> Bool {
     false
 }
 
+// Finds the lines of sorted newline-separated `exports` that `stops` lacks:
+// an open-addressed table (a power of two long, 0 empty) of
+// `(hash << 32) | (line start + 1)`, the hash the text's low 30 bits.
+quiet_index: fn(exports: [U8], stops: [U8]) -> [Int] {
+    ^lines: 1
+    loop byte in exports { if byte == (U8{10}) { lines += 1 } }
+    ^size: 16
+    loop size < lines * 2 { size = size * 2 }
+    ^index: [Int]{}
+    index.try_reserve(size) !! ()
+    loop _ in 0..<size { index.push(0) }
+    ^start: 0
+    loop at in 0..<(exports.len() + 1) {
+        if at < exports.len() && exports[at] != (U8{10}) { skip }
+        line: [loop k in start..<at { exports[k] }]
+        begin: start
+        start = at + 1
+        if line.len() == 0 || sorted_lines_contains(stops, line) { skip }
+        text: String.from_bytes(line) !! skip
+        hash: names_mod.name_text_hash(text)
+        ^slot: hash & (size - 1)
+        loop index[slot] != 0 { slot = (slot + 1) & (size - 1) }
+        index[slot] = (hash << 32) | (begin + 1)
+    }
+    index
+}
+
+// Whether `index` (quiet_index over `exports`) holds `symbol`.
+quiet_index_holds: fn(index: [Int], exports: [U8], symbol: String) -> Bool {
+    mask: index.len() - 1
+    hash: names_mod.name_text_hash(symbol)
+    ^slot: hash & mask
+    loop index[slot] != 0 {
+        if (index[slot] >> 32) == hash {
+            row: symbol.bytes()
+            start: (index[slot] & 0xffffffff) - 1
+            end: start + row.len()
+            ^same: end <= exports.len() && (end == exports.len() || exports[end] == (U8{10}))
+            ^at: 0
+            loop same && at < row.len() {
+                same = exports[start + at] == row[at]
+                at += 1
+            }
+            if same { return true }
+        }
+        slot = (slot + 1) & mask
+    }
+    false
+}
+
+#Test("the quiet index holds exactly the exports that never stop") {
+    exports: "a\nab\nabc\nb\nbcd".bytes()
+    stops: "ab\nb".bytes()
+    index: quiet_index(exports, stops)
+    loop symbol in [String]{"a", "ab", "abc", "b", "bcd", "bc", "abcd", "", "z"} {
+        quiet: sorted_lines_contains(exports, symbol.bytes()) && !sorted_lines_contains(stops, symbol.bytes())
+        assert_eq(quiet_index_holds(index, exports, symbol), quiet)
+    }
+}
+
 // ir_recursion_checks on `workers` parts: the calls of each part on a thread
 // of its own (reading `m.functions` in place without moving it), the cycles
 // on this one over every part's calls in function order, then the removals
@@ -4444,6 +4505,9 @@ Builder: struct {
     // The handle slots of the open task groups (innermost last): a return on
     // a failing `E!` rail marks each of them failed (ir_groups_failure_exit).
     groups: [Int]{[Int]{}},
+    // The variables' slots a child of the innermost open task group reads
+    // where they lie (BuildExpr.jet ir_group_lends).
+    lends: [Int]{[Int]{}},
     // The open contract scopes (innermost last) whose `post` clauses a
     // return checks.
     contracts: [ContractFrame],
@@ -4757,6 +4821,8 @@ Checks: struct {
     // (shared read-only across wave workers without building a NameTable).
     quiet_exports: [U8]{[U8]{}},
     quiet_stops: [U8]{[U8]{}},
+    // The exports that are no stop, by hash (quiet_index).
+    quiet_index: [Int]{[Int]{}},
     // A debugger's evaluation against a running O0 image (ir_held_program):
     // the program functions, by key, that the image holds under their own
     // symbol (ir_symbol_name), which no other function shares. A direct
@@ -5389,6 +5455,7 @@ module_for: fn(p: Program) -> Module {
     if p.checks.quiet_exports.len() > 0 {
         m.quiet_exports = p.checks.quiet_exports.copy()
         m.quiet_stops = p.checks.quiet_stops.copy()
+        m.quiet_index = p.checks.quiet_index.copy()
     } else { m.quiet_routes = p.checks.quiet_routes.copy() }
     m
 }
@@ -7629,6 +7696,7 @@ text_move: fn(m: ^Module, b: ^Builder, base: Int, offset: Int, source: Int) {
 // export or any symbol the runtime does not export, every call polls.
 route_can_stop: fn(m: Module, symbol: String) -> Bool {
     if symbol == "" { return true }
+    if m.quiet_index.len() > 0 { return !quiet_index_holds(m.quiet_index, m.quiet_exports, symbol) }
     if m.quiet_exports.len() > 0 {
         bytes: symbol.bytes()
         return !sorted_lines_contains(m.quiet_exports, bytes) || sorted_lines_contains(m.quiet_stops, bytes)

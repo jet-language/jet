@@ -16,6 +16,7 @@
 use foundation: jet_foundation.common
 use {
     body_mod: jet_foundation.body
+    threads_mod: jet_foundation.threads
     types_mod: jet_foundation.types
     core_heads
     names: jet_foundation.names
@@ -282,7 +283,7 @@ point_new: fn(m: ^Module, p: Program, b: ^Builder, definition: foundation.TConst
 // an `on_priority`, nor passes it along to code that could, so no handler is
 // ever attached: each Hook run returns its own fallback, and each
 // DecisionHook run continues with its own payload.
-find_quiet_points: fn(p: Program) -[]> [Int:Bool] {
+find_quiet_points: fn(p: Program, threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) -> [Int:Bool] {
     ^has_point: false
     loop definition in p.constant_defs {
         if !definition.is_storage && point_type(p, definition.ty) {
@@ -291,25 +292,22 @@ find_quiet_points: fn(p: Program) -[]> [Int:Bool] {
         }
     }
     if !has_point { return [Int:Bool]{} }
+    ^weights: [Int]{}
+    ^total: 0
+    weights.try_reserve(p.functions.len()) !! ()
+    loop function in p.functions {
+        nodes: 1 + function.tree.nodes.len()
+        weights.push(nodes)
+        total += nodes
+    }
+    workers: threads_mod.compiler_threads_admit(threads, weights.len(), total, BODY_SCAN_MIN_NODES_PER_THREAD, 0, 0)
+    bounds: if workers <= 1 { [Int]{0, weights.len()} } else { threads_mod.compiler_threads_partition(weights, workers) }
     // Constant rows read as a `run`'s receiver, and read any other way.
     ^run: [Int:Bool]{}
     ^other: [Int:Bool]{}
-    loop function in p.functions {
-        ^receivers: [Int:Bool]{}
-        ^consts: [Int:foundation.SymbolID]{}
-        loop row in 0..<function.tree.nodes.len() {
-            node: body_mod.node_at(function.tree, row)
-            if node.kind == .MethodCall(receiver, method, _, _) {
-                if method.name == "run" && point_type(p, body_mod.type(p.interner, function.tree, receiver)) {
-                    receivers[receiver] = true
-                }
-            }
-            if node.kind == .ConstRef(symbol) { consts[node.id] = symbol }
-        }
-        loop (id, symbol) in consts {
-            row: constant_row(p, types_mod.symbol_key(p.symbols, function.tree.symbols, symbol)) ?? skip
-            if receivers.get(id) != None { run[row] = true } else { other[row] = true }
-        }
+    loop part in point_reads_parts(p, bounds, 0) {
+        loop row in part.run { run[row] = true }
+        loop row in part.other { other[row] = true }
     }
     ^quiet: [Int:Bool]{}
     loop (row, _) in run {
@@ -318,6 +316,49 @@ find_quiet_points: fn(p: Program) -[]> [Int:Bool] {
         if point_type(p, definition.ty) && !definition.is_storage { quiet[row] = true }
     }
     quiet
+}
+
+// The constant rows some functions read as a point `run`'s receiver, and
+// those they read any other way.
+PointReads: struct {
+    run: [Int],
+    other: [Int],
+}
+
+point_reads_parts: fn(p: Program, bounds: [Int], part: Int) -> [PointReads] {
+    if part >= bounds.len() - 2 { return [PointReads]{point_reads(p, bounds[part], bounds[part + 1])} }
+    ^parts: [PointReads]{}
+    ir_point_reads_threads: #Task(.Group) {
+        head: #Task point_reads(p, bounds[part], bounds[part + 1])
+        rest: point_reads_parts(p, bounds, part + 1)
+        parts.push(threads_mod.compiler_threads_joined(head))
+        parts.extend(^^rest)
+    }
+    parts
+}
+
+point_reads: fn(p: Program, start: Int, end: Int) -> PointReads {
+    ^run: [Int:Bool]{}
+    ^other: [Int:Bool]{}
+    loop index in start..<end {
+        function: p.functions[index]
+        ^receivers: [Int:Bool]{}
+        ^consts: [Int:foundation.SymbolID]{}
+        loop node in function.tree.nodes {
+            if node.kind == .ConstRef(symbol) { consts[node.id] = symbol } else if node.kind == .Wide(slot) {
+                if function.tree.wide_nodes[slot] == .MethodCall(receiver, method, _, _) {
+                    if method.name == "run" && point_type(p, body_mod.type(p.interner, function.tree, receiver)) {
+                        receivers[receiver] = true
+                    }
+                }
+            }
+        }
+        loop (id, symbol) in consts {
+            row: constant_row(p, types_mod.symbol_key(p.symbols, function.tree.symbols, symbol)) ?? skip
+            if receivers.get(id) != None { run[row] = true } else { other[row] = true }
+        }
+    }
+    PointReads{run: [loop (row, _) in run { row }], other: [loop (row, _) in other { row }]}
 }
 
 // Whether node `receiver` reads a declared point no handler can reach
