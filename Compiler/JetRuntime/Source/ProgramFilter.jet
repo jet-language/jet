@@ -35,16 +35,27 @@ PROGRAM_FILTER_TRAP: I64{196608}
     count: program_filter_build(list, wrapping(page + I64{16}), wrapping(page + I64{8192}))
     trap_store(page, count)
     trap_store(wrapping(page + I64{8}), wrapping(page + I64{16}))
-    // SA_SIGINFO | SA_RESTORER | SA_ONSTACK.
-    handled: host_sys_rt_sigaction(I64{31}, HostSysHandler{entry: rt_program_filter_signal_address()}, I64{201326596}, rt_process_signal_restore_address(), I64{0}, I64{0}, HOST_SYS_RUNTIME)
+    ^_: filter_install(rt_program_filter_signal_address(), page, HOST_SYS_RUNTIME)
+    alloc_unmap(page, I64{12288})
+}
+
+// Installs the SIGSYS handler `handler` and then the seccomp program whose
+// sock_fprog lies at `program`, for this program and for the compiler's
+// compile-time child (ComptimeServe.jet) alike; the answer of each call, a
+// filter not tried counting as refused. `counted` as in HostSyscalls.jet.
+filter_install: fn(handler: I64, program: I64, counted: Bool) -> {installed: I64, private: I64, filtered: I64} {
+    // SA_SIGINFO | SA_RESTORER | SA_ONSTACK: a handler that answered an
+    // admitted call returns through the runtime's rt_sigreturn rail, and runs
+    // on the thread's alternate stack.
+    installed: host_sys_rt_sigaction(I64{31}, HostSysHandler{entry: handler}, I64{201326596}, rt_process_signal_restore_address(), I64{0}, I64{0}, counted)
     // PR_SET_NO_NEW_PRIVS, which the kernel asks of an unprivileged process.
-    private: host_sys_call_prctl(I64{38}, I64{1}, I64{0}, I64{0}, I64{0}, HOST_SYS_RUNTIME)
+    private: host_sys_call_prctl(I64{38}, I64{1}, I64{0}, I64{0}, I64{0}, counted)
     // SECCOMP_SET_MODE_FILTER with SECCOMP_FILTER_FLAG_TSYNC: the runtime's
     // threads that already run are covered too.
-    if (handled == I64{0} && private == I64{0}) {
-        ^_: host_sys_call_seccomp(I64{1}, I64{OS_FLAG_SECCOMP_FILTER_FLAG_TSYNC}, HostSysInput{address: page})
-    }
-    alloc_unmap(page, I64{12288})
+    filtered: if (installed == I64{0} && private == I64{0}) {
+        host_sys_call_seccomp(I64{1}, I64{OS_FLAG_SECCOMP_FILTER_FLAG_TSYNC}, HostSysInput{address: program})
+    } else { I64{-1} }
+    {installed: installed, private: private, filtered: filtered}
 }
 
 // Whether `list` allows call `number`.
