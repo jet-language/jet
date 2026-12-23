@@ -25,13 +25,26 @@ run: fn() Err! {
     args: process.args()
     if args.get(1) == .Val(word) {
         if word == "core-lending" {
-            core_lending(args[0])
+            print(core_lending(args[0]))
             return
         }
     }
-    listing: files.read(args[0])!
-    repeats: Int.parse(args[1]) !! 1
-    mode: args.get(2) ?? ""
+    kept: if sys.get("JET_CORE_LENDING") == .Val(path) { files.read(path)! } else { "" }
+    _: sweep(files.read(args[0])!, Int.parse(args[1]) !! 1, args.get(2) ?? "", kept)!
+}
+
+// What the core says about one body.
+Verdict: struct {
+    taken: Bool,
+    why: Int,
+    path: String,
+    name: String,
+}
+
+// Reads the files `listing` names and checks every body `repeats` times, as
+// `run` says. The mode `cases` prints nothing and returns the verdicts.
+sweep: fn(listing: String, repeats: Int, mode: String, kept: String) -> [Verdict] Err! {
+    ^verdicts: [Verdict]{}
     ^modules: [String:Int]{}
     ^sources: [walk.Source]{}
     ^linked: [walk.File]{}
@@ -86,10 +99,10 @@ run: fn() Err! {
         walk.core_rows(^program.methods, ^names, "core.collections.set", set_module)
     }
     loop at in 0..<sources.len() { linked[at].spots = walk.marker_spots(program, names, linked[at], sources[at]) }
-    lending(^program, ^names, linked, sources, mode == "lent")
+    lending(^program, ^names, linked, sources, mode == "lent", kept)
     program.field_type = columns.field_type.move()
     program.payload_type = columns.payload_type.move()
-    print("read {sources.len()} files, {program.func_result.len()} functions, {program.type_kind.len()} types, {program.const_type.len()} constants")
+    if mode != "cases" { print("read {sources.len()} files, {program.func_result.len()} functions, {program.type_kind.len()} types, {program.const_type.len()} constants") }
     ^body: walk.body_new()
     walk.plain_nominals(^body, program)
     count: names_mod.name_count(names)
@@ -117,6 +130,7 @@ run: fn() Err! {
                         shown: if mode == "typed" { body.typed } else { accepted }
                         print("{if shown { "taken" } else { "refused" }} {body.why} {sources[at].path} {func.span.start} {func.span.end} {names_mod.name_text(names, func.name)}")
                     }
+                    if mode == "cases" { verdicts.push(Verdict{taken: accepted, why: body.why, path: sources[at].path.copy(), name: names_mod.name_text(names, func.name)}) }
                     if round == 0 && mode == "own" && accepted {
                         print("taken {sources[at].path} {func.span.start}")
                         print_own(body)
@@ -127,18 +141,18 @@ run: fn() Err! {
         }
     }
     if mode == "walk" { print("body_cpu_ns {tasks.cpu_ns() - started}") }
-    print("taken {taken} of {tried} nodes {nodes}")
+    if mode != "cases" { print("taken {taken} of {tried} nodes {nodes}") }
+    verdicts
 }
 
 // Which functions may hand back a place of someone else's. Core's part is the
 // same for every program and takes two seconds, so `core_lending` prints it
-// once and JET_CORE_LENDING names the file. Without it nothing is known, and
+// once, JET_CORE_LENDING names the file and `kept` is its text. Empty: nothing is known, and
 // calls whose result might be another's place stay refused.
-lending: fn(program: ^walk.Program, names: ^names_mod.NameTable, linked: [walk.File], sources: [walk.Source], show: Bool) {
-    kept: sys.get("JET_CORE_LENDING") ?? return
+lending: fn(program: ^walk.Program, names: ^names_mod.NameTable, linked: [walk.File], sources: [walk.Source], show: Bool, text: String) {
+    if text == "" { return }
     ^known: walk.lending_new()
-    text: files.read(kept) !! panic("{kept} can't be read")
-    if !text.ends_with("end\n") { panic("{kept} is cut short") }
+    if !text.ends_with("end\n") { panic("the table of what Core lends is cut short") }
     loop line in text.lines() {
         parts: line.split(" ").to_list()
         if parts.len() == 6 { walk.lending_known(^known, ^names, parts[0], if parts[1] == "1" { 1 } else { 0 }, parts[2] == "1", parts[3] == "1", parts[4] == "1") }
@@ -160,7 +174,8 @@ lending: fn(program: ^walk.Program, names: ^names_mod.NameTable, linked: [walk.F
     }
 }
 
-core_lending: fn(root: String) {
+core_lending: fn(root: String) -> String {
+    ^out: [String]{}
     ^names: names_mod.name_table_compilation()
     ^core: walk.lending_new()
     ^folders: [String]{root.copy()}
@@ -177,9 +192,10 @@ core_lending: fn(root: String) {
     }
     walk.lending_close(^core)
     loop at in 0..<core.lends.len() {
-        if core.lends[at] != U8{0} || core.holds[at] != U8{0} || core.nominal[at] != U8{0} { print("{names_mod.name_text(names, names_mod.Name{id: U32{at >> 1}})} {at % 2} {core.lends[at]} {core.holds[at]} {core.nominal[at]} {if core.cause[at] == U32{0} { "own" } else if core.cause[at] >= walk.CAUSE_PLACE { "at:{core.cause[at] - walk.CAUSE_PLACE}" } else { "{names_mod.name_text(names, names_mod.Name{id: (core.cause[at] - U32{1}) >> 1})}.{(core.cause[at] - U32{1}) & U32{1}}" }}") }
+        if core.lends[at] != U8{0} || core.holds[at] != U8{0} || core.nominal[at] != U8{0} { out.push("{names_mod.name_text(names, names_mod.Name{id: U32{at >> 1}})} {at % 2} {core.lends[at]} {core.holds[at]} {core.nominal[at]} {if core.cause[at] == U32{0} { "own" } else if core.cause[at] >= walk.CAUSE_PLACE { "at:{core.cause[at] - walk.CAUSE_PLACE}" } else { "{names_mod.name_text(names, names_mod.Name{id: (core.cause[at] - U32{1}) >> 1})}.{(core.cause[at] - U32{1}) & U32{1}}" }}") }
     }
-    print("end")
+    out.push("end")
+    out.join("\n")
 }
 
 // Parses a file and renumbers its names as the program's, as JetDriver does.
@@ -267,4 +283,55 @@ declaration_parts: fn(names: ^names_mod.NameTable, sources: ^[walk.Source], link
             linked.push(walk.file_new(^^bytes))
         }
     }
+}
+
+// Every program of Cases.fixture: ok/ is taken whole; no/ and Refused/no hold
+// functions named wrong…, each refused. tests.py asks the same, faster.
+// Codes another stage gives (elsewhere.tsv) say nothing about a body.
+#Test("the core takes every right case and refuses every wrong one") {
+    ^root: files.canonicalize(".") !! panic("no current folder")
+    loop !files.exists("{root}/Core/Prelude/Prelude.jet") {
+        above: files.dirname(root)
+        if above == root { panic("run this inside a checkout: Core/ stands in no folder above") }
+        root = above
+    }
+    cases: "{root}/Compiler/JetCheck/Tests/Cases.fixture"
+    kept: "{core_lending("{root}/Core")}\n"
+    ^elsewhere: [String]{}
+    loop line in (files.read("{cases}/Refused/elsewhere.tsv") !! panic("no elsewhere.tsv")).lines() {
+        if !line.starts_with("#") && !line.contains("\t!") { elsewhere.push((line.split("\t").to_list())[0].copy()) }
+    }
+    ^shared: ""
+    ^alone: [String]{}
+    ^count: 0
+    loop group in files.listdir(cases) !! panic("no cases") {
+        loop side in ["ok", "no"] {
+            folder: "{cases}/{group}/{side}"
+            if !files.is_dir(folder) { skip }
+            loop name in files.listdir(folder) !! panic("{folder} can't be read") {
+                if !name.ends_with(".jet") || (group == "Refused" && elsewhere.contains(name.replace(".jet", ""))) { skip }
+                count += 1
+                path: "{folder}/{name}"
+                text: files.read(path) !! panic("{path} can't be read")
+                row: "{path} t{count} main\n"
+                // These set a switch of the whole program, so they run alone.
+                if text.contains("Close") || text.contains("core.mem") || text.contains("impl ") { alone.push(row) } else { shared = "{shared}{row}" }
+            }
+        }
+    }
+    if count < 500 { panic("only {count} cases found") }
+    alone.push(shared)
+    ^failed: [String]{}
+    loop listing in alone {
+        verdicts: sweep(listing, 1, "cases", kept) !! panic("a case can't be read")
+        if verdicts.len() == 0 { failed.push("no body in {listing}") }
+        loop verdict in verdicts {
+            right: verdict.path.contains("/ok/")
+            wrong: verdict.path.contains("/no/") && verdict.name.starts_with("wrong")
+            if wrong && verdict.taken { failed.push("WRONGLY ACCEPTED {verdict.path} {verdict.name}") }
+            // 190: a generic function's own body, refused by design.
+            if right && !verdict.taken && verdict.why != 190 { failed.push("refused {verdict.why} {verdict.path} {verdict.name}") }
+        }
+    }
+    assert(failed.len() == 0, "{failed.len()} cases are wrong:\n{failed.join("\n")}")
 }
