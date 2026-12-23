@@ -51,6 +51,7 @@ def judge(kind,p,fs):
     if kind=='ok':return kind,p,'REFUSED '+why if why else ''
     named=[f for f in fs if f[2].startswith('wrong')]
     if kind=='no' and named:
+        if b'InvalidMapKey' in open(p,'rb').read():fs=[f for f in fs if f[:2]!=('refused','190') or f in named] # it refuses the whole program
         bad=[n for a,_,n in named if a=='taken'];other=[f'{n}:{y}' for a,y,n in fs if a=='refused' and not n.startswith('wrong')]
         return kind,p,('WRONGLY ACCEPTED '+' '.join(bad) if bad else 'refused for another reason too '+' '.join(other) if other and '/Refused/' not in p else '')
     if kind=='no':

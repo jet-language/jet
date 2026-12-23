@@ -44,7 +44,7 @@ open_modules: fn(from: [foundation.Item], names: names_mod.NameTable, package: S
 
 program_new: fn(names: ^names_mod.NameTable) -> Program {
     methods: method_table(^names)
-    heads: Heads{atomic: names_mod.name_intern(^names, "Atomic").id, sender: names_mod.name_intern(^names, "Sender").id, receiver: names_mod.name_intern(^names, "Receiver").id, task: names_mod.name_intern(^names, "Task").id, map: names_mod.name_intern(^names, "Map").id, ordering: names_mod.name_intern(^names, "Ordering").id, set: names_mod.name_intern(^names, "Set").id, iter: names_mod.name_intern(^names, "Iter").id, view: names_mod.name_intern(^names, "View").id, shared: names_mod.name_intern(^names, "Shared").id, result: names_mod.name_intern(^names, "Result").id, range: names_mod.name_intern(^names, "Range").id, alloc_error: names_mod.name_intern(^names, collections.COLLECTION_ALLOC_ERROR_HEAD).id}
+    heads: Heads{rows: names_mod.name_intern(^names, core_head_text("core.collections", "Rows")).id, row: names_mod.name_intern(^names, core_head_text("core.collections", "Row")).id, atomic: names_mod.name_intern(^names, "Atomic").id, sender: names_mod.name_intern(^names, "Sender").id, receiver: names_mod.name_intern(^names, "Receiver").id, task: names_mod.name_intern(^names, "Task").id, map: names_mod.name_intern(^names, "Map").id, ordering: names_mod.name_intern(^names, "Ordering").id, set: names_mod.name_intern(^names, "Set").id, iter: names_mod.name_intern(^names, "Iter").id, view: names_mod.name_intern(^names, "View").id, shared: names_mod.name_intern(^names, "Shared").id, result: names_mod.name_intern(^names, "Result").id, range: names_mod.name_intern(^names, "Range").id, alloc_error: names_mod.name_intern(^names, collections.COLLECTION_ALLOC_ERROR_HEAD).id}
     ^program: Program{heads: heads, methods: methods, diagnostic_sources: [U32]{}, core_first: [Int:U32]{}, core_head: [U32]{}, core_start: [U32]{U32{0}}, core_part: [U32]{}, core_next: [U32]{}, type_kind: [U8]{}, marked_type: [Bool]{}, nominal: [U32]{}, applications: [Int:U32]{}, argument: [U32]{}, type_error: [U8]{}, results: [Int:U32]{}, fn_known: [String:U32]{}, fn_start: [U32]{U32{0}}, fn_param: [U32]{}, fn_result: [U32]{}, late_payload: [Bool]{}, late_field: [Bool]{}, field_default: [U8]{}, denied_equality: [U32:Bool]{}, record_start: [U32]{U32{0}}, record_name: [U32]{}, record_part: [U32]{}, record_type: [U32]{}, record_core: [Bool]{}, core_types: [U32:U32]{}, core_home: [U32:U32]{}, records_live: false, type_row: [U32]{}, list_of: [U32]{}, option_of: [U32]{}, func_start: [U32]{U32{0}}, func_result: [U32]{}, func_views: [U32:foundation.ViewProvenanceMap]{}, func_extended: [Bool]{}, func_pattern: [U32:U32]{}, type_params: [U32:U32]{}, param_types: [U32]{}, resolving: false, initial_types: true, param_type: [U32]{}, param_default: [U32]{}, param_label: [U32]{}, func_fresh: [U8]{}, own_methods: [Int:U32]{}, method_loose: [U32:Bool]{}, method_first: U32{0}, method_name: [U32]{}, method_home: [U32]{}, func_marks: [U32]{}, fails: [U32:Bool]{}, plain: [U32:Bool]{}, struct_start: [U32]{U32{0}}, field_name: [U32]{}, field_type: [U32]{}, copy_start: [U32]{U32{0}}, copy_field: [U32]{}, inside: [U32:U32]{}, copy_words: [String:Bool]{}, external_close: false, memory_linked: false, written_equality: false, enum_start: [U32]{U32{0}}, variant_name: [U32]{}, payload_start: [U32]{U32{0}}, payload_type: [U32]{}, payload_name: [U32]{}, const_type: [U32]{}, const_positive: [U8]{}, const_late: [Bool]{}, const_text: [U32:String]{}, late_collision: false, members: [Int:U32]{}, owed_types: false}
     loop _ in 0..<Int{TYPE_USER} { ^_: type_made(^program, U8{0}, U32{0}) }
     program.marked_type[Int{TYPE_DYN}] = true
@@ -249,7 +249,10 @@ link: fn(program: Program, names: names_mod.NameTable, file: ^File, source: Sour
                     local: if item.alias.id == U32{0} { item.original.id } else { item.alias.id }
                     found: program.members.get((Int{from} << 32) | Int{item.original.id})
                     // Core's own words, `Dyn` or `Rows`, are asked by their text.
-                    if found == None && path.starts_with("core.") && local == item.original.id { skip }
+                    if found == None && path.starts_with("core.") && local == item.original.id {
+                        if path == "core.collections" { file.brought[local] = true }
+                        skip
+                    }
                     known: found ?? DECL_OTHER
                     file.decl[local] = if file.decl.get(local) == None { known } else { DECL_OTHER }
                     file.brought[local] = true
@@ -895,6 +898,7 @@ finish_payloads: fn(program: ^Program, columns: ^Columns, names: names_mod.NameT
     }
     finish_constants(^program, columns, names, files, sources)
     late_defaults(^program, columns, names, files, sources)
+    if !map_keys_hold(program, columns.field_type) { program.late_collision = true }
     program.records_live = true
     program.resolving = false
 }
@@ -967,6 +971,8 @@ prepared_type: fn(program: ^Program, columns: Columns, file: File, names: names_
         return type_list(^program, element)
     }
     if !prepared { return TYPE_NONE }
+    called: called_result(program, file, names, tables, row)
+    if called != TYPE_NONE { return called }
     if tag == .Try {
         given: prepared_type(^program, columns, file, names, tables, tables.extra[Int{tables.expr_a[row]}], prepared, budget - 1)
         return if program.type_kind[Int{given}] == KIND_RESULT { program.type_row[Int{given}] } else { given }
@@ -999,6 +1005,25 @@ prepared_type: fn(program: ^Program, columns: Columns, file: File, names: names_
         if program.type_kind[Int{ty}] == KIND_LIST && constant_type(program, file, names, tables, tables.extra[at + 1], prepared, budget - 1) == TYPE_INT { return program.type_row[Int{ty}] }
     }
     TYPE_NONE
+}
+
+// What a call of a declared function gives, whatever it is given: the
+// constant's own declaration is checked in full by JetSema.
+called_result: fn(program: Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, row: Int) -> U32 {
+    ^decl: U32{0}
+    if tables.expr_tag[row] == .Call {
+        call: Int{tables.expr_a[row]}
+        if tables.calls[call].type_args.len() != 0 { return TYPE_NONE }
+        decl = file_decl(program, file, tables.calls[call].name.id)
+    } else if tables.expr_tag[row] == .MethodCall {
+        at: Int{tables.expr_a[row]}
+        base: Int{tables.extra[at] - tables.expr_base}
+        if tables.expr_tag[base] != .Ident || tables.extra[at + 3] != U32{0} || tables.extra[at + 5] != U32{0} { return TYPE_NONE }
+        decl = constant_member(program, file, tables.expr_a[base], tables.extra[at + 1])
+    }
+    if decl & U32{7} != DECL_FUNC || program.func_marks[Int{decl >> 3}] != MARK_KNOWN { return TYPE_NONE }
+    result: program.func_result[Int{decl >> 3}]
+    if result == TYPE_UNIT || result == TYPE_NEVER { TYPE_NONE } else { result }
 }
 
 // Whether another declaration has the function's name, in its file or its module.

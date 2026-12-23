@@ -376,6 +376,65 @@ exchange_place: fn(body: ^Body, program: ^Program, file: File, names: names_mod.
     place
 }
 
+// `Dyn`, `Ordering` or `Shared` where no name of the program's hides it; ""
+// for anything else.
+core_word: fn(body: Body, program: Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, row: Int) -> String {
+    if tables.expr_tag[row] != .Ident || body.name_local[Int{tables.expr_a[row]}] != U32{0} { return "" }
+    text: names_mod.name_text(names, names_mod.Name{id: tables.expr_a[row]})
+    if (text != "Dyn" && text != "Ordering" && text != "Shared") || name_declared(program, file, names, text) { return "" }
+    text.copy()
+}
+
+ORDERINGS: [String]{"Less", "Equal", "Greater"}
+
+// `Ordering.Less` (`ty` is the ordering's type) or `Dyn.Int(value)`: a is the
+// slot of what it holds, b the case's place in ORDERINGS or DYN_CASES.
+// `value` is 0 where nothing is written.
+core_case: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, ty: U32, member: U32, value: U32, node: U32) -> Int {
+    text: names_mod.name_text(names, names_mod.Name{id: member})
+    body.extended_literal = true
+    if ty != TYPE_DYN {
+        if ty == TYPE_NONE || value != U32{0} { return refuse(^body, 143) }
+        at: ORDERINGS.index_of(text) ?? return refuse(^body, 143)
+        return node_add(^body, NODE_VALUE, ty, U32{0}, U32{at}, node)
+    }
+    held: if text == {
+        "Null" -> TYPE_NONE
+        "Bool" -> TYPE_BOOL
+        "Int" -> TYPE_INT
+        "Float" -> TYPE_FLOAT
+        "Text" -> TYPE_STRING
+        "Array" -> type_list(^program, TYPE_DYN)
+        else -> { return refuse(^body, 143) }
+    }
+    if (held == TYPE_NONE) != (value == U32{0}) { return refuse(^body, 143) }
+    case: DYN_CASES.index_of(text) ?? return refuse(^body, 143)
+    if case == 0 { return node_add(^body, NODE_VALUE, TYPE_DYN, U32{0}, U32{0}, node) }
+    start: reserve_children(^body, 1)
+    given: expr(^body, ^program, file, names, tables, value, held)
+    if given < 0 { return -1 }
+    if !fits(program, ^body, tables, given, held) { return refuse(^body, 143) }
+    takes(^body, given, 143)
+    body.list[start] = U32{given}
+    node_add(^body, NODE_VALUE, TYPE_DYN, U32{start}, U32{case}, node)
+}
+
+// `Shared{value}`: a is the slot of the value it takes, b 1.
+shared_made: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, value: U32, node: U32) -> Int {
+    start: reserve_children(^body, 1)
+    given: expr(^body, ^program, file, names, tables, value, TYPE_NONE)
+    if given < 0 { return -1 }
+    held: body.node_type[given]
+    kind: program.type_kind[Int{held}]
+    if held == TYPE_ABSENT || held == TYPE_UNIT || held == TYPE_NEVER || kind == KIND_RESULT || kind == KIND_FN || kind == KIND_PARAM || view_inside(program, held, 8) { return refuse(^body, 143) }
+    takes(^body, given, 143)
+    body.list[start] = U32{given}
+    head: program.heads.shared
+    ty: type_core(^program, head, [U32]{held})
+    if ty == TYPE_NONE { return refuse(^body, 143) }
+    node_add(^body, NODE_VALUE, ty, U32{start}, U32{1}, node)
+}
+
 expr_method: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, row: Int, node: U32) -> Int {
     base: Int{tables.expr_a[row]}
     types: Int{tables.extra[base + 4]}..<Int{tables.extra[base + 4] + tables.extra[base + 5]}
@@ -414,6 +473,16 @@ expr_method: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Nam
     }
     if owner != U32{0} && owner & U32{7} != DECL_CONST { return refuse(^body, 143) }
     if owner == U32{0} && tables.expr_tag[receiver] == .Ident && body.name_local[Int{tables.expr_a[receiver]}] == U32{0} {
+        // `Dyn.Int(n)` and `Shared{value}`, which the parser writes `Shared.new(value)`.
+        word: core_word(body, program, file, names, tables, receiver)
+        if word != "" {
+            // `Shared{value}` marks its operand as moved in, as the cell owns it.
+            if count != 1 || !(argument_plain(tables.list_call_arg[first]) || (word == "Shared" && tables.list_call_arg[first].flags.shared_operand)) { return refuse(^body, 143) }
+            value: tables.list_call_arg[first].expr.id
+            if word != "Shared" { return core_case(^body, ^program, file, names, tables, if word == "Dyn" { TYPE_DYN } else { TYPE_NONE }, tables.extra[base + 1], value, node) }
+            if names_mod.name_text(names, names_mod.Name{id: tables.extra[base + 1]}) != "new" { return refuse(^body, 143) }
+            return shared_made(^body, ^program, file, names, tables, value, node)
+        }
         // `Int.parse(text)`
         static: static_call_row(program.methods, tables.expr_a[receiver], tables.extra[base + 1], count)
         if static >= 0 { return core_row_call(^body, ^program, file, names, tables, node, static) }

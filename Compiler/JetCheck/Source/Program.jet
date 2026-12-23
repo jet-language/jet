@@ -204,6 +204,9 @@ Heads: struct {
     atomic: U32,
     sender: U32,
     receiver: U32,
+    // Core's tables and their handles (core_table).
+    rows: U32,
+    row: U32,
 }
 
 // What names mean in one file. A name is a number of the program's one table,
@@ -286,6 +289,9 @@ type_result: fn(program: ^Program, value: U32, error: U32) -> U32 {
 // an error type, E2421 one a public function's callers can name in full.
 result_written: fn(program: ^Program, file: File, names: names_mod.NameTable, ty: foundation.Type, public: Bool) -> U32 {
     if ty == .Never { return TYPE_NEVER }
+    // `-> ()`
+    if ty == .Tuple(parts) { if parts.len() == 0 { return TYPE_UNIT } }
+    if ty == .Named("Unit") && !name_declared(program, file, names, "Unit") { return TYPE_UNIT }
     if ty == .Result(ok, err) {
         value: if ok == .Named("Unit") && !name_declared(program, file, names, "Unit") { TYPE_UNIT } else { type_written(^program, file, names, ok) }
         // Only the parser writes this mark, for `Err!` before a body.
@@ -448,11 +454,12 @@ type_written: fn(program: ^Program, file: File, names: names_mod.NameTable, ty: 
             if decl & U32{7} == DECL_TYPE && (!program.initial_types || !program.marked_type[Int{decl >> 3}]) { decl >> 3 } else { TYPE_NONE }
         }
         .Map(key, _, value) -> {
-            key_type: type_written(^program, file, names, key)
-            if key_type != TYPE_INT && key_type != TYPE_STRING && !type_sized(key_type) { return TYPE_NONE }
+            written: type_written(^program, file, names, key)
+            // The declarations' keys are looked through once their fields are known.
+            if written != TYPE_INT && written != TYPE_STRING && !type_sized(written) && !(key_type(program, written) && (!program.records_live || map_key(program, program.field_type, written, 8))) { return TYPE_NONE }
             item: type_written(^program, file, names, value)
             head: program.heads.map
-            type_core(^program, head, [U32]{key_type, item})
+            type_core(^program, head, [U32]{written, item})
         }
         .Apply(text, args) -> {
             // A concrete application can cross a signature unchanged. Its
@@ -478,6 +485,13 @@ type_written: fn(program: ^Program, file: File, names: names_mod.NameTable, ty: 
                 if held == TYPE_UNIT { return TYPE_NONE }
                 own: if text == "Atomic" { program.heads.atomic } else if text == "Sender" { program.heads.sender } else { program.heads.receiver }
                 return type_core(^program, own, [U32]{held})
+            }
+            if program.resolving && args.len() == 1 && (text == "Rows" || text == "Row") {
+                name: names_mod.name_find(names, text) ?? return TYPE_NONE
+                if file.brought.get(name.id) == None || name_declared(program, file, names, text) { return TYPE_NONE }
+                held: type_written(^program, file, names, args[0])
+                own: if text == "Rows" { program.heads.rows } else { program.heads.row }
+                return core_table(^program, own, held)
             }
             // Only recognise unshadowed builtins whose arity and constraints
             // are checked here. Unknown heads still need the full checker.

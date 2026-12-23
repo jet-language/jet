@@ -112,6 +112,32 @@ slot_read: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameT
     node_add(^body, NODE_SLOT, element, U32{parts}, U32{0}, node)
 }
 
+// Core's `Rows<T>` and `Row<T>` as the records they are, a hidden list and a
+// hidden U32: read, held and given away like the program's own.
+core_table: fn(program: ^Program, head: U32, element: U32) -> U32 {
+    kind: program.type_kind[Int{element}]
+    if element == TYPE_NONE || element == TYPE_UNIT || element == TYPE_ABSENT || kind == KIND_PARAM || kind == KIND_APPLY { return TYPE_NONE }
+    key: (Int{head} << 32) | Int{element}
+    if program.core_first.get(key) == .Val(known) { return known }
+    part: if head == program.heads.rows { type_list(^program, element) } else { TYPE_SIZED + U32{4} }
+    if part == TYPE_NONE { return TYPE_NONE }
+    made: type_made(^program, KIND_STRUCT, U32{0})
+    program.core_first[key] = made
+    program.core_home[made] = head
+    program.argument[Int{made}] = element
+    program.marked_type[Int{made}] = program.marked_type[Int{element}]
+    if head == program.heads.rows { program.denied_equality[made] = true }
+    program.record_type.push(made)
+    program.record_core.push(true)
+    program.record_name.push(U32{0})
+    program.record_part.push(part)
+    program.record_start.push(U32{program.record_name.len()})
+    if program.records_live { record_rows(^program, program.record_type.len() - 1) }
+    made
+}
+
+table_type: fn(program: Program, ty: U32) -> Bool { program.type_kind[Int{ty}] == KIND_STRUCT && (program.core_home.get(ty) ?? U32{0}) == program.heads.rows }
+
 item_read: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32) -> Int {
     row: Int{node - tables.expr_base}
     base: Int{tables.expr_a[row]}
@@ -128,7 +154,10 @@ item_read: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameT
         part: Int{program.core_start[Int{program.type_row[Int{ty}]}]}
         key = program.core_part[part]
         element = program.core_part[part + 1]
-    } else if view_type(program, ty) { element = program.core_part[Int{program.core_start[Int{program.type_row[Int{ty}]}]}] } else { return refuse(^body, 307) }
+    } else if view_type(program, ty) { element = program.core_part[Int{program.core_start[Int{program.type_row[Int{ty}]}]}] } else if table_type(program, ty) {
+        element = program.argument[Int{ty}]
+        key = core_table(^program, program.heads.row, element)
+    } else { return refuse(^body, 307) }
     index_row: Int{tables.extra[base + 1] - tables.expr_base}
     if tables.expr_tag[index_row] == .Call {
         call: Int{tables.expr_a[index_row]}
@@ -144,6 +173,44 @@ item_read: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameT
     // JetSema adds the panic edge for every list, map and range index.
     if METHOD_PANIC < 0 { fact(^body, FACT_OPEN, U32{0}, node) } else { fact(^body, FACT_EFFECT, U32{METHOD_PANIC}, node) }
     return node_add(^body, NODE_INDEX, element, U32{place}, U32{index}, node)
+}
+
+// Whether a map can have keys of type `ty` (JetSema/Comparability map_key):
+// whole numbers, texts, characters and Bools, lists and records of them, and
+// enums whose cases hold nothing. `fields` are the program's field types.
+map_key: fn(program: Program, fields: [U32], ty: U32, depth: Int) -> Bool {
+    if type_number(ty) || ty == TYPE_STRING || ty == TYPE_CHAR || ty == TYPE_BOOL { return true }
+    if ty < TYPE_USER || depth <= 0 || program.core_home.get(ty) != None { return false }
+    kind: program.type_kind[Int{ty}]
+    row: Int{program.type_row[Int{ty}]}
+    if kind == KIND_LIST { return map_key(program, fields, U32{row}, depth - 1) }
+    // A written `==` or order is a rule of its own.
+    if (kind != KIND_STRUCT && kind != KIND_ENUM) || program.written_equality { return false }
+    if kind == KIND_ENUM {
+        first: Int{program.enum_start[row]}
+        end: Int{program.enum_start[row + 1]}
+        return first < end && program.payload_start[first] == program.payload_start[end]
+    }
+    loop field in Int{program.struct_start[row]}..<Int{program.struct_start[row + 1]} { if !map_key(program, fields, fields[field], depth - 1) { return false } }
+    true
+}
+
+// What a map's key can be, before its parts are known.
+key_type: fn(program: Program, ty: U32) -> Bool {
+    kind: program.type_kind[Int{ty}]
+    ty == TYPE_INT || ty == TYPE_STRING || type_sized(ty) || ty == TYPE_BOOL || ty == TYPE_CHAR || kind == KIND_LIST || ((kind == KIND_STRUCT || kind == KIND_ENUM) && program.core_home.get(ty) == None)
+}
+
+// Whether every map the declarations write can have its keys, which weren't
+// known yet when the types were read. A program with a wrong one is refused whole.
+map_keys_hold: fn(program: Program, fields: [U32]) -> Bool {
+    loop row in 0..<program.core_head.len() {
+        if program.core_head[row] != program.heads.map { skip }
+        key: program.core_part[Int{program.core_start[row]}]
+        // A key type nothing is known of leaves its map unknown too (inside_type).
+        if key_type(program, key) && !map_key(program, fields, key, 8) { return false }
+    }
+    true
 }
 
 // Whether `{value}` in a text can show a value of type `ty`: all in it must

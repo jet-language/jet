@@ -27,6 +27,14 @@ field_read: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Name
         if variant < 0 || program.payload_start[variant] != program.payload_start[variant + 1] { return refuse(^body, 104) }
         return node_add(^body, NODE_VALUE, owner >> 3, U32{0}, U32{variant}, node)
     }
+    if owner == U32{0} {
+        word: core_word(body, program, file, names, tables, Int{tables.expr_a[row] - tables.expr_base})
+        if word != "" {
+            head: program.heads.ordering
+            ty: if word == "Dyn" { TYPE_DYN } else if word == "Ordering" { type_core(^program, head, [U32]{}) } else { TYPE_NONE }
+            return core_case(^body, ^program, file, names, tables, ty, tables.expr_b[row], U32{0}, node)
+        }
+    }
     place: expr(^body, ^program, file, names, tables, tables.expr_a[row], TYPE_NONE)
     if place < 0 { return -1 }
     field: field_row(program, body.node_type[place], tables.expr_b[row])
@@ -88,7 +96,7 @@ expr_binary: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Nam
     if op == 20 || op == 21 { ^_: apart(^body) }
     // A fixed-width LHS does not set the context for nested arithmetic.
     shape: program.type_kind[Int{body.node_type[left]}]
-    rhs_hint: if type_number(body.node_type[left]) || shape == KIND_CORE || shape == KIND_LIST { TYPE_NONE } else { body.node_type[left] }
+    rhs_hint: if type_number(body.node_type[left]) || (shape == KIND_CORE && !ordering_type(program, body.node_type[left])) || shape == KIND_LIST { TYPE_NONE } else { body.node_type[left] }
     rhs: tables.extra[base + 2]
     hint: if (shape == KIND_ENUM || shape == KIND_OPTION) && tables.expr_tag[Int{rhs - tables.expr_base}] == .If { TYPE_NONE } else { rhs_hint }
     right: expr(^body, ^program, file, names, tables, rhs, hint)
@@ -116,7 +124,9 @@ expr_binary: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Nam
     // `==` on a program's type needs a rule of its own.
     same: (op == 13 || op == 14) && ty == TYPE_STRING && body.node_kind[left] != body.node_kind[right]
     both: (op == 20 || op == 21) && ty == TYPE_BOOL
-    if !same && !both {
+    // Two values of Core's `Dyn` or `Ordering`.
+    core: (op == 13 || op == 14) && body.node_type[left] == body.node_type[right] && (ty == TYPE_DYN || ordering_type(program, ty))
+    if !same && !both && !core {
         ordered: op >= 15 && op <= 18 && (ty == TYPE_CHAR || ty == TYPE_STRING)
         ^remaining: 128
         if !ordered && !((op == 13 || op == 14) && has_equality(program, ty, ^remaining)) { return refuse(^body, 112) }
@@ -144,6 +154,13 @@ expr_case: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameT
             return option_val(^body, ^program, file, names, tables, value.id, node, inner)
         }
         return refuse(^body, 31)
+    }
+    // `.Null`, `.Int(n)`, `.Less`
+    if ty == TYPE_DYN || ordering_type(program, ty) {
+        if count > 1 { return refuse(^body, 143) }
+        ^value: U32{0}
+        if count == 1 { value = if tables.list_enum_lit_arg[first] == .Positional(given) { given.id } else { return refuse(^body, 143) } }
+        return core_case(^body, ^program, file, names, tables, ty, tables.extra[base + 1], value, node)
     }
     variant: variant_row(program, ty, tables.extra[base + 1])
     if variant < 0 { return refuse(^body, 115) }
@@ -194,6 +211,8 @@ named_case: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Name
     }
     refuse(^body, 120)
 }
+
+ordering_type: fn(program: Program, ty: U32) -> Bool { program.type_kind[Int{ty}] == KIND_CORE && program.core_head[Int{program.type_row[Int{ty}]}] == program.heads.ordering }
 
 atomic_type: fn(program: Program, ty: U32) -> Bool { program.type_kind[Int{ty}] == KIND_CORE && program.core_head[Int{program.type_row[Int{ty}]}] == program.heads.atomic }
 
@@ -273,7 +292,7 @@ expr_literal: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Na
         ^inner: ty
         loop program.type_kind[Int{inner}] == KIND_LIST || program.type_kind[Int{inner}] == KIND_OPTION { inner = program.type_row[Int{inner}] }
         mapped: program.type_kind[Int{ty}] == KIND_CORE && program.core_head[Int{program.type_row[Int{ty}]}] == program.heads.map
-        if (inner == ty && !mapped) || view_type(program, inner) { return refuse(^body, 120) }
+        if (inner == ty && !mapped && !table_type(program, ty)) || view_type(program, inner) { return refuse(^body, 120) }
     }
     if ty == TYPE_NONE {
         if tables.list_type[head - 1] == .Named(text) { return named_case(^body, ^program, file, names, tables, row, node, text) }
@@ -315,7 +334,12 @@ expr_literal: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Na
         }
         .Empty -> {
             if program.type_kind[Int{ty}] == KIND_CORE { return collection_expr(^body, ^program, file, names, tables, node, ty) }
-            if program.type_kind[Int{ty}] == KIND_STRUCT {
+            if table_type(program, ty) {
+                // `Rows<T>{}` holds an empty list.
+                rows: type_list(^program, program.argument[Int{ty}])
+                body.list.push(U32{node_add(^body, NODE_VALUE, rows, U32{start}, U32{0}, node)})
+                count = 1
+            } else if program.type_kind[Int{ty}] == KIND_STRUCT {
                 count = struct_fields(^body, ^program, file, names, tables, node, ty, [foundation.ExprField]{})
                 if count < 0 { return -1 }
             } else if program.type_kind[Int{ty}] != KIND_LIST { return refuse(^body, 127) }
