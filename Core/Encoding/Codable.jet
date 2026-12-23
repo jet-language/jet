@@ -320,8 +320,36 @@ Codable: struct {
                         skip
                     }
                     if f_skip || field.type.name.starts_with("#Secret ") { skip }
+                    // A type built from the declaration's own parameters, such as
+                    // `[T]`, `T?` or `Box<T>`, has a wire form when its arguments
+                    // have one, which the use that names them decides.
+                    ^open_encode: true
+                    ^open_decode: true
+                    ^parts: [Type]{field.type}
+                    ^part_index: 0
+                    loop part_index < parts.len() {
+                        part: parts[part_index]
+                        part_index = part_index + 1
+                        if tparam_names.contains(part.name) { skip }
+                        ^part_encodes: part.traits.contains("Encode")
+                        ^part_decodes: part.traits.contains("Decode")
+                        if part_encodes && part_decodes { skip }
+                        if part.generic_bindings.len() > 0 {
+                            keyed: part.kind == .Map && part.generic_bindings[0].type.name == "String"
+                            if keyed || part.kind == .List || part.kind == .FixedList || part.kind == .Option {
+                                part_encodes = true
+                                part_decodes = true
+                            } else if part.kind == .Struct || part.kind == .Enum {
+                                part_encodes = part_encodes || part.__has_generated_impl("Encode")
+                                part_decodes = part_decodes || part.__has_generated_impl("Decode")
+                            }
+                            loop inner in part.generic_bindings { parts.push(inner.type) }
+                        }
+                        if !part_encodes { open_encode = false }
+                        if !part_decodes { open_decode = false }
+                    }
                     if !tparam_names.contains(field.type.name) {
-                        if checks_encode && !field.type.traits.contains("Encode") {
+                        if checks_encode && !open_encode {
                             fshown: "`{field.type.name}`"
                             ^ffix: "add `#Codable` or `#Codable(only: .Encode)` to {fshown}, or remove it from the encoded value"
                             if field.type.kind == .Distinct && field.type.generic_bindings.len() > 0 {
@@ -334,7 +362,7 @@ Codable: struct {
                             }
                             reject(CodableNotSerializable{what_text: "{fshown} can't be serialized", why_text: "{fshown} has no wire form", fix_text: ffix}, at: field.span)
                         }
-                        if checks_decode && !field.type.traits.contains("Decode") {
+                        if checks_decode && !open_decode {
                             fshown: "`{field.type.name}`"
                             ^ffix: "add `#Codable` or `#Codable(only: .Decode)` to {fshown}, or remove it from the encoded value"
                             if field.type.kind == .Distinct && field.type.generic_bindings.len() > 0 {

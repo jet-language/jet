@@ -91,7 +91,7 @@ Archive: struct {
 
 // A store, history file or history shard; any other member is skipped unread.
 #Codable(only: .Decode)
-BoardFile: struct {
+Tables: struct {
     cards: [CardRow]?,
     decisions: [DecisionRow]?,
     questions: [QuestionRow]?,
@@ -291,8 +291,8 @@ linked_worktree: fn(path: String) -[FS]> {root: String, main: String}? {
         git: "{dir}/.git"
         if files.exists(git) {
             if !files.is_file(git) { return None }
-            text: files.read(git) !! return None
-            loop line in text.split("\n") {
+            pointer: files.read(git) !! return None
+            loop line in pointer.split("\n") {
                 if !line.starts_with("gitdir:") { skip }
                 link: resolve(dir, line.removeprefix("gitdir:").trim())
                 parts: link.split("/").to_list()
@@ -493,17 +493,17 @@ parse_file: fn(path: String, label: String) -[FS]> Dyn Failure! {
 }
 
 // The file's rows, none when it does not exist or holds `null`.
-read_board: fn(path: String, label: String) -[FS]> BoardFile Failure! {
-    empty: BoardFile{cards: None, decisions: None, questions: None, milestones: None, events: None}
+read_board: fn(path: String, label: String) -[FS]> Tables Failure! {
+    empty: Tables{cards: None, decisions: None, questions: None, milestones: None, events: None}
     if !files.exists(path) { return Ok(empty) }
     source: read_source(path, label) !! return Err(err)
-    if json.decode<BoardFile>(source) == .Ok(board) { return Ok(board) }
+    if json.decode<Tables>(source) == .Ok(board) { return Ok(board) }
     // Only a file the typed read refuses is parsed whole, to say why.
     tree: json.parse(source, limits()) !! return Err(fail("E_INVALID", "{label} is not JSON: {path}: {err:Debug}"))
     if tree == .Null { return Ok(empty) }
     if !(tree == .Object(_)) { return Err(fail("E_INVALID", "{label} must be an object")) }
     ^reasons: [String]{}
-    if json.decode<BoardFile>(source) == .Err(refused) {
+    if json.decode<Tables>(source) == .Err(refused) {
         reasons = refused.map(fn(error) { "{error.path}: {error.reason}" })
     }
     Err(fail("E_INVALID", "{label} is not in Tower's format: {path}: {reasons.join("; ")}"))
@@ -587,7 +587,7 @@ load_shards: fn(place: Place, manifest: Dyn, keep_value: ArchiveKeep) -[FS]> Arc
                 return Err(shard_failure(file))
             }
             source: String.from_bytes(bytes) !! return Err(shard_failure(file))
-            rows: json.decode<BoardFile>(source) !! return Err(fail("E_INVALID", "history shard history/{file} is not in Tower's shard format"))
+            rows: json.decode<Tables>(source) !! return Err(fail("E_INVALID", "history shard history/{file} is not in Tower's shard format"))
             ^count: 0
             if kind == {
                 "cards" -> {

@@ -881,26 +881,13 @@ priv __DecodeTree: struct {
             top: self.open.len() - 1
             if top < 0 { return false }
             position: self.at[top] + 1
-            ^found: false
-            ^key: ""
-            ^value: Dyn.Null
-            if self.open[top] == {
-                .Object(entries) -> {
-                    if position < entries.len() {
-                        key = entries[position].key.copy()
-                        value = entries[position].value.copy()
-                        found = true
-                    }
-                }
-                .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) -> {}
-            }
-            if !found {
+            entry: tree_member(self.open[top], position) ?? {
                 self.leave()
                 return false
             }
             self.at[top] = position
-            self.key = key
-            self.pending = value
+            self.key = entry.key.move()
+            self.pending = entry.value.move()
             true
         }
 
@@ -921,18 +908,7 @@ priv __DecodeTree: struct {
             top: self.open.len() - 1
             if top < 0 { return false }
             position: self.at[top] + 1
-            ^found: false
-            ^value: Dyn.Null
-            if self.open[top] == {
-                .Array(items) -> {
-                    if position < items.len() {
-                        value = items[position].copy()
-                        found = true
-                    }
-                }
-                .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Object(_) -> {}
-            }
-            if !found {
+            value: tree_item(self.open[top], position) ?? {
                 self.leave()
                 return false
             }
@@ -976,6 +952,20 @@ priv __DecodeTree: struct {
             Ok(value)
         }
     }
+}
+
+// The member at `position` of a lent Object, None past the last one. The
+// container is an argument, so it is read in place: a match on the reader's
+// own `open[top]` would copy the whole container for every member.
+priv tree_member: fn(tree: Dyn, position: Int) -> {key: String, value: Dyn}? {
+    if tree == .Object(entries) && position < entries.len() { return Val(entries[position].copy()) }
+    None
+}
+
+// `tree_member` for an Array's items.
+priv tree_item: fn(tree: Dyn, position: Int) -> Dyn? {
+    if tree == .Array(items) && position < items.len() { return Val(items[position].copy()) }
+    None
 }
 
 // `error` framed under the path `segment`: an empty child path is the segment,
@@ -1129,4 +1119,27 @@ EncodeCheck: struct {
             }
         }
     }
+}
+
+DecodeRowProbe: struct {
+    size: Int,
+
+    impl Decode {
+        decode: fn(tree: Dyn) -> DecodeRowProbe [FieldError]! {
+            Ok(DecodeRowProbe{size: if tree == .Object(entries) { entries.len() } else { 0 }})
+        }
+    }
+}
+
+#Codable(only: .Decode)
+DecodeRowsProbe: struct { rows: [DecodeRowProbe] }
+
+// 40,000 rows took over five minutes when each row's read copied the list.
+#Test("a typed decode of a list reads each row once") {
+    row: Dyn.Object([{key: "id", value: Dyn.Int(1)}, {key: "name", value: Dyn.Text("row")}])
+    rows: Dyn.Array([loop _ in 0..<40000 { row.copy() }])
+    tree: Dyn.Object([{key: "rows", value: rows}])
+    read: tree.decode<DecodeRowsProbe>() !! panic("decode")
+    assert_eq(read.rows.len(), 40000)
+    assert(read.rows.all(fn(probe) { probe.size == 2 }))
 }
