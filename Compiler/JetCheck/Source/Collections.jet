@@ -80,6 +80,29 @@ text_window: fn(body: Body, node: Int) -> Bool {
 }
 
 // `place[index]` of a list, by any whole number, or of a map, by its key.
+// `map[key, or: start]`, read where a plain value is asked for: no place, so
+// nothing is changed through it here.
+slot_read: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, place: Int, key_node: U32, start_node: U32, key: U32, element: U32, node: U32) -> Int {
+    ty: body.node_type[place]
+    if program.type_kind[Int{ty}] != KIND_CORE || view_type(program, ty) || !plain_value(body, element) { return refuse(^body, 307) }
+    index: expr(^body, ^program, file, names, tables, key_node, key)
+    if index < 0 { return -1 }
+    if !fits(program, ^body, tables, index, key) || text_window(body, index) { return refuse(^body, 307) }
+    // Worked out only when the key is missing.
+    outer: body.block
+    ^_: apart(^body)
+    start: expr(^body, ^program, file, names, tables, start_node, element)
+    body.block = outer
+    if start < 0 { return -1 }
+    if !fits(program, ^body, tables, start, element) { return refuse(^body, 307) }
+    parts: reserve_children(^body, 3)
+    body.list[parts] = U32{place}
+    body.list[parts + 1] = U32{index}
+    body.list[parts + 2] = U32{start}
+    if METHOD_PANIC < 0 { fact(^body, FACT_OPEN, U32{0}, node) } else { fact(^body, FACT_EFFECT, U32{METHOD_PANIC}, node) }
+    node_add(^body, NODE_SLOT, element, U32{parts}, U32{0}, node)
+}
+
 item_read: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32) -> Int {
     row: Int{node - tables.expr_base}
     base: Int{tables.expr_a[row]}
@@ -97,6 +120,11 @@ item_read: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameT
         key = program.core_part[part]
         element = program.core_part[part + 1]
     } else if view_type(program, ty) { element = program.core_part[Int{program.core_start[Int{program.type_row[Int{ty}]}]}] } else { return refuse(^body, 307) }
+    index_row: Int{tables.extra[base + 1] - tables.expr_base}
+    if tables.expr_tag[index_row] == .Call {
+        call: Int{tables.expr_a[index_row]}
+        if tables.calls[call].name == names_mod.NAME_MAP_SLOT_OR && tables.calls[call].args.len() == 2 { return slot_read(^body, ^program, file, names, tables, place, tables.calls[call].args[0].expr.id, tables.calls[call].args[1].expr.id, key, element, node) }
+    }
     ^index: expr(^body, ^program, file, names, tables, tables.extra[base + 1], key)
     if index < 0 { return -1 }
     if program.type_kind[Int{ty}] == KIND_LIST || view_type(program, ty) {

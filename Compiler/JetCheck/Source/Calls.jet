@@ -177,6 +177,7 @@ expr_arguments: fn(body: ^Body, program: ^Program, file: File, names: names_mod.
             if body.list[start + at] != FIELD_OPEN { skip }
             into: program.param_type[first + at]
             if program.param_default[first + at] == U32{0} || into & PARAM_WRITE != U32{0} { return refuse(^body, 130) }
+            if program.param_default[first + at] & DEFAULT_CALLS != U32{0} { fact(^body, FACT_OPEN, U32{0}, node) }
             value: node_add(^body, NODE_DEFAULT, into & PARAM_TYPE, U32{first + at}, U32{1}, node)
             if into & PARAM_TAKE != U32{0} { takes(^body, value, 136) }
             body.list[start + at] = U32{value}
@@ -215,6 +216,11 @@ expr_call: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameT
     text: names_mod.name_text(names, tables.calls[at].name)
     if text == "panic" && count == 1 && argument_plain(tables.calls[at].args[0]) { return call_panic(^body, ^program, file, names, tables, tables.calls[at].args[0].expr.id, node) }
     if program.memory_linked && count == 2 && (text == "swap" || text == "replace") { return call_exchange(^body, ^program, file, names, tables, tables.calls[at].args[0], tables.calls[at].args[1], text == "swap", node) }
+    name_read: tables.calls[at].name
+    if (name_read == names_mod.NAME_ASSERT && (count == 1 || count == 2)) || (name_read == names_mod.NAME_ASSERT_EQ && count == 2) {
+        if !argument_plain(tables.calls[at].args[0]) || (count == 2 && !argument_plain(tables.calls[at].args[1])) { return refuse(^body, 139) }
+        return call_assert(^body, ^program, file, names, tables, at, count, name_read == names_mod.NAME_ASSERT_EQ, node)
+    }
     word: if {
         text == "checked" -> 0
         text == "wrapping" -> 1
@@ -277,6 +283,33 @@ ends_settled: fn(names: names_mod.NameTable, tables: foundation.ASTTables, list:
 }
 
 // `panic(text)`, also after `??` and `!!`.
+// `assert(condition)`, `assert(condition, text)`, `assert_eq(one, other)`.
+call_assert: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, at: Int, count: Int, equal: Bool, node: U32) -> Int {
+    start: reserve_children(^body, count)
+    first: expr(^body, ^program, file, names, tables, tables.calls[at].args[0].expr.id, TYPE_NONE)
+    if first < 0 { return -1 }
+    ty: body.node_type[first]
+    body.list[start] = U32{first}
+    if count == 2 {
+        second: expr(^body, ^program, file, names, tables, tables.calls[at].args[1].expr.id, if equal { ty } else { TYPE_NONE })
+        if second < 0 { return -1 }
+        body.list[start + 1] = U32{second}
+        if !equal {
+            if body.node_type[second] != TYPE_STRING { return refuse(^body, 127) }
+        } else {
+            // A literal takes the first one's type.
+            if body.node_type[second] != ty && !fits(program, ^body, tables, second, ty) { return refuse(^body, 127) }
+            if number_constant(body, first) { return refuse(^body, 127) }
+        }
+    }
+    if equal {
+        ^remaining: 128
+        if !type_number(ty) && ty != TYPE_STRING && !has_equality(program, ty, ^remaining) { return refuse(^body, 127) }
+    } else if ty != TYPE_BOOL { return refuse(^body, 127) }
+    if METHOD_PANIC < 0 { fact(^body, FACT_OPEN, U32{0}, node) } else { fact(^body, FACT_EFFECT, U32{METHOD_PANIC}, node) }
+    node_add(^body, NODE_EXCHANGE, TYPE_UNIT, U32{start}, U32{if equal { 5 } else { 2 + count }}, node)
+}
+
 call_panic: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, text: U32, node: U32) -> Int {
     value: expr(^body, ^program, file, names, tables, text, TYPE_NONE)
     if value < 0 { return -1 }

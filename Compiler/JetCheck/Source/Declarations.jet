@@ -873,8 +873,32 @@ finish_payloads: fn(program: ^Program, columns: ^Columns, names: names_mod.NameT
         record_rows(^program, known)
     }
     finish_constants(^program, columns, names, files, sources)
+    late_defaults(^program, columns, names, files, sources)
     program.records_live = true
     program.resolving = false
+}
+
+// Set in `param_default` where making the default calls something.
+DEFAULT_CALLS: U32{0x80000000}
+
+// Parameters' defaults that need the fields of records or a call.
+late_defaults: fn(program: ^Program, columns: Columns, names: names_mod.NameTable, files: [File], sources: [Source]) {
+    ^function: 0
+    loop (at, source) in sources {
+        loop item in source.items {
+            if item == .Func(func) {
+                first: Int{program.func_start[function]}
+                loop (index, param) in func.params {
+                    if program.param_default[first + index] != U32{0} || param.default_run || param.variadic { skip }
+                    if param.default == .Val(value) {
+                        made: default_made(^program, columns, files[at], names, source.parsed.program.tables, program.param_type[first + index] & PARAM_TYPE, value.id, 4)
+                        if made != U8{0} { program.param_default[first + index] = if made == U8{2} { value.id | DEFAULT_CALLS } else { value.id } }
+                    }
+                }
+                function += 1
+            }
+        }
+    }
 }
 
 // Constants whose type needs the fields of records: what finish_signatures
