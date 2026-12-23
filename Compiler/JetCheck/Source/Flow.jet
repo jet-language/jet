@@ -14,9 +14,17 @@ FRAME_FOREVER: U8{3}
 // own: nothing from outside is given away inside.
 FRAME_CLOSED: U8{4}
 
+PARTS: 0x1000000
+
 Flow: struct {
     // Each local's state, in step with the locals.
     gone: [U8],
+    // Fields, and wholes an item or payload came from, that were given away on
+    // some way: the first row that named each, its local, and its state. In the
+    // log such a part is PARTS plus its number.
+    part_row: [U32],
+    part_local: [U32],
+    part_gone: [U8],
     // What changed since the body began: a local and its state before.
     log_local: [U32],
     log_was: [U8],
@@ -42,11 +50,14 @@ Flow: struct {
 }
 
 flow_new: fn() -> Flow {
-    Flow{gone: [U8]{}, log_local: [U32]{}, log_was: [U8]{}, kind: [U8]{}, base: [Int]{}, limit: [Int]{}, ways: [U32]{}, block: [U32]{}, dead: [Bool]{}, inside: [Bool]{}, closes: [Bool]{}, way_frame: [U32]{}, way_local: [U32]{}, way_state: [U8]{}, here: U32{1}, ended: false, closed: 0}
+    Flow{gone: [U8]{}, part_row: [U32]{}, part_local: [U32]{}, part_gone: [U8]{}, log_local: [U32]{}, log_was: [U8]{}, kind: [U8]{}, base: [Int]{}, limit: [Int]{}, ways: [U32]{}, block: [U32]{}, dead: [Bool]{}, inside: [Bool]{}, closes: [Bool]{}, way_frame: [U32]{}, way_local: [U32]{}, way_state: [U8]{}, here: U32{1}, ended: false, closed: 0}
 }
 
 flow_clear: fn(flow: ^Flow) {
     flow.gone.clear()
+    flow.part_row.clear()
+    flow.part_local.clear()
+    flow.part_gone.clear()
     flow.log_local.clear()
     flow.log_was.clear()
     flow.kind.clear()
@@ -68,14 +79,23 @@ flow_clear: fn(flow: ^Flow) {
 // `local` is given away, or whole again, from here on.
 flow_set: fn(body: ^Body, local: Int, state: U8) {
     body.flow.log_local.push(U32{local})
-    body.flow.log_was.push(body.flow.gone[local])
+    body.flow.log_was.push(flow_state(body.flow, local))
     flow_mark(^body, local, state)
 }
 
 flow_mark: fn(body: ^Body, local: Int, state: U8) {
+    if local >= PARTS {
+        body.flow.part_gone[local - PARTS] = state
+        return
+    }
     body.flow.gone[local] = state
     body.local_flags[local] = if state == GONE_NOT { body.local_flags[local] & (U8{255} - LOCAL_MOVED) } else { body.local_flags[local] | LOCAL_MOVED }
 }
+
+flow_state: fn(flow: Flow, local: Int) -> U8 { if local >= PARTS { flow.part_gone[local - PARTS] } else { flow.gone[local] } }
+
+// Whether `local`, or the local it is a part of, is older than `limit`.
+flow_outer: fn(flow: Flow, local: Int, limit: Int) -> Bool { (if local >= PARTS { Int{flow.part_local[local - PARTS]} } else { local }) < limit }
 
 // Ways part here, `block` around them; `limit` locals exist.
 flow_open: fn(flow: ^Flow, kind: U8, limit: Int, block: U32) {
@@ -135,7 +155,7 @@ flow_exit: fn(body: ^Body) -> Bool {
         last: body.flow.log_local.len() - 1
         local: Int{body.flow.log_local[last]}
         // The arm's own names end with it, as it left them.
-        if local < limit { flow_mark(^body, local, body.flow.log_was[last]) }
+        if flow_outer(body.flow, local, limit) { flow_mark(^body, local, body.flow.log_was[last]) }
         ^_: body.flow.log_local.pop()
         ^_: body.flow.log_was.pop()
     }
@@ -151,13 +171,13 @@ flow_way: fn(flow: ^Flow, at: Int) {
     first: flow.way_local.len()
     loop index in flow.base[at]..<flow.log_local.len() {
         local: flow.log_local[index]
-        if Int{local} >= flow.limit[at] { skip }
+        if !flow_outer(flow, Int{local}, flow.limit[at]) { skip }
         ^known: false
         loop other in first..<flow.way_local.len() { if flow.way_local[other] == local { known = true } }
         if known { skip }
         flow.way_frame.push(U32{at})
         flow.way_local.push(local)
-        flow.way_state.push(flow.gone[Int{local}])
+        flow.way_state.push(flow_state(flow, Int{local}))
     }
     flow.ways[at] = way + U32{1}
 }
@@ -168,10 +188,10 @@ flow_way: fn(flow: ^Flow, at: Int) {
 flow_round: fn(flow: Flow, at: Int) -> Bool {
     loop index in flow.base[at]..<flow.log_local.len() {
         local: flow.log_local[index]
-        if Int{local} >= flow.limit[at] { skip }
+        if !flow_outer(flow, Int{local}, flow.limit[at]) { skip }
         ^first: true
         loop other in flow.base[at]..<index { if flow.log_local[other] == local { first = false } }
-        if first && (flow.gone[Int{local}] != flow.log_was[index] || flow.gone[Int{local}] != GONE_NOT) { return false }
+        if first && (flow_state(flow, Int{local}) != flow.log_was[index] || flow_state(flow, Int{local}) != GONE_NOT) { return false }
     }
     true
 }
@@ -206,11 +226,11 @@ flow_join: fn(body: ^Body, covered: Bool) {
                 if body.flow.way_state[other] != state { state = GONE_MAYBE }
             }
             if done { skip }
-            if seen < ways && state != body.flow.gone[Int{local}] { state = GONE_MAYBE }
+            if seen < ways && state != flow_state(body.flow, Int{local}) { state = GONE_MAYBE }
             // JetSema's LastUse.jet doesn't see that an arm gave a name a new
             // value: a read after the arms still counts as one of the old.
-            if state == GONE_NOT && body.flow.gone[Int{local}] != GONE_NOT { state = GONE_MAYBE }
-            if state != body.flow.gone[Int{local}] { flow_set(^body, Int{local}, state) }
+            if state == GONE_NOT && flow_state(body.flow, Int{local}) != GONE_NOT { state = GONE_MAYBE }
+            if state != flow_state(body.flow, Int{local}) { flow_set(^body, Int{local}, state) }
         }
         // An outer loop's rows can stand between this frame's.
         kept = first
