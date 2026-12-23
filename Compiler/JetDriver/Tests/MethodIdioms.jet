@@ -27,13 +27,29 @@ use {
     }
 }
 
+// Reads the tree's Core files, and the assets their `embed_bytes` and
+// `embed_file` name beside them.
+IdiomCoreReader: struct {
+    impl shared4.CoreSourceReader {
+        clone_reader: fn(self) -[]> shared4.CoreSourceReader { IdiomCoreReader{} }
+
+        read: fn(self, file: String) -[FS.Read]> String? {
+            Val(idiom_files.read(file) !! return None)
+        }
+
+        read_bytes: fn(self, file: String) -[FS.Read]> [U8] shared4.BuildInputError! {
+            Ok(idiom_files.read_bytes(file) !! return Err(shared4.BuildInputError{message: "{err}"}))
+        }
+    }
+}
+
 // Every built-in Core unit, read from the tree, with the runtime interface
 // units that ride with Core.
 idiom_core_rows: fn() -> [shared4.CoreSource] {
     ^rows: [shared4.CoreSource]{}
     loop row in foundation.ROWS {
-        text: idiom_files.read(row.path) !! panic("cannot read {row.path}: {err:Debug}")
-        rows.push(shared4.CoreSource{module_name: row.module_name.copy(), alias: row.alias.copy(), path: row.path.copy(), owner: row.owner.copy(), owned_members: row.owned_members.copy(), runtime: row.runtime, text: shared4.core_text(text)})
+        assert(idiom_files.exists(row.path), "cannot find {row.path}")
+        rows.push(shared4.CoreSource{module_name: row.module_name.copy(), alias: row.alias.copy(), path: row.path.copy(), owner: row.owner.copy(), owned_members: row.owned_members.copy(), runtime: row.runtime, text: shared4.core_text_file(row.path, IdiomCoreReader{})})
     }
     rows.extend(runtime_interface.sources2())
     rows
