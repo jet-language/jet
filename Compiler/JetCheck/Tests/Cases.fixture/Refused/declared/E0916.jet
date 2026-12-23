@@ -1,0 +1,262 @@
+// Each function reaches, through a call a marker's `lower` replaces, what the
+// code around that call refuses.
+use {
+    mem: core.mem
+    time: core.time
+}
+
+COUNT: Shared{0}
+
+^items: [Int]{1, 2}
+
+quiet: fn(value: Int) -> Int { value }
+
+bumps: fn(value: Int) -> Int {
+    ^count: COUNT.guard_edit()
+    count.value += value
+    count.value
+}
+
+raw_work: fn(value: Int) -[Raw]> Int { value }
+
+scratch: fn(value: Int) -> Int {
+    held: mem.Arena.new(capacity: 32)
+    close(held)
+    value
+}
+
+grow: fn(value: Int) -> Int {
+    items.push(value)
+    value
+}
+
+clock: fn(value: Int) -> Int {
+    _: time.now()
+    value
+}
+
+fx_single: fn(value: Int) -> Int {
+    ^kept: 0
+    #FX(!State) { kept = bump(value) }
+    kept
+}
+
+fx_second: fn(value: Int) -> Int {
+    ^kept: one(value)
+    #FX(!State) { kept += one(value) + bump(value) }
+    kept
+}
+
+fx_block: fn(value: Int) -> Int {
+    ^kept: 0
+    #FX(!State) { kept = bump_block(value) }
+    kept
+}
+
+fx_nested: fn(value: Int) -> Int {
+    ^kept: 0
+    #FX(!State) { kept = bump_nested(value) }
+    kept
+}
+
+fx_generic: fn<T>(value: ^^T) -> T {
+    #FX(!State) { print("{bump(1)}") }
+    value
+}
+
+fx_memory: fn(value: Int) -> Int {
+    ^kept: 0
+    #FX(!Mem.Alloc(above: 64)) {
+        loop _ in 0..<4 { kept += arena(value) }
+    }
+    kept
+}
+
+raw_single: fn(value: Int) -> Int { raws(value) }
+
+raw_second: fn(value: Int) -> Int {
+    ^kept: 0
+    #Raw("the first call is vouched for") { kept = raws(value) }
+    kept + raws(value)
+}
+
+raw_nested: fn(value: Int) -> Int {
+    kept: raws_nested(value)
+    kept
+}
+
+raw_generic: fn<T>(value: ^^T) -> T {
+    print("{raws(1)}")
+    value
+}
+
+row_two: fn(value: Int) -[Time]> Int {
+    before: one(value)
+    after: bump(value)
+    before + after
+}
+
+row_looped: fn(value: Int) -[Time]> Int {
+    ^total: 0
+    loop step in 0..<value { total += one(step) + bump(step) }
+    total
+}
+
+row_branched: fn(value: Int) -[Time]> Int {
+    kept: if value > 1 { one(value) } else { bump(value) }
+    kept
+}
+
+row_block: fn(value: Int) -[Time]> Int {
+    kept: bump_block(value)
+    kept
+}
+
+row_returned: fn(value: Int) -[Time]> Int { bump(value) }
+
+row_nested: fn(value: Int) -[Time]> Int {
+    before: one(value)
+    before + bump_nested(value)
+}
+
+row_generic: fn<T>(value: ^^T) -[Time]> T {
+    _: one(1) + bump(1)
+    value
+}
+
+unwatched: fn(value: Int) -> Int { one(value) + bump(value) }
+
+row_helper: fn(value: Int) -[Time]> Int {
+    kept: unwatched(value)
+    kept
+}
+
+clock_outside: fn(value: Int) -[]> Int {
+    ^kept: 0
+    #Nondeterministic("a test") { kept = clocks(value) }
+    kept + clocks(value)
+}
+
+borrowed: fn() -> Int {
+    ^total: 0
+    loop _ in items { total += grows(1) }
+    total
+}
+
+via_one: fn() -> Int { one(1) }
+
+BUILT_DIRECT: #run { one(1) }
+
+BUILT_TRANSITIVE: #run { via_one() }
+
+run_local_direct: fn() -> Int {
+    built: #run { one(1) }
+    built
+}
+
+run_local_transitive: fn() -> Int {
+    built: #run { via_one() }
+    built
+}
+
+run: fn() {
+    print("{fx_single(1)} {fx_second(1)} {fx_block(1)} {fx_nested(1)} {fx_generic(1)} {fx_memory(1)}")
+    print("{raw_single(1)} {raw_second(1)} {raw_nested(1)} {raw_generic(1)}")
+    print("{row_two(1)} {row_looped(1)} {row_branched(1)} {row_block(1)} {row_returned(1)} {row_nested(1)} {row_generic(1)} {row_helper(1)}")
+    print("{clock_outside(1)} {borrowed()} {BUILT_DIRECT} {BUILT_TRANSITIVE} {run_local_direct()} {run_local_transitive()}")
+}
+
+OneRule: struct {
+    impl Marker {
+        sites: [.Function],
+
+        lower: fn(self, _call: CompilerCall) -> Code? { Val(#code { quiet(7) }) }
+    }
+}
+
+#OneRule one: fn(_value: Int) -> Int { 0 }
+
+BumpRule: struct {
+    impl Marker {
+        sites: [.Function],
+
+        lower: fn(self, _call: CompilerCall) -> Code? { Val(#code { bumps(7) }) }
+    }
+}
+
+#BumpRule bump: fn(_value: Int) -> Int { 0 }
+
+BumpBlockRule: struct {
+    impl Marker {
+        sites: [.Function],
+
+        lower: fn(self, _call: CompilerCall) -> Code? {
+            Val(#code {
+                inner: quiet(3)
+                bumps(inner)
+            })
+        }
+    }
+}
+
+#BumpBlockRule bump_block: fn(_value: Int) -> Int { 0 }
+
+BumpNestedRule: struct {
+    impl Marker {
+        sites: [.Function],
+
+        lower: fn(self, _call: CompilerCall) -> Code? { Val(#code { one(1) + bump(1) }) }
+    }
+}
+
+#BumpNestedRule bump_nested: fn(_value: Int) -> Int { 0 }
+
+RawsRule: struct {
+    impl Marker {
+        sites: [.Function],
+
+        lower: fn(self, _call: CompilerCall) -> Code? { Val(#code { raw_work(7) }) }
+    }
+}
+
+#RawsRule raws: fn(_value: Int) -> Int { 0 }
+
+RawsNestedRule: struct {
+    impl Marker {
+        sites: [.Function],
+
+        lower: fn(self, _call: CompilerCall) -> Code? { Val(#code { one(1) + raws(1) }) }
+    }
+}
+
+#RawsNestedRule raws_nested: fn(_value: Int) -> Int { 0 }
+
+ArenaRule: struct {
+    impl Marker {
+        sites: [.Function],
+
+        lower: fn(self, _call: CompilerCall) -> Code? { Val(#code { scratch(7) }) }
+    }
+}
+
+#ArenaRule arena: fn(_value: Int) -> Int { 0 }
+
+GrowsRule: struct {
+    impl Marker {
+        sites: [.Function],
+
+        lower: fn(self, _call: CompilerCall) -> Code? { Val(#code { grow(7) }) }
+    }
+}
+
+#GrowsRule grows: fn(_value: Int) -> Int { 0 }
+
+ClocksRule: struct {
+    impl Marker {
+        sites: [.Function],
+
+        lower: fn(self, _call: CompilerCall) -> Code? { Val(#code { clock(7) }) }
+    }
+}
+
+#ClocksRule clocks: fn(_value: Int) -> Int { 0 }
