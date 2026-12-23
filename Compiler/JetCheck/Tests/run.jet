@@ -16,6 +16,7 @@ use {
     entry: jet_parser.entry
     parser: jet_parser.shared
     foundation: jet_foundation.common
+    core_modules: jet_foundation.core_modules
     walk: jet_check.shared
     names_mod: jet_foundation.names
     remap_mod: jet_foundation.remap
@@ -85,6 +86,7 @@ sweep: fn(listing: String, repeats: Int, mode: String, kept: String) -> [Verdict
         loop at in listed..<sources.len() { walk.fill(^program, ^columns, names, sources[at], linked[at], U32{at}) }
     }
     walk.finish_signatures(^program, names, ^linked, sources)
+    walk.type_methods(^program, names, linked, sources)
     if sys.get("JET_TOOLCHAIN_ROOT") == .Val(root) {
         walk.copy_words(^program, entry.parse_generated_source(files.read_bytes("{root}/Core/Prelude/Prelude.jet")!))
         walk.copy_words(^program, entry.parse_generated_source(files.read_bytes("{root}/Core/Collections/Collections.jet")!))
@@ -97,11 +99,19 @@ sweep: fn(listing: String, repeats: Int, mode: String, kept: String) -> [Verdict
         set_module: entry.parse_generated_source(files.read_bytes("{root}/Core/Collections/Set.jet")!)
         walk.core_rows(^program.methods, ^names, "core.collections.map", map_module)
         walk.core_rows(^program.methods, ^names, "core.collections.set", set_module)
+        loop module_name in walk.core_modules_named(sources, names) {
+            path: core_modules.core_module_source_path(module_name) ?? skip
+            walk.core_rows(^program.methods, ^names, module_name, entry.parse_generated_source(files.read_bytes("{root}/{path}")!))
+        }
     }
     loop at in 0..<sources.len() { linked[at].spots = walk.marker_spots(program, names, linked[at], sources[at]) }
     lending(^program, ^names, linked, sources, mode == "lent", kept)
     program.field_type = columns.field_type.move()
     program.payload_type = columns.payload_type.move()
+    if mode == "table" {
+        table_cost(^names, sources, sys.get("JET_TOOLCHAIN_ROOT") ?? "")!
+        return [Verdict]{}
+    }
     if mode != "cases" { print("read {sources.len()} files, {program.func_result.len()} functions, {program.type_kind.len()} types, {program.const_type.len()} constants") }
     ^body: walk.body_new()
     walk.plain_nominals(^body, program)
@@ -283,6 +293,26 @@ declaration_parts: fn(names: ^names_mod.NameTable, sources: ^[walk.Source], link
             linked.push(walk.file_new(^^bytes))
         }
     }
+}
+
+// What the method table costs: ten times the compiler's own rows, then ten
+// times the rows of the Core modules the program names, their files read already.
+table_cost: fn(names: ^names_mod.NameTable, sources: [walk.Source], root: String) Err! {
+    ^modules: walk.core_modules_named(sources, names)
+    modules.push("core.collections.map")
+    modules.push("core.collections.set")
+    ^parsed: [foundation.ParseResult]{}
+    loop module_name in modules {
+        path: core_modules.core_module_source_path(module_name) ?? panic("no source of {module_name}")
+        parsed.push(entry.parse_generated_source(files.read_bytes("{root}/{path}")!))
+    }
+    started: tasks.cpu_ns()
+    loop _ in 0..<9 { _: walk.method_table(^names) }
+    ^table: walk.method_table(^names)
+    own: tasks.cpu_ns()
+    rows: table.row_owner.len()
+    loop _ in 0..<10 { loop at in 0..<modules.len() { walk.core_rows(^table, ^names, modules[at], parsed[at]) } }
+    print("table {(own - started) / 10000} us for {rows} rows of the compiler, {(tasks.cpu_ns() - own) / 10000} us for {(table.row_owner.len() - rows) / 10} rows of {modules.len()} Core modules")
 }
 
 // Every program of Cases.fixture: ok/ is taken whole; no/ and Refused/no hold

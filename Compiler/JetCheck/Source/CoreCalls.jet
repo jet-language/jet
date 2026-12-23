@@ -1,10 +1,112 @@
-// Piece 8: calls into Core. Owner: writer 3.
+// Calls of functions of Core's modules: `files.read(path)`. Their rows come
+// from Core's own declarations (MethodTable.jet, core_rows).
 use {
     foundation: jet_foundation.common
     names_mod: jet_foundation.names
 }
 
 shared: module {
-// `module.function(…)` where the program declares no such function.
-core_call: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32) -> Int { refuse(^body, 398) }
+// The modules whose functions are called like the program's own. The others
+// have rules beside their signatures (CoreModuleMethods.jet: mem, math, term,
+// reactive, data, ui, perf, vault, http, plugin), so their calls stay refused.
+CORE_CALLED: [String]{"core.files", "core.sys", "core.time", "core.process", "core.text", "core.text.parse", "core.encoding.hex"}
+
+// Those of them that the program's files import, each once.
+core_modules_named: fn(sources: [Source], names: names_mod.NameTable) -> [String] {
+    ^found: [String]{}
+    loop at in 0..<sources.len() {
+        loop row in sources[at].imports {
+            if row.kind == .Module(name, _) {
+                text: names_mod.name_text(names, name)
+                if CORE_CALLED.contains(text) && !found.contains(text) { found.push(text.copy()) }
+            }
+        }
+    }
+    found
+}
+
+// `module.function(…)` where the program declares no such function. The row is
+// a method's whose receiver is the module, a row of type unit.
+core_call: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32) -> Int {
+    base: Int{tables.expr_a[Int{node - tables.expr_base}]}
+    receiver: tables.extra[base]
+    first: Int{tables.extra[base + 6]}
+    count: Int{tables.extra[base + 7]}
+    alias: file_alias(file, tables.expr_a[Int{receiver - tables.expr_base}])
+    if alias & MODULE_CORE == U32{0} { return refuse(^body, 398) }
+    owner: OWNER_NAMED + (alias - MODULE_CORE)
+    row: method_row(program.methods, owner, tables.extra[base + 1], count)
+    if row < 0 { return refuse(^body, 398) }
+    if program.methods.row_judge[row] != U8{0} { return refuse(^body, 397) }
+    shape: program.methods.row_result[row]
+    result: shape_type(^program, shape, [U32]{})
+    if result == TYPE_NONE || !core_owned(program, result) { return refuse(^body, 393) }
+    arity: Int{program.methods.row_max[row]}
+    start: reserve_children(^body, arity + 1)
+    body.list[start] = U32{node_add(^body, NODE_VALUE, TYPE_UNIT, U32{0}, U32{0}, receiver)}
+    ^displaced: 0
+    loop index in 0..<arity {
+        arg: Int{program.methods.row_start[row]} + index
+        if index >= count {
+            if !program.methods.arg_fixed[arg] { return refuse(^body, 392) }
+            body.list[start + index + 1] = FIELD_OPEN
+            skip
+        }
+        argument: tables.list_call_arg[first + index].expr.id
+        if program.methods.arg_access[arg] != ACCESS_READ || !argument_plain(tables.list_call_arg[first + index]) { return refuse(^body, 392) }
+        value: core_argument(^body, ^program, file, names, tables, argument, program.methods.arg_shape[arg])
+        if value < 0 { return -1 }
+        // Two names that stand at each other's places may be swapped (E0773).
+        name: argument_name(file, names, tables, Int{argument - tables.expr_base})
+        if name != U32{0} && name != program.methods.arg_label[arg] { displaced += 1 }
+        // A part of a text is no text of its own yet (E0120).
+        if body.node_kind[value] == NODE_METHOD && program.methods.row_lends[Int{body.node_a[value]}] != U8{0} && program.methods.arg_shape[arg] != TYPE_STRING { return refuse(^body, 392) }
+        body.list[start + index + 1] = U32{value}
+    }
+    if displaced >= 2 && core_crossed(program, file, names, tables, row, first, count) { return refuse(^body, 140) }
+    method_facts(^body, program.methods, row, node)
+    node_add(^body, NODE_METHOD, result, U32{row}, U32{start}, node)
+}
+
+// One argument for a parameter of `shape`: of `A | B`, a value that is an A or
+// a B already. The row keeps its own type; the parameter's shape says the rest.
+core_argument: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, shape: U32) -> Int {
+    at: Int{shape} - Int{SHAPE_FIRST}
+    if at < 0 || program.methods.shape_kind[at] != SHAPE_UNION {
+        into: shape_type(^program, shape, [U32]{})
+        if into == TYPE_NONE { return refuse(^body, 392) }
+        value: expr(^body, ^program, file, names, tables, node, into)
+        if value < 0 { return -1 }
+        if !fits(program, ^body, tables, value, into) { return refuse(^body, 391) }
+        return value
+    }
+    value: expr(^body, ^program, file, names, tables, node, TYPE_NONE)
+    if value < 0 { return -1 }
+    loop part in Int{program.methods.shape_start[at]}..<Int{program.methods.shape_start[at + 1]} {
+        member: program.methods.shape_part[part]
+        // Only a text: a number's width or a list's form could mean another.
+        if member == TYPE_STRING && body.node_type[value] == TYPE_STRING { return value }
+    }
+    refuse(^body, 391)
+}
+
+// Whether a value of type `ty` that a Core function gives back is the
+// caller's own whatever it was given: no view, and no iterator, can be in it.
+core_owned: fn(program: Program, ty: U32) -> Bool {
+    kind: program.type_kind[Int{ty}]
+    if kind == KIND_RESULT || kind == KIND_OPTION || kind == KIND_LIST { return core_owned(program, program.type_row[Int{ty}]) }
+    type_plain(ty) || ty == TYPE_STRING
+}
+
+// Whether two arguments are bare names of each other's parameters. Any name
+// that is another parameter's counts, whatever its type.
+core_crossed: fn(program: Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, row: Int, first: Int, count: Int) -> Bool {
+    start: Int{program.methods.row_start[row]}
+    loop index in 0..<count {
+        name: argument_name(file, names, tables, Int{tables.list_call_arg[first + index].expr.id - tables.expr_base})
+        if name == U32{0} { skip }
+        loop other in 0..<count { if other != index && program.methods.arg_label[start + other] == name { return true } }
+    }
+    false
+}
 }

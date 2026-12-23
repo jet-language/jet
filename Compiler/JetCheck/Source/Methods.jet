@@ -54,11 +54,11 @@ copy_shape: fn(program: Program, ty: U32, seen: ^[U32:Bool], depth: Int) -> Bool
 // receiver is checked already; `member` is the file's name of the method.
 method_call: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, place: Int, member: U32, first: Int, count: Int) -> Int {
     // The parser stores written ^ and ^^ separately from the convention.
-    // These simple calls accept only unmarked positional arguments.
+    // Only an argument the method keeps may say `^^name` (kept_argument).
+    ^marked: false
     loop index in first..<(first + count) {
-        if tables.list_call_arg[index].mark != None || tables.list_call_arg[index].convention != foundation.AccessConvention.Read || tables.list_call_arg[index].spread || tables.list_call_arg[index].label != None {
-            return refuse(^body, 301)
-        }
+        if tables.list_call_arg[index].spread || tables.list_call_arg[index].label != None { return refuse(^body, 301) }
+        if !argument_plain(tables.list_call_arg[index]) { marked = true }
     }
     ty: body.node_type[place]
     listed: program.type_kind[Int{ty}] == KIND_LIST
@@ -79,9 +79,10 @@ method_call: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Nam
             body.extended_literal = true
             return place
         }
-        // Parameter slots precede locals. Do not consult the borrow tape.
+        // Parameter slots precede locals. Only a `^^` one is the body's own.
         function: Int{body.function}
-        if body.node_a[base] < program.func_start[function + 1] - program.func_start[function] { return refuse(^body, 304) }
+        param: Int{program.func_start[function]} + Int{body.node_a[base]}
+        if param < Int{program.func_start[function + 1]} && program.param_type[param] & PARAM_TAKE == U32{0} { return refuse(^body, 304) }
         takes(^body, place, 303)
         return node_add(^body, NODE_MOVE, ty, U32{place}, U32{0}, node)
     }
@@ -92,27 +93,30 @@ method_call: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Nam
             return node_add(^body, NODE_COPY, ty, U32{place}, U32{4}, node)
         }
     }
-    if kind == KIND_CORE || (text == "bytes" && ty == TYPE_STRING && (node != body.binding_expr || body.node_kind[place] != NODE_LOCAL)) {
+    if kind == KIND_CORE && text == "copy" && count == 0 && program.core_head[Int{program.type_row[Int{ty}]}] == program.heads.view {
+        // The copy of a view is a list of its own (JetSema owned_view_type).
+        item: program.core_part[Int{program.core_start[Int{program.type_row[Int{ty}]}]}]
+        ^seen: [U32:Bool]{}
+        if !copy_shape(program, item, ^seen, 128) { return refuse(^body, 304) }
+        if !type_plain(item) && item != TYPE_STRING { fact(^body, FACT_OPEN, U32{0}, node) }
+        owned: type_list(^program, item)
+        return node_add(^body, NODE_COPY, owned, U32{place}, U32{4}, node)
+    }
+    if text == "drop" && count == 1 { return method_drop(^body, program, names, tables, node, place, tables.list_call_arg[first]) }
+    if marked && !(text == "push" && listed) { return table_method(^body, ^program, file, names, tables, node, place, member, first, count) }
+    if kind == KIND_CORE || (text == "bytes" && ty == TYPE_STRING && !method_bytes_fresh(body, program, tables, node, place)) {
         return table_method(^body, ^program, file, names, tables, node, place, member, first, count)
     }
     if text == {
         "bytes" -> {
-            // A direct immutable binding materialises a fresh list. The
-            // specialised loop may borrow the text instead, so it stays out.
-            if node != body.binding_expr || count != 0 || ty != TYPE_STRING || body.node_kind[place] != NODE_LOCAL { return refuse(^body, 308) }
-            if tables.expr_tag[Int{body.node_expr[place] - tables.expr_base}] != .Ident { return refuse(^body, 308) }
-            function: Int{body.function}
-            first_param: program.func_start[function]
-            slot: body.node_a[place]
-            if slot >= program.func_start[function + 1] - first_param || program.param_type[Int{first_param + slot}] != TYPE_STRING { return refuse(^body, 308) }
+            // A parameter's bytes, bound to a name: known to have no effect.
+            if ty != TYPE_STRING { return refuse(^body, 308) }
             row: method_row(program.methods, TYPE_STRING, member, count)
             if row < 0 || row != program.methods.bytes_row || program.methods.row_max[row] != U32{0} || program.methods.row_access[row] != ACCESS_READ || program.methods.row_judge[row] != U8{0} { return refuse(^body, 308) }
             if program.methods.effect_open[row] || program.methods.effect_start[row] != program.methods.effect_start[row + 1] { return refuse(^body, 308) }
             shape: program.methods.row_result[row]
             result: shape_type(^program, shape, [U32]{})
             if program.type_kind[Int{result}] != KIND_LIST || program.type_row[Int{result}] != TYPE_SIZED { return refuse(^body, 308) }
-            // Known empty effect. Walk.statement transfers the fresh value
-            // to its local and schedules the drop on every way out.
             return node_add(^body, NODE_VALUE, result, U32{place}, U32{5}, node)
         }
         // A copy of a value just made owes a message.
@@ -139,7 +143,9 @@ method_call: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Nam
                 before: body.node_kind.len()
                 // Reserve before a nested call can append its own operands.
                 slot: reserve_children(^body, 1)
-                if !handed_at(^body, ^program, file, names, tables, tables.list_call_arg[first].expr.id, program.type_row[Int{ty}], slot) { return -1 }
+                value: kept_argument(^body, ^program, file, names, tables, tables.list_call_arg[first], program.type_row[Int{ty}])
+                if value < 0 { return -1 }
+                body.list[slot] = U32{value}
                 own_add(^body, OWN_PUSH, 303, U32{place}, U32{before}, U32{body.node_kind.len()})
                 method_write_fact(^body, node)
                 // One plus the argument row distinguishes push from clear.
@@ -162,15 +168,16 @@ method_call: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Nam
             row: method_row(program.methods, owner, member, count)
             if listed && row >= 0 && row == program.methods.contains_row {
                 // List.contains borrows both operands. With identical Int or
-                // String rows, JetIR.route_equal uses Eq or jet_rt_string_eq.
+                // String rows, JetIR.route_equal uses Eq or jet_rt_string_eq; other
+                // items take the equality `==` would make for them.
                 // No user equality, conversion, copy or intrinsic effect.
                 item: program.type_row[Int{ty}]
-                if item != TYPE_INT && item != TYPE_STRING { return refuse(^body, 304) }
+                if !method_equates(program, item) { return refuse(^body, 304) }
                 if count != 1 || program.methods.row_access[row] != ACCESS_READ || program.methods.arg_access[Int{program.methods.row_start[row]}] != ACCESS_READ || program.methods.row_result[row] != TYPE_BOOL { return refuse(^body, 304) }
                 if program.methods.effect_start[row] != program.methods.effect_start[row + 1] { return refuse(^body, 304) }
                 value: expr(^body, ^program, file, names, tables, tables.list_call_arg[first].expr.id, item)
                 if value < 0 { return -1 }
-                if body.node_type[value] != item { return refuse(^body, 304) }
+                if !fits(program, ^body, tables, value, item) { return refuse(^body, 304) }
                 return node_add(^body, NODE_VALUE, TYPE_BOOL, U32{place}, U32{value}, node)
             }
             if row < 0 || program.methods.row_judge[row] != U8{0} || program.methods.effect_open[row] || program.methods.row_access[row] != ACCESS_READ || program.methods.row_min[row] != program.methods.row_max[row] { return refuse(^body, 304) }
@@ -211,14 +218,24 @@ table_method: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Na
         loop index in Int{program.core_start[head]}..<Int{program.core_start[head + 1]} { args.push(program.core_part[index]) }
     } else if ty != TYPE_STRING && ty != TYPE_CHAR && !type_number(ty) && ty != TYPE_FLOAT { return refuse(^body, 304) }
     row: method_row(program.methods, owner, member, count)
-    if row < 0 || Int{program.methods.row_max[row]} != count { return refuse(^body, 304) }
+    if row < 0 || (Int{program.methods.row_max[row]} != count && row != program.methods.remove_row) { return refuse(^body, 304) }
+    // `remove(at, .Slot)` takes the item at a place, `remove(x)` the first equal one.
+    ^by_slot: false
     if program.methods.row_judge[row] != U8{0} {
         if kind != KIND_LIST { return refuse(^body, 304) }
         item: program.type_row[Int{ty}]
-        if row == program.methods.join_row {
+        if row == program.methods.remove_row {
+            if count == 2 {
+                if !written_slot(names, tables, tables.list_call_arg[first + 1].expr.id) { return refuse(^body, 304) }
+                by_slot = true
+            } else if count != 1 || !method_equates(program, item) { return refuse(^body, 304) }
+        } else if row == program.methods.sort_row {
+            if count != 0 || (!type_number(item) && item != TYPE_STRING && item != TYPE_CHAR) { return refuse(^body, 304) }
+        } else if row == program.methods.join_row {
             if count != 1 || (item != TYPE_STRING && item != TYPE_CHAR) { return refuse(^body, 304) }
         } else if row == program.methods.slice_row {
-            if count != 2 || (!type_plain(item) && item != TYPE_STRING) { return refuse(^body, 304) }
+            ^seen: [U32:Bool]{}
+            if count != 2 || !copy_shape(program, item, ^seen, 128) { return refuse(^body, 304) }
         } else { return refuse(^body, 304) }
     }
     result: shape_type(^program, program.methods.row_result[row], args)
@@ -232,17 +249,99 @@ table_method: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Na
     if access == ACCESS_TAKE { takes(^body, place, 303) }
     start: reserve_children(^body, count + 1)
     body.list[start] = U32{place}
+    before: body.node_kind.len()
     loop index in 0..<count {
+        // A word that says how has no row: the syntax tells it.
+        if by_slot && index == 1 {
+            body.list[start + 2] = FIELD_OPEN
+            skip
+        }
         arg: Int{program.methods.row_start[row]} + index
-        into: shape_type(^program, program.methods.arg_shape[arg], args)
-        if into == TYPE_NONE || program.methods.arg_access[arg] != ACCESS_READ { return refuse(^body, 304) }
+        shape: program.methods.arg_shape[arg]
+        into: if by_slot { TYPE_INT } else { shape_type(^program, shape, args) }
+        if into == TYPE_NONE { return refuse(^body, 304) }
+        if program.methods.arg_access[arg] == ACCESS_TAKE {
+            value: kept_argument(^body, ^program, file, names, tables, tables.list_call_arg[first + index], into)
+            if value < 0 { return -1 }
+            // Core's `^^` parameters get no copy of a part of a text (E0120).
+            if kind == KIND_CORE && (text_window(body, value) || (body.node_kind[value] == NODE_METHOD && program.methods.row_lends[Int{body.node_a[value]}] != U8{0})) { return refuse(^body, 304) }
+            body.list[start + index + 1] = U32{value}
+            skip
+        }
+        if program.methods.arg_access[arg] != ACCESS_READ || !argument_plain(tables.list_call_arg[first + index]) { return refuse(^body, 304) }
         value: expr(^body, ^program, file, names, tables, tables.list_call_arg[first + index].expr.id, into)
         if value < 0 { return -1 }
         if !fits(program, ^body, tables, value, into) { return refuse(^body, 304) }
         body.list[start + index + 1] = U32{value}
     }
+    // What the call changes, no argument may look into.
+    if access == ACCESS_CHANGE && count > 0 { own_add(^body, OWN_PUSH, 303, U32{place}, U32{before}, U32{body.node_kind.len()}) }
     method_facts(^body, program.methods, row, node)
     node_add(^body, NODE_METHOD, result, U32{row}, U32{start}, node)
 }
 
+// An argument the receiver keeps: a value of its own, `name` or `^^name`.
+kept_argument: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, argument: foundation.CallArg, into: U32) -> Int {
+    taken: if argument.mark == .Val(mark) { mark.access == foundation.PlaceAccess.Take } else { argument.convention == foundation.AccessConvention.Move }
+    if !taken && !argument_plain(argument) { return refuse(^body, 301) }
+    // `^^` marks a whole name, and one whose value has an owner.
+    if taken && (tables.expr_tag[Int{argument.expr.id - tables.expr_base}] != .Ident || plain_value(body, into)) { return refuse(^body, 301) }
+    // A place that may hold a view has rules of its own.
+    if into == TYPE_NONE || (Int{into} < program.marked_type.len() && program.marked_type[Int{into}] && program.type_kind[Int{into}] == KIND_CORE) { return refuse(^body, 304) }
+    value: expr(^body, ^program, file, names, tables, argument.expr.id, into)
+    if value < 0 { return -1 }
+    if !fits(program, ^body, tables, value, into) { return refuse(^body, 118) }
+    // `keep(name.move())` is to be written `keep(^^name)` (E0225, CallMarks.jet).
+    if moved_name(names, tables, Int{argument.expr.id - tables.expr_base}) { return refuse(^body, 301) }
+    own_add(^body, OWN_TAKE, 119, U32{value}, body.block, if taken { U32{1} } else { U32{0} })
+    value
+}
+
+// Whether a list of `item` can look for one: what `==` would compare.
+method_equates: fn(program: Program, item: U32) -> Bool {
+    if type_number(item) || item == TYPE_STRING || item == TYPE_CHAR || item == TYPE_BOOL { return true }
+    kind: program.type_kind[Int{item}]
+    ^remaining: 64
+    (kind == KIND_STRUCT || kind == KIND_ENUM) && has_equality(program, item, ^remaining)
+}
+
+// Whether the argument at `node` is the word `.Slot`.
+written_slot: fn(names: names_mod.NameTable, tables: foundation.ASTTables, node: U32) -> Bool {
+    row: Int{node - tables.expr_base}
+    if tables.expr_tag[row] != .EnumLit { return false }
+    base: Int{tables.expr_a[row]}
+    tables.extra[base] == U32{0} && tables.extra[base + 5] == U32{0} && names_mod.name_text(names, names_mod.Name{id: tables.extra[base + 1]}) == "Slot"
+}
+
+// Whether `text.bytes()` at `node` binds a `String` parameter's bytes to a name.
+method_bytes_fresh: fn(body: Body, program: Program, tables: foundation.ASTTables, node: U32, place: Int) -> Bool {
+    if node != body.binding_expr || body.node_kind[place] != NODE_LOCAL || tables.expr_tag[Int{body.node_expr[place] - tables.expr_base}] != .Ident { return false }
+    function: Int{body.function}
+    slot: Int{program.func_start[function]} + Int{body.node_a[place]}
+    slot < Int{program.func_start[function + 1]} && program.param_type[slot] == TYPE_STRING
+}
+
+// `call(…).drop("why")` on a line of its own: the value is freed there. The
+// reason is a text without holes that says something (E0407, L3105).
+method_drop: fn(body: ^Body, program: Program, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, value: Int, reason: foundation.CallArg) -> Int {
+    stmt: Int{body.current_stmt - tables.stmt_base}
+    if node != body.whole_expr || tables.stmt_tag[stmt] != .Expr || tables.stmt_a[stmt] != node || !argument_plain(reason) { return refuse(^body, 304) }
+    row: Int{reason.expr.id - tables.expr_base}
+    if tables.expr_tag[row] != .Str || tables.expr_b[row] != U32{1} { return refuse(^body, 304) }
+    ^said: false
+    if tables.list_str_part[Int{tables.expr_a[row]}] == .Lit(text) { said = names_mod.name_text(names, text).trim() != "" }
+    kind: body.node_kind[value]
+    ^ty: body.node_type[value]
+    if !said || (kind != NODE_CALL && kind != NODE_METHOD) || ty == TYPE_UNIT || ty == TYPE_NEVER { return refuse(^body, 304) }
+    if program.type_kind[Int{ty}] == KIND_RESULT {
+        result_settled(^body, value)
+        ty = program.type_row[Int{ty}]
+    }
+    loop program.type_kind[Int{ty}] == KIND_OPTION || program.type_kind[Int{ty}] == KIND_LIST { ty = program.type_row[Int{ty}] }
+    // Some may not be thrown away at all (E0140).
+    shape: program.type_kind[Int{ty}]
+    ^seen: [U32:Bool]{}
+    if (program.owed_types && !copy_shape(program, ty, ^seen, 128)) || shape == KIND_CORE || shape == KIND_OPAQUE || shape == KIND_APPLY { return refuse(^body, 304) }
+    node_add(^body, NODE_EXCHANGE, TYPE_UNIT, U32{value}, U32{2}, node)
+}
 }

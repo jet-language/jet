@@ -1,0 +1,135 @@
+// Methods written in the program: each gets a function's row, after those of
+// the plain functions, so a call of one is a call like any other whose first
+// argument is the receiver.
+use {
+    foundation: jet_foundation.common
+    names_mod: jet_foundation.names
+}
+
+shared: module {
+// Marks the row of a function of the type itself, `Type.make(…)`.
+METHOD_OF_TYPE: U32{0x80000000}
+// A name with more than one method on the type, or one that isn't called on a
+// value, is the full checker's.
+METHOD_OTHER: U32{0xffffffff}
+
+// Reads the methods of every file's types and traits. All types are known.
+type_methods: fn(program: ^Program, names: names_mod.NameTable, files: [File], sources: [Source]) {
+    program.resolving = true
+    program.method_first = U32{program.func_result.len()}
+    loop (at, source) in sources {
+        clean: source.parsed.diagnostics.len() == 0
+        loop item in source.items {
+            if item == {
+                .Struct(def) -> {
+                    owner: method_owner(files[at], def.name.id)
+                    loop func in def.methods { type_method(^program, names, files[at], source, owner, def.name.id, func, clean) }
+                    loop block in def.trait_impls {
+                        plain: clean && !block.compiler_generated && block.operator_marker == None && block.markers.len() == 0 && block.os_target == names_mod.name_empty()
+                        loop func in block.methods { type_method(^program, names, files[at], source, owner, def.name.id, func, plain) }
+                    }
+                }
+                .Enum(def) -> {
+                    owner: method_owner(files[at], def.name.id)
+                    loop func in def.methods { type_method(^program, names, files[at], source, owner, def.name.id, func, clean) }
+                    loop block in def.trait_impls {
+                        plain: clean && !block.compiler_generated && block.operator_marker == None && block.markers.len() == 0 && block.os_target == names_mod.name_empty()
+                        loop func in block.methods { type_method(^program, names, files[at], source, owner, def.name.id, func, plain) }
+                    }
+                }
+                .Trait(def) -> {
+                    owner: method_owner(files[at], def.name.id)
+                    loop method in def.methods { trait_method(^program, names, files[at], source, owner, method, clean) }
+                }
+                // Whose they are takes the full checker's lookup: no call of
+                // such a name is certain.
+                .Impl(def) -> { loop func in def.methods { program.method_loose[func.name.id] = true } }
+                .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
+            }
+        }
+    }
+    program.resolving = false
+}
+
+method_owner: fn(file: File, name: U32) -> U32 {
+    decl: file.decl.get(name) ?? U32{0}
+    known: decl & U32{7} == DECL_TYPE || decl & U32{7} == DECL_OPAQUE
+    if known { decl >> 3 } else { TYPE_NONE }
+}
+
+type_method: fn(program: ^Program, names: names_mod.NameTable, file: File, source: Source, owner: U32, home: U32, func: foundation.Func, clean: Bool) {
+    if owner == TYPE_NONE {
+        program.method_loose[func.name.id] = true
+        return
+    }
+    marks: marker_head(program, file, names, source, func)
+    plain: clean && marks & (MARK_REFUSED | MARK_CONTRACT) == U32{0} && func.type_params.len() == 0 && func.head_pattern == None && (!func.diverges || func.return_type == .Val(.Never)) && func.declared_return_view_provenance == None
+    method_add(^program, names, file, source, owner, false, func.name.id, func.params, func.return_type, func.is_pub, if func.is_pub || func.is_package_pub { U32{0} } else { home }, if plain { marks } else { MARK_REFUSED })
+}
+
+trait_method: fn(program: ^Program, names: names_mod.NameTable, file: File, source: Source, owner: U32, method: foundation.TraitMethodSig, clean: Bool) {
+    if owner == TYPE_NONE {
+        program.method_loose[method.name.id] = true
+        return
+    }
+    plain: clean && method.markers.len() == 0 && method.type_params.len() == 0 && method.module_caps.len() == 0 && method.declared_return_view_provenance == None
+    method_add(^program, names, file, source, owner, true, method.name.id, method.params, method.return_type, true, U32{0}, if plain { MARK_KNOWN | MARK_ROW } else { MARK_REFUSED })
+}
+
+// One method's row, as `fill` and `finish_signatures` make a function's.
+// `shaped`: a trait's. `home` is its type's name when only its own file may call it.
+method_add: fn(program: ^Program, names: names_mod.NameTable, file: File, source: Source, owner: U32, shaped: Bool, name: U32, params: [foundation.Param], return_type: foundation.Type?, public: Bool, home: U32, marks: U32) {
+    function: U32{program.func_result.len()}
+    key: (Int{owner} << 32) | Int{name}
+    receiver: params.len() > 0 && names_mod.name_text(names, params[0].name) == "self" && !params[0].variadic && params[0].declared_footprint == None && params[0].declared_view_from_names == None
+    named_self: !receiver && params.len() > 0 && names_mod.name_text(names, params[0].name) == "self"
+    program.own_methods[key] = if program.own_methods.get(key) == None && (receiver || !shaped) && !named_self && marks & MARK_REFUSED == U32{0} { if receiver { function } else { function | METHOD_OF_TYPE } } else { METHOD_OTHER }
+    program.method_name.push(name)
+    program.method_home.push(home)
+    program.func_marks.push(marks)
+    program.func_extended.push(true)
+    program.func_fresh.push(FRESH_UNKNOWN)
+    loop (index, param) in params {
+        refused: param.variadic || param.public_label != None || param.declared_view_from_names != None || param.declared_footprint != None || param.script_variable || param.default_run
+        ty: if index == 0 && receiver { owner } else if refused { TYPE_NONE } else if !shaped && param.ty == .Named("Self") { owner } else { type_written(^program, file, names, param.ty) }
+        base: if ty != TYPE_NONE && param.zone == .LabelOnly { ty | PARAM_NAMED } else { ty }
+        settled: if param.default == .Val(value) { if ty != TYPE_NONE && default_settled(^program, file, names, source.parsed.program.tables, ty, value.id) { value.id } else { U32{0} } } else { U32{0} }
+        program.param_default.push(settled)
+        program.param_label.push(if param.zone == .PositionalOnly { U32{0} } else { param.name.id })
+        program.param_type.push(if ty == TYPE_NONE { TYPE_NONE } else if param.convention == {
+            .Write -> base | PARAM_WRITE
+            .Move -> base | PARAM_TAKE
+            .Read -> base
+        })
+    }
+    program.func_start.push(U32{program.param_type.len()})
+    result: if !shaped && return_type == .Val(.Named("Self")) { owner } else if return_type == .Val(written) { result_written(^program, file, names, written, public) } else { TYPE_UNIT }
+    program.func_result.push(result)
+}
+
+// The function `place.name(…)` calls on a value of a type of the program's;
+// None when the type has no such method of its own.
+type_method_row: fn(program: Program, file: File, ty: U32, name: U32) -> U32? {
+    kind: program.type_kind[Int{ty}]
+    if kind != KIND_STRUCT && kind != KIND_ENUM && kind != KIND_OPAQUE { return None }
+    if program.method_loose.get(name) != None { return METHOD_OTHER }
+    row: program.own_methods.get((Int{ty} << 32) | Int{name}) ?? return None
+    if row & METHOD_OF_TYPE != U32{0} { return METHOD_OTHER }
+    if !method_open(program, file, ty, row) { return METHOD_OTHER }
+    row
+}
+
+// The function `Type.name(…)` calls; None when it isn't certain.
+type_function_row: fn(program: Program, file: File, ty: U32, name: U32) -> U32? {
+    if program.method_loose.get(name) != None { return None }
+    row: program.own_methods.get((Int{ty} << 32) | Int{name}) ?? return None
+    if row == METHOD_OTHER || row & METHOD_OF_TYPE == U32{0} || !method_open(program, file, ty, row & ~METHOD_OF_TYPE) { return None }
+    row & ~METHOD_OF_TYPE
+}
+
+// Whether the file may name a method: a private one only beside its type.
+method_open: fn(program: Program, file: File, ty: U32, row: U32) -> Bool {
+    home: program.method_home[Int{row - program.method_first}]
+    home == U32{0} || method_owner(file, home) == ty
+}
+}

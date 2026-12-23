@@ -10,6 +10,7 @@ use {
     builtin_methods: jet_foundation.builtin_methods
     collections: jet_foundation.collections
     core_modules: jet_foundation.core_modules
+    core_unbuilt: jet_foundation.core_unbuilt
     foundation: jet_foundation.common
     names_mod: jet_foundation.names
 }
@@ -30,6 +31,8 @@ SHAPE_RESULT: U8{5}
 SHAPE_TUPLE: U8{6}
 // The parameters, then the result.
 SHAPE_FN: U8{7}
+// `A | B`: those of its types that have a shape. Only an argument asks.
+SHAPE_UNION: U8{8}
 
 // Who a row belongs to: a type number below 64, a list, or from OWNER_NAMED a
 // head's or module's name.
@@ -45,6 +48,8 @@ MethodTable: struct {
     shape_name: [U32],
     shape_start: [U32],
     shape_part: [U32],
+    // In step with shape_part: the field's name in a SHAPE_TUPLE, else 0.
+    shape_label: [U32],
     shape_known: [String:U32],
     row_owner: [U32],
     row_name: [U32],
@@ -55,6 +60,10 @@ MethodTable: struct {
     row_start: [U32],
     arg_shape: [U32],
     arg_access: [U8],
+    // A Core parameter's own name, 0 for the compiler's rows.
+    arg_label: [U32],
+    // Where a Core parameter's default is a word, a number or a text.
+    arg_fixed: [Bool],
     // 1 when more than the shapes decides the call: a marker, a bound, or an
     // operation that compares, adds or shows the items.
     row_judge: [U8],
@@ -77,11 +86,13 @@ MethodTable: struct {
     slice_row: Int,
     join_row: Int,
     contains_row: Int,
+    sort_row: Int,
+    remove_row: Int,
 }
 
 // The rows every program has.
 method_table: fn(names: ^names_mod.NameTable) -> MethodTable {
-    ^table: MethodTable{shape_kind: [U8]{}, shape_name: [U32]{}, shape_start: [U32]{U32{0}}, shape_part: [U32]{}, shape_known: [String:U32]{}, row_owner: [U32]{}, row_name: [U32]{}, row_min: [U32]{}, row_max: [U32]{}, row_access: [U8]{}, row_result: [U32]{}, row_start: [U32]{U32{0}}, arg_shape: [U32]{}, arg_access: [U8]{}, row_judge: [U8]{}, row_lends: [U8]{}, effect_start: [U32]{U32{0}}, effect_index: [U32]{}, effect_open: [Bool]{}, row_next: [U32]{}, first_row: [Int:U32]{}, bytes_row: -1, slice_row: -1, join_row: -1, contains_row: -1}
+    ^table: MethodTable{shape_kind: [U8]{}, shape_name: [U32]{}, shape_start: [U32]{U32{0}}, shape_part: [U32]{}, shape_label: [U32]{}, shape_known: [String:U32]{}, row_owner: [U32]{}, row_name: [U32]{}, row_min: [U32]{}, row_max: [U32]{}, row_access: [U8]{}, row_result: [U32]{}, row_start: [U32]{U32{0}}, arg_shape: [U32]{}, arg_access: [U8]{}, arg_label: [U32]{}, arg_fixed: [Bool]{}, row_judge: [U8]{}, row_lends: [U8]{}, effect_start: [U32]{U32{0}}, effect_index: [U32]{}, effect_open: [Bool]{}, row_next: [U32]{}, first_row: [Int:U32]{}, bytes_row: -1, slice_row: -1, join_row: -1, contains_row: -1, sort_row: -1, remove_row: -1}
     loop row in collections.COLLECTION_OPERATIONS { collection_row(^table, ^names, row) }
     loop row in builtin_methods.BUILTIN_METHOD_ROWS { value_row(^table, ^names, row) }
     table
@@ -95,7 +106,10 @@ shape_make: fn(table: ^MethodTable, kind: U8, name: U32, parts: [U32]) -> U32 {
     made: SHAPE_FIRST + U32{table.shape_kind.len()}
     table.shape_kind.push(kind)
     table.shape_name.push(name)
-    loop part in parts { table.shape_part.push(part) }
+    loop part in parts {
+        table.shape_part.push(part)
+        table.shape_label.push(U32{0})
+    }
     table.shape_start.push(U32{table.shape_part.len()})
     table.shape_known[key] = made
     made
@@ -108,7 +122,14 @@ shape_named: fn(table: ^MethodTable, names: ^names_mod.NameTable, head: String, 
 }
 
 shape_tuple: fn(table: ^MethodTable, names: ^names_mod.NameTable, fields: String, parts: [U32]) -> U32 {
-    shape_make(^table, SHAPE_TUPLE, names_mod.name_intern(^names, fields).id, parts)
+    made: shape_make(^table, SHAPE_TUPLE, names_mod.name_intern(^names, fields).id, parts)
+    if made == U32{0} { return made }
+    ^at: Int{table.shape_start[Int{made - SHAPE_FIRST}]}
+    loop field in fields.split(",") {
+        table.shape_label[at] = names_mod.name_intern(^names, field).id
+        at += 1
+    }
+    made
 }
 
 owner_named: fn(names: ^names_mod.NameTable, head: String) -> U32 { OWNER_NAMED + names_mod.name_intern(^names, head).id }
@@ -161,6 +182,10 @@ method_facts: fn(body: ^Body, table: MethodTable, row: Int, node: U32) {
 row_end: fn(table: ^MethodTable, owner: U32, name: U32, least: Int, access: U8, result: U32, judge: Bool, declared: [foundation.EffectRowEntry]?, unresolved: Bool) {
     method_effects(^table, access, declared, unresolved)
     first: Int{table.row_start[table.row_owner.len()]}
+    loop table.arg_label.len() < table.arg_shape.len() {
+        table.arg_label.push(U32{0})
+        table.arg_fixed.push(false)
+    }
     table.row_owner.push(owner)
     table.row_name.push(name)
     table.row_min.push(U32{least})
@@ -227,16 +252,29 @@ shape_type: fn(program: ^Program, shape: U32, args: [U32]) -> U32 {
         }
         return type_core(^program, head, parts)
     }
-    // Only the collection registry's allocation result. Checking handlers
-    // (including !!) and forwarding failures needs the error pass.
+    // Whoever calls it settles the failure: `!`, `!!` or `.drop` (can_fail).
+    // Core is checked, so what stands there is an error type (E2417).
     if kind == SHAPE_RESULT && end == start + 2 {
         ok: program.methods.shape_part[start]
         failure: program.methods.shape_part[start + 1]
-        if ok != TYPE_UNIT || failure < SHAPE_FIRST { return TYPE_NONE }
+        if failure < SHAPE_FIRST { return TYPE_NONE }
         target: Int{failure - SHAPE_FIRST}
-        if program.methods.shape_kind[target] != SHAPE_NAMED || program.methods.shape_name[target] != program.heads.alloc_error { return TYPE_NONE }
-        error_type: shape_type(^program, failure, args)
-        return type_result(^program, ok, error_type)
+        if program.methods.shape_kind[target] != SHAPE_NAMED || program.methods.shape_start[target] != program.methods.shape_start[target + 1] { return TYPE_NONE }
+        value: shape_type(^program, ok, args)
+        error_head: program.methods.shape_name[target]
+        if value == TYPE_NONE { return TYPE_NONE }
+        error: type_core(^program, error_head, [U32]{})
+        return type_result(^program, value, error)
+    }
+    if kind == SHAPE_TUPLE {
+        ^labels: [U32]{}
+        ^parts: [U32]{}
+        loop index in start..<end {
+            part: program.methods.shape_part[index]
+            labels.push(program.methods.shape_label[index])
+            parts.push(shape_type(^program, part, args))
+        }
+        return type_record(^program, labels, parts)
     }
     if kind != SHAPE_LIST && kind != SHAPE_OPTION { return TYPE_NONE }
     part: program.methods.shape_part[start]
@@ -290,10 +328,12 @@ collection_row_for: fn(table: ^MethodTable, names: ^names_mod.NameTable, row: co
         if op == .JoinSep && row.args.len() == 1 && row.args[0] == .Text && row.minimum_arity == 1 && row.maximum_arity == 1 && result == TYPE_STRING && access == ACCESS_READ {
             table.join_row = table.row_owner.len()
         }
+        if op == .Sort && row.args.len() == 0 && access == ACCESS_CHANGE { table.sort_row = table.row_owner.len() }
         if op == .Contains && row.law == .Measure && row.args.len() == 1 && row.args[0] == .Element && row.minimum_arity == 1 && row.maximum_arity == 1 {
             table.contains_row = table.row_owner.len()
         }
     }
+    if !shadowed && family == .List && row.op == .ListRemove && row.minimum_arity == 1 && row.maximum_arity == 2 { table.remove_row = table.row_owner.len() }
     judge: shadowed || row.name.starts_with("__") || collection_judge(row.op)
     row_end(^table, owner, names_mod.name_intern(^names, row.name).id, row.minimum_arity, access, result, judge, None, judge || callback || family == .Iter)
 }
@@ -512,9 +552,17 @@ shape_written: fn(table: ^MethodTable, names: ^names_mod.NameTable, at: Written,
             parts.push(if ret == .Val(written) { shape_written(^table, ^names, at, written) } else { TYPE_UNIT })
             shape_make(^table, SHAPE_FN, U32{0}, parts)
         }
+        .Union(members) -> {
+            ^parts: [U32]{}
+            loop member in members {
+                shape: shape_written(^table, ^names, at, member)
+                if shape != U32{0} { parts.push(shape) }
+            }
+            if parts.len() == 0 { U32{0} } else { shape_make(^table, SHAPE_UNION, U32{0}, parts) }
+        }
         .Named(text) -> shape_name(^table, ^names, at, text, [foundation.Type]{})
         .Apply(text, args) -> shape_name(^table, ^names, at, text, args)
-        .Shared(_) | .TraitObject(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> U32{0}
+        .Shared(_) | .TraitObject(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> U32{0}
     }
 }
 
@@ -544,6 +592,7 @@ shape_name: fn(table: ^MethodTable, names: ^names_mod.NameTable, at: Written, te
 // The public functions and methods one Core file declares. A function belongs
 // to its module, a method to its type.
 core_rows: fn(table: ^MethodTable, names: ^names_mod.NameTable, module_name: String, parsed: foundation.ParseResult) {
+    tables: parsed.program.tables
     ^at: Written{module_name: module_name.copy(), params: [String]{}, own: [String]{}, own_type: U32{0}, aliases: [String:String]{}}
     loop row in parsed.program.imports {
         if row.kind == .Module(name, _) { at.aliases[names_mod.name_text(parsed.names, row.alias)] = names_mod.name_text(parsed.names, name) }
@@ -560,7 +609,7 @@ core_rows: fn(table: ^MethodTable, names: ^names_mod.NameTable, module_name: Str
     }
     loop item in parsed.program.items {
         if item == {
-            .Func(func) -> core_row(^table, ^names, parsed.names, at, func, OWNER_LIST, false)
+            .Func(func) -> core_row(^table, ^names, parsed.names, tables, at, func, OWNER_LIST, false)
             .Struct(def) -> {
                 if !def.is_pub { skip }
                 leaf: names_mod.name_text(parsed.names, def.name)
@@ -568,7 +617,7 @@ core_rows: fn(table: ^MethodTable, names: ^names_mod.NameTable, module_name: Str
                 head: if foundation.core_export_is_bare_declaration(module_name, leaf) { leaf.copy() } else { "{names_mod.MODULE_CORE_PREFIX}{module_name}.{leaf}" }
                 owner: owner_named(^names, head)
                 bound: core_params(^at, parsed.names, def.type_params, 0)
-                loop func in def.methods { core_row(^table, ^names, parsed.names, at, func, owner, bound) }
+                loop func in def.methods { core_row(^table, ^names, parsed.names, tables, at, func, owner, bound) }
                 at.params = [String]{}
             }
             // An `impl` block's methods may hang on a bound of its own.
@@ -589,14 +638,14 @@ core_params: fn(at: ^Written, names: names_mod.NameTable, params: [foundation.Ty
 }
 
 // `owner` is OWNER_LIST for a function of the module.
-core_row: fn(table: ^MethodTable, names: ^names_mod.NameTable, own_names: names_mod.NameTable, file: Written, func: foundation.Func, owner: U32, bound: Bool) {
+core_row: fn(table: ^MethodTable, names: ^names_mod.NameTable, own_names: names_mod.NameTable, tables: foundation.ASTTables, file: Written, func: foundation.Func, owner: U32, bound: Bool) {
     if !func.is_pub { return }
     ^at: file.copy()
     keep: at.params.len()
-    ^judge: core_params(^at, own_names, func.type_params, keep) || bound || !marker_function(func) || func.head_pattern != None || func.declared_return_view_provenance != None || func.diverges || func.undo != None || func.is_reactive || func.max_depth != 0
+    ^judge: core_params(^at, own_names, func.type_params, keep) || bound || !core_marked(own_names, func) || func.pre.len() > 0 || func.post.len() > 0 || func.is_unsafe || !marker_plain(func) || func.head_pattern != None || func.declared_return_view_provenance != None || func.diverges || func.undo != None || func.is_reactive || func.max_depth != 0
     name: names_mod.name_text(own_names, func.name)
     if name.starts_with("__") { judge = true }
-    if owner == OWNER_LIST && !core_modules.core_module_has_member(at.module_name, name) { judge = true }
+    if owner == OWNER_LIST && (!core_modules.core_module_has_member(at.module_name, name) || core_unbuilt.unbuilt_call(at.module_name, name) != None) { judge = true }
     method: owner != OWNER_LIST && func.params.len() > 0 && func.params[0].name == names_mod.NAME_SELF
     // A type's function without `self` is called on the type, `Map.new()`.
     static: owner != OWNER_LIST && !method
@@ -614,6 +663,8 @@ core_row: fn(table: ^MethodTable, names: ^names_mod.NameTable, own_names: names_
         if param.variadic || param.public_label != None || param.zone == .LabelOnly || param.declared_view_from_names != None || param.script_variable || param.default_run { shape = U32{0} }
         table.arg_shape.push(shape)
         table.arg_access.push(access_code(param.convention))
+        table.arg_label.push(names_mod.name_intern(^names, names_mod.name_text(own_names, param.name)).id)
+        table.arg_fixed.push(if param.default == .Val(given) { default_fixed(tables, given.id) } else { false })
         if param.default == None { needs = if method { index } else { index + 1 } }
     }
     result: if func.return_type == .Val(written) { shape_written(^table, ^names, at, written) } else { TYPE_UNIT }
@@ -626,5 +677,20 @@ core_row: fn(table: ^MethodTable, names: ^names_mod.NameTable, own_names: names_
     }
     home: if owner == OWNER_LIST { owner_named(^names, at.module_name) } else { owner }
     row_end(^table, home, names_mod.name_intern(^names, if static { "Self.{name}" } else { name }).id, needs, access, result, judge, func.declared_effects, func.declared_effects == None)
+}
+
+// Whether a Core parameter's default is a word, a number or a text, which
+// nothing has to run for.
+default_fixed: fn(tables: foundation.ASTTables, node: U32) -> Bool {
+    row: Int{node - tables.expr_base}
+    if tables.expr_tag[row] == .EnumLit { return tables.extra[Int{tables.expr_a[row]} + 5] == U32{0} }
+    if tables.expr_tag[row] == .Str { return tables.expr_b[row] == U32{0} || (tables.expr_b[row] == U32{1} && (tables.list_str_part[Int{tables.expr_a[row]}] == .Lit(_))) }
+    tables.expr_tag[row] == .Absent || tables.expr_tag[row] == .Bool || tables.expr_tag[row] == .Int
+}
+
+// `#Repeatable("why")` says how a call may be repeated: nothing for its caller.
+core_marked: fn(own_names: names_mod.NameTable, func: foundation.Func) -> Bool {
+    loop marker in func.markers { if names_mod.name_text(own_names, marker.name) != "Repeatable" { return false } }
+    true
 }
 }

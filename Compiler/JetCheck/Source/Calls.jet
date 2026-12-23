@@ -71,10 +71,19 @@ crossed_arguments: fn(program: Program, file: File, names: names_mod.NameTable, 
     false
 }
 
-// The arguments of function `function`; -1 or the node of the call.
-expr_arguments: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, function: Int, arguments: [foundation.CallArg], offset: Int, count: Int, node: U32, written_types: [U32:U32]) -> Int {
+// Whether an argument is written `name.move()`.
+moved_name: fn(names: names_mod.NameTable, tables: foundation.ASTTables, row: Int) -> Bool {
+    if tables.expr_tag[row] != .MethodCall { return false }
+    base: Int{tables.expr_a[row]}
+    tables.expr_tag[Int{tables.extra[base] - tables.expr_base}] == .Ident && names_mod.name_text(names, names_mod.Name{id: tables.extra[base + 1]}) == "move"
+}
+
+// The arguments of function `function`; -1 or the node of the call. `place` is
+// the row of a method's receiver, worked out from row `from` on, or -1.
+expr_arguments: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, function: Int, arguments: [foundation.CallArg], offset: Int, count: Int, node: U32, written_types: [U32:U32], place: Int, from: Int) -> Int {
     ^result: program.func_result[function]
-    first: Int{program.func_start[function]}
+    head: if place < 0 { 0 } else { 1 }
+    first: Int{program.func_start[function]} + head
     // What a generic function's result is made of; the arguments settle it.
     pattern: if result == TYPE_NONE { program.func_pattern.get(U32{function}) ?? TYPE_NONE } else { TYPE_NONE }
     if result == TYPE_NONE && pattern == TYPE_NONE { return refuse(^body, 129) }
@@ -85,16 +94,27 @@ expr_arguments: fn(body: ^Body, program: ^Program, file: File, names: names_mod.
     if count > arity { return refuse(^body, 130) }
     // No bare argument follows a labelled one, so the last one tells.
     labelled: count > 0 && arguments[offset + count - 1].label != None
-    before: body.node_kind.len()
+    before: if place < 0 { body.node_kind.len() } else { from }
     // Reserve the final argument range first. Nested calls append after
     // it, so recursive checking cannot invalidate an earlier argument.
     // A parameter's place holds its argument, whatever order they are written
     // and worked out in.
-    start: reserve_children(^body, arity)
+    start: reserve_children(^body, arity + head) + head
     if labelled || count < arity { loop slot in start..<start + arity { body.list[slot] = FIELD_OPEN } }
     ^named: false
     ^previous: before - 1
     ^written: false
+    if place >= 0 {
+        body.list[start - 1] = U32{place}
+        into: program.param_type[first - 1]
+        if into & PARAM_WRITE != U32{0} {
+            own_add(^body, OWN_CHANGE, 137, U32{from}, U32{place}, U32{body.first_node})
+            changes(^body, place, 134)
+            written = true
+        }
+        if into & PARAM_TAKE != U32{0} { own_add(^body, OWN_TAKE, 136, U32{place}, body.block, U32{0}) }
+        previous = place
+    }
     ^displaced: 0
     loop index in 0..<count {
         ^at: index
@@ -125,6 +145,8 @@ expr_arguments: fn(body: ^Body, program: ^Program, file: File, names: names_mod.
             // `^^` marks a whole name (E0225), and ends even a plain one.
             if tables.expr_tag[Int{argument - tables.expr_base}] != .Ident { return refuse(^body, 136) }
         }
+        // `take(name.move())` is to be written `take(^^name)` (E0225, CallMarks.jet).
+        if into & PARAM_TAKE != U32{0} && moved_name(names, tables, Int{argument - tables.expr_base}) { return refuse(^body, 136) }
         value: if program.type_kind[Int{ty}] == KIND_FN { fn_given(^body, ^program, file, names, tables, argument, ty, fn_last(tables, arguments, offset + index + 1, offset + count)) } else { expr(^body, ^program, file, names, tables, argument, ty) }
         if value < 0 { return -1 }
         // The names in its header count as handed over to be changed.
@@ -165,7 +187,7 @@ expr_arguments: fn(body: ^Body, program: ^Program, file: File, names: names_mod.
     // No other argument may name what the call may change.
     if written { own_add(^body, OWN_ARGUMENTS, 137, U32{body.node_kind.len()}, U32{before}, U32{0}) }
     fact(^body, FACT_CALLS, U32{function}, node)
-    node_add(^body, NODE_CALL, result, U32{start}, U32{function}, node)
+    node_add(^body, NODE_CALL, result, U32{start - head}, U32{function}, node)
 }
 
 expr_call: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, row: Int, node: U32, want: U32) -> Int {
@@ -175,7 +197,7 @@ expr_call: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameT
     decl: file_decl(program, file, U32{name})
     if decl & U32{7} == DECL_FUNC {
         given: generic_given(^program, file, names, Int{decl >> 3}, tables.calls[at].type_args) ?? return refuse(^body, 138)
-        return expr_arguments(^body, ^program, file, names, tables, Int{decl >> 3}, tables.calls[at].args, 0, tables.calls[at].args.len(), node, given)
+        return expr_arguments(^body, ^program, file, names, tables, Int{decl >> 3}, tables.calls[at].args, 0, tables.calls[at].args.len(), node, given, -1, 0)
     }
     if tables.calls[at].type_args.len() > 0 { return refuse(^body, 138) }
     if decl == U32{0} && tables.calls[at].args.len() == 1 && names_mod.name_text(names, tables.calls[at].name) == "Val" {
@@ -327,10 +349,15 @@ expr_method: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Nam
         decl: decl_member(program, file, tables.expr_a[receiver], tables.extra[base + 1])
         if decl & U32{7} != DECL_FUNC { return if tables.extra[base + 5] != U32{0} { refuse(^body, 598) } else { core_call(^body, ^program, file, names, tables, node) } }
         given: generic_given(^program, file, names, Int{decl >> 3}, tables.list_type[types]) ?? return refuse(^body, 138)
-        return expr_arguments(^body, ^program, file, names, tables, Int{decl >> 3}, tables.list_call_arg, first, count, node, given)
+        return expr_arguments(^body, ^program, file, names, tables, Int{decl >> 3}, tables.list_call_arg, first, count, node, given, -1, 0)
     }
     if tables.extra[base + 5] != U32{0} { return refuse(^body, 598) }
     owner: decl_at(program, body, file, tables, tables.extra[base])
+    made: owner & U32{7} == DECL_TYPE || owner & U32{7} == DECL_OPAQUE
+    if made {
+        // `Shape.unit()`
+        if type_function_row(program, file, owner >> 3, tables.extra[base + 1]) == .Val(function) { return expr_arguments(^body, ^program, file, names, tables, Int{function}, tables.list_call_arg, first, count, node, [U32:U32]{}, -1, 0) }
+    }
     if owner & U32{7} == DECL_TYPE {
         // `Shape.Box(side)`
         variant: variant_row(program, owner >> 3, tables.extra[base + 1])
@@ -346,8 +373,17 @@ expr_method: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Nam
         return node_add(^body, NODE_VALUE, owner >> 3, U32{start}, U32{variant}, node)
     }
     if owner != U32{0} && owner & U32{7} != DECL_CONST { return refuse(^body, 143) }
+    from: body.node_kind.len()
     place: expr(^body, ^program, file, names, tables, tables.extra[base], TYPE_NONE)
     if place < 0 { return -1 }
+    if type_method_row(program, file, body.node_type[place], tables.extra[base + 1]) == .Val(function) {
+        if function == METHOD_OTHER { return refuse(^body, 144) }
+        // A map's item has no place to change; only a whole name is given away.
+        access: program.param_type[Int{program.func_start[Int{function}]}]
+        if access & PARAM_WRITE != U32{0} && body.node_kind[place] == NODE_INDEX && program.type_kind[Int{body.node_type[Int{body.node_a[place]}]}] != KIND_LIST { return refuse(^body, 144) }
+        if access & PARAM_TAKE != U32{0} && body.node_kind[place] != NODE_LOCAL { return refuse(^body, 144) }
+        return expr_arguments(^body, ^program, file, names, tables, Int{function}, tables.list_call_arg, first, count, node, [U32:U32]{}, place, from)
+    }
     method_call(^body, ^program, file, names, tables, node, place, tables.extra[base + 1], first, count)
 }
 }
