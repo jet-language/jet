@@ -101,3 +101,42 @@ priv make_result: fn(source: String, errors: [foundation.CtValue]) -> foundation
     assert_eq(diagnostics[0].code, "E2718")
     assert_eq(program.items.len(), 1)
 }
+
+#Test("sema_expand_items_apply keeps only the site names an item's own text uses") {
+    src: "priv Item: SomeExpander{{ raw }}\n"
+    parsed: parser.parse_source(src.bytes())
+    ^program: parsed.program.move()
+    ^names: parsed.names.move()
+    // `calls` mentions `helper` by name; `alone` mentions nothing but itself.
+    generated_src: "priv helper: fn() -> Bool Never! {{ return true }}\npriv calls: fn() -> Bool Never! {{ return helper() }}\npriv alone: fn() -> Bool Never! {{ return true }}\n"
+    packed: expand_items.pack2("core.example", "", make_result(generated_src, [foundation.CtValue]{}), None) ?? panic("pack failed")
+    ^diagnostics: [foundation.Diagnostic]{}
+    ^delta: [foundation.InternerDelta]{}
+    shared3.apply3(foundation.interner(), ^delta, ^names, ^program, [foundation.NamedCtValue]{foundation.NamedCtValue{name: "Item", value: packed}}, ^diagnostics)
+    assert_eq(diagnostics.len(), 0)
+    ^seen: 0
+    loop item in program.items {
+        if item == .Func(f) {
+            name: names_mod.ast_name_text(names, f.name)
+            if name == "helper" {
+                seen += 1
+                assert(f.site_names.contains("helper"))
+                assert(!f.site_names.contains("calls"))
+                assert(!f.site_names.contains("alone"))
+            }
+            if name == "calls" {
+                seen += 1
+                assert(f.site_names.contains("calls"))
+                assert(f.site_names.contains("helper"))
+                assert(!f.site_names.contains("alone"))
+            }
+            if name == "alone" {
+                seen += 1
+                assert(f.site_names.contains("alone"))
+                assert(!f.site_names.contains("helper"))
+                assert(!f.site_names.contains("calls"))
+            }
+        }
+    }
+    assert_eq(seen, 3)
+}

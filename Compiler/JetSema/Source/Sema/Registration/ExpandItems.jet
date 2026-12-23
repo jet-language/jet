@@ -409,6 +409,37 @@ priv sema_expand_items_written: fn(written: [foundation.Span], span: foundation.
     false
 }
 
+// The names of `site_names` a generated item's own text can use, so that N
+// generated functions don't each carry all N names: the words of
+// `source_bytes[span.start..<span.end)` that are in `site_set`, and `always`,
+// the names no word of the text spells (the data constant, and a nested
+// type's `Binding.Leaf`, which the text writes as `Leaf`). An item that holds
+// text of the author (`written`) or a non-ASCII byte keeps the full list.
+priv sema_expand_items_own_names: fn(source_bytes: [U8], span: foundation.Span, written: [foundation.Span], site_names: [String], site_set: [String:Bool], always: [String]) -> [String] {
+    if span.end <= span.start || span.end > source_bytes.len() { return [loop s in site_names { "{s}" }] }
+    if written.any(fn(range) { range.start < span.end && span.start < range.end }) { return [loop s in site_names { "{s}" }] }
+    ^at: span.start
+    loop at < span.end {
+        if source_bytes[at] >= U8{128} { return [loop s in site_names { "{s}" }] }
+        at += 1
+    }
+    is_word: fn(b: U8) -> Bool { (b >= U8{65} && b <= U8{90}) || (b >= U8{97} && b <= U8{122}) || b == U8{95} || (b >= U8{48} && b <= U8{57}) }
+    ^kept: [String]{}
+    at = span.start
+    loop at < span.end {
+        if !is_word(source_bytes[at]) { at += 1; skip }
+        ^word_end: at
+        loop word_end < span.end && is_word(source_bytes[word_end]) { word_end += 1 }
+        word: String.from_bytes(source_bytes[at..<word_end]) !! ""
+        if word != "" && site_set.contains_key(word) && !kept.contains(word) { kept.push(word) }
+        at = word_end
+    }
+    loop name in always {
+        if !kept.contains(name) { kept.push("{name}") }
+    }
+    kept
+}
+
 priv sema_expand_items_stamp_item: fn(item: ^foundation.Item, span: foundation.Span, name_span: foundation.Span, written: [foundation.Span], is_pub: Bool, is_package_pub: Bool, def_mod: String, site_names: [String], fn_counter: ^Int) {
     if item.in_place() == {
         .Struct(definition) -> {
@@ -578,10 +609,17 @@ apply3: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDel
                     root: registration_root_name(ast_names, parsed_item)
                     if root != "" { site_names.push(root) }
                 }
+                ^site_set: [String:Bool]{}
+                ^always: [String]{}
+                loop name in site_names {
+                    site_set[name] = true
+                    if name == data_const_name || name.contains(".") { always.push("{name}") }
+                }
                 ^fn_counter: 0
                 loop parsed_item in parsed_prog.items.move() {
+                    own_names: sema_expand_items_own_names(source_bytes, shared3.compiler_index_item_span(parsed_item), written, site_names, site_set, always)
                     ^copied: views.ast_copy_item(parsed_prog.tables, parsed_prog.tables, parsed_item, ^program.tables)
-                    sema_expand_items_stamp_item(^copied, span, name_span, written, is_pub, is_package_pub, unpacked.definition_module, site_names, ^fn_counter)
+                    sema_expand_items_stamp_item(^copied, span, name_span, written, is_pub, is_package_pub, unpacked.definition_module, own_names, ^fn_counter)
                     expanded.push(copied)
                 }
                 states_lower_generated(^ast_names, ^expanded, states_values, entry.name, name_span, ^diagnostics)
