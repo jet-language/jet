@@ -336,7 +336,8 @@ priv sema_effect_check_struct_cap_stores: fn(type_table: foundation.Interner, ty
                 }
             }
             loop si in 0..<tree.stmts.len() {
-                if body_mod.stmt_at(tree, si) == .Assign(place, _, value, _, _) {
+                wide_row: if tree.stmts[si] == .Wide(slot) { slot } else { skip }
+                if tree.wide_stmts[wide_row] == .Assign(place, _, value, _, _) {
                     if place == .Expr(place_expr) {
                         pidx: shared3.effect_pass_node_index(tree, place_expr)
                         if pidx >= 0 && body_mod.kind_at(tree, pidx) == .Field(_, field) {
@@ -815,7 +816,8 @@ priv sema_effect_pass_unwrap_option_base: fn(tree: foundation.Tree, expr_id: Int
                 if local.mutable || local.symbol_id == None { return idx }
                 ^next_id: Int?{None}
                 loop si in 0..<tree.stmts.len() {
-                    if body_mod.stmt_at(tree, si) == .Let(bound, _, init, _) {
+                    wide_row: if tree.stmts[si] == .Wide(slot) { slot } else { skip }
+                    if tree.wide_stmts[wide_row] == .Let(bound, _, init, _) {
                         if !bound.mutable && bound.symbol_id == local.symbol_id {
                             next_id = Val(init)
                             break
@@ -977,7 +979,8 @@ priv sema_effect_pass_boxed_type: fn(_type_table: foundation.Interner, tree: fou
                 if local.mutable || local.symbol_id == None { return foundation.expr_type_id(tree.expr_types, cur) ?? foundation.type_none() }
                 ^next_id: Int?{None}
                 loop si in 0..<tree.stmts.len() {
-                    if body_mod.stmt_at(tree, si) == .Let(bound, _, init, _) {
+                    wide_row: if tree.stmts[si] == .Wide(slot) { slot } else { skip }
+                    if tree.wide_stmts[wide_row] == .Let(bound, _, init, _) {
                         if !bound.mutable && bound.symbol_id == local.symbol_id {
                             next_id = Val(init)
                             break
@@ -1022,7 +1025,8 @@ priv sema_effect_pass_struct_field_expr: fn(tree: foundation.Tree, expr_id: Int,
                 if local.mutable || local.symbol_id == None { return None }
                 ^next_id: Int?{None}
                 loop si in 0..<tree.stmts.len() {
-                    if body_mod.stmt_at(tree, si) == .Let(bound, _, init, _) {
+                    wide_row: if tree.stmts[si] == .Wide(slot) { slot } else { skip }
+                    if tree.wide_stmts[wide_row] == .Let(bound, _, init, _) {
                         if !bound.mutable && bound.symbol_id == local.symbol_id {
                             next_id = Val(init)
                             break
@@ -1242,7 +1246,8 @@ priv sema_effect_pass_resolve_escaped_param: fn(tree: foundation.Tree, expr_id: 
                 }
                 ^next_id: Int?{None}
                 loop si in 0..<tree.stmts.len() {
-                    if body_mod.stmt_at(tree, si) == .Let(bound, _, init, _) {
+                    wide_row: if tree.stmts[si] == .Wide(slot) { slot } else { skip }
+                    if tree.wide_stmts[wide_row] == .Let(bound, _, init, _) {
                         if bound.symbol_id == .Val(bsym) && bsym == sym {
                             next_id = Val(init)
                             break
@@ -1487,7 +1492,8 @@ priv sema_effect_resolve_one_dispatch: fn(type_table: foundation.Interner, type_
                     }
                     // Scan field assignments `x.field = value`.
                     loop si in 0..<tree.stmts.len() {
-                        if body_mod.stmt_at(tree, si) == .Assign(place, _, value, _, _) {
+                        wide_row: if tree.stmts[si] == .Wide(slot) { slot } else { skip }
+                        if tree.wide_stmts[wide_row] == .Assign(place, _, value, _, _) {
                             if place == .Expr(place_expr) {
                                 pidx: shared3.effect_pass_node_index(tree, place_expr)
                                 if pidx >= 0 && body_mod.kind_at(tree, pidx) == .Field(_, field) && field.name == meta_member_name {
@@ -1705,7 +1711,8 @@ effect_pass_collect_params: fn(type_table: foundation.Interner, type_delta: [fou
     ^alias_syms: [foundation.SymbolID]{}
     ^alias_cand: [Int]{}
     loop stmt_i in 0..<function.tree.stmts.len() {
-        if body_mod.stmt_at(function.tree, stmt_i) == .Let(bound, _, init, _) {
+        wide_row: if function.tree.stmts[stmt_i] == .Wide(slot) { slot } else { skip }
+        if function.tree.wide_stmts[wide_row] == .Let(bound, _, init, _) {
             if effect_pass_node_index(function.tree, init) >= 0 && !bound.mutable && bound.symbol_id == .Val(bsym) {
                 found: sema_effect_pass_direct_candidate(function.tree, init, candidates)
                 if found >= 0 {
@@ -1848,17 +1855,34 @@ effect_pass_resolve_expr: fn(tree: foundation.Tree, expr_id: Int, params: [Effec
         steps += 1
         idx: effect_pass_node_index(tree, cur)
         if idx < 0 { return None }
-        row_kind: body_mod.kind_at(tree, idx)
-        if {
-            row_kind == .Borrow(place, convention) -> {
+        // Read where it lies: most arguments are no path to a parameter.
+        wide_node: if {
+            tree.nodes[idx].kind == .Borrow(place, convention) -> {
                 if convention == foundation.AccessConvention.Write { return None }
                 cur = place
+                skip
             }
-            row_kind == .Move(inner) -> cur = inner
-            row_kind == .Clone(inner, _) -> cur = inner
-            row_kind == .ExplicitCopy(inner) -> cur = inner
-            row_kind == .MaterializeView(inner) -> cur = inner
-            row_kind == .Field(receiver, field) -> {
+            tree.nodes[idx].kind == .Move(inner) -> {
+                cur = inner
+                skip
+            }
+            tree.nodes[idx].kind == .Clone(inner, _) -> {
+                cur = inner
+                skip
+            }
+            tree.nodes[idx].kind == .ExplicitCopy(inner) -> {
+                cur = inner
+                skip
+            }
+            tree.nodes[idx].kind == .MaterializeView(inner) -> {
+                cur = inner
+                skip
+            }
+            tree.nodes[idx].kind == .Wide(wide) -> wide
+            else -> return None
+        }
+        if {
+            tree.wide_nodes[wide_node] == .Field(receiver, field) -> {
                 if field_owner_id < 0 {
                     if field.owner == .Val(owner_sym) {
                         field_owner_id = Int{owner_sym.id}
@@ -1868,7 +1892,7 @@ effect_pass_resolve_expr: fn(tree: foundation.Tree, expr_id: Int, params: [Effec
                 path.push("{field.name}")
                 cur = receiver
             }
-            row_kind == .Local(local) -> {
+            tree.wide_nodes[wide_node] == .Local(local) -> {
                 if local.mutable { return None }
                 sym: local.symbol_id ?? return None
                 loop ci in 0..<params.len() {
@@ -1880,7 +1904,8 @@ effect_pass_resolve_expr: fn(tree: foundation.Tree, expr_id: Int, params: [Effec
                 // Follow immutable `Let` alias one hop.
                 ^found_init: Int?{None}
                 loop si in 0..<tree.stmts.len() {
-                    if body_mod.stmt_at(tree, si) == .Let(bound, _, init, _) {
+                    wide_row: if tree.stmts[si] == .Wide(slot) { slot } else { skip }
+                    if tree.wide_stmts[wide_row] == .Let(bound, _, init, _) {
                         if !bound.mutable && bound.symbol_id == .Val(bsym) && bsym == sym {
                             found_init = Val(init)
                             break
@@ -2365,7 +2390,8 @@ effect_pass_extract_branches: fn(tree: foundation.Tree, expr_id: Int, out: ^[Int
                 if local.mutable || local.symbol_id == None { return false }
                 ^next_id: Int?{None}
                 loop si in 0..<tree.stmts.len() {
-                    if body_mod.stmt_at(tree, si) == .Let(bound, _, init, _) {
+                    wide_row: if tree.stmts[si] == .Wide(slot) { slot } else { skip }
+                    if tree.wide_stmts[wide_row] == .Let(bound, _, init, _) {
                         if !bound.mutable && bound.symbol_id == local.symbol_id {
                             next_id = Val(init)
                             break
@@ -2402,7 +2428,8 @@ effect_pass_find_lambda: fn(tree: foundation.Tree, expr_id: Int, follow_aliases:
                 if !follow_aliases || local.mutable || local.symbol_id == None { return None }
                 ^next_id: Int?{None}
                 loop si in 0..<tree.stmts.len() {
-                    if body_mod.stmt_at(tree, si) == .Let(bound, _, init, _) {
+                    wide_row: if tree.stmts[si] == .Wide(slot) { slot } else { skip }
+                    if tree.wide_stmts[wide_row] == .Let(bound, _, init, _) {
                         if !bound.mutable && bound.symbol_id == local.symbol_id {
                             next_id = Val(init)
                             break
@@ -2448,7 +2475,8 @@ effect_pass_named_fn_key: fn(tree: foundation.Tree, expr_id: Int, calls: EffectC
                 if local.mutable || local.symbol_id == None { return None }
                 ^next_id: Int?{None}
                 loop si in 0..<tree.stmts.len() {
-                    if body_mod.stmt_at(tree, si) == .Let(bound, _, init, _) {
+                    wide_row: if tree.stmts[si] == .Wide(slot) { slot } else { skip }
+                    if tree.wide_stmts[wide_row] == .Let(bound, _, init, _) {
                         if !bound.mutable && bound.symbol_id == local.symbol_id {
                             next_id = Val(init)
                             break

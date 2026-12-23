@@ -7692,6 +7692,40 @@ effect_constant_field_ty_subst: fn(type_table: foundation.Interner, type_delta: 
     field_ty
 }
 
+// Whether `value` holds a function where
+// sema_effect_check_comptime_value_rows looks for one.
+priv effect_constant_holds_function: fn(value: foundation.TComptimeValue) -> Bool {
+    if value == {
+        .Function(_) -> { return true }
+        .List(values) -> {
+            loop item in values {
+                if effect_constant_holds_function(item) { return true }
+            }
+        }
+        .Map(entries) -> {
+            loop entry in entries {
+                if effect_constant_holds_function(entry.value) { return true }
+            }
+        }
+        .Struct(_, fields) -> {
+            loop field in fields {
+                if effect_constant_holds_function(field.value) { return true }
+            }
+        }
+        .Enum(_, _, args) -> {
+            loop arg in args {
+                if effect_constant_holds_function(arg.value) { return true }
+            }
+        }
+        .Present(inner) -> { return effect_constant_holds_function(inner) }
+        .Failed(report) -> {
+            if report == .Told(inner) { return effect_constant_holds_function(inner) }
+        }
+        .Int(_) | .Float(_, _) | .Bool(_) | .Char(_) | .String(_) | .BigInt(_) | .Bytes(_) | .Unit -> {}
+    }
+    false
+}
+
 // Enforces closed function effect rows on every folded/evaluated module-level
 // constant (such as `[safe, boom]`, `["a": safe, "b": boom]`, branch-unified
 // function values, and rowed struct fields).
@@ -7709,6 +7743,9 @@ effect_check_module_constant_rows: fn(type_table: foundation.Interner, type_delt
                 }
             }
             if foundation.type_is_none(expected_ty) || !shared3.effect_type_may_hold_fn(type_table, type_delta, expected_ty) { skip }
+            // Only a function in the value can break a row, and most constants
+            // are tables that hold none.
+            if !effect_constant_holds_function(constant.value) { skip }
             span: shared3.effect_constant_span(modules, graph_module, calls.symbols, constant)
             sema_effect_check_comptime_value_rows(type_table, ^type_delta, modules, registration_modules, ^nominal_index, graph_module, constant.value, expected_ty, span, nodes, calls, solved, library_reach, inputs[input_index].library_effects, ^batch, 0)
         }
@@ -13868,6 +13905,12 @@ effect_check_nodes_parallel: fn(nodes: [shared3.EffectNode], inputs: [shared3.Ef
     routes
 }
 
+// The runtime paths to each kind of comptime input: effects first, then the
+// `Type` member reads (effect_runtime_input_paths).
+priv sema_effect_input_paths: fn(nodes: [shared3.EffectNode], modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], prep_functions: names_mod.NameTable, symbols: types_mod.SymbolTable) -> [[[Int]]] {
+    [loop type_members in [Bool]{false, true} { effect_runtime_input_paths(nodes, modules, inputs, prep_functions, symbols, type_members) }]
+}
+
 // The two storage closures read the same reverse edges, not one another
 // or the diagnostic walk's visited set. Borrow all three indexes in place.
 priv sema_effect_storage_and_touches: fn(modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], nodes: [shared3.EffectNode], calls: shared3.EffectCallIndex, callers: [[Int]], extra: [[Int]], raw_words: names_mod.NameTable, touches: ^[[String]], unknown: ^[Int], diagnostics: ^[foundation.Diagnostic], threads: threads_mod.CompilerThreads) {
@@ -13930,10 +13973,9 @@ priv sema_effect_node_side: fn(type_table: foundation.Interner, type_delta: [fou
         aux.writer = sema_effect_run_writer_checks(modules, inputs, function_nodes, nodes.len(), calls, threads)
         return aux
     }
-    writers: threads_mod.compiler_threads_beside(threads, 1)
     ^box: [EffectNodeAuxDiags]{}
     sema_effect_node_side_group: #Task(.Group) {
-        writer_task: #Task sema_effect_run_writer_checks(modules, inputs, function_nodes, nodes.len(), calls, writers)
+        writer_task: #Task sema_effect_run_writer_checks(modules, inputs, function_nodes, nodes.len(), calls, threads)
         ^aux: sema_effect_run_node_aux_checks(type_table, type_delta, modules, registration_modules, inputs, nodes, calls, solved, library_reach)
         aux.writer = threads_mod.compiler_threads_joined(writer_task)
         box.push(aux)
@@ -13963,31 +14005,27 @@ effect_run_node_checks_parallel: fn(type_table: foundation.Interner, type_delta:
         sema_effect_node_wave(type_table, type_delta, modules, registration_modules, inputs, function_nodes, nodes, calls, solved, library_reach, threads, ^^routes, ^diagnostics)
         return None
     }
-    stack_count: limit /% 4
-    stack_threads: threads_mod.compiler_threads_beside(threads, limit - stack_count)
-    beside: threads_mod.compiler_threads_beside(threads, stack_count)
+    // Every team splits its work as widely as the compiler may run: the
+    // scheduler's threads are the cap, and whichever team is left last then
+    // has all of them.
     delta_snap: type_delta.copy()
     ^early: StackBodies?{None}
     sema_effect_stack_wave: #Task(.Group) {
-        frames: #Task sema_effect_stack_rows(type_table, delta_snap, modules, inputs, function_nodes, nodes, calls, stack_threads, closed)!
-        routes: effect_check_nodes_parallel(nodes, inputs, solved, secret_reach, library_reach, dispatch_reach, calls.node_by_key, beside, ^diagnostics, ^pure_nodes, ^pure_rows)!
-        sema_effect_node_wave(type_table, type_delta, modules, registration_modules, inputs, function_nodes, nodes, calls, solved, library_reach, beside, ^^routes, ^diagnostics)
+        frames: #Task sema_effect_stack_rows(type_table, delta_snap, modules, inputs, function_nodes, nodes, calls, threads, closed)!
+        routes: effect_check_nodes_parallel(nodes, inputs, solved, secret_reach, library_reach, dispatch_reach, calls.node_by_key, threads, ^diagnostics, ^pure_nodes, ^pure_rows)!
+        sema_effect_node_wave(type_table, type_delta, modules, registration_modules, inputs, function_nodes, nodes, calls, solved, library_reach, threads, ^^routes, ^diagnostics)
         early = Val(threads_mod.compiler_threads_joined(frames))
     }
     early
 }
 
 priv sema_effect_node_wave: fn(type_table: foundation.Interner, delta_snap: [foundation.InternerDelta], modules: [shared3.GraphModuleResult], registration_modules: [shared3.RegistrationModule], inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], nodes: [shared3.EffectNode], calls: shared3.EffectCallIndex, solved: [[String]], library_reach: shared3.EffectReach, threads: threads_mod.CompilerThreads, routes: ^^[foundation.Diagnostic], diagnostics: ^[foundation.Diagnostic]) {
-    limit: threads_mod.compiler_threads_limit(threads)
     ^kp_delta: delta_snap.copy()
     ^kp_diags: [foundation.Diagnostic]{}
     ^aux_box: [EffectNodeAuxDiags]{}
-    side_count: (limit + 1) /% 2
-    side: threads_mod.compiler_threads_beside(threads, limit - side_count)
-    beside: threads_mod.compiler_threads_beside(threads, side_count)
     sema_effect_nodes_wave: #Task(.Group) {
-        aux_task: #Task sema_effect_node_side(type_table, delta_snap, modules, registration_modules, inputs, function_nodes, nodes, calls, solved, library_reach, side)
-        effect_check_key_path_writes_and_trait_boxes(type_table, ^kp_delta, modules, registration_modules, inputs, nodes, calls, ^kp_diags, threads: beside)
+        aux_task: #Task sema_effect_node_side(type_table, delta_snap, modules, registration_modules, inputs, function_nodes, nodes, calls, solved, library_reach, threads)
+        effect_check_key_path_writes_and_trait_boxes(type_table, ^kp_delta, modules, registration_modules, inputs, nodes, calls, ^kp_diags, threads: threads)
         aux_box.push(threads_mod.compiler_threads_joined(aux_task))
     }
     aux: threads_mod.compiler_threads_taken(^aux_box)
@@ -19429,17 +19467,28 @@ effects_check_modules: fn(type_delta: ^[foundation.InternerDelta], modules: ^[Gr
     // spawns, and `#Task(.Group)` transitive races against tracked (non-raw-word)
     // changeable module storage globals. An erased call may touch module
     // state too, so it opens the same checks: they fail closed.
+    ^input_paths: [[[[Int]]]]{}
     if any_storage_globals || any_erased_state {
         sema_effect_collect_implicit_calls(type_table, type_delta, modules, registration_modules, inputs, function_nodes, ^nodes, calls)
         state_extra_callers: effect_state_extra_callers(nodes, table)
         startup: effect_startup_writers(modules, inputs, function_nodes, nodes, calls, callers, state_extra_callers)
         raw_words: effect_concurrent_storage_words(nodes, startup, inputs, ^diagnostics)
-        sema_effect_storage_and_touches(modules, inputs, function_nodes, nodes, calls, callers, state_extra_callers, raw_words, ^solved_touches, ^solved_unknown, ^diagnostics, threads)
+        if any_comptime_inputs && threads_mod.compiler_threads_admit(threads, 2, nodes.len(), 512, 0, 0) > 1 {
+            sema_effect_inputs_wave: #Task(.Group) {
+                paths: #Task sema_effect_input_paths(nodes, modules, inputs, prep_functions, calls.symbols)
+                sema_effect_storage_and_touches(modules, inputs, function_nodes, nodes, calls, callers, state_extra_callers, raw_words, ^solved_touches, ^solved_unknown, ^diagnostics, threads)
+                input_paths.push(threads_mod.compiler_threads_joined(paths))
+            }
+        } else {
+            sema_effect_storage_and_touches(modules, inputs, function_nodes, nodes, calls, callers, state_extra_callers, raw_words, ^solved_touches, ^solved_unknown, ^diagnostics, threads)
+        }
     }
     // No function a runtime entry reaches may make a comptime input.
     if any_comptime_inputs {
-        loop type_members in [Bool]{false, true} {
-            loop path in effect_runtime_input_paths(nodes, modules, inputs, prep_functions, calls.symbols, type_members) {
+        if input_paths.len() == 0 { input_paths.push(sema_effect_input_paths(nodes, modules, inputs, prep_functions, calls.symbols)) }
+        loop (kind, found_paths) in input_paths[0] {
+            type_members: kind == 1
+            loop path in found_paths {
                 maker: path[path.len() - 1]
                 made: nodes[maker].rare.copy() ?? EFFECT_NODE_NO_RARE
                 input_diagnostics: [loop input in made.comptime_inputs if effect_input_is_of_kind(input, type_members) { effect_runtime_input_diagnostic(nodes, path, input) }]
@@ -19645,7 +19694,11 @@ effects_check_modules: fn(type_delta: ^[foundation.InternerDelta], modules: ^[Gr
     // Consume the workers' vectors in module order without flattening and
     // reversing the whole program's effect facts first.
     loop stamps in parts.move() {
-        loop stamp in stamps.move() {
+        ^rows: stamps.move()
+        loop {
+            // Each row stamps its own function, so taking them from the end
+            // moves every one and copies none.
+            ^stamp: rows.pop() ?? break
             target: stamp.module_index
             function_index: stamp.function_index
             node_index: stamp.node_index
@@ -19678,10 +19731,23 @@ effects_check_modules: fn(type_delta: ^[foundation.InternerDelta], modules: ^[Gr
         provider_index -= 1
         if row.len() > 0 { provider_effects["{nodes[provider_index].key}"] = row.move() }
     }
-    core_seal: if seal { effect_core_seal_rows(^^nodes, solved, table) } else { [Effects]{} }
+    core_seal: if seal { effect_core_seal_rows(^^nodes, solved, table) } else {
+        sema_effect_release(^^nodes, threads)
+        [Effects]{}
+    }
     effect_trace_step(trace_sink, "sema.effects.pure", "")
     complete: !has_error_since(diagnostics, 0)
     EffectGraphResult{diagnostics: diagnostics.move(), complete: complete, memory_declarations: memory_facts.declarations.move(), memory_projections: memory_facts.projections.move(), core_seal: core_seal, walks: walks, exact_errors: exact_errors, type_reflections: type_reflections.move(), provider_effects: provider_effects.move(), symbols: calls.symbols.move()}
+}
+
+// Drops the solved graph's nodes on a detached task when the compiler may
+// use a second thread, else here: nothing reads them any more, and every
+// node holds its edges as text.
+priv sema_effect_release: fn(nodes: ^^[EffectNode], threads: threads_mod.CompilerThreads) {
+    held: nodes.move()
+    if threads_mod.compiler_threads_admit(threads, 2, held.len(), 512, 0, 0) < 2 { return }
+    released: #Task ^^held { held.len() }
+    released.detach()
 }
 
 // The rows of the effect graph each input module contributes on its own:
