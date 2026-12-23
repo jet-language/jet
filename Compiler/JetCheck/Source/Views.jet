@@ -69,7 +69,7 @@ view_row: fn(body: ^Body, program: Program, node: Int, kind: U8) -> Int {
             owner: lent_owner(body, program, node, lent - FRESH_SEVERAL)
             if owner < 0 { return refuse(^body, 186) }
             if owner == 0 { return refuse(^body, 187) }
-            if views_only(program, body, body.node_type[node], 4) { root = U32{owner} } else if !holder_kept(^body, program, node, U32{owner}) { return refuse(^body, 186) }
+            if views_only(program, body, body.node_type[node], 4) || result_matched(body, program, node) { root = U32{owner} } else if !holder_kept(^body, program, node, U32{owner}) { return refuse(^body, 186) }
         } else if lent >= FRESH_LENDS {
             // A view of one argument: it lives and is pinned as a field of
             // that place would be. A view of a temporary owes a message.
@@ -146,6 +146,32 @@ held_root: fn(body: Body, program: Program, node: Int) -> U32 {
     if owner < 0 { U32{0} } else { U32{owner} }
 }
 
+// Whether call `node` gives a View or an error, and a pattern takes it apart at
+// once: the View is seen in its owner, and an error is seen where it stands.
+result_matched: fn(body: Body, program: Program, node: Int) -> Bool {
+    ty: Int{body.node_type[node]}
+    if program.type_kind[ty] != KIND_RESULT || !views_only(program, body, program.type_row[ty], 4) { return false }
+    loop at in (node + 1)..<body.node_kind.len() { if body.node_kind[at] == NODE_PATTERN && Int{body.node_a[at]} == node { return true } }
+    loop at in 0..<body.stmt_kind.len() { if body.stmt_kind[at] == STMT_MATCH && Int{body.stmt_value[at]} == node { return true } }
+    false
+}
+
+// Whether a value of type `ty` surely has no View in it anywhere.
+view_free: fn(program: Program, body: Body, ty: U32, depth: Int) -> Bool {
+    if plain_value(body, ty) || ty == TYPE_STRING { return true }
+    if ty < TYPE_USER || depth == 0 { return false }
+    kind: program.type_kind[Int{ty}]
+    row: Int{program.type_row[Int{ty}]}
+    if kind == KIND_LIST || kind == KIND_OPTION { return view_free(program, body, U32{row}, depth - 1) }
+    if kind == KIND_STRUCT {
+        loop field in Int{program.struct_start[row]}..<Int{program.struct_start[row + 1]} { if !view_free(program, body, program.field_type[field], depth - 1) { return false } }
+        return true
+    }
+    if kind != KIND_ENUM { return false }
+    loop part in Int{program.payload_start[Int{program.enum_start[row]}]}..<Int{program.payload_start[Int{program.enum_start[row + 1]}]} { if !view_free(program, body, program.payload_type[part], depth - 1) { return false } }
+    true
+}
+
 // Row `node` makes a value that owns something and also holds a view of
 // `owner`'s. A part of it is read or taken out at once, its payload is, or a
 // name keeps it: then the name pins its owner as a view does, and stays pinned
@@ -153,7 +179,7 @@ held_root: fn(body: Body, program: Program, node: Int) -> U32 {
 holder_kept: fn(body: ^Body, program: Program, node: Int, owner: U32) -> Bool {
     loop next in (node + 1)..<body.node_kind.len() {
         if Int{body.node_a[next]} != node { skip }
-        if body.node_kind[next] == NODE_FIELD { return result_without_view(program, body, body.node_type[next]) || views_only(program, body, body.node_type[next], 4) }
+        if body.node_kind[next] == NODE_FIELD { return views_only(program, body, body.node_type[next], 4) || view_free(program, body, body.node_type[next], 6) }
         if body.node_kind[next] == NODE_FALLBACK { return body.node_b[next] == U32{0} && view_inside(program, body.node_type[next], 4) }
     }
     if !view_inside(program, body.node_type[node], 4) { return false }
@@ -395,6 +421,9 @@ Lending: struct {
     link_next: [U32],
     // What the name is to that row: HOW_…, or HOW_TYPE and the name's type.
     link_how: [U32],
+    // For HOW_SLOT: which part of which case a pattern binds; case 0 for `Val` and `Ok`.
+    slot_case: [U32],
+    slot_part: [U32],
     // The links of a name in the body looked at now, opened or not.
     name_head: [U32],
     body_link: [U32],
@@ -419,7 +448,7 @@ Lending: struct {
 CAUSE_PLACE: U32{2147483648}
 
 lending_new: fn() -> Lending {
-    Lending{lends: [U8]{}, holds: [U8]{}, clause: [Int:U32]{}, cause: [U32]{}, call_from: [U32]{}, call_to: [U32]{}, type_from: [U32]{}, type_to: [U32]{}, nominal: [U8]{}, field_name: [U32]{}, field_type: [U32]{}, values: false, bound: [U32]{}, alias: [U32]{}, base: U32{0}, types: U32{0}, method: U32{0}, rows: [Int:U32]{}, near: [U32:U32]{}, shape: [Int:U32]{}, vague: [U32:Bool]{}, next_row: U32{0}, files: U32{0}, param_name: [U32]{}, param_place: [Int]{}, row_body: [U32]{}, link_name: [U32]{}, link_row: [U32]{}, link_next: [U32]{}, link_how: [U32]{}, name_head: [U32]{}, body_link: [U32]{}, name_link: [U32]{}, work: [U32]{}, seen: [U8]{}, parts: [U32]{}, phase: U8{0}, whole: [U8]{}, opened: [U32]{}, body_name: [U32]{}, body_start: [Int]{}, body_end: [Int]{}}
+    Lending{lends: [U8]{}, holds: [U8]{}, clause: [Int:U32]{}, cause: [U32]{}, call_from: [U32]{}, call_to: [U32]{}, type_from: [U32]{}, type_to: [U32]{}, nominal: [U8]{}, field_name: [U32]{}, field_type: [U32]{}, values: false, bound: [U32]{}, alias: [U32]{}, base: U32{0}, types: U32{0}, method: U32{0}, rows: [Int:U32]{}, near: [U32:U32]{}, shape: [Int:U32]{}, vague: [U32:Bool]{}, next_row: U32{0}, files: U32{0}, param_name: [U32]{}, param_place: [Int]{}, row_body: [U32]{}, link_name: [U32]{}, link_row: [U32]{}, link_next: [U32]{}, link_how: [U32]{}, slot_case: [U32]{}, slot_part: [U32]{}, name_head: [U32]{}, body_link: [U32]{}, name_link: [U32]{}, work: [U32]{}, seen: [U8]{}, parts: [U32]{}, phase: U8{0}, whole: [U8]{}, opened: [U32]{}, body_name: [U32]{}, body_start: [Int]{}, body_end: [Int]{}}
 }
 
 // Reads one file of Core's.
@@ -700,7 +729,8 @@ lending_last: fn(lending: ^Lending, tables: foundation.ASTTables, last: foundati
         }
         // A loop gives a value by `break` alone.
         .Loop | .Val | .Assign | .Return | .Jump | .Emit | .DeferClose | .Defer -> {}
-        .Marked | .TaskGroup | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ScopeMember -> { return false }
+        .TaskGroup -> return lending_block(^lending, tables, tables.extra[Int{tables.stmt_a[row]} + 4], tables.extra[Int{tables.stmt_a[row]} + 5])
+        .Marked | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ScopeMember -> { return false }
     }
     true
 }
@@ -910,6 +940,8 @@ lending_calls: fn(lending: ^Lending, program: Program, file: File, names: names_
     lending.link_row.clear()
     lending.link_next.clear()
     lending.link_how.clear()
+    lending.slot_case.clear()
+    lending.slot_part.clear()
     lending.body_link.clear()
     loop _ in 0..<lending.body_start.len() { lending.body_link.push(U32{0}) }
     result: U32{names_mod.name_count(names)}
@@ -935,6 +967,8 @@ HOW_ITEM: U32{2}
 HOW_GIVEN: U32{3}
 // A part of the value that a pattern binds.
 HOW_PART: U32{4}
+// Such a part whose case and place are known.
+HOW_SLOT: U32{2147483648}
 HOW_TYPE: U32{16}
 
 lending_named: fn(lending: ^Lending, tables: foundation.ASTTables, name: U32, node: U32, how: U32) {
@@ -1031,10 +1065,19 @@ lending_pattern: fn(lending: ^Lending, tables: foundation.ASTTables, pattern: U3
     base: Int{tables.pattern_a[row]}
     if tables.pattern_tag[row] == {
         .Present | .Ok | .Err -> {
-            lending_named(^lending, tables, tables.extra[base], node, HOW_PART)
+            how: if tables.pattern_tag[row] == .Err { HOW_PART } else { lending_in_case(^lending, U32{0}, 0) }
+            lending_named(^lending, tables, tables.extra[base], node, how)
             lending_pattern(^lending, tables, tables.extra[base + 3], node)
         }
-        .Variant -> { loop at in Int{tables.extra[base + 1]}..<Int{tables.extra[base + 1] + tables.extra[base + 2]} { lending_held(^lending, tables, tables.list_pat_slot[at], node) } }
+        .Variant -> {
+            loop index in 0..<Int{tables.extra[base + 2]} {
+                slot: tables.list_pat_slot[Int{tables.extra[base + 1]} + index]
+                if slot == .Bind(name, _) {
+                    how: lending_in_case(^lending, tables.extra[base], index)
+                    lending_named(^lending, tables, name.id, node, how)
+                } else { lending_held(^lending, tables, slot, node) }
+            }
+        }
         .Or -> { loop at in Int{tables.extra[base]}..<Int{tables.extra[base] + tables.extra[base + 1]} { lending_pattern(^lending, tables, tables.list_pattern[at].id, node) } }
         .Struct -> {
             loop at in Int{tables.extra[base]}..<Int{tables.extra[base] + tables.extra[base + 1]} {
@@ -1055,6 +1098,25 @@ lending_pattern: fn(lending: ^Lending, tables: foundation.ASTTables, pattern: U3
         .BinMatch -> { loop at in Int{tables.extra[base]}..<Int{tables.extra[base] + tables.extra[base + 1]} { if tables.list_bin_match_part[at] == .Hole(name, _, _) { lending_named(^lending, tables, name.id, node, HOW_PART) } } }
         .Absent | .Range -> {}
     }
+}
+
+lending_in_case: fn(lending: ^Lending, name: U32, part: Int) -> U32 {
+    lending.slot_case.push(name)
+    lending.slot_part.push(U32{part})
+    HOW_SLOT + U32{lending.slot_case.len() - 1}
+}
+
+// The type of part `part` of case `name` of a value of type `ty`, or TYPE_NONE.
+lending_payload: fn(program: Program, names: names_mod.NameTable, ty: U32, name: U32, part: Int) -> U32 {
+    if ty == TYPE_NONE || ty == SOME_LIST { return TYPE_NONE }
+    kind: program.type_kind[Int{ty}]
+    if kind == KIND_OPTION || kind == KIND_RESULT {
+        text: if name == U32{0} { "Val" } else { names_mod.name_text(names, names_mod.Name{id: name}) }
+        return if text == "Val" || text == "Ok" { program.type_row[Int{ty}] } else { TYPE_NONE }
+    }
+    variant: variant_row(program, ty, name)
+    if variant < 0 || Int{program.payload_start[variant]} + part >= Int{program.payload_start[variant + 1]} { return TYPE_NONE }
+    program.payload_type[Int{program.payload_start[variant]} + part]
 }
 
 lending_held: fn(lending: ^Lending, tables: foundation.ASTTables, slot: foundation.PatSlot, node: U32) {
@@ -1175,7 +1237,7 @@ lending_open: fn(lending: ^Lending, name: U32) -> Bool {
     lending.name_link[Int{name}] = LINK_OPENED
     loop link > 0 {
         how: lending.link_how[link - 1]
-        if (how == HOW_PART || how == HOW_ITEM) && lending.link_row[link - 1] != LINK_UNKNOWN { lending_part(^lending, lending.link_row[link - 1]) } else { lending.work.push(lending.link_row[link - 1]) }
+        if (how == HOW_PART || how == HOW_ITEM || how >= HOW_SLOT) && lending.link_row[link - 1] != LINK_UNKNOWN { lending_part(^lending, lending.link_row[link - 1]) } else { lending.work.push(lending.link_row[link - 1]) }
         link = Int{lending.link_next[link - 1]}
     }
     true
@@ -1353,7 +1415,7 @@ lending_typed: fn(lending: Lending, program: Program, file: File, names: names_m
                 from: lending.link_row[link - 1]
                 link = Int{lending.link_next[link - 1]}
                 if how == HOW_GIVEN { skip }
-                ty: if how >= HOW_TYPE { how - HOW_TYPE } else if how == HOW_OTHER || how == HOW_PART { TYPE_NONE } else {
+                ty: if how >= HOW_SLOT { lending_payload(program, names, lending_typed(lending, program, file, names, tables, from, depth - 1), lending.slot_case[Int{how - HOW_SLOT}], Int{lending.slot_part[Int{how - HOW_SLOT}]}) } else if how >= HOW_TYPE { how - HOW_TYPE } else if how == HOW_OTHER || how == HOW_PART { TYPE_NONE } else {
                     whole: lending_typed(lending, program, file, names, tables, from, depth - 1)
                     if how == HOW_SAME { whole } else { lending_item(program, whole) }
                 }
