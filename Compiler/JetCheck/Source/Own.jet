@@ -58,9 +58,6 @@ part_reads: fn(body: ^Body, node: Int, kind: U8) {
 
 part_name: fn(body: Body, node: Int) -> Bool { body.node_kind[node] == NODE_LOCAL && body.local_flags[Int{body.node_a[node]}] & LOCAL_TEXT != U8{0} }
 
-// Whether a new owner may take `node`: a plain value, a value just made, or an
-// owned local that nothing views, from a place in block `block` that every way
-// here passes. `leaving` is a `return`, whose caller keeps the local's state.
 // Whether `node` is a constant or a part of one.
 of_constant: fn(body: Body, node: Int) -> Bool {
     ^at: node
@@ -68,6 +65,9 @@ of_constant: fn(body: Body, node: Int) -> Bool {
     body.node_kind[at] == NODE_CONST
 }
 
+// Whether a new owner may take `node`: a plain value, a value just made, or an
+// owned local that nothing views, from a place in block `block` that every way
+// here passes. `leaving` is a `return`, whose caller keeps the local's state.
 own_take: fn(body: ^Body, node: Int, block: U32, leaving: Bool) -> Bool {
     if plain_value(body, body.node_type[node]) { return true }
     // A constant's value stays the program's.
@@ -105,18 +105,23 @@ own_give: fn(body: ^Body, program: Program, node: Int, block: U32, leaving: Bool
     }
     if body.node_kind[node] != NODE_LOCAL { return false }
     local: Int{body.node_a[node]}
-    if body.local_pins[local] != U32{0} || (!leaving && !own_reach(body, local, block)) || !own_part_out(^body, program, node, local) { return false }
+    // A name for the payload of an option this body owns: `x: option ?? return`.
+    if !leaving && body.local_holds[local] == HOLDS_NAME && !body.own_kept.contains(U32{local}) && own_payload(body, Int{body.local_whole[local]}) { return own_keep(^body, local) }
+    // An item is copied out of a list that stays: what views it goes on.
+    if (body.local_pins[local] != U32{0} && body.local_from[local] != FROM_LIST) || (!leaving && !own_reach(body, local, block)) || !own_part_out(^body, program, node, local) { return false }
     if leaving { flow_mark(^body, local, GONE) } else { flow_set(^body, local, GONE) }
     true
 }
 
 // Where the whole of an item or a payload stands: nowhere it may be taken from;
 // in a value just made, which nothing else can name; in a list that stays; in a
-// local's enum or option, which nobody may read once a part of it was taken.
+// local's enum or option, which nobody may read once a part of it was taken; in
+// one of a list's items, which stays and still can't be read again (E0121).
 FROM_NONE: U8{0}
 FROM_FRESH: U8{1}
 FROM_LIST: U8{2}
 FROM_OWNER: U8{3}
+FROM_ITEM: U8{4}
 
 own_from: fn(body: Body, program: Program, whole: Int, item: Bool) -> U8 {
     kind: body.node_kind[whole]
@@ -125,11 +130,15 @@ own_from: fn(body: Body, program: Program, whole: Int, item: Bool) -> U8 {
     if (item && !listed) || body.node_kind[whole] == NODE_SLICE { return FROM_NONE }
     if kind == NODE_CONST { return if item { FROM_LIST } else { FROM_NONE } }
     if body.node_root[whole] == U32{0} { return if of_constant(body, whole) { FROM_NONE } else { FROM_FRESH } }
-    if place_steps(body, whole) < 0 { return FROM_NONE }
     ^at: whole
     loop body.node_kind[at] == NODE_FIELD { at = Int{body.node_a[at]} }
-    if body.node_kind[at] != NODE_LOCAL || body.local_flags[Int{body.node_a[at]}] & LOCAL_BORROWED != U8{0} { return FROM_NONE }
-    if item { FROM_LIST } else { FROM_OWNER }
+    if body.node_kind[at] != NODE_LOCAL { return FROM_NONE }
+    base: Int{body.node_a[at]}
+    // An item or a payload of what this body owns is this body's as well.
+    from: if body.local_flags[base] & LOCAL_BORROWED == U8{0} { FROM_OWNER } else { body.local_from[base] }
+    if from == FROM_NONE { return FROM_NONE }
+    if item { return FROM_LIST }
+    if from == FROM_LIST || from == FROM_ITEM { FROM_ITEM } else { FROM_OWNER }
 }
 
 // A new owner takes the item or payload `local` names, as if the name owned it
@@ -139,9 +148,28 @@ own_part_out: fn(body: ^Body, program: Program, node: Int, local: Int) -> Bool {
     from: body.local_from[local]
     if from == FROM_NONE || body.local_flags[local] & LOCAL_TEXT != U8{0} || !own_copy(^body, program, node) { return false }
     if from == FROM_LIST { return true }
-    body.node_taken[node] = U8{3}
-    if from == FROM_FRESH { return true }
-    part_set(^body, Int{body.local_whole[local]}, Int{body.local_views[local]} - 1)
+    if from != FROM_ITEM { body.node_taken[node] = U8{3} }
+    // Every name on the way to it lost a part, up to the owner or the list's item.
+    ^at: local
+    loop body.local_views[at] != U32{0} && body.local_flags[at] & LOCAL_BORROWED != U8{0} && body.local_from[at] != FROM_LIST {
+        whole: Int{body.local_whole[at]}
+        at = Int{body.local_views[at]} - 1
+        part_set(^body, whole, at)
+    }
+    true
+}
+
+// Whether row `node` is `option ?? way out` of a whole option this body owns.
+own_payload: fn(body: Body, node: Int) -> Bool {
+    if body.node_kind[node] != NODE_FALLBACK || body.node_b[node] != U32{0} { return false }
+    option: Int{body.node_a[node]}
+    body.node_kind[option] == NODE_LOCAL && body.local_flags[Int{body.node_a[option]}] & LOCAL_BORROWED == U8{0}
+}
+
+// Whether the local of row `node`, bound in `block` itself, is named nowhere after it.
+own_unread: fn(body: Body, node: Int, block: U32) -> Bool {
+    if body.local_block[Int{body.node_a[node]}] != block { return false }
+    loop row in node + 1..<body.node_kind.len() { if body.node_kind[row] == NODE_LOCAL && body.node_a[row] == body.node_a[node] { return false } }
     true
 }
 
@@ -394,6 +422,14 @@ own_pass: fn(body: ^Body, program: Program) -> Bool {
                 if body.node_kind[a] == NODE_FALLBACK {
                     option: Int{body.node_a[a]}
                     if body.node_kind[option] == NODE_LOCAL && body.local_flags[Int{body.node_a[option]}] & LOCAL_BORROWED != U8{0} { return refuse(^body, 145) > 0 }
+                    if own_payload(body, a) {
+                        // The payload itself where nothing reads the option
+                        // again; a copy for a name that changes or goes on.
+                        ^mine: false
+                        if own_unread(body, option, U32{c}) { mine = own_take(^body, option, U32{c}, false) }
+                        if mine { body.node_root[a] = U32{0} } else if (body.local_flags[b] & LOCAL_CHANGEABLE != U8{0} || body.own_kept.contains(U32{b})) && own_copy(^body, program, a) { mine = true }
+                        if mine { skip }
+                    }
                 }
                 // A changeable name can't share a place, and the owner stays unchanged while a view lives.
                 if body.local_flags[b] & LOCAL_CHANGEABLE != U8{0} { return refuse(^body, 165) > 0 }
