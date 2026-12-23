@@ -108,6 +108,30 @@ O_BLOCK_TEST: 44
 // d = the word a as fixed kind b, else the call that list[c..] describes: how
 // many arguments, the routine, the arguments
 O_FIXED: 45
+// d = the word at symbol a
+O_CELL: 46
+// leaves through function a with list[b..<b + c]: it returns to this one's caller
+O_TAIL: 47
+// floats, a op b; the comparisons make a Bool
+O_FADD: 48
+O_FSUB: 49
+O_FMUL: 50
+O_FDIV: 51
+O_FEQ: 52
+O_FNE: 53
+O_FLT: 54
+O_FLE: 55
+O_FGT: 56
+O_FGE: 57
+// of one value: a float, a word to a float and back, one width to the other
+O_FNEG: 58
+O_FSQRT: 59
+O_TO_FLOAT: 60
+O_TO_WORD: 61
+O_TO_WIDTH: 62
+// d = the exact Int a; b 1: what Float32 holds, 2: it is known to fit; else
+// the call that list[c..] describes, as O_FIXED
+O_FWIDEN: 63
 
 // The word may not leave its range; it wraps; both operands, the left, the
 // right are known small; the result is known to fit.
@@ -192,7 +216,8 @@ NO_MODULE: 18
 NO_LOG: 19
 // the walk found a value read after its end or before its start
 NO_OWNER: 20
-REASONS: [String]{"taken", "float", "stack check", "frame bound", "asm leaf", "profiler zone", "tail jump", "big number", "conversion", "stream store", "atomic", "fixed time", "odd width", "way out", "far offset", "copy routine", "text compare", "c pair", "module setting", "logged", "ownership"}
+NO_FMA: 21
+REASONS: [String]{"taken", "float", "stack check", "frame bound", "asm leaf", "profiler zone", "tail jump", "big number", "conversion", "stream store", "atomic", "fixed time", "odd width", "way out", "far offset", "copy routine", "text compare", "c pair", "module setting", "logged", "ownership", "fma"}
 
 Work: struct {
     // values
@@ -222,6 +247,16 @@ Work: struct {
     data: [Int]{[Int]{}},
     // places: a register, 100 + an offset in the frame, -1
     place: [Int]{[Int]{}}, area: [Int]{[Int]{}}, calls: [Int]{[Int]{}}, free_at: [Int]{[Int]{}}, live: [Int]{[Int]{}}, spill: [Int]{[Int]{}}, saved: [Int]{[Int]{}}, frame: Int{0}, total: Int{0}, out_args: Int{0},
+    // whether a value is a float; the xmm registers in use
+    floats: Bool{false}, live_xmm: [Int]{[Int]{}},
+    // per row: the registers a call may change that a later row still reads,
+    // a bit each, xmm x as 16 + x; and the mask of the row being written
+    busy: [Int]{[Int]{}}, now: Int{-1},
+    // the spare bytes of short jumps: where each ends, their sum so far, and
+    // the first one to look at in each 32 bytes
+    cut_end: [Int]{[Int]{}}, cut_sum: [Int]{[Int]{}}, cut_from: [Int]{[Int]{}},
+    // whether rsp stands at the end of the frame
+    steady: Bool{false},
     // code
     code: [U8]{[U8]{}}, labels: [Int]{[Int]{}}, fix: [Int]{[Int]{}}, cold: [Int]{[Int]{}}, cold_mark: Int{0}, stack: [Int]{[Int]{}}, aside: [Int]{[Int]{}}, aside_stack: [Int]{[Int]{}}, exit: Int{0}, exits: Bool{false},
     // relocations: where, symbol
@@ -234,6 +269,8 @@ Work: struct {
     // with a stack check also the grow path's start, push, frame, return, way back, jump
     marks: [Int]{[Int]{}},
     indirect: Bool{false},
+    // where each tail jump stands
+    tails: [Int]{[Int]{}},
     // the function's own symbol when it checks its stack (Grow.jet), else -1
     own: Int{-1},
     // what the check found, and counts for the compare mode

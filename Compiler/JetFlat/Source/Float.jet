@@ -1,0 +1,257 @@
+// Float and Float32: the xmm half of Place.jet and Emit.jet. xmm0 and xmm1
+// are free inside one row; xmm2 to xmm15 belong to values. No call keeps any
+// of them, a stop poll keeps all: a value that lives across a call stands in
+// the frame, and a slow path brings back what it spoils.
+shared: module {
+
+// xmm x as a place: 32 + x
+XMM: 32
+// where values go first: behind the registers arguments travel in
+XMM_ORDER: [Int]{8, 9, 10, 11, 12, 13, 14, 15, 2, 3, 4, 5, 6, 7}
+// what a slow path keeps of them, behind the frame's other rooms
+XMM_ROOM: 112
+
+is_float: fn(w: Work, s: Int) -> Bool { s >= 0 && (w.kind[s] == KIND_FLOAT || w.kind[s] == KIND_FLOAT32) }
+single: fn(w: Work, s: Int) -> Bool { w.kind[s] == KIND_FLOAT32 }
+
+// ---- the walk
+
+w_float: fn(w: ^Work, op: Int, d: Int, a: Int, b: Int) {
+    w.fresh = false
+    x: from(^w, a)
+    y: from(^w, b)
+    set_state(^w, d, 1)
+    read(^w, x)
+    read(^w, y)
+    row(^w, op, d, x, y, 0)
+}
+
+// d = the exact Int a, which is the first of the last `count` arguments; how: O_FWIDEN's b
+w_widen: fn(w: ^Work, d: Int, a: Int, how: Int, routine: Int, count: Int) {
+    w_fixed(^w, d, a, how, routine, count)
+    w.op[w.op.len() - 1] = O_FWIDEN
+}
+
+// a pure row of floats, which goes when nobody reads its value
+float_idle: fn(op: Int) -> Bool { op >= O_FADD && op <= O_TO_WIDTH }
+
+// ---- bytes
+
+// prefix (0: none), reg and rm are xmm or general numbers
+sse: fn(w: ^Work, prefix: Int, wide: Bool, op: Int, reg: Int, rm: Int) {
+    if prefix > 0 { b1(^w, prefix) }
+    rex: (if wide { 72 } else { 64 }) | (reg >> 3 << 2) | (rm >> 3)
+    if rex != 64 { b1(^w, rex) }
+    b1(^w, 15)
+    b1(^w, op)
+    b1(^w, 192 | ((reg & 7) << 3) | (rm & 7))
+}
+sse_mem: fn(w: ^Work, prefix: Int, op: Int, reg: Int, base: Int, disp: Int) {
+    if prefix > 0 { b1(^w, prefix) }
+    rex: 64 | (reg >> 3 << 2) | (base >> 3)
+    if rex != 64 { b1(^w, rex) }
+    b1(^w, 15)
+    b1(^w, op)
+    modrm(^w, reg, base, disp)
+}
+sd: fn(one: Bool) -> Int { if one { 243 } else { 242 } }
+xmov: fn(w: ^Work, to: Int, from: Int) { if to != from { sse(^w, 0, false, 40, to, from) } }
+
+// the register that holds float s: its own, else `scratch` loaded
+in_xmm: fn(w: ^Work, s: Int, scratch: Int) -> Int {
+    p: w.place[s]
+    if p >= 100 {
+        h: home(w, p - 100)
+        one: single(w, s)
+        sse_mem(^w, sd(one), 16, scratch, RBP, h)
+        return scratch
+    }
+    if p >= XMM { p - XMM } else { scratch }
+}
+to_xmm: fn(w: ^Work, s: Int, x: Int) {
+    from: in_xmm(^w, s, x)
+    xmov(^w, x, from)
+}
+xmm_target: fn(w: Work, d: Int) -> Int { if w.place[d] >= XMM && w.place[d] < 100 { w.place[d] - XMM } else { 0 } }
+xmm_put: fn(w: ^Work, d: Int, x: Int) {
+    p: w.place[d]
+    if p >= 100 {
+        h: home(w, p - 100)
+        one: single(w, d)
+        sse_mem(^w, sd(one), 17, x, RBP, h)
+    } else if p >= XMM { xmov(^w, p - XMM, x) }
+}
+
+// d = the bits v
+float_bits: fn(w: ^Work, d: Int, v: Int) {
+    x: xmm_target(w, d)
+    if v == 0 { sse(^w, 0, false, 87, x, x) } else {
+        imm(^w, RAX, v)
+        // movq xmm, rax
+        sse(^w, 102, true, 110, x, RAX)
+    }
+    xmm_put(^w, d, x)
+}
+
+float_move: fn(w: ^Work, d: Int, a: Int) {
+    t: xmm_target(w, d)
+    x: in_xmm(^w, a, t)
+    xmm_put(^w, d, x)
+}
+float_load: fn(w: ^Work, d: Int, base: Int, disp: Int) {
+    x: xmm_target(w, d)
+    one: single(w, d)
+    sse_mem(^w, sd(one), 16, x, base, disp)
+    xmm_put(^w, d, x)
+}
+float_store: fn(w: ^Work, s: Int, base: Int, disp: Int) {
+    x: in_xmm(^w, s, 0)
+    one: single(w, s)
+    sse_mem(^w, sd(one), 17, x, base, disp)
+}
+
+// from an integer register; the target's old bits must not hold it up
+from_word: fn(w: ^Work, d: Int, r: Int) {
+    x: xmm_target(w, d)
+    one: single(w, d)
+    sse(^w, 0, false, 87, x, x)
+    sse(^w, sd(one), true, 42, x, r)
+    xmm_put(^w, d, x)
+}
+
+float_math: fn(w: ^Work, i: Int) {
+    op: w.op[i]
+    a: w.a[i]
+    b: w.b[i]
+    d: w.d[i]
+    one: single(w, a)
+    code: if op == { O_FADD -> 88 O_FSUB -> 92 O_FMUL -> 89 else -> 94 }
+    ^t: xmm_target(w, d)
+    // the right operand in the target: another one computes
+    if a != b && w.place[b] == XMM + t { t = 0 }
+    to_xmm(^w, a, t)
+    p: w.place[b]
+    if p >= 100 {
+        h: home(w, p - 100)
+        sse_mem(^w, sd(one), code, t, RBP, h)
+    } else {
+        y: in_xmm(^w, b, 1)
+        sse(^w, sd(one), false, code, t, y)
+    }
+    xmm_put(^w, d, t)
+}
+
+// Leaves the flags of the comparison in row i and gives the condition; one
+// that is not a number makes every one false but !=.
+float_compare: fn(w: ^Work, i: Int) -> Int {
+    op: w.op[i]
+    turned: op == O_FLT || op == O_FLE
+    a: if turned { w.b[i] } else { w.a[i] }
+    b: if turned { w.a[i] } else { w.b[i] }
+    x: in_xmm(^w, a, 0)
+    y: in_xmm(^w, b, 1)
+    one: single(w, a)
+    sse(^w, if one { 0 } else { 102 }, false, 46, x, y)
+    if op == O_FLT || op == O_FGT { return 7 }
+    if op == O_FLE || op == O_FGE { return 3 }
+    // equal needs two flags: al and cl, and the zero flag says how they join
+    equal: op == O_FEQ
+    bytes_of(^w, [Int]{15, if equal { 148 } else { 149 }, 192, 15, if equal { 155 } else { 154 }, 193, if equal { 32 } else { 8 }, 200})
+    5
+}
+bytes_of: fn(w: ^Work, list: [Int]) { loop v in list { b1(^w, v) } }
+
+float_unary: fn(w: ^Work, i: Int) {
+    op: w.op[i]
+    a: w.a[i]
+    d: w.d[i]
+    if op == O_TO_FLOAT {
+        r: in_reg(^w, a, RAX)
+        return from_word(^w, d, r)
+    }
+    one: single(w, a)
+    if op == O_FNEG {
+        // the sign bit alone; the sign mask is made in xmm1: all ones, moved up
+        t: xmm_target(w, d)
+        sse(^w, 102, false, 118, 1, 1)
+        sse(^w, 102, false, if one { 114 } else { 115 }, 6, 1)
+        b1(^w, if one { 31 } else { 63 })
+        to_xmm(^w, a, t)
+        sse(^w, 0, false, 87, t, 1)
+        return xmm_put(^w, d, t)
+    }
+    x: in_xmm(^w, a, 1)
+    if op == O_TO_WORD {
+        sse(^w, sd(one), true, 44, RAX, x)
+        normal(^w, d, RAX)
+        return put(^w, d, RAX)
+    }
+    t: xmm_target(w, d)
+    if op == O_FSQRT { sse(^w, sd(one), false, 81, t, x) } else if one == single(w, d) { xmov(^w, t, x) } else { sse(^w, sd(one), false, 90, t, x) }
+    xmm_put(^w, d, t)
+}
+
+// d = the exact Int a; past what the target holds exactly the routine does it
+widen: fn(w: ^Work, i: Int) {
+    a: w.a[i]
+    r: in_reg(^w, a, RAX)
+    bits: if w.b[i] & 1 == 1 { 24 } else { 53 }
+    sure: w.b[i] & 2 != 0 || (w.lo[a] >= 0 - (1 << bits) && w.hi[a] <= 1 << bits)
+    d: w.d[i]
+    if sure { return from_word(^w, d, r) }
+    l: note(^w, i, C_WIDEN, a, w.c[i], d)
+    mov(^w, RDX, r)
+    shift(^w, 7, RDX, bits)
+    alu(^w, 0, RDX, 1)
+    alu(^w, 7, RDX, 1)
+    jcc(^w, 7, l)
+    from_word(^w, d, r)
+    back_here(^w)
+}
+
+// The float arguments of list[from..<from + n] into xmm0 on. One that a
+// former argument overwrites goes through the frame.
+pass_floats: fn(w: ^Work, from: Int, n: Int) {
+    temp: w.out_args * 8 + TEMP - 8
+    ^q: 0
+    ^clash: 0
+    loop k in 0..<n {
+        s: w.list[from + k]
+        if !is_float(w, s) || q >= 8 { skip }
+        p: w.place[s] - XMM
+        if p >= 0 && p < q {
+            clash = clash | (1 << q)
+            h: home(w, temp + q * 8)
+            sse_mem(^w, 242, 17, p, RBP, h)
+        }
+        q += 1
+    }
+    q = 0
+    loop k in 0..<n {
+        s: w.list[from + k]
+        if !is_float(w, s) || q >= 8 { skip }
+        if clash & (1 << q) != 0 {
+            h: home(w, temp + q * 8)
+            sse_mem(^w, 242, 16, q, RBP, h)
+        } else { to_xmm(^w, s, q) }
+        q += 1
+    }
+}
+
+// how many words a call with these arguments puts on the stack
+stacked: fn(w: Work, from: Int, n: Int, hidden: Int) -> Int {
+    ^general: hidden
+    ^floats: 0
+    loop k in from..<from + n { if is_float(w, w.list[k]) { floats += 1 } else { general += 1 } }
+    (if general > 6 { general - 6 } else { 0 }) + (if floats > 8 { floats - 8 } else { 0 })
+}
+
+xmm_saves: fn(w: ^Work, back: Bool) {
+    loop k in 0..<w.live_xmm.len() {
+        x: w.live_xmm[k]
+        if (w.now >> (16 + x)) & 1 == 0 { skip }
+        h: home(w, w.out_args * 8 + ROOM + (x - 2) * 8)
+        sse_mem(^w, 242, if back { 16 } else { 17 }, x, RBP, h)
+    }
+}
+}

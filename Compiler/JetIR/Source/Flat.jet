@@ -26,6 +26,10 @@ FLAT_COMPARE: 2
 FLAT_NAMED: 1099511627776
 
 // The poll functions, by row; the texts of number stops this function used.
+// The C library's fmod and floor, which no name row may stand for.
+FLAT_LIBM: 2199023255552
+FLAT_LIBM_NAMES: [String]{"fmod", "fmodf", "floor", "floorf"}
+
 FlatPoints: struct { poll: Int, trap: Int, turn: Int }
 
 flat_mode: fn(names: [String], row: Int) -> Int {
@@ -97,27 +101,27 @@ flat_refuses: fn(w: ^flat.Work, m: Module, fast: IRX64FastModule, f: Function, p
     loop slot in 0..<f.slot_type.len() {
         ty: f.slot_type[slot]
         kind: Int{fast.type_kind[ty]}
-        if kind == flat.KIND_FLOAT || kind == flat.KIND_FLOAT32 { return flat.NO_FLOAT }
         how: flat_drop(fast, ty)
         flat.w_value(^w, kind, fast.type_size[ty], fast.type_bits[ty], if fast.type_signed[ty] { 1 } else { 0 }, how)
     }
     loop at in 0..<f.op.len() {
         flat.w_made(^w, f.dst[at])
         if f.op[at] == {
-            .Convert | .Sqrt -> return flat.NO_CONVERT
+            .Convert -> { if flat_convert(fast, f, at) == flat.O_NOP { return flat.NO_CONVERT } }
+            .Sqrt -> { if !flat_is_float(fast, f, f.a[at]) { return flat.NO_CONVERT } }
             .StreamStore -> return flat.NO_STREAM
-            .ConstBigInt -> return flat.NO_BIG_NUMBER
+            .ConstBigInt -> { if !x64_static_int_fits(name_at(m, f.a[at])) { return flat.NO_BIG_NUMBER } }
             .DropList -> return flat.NO_MODULE
-            .CopyBytes -> { if f.c[at] > 512 { return flat.NO_COPY } }
             .Load | .Offset -> { if flat_far(f.b[at]) { return flat.NO_OFFSET } }
             .Store -> { if flat_far(f.b[at]) { return flat.NO_OFFSET } }
-            .Return -> { if f.b[at] == TAIL_JUMP { return flat.NO_TAIL_JUMP } }
+            .Return -> { if f.b[at] == TAIL_JUMP && !flat_is_tail(f, at - 1) { return flat.NO_TAIL_JUMP } }
             .Copy -> {
                 ty: f.slot_type[f.a[at]]
                 if fast.type_copy_clones[ty] && !fast.type_clone_is_int[ty] { return flat.NO_COPY }
             }
             .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge -> {
                 if fast.type_kind[f.slot_type[f.a[at]]] == O0_KIND_AGGREGATE { return flat.NO_TEXT_COMPARE }
+                if flat_is_float(fast, f, f.a[at]) && f.op[at] != .Rem && f.op[at] != .FloorDiv && flat_float_op(f.op[at]) == flat.O_NOP { return flat.NO_FLOAT }
             }
             .Call -> {
                 callee: f.a[at]
@@ -130,13 +134,70 @@ flat_refuses: fn(w: ^flat.Work, m: Module, fast: IRX64FastModule, f: Function, p
                 if tag >= O0_RTTAG_ZONE_OPEN && tag <= O0_RTTAG_ZONE_PLOT { return flat.NO_ZONE }
                 if tag >= O0_RTTAG_ATOMIC_INIT && tag <= O0_RTTAG_ATOMIC_CAS { return flat.NO_ATOMIC }
                 d: f.dst[at]
+                if d >= 0 && f.c[at] == 3 && flat_is_float(fast, f, d) && name_at(m, f.a[at]) == "jet_std_math_fma" { return flat.NO_FMA }
                 if d >= 0 && fast.type_kind[f.slot_type[d]] == O0_KIND_AGGREGATE && names_mod.name_find(m.c_abi_returns, name_at(m, f.a[at])) != None { return flat.NO_C_PAIR }
             }
-            .Nop | .Const | .ConstText | .Move | .Drop | .Close | .Neg | .Not | .CallIndirect | .FunctionAddress | .DataAddress | .StackAddress | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Unreachable | .IntBig -> {}
+            .Nop | .Const | .ConstText | .Move | .Drop | .Close | .Neg | .Not | .CallIndirect | .FunctionAddress | .DataAddress | .StackAddress | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Unreachable | .IntBig -> {}
         }
     }
-    if f.result >= 0 && fast.type_size[f.result] > 512 { return flat.NO_COPY }
     flat.NO_NOTHING
+}
+
+flat_is_float: fn(fast: IRX64FastModule, f: Function, slot: Int) -> Bool {
+    kind: flat_kind(fast, f, slot)
+    kind == flat.KIND_FLOAT || kind == flat.KIND_FLOAT32
+}
+
+// The row a conversion becomes, O_NOP for one this path doesn't know.
+flat_convert: fn(fast: IRX64FastModule, f: Function, at: Int) -> Int {
+    from: flat_is_float(fast, f, f.a[at])
+    to: flat_is_float(fast, f, f.dst[at])
+    if from && to { return flat.O_TO_WIDTH }
+    if from && flat_kind(fast, f, f.dst[at]) == flat.KIND_WORD { return flat.O_TO_WORD }
+    if to && flat_kind(fast, f, f.a[at]) == flat.KIND_WORD { flat.O_TO_FLOAT } else { flat.O_NOP }
+}
+
+flat_float_op: fn(op: Op2) -> Int {
+    row: flat_op(op)
+    if row == {
+        flat.O_ADD -> flat.O_FADD
+        flat.O_SUB -> flat.O_FSUB
+        flat.O_MUL -> flat.O_FMUL
+        flat.O_DIV -> flat.O_FDIV
+        flat.O_EQ -> flat.O_FEQ
+        flat.O_NE -> flat.O_FNE
+        flat.O_LT -> flat.O_FLT
+        flat.O_LE -> flat.O_FLE
+        flat.O_GT -> flat.O_FGT
+        flat.O_GE -> flat.O_FGE
+        else -> flat.O_NOP
+    }
+}
+
+// Arithmetic of floats; the rest and floor division end in the C library.
+flat_float: fn(w: ^flat.Work, fast: IRX64FastModule, f: Function, at: Int) {
+    op: f.op[at]
+    d: f.dst[at]
+    a: f.a[at]
+    b: f.b[at]
+    one: if flat_kind(fast, f, a) == flat.KIND_FLOAT32 { 1 } else { 0 }
+    if op == .Rem {
+        flat.w_argument(^w, a)
+        flat.w_argument(^w, b)
+        return flat.w_call(^w, d, flat.symbol(FLAT_LIBM + one, flat.SYM_RUNTIME), 2)
+    }
+    if op == .FloorDiv {
+        flat.w_float(^w, flat.O_FDIV, d, a, b)
+        flat.w_argument(^w, d)
+        return flat.w_call(^w, d, flat.symbol(FLAT_LIBM + 2 + one, flat.SYM_RUNTIME), 1)
+    }
+    row: flat_float_op(op)
+    flat.w_float(^w, row, d, a, b)
+}
+
+// A call that is the jump of the marked Return right after it (TailCalls.jet).
+flat_is_tail: fn(f: Function, at: Int) -> Bool {
+    at >= 0 && at + 1 < f.op.len() && f.op[at] == .Call && f.op[at + 1] == .Return && f.b[at + 1] == TAIL_JUMP && f.c[at] <= flat.ARGUMENTS.len()
 }
 
 // A poll whose answer only the If right after it reads (X64Patch.jet patch_stop_point).
@@ -242,6 +303,10 @@ flat_feed: fn(w: ^flat.Work, m: Module, fast: IRX64FastModule, f: Function, poin
                 use_at: flat_use(^w, HEADER_USE, a)
                 flat.w_address(^w, d, flat.symbol(use_at, flat.SYM_DATA))
             }
+            .ConstBigInt -> {
+                use_at: flat_use(^w, INT_USE, a)
+                flat.w_cell(^w, d, flat.symbol(use_at, flat.SYM_DATA))
+            }
             .FunctionAddress -> flat.w_address(^w, d, flat.symbol(a, flat.SYM_FUNCTION))
             .DataAddress -> {
                 cell: if a >= 0 && a < fast.data_core_cell_rt_id.len() { fast.data_core_cell_rt_id[a] } else { -1 }
@@ -259,10 +324,17 @@ flat_feed: fn(w: ^flat.Work, m: Module, fast: IRX64FastModule, f: Function, poin
                 if how != flat.DROP_NONE { flat.w_drop(^w, a, how) }
             }
             .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge -> {
-                row: flat_op(op)
-                flat.w_math(^w, row, d, a, f.b[at], if f.c[at] < 0 { 0 } else { f.c[at] })
+                if w.floats && flat_is_float(fast, f, a) { flat_float(^w, fast, f, at) } else {
+                    row: flat_op(op)
+                    flat.w_math(^w, row, d, a, f.b[at], if f.c[at] < 0 { 0 } else { f.c[at] })
+                }
             }
-            .Neg -> flat.w_unary(^w, flat.O_NEG, d, a, if f.c[at] == OVERFLOW_WRAP { 1 } else { 0 })
+            .Neg -> if flat_is_float(fast, f, a) { flat.w_unary(^w, flat.O_FNEG, d, a, 0) } else { flat.w_unary(^w, flat.O_NEG, d, a, if f.c[at] == OVERFLOW_WRAP { 1 } else { 0 }) }
+            .Sqrt -> flat.w_unary(^w, flat.O_FSQRT, d, a, 0)
+            .Convert -> {
+                row: flat_convert(fast, f, at)
+                flat.w_unary(^w, row, d, a, 0)
+            }
             .Not -> flat.w_unary(^w, flat.O_NOT, d, a, 0)
             .IntBig -> flat.w_unary(^w, flat.O_WIDE, d, a, f.b[at])
             .Load -> { if flat_kind(fast, f, d) != flat.KIND_UNIT { flat.w_load(^w, d, a, f.b[at]) } }
@@ -274,6 +346,12 @@ flat_feed: fn(w: ^flat.Work, m: Module, fast: IRX64FastModule, f: Function, poin
                 if a == points.poll || a == points.trap || a == points.turn {
                     before: if at > 0 { f.op[at - 1] } else { Op2.Nop }
                     at = flat_stop(^w, m, fast, f, points, at, routed == at - 1, before == .Loop, ^stopping)
+                    skip
+                }
+                if flat_is_tail(f, at) {
+                    passed: flat_arguments(^w, fast, f, at, f.c[at])
+                    flat.w_tail(^w, flat.symbol(a, flat.SYM_FUNCTION), passed)
+                    at += 2
                     skip
                 }
                 if f.c[at] == 1 && d < 0 && fast.fn_is_unique[a] { flat.w_unique(^w, f.args[f.b[at]], flat.symbol(a, flat.SYM_FUNCTION)) } else {
@@ -296,13 +374,14 @@ flat_feed: fn(w: ^flat.Work, m: Module, fast: IRX64FastModule, f: Function, poin
             .Br -> flat.w_jump(^w, a)
             .BrIf -> flat.w_jump_if(^w, a, f.b[at])
             .Return -> flat.w_leave(^w, a, stopping >= 0)
-            .ConstBigInt | .Convert | .Unreachable | .Sqrt | .StreamStore | .DropList -> flat.w_unreachable(^w)
+            .Unreachable | .StreamStore | .DropList -> flat.w_unreachable(^w)
         }
         at += 1
     }
 }
 
-flat_call: fn(w: ^flat.Work, fast: IRX64FastModule, f: Function, at: Int, callee: Int, count: Int) {
+// Hands on the arguments of call `at` that take a place, and says how many.
+flat_arguments: fn(w: ^flat.Work, fast: IRX64FastModule, f: Function, at: Int, count: Int) -> Int {
     ^n: 0
     loop k in f.b[at]..<(f.b[at] + count) {
         s: f.args[k]
@@ -310,6 +389,11 @@ flat_call: fn(w: ^flat.Work, fast: IRX64FastModule, f: Function, at: Int, callee
         flat.w_argument(^w, s)
         n += 1
     }
+    n
+}
+
+flat_call: fn(w: ^flat.Work, fast: IRX64FastModule, f: Function, at: Int, callee: Int, count: Int) {
+    n: flat_arguments(^w, fast, f, at, count)
     d: f.dst[at]
     flat.w_call(^w, if d >= 0 && flat_kind(fast, f, d) == flat.KIND_UNIT { -1 } else { d }, callee, n)
 }
@@ -341,6 +425,12 @@ flat_runtime: fn(w: ^flat.Work, fast: IRX64FastModule, f: Function, at: Int) -> 
             flat.w_fixed(^w, d, f.args[first], sort, routine, count)
             return true
         }
+    }
+    if tag == O0_RTTAG_INT_CHECKED_WIDEN && count == 4 && d >= 0 && flat_kind(fast, f, d) == flat.KIND_FLOAT && flat.is_const(w, f.args[first + 1]) {
+        loop k in first..<(first + count) { flat.w_argument(^w, f.args[k]) }
+        how: (if w.val[f.args[first + 1]] != 0 { 1 } else { 0 }) + (if opt_widen_exact(f, at) { 2 } else { 0 })
+        flat.w_widen(^w, d, f.args[first], how, routine, count)
+        return true
     }
     eight: (tag == O0_RTTAG_ALLOC || tag == O0_RTTAG_ALLOC_VALUE) && count == 2
     if (eight || (tag == O0_RTTAG_FREE && count == 3)) && flat.is_const(w, f.args[first + count - 1]) && w.val[f.args[first + count - 1]] == 8 {
@@ -393,6 +483,8 @@ flat_stop: fn(w: ^flat.Work, m: Module, fast: IRX64FastModule, f: Function, poin
 
 HEADER_USE: 1
 TEXT_USE: 0
+// a static exact Int, by the row of its decimal name
+INT_USE: 2
 
 // The use of data row `row` (-1: text `row` of the stops), once a function.
 flat_use: fn(w: ^flat.Work, sort: Int, row: Int) -> Int {
@@ -472,7 +564,7 @@ flat_result: fn(w: ^flat.Work, m: Module, fast: IRX64FastModule, row: Int) -> IR
         if sort == {
             flat.SYM_FUNCTION -> relocs.push(emission.x64_reloc_function(at, id))
             flat.SYM_CELL -> relocs.push(emission.x64_reloc_runtime_data_id(at, id))
-            flat.SYM_RUNTIME -> relocs.push(if id >= FLAT_NAMED { emission.x64_reloc_runtime(at, name_at(m, id - FLAT_NAMED)) } else { emission.x64_reloc_runtime_id(at, id) })
+            flat.SYM_RUNTIME -> relocs.push(if id >= FLAT_LIBM { emission.x64_reloc_runtime(at, FLAT_LIBM_NAMES[id - FLAT_LIBM]) } else if id >= FLAT_NAMED { emission.x64_reloc_runtime(at, name_at(m, id - FLAT_NAMED)) } else { emission.x64_reloc_runtime_id(at, id) })
             else -> {
                 // what the main line reads stays beside other hot data
                 reads: at < w.marks[4]
@@ -484,11 +576,12 @@ flat_result: fn(w: ^flat.Work, m: Module, fast: IRX64FastModule, row: Int) -> IR
                 use_at: id - X64_LOCAL_DATA
                 if renamed[use_at] < 0 {
                     renamed[use_at] = uses.kinds.len()
-                    header: w.data[use_at * 2] == HEADER_USE
+                    sort_of: w.data[use_at * 2]
+                    header: sort_of == HEADER_USE
                     data: w.data[use_at * 2 + 1]
-                    uses.kinds.push(if header { IRX64UseKind.Header } else { IRX64UseKind.Text })
+                    uses.kinds.push(if header { IRX64UseKind.Header } else if sort_of == INT_USE { IRX64UseKind.StaticInt } else { IRX64UseKind.Text })
                     uses.data.push(if header { data } else { -1 })
-                    uses.texts.push(if header { "" } else { flat_text(m, f, data) })
+                    uses.texts.push(if header { "" } else if sort_of == INT_USE { name_at(m, data) } else { flat_text(m, f, data) })
                 }
                 if reads { hot.push(X64_LOCAL_DATA + renamed[use_at]) }
                 locals.push(relocs.len())
@@ -546,6 +639,18 @@ flat_lines: fn(w: flat.Work, f: Function) -> [emission.X64LineRow] {
     rows
 }
 
+// The `size` bytes at `here` run without a frame; the body's frame stands
+// before them, from `at` on, and after them.
+flat_gone: fn(cfi: ^[U8], w: flat.Work, at: Int, here: Int, size: Int) {
+    backend.cfa_advance(^cfi, at, here)
+    dwarf.cfa_remember_state(^cfi)
+    dwarf.cfa_def_cfa(^cfi, backend.x64_dwarf_register(encoder.X64_RSP), 8)
+    backend.cfa_same_value(^cfi, backend.x64_dwarf_register(encoder.X64_RBP))
+    loop reg in w.saved { backend.cfa_same_value(^cfi, backend.x64_dwarf_register(reg)) }
+    backend.cfa_advance(^cfi, here, here + size)
+    dwarf.cfa_restore_state(^cfi)
+}
+
 // How a debugger and an unwinder find the caller, as X64Select.jet writes it.
 flat_frame: fn(w: flat.Work) -> [U8] {
     ^cfi: [U8]{}
@@ -563,17 +668,24 @@ flat_frame: fn(w: flat.Work) -> [U8] {
         at = w.marks[5 + k]
     }
     ret: w.marks[4]
-    backend.cfa_advance(^cfi, at, ret)
-    dwarf.cfa_remember_state(^cfi)
-    dwarf.cfa_def_cfa(^cfi, backend.x64_dwarf_register(encoder.X64_RSP), 8)
-    backend.cfa_same_value(^cfi, backend.x64_dwarf_register(encoder.X64_RBP))
-    loop reg in w.saved { backend.cfa_same_value(^cfi, backend.x64_dwarf_register(reg)) }
-    backend.cfa_advance(^cfi, ret, ret + 1)
-    dwarf.cfa_restore_state(^cfi)
+    // the frame is gone at the return and at each tail jump, in the order of the code
+    ^ended: false
+    loop k in 0..<(w.tails.len() + 1) {
+        // the return's turn comes before the first jump behind it, or last
+        last: k == w.tails.len()
+        if !ended && (last || w.tails[k] > ret) {
+            flat_gone(^cfi, w, at, ret, 1)
+            at = ret + 1
+            ended = true
+        }
+        if last { break }
+        flat_gone(^cfi, w, at, w.tails[k], 5)
+        at = w.tails[k] + 5
+    }
     if w.own < 0 { return cfi }
     // the grow path runs before the body's frame, in one of its own (X64Select.jet)
     g: 5 + w.saved.len()
-    backend.cfa_advance(^cfi, ret + 1, w.marks[g])
+    backend.cfa_advance(^cfi, at, w.marks[g])
     dwarf.cfa_def_cfa(^cfi, backend.x64_dwarf_register(encoder.X64_RSP), 8)
     backend.cfa_same_value(^cfi, backend.x64_dwarf_register(encoder.X64_RBP))
     loop reg in w.saved { backend.cfa_same_value(^cfi, backend.x64_dwarf_register(reg)) }
@@ -640,7 +752,7 @@ flat_variables: fn(w: flat.Work, m: Module, fast: IRX64FastModule, f: Function, 
         s: if w.known[slot] == flat.KNOWN_ALIAS { w.val[slot] } else { slot }
         if w.known[s] != 0 || w.place[s] < 0 { skip }
         frame: w.place[s] >= 100
-        location: emission.X64DebugLocation{kind: if frame { emission.X64DebugLocationKind.Frame } else { emission.X64DebugLocationKind.Register }, value: if frame { w.place[s] - 100 - w.total } else { w.place[s] }}
+        location: emission.X64DebugLocation{kind: if frame { emission.X64DebugLocationKind.Frame } else { emission.X64DebugLocationKind.Register }, value: if frame { w.place[s] - 100 - w.total } else if w.place[s] >= flat.XMM { 16 + w.place[s] - flat.XMM } else { w.place[s] }}
         if flat.span(w, s) == .Val(run) {
             born: if w.born[slot] > 0 { w.fin[w.born[slot] - 1] } else { 0 }
             from: if born > run.from { born } else { run.from }

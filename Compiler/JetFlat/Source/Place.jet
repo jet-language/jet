@@ -13,13 +13,13 @@ ROOM: 120
 
 ARGUMENTS: [Int]{7, 6, 2, 1, 8, 9}
 
-unread: fn(op: Int) -> Bool { op == O_CONST || op == O_ADDRESS || op == O_STACK }
+unread: fn(op: Int) -> Bool { op == O_CONST || op == O_ADDRESS || op == O_STACK || op == O_CELL }
 
 // A row whose value nobody reads and that does nothing else. An exact number
 // that can grow makes a block, so it stays; its drop reads it anyway.
 idle: fn(w: Work, i: Int) -> Bool {
     op: w.op[i]
-    if unread(op) || op == O_MOVE || op == O_LOAD || op == O_OFFSET || op == O_WIDE || op == O_NOT { return true }
+    if unread(op) || op == O_MOVE || op == O_LOAD || op == O_OFFSET || op == O_WIDE || op == O_NOT || float_idle(op) { return true }
     op >= O_ADD && op <= O_GE && w.c[i] == 1
 }
 
@@ -32,7 +32,7 @@ prune: fn(w: ^Work) {
             if !unread(op) {
                 a: w.a[i]
                 if !is_made(w, a) { w.uses[a] -= 1 }
-                if op >= O_ADD && op <= O_GE && !is_made(w, w.b[i]) { w.uses[w.b[i]] -= 1 }
+                if ((op >= O_ADD && op <= O_GE) || (op >= O_FADD && op <= O_FGE)) && !is_made(w, w.b[i]) { w.uses[w.b[i]] -= 1 }
             }
             w.op[i] = O_NOP
         }
@@ -72,13 +72,15 @@ prune: fn(w: ^Work) {
 
 settle: fn(w: ^Work) {
     fill(^w.place, w.kind.len(), -1)
-    fill(^w.free_at, 16, -3)
+    fill(^w.free_at, if w.floats { XMM + 16 } else { 16 }, -3)
+    w.live_xmm.clear()
+    fill(^w.busy, w.op.len() + 2, 0)
     w.spill.clear()
     w.live.clear()
     w.area.clear()
     w.saved.clear()
     ^round: 0
-    base: w.out_args * 8 + ROOM
+    base: w.out_args * 8 + ROOM + (if w.floats { XMM_ROOM } else { 0 })
     ^frame: base
     // the registers parameters arrive in are taken until the body starts
     loop k in 0..<w.order.len() {
@@ -87,14 +89,21 @@ settle: fn(w: ^Work) {
         start: w.first[s]
         to: w.last[s]
         ^reg: -1
-        if w.keep[s] == 0 && !(to > start + 1 && w.calls[to] > w.calls[start + 1]) {
+        float: w.floats && is_float(w, s)
+        if float {
+            // arguments still stand in xmm0 to xmm7 when a parameter finds its place
+            if w.keep[s] == 0 && !(to > start + 1 && w.calls[to] > w.calls[start + 1]) {
+                loop x in XMM_ORDER { if reg < 0 && w.free_at[XMM + x] <= start && (start >= 0 || x > 7) { reg = XMM + x } }
+            }
+            if reg >= 0 && w.free_at[reg] == -3 { w.live_xmm.push(reg - XMM) }
+        } else if w.keep[s] == 0 && !(to > start + 1 && w.calls[to] > w.calls[start + 1]) {
             if start < 0 {
                 loop r in 10..<12 { if reg < 0 && w.free_at[r] <= start { reg = r } }
             } else {
                 loop r in 6..<12 { if reg < 0 && w.free_at[r] <= start { reg = r } }
             }
         }
-        if reg < 0 {
+        if float {} else if reg < 0 {
             loop r in KEPT { if reg < 0 && w.free_at[r] <= start { reg = r } }
             if reg >= 0 && w.free_at[reg] == -3 { w.saved.push(reg) }
         } else if w.free_at[reg] == -3 { w.live.push(reg) }
@@ -102,6 +111,13 @@ settle: fn(w: ^Work) {
             // a parameter is written before row 0, so nothing else may start there
             w.free_at[reg] = to
             w.place[s] = reg
+            // both ends, joined to one mask a row below; ranges of one
+            // register only touch
+            if to > start + 1 && !KEPT.contains(reg) {
+                bit: if float { 1 << (reg - XMM + 16) } else { 1 << reg }
+                w.busy[start + 1] = w.busy[start + 1] ~ bit
+                w.busy[to] = w.busy[to] ~ bit
+            }
             skip
         }
         m: w.spill.len() /% 2
@@ -120,8 +136,11 @@ settle: fn(w: ^Work) {
         w.spill[at * 2 + 1] = to
         w.place[s] = 100 + w.spill[at * 2]
     }
+    ^busy: 0
     loop i in 0..<w.op.len() {
         op: w.op[i]
+        busy = busy ~ w.busy[i]
+        w.busy[i] = busy
         ^need: 0
         ^align: 8
         if op == O_STACK {

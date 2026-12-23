@@ -32,6 +32,11 @@ modrm: fn(w: ^Work, reg: Int, base: Int, disp: Int) {
         if (base & 7) == 4 { b1(^w, 36) }
         return
     }
+    // the lower end of a large frame is nearer to rsp, which stands still
+    // between the two ends of the function
+    if base == RBP && disp < -128 && w.steady && disp + w.total < 128 {
+        return modrm(^w, reg, RSP, disp + w.total)
+    }
     short: disp >= -128 && disp < 128
     b1(^w, (if short { 64 } else { 128 }) | ((reg & 7) << 3) | (base & 7))
     if (base & 7) == 4 { b1(^w, 36) }
@@ -89,11 +94,17 @@ label: fn(w: ^Work) -> Int {
     w.labels.len() - 1
 }
 bind: fn(w: ^Work, l: Int) { w.labels[l] = w.code.len() }
+// one byte to a label already passed: written at the end (Short.jet)
+short_way: fn(w: ^Work, l: Int) {
+    w.fix.push(w.code.len())
+    w.fix.push(-1 - l)
+    b1(^w, 0)
+}
 jump: fn(w: ^Work, l: Int) {
     back: w.labels[l] - w.code.len() - 2
     if w.labels[l] >= 0 && back >= -128 {
         b1(^w, 235)
-        b1(^w, back)
+        short_way(^w, l)
         return
     }
     b1(^w, 233)
@@ -105,7 +116,7 @@ jcc: fn(w: ^Work, cc: Int, l: Int) {
     back: w.labels[l] - w.code.len() - 2
     if w.labels[l] >= 0 && back >= -128 {
         b1(^w, 112 | cc)
-        b1(^w, back)
+        short_way(^w, l)
         return
     }
     b1(^w, 15)
@@ -267,25 +278,49 @@ store_imm: fn(w: ^Work, base: Int, disp: Int, size: Int, v: Int) {
         b1(^w, v >> 24)
     }
 }
-// `size` bytes from [from] to [to]; rdx and xmm0 carry them
+// one step of a copy over xmm0: sixteen bytes at k
+sixteen: fn(w: ^Work, to: Int, from: Int, k: Int) {
+    loop out in 0..<2 {
+        base: if out == 0 { from } else { to }
+        if base > 7 { b1(^w, 65) }
+        b1(^w, 15)
+        b1(^w, 16 + out)
+        modrm(^w, 0, base, k)
+    }
+}
+// Past this many bytes a copy is `rep movsb`.
+COPY_LONG: 512
+// `size` bytes from [from] to [to]; rdx and xmm0 carry them, a long copy also
+// spoils rax and rcx. The last step may go over bytes already copied.
 copy_block: fn(w: ^Work, to: Int, from: Int, size: Int) {
+    if size > COPY_LONG { return copy_long(^w, to, from, size) }
     ^k: 0
     loop k + 16 <= size {
-        loop out in 0..<2 {
-            base: if out == 0 { from } else { to }
-            if base > 7 { b1(^w, 65) }
-            b1(^w, 15)
-            b1(^w, 16 + out)
-            modrm(^w, 0, base, k)
-        }
+        sixteen(^w, to, from, k)
         k += 16
     }
+    if size >= 16 && size - k > 8 { return sixteen(^w, to, from, size - 16) }
+    if size > 8 && k < size { k = if k + 8 >= size { size - 8 } else { k } }
     loop k < size {
-        n: if k + 8 <= size { 8 } else if k + 4 <= size { 4 } else if k + 2 <= size { 2 } else { 1 }
+        rest: size - k
+        n: if rest >= 8 { 8 } else if rest >= 4 { 4 } else if rest >= 2 { 2 } else { 1 }
         load_mem(^w, RDX, from, k, n, 0)
         store_mem(^w, RDX, to, k, n)
         k += n
+        if size > 8 && k < size && k + 8 > size { k = size - 8 }
     }
+}
+copy_long: fn(w: ^Work, to: Int, from: Int, size: Int) {
+    temp: w.out_args * 8 + TEMP
+    // values that live in rsi and rdi come back after it
+    loop r in 6..<8 { if w.live.contains(r) && (w.now >> r) & 1 == 1 { frame_store(^w, r, temp + (r - 6) * 8) } }
+    mov(^w, RDX, from)
+    mov(^w, 7, to)
+    mov(^w, 6, RDX)
+    imm(^w, RCX, size)
+    b1(^w, 243)
+    b1(^w, 164)
+    loop r in 6..<8 { if w.live.contains(r) && (w.now >> r) & 1 == 1 { frame_load(^w, r, temp + (r - 6) * 8) } }
 }
 
 // ---- numbers
@@ -598,36 +633,57 @@ shifted: fn(w: ^Work, i: Int, exact: Bool, left: Bool, right: Bool, unsigned: Bo
 
 // ---- calls
 
-// Puts list[from..<from + n] where a call wants them, after `hidden` registers.
+// Puts list[from..<from + n] where a call wants them, after `hidden` registers:
+// first the ones on the stack, then the floats, then the general registers.
 pass: fn(w: ^Work, from: Int, n: Int, hidden: Int) {
     temp: w.out_args * 8 + TEMP
+    ^q: hidden
+    if w.floats || n + hidden > 6 {
+        ^x: 0
+        ^down: 0
+        loop k in from..<from + n {
+            s: w.list[k]
+            if is_float(w, s) {
+                x += 1
+                if x <= 8 { skip }
+                v: in_xmm(^w, s, 0)
+                sse_mem(^w, 242, 17, v, RSP, down * 8)
+            } else {
+                q += 1
+                if q <= 6 { skip }
+                r: in_reg(^w, s, RAX)
+                mem(^w, 137, r, RSP, down * 8)
+            }
+            down += 1
+        }
+        if x > 0 { pass_floats(^w, from, n) }
+    }
     // a register that a former argument overwrites goes through the frame
     ^clash: 0
-    loop k in 0..<n {
-        s: w.list[from + k]
+    q = hidden
+    loop k in from..<from + n {
+        if q >= 6 { break }
+        s: w.list[k]
+        if is_float(w, s) { skip }
         p: if is_made(w, s) { -1 } else { w.place[s] }
-        q: k + hidden
         if p >= 6 && p <= 9 {
-            loop j in 0..<(if q < 6 { q } else { 0 }) {
-                if ARGUMENTS[j] == p && (clash & (1 << k)) == 0 && k < 40 {
-                    clash = clash | (1 << k)
+            loop j in 0..<q {
+                if ARGUMENTS[j] == p && (clash & (1 << q)) == 0 {
+                    clash = clash | (1 << q)
                     frame_store(^w, p, temp + q * 8)
                 }
             }
         }
-        if q >= 6 {
-            r: in_reg(^w, s, RAX)
-            mem(^w, 137, r, RSP, (q - 6) * 8)
-        }
+        q += 1
     }
-    loop k in 0..<n {
-        q: k + hidden
+    q = hidden
+    loop k in from..<from + n {
         if q >= 6 { break }
+        s: w.list[k]
+        if is_float(w, s) { skip }
         reg: ARGUMENTS[q]
-        if (clash & (1 << k)) != 0 { frame_load(^w, reg, temp + q * 8) } else {
-            s: w.list[from + k]
-            load_to(^w, s, reg)
-        }
+        if (clash & (1 << q)) != 0 { frame_load(^w, reg, temp + q * 8) } else { load_to(^w, s, reg) }
+        q += 1
     }
 }
 
@@ -658,6 +714,7 @@ emit_call: fn(w: ^Work, i: Int) {
         put(^w, d, r)
         return
     }
+    if is_float(w, d) { return xmm_put(^w, d, 0) }
     normal(^w, d, RAX)
     put(^w, d, RAX)
 }
@@ -789,6 +846,7 @@ emit_rows: fn(w: ^Work, from: Int, end: Int) {
         d: w.d[i]
         a: w.a[i]
         w.cold_mark = before
+        w.now = w.busy[i]
         colds: w.cold.len()
         here: w.code.len()
         at: i
@@ -797,7 +855,7 @@ emit_rows: fn(w: ^Work, from: Int, end: Int) {
         if op != O_NOP { at_row(^w, i) }
         if op == {
             O_NOP -> {}
-            O_CONST -> {
+            O_CONST -> if is_float(w, d) { float_bits(^w, d, a) } else {
                 r: target(w, d)
                 imm(^w, r, a)
                 put(^w, d, r)
@@ -813,7 +871,7 @@ emit_rows: fn(w: ^Work, from: Int, end: Int) {
                 lea(^w, r, RBP, h)
                 put(^w, d, r)
             }
-            O_MOVE -> {
+            O_MOVE -> if is_float(w, d) { float_move(^w, d, a) } else {
                 t: target(w, d)
                 r: in_reg(^w, a, t)
                 put(^w, d, r)
@@ -881,18 +939,20 @@ emit_rows: fn(w: ^Work, from: Int, end: Int) {
                 i += answer(^w, i, if bits == 63 { 0 } else { 5 }, colds)
             }
             O_LOAD -> {
-                r: target(w, d)
                 base: in_reg(^w, a, RCX)
-                n: width(w, d)
-                sign: if w.kind[d] == KIND_WORD { w.sign[d] } else { 0 }
-                load_mem(^w, r, base, w.b[i], n, sign)
-                put(^w, d, r)
+                if is_float(w, d) { float_load(^w, d, base, w.b[i]) } else {
+                    r: target(w, d)
+                    n: width(w, d)
+                    sign: if w.kind[d] == KIND_WORD { w.sign[d] } else { 0 }
+                    load_mem(^w, r, base, w.b[i], n, sign)
+                    put(^w, d, r)
+                }
             }
             O_STORE -> {
                 s: w.c[i]
                 n: width(w, s)
                 base: in_reg(^w, a, RCX)
-                if is_const(w, s) && fits(w.val[s]) { store_imm(^w, base, w.b[i], n, w.val[s]) } else {
+                if is_float(w, s) { float_store(^w, s, base, w.b[i]) } else if is_const(w, s) && fits(w.val[s]) { store_imm(^w, base, w.b[i], n, w.val[s]) } else {
                     r: in_reg(^w, s, RAX)
                     store_mem(^w, r, base, w.b[i], n)
                 }
@@ -909,6 +969,25 @@ emit_rows: fn(w: ^Work, from: Int, end: Int) {
                 copy_block(^w, to, source, w.c[i])
             }
             O_CALL -> emit_call(^w, i)
+            O_TAIL -> {
+                pass(^w, w.b[i], w.c[i], 0)
+                leave(^w)
+                w.tails.push(w.code.len())
+                b1(^w, 233)
+                symbol_here(^w, a)
+            }
+            O_FADD | O_FSUB | O_FMUL | O_FDIV -> float_math(^w, i)
+            O_FEQ | O_FNE | O_FLT | O_FLE | O_FGT | O_FGE -> {
+                cc: float_compare(^w, i)
+                i += answer(^w, i, cc, colds)
+            }
+            O_FNEG | O_FSQRT | O_TO_FLOAT | O_TO_WORD | O_TO_WIDTH -> float_unary(^w, i)
+            O_FWIDEN -> widen(^w, i)
+            O_CELL -> {
+                r: target(w, d)
+                cell(^w, r, a)
+                put(^w, d, r)
+            }
             O_FIXED -> fixed(^w, i)
             O_UNIQUE -> {
                 r: in_reg(^w, a, RAX)
@@ -973,7 +1052,7 @@ emit_rows: fn(w: ^Work, from: Int, end: Int) {
             O_ELSE -> {
                 h: w.stack.len()
                 last: w.op[i - 1]
-                if last != O_RETURN && last != O_BR && last != O_UNREACHABLE { jump(^w, w.stack[h - 1]) }
+                if last != O_RETURN && last != O_BR && last != O_UNREACHABLE && last != O_TAIL { jump(^w, w.stack[h - 1]) }
                 bind(^w, w.stack[h - 2])
             }
             O_END -> {
@@ -1002,9 +1081,11 @@ emit_rows: fn(w: ^Work, from: Int, end: Int) {
                         if w.result_kind == KIND_AGGREGATE {
                             source: in_reg(^w, a, RAX)
                             to: in_reg(^w, w.kind.len() - 1, RCX)
+                            // the address of the result is read once more
+                            w.now = -1
                             copy_block(^w, to, source, w.result_size)
-                            mov(^w, RAX, to)
-                        } else { load_to(^w, a, RAX) }
+                            if w.result_size > COPY_LONG { load_to(^w, w.kind.len() - 1, RAX) } else { mov(^w, RAX, to) }
+                        } else if is_float(w, a) { to_xmm(^w, a, 0) } else { load_to(^w, a, RAX) }
                     }
                     if i < w.op.len() - 1 { jump(^w, 0) }
                 }
@@ -1089,6 +1170,19 @@ push: fn(w: ^Work, r: Int) {
     b1(^w, 80 | (r & 7))
 }
 
+// gives the frame and the kept registers back: only the return address is left
+leave: fn(w: ^Work) {
+    lea(^w, RSP, RBP, 0 - 8 * w.saved.len())
+    ^k: w.saved.len() - 1
+    loop k >= 0 {
+        r: w.saved[k]
+        if r > 7 { b1(^w, 65) }
+        b1(^w, 88 | (r & 7))
+        k -= 1
+    }
+    b1(^w, 93)
+}
+
 // Labels: 0 is the epilogue, 1 + n the stub of way out n, then the chains.
 emit: fn(w: ^Work) {
     w.code.clear()
@@ -1104,11 +1198,13 @@ emit: fn(w: ^Work) {
     w.site.clear()
     w.marks.clear()
     w.indirect = false
+    w.tails.clear()
     w.exits = false
     fill(^w.pos, w.op.len() + 1, 0)
     fill(^w.fin, w.op.len() + 1, 0)
     fill(^w.far, w.op.len() + 1, 0)
     w.outside = false
+    w.steady = false
     nodes: w.parent.len()
     fill(^w.labels, 1 + nodes * 2, -1)
     w.exit = 1 + nodes
@@ -1132,16 +1228,29 @@ emit: fn(w: ^Work) {
     }
     frame: w.total - 8 * w.saved.len()
     alu(^w, 5, RSP, frame)
+    w.steady = true
     hidden: if w.result_kind == KIND_AGGREGATE { 1 } else { 0 }
     if hidden == 1 { put(^w, w.kind.len() - 1, 7) }
     ^q: hidden
+    ^came: 0
+    // the words on the caller's stack
+    ^down: 0
     loop s in 0..<w.params {
         if w.kind[s] == KIND_UNIT { skip }
-        n: q
-        q += 1
+        float: is_float(w, s)
+        n: if float { came } else { q }
+        if float { came += 1 } else { q += 1 }
+        above: 16 + down * 8
+        past: n >= (if float { 8 } else { 6 })
+        if past { down += 1 }
         if w.uses[s] == 0 || w.place[s] < 0 { skip }
+        if float {
+            if past { sse_mem(^w, 242, 16, 0, RBP, above) }
+            xmm_put(^w, s, if past { 0 } else { n })
+            skip
+        }
         ^r: RAX
-        if n < 6 { r = ARGUMENTS[n] } else { mem(^w, 139, RAX, RBP, 16 + (n - 6) * 8) }
+        if !past { r = ARGUMENTS[n] } else { mem(^w, 139, RAX, RBP, above) }
         normal(^w, s, r)
         put(^w, s, r)
     }
@@ -1155,15 +1264,7 @@ emit: fn(w: ^Work) {
     w.marks[3] = w.code.len()
     imm(^w, RDX, 0)
     leave_at: w.code.len()
-    lea(^w, RSP, RBP, 0 - 8 * w.saved.len())
-    ^k: w.saved.len() - 1
-    loop k >= 0 {
-        r: w.saved[k]
-        if r > 7 { b1(^w, 65) }
-        b1(^w, 88 | (r & 7))
-        k -= 1
-    }
-    b1(^w, 93)
+    leave(^w)
     w.marks[4] = w.code.len()
     b1(^w, 195)
     // arms that never come back
@@ -1186,22 +1287,14 @@ emit: fn(w: ^Work) {
         w.far[first] = w.code.len()
         emit_rows(^w, first + 1, end)
         last: w.op[end - 1]
-        if last != O_RETURN && last != O_BR && last != O_UNREACHABLE { jump(^w, back) }
+        if last != O_RETURN && last != O_BR && last != O_UNREACHABLE && last != O_TAIL { jump(^w, back) }
         at += 5
     }
     colds(^w)
     chains(^w, leave_at)
-    if w.own >= 0 { grow_path(^w, grown, entered, if q > 6 { q - 6 } else { 0 }) }
-    ^x: 0
-    loop x < w.fix.len() {
-        site: w.fix[x]
-        v: w.labels[w.fix[x + 1]] - site - 4
-        w.code[site] = U8{v & 255}
-        w.code[site + 1] = U8{(v >> 8) & 255}
-        w.code[site + 2] = U8{(v >> 16) & 255}
-        w.code[site + 3] = U8{(v >> 24) & 255}
-        x += 2
-    }
+    w.steady = false
+    if w.own >= 0 { grow_path(^w, grown, entered, down) }
+    shorten(^w)
 }
 
 // The slow paths, then the ways out: a stub enters cleanup and runs its chain.
@@ -1216,9 +1309,11 @@ colds: fn(w: ^Work) {
 saves: fn(w: ^Work, back: Bool) {
     loop k in 0..<w.live.len() {
         r: w.live[k]
+        if (w.now >> r) & 1 == 0 { skip }
         at: w.out_args * 8 + SAVE + (r - 6) * 8
         if back { frame_load(^w, r, at) } else { frame_store(^w, r, at) }
     }
+    if w.floats { xmm_saves(^w, back) }
 }
 
 // The routine of a slow number operation
@@ -1256,6 +1351,7 @@ slow: fn(w: ^Work, c: Int) {
     stop_to: if out >= 0 { out } else { w.exit }
     at_row(^w, i)
     bind(^w, l)
+    w.now = w.busy[i]
     if what == C_POLL {
         // the poll itself keeps every register but rax; it is nobody's call
         // in the source, so it has no call row
@@ -1283,10 +1379,12 @@ slow: fn(w: ^Work, c: Int) {
             imm(^w, 9, w.texts[1])
             // the seventh argument
             alu(^w, 5, RSP, 16)
+            w.steady = false
             imm(^w, RAX, no)
             mem(^w, 137, RAX, RSP, 0)
             call(^w, i, w.routine[16])
             alu(^w, 0, RSP, 16)
+            w.steady = true
         }
         if w.stops {
             if out < 0 { w.exits = true }
@@ -1347,6 +1445,12 @@ slow: fn(w: ^Work, c: Int) {
         C_DROP | C_TEXT_DROP -> {
             end_value(^w, i, a, b)
             saves(^w, true)
+        }
+        C_WIDEN -> {
+            pass(^w, b + 2, w.list[b], 0)
+            call(^w, i, w.list[b + 1])
+            saves(^w, true)
+            xmm_put(^w, d, 0)
         }
         C_FIXED -> {
             pass(^w, b + 2, w.list[b], 0)

@@ -16,12 +16,14 @@ w_begin: fn(w: ^Work, line: Int) {
     w.hi.clear()
     w.defs.clear()
     w.list.clear()
+    w.floats = false
     w.fn_line = line
     w.code_line = line
 }
 
 w_value: fn(w: ^Work, kind: Int, size: Int, bits: Int, sign: Int, drop: Int) {
     w.kind.push(kind)
+    if kind == KIND_FLOAT || kind == KIND_FLOAT32 { w.floats = true }
     w.size.push(size)
     w.bits.push(bits)
     w.sign.push(sign)
@@ -172,7 +174,8 @@ bound: fn(w: ^Work, d: Int, lo: Int, hi: Int) {
 w_constant: fn(w: ^Work, d: Int, v: Int) {
     w.fresh = false
     set_state(^w, d, 1)
-    if once(w, d) {
+    // a float's constant keeps the register it is made in
+    if once(w, d) && !is_float(w, d) {
         define(^w, d, KNOWN_CONST, v)
         // an unsigned word of 64 bits stands here as a signed one
         plain: v > LO && v < HI && (v >= 0 || w.kind[d] == KIND_INT || w.sign[d] == 1)
@@ -356,10 +359,26 @@ w_call: fn(w: ^Work, d: Int, callee: Int, count: Int) {
         read(^w, s)
         who = -1 - s
     }
-    hidden: if d >= 0 && w.kind[d] == KIND_AGGREGATE { 1 } else { 0 }
-    if count + hidden - 6 > w.out_args { w.out_args = count + hidden - 6 }
+    down: stacked(w, base, count, if d >= 0 && w.kind[d] == KIND_AGGREGATE { 1 } else { 0 })
+    if down > w.out_args { w.out_args = down }
     if d >= 0 { set_state(^w, d, 1) }
     row(^w, O_CALL, d, who, base, count)
+}
+
+// leaves through function `callee` with the last `count` arguments
+w_tail: fn(w: ^Work, callee: Int, count: Int) {
+    base: w.list.len() - count
+    loop k in base..<base + count {
+        s: w.list[k]
+        read(^w, s)
+    }
+    row(^w, O_TAIL, -1, callee, base, count)
+    w.left = true
+}
+
+w_cell: fn(w: ^Work, d: Int, sym: Int) {
+    set_state(^w, d, 1)
+    row(^w, O_CELL, d, sym, 0, 0)
 }
 
 // d = the exact Int a as a fixed word of `sort`; out of range the call of

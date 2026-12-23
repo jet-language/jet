@@ -10,6 +10,7 @@
 // drop too many, a wrong way out or a lost register all show as a difference.
 use {
     files: core.files
+    maths: core.math
     process: core.process
     time: core.time
     flat: jet_flat.shared
@@ -24,6 +25,11 @@ OWNED: 5
 OBJECT: 6
 AREA: 7
 U64: 8
+// a long area; only the cells a row wrote are read
+WIDE: 9
+// floats, as their bits
+F64: 10
+F32: 11
 
 // Rows of the interpreter: what the O_* rows leave out has numbers of its own.
 G_CALL: 100
@@ -37,6 +43,16 @@ G_ARM: 107
 G_LEAVE: 108
 // a small function read in: kid c with the arguments lists[a..<a + b]
 G_INLINE: 109
+// leaves through a callee with lists[a..<a + b]
+G_TAIL: 110
+// d = one of the image's words
+G_CELL: 111
+// d = a, both stay
+G_SAME: 112
+// the callee with floats and numbers side by side
+G_FCALL: 113
+// d = the exact Int a as a float; b 1: only as far as Float32 holds it
+G_WIDEN: 114
 WORDS: 7
 
 // The places of the runtime's symbols: functions 0 to 15 are the callees.
@@ -44,6 +60,8 @@ F_MIX: 0
 F_POLL: 10
 F_OBJECT: 11
 F_BIG: 12
+F_FLOATS: 13
+F_WIDEN: 14
 // the function itself, called again on its segment
 OWN_ROW: 9999
 
@@ -112,7 +130,7 @@ pick: fn(g: ^Gen, sort: Int) -> Int {
 fresh: fn(g: ^Gen, sort: Int) -> Int {
     if random(^g, 5) == 0 {
         old: pick(^g, sort)
-        if old >= g.params + 5 { return old }
+        if old >= g.params + (if g.level == 0 { 7 } else { 5 }) { return old }
     }
     value(^g, sort)
 }
@@ -122,15 +140,99 @@ number: fn(g: ^Gen, sort: Int) -> Int {
     small: random(^g, 2000) - 1000
     if sort == {
         BYTE -> random(^g, 256)
+        F64 -> [Int]{0, 4607182418800017408, -4611686018427387904, 4602678819172646912, 4890909195324358656, -9223372036854775807 - 1, 9218868437227405312, 4631530004285489152, 3931642474694443008, -4620693217682128896 - r, 9221120237041090560}[random(^g, 11)]
+        F32 -> [Int]{0, 1065353216, 3221225472, 1056964608, 1325400064, 2147483648, 2139095040, 1109917696, 838860800, 3204448256 + r, 2143289344}[random(^g, 11)]
         BOOL -> random(^g, 2)
         I32 -> if r == 0 { 2147483647 } else if r == 1 { -2147483648 } else { small }
         U64 -> if r == 0 { -1 } else { small + 1000 }
-        INT -> if r == 0 { 4611686018427387903 - random(^g, 3) } else if r == 1 { random(^g, 3) - 4611686018427387904 } else if r == 2 { small * 1000003 * 4096 } else if r == 3 { -2147483648 } else { small }
+        INT -> if r == 0 { 4611686018427387903 - random(^g, 3) } else if r == 1 { random(^g, 3) - 4611686018427387904 } else if r == 2 { small * 1000003 * 4096 } else if r == 3 { -2147483648 } else if r == 4 { 16777216 + small } else if r == 5 { small - 16777216 } else if r == 6 { 9007199254740992 + small } else { small }
         else -> if r == 0 { 9223372036854775807 } else if r == 1 { -9223372036854775807 } else { small * 65537 }
     }
 }
 
 word: fn(g: ^Gen) -> Int { [Int]{INT, INT, INT, I32, BYTE, I64, U64}[random(^g, 7)] }
+
+floating: fn(g: ^Gen) -> Int { if random(^g, 3) == 0 { F32 } else { F64 } }
+
+// The callee that notes every bit it is given: random values, or the newest ones.
+float_call: fn(g: ^Gen, newest: Bool) {
+    at: g.lists.len()
+    from: g.sort.len() - 1
+    loop k in 0..<18 {
+        want: if k > 15 { F64 + (k & 1) } else if k == 2 { F32 } else if k % 2 == 0 { F64 } else if newest { I64 } else { word(^g) }
+        ^s: pick(^g, want)
+        if newest {
+            // among the last ones made
+            tries: random(^g, 24)
+            loop q in 0..<tries { if from >= q && g.sort[from - q] == want && g.ready[from - q] == 1 { s = from - q } }
+        }
+        g.lists.push(s)
+    }
+    d: fresh(^g, F64)
+    say(^g, G_FCALL, d, at, 18, 0, 0)
+    stop(^g, flat.ASK_EDX)
+    g.ready[d] = 1
+}
+
+float_statement: fn(g: ^Gen, r: Int) {
+    sort: floating(^g)
+    a: pick(^g, sort)
+    b: pick(^g, sort)
+    if r < 3 {
+        d: fresh(^g, sort)
+        op: flat.O_FADD + random(^g, 4)
+        say(^g, op, d, a, b, 0, 0)
+        g.ready[d] = 1
+    } else if r == 3 {
+        d: value(^g, BOOL)
+        op: flat.O_FEQ + random(^g, 6)
+        say(^g, op, d, a, b, 0, 0)
+        g.ready[d] = 1
+        // its answer goes on as a number
+        area: pick(^g, AREA)
+        off: random(^g, 5)
+        say(^g, flat.O_STORE, -1, area, off, d, 0)
+        n: value(^g, I64)
+        say(^g, flat.O_LOAD, n, area, off, 0, 0)
+        g.ready[n] = 1
+    } else if r == 4 {
+        way: random(^g, 6)
+        to: if way == { 2 | 3 -> if random(^g, 2) == 0 { I64 } else { I32 } 4 | 5 -> floating(^g) else -> sort }
+        op: if way == { 0 -> flat.O_FNEG 1 -> flat.O_FSQRT 2 | 3 -> flat.O_TO_WORD else -> flat.O_TO_WIDTH }
+        d: fresh(^g, to)
+        say(^g, op, d, a, 0, 0, 0)
+        g.ready[d] = 1
+    } else if r == 5 {
+        from: if sort == F32 || random(^g, 2) == 0 { I32 } else { I64 }
+        x: pick(^g, from)
+        d: fresh(^g, sort)
+        say(^g, flat.O_TO_FLOAT, d, x, 0, 0, 0)
+        g.ready[d] = 1
+    } else if r == 6 {
+        x: pick(^g, INT)
+        d: value(^g, F64)
+        how: random(^g, 2)
+        say(^g, G_WIDEN, d, x, how, 0, 0)
+        stop(^g, flat.ASK_COLD)
+        g.ready[d] = 1
+    } else if r == 7 {
+        float_call(^g, false)
+    } else if r == 8 {
+        d: fresh(^g, sort)
+        if random(^g, 2) == 0 { say(^g, G_SAME, d, a, 0, 0, 0) } else {
+            v: number(^g, sort)
+            say(^g, flat.O_CONST, d, v, 0, 0, 0)
+        }
+        g.ready[d] = 1
+    } else {
+        area: pick(^g, AREA)
+        off: random(^g, 5)
+        say(^g, flat.O_STORE, -1, area, off, a, 0)
+        d: fresh(^g, sort)
+        say(^g, flat.O_LOAD, d, area, off, 0, 0)
+        g.ready[d] = 1
+    }
+}
 
 // The ways out of here: the owned values, newest first, all or, now and then,
 // inside the runtime's cleanup.
@@ -173,6 +275,15 @@ finish: fn(g: ^Gen) {
         say(^g, G_LEAVE, -1, -1, 0, 0, 0)
         return
     }
+    if g.level == 0 {
+        many: random(^g, 24)
+        loop _ in 0..<many {
+            which: random(^g, 5)
+            float_statement(^g, which)
+        }
+        float_call(^g, true)
+        float_call(^g, false)
+    }
     if g.result == OWNED {
         s: pick(^g, INT)
         d: value(^g, OWNED)
@@ -185,6 +296,18 @@ finish: fn(g: ^Gen) {
         s: pick(^g, AREA)
         let_go(^g, 0)
         say(^g, flat.O_RETURN, -1, s, 0, 0, 0)
+        return
+    }
+    if g.level == 0 && (g.result == INT || g.result == I64) && random(^g, 3) == 0 {
+        at: g.lists.len()
+        n: random(^g, 7)
+        loop _ in 0..<n {
+            sort: word(^g)
+            s: pick(^g, sort)
+            g.lists.push(s)
+        }
+        let_go(^g, 0)
+        say(^g, G_TAIL, -1, at, n, 0, 0)
         return
     }
     s: pick(^g, g.result)
@@ -223,11 +346,11 @@ jump: fn(g: ^Gen, depth: Int) {
 }
 
 compare: fn(g: ^Gen) -> Int {
-    sort: word(^g)
+    sort: if g.level == 0 && random(^g, 3) == 0 { floating(^g) } else { word(^g) }
     a: pick(^g, sort)
     b: pick(^g, sort)
     d: value(^g, BOOL)
-    op: flat.O_EQ + random(^g, 6)
+    op: (if sort >= F64 { flat.O_FEQ } else { flat.O_EQ }) + random(^g, 6)
     say(^g, op, d, a, b, 0, 0)
     g.ready[d] = 1
     d
@@ -238,6 +361,10 @@ own_here: fn(g: Gen) -> Bool { g.owned.len() > (if g.scopes.len() > 0 { g.scopes
 
 statement: fn(g: ^Gen, depth: Int) {
     g.left -= 1
+    if g.level == 0 && random(^g, 4) == 0 {
+        which: random(^g, 10)
+        return float_statement(^g, which)
+    }
     r: random(^g, 26)
     if r >= 24 {
         if g.level < 2 { read_in(^g) }
@@ -256,6 +383,12 @@ statement: fn(g: ^Gen, depth: Int) {
     } else if r == 6 {
         sort: word(^g)
         d: fresh(^g, sort)
+        if sort == INT && random(^g, 3) == 0 {
+            which: random(^g, 2)
+            say(^g, G_CELL, d, which, 0, 0, 0)
+            g.ready[d] = 1
+            return
+        }
         v: number(^g, sort)
         say(^g, flat.O_CONST, d, v, 0, 0, 0)
         g.ready[d] = 1
@@ -357,7 +490,8 @@ statement: fn(g: ^Gen, depth: Int) {
     } else if r == 17 {
         a: pick(^g, AREA)
         b: pick(^g, AREA)
-        if a != b { say(^g, flat.O_COPY_BYTES, -1, a, b, 24, 0) }
+        size: 1 + random(^g, 40)
+        if a != b && random(^g, 3) > 0 { say(^g, flat.O_COPY_BYTES, -1, a, b, size, 0) } else { long_copy(^g) }
     } else if r == 18 {
         a: pick(^g, INT)
         sort: random(^g, 8)
@@ -378,6 +512,33 @@ statement: fn(g: ^Gen, depth: Int) {
     } else if depth < 4 && r == 21 {
         turns(^g, depth)
     } else if depth < 5 { choice(^g, depth) }
+}
+
+// A copy of up to 960 bytes between two long areas, read at both ends.
+long_copy: fn(g: ^Gen) {
+    size: 1 + random(^g, 960)
+    cells: (size + 7) /% 8
+    from: value(^g, WIDE)
+    to: value(^g, WIDE)
+    say(^g, G_AREA, from, cells, 0, 0, 0)
+    say(^g, G_AREA, to, cells, 0, 0, 0)
+    ^at: [Int]{0, cells - 1}
+    loop _ in 0..<2 {
+        k: random(^g, cells)
+        at.push(k)
+    }
+    loop k in at {
+        v: pick(^g, I64)
+        old: pick(^g, U64)
+        say(^g, flat.O_STORE, -1, from, k, v, 0)
+        say(^g, flat.O_STORE, -1, to, k, old, 0)
+    }
+    say(^g, flat.O_COPY_BYTES, -1, to, from, size, 0)
+    loop k in at {
+        d: fresh(^g, I64)
+        say(^g, flat.O_LOAD, d, to, k, 0, 0)
+        g.ready[d] = 1
+    }
 }
 
 // A call of a small function made for this place, whose rows the walk reads in.
@@ -483,10 +644,10 @@ make: fn(seed: Int) -> Gen { make_at(seed, 0) }
 make_at: fn(seed: Int, level: Int) -> Gen {
     ^g: Gen{seed: seed * 7919 + 13, bare: seed % 10 == 0, level: level}
     ^_: random(^g, 5)
-    g.params = random(^g, 9)
+    g.params = random(^g, if level == 0 { 20 } else { 9 })
     g.left = if level == 0 { 8 + random(^g, 60) } else { 1 + random(^g, 8) }
     loop _ in 0..<g.params {
-        sort: word(^g)
+        sort: if level == 0 && random(^g, 3) == 0 { floating(^g) } else { word(^g) }
         s: value(^g, sort)
         g.ready[s] = 1
     }
@@ -501,7 +662,7 @@ make_at: fn(seed: Int, level: Int) -> Gen {
         s: value(^g, AREA)
         g.ready[s] = 1
     }
-    loop sort in [Int]{INT, I32, BYTE, I64, U64} {
+    loop sort in (if level == 0 { [Int]{INT, I32, BYTE, I64, U64, F64, F32} } else { [Int]{INT, I32, BYTE, I64, U64} }) {
         s: value(^g, sort)
         g.ready[s] = 1
         v: number(^g, sort)
@@ -516,7 +677,7 @@ make_at: fn(seed: Int, level: Int) -> Gen {
         }
         g.ready[s] = 1
     }
-    g.result = [Int]{INT, INT, I64, I32, AREA, OWNED}[random(^g, if level == 0 { 5 } else { 6 })]
+    g.result = if level == 0 { [Int]{INT, INT, I64, I32, AREA, F64, F32}[random(^g, 7)] } else { [Int]{INT, INT, I64, I32, AREA, OWNED}[random(^g, 6)] }
     loop g.left > 0 { statement(^g, 0) }
     finish(^g)
     g
@@ -529,15 +690,17 @@ kind_of: fn(sort: Int) -> Int {
         INT | OWNED -> flat.KIND_INT
         BOOL -> flat.KIND_BOOL
         OBJECT -> flat.KIND_POINTER
-        AREA -> flat.KIND_AGGREGATE
+        AREA | WIDE -> flat.KIND_AGGREGATE
+        F64 -> flat.KIND_FLOAT
+        F32 -> flat.KIND_FLOAT32
         else -> flat.KIND_WORD
     }
 }
-bits_of: fn(sort: Int) -> Int { if sort == I32 { 32 } else if sort == BYTE || sort == BOOL { 8 } else { 64 } }
-signed: fn(sort: Int) -> Int { if sort == BYTE || sort == U64 || sort == BOOL || sort >= OBJECT { 0 } else { 1 } }
+bits_of: fn(sort: Int) -> Int { if sort == I32 || sort == F32 { 32 } else if sort == BYTE || sort == BOOL { 8 } else { 64 } }
+signed: fn(sort: Int) -> Int { if sort == BYTE || sort == U64 || sort == BOOL || (sort >= OBJECT && sort != F64) { 0 } else { 1 } }
 
-NAMES: [String]{"nop", "const", "address", "stack", "move", "clone", "drop", "add", "sub", "mul", "div", "rem", "floordiv", "mod", "and", "or", "xor", "shl", "shr", "eq", "ne", "lt", "le", "gt", "ge", "neg", "not", "wide", "load", "store", "offset", "copy", "block", "loop", "if", "else", "end", "br", "brif", "return", "unreachable", "call", "stop", "unique", "blocktest", "fixed"}
-OWN: [String]{"call", "stop", "drop", "clone", "fixed", "move", "area", "arm", "leave", "inline"}
+NAMES: [String]{"nop", "const", "address", "stack", "move", "clone", "drop", "add", "sub", "mul", "div", "rem", "floordiv", "mod", "and", "or", "xor", "shl", "shr", "eq", "ne", "lt", "le", "gt", "ge", "neg", "not", "wide", "load", "store", "offset", "copy", "block", "loop", "if", "else", "end", "br", "brif", "return", "unreachable", "call", "stop", "unique", "blocktest", "fixed", "cell", "tail", "fadd", "fsub", "fmul", "fdiv", "feq", "fne", "flt", "fle", "fgt", "fge", "fneg", "fsqrt", "tofloat", "toword", "towidth", "fwiden"}
+OWN: [String]{"call", "stop", "drop", "clone", "fixed", "move", "area", "arm", "leave", "inline", "tail", "cell", "same", "fcall", "widen"}
 
 // the rows as they were made, and as the walk left them
 show: fn(g: Gen, w: flat.Work) {
@@ -581,7 +744,7 @@ feed: fn(w: ^flat.Work, arena: ^flat.Kept, g: Gen) {
             bases.push(base)
         }
     }
-    flat.w_start(^w, g.params, kind_of(g.result), 40)
+    flat.w_start(^w, g.params, kind_of(g.result), if g.level > 0 || g.seed % 3 == 0 { 40 } else { 648 })
     ^i: 0
     loop i < n {
         op: g.rows[i * WORDS]
@@ -605,7 +768,22 @@ feed: fn(w: ^flat.Work, arena: ^flat.Kept, g: Gen) {
             flat.O_BR -> flat.w_jump(^w, a)
             flat.O_BR_IF -> flat.w_jump_if(^w, a, b)
             flat.O_RETURN -> flat.w_leave(^w, a, false)
-            G_AREA -> flat.w_stack(^w, d, 40, 8)
+            G_AREA -> flat.w_stack(^w, d, if a > 0 { a * 8 } else { 40 }, 8)
+            flat.O_FNEG | flat.O_FSQRT | flat.O_TO_FLOAT | flat.O_TO_WORD | flat.O_TO_WIDTH -> flat.w_unary(^w, op, d, a, 0)
+            G_SAME -> flat.w_transfer(^w, d, a, false, false, 0)
+            G_FCALL -> {
+                loop k in a..<(a + b) { flat.w_argument(^w, g.lists[k]) }
+                flat.w_call(^w, d, flat.symbol(F_FLOATS, flat.SYM_FUNCTION), b)
+            }
+            G_WIDEN -> {
+                flat.w_argument(^w, a)
+                flat.w_widen(^w, d, a, b, flat.symbol(F_WIDEN, flat.SYM_FUNCTION), 1)
+            }
+            G_CELL -> flat.w_cell(^w, d, flat.symbol(a, flat.SYM_CELL))
+            G_TAIL -> {
+                loop k in a..<(a + b) { flat.w_argument(^w, g.lists[k]) }
+                flat.w_tail(^w, flat.symbol(F_MIX + b, flat.SYM_FUNCTION), b)
+            }
             G_MOVE -> flat.w_transfer(^w, d, a, true, false, 0)
             G_CLONE -> {
                 routine: w.routine[flat.R_CLONE]
@@ -641,7 +819,7 @@ feed: fn(w: ^flat.Work, arena: ^flat.Kept, g: Gen) {
                     flat.w_stop(^w, node, a, flat.symbol(F_POLL, flat.SYM_FUNCTION))
                 }
             }
-            else -> flat.w_math(^w, op, d, a, b, c)
+            else -> if op >= flat.O_FADD { flat.w_float(^w, op, d, a, b) } else { flat.w_math(^w, op, d, a, b, c) }
         }
         i += 1
     }
@@ -656,6 +834,75 @@ way_node: fn(w: ^flat.Work, g: Gen, root: Int, at: Int, n: Int) -> Int {
         node = flat.w_way_drop(^w, node, s, how)
     }
     node
+}
+
+// ---- floats by their bits
+
+number_of: fn(bits: Int, sort: Int) -> Float {
+    if sort == F64 { return maths.from_bits(as_word(bits)) }
+    power: (bits >> 23) & 255
+    rest: bits & 8388607
+    sign: if bits >= 2147483648 { 1 << 63 } else { 0 }
+    if power == 0 {
+        x: Float{rest} * maths.from_bits((1023 - 149) << 52)
+        return if sign == 0 { x } else { -x }
+    }
+    maths.from_bits(as_word(sign + ((if power == 255 { 2047 } else { power - 127 + 1023 }) << 52) + (rest << 29)))
+}
+
+// rounds once to `sort`; of a sum, product, quotient or root of two Float32
+// that is the same as computing in Float32
+bits_as: fn(x: Float, sort: Int) -> Int {
+    whole: wrap(maths.to_bits(x), 64, 0)
+    if sort == F64 { return as_word(whole) }
+    sign: if whole >= 1 << 63 { 2147483648 } else { 0 }
+    power: (whole >> 52) & 2047
+    rest: whole & 4503599627370495
+    if power == 2047 { return sign + 2139095040 + (rest >> 29) }
+    e: power - 1023
+    shift: if e >= -126 { 29 } else { 29 - 126 - e }
+    if power == 0 || shift > 54 { return sign }
+    mant: rest + (1 << 52)
+    ^q: mant >> shift
+    over: mant % (1 << shift)
+    half: 1 << (shift - 1)
+    if over > half || (over == half && q % 2 == 1) { q += 1 }
+    if e < -126 { return sign + q }
+    out: ((e + 127) << 23) + q - 8388608
+    sign + (if out > 2139095040 { 2139095040 } else { out })
+}
+
+// towards zero; what no word holds is the lowest one
+cut: fn(x: Float) -> Int {
+    whole: wrap(maths.to_bits(x), 64, 0)
+    e: ((whole >> 52) & 2047) - 1023
+    if e < 0 { return 0 }
+    if e >= 63 { return -9223372036854775807 - 1 }
+    mant: (whole & 4503599627370495) + (1 << 52)
+    v: if e >= 52 { mant << (e - 52) } else { mant >> (52 - e) }
+    if whole >= 1 << 63 { 0 - v } else { v }
+}
+
+// a word, rounded once
+from_int: fn(v: Int) -> Float { Float{v /% 4294967296} * 4294967296.0 + Float{v % 4294967296} }
+
+float_math: fn(op: Int, x: Float, y: Float) -> Float {
+    if op == {
+        flat.O_FADD -> x + y
+        flat.O_FSUB -> x - y
+        flat.O_FMUL -> x * y
+        else -> x / y
+    }
+}
+float_answer: fn(op: Int, x: Float, y: Float) -> Bool {
+    if op == {
+        flat.O_FEQ -> x == y
+        flat.O_FNE -> x != y
+        flat.O_FLT -> x < y
+        flat.O_FLE -> x <= y
+        flat.O_FGT -> x > y
+        else -> x >= y
+    }
 }
 
 // ---- the interpreter
@@ -793,7 +1040,14 @@ follow: fn(r: ^Run, g: Gen) {
         ^next: i + 1
         if op == {
             flat.O_CONST -> r.v[d] = if g.sort[d] == U64 { wrap(a, 64, 0) } else { a }
-            G_AREA -> r.area[d] = [Int]{0, 0, 0, 0, 0}
+            G_AREA -> r.area[d] = [loop _ in 0..<(if a > 0 { a } else { 5 }) { 0 }]
+            G_CELL -> r.v[d] = 1 - a
+            G_TAIL -> {
+                x: mix(r, g, a, b)
+                r.stopped = if x & 31 == 0 { 1 } else { 0 }
+                r.answer = x
+                return
+            }
             G_MOVE -> r.v[d] = r.v[a]
             G_CLONE -> {
                 slow = big(r.v[a])
@@ -844,8 +1098,34 @@ follow: fn(r: ^Run, g: Gen) {
             flat.O_COPY_BYTES -> {
                 ^cells: r.area.get(a) ?? [Int]{}
                 source: r.area.get(b) ?? [Int]{}
-                loop k in 0..<3 { cells[k] = source[k] }
+                loop k in 0..<(c /% 8) { cells[k] = source[k] }
+                if c % 8 > 0 {
+                    k: c /% 8
+                    cells[k] = as_word(cells[k] - wrap(cells[k], c % 8 * 8, 0) + wrap(source[k], c % 8 * 8, 0))
+                }
                 r.area[a] = cells
+            }
+            flat.O_FADD | flat.O_FSUB | flat.O_FMUL | flat.O_FDIV -> r.v[d] = bits_as(float_math(op, number_of(r.v[a], g.sort[a]), number_of(r.v[b], g.sort[b])), g.sort[d])
+            flat.O_FEQ | flat.O_FNE | flat.O_FLT | flat.O_FLE | flat.O_FGT | flat.O_FGE -> r.v[d] = if float_answer(op, number_of(r.v[a], g.sort[a]), number_of(r.v[b], g.sort[b])) { 1 } else { 0 }
+            flat.O_FNEG -> r.v[d] = if g.sort[a] == F32 { r.v[a] ~ 2147483648 } else { as_word(r.v[a] + (1 << 63)) }
+            flat.O_FSQRT -> r.v[d] = bits_as(maths.sqrt(number_of(r.v[a], g.sort[a])), g.sort[d])
+            flat.O_TO_FLOAT -> r.v[d] = bits_as(from_int(r.v[a]), g.sort[d])
+            flat.O_TO_WORD -> r.v[d] = wrap(cut(number_of(r.v[a], g.sort[a])), bits_of(g.sort[d]), 1)
+            flat.O_TO_WIDTH -> r.v[d] = bits_as(number_of(r.v[a], g.sort[a]), g.sort[d])
+            G_SAME -> r.v[d] = r.v[a]
+            G_WIDEN -> {
+                x: r.v[a]
+                room: 1 << (if b == 1 { 24 } else { 53 })
+                slow = x < 0 - room || x >= room
+                if slow { note(^r, x + 9) }
+                r.v[d] = bits_as(from_int(x), F64)
+            }
+            G_FCALL -> {
+                ^x: 17
+                loop k in [Int]{0, 2, 4, 6, 8, 10, 12, 14, 1, 3, 5, 7, 9, 11, 13, 15, 16, 17} { x = as_word(x * 7 + r.v[g.lists[a + k]]) }
+                out = if x & 31 == 0 { 1 } else { 0 }
+                note(^r, x)
+                r.v[d] = bits_as(Float{x & 65535}, F64)
             }
             flat.O_NOT -> r.v[d] = if signed(g.sort[a]) == 1 { -1 - r.v[a] } else { wrap(-1 - r.v[a], bits_of(g.sort[a]), 0) }
             flat.O_NEG -> r.v[d] = wrap(0 - r.v[a], bits_of(g.sort[a]), 1)
@@ -912,6 +1192,7 @@ noted: fn(w: ^flat.Work, cells: Int) {
 }
 spoil: fn(w: ^flat.Work) {
     loop reg in SPOIL { flat.imm(^w, reg, 1234567 + reg) }
+    loop x in 0..<16 { flat.sse(^w, 102, false, 118, x, x) }
     flat.imm(^w, 2, 0)
 }
 
@@ -968,6 +1249,31 @@ runtime: fn(cells: Int) -> Image {
     }
     flat.mov(^w, 0, 7)
     spoil(^w)
+    flat.b1(^w, 195)
+    // floats and numbers side by side: the hash is over the registers, then the stack
+    functions.push(w.code.len())
+    flat.imm(^w, 0, 17)
+    loop k in 0..<18 {
+        bytes(^w, [Int]{72, 107, 192, 7})
+        if k < 8 { flat.sse(^w, 102, k != 1, 126, k, 10) } else if k < 14 { flat.mov(^w, 10, flat.ARGUMENTS[k - 8]) } else { flat.load_mem(^w, 10, flat.RSP, 8 + (k - 14) * 8, if k == 17 { 4 } else { 8 }, 0) }
+        flat.rr(^w, 1, 10, 0)
+    }
+    flat.mov(^w, 7, 0)
+    noted(^w, cells)
+    flat.mov(^w, 1, 0)
+    flat.alu(^w, 4, 1, 65535)
+    flat.sse(^w, 242, true, 42, 0, 1)
+    flat.mov(^w, 2, 0)
+    flat.alu(^w, 4, 2, 31)
+    flat.alu(^w, 5, 2, 1)
+    flat.shift(^w, 5, 2, 63)
+    flat.b1(^w, 195)
+    // a number too long for a float
+    functions.push(w.code.len())
+    flat.mov(^w, 0, 7)
+    flat.alu(^w, 0, 7, 9)
+    noted(^w, cells)
+    flat.sse(^w, 242, true, 42, 0, 0)
     flat.b1(^w, 195)
     loop row in 0..<flat.ROUTINES {
         routines.push(w.code.len())
@@ -1189,6 +1495,8 @@ run: fn() {
     ^args: [[Int]]{}
     ^big_result: [Bool]{}
     ^rows_of: [Int]{}
+    // per function: its parameters' sorts, then its result's
+    ^sorts: [[Int]]{}
     loop k in 0..<count {
         g: make(first + k)
         ^given_args: [Int]{}
@@ -1205,7 +1513,10 @@ run: fn() {
         flat.prune(^w)
         flat.settle(^w)
         flat.emit(^w)
-        if given.len() > 3 { show(g, w) }
+        if given.len() > 3 {
+            show(g, w)
+            print("values {wanted[k].v}")
+        }
         starts.push(made.w.code.len())
         base: made.w.code.len()
         loop byte in w.code { made.w.code.push(byte) }
@@ -1221,6 +1532,10 @@ run: fn() {
         rows_of.push(w.op.len())
         args.push(^^given_args)
         big_result.push(g.result == AREA)
+        ^its: [Int]{}
+        loop s in 0..<g.params { its.push(g.sort[s]) }
+        its.push(g.result)
+        sorts.push(^^its)
     }
     // the driver
     start: HEAD + made.w.code.len()
@@ -1238,19 +1553,29 @@ run: fn() {
         absolute(^made.w, 137, 0, cells + 8)
         loop (n, reg) in flat.KEPT { flat.imm(^made.w, reg, 1111 * (n + 1)) }
         thread(^made.w, cells, first + k)
-        flat.alu(^made.w, 5, flat.RSP, 64)
+        flat.alu(^made.w, 5, flat.RSP, 192)
         hidden: if big_result[k] { 1 } else { 0 }
+        ^q: hidden
+        ^x: 0
+        ^down: 0
         loop (n, v) in args[k] {
-            q: n + hidden
-            if q < 6 { skip }
-            flat.imm(^made.w, 0, v)
-            flat.mem(^made.w, 137, 0, flat.RSP, (q - 6) * 8)
+            float: sorts[k][n] >= F64
+            if (if float { x >= 8 } else { q >= 6 }) {
+                flat.imm(^made.w, 0, v)
+                flat.mem(^made.w, 137, 0, flat.RSP, down * 8)
+                down += 1
+            } else if float {
+                flat.imm(^made.w, 0, v)
+                flat.sse(^made.w, 102, true, 110, x, 0)
+            } else { flat.imm(^made.w, flat.ARGUMENTS[q], v) }
+            if float { x += 1 } else { q += 1 }
         }
-        loop (n, v) in args[k] { if n + hidden < 6 { flat.imm(^made.w, flat.ARGUMENTS[n + hidden], v) } }
         if hidden == 1 { flat.imm(^made.w, 7, cells + 524288) }
         flat.b1(^made.w, 232)
         rel: starts[k] - made.w.code.len() - 4
         flat.b4(^made.w, rel)
+        given_back: sorts[k][sorts[k].len() - 1]
+        if given_back >= F64 { flat.sse(^made.w, 102, given_back == F64, 126, 0, 0) }
         if hidden == 1 {
             // 3 * the first word + the second + the last, when it came back whole
             flat.test(^made.w, 2)

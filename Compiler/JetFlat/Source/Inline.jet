@@ -125,7 +125,7 @@ numbered: fn(w: Work, k: ^Kept, s: Int) -> Int {
 // a debugger shows, VAR_WORDS each, by the numbers and rows of `w`.
 keep: fn(w: Work, k: ^Kept, vars: [Int]) -> Int {
     loop s in 0..<w.params { if w.defs[s] > 1 { return KEEP_WRITES_PARAM } }
-    loop i in 0..<w.op.len() { if (w.op[i] == O_STOP && w.a[i] < 0) || (w.op[i] == O_RETURN && w.b[i] == 1) { return KEEP_STOP_ARM } }
+    loop i in 0..<w.op.len() { if (w.op[i] == O_STOP && w.a[i] < 0) || w.op[i] >= O_TAIL || (w.op[i] == O_RETURN && w.b[i] == 1) { return KEEP_STOP_ARM } }
     fill(^k.num, w.kind.len(), -1)
     k.count = 0
     k.at.clear()
@@ -148,16 +148,23 @@ keep: fn(w: Work, k: ^Kept, vars: [Int]) -> Int {
     ^result: -1
     ^n: 0
     k.row_at.clear()
+    ^gone: false
     loop i in 0..<w.op.len() {
         op: w.op[i]
         k.row_at.push(n)
-        if op == O_NOP { skip }
+        // the stop of a row left out goes with it: it would take the way out
+        // of the row before
+        if op == O_NOP || (gone && op == O_STOP && (w.b[i] == ASK_NUMBER || w.b[i] == ASK_COLD)) {
+            gone = true
+            skip
+        }
+        gone = false
         reads: value_columns(op)
         ^a: w.a[i]
         ^b: w.b[i]
         ^c: w.c[i]
         if reads & 1 != 0 { a = numbered(w, ^k, a) }
-        if op == O_ADDRESS { a = kept_symbol(w, ^k, a) }
+        if op == O_ADDRESS || op == O_CELL { a = kept_symbol(w, ^k, a) }
         if reads & 2 != 0 { b = numbered(w, ^k, b) }
         if reads & 4 != 0 { c = numbered(w, ^k, c) }
         if op == O_CALL {
@@ -371,6 +378,10 @@ w_inline: fn(w: ^Work, k: ^Kept, id: Int, base: Int, count: Int, d: Int, out: In
             O_ADDRESS -> {
                 sym: symbol_in(^w, k, a)
                 w_address(^w, t, sym)
+            }
+            O_CELL -> {
+                sym: symbol_in(^w, k, a)
+                w_cell(^w, t, sym)
             }
             O_STACK -> w_stack(^w, t, a, b)
             O_MOVE -> w_transfer(^w, t, base + a, false, false, 0)
