@@ -34,7 +34,13 @@ ROW_NARROW: 9
 ROW_DIVIDE: 10
 ROW_MARKED: 11
 ROW_PLACE: 12
-ROW_REASONS: [String]{"taken", "type", "constant", "call", "value", "statement", "loop", "inner if", "big number", "narrowing", "divisor", "marked", "place"}
+// a type whose bytes FromTypes.jet doesn't know
+ROW_LAYOUT: 13
+// given away on one way only, or a field given away
+ROW_GONE: 14
+// a call may change a place read before it in the same step
+ROW_ORDER: 15
+ROW_REASONS: [String]{"taken", "type", "constant", "call", "value", "statement", "loop", "inner if", "big number", "narrowing", "divisor", "marked", "place", "layout", "given away", "order"}
 
 // Open constructs of the tape, FRAME words each: kind, statement, `owned` at
 // its start, how many arms are open, the walk's depth a `skip` and a `break` go to.
@@ -46,6 +52,8 @@ FRAME_LOOP: 1
 Feed: struct {
     // row to value, -1 for none; statement to its first own value
     value: [Int]{[Int]{}},
+    // row to the first of the further values its operations need
+    more: [Int]{[Int]{}},
     extra: [Int]{[Int]{}},
     // statement: for an arm what follows it (1 another arm or `else`), for a loop whether a `break` leaves it
     after: [Int]{[Int]{}},
@@ -78,6 +86,22 @@ Feed: struct {
     poll: Int{0},
     trap: Int{0},
     turn: Int{0},
+    to_word: Int{0},
+    alloc: Int{0},
+    out_of_bounds: Int{0},
+    // the types' bytes, kept from body to body
+    lay: Layouts{Layouts{}},
+    // where a place stands behind the value `place` answers
+    off: Int{0},
+    // arguments worked out for the calls in progress
+    args: [Int]{[Int]{}},
+    // words the body's operations share: the number, its value
+    words: [Int]{[Int]{}},
+    // one exact Int on its way from a record to its copy
+    part: Int{0},
+    parts: Bool{false},
+    // whether a call that gives a value may change a place
+    wild: Bool{false},
 }
 
 feed_new: fn() -> Feed { Feed{} }
@@ -108,6 +132,51 @@ expr_line: fn(f: ^Feed, tables: foundation.ASTTables, node: U32) -> Int {
 
 simple: fn(ty: U32) -> Bool { ty == check.TYPE_INT || ty == check.TYPE_BOOL || check.type_sized(ty) }
 
+// A type this path works with, its bytes known: 0, or why not.
+type_take: fn(f: ^Feed, program: check.Program, ty: U32) -> Int {
+    if simple(ty) { return 0 }
+    kind: program.type_kind[Int{ty}]
+    if kind != check.KIND_LIST && kind != check.KIND_STRUCT { return ROW_TYPE }
+    if !lay(^f.lay, program, ty) || (kind == check.KIND_LIST && !lay(^f.lay, program, program.type_row[Int{ty}])) { return ROW_LAYOUT }
+    0
+}
+
+// One more value of a type `type_take` let through: a list or a record is the
+// address of its bytes.
+value_of: fn(f: Feed, w: ^flat.Work, ty: U32) -> Int {
+    if simple(ty) { return value_add(^w, ty) }
+    flat.w_value(^w, flat.KIND_AGGREGATE, f.lay.size[Int{ty}], 64, 0, f.lay.drop[Int{ty}])
+    w.vals.len() - 1
+}
+
+made_of: fn(f: Feed, w: ^flat.Work, ty: U32) -> Int {
+    v: value_of(f, ^w, ty)
+    flat.w_made(^w, v)
+    v
+}
+
+pointer_made: fn(w: ^flat.Work) -> Int {
+    flat.w_value(^w, flat.KIND_POINTER, 8, 64, 0, flat.DROP_NONE)
+    v: w.vals.len() - 1
+    flat.w_made(^w, v)
+    v
+}
+
+// The value of the word `number`, made once a body.
+word_of: fn(f: ^Feed, w: ^flat.Work, number: Int) -> Int {
+    loop k in 0..<f.words.len() >> 1 { if f.words[k * 2] == number { return f.words[k * 2 + 1] } }
+    v: value_made(^w, INDEX)
+    f.words.push(number)
+    f.words.push(v)
+    v
+}
+
+// The same, once the words are made.
+word: fn(f: Feed, number: Int) -> Int {
+    loop k in 0..<f.words.len() >> 1 { if f.words[k * 2] == number { return f.words[k * 2 + 1] } }
+    -1
+}
+
 // One more value of a simple type; its number.
 value_add: fn(w: ^flat.Work, ty: U32) -> Int {
     if ty == check.TYPE_INT { flat.w_value(^w, flat.KIND_INT, 8, 64, 1, flat.DROP_INT) } else if ty == check.TYPE_BOOL { flat.w_value(^w, flat.KIND_BOOL, 1, 8, 0, flat.DROP_NONE) } else {
@@ -125,22 +194,35 @@ value_made: fn(w: ^flat.Work, ty: U32) -> Int {
 }
 
 WORD: U32{15}
+// a place in a list, a length: below 0 is far too large
+INDEX: U32{14}
 
 // ---- step 1
 
 // Reads every row of the checked body once: 0, or why the old path keeps it.
 rows_take: fn(f: ^Feed, w: ^flat.Work, body: check.Body, program: check.Program, tables: foundation.ASTTables, function: Int, line: Int) -> Int {
-    if program.func_marks[function] != check.MARK_KNOWN { return ROW_MARKED }
-    if body.fails != check.TYPE_NONE || (body.returns != check.TYPE_UNIT && !simple(body.returns)) { return ROW_TYPE }
+    if program.func_marks[function] & ~check.MARK_ROW != check.MARK_KNOWN { return ROW_MARKED }
+    if body.fails != check.TYPE_NONE { return ROW_TYPE }
+    unit: body.returns == check.TYPE_UNIT
+    if !unit {
+        why: type_take(^f, program, body.returns)
+        if why != 0 { return why }
+    }
     params: Int{program.func_start[function + 1] - program.func_start[function]}
-    loop at in Int{program.func_start[function]}..<Int{program.func_start[function + 1]} { if program.param_type[at] != program.param_type[at] & check.PARAM_TYPE { return ROW_TYPE } }
+    loop at in Int{program.func_start[function]}..<Int{program.func_start[function + 1]} { if program.param_type[at] & (check.PARAM_WRITE | check.PARAM_TAKE) != U32{0} && simple(program.param_type[at] & check.PARAM_TYPE) { return ROW_TYPE } }
+    loop flag in body.clean_flag { if flag != U32{0} { return ROW_GONE } }
     flat.w_begin(^w, line, params)
     loop ty in body.local_type {
-        if !simple(ty) { return ROW_TYPE }
-        ^_: value_add(^w, ty)
+        why: type_take(^f, program, ty)
+        if why != 0 { return why }
+        ^_: value_of(f, ^w, ty)
     }
     f.fixed = false
+    f.parts = false
+    f.wild = false
     f.value.clear()
+    f.more.clear()
+    f.words.clear()
     ^chosen: 0
     ^fact: 0
     loop n in 0..<body.node_kind.len() {
@@ -148,33 +230,81 @@ rows_take: fn(f: ^Feed, w: ^flat.Work, body: check.Body, program: check.Program,
         ty: body.node_type[n]
         a: Int{body.node_a[n]}
         b: Int{body.node_b[n]}
+        f.more.push(-1)
         if kind == check.NODE_LOCAL {
             f.value.push(a)
+            if !simple(ty) { copy_room(^f, ^w, body, n, ty) }
             skip
         }
         if kind == check.NODE_CALL {
             // A list's `push` is written as such a row too; only a call has its fact.
             loop fact < body.fact_kind.len() && body.fact_kind[fact] != check.FACT_CALLS { fact += 1 }
-            if fact == body.fact_kind.len() || body.fact_a[fact] != body.node_b[n] || body.fact_b[fact] != body.node_expr[n] { return ROW_CALL }
+            if fact == body.fact_kind.len() || body.fact_a[fact] != body.node_b[n] || body.fact_b[fact] != body.node_expr[n] {
+                if ty != check.TYPE_UNIT || program.type_kind[Int{body.node_type[a]}] != check.KIND_LIST { return ROW_CALL }
+                f.value.push(-1)
+                f.more[n] = w.vals.len()
+                if b > 0 { push_room(^f, ^w, program.type_row[Int{body.node_type[a]}]) }
+                skip
+            }
             fact += 1
-            if ty != check.TYPE_UNIT && !simple(ty) { return ROW_CALL }
-            loop at in Int{program.func_start[b]}..<Int{program.func_start[b + 1]} { if !simple(program.param_type[at]) { return ROW_CALL } }
+            if ty != check.TYPE_UNIT && type_take(^f, program, ty) != 0 { return ROW_CALL }
+            first: Int{program.func_start[b]}
+            loop at in first..<Int{program.func_start[b + 1]} {
+                into: program.param_type[at]
+                if type_take(^f, program, into & check.PARAM_TYPE) != 0 { return ROW_CALL }
+                if into & (check.PARAM_WRITE | check.PARAM_TAKE) == U32{0} { skip }
+                if simple(into & check.PARAM_TYPE) { return ROW_CALL }
+                if into & check.PARAM_WRITE != U32{0} && ty != check.TYPE_UNIT { f.wild = true }
+            }
             if program.func_marks[b] & ~(check.MARK_ROW | check.MARK_INLINE) != check.MARK_KNOWN { return ROW_CALL }
-            f.value.push(if ty == check.TYPE_UNIT { -1 } else { value_made(^w, ty) })
+            f.value.push(if ty == check.TYPE_UNIT { -1 } else { made_of(f, ^w, ty) })
             skip
         }
         if ty == check.TYPE_NEVER && kind == check.NODE_VALUE {
             f.value.push(-1)
             skip
         }
-        if !simple(ty) { return ROW_TYPE }
+        if !simple(ty) {
+            why: type_take(^f, program, ty)
+            if why != 0 { return why }
+        }
+        if kind == check.NODE_FIELD {
+            // a part of a value just made would need a home for the rest of it
+            if body.node_root[n] == U32{0} || !stands(body, a) { return ROW_PLACE }
+            if body.node_taken[n] == U8{1} { return ROW_GONE }
+            f.value.push(made_of(f, ^w, ty))
+            if !simple(ty) { copy_room(^f, ^w, body, n, ty) }
+            skip
+        }
+        if kind == check.NODE_INDEX {
+            if body.node_root[n] == U32{0} || !stands(body, a) || program.type_kind[Int{body.node_type[a]}] != check.KIND_LIST { return ROW_PLACE }
+            f.value.push(made_of(f, ^w, ty))
+            if !simple(ty) { copy_room(^f, ^w, body, n, ty) }
+            index_room(^f, ^w, n, ty)
+            skip
+        }
+        if kind == check.NODE_COPY {
+            if body.node_type[a] != ty { return ROW_VALUE }
+            f.value.push(made_of(f, ^w, ty))
+            if !simple(ty) && f.lay.ints[Int{ty}] > 0 { f.parts = true }
+            skip
+        }
+        if kind == check.NODE_MOVE {
+            if body.node_kind[a] != check.NODE_LOCAL { return ROW_GONE }
+            f.value.push(f.value[a])
+            skip
+        }
+        if kind == check.NODE_LIST || (kind == check.NODE_VALUE && !simple(ty)) {
+            if !literal_room(^f, ^w, body, program, n, ty, a, b) { return ROW_VALUE }
+            skip
+        }
         if kind == check.NODE_LITERAL {
             if body.node_b[n] & check.NUMBER_WIDE != U32{0} { return ROW_BIG }
             if ty == check.TYPE_INT && tables.ints[a] >= flat.HI { return ROW_BIG }
         } else if check.binary_kind(kind) {
             op: Int{kind - check.NODE_BINARY}
             under: body.node_type[a]
-            if !simple(under) { return ROW_TYPE }
+            if !simple(under) { return ROW_VALUE }
             if op >= 20 {
                 v: value_made(^w, ty)
                 flat.w_made(^w, v)
@@ -184,6 +314,7 @@ rows_take: fn(f: ^Feed, w: ^flat.Work, body: check.Body, program: check.Program,
             }
             if op == 3 || op == 7 || op == 19 { return ROW_VALUE }
             if op >= 4 && op <= 6 && under != check.TYPE_INT && !nonzero(body, tables, b) { return ROW_DIVIDE }
+            if f.wild && disturbed(body, program, a, b) { return ROW_ORDER }
         } else if kind == check.NODE_CONVERT {
             from: body.node_type[a]
             if !check.type_number(from) || !check.type_number(ty) { return ROW_NARROW }
@@ -200,12 +331,21 @@ rows_take: fn(f: ^Feed, w: ^flat.Work, body: check.Body, program: check.Program,
             } else if check.number_join(from, ty) != ty { return ROW_NARROW }
         } else if kind == check.NODE_CHOICE {
             chosen += 1
-            f.value.push(value_add(^w, ty))
+            f.value.push(value_of(f, ^w, ty))
             skip
         } else if kind == check.NODE_VALUE {
             // `true`, or a sign before the row it stands for: the same tag
             // holds a list's questions, whose operand is never the row before.
-            if ty == check.TYPE_BOOL && b == 0 && a < 2 {} else if a + 1 != n || b > 2 || body.node_type[a] != ty || (ty == check.TYPE_BOOL) != (b == 1) { return ROW_VALUE }
+            if ty == check.TYPE_BOOL && b == 0 && a < 2 {} else if a + 1 == n && b == 3 && program.type_kind[Int{body.node_type[a]}] == check.KIND_LIST {
+                // `xs.len()` and `xs.is_empty()`
+                if body.node_root[a] == U32{0} { return ROW_PLACE }
+                f.value.push(value_made(^w, ty))
+                if ty == check.TYPE_BOOL {
+                    f.more[n] = value_made(^w, INDEX)
+                    ^_: word_of(^f, ^w, 0)
+                }
+                skip
+            } else if a + 1 != n || b > 2 || body.node_type[a] != ty || (ty == check.TYPE_BOOL) != (b == 1) { return ROW_VALUE }
             if b == 2 {
                 v: value_made(^w, ty)
                 ^_: value_made(^w, ty)
@@ -217,19 +357,124 @@ rows_take: fn(f: ^Feed, w: ^flat.Work, body: check.Body, program: check.Program,
     }
     // only an arm of a claimed choice is ever asked for in `gives`
     if chosen > 0 { flat.stretch(^f.gives, body.node_kind.len()) }
-    why: tape_take(^f, ^w, body, tables, chosen > 0)
+    why: tape_take(^f, ^w, body, program, tables, chosen > 0)
     if why != 0 { return why }
     f.one = value_made(^w, check.TYPE_INT)
     f.spare = value_made(^w, check.TYPE_INT)
+    if f.parts {
+        // loaded, cloned: made again for each part, so never another's name
+        f.part = value_made(^w, check.TYPE_INT)
+        flat.w_made(^w, f.part)
+        ^_: value_made(^w, check.TYPE_INT)
+        flat.w_made(^w, f.part + 1)
+    }
     if f.fixed {
         f.path = w.vals.len()
         flat.w_value(^w, flat.KIND_POINTER, 8, 64, 0, flat.DROP_NONE)
         flat.w_made(^w, f.path)
         f.path_len = value_made(^w, WORD)
     }
-    unit: body.returns == check.TYPE_UNIT
-    flat.w_start(^w, if unit { flat.KIND_UNIT } else if body.returns == check.TYPE_INT { flat.KIND_INT } else if body.returns == check.TYPE_BOOL { flat.KIND_BOOL } else { flat.KIND_WORD }, if unit { 0 } else { 8 })
+    whole: !unit && !simple(body.returns)
+    flat.w_start(^w, if unit { flat.KIND_UNIT } else if whole { flat.KIND_AGGREGATE } else if body.returns == check.TYPE_INT { flat.KIND_INT } else if body.returns == check.TYPE_BOOL { flat.KIND_BOOL } else { flat.KIND_WORD }, if unit { 0 } else if whole { f.lay.size[Int{body.returns}] } else { 8 })
     0
+}
+
+// Whether row `n` is a place itself; a view may also start at a call's value.
+stands: fn(body: check.Body, n: Int) -> Bool {
+    kind: body.node_kind[n]
+    kind == check.NODE_LOCAL || kind == check.NODE_FIELD || kind == check.NODE_INDEX
+}
+
+// Room for a copy of place `n`, where a new owner gets one: the checker says so
+// (node_taken 2 and 3), or it counts as plain and is copied by being read.
+copy_room: fn(f: ^Feed, w: ^flat.Work, body: check.Body, n: Int, ty: U32) {
+    if body.node_taken[n] < U8{2} && !check.plain_value(body, ty) {
+        // a name given away may stand on `owned` as a value of this step
+        if body.node_taken[n] == U8{1} { f.more[n] = made_of(f, ^w, ty) }
+        return
+    }
+    f.more[n] = made_of(f, ^w, ty)
+    if f.lay.ints[Int{ty}] > 0 { f.parts = true }
+}
+
+// From more[n] + 1 on: the word, the length, the test, the data, the bytes in
+// front, the item's address, the site of the stop, the list's own address.
+index_room: fn(f: ^Feed, w: ^flat.Work, n: Int, ty: U32) {
+    // the copy's value stands first; without one its cell stays unused
+    at: w.vals.len()
+    if f.more[n] < 0 { f.more[n] = at - 1 }
+    ^_: value_made(^w, INDEX)
+    ^_: value_made(^w, INDEX)
+    ^_: value_made(^w, check.TYPE_BOOL)
+    ^_: pointer_made(^w)
+    ^_: value_made(^w, INDEX)
+    ^_: pointer_made(^w)
+    ^_: pointer_made(^w)
+    ^_: pointer_made(^w)
+    ^_: word_of(^f, ^w, 0)
+    ^_: word_of(^f, ^w, stride(f.lay, ty))
+}
+
+// The length, the room, the test, the data, the bytes in front, the item's
+// address, the new length, the item's own copy.
+push_room: fn(f: ^Feed, w: ^flat.Work, item: U32) {
+    ^_: value_made(^w, INDEX)
+    ^_: value_made(^w, INDEX)
+    ^_: value_made(^w, check.TYPE_BOOL)
+    ^_: pointer_made(^w)
+    ^_: value_made(^w, INDEX)
+    ^_: pointer_made(^w)
+    ^_: value_made(^w, INDEX)
+    if item == check.TYPE_INT { ^_: value_made(^w, item) }
+    ^_: word_of(^f, ^w, 1)
+    ^_: word_of(^f, ^w, stride(f.lay, item))
+}
+
+// A list or a record written out: its value, then for a list the data and the
+// bytes and the count, then one value for each part that needs it: an Int's own
+// copy, the place of a list or a record.
+literal_room: fn(f: ^Feed, w: ^flat.Work, body: check.Body, program: check.Program, n: Int, ty: U32, start: Int, count: Int) -> Bool {
+    listed: program.type_kind[Int{ty}] == check.KIND_LIST
+    v: made_of(f, ^w, ty)
+    f.value.push(v)
+    if listed {
+        // the data's address stands right behind the list
+        if count > 0 { ^_: pointer_made(^w) } else { ^_: word_of(^f, ^w, 0) }
+        if count > 0 {
+            ^_: word_of(^f, ^w, count)
+            ^_: word_of(^f, ^w, count * stride(f.lay, program.type_row[Int{ty}]))
+            ^_: word_of(^f, ^w, 8)
+        }
+    }
+    f.more[n] = w.vals.len()
+    ^before: -1
+    loop at in start..<start + count {
+        if body.list[at] == check.FIELD_OPEN { return false }
+        child: Int{body.list[at]}
+        // worked out in the order they are written: only that order is done
+        if child <= before || body.node_kind[child] == check.NODE_DEFAULT { return false }
+        before = child
+        part: body.node_type[child]
+        if part == check.TYPE_INT { ^_: value_made(^w, part) } else if simple(part) {} else { ^_: pointer_made(^w) }
+    }
+    true
+}
+
+// Whether an Int read at row `a` from a place may be ended by a call among the
+// rows up to `b`, which run before it is used.
+disturbed: fn(body: check.Body, program: check.Program, a: Int, b: Int) -> Bool {
+    if body.node_type[a] != check.TYPE_INT || (body.node_kind[a] != check.NODE_FIELD && body.node_kind[a] != check.NODE_INDEX) { return false }
+    changes(body, program, a + 1, b)
+}
+
+// Whether a call among rows `from` to `to` may change a place.
+changes: fn(body: check.Body, program: check.Program, from: Int, to: Int) -> Bool {
+    loop n in from..to {
+        if body.node_kind[n] != check.NODE_CALL || body.node_type[n] == check.TYPE_UNIT { skip }
+        callee: Int{body.node_b[n]}
+        loop at in Int{program.func_start[callee]}..<Int{program.func_start[callee + 1]} { if program.param_type[at] & check.PARAM_WRITE != U32{0} { return true } }
+    }
+    false
 }
 
 // A written number other than 0: the only divisor of a fixed width so far.
@@ -238,7 +483,7 @@ nonzero: fn(body: check.Body, tables: foundation.ASTTables, node: Int) -> Bool {
 }
 
 // The statements: which arm follows which, where each ends, what each makes.
-tape_take: fn(f: ^Feed, w: ^flat.Work, body: check.Body, tables: foundation.ASTTables, chosen: Bool) -> Int {
+tape_take: fn(f: ^Feed, w: ^flat.Work, body: check.Body, program: check.Program, tables: foundation.ASTTables, chosen: Bool) -> Int {
     ^arms: false
     f.frames.clear()
     f.extra.clear()
@@ -257,8 +502,16 @@ tape_take: fn(f: ^Feed, w: ^flat.Work, body: check.Body, tables: foundation.ASTT
         f.joins.push(0)
         if kind == {
             check.STMT_LET -> flat.w_made(^w, local)
-            check.STMT_SET -> {
-                if body.node_kind[local] != check.NODE_LOCAL { return ROW_PLACE }
+            check.STMT_SET -> if body.node_kind[local] != check.NODE_LOCAL {
+                ty: body.node_type[local]
+                if body.node_kind[local] != check.NODE_FIELD && body.node_kind[local] != check.NODE_INDEX { return ROW_PLACE }
+                if f.wild && !steady(body, local) && changes(body, program, local + 1, value) { return ROW_ORDER }
+                // the new value of its own, the old one
+                if simple(ty) {
+                    ^_: value_made(^w, ty)
+                    ^_: value_made(^w, ty)
+                }
+            } else if !simple(body.node_type[local]) {} else {
                 slot: Int{body.node_a[local]}
                 if bounds(f, body, slot) { return ROW_LOOP }
                 flat.w_made(^w, slot)
@@ -298,8 +551,16 @@ tape_take: fn(f: ^Feed, w: ^flat.Work, body: check.Body, tables: foundation.ASTT
             }
             check.STMT_LOOP | check.STMT_RANGE | check.STMT_FOREVER -> {
                 if kind == check.STMT_LOOP {
-                    if body.node_type[value] != check.TYPE_BOOL { return ROW_LOOP }
-                    ^_: value_made(^w, check.TYPE_BOOL)
+                    ty: body.node_type[value]
+                    if ty != check.TYPE_BOOL {
+                        if program.type_kind[Int{ty}] != check.KIND_LIST { return ROW_LOOP }
+                        each_room(^f, ^w, program.type_row[Int{ty}])
+                        flat.w_made(^w, local)
+                        if two_names(tables, body.stmt_syntax[s]) {
+                            f.test[s] = 1
+                            flat.w_made(^w, local + 1)
+                        }
+                    } else { ^_: value_made(^w, check.TYPE_BOOL) }
                 }
                 if kind == check.STMT_RANGE {
                     how: range_how(tables, body.stmt_syntax[s])
@@ -340,6 +601,42 @@ tape_take: fn(f: ^Feed, w: ^flat.Work, body: check.Body, tables: foundation.ASTT
     if f.frames.len() > 0 { ROW_STATEMENT } else { 0 }
 }
 
+// `loop item in list`: the test, the length, the data, the place, the bytes in
+// front, the item's address.
+each_room: fn(f: ^Feed, w: ^flat.Work, item: U32) {
+    ^_: value_made(^w, check.TYPE_BOOL)
+    ^_: value_made(^w, INDEX)
+    ^_: pointer_made(^w)
+    at: value_made(^w, INDEX)
+    flat.w_made(^w, at)
+    ^_: value_made(^w, INDEX)
+    ^_: pointer_made(^w)
+    ^_: word_of(^f, ^w, 0)
+    ^_: word_of(^f, ^w, 1)
+    ^_: word_of(^f, ^w, stride(f.lay, item))
+}
+
+two_names: fn(tables: foundation.ASTTables, syntax: U32) -> Bool {
+    row: Int{syntax - tables.stmt_base}
+    if tables.stmt_tag[row] != .Loop { return false }
+    if tables.loop_heads[Int{tables.extra[Int{tables.stmt_a[row]}]}] == .For(_, _, second, _, _) { return second != None }
+    false
+}
+
+// Whether every number in place `node` is a name or written out: such a one is
+// the same before and after the value is worked out.
+steady: fn(body: check.Body, node: Int) -> Bool {
+    ^at: node
+    loop body.node_kind[at] == check.NODE_FIELD || body.node_kind[at] == check.NODE_INDEX {
+        if body.node_kind[at] == check.NODE_INDEX {
+            number: body.node_kind[Int{body.node_b[at]}]
+            if number != check.NODE_LOCAL && number != check.NODE_LITERAL { return false }
+        }
+        at = Int{body.node_a[at]}
+    }
+    true
+}
+
 // Whether `slot` is the bound of an open range. The old path reads such a name
 // again each turn although a bound counts once; until that is settled the body
 // that changes it stays there.
@@ -377,6 +674,8 @@ choice_arm: fn(f: ^Feed, w: ^flat.Work, body: check.Body, node: Int, into: Int) 
         return
     }
     f.gives[node] = into
+    // the arm's list or record keeps its bytes, which a later value would fill
+    if body.node_kind[node] == check.NODE_LOCAL && body.node_taken[node] == U8{1} && body.local_flags[Int{body.node_a[node]}] & check.LOCAL_CHANGEABLE != U8{0} { f.gives[node] = -1 }
     if body.node_type[node] != check.TYPE_NEVER { flat.w_made(^w, into) }
 }
 
@@ -406,7 +705,12 @@ rows_feed: fn(f: ^Feed, w: ^flat.Work, body: check.Body, program: check.Program,
     f.owned.clear()
     f.frames.clear()
     f.sites.clear()
+    f.args.clear()
     flat.w_constant(^w, f.one, 1)
+    loop k in 0..<f.words.len() >> 1 { flat.w_constant(^w, f.words[k * 2 + 1], f.words[k * 2]) }
+    // what `^^` hands over is this body's to end
+    first: Int{program.func_start[Int{body.function}]}
+    loop at in first..<Int{program.func_start[Int{body.function} + 1]} { if program.param_type[at] & check.PARAM_TAKE != U32{0} { hold(^f, w, at - first) } }
     if f.fixed {
         flat.w_address(^w, f.path, f.path_symbol)
         flat.w_constant(^w, f.path_len, f.path_size)
@@ -420,10 +724,15 @@ rows_feed: fn(f: ^Feed, w: ^flat.Work, body: check.Body, program: check.Program,
         if kind == {
             check.STMT_LET -> {
                 step_line(^f, ^w, body, tables, value)
-                into(^f, ^w, body, program, tables, value, local)
-                if body.local_type[local] == check.TYPE_INT { f.owned.push(local) }
+                if simple(body.local_type[local]) {
+                    into(^f, ^w, body, program, tables, value, local)
+                    if body.local_type[local] == check.TYPE_INT { f.owned.push(local) }
+                } else { let_placed(^f, ^w, body, program, tables, value, local) }
             }
-            check.STMT_SET -> {
+            check.STMT_SET -> if body.node_kind[local] != check.NODE_LOCAL || !simple(body.node_type[local]) {
+                step_line(^f, ^w, body, tables, value)
+                set_placed(^f, ^w, body, program, tables, s, value, local)
+            } else {
                 step_line(^f, ^w, body, tables, value)
                 slot: Int{body.node_a[local]}
                 op: set_op(body, tables, s)
@@ -455,7 +764,12 @@ rows_feed: fn(f: ^Feed, w: ^flat.Work, body: check.Body, program: check.Program,
                     step_line(^f, ^w, body, tables, value)
                     mark: f.owned.len()
                     v: eval(^f, ^w, body, program, tables, value)
-                    leave_value(^f, ^w, v, mark)
+                    if body.returns == check.TYPE_UNIT || simple(body.returns) { leave_value(^f, ^w, v, mark) } else {
+                        // a name of this body's own goes out as it stands, a plain one too
+                        ^out: v
+                        if body.node_kind[value] != check.NODE_LOCAL || body.local_flags[v] & check.LOCAL_BORROWED != U8{0} || v < w.params { out = own(^f, ^w, body, program, value, v, mark) }
+                        leave(^f, ^w, out)
+                    }
                 }
             }
             check.STMT_JUMP -> {
@@ -493,7 +807,10 @@ rows_feed: fn(f: ^Feed, w: ^flat.Work, body: check.Body, program: check.Program,
                 scope_end(^f, ^w, f.frames[h - FRAME + 2])
                 flat.w_otherwise(^w)
             }
-            check.STMT_LOOP -> {
+            check.STMT_LOOP -> if body.node_type[value] != check.TYPE_BOOL {
+                step_line(^f, ^w, body, tables, value)
+                each_open(^f, ^w, body, program, tables, s, value, local)
+            } else {
                 step_line(^f, ^w, body, tables, value)
                 flat.w_open(^w, flat.O_BLOCK, -1)
                 flat.w_open(^w, flat.O_LOOP, -1)
@@ -519,7 +836,14 @@ rows_feed: fn(f: ^Feed, w: ^flat.Work, body: check.Body, program: check.Program,
                 if f.frames[h] == FRAME_IF {
                     loop _ in 0..<f.frames[h + 3] { flat.w_close(^w) }
                 } else {
+                    each: body.stmt_kind[begun] == check.STMT_LOOP && body.node_type[Int{body.stmt_value[begun]}] != check.TYPE_BOOL
                     ranged: body.stmt_kind[begun] == check.STMT_RANGE
+                    if each {
+                        flat.w_close(^w)
+                        at: f.extra[begun] + 3
+                        one: word(f, 1)
+                        flat.w_math(^w, flat.O_ADD, at, at, one, flat.MODE_WRAP)
+                    }
                     if ranged {
                         flat.w_close(^w)
                         next: f.extra[begun]
@@ -531,7 +855,7 @@ rows_feed: fn(f: ^Feed, w: ^flat.Work, body: check.Body, program: check.Program,
                     if !w.left { flat.w_jump(^w, 0) }
                     flat.w_close(^w)
                     flat.w_close(^w)
-                    if ranged {
+                    if ranged || each {
                         // the name, then a bound of its own
                         hold: f.frames[h + 3]
                         let_go_back(^f, ^w, hold)
@@ -559,32 +883,42 @@ frame: fn(f: ^Feed, kind: Int, s: Int, skip_to: Int, break_to: Int) {
 // The line of the step whose value is row `node`.
 step_line: fn(f: ^Feed, w: ^flat.Work, body: check.Body, tables: foundation.ASTTables, node: Int) { w.code_line = I64{expr_line(^f, tables, body.node_expr[node])} }
 
-end_value: fn(w: ^flat.Work, v: Int) { if w.vals[v].kind == flat.KIND_INT { flat.w_drop(^w, v, flat.DROP_INT) } }
+// Ends value `v` unless this way gave it away.
+end_value: fn(w: ^flat.Work, v: Int) {
+    how: w.vals[v].drop
+    if how != flat.DROP_NONE && w.vals[v].state != 2 { flat.w_drop(^w, v, how) }
+}
+
+// Value `v`, made or taken over here, is this body's to end.
+hold: fn(f: ^Feed, w: flat.Work, v: Int) { if w.vals[v].drop != flat.DROP_NONE { f.owned.push(v) } }
 
 // Ends what this step still owns from `mark` on, in the order it was made.
 let_go: fn(f: ^Feed, w: ^flat.Work, mark: Int) {
-    loop k in mark..<f.owned.len() { flat.w_drop(^w, f.owned[k], flat.DROP_INT) }
-    loop f.owned.len() > mark { ^_: f.owned.pop() }
+    loop k in mark..<f.owned.len() {
+        v: f.owned[k]
+        end_value(^w, v)
+    }
+    forget(^f, mark)
 }
+
+forget: fn(f: ^Feed, mark: Int) { loop f.owned.len() > mark { ^_: f.owned.pop() } }
 
 // The same for names, newest first.
 let_go_back: fn(f: ^Feed, w: ^flat.Work, mark: Int) {
     loop f.owned.len() > mark {
         v: f.owned.pop() ?? 0
-        flat.w_drop(^w, v, flat.DROP_INT)
+        end_value(^w, v)
     }
 }
 
-scope_end: fn(f: ^Feed, w: ^flat.Work, mark: Int) {
-    if w.left { loop f.owned.len() > mark { ^_: f.owned.pop() } } else { let_go_back(^f, ^w, mark) }
-}
+scope_end: fn(f: ^Feed, w: ^flat.Work, mark: Int) { if w.left { forget(^f, mark) } else { let_go_back(^f, ^w, mark) } }
 
 // Every name and step value ends, newest first, and the function is left.
 leave: fn(f: ^Feed, w: ^flat.Work, v: Int) {
     ^k: f.owned.len() - 1
     loop k >= 0 {
         s: f.owned[k]
-        if s != v { flat.w_drop(^w, s, flat.DROP_INT) }
+        if s != v { end_value(^w, s) }
         k -= 1
     }
     flat.w_leave(^w, v, false)
@@ -603,7 +937,11 @@ leave_value: fn(f: ^Feed, w: ^flat.Work, v: Int, mark: Int) {
 into: fn(f: ^Feed, w: ^flat.Work, body: check.Body, program: check.Program, tables: foundation.ASTTables, node: Int, to: Int) {
     mark: f.owned.len()
     v: eval(^f, ^w, body, program, tables, node)
-    hand(^f, ^w, v, to, mark)
+    if simple(body.node_type[node]) { hand(^f, ^w, v, to, mark) } else {
+        whole: own(^f, ^w, body, program, node, v, mark)
+        take_over(^w, to, whole)
+        forget(^f, mark)
+    }
 }
 
 // Value `v` to `to`: one this step made goes over, another's is cloned.
@@ -658,7 +996,10 @@ stop: fn(f: ^Feed, w: ^flat.Work, ask: Int, routine: Int) {
     flat.w_way_begin(^w)
     // node 1 ends the runtime's cleanup, which a way out with nothing to free skips
     ^node: 1
-    loop v in f.owned { node = Int{flat.w_way_drop(^w, node, v, flat.DROP_INT)} }
+    loop v in f.owned { if w.vals[v].state != 2 {
+        how: w.vals[v].drop
+        node = Int{flat.w_way_drop(^w, node, v, how)}
+    } }
     flat.w_stop(^w, if node == 1 { 0 } else { node }, ask, routine)
 }
 }
