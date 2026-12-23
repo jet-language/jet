@@ -1,29 +1,33 @@
 use {
     files: core.files
+    gzip: core.compress.gzip
     process: core.process
     infra
+    registry
+    wire
 }
 
 priv box: fn(label: String, name: String) -> infra.Resource {
     ^fields: infra.fields()
     fields.put("name", name)
-    infra.Resource{provider: "test/fake", kind: "fake_box", label: label.copy(), fields: fields}
+    infra.Resource{provider: "test/fake", version: "1.0.0", kind: "fake_box", label: label.copy(), fields: fields}
 }
 
-// Runs the deployment in Fixtures/Granted, or one of its cases.
+// Builds the deployment in Fixtures/Granted and runs it, or one of its cases.
 priv run_fixture: fn(case: String, deny: String{""}) -> process.ProcessReceipt {
     jet: process.env_nonempty("JET_BIN") ?? (process.env_nonempty("JET") ?? "jet")
-    ^args: [String]{jet, "run"}
-    if deny != "" { args.extend([String]{"--deny", deny.copy()}) }
-    args.push(
-        if files.is_file("Jetpack/Infra/infra.jet") {
-            "Jetpack/Infra/Fixtures/Granted"
-        } else {
-            "Fixtures/Granted"
-        },
-    )
-    if case != "" { args.extend([String]{"--", case.copy()}) }
-    process.cmd(args).run() !! panic("run the fixture: {err}")
+    here: if files.is_file("Jetpack/Infra/infra.jet") {
+        "Jetpack/Infra/Fixtures/Granted"
+    } else {
+        "Fixtures/Granted"
+    }
+    if deny != "" {
+        return process.cmd([String]{jet, "run", "--deny", deny.copy(), here}).run() !! panic("run the fixture: {err}")
+    }
+    folder: files.temp_dir("infra-fixture") !! panic("{err}")
+    made: process.cmd([String]{jet, "build", here, "--output-dir", folder.path.copy()}).run() !! panic("build the fixture: {err}")
+    assert(made.success, made.errors)
+    process.cmd([String]{files.join(folder.path, "run"), case.copy()}).run() !! panic("run the fixture: {err}")
 }
 
 #Test("Infra/plan_value_and_grants") {
@@ -79,4 +83,194 @@ priv run_fixture: fn(case: String, deny: String{""}) -> process.ProcessReceipt {
 #Test("Infra/state_lock_hides_secrets") {
     done: run_fixture("state_lock_hides_secrets")
     assert(done.success, done.errors)
+}
+
+#Test("Infra/a_preview_knows_what_stays") {
+    done: run_fixture("a_preview_knows_what_stays")
+    assert(done.success, done.errors)
+}
+
+#Test("Infra/another_provider_is_a_change") {
+    done: run_fixture("another_provider_is_a_change")
+    assert(done.success, done.errors)
+}
+
+#Test("Infra/a_stale_plan_is_refused") {
+    done: run_fixture("a_stale_plan_is_refused")
+    assert(done.success, done.errors)
+}
+
+#Test("Infra/an_apply_cut_off_before") {
+    done: run_fixture("an_apply_cut_off_before")
+    assert(done.success, done.errors)
+}
+
+#Test("Infra/an_apply_cut_off_after") {
+    done: run_fixture("an_apply_cut_off_after")
+    assert(done.success, done.errors)
+}
+
+#Test("Infra/a_damaged_state_is_refused") {
+    done: run_fixture("a_damaged_state_is_refused")
+    assert(done.success, done.errors)
+}
+
+// A ZIP archive as an attacker can write one: every number is free.
+priv Zip: struct {
+    name: String{"terraform-provider-x_v1"},
+    // its name in front of the data
+    inner: String{"terraform-provider-x_v1"},
+    body: [U8]{"a provider ".repeat(400).bytes()},
+    method: Int{8},
+    flags: Int{8},
+    mode: Int{0x81ED},
+    // added to the numbers the directory gives
+    more_packed: Int{0},
+    more_whole: Int{0},
+    more_crc: Int{0},
+    more_header: Int{0},
+    more_name: Int{0},
+    more_directory: Int{0},
+    count: Int{1},
+    comment: Int{0},
+
+    bytes: fn(self) -> [U8] {
+        file: gzip.compress(self.body) !! panic("{err}")
+        packed: file[10..<file.len() - 8].copy()
+        ^out: number(0x04034B50, 4).concat(number(20, 2)).concat(number(self.flags, 2)).concat(number(self.method, 2)).concat(number(0, 16))
+        out = out.concat(number(self.inner.bytes().len(), 2)).concat(number(0, 2)).concat(self.inner.bytes()).concat(packed)
+        at: out.len()
+        loop _ in 0..<self.count {
+            out = out.concat(number(0x02014B50, 4)).concat(number(0x0314, 2)).concat(number(20, 2)).concat(number(self.flags, 2)).concat(number(self.method, 2)).concat(number(0, 4))
+            out = out.concat(number(crc_of(file) + self.more_crc, 4)).concat(number(packed.len() + self.more_packed, 4)).concat(number(self.body.len() + self.more_whole, 4))
+            out = out.concat(number(self.name.bytes().len() + self.more_name, 2)).concat(number(0, 8)).concat(number(0, 2)).concat(number(self.mode, 2)).concat(number(self.more_header, 4)).concat(self.name.bytes())
+        }
+        size: out.len() - at
+        out.concat(number(0x06054B50, 4)).concat(number(0, 4)).concat(number(self.count, 2)).concat(number(self.count, 2)).concat(number(size, 4)).concat(number(at + self.more_directory, 4)).concat(number(self.comment, 2))
+    }
+}
+
+priv crc_of: fn(file: [U8]) -> Int {
+    ^value: 0
+    loop index in 0..<4 { value += (Int{file[file.len() - 8 + index]}) << (8 * index) }
+    value
+}
+
+priv number: fn(value: Int, width: Int) -> [U8] {
+    [loop index in 0..<width { U8{(value >> (8 * index)) & 255} }]
+}
+
+// Unpacks into a folder inside another one; true when it is refused. Nothing
+// may appear beside the folder, and nothing but the program in it.
+priv unpack_refused: fn(raw: [U8]) -> Bool {
+    outer: files.temp_dir("infra-zip") !! panic("{err}")
+    target: files.join(outer.path, "in")
+    files.create_dir_all(target) !! panic("{err}")
+    ^refused: false
+    _: registry.unpack(raw, target) !! {
+        refused = true
+        ""
+    }
+    beside: files.list_dir(outer.path) !! panic("{err}")
+    assert_eq(beside.len(), 1)
+    inside: files.list_dir(target) !! panic("{err}")
+    assert(inside.len() <= 1, "more than the program")
+    loop entry in inside {
+        assert(files.is_file(files.join(target, entry.name)) && entry.name.starts_with("terraform-provider-"), entry.name)
+        size: files.filesize(files.join(target, entry.name)) !! panic("{err}")
+        assert(size < 1000000, "wrote {size} bytes")
+    }
+    refused
+}
+
+#Test("Infra/a_hostile_archive_is_refused") {
+    good: Zip{}.bytes()
+    folder: files.temp_dir("infra-zip-good") !! panic("{err}")
+    path: registry.unpack(good, folder.path) !! panic(err.reason)
+    assert_eq(files.read_bytes(path) !! panic("{err}"), Zip{}.body)
+    named: fn(name: String) -> Zip { Zip{name: name.copy(), inner: name.copy()} }
+    loop bad in
+        [Zip]{
+        named("terraform-provider-x/../../../y"),
+        named("../terraform-provider-x"),
+        named("/terraform-provider-x"),
+        named("terraform-provider-..\\..\\x"),
+        named("terraform-provider-x\u{0}y"),
+        named(""),
+        named("LICENSE"),
+        named("terraform-provider-{"x".repeat(5000)}/y"),
+        Zip{inner: "terraform-provider-x_v2"},
+        Zip{inner: "x"},
+        // a link, a folder, a device
+        Zip{mode: 0xA1FF},
+        Zip{mode: 0x41ED},
+        Zip{mode: 0x21ED},
+        // stored, unknown, encrypted
+        Zip{method: 0},
+        Zip{method: 99},
+        Zip{flags: 9},
+        // sizes that don't fit
+        Zip{more_packed: 1},
+        Zip{more_packed: -1},
+        Zip{more_packed: 0x7FFFFFFF},
+        Zip{more_whole: 1},
+        Zip{more_whole: -1},
+        Zip{more_whole: 0x7FFFFFFF},
+        Zip{more_crc: 1},
+        Zip{more_header: 1},
+        Zip{more_header: 0x7FFFFFFF},
+        Zip{more_name: 1},
+        Zip{more_name: 60000},
+        Zip{more_directory: 1},
+        Zip{more_directory: -1},
+        Zip{more_directory: 0x7FFFFFFF},
+        Zip{comment: 1},
+        Zip{count: 0},
+        Zip{count: 2},
+        Zip{count: 500, body: "x".bytes(), name: "y", inner: "y"},
+        Zip{body: [U8]{}},
+    } { assert(unpack_refused(bad.bytes()), "took {bad.name.len()} {bad:Debug}".slice(0, 300)) }
+    assert(unpack_refused([U8]{}))
+    assert(unpack_refused([loop _ in 0..<100000 { U8{0x50} }]))
+    // cut off anywhere, or with something behind it
+    loop part in 0..<60 {
+        cut: part * 7919 % good.len()
+        assert(unpack_refused(good[0..<cut].copy()), "took the first {cut} bytes")
+    }
+    loop less in 1..<70 {
+        assert(unpack_refused(good[0..<good.len() - less].copy()), "took all but {less} bytes")
+    }
+    assert(unpack_refused(good.concat([U8]{0})))
+}
+
+// 60 MB of zeros in 60 KB, announced as one byte: hardly any of it is written.
+#Test("Infra/an_archive_unpacks_to_what_it_announces") {
+    size: 60000000
+    assert(unpack_refused(Zip{body: [loop _ in 0..<size { U8{0} }], more_whole: 1 - size}.bytes()))
+}
+
+// Every single changed byte: refused, or the very same program.
+#Test("Infra/a_changed_byte_never_changes_the_program") {
+    sample: Zip{body: "a small provider, small provider".bytes()}
+    good: sample.bytes()
+    loop index in 0..<good.len() {
+        loop change in [Int]{1, 128, 255} {
+            ^bad: good.copy()
+            bad[index] = U8{(Int{good[index]}) ~ change}
+            folder: files.temp_dir("infra-zip-bit") !! panic("{err}")
+            if registry.unpack(bad, folder.path) == .Ok(path) {
+                assert_eq(files.read_bytes(path) !! panic("{err}"), sample.body)
+            }
+        }
+    }
+}
+
+// What a provider sends is read as whole messages or not at all.
+#Test("Infra/hostile_messages_are_refused") {
+    endless: [loop _ in 0..<11 { U8{255} }]
+    huge: [U8]{18, 255, 255, 255, 255, 255, 255, 255, 255, 127, 1}
+    loop raw in
+        [[U8]]{endless.copy(), huge, [U8]{18, 5, 1}, [U8]{8}, [U8]{9, 0}, [U8]{13, 0, 0}, [U8]{11}, [U8]{15, 1}} {
+        assert(wire.read(raw) == None)
+    }
 }

@@ -51,15 +51,16 @@ run: fn() -[Env, Exec, FS, IO, Net, Rand, Secret, State, Time]> {
     ^broken: [infra.Provider]{source, mock(path, ["host"])}
     again: infra.open(random.SOURCE, random.Provider{}) !! panic("{err.message()}")
     ^fine: [infra.Provider]{again, mock(path, [String]{})}
-    unsaved: fn(_: infra.State) {}
+    kept_in: files.join(path, "state")
+    seal: fn() -> crypto.Secret { crypto.Secret.from_text("lock key") }
 
-    failed: infra.apply(plan(wanted("10.0.0.0/16", 20)), ^broken, unsaved)
+    failed: infra.apply(plan(wanted("10.0.0.0/16", 20)), ^broken, kept_in, seal())
     print("the host fails: {(failed.problem ?? panic("it didn't fail")).message()}")
     assert_eq(failed.state.addresses(), ["random_password.admin", "{KIND}.host", "{KIND}.network"])
 
     retry: plan(wanted("10.0.0.0/16", 20), failed.state)
     assert_eq(steps(retry), "Replace {KIND}.host")
-    made: finish(infra.apply(retry, ^fine, unsaved, destroy: true))
+    made: finish(infra.apply(retry, ^fine, kept_in, seal(), destroy: true))
     print("then, without making the others again: {there(path)}")
     assert_eq(there(path), "host.json network.json")
     assert_eq(plan(wanted("10.0.0.0/16", 20), made).steps.len(), 0)
@@ -67,13 +68,12 @@ run: fn() -[Env, Exec, FS, IO, Net, Rand, Secret, State, Time]> {
     text: files.read("{path}/host.json") !! panic("{err}")
     secret: text.split("network ").to_list().last() ?? ""
     assert(text.contains("network ") && !made.text().contains(secret.split("\"").to_list().first() ?? "?"))
-    address: infra.store(path, made, crypto.Secret.from_text("lock key")) !! panic("{err.message()}")
-    kept: infra.load(path, address, crypto.Secret.from_text("lock key")) !! panic("{err.message()}")
+    kept: infra.load(kept_in, seal()) !! panic("{err.message()}")
 
     changed: infra.preview(plan(wanted("10.1.0.0/16", 24), kept), ^fine) !! panic("{err.message()}")
     print(changed.text())
     assert_eq(steps(changed), "Replace random_password.admin, Update {KIND}.network, Update {KIND}.host")
-    after: finish(infra.apply(changed, ^fine, unsaved, destroy: true))
+    after: finish(infra.apply(changed, ^fine, kept_in, seal(), destroy: true))
     assert((files.read("{path}/network.json") !! "").contains("10.1.0.0/16"))
 
     files.remove("{path}/network.json") !! panic("{err}")
@@ -81,11 +81,11 @@ run: fn() -[Env, Exec, FS, IO, Net, Rand, Secret, State, Time]> {
     drift: plan(wanted("10.1.0.0/16", 24), seen)
     print("the network was deleted by hand: {steps(drift)}")
     assert_eq(steps(drift), "Create {KIND}.network, Update {KIND}.host")
-    healed: finish(infra.apply(drift, ^fine, unsaved))
+    healed: finish(infra.apply(drift, ^fine, kept_in, seal()))
 
-    fewer: finish(infra.apply(plan(wanted("10.1.0.0/16", 24, second: false), healed), ^fine, unsaved, destroy: true))
+    fewer: finish(infra.apply(plan(wanted("10.1.0.0/16", 24, second: false), healed), ^fine, kept_in, seal(), destroy: true))
     assert_eq(there(path), "network.json")
-    gone: finish(infra.apply(plan([infra.Described]{}, fewer), ^fine, unsaved, destroy: true))
+    gone: finish(infra.apply(plan([infra.Described]{}, fewer), ^fine, kept_in, seal(), destroy: true))
     assert_eq(there(path), "")
     assert_eq(gone.addresses().len(), 0)
     print("all gone again")

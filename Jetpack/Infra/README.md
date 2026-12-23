@@ -36,14 +36,16 @@ it decides the order. Number and flag fields take `logs.ref("name")` itself.
 To make it so, open the provider and apply:
 
 ```jet
+key: crypto.Secret.from_text(password)
+before: infra.load("infra-state", key)!
 ^providers: [infra.Provider]{infra.open(aws.SOURCE, aws.Provider{region: Val("eu-west-1")})!}
 change: infra.preview(infra.plan([data, logs], before)!, ^providers)!
 print(change.text())
-done: infra.apply(change, ^providers, fn(state: infra.State) { keep_state(state) })
+done: infra.apply(change, ^providers, "infra-state", key)
 ```
 
-- `before` is what the last apply left: `infra.nothing()` the first time, then
-  `infra.load(directory, address, key)`.
+- `before` is what the last apply left in the folder `infra-state`, and empty
+  the first time.
 - `infra.refresh` asks the providers what is really there, so that a change
   made by hand shows in the next plan.
 - `infra.preview` asks the providers about the plan without changing anything.
@@ -51,28 +53,48 @@ done: infra.apply(change, ^providers, fn(state: infra.State) { keep_state(state)
 - `infra.apply` deletes and replaces only with `destroy: true`. It first has
   every step accepted by its provider.
 
+A plan fits only the state it was made from. If another apply came between,
+`apply` changes nothing and says `Problem.Stale`: load the state and plan again.
+While one apply is at work, a second gets `Problem.Busy`.
+
+The provider and its version count as part of a resource. A new version shows
+as `another version of hashicorp/aws: 5.94.1 -> 5.95.0` and leaves the resource
+in place. Another provider is a replacement: give `apply` both, the old one
+deletes and the new one makes.
+
 ## When an apply fails
 
-`done.problem` says what stopped it and `done.state` what exists now. Keep that
-state in both cases: a retry goes on from there and makes nothing twice. The
-function given to `apply` gets the state before each create and after each step,
-for a program that is stopped half-way.
+`done.problem` says what stopped it and `done.state` what exists now. A retry
+goes on from there and makes nothing twice.
 
-A resource that was only half made is on record and is replaced next time. If
-the provider's answer is lost during a create, nobody knows whether the resource
-exists. Every plan then stops with `Problem.Unknown`. Look; if it isn't there,
-call `state.forget(address)`.
+The state is written before and after everything a provider does, so this also
+holds when the program is killed or the provider's answer is lost. What was
+under way then is marked, and every plan stops with `Problem.Unknown`:
+
+- After a change or a delete, `infra.refresh` looks and settles it.
+- After a create, no one knows the new resource's id. Look for it and delete it
+  there, then call `state.forget(address)`; the next plan makes it again.
+
+A resource that was only half made is on record and is replaced next time.
 
 ## State and secrets
 
-`infra.store(directory, state, key)` writes the state as a lock named after the
-SHA-256 of its content and returns that name. Sensitive attributes, and other
-texts that contain them, are encrypted with `key`; plans and states print them
-as `(secret)`. A sensitive field takes a `core.crypto.Secret`.
+The folder holds a lock for each apply, named after the SHA-256 of its content,
+and the file `current` with the name of the newest. Everything is sealed with
+`key`: a lock that was changed or cut off, or that has another key, is refused.
+Sensitive attributes, and other texts that contain them, are encrypted; plans
+and states print them as `(secret)`. A sensitive field takes a
+`core.crypto.Secret`.
+
+Two things the folder can't notice. If someone puts back an older `current`
+with its lock, that is a valid state, only an old one: `refresh` before you
+plan. And only programs on one machine see each other's applies: a folder that
+is copied or synced between machines needs a lock of its own.
 
 ## Authority
 
-Planning has no effects. Applying needs `Net` and `Secret`. Starting a provider
+Planning has no effects. Applying needs `Net` and `Secret`, and `FS`, `Env` and
+`Rand` for the state. Starting a provider
 also needs `Exec`, `Env`, `FS`, `Rand`, `State` and `Time`: it is a program of
 its own, downloaded from the OpenTofu registry, checked against the hash in the
 generated file and kept in `~/.cache/jet-infra`. It ends with your program.
