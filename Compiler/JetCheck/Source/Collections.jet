@@ -70,14 +70,19 @@ text_literal: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Na
 
 // Whether the String local at `node` may be a window of another text
 // (`x: s.trim()`): a map keeps no such key without a written copy (E0120).
-text_window: fn(body: Body, node: Int) -> Bool {
+text_window: fn(body: Body, program: Program, node: Int) -> Bool {
     if body.node_type[node] != TYPE_STRING || body.node_kind[node] != NODE_LOCAL { return false }
     ^at: body.stmt_kind.len()
     loop at > 0 {
         at -= 1
         if body.stmt_kind[at] != STMT_LET || body.stmt_local[at] != body.node_a[node] { skip }
-        made: body.node_kind[Int{body.stmt_value[at]}]
-        return made != NODE_TEXT && made != NODE_COPY && made != NODE_CALL && made != NODE_FIELD && made != NODE_INDEX
+        made: Int{body.stmt_value[at]}
+        // A whole name handed on: Own.jet moves it, a window with it.
+        if body.node_kind[made] == NODE_LOCAL { return text_window(body, program, made) }
+        // Only of a name (string_view_call_sources), and a `slice` is a text of its own.
+        if body.node_kind[made] == NODE_METHOD { return program.methods.row_lends[Int{body.node_a[made]}] == U8{1} && body.node_kind[Int{body.list[Int{body.node_b[made]}]}] == NODE_LOCAL }
+        kind: body.node_kind[made]
+        return kind != NODE_TEXT && kind != NODE_COPY && kind != NODE_CALL && kind != NODE_FIELD && kind != NODE_INDEX && kind != NODE_CHOICE && kind != NODE_FALLBACK && kind != NODE_LITERAL
     }
     // A parameter, a loop's item or a pattern's name.
     false
@@ -91,7 +96,7 @@ slot_read: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameT
     if program.type_kind[Int{ty}] != KIND_CORE || view_type(program, ty) || !plain_value(body, element) { return refuse(^body, 307) }
     index: expr(^body, ^program, file, names, tables, key_node, key)
     if index < 0 { return -1 }
-    if !fits(program, ^body, tables, index, key) || text_window(body, index) { return refuse(^body, 307) }
+    if !fits(program, ^body, tables, index, key) || text_window(body, program, index) { return refuse(^body, 307) }
     // Worked out only when the key is missing.
     outer: body.block
     ^_: apart(^body)
@@ -135,7 +140,7 @@ item_read: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameT
         if !type_number(body.node_type[index]) { return refuse(^body, 307) }
         // A position of a fixed width stands for the Int it names.
         index = number_widen(^body, index, TYPE_INT, body.node_expr[index])
-    } else if !fits(program, ^body, tables, index, key) || text_window(body, index) { return refuse(^body, 307) }
+    } else if !fits(program, ^body, tables, index, key) || text_window(body, program, index) { return refuse(^body, 307) }
     // JetSema adds the panic edge for every list, map and range index.
     if METHOD_PANIC < 0 { fact(^body, FACT_OPEN, U32{0}, node) } else { fact(^body, FACT_EFFECT, U32{METHOD_PANIC}, node) }
     return node_add(^body, NODE_INDEX, element, U32{place}, U32{index}, node)
