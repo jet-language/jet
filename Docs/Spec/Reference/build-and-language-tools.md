@@ -30,6 +30,34 @@ no new Jet language tokens, so editor grammars (`Tools/Editors/`) require no
 syntax-highlight changes. Example:
 [`Examples/Tooling/Primer/Primer.jet`](../../../Examples/Tooling/Primer/Primer.jet).
 
+### Source notes (`jet inspect notes`)
+
+A line comment written `//@name` or `//@name(value)` is a note for people and
+tools. The name is letters, digits, `_` and `-`, straight after `//@`; what
+follows is the note's text:
+
+```jet
+total: fn(prices: [Int]) -> Int {
+    prices.sum() //@owner(shop) ask before changing
+}
+```
+
+`jet inspect notes [TARGET] [--tag NAME] [--module NAME] [--json]` lists the
+notes of the project, or of the file or folder `TARGET`, each with its file and
+line. `--tag` and `--module` narrow the list, and the two combine:
+
+```text
+$ jet inspect notes --tag owner
+1 note
+  shop.jet:2  @owner(shop)  ask before changing
+```
+
+The command compiles nothing, so it also answers for a program that doesn't
+check. In an editor, the file outline shows a file's notes and the workspace
+search finds them by tag. Notes are plain comments: they change nothing in the
+built program but the fingerprint of the source file that its debug information
+holds.
+
 ### Build options
 
 Build options come from one table (`JET_BUILD_OPTIONS`). Each row is

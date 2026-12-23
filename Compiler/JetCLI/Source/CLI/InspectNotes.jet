@@ -1,0 +1,83 @@
+// `jet inspect notes [TARGET] [--tag NAME] [--module NAME] [--json]`: the
+// `//@name` notes in the source of a file, a folder or, with no target, the
+// project. It reads the files `jet fmt` reads and compiles nothing, so it
+// answers for a program that doesn't check.
+use {
+    casing: jet_foundation.casing
+    cli_files: core.files
+    lexer: jet_lexer.shared
+    verbs: jet_driver.verbs
+}
+use status
+
+NoteRow: struct {
+    file: String,
+    module_name: String,
+    note: lexer.SourceNote,
+}
+
+// The value after the last `flag` of `options`.
+note_option: fn(options: [String], flag: String) -> String? {
+    ^found: String?{None}
+    loop index in 0..<options.len() - 1 {
+        if options[index] == flag { found = Val(options[index + 1].copy()) }
+    }
+    found
+}
+
+notes_text: fn(rows: [NoteRow]) -> String {
+    if rows.len() == 0 { return "No notes found.\n" }
+    places: [loop row in rows { "{row.file}:{row.note.line}" }]
+    tags: [loop row in rows { if row.note.value == .Val(value) { "@{row.note.tag}({value})" } else { "@{row.note.tag}" } }]
+    ^place_width: 0
+    ^tag_width: 0
+    loop place in places { if place.len() > place_width { place_width = place.len() } }
+    loop tag in tags { if tag.len() > tag_width { tag_width = tag.len() } }
+    ^out: "{rows.len()} {if rows.len() == 1 { "note" } else { "notes" }}\n"
+    loop (index, row) in rows {
+        line: "  {shared5.pad2(places[index], place_width)}  {shared5.pad2(tags[index], tag_width)}  {row.note.text}"
+        out = "{out}{line.trim_end()}\n"
+    }
+    out
+}
+
+notes_json: fn(rows: [NoteRow]) -> String {
+    values: [loop row in rows { status.object3(
+        [status.Field2]{
+            status.field4("file", status.text10(row.file)),
+            status.field4("line", status.int2(row.note.line)),
+            status.field4("module", status.text10(row.module_name)),
+            status.field4("tag", status.text10(row.note.tag)),
+            status.field4("value", if row.note.value == .Val(value) { status.text10(value) } else { status.Value2.Null }),
+            status.field4("text", status.text10(row.note.text)),
+        },
+    ) }]
+    "{status.render10("inspect.notes", true, [status.Field2]{status.field4("notes", status.array3(values))})}\n"
+}
+
+shared5: module {
+inspect_notes: fn(request: Request2, color: Bool{false}, json: Bool{false}) -[FS, Env]> Plan4 {
+    fix: "run `jet inspect notes [TARGET] [--tag NAME] [--module NAME]`"
+    cwd: cli_files.cwd() !! "."
+    target: if request.scope == {
+        .Package -> manifest_root(cwd) ?? cwd.copy()
+        .Target(named) -> named.copy()
+        .Live(_) | .Replay(_) -> return fail2("E2104", "`jet inspect notes` reads source, not a live process or a replay", why3("E2104"), fix, color, verbs.EXIT_USAGE2)
+    }
+    ^files: [String]{}
+    if cli_files.is_dir(target) { fmt_walk(target, ^files) } else { files.push(target.copy()) }
+    tag: note_option(request.options, "--tag")
+    module_name: note_option(request.options, "--module")
+    ^rows: [NoteRow]{}
+    loop file in files {
+        name: casing.file_module_name(file)
+        if module_name == .Val(wanted) { if name != wanted { skip } }
+        source: cli_files.read(file) !! return fail2("E2105", "can't read `{file}`: {io_error_text(err)}", why3("E2105"), "check the path, then run the command again", color, verbs.EXIT_USER_ERROR2)
+        loop note in lexer.source_notes(source) {
+            if tag == .Val(wanted) { if note.tag != wanted { skip } }
+            rows.push(NoteRow{file: file.removeprefix("{cwd}/"), module_name: name.copy(), note: note.copy()})
+        }
+    }
+    done2(if json { notes_json(rows) } else { notes_text(rows) }, "", verbs.EXIT_OK2)
+}
+}

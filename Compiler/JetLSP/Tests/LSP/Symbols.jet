@@ -87,6 +87,22 @@ lsp_test_change_folders: fn(server: ^lsp.Server, added: String, removed: String)
     assert_eq(lsp_test_workspace_rows(^server).len(), 0)
 }
 
+#Test("a file's outline and the workspace search show its notes") {
+    ^server: fixture.lsp_test_server()
+    uri: "file:///w/second/open.jet"
+    ^_: fixture.lsp_test_result(^server, "initialize", "{{\"rootUri\":\"file:///w\"}}")
+    fixture.lsp_test_open(^server, uri, "//@v2\nopened: fn() {{}} //@cleanup later\nclosed: fn() {{ print(\"//@no\") }}\n//@owner(team)\n")
+    outline: fixture.lsp_test_rows(fixture.lsp_test_result(^server, "textDocument/documentSymbol", "{{{fixture.lsp_test_text_document(uri)}}}"))
+    assert_eq(lsp_test_symbol_rows(outline), [String]{"@v2=20", "opened=12", "@cleanup=20", "closed=12", "@owner(team)=20"})
+    assert_eq(fixture.lsp_test_range(fixture.lsp_test_field(fixture.lsp_test_field(outline[2], "location"), "range")), "1:16-1:32")
+    // By tag, with or without its `@`, in an open file and in a saved one.
+    found: fixture.lsp_test_rows(fixture.lsp_test_result(^server, "workspace/symbol", "{{\"query\":\"@owner\"}}"))
+    assert_eq(lsp_test_symbol_rows(found), [String]{"@owner(team)=20", "@owner(web)=20"})
+    assert_eq(fixture.lsp_test_text(fixture.lsp_test_field(found[1], "location"), "uri"), "file:///w/fourth/noted.jet")
+    assert_eq(fixture.lsp_test_range(fixture.lsp_test_field(fixture.lsp_test_field(found[1], "location"), "range")), "1:0-1:13")
+    assert_eq(lsp_test_symbol_rows(fixture.lsp_test_rows(fixture.lsp_test_result(^server, "workspace/symbol", "{{\"query\":\"cleanup\"}}"))), [String]{"@cleanup=20"})
+}
+
 #Test("workspace symbols read the root URI as the one workspace folder") {
     ^server: fixture.lsp_test_server()
     ^_: fixture.lsp_test_result(^server, "initialize", "{{\"rootUri\":\"file:///w/third\"}}")

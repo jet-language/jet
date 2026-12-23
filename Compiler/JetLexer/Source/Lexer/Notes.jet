@@ -1,0 +1,79 @@
+// Source notes: line comments written `//@name` or `//@name(value)`, for
+// people and tools. A note is an ordinary comment, so a program with notes
+// builds exactly as one without. The lexer finds the comments, so `//@` inside
+// a string or a block comment is no note.
+use {
+    foundation: jet_foundation.common
+    syntax_registry: jet_foundation.syntax_registry
+    terminators
+}
+
+NOTE_PREFIX: #run "{syntax_registry.COMMENT_PREFIX}@"
+
+// `comment` as a note: a tag of letters, digits, `_` and `-` straight after
+// `//@`, then its value in parentheses, if any, then a blank, `:` or the end.
+// Anything else, such as the package name `//@scope/tool`, is no note.
+note_of: fn(comment: String, span: foundation.Span, line: Int) -> shared.SourceNote? {
+    if !comment.starts_with(NOTE_PREFIX) { return None }
+    bytes: comment.bytes()
+    start: NOTE_PREFIX.count_bytes()
+    ^end: start
+    loop end < bytes.len() && tag_byte(bytes[end]) { end += 1 }
+    if end == start { return None }
+    ^value: String?{None}
+    ^rest: end
+    if rest < bytes.len() && bytes[rest] == 40 {
+        ^close: rest + 1
+        ^depth: 1
+        loop close < bytes.len() {
+            if bytes[close] == 40 { depth += 1 }
+            if bytes[close] == 41 { depth -= 1 }
+            if depth == 0 { break }
+            close += 1
+        }
+        if depth != 0 { return None }
+        value = Val(foundation.byte_text(bytes, rest + 1, close).trim())
+        rest = close + 1
+    }
+    if rest < bytes.len() && bytes[rest] == 58 { rest += 1 } else {
+        if rest < bytes.len() && bytes[rest] > 32 { return None }
+    }
+    text: foundation.byte_text(bytes, rest, bytes.len()).trim()
+    Val(shared.SourceNote{tag: foundation.byte_text(bytes, start, end), value: value, text: text, span: span, line: line})
+}
+
+tag_byte: fn(byte: U8) -> Bool {
+    (byte >= 97 && byte <= 122) || (byte >= 65 && byte <= 90) || (byte >= 48 && byte <= 57) || byte == 95 || byte == 45
+}
+
+shared: module {
+SourceNote: struct {
+    tag: String,
+    value: String?,
+    // What the comment says after its tag and value.
+    text: String,
+    span: foundation.Span,
+    // Counted from 1.
+    line: Int,
+}
+
+// The notes of `source`, in source order.
+source_notes: fn(source: String) -> [SourceNote] {
+    ^found: [SourceNote]{}
+    // Most files hold none, and this check needs no lexer.
+    if !source.contains(NOTE_PREFIX) { return found }
+    bytes: source.bytes()
+    lexed: terminators.lex(bytes)
+    ^line: 1
+    ^at: 0
+    loop token in lexed.tokens {
+        if token.kind != TOKEN_LINE_COMMENT { skip }
+        loop at < token.span.start {
+            if bytes[at] == 10 { line += 1 }
+            at += 1
+        }
+        found.push(note_of(foundation.byte_text(bytes, token.span.start, token.span.end), token.span, line) ?? skip)
+    }
+    found
+}
+}
