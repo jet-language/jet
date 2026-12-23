@@ -48,7 +48,7 @@ argument_name: fn(file: File, names: names_mod.NameTable, tables: foundation.AST
 // E0773. Follow same-type label edges without allocating a graph. Only
 // the smallest index in a cycle must find its way back to itself.
 crossed_arguments: fn(program: Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, arguments: [foundation.CallArg], offset: Int, first: Int, count: Int) -> Bool {
-    loop start in 0..<(count - 1) {
+    loop start in 0..<count {
         ty: program.param_type[first + start] & PARAM_TYPE
         ^cursor: start
         loop _ in 0..<count {
@@ -116,8 +116,10 @@ expr_arguments: fn(body: ^Body, program: ^Program, file: File, names: names_mod.
         previous = place
     }
     ^displaced: 0
+    ^bare: 0
     loop index in 0..<count {
         ^at: index
+        if arguments[offset + index].label == None { bare = index + 1 }
         if arguments[offset + index].label == .Val(given) {
             named = true
             at = 0
@@ -147,7 +149,7 @@ expr_arguments: fn(body: ^Body, program: ^Program, file: File, names: names_mod.
         }
         // `take(name.move())` is to be written `take(^^name)` (E0225, CallMarks.jet).
         if into & PARAM_TAKE != U32{0} && moved_name(names, tables, Int{argument - tables.expr_base}) { return refuse(^body, 136) }
-        value: if program.type_kind[Int{ty}] == KIND_FN { fn_given(^body, ^program, file, names, tables, argument, ty, fn_last(tables, arguments, offset + index + 1, offset + count)) } else { expr(^body, ^program, file, names, tables, argument, ty) }
+        ^value: if program.type_kind[Int{ty}] == KIND_FN { fn_given(^body, ^program, file, names, tables, argument, ty, fn_last(tables, arguments, offset + index + 1, offset + count)) } else { expr(^body, ^program, file, names, tables, argument, ty) }
         if value < 0 { return -1 }
         // The names in its header count as handed over to be changed.
         if body.node_kind[value] == NODE_FN { written = true }
@@ -155,7 +157,9 @@ expr_arguments: fn(body: ^Body, program: ^Program, file: File, names: names_mod.
             ty = body.node_type[value]
             if !generic_bind(program, written_type, ty, ^bound) { return refuse(^body, 125) }
         }
-        if !fits(program, ^body, tables, value, ty) { return refuse(^body, 133) }
+        // Only a parameter that is read takes a value for an option.
+        if into & (PARAM_WRITE | PARAM_TAKE) == U32{0} { value = lifted(^body, program, tables, value, ty) }
+        if value < 0 || !fits(program, ^body, tables, value, ty) { return refuse(^body, 133) }
         if writes {
             own_add(^body, OWN_CHANGE, 137, U32{previous + 1}, U32{value}, U32{body.first_node})
             // Handing a place over to be changed is no read of it.
@@ -180,10 +184,10 @@ expr_arguments: fn(body: ^Body, program: ^Program, file: File, names: names_mod.
         result = generic_type(^program, pattern, bound)
         if result == TYPE_NONE { return refuse(^body, 125) }
         // Which parameters count as one type (E0773) is the full checker's to say.
-        if displaced >= 2 && generic_crossed(program, file, names, tables, arguments, offset, first, count) { return refuse(^body, 125) }
+        if displaced >= 2 && generic_crossed(program, file, names, tables, arguments, offset, first, bare) { return refuse(^body, 125) }
     }
-    if displaced >= 2 && labelled { return refuse(^body, 140) }
-    if displaced >= 2 && crossed_arguments(program, file, names, tables, arguments, offset, first, count) { return refuse(^body, 140) }
+    // A labelled argument can't be crossed, and closes no circle of others.
+    if displaced >= 2 && crossed_arguments(program, file, names, tables, arguments, offset, first, bare) { return refuse(^body, 140) }
     // No other argument may name what the call may change.
     if written { own_add(^body, OWN_ARGUMENTS, 137, U32{body.node_kind.len()}, U32{before}, U32{0}) }
     fact(^body, FACT_CALLS, U32{function}, node)
