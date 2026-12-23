@@ -46,7 +46,7 @@ open_modules: fn(from: [foundation.Item], names: names_mod.NameTable, package: S
 program_new: fn(names: ^names_mod.NameTable) -> Program {
     methods: method_table(^names)
     heads: Heads{map: names_mod.name_intern(^names, "Map").id, set: names_mod.name_intern(^names, "Set").id, iter: names_mod.name_intern(^names, "Iter").id, view: names_mod.name_intern(^names, "View").id, shared: names_mod.name_intern(^names, "Shared").id, result: names_mod.name_intern(^names, "Result").id, range: names_mod.name_intern(^names, "Range").id, alloc_error: names_mod.name_intern(^names, collections.COLLECTION_ALLOC_ERROR_HEAD).id}
-    ^program: Program{heads: heads, methods: methods, diagnostic_sources: [U32]{}, core_first: [Int:U32]{}, core_head: [U32]{}, core_start: [U32]{U32{0}}, core_part: [U32]{}, core_next: [U32]{}, type_kind: [U8]{}, marked_type: [Bool]{}, nominal: [U32]{}, applications: [Int:U32]{}, argument: [U32]{}, late_payload: [Bool]{}, denied_equality: [U32:Bool]{}, type_row: [U32]{}, list_of: [U32]{}, option_of: [U32]{}, func_start: [U32]{U32{0}}, func_result: [U32]{}, func_views: [U32:foundation.ViewProvenanceMap]{}, func_extended: [Bool]{}, resolving: false, initial_types: true, param_type: [U32]{}, param_label: [U32]{}, func_fresh: [U8]{}, func_marks: [U32]{}, struct_start: [U32]{U32{0}}, field_name: [U32]{}, field_type: [U32]{}, copy_start: [U32]{U32{0}}, copy_field: [U32]{}, copy_words: [String:Bool]{}, external_close: false, enum_start: [U32]{U32{0}}, variant_name: [U32]{}, payload_start: [U32]{U32{0}}, payload_type: [U32]{}, payload_name: [U32]{}, const_type: [U32]{}, const_positive: [U8]{}, const_late: [Bool]{}, const_text: [U32:String]{}, late_collision: false, members: [Int:U32]{}}
+    ^program: Program{heads: heads, methods: methods, diagnostic_sources: [U32]{}, core_first: [Int:U32]{}, core_head: [U32]{}, core_start: [U32]{U32{0}}, core_part: [U32]{}, core_next: [U32]{}, type_kind: [U8]{}, marked_type: [Bool]{}, nominal: [U32]{}, applications: [Int:U32]{}, argument: [U32]{}, type_error: [U8]{}, results: [Int:U32]{}, late_payload: [Bool]{}, denied_equality: [U32:Bool]{}, type_row: [U32]{}, list_of: [U32]{}, option_of: [U32]{}, func_start: [U32]{U32{0}}, func_result: [U32]{}, func_views: [U32:foundation.ViewProvenanceMap]{}, func_extended: [Bool]{}, resolving: false, initial_types: true, param_type: [U32]{}, param_label: [U32]{}, func_fresh: [U8]{}, func_marks: [U32]{}, struct_start: [U32]{U32{0}}, field_name: [U32]{}, field_type: [U32]{}, copy_start: [U32]{U32{0}}, copy_field: [U32]{}, copy_words: [String:Bool]{}, external_close: false, enum_start: [U32]{U32{0}}, variant_name: [U32]{}, payload_start: [U32]{U32{0}}, payload_type: [U32]{}, payload_name: [U32]{}, const_type: [U32]{}, const_positive: [U8]{}, const_late: [Bool]{}, const_text: [U32:String]{}, late_collision: false, members: [Int:U32]{}}
     loop _ in 0..<Int{TYPE_USER} { ^_: type_made(^program, U8{0}, U32{0}) }
     program.marked_type[Int{TYPE_DYN}] = true
     program.marked_type[Int{TYPE_NEVER}] = true
@@ -84,6 +84,29 @@ data_layout: fn(names: names_mod.NameTable, markers: [foundation.Marker]) -> Boo
     true
 }
 
+// The full checker's rule for an error type is the marker `#Error` alone.
+// Open: the type and all its fields are public and no field names another
+// declaration, which would have to be public too.
+error_rank: fn(names: names_mod.NameTable, markers: [foundation.Marker], fields: [foundation.Field], public: Bool) -> U8 {
+    ^named: false
+    loop marker in markers {
+        if names_mod.name_text(names, marker.name) == "Error" {
+            if marker.negated || marker.inside { return U8{0} }
+            named = true
+        }
+    }
+    if !named { return U8{0} }
+    if !public { return ERROR_CLOSED }
+    loop field in fields { if !field.is_pub || !names_nothing(field.ty) { return ERROR_CLOSED } }
+    ERROR_OPEN
+}
+
+names_nothing: fn(ty: foundation.Type) -> Bool {
+    if ty == .List(inner) { return names_nothing(inner) }
+    if ty == .Option(inner) { return names_nothing(inner) }
+    ty == .Int || ty == .Float || ty == .Bool || ty == .String || ty == .Char || ty == .IntN(_, _)
+}
+
 // Gives each of the file's declarations its number and, unless it is private,
 // lists it under its module. Answers what the file's own names declare.
 declare: fn(program: ^Program, names: names_mod.NameTable, source: Source) -> [U32:U32] {
@@ -103,6 +126,7 @@ declare: fn(program: ^Program, names: names_mod.NameTable, source: Source) -> [U
                 program.field_type.push(U32{0})
                 ty: type_made(^program, if plain { KIND_STRUCT } else { KIND_OPAQUE }, row)
                 program.nominal.push(ty)
+                program.type_error[Int{ty}] = error_rank(names, def.type_markers, def.fields, def.is_pub)
                 marked: plain && (derived || !ordinary_layout(names, def.type_markers))
                 program.marked_type[Int{ty}] = marked
                 if plain && !marked && def.type_markers.len() > 0 { program.denied_equality[ty] = true }
@@ -116,6 +140,7 @@ declare: fn(program: ^Program, names: names_mod.NameTable, source: Source) -> [U
                 program.payload_type.push(U32{0})
                 ty: type_made(^program, if plain { KIND_ENUM } else { KIND_OPAQUE }, row)
                 program.nominal.push(ty)
+                program.type_error[Int{ty}] = error_rank(names, def.type_markers, def.fields, def.is_pub)
                 marked: plain && (derived || !ordinary_layout(names, def.type_markers))
                 program.marked_type[Int{ty}] = marked
                 if plain && !marked && def.type_markers.len() > 0 { program.denied_equality[ty] = true }
@@ -340,7 +365,7 @@ finish_signatures: fn(program: ^Program, names: names_mod.NameTable, files: ^[Fi
                 if program.func_extended[function] {
                     ^changed: func.declared_return_view_provenance != None || program.marked_type[Int{program.func_result[function]}]
                     if program.func_result[function] == TYPE_NONE && func.return_type == .Val(ty) {
-                        program.func_result[function] = if ty == .Never { TYPE_NEVER } else { type_written(^program, files[at], names, ty) }
+                        program.func_result[function] = result_written(^program, files[at], names, ty, func.is_pub)
                         changed = changed || program.func_result[function] != TYPE_NONE
                     }
                     first: Int{program.func_start[function]}
@@ -597,7 +622,7 @@ simple_constant: fn(program: Program, file: File, names: names_mod.NameTable, ta
     target: Int{decl >> 3}
     if program.func_marks[target] != MARK_KNOWN { return TYPE_NONE }
     result: program.func_result[target]
-    if result == TYPE_NONE || result == TYPE_UNIT || result == TYPE_NEVER { return TYPE_NONE }
+    if result == TYPE_NONE || result == TYPE_UNIT || result == TYPE_NEVER || program.type_kind[Int{result}] == KIND_RESULT { return TYPE_NONE }
     first: Int{program.func_start[target]}
     if Int{program.func_start[target + 1]} - first != count { return TYPE_NONE }
     at: Int{tables.expr_a[row]}
@@ -652,6 +677,17 @@ const_type: fn(program: ^Program, file: File, names: names_mod.NameTable, tables
     TYPE_NONE
 }
 
+// A call that can fail owes a mark (E0434), and a function that says it fails
+// owes the proof. So every row of a result type, and every body that hands
+// one back, stays with the full checker until a rule has taken it.
+results_settled: fn(body: Body, program: Program, returns: U32) -> Bool {
+    if program.type_kind[Int{returns}] == KIND_RESULT && body.settled.len() == 0 { return false }
+    loop node in 0..<body.node_type.len() {
+        if program.type_kind[Int{body.node_type[node]}] == KIND_RESULT && !body.settled.contains(U32{node}) { return false }
+    }
+    true
+}
+
 check_one: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, function: Int, func: foundation.Func) -> Bool {
     body.function = U32{function}
     body.extended_signature = program.func_extended[function]
@@ -673,6 +709,10 @@ check_one: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameT
     }
     if func.pre.len() + func.post.len() > 0 && !marker_contracts(^body, ^program, file, names, tables, func, returns) { return false }
     if !check(^body, ^program, file, names, tables, func.body, returns) { return false }
+    if !results_settled(body, program, returns) {
+        body.why = 192
+        return false
+    }
     if !own_check(^body, program) { return false }
     if body.pending_lint != 0 {
         body.why = body.pending_lint

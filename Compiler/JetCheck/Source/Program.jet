@@ -23,6 +23,11 @@ TYPE_SIZED: U32{8}
 TYPE_RANGE: U32{16}
 TYPE_DYN: U32{17}
 TYPE_NEVER: U32{18}
+// The two errors that name no declaration, met only as a result's error.
+// `Err`, and the `Err!` of a function with a body: its errors are inferred
+// from that body, so two functions with this number need not fail alike.
+TYPE_ERR: U32{19}
+TYPE_ERR_INFERRED: U32{20}
 TYPE_USER: U32{64}
 
 // On a parameter's type: the function may change it (`^`), or takes it (`^^`).
@@ -39,6 +44,14 @@ KIND_OPTION: U8{4}
 KIND_OPAQUE: U8{5}
 KIND_CORE: U8{6}
 KIND_APPLY: U8{7}
+// `T E!`: type_row is the value's type (TYPE_UNIT for `E!`), argument the
+// error's. A row of this kind is refused until a rule says result_settled.
+KIND_RESULT: U8{8}
+
+// What type_error says of a declared type: 0 is no `#Error`; a public
+// function may name only an open one (E2421), any other may name both.
+ERROR_CLOSED: U8{1}
+ERROR_OPEN: U8{2}
 
 // What a name declares: its row times 8 plus one of these. 7 is anything else.
 DECL_FUNC: U32{1}
@@ -70,6 +83,9 @@ Program: struct {
     nominal: [U32],
     applications: [Int:U32],
     argument: [U32],
+    type_error: [U8],
+    // Value type times 2^32 plus error type to the result of both.
+    results: [Int:U32],
     late_payload: [Bool],
     denied_equality: [U32:Bool],
     type_row: [U32],
@@ -161,6 +177,7 @@ type_made: fn(program: ^Program, kind: U8, row: U32) -> U32 {
     program.marked_type.push((kind == KIND_LIST || kind == KIND_OPTION) && program.marked_type[Int{row}])
     program.type_kind.push(kind)
     program.argument.push(TYPE_NONE)
+    program.type_error.push(U8{0})
     program.type_row.push(row)
     program.list_of.push(TYPE_NONE)
     program.option_of.push(TYPE_NONE)
@@ -183,6 +200,41 @@ type_option: fn(program: ^Program, inner: U32) -> U32 {
     made: type_made(^program, KIND_OPTION, inner)
     program.option_of[Int{inner}] = made
     made
+}
+
+type_result: fn(program: ^Program, value: U32, error: U32) -> U32 {
+    if value == TYPE_NONE || value == TYPE_ABSENT || value == TYPE_NEVER || error == TYPE_NONE { return TYPE_NONE }
+    if program.type_kind[Int{value}] == KIND_RESULT { return TYPE_NONE }
+    key: (Int{value} << 32) | Int{error}
+    if program.results.get(key) == .Val(known) { return known }
+    made: type_made(^program, KIND_RESULT, value)
+    program.argument[Int{made}] = error
+    program.marked_type[Int{made}] = true
+    program.results[key] = made
+    made
+}
+
+// The type a function hands back, where alone `T E!` may stand for now. The
+// error must be what the full checker takes without a message: E2417 wants
+// an error type, E2421 one a public function's callers can name in full.
+result_written: fn(program: ^Program, file: File, names: names_mod.NameTable, ty: foundation.Type, public: Bool) -> U32 {
+    if ty == .Never { return TYPE_NEVER }
+    if ty == .Result(ok, err) {
+        value: if ok == .Named("Unit") && !name_declared(program, file, names, "Unit") { TYPE_UNIT } else { type_written(^program, file, names, ok) }
+        // Only the parser writes this mark, for `Err!` before a body.
+        if err == .Named("!") { return type_result(^program, value, TYPE_ERR_INFERRED) }
+        if err == .Named("Err") && !name_declared(program, file, names, "Err") { return type_result(^program, value, TYPE_ERR) }
+        error: type_written(^program, file, names, err)
+        rank: program.type_error[Int{error}]
+        if rank == U8{0} || (public && rank != ERROR_OPEN) { return TYPE_NONE }
+        return type_result(^program, value, error)
+    }
+    type_written(^program, file, names, ty)
+}
+
+name_declared: fn(program: Program, file: File, names: names_mod.NameTable, text: String) -> Bool {
+    name: names_mod.name_find(names, text) ?? return false
+    file_decl(program, file, name.id) != U32{0} || file_alias(file, name.id) != U32{0}
 }
 
 type_core: fn(program: ^Program, head: U32, args: [U32]) -> U32 {
