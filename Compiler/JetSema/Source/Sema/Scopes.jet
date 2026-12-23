@@ -631,7 +631,7 @@ scope_drop_position: fn(index: ^ScopeNameIndex) {
     // Force a full hash collision, not just a shared bucket.
     loop i in 0..<20 {
         symbol: types.Symbol{id: foundation.symbol_none(), kind: types.SymbolKind.Local, name: "n{i}", module_identity: names_mod.module_none(), owner: None, span: foundation.Span{start: i, end: i + 1}, ty: foundation.type_none(), visibility: 0}
-        scope_push_binding_hashed(^table, shared3.ScopeBinding{frame: 0, symbol: symbol, key: "", mutable: false, access: foundation.AccessConvention.Read}, 7)
+        scope_push_binding_hashed(^table, shared3.ScopeBinding{frame: 0, symbol: symbol, own_key: "", mutable: false, access: foundation.AccessConvention.Read}, 7)
     }
     inner: shared3.scope_mark2(^table)
     shadow: table.bindings[0].copy()
@@ -676,7 +676,7 @@ scope_drop_position: fn(index: ^ScopeNameIndex) {
     table.current = 1
     loop i in 1..<3 {
         local_symbol: types.Symbol{id: foundation.symbol_none(), kind: types.SymbolKind.Local, name: "value", module_identity: names_mod.module_none(), owner: None, span: foundation.Span{start: i * 10, end: i * 10 + 1}, ty: foundation.type_none(), visibility: 0}
-        shared3.scope_push_binding(^table, shared3.ScopeBinding{frame: 1, symbol: local_symbol, key: "", mutable: false, access: foundation.AccessConvention.Read})
+        shared3.scope_push_binding(^table, shared3.ScopeBinding{frame: 1, symbol: local_symbol, own_key: "", mutable: false, access: foundation.AccessConvention.Read})
     }
     assert_eq(shared3.scope_resolve_index_at(table, "value", foundation.Span{start: 9, end: 10}), Val(0))
     assert_eq(shared3.scope_resolve_index_at(table, "value", foundation.Span{start: 10, end: 11}), Val(1))
@@ -1149,12 +1149,17 @@ ScopeBinding: struct {
     frame: Int,
     symbol: types.Symbol,
     // The symbol's key text (the run's or the checking body's), by which the
-    // ownership facts name the binding.
-    key: String,
+    // ownership facts name the binding; "" for one the run's symbol table
+    // holds under the symbol's id (binding_key).
+    own_key: String,
     access: foundation.AccessConvention,
     mutable: Bool,
     flags: U32{U32{0}},
     cold: ScopeBindingCold?{None},
+}
+
+binding_key: fn(symbols: types.SymbolTable, binding: ScopeBinding) -> String {
+    if binding.own_key == "" { types.symbol_table_key(symbols, binding.symbol.id) } else { binding.own_key.copy() }
 }
 
 binding_flag: fn(binding: ScopeBinding, bit: U32) -> Bool {
@@ -3908,7 +3913,7 @@ scope_add_module_symbol: fn(table: ^ScopeTable, symbol: types.Symbol, key: Strin
     // Only a successful insertion needs an owned symbol.
     position: table.bindings.len()
     scope_append_position(^table.name_index, position, hash, found)
-    table.bindings.push(ScopeBinding{frame: 0, symbol: symbol.copy(), key: key.copy(), mutable: false, access: foundation.AccessConvention.Read})
+    table.bindings.push(ScopeBinding{frame: 0, symbol: symbol.copy(), own_key: key.copy(), mutable: false, access: foundation.AccessConvention.Read})
     true
 }
 
@@ -3925,13 +3930,13 @@ scope_bind_definition_site: fn(table: ^ScopeTable, graph: RegistrationGraph, fun
     loop symbol in graph.modules[module_index].symbols {
         hash: names_mod.name_text_hash(symbol.name)
         if scope_site_name(func.site_names, site_hashes, symbol.name, hash) { skip }
-        scope_push_binding_hashed(^table, ScopeBinding{frame: 0, symbol: symbol.copy(), key: types.symbol_table_key(graph.symbols, symbol.id), mutable: false, access: foundation.AccessConvention.Read}, hash)
+        scope_push_binding_hashed(^table, ScopeBinding{frame: 0, symbol: symbol.copy(), own_key: "", mutable: false, access: foundation.AccessConvention.Read}, hash)
     }
     loop import in graph.modules[module_index].imports {
         loop binding in import.bindings {
             hash: names_mod.name_text_hash(binding.symbol.name)
             if scope_site_name(func.site_names, site_hashes, binding.symbol.name, hash) { skip }
-            scope_push_binding_hashed(^table, ScopeBinding{frame: 0, symbol: registration_binding_symbol(graph, binding), key: types.symbol_table_key(graph.symbols, binding.symbol.id), mutable: false, access: foundation.AccessConvention.Read}, hash)
+            scope_push_binding_hashed(^table, ScopeBinding{frame: 0, symbol: registration_binding_symbol(graph, binding), own_key: "", mutable: false, access: foundation.AccessConvention.Read}, hash)
         }
     }
 }
@@ -3944,7 +3949,7 @@ scope_add_compiler_builtin: fn(table: ^ScopeTable, graph: RegistrationGraph) -> 
             return true
         }
     }
-    scope_push_binding(^table, ScopeBinding{frame: 0, symbol: graph.modules[builtin.module_index].nominals[builtin.row].symbol.copy(), key: types.symbol_table_key(graph.symbols, id), mutable: false, access: foundation.AccessConvention.Read, flags: BINDING_FLAG_COMPILER_BUILTIN})
+    scope_push_binding(^table, ScopeBinding{frame: 0, symbol: graph.modules[builtin.module_index].nominals[builtin.row].symbol.copy(), own_key: "", mutable: false, access: foundation.AccessConvention.Read, flags: BINDING_FLAG_COMPILER_BUILTIN})
     true
 }
 
@@ -4207,10 +4212,10 @@ scope_resolve: fn(table: ScopeTable, name: String) -> types.Symbol? {
     Val(table.bindings[index].symbol.copy())
 }
 
-// The key text of the binding `name` resolves to (SemaScopeBinding.key).
-scope_resolve_key: fn(table: ScopeTable, name: String) -> String? {
+// The key text of the binding `name` resolves to (binding_key).
+scope_resolve_key: fn(symbols: types.SymbolTable, table: ScopeTable, name: String) -> String? {
     index: scope_resolve_index(table, name) ?? return None
-    Val(table.bindings[index].key.copy())
+    Val(binding_key(symbols, table.bindings[index]))
 }
 
 // Only the frozen prefix has the same meaning in two independent deltas.
@@ -4496,7 +4501,7 @@ scope_declare_local: fn(table: ^ScopeTable, symbol: types.Symbol, key: String, m
     frame: table.current
     flags: if string_view { BINDING_FLAG_STRING_VIEW } else { U32{0} }
     cold: if integer_bounds != None { Val(ScopeBindingCold{integer_bounds: integer_bounds.copy()}) } else { None }
-    scope_push_binding(^table, ScopeBinding{frame: frame, symbol: symbol.copy(), key: key.copy(), access: access, mutable: mutable, flags: flags, cold: cold})
+    scope_push_binding(^table, ScopeBinding{frame: frame, symbol: symbol.copy(), own_key: key.copy(), access: access, mutable: mutable, flags: flags, cold: cold})
     true
 }
 
@@ -4631,7 +4636,7 @@ scope_mark_pattern_subject: fn(table: ^ScopeTable, name: String, subject: String
 // skips the duplicate-name rule that ordinary declarations obey.
 scope_refine_local: fn(table: ^ScopeTable, symbol: types.Symbol, key: String) {
     frame: table.current
-    scope_push_binding(^table, ScopeBinding{frame: frame, symbol: symbol.copy(), key: key.copy(), access: foundation.AccessConvention.Read, mutable: false})
+    scope_push_binding(^table, ScopeBinding{frame: frame, symbol: symbol.copy(), own_key: key.copy(), access: foundation.AccessConvention.Read, mutable: false})
 }
 
 scope_declaration_site: fn(environment: ScopeEnvironment, program: ProgramTables, id: foundation.SymbolID) -> ScopeDeclarationSite? {

@@ -121,12 +121,12 @@ rule_binding_is: fn(written: RuleBinding, owner: String, binding: String) -> Boo
 // assigned again; a field adds its name to its base's; a call on a heard
 // call adds to that call's receiver's table; any other value is a table of
 // its own.
-rule_table: fn(ast_names: names.NameTable, tables: foundation.ASTTables, receiver: foundation.ExprNode, owner: String, check: ^shared3.BodyCheck) -> String {
+rule_table: fn(ast_names: names.NameTable, symbols: types_mod.SymbolTable, tables: foundation.ASTTables, receiver: foundation.ExprNode, owner: String, check: ^shared3.BodyCheck) -> String {
     kind: foundation.ast_over_expr_kind(tables, check.tables_own, receiver)
-    if kind == .Paren { return rule_table(ast_names, tables, foundation.ast_over_expr_paren(tables, check.tables_own, receiver).value, owner, ^check) }
+    if kind == .Paren { return rule_table(ast_names, symbols, tables, foundation.ast_over_expr_paren(tables, check.tables_own, receiver).value, owner, ^check) }
     if kind == .Field {
         field_view: foundation.ast_over_expr_field(tables, check.tables_own, receiver)
-        return "{rule_table(ast_names, tables, field_view.base, owner, ^check)}.{shared3.check_name_text(ast_names, check.context, field_view.member)}"
+        return "{rule_table(ast_names, symbols, tables, field_view.base, owner, ^check)}.{shared3.check_name_text(ast_names, check.context, field_view.member)}"
     }
     if kind == .MethodCall {
         method_span: foundation.ast_over_expr_method_call(tables, check.tables_own, receiver).method_span
@@ -136,7 +136,7 @@ rule_table: fn(ast_names: names.NameTable, tables: foundation.ASTTables, receive
     }
     if kind == .Ident && shared3.scope_resolve_index(check.scopes, shared3.check_name_text(ast_names, check.context, foundation.ast_over_expr_ident(tables, check.tables_own, receiver).name)) == .Val(binding) {
         span: foundation.ast_over_expr_ident(tables, check.tables_own, receiver).span
-        key: check.scopes.bindings[binding].key
+        key: shared3.binding_key(symbols, check.scopes.bindings[binding])
         ^heard: false
         loop written in check.context.rule_tables.heard {
             if rule_binding_is(written, owner, key) { heard = true }
@@ -1738,7 +1738,7 @@ call_rules_hear: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.
         }
     }
     site_owner: if effective_site == "" { "{owner}" } else { "{owner}.{effective_site}" }
-    ^table: if receiver == .Val(written) { rule_table(program.registration_graph.interner.names, tables, written, owner, ^check) } else { "{owner}" }
+    ^table: if receiver == .Val(written) { rule_table(program.registration_graph.interner.names, program.registration_graph.symbols, tables, written, owner, ^check) } else { "{owner}" }
     if in_lowering && receiver != None {
         loop (index, at) in check.context.rule_tables.calls_at {
             if at == effective_name_span.start {
@@ -1867,13 +1867,13 @@ RuleTables: struct {
 // (`app: web.app().get(…)`) joins that call's table, and inside a lowered
 // template a local binding (`__mux: receiver`) joins its initializer's table
 // so lowered calls pair with caller calls on the same receiver.
-rule_table_join: fn(ast_names: names.NameTable, tables: foundation.ASTTables, binding: foundation.Binding, check: ^BodyCheck) {
+rule_table_join: fn(ast_names: names.NameTable, symbols: types_mod.SymbolTable, tables: foundation.ASTTables, binding: foundation.Binding, check: ^BodyCheck) {
     if binding.pattern != None { return }
     if check.scopes.lowering_rules.len() > 0 && foundation.ast_over_expr_kind(tables, check.tables_own, binding.init) == .Ident {
         if scope_resolve_index(check.scopes, check_name_text(ast_names, check.context, binding.name)) == .Val(index) {
             owner: scope_function_owner_key(check.scopes)
-            target_table: rule_table(ast_names, tables, binding.init, owner, ^check)
-            check.context.rule_tables.joined.push(RuleBinding{owner: owner, binding: "{check.scopes.bindings[index].key}"})
+            target_table: rule_table(ast_names, symbols, tables, binding.init, owner, ^check)
+            check.context.rule_tables.joined.push(RuleBinding{owner: owner, binding: shared3.binding_key(symbols, check.scopes.bindings[index])})
             check.context.rule_tables.joined_tables.push(target_table)
             return
         }
@@ -1885,7 +1885,7 @@ rule_table_join: fn(ast_names: names.NameTable, tables: foundation.ASTTables, bi
         method_span: foundation.ast_over_expr_method_call(tables, check.tables_own, binding.init).method_span
         loop (call, at) in check.context.rule_tables.calls_at {
             if at == method_span.start {
-                check.context.rule_tables.joined.push(RuleBinding{owner: scope_function_owner_key(check.scopes), binding: check.scopes.bindings[index].key.copy()})
+                check.context.rule_tables.joined.push(RuleBinding{owner: scope_function_owner_key(check.scopes), binding: shared3.binding_key(symbols, check.scopes.bindings[index])})
                 check.context.rule_tables.joined_tables.push("{check.context.rule_tables.call_tables[call]}")
                 return
             }
@@ -1895,13 +1895,13 @@ rule_table_join: fn(ast_names: names.NameTable, tables: foundation.ASTTables, bi
 
 // After an assignment to the place rooted at `root`, written at `at`: when
 // a heard call named that binding, the assignment starts a new table.
-rule_table_assigned: fn(root: String, at: foundation.Span, check: ^BodyCheck) {
+rule_table_assigned: fn(symbols: types_mod.SymbolTable, root: String, at: foundation.Span, check: ^BodyCheck) {
     if check.context.rule_tables.heard.len() == 0 {
         return
     }
     index: scope_resolve_index(check.scopes, root) ?? return
     owner: scope_function_owner_key(check.scopes)
-    key: check.scopes.bindings[index].key
+    key: shared3.binding_key(symbols, check.scopes.bindings[index])
     loop written in check.context.rule_tables.heard {
         if rule_binding_is(written, owner, key) {
             loop (row, assigned) in check.context.rule_tables.assigned {
