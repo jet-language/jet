@@ -2,6 +2,8 @@
 // check prepares on compiler threads, and the streamed pass that checks each
 // module's bodies as the registered graph allows.
 use foundation: jet_foundation.common
+use body_requests.[reflection_root_names]
+use crossings.[crossing_sendable]
 use {
     collections: jet_foundation.collections
     diagnostic_mod: jet_foundation.diagnostic
@@ -269,6 +271,8 @@ priv sema_body_delta_reset: fn(delta: ^foundation.InternerDelta) {
     type_i_ds.type_sides_truncate(^delta.key_spans, 0)
     type_i_ds.type_sides_truncate(^delta.ranges, 0)
     type_i_ds.type_sides_truncate(^delta.nodes, 0)
+    delta.resolved.clear()
+    delta.keeps_resolved = true
 }
 
 priv sema_check_body_claim_stop_fallback: fn(type_delta: ^[foundation.InternerDelta], shared_env: Shared<shared3.ScopeEnvironment>, shared_prog: Shared<shared3.SemaBodyProgramShared>, claim: shared3.BodyClaim, module_index_value: Int, failure: TaskFailure) -> BodyPart {
@@ -318,7 +322,9 @@ priv sema_check_body_item_into: fn(shared_env: Shared<shared3.ScopeEnvironment>,
     if type_delta.len() > 0 { sema_body_delta_reset(^type_delta[0]) }
     env_guard: shared_env.guard_read()
     prog_guard: shared_prog.guard_read()
-    ^_: check_body_claimed(^type_delta, prog_guard.value.program.registration_graph.modules[env_guard.value.module_row].program.tables, env_guard.value, prog_guard.value.program, prog_guard.value.memory_plan, ^part, claim, module_index_value, services)
+    #Context(reflection_root_names: Val(prog_guard.value.root_names), crossing_sendable: Val(prog_guard.value.crossing_sendable)) {
+        ^_: check_body_claimed(^type_delta, prog_guard.value.program.registration_graph.modules[env_guard.value.module_row].program.tables, env_guard.value, prog_guard.value.program, prog_guard.value.memory_plan, ^part, claim, module_index_value, services)
+    }
     part.preparation = type_delta.move()
 }
 
@@ -965,6 +971,11 @@ check_body_claimed: fn(type_delta: ^[foundation.InternerDelta], tables: foundati
     capture_prior: if apart { shared3.demand_capture_open(graph) } else { shared3.DemandMark{} }
     packet_at: part.bodies.len()
     part.scopes.type_delta.clear()
+    // The body's own names and types; `graph` is settled for as long as it is
+    // checked, so what a type resolves to there is kept with them.
+    ^delta: foundation.interner_fork_delta(graph.interner)
+    delta.keeps_resolved = true
+    part.scopes.type_delta.push(^^delta)
     part.scopes.scratch.node_hint = claim.size
     if claim.job.kind == {
         .TopLevel -> {
@@ -972,11 +983,11 @@ check_body_claimed: fn(type_delta: ^[foundation.InternerDelta], tables: foundati
         }
         .NominalMethod -> {
             body: check_prepare_method_body(^type_delta, tables, shared3.MethodJob{ordinal: claim.job.ordinal, kind: shared3.MethodOwnerKind.Nominal, owner: claim.job.owner, method_index: claim.job.method_index}, graph.modules[module_index_value].nominals[claim.job.owner].methods[claim.job.method_index].declaration, module_index_value, memory_plan, claim.job.ordinal, environment, program, ^part.scopes, services)
-            part.bodies.push(shared3.ClaimedBody{body: body.move(), position: claim.position, delta: part.scopes.type_delta.pop()})
+            part.bodies.push(shared3.ClaimedBody{body: body.move(), position: claim.position, delta: check_body_delta_take(^part.scopes)})
         }
         .ImplMethod -> {
             body: check_prepare_method_body(^type_delta, tables, shared3.MethodJob{ordinal: claim.job.ordinal, kind: shared3.MethodOwnerKind.Impl, owner: claim.job.owner, method_index: claim.job.method_index}, graph.modules[module_index_value].impls[claim.job.owner].methods[claim.job.method_index].declaration, module_index_value, memory_plan, claim.job.ordinal, environment, program, ^part.scopes, services)
-            part.bodies.push(shared3.ClaimedBody{body: body.move(), position: claim.position, delta: part.scopes.type_delta.pop()})
+            part.bodies.push(shared3.ClaimedBody{body: body.move(), position: claim.position, delta: check_body_delta_take(^part.scopes)})
         }
     }
     part.scopes.scratch.node_hint = 0
@@ -988,6 +999,15 @@ check_body_claimed: fn(type_delta: ^[foundation.InternerDelta], tables: foundati
         }
     }
     1
+}
+
+// The names and types of the body `scopes` checked, without what its types
+// resolved to: the packet outlives the check.
+check_body_delta_take: fn(scopes: ^shared3.ScopeTable) -> foundation.InternerDelta? {
+    ^delta: scopes.type_delta.pop() ?? return None
+    delta.resolved = [Int:foundation.TypeID]{}
+    delta.keeps_resolved = false
+    Val(delta.move())
 }
 
 // A claimed top-level job (sema_check_body_claimed), its function read once
@@ -1006,7 +1026,7 @@ check_body_claimed_top_level: fn(type_delta: ^[foundation.InternerDelta], tables
         checked: shared3.function_check_registered_on_thread(^type_delta, tables, claim.job, declaration, module_index_value, memory_plan, memory_position, registered, foundation.TFuncKind.TopLevel, false, environment.generic_params, environment, program, ^part.scopes, services, ^diagnostics, ^call_facts, ^comptime_requests, ^name_references)
         walked: shared3.check_walk_prelude_demands(graph.interner, part.scopes.type_delta, ^^checked, graph.module_table.identities.texts[names.module_index(graph.modules[module_index_value].module_identity)])
         body: shared3.ParallelBody{job_index: item_index, checked: Val(walked), diagnostics: diagnostics, call_facts: call_facts, comptime_requests: comptime_requests, name_references: name_references, method_input: None, memory_position: memory_position, memory_known: true}
-        part.bodies.push(shared3.ClaimedBody{body: body.move(), position: claim.position, delta: part.scopes.type_delta.pop()})
+        part.bodies.push(shared3.ClaimedBody{body: body.move(), position: claim.position, delta: check_body_delta_take(^part.scopes)})
     }
 }
 
@@ -1954,6 +1974,11 @@ check_walk_prelude_demands: fn(type_table: foundation.Interner, type_delta: [fou
 priv(package) SemaBodyProgramShared: struct {
     program: ProgramTables,
     memory_plan: Plan,
+    // The names rule values show for the program's types, found once for all
+    // its body threads (Reflection.jet comptime_reflection_root_name_kept).
+    root_names: Shared<[Int:String]>{Shared{[Int:String]{}}},
+    // The crossings its bodies proved sendable (Ownership/Crossings.jet).
+    crossing_sendable: Shared<[Int:Bool]>{Shared{[Int:Bool]{}}},
 }
 
 // Only compiler-generated nominal methods relocate their diagnostics to the

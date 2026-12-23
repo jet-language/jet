@@ -56,21 +56,14 @@ REGISTRATION_NOMINAL_KIND_COUNT: #run foundation.view_count("Sema/Registration/I
 registration_compiler_owned_enum_provenance: fn() -> String { "compiler_owned_enum" }
 
 registration_unit_leaf_name: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> String? {
-    if foundation.types_view(type_table, type_delta, ty) == {
-        .Tagged(_, inner) -> return registration_unit_leaf_name(type_table, type_delta, inner)
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
-    }
-    name: if foundation.types_view(type_table, type_delta, ty) == {
-        .Never -> Val("Never")
-        .Named(value) -> Val(value)
-        .Apply(value, _) -> Val(value)
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
-    }
-    name_value: name ?? return None
-    if name_value.count_bytes() == 0 { return None }
-    // The last dotted segment. `rfind` answers a byte offset and `slice` counts
-    // characters, so a split keeps a name like `ĵson.Dyn` whole.
-    Val(name_value.split(".").to_list().last() ?? name_value)
+    kind: foundation.types_kind(type_table, type_delta, ty)
+    if kind == .Tagged { return registration_unit_leaf_name(type_table, type_delta, type_i_ds.types_a_type(type_table, type_delta, ty)) }
+    if kind == .Never { return Val("Never") }
+    if kind != .Named && kind != .Apply { return None }
+    name: type_i_ds.types_a_name_text(type_table, type_delta, ty)
+    if name.is_empty() { return None }
+    if name.cut_last(".") == .Val(cut) { return Val(cut.after.copy()) }
+    Val(name)
 }
 
 // One fact per unit type of each package: packages may mint the same leaf
@@ -135,14 +128,11 @@ registration_builtin_unit_facts: fn() -> [shared3.RegistrationUnitFact] {
 
 registration_unit_facts: fn(graph: shared3.RegistrationGraph, has_families: ^Bool) -> [shared3.RegistrationUnitFact] {
     ^facts: registration_builtin_unit_facts()
-    loop module_row_index in 0..<graph.modules.len() {
-        loop item_index in 0..<graph.modules[module_row_index].program.items.len() {
-            if graph.modules[module_row_index].program.items[item_index] == {
-                .UnitFamily(definition) -> {
-                    has_families = true
-                    registration_unit_family_facts(graph.interner.names, definition, ^facts)
-                }
-                .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
+    loop module_row in graph.modules {
+        loop item in module_row.program.items {
+            if item == .UnitFamily(definition) {
+                has_families = true
+                registration_unit_family_facts(graph.interner.names, definition, ^facts)
             }
         }
     }
@@ -3515,7 +3505,7 @@ registration_resolve_export_indirect: fn(type_delta: ^[foundation.InternerDelta]
             .Unqualified(_, _, items, _, _) -> {
                 loop item in items {
                     if !sema_registration_import_matches(graph.interner.names, item, name) { skip }
-                    selected: shared3.registration_child_member(graph.modules[target_index], import.declaration.inline_child, shared3.graph_name_text(graph, item.original))
+                    selected: shared3.registration_child_member(graph, target_index, import.declaration.inline_child, shared3.graph_name_text(graph, item.original))
                     resolved: registration_resolve_export_from(^type_delta, graph, target_index, selected, graph.modules[module_index_value].module_identity, graph.modules[module_index_value].package_identity, next_seen) ?? skip
                     if !shared3.registration_visible(resolved.visibility, graph.modules[module_index_value].module_identity, graph.modules[module_index_value].package_identity, resolved.source_module_identity, graph.modules[target_index].package_identity) {
                         skip
@@ -3729,7 +3719,7 @@ registration_populate_imports: fn(type_delta: ^[foundation.InternerDelta], graph
                         skip
                     }
                     export_index: target_index
-                    selected: shared3.registration_child_member(graph.modules[export_index], declaration.inline_child, shared3.graph_name_text(graph, item.original))
+                    selected: shared3.registration_child_member(graph, export_index, declaration.inline_child, shared3.graph_name_text(graph, item.original))
                     resolved: shared3.registration_resolve_export(^type_delta, graph, export_index, selected, source_identity, source_package)
                     if resolved == {
                         .Val(export) -> {
@@ -3909,7 +3899,7 @@ priv sema_registration_plan_imports_module: fn(graph: shared3.RegistrationGraph,
                         skip
                     }
                     export_index: target_index
-                    selected: shared3.registration_child_member(graph.modules[export_index], declaration.inline_child, shared3.graph_name_text(graph, item.original))
+                    selected: shared3.registration_child_member(graph, export_index, declaration.inline_child, shared3.graph_name_text(graph, item.original))
                     resolved: shared3.registration_resolve_export(^local_delta, graph, export_index, selected, source_identity, source_package)
                     if resolved == {
                         .Val(export) -> {
@@ -5199,6 +5189,8 @@ registration_prepare_graph_with_hooks: fn(inputs: ^^[shared3.RegistrationModuleI
         sema_registration_trace_end(trace_sink, "register.jci_mount", jci_hits)
     }
     graph.peer_slots = shared3.registration_peer_slots(graph.modules)
+    graph.child_slots = [loop index in 0..<graph.modules.len() { shared3.registration_child_slots(graph.modules[index].inline_members) }]
+    graph.import_slots = [loop index in 0..<graph.modules.len() { shared3.registration_import_slots(graph.modules[index].imports) }]
     registration_index_all_nominal_rows(^graph)
     registration_index_source_impls(^graph)
     loop module_index_value in 0..<graph.modules.len() {
@@ -6748,6 +6740,10 @@ RegistrationGraph: struct {
     // Each module's inline members by lifted name (registration_first_peer),
     // set once every row is in place; `inline_members` does not change after.
     peer_slots: [[Int]]{[[Int]]{}},
+    // The same members by path and name (registration_child_member), and each
+    // module's imports by alias id (registration_first_import), set with it.
+    child_slots: [[Int]]{[[Int]]{}},
+    import_slots: [RegistrationImportSlots]{[RegistrationImportSlots]{}},
     // The loaded modules' identities (the loader's table, and the graph's
     // own original Prelude error module): every ModuleID names a row here.
     module_table: names_mod.ModuleTable,
@@ -8762,12 +8758,88 @@ registration_canonical_nominal_row: fn(table: CanonicalNominals, name: String, h
 
 // Use only the child's recorded members. A guessed lifted type spelling
 // could accidentally select a similarly named top-level type instead.
-registration_child_member: fn(target: RegistrationModule, child: String, name: String) -> String {
+registration_child_member: fn(graph: RegistrationGraph, target: Int, child: String, name: String) -> String {
     if child == "" { return name.copy() }
-    loop member in target.inline_members {
-        if member.path == child && member.name == name { return member.lifted.copy() }
+    if graph.child_slots.len() == graph.modules.len() {
+        if graph.child_slots[target].len() > 0 {
+            slot: registration_child_slot(graph.child_slots[target], graph.modules[target].inline_members, child, name)
+            at: graph.child_slots[target][slot]
+            if at >= 0 { return graph.modules[target].inline_members[at].lifted.copy() }
+        }
+        return inline_member_name(child, name)
+    }
+    loop member in graph.modules[target].inline_members {
+        if member.name == name && member.path == child { return member.lifted.copy() }
     }
     inline_member_name(child, name)
+}
+
+// The slot of `slots` that holds the first of `members` named `name` in
+// `path`, or the empty one (-1) where it would go.
+registration_child_slot: fn(slots: [Int], members: [InlinePeer], path: String, name: String) -> Int {
+    mask: slots.len() - 1
+    ^slot: (names_mod.name_text_hash(name) ~ (names_mod.name_text_hash(path) >> 7)) & mask
+    loop slots[slot] >= 0 {
+        if members[slots[slot]].name == name && members[slots[slot]].path == path { return slot }
+        slot = (slot + 1) & mask
+    }
+    slot
+}
+
+registration_child_slots: fn(members: [InlinePeer]) -> [Int] {
+    ^slots: registration_empty_slots(members.len())
+    loop index in 0..<members.len() {
+        slot: registration_child_slot(slots, members, members[index].path, members[index].name)
+        if slots[slot] < 0 { slots[slot] = index }
+    }
+    slots
+}
+
+// Twice as many empty slots (-1) as `count` rows, a power of two; none for
+// no rows.
+registration_empty_slots: fn(count: Int) -> [Int] {
+    ^slots: [Int]{}
+    if count == 0 { return slots }
+    ^capacity: 4
+    loop capacity < count * 2 { capacity *= 2 }
+    loop _ in 0..<capacity { slots.push(-1) }
+    slots
+}
+
+// One module's import rows by alias id: `first` holds the first row of each
+// alias. `count` is the number of imports it covers.
+RegistrationImportSlots: struct {
+    first: [Int],
+    count: Int,
+}
+
+registration_import_slot: fn(slots: [Int], imports: [RegistrationImport], alias: names_mod.Name) -> Int {
+    mask: slots.len() - 1
+    ^slot: names_mod.name_index(alias) & mask
+    loop slots[slot] >= 0 {
+        if imports[slots[slot]].declaration.alias == alias { return slot }
+        slot = (slot + 1) & mask
+    }
+    slot
+}
+
+registration_import_slots: fn(imports: [RegistrationImport]) -> RegistrationImportSlots {
+    ^slots: registration_empty_slots(imports.len())
+    loop index in 0..<imports.len() {
+        slot: registration_import_slot(slots, imports, imports[index].declaration.alias)
+        if slots[slot] < 0 { slots[slot] = index }
+    }
+    RegistrationImportSlots{first: slots.move(), count: imports.len()}
+}
+
+// The first import row of module row `module_index_value` whose alias is
+// `alias`, the row count when none is; row 0, for a full walk, when the graph
+// has no slots for the module's imports.
+registration_first_import: fn(graph: RegistrationGraph, module_index_value: Int, alias: names_mod.Name) -> Int {
+    count: graph.modules[module_index_value].imports.len()
+    if count == 0 || module_index_value >= graph.import_slots.len() || graph.import_slots[module_index_value].count != count { return 0 }
+    at: graph.import_slots[module_index_value].first[registration_import_slot(graph.import_slots[module_index_value].first, graph.modules[module_index_value].imports, alias)]
+    if at < 0 { count } else { at }
 }
 
 // Only generated, fully qualified member identities cross fragment boundaries.
@@ -8817,11 +8889,7 @@ registration_peer_slots: fn(modules: [RegistrationModule]) -> [[Int]] {
 }
 
 registration_member_slots: fn(members: [InlinePeer]) -> [Int] {
-    ^slots: [Int]{}
-    if members.len() == 0 { return slots }
-    ^capacity: 4
-    loop capacity < members.len() * 2 { capacity *= 2 }
-    loop _ in 0..<capacity { slots.push(-1) }
+    ^slots: registration_empty_slots(members.len())
     loop index in 0..<members.len() {
         slot: registration_peer_slot(slots, members, members[index].lifted, names_mod.name_text_hash(members[index].lifted))
         if slots[slot] < 0 { slots[slot] = index }
@@ -8888,27 +8956,32 @@ registration_lookup_qualified_at: fn(type_delta: ^[foundation.InternerDelta], gr
     alias_id: names_mod.name_find_hashed(graph.interner.names, alias, alias_hash) ?? names_mod.name_empty()
     // Every binding's local name is indexed, so a name the index doesn't hold
     // is no binding's, and the walk compares one id per import.
-    alias_bound: registration_import_binding_at(graph.modules[module_index_value], alias, alias_hash) != None
+    bound_row: registration_import_binding_at(graph.modules[module_index_value], alias, alias_hash)
+    alias_bound: bound_row != None
     if alias_id == names_mod.name_empty() && !alias_bound { return None }
-    loop import in graph.modules[module_index_value].imports {
+    // No import before both the alias's first row and the first binding of the
+    // name (the one the index holds) can match.
+    ^first: if alias_id == names_mod.name_empty() { graph.modules[module_index_value].imports.len() } else { registration_first_import(graph, module_index_value, alias_id) }
+    if bound_row == .Val(bound) && bound.import_index < first { first = bound.import_index }
+    loop import_index in first..<graph.modules[module_index_value].imports.len() {
         // `use core.mem` selects the Core submodule `mem` from `core`: the
         // alias names the loaded unit its binding holds, not the import's
         // `core` target.
-        if alias_bound && import.declaration.kind == .Unqualified(_, _, _, _, _) {
-            loop binding in import.bindings {
+        if alias_bound && graph.modules[module_index_value].imports[import_index].declaration.kind == .Unqualified(_, _, _, _, _) {
+            loop binding in graph.modules[module_index_value].imports[import_index].bindings {
                 if binding.symbol.kind != types.SymbolKind.Import || binding.local != alias { skip }
                 core_index: binding.target_module_index ?? skip
                 resolved: registration_resolve_export(^type_delta, graph, core_index, name, module_identity, graph.modules[module_index_value].package_identity) ?? return None
                 return Val(RegistrationResolvedSymbol{place: RegistrationSymbolPlace.Detached{symbol: registration_export_symbol(graph, resolved)}, source_module_identity: resolved.source_module_identity.copy(), target_module_identity: graph.modules[core_index].module_identity, visibility: resolved.visibility})
             }
         }
-        if alias_id == names_mod.name_empty() || import.declaration.alias != alias_id || registration_file_import_taken_over(graph.interner.names, graph.modules[module_index_value], import) {
+        if alias_id == names_mod.name_empty() || graph.modules[module_index_value].imports[import_index].declaration.alias != alias_id || registration_file_import_taken_over(graph.interner.names, graph.modules[module_index_value], graph.modules[module_index_value].imports[import_index]) {
             skip
         }
-        target_index: registration_module_index2(graph, import.target_module_identity) ?? return None
-        selected: registration_child_member(graph.modules[target_index], import.declaration.inline_child, name)
+        target_index: registration_module_index2(graph, graph.modules[module_index_value].imports[import_index].target_module_identity) ?? return None
+        selected: registration_child_member(graph, target_index, graph.modules[module_index_value].imports[import_index].declaration.inline_child, name)
         resolved: registration_resolve_export(^type_delta, graph, target_index, selected, module_identity, graph.modules[module_index_value].package_identity) ?? return None
-        return Val(RegistrationResolvedSymbol{place: RegistrationSymbolPlace.Detached{symbol: registration_export_symbol(graph, resolved)}, source_module_identity: resolved.source_module_identity.copy(), target_module_identity: import.target_module_identity, visibility: resolved.visibility})
+        return Val(RegistrationResolvedSymbol{place: RegistrationSymbolPlace.Detached{symbol: registration_export_symbol(graph, resolved)}, source_module_identity: resolved.source_module_identity.copy(), target_module_identity: graph.modules[module_index_value].imports[import_index].target_module_identity, visibility: resolved.visibility})
     }
     None
 }

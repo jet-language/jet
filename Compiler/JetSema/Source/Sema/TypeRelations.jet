@@ -3674,7 +3674,19 @@ type_impl_names_nothing: fn(type_delta: ^[foundation.InternerDelta], graph: Regi
 type_resolve_declared_recursive: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, ty: foundation.TypeID, caller: Int, generic_params: [foundation.TGenericParam], def_row: Int{-1}, site_names: [String]{[String]{}}) -> foundation.TypeID {
     // Snapshot: a lone program declares no registered type; a type reads as
     // written.
-    if graph.mode == .Snapshot { ty } else { type_resolve_declared_rows(^type_delta, graph, ty, caller, generic_params, def_row, site_names) }
+    if graph.mode == .Snapshot { return ty }
+    if type_delta.len() == 0 || !type_delta[0].keeps_resolved || generic_params.len() > 0 || def_row >= 0 {
+        return type_resolve_declared_rows(^type_delta, graph, ty, caller, generic_params, def_row, site_names)
+    }
+    if foundation.types_kind(graph.interner, type_delta, ty) == {
+        .Never | .Int | .Float | .Bool | .String | .Char | .IntN | .Float32 | .Measure -> return ty
+        .Named | .Apply | .List | .Shared | .Option | .InlineRange | .Tagged | .Quantity | .Result | .Map | .Case | .Fn | .Tuple | .Union | .TraitObject | .FixedList -> {}
+    }
+    key: Int{ty.id} * 16777216 + caller + 1
+    if type_delta[0].resolved.get(key) == .Val(known) { return known }
+    resolved: type_resolve_declared_rows(^type_delta, graph, ty, caller, generic_params, def_row, site_names)
+    type_delta[0].resolved[key] = resolved
+    resolved
 }
 
 // How a diagnostic names `written`, a type as its source spells it, when that

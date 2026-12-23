@@ -376,6 +376,50 @@ ownership_crossing_walk_new: fn(type_delta: [foundation.InternerDelta], context:
     CrossingWalk{active: [String]{}, finished: names_mod.name_table_sized(16), type_delta: type_delta.copy()}
 }
 
+// The crossings one body pass found sendable (crossing_sendable_key), kept
+// for all its body threads: the same few types cross in thousands of bodies,
+// and a proof walks every field they reach. Only a clean answer is kept, so a
+// problem is always found, and worded, by the walk of its own site.
+#ContextKey crossing_sendable: Shared<[Int:Bool]>?{None}
+
+// The key of a crossing whose answer every body of the pass shares, -1 for
+// one that depends on the body: a type its own table made, or any type while
+// it has type parameters of its own.
+priv crossing_sendable_key: fn(type_delta: [foundation.InternerDelta], ty: foundation.TypeID, crossing: shared3.SendCrossing, closure_taken: Bool, environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, context: shared3.CheckContext) -> Int {
+    base: if type_delta.len() > 0 { type_delta[0].base.types } else { program.registration_graph.interner.types.kind.len() }
+    if Int{ty.id} >= base || context.generic_params.len() > 0 { return -1 }
+    kind: if crossing == {
+        .TaskCapture -> 0
+        .TaskResult -> 1
+        .ChannelSend -> 2
+        .ParallelWorker -> 3
+        .HTTPHandler -> 4
+        .Kernel -> 5
+        .InterruptCallback -> 6
+        .SharedStorage -> 7
+        .FrozenSnapshot -> 8
+    }
+    taken: if closure_taken { 16 } else { 0 }
+    ((shared3.scope_caller_row(environment, program.registration_graph) + 1) << 40) | (Int{ty.id} << 5) | taken | kind
+}
+
+priv crossing_known_sendable: fn(key: Int) -> Bool {
+    if key < 0 { return false }
+    if context.get(crossing_sendable) == .Val(kept) {
+        held: kept.guard_read()
+        return held.value.has_key(key)
+    }
+    false
+}
+
+priv crossing_note_sendable: fn(key: Int) {
+    if key < 0 { return }
+    if context.get(crossing_sendable) == .Val(kept) {
+        ^held: kept.guard_edit()
+        held.value[key] = true
+    }
+}
+
 // Do not fork the delta or allocate a finished set for a ground scalar.
 priv sema_ownership_crossing_leaf: fn(kind: foundation.TypeKind) -> Bool {
     if kind == {
@@ -503,8 +547,12 @@ ownership_crossing_problem: fn(type_delta: [foundation.InternerDelta], ty: found
     if sema_ownership_crossing_leaf(foundation.types_kind(program.registration_graph.interner, type_delta, ty)) { return None }
     strict_callable: ownership_crossing_strict_callable(crossing)
     cell_only: crossing == SendCrossing.SharedStorage
+    key: crossing_sendable_key(type_delta, ty, crossing, closure_taken, environment, program, context)
+    if crossing_known_sendable(key) { return None }
     ^walk: ownership_crossing_walk_new(type_delta, context)
-    ownership_crossing_type_inner(type_delta, ty, crossing, closure_taken, strict_callable, cell_only, environment, program, context, ^walk)
+    problem: ownership_crossing_type_inner(type_delta, ty, crossing, closure_taken, strict_callable, cell_only, environment, program, context, ^walk)
+    if problem == None { crossing_note_sendable(key) }
+    problem
 }
 
 // The walks a checked body's generic calls make at one crossing
@@ -523,6 +571,8 @@ CrossingBodyWalk: struct {
 // instantiation it assumed sendable.
 ownership_crossing_body_problem: fn(type_delta: [foundation.InternerDelta], ty: foundation.TypeID, crossing: SendCrossing, closure_taken: Bool, environment: ScopeEnvironment, program: ProgramTables, context: ^CheckContext) -> SendabilityProblem? {
     if sema_ownership_crossing_leaf(foundation.types_kind(program.registration_graph.interner, type_delta, ty)) { return None }
+    key: crossing_sendable_key(type_delta, ty, crossing, closure_taken, environment, program, context)
+    if crossing_known_sendable(key) { return None }
     ^walk: ownership_crossing_walk_new(type_delta, context)
     ^others: [CrossingBodyWalk]{}
     loop {
@@ -537,6 +587,9 @@ ownership_crossing_body_problem: fn(type_delta: [foundation.InternerDelta], ty: 
     }
     context.crossing_walks = others
     problem: ownership_crossing_type_inner(type_delta, ty, crossing, closure_taken, ownership_crossing_strict_callable(crossing), crossing == SendCrossing.SharedStorage, environment, program, context, ^walk)
+    // A walk that started from the body's finished set and assumed nothing
+    // proves this type on its own terms too.
+    if problem == None && !walk.widened { crossing_note_sendable(key) }
     if problem == None && !walk.widened {
         walk.generic = [CrossingGenericReach]{}
         walk.type_delta = [foundation.InternerDelta]{}

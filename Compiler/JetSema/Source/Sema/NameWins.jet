@@ -163,9 +163,8 @@ span_matches: fn(bytes: [U8], span: foundation.Span, name: String) -> Bool {
 }
 
 // Collects every reference span to local/param `symbol` in the current function.
-local_ref_spans: fn(symbol: types.Symbol, source: String, check: shared3.BodyCheck) -> [foundation.Span] {
+local_ref_spans: fn(symbol: types.Symbol, bytes: [U8], check: shared3.BodyCheck) -> [foundation.Span] {
     ^spans: [foundation.Span]{}
-    bytes: source.bytes()
     loop reference in check.context.name_references {
         if reference.symbol.id == symbol.id && (reference.kind == Val(types.SymbolKind.Local) || reference.kind == Val(types.SymbolKind.Parameter)) {
             if span_matches(bytes, reference.span, symbol.name) {
@@ -341,11 +340,12 @@ type_param_builtin: fn(module_row: shared3.RegistrationModule, name: String, nam
 // written declaration.
 read_site: fn(check: shared3.BodyCheck, id: foundation.SymbolID, name: String, span: foundation.Span) -> Bool {
     loop reference in check.state.references {
-        if reference.def_id != id && reference.name == name && reference.use_span.start == span.start && reference.use_span.end == span.end { return true }
+        if reference.use_span.start == span.start && reference.use_span.end == span.end && reference.def_id != id && reference.name == name { return true }
     }
     loop reference in check.context.name_references {
+        if reference.span.start != span.start || reference.span.end != span.end { skip }
         if reference.kind != Val(types.SymbolKind.Local) && reference.kind != Val(types.SymbolKind.Parameter) { skip }
-        if reference.symbol.id != id && reference.symbol.name == name && reference.span.start == span.start && reference.span.end == span.end { return true }
+        if reference.symbol.id != id && reference.symbol.name == name { return true }
     }
     false
 }
@@ -366,7 +366,7 @@ in_fallback: fn(declarations: [shared3.OwnershipBindingFact], span: foundation.S
 // fallback's `err`, a default's binder) spans other text. A retired `err`
 // (an arm's `.Err(err)`) is L0511 only inside a fallback, where the
 // ambient report is in scope.
-local_report: fn(binding: shared3.ScopeBinding, retired: Bool, bytes: [U8], source: String, check_prelude: Bool, program: shared3.ProgramTables, check: shared3.BodyCheck, seen: ^[Int:Bool]) -> foundation.Diagnostic? {
+local_report: fn(binding: shared3.ScopeBinding, retired: Bool, bytes: [U8], check_prelude: Bool, program: shared3.ProgramTables, check: shared3.BodyCheck, seen: ^[Int:Bool]) -> foundation.Diagnostic? {
     if shared3.binding_flag(binding, shared3.BINDING_FLAG_COMPILER_BUILTIN) { return None }
     sym_kind: binding.symbol.kind
     if sym_kind != types.SymbolKind.Local && sym_kind != types.SymbolKind.Parameter { return None }
@@ -380,7 +380,7 @@ local_report: fn(binding: shared3.ScopeBinding, retired: Bool, bytes: [U8], sour
     seen[span.start] = true
     if name == "err" {
         if retired && !in_fallback(check.state.declarations, span) { return None }
-        return Val(err_diagnostic(suggest_local(check.scopes, "err"), span, local_ref_spans(binding.symbol, source, check)))
+        return Val(err_diagnostic(suggest_local(check.scopes, "err"), span, local_ref_spans(binding.symbol, bytes, check)))
     }
     ^shadowed: ""
     if frame0_index(check.scopes, name) == .Val(outer) {
@@ -397,7 +397,7 @@ local_report: fn(binding: shared3.ScopeBinding, retired: Bool, bytes: [U8], sour
     }
     if shadowed == "" { return None }
     kind: if sym_kind == types.SymbolKind.Parameter { "Parameter" } else { "Local" }
-    Val(diagnostic3(kind, name, shadowed, suggest_local(check.scopes, name), span, local_ref_spans(binding.symbol, source, check)))
+    Val(diagnostic3(kind, name, shadowed, suggest_local(check.scopes, name), span, local_ref_spans(binding.symbol, bytes, check)))
 }
 
 // Whether `items` contains a RoleImpl at `name_span`.
@@ -739,18 +739,18 @@ check_function2: fn(func: foundation.Func, owner_generic_names: [String], bindin
     // loop and pattern bindings), then the rows a rollback dropped from a
     // nested block (an `if` or match arm, a fallback route, a lambda body).
     start_index: if bindings_start >= 0 && bindings_start <= check.scopes.bindings.len() { bindings_start } else if check.scopes.base_binding_count > 0 { check.scopes.base_binding_count } else { 0 }
-    source: graph.modules[module_index].source
-    bytes: source.bytes()
+    // The module's text is read in place: a copy per function cost more than
+    // the rest of this check.
     ^seen: [Int:Bool]{}
     loop index in start_index..<check.scopes.bindings.len() {
         if check.scopes.bindings[index].frame <= 0 { skip }
-        if local_report(check.scopes.bindings[index], false, bytes, source, check_prelude, program, check, ^seen) == .Val(diagnostic) {
+        if local_report(check.scopes.bindings[index], false, graph.modules[module_index].source_bytes, check_prelude, program, check, ^seen) == .Val(diagnostic) {
             check.diagnostics.push(diagnostic)
         }
     }
     retired_from: if retired_start >= 0 && retired_start <= check.scopes.retired_bindings.len() { retired_start } else { check.scopes.retired_bindings.len() }
     loop index in retired_from..<check.scopes.retired_bindings.len() {
-        if local_report(check.scopes.retired_bindings[index], true, bytes, source, check_prelude, program, check, ^seen) == .Val(diagnostic) {
+        if local_report(check.scopes.retired_bindings[index], true, graph.modules[module_index].source_bytes, check_prelude, program, check, ^seen) == .Val(diagnostic) {
             check.diagnostics.push(diagnostic)
         }
     }

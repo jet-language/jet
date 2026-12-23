@@ -303,13 +303,18 @@ stmt_for_in_body_mentions: fn(state: shared3.OwnershipState, references_before: 
 stmt_for_in_tree_mentions: fn(statements: [shared3.TStmt], key: foundation.SymbolID, arena: foundation.Tree) -> Bool {
     if stmt_for_in_tree_assigns(statements, key) { return true }
     ^found: false
+    ^rows: [Int]{}
     loop statement in statements {
-        if found { break }
-        shared3.each_stmt_child(statement, fn(^found, child: shared3.TExpr) {
-            if !found && stmt_for_in_tree_expr_names(child, key, arena) { found = true }
+        shared3.each_stmt_child(statement, fn(^found, ^rows, child: shared3.TExpr) {
+            if !found && stmt_for_in_tree_expr_names(child, key, ^rows) { found = true }
         })
+        if found { return true }
+        loop row in rows {
+            if stmt_for_in_row_names(arena, row, key) { return true }
+        }
+        rows.clear()
     }
-    found
+    false
 }
 
 stmt_for_in_tree_local_is: fn(local: foundation.TLocal, key: foundation.SymbolID) -> Bool {
@@ -318,10 +323,15 @@ stmt_for_in_tree_local_is: fn(local: foundation.TLocal, key: foundation.SymbolID
 }
 
 // A local read, an address of the whole local, or a lambda capture of it;
-// `tree_each_expr_child` covers every nested expression.
-stmt_for_in_tree_expr_names: fn(value: shared3.TExpr, key: foundation.SymbolID, arena: foundation.Tree) -> Bool {
+// `tree_each_expr_child` covers every nested expression. A node already in
+// the function's tree goes to `rows` for the caller to look up: a closure that
+// captured the tree copied all of it for every expression it visited.
+stmt_for_in_tree_expr_names: fn(value: shared3.TExpr, key: foundation.SymbolID, rows: ^[Int]) -> Bool {
     if value.kind == {
-        .Flat(index) -> return stmt_for_in_row_names(arena, index, key)
+        .Flat(index) -> {
+            rows.push(index)
+            return false
+        }
         .Local(local) -> return stmt_for_in_tree_local_is(local, key)
         .RawAddressOf(place) -> {
             if place == .Local(local) { return stmt_for_in_tree_local_is(local, key) }
@@ -337,8 +347,8 @@ stmt_for_in_tree_expr_names: fn(value: shared3.TExpr, key: foundation.SymbolID, 
         .IntLit(_, _) | .StrLit(_) | .CtLit(_) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Borrow(_, _) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardWait(_, _, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .DistinctRaw(_) | .Present(_) | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .FnValue(_) -> {}
     }
     ^found: false
-    shared3.each_expr_child(value, fn(^found, child: shared3.TExpr) {
-        if !found && stmt_for_in_tree_expr_names(child, key, arena) { found = true }
+    shared3.each_expr_child(value, fn(^found, ^rows, child: shared3.TExpr) {
+        if !found && stmt_for_in_tree_expr_names(child, key, ^rows) { found = true }
     })
     found
 }
