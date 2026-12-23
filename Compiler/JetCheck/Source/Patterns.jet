@@ -46,6 +46,20 @@ pattern: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTab
             if program.type_kind[Int{ty}] == KIND_RESULT {
                 text: names_mod.name_text(names, names_mod.Name{id: tables.extra[base]})
                 good: text == "Ok"
+                inner: program.type_row[Int{ty}]
+                // `T? E!` in three cases: `.Val(x)`, `.None` and `.Err(e)`.
+                if program.type_kind[Int{inner}] == KIND_OPTION && (text == "Val" || text == "None") {
+                    if seen.rows.contains(U32{1}) || seen.rows.contains(CASE_ALONE) { return refuse(^body, 153) }
+                    if text == "None" {
+                        if tables.extra[base + 2] != U32{0} { return refuse(^body, 153) }
+                        seen.rows.push(CASE_ABSENT)
+                        return 0
+                    }
+                    if tables.extra[base + 2] != U32{1} { return refuse(^body, 153) }
+                    part: slot(^body, ^program, file, names, tables, Int{tables.extra[base + 1]}, program.type_row[Int{inner}], root)
+                    return if part < 0 { -1 } else { case_seen(^body, ^seen, CASE_PRESENT, part == 0) }
+                }
+                if good && (seen.rows.contains(CASE_PRESENT) || seen.rows.contains(CASE_ABSENT)) { return refuse(^body, 153) }
                 if (!good && text != "Err") || tables.extra[base + 2] != U32{1} { return refuse(^body, 153) }
                 error: program.argument[Int{ty}]
                 held: if good { program.type_row[Int{ty}] } else if error == TYPE_ERR_INFERRED { TYPE_ERR } else { error }
@@ -54,6 +68,7 @@ pattern: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTab
                 part: slot(^body, ^program, file, names, tables, at, held, root)
                 return if part < 0 { -1 } else { case_seen(^body, ^seen, if good { U32{1} } else { U32{0} }, part == 0) }
             }
+            if ty == TYPE_DYN { return dyn_case(^body, ^program, file, names, tables, base, root, ^seen) }
             variant: variant_row(program, ty, tables.extra[base])
             if variant < 0 { return refuse(^body, 153) }
             first: Int{program.payload_start[variant]}
@@ -126,7 +141,49 @@ slot: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable,
     }
 }
 
+// The cases of `T? E!` beside 0, its error, and 1, `.Ok`.
+CASE_PRESENT: U32{2}
+CASE_ABSENT: U32{3}
+// Marks a test outside a table, where `.Val` and `.None` leave the error to the
+// function around it (E2429).
+CASE_ALONE: U32{4}
+
+// Whether a table over a value of type `ty` has named every case.
+cases_named: fn(program: Program, ty: U32, seen: Seen) -> Bool {
+    three: program.type_kind[Int{ty}] == KIND_RESULT && !seen.rows.contains(U32{1}) && (seen.rows.contains(CASE_PRESENT) || seen.rows.contains(CASE_ABSENT))
+    seen.rows.len() == if three { 3 } else { match_cases(program, ty) }
+}
+
+DYN_CASES: [String]{"Null", "Bool", "Int", "Float", "Text", "Bytes", "DateTime", "Array", "Object", "Number"}
+
+// A case of `Dyn` (JetSema Patterns.jet, pattern_dyn_payload).
+dyn_case: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, base: Int, root: U32, seen: ^Seen) -> Int {
+    text: names_mod.name_text(names, names_mod.Name{id: tables.extra[base]})
+    case: DYN_CASES.index_of(text) ?? return refuse(^body, 153)
+    if tables.extra[base + 2] != (if case == 0 { U32{0} } else { U32{1} }) { return refuse(^body, 154) }
+    if case == 0 { return case_seen(^body, ^seen, U32{0}, true) }
+    at: Int{tables.extra[base + 1]}
+    if wildcard(tables, at) { return case_seen(^body, ^seen, U32{case}, true) }
+    held: if text == {
+        "Bool" -> TYPE_BOOL
+        "Int" -> TYPE_INT
+        "Float" -> TYPE_FLOAT
+        "Text" | "Number" -> TYPE_STRING
+        "Array" -> type_list(^program, TYPE_DYN)
+        "Object" -> {
+            key: names_mod.name_find(names, "key") ?? return refuse(^body, 153)
+            value: names_mod.name_find(names, "value") ?? return refuse(^body, 153)
+            field: type_record(^program, [U32]{key.id, value.id}, [U32]{TYPE_STRING, TYPE_DYN})
+            type_list(^program, field)
+        }
+        else -> { return refuse(^body, 153) }
+    }
+    part: slot(^body, ^program, file, names, tables, at, held, root)
+    if part < 0 { -1 } else { case_seen(^body, ^seen, U32{case}, part == 0) }
+}
+
 match_cases: fn(program: Program, ty: U32) -> Int {
+    if ty == TYPE_DYN { return DYN_CASES.len() }
     if program.type_kind[Int{ty}] == KIND_OPTION || program.type_kind[Int{ty}] == KIND_RESULT { return 2 }
     owner: Int{program.type_row[Int{ty}]}
     Int{program.enum_start[owner + 1] - program.enum_start[owner]}
