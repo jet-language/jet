@@ -18,10 +18,16 @@ view_row: fn(body: ^Body, program: Program, node: Int, kind: U8) -> Int {
         root = body.node_root[Int{body.node_a[node]}]
         // A scalar field survives a temporary receiver. A view would
         // expire with that receiver and still needs the full checker.
-        if root == U32{0} && !plain_value(body, body.node_type[node]) { return refuse(^body, 105) }
+        if root == U32{0} && !plain_value(body, body.node_type[node]) && !of_constant(body, node) { return refuse(^body, 105) }
     } else if kind == NODE_INDEX {
         root = body.node_root[Int{body.node_a[node]}]
-        if root == U32{0} { return refuse(^body, 307) }
+        // A plain item is read before the list it came from is freed.
+        if root == U32{0} && !plain_value(body, body.node_type[node]) && !of_constant(body, node) { return refuse(^body, 307) }
+    } else if kind == NODE_SLICE {
+        if view_type(program, body.node_type[node]) {
+            root = body.node_root[Int{body.node_a[node]}]
+            if root == U32{0} { return refuse(^body, 387) }
+        }
     } else if kind == NODE_COPY {
         // A copy of a value just made owes a message.
         if body.node_root[Int{body.node_a[node]}] == U32{0} { return refuse(^body, 304) }
@@ -109,7 +115,7 @@ views_only: fn(program: Program, body: Body, ty: U32, depth: Int) -> Bool {
 // Rows whose value is made there, of parts the second pass takes one by one.
 // A new kind belongs to nobody until this list or an arm above names it.
 own_value: fn(kind: U8) -> Bool {
-    kind == NODE_VALUE || (kind >= NODE_LITERAL && kind <= NODE_RANGE) || kind == NODE_PATTERN || binary_kind(kind) || (kind >= NODE_MAP && kind <= NODE_LIST) || kind == NODE_MOVE || (kind >= NODE_DEFAULT && kind <= NODE_CALLED)
+    kind == NODE_VALUE || kind == NODE_SLICE || (kind >= NODE_LITERAL && kind <= NODE_RANGE) || kind == NODE_PATTERN || binary_kind(kind) || (kind >= NODE_MAP && kind <= NODE_LIST) || kind == NODE_MOVE || (kind >= NODE_DEFAULT && kind <= NODE_CALLED)
 }
 
 // Makes `one` or `other` the value of row `node`. JetSema copies the arms that

@@ -61,10 +61,17 @@ part_name: fn(body: Body, node: Int) -> Bool { body.node_kind[node] == NODE_LOCA
 // Whether a new owner may take `node`: a plain value, a value just made, or an
 // owned local that nothing views, from a place in block `block` that every way
 // here passes. `leaving` is a `return`, whose caller keeps the local's state.
+// Whether `node` is a constant or a part of one.
+of_constant: fn(body: Body, node: Int) -> Bool {
+    ^at: node
+    loop body.node_kind[at] == NODE_FIELD || body.node_kind[at] == NODE_INDEX { at = Int{body.node_a[at]} }
+    body.node_kind[at] == NODE_CONST
+}
+
 own_take: fn(body: ^Body, node: Int, block: U32, leaving: Bool) -> Bool {
     if plain_value(body, body.node_type[node]) { return true }
     // A constant's value stays the program's.
-    if body.node_kind[node] == NODE_CONST { return false }
+    if of_constant(body, node) { return false }
     root: Int{body.node_root[node]}
     if root == 0 {
         body.node_taken[node] = U8{1}
@@ -114,9 +121,10 @@ FROM_OWNER: U8{3}
 own_from: fn(body: Body, program: Program, whole: Int, item: Bool) -> U8 {
     kind: body.node_kind[whole]
     listed: program.type_kind[Int{body.node_type[whole]}] == KIND_LIST
-    if item && !listed { return FROM_NONE }
+    // A loop over `xs[a..<b]` only shows its items (E0209).
+    if (item && !listed) || body.node_kind[whole] == NODE_SLICE { return FROM_NONE }
     if kind == NODE_CONST { return if item { FROM_LIST } else { FROM_NONE } }
-    if body.node_root[whole] == U32{0} { return FROM_FRESH }
+    if body.node_root[whole] == U32{0} { return if of_constant(body, whole) { FROM_NONE } else { FROM_FRESH } }
     if place_steps(body, whole) < 0 { return FROM_NONE }
     ^at: whole
     loop body.node_kind[at] == NODE_FIELD { at = Int{body.node_a[at]} }
@@ -228,6 +236,12 @@ own_hand_back: fn(body: ^Body, program: Program, node: Int, arm: Bool) -> Bool {
 // Whether `node` is a place this body may change now; `header`: by a function
 // written in place, whose header lists it.
 own_write: fn(body: ^Body, program: Program, node: Int, header: Bool) -> Bool {
+    // Nothing is written through a View (E0205).
+    ^under: node
+    loop body.node_kind[under] == NODE_FIELD || body.node_kind[under] == NODE_INDEX {
+        under = Int{body.node_a[under]}
+        if view_type(program, body.node_type[under]) { return false }
+    }
     root: Int{body.node_root[node]}
     if root == 0 || body.local_flags[root - 1] & LOCAL_CHANGEABLE == U8{0} || (body.local_pins[root - 1] != U32{0} && !own_loosen(^body, program, node, U32{root}, header)) { return false }
     if !given_apart(body, node) {
@@ -585,6 +599,8 @@ waits_for: fn(body: Body, program: Program, from: Int, last: Int, place: Int, ou
         if kind == NODE_FN && place < Int{body.node_a[at]} {
             loop row in Int{body.node_a[at]}..<at { if body.node_kind[row] == NODE_LOCAL && body.node_root[row] == body.node_root[place] { return true } }
         }
+        // `f(xs[a..<b], ^xs)` shares `xs` for the whole call (E0121).
+        if kind == NODE_SLICE && body.node_root[Int{body.node_a[at]}] == body.node_root[place] && places_meet(body, Int{body.node_a[at]}, place) { return true }
         // A copy inside `Val` may be left out where nothing changes meanwhile.
         if kind == NODE_VALUE && body.node_b[at] == U32{1} && own_wrapped(program, body.node_type[at]) {
             inner: Int{body.node_a[at]}

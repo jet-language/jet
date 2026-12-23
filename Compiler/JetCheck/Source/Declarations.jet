@@ -548,7 +548,10 @@ import_path: fn(source: String, path: String) -> String {
 finish_signatures: fn(program: ^Program, names: names_mod.NameTable, files: ^[File], sources: [Source]) {
     ^paths: [String:U32]{}
     ^single: [U32:Bool]{}
+    // A package of one file answers to its own name too.
+    ^sole: [String:U32]{}
     loop source in sources {
+        sole[source.package] = if sole.get(source.package) == None { source.module_number } else { U32{0} }
         unique_module: single.get(source.module_number) == None
         single[source.module_number] = unique_module
         key: "{source.package}/{source.path}"
@@ -565,6 +568,11 @@ finish_signatures: fn(program: ^Program, names: names_mod.NameTable, files: ^[Fi
         loop (index, row) in source.imports {
             if index >= source.parsed.program.imports.len() || row.kind == .Module(_, _) {
                 files[at].file_types[row.alias.id] = U32{0}
+                if row.kind == .Module(name, _) && file_alias(files[at], row.alias.id) == U32{0xffffff} {
+                    package: names_mod.name_text(names, name)
+                    target: sole.get(package) ?? U32{0}
+                    if target != U32{0} && package != source.package && row.inline_child == "" && row.inline_version == None { files[at].alias[row.alias.id] = target }
+                }
                 skip
             }
             if row.kind == .File(path, _) {
@@ -796,8 +804,88 @@ finish_payloads: fn(program: ^Program, columns: ^Columns, names: names_mod.NameT
         loop at in Int{program.record_start[known]}..<Int{program.record_start[known + 1]} { columns.field_type.push(program.record_part[at]) }
         record_rows(^program, known)
     }
+    finish_constants(^program, columns, names, files, sources)
     program.records_live = true
     program.resolving = false
+}
+
+// Constants whose type needs the fields of records: what finish_signatures
+// left open, again up to a fixed point.
+finish_constants: fn(program: ^Program, columns: Columns, names: names_mod.NameTable, files: [File], sources: [Source]) {
+    loop _ in 0..<16 {
+        ^changed: false
+        ^constant: 0
+        loop (at, source) in sources {
+            loop item in source.items {
+                if item == .Const(def) {
+                    if program.const_type[constant] == TYPE_NONE && def.ty == None && def.markers.len() == 0 && def.meta == None && def.attrs.len() == 0 && !def.mutable && !def.is_persist && def.ct == None && def.resolved_output == None {
+                        inferred: prepared_type(^program, columns, files[at], names, source.parsed.program.tables, def.value.id, def.is_comptime, 16)
+                        if inferred != TYPE_NONE && inferred != TYPE_UNIT && program.type_kind[Int{inferred}] != KIND_RESULT {
+                            program.const_type[constant] = inferred
+                            program.const_late[constant] = true
+                            changed = true
+                        }
+                    }
+                    constant += 1
+                }
+            }
+        }
+        if !changed { break }
+    }
+}
+
+// The type of a constant's value, by its form alone: the declaration itself is
+// checked in full by JetSema. With `prepared` (`#run`) calls count too.
+prepared_type: fn(program: ^Program, columns: Columns, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, prepared: Bool, budget: Int) -> U32 {
+    if budget <= 0 { return TYPE_NONE }
+    plain: constant_type(program, file, names, tables, node, prepared, budget)
+    if plain != TYPE_NONE { return plain }
+    row: Int{node - tables.expr_base}
+    tag: tables.expr_tag[row]
+    if tag == .Paren { return prepared_type(^program, columns, file, names, tables, tables.expr_a[row], prepared, budget - 1) }
+    if tag == .ListLit {
+        first: Int{tables.expr_a[row]}
+        ^element: TYPE_NONE
+        loop index in 0..<Int{tables.expr_b[row]} {
+            ty: constant_type(program, file, names, tables, tables.list_expr[first + index].id, prepared, budget - 1)
+            if (ty != TYPE_STRING && ty != TYPE_INT && ty != TYPE_BOOL) || (index > 0 && ty != element) { return TYPE_NONE }
+            element = ty
+        }
+        return type_list(^program, element)
+    }
+    if !prepared { return TYPE_NONE }
+    if tag == .Try {
+        given: prepared_type(^program, columns, file, names, tables, tables.extra[Int{tables.expr_a[row]}], prepared, budget - 1)
+        return if program.type_kind[Int{given}] == KIND_RESULT { program.type_row[Int{given}] } else { given }
+    }
+    if tag == .Field {
+        ty: prepared_type(^program, columns, file, names, tables, tables.expr_a[row], prepared, budget - 1)
+        if program.type_kind[Int{ty}] != KIND_STRUCT { return TYPE_NONE }
+        owner: Int{program.type_row[Int{ty}]}
+        loop at in Int{program.struct_start[owner]}..<Int{program.struct_start[owner + 1]} { if program.field_name[at] == tables.expr_b[row] { return columns.field_type[at] } }
+        return TYPE_NONE
+    }
+    if tag == .MethodCall {
+        at: Int{tables.expr_a[row]}
+        if tables.extra[at + 3] != U32{0} || tables.extra[at + 5] != U32{0} { return TYPE_NONE }
+        ty: prepared_type(^program, columns, file, names, tables, tables.extra[at], prepared, budget - 1)
+        if ty == TYPE_NONE { return TYPE_NONE }
+        count: Int{tables.extra[at + 7]}
+        method: names_mod.name_text(names, names_mod.Name{id: tables.extra[at + 1]})
+        listed: program.type_kind[Int{ty}] == KIND_LIST
+        if count == 0 && method == "copy" && (listed || ty == TYPE_STRING) { return ty }
+        if count == 0 && method == "len" && (listed || ty == TYPE_STRING) { return TYPE_INT }
+        if count == 0 && method == "bytes" && ty == TYPE_STRING { return type_list(^program, TYPE_SIZED) }
+        if count == 1 && method == "concat" && listed { return ty }
+        return TYPE_NONE
+    }
+    if tag == .TypedLit && tables.expr_a[row] != U32{0} { return type_written(^program, file, names, tables.list_type[Int{tables.expr_a[row]} - 1]) }
+    if tag == .Index {
+        at: Int{tables.expr_a[row]}
+        ty: prepared_type(^program, columns, file, names, tables, tables.extra[at], prepared, budget - 1)
+        if program.type_kind[Int{ty}] == KIND_LIST && constant_type(program, file, names, tables, tables.extra[at + 1], prepared, budget - 1) == TYPE_INT { return program.type_row[Int{ty}] }
+    }
+    TYPE_NONE
 }
 
 // Whether another declaration has the function's name, in its file or its module.

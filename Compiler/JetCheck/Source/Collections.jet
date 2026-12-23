@@ -94,10 +94,10 @@ item_read: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameT
         part: Int{program.core_start[Int{program.type_row[Int{ty}]}]}
         key = program.core_part[part]
         element = program.core_part[part + 1]
-    } else { return refuse(^body, 307) }
+    } else if view_type(program, ty) { element = program.core_part[Int{program.core_start[Int{program.type_row[Int{ty}]}]}] } else { return refuse(^body, 307) }
     ^index: expr(^body, ^program, file, names, tables, tables.extra[base + 1], key)
     if index < 0 { return -1 }
-    if program.type_kind[Int{ty}] == KIND_LIST {
+    if program.type_kind[Int{ty}] == KIND_LIST || view_type(program, ty) {
         if !type_number(body.node_type[index]) { return refuse(^body, 307) }
         // A position of a fixed width stands for the Int it names.
         index = number_widen(^body, index, TYPE_INT, body.node_expr[index])
@@ -107,6 +107,50 @@ item_read: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameT
     return node_add(^body, NODE_INDEX, element, U32{place}, U32{index}, node)
 }
 
+view_type: fn(program: Program, ty: U32) -> Bool { program.type_kind[Int{ty}] == KIND_CORE && program.core_head[Int{program.type_row[Int{ty}]}] == program.heads.view }
+
+// Whether a parameter of type `into` that is only read takes row `value` as it
+// stands: a View where a list is asked for, or a list where a View is.
+seen_as: fn(program: Program, body: Body, value: Int, into: U32) -> Bool {
+    kind: body.node_kind[value]
+    ty: body.node_type[value]
+    if kind == NODE_CHOICE || kind == NODE_FALLBACK || kind == NODE_LIST { return false }
+    lent: if program.type_kind[Int{into}] == KIND_LIST { ty } else { into }
+    whole: if lent == ty { into } else { ty }
+    if program.type_kind[Int{whole}] != KIND_LIST || !view_type(program, lent) { return false }
+    program.type_row[Int{whole}] == program.core_part[Int{program.core_start[Int{program.type_row[Int{lent}]}]}]
+}
+
+// `xs[a..<b]`: of a list a list of its own, of a view a view of the same place.
+// `name: xs[a..<b]` makes the name a view of `xs` too, where `xs` is a place.
+slice_read: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32) -> Int {
+    parts: foundation.ast_expr_slice(tables, foundation.ExprNode{id: node})
+    named: body.binding_expr == node
+    range: parts.range ?? return refuse(^body, 387)
+    place: expr(^body, ^program, file, names, tables, parts.base.id, TYPE_NONE)
+    if place < 0 { return -1 }
+    ty: body.node_type[place]
+    ^made: ty
+    listed: program.type_kind[Int{ty}] == KIND_LIST
+    if !listed && !view_type(program, ty) { return refuse(^body, 387) }
+    item: if listed { program.type_row[Int{ty}] } else { program.core_part[Int{program.core_start[Int{program.type_row[Int{ty}]}]}] }
+    if listed {
+        ^seen: [U32:Bool]{}
+        if !copy_shape(program, item, ^seen, 128) { return refuse(^body, 387) }
+    }
+    bounds: number_expr(^body, ^program, file, names, tables, range.id, TYPE_NONE)
+    if bounds < 0 { return -1 }
+    if named && listed {
+        ^at: place
+        loop body.node_kind[at] == NODE_FIELD || body.node_kind[at] == NODE_INDEX { at = Int{body.node_a[at]} }
+        if body.node_kind[at] == NODE_CONST || body.node_kind[at] == NODE_CHOICE || body.node_kind[at] == NODE_FALLBACK { return refuse(^body, 387) }
+        if body.node_kind[at] == NODE_LOCAL { made = type_core(^program, program.heads.view, [U32]{item}) }
+        if made == TYPE_NONE { return refuse(^body, 387) }
+    }
+    if METHOD_PANIC < 0 || (listed && !type_plain(item) && item != TYPE_STRING) { fact(^body, FACT_OPEN, U32{0}, node) } else { fact(^body, FACT_EFFECT, U32{METHOD_PANIC}, node) }
+    node_add(^body, NODE_SLICE, made, U32{place}, U32{bounds}, node)
+}
+
 // Slices, list and map literals, spreads, and `Type{…}` with entries or bytes;
 // `want` is the type written or asked for.
 collection_expr: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, want: U32) -> Int {
@@ -114,6 +158,7 @@ collection_expr: fn(body: ^Body, program: ^Program, file: File, names: names_mod
     kind: tables.expr_tag[row]
     first: Int{tables.expr_a[row]}
     count: Int{tables.expr_b[row]}
+    if kind == .Slice { return slice_read(^body, ^program, file, names, tables, node) }
     if kind == .ListLit {
         if program.type_kind[Int{want}] != KIND_LIST { return refuse(^body, 399) }
         element: program.type_row[Int{want}]
