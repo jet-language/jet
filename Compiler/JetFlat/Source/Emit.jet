@@ -15,31 +15,32 @@ RBP: 5
 // ---- bytes
 b1: fn(w: ^Work, v: I64) { w.code.push(U8{v & 255}) }
 b4: fn(w: ^Work, v: I64) {
-    b1(^w, v)
-    b1(^w, v >> 8)
-    b1(^w, v >> 16)
-    b1(^w, v >> 24)
+    // in place: one call a byte was a tenth of all this package's instructions
+    w.code.push(U8{v & 255})
+    w.code.push(U8{(v >> 8) & 255})
+    w.code.push(U8{(v >> 16) & 255})
+    w.code.push(U8{(v >> 24) & 255})
 }
 rr: fn(w: ^Work, op: I64, reg: I64, rm: I64) {
-    b1(^w, 72 | (reg >> 3 << 2) | (rm >> 3))
-    b1(^w, op)
-    b1(^w, 192 | ((reg & 7) << 3) | (rm & 7))
+    w.code.push(U8{(72 | (reg >> 3 << 2) | (rm >> 3)) & 255})
+    w.code.push(U8{op & 255})
+    w.code.push(U8{(192 | ((reg & 7) << 3) | (rm & 7)) & 255})
 }
 mov: fn(w: ^Work, to: I64, from: I64) { if to != from { rr(^w, 137, from, to) } }
 modrm: fn(w: ^Work, reg: I64, base: I64, disp: I64) {
     if w.index >= 0 {
         plain: disp == 0 && (base & 7) != 5
         near: disp >= -128 && disp < 128
-        b1(^w, (if plain { 4 } else if near { 68 } else { 132 }) | ((reg & 7) << 3))
+        w.code.push(U8{((if plain { 4 } else if near { 68 } else { 132 }) | ((reg & 7) << 3)) & 255})
         by: w.index_by
         x: w.index
-        b1(^w, (by << 6) | ((x & 7) << 3) | (base & 7))
-        if !plain { if near { b1(^w, disp) } else { b4(^w, disp) } }
+        w.code.push(U8{((by << 6) | ((x & 7) << 3) | (base & 7)) & 255})
+        if !plain { if near { w.code.push(U8{disp & 255}) } else { b4(^w, disp) } }
         return
     }
     if disp == 0 && (base & 7) != 5 {
-        b1(^w, ((reg & 7) << 3) | (base & 7))
-        if (base & 7) == 4 { b1(^w, 36) }
+        w.code.push(U8{(((reg & 7) << 3) | (base & 7)) & 255})
+        if (base & 7) == 4 { w.code.push(U8{36}) }
         return
     }
     // the lower end of a large frame is nearer to rsp, which stands still
@@ -48,53 +49,53 @@ modrm: fn(w: ^Work, reg: I64, base: I64, disp: I64) {
         return modrm(^w, reg, RSP, disp + w.total)
     }
     short: disp >= -128 && disp < 128
-    b1(^w, (if short { 64 } else { 128 }) | ((reg & 7) << 3) | (base & 7))
-    if (base & 7) == 4 { b1(^w, 36) }
-    if short { b1(^w, disp) } else { b4(^w, disp) }
+    w.code.push(U8{((if short { 64 } else { 128 }) | ((reg & 7) << 3) | (base & 7)) & 255})
+    if (base & 7) == 4 { w.code.push(U8{36}) }
+    if short { w.code.push(U8{disp & 255}) } else { b4(^w, disp) }
 }
 mem: fn(w: ^Work, op: I64, reg: I64, base: I64, disp: I64) {
-    b1(^w, 72 | (reg >> 3 << 2) | (base >> 3) | (if w.index > 7 { 2 } else { 0 }))
-    b1(^w, op)
+    w.code.push(U8{(72 | (reg >> 3 << 2) | (base >> 3) | (if w.index > 7 { 2 } else { 0 })) & 255})
+    w.code.push(U8{op & 255})
     modrm(^w, reg, base, disp)
 }
 lea: fn(w: ^Work, reg: I64, base: I64, disp: I64) { mem(^w, 141, reg, base, disp) }
 // reg = x + y
 lea_sum: fn(w: ^Work, reg: I64, x: I64, y: I64) {
-    b1(^w, 72 | (reg >> 3 << 2) | (y >> 3 << 1) | (x >> 3))
-    b1(^w, 141)
+    w.code.push(U8{(72 | (reg >> 3 << 2) | (y >> 3 << 1) | (x >> 3)) & 255})
+    w.code.push(U8{141})
     inner: (x & 7) == 5
-    b1(^w, (if inner { 68 } else { 4 }) | ((reg & 7) << 3))
-    b1(^w, ((y & 7) << 3) | (x & 7))
-    if inner { b1(^w, 0) }
+    w.code.push(U8{((if inner { 68 } else { 4 }) | ((reg & 7) << 3)) & 255})
+    w.code.push(U8{(((y & 7) << 3) | (x & 7)) & 255})
+    if inner { w.code.push(U8{0}) }
 }
 // add 0, or 1, and 4, sub 5, xor 6, cmp 7
 alu: fn(w: ^Work, ext: I64, reg: I64, v: I64) {
     short: v >= -128 && v < 128
     rr(^w, if short { 131 } else { 129 }, ext, reg)
-    if short { b1(^w, v) } else { b4(^w, v) }
+    if short { w.code.push(U8{v & 255}) } else { b4(^w, v) }
 }
 // shl 4, shr 5, sar 7
 shift: fn(w: ^Work, ext: I64, reg: I64, by: I64) {
     rr(^w, 193, ext, reg)
-    b1(^w, by)
+    w.code.push(U8{by & 255})
 }
 imm: fn(w: ^Work, reg: I64, v: I64) {
     if v == 0 {
-        if reg > 7 { b1(^w, 69) }
-        b1(^w, 49)
-        b1(^w, 192 | ((reg & 7) << 3) | (reg & 7))
+        if reg > 7 { w.code.push(U8{69}) }
+        w.code.push(U8{49})
+        w.code.push(U8{(192 | ((reg & 7) << 3) | (reg & 7)) & 255})
     } else if v > 0 && v <= 4294967295 {
-        if reg > 7 { b1(^w, 65) }
-        b1(^w, 184 | (reg & 7))
+        if reg > 7 { w.code.push(U8{65}) }
+        w.code.push(U8{(184 | (reg & 7)) & 255})
         b4(^w, v)
     } else if fits(v) {
-        b1(^w, 72 | (reg >> 3))
-        b1(^w, 199)
-        b1(^w, 192 | (reg & 7))
+        w.code.push(U8{(72 | (reg >> 3)) & 255})
+        w.code.push(U8{199})
+        w.code.push(U8{(192 | (reg & 7)) & 255})
         b4(^w, v)
     } else {
-        b1(^w, 72 | (reg >> 3))
-        b1(^w, 184 | (reg & 7))
+        w.code.push(U8{(72 | (reg >> 3)) & 255})
+        w.code.push(U8{(184 | (reg & 7)) & 255})
         b4(^w, v)
         b4(^w, v >> 32)
     }
@@ -113,11 +114,11 @@ short_way: fn(w: ^Work, l: I64) {
 jump: fn(w: ^Work, l: I64) {
     back: w.labels[l] - w.code.len() - 2
     if w.labels[l] >= 0 && back >= -128 {
-        b1(^w, 235)
+        w.code.push(U8{235})
         short_way(^w, l)
         return
     }
-    b1(^w, 233)
+    w.code.push(U8{233})
     w.fix.push(w.code.len())
     w.fix.push(l)
     b4(^w, 0)
@@ -125,12 +126,12 @@ jump: fn(w: ^Work, l: I64) {
 jcc: fn(w: ^Work, cc: I64, l: I64) {
     back: w.labels[l] - w.code.len() - 2
     if w.labels[l] >= 0 && back >= -128 {
-        b1(^w, 112 | cc)
+        w.code.push(U8{(112 | cc) & 255})
         short_way(^w, l)
         return
     }
-    b1(^w, 15)
-    b1(^w, 128 | cc)
+    w.code.push(U8{15})
+    w.code.push(U8{(128 | cc) & 255})
     w.fix.push(w.code.len())
     w.fix.push(l)
     b4(^w, 0)
@@ -142,14 +143,14 @@ symbol_here: fn(w: ^Work, sym: I64) {
 }
 call: fn(w: ^Work, i: I64, sym: I64) {
     start: w.code.len()
-    b1(^w, 232)
+    w.code.push(U8{232})
     symbol_here(^w, sym)
     called(^w, i, start)
 }
 address: fn(w: ^Work, reg: I64, sym: I64) {
-    b1(^w, 72 | (reg >> 3 << 2))
-    b1(^w, 141)
-    b1(^w, 5 | ((reg & 7) << 3))
+    w.code.push(U8{(72 | (reg >> 3 << 2)) & 255})
+    w.code.push(U8{141})
+    w.code.push(U8{(5 | ((reg & 7) << 3)) & 255})
     symbol_here(^w, sym)
 }
 // reg = the word at sym
@@ -830,7 +831,7 @@ end_value: fn(w: ^Work, i: I64, s: I64, how: I64) {
 
 go: fn(w: Work, depth: I64) -> I64 {
     h: w.stack.len() - 3 * (depth + 1)
-    if w.stack[h] == O_LOOP { w.stack[h + 1] } else { w.stack[h + 2] }
+    I64{w.stack[if I64{w.stack[h]} == O_LOOP { h + 1 } else { h + 2 }]}
 }
 
 // whether nothing but Ends lies between row i and the end of the construct `depth` out
@@ -848,9 +849,9 @@ open_if: fn(w: ^Work, i: I64) -> I64 {
     l: label(^w)
     if w.rows[i].b == 1 { return l }
     e: label(^w)
-    w.stack.push(O_IF)
-    w.stack.push(l)
-    w.stack.push(e)
+    w.stack.push(Int{O_IF})
+    w.stack.push(Int{l})
+    w.stack.push(Int{e})
     l
 }
 
@@ -1171,9 +1172,9 @@ emit_rows: fn(w: ^Work, from: I64, end: I64) {
                 }
                 l: label(^w)
                 e: label(^w)
-                w.stack.push(op)
-                w.stack.push(l)
-                w.stack.push(e)
+                w.stack.push(Int{op})
+                w.stack.push(Int{l})
+                w.stack.push(Int{e})
                 bind(^w, l)
             }
             O_IF -> {
@@ -1192,12 +1193,12 @@ emit_rows: fn(w: ^Work, from: I64, end: I64) {
             O_ELSE -> {
                 h: w.stack.len()
                 last: w.rows[i - 1].op
-                if last != O_RETURN && last != O_BR && last != O_UNREACHABLE && last != O_TAIL { jump(^w, w.stack[h - 1]) }
-                bind(^w, w.stack[h - 2])
+                if last != O_RETURN && last != O_BR && last != O_UNREACHABLE && last != O_TAIL { jump(^w, I64{w.stack[h - 1]}) }
+                bind(^w, I64{w.stack[h - 2]})
             }
             O_END -> {
-                e: w.stack.pop() ?? 0
-                l: w.stack.pop() ?? 0
+                e: I64{w.stack.pop() ?? 0}
+                l: I64{w.stack.pop() ?? 0}
                 ^_: w.stack.pop()
                 bind(^w, e)
                 if w.labels[l] < 0 { bind(^w, l) }
@@ -1452,7 +1453,7 @@ emit: fn(w: ^Work) {
         w.stack.clear()
         loop x_at in Int{start}..<Int{start + size} {
             x: I64{x_at}
-            w.stack.push(w.aside_stack[x])
+            w.stack.push(Int{w.aside_stack[x]})
         }
         bind(^w, l)
         end: skip_arm(w, first)
@@ -1465,9 +1466,9 @@ emit: fn(w: ^Work) {
             at += 5
             skip
         }
-        w.stack.push(O_IF)
-        w.stack.push(l)
-        w.stack.push(back)
+        w.stack.push(Int{O_IF})
+        w.stack.push(Int{l})
+        w.stack.push(Int{back})
         emit_rows(^w, first + 1, end)
         last: w.rows[end - 1].op
         if last != O_RETURN && last != O_BR && last != O_UNREACHABLE && last != O_TAIL { jump(^w, back) }

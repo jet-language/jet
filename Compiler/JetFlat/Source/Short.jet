@@ -7,9 +7,14 @@ SHORT: 235
 
 // where offset `at` of the code as written lies once the spare bytes are gone
 moved: fn(w: Work, at: I64) -> I64 {
+    k: cuts_before(w, at)
+    at - (if k > 0 { w.cut_sum[k - 1] } else { 0 })
+}
+FAR_END: 1 << 60
+cuts_before: fn(w: Work, at: I64) -> I64 {
     ^k: w.cut_from[at >> 5]
     loop k < w.cut_end.len() && w.cut_end[k] <= at { k += 1 }
-    at - (if k > 0 { w.cut_sum[k - 1] } else { 0 })
+    k
 }
 
 shorten: fn(w: ^Work) {
@@ -101,9 +106,21 @@ squeeze: fn(w: ^Work) {
         w.site[x + 1] = moved(w, w.site[x + 1])
         x += 3
     }
+    // lines and rows come nearly in order: most lie between the same two cuts
+    // as the one before, from `lo` up to `hi`, and move by the same `off`
+    ^lo: I64{0}
+    ^hi: I64{0}
+    ^off: I64{0}
     loop k_at in 0..<Int{w.line_at.len()} {
         k: I64{k_at}
-        w.line_at[k] = moved(w, w.line_at[k])
+        at: w.line_at[k]
+        if at < lo || at >= hi {
+            cut: cuts_before(w, at)
+            lo = if cut > 0 { w.cut_end[cut - 1] } else { 0 }
+            off = if cut > 0 { w.cut_sum[cut - 1] } else { 0 }
+            hi = if cut < w.cut_end.len() { w.cut_end[cut] } else { FAR_END }
+        }
+        w.line_at[k] = at - off
     }
     loop k_at in 0..<Int{w.marks.len()} {
         k: I64{k_at}
@@ -117,23 +134,24 @@ squeeze: fn(w: ^Work) {
         k: I64{k_at}
         w.tails[k] = moved(w, w.tails[k])
     }
-    // most rows begin where the one before ended, and many make no code
-    ^seen_at: I64{0}
-    ^lies_at: I64{0}
     loop k_at in 0..<Int{w.rows.len() + 1} {
         k: I64{k_at}
         start_at: w.pos[k]
-        if start_at != seen_at {
-            seen_at = start_at
-            lies_at = moved(w, start_at)
+        if start_at < lo || start_at >= hi {
+            cut: cuts_before(w, start_at)
+            lo = if cut > 0 { w.cut_end[cut - 1] } else { 0 }
+            off = if cut > 0 { w.cut_sum[cut - 1] } else { 0 }
+            hi = if cut < w.cut_end.len() { w.cut_end[cut] } else { FAR_END }
         }
-        w.pos[k] = lies_at
+        w.pos[k] = start_at - off
         end_at: w.fin[k]
-        if end_at != seen_at {
-            seen_at = end_at
-            lies_at = moved(w, end_at)
+        if end_at < lo || end_at >= hi {
+            cut: cuts_before(w, end_at)
+            lo = if cut > 0 { w.cut_end[cut - 1] } else { 0 }
+            off = if cut > 0 { w.cut_sum[cut - 1] } else { 0 }
+            hi = if cut < w.cut_end.len() { w.cut_end[cut] } else { FAR_END }
         }
-        w.fin[k] = lies_at
+        w.fin[k] = end_at - off
         if w.far[k] > 0 { w.far[k] = moved(w, w.far[k]) }
     }
 }
