@@ -1294,6 +1294,8 @@ value from the same `b.compiler(output)`, one per call; there is no separate
 workspace API. Every such session is checked like any compile. `#code { items }` is a `Code` value holding its items,
 and `meta.add(code, scope: "name")` adds them to the value's target as the
 generated module `name`, checked with the program like hand-written code.
+Like any other file, a source reads a generated module after `use name`
+(`use greeting`, then `greeting.hello()`).
 A `#{name}` in the items that names a String build local pastes the name or
 type it spells, as a template paste does, and the build host refuses text
 that is not one name or type's spelling (E0357).
