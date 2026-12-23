@@ -1,0 +1,646 @@
+// The entry of the second path to machine code (Compiler/JetFlat): hands one
+// function's IR to its walk, instruction by instruction, and makes the usual
+// selection result of the bytes, relocations, line rows and call sites it gets.
+//
+// The switch: an entry of the JET_X64_EMIT_LOG list. `flat:on` takes every
+// function this path can do, `flat:compare` takes none and logs a row for each,
+// `flat:from=N` and `flat:to=N` keep it to those function rows (to find one bad
+// function by halving). Without such an entry nothing here runs.
+use {
+    emission: jet_backend.emission
+    flat: jet_flat.shared
+}
+use {
+    backend: jet_backend.common
+    dwarf: jet_backend.dwarf
+    encoder: jet_backend.encoder
+    link: jet_backend.link
+    names_mod: jet_foundation.names
+}
+shared3: module {
+FLAT_OFF: 0
+FLAT_ON: 1
+FLAT_COMPARE: 2
+
+// A routine that only has a name (no `jet_` in front): its name row from here on.
+FLAT_NAMED: 1099511627776
+
+// The poll functions, by row; the texts of number stops this function used.
+FlatPoints: struct { poll: Int, trap: Int, turn: Int }
+
+flat_mode: fn(names: [String], row: Int) -> Int {
+    ^mode: FLAT_OFF
+    loop name in names {
+        if name == "flat:on" { mode = FLAT_ON }
+        if name == "flat:compare" { mode = FLAT_COMPARE }
+        if name.starts_with("flat:from=") && row < flat_number(name) { return FLAT_OFF }
+        if name.starts_with("flat:to=") && row > flat_number(name) { return FLAT_OFF }
+    }
+    mode
+}
+
+// Whether any entry of the list speaks to this path at all.
+flat_wanted: fn(names: [String]) -> Bool {
+    loop name in names { if name.starts_with("flat:") { return true } }
+    false
+}
+
+flat_number: fn(name: String) -> Int {
+    ^n: 0
+    loop byte in name.bytes() { if byte >= 48 && byte <= 57 { n = n * 10 + Int{byte} - 48 } }
+    n
+}
+
+flat_line: fn(line: Int) -> Int { if line < 0 { 0 } else { line } }
+
+flat_kind: fn(fast: IRX64FastModule, f: Function, slot: Int) -> Int { Int{fast.type_kind[f.slot_type[slot]]} }
+
+// How the life of a slot of type row `ty` ends.
+flat_drop: fn(fast: IRX64FastModule, ty: Int) -> Int {
+    if !fast.type_has_drop[ty] { return flat.DROP_NONE }
+    if fast.type_drop_is_int[ty] { return flat.DROP_INT }
+    if fast.type_is_str_drop[ty] { return flat.DROP_TEXT }
+    id: fast.type_drop_fn[ty]
+    if id >= 0 { flat.symbol(id, flat.SYM_FUNCTION) } else { flat.symbol(fast.type_drop_rt_id[ty], flat.SYM_RUNTIME) }
+}
+
+flat_routine: fn(fast: IRX64FastModule, name: Int) -> Int {
+    id: fast.name_rt_sym_id[name]
+    flat.symbol(if id >= 0 { id } else { FLAT_NAMED + name }, flat.SYM_RUNTIME)
+}
+
+// The symbols of the runtime routines the walk calls on its own, once a worker.
+flat_routines: fn(w: ^flat.Work, m: Module, fast: IRX64FastModule) {
+    if w.routine.len() > 0 { return }
+    ^text: -1
+    loop ty in 0..<m.types.len() { if fast.type_is_str_drop[ty] { text = fast.type_drop_rt_id[ty] } }
+    loop id in [Int]{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, O0_RT_INT_COMPARE, O0_RT_INT_CLONE, 14, O0_RT_NUMERIC_STOP, O0_RT_FIXED_SHIFT_STOP, O0_RT_SESSION_PROPAGATE, O0_RT_CLEANUP_ENTER, O0_RT_CLEANUP_LEAVE} {
+        w.routine.push(flat.symbol(id, flat.SYM_RUNTIME))
+    }
+    w.routine.push(flat.symbol(O0_RT_CHECKS_ARMED, flat.SYM_CELL))
+    w.routine.push(flat.symbol(O0_RT_PROCESS_ENDING, flat.SYM_CELL))
+    w.routine.push(flat.symbol(text, flat.SYM_RUNTIME))
+}
+
+flat_far: fn(v: Int) -> Bool { v < -2147483648 || v > 2147483647 }
+
+// Why function `f` stays on the old path (NO_*), 0 for no reason. Adds the
+// function's values and says which of them each instruction writes.
+flat_refuses: fn(w: ^flat.Work, m: Module, fast: IRX64FastModule, f: Function, points: FlatPoints) -> Int {
+    if m.step_count || m.alloc_types { return flat.NO_MODULE }
+    if f.asm { return flat.NO_ASM }
+    if f.stack_check { return flat.NO_STACK_CHECK }
+    if f.frame_bound >= 0 { return flat.NO_FRAME_BOUND }
+    if marked2(f) { return flat.NO_FIXED_TIME }
+    flat.w_begin(^w, f.line)
+    loop slot in 0..<f.slot_type.len() {
+        ty: f.slot_type[slot]
+        kind: Int{fast.type_kind[ty]}
+        if kind == flat.KIND_FLOAT || kind == flat.KIND_FLOAT32 { return flat.NO_FLOAT }
+        how: flat_drop(fast, ty)
+        flat.w_value(^w, kind, fast.type_size[ty], fast.type_bits[ty], if fast.type_signed[ty] { 1 } else { 0 }, how)
+    }
+    loop at in 0..<f.op.len() {
+        flat.w_made(^w, f.dst[at])
+        if f.op[at] == {
+            .Convert | .Sqrt -> return flat.NO_CONVERT
+            .StreamStore -> return flat.NO_STREAM
+            .ConstBigInt -> return flat.NO_BIG_NUMBER
+            .DropList -> return flat.NO_MODULE
+            .CopyBytes -> { if f.c[at] > 512 { return flat.NO_COPY } }
+            .Load | .Offset -> { if flat_far(f.b[at]) { return flat.NO_OFFSET } }
+            .Store -> { if flat_far(f.b[at]) { return flat.NO_OFFSET } }
+            .Return -> { if f.b[at] == TAIL_JUMP { return flat.NO_TAIL_JUMP } }
+            .Copy -> {
+                ty: f.slot_type[f.a[at]]
+                if fast.type_copy_clones[ty] && !fast.type_clone_is_int[ty] { return flat.NO_COPY }
+            }
+            .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge -> {
+                if fast.type_kind[f.slot_type[f.a[at]]] == O0_KIND_AGGREGATE { return flat.NO_TEXT_COMPARE }
+            }
+            .Call -> {
+                callee: f.a[at]
+                if callee == points.poll || callee == points.trap || callee == points.turn {
+                    if !flat_is_stop(f, at) { return flat.NO_EDGE }
+                } else if fast.fn_has_asm[callee] { return flat.NO_ASM }
+            }
+            .CallRuntime -> {
+                tag: fast.name_rt_tag[f.a[at]]
+                if tag >= O0_RTTAG_ZONE_OPEN && tag <= O0_RTTAG_ZONE_PLOT { return flat.NO_ZONE }
+                if tag >= O0_RTTAG_ATOMIC_INIT && tag <= O0_RTTAG_ATOMIC_CAS { return flat.NO_ATOMIC }
+                d: f.dst[at]
+                if d >= 0 && fast.type_kind[f.slot_type[d]] == O0_KIND_AGGREGATE && names_mod.name_find(m.c_abi_returns, name_at(m, f.a[at])) != None { return flat.NO_C_PAIR }
+            }
+            .Nop | .Const | .ConstText | .Move | .Drop | .Close | .Neg | .Not | .CallIndirect | .FunctionAddress | .DataAddress | .StackAddress | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Unreachable | .IntBig -> {}
+        }
+    }
+    if f.result >= 0 && fast.type_size[f.result] > 512 { return flat.NO_COPY }
+    flat.NO_NOTHING
+}
+
+// A poll whose answer only the If right after it reads (X64Patch.jet patch_stop_point).
+flat_is_stop: fn(f: Function, at: Int) -> Bool {
+    d: f.dst[at]
+    d >= 0 && f.slot_kind[d] == .Temp && f.slot_name[d] < 0 && at + 1 < f.op.len() && f.op[at + 1] == .If && f.a[at + 1] == d && f.b[at + 1] < 0
+}
+
+// What the arm of the stop point's If at `branch` is: 0 only drops and a
+// return, 1 the same inside the runtime's cleanup, -1 anything else.
+flat_edge: fn(fast: IRX64FastModule, f: Function, branch: Int) -> Int {
+    last: f.c[branch] - 1
+    if last <= branch || f.op[last] != .Return || f.a[last] >= 0 { return -1 }
+    ^token: -1
+    ^left: false
+    loop k in (branch + 1)..<last {
+        op: f.op[k]
+        if op == .Nop { skip }
+        if op == .Drop || op == .Close {
+            if left { return -1 }
+            skip
+        }
+        if op != .CallRuntime { return -1 }
+        tag: fast.name_rt_tag[f.a[k]]
+        if tag == O0_RTTAG_CLEANUP_ENTER && token < 0 && f.dst[k] >= 0 && flat_first(f, branch, k) { token = f.dst[k] } else if tag == O0_RTTAG_CLEANUP_LEAVE && token >= 0 && !left && f.c[k] == 1 && f.args[f.b[k]] == token {
+            left = true
+        } else { return -1 }
+    }
+    if token < 0 { 0 } else if left { 1 } else { -1 }
+}
+
+flat_first: fn(f: Function, branch: Int, k: Int) -> Bool {
+    loop q in (branch + 1)..<k { if f.op[q] != .Nop { return false } }
+    true
+}
+
+// The way out of such an arm: its drops from the last to the first.
+flat_way: fn(w: ^flat.Work, fast: IRX64FastModule, f: Function, branch: Int, root: Int) -> Int {
+    flat.w_way_begin(^w)
+    ^node: root
+    ^k: f.c[branch] - 2
+    loop k > branch {
+        if f.op[k] == .Drop || f.op[k] == .Close {
+            how: if f.op[k] == .Close { flat_routine(fast, f.b[k]) } else { flat_drop(fast, f.slot_type[f.a[k]]) }
+            w.code_line = flat_line(f.code_line[k])
+            if how != flat.DROP_NONE { node = flat.w_way_drop(^w, node, f.a[k], how) }
+        }
+        k -= 1
+    }
+    node
+}
+
+// Whether the arm of the If at `at` never runs on into the code after it.
+flat_leaves: fn(f: Function, at: Int) -> Bool {
+    last: f.op[f.c[at] - 1]
+    f.b[at] < 0 && f.c[at] > at + 1 && (last == .Return || last == .Br || last == .Unreachable)
+}
+
+flat_op: fn(op: Op2) -> Int {
+    if op == {
+        .Add -> flat.O_ADD
+        .Sub -> flat.O_SUB
+        .Mul -> flat.O_MUL
+        .Div -> flat.O_DIV
+        .Rem -> flat.O_REM
+        .FloorDiv -> flat.O_FLOORDIV
+        .Mod -> flat.O_MOD
+        .BitAnd -> flat.O_BITAND
+        .BitOr -> flat.O_BITOR
+        .BitXor -> flat.O_BITXOR
+        .Shl -> flat.O_SHL
+        .Shr -> flat.O_SHR
+        .Eq -> flat.O_EQ
+        .Ne -> flat.O_NE
+        .Lt -> flat.O_LT
+        .Le -> flat.O_LE
+        .Gt -> flat.O_GT
+        .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore | .DropList -> flat.O_GE
+    }
+}
+
+// The rows of `f` after one another.
+flat_feed: fn(w: ^flat.Work, m: Module, fast: IRX64FastModule, f: Function, points: FlatPoints) {
+    ^at: 0
+    n: f.op.len()
+    // inside an arm that only a stop reaches, up to its End
+    ^stopping: -1
+    // the last instruction that was an inline route of the runtime's
+    ^routed: -2
+    loop at < n {
+        op: f.op[at]
+        d: f.dst[at]
+        a: f.a[at]
+        w.code_line = flat_line(f.code_line[at])
+        if w.left && op != .Else && op != .End {
+            at = if op == .If { f.c[at] + 1 } else if op == .Block || op == .Loop { a + 1 } else { at + 1 }
+            skip
+        }
+        if op == {
+            .Nop -> {}
+            .Const -> { if flat_kind(fast, f, d) != flat.KIND_UNIT { flat.w_constant(^w, d, a) } }
+            .ConstText -> {
+                use_at: flat_use(^w, HEADER_USE, a)
+                flat.w_address(^w, d, flat.symbol(use_at, flat.SYM_DATA))
+            }
+            .FunctionAddress -> flat.w_address(^w, d, flat.symbol(a, flat.SYM_FUNCTION))
+            .DataAddress -> {
+                cell: if a >= 0 && a < fast.data_core_cell_rt_id.len() { fast.data_core_cell_rt_id[a] } else { -1 }
+                flat.w_address(^w, d, if cell >= 0 { flat.symbol(cell, flat.SYM_CELL) } else { flat.symbol(a, flat.SYM_DATA) })
+            }
+            .Copy | .Move -> {
+                ty: f.slot_type[a]
+                if a != d && flat_kind(fast, f, a) != flat.KIND_UNIT {
+                    routine: w.routine[flat.R_CLONE]
+                    flat.w_transfer(^w, d, a, op == .Move && fast.type_has_drop[ty], op == .Copy && fast.type_copy_clones[ty], routine)
+                }
+            }
+            .Drop | .Close -> {
+                how: if op == .Close { flat_routine(fast, f.b[at]) } else { flat_drop(fast, f.slot_type[a]) }
+                if how != flat.DROP_NONE { flat.w_drop(^w, a, how) }
+            }
+            .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge -> {
+                row: flat_op(op)
+                flat.w_math(^w, row, d, a, f.b[at], if f.c[at] < 0 { 0 } else { f.c[at] })
+            }
+            .Neg -> flat.w_unary(^w, flat.O_NEG, d, a, if f.c[at] == OVERFLOW_WRAP { 1 } else { 0 })
+            .Not -> flat.w_unary(^w, flat.O_NOT, d, a, 0)
+            .IntBig -> flat.w_unary(^w, flat.O_WIDE, d, a, f.b[at])
+            .Load -> { if flat_kind(fast, f, d) != flat.KIND_UNIT { flat.w_load(^w, d, a, f.b[at]) } }
+            .Store -> { if flat_kind(fast, f, f.c[at]) != flat.KIND_UNIT { flat.w_store(^w, a, f.b[at], f.c[at]) } }
+            .Offset -> flat.w_offset(^w, d, a, f.b[at])
+            .StackAddress -> flat.w_stack(^w, d, x64_storage_size(f, at), f.b[at])
+            .CopyBytes -> { if f.c[at] > 0 { flat.w_copy_bytes(^w, a, f.b[at], f.c[at]) } }
+            .Call -> {
+                if a == points.poll || a == points.trap || a == points.turn {
+                    before: if at > 0 { f.op[at - 1] } else { Op2.Nop }
+                    at = flat_stop(^w, m, fast, f, points, at, routed == at - 1, before == .Loop, ^stopping)
+                    skip
+                }
+                if f.c[at] == 1 && d < 0 && fast.fn_is_unique[a] { flat.w_unique(^w, f.args[f.b[at]], flat.symbol(a, flat.SYM_FUNCTION)) } else {
+                    flat_call(^w, fast, f, at, flat.symbol(a, flat.SYM_FUNCTION), f.c[at])
+                }
+            }
+            .CallIndirect -> flat_call(^w, fast, f, at, -1 - a, f.c[at])
+            .CallRuntime -> { if flat_runtime(^w, fast, f, at) { routed = at } }
+            .Block -> flat.w_open(^w, flat.O_BLOCK)
+            .Loop -> flat.w_open(^w, flat.O_LOOP)
+            .If -> {
+                aside: flat_leaves(f, at) && fast.type_kind[f.slot_type[a]] == O0_KIND_BOOL && f.op[f.c[at] - 1] == .Unreachable
+                if !flat.w_branch(^w, a, f.b[at] >= 0, aside) { at = f.c[at] }
+            }
+            .Else -> flat.w_otherwise(^w)
+            .End -> {
+                flat.w_close(^w)
+                if at == stopping { stopping = -1 }
+            }
+            .Br -> flat.w_jump(^w, a)
+            .BrIf -> flat.w_jump_if(^w, a, f.b[at])
+            .Return -> flat.w_leave(^w, a, stopping >= 0)
+            .ConstBigInt | .Convert | .Unreachable | .Sqrt | .StreamStore | .DropList -> flat.w_unreachable(^w)
+        }
+        at += 1
+    }
+}
+
+flat_call: fn(w: ^flat.Work, fast: IRX64FastModule, f: Function, at: Int, callee: Int, count: Int) {
+    ^n: 0
+    loop k in f.b[at]..<(f.b[at] + count) {
+        s: f.args[k]
+        if flat_kind(fast, f, s) == flat.KIND_UNIT { skip }
+        flat.w_argument(^w, s)
+        n += 1
+    }
+    d: f.dst[at]
+    flat.w_call(^w, if d >= 0 && flat_kind(fast, f, d) == flat.KIND_UNIT { -1 } else { d }, callee, n)
+}
+
+// A call of the runtime, in place where it can be. Whether it was: only its
+// slow path calls then.
+flat_runtime: fn(w: ^flat.Work, fast: IRX64FastModule, f: Function, at: Int) -> Bool {
+    name: f.a[at]
+    tag: fast.name_rt_tag[name]
+    d: f.dst[at]
+    first: f.b[at]
+    count: f.c[at]
+    routine: flat_routine(fast, name)
+    leaf: count == 1 && d >= 0
+    if tag == O0_RTTAG_BLOCK_RETAIN && count == 1 && d < 0 { return false }
+    if leaf && (tag == O0_RTTAG_BLOCK_UNIQUE || tag == O0_RTTAG_BLOCK_RELEASE) {
+        flat.w_unary(^w, flat.O_BLOCK_TEST, d, f.args[first], if tag == O0_RTTAG_BLOCK_RELEASE { 1 } else { 0 })
+        return false
+    }
+    if leaf && (tag == O0_RTTAG_INT_TO_I64 || tag == O0_RTTAG_INT_CLONE || tag == O0_RTTAG_INT_FROM_I64) {
+        flat.w_transfer(^w, d, f.args[first], false, true, routine)
+        return true
+    }
+    native: tag == O0_RTTAG_INT_NATIVE_I64
+    if d >= 0 && ((native && count == 4) || (tag == O0_RTTAG_INT_CHECKED_FIXED && count == 5)) {
+        sort: if native { 3 } else if flat.is_const(w, f.args[first + 1]) { w.val[f.args[first + 1]] } else { -1 }
+        if sort >= 0 && sort <= 7 {
+            loop k in first..<(first + count) { flat.w_argument(^w, f.args[k]) }
+            flat.w_fixed(^w, d, f.args[first], sort, routine, count)
+            return true
+        }
+    }
+    eight: (tag == O0_RTTAG_ALLOC || tag == O0_RTTAG_ALLOC_VALUE) && count == 2
+    if (eight || (tag == O0_RTTAG_FREE && count == 3)) && flat.is_const(w, f.args[first + count - 1]) && w.val[f.args[first + count - 1]] == 8 {
+        id: if tag == O0_RTTAG_ALLOC { O0_RT_ALLOC_8 } else if eight { O0_RT_ALLOC_VALUE_8 } else { O0_RT_FREE_8 }
+        flat_call(^w, fast, f, at, flat.symbol(id, flat.SYM_RUNTIME), count - 1)
+        return false
+    }
+    flat_call(^w, fast, f, at, routine, count)
+    false
+}
+
+// The stop point at `at`. Gives the instruction to go on with: past its End,
+// or the first of its arm when that is walked row by row.
+flat_stop: fn(w: ^flat.Work, m: Module, fast: IRX64FastModule, f: Function, points: FlatPoints, at: Int, routed: Bool, turning: Bool, stopping: ^Int) -> Int {
+    branch: at + 1
+    end: f.c[branch]
+    line: w.code_line
+    kind: f.a[at]
+    routine: flat.symbol(kind, flat.SYM_FUNCTION)
+    unique: at > 0 && f.op[at - 1] == .Call && f.c[at - 1] == 1 && f.dst[at - 1] < 0 && fast.fn_is_unique[f.a[at - 1]]
+    reports: at > 0 && x64_call_reports(m, f, at - 1)
+    ^ask: if {
+        kind == points.trap -> flat.ASK_NUMBER
+        unique -> flat.ASK_COLD
+        reports -> flat.ASK_EDX
+        routed && kind == points.poll -> flat.ASK_COLD
+        routed || (kind == points.turn && (at == 0 || turning)) || !opt_polls_checks_call(m, f, points.poll, points.trap, points.turn, at) -> flat.ASK_ARMED
+        else -> flat.ASK_CALL
+    }
+    if (ask == flat.ASK_COLD || ask == flat.ASK_NUMBER) && !w.fresh { return end + 1 }
+    shape: flat_edge(fast, f, branch)
+    node: if shape >= 0 { flat_way(^w, fast, f, branch, shape) } else { -1 }
+    w.code_line = line
+    // a turn after a call asks twice: did the call stop, and is a turn due
+    twice: kind == points.turn && (reports || unique)
+    if node >= 0 {
+        flat.w_stop(^w, node, ask, if unique { -1 } else { routine })
+        if twice { flat.w_stop(^w, node, flat.ASK_ARMED, routine) }
+        return end + 1
+    }
+    if twice { ask = flat.ASK_CALL }
+    ^_: flat.w_stop_arm(^w, ask, if ask == flat.ASK_COLD && unique { -1 } else { routine })
+    if stopping < 0 { stopping = end }
+    branch + 1
+}
+
+// ---- the uses of module data: a use's number, given out as they come
+
+HEADER_USE: 1
+TEXT_USE: 0
+
+// The use of data row `row` (-1: text `row` of the stops), once a function.
+flat_use: fn(w: ^flat.Work, sort: Int, row: Int) -> Int {
+    ^k: 0
+    loop k < w.data.len() {
+        if w.data[k] == sort && w.data[k + 1] == row { return X64_LOCAL_DATA + k /% 2 }
+        k += 2
+    }
+    w.data.push(sort)
+    w.data.push(row)
+    X64_LOCAL_DATA + k /% 2
+}
+
+flat_text: fn(m: Module, f: Function, row: Int) -> String {
+    if row == {
+        0 -> name2(m, f.source_file)
+        1 -> x64_overflow_message("add")
+        2 -> x64_overflow_message("sub")
+        3 -> x64_overflow_message("mul")
+        4 -> "{X64_DIVIDED_BY_ZERO}"
+        else -> x64_overflow_message("div")
+    }
+}
+
+flat_texts: fn(w: ^flat.Work, m: Module, f: Function) {
+    w.data.clear()
+    w.texts.clear()
+    loop row in 0..<6 {
+        text: flat_text(m, f, row)
+        use_at: flat_use(^w, TEXT_USE, row)
+        w.texts.push(flat.symbol(use_at, flat.SYM_DATA))
+        w.texts.push(text.bytes().len())
+    }
+}
+
+// Function `row` through the second path: its bytes stay in `w`. The reason
+// when it stays on the old one.
+flat_make: fn(w: ^flat.Work, m: Module, fast: IRX64FastModule, row: Int, points: FlatPoints) -> Int {
+    if fast.fn_is_stop[row] { return flat.NO_ASM }
+    flat_routines(^w, m, fast)
+    refused: flat_refuses(^w, m, fast, m.functions[row], points)
+    if refused != flat.NO_NOTHING { return refused }
+    f: m.functions[row]
+    flat_texts(^w, m, f)
+    w.stops = m.stop_points
+    kind: if f.result >= 0 { Int{fast.type_kind[f.result]} } else { flat.KIND_UNIT }
+    flat.w_start(^w, f.param_count, kind, if f.result >= 0 { fast.type_size[f.result] } else { 0 })
+    flat_feed(^w, m, fast, f, points)
+    if w.found > 0 || w.maybe > 0 { return flat.NO_OWNER }
+    flat.prune(^w)
+    flat.settle(^w)
+    flat.emit(^w)
+    flat.NO_NOTHING
+}
+
+// The old path's result shape from what `w` holds.
+flat_result: fn(w: ^flat.Work, m: Module, fast: IRX64FastModule, row: Int) -> IRX64FunctionResult {
+    f: m.functions[row]
+    ^code: [U8]{}
+    code.try_reserve(w.code.len()) !! ()
+    code.extend(w.code[0..<w.code.len()])
+    // uses, in the order the relocations first name them
+    ^uses: IRX64Uses{}
+    ^renamed: [Int]{}
+    loop _ in 0..<(w.data.len() /% 2) { renamed.push(-1) }
+    ^relocs: [emission.X64Reloc]{}
+    relocs.try_reserve(w.rel.len() /% 2) !! ()
+    ^locals: [Int]{}
+    ^hot: [Int]{}
+    ^k: 0
+    loop k < w.rel.len() {
+        at: w.rel[k]
+        sort: w.rel[k + 1] & 3
+        id: w.rel[k + 1] >> 2
+        k += 2
+        if sort == {
+            flat.SYM_FUNCTION -> relocs.push(emission.x64_reloc_function(at, id))
+            flat.SYM_CELL -> relocs.push(emission.x64_reloc_runtime_data_id(at, id))
+            flat.SYM_RUNTIME -> relocs.push(if id >= FLAT_NAMED { emission.x64_reloc_runtime(at, name_at(m, id - FLAT_NAMED)) } else { emission.x64_reloc_runtime_id(at, id) })
+            else -> {
+                // what the main line reads stays beside other hot data
+                reads: at < w.marks[4]
+                if id < X64_LOCAL_DATA {
+                    if reads { hot.push(id) }
+                    relocs.push(emission.x64_reloc_data(at, id))
+                    skip
+                }
+                use_at: id - X64_LOCAL_DATA
+                if renamed[use_at] < 0 {
+                    renamed[use_at] = uses.kinds.len()
+                    header: w.data[use_at * 2] == HEADER_USE
+                    data: w.data[use_at * 2 + 1]
+                    uses.kinds.push(if header { IRX64UseKind.Header } else { IRX64UseKind.Text })
+                    uses.data.push(if header { data } else { -1 })
+                    uses.texts.push(if header { "" } else { flat_text(m, f, data) })
+                }
+                if reads { hot.push(X64_LOCAL_DATA + renamed[use_at]) }
+                locals.push(relocs.len())
+                relocs.push(emission.x64_reloc_data(at, X64_LOCAL_DATA + renamed[use_at]))
+            }
+        }
+    }
+    ^variables: [emission.X64DebugVariable]{}
+    ^ranges: [emission.X64VariableRange]{}
+    flat_variables(w, m, fast, f, ^variables, ^ranges)
+    named: if {
+        f.symbol.id != U32{0} -> f.symbol
+        f.key.id != U32{0} -> f.key
+        else -> f.name
+    }
+    IRX64FunctionResult{
+        function: emission.X64CompiledFunction{id: emission.X64FunctionID{value: row}, name: name2(m, named), code: code.move(), relocs: relocs.move(), align: link.X64_FUNCTION_ALIGN},
+        debug: emission.X64FunctionDebug{lines: flat_lines(w, f), body: w.marks[2], cfi: flat_frame(w), ranges: ranges.move(), stack: 32 + w.total, dynamic: w.indirect, inlines: flat_inlines(w, f), allocs: [emission.X64AllocSite]{}, calls: [emission.X64CallSite]{}},
+        variables: variables.move(),
+        errors: [String]{},
+        log: [String]{},
+        uses: uses.move(),
+        hot: hot.move(),
+        local_relocs: locals.move(),
+    }
+}
+
+// The line rows with the call sites between them: a call's row holds the line
+// and column of its source node, and the statement's line returns after it.
+flat_lines: fn(w: flat.Work, f: Function) -> [emission.X64LineRow] {
+    ^rows: [emission.X64LineRow]{}
+    count: w.line_at.len()
+    sites: w.site.len() /% 3
+    rows.try_reserve(count + sites * 2) !! ()
+    ^next: 0
+    ^statement: 0
+    loop k in 0..<sites {
+        start: w.site[k * 3]
+        back: w.site[k * 3 + 1]
+        loop next < count && w.line_at[next] <= start {
+            statement = w.line_no[next]
+            rows.push(emission.X64LineRow{at: w.line_at[next], line: statement})
+            next += 1
+        }
+        word: CALL_SITE_WORDS * (w.site[k * 3 + 2] - 1)
+        if word + 1 >= f.call_sites.len() || f.call_sites[word] <= 0 { skip }
+        rows.push(emission.X64LineRow{at: start, line: f.call_sites[word], column: f.call_sites[word + 1], call: true})
+        again: (next < count && w.line_at[next] == back) || (k + 1 < sites && w.site[k * 3 + 3] == back)
+        if statement > 0 && !again { rows.push(emission.X64LineRow{at: back, line: statement, call: true}) }
+    }
+    loop next < count {
+        rows.push(emission.X64LineRow{at: w.line_at[next], line: w.line_no[next]})
+        next += 1
+    }
+    rows
+}
+
+// How a debugger and an unwinder find the caller, as X64Select.jet writes it.
+flat_frame: fn(w: flat.Work) -> [U8] {
+    ^cfi: [U8]{}
+    pushed: w.marks[0]
+    based: w.marks[1]
+    backend.cfa_advance(^cfi, 0, pushed)
+    backend.cfa_def_cfa_offset(^cfi, 16)
+    backend.cfa_offset(^cfi, backend.x64_dwarf_register(encoder.X64_RBP), 2)
+    backend.cfa_advance(^cfi, pushed, based)
+    dwarf.cfa_def_cfa_register(^cfi, backend.x64_dwarf_register(encoder.X64_RBP))
+    ^at: based
+    loop (k, reg) in w.saved {
+        backend.cfa_advance(^cfi, at, w.marks[5 + k])
+        backend.cfa_offset(^cfi, backend.x64_dwarf_register(reg), 3 + k)
+        at = w.marks[5 + k]
+    }
+    ret: w.marks[4]
+    backend.cfa_advance(^cfi, at, ret)
+    dwarf.cfa_remember_state(^cfi)
+    dwarf.cfa_def_cfa(^cfi, backend.x64_dwarf_register(encoder.X64_RSP), 8)
+    backend.cfa_same_value(^cfi, backend.x64_dwarf_register(encoder.X64_RBP))
+    loop reg in w.saved { backend.cfa_same_value(^cfi, backend.x64_dwarf_register(reg)) }
+    backend.cfa_advance(^cfi, ret, ret + 1)
+    dwarf.cfa_restore_state(^cfi)
+    cfi
+}
+
+// The code of each inlined call (X64Select.jet x64_inline_ranges, over rows).
+flat_inlines: fn(w: flat.Work, f: Function) -> [emission.X64InlineRange] {
+    ^runs: [emission.X64InlineRange]{}
+    if f.inline_sites.len() == 0 { return runs }
+    ^open: [Int]{}
+    ^chain: [Int]{}
+    ^reached: 0
+    loop at in 0..<w.op.len() {
+        start: w.pos[at]
+        end: w.fin[at]
+        if end <= start || start < reached || start >= w.marks[3] { skip }
+        reached = end
+        chain.clear()
+        ^site: code_line_site(w.line[at])
+        loop site > 0 {
+            chain.push(site)
+            site = inline_site_parent(f, site)
+        }
+        ^kept: 0
+        loop kept < open.len() && kept < chain.len() && runs[open[kept]].site == chain[chain.len() - 1 - kept] { kept += 1 }
+        loop open.len() > kept { ^_: open.pop() }
+        loop depth in kept..<chain.len() {
+            open.push(runs.len())
+            runs.push(emission.X64InlineRange{site: chain[chain.len() - 1 - depth], start: start, end: end})
+        }
+        loop run in open { runs[run].end = end }
+    }
+    runs
+}
+
+flat_variables: fn(w: flat.Work, m: Module, fast: IRX64FastModule, f: Function, variables: ^[emission.X64DebugVariable], ranges: ^[emission.X64VariableRange]) {
+    loop slot in 0..<f.slot_type.len() {
+        name: f.slot_name[slot]
+        if name < 0 || name_internal(m, name) { skip }
+        id: variables.len()
+        variables.push(emission.X64DebugVariable{name: name_at(m, name), ty: f.slot_type[slot], parameter: slot < f.param_count || f.slot_formal[slot], line: f.slot_line[slot], indirect: fast.type_kind[f.slot_type[slot]] == O0_KIND_AGGREGATE, site: f.slot_site[slot]})
+        if w.known[slot] == flat.KNOWN_CONST {
+            from: w.fin[if w.born[slot] > 0 { w.born[slot] - 1 } else { 0 }]
+            if w.marks[3] > from {
+                ranges.push(emission.X64VariableRange{variable: id, start: from, end: w.marks[3], location: emission.X64DebugLocation{kind: emission.X64DebugLocationKind.Constant, value: w.val[slot]}})
+            }
+            skip
+        }
+        s: if w.known[slot] == flat.KNOWN_ALIAS { w.val[slot] } else { slot }
+        if w.known[s] != 0 || w.place[s] < 0 { skip }
+        frame: w.place[s] >= 100
+        location: emission.X64DebugLocation{kind: if frame { emission.X64DebugLocationKind.Frame } else { emission.X64DebugLocationKind.Register }, value: if frame { w.place[s] - 100 - w.total } else { w.place[s] }}
+        if flat.span(w, s) == .Val(run) {
+            born: if w.born[slot] > 0 { w.fin[w.born[slot] - 1] } else { 0 }
+            from: if born > run.from { born } else { run.from }
+            if run.to > from { ranges.push(emission.X64VariableRange{variable: id, start: from, end: run.to, location: location}) }
+        }
+        if flat.span_aside(w, s) == .Val(run) {
+            ranges.push(emission.X64VariableRange{variable: id, start: run.from, end: run.to, location: location})
+        }
+    }
+}
+
+// One row for the compare mode: what the old path made of function `row`
+// beside what this one made, or why it made nothing.
+flat_log: fn(w: flat.Work, m: Module, row: Int, reason: Int, old: IRX64FunctionResult) -> String {
+    f: m.functions[row]
+    name: name2(m, f.key)
+    was: "{old.function.code.len()}\t{old.debug.lines.len()}\t{flat_call_rows(old.debug.lines)}"
+    if reason != flat.NO_NOTHING { return "flat\t{row}\t{flat.REASONS[reason]}\t{f.op.len()}\t0\t{was}\t0\t0\t0\t{name}" }
+    lines: flat_lines(w, f)
+    "flat\t{row}\t{flat.REASONS[reason]}\t{f.op.len()}\t{w.op.len()}\t{was}\t{w.code.len()}\t{lines.len()}\t{flat_call_rows(lines)}\t{name}"
+}
+
+flat_call_rows: fn(lines: [emission.X64LineRow]) -> Int {
+    ^n: 0
+    loop line in lines { if line.call && line.column > 0 { n += 1 } }
+    n
+}
+}
