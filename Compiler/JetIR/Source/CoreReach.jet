@@ -549,41 +549,42 @@ expr_children: fn(tree: foundation.Tree, expression: Int, pending: ^[Int]) {
 // and a fallible unit conversion's exact check (BuildUnits
 // ir_unit_convert_checked), each once. A comptime closure holds only
 // explicitly called functions, so it adds these
-// (`jet_driver_comptime_function_closure`).
-core_role_names: fn(interner: foundation.Interner, tree: foundation.Tree, roots: [Int], body: [Int]) -> [String] {
+// (`jet_driver_comptime_function_closure`). `type_delta` holds the types the
+// tree names that `interner` lacks.
+core_role_names: fn(interner: foundation.Interner, tree: foundation.Tree, roots: [Int], body: [Int], type_delta: [foundation.InternerDelta]{[foundation.InternerDelta]{}}) -> [String] {
     ^found: [String]{}
-    loop root in roots { core_role_tree(interner, tree, root, ^found) }
+    loop root in roots { core_role_tree(interner, type_delta, tree, root, ^found) }
     loop statement in body {
         ^walk_children_438: [Int]{}
         body_mod.each_stmt_index_child(tree, statement, fn(^walk_children_438, child: Int) { walk_children_438.push(child) })
-        loop child in walk_children_438 { core_role_tree(interner, tree, child, ^found) }
+        loop child in walk_children_438 { core_role_tree(interner, type_delta, tree, child, ^found) }
     }
     found
 }
 
 // The roles of one checked expression and every expression below it, read
 // through the checked tree.
-core_role_tree: fn(interner: foundation.Interner, tree: foundation.Tree, expression: Int, found: ^[String]) {
-    core_expr_roles(interner, tree, expression, ^found)
+core_role_tree: fn(interner: foundation.Interner, type_delta: [foundation.InternerDelta], tree: foundation.Tree, expression: Int, found: ^[String]) {
+    core_expr_roles(interner, type_delta, tree, expression, ^found)
     ^walk_children_447: [Int]{}
     expr_children(tree, expression, ^walk_children_447)
-    loop child in walk_children_447 { core_role_tree(interner, tree, child, ^found) }
+    loop child in walk_children_447 { core_role_tree(interner, type_delta, tree, child, ^found) }
 }
 
 CORE_MAP_ROLES: [String]{"MapNew", "MapLiteral", "MapIndex", "MapFind", "MapSet", "MapEntries", "TableSlotsCopy"}
 
 // Adds to `found` each jet_builtins role whose Core function checked
 // expression `expression` runs and `found` lacks.
-core_expr_roles: fn(interner: foundation.Interner, tree: foundation.Tree, expression: Int, found: ^[String]) {
+core_expr_roles: fn(interner: foundation.Interner, type_delta: [foundation.InternerDelta], tree: foundation.Tree, expression: Int, found: ^[String]) {
     row: body_mod.node_index(tree, expression)
     if tree.nodes[row].kind == .Wide(slot) {
-        ir_core_node_roles(interner, tree, expression, tree.wide_nodes[slot], ^found)
+        ir_core_node_roles(interner, type_delta, tree, expression, tree.wide_nodes[slot], ^found)
     } else {
-        ir_core_node_roles(interner, tree, expression, body_mod.kind_at(tree, row), ^found)
+        ir_core_node_roles(interner, type_delta, tree, expression, body_mod.kind_at(tree, row), ^found)
     }
 }
 
-priv ir_core_node_roles: fn(interner: foundation.Interner, tree: foundation.Tree, expression: Int, node_kind: foundation.NodeKind, found: ^[String]) {
+priv ir_core_node_roles: fn(interner: foundation.Interner, type_delta: [foundation.InternerDelta], tree: foundation.Tree, expression: Int, node_kind: foundation.NodeKind, found: ^[String]) {
     if node_kind == .Map(_) || node_kind == .MapLit(_) {
         loop role in CORE_MAP_ROLES {
             core_add_role(^found, Val(role.copy()))
@@ -610,7 +611,10 @@ priv ir_core_node_roles: fn(interner: foundation.Interner, tree: foundation.Tree
         if op != .Pow {
             return
         }
-        bare: shared3.interner_untag(interner, body_mod.type(interner, tree, expression))
+        ^bare: body_mod.type_id(tree, expression)
+        loop {
+            if foundation.types_view(interner, type_delta, bare) == .Tagged(_, inner) { bare = inner } else { break }
+        }
         if bare == foundation.TYPE_ID_FLOAT {
             return core_add_role(^found, shared3.precise_source_role("Float", "pow"))
         }

@@ -1778,7 +1778,7 @@ comptime_wait_add: fn(dependencies: ^[String], key: String) {
 // its tree names (ir_named_function_keys, which takes in each precise
 // operation Sema bound to its core.math function) and the Core functions
 // filling the jet_builtins roles its lowering runs (ir_core_role_names).
-comptime_named_refs: fn(graph: shared3.RegistrationGraph, index: ComptimeRunIndex, tree: foundation.Tree, roots: [Int], body: [Int], refs: ^[ComptimeFunctionRef]) {
+comptime_named_refs: fn(type_delta: [foundation.InternerDelta], graph: shared3.RegistrationGraph, index: ComptimeRunIndex, tree: foundation.Tree, roots: [Int], body: [Int], refs: ^[ComptimeFunctionRef]) {
     // Function values the body stores or reads out of a constant, Core
     // source functions Sema rewrote a Core call to, and the error
     // conversions its `?` calls are lowered with it, like its callees.
@@ -1804,7 +1804,7 @@ comptime_named_refs: fn(graph: shared3.RegistrationGraph, index: ComptimeRunInde
             }
         }
     }
-    roles: core_reach.core_role_names(graph.interner, tree, roots, body)
+    roles: core_reach.core_role_names(graph.interner, tree, roots, body, type_delta)
     if roles.len() == 0 {
         return
     }
@@ -1823,14 +1823,13 @@ comptime_named_refs: fn(graph: shared3.RegistrationGraph, index: ComptimeRunInde
 // helpers a container target is decoded through, the functions that fill
 // their jet_builtins roles (ir_codec_decode_roles), queued like the other
 // role fillers.
-comptime_codec_refs: fn(graph: shared3.RegistrationGraph, index: ComptimeRunIndex, module_identity: names_mod.ModuleID, tree: foundation.Tree, roots: [Int], body: [Int], refs: ^[ComptimeFunctionRef]) {
+comptime_codec_refs: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, index: ComptimeRunIndex, module_identity: names_mod.ModuleID, tree: foundation.Tree, roots: [Int], body: [Int], refs: ^[ComptimeFunctionRef]) {
     targets: core_reach.comptime_codec_targets(graph.interner, tree, roots, body)
     if targets.len() == 0 {
         return
     }
-    ^td: [foundation.InternerDelta]{}
     loop target in targets {
-        loop method in comptime_items.comptime_codec_methods(^td, graph, target.ty, module_identity, target.encode, target.decode) {
+        loop method in comptime_items.comptime_codec_methods(^type_delta, graph, target.ty, module_identity, target.encode, target.decode) {
             refs.push(ComptimeFunctionRef{module_identity: method.module_identity.copy(), function_key: method.key.copy()})
         }
     }
@@ -1968,14 +1967,20 @@ priv jet_driver_comptime_use_owner: fn(row: ComptimeOwnerRow, needs: ^ComptimeTa
     if row.methods.len() > 0 { refs.extend(row.methods.copy()) }
 }
 
+// Whether `ty` is a row of the check's own type table, not of the program's.
+priv jet_driver_comptime_own_type: fn(type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
+    type_delta.len() > 0 && Int{ty.id} >= type_delta[0].base.types
+}
+
 // Consume a whole run of hits under one read guard, without copying empty
 // rows. Return the first miss so it can be computed outside the guard.
-priv jet_driver_comptime_cached_owners: fn(graph: shared3.RegistrationGraph, cache: Shared<ComptimeOwnerMethods>, owner: names_mod.ModuleID, types: [foundation.TypeID], first: Int, needs: ^ComptimeTableRoles, refs: ^[ComptimeFunctionRef]) -> Int {
+priv jet_driver_comptime_cached_owners: fn(type_delta: [foundation.InternerDelta], graph: shared3.RegistrationGraph, cache: Shared<ComptimeOwnerMethods>, owner: names_mod.ModuleID, types: [foundation.TypeID], first: Int, needs: ^ComptimeTableRoles, refs: ^[ComptimeFunctionRef]) -> Int {
     mod: names_mod.module_index(owner)
     guard: cache.guard_read()
     loop at in first..<types.len() {
         ty: types[at]
         if foundation.type_is_none(ty) { skip }
+        if jet_driver_comptime_own_type(type_delta, ty) { return at }
         // No close, render or table edges. Never still resolves as a nominal.
         if foundation.type_kind(graph.interner, ty) == {
             .Int | .Float | .Bool | .String | .Char | .TraitObject | .IntN | .InlineRange | .Float32 | .Quantity | .Measure -> { skip }
@@ -1994,20 +1999,22 @@ priv jet_driver_comptime_cached_owners: fn(graph: shared3.RegistrationGraph, cac
 // Only canonical types reach body_refs. Cache complete per-type walks,
 // never a suffix relative to another expression's visited set. Repeated
 // methods are deduplicated on enqueue, preserving first discovery order.
-// Workers compute misses outside the guard with their own render memo.
-priv jet_driver_comptime_owner_row: fn(graph: shared3.RegistrationGraph, cache: Shared<ComptimeOwnerMethods>, render: ^comptime_items.ComptimeRenderMemo, owner: names_mod.ModuleID, ty: foundation.TypeID, seen: ^ComptimeTableVisits, needs: ^ComptimeTableRoles, refs: ^[ComptimeFunctionRef]) {
+// Workers compute misses outside the guard with their own render memo. A
+// type of the check's own table (`type_delta`) has no lasting id: its row is
+// used once and never published.
+priv jet_driver_comptime_owner_row: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, cache: Shared<ComptimeOwnerMethods>, render: ^comptime_items.ComptimeRenderMemo, owner: names_mod.ModuleID, ty: foundation.TypeID, seen: ^ComptimeTableVisits, needs: ^ComptimeTableRoles, refs: ^[ComptimeFunctionRef]) {
     ^row: ComptimeOwnerRow{}
-    ^td: [foundation.InternerDelta]{}
     ^rendered: [Int:Bool]{}
     seen.mark += 1
-    loop method in comptime_items.comptime_close_methods(^td, graph, ty, owner) {
+    loop method in comptime_items.comptime_close_methods(^type_delta, graph, ty, owner) {
         row.methods.push(ComptimeFunctionRef{module_identity: method.module_identity.copy(), function_key: method.key.copy()})
     }
-    loop method in comptime_items.comptime_render_methods(^td, graph, ^render, ty, owner, ^rendered) {
+    loop method in comptime_items.comptime_render_methods(^type_delta, graph, ^render, ty, owner, ^rendered) {
         row.methods.push(ComptimeFunctionRef{module_identity: method.module_identity.copy(), function_key: method.key.copy()})
     }
-    jet_driver_comptime_scan_table_type(^td, graph, ty, owner, ^seen, ^row.needs)
+    jet_driver_comptime_scan_table_type(^type_delta, graph, ty, owner, ^seen, ^row.needs)
     jet_driver_comptime_use_owner(row, ^needs, ^refs)
+    if jet_driver_comptime_own_type(type_delta, ty) { return }
     mod: names_mod.module_index(owner)
     page: Int{ty.id} /% COMPTIME_OWNER_PAGE
     slot: Int{ty.id} % COMPTIME_OWNER_PAGE
@@ -2037,7 +2044,7 @@ priv jet_driver_comptime_owner_row: fn(graph: shared3.RegistrationGraph, cache: 
 // building renders as it does at run time; a KeyBy type's `key` and a
 // written Comparable's `compare` order its Map keys and Set members, so a
 // Map built while building keeps the order it has at run time.
-comptime_owner_refs: fn(graph: shared3.RegistrationGraph, index: ComptimeRunIndex, render: ^comptime_items.ComptimeRenderMemo, module_identity: names_mod.ModuleID, tree: foundation.Tree, roots: [Int], body: [Int], refs: ^[ComptimeFunctionRef]) {
+comptime_owner_refs: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, index: ComptimeRunIndex, render: ^comptime_items.ComptimeRenderMemo, module_identity: names_mod.ModuleID, tree: foundation.Tree, roots: [Int], body: [Int], refs: ^[ComptimeFunctionRef]) {
     ^table_needs: ComptimeTableRoles{}
     if shared3.registration_module_index2(graph, module_identity) == .Val(mod_idx) {
         if graph.modules[mod_idx].module_name == "core.collections.map" {
@@ -2052,9 +2059,9 @@ comptime_owner_refs: fn(graph: shared3.RegistrationGraph, index: ComptimeRunInde
     ^seen: ComptimeTableVisits{}
     ^first: 0
     loop first < types.len() {
-        miss: jet_driver_comptime_cached_owners(graph, index.owner_methods, module_identity, types, first, ^table_needs, ^refs)
+        miss: jet_driver_comptime_cached_owners(type_delta, graph, index.owner_methods, module_identity, types, first, ^table_needs, ^refs)
         if miss == types.len() { break }
-        jet_driver_comptime_owner_row(graph, index.owner_methods, ^render, module_identity, types[miss], ^seen, ^table_needs, ^refs)
+        jet_driver_comptime_owner_row(^type_delta, graph, index.owner_methods, ^render, module_identity, types[miss], ^seen, ^table_needs, ^refs)
         first = miss + 1
     }
     if table_needs.map || table_needs.set || table_needs.table_slots {
@@ -2080,21 +2087,24 @@ comptime_owner_refs: fn(graph: shared3.RegistrationGraph, index: ComptimeRunInde
 // fillers, codec methods, owner-type methods and bounded trait methods
 // lowering calls, in that order, each possibly more than once. The closure
 // queues each the first time.
-comptime_body_refs: fn(graph: shared3.RegistrationGraph, index: ^ComptimeRunIndex, module_identity: names_mod.ModuleID, tree: foundation.Tree, roots: [Int], body: [Int]) -> [ComptimeFunctionRef] {
+comptime_body_refs: fn(graph: shared3.RegistrationGraph, index: ^ComptimeRunIndex, module_identity: names_mod.ModuleID, tree: foundation.Tree, roots: [Int], body: [Int], types: [foundation.InternerDelta]{[foundation.InternerDelta]{}}) -> [ComptimeFunctionRef] {
     if !index.owners_built { comptime_owners_build(graph, ^index) }
     ^render: replace(^index.render, comptime_items.ComptimeRenderMemo{})
-    refs: jet_driver_comptime_body_refs_in(graph, index, ^render, module_identity, tree, roots, body)
+    // copy: the walk may add rows, which stay out of the check's own.
+    ^own: types.copy()
+    refs: jet_driver_comptime_body_refs_in(^own, graph, index, ^render, module_identity, tree, roots, body)
     index.render = render
     refs
 }
 
-priv jet_driver_comptime_body_refs_in: fn(graph: shared3.RegistrationGraph, index: ComptimeRunIndex, render: ^comptime_items.ComptimeRenderMemo, module_identity: names_mod.ModuleID, tree: foundation.Tree, roots: [Int], body: [Int]) -> [ComptimeFunctionRef] {
+// `type_delta`: the types the tree names that the program's table lacks. The
+// walk may add rows to it, so a caller hands in a copy of a check's own.
+priv jet_driver_comptime_body_refs_in: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, index: ComptimeRunIndex, render: ^comptime_items.ComptimeRenderMemo, module_identity: names_mod.ModuleID, tree: foundation.Tree, roots: [Int], body: [Int]) -> [ComptimeFunctionRef] {
     ^refs: [ComptimeFunctionRef]{}
-    comptime_named_refs(graph, index, tree, roots, body, ^refs)
-    comptime_codec_refs(graph, index, module_identity, tree, roots, body, ^refs)
-    comptime_owner_refs(graph, index, ^render, module_identity, tree, roots, body, ^refs)
-    ^td: [foundation.InternerDelta]{}
-    loop method in comptime_items.comptime_bound_methods(^td, graph, tree, module_identity) {
+    comptime_named_refs(type_delta, graph, index, tree, roots, body, ^refs)
+    comptime_codec_refs(^type_delta, graph, index, module_identity, tree, roots, body, ^refs)
+    comptime_owner_refs(^type_delta, graph, index, ^render, module_identity, tree, roots, body, ^refs)
+    loop method in comptime_items.comptime_bound_methods(^type_delta, graph, tree, module_identity) {
         refs.push(ComptimeFunctionRef{module_identity: method.module_identity.copy(), function_key: method.key.copy()})
     }
     refs
@@ -2118,7 +2128,7 @@ comptime_row_impurity: fn(graph: shared3.RegistrationGraph, checked: shared3.Com
     if build_library.runtime_intrinsic(function.name) {
         return Val("it calls `{function.name}`, a runtime intrinsic the build lowers as its own operation")
     }
-    comptime_items.comptime_body_unfoldable(graph, function, local_value, context_checked: true)
+    comptime_items.comptime_body_unfoldable(graph, function, local_value, context_checked: true, type_delta: checked.type_delta)
 }
 
 // The closure row of checked function `checked` (its body `function`), with
@@ -2157,9 +2167,9 @@ priv jet_driver_comptime_default_roots: fn(function: foundation.FnBody) -> [Int]
 
 // The functions checked function `function`'s body and parameter defaults
 // reach with no call fact (jet_driver_comptime_body_refs).
-comptime_function_refs: fn(graph: shared3.RegistrationGraph, index: ^ComptimeRunIndex, module_identity: names_mod.ModuleID, function: foundation.FnBody) -> [ComptimeFunctionRef] {
+comptime_function_refs: fn(graph: shared3.RegistrationGraph, index: ^ComptimeRunIndex, module_identity: names_mod.ModuleID, function: foundation.FnBody, types: [foundation.InternerDelta]{[foundation.InternerDelta]{}}) -> [ComptimeFunctionRef] {
     defaults: jet_driver_comptime_default_roots(function)
-    comptime_body_refs(graph, ^index, module_identity, function.tree, defaults, function.body)
+    comptime_body_refs(graph, ^index, module_identity, function.tree, defaults, function.body, types)
 }
 
 // The node (JetDriverComptimeClosureNode) of function `function_key` of
@@ -2539,7 +2549,8 @@ priv jet_driver_comptime_prepare_part: fn(program: shared3.ProgramTables, index:
             }
         }
         if prior.len() == 0 {
-            refs: jet_driver_comptime_body_refs_in(program.registration_graph, index, ^render, request.module_identity, expr.tree, [Int]{expr.root}, [Int]{})
+            ^own: [foundation.InternerDelta]{}
+            refs: jet_driver_comptime_body_refs_in(^own, program.registration_graph, index, ^render, request.module_identity, expr.tree, [Int]{expr.root}, [Int]{})
             settled: jet_driver_comptime_ready_rows(program.registration_graph.symbols, index, request, source, refs)
             ^value: foundation.TComptimeValue?{None}
             if fold && settled == .Val(ready) {
@@ -2556,7 +2567,7 @@ priv jet_driver_comptime_prepare_part: fn(program: shared3.ProgramTables, index:
                 if found.module_identity != call.module_identity || found.function_key != call.callee_key { break true }
             } ?? false
             node: shared3.comptime_key_set_pair(index.node_keys, call.module_identity, call.callee_key) ?? -1
-            if !additional && node >= 0 && index.prefetched[node].len() == 1 && index.prefetched_has_refs[node] && index.prefetched_refs[node].len() == 0 {
+            if !additional && node >= 0 && index.prefetched[node].len() == 1 && index.prefetched_has_refs[node] && index.prefetched_refs[node].len() == 0 && index.prefetched[node][0].type_delta.len() == 0 {
                 if index.prefetched[node][0].calls.len() == 0 && jet_driver_comptime_helpers(program, request, index.prefetched[node], [Int]{0}, values, ^rows, limit) == .Val(plain) && fold_mod.comptime_fold_data(plain, limit: limit) {
                     ^failure: failure_solve.ComptimeFailureClosure{}
                     failure_solve.comptime_failure_closure_add(program.registration_graph, ^failure, index.prefetched[node][0])
@@ -3414,8 +3425,19 @@ comptime_prefetch_keep: fn(inputs: comptime_precheck.ComptimeWalkInputs, index: 
     jet_driver_comptime_keep_frontier(inputs, ^index, ^done, mark, ^demand, ^kept, 1)
 }
 
+// Whether a walk may read `check`'s types before the closure that takes it
+// merges them: it made none, or made them over the program's table as it is
+// now. An id of an older table would name two types.
+priv jet_driver_comptime_types_readable: fn(graph: shared3.RegistrationGraph, check: shared3.ComptimeFunctionResult) -> Bool {
+    check.type_delta.len() == 0 || check.type_delta[0].base == foundation.interner_marks(graph.interner)
+}
+
 priv jet_driver_comptime_stable_probe: fn(check: shared3.ComptimeFunctionResult) -> Bool {
-    check.foreign == None && check.waiting_dependencies.len() == 0 && check.type_delta.len() == 0 &&
+    check.type_delta.len() == 0 && jet_driver_comptime_settled_probe(check)
+}
+
+priv jet_driver_comptime_settled_probe: fn(check: shared3.ComptimeFunctionResult) -> Bool {
+    check.foreign == None && check.waiting_dependencies.len() == 0 &&
         check.complete && !check.obligations_pending && check.diagnostics.len() == 0 &&
         check.comptime_body_sources.len() == 0 && check.function != None
 }
@@ -3426,12 +3448,14 @@ priv jet_driver_comptime_probe_part: fn(graph: shared3.RegistrationGraph, index:
     loop at in first..<end {
         check: done[at].check
         ^probe: ComptimeClosureRow{refs: [ComptimeFunctionRef]{}}
-        if jet_driver_comptime_stable_probe(check) && check.function == .Val(body) {
+        if jet_driver_comptime_settled_probe(check) && jet_driver_comptime_types_readable(graph, check) && check.function == .Val(body) {
             probe.local_known = true
             probe.local_impurity = comptime_row_impurity(graph, check, body, true)
             if probe.local_impurity == None {
                 defaults: jet_driver_comptime_default_roots(body)
-                probe.refs = jet_driver_comptime_body_refs_in(graph, index, ^render, check.module_identity, body.tree, defaults, body.body)
+                // copy: the closure merges exactly the rows the check made.
+                ^own: check.type_delta.copy()
+                probe.refs = jet_driver_comptime_body_refs_in(^own, graph, index, ^render, check.module_identity, body.tree, defaults, body.body)
             }
         }
         out.push(probe)
@@ -3573,12 +3597,15 @@ priv jet_driver_comptime_prefetch_expand: fn(graph: shared3.RegistrationGraph, i
         waiting: check.waiting_dependencies.len() > 0
         ^expand: check.foreign == None && (check.obligations_pending || ((check.complete || waiting) && !shared4.has_errors2(check.diagnostics)))
         if required { index.expanded_required[node] = true }
-        ^stable: jet_driver_comptime_stable_probe(check)
+        // A check made over an older type table keeps its own rows unread:
+        // the closure that takes it merges them first.
+        readable: jet_driver_comptime_types_readable(graph, check)
+        ^stable: readable && jet_driver_comptime_settled_probe(check)
         ^reason: String?{None}
         if expand && (!required || stable) {
             if stable && index.nodes[node].local_known {
                 reason = index.nodes[node].local_impurity.copy()
-            } else if !waiting && check.type_delta.len() == 0 && check.function == .Val(body) {
+            } else if !waiting && readable && check.function == .Val(body) {
                 reason = comptime_row_impurity(graph, check, body, true)
             } else {
                 reason = comptime_items.comptime_call_facts_impurity(graph, check.call_facts, true)
@@ -3586,17 +3613,13 @@ priv jet_driver_comptime_prefetch_expand: fn(graph: shared3.RegistrationGraph, i
             if !required && reason != None { expand = false }
         }
         ^edges: [Int]{}
-        // A check with an unmerged worker type_delta keeps its delta intact
-        // for jet_driver_comptime_merge_fn_delta when its closure takes it;
-        // skipping body-ref scans here avoids reading unmerged TypeIDs while
-        // the walk holds program read-only.
-        if expand && !waiting && check.type_delta.len() == 0 {
+        if expand && !waiting && readable {
             if check.function == .Val(function) {
                 jet_driver_comptime_watch_reads(graph, ^index, node, function.tree)
                 refs: if index.prefetched_has_refs[node] {
                     foundation.compiler_take_rows<ComptimeFunctionRef>(^index.prefetched_refs[node])
                 } else {
-                    comptime_function_refs(graph, ^index, check.module_identity, function)
+                    comptime_function_refs(graph, ^index, check.module_identity, function, check.type_delta)
                 }
                 loop found in refs {
                     child: comptime_node_id(^index, found.module_identity, found.function_key)
@@ -4722,7 +4745,7 @@ comptime_take_modules: fn(to: ^[shared3.GraphModuleResult], from: ^[shared3.Grap
         to = replace(^from, [shared3.GraphModuleResult]{})
         return
     }
-    to.try_reserve(to.len() + from.len()) !! ()
+    to.try_reserve(from.len()) !! ()
     loop i in 0..<from.len() {
         row: replace(^from[i], shared3.graph_module_result_empty())
         to.push(^^row)
@@ -9126,6 +9149,8 @@ HeldRest: struct {
     modules: [shared3.GraphModuleResult],
     values: [shared3.ComptimeItemValue],
     stage: shared3.ComptimeDeclarationStage,
+    run_functions: [shared3.ComptimeFunctionResult],
+    run_declared: [shared3.GraphModuleResult],
     trail: shared3.GraphTrail,
 }
 
@@ -9148,6 +9173,8 @@ release_aside: fn(checked: Int, state: ^^shared4.HeldState) {
         modules: held.modules.move(),
         values: held.values.move(),
         stage: held.stage.move(),
+        run_functions: held.run.functions.move(),
+        run_declared: held.run.declared.move(),
         trail: held.trail.move(),
     }
     t1: #Task ^^dropped_reg { dropped_reg.modules.len() }
