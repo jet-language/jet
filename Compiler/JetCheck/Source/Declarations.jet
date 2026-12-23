@@ -46,7 +46,7 @@ open_modules: fn(from: [foundation.Item], names: names_mod.NameTable, package: S
 program_new: fn(names: ^names_mod.NameTable) -> Program {
     methods: method_table(^names)
     heads: Heads{map: names_mod.name_intern(^names, "Map").id, set: names_mod.name_intern(^names, "Set").id, iter: names_mod.name_intern(^names, "Iter").id, view: names_mod.name_intern(^names, "View").id, shared: names_mod.name_intern(^names, "Shared").id, result: names_mod.name_intern(^names, "Result").id, range: names_mod.name_intern(^names, "Range").id, alloc_error: names_mod.name_intern(^names, collections.COLLECTION_ALLOC_ERROR_HEAD).id}
-    ^program: Program{heads: heads, methods: methods, diagnostic_sources: [U32]{}, core_first: [Int:U32]{}, core_head: [U32]{}, core_start: [U32]{U32{0}}, core_part: [U32]{}, core_next: [U32]{}, type_kind: [U8]{}, marked_type: [Bool]{}, nominal: [U32]{}, applications: [Int:U32]{}, argument: [U32]{}, type_error: [U8]{}, results: [Int:U32]{}, late_payload: [Bool]{}, late_field: [Bool]{}, field_default: [U8]{}, denied_equality: [U32:Bool]{}, type_row: [U32]{}, list_of: [U32]{}, option_of: [U32]{}, func_start: [U32]{U32{0}}, func_result: [U32]{}, func_views: [U32:foundation.ViewProvenanceMap]{}, func_extended: [Bool]{}, resolving: false, initial_types: true, param_type: [U32]{}, param_default: [U32]{}, param_label: [U32]{}, func_fresh: [U8]{}, func_marks: [U32]{}, struct_start: [U32]{U32{0}}, field_name: [U32]{}, field_type: [U32]{}, copy_start: [U32]{U32{0}}, copy_field: [U32]{}, copy_words: [String:Bool]{}, external_close: false, enum_start: [U32]{U32{0}}, variant_name: [U32]{}, payload_start: [U32]{U32{0}}, payload_type: [U32]{}, payload_name: [U32]{}, const_type: [U32]{}, const_positive: [U8]{}, const_late: [Bool]{}, const_text: [U32:String]{}, late_collision: false, members: [Int:U32]{}}
+    ^program: Program{heads: heads, methods: methods, diagnostic_sources: [U32]{}, core_first: [Int:U32]{}, core_head: [U32]{}, core_start: [U32]{U32{0}}, core_part: [U32]{}, core_next: [U32]{}, type_kind: [U8]{}, marked_type: [Bool]{}, nominal: [U32]{}, applications: [Int:U32]{}, argument: [U32]{}, type_error: [U8]{}, results: [Int:U32]{}, late_payload: [Bool]{}, late_field: [Bool]{}, field_default: [U8]{}, denied_equality: [U32:Bool]{}, type_row: [U32]{}, list_of: [U32]{}, option_of: [U32]{}, func_start: [U32]{U32{0}}, func_result: [U32]{}, func_views: [U32:foundation.ViewProvenanceMap]{}, func_extended: [Bool]{}, resolving: false, initial_types: true, param_type: [U32]{}, param_default: [U32]{}, param_label: [U32]{}, func_fresh: [U8]{}, func_marks: [U32]{}, struct_start: [U32]{U32{0}}, field_name: [U32]{}, field_type: [U32]{}, copy_start: [U32]{U32{0}}, copy_field: [U32]{}, copy_words: [String:Bool]{}, external_close: false, written_equality: false, enum_start: [U32]{U32{0}}, variant_name: [U32]{}, payload_start: [U32]{U32{0}}, payload_type: [U32]{}, payload_name: [U32]{}, const_type: [U32]{}, const_positive: [U8]{}, const_late: [Bool]{}, const_text: [U32:String]{}, late_collision: false, members: [Int:U32]{}}
     loop _ in 0..<Int{TYPE_USER} { ^_: type_made(^program, U8{0}, U32{0}) }
     program.marked_type[Int{TYPE_DYN}] = true
     program.marked_type[Int{TYPE_NEVER}] = true
@@ -158,6 +158,7 @@ declare: fn(program: ^Program, names: names_mod.NameTable, source: Source) -> [U
             .Impl(def) -> {
                 name: names_mod.name_text(names, def.trait_name)
                 if name == "Close" || name.ends_with(".Close") { program.external_close = true }
+                if name.ends_with("Equatable") || name.ends_with("Comparable") || name.ends_with("KeyBy") { program.written_equality = true }
             }
             .UnitFamily(_) | .Test(_) | .Comptime(_) -> {}
         }
@@ -496,7 +497,9 @@ finish_signatures: fn(program: ^Program, names: names_mod.NameTable, files: ^[Fi
             loop item in source.items {
                 if item == .Const(def) {
                     if program.const_type[constant] == TYPE_NONE && def.ty == None && def.markers.len() == 0 && def.meta == None && def.attrs.len() == 0 && !def.mutable && !def.is_persist && def.ct == None && def.resolved_output == None {
-                        inferred: simple_constant(program, files[at], names, source.parsed.program.tables, def.value.id, def.is_comptime, 16)
+                        tables: source.parsed.program.tables
+                        row: Int{def.value.id - tables.expr_base}
+                        inferred: if tables.expr_tag[row] == .TypedLit && tables.expr_a[row] != U32{0} { type_written(^program, files[at], names, tables.list_type[Int{tables.expr_a[row]} - 1]) } else { simple_constant(program, files[at], names, tables, def.value.id, def.is_comptime, 16) }
                         if inferred != TYPE_NONE {
                             program.const_type[constant] = inferred
                             program.const_late[constant] = true
