@@ -111,6 +111,14 @@ pattern_part: fn(body: Body, value: Int) -> Bool {
     false
 }
 
+// A way that runs only sometimes parts from block `outer`; this block is its own.
+sometimes: fn(body: ^Body, outer: U32) {
+    inner: body.block
+    body.block = outer
+    ways_part(^body, FRAME_FORK, body.local_name.len())
+    body.block = inner
+}
+
 // What stands after `??` or `!!`, which runs only sometimes, and the row that
 // joins it with `value`, back in block `outer`.
 other_way: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, value: Int, whole: Bool, outer: U32) -> Int {
@@ -132,10 +140,7 @@ other_way: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameT
             if other == 0 { return -1 }
             if body.node_type[other - 1] != TYPE_NEVER && !fits(program, ^body, tables, other - 1, inner) { return refuse(^body, 146) }
             if body.node_kind[other - 1] == NODE_LOCAL || body.node_kind[other - 1] == NODE_FIELD {
-                inner_block: body.block
-                body.block = outer
-                ways_part(^body, FRAME_FORK, body.local_name.len())
-                body.block = inner_block
+                sometimes(^body, outer)
                 ways_enter(^body)
                 other = 1 + given_over(^body, other - 1, 145, whole)
                 ways_exit(^body)
@@ -144,18 +149,24 @@ other_way: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameT
         }
         .Block(statements, last, _) -> {
             if statements.len() > 0 && !whole { return refuse(^body, 148) }
+            sometimes(^body, outer)
             last_node: if last == .Val(given) { given.id } else { U32{0} }
             other = branch(^body, ^program, file, names, tables, statements, 0, statements.len(), last_node, body.local_name.len(), inner, false, whole) + 1
+            ways_join(^body, false)
             if other == 0 { return -1 }
             if body.node_type[other - 1] == TYPE_NEVER { other = 0 } else if !fits(program, ^body, tables, other - 1, inner) { return refuse(^body, 146) }
         }
         .Return(result, _) -> {
+            sometimes(^body, outer)
+            ways_enter(^body)
             if result == .Val(given) {
                 if !leave_with(^body, ^program, file, names, tables, given.id, false) { return -1 }
             } else {
                 if body.returns != TYPE_UNIT { return refuse(^body, 147) }
                 if !leave_empty(^body) { return -1 }
             }
+            ways_exit(^body)
+            ways_join(^body, false)
         }
         // Match the JumpKind words used by exit_jump.
         .Continue(_) -> {
