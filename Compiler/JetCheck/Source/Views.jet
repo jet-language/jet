@@ -26,19 +26,30 @@ view_row: fn(body: ^Body, program: Program, node: Int, kind: U8) -> Int {
         // A copy of a value just made owes a message.
         if body.node_root[Int{body.node_a[node]}] == U32{0} { return refuse(^body, 304) }
     } else if kind == NODE_CHOICE {
-        // Each arm transfers its own result only when selected. Neither
-        // may give a local away or drop the temporary as well.
-        if !plain_value(body, body.node_type[node]) && !own_fresh(^body, Int{body.node_a[node]}, Int{body.node_b[node]}) { return refuse(^body, 108) }
+        // Each arm transfers its own result only when selected.
+        if !plain_value(body, body.node_type[node]) && !arms_made(^body, program, node, Int{body.node_a[node]}, Int{body.node_b[node]}) { return refuse(^body, 108) }
     } else if kind == NODE_FALLBACK {
-        // The payload of an option in a place still belongs to the place.
-        // A fresh option gives its payload to the result instead.
-        if !type_plain(body.node_type[node]) && !own_fresh(^body, Int{body.node_a[node]}, Int{body.node_b[node]} - 1) { return refuse(^body, 145) }
+        option: Int{body.node_a[node]}
+        if body.node_b[node] == U32{0} {
+            // With a way out as the fallback, the payload of an option in a
+            // place is a part of that place. A fresh option gives it away.
+            root = body.node_root[option]
+            // A payload that can't be copied can't be seen this way either (E0201).
+            ^seen: [U32:Bool]{}
+            if root != U32{0} && !copy_shape(program, body.node_type[node], ^seen, 128) { return refuse(^body, 145) }
+            if root == U32{0} && !type_plain(body.node_type[node]) && !own_take(^body, option, U32{0}, false) { return refuse(^body, 145) }
+        } else if !type_plain(body.node_type[node]) && !arms_made(^body, program, node, option, Int{body.node_b[node]} - 1) { return refuse(^body, 145) }
     } else if kind == NODE_CALL && !result_without_view(program, body, body.node_type[node]) {
         // `push` and `clear` have no result, so this row names a function.
         function: Int{body.node_b[node]}
         start: Int{body.node_a[node]}
         lent: program.func_fresh[function]
-        if lent >= FRESH_LENDS {
+        if lent >= FRESH_SEVERAL {
+            owner: lent_owner(body, program, node, lent - FRESH_SEVERAL)
+            if owner < 0 { return refuse(^body, 186) }
+            if owner == 0 { return refuse(^body, 187) }
+            root = U32{owner}
+        } else if lent >= FRESH_LENDS {
             // A view of one argument: it lives and is pinned as a field of
             // that place would be. A view of a temporary owes a message.
             root = body.node_root[Int{body.list[start + Int{lent - FRESH_LENDS}]}]
@@ -47,11 +58,50 @@ view_row: fn(body: ^Body, program: Program, node: Int, kind: U8) -> Int {
             count: Int{program.func_start[function + 1] - program.func_start[function]}
             loop index in start..<(start + count) {
                 value: Int{body.list[index]}
-                if body.node_root[value] != U32{0} && !plain_value(body, body.node_type[value]) { return refuse(^body, 186) }
+                // It may lend from any of them, and from a value just made it can't (E2305).
+                if !plain_value(body, body.node_type[value]) { return refuse(^body, 186) }
             }
         }
     } else if !own_value(kind) { return refuse(^body, 186) }
     Int{root}
+}
+
+// The place that a call viewing the arguments in `mask` pins, plus one; 0 when
+// one of them is a temporary, -1 when one pin isn't enough. A borrowed name
+// that can't change neither moves nor changes while it is seen, so it needs none.
+lent_owner: fn(body: Body, program: Program, node: Int, mask: U8) -> Int {
+    if !views_only(program, body, body.node_type[node]) { return -1 }
+    start: Int{body.node_a[node]}
+    ^owner: 0
+    ^still: true
+    loop index in 0..<7 {
+        if (mask >> U8{index}) & U8{1} != U8{0} {
+            root: Int{body.node_root[Int{body.list[start + index]}]}
+            if root == 0 { return 0 }
+            if root != owner {
+                quiet: body.local_flags[root - 1] & (LOCAL_BORROWED | LOCAL_CHANGEABLE) == LOCAL_BORROWED
+                if owner == 0 || still {
+                    owner = root
+                    still = quiet
+                } else if !quiet { return -1 }
+            }
+        }
+    }
+    owner
+}
+
+// Whether a value of type `ty` that holds a View owns nothing: a View, or a
+// record of Views and plain values. Such a value is seen as a place is.
+views_only: fn(program: Program, body: Body, ty: U32) -> Bool {
+    kind: program.type_kind[Int{ty}]
+    row: Int{program.type_row[Int{ty}]}
+    if kind == KIND_CORE { return program.core_head[row] == program.heads.view }
+    if kind != KIND_STRUCT { return false }
+    loop field in Int{program.struct_start[row]}..<Int{program.struct_start[row + 1]} {
+        part: program.field_type[field]
+        if !plain_value(body, part) && !(program.type_kind[Int{part}] == KIND_CORE && program.core_head[Int{program.type_row[Int{part}]}] == program.heads.view) { return false }
+    }
+    true
 }
 
 // Rows whose value is made there, of parts the second pass takes one by one.
@@ -60,17 +110,51 @@ own_value: fn(kind: U8) -> Bool {
     kind == NODE_VALUE || (kind >= NODE_LITERAL && kind <= NODE_RANGE) || kind == NODE_PATTERN || binary_kind(kind) || (kind >= NODE_MAP && kind <= NODE_LIST) || kind == NODE_MOVE || (kind >= NODE_DEFAULT && kind <= NODE_CALLED)
 }
 
-// Both values were just made and go to the one row that uses them.
-own_fresh: fn(body: ^Body, one: Int, other: Int) -> Bool {
-    if body.node_root[one] != U32{0} || !own_take(^body, one, U32{0}, false) { return false }
-    other < 0 || (body.node_root[other] == U32{0} && own_take(^body, other, U32{0}, false))
+// Makes `one` or `other` the value of row `node`. JetSema copies the arms that
+// are somebody's place while the value is only read or handed back, and
+// refuses them where it fills an owner (E0120, conditional value).
+arms_made: fn(body: ^Body, program: Program, node: Int, one: Int, other: Int) -> Bool {
+    if !arm_made(^body, program, one, body.node_kind[node] == NODE_FALLBACK) || !arm_made(^body, program, other, false) { return false }
+    if !arm_copied(body, one) && !arm_copied(body, other) { return true }
+    loop step in 0..<body.own_op.len() {
+        op: body.own_op[step] & U32{255}
+        if (op == OWN_TAKE || op == OWN_BIND) && body.own_a[step] == U32{node} { return false }
+    }
+    true
+}
+
+arm_made: fn(body: ^Body, program: Program, node: Int, option: Bool) -> Bool {
+    kind: body.node_kind[node]
+    if plain_value(body, body.node_type[node]) { return true }
+    // A text the program holds is shared with its new owner.
+    if kind == NODE_CONST { return body.node_type[node] == TYPE_STRING && own_copy(^body, program, node) }
+    if body.node_root[node] == U32{0} { return own_take(^body, node, U32{0}, false) }
+    // No option is copied for being read (E0120).
+    if program.type_kind[Int{body.node_type[node]}] == KIND_OPTION && !option { return false }
+    if kind == NODE_LOCAL {
+        // A name that owns its value would move, on this way alone.
+        flags: body.local_flags[Int{body.node_a[node]}]
+        if flags & LOCAL_BORROWED == U8{0} || flags & LOCAL_TEXT != U8{0} { return false }
+    } else if kind != NODE_FIELD && kind != NODE_INDEX { return false }
+    own_copy(^body, program, node)
+}
+
+// Whether a value holds a copy of a place in one of its arms.
+arm_copied: fn(body: Body, node: Int) -> Bool {
+    kind: body.node_kind[node]
+    if kind == NODE_LOCAL || kind == NODE_FIELD || kind == NODE_INDEX { return body.node_taken[node] == U8{2} }
+    if body.node_root[node] != U32{0} { return false }
+    if kind == NODE_CHOICE { return arm_copied(body, Int{body.node_a[node]}) || arm_copied(body, Int{body.node_b[node]}) }
+    kind == NODE_FALLBACK && body.node_b[node] != U32{0} && (arm_copied(body, Int{body.node_a[node]}) || arm_copied(body, Int{body.node_b[node]} - 1))
 }
 
 // func_fresh: nothing known; the result is always the caller's own; or, from
-// FRESH_LENDS on, the parameter whose place the result is.
+// FRESH_LENDS on, the parameter whose place the result is. From FRESH_SEVERAL
+// on, a bit for each of the first seven parameters that the result views.
 FRESH_UNKNOWN: U8{0}
 FRESH_OWNED: U8{1}
 FRESH_LENDS: U8{2}
+FRESH_SEVERAL: U8{128}
 
 // What the program's and Core's syntax says about lending. A function of the
 // program stands for itself, everything else by name alone: two of one name
@@ -112,6 +196,8 @@ Lending: struct {
     // Where the program's types begin.
     types: U32,
     rows: [Int:U32],
+    // Core's functions by name, in the file read now.
+    near: [U32:U32],
     next_row: U32,
     files: U32,
     // For each expression row, its body plus one.
@@ -140,13 +226,37 @@ Lending: struct {
 CAUSE_PLACE: U32{2147483648}
 
 lending_new: fn() -> Lending {
-    Lending{lends: [U8]{}, holds: [U8]{}, cause: [U32]{}, call_from: [U32]{}, call_to: [U32]{}, type_from: [U32]{}, type_to: [U32]{}, nominal: [U8]{}, field_name: [U32]{}, field_type: [U32]{}, values: false, bound: [U32]{}, alias: [U32]{}, base: U32{0}, types: U32{0}, rows: [Int:U32]{}, next_row: U32{0}, files: U32{0}, param_name: [U32]{}, param_place: [Int]{}, row_body: [U32]{}, link_name: [U32]{}, link_row: [U32]{}, link_next: [U32]{}, body_link: [U32]{}, name_link: [U32]{}, work: [U32]{}, seen: [Bool]{}, opened: [U32]{}, body_name: [U32]{}, body_start: [Int]{}, body_end: [Int]{}}
+    Lending{lends: [U8]{}, holds: [U8]{}, cause: [U32]{}, call_from: [U32]{}, call_to: [U32]{}, type_from: [U32]{}, type_to: [U32]{}, nominal: [U8]{}, field_name: [U32]{}, field_type: [U32]{}, values: false, bound: [U32]{}, alias: [U32]{}, base: U32{0}, types: U32{0}, rows: [Int:U32]{}, near: [U32:U32]{}, next_row: U32{0}, files: U32{0}, param_name: [U32]{}, param_place: [Int]{}, row_body: [U32]{}, link_name: [U32]{}, link_row: [U32]{}, link_next: [U32]{}, body_link: [U32]{}, name_link: [U32]{}, work: [U32]{}, seen: [Bool]{}, opened: [U32]{}, body_name: [U32]{}, body_start: [Int]{}, body_end: [Int]{}}
 }
 
 // Reads one file of Core's.
 lending_core: fn(lending: ^Lending, names: ^names_mod.NameTable, parsed: foundation.ParseResult) {
     none: program_new(^names)
+    lending.rows.clear()
+    lending.near.clear()
+    lending_near(^lending, ^names, parsed.program.items)
     lending_file(^lending, none, file_new([U8]{}), names, parsed)
+}
+
+// A place of its own for each function of a file of Core's. Two of one name in
+// one file, in modules of it, stay one.
+lending_near: fn(lending: ^Lending, names: ^names_mod.NameTable, items: [foundation.Item]) {
+    loop item in items {
+        if item == .Func(func) {
+            text: names_mod.name_text(names, func.name)
+            own: names_mod.name_intern(^names, "#{lending.files} {text}").id * U32{2}
+            twice: lending.near.get(func.name.id) != None
+            lending.rows[func.span.start] = own
+            lending.near[func.name.id] = if twice { func.name.id * U32{2} } else { own }
+        } else if item == .Module(def) { if def.body == .Val(inner) { lending_near(^lending, ^names, inner) } }
+    }
+}
+
+// What a bare name stands for in the file read now.
+lending_decl: fn(lending: Lending, program: Program, file: File, name: U32) -> U32 {
+    if lending.base != U32{0} { return file_decl(program, file, name) }
+    place: lending.near.get(name) ?? return U32{0}
+    (place << 3) | DECL_FUNC
 }
 
 // Reads one file of the program's, in the order of its functions.
@@ -246,10 +356,21 @@ lending_items: fn(lending: ^Lending, program: Program, file: File, names: names_
                 loop method in def.methods {
                     own: method.name.id * U32{2} + U32{1}
                     if method.declared_return_view_provenance != None { lending.lends[Int{own}] = U8{1} }
-                    if method.return_type == .Val(ty) { lending_type(^lending, program, file, names, own, ty) }
                     loop param in method.params { lending_bind(^lending, param.name.id) }
-                    // A default body has no place of its own to find calls by.
-                    if method.default_body != None { lending.lends[Int{own}] = U8{1} }
+                    if method.return_type == .Val(ty) {
+                        if lending_never(ty) { skip }
+                        lending_type(^lending, program, file, names, own, ty)
+                    } else { skip }
+                    if method.default_body == .Val(body) {
+                        loop param in method.params {
+                            lending.param_name.push(param.name.id)
+                            lending.param_place.push(method.span.start)
+                        }
+                        lending.body_name.push(own)
+                        lending.body_start.push(method.span.start)
+                        lending.body_end.push(method.span.end)
+                        if !lending_tail(^lending, tables, body) { lending.lends[Int{own}] = U8{1} }
+                    }
                 }
             }
             .TypeAlias(def) -> {
@@ -755,7 +876,7 @@ lending_row: fn(lending: ^Lending, program: Program, file: File, names: names_mo
             // A name without a value is a constant, a function, or one that
             // something here binds unseen: `it`, or what this pass forgot.
             if !lending_open(^lending, a) {
-                decl: file_decl(program, file, a)
+                decl: lending_decl(lending, program, file, a)
                 if lending.alias[Int{a}] == lending.files { return false }
                 if decl & U32{7} == DECL_FUNC || lending.base == U32{0} { lending_free(^lending, decl, caller, a) } else if decl & U32{7} != DECL_CONST && !lending_makes(names, a) && (lending.bound[Int{a}] == lending.files || names_mod.name_text(names, names_mod.Name{id: a}) == "it") { return false }
             }
@@ -823,7 +944,7 @@ lending_row: fn(lending: ^Lending, program: Program, file: File, names: names_mo
             if lending.alias[Int{callee}] == lending.files { return false }
             if lending_open(^lending, callee) { return !lending.values }
             if lending_makes(names, callee) { loop argument in tables.calls[Int{a}].args { lending.work.push(argument.expr.id) } }
-            lending_free(^lending, file_decl(program, file, callee), caller, callee)
+            lending_free(^lending, lending_decl(lending, program, file, callee), caller, callee)
         }
         .MethodCall | .OptMethodCall -> {
             callee: tables.extra[Int{a} + 1]
@@ -862,7 +983,7 @@ lending_makes: fn(names: names_mod.NameTable, callee: U32) -> Bool {
 }
 
 lending_free: fn(lending: ^Lending, decl: U32, caller: U32, callee: U32) {
-    to: if decl & U32{7} == DECL_FUNC && lending.base != U32{0} { lending.base + (decl >> 3) } else { callee * U32{2} }
+    to: if decl & U32{7} == DECL_FUNC { lending.base + (decl >> 3) } else { callee * U32{2} }
     lending.call_from.push(caller)
     lending.call_to.push(to)
 }
@@ -909,8 +1030,9 @@ lending_answer: fn(program: ^Program, lending: Lending, sources: [Source]) {
         loop item in source.items {
             if item == .Func(func) {
                 name: Int{lending.base} + function
-                if lending.lends[name] == U8{0} { program.func_fresh[function] = FRESH_OWNED } else if lending.holds[name] == U8{0} && func.declared_return_view_provenance == .Val(map) {
-                    program.func_fresh[function] = lent_parameter(func, map)
+                if lending.lends[name] == U8{0} { program.func_fresh[function] = FRESH_OWNED } else if func.declared_return_view_provenance == .Val(map) {
+                    one: if lending.holds[name] == U8{0} { lent_parameter(func, map) } else { FRESH_UNKNOWN }
+                    program.func_fresh[function] = if one == FRESH_UNKNOWN { lent_parameters(func, map) } else { one }
                 }
                 function += 1
             }
@@ -940,8 +1062,24 @@ lending_clause_stands: fn(body: Body, program: Program, func: foundation.Func, r
 lent_parameter: fn(func: foundation.Func, map: foundation.ViewProvenanceMap) -> U8 {
     if map.entries.len() != 1 || map.entries[0].slot.len() != 0 || map.entries[0].value.sources.len() != 1 { return FRESH_UNKNOWN }
     if map.entries[0].value.sources[0].source == .Parameter(index) {
-        if index < 200 && func.params[index].convention == .Read && func.params[index].declared_view_from_names == None { return FRESH_LENDS + U8{index} }
+        if index < 100 && func.params[index].convention == .Read && func.params[index].declared_view_from_names == None { return FRESH_LENDS + U8{index} }
     }
     FRESH_UNKNOWN
+}
+
+// The parameters a `from` clause names, for a result that views them all.
+lent_parameters: fn(func: foundation.Func, map: foundation.ViewProvenanceMap) -> U8 {
+    if map.entries.len() != 1 || map.entries[0].slot.len() != 0 || map.entries[0].value.sources.len() == 0 { return FRESH_UNKNOWN }
+    ^mask: FRESH_SEVERAL
+    loop source in map.entries[0].value.sources {
+        if source.source == {
+            .Parameter(index) -> {
+                if index >= 7 || func.params[index].convention != .Read || func.params[index].declared_view_from_names != None { return FRESH_UNKNOWN }
+                mask = mask | (U8{1} << U8{index})
+            }
+            .Receiver | .Static(_, _) -> { return FRESH_UNKNOWN }
+        }
+    }
+    mask
 }
 }
