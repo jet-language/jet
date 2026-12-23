@@ -443,42 +443,53 @@ is_foreign_provider_import: fn(ast_names: names_mod.NameTable, declaration: foun
 }
 
 // All physical import edges by source module id,
-// kept beside its resolved edge list as edges land. The cycle check walks
+// kept beside its resolved edge list as edges land. `slots` holds, by module
+// row, the module's place in `targets`, -1 for none. The cycle check walks
 // only the reachable part of the graph through them; a scan of every edge per
 // visited module, deduplicated through a list, made loading quadratic or
 // worse in the number of imports.
 ModuleEdges: struct {
-    slots: [U32:Int],
+    slots: [Int],
     targets: [[names_mod.ModuleID]],
 }
 
 module_edges2: fn() -> ModuleEdges {
-    ModuleEdges{slots: [U32:Int]{}, targets: [[names_mod.ModuleID]]{}}
+    ModuleEdges{slots: [Int]{}, targets: [[names_mod.ModuleID]]{}}
 }
 
 module_edges_add: fn(edges: ^ModuleEdges, edge: shared3.RegistrationImportEdge) {
-    ^slot: edges.slots.get(edge.source_module_identity.id) ?? -1
+    row: names_mod.module_index(edge.source_module_identity)
+    loop edges.slots.len() <= row { edges.slots.push(-1) }
+    ^slot: edges.slots[row]
     if slot < 0 {
         slot = edges.targets.len()
-        edges.slots[edge.source_module_identity.id] = slot
+        edges.slots[row] = slot
         edges.targets.push([names_mod.ModuleID]{})
     }
     edges.targets[slot].push(edge.target_module_identity)
 }
 
+// The place of `module_identity`'s edges in `edges.targets`, -1 for none.
+priv module_edges_slot: fn(edges: ModuleEdges, module_identity: names_mod.ModuleID) -> Int {
+    row: names_mod.module_index(module_identity)
+    if row < edges.slots.len() { edges.slots[row] } else { -1 }
+}
+
 module_reaches: fn(edges: ModuleEdges, start: names_mod.ModuleID, target: names_mod.ModuleID) -> Bool {
-    ^pending: [names_mod.ModuleID]{start}
-    ^visited: [U32:Bool]{}
-    ^cursor: 0
-    loop cursor < pending.len() {
-        current: pending[cursor]
-        cursor += 1
-        if current == target { return true }
-        if visited.get(current.id) != None { skip }
-        visited[current.id] = true
-        slot: edges.slots.get(current.id) ?? skip
+    if start == target { return true }
+    first: module_edges_slot(edges, start)
+    if first < 0 { return false }
+    ^visited: ([loop _ in 0..<edges.targets.len() { false }])
+    visited[first] = true
+    ^pending: [Int]{first}
+    loop {
+        slot: pending.pop() ?? break
         loop reached in edges.targets[slot] {
-            if visited.get(reached.id) == None { pending.push(reached.copy()) }
+            if reached == target { return true }
+            next: module_edges_slot(edges, reached)
+            if next < 0 || visited[next] { skip }
+            visited[next] = true
+            pending.push(next)
         }
     }
     false
@@ -489,19 +500,18 @@ module_reaches: fn(edges: ModuleEdges, start: names_mod.ModuleID, target: names_
 // A `package.jet` source unit is the package's `build: fn` (jet_driver_is_build_manifest).
 unit_is_namespace_member: fn(unit: SourceUnit) -> Bool {
     if !unit.in_namespace { return false }
-    ^parts: unit.relative_path.split("/").to_list()
-    file_name: parts.pop() ?? ""
-    file_name != "pkg.jet" && (unit.relative_path == "package.jet" || !is_project_configuration(unit.relative_path))
+    !path_ends_in(unit.relative_path, "pkg.jet", "/pkg.jet") && (unit.relative_path == "package.jet" || !is_project_configuration(unit.relative_path))
 }
 
 // The project configuration files (spec "Project configuration"): a
 // `package.jet`, `workspace.jet` or `env.jet` at any depth configures its
 // project, never as package source.
 is_project_configuration: fn(relative_path: String) -> Bool {
-    ^parts: relative_path.split("/").to_list()
-    file_name: parts.pop() ?? ""
-    file_name == "package.jet" || file_name == "workspace.jet" || file_name == "env.jet"
+    path_ends_in(relative_path, "package.jet", "/package.jet") || path_ends_in(relative_path, "workspace.jet", "/workspace.jet") || path_ends_in(relative_path, "env.jet", "/env.jet")
 }
+
+// Whether the last part of `path` is `name`; `below` is `name` after a `/`.
+priv path_ends_in: fn(path: String, name: String, below: String) -> Bool { path == name || path.ends_with(below) }
 
 // A file with a top-level `workspace: module` declaration is workspace
 // authority (the index, or a policy boundary under another name), read by the

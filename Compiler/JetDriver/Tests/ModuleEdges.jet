@@ -1,0 +1,31 @@
+// The loader's import cycle check (jet_driver_module_reaches) and the paths
+// that configure a project instead of joining its package.
+use shared4: jet_driver.shared4
+use names_mod: jet_foundation.names
+
+#Test("module edges reach through a chain and stop at a loop") {
+    ^table: names_mod.module_table()
+    a: names_mod.module_intern(^table, "p/a")
+    b: names_mod.module_intern(^table, "p/b")
+    c: names_mod.module_intern(^table, "p/c")
+    d: names_mod.module_intern(^table, "p/d")
+    ^slots: ([loop _ in 0..<names_mod.module_count(table) { -1 }])
+    slots[names_mod.module_index(a)] = 0
+    slots[names_mod.module_index(b)] = 1
+    slots[names_mod.module_index(c)] = 2
+    edges: shared4.ModuleEdges{slots: slots, targets: [[names_mod.ModuleID]]{[names_mod.ModuleID]{b}, [names_mod.ModuleID]{c}, [names_mod.ModuleID]{b}}}
+    assert(shared4.module_reaches(edges, a, c), "a reaches c through b")
+    assert(shared4.module_reaches(edges, d, d), "a module reaches itself")
+    assert(!shared4.module_reaches(edges, b, a), "the loop of b and c ends")
+    assert(!shared4.module_reaches(edges, d, a), "a module without imports reaches no other")
+    assert(!shared4.module_reaches(shared4.module_edges2(), a, b), "no edges reach nothing")
+}
+
+#Test("only package.jet, workspace.jet and env.jet configure a project") {
+    loop path in [String]{"package.jet", "Nested/package.jet", "workspace.jet", "A/B/env.jet"} {
+        assert(shared4.is_project_configuration(path), path)
+    }
+    loop path in [String]{"mypackage.jet", "A/my_env.jet", "env.jet/run.jet", "", "pkg.jet"} {
+        assert(!shared4.is_project_configuration(path), path)
+    }
+}
