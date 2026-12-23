@@ -54,7 +54,7 @@ view_row: fn(body: ^Body, program: Program, node: Int, kind: U8) -> Int {
             }
             // A payload that can't be copied can't be seen this way either (E0201).
             ^seen: [U32:Bool]{}
-            if root != U32{0} && !plain_value(body, body.node_type[node]) && !copy_shape(program, body.node_type[node], ^seen, 128) { return refuse(^body, 145) }
+            if root != U32{0} && !plain_value(body, body.node_type[node]) && !(body.node_kind[option] == NODE_CALL && views_only(program, body, body.node_type[node], 4)) && !copy_shape(program, body.node_type[node], ^seen, 128) { return refuse(^body, 145) }
             // Nor does a name that only borrows its option give a payload a name or an owner (E0120).
             borrowed: body.node_kind[option] == NODE_LOCAL && body.local_flags[Int{body.node_a[option]}] & LOCAL_BORROWED != U8{0}
             if borrowed && !plain_value(body, body.node_type[node]) && fills_owner(body, node) { return refuse(^body, 145) }
@@ -424,6 +424,8 @@ Lending: struct {
     // For HOW_SLOT: which part of which case a pattern binds; case 0 for `Val` and `Ok`.
     slot_case: [U32],
     slot_part: [U32],
+    // What the pattern tests: HOW_SAME the value itself, or another such part.
+    slot_outer: [U32],
     // The links of a name in the body looked at now, opened or not.
     name_head: [U32],
     body_link: [U32],
@@ -448,7 +450,7 @@ Lending: struct {
 CAUSE_PLACE: U32{2147483648}
 
 lending_new: fn() -> Lending {
-    Lending{lends: [U8]{}, holds: [U8]{}, clause: [Int:U32]{}, cause: [U32]{}, call_from: [U32]{}, call_to: [U32]{}, type_from: [U32]{}, type_to: [U32]{}, nominal: [U8]{}, field_name: [U32]{}, field_type: [U32]{}, values: false, bound: [U32]{}, alias: [U32]{}, base: U32{0}, types: U32{0}, method: U32{0}, rows: [Int:U32]{}, near: [U32:U32]{}, shape: [Int:U32]{}, vague: [U32:Bool]{}, next_row: U32{0}, files: U32{0}, param_name: [U32]{}, param_place: [Int]{}, row_body: [U32]{}, link_name: [U32]{}, link_row: [U32]{}, link_next: [U32]{}, link_how: [U32]{}, slot_case: [U32]{}, slot_part: [U32]{}, name_head: [U32]{}, body_link: [U32]{}, name_link: [U32]{}, work: [U32]{}, seen: [U8]{}, parts: [U32]{}, phase: U8{0}, whole: [U8]{}, opened: [U32]{}, body_name: [U32]{}, body_start: [Int]{}, body_end: [Int]{}}
+    Lending{lends: [U8]{}, holds: [U8]{}, clause: [Int:U32]{}, cause: [U32]{}, call_from: [U32]{}, call_to: [U32]{}, type_from: [U32]{}, type_to: [U32]{}, nominal: [U8]{}, field_name: [U32]{}, field_type: [U32]{}, values: false, bound: [U32]{}, alias: [U32]{}, base: U32{0}, types: U32{0}, method: U32{0}, rows: [Int:U32]{}, near: [U32:U32]{}, shape: [Int:U32]{}, vague: [U32:Bool]{}, next_row: U32{0}, files: U32{0}, param_name: [U32]{}, param_place: [Int]{}, row_body: [U32]{}, link_name: [U32]{}, link_row: [U32]{}, link_next: [U32]{}, link_how: [U32]{}, slot_case: [U32]{}, slot_part: [U32]{}, slot_outer: [U32]{}, name_head: [U32]{}, body_link: [U32]{}, name_link: [U32]{}, work: [U32]{}, seen: [U8]{}, parts: [U32]{}, phase: U8{0}, whole: [U8]{}, opened: [U32]{}, body_name: [U32]{}, body_start: [Int]{}, body_end: [Int]{}}
 }
 
 // Reads one file of Core's.
@@ -550,6 +552,10 @@ lending_file: fn(lending: ^Lending, program: Program, file: File, names: names_m
     lending.param_name.clear()
     lending.param_place.clear()
     loop row in parsed.program.imports { lending_import(^lending, row) }
+    // A package's shared blocks are modules that no import names.
+    loop name in SHARED_BLOCKS {
+        if names_mod.name_find(names, name) == .Val(found) { if lending.base == U32{0} || file_alias(file, found.id) != U32{0} { lending.alias[Int{found.id}] = lending.files } }
+    }
     lending_items(^lending, program, file, names, parsed.program.tables, parsed.program.items)
     lending_bound(^lending, parsed.program.tables)
     lending_calls(^lending, program, file, names, parsed.program.tables)
@@ -646,6 +652,7 @@ lending_items: fn(lending: ^Lending, program: Program, file: File, names: names_
             // A constant can stand for a function, a written value can't.
             .Const(def) -> lending_const(^lending, tables, def.name.id * U32{2}, def.value.id)
             .Module(def) -> {
+                lending.alias[Int{def.name.id}] = lending.files
                 loop row in def.imports { lending_import(^lending, row) }
                 if def.body == .Val(inner) { lending_items(^lending, program, file, names, tables, inner) }
             }
@@ -942,6 +949,7 @@ lending_calls: fn(lending: ^Lending, program: Program, file: File, names: names_
     lending.link_how.clear()
     lending.slot_case.clear()
     lending.slot_part.clear()
+    lending.slot_outer.clear()
     lending.body_link.clear()
     loop _ in 0..<lending.body_start.len() { lending.body_link.push(U32{0}) }
     result: U32{names_mod.name_count(names)}
@@ -1048,7 +1056,7 @@ lending_links: fn(lending: ^Lending, program: Program, names: names_mod.NameTabl
     loop fallback in tables.or_fallbacks { if fallback == .Return(value, _) { if value == .Val(value) { lending_link(^lending, tables, result, value.id) } } }
     loop row in 0..<tables.expr_tag.len() {
         kind: tables.expr_tag[row]
-        if kind == .PatternTest { lending_pattern(^lending, tables, tables.expr_b[row], tables.expr_a[row]) } else if kind == .OrFallback {
+        if kind == .PatternTest { lending_pattern(^lending, tables, tables.expr_b[row], tables.expr_a[row], HOW_SAME) } else if kind == .OrFallback {
             // `!! { … }` names what it caught `err`.
             if caught.id < result { lending_link(^lending, tables, caught.id, tables.extra[Int{tables.expr_a[row]}]) }
         } else if kind == .Lambda {
@@ -1058,51 +1066,50 @@ lending_links: fn(lending: ^Lending, program: Program, names: names_mod.NameTabl
     }
 }
 
-// Every name `pattern` binds holds a part of `node`.
-lending_pattern: fn(lending: ^Lending, tables: foundation.ASTTables, pattern: U32, node: U32) {
+// Every name `pattern` binds holds a part of `node`; it tests `outer` of that.
+lending_pattern: fn(lending: ^Lending, tables: foundation.ASTTables, pattern: U32, node: U32, outer: U32) {
     if pattern < tables.pattern_base { return }
     row: Int{pattern - tables.pattern_base}
     base: Int{tables.pattern_a[row]}
     if tables.pattern_tag[row] == {
         .Present | .Ok | .Err -> {
-            how: if tables.pattern_tag[row] == .Err { HOW_PART } else { lending_in_case(^lending, U32{0}, 0) }
+            how: if tables.pattern_tag[row] == .Err { HOW_PART } else { lending_in_case(^lending, U32{0}, 0, outer) }
             lending_named(^lending, tables, tables.extra[base], node, how)
-            lending_pattern(^lending, tables, tables.extra[base + 3], node)
+            lending_pattern(^lending, tables, tables.extra[base + 3], node, how)
         }
         .Variant -> {
             loop index in 0..<Int{tables.extra[base + 2]} {
                 slot: tables.list_pat_slot[Int{tables.extra[base + 1]} + index]
-                if slot == .Bind(name, _) {
-                    how: lending_in_case(^lending, tables.extra[base], index)
-                    lending_named(^lending, tables, name.id, node, how)
-                } else { lending_held(^lending, tables, slot, node) }
+                how: lending_in_case(^lending, tables.extra[base], index, outer)
+                if slot == .Bind(name, _) { lending_named(^lending, tables, name.id, node, how) } else { lending_held(^lending, tables, slot, node, how) }
             }
         }
-        .Or -> { loop at in Int{tables.extra[base]}..<Int{tables.extra[base] + tables.extra[base + 1]} { lending_pattern(^lending, tables, tables.list_pattern[at].id, node) } }
+        .Or -> { loop at in Int{tables.extra[base]}..<Int{tables.extra[base] + tables.extra[base + 1]} { lending_pattern(^lending, tables, tables.list_pattern[at].id, node, outer) } }
         .Struct -> {
             loop at in Int{tables.extra[base]}..<Int{tables.extra[base] + tables.extra[base + 1]} {
                 if tables.list_struct_pat_field[at] == {
                     .Bind(_, _, local, _) -> lending_named(^lending, tables, local.id, node, HOW_PART)
-                    .Nested(_, _, inner) -> lending_pattern(^lending, tables, inner.id, node)
+                    .Nested(_, _, inner) -> lending_pattern(^lending, tables, inner.id, node, HOW_PART)
                     .Value(_, _, _) -> {}
                 }
             }
         }
         .List -> {
-            loop at in Int{tables.extra[base]}..<Int{tables.extra[base] + tables.extra[base + 1]} { lending_held(^lending, tables, tables.list_pat_slot[at], node) }
+            loop at in Int{tables.extra[base]}..<Int{tables.extra[base] + tables.extra[base + 1]} { lending_held(^lending, tables, tables.list_pat_slot[at], node, HOW_PART) }
             // The rest of a list, wherever it stands in the file.
             loop rest in tables.list_pat_rests { if rest.name == .Val(one) { lending_named(^lending, tables, one.name.id, node, HOW_PART) } }
         }
-        .Map -> { loop at in Int{tables.extra[base]}..<Int{tables.extra[base] + tables.extra[base + 1]} { lending_held(^lending, tables, tables.list_map_pat_entry[at].slot, node) } }
+        .Map -> { loop at in Int{tables.extra[base]}..<Int{tables.extra[base] + tables.extra[base + 1]} { lending_held(^lending, tables, tables.list_map_pat_entry[at].slot, node, HOW_PART) } }
         .StrMatch -> { loop at in Int{tables.extra[base]}..<Int{tables.extra[base] + tables.extra[base + 1]} { if tables.list_str_match_part[at] == .Hole(name, _, _) { lending_named(^lending, tables, name.id, node, HOW_PART) } } }
         .BinMatch -> { loop at in Int{tables.extra[base]}..<Int{tables.extra[base] + tables.extra[base + 1]} { if tables.list_bin_match_part[at] == .Hole(name, _, _) { lending_named(^lending, tables, name.id, node, HOW_PART) } } }
         .Absent | .Range -> {}
     }
 }
 
-lending_in_case: fn(lending: ^Lending, name: U32, part: Int) -> U32 {
+lending_in_case: fn(lending: ^Lending, name: U32, part: Int, outer: U32) -> U32 {
     lending.slot_case.push(name)
     lending.slot_part.push(U32{part})
+    lending.slot_outer.push(outer)
     HOW_SLOT + U32{lending.slot_case.len() - 1}
 }
 
@@ -1119,11 +1126,19 @@ lending_payload: fn(program: Program, names: names_mod.NameTable, ty: U32, name:
     program.payload_type[Int{program.payload_start[variant]} + part]
 }
 
-lending_held: fn(lending: ^Lending, tables: foundation.ASTTables, slot: foundation.PatSlot, node: U32) {
+// The type of the part `how` of a value of type `ty`, however deep a pattern found it.
+lending_slot_type: fn(lending: Lending, program: Program, names: names_mod.NameTable, ty: U32, how: U32) -> U32 {
+    if how == HOW_SAME { return ty }
+    if how < HOW_SLOT { return TYPE_NONE }
+    slot: Int{how - HOW_SLOT}
+    lending_payload(program, names, lending_slot_type(lending, program, names, ty, lending.slot_outer[slot]), lending.slot_case[slot], Int{lending.slot_part[slot]})
+}
+
+lending_held: fn(lending: ^Lending, tables: foundation.ASTTables, slot: foundation.PatSlot, node: U32, outer: U32) {
     if slot == {
         .Bind(name, _) -> lending_named(^lending, tables, name.id, node, HOW_PART)
-        .Named(_, _, inner) -> lending_held(^lending, tables, inner, node)
-        .Nested(pattern) -> lending_pattern(^lending, tables, pattern.id, node)
+        .Named(_, _, inner) -> lending_held(^lending, tables, inner, node, HOW_PART)
+        .Nested(pattern) -> lending_pattern(^lending, tables, pattern.id, node, outer)
         .Wildcard | .Range(_, _) | .Rest(_) | .Value(_) -> {}
     }
 }
@@ -1341,6 +1356,8 @@ lending_row: fn(lending: ^Lending, program: Program, file: File, names: names_mo
             if !imported || lending.name_link[name] != U32{0} {
                 // `Type.name(…)` says whose.
                 bound: lending.name_link[name] != U32{0} || lending.bound[name] == lending.files
+                // A small name that nothing binds can only be a module's.
+                if simple && !imported && !bound && !lending_makes(names, U32{name}) { lending_free(^lending, U32{0}, caller, callee) }
                 home: if simple && !bound { U32{name} } else { U32{0} }
                 ^to: lending_method(lending, program, file, home, callee)
                 if lending.base != U32{0} && to == callee * U32{2} + U32{1} {
@@ -1415,7 +1432,7 @@ lending_typed: fn(lending: Lending, program: Program, file: File, names: names_m
                 from: lending.link_row[link - 1]
                 link = Int{lending.link_next[link - 1]}
                 if how == HOW_GIVEN { skip }
-                ty: if how >= HOW_SLOT { lending_payload(program, names, lending_typed(lending, program, file, names, tables, from, depth - 1), lending.slot_case[Int{how - HOW_SLOT}], Int{lending.slot_part[Int{how - HOW_SLOT}]}) } else if how >= HOW_TYPE { how - HOW_TYPE } else if how == HOW_OTHER || how == HOW_PART { TYPE_NONE } else {
+                ty: if how >= HOW_SLOT { lending_slot_type(lending, program, names, lending_typed(lending, program, file, names, tables, from, depth - 1), how) } else if how >= HOW_TYPE { how - HOW_TYPE } else if how == HOW_OTHER || how == HOW_PART { TYPE_NONE } else {
                     whole: lending_typed(lending, program, file, names, tables, from, depth - 1)
                     if how == HOW_SAME { whole } else { lending_item(program, whole) }
                 }
