@@ -169,7 +169,80 @@ expr_call: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameT
         inner: if program.type_kind[Int{want}] == KIND_OPTION { program.type_row[Int{want}] } else { TYPE_NONE }
         return option_val(^body, ^program, file, names, tables, tables.calls[at].args[0].expr.id, node, inner)
     }
+    if decl != U32{0} || file_alias(file, U32{name}) != U32{0} { return refuse(^body, 128) }
+    count: tables.calls[at].args.len()
+    text: names_mod.name_text(names, tables.calls[at].name)
+    if text == "panic" && count == 1 && argument_plain(tables.calls[at].args[0]) { return call_panic(^body, ^program, file, names, tables, tables.calls[at].args[0].expr.id, node) }
+    if program.memory_linked && count == 2 && (text == "swap" || text == "replace") { return call_exchange(^body, ^program, file, names, tables, tables.calls[at].args[0], tables.calls[at].args[1], text == "swap", node) }
     refuse(^body, 139)
+}
+
+argument_plain: fn(argument: foundation.CallArg) -> Bool { !argument.spread && argument.label == None && argument.mark == None && argument.convention == foundation.AccessConvention.Read }
+
+// `panic(text)`, also after `??` and `!!`.
+call_panic: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, text: U32, node: U32) -> Int {
+    value: expr(^body, ^program, file, names, tables, text, TYPE_NONE)
+    if value < 0 { return -1 }
+    if body.node_type[value] != TYPE_STRING { return refuse(^body, 127) }
+    body.stops = true
+    if METHOD_PANIC < 0 { fact(^body, FACT_OPEN, U32{0}, node) } else { fact(^body, FACT_EFFECT, U32{METHOD_PANIC}, node) }
+    node_add(^body, NODE_STOP, TYPE_NEVER, U32{value}, U32{0}, node)
+}
+
+// Whether some way through the body hands a value back. One with none owes a
+// message (L2421).
+comes_back: fn(body: Body) -> Bool {
+    loop index in 0..<body.stmt_kind.len() {
+        if body.stmt_kind[index] != STMT_RETURN { skip }
+        value: Int{body.stmt_value[index]}
+        if value == 0 && body.returns == TYPE_UNIT { return true }
+        if value < body.node_type.len() && body.node_type[value] != TYPE_NEVER && value > 0 { return true }
+    }
+    false
+}
+
+// `swap(^one, ^other)` and `replace(^place, value)`, which take a value out of
+// a place and put another one in, so nothing is moved out of it.
+call_exchange: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, first: foundation.CallArg, second: foundation.CallArg, swaps: Bool, node: U32) -> Int {
+    start: reserve_children(^body, 2)
+    place: exchange_place(^body, ^program, file, names, tables, first)
+    if place < 0 { return -1 }
+    ty: body.node_type[place]
+    ^other: 0
+    if swaps {
+        other = exchange_place(^body, ^program, file, names, tables, second)
+        if other < 0 { return -1 }
+        if body.node_type[other] != ty { return refuse(^body, 133) }
+    } else {
+        if second.spread || second.label != None { return refuse(^body, 131) }
+        if second.mark == .Val(mark) {
+            // As for a parameter that takes: expr_arguments.
+            if mark.access != foundation.PlaceAccess.Take || tables.expr_tag[Int{second.expr.id - tables.expr_base}] != .Ident || plain_value(body, ty) { return refuse(^body, 136) }
+        }
+        other = expr(^body, ^program, file, names, tables, second.expr.id, ty)
+        if other < 0 { return -1 }
+        if !fits(program, ^body, tables, other, ty) { return refuse(^body, 133) }
+        takes(^body, other, 136)
+    }
+    body.list[start] = U32{place}
+    body.list[start + 1] = U32{other}
+    node_add(^body, NODE_EXCHANGE, if swaps { TYPE_UNIT } else { ty }, U32{start}, if swaps { U32{1} } else { U32{0} }, node)
+}
+
+// `^place` as such an argument: a name, a field or a list's item.
+exchange_place: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, argument: foundation.CallArg) -> Int {
+    from: body.node_kind.len()
+    mark: argument.mark ?? return refuse(^body, 132)
+    if mark.access != foundation.PlaceAccess.Write || argument.spread || argument.label != None { return refuse(^body, 132) }
+    tag: tables.expr_tag[Int{argument.expr.id - tables.expr_base}]
+    if tag != .Ident && tag != .Field && tag != .Index { return refuse(^body, 132) }
+    place: expr(^body, ^program, file, names, tables, argument.expr.id, TYPE_NONE)
+    if place < 0 { return -1 }
+    if body.node_kind[place] == NODE_INDEX && program.type_kind[Int{body.node_type[Int{body.node_a[place]}]}] != KIND_LIST { return refuse(^body, 132) }
+    own_add(^body, OWN_CHANGE, 137, U32{from}, U32{place}, U32{body.first_node})
+    body.step_writes = true
+    changes(^body, place, 134)
+    place
 }
 
 expr_method: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, row: Int, node: U32) -> Int {
