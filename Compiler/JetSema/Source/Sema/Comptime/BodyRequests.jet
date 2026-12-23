@@ -448,6 +448,52 @@ priv sema_rule_prepare_registries: fn(graph: shared3.RegistrationGraph, cache: ^
     }
 }
 
+// The root names the types of one part show, by nominal row, kept across
+// the part (Reflection.jet comptime_reflection_root_name_kept).
+#ContextKey reflection_root_names: Shared<[Int:String]>?{None}
+
+// Read each module's text once for all its types, not once per type.
+priv sema_rule_sources: fn(graph: shared3.RegistrationGraph, modules: [Int], start: Int, end: Int) -> [shared3.ComptimeReflectionSource] {
+    ([loop i in start..<end { shared3.comptime_reflection_doc_source(graph.modules[modules[i]].source, graph.modules[modules[i]].source_file) }])
+}
+
+priv sema_rule_source_parts: fn(graph: shared3.RegistrationGraph, modules: [Int], start: Int, ways: Int, parts: ^[[shared3.ComptimeReflectionSource]]) Err! {
+    if ways == 1 {
+        parts.push(sema_rule_sources(graph, modules, start, modules.len()))
+        return
+    }
+    end: start + (modules.len() - start + ways - 1) /% ways
+    source_group: #Task(.Group) {
+        head: #Task sema_rule_sources(graph, modules, start, end)
+        sema_rule_source_parts(graph, modules, end, ways - 1, ^parts)!
+        parts.push(threads_mod.compiler_threads_joined(^^head))
+    }
+}
+
+priv sema_rule_prepare_sources: fn(graph: shared3.RegistrationGraph, cache: ^shared3.RuleTargetCache, jobs: [SemaRuleTypeJob], threads: threads_mod.CompilerThreads) Err! {
+    ^modules: [Int]{}
+    ^pending: [Int:Bool]{}
+    loop job in jobs {
+        m: job.canonical >> 32
+        if pending.has_key(m) { skip }
+        pending[m] = true
+        modules.push(m)
+    }
+    ways: threads_mod.compiler_threads_admit(threads, modules.len(), modules.len(), 1, graph.modules.len() * 256, 0)
+    ^parts: [[shared3.ComptimeReflectionSource]]{}
+    sema_rule_source_parts(graph, modules, 0, ways, ^parts)!
+    ^sources: [loop _ in 0..<graph.modules.len() { shared3.comptime_reflection_no_source() }]
+    ^cursor: 0
+    loop {
+        ^part: parts.pop() ?? break
+        loop i in 0..<part.len() {
+            sources[modules[cursor]] = replace(^part[i], shared3.comptime_reflection_no_source())
+            cursor += 1
+        }
+    }
+    cache.type_info_cache[0].sources = sources.move()
+}
+
 priv SemaRuleTypePart: struct {
     delta: [foundation.InternerDelta],
     infos: [foundation.TComptimeValue?],
@@ -459,10 +505,11 @@ priv SemaRuleTypePart: struct {
 priv sema_rule_type_part: fn(graph: shared3.RegistrationGraph, reflection: shared3.ComptimeReflectionTypeInfoCache, jobs: [SemaRuleTypeJob], start: Int, end: Int) -> SemaRuleTypePart {
     ^part: SemaRuleTypePart{delta: [foundation.InternerDelta]{}, infos: [foundation.TComptimeValue?]{}, nested: [[String]]{}}
     ^seen: names_mod.name_table_sized(32)
+    #Context(reflection_root_names: Val(Shared{[Int:String]{}})) {
     loop i in start..<end {
         m: jobs[i].canonical >> 32
         n: jobs[i].canonical & 0xffffffff
-        resolved: shared3.sema_comptime_reflection_type_info_declared(graph, ^part.delta, m, n, graph.modules[m].nominals[n].symbol.name, graph.modules[m].declarations[jobs[i].declaration], [foundation.TypeID]{}, reflection.engine, reflection.registries[m])
+        resolved: shared3.sema_comptime_reflection_type_info_declared(graph, ^part.delta, m, n, graph.modules[m].nominals[n].symbol.name, graph.modules[m].declarations[jobs[i].declaration], [foundation.TypeID]{}, reflection.engine, reflection.registries[m], reflection.impls, reflection.sources[m])
         // Keep edges per declaration, not per worker. A later flush may
         // need only one member of this part, in a different frontier.
         ^nested: [String]{}
@@ -472,6 +519,7 @@ priv sema_rule_type_part: fn(graph: shared3.RegistrationGraph, reflection: share
         }
         part.nested.push(^^nested)
         part.infos.push(^^resolved)
+    }
     }
     part
 }
@@ -534,9 +582,14 @@ priv sema_rule_type_materialize: fn(graph: ^shared3.RegistrationGraph, cache: ^s
         ^_: foundation.interner_merge_delta(^graph.interner, ^owned)
     }
     sema_rule_prepare_registries(graph, ^cache, jobs, threads)!
+    sema_rule_prepare_sources(graph, ^cache, jobs, threads)!
+    if !cache.type_info_cache[0].impls.built { cache.type_info_cache[0].impls = shared3.trait_impl_index(graph) }
     ways: threads_mod.compiler_threads_admit(threads, jobs.len(), jobs.len(), 1, graph.modules.len() * 256, 0)
     ^parts: [SemaRuleTypePart]{}
     sema_rule_type_parts(graph, cache.type_info_cache[0], jobs, 0, ways, ^parts)!
+    // The texts serve one frontier: keeping their tokens would hold most of
+    // the program's twice.
+    cache.type_info_cache[0].sources = [shared3.ComptimeReflectionSource]{}
     ^ready: [SemaRuleTypePart]{}
     sema_rule_type_land(^graph.interner, ^parts, ^ready)!
     ^start: 0

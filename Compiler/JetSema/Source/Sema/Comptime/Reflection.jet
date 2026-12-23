@@ -6,6 +6,7 @@ use {
     lexer: jet_lexer.shared
     entry_mod: jet_parser.entry
 }
+use body_requests.[reflection_root_names]
 use {
     applied_rules: jet_foundation.applied_rules
     comptime: jet_foundation.comptime
@@ -72,7 +73,7 @@ comptime_reflection_module_of: fn(registered_module: shared3.RegistrationModule)
 // record's `span` in `segments` and in `source`, and with `source.file` on
 // each SourceSpan in it that names no file. A record that already has one
 // keeps it. A generic instance bound later keeps its definition's.
-comptime_reflection_located: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], value: foundation.TComptimeValue, segments: [shared3.SourceSegment], module_path: String, source: ComptimeReflectionSource) -> foundation.TComptimeValue {
+comptime_reflection_located: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], value: foundation.TComptimeValue, segments: [shared3.SourceSegment], module_path: String, source: shared3.ComptimeReflectionSource) -> foundation.TComptimeValue {
     if value == {
         .Struct(record, fields) -> {
             if record == "SourceSpan" { return comptime_reflection_in_file(value, source.file) }
@@ -122,34 +123,10 @@ comptime_reflection_in_file: fn(value: foundation.TComptimeValue, file: String) 
     }
 }
 
-// A module's text as reflection reads its comments: the bytes its spans
-// index and their tokens, comments included, and the `file` it is read
-// from. The lexer finds the comments, so a `//` inside a string or a marker
-// argument stays text.
-ComptimeReflectionSource: struct {
-    bytes: [U8],
-    tokens: [lexer.Token],
-    file: String,
-}
-
-// The source of a declaration made by no file: no comments.
-comptime_reflection_no_source: fn() -> ComptimeReflectionSource {
-    ComptimeReflectionSource{bytes: [U8]{}, tokens: [lexer.Token]{}, file: ""}
-}
-
-// `source`, the text of `file`, read for its declarations' documentation: a
-// text with no `///` documents nothing, so it isn't lexed.
-comptime_reflection_doc_source: fn(source: String, file: String) -> ComptimeReflectionSource {
-    if !source.contains(syntax_registry.DOC_COMMENT_PREFIX) {
-        return ComptimeReflectionSource{bytes: [U8]{}, tokens: [lexer.Token]{}, file: file.copy()}
-    }
-    shared3.comptime_reflection_source(source, file)
-}
-
 // `token`'s CommentKind: `Documentation` for a `///` line, `Line` for any
 // other `//` line, `Block` for `/* … */`; None for a token that isn't a
 // comment.
-comptime_reflection_comment_kind: fn(source: ComptimeReflectionSource, token: lexer.Token) -> String? {
+comptime_reflection_comment_kind: fn(source: shared3.ComptimeReflectionSource, token: lexer.Token) -> String? {
     if token.kind == lexer.TOKEN_BLOCK_COMMENT { return Val("Block") }
     if token.kind != lexer.TOKEN_LINE_COMMENT { return None }
     at: token.span.start
@@ -162,7 +139,7 @@ comptime_reflection_comment_kind: fn(source: ComptimeReflectionSource, token: le
 
 // A comment token as a CommentInfo: its text without the `//`, `///` or
 // `/* */` and one space after the opening, where it is written, and its kind.
-comptime_reflection_comment_info: fn(source: ComptimeReflectionSource, token: lexer.Token) -> foundation.TComptimeValue? {
+comptime_reflection_comment_info: fn(source: shared3.ComptimeReflectionSource, token: lexer.Token) -> foundation.TComptimeValue? {
     kind: comptime_reflection_comment_kind(source, token) ?? return None
     if token.span.start < 0 || token.span.end > source.bytes.len() { return None }
     ^start: token.span.start + 2
@@ -196,7 +173,7 @@ comptime_reflection_newlines: fn(bytes: [U8], start: Int, end: Int) -> Int {
 // (`#M`, `#M(…)`), its `priv` and any other comment, each `///`
 // line counts until a blank line or any other code. Marker arguments are
 // tokens, never comments, so a `///` inside one is text.
-comptime_reflection_documentation: fn(source: ComptimeReflectionSource, name: foundation.Span?) -> [foundation.TComptimeValue] {
+comptime_reflection_documentation: fn(source: shared3.ComptimeReflectionSource, name: foundation.Span?) -> [foundation.TComptimeValue] {
     site: name.copy() ?? return [foundation.TComptimeValue]{}
     tokens: source.tokens
     if tokens.len() == 0 || site.end <= site.start { return [foundation.TComptimeValue]{} }
@@ -1636,7 +1613,7 @@ comptime_reflection_type_head: fn(type_delta: ^[foundation.InternerDelta], graph
     nominal: declaring.nominals[row.row]
     if !shared3.comptime_reflection_bare_module(declaring) {
         head.identity = shared3.comptime_reflection_declared_identity(graph, declaring, nominal.symbol.name)
-        head.name = comptime_reflection_root_name(^type_delta, graph, row, nominal.symbol.name)
+        head.name = comptime_reflection_root_name_kept(^type_delta, graph, row, nominal.symbol.name)
     }
     head.params = [loop param in nominal.generic_params { param.name.copy() }]
     head.kind = if nominal.kind == {
@@ -2054,6 +2031,28 @@ comptime_reflection_qualified_name: fn(type_delta: ^[foundation.InternerDelta], 
     row: comptime_reflection_module_declared_row(^type_delta, graph, caller, name) ?? return name
     declaring: graph.modules[row.module_index]
     shared3.comptime_reflection_declared_identity(graph, declaring, declaring.nominals[row.row].symbol.name)
+}
+
+// The names comptime_reflection_root_name found, by nominal row ("" for
+// none), while many types of one graph reflect into one type delta. A name
+// tries every import of the root module, and few types make up most of the
+// heads that fields and methods name (reflection_root_names, BodyRequests.jet).
+priv comptime_reflection_root_name_held: fn(kept: Shared<[Int:String]>, packed: Int) -> String? {
+    held: kept.guard_read()
+    name: held.value.get(packed) ?? return None
+    Val("{name}")
+}
+
+priv comptime_reflection_root_name_kept: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, row: shared3.RegistrationRowRef, symbol: String) -> String? {
+    if context.get(reflection_root_names) == .Val(kept) {
+        packed: (row.module_index << 32) | row.row
+        if comptime_reflection_root_name_held(kept, packed) == .Val(name) { return if name == "" { None } else { Val(name) } }
+        found: comptime_reflection_root_name(^type_delta, graph, row, symbol)
+        ^held: kept.guard_edit()
+        held.value[packed] = found ?? ""
+        return found
+    }
+    comptime_reflection_root_name(^type_delta, graph, row, symbol)
 }
 
 // The name a Type shows for the type `symbol` that row `row` declares:
@@ -2686,7 +2685,7 @@ comptime_reflection_declared_traits: fn(graph: shared3.RegistrationGraph, types:
     }
     if traits.len() == 0 { return Val(traits) }
     module_path: comptime_reflection_module_of(registered_module)
-    source: comptime_reflection_doc_source(registered_module.source, registered_module.source_file)
+    source: shared3.comptime_reflection_doc_source(registered_module.source, registered_module.source_file)
     Val([loop info in traits { comptime_reflection_located(graph.interner, ^types, info, registered_module.source_segments, module_path, source) }])
 }
 
@@ -2761,13 +2760,13 @@ comptime_reflection_trait_contracts: fn(
 // its trait, declared type and value as `print` shows it (absent when the
 // implementation's value was reported instead). Its identity is the type's
 // and its name, its scope the type's.
-comptime_reflection_constants: fn(graph: shared3.RegistrationGraph, types: ^[foundation.InternerDelta], row: shared3.RegistrationRowRef) -> [foundation.TComptimeValue] {
+comptime_reflection_constants: fn(graph: shared3.RegistrationGraph, types: ^[foundation.InternerDelta], row: shared3.RegistrationRowRef, impls: shared3.TraitImplIndex) -> [foundation.TComptimeValue] {
     owner_module: graph.modules[row.module_index]
     type_name_value: owner_module.nominals[row.row].symbol.name
     named_id: foundation.types_make(graph.interner, ^types, foundation.TypeView.Named{name: type_name_value.copy()})
     owner: shared3.trait_constant_head(graph.interner, types, shared3.qualify_type(^types, graph, named_id, owner_module.module_identity)) ?? return [foundation.TComptimeValue]{}
     scope: shared3.comptime_reflection_declared_identity(graph, owner_module, type_name_value)
-    ([loop found in shared3.of_type(^types, graph, row, owner) { comptime_reflection_constant_info(
+    ([loop found in shared3.of_type(^types, graph, row, owner, impls) { comptime_reflection_constant_info(
         found.name,
         found.trait_name,
         shared3.comptime_reflection_type_id(graph, ^types, row.module_index, found.ty),
@@ -3113,6 +3112,30 @@ comptime_reflection_distinct_type_info: fn(
 }
 
 shared3: module {
+// A module's text as reflection reads its comments: the bytes its spans
+// index and their tokens, comments included, and the `file` it is read
+// from. The lexer finds the comments, so a `//` inside a string or a marker
+// argument stays text.
+ComptimeReflectionSource: struct {
+    bytes: [U8],
+    tokens: [lexer.Token],
+    file: String,
+}
+
+// The source of a declaration made by no file: no comments.
+comptime_reflection_no_source: fn() -> ComptimeReflectionSource {
+    ComptimeReflectionSource{bytes: [U8]{}, tokens: [lexer.Token]{}, file: ""}
+}
+
+// `source`, the text of `file`, read for its declarations' documentation: a
+// text with no `///` documents nothing, so it isn't lexed.
+comptime_reflection_doc_source: fn(source: String, file: String) -> ComptimeReflectionSource {
+    if !source.contains(syntax_registry.DOC_COMMENT_PREFIX) {
+        return ComptimeReflectionSource{bytes: [U8]{}, tokens: [lexer.Token]{}, file: file.copy()}
+    }
+    comptime_reflection_source(source, file)
+}
+
 // The `SourceSpan` record `value` as a span; None for any other value.
 comptime_reflection_span_of: fn(value: foundation.TComptimeValue) -> foundation.Span? {
     ^start: -1
@@ -3988,6 +4011,12 @@ ComptimeReflectionTypeInfoCache: struct {
     engine: layout_mod.TargetLayoutEngine,
     registry_built: [Bool],
     registries: [MarkerRegistry?],
+    // The trait impls by the name their target ends in. Empty until many
+    // types are to reflect; a single type scans.
+    impls: TraitImplIndex{TraitImplIndex{}},
+    // Module rows' texts with their tokens, while a frontier of types is
+    // built (sema_rule_prepare_sources); no comments outside of one.
+    sources: [ComptimeReflectionSource]{[ComptimeReflectionSource]{}},
 }
 
 comptime_reflection_type_info_cache: fn(types: ^[foundation.InternerDelta], graph: RegistrationGraph) -> ComptimeReflectionTypeInfoCache {
@@ -4027,7 +4056,7 @@ comptime_reflection_type_info_cached: fn(
         cache.registries[index] = build_marker_registry(^types, graph, module_identity, graph.modules[index].program, catalog)
         cache.registry_built[index] = true
     }
-    sema_comptime_reflection_type_info_declared(graph, ^types, index, nominal_row, type_name_value, graph.modules[index].declarations[declaration_row], args, cache.engine, cache.registries[index])
+    sema_comptime_reflection_type_info_declared(graph, ^types, index, nominal_row, type_name_value, graph.modules[index].declarations[declaration_row], args, cache.engine, cache.registries[index], cache.impls, comptime_reflection_doc_source(graph.modules[index].source, graph.modules[index].source_file))
 }
 
 // Like sema_comptime_reflection_type_info_cached, borrowing a shared read-only
@@ -4066,7 +4095,7 @@ comptime_reflection_type_info_with_engine: fn(
         registries[index] = build_marker_registry(^types, graph, module_identity, graph.modules[index].program, catalog)
         registry_built[index] = true
     }
-    sema_comptime_reflection_type_info_declared(graph, ^types, index, nominal_row, type_name_value, graph.modules[index].declarations[declaration_row], args, engine, registries[index])
+    sema_comptime_reflection_type_info_declared(graph, ^types, index, nominal_row, type_name_value, graph.modules[index].declarations[declaration_row], args, engine, registries[index], TraitImplIndex{}, comptime_reflection_doc_source(graph.modules[index].source, graph.modules[index].source_file))
 }
 
 // The first `nominals` row of module row `index` named `name`: the row its
@@ -4105,7 +4134,8 @@ priv(package) sema_comptime_reflection_module_declaration_row: fn(graph: Registr
 
 // The TypeInfo of `declaration`, the type `type_name_value` that nominal row
 // `nominal_row` of module row `index` registers, read through `engine` and
-// `registry_opt`; None when it has none.
+// `registry_opt`; None when it has none. `source` is the module's text as
+// comptime_reflection_doc_source reads it.
 priv(package) sema_comptime_reflection_type_info_declared: fn(
     graph: RegistrationGraph,
     types: ^[foundation.InternerDelta],
@@ -4116,6 +4146,8 @@ priv(package) sema_comptime_reflection_type_info_declared: fn(
     args: [foundation.TypeID],
     engine: layout_mod.TargetLayoutEngine,
     registry_opt: MarkerRegistry?,
+    impls: TraitImplIndex,
+    source: ComptimeReflectionSource,
 ) -> foundation.TComptimeValue? {
     registry: registry_opt.copy() ?? return None
     registered_module: graph.modules[index]
@@ -4135,10 +4167,9 @@ priv(package) sema_comptime_reflection_type_info_declared: fn(
     if bindings.len() > 0 {
         identity = comptime_reflection_specialized_identity(graph.interner, types, identity, bindings)
     }
-    constants: comptime_reflection_constants(graph, ^types, RegistrationRowRef{module_index: index, row: nominal_row})
+    constants: comptime_reflection_constants(graph, ^types, RegistrationRowRef{module_index: index, row: nominal_row}, impls)
     // Each record names where its declaration is written and its documentation.
     module_path: comptime_reflection_module_of(registered_module)
-    source: comptime_reflection_doc_source(registered_module.source, registered_module.source_file)
     // Only a type that declares `States{…}` reads a checked state graph
     // (sema_comptime_reflection_state_view), so no other walks its module.
     info: if declaration == {

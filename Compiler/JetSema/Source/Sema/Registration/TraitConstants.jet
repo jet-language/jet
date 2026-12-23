@@ -548,7 +548,7 @@ expression_trait_constant_in: fn(type_delta: ^[foundation.InternerDelta], graph:
         owner_row: shared3.type_graph_resolved_nominal_row(graph, resolved) ?? return unhandled
         named_id: foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.Named{name: type_name_value.copy()})
         owner: shared3.trait_constant_head(program.registration_graph.interner, type_delta, shared3.qualify_type(^type_delta, graph, named_id, environment.module_identity)) ?? return unhandled
-        trait_constant_collect_impls(^type_delta, graph, owner_row, owner, Val(member), ^found)
+        trait_constant_collect_impls(^type_delta, graph, owner_row, owner, Val(member), shared3.TraitImplIndex{}, ^found)
     }
     if found.len() == 0 { return unhandled }
     loop index in 1..<found.len() {
@@ -592,7 +592,7 @@ trait_constant_leaf: fn(name: String) -> String {
 // Every implementation of a trait with constant `member` (every constant
 // when None) for the type whose nominal is `owner_row` and resolved name
 // `owner`: the blocks its body writes and each module's `impl` for it.
-trait_constant_collect_impls: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, owner_row: shared3.RegistrationRowRef, owner: String, member: String?, found: ^[TraitConstantFound]) {
+trait_constant_collect_impls: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, owner_row: shared3.RegistrationRowRef, owner: String, member: String?, impls: shared3.TraitImplIndex, found: ^[TraitConstantFound]) {
     item: shared3.registration_nominal_source_item(graph.modules[owner_row.module_index].nominals[owner_row.row].source)
     if item == .Val(source) {
         if source == {
@@ -606,19 +606,34 @@ trait_constant_collect_impls: fn(type_delta: ^[foundation.InternerDelta], graph:
         }
     }
     leaf: trait_constant_leaf(owner)
+    if impls.built {
+        id: names_mod.name_find(impls.leaves, leaf) ?? return
+        loop packed in impls.rows[names_mod.name_index(id)] {
+            trait_constant_collect_impl(^type_delta, graph, packed >> 32, packed & 0xffffffff, owner, member, ^found)
+        }
+        return
+    }
     loop module_index in 0..<graph.modules.len() {
-        loop implementation in graph.modules[module_index].impls {
-            trait_name: implementation.trait_name ?? skip
+        loop at in 0..<graph.modules[module_index].impls.len() {
+            if graph.modules[module_index].impls[at].trait_name == None { skip }
             // Only an impl whose written type ends in the owner's name is
             // resolved to compare it.
-            written: shared3.trait_constant_head(graph.interner, type_delta, implementation.target_type) ?? skip
+            written: shared3.trait_constant_head(graph.interner, type_delta, graph.modules[module_index].impls[at].target_type) ?? skip
             if trait_constant_leaf(written) != leaf { skip }
-            target: shared3.trait_constant_head(graph.interner, type_delta, shared3.qualify_type(^type_delta, graph, implementation.target_type, graph.modules[module_index].module_identity)) ?? skip
-            if target != owner { skip }
-            row: shared3.trait_nominal_row(^type_delta, graph, graph.modules[module_index].module_identity, trait_name) ?? skip
-            trait_constant_collect(^type_delta, graph, row, module_index, member, Val(implementation.declaration.constants), ^found)
+            trait_constant_collect_impl(^type_delta, graph, module_index, at, owner, member, ^found)
         }
     }
+}
+
+// Impl `at` of module row `module_index`, a trait's, when its target
+// resolves to `owner`.
+priv trait_constant_collect_impl: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_index: Int, at: Int, owner: String, member: String?, found: ^[TraitConstantFound]) {
+    trait_name: graph.modules[module_index].impls[at].trait_name ?? return
+    module_identity: graph.modules[module_index].module_identity
+    target: shared3.trait_constant_head(graph.interner, type_delta, shared3.qualify_type(^type_delta, graph, graph.modules[module_index].impls[at].target_type, module_identity)) ?? return
+    if target != owner { return }
+    row: shared3.trait_nominal_row(^type_delta, graph, module_identity, trait_name) ?? return
+    trait_constant_collect(^type_delta, graph, row, module_index, member, Val(graph.modules[module_index].impls[at].declaration.constants), ^found)
 }
 
 // Each of `blocks` (written in the body of a type of module row
@@ -669,11 +684,34 @@ trait_constant_collect: fn(type_delta: ^[foundation.InternerDelta], graph: share
 }
 
 shared3: module {
+// Every trait impl of a graph, module row << 32 | impl row in source order,
+// by what follows the last `.` of its written target type
+// (trait_constant_collect_impls), for a caller that asks about many types.
+TraitImplIndex: struct {
+    built: Bool{false},
+    leaves: names_mod.NameTable{names_mod.name_table_sized(2)},
+    rows: [[Int]]{[[Int]]{}},
+}
+
+trait_impl_index: fn(graph: RegistrationGraph) -> TraitImplIndex {
+    ^index: TraitImplIndex{built: true, leaves: names_mod.name_table_sized(1024), rows: [[Int]]{}}
+    loop module_index in 0..<graph.modules.len() {
+        loop at in 0..<graph.modules[module_index].impls.len() {
+            if graph.modules[module_index].impls[at].trait_name == None { skip }
+            written: trait_constant_head(graph.interner, [foundation.InternerDelta]{}, graph.modules[module_index].impls[at].target_type) ?? skip
+            id: names_mod.name_index(names_mod.name_intern(^index.leaves, trait_constant_leaf(written)))
+            loop index.rows.len() <= id { index.rows.push([Int]{}) }
+            index.rows[id].push((module_index << 32) | at)
+        }
+    }
+    index
+}
+
 // Every constant of the traits the type whose nominal is `owner_row` and
 // resolved name `owner` implements, with the value its implementation gives.
-of_type: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, owner_row: RegistrationRowRef, owner: String) -> [TraitConstantFound] {
+of_type: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, owner_row: RegistrationRowRef, owner: String, impls: TraitImplIndex) -> [TraitConstantFound] {
     ^found: [TraitConstantFound]{}
-    trait_constant_collect_impls(^type_delta, graph, owner_row, owner, None, ^found)
+    trait_constant_collect_impls(^type_delta, graph, owner_row, owner, None, impls, ^found)
     found
 }
 
