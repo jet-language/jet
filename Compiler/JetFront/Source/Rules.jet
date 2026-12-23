@@ -34,9 +34,8 @@ CLASS_EFFECT: U8{2}
 CLASS_MARKER: U8{4}
 CLASS_TRAIT: U8{8}
 CLASS_MACHINE: U8{16}
-CLASS_MONEY: U8{32}
 // A Core type C knows too.
-CLASS_FOREIGN: U8{64}
+CLASS_FOREIGN: U8{32}
 
 // Where a marker may stand, as bits of its row.
 SITE_FUNCTION: U32{1}
@@ -83,30 +82,33 @@ Facts: struct {
     boxed: [U32],
 }
 
-// The first letters and the money words of one part's names.
+// Which names of one part are the machine's, `__name`.
 classes_part: fn(units: [Unit], part: NamePart) -> [U8] {
-    words: [[U8]]{"price".bytes(), "cost".bytes(), "amount".bytes(), "fee".bytes(), "balance".bytes(), "tax".bytes()}
     ^out: [U8]{}
     out.try_reserve(part.hash.len()) !! ()
     loop row in 0..<part.hash.len() {
         home: Int{part.home[row]}
         from: Int{part.home_at[row]}
-        len: Int{part.len[row]}
-        ^class: U8{0}
-        if len > 2 && units[home].source[from] == U8{95} && units[home].source[from + 1] == U8{95} { class |= CLASS_MACHINE }
-        loop i in 0..<len {
-            first: units[home].source[from + i] | U8{32}
-            if first != U8{112} && first != U8{99} && first != U8{97} && first != U8{102} && first != U8{98} && first != U8{116} { skip }
-            loop word in words {
-                if word[0] != first || i + word.len() > len { skip }
-                ^same: true
-                loop k in 1..<word.len() { if units[home].source[from + i + k] | U8{32} != word[k] { same = false } }
-                if same { class |= CLASS_MONEY }
-            }
-        }
-        out.push(class)
+        out.push(if part.len[row] > U32{2} && units[home].source[from] == U8{95} && units[home].source[from + 1] == U8{95} { CLASS_MACHINE } else { U8{0} })
     }
     out
+}
+
+MONEY_WORDS: [String]{"price", "cost", "amount", "fee", "balance", "tax"}
+
+// Whether a field's name looks like money; asked of `Float` fields only.
+money_like: fn(unit: Unit, name: U32) -> Bool {
+    from: Int{unit.heads.name_at[Int{name}]}
+    len: Int{unit.heads.name_len[Int{name}]}
+    loop text in MONEY_WORDS {
+        word: text.bytes()
+        loop i in 0..<len - word.len() + 1 {
+            ^same: true
+            loop k in 0..<word.len() { if unit.source[from + i + k] | U8{32} != word[k] { same = false } }
+            if same { return true }
+        }
+    }
+    false
 }
 
 generics_count: fn(t: Table, d: Int) -> Int {
@@ -300,7 +302,7 @@ rules: fn(t: Table, unit: Unit, v: Vocabulary, facts: Facts) -> [Problem] {
             if facts.shape[ty] & (SHAPE_WRONG | SHAPE_BARE) != U8{0} { out.push(Problem{kind: PROBLEM_ARGUMENTS, name: t.member_name[m], of: U32{0}, decl: U32{d}}) }
             if kind == DECL_STRUCT && t.types.kind[ty] == TYPE_CORE {
                 if t.types.a[ty] == v.group { out.push(Problem{kind: PROBLEM_FIELD_GROUP, name: t.member_name[m], of: U32{0}, decl: U32{d}}) }
-                if t.type_flags[ty] & FLAG_FLOAT != U8{0} && v.class[Int{t.member_name[m]}] & CLASS_MONEY != U8{0} { out.push(Problem{kind: PROBLEM_FIELD_MONEY, name: t.member_name[m], of: U32{0}, decl: U32{d}}) }
+                if t.type_flags[ty] & FLAG_FLOAT != U8{0} && money_like(unit, unit.heads.member_name[m - Int{t.decl_first[base]}]) { out.push(Problem{kind: PROBLEM_FIELD_MONEY, name: t.member_name[m], of: U32{0}, decl: U32{d}}) }
             }
         }
         if kind == DECL_IMPL { impl_rules(t, v, facts, d, ^out) }
