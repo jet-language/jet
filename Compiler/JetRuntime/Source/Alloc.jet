@@ -14,9 +14,11 @@
 // heads 8..480]), and the cached bytes of every shard and kept row are word
 // 224 (atomic). The slab regions own lock 736, cursor 744, end 752, the
 // shared free-slab stack 760 and the next region size 768 (alloc_slab_map);
-// words 232 and 240 are the page map's root and lock (ALLOC_PAGE_MAP); words
-// 776 to 896 are the region window's base, cursor and class stacks
-// (ALLOC_WINDOW).
+// words 232 and 240 are the page map's root and lock (ALLOC_PAGE_MAP); word
+// 216 is the region window's base, word 248 the mark that a region is mapped
+// outside it (ALLOC_WINDOW, ALLOC_REGION_OUTSIDE), and words 784 to 896 are the
+// window's cursor and class stacks. Bytes 1280 to 1408 are the cache row
+// offsets by size (ALLOC_ROW_OFFSETS).
 // Bytes 3840..3935 hold the checked leak witness state (LeakWitness.jet).
 // Word 4000 serializes finite-limit stack probes with failed heap maps.
 // Word 4008 is the process admission word (HostStartup.jet).
@@ -197,6 +199,21 @@ alloc_row: fn(needed: I64) -> I64 {
     high | low & wrapping(high - I64{1}) >> I64{63}
 }
 
+// The align-8 and align-1 fast paths read their row from the state page: byte
+// ALLOC_ROW_OFFSETS + ((size + 15) >> 5) holds 16 * alloc_row(size + 16) for
+// every size below 4096, ALLOC_ROW_NONE for a block above every class.
+// jet_rt_alloc_init writes the bytes once; `root` is alloc_root of a thread
+// with a TCB, so after that.
+ALLOC_ROW_OFFSETS: I64{1280}
+
+ALLOC_ROW_NONE: I64{128}
+
+#Inline(Always) priv alloc_row_offset: fn(root: I64, size: I64) -> I64 {
+    #Raw("size is 0 through 4095, so the byte is one of the 129 that jet_rt_alloc_init wrote on the process-lifetime state page") {
+        return os_load_u8(wrapping(wrapping(root + ALLOC_ROW_OFFSETS) + (wrapping(size + I64{15}) >> I64{5})))
+    }
+}
+
 // Metadata bytes before a payload: [slab][block-start] for every alignment.
 alloc_header: fn(_align: I64) -> I64 { I64{16} }
 
@@ -361,9 +378,26 @@ alloc_page_set: fn(base: I64, bytes: I64, record: I64) -> Bool {
     lock: wrapping(alloc_root + ALLOC_PAGE_LOCK)
     alloc_lock(lock)
     ok: alloc_page_spans(base, bytes)
-    if ok { alloc_page_write(base, bytes, record) }
+    if ok {
+        sync_store(wrapping(alloc_root + ALLOC_REGION_OUTSIDE), I64{1})
+        alloc_page_write(base, bytes, record)
+    }
     alloc_unlock(lock)
     ok
+}
+
+// Whether the block at `pointer` is surely the heap's, on a heap that tracks
+// no block: what a free's fast path asks. While every region lies in the
+// window (ALLOC_REGION_OUTSIDE is 0), an address less the window's base is
+// below 2^34 (ALLOC_WINDOW_BYTES) exactly inside it; with no window the base
+// is 0, and an address below 2^34 takes the full path, which looks it up. A
+// thread that holds a region's block has seen the word that names its region:
+// both are written before the region is handed out.
+#Inline(Always) priv alloc_plain_heap: fn(root: I64, pointer: I64) -> Bool {
+    #Raw("root is the process-lifetime state page, whose aligned words are read atomically on x86") {
+        if (os_load_i64(wrapping(root + I64{200})) | os_load_i64(wrapping(root + ALLOC_REGION_OUTSIDE)) != I64{0}) { return false }
+        return wrapping(pointer - os_load_i64(wrapping(root + ALLOC_WINDOW))) >> I64{34} != I64{0}
+    }
 }
 
 // Maps the root table, and each span table that [base, base + bytes)
@@ -419,8 +453,10 @@ priv alloc_page_write: fn(base: I64, bytes: I64, record: I64) {
 // and zero, for the next region of class c to take with no system call. A
 // region's use after its end is the language's fault (core.mem's mapping
 // account), not the hardware's.
-// State word 776 (ALLOC_WINDOW) names the window's base, 0 until the first
-// region. Word 784 (ALLOC_WINDOW_NEXT) counts the units handed out past the
+// State word 216 (ALLOC_WINDOW) names the window's base, 0 until the first
+// region, and word 248 (ALLOC_REGION_OUTSIDE) turns 1 for good when a region
+// is first mapped outside the window; both share the line of the tracked count
+// 200 (alloc_plain_heap). Word 784 (ALLOC_WINDOW_NEXT) counts the units handed out past the
 // window's first ALLOC_WINDOW_LINK_UNITS, which are writable from the start:
 // one link word per unit, then from ALLOC_WINDOW_RECORDS one region record
 // slot per unit, where the region whose run starts at that unit keeps its
@@ -444,7 +480,9 @@ priv alloc_page_write: fn(base: I64, bytes: I64, record: I64) {
 // without a TCB. A fiber takes its carrier's rows while it runs
 // (alloc_cache_lend, alloc_cache_reclaim), and thread exit puts its runs on
 // the shared stacks (alloc_window_rows_flush).
-ALLOC_WINDOW: I64{776}
+ALLOC_WINDOW: I64{216}
+
+ALLOC_REGION_OUTSIDE: I64{248}
 
 ALLOC_WINDOW_NEXT: I64{784}
 
@@ -777,6 +815,15 @@ priv jet_rt_alloc_init: fn() {
     // medium-class list rows (32 * 128 = 4096 B).
     page: alloc_map(I64{32768}, I64{32768})
     sync_store(wrapping(page + I64{208}), wrapping(page + I64{4096}))
+    ^step: I64{0}
+    loop step <= (I64{128}) {
+        // Step k serves the sizes that need k * 32 + 1 through k * 32 + 32 bytes.
+        row_offset: alloc_row(wrapping((step << I64{5}) + I64{1})) << I64{4}
+        #Raw("page is this call's fresh writable mapping, published below") {
+            os_store_u8(wrapping(wrapping(page + ALLOC_ROW_OFFSETS) + step), row_offset)
+        }
+        step = wrapping(step + I64{1})
+    }
     startup_claim(page)
     // The initializing thread has no TCB yet; point its GS at the zero word
     // so thread_base() reads 0 instead of faulting on the kernel's GS base 0.
@@ -1433,7 +1480,17 @@ priv alloc_cache_refill: fn(tcb: I64, slot: I64) -> Bool {
 // empty. Kept free of the fresh-reservation path so the align-8/align-1 fast
 // entries stay small without extra register spills.
 #Inline(Always) priv alloc_cache_pop_recycled: fn(tcb: I64, index: I64) -> I64 {
-    row: wrapping(wrapping(tcb + ALLOC_CACHE_ROWS) + (index << I64{4}))
+    alloc_cache_pop_row(wrapping(wrapping(tcb + ALLOC_CACHE_ROWS) + (index << I64{4})))
+}
+
+// alloc_cache_pop_recycled for a row's byte offset (alloc_row_offset); 0 for
+// ALLOC_ROW_NONE.
+#Inline(Always) priv alloc_cache_pop_at: fn(tcb: I64, offset: I64) -> I64 {
+    if (offset >= ALLOC_ROW_NONE) { return I64{0} }
+    alloc_cache_pop_row(wrapping(wrapping(tcb + ALLOC_CACHE_ROWS) + offset))
+}
+
+#Inline(Always) priv alloc_cache_pop_row: fn(row: I64) -> I64 {
     #Raw("this attached TCB exclusively owns the row; a nonzero head names a recycled block and a blocked row has neither head nor reservation") {
         block: os_load_i64(row)
         if (block != I64{0}) {
@@ -3120,17 +3177,15 @@ alloc_give: fn(pointer: I64, size: I64, align: I64) {
 #Export(c) priv jet_rt_alloc_8: fn(size: I64) -> I64 {
     if (size >= I64{0}) {
         if (size < alloc_class_limit) {
-            index: alloc_row(wrapping(size + I64{16}))
-            if (index < I64{8}) {
-                #Raw("GS:0 is the TCB or a readable zero word; the aligned mode word is atomic on x86; a popped block is exclusive and block + 16 is 8-aligned") {
-                    base: os_tls_base_i64()
-                    if (base != I64{0}) {
-                        if (os_load_i64(wrapping(alloc_root + I64{144})) == I64{0}) {
-                            block: alloc_cache_pop_recycled(base, index)
-                            if (block != I64{0}) {
-                                os_store_i64(wrapping(block + I64{8}), block)
-                                return wrapping(block + I64{16})
-                            }
+            #Raw("GS:0 is the TCB or a readable zero word; the aligned mode word is atomic on x86; a popped block is exclusive and block + 16 is 8-aligned") {
+                base: os_tls_base_i64()
+                if (base != I64{0}) {
+                    root: alloc_root
+                    if (os_load_i64(wrapping(root + I64{144})) == I64{0}) {
+                        block: alloc_cache_pop_at(base, alloc_row_offset(root, size))
+                        if (block != I64{0}) {
+                            os_store_i64(wrapping(block + I64{8}), block)
+                            return wrapping(block + I64{16})
                         }
                     }
                 }
@@ -3147,15 +3202,14 @@ alloc_give: fn(pointer: I64, size: I64, align: I64) {
                 if (main_process_ending != I64{0}) {
                     return
                 }
-                index: alloc_row(wrapping(size + I64{16}))
-                if (index < I64{8}) {
-                    offset: wrapping(ALLOC_CACHE_ROWS + (index << I64{4}))
-                    #Raw("GS:0 is the TCB or a readable zero word; the tracked count and page-map root are read atomically; the original layout puts the exclusive block at pointer - 16, so only its second word becomes the cache link") {
-                        base: os_tls_base_i64()
-                        if (base != I64{0}) {
-                            root: alloc_root
-                            if (os_load_i64(wrapping(root + I64{200})) == I64{0} && os_load_i64(wrapping(root + ALLOC_PAGE_MAP)) == I64{0}) {
-                                row: wrapping(base + offset)
+                #Raw("GS:0 is the TCB or a readable zero word; a heap block's original layout puts it at pointer - 16, exclusive to this free, so only its second word becomes the cache link") {
+                    base: os_tls_base_i64()
+                    if (base != I64{0}) {
+                        root: alloc_root
+                        if alloc_plain_heap(root, pointer) {
+                            offset: alloc_row_offset(root, size)
+                            if (offset < ALLOC_ROW_NONE) {
+                                row: wrapping(wrapping(base + ALLOC_CACHE_ROWS) + offset)
                                 count: os_load_i64(wrapping(row + I64{8}))
                                 if (count < I64{64}) {
                                     block: wrapping(pointer - I64{16})
@@ -3219,17 +3273,15 @@ alloc_value_need: fn(size: I64, align: I64) -> I64 {
 #Export(c) priv jet_rt_alloc_value_8: fn(size: I64) -> I64 {
     if (size >= I64{0}) {
         if (size < alloc_class_limit) {
-            index: alloc_row(wrapping(size + I64{16}))
-            if (index < I64{8}) {
-                #Raw("GS:0 is the TCB or a readable zero word; the aligned mode word is atomic on x86; a popped block is exclusive and block + 16 is 8-aligned") {
-                    base: os_tls_base_i64()
-                    if (base != I64{0}) {
-                        if (os_load_i64(wrapping(alloc_root + I64{144})) == I64{0}) {
-                            block: alloc_cache_pop_recycled(base, index)
-                            if (block != I64{0}) {
-                                os_store_i64(wrapping(block + I64{8}), block)
-                                return wrapping(block + I64{16})
-                            }
+            #Raw("GS:0 is the TCB or a readable zero word; the aligned mode word is atomic on x86; a popped block is exclusive and block + 16 is 8-aligned") {
+                base: os_tls_base_i64()
+                if (base != I64{0}) {
+                    root: alloc_root
+                    if (os_load_i64(wrapping(root + I64{144})) == I64{0}) {
+                        block: alloc_cache_pop_at(base, alloc_row_offset(root, size))
+                        if (block != I64{0}) {
+                            os_store_i64(wrapping(block + I64{8}), block)
+                            return wrapping(block + I64{16})
                         }
                     }
                 }
@@ -3257,12 +3309,12 @@ alloc_value_need: fn(size: I64, align: I64) -> I64 {
 // included) takes the general entry.
 priv alloc_bytes: fn(size: I64) -> I64 {
     if (size >= I64{0} && size < alloc_class_limit) {
-        index: alloc_row(wrapping(size + I64{16}))
-        if (index < I64{8}) {
-            #Raw("GS:0 is the TCB or a readable zero word; the aligned mode word is atomic on x86; a popped block is exclusive and bytes require no alignment") {
-                base: os_tls_base_i64()
-                if (base != I64{0} && os_load_i64(wrapping(alloc_root + I64{144})) == I64{0}) {
-                    block: alloc_cache_pop_recycled(base, index)
+        #Raw("GS:0 is the TCB or a readable zero word; the aligned mode word is atomic on x86; a popped block is exclusive and bytes require no alignment") {
+            base: os_tls_base_i64()
+            if (base != I64{0}) {
+                root: alloc_root
+                if (os_load_i64(wrapping(root + I64{144})) == I64{0}) {
+                    block: alloc_cache_pop_at(base, alloc_row_offset(root, size))
                     if (block != I64{0}) {
                         os_store_i64(wrapping(block + I64{8}), block)
                         return wrapping(block + I64{16})
@@ -3280,15 +3332,14 @@ priv free_bytes: fn(pointer: I64, size: I64) {
         if (main_process_ending != I64{0}) {
             return
         }
-        index: alloc_row(wrapping(size + I64{16}))
-        if (index < I64{8}) {
-            offset: wrapping(ALLOC_CACHE_ROWS + (index << I64{4}))
-            #Raw("GS:0 is the TCB or a readable zero word; the tracked count and page-map root are read atomically; the original layout puts the exclusive block at pointer - 16, so only its second word becomes the cache link") {
-                base: os_tls_base_i64()
-                if (base != I64{0}) {
-                    root: alloc_root
-                    if (os_load_i64(wrapping(root + I64{200})) == I64{0} && os_load_i64(wrapping(root + ALLOC_PAGE_MAP)) == I64{0}) {
-                        row: wrapping(base + offset)
+        #Raw("GS:0 is the TCB or a readable zero word; a heap block's original layout puts it at pointer - 16, exclusive to this free, so only its second word becomes the cache link") {
+            base: os_tls_base_i64()
+            if (base != I64{0}) {
+                root: alloc_root
+                if alloc_plain_heap(root, pointer) {
+                    offset: alloc_row_offset(root, size)
+                    if (offset < ALLOC_ROW_NONE) {
+                        row: wrapping(wrapping(base + ALLOC_CACHE_ROWS) + offset)
                         count: os_load_i64(wrapping(row + I64{8}))
                         if (count < I64{64}) {
                             block: wrapping(pointer - I64{16})
