@@ -412,12 +412,11 @@ not one name or type's spelling (E0357).
 unless the calling function's row denies it (`-[!Meta.Generate]>`).
 `meta.rewrite_body(f, code)` replaces the body of the top-level function `f`
 with the statements of a `#code { statements }` block. The function keeps its
-own declaration up to its body and becomes the generated module
-`rewrite_body/f` of its package; its original text is withdrawn from its file,
-whose other code keeps its place. The new body is checked like hand-written
-code, in that module, which sees its package's declarations and opens with
-its file's module imports, so `f`'s markers, signature and body name what
-they named there. `f` is named
+own declaration up to its body and becomes the generated source
+`rewrite_body/f` of its package, which takes the place of the original text
+in `f`'s file; the file's other code keeps its place. The new body is checked
+like hand-written code of that file, so `f`'s markers, signature and body
+name what they named there. `f` is named
 directly or through its package's import (`orm.query`); a local value is
 refused, and a function its package doesn't declare with a braced body fails
 the build (E3502). One build rewrites a function's body once. A line
@@ -741,6 +740,27 @@ reads that triple's machine through `#build.target.*` and `#build.cpu.*`, not
 the machine running the build. Examples:
 [`Examples/Metaprogramming/BuildTime/OutputSettings`](../../../Examples/Metaprogramming/BuildTime/OutputSettings/run.jet),
 [`Tests/Cases/Cross/build_output_facts_follow_its_toolchain.case`](../../../Tests/Cases/Cross/build_output_facts_follow_its_toolchain.case).
+
+An output can also build under its own profile, so one `jet build` makes a
+debug, a release and a web build of the same program:
+
+```jet ignore
+build: fn(b: Build) Err! {
+    web: b.toolchain("web", "wasm32-unknown-unknown")!
+    _: b.add_executable("game", ["run.jet"], [])!
+    _: b.add_executable("game_release", ["run.jet"], [], options: b.profile("release"))!
+    _: b.add_executable("page", ["run.jet"], [], toolchain: web, options: b.profile("small"))!
+}
+```
+
+`b.profile(name)` names a stock profile or one the package declares in
+`build:`. The output takes that profile in place of the one the command
+selects; `build: fn`'s own option calls and flags such as `-O0` still go over
+it, and an unknown name is E1219. `#build.profile` and the profile's settings
+follow the output. A native output is the file `.jet/build/<name>`, a web
+output the directory `.jet/build/<name>/`, and the build receipt of each names
+its profile and target. Example:
+[`Examples/Metaprogramming/BuildTime/OutputProfiles`](../../../Examples/Metaprogramming/BuildTime/OutputProfiles/run.jet).
 
 A dependency's settings are its options, given a value in the package that
 uses it. Each package reads only its own settings:

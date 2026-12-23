@@ -3493,6 +3493,48 @@ build_machine_refusal: fn(options: build_options.BuildOptions, color: Bool) -> v
     Val(not_ported_output("build --target {options.target_machine}", color))
 }
 
+// The fields of the build profile `name` as option choices, and the profile
+// `#build.profile` reads: "" for stock debug, which sets O0 but keeps the
+// front end's dev identity. A profile `package.jet` declares replaces the
+// stock one of that name.
+ProfileChoices: enum {
+    Refused{code: String, what: String, why: String, fix: String, exit_code: Int},
+    Given{choices: [build_options.BuildOptionChoice], identity: String},
+}
+
+profile_choices: fn(name: String, manifest: Manifest?) -> ProfileChoices {
+    ^declared: BuildProfile?{None}
+    if manifest == .Val(facts) {
+        loop candidate in facts.profiles {
+            if candidate.name == name { declared = Val(candidate.copy()) }
+        }
+    }
+    if declared == .Val(found) {
+        ^choices: [build_options.BuildOptionChoice]{}
+        site: "in profile `{name}` of package.jet"
+        loop field in found.fields {
+            if build_options.build_option_refusal(field.name) == .Val(refusal) {
+                return ProfileChoices.Refused{code: "E2104", what: "`{field.name}: {field.value}` {site} isn't a build option", why: refusal.law, fix: "remove the `{field.name}` field", exit_code: verbs.EXIT_USAGE2}
+            }
+            row: shared4_mod.build_option_row(field.name) ?? skip
+            shown: if field.list { build_options.build_option_argument(row, field.value) } else { field.value.copy() }
+            if field.list != shared4_mod.build_option_listed(row) || !build_options.build_option_accepts(row, field.value) {
+                return ProfileChoices.Refused{code: "E2104", what: "`{field.name}: {shown}` {site} isn't a value of `{field.name}`", why: why3("E2104"), fix: "write `{field.name}:` with {build_options.build_option_profile_hint(row)}", exit_code: verbs.EXIT_USAGE2}
+            }
+            choices.push(build_options.BuildOptionChoice{name: field.name.copy(), value: field.value.copy(), layer: build_options.BuildOptionLayer.Profile, written: "{field.name}: {shown}", site: site.copy(), pinned: false})
+        }
+        return ProfileChoices.Given{choices: choices, identity: name.copy()}
+    }
+    // The registered E1219 row is the unknown-profile report; its holes name the profile.
+    // An undeclared profile name is a user problem (exit 1), not a malformed flag (exit 2).
+    if !build_options.build_stock_profile(name) {
+        row: foundation.diagnostic_registry_row("E1219") ?? panic("E1219 is not registered")
+        return ProfileChoices.Refused{code: "E1219", what: row.what.replace("{{name}}", name), why: row.why.replace("{{name}}", name), fix: row.fix.replace("{{name}}", name), exit_code: verbs.EXIT_USER_ERROR2}
+    }
+    choices: stock_profile_choices(name) ?? return ProfileChoices.Refused{code: "E1219", what: "the stock profile `{name}` has no settings of its own yet", why: why3("E1219"), fix: "declare `{name}` in the `build:` block of package.jet", exit_code: verbs.EXIT_USER_ERROR2}
+    ProfileChoices.Given{choices: choices, identity: if name == "debug" { "" } else { name.copy() }}
+}
+
 // The build options `command` compiles `file`
 // (whose bytes are `source`) under. Over the command's stock values come the
 // selected profile's fields, then the flags (`-O2`); a package
@@ -3529,40 +3571,14 @@ build_options2: fn(jet_argv: [String], command: String, file: String, source: St
         option_policies = manifest.option_policies.copy()
     }
     name: profile_name(jet_argv)
+    // Stock debug sets O0 but retains the front end's dev identity.
     ^profile: name.copy()
     if name != "" {
-        ^declared: BuildProfile?{None}
-        if file_manifest == .Val(manifest) {
-            loop candidate in manifest.profiles {
-                if candidate.name == name { declared = Val(candidate.copy()) }
-            }
-        }
-        if {
-            declared == .Val(found) -> {
-                site: "in profile `{name}` of package.jet"
-                loop field in found.fields {
-                    if build_options.build_option_refusal(field.name) == .Val(refusal) {
-                        return BuildOptions2.Refused{plan: fail2("E2104", "`{field.name}: {field.value}` {site} isn't a build option", refusal.law, "remove the `{field.name}` field", color, verbs.EXIT_USAGE2)}
-                    }
-                    row: shared4_mod.build_option_row(field.name) ?? skip
-                    shown: if field.list { build_options.build_option_argument(row, field.value) } else { field.value.copy() }
-                    if field.list != shared4_mod.build_option_listed(row) || !build_options.build_option_accepts(row, field.value) {
-                        return BuildOptions2.Refused{plan: fail2("E2104", "`{field.name}: {shown}` {site} isn't a value of `{field.name}`", why3("E2104"), "write `{field.name}:` with {build_options.build_option_profile_hint(row)}", color, verbs.EXIT_USAGE2)}
-                    }
-                    written.push(build_options.BuildOptionChoice{name: field.name.copy(), value: field.value.copy(), layer: build_options.BuildOptionLayer.Profile, written: "{field.name}: {shown}", site: site.copy(), pinned: false})
-                }
-            }
-            else -> {
-                // The registered E1219 row is the unknown-profile report; its holes name the profile.
-                // An undeclared profile name is a user problem (exit 1), not a malformed flag (exit 2).
-                if !build_options.build_stock_profile(name) {
-                    row: foundation.diagnostic_registry_row("E1219") ?? panic("E1219 is not registered")
-                    return BuildOptions2.Refused{plan: fail2("E1219", row.what.replace("{{name}}", name), row.why.replace("{{name}}", name), row.fix.replace("{{name}}", name), color, verbs.EXIT_USER_ERROR2)}
-                }
-                choices: stock_profile_choices(name) ?? return BuildOptions2.Refused{plan: not_ported2("{command} --profile {name}", color)}
+        if profile_choices(name, file_manifest) == {
+            .Refused(code, what, why, fix, exit_code) -> return BuildOptions2.Refused{plan: fail2(code, what, why, fix, color, exit_code)}
+            .Given(choices, identity) -> {
                 written.extend(choices)
-                // Stock debug sets O0 but retains the front end's dev identity.
-                if name == "debug" { profile = "" }
+                profile = identity
             }
         }
     }

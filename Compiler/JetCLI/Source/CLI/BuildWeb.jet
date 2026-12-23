@@ -3,7 +3,8 @@
 // runtime partition packaged beside jet, and the host files that load the
 // two, written to the output directory (jet_cli_output_dir_path): app.wasm,
 // its source map app.wasm.map, rt.wasm, web.manifest.json, app.js,
-// jet_dom_runtime.js and index.html. `node app.js` runs the program, and so
+// jet_dom_runtime.js and index.html; an output of `build: fn` puts them in a
+// directory of its name there. `node app.js` runs the program, and so
 // does index.html, the default page.
 use {
     textparse: core.text.parse
@@ -12,6 +13,7 @@ use {
     cli_term: core.term
     cli_time: core.time
     shared4: jet_driver.shared4
+    emission: jet_backend.emission
     build_options: jet_foundation.build_options
     shared3: jet_ir.shared3
     shared4_mod: jet_pkg_model.shared4
@@ -180,7 +182,10 @@ build_web: fn(file: String, color: Bool, options: build_options.BuildOptions, re
     if result.trace_sink == .Val(sink) { sink.end("web.module", web.bytes.len()) }
     loop error in web.errors { shared4.record2(^census, "-", "web", "select", error) }
     if census.len() > 0 { return ice_census(file, census) }
-    build_dir: output_dir_path(snapshot, options)
+    // A web build is a set of files under fixed names, so each web output of
+    // `build: fn` gets a directory of its own name.
+    base_dir: output_dir_path(snapshot, options)
+    build_dir: if options.output == "" { base_dir } else { "{base_dir}/{options.output}" }
     if build_dir2(build_dir, color) == .Val(refused) { return refused }
     // The program's JetCommandSchema record rides in its `jet.command`
     // custom section (Docs/Spec/Reference/interactive-tools.md "Command schemas and completions"); the module addresses 32 bits.
@@ -210,6 +215,7 @@ build_web: fn(file: String, color: Bool, options: build_options.BuildOptions, re
     if web_write_text(file, color, "{build_dir}/index.html", build_mod.index_html()) == .Val(failure) {
         return failure
     }
+    build_receipt_bytes(file, "{build_dir}/app.wasm", options, snapshot, app, [emission.X64DebugSource]{}, target: binding.triple)
     verbs.VerbOutput{stdout: report, stderr: "", exit_code: verbs.EXIT_OK2}
 }
 

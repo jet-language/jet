@@ -1,0 +1,58 @@
+# One `build: fn` builds one program in five configurations: three native
+# profiles and two web pages. One `jet build` writes each to its own path, its
+# receipt names the profile and the target, and a changed setting of the
+# profile `small` rebuilds only the outputs that chose it.
+requires: os-name:linux
+fixture: BuildMultiConfig.fixture
+env: NO_COLOR=1
+step: jet build run.jet
+exit: 0
+step game: {work}/.jet/build/game
+exit: 0
+stdout: = "dev at speed 1\n"
+step game_release: {work}/.jet/build/game_release
+exit: 0
+stdout: = "release at speed 1\n"
+step game_small: {work}/.jet/build/game_small
+exit: 0
+stdout: = "small at speed 5\n"
+step page: node app.js
+cwd: .jet/build/page
+exit: 0
+stdout: = "dev at speed 1\n"
+step page_small: node app.js
+cwd: .jet/build/page_small
+exit: 0
+stdout: = "small at speed 5\n"
+step: sh -c 'sed -E "s/.*\"output_path\":\"([^\"]*)\".*\"profile\":\"([^\"]*)\".*\"target_triple\":\"([^\"]*)\".*/\1 [\2] \3/" .jet/build/receipts/*.json | sort -u'
+exit: 0
+stdout: ~ ".jet/build/game [] x86_64" # no profile chosen: the command's
+stdout: ~ ".jet/build/game_release [release] x86_64"
+stdout: ~ ".jet/build/game_small [small] x86_64"
+stdout: ~ ".jet/build/page/app.wasm [] wasm32-unknown-unknown"
+stdout: ~ ".jet/build/page_small/app.wasm [small] wasm32-unknown-unknown"
+capture: game = sha256 file .jet/build/game
+capture: release = sha256 file .jet/build/game_release
+capture: small = sha256 file .jet/build/game_small
+capture: page = sha256 file .jet/build/page/app.wasm
+capture: page_small = sha256 file .jet/build/page_small/app.wasm
+copy: changed.package.jet.txt package.jet
+step: jet build run.jet
+exit: 0
+step game_small_changed: {work}/.jet/build/game_small
+exit: 0
+stdout: = "small at speed 7\n"
+capture: game_after = sha256 file .jet/build/game
+capture: release_after = sha256 file .jet/build/game_release
+capture: small_after = sha256 file .jet/build/game_small
+capture: page_after = sha256 file .jet/build/page/app.wasm
+capture: page_small_after = sha256 file .jet/build/page_small/app.wasm
+cap:game_after: = "{cap:game}"
+cap:release_after: = "{cap:release}"
+cap:page_after: = "{cap:page}"
+cap:small_after: != "{cap:small}"
+cap:page_small_after: != "{cap:page_small}"
+copy: unknown.jet.txt run.jet
+step: jet build run.jet
+exit: 1
+stderr: ~ "tiny" # a profile nobody declares is refused by name

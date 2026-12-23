@@ -79,13 +79,15 @@ output_parameter2: fn(type_table: foundation.Interner, type_delta: ^[foundation.
 }
 
 // `b.add_executable(name, sources, steps, deps, probes, toolchain: t,
-// options: {settings: {key: value}})`: an output's labeled controls, after
+// options: {settings: {key: value}})`, or `options: b.profile(name)` for the
+// profile the output builds under: an output's labeled controls, after
 // its positional arguments. `toolchain:` is its sixth argument written by
 // name; `options:` gives the output its own values of the settings its
 // package declares, each checked as the setting's declared type (E3541,
 // E3542). The host call takes the argument slots, an unwritten list as
 // empty and an unwritten toolchain or signing identity as `None`, then a
-// (key, value) pair per setting (the build session's build_session_add_target).
+// (key, value) pair per setting (the build session's build_session_add_target);
+// the pair of an empty key names the profile.
 call_build_output: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, receiver: foundation.ExprNode, receiver_value: shared3.TExpr, method: String, args: [foundation.CallArg], span: foundation.Span, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.MethodSpecialCheck {
     failed: shared3.MethodSpecialCheck{handled: true, value: None}
     ^positional: 0
@@ -160,7 +162,7 @@ call_build_output: fn(type_delta: ^[foundation.InternerDelta], tables: foundatio
                 values.push(checked ?? return failed)
             }
         }
-        settings: output_settings(^type_delta, tables, args[options_at].expr, args[options_at].span, program, environment, ^check) ?? return failed
+        settings: output_options(^type_delta, tables, args[options_at].expr, receiver_value.ty, args[options_at].span, program, environment, ^check) ?? return failed
         values.extend(^^settings)
     }
     // The ownership check marks each argument's access in place.
@@ -172,11 +174,35 @@ call_build_output: fn(type_delta: ^[foundation.InternerDelta], tables: foundatio
     shared3.MethodSpecialCheck{handled: true, value: shared3.expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)}
 }
 
+// The (key, value) pairs of an output's `options:`: `b.profile(name)` gives
+// the empty key and the profile's name, a literal its settings.
+output_options: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, options: foundation.ExprNode, build: foundation.TypeID, options_span: foundation.Span, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> [shared3.TExpr]? {
+    if foundation.ast_over_expr_kind(tables, check.tables_own, options) != .MethodCall {
+        return output_settings(^type_delta, tables, options, options_span, program, environment, ^check)
+    }
+    call: foundation.ast_over_expr_method_call(tables, check.tables_own, options)
+    method: call.method
+    source: call.receiver
+    args: foundation.ast_view_owned(call.args)
+    receiver: shared3.check_expression(^type_delta, tables, source, build, program, environment, ^check) ?? return None
+    if receiver.ty != build || shared3.name_text2(program, check.context, method) != "profile" || args.len() != 1 || args[0].label != None || args[0].spread {
+        check.diagnostics.push(shared3.error2("E0104", options_span, "`options:` takes `b.profile(name)` or an inferred literal of the output's settings, `{{settings: {{key: value}}}}`", "an output builds under one named profile, or gives declared settings its own values", "write `options: b.profile(\"release\")` or `options: {{settings: {{key: value}}}}`"))
+        return None
+    }
+    name: shared3.check_expression(^type_delta, tables, args[0].expr, foundation.TYPE_ID_STRING, program, environment, ^check) ?? return None
+    compatible: shared3.call_type_assignable(^type_delta, foundation.TYPE_ID_STRING, name.ty, program, environment, check) ?? return None
+    if !compatible {
+        check.diagnostics.push(shared3.type_mismatch(^type_delta, foundation.TYPE_ID_STRING, name.ty, args[0].span, program))
+        return None
+    }
+    Val([shared3.TExpr]{shared3.call_string(program.registration_graph.interner, ^check.context, "", options_span), name})
+}
+
 // The (key, value) pairs an output's `options: {settings: {key: value}}`
 // gives the settings its package declares: each key one the package
 // declares (E3541), each value checked as that setting's type (E3542).
 output_settings: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, options: foundation.ExprNode, options_span: foundation.Span, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> [shared3.TExpr]? {
-    shape: "`options:` takes an inferred literal of the output's settings, `{{settings: {{key: value}}}}`"
+    shape: "`options:` takes `b.profile(name)` or an inferred literal of the output's settings, `{{settings: {{key: value}}}}`"
     if foundation.ast_over_expr_kind(tables, check.tables_own, options) == .StructLit {
         struct_lit_view: foundation.ast_over_expr_struct_lit(tables, check.tables_own, options)
         option_fields: foundation.ast_view_owned(struct_lit_view.fields)

@@ -246,6 +246,36 @@ build_package_as: fn(file: String, color: Bool, options: build_options.BuildOpti
     // Resolving drops the options' other fields; the `--set` writers ride on
     // to every target compile (jet_cli_compile_executable).
     selected_options.settings = options.settings.copy()
+    // Every profile an output chose is resolved, and held to the package's
+    // option policy, before any step runs.
+    chosen_execution: execution.copy() ?? return shared5.ice2("the completed build query has no plan")
+    loop row in chosen_execution.targets {
+        if row.profile == "" || selected_options.output_profiles.any(fn(known) { known.name == row.profile }) { skip }
+        manifest: shared5.file_manifest2(file, build_files.read(file) !! "")
+        given: shared5.profile_choices(row.profile, manifest)
+        ^choices: [build_options.BuildOptionChoice]{}
+        ^identity: ""
+        if given == {
+            .Refused(code, what, why, fix, exit_code) -> return shared5.report_output("", code, what, why, fix, color, exit_code)
+            .Given(fields, profile) -> {
+                choices = fields
+                identity = profile
+            }
+        }
+        if build_options.with_profile(selected_options, identity, choices) == {
+            .Refused(code, what, fix) -> return shared5.report_output("", code, what, shared5.why3(code), fix, color, verbs.EXIT_USAGE2)
+            .Resolved(resolved, notes) -> {
+                ^enforced: resolved
+                if manifest == .Val(facts) {
+                    if build_options.enforce_policy(^enforced, facts.option_policies) == .Val(policy_refusal) {
+                        return shared5.report_output("", policy_refusal.code, policy_refusal.what, shared5.why3(policy_refusal.code), policy_refusal.fix, color, verbs.EXIT_USAGE2)
+                    }
+                }
+                loop note in notes { shared5.write_notice("{note}\n") }
+                selected_options.output_profiles.push(build_options.BuildOutputProfile{name: row.profile.copy(), profile: identity, written: enforced.written.copy(), values: enforced.values.copy()})
+            }
+        }
+    }
     // A web build is one entry's `app.*` files (BuildWeb.jet), so a package's
     // build targets are built native only.
     if build_options.options_value(selected_options, "os") == "web" {

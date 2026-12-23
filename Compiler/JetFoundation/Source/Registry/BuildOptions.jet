@@ -196,7 +196,9 @@ BuildSettingOverride: struct {
 // gives the package's declared settings, over the profile and beneath the
 // build's pins and `--set`. `output_triple` is the triple of the output's
 // own toolchain, whose machine its `#build.target.*` and `#build.cpu.*`
-// facts read; "" keeps the build machine's.
+// facts read; "" keeps the build machine's. `output_profiles` are the profiles
+// the build's outputs chose for themselves (`options: b.profile(name)`), each
+// resolved before the first output builds; output_profile_options selects one.
 BuildOptions: struct {
     command: String,
     profile: String,
@@ -220,6 +222,7 @@ BuildOptions: struct {
     output: String{""},
     output_settings: [BuildSettingOverride]{[BuildSettingOverride]{}},
     output_triple: String{""},
+    output_profiles: [BuildOutputProfile]{[BuildOutputProfile]{}},
     // `jet run --output <name>`: the Output the run starts, named by its
     // `name:` ("" lets sema select one).
     run_output: String{""},
@@ -227,6 +230,15 @@ BuildOptions: struct {
     // run before it and hands them back as it ends (JetIR Build.jet
     // ir_dev_state_cells), so it shapes the image and its cache key.
     dev_state: Bool{false},
+}
+
+// A profile an output of `build: fn` builds under: its name as the output
+// wrote it, and that profile's resolution over the build's own options.
+BuildOutputProfile: struct {
+    name: String,
+    profile: String,
+    written: [BuildOptionChoice],
+    values: [BuildOptionChoice],
 }
 
 // The deep checks one compile keeps (`--deep-checks` of run, dev, test, build,
@@ -1068,6 +1080,35 @@ build_option_index: fn(name: String) -> Int {
         if shared4.JET_BUILD_OPTIONS[at].name == name { return at }
     }
     panic("build option `{name}` has no position in JET_BUILD_OPTIONS")
+}
+
+// `options` with `choices`, the fields of the profile an output chose, in place
+// of the profile the build selected: `build: fn`'s own option calls and the
+// command's flags stay over them. Resolved again.
+with_profile: fn(options: BuildOptions, profile: String, choices: [BuildOptionChoice]) -> Resolved {
+    ^written: choices
+    loop layer in [BuildOptionLayer]{BuildOptionLayer.Code, BuildOptionLayer.Flag} {
+        loop choice in options.written {
+            if choice.layer == layer { written.push(choice.copy()) }
+        }
+    }
+    options_resolve(options.command, profile, written)
+}
+
+// The options an output that chose the profile `name` builds under; "" keeps
+// the build's.
+output_profile_options: fn(options: BuildOptions, name: String) -> BuildOptions {
+    ^chosen: options
+    if name == "" { return chosen }
+    loop row in options.output_profiles {
+        if row.name == name {
+            chosen.profile = row.profile.copy()
+            chosen.written = row.written.copy()
+            chosen.values = row.values.copy()
+            return chosen
+        }
+    }
+    panic("the output profile `{name}` was not resolved with the build")
 }
 
 // `options` with the `build: fn` layer `code` placed between its profile

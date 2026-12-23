@@ -554,12 +554,11 @@ build_target_node: fn(node: BuildNode, graph: graph_mod.BuildPlanExecution, need
     source_path: shared5.join(root, row.sources[0])
     source: cli_files.read(source_path) !! return shared5.build_failed("couldn't read the target source `{source_path}`: {err:Debug}", shared5.why3("E2105"), "correct the source path given to `b.add_executable`", color)
     host_dir: shared5.join(root, declarations.BUILD_SESSION_HOST_DIR)
-    ^host_options: shared5.build_options_set(options, "output_dir", host_dir)
+    // The host copy is the same output, so it keeps the output's profile and
+    // settings.
+    ^host_options: shared5.build_options_set(shared5.build_output_options(row, options), "output_dir", host_dir)
     host_options = shared5.build_options_set(host_options, "os", "linux")
     host_options = shared5.build_options_set(host_options, "min_os", "")
-    // The host copy is the same output, so it keeps the output's settings.
-    host_options.output = row.name.copy()
-    host_options.output_settings = row.settings.copy()
     if node.kind == .Host {
         return shared5.compile_target(source_path, row.name, source, row.sources, generated, color, host_options, threads, invocation, trace_sink)!
     }
@@ -1282,16 +1281,23 @@ build_last: fn(root: String) -[FS]> BuildLast {
     last
 }
 
-// The options output `row` builds with: its own `options: {settings: ...}`
-// values over the build's, and, on its own toolchain (`b.toolchain(name,
+// The options output `row` builds with on any machine: the profile its
+// `options: b.profile(name)` chose, else the build's, and its own
+// `options: {settings: ...}` values.
+build_output_options: fn(row: shared3.BuildSessionTarget, options: build_options.BuildOptions) -> build_options.BuildOptions {
+    ^built: build_options.output_profile_options(options, row.profile)
+    built.output = row.name.copy()
+    built.output_settings = row.settings.copy()
+    built
+}
+
+// The options output `row` builds with: build_output_options, and, on its own toolchain (`b.toolchain(name,
 // triple)`), that toolchain's triple, whose machine its target facts read,
 // and the OS the triple names, so its artifact is checked against that
 // machine's row. An output on the host toolchain, or on a triple that names
 // no OS, keeps the build's OS.
 build_toolchain_options: fn(graph: graph_mod.BuildPlanExecution, row: shared3.BuildSessionTarget, options: build_options.BuildOptions) -> build_options.BuildOptions {
-    ^built: options
-    built.output = row.name.copy()
-    built.output_settings = row.settings.copy()
+    ^built: build_output_options(row, options)
     if row.toolchain < 0 || row.toolchain >= graph.toolchains.len() { return built }
     toolchain: graph.toolchains[row.toolchain]
     if toolchain.role != "target" { return built }
