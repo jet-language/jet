@@ -80,6 +80,8 @@ flat_routines: fn(w: ^flat.Work, m: Module, fast: IRX64FastModule) {
     w.routine.push(flat.symbol(O0_RT_CHECKS_ARMED, flat.SYM_CELL))
     w.routine.push(flat.symbol(O0_RT_PROCESS_ENDING, flat.SYM_CELL))
     w.routine.push(flat.symbol(text, flat.SYM_RUNTIME))
+    w.routine.push(flat.symbol(O0_RT_STACK_GROW, flat.SYM_RUNTIME))
+    w.routine.push(flat.symbol(O0_RT_STACK_SHRINK, flat.SYM_RUNTIME))
 }
 
 flat_far: fn(v: Int) -> Bool { v < -2147483648 || v > 2147483647 }
@@ -89,7 +91,6 @@ flat_far: fn(v: Int) -> Bool { v < -2147483648 || v > 2147483647 }
 flat_refuses: fn(w: ^flat.Work, m: Module, fast: IRX64FastModule, f: Function, points: FlatPoints) -> Int {
     if m.step_count || m.alloc_types { return flat.NO_MODULE }
     if f.asm { return flat.NO_ASM }
-    if f.stack_check { return flat.NO_STACK_CHECK }
     if f.frame_bound >= 0 { return flat.NO_FRAME_BOUND }
     if marked2(f) { return flat.NO_FIXED_TIME }
     flat.w_begin(^w, f.line)
@@ -367,6 +368,8 @@ flat_stop: fn(w: ^flat.Work, m: Module, fast: IRX64FastModule, f: Function, poin
         reports -> flat.ASK_EDX
         routed && kind == points.poll -> flat.ASK_COLD
         routed || (kind == points.turn && (at == 0 || turning)) || !opt_polls_checks_call(m, f, points.poll, points.trap, points.turn, at) -> flat.ASK_ARMED
+        // the runtime's first tests stand in place where polls run often
+        w.loops.len() > 0 || f.stack_check -> if kind == points.turn { flat.ASK_QUIET_TURN } else { flat.ASK_QUIET }
         else -> flat.ASK_CALL
     }
     if (ask == flat.ASK_COLD || ask == flat.ASK_NUMBER) && !w.fresh { return end + 1 }
@@ -380,7 +383,7 @@ flat_stop: fn(w: ^flat.Work, m: Module, fast: IRX64FastModule, f: Function, poin
         if twice { flat.w_stop(^w, node, flat.ASK_ARMED, routine) }
         return end + 1
     }
-    if twice { ask = flat.ASK_CALL }
+    if twice { ask = if w.loops.len() > 0 || f.stack_check { flat.ASK_QUIET_TURN } else { flat.ASK_CALL } }
     ^_: flat.w_stop_arm(^w, ask, if ask == flat.ASK_COLD && unique { -1 } else { routine })
     if stopping < 0 { stopping = end }
     branch + 1
@@ -435,6 +438,7 @@ flat_make: fn(w: ^flat.Work, m: Module, fast: IRX64FastModule, row: Int, points:
     f: m.functions[row]
     flat_texts(^w, m, f)
     w.stops = m.stop_points
+    w.own = if f.stack_check { flat.symbol(row, flat.SYM_FUNCTION) } else { -1 }
     kind: if f.result >= 0 { Int{fast.type_kind[f.result]} } else { flat.KIND_UNIT }
     flat.w_start(^w, f.param_count, kind, if f.result >= 0 { fast.type_size[f.result] } else { 0 })
     flat_feed(^w, m, fast, f, points)
@@ -566,6 +570,27 @@ flat_frame: fn(w: flat.Work) -> [U8] {
     loop reg in w.saved { backend.cfa_same_value(^cfi, backend.x64_dwarf_register(reg)) }
     backend.cfa_advance(^cfi, ret, ret + 1)
     dwarf.cfa_restore_state(^cfi)
+    if w.own < 0 { return cfi }
+    // the grow path runs before the body's frame, in one of its own (X64Select.jet)
+    g: 5 + w.saved.len()
+    backend.cfa_advance(^cfi, ret + 1, w.marks[g])
+    dwarf.cfa_def_cfa(^cfi, backend.x64_dwarf_register(encoder.X64_RSP), 8)
+    backend.cfa_same_value(^cfi, backend.x64_dwarf_register(encoder.X64_RBP))
+    loop reg in w.saved { backend.cfa_same_value(^cfi, backend.x64_dwarf_register(reg)) }
+    backend.cfa_advance(^cfi, w.marks[g], w.marks[g + 1])
+    backend.cfa_def_cfa_offset(^cfi, 16)
+    backend.cfa_offset(^cfi, backend.x64_dwarf_register(encoder.X64_RBP), 2)
+    backend.cfa_advance(^cfi, w.marks[g + 1], w.marks[g + 2])
+    dwarf.cfa_def_cfa_register(^cfi, backend.x64_dwarf_register(encoder.X64_RBP))
+    backend.cfa_advance(^cfi, w.marks[g + 2], w.marks[g + 3])
+    dwarf.cfa_remember_state(^cfi)
+    dwarf.cfa_def_cfa(^cfi, backend.x64_dwarf_register(encoder.X64_RSP), 8)
+    backend.cfa_same_value(^cfi, backend.x64_dwarf_register(encoder.X64_RBP))
+    backend.cfa_advance(^cfi, w.marks[g + 3], w.marks[g + 4])
+    dwarf.cfa_restore_state(^cfi)
+    backend.cfa_advance(^cfi, w.marks[g + 4], w.marks[g + 5])
+    dwarf.cfa_def_cfa(^cfi, backend.x64_dwarf_register(encoder.X64_RSP), 8)
+    backend.cfa_same_value(^cfi, backend.x64_dwarf_register(encoder.X64_RBP))
     cfi
 }
 

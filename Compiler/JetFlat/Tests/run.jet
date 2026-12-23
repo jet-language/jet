@@ -44,6 +44,8 @@ F_MIX: 0
 F_POLL: 10
 F_OBJECT: 11
 F_BIG: 12
+// the function itself, called again on its segment
+OWN_ROW: 9999
 
 Gen: struct {
     seed: Int,
@@ -371,7 +373,7 @@ statement: fn(g: ^Gen, depth: Int) {
         say(^g, op, d, a, if g.sort[a] == INT { 0 } else { 1 }, 0, 0)
         g.ready[d] = 1
     } else if r == 20 {
-        how: if random(^g, 2) == 0 { flat.ASK_ARMED } else { flat.ASK_CALL }
+        how: [Int]{flat.ASK_ARMED, flat.ASK_CALL, flat.ASK_QUIET, flat.ASK_QUIET_TURN}[random(^g, 4)]
         stop(^g, how)
     } else if depth < 4 && r == 21 {
         turns(^g, depth)
@@ -667,7 +669,7 @@ wrap: fn(v: Int, bits: Int, sign: Int) -> Int {
 as_word: fn(v: Int) -> Int { wrap(v, 64, 1) }
 big: fn(v: Int) -> Bool { v >= 4611686018427387904 || v < -4611686018427387904 }
 
-Run: struct { v: [Int]{[Int]{}}, area: [Int:[Int]]{[Int:[Int]]{}}, sum: Int{0}, polls: Int{0}, answer: Int{0}, stopped: Int{0}, steps: Int{0}, notes: [Int]{[Int]{}}, inner: Bool{false}, root: Int{0}, cells: [Int]{[Int]{}}, tail: [Int]{[Int]{}} }
+Run: struct { v: [Int]{[Int]{}}, area: [Int:[Int]]{[Int:[Int]]{}}, sum: Int{0}, polls: Int{0}, answer: Int{0}, stopped: Int{0}, steps: Int{0}, notes: [Int]{[Int]{}}, inner: Bool{false}, still: Bool{false}, root: Int{0}, cells: [Int]{[Int]{}}, tail: [Int]{[Int]{}} }
 
 note: fn(r: ^Run, x: Int) {
     r.notes.push(x)
@@ -703,6 +705,7 @@ goes: fn(r: ^Run, how: Int, out: Int, slow: Bool) -> Bool {
         flat.ASK_EDX -> out == 1
         flat.ASK_NUMBER -> out == 2
         flat.ASK_COLD -> slow && poll(^r)
+        flat.ASK_QUIET | flat.ASK_QUIET_TURN -> !r.still && poll(^r)
         else -> poll(^r)
     }
 }
@@ -736,16 +739,24 @@ math: fn(op: Int, x: Int, y: Int) -> Int {
     }
 }
 
-interpret: fn(g: Gen, args: [Int]) -> Run {
-    ^r: Run{}
+interpret: fn(g: Gen, args: [Int], mode: Int) -> Run {
+    ^r: Run{still: asks(mode) == 0}
     loop s in 0..<g.sort.len() { r.v.push(if s < g.params { wrap(args[s], bits_of(g.sort[s]), signed(g.sort[s])) } else { 0 }) }
     follow(^r, g)
+    // back on its own stack
+    if grows(mode) == 2 { note(^r, 55) }
     r
 }
 
+// How the thread stands when function number `mode` starts. Its stack: 0 has
+// no check, 1 has room, 2 needs a segment, 3 is past its limit but goes on in
+// place. Who asks its quiet polls: 0 nobody, 1 the scheduler, 2 a stop.
+grows: fn(mode: Int) -> Int { mode % 4 }
+asks: fn(mode: Int) -> Int { mode /% 4 % 3 }
+
 // `g` as a part of the function that runs in `r`.
 inside: fn(r: ^Run, caller: Gen, g: Gen, at: Int, d: Int) -> Int {
-    ^k: Run{inner: true, sum: r.sum, polls: r.polls}
+    ^k: Run{inner: true, still: r.still, sum: r.sum, polls: r.polls}
     k.notes = r.notes.copy()
     ^lent: -1
     loop s in 0..<g.sort.len() {
@@ -904,6 +915,13 @@ spoil: fn(w: ^flat.Work) {
     flat.imm(^w, 2, 0)
 }
 
+// The thread's block, the top of a segment the test hands out, the word it is
+// handed out by, and a task control, from the cells' start.
+BLOCK: 990000
+SEGMENT: 989000
+TOP: 980000
+CONTROL: 988000
+
 Image: struct { w: flat.Work, functions: [Int]{[Int]{}}, routines: [Int]{[Int]{}} }
 
 // Cells: 0 the sum, 8 the polls, 16 armed (1), 24 ending (0), 32 rsp, 40 on what a function gave.
@@ -951,7 +969,7 @@ runtime: fn(cells: Int) -> Image {
     flat.mov(^w, 0, 7)
     spoil(^w)
     flat.b1(^w, 195)
-    loop row in 0..<flat.R_ARMED {
+    loop row in 0..<flat.ROUTINES {
         routines.push(w.code.len())
         if row == {
             0 | 1 | 9 | 10 | 11 -> {
@@ -1023,6 +1041,21 @@ runtime: fn(cells: Int) -> Image {
                 flat.imm(^w, 7, 1000)
                 noted(^w, cells)
                 flat.imm(^w, 0, 77)
+            }
+            flat.R_GROW -> {
+                // the segment's top (0: stay), and no more growing until it is given back
+                absolute(^w, 139, 0, cells + SEGMENT)
+                flat.imm(^w, 1, 0)
+                absolute(^w, 137, 1, cells + BLOCK + 1024)
+                spoil(^w)
+            }
+            flat.R_SHRINK -> {
+                // the segment is gone, with all that stood on it
+                flat.imm(^w, 0, 0)
+                loop k in 1..<5 { absolute(^w, 137, 0, cells + TOP - 8 * k) }
+                flat.imm(^w, 7, 55)
+                noted(^w, cells)
+                flat.imm(^w, 0, 95)
             }
             else -> {
                 noted(^w, cells)
@@ -1107,10 +1140,32 @@ ready: fn(w: ^flat.Work) {
     w.routine.push(flat.symbol(0, flat.SYM_CELL))
     w.routine.push(flat.symbol(1, flat.SYM_CELL))
     w.routine.push(flat.symbol(14, flat.SYM_RUNTIME))
+    w.routine.push(flat.symbol(flat.R_GROW, flat.SYM_RUNTIME))
+    w.routine.push(flat.symbol(flat.R_SHRINK, flat.SYM_RUNTIME))
     loop k in 0..<6 {
         w.texts.push(flat.symbol(k, flat.SYM_DATA))
         w.texts.push(k)
     }
+}
+
+word_at: fn(w: ^flat.Work, at: Int, v: Int) {
+    flat.imm(^w, 0, v)
+    absolute(^w, 137, 0, at)
+}
+
+// The thread's words for function number `mode` (grows, asks).
+thread: fn(w: ^flat.Work, cells: Int, mode: Int) {
+    stack: grows(mode)
+    word_at(^w, cells + BLOCK + 1024, if stack >= 2 { 0 - 1 } else { 0 })
+    word_at(^w, cells + SEGMENT, if stack == 2 { cells + TOP } else { 0 })
+    who: asks(mode)
+    // nobody asked: by turns no task at all, no control, a control without a stop
+    quiet: mode /% 12 % 3
+    word_at(^w, cells + BLOCK, if who == 0 && quiet == 0 { 0 } else { cells + CONTROL })
+    word_at(^w, cells + BLOCK + 448, if who == 1 { 1 } else { 0 })
+    word_at(^w, cells + CONTROL + 16, if who == 1 || (who == 0 && quiet == 1) { 0 } else { cells + CONTROL + 64 })
+    word_at(^w, cells + CONTROL + 64 + 24, 0)
+    word_at(^w, cells + CONTROL + 64 + 32, if who == 2 { 1 } else { 0 })
 }
 
 KEPT_SUM: 1111 + 2222 + 3333 + 4444 + 5555
@@ -1139,13 +1194,14 @@ run: fn() {
         ^given_args: [Int]{}
         ^h: Gen{seed: first + k + 77}
         loop s in 0..<g.params { given_args.push(number(^h, g.sort[s])) }
-        wanted.push(interpret(g, given_args))
+        wanted.push(interpret(g, given_args, first + k))
         feed(^w, ^arena, g)
         if w.found > 0 || w.maybe > 0 {
             print("{first + k}: the walk reports {w.found} and {w.maybe} ownership mistakes in a clean function")
             bad += 1
         }
         rows += w.op.len()
+        w.own = if grows(first + k) == 0 { -1 } else { flat.symbol(OWN_ROW, flat.SYM_FUNCTION) }
         flat.prune(^w)
         flat.settle(^w)
         flat.emit(^w)
@@ -1157,7 +1213,7 @@ run: fn() {
         loop r < w.rel.len() {
             at: base + w.rel[r]
             row: w.rel[r + 1] >> 2
-            to: if w.rel[r + 1] & 3 == { flat.SYM_FUNCTION -> made.functions[row] flat.SYM_RUNTIME -> made.routines[row] flat.SYM_CELL -> cells + 16 + row * 8 - BASE - HEAD else -> 0 }
+            to: if row == OWN_ROW { base } else if w.rel[r + 1] & 3 == { flat.SYM_FUNCTION -> made.functions[row] flat.SYM_RUNTIME -> made.routines[row] flat.SYM_CELL -> cells + 16 + row * 8 - BASE - HEAD else -> 0 }
             v: to - at - 4
             loop b in 0..<4 { made.w.code[at + b] = U8{(v >> (8 * b)) & 255} }
             r += 2
@@ -1171,11 +1227,17 @@ run: fn() {
     flat.imm(^made.w, 0, 1)
     absolute(^made.w, 137, 0, cells + 16)
     absolute(^made.w, 137, flat.RSP, cells + 32)
+    // arch_prctl: gs is the thread's block
+    flat.imm(^made.w, 0, 158)
+    flat.imm(^made.w, 7, 4097)
+    flat.imm(^made.w, 6, cells + BLOCK)
+    bytes(^made.w, [Int]{15, 5})
     loop k in 0..<count {
         flat.imm(^made.w, 0, 0)
         absolute(^made.w, 137, 0, cells)
         absolute(^made.w, 137, 0, cells + 8)
         loop (n, reg) in flat.KEPT { flat.imm(^made.w, reg, 1111 * (n + 1)) }
+        thread(^made.w, cells, first + k)
         flat.alu(^made.w, 5, flat.RSP, 64)
         hidden: if big_result[k] { 1 } else { 0 }
         loop (n, v) in args[k] {
@@ -1205,6 +1267,10 @@ run: fn() {
         absolute(^made.w, 139, 0, cells)
         absolute(^made.w, 137, 0, out + 16)
         loop (n, reg) in flat.KEPT { if n > 0 { flat.rr(^made.w, 1, reg, 3) } }
+        // and how often a poll was called
+        absolute(^made.w, 139, 1, cells + 8)
+        flat.shift(^made.w, 4, 1, 20)
+        flat.rr(^made.w, 1, 1, 3)
         absolute(^made.w, 137, 3, out + 24)
         absolute(^made.w, 139, flat.RSP, cells + 32)
     }
@@ -1233,9 +1299,9 @@ run: fn() {
         sum: eight(got, k * 32 + 16)
         kept: eight(got, k * 32 + 24)
         stopped += want.stopped
-        if edx != want.stopped || sum != want.sum || kept != KEPT_SUM || (want.stopped == 0 && answer != want.answer) {
+        if edx != want.stopped || sum != want.sum || kept != KEPT_SUM + (want.polls << 20) || (want.stopped == 0 && answer != want.answer) {
             bad += 1
-            if bad <= 12 { print("{first + k}: answer {answer} for {want.answer}, stop {edx} for {want.stopped}, drops {sum} for {want.sum}, kept {kept}, {rows_of[k]} rows, notes {want.notes}") }
+            if bad <= 12 { print("{first + k}: answer {answer} for {want.answer}, stop {edx} for {want.stopped}, drops {sum} for {want.sum}, kept registers {kept & 1048575}, polls {kept >> 20} for {want.polls}, {rows_of[k]} rows, notes {want.notes}") }
         }
     }
     print("{count} functions from seed {first}, {rows} rows, {stopped} left through a stop, {bad} wrong")

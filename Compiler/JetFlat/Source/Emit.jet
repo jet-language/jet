@@ -727,6 +727,13 @@ ask: fn(w: ^Work, i: Int, out: Int) {
             jcc(^w, 5, l)
             back_here(^w)
         }
+        ASK_QUIET | ASK_QUIET_TURN -> {
+            still: quiet_tests(^w, w.b[i] == ASK_QUIET_TURN)
+            call(^w, i, w.c[i])
+            test(^w, RAX)
+            jcc(^w, 5, out)
+            bind(^w, still)
+        }
         ASK_CALL -> {
             call(^w, i, w.c[i])
             test(^w, RAX)
@@ -745,6 +752,33 @@ ask: fn(w: ^Work, i: Int, out: Int) {
             }
         }
     }
+}
+
+// The runtime's own first tests (X64Select.jet x64_stop_quiet), over rax: the
+// label it goes to when nobody asked; it runs on where the poll must answer.
+quiet_tests: fn(w: ^Work, turn: Bool) -> Int {
+    still: label(^w)
+    enter: label(^w)
+    loop v in [Int]{101, 72, 139, 4, 37, 0, 0, 0, 0} { b1(^w, v) }
+    test(^w, RAX)
+    jcc(^w, 4, still)
+    // cmp qword gs:[448], 0: the scheduler wants this turn
+    loop v in [Int]{101, 72, 131, 60, 37, 192, 1, 0, 0, 0} { b1(^w, v) }
+    jcc(^w, 5, enter)
+    mem(^w, 139, RAX, RAX, 16)
+    test(^w, RAX)
+    jcc(^w, 4, still)
+    if turn {
+        // test qword [rax + 24], 7: a strong pause, a cancel or a deadline
+        mem(^w, 247, 0, RAX, 24)
+        b4(^w, 7)
+        jcc(^w, 5, enter)
+    }
+    mem(^w, 139, RAX, RAX, 32)
+    test(^w, RAX)
+    jcc(^w, 4, still)
+    bind(^w, enter)
+    still
 }
 
 emit_rows: fn(w: ^Work, from: Int, end: Int) {
@@ -1079,6 +1113,12 @@ emit: fn(w: ^Work) {
     fill(^w.labels, 1 + nodes * 2, -1)
     w.exit = 1 + nodes
     stands(^w, w.fn_line)
+    grown: if w.own >= 0 { label(^w) } else { -1 }
+    entered: if w.own >= 0 { label(^w) } else { -1 }
+    if w.own >= 0 {
+        grow_check(^w, grown)
+        bind(^w, entered)
+    }
     push(^w, RBP)
     w.marks.push(w.code.len())
     mov(^w, RBP, RSP)
@@ -1151,6 +1191,7 @@ emit: fn(w: ^Work) {
     }
     colds(^w)
     chains(^w, leave_at)
+    if w.own >= 0 { grow_path(^w, grown, entered, if q > 6 { q - 6 } else { 0 }) }
     ^x: 0
     loop x < w.fix.len() {
         site: w.fix[x]
