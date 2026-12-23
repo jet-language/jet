@@ -41,18 +41,20 @@ w_start: fn(w: ^Work, params: Int, result_kind: Int, result_size: Int) {
     w.params = params
     w.result_kind = result_kind
     w.result_size = result_size
-    fill(^w.known, ns + 1, 0)
-    fill(^w.val, ns + 1, 0)
-    fill(^w.state, ns + 1, 0)
-    fill(^w.uses, ns + 1, 0)
-    fill(^w.first, ns + 1, -2)
-    fill(^w.last, ns + 1, -2)
-    fill(^w.seen, ns + 1, -1)
-    fill(^w.keep, ns + 1, 0)
-    fill(^w.born, ns + 1, -1)
-    fill(^w.node_of, ns + 1, -1)
-    fill(^w.stamp, ns + 1, 0)
-    w.stamps = 0
+    wipe(^w.known, ns + 1, 0)
+    wipe(^w.state, ns + 1, 0)
+    wipe(^w.first, ns + 1, -2)
+    wipe(^w.born, ns + 1, -1)
+    // only room: `val` counts where `known` says so, `touch` sets the others at
+    // a value's first row, and `stamps` runs on, so an old stamp matches nothing
+    stretch(^w.val, ns + 1)
+    stretch(^w.uses, ns + 1)
+    stretch(^w.last, ns + 1)
+    stretch(^w.seen, ns + 1)
+    stretch(^w.keep, ns + 1)
+    stretch(^w.node_of, ns + 1)
+    stretch(^w.stamp, ns + 1)
+    w.stamps += 1
     w.log.clear()
     w.order.clear()
     w.op.clear()
@@ -80,8 +82,8 @@ w_start: fn(w: ^Work, params: Int, result_kind: Int, result_size: Int) {
     w.edges = 0
     w.edge_drops = 0
     if result_kind == KIND_AGGREGATE {
-        w.uses[ns] = 1
         touch(^w, ns, -1)
+        w.uses[ns] = 1
     }
     loop s in 0..<params {
         w.defs[s] += 1
@@ -94,6 +96,9 @@ touch: fn(w: ^Work, s: Int, at: Int) {
     if w.first[s] < -1 {
         w.first[s] = at
         w.last[s] = at
+        w.uses[s] = 0
+        w.seen[s] = -1
+        w.keep[s] = 0
         w.order.push(s)
         return
     }
@@ -109,9 +114,9 @@ touch: fn(w: ^Work, s: Int, at: Int) {
 
 read: fn(w: ^Work, s: Int) {
     if s < 0 || is_made(w, s) { return }
-    w.uses[s] += 1
     at: w.op.len()
     touch(^w, s, at)
+    w.uses[s] += 1
 }
 
 real: fn(w: Work, s: Int) -> Int { if s >= 0 && w.known[s] == KNOWN_ALIAS { w.val[s] } else { s } }
@@ -393,10 +398,11 @@ w_way_drop: fn(w: ^Work, node: Int, s: Int, how: Int) -> Int {
     v: real(w, s)
     if !drops(w, v, how) { return node }
     w.edge_drops += 1
-    w.keep[v] = 1
     read(^w, v)
+    w.keep[v] = 1
     old: w.node_of[v]
-    if old >= 0 && w.parent[old] == node && w.how[old] == how { return old }
+    // an old cell may name anything, so the node itself says whose it is
+    if old < w.parent.len() && w.held[old] == v && w.parent[old] == node && w.how[old] == how { return old }
     w.parent.push(node)
     w.held.push(v)
     w.how.push(how)
