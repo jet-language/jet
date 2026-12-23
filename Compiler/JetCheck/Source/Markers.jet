@@ -213,7 +213,9 @@ marker_enter: fn(body: ^Body, marks: U32, spots: [U32], func: foundation.Func) -
 marker_call: fn(body: ^Body, program: Program, function: Int) -> Bool {
     callee: program.func_marks[function]
     caller: program.func_marks[Int{body.function}]
-    if callee == MARK_KNOWN && caller & MARK_ROW == U32{0} { return true }
+    // Whether a written row covers the call is for the effect stage to say
+    // (JetSema Effects/), which sees every body.
+    if callee & ~MARK_ROW == MARK_KNOWN { return true }
     why: if {
         callee & MARK_REFUSED != U32{0} -> 410
         callee & MARK_RAW != U32{0} && body.raw_depth == 0 -> 411
@@ -221,22 +223,10 @@ marker_call: fn(body: ^Body, program: Program, function: Int) -> Bool {
         callee & MARK_CONTRACT != U32{0} && callee != (MARK_KNOWN | MARK_CONTRACT | MARK_RUNTIME_READY) -> 412
         // Inlined into itself, or around a circle of others.
         callee & MARK_INLINE != U32{0} && caller & MARK_INLINE != U32{0} -> 413
-        // Whether the row covers the call is the whole-program rules' to say.
-        caller & MARK_ROW != U32{0} && !body.gate_effects -> 414
         else -> 0
     }
     if why != 0 {
         ^_: refuse(^body, why)
-        return false
-    }
-    true
-}
-
-// A leaf can run implicit code too. Only the gated bench checks the solved
-// effects before accepting a written row. Unsupported rows failed at the head.
-marker_finish: fn(body: ^Body, program: Program, function: Int) -> Bool {
-    if program.func_marks[function] & MARK_ROW != U32{0} && !body.gate_effects {
-        ^_: refuse(^body, 414)
         return false
     }
     true
