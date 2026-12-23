@@ -700,10 +700,36 @@ core_rows: fn(table: ^MethodTable, names: ^names_mod.NameTable, module_name: Str
                 owner: owner_named(^names, core_head_text(module_name, leaf))
                 bound: core_params(^at, parsed.names, def.type_params, 0)
                 loop func in def.methods { core_row(^table, ^names, parsed.names, tables, at, func, owner, bound) }
+                loop block in def.trait_impls {
+                    trait_name: names_mod.name_text(parsed.names, block.trait_name)
+                    if bound || block.markers.len() > 0 || trait_name != "Reader" && trait_name != "Writer" { skip }
+                    loop func in block.methods { core_row(^table, ^names, parsed.names, tables, at, func, owner, false) }
+                    if trait_name == "Reader" { skip }
+                    // What the Prelude's Writer writes itself: a text, failing as `flush` does.
+                    loop name in (["write", "write_line"]) {
+                        loop func in block.methods {
+                            if names_mod.name_text(parsed.names, func.name) == name { break }
+                            if names_mod.name_text(parsed.names, func.name) == "flush" && func.return_type == .Val(written) {
+                                fails: shape_written(^table, ^names, at, written)
+                                table.arg_shape.push(TYPE_STRING)
+                                table.arg_access.push(ACCESS_READ)
+                                table.arg_label.push(names_mod.name_intern(^names, "text").id)
+                                table.arg_fixed.push(false)
+                                row_end(^table, owner, names_mod.name_intern(^names, name).id, 1, ACCESS_CHANGE, fails, false, None, true)
+                            }
+                        }
+                    }
+                }
                 at.params = [String]{}
             }
-            // An `impl` block's methods may hang on a bound of its own.
-            .Enum(_) | .Distinct(_) | .TypeAlias(_) | .Trait(_) | .Const(_) | .UnitFamily(_) | .Impl(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
+            // What the compiler's own process types do.
+            .Impl(def) -> {
+                leaf: names_mod.name_text(parsed.names, def.type_name)
+                if module_name != "core.process" || names_mod.name_text(parsed.names, def.trait_name) != "" || (leaf != "ProcessSpec" && leaf != "ProcessChild") { skip }
+                owner: owner_named(^names, leaf)
+                loop func in def.methods { core_row(^table, ^names, parsed.names, tables, at, func, owner, false) }
+            }
+            .Enum(_) | .Distinct(_) | .TypeAlias(_) | .Trait(_) | .Const(_) | .UnitFamily(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
         }
     }
 }
@@ -728,6 +754,7 @@ core_row: fn(table: ^MethodTable, names: ^names_mod.NameTable, own_names: names_
     name: names_mod.name_text(own_names, func.name)
     if name.starts_with("__") { judge = true }
     // `print` and `progress` take any count and any type (CoreCalls).
+    if owner == OWNER_LIST && at.module_name == "core.build" { judge = true }
     if owner == OWNER_LIST && at.module_name == "core.term" && (name == "print" || name == "progress") { judge = true }
     if owner == OWNER_LIST && (!core_modules.core_module_has_member(at.module_name, name) || core_unbuilt.unbuilt_call(at.module_name, name) != None) { judge = true }
     method: owner != OWNER_LIST && func.params.len() > 0 && func.params[0].name == names_mod.NAME_SELF

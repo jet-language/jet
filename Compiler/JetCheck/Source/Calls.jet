@@ -1,5 +1,6 @@
 // Calls of functions and what their arguments must be. Methods are in Methods.jet.
 use {
+    core_modules: jet_foundation.core_modules
     foundation: jet_foundation.common
     names_mod: jet_foundation.names
 }
@@ -488,7 +489,7 @@ expr_method: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Nam
         }
         // `Int.parse(text)`
         static: static_call_row(program.methods, tables.expr_a[receiver], tables.extra[base + 1], count)
-        if static >= 0 { return core_row_call(^body, ^program, file, names, tables, node, static) }
+        if static >= 0 { return core_given(^body, ^program, file, names, tables, node, -1, static) }
     }
     from: body.node_kind.len()
     place: expr(^body, ^program, file, names, tables, tables.extra[base], TYPE_NONE)
@@ -502,5 +503,134 @@ expr_method: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Nam
         return expr_arguments(^body, ^program, file, names, tables, Int{function}, tables.list_call_arg, first, count, node, [U32:U32]{}, place, from)
     }
     method_call(^body, ^program, file, names, tables, node, place, tables.extra[base + 1], first, count)
+}
+
+// A call of row `row`: a function of a Core module or of a built-in type
+// (`place` -1), or a method of a value of Core's own at `place`. A parameter's
+// place holds its argument, whatever order they are written in.
+core_given: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, place: Int, row: Int) -> Int {
+    base: Int{tables.expr_a[Int{node - tables.expr_base}]}
+    receiver: tables.extra[base]
+    first: Int{tables.extra[base + 6]}
+    count: Int{tables.extra[base + 7]}
+    if program.methods.row_judge[row] != U8{0} { return refuse(^body, 397) }
+    shape: program.methods.row_result[row]
+    result: shape_type(^program, shape, [U32]{})
+    if result == TYPE_NONE || !core_owned(program, result, row) { return refuse(^body, 393) }
+    arity: Int{program.methods.row_max[row]}
+    access: program.methods.row_access[row]
+    if place >= 0 && access == ACCESS_CHANGE { changes(^body, place, 302) }
+    if place >= 0 && access == ACCESS_TAKE { takes(^body, place, 303) }
+    start: reserve_children(^body, arity + 1)
+    body.list[start] = if place >= 0 { U32{place} } else { U32{node_add(^body, NODE_VALUE, TYPE_UNIT, U32{0}, U32{0}, receiver)} }
+    loop slot in 1..arity { body.list[start + slot] = FIELD_OPEN }
+    before: body.node_kind.len()
+    ^displaced: 0
+    ^named: false
+    loop index in 0..<count {
+        ^at: index
+        if tables.list_call_arg[first + index].label == .Val(label) {
+            named = true
+            at = 0
+            loop at < arity && program.methods.arg_label[Int{program.methods.row_start[row]} + at] != label.name.id { at += 1 }
+        } else if named { return refuse(^body, 392) }
+        if at >= arity || body.list[start + at + 1] != FIELD_OPEN { return refuse(^body, 392) }
+        arg: Int{program.methods.row_start[row]} + at
+        argument: tables.list_call_arg[first + index].expr.id
+        if tables.list_call_arg[first + index].spread || tables.list_call_arg[first + index].mark != None || tables.list_call_arg[first + index].convention != foundation.AccessConvention.Read || program.methods.arg_access[arg] != ACCESS_READ { return refuse(^body, 392) }
+        value: core_argument(^body, ^program, file, names, tables, argument, program.methods.arg_shape[arg])
+        if value < 0 { return -1 }
+        // Two names that stand at each other's places may be swapped (E0773).
+        name: argument_name(file, names, tables, Int{argument - tables.expr_base})
+        if name != U32{0} && name != program.methods.arg_label[arg] { displaced += 1 }
+        // A part of a text is no text of its own yet (E0120).
+        if body.node_kind[value] == NODE_METHOD && program.methods.row_lends[Int{body.node_a[value]}] != U8{0} && program.methods.arg_shape[arg] != TYPE_STRING { return refuse(^body, 392) }
+        body.list[start + at + 1] = U32{value}
+    }
+    loop at in 0..<arity { if body.list[start + at + 1] == FIELD_OPEN && !program.methods.arg_fixed[Int{program.methods.row_start[row]} + at] { return refuse(^body, 392) } }
+    // Which arguments cross once labels move them is the full checker's to say.
+    if displaced >= 2 && (named || core_crossed(program, file, names, tables, row, first, count)) { return refuse(^body, 140) }
+    // What the call changes, no argument may look into.
+    if place >= 0 && access == ACCESS_CHANGE && count > 0 { own_add(^body, OWN_PUSH, 303, U32{place}, U32{before}, U32{body.node_kind.len()}) }
+    method_facts(^body, program.methods, row, node)
+    node_add(^body, NODE_METHOD, result, U32{row}, U32{start}, node)
+}
+
+// Whether `ty` is a value of Core's own that is held, handed on and asked
+// through its methods, never looked into: an open file, a command, a child.
+core_handle: fn(program: Program, ty: U32) -> Bool { program.type_kind[Int{ty}] == KIND_CORE && program.core_home.get(ty) != None }
+
+// The types of Core's modules that core_records left out: enums of bare words
+// as enums, records that hold a resource or something unknown as handles.
+core_enums: fn(program: ^Program, names: ^names_mod.NameTable, module_name: String, parsed: foundation.ParseResult) {
+    loop item in parsed.program.items {
+        if item == .Enum(def) {
+            if !def.is_pub || def.type_params.len() > 0 || def.is_linear || def.is_must_use || def.groups.len() > 0 || def.fields.len() > 0 || def.type_markers.len() > 0 || def.serde_markers.len() > 0 || def.derives.len() > 0 || def.trait_impls.len() > 0 || def.state != None || def.effect_impl != None || def.c_tag != None || def.cap != None { skip }
+            leaf: names_mod.name_text(parsed.names, def.name)
+            ^unit: def.variants.len() > 0 && core_modules.core_module_has_type(module_name, leaf) && !core_closes(parsed, leaf)
+            loop variant in def.variants { if variant.payload != .Unit { unit = false } }
+            if !unit { skip }
+            row: U32{program.payload_type.len()}
+            program.payload_type.push(U32{0})
+            ty: type_made(^program, KIND_ENUM, row)
+            loop variant in def.variants {
+                program.variant_name.push(names_mod.name_intern(^names, names_mod.name_text(parsed.names, variant.name)).id)
+                program.payload_start.push(U32{program.payload_name.len()})
+            }
+            program.enum_start.push(U32{program.variant_name.len()})
+            core_listed(^program, ^names, module_name, leaf, ty, DECL_TYPE)
+        }
+    }
+}
+
+core_handles: fn(program: ^Program, names: ^names_mod.NameTable, module_name: String, parsed: foundation.ParseResult) {
+    loop item in parsed.program.items {
+        if item == .Struct(def) {
+            leaf: names_mod.name_text(parsed.names, def.name)
+            ^whole: def.is_pub && def.type_params.len() == 0 && def.serde_markers.len() == 0 && def.state == None && !def.is_linear && !def.is_must_use && def.layout == None && def.marker == None && def.effect_impl == None && def.tag == None && def.fact == None && def.cap == None && def.field_loops.len() == 0 && core_modules.core_module_has_type(module_name, leaf)
+            loop marker in def.type_markers { if !marker.negated && !(["ReadOnlyHandle", "WriteOnlyHandle"]).contains(names_mod.name_text(parsed.names, marker.name)) { whole = false } }
+            loop derive in def.derives { if !(["ReadOnlyHandle", "WriteOnlyHandle"]).contains(names_mod.name_text(parsed.names, derive.name)) { whole = false } }
+            loop block in def.trait_impls { if !(["Display", "Debug", "Close", "Reader", "Writer"]).contains(names_mod.name_text(parsed.names, block.trait_name)) { whole = false } }
+            head: owner_named(^names, core_head_text(module_name, leaf)) - OWNER_NAMED
+            if !whole || program.core_types.get(head) != None { skip }
+            ty: type_core(^program, head, [U32]{})
+            core_listed(^program, ^names, module_name, leaf, ty, DECL_OPAQUE)
+        }
+    }
+    if module_name != "core.process" { return }
+    // The compiler's own: Core writes only their methods.
+    loop leaf in ([String]{"ProcessSpec", "ProcessChild"}) {
+        head: names_mod.name_intern(^names, leaf).id
+        ty: type_core(^program, head, [U32]{})
+        core_listed(^program, ^names, module_name, leaf, ty, DECL_OPAQUE)
+        core_listed(^program, ^names, PRELUDE, leaf, ty, DECL_OPAQUE)
+    }
+    receipt: type_made(^program, KIND_STRUCT, U32{0})
+    program.record_type.push(receipt)
+    program.record_core.push(true)
+    own: Written{module_name: "", params: [String]{}, own: [String]{}, own_type: U32{0}, aliases: [String:String]{}}
+    loop row in foundation.CORE_RECORD_FIELD_ROWS {
+        if row.owner != "ProcessReceipt" { skip }
+        shape: shape_written(^program.methods, ^names, own, row.ty)
+        ty: if shape == U32{0} { TYPE_NONE } else { shape_type(^program, shape, [U32]{}) }
+        known: ty != TYPE_NONE && core_held(program, ty)
+        // One of a type nobody here knows has no name either.
+        program.record_name.push(if known { names_mod.name_intern(^names, row.field).id } else { U32{0} })
+        program.record_part.push(if known { ty } else { TYPE_INT })
+    }
+    program.record_start.push(U32{program.record_name.len()})
+    program.denied_equality[receipt] = true
+    core_listed(^program, ^names, module_name, "ProcessReceipt", receipt, DECL_OPAQUE)
+    core_listed(^program, ^names, PRELUDE, "ProcessReceipt", receipt, DECL_OPAQUE)
+}
+
+core_listed: fn(program: ^Program, names: ^names_mod.NameTable, module_name: String, leaf: String, ty: U32, decl: U32) {
+    // The compiler's own have one name wherever they are written.
+    head: if program.type_kind[Int{ty}] == KIND_CORE { program.core_head[Int{program.type_row[Int{ty}]}] } else { owner_named(^names, if leaf == "ProcessReceipt" { leaf.copy() } else { core_head_text(module_name, leaf) }) - OWNER_NAMED }
+    program.core_types[head] = ty
+    program.core_home[ty] = head
+    home: names_mod.name_intern(^names, module_name).id
+    name: names_mod.name_intern(^names, leaf).id
+    program.members[(Int{MODULE_CORE | home} << 32) | Int{name}] = ty * U32{8} + decl
 }
 }

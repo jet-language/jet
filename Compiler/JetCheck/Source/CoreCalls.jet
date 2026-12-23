@@ -24,6 +24,8 @@ core_modules_named: fn(sources: [Source], names: names_mod.NameTable) -> [String
             }
             // `use core.collections.[Rows, Row]`
             if row.kind == .Unqualified(name, _, _, _, _) && names_mod.name_text(names, name) == "core.collections" && !found.contains("core.collections") { found.push("core.collections") }
+            // Types alone: what its functions ask stands beside their signatures.
+            if (row.kind == .Unqualified(name, _, _, _, _) && names_mod.name_text(names, name) == "core.build" || row.kind == .Module(name, _) && names_mod.name_text(names, name) == "core.build") && !found.contains("core.build") { found.push("core.build") }
         }
     }
     if found.contains("core.files") && !found.contains("core.time") { found.push("core.time") }
@@ -38,7 +40,7 @@ core_call: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameT
     if alias & MODULE_CORE == U32{0} { return refuse(^body, 398) }
     row: method_row(program.methods, OWNER_NAMED + (alias - MODULE_CORE), tables.extra[base + 1], Int{tables.extra[base + 7]})
     if row < 0 { return refuse(^body, 398) }
-    core_row_call(^body, ^program, file, names, tables, node, row)
+    core_given(^body, ^program, file, names, tables, node, -1, row)
 }
 
 // The row of `Int.parse(text)`, a function of the built-in type `name`; -1
@@ -46,43 +48,6 @@ core_call: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameT
 static_call_row: fn(table: MethodTable, name: U32, member: U32, count: Int) -> Int {
     row: method_row(table, OWNER_NAMED + name, member, count)
     if row >= table.static_first && row < table.static_end { row } else { -1 }
-}
-
-// A call of a row that has no receiver.
-core_row_call: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, row: Int) -> Int {
-    base: Int{tables.expr_a[Int{node - tables.expr_base}]}
-    receiver: tables.extra[base]
-    first: Int{tables.extra[base + 6]}
-    count: Int{tables.extra[base + 7]}
-    if program.methods.row_judge[row] != U8{0} { return refuse(^body, 397) }
-    shape: program.methods.row_result[row]
-    result: shape_type(^program, shape, [U32]{})
-    if result == TYPE_NONE || !core_owned(program, result, row) { return refuse(^body, 393) }
-    arity: Int{program.methods.row_max[row]}
-    start: reserve_children(^body, arity + 1)
-    body.list[start] = U32{node_add(^body, NODE_VALUE, TYPE_UNIT, U32{0}, U32{0}, receiver)}
-    ^displaced: 0
-    loop index in 0..<arity {
-        arg: Int{program.methods.row_start[row]} + index
-        if index >= count {
-            if !program.methods.arg_fixed[arg] { return refuse(^body, 392) }
-            body.list[start + index + 1] = FIELD_OPEN
-            skip
-        }
-        argument: tables.list_call_arg[first + index].expr.id
-        if program.methods.arg_access[arg] != ACCESS_READ || !argument_plain(tables.list_call_arg[first + index]) { return refuse(^body, 392) }
-        value: core_argument(^body, ^program, file, names, tables, argument, program.methods.arg_shape[arg])
-        if value < 0 { return -1 }
-        // Two names that stand at each other's places may be swapped (E0773).
-        name: argument_name(file, names, tables, Int{argument - tables.expr_base})
-        if name != U32{0} && name != program.methods.arg_label[arg] { displaced += 1 }
-        // A part of a text is no text of its own yet (E0120).
-        if body.node_kind[value] == NODE_METHOD && program.methods.row_lends[Int{body.node_a[value]}] != U8{0} && program.methods.arg_shape[arg] != TYPE_STRING { return refuse(^body, 392) }
-        body.list[start + index + 1] = U32{value}
-    }
-    if displaced >= 2 && core_crossed(program, file, names, tables, row, first, count) { return refuse(^body, 140) }
-    method_facts(^body, program.methods, row, node)
-    node_add(^body, NODE_METHOD, result, U32{row}, U32{start}, node)
 }
 
 // One argument for a parameter of `shape`: of `A | B`, a value that is an A or
@@ -127,12 +92,12 @@ core_held: fn(program: Program, ty: U32) -> Bool {
 
 // Asks the table of what Core lends, by name, for each row of a Core module.
 // No list and no record is a part of a number or a text, whatever the name.
-core_kept: fn(program: ^Program, lends: [U8]) {
+core_kept: fn(program: ^Program, lends: [Int:Bool]) {
     loop row in program.methods.static_end..<program.methods.row_owner.len() {
         name: Int{program.methods.row_name[row]} * 2
         ^bare: program.core_types.get(program.methods.row_owner[row] - OWNER_NAMED) == None
         loop at in Int{program.methods.row_start[row]}..<Int{program.methods.row_start[row + 1]} { if !shape_bare(program, program.methods.arg_shape[at]) { bare = false } }
-        if bare || (name + 1 < lends.len() && lends[name] == U8{0} && lends[name + 1] == U8{0}) { program.methods.row_lent[row] = false }
+        if bare || (lends.get(name) == None && lends.get(name + 1) == None) { program.methods.row_lent[row] = false }
     }
 }
 
@@ -143,7 +108,12 @@ shape_bare: fn(program: Program, shape: U32) -> Bool {
     kind: program.methods.shape_kind[at]
     first: Int{program.methods.shape_start[at]}
     end: Int{program.methods.shape_start[at + 1]}
-    if kind == SHAPE_NAMED { return first == end && program.core_types.get(program.methods.shape_name[at]) == None }
+    if kind == SHAPE_NAMED { 
+        // A bare word of Core's holds nothing either.
+        if first != end { return false }
+        if program.core_types.get(program.methods.shape_name[at]) == .Val(ty) { return program.type_kind[Int{ty}] == KIND_ENUM }
+        return true
+    }
     if kind != SHAPE_OPTION && kind != SHAPE_UNION { return false }
     loop part in first..<end { if !shape_bare(program, program.methods.shape_part[part]) { return false } }
     true
@@ -155,6 +125,7 @@ shape_bare: fn(program: Program, shape: U32) -> Bool {
 core_records: fn(program: ^Program, names: ^names_mod.NameTable, modules: [String], parsed: [foundation.ParseResult]) {
     // The one type of Core that has a number of its own.
     program.core_types[owner_named(^names, core_head_text("core.encoding", "Dyn")) - OWNER_NAMED] = TYPE_DYN
+    loop at in 0..<modules.len() { core_enums(^program, ^names, modules[at], parsed[at]) }
     ^heads: [U32]{}
     ^types: [U32]{}
     ^homes: [Int]{}
@@ -217,6 +188,7 @@ core_records: fn(program: ^Program, names: ^names_mod.NameTable, modules: [Strin
         }
         program.record_start.push(U32{program.record_name.len()})
     }
+    loop at in 0..<modules.len() { core_handles(^program, ^names, modules[at], parsed[at]) }
 }
 
 // Whether a record's declaration asks nothing beyond its fields.
