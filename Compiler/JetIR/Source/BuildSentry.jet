@@ -2,6 +2,7 @@ use body_mod: jet_foundation.body
 use {
     foundation: jet_foundation.common
     names: jet_foundation.names
+    build_types
 }
 
 // ---------------------------------------------------------------------------
@@ -422,10 +423,9 @@ core_ptr_move: fn(m: ^Module, p: Program, b: ^Builder, operation: RuntimeIntrins
 }
 
 // The 31-bit hash tag of `key` for Core's table kernel (Core/Mem/Mem.jet):
-// a String's runtime hash (jet_string_hash); a word key's bits (zero-extended
-// from its width) or an exact Int's inline word, times the 64-bit golden
-// ratio, the high half folded into the low; 0 for any other key (including a
-// big Int). Equal keys always hash equal.
+// a String's runtime hash (jet_string_hash); for any other key, every part
+// its equality compares (equal_into) folded into one word (hash_into). Equal
+// keys always hash equal; a part that is left out only costs collisions.
 core_hash_key: fn(m: ^Module, p: Program, b: ^Builder, args: [Int], type_args: [foundation.TypeID], span: foundation.Span) -> Int {
     if type_args.len() != 1 || args.len() != 1 {
         return fail_slot(^b, span, "core.mem hash key without its checked key type and argument")
@@ -435,46 +435,134 @@ core_hash_key: fn(m: ^Module, p: Program, b: ^Builder, args: [Int], type_args: [
     key: expr2(^m, p, ^b, args[0])
     if failed2(b) { return -1 }
     if key < 0 { return int_constant(p, ^m, ^b, result_row, 0) }
-    kind: order_kind2(m, p, key_row)
-    if kind != "string" && kind != "int" && kind != "word" && kind != "uword" {
-        release3(m, ^b, key)
-        return int_constant(p, ^m, ^b, result_row, 0)
-    }
     word_row: word_row2(^m)
     low_bits: word_const(^m, ^b, 2147483647)
-    ^tag: -1
-    if kind == "string" {
-        hash: runtime3(^m, ^b, "jet_string_hash", [Int]{key}, word_row)
-        tag = word_op(p, ^m, ^b, Op2.BitAnd, hash, low_bits)
+    ^hash: -1
+    if text_row2(m, key_row) {
+        hash = runtime3(^m, ^b, "jet_string_hash", [Int]{key}, word_row)
     } else {
-        pointer_row: pointer_row2(^m)
-        cell: temp2(m, ^b, pointer_row)
-        emit2(^b.f, Op2.StackAddress, cell, 8, 8, -1, b.line)
         zero: word_const(^m, ^b, 0)
-        emit2(^b.f, Op2.Store, -1, cell, 0, zero, b.line)
-        emit2(^b.f, Op2.Store, -1, cell, 0, key, b.line)
-        bits: load_word(p, ^m, ^b, cell, 0)
-        ^word: bits
-        if kind == "int" {
-            fits: int_word_inline(p, ^m, ^b, bits)
-            word = temp2(m, ^b, word_row)
-            emit2(^b.f, Op2.Copy, word, zero, -1, -1, b.line)
-            open_if(^b.f, fits, b.line)
-            emit2(^b.f, Op2.Copy, word, bits, -1, -1, b.line)
-            end2(^b.f, b.line)
-        }
-        golden: word_const(^m, ^b, -7046029254386353131)
-        mixed: word_op(p, ^m, ^b, Op2.Mul, word, golden)
-        thirty_two: word_const(^m, ^b, 32)
-        high: word_op(p, ^m, ^b, Op2.Shr, mixed, thirty_two)
-        folded: word_op(p, ^m, ^b, Op2.BitXor, mixed, high)
-        tag = word_op(p, ^m, ^b, Op2.BitAnd, folded, low_bits)
+        hash = temp2(m, ^b, word_row)
+        emit2(^b.f, Op2.Copy, hash, zero, -1, -1, b.line)
+        hash_into(^m, p, ^b, key_row, key, hash, HASH_KEY_DEPTH, span)
+        if failed2(b) { return -1 }
     }
+    tag: word_op(p, ^m, ^b, Op2.BitAnd, hash, low_bits)
     release3(m, ^b, key)
     if m.types[result_row].kind == .Int {
         return runtime3(^m, ^b, "jet_int_owned_from_i64", [Int]{tag}, result_row)
     }
     tag
+}
+
+// How many structs deep a key's hash reads: a recursive type ends here, and
+// its deeper parts only cost collisions.
+HASH_KEY_DEPTH: 3
+
+// `hash = fold((hash ~ word) * golden)`, the golden ratio of 64 bits, the high
+// half folded into the low.
+priv hash_mix: fn(m: ^Module, p: Program, b: ^Builder, hash: Int, word: Int) {
+    golden: word_const(^m, ^b, -7046029254386353131)
+    thirty_two: word_const(^m, ^b, 32)
+    joined: word_op(p, ^m, ^b, Op2.BitXor, hash, word)
+    mixed: word_op(p, ^m, ^b, Op2.Mul, joined, golden)
+    high: word_op(p, ^m, ^b, Op2.Shr, mixed, thirty_two)
+    folded: word_op(p, ^m, ^b, Op2.BitXor, mixed, high)
+    emit2(^b.f, Op2.Copy, hash, folded, -1, -1, b.line).drop("a copy into a known slot")
+}
+
+// The word an exact Int hashes by: its inline word, or a big Int's two low
+// limbs (Int.jet: limbs_ptr@24 of the node, u32 limbs of base 1e9, low
+// first). A big Int has at least three limbs, and one value has one spelling.
+priv hash_int_word: fn(m: ^Module, p: Program, b: ^Builder, bits: Int) -> Int {
+    word: temp2(m, ^b, word_row2(^m))
+    fits: int_word_inline(p, ^m, ^b, bits)
+    open_if(^b.f, fits, b.line)
+    emit2(^b.f, Op2.Copy, word, bits, -1, -1, b.line)
+    else2(^b.f, b.line)
+    payload: word_const(^m, ^b, 4611686018427387903)
+    node: word_op(p, ^m, ^b, Op2.BitAnd, bits, payload)
+    limbs: load_word(p, ^m, ^b, node, 24)
+    low: load_word(p, ^m, ^b, limbs, 0)
+    emit2(^b.f, Op2.Copy, word, low, -1, -1, b.line)
+    end2(^b.f, b.line)
+    word
+}
+
+// Folds the value `value` of type row `row` into the word `hash`, part by part
+// as equal_into compares it. The parts sema admits in a key (a word, an
+// Int, a String, and Lists, tuples, structs and KeyBy types of them) fold in;
+// any other part (a `#Memo` key can hold one) is left out.
+priv hash_into: fn(m: ^Module, p: Program, b: ^Builder, row: Int, value: Int, hash: Int, depth: Int, span: foundation.Span) {
+    kind: m.types[row].kind
+    if value < 0 || kind == .Unit || kind == .Float || kind == .Float32 { return }
+    ty: untag2(m, p, row_ty2(m, p, row))
+    if kind == .Int || (kind == .Word && !option_inline(m, row) && !type_handle(m, p, ty)) || kind == .Bool || kind == .Char {
+        cell: temp2(m, ^b, pointer_row2(^m))
+        emit2(^b.f, Op2.StackAddress, cell, 8, 8, -1, b.line)
+        zero: word_const(^m, ^b, 0)
+        emit2(^b.f, Op2.Store, -1, cell, 0, zero, b.line)
+        emit2(^b.f, Op2.Store, -1, cell, 0, value, b.line)
+        bits: load_word(p, ^m, ^b, cell, 0)
+        word: if kind == .Int { hash_int_word(^m, p, ^b, bits) } else { bits }
+        return hash_mix(^m, p, ^b, hash, word)
+    }
+    if tid_kind(m, p, ty) == foundation.TypeKind.Fn || tid_kind(m, p, ty) == foundation.TypeKind.TraitObject { return }
+    if text_row2(m, row) {
+        word_row: word_row2(^m)
+        text: runtime3(^m, ^b, "jet_string_hash", [Int]{value}, word_row)
+        return hash_mix(^m, p, ^b, hash, text)
+    }
+    if is_handle2(m, row) { return }
+    shape: tid_kind(m, p, ty)
+    if shape == foundation.TypeKind.Option || shape == foundation.TypeKind.Result || map_args2(m, p, ty) != None || bit_set_def(m, p, ty) != None || !foundation.type_is_none(set_element(m, p, ty)) { return }
+    sequence: sequence_element(m, p, ty)
+    element: if foundation.type_is_none(sequence) { view_element(m, p, ty) } else { sequence }
+    if !foundation.type_is_none(element) {
+        element_row: value_type2(^m, p, element) ?? return
+        length: list_length(p, ^m, ^b, value)
+        hash_mix(^m, p, ^b, hash, length)
+        data: list_data2(p, ^m, ^b, value)
+        index: word_const(^m, ^b, 0)
+        done: open2(^b.f, Op2.Block, b.line)
+        _: open2(^b.f, Op2.Loop, b.line)
+        more: bool_op(p, ^m, ^b, Op2.Lt, index, length)
+        exit_unless(m, ^b, more, done)
+        at: element_address(p, ^m, ^b, data, index, list_stride(m, element_row))
+        item: load_at2(m, ^b, at, 0, element_row)
+        hash_into(^m, p, ^b, element_row, item, hash, depth, span)
+        one: word_const(^m, ^b, 1)
+        emit2(^b.f, Op2.Add, index, index, one, OVERFLOW_WRAP, b.line)
+        emit2(^b.f, Op2.Br, -1, 0, -1, -1, b.line)
+        end2(^b.f, b.line)
+        end2(^b.f, b.line)
+        return
+    }
+    if type_view2(m, p, ty) == .Tuple(fields) {
+        members: tuple_members2(^m, p, fields) ?? return
+        return hash_members(^m, p, ^b, members, value, hash, depth, span)
+    }
+    if depth == 0 || native_carrier(^m, p, ty) { return }
+    // A KeyBy type is equal by its key.
+    key: build_types.key_impl(^m, p, ^b, row, value, span)
+    if failed2(b) { return }
+    if key >= 0 {
+        hash_into(^m, p, ^b, b.f.slot_type[key], key, hash, depth - 1, span)
+        return release3(m, ^b, key)
+    }
+    definition_row: type_def(p, nominal_name(m, p, ty) ?? return) ?? return
+    if p.types[definition_row].kind == .Struct(_, _) {
+        members: struct_members(^m, p, definition_row, type_args2(m, p, ty)) ?? return
+        return hash_members(^m, p, ^b, members, value, hash, depth - 1, span)
+    }
+}
+
+priv hash_members: fn(m: ^Module, p: Program, b: ^Builder, members: [Member], value: Int, hash: Int, depth: Int, span: foundation.Span) {
+    loop member in members {
+        if failed2(b) { return }
+        part: member_value(^m, ^b, value, member)
+        hash_into(^m, p, ^b, member.ty, part, hash, depth, span)
+    }
 }
 
 // `left == right` for Core's table kernel (Core/Mem/Mem.jet): lowers through

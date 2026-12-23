@@ -1,0 +1,61 @@
+use time: core.time
+Spot: struct { module_id: Int, row: Int }
+SIZE: 8000
+
+struct_keys: fn() -> Int {
+    ^m: [Spot:Int]{}
+    loop i in 0..<SIZE { m[Spot{module_id: i /% 7, row: i}] = i }
+    ^sum: 0
+    loop i in 0..<SIZE { sum += m.get(Spot{module_id: i /% 7, row: i}) ?? -1000000 }
+    sum
+}
+small_keys: fn() -> Int {
+    ^m: [Int:Int]{}
+    loop i in 0..<SIZE { m[i] = i }
+    ^sum: 0
+    loop i in 0..<SIZE { sum += m.get(i) ?? -1000000 }
+    sum
+}
+big_keys: fn() -> Int {
+    ^m: [Int:Int]{}
+    loop i in 0..<SIZE { m[(3735928559 << 32) + i] = i }
+    ^sum: 0
+    loop i in 0..<SIZE { sum += m.get((3735928559 << 32) + i) ?? -1000000 }
+    sum
+}
+Tagged: struct { name: String, spots: [Spot], odd: Bool }
+nested: fn(i: Int) -> Tagged {
+    spots: [Spot]{Spot{module_id: 1, row: i}}
+    return Tagged{name: "n{i}", spots: spots, odd: i % 2 == 0}
+}
+nested_keys: fn() -> Int {
+    ^m: [Tagged:Int]{}
+    loop i in 0..<SIZE { m[nested(i)] = i }
+    ^sum: 0
+    loop i in 0..<SIZE { sum += m.get(nested(i)) ?? -1000000 }
+    sum
+}
+// The fastest of three runs, so a busy machine can't fail the test alone.
+best_ns: fn(name: String, work: fn() -> Int) -> Int {
+    ^best: Int?{None}
+    loop _ in 0..<3 {
+        start: time.start()
+        total: work()
+        spent: time.elapsed(start).ns
+        if total != 31996000 { panic("{name}: a key wasn't found") }
+        if best == None || spent < (best ?? spent) { best = Val(spent) }
+    }
+    best ?? 0
+}
+
+check: fn(name: String, small: Int, spent: Int) {
+    if spent > small * 60 { panic("{name}: {spent} ns against {small} ns for small Ints") }
+    print("{name}: found by hash")
+}
+
+run: fn() {
+    small: best_ns("small", fn() { small_keys() })
+    check("struct", small, best_ns("struct", fn() { struct_keys() }))
+    check("big Int", small, best_ns("big Int", fn() { big_keys() }))
+    check("nested", small, best_ns("nested", fn() { nested_keys() }))
+}
